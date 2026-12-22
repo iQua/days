@@ -67,7 +67,7 @@ theorem ended {image : SimulationImage (family (Role H))} {course : Course} {fit
     (sends : scalar.pfc.egress.Suffix.emit (.Wake next) a s.next_origin_seq blank = ok (.Ok (), last, out))
     (stays : good { R.rest with
       queues := [{ erase q with pfc := unrecorded control }], order := orderAt y.switch_pfc_orders slot })
-    (lines : Lines { R.rest with
+    (lines : Classes { R.rest with
       queues := [{ erase q with pfc := unrecorded control }], order := orderAt y.switch_pfc_orders slot }
       last.val (seenIn x R.queue)) :
     ∃ N, Touched image course fits sentBits hosts good x y ⟨a.target.val, .switch, slot⟩ a R N e
@@ -121,6 +121,9 @@ theorem ended {image : SimulationImage (family (Role H))} {course : Course} {fit
     exact faces.behind w (wfq ▸ eq)
   · have cursor : (row fix.sent y.switch_queue_bytes y.switch_pfc_orders y.image slot s').cursor = last.val := by
       rw [shape]; rfl
-    rw [cursor]; exact lines
+    rw [cursor]
+    refine ⟨lines, faces.lines.order.leave (.refl _) (.of ?_ _)⟩
+    change [(erase q).scheduler] = _
+    simp [row, one]
 
 end DispatchProof.SwitchReady

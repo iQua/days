@@ -22,7 +22,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
     (real : Real (storage fix.sent hosts) x) (empty : before.val = []) (owner : node.id = a.target)
     (member : (⟨a.target.val, .switch, node.state_slot.val⟩ : NodeDescriptor) ∈ image.nodes)
     (F : Facing hosts good fix x a node.state_slot.val R e) (port : Metered image x.image R.rest)
-    (home : Homed x.image a.target R.rest) (order : InOrder R.rest (seenIn x R.queue))
+    (home : Homed x.image a.target R.rest)
     (goes : (factsOf e.descriptor).travels)
     (run : scalar.switch.TransitionState.queued_arrival false false x node a e.descriptor before = ok (.Ok (), y, out)) :
     ∃ N l seq, Touched image course fits fix.sent hosts (Metered image x.image) x y
@@ -60,7 +60,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
   have control : pfcOf (erase q).pfc = some p := by simp only [erase, which]; rfl
   have named : Named x (q.queue.contents.map (·.val)) := queueR ▸ named_left F.named
   have order' : InOrder (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest
-      (seenIn x (q.queue.contents.map (·.val))) := queueR ▸ order
+      (seenIn x (q.queue.contents.map (·.val))) := queueR ▸ F.lines.order
   obtain ⟨_, look, run⟩ := bound run
   rw [which] at look
   cases same look
@@ -120,7 +120,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
   have orderR : (SwitchArm.row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest.order =
       orderAt x.switch_pfc_orders slot.val := rfl
   obtain ⟨queue0, pending0, shapeM⟩ := T.waiting
-  have lined := F.lines _ p queues control
+  have lined := F.lines.classes _ p queues control
   rw [queueR] at lined
   have flowT : flowOf x.image e.descriptor.flow = some f := T.flow
   cases hold : o.kept with
@@ -134,7 +134,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
     obtain ⟨mid1, cursor1, last, states2, ps2, batch1, emit, free, yEq, inv2, tableY, wrote⟩ := P
     -- The rank and the place, with the old link control.
     have ranks0 := rank_control q.pfc ranks
-    obtain ⟨i, places, within, waits, ⟨scheduler, queue, shapeQ⟩, clocks⟩ :=
+    obtain ⟨i, places, within, waits, ⟨scheduler, queue, shapeQ⟩, clocks, after⟩ :=
       place_joins (mid := { mid with pfc := q.pfc }) (q' := { q' with pfc := q.pfc }) real.store queues named order' f
       (fun wfq kind => by
         have which : wfqOf (SwitchArm.row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest =
@@ -259,7 +259,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
         good := ?_
         clock := ?_
         behind := fun wfq which => ?_
-        lines := fun r control eq which => ?_ }, ?_⟩
+        lines := ⟨fun r control eq which => ?_, ?_⟩ }, ?_⟩
     · rw [pends] at wakeQ
       simp only [Landing.queue, queueR, contentsN, wakeQ, bytesN, drops, rest1, order1]
       rw [cursorE]
@@ -327,6 +327,8 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
         (fun is => (ends is).1) ?_
       change s.next_origin_seq.val ≤ last.val
       rw [cursorE]; exact Nat.le_add_right _ _
+    · simp only [Landing.waiting, queueR]
+      exact after _ _ _ _ rfl rfl rfl rfl
     · rw [owner] at places
       have queueE : { erase { q' with pfc := q.pfc } with pfc := withPfc (erase q).pfc p' } = erase q' := by
         simp only [erase, which, unrecorded, withPfc, pfcQ]
@@ -423,7 +425,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
         good := port.after queues rfl which pfcQ policyQ egressQ (fun is => ⟨is, fun k => schedQ.trans k⟩) alike
         clock := ?_
         behind := fun wfq is => F.behind wfq ((wfqOf_one queues).mpr (schedQ ▸ (wfqOf_one (kept := rest1) (q := q') rfl).mp is))
-        lines := fun r control' eq is => ?_ }, ?_⟩
+        lines := ⟨fun r control' eq is => ?_, F.lines.order.leave (.refl _) (.of ?_ _)⟩ }, ?_⟩
     · simp only [Landing.queue, queueR, contents, pends, bytesN, vEq, List.length_nil, Nat.add_zero, rest1, order1]
       rw [count']
       rw [byteR]
@@ -438,6 +440,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
       have : last.val = s.next_origin_seq.val := by simpa using count'
       change Lined x.image (orderAt x.switch_pfc_orders slot.val) last.val _
       rw [this]; exact lined
+    · simp [rest1, queues, erase, schedQ]
     · have queueE : { erase q with pfc := withPfc (erase q).pfc p' } = erase q' := by
         rw [shapeM]; simp only [erase, which, unrecorded, withPfc]
       have staysE : stays o.choice = false := T.kept.symm.trans hold

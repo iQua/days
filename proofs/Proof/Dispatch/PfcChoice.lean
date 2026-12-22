@@ -1,4 +1,4 @@
-import Proof.Dispatch.Clock
+import Proof.Dispatch.SwitchOrdered
 import Proof.Pfc.SwitchFirst
 
 /-! # Which packet a PFC port wakes for
@@ -59,17 +59,23 @@ structure Lined (net : image.SimulationImage) (order : Option Order) (cursor : N
     es.map (fun e => (e.2.payload, some e.2.priority)) = (descriptors seen).map fun d =>
       (d.id.val, (flowAt net d.flow).map fun f => Admission.packetClass f d.kind)
 
-/-- `Lined` for the queue of one switch LP. A queue without PFC has no order. -/
-def Lines (kept : Kept) (cursor : Nat) (waiting : List Seen) : Prop :=
+/-- `Lined` for the queue of one switch LP. A queue without PFC has no class order. -/
+def Classes (kept : Kept) (cursor : Nat) (waiting : List Seen) : Prop :=
   ∀ q control, kept.queues = [q] → pfcOf q.pfc = some control →
     Lined kept.net kept.order cursor waiting
 
-/-- An arm that keeps the queue and its order keeps `Lines`, whatever ids it uses. -/
-theorem Lines.later {kept kept' : Kept} {cursor : Nat} {later : U64} {waiting : List Seen}
-    (lines : Lines kept cursor waiting) (le : cursor ≤ later.val)
+/-- **What the run knows of the order of one switch queue**: its class order under PFC, and
+    the service order of its discipline. -/
+structure Lines (kept : Kept) (cursor : Nat) (waiting : List Seen) : Prop where
+  classes : Classes kept cursor waiting
+  order : InOrder kept waiting
+
+/-- An arm that keeps the queue and its class order keeps `Classes`, whatever ids it uses. -/
+theorem Classes.later {kept kept' : Kept} {cursor : Nat} {later : U64} {waiting : List Seen}
+    (lines : Classes kept cursor waiting) (le : cursor ≤ later.val)
     (queues : ∀ q', kept'.queues = [q'] → ∃ q, kept.queues = [q] ∧ q'.pfc = q.pfc)
     (net : kept'.net = kept.net) (order : kept'.order = kept.order) :
-    Lines kept' later.val waiting := by
+    Classes kept' later.val waiting := by
   intro q' control one which
   obtain ⟨q, old, same'⟩ := queues q' one
   obtain ⟨flows, table⟩ := lines q control old (same' ▸ which)
@@ -85,7 +91,7 @@ def LinedAt : {k : DaysExecutor.NodeKind} → DaysExecutor.RoleState (family (Ro
   | .host, _ => True
   | .switch, st => Lines st.privateState.rest st.privateState.cursor st.privateState.waiting
 
-/-- **Every switch LP's class order agrees with its queue.** Each arm owes
+/-- **Every switch LP's queue is in order, and its class order agrees with it.** Each arm owes
     `LinedAt` of its next state. -/
 def Lining (image : DaysExecutor.SimulationImage (family (Role H)))
     (s : DaysExecutor.MachineState (family (Role H))) : Prop :=

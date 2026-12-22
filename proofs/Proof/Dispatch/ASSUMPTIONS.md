@@ -528,10 +528,15 @@ handler bodies remains open.
      once for all arms from the per-arm obligation `Issues`. Node ids must
      be below the number of nodes, which `validate::structure::node_ids`
      checks.
-   - `Lining`: at a switch queue with PFC, the class order in
+   - `Lining`: each switch queue is in the service order of its discipline
+     (`InOrder`, [SwitchOrder.lean](SwitchOrder.lean)): by priority under static
+     priority, and by finish tag under WFQ. With PFC, the class order in
      `switch_pfc_orders` lists the queued packets with their classes in
      queue order, and every queued packet has a flow with valid classes
-     ([PfcChoice.lean](PfcChoice.lean)). `Lining.step` proves this once for
+     (`Lines`, [PfcChoice.lean](PfcChoice.lean)). [SwitchOrdered.lean](SwitchOrdered.lean)
+     proves that a join, a start and a completion keep the service order, and that
+     the first packet that may leave is the choice of `SpSpec.select` or
+     `WfqSpec.winner` (`InOrder.served`). `Lining.step` proves `Lining` once for
      all arms from the per-arm obligation `LinedAt`. The extracted code has
      debug assertions on. It stops if a paused FIFO queue has no class
      order, where a release build scans the queue, and it compares each
@@ -1190,12 +1195,11 @@ handler bodies remains open.
      [SwitchRepaid.lean](SwitchRepaid.lean)). Both frames end here.
 
    The body uses the shipped functions, evaluated, for the thresholds of PFC and
-   credits and for the stamp of WFQ. Their own rows prove what they do. The arm has four
+   credits and for the stamp of WFQ. Their own rows prove what they do. The arm has three
    premises of its own. `classes`: both classes of a flow are below 8, which the
    validator checks. `homed`: the link out of a port with link control starts at
    the LP of the port. The validator checks it for the image, and no call changes a
-   link, but no fact of the run says so yet. `ordered`: each queue is in the order of its
-   discipline. `roads`: a stage notice and a pacing token do not visit a switch
+   link, but no fact of the run says so yet. `roads`: a stage notice and a pacing token do not visit a switch
    (`Wiring.roads` proves it). **Not proved yet:** HPCC and spraying.
 4. **F1 to F5 hold for one successful run**, in [Lawful.lean](Lawful.lean). Each has
    the same two premises: the `Execution` of the run, which

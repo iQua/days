@@ -461,7 +461,7 @@ theorem paused_took {image : SimulationImage (family (Role H))} {course : Course
     simp [lift, scalar.pfc.reception.controlled, core.option.Option.ok_or] at decide'
   | some control =>
   have lined : Lined x.image (orderAt x.switch_pfc_orders slot.val) R.cursor (seenOf x q.queue.contents) := by
-    have := faces.lines (erase q) control queuesR (by simp only [erase, pfcOf_unrecorded]; exact pfc)
+    have := faces.lines.classes (erase q) control queuesR (by simp only [erase, pfcOf_unrecorded]; exact pfc)
     rwa [netR, orderR, ← seenR, ← slotV] at this
   obtain ⟨zero, link, terminal, change, old, row1, bits, old', list, mask, apply, record, wakes⟩ :=
     port_decided real.store (slotV ▸ atState) one pfc names lined decide'

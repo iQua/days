@@ -30,9 +30,11 @@ structure Supplied (sentBits : SentBits) (hosts : Rust → List (Row H)) (disc :
       disc.finish .switch kept [some (resident e).seen] parent
   remains : ∀ {kept : Kept} {seen : List Seen} {parent : event.Event},
     good kept → good (disc.finish .switch kept seen parent)
-  lines : ∀ {kept : Kept} {cursor : Nat} {later : U64} {waiting seen : List Seen}
-    {parent : event.Event}, Lines kept cursor waiting → cursor ≤ later.val →
-    Lines (disc.finish .switch kept seen parent) later.val waiting
+  lines : ∀ {kept : Kept} {cursor : Nat} {later : U64} {ids : List Nat} {payload : Nat}
+    {waiting : List Seen} {last : Seen} {parent : event.Event}, Lines kept cursor waiting →
+    cursor ≤ later.val → Clock kept (ids ++ [payload]) (waiting ++ [last]) → payload ∉ ids →
+    (∀ wfq, wfqOf kept = some wfq → wfq.last_updated_ns.val ≤ parent.key.time_ns.val) →
+    Lines (disc.finish .switch kept [last] parent) later.val waiting
   ticks : ∀ {kept : Kept} {ids : List Nat} {payload : Nat} {waiting : List Seen} {last : Seen}
     {parent : event.Event}, Clock kept (ids ++ [payload]) (waiting ++ [last]) → payload ∉ ids →
     (∀ wfq, wfqOf kept = some wfq → wfq.last_updated_ns.val ≤ parent.key.time_ns.val) →
@@ -193,9 +195,8 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
       timers := congrArg (·.val) E.timers }
   have behind := ticking.past _ mem _ live.1
   rw [input] at behind
-  have ticks := by
-    rw [E.busy', sending] at clock
-    exact supplied.ticks clock absent behind
+  rw [E.busy', sending] at clock
+  have ticks := supplied.ticks clock absent behind
   rw [show disc.finish .switch p.rest _ a = N.rest from restN.symm] at ticks
   refine released.shown (disc := disc) owned ids oracle distinct buf held rest' sync wf live mem owner rfl
     kindA input chosen restN ?_ ?_ ?_ ticks.2 ?_ (run.still here) told stays
@@ -213,7 +214,7 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
   · change Lines N.rest N.cursor _
     rw [privateN, restN]
     exact supplied.lines lined (later := s'.next_origin_seq)
-      (by change _ ≤ N.cursor; rw [after]; exact Nat.le_add_right _ _)
+      (by change _ ≤ N.cursor; rw [after]; exact Nat.le_add_right _ _) clock absent behind
 
 /-! ## Every switch queue -/
 
@@ -271,15 +272,15 @@ theorem ports_supplied (hosts : Rust → List (Row H)) (host : Discipline (Role 
     | some control =>
       obtain ⟨first, reads, run, next⟩ := answer.pfc control which
       rw [next, Option.map_map]
-      exact chosen run zero inv named (lines (erase q) control queues ((pfcOf_unrecorded _).trans which))
+      exact chosen run zero inv named (lines.classes (erase q) control queues ((pfcOf_unrecorded _).trans which))
     | none =>
       cases credit : creditOf q.pfc with
       | none => rw [answer.open_ which credit, queueR, List.head?_map]
       | some control => exact paid (answer.credit control credit) inv named
   lines := by
-    intro kept cursor later waiting seen parent lines le
-    obtain ⟨queues, net, order⟩ := stepped_keeps kept seen parent
-    exact lines.later le queues net order
+    intro kept cursor later ids payload waiting last parent lines le clock absent behind
+    obtain ⟨queues, net, order⟩ := stepped_keeps kept [last] parent
+    exact ⟨lines.classes.later le queues net order, lines.order.completed clock absent behind⟩
   advances := by
     intro q q' e parent rate node kept queues good home rated step
     subst home

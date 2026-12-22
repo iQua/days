@@ -117,9 +117,6 @@ structure Receiving (r : Setting HeapT M A Y) : Prop where
   homed : ∀ {x s}, r.During x s → ∀ (id : event.NodeId) (slot : Nat) (R : Row Kept),
     (⟨id.val, .switch, slot⟩ : NodeDescriptor) ∈ r.image.nodes →
     ((storage r.values.sent (HostArm.hosts r.values.sent)).rows x .switch)[slot]? = some R → SwitchArrive.Homed r.net id R.rest
-  /-- Each queue is in the order of its discipline. -/
-  ordered : ∀ {x s}, r.During x s → ∀ R ∈ (storage r.values.sent (HostArm.hosts r.values.sent)).rows x .switch,
-    InOrder R.rest (seenIn x R.queue)
 
 /-- **`switch_tx_ready` is an arm of every run without HPCC**: FIFO, static priority, WFQ, DRR
     and WRR, each without link control, with PFC and with credits. Per-packet spraying may
@@ -164,13 +161,12 @@ theorem switch_arrival {m : Machine r selected} {choice : Choice Rows} (s : Mach
   have ported := o.ported
   have spray := p.spray
   have homed := fun {x s} => p.homed (x := x) (s := s)
-  have ordered := fun {x s} => p.ordered (x := x) (s := s)
   have classes := p.classes
   obtain ⟨c, d, image, net, HPCC, SPRAY, fits, good, course, x₀, events, log⟩ := r
   change good = Ported image net at ported
   change SPRAY = false at spray
   subst ported spray
   exact SwitchArrive.remote_arm HostArm.hosts_agree m.owned m.ids m.oracle m.distinct calls listed controls classes roads
-    homed ordered run filled m.buffer rfl rfl
+    homed run filled m.buffer rfl rfl
 
 end DispatchProof.Assembly

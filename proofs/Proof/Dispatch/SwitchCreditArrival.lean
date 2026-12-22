@@ -19,7 +19,7 @@ set_option maxHeartbeats 1600000 in
     priority, WFQ, DRR and WRR, with tail drop and with the ECN ramp. -/
 theorem credited_touched (real : Real (storage fix.sent hosts) x) (owner : node.id = a.target)
     (F : Facing hosts good fix x a node.state_slot.val R e) (port : Funded image x.image R.rest)
-    (order : InOrder R.rest (seenIn x R.queue)) (goes : (factsOf e.descriptor).travels)
+    (goes : (factsOf e.descriptor).travels)
     (run : scalar.switch.TransitionState.queued_arrival false false x node a e.descriptor before = ok (.Ok (), y, out)) :
     ∃ N l seq, Touched image course fits fix.sent hosts (Funded image x.image) x y
         ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq before out ∧
@@ -55,7 +55,7 @@ theorem credited_touched (real : Real (storage fix.sent hosts) x) (owner : node.
     rcases h : q.pfc with _ | (_ | _ | _ | _ | _) <;> simp [h, unrecorded] at which ⊢ <;> exact which
   have named : Named x (q.queue.contents.map (·.val)) := queueR ▸ named_left F.named
   have order' : InOrder (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest
-      (seenIn x (q.queue.contents.map (·.val))) := queueR ▸ order
+      (seenIn x (q.queue.contents.map (·.val))) := queueR ▸ F.lines.order
   obtain ⟨_, look, run⟩ := bound run
   simp only [RustTime.image.SwitchLinkControl.credit_in, which] at look
   cases same look
@@ -134,7 +134,7 @@ theorem credited_touched (real : Real (storage fix.sent hosts) x) (owner : node.
     obtain ⟨charge, drops, bill, wakes, pends, queue0, contents, ranks⟩ := arrived
     simp only [T.kept, hold, ite_true] at run
     -- The rank and the place.
-    obtain ⟨i, places, within, waits, ⟨scheduler, queue, shapeQ⟩, clocks⟩ :=
+    obtain ⟨i, places, within, waits, ⟨scheduler, queue, shapeQ⟩, clocks, after⟩ :=
       place_joins (mid := { q with queue := queue0 }) real.store queues named order' f
       (fun wfq kind => by
         have which : wfqOf (SwitchArm.row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest =
@@ -258,9 +258,10 @@ theorem credited_touched (real : Real (storage fix.sent hosts) x) (owner : node.
         good := port.after queues rfl which rfl policyJ egressJ (billed_keeps bill)
         clock := ?_
         behind := fun wfq is => ?_
-        lines := fun r control eq is => by
+        lines := ⟨fun r control eq is => (by
           obtain rfl := List.singleton_inj.mp eq
-          cases is }, ?_⟩
+          cases is), by
+            simp only [Landing.waiting, queueR]; exact after _ _ _ _ rfl rfl rfl rfl⟩ }, ?_⟩
     · have last2 : s2.next_origin_seq = last := by rw [shape2]
       have arrived2 : s2.arrived_packets = s'.arrived_packets := by rw [shape2]
       have dropped2 : s2.dropped_packets = s.dropped_packets := by rw [shape2]; exact drops
@@ -366,7 +367,7 @@ theorem credited_touched (real : Real (storage fix.sent hosts) x) (owner : node.
         good := port
         clock := ?_
         behind := F.behind
-        lines := fun r control' eq is => ?_ }, ?_⟩
+        lines := ⟨fun r control' eq is => ?_, F.lines.order⟩ }, ?_⟩
     · simp only [Landing.queue, queueR, bytesN, vEq, List.length_nil, Nat.add_zero, rest1, cursor, queues, byteR]
       rfl
     · simp only [Row.wire, Landing.waiting, queueR, busyR]

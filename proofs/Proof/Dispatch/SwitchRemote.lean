@@ -145,7 +145,7 @@ theorem remote_took (controls : Controls image x.image course fits) (classes : C
     (real : Real (storage fix.sent hosts) x) (empty : before.val = []) (owner : node.id = a.target)
     (member : (⟨a.target.val, .switch, node.state_slot.val⟩ : NodeDescriptor) ∈ image.nodes)
     (F : Facing hosts (Ported image x.image) fix x a node.state_slot.val R e)
-    (home : Homed x.image a.target R.rest) (order : InOrder R.rest (seenIn x R.queue))
+    (home : Homed x.image a.target R.rest)
     (notice : kindOf e.descriptor.kind ≠ .stageNotify) (token : kindOf e.descriptor.kind ≠ .rocePacingTimer)
     (run : scalar.switch.TransitionState.switch_remote_arrival false false x node a before = ok (.Ok (), y, out)) :
     ∃ N l seq, Touched image course fits fix.sent hosts (Ported image x.image) x y
@@ -181,18 +181,18 @@ theorem remote_took (controls : Controls image x.image course fits) (classes : C
     cases onC : onCredit R.rest with
     | true =>
       obtain ⟨N, l, seq, T, does⟩ := credited_touched (course := course) (fits := fits) real owner F
-        (ported_funded F.good onC) order goes run
+        (ported_funded F.good onC) goes run
       exact ⟨N, l, seq, T.to (funded_ported T.good), by rw [shows, onC]; exact does⟩
     | false =>
     cases onP : SwitchReady.paused R.rest with
     | true =>
       obtain ⟨N, l, seq, T, does⟩ := metered_touched controls classes real empty owner member F
-        (ported_metered F.good onP) home order goes run
+        (ported_metered F.good onP) home goes run
       exact ⟨N, l, seq, T.to (metered_ported T.good), by rw [shows, onC, onP]; exact does⟩
     | false =>
       obtain ⟨bare, steady⟩ := ported_bare F.good onC onP
       obtain ⟨N, l, seq, T, does⟩ := bare_touched (image := image) (course := course) (fits := fits) real empty owner F
-        bare steady order goes run
+        bare steady goes run
       exact ⟨N, l, seq, T.to (bare_ported T.good), by rw [shows, onC, onP]; exact does⟩
   cases is : e'.descriptor.kind with
   | Pfc header =>
@@ -212,7 +212,7 @@ theorem remote_took (controls : Controls image x.image course fits) (classes : C
 /-- **The arm `switch_remote_arrival` in every run without HPCC and without spraying**: FIFO,
     static priority, WFQ, DRR and WRR, each without link control, with PFC and with credits,
     and every packet kind that visits a switch. `homed` says that the link out of a port
-    starts at its LP, and `ordered` that a queue is in the order of its discipline. -/
+    starts at its LP. -/
 theorem remote_arm {A Y : Type} {d : Driver A Rust Y} {payloads : RoleState (family (Role H)) .host → Nat}
     {reached : Reached H}
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
@@ -226,7 +226,6 @@ theorem remote_arm {A Y : Type} {d : Driver A Rust Y} {payloads : RoleState (fam
     (homed : ∀ {x s}, reached x s → ∀ (id : event.NodeId) (slot : Nat) (R : Row Kept),
       (⟨id.val, .switch, slot⟩ : NodeDescriptor) ∈ image.nodes →
       ((storage fix.sent hosts).rows x .switch)[slot]? = some R → Homed net id R.rest)
-    (ordered : ∀ {x s}, reached x s → ∀ R ∈ (storage fix.sent hosts).rows x .switch, InOrder R.rest (seenIn x R.queue))
     (run : InRun d image (reads false net fits payloads) course fix .SwitchRemoteArrival
       (Lands image (landings fix.content)) reached)
     (filled : ∀ {x s}, reached x s → ∀ k, ((storage fix.sent hosts).rows x k).length = (image.stateArena k).length)
@@ -242,8 +241,7 @@ theorem remote_arm {A Y : Type} {d : Driver A Rust Y} {payloads : RoleState (fam
     rw [show (image.packetIdentity a.payload.val).kind = kindOf e.descriptor.kind by rw [listed.packet F.known]; rfl] at road
     have home := homed there a.target node.state_slot.val R member F.old
     subst same
-    exact remote_took controls classes real empty owner member F home
-      (ordered there R (List.mem_of_getElem? F.old)) road.1 road.2 ran
+    exact remote_took controls classes real empty owner member F home road.1 road.2 ran
   · intro x s _ b _ _ e stored _ none'
     unfold chosenPath at none'
     rw [stored] at none'

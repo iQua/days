@@ -560,7 +560,7 @@ theorem turn_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDescript
   obtain ⟨lines, chose⟩ := lined _ old
   have seenEq : seenIn x (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).queue =
       seenOf x q.queue.contents := by rw [queueR]; simp only [seenIn, seenOf, List.map_map]; rfl
-  have lined' := lines _ p queues (by rw [is]; rfl)
+  have lined' := lines.classes _ p queues (by rw [is]; rfl)
   rw [← home, seenEq] at lined'
   unfold scalar.switch.TransitionState.serve at run
   obtain ⟨s0, readS, run⟩ := bound run
@@ -648,14 +648,34 @@ theorem openRounds_starts (via : Paths) : Starts (openRounds via) (OpenTurning i
     · exact none' _ fun q' one' => by
         obtain rfl := List.singleton_inj.mp one'
         exact fair (port' q one).2
-  lines {kept queue seen i parent cursor later} good lines _ named _ _ _ := by
+  order {kept seen i parent} good := by
+    obtain ⟨port, _, _⟩ := good
+    have port' := draining_port (via := via) (seen := seen) (i := i) (parent := parent) port
+    refine .turn fun q' one' => ?_
+    have back : ∃ q, kept.queues = [q] := by
+      have single : ∃ q, (draining via kept seen i parent).queues = [q] := by
+        rcases openRounds_start via kept seen i parent with eq | ⟨q, scheduler, one, _, eq⟩ <;> rw [eq] at one'
+        · exact ⟨q', one'⟩
+        · exact ⟨q, one⟩
+      obtain ⟨q, one⟩ := single
+      rcases draining_eq via kept seen i parent with ⟨_, eq⟩ |
+        ⟨q0, _, _, _, _, _, _, _, _, one0, _, _, _, _, _, _, eq⟩
+      · rw [eq] at one; exact ⟨q, one⟩
+      · exact ⟨q0, one0⟩
+    obtain ⟨q, one⟩ := back
+    refine ⟨q, one, .inr ?_⟩
+    rcases openRounds_start via kept seen i parent with eq | ⟨q0, scheduler, one0, fair, eq⟩ <;> rw [eq] at one'
+    · exact unsorted (port' q' one').2
+    · obtain rfl := List.singleton_inj.mp one'
+      exact unsorted (fair (port' q0 one0).2)
+  classes {kept queue seen i parent cursor later} good lines _ named _ _ _ := by
     obtain ⟨_, unordered, _⟩ := good
     have none' := draining_unordered (via := via) (seen := seen) (i := i) (parent := parent) unordered
     obtain ⟨_, _, rest⟩ := descriptors_named named
     have flows : ∀ q p, kept.queues = [q] → pfcOf q.pfc = some p →
         Lined kept.net none later.val (seen.eraseIdx i) := fun q p one which =>
       ⟨fun d mem => (lines q p one which).flows d (List.mem_of_mem_eraseIdx (rest i ▸ mem)), fun _ no => by cases no⟩
-    have drains : Lines (draining via kept seen i parent) later.val (seen.eraseIdx i) := by
+    have drains : Classes (draining via kept seen i parent) later.val (seen.eraseIdx i) := by
       intro q0 p0 one0 which0
       rw [none']
       rcases draining_eq via kept seen i parent with ⟨_, eq⟩ |

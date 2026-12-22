@@ -98,6 +98,15 @@ theorem bare_start (kept : Kept) (seen : List Seen) (i : Nat) (parent : event.Ev
       · exact old
     · exact .inl rfl
 
+/-- The discipline's own step keeps the priorities and the finish tags. -/
+theorem bare_order {kept : Kept} {seen : List Seen} {i : Nat} {parent : event.Event} {q : RustTime.image.SwitchQueueState}
+    (one : (bare.start kept seen i parent).queues = [q]) :
+    ∃ q0, kept.queues = [q0] ∧ (q.scheduler = q0.scheduler ∨ Unsorted q.scheduler) := by
+  rcases bare_start kept seen i parent with eq | ⟨q0, scheduler, one', _, new, eq⟩ <;> rw [eq] at one
+  · exact ⟨q, one, .inl rfl⟩
+  · obtain rfl := List.singleton_inj.mp one
+    exact ⟨q0, one', .inr (unsorted new)⟩
+
 theorem bare_starts : Starts bare Bare where
   keeps := by
     intro kept seen i parent good
@@ -113,7 +122,8 @@ theorem bare_starts : Starts bare Bare where
     · simp only [wfqOf, one]
       simp only [servesHead] at old new
       cases h : q.scheduler <;> cases h' : scheduler <;> simp_all
-  lines := by
+  order _ := .turn fun _ => bare_order
+  classes := by
     intro kept queue seen i parent cursor later good _ _ _ _ _ _ q control one which
     have same : ∃ q', kept.queues = [q'] ∧ q.pfc = q'.pfc := by
       rcases bare_start kept seen i parent with eq | ⟨q', scheduler, one', _, _, eq⟩ <;> rw [eq] at one
