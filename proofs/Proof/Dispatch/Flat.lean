@@ -21,7 +21,7 @@ structure Flat (r : Setting HeapT M A Y) : Prop where
   apart : r.HPCC = true → r.net.host_states.val.any (·.roce_selective.isSome) = false
 
 /-- Without Swift the hosts are in a table. -/
-theorem Flat.tabled (flat : Flat r) {x : Rust} (still : Still r.net x) : ∃ t, x.hosts = .Table t :=
+theorem Flat.tabled (flat : Flat r) {x : Rust} (still : Still r.net x) : ∃ t, tableOf x.hosts = some t :=
   of_tabled (still.form flat.swift)
 
 /-- **Each timer token is loaded at the start**, and is one of RoCE, or of HPCC in a run with HPCC. -/

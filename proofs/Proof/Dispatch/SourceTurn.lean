@@ -175,7 +175,7 @@ def Handled (SPRAY : Bool) (x y : Rust) (t : scalar.HostTables) (node : image.No
 
 theorem dcqcn_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {d : image.PacketDescriptor} {position : Usize}
     {before out : Children} {t : scalar.HostTables} {look : Look}
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = a.target)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (owner : node.id = a.target)
     (reads : SourceProof.Reads x.packets look) (inv : SourceTick.Inv x.packets)
     (run : scalar.host.TransitionState.host_dcqcn_pacing_timer SPRAY x node a d position before = ok (.Ok (), y, out)) :
     Handled SPRAY x y t node a d .Dcqcn position look before out := by
@@ -206,7 +206,7 @@ theorem dcqcn_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
 
 theorem rate_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {d : image.PacketDescriptor} {position : Usize}
     {before out : Children} {t : scalar.HostTables} {look : Look}
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = a.target)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (owner : node.id = a.target)
     (reads : SourceProof.Reads x.packets look) (inv : SourceTick.Inv x.packets)
     (run : scalar.host.TransitionState.host_rate_pacing_timer SPRAY x node a d position before = ok (.Ok (), y, out)) :
     Handled SPRAY x y t node a d .Rate position look before out := by
@@ -337,7 +337,7 @@ private theorem decided {node : event.NodeId} {count next seq sourced total : U6
 /-- **The shipped tick of a source is a turn.** -/
 theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {position : Usize}
     {t : scalar.HostTables} {before out : Children} {h : image.HostState} {e : StoreSpec.Entry image.PacketDescriptor}
-    (real : Real (hostStorage sentBits) x) (table : x.hosts = .Table t) (owner : node.id = a.target)
+    (real : Real (hostStorage sentBits) x) (table : tableOf x.hosts = some t) (owner : node.id = a.target)
     (low : a.target.val < x.image.nodes.val.length) (stateAt : t.states.val[node.state_slot.val]? = some h)
     (older : Older x a h) (apart : a.payload ∉ h.queue.contents) (stored : packets x a.payload.val = some e)
     (data : e.descriptor.kind = .Data)
@@ -361,7 +361,7 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
   obtain ⟨emitted, after, fresh, terminal⟩ := tick
   dsimp only at new old timer again others made sent stays ended went settles
   let y : Rust := { x with
-    hosts := .Table { t with states := states' }, packets := ps, summary := summary, observed_packets := observed
+    hosts := retable x.hosts { t with states := states' }, packets := ps, summary := summary, observed_packets := observed
     departures := departures, mechanism_transitions := mechanism, spray := sprayer }
   let own : Option image.PacketDescriptor := if emitted then some e.descriptor else none
   have kept : ∀ p, p ≠ a.payload.val → (∀ f, fresh = some f → p ≠ f.id.val) → packets y p = packets x p := others
@@ -419,7 +419,7 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
     exact steers.drawn settles (id ▸ bare)
   have rests : emitted = false → KeepsPaths x y := fun off => by
     rw [off] at settles
-    have keeps : KeepsPaths { x with hosts := .Table { t with states := states' } } y := settles.1
+    have keeps : KeepsPaths { x with hosts := retable x.hosts { t with states := states' } } y := settles.1
     exact keeps.around rfl rfl rfl rfl rfl
   have ownIs : ∀ d, own = some d → emitted = true ∧ d = e.descriptor := by
     intro d is

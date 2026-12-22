@@ -174,7 +174,7 @@ theorem minted {node : event.NodeId} {count stop seq seq' : U64} {parent : event
 theorem constant_departed {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {packet : image.PacketDescriptor} {position : Usize} {before out : Children}
     {next : Option (image.PacketDescriptor × U64)} {t : scalar.HostTables} {look : Look}
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = parent.target)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (owner : node.id = parent.target)
     (reads : SourceProof.Reads x.packets look)
     (run : scalar.host.TransitionState.constant_departure x node parent packet position before =
       ok (.Ok next, y, out)) :
@@ -244,7 +244,7 @@ def Ported (h : image.HostState) (port : scalar.HostPort) (sourced : U64) : imag
 theorem port_viewed {x : Rust} {node : image.NodeDescriptor} {p : scalar.HostPort × U64}
     {t : scalar.HostTables}
     {back : core.result.Result (scalar.HostPort × U64) scalar.ExecutionError → Rust}
-    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (run : scalar.TransitionState.port_mut x node = ok (.Ok p, back)) :
     ∃ h, t.states.val[node.state_slot.val]? = some h ∧
       p = (portOf h x.packets, h.sourced_packets) ∧
@@ -284,7 +284,7 @@ theorem port_viewed {x : Rust} {node : image.NodeDescriptor} {p : scalar.HostPor
     it, and the port is as `Departs` says, with no further arrival. -/
 theorem preloaded_departed {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {packet : image.PacketDescriptor} {before out : Children} {t : scalar.HostTables} {look : Look}
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = parent.target)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (owner : node.id = parent.target)
     (reads : SourceProof.Reads x.packets look)
     (run : scalar.host.TransitionState.preloaded_departure x node parent packet before =
       ok (.Ok (), y, out)) :
@@ -367,7 +367,7 @@ def Looks (t : scalar.HostTables) (slot : Nat) (flow : event.FlowId) (found : Op
 /-- `source_position` finds the flow's first generator on this host and changes nothing. -/
 theorem positioned {x y : Rust} {node : image.NodeDescriptor} {flow : event.FlowId}
     {found : Option Usize} {t : scalar.HostTables}
-    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (run : scalar.TransitionState.source_position x node flow = ok (.Ok found, y)) :
     y = x ∧ Looks t node.state_slot.val flow found := by
   unfold scalar.TransitionState.source_position at run
@@ -531,7 +531,7 @@ theorem constant_stored {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor
     flow's generator and the host's count, and nothing else of the host changes. -/
 theorem tcp_started {x y : Rust} {node : image.NodeDescriptor} {now : U64}
     {packet : image.PacketDescriptor} {header : image.TcpDataHeader} {position : Usize}
-    {t : scalar.HostTables} (whole : x.local_node = none) (table : x.hosts = .Table t)
+    {t : scalar.HostTables} (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (run : scalar.host.TransitionState.tcp_initial x node now packet header position =
       ok (.Ok (), y)) :
     ∃ h h' g g' sourced,
@@ -576,7 +576,7 @@ inductive Case (SPRAY : Bool) (x : Rust) (t : scalar.HostTables) (node : image.N
     three cases does the rest. -/
 theorem arrived {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {before out : Children} {t : scalar.HostTables} (inv : Inv x.packets)
-    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (run : scalar.host.TransitionState.host_packet_arrival SPRAY x node parent before =
       ok (.Ok (), y, out)) :
     ∃ e w, entries x parent.payload.val = some e ∧ Restored x w ∧ Inv w.packets ∧

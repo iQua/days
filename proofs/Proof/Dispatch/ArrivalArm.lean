@@ -168,7 +168,7 @@ theorem Left.order (E : Left SPRAY x y t slot.val a e h h' b before out) :
   (List.Perm.of_eq (congrArg Prod.fst E.line)).trans (line_perm (ps := e.descriptor :: b.fresh) (by simp))
 
 /-- What the call leaves of the run besides its packets. -/
-theorem Left.frame (E : Left SPRAY x y t slot.val a e h h' b before out) (table : x.hosts = .Table t)
+theorem Left.frame (E : Left SPRAY x y t slot.val a e h h' b before out) (table : tableOf x.hosts = some t)
     (lone : ∀ i s, i ≠ slot.val → t.states.val[i]? = some s → TcpTimeout.sends h e.descriptor.flow = true →
       ∀ g ∈ s.generators.val, g.flow ≠ e.descriptor.flow) :
     states y.hosts = (states x.hosts).set slot.val h' ∧
@@ -223,7 +223,7 @@ theorem Left.rest (E : Left SPRAY x y t slot.val a e h h' b before out)
 
 /-- **The call in rows.** -/
 theorem Left.seats (E : Left SPRAY x y t slot.val a e h h' b before out)
-    (real : Real (hostStorage sentBits) x) (table : x.hosts = .Table t)
+    (real : Real (hostStorage sentBits) x) (table : tableOf x.hosts = some t)
     (lone : ∀ i s, i ≠ slot.val → t.states.val[i]? = some s → TcpTimeout.sends h e.descriptor.flow = true →
       ∀ g ∈ s.generators.val, g.flow ≠ e.descriptor.flow)
     (stored : packets x a.payload.val = some e) (mark : Bool) :
@@ -281,7 +281,7 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
       ∃ blank, blank.val = [] ∧
         scalar.host.TransitionState.host_packet_arrival SPRAY x n a blank = ok (.Ok (), y, out))
     (moded : SPRAY = true → net.spray.isSome = true) (charted : SPRAY = true → ∀ plan, net.spray = some plan → Charted plan)
-    (tabled : ∀ {x s}, reached x s → ∃ t, x.hosts = .Table t)
+    (tabled : ∀ {x s}, reached x s → ∃ t, tableOf x.hosts = some t)
     (lone : ∀ {x s} {i j : Nat} {h k : RustTime.image.HostState} {flow}, reached x s → (states x.hosts)[i]? = some h → (states x.hosts)[j]? = some k →
       TcpTimeout.sends h flow = true → j ≠ i → ∀ g ∈ k.generators.val, g.flow ≠ flow)
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)
@@ -621,7 +621,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     (dispatched : ∀ {x y n a old out}, d.ops.dispatch_into x n .HostPacketArrival a old = ok (.Ok (), y, out) →
       ∃ blank, blank.val = [] ∧
         scalar.host.TransitionState.host_packet_arrival false x n a blank = ok (.Ok (), y, out))
-    (tabled : ∀ {x s}, reached x s → ∃ t, x.hosts = .Table t)
+    (tabled : ∀ {x s}, reached x s → ∃ t, tableOf x.hosts = some t)
     (lone : ∀ {x s} {i j : Nat} {h k : RustTime.image.HostState} {flow}, reached x s → (states x.hosts)[i]? = some h → (states x.hosts)[j]? = some k →
       TcpTimeout.sends h flow = true → j ≠ i → ∀ g ∈ k.generators.val, g.flow ≠ flow)
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)

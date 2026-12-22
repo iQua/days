@@ -130,7 +130,7 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 /-- The host of a node, as `TransitionState::host_state` reads it. -/
 private theorem host_read {x : Rust} {node : RustTime.image.NodeDescriptor} {t : scalar.HostTables} {h : RustTime.image.HostState}
     {r : core.result.Result RustTime.image.HostState scalar.ExecutionError}
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (stateAt : t.states.val[node.state_slot.val]? = some h)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (stateAt : t.states.val[node.state_slot.val]? = some h)
     (run : scalar.TransitionState.host_state x node = ok r) : r = .Ok h := by
   unfold scalar.TransitionState.host_state at run
   obtain ⟨r0, slot, run⟩ := bound run
@@ -168,7 +168,7 @@ def PairRuns (HPCC SPRAY : Bool) (h : RustTime.image.HostState) (x y : Rust) (no
 /-- **The shipped dispatcher**: the packet of the timer chooses the handler. -/
 theorem paced {HPCC SPRAY : Bool} {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : Raw} {before out : Children} {t : scalar.HostTables}
     {h : RustTime.image.HostState} {e : StoreSpec.Entry RustTime.image.PacketDescriptor}
-    (real : Real (hostStorage sentBits) x) (table : x.hosts = .Table t) (stateAt : t.states.val[node.state_slot.val]? = some h)
+    (real : Real (hostStorage sentBits) x) (table : tableOf x.hosts = some t) (stateAt : t.states.val[node.state_slot.val]? = some h)
     (stored : packets x a.payload.val = some e)
     (flagged : x.has_selective_roce = false → ∀ s ∈ states x.hosts, s.roce_selective = none)
     (apart : HPCC = true → x.has_selective_roce = false) (single : HPCC = true → SPRAY = false)
@@ -382,7 +382,7 @@ theorem spray_pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SP
     (nodes : net.nodes.val.length = image.nodes.length) (small : ∀ m ∈ image.nodes, m.id < image.nodes.length)
     (routes : Routes d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer HPCC SPRAY))
     (unmixed : HPCC = true → net.host_states.val.any (·.roce_selective.isSome) = false)
-    (tabled : ∀ {x s}, reached x s → ∃ t, x.hosts = .Table t)
+    (tabled : ∀ {x s}, reached x s → ∃ t, tableOf x.hosts = some t)
     (tokens : ∀ {x s} {a : Raw}, reached x s → project fix.marks a ∈ s.pending → a.kind = .PacingTimer →
       (image.packetIdentity a.payload.val).kind = .rocePacingTimer →
       ∃ e, packets x a.payload.val = some e ∧ Token HPCC e.descriptor.kind)
@@ -608,7 +608,7 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC : Bool} 
     (nodes : net.nodes.val.length = image.nodes.length) (small : ∀ m ∈ image.nodes, m.id < image.nodes.length)
     (routes : Routes d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer HPCC false))
     (unmixed : HPCC = true → net.host_states.val.any (·.roce_selective.isSome) = false)
-    (tabled : ∀ {x s}, reached x s → ∃ t, x.hosts = .Table t)
+    (tabled : ∀ {x s}, reached x s → ∃ t, tableOf x.hosts = some t)
     (tokens : ∀ {x s} {a : Raw}, reached x s → project fix.marks a ∈ s.pending → a.kind = .PacingTimer →
       (image.packetIdentity a.payload.val).kind = .rocePacingTimer →
       ∃ e, packets x a.payload.val = some e ∧ Token HPCC e.descriptor.kind)
