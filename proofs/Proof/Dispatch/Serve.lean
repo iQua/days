@@ -300,6 +300,22 @@ theorem Serves.keys (call : Serves image port h n a mark input seq rows req r) :
   · obtain ⟨_, rfl⟩ := call; simp [ObservationRecordsUseEventKey, idleFrame]
   · obtain ⟨s, d, arr, next, _, _, rfl⟩ := call; simp [ObservationRecordsUseEventKey, serveFrame]
 
+/-- **A ready token chooses the packet that goes into service**, and says so. -/
+theorem Serves.decided (call : Serves image port h n a mark input seq rows req r) :
+    Decided image n (wire a mark) input r := by
+  obtain ⟨p, q, marks, _, _, ready, _, _, _, rfl, _, _, _, call⟩ := call
+  split at call
+  · obtain ⟨_, rfl⟩ := call
+    exact ⟨by simp [idleFrame], fun packet => by simp [SelectionIntroduced, idleFrame],
+      by simp [ServiceDecisionChildrenMatch, idleFrame]⟩
+  · obtain ⟨s, d, arr, next, one, _, rfl⟩ := call
+    obtain rfl := one.parent
+    refine ⟨by simp [serveFrame, wire, ready, kind], fun packet => ?_, ?_⟩
+    · simp [SelectionIntroduced, serveFrame]
+    · have lane := one.routed.lane
+      simp [ServiceDecisionChildrenMatch, serveFrame, servicePair, Service.done, Service.arrival, Recorded.wire,
+        wire, kind, lane]
+
 theorem Serves.returned (call : Serves image port h n a mark input seq rows req r) :
     ∃ blank last out, Returned (Serves image port) n a mark input r
       ⟨h, seq, blank, rows, last, out, req⟩ := by
@@ -389,6 +405,18 @@ theorem Serves.later (call : Serves image port h n a mark (s.localState n) seq r
     · change _ ≤ d.val; omega
     · obtain rfl := List.mem_singleton.mp mem
       change _ ≤ arr.val; omega
+
+/-- **A service sets no timer.** -/
+theorem Serves.untimed (call : Serves image port h n a mark (s.localState n) seq rows req r) :
+    ∀ c ∈ r.children, c.kind ≠ .pacingTimer := by
+  obtain ⟨_, _, _, ⟨none, _⟩ | ⟨i, v, d, arr, next, rfl, _, _, _, children, _⟩⟩ := call.shape
+  · intro c mem; rw [none] at mem; cases mem
+  · intro c mem
+    rw [children] at mem
+    rcases List.mem_cons.mp mem with rfl | mem
+    · simp [Service.done, Recorded.wire, wire, kind]
+    · obtain rfl := List.mem_singleton.mp mem
+      simp [Service.arrival, Recorded.wire, wire, kind]
 
 /-- **Where the packet goes.** `course` lists the LPs of each packet's route. -/
 theorem Serves.travels (course : Course)

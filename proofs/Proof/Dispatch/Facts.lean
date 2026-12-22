@@ -21,12 +21,24 @@ def forward (kind : image.PacketKind) : Bool :=
   | .ok b => b
   | _ => false
 
-/-- Whether packets of this kind go over links. PFC frames, credit returns and
-    stage notifications have lanes of their own, and a pacing token stays at its
-    LP. -/
-def travels : image.PacketKind → Bool
-  | .Pfc _ | .CreditReturn _ | .StageNotify | .RocePacingTimer => false
-  | _ => true
+/-- The model's kind of a packet. A credit return is a control frame of its link, and
+    each timer token has the pinned kind. Header fields that a transmission may
+    stamp are left out. -/
+def kindOf : image.PacketKind → PacketKind
+  | .Data | .TcpData _ | .RoceData _ | .SwiftData _ | .HpccData _ => .data
+  | .Pfc h => .pfc ⟨h.controlled_link.val, h.priority.val, h.pause⟩
+  | .CreditReturn h => .pfc ⟨h.controlled_link.val, 0, false⟩
+  | .RocePacingTimer | .SwiftPacingTimer | .SwiftDrainTimer | .HpccPacingTimer => .rocePacingTimer
+  | .StageNotify => .stageNotify
+  | .Feedback | .TcpAck _ | .DcqcnCnp _ | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _
+  | .RoceSelectiveNack _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ | .HpccAck _
+  | .HpccNack _ => .feedback
+
+theorem data_kind (k : image.PacketKind) : image.PacketKind.is_data k = ok (decide (kindOf k = .data)) := by
+  cases k <;> simp [kindOf, image.PacketKind.is_data]
+
+theorem forward_kind (k : image.PacketKind) : forward k = decide (kindOf k = .data) := by
+  unfold forward; rw [data_kind]; rfl
 
 /-- The path that the run decodes for a packet. Without spraying there is none. -/
 def decodes (SPRAY : Bool) (x : Rust) (packet : image.PacketDescriptor) : Result (Option spray.DecodedPath) :=
@@ -69,6 +81,64 @@ theorem decoded_sprays {SPRAY : Bool} {x : scalar.TransitionState} {packet : ima
   unfold sprays forward
   rw [data, plan]
   simp only [Result.match.ok, Bool.true_and, Option.any_some, at', routed]
+
+/-! ## The senders -/
+
+/-- The sender records of the hosts, by state slot. -/
+def senders (x : Rust) : List (List image.FlowGeneratorState) :=
+  (states x.hosts).map fun s => s.generators.val
+
+/-- A sender that is done: all its data is acknowledged. `Stopped` does not suffice. An
+    ACK can shorten the packet gap of a stopped Swift sender, which then sends again. -/
+def Idle (sender : image.FlowGeneratorState) : Prop := sender.next_emission.status = .Finished
+
+/-- **A sender that is done in `a` is done in `b`.** With `a` the senders of the image,
+    a flow whose data the validator did not count never starts to send. -/
+def Resting (a b : List (List image.FlowGeneratorState)) : Prop :=
+  ∀ {slot i : Nat} {l : List image.FlowGeneratorState} {g : image.FlowGeneratorState},
+    a[slot]? = some l → l[i]? = some g → Idle g →
+      ∃ l' g', b[slot]? = some l' ∧ l'[i]? = some g' ∧ g'.flow = g.flow ∧ Idle g'
+
+theorem Resting.refl (a : List (List image.FlowGeneratorState)) : Resting a a :=
+  fun at' here idle => ⟨_, _, at', here, rfl, idle⟩
+
+/-- A call that writes the senders of one host owes the fact for that host. -/
+theorem Resting.set {a b : List (List image.FlowGeneratorState)} (rest : Resting a b) {slot : Nat}
+    {old new : List image.FlowGeneratorState} (at' : b[slot]? = some old)
+    (keeps : ∀ (i : Nat) (g : image.FlowGeneratorState), old[i]? = some g → Idle g →
+      ∃ g' : image.FlowGeneratorState, new[i]? = some g' ∧ g'.flow = g.flow ∧ Idle g') :
+    Resting a (b.set slot new) := by
+  intro slot' i l g was here idle
+  obtain ⟨l', g', now, there, flow, idle'⟩ := rest was here idle
+  by_cases eq : slot = slot'
+  · subst eq
+    obtain rfl := Option.some.inj (at'.symm.trans now)
+    obtain ⟨g2, there, flow', idle'⟩ := keeps i g' there idle'
+    exact ⟨new, g2, by rw [List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1], there,
+      flow'.trans flow, idle'⟩
+  · exact ⟨l', g', by rw [List.getElem?_set_ne eq]; exact now, there, flow, idle'⟩
+
+/-- The host rows hold the senders. -/
+theorem senders_rows (bits : SentBits) (x : Rust) :
+    senders x = (hosts bits x).map fun R => R.rest.state.generators.val := by
+  unfold senders hosts
+  refine List.ext_getElem? fun j => ?_
+  simp only [List.getElem?_map, List.getElem?_mapIdx, Option.map_map]
+  rfl
+
+/-- A call that writes one host row and keeps its senders keeps all senders. -/
+theorem senders_kept {bits : SentBits} {x y : Rust} {slot : Nat} {R N : Row Kept}
+    (old : (hosts bits x)[slot]? = some R) (own : hosts bits y = (hosts bits x).set slot N)
+    (same : N.rest.state.generators = R.rest.state.generators) : senders y = senders x := by
+  rw [senders_rows bits, senders_rows bits, own, List.map_set, same]
+  refine List.ext_getElem? fun j => ?_
+  rw [List.getElem?_set]
+  split
+  · rename_i eq
+    subst eq
+    obtain ⟨inside, rfl⟩ := List.getElem?_eq_some_iff.mp old
+    simp [inside]
+  · rfl
 
 /-! ## The HPCC record of a packet -/
 
@@ -132,16 +202,20 @@ def counters (payloads : RoleState (family (Role H)) .host → Nat) : Counter (f
   | .host, st => payloads st
   | .switch, st => st.privateState.cursor
 
-/-- What the run fixes of a stored packet. The CE bit is not among it, nor is a
-    header field, because a later transmission may stamp it. -/
+/-- What the run fixes of a stored packet, which is all that the model image says of
+    it. The CE bit is not among it, nor is a header field, because a later
+    transmission may stamp it. -/
 structure Facts where
   size : U64
   flow : event.FlowId
-  data : Bool
-  travels : Bool
+  kind : PacketKind
+
+/-- Whether the packet goes over links. PFC frames, credit returns and stage
+    notifications have lanes of their own, and a timer token stays at its LP. -/
+def Facts.travels (t : Facts) : Prop := t.kind.deliveryLane = some .service
 
 def factsOf (packet : RustTime.image.PacketDescriptor) : Facts :=
-  ⟨packet.size_bytes, packet.flow, forward packet.kind, travels packet.kind⟩
+  ⟨packet.size_bytes, packet.flow, kindOf packet.kind⟩
 
 /-- The path of a stored packet, `some none` if it needs none. A packet of a
     sprayed flow has no choice until it is injected. -/
@@ -167,10 +241,11 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
     (payloads : RoleState (family (Role H)) .host → Nat) :
     Reads (family (Role H)) Rust Facts (Option Hops) (Option spray.DecodedPath) where
   timers x := x.superseded_timers.val
-  still x := x.image = net ∧ Choosing x
+  still x := x.image = net ∧ Choosing x ∧
+    Resting (net.host_states.val.map fun s => s.generators.val) (senders x)
   mark y p := (packets y p).any fun e => e.descriptor.ecn_marked
   identity y p := (packets y p).map fun e => factsOf e.descriptor
-  queued t := t.travels = true
+  queued t := t.travels
   fits := fits
   chosen := chosenPath SPRAY
   stored {x p} chosen := by
@@ -186,17 +261,20 @@ structure Alike (d d' : RustTime.image.PacketDescriptor) : Prop where
   id : d.id = d'.id
   size : d.size_bytes = d'.size_bytes
   flow : d.flow = d'.flow
-  data : RustTime.image.PacketKind.is_data d.kind = RustTime.image.PacketKind.is_data d'.kind
-  travels : travels d.kind = HostArm.travels d'.kind
+  kind : kindOf d.kind = kindOf d'.kind
 
-theorem Alike.refl (d : RustTime.image.PacketDescriptor) : Alike d d := ⟨rfl, rfl, rfl, rfl, rfl⟩
+theorem Alike.refl (d : RustTime.image.PacketDescriptor) : Alike d d := ⟨rfl, rfl, rfl, rfl⟩
+
+theorem Alike.data {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') :
+    RustTime.image.PacketKind.is_data d.kind = RustTime.image.PacketKind.is_data d'.kind := by
+  rw [data_kind, data_kind, alike.kind]
 
 theorem Alike.forward {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') :
     forward d.kind = HostArm.forward d'.kind := by
   unfold HostArm.forward; rw [alike.data]
 
 theorem Alike.facts {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') : factsOf d = factsOf d' := by
-  unfold factsOf; rw [alike.size, alike.flow, alike.forward, alike.travels]
+  unfold factsOf; rw [alike.size, alike.flow, alike.kind]
 
 theorem Alike.path {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') (z : Rust) :
     scalar.TransitionState.spray_decoded_data_path z d = scalar.TransitionState.spray_decoded_data_path z d' := by
@@ -231,11 +309,12 @@ variable {image : SimulationImage (family (Role H))} {s : MachineState (family (
   {e : Event} {r : TransitionResult (family (Role H)) n.kind}
 
 /-- **`Stores` for a call that creates no packet and queues none.** It keeps the
-    image, the paths and the descriptors of the stored packets. `records` is the
+    image, the senders, the paths and the descriptors of the stored packets. `records` is the
     field of `Stores`. A call that writes no record proves it with `fun _ _ _ => .inl rfl`. -/
 theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
     {payloads : RoleState (family (Role H)) .host → Nat}
-    (still : (reads (H := H) SPRAY net fits payloads).still x) (same : y.image = x.image) (paths : KeepsPaths x y)
+    (still : (reads (H := H) SPRAY net fits payloads).still x) (same : y.image = x.image)
+    (quiet : senders y = senders x) (paths : KeepsPaths x y)
     (inv : StoreProof.StoreInv StoreProof.payloadOf y.packets)
     (old : ∀ p e', packets y p = some e' → ∃ e, packets x p = some e ∧ Alike e'.descriptor e.descriptor)
     (grows : counters payloads (s.localState n) ≤ counters payloads r.nextState)
@@ -249,12 +328,12 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
     obtain ⟨e', stored, rfl⟩ := Option.map_eq_some_iff.mp now
     obtain ⟨e, before, alike⟩ := old p e' stored
     exact .inl (Option.map_eq_some_iff.mpr ⟨e, before, alike.facts.symm⟩)
-  still := ⟨same.trans still.1, paths.choosing still.2⟩
+  still := ⟨same.trans still.1, paths.choosing still.2.1, quiet ▸ still.2.2⟩
   chosen p w chose stored := by
     obtain ⟨t, now⟩ := Option.ne_none_iff_exists'.mp stored
     obtain ⟨e', now, _⟩ := Option.map_eq_some_iff.mp now
     obtain ⟨e, before, alike⟩ := old p e' now
-    exact (chosen_kept same still.2 paths inv before now alike).trans chose
+    exact (chosen_kept same still.2.1 paths inv before now alike).trans chose
   queued p waiting := .inl (waits p waiting)
   records := records
 

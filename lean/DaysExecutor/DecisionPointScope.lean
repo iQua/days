@@ -9,23 +9,27 @@ theorem committedServiceMultiplicityCounterexamples_proved :
   exact ⟨committedServiceDuplicatorCheck_true,
     committedServicePartialEraserCheck_true⟩
 
-theorem decisionPointScope_proved
+/-- **Every packet that goes into service was chosen by its ready token.** The trace
+names it, and its completion and its arrival carry it. The proof uses three parts of
+`CompleteActualServiceStartDiscipline`. It does not need a choice that ignores the
+private state: a port keeps its queue, credits and scheduler there. -/
+theorem serviceDecision_of_trace
     (image : SimulationImage State)
-    (transition : TransitionRelation State) :
-    DecisionPointScope image transition := by
-  refine
-    ⟨fun service =>
-      ⟨roundSerializability_core image transition,
-        runComposition_proved image transition, ?_⟩,
-      reachableEagerSelectionCountermodel_proved,
-      privatePayloadSmugglerCountermodel_structural,
-      committedServiceErasurePreemptorCountermodel_structural,
-      committedServiceMultiplicityCounterexamples_proved⟩
+    (transition : TransitionRelation State)
+    (once : ActualServiceStartDiscipline transition)
+    (complete : ServiceDecisionTraceComplete transition)
+    (carried : ServiceDecisionEmissionsMatch image transition) :
+    ∀ node event state result,
+      transition node event state result →
+      ∀ packet, SelectionIntroduced state result.nextState packet →
+        event.kind = .txReady ∧
+        result.decisions.map ServiceDecision.packet = [packet] ∧
+        ServiceDecisionChildrenMatch image result := by
   intro node event state result hstep packet hcommit
   obtain ⟨decision, hmem, hpacket⟩ :=
-    (service.2.1 node event state result hstep packet).mp hcommit
-  obtain ⟨hlen, hstart⟩ := service.1 node event state result hstep
-  refine ⟨(hstart decision hmem).1, ?_, service.2.2.2.1 node event state result hstep⟩
+    (complete node event state result hstep packet).mp hcommit
+  obtain ⟨hlen, hstart⟩ := once node event state result hstep
+  refine ⟨(hstart decision hmem).1, ?_, carried node event state result hstep⟩
   cases h : result.decisions with
   | nil => simp [h] at hmem
   | cons head tail =>
@@ -33,6 +37,19 @@ theorem decisionPointScope_proved
       subst tail
       have heq : decision = head := by simpa [h] using hmem
       simp [← heq, hpacket]
+
+theorem decisionPointScope_proved
+    (image : SimulationImage State)
+    (transition : TransitionRelation State) :
+    DecisionPointScope image transition :=
+  ⟨fun ⟨once, complete, _, carried, _⟩ =>
+      ⟨roundSerializability_core image transition,
+        runComposition_proved image transition,
+        serviceDecision_of_trace image transition once complete carried⟩,
+    reachableEagerSelectionCountermodel_proved,
+    privatePayloadSmugglerCountermodel_structural,
+    committedServiceErasurePreemptorCountermodel_structural,
+    committedServiceMultiplicityCounterexamples_proved⟩
 
 /-- The three-round FIFO execution satisfies the service contract and commits packet 12.
 This exercises the conditional's conclusion on a nonempty decision trace. -/
