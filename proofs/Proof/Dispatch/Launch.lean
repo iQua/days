@@ -23,7 +23,6 @@ structure Passed (im : Image) (via : Wiring.Choices) : Prop where
   packets : (im.initial_packets.val.map (·.id.val)).Nodup
   nodes : ∀ (i : Nat) (d : image.NodeDescriptor), im.nodes.val[i]? = some d → d.id.val = i
   links : ∀ j (h : j < im.links.val.length), (im.links.val[j]).id.val = j
-  apart : ∀ f ∈ im.flows.val, f.source ≠ f.target
   targets : ∀ e ∈ im.initial_events.val, e.target.val < im.nodes.val.length
   one : OneQueue im
   owners : validate.ownership.unique_payloads im.nodes.deref im.host_states.deref im.switch_states.deref
@@ -76,7 +75,7 @@ theorem Passed.positions (p : Passed im via) (h : Imports bits im c' net)
     (distinct : ∀ q, (Wiring.courseOf net im via q).Nodup) : Positions im (Wiring.courseOf net im via) := by
   obtain ⟨_, _, segment, siblings, s0, s1, places, pairs⟩ := p.places
   exact p.stands.positions (follows h p.flows) distinct p.claimed.2 p.services places p.nodes p.targets p.one pairs
-    (p.lanes.course h p.flows p.links p.apart) p.made
+    (p.lanes.course h p.flows p.links) p.made
 
 variable {H M A X Y : Type} [Ord M] {c : Containers H M A} {d : Driver A State Y} {clear : State → State}
   {fits : SwitchArm.Facts → Prop} {events : List Raw} {log : List (Visit H M State)}

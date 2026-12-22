@@ -1,5 +1,6 @@
 import Proof.Dispatch.ArrivalArm
 import Proof.Dispatch.Assembly
+import Proof.Dispatch.Restart
 import Proof.Dispatch.TcpTimeoutArm
 
 /-! # What the accepted image says to all arms
@@ -29,6 +30,8 @@ structure Accepted (r : Setting HeapT M A Y) : Prop where
     | .switch => r.net.switch_states.val.length
   /-- A flow has one sender in the image. -/
   one : OneSender r.net
+  /-- The timer of a queue pair carries its token. -/
+  steady : HostArm.Tokens r.image r.net
 
 /-- A sender of a state is the image's sender at the same host. -/
 theorem source_of {net : RustTime.image.SimulationImage} {x : Rust} (still : Still net x) {i : Nat}
