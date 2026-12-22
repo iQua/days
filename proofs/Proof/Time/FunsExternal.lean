@@ -82,9 +82,11 @@ def Pair.Insts.CoreCmpPartialEqPair.ne (left : core.cmp.PartialEq U U)
   let same ← Pair.Insts.CoreCmpPartialEqPair.eq left right a b
   ok (!same)
 
-/-- `?` on `None` returns `None` from the function. -/
-def core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual (T : Type v)
-    (_ : Option Never) : Result (Option T) := ok none
+/-- The caller writes through the borrow. It cannot add or remove the value. -/
+def core.option.Option.as_mut (o : Option T) : Result (Option T × (Option T → Option T)) :=
+  match o with
+  | none => ok (none, fun _ => none)
+  | some x => ok (some x, fun back => some (back.getD x))
 
 def core.option.OptionOption.flatten (o : Option (Option T)) : Result (Option T) := ok o.join
 
@@ -124,6 +126,12 @@ def alloc.vec.Vec.into_boxed_slice (A : Type u) (v : alloc.vec.Vec T) : Result (
   ok v.deref
 def alloc.vec.Vec.Insts.CoreDefaultDefault.default (T : Type v) : Result (alloc.vec.Vec T) :=
   ok (alloc.vec.Vec.new T)
+
+/-- `append` moves every element of the second vector to the end of the first. -/
+def alloc.vec.Vec.append (A : Type v) (v w : alloc.vec.Vec T) :
+    Result (alloc.vec.Vec T × alloc.vec.Vec T) := do
+  let joined ← sliceOf (v.val ++ w.val)
+  ok (⟨joined⟩, alloc.vec.Vec.new T)
 
 end Core
 

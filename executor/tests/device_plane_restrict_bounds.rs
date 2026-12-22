@@ -129,8 +129,7 @@ fn metal_attempt_kernel_buffers_are_not_restrict_qualified() {
             );
         }
     }
-    // Direct ring writes omit nine of 96 bindings. These include all five prefix-sweep
-    // buffers, the streams prefix's `stream_state`, and the streams scatter's `worklist`,
-    // `stream_state` and `stream_records`.
-    assert_eq!(pointer_count, 87, "the 12-kernel Metal ABI shape moved");
+    // Direct ring writes omit nine of 96 base bindings (87 base), plus two `#if DAYS_HPCC`-gated
+    // bindings (`tcp_state` in `days_round_control` and `hpcc_arms` in `days_round_step`).
+    assert_eq!(pointer_count, 89, "the 12-kernel Metal ABI shape moved");
 }

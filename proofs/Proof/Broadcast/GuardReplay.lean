@@ -142,14 +142,16 @@ theorem completion {r : Row} (c : Carries r .broadcast) :
   simp [isCompletion, isInboundCompletion, ht, ha, hp]
 
 /-- Without a local completion, a ring or all-to-all entry must name
-an observed broadcast transfer to this host. The common group checks
+an observed broadcast or NVLS multicast transfer to this host. The common group checks
 also require the other channels and their full byte sum. -/
 theorem terminal_evidence {r : Row} {ls : EntryLookups}
     (empty : r.localPredecessors = [])
     (succ : r.algorithm.any (fun a => a.isRing || a == .allToAll) = true)
     (ok : checkEntryPredecessors ls r = .ok ()) :
     ∃ id ∈ r.inboundPredecessors, ∃ src, ls.flow? id = some src ∧
-      src.algorithm = some .broadcast ∧ src.targetNode = r.nodeId := by
+      (src.algorithm = some .broadcast ∨
+       src.algorithm = some .nvlsAllReduce ∧ src.collectivePhase = some .broadcast) ∧
+      src.targetNode = r.nodeId := by
   have need : (r.localPredecessors.isEmpty &&
       r.algorithm.any (fun a => a.isRing || a == .allToAll)) = true := by simp [empty,succ]
   rw [checkEntryPredecessors, ite_eq_left need, RecursiveGuard.require_then] at ok

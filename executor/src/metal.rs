@@ -14,12 +14,14 @@ use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_foundation::NSString;
+use objc2_foundation::{NSArray, NSString};
 use objc2_metal::{
     MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
-    MTLComputeCommandEncoder, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDataType,
-    MTLDevice, MTLDispatchType, MTLFunctionConstantValues, MTLGPUFamily, MTLLibrary,
-    MTLResourceOptions, MTLSize,
+    MTLComputeCommandEncoder, MTLComputePipelineDescriptor, MTLComputePipelineState,
+    MTLCreateSystemDefaultDevice, MTLDataType, MTLDevice, MTLDispatchType, MTLFunction,
+    MTLFunctionConstantValues, MTLFunctionDescriptor, MTLFunctionOptions, MTLGPUFamily, MTLLibrary,
+    MTLLinkedFunctions, MTLPipelineOption, MTLResourceOptions, MTLSize, MTLVisibleFunctionTable,
+    MTLVisibleFunctionTableDescriptor,
 };
 
 use crate::device_capacity::{ChannelCapacityFloors, ChannelFaults};
@@ -100,9 +102,26 @@ const DEFAULT_ROUNDS_PER_COMMAND_BUFFER: usize = MAX_ENCODED_PAIRS_PER_COMMAND_B
 const MAX_COMMAND_BUFFERS: usize = 64;
 
 static METAL_DEVICE_EXECUTION: Mutex<()> = Mutex::new(());
-// Index by `credit | (selective << 1) | (spray << 2)`. Ordinary runs never compile optional libraries.
-type PipelineCache = [Mutex<Option<Arc<DirectMetal>>>; 8];
-static METAL_DIRECT: PipelineCache = [const { Mutex::new(None) }; 8];
+// Index by `(credit, selective, spray, swift, hpcc)`. Ordinary runs never compile optional
+// libraries. A spray library also compiles selective recovery. Admission refuses Swift with
+// spraying, and HPCC with selective recovery, spraying or Swift, so those slots stay empty.
+type PipelineCache = [Mutex<Option<Arc<DirectMetal>>>; 32];
+static METAL_DIRECT: PipelineCache = [const { Mutex::new(None) }; 32];
+
+#[inline(always)]
+const fn pipeline_cache_slot(
+    credit: bool,
+    selective: bool,
+    spray: bool,
+    swift: bool,
+    hpcc: bool,
+) -> usize {
+    (credit as usize)
+        | ((selective as usize) << 1)
+        | ((spray as usize) << 2)
+        | ((swift as usize) << 3)
+        | ((hpcc as usize) << 4)
+}
 
 #[cfg(feature = "metal-test-hooks")]
 std::thread_local! {
@@ -490,6 +509,8 @@ const PARAM_ROCE_OFFSET: usize = 33;
 /// The test-hook high-water words follow it.
 const PARAM_STAGE_OFFSET: usize = 34;
 const PARAM_SPRAY_OFFSET: usize = 40;
+/// HPCC region offset in `tcp_state`. It shares the spray word, because no image has both.
+const PARAM_HPCC_OFFSET: usize = PARAM_SPRAY_OFFSET;
 const PARAM_ROUND_THREADS: usize = 30;
 
 const CONTROL_ERROR: usize = 0;
@@ -971,7 +992,11 @@ pub fn run_metal_with_observations<'image>(
     let credit = crate::device_pfc::image_has_credit(img);
     let selective = img.has_selective_roce();
     let spray = img.has_spray();
-    MetalExecutor::cached(credit, selective, spray)?.run_with_observations(
+    let swift = crate::device_mechanism::mechanism_flags(img)
+        & crate::device_mechanism::MECHANISM_SWIFT
+        != 0;
+    let hpcc = crate::device_hpcc::image_has_hpcc(img);
+    MetalExecutor::cached(credit, selective, spray, swift, hpcc)?.run_with_observations(
         run_image,
         exclusive_horizon_ns,
         config,
@@ -1001,13 +1026,32 @@ impl MetalExecutor {
     /// Only the first successful call pays for initialization.
     /// Cache hits report zero initialization times.
     pub fn new() -> Result<Self, MetalError> {
-        Self::cached(false, false, false)
+        Self::cached(false, false, false, false, false)
     }
 
-    fn cached(credit: bool, selective: bool, spray: bool) -> Result<Self, MetalError> {
+    /// Selects the cached library matching `image`'s link-control, recovery, spraying and HPCC
+    /// features so CLI runs do not compile unused Metal libraries up front.
+    pub fn for_image(image: &SimulationImage) -> Result<Self, MetalError> {
+        Self::cached(
+            crate::device_pfc::image_has_credit(image),
+            image.has_selective_roce(),
+            image.has_spray(),
+            crate::device_mechanism::mechanism_flags(image)
+                & crate::device_mechanism::MECHANISM_SWIFT
+                != 0,
+            crate::device_hpcc::image_has_hpcc(image),
+        )
+    }
+
+    fn cached(
+        credit: bool,
+        selective: bool,
+        spray: bool,
+        swift: bool,
+        hpcc: bool,
+    ) -> Result<Self, MetalError> {
         let selective = selective || spray;
-        let slot = usize::from(credit) | (usize::from(selective) << 1) | (usize::from(spray) << 2);
-        let mut cached = METAL_DIRECT[slot]
+        let mut cached = METAL_DIRECT[pipeline_cache_slot(credit, selective, spray, swift, hpcc)]
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(direct) = cached.as_ref() {
@@ -1024,6 +1068,8 @@ impl MetalExecutor {
             credit,
             selective,
             spray,
+            swift,
+            hpcc,
             #[cfg(feature = "viz")]
             false,
         )?);
@@ -1339,8 +1385,12 @@ impl MetalExecutor {
                     let credit = crate::device_credit::credit_region_offset(tag).is_some();
                     let selective = image.has_selective_roce();
                     let spray = image.has_spray();
-                    let active = if credit || selective || spray {
-                        Self::cached(credit, selective, spray)?.direct
+                    let swift = crate::device_mechanism::mechanism_flags(image)
+                        & crate::device_mechanism::MECHANISM_SWIFT
+                        != 0;
+                    let hpcc = plan.hpcc_offset.is_some();
+                    let active = if credit || selective || spray || swift || hpcc {
+                        Self::cached(credit, selective, spray, swift, hpcc)?.direct
                     } else {
                         Arc::clone(&self.direct)
                     };
@@ -1607,7 +1657,9 @@ pub fn mechanism_plane_words_metal_for_testing(
         roce_region_words: if plan.params[PARAM_ROCE_OFFSET] == NONE {
             0
         } else {
-            plan.tcp_state.len() - plan.params[PARAM_ROCE_OFFSET] as usize
+            plan.swift_region
+                .map_or(plan.tcp_state.len(), |region| region.offset)
+                - plan.params[PARAM_ROCE_OFFSET] as usize
         },
         roce_receiver_rows: receiver_markers(|marker| {
             marker == crate::device_mechanism::ROCE_RECEIVER_MARKER
@@ -1732,6 +1784,7 @@ impl MetalPlan {
             roce_offset: self.params[PARAM_ROCE_OFFSET],
             stage_offset: self.params[PARAM_STAGE_OFFSET],
             spray_offset: self.params.get(PARAM_SPRAY_OFFSET).copied().unwrap_or(NONE),
+            hpcc_offset: self.hpcc_offset.map_or(NONE, |offset| offset as u64),
             receiver_offset: self.params[PARAM_RECEIVER_OFFSET],
             // `P_NODE_COUNT` and `P_FLOW_COUNT`.
             node_count: self.params[0] as usize,
@@ -1800,10 +1853,12 @@ struct MetalPlan {
     stream_records: ZeroPlane,
     scheduler_state: Vec<u64>,
     tcp_state: Vec<u64>,
+    hpcc_offset: Option<usize>,
     stream_layout: StreamLayout,
     memory_layout: MetalMemoryLayout,
     channel_stream_capacity_distribution: Vec<crate::ChannelStreamCapacityLevel>,
     orphan_packets: Vec<PacketDescriptor>,
+    swift_region: Option<crate::device_mechanism::SwiftRegionLayout>,
     round_capacity: usize,
     dispatch_capacity: usize,
 }
@@ -1824,13 +1879,18 @@ struct TcpStateLayout {
     roce_offset: Option<usize>,
     /// Stage region before the RoCE region, or `None` without stages.
     stage_offset: Option<usize>,
+    /// Optional Swift receiver and flow-scaling table region appended after RoCE.
+    swift_region: Option<crate::device_mechanism::SwiftRegionLayout>,
     /// Per-packet spraying region at the tail of `tcp_state`, or `None` on static images.
     spray_offset: Option<usize>,
+    /// HPCC INT/history region at the tail of `tcp_state`, or `None` without HPCC.
+    hpcc_offset: Option<usize>,
 }
 
 struct PreparedTcpState {
     words: Vec<u64>,
     layout: TcpStateLayout,
+    swift_scale_offsets: BTreeMap<usize, u64>,
 }
 
 impl MetalPlan {
@@ -2016,6 +2076,12 @@ impl MetalPlan {
                 // timeout (one live record under the live-state contract).
                 legacy_fel_caps[source_slot] = legacy_fel_caps[source_slot].saturating_add(2);
             }
+            if capacity_context.swift_generator(image, flow_index) {
+                // Swift owns pacing + RTO timers at the source and a single drain timer at target.
+                legacy_fel_caps[source_slot] = legacy_fel_caps[source_slot].saturating_add(2);
+                let target_slot = flow.target.0 as usize;
+                legacy_fel_caps[target_slot] = legacy_fel_caps[target_slot].saturating_add(1);
+            }
             if capacity_context.tcp_generator(image, flow_index).is_some() {
                 // TCP timeouts use the fallback heap. Each transition removes a superseded
                 // timeout before rearming, so each source flow needs one live timer slot.
@@ -2165,6 +2231,14 @@ impl MetalPlan {
                     let source = descriptor.source.0 as usize;
                     capacities[source] = capacities[source]
                         .saturating_add(crate::device_sizing::ROCE_FALLBACK_SLOTS);
+                }
+                if capacity_context.swift_generator(image, flow) {
+                    let source = descriptor.source.0 as usize;
+                    capacities[source] = capacities[source]
+                        .saturating_add(crate::device_sizing::ROCE_FALLBACK_SLOTS);
+                    let target = descriptor.target.0 as usize;
+                    capacities[target] = capacities[target]
+                        .saturating_add(crate::device_sizing::SWIFT_DRAIN_FALLBACK_SLOTS);
                 }
                 if capacity_context.tcp_generator(image, flow).is_some() {
                     let attempts = capacity_context.tcp_fallback_timer_bound(
@@ -2327,7 +2401,7 @@ impl MetalPlan {
             .len()
             .checked_mul(TCP_LEDGER_META_WORDS + TCP_RECEIVER_WORDS)
             .ok_or_else(|| MetalError::Validation("TCP metadata size overflows usize".into()))?;
-        let storage = capacity_context
+        let mut storage = capacity_context
             .tcp_storage(
                 image,
                 &flow_data_counts,
@@ -2340,11 +2414,25 @@ impl MetalPlan {
                 |_| true,
             )
             .map_err(MetalError::Validation)?;
+        let hpcc_region_plan = crate::device_hpcc::plan_hpcc_region(
+            image,
+            &queue_caps,
+            &fel_caps,
+            &streams.state.channel_caps,
+            &remote_capacities,
+            config.streams_enabled,
+        )
+        .map_err(|error| MetalError::Validation(error.to_owned()))?;
+        let hpcc_words = hpcc_region_plan.as_ref().map_or(0, |plan| plan.total_words);
+        storage.total_words = storage
+            .total_words
+            .checked_add(hpcc_words)
+            .ok_or_else(|| MetalError::Validation("TCP state plane overflows usize".into()))?;
 
         // Admit the entire upload before allocating any capacity-sized plane.
         let dimensions = crate::device_sizing::PlanDimensions {
             control: CONTROL_STORAGE_WORDS,
-            params: if image.has_spray() {
+            params: if image.has_spray() || hpcc_region_plan.is_some() {
                 PARAM_SPRAY_OFFSET + 1
             } else {
                 PARAM_STAGE_OFFSET + 1
@@ -2473,6 +2561,19 @@ impl MetalPlan {
                                     &mut generators[offset..offset + GENERATOR_WORDS],
                                 );
                             }
+                            FlowGeneratorKind::Swift(swift) => {
+                                crate::device_mechanism::encode_swift_generator(
+                                    &swift,
+                                    NONE,
+                                    &mut generators[offset..offset + GENERATOR_WORDS],
+                                );
+                            }
+                            FlowGeneratorKind::Hpcc(hpcc) => {
+                                crate::device_hpcc::encode_hpcc_generator(
+                                    &hpcc,
+                                    &mut generators[offset..offset + GENERATOR_WORDS],
+                                );
+                            }
                         }
                     }
                 }
@@ -2539,12 +2640,19 @@ impl MetalPlan {
         };
 
         for event in &image.initial_events {
-            // As in Scalar's `host_retransmission_timeout`, a RoCE timeout carries the
-            // pair's resident `RocePacingTimer` token. The other timeouts belong to TCP.
+            // As in Scalar's `host_retransmission_timeout`, a RoCE or HPCC timeout carries the
+            // pair's resident pacing token. The other timeouts belong to TCP.
             let queue_pair_token = (event.kind == EventKind::RetransmissionTimeout)
                 .then(|| initial_by_payload.get(&event.payload))
                 .flatten()
-                .filter(|token| token.kind == PacketKind::RocePacingTimer)
+                .filter(|token| {
+                    matches!(
+                        token.kind,
+                        PacketKind::RocePacingTimer
+                            | PacketKind::SwiftPacingTimer
+                            | PacketKind::HpccPacingTimer
+                    )
+                })
                 .copied();
             let packet = if event.kind == EventKind::RetransmissionTimeout {
                 queue_pair_token
@@ -2611,10 +2719,16 @@ impl MetalPlan {
         let mut tcp_state = prepare_tcp_state(
             image,
             has_stages,
+            hpcc_region_plan.as_ref(),
             &capacity_context,
             storage,
             tcp_capacity_floors,
         )?;
+        for (&flow_index, &scale_offset) in &tcp_state.swift_scale_offsets {
+            generators
+                [flow_index * GENERATOR_WORDS + crate::device_mechanism::G_SWIFT_SCALE_OFFSET] =
+                scale_offset;
+        }
         publish_live_timer_slots(
             &mut fel_meta,
             &fel_records,
@@ -2737,10 +2851,12 @@ impl MetalPlan {
             stream_records: streams.records,
             scheduler_state,
             tcp_state: tcp_state.words,
+            hpcc_offset: tcp_state.layout.hpcc_offset,
             stream_layout: streams.layout,
             memory_layout: streams.memory_layout,
             channel_stream_capacity_distribution: streams.channel_stream_capacity_distribution,
             orphan_packets,
+            swift_region: tcp_state.layout.swift_region,
             round_capacity,
             dispatch_capacity,
         };
@@ -2812,6 +2928,18 @@ fn flow_packet_counts(image: &SimulationImage) -> Result<(Vec<usize>, Vec<usize>
                 );
                 continue;
             }
+            if let FlowGeneratorKind::Swift(swift) = generator.kind {
+                data_counts[index] = data_counts[index].saturating_add(
+                    crate::device_sizing::swift_data_packet_estimate(generator, swift),
+                );
+                continue;
+            }
+            if let FlowGeneratorKind::Hpcc(hpcc) = generator.kind {
+                data_counts[index] = data_counts[index].saturating_add(
+                    crate::device_hpcc::hpcc_data_packet_estimate(image, generator, hpcc),
+                );
+                continue;
+            }
             let FlowGeneratorKind::Constant(constant) = generator.kind else {
                 let FlowGeneratorKind::Tcp(tcp) = generator.kind else {
                     unreachable!()
@@ -2872,7 +3000,9 @@ fn flow_packet_counts(image: &SimulationImage) -> Result<(Vec<usize>, Vec<usize>
             let per_packet = match generator.kind {
                 FlowGeneratorKind::Tcp(_)
                 | FlowGeneratorKind::Dcqcn(_)
-                | FlowGeneratorKind::Roce(_) => 1,
+                | FlowGeneratorKind::Roce(_)
+                | FlowGeneratorKind::Swift(_)
+                | FlowGeneratorKind::Hpcc(_) => 1,
                 FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Rate(_) => 0,
             };
             if per_packet != 0 {
@@ -2985,13 +3115,23 @@ fn add_flow_route_capacities(
             )
         }
         PacketKind::DcqcnCnp(_) => (flow.reverse_route.as_slice(), flow.source),
-        PacketKind::RoceData(_) => (flow.route.as_slice(), flow.target),
+        PacketKind::RoceData(_) | PacketKind::SwiftData(_) | PacketKind::HpccData(_) => {
+            (flow.route.as_slice(), flow.target)
+        }
         PacketKind::RoceAck(_)
         | PacketKind::RoceNack(_)
         | PacketKind::RoceSelectiveAck(_)
-        | PacketKind::RoceSelectiveNack(_) => (flow.reverse_route.as_slice(), flow.source),
-        PacketKind::RocePacingTimer => {
-            unreachable!("the zero-byte RoCE pacing token is never routed")
+        | PacketKind::RoceSelectiveNack(_)
+        | PacketKind::SwiftAck(_)
+        | PacketKind::SwiftNack(_)
+        | PacketKind::SwiftResourceNack(_)
+        | PacketKind::HpccAck(_)
+        | PacketKind::HpccNack(_) => (flow.reverse_route.as_slice(), flow.source),
+        PacketKind::RocePacingTimer
+        | PacketKind::SwiftPacingTimer
+        | PacketKind::SwiftDrainTimer
+        | PacketKind::HpccPacingTimer => {
+            unreachable!("zero-byte RoCE, Swift and HPCC timer tokens are never routed")
         }
         PacketKind::StageNotify => {
             unreachable!("a stage notify crosses its host pair's lane, never a flow route")
@@ -3741,6 +3881,16 @@ fn derived_transition_bound(
                     image, generator, roce,
                 ))
                 .saturating_add(1)),
+            FlowGeneratorKind::Swift(swift) => Ok(bound
+                .saturating_add(crate::device_mechanism::swift_transition_bound(
+                    image, generator, swift,
+                ))
+                .saturating_add(1)),
+            FlowGeneratorKind::Hpcc(hpcc) => Ok(bound
+                .saturating_add(crate::device_hpcc::hpcc_transition_bound(
+                    image, generator, hpcc,
+                ))
+                .saturating_add(1)),
             FlowGeneratorKind::Tcp(tcp) => {
                 tcp_execution = tcp_execution.saturating_add(
                     crate::device_sizing::tcp_execution_transition_bound(
@@ -3873,6 +4023,7 @@ fn encode_tcp_generator(tcp: crate::TcpGenerator, row: &mut [u64]) {
 fn prepare_tcp_state(
     image: &SimulationImage,
     has_stages: bool,
+    hpcc_region_plan: Option<&crate::device_hpcc::HpccRegionPlan>,
     capacity_context: &PlannerCapacityContext,
     storage: crate::planner_capacity::TcpStorage,
     tcp_capacity_floors: &crate::device_capacity::TcpCapacityFloors,
@@ -3955,12 +4106,27 @@ fn prepare_tcp_state(
         }
     }
     debug_assert_eq!(next.max(1), storage.packed_words);
-    // Append stages first so the RoCE region remains at the end of `tcp_state`.
+    // Append stages, then RoCE, then Swift receiver records and flow-scaling tables, or HPCC INT
+    // and history state.
     let stage_offset = crate::device_stage::append_stage_region(image, has_stages, &mut words)
         .map_err(|error| MetalError::Validation(error.into()))?;
     let roce_offset =
         crate::device_mechanism::append_roce_region(image, receiver_offset, &mut words);
+    let mut swift_scale_offsets = BTreeMap::new();
+    let swift_region = crate::device_mechanism::append_swift_region(
+        image,
+        receiver_offset,
+        &mut words,
+        &mut swift_scale_offsets,
+    );
     let spray_offset = crate::device_spray::append_spray_region(image, &mut words);
+    let hpcc_offset = match hpcc_region_plan {
+        Some(plan) => Some(
+            crate::device_hpcc::append_hpcc_region(plan, image, &mut words)
+                .map_err(|error| MetalError::Validation(error.into()))?,
+        ),
+        None => None,
+    };
     Ok(PreparedTcpState {
         words,
         layout: TcpStateLayout {
@@ -3968,8 +4134,11 @@ fn prepare_tcp_state(
             ledger_meta_offset,
             roce_offset,
             stage_offset,
+            swift_region,
             spray_offset,
+            hpcc_offset,
         },
+        swift_scale_offsets,
     })
 }
 
@@ -4045,15 +4214,26 @@ fn encode_packet_metadata(kind: PacketKind, words: &mut [u64]) {
             words[1] = header.credits;
         }
         PacketKind::DcqcnCnp(header) => words[0] = header.trigger_payload.0,
-        PacketKind::RocePacingTimer | PacketKind::StageNotify => {}
+        PacketKind::RocePacingTimer
+        | PacketKind::HpccPacingTimer
+        | PacketKind::StageNotify
+        | PacketKind::SwiftPacingTimer
+        | PacketKind::SwiftDrainTimer => {}
         PacketKind::RoceData(header) => {
             words[0] = header.psn;
             words[1] = header.sent_time_ns;
             words[2] = u64::from(header.retransmission);
         }
+        PacketKind::HpccData(header) => {
+            words[0] = header.psn;
+            words[1] = header.sent_time_ns;
+            words[2] = crate::device_hpcc::hpcc_data_meta2(header);
+        }
         PacketKind::RoceAck(header)
         | PacketKind::RoceNack(header)
-        | PacketKind::RoceSelectiveNack(header) => {
+        | PacketKind::RoceSelectiveNack(header)
+        | PacketKind::HpccAck(header)
+        | PacketKind::HpccNack(header) => {
             words[0] = header.acknowledgment;
             words[1] = header.echoed_sent_time_ns;
             words[2] = crate::device_mechanism::roce_ack_size_echo_word(header);
@@ -4062,6 +4242,18 @@ fn encode_packet_metadata(kind: PacketKind, words: &mut [u64]) {
             words[0] = header.acknowledgment;
             words[1] = header.sack_bitmap;
             words[2] = crate::device_mechanism::roce_selective_ack_meta2(header);
+        }
+        PacketKind::SwiftData(header) => {
+            words[0] = header.psn;
+            words[1] = header.t1_ns;
+            words[2] = crate::device_mechanism::swift_data_flags_word(header);
+        }
+        PacketKind::SwiftAck(header)
+        | PacketKind::SwiftNack(header)
+        | PacketKind::SwiftResourceNack(header) => {
+            words[0] = header.acknowledgment;
+            words[1] = header.t1_ns;
+            words[2] = header.meta;
         }
     }
 }
@@ -4320,7 +4512,9 @@ impl SharedBuffer {
 struct MetalBuffers {
     planes: Vec<SharedBuffer>,
     tcp_state: SharedBuffer,
+    hpcc_offset: Option<usize>,
     orphan_packets: Vec<PacketDescriptor>,
+    swift_region: Option<crate::device_mechanism::SwiftRegionLayout>,
     node_count: usize,
     /// Lowered-image policy: false only for streams + Summary observations.
     finalize_sweep_required: bool,
@@ -4368,9 +4562,10 @@ fn release_planes(planes: &mut [Option<SharedBuffer>], indices: &[usize]) {
 }
 
 impl MetalBuffers {
-    fn new(device: &ProtocolObject<dyn MTLDevice>, plan: MetalPlan) -> Result<Self, MetalError> {
-        #[cfg(feature = "metal-test-hooks")]
-        let mut plan = plan;
+    fn new(
+        device: &ProtocolObject<dyn MTLDevice>,
+        mut plan: MetalPlan,
+    ) -> Result<Self, MetalError> {
         #[cfg(feature = "metal-test-hooks")]
         let dominant_arena_diagnostics = {
             let initial_stream_high_water = plan.stream_state[..plan
@@ -4438,17 +4633,24 @@ impl MetalBuffers {
                 merge_audit_offset,
             }
         };
+        let hpcc_offset = plan.hpcc_offset;
+        if let Some(offset) = hpcc_offset {
+            plan.params.resize(PARAM_HPCC_OFFSET, NONE);
+            plan.params.push(offset as u64);
+        }
         let round_capacity = plan.round_capacity;
         let dispatch_capacity = plan.dispatch_capacity;
         let orphan_packets = plan.orphan_packets;
+        let swift_region = plan.swift_region;
         let stream_layout = plan.stream_layout;
         let memory_layout = plan.memory_layout;
         let channel_stream_capacity_distribution = plan.channel_stream_capacity_distribution;
         let node_count = plan.params[0] as usize;
-        let finalize_sweep_required = crate::device_sizing::finalize_sweep_required(
-            plan.params[8] != 0,
-            plan.params[14] != 0,
-        );
+        let finalize_sweep_required = hpcc_offset.is_some()
+            || crate::device_sizing::finalize_sweep_required(
+                plan.params[8] != 0,
+                plan.params[14] != 0,
+            );
         let tcp_state = SharedBuffer::new(device, plan.tcp_state)?;
         // Upload populated planes and let the device clear the rest.
         let host = PlaneSource::Host;
@@ -4492,7 +4694,9 @@ impl MetalBuffers {
         Ok(Self {
             planes,
             tcp_state,
+            hpcc_offset,
             orphan_packets,
+            swift_region,
             node_count,
             finalize_sweep_required,
             stream_layout,
@@ -4724,18 +4928,45 @@ impl MetalBuffers {
         } else {
             None
         };
-        let spray_region =
-            if params.len() > PARAM_SPRAY_OFFSET && params[PARAM_SPRAY_OFFSET] != NONE {
-                let base = params[PARAM_SPRAY_OFFSET] as usize;
-                let words = crate::device_spray::spray_region_words(image).ok_or_else(|| {
-                    MetalError::Validation("spray region size overflows usize".into())
-                })?;
-                let range = metadata_region(tcp_state.words, base, words, "spray region")
-                    .map_err(compaction_error)?;
-                Some((base, tcp_state.read_range(range.start, range.len())))
+        let swift_region = if let Some(layout) = self.swift_region {
+            if layout.receiver_words > 0 {
+                let range = metadata_region(
+                    tcp_state.words,
+                    layout.offset,
+                    layout.receiver_words,
+                    "Swift receiver region",
+                )
+                .map_err(compaction_error)?;
+                Some(tcp_state.read_range(range.start, range.len()))
             } else {
                 None
-            };
+            }
+        } else {
+            None
+        };
+        let spray_region = if image.has_spray() && params[PARAM_SPRAY_OFFSET] != NONE {
+            let base = params[PARAM_SPRAY_OFFSET] as usize;
+            let words = crate::device_spray::spray_region_words(image).ok_or_else(|| {
+                MetalError::Validation("spray region size overflows usize".into())
+            })?;
+            let range = metadata_region(tcp_state.words, base, words, "spray region")
+                .map_err(compaction_error)?;
+            Some((base, tcp_state.read_range(range.start, range.len())))
+        } else {
+            None
+        };
+        let hpcc_region = if let Some(offset) = self.hpcc_offset {
+            let range = metadata_region(
+                tcp_state.words,
+                offset,
+                tcp_state.words.saturating_sub(offset),
+                "HPCC INT/history region",
+            )
+            .map_err(compaction_error)?;
+            Some((offset, tcp_state.read_range(range.start, range.len())))
+        } else {
+            None
+        };
 
         let fel_plan = arena_compaction_plan(
             "FEL record",
@@ -5062,6 +5293,44 @@ impl MetalBuffers {
                                     }
                                 })?;
                             }
+                            crate::device_mechanism::GENERATOR_KIND_SWIFT => {
+                                let FlowGeneratorKind::Swift(swift) = &mut generator.kind else {
+                                    return Err(MetalError::DeviceExecution {
+                                        code: 96,
+                                        node: Some(node.id),
+                                    }
+                                    .into());
+                                };
+                                crate::device_mechanism::decode_swift_generator(
+                                    &generators[offset..offset + GENERATOR_WORDS],
+                                    swift,
+                                )
+                                .map_err(|_| {
+                                    MetalError::DeviceExecution {
+                                        code: 96,
+                                        node: Some(node.id),
+                                    }
+                                })?;
+                            }
+                            crate::device_hpcc::GENERATOR_KIND_HPCC => {
+                                let FlowGeneratorKind::Hpcc(hpcc) = &mut generator.kind else {
+                                    return Err(MetalError::DeviceExecution {
+                                        code: 96,
+                                        node: Some(node.id),
+                                    }
+                                    .into());
+                                };
+                                crate::device_hpcc::decode_hpcc_generator(
+                                    &generators[offset..offset + GENERATOR_WORDS],
+                                    hpcc,
+                                )
+                                .map_err(|_| {
+                                    MetalError::DeviceExecution {
+                                        code: 96,
+                                        node: Some(node.id),
+                                    }
+                                })?;
+                            }
                             _ => {
                                 return Err(MetalError::DeviceExecution {
                                     code: 96,
@@ -5167,6 +5436,27 @@ impl MetalBuffers {
                     state.departed_packets = node_state[base + 9];
                 }
             }
+        }
+        if let Some(region) = &swift_region {
+            crate::device_mechanism::decode_swift_receivers(region, &mut host_states).map_err(
+                |_| MetalError::DeviceExecution {
+                    code: 96,
+                    node: None,
+                },
+            )?;
+        }
+        if let Some((offset, region)) = &hpcc_region {
+            crate::device_hpcc::decode_hpcc_region(
+                region,
+                *offset,
+                image,
+                &mut host_states,
+                &mut switch_states,
+            )
+            .map_err(|_| MetalError::DeviceExecution {
+                code: 96,
+                node: None,
+            })?;
         }
 
         let mut pending_events = Vec::new();
@@ -5325,7 +5615,7 @@ impl MetalBuffers {
                 observed_packets
                     .entry(packet.id)
                     .and_modify(|existing: &mut PacketDescriptor| {
-                        existing.ecn_marked |= packet.ecn_marked;
+                        crate::device_mechanism::merge_observed_packet(existing, packet);
                     })
                     .or_insert(packet);
             }
@@ -5345,7 +5635,9 @@ impl MetalBuffers {
                 }
                 observed_packets
                     .entry(packet.id)
-                    .and_modify(|existing| existing.ecn_marked |= packet.ecn_marked)
+                    .and_modify(|existing| {
+                        crate::device_mechanism::merge_observed_packet(existing, packet);
+                    })
                     .or_insert(packet);
                 keyed_departures.push((
                     key,
@@ -5369,7 +5661,9 @@ impl MetalBuffers {
                 }
                 observed_packets
                     .entry(packet.id)
-                    .and_modify(|existing| existing.ecn_marked |= packet.ecn_marked)
+                    .and_modify(|existing| {
+                        crate::device_mechanism::merge_observed_packet(existing, packet);
+                    })
                     .or_insert(packet);
                 keyed_arrivals.push((
                     key,
@@ -5736,6 +6030,51 @@ fn decode_packet_kind(value: u64, metadata: &[u64]) -> Result<PacketKind, MetalE
                 code: 93,
                 node: None,
             }),
+        15 => crate::device_mechanism::swift_data_header_of_words(metadata)
+            .map(PacketKind::SwiftData)
+            .ok_or(MetalError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        16 => crate::device_mechanism::swift_ack_header_of_words(metadata)
+            .map(PacketKind::SwiftAck)
+            .ok_or(MetalError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        17 => crate::device_mechanism::swift_ack_header_of_words(metadata)
+            .map(PacketKind::SwiftNack)
+            .ok_or(MetalError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        18 => crate::device_mechanism::swift_ack_header_of_words(metadata)
+            .map(PacketKind::SwiftResourceNack)
+            .ok_or(MetalError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        19 if metadata == [0, 0, 0] => Ok(PacketKind::SwiftPacingTimer),
+        20 if metadata == [0, 0, 0] => Ok(PacketKind::SwiftDrainTimer),
+        21 => crate::device_hpcc::hpcc_data_header_of_words(metadata)
+            .map(PacketKind::HpccData)
+            .ok_or(MetalError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        22 => crate::device_mechanism::roce_ack_header_of_words(metadata)
+            .map(PacketKind::HpccAck)
+            .ok_or(MetalError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        23 => crate::device_mechanism::roce_ack_header_of_words(metadata)
+            .map(PacketKind::HpccNack)
+            .ok_or(MetalError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        24 if metadata == [0, 0, 0] => Ok(PacketKind::HpccPacingTimer),
         _ => Err(MetalError::DeviceExecution {
             code: 93,
             node: None,
@@ -5852,12 +6191,27 @@ fn decode_summary_rows(words: &[u64], node_count: usize) -> RunSummary {
     }
 }
 
+/// Immutable post-initialization wrapper around an `MTLVisibleFunctionTable`.
+///
+/// The table is populated once during [`DirectMetal::new`] before being published in the cache
+/// and is only read by Metal command encoders thereafter.
+#[derive(Clone)]
+struct SyncVisibleFunctionTable(Retained<ProtocolObject<dyn MTLVisibleFunctionTable>>);
+
+// SAFETY: the underlying `MTLVisibleFunctionTable` is immutable after construction and Metal
+// allows binding immutable visible function tables from any thread.
+unsafe impl Send for SyncVisibleFunctionTable {}
+// SAFETY: same as `Send`: read-only after construction.
+unsafe impl Sync for SyncVisibleFunctionTable {}
+
 struct DirectMetal {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     initialization_timings: MetalInitializationTimings,
     /// One pipeline per [`MetalKernel`], at `kernel as usize`.
     pipelines: [MetalPipeline; MetalKernel::ALL.len()],
+    /// Visible function table bound at buffer index 29 when `DAYS_HPCC` is enabled.
+    hpcc_table: Option<SyncVisibleFunctionTable>,
 }
 
 impl DirectMetal {
@@ -5872,6 +6226,8 @@ impl DirectMetal {
         credit: bool,
         selective: bool,
         spray: bool,
+        swift: bool,
+        hpcc: bool,
         #[cfg(feature = "viz")] observed: bool,
     ) -> Result<Self, MetalError> {
         let initialization_started = Instant::now();
@@ -5885,20 +6241,40 @@ impl DirectMetal {
             .ok_or_else(|| MetalError::Unavailable("command queue creation failed".into()))?;
         let pipeline_started = Instant::now();
         #[cfg(feature = "viz")]
-        let library = viz::compile(&device, observed, credit, selective, spray)?;
+        let library = viz::compile(&device, observed, credit, selective, spray, swift, hpcc)?;
         #[cfg(not(feature = "viz"))]
-        let library = compile_library(&device, false, credit, selective, spray)?;
+        let library = compile_library(&device, false, credit, selective, spray, swift, hpcc)?;
+        let (hpcc_plain_arms, hpcc_mech_arms) = if hpcc {
+            let (plain, mech) = std::thread::scope(|scope| {
+                let p = scope.spawn(|| compile_hpcc_arm_functions(&library, false));
+                let m = scope.spawn(|| compile_hpcc_arm_functions(&library, true));
+                (
+                    p.join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                    m.join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                )
+            });
+            (Some(plain?), Some(mech?))
+        } else {
+            (None, None)
+        };
         // Compile in parallel and collect results in MetalKernel::ALL order.
         // Spray libraries always dispatch `RoundMechanisms` (`refuse_plain_round_kernel` rejects
         // `Round`), so skip compiling the unused `Round` specialization when `spray` is set.
         let pipelines = std::thread::scope(|scope| {
             let compiling = MetalKernel::ALL.map(|kernel| {
                 let (device, library) = (&device, &library);
+                let arms = match kernel.mechanisms_constant() {
+                    Some(false) => hpcc_plain_arms.as_deref(),
+                    Some(true) => hpcc_mech_arms.as_deref(),
+                    None => None,
+                };
                 scope.spawn(move || {
                     if spray && kernel == MetalKernel::Round {
                         Ok(None)
                     } else {
-                        create_pipeline(device, library, kernel).map(Some)
+                        create_pipeline(device, library, kernel, arms).map(Some)
                     }
                 })
             });
@@ -5921,6 +6297,36 @@ impl DirectMetal {
         let Ok(pipelines) = <[MetalPipeline; MetalKernel::ALL.len()]>::try_from(pipelines) else {
             unreachable!("one pipeline is created per kernel");
         };
+        let hpcc_table = if let Some(arms) = hpcc_mech_arms.as_deref() {
+            let round_pipeline = &pipelines[MetalKernel::RoundMechanisms as usize];
+            let desc = MTLVisibleFunctionTableDescriptor::new();
+            // SAFETY: table length matches `HPCC_ARM_NAMES.len()`.
+            unsafe {
+                desc.setFunctionCount(arms.len());
+            }
+            let table = round_pipeline
+                .newVisibleFunctionTableWithDescriptor(&desc)
+                .ok_or_else(|| {
+                    MetalError::Unavailable("failed to allocate HPCC visible function table".into())
+                })?;
+            for (slot, arm_fn) in arms.iter().enumerate() {
+                let handle = round_pipeline
+                    .functionHandleWithFunction(arm_fn)
+                    .ok_or_else(|| {
+                        MetalError::Unavailable(format!(
+                            "missing function handle for {}",
+                            HPCC_ARM_NAMES[slot]
+                        ))
+                    })?;
+                // SAFETY: `slot < arms.len() == functionCount` and `handle` matches `HpccArmFn`.
+                unsafe {
+                    table.setFunction_atIndex(Some(&handle), slot);
+                }
+            }
+            Some(SyncVisibleFunctionTable(table))
+        } else {
+            None
+        };
         let pipeline_creation_ns = duration_ns(pipeline_started.elapsed());
         let initialization_ns = duration_ns(initialization_started.elapsed());
         let direct = Self {
@@ -5932,6 +6338,7 @@ impl DirectMetal {
                 reused_cached_executor: false,
             },
             pipelines,
+            hpcc_table,
         };
         direct.check_limits(None, None)?;
         Ok(direct)
@@ -6068,11 +6475,20 @@ impl DirectMetal {
             let active = match high_water_pipeline {
                 Some(pipeline) => pipeline,
                 None => {
-                    let library = compile_library(&self.device, true, false, false, false)?;
+                    let library = compile_library(
+                        &self.device,
+                        true,
+                        false,
+                        false,
+                        false,
+                        false,
+                        buffers.hpcc_offset.is_some(),
+                    )?;
                     high_water_pipeline.insert(create_pipeline(
                         &self.device,
                         &library,
                         MetalKernel::ExchangeMerge,
+                        None,
                     )?)
                 }
             };
@@ -6148,6 +6564,13 @@ impl DirectMetal {
                         MetalError::Unavailable("serial compute encoder creation failed".into())
                     })?;
                 buffers.bind(&encoder);
+                if let Some(table) = self.hpcc_table.as_ref() {
+                    // SAFETY: slot 29 matches `hpcc_fns [[buffer(29)]]` on `days_round` when
+                    // `DAYS_HPCC` is enabled, and `table` lives on `self` across the command buffer.
+                    unsafe {
+                        encoder.setVisibleFunctionTable_atBufferIndex(Some(&table.0), 29);
+                    }
+                }
                 for _ in 0..encoded {
                     self.encode_attempt(
                         &encoder,
@@ -6365,6 +6788,8 @@ fn compile_library(
     credit: bool,
     selective: bool,
     spray: bool,
+    swift: bool,
+    hpcc: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, MetalError> {
     #[cfg(feature = "metal-test-hooks")]
     let instrumented_source = format!(
@@ -6389,6 +6814,12 @@ fn compile_library(
     if spray {
         prefix.push_str("#define DAYS_SPRAY 1\n");
     }
+    if swift {
+        prefix.push_str("#define DAYS_SWIFT 1\n");
+    }
+    if hpcc {
+        prefix.push_str("#define DAYS_HPCC 1\n");
+    }
     let active_source;
     let source = if prefix.is_empty() {
         source
@@ -6407,12 +6838,69 @@ fn compile_library(
         })
 }
 
+const HPCC_ARM_NAMES: [&str; 8] = [
+    "hpcc_arm_0",
+    "hpcc_arm_1",
+    "hpcc_arm_2",
+    "hpcc_arm_3",
+    "hpcc_arm_4",
+    "hpcc_arm_5",
+    "hpcc_arm_6",
+    "hpcc_arm_7",
+];
+
+/// Compiles the eight event-dispatch arms to standalone binary visible functions specialized for
+/// `DAYS_MECHANISMS = mechanisms` so `days_round` calls them via `visible_function_table`.
+fn compile_hpcc_arm_functions(
+    library: &ProtocolObject<dyn MTLLibrary>,
+    mechanisms: bool,
+) -> Result<Vec<Retained<ProtocolObject<dyn MTLFunction>>>, MetalError> {
+    std::thread::scope(|scope| {
+        let handles = HPCC_ARM_NAMES.map(|entry_name| {
+            scope.spawn(move || {
+                let values = MTLFunctionConstantValues::new();
+                let value = mechanisms;
+                // SAFETY: `value` is a live `bool` matching `DAYS_MECHANISMS [[function_constant(0)]]`.
+                unsafe {
+                    values.setConstantValue_type_atIndex(
+                        std::ptr::NonNull::from(&value).cast(),
+                        MTLDataType::Bool,
+                        DAYS_MECHANISMS_CONSTANT_INDEX,
+                    );
+                }
+                let descriptor = MTLFunctionDescriptor::functionDescriptor();
+                let name = NSString::from_str(entry_name);
+                descriptor.setName(Some(&name));
+                descriptor.setConstantValues(Some(&values));
+                descriptor.setOptions(MTLFunctionOptions::CompileToBinary);
+                library
+                    .newFunctionWithDescriptor_error(&descriptor)
+                    .map_err(|error| {
+                        MetalError::Unavailable(format!(
+                            "MSL binary visible function `{entry_name}` failed: {}",
+                            error.localizedDescription()
+                        ))
+                    })
+            })
+        });
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })
+}
+
 /// Creates `kernel`'s pipeline. The `days_round` builds are specialized with their
 /// `DAYS_MECHANISMS` function-constant value; every other entry point reads no constant.
 fn create_pipeline(
     device: &ProtocolObject<dyn MTLDevice>,
     library: &ProtocolObject<dyn MTLLibrary>,
     kernel: MetalKernel,
+    hpcc_arms: Option<&[Retained<ProtocolObject<dyn MTLFunction>>]>,
 ) -> Result<MetalPipeline, MetalError> {
     let entrypoint = kernel.entry_point();
     let label = kernel.label();
@@ -6443,6 +6931,28 @@ fn create_pipeline(
                 })?
         }
     };
+    if let (Some(arms), Some(_)) = (hpcc_arms, kernel.mechanisms_constant()) {
+        let descriptor = MTLComputePipelineDescriptor::new();
+        descriptor.setComputeFunction(Some(&function));
+        let linked = MTLLinkedFunctions::linkedFunctions();
+        let refs: Vec<&ProtocolObject<dyn MTLFunction>> =
+            arms.iter().map(|arm| arm.as_ref()).collect();
+        let binary_functions = NSArray::from_slice(&refs);
+        linked.setBinaryFunctions(Some(&binary_functions));
+        descriptor.setLinkedFunctions(Some(&linked));
+        return device
+            .newComputePipelineStateWithDescriptor_options_reflection_error(
+                &descriptor,
+                MTLPipelineOption::None,
+                None,
+            )
+            .map_err(|error| {
+                MetalError::Unavailable(format!(
+                    "pipeline creation failed for {label}: {}",
+                    error.localizedDescription()
+                ))
+            });
+    }
     device
         .newComputePipelineStateWithFunction_error(&function)
         .map_err(|error| {
@@ -7299,14 +7809,7 @@ mod tests {
         );
 
         let mut restored_host = image.host_states[0].clone();
-        restored_host
-            .pfc
-            .as_deref_mut()
-            .unwrap()
-            .credit
-            .as_deref_mut()
-            .unwrap()
-            .available_credits = 0;
+        restored_host.credit_state_mut().unwrap().available_credits = 0;
         crate::device_credit::restore_host_credit(
             &plan.scheduler_state,
             region,

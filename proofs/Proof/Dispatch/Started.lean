@@ -310,7 +310,7 @@ theorem mark_reads : Reads (V := event.PayloadId) markInst id := fun _ => rfl
 
 theorem Marks.new : Marks [] (.Small (alloc.vec.Vec.new _)) where
   inv := by simp [StoreInv, Distinct]
-  view := by simp [storeMap, lookup]
+  view := by simp [storeMap, StoreProof.lookup]
   size := by simp [storeSize]
 
 theorem Marks.contains {l : List event.PayloadId} {t : packet_store.PacketStore event.PayloadId}
@@ -748,20 +748,22 @@ theorem switch_copy {a b : image.SwitchState}
   exact ⟨rfl, copied_vec (fun _ _ => queue_copy) clone⟩
 
 theorem index_loop {states : alloc.vec.Vec image.HostState} {joins : Slice event.FlowId} :
-    ∀ (n : Nat) {i : Usize} {a b : alloc.vec.Vec stage_index.HostStageSlot},
+    ∀ (n : Nat) {i : Usize} {a b : alloc.vec.Vec stage_index.HostStageSlot} {swift swift' : Bool},
       states.val.length - i.val = n → i.val ≤ states.val.length → a.val.length = i.val →
-      scalar.HostStore.tables_loop states joins a i = ok b → b.val.length = states.val.length := by
+      scalar.HostStore.tables_loop0 states joins a swift i = ok (b, swift') →
+      b.val.length = states.val.length := by
   intro n
   induction n using Nat.strongRecOn with
   | _ n ih =>
-    intro i a b left within size run
-    rw [scalar.HostStore.tables_loop] at run
+    intro i a b swift swift' left within size run
+    rw [scalar.HostStore.tables_loop0] at run
     by_cases more : i < alloc.vec.Vec.len states
     · have inside : i.val < states.val.length := by simpa using more
       simp only [more, ite_true] at run
       obtain ⟨state, _, run⟩ := bound run
       obtain ⟨slot, _, run⟩ := bound run
       obtain ⟨c, push, run⟩ := bound run
+      obtain ⟨_, _, run⟩ := bound run
       obtain ⟨j, step, run⟩ := bound run
       have at' := next step
       have grown : c.val.length = a.val.length + 1 := by
@@ -777,11 +779,17 @@ theorem index_loop {states : alloc.vec.Vec image.HostState} {joins : Slice event
 
 theorem tables {states : alloc.vec.Vec image.HostState} {joins : Slice event.FlowId}
     {h : scalar.HostStore} (run : scalar.HostStore.tables states joins = ok h) :
-    ∃ t, h = .Table t ∧ t.states = states ∧ t.indices.val.length = states.val.length := by
+    HostArm.states h = states.val ∧ (HostArm.indices h).length = states.val.length := by
   unfold scalar.HostStore.tables at run
-  obtain ⟨indices, build, run⟩ := bound run
-  cases same run
-  exact ⟨_, rfl, rfl, index_loop _ rfl (by simp) (by simp [alloc.vec.Vec.with_capacity]) build⟩
+  obtain ⟨⟨indices, swift⟩, build, run⟩ := bound run
+  have count := index_loop _ rfl (by simp) (by simp [alloc.vec.Vec.with_capacity]) build
+  cases swift with
+  | true =>
+    simp only [ite_true] at run
+    obtain ⟨⟨a, b⟩, _, run⟩ := bound run
+    cases same run
+    exact ⟨rfl, count⟩
+  | false => cases same run; exact ⟨rfl, count⟩
 
 /-- Deriving the byte counts and class orders changes nothing else. -/
 theorem derived {x y : State} (run : scalar.TransitionState.derive_switch_queues x = ok (.Ok (), y)) :
@@ -870,7 +878,7 @@ theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
   have three := switches_loop _ rfl two switches
   simp only [List.nil_append, UScalar.ofNatCore_val_eq, List.drop_zero, alloc.vec.Vec.deref,
     Slice.from_val] at two three
-  obtain ⟨t, rfl, rfl, count⟩ := tables index
+  obtain ⟨kept, count⟩ := tables index
   obtain ⟨_, _, rfl⟩ := derived derive
   exact
     { image := im', mode := mode', store := three.inv, table := three.view
@@ -878,7 +886,8 @@ theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
       unused := ⟨unused.timers, unused.departures, unused.arrivals, unused.tcp, unused.aqm,
         unused.mechanisms⟩
       whole := node
-      hosts := ⟨t, rfl, copied_vec (fun _ _ => host_copy) cloneHosts, count⟩
+      hosts := kept ▸ copied_vec (fun _ _ => host_copy) cloneHosts
+      indexed := count.trans (congrArg List.length kept).symm
       switches := copied_vec (fun _ _ => switch_copy) cloneSwitches }
 
 /-! ## One CPU LP -/
@@ -990,10 +999,18 @@ theorem new_local_starts {T : Type} {src : TcpProof.Bank.Next T Packet} {it : T}
     obtain ⟨_, _, rfl⟩ := derived derive
     unfold scalar.HostStore.local at build
     obtain ⟨index, _, build⟩ := bound build
-    cases same build
+    obtain ⟨swift, _, build⟩ := bound build
+    have kept : HostArm.states store = [copy] := by
+      cases swift with
+      | true =>
+        simp only [ite_true] at build
+        obtain ⟨_, _, build⟩ := bound build
+        obtain ⟨_, _, build⟩ := bound build
+        cases same build; rfl
+      | false => cases same build; rfl
     refine ⟨owner, ?_⟩
     rw [role]
-    exact ⟨h, here, ⟨_, rfl, host_copy clone⟩, noSwitches,
+    exact ⟨h, here, ⟨_, kept, host_copy clone⟩, noSwitches,
       { image := im', mode := mode', store := two.inv, table := two.view
         distinct := two.distinct, resident := two.resident
         unused := ⟨unused.timers, unused.departures, unused.arrivals, unused.tcp, unused.aqm,

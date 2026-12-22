@@ -3,6 +3,7 @@
 pub(crate) mod credit;
 mod dcqcn;
 mod host;
+pub(crate) mod hpcc;
 mod pfc;
 mod qp;
 mod queue;
@@ -13,6 +14,7 @@ mod selective;
 mod source;
 mod sp;
 mod stage;
+mod swift;
 mod switch;
 mod tcp;
 pub(crate) mod wfq;
@@ -527,7 +529,6 @@ struct HostView<'a> {
     next_origin_seq: &'a mut u64,
     packets: &'a PacketStore<ResidentPacket>,
     sourced_packets: &'a mut u64,
-    departed_packets: &'a mut u64,
     received_packets: &'a mut u64,
     /// Egress link owned by this host.
     egress_link: LinkId,
@@ -537,6 +538,8 @@ struct HostView<'a> {
     roce_receivers: &'a mut Option<Box<[crate::RoceReceiverState]>>,
     /// Owner-local selective-recovery RoCE state, read by binary search on the flow.
     roce_selective: &'a mut Option<Box<crate::HostSelectiveRoceState>>,
+    /// Target-owned Swift queue-pair receivers, read by binary search on the flow.
+    swift_receivers: &'a mut Option<Box<crate::SwiftHostReceivers>>,
 }
 
 /// The collective progress one event produced, taken by flow in push order.
@@ -978,45 +981,66 @@ pub(crate) fn run_scalar_events<'image>(
 /// Select the pop at compile time. Passing the hot method as a function item to both
 /// ordinary loops leaves an out-of-line Fn shim on each dispatch. Capture keeps its
 /// original pop, shared with the round executors.
+/// Returns whether `image` contains any Swift generator, receiver, or packet.
+/// Checked once per run so non-Swift runs specialize to the zero-cost `HAS_SWIFT = false` loop.
+pub(crate) fn image_has_swift(image: &SimulationImage) -> bool {
+    swift::image_has_swift(image)
+}
+
 fn run_scalar_event_loop<'image, const HOT_POP: bool>(
+    image: &'image SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+    observation_mode: ObservationMode,
+    after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
+) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
+    // The one choice between the static, Swift, HPCC and sprayed handlers of this run. Admission
+    // refuses an image that needs two of them.
+    let run = if image_has_swift(image) {
+        run_scalar_event_loop_inner::<HOT_POP, false, false, true>
+    } else if image_has_hpcc(image) {
+        run_scalar_event_loop_inner::<HOT_POP, true, false, false>
+    } else if image.has_spray() {
+        run_scalar_event_loop_inner::<HOT_POP, false, true, false>
+    } else {
+        run_scalar_event_loop_inner::<HOT_POP, false, false, false>
+    };
+    run(
+        image,
+        exclusive_horizon_ns,
+        observation_mode,
+        after_dispatch,
+    )
+}
+
+fn run_scalar_event_loop_inner<
+    'image,
+    const HOT_POP: bool,
+    const HPCC: bool,
+    const SPRAY: bool,
+    const SWIFT: bool,
+>(
     image: &'image SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     observation_mode: ObservationMode,
     mut after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
 ) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
-    let mut transitions = TransitionState::new(image, observation_mode)?;
+    let mut run = ScalarRun::<HPCC, SPRAY, SWIFT>(TransitionState::new(image, observation_mode)?);
     let mut events = initial_event_queue(image)?;
-    // Specialize the spraying path ONCE outside the event loop so static images pay zero
-    // per-event or per-packet spray checks (decision 1097).
-    if transitions.has_spray() {
-        let mut runner = SprayDispatch(&mut transitions);
-        drive::<HOT_POP, _, _, _>(
-            &mut events,
-            &image.nodes,
-            image.stop_time_ns,
-            exclusive_horizon_ns,
-            &mut runner,
-            |runner, event, children| after_dispatch(runner.0, event, children),
-            ScalarFutureEvents::promotion_buffers,
-        )?;
-    } else {
-        let mut runner = StaticDispatch(&mut transitions);
-        drive::<HOT_POP, _, _, _>(
-            &mut events,
-            &image.nodes,
-            image.stop_time_ns,
-            exclusive_horizon_ns,
-            &mut runner,
-            |runner, event, children| after_dispatch(runner.0, event, children),
-            ScalarFutureEvents::promotion_buffers,
-        )?;
-    }
+    drive::<HOT_POP, _, _, _>(
+        &mut events,
+        &image.nodes,
+        image.stop_time_ns,
+        exclusive_horizon_ns,
+        &mut run,
+        |run, event, children| after_dispatch(&run.0, event, children),
+        ScalarFutureEvents::promotion_buffers,
+    )?;
 
     // The drain reuses the heap's buffer; the result keeps exactly its events, not the run's
     // largest event list as spare capacity.
     let mut pending_events = events.into_sorted_vec()?;
     pending_events.shrink_to_fit();
-    Ok((transitions, pending_events))
+    Ok((run.0, pending_events))
 }
 
 /// The two outputs of a Scalar transition are written into reusable buffers.
@@ -1033,10 +1057,16 @@ trait ScalarDispatch {
     fn take_timers_into(&mut self, timers: &mut Vec<SupersededTimer>);
 }
 
-struct StaticDispatch<'a, 'image>(&'a mut TransitionState<'image>);
-struct SprayDispatch<'a, 'image>(&'a mut TransitionState<'image>);
+/// A Scalar run's transition state with the HPCC, spraying and Swift handlers fixed for the whole
+/// run, so `drive` dispatches an image with none of them through handlers that contain none.
+#[repr(transparent)]
+struct ScalarRun<'image, const HPCC: bool, const SPRAY: bool, const SWIFT: bool>(
+    TransitionState<'image>,
+);
 
-impl ScalarDispatch for StaticDispatch<'_, '_> {
+impl<const HPCC: bool, const SPRAY: bool, const SWIFT: bool> ScalarDispatch
+    for ScalarRun<'_, HPCC, SPRAY, SWIFT>
+{
     #[inline]
     fn dispatch_into(
         &mut self,
@@ -1046,55 +1076,19 @@ impl ScalarDispatch for StaticDispatch<'_, '_> {
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         children.clear();
-        self.0
-            .dispatch_selected_mode::<false>(node, handler, event, children)
+        if SWIFT {
+            self.0
+                .dispatch_swift_selected(node, handler, event, children)
+        } else {
+            self.0
+                .dispatch_selected::<HPCC, SPRAY>(node, handler, event, children, None)
+        }
     }
 
     #[inline]
     fn take_timers_into(&mut self, timers: &mut Vec<SupersededTimer>) {
         timers.clear();
         self.0.take_superseded_timers(timers);
-    }
-}
-
-impl ScalarDispatch for SprayDispatch<'_, '_> {
-    #[inline]
-    fn dispatch_into(
-        &mut self,
-        node: NodeDescriptor,
-        handler: TransitionHandler,
-        event: Event,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        children.clear();
-        self.0
-            .dispatch_selected_mode::<true>(node, handler, event, children)
-    }
-
-    #[inline]
-    fn take_timers_into(&mut self, timers: &mut Vec<SupersededTimer>) {
-        timers.clear();
-        self.0.take_superseded_timers(timers);
-    }
-}
-
-impl ScalarDispatch for TransitionState<'_> {
-    #[inline]
-    fn dispatch_into(
-        &mut self,
-        node: NodeDescriptor,
-        handler: TransitionHandler,
-        event: Event,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        children.clear();
-        self.dispatch_selected(node, handler, event, children)
-    }
-
-    #[inline]
-    fn take_timers_into(&mut self, timers: &mut Vec<SupersededTimer>) {
-        timers.clear();
-        self.take_superseded_timers(timers);
     }
 }
 
@@ -1159,6 +1153,19 @@ fn insert_children<H: PendingHeap, M: TimerMap>(
         i += 1;
     }
     Ok(())
+}
+
+/// Whether `image` carries any HPCC sender, receiver, or participating INT switch egress.
+/// Decided once per image before the event loop so non-HPCC runs pay zero HPCC overhead.
+pub(crate) fn image_has_hpcc(image: &SimulationImage) -> bool {
+    image.host_states.iter().any(|host| {
+        host.pfc
+            .as_deref()
+            .is_some_and(|p| p.hpcc_state().is_some())
+    }) || image
+        .switch_states
+        .iter()
+        .any(|switch| switch.queues.iter().any(|q| q.int_state().is_some()))
 }
 
 /// Test hook: a Scalar run with the number of events it dispatched and the number of
@@ -1274,6 +1281,14 @@ struct HostEntry {
     index: HostStageSlot,
 }
 
+/// CPU host LP holding Swift generators: keeps the 130-entry config-time scaling tables out of
+/// non-Swift `HostEntry` allocations so non-Swift runs pay zero bytes and zero allocations.
+struct SwiftHostEntry {
+    entry: HostEntry,
+    tables: Vec<Option<crate::swift::SwiftScaleTable>>,
+    positions: Vec<usize>,
+}
+
 /// Every host's semantic state, and the stage index derived from each, held by the Scalar LP as
 /// two parallel tables.
 struct HostTables {
@@ -1282,6 +1297,13 @@ struct HostTables {
     /// Keyed views of each state's generator and TCP-receiver tables, by state slot; derived on
     /// construction and never serialized.
     indices: Vec<HostStageSlot>,
+}
+
+/// Scalar LP holding Swift generators: keeps config-time scaling tables out of non-Swift runs.
+struct SwiftHostTables {
+    tables: HostTables,
+    swift_tables: Vec<Vec<Option<crate::swift::SwiftScaleTable>>>,
+    swift_positions: Vec<Vec<usize>>,
 }
 
 /// The hosts a `TransitionState` owns, with their stage indices, shaped for the executor that owns
@@ -1295,31 +1317,66 @@ struct HostTables {
 enum HostStore {
     /// A switch LP of the CPU executor.
     Empty,
-    /// A host LP of the CPU executor.
+    /// A host LP of the CPU executor without Swift generators.
     Local(Box<HostEntry>),
-    /// The Scalar executor's LP.
+    /// The Scalar executor's LP without Swift generators.
     Table(Box<HostTables>),
+    /// A host LP of the CPU executor with at least one Swift generator.
+    LocalSwift(Box<SwiftHostEntry>),
+    /// The Scalar executor's LP with at least one Swift generator.
+    TableSwift(Box<SwiftHostTables>),
 }
 
 impl HostStore {
     /// The Scalar LP's store: the image's host states and an index built from each.
     fn tables(states: Vec<HostState>, joins: &[FlowId]) -> Self {
         let mut indices = Vec::with_capacity(states.len());
+        let mut has_swift = false;
         let mut slot = 0;
         while slot < states.len() {
             indices.push(HostStageSlot::build(&states[slot], joins));
+            has_swift = has_swift || swift::host_has_swift(&states[slot]);
             slot += 1;
         }
-        Self::Table(Box::new(HostTables { states, indices }))
+        let tables = HostTables { states, indices };
+        if !has_swift {
+            return Self::Table(Box::new(tables));
+        }
+        let mut swift_tables = Vec::with_capacity(tables.states.len());
+        let mut swift_positions = Vec::with_capacity(tables.states.len());
+        let mut slot = 0;
+        while slot < tables.states.len() {
+            swift_tables.push(swift::build_host_swift_tables(&tables.states[slot]));
+            swift_positions.push(swift::host_swift_positions(&tables.states[slot]));
+            slot += 1;
+        }
+        Self::TableSwift(Box::new(SwiftHostTables {
+            tables,
+            swift_tables,
+            swift_positions,
+        }))
     }
 
     /// A CPU host LP's store: its one host and the index built from it.
     fn local(state: HostState, joins: &[FlowId]) -> Self {
         let index = HostStageSlot::build(&state, joins);
-        Self::Local(Box::new(HostEntry { state, index }))
+        let has_swift = swift::host_has_swift(&state);
+        let entry = HostEntry { state, index };
+        if has_swift {
+            let tables = swift::build_host_swift_tables(&entry.state);
+            let positions = swift::host_swift_positions(&entry.state);
+            Self::LocalSwift(Box::new(SwiftHostEntry {
+                entry,
+                tables,
+                positions,
+            }))
+        } else {
+            Self::Local(Box::new(entry))
+        }
     }
 
     /// The host states and their indices, as parallel slices indexed by state slot.
+    #[inline(always)]
     fn slices(&self) -> (&[HostState], &[HostStageSlot]) {
         match self {
             Self::Empty => (&[], &[]),
@@ -1328,10 +1385,25 @@ impl HostStore {
                 std::slice::from_ref(&entry.index),
             ),
             Self::Table(tables) => (&tables.states, &tables.indices),
+            Self::LocalSwift(_) | Self::TableSwift(_) => self.swift_slices(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn swift_slices(&self) -> (&[HostState], &[HostStageSlot]) {
+        match self {
+            Self::LocalSwift(swift) => (
+                std::slice::from_ref(&swift.entry.state),
+                std::slice::from_ref(&swift.entry.index),
+            ),
+            Self::TableSwift(swift) => (&swift.tables.states, &swift.tables.indices),
+            _ => (&[], &[]),
         }
     }
 
     /// The host states and their indices, writable, as parallel slices indexed by state slot.
+    #[inline(always)]
     fn slices_mut(&mut self) -> (&mut [HostState], &mut [HostStageSlot]) {
         match self {
             Self::Empty => (&mut [], &mut []),
@@ -1343,6 +1415,104 @@ impl HostStore {
                 let HostTables { states, indices } = &mut **tables;
                 (states, indices)
             }
+            Self::LocalSwift(_) | Self::TableSwift(_) => self.swift_slices_mut(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn swift_slices_mut(&mut self) -> (&mut [HostState], &mut [HostStageSlot]) {
+        match self {
+            Self::LocalSwift(swift) => {
+                let HostEntry { state, index } = &mut swift.entry;
+                (std::slice::from_mut(state), std::slice::from_mut(index))
+            }
+            Self::TableSwift(swift) => {
+                let HostTables { states, indices } = &mut swift.tables;
+                (states, indices)
+            }
+            _ => (&mut [], &mut []),
+        }
+    }
+
+    /// One host's state and index, writable.
+    #[inline(always)]
+    fn entry_mut(&mut self, slot: usize) -> Option<(&mut HostState, &mut HostStageSlot)> {
+        match self {
+            Self::Empty => None,
+            Self::Local(entry) => {
+                if slot == 0 {
+                    let HostEntry { state, index } = &mut **entry;
+                    Some((state, index))
+                } else {
+                    None
+                }
+            }
+            Self::Table(tables) => {
+                let HostTables { states, indices } = &mut **tables;
+                if slot < states.len() && slot < indices.len() {
+                    Some((&mut states[slot], &mut indices[slot]))
+                } else {
+                    None
+                }
+            }
+            Self::LocalSwift(_) | Self::TableSwift(_) => self.swift_entry_mut(slot),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn swift_entry_mut(&mut self, slot: usize) -> Option<(&mut HostState, &mut HostStageSlot)> {
+        match self {
+            Self::LocalSwift(swift) => {
+                if slot == 0 {
+                    let HostEntry { state, index } = &mut swift.entry;
+                    Some((state, index))
+                } else {
+                    None
+                }
+            }
+            Self::TableSwift(swift) => {
+                let HostTables { states, indices } = &mut swift.tables;
+                if slot < states.len() && slot < indices.len() {
+                    Some((&mut states[slot], &mut indices[slot]))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The config-time Swift scaling table for `(state_slot, generator_position)`.
+    fn swift_table(
+        &self,
+        state_slot: usize,
+        generator_position: usize,
+    ) -> Option<&crate::swift::SwiftScaleTable> {
+        match self {
+            Self::LocalSwift(swift) if state_slot == 0 => {
+                swift.tables.get(generator_position)?.as_ref()
+            }
+            Self::TableSwift(swift) => swift
+                .swift_tables
+                .get(state_slot)?
+                .get(generator_position)?
+                .as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Swift generator positions owned by `state_slot`, in canonical generator order.
+    fn swift_positions(&self, state_slot: usize) -> &[usize] {
+        match self {
+            Self::LocalSwift(swift) if state_slot == 0 => &swift.positions,
+            Self::TableSwift(swift) => swift
+                .swift_positions
+                .get(state_slot)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+            _ => &[],
         }
     }
 
@@ -1350,7 +1520,8 @@ impl HostStore {
     fn into_local_state(self) -> Option<HostState> {
         match self {
             Self::Local(entry) => Some(entry.state),
-            Self::Empty | Self::Table(_) => None,
+            Self::LocalSwift(swift) => Some(swift.entry.state),
+            Self::Empty | Self::Table(_) | Self::TableSwift(_) => None,
         }
     }
 
@@ -1360,6 +1531,8 @@ impl HostStore {
             Self::Empty => Vec::new(),
             Self::Local(entry) => vec![entry.state],
             Self::Table(tables) => tables.states,
+            Self::LocalSwift(swift) => vec![swift.entry.state],
+            Self::TableSwift(swift) => swift.tables.states,
         }
     }
 }
@@ -1846,8 +2019,16 @@ fn sp_record(
 ///
 /// A queue without a PFC monitor cannot report a paused priority, so every queued packet is
 /// eligible, and a head-serving discipline (`scheduler_serves_head`) serves the head.
-fn queue_serves_head(queue: &crate::SwitchQueueState) -> bool {
-    queue.pfc.is_none() && scheduler_serves_head(&queue.scheduler)
+fn queue_serves_head<const HPCC: bool>(queue: &crate::SwitchQueueState) -> bool {
+    if HPCC {
+        queue
+            .pfc
+            .as_ref()
+            .is_none_or(|control| matches!(control, crate::SwitchLinkControl::Int(_)))
+            && scheduler_serves_head(&queue.scheduler)
+    } else {
+        queue.pfc.is_none() && scheduler_serves_head(&queue.scheduler)
+    }
 }
 
 /// Whether a discipline always selects position zero of the eligible packets.
@@ -2646,77 +2827,196 @@ impl<'image> TransitionState<'image> {
         }
     }
 
+    pub(crate) fn has_hpcc(&self) -> bool {
+        image_has_hpcc(self.image)
+    }
+
+    #[cfg(test)]
     pub(crate) fn dispatch(
         &mut self,
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        if self.has_spray() {
-            self.dispatch_mode::<true>(event, children)
+        if self.has_swift() {
+            self.dispatch_inner::<false, false, true>(event, children, None)
+        } else if image_has_hpcc(self.image) {
+            self.dispatch_inner::<true, false, false>(event, children, None)
+        } else if self.has_spray() {
+            self.dispatch_inner::<false, true, false>(event, children, None)
         } else {
-            self.dispatch_mode::<false>(event, children)
+            self.dispatch_inner::<false, false, false>(event, children, None)
         }
     }
 
+    /// Whether this LP owns any Swift generator or receiver (O(1) enum-tag check).
     #[inline(always)]
-    pub(crate) fn dispatch_mode<const SPRAY: bool>(
+    pub(crate) fn has_swift(&self) -> bool {
+        matches!(
+            self.hosts,
+            HostStore::LocalSwift(_) | HostStore::TableSwift(_)
+        )
+    }
+
+    pub(crate) fn dispatch_inner<const HPCC: bool, const SPRAY: bool, const SWIFT: bool>(
         &mut self,
         event: Event,
         children: &mut Vec<Event>,
+        hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
         let (node, handler) = dispatch_target(&self.image.nodes, event)?;
-        self.dispatch_selected_mode::<SPRAY>(node, handler, event, children)
-    }
-
-    fn dispatch_selected(
-        &mut self,
-        node: NodeDescriptor,
-        handler: TransitionHandler,
-        event: Event,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        if self.has_spray() {
-            self.dispatch_selected_mode::<true>(node, handler, event, children)
+        if SWIFT {
+            self.dispatch_swift_selected(node, handler, event, children)
         } else {
-            self.dispatch_selected_mode::<false>(node, handler, event, children)
+            self.dispatch_selected::<HPCC, SPRAY>(node, handler, event, children, hpcc_outbound)
         }
     }
 
-    fn dispatch_selected_mode<const SPRAY: bool>(
+    fn dispatch_selected<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         handler: TransitionHandler,
         event: Event,
         children: &mut Vec<Event>,
+        hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
         self.stage_probe.note_dispatch();
         match handler {
             TransitionHandler::HostPacketArrival => {
                 self.host_packet_arrival::<SPRAY>(node, event, children)
             }
-            TransitionHandler::HostTxReady => self.host_tx_ready::<SPRAY>(node, event, children),
+            TransitionHandler::HostTxReady => {
+                self.host_tx_ready::<HPCC, SPRAY>(node, event, children, hpcc_outbound)
+            }
             TransitionHandler::HostTxComplete => {
-                self.host_tx_complete::<SPRAY>(node, event, children)
+                self.host_tx_complete::<HPCC, SPRAY>(node, event, children)
             }
             #[rustfmt::skip]
             TransitionHandler::HostRemoteArrival =>
-                self.host_remote_arrival::<SPRAY>(node, event, children, #[cfg(feature = "viz")] &mut ()),
+                self.host_remote_arrival::<HPCC, SPRAY>(node, event, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::SwitchTxReady => {
-                self.switch_tx_ready::<SPRAY>(node, event, children)
+                self.switch_tx_ready_with::<HPCC, SPRAY>(node, event, children, hpcc_outbound)
             }
             TransitionHandler::SwitchTxComplete => {
                 self.switch_tx_complete::<SPRAY>(node, event, children)
             }
             #[rustfmt::skip]
             TransitionHandler::SwitchRemoteArrival =>
-                self.switch_remote_arrival::<SPRAY>(node, event, children, #[cfg(feature = "viz")] &mut ()),
+                self.switch_remote_arrival::<HPCC, SPRAY>(node, event, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::HostRetransmissionTimeout => {
-                self.dispatch_host_retransmission_timeout::<SPRAY>(node, event, children)
+                self.dispatch_host_retransmission_timeout::<HPCC, SPRAY>(node, event, children)
             }
             TransitionHandler::HostPacingTimer => {
-                self.dispatch_host_pacing_timer::<SPRAY>(node, event, children)
+                self.dispatch_host_pacing_timer::<HPCC, SPRAY>(node, event, children)
             }
         }
+    }
+
+    /// Dispatch for an LP with Swift flows: handles Swift transitions out of line and delegates
+    /// every shared transition to the static `dispatch_selected::<false, false>`.
+    #[inline(never)]
+    fn dispatch_swift_selected(
+        &mut self,
+        node: NodeDescriptor,
+        handler: TransitionHandler,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        if node.kind == NodeKind::Host {
+            match event.kind {
+                EventKind::TxReady => {
+                    let start = children.len();
+                    self.dispatch_selected::<false, false>(node, handler, event, children, None)?;
+                    if let Some(first) = children.get(start) {
+                        self.stamp_swift_tx_ready(node.id, first.payload, event.key.time_ns)?;
+                    }
+                    return Ok(());
+                }
+                EventKind::RemoteArrival => {
+                    let packet = self.packet(event.payload)?;
+                    match packet.kind {
+                        PacketKind::SwiftData(header) => {
+                            self.stage_probe.note_dispatch();
+                            return self
+                                .host_swift_data_arrival(node, event, packet, header, children);
+                        }
+                        PacketKind::SwiftAck(header) => {
+                            self.stage_probe.note_dispatch();
+                            return self.host_swift_feedback_arrival(
+                                node,
+                                event,
+                                packet,
+                                crate::SwiftFeedbackKind::Ack,
+                                header,
+                                children,
+                            );
+                        }
+                        PacketKind::SwiftNack(header) => {
+                            self.stage_probe.note_dispatch();
+                            return self.host_swift_feedback_arrival(
+                                node,
+                                event,
+                                packet,
+                                crate::SwiftFeedbackKind::Nack,
+                                header,
+                                children,
+                            );
+                        }
+                        PacketKind::SwiftResourceNack(header) => {
+                            self.stage_probe.note_dispatch();
+                            return self.host_swift_feedback_arrival(
+                                node,
+                                event,
+                                packet,
+                                crate::SwiftFeedbackKind::ResourceNack,
+                                header,
+                                children,
+                            );
+                        }
+                        PacketKind::Pfc(header) => {
+                            let was_paused = self.host_pfc_class_paused(node, header.priority)?;
+                            self.dispatch_selected::<false, false>(
+                                node, handler, event, children, None,
+                            )?;
+                            if was_paused && !self.host_pfc_class_paused(node, header.priority)? {
+                                self.host_swift_resume_pfc(node, event, header.priority, children)?;
+                            }
+                            return Ok(());
+                        }
+                        PacketKind::CreditReturn(_) => {
+                            self.dispatch_selected::<false, false>(
+                                node, handler, event, children, None,
+                            )?;
+                            return self.host_swift_resume_credit(node, event, children);
+                        }
+                        _ => {}
+                    }
+                }
+                EventKind::PacingTimer => {
+                    let packet = self.packet(event.payload)?;
+                    match packet.kind {
+                        PacketKind::SwiftPacingTimer => {
+                            self.stage_probe.note_dispatch();
+                            return self.host_swift_pacing_timer(node, event, packet, children);
+                        }
+                        PacketKind::SwiftDrainTimer => {
+                            self.stage_probe.note_dispatch();
+                            return self.host_swift_drain_timer(node, event, packet, children);
+                        }
+                        _ => {}
+                    }
+                }
+                EventKind::RetransmissionTimeout
+                    if self.packets.get(&event.payload).is_some_and(|resident| {
+                        matches!(resident.descriptor.kind, PacketKind::SwiftPacingTimer)
+                    }) =>
+                {
+                    self.stage_probe.note_dispatch();
+                    return self.host_swift_timeout(node, event, children);
+                }
+                _ => {}
+            }
+        }
+        self.dispatch_selected::<false, false>(node, handler, event, children, None)
     }
 
     fn insert_child(
@@ -2781,11 +3081,11 @@ impl<'image> TransitionState<'image> {
             next_payload_seq,
             next_origin_seq,
             sourced_packets,
-            departed_packets,
             received_packets,
             pfc,
             roce_receivers,
             roce_selective,
+            swift_receivers,
             ..
         } = state;
         let view = HostView {
@@ -2799,12 +3099,12 @@ impl<'image> TransitionState<'image> {
             next_payload_seq,
             next_origin_seq,
             sourced_packets,
-            departed_packets,
             received_packets,
             egress_link: *egress_link,
             pfc,
             roce_receivers,
             roce_selective,
+            swift_receivers,
         };
         Ok((view, index))
     }
@@ -3105,7 +3405,7 @@ impl<'image> TransitionState<'image> {
         };
         let read = self.packets.indexed_reader();
         let (left, right) = queue.queue.as_slices();
-        // A call per waiter makes the linear scan expensive on long queues.
+        // Inline the lookup: the search makes one for each waiter it reads.
         let position = sp::rank(
             node.id,
             priorities,
@@ -3126,6 +3426,23 @@ impl<'image> TransitionState<'image> {
 
     fn local_state_slot(&self, node: NodeDescriptor) -> Result<usize, ExecutionError> {
         state_slot(self.local_node, node)
+    }
+
+    fn swift_scale_table(
+        &self,
+        node: NodeDescriptor,
+        position: usize,
+    ) -> Result<Option<crate::swift::SwiftScaleTable>, ExecutionError> {
+        let slot = self.local_state_slot(node)?;
+        Ok(self.hosts.swift_table(slot, position).copied())
+    }
+
+    fn swift_generator_positions(
+        &self,
+        node: NodeDescriptor,
+    ) -> Result<Vec<usize>, ExecutionError> {
+        let slot = self.local_state_slot(node)?;
+        Ok(self.hosts.swift_positions(slot).to_vec())
     }
 
     #[cfg(debug_assertions)]
@@ -3201,6 +3518,92 @@ impl<'image> TransitionState<'image> {
         match &self.switch_pfc_orders {
             Some(orders) => orders.0.get(&(state_slot, queue_slot)),
             None => None,
+        }
+    }
+
+    /// Deliver an HPCC INT prefix emitted across an LP boundary.
+    /// In Scalar (`hpcc_outbound.is_none()`), installs directly into the target LP's `live_int`.
+    /// In CPU (`hpcc_outbound.is_some()`), appends to the caller's round outbox.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn deliver_hpcc_int(
+        &mut self,
+        target: NodeId,
+        packet: PacketDescriptor,
+        record: crate::HpccPacketInt,
+        hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
+    ) -> Result<(), ExecutionError> {
+        if let Some(out) = hpcc_outbound {
+            out.push(hpcc::OutboundHpccInt {
+                target,
+                packet,
+                record,
+            });
+            return Ok(());
+        }
+        let target_node = self.node(target)?;
+        self.install_hpcc_int_at(target_node, packet, record)
+    }
+
+    /// Install an inbound HPCC INT prefix on the local LP (CPU batch merge).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn install_hpcc_int(
+        &mut self,
+        packet: PacketDescriptor,
+        record: crate::HpccPacketInt,
+    ) -> Result<(), ExecutionError> {
+        let local = self
+            .local_node
+            .ok_or(ExecutionError::UnknownNode(NodeId(0)))?;
+        self.install_hpcc_int_at(local, packet, record)
+    }
+
+    fn install_hpcc_int_at(
+        &mut self,
+        target_node: NodeDescriptor,
+        packet: PacketDescriptor,
+        record: crate::HpccPacketInt,
+    ) -> Result<(), ExecutionError> {
+        let inconsistent = ExecutionError::InconsistentRocePacket {
+            flow: packet.flow,
+            payload: packet.id,
+        };
+        let state_slot = self.local_state_slot(target_node)?;
+        match target_node.kind {
+            NodeKind::Host => {
+                let Some((host, _)) = self.hosts.entry_mut(state_slot) else {
+                    return Err(invalid_slot(target_node));
+                };
+                let Some(state) = host.hpcc_state_mut() else {
+                    return Err(inconsistent);
+                };
+                if !crate::hpcc::live_int_insert(&mut state.live_int, record) {
+                    return Err(ExecutionError::DuplicatePayload(packet.id));
+                }
+                Ok(())
+            }
+            NodeKind::Switch => {
+                let egress_link = self.packet_egress_link(packet, target_node.id)?;
+                let queues = &mut self.switch_states[state_slot].queues;
+                let queue_slot = match egress_link {
+                    Some(link) => egress_slot(queues, link),
+                    None => queues.len(),
+                };
+                if queue_slot >= queues.len() {
+                    return Err(ExecutionError::MissingSwitchQueue {
+                        node: target_node.id,
+                        egress_link,
+                    });
+                }
+                let Some(int) = queues[queue_slot].int_state_mut() else {
+                    return Err(inconsistent);
+                };
+                if !crate::hpcc::live_int_insert(&mut int.live_int, record) {
+                    return Err(ExecutionError::DuplicatePayload(packet.id));
+                }
+                Ok(())
+            }
         }
     }
 
@@ -3295,13 +3698,7 @@ impl<'image> TransitionState<'image> {
             if let Some(decoded) = self.spray_decoded_data_path(packet) {
                 let flow = self.flow(packet.flow)?;
                 let route = &decoded.links[..decoded.len as usize];
-                let Some(index) = route.iter().position(|link| *link == egress) else {
-                    return Err(ExecutionError::FlowRouteMiss {
-                        flow: flow.id,
-                        node: self.link(egress)?.source,
-                    });
-                };
-                return self.route_target(flow, packet.kind, route.get(index + 1).copied());
+                return self.next_lp(flow, packet.kind, route, egress);
             }
         }
         self.packet_remote_target_for(packet, egress)
@@ -3395,13 +3792,31 @@ impl<'image> TransitionState<'image> {
         } else {
             &flow.reverse_route
         };
-        let Some(index) = route.iter().position(|link| *link == egress) else {
+        self.next_lp(flow, packet.kind, route, egress)
+    }
+
+    /// The LP behind `egress` on `route`: the source of the next link, or the packet's endpoint.
+    #[inline(always)]
+    fn next_lp(
+        &self,
+        flow: &crate::FlowDescriptor,
+        kind: PacketKind,
+        route: &[LinkId],
+        egress: LinkId,
+    ) -> Result<NodeId, ExecutionError> {
+        let index = link_position(route, egress);
+        if index >= route.len() {
             return Err(ExecutionError::FlowRouteMiss {
                 flow: flow.id,
                 node: self.link(egress)?.source,
             });
+        }
+        let next = if index + 1 < route.len() {
+            Some(route[index + 1])
+        } else {
+            None
         };
-        self.route_target(flow, packet.kind, route.get(index + 1).copied())
+        self.route_target(flow, kind, next)
     }
 
     #[inline]
@@ -3981,6 +4396,14 @@ fn state_slot(
     }
 }
 
+fn invalid_slot(node: NodeDescriptor) -> ExecutionError {
+    ExecutionError::InvalidStateSlot {
+        node: node.id,
+        kind: node.kind,
+        state_slot: node.state_slot,
+    }
+}
+
 #[inline]
 fn node_descriptor(nodes: &[NodeDescriptor], id: NodeId) -> Result<NodeDescriptor, ExecutionError> {
     match indexed_lookup(nodes, id.0, |node| node.id == id) {
@@ -4310,6 +4733,16 @@ fn route_position(
     }
 }
 
+/// The position of `link` on the route, or the route's length.
+#[inline(always)]
+fn link_position(route: &[LinkId], link: LinkId) -> usize {
+    let mut position = 0;
+    while position < route.len() && route[position] != link {
+        position += 1;
+    }
+    position
+}
+
 /// The newest path choice recorded for `payload` among the packets that left.
 fn departed_choice(choices: &[crate::SprayPacketChoice], payload: PayloadId) -> Option<u32> {
     let mut end = choices.len();
@@ -4411,6 +4844,8 @@ fn apply_generator_feedback(
         FlowGeneratorKind::Rate(_) => Ok(GeneratorFeedbackAction::None),
         FlowGeneratorKind::Dcqcn(_) => Ok(GeneratorFeedbackAction::None),
         FlowGeneratorKind::Roce(_) => Ok(GeneratorFeedbackAction::None),
+        FlowGeneratorKind::Swift(_) => Ok(GeneratorFeedbackAction::None),
+        FlowGeneratorKind::Hpcc(_) => Ok(GeneratorFeedbackAction::None),
     }
 }
 
@@ -4546,11 +4981,11 @@ mod tests {
             "the paused queue search must stay #[inline(never)]"
         );
         for sig in [
-            "    #[inline(never)]\n    fn switch_credit_remote_arrival<const SPRAY: bool>(",
+            "    #[inline(never)]\n    fn switch_credit_remote_arrival<const HPCC: bool, const SPRAY: bool>(",
             "    #[inline(never)]\n    fn switch_credit_return_arrival(",
             "    #[inline(never)]\n    fn switch_credit_next_eligible(",
             "    #[inline(never)]\n    fn switch_credit_claim_and_emit(",
-            "    #[inline(never)]\n    fn switch_credit_tx_ready<const SPRAY: bool>(",
+            "    #[inline(never)]\n    fn switch_credit_tx_ready<const HPCC: bool, const SPRAY: bool>(",
             "    #[inline(never)]\n    fn emit_credit_return(",
         ] {
             assert!(switch.contains(sig), "`{sig}` must stay #[inline(never)]");
@@ -4730,10 +5165,11 @@ mod tests {
                             }),
                         }],
                         stages: Vec::new(),
-                        tcp_receivers: Vec::new(),
+                        tcp_receivers: crate::TcpReceivers::new(),
                         dcqcn_receivers: None,
                         roce_receivers: None,
                         roce_selective: None,
+                        swift_receivers: None,
                         pfc: None,
                         next_origin_seq: 1,
                         next_payload_seq: 1,
@@ -4748,7 +5184,7 @@ mod tests {
                         tx_ready_pending: false,
                         generators: Vec::new(),
                         stages: Vec::new(),
-                        tcp_receivers: Vec::new(),
+                        tcp_receivers: crate::TcpReceivers::new(),
                         dcqcn_receivers: None,
                         roce_receivers: Some(Box::new([crate::RoceReceiverState {
                             flow,
@@ -4762,6 +5198,7 @@ mod tests {
                             duplicate_ack: false,
                         }])),
                         roce_selective: None,
+                        swift_receivers: None,
                         pfc: None,
                         next_origin_seq: 0,
                         next_payload_seq: 0,
@@ -4944,32 +5381,82 @@ impl TransitionState<'_> {
     // Only remote arrivals can change pause state or mark admission. Share the
     // ordinary dispatch for every other kind to preserve handler inlining.
     #[inline(always)]
-    pub(crate) fn dispatch_observed(
+    pub(crate) fn dispatch_observed<const HPCC: bool, const SPRAY: bool, const SWIFT: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        children: &mut Vec<Event>,
+        hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
+        tap: &mut impl crate::viz::Drain,
+    ) -> Result<(), ExecutionError> {
+        if event.kind == EventKind::RemoteArrival {
+            self.stage_probe.note_dispatch();
+            match node.kind {
+                NodeKind::Host if SWIFT => {
+                    self.host_swift_remote_arrival_observed(node, event, children, tap)
+                }
+                NodeKind::Host => {
+                    self.host_remote_arrival::<HPCC, SPRAY>(node, event, children, tap)
+                }
+                NodeKind::Switch => {
+                    self.switch_remote_arrival::<HPCC, SPRAY>(node, event, children, tap)
+                }
+            }
+        } else {
+            self.dispatch_inner::<HPCC, SPRAY, SWIFT>(event, children, hpcc_outbound)
+        }
+    }
+
+    #[inline(never)]
+    fn host_swift_remote_arrival_observed(
         &mut self,
         node: NodeDescriptor,
         event: Event,
         children: &mut Vec<Event>,
         tap: &mut impl crate::viz::Drain,
     ) -> Result<(), ExecutionError> {
-        if event.kind == EventKind::RemoteArrival {
-            self.stage_probe.note_dispatch();
-            if self.has_spray() {
-                match node.kind {
-                    NodeKind::Host => self.host_remote_arrival::<true>(node, event, children, tap),
-                    NodeKind::Switch => {
-                        self.switch_remote_arrival::<true>(node, event, children, tap)
-                    }
-                }
-            } else {
-                match node.kind {
-                    NodeKind::Host => self.host_remote_arrival::<false>(node, event, children, tap),
-                    NodeKind::Switch => {
-                        self.switch_remote_arrival::<false>(node, event, children, tap)
-                    }
-                }
+        let packet = self.packet(event.payload)?;
+        match packet.kind {
+            PacketKind::SwiftData(header) => {
+                self.host_swift_data_arrival(node, event, packet, header, children)
             }
-        } else {
-            self.dispatch(event, children)
+            PacketKind::SwiftAck(header) => self.host_swift_feedback_arrival(
+                node,
+                event,
+                packet,
+                crate::SwiftFeedbackKind::Ack,
+                header,
+                children,
+            ),
+            PacketKind::SwiftNack(header) => self.host_swift_feedback_arrival(
+                node,
+                event,
+                packet,
+                crate::SwiftFeedbackKind::Nack,
+                header,
+                children,
+            ),
+            PacketKind::SwiftResourceNack(header) => self.host_swift_feedback_arrival(
+                node,
+                event,
+                packet,
+                crate::SwiftFeedbackKind::ResourceNack,
+                header,
+                children,
+            ),
+            PacketKind::Pfc(header) => {
+                let was_paused = self.host_pfc_class_paused(node, header.priority)?;
+                self.host_remote_arrival::<false, false>(node, event, children, tap)?;
+                if was_paused && !self.host_pfc_class_paused(node, header.priority)? {
+                    self.host_swift_resume_pfc(node, event, header.priority, children)?;
+                }
+                Ok(())
+            }
+            PacketKind::CreditReturn(_) => {
+                self.host_remote_arrival::<false, false>(node, event, children, tap)?;
+                self.host_swift_resume_credit(node, event, children)
+            }
+            _ => self.host_remote_arrival::<false, false>(node, event, children, tap),
         }
     }
 }

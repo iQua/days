@@ -17,9 +17,9 @@
 use crate::device_event_record::CHANNEL_EVENT_WORDS;
 use crate::scalar::ExecutionError;
 use crate::{
-    CreditReturnHeader, DcqcnCnpHeader, Event, EventKey, EventKind, FlowId, LinkId, NodeId,
-    PacketDescriptor, PacketKind, PayloadId, PfcHeader, RoceAckHeader, RoceDataHeader,
-    RoceSelectiveAckHeader, TcpAckHeader, TcpDataHeader,
+    CreditReturnHeader, DcqcnCnpHeader, Event, EventKey, EventKind, FlowId, HpccDataHeader, LinkId,
+    NodeId, PacketDescriptor, PacketKind, PayloadId, PfcHeader, RoceAckHeader, RoceDataHeader,
+    RoceSelectiveAckHeader, SwiftAckHeader, SwiftDataHeader, TcpAckHeader, TcpDataHeader,
 };
 
 /// Words of one channel record.
@@ -116,7 +116,10 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
         PacketKind::Data
         | PacketKind::Feedback
         | PacketKind::RocePacingTimer
-        | PacketKind::StageNotify => [0; 3],
+        | PacketKind::StageNotify
+        | PacketKind::SwiftPacingTimer
+        | PacketKind::SwiftDrainTimer
+        | PacketKind::HpccPacingTimer => [0; 3],
         PacketKind::TcpData(header) => [
             header.sequence,
             header.sent_time_ns,
@@ -141,10 +144,17 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
         ],
         PacketKind::RoceAck(header)
         | PacketKind::RoceNack(header)
-        | PacketKind::RoceSelectiveNack(header) => [
+        | PacketKind::RoceSelectiveNack(header)
+        | PacketKind::HpccAck(header)
+        | PacketKind::HpccNack(header) => [
             header.acknowledgment,
             header.echoed_sent_time_ns,
             u64::from(header.acknowledged_bytes) | u64::from(header.ce_echo) << 32,
+        ],
+        PacketKind::HpccData(header) => [
+            header.psn,
+            header.sent_time_ns,
+            u64::from(header.payload_bytes) | u64::from(header.retransmission) << 32,
         ],
         PacketKind::RoceSelectiveAck(header) => [
             header.acknowledgment,
@@ -153,6 +163,16 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
                 | (u64::from(header.sack_offset) << 32)
                 | (u64::from(header.ce_echo) << 48),
         ],
+        PacketKind::SwiftData(header) => [
+            header.psn,
+            header.t1_ns,
+            u64::from(header.retransmission) | (u64::from(header.departed) << 1),
+        ],
+        PacketKind::SwiftAck(header)
+        | PacketKind::SwiftNack(header)
+        | PacketKind::SwiftResourceNack(header) => {
+            [header.acknowledgment, header.t1_ns, header.meta]
+        }
     }
 }
 
@@ -221,6 +241,44 @@ fn decode_packet_kind(code: u64, metadata: &[u64]) -> Result<PacketKind, Executi
         }
         13 => roce_selective_ack().map(PacketKind::RoceSelectiveAck),
         14 => roce_ack().map(PacketKind::RoceSelectiveNack),
+        15 if metadata[2] <= 3 => Ok(PacketKind::SwiftData(SwiftDataHeader {
+            psn: metadata[0],
+            t1_ns: metadata[1],
+            retransmission: (metadata[2] & 1) != 0,
+            departed: (metadata[2] & 2) != 0,
+        })),
+        16 if crate::swift::ack_meta_valid(metadata[2]) => {
+            Ok(PacketKind::SwiftAck(SwiftAckHeader {
+                acknowledgment: metadata[0],
+                t1_ns: metadata[1],
+                meta: metadata[2],
+            }))
+        }
+        17 if crate::swift::ack_meta_valid(metadata[2]) => {
+            Ok(PacketKind::SwiftNack(SwiftAckHeader {
+                acknowledgment: metadata[0],
+                t1_ns: metadata[1],
+                meta: metadata[2],
+            }))
+        }
+        18 if crate::swift::ack_meta_valid(metadata[2]) => {
+            Ok(PacketKind::SwiftResourceNack(SwiftAckHeader {
+                acknowledgment: metadata[0],
+                t1_ns: metadata[1],
+                meta: metadata[2],
+            }))
+        }
+        19 if metadata == [0, 0, 0] => Ok(PacketKind::SwiftPacingTimer),
+        20 if metadata == [0, 0, 0] => Ok(PacketKind::SwiftDrainTimer),
+        21 if metadata[2] >> 33 == 0 => Ok(PacketKind::HpccData(HpccDataHeader {
+            psn: metadata[0],
+            sent_time_ns: metadata[1],
+            payload_bytes: metadata[2] as u32,
+            retransmission: metadata[2] >> 32 != 0,
+        })),
+        22 => roce_ack().map(PacketKind::HpccAck),
+        23 => roce_ack().map(PacketKind::HpccNack),
+        24 if metadata == [0, 0, 0] => Ok(PacketKind::HpccPacingTimer),
         _ => Err(ExecutionError::InvalidFrame(
             "a record's packet kind or its metadata is invalid",
         )),
@@ -292,6 +350,29 @@ pub(crate) mod tests {
                 acknowledged_bytes: 64,
                 ce_echo: true,
             }),
+            PacketKind::SwiftData(SwiftDataHeader {
+                psn: 8_000,
+                t1_ns: 12_345,
+                retransmission: true,
+                departed: true,
+            }),
+            PacketKind::SwiftAck(SwiftAckHeader {
+                acknowledgment: 16_000,
+                t1_ns: 12_345,
+                meta: crate::swift::pack_ack_meta(500, 7, true),
+            }),
+            PacketKind::SwiftNack(SwiftAckHeader {
+                acknowledgment: 8_000,
+                t1_ns: 12_345,
+                meta: crate::swift::pack_ack_meta(600, 3, true),
+            }),
+            PacketKind::SwiftResourceNack(SwiftAckHeader {
+                acknowledgment: 8_000,
+                t1_ns: 12_345,
+                meta: crate::swift::pack_ack_meta(700, 31, true),
+            }),
+            PacketKind::SwiftPacingTimer,
+            PacketKind::SwiftDrainTimer,
         ];
         let mut packets = kinds
             .into_iter()
@@ -419,7 +500,7 @@ pub(crate) mod tests {
         };
         reject(&|bad| bad[1] = u64::from(u16::MAX) + 1);
         reject(&|bad| bad[7] = 6);
-        reject(&|bad| bad[7] = 15);
+        reject(&|bad| bad[7] = 25);
         reject(&|bad| bad[9] = 8);
         reject(&|bad| bad[10] = 2);
         let selective_ack = every_packet_kind()[12];

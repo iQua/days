@@ -1,0 +1,3 @@
+--include=days_executor::hpcc::HpccDataHeader
+--include=days_executor::hpcc::HpccConfig
+--include=days_executor::hpcc::HpccGenerator

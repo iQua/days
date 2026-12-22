@@ -120,10 +120,11 @@ fn image(
                 tx_ready_pending: false,
                 generators: vec![],
                 stages: Vec::new(),
-                tcp_receivers: vec![],
+                tcp_receivers: days_executor::TcpReceivers::new(),
                 dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
+                swift_receivers: None,
                 pfc: None,
                 next_origin_seq: packets.len() as u64,
                 next_payload_seq: packets.iter().map(|packet| packet.0 + 1).max().unwrap_or(0),
@@ -138,10 +139,11 @@ fn image(
                 tx_ready_pending: false,
                 generators: vec![],
                 stages: Vec::new(),
-                tcp_receivers: vec![],
+                tcp_receivers: days_executor::TcpReceivers::new(),
                 dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
+                swift_receivers: None,
                 pfc: None,
                 next_origin_seq: 0,
                 next_payload_seq: 0,
@@ -677,7 +679,8 @@ fn drr_future_tcp_image() -> SimulationImage {
         ack_size_bytes: 1,
         next_expected_sequence: 1,
         out_of_order: vec![],
-    }];
+    }]
+    .into();
     image.host_states[1].next_origin_seq = 1;
     image.host_states[1].next_payload_seq = 1;
     image.host_states[1].sourced_packets = 1;

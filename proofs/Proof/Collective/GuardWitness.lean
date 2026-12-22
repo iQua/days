@@ -30,6 +30,7 @@ def parsed (g : CollectiveWitness.Group) : GroupDecl :=
     (chunk := some (policy (CollectiveWitness.specOf g).chunk)) (transport := "tcp")
     (issue := none) (startNs := 0) (durationNs := 0) (totalBytes := g.total) (mtu := 1460)
     (seeded := none) (pairBytes := #[]) (tree := {}) (hierarchy := default) (broadcast := default)
+    (nvls := default)
 
 theorem parsed_reads (g : CollectiveWitness.Group) :
     Reads (parsed g) (CollectiveWitness.specOf g) where

@@ -16,6 +16,8 @@ cannot establish that it came from a particular simulation.
   comparing both extractions. The independent validator extraction
   also uses the four executor enums. Sharing `StagePredecessors` requires
   matching both same-crate declarations and the `FlowId` payload type.
+  The Swift extraction similarly shares its byte-identical executor
+  structs and enums with `Proof.Time.RawTypes`.
 - rustc for translation from Rust source to the executed binary.
 - Where used, `num-bigint` implementing exact natural arithmetic (ℕ).
   `num-rational` is not trusted for WFQ: `DispatchProof.Rational.exact`
@@ -40,14 +42,14 @@ cannot establish that it came from a particular simulation.
   | `VecDeque` | its contents, and a wrap point of which nothing is known | `push_back`, `pop_front`, `front`, `remove`, `insert`, `len`, `as_slices`, `clone`, `default` |
   | `BTreeMap` | its entries in ascending key order | `new`, `default`, `get`, `get_mut`, `insert`, `remove`, `split_off`, `pop_last`, `is_empty`, `clone`, `entry` with `or_default`, `range` from a key |
   | `BTreeSet`, its iterator | its elements in ascending order | `new`, `default`, `insert`, `remove`, `contains`, `len`, `iter`, `next`, `clone` |
-  | `Box<[T]>`, `Vec`, slices | Aeneas's slices and vectors | `Box` `default` and `clone`, `Vec::default`, `into_boxed_slice`, `sort_unstable` |
+  | `Box<[T]>`, `Vec`, slices | Aeneas's slices and vectors | `Box` `default` and `clone`, `Vec::default`, `Vec::append`, `into_boxed_slice`, `sort_unstable` |
   | `num_bigint::BigUint` | a natural number | `+`, `*`, `-`, `/`, `%`, comparison, `clone`, conversion from words, zero, one, `gcd`, `lcm`, `num-integer` division |
 
   From core, they define equality and `Debug` of `Option`, comparison
-  and `Debug` of pairs, equality and `reverse` of `Ordering`, and
-  `Option::flatten` and `?` on an `Option`. `sort_unstable` keeps equal elements in order here,
-  which the library does not promise. It is sound only where equal
-  elements are identical, as for words.
+  and `Debug` of pairs, equality and `reverse` of `Ordering`,
+  `Option::flatten` and `Option::as_mut`. `sort_unstable` keeps equal
+  elements in order here, which the library does not promise. It is
+  sound only where equal elements are identical, as for words.
   `Debug` output and the parsing of a `BigUint` are not modelled. No
   extracted function uses either result. The random test does not call
   `BigUint`'s identities, parity, `lcm` or `div_rem`, the pairs' `<=`,
@@ -143,9 +145,12 @@ CPU-1 and CPU-16 exercise the same backend.
   the handler, storage and library contracts. Both pop paths, node
   lookup, role selection and ordered timer and child loops are covered.
   The F1–F5 results have explicit protocol and scheduling premises.
-  One handler, `switch_tx_complete`, is bound over the extracted
-  transition state on queues without PFC or credit, under named premises.
-  The other eight handlers, route lookup, checkpoint reconstruction and
+  Two handlers are bound over the extracted transition state, under named
+  premises: `switch_tx_complete` for every switch queue (all disciplines,
+  PFC, credits and HPCC's telemetry) and `host_tx_complete` for every host
+  port (PFC, credits and HPCC). The extraction has debug
+  assertions on, so a release build that would fail one is not covered.
+  The other seven handlers, route lookup, checkpoint reconstruction and
   diagnostic projections remain open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
   known counterexamples for the shipped packet store (association list,
@@ -221,6 +226,35 @@ CPU-1 and CPU-16 exercise the same backend.
   dispatch, CSV decoding, complete-history joins and GPU kernels lie
   outside the Rust proof; Metal and CUDA parity is checked by
   complete-state identity.
+- [Swift delay-based congestion control](Proof/Swift/ASSUMPTIONS.md)
+  has zero known counterexamples for exact Q16.16 arithmetic, 56-bit
+  wire timestamp and 5-bit receiver-level packing, config-time 130-entry
+  integer square-root scaling tables, bounded circular receiver resource
+  pools and FIFO drains, dual-window (`fcwnd`/`ncwnd`) feedback,
+  `SwiftResourceNack`, sub-unity inter-packet-gap pacing, timeouts,
+  PFC pause/resume, and image/cut validation (`Validate.lean`).
+  The proofs require caller-supplied scale tables built from the sender's
+  bounds and host-handler wiring for counter/FEL/queue updates.
+  [LeanGuardBridge](Proof/Swift/LeanGuardBridge.lean) documents that
+  `RoceEventLog` is scoped to `dcqcn`/`none` and excludes Swift CC and
+  `SwiftResourceNack`, while `AqmEventLog`, `TailDropEventLog`,
+  `LinkReplay` and `EcmpEventLog` classify Swift data/feedback packets
+  with split priorities. CPU, Metal and CUDA backends are verified by
+  complete-state byte-identity tests.
+- [INT-based HPCC](Proof/Hpcc/ASSUMPTIONS.md) has zero known
+  counterexamples for Q32.32 fixed-point arithmetic (including exact
+  32-bit restoring division in `mul_div_floor_q32`), single-link
+  utilization, EWMA smoothing, window/rate computation, switch egress
+  INT stamping, sample reconstruction, staleness detection, sorted
+  `live_int` and sender-history tables, full `on_ack` refinement and
+  invariant preservation, host pacing/receive/feedback/timeout steps,
+  switch INT drop/dequeue lifecycle, and configuration/state/table
+  admission. The outer host/switch handlers and full-image validator
+  must pass the validated route, matching sender history, sorted
+  `live_int`, and first-hop flag. `LeanGuard.Days.Roce` remains scoped
+  to fixed-rate and DCQCN CE-echo rows; real HPCC runs are certified
+  by `CheckHpcc.lean` and `Proof/Hpcc/Witness.lean`. Metal and CUDA
+  kernels are checked by five-backend byte-identity tests.
 - [PFC](Proof/Pfc/ASSUMPTIONS.md) has zero known counterexamples to
   the admission and port statements. They require complete image
   enumerations, consistent queue and store views, ordinary transport
@@ -315,6 +349,17 @@ CPU-1 and CPU-16 exercise the same backend.
   An image alone cannot reconstruct the original spelling of a cyclic
   order or the list of named parents. Parsing, building the indexes,
   transport events and device execution remain outside this proof.
+- [Single-domain NVLS](Proof/Nvls/ASSUMPTIONS.md) covers symbolic
+  AllReduce of every byte, head assignment, all-input gates, a single
+  sender charge, recipient service, the indexed schedule and restart
+  checks. The importer observes the active head cycle, the first
+  stripe and the direct GPU links. Rounding can hide the configured
+  packet size. Missing transport timestamps must permit one common
+  release of the external waits per rank. The wrapper supplies the
+  link and table lookups, timed parent maxima and the sequence of
+  activated rows. Reachability of an arbitrary imported history, tensor
+  arithmetic, hardware multicast contention and device execution are
+  outside the proof.
 - [NVLink](Proof/Nvlink/ASSUMPTIONS.md) has zero known counterexamples for
   locality, both message delays, the per-rank counts and per-host loads,
   every lane, lead and notify start, and the single-server ring fold.

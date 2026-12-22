@@ -140,8 +140,13 @@ pub(crate) fn run_cpu_partition(
             #[cfg(feature = "viz")]
             let drain = tap.worker(worker);
             scope.spawn(move |_| {
+                let loop_fn = if shard.hpcc_enabled {
+                    owned_worker_loop::<true, false>
+                } else {
+                    owned_worker_loop::<false, false>
+                };
                 let outcome = catch_unwind(AssertUnwindSafe(|| {
-                    owned_worker_loop::<false>(
+                    loop_fn(
                         shard,
                         command_rx,
                         worker_ingress,
@@ -581,7 +586,9 @@ impl<'image> Runner<'_, 'image> {
                     }
                     received += 1;
                 }
-                OwnerMessage::SprayChoices(_) | OwnerMessage::Batch(_) => {
+                OwnerMessage::SprayChoices(_)
+                | OwnerMessage::Batch(_)
+                | OwnerMessage::Hpcc { .. } => {
                     return Err(self.fail(ExecutionError::WorkerChannelDisconnected));
                 }
             }

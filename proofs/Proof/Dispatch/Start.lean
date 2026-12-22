@@ -1,4 +1,5 @@
 import Proof.PacketStore.Shipped2
+import Proof.Dispatch.HostState
 
 /-! # D1j specification: the state a run starts from
 
@@ -108,8 +109,8 @@ structure Starts (im : Image) (mode : scalar.ObservationMode) (x : State) : Prop
     Loaded im mode (imported im) (hostSends im.host_states.val ++ switchSends im.switch_states.val)
       x where
   whole : x.local_node = none
-  hosts : ∃ t, x.hosts = .Table t ∧ List.Forall₂ HostCopy im.host_states.val t.states.val ∧
-    t.indices.val.length = t.states.val.length
+  hosts : List.Forall₂ HostCopy im.host_states.val (HostArm.states x.hosts)
+  indexed : (HostArm.indices x.hosts).length = (HostArm.states x.hosts).length
   switches : List.Forall₂ SwitchCopy im.switch_states.val x.switch_states.val
 
 /-- **One CPU LP's state over `im`**: the role state its descriptor names, at
@@ -119,7 +120,7 @@ structure StartsLocal (im : Image) (node : image.NodeDescriptor) (resident : Lis
   owner : x.local_node = some node
   role : match node.kind with
     | .Host => ∃ h, im.host_states.val[node.state_slot.val]? = some h ∧
-        (∃ e, x.hosts = .Local e ∧ HostCopy h e.state) ∧ x.switch_states.val = [] ∧
+        (∃ s, HostArm.states x.hosts = [s] ∧ HostCopy h s) ∧ x.switch_states.val = [] ∧
         Loaded im mode resident (hostSends [h]) x
     | .Switch => ∃ s, im.switch_states.val[node.state_slot.val]? = some s ∧
         x.hosts = .Empty ∧ (∃ t, x.switch_states.val = [t] ∧ SwitchCopy s t) ∧

@@ -37,9 +37,16 @@ def hostRow (rest : H) (h : image.HostState) : Row H where
     not name, and not the wrap point of the queue. -/
 structure HostDecoding (hosts : State → List (Row H)) where
   rest : State → Nat → image.HostState → H
-  rows : ∀ {x t}, x.hosts = .Table t →
-    hosts x = t.states.val.mapIdx fun i h => hostRow (rest x i h) h
+  rows : ∀ x, hosts x = (HostArm.states x.hosts).mapIdx fun i h => hostRow (rest x i h) h
   ring : ∀ x i {a b}, HostCopy a b → rest x i b = rest x i a
+
+/-- The production storage of the hosts is such a decoding. -/
+def production : HostDecoding HostArm.hosts where
+  rest x i h := (HostArm.row (HostArm.indices x.hosts) x.tcp_sent_segments x.image i h).rest
+  rows _ := rfl
+  ring x i a b copy := by
+    obtain ⟨eq, _⟩ := copy
+    rw [eq]; rfl
 
 /-- What `new` derives from the tables and keeps beside them. -/
 structure Caches (H : Type) where
@@ -124,10 +131,9 @@ theorem Starts.rows (h : Starts im mode x) (d : HostDecoding hosts) (k : NodeKin
     (storage hosts).rows x k = imageRows im (caches d x) k := by
   cases k with
   | host =>
-    obtain ⟨t, here, copies, _⟩ := h.hosts
     have eq : hosts x = im.host_states.val.mapIdx fun i h => hostRow (d.rest x i h) h := by
-      rw [d.rows here]
-      exact mapped copies _ fun i a b copy => by rw [d.ring x i copy, copy.row]
+      rw [d.rows x]
+      exact mapped h.hosts _ fun i a b copy => by rw [d.ring x i copy, copy.row]
     exact eq
   | switch =>
     have eq : x.switch_states.val.mapIdx (row x.switch_queue_bytes x.switch_pfc_orders x.image) =
@@ -242,27 +248,29 @@ variable {HeapT M A Y : Type} {c : Containers HeapT M A} {d : Driver A State Y}
     state invariant of the arms. The premises on `im` and `model` are facts
     of the image. -/
 theorem production_new {q last : Queue HeapT M} {final : State} {y : Y}
-    {good : Kept → Prop} {course : Course}
+    {good : Kept → Prop} {course : Course} {payloads : RoleState (family (Role H)) .host → Nat}
+    {reached : Reached H}
     (decoding : HostDecoding hosts)
     (ran' : scalar.TransitionState.new im mode = ok (.Ok x))
     (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
     (one : OneQueue im) (projects : Projects im (caches decoding x) net)
     (configured : ∀ r ∈ imageRows im (caches decoding x) .switch, good r.rest)
-    (buf : TimerBuffer d (view (storage hosts) net (Inv net hosts good course)))
+    (buf : TimerBuffer d (view (storage hosts) net (Inv net hosts good course payloads reached)))
     (held : buf.held = (storage hosts).timers)
-    (rest' : buf.rest = Rest (storage hosts) net (Inv net hosts good course))
+    (rest' : buf.rest = Rest (storage hosts) net (Inv net hosts good course payloads reached))
     {arms : model.TransitionHandler → Body (family (Role H))}
     (each : ∀ h, Arm buf net (arms h) c.marks h)
     (nodes : d.nodes.val = im.nodes.val) (stop : d.stop.val = net.stopTimeNs)
     (static : StaticImageWellFormed net) (roles : InitialEventsRoleCorrect net)
     (fallback : (n : NodeDescriptor) → RoleState (family (Role H)) n.kind)
     (machine : Sound net (prepared net fallback) ∧ OnCourse net course (prepared net fallback) ∧
-      Ticking net (prepared net fallback))
+      Ticking net (prepared net fallback) ∧ Issued net (counters payloads) (prepared net fallback) ∧
+      Lining net (prepared net fallback) ∧ reached x (prepared net fallback))
     (startup : Startup c net q) (memory : LiveStorage c d q x y last final)
     (ran : execute c d q x y = ok (.Ok (), last, final)) :
     ∃ log frames after, InitialMachine net (prepared net fallback) ∧
       Execution c d net (pinned (Dispatched arms) origin) (view (storage hosts) net
-        (Inv net hosts good course)) q (prepared net fallback) x y last final log frames after := by
+        (Inv net hosts good course payloads reached)) q (prepared net fallback) x y last final log frames after := by
   have starts := new_starts packets wire ran'
   have owned : ExactStateOwnership net := static.2.1
   refine production_decoded buf each (nodes ▸ projects.nodes) stop

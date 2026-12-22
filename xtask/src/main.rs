@@ -22,8 +22,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cpu.rs",
         predicate: r#"feature = "viz""#,
-        count: 67,
-        purpose: "CPU worker and merge specializations (including const-SPRAY drain dispatch), exact drain counters, window requests and Finish samples, observation entry point and tests",
+        count: 69,
+        purpose: "CPU worker and merge specializations (including const-SPRAY and const-SWIFT drain dispatch), exact drain counters, window requests and Finish samples, observation entry point and tests",
     },
     AllowedFeatureGate {
         path: "cpu/partitioned.rs",
@@ -130,7 +130,7 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "metal.rs",
         predicate: r#"feature = "metal-test-hooks""#,
-        count: 22,
+        count: 21,
         purpose: "Metal test hooks force either days_round pipeline, inject a panic after execution, exercise worklist compaction and record peak occupancy of streams, remote staging and queues",
     },
     AllowedFeatureGate {
@@ -248,6 +248,12 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         purpose: "Suppress dead-code warnings for credit packing and readback when host-only builds need just the sizing helpers",
     },
     AllowedFeatureGate {
+        path: "device_hpcc.rs",
+        predicate: r#"not(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))"#,
+        count: 1,
+        purpose: "Suppress dead-code warnings for HPCC packing and readback when host-only builds need just the sizing helpers",
+    },
+    AllowedFeatureGate {
         path: "device_pfc.rs",
         predicate: r#"not(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))"#,
         count: 1,
@@ -298,8 +304,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "planner_capacity.rs",
         predicate: r#"any(test, feature = "planner-test-hooks")"#,
-        count: 21,
-        purpose: "Unit tests and planner test hooks compare precomputed capacity tables with reference scans for TCP, DCQCN and RoCE. The reference TCP ledger bound needs the original planning horizon",
+        count: 22,
+        purpose: "Unit tests and planner test hooks compare precomputed capacity tables with reference scans for TCP, DCQCN, RoCE and Swift. The reference TCP ledger bound needs the original planning horizon",
     },
     AllowedFeatureGate {
         path: "planner_capacity.rs",
@@ -413,6 +419,20 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     "host_roce_selective_data_arrival",
     "arm_selective_roce_stage",
     "start_roce_stage",
+    // Swift queue-pair transitions use keyed lookups through the counted view and pre-indexed
+    // Swift generator positions for PFC/credit resume.
+    "host_swift_pacing_timer",
+    "host_swift_feedback_arrival",
+    "host_swift_timeout",
+    "host_swift_data_arrival",
+    "host_swift_drain_timer",
+    "host_swift_resume_pfc",
+    "host_swift_resume_credit",
+    // HPCC queue-pair transitions use the same keyed lookups through the counted view.
+    "host_hpcc_pacing_timer",
+    "host_hpcc_feedback_arrival",
+    "host_hpcc_timeout",
+    "host_hpcc_data_arrival",
     // A PFC RESUME restarts queue pairs parked for that class. The counted view reads
     // them by generator position from the host's parked list.
     "host_pfc_remote_arrival",

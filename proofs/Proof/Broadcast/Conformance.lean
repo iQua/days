@@ -37,7 +37,7 @@ theorem collective_ok (h : Setup p key stamp S) (ad : Admitted key S)
     CollOk q (specOf key S.val (parameters p)) key layout S := by
   have ha : (specOf key S.val (parameters p)).algorithm = .broadcast := h.alg
   refine ⟨ad,rfl,identity_agrees _ _ _ h.empty _ rings positions,hosts,after,
-    ?_,?_,?_,?_,?_,?_⟩
+    ?_,?_,?_,?_,?_,?_,by rw [ha]; simp⟩
   · rw [ha]; simp
   · rw [ha]; simp
   · rw [ha]; simp

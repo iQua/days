@@ -1,9 +1,9 @@
 ---
 title: Collectives
-description: Ring, double-tree, hierarchical, broadcast, recursive, all-to-all and send/receive collectives over TCP or RoCE queue pairs, with delay-only compute stages and host-matched dependencies.
+description: Ring, double-tree, hierarchical, NVLS, broadcast, recursive, all-to-all and send/receive collectives over TCP or RoCE queue pairs, with delay-only compute stages and host-matched dependencies.
 ---
 
-Days models collective traffic and dependency timing. It accepts eleven collective algorithms and delay-only `[[compute]]` stages. Collectives run over `TCP` or `RoCE` on Scalar, CPU, Metal, and CUDA, byte-identically.
+Days models collective traffic and dependency timing. It accepts twelve collective algorithms and delay-only `[[compute]]` stages. Collectives run over `TCP` or `RoCE` on Scalar, CPU, Metal, and CUDA, byte-identically.
 
 ## Days collectives
 
@@ -71,15 +71,18 @@ Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engi
 | `name` | A stage-group name that `after` fields can reference. Optional, except on a `stream` other than 0. Names must be unique across `[[collective]]` and `[[compute]]`. |
 | `after` | Optional. One stage-group name, or a list of names. Rank `r` of the collective waits, at its host, for each listed group that runs on that host, through that group's stage there; see [Host-matched `after`](#host-matched-after). At least one listed group must be a compute group. |
 | `stream` | Optional, default `0`. The issue stream the collective runs on at each rank (SimAI's queue). The image records a nonzero stream for device sizing; see [Internals](/docs/internals#device-planning-and-bounded-arenas). |
-| `collective_type` | `RingAllReduce`, `TreeAllReduce`, `HierarchicalAllReduce`, `RecursiveAllReduce`, `RecursiveReduceScatter`, `RecursiveAllGather`, `AllGather`, `ReduceScatter`, `AllToAll`, `Broadcast`, or `SendRecv`. |
+| `collective_type` | `RingAllReduce`, `TreeAllReduce`, `HierarchicalAllReduce`, `RecursiveAllReduce`, `RecursiveReduceScatter`, `RecursiveAllGather`, `AllGather`, `ReduceScatter`, `AllToAll`, `Broadcast`, `NvlsAllReduce`, or `SendRecv`. |
 | `flow_type` | `TCP` or `RoCE`. Any other value is rejected, and so is an omitted `flow_type`: a stage completes when its last byte is acknowledged, which `PacketDistribution` and unreliable `DCQCN` flows cannot report. |
-| `flow_count` | The rank count. At least 2 for `RingAllReduce` and `TreeAllReduce`, exactly 2 for `SendRecv`, a positive power of two for [recursive exchanges](#recursive-halving-and-doubling), at least 1 otherwise. |
-| `sources`, `sinks` | The ranks in order. A ring exchange takes both or neither, in ring-next order, or `sources` with `channels`; see [Endpoints](#endpoints). Broadcast, trees, hierarchical and recursive exchanges and all-to-all take `sources` only, or neither. `SendRecv` takes `sources = [sender, receiver]` and no `sinks`. |
+| `flow_count` | The rank count. At least 2 for `RingAllReduce`, `TreeAllReduce` and `NvlsAllReduce`, exactly 2 for `SendRecv`, a positive power of two for [recursive exchanges](#recursive-halving-and-doubling), at least 1 otherwise. |
+| `sources`, `sinks` | The ranks in order. A ring exchange takes both or neither, in ring-next order, or `sources` with `channels`; see [Endpoints](#endpoints). Broadcast, NVLS, trees, hierarchical and recursive exchanges and all-to-all take `sources` only, or neither. `SendRecv` takes `sources = [sender, receiver]` and no `sinks`. |
 | `root_rank` | Required only for [Ring broadcast](#ring-broadcast). A zero-based index into `sources`. |
 | `dimensions` | Required only for [Hierarchical AllReduce](#hierarchical-allreduce). Give the number of participating GPUs per server and the number of participating servers, in that order. |
+| `nvls_heads` | Required for [Single-server NVLS AllReduce](#single-server-nvls-allreduce). A nonempty ordered list of distinct zero-based rank indices into `sources`. |
+| `nvls_chunk_bytes` | NVLS only. Required positive number of bytes per head in a full round. |
+| `reduce_ns` | NVLS only. Required positive reduction time in nanoseconds per stripe. |
 | `tree_channels` | `TreeAllReduce` only. A positive even stripe count, default `2`. See [Double-tree AllReduce](#double-tree-allreduce). |
 | `channels` | Ring exchanges and `Broadcast` take a list of orders of all the `sources`. Omit `sinks`. Ring exchanges with explicit channels and at least one stage need `chunk = "UniformFloor"`. Broadcast uses its own stripe rule. |
-| `chunk` | `EqualRemainderLast` (the default for rings) or `UniformFloor` (the only policy of an all-to-all, and its default). Omit `chunk` for broadcast, trees, hierarchical and recursive exchanges and `SendRecv`. See [Stages and messages](#stages-and-messages). |
+| `chunk` | `EqualRemainderLast` (the default for rings) or `UniformFloor` (the only policy of an all-to-all, and its default). Omit `chunk` for NVLS, broadcast, trees, hierarchical and recursive exchanges and `SendRecv`. See [Stages and messages](#stages-and-messages). |
 | `alltoall` | `AllToAll` only. The `[collective.alltoall]` table of a seeded, imbalanced all-to-all; see [Seeded all-to-all](#seeded-all-to-all). |
 | `issue_ordinal` | Optional. The collective's position in its workload's issue order. It orders the collective's flows ahead of the key's content, which decides the ECMP source ports of `SimAiEcmp`. The AICB adapter sets it; a TOML scenario can leave it out. Values above `4294967294` are refused. |
 | `priority` | Optional 802.1Q priority in `0..=7`; default `0`. |
@@ -89,7 +92,7 @@ Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engi
 
 Lowering rejects `first_flow_id`, `routing`, a nonempty `graph` and a nonempty `paths`: flow identity comes from the collective stage key, and routes come from the topology. An empty `graph = []` or `paths = []` is accepted and has no effect.
 
-`[[collective_set]]` accepts all eleven algorithms. Each member lowers like an individual `[[collective]]`. Give a list of `sources` lists and, for a ring, a list of `sinks` lists. A broadcast set uses one `root_rank` for every member, with each member in source order. A tree member uses two stripes. All members of a hierarchical set share the same `dimensions`. A set has no `name`, `after`, `stream`, `tree_channels`, `channels`, `chunk`, or `alltoall` key. Like every Days table, it refuses an unknown key, naming the key and the table it sits in, so a stage-group key written on a set, or a misspelled key anywhere, fails to lower rather than being ignored. The only keys Days accepts without reading are twelve root keys, listed on [Overview](/docs/configuration/overview#root-keys). A `traffic` table's `arr_dist` and `pkt_size_dist` must be one-line inline tables with no comment and no trailing comma.
+`[[collective_set]]` accepts all twelve algorithms. Each member lowers like an individual `[[collective]]`. Give a list of `sources` lists and, for a ring, a list of `sinks` lists. A broadcast set uses one `root_rank` for every member, with each member in source order. In an NVLS set the heads, chunk size and reduction duration apply to every member. A tree member uses two stripes. All members of a hierarchical set share the same `dimensions`. A set has no `name`, `after`, `stream`, `tree_channels`, `channels`, `chunk`, or `alltoall` key. Like every Days table, it refuses an unknown key, naming the key and the table it sits in, so a stage-group key written on a set, or a misspelled key anywhere, fails to lower rather than being ignored. The only keys Days accepts without reading are twelve root keys, listed on [Overview](/docs/configuration/overview#root-keys). A `traffic` table's `arr_dist` and `pkt_size_dist` must be one-line inline tables with no comment and no trailing comma.
 
 ### `[[compute]]` fields
 
@@ -240,6 +243,82 @@ channels require explicit sources. Omit `sinks`, `chunk`, `alltoall`,
 `dimensions` and `tree_channels`. Each stripe must carry at least one byte.
 With one rank there are no transfers, so a successor cannot name the group.
 
+### Single-server NVLS AllReduce
+
+`NvlsAllReduce` models a switch reduction and multicast within one Spectrum-X
+server. All participating GPUs must be distinct and belong to that server.
+Use a positive `nvlink_rate_bps`. Omit `sinks`, `channels`, `chunk` and the
+options for other algorithms. The group has at least two ranks.
+
+In the following example the server has four GPUs. Rank 2 is GPU 0 and
+rank 0 is GPU 3. The `nvls_heads` list assigns the first stripe to GPU 0
+and the next to GPU 3.
+
+```toml
+[[compute]]
+name = "begin"
+hosts = [0, 1, 2, 3]
+duration_ns = 2000
+
+[[collective]]
+name = "nvls"
+after = "begin"
+collective_type = "NvlsAllReduce"
+flow_type = "TCP"
+flow_count = 4
+sources = [3, 1, 0, 2]
+nvls_heads = [2, 0]
+nvls_chunk_bytes = 65536
+reduce_ns = 37
+
+[collective.traffic]
+initial_delay = 0.0
+size = 151073
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1500, high = 1500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+[[compute]]
+name = "out"
+hosts = [0, 1, 2, 3]
+duration_ns = 1000
+after = "nvls"
+```
+
+One full round has one `nvls_chunk_bytes` stripe per head in list order.
+For a partial last round divide the remaining bytes by the number of heads,
+round up to a multiple of 16,384 bytes, and use that stride. Shorten the
+last stripe to the remaining bytes and skip empty stripes. The last round
+can have a different stride from the full rounds.
+
+| Stripe | Head rank | GPU | Offset | Bytes |
+| --- | --- | --- | --- | --- |
+| 0 | 2 | 0 | 0 | 65,536 |
+| 1 | 0 | 3 | 65,536 | 65,536 |
+| 2 | 2 | 0 | 131,072 | 16,384 |
+| 3 | 0 | 3 | 147,456 | 3,617 |
+
+Every nonhead sends its part to the head after its entry waits finish.
+The head waits for its own entry and those contributions. One timer then
+pays `reduce_ns` plus the time to serialize the multicast once. For a
+stripe of `b` bytes sharing a head with `m` active stripes, including
+itself, this serialization takes `ceil(8 × 10^9 × m × b / nvlink_rate_bps)`
+nanoseconds. The count includes all stripes assigned to that head in
+the declaration.
+
+When the timer completes, the result goes to every other rank. Each
+recipient incurs the same NVLink service delay as a gather of `b` bytes.
+A shared lane can split this delay between the sender timer and the
+notification. Every recipient sees the same completion time for the stripe.
+
+This example has 24 notifications and four reduction timers. On a
+2.4 Tb/s fabric with 25 ns propagation and a 1,500-byte segment, the
+two full stripes each take 274 ns to gather, 474 ns at the head and
+274 ns for delivery. The `out` timers can start at 3,022 ns. Days models
+traffic and timing only. Multi-server NVLS and NVLS_TREE are unsupported.
+
 ### Double-tree AllReduce
 
 For a five-rank TCP group with a 2,001-byte input, two stripes carry 1,000 and 1,001 bytes. Each stripe makes four trips toward its root and four back. The 16 messages carry 16,008 bytes before headers and retries.
@@ -347,6 +426,7 @@ Each algorithm lowers to a fixed set of stages. `S` is the declared byte `size`,
 | `AllGather` | `n (n - 1)` per channel: each rank sends one chunk per step over `n - 1` steps | see the chunk policy |
 | `ReduceScatter` | `n (n - 1)` per channel, the reduce-scatter phase alone | see the chunk policy |
 | `TreeAllReduce` | `2 (n - 1)` per stripe, one reduction and one broadcast per edge | the full stripe, totalling `2 (n - 1) S` across the group |
+| `NvlsAllReduce` | `2 (n - 1)` notifications and one timer per nonempty stripe | `2 (n - 1) S` bytes across all notifications |
 | `Broadcast` | `c (n - 1)` hops across all stripes | `floor(S / c)` with the remainder on the last stripe, totalling `(n - 1) S` bytes |
 | `HierarchicalAllReduce` | `2 n ((g - 1) + (s - 1))` across both dimensions | `S / g` locally and `S / n` on the fabric, totalling `2 (s - 1) S` routed bytes across the group |
 | `RecursiveReduceScatter`, `RecursiveAllGather` | `n log₂(n)` in one phase | `S / 2^(d + 1)` per exchange, totalling `(n - 1) S` |
@@ -423,6 +503,7 @@ Every stage of an all-to-all is a root: a rank's sends start together, at its re
 
 A group that lists a collective in its `after` waits, at each host, for the collective's completion there:
 
+- **NVLS.** For each stripe the head waits for all local send timers to finish. Each other rank waits for its incoming delivery.
 - **Broadcast.** Wait for every local send to finish and every incoming stripe to arrive. The root only sends. The last rank of each path only receives on that channel.
 - **Trees.** Every local send must complete. On each stripe where the rank has a parent, its broadcast must also arrive. This includes leaves with no result to forward.
 - **Hierarchical AllReduce.** The last gather send must complete and the last gather message for this rank must arrive. These events are local to a server when `g > 1`. With one GPU per server they are the final two fabric events.
@@ -507,6 +588,8 @@ In the first example, every `forward` stage finishes at 5,000 ns, and each `back
 
 ### Traces
 
+NVLS notifications have algorithm `nvls_allreduce`, channel policy `nvls` and phase `reduce` or `broadcast`. Subtract `gpus_per_server` from the channel to obtain the stripe index. Step numbers the nonhead ranks starting at 1. A reduction timer is a separate single-rank compute stage.
+
 Broadcast rows carry `broadcast` in the algorithm, phase and channel policy fields. The channel counts from 0. Step counts from 1 at the root through `n - 1` on the final transfer.
 
 Hierarchical rows use `hierarchical_allreduce` and channel policy `hierarchy`. The channel value is `65536 * gpus_per_server + g`. Steps run from 1 through `g + s - 2` in each phase. The first `g - 1` steps of `reduce_scatter` and the last `g - 1` of `allgather` are local. Offsets are relative to the start of the entire vector.
@@ -536,8 +619,11 @@ Metal and CUDA run collectives, compute stages, counted joins and stage notifies
 The compiler and the validator name the rejected field or backend:
 
 ```text
-unsupported collective algorithm `...`; Days lowers RingAllReduce, TreeAllReduce, HierarchicalAllReduce, RecursiveAllReduce, RecursiveReduceScatter, RecursiveAllGather, AllGather, ReduceScatter, AllToAll, Broadcast and SendRecv
+unsupported collective algorithm `...`; Days lowers RingAllReduce, TreeAllReduce, HierarchicalAllReduce, RecursiveAllReduce, RecursiveReduceScatter, RecursiveAllGather, AllGather, ReduceScatter, AllToAll, Broadcast, NvlsAllReduce and SendRecv
 unsupported collective flow type `...`; collectives require a reliable transport, flow_type = "TCP" or "RoCE" (a RoCE queue pair is DCQCN with Go-back-N)
+NvlsAllReduce requires nvls_heads, nvls_chunk_bytes and reduce_ns
+NvlsAllReduce requires one server with a positive NVLink rate
+nvls_heads must be distinct zero-based source ranks
 Broadcast requires a zero-based root_rank
 Broadcast requires a valid root_rank, nonempty stripes and a stage count within u32
 each Broadcast channel must be a permutation of sources

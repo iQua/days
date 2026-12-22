@@ -133,9 +133,14 @@ theorem check : Checked lookup gate visit () input.sets put [] contains table.it
   have empty : ∀ x, ¬ contains [] x := by simp [contains]
   have insert : ∀ v x y, y.1 < 8 → y.2 < table.items.val.length →
       (contains (put v y) x ↔ x = y ∨ contains v x) := by simp [contains, put]
-  refine ⟨view, empty, insert, ?_⟩
+  have noHpcc : ∀ g ∈ table.items.val, ∀ h, g.kind ≠ .Hpcc h := by
+    intro g hg h
+    simp [table, generator] at hg
+    subst hg
+    simp [generator]
+  refine ⟨view, noHpcc, empty, insert, ?_⟩
   intro out run e
-  obtain ⟨ys, scan, same⟩ := Host.inventory_sets view table.items stages [] contains empty insert
+  obtain ⟨ys, scan, same⟩ := Host.inventory_sets view table.items stages noHpcc [] contains empty insert
   rw [run] at scan
   simp only [Result.ok.injEq] at scan
   subst ys

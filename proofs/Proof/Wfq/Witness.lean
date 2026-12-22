@@ -21,7 +21,7 @@ def deque : pfc.host.Queue (List PayloadId) where
 
 private theorem model (xs : List PayloadId) (fits : xs.length ≤ Usize.max) :
     PfcControl.HostRole.Deque deque id xs := by
-  refine ⟨rfl, ⟨_, _, dite_eq_left fits, by simp⟩, fits, ?_⟩
+  refine ⟨rfl, ⟨_, _, dite_eq_left fits, by simp⟩, fits, ?_, ⟨_, rfl, rfl⟩⟩
   intro i payload atI
   exact ⟨xs.eraseIdx i.val, by simp [deque, show xs[i.val]? = _ from atI], rfl⟩
 
@@ -98,7 +98,8 @@ theorem enqueue_applies :
   obtain ⟨out, qs, start, finish, run, valid, step, tag⟩ :=
     enqueue_refines arithmetic_exact table_exact applies.live.valid key.time_ns rate 14#u64
       (some 199#u64) applies.time applies.room QueueRole.Witness.listLine (model waiting applies.length)
-      (fun i mem => applies.live.present i (List.mem_append_left _ mem)) applies.fresh
+      (fun i mem => applies.live.present i (List.mem_append_left _ mem))
+      applies.live.order.ordered applies.fresh
   obtain ⟨live, keep⟩ := applies.live.insert (p := incoming) valid applies.fresh step tag
   have spec := step
   simp only [id_eq] at spec

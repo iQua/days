@@ -163,6 +163,7 @@ def msgBytes (C : CollectiveSpec.Collective) (pos : CollectiveSpec.Position) : N
   match C.algorithm with
   | .allToAll => C.pairs[pos.rank * C.n + (pos.rank + pos.step) % C.n]!
   | .sendRecv => C.total
+  | .nvls => ((nvlsProfile C).range (pos.channel - nvlsWidth C)).2
   | .broadcast => (BroadcastSpec.stripe C.total (broadcastProfile C).rings.length pos.channel).2
   | .hierarchy =>
     let e : HierarchySpec.Edge := ⟨pos.phase == .allGather, pos.rank, pos.step⟩
@@ -240,7 +241,10 @@ theorem recv_fn {P : Plan} {q : Group} {C : CollectiveSpec.Collective}
     obtain ⟨e, -, rfl⟩ := List.mem_map.mp hm
     simp only [bo, msgBytes, h, broadcastPosition]
     rfl
-  · next ha hs ht hrec hhi hb =>
+  · rename_i h
+    obtain ⟨e, -, rfl⟩ := List.mem_map.mp hm
+    cases e <;> simp [bo, msgBytes, h, nvlsPosition, NvlsSpec.Action.index]
+  · next ha hs ht hrec hhi hb hnv =>
     obtain ⟨kk, -, rfl⟩ := List.mem_map.mp hm
     simp only; rw [bo]; unfold msgBytes
     split <;> simp_all
@@ -468,6 +472,7 @@ theorem sentAt_group (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
     · simp at hk
   · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hk; rfl
   · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hk; rfl
+  · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hk; rfl
 
 theorem receivedAt_group (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
     ∀ k ∈ (receivedAt nm C r).map Prod.fst, keyGroup k = nm := by
@@ -492,6 +497,7 @@ theorem receivedAt_group (nm : String) (C : CollectiveSpec.Collective) (r : Nat)
     split at hm
     · simp at hm; subst hm; rfl
     · simp at hm
+  · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hm; rfl
   · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hm; rfl
   · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hm; rfl
 
@@ -599,6 +605,33 @@ private theorem treeReceived_nodup (nm : String) (C : CollectiveSpec.Collective)
       exact hkl (CollectiveSpec.Position.mk.inj (DependencySpec.Key.stage.inj he).2).2.1
   · simp [treeReceivedAt, hr]
 
+private theorem nvlsSent_nodup (nm : String) (p : NvlsSpec.Profile) (width r : Nat) :
+    (nvlsSentAt nm p width r).Nodup := by
+  unfold nvlsSentAt NvlsSpec.Profile.sends
+  rw [List.map_flatMap]
+  apply List.pairwise_flatMap.mpr
+  constructor
+  · intro j _
+    split
+    · rw [NvlsSpec.Profile.returns,List.map_map]
+      apply List.Nodup.map_on _ (List.Nodup.filter _ List.nodup_range)
+      intro x hx y hy eq
+      have e := (CollectiveSpec.Position.mk.inj (DependencySpec.Key.stage.inj eq).2).2.2.2
+      change NvlsSpec.step (p.head j) x = NvlsSpec.step (p.head j) y at e
+      rw [← NvlsSpec.peer_step (NvlsSpec.mem_peers.mp hx).2, e,
+        NvlsSpec.peer_step (NvlsSpec.mem_peers.mp hy).2]
+    · simp
+  · apply List.nodup_range.imp
+    intro i j ne a ha b hb same
+    obtain ⟨e,he,rfl⟩ := List.mem_map.mp ha
+    obtain ⟨f,hf,rfl⟩ := List.mem_map.mp hb
+    split at he <;> try contradiction
+    split at hf <;> try contradiction
+    obtain ⟨_,_,_,rfl⟩ := NvlsSpec.mem_returns.mp he
+    obtain ⟨_,_,_,rfl⟩ := NvlsSpec.mem_returns.mp hf
+    exact ne (Nat.add_left_cancel
+      (CollectiveSpec.Position.mk.inj (DependencySpec.Key.stage.inj same).2).2.1)
+
 theorem sentAt_nodup (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
     (sentAt nm C r).Nodup := by
   unfold sentAt
@@ -625,6 +658,7 @@ theorem sentAt_nodup (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
     simp only [BroadcastSpec.sent] at ha hb
     split at ha <;> split at hb <;> simp_all [broadcastPosition]
     exact (CollectiveSpec.Position.mk.inj (DependencySpec.Key.stage.inj (ha.trans hb.symm)).2).2.1
+  · exact nvlsSent_nodup nm _ _ r
   · apply List.Nodup.map_on _ List.nodup_range
     intro x _ y _ e
     simp only [DependencySpec.Key.stage.injEq, CollectiveSpec.Position.mk.injEq] at e
@@ -656,6 +690,13 @@ theorem receivedAt_nodup (nm : String) (C : CollectiveSpec.Collective) (r : Nat)
     simp only [BroadcastSpec.received] at ha hb
     split at ha <;> split at hb <;> simp_all [broadcastPosition]
     exact (CollectiveSpec.Position.mk.inj (DependencySpec.Key.stage.inj (ha.trans hb.symm)).2).2.1
+  · unfold nvlsReceivedAt NvlsSpec.Profile.receipts
+    rw [List.map_map, List.map_filterMap]
+    apply List.Nodup.filterMap _ List.nodup_range
+    intro i j x hi hj
+    split at hi <;> split at hj <;> simp_all [nvlsPosition]
+    exact Nat.add_left_cancel
+      (CollectiveSpec.Position.mk.inj (DependencySpec.Key.stage.inj (hi.trans hj.symm)).2).2.1
   · rw [List.map_map]
     apply List.Nodup.map_on _ List.nodup_range
     intro x _ y _ e

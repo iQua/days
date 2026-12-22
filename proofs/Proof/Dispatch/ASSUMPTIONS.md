@@ -269,14 +269,16 @@ handler bodies remains open.
    unchanged). `Handles` relates `dispatch_into` to the protocol
    operation, exact emitted vector and marks, the push of zero or one
    timer request onto the empty buffer, arena write, cursor and private
-   invariant. The child-vector clearing in `dispatch_into`, the nine-arm
+   invariant. `drive` runs on `ScalarRun<HPCC, SPRAY>`, a transparent wrapper of
+   `TransitionState` that fixes the HPCC and spraying handlers for the whole
+   run and forwards both calls. The child-vector clearing in `dispatch_into`, the nine-arm
    `dispatch_selected`, route and hop selection, mixed emissions, the
    RoCE pacing push (`scalar/host.rs` around 1498) alongside the proved
    TCP push (`TcpProof.Host.commit`), stage wiring and the credit-return
    model still require bindings to `Handles`. By `Handles.dispatched`
-   each arm owes only its own `HandlesAt`. One of the nine arms is
-   bound, `switch_tx_complete`, on queues without PFC or credit and under
-   the premises below. The other eight call the extracted row functions from
+   each arm owes only its own `HandlesAt`. Two of the nine arms are
+   bound under the premises below: `switch_tx_complete` and
+   `host_tx_complete`. The other seven call the extracted row functions from
    unextracted `TransitionState` methods. One arm
    serves several rows; the pacing-timer arm, for example, selects RoCE,
    stage notification, compute, DCQCN or rate sources by packet and
@@ -289,14 +291,30 @@ handler bodies remains open.
    **The arm `switch_tx_complete`.** [SwitchState.lean](SwitchState.lean)
    gives the production `Storage` over the extracted `TransitionState`.
    [SwitchArm.lean](SwitchArm.lean) proves `HandlesAt` for the whole
-   extracted arm (`handles`), and `Arm` where no queue has PFC or credit,
-   for all five disciplines (`uncontrolled_arm`). Both hold for either
-   value of the arm's `SPRAY` parameter. `Inv` is the invariant that all
-   nine arms share. It has five parts, and this arm keeps each of them:
+   extracted arm (`handles`), and `Arm` for every switch queue
+   (`ports_arm`): all five disciplines, with PFC, with credits or with
+   neither, with and without HPCC's telemetry. Both hold for either value
+   of the arm's `SPRAY` parameter.
+
+   **The arm `host_tx_complete`.** [HostComplete.lean](HostComplete.lean)
+   proves `Arm` for every host port (`finishing_arm`): with PFC, with
+   credits or with neither, with and without HPCC and spraying. A host's
+   wake carries the completed payload and names no choice, because
+   `host_tx_ready` chooses again. `follows` specifies when the port wakes
+   ([HostChoice.lean](HostChoice.lean)): under PFC if any waiting packet's
+   class is not paused, with credits if they pay for the head, and
+   otherwise if a packet waits. `completed` proves it of the extracted
+   `pfc::host::complete`. The two completion arms share
+   [CompletionArm.lean](CompletionArm.lean): `Released` states what a
+   completion does to one row, and `Released.shown` derives the rest of the
+   obligation once.
+
+   `Inv` is the invariant that all nine arms share. It
+   has eight parts, and both arms keep each of them:
 
    - `Real`: the Rust state (`Effect.real`).
-   - `Good`: the configuration of the switch queues. In
-     `uncontrolled_arm` no switch queue of the image has PFC or credit.
+   - `Good`: a condition on the configuration of the switch queues.
+     `ports_arm` needs none. Other arms may.
    - `Sound`: facts of the whole machine ([Sound.lean](Sound.lean)). A
      pending completion names a packet in service here, with its CE bit.
      An LP holds a packet at most once. An arriving packet is not there
@@ -307,8 +325,13 @@ handler bodies remains open.
      on its route ([Course.lean](Course.lean)). So a packet never returns
      to an LP. `OnCourse.step` proves this once for all arms from the
      per-arm obligation `Travels`. A course is a list of different LPs per
-     payload. Nothing yet ties it to the image's routes, or to the decoded
-     path of a sprayed packet.
+     payload. `Route.distinct` proves that the LPs of every route that the
+     extracted `validate::route::check` accepts are different.
+     `SprayRoute.decoded_distinct` proves it for the physical nodes of a
+     decoded sprayed path, under the spray row's `FabricWired`. Still open:
+     the course of each packet in the image, that is, which route its flow
+     and kind select, and that each port LP lies at the physical switch
+     that `FabricWired` names.
      PFC frames and credit returns have no flow route: they cross one
      control lane from the queue that sends them to the owner of the
      controlled link. Their course is that lane, so a proof that takes
@@ -317,6 +340,23 @@ handler bodies remains open.
      it once in its class, and is not ahead of an event that has yet to
      run ([Clock.lean](Clock.lean)). `Ticking.step` proves this once for
      all arms from the per-arm obligation `Ticks`.
+   - `Issued`: every packet id that an LP holds or that is in flight is
+     below the counter of the node that made it ([Fresh.lean](Fresh.lean)).
+     So a new id is unused (`Issued.unused`). `Issued.step` proves this
+     once for all arms from the per-arm obligation `Issues`. Node ids must
+     be below the number of nodes, which `validate::structure::node_ids`
+     checks.
+   - `Lining`: at a switch queue with PFC, the class order in
+     `switch_pfc_orders` lists the queued packets with their classes in
+     queue order, and every queued packet has a flow with valid classes
+     ([PfcChoice.lean](PfcChoice.lean)). `Lining.step` proves this once for
+     all arms from the per-arm obligation `LinedAt`. The extracted code has
+     debug assertions on. It stops if a paused FIFO queue has no class
+     order, where a release build scans the queue, and it compares each
+     choice with a scan. The proof does not use that comparison.
+   - `reached`: a fact of the run that a state alone does not determine.
+     Each arm takes `Continues`, that its own successful calls keep it, as
+     a premise. `True` satisfies it.
 
    The premises are:
 
@@ -324,21 +364,26 @@ handler bodies remains open.
      It is one premise with one name for all nine arms.
      `dispatch_selected` calls every arm, so it extracts only when all
      nine do. The premise goes away then.
-   - `Inv` in the initial state. `production_new` supplies its part `Real`
-     from `TransitionState::new` and one queue per switch LP. Scalar also
-     runs unvalidated images with several queues per switch, which this
-     theorem does not cover.
-   - `quiet` (a wake carries no mark), `agree` (the host decoding reads
-     only the host store and the TCP ledger) and the static image facts.
+   - `Inv` in the initial state. One queue per switch LP is an admission
+     check. Scalar also runs unvalidated images with several queues per
+     switch, which this theorem does not cover.
+   - `quiet` (a wake carries no mark), `agree` (for a switch arm: the host
+     decoding reads only the host store, the TCP ledger and the image) and
+     the static image facts.
 
    The discipline's completion step in this `Arm` is the shipped WFQ
    step itself (`stepped`). `Clock.meets_spec` proves that in every state
    of `Inv` it is the specification's clock, over the proved arithmetic
    and tag table.
 
-   `Supplied` is open for PFC and credit queues. `decided` already
-   reduces their decision to `pfc_first_eligible` and
-   `switch_credit_next_eligible`.
+   `wakes` specifies which packet the port wakes for. Under PFC it is the
+   first packet whose class is not paused (`firstOpen`, proved by
+   `chosen`). With credits it is the discipline's winner, if the credits
+   pay for all of it (`afforded`, proved by `paid`). DRR and WRR find the
+   winner by the round-robin row's `RoundSpec.choose`, on a copy of the
+   scheduler. One difference from the credit row's `CreditSpec.next`: a
+   port whose credits are used up does not wake for a packet of zero
+   bytes, which would cost nothing.
 4. F1 derives empty-outbox readiness and constant global bounds from
    the stopped machine given acceptance and a successful drain.
    F2 requires a matching round. F3 requires successful rounds and
@@ -388,8 +433,11 @@ handler bodies remains open.
 a Scalar run through the model's body. Packet 0 completes while packet 10
 waits, and the wake names packet 10. The executor test
 `a_completion_wakes_for_the_next_packet` asserts the same numbers on the
-run. Every outcome that the body admits is the observed one. The two
-files repeat the numbers by hand.
+run. Every outcome that the body admits is the observed one.
+[HostCompleteWitness.lean](HostCompleteWitness.lean) does the same for two
+completions of a host, of which the second finds nothing waiting and emits
+no wake (`a_host_completion_wakes_with_the_completed_payload`). The files
+repeat the numbers by hand.
 
 The ignored `start_witness` test takes a checkpoint of a Full Scalar run
 of `tcp_loss_k4.toml` at 1,300 ns, checks that a run from it which stops

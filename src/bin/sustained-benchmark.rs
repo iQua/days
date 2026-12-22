@@ -137,9 +137,11 @@ fn benchmark_workload(image: &days_executor::SimulationImage) -> BenchmarkWorklo
     let mut has_open_loop = false;
     for generator in image.host_states.iter().flat_map(|state| &state.generators) {
         match generator.kind {
-            // The report groups closed-loop RoCE queue pairs with TCP.
+            // The report groups closed-loop RoCE/HPCC queue pairs with TCP.
             days_executor::FlowGeneratorKind::Tcp(_)
-            | days_executor::FlowGeneratorKind::Roce(_) => {
+            | days_executor::FlowGeneratorKind::Roce(_)
+            | days_executor::FlowGeneratorKind::Swift(_)
+            | days_executor::FlowGeneratorKind::Hpcc(_) => {
                 has_tcp = true;
             }
             days_executor::FlowGeneratorKind::Constant(_)

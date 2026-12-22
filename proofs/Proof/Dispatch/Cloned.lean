@@ -92,6 +92,47 @@ theorem tcp : Copies image.TcpReceiverState.Insts.CoreCloneClone := by
   simp [image.TcpReceiverState.Insts.CoreCloneClone.clone, out, lift,
     event.FlowId.Insts.CoreCloneClone.clone, core.clone.impls.CloneU64.clone]
 
+theorem receivers (s : image.TcpReceivers) :
+    image.TcpReceivers.Insts.CoreCloneClone.clone s = ok s := by
+  have all : BoxSlice.Insts.CoreCloneClone.clone image.TcpReceiverState.Insts.CoreCloneClone
+    core.clone.CloneGlobal s = ok s := boxed tcp s
+  simp [image.TcpReceivers.Insts.CoreCloneClone.clone, all]
+
+/-! The INT records of HPCC and the receivers of Swift. -/
+
+theorem records : Copies hpcc.HpccPacketInt.Insts.CoreCloneClone := by
+  intro s
+  have hops := vec (c := hpcc.HpccIntHop.Insts.CoreCloneClone) (fun _ => rfl) s.hops
+  simp [hpcc.HpccPacketInt.Insts.CoreCloneClone.clone, hops, event.PayloadId.Insts.CoreCloneClone.clone]
+
+theorem history : Copies hpcc.HpccSenderHistory.Insts.CoreCloneClone := by
+  intro s
+  have entries := vec (c := hpcc.HpccHistoryEntry.Insts.CoreCloneClone) (fun _ => rfl) s.entries
+  simp [hpcc.HpccSenderHistory.Insts.CoreCloneClone.clone, entries, event.FlowId.Insts.CoreCloneClone.clone]
+
+theorem hostInt (s : hpcc.HostHpccState) :
+    hpcc.HostHpccState.Insts.CoreCloneClone.clone s = ok s := by
+  simp [hpcc.HostHpccState.Insts.CoreCloneClone.clone, vec history, vec records, lift,
+    core.clone.impls.CloneBool.clone]
+
+theorem switchInt (s : hpcc.SwitchIntState) :
+    hpcc.SwitchIntState.Insts.CoreCloneClone.clone s = ok s := by
+  simp [hpcc.SwitchIntState.Insts.CoreCloneClone.clone, vec records, lift,
+    core.clone.impls.CloneU64.clone, core.clone.impls.CloneBool.clone]
+
+theorem swift : Copies image.SwiftReceiverState.Insts.CoreCloneClone := by
+  intro s
+  simp [image.SwiftReceiverState.Insts.CoreCloneClone.clone,
+    option (c := image.RoceNackMark.Insts.CoreCloneClone) (fun _ => rfl),
+    vec (c := image.SwiftRxReservation.Insts.CoreCloneClone) (fun _ => rfl), lift,
+    event.FlowId.Insts.CoreCloneClone.clone, event.PayloadId.Insts.CoreCloneClone.clone,
+    core.clone.impls.CloneU64.clone, core.clone.impls.CloneU32.clone,
+    core.clone.impls.CloneU128.clone, core.clone.impls.CloneBool.clone]
+
+theorem swiftHost : Copies image.SwiftHostReceivers.Insts.CoreCloneClone := by
+  intro s
+  simp [image.SwiftHostReceivers.Insts.CoreCloneClone.clone, boxed swift]
+
 abbrev global := alloc.alloc.Global.Insts.CoreAllocAllocatorClone
 
 theorem controllers : Copies (alloc.collections.btree.set.BTreeSet.Insts.CoreCloneClone
@@ -102,11 +143,14 @@ theorem parked : Copies (alloc.collections.btree.set.BTreeSet.Insts.CoreCloneClo
 
 theorem hostPfc : Copies image.HostPfcState.Insts.CoreCloneClone := by
   intro s
-  have credit : Copies (core.clone.CloneBox image.CreditEgressState.Insts.CoreCloneClone) :=
-    fun _ => rfl
+  have extra : Copies (core.clone.CloneBox image.HostLinkExtra.Insts.CoreCloneClone) := by
+    intro e
+    change image.HostLinkExtra.Insts.CoreCloneClone.clone e = ok e
+    cases e <;> simp [image.HostLinkExtra.Insts.CoreCloneClone.clone,
+      image.CreditEgressState.Insts.CoreCloneClone.clone, hostInt]
   simp [image.HostPfcState.Insts.CoreCloneClone.clone,
     array controllers, array parked,
-    option credit]
+    option extra]
 
 /-- **A cloned host is the host**, up to the wrap point of its queue. -/
 theorem host (h : image.HostState) :
@@ -116,7 +160,6 @@ theorem host (h : image.HostState) :
   have generators := vec (c := image.FlowGeneratorState.Insts.CoreCloneClone) (fun _ => rfl) h.generators
   have stages := vec (c := core.option.Option.Insts.CoreCloneClone
     image.CollectiveStage.Insts.CoreCloneClone) (option fun _ => rfl) h.stages
-  have receivers := vec tcp h.tcp_receivers
   have dcqcn : Copies (BoxSlice.Insts.CoreCloneClone image.DcqcnReceiverState.Insts.CoreCloneClone
     core.clone.CloneGlobal) := boxed (a := core.clone.CloneGlobal) fun _ => rfl
   have roce : Copies (BoxSlice.Insts.CoreCloneClone image.RoceReceiverState.Insts.CoreCloneClone
@@ -124,9 +167,10 @@ theorem host (h : image.HostState) :
   have select : Copies (core.clone.CloneBox
     roce_selective.HostSelectiveRoceState.Insts.CoreCloneClone) := selective
   have pfc : Copies (core.clone.CloneBox image.HostPfcState.Insts.CoreCloneClone) := hostPfc
+  have swift : Copies (core.clone.CloneBox image.SwiftHostReceivers.Insts.CoreCloneClone) := swiftHost
   refine ⟨q, ?_, same⟩
   simp [image.HostState.Insts.CoreCloneClone.clone, queue, generators, stages, receivers,
-    option dcqcn, option roce, option select, option pfc, option ids, lift,
+    option dcqcn, option roce, option select, option swift, option pfc, option ids, lift,
     event.LinkId.Insts.CoreCloneClone.clone, core.clone.impls.CloneU64.clone,
     core.clone.impls.CloneBool.clone]
 
@@ -161,19 +205,21 @@ theorem ingress : Copies image.PfcIngressState.Insts.CoreCloneClone := by
   simp [image.PfcIngressState.Insts.CoreCloneClone.clone, array words, array flags, lift,
     event.LinkId.Insts.CoreCloneClone.clone, core.clone.impls.CloneU32.clone]
 
+theorem pfcQueue (s : image.PfcQueueState) :
+    image.PfcQueueState.Insts.CoreCloneClone.clone s = ok s := by
+  simp [image.PfcQueueState.Insts.CoreCloneClone.clone, vec ingress, array controllers]
+
+theorem creditQueue (s : image.CreditQueueState) :
+    image.CreditQueueState.Insts.CoreCloneClone.clone s = ok s := by
+  simp [image.CreditQueueState.Insts.CoreCloneClone.clone,
+    vec (c := image.CreditIngressState.Insts.CoreCloneClone) (fun _ => rfl),
+    option (c := image.CreditEgressState.Insts.CoreCloneClone) (fun _ => rfl)]
+
 theorem control : Copies image.SwitchLinkControl.Insts.CoreCloneClone := by
   intro s
-  have a := fun v => vec ingress v
-  have b := fun v => vec (c := image.CreditIngressState.Insts.CoreCloneClone) (fun _ => rfl) v
-  cases s with
-  | Pfc p =>
-    simp [image.SwitchLinkControl.Insts.CoreCloneClone.clone,
-      image.PfcQueueState.Insts.CoreCloneClone.clone, a,
-      array controllers]
-  | Credit p =>
-    simp [image.SwitchLinkControl.Insts.CoreCloneClone.clone,
-      image.CreditQueueState.Insts.CoreCloneClone.clone, b,
-      option (c := image.CreditEgressState.Insts.CoreCloneClone) (fun _ => rfl)]
+  cases s <;> simp [image.SwitchLinkControl.Insts.CoreCloneClone.clone,
+    hpcc.PfcIntQueueState.Insts.CoreCloneClone.clone,
+    hpcc.CreditIntQueueState.Insts.CoreCloneClone.clone, pfcQueue, creditQueue, switchInt]
 
 /-- A cloned switch queue is the queue, up to the wrap point. -/
 theorem queue (q : image.SwitchQueueState) :

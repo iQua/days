@@ -430,12 +430,34 @@ records. The [ledger](Proof/Broadcast/ASSUMPTIONS.md) describes the
 interfaces. Run `./proofs/mutate-broadcast.sh` separately to test the
 effect of hard-coding the stop rank to zero.
 
+## Single-domain NVLS AllReduce
+
+[The schedule](Proof/Nvls/Spec.lean) uses MPI 4.1 §6.9.6 for the
+result and NCCL 2.30.7-1 for the single-node phases and head slots.
+[The data proof](Proof/Nvls/Data.lean) tracks every contributor for
+each byte. [Expansion](Proof/Nvls/Conformance.lean) and
+[resolution](Proof/Nvls/Recheck.lean) cover the ordered notifications,
+singleton reduction timers and typed joins.
+[Service](Proof/Nvls/Carrier.lean) connects each message to the NVLink
+delay model. [Import](Proof/Nvls/Physical.lean) recovers a common
+reduction charge and a packet size that explains the observed delays.
+Every entry at a rank must allow the same [external release
+time](Proof/Nvls/Frontier.lean), even when a transport wait has lost
+its timestamp.
+
+[The live capture](Proof/Nvls/Witness.lean) checks two heads and a short
+last stripe, including 24 notifications, 12 compute stages, 36 join
+words, 64 progress records and 32 activations. The
+[assumptions](Proof/Nvls/ASSUMPTIONS.md) describe the interfaces. Run
+`./proofs/mutate-nvls.sh` separately to force every stripe to the
+first head.
+
 ## Collective stages
 
 The five algorithms selected by `Algorithm.standard` share this stage
-specification. Double-tree, recursive and hierarchical exchanges and
-broadcast use the same names, host matching, IDs and join representation
-with the schedules above.
+specification. Double-tree, recursive, hierarchical and NVLS exchanges
+and ring broadcast use the same names, host matching, IDs and join
+representation with the schedules above.
 
 The [specification](Proof/Collective/Spec.lean) defines the point-to-point
 stages of one collective from MPI's operations, the ring algorithms of
@@ -740,6 +762,48 @@ replacement and a short final packet. The [ledger](Proof/Roce/ASSUMPTIONS.md)
 lists the event, table and word conditions. Run `./proofs/mutate-roce.sh`
 for the semantic mutations.
 
+## Swift delay-based congestion control
+
+[The specification](Proof/Swift/Spec.lean) models the single-path OCP
+Falcon v1.2.0 §§10.1–10.3.6 and §10.5 Swift profile on Days' reliable
+RoCE transport, with Kumar et al. (SIGCOMM 2020) §3.5 endpoint-preserving
+inverse-square-root scaling (documenting Falcon §10.3.4's inverted
+denominator), Q16.16 fixed-point windows and gains, config-time 130-bin
+scaling tables, and bounded per-flow receiver resource pools.
+
+- [Arith](Proof/Swift/Arith.lean) and [Timestamp](Proof/Swift/Timestamp.lean)
+  prove exact integer ceiling division, clamping, EWMA updates, 56-bit
+  wire timestamp/turnaround packing, 5-bit `rx_buffer_level` encoding,
+  and `T1`/`T3` departure stamping with double-stamp and monotonicity
+  refusals.
+- [Scale](Proof/Swift/Scale.lean) proves the integer square root, octave
+  and mantissa binning, 130-entry `build_scale_table`, `lookup_flow_scale`,
+  and `fabric_delay_target` without floating-point arithmetic.
+- [Receiver](Proof/Swift/Receiver.lean) proves FIFO reservation and
+  drain on the bounded circular ring (`on_data`, `on_drain`), occupancy
+  EMA updates, 5-bit max-pool quantization, and pool-exhaustion
+  `SwiftResourceNack` without advancing `expected_psn`.
+- [Sender](Proof/Swift/Sender.lean) proves dual-window (`fcwnd`/`ncwnd`)
+  feedback updates, target tie handling (`<=`), RTT decrease guards,
+  `SwiftResourceNack` NIC cuts, sub-unity `inter_packet_gap_ns` pacing
+  (`on_pace`), consecutive-timeout resets (`on_timeout`), PFC resume
+  (`on_resume`), and completion settlement.
+- [Validate](Proof/Swift/Validate.lean) proves that accepted sender,
+  receiver, ring, timer, and packet validation checks establish all
+  specification invariants and representation premises (`SenderInv`,
+  `RingInv`) on fresh and imported images.
+- [LeanGuardBridge](Proof/Swift/LeanGuardBridge.lean) proves that
+  `RoceEventLog` is scoped to `dcqcn`/`none` and excludes Swift CC and
+  `SwiftResourceNack`, while fabric-level checkers (`AqmEventLog`,
+  `TailDropEventLog`, `LinkReplay`, `EcmpEventLog`) classify Swift
+  packets with split data/feedback priorities.
+
+CI compares [ten real Scalar transitions and tables](../tests/swift_witness.rs)
+against [the kernel witness](Proof/Swift/Witness.lean) via `CheckSwift.lean`
+(including a negative corruption check). The [ledger](Proof/Swift/ASSUMPTIONS.md)
+states the caller bindings and scope boundaries. Run `./proofs/mutate-swift.sh`
+for the semantic mutations.
+
 ## RoCE selective recovery
 
 [The specification](Proof/Selective/Spec.lean) follows Ultra Ethernet 1.0.2
@@ -824,6 +888,35 @@ saturation bypass, Selective RoCE retry across an unedited checkpoint cut,
 negative corrupted captures, and LeanGuard CLI checks. Run
 `./proofs/mutate-spray.sh` for the semantic mutations. The
 [ledger](Proof/Spray/ASSUMPTIONS.md) lists caller bindings and boundaries.
+## INT-based HPCC
+
+The [HPCC specification](Proof/Hpcc/Spec.lean) models Li et al. (ACM
+SIGCOMM 2019, §§3.1–3.2, Eqs. 1–4, Algorithm 1 aggregate-window variant)
+with exact Q32.32 integer arithmetic and documented Days differences.
+The HPCC roots in [Proof/Time/roots.d/R30](Proof/Time/roots.d/R30) extract
+`days_executor::hpcc`, `days_executor::scalar::hpcc`, and
+`days_executor::validate::hpcc` in the shared `Time` extraction group.
+
+- [Arith](Proof/Hpcc/Arith.lean) refines every pure arithmetic helper,
+  including the 32-step restoring-division loop in `mul_div_floor_q32`,
+  `link_util_q32`, `ewma_q32`, and `compute_wind`.
+- [Int](Proof/Hpcc/Int.lean) refines switch egress stamping, sample
+  reconstruction, staleness checks, and strictly sorted `live_int` and
+  sender-history table operations.
+- [Control](Proof/Hpcc/Control.lean) refines `initial_control_state`,
+  `valid_control_state`, and `on_ack` across all regimes (seeding,
+  path-length reseed, stale no-op, same-tick skip, first-hop tie-break,
+  fast ACK, and full-RTT ACK) and proves `HpccSpec.validState`
+  preservation.
+- [Host](Proof/Hpcc/Host.lean) and [Admit](Proof/Hpcc/Admit.lean) refine
+  the scalar host/switch steps and checkpoint admission rules.
+
+CI runs [the HPCC witness test](../tests/hpcc_witness.rs) and
+[CheckHpcc.lean](CheckHpcc.lean) against six real Scalar ACK steps and
+switch `live_int` cuts from `configs/roce/hpcc_int.toml` (`Proof/Hpcc/Witness.lean`).
+See the [assumption ledger](Proof/Hpcc/ASSUMPTIONS.md) for boundary
+obligations and the `LeanGuard.Days.Roce` scope boundary. Run
+`./proofs/mutate-hpcc.sh` for the semantic mutation tests.
 
 ## Register a proof group
 

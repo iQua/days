@@ -7,17 +7,21 @@
 #include <stdint.h>
 
 // `executor/build.rs` compiles the shared kernels and one round kernel per DAYS_ROUND_MODULE.
-// Module 0 runs `days_round`. Modules 1 (mechanisms), 2 (partitioned) and 3 (credit) run
-// `days_round_mechanisms`. Module 2 adds partition kernels and a thirtieth buffer argument.
-// Module 3 substitutes credit returns for PFC. Validation excludes mixed images.
-// Strip credit code before nvcc sees it. Even dead branches in dispatch_event
-// can change the generated plain and mechanisms kernels.
-#if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 7
-#error "DAYS_ROUND_MODULE must be 0..=7"
+// Module 0 runs `days_round`. Modules 1 (mechanisms), 2 (partitioned), 3 (credit), 4 (selective),
+// 5 (selective credit), 6 (spray), 7 (spray credit), 8 (swift), 9 (swift credit), 10 (swift
+// selective), 11 (swift selective credit), 12 (hpcc) and 13 (hpcc credit) run
+// `days_round_mechanisms`. Module 2 adds partition kernels and a thirtieth buffer argument. Credit
+// modules substitute credit returns for PFC. Validation excludes mixed images. Strip unused
+// mechanism code before nvcc sees it. Even dead branches in dispatch_event can change the
+// generated plain and mechanisms kernels.
+#if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 13
+#error "DAYS_ROUND_MODULE must be 0..=13"
 #endif
-#define DAYS_CREDIT (DAYS_ROUND_MODULE == 3 || DAYS_ROUND_MODULE == 5 || DAYS_ROUND_MODULE == 7)
-#define DAYS_SELECTIVE (DAYS_ROUND_MODULE == 4 || DAYS_ROUND_MODULE == 5 || DAYS_ROUND_MODULE == 6 || DAYS_ROUND_MODULE == 7)
+#define DAYS_CREDIT (DAYS_ROUND_MODULE == 3 || DAYS_ROUND_MODULE == 5 || DAYS_ROUND_MODULE == 7 || DAYS_ROUND_MODULE == 9 || DAYS_ROUND_MODULE == 11 || DAYS_ROUND_MODULE == 13)
+#define DAYS_SELECTIVE (DAYS_ROUND_MODULE == 4 || DAYS_ROUND_MODULE == 5 || DAYS_ROUND_MODULE == 6 || DAYS_ROUND_MODULE == 7 || DAYS_ROUND_MODULE == 10 || DAYS_ROUND_MODULE == 11)
 #define DAYS_SPRAY (DAYS_ROUND_MODULE == 6 || DAYS_ROUND_MODULE == 7)
+#define DAYS_SWIFT (DAYS_ROUND_MODULE >= 8 && DAYS_ROUND_MODULE <= 11)
+#define DAYS_HPCC (DAYS_ROUND_MODULE == 12 || DAYS_ROUND_MODULE == 13)
 
 using uint = uint32_t;
 using ulong = uint64_t;
@@ -213,6 +217,54 @@ constexpr ulong VISIBILITY_FNV_PRIME = 0x100000001b3ul;
 #define RECORD_MERGE(params, state, node, counter, amount) ((void)0)
 #define RECORD_CHANNEL_POP(params, state, stream) ((void)0)
 #endif
+#if DAYS_HPCC
+// The spray word. No image has both, and no module compiles both.
+constexpr uint P_HPCC_OFFSET = 36;
+constexpr ulong GENERATOR_KIND_HPCC = 6;
+constexpr ulong HPCC_DATA_PACKET = 21;
+constexpr ulong HPCC_ACK_PACKET = 22;
+constexpr ulong HPCC_NACK_PACKET = 23;
+constexpr ulong HPCC_PACING_TIMER_PACKET = 24;
+constexpr uint G_HPCC_BASE_RTT = 20;
+constexpr uint G_HPCC_AI_BYTES = 21;
+constexpr uint G_HPCC_MIN_RATE = 22;
+constexpr uint G_HPCC_MAX_RATE = 23;
+constexpr uint G_HPCC_INT_PER_HOP = 24;
+constexpr uint G_HPCC_TARGET_MAX_STAGE = 25;
+constexpr uint G_HPCC_INT_WIRE = 26;
+constexpr uint G_HPCC_WINDOW = 27;
+constexpr uint G_HPCC_REF_WINDOW = 28;
+constexpr uint G_HPCC_CURRENT_RATE = 29;
+constexpr uint G_HPCC_LAST_UPDATE_SEQ = 30;
+constexpr uint G_HPCC_SMOOTHED_U = 31;
+constexpr uint G_HPCC_INC_STAGE = 32;
+constexpr uint G_HPCC_WINDOW_MIN = 33;
+constexpr uint G_HPCC_WINDOW_MAX = 34;
+constexpr uint HPCC_HEADER_WORDS = 4;
+constexpr uint HPCC_HDR_MAX_HOPS = 0;
+constexpr uint HPCC_HDR_ENTRY_WORDS = 1;
+constexpr uint HPCC_HDR_OUTBOUND_ENTRY_WORDS = 2;
+constexpr uint HPCC_HDR_HIST_DIR = 3;
+constexpr uint HPCC_LP_WORDS = 8;
+constexpr uint HPCC_LP_FLAGS = 0;
+constexpr uint HPCC_LP_TX_BYTES = 1;
+constexpr uint HPCC_LP_LIVE_OFFSET = 2;
+constexpr uint HPCC_LP_LIVE_CAP = 3;
+constexpr uint HPCC_LP_LIVE_COUNT = 4;
+constexpr uint HPCC_LP_OUT_OFFSET = 5;
+constexpr uint HPCC_LP_OUT_CAP = 6;
+constexpr uint HPCC_LP_OUT_COUNT = 7;
+constexpr ulong HPCC_LP_FLAG_HAS_STATE = 1;
+constexpr ulong HPCC_LP_FLAG_STAMPS = 2;
+constexpr uint HPCC_HIST_HEADER_WORDS = 2;
+constexpr uint HPCC_HIST_CAP = 0;
+constexpr uint HPCC_HIST_LEN = 1;
+constexpr uint HPCC_HIST_ENTRY_WORDS = 4;
+constexpr ulong HPCC_HASH_MUL = 0x9e3779b97f4a7c15ull;
+constexpr ulong HPCC_BITS_PER_BYTE_NS = 8000000000ull;
+constexpr ulong HPCC_PPM_SCALE = 1000000ull;
+constexpr ulong HPCC_Q32_ONE = 1ull << 32;
+#endif
 // One stage row per flow, then the successor array (`executor/src/device_stage.rs`).
 constexpr uint STAGE_ROW_WORDS = 5;
 constexpr uint SR_FLAGS = 0;
@@ -392,6 +444,14 @@ constexpr ulong STAGE_NOTIFY_PACKET = 11;
 constexpr ulong ROCE_SELECTIVE_ACK_PACKET = 13;
 constexpr ulong ROCE_SELECTIVE_NACK_PACKET = 14;
 #endif
+#if DAYS_SWIFT
+constexpr ulong SWIFT_DATA_PACKET = 15;
+constexpr ulong SWIFT_ACK_PACKET = 16;
+constexpr ulong SWIFT_NACK_PACKET = 17;
+constexpr ulong SWIFT_RESOURCE_NACK_PACKET = 18;
+constexpr ulong SWIFT_PACING_TIMER_PACKET = 19;
+constexpr ulong SWIFT_DRAIN_TIMER_PACKET = 20;
+#endif
 constexpr ulong SCHED_FIFO = 0;
 constexpr ulong SCHED_SP = 1;
 constexpr ulong SCHED_DRR = 3;
@@ -554,6 +614,78 @@ constexpr uint STX_FIRST_SEND_NS = 11;
 constexpr uint STX_ACKED = 12;
 constexpr ulong STX_FLAG_EXHAUSTED = 1;
 constexpr ulong STX_FLAG_FIRST_SEND = 2;
+#endif
+
+#if DAYS_SWIFT
+// Swift delay-based RoCE generator (kind 5) and receiver record layout, shared with
+// `device_mechanism.rs` and `metal_kernels.metal`.
+constexpr ulong GENERATOR_KIND_SWIFT = 5;
+constexpr uint G_SWIFT_MTU = 12;
+constexpr uint G_SWIFT_TOTAL = 13;
+constexpr uint G_SWIFT_NEXT_PSN = 14;
+constexpr uint G_SWIFT_SND_UNA = 15;
+constexpr uint G_SWIFT_RTO = 16;
+constexpr uint G_SWIFT_MIN_RTO = 17;
+constexpr uint G_SWIFT_RTO_DEADLINE = 18;
+constexpr uint G_SWIFT_BASE_TARGET = 19;
+constexpr uint G_SWIFT_HOP_NS = 20;
+constexpr uint G_SWIFT_FLOW_SCALE = 21;
+constexpr uint G_SWIFT_SRTT = 22;
+constexpr uint G_SWIFT_SDELAY = 23;
+constexpr uint G_SWIFT_FCWND = 24;
+constexpr uint G_SWIFT_NCWND = 25;
+constexpr uint G_SWIFT_FABRIC_MARKER = 26;
+constexpr uint G_SWIFT_NIC_MARKER = 27;
+constexpr uint G_SWIFT_IPG = 28;
+constexpr uint G_SWIFT_LAST_SEND = 29;
+constexpr uint G_SWIFT_MIN_CWND = 30;
+constexpr uint G_SWIFT_MAX_CWND = 31;
+constexpr uint G_SWIFT_AI_BETA = 32;
+constexpr uint G_SWIFT_MAXCUT_EMA = 33;
+constexpr uint G_SWIFT_HOPS_TARGET = 34;
+constexpr uint G_SWIFT_STATE = 35;
+constexpr uint G_SWIFT_SCALE_OFFSET = 36;
+constexpr ulong SWIFT_STATE_NIC_DECREASE_BIT = 1ul << 32;
+constexpr ulong SWIFT_STATE_HAS_SAMPLE_BIT = 1ul << 33;
+constexpr ulong SWIFT_STATE_HAS_SENT_BIT = 1ul << 34;
+constexpr ulong SWIFT_STATE_IN_RETRANSMIT_BIT = 1ul << 35;
+constexpr ulong SWIFT_STATE_PACER_ARMED_BIT = 1ul << 36;
+constexpr ulong SWIFT_STATE_PAUSE_PARKED_BIT = 1ul << 37;
+constexpr ulong SWIFT_RECEIVER_MARKER = 7;
+constexpr uint SWIFT_RECEIVER_HEADER_WORDS = 22;
+constexpr uint SW_TOTAL = 0;
+constexpr uint SW_MTU = 1;
+constexpr uint SW_ACK_EVERY = 2;
+constexpr uint SW_ACK_SIZE = 3;
+constexpr uint SW_NACK_INTERVAL = 4;
+constexpr uint SW_DRAIN_PAYLOAD = 5;
+constexpr uint SW_RX_PACKETS = 6;
+constexpr uint SW_RX_BYTES = 7;
+constexpr uint SW_RX_SERVICE_BPS = 8;
+constexpr uint SW_CONFIG_PACKED = 9;
+constexpr uint SW_EXPECTED = 10;
+constexpr uint SW_SINCE_ACK = 11;
+constexpr uint SW_NACK_PSN = 12;
+constexpr uint SW_NACK_TIME = 13;
+constexpr uint SW_USED_PACKETS = 14;
+constexpr uint SW_USED_BYTES = 15;
+constexpr uint SW_EMA_PACKETS = 16;
+constexpr uint SW_EMA_BYTES_LO = 17;
+constexpr uint SW_EMA_BYTES_HI = 18;
+constexpr uint SW_LAST_FINISH = 19;
+constexpr uint SW_RING_STATE = 20;
+constexpr uint SW_FLAGS = 21;
+constexpr ulong SW_FLAG_LAST_NACK = 1;
+constexpr ulong SW_FLAG_DRAIN_ARMED = 2;
+constexpr ulong SWIFT_Q16 = 65536ul;
+constexpr ulong SWIFT_MAX_TIME_NS = (1ul << 56) - 1ul;
+constexpr ulong SWIFT_TIME_MASK = (1ul << 56) - 1ul;
+constexpr uint SWIFT_LEVEL_SHIFT = 56;
+constexpr ulong SWIFT_LEVEL_MASK = 31ul;
+constexpr ulong SWIFT_DEPARTED_BIT = 1ul << 61;
+constexpr ulong SWIFT_META_RESERVED_MASK = ~((1ul << 62) - 1ul);
+constexpr ulong SWIFT_RETRANSMIT_LIMIT = 5;
+constexpr ulong SWIFT_RETRANSMIT_TIMEOUT_SCALAR = 2;
 #endif
 
 constexpr uint CTL_KIND = 0;
@@ -1744,12 +1876,18 @@ __device__ __forceinline__ bool queue_push(
 // and DCQCN CNPs use the feedback class.
 __device__ __forceinline__ bool roce_control_kind(ulong kind_word) {
     ulong kind = kind_word & PK_KIND_MASK;
+    return kind == DCQCN_CNP_PACKET || kind == ROCE_ACK_PACKET || kind == ROCE_NACK_PACKET
 #if DAYS_SELECTIVE
-    return kind == DCQCN_CNP_PACKET || kind == ROCE_ACK_PACKET || kind == ROCE_NACK_PACKET ||
-        kind == ROCE_SELECTIVE_ACK_PACKET || kind == ROCE_SELECTIVE_NACK_PACKET;
-#else
-    return kind == DCQCN_CNP_PACKET || kind == ROCE_ACK_PACKET || kind == ROCE_NACK_PACKET;
+        || kind == ROCE_SELECTIVE_ACK_PACKET || kind == ROCE_SELECTIVE_NACK_PACKET
 #endif
+#if DAYS_SWIFT
+        || kind == SWIFT_ACK_PACKET || kind == SWIFT_NACK_PACKET
+        || kind == SWIFT_RESOURCE_NACK_PACKET
+#endif
+#if DAYS_HPCC
+        || kind == HPCC_ACK_PACKET || kind == HPCC_NACK_PACKET
+#endif
+        ;
 }
 
 // Match Scalar's `enqueue_source_packet` key (rank, has_source_time, source_time_ns, flow, id).
@@ -2878,16 +3016,20 @@ __device__ __forceinline__ ulong pfc_packet_priority(
 ) {
     ulong word = scheduler_state[params[P_PFC_OFFSET] + params[P_NODE_COUNT] + packet[PK_FLOW]];
     ulong kind = packet[PK_KIND] & PK_KIND_MASK;
+    if (kind == DCQCN_CNP_PACKET || kind == ROCE_ACK_PACKET || kind == ROCE_NACK_PACKET
 #if DAYS_SELECTIVE
-    if (kind == DCQCN_CNP_PACKET || kind == ROCE_ACK_PACKET || kind == ROCE_NACK_PACKET ||
-        kind == ROCE_SELECTIVE_ACK_PACKET || kind == ROCE_SELECTIVE_NACK_PACKET) {
-        word ^= word >> 8;
-    }
-#else
-    if (kind == DCQCN_CNP_PACKET || kind == ROCE_ACK_PACKET || kind == ROCE_NACK_PACKET) {
-        word ^= word >> 8;
-    }
+        || kind == ROCE_SELECTIVE_ACK_PACKET || kind == ROCE_SELECTIVE_NACK_PACKET
 #endif
+#if DAYS_SWIFT
+        || kind == SWIFT_ACK_PACKET || kind == SWIFT_NACK_PACKET
+        || kind == SWIFT_RESOURCE_NACK_PACKET
+#endif
+#if DAYS_HPCC
+        || kind == HPCC_ACK_PACKET || kind == HPCC_NACK_PACKET
+#endif
+    ) {
+        word ^= word >> 8;
+    }
     return word & 0xfful;
 }
 
@@ -3203,8 +3345,20 @@ __device__ __forceinline__ bool switch_admission_action(
             return true;
         }
         ulong kind = packet[PK_KIND] & PK_KIND_MASK;
+#if DAYS_SWIFT
+        if ((kind != DATA_PACKET && kind != TCP_DATA_PACKET && kind != ROCE_DATA_PACKET &&
+             kind != SWIFT_DATA_PACKET) ||
+            post_bytes < kmin) {
+#else
+#if DAYS_HPCC
+        if ((kind != DATA_PACKET && kind != TCP_DATA_PACKET && kind != ROCE_DATA_PACKET &&
+                kind != HPCC_DATA_PACKET) ||
+            post_bytes < kmin) {
+#else
         if ((kind != DATA_PACKET && kind != TCP_DATA_PACKET && kind != ROCE_DATA_PACKET) ||
             post_bytes < kmin) {
+#endif
+#endif
             action = 0;
             return true;
         }
@@ -3805,7 +3959,17 @@ __device__ __forceinline__ bool flow_route_mechanisms(
 ) {
     ulong flow_base = packet[PK_FLOW] * FLOW_WORDS;
     ulong kind = packet[PK_KIND] & PK_KIND_MASK;
+#if DAYS_SWIFT
+    if (kind == DATA_PACKET || kind == TCP_DATA_PACKET || kind == ROCE_DATA_PACKET ||
+        kind == SWIFT_DATA_PACKET) {
+#else
+#if DAYS_HPCC
+    if (kind == DATA_PACKET || kind == TCP_DATA_PACKET || kind == ROCE_DATA_PACKET ||
+        kind == HPCC_DATA_PACKET) {
+#else
     if (kind == DATA_PACKET || kind == TCP_DATA_PACKET || kind == ROCE_DATA_PACKET) {
+#endif
+#endif
         offset = flows[flow_base + 2];
         length = flows[flow_base + 3];
         terminal = flows[flow_base + 1];
@@ -5170,12 +5334,680 @@ __device__ __forceinline__ bool emit_pfc_frame(
 // Inline the drivers that emit children. Keep the smaller status, receive and DCQCN
 // helpers out of line to limit register pressure.
 
+#if DAYS_HPCC
+// Exact 128-bit restoring division kept out-of-line so days_round_mechanisms stays spill-free.
+__device__ __noinline__ void u128_div_rem(
+    ulong n_lo,
+    ulong n_hi,
+    ulong d_lo,
+    ulong d_hi,
+    ulong &q_lo,
+    ulong &q_hi,
+    ulong &r_lo,
+    ulong &r_hi
+) {
+    q_lo = 0;
+    q_hi = 0;
+    r_lo = 0;
+    r_hi = 0;
+    for (int bit = 127; bit >= 0; --bit) {
+        ulong n_bit = bit >= 64
+            ? ((n_hi >> uint(bit - 64)) & 1ul)
+            : ((n_lo >> uint(bit)) & 1ul);
+        bool carry = (r_hi >> 63) != 0;
+        r_hi = (r_hi << 1) | (r_lo >> 63);
+        r_lo = (r_lo << 1) | n_bit;
+        if (carry || u128_at_least(r_lo, r_hi, d_lo, d_hi)) {
+            u128_sub(r_lo, r_hi, d_lo, d_hi, r_lo, r_hi);
+            if (bit >= 64) {
+                q_hi |= 1ul << uint(bit - 64);
+            } else {
+                q_lo |= 1ul << uint(bit);
+            }
+        }
+    }
+}
+
+__device__ __forceinline__ ulong hpcc_hash(ulong payload) {
+    ulong x = payload * HPCC_HASH_MUL;
+    return x ^ (x >> 32);
+}
+
+__device__ __forceinline__ ulong hpcc_clamp_window_u128(
+    ulong w_min,
+    ulong w_max,
+    ulong cand_lo,
+    ulong cand_hi
+) {
+    if (cand_hi == 0 && cand_lo <= w_min) {
+        return w_min;
+    }
+    if (cand_hi != 0 || cand_lo >= w_max) {
+        return w_max;
+    }
+    return cand_lo;
+}
+
+__device__ __forceinline__ ulong hpcc_rate_from_window(
+    ulong min_rate,
+    ulong max_rate,
+    ulong base_rtt,
+    ulong window_bytes
+) {
+    if (base_rtt == 0) {
+        return max_rate;
+    }
+    ulong p_lo, p_hi, q_lo, q_hi, r_lo, r_hi;
+    u128_from_mul_u64(window_bytes, HPCC_BITS_PER_BYTE_NS, p_lo, p_hi);
+    u128_div_rem(p_lo, p_hi, base_rtt, 0, q_lo, q_hi, r_lo, r_hi);
+    if (q_hi == 0 && q_lo <= min_rate) {
+        return min_rate;
+    }
+    if (q_hi != 0 || q_lo >= max_rate) {
+        return max_rate;
+    }
+    return q_lo;
+}
+
+__device__ __noinline__ ulong hpcc_mul_div_floor_q32(
+    ulong bytes,
+    ulong denom_a,
+    ulong denom_b,
+    bool &ok
+) {
+    if (denom_a == 0 || denom_b == 0) {
+        ok = false;
+        return 0;
+    }
+    ulong d_lo, d_hi, p_lo, p_hi, q_lo, q_hi, r_lo, r_hi;
+    u128_from_mul_u64(denom_a, denom_b, d_lo, d_hi);
+    u128_from_mul_u64(bytes, HPCC_BITS_PER_BYTE_NS, p_lo, p_hi);
+    u128_div_rem(p_lo, p_hi, d_lo, d_hi, q_lo, q_hi, r_lo, r_hi);
+    if (q_hi != 0 || q_lo >= HPCC_Q32_ONE) {
+        ok = false;
+        return 0;
+    }
+    ulong frac = 0;
+    for (uint bit = 0; bit < 32; ++bit) {
+        bool carry = (r_hi >> 63) != 0;
+        r_hi = (r_hi << 1) | (r_lo >> 63);
+        r_lo = r_lo << 1;
+        frac <<= 1;
+        if (carry || u128_at_least(r_lo, r_hi, d_lo, d_hi)) {
+            u128_sub(r_lo, r_hi, d_lo, d_hi, r_lo, r_hi);
+            frac |= 1ul;
+        }
+    }
+    ok = true;
+    return (q_lo << 32) | frac;
+}
+
+__device__ __forceinline__ ulong hpcc_link_util_q32(
+    ulong base_rtt,
+    ulong prev_q,
+    ulong prev_ts,
+    ulong prev_tx,
+    ulong curr_q,
+    ulong curr_ts,
+    ulong curr_tx,
+    ulong rate_bps,
+    bool &ok
+) {
+    if (curr_ts <= prev_ts || curr_tx < prev_tx) {
+        ok = false;
+        return 0;
+    }
+    ulong dt = curr_ts - prev_ts;
+    ulong dtx = curr_tx - prev_tx;
+    ulong q_min = curr_q < prev_q ? curr_q : prev_q;
+    bool ok_q = false;
+    bool ok_tx = false;
+    ulong q_term = hpcc_mul_div_floor_q32(q_min, rate_bps, base_rtt, ok_q);
+    ulong tx_term = hpcc_mul_div_floor_q32(dtx, rate_bps, dt, ok_tx);
+    ulong sum;
+    if (!ok_q || !ok_tx || !checked_add(q_term, tx_term, sum)) {
+        ok = false;
+        return 0;
+    }
+    ok = true;
+    return sum;
+}
+
+__device__ __forceinline__ ulong hpcc_ewma_q32(ulong base_rtt, ulong prev_u, ulong u_max, ulong dt) {
+    if (base_rtt == 0) {
+        return u_max;
+    }
+    ulong tau = dt < base_rtt ? dt : base_rtt;
+    ulong keep = base_rtt - tau;
+    ulong a_lo, a_hi, b_lo, b_hi, sum_lo, sum_hi, q_lo, q_hi, r_lo, r_hi;
+    u128_from_mul_u64(keep, prev_u, a_lo, a_hi);
+    u128_from_mul_u64(tau, u_max, b_lo, b_hi);
+    u128_add(a_lo, a_hi, b_lo, b_hi, sum_lo, sum_hi);
+    u128_div_rem(sum_lo, sum_hi, base_rtt, 0, q_lo, q_hi, r_lo, r_hi);
+    return q_lo;
+}
+
+__device__ __forceinline__ void hpcc_compute_wind(
+    const ulong *row,
+    ulong wc,
+    ulong inc_stage,
+    ulong u_next,
+    ulong &w_out,
+    ulong &stage_out
+) {
+    ulong ai_bytes = row[G_HPCC_AI_BYTES];
+    ulong w_min = row[G_HPCC_WINDOW_MIN];
+    ulong w_max = row[G_HPCC_WINDOW_MAX];
+    ulong packed = row[G_HPCC_TARGET_MAX_STAGE];
+    ulong target_ppm = packed & 0xfffffffful;
+    ulong max_stage = packed >> 32;
+    ulong eta = (target_ppm << 32) / HPCC_PPM_SCALE;
+    if (u_next >= eta || inc_stage >= max_stage) {
+        if (u_next == 0) {
+            w_out = w_max;
+            stage_out = 0;
+            return;
+        }
+        ulong p_lo, p_hi, s_lo, s_hi, r_lo, r_hi, c_lo, c_hi;
+        u128_from_mul_u64(wc, eta, p_lo, p_hi);
+        u128_div_rem(p_lo, p_hi, u_next, 0, s_lo, s_hi, r_lo, r_hi);
+        if (!u128_add(s_lo, s_hi, ai_bytes, 0, c_lo, c_hi)) {
+            w_out = w_max;
+        } else {
+            w_out = hpcc_clamp_window_u128(w_min, w_max, c_lo, c_hi);
+        }
+        stage_out = 0;
+    } else {
+        ulong c_lo, c_hi;
+        u128_add(wc, 0, ai_bytes, 0, c_lo, c_hi);
+        w_out = hpcc_clamp_window_u128(w_min, w_max, c_lo, c_hi);
+        stage_out = inc_stage + 1;
+    }
+}
+
+__device__ __forceinline__ ulong hpcc_lp_row(ulong node, const ulong *params) {
+    ulong base = params[P_HPCC_OFFSET];
+    return base == NONE ? NONE : base + HPCC_HEADER_WORDS + node * HPCC_LP_WORDS;
+}
+
+__device__ __noinline__ ulong hpcc_live_int_find(
+    ulong node,
+    ulong payload,
+    const ulong *params,
+    const ulong *tcp_state
+) {
+    ulong base = params[P_HPCC_OFFSET];
+    if (base == NONE || payload == NONE) {
+        return NONE;
+    }
+    ulong row = base + HPCC_HEADER_WORDS + node * HPCC_LP_WORDS;
+    ulong cap = tcp_state[row + HPCC_LP_LIVE_CAP];
+    if (cap == 0) {
+        return NONE;
+    }
+    ulong table = tcp_state[row + HPCC_LP_LIVE_OFFSET];
+    ulong entry_words = tcp_state[base + HPCC_HDR_ENTRY_WORDS];
+    ulong mask = cap - 1;
+    ulong slot = hpcc_hash(payload) & mask;
+    for (ulong probe = 0; probe < cap; ++probe) {
+        ulong key = tcp_state[table + slot * entry_words];
+        if (key == payload) {
+            return slot;
+        }
+        if (key == NONE) {
+            return NONE;
+        }
+        slot = (slot + 1) & mask;
+    }
+    return NONE;
+}
+
+__device__ __noinline__ void hpcc_live_int_delete_at(
+    ulong node,
+    ulong slot,
+    const ulong *params,
+    ulong *tcp_state
+) {
+    ulong base = params[P_HPCC_OFFSET];
+    ulong row = base + HPCC_HEADER_WORDS + node * HPCC_LP_WORDS;
+    ulong table = tcp_state[row + HPCC_LP_LIVE_OFFSET];
+    ulong cap = tcp_state[row + HPCC_LP_LIVE_CAP];
+    ulong entry_words = tcp_state[base + HPCC_HDR_ENTRY_WORDS];
+    ulong mask = cap - 1;
+    ulong hole = slot;
+    ulong cur = (slot + 1) & mask;
+    while (true) {
+        ulong cur_off = table + cur * entry_words;
+        ulong key = tcp_state[cur_off];
+        if (key == NONE) {
+            break;
+        }
+        ulong home = hpcc_hash(key) & mask;
+        if (((hole - home) & mask) < ((cur - home) & mask)) {
+            ulong hole_off = table + hole * entry_words;
+            ulong hops = tcp_state[cur_off + 1];
+            ulong words = 2 + hops * 3;
+            for (ulong w = 0; w < words; ++w) {
+                tcp_state[hole_off + w] = tcp_state[cur_off + w];
+            }
+            hole = cur;
+        }
+        cur = (cur + 1) & mask;
+    }
+    tcp_state[table + hole * entry_words] = NONE;
+    tcp_state[row + HPCC_LP_LIVE_COUNT] -= 1;
+}
+
+__device__ __noinline__ bool hpcc_live_int_insert_words(
+    ulong node,
+    ulong payload,
+    ulong hop_count,
+    ulong src_hops_offset,
+    const ulong *params,
+    ulong *tcp_state
+) {
+    ulong base = params[P_HPCC_OFFSET];
+    if (base == NONE || payload == NONE) {
+        return false;
+    }
+    ulong max_hops = tcp_state[base + HPCC_HDR_MAX_HOPS];
+    ulong entry_words = tcp_state[base + HPCC_HDR_ENTRY_WORDS];
+    if (hop_count == 0 || hop_count > max_hops) {
+        return false;
+    }
+    ulong row = base + HPCC_HEADER_WORDS + node * HPCC_LP_WORDS;
+    ulong table = tcp_state[row + HPCC_LP_LIVE_OFFSET];
+    ulong cap = tcp_state[row + HPCC_LP_LIVE_CAP];
+    ulong count = tcp_state[row + HPCC_LP_LIVE_COUNT];
+    if (cap == 0 || count + 1 >= cap) {
+        return false;
+    }
+    ulong mask = cap - 1;
+    ulong slot = hpcc_hash(payload) & mask;
+    for (ulong probe = 0; probe < cap; ++probe) {
+        ulong dst = table + slot * entry_words;
+        ulong key = tcp_state[dst];
+        if (key == NONE) {
+            tcp_state[dst] = payload;
+            tcp_state[dst + 1] = hop_count;
+            ulong words = hop_count * 3;
+            for (ulong w = 0; w < words; ++w) {
+                tcp_state[dst + 2 + w] = tcp_state[src_hops_offset + w];
+            }
+            tcp_state[row + HPCC_LP_LIVE_COUNT] = count + 1;
+            return true;
+        }
+        if (key == payload) {
+            return false;
+        }
+        slot = (slot + 1) & mask;
+    }
+    return false;
+}
+
+__device__ __noinline__ bool hpcc_outbound_push(
+    ulong node,
+    ulong target,
+    ulong payload,
+    ulong existing_slot,
+    bool append_hop,
+    ulong qlen_bytes,
+    ulong now_ns,
+    ulong tx_before,
+    const ulong *params,
+    ulong *tcp_state
+) {
+    ulong base = params[P_HPCC_OFFSET];
+    ulong max_hops = tcp_state[base + HPCC_HDR_MAX_HOPS];
+    ulong entry_words = tcp_state[base + HPCC_HDR_ENTRY_WORDS];
+    ulong out_entry_words = tcp_state[base + HPCC_HDR_OUTBOUND_ENTRY_WORDS];
+    ulong row = base + HPCC_HEADER_WORDS + node * HPCC_LP_WORDS;
+    ulong out_offset = tcp_state[row + HPCC_LP_OUT_OFFSET];
+    ulong out_cap = tcp_state[row + HPCC_LP_OUT_CAP];
+    ulong out_count = tcp_state[row + HPCC_LP_OUT_COUNT];
+    if (out_count >= out_cap) {
+        return false;
+    }
+    ulong prev_hops = 0;
+    ulong prev_off = 0;
+    if (existing_slot != NONE) {
+        prev_off = tcp_state[row + HPCC_LP_LIVE_OFFSET] + existing_slot * entry_words;
+        prev_hops = tcp_state[prev_off + 1];
+    }
+    ulong new_hops = prev_hops + (append_hop ? 1ul : 0ul);
+    if (new_hops == 0 || new_hops > max_hops) {
+        return false;
+    }
+    ulong dst = out_offset + out_count * out_entry_words;
+    tcp_state[dst] = target;
+    tcp_state[dst + 1] = payload;
+    tcp_state[dst + 2] = new_hops;
+    ulong copy_words = prev_hops * 3;
+    for (ulong w = 0; w < copy_words; ++w) {
+        tcp_state[dst + 3 + w] = tcp_state[prev_off + 2 + w];
+    }
+    if (append_hop) {
+        ulong h = dst + 3 + copy_words;
+        tcp_state[h] = qlen_bytes;
+        tcp_state[h + 1] = now_ns;
+        tcp_state[h + 2] = tx_before;
+    }
+    tcp_state[row + HPCC_LP_OUT_COUNT] = out_count + 1;
+    return true;
+}
+
+__device__ __noinline__ bool hpcc_on_ack(
+    ulong node,
+    ulong flow,
+    ulong *row,
+    ulong live_slot,
+    ulong ack_seq,
+    ulong snd_nxt,
+    const ulong *params,
+    const ulong *flows,
+    const ulong *routes,
+    const ulong *links,
+    ulong *tcp_state
+) {
+    ulong base = params[P_HPCC_OFFSET];
+    ulong entry_words = tcp_state[base + HPCC_HDR_ENTRY_WORDS];
+    ulong lp_row = base + HPCC_HEADER_WORDS + node * HPCC_LP_WORDS;
+    ulong live_off = tcp_state[lp_row + HPCC_LP_LIVE_OFFSET] + live_slot * entry_words;
+    ulong hops = tcp_state[live_off + 1];
+    ulong flow_base = flow * FLOW_WORDS;
+    ulong route_off = flows[flow_base + 2];
+    ulong route_len = flows[flow_base + 3];
+    if (hops == 0 || route_len < 2 || hops != route_len - 1) {
+        return false;
+    }
+    for (ulong i = 0; i < hops; ++i) {
+        ulong link_id = routes[route_off + 1 + i];
+        if (link_id >= params[P_LINK_COUNT] || links[link_id * LINK_WORDS + 2] == 0) {
+            return false;
+        }
+    }
+    ulong hist_dir = tcp_state[base + HPCC_HDR_HIST_DIR];
+    ulong hist_off = tcp_state[hist_dir + flow];
+    if (hist_off == NONE) {
+        return false;
+    }
+    ulong hist_cap = tcp_state[hist_off + HPCC_HIST_CAP];
+    ulong hist_len = tcp_state[hist_off + HPCC_HIST_LEN];
+    if (hist_cap != hops) {
+        return false;
+    }
+    if (hist_len == 0 || hist_len != hops) {
+        for (ulong i = 0; i < hops; ++i) {
+            ulong h_dst = hist_off + HPCC_HIST_HEADER_WORDS + i * HPCC_HIST_ENTRY_WORDS;
+            ulong l_src = live_off + 2 + i * 3;
+            tcp_state[h_dst] = routes[route_off + 1 + i];
+            tcp_state[h_dst + 1] = tcp_state[l_src];
+            tcp_state[h_dst + 2] = tcp_state[l_src + 1];
+            tcp_state[h_dst + 3] = tcp_state[l_src + 2];
+        }
+        tcp_state[hist_off + HPCC_HIST_LEN] = hops;
+        if (hist_len == 0 && ack_seq > row[G_HPCC_LAST_UPDATE_SEQ] &&
+            snd_nxt > row[G_HPCC_LAST_UPDATE_SEQ]) {
+            row[G_HPCC_LAST_UPDATE_SEQ] = snd_nxt;
+        }
+        return true;
+    }
+    for (ulong i = 0; i < hops; ++i) {
+        ulong h_off = hist_off + HPCC_HIST_HEADER_WORDS + i * HPCC_HIST_ENTRY_WORDS;
+        ulong l_off = live_off + 2 + i * 3;
+        ulong prev_link = tcp_state[h_off];
+        ulong curr_link = routes[route_off + 1 + i];
+        if (prev_link == curr_link &&
+            (tcp_state[l_off + 1] < tcp_state[h_off + 2] ||
+             tcp_state[l_off + 2] < tcp_state[h_off + 3])) {
+            return true;
+        }
+    }
+    ulong base_rtt = row[G_HPCC_BASE_RTT];
+    bool has_peak = false;
+    ulong peak_u = 0;
+    ulong peak_dt = 0;
+    for (ulong i = 0; i < hops; ++i) {
+        ulong h_off = hist_off + HPCC_HIST_HEADER_WORDS + i * HPCC_HIST_ENTRY_WORDS;
+        ulong l_off = live_off + 2 + i * 3;
+        ulong prev_link = tcp_state[h_off];
+        ulong curr_link = routes[route_off + 1 + i];
+        ulong prev_ts = tcp_state[h_off + 2];
+        ulong curr_ts = tcp_state[l_off + 1];
+        if (prev_link == curr_link && curr_ts != prev_ts) {
+            bool ok = false;
+            ulong rate_bps = links[curr_link * LINK_WORDS + 2];
+            ulong u = hpcc_link_util_q32(
+                base_rtt,
+                tcp_state[h_off + 1],
+                prev_ts,
+                tcp_state[h_off + 3],
+                tcp_state[l_off],
+                curr_ts,
+                tcp_state[l_off + 2],
+                rate_bps,
+                ok);
+            if (!ok) {
+                return false;
+            }
+            ulong dt = curr_ts - prev_ts;
+            if (!has_peak || u > peak_u) {
+                has_peak = true;
+                peak_u = u;
+                peak_dt = dt;
+            }
+        }
+    }
+    for (ulong i = 0; i < hops; ++i) {
+        ulong h_off = hist_off + HPCC_HIST_HEADER_WORDS + i * HPCC_HIST_ENTRY_WORDS;
+        ulong l_off = live_off + 2 + i * 3;
+        ulong prev_link = tcp_state[h_off];
+        ulong curr_link = routes[route_off + 1 + i];
+        ulong prev_ts = tcp_state[h_off + 2];
+        ulong curr_ts = tcp_state[l_off + 1];
+        if (prev_link != curr_link || curr_ts != prev_ts) {
+            tcp_state[h_off] = curr_link;
+            tcp_state[h_off + 1] = tcp_state[l_off];
+            tcp_state[h_off + 2] = curr_ts;
+            tcp_state[h_off + 3] = tcp_state[l_off + 2];
+        }
+    }
+    if (!has_peak) {
+        return true;
+    }
+    ulong u_next = hpcc_ewma_q32(base_rtt, row[G_HPCC_SMOOTHED_U], peak_u, peak_dt);
+    ulong w_new = 0;
+    ulong stage_proposed = 0;
+    hpcc_compute_wind(row, row[G_HPCC_REF_WINDOW], row[G_HPCC_INC_STAGE], u_next, w_new,
+        stage_proposed);
+    ulong r_new = hpcc_rate_from_window(
+        row[G_HPCC_MIN_RATE], row[G_HPCC_MAX_RATE], base_rtt, w_new);
+    bool full_update = ack_seq > row[G_HPCC_LAST_UPDATE_SEQ];
+    row[G_HPCC_WINDOW] = w_new;
+    row[G_HPCC_CURRENT_RATE] = r_new;
+    row[G_HPCC_SMOOTHED_U] = u_next;
+    if (full_update) {
+        row[G_HPCC_REF_WINDOW] = w_new;
+        if (snd_nxt > row[G_HPCC_LAST_UPDATE_SEQ]) {
+            row[G_HPCC_LAST_UPDATE_SEQ] = snd_nxt;
+        }
+        row[G_HPCC_INC_STAGE] = stage_proposed;
+    }
+    return true;
+}
+
+__device__ __noinline__ bool hpcc_switch_int_drop(
+    ulong node,
+    ulong egress,
+    const ulong *event,
+    ulong *error,
+    const ulong *params,
+    const ulong *flows,
+    const ulong *routes,
+    ulong *tcp_state
+) {
+    ulong pkt_kind = event[PK_KIND] & PK_KIND_MASK;
+    if (pkt_kind != HPCC_DATA_PACKET && pkt_kind != HPCC_ACK_PACKET &&
+        pkt_kind != HPCC_NACK_PACKET) {
+        return true;
+    }
+    if (pkt_kind == HPCC_DATA_PACKET) {
+        ulong flow_base = event[PK_FLOW] * FLOW_WORDS;
+        bool is_first = flows[flow_base + 3] >= 2 && routes[flows[flow_base + 2] + 1] == egress;
+        if (is_first) {
+            return true;
+        }
+    }
+    ulong slot = hpcc_live_int_find(node, event[PK_ID], params, tcp_state);
+    if (slot == NONE) {
+        set_semantic_error(error, 89, node);
+        return false;
+    }
+    hpcc_live_int_delete_at(node, slot, params, tcp_state);
+    return true;
+}
+
+__device__ __noinline__ bool hpcc_int_dequeue(
+    ulong role,
+    ulong node,
+    ulong egress,
+    ulong target,
+    const ulong *selected,
+    ulong waiting_after_dequeue,
+    ulong now_ns,
+    ulong *error,
+    const ulong *params,
+    const ulong *flows,
+    const ulong *routes,
+    ulong *tcp_state
+) {
+    ulong pkt_kind = selected[PK_KIND] & PK_KIND_MASK;
+    bool is_data = pkt_kind == HPCC_DATA_PACKET;
+    bool is_fb = pkt_kind == HPCC_ACK_PACKET || pkt_kind == HPCC_NACK_PACKET;
+    bool need_transfer = false;
+    bool need_lookup = false;
+    bool append_hop = false;
+    ulong tx_before = 0;
+    if (role == HOST) {
+        if (!is_fb) {
+            return true;
+        }
+        need_transfer = true;
+        need_lookup = true;
+    } else {
+        ulong lp_row = hpcc_lp_row(node, params);
+        if (lp_row == NONE || (tcp_state[lp_row + HPCC_LP_FLAGS] & HPCC_LP_FLAG_HAS_STATE) == 0) {
+            if (is_data || is_fb) {
+                set_semantic_error(error, 89, node);
+                return false;
+            }
+            return true;
+        }
+        bool stamps = (tcp_state[lp_row + HPCC_LP_FLAGS] & HPCC_LP_FLAG_STAMPS) != 0;
+        tx_before = tcp_state[lp_row + HPCC_LP_TX_BYTES];
+        if (is_data) {
+            ulong next_tx;
+            if (!stamps || !checked_add(tx_before, selected[PK_SIZE], next_tx)) {
+                set_semantic_error(error, 89, node);
+                return false;
+            }
+            tcp_state[lp_row + HPCC_LP_TX_BYTES] = next_tx;
+            ulong flow_base = selected[PK_FLOW] * FLOW_WORDS;
+            bool is_first = flows[flow_base + 3] >= 2 &&
+                routes[flows[flow_base + 2] + 1] == egress;
+            need_transfer = true;
+            need_lookup = !is_first;
+            append_hop = true;
+        } else {
+            if (stamps) {
+                ulong next_tx;
+                if (!checked_add(tx_before, selected[PK_SIZE], next_tx)) {
+                    set_semantic_error(error, 89, node);
+                    return false;
+                }
+                tcp_state[lp_row + HPCC_LP_TX_BYTES] = next_tx;
+            }
+            if (is_fb) {
+                need_transfer = true;
+                need_lookup = true;
+            }
+        }
+    }
+    if (!need_transfer) {
+        return true;
+    }
+    ulong slot = NONE;
+    if (need_lookup) {
+        slot = hpcc_live_int_find(node, selected[PK_ID], params, tcp_state);
+        if (slot == NONE) {
+            set_semantic_error(error, 89, node);
+            return false;
+        }
+    }
+    if (!hpcc_outbound_push(
+            node, target, selected[PK_ID], slot, append_hop, waiting_after_dequeue, now_ns,
+            tx_before, params, tcp_state)) {
+        set_semantic_error(error, 89, node);
+        return false;
+    }
+    if (slot != NONE) {
+        hpcc_live_int_delete_at(node, slot, params, tcp_state);
+    }
+    return true;
+}
+
+__device__ __noinline__ bool hpcc_exchange_merge_node(
+    ulong target,
+    ulong *error,
+    const ulong *params,
+    const ulong *inbound_meta,
+    const ulong *inbound_producers,
+    ulong *tcp_state
+) {
+    ulong base = params[P_HPCC_OFFSET];
+    if (base == NONE) {
+        return true;
+    }
+    ulong lp_row = base + HPCC_HEADER_WORDS + target * HPCC_LP_WORDS;
+    if ((tcp_state[lp_row + HPCC_LP_FLAGS] & HPCC_LP_FLAG_HAS_STATE) == 0) {
+        return true;
+    }
+    ulong out_entry_words = tcp_state[base + HPCC_HDR_OUTBOUND_ENTRY_WORDS];
+    ulong inbound_base = target * INBOUND_META_WORDS;
+    ulong edge_start = inbound_meta[inbound_base];
+    ulong edge_count = inbound_meta[inbound_base + 1];
+    for (ulong edge = edge_start; edge < edge_start + edge_count; ++edge) {
+        ulong producer = inbound_producers[edge];
+        ulong prod_row = base + HPCC_HEADER_WORDS + producer * HPCC_LP_WORDS;
+        ulong out_count = tcp_state[prod_row + HPCC_LP_OUT_COUNT];
+        ulong out_offset = tcp_state[prod_row + HPCC_LP_OUT_OFFSET];
+        for (ulong i = 0; i < out_count; ++i) {
+            ulong src = out_offset + i * out_entry_words;
+            if (tcp_state[src] == target) {
+                if (!hpcc_live_int_insert_words(
+                        target, tcp_state[src + 1], tcp_state[src + 2], src + 3, params,
+                        tcp_state)) {
+                    set_semantic_error(error, 90, target);
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+#endif
+
 // The zero-byte pacing token, the payload of every pacing tick and timeout of the queue pair.
 __device__ __forceinline__ void roce_token_packet(const ulong *row, ulong flow, ulong *packet) {
     packet_clear(packet);
     packet[PK_ID] = row[G_PAYLOAD];
     packet[PK_FLOW] = flow;
+#if DAYS_HPCC
+    packet[PK_KIND] = row[G_KIND] == GENERATOR_KIND_HPCC
+        ? HPCC_PACING_TIMER_PACKET : ROCE_PACING_TIMER_PACKET;
+#else
     packet[PK_KIND] = ROCE_PACING_TIMER_PACKET;
+#endif
 }
 
 // `roce::packet_size`: `min(mtu, total - psn)`.
@@ -5187,6 +6019,11 @@ __device__ __forceinline__ ulong roce_packet_size(const ulong *row, ulong psn) {
 // Callers skip this check for a zero window. Otherwise the window binds when
 // `next_psn - snd_una >= w`. A variable window uses `max(1, floor(window * R_C / R_max))`.
 __device__ __noinline__ bool roce_window_bound(const ulong *row) {
+#if DAYS_HPCC
+    if (row[G_KIND] == GENERATOR_KIND_HPCC) {
+        return row[G_ROCE_NEXT_PSN] - row[G_ROCE_SND_UNA] >= row[G_HPCC_WINDOW];
+    }
+#endif
     ulong window = row[G_ROCE_WINDOW];
     if (row[G_ROCE_VARIABLE_WINDOW] != 0) {
         window = mul_div_u64(window, row[G_DCQCN_CURRENT_RATE], max(row[G_DCQCN_MAX_RATE], 1ul));
@@ -5205,6 +6042,27 @@ __device__ __noinline__ void roce_settle(ulong *row, ulong parked_status) {
         // `roce::armed_status`: Scheduled when one more tick of credit covers the next packet and
         // the window, if any, is open.
         status = 1;
+#if DAYS_HPCC
+        bool is_hpcc = row[G_KIND] == GENERATOR_KIND_HPCC;
+        bool open = is_hpcc ? !roce_window_bound(row)
+            : (row[G_ROCE_WINDOW] == 0 || !roce_window_bound(row));
+        if (row[G_ROCE_NEXT_PSN] < total && open) {
+            ulong size = roce_packet_size(row, row[G_ROCE_NEXT_PSN]);
+            ulong wire = size;
+            bool wire_ok = !is_hpcc || checked_add(size, row[G_HPCC_INT_WIRE], wire);
+            if (wire_ok) {
+                ulong rate = is_hpcc ? row[G_HPCC_CURRENT_RATE] : row[G_DCQCN_CURRENT_RATE];
+                ulong tick_low, tick_high, credit_low, credit_high, cost_low, cost_high;
+                u128_from_mul_u64(rate, row[G_RATE_INTERVAL], tick_low, tick_high);
+                u128_from_mul_u64(wire, HPCC_BITS_PER_BYTE_NS, cost_low, cost_high);
+                if (u128_add(row[G_RATE_CREDIT_LOW], row[G_RATE_CREDIT_HIGH], tick_low, tick_high,
+                        credit_low, credit_high) &&
+                    u128_at_least(credit_low, credit_high, cost_low, cost_high)) {
+                    status = 0;
+                }
+            }
+        }
+#else
         if (row[G_ROCE_NEXT_PSN] < total &&
             (row[G_ROCE_WINDOW] == 0 || !roce_window_bound(row))) {
             ulong tick_low;
@@ -5223,6 +6081,7 @@ __device__ __noinline__ void roce_settle(ulong *row, ulong parked_status) {
                 status = 0;
             }
         }
+#endif
     }
     row[G_STATUS] = status;
     ulong outstanding = row[G_BYTES] - row[G_ROCE_SND_UNA];
@@ -5290,13 +6149,28 @@ __device__ __noinline__ uint2 roce_restart_feedback(
         return make_uint2(1, 0);
     }
     if (window_parked) {
+#if DAYS_HPCC
+        if (row[G_KIND] == GENERATOR_KIND_HPCC && roce_window_bound(row)) {
+            row[G_ROCE_WINDOW_PARKED] = 1;
+            return make_uint2(1, 0);
+        }
+#endif
         ulong floor = row[G_DEPARTURE];
         if (now <= floor) {
+#if DAYS_HPCC
+            if (row[G_KIND] != GENERATOR_KIND_HPCC &&
+                row[G_ROCE_WINDOW] != 0 && roce_window_bound(row) &&
+                !(row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= floor)) {
+                row[G_ROCE_WINDOW_PARKED] = 1;
+                return make_uint2(1, 0);
+            }
+#else
             if (row[G_ROCE_WINDOW] != 0 && roce_window_bound(row) &&
                 !(row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= floor)) {
                 row[G_ROCE_WINDOW_PARKED] = 1;
                 return make_uint2(1, 0);
             }
+#endif
             if (floor <= stop) {
                 row[G_ROCE_PACER_ARMED] = 1;
                 return make_uint2(1, 1);
@@ -5337,8 +6211,14 @@ __device__ __noinline__ uint2 roce_restart_feedback(
 // A send that closes the window can park with `next` as the floor. Keep the tick
 // if a variable-window rate change is due by then or a timeout falls exactly there.
 __device__ __noinline__ bool roce_closing_park(const ulong *row, ulong next) {
+#if DAYS_HPCC
+    bool keep_var_win = row[G_KIND] != GENERATOR_KIND_HPCC &&
+        row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= next;
+#else
+    bool keep_var_win = row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= next;
+#endif
     return roce_window_bound(row) &&
-        !(row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= next) &&
+        !keep_var_win &&
         !(row[G_ROCE_RTO] != 0 && row[G_ROCE_RTO_DEADLINE] == next);
 }
 
@@ -5778,6 +6658,9 @@ __device__ __noinline__ bool roce_selective_restart(
 __device__ __forceinline__ bool roce_pacing_tick(
     ulong node,
     const ulong *event,
+#if DAYS_HPCC
+    bool is_hpcc,
+#endif
     ulong *error,
     const ulong *params,
     ulong *node_state,
@@ -5799,8 +6682,13 @@ __device__ __forceinline__ bool roce_pacing_tick(
     ulong node_base = node * NODE_WORDS;
     ulong flow = event[PK_FLOW];
     ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
+#if DAYS_HPCC
+    ulong expected_kind = is_hpcc ? GENERATOR_KIND_HPCC : GENERATOR_KIND_ROCE;
+#else
+    ulong expected_kind = GENERATOR_KIND_ROCE;
+#endif
     if (flow >= params[P_FLOW_COUNT] || row[G_VALID] == 0 || row[G_OWNER] != node ||
-        row[G_KIND] != GENERATOR_KIND_ROCE || row[G_ROCE_PACER_ARMED] == 0 ||
+        row[G_KIND] != expected_kind || row[G_ROCE_PACER_ARMED] == 0 ||
         row[G_PAYLOAD] != event[E_PAYLOAD] || row[G_DEPARTURE] != event[E_TIME]) {
         set_semantic_error(error, 80, node);
         return false;
@@ -5823,7 +6711,13 @@ __device__ __forceinline__ bool roce_pacing_tick(
     ulong sel_ord = is_sel ? roce_selective_next_ordinal(row, sel_tx) : NONE;
 #else
     // Apply changes due through this tick before reading the controller rate.
+#if DAYS_HPCC
+    if (!is_hpcc) {
+        dcqcn_materialize_if_due(row, row[G_ROCE_SND_UNA] >= total, saturating_add_u64(now, 1));
+    }
+#else
     dcqcn_materialize_if_due(row, row[G_ROCE_SND_UNA] >= total, saturating_add_u64(now, 1));
+#endif
 #endif
     ulong pfc_row = pfc_queue_row(node, params, scheduler_state);
     if (pfc_row != NONE &&
@@ -5870,9 +6764,14 @@ __device__ __forceinline__ bool roce_pacing_tick(
     }
 #else
     if (credit_row != NONE && row[G_ROCE_NEXT_PSN] < total) {
+        ulong next_wire = roce_packet_size(row, row[G_ROCE_NEXT_PSN]);
+#if DAYS_HPCC
+        if (is_hpcc && !checked_add(next_wire, row[G_HPCC_INT_WIRE], next_wire)) {
+            next_wire = NONE;
+        }
+#endif
         ulong needed = credit_packet_units(
-            roce_packet_size(row, row[G_ROCE_NEXT_PSN]),
-            scheduler_state[credit_row + CR_UNIT_BYTES]);
+            next_wire, scheduler_state[credit_row + CR_UNIT_BYTES]);
         if (scheduler_state[credit_row + CR_AVAILABLE_CREDITS] < needed) {
             if (row[G_ROCE_SND_UNA] < total) {
                 credit_mark_parked(credit_row, flow, params, scheduler_state);
@@ -5904,7 +6803,12 @@ __device__ __forceinline__ bool roce_pacing_tick(
 #else
     // A closed window parks the pacer without adding pacing credit. Feedback or a
     // timeout can restart it.
-    if (row[G_ROCE_WINDOW] != 0 && row[G_ROCE_NEXT_PSN] < total && roce_window_bound(row)) {
+#if DAYS_HPCC
+    bool has_window = is_hpcc || row[G_ROCE_WINDOW] != 0;
+#else
+    bool has_window = row[G_ROCE_WINDOW] != 0;
+#endif
+    if (has_window && row[G_ROCE_NEXT_PSN] < total && roce_window_bound(row)) {
         row[G_ROCE_WINDOW_PARKED] = 1;
         roce_settle(row, 1);
         return true;
@@ -5913,6 +6817,9 @@ __device__ __forceinline__ bool roce_pacing_tick(
     bool emitted = false;
     ulong psn = row[G_ROCE_NEXT_PSN];
     ulong size = 0;
+#if DAYS_HPCC
+    ulong wire_bytes = 0;
+#endif
     ulong payload = 0;
     bool retransmission = false;
     bool emit_timeout = false;
@@ -5923,7 +6830,12 @@ __device__ __forceinline__ bool roce_pacing_tick(
 #endif
         ulong tick_low;
         ulong tick_high;
-        u128_from_mul_u64(row[G_DCQCN_CURRENT_RATE], row[G_RATE_INTERVAL], tick_low, tick_high);
+#if DAYS_HPCC
+        ulong rate = is_hpcc ? row[G_HPCC_CURRENT_RATE] : row[G_DCQCN_CURRENT_RATE];
+#else
+        ulong rate = row[G_DCQCN_CURRENT_RATE];
+#endif
+        u128_from_mul_u64(rate, row[G_RATE_INTERVAL], tick_low, tick_high);
         ulong credit_low;
         ulong credit_high;
         if (!u128_add(row[G_RATE_CREDIT_LOW], row[G_RATE_CREDIT_HIGH], tick_low, tick_high,
@@ -5943,11 +6855,24 @@ __device__ __forceinline__ bool roce_pacing_tick(
 #endif
             ulong cost_low;
             ulong cost_high;
+#if DAYS_HPCC
+            wire_bytes = size;
+            if (is_hpcc && !checked_add(size, row[G_HPCC_INT_WIRE], wire_bytes)) {
+                set_semantic_error(error, 81, node);
+                return false;
+            }
+            u128_from_mul_u64(wire_bytes, HPCC_BITS_PER_BYTE_NS, cost_low, cost_high);
+#else
             u128_mul(size << 3, size >> 61, DCQCN_SCALE, 0, cost_low, cost_high);
+#endif
             if (u128_at_least(credit_low, credit_high, cost_low, cost_high)) {
                 u128_sub(credit_low, credit_high, cost_low, cost_high, credit_low, credit_high);
                 if (!allocate_tcp_payload(node, node_state, params, payload) ||
-                    node_state[node_base + N_COUNTER_0] == NONE) {
+                    node_state[node_base + N_COUNTER_0] == NONE
+#if DAYS_HPCC
+                    || (is_hpcc && size > 0xfffffffful)
+#endif
+                ) {
                     set_semantic_error(error, 81, node);
                     return false;
                 }
@@ -6072,7 +6997,7 @@ __device__ __forceinline__ bool roce_pacing_tick(
         }
         row[G_DEPARTURE] = next;
         if (next <= params[P_STOP_TIME]) {
-            if (emitted && row[G_ROCE_WINDOW] != 0 && roce_closing_park(row, next)) {
+            if (emitted && has_window && roce_closing_park(row, next)) {
                 row[G_ROCE_WINDOW_PARKED] = 1;
             } else {
                 row[G_ROCE_PACER_ARMED] = 1;
@@ -6098,6 +7023,15 @@ __device__ __forceinline__ bool roce_pacing_tick(
     data[E_PHASE] = 1;
     data[PK_ID] = payload;
     data[PK_FLOW] = flow;
+#if DAYS_HPCC
+    data[PK_SIZE] = wire_bytes;
+    data[PK_KIND] = is_hpcc ? HPCC_DATA_PACKET : ROCE_DATA_PACKET;
+    data[PK_META_0] = psn;
+    data[PK_META_1] = now;
+    data[PK_META_2] = is_hpcc
+        ? (size | (retransmission ? (1ul << 32) : 0ul))
+        : (retransmission ? 1 : 0);
+#else
     data[PK_SIZE] = size;
     data[PK_KIND] = ROCE_DATA_PACKET;
     data[PK_META_0] = psn;
@@ -6112,6 +7046,7 @@ __device__ __forceinline__ bool roce_pacing_tick(
         }
         data[PK_KIND] = sk;
     }
+#endif
 #endif
     if (!source_queue_insert<true>(node, data, error, queue_meta, queue_records) ||
         !record_sourced(node, data, error, params, summary, observation_meta, observed)) {
@@ -6138,6 +7073,11 @@ __device__ __forceinline__ bool roce_feedback_arrival(
     ulong packet_kind,
 #else
     bool nack,
+#endif
+#if DAYS_HPCC
+    bool is_hpcc,
+    const ulong *routes,
+    const ulong *links,
 #endif
     ulong *error,
     const ulong *params,
@@ -6167,8 +7107,13 @@ __device__ __forceinline__ bool roce_feedback_arrival(
         row[G_VALID] == 0 || row[G_OWNER] != node || row[G_KIND] != GENERATOR_KIND_ROCE ||
         row[G_FEEDBACK] == NONE) {
 #else
+#if DAYS_HPCC
+    ulong expected_kind = is_hpcc ? GENERATOR_KIND_HPCC : GENERATOR_KIND_ROCE;
+#else
+    ulong expected_kind = GENERATOR_KIND_ROCE;
+#endif
     if (flow >= params[P_FLOW_COUNT] || flows[flow * FLOW_WORDS] != node ||
-        row[G_VALID] == 0 || row[G_OWNER] != node || row[G_KIND] != GENERATOR_KIND_ROCE ||
+        row[G_VALID] == 0 || row[G_OWNER] != node || row[G_KIND] != expected_kind ||
         row[G_FEEDBACK] == NONE) {
 #endif
         set_semantic_error(error, 83, node);
@@ -6179,6 +7124,16 @@ __device__ __forceinline__ bool roce_feedback_arrival(
         return false;
     }
     row[G_FEEDBACK] += 1;
+#if DAYS_HPCC
+    ulong int_slot = NONE;
+    if (is_hpcc) {
+        int_slot = hpcc_live_int_find(node, event[PK_ID], params, tcp_state);
+        if (int_slot == NONE) {
+            set_semantic_error(error, 84, node);
+            return false;
+        }
+    }
+#endif
     ulong now = event[E_TIME];
     ulong total = row[G_RATE_TOTAL];
     ulong snd_una_before = row[G_ROCE_SND_UNA];
@@ -6439,7 +7394,13 @@ __device__ __forceinline__ bool roce_feedback_arrival(
         roce_settle(row, row[G_STATUS]);
     }
 #else
+#if DAYS_HPCC
+    if (!is_hpcc) {
+        dcqcn_materialize_if_due(row, snd_una_before >= total, now);
+    }
+#else
     dcqcn_materialize_if_due(row, snd_una_before >= total, now);
+#endif
     ulong acknowledgment = event[PK_META_0];
     if (acknowledgment > row[G_BYTES]) {
         set_semantic_error(error, 84, node);
@@ -6470,6 +7431,51 @@ __device__ __forceinline__ bool roce_feedback_arrival(
                 row[G_ROCE_RTO_DEADLINE] = 0;
             }
         }
+    }
+#if DAYS_HPCC
+    bool want_restart = !stale;
+    if (is_hpcc) {
+        if (snd_una_before < total && row[G_ROCE_SND_UNA] < total) {
+            if (!hpcc_on_ack(
+                    node, flow, row, int_slot, acknowledgment, row[G_ROCE_NEXT_PSN], params, flows,
+                    routes, links, tcp_state)) {
+                set_semantic_error(error, 84, node);
+                return false;
+            }
+        }
+        hpcc_live_int_delete_at(node, int_slot, params, tcp_state);
+        want_restart = false;
+        if (row[G_ROCE_PACER_ARMED] == 0) {
+            if (row[G_ROCE_NEXT_PSN] < total && row[G_ROCE_SND_UNA] < total) {
+                want_restart = !stale ||
+                    (row[G_ROCE_WINDOW_PARKED] != 0 && !roce_window_bound(row));
+            } else {
+                row[G_ROCE_WINDOW_PARKED] = 0;
+            }
+        }
+    }
+    if (want_restart) {
+        uint2 restarted = roce_restart_feedback(row, now, params[P_STOP_TIME]);
+        if (restarted.x == 0) {
+            set_semantic_error(error, 84, node);
+            return false;
+        }
+        emit_tick = restarted.y != 0;
+    }
+    if (!is_hpcc) {
+        if (snd_una_before < total && row[G_ROCE_SND_UNA] >= total) {
+            dcqcn_settle(row, now);
+        }
+        if ((event[PK_META_2] >> 32) != 0 && row[G_ROCE_SND_UNA] < total &&
+            row[G_ROCE_CONGESTION_CONTROL] == 0) {
+            dcqcn_on_feedback(row, now);
+            if (row[G_ROCE_WINDOW_PARKED] != 0 && row[G_ROCE_VARIABLE_WINDOW] != 0) {
+                emit_tick = roce_feedback_recheck_due(row, now, params[P_STOP_TIME], emit_tick);
+            }
+        }
+    }
+#else
+    if (!stale) {
         uint2 restarted = roce_restart_feedback(row, now, params[P_STOP_TIME]);
         if (restarted.x == 0) {
             set_semantic_error(error, 84, node);
@@ -6489,6 +7495,7 @@ __device__ __forceinline__ bool roce_feedback_arrival(
             emit_tick = roce_feedback_recheck_due(row, now, params[P_STOP_TIME], emit_tick);
         }
     }
+#endif
     roce_settle(row, row[G_STATUS]);
 #endif
     return roce_emit_timers(
@@ -6547,7 +7554,13 @@ __device__ __forceinline__ bool roce_timeout(
         return true;
     }
     // Apply controller changes through the timeout before rewinding the incomplete pair.
+#if DAYS_HPCC
+    if (row[G_KIND] != GENERATOR_KIND_HPCC) {
+        dcqcn_materialize_if_due(row, false, saturating_add_u64(now, 1));
+    }
+#else
     dcqcn_materialize_if_due(row, false, saturating_add_u64(now, 1));
+#endif
     bool emit_tick = false;
     bool emit_timeout = true;
 #if DAYS_SELECTIVE
@@ -6682,6 +7695,9 @@ __device__ __forceinline__ void roce_receiver_packet(
 __device__ __forceinline__ bool roce_data_arrival(
     ulong node,
     const ulong *event,
+#if DAYS_HPCC
+    bool is_hpcc,
+#endif
     ulong *error,
     const ulong *params,
     ulong *node_state,
@@ -6711,6 +7727,9 @@ __device__ __forceinline__ bool roce_data_arrival(
     ulong reply_m0 = 0;
     ulong reply_m1 = 0;
     ulong reply_m2 = 0;
+#if DAYS_HPCC
+    ulong int_slot = NONE;
+#endif
 #if DAYS_SELECTIVE
     bool is_sel = flow < params[P_FLOW_COUNT] && flows[flow * FLOW_WORDS + 1] == node &&
         receiver_row[0] == ROCE_SELECTIVE_RECEIVER_MARKER;
@@ -6775,22 +7794,47 @@ __device__ __forceinline__ bool roce_data_arrival(
             set_semantic_error(error, 86, node);
             return false;
         }
+#if DAYS_HPCC
+        if (is_hpcc) {
+            int_slot = hpcc_live_int_find(node, event[PK_ID], params, tcp_state);
+            if (int_slot == NONE) {
+                set_semantic_error(error, 86, node);
+                return false;
+            }
+        }
+#endif
         ulong *record = tcp_state + receiver_row[1];
         ulong end;
-        if (!checked_add(event[PK_META_0], event[PK_SIZE], end) || end > record[RR_TOTAL] ||
-            event[PK_SIZE] > 0xfffffffful) {
+#if DAYS_HPCC
+        ulong payload_bytes = is_hpcc ? (event[PK_META_2] & 0xfffffffful) : event[PK_SIZE];
+        if ((is_hpcc && (payload_bytes == 0 || event[PK_SIZE] < payload_bytes)) ||
+            (!is_hpcc && event[PK_SIZE] > 0xfffffffful) ||
+            !checked_add(event[PK_META_0], payload_bytes, end) || end > record[RR_TOTAL]) {
             set_semantic_error(error, 86, node);
             return false;
         }
-        ulong action = roce_receive(record, event[PK_META_0], event[PK_SIZE], now);
+#else
+        ulong payload_bytes = event[PK_SIZE];
+        if (!checked_add(event[PK_META_0], payload_bytes, end) || end > record[RR_TOTAL] ||
+            payload_bytes > 0xfffffffful) {
+            set_semantic_error(error, 86, node);
+            return false;
+        }
+#endif
+        ulong action = roce_receive(record, event[PK_META_0], payload_bytes, now);
         feedback = action <= ROCE_ACTION_NACK;
         if (feedback) {
             ulong echo = (event[PK_KIND] & PK_ECN_FLAG) != 0 ? 1ul << 32 : 0ul;
             reply_size = record[RR_ACK_SIZE];
             reply_kind = action == ROCE_ACTION_NACK ? ROCE_NACK_PACKET : ROCE_ACK_PACKET;
+#if DAYS_HPCC
+            if (is_hpcc) {
+                reply_kind = action == ROCE_ACTION_NACK ? HPCC_NACK_PACKET : HPCC_ACK_PACKET;
+            }
+#endif
             reply_m0 = record[RR_EXPECTED];
             reply_m1 = event[PK_META_1];
-            reply_m2 = event[PK_SIZE] | echo;
+            reply_m2 = payload_bytes | echo;
         }
     }
     node_state[node_base + N_COUNTER_2] += 1;
@@ -6802,7 +7846,26 @@ __device__ __forceinline__ bool roce_data_arrival(
     }
     if (feedback) {
         node_state[node_base + N_COUNTER_0] += 1;
+#if DAYS_HPCC
+        if (is_hpcc) {
+            ulong base = params[P_HPCC_OFFSET];
+            ulong entry_words = tcp_state[base + HPCC_HDR_ENTRY_WORDS];
+            ulong lp_row = base + HPCC_HEADER_WORDS + node * HPCC_LP_WORDS;
+            ulong src_off = tcp_state[lp_row + HPCC_LP_LIVE_OFFSET] + int_slot * entry_words;
+            ulong hops = tcp_state[src_off + 1];
+            if (!hpcc_live_int_insert_words(
+                    node, feedback_payload, hops, src_off + 2, params, tcp_state)) {
+                set_semantic_error(error, 87, node);
+                return false;
+            }
+        }
+#endif
     }
+#if DAYS_HPCC
+    if (is_hpcc) {
+        hpcc_live_int_delete_at(node, int_slot, params, tcp_state);
+    }
+#endif
     bool schedule_ready = feedback &&
         node_state[node_base + N_SERVICE_VALID] == 0 &&
         node_state[node_base + N_READY_PENDING] == 0;
@@ -6833,6 +7896,1075 @@ __device__ __forceinline__ bool roce_data_arrival(
         node, event, node, TX_READY, now, packet, error, params, node_state, fel_meta,
         fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
 }
+
+#if DAYS_SWIFT
+__device__ __forceinline__ ulong swift_div_ceil_u64(ulong a, ulong b) {
+    if (a == 0 || b == 0) {
+        return 0;
+    }
+    return (a - 1) / b + 1;
+}
+
+__device__ __forceinline__ ulong swift_clamp_u64(ulong x, ulong lo, ulong hi) {
+    if (x < lo) {
+        return lo;
+    }
+    return x > hi ? hi : x;
+}
+
+__device__ __forceinline__ ulong swift_packet_size(ulong mtu, ulong total, ulong psn) {
+    ulong remaining = total - psn;
+    return mtu < remaining ? mtu : remaining;
+}
+
+__device__ __forceinline__ bool swift_aligned(ulong mtu, ulong total, ulong pos) {
+    return mtu > 0 && pos <= total && (pos == total || (pos % mtu) == 0);
+}
+
+__device__ __forceinline__ ulong swift_ema_u64(ulong old_val, ulong sample, ulong alpha) {
+    unsigned __int128 num = (unsigned __int128)(SWIFT_Q16 - alpha) * (unsigned __int128)old_val +
+        (unsigned __int128)alpha * (unsigned __int128)sample;
+    return (ulong)(num >> 16);
+}
+
+__device__ __forceinline__ void swift_ema_u128(
+    ulong old_lo,
+    ulong old_hi,
+    ulong sample_lo,
+    ulong sample_hi,
+    ulong alpha,
+    ulong &out_lo,
+    ulong &out_hi
+) {
+    unsigned __int128 old_v = ((unsigned __int128)old_hi << 64) | (unsigned __int128)old_lo;
+    unsigned __int128 samp_v = ((unsigned __int128)sample_hi << 64) | (unsigned __int128)sample_lo;
+    unsigned __int128 num = (unsigned __int128)(SWIFT_Q16 - alpha) * old_v +
+        (unsigned __int128)alpha * samp_v;
+    unsigned __int128 res = num >> 16;
+    out_lo = (ulong)res;
+    out_hi = (ulong)(res >> 64);
+}
+
+__device__ __forceinline__ ulong swift_pack_ack_meta(ulong time_or_turn, ulong level, bool departed) {
+    return (time_or_turn & SWIFT_TIME_MASK) |
+        ((level & SWIFT_LEVEL_MASK) << SWIFT_LEVEL_SHIFT) |
+        (departed ? SWIFT_DEPARTED_BIT : 0ul);
+}
+
+__device__ __noinline__ ulong swift_quantize_pool_u128(ulong ema_lo, ulong ema_hi, ulong cap) {
+    if (cap == 0) {
+        return 0;
+    }
+    unsigned __int128 ema = ((unsigned __int128)ema_hi << 64) | (unsigned __int128)ema_lo;
+    unsigned __int128 den = (unsigned __int128)cap << 11;
+    unsigned __int128 bucket = ema / den;
+    return bucket >= 31 ? 31ul : (ulong)bucket;
+}
+
+__device__ __forceinline__ ulong swift_rx_buffer_level(const ulong *record) {
+    ulong pkts = swift_quantize_pool_u128(record[SW_EMA_PACKETS], 0, record[SW_RX_PACKETS]);
+    ulong bytes = swift_quantize_pool_u128(
+        record[SW_EMA_BYTES_LO], record[SW_EMA_BYTES_HI], record[SW_RX_BYTES]);
+    return pkts >= bytes ? pkts : bytes;
+}
+
+__device__ __forceinline__ ulong swift_octave_of(ulong w) {
+    ulong x = w;
+    ulong e = 0;
+    if (x >= (1ul << 16)) { x >>= 16; e += 16; }
+    if (x >= (1ul << 8)) { x >>= 8; e += 8; }
+    if (x >= (1ul << 4)) { x >>= 4; e += 4; }
+    if (x >= (1ul << 2)) { x >>= 2; e += 2; }
+    if (x >= (1ul << 1)) { e += 1; }
+    return e > 31 ? 31 : e;
+}
+
+__device__ __forceinline__ ulong swift_mantissa_of(ulong w, ulong e) {
+    if (e < 2) {
+        if (e == 0) {
+            return 0;
+        }
+        return w >= 2 ? (w - 2) : 0;
+    }
+    return (w >> (e - 2)) & 3ul;
+}
+
+__device__ __forceinline__ ulong swift_scale_bin(ulong w, ulong w_min, ulong w_max) {
+    if (w <= w_min) {
+        return 0;
+    }
+    if (w >= w_max) {
+        return 129;
+    }
+    ulong e = swift_octave_of(w);
+    ulong q = swift_mantissa_of(w, e);
+    return 1 + 4 * e + q;
+}
+
+__device__ __forceinline__ ulong swift_fabric_delay_target(
+    const ulong *row,
+    const ulong *tcp_state
+) {
+    ulong w_max = row[G_SWIFT_MAX_CWND] * SWIFT_Q16;
+    ulong scale_offset = row[G_SWIFT_SCALE_OFFSET];
+    ulong flow_adder = scale_offset == NONE
+        ? 0
+        : tcp_state[scale_offset + swift_scale_bin(row[G_SWIFT_FCWND], row[G_SWIFT_MIN_CWND], w_max)];
+    ulong hops = row[G_SWIFT_HOPS_TARGET] & 0xfffffffful;
+    return row[G_SWIFT_BASE_TARGET] + row[G_SWIFT_HOP_NS] * hops + flow_adder;
+}
+
+__device__ __forceinline__ bool swift_has_rtt_elapsed(ulong marker_ns, ulong now_ns, ulong rtt_ns) {
+    return now_ns >= marker_ns && (now_ns - marker_ns) >= rtt_ns;
+}
+
+__device__ __forceinline__ ulong swift_update_time_marker(ulong marker_ns, ulong now_ns, ulong rtt_ns) {
+    if (now_ns >= marker_ns && (now_ns - marker_ns) > rtt_ns) {
+        return now_ns - rtt_ns;
+    }
+    return marker_ns;
+}
+
+__device__ __forceinline__ ulong swift_effective_cwnd(const ulong *row) {
+    ulong f = row[G_SWIFT_FCWND];
+    ulong n = row[G_SWIFT_NCWND];
+    return f <= n ? f : n;
+}
+
+__device__ __forceinline__ bool swift_window_open(const ulong *row) {
+    ulong eff = swift_effective_cwnd(row);
+    ulong allowed = eff / SWIFT_Q16;
+    if (allowed < 1) {
+        allowed = 1;
+    }
+    ulong next_psn = row[G_SWIFT_NEXT_PSN];
+    ulong snd_una = row[G_SWIFT_SND_UNA];
+    ulong in_flight_bytes = next_psn >= snd_una ? (next_psn - snd_una) : 0;
+    ulong in_flight = swift_div_ceil_u64(in_flight_bytes, row[G_SWIFT_MTU]);
+    return in_flight < allowed;
+}
+
+__device__ __forceinline__ bool swift_first_permitted_send(
+    const ulong *row,
+    ulong now_ns,
+    ulong &permitted
+) {
+    if ((row[G_SWIFT_STATE] & SWIFT_STATE_HAS_SENT_BIT) != 0 && row[G_SWIFT_IPG] > 0) {
+        ulong due;
+        if (!checked_add(row[G_SWIFT_LAST_SEND], row[G_SWIFT_IPG], due)) {
+            return false;
+        }
+        permitted = now_ns >= due ? now_ns : due;
+        return true;
+    }
+    permitted = now_ns;
+    return true;
+}
+
+__device__ __forceinline__ bool swift_compute_ipg(ulong cwnd_q16, ulong rtt_ns, ulong &ipg) {
+    if (cwnd_q16 >= SWIFT_Q16 || rtt_ns == 0) {
+        ipg = 0;
+        return true;
+    }
+    unsigned __int128 num = (unsigned __int128)rtt_ns << 16;
+    unsigned __int128 q = (num - 1) / (unsigned __int128)cwnd_q16 + 1;
+    if (q > (unsigned __int128)NONE) {
+        return false;
+    }
+    ipg = (ulong)q;
+    return true;
+}
+
+__device__ __forceinline__ void swift_token_packet(ulong payload, ulong flow, ulong kind, ulong *packet) {
+    packet_clear(packet);
+    packet[PK_ID] = payload;
+    packet[PK_FLOW] = flow;
+    packet[PK_KIND] = kind;
+}
+
+__device__ __forceinline__ bool swift_emit_timers(
+    ulong node,
+    const ulong *event,
+    const ulong *row,
+    ulong flow,
+    bool emit_tick,
+    bool emit_timeout,
+    ulong *error,
+    const ulong *params,
+    ulong *node_state,
+    ulong *fel_meta,
+    ulong *fel_records,
+    ulong *remote_meta,
+    ulong *remote_staging,
+    ulong *stream_state,
+    ulong *stream_records,
+    ulong *tcp_state
+) {
+    ulong token[EVENT_WORDS];
+    swift_token_packet(row[G_PAYLOAD], flow, SWIFT_PACING_TIMER_PACKET, token);
+    if (emit_tick && !emit_child(
+            node, event, node, PACING_TIMER, row[G_DEPARTURE], token, error, params, node_state,
+            fel_meta, fel_records, remote_meta, remote_staging, stream_state, stream_records,
+            tcp_state)) {
+        return false;
+    }
+    return !emit_timeout || emit_child(
+        node, event, node, RETRANSMISSION_TIMEOUT, row[G_SWIFT_RTO_DEADLINE], token, error,
+        params, node_state, fel_meta, fel_records, remote_meta, remote_staging, stream_state,
+        stream_records, tcp_state);
+}
+
+__device__ __forceinline__ bool swift_maybe_schedule_pace(
+    ulong *row,
+    ulong now_ns,
+    ulong stop_time_ns,
+    bool &emit_tick
+) {
+    emit_tick = false;
+    ulong state = row[G_SWIFT_STATE];
+    if ((state & SWIFT_STATE_PACER_ARMED_BIT) != 0) {
+        row[G_STATUS] = row[G_SWIFT_SND_UNA] >= row[G_SWIFT_TOTAL] ? 2 : 0;
+        return true;
+    }
+    if (row[G_SWIFT_SND_UNA] >= row[G_SWIFT_TOTAL]) {
+        row[G_SWIFT_STATE] = state & ~SWIFT_STATE_PAUSE_PARKED_BIT;
+        row[G_STATUS] = 2;
+        return true;
+    }
+    if ((state & SWIFT_STATE_PAUSE_PARKED_BIT) != 0 ||
+        row[G_SWIFT_NEXT_PSN] >= row[G_SWIFT_TOTAL] ||
+        !swift_window_open(row)) {
+        row[G_STATUS] = 1;
+        return true;
+    }
+    ulong target;
+    if (!swift_first_permitted_send(row, now_ns, target)) {
+        return false;
+    }
+    row[G_DEPARTURE] = target;
+    if (target > stop_time_ns) {
+        row[G_STATUS] = 3;
+        return true;
+    }
+    row[G_SWIFT_STATE] = state | SWIFT_STATE_PACER_ARMED_BIT;
+    row[G_STATUS] = 0;
+    emit_tick = true;
+    return true;
+}
+
+__device__ __forceinline__ bool swift_stamp_tx_ready(
+    ulong *selected,
+    ulong now_ns,
+    bool &stamped
+) {
+    stamped = false;
+    ulong kind = selected[PK_KIND] & PK_KIND_MASK;
+    if (kind == SWIFT_DATA_PACKET) {
+        if ((selected[PK_META_2] & 2ul) != 0 || now_ns > SWIFT_MAX_TIME_NS) {
+            return false;
+        }
+        selected[PK_META_1] = now_ns;
+        selected[PK_META_2] |= 2ul;
+        stamped = true;
+        return true;
+    }
+    if (kind == SWIFT_ACK_PACKET || kind == SWIFT_NACK_PACKET ||
+        kind == SWIFT_RESOURCE_NACK_PACKET) {
+        ulong meta = selected[PK_META_2];
+        if ((meta & SWIFT_META_RESERVED_MASK) != 0 || (meta & SWIFT_DEPARTED_BIT) != 0) {
+            return false;
+        }
+        ulong t2 = meta & SWIFT_TIME_MASK;
+        if (now_ns < t2 || now_ns > SWIFT_MAX_TIME_NS) {
+            return false;
+        }
+        ulong turnaround = now_ns - t2;
+        if (turnaround > SWIFT_MAX_TIME_NS) {
+            return false;
+        }
+        ulong level = (meta >> SWIFT_LEVEL_SHIFT) & SWIFT_LEVEL_MASK;
+        selected[PK_META_2] = swift_pack_ack_meta(turnaround, level, true);
+        stamped = true;
+        return true;
+    }
+    return true;
+}
+
+__device__ __noinline__ bool swift_pacing_tick(
+    ulong node,
+    const ulong *event,
+    ulong *error,
+    const ulong *params,
+    ulong *node_state,
+    ulong *generators,
+    ulong *fel_meta,
+    ulong *fel_records,
+    ulong *queue_meta,
+    ulong *queue_records,
+    ulong *remote_meta,
+    ulong *remote_staging,
+    ulong *stream_state,
+    ulong *stream_records,
+    ulong *summary,
+    ulong *observation_meta,
+    ulong *observed,
+    ulong *scheduler_state,
+    ulong *tcp_state
+) {
+    ulong node_base = node * NODE_WORDS;
+    ulong flow = event[PK_FLOW];
+    ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
+    if (flow >= params[P_FLOW_COUNT] || row[G_VALID] == 0 || row[G_OWNER] != node ||
+        row[G_KIND] != GENERATOR_KIND_SWIFT ||
+        (row[G_SWIFT_STATE] & SWIFT_STATE_PACER_ARMED_BIT) == 0 ||
+        row[G_PAYLOAD] != event[E_PAYLOAD] || row[G_DEPARTURE] != event[E_TIME] ||
+        event[E_TIME] > SWIFT_MAX_TIME_NS) {
+        set_semantic_error(error, 80, node);
+        return false;
+    }
+    ulong now = event[E_TIME];
+    ulong total = row[G_SWIFT_TOTAL];
+    row[G_SWIFT_STATE] &= ~SWIFT_STATE_PACER_ARMED_BIT;
+    if (row[G_SWIFT_SND_UNA] >= total) {
+        row[G_SWIFT_STATE] &= ~SWIFT_STATE_PAUSE_PARKED_BIT;
+        row[G_STATUS] = 2;
+        ulong outstanding = row[G_BYTES] - row[G_SWIFT_SND_UNA];
+        row[G_OUTSTANDING] = outstanding;
+        row[G_UNACKNOWLEDGED] = outstanding;
+        return true;
+    }
+    if (row[G_SWIFT_NEXT_PSN] >= total) {
+        row[G_STATUS] = 1;
+        ulong outstanding = row[G_BYTES] - row[G_SWIFT_SND_UNA];
+        row[G_OUTSTANDING] = outstanding;
+        row[G_UNACKNOWLEDGED] = outstanding;
+        return true;
+    }
+    ulong pfc_row = pfc_queue_row(node, params, scheduler_state);
+    if (pfc_row != NONE &&
+        pfc_priority_paused(
+            pfc_row, pfc_flow_data_class(flow, params, scheduler_state), scheduler_state)) {
+        row[G_SWIFT_STATE] |= SWIFT_STATE_PAUSE_PARKED_BIT;
+        row[G_STATUS] = 1;
+        pfc_mark_parked(pfc_row, flow, params, scheduler_state);
+        ulong outstanding = row[G_BYTES] - row[G_SWIFT_SND_UNA];
+        row[G_OUTSTANDING] = outstanding;
+        row[G_UNACKNOWLEDGED] = outstanding;
+        return true;
+    }
+#if DAYS_CREDIT
+    ulong credit_row = credit_queue_row(node, params, scheduler_state);
+    if (credit_row != NONE) {
+        ulong needed = credit_packet_units(
+            swift_packet_size(row[G_SWIFT_MTU], total, row[G_SWIFT_NEXT_PSN]),
+            scheduler_state[credit_row + CR_UNIT_BYTES]);
+        if (scheduler_state[credit_row + CR_AVAILABLE_CREDITS] < needed) {
+            row[G_SWIFT_STATE] |= SWIFT_STATE_PAUSE_PARKED_BIT;
+            row[G_STATUS] = 1;
+            credit_mark_parked(credit_row, flow, params, scheduler_state);
+            ulong outstanding = row[G_BYTES] - row[G_SWIFT_SND_UNA];
+            row[G_OUTSTANDING] = outstanding;
+            row[G_UNACKNOWLEDGED] = outstanding;
+            return true;
+        }
+    }
+#endif
+    if (!swift_window_open(row)) {
+        row[G_STATUS] = 1;
+        ulong outstanding = row[G_BYTES] - row[G_SWIFT_SND_UNA];
+        row[G_OUTSTANDING] = outstanding;
+        row[G_UNACKNOWLEDGED] = outstanding;
+        return true;
+    }
+    ulong permitted;
+    if (!swift_first_permitted_send(row, now, permitted)) {
+        set_semantic_error(error, 81, node);
+        return false;
+    }
+    if (now < permitted) {
+        row[G_DEPARTURE] = permitted;
+        ulong outstanding = row[G_BYTES] - row[G_SWIFT_SND_UNA];
+        row[G_OUTSTANDING] = outstanding;
+        row[G_UNACKNOWLEDGED] = outstanding;
+        if (permitted > params[P_STOP_TIME]) {
+            row[G_STATUS] = 3;
+            return true;
+        }
+        row[G_SWIFT_STATE] |= SWIFT_STATE_PACER_ARMED_BIT;
+        row[G_STATUS] = 0;
+        return swift_emit_timers(
+            node, event, row, flow, true, false, error, params, node_state, fel_meta, fel_records,
+            remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+    }
+
+    ulong psn = row[G_SWIFT_NEXT_PSN];
+    ulong size = swift_packet_size(row[G_SWIFT_MTU], total, psn);
+    bool retransmission = psn < row[G_BYTES];
+    bool outstanding_before = row[G_SWIFT_SND_UNA] < row[G_BYTES];
+    ulong next_psn = psn + size;
+    if (!retransmission) {
+        if (row[G_PACKETS] == NONE) {
+            set_semantic_error(error, 81, node);
+            return false;
+        }
+        row[G_BYTES] = next_psn;
+        row[G_PACKETS] += 1;
+    }
+    bool emit_timeout = false;
+    if (row[G_SWIFT_RTO] > 0 && !outstanding_before) {
+        ulong deadline;
+        if (!checked_add(now, row[G_SWIFT_RTO], deadline)) {
+            set_semantic_error(error, 81, node);
+            return false;
+        }
+        row[G_SWIFT_RTO_DEADLINE] = deadline;
+        emit_timeout = true;
+    }
+    row[G_SWIFT_NEXT_PSN] = next_psn;
+    row[G_SWIFT_LAST_SEND] = now;
+    row[G_SWIFT_STATE] |= SWIFT_STATE_HAS_SENT_BIT;
+    bool emit_tick = false;
+    if (!swift_maybe_schedule_pace(row, now, params[P_STOP_TIME], emit_tick)) {
+        set_semantic_error(error, 81, node);
+        return false;
+    }
+    ulong payload = 0;
+    if (!allocate_tcp_payload(node, node_state, params, payload) ||
+        node_state[node_base + N_COUNTER_0] == NONE) {
+        set_semantic_error(error, 82, node);
+        return false;
+    }
+    node_state[node_base + N_COUNTER_0] += 1;
+    ulong outstanding = row[G_BYTES] - row[G_SWIFT_SND_UNA];
+    row[G_OUTSTANDING] = outstanding;
+    row[G_UNACKNOWLEDGED] = outstanding;
+
+    if (!swift_emit_timers(
+            node, event, row, flow, emit_tick, emit_timeout, error, params, node_state, fel_meta,
+            fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state)) {
+        return false;
+    }
+    ulong data[EVENT_WORDS];
+    packet_clear(data);
+    data[E_TIME] = now;
+    data[E_PHASE] = 1;
+    data[PK_ID] = payload;
+    data[PK_FLOW] = flow;
+    data[PK_SIZE] = size;
+    data[PK_KIND] = SWIFT_DATA_PACKET;
+    data[PK_META_0] = psn;
+    data[PK_META_1] = now;
+    data[PK_META_2] = retransmission ? 1ul : 0ul;
+    if (!source_queue_insert<true>(node, data, error, queue_meta, queue_records) ||
+        !record_sourced(node, data, error, params, summary, observation_meta, observed)) {
+        return false;
+    }
+    if (node_state[node_base + N_SERVICE_VALID] == 0 &&
+        node_state[node_base + N_READY_PENDING] == 0) {
+        node_state[node_base + N_READY_PENDING] = 1;
+        return emit_child(
+            node, event, node, TX_READY, now, data, error, params, node_state, fel_meta,
+            fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+    }
+    return true;
+}
+
+__device__ __noinline__ bool swift_feedback_arrival(
+    ulong node,
+    const ulong *event,
+    ulong fb_kind,
+    ulong *error,
+    const ulong *params,
+    ulong *node_state,
+    ulong *generators,
+    const ulong *flows,
+    ulong *fel_meta,
+    ulong *fel_records,
+    ulong *remote_meta,
+    ulong *remote_staging,
+    ulong *stream_state,
+    ulong *stream_records,
+    ulong *summary,
+    ulong *observation_meta,
+    ulong *observed,
+    ulong *arrivals,
+    ulong *tcp_state
+) {
+    ulong flow = event[PK_FLOW];
+    ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
+    if (flow >= params[P_FLOW_COUNT] || flows[flow * FLOW_WORDS] != node ||
+        row[G_VALID] == 0 || row[G_OWNER] != node || row[G_KIND] != GENERATOR_KIND_SWIFT ||
+        row[G_FEEDBACK] == NONE) {
+        set_semantic_error(error, 83, node);
+        return false;
+    }
+    if (!record_arrival(
+            node, event, 3, error, params, summary, observation_meta, observed, arrivals)) {
+        return false;
+    }
+    row[G_FEEDBACK] += 1;
+    ulong now = event[E_TIME];
+    ulong meta = event[PK_META_2];
+    if ((meta & SWIFT_META_RESERVED_MASK) != 0 || (meta & SWIFT_DEPARTED_BIT) == 0) {
+        set_semantic_error(error, 84, node);
+        return false;
+    }
+    ulong t1 = event[PK_META_1];
+    if (t1 > now || now > SWIFT_MAX_TIME_NS) {
+        set_semantic_error(error, 84, node);
+        return false;
+    }
+    ulong rtt = now - t1;
+    ulong turnaround = meta & SWIFT_TIME_MASK;
+    if (turnaround > rtt) {
+        set_semantic_error(error, 84, node);
+        return false;
+    }
+    ulong rx_level = (meta >> SWIFT_LEVEL_SHIFT) & SWIFT_LEVEL_MASK;
+    if (rx_level > 31) {
+        set_semantic_error(error, 84, node);
+        return false;
+    }
+    ulong acknowledgment = event[PK_META_0];
+    ulong total = row[G_SWIFT_TOTAL];
+    ulong mtu = row[G_SWIFT_MTU];
+    ulong bytes_emitted = row[G_BYTES];
+    if (acknowledgment > bytes_emitted || !swift_aligned(mtu, total, acknowledgment)) {
+        set_semantic_error(error, 84, node);
+        return false;
+    }
+    ulong old_una = row[G_SWIFT_SND_UNA];
+    if (old_una >= total || acknowledgment < old_una) {
+        return true;
+    }
+    ulong fabric_delay = rtt - turnaround;
+    ulong maxcut_ema = row[G_SWIFT_MAXCUT_EMA];
+    ulong max_cut = maxcut_ema & 0xfffffffful;
+    ulong ema_q16 = maxcut_ema >> 32;
+    ulong state = row[G_SWIFT_STATE];
+    if ((state & SWIFT_STATE_HAS_SAMPLE_BIT) == 0) {
+        row[G_SWIFT_SRTT] = rtt;
+        row[G_SWIFT_SDELAY] = fabric_delay;
+        state |= SWIFT_STATE_HAS_SAMPLE_BIT;
+    } else {
+        row[G_SWIFT_SRTT] = swift_ema_u64(row[G_SWIFT_SRTT], rtt, ema_q16);
+        row[G_SWIFT_SDELAY] = swift_ema_u64(row[G_SWIFT_SDELAY], fabric_delay, ema_q16);
+    }
+    state = (state & ~0xfffffffful) & ~SWIFT_STATE_IN_RETRANSMIT_BIT;
+    row[G_SWIFT_STATE] = state;
+
+    bool is_nack = fb_kind != SWIFT_ACK_PACKET;
+    ulong new_una = acknowledgment >= old_una ? acknowledgment : old_una;
+    ulong num_acked = new_una > old_una ? swift_div_ceil_u64(new_una - old_una, mtu) : 0;
+    bool fresh = acknowledgment > old_una || (is_nack && acknowledgment == old_una);
+    bool outstanding_before = old_una < bytes_emitted;
+    if (fresh) {
+        row[G_SWIFT_SND_UNA] = new_una;
+        if (is_nack) {
+            row[G_SWIFT_NEXT_PSN] = new_una;
+        } else if (row[G_SWIFT_NEXT_PSN] < new_una) {
+            row[G_SWIFT_NEXT_PSN] = new_una;
+        }
+    }
+    bool emit_timeout = false;
+    if (fresh && row[G_SWIFT_RTO] > 0) {
+        if (outstanding_before && !heap_remove_timer(
+                node, flow, row[G_PAYLOAD], row[G_SWIFT_RTO_DEADLINE], error, params,
+                fel_meta, fel_records, stream_state, tcp_state)) {
+            return false;
+        }
+        if (row[G_SWIFT_SND_UNA] < bytes_emitted) {
+            ulong deadline;
+            if (!checked_add(now, row[G_SWIFT_RTO], deadline)) {
+                set_semantic_error(error, 84, node);
+                return false;
+            }
+            row[G_SWIFT_RTO_DEADLINE] = deadline;
+            emit_timeout = true;
+        } else {
+            row[G_SWIFT_RTO_DEADLINE] = 0;
+        }
+    }
+    if (row[G_SWIFT_SND_UNA] >= total) {
+        row[G_SWIFT_STATE] &= ~SWIFT_STATE_PAUSE_PARKED_BIT;
+        row[G_STATUS] = 2;
+        ulong outstanding = bytes_emitted - row[G_SWIFT_SND_UNA];
+        row[G_OUTSTANDING] = outstanding;
+        row[G_UNACKNOWLEDGED] = outstanding;
+        return swift_emit_timers(
+            node, event, row, flow, false, emit_timeout, error, params, node_state, fel_meta,
+            fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+    }
+
+    // Fabric window update.
+    ulong w_min = row[G_SWIFT_MIN_CWND];
+    ulong w_max = row[G_SWIFT_MAX_CWND] * SWIFT_Q16;
+    ulong ai_beta = row[G_SWIFT_AI_BETA];
+    ulong ai_q16 = ai_beta & 0xfffffffful;
+    ulong beta_q16 = ai_beta >> 32;
+    ulong fprev = row[G_SWIFT_FCWND];
+    ulong target = swift_fabric_delay_target(row, tcp_state);
+    ulong sdelay = row[G_SWIFT_SDELAY];
+    unsigned __int128 fraw;
+    if (sdelay <= target) {
+        unsigned __int128 ai = (unsigned __int128)ai_q16;
+        unsigned __int128 acked = (unsigned __int128)num_acked;
+        if (fprev >= SWIFT_Q16) {
+            fraw = (unsigned __int128)fprev + ((ai * acked) << 16) / (unsigned __int128)fprev;
+        } else {
+            fraw = (unsigned __int128)fprev + ai * acked;
+        }
+    } else if (swift_has_rtt_elapsed(row[G_SWIFT_FABRIC_MARKER], now, rtt)) {
+        unsigned __int128 excess = (unsigned __int128)(sdelay - target);
+        ulong cut_q16 = (ulong)(((unsigned __int128)beta_q16 * excess) / (unsigned __int128)sdelay);
+        ulong eff_cut = cut_q16 <= max_cut ? cut_q16 : max_cut;
+        ulong factor = SWIFT_Q16 - eff_cut;
+        fraw = ((unsigned __int128)fprev * (unsigned __int128)factor) >> 16;
+    } else {
+        fraw = (unsigned __int128)fprev;
+    }
+    ulong fcwnd_next = fraw < (unsigned __int128)w_min ? w_min
+        : fraw > (unsigned __int128)w_max ? w_max
+        : (ulong)fraw;
+    ulong fmarker_next = (fcwnd_next < fprev || fcwnd_next == w_min)
+        ? now
+        : swift_update_time_marker(row[G_SWIFT_FABRIC_MARKER], now, rtt);
+
+    // NIC window update.
+    ulong nprev = row[G_SWIFT_NCWND];
+    bool ndir_dec = (state & SWIFT_STATE_NIC_DECREASE_BIT) != 0;
+    ulong ncwnd_next = nprev;
+    bool ndir_next = ndir_dec;
+    ulong nmarker_next = row[G_SWIFT_NIC_MARKER];
+    if (fb_kind == SWIFT_RESOURCE_NACK_PACKET) {
+        if (!ndir_dec || swift_has_rtt_elapsed(row[G_SWIFT_NIC_MARKER], now, rtt)) {
+            ulong factor = SWIFT_Q16 - max_cut;
+            ulong nraw = (nprev * factor) >> 16;
+            ncwnd_next = swift_clamp_u64(nraw, w_min, w_max);
+            ndir_next = true;
+            nmarker_next = now;
+        }
+    } else {
+        ulong rx_target = (row[G_SWIFT_HOPS_TARGET] >> 32) & 0xfful;
+        ulong nraw;
+        if (rx_level < rx_target) {
+            if (ndir_dec || swift_has_rtt_elapsed(row[G_SWIFT_NIC_MARKER], now, rtt)) {
+                ndir_next = false;
+                nraw = nprev + ai_q16;
+            } else {
+                nraw = nprev;
+            }
+        } else if (swift_has_rtt_elapsed(row[G_SWIFT_NIC_MARKER], now, rtt)) {
+            ulong rx_delta = rx_level - rx_target;
+            ulong cut_q16 = (SWIFT_Q16 * rx_delta) / rx_level;
+            ulong eff_cut = cut_q16 <= max_cut ? cut_q16 : max_cut;
+            ulong factor = SWIFT_Q16 - eff_cut;
+            ndir_next = true;
+            nraw = (nprev * factor) >> 16;
+        } else {
+            nraw = nprev;
+        }
+        ncwnd_next = swift_clamp_u64(nraw, w_min, w_max);
+        if (ncwnd_next < nprev || ncwnd_next == w_min ||
+            ncwnd_next > nprev || ncwnd_next == w_max) {
+            nmarker_next = now;
+        } else {
+            nmarker_next = swift_update_time_marker(row[G_SWIFT_NIC_MARKER], now, rtt);
+        }
+    }
+
+    ulong eff = fcwnd_next <= ncwnd_next ? fcwnd_next : ncwnd_next;
+    ulong ipg;
+    if (!swift_compute_ipg(eff, rtt, ipg)) {
+        set_semantic_error(error, 84, node);
+        return false;
+    }
+    row[G_SWIFT_FCWND] = fcwnd_next;
+    row[G_SWIFT_FABRIC_MARKER] = fmarker_next;
+    row[G_SWIFT_NCWND] = ncwnd_next;
+    row[G_SWIFT_NIC_MARKER] = nmarker_next;
+    row[G_SWIFT_IPG] = ipg;
+    if (ndir_next) {
+        row[G_SWIFT_STATE] |= SWIFT_STATE_NIC_DECREASE_BIT;
+    } else {
+        row[G_SWIFT_STATE] &= ~SWIFT_STATE_NIC_DECREASE_BIT;
+    }
+
+    bool emit_tick = false;
+    if (!swift_maybe_schedule_pace(row, now, params[P_STOP_TIME], emit_tick)) {
+        set_semantic_error(error, 84, node);
+        return false;
+    }
+    ulong outstanding = bytes_emitted - row[G_SWIFT_SND_UNA];
+    row[G_OUTSTANDING] = outstanding;
+    row[G_UNACKNOWLEDGED] = outstanding;
+    return swift_emit_timers(
+        node, event, row, flow, emit_tick, emit_timeout, error, params, node_state, fel_meta,
+        fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+}
+
+__device__ __noinline__ bool swift_timeout(
+    ulong node,
+    const ulong *event,
+    ulong popped_timer_owner,
+    ulong *error,
+    const ulong *params,
+    ulong *node_state,
+    ulong *generators,
+    ulong *fel_meta,
+    ulong *fel_records,
+    ulong *remote_meta,
+    ulong *remote_staging,
+    ulong *stream_state,
+    ulong *stream_records,
+    ulong *tcp_state
+) {
+    ulong flow = event[PK_FLOW];
+    ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
+    ulong now = event[E_TIME];
+    bool armed = row[G_OWNER] == node && row[G_SWIFT_RTO] != 0 &&
+        row[G_SWIFT_SND_UNA] < row[G_BYTES] && row[G_SWIFT_RTO_DEADLINE] == now &&
+        row[G_PAYLOAD] == event[E_PAYLOAD];
+    bool owned = popped_timer_owner != NONE && popped_timer_owner == flow;
+    if (armed != owned) {
+        set_semantic_error(error, 61, node);
+        return false;
+    }
+    if (!armed) {
+        return true;
+    }
+    if (now > SWIFT_MAX_TIME_NS) {
+        set_semantic_error(error, 85, node);
+        return false;
+    }
+    ulong state = row[G_SWIFT_STATE];
+    ulong retx_count;
+    if ((state & SWIFT_STATE_IN_RETRANSMIT_BIT) == 0) {
+        retx_count = 1;
+    } else {
+        ulong prev_count = state & 0xfffffffful;
+        retx_count = prev_count < 0xfffffffful ? prev_count + 1 : 0xfffffffful;
+    }
+    ulong srtt = row[G_SWIFT_SRTT];
+    ulong w_min = row[G_SWIFT_MIN_CWND];
+    ulong w_max = row[G_SWIFT_MAX_CWND] * SWIFT_Q16;
+    ulong max_cut = row[G_SWIFT_MAXCUT_EMA] & 0xfffffffful;
+    ulong fcwnd_next = row[G_SWIFT_FCWND];
+    ulong fmarker_next = row[G_SWIFT_FABRIC_MARKER];
+    if (retx_count == 1 && swift_has_rtt_elapsed(fmarker_next, now, srtt)) {
+        ulong factor = SWIFT_Q16 - max_cut;
+        ulong raw = (fcwnd_next * factor) >> 16;
+        fcwnd_next = swift_clamp_u64(raw, w_min, w_max);
+        fmarker_next = now;
+    } else if (retx_count >= SWIFT_RETRANSMIT_LIMIT) {
+        fcwnd_next = w_min;
+        fmarker_next = now;
+    }
+    if (srtt > NONE / SWIFT_RETRANSMIT_TIMEOUT_SCALAR) {
+        set_semantic_error(error, 85, node);
+        return false;
+    }
+    ulong scaled_rtt = srtt * SWIFT_RETRANSMIT_TIMEOUT_SCALAR;
+    ulong rto_next = scaled_rtt >= row[G_SWIFT_MIN_RTO] ? scaled_rtt : row[G_SWIFT_MIN_RTO];
+    ulong deadline_next;
+    if (!checked_add(now, rto_next, deadline_next)) {
+        set_semantic_error(error, 85, node);
+        return false;
+    }
+    ulong eff = fcwnd_next <= row[G_SWIFT_NCWND] ? fcwnd_next : row[G_SWIFT_NCWND];
+    ulong ipg;
+    if (!swift_compute_ipg(eff, srtt, ipg)) {
+        set_semantic_error(error, 85, node);
+        return false;
+    }
+    row[G_SWIFT_NEXT_PSN] = row[G_SWIFT_SND_UNA];
+    row[G_SWIFT_RTO] = rto_next;
+    row[G_SWIFT_RTO_DEADLINE] = deadline_next;
+    row[G_SWIFT_FCWND] = fcwnd_next;
+    row[G_SWIFT_FABRIC_MARKER] = fmarker_next;
+    row[G_SWIFT_IPG] = ipg;
+    row[G_SWIFT_STATE] = (state & ~0xfffffffful) | retx_count | SWIFT_STATE_IN_RETRANSMIT_BIT;
+    bool emit_tick = false;
+    if (!swift_maybe_schedule_pace(row, now, params[P_STOP_TIME], emit_tick)) {
+        set_semantic_error(error, 85, node);
+        return false;
+    }
+    return swift_emit_timers(
+        node, event, row, flow, emit_tick, true, error, params, node_state, fel_meta, fel_records,
+        remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+}
+
+__device__ __noinline__ bool swift_data_arrival(
+    ulong node,
+    const ulong *event,
+    ulong *error,
+    const ulong *params,
+    ulong *node_state,
+    const ulong *flows,
+    ulong *fel_meta,
+    ulong *fel_records,
+    ulong *queue_meta,
+    ulong *queue_records,
+    ulong *remote_meta,
+    ulong *remote_staging,
+    ulong *stream_state,
+    ulong *stream_records,
+    ulong *summary,
+    ulong *observation_meta,
+    ulong *observed,
+    ulong *arrivals,
+    ulong *tcp_state
+) {
+    ulong node_base = node * NODE_WORDS;
+    ulong flow = event[PK_FLOW];
+    const ulong *receiver_row =
+        tcp_state + params[P_TCP_RECEIVER_OFFSET] + TARGET_FLOW_ROW(flow, params) * TCP_RECEIVER_WORDS;
+    if (flow >= params[P_FLOW_COUNT] || flows[flow * FLOW_WORDS + 1] != node ||
+        receiver_row[0] != SWIFT_RECEIVER_MARKER ||
+        node_state[node_base + N_COUNTER_2] == NONE) {
+        set_semantic_error(error, 86, node);
+        return false;
+    }
+    ulong *record = tcp_state + receiver_row[1];
+    ulong now = event[E_TIME];
+    ulong psn = event[PK_META_0];
+    ulong t1 = event[PK_META_1];
+    ulong size = event[PK_SIZE];
+    ulong end;
+    if ((event[PK_META_2] & 2ul) == 0 || t1 > now || now > SWIFT_MAX_TIME_NS ||
+        size == 0 || !checked_add(psn, size, end) || end > record[SW_TOTAL]) {
+        set_semantic_error(error, 86, node);
+        return false;
+    }
+    ulong rx_packets = record[SW_RX_PACKETS];
+    ulong rx_bytes = record[SW_RX_BYTES];
+    ulong used_packets = record[SW_USED_PACKETS];
+    ulong used_bytes = record[SW_USED_BYTES];
+    bool pkts_full = used_packets >= rx_packets;
+    bool bytes_full = used_bytes > rx_bytes || (rx_bytes - used_bytes) < size;
+
+    bool sends_feedback = false;
+    ulong fb_kind = SWIFT_ACK_PACKET;
+    bool emit_drain = false;
+    ulong drain_ns = 0;
+
+    if (pkts_full || bytes_full) {
+        record[SW_SINCE_ACK] = 0;
+        sends_feedback = true;
+        fb_kind = SWIFT_RESOURCE_NACK_PACKET;
+    } else {
+        ulong service_ns;
+        if (!serialization_ns(size, record[SW_RX_SERVICE_BPS], service_ns)) {
+            set_semantic_error(error, 86, node);
+            return false;
+        }
+        ulong last_finish = record[SW_LAST_FINISH];
+        ulong start_ns = now >= last_finish ? now : last_finish;
+        ulong finish_ns;
+        if (!checked_add(start_ns, service_ns, finish_ns)) {
+            set_semantic_error(error, 86, node);
+            return false;
+        }
+        ulong ring_state = record[SW_RING_STATE];
+        ulong ring_head = ring_state & 0xfffffffful;
+        ulong ring_len = ring_state >> 32;
+        if (rx_packets == 0 || ring_len >= rx_packets || ring_head >= rx_packets) {
+            set_semantic_error(error, 86, node);
+            return false;
+        }
+        ulong tail = (ring_head + ring_len) % rx_packets;
+        ulong slot_off = SWIFT_RECEIVER_HEADER_WORDS + tail * 2;
+        record[slot_off] = finish_ns;
+        record[slot_off + 1] = size;
+        ring_len += 1;
+        record[SW_RING_STATE] = ring_head | (ring_len << 32);
+        used_packets += 1;
+        used_bytes += size;
+        record[SW_USED_PACKETS] = used_packets;
+        record[SW_USED_BYTES] = used_bytes;
+        record[SW_LAST_FINISH] = finish_ns;
+        ulong ema_q16 = record[SW_CONFIG_PACKED] & 0xfffffffful;
+        record[SW_EMA_PACKETS] = swift_ema_u64(
+            record[SW_EMA_PACKETS], used_packets * SWIFT_Q16, ema_q16);
+        ulong ema_b_lo, ema_b_hi;
+        swift_ema_u128(
+            record[SW_EMA_BYTES_LO], record[SW_EMA_BYTES_HI],
+            used_bytes << 16, used_bytes >> 48, ema_q16, ema_b_lo, ema_b_hi);
+        record[SW_EMA_BYTES_LO] = ema_b_lo;
+        record[SW_EMA_BYTES_HI] = ema_b_hi;
+        if ((record[SW_FLAGS] & SW_FLAG_DRAIN_ARMED) == 0 && finish_ns <= params[P_STOP_TIME]) {
+            record[SW_FLAGS] |= SW_FLAG_DRAIN_ARMED;
+            emit_drain = true;
+            drain_ns = finish_ns;
+        }
+
+        ulong expected = record[SW_EXPECTED];
+        if (psn == expected) {
+            expected += size;
+            record[SW_EXPECTED] = expected;
+            record[SW_SINCE_ACK] += 1;
+            if (record[SW_SINCE_ACK] >= record[SW_ACK_EVERY] || expected == record[SW_TOTAL]) {
+                sends_feedback = true;
+                fb_kind = SWIFT_ACK_PACKET;
+            }
+        } else if (psn < expected) {
+            if ((record[SW_CONFIG_PACKED] >> 32) != 0) {
+                sends_feedback = true;
+                fb_kind = SWIFT_ACK_PACKET;
+            }
+        } else {
+            bool admitted = (record[SW_FLAGS] & SW_FLAG_LAST_NACK) == 0 ||
+                record[SW_NACK_PSN] != expected;
+            if (!admitted) {
+                ulong earliest;
+                if (checked_add(record[SW_NACK_TIME], record[SW_NACK_INTERVAL], earliest)) {
+                    admitted = now >= earliest;
+                }
+            }
+            if (admitted) {
+                record[SW_FLAGS] |= SW_FLAG_LAST_NACK;
+                record[SW_NACK_PSN] = expected;
+                record[SW_NACK_TIME] = now;
+                sends_feedback = true;
+                fb_kind = SWIFT_NACK_PACKET;
+            }
+        }
+        if (sends_feedback) {
+            record[SW_SINCE_ACK] = 0;
+        }
+    }
+
+    node_state[node_base + N_COUNTER_2] += 1;
+    ulong feedback_payload = 0;
+    if (sends_feedback && (!allocate_tcp_payload(node, node_state, params, feedback_payload) ||
+            node_state[node_base + N_COUNTER_0] == NONE)) {
+        set_semantic_error(error, 87, node);
+        return false;
+    }
+    if (sends_feedback) {
+        node_state[node_base + N_COUNTER_0] += 1;
+    }
+    bool schedule_ready = sends_feedback &&
+        node_state[node_base + N_SERVICE_VALID] == 0 &&
+        node_state[node_base + N_READY_PENDING] == 0;
+    if (schedule_ready) {
+        node_state[node_base + N_READY_PENDING] = 1;
+    }
+    if (!record_arrival(
+            node, event, 2, error, params, summary, observation_meta, observed, arrivals)) {
+        return false;
+    }
+    if (sends_feedback) {
+        ulong level = swift_rx_buffer_level(record);
+        ulong packet[EVENT_WORDS];
+        packet_clear(packet);
+        packet[E_TIME] = now;
+        packet[E_PHASE] = 1;
+        packet[PK_ID] = feedback_payload;
+        packet[PK_FLOW] = flow;
+        packet[PK_SIZE] = record[SW_ACK_SIZE];
+        packet[PK_KIND] = fb_kind;
+        packet[PK_META_0] = record[SW_EXPECTED];
+        packet[PK_META_1] = t1;
+        packet[PK_META_2] = swift_pack_ack_meta(now, level, false);
+        if (!source_queue_insert<true>(node, packet, error, queue_meta, queue_records) ||
+            !record_sourced(node, packet, error, params, summary, observation_meta, observed)) {
+            return false;
+        }
+        if (schedule_ready && !emit_child(
+                node, event, node, TX_READY, now, packet, error, params, node_state, fel_meta,
+                fel_records, remote_meta, remote_staging, stream_state, stream_records,
+                tcp_state)) {
+            return false;
+        }
+    }
+    if (emit_drain) {
+        ulong token[EVENT_WORDS];
+        swift_token_packet(record[SW_DRAIN_PAYLOAD], flow, SWIFT_DRAIN_TIMER_PACKET, token);
+        return emit_child(
+            node, event, node, PACING_TIMER, drain_ns, token, error, params, node_state, fel_meta,
+            fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+    }
+    return true;
+}
+
+__device__ __noinline__ bool swift_drain_tick(
+    ulong node,
+    const ulong *event,
+    ulong *error,
+    const ulong *params,
+    ulong *node_state,
+    const ulong *flows,
+    ulong *fel_meta,
+    ulong *fel_records,
+    ulong *remote_meta,
+    ulong *remote_staging,
+    ulong *stream_state,
+    ulong *stream_records,
+    ulong *tcp_state
+) {
+    ulong flow = event[PK_FLOW];
+    const ulong *receiver_row =
+        tcp_state + params[P_TCP_RECEIVER_OFFSET] + TARGET_FLOW_ROW(flow, params) * TCP_RECEIVER_WORDS;
+    if (flow >= params[P_FLOW_COUNT] || flows[flow * FLOW_WORDS + 1] != node ||
+        receiver_row[0] != SWIFT_RECEIVER_MARKER) {
+        set_semantic_error(error, 86, node);
+        return false;
+    }
+    ulong *record = tcp_state + receiver_row[1];
+    ulong now = event[E_TIME];
+    ulong rx_packets = record[SW_RX_PACKETS];
+    ulong ring_state = record[SW_RING_STATE];
+    ulong ring_head = ring_state & 0xfffffffful;
+    ulong ring_len = ring_state >> 32;
+    if (record[SW_DRAIN_PAYLOAD] != event[E_PAYLOAD] ||
+        (record[SW_FLAGS] & SW_FLAG_DRAIN_ARMED) == 0 ||
+        ring_len == 0 || rx_packets == 0 || ring_head >= rx_packets) {
+        set_semantic_error(error, 86, node);
+        return false;
+    }
+    ulong head_off = SWIFT_RECEIVER_HEADER_WORDS + ring_head * 2;
+    ulong finish_ns = record[head_off];
+    ulong bytes = record[head_off + 1];
+    if (finish_ns != now || record[SW_USED_PACKETS] == 0 || record[SW_USED_BYTES] < bytes) {
+        set_semantic_error(error, 86, node);
+        return false;
+    }
+    record[head_off] = 0;
+    record[head_off + 1] = 0;
+    ring_head = (ring_head + 1) % rx_packets;
+    ring_len -= 1;
+    record[SW_RING_STATE] = ring_head | (ring_len << 32);
+    ulong used_packets = record[SW_USED_PACKETS] - 1;
+    ulong used_bytes = record[SW_USED_BYTES] - bytes;
+    record[SW_USED_PACKETS] = used_packets;
+    record[SW_USED_BYTES] = used_bytes;
+    ulong ema_q16 = record[SW_CONFIG_PACKED] & 0xfffffffful;
+    record[SW_EMA_PACKETS] = swift_ema_u64(
+        record[SW_EMA_PACKETS], used_packets * SWIFT_Q16, ema_q16);
+    ulong ema_b_lo, ema_b_hi;
+    swift_ema_u128(
+        record[SW_EMA_BYTES_LO], record[SW_EMA_BYTES_HI],
+        used_bytes << 16, used_bytes >> 48, ema_q16, ema_b_lo, ema_b_hi);
+    record[SW_EMA_BYTES_LO] = ema_b_lo;
+    record[SW_EMA_BYTES_HI] = ema_b_hi;
+
+    if (ring_len > 0) {
+        ulong next_finish = record[SWIFT_RECEIVER_HEADER_WORDS + ring_head * 2];
+        if (next_finish <= params[P_STOP_TIME]) {
+            record[SW_FLAGS] |= SW_FLAG_DRAIN_ARMED;
+            ulong token[EVENT_WORDS];
+            swift_token_packet(event[E_PAYLOAD], flow, SWIFT_DRAIN_TIMER_PACKET, token);
+            return emit_child(
+                node, event, node, PACING_TIMER, next_finish, token, error, params, node_state,
+                fel_meta, fel_records, remote_meta, remote_staging, stream_state, stream_records,
+                tcp_state);
+        }
+    }
+    record[SW_FLAGS] &= ~SW_FLAG_DRAIN_ARMED;
+    return true;
+}
+#endif
 
 // At event boundaries a stage is active exactly when its prerequisites are complete.
 // Readback can derive the activation flag from these counts.
@@ -6914,6 +9046,46 @@ __device__ __forceinline__ bool roce_resume_parked(
 #endif
             ulong flow = scheduler_state[list + 1 + slot];
             ulong *generator = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
+#if DAYS_SWIFT
+            if (generator[G_KIND] == GENERATOR_KIND_SWIFT) {
+                ulong state = generator[G_SWIFT_STATE];
+                if ((state & SWIFT_STATE_PAUSE_PARKED_BIT) == 0) {
+                    continue;
+                }
+#if DAYS_CREDIT
+                ulong needed = generator[G_SWIFT_NEXT_PSN] < generator[G_SWIFT_TOTAL]
+                    ? credit_packet_units(
+                        swift_packet_size(
+                            generator[G_SWIFT_MTU],
+                            generator[G_SWIFT_TOTAL],
+                            generator[G_SWIFT_NEXT_PSN]),
+                        unit_bytes)
+                    : 0;
+                if (available < needed) {
+                    keep_bits |= 1ul << (slot % 64);
+                    continue;
+                }
+#endif
+                if (event[E_TIME] > SWIFT_MAX_TIME_NS) {
+                    set_semantic_error(error, 88, node);
+                    return false;
+                }
+                generator[G_SWIFT_STATE] = state & ~SWIFT_STATE_PAUSE_PARKED_BIT;
+                bool emit_tick = false;
+                if (!swift_maybe_schedule_pace(
+                        generator, event[E_TIME], params[P_STOP_TIME], emit_tick)) {
+                    set_semantic_error(error, 88, node);
+                    return false;
+                }
+                if (!swift_emit_timers(
+                        node, event, generator, flow, emit_tick, false, error, params, node_state,
+                        fel_meta, fel_records, remote_meta, remote_staging, stream_state,
+                        stream_records, tcp_state)) {
+                    return false;
+                }
+                continue;
+            }
+#endif
             ulong total = generator[G_RATE_TOTAL];
 #if DAYS_SELECTIVE
             ulong sel_tx_off = roce_selective_tx_offset(flow, params, tcp_state);
@@ -6969,15 +9141,28 @@ __device__ __forceinline__ bool roce_resume_parked(
                 continue;
             }
 #if DAYS_CREDIT
-            ulong needed = credit_packet_units(
-                roce_packet_size(generator, generator[G_ROCE_NEXT_PSN]), unit_bytes);
+            ulong size = roce_packet_size(generator, generator[G_ROCE_NEXT_PSN]);
+#if DAYS_HPCC
+            if (generator[G_KIND] == GENERATOR_KIND_HPCC) {
+                if (!checked_add(size, generator[G_HPCC_INT_WIRE], size)) {
+                    size = NONE;
+                }
+            }
+#endif
+            ulong needed = credit_packet_units(size, unit_bytes);
             if (available < needed) {
                 keep_bits |= 1ul << (slot % 64);
                 continue;
             }
 #endif
             // A phase-0 transition: the controller's due instants before the RESUME apply first.
+#if DAYS_HPCC
+            if (generator[G_KIND] != GENERATOR_KIND_HPCC) {
+                dcqcn_materialize_if_due(generator, false, event[E_TIME]);
+            }
+#else
             dcqcn_materialize_if_due(generator, false, event[E_TIME]);
+#endif
             bool emit_tick;
             if (!roce_restart(generator, event[E_TIME], params[P_STOP_TIME], emit_tick)) {
                 set_semantic_error(error, 88, node);
@@ -7146,7 +9331,11 @@ __device__ __forceinline__ bool stage_release(
             fel_meta, fel_records, queue_meta, queue_records, remote_meta, remote_staging,
             stream_state, stream_records, summary, observation_meta, observed, tcp_state);
     }
+#if DAYS_HPCC
+    if (kind == GENERATOR_KIND_ROCE || kind == GENERATOR_KIND_HPCC) {
+#else
     if (kind == GENERATOR_KIND_ROCE) {
+#endif
         row[G_RATE_FIRST] = now;
         row[G_ROCE_PACER_ARMED] = 1;
         row[G_DEPARTURE] = now;
@@ -7278,8 +9467,21 @@ __device__ __forceinline__ bool stage_after_event(
     }
     // A notification credits its whole chunk on arrival. Its timer completes the
     // sender's local stage.
+#if DAYS_HPCC
     bool inbound = kind == REMOTE_ARRIVAL &&
         (packet == TCP_DATA_PACKET || packet == ROCE_DATA_PACKET ||
+            packet == HPCC_DATA_PACKET || packet == STAGE_NOTIFY_PACKET);
+    bool local = (kind == REMOTE_ARRIVAL &&
+            (packet == TCP_ACK_PACKET || packet == ROCE_ACK_PACKET ||
+                packet == ROCE_NACK_PACKET || packet == HPCC_ACK_PACKET ||
+                packet == HPCC_NACK_PACKET)) ||
+        (kind == PACING_TIMER && (packet == DATA_PACKET || packet == STAGE_NOTIFY_PACKET));
+#else
+    bool inbound = kind == REMOTE_ARRIVAL &&
+        (packet == TCP_DATA_PACKET || packet == ROCE_DATA_PACKET ||
+#if DAYS_SWIFT
+            packet == SWIFT_DATA_PACKET ||
+#endif
             packet == STAGE_NOTIFY_PACKET);
     bool local = (kind == REMOTE_ARRIVAL &&
             (packet == TCP_ACK_PACKET || packet == ROCE_ACK_PACKET ||
@@ -7287,8 +9489,13 @@ __device__ __forceinline__ bool stage_after_event(
 #if DAYS_SELECTIVE
                 || packet == ROCE_SELECTIVE_ACK_PACKET
 #endif
+#if DAYS_SWIFT
+                || packet == SWIFT_ACK_PACKET || packet == SWIFT_NACK_PACKET
+                || packet == SWIFT_RESOURCE_NACK_PACKET
+#endif
             )) ||
         (kind == PACING_TIMER && (packet == DATA_PACKET || packet == STAGE_NOTIFY_PACKET));
+#endif
     if (!inbound && !local) {
         return true;
     }
@@ -7305,12 +9512,28 @@ __device__ __forceinline__ bool stage_after_event(
     } else if (inbound) {
         const ulong *receiver =
             tcp_state + params[P_TCP_RECEIVER_OFFSET] + TARGET_FLOW_ROW(flow, params) * TCP_RECEIVER_WORDS;
+#if DAYS_SWIFT
+        frontier = packet == TCP_DATA_PACKET ? receiver[3]
+            : packet == SWIFT_DATA_PACKET ? tcp_state[receiver[1] + SW_EXPECTED]
+            : tcp_state[receiver[1] + RR_EXPECTED];
+#else
         frontier = packet == TCP_DATA_PACKET ? receiver[3] : tcp_state[receiver[1] + RR_EXPECTED];
+#endif
     } else {
         const ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
+#if DAYS_HPCC
+        bool complete = row[G_KIND] == 1 ? row[G_TCP_HIGHEST_ACK] >= row[G_TCP_TOTAL]
+            : (row[G_KIND] == GENERATOR_KIND_ROCE || row[G_KIND] == GENERATOR_KIND_HPCC)
+                ? row[G_ROCE_SND_UNA] >= row[G_RATE_TOTAL]
+            : row[G_KIND] == GENERATOR_KIND_CONSTANT && row[G_STATUS] == 2;
+#else
         bool complete = row[G_KIND] == 1 ? row[G_TCP_HIGHEST_ACK] >= row[G_TCP_TOTAL]
             : row[G_KIND] == GENERATOR_KIND_ROCE ? row[G_ROCE_SND_UNA] >= row[G_RATE_TOTAL]
+#if DAYS_SWIFT
+            : row[G_KIND] == GENERATOR_KIND_SWIFT ? row[G_SWIFT_SND_UNA] >= row[G_SWIFT_TOTAL]
+#endif
             : row[G_KIND] == GENERATOR_KIND_CONSTANT && row[G_STATUS] == 2;
+#endif
         if (!complete) {
             return true;
         }
@@ -7430,12 +9653,37 @@ __device__ __forceinline__ bool dispatch_event(
         ulong flow = event[PK_FLOW];
         ulong generator = SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
         // Dispatch the queue pair's pacing token first, as in Scalar.
+#if DAYS_HPCC
+        ulong timer_kind = event[PK_KIND] & PK_KIND_MASK;
+        if (MECHANISMS &&
+            (timer_kind == ROCE_PACING_TIMER_PACKET || timer_kind == HPCC_PACING_TIMER_PACKET)) {
+            return roce_pacing_tick(
+                node, event, timer_kind == HPCC_PACING_TIMER_PACKET, error, params, node_state,
+                generators, fel_meta, fel_records, queue_meta, queue_records, remote_meta,
+                remote_staging, stream_state, stream_records, summary, observation_meta, observed,
+                scheduler_state, tcp_state);
+        }
+#else
         if (MECHANISMS && (event[PK_KIND] & PK_KIND_MASK) == ROCE_PACING_TIMER_PACKET) {
             return roce_pacing_tick(
                 node, event, error, params, node_state, generators, fel_meta, fel_records,
                 queue_meta, queue_records, remote_meta, remote_staging, stream_state,
                 stream_records, summary, observation_meta, observed, scheduler_state, tcp_state);
         }
+#endif
+#if DAYS_SWIFT
+        if (MECHANISMS && (event[PK_KIND] & PK_KIND_MASK) == SWIFT_PACING_TIMER_PACKET) {
+            return swift_pacing_tick(
+                node, event, error, params, node_state, generators, fel_meta, fel_records,
+                queue_meta, queue_records, remote_meta, remote_staging, stream_state,
+                stream_records, summary, observation_meta, observed, scheduler_state, tcp_state);
+        }
+        if (MECHANISMS && (event[PK_KIND] & PK_KIND_MASK) == SWIFT_DRAIN_TIMER_PACKET) {
+            return swift_drain_tick(
+                node, event, error, params, node_state, flows, fel_meta, fel_records,
+                remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+        }
+#endif
         // The notification token identifies the sending stage's timer.
         if (MECHANISMS && (event[PK_KIND] & PK_KIND_MASK) == STAGE_NOTIFY_PACKET) {
             return notify_timer(
@@ -8017,6 +10265,19 @@ __device__ __forceinline__ bool dispatch_event(
             }
         }
 #endif
+#if DAYS_SWIFT
+        if (MECHANISMS && role == HOST) {
+            bool stamped = false;
+            if (!swift_stamp_tx_ready(selected, event[E_TIME], stamped)) {
+                set_semantic_error(error, 79, node);
+                return false;
+            }
+            if (stamped && !append_observed(
+                    node, selected, error, params, observation_meta, observed)) {
+                return false;
+            }
+        }
+#endif
         node_state[node_base + N_SERVICE_VALID] = 1;
         copy_thread_to_device(selected, in_service, node);
         ulong egress = node_state[node_base + N_EGRESS];
@@ -8056,6 +10317,13 @@ __device__ __forceinline__ bool dispatch_event(
             set_semantic_error(error, 14, node);
             return false;
         }
+#if DAYS_HPCC
+        if (MECHANISMS && !hpcc_int_dequeue(
+                role, node, egress, target, selected, queue_meta[node * QUEUE_META_WORDS + 4],
+                event[E_TIME], error, params, flows, routes, tcp_state)) {
+            return false;
+        }
+#endif
         if (MECHANISMS && resume_ingress != NONE && !emit_pfc_frame(
                 node, event, resume_ingress, selected[PK_FLOW], resume_priority, 0, error,
                 params, node_state, scheduler_state, fel_meta, fel_records, remote_meta,
@@ -8276,6 +10544,12 @@ __device__ __forceinline__ bool dispatch_event(
             return false;
         }
         if (admission == 2) {
+#if DAYS_HPCC
+            if (MECHANISMS && !hpcc_switch_int_drop(
+                    node, egress, event, error, params, flows, routes, tcp_state)) {
+                return false;
+            }
+#endif
             if (node_state[node_base + N_COUNTER_1] == NONE) {
                 set_semantic_error(error, 21, node);
                 return false;
@@ -8640,15 +10914,32 @@ __device__ __forceinline__ bool dispatch_event(
         );
     }
 
-    // Handle RoCE timeouts before checking ownership of TCP timers.
+    // Handle RoCE and Swift timeouts before checking ownership of TCP timers.
+    if (MECHANISMS && kind == RETRANSMISSION_TIMEOUT && role == HOST &&
+        event[PK_FLOW] < params[P_FLOW_COUNT] &&
+        generators[SOURCE_FLOW_ROW(event[PK_FLOW], params) * GENERATOR_WORDS + G_VALID] != 0) {
+        ulong timeout_kind =
+            generators[SOURCE_FLOW_ROW(event[PK_FLOW], params) * GENERATOR_WORDS + G_KIND];
+#if DAYS_HPCC
+        if (timeout_kind == GENERATOR_KIND_ROCE || timeout_kind == GENERATOR_KIND_HPCC) {
+#else
+        if (timeout_kind == GENERATOR_KIND_ROCE) {
+#endif
+            return roce_timeout(
+                node, event, popped_timer_owner, error, params, node_state, generators, fel_meta,
+                fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+        }
+    }
+#if DAYS_SWIFT
     if (MECHANISMS && kind == RETRANSMISSION_TIMEOUT && role == HOST &&
         event[PK_FLOW] < params[P_FLOW_COUNT] &&
         generators[SOURCE_FLOW_ROW(event[PK_FLOW], params) * GENERATOR_WORDS + G_VALID] != 0 &&
-        generators[SOURCE_FLOW_ROW(event[PK_FLOW], params) * GENERATOR_WORDS + G_KIND] == GENERATOR_KIND_ROCE) {
-        return roce_timeout(
+        generators[SOURCE_FLOW_ROW(event[PK_FLOW], params) * GENERATOR_WORDS + G_KIND] == GENERATOR_KIND_SWIFT) {
+        return swift_timeout(
             node, event, popped_timer_owner, error, params, node_state, generators, fel_meta,
             fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
     }
+#endif
 
     if (kind == RETRANSMISSION_TIMEOUT && role == HOST) {
         ulong flow = event[PK_FLOW];
@@ -8691,6 +10982,27 @@ __device__ __forceinline__ bool dispatch_event(
         ulong packet_kind = event[PK_KIND] & PK_KIND_MASK;
         // Deliver RoCE data to the receiver, feedback to the sender and link control to
         // the host's egress.
+#if DAYS_HPCC
+        if (MECHANISMS &&
+            (packet_kind == ROCE_DATA_PACKET || packet_kind == HPCC_DATA_PACKET)) {
+            return roce_data_arrival(
+                node, event, packet_kind == HPCC_DATA_PACKET, error, params, node_state, flows,
+                fel_meta, fel_records, queue_meta, queue_records, remote_meta, remote_staging,
+                stream_state, stream_records, summary, observation_meta, observed, arrivals,
+                tcp_state);
+        }
+        if (MECHANISMS &&
+            (packet_kind == ROCE_ACK_PACKET || packet_kind == ROCE_NACK_PACKET ||
+                packet_kind == HPCC_ACK_PACKET || packet_kind == HPCC_NACK_PACKET)) {
+            bool is_hpcc = packet_kind == HPCC_ACK_PACKET || packet_kind == HPCC_NACK_PACKET;
+            bool is_nack = packet_kind == ROCE_NACK_PACKET || packet_kind == HPCC_NACK_PACKET;
+            return roce_feedback_arrival(
+                node, event, is_nack, is_hpcc, routes, links, error, params, node_state,
+                generators, flows, fel_meta, fel_records, remote_meta, remote_staging,
+                stream_state, stream_records, summary, observation_meta, observed, arrivals,
+                tcp_state);
+        }
+#else
         if (MECHANISMS && packet_kind == ROCE_DATA_PACKET) {
             return roce_data_arrival(
                 node, event, error, params, node_state, flows, fel_meta, fel_records,
@@ -8714,6 +11026,23 @@ __device__ __forceinline__ bool dispatch_event(
                 generators, flows, fel_meta, fel_records, remote_meta, remote_staging,
                 stream_state, stream_records, summary, observation_meta, observed, arrivals,
                 tcp_state);
+        }
+#endif
+#endif
+#if DAYS_SWIFT
+        if (MECHANISMS && packet_kind == SWIFT_DATA_PACKET) {
+            return swift_data_arrival(
+                node, event, error, params, node_state, flows, fel_meta, fel_records,
+                queue_meta, queue_records, remote_meta, remote_staging, stream_state,
+                stream_records, summary, observation_meta, observed, arrivals, tcp_state);
+        }
+        if (MECHANISMS && (packet_kind == SWIFT_ACK_PACKET ||
+                packet_kind == SWIFT_NACK_PACKET ||
+                packet_kind == SWIFT_RESOURCE_NACK_PACKET)) {
+            return swift_feedback_arrival(
+                node, event, packet_kind, error, params, node_state, generators, flows,
+                fel_meta, fel_records, remote_meta, remote_staging, stream_state,
+                stream_records, summary, observation_meta, observed, arrivals, tcp_state);
         }
 #endif
         // The stage pass credits the chunk to inbound successors after this arrival.
@@ -9138,6 +11467,12 @@ extern "C" __global__ void days_round_reset(DAYS_BUFFERS) {
         if (params[P_STREAMS_ENABLED] == 0) {
             remote_meta[node * META_WORDS + 3] = 0;
         }
+#if DAYS_HPCC
+        ulong hpcc_base = params[P_HPCC_OFFSET];
+        if (hpcc_base != NONE) {
+            tcp_state[hpcc_base + HPCC_HEADER_WORDS + node * HPCC_LP_WORDS + HPCC_LP_OUT_COUNT] = 0;
+        }
+#endif
         ulong time;
         local_count = ulong(
             load_fel_root(stream_state, params, node, time) &&
@@ -9772,7 +12107,7 @@ extern "C" __global__ void days_round_finalize(DAYS_BUFFERS) {
     __shared__ uint exceeded[1024];
     // Only lane zero publishes a streams + Summary round. Select it from immutable
     // parameters before any other lane can read the continuation word it clears.
-    bool fast = params[P_STREAMS_ENABLED] != 0 && params[P_FULL_OBSERVATIONS] == 0;
+    bool fast = !DAYS_HPCC && params[P_STREAMS_ENABLED] != 0 && params[P_FULL_OBSERVATIONS] == 0;
     if (fast && lane != 0) {
         return;
     }

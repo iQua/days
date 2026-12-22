@@ -448,10 +448,11 @@ mod tests {
             tx_ready_pending: false,
             generators,
             stages,
-            tcp_receivers: Vec::new(),
+            tcp_receivers: crate::TcpReceivers::new(),
             dcqcn_receivers: None,
             roce_receivers: None,
             roce_selective: None,
+            swift_receivers: None,
             pfc: None,
             next_origin_seq: 0,
             next_payload_seq: 0,
@@ -609,7 +610,8 @@ mod tests {
         b.tcp_receivers = vec![
             crate::TcpReceiverState::new(FlowId(0), 40),
             crate::TcpReceiverState::new(FlowId(1), 40),
-        ];
+        ]
+        .into();
         let join = b.stages[1].as_mut().unwrap();
         join.dependencies.inbound = StagePredecessors::Join { first: 0, count: 2 };
         join.dependencies.inbound_predecessor_bytes = 1_000;

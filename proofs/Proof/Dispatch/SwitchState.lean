@@ -15,6 +15,12 @@ open Model Completion
 def erase (q : image.SwitchQueueState) : image.SwitchQueueState :=
   { q with queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := false }
 
+abbrev Order := scalar.pfc.order.PfcClassOrder (alloc.collections.vec_deque.VecDeque U64 alloc.alloc.Global)
+
+/-- The entry of an LP's queue in the map that all switches share. -/
+def orderAt (orders : Option scalar.PfcClassOrders) (slot : Nat) : Option Order :=
+  orders.bind fun map => (map.entries.find? fun e => e.1.1.val = slot ∧ e.1.2.val = 0).map (·.2)
+
 /-- Everything of a switch LP that no `Row` field names. -/
 structure Kept where
   physical : U64
@@ -22,7 +28,8 @@ structure Kept where
   arrived : U64
   dropped : U64
   bytes : Option (alloc.vec.Vec U64)
-  orders : Option scalar.PfcClassOrders
+  /-- The class order of the LP's queue, if a class was ever paused. -/
+  order : Option Order
   /-- The image, which never changes. -/
   net : image.SimulationImage
 
@@ -35,7 +42,7 @@ def row (bytes : Slice (alloc.vec.Vec U64)) (orders : Option scalar.PfcClassOrde
   departed := s.departed_packets.val
   cursor := s.next_origin_seq.val
   rest := ⟨s.physical_switch, s.queues.val.map erase, s.arrived_packets, s.dropped_packets,
-    bytes.val[slot]?, orders, net⟩
+    bytes.val[slot]?, orderAt orders slot, net⟩
 
 variable {H : Type}
 
@@ -186,7 +193,7 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
     (run : scalar.switch.TransitionState.switch_tx_complete SPRAY x node parent before =
       ok (.Ok (), y, out)) :
     ∃ c x', scalar.switch.TransitionState.switch_completion x' node parent.payload = ok (.Ok c) ∧
-      (∃ ps choices, x' = { x with packets := ps, spray := choices }) ∧ ∃ s s' q q' e,
+      (∃ choices, x' = { x with packets := y.packets, spray := choices }) ∧ ∃ s s' q q' e,
         Effect x y node parent before out c.state_slot.val s s' q q' c.next e c.rate_bps := by
   obtain ⟨packet, x', c, state, putState, queue, putQueue, queue', finish, decide, readState,
     readQueue, step, tail⟩ := arm_split run
@@ -206,7 +213,7 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
     split at step
     · obtain ⟨_, _, rfl⟩ := step; exact busy
     · subst step; exact busy
-  exact ⟨c, _, decide, ⟨ps, choices, rfl⟩, state,
+  exact ⟨c, _, decide, ⟨choices, rfl⟩, state,
     { state with queues := putQueue (freed queue' c.next), departed_packets := count,
                  next_origin_seq := last }, queue, queue', e,
     { read := atState, lone := lone, busy := serve, step := step
@@ -295,94 +302,6 @@ theorem Effect.free : (row x.switch_queue_bytes x.switch_pfc_orders x.image slot
 theorem Effect.queue : (row x.switch_queue_bytes x.switch_pfc_orders x.image slot s').queue =
     (row x.switch_queue_bytes x.switch_pfc_orders x.image slot s).queue := by
   simp [row, E.queues, E.lone, freed, (advanced_keeps E.step).1]
-
-/-- **The shared packet table.** No other LP decodes a packet this one drops. -/
-theorem Effect.others (real : Real (storage hosts) x) (k : NodeKind) (i : Nat)
-    (r : Row (Role H k)) (at' : ((storage hosts).rows x k)[i]? = some r)
-    (other : ¬(k = .switch ∧ i = slot)) (p : Nat) (mem : p ∈ r.wire) :
-    (storage hosts).table y p = (storage hosts).table x p := by
-  change (packets y p).map resident = (packets x p).map resident
-  rw [E.table]
-  by_cases here : p = parent.payload.val
-  · subst here
-    simp only [ite_true, E.stored]
-    split
-    · rename_i gone
-      exfalso
-      rcases List.mem_append.mp mem with waits | sends
-      · exact real.idle _ e E.stored gone.2 k r (List.mem_of_getElem? at') waits
-      · have sends : r.busy = some parent.payload.val := by simpa using sends
-        have most := real.counted _ e E.stored
-        have mine := E.busy'
-        have here := E.old (hosts := hosts)
-        simp only [serving, gone.1] at most
-        cases k with
-        | host =>
-          have one : 1 ≤ ((storage hosts).rows x .host).countP (·.busy = some parent.payload.val) :=
-            countP_one at' (by simpa using sends)
-          have two : 1 ≤ ((storage hosts).rows x .switch).countP (·.busy = some parent.payload.val) :=
-            countP_one here (by simpa using mine)
-          omega
-        | switch =>
-          have two : 2 ≤ ((storage hosts).rows x .switch).countP (·.busy = some parent.payload.val) :=
-            countP_two at' here (fun eq => other ⟨rfl, eq⟩) (by simpa using sends) (by simpa using mine)
-          omega
-    · rfl
-  · simp [here]
-
-/-- **`Real` survives the arm.** -/
-theorem Effect.real (real : Real (storage hosts) x)
-    (agree : hosts y = hosts x) : Real (storage hosts) y := by
-  have hostRows : (storage hosts).rows y .host = (storage hosts).rows x .host := agree
-  refine ⟨E.whole.trans real.whole, ?_, E.store, ?_, ?_⟩
-  · intro t mem
-    rw [E.states] at mem
-    rcases List.mem_or_eq_of_mem_set mem with old | rfl
-    · exact real.single t old
-    · simp [E.queues]
-  · intro p e' stored
-    have count := countP_replaced (P := fun r : Row Kept => decide (r.busy = some p))
-      (b := row x.switch_queue_bytes x.switch_pfc_orders x.image slot s') (E.old (hosts := hosts))
-    have total : serving (storage hosts) y p + (if parent.payload.val = p then 1 else 0) =
-        serving (storage hosts) x p := by
-      simp only [serving, hostRows, E.rows]
-      simp only [E.busy', E.free, Option.some.injEq, decide_eq_true_eq, reduceCtorEq, decide_false,
-        Bool.false_eq_true, ite_false, Nat.add_zero] at count
-      have count' : (((storage hosts).rows x .switch).set slot
-          (row x.switch_queue_bytes x.switch_pfc_orders x.image slot s')).countP (·.busy = some p) +
-          (if parent.payload.val = p then 1 else 0) =
-          ((storage hosts).rows x .switch).countP (·.busy = some p) := count
-      omega
-    rw [E.table] at stored
-    by_cases here : p = parent.payload.val
-    · subst here
-      simp only [ite_true] at stored total
-      split at stored
-      · cases stored
-      · obtain rfl := Option.some.inj stored
-        have := real.counted _ e E.stored
-        simp only; omega
-    · simp only [here, ite_false] at stored
-      have := real.counted _ e' stored
-      omega
-  · intro p e' stored gone k r mem
-    rw [E.table] at stored
-    obtain ⟨e0, stored0, gone0⟩ : ∃ e0, packets x p = some e0 ∧ e0.resident.terminal = true := by
-      by_cases here : p = parent.payload.val
-      · subst here
-        simp only [ite_true] at stored
-        split at stored
-        · cases stored
-        · obtain rfl := Option.some.inj stored; exact ⟨e, E.stored, gone⟩
-      · simp only [here, ite_false] at stored; exact ⟨e', stored, gone⟩
-    cases k with
-    | host => exact real.idle p e0 stored0 gone0 .host r (hostRows ▸ mem)
-    | switch =>
-      rw [E.rows] at mem
-      rcases List.mem_or_eq_of_mem_set mem with old | rfl
-      · exact real.idle p e0 stored0 gone0 .switch r old
-      · rw [E.queue]
-        exact real.idle p e0 stored0 gone0 .switch _ (List.mem_of_getElem? (E.old (hosts := hosts)))
 
 end Frame
 

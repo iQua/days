@@ -125,7 +125,7 @@ pub(super) enum EventRefusal<E> {
 }
 
 /// The descriptor with this ID, found at the index the ID names.
-fn node_at(nodes: &[NodeDescriptor], id: NodeId) -> Option<&NodeDescriptor> {
+pub(super) fn node_at(nodes: &[NodeDescriptor], id: NodeId) -> Option<&NodeDescriptor> {
     if id.0 < nodes.len() as u64 {
         let found = &nodes[id.0 as usize];
         if found.id == id {

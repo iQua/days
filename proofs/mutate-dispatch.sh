@@ -24,3 +24,22 @@ mutate local-switch executor/src/scalar.rs Started.new_local_starts \
 mutate waiting-owner executor/src/validate/ownership.rs Owners.check_events_loop \
   '                    if owner.waiting {' \
   '                    if !owner.waiting {' ''
+# A switch wakes for the packet it may serve next, not for the one that completed.
+mutate wake-payload executor/src/scalar/switch.rs Completion.arm_split \
+  '        egress::Suffix::Wake(next).emit(' \
+  '        egress::Suffix::Wake(Some(parent.payload)).emit(' ''
+# The WFQ clock runs at the rate of the port's link.
+mutate wfq-rate executor/src/scalar/switch.rs Completion.decided \
+  '(SchedulerKind::WeightedFairQueue(_), Some(link)) => self.link(link)?.rate_bps,' \
+  '(SchedulerKind::WeightedFairQueue(_), Some(link)) => self.link(link)?.propagation_ns,' ''
+# A route may not come back to a physical node that it has left.
+mutate route-revisit executor/src/validate/route.rs Route.hop \
+  '    if seen(visited, place) {' '    if seen(&visited[..1], place) {' ''
+# Under PFC a completion may pass over a head whose class is paused.
+mutate pfc-head executor/src/scalar/switch.rs Completion.decided \
+  '                (first.map(|(_, payload)| payload), reads)
+            }
+            Some(crate::SwitchLinkControl::PfcInt(both)) => {' \
+  '                (first.and(queue.queue.front().copied()), reads)
+            }
+            Some(crate::SwitchLinkControl::PfcInt(both)) => {' ''

@@ -42,7 +42,7 @@ def classify (g : image.FlowGeneratorKind) (s : Option image.CollectiveStage) :
     Option StageSpec.Opening :=
   match g with
   | .Tcp _ => some .tcp
-  | .Roce _ => some .roce
+  | .Roce _ | .Hpcc _ => some .roce
   | .Constant c =>
     match s.map (·.role) with
     | some (image.StageRole.Compute d) => some (.timer (.compute d.duration_ns.val))
