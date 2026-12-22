@@ -820,9 +820,6 @@ handler bodies remains open.
 
    - `tabled`: the hosts are in the table store. A new version of the arm
      will use `attempted`, which holds for every form of the host store.
-   - `room`: an insertion into the packet store that returned had room.
-     `shipped_insert_returned` ([Shipped2.lean](../PacketStore/Shipped2.lean))
-     proves this from the return, so the premise goes away.
    - `lone`: one host has the generators of a flow. The validator checks that
      each sender is on the host that is the source of its flow. The
      final theorem takes it from the accepted image.
@@ -847,6 +844,39 @@ handler bodies remains open.
    - `nodes` and `small`: the two node tables have the same length, and each
      node id is a position in the table. Both are facts about the accepted
      image.
+
+   **The arm `host_pacing_timer`, in runs without HPCC, Swift, spraying and
+   stages.** [Paces.lean](Paces.lean) proves `Arm` (`pacing_arm`) for the shipped
+   `dispatch_host_pacing_timer`. The handler reads the packet of the timer
+   (`paced`), and the policy `Paces` names the shipped step for each packet:
+
+   - *A RoCE token* is the tick of a queue pair. Go-back-N, selective repeat,
+     HPCC and Swift have one function for it, `host_pair_timer`.
+     `pair_turn` ([PairTurn.lean](PairTurn.lean)) is its proof for Go-back-N and selective
+     repeat. `PairTicks` states what the pair does: at most one new packet,
+     its next tick, and its retransmission timer.
+   - *A data packet* is the tick of the rate or DCQCN source that owns the
+     flow (`tick_owned`, [TickOwner.lean](TickOwner.lean)). The packet joins the queue of
+     the host, and the source makes its next packet if it has one
+     (`source_turn`, [SourceTurn.lean](SourceTurn.lean)).
+   - A data packet of a flow without a sender at this host changes nothing.
+
+   `turn_arm` ([Turn.lean](Turn.lean)) is the part that all ticks share: it takes the
+   effect of a tick on one host (`Turn`) to `Arm`. The ticks of compute
+   stages and of stage messages are **not covered** yet. Besides `Routes`,
+   `InRun`, `Listed` and the premises that the arrival has (`tabled`,
+   `filled`, `sized`, `nodes`, `small`), the arm takes:
+
+   - `tokens`: a pending pacing timer carries a stored packet that is a RoCE
+     token or data. With a stage message it could also be `StageNotify`.
+   - `unstaged`: no host has a stage. The two premises go away with the
+     ticks of the stages.
+   - `alone`: a host has one sender for a flow. The validator checks it.
+   - `starts`: the course of a data packet contains the host that has the
+     sender of its flow.
+
+   No configuration in the repository has a rate source. The tick of a rate source is
+   covered by this proof and by unit tests.
 
    **The arm `switch_tx_ready`.** [SwitchPauseRound.lean](SwitchPauseRound.lean)
    proves `Arm` at every port without credits, with and without PFC, in runs
