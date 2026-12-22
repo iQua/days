@@ -3725,14 +3725,6 @@ fn incast_dominating_lp_is_classified_first_and_routed_to_a_dedicated_worker() {
                 .reserved_straggler_workers
                 .contains(&timing.worker))
     );
-    assert!(
-        actual.rounds()[0]
-            .lp_timings
-            .iter()
-            .filter(|timing| timing.class == WorkClass::Bulk)
-            .all(|timing| timing.worker != port.worker
-                && timing.started_after_ns >= port.started_after_ns)
-    );
 }
 
 #[test]

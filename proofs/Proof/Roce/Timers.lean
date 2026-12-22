@@ -26,46 +26,80 @@ def request (node : NodeId) (token : PayloadId) : RoceSpec.Timer → ChildEmissi
   | .pace t => ⟨node, .PacingTimer, token, asWord t⟩
   | .timeout t => ⟨node, .RetransmissionTimeout, token, asWord t⟩
 
-abbrev Consumer (T : Type) :=
-  core.ops.function.FnMut T ChildEmission (core.result.Result Unit ExecutionError)
+abbrev Children := alloc.vec.Vec Event
 
-def emitAll {T : Type} (f : Consumer T) (node : NodeId) (token : PayloadId)
-    (ctx : T) : List RoceSpec.Timer → Result (core.result.Result Unit ExecutionError)
-  | [] => ok (.Ok ())
+/-- The requests in order, each sent as a child event at the host's cursor. The first refusal
+stops the rest. -/
+def emitAll (parent : Event) (node : NodeId) (token : PayloadId) (seq : U64) (out : Children) :
+    List RoceSpec.Timer → Result (core.result.Result Unit ExecutionError × U64 × Children)
+  | [] => ok (.Ok (), seq, out)
   | req :: rest => do
-    let (r, state) ← f.call_mut ctx (request node token req)
-    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-    match cf with
-    | .Continue _ => emitAll f node token state rest
-    | .Break residual =>
-      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-        Unit (core.convert.FromSame ExecutionError) residual
+    let (r, seq, out) ← switch.ChildEmission.emit (request node token req) node seq parent out
+    match r with
+    | .Ok _ => emitAll parent node token seq out rest
+    | .Err e => ok (.Err e, seq, out)
 
-theorem timers_refines {T : Type} (f : Consumer T) (node : NodeId) (token : PayloadId)
-    (tick deadline : Option U64) (ctx : T) :
-    qp.timers f node token tick deadline ctx =
-      emitAll f node token ctx (RoceSpec.children (tick.map UScalar.val)
+theorem timers_refines (parent : Event) (node : NodeId) (token : PayloadId)
+    (tick deadline : Option U64) (seq : U64) (out : Children) :
+    qp.timers node parent token tick deadline seq out =
+      emitAll parent node token seq out (RoceSpec.children (tick.map UScalar.val)
         (deadline.map UScalar.val)) := by
-  cases tick <;> cases deadline <;> simp [RoceSpec.children, emitAll, request, as_word, qp.timers] <;> rfl
+  have after : ∀ (op : ChildEmission) (seq : U64) (out : Children)
+      (k : U64 → Children → Result (core.result.Result Unit ExecutionError × U64 × Children)),
+      (do
+        let (r, seq, out) ← switch.ChildEmission.emit op node seq parent out
+        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+        match cf with
+        | .Continue _ => k seq out
+        | .Break residual => do
+          let r ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            Unit (core.convert.FromSame ExecutionError) residual
+          ok (r, seq, out)) =
+      (do
+        let (r, seq, out) ← switch.ChildEmission.emit op node seq parent out
+        match r with
+        | .Ok _ => k seq out
+        | .Err e => ok (.Err e, seq, out)) := by
+    intro op seq out k
+    congr 1
+    funext v
+    rcases v with ⟨_ | e, s, o⟩ <;>
+      simp [core.result.Result.Insts.CoreOpsTry.branch,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+        core.convert.FromSame]
+  unfold qp.timers
+  cases tick <;> cases deadline <;>
+    simp only [RoceSpec.children, Option.map_some, Option.map_none, Option.toList_some,
+      Option.toList_none, List.map_cons, List.map_nil, List.cons_append, List.nil_append, emitAll,
+      request, as_word]
+  · exact after _ _ _ fun seq out => ok (.Ok (), seq, out)
+  · exact after _ _ _ fun seq out => ok (.Ok (), seq, out)
+  · rename_i t d
+    refine (after _ seq out fun seq out =>
+      qp.timers node parent token none (some d) seq out).trans ?_
+    congr 1
+    funext v
+    rcases v with ⟨_ | e, s, o⟩
+    · exact after _ s o fun seq out => ok (.Ok (), seq, out)
+    · rfl
 
-def accepted {T : Type} (f : Consumer T) (node : NodeId) (token : PayloadId)
-    (state : T) : List RoceSpec.Timer → Prop
-  | [] => True
-  | r :: rs => ∃ s, f.call_mut state (request node token r) = ok (.Ok (), s) ∧
-      accepted f node token s rs
+/-- The cursor and buffer when every request is sent. -/
+def accepted (parent : Event) (node : NodeId) (token : PayloadId) (seq : U64) (out : Children)
+    (last : U64) (all : Children) : List RoceSpec.Timer → Prop
+  | [] => last = seq ∧ all = out
+  | r :: rs => ∃ s o, switch.ChildEmission.emit (request node token r) node seq parent out =
+      ok (.Ok (), s, o) ∧ accepted parent node token s o last all rs
 
-theorem emit_success {T : Type} (f : Consumer T) (node : NodeId) (token : PayloadId)
-    (state : T) (rs : List RoceSpec.Timer) :
-    emitAll f node token state rs = ok (.Ok ()) ↔ accepted f node token state rs := by
-  induction rs generalizing state with
-  | nil => simp [accepted, emitAll]
+theorem emit_success (parent : Event) (node : NodeId) (token : PayloadId) (seq last : U64)
+    (out all : Children) (rs : List RoceSpec.Timer) :
+    emitAll parent node token seq out rs = ok (.Ok (), last, all) ↔
+      accepted parent node token seq out last all rs := by
+  induction rs generalizing seq out with
+  | nil => simp [accepted, emitAll, eq_comm]
   | cons r rs ih =>
     simp only [accepted, emitAll]
-    cases h : f.call_mut state (request node token r) with
-    | ret v =>
-      rcases v with ⟨_ | e, s⟩ <;>
-        simp [core.result.Result.Insts.CoreOpsTry.branch,
-          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, ih]
+    cases h : switch.ChildEmission.emit (request node token r) node seq parent out with
+    | ret v => rcases v with ⟨_ | e, s, o⟩ <;> simp [ih]
     | _ => simp
 
 end RoceProof

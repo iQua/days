@@ -974,13 +974,13 @@ theorem new_local_starts {T : Type} {src : TcpProof.Bank.Next T Packet} {it : T}
     obtain ⟨c, branch, run⟩ := bound run
     rcases carried branch with ⟨⟨⟩, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
     swap; · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    obtain ⟨j, step, run⟩ := bound run
+    obtain ⟨own, cut, run⟩ := bound run
     obtain ⟨_, _, run⟩ := bound run
     obtain ⟨_, _, run⟩ := bound run
     obtain ⟨c, branch, run⟩ := bound run
     rcases carried branch with ⟨ledger, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
     swap; · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-    obtain ⟨j, step, run⟩ := bound run
-    obtain ⟨own, cut, run⟩ := bound run
     obtain ⟨⟨r, b⟩, sends, run⟩ := bound run
     obtain ⟨c, branch, run⟩ := bound run
     rcases carried branch with ⟨⟨⟩, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
@@ -1027,11 +1027,6 @@ theorem new_local_starts {T : Type} {src : TcpProof.Bank.Next T Packet} {it : T}
     obtain ⟨⟨r, a⟩, load, run⟩ := bound run
     obtain ⟨c, branch, run⟩ := bound run
     rcases carried branch with ⟨⟨⟩, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
-    swap; · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨c, branch, run⟩ := bound run
-    rcases carried branch with ⟨ledger, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
     swap; · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
     obtain ⟨⟨r, b⟩, sends, run⟩ := bound run
     obtain ⟨c, branch, run⟩ := bound run

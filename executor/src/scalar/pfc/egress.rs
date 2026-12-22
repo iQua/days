@@ -301,11 +301,13 @@ pub(in crate::scalar) fn publish(
     channels: &[crate::RemoteChannel],
     node_count: u64,
     cursor: &mut u64,
-    insert: &mut impl FnMut(PacketDescriptor, u64) -> Result<(), ExecutionError>,
+    packets: &mut impl residency::Store,
     children: &mut Vec<Event>,
 ) -> Result<(), ExecutionError> {
     if let Some(plan) = plan {
-        threshold::deliver(plan, channels, node_count, parent, cursor, insert, children)?;
+        threshold::deliver(
+            plan, channels, node_count, parent, cursor, packets, children,
+        )?;
     }
     suffix.emit(parent, cursor, children)
 }

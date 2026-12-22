@@ -332,6 +332,12 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         purpose: "Verify the Scalar stage index and expose counters for stage scans, PFC service and control packet insertion",
     },
     AllowedFeatureGate {
+        path: "scalar.rs",
+        predicate: r#"all(debug_assertions, any(test, feature = "planner-test-hooks"))"#,
+        count: 2,
+        purpose: "Debug builds of the tests check a switch queue's byte counter and class order against its contents after each switch event. No other build compiles the check, so the proofs do not extract it",
+    },
+    AllowedFeatureGate {
         path: "scalar/source.rs",
         predicate: r#"feature = "planner-test-hooks""#,
         count: 3,
@@ -405,9 +411,12 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     // the counted view. The DCQCN controller schedules no timer events of its own.
     "host_dcqcn_cnp_arrival",
     "host_dcqcn_pacing_timer",
+    "store_tick",
+    "rate_tick",
+    "dcqcn_tick",
+    "roce_tick",
     "host_roce_pacing_timer",
     "host_roce_feedback_arrival",
-    "host_roce_timeout",
     // An arrival advances collective stages waiting on the pair's Go-back-N frontier.
     // A stage release re-anchors and arms the pair.
     "host_roce_data_arrival",
@@ -415,7 +424,6 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     "host_roce_selective_pacing_timer",
     "host_roce_selective_ack_arrival",
     "host_roce_selective_nack_arrival",
-    "host_roce_selective_timeout",
     "host_roce_selective_data_arrival",
     "arm_selective_roce_stage",
     "start_roce_stage",
@@ -423,7 +431,6 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     // Swift generator positions for PFC/credit resume.
     "host_swift_pacing_timer",
     "host_swift_feedback_arrival",
-    "host_swift_timeout",
     "host_swift_data_arrival",
     "host_swift_drain_timer",
     "host_swift_resume_pfc",
@@ -431,7 +438,6 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     // HPCC queue-pair transitions use the same keyed lookups through the counted view.
     "host_hpcc_pacing_timer",
     "host_hpcc_feedback_arrival",
-    "host_hpcc_timeout",
     "host_hpcc_data_arrival",
     // A PFC RESUME restarts queue pairs parked for that class. The counted view reads
     // them by generator position from the host's parked list.
@@ -449,14 +455,35 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
 /// The only functions of `scalar/host.rs` that may scan a host's generator or TCP-receiver
 /// table (`audit_scalar_table_access`, default-deny). None is on the stage path; every other
 /// function reads those tables by key through the stage index.
-const SCALAR_TABLE_SCANNERS: &[AllowedTableScanner] = &[
+const SCALAR_TABLE_SCANNERS: &[AllowedTableScanner] = &[AllowedTableScanner {
+    scope: "host_remote_arrival",
+    reason: "non-TCP feedback for constant and rate generators; TCP stage segments and ACKs dispatch to their own handlers first",
+}];
+
+/// The timeout handlers in `scalar/host/timeout.rs`, all on the counted stage view.
+const TIMEOUT_HANDLERS: &[&str] = &[
+    "host_roce_timeout",
+    "host_roce_selective_timeout",
+    "host_swift_timeout",
+    "host_hpcc_timeout",
+];
+
+/// The only function of `scalar/host/timeout.rs` that may scan a host's generator table.
+const TIMEOUT_TABLE_SCANNERS: &[AllowedTableScanner] = &[AllowedTableScanner {
+    scope: "host_retransmission_timeout",
+    reason: "runs per timeout firing and matches by timer identity, not flow; keying it needs a timer map refreshed at every active_timer store",
+}];
+
+/// The keyed accessors of `executor/src/scalar.rs` that read a host table outside the stage view.
+/// Neither scans one.
+const SOURCE_ACCESSORS: &[AllowedTableScanner] = &[
     AllowedTableScanner {
-        scope: "host_remote_arrival",
-        reason: "non-TCP feedback for constant and rate generators; TCP stage segments and ACKs dispatch to their own handlers first",
+        scope: "source_view",
+        reason: "borrows the one generator at a position the stage index gave; the view it returns holds no table",
     },
     AllowedTableScanner {
-        scope: "host_retransmission_timeout",
-        reason: "runs per timeout firing and matches by timer identity, not flow; keying it needs a timer map refreshed at every active_timer store",
+        scope: "tick_owner",
+        reason: "reads only the entries of one flow, at the positions the stage index gave",
     },
 ];
 
@@ -560,11 +587,16 @@ fn run_audits(workspace: &Path) {
         failures.push(format!("semantic feature-gate audit failed:\n{error}"));
     }
     for (file, stage_functions, scanners) in [
-        ("executor/src/scalar.rs", STAGE_HELPERS, &[][..]),
+        ("executor/src/scalar.rs", STAGE_HELPERS, SOURCE_ACCESSORS),
         (
             "executor/src/scalar/host.rs",
             HOST_STAGE_HANDLERS,
             SCALAR_TABLE_SCANNERS,
+        ),
+        (
+            "executor/src/scalar/host/timeout.rs",
+            TIMEOUT_HANDLERS,
+            TIMEOUT_TABLE_SCANNERS,
         ),
         (
             "executor/src/scalar/pfc/resume.rs",
@@ -605,7 +637,9 @@ fn run_audits(workspace: &Path) {
     if failures.is_empty() {
         println!("legacy boundary audit: PASS");
         println!("semantic feature-gate audit: PASS");
-        println!("scalar table-access audit (scalar.rs, scalar/host.rs, PFC host steps): PASS");
+        println!(
+            "scalar table-access audit (scalar.rs, scalar/host.rs, scalar/host/timeout.rs, PFC host steps): PASS"
+        );
         println!("host-table scan audit (scalar/switch.rs, cpu.rs, stage_index.rs): PASS");
     } else {
         eprintln!("{}", failures.join("\n\n"));

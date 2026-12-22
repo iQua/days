@@ -224,6 +224,31 @@ pub(super) fn record<Fair>(
     }
 }
 
+/// The scheduler's selection among the eligible packets, with what its record needs.
+pub(super) struct Choice {
+    pub rank: usize,
+    steps: u128,
+    before: Option<Before>,
+}
+
+#[inline(always)]
+pub(super) fn choose<Fair>(
+    scheduler: &mut SchedulerKind<Fair>,
+    packets: &[PacketDescriptor],
+    node: NodeId,
+    full: bool,
+) -> Result<Option<Choice>, ExecutionError> {
+    let before = snapshot(scheduler, full);
+    let Some((rank, steps)) = scheduler_select_position(scheduler, packets, node)? else {
+        return Ok(None);
+    };
+    Ok(Some(Choice {
+        rank,
+        steps,
+        before,
+    }))
+}
+
 pub(super) struct Service {
     pub payload: PayloadId,
     pub packet: PacketDescriptor,
@@ -231,6 +256,7 @@ pub(super) struct Service {
     pub row: Option<MechanismTransitionRecord>,
 }
 
+/// Commits the choice to service. `incoming` is the link that the winner came by.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) fn serve<Fair, K: order::Lane, Q: host::Queue>(
@@ -238,19 +264,14 @@ pub(super) fn serve<Fair, K: order::Lane, Q: host::Queue>(
     queue_id: u64,
     scheduler: &mut SchedulerKind<Fair>,
     eligible: &order::Eligible,
+    choice: Choice,
+    incoming: Option<LinkId>,
     buffer: egress::Buffer<'_, K>,
     queue: &mut Q,
     busy: &mut Option<PayloadId>,
     flow: impl Fn(PayloadId) -> Option<FlowId>,
-    full: bool,
-) -> Result<Option<Service>, ExecutionError> {
-    let before = snapshot(scheduler, full);
-    let Some((rank, steps)) =
-        scheduler_select_position(scheduler, &eligible.packets, parent.target)?
-    else {
-        return Ok(None);
-    };
-    let selected = eligible.winner(rank);
+) -> Result<Service, ExecutionError> {
+    let selected = eligible.winner(choice.rank, incoming);
     let started = egress::start(
         parent,
         queue_id,
@@ -267,18 +288,18 @@ pub(super) fn serve<Fair, K: order::Lane, Q: host::Queue>(
         drain(scheduler, queue, flow);
     }
     let (payload, update) = started?;
-    Ok(Some(Service {
+    Ok(Service {
         payload,
         packet: selected.packet,
         update,
         row: record(
             parent,
             queue_id,
-            before,
+            choice.before,
             scheduler,
             &eligible.packets,
             payload,
-            steps,
+            choice.steps,
         ),
-    }))
+    })
 }
