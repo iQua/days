@@ -37,7 +37,7 @@ cannot establish that it came from a particular simulation.
 
   | Library type | Model | Operations |
   |---|---|---|
-  | `VecDeque` | its contents, and a wrap point of which nothing is known | `push_back`, `pop_front`, `front`, `remove`, `as_slices` |
+  | `VecDeque` | its contents, and a wrap point of which nothing is known | `push_back`, `pop_front`, `front`, `remove`, `insert`, `len`, `as_slices` |
   | `BTreeMap` | its entries in ascending key order | `new`, `get`, `get_mut`, `insert`, `remove`, `clone` |
   | `BTreeSet`, its iterator | its elements in ascending order | `insert`, `remove`, `len`, `iter`, `next` |
   | `num_bigint::BigUint` | a natural number | `+`, `*`, `-`, `/`, `%`, comparison, `clone`, conversion from words, zero, one, `gcd`, `lcm`, `num-integer` division |

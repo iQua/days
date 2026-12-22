@@ -73,7 +73,14 @@ def deque : Step (vec_deque.VecDeque U64 Unit) := fun q step j => do
     let (x, q) ← run what step (vec_deque.VecDeque.remove q (index arg))
     equal what step (x.map (·.val)) (← maybe j 2)
     return q
+  | "insert" =>
+    let q ← run what step (vec_deque.VecDeque.insert q (index arg) (word (← nat j 2)))
+    if (run what step (vec_deque.VecDeque.insert q (index (q.contents.length + 1)) (word 0))).isOk then
+      fail what step "an insertion past the end succeeds"
+    return q
   | "contents" =>
+    let size ← run what step (vec_deque.VecDeque.len q)
+    equal what step size.val arg
     let front ← run what step (vec_deque.VecDeque.front q)
     equal what step (front.map (·.val)) (← maybe (← item j 2) 0)
     let (left, right) ← run what step (vec_deque.VecDeque.as_slices q)
