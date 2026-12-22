@@ -438,10 +438,10 @@ theorem rest_effect {SPRAY : Bool} {x y : Rust} {probe : scalar.PfcServiceProbe}
     ∃ (count last : U64) (z : Rust) (stored : image.SwitchState)
       (put : image.SwitchState → alloc.vec.Vec image.SwitchState),
       count.val = state.departed_packets.val + 1 ∧
-      Recorded { x with
+      scalar.record.departure sink { x with
         switch_states := putState { state with
           queues := putQueue (freed queue next), departed_packets := count }
-        pfc_service_probe := probe } z ∧
+        pfc_service_probe := probe } node packet parent.key = ok (.Ok (), z) ∧
       alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice image.SwitchState)
         z.switch_states slot = ok (stored, put) ∧
       scalar.pfc.egress.Suffix.emit (.Wake (if queue.tx_ready_pending then none else next)) parent
@@ -468,7 +468,7 @@ theorem rest_effect {SPRAY : Bool} {x y : Rust} {probe : scalar.PfcServiceProbe}
   obtain ⟨⟨stored, put⟩, look, run⟩ := bound run
   obtain ⟨⟨r, last, ch⟩, send, run⟩ := bound run
   cases same run
-  exact ⟨busy, count, last, z, stored, put, counted, departure record, look, shape ▸ send, rfl⟩
+  exact ⟨busy, count, last, z, stored, put, counted, record, look, shape ▸ send, rfl⟩
 
 /-- The scheduler after the discipline's completion step. Only WFQ has one. -/
 def Advanced (queue : image.SwitchQueueState) (packet : image.PacketDescriptor) (now rate : U64)

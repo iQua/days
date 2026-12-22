@@ -834,6 +834,40 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
       · exact (booked.unused b mem is).1 _ call.node (by rw [here, eq]; exact copy)
       · exact (moves.course.queued _ call.node p (by rw [here]; exact joined)).2 b mem (.inr kind) eq
 
+/-- **A completion that a call plans has the CE bit that its packet has after the call.** -/
+theorem Stage.begun {body : Body S} (stage : Stage c d image clear reads course x₀ events log x s)
+    (reuse : Reuses d reads.timers clear) (nodes : d.nodes.val.map descriptor = image.nodes)
+    (stop : d.stop.val = image.stopTimeNs) (protocol : Protocol image body)
+    (call : Call d image c.marks reads.timers x y s n h a old out) {seq : U64} {rows : List Recorded}
+    {req : Option scalar.SupersededTimer} {r : TransitionResult S (descriptor n).kind}
+    (op : body h (descriptor n) a (c.marks a) (s.localState (descriptor n)) seq rows req r)
+    (start : seq.val = s.nextOriginSeq (descriptor n).id) (batch : out.val = rows.map Recorded.event)
+    (marked : ∀ row ∈ rows, c.marks row.event = row.marked)
+    (marks : c.marks = (valuesOf reads image x₀ events log).marks) :
+    ∀ b ∈ r.children, b.kind = .txComplete → reads.mark y b.payload = b.ecnMarked := by
+  obtain ⟨blank, stopSeq, output, ret⟩ := protocol.emit op
+  have called : Called image body c.marks s a
+      { handler := h, start := seq, initial := blank, records := rows, last := stopSeq, output := output, request := req }
+      { node := descriptor n, parent := project c.marks a, input := s.localState (descriptor n), result := r } :=
+    ⟨call.node, rfl, rfl, start, ret, marked⟩
+  obtain ⟨_, _, written⟩ := batch_result ret.batch
+  have written : output.val = out.val := by
+    change output.val = blank.val ++ rows.map Recorded.event at written
+    have empty : blank.val = [] := ret.empty
+    rw [written, empty, List.nil_append, batch]
+  have children : output.val.map (project c.marks) = r.children := called.output.1
+  intro b mem done
+  obtain ⟨e, inside, rfl⟩ := List.mem_map.mp (written ▸ children ▸ mem)
+  have done : e.kind = .TxComplete := kind_injective done
+  have fresh : ∀ e ∈ out.val, key e.key ∉ s.allocatedKeys := fun e mem =>
+    (called.allocation call.wf).2.2.1 _ (by
+      change project c.marks e ∈ r.children
+      rw [← children, written]; exact List.mem_map.mpr ⟨e, mem, rfl⟩)
+  change _ = c.marks e
+  rw [marks]
+  refine .trans ?_ (stage.tagged_fresh reuse nodes stop protocol.laws.ids call fresh reads.bit e inside).symm
+  unfold Reads.bit; rw [done]; rfl
+
 /-- The view of the state before the call does not depend on the timer buffer. -/
 theorem Stage.clear_iff (reuse : Reuses d reads.timers clear)
     (same : ∀ p, reads.identity (clear x) p = reads.identity x p)
@@ -1024,6 +1058,13 @@ structure InRun (d : Driver A X Y) (image : SimulationImage S) (reads : Reads S 
         Next course e.payload.val (descriptor n).id e.target.val ∨
         ¬Below image reads.counter s e.payload.val ∨ Books image (project fix.marks a) ∧ e.payload.val = a.payload.val) →
       fix.content e.payload.val e.target.val = reads.content y e.payload.val
+  /-- A completion that the call plans has the CE bit that its packet has after the call. -/
+  begun : ∀ {x y s n a old out seq rows req r}, reached x s →
+    Call d image fix.marks reads.timers x y s n arm a old out →
+    body arm (descriptor n) a (fix.marks a) (s.localState (descriptor n)) seq rows req r →
+    seq.val = s.nextOriginSeq (descriptor n).id → out.val = rows.map Recorded.event →
+    (∀ row ∈ rows, fix.marks row.event = row.marked) →
+    ∀ b ∈ r.children, b.kind = .txComplete → reads.mark y b.payload = b.ecnMarked
   /-- The premises after the call are the fields of `Shown` without `rest`, and
       what the arm proved about the packet store and the packets' ways. -/
   next : ∀ {x y s n a old out seq rows req r}, reached x s →
@@ -1093,6 +1134,9 @@ theorem Stage.inRun {body : Body S} (reuse : Reuses d reads.timers clear)
     rw [← marks] at call
     exact stage.lands reuse nodes stop protocol.laws.ids distinct call mem kind leaves
       (m := ⟨e.target.val, .host, 0⟩) rfl (reads.content · e.payload.val)
+  begun stage call op start batch marked := by
+    rw [← marks] at call op marked
+    exact stage.begun reuse nodes stop protocol call op start batch marked marks
   next stage call op start batch marked pushed stores moves := by
     rw [← marks] at call op marked stores moves ⊢
     exact stage.next reuse nodes stop protocol call op start batch marked pushed stores distinct moves marks

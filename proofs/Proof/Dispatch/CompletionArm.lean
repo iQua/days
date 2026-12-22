@@ -82,6 +82,14 @@ theorem _root_.DispatchProof.Model.Completes.travels (course : Course)
 
 end Completion
 
+/-- No completion is pending for an id that no LP has issued. -/
+theorem unissued_free {S : StateFamily} {image : SimulationImage S} {next : Counter S} {s : MachineState S} {p : Nat}
+    (wf : MachineWellFormed image s) (sound : Sound image s) (issued : Issued image next s)
+    (new : ¬Below image next s p) : ∀ b ∈ s.pending, b.kind = .txComplete → b.payload ≠ p := by
+  rintro b mem done rfl
+  obtain ⟨_, n, member, home, _⟩ := wf.2.2.2.1 b mem
+  exact new (issued.held n member _ (List.mem_append_right _ (sound.serving b mem done n member home.symm).1))
+
 /-- The switch LPs satisfy the configuration premise of the queue rows. -/
 def Good (sentBits : SentBits) (hosts : Rust → List (Row H)) (good : Kept → Prop) (x : Rust) : Prop :=
   ∀ r ∈ (storage sentBits hosts).rows x .switch, good r.rest
@@ -134,6 +142,7 @@ structure Released {k : NodeKind} (S : Storage Rust (Role H)) (x y : Rust) (slot
   records : HostArm.held y = HostArm.held x
   single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
   timers : S.timers y = S.timers x
+  wrote : Completion.Wrote [.departed e.descriptor a.key] x y
 
 /-- The completion shows the same packets. One that it drops had ended. -/
 theorem Released.content {k : NodeKind} {S : Storage Rust (Role H)} {x y : Rust} {slot : Nat} {a : Raw}
@@ -256,6 +265,29 @@ theorem input {before : MachineState (family (Role H))} {m : NodeDescriptor} {R 
   rw [List.getElem?_map, old] at read
   exact (Option.some.inj read).symm
 
+/-- **A completion records the same in both.** The bit of the table may be newer than that of the event;
+    the record then has it already. -/
+theorem departed_booked {image : SimulationImage (family (Role H))} {a : Raw} {mark : Bool} {d : RustTime.image.PacketDescriptor}
+    {s : MachineState (family (Role H))} (identity : image.packetIdentity a.payload.val =
+      ⟨a.payload.val, (factsOf d).flow.val, (factsOf d).size.val, (factsOf d).kind⟩)
+    (named : d.id.val = a.payload.val) (wf : MachineWellFormed image s)
+    (bit : d.ecn_marked = mark ∨ Trace.Marked s.observedPackets a.payload.val) :
+    Ledger.Booked HostArm.kindOf s.observedPackets [.departed d a.key]
+      { summary := Trace.departed (image.packetIdentity a.payload.val).sizeBytes
+        packets := [(image.packetIdentity a.payload.val).toDescriptor mark]
+        departures := [⟨(wire a mark).key, a.payload.val, (wire a mark).key.timeNs⟩], arrivals := [] } := by
+  have base : Trace.descriptor HostArm.kindOf d =
+      { (image.packetIdentity a.payload.val).toDescriptor mark with ecnMarked := d.ecn_marked } := by
+    rw [identity]; simp only [Trace.descriptor, PacketIdentity.toDescriptor, named]; rfl
+  refine ⟨?_, fun sorted => ?_, ?_, rfl⟩
+  · rw [identity]
+    simp [Ledger.notes, Ledger.Entry.note, RunSummary.add, RunSummary.zero, Trace.departed, factsOf]
+  · simp only [Ledger.notes, Ledger.Entry.note, List.foldr_cons, List.foldr_nil, List.foldl_cons, List.foldl_nil, base]
+    rcases bit with same | mark'
+    · rw [same]; rfl
+    · exact Trace.Marked.same (by rw [identity]; exact mark') sorted _
+  · simp only [Ledger.notes, Ledger.Entry.note, List.foldr_cons, List.foldr_nil, named]; rfl
+
 /-- **From `Released` to D1g's interface.** An arm adds only what its port
     decides: the wake, the discipline's step, and the parts of `Inv` that read
     its private state. -/
@@ -293,6 +325,8 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     (told : (∀ e ∈ children.val, e.key.origin_node.val = m.id ∧
       before.nextOriginSeq m.id ≤ e.key.origin_seq.val) → ∀ e ∈ children.val,
         marks e = (reads (H := H) SPRAY net fits payloads).bit y e)
+    (identity : image.packetIdentity a.payload.val =
+      ⟨a.payload.val, (factsOf e.descriptor).flow.val, (factsOf e.descriptor).size.val, (factsOf e.descriptor).kind⟩)
     (stays : ∀ {seq rows req r}, Completes image disc h m a (marks a) (before.localState m) seq rows req r →
       seq.val = before.nextOriginSeq m.id → children.val = rows.map Recorded.event →
       (∀ row ∈ rows, marks row.event = row.marked) → (storage sentBits hosts).timers y = req.toList →
@@ -395,7 +429,7 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     cases on : reserve <;> simp only [on, ite_true, Bool.false_eq_true, ite_false, List.mem_singleton,
       List.not_mem_nil] at inside
     subst inside; exact told
-  refine ⟨seq, _, none, result, ⟨body, start, batch, marked', ?_, ?_, ?_, ?_, fun on => by rw [role] at on; cases k <;> cases on⟩⟩
+  refine ⟨seq, _, none, result, ⟨body, start, batch, marked', ?_, ?_, ?_, ?_, fun _ sees => ?_⟩⟩
   · rw [held, E.timers]; exact (List.append_nil _).symm
   · change Model.arena (storage sentBits hosts) y = _
     rw [stateN.arena, written]; rfl
@@ -440,5 +474,30 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
         (Completes.effects oracle body before).wire body.keeps
     · exact ticking.step wf.1 mem live.1 (least_first live)
         ⟨written ▸ clock, written ▸ behind, fun c inside => (body.shape.2.2.2.2.2 c inside).2.2.ge⟩
+  · -- Rust records the packet with the CE bit that the table has now.
+    have named : e.descriptor.id.val = a.payload.val := stored_id real.store E.stored
+    have bit := sees.serves _ live.1 doneW e E.stored
+    refine Reports.step sees wf (es := [.departed e.descriptor a.key]) (departed_booked identity named wf bit) E.wrote ?_
+      fun c inside kind' => by rw [(body.shape.2.2.2.2.2 c inside).1] at kind'; cases kind'
+    intro p e' stored
+    have own : ((image.packetIdentity a.payload.val).toDescriptor (marks a)).id = a.payload.val := by rw [identity]; rfl
+    have sole : ∀ q ∈ result.observedPackets, q = (image.packetIdentity a.payload.val).toDescriptor (marks a) :=
+      fun q mem => List.mem_singleton.mp mem
+    rw [E.table] at stored
+    by_cases here' : p = a.payload.val
+    · subst here'
+      simp only [ite_true] at stored
+      split at stored
+      · cases stored
+      obtain rfl := Option.some.inj stored
+      rcases bit with same | mark
+      · cases on : marks a with
+        | true => exact .inr (.inl ⟨_, List.mem_singleton.mpr rfl, own, on⟩)
+        | false =>
+          have off : e.descriptor.ecn_marked = false := same.trans on
+          exact .inr (.inr ⟨fun mark => absurd (off.symm.trans mark) Bool.false_ne_true, .inl ⟨e, E.stored, rfl⟩⟩)
+      · exact .inl mark
+    · simp only [here', ite_false] at stored
+      exact .inr (.inr ⟨fun _ q mem is => here' (by rw [← is, sole q mem, own]), .inl ⟨e', stored, rfl⟩⟩)
 
 end DispatchProof.SwitchArm

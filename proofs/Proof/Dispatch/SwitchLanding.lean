@@ -603,8 +603,63 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     cases k : kindOf e.descriptor.kind <;>
       simp [Landing.notes, k, Ledger.notes, Ledger.Entry.note, TransitionResult.notes, result, landed, isPfcPayload,
         kindP, PacketKind.deliveryLane, size, faces.id] <;> exact ⟨rfl, record, rfl, rfl⟩
+  -- The table and the record give the packet the same CE bit.
+  have reported : ∀ q ∈ result.observedPackets, q.id = a.payload.val ∧ q.ecnMarked = (e.descriptor.ecn_marked || l.mark) := by
+    intro q inside
+    simp only [result, landed] at inside
+    split at inside
+    · cases inside
+    · obtain rfl := List.mem_singleton.mp inside
+      exact ⟨rfl, by rw [← faces.bit]; rfl⟩
+  have control' : result.observedPackets = [] → l.mark = false := by
+    intro none'
+    cases on : l.mark with
+    | false => rfl
+    | true =>
+      have data := kindP.trans (T.marking on).2
+      simp [result, landed, isPfcPayload, data, PacketKind.deliveryLane] at none'
+  have keepsMarks : KeepsMarks x shown before result.observedPackets := by
+    intro p e' now
+    by_cases eq : p = a.payload.val
+    · subst eq
+      have bit' : e'.descriptor.ecn_marked = (e.descriptor.ecn_marked || l.mark) := by
+        cases where' : l.place with
+        | some i =>
+          rw [T.joins (by rw [where']; rfl)] at now
+          rw [← Option.some.inj now]
+        | none =>
+          have off : l.mark = false := by
+            cases on : l.mark with
+            | false => rfl
+            | true => have := (T.marking on).1; rw [where'] at this; cases this
+          obtain ⟨t, step, now'⟩ := T.ends where'
+          have ended := PacketEnd.ended (S := hostStorage fix.sent) (image := image) (before := before) (course := course)
+            (e := project fix.marks a) real (fun m declared' => by
+              have at4 := sync.arena m declared'
+              change (((hostStorage fix.sent).rows x m.kind).map _)[m.stateSlot]? = _ at at4
+              rwa [List.getElem?_map] at at4) on live.1 came step
+          obtain ⟨e0, was, desc, _⟩ := ended.kept _ e' (now' ▸ now)
+          rw [desc, ← Option.some.inj (stored.symm.trans was), off, Bool.or_false]
+      cases seen : result.observedPackets with
+      | nil => exact .inr (.inr ⟨fun _ q inside => nomatch inside, .inl ⟨e, stored, by rw [bit', control' seen, Bool.or_false]⟩⟩)
+      | cons q rest =>
+        have inside : q ∈ result.observedPackets := seen ▸ List.mem_cons_self
+        obtain ⟨id, same⟩ := reported q inside
+        cases on : (e.descriptor.ecn_marked || l.mark) with
+        | true => exact .inr (.inl ⟨q, List.mem_cons_self, id, same.trans on⟩)
+        | false =>
+          exact .inr (.inr ⟨fun on' => absurd ((bit'.trans on).symm.trans on') (by simp),
+            .inl ⟨e, stored, by rw [bit', on]; exact (Bool.or_eq_false_iff.mp on).1⟩⟩)
+    · by_cases new : ∃ c ∈ l.rows, Arrives c.wire ∧ c.wire.payload = p
+      · obtain ⟨c, there, goes, rfl⟩ := new
+        obtain ⟨d, ok, _, now'⟩ := control c there goes
+        obtain rfl := Option.some.inj (now'.symm.trans now)
+        exact .inr (.inr ⟨fun on' => absurd (ok.bit.symm.trans on') (by simp),
+          .inr ⟨ok.bit, unissued_free wf sound issued (unissued c there goes)⟩⟩)
+      rw [T.other p eq fun c there goes eq' => new ⟨c, there, goes, eq'⟩] at now
+      exact .inr (.inr ⟨fun _ q inside is => eq (is.symm.trans (reported q inside).1), .inl ⟨e', now, rfl⟩⟩)
   refine ⟨seq, l.rows, none, result, ⟨⟨p, R.queue, R.busy, bits, l, body⟩, start, grown, marked', ?_, ?_, ?_, ?_,
-    fun _ sees => Ledger.Booked.after (.of booked) T.noted wf sees⟩⟩
+    fun _ sees => Reports.step sees wf (.of booked) T.noted keepsMarks fun c inside done => ?_⟩⟩
   · rw [held]
     change shown.superseded_timers.val = x.superseded_timers.val ++ []
     rw [T.timers, List.append_nil]
@@ -628,5 +683,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     · have := T.lines
       rw [cursorN] at this
       exact this
+  · -- The call plans no completion.
+    rcases body.untimed inside with k | k <;> rw [k] at done <;> cases done
 
 end DispatchProof.SwitchReady

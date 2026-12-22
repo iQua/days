@@ -54,6 +54,7 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
+    (packet : ∀ {p t}, fix.identity p = some t → image.packetIdentity p = ⟨p, t.flow.val, t.size.val, t.kind⟩)
     (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
     (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxComplete (Completes image disc) reached)
     (supplied : Supplied sentBits hosts disc good)
@@ -196,14 +197,15 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
         rcases List.mem_or_eq_of_mem_set mem with old | rfl
         · exact real.single t old
         · simp [E.queues]
-      timers := congrArg (·.val) E.timers }
+      timers := congrArg (·.val) E.timers, wrote := E.wrote }
   have behind := ticking.past _ mem _ live.1
   rw [input] at behind
   rw [E.busy', sending] at clock
   have ticks := supplied.ticks clock absent behind
   rw [show disc.finish .switch p.rest _ a = N.rest from restN.symm] at ticks
   refine released.shown (disc := disc) owned ids oracle distinct buf held rest' sync wf live mem owner rfl
-    kindA input chosen restN ?_ ?_ ?_ ticks.2 ?_ (run.still here) told stays
+    kindA input chosen restN ?_ ?_ ?_ ticks.2 ?_ (run.still here) told
+    (packet (run.known here _ _ (by change (packets x _).map _ = _; rw [E.stored]; rfl))) stays
   · intro r inside
     rw [rows'] at inside
     rcases List.mem_or_eq_of_mem_set inside with old | rfl
@@ -322,6 +324,7 @@ theorem ports_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rus
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
     (remains : ∀ {kept seen parent}, good kept → good (stepped kept seen parent))
+    (packet : ∀ {p t}, fix.identity p = some t → image.packetIdentity p = ⟨p, t.flow.val, t.size.val, t.kind⟩)
     (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
     (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxComplete
       (Completes image (ports host)) reached)
@@ -332,6 +335,6 @@ theorem ports_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rus
       (Inv sentBits image hosts good course payloads reached)) :
     Arm buf image (Completes image (ports host)) fix.marks .SwitchTxComplete :=
   ⟨Completes.protocol ids oracle,
-    handles agree owned ids oracle distinct routes run (ports_supplied hosts host remains) buf held rest'⟩
+    handles agree owned ids oracle distinct packet routes run (ports_supplied hosts host remains) buf held rest'⟩
 
 end DispatchProof.SwitchArm

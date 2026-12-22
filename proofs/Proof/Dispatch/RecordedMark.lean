@@ -47,6 +47,31 @@ theorem Marked.fold {k : Nat} (ps : List PacketDescriptor) {xs : List PacketDesc
   | nil => exact h
   | cons p ps ih => exact ih (h.install sorted p) (ordered sorted p)
 
+/-- A new record with a mark leaves it. -/
+theorem Marked.among {k : Nat} (ps : List PacketDescriptor) {xs : List PacketDescriptor} (sorted : Sorted xs)
+    (one : ∃ q ∈ ps, q.id = k ∧ q.ecnMarked = true) : Marked (ps.foldl (fun xs p => installDescriptor p xs) xs) k := by
+  induction ps generalizing xs with
+  | nil => obtain ⟨_, mem, _⟩ := one; cases mem
+  | cons p ps ih =>
+    obtain ⟨q, mem, rfl, mark⟩ := one
+    rcases List.mem_cons.mp mem with rfl | mem
+    · exact (Marked.new sorted mark).fold ps (ordered sorted _)
+    · exact ih (ordered sorted p) ⟨q, mem, rfl, mark⟩
+
+/-- A recorded packet was recorded before, or it is a new record. -/
+theorem recorded_fold {k : Nat} (ps : List PacketDescriptor) {xs : List PacketDescriptor} (sorted : Sorted xs)
+    (now : lookup k (ps.foldl (fun xs p => installDescriptor p xs) xs) ≠ none) :
+    lookup k xs ≠ none ∨ ∃ q ∈ ps, q.id = k := by
+  induction ps generalizing xs with
+  | nil => exact .inl now
+  | cons p ps ih =>
+    rcases ih (ordered sorted p) now with old | ⟨q, mem, is⟩
+    · rw [Trace.install sorted] at old
+      split at old
+      · next here => exact .inr ⟨p, by simp, by first | exact here | exact here.symm⟩
+      · exact .inl old
+    · exact .inr ⟨q, List.mem_cons_of_mem p mem, is⟩
+
 /-- **Once the mark is recorded, a record of the packet is the same with and without it.** -/
 theorem Marked.same {xs : List PacketDescriptor} {p : PacketDescriptor} (h : Marked xs p.id)
     (sorted : Sorted xs) (bit : Bool) : installDescriptor { p with ecnMarked := bit } xs = installDescriptor p xs := by
