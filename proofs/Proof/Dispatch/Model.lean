@@ -396,7 +396,11 @@ theorem Completes.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracl
     Protocol image (Completes image disc) where
   laws := Completes.laws ids oracle
   emit := Completes.returned
-  effects tr s _ _ _ := by
+  timers tr := by
+    obtain ⟨a, mark, b, rfl, ret⟩ := tr
+    obtain ⟨p, q, marks, next, reserve, _, _, done, _, _, _, _, _, _, _, _, _, _, eq⟩ := ret.called
+    exact (no_timer _ _ _ (by simp [wire, done, kind]) (by rw [eq]; rfl) []).1
+  effects tr s _ _ _ _ := by
     obtain ⟨a, mark, b, rfl, ret⟩ := tr
     exact Completes.effects oracle ret.called s
 
