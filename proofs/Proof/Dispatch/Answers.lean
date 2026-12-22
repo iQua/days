@@ -21,11 +21,21 @@ variable {R : NodeKind → Type}
 abbrev Replies (R : NodeKind → Type) :=
   ∀ k, RoleState (family R) k → Raw → Plan (R k) → Option ArmedTimer → Prop
 
-/-- The result of the call: the packets of `plan` join the queue, and the armed timer `timer` is released. -/
+/-- The result of the call: the arriving packet ends here, the packets of `plan` join the queue, and the armed
+    timer `timer` is released. -/
 def answered (image : SimulationImage (family R)) {n : NodeDescriptor} (a : Raw) (mark : Bool) (seq : Nat)
     (p : Private (R n.kind)) (busy : Option Nat) (marks : List Nat) (plan : Plan (R n.kind))
     (timer : Option ArmedTimer) : TransitionResult (family R) n.kind :=
-  { queued image a mark seq p busy marks plan with supersededTimer := timer }
+  { queued image a mark seq p busy marks plan with
+    supersededTimer := timer
+    summaryDelta := match plan.ends with
+      | some d => (Trace.received d (image.packetIdentity a.payload.val).sizeBytes).add
+          (injected (plan.join.sourced image a mark marks))
+      | none => injected (plan.join.sourced image a mark marks)
+    observedPackets := (plan.ends.toList.map fun _ => recordOf image a.payload.val mark) ++
+      plan.join.sourced image a mark marks
+    arrivals := plan.ends.toList.map fun d =>
+      ⟨(wire a mark).key, a.payload.val, a.key.time_ns.val, Trace.disposition d⟩ }
 
 /-- **The body of a host arm that takes a packet from a link.** `replies` is the protocol. -/
 structure Answered (image : SimulationImage (family R)) (replies : Replies R) (h : model.TransitionHandler)
@@ -42,6 +52,8 @@ structure Answered (image : SimulationImage (family R)) (replies : Replies R) (h
   read : input = ⟨p, q, busy.toList, marks⟩
   once : (q ++ busy.toList).Nodup
   valid : LocalMarksValid image input
+  /-- The arriving packet was not here. -/
+  absent : a.payload.val ∉ q ++ busy.toList
   does : replies n.kind input a plan timer
   request : Request req (wire a mark) timer
   joins : Joins image n a mark from' to' q busy marks plan.join rows
@@ -87,9 +99,25 @@ theorem Answers.effects (call : Answers image replies h n a mark input seq rows 
     (timers : TimerUpdateValid image n (wire a mark) input r machine.pending) :
     Effects image machine ⟨n, wire a mark, input, r⟩ := by
   obtain ⟨⟨p, q, busy, marks, from', to', plan, timer, call⟩, _⟩ := call
-  obtain ⟨_, owner, host, _, remote, event, rfl, once, valid, _, _, joins, _, wires, rfl⟩ := call
-  exact joins.effects owner host (by simp [remote]) once event valid rfl wires.symm rfl rfl machine timers
-    (by simp [answered, queued])
+  obtain ⟨_, owner, host, _, remote, event, rfl, once, valid, absent, _, _, joins, _, wires, rfl⟩ := call
+  refine joins.effects owner host (by simp [remote]) once event valid rfl wires.symm rfl rfl machine timers
+    fun packet inside => ?_
+  rcases List.mem_append.mp inside with parent | new
+  case inr => exact joins.sourced valid packet new
+  obtain ⟨_, _, rfl⟩ := List.mem_map.mp parent
+  have old : a.payload.val ∉ marks := fun there => absent (valid.2 _ there).1
+  change mark = observedMark _ _ _ a.payload.val
+  rw [Bool.eq_iff_iff]
+  simp only [observedMark, incomingMark, wire, Bool.or_eq_true, List.contains_iff_mem, beq_iff_eq, Bool.and_eq_true,
+    answered, queued, Join.mem_marks, Join.bit_iff]
+  constructor
+  · exact fun on => .inl (.inr ⟨trivial, on⟩)
+  · rintro ((there | ⟨_, on⟩) | (⟨_, there | ⟨on, _⟩⟩ | ⟨_, there⟩))
+    · exact absurd there old
+    · exact on
+    · exact absurd there old
+    · exact on
+    · exact absurd there old
 
 theorem Answers.returned (call : Answers image replies h n a mark input seq rows req r) :
     ∃ blank last out, Returned (Answers image replies) n a mark input r
@@ -137,9 +165,12 @@ theorem Answers.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellF
     obtain ⟨⟨p, q, busy, marks, from', to', plan, timer, call⟩, _⟩ := returned.called
     rw [call.result]
     simp only [answered, queued, List.mem_map]
-    refine ⟨?_, fun reference inside => ?_, by simp⟩
+    refine ⟨?_, fun reference inside => ?_, fun packet inside => ?_⟩
     · rintro _ ⟨p, _, rfl⟩; exact congrArg image.packetIdentity (oracle p).1.symm
     · rw [eq_ownedEventReference_of_mem inside]; exact congrArg image.packetIdentity (oracle _).1.symm
+    · rcases List.mem_append.mp inside with parent | new
+      · obtain ⟨_, _, rfl⟩ := List.mem_map.mp parent; exact recordOf_identity oracle _ _
+      · obtain ⟨_, _, rfl⟩ := List.mem_map.mp new; exact recordOf_identity oracle _ _
 
 /-- **The protocol half of `Arm`**, for data and for feedback. -/
 theorem Answers.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image) :

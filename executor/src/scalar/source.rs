@@ -303,9 +303,9 @@ pub(in crate::scalar) fn successor(
 }
 
 /// One pacing tick of an exact rational rate source at the parent's time. The tick adds one
-/// interval's credit; the token packet leaves when the credit covers it. `None` when the token is
-/// stale: the generator is not a rate source, is not pending, or is due at another payload or
-/// time.
+/// interval's credit; the token packet leaves when the credit covers it. An error if the event is
+/// not the source's next tick: the generator is not a rate source, is not pending, or is due at
+/// another payload or time.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 pub(in crate::scalar) fn rate(
@@ -317,16 +317,21 @@ pub(in crate::scalar) fn rate(
     generator: &mut crate::FlowGeneratorState,
     next_payload_seq: &mut u64,
     sourced: &mut u64,
-) -> Result<Option<Tick>, ExecutionError> {
+) -> Result<Tick, ExecutionError> {
+    let unexpected = ExecutionError::UnexpectedGeneratorEmission {
+        node,
+        flow: packet.flow,
+        payload: parent.payload,
+    };
     let FlowGeneratorKind::Rate(mut rate) = generator.kind else {
-        return Ok(None);
+        return Err(unexpected);
     };
     let status = generator.next_emission.status;
     if status != GeneratorStatus::Scheduled && status != GeneratorStatus::Blocked
         || generator.next_emission.payload != parent.payload
         || generator.next_emission.departure_time_ns != parent.key.time_ns
     {
-        return Ok(None);
+        return Err(unexpected);
     }
     next_packet(
         packet,
@@ -383,7 +388,7 @@ pub(in crate::scalar) fn rate(
         next_payload_seq,
     )?;
     generator.kind = FlowGeneratorKind::Rate(rate);
-    Ok(Some(Tick {
+    Ok(Tick {
         emitted,
         next,
         fresh,
@@ -405,7 +410,7 @@ pub(in crate::scalar) fn rate(
                 next_time_ns: generator.next_emission.departure_time_ns,
             },
         },
-    }))
+    })
 }
 
 /// Whether a queued packet's key `(has source time, source time, flow, id)` is at most that of a

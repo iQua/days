@@ -191,7 +191,7 @@ theorem lined_join {net : RustTime.image.SimulationImage} {order : Option Order}
 /-- The record of a threshold crossing is an observation. -/
 theorem recorded_row {x y : Rust} {full : Bool} {row : Option mechanism_trace.PfcThresholdTransitionRecord}
     (run : scalar.pfc.egress.record scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink x row =
-      ok (full, y)) : Logged x y := by
+      ok (full, y)) : Traced x y := by
   unfold scalar.pfc.egress.record at run
   obtain ⟨mode, _, run⟩ := bound run
   cases mode with
@@ -205,7 +205,7 @@ theorem recorded_row {x y : Rust} {full : Bool} {row : Option mechanism_trace.Pf
       simp only [scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink.push] at push
       obtain ⟨rows, _, push⟩ := bound push
       cases same push
-      exact .of ⟨_, _, _, _, rfl⟩
+      exact ⟨.of ⟨_, _, _, _, rfl⟩, rfl⟩
 
 theorem marking_free {table : StoreSpec.Map (StoreSpec.Entry RustTime.image.PacketDescriptor)} {p q : Nat} {mark : Bool}
     (free : marking table p mark q = none) : table q = none := by

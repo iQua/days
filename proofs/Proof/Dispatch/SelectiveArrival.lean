@@ -364,6 +364,8 @@ structure SelectiveFeeds (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (p
   flag : y.has_selective_roce = x.has_selective_roce
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   ends : StoreSpec.drop (packets x) packet.id.val false = .ok (packets y)
+  /-- It records the arrival of the feedback. -/
+  wrote : Completion.Wrote [.arrived packet a.key .Feedback] x y
   paths : KeepsPaths x y
   sent : scalar.qp.timers node.id a out.token out.timers.tick_ns out.timers.timer_ns
     s.next_origin_seq blank = ok (.Ok (), cursor, children)
@@ -511,7 +513,7 @@ private theorem echo_settled {SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDe
     have rest := paths.around (x := { x with spray := sp })
       (y := { x1 with hosts := hs, superseded_timers := ts, mechanism_transitions := rows }) rfl rfl rfl rfl rfl
     exact ⟨host, index, first, generator, reacts, records, rfl, state, kept, switches1, node1, image1, ledger1, flag1,
-      store', drop,
+      store', drop, (HostReply.delivered_wrote (x := { x with spray := sp }) store (.inr rfl) ends).frame rfl rfl,
       (keeps.trans rest fun _ _ was => was).weaken fun _ who => who.elim id id,
       sent, by rw [← timers1]; exact asked⟩
   · rw [over]
@@ -578,7 +580,8 @@ def selectiveReplies (sent : Sent) : Replies (Role Kept)
                     roce_selective := out.selective, pfc := out.pfc } }
                 wake := input.privateState.wake, waiting := input.privateState.waiting
                 join := ⟨false, [], [], [], input.serviceQueue⟩
-                ops := asks a.target out.token out.timers.tick_ns out.timers.timer_ns } ∧
+                ops := asks a.target out.token out.timers.tick_ns out.timers.timer_ns
+                ends := some .Feedback } ∧
       PairFollows input.privateState.rest.net a.target a.key.time_ns out.selective out.ended packet
         (boardAfter input first i) ms c ∧
       plan = withStarts first i c ms ∧
@@ -756,7 +759,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
     { rest := { input.privateState.rest with state := { input.privateState.rest.state with
         generators := input.privateState.rest.state.generators.set position out.generator, roce_selective := out.selective, pfc := unrecorded out.pfc } }
       wake := input.privateState.wake, waiting := input.privateState.waiting
-      join := ⟨false, [], [], [], input.serviceQueue⟩, ops := ops }
+      join := ⟨false, [], [], [], input.serviceQueue⟩, ops := ops, ends := some .Feedback }
   have state : first.rest.state = erase s' := by rw [F.row]; rfl
   have board := A.board (sentBits := sentBits) (marks := indices x.hosts) (first := first) (i := i) (causes := noCauses)
     (answered_line A mem kindN owner sync live.1 call (by simp)) senders rfl (by rw [F.row]; rfl) state rfl
@@ -783,7 +786,10 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
   have mine : out.generator ∈ s'.generators.val := written_here F.generator (by rw [F.row])
   have quits : ms ≠ [] → Idle out.generator ∧ armedOf out.selective out.generator = none := fun some' =>
     P.quits (at_host still.counted F.host g sender) (step.ended some')
-  refine staging (SPRAY := SPRAY) (reply := none) (echoes := false) (mark := none) (ops := ops) (rows := rows)
+  refine staging (SPRAY := SPRAY) (ends := some .Feedback) (reply := none) (echoes := false) (mark := none) (ops := ops) (rows := rows)
+    (logged := by exact ⟨e, stored, F.wrote⟩)
+    (now := no_wakes wires fun row inside is => by
+      obtain ⟨_, _, k | k, _⟩ := rings row inside <;> rw [is] at k <;> cases k)
     (req := out.timers.superseded_ns.map fun t => ⟨n.id, out.token, t⟩)
     (timer := out.timers.superseded_ns.map fun t => ⟨.roce out.token.val, t.val⟩)
     owned ids distinct listed begin' (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' A T index1 senders

@@ -2781,11 +2781,9 @@ impl<'image> TransitionState<'image> {
             })
         });
         let resident_packets = resumable_packets(
-            self.image,
-            &host_states,
-            &pending_events,
             self.packets,
-            &self.tcp_sent_segments,
+            self.tcp_sent_segments,
+            crate::packet_store::sort_by_payload,
         );
         let observed_packets = self.observed_packets.into_values().collect();
         self.departures.sort_unstable_by_key(|(key, _)| *key);
@@ -3234,13 +3232,13 @@ impl<'image> TransitionState<'image> {
     }
 
     /// The source that ticks for `flow` at this host and the position of the flow's first owner,
-    /// which every handler uses.
+    /// which every handler uses. An error if the host has no sender for `flow`.
     #[inline(always)]
     fn tick_owner(
         &mut self,
         node: NodeDescriptor,
         flow: FlowId,
-    ) -> Result<Option<(TickSource, usize)>, ExecutionError> {
+    ) -> Result<(TickSource, usize), ExecutionError> {
         let state_slot = self.local_state_slot(node)?;
         let Some((state, slot)) = self.hosts.entry_mut(state_slot) else {
             return Err(ExecutionError::InvalidStateSlot {
@@ -3251,10 +3249,13 @@ impl<'image> TransitionState<'image> {
         };
         let owners = slot.parts_mut().0.generators_of(flow);
         if owners.is_empty() {
-            return Ok(None);
+            return Err(ExecutionError::UnknownGenerator {
+                node: node.id,
+                flow,
+            });
         }
         let source = tick_source(owners, &state.generators, &state.stages);
-        Ok(Some((source, owners[0].1)))
+        Ok((source, owners[0].1))
     }
 
     /// The stage view of a host, and the host's stage index, borrowed disjointly.
@@ -4129,167 +4130,37 @@ pub(crate) fn tcp_segment_conflict_error(
     }
 }
 
-/// A wakeup retains its own descriptor, but only the live wire copy carries CE.
-pub(crate) fn tcp_ready_token(image: &SimulationImage, id: PayloadId) -> Option<PacketDescriptor> {
-    let packet = crate::validate::packet(image, id)?;
-    matches!(packet.kind, PacketKind::TcpData(_)).then_some(PacketDescriptor {
-        ecn_marked: false,
-        ..*packet
-    })
-}
-
-#[derive(Default)]
-struct ReadyFlow {
-    head: Option<(u64, u64)>,
-    last_wire_start: Option<u64>,
-    lengths: BTreeMap<u64, ReadyLength>,
-}
-
-struct ReadyLength {
-    bytes: u64,
-    on_wire: bool,
-}
-
-/// Resolve all surviving TCP wakeups against the same sender ledger at
-/// the cut. Nothing is allocated for runs without a pending TCP wakeup.
-#[derive(Default)]
-pub(crate) struct TcpReadyTokens {
-    tokens: Vec<PacketDescriptor>,
-    flows: BTreeMap<FlowId, ReadyFlow>,
-}
-
-impl TcpReadyTokens {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.tokens.is_empty()
-    }
-
-    pub(crate) fn push(&mut self, token: PacketDescriptor) {
-        let PacketKind::TcpData(header) = token.kind else {
-            unreachable!()
-        };
-        let flow = self.flows.entry(token.flow).or_default();
-        flow.lengths.entry(header.sequence).or_insert(ReadyLength {
-            bytes: token.size_bytes,
-            on_wire: false,
-        });
-        self.tokens.push(token);
-    }
-
-    pub(crate) fn set_heads(&mut self, head: impl Fn(FlowId) -> Option<(u64, u64)>) {
-        for (&id, flow) in &mut self.flows {
-            flow.head = head(id);
-        }
-    }
-
-    pub(crate) fn record_segment(&mut self, packet: &PacketDescriptor) {
-        let Some(flow) = self.flows.get_mut(&packet.flow) else {
-            return;
-        };
-        let PacketKind::TcpData(header) = packet.kind else {
-            unreachable!("only TCP data in the sender ledger")
-        };
-        if flow.head.is_none_or(|(seq, _)| header.sequence < seq) {
-            flow.head = Some((header.sequence, packet.size_bytes));
-        }
-    }
-
-    /// Each sender owns its ledger and the controls for that flow.
-    /// A real wire copy in any slice takes precedence at assembly.
-    pub(crate) fn finish<'a>(
-        mut self,
-        image: &SimulationImage,
-        resident: &BTreeMap<PayloadId, PacketDescriptor>,
-        host: impl Fn(usize) -> Option<&'a HostState>,
-    ) -> impl Iterator<Item = PacketDescriptor> {
-        if !self.tokens.is_empty() {
-            for packet in resident.values() {
-                let PacketKind::TcpData(h) = packet.kind else {
-                    continue;
-                };
-                let Some(flow) = self.flows.get_mut(&packet.flow) else {
-                    continue;
-                };
-                if let Some(length) = flow.lengths.get_mut(&h.sequence) {
-                    length.bytes = packet.size_bytes;
-                    length.on_wire = true;
-                }
-                if flow.head.is_some_and(|(ack, _)| h.sequence < ack) {
-                    flow.last_wire_start = flow.last_wire_start.max(Some(h.sequence));
-                }
-            }
-        }
-        self.flows.retain(|&id, flow| {
-            let Some(mss) = crate::validate::tcp_sender_mss(image, id, &host) else {
-                return false;
-            };
-            for (&start, length) in &mut flow.lengths {
-                if length.on_wire {
-                    continue;
-                }
-                if let Some((ack, size)) = flow.head {
-                    let prefix = ack.saturating_sub(start);
-                    if prefix == 0 || length.bytes.checked_sub(prefix) == Some(size) {
-                        continue;
-                    }
-                    // A later wire predecessor within this segment owns
-                    // the trim on reload. A subsequent MSS cannot extend
-                    // the lifetime of an already retired segment.
-                    if prefix < length.bytes.min(mss)
-                        && flow.last_wire_start.is_some_and(|seq| seq > start)
-                    {
-                        continue;
-                    }
-                }
-                // Only the identity is needed for dispatch. Keep the first
-                // acknowledged byte, the smallest legal TCP data descriptor.
-                // Saving the whole prefix instead would change the length
-                // again on the next ACK and make restarting observable.
-                length.bytes = 1;
-            }
-            true
-        });
-        self.tokens.into_iter().filter_map(move |mut token| {
-            let PacketKind::TcpData(h) = token.kind else {
-                unreachable!()
-            };
-            token.size_bytes = self.flows.get(&token.flow)?.lengths[&h.sequence].bytes;
-            Some(token)
-        })
-    }
-}
-
+/// The packets a later run needs: those still resident, and each unacknowledged TCP segment that
+/// no wire carries. A resident copy keeps its CE bit. No service wakeup is pending here: each is
+/// due at the instant that issues it, and `validate` refuses one in an image.
 fn resumable_packets(
-    image: &SimulationImage,
-    host_states: &[HostState],
-    pending: &[Event],
-    packets: PacketStore<ResidentPacket>,
-    tcp_sent_segments: &crate::tcp_ledger::TcpSegmentLedger,
+    mut packets: PacketStore<ResidentPacket>,
+    mut segments: crate::tcp_ledger::TcpSegmentLedger,
+    sort: impl FnOnce(Vec<ResidentPacket>) -> Vec<ResidentPacket>,
 ) -> Vec<PacketDescriptor> {
-    let mut descriptors = packets
-        .into_sorted()
-        .into_iter()
-        .map(|packet| (packet.descriptor.id, packet.descriptor))
-        .collect::<BTreeMap<_, _>>();
-    let mut ready = TcpReadyTokens::default();
-    for event in pending
-        .iter()
-        .filter(|event| event.kind == EventKind::TxReady)
-    {
-        if let Some(token) = tcp_ready_token(image, event.payload) {
-            ready.push(token);
+    while let Some((_, mut sent)) = segments.pop_last() {
+        while let Some((_, descriptor)) = sent.pop_last() {
+            if !packets.contains_key(&descriptor.id) {
+                packets.insert(ResidentPacket {
+                    descriptor,
+                    source_time_ns: None,
+                    transmitters: 0,
+                    terminal: false,
+                });
+            }
         }
     }
-    ready.set_heads(|flow| {
-        let (&ack, packet) = tcp_sent_segments.get(&flow)?.first_key_value()?;
-        Some((ack, packet.size_bytes))
-    });
-    for token in ready.finish(image, &descriptors, |slot| host_states.get(slot)) {
-        descriptors.entry(token.id).or_insert(token);
+    descriptors(&packets.into_sorted_with(sort))
+}
+
+fn descriptors(packets: &[ResidentPacket]) -> Vec<PacketDescriptor> {
+    let mut descriptors = Vec::with_capacity(packets.len());
+    let mut i = 0;
+    while i < packets.len() {
+        descriptors.push(packets[i].descriptor);
+        i += 1;
     }
-    for packet in tcp_sent_segments.values().flat_map(BTreeMap::values) {
-        descriptors.entry(packet.id).or_insert(*packet);
-    }
-    descriptors.into_values().collect()
+    descriptors
 }
 
 /// Predict one tick without accruing its credit. DCQCN validation requires denominator one,

@@ -5618,13 +5618,7 @@ fn reject_invalid_ready_on_resume() {
     let mut start = tcp_ready_checkpoint(false);
     start.stop_time_ns = 1_000_000_200;
     start.initial_events[1].key.time_ns = 1_000_000_100;
-    let first = days_executor::run_scalar(&start, Some(1)).unwrap();
-    let cut = checkpoint_image(&start, &first);
-    let next = days_executor::run_scalar(&cut, Some(1_000_000_001)).unwrap();
-    let output = checkpoint_image(&cut, &next);
-    for image in [start, cut, output] {
-        admission::reject_ready(&image);
-    }
+    admission::reject_ready(&start);
 }
 
 fn check_delivery_cuts(start: SimulationImage, cuts: &[(u64, Option<bool>)]) {

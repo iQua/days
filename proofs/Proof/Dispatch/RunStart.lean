@@ -160,7 +160,9 @@ theorem runImage_origin {values : Values} {x₀ : State} (ids : (im.nodes.val.ma
 theorem runImage_named {values : Values} (h : Imports values.sent im (caches x) (runImage sides values im x))
     (owned : ExactStateOwnership (runImage sides values im x)) (one : OneQueue im) (positions : Positions im course)
     (tokens : Tokens im) (named : ∀ e ∈ im.initial_events.val, e.kind ≠ .RetransmissionTimeout →
-      ∃ q ∈ im.initial_packets.val, q.id = e.payload) {p : Nat} (mem : p ∈ initialPayloadIds (runImage sides values im x)) :
+      ∃ q ∈ im.initial_packets.val, q.id = e.payload)
+    (sent : ∀ e ∈ x.tcp_sent_segments.entries, ∀ s ∈ e.2.entries, ∃ q ∈ im.initial_packets.val, q.id = s.2.id)
+    {p : Nat} (mem : p ∈ initialPayloadIds (runImage sides values im x)) :
     ∃ q ∈ im.initial_packets.val, q.id.val = p := by
   have event {e : Event} (mem : e ∈ (runImage sides values im x).initialEvents)
       (kind : e.kind ≠ .retransmissionTimeout) : ∃ q ∈ im.initial_packets.val, q.id.val = e.payload := by
@@ -179,7 +181,7 @@ theorem runImage_named {values : Values} (h : Imports values.sent im (caches x) 
     · exact ⟨false, by simpa [decode] using serves⟩
   simp only [initialPayloadIds, List.mem_append, List.mem_map, List.mem_filter, List.mem_flatMap,
     Option.mem_toList] at mem
-  rcases mem with ⟨e, ⟨mem, kind⟩, rfl⟩ | ⟨n, declared, (⟨entry, mem, rfl⟩ | pin) | ⟨s, here, holds | ⟨_, none, _⟩⟩⟩
+  rcases mem with ⟨e, ⟨mem, kind⟩, rfl⟩ | ⟨n, declared, (⟨entry, mem, rfl⟩ | pin) | ⟨s, here, holds | ⟨seg, mem, rfl⟩⟩⟩
   · exact event mem (by simpa using kind)
   · obtain ⟨s, here⟩ := declared_state owned declared
     rw [h.stores n declared s here] at mem
@@ -199,16 +201,29 @@ theorem runImage_named {values : Values} (h : Imports values.sent im (caches x) 
     unfold pinsOf at pin
     split at pin
     · rename_i slot _
-      cases host : im.host_states.val[slot]? with
-      | none => simp [host] at pin
-      | some s =>
-        simp only [host, Option.elim_some, List.mem_map, List.mem_filterMap] at pin
-        obtain ⟨q, ⟨g, mg, token⟩, rfl⟩ := pin
-        obtain ⟨d, own, id, _⟩ := tokens s (List.mem_of_getElem? host) g mg q token
-        exact ⟨d, own, congrArg UScalar.val id⟩
+      rcases List.mem_append.mp pin with pin | loose
+      · cases host : im.host_states.val[slot]? with
+        | none => simp [host] at pin
+        | some s =>
+          simp only [host, Option.elim_some, List.mem_map, List.mem_filterMap] at pin
+          obtain ⟨q, ⟨g, mg, token⟩, rfl⟩ := pin
+          obtain ⟨d, own, id, _⟩ := tokens s (List.mem_of_getElem? host) g mg q token
+          exact ⟨d, own, congrArg UScalar.val id⟩
+      · obtain ⟨d, mem, id⟩ := List.mem_map.mp loose
+        exact ⟨d, image_packet (List.mem_filter.mp mem).1, id⟩
     · cases pin
   · exact at_lp declared here holds
-  · cases none
+  · obtain ⟨d, own, rfl, r, at', rfl⟩ := h.toProjects.state declared here
+    change seg ∈ sentAt (decode (imageTable im) r) at mem
+    obtain ⟨id, kind, slot⟩ := d
+    cases kind with
+    | Switch => cases mem
+    | Host =>
+      obtain ⟨_, _, rfl⟩ := indexed (f := HostArm.row values.sent (caches x).indices (caches x).ledger im) at'
+      obtain ⟨e, inside, mem⟩ := List.mem_flatMap.mp mem
+      obtain ⟨s, ms, rfl⟩ := List.mem_map.mp mem
+      obtain ⟨q, mq, id⟩ := sent e (List.mem_filter.mp (List.mem_reverse.mp inside)).1 s (List.mem_reverse.mp ms)
+      exact ⟨q, mq, congrArg UScalar.val id⟩
 
 /-- **The counters are past every key and every id of the image** (`Residual.reserved`).
     `named` is the lookup of the packet of each event that is no retransmission timer. -/
@@ -216,11 +231,12 @@ theorem runImage_reserved {values : Values} (h : Imports values.sent im (caches 
     (owned : ExactStateOwnership (runImage sides values im x)) (one : OneQueue im) (positions : Positions im course)
     (ids : (im.nodes.val.map (·.id.val)).Nodup) (tokens : Tokens im)
     (named : ∀ e ∈ im.initial_events.val, e.kind ≠ .RetransmissionTimeout →
-      ∃ q ∈ im.initial_packets.val, q.id = e.payload) {next : event.NodeId → U64}
+      ∃ q ∈ im.initial_packets.val, q.id = e.payload)
+    (sent : ∀ e ∈ x.tcp_sent_segments.entries, ∀ s ∈ e.2.entries, ∃ q ∈ im.initial_packets.val, q.id = s.2.id) {next : event.NodeId → U64}
     (checked : Reserved im.nodes.deref im.initial_events.deref im.initial_packets.deref next)
     (counts : ∀ d ∈ im.nodes.val, (next d.id).val = originAt im d) :
     InitialOriginSequencesReserved (runImage sides values im x) := by
-  have packet {p : Nat} := runImage_named (p := p) h owned one positions tokens named
+  have packet {p : Nat} := runImage_named (p := p) h owned one positions tokens named sent
   have size : (runImage sides values im x).nodes.length = im.nodes.val.length := by rw [← h.nodes, List.length_map]
   refine ⟨fun n declared e mem owner => ?_, fun n declared kind p mem owner => ?_⟩
   · rw [← h.nodes] at declared

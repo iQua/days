@@ -1,6 +1,6 @@
 import Proof.Dispatch.Inbound
 import Proof.Dispatch.HostBorrow
-import Proof.Dispatch.HostReply
+import Proof.Dispatch.HostRecords
 import Proof.Roce.Settle
 
 /-! # RoCE feedback at its sender, on the shipped code
@@ -425,6 +425,8 @@ structure Feeds (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (packet : i
   flag : y.has_selective_roce = x.has_selective_roce
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   ends : StoreSpec.drop (packets x) packet.id.val false = .ok (packets y)
+  /-- It records the arrival of the feedback. -/
+  wrote : Completion.Wrote [.arrived packet a.key .Feedback] x y
   paths : KeepsPaths x y
   sent : scalar.qp.timers node.id a out.sender.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns
     s.next_origin_seq blank = ok (.Ok (), cursor, children)
@@ -599,7 +601,8 @@ theorem fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image
   · rw [hosts1] at host index state kept
     rw [image1] at priority reacts
     exact ⟨host, index, first, generator, priority, reacts, records, own, rfl, state, kept, switches1, node1, image1,
-      ledger1, flag1, store', drop, paths.around rfl rfl rfl rfl rfl, sent, by rw [← timers1]; exact asked⟩
+      ledger1, flag1, store', drop, (HostReply.delivered_wrote store (.inr rfl) ends).frame rfl rfl,
+      paths.around rfl rfl rfl rfl rfl, sent, by rw [← timers1]; exact asked⟩
   · rw [over]
     cases done : outcome.completed <;> simp only [done, Bool.false_eq_true, ite_true, ite_false] at run ⊢
     · cases same run; exact ⟨rfl, rfl⟩

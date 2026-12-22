@@ -1,4 +1,5 @@
 import Proof.Dispatch.HostCase
+import Proof.Dispatch.HostRecords
 
 /-! # The arrival of plain data, as a case of `host_remote_arrival`
 
@@ -44,7 +45,7 @@ def plainReplies (HPCC : Bool) (sent : Sent) : Replies (Role Kept)
       plan = { rest := { input.privateState.rest with
                  state := { input.privateState.rest.state with received_packets := count } }
                wake := input.privateState.wake, waiting := input.privateState.waiting
-               join := ⟨false, [], [], [], input.serviceQueue⟩, ops := [] } ∧
+               join := ⟨false, [], [], [], input.serviceQueue⟩, ops := [], ends := some .Delivered } ∧
       timer = none
 
 /-- The packet is data of a source without a transport. -/
@@ -267,6 +268,7 @@ theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
   obtain ⟨rfl, s0, total, hs, host', more, rfl, kept, state⟩ := tallied real.whole (counted data.data count)
   obtain rfl := Option.some.inj (host.symm.trans host')
   obtain ⟨settled, store, drop, paths⟩ := HostReply.delivered (x := { x with hosts := hs }) (.inl rfl) real.store ends
+  have wrote := (HostReply.delivered_wrote (x := { x with hosts := hs }) real.store (.inl rfl) ends).frame (x := x) rfl rfl
   obtain ⟨hosts1, image1, node1, ledger1, timers1, flag1, switches1⟩ : shown.hosts = hs ∧
       shown.image = x.image ∧ shown.local_node = x.local_node ∧ shown.tcp_sent_segments = x.tcp_sent_segments ∧
       shown.superseded_timers = x.superseded_timers ∧ shown.has_selective_roce = x.has_selective_roce ∧ (shown.switch_states = x.switch_states ∧
@@ -277,11 +279,12 @@ theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
   have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
     run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
   refine alone (SPRAY := SPRAY) (mark := none) (ops := []) (rows := []) (req := none) (timer := none)
-    owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
+    owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
     (s := s) (s' := { s with received_packets := total }) ⟨host, hosts1 ▸ state, hosts1 ▸ kept, switches1,
       node1.trans real.whole, image1, ledger1, flag1, store, named ▸ drop, paths.around rfl rfl rfl rfl rfl, rfl, Nat.le_refl _,
       rfl, rfl, rfl, fun tcp net => ⟨(row sentBits (indices x.hosts) tcp net n.state_slot.val { s with received_packets := total }).rest,
         rfl⟩⟩ empty (.nil ..) rfl (by simp) (Reception.renewed (net := x.image) (.same rfl rfl rfl)) trivial (by rw [timers1]; simp) (fun silent _ => ?_) ?_
+    (ends := some .Delivered) (logged := ⟨e, stored, wrote⟩)
   · have other : (image.packetIdentity a.payload.val).kind ≠ .feedback := by
       rw [listed.packet identity]; simp [factsOf, data.data]
     unfold FeedbackTimerEffect

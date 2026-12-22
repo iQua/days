@@ -1,4 +1,5 @@
 import Proof.Dispatch.HostReady
+import Proof.Dispatch.ServeResides
 import Proof.Dispatch.Telemetry
 
 /-! # The arm `host_tx_ready` at D1g's interface
@@ -121,6 +122,10 @@ theorem Took.same (T : Took sentBits HPCC SPRAY x y node parent before out seq R
       exact ⟨_, stored, .refl _⟩
     · exact ⟨e', now, .refl _⟩
 
+/-- The start of a service records nothing. -/
+theorem Took.silent (T : Took sentBits HPCC SPRAY x y node parent before out seq R N) : ledger y = ledger x := by
+  cases T <;> assumption
+
 theorem Took.free (T : Took sentBits HPCC SPRAY x y node parent before out seq R N) : R.busy = none := by
   cases T with
   | idle free => exact free
@@ -135,7 +140,7 @@ theorem Took.real (T : Took sentBits HPCC SPRAY x y node parent before out seq R
   have old : ((hostStorage sentBits).rows x .host)[node.state_slot.val]? = some R := old
   have entry : ∀ p e', packets y p = some e' → ∃ e, packets x p = some e ∧
       e'.resident.terminal = e.resident.terminal ∧
-      e.resident.transmitters + (if N.busy = some p then 1 else 0) ≤ e'.resident.transmitters := by
+      e.resident.transmitters + (if N.busy = some p then 1 else 0) = e'.resident.transmitters := by
     intro p e' stored'
     cases T with
     | idle free _ after same =>
@@ -156,7 +161,7 @@ theorem Took.real (T : Took sentBits HPCC SPRAY x y node parent before out seq R
     cases T with
     | idle _ _ after => rw [after]; exact fun _ mem => mem
     | serve _ _ _ after => rw [after]; exact fun _ mem => List.mem_of_mem_eraseIdx mem
-  refine ⟨F.whole.trans real.whole, F.single, ?_, ?_, ?_⟩
+  refine ⟨F.whole.trans real.whole, F.single, ?_, ?_, ?_, ?_⟩
   · cases T with
     | idle _ _ _ same => rw [same]; exact real.store
     | serve _ _ _ _ _ _ store => exact store
@@ -179,6 +184,10 @@ theorem Took.real (T : Took sentBits HPCC SPRAY x y node parent before out seq R
       rcases List.mem_or_eq_of_mem_set mem with old' | rfl
       · exact real.idle p e stored gone .host r old'
       · exact fun waits => real.idle p e stored gone .host _ (List.mem_of_getElem? old) (shorter p waits)
+  · intro p e' stored' gone
+    obtain ⟨e, stored, same, more⟩ := entry p e' stored'
+    have := real.leaves p e stored (same ▸ gone)
+    omega
 
 /-! ## A write into the packet that leaves
 
@@ -201,6 +210,9 @@ structure Written (write : U64 → RustTime.image.PacketDescriptor → RustTime.
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   table : packets y = fun q => (packets x q).map fun e =>
     if p = some q then { e with descriptor := write now e.descriptor } else e
+  /-- The retained packet of `p` gets the new header too. -/
+  noted : y.observed_packets = x.observed_packets ∨ ∃ q e, p = some q ∧ packets x q = some e ∧
+    Restamped x.observed_packets y.observed_packets q (write now e.descriptor)
 
 /-- On a wake at a host, `dispatch_into` clears its buffer, calls the common handler and makes the write. -/
 def ReadyRoutes {A Y : Type} (d : Driver A Rust Y)
@@ -243,11 +255,71 @@ theorem Written.real (W : Written write x z left now) (writes : HeaderWrites wri
   have same := W.same writes
   have store := W.store
   obtain ⟨⟨_, _, rfl⟩, _, _⟩ := W
-  refine ⟨real.whole, real.single, store, fun p e' stored => ?_, fun p e' stored gone k r mem => ?_⟩
+  refine ⟨real.whole, real.single, store, fun p e' stored => ?_, fun p e' stored gone k r mem => ?_, fun p e' stored gone => ?_⟩
   · obtain ⟨e, old, eq, _⟩ := same p e' stored
     rw [eq]; exact real.counted p e old
   · obtain ⟨e, old, eq, _⟩ := same p e' stored
     exact real.idle p e old (eq ▸ gone) k r mem
+  · obtain ⟨e, old, eq, _⟩ := same p e' stored
+    rw [eq] at gone ⊢; exact real.leaves p e old gone
+
+/-- **The write changes no record.** The model does not have the header field. The packet has a CE bit
+    only if its record has it (`Reports.marks`). -/
+theorem Written.reports {image : SimulationImage (family (Role Kept))} {s : MachineState (family (Role Kept))}
+    (W : Written write x z left now) (writes : HeaderWrites write)
+    (coherent : DescriptorListCoherent image s.observedPackets)
+    (packet : ∀ {q e}, packets x q = some e → image.packetIdentity q =
+      ⟨q, (factsOf e.descriptor).flow.val, (factsOf e.descriptor).size.val, (factsOf e.descriptor).kind⟩)
+    (reports : Reports x s) : Reports z s := by
+  have table := W.table
+  have noted := W.noted
+  have was : ∀ {p e'}, packets z p = some e' →
+      ∃ e, packets x p = some e ∧ e.descriptor.ecn_marked = e'.descriptor.ecn_marked := by
+    intro p e' stored
+    rw [table] at stored
+    obtain ⟨e, old, rfl⟩ := Option.map_eq_some_iff.mp stored
+    refine ⟨e, old, ?_⟩
+    split
+    · exact (writes.bit _ _).symm
+    · rfl
+  have names : ∀ {q e}, left = some q → packets x q = some e → (write now e.descriptor).id.val = q := by
+    intro q e is stored
+    refine stored_id (e := { e with descriptor := write now e.descriptor }) W.store ?_
+    rw [table]; simp [stored, is]
+  refine ⟨?_, fun p e' stored mark known => ?_, fun b mem done e' stored => ?_⟩
+  · obtain ⟨⟨_, _, rfl⟩, _, _⟩ := W
+    refine ⟨reports.same.counts, fun full => ?_⟩
+    have mirror := reports.same.rows full
+    refine ⟨mirror.full, mirror.counts, fun i => ?_, mirror.departures, mirror.arrivals⟩
+    have old := mirror.packets i
+    change _ = (retainedIn _ i).map _
+    change _ = (retainedIn _ i).map _ at old
+    rcases noted with same | ⟨q, e, is, stored, restamped⟩
+    · rw [same]; exact old
+    rcases restamped i with same | ⟨rfl, r, was', now'⟩
+    · rw [same]; exact old
+    rw [was', Option.map_some] at old
+    rw [now', Option.map_some, old]
+    obtain ⟨inside, id⟩ := Trace.found old
+    have facts : (Trace.descriptor kindOf r).identity = image.packetIdentity i.val :=
+      (coherent.2.2 _ inside).trans (congrArg _ id)
+    rw [packet stored] at facts
+    have alike := writes.alike now e.descriptor
+    have named : (write now e.descriptor).id.val = i.val := names is stored
+    have bit : r.ecn_marked = ((write now e.descriptor).ecn_marked || r.ecn_marked) := by
+      rw [writes.bit]
+      cases on : e.descriptor.ecn_marked with
+      | false => rfl
+      | true =>
+        obtain ⟨q, look, mark⟩ := reports.marks _ e stored on (by change Trace.lookup i.val (observe s).packets ≠ none; rw [old]; simp)
+        obtain rfl := Option.some.inj (old.symm.trans look)
+        rw [Bool.true_or]; exact mark
+    simp only [Trace.descriptor, DaysExecutor.PacketDescriptor.identity, factsOf, PacketIdentity.mk.injEq] at facts
+    simp only [Trace.descriptor, alike.size, alike.flow, alike.kind, facts, ← bit, named]
+  · obtain ⟨e, old, same⟩ := was stored
+    exact reports.marks p e old (same.trans mark) known
+  · obtain ⟨e, old, same⟩ := was stored
+    exact (reports.serves b mem done e old).imp same.symm.trans id
 
 end Written
 
@@ -396,6 +468,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
   have owner' : n.id.val = a.target.val := owner
   have next := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) here' call'
   have told := run.marked here' call'
+  have begun := fun {seq rows req r} => run.begun (seq := seq) (rows := rows) (req := req) (r := r) here' call'
   have sends := run.sent here' call'
   have given := run.hands here' call'
   have rowAt : ∀ m ∈ image.nodes, ∀ r, ((hostStorage fix.sent).rows x m.kind)[m.stateSlot]? = some r →
@@ -575,7 +648,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
       ∃ seq rows req r, Shown buf image (Serves image (writing write (portOf HPCC fix other))) fix.marks before x shown
         mid .HostTxReady a children seq rows req r := by
     intro seq rows r body started batch written advanced forwards marked records alive
-    refine ⟨seq, rows, none, r, ⟨body, started, batch, marked, ?_, ?_, ?_, ?_⟩⟩
+    refine ⟨seq, rows, none, r, ⟨body, started, batch, marked, ?_, ?_, ?_, ?_, fun sees => ?_⟩⟩
     · rw [held]
       change shown.superseded_timers.val = x.superseded_timers.val ++ []
       rw [F.timers, List.append_nil]
@@ -616,10 +689,44 @@ theorem ready_writes {HPCC SPRAY : Bool}
               · refine .inl (Eq.trans ?_ (congrFun T.content p))
                 unfold SwitchArm.content
                 rw [W.elsewhere here]) alive (fun c inside timer => body.untimed c inside timer.1)
-             fun c inside kind => body.old _ (.inr ⟨c, inside, .inl kind, rfl⟩)) moves⟩
+             (fun c inside kind => body.old _ (.inr ⟨c, inside, .inl kind, rfl⟩)) mem
+             (body.resides (reads := reads SPRAY net fits payloads) (x := x) (y := shown) (fun p other => by
+               refine Eq.trans ?_ (congrFun T.content p)
+               change SwitchArm.content shown p = _
+               unfold SwitchArm.content
+               rw [W.elsewhere fun is => ?_]
+               obtain ⟨c, there, eq⟩ := Option.map_eq_some_iff.mp is
+               have inside := List.mem_of_mem_head? there
+               rw [batch] at inside
+               obtain ⟨row, here, rfl⟩ := List.mem_map.mp inside
+               exact other row.wire (by rw [body.wires]; exact List.mem_map_of_mem here) eq) alive)) moves⟩
       · intro r inside; exact fine r (F.switches ▸ inside)
       · exact sound.step wf.1 ids mem live.1 owner wire.wire keeps
       · exact ticking.step wf.1 mem live.1 (least_first live) ⟨trivial, trivial, body.later⟩
+    · -- The common handler records nothing, and the write changes no record.
+      have none' : r.observedPackets = [] := congrArg Ledger.Notes.packets body.silent
+      have marks1 : ∀ {p e'}, packets x1 p = some e' →
+          ∃ e, packets x p = some e ∧ e.descriptor.ecn_marked = e'.descriptor.ecn_marked := by
+        intro p e' now
+        have same : (packets x1 p).map _ = (packets x p).map _ := T.table p
+        rw [now] at same
+        obtain ⟨e, old, eq⟩ := Option.map_eq_some_iff.mp same.symm
+        exact ⟨e, old, congrArg Model.Resident.marked eq⟩
+      refine W.reports (image := image) writes ?_ (fun {q e1} now => ?_) (Reports.step sees wf (.of (es := []) body.silent.symm) (.silent T.silent)
+        (fun p e' now => .inr (.inr ⟨fun _ q mem => (by rw [none'] at mem; cases mem), .inl (marks1 now)⟩))
+        fun c inside done e' now => ?_)
+      · change DescriptorListCoherent image (r.observedPackets.foldl _ _)
+        rw [none']; exact wf.2.2.2.2.2.2
+      · obtain ⟨e0, old, alike⟩ := T.same q e1 now
+        rw [alike.facts]
+        exact listed.packet (run.known trace _ _ (by change (packets x q).map _ = _; rw [old]; rfl))
+      · refine .trans ?_ (begun body (started.trans (congrFun sync.cursor id)) batch marked c inside done)
+        change _ = (packets shown c.payload).any _
+        rw [W.table]; beta_reduce; rw [now]
+        simp only [Option.map_some, Option.any_some]
+        split
+        · exact (writes.bit _ _).symm
+        · rfl
   cases T with
   | idle _ pick after same none' records =>
     refine finish (seq := seq0) (rows := []) (r := (idleFrame image mid p R.queue bits a).result)
@@ -845,7 +952,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
   have clears : ReadyRoutes d (step HPCC SPRAY) fun _ d => d := by
     intro x n a old y out _ _ ran
     obtain ⟨blank, empty, ran⟩ := routes ran
-    exact ⟨blank, _, empty, ran, fun store => ⟨⟨_, _, rfl⟩, store, by funext q; simp⟩⟩
+    exact ⟨blank, _, empty, ran, fun store => ⟨⟨_, _, rfl⟩, store, by funext q; simp, .inl rfl⟩⟩
   intro x shown before n h a old children slot
   exact ready_writes owned ids distinct ⟨fun _ _ => .refl _, fun _ _ => rfl, fun _ _ _ => rfl⟩
     (fun ⟨_, _, ne⟩ => absurd rfl ne) clears wired listed run buf held rest'

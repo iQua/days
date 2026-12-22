@@ -2,6 +2,7 @@ import Proof.Dispatch.StartArms
 import Proof.Dispatch.StartStages
 import Proof.Dispatch.StartLanes
 import Proof.Dispatch.StartPorts
+import Proof.Dispatch.StartRecords
 
 /-! # A run of the shipped Scalar engine without Swift
 
@@ -46,11 +47,12 @@ noncomputable def first (HPCC SPRAY : Bool) (c : Containers HeapT M A) (d : Driv
 /-- **What the validator checked**, beside `Passed`, which here is about the paths that the image stores,
     for a run with or without Swift. `separate` is about the pairs with selective records. A run with HPCC has
     no selective records (`apart`). The driver sprays exactly the images with a spray plan (`moded`). `alone` is a
-    limit of the theorem: it leaves out HPCC with spraying. -/
+    limit of the theorem: it leaves out HPCC with spraying. `flag` says that `HPCC` is the flag of the driver. -/
 structure Screened (HPCC SPRAY : Bool) (im : Image) : Prop extends Passed im (imagePath im) where
   bound : Bound im
   paced : Paced im
-  flowing : Flowing im
+  ranked : Ranked im
+  flag : scalar.image_has_hpcc im = ok HPCC
   separate : Edges.Separate im
   apart : HPCC = true → im.host_states.val.any (·.roce_selective.isSome) = false
   moded : SPRAY = im.spray.isSome
@@ -64,14 +66,26 @@ structure Approved (HPCC SPRAY : Bool) (im : Image) : Prop extends Screened HPCC
 
 /-- **An image without a spray plan** needs only what the theorem asked before it covered spraying. -/
 theorem Approved.unsprayed {HPCC : Bool} {im : Image} (passed : Passed im fun _ => none) (off : im.spray = none)
-    (bound : Bound im) (paced : Paced im) (flowing : Flowing im) (separate : Edges.Separate im)
+    (bound : Bound im) (paced : Paced im) (ranked : Ranked im) (flag : scalar.image_has_hpcc im = ok HPCC) (separate : Edges.Separate im)
     (apart : HPCC = true → im.host_states.val.any (·.roce_selective.isSome) = false)
     (ticks : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token HPCC d.kind) : Approved HPCC false im :=
   { imagePath_off off ▸ passed with
-    bound, paced, flowing, separate, apart, ticks, moded := by simp [off], spraying := .off off, alone := fun _ => rfl }
+    bound, paced, ranked, flag, separate, apart, ticks, moded := by simp [off], spraying := .off off, alone := fun _ => rfl }
 
 variable {HPCC SPRAY : Bool} {c : Containers HeapT M A} {d : Driver A State Y} {sides : Sides} {im : Image} {x : State}
   {log : List (Visit HeapT M State)} {mode : scalar.ObservationMode}
+
+/-- **Each packet has a flow and each flow has two valid classes**: `packets::check` and `flows::check` say so. -/
+theorem Screened.flowing (p : Screened HPCC SPRAY im) : Flowing im where
+  classed := p.routed.classed
+  known := p.toPassed.known
+  ranked := p.ranked
+
+/-- **The link of each port starts at its LP, and a run without HPCC has no telemetry**: `ports::check` and
+    `image_has_hpcc` say so. -/
+theorem Screened.linking (p : Screened HPCC SPRAY im) {claimed : List (Nat × Nat × Nat)} (watching : Watching im claimed) :
+    Linking HPCC im claimed :=
+  { watching with plain := flag_telemetric p.flag, homed := p.homed.homed }
 
 /-- The validator's tables of links and channels, read as facts about the image of the run. -/
 theorem Passed.facts {l : Launch HeapT M A Y} {t : Tables l.setting.d l.setting.image}
@@ -140,17 +154,17 @@ theorem Approved.arms (p : Approved HPCC SPRAY im)
 
 /-- **The run of the shipped driver**, for an accepted image without Swift.
 
-It is about the events and the state: hosts, switches, queues, packets and new events. It says
-nothing about the engine's summary counters, retained descriptors and arrival, departure and
-scheduler rows: seven bodies record nothing, and no arm compares its record with the one that Rust
-wrote ([ASSUMPTIONS.md](ASSUMPTIONS.md)). For these fields, "the run's result" in F2, F3 and F5 is
-the result of the model. -/
+It is about the events, the state (hosts, switches, queues, packets) and the records: when the loop
+returns, the engine has recorded what the model has (`Ledger.Sees`). These are the summary
+counters in every mode and, in Full observation, the recorded packets, the departures and the arrivals.
+The step from the final state to the `RunResult` is not part of the theorem, and the
+model has no rows of the schedulers, the ECN queues and the transports ([ASSUMPTIONS.md](ASSUMPTIONS.md)). -/
 theorem first_run (p : Approved HPCC SPRAY im)
     (start : Starts im mode x) {t : Tables d (first HPCC SPRAY c d sides im x log).setting.image}
     (o : Driven (first HPCC SPRAY c d sides im x log).setting t)
     (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY false) {T : Type} {n : Wiring.Notebook T} {notes : T}
     (ledger : Wiring.Used t.channels (n.limit notes) (n.needed notes)) (walks : Wiring.Walks n notes im)
-    (linking : Linking HPCC im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
+    (watching : Watching im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
     (staging : Staging im t.channels.notifies.marked)
     (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y : Y} {final : State}
     (startup : Startup c (first HPCC SPRAY c d sides im x log).setting.image q)
@@ -159,13 +173,16 @@ theorem first_run (p : Approved HPCC SPRAY im)
     let r := (first HPCC SPRAY c d sides im x log).setting
     ∃ before, InitialMachine r.image before ∧ Lawful r.image r.port.choice (Dispatched (bodies r)) ∧
       ∃ frames after, Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log
-        frames after := by
+        frames after ∧
+      Ledger.Sees HostArm.kindOf (Completion.ledger final) (observe after) := by
   intro r
+  have linking := p.toScreened.linking watching
   have passed := p.passed start o
   have inner := p.decoding start o
   have machine := Passed.machine (l := first HPCC SPRAY c d sides im x log) passed start inner
   obtain ⟨init, whole⟩ := Passed.whole (l := first HPCC SPRAY c d sides im x log) passed start inner p.paced p.flowing
     (Passed.ported (l := first HPCC SPRAY c d sides im x log) passed start inner linking channels) fallback startup calls memory
-  exact ⟨_, init, (p.arms start o ops ledger walks linking channels staging machine).assembled whole⟩
+  obtain ⟨lawful, frames, after, run⟩ := (p.arms start o ops ledger walks linking channels staging machine).assembled whole
+  exact ⟨_, init, lawful, frames, after, run, Passed.recorded (l := first HPCC SPRAY c d sides im x log) p.toPassed start init run⟩
 
 end DispatchProof.Start

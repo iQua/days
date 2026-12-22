@@ -41,7 +41,8 @@ def roceReplies (sent : Sent) : Replies (Role Kept)
                     pfc := out.pfc } }
                 wake := input.privateState.wake, waiting := input.privateState.waiting
                 join := ⟨false, [], [], [], input.serviceQueue⟩
-                ops := asks a.target out.sender.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns } ∧
+                ops := asks a.target out.sender.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns
+                ends := some .Feedback } ∧
       PairFollows input.privateState.rest.net a.target a.key.time_ns input.privateState.rest.state.roce_selective out.ended packet
         (boardAfter input first i) ms c ∧
       plan = withStarts first i c ms ∧
@@ -320,7 +321,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     { rest := { input.privateState.rest with state := { input.privateState.rest.state with
         generators := input.privateState.rest.state.generators.set position out.generator, pfc := unrecorded out.pfc } }
       wake := input.privateState.wake, waiting := input.privateState.waiting
-      join := ⟨false, [], [], [], input.serviceQueue⟩, ops := ops }
+      join := ⟨false, [], [], [], input.serviceQueue⟩, ops := ops, ends := some .Feedback }
   have state : first.rest.state = erase s' := by rw [F.row]; rfl
   have board := A.board (sentBits := sentBits) (marks := indices x.hosts) (first := first) (i := i) (causes := noCauses)
     (answered_line A mem kindN owner sync live.1 call (by simp)) senders rfl (by rw [F.row]; rfl) state rfl
@@ -342,7 +343,10 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   have quits : ms ≠ [] → Idle out.generator ∧ armedOf s.roce_selective out.generator = none := fun some' =>
     F.reacts.quits P (by rw [show ({ out with pfc := unrecorded out.pfc } : Reaction).generator.flow = g.flow from P.flow]; exact single)
       (sel ▸ counted1 _ mine) (step.ended some')
-  refine staging (SPRAY := false) (reply := none) (echoes := false) (mark := none) (ops := ops) (rows := rows)
+  refine staging (SPRAY := false) (ends := some .Feedback) (reply := none) (echoes := false) (mark := none) (ops := ops) (rows := rows)
+    (logged := by exact ⟨e, stored, F.wrote⟩)
+    (now := no_wakes wires fun row inside is => by
+      obtain ⟨_, _, k | k, _⟩ := rings row inside <;> rw [is] at k <;> cases k)
     (req := out.timers.superseded_ns.map fun t => ⟨n.id, out.sender.pacing_timer_payload, t⟩)
     (timer := out.timers.superseded_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩)
     owned ids distinct listed begin' (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' A T index1 senders

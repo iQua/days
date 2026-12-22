@@ -33,14 +33,10 @@ inductive Paced (HPCC : Bool) (image : SimulationImage (family (Role Kept))) (ti
   /-- The next packet of a rate or DCQCN source. -/
   | source {u own b} (carries : Deferred (image.packetIdentity a.payload.val).kind) (known : timed a.payload.val = some u)
       (data : u.2.kind = .Data) (does : SourceTicks u.2 st.privateState.rest (idle st) a own b) : Paced HPCC image timed st a own b none
-  /-- The flow has no sender here. -/
-  | alone {u} (carries : Deferred (image.packetIdentity a.payload.val).kind) (known : timed a.payload.val = some u)
-      (data : u.2.kind = .Data) (none' : st.privateState.rest.owned u.2.flow none) :
-      Paced HPCC image timed st a none ⟨st.privateState.rest.state, st.privateState.rest.segments, [], [], []⟩ none
   /-- The end of a compute interval. -/
   | compute {u b mark position} (carries : Deferred (image.packetIdentity a.payload.val).kind)
       (known : timed a.payload.val = some u) (data : u.2.kind = .Data)
-      (mine : st.privateState.rest.owned u.2.flow (some (.Compute, position)))
+      (mine : st.privateState.rest.owned u.2.flow (.Compute, position))
       (does : StageTicks false u.2.flow st.privateState.rest (portIn st) a b mark) : Paced HPCC image timed st a none b mark
   /-- The end of the lead of a stage message. -/
   | message {u b mark} (carries : Deferred (image.packetIdentity a.payload.val).kind)
@@ -50,7 +46,7 @@ inductive Paced (HPCC : Bool) (image : SimulationImage (family (Role Kept))) (ti
 /-- A source's tick is no compute interval. -/
 theorem SourceTicks.steady {d : RustTime.image.PacketDescriptor} {k : Kept} {free : Bool} {a : Raw}
     {own : Option RustTime.image.PacketDescriptor} {b : Born} (one : SourceTicks d k free a own b) :
-    ∃ source position, source ≠ .Compute ∧ k.owned d.flow (some (source, position)) := by
+    ∃ source position, source ≠ .Compute ∧ k.owned d.flow (source, position) := by
   obtain ⟨source, position, _, _, _, _, _, owner, _, steps, _⟩ := one
   exact ⟨source, position, by rintro rfl; exact steps.elim, owner⟩
 
@@ -64,31 +60,16 @@ theorem Paced.once {HPCC : Bool} {image : SimulationImage (family (Role Kept))} 
       obtain rfl := UScalar.eq_of_val_eq (named.trans named'.symm)
       exact ⟨rfl, does.once does', rfl⟩
     | source carries => exact absurd carries token
-    | alone carries => exact absurd carries token
     | compute carries => exact absurd carries token
     | message carries => exact absurd carries token
   | source carries known data does =>
     cases two with
     | pair token => exact absurd carries token
     | source _ known' _ does' => cases known.symm.trans known'; obtain ⟨rfl, rfl⟩ := does.once does'; exact ⟨rfl, rfl, rfl⟩
-    | alone _ known' _ none' =>
-      cases known.symm.trans known'
-      obtain ⟨_, _, _, owner⟩ := does.steady
-      cases Kept.owned_once owner none'
     | compute _ known' _ mine =>
       cases known.symm.trans known'
       obtain ⟨_, _, no, owner⟩ := does.steady
       cases Kept.owned_once owner mine; exact absurd rfl no
-    | message _ known' notice => cases known.symm.trans known'; cases data.symm.trans notice
-  | alone carries known data none' =>
-    cases two with
-    | pair token => exact absurd carries token
-    | source _ known' _ does =>
-      cases known.symm.trans known'
-      obtain ⟨_, _, _, owner⟩ := does.steady
-      cases Kept.owned_once owner none'
-    | alone => exact ⟨rfl, rfl, rfl⟩
-    | compute _ known' _ mine => cases known.symm.trans known'; cases Kept.owned_once mine none'
     | message _ known' notice => cases known.symm.trans known'; cases data.symm.trans notice
   | compute carries known data mine does =>
     cases two with
@@ -97,14 +78,12 @@ theorem Paced.once {HPCC : Bool} {image : SimulationImage (family (Role Kept))} 
       cases known.symm.trans known'
       obtain ⟨_, _, no, owner⟩ := does'.steady
       cases Kept.owned_once owner mine; exact absurd rfl no
-    | alone _ known' _ none' => cases known.symm.trans known'; cases Kept.owned_once mine none'
     | compute _ known' _ _ does' => cases known.symm.trans known'; exact ⟨rfl, does.once does'⟩
     | message _ known' notice => cases known.symm.trans known'; cases data.symm.trans notice
   | message carries known notice does =>
     cases two with
     | pair token => exact absurd carries token
     | source _ known' data => cases known.symm.trans known'; cases data.symm.trans notice
-    | alone _ known' data => cases known.symm.trans known'; cases data.symm.trans notice
     | compute _ known' data => cases known.symm.trans known'; cases data.symm.trans notice
     | message _ known' _ does' => cases known.symm.trans known'; exact ⟨rfl, does.once does'⟩
 
@@ -129,12 +108,11 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 
 /-- What the shipped dispatcher runs for the owner of a data packet's flow. -/
 def OwnerRuns (SPRAY : Bool) (z y : Rust) (node : RustTime.image.NodeDescriptor) (a : Raw) (d : RustTime.image.PacketDescriptor)
-    (before out : Children) : Option (scalar.TickSource × Usize) → Prop
-  | none => y = z ∧ out = before
-  | some (.Compute, _) => scalar.host.TransitionState.host_compute_timer SPRAY z node a d.flow before = ok (.Ok (), y, out)
-  | some (.Dcqcn, position) =>
+    (before out : Children) : scalar.TickSource × Usize → Prop
+  | (.Compute, _) => scalar.host.TransitionState.host_compute_timer SPRAY z node a d.flow before = ok (.Ok (), y, out)
+  | (.Dcqcn, position) =>
     scalar.host.TransitionState.host_dcqcn_pacing_timer SPRAY z node a d position before = ok (.Ok (), y, out)
-  | some (.Rate, position) =>
+  | (.Rate, position) =>
     scalar.host.TransitionState.host_rate_pacing_timer SPRAY z node a d position before = ok (.Ok (), y, out)
 
 /-- What the shipped dispatcher runs for the token of a queue pair: the handler of HPCC, or the one that the
@@ -239,9 +217,8 @@ theorem paced {HPCC SPRAY : Bool} {x y : Rust} {node : RustTime.image.NodeDescri
         rw [← kind] at run
         dsimp only [uncurry] at run
         simp only [bind_ok] at run
-        rcases found with _ | ⟨source, position⟩
-        · cases same run; exact ⟨rfl, rfl⟩
-        · cases source <;> exact run
+        obtain ⟨source, position⟩ := found
+        cases source <;> exact run
     · cases HPCC <;> simp only [kind, bind_ok, Bool.false_eq_true, ite_false, ite_true, uncurry] at run
       all_goals exact run
   unfold scalar.host.TransitionState.dispatch_host_pacing_timer at run
@@ -523,7 +500,7 @@ theorem spray_pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SP
   rcases token with kind | kind | kind
   · obtain ⟨found, PAIR, S, look, route, names, run'⟩ := roce kind
     have token : kindOf e.descriptor.kind = .rocePacingTimer := by rcases kind with is | ⟨_, is⟩ <;> rw [is] <;> rfl
-    obtain ⟨h', b, turn, does, now⟩ := pair_turn real owner low stateAt older stored look (names.imp_right .inr) search steers unissued (route.elim .inl fun ⟨off, none', gbn⟩ => by
+    obtain ⟨h', b, turn, does, now⟩ := pair_turn real owner low stateAt older stored (by simp [token, Deferred]) look (names.imp_right .inr) search steers unissued (route.elim .inl fun ⟨off, none', gbn⟩ => by
         cases on : SPRAY with
         | false => exact .inl off
         | true =>
@@ -550,30 +527,26 @@ theorem spray_pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SP
       change Books image (EventProof.wire a (fix.marks a))
       rw [run.quiet a (by simp [kindA]) (by simp [kindA]) (by simp [kindA])]
       exact books
-    rcases found with _ | ⟨source, position⟩
-    · obtain ⟨rfl, rfl⟩ := run'
-      refine ⟨h, none, _, none, empty, (by simp [Born.ids]), (quiet_turn real stateAt).stays, ⟨none, _, none, .alone deferred known (by rw [desc]; exact kind) (by rw [desc]; exact own), rfl⟩, ?_⟩
-      exact .sends (fun _ g at' rests => ⟨g, at', rfl, rests⟩) id rfl rfl rfl rfl
-        .same
-    · by_cases computes : source = .Compute
-      · subst computes
-        obtain ⟨h', b, mark, meets, turn, does, renewed⟩ := staged false nofun (.inl (by rw [kind]; rfl)) run'
-        exact ⟨h', none, b, mark, empty, meets, turn, ⟨none, b, mark, .compute deferred known (by rw [desc]; exact kind)
-          (by rw [desc]; exact own) (by rw [desc]; exact does), rfl⟩, renewed⟩
-      have first : ∃ i, (indices x.hosts)[n.state_slot.val]? = some i ∧
-          stage_index.HostStageIndex.first_generator i.index e.descriptor.flow = ok (some position, i.index) := by
-        obtain ⟨i, owners, index, read, ⟨f, head⟩, _⟩ := own
-        exact ⟨i, index, owner_first read head⟩
-      obtain ⟨i, index, first⟩ := first
-      have left : Handled SPRAY x y t n a e.descriptor source position (fun p => StoreProof.storeView x.packets p.val) blank out := by
-        have reads := TcpSend.reads_of real.store
-        cases source with
-        | Compute => exact absurd rfl computes
-        | Dcqcn => exact dcqcn_left real.whole table owner reads real.store run'
-        | Rate => exact rate_left real.whole table owner reads real.store run'
-      obtain ⟨h', own', b, turn, does, new⟩ := source_turn real table owner low stateT older (apart books).1 stored kind own
-        (search index first) counted steers silent left
-      exact ⟨h', own', b, none, empty, fit new, turn.stays, ⟨own', b, none, .source deferred known (by rw [desc]; exact kind) (by rw [desc]; exact does), rfl⟩, does.renewed⟩
+    obtain ⟨source, position⟩ := found
+    by_cases computes : source = .Compute
+    · subst computes
+      obtain ⟨h', b, mark, meets, turn, does, renewed⟩ := staged false nofun (.inl (by rw [kind]; rfl)) run'
+      exact ⟨h', none, b, mark, empty, meets, turn, ⟨none, b, mark, .compute deferred known (by rw [desc]; exact kind)
+        (by rw [desc]; exact own) (by rw [desc]; exact does), rfl⟩, renewed⟩
+    have first : ∃ i, (indices x.hosts)[n.state_slot.val]? = some i ∧
+        stage_index.HostStageIndex.first_generator i.index e.descriptor.flow = ok (some position, i.index) := by
+      obtain ⟨i, owners, index, read, ⟨f, head⟩, _⟩ := own
+      exact ⟨i, index, owner_first read head⟩
+    obtain ⟨i, index, first⟩ := first
+    have left : Handled SPRAY x y t n a e.descriptor source position (fun p => StoreProof.storeView x.packets p.val) blank out := by
+      have reads := TcpSend.reads_of real.store
+      cases source with
+      | Compute => exact absurd rfl computes
+      | Dcqcn => exact dcqcn_left real.whole table owner reads real.store run'
+      | Rate => exact rate_left real.whole table owner reads real.store run'
+    obtain ⟨h', own', b, turn, does, new⟩ := source_turn real table owner low stateT older (apart books).1 stored kind own
+      (search index first) counted steers silent left
+    exact ⟨h', own', b, none, empty, fit new, turn.stays, ⟨own', b, none, .source deferred known (by rw [desc]; exact kind) (by rw [desc]; exact does), rfl⟩, does.renewed⟩
   · obtain ⟨u, known, desc⟩ := carried (.inr (by rw [kind]; rfl))
     obtain ⟨h', b, mark, meets, turn, does, renewed⟩ := staged true (fun _ => kind) (.inr (by rw [kind]; rfl)) (notice kind)
     exact ⟨h', none, b, mark, empty, meets, turn, ⟨none, b, mark, .message (by rw [named, kind]; exact .inr rfl) known (by rw [desc]; exact kind)

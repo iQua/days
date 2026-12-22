@@ -336,7 +336,8 @@ fn stage_fixtures_stay_scalar_cpu_byte_identical() {
 }
 
 /// An unchecked table can put the generator that selects the handler
-/// after the one that handler will inspect. Preserve both scan orders.
+/// after the one that handler will inspect. Preserve both scan orders: a
+/// timer that does not fit the first owner is an error.
 #[test]
 fn pacing_timer_uses_the_first_owner_after_selecting_the_handler() {
     use days_executor::{ExecutionError, FlowGeneratorKind};
@@ -360,11 +361,22 @@ fn pacing_timer_uses_the_first_owner_after_selecting_the_handler() {
     rate.kind = FlowGeneratorKind::Rate(sender.rate);
     let mut stale = first;
     stale.next_emission.departure_time_ns += 1;
-    for owners in [vec![], vec![rate, first], vec![stale, first]] {
-        image.host_states[slot].generators = owners.clone();
-        let result = run(&image).unwrap();
-        assert_eq!(result.host_states[slot].generators, owners);
-        assert!(result.pending_events.is_empty());
+    let unexpected = ExecutionError::UnexpectedGeneratorEmission {
+        node: event.target,
+        flow: first.flow,
+        payload: event.payload,
+    };
+    image.host_states[slot].generators = vec![];
+    assert_eq!(
+        run(&image).unwrap_err(),
+        ExecutionError::UnknownGenerator {
+            node: event.target,
+            flow: first.flow,
+        }
+    );
+    for owners in [vec![rate, first], vec![stale, first]] {
+        image.host_states[slot].generators = owners;
+        assert_eq!(run(&image).unwrap_err(), unexpected);
     }
 
     // A later compute stage must take precedence over the DCQCN sender.
@@ -377,12 +389,5 @@ fn pacing_timer_uses_the_first_owner_after_selecting_the_handler() {
         .unwrap();
     image.host_states[slot].generators = vec![first, first];
     image.host_states[slot].stages = vec![None, Some(compute)];
-    assert_eq!(
-        run(&image).unwrap_err(),
-        ExecutionError::UnexpectedGeneratorEmission {
-            node: event.target,
-            flow: first.flow,
-            payload: event.payload,
-        }
-    );
+    assert_eq!(run(&image).unwrap_err(), unexpected);
 }

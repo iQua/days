@@ -128,9 +128,9 @@ theorem Shared.arms {m : Machine r} {t : Tables r.d r.image} (o : Shared m t) (s
       HostArm.ready_handles m.owned m.ids m.distinct (w.routed Into.host_ready)
         (wired o.declared m.static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 o.mapped.wiring (o.covered (stored run))) o.listed run w.buffer w.held w.rest⟩
   | .HostTxComplete, _, _ => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun w run =>
-      finishing_arm m.owned m.ids m.oracle m.distinct (w.routed Into.host_done) run w.buffer w.held w.rest
+      finishing_arm m.owned m.ids m.oracle m.distinct o.listed.packet (w.routed Into.host_done) run w.buffer w.held w.rest
   | .SwitchTxComplete, _, _ => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun w run =>
-      ports_arm (finishing r.HPCC) hosts_agree m.owned m.ids m.oracle m.distinct o.switchReady.remains (w.routed Into.switch_done) run w.buffer w.held w.rest
+      ports_arm (finishing r.HPCC) hosts_agree m.owned m.ids m.oracle m.distinct o.switchReady.remains o.listed.packet (w.routed Into.switch_done) run w.buffer w.held w.rest
   | .HostPacketArrival, _, _ => packet_arrival m s o.accepted o.listed o.mapped o.packetArrival
   | .HostRemoteArrival, _, _ => remote_arrival m o.accepted o.listed o.mapped o.remoteArrival
   | .SwitchTxReady, _, _ => switch_ready m s o.accepted o.listed o.mapped o.switchReady fun run =>

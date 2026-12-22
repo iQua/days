@@ -54,7 +54,7 @@ def selectiveDataReplies (sent : Sent) : Replies (Role Kept)
       Returned packet ready answer out ∧ input.privateState.rest.index = some i ∧
       first = settles input a { st with
         roce_selective := some { sel with receivers := sel.receivers.set position r' }, received_packets := total
-        next_payload_seq := next, sourced_packets := sourced } wake out ∧
+        next_payload_seq := next, sourced_packets := sourced } wake out (ends := some .Delivered) ∧
       Arrived input.privateState.rest.net a.target a.key.time_ns
         (some { sel with receivers := sel.receivers.set position r' }) packet.flow
         (.Segment header.psn packet.size_bytes arrival.outcome.frontier_advance) (boardAfter input first i) ms c ∧
@@ -221,6 +221,7 @@ theorem selective_data_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescri
         tx_ready_pending := wake, next_payload_seq := next, sourced_packets := sourced, received_packets := total
         roce_selective := some { sel with receivers := sel.receivers.set position r' }, stages := keptStages stages }
           (some { i with index := index }) ∧
+      Completion.Wrote [.arrived packet a.key .Delivered] x w ∧
       AnswerSent SPRAY w x1 node a blank mid out ∧
       scalar.host.TransitionState.activate_causes SPRAY x1 node a causes mid = ok (.Ok (), y, children) := by
   unfold scalar.host.TransitionState.host_roce_selective_data_arrival at run
@@ -287,10 +288,15 @@ theorem selective_data_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescri
     cases record with
     | none => cases same traced; exact Q
     | some t => obtain ⟨trace, _, traced⟩ := bound traced; cases same traced; exact Q.traced trace
+  have booked : Completion.Wrote [.arrived packet a.key .Delivered] x w' := by
+    have first := HostReply.delivered_wrote (x := { x with hosts := hs }) store (.inl rfl) ends
+    cases record with
+    | none => cases same traced; exact first.frame rfl rfl
+    | some t => obtain ⟨trace, _, traced⟩ := bound traced; cases same traced; exact first.frame rfl rfl
   cases answer with
   | none =>
     exact ⟨s, i, sel, position, receiver, r', count, arrival, none, ready, record, full, total, next, sourced, wake, none, st, index', causes',
-      _, _, _, slot, selective ▸ has, chosen, Arrival.node_count convert read, arrive, respond, rfl, progress, T, ⟨rfl, rfl⟩, run⟩
+      _, _, _, slot, selective ▸ has, chosen, Arrival.node_count convert read, arrive, respond, rfl, progress, T, booked, ⟨rfl, rfl⟩, run⟩
   | some answer =>
     dsimp only at run
     obtain ⟨reply, made, run⟩ := bound run
@@ -302,7 +308,7 @@ theorem selective_data_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescri
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     exact ⟨s, i, sel, position, receiver, r', count, arrival, some answer, ready, record, full, total, next, sourced, wake,
       some (reply, ready), st, index', causes', _, _, _, slot, selective ▸ has, chosen, Arrival.node_count convert read, arrive, respond,
-      ⟨reply, made, rfl⟩, progress, T, ⟨echoed, send⟩, run⟩
+      ⟨reply, made, rfl⟩, progress, T, booked, ⟨echoed, send⟩, run⟩
 
 /-- **The receiver keeps its flow and the size of its answers.** -/
 theorem selective_fixed {receiver r' : roce_selective.RoceSelectiveReceiverState} {packet : image.PacketDescriptor}
@@ -366,7 +372,7 @@ theorem selective_data
     rw [has0] at this; cases this
   obtain ⟨⟨f, target, here⟩, ran⟩ := selective_data_routed real.whole flag real.store stored data host has0 chosen0 ran
   obtain ⟨t, i, sel, position, receiver, r', count, arrival, answer, ready, record, full, total, next, sourced, wake, out, stages, index,
-    causes, w, x1, mid, slot, has, chosen, nodes, arrive, respond, carries, counts, T, sent, act⟩ :=
+    causes, w, x1, mid, slot, has, chosen, nodes, arrive, respond, carries, counts, T, booked, sent, act⟩ :=
     selective_data_does real.whole real.store ran
   obtain rfl : t = t0 := Option.some.inj (T.host.symm.trans host)
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
@@ -386,10 +392,11 @@ theorem selective_data
     rw [has]
     simp only [senderSide, recorded, Option.map_some, Slice.set_val_eq]
     rw [set_view chosen.2 (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size])]
-  refine received (SPRAY := SPRAY) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
+  refine received (SPRAY := SPRAY) (ends := some .Delivered) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
     (fun t => (sized t).2) run given
     buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T sent act empty other target here named ?_ ?_
     ⟨rfl, rfl, rfl, rfl⟩ hears rfl ?_
+    (logged := by exact ⟨e, stored, booked⟩)
   · cases answer with
     | none => obtain rfl : out = none := carries; exact shape
     | some answer =>

@@ -41,7 +41,6 @@ private theorem undrained {HPCC : Bool} {image : SimulationImage (family (Role K
     obtain ⟨_, _, _, _, _, _, _, _, _, _, finds, at', _⟩ := does
     exact silent finds at'
   | source carries => exact token carries
-  | alone carries => exact token carries
   | compute carries => exact token carries
   | message carries => exact token carries
 
@@ -139,7 +138,7 @@ theorem swift_turn {image : SimulationImage (family (Role Kept))} {net : RustTim
   have undeferred : ¬Deferred (image.packetIdentity a.payload.val).kind := by rw [named]; simp [token, Deferred]
   rcases ran with ⟨kind, ran⟩ | ⟨kind, ran⟩
   · obtain ⟨found, look⟩ := record_search_ends h.roce_selective e.descriptor.flow
-    obtain ⟨h', b, turn, does, now⟩ := pair_turn (HPCC := false) (S := false) (SPRAY := false) real owner low stateAt older stored look (.inr (.inl rfl)) search
+    obtain ⟨h', b, turn, does, now⟩ := pair_turn (HPCC := false) (S := false) (SPRAY := false) real owner low stateAt older stored (by simp [token, Deferred]) look (.inr (.inl rfl)) search
       ⟨still.choosing, nofun, nofun⟩ bare (.inl rfl) ran
     refine ⟨h', b, fun p inside e now' => ?_, turn, .sender (.pair undeferred (by rw [named]) does), ?_⟩
     · obtain ⟨_, _, at', busy, flow, made⟩ := does.new search counted now p inside e now'
@@ -152,7 +151,8 @@ theorem swift_turn {image : SimulationImage (family (Role Kept))} {net : RustTim
       have own := search index0 first0 at'
       exact ⟨fun flow => alone there at' (flow.trans own.symm), fun eq => by
         subst eq; rw [Option.some.inj (there.symm.trans at')]; exact own⟩
-  · obtain ⟨h', b, turn, new, _, does⟩ := drain_turn (sentBits := sentBits) real owner stateAt ran
+  · obtain ⟨h', b, turn, new, _, does⟩ := drain_turn (sentBits := sentBits) real owner stateAt
+      (fun e' at' => by obtain rfl := Option.some.inj (at'.symm.trans stored); simp [token, Deferred]) ran
     refine ⟨h', b, by rw [new]; nofun, turn, .drain undeferred (by rw [named]) (fun {position g} finds at' => ?_) does, does.renewed⟩
     obtain ⟨rs, position', r, _, _, has, found, there, _⟩ := does
     obtain ⟨i, index, first⟩ := finds

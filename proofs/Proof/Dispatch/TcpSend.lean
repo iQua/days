@@ -175,7 +175,7 @@ theorem segment {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {now :
     ∃ v sprayer w, scalar.TransitionState.insert_packet x packet (some now) = ok (.Ok (), v) ∧
       DrawsAll v { v with spray := sprayer } (drawing SPRAY [packet]) ∧
       scalar.host.TransitionState.enqueue_source_packet { v with spray := sprayer } node packet now = ok (.Ok (), w) ∧
-      Recorded w y := by
+      Recorded w y ∧ Completion.Wrote [.sourced packet] w y := by
   change scalar.TransitionState.Insts.Days_executorScalarTcpSegmentSink.send SPRAY x node now packet =
     _ at run
   unfold scalar.TransitionState.Insts.Days_executorScalarTcpSegmentSink.send at run
@@ -194,7 +194,7 @@ theorem segment {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {now :
     simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
   | Ok u =>
   simp only [uncurry, bind_ok] at run
-  exact ⟨v, sprayer, w, enter, injects, wait, recorded run⟩
+  exact ⟨v, sprayer, w, enter, injects, wait, recorded run, sourced_wrote run⟩
 
 /-- The planned segments leave one after the other. -/
 def Leave (SPRAY : Bool) (node : image.NodeDescriptor) (now : U64) : Rust → List image.PacketDescriptor → Rust → Prop
@@ -269,7 +269,7 @@ theorem started {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
       DrawsAll a { a with spray := sprayer } (drawing SPRAY [packet]) ∧
       scalar.host.TransitionState.enqueue_source_packet { a with tcp_sent_segments := sent, spray := sprayer } node
         packet parent.key.time_ns = ok (.Ok (), b) ∧
-      Recorded b c ∧
+      Recorded b c ∧ Completion.Wrote [.sourced packet] b c ∧
       scalar.host.TransitionState.prepare_tcp_attempts c node packet.flow parent.key.time_ns
         scalar.tcp.Request.START = ok (.Ok plan, d) ∧
       scalar.host.TransitionState.install_tcp_attempts SPRAY d node parent plan before =
@@ -309,7 +309,7 @@ theorem started {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
     simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
   | Ok plan =>
   simp only [uncurry, bind_ok] at run
-  exact ⟨a, sent, sprayer, b, c, d, plan, first, seed, (injects.before (x := a) rfl rfl).after (y := { a with spray := sprayer }) rfl rfl, wait, kept, prepare, run⟩
+  exact ⟨a, sent, sprayer, b, c, d, plan, first, seed, (injects.before (x := a) rfl rfl).after (y := { a with spray := sprayer }) rfl rfl, wait, kept, sourced_wrote log, prepare, run⟩
 
 /-! ## All segments of a plan -/
 
@@ -371,13 +371,13 @@ theorem left {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} :
       ∃ q, Sent x y t node.state_slot.val { h with queue := q } ∧ Inv y.packets ∧
         q.contents.Perm (h.queue.contents ++ ps.map (·.id)) ∧
         (ps.map (·.id.val)).Nodup ∧ (∀ p ∈ ps, entries x p.id.val = none) ∧
-        entries y = Enter now (entries x) ps ∧ DrawsAll x y (drawing SPRAY ps) := by
+        entries y = Enter now (entries x) ps ∧ DrawsAll x y (drawing SPRAY ps) ∧ Completion.Wrote (ps.map .sourced) x y := by
   intro ps
   induction ps with
   | nil =>
     intro x y t h whole table hostAt inv run
     subst run
-    refine ⟨h.queue, ⟨y.packets, t.states, y.spray, ?_, ?_⟩, inv, by simp, by simp, by simp, rfl, by rw [drawing_nil]; exact ⟨rfl, rfl⟩⟩
+    refine ⟨h.queue, ⟨y.packets, t.states, y.spray, ?_, ?_⟩, inv, by simp, by simp, by simp, rfl, by rw [drawing_nil]; exact ⟨rfl, rfl⟩, .refl y⟩
     · refine ⟨y.summary, y.observed_packets, y.departures, y.mechanism_transitions, ?_⟩
       rw [show retable y.hosts { t with states := t.states } = y.hosts from retable_self table]
     · obtain ⟨lt, eq⟩ := List.getElem?_eq_some_iff.mp hostAt
@@ -385,7 +385,7 @@ theorem left {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} :
   | cons p ps more =>
     intro x y t h whole table hostAt inv run
     obtain ⟨z, send, rest⟩ := run
-    obtain ⟨v, sprayer, w, enter, injects, wait, kept⟩ := segment send
+    obtain ⟨v, sprayer, w, enter, injects, wait, kept, books⟩ := segment send
     obtain ⟨absent, ⟨packets, rfl⟩, inv', after⟩ := entered inv enter
     obtain ⟨h0, q, at0, order, states, moved, set⟩ :=
       enqueued (x := { x with packets := packets, spray := sprayer }) whole table (reads_of inv') wait
@@ -394,7 +394,7 @@ theorem left {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} :
     obtain ⟨summary, observed, departures, mechanism, rfl⟩ := kept
     have hostAt' : states.val[node.state_slot.val]? = some { h0 with queue := q } := by
       rw [set, List.getElem?_set_self (List.getElem?_eq_some_iff.mp at0).1]
-    obtain ⟨q', ⟨packets', states', _, ⟨_, _, _, _, rfl⟩, set'⟩, inv2, order', distinct, absent', after', injects'⟩ :=
+    obtain ⟨q', ⟨packets', states', _, ⟨_, _, _, _, rfl⟩, set'⟩, inv2, order', distinct, absent', after', injects', books'⟩ :=
       more (x := { x with
           packets := packets, spray := sprayer, hosts := retable x.hosts { t with states := states }, summary := summary
           observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
@@ -410,7 +410,8 @@ theorem left {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} :
       split at gone
       · cases gone
       · rename_i ne; exact ⟨ne, gone⟩
-    refine ⟨q', ⟨packets', states', _, ⟨_, _, _, _, by rw [retable_retable]⟩, ?_⟩, inv2, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨q', ⟨packets', states', _, ⟨_, _, _, _, by rw [retable_retable]⟩, ?_⟩, inv2, ?_, ?_, ?_, ?_, ?_,
+      .trans (es := [.sourced p]) (books.frame rfl rfl) books'⟩
     · rw [set', set, List.set_set]
     · refine order'.trans ?_
       rw [order]

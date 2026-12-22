@@ -65,6 +65,14 @@ def timerOps (a : Raw) (tick deadline : Option U64) : List scalar.ChildEmission 
 def readyOps (a : Raw) (idle : Bool) (data : Option image.PacketDescriptor) : List scalar.ChildEmission :=
   if idle then (data.map (ready a.target a)).toList else []
 
+/-- A wake of a tick is due now. -/
+theorem readyOps_due {a : Raw} {idle : Bool} {data : Option image.PacketDescriptor} : ∀ o ∈ readyOps a idle data, o.time_ns = a.key.time_ns := by
+  intro o mem
+  unfold readyOps at mem
+  split at mem
+  · obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp mem); rfl
+  · cases mem
+
 theorem ready_list (a : Raw) (b : Bool) (d : image.PacketDescriptor) :
     (if true && b then some (ready a.target a d) else none).toList = readyOps a b (some d) := by
   cases b <;> rfl

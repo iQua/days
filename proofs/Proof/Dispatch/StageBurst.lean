@@ -24,7 +24,8 @@ theorem Attempted.moved {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor
     index := by have := step.index; rwa [show indices hs = indices x.hosts from congrArg Prod.fst sameI] at this
     hosts := step.hosts.trans (by rw [sameS])
     slots := step.slots.trans sameI
-    injects := step.injects.before rfl rfl }
+    injects := step.injects.before rfl rfl
+    books := step.books.frame rfl rfl }
 
 /-- A plan leaves the whole state of a run whole. -/
 theorem planned_whole {x v : Rust} {node : image.NodeDescriptor} {flow : event.FlowId} {now : U64} {request : scalar.tcp.Request}
@@ -206,9 +207,9 @@ theorem burst_took {SPRAY : Bool} {sel} {x x1 x2 y : Rust} {work work1 work2 : s
         let s' := { s with generators := s.generators.set place m.sender, next_payload_seq := m.next, queue := q
                            tx_ready_pending := port.wake, sourced_packets := port.sourced, next_origin_seq := cursor }
         port = TcpBurst.portOf keep y s' ∧
-        Rewritten x y work.node.state_slot.val s' i (drawing SPRAY m.burst) ∧ Holds' x y work.parent m.burst ∧
+        Rewritten x y work.node.state_slot.val s' i (drawing SPRAY m.burst) m.burst ∧ Holds' x y work.parent m.burst ∧
         Writes work.parent s.next_origin_seq cursor work.children work2.children m.rings ∧
-        TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments := by
+        TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments m.burst := by
   obtain ⟨one, two, h', g', choice, nodes, cursor, sourced, plan', sent, ready, _, A⟩ :=
     burst whole store owner host slot first sender kind prepare row publish
   refine ⟨one, two, windowOf work.node.id flow work.parent.key.time_ns g' h'.next_payload_seq plan'.packets.val plan'.timer ready,
@@ -243,7 +244,7 @@ theorem burst_took {SPRAY : Bool} {sel} {x x1 x2 y : Rust} {work work1 work2 : s
   have here : s' = h' := row
   clear_value s'
   subst here
-  exact ⟨rfl, ⟨A.hosts, slots, congrArg Prod.snd A.slots, A.injects, A.other⟩, A.holds, writes,
+  exact ⟨rfl, ⟨A.hosts, slots, congrArg Prod.snd A.slots, A.injects, A.books, A.other⟩, A.holds, writes,
     A.notes sorted own counted kind fun g1 mem t1 kind1 same' => by
       obtain rfl := sole g1 mem same'
       rw [kind] at kind1; cases kind1; rfl⟩

@@ -58,6 +58,7 @@ inductive Took (sentBits : SentBits) (HPCC SPRAY : Bool) (policy : Policy) (x y 
       (nothing : policy.pick R.rest R.queue (seenIn x R.queue) = none)
       (after : N = { R with wake := false }) (packets : y.packets = x.packets) (none : out = before)
       (records : ∀ m p, HostArm.held y m p = HostArm.held x m p)
+      (silent : ledger y = ledger x)
   | serve {i : Nat} {payload : event.PayloadId} {e : StoreSpec.Entry image.PacketDescriptor}
       {link : image.LinkDescriptor} {target : event.NodeId} {arrival departure first cursor last : U64}
       {way : Option spray.DecodedPath} {mid : alloc.vec.Vec event.Event}
@@ -90,6 +91,7 @@ inductive Took (sentBits : SentBits) (HPCC SPRAY : Bool) (policy : Policy) (x y 
       (handed : HPCC = true → ∀ int hops,
         departing R.rest (seenIn x R.queue) i parent.key.time_ns = some (int, some hops) →
         ∃ n ∈ x.image.nodes.val, n.id = target ∧ HostArm.held y (descriptor n) payload.val = some hops)
+      (silent : ledger y = ledger x)
 
 /-- A changed entry changes its own image. -/
 theorem mapped_set {α β : Type} {f : Nat → α → β} {l : List α} {i : Nat} {a : α} :
@@ -227,7 +229,7 @@ theorem started_took {HPCC SPRAY : Bool} {policy : Policy} {x x1 x2 x3 y : Rust}
       (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).rest
       (seenIn x (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).queue) i parent
       first = plan first)
-    (note : Recorded x1 x2)
+    (note : Rowed x1 x2)
     (launch : scalar.switch.TransitionState.launch HPCC x2 node parent port e.descriptor target none =
       ok (.Ok suffix, x3, bag))
     (publishes : ∀ s', x3.image = x.image → x3.switch_states.val[port.state_slot.val]? = some s' →
@@ -241,7 +243,7 @@ theorem started_took {HPCC SPRAY : Bool} {policy : Policy} {x x1 x2 x3 y : Rust}
   have queueR : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).queue =
       q.queue.contents.map (·.val) := by simp [row, lone]
   obtain ⟨states1, bytes1, ps, orders1, probe, rfl⟩ := F.frame
-  obtain ⟨summary, observed, departures, mechanism, rfl⟩ := note
+  obtain ⟨mechanism, rfl⟩ := note
   obtain ⟨s', one, shape, written⟩ := F.states
   obtain ⟨w, b0, b1, w', atBytes, atByte, less, charge, bytesOut⟩ := F.bytes
   dsimp only at written bytesOut
@@ -273,7 +275,7 @@ theorem started_took {HPCC SPRAY : Bool} {policy : Policy} {x x1 x2 x3 y : Rust}
     rwa [net] at this
   have M2 := M (z := { x with
       switch_states := states1, switch_queue_bytes := bytes1, switch_pfc_orders := orders1, packets := ps
-      pfc_service_probe := probe, summary := summary, observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
+      pfc_service_probe := probe, mechanism_transitions := mechanism })
     rfl rfl rfl rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl⟩
   have size : (seenIn x (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).queue)[i]? =
       some (some (e.sourceTime, { e.descriptor with ecn_marked := false })) := by
@@ -335,15 +337,14 @@ theorem started_took {HPCC SPRAY : Bool} {policy : Policy} {x x1 x2 x3 y : Rust}
   have depart := fun {t bag} (aim : target = .Ok t) run =>
     departed (sentBits := sentBits) (HPCC := HPCC) (x := { x with
         switch_states := states1, switch_queue_bytes := bytes1, switch_pfc_orders := orders1, packets := ps
-        pfc_service_probe := probe, summary := summary, observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
+        pfc_service_probe := probe, mechanism_transitions := mechanism })
       (y := x3) (node := node.id) (port := port) (target := t) (packet := e.descriptor) (now := parent.key.time_ns)
       (bag := bag) (s := s') (q := q') real.whole M2.single at1 one zero (by rw [F.named]; exact gone)
       (fun n mem eq => M2.absent (by rw [served]; rw [left', ← queueR] at gone; exact F.named ▸ gone)
         (by rw [F.named]; exact (clear t aim).choose_spec.2.2 n mem eq)) run
   obtain ⟨t, rfl, left, D, is⟩ : ∃ t, target = .Ok t ∧ ∃ left, Departed sentBits { x with
         switch_states := states1, switch_queue_bytes := bytes1, switch_pfc_orders := orders1, packets := ps
-        pfc_service_probe := probe, summary := summary, observed_packets := observed, departures := departures
-        mechanism_transitions := mechanism } x3 port.state_slot.val s' q' t
+        pfc_service_probe := probe, mechanism_transitions := mechanism } x3 port.state_slot.val s' q' t
       e.descriptor.id.val left ∧ left = gauged (if HPCC then intOf q'.pfc else none)
         (begins x.image port.egress_link e.descriptor) (bytes1.val[port.state_slot.val]?.bind (·.val[0]?))
         e.descriptor parent.key.time_ns (recordIn (recordsOf q'.pfc) e.descriptor.id.val) := by
@@ -414,10 +415,9 @@ theorem started_took {HPCC SPRAY : Bool} {policy : Policy} {x x1 x2 x3 y : Rust}
     · exact D.single s3 (List.mem_of_getElem? at3)
   have helds : ∀ m p, HostArm.held { x with
       hosts := hs, switch_states := states2, switch_queue_bytes := bytes1, switch_pfc_orders := orders1
-      packets := ps2, pfc_service_probe := probe, summary := summary, observed_packets := observed, departures := departures
-      mechanism_transitions := mechanism } m p = HostArm.held { x with
+      packets := ps2, pfc_service_probe := probe, mechanism_transitions := mechanism } m p = HostArm.held { x with
       hosts := hs, switch_states := ss, switch_queue_bytes := bytes1, switch_pfc_orders := orders1, packets := ps
-      pfc_service_probe := probe, summary := summary, observed_packets := observed, departures := departures, mechanism_transitions := mechanism } m p :=
+      pfc_service_probe := probe, mechanism_transitions := mechanism } m p :=
     fun m p => HostArm.held_switch at3 final rfl fun _ _ => rfl
   refine ⟨_, _, .serve (i := i) (payload := payload) (e := e) (link := link) (target := t)
     (N := { f port.state_slot.val s3 with cursor := last.val })
@@ -428,7 +428,7 @@ theorem started_took {HPCC SPRAY : Bool} {policy : Policy} {x x1 x2 x3 y : Rust}
       timers := rfl, whole := rfl, net := rfl, paths := .of rfl rfl, calm := ⟨rfl, rfl, form⟩ }
     (by simp [row, lone, free]) picks waits F.fits ?_ F.stored F.named kept (sends _) novel
     (joins.trans (congrArg (fun t => joined parent t (plan s.next_origin_seq)) F.table)) source choice path
-    arrives departs rfl prior emit (fun m p => ?_) (fun on int hops dep => ?_)⟩
+    arrives departs rfl prior emit (fun m p => ?_) (fun on int hops dep => ?_) rfl⟩
   · change states2.val.mapIdx f = _
     rw [final, mapped_set, ports, List.set_set]
     have := M2.new
@@ -517,7 +517,7 @@ theorem serve_took {HPCC SPRAY : Bool} {policy : Policy} {x y : Rust}
     cases same run
     refine ⟨_, _, .idle (moved_of at' written (fun _ _ => rfl) (fun _ _ => rfl) (by rw [one]; rfl)
       real.single rfl rfl rfl rfl (.of rfl rfl) ⟨rfl, rfl, rfl⟩) (by simp [row, lone, free]) nothing ?_ rfl rfl
-      fun m p => HostArm.held_switch at' written rfl fun _ _ => by rw [one, lone]; rfl⟩
+      (fun m p => HostArm.held_switch at' written rfl fun _ _ => by rw [one, lone]; rfl) rfl⟩
     rw [shape]
     simp [row, lone, one, erase]
   | some v =>

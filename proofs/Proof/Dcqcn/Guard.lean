@@ -111,7 +111,7 @@ theorem tick_record_guarded (node : NodeId) (nc stop : U64) (parent : Event)
     ∃ res g' seq' sourced' rec',
       scalar.dcqcn.tick node nc stop true parent packet g seq sourced rec =
         ok (res, g', seq', sourced', rec') ∧
-      ∀ t, res = .Ok (some t) → ∃ x, rec' = some x ∧
+      ∀ t, res = .Ok t → ∃ x, rec' = some x ∧
         DcqcnEventLog.checkRow (guardRow (EventProof.key x.key) x.node.val x.flow.val
           (cfg d.controller.config) (record x) line) = .ok () := by
   have hv := h.config

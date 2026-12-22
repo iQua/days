@@ -83,9 +83,8 @@ theorem tick_composes (node : NodeId) (nc stop : U64) (full : Bool) (parent : Ev
       scalar.dcqcn.tick node nc stop full parent packet g seq sourced rec =
         ok (res, g', seq', sourced', rec') ∧
       match res with
-      | .Ok (some t) => SourceProof.Next packet d.rate g ∧
+      | .Ok t => SourceProof.Next packet d.rate g ∧
           Ticked node nc stop full parent packet g d seq sourced rec t g' seq' sourced' rec'
-      | .Ok none => False
       | .Err e => e = .GeneratorTimeOverflow packet.flow ∨ e = .PayloadSequenceOverflow node ∨
           e = .CounterOverflow node ∨
           ¬ SourceProof.Next packet d.rate g ∧ e = .InconsistentSourcePacket packet.flow packet.id := by

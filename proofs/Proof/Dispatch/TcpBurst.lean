@@ -166,26 +166,28 @@ end
 /-! ## The segments of a host -/
 
 /-- **What a call at a host with the senders `gs` does to the table of segments**: it keeps the order,
-    the bounds of the host's TCP flows, and the entries of all other flows. -/
-structure Notes (gs : List image.FlowGeneratorState) (l l' : TcpLedger.Table) : Prop where
+    the bounds of the host's TCP flows, and the entries of all other flows. It adds at most the packets `ps`. -/
+structure Notes (gs : List image.FlowGeneratorState) (l l' : TcpLedger.Table) (ps : List image.PacketDescriptor) : Prop where
   order : TcpLedger.Ordered l.entries → TcpLedger.Ordered l'.entries
   within : (∀ g ∈ gs, ∀ t, g.kind = .Tcp t → TcpLedger.Within g.flow t.total_bytes l) →
     ∀ g ∈ gs, ∀ t, g.kind = .Tcp t → TcpLedger.Within g.flow t.total_bytes l'
   aside : ∀ keep : event.FlowId → Bool, (∀ g ∈ gs, ∀ t, g.kind = .Tcp t → keep g.flow = false) →
     l'.entries.filter (keep ·.1) = l.entries.filter (keep ·.1)
+  adds : TcpLedger.Adds l l' ps
 
-theorem Notes.refl (gs : List image.FlowGeneratorState) (l : TcpLedger.Table) : Notes gs l l := ⟨id, id, fun _ _ => rfl⟩
+theorem Notes.refl (gs : List image.FlowGeneratorState) (l : TcpLedger.Table) (ps : List image.PacketDescriptor) : Notes gs l l ps :=
+  ⟨id, id, fun _ _ => rfl, .refl _ _⟩
 
 /-- `Notes` reads only the flow and the size of each sender. -/
-theorem Notes.fixed {gs gs' : List image.FlowGeneratorState} {l l' : TcpLedger.Table}
-    (fixed : gs'.map fixedOf = gs.map fixedOf) (N : Notes gs' l l') : Notes gs l l' := by
+theorem Notes.fixed {gs gs' : List image.FlowGeneratorState} {l l' : TcpLedger.Table} {ps : List image.PacketDescriptor}
+    (fixed : gs'.map fixedOf = gs.map fixedOf) (N : Notes gs' l l' ps) : Notes gs l l' ps := by
   have there : ∀ {old new : List image.FlowGeneratorState}, new.map fixedOf = old.map fixedOf → ∀ g ∈ old, ∀ t, g.kind = .Tcp t →
       ∃ g' ∈ new, ∃ t', g'.kind = .Tcp t' ∧ g'.flow = g.flow ∧ t'.total_bytes = t.total_bytes := by
     intro old new eq g mem t kind
     obtain ⟨g', mem', eq'⟩ := List.mem_map.mp (eq ▸ List.mem_map_of_mem mem)
     obtain ⟨t', kind', total⟩ := TcpCounts.same_total eq' kind
     exact ⟨g', mem', t', kind', congrArg Prod.fst eq', total⟩
-  refine ⟨N.order, fun old g mem t kind => ?_, fun keep off => N.aside keep fun g mem t kind => ?_⟩
+  refine ⟨N.order, fun old g mem t kind => ?_, fun keep off => N.aside keep fun g mem t kind => ?_, N.adds⟩
   · obtain ⟨g', mem', t', kind', flow, total⟩ := there fixed g mem t kind
     rw [← flow, ← total]
     refine N.within (fun g mem t kind => ?_) g' mem' t' kind'
@@ -195,9 +197,9 @@ theorem Notes.fixed {gs gs' : List image.FlowGeneratorState} {l l' : TcpLedger.T
   · obtain ⟨g', mem', t', kind', flow, _⟩ := there fixed.symm g mem t kind
     rw [← flow]; exact off g' mem' t' kind'
 
-theorem Notes.trans {gs : List image.FlowGeneratorState} {l m n : TcpLedger.Table} (one : Notes gs l m) (two : Notes gs m n) :
-    Notes gs l n :=
-  ⟨two.order ∘ one.order, two.within ∘ one.within, fun keep off => (two.aside keep off).trans (one.aside keep off)⟩
+theorem Notes.trans {gs : List image.FlowGeneratorState} {l m n : TcpLedger.Table} {ps qs : List image.PacketDescriptor} (one : Notes gs l m ps)
+    (two : Notes gs m n qs) : Notes gs l n (ps ++ qs) :=
+  ⟨two.order ∘ one.order, two.within ∘ one.within, fun keep off => (two.aside keep off).trans (one.aside keep off), one.adds.trans two.adds⟩
 
 /-- **The first window is recorded within its flow.** -/
 theorem _root_.DispatchProof.HostArm.Attempted.notes {SPRAY : Bool} {sel} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}
@@ -208,7 +210,7 @@ theorem _root_.DispatchProof.HostArm.Attempted.notes {SPRAY : Bool} {sel} {x y :
       blank out) (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries) (own : g.flow = flow) (counted : Counted sel g)
     {t : image.TcpGenerator} (kind : g.kind = .Tcp t)
     (sole : ∀ g1 ∈ h.generators.val, ∀ t1, g1.kind = .Tcp t1 → g1.flow = flow → t1.total_bytes = t.total_bytes) :
-    Notes h.generators.val x.tcp_sent_segments y.tcp_sent_segments := by
+    Notes h.generators.val x.tcp_sent_segments y.tcp_sent_segments plan.packets.val := by
   obtain rfl : choice = none := by
     have := A.chooses
     simp only [scalar.tcp.Request.START, scalar.tcp.select] at this
@@ -219,7 +221,7 @@ theorem _root_.DispatchProof.HostArm.Attempted.notes {SPRAY : Bool} {sel} {x y :
   obtain ⟨aside, order⟩ := TcpLedger.recorded_attempts sorted flows A.records
   have inside := TcpCounts.planned kind ((TcpCounts.counted_tcp kind).mp counted).1.within (fun _ _ is => by cases is) A.prepares
   rw [A.segments]
-  refine ⟨fun _ => order, fun old g1 mem t1 kind1 => ?_, fun keep off => aside keep ?_⟩
+  refine ⟨fun _ => order, fun old g1 mem t1 kind1 => ?_, fun keep off => aside keep ?_, by simpa [alloc.vec.Vec.deref] using TcpLedger.recorded_adds A.records⟩
   · by_cases same' : g1.flow = flow
     · have total := sole g1 mem t1 kind1 same'
       refine TcpLedger.recorded_within (old g1 mem t1 kind1) (fun p is => ?_) A.records
@@ -233,25 +235,35 @@ theorem _root_.DispatchProof.HostArm.Attempted.notes {SPRAY : Bool} {sel} {x y :
   · rw [← own]; exact off g (List.mem_of_getElem? A.generator) t kind
 
 /-- **The table stays within the flows of the run.** -/
-theorem Notes.segments {net : image.SimulationImage} {x : Completion.Rust} {l' : TcpLedger.Table} (still : Still net x)
+theorem Notes.segments {net : image.SimulationImage} {x : Completion.Rust} {l' : TcpLedger.Table} {ps : List image.PacketDescriptor} (still : Still net x)
     (single : Edges.Single net) {slot : Nat} {h : image.HostState} (host : (states x.hosts)[slot]? = some h)
-    (N : Notes h.generators.val x.tcp_sent_segments l') : Segments net l' := by
+    (N : Notes h.generators.val x.tcp_sent_segments l' ps) : Segments net l' := by
   have row : (senders x)[slot]? = some h.generators.val := by unfold senders; rw [List.getElem?_map, host]; rfl
   have within := N.within fun g mem t kind => by
     obtain ⟨i, here⟩ := List.mem_iff_getElem?.mp mem
     exact still.sent.mine still row here kind
-  refine ⟨N.order still.sent.order, fun e mem s inside => ?_⟩
-  by_cases own : ∃ g ∈ h.generators.val, (∃ t, g.kind = .Tcp t) ∧ e.1 = g.flow
-  · obtain ⟨g, is, ⟨t, kind⟩, eq⟩ := own
-    obtain ⟨i, here⟩ := List.mem_iff_getElem?.mp is
-    obtain ⟨full, ends⟩ := within g is t kind e mem eq s inside
-    exact ⟨full, eq ▸ Edges.reaches still single row here kind ends⟩
-  · classical
+  have old : ∀ e ∈ l'.entries, (¬∃ g ∈ h.generators.val, (∃ t, g.kind = .Tcp t) ∧ e.1 = g.flow) → e ∈ x.tcp_sent_segments.entries := by
+    classical
+    intro e mem own
     have was : e ∈ x.tcp_sent_segments.entries.filter
         fun e => decide (¬∃ g ∈ h.generators.val, (∃ t, g.kind = .Tcp t) ∧ e.1 = g.flow) := by
       rw [← N.aside (fun f => decide (¬∃ g ∈ h.generators.val, (∃ t, g.kind = .Tcp t) ∧ f = g.flow)) fun g is t kind => by
         simp only [decide_eq_false_iff_not, not_not]; exact ⟨g, is, ⟨t, kind⟩, rfl⟩]
       exact List.mem_filter.mpr ⟨mem, by simpa using own⟩
-    exact still.sent.within e (List.mem_filter.mp was).1 s inside
+    exact (List.mem_filter.mp was).1
+  refine ⟨N.order still.sent.order, fun e mem s inside => ?_, fun e mem some' => ?_⟩
+  swap
+  · by_cases own : ∃ g ∈ h.generators.val, (∃ t, g.kind = .Tcp t) ∧ e.1 = g.flow
+    · obtain ⟨g, is, _, eq⟩ := own
+      obtain ⟨i, here⟩ := List.mem_iff_getElem?.mp is
+      obtain ⟨s, inS, g₀, inG, same, _⟩ := Edges.source still row here
+      exact ⟨s, inS, g₀, inG, (congrArg Prod.fst same).trans eq.symm⟩
+    · exact still.sent.sender e (old e mem own) some'
+  by_cases own : ∃ g ∈ h.generators.val, (∃ t, g.kind = .Tcp t) ∧ e.1 = g.flow
+  · obtain ⟨g, is, ⟨t, kind⟩, eq⟩ := own
+    obtain ⟨i, here⟩ := List.mem_iff_getElem?.mp is
+    obtain ⟨full, ends⟩ := within g is t kind e mem eq s inside
+    exact ⟨full, eq ▸ Edges.reaches still single row here kind ends⟩
+  · exact still.sent.within e (old e mem own) s inside
 
 end DispatchProof.TcpBurst

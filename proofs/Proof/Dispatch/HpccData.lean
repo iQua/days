@@ -58,7 +58,7 @@ def hpccDataReplies (sent : Sent) (carried : Carried) : Replies (Role Kept)
       carried a.payload.val a.target.val = some hops ∧ input.privateState.rest.index = some i ∧
       first = settles input a { st with
         roce_receivers := some (rs.set position r'), received_packets := total, next_payload_seq := next
-        sourced_packets := sourced } wake (step.feedback.map (·, step.ready)) false (some hops) ∧
+        sourced_packets := sourced } wake (step.feedback.map (·, step.ready)) false (some hops) (ends := some .Delivered) ∧
       Arrived input.privateState.rest.net a.target a.key.time_ns st.roce_selective packet.flow
         (.Segment header.psn (core.convert.num.FromU64U32.from header.payload_bytes) step.advance) (boardAfter input first i) ms c ∧
       plan = withStarts first i c ms ∧ timer = none
@@ -132,6 +132,7 @@ theorem hpcc_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
       Taken x w node.state_slot.val packet s { s with
         tx_ready_pending := wake, next_payload_seq := next, sourced_packets := sourced, received_packets := total
         pfc := pfc, roce_receivers := some (rs.set position r'), stages := keptStages stages } (some { i with index := index }) ∧
+      Completion.Wrote [.arrived packet a.key .Delivered] x w ∧
       AnswerSent false w x1 node a blank mid (step.feedback.map (·, step.ready)) ∧
       scalar.host.TransitionState.activate_causes false x1 node a causes mid = ok (.Ok (), y, children) := by
   unfold scalar.host.TransitionState.host_hpcc_data_arrival at run
@@ -186,14 +187,16 @@ theorem hpcc_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
           ok (.Ok (), w) →
       Taken x w node.state_slot.val packet s { s with
         tx_ready_pending := wake, next_payload_seq := next, sourced_packets := sourced, received_packets := total
-        pfc := link', roce_receivers := some (rs.set position r'), stages := keptStages st } (some { i with index := index' }) := by
+        pfc := link', roce_receivers := some (rs.set position r'), stages := keptStages st } (some { i with index := index' }) ∧
+      Completion.Wrote [.arrived packet a.key .Delivered] x w := by
     intro link' w ends
     obtain ⟨hs, eq, kept, state⟩ := put st index' wake next sourced total link' (some (rs.set position r')) v.roce_selective
     rw [selective] at state
     rw [wrote] at ends
     have ends : scalar.host.TransitionState.deliver false { x with hosts := hs } node.id a packet .Delivered =
         ok (.Ok (), w) := eq ▸ ends
-    exact quiet (mark := some { i with index := index' }) store (.inl rfl) host ⟨hs, x.spray, x.mechanism_transitions, rfl⟩ kept state (.of rfl rfl) ends
+    exact ⟨quiet (mark := some { i with index := index' }) store (.inl rfl) host ⟨hs, x.spray, x.mechanism_transitions, rfl⟩ kept state (.of rfl rfl) ends,
+      (HostReply.delivered_wrote (x := { x with hosts := hs }) store (.inl rfl) ends).frame rfl rfl⟩
   cases answer : step.feedback with
   | none =>
     simp only [answer] at run
@@ -205,7 +208,7 @@ theorem hpcc_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     exact ⟨s, i, rs, position, receiver, r', count, step, total, next, sourced, wake, record.hops, link, st, index', causes', _, _, _,
       slot,       receivers ▸ has, facts.1, facts.2.1, facts.2.2.1, facts.2.2.2, mine,
-      ⟨by simp [answer], fun q other _ => others q other⟩, plain, progress, ended ends, by rw [answer]; exact ⟨rfl, rfl⟩, run⟩
+      ⟨by simp [answer], fun q other _ => others q other⟩, plain, progress, (ended ends).1, (ended ends).2, by rw [answer]; exact ⟨rfl, rfl⟩, run⟩
   | some reply =>
     simp only [answer] at run
     obtain ⟨⟨r4, link'⟩, give, run⟩ := bound run
@@ -229,7 +232,7 @@ theorem hpcc_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     refine ⟨s, i, rs, position, receiver, r', count, step, total, next, sourced, wake, record.hops, link', st, index', causes', w, _, _,
       slot,       receivers ▸ has, facts.1, facts.2.1, facts.2.2.1, facts.2.2.2, mine, ⟨?_, fun q other differs => ?_⟩,
-      plain'.trans plain, progress, ended ends, by rw [answer]; exact ⟨_, send⟩, run⟩
+      plain'.trans plain, progress, (ended ends).1, (ended ends).2, by rw [answer]; exact ⟨_, send⟩, run⟩
     · intro q is
       obtain rfl : reply.id.val = q := by simpa [answer] using is
       exact new
@@ -329,7 +332,7 @@ theorem hpcc_data
   obtain ⟨e, header, stored, data⟩ := case
   obtain ⟨⟨f, target, here⟩, ran⟩ := hpcc_data_routed real.store stored data ran
   obtain ⟨t, i, rs, position, receiver, r', count, step, total, next, sourced, wake, hops, pfc, stages, index, causes, w, x1, mid, slot,
-    has, found, at', nodes, receive, brings, moves, plain, counts, T, sent, act⟩ := hpcc_data_does real.whole real.store ran
+    has, found, at', nodes, receive, brings, moves, plain, counts, T, booked, sent, act⟩ := hpcc_data_does real.whole real.store ran
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   rw [named] at brings moves
   have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
@@ -361,9 +364,10 @@ theorem hpcc_data
       rw [set_view at' (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size])]
   have pfc' : Moves t.pfc pfc a.payload.val ((step.feedback.map (·, step.ready)).map (·.1.id.val)) (some hops) := by
     cases answer : step.feedback <;> (rw [answer] at moves; exact moves)
-  refine received (SPRAY := false) (t₀ := s₁) (hops := some hops) (echoes := false) owned ids distinct listed returns begin'
+  refine received (SPRAY := false) (ends := some .Delivered) (t₀ := s₁) (hops := some hops) (echoes := false) owned ids distinct listed returns begin'
     (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T sent act empty other target here named
     ?_ ?_ ⟨rfl, rfl, rfl, rfl⟩ hears pfc' ?_
+    (logged := by exact ⟨e, stored, booked⟩)
   · cases answer : step.feedback with
     | none => rw [answer] at shape; exact shape
     | some reply =>

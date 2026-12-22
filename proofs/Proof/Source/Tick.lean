@@ -71,9 +71,8 @@ theorem rate_composes (node : NodeId) (nc stop : U64) (parent : Event) (packet :
     ∃ res g' seq' sourced',
       source.rate node nc stop parent packet g seq sourced = ok (res, g', seq', sourced') ∧
       match res with
-      | .Ok (some t) => Next packet r g ∧
+      | .Ok t => Next packet r g ∧
           Composed node nc stop parent packet g r seq sourced t g' seq' sourced'
-      | .Ok none => False
       | .Err e => e = .GeneratorTimeOverflow packet.flow ∨ e = .PayloadSequenceOverflow node ∨
           e = .CounterOverflow node ∨
           ¬ Next packet r g ∧ e = .InconsistentSourcePacket packet.flow packet.id := by

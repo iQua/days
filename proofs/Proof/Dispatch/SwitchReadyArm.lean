@@ -1,4 +1,5 @@
 import Proof.Dispatch.SwitchTook
+import Proof.Dispatch.ServeResides
 import Proof.Dispatch.HostArm
 import Proof.Dispatch.CreditChoice
 
@@ -55,6 +56,10 @@ theorem Took.free (T : Took sentBits HPCC SPRAY policy x y node parent before ou
   | idle _ free => exact free
   | serve _ free => exact free
 
+/-- The start of a service records nothing. -/
+theorem Took.silent (T : Took sentBits HPCC SPRAY policy x y node parent before out slot R N) : ledger y = ledger x := by
+  cases T <;> assumption
+
 /-- A switch row is decoded from the state of its slot. -/
 theorem row_of (at' : ((hostStorage sentBits).rows x .switch)[slot]? = some R) :
     ∃ s, R = row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s := by
@@ -78,7 +83,7 @@ def Added (policy : Policy) (x y : Rust) (node : image.NodeDescriptor) (parent :
 /-- What the call did to one packet of the store. -/
 theorem Took.entry (T : Took sentBits HPCC SPRAY policy x y node parent before out slot R N) (p : Nat) :
     Added policy x y node parent R p ∨ packets y p = packets x p ∧ N.busy ≠ some p ∨
-      p ∈ R.queue ∧ ∃ e, packets x p = some e ∧ packets y p =
+      (p ∈ R.queue ∧ N.busy = some p) ∧ ∃ e, packets x p = some e ∧ packets y p =
         some { e with resident := { e.resident with transmitters := e.resident.transmitters + 1 } } := by
   cases T with
   | idle _ free _ after same =>
@@ -87,7 +92,7 @@ theorem Took.entry (T : Took sentBits HPCC SPRAY policy x y node parent before o
   | @serve i payload e link target arrival departure first cursor last way mid frame
       moved _ _ at' _ after stored _ _ sends novel table source _ path _ _ started =>
     have old : (∀ f ∈ frame, p ≠ f.1.event.payload.val) → packets y p = packets x p ∧ N.busy ≠ some p ∨
-        p ∈ R.queue ∧ ∃ e, packets x p = some e ∧ packets y p =
+        (p ∈ R.queue ∧ N.busy = some p) ∧ ∃ e, packets x p = some e ∧ packets y p =
           some { e with resident := { e.resident with transmitters := e.resident.transmitters + 1 } } := by
       intro other
       have : packets y p = if p = payload.val then
@@ -99,7 +104,7 @@ theorem Took.entry (T : Took sentBits HPCC SPRAY policy x y node parent before o
         | some f => exact ite_eq_right (other f rfl)
       by_cases here : p = payload.val
       · subst here
-        exact .inr ⟨List.mem_of_getElem? at', e, stored, by rw [this, ite_eq_left rfl]⟩
+        exact .inr ⟨⟨List.mem_of_getElem? at', by rw [after]⟩, e, stored, by rw [this, ite_eq_left rfl]⟩
       · exact .inl ⟨by rw [this, ite_eq_right here], by rw [after]; simpa using Ne.symm here⟩
     cases frame with
     | none => exact .inr (old (by simp))
@@ -166,7 +171,7 @@ theorem Took.real (T : Took sentBits HPCC SPRAY policy x y node parent before ou
       exact apart p new k r inside (List.mem_append_right _ (by simpa using at'))
     simp only [serving]
     exact Nat.add_eq_zero_iff.mpr ⟨away .host, away .switch⟩
-  refine ⟨M.whole.trans real.whole, M.single, ?_, ?_, ?_⟩
+  refine ⟨M.whole.trans real.whole, M.single, ?_, ?_, ?_, ?_⟩
   · cases T with
     | idle _ _ _ _ same => rw [same]; exact real.store
     | serve _ _ _ _ _ _ _ _ store => exact store
@@ -181,14 +186,16 @@ theorem Took.real (T : Took sentBits HPCC SPRAY policy x y node parent before ou
         serving (hostStorage sentBits) x p + if N.busy = some p then 1 else 0 := by
       simp only [serving, hostRows, M.new]; omega
     rw [more]
-    rcases T.entry p with new | ⟨same, idle⟩ | ⟨_, e, was, now⟩
+    rcases T.entry p with new | ⟨same, idle⟩ | ⟨⟨_, serves⟩, e, was, now⟩
     · obtain ⟨zero, idle⟩ := none' p new
+      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, now, _⟩ := new
+      obtain rfl := Option.some.inj (stored'.symm.trans now)
       simp [zero, idle]
     · rw [ite_eq_right idle]; exact real.counted p e' (same ▸ stored')
     · obtain rfl := Option.some.inj (stored'.symm.trans now)
       have := real.counted p e was
-      change _ ≤ e.resident.transmitters + 1
-      split <;> omega
+      change _ = e.resident.transmitters + 1
+      rw [ite_eq_left serves]; omega
   · intro p e' stored' gone k r mem
     rcases T.entry p with new | old
     · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, now, _⟩ := new
@@ -207,6 +214,14 @@ theorem Took.real (T : Took sentBits HPCC SPRAY policy x y node parent before ou
       rcases List.mem_or_eq_of_mem_set mem with old' | rfl
       · exact real.idle p e was gone .switch r old'
       · exact fun waits => real.idle p e was gone .switch _ oldRow (T.shorter p waits)
+  · intro p e' stored' gone
+    rcases T.entry p with new | ⟨same, _⟩ | ⟨_, e, was, now⟩
+    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, now, _⟩ := new
+      obtain rfl := Option.some.inj (stored'.symm.trans now)
+      cases gone
+    · exact real.leaves p e' (same ▸ stored') gone
+    · obtain rfl := Option.some.inj (stored'.symm.trans now)
+      exact Nat.succ_pos _
 
 /-! ## The arm -/
 
@@ -385,6 +400,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
   have sends := run.sent here call'
   have given := run.hands here call'
   have made := run.made here call'
+  have begun := fun {seq rows req r} => run.begun (seq := seq) (rows := rows) (req := req) (r := r) here call'
   have stays := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) here call'
   obtain ⟨timeless, range, real, fine, sound, on, ticking, issued, lining, trace⟩ := sync.valid
   have shape : handler .SwitchTxReady = (.switch, .txReady) := rfl
@@ -598,7 +614,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       ∃ seq rows req r, Shown buf image (Serves image (portOf HPCC fix policy other)) fix.marks before x shown mid
         .SwitchTxReady a children seq rows req r := by
     intro seq rows r body started batch marked written advanced good' clock' behind' lined' forwards joins joins' alive recorded
-    refine ⟨seq, rows, none, r, ⟨body, started, batch, marked, ?_, ?_, ?_, ?_⟩⟩
+    refine ⟨seq, rows, none, r, ⟨body, started, batch, marked, ?_, ?_, ?_, ?_, fun sees => ?_⟩⟩
     · rw [held]
       change shown.superseded_timers.val = x.superseded_timers.val ++ []
       rw [M.timers, List.append_nil]
@@ -636,19 +652,23 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
           rw [← eq]; exact .inl (unissued mod div.ge)
       have quiet : HostArm.Quiet x shown := quiet_rows M.hosts (HostArm.switches_kept (.inr ⟨_, _, _, M.new, M.old, wired'⟩)) M.calm
       have still := run.still trace
+      have kept : ∀ p t, (reads (H := H) SPRAY net fits payloads).identity shown p = some t →
+          (reads (H := H) SPRAY net fits payloads).identity x p = some t ∨
+            p % image.nodes.length = mid.id ∧ counters payloads (before.localState mid) ≤ p / image.nodes.length ∧
+              p / image.nodes.length < counters payloads r.nextState ∧ fits t := by
+        intro p t now
+        obtain ⟨e', stored, rfl⟩ := Option.map_eq_some_iff.mp now
+        by_cases new : Added policy x shown n a R p
+        · obtain ⟨mod, div⟩ := numbered new
+          obtain ⟨_, _, _, low⟩ := joins' p new
+          obtain ⟨i, first, f, d, packet, way, link, target, _, sent, _, _, entered, source, path⟩ := new
+          obtain rfl := Option.some.inj (stored.symm.trans entered)
+          exact .inr ⟨mod, by rw [counts, div], by rw [cursorR]; exact low, (allowed sent source path).fits⟩
+        · obtain ⟨e, before', alike⟩ := T.same new e' stored
+          exact .inl (Option.map_eq_some_iff.mpr ⟨e, before', alike.facts.symm⟩)
       have stores : Stores image (reads SPRAY net fits payloads) x shown before mid (project fix.marks a) r :=
         { grows := grows
-          kept := by
-            intro p t now
-            obtain ⟨e', stored, rfl⟩ := Option.map_eq_some_iff.mp now
-            by_cases new : Added policy x shown n a R p
-            · obtain ⟨mod, div⟩ := numbered new
-              obtain ⟨_, _, _, low⟩ := joins' p new
-              obtain ⟨i, first, f, d, packet, way, link, target, _, sent, _, _, entered, source, path⟩ := new
-              obtain rfl := Option.some.inj (stored.symm.trans entered)
-              exact .inr ⟨mod, by change counters payloads (before.localState mid) ≤ _; rw [counts, div], by change _ < counters payloads r.nextState; rw [cursorR]; exact low, (allowed sent source path).fits⟩
-            · obtain ⟨e, before', alike⟩ := T.same new e' stored
-              exact .inl (Option.map_eq_some_iff.mpr ⟨e, before', alike.facts.symm⟩)
+          kept := kept
           still := still.quiet M.net M.paths quiet
           chosen := by
             intro p w chose stored
@@ -671,7 +691,11 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
             · exact .inl (T.content new)
           sends := alive
           carries := fun c inside timer => absurd timer.1 (body.untimed c inside)
-          flies := body.flies }
+          flies := body.flies
+          resides := body.resides (fun p other => T.content fun new => by
+              obtain ⟨f, is, eq, _⟩ := joins' p new
+              exact other f.wire (body.frames is) eq.symm) alive
+            (logs_kept (r := r) (SPRAY := SPRAY) (net := net) (fits := fits) mem quiet.calm.ledger kept) }
       rw [rest']
       refine ⟨stateN.range range, real', ?_, ?_, on', ?_, issued', lining.step lined',
         stays body (started.trans counter) batch marked
@@ -684,6 +708,22 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         · exact good'
       · exact sound.step wf.1 ids mem live.1 owner wire.wire keeps
       · exact ticking.step wf.1 mem live.1 (least_first live) ⟨clock', behind', body.later⟩
+    · -- The call records nothing. A control packet is new, and has no CE bit.
+      have none' : r.observedPackets = [] := congrArg Ledger.Notes.packets body.silent
+      refine Reports.step sees wf (.of (es := []) body.silent.symm) (.silent T.silent)
+        (fun p e' now => .inr (.inr ⟨fun _ q mem => (by rw [none'] at mem; cases mem), ?_⟩)) fun c inside done e' now => ?_
+      · rcases T.entry p with new | ⟨same, _⟩ | ⟨_, e, was, now'⟩
+        · obtain ⟨mod, div⟩ := numbered new
+          have free := unissued_free wf sound issued (unissued mod div.ge)
+          obtain ⟨_, _, _, _, _, _, _, _, _, sent, _, _, entered, source, path⟩ := new
+          obtain rfl := Option.some.inj (now.symm.trans entered)
+          exact .inr ⟨(allowed sent source path).bit, free⟩
+        · exact .inl ⟨e', same ▸ now, rfl⟩
+        · obtain rfl := Option.some.inj (now.symm.trans now')
+          exact .inl ⟨e, was, rfl⟩
+      · refine .trans ?_ (begun body (started.trans counter) batch marked c inside done)
+        change _ = (packets shown c.payload).any _
+        rw [now]; rfl
   have T' := T
   cases T with
   | idle _ _ nothing after same none' quietly =>

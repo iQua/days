@@ -24,15 +24,15 @@ variable {sentBits : SentBits}
 
 /-- **The step of the source**, without a trace record. -/
 def SourceSteps (net : image.SimulationImage) (a : Raw) (d : image.PacketDescriptor) (g : image.FlowGeneratorState)
-    (next sourced : U64) (o : Option Decision) (g' : image.FlowGeneratorState) (seq total : U64) : scalar.TickSource → Prop
+    (next sourced : U64) (o : Decision) (g' : image.FlowGeneratorState) (seq total : U64) : scalar.TickSource → Prop
   | .Compute => False
   | .Dcqcn => ∃ count t, count.val = net.nodes.val.length ∧ scalar.dcqcn.tick a.target count net.stop_time_ns false a d g next sourced none =
-      ok (.Ok t, g', seq, total, none) ∧ o = t.map dcqcnTick
+      ok (.Ok t, g', seq, total, none) ∧ o = dcqcnTick t
   | .Rate => ∃ count t, count.val = net.nodes.val.length ∧ scalar.source.rate a.target count net.stop_time_ns a d g next sourced =
-      ok (.Ok t, g', seq, total) ∧ o = t.map rateTick
+      ok (.Ok t, g', seq, total) ∧ o = rateTick t
 
 theorem SourceSteps.once {net : image.SimulationImage} {a : Raw} {d : image.PacketDescriptor} {g g1 g2 : image.FlowGeneratorState}
-    {next sourced seq1 seq2 total1 total2 : U64} {o1 o2 : Option Decision} {source : scalar.TickSource}
+    {next sourced seq1 seq2 total1 total2 : U64} {o1 o2 : Decision} {source : scalar.TickSource}
     (one : SourceSteps net a d g next sourced o1 g1 seq1 total1 source) (two : SourceSteps net a d g next sourced o2 g2 seq2 total2 source) :
     o1 = o2 ∧ g1 = g2 ∧ seq1 = seq2 ∧ total1 = total2 := by
   cases source with
@@ -55,9 +55,9 @@ theorem SourceSteps.once {net : image.SimulationImage} {a : Raw} {d : image.Pack
     exact ⟨rfl, rfl, rfl, rfl⟩
 
 theorem SourceSteps.stepped {net : image.SimulationImage} {a : Raw} {d : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
-    {next sourced seq total : U64} {o : Option Decision} {source : scalar.TickSource}
+    {next sourced seq total : U64} {o : Decision} {source : scalar.TickSource}
     (steps : SourceSteps net a d g next sourced o g' seq total source) :
-    ∃ count, count.val = net.nodes.val.length ∧ Stepped a.target count next seq sourced total d g g' o := by
+    ∃ count, count.val = net.nodes.val.length ∧ Stepped a.target count next seq d g g' o := by
   cases source with
   | Compute => exact steps.elim
   | Dcqcn =>
@@ -69,7 +69,7 @@ theorem SourceSteps.stepped {net : image.SimulationImage} {a : Raw} {d : image.P
 
 theorem rate_whole {node : event.NodeId} {count stop next sourced : U64} {a : event.Event} {d : image.PacketDescriptor}
     {g : image.FlowGeneratorState} {r : image.RateGenerator} (kind : g.kind = .Rate r) :
-    Holds (scalar.source.rate node count stop a d g next sourced) fun res => ∀ o, res.1 = .Ok (some o) →
+    Holds (scalar.source.rate node count stop a d g next sourced) fun res => ∀ o, res.1 = .Ok o →
       d.size_bytes.val = min r.packet_size_bytes.val (r.total_bytes.val - g.bytes_emitted.val) := by
   unfold scalar.source.rate
   rw [kind]
@@ -82,7 +82,7 @@ theorem rate_whole {node : event.NodeId} {count stop next sourced : U64} {a : ev
 theorem dcqcn_whole {node : event.NodeId} {count stop next sourced : U64} {full : Bool} {a : event.Event}
     {d : image.PacketDescriptor} {g : image.FlowGeneratorState} {record : Option dcqcn.DcqcnTransitionRecord}
     {s : image.DcqcnGenerator} (kind : g.kind = .Dcqcn s) :
-    Holds (scalar.dcqcn.tick node count stop full a d g next sourced record) fun res => ∀ o, res.1 = .Ok (some o) →
+    Holds (scalar.dcqcn.tick node count stop full a d g next sourced record) fun res => ∀ o, res.1 = .Ok o →
       d.size_bytes.val = min s.rate.packet_size_bytes.val (s.rate.total_bytes.val - g.bytes_emitted.val) := by
   unfold scalar.dcqcn.tick
   rw [kind]
@@ -94,32 +94,21 @@ theorem dcqcn_whole {node : event.NodeId} {count stop next sourced : U64} {full 
 
 /-- **The new packet of a source's tick** is of a sender that is not done, and has the size of its place. -/
 theorem SourceSteps.new {net : image.SimulationImage} {a : Raw} {d f : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
-    {next sourced seq total : U64} {o : Option Decision} {source : scalar.TickSource} {sel}
+    {next sourced seq total : U64} {o : Decision} {source : scalar.TickSource} {sel}
     (steps : SourceSteps net a d g next sourced o g' seq total source) (counted : Counted sel g)
-    (fresh : (settled o).2.2.1 = some f) : ¬Idle g ∧ Edges.Made (fixedOf g).2 f := by
+    (fresh : o.2.2.1 = some f) : ¬Idle g ∧ Edges.Made (fixedOf g).2 f := by
   obtain ⟨_, _, stepped⟩ := steps.stepped
-  cases stepped with
-  | stale => cases fresh
-  | step _ _ live =>
-  refine ⟨live, ?_⟩
+  refine ⟨stepped.live, ?_⟩
   cases source with
   | Compute => exact steps.elim
   | Rate =>
-    obtain ⟨count, t, _, run, is⟩ := steps
-    cases t with
-    | none => cases is
-    | some t =>
-    cases is
+    obtain ⟨count, t, _, run, rfl⟩ := steps
     refine Edges.rate_new run fresh fun r kind => ⟨?_, rate_whole kind _ run _ rfl⟩
     unfold Counted at counted
     rw [kind] at counted
     exact counted
   | Dcqcn =>
-    obtain ⟨count, t, _, run, is⟩ := steps
-    cases t with
-    | none => cases is
-    | some t =>
-    cases is
+    obtain ⟨count, t, _, run, rfl⟩ := steps
     refine Edges.dcqcn_new run fresh fun s kind => ⟨?_, dcqcn_whole kind _ run _ rfl⟩
     unfold Counted at counted
     rw [kind] at counted
@@ -135,43 +124,43 @@ def New (y : Rust) (h : image.HostState) (b : Born) : Prop :=
 def SourceTicks (d : image.PacketDescriptor) (k : Kept) (free : Bool) (a : Raw) (own : Option image.PacketDescriptor)
     (b : Born) : Prop :=
   ∃ source position g o g' seq total,
-    k.owned d.flow (some (source, position)) ∧ k.state.generators.val[position.val]? = some g ∧
+    k.owned d.flow (source, position) ∧ k.state.generators.val[position.val]? = some g ∧
     SourceSteps k.net a d g k.state.next_payload_seq k.state.sourced_packets o g' seq total source ∧
-    own = (if (settled o).1 then some d else none) ∧
+    own = (if o.1 then some d else none) ∧
     b = ⟨{ k.state with
              generators := k.state.generators.set position g', next_payload_seq := seq, sourced_packets := total },
-          k.segments, [], (settled o).2.2.1.toList.map (·.id.val),
-          (next a.target (settled o).2.1).toList ++ readyOps a free own⟩
+          k.segments, [], o.2.2.1.toList.map (·.id.val),
+          (next a.target o.2.1).toList ++ readyOps a free own⟩
 
 theorem SourceTicks.once {d : image.PacketDescriptor} {k : Kept} {free : Bool} {a : Raw} {own own' : Option image.PacketDescriptor}
     {b b' : Born} (one : SourceTicks d k free a own b) (two : SourceTicks d k free a own' b') : own = own' ∧ b = b' := by
   obtain ⟨_, _, _, _, _, _, _, owner, at', step, rfl, rfl⟩ := one
   obtain ⟨_, _, _, _, _, _, _, owner', at'', step', rfl, rfl⟩ := two
   have := Kept.owned_once owner owner'
-  simp only [Option.some.injEq, Prod.mk.injEq] at this
+  simp only [Prod.mk.injEq] at this
   obtain ⟨rfl, rfl⟩ := this
   obtain rfl := Option.some.inj (at'.symm.trans at'')
   obtain ⟨rfl, rfl, rfl, rfl⟩ := step.once step'
   exact ⟨rfl, rfl⟩
 
 /-- A tick makes a new packet only if it sends the one that it has. -/
-private theorem sends_first {node : event.NodeId} {count next seq sourced total : U64} {d f : image.PacketDescriptor}
-    {g g' : image.FlowGeneratorState} {o : Option Decision} (stepped : Stepped node count next seq sourced total d g g' o)
-    (fresh : (settled o).2.2.1 = some f) : (settled o).1 = true := by
-  cases stepped with
-  | stale => cases fresh
-  | step follows =>
-    cases follows with
-    | sent is => subst is; rfl
-    | waits => cases fresh
-    | ends => cases fresh
+private theorem sends_first {node : event.NodeId} {count next seq : U64} {d f : image.PacketDescriptor}
+    {g g' : image.FlowGeneratorState} {o : Decision} (stepped : Stepped node count next seq d g g' o)
+    (fresh : o.2.2.1 = some f) : o.1 = true := by
+  obtain ⟨emitted, after, new, terminal⟩ := o
+  have follows := stepped.follows
+  dsimp only at follows
+  cases follows with
+  | sent => rfl
+  | waits => cases fresh
+  | ends => cases fresh
 
 /-- What a shipped handler leaves: the host part, then the packets. -/
 def Handled (SPRAY : Bool) (x y : Rust) (t : scalar.HostTables) (node : image.NodeDescriptor) (a : Raw) (d : image.PacketDescriptor)
     (source : scalar.TickSource) (position : Usize) (look : Look) (before out : Children) : Prop :=
   ∃ z o, Hosted x z t node a d position look before out
-      (fun _ h g g' seq total => SourceSteps x.image a d g h.next_payload_seq h.sourced_packets o g' seq total source) (settled o) ∧
-    SourceTick.Kept SPRAY z y a d (settled o)
+      (fun _ h g g' seq total => SourceSteps x.image a d g h.next_payload_seq h.sourced_packets o g' seq total source) o ∧
+    SourceTick.Kept SPRAY z y a d o
 
 theorem dcqcn_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {d : image.PacketDescriptor} {position : Usize}
     {before out : Children} {t : scalar.HostTables} {look : Look}
@@ -181,28 +170,26 @@ theorem dcqcn_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
     Handled SPRAY x y t node a d .Dcqcn position look before out := by
   have host : ∀ {z record tick}, scalar.host.TransitionState.dcqcn_tick x node a d position none before = ok (.Ok tick, z, record, out) →
       SourceTick.Inv z.packets ∧ Hosted x z t node a d position look before out
-        (fun _ h g g' seq total => SourceSteps x.image a d g h.next_payload_seq h.sourced_packets (tick.map dcqcnTick) g' seq total .Dcqcn)
-        (settled (tick.map dcqcnTick)) := by
+        (fun _ h g g' seq total => SourceSteps x.image a d g h.next_payload_seq h.sourced_packets (dcqcnTick tick) g' seq total .Dcqcn)
+        (dcqcnTick tick) := by
     intro z record tick ran
     obtain ⟨h, h', g, g', count, seq, total, port, hostAt, at', size, ⟨full, ticked⟩, went, stored, moved⟩ :=
       dcqcn_hosted whole table owner reads ran
     refine ⟨?_, h, h', g, g', count, seq, total, port, hostAt, at', size, ⟨count, tick, size, ?_, rfl⟩, went, stored, moved⟩
     · obtain ⟨_, rfl, _⟩ := moved; exact inv
     · rw [← owner]; exact dcqcn_quiet _ ticked _ rfl
-  obtain ⟨z, record, ran | ⟨tick, w, ran, noted, store⟩⟩ := dcqcn_handled run
-  · obtain ⟨inv', hosted⟩ := host ran
-    exact ⟨y, _, hosted, .stale inv'⟩
-  · obtain ⟨inv', hosted⟩ := host ran
-    have packets := noted.packets
-    have first : ∀ f, tick.fresh = some f → tick.emitted = true := by
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, steps, _⟩ := hosted
-      obtain ⟨_, _, stepped⟩ := steps.stepped
-      exact fun _ is => sends_first stepped is
-    obtain ⟨⟨ps, sprayer, rest⟩, kept, settles, mid, token, enters⟩ := stored_tick (by rw [packets]; exact inv') first store
-    refine ⟨z, _, hosted, ⟨ps, sprayer, ?_⟩, kept, ?_, mid, ?_, enters⟩
-    · obtain ⟨_, _, _, _, rfl⟩ := noted; exact .trans ⟨_, _, _, _, rfl⟩ rest
-    · obtain ⟨_, _, _, _, rfl⟩ := noted; exact Settles.before (emitted := tick.emitted) settles rfl rfl rfl
-    · unfold SourceTick.entries at token; rw [packets] at token; exact token
+  obtain ⟨z, record, tick, w, ran, noted, store⟩ := dcqcn_handled run
+  obtain ⟨inv', hosted⟩ := host ran
+  have packets := noted.recorded.packets
+  have first : ∀ f, tick.fresh = some f → tick.emitted = true := by
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, steps, _⟩ := hosted
+    obtain ⟨_, _, stepped⟩ := steps.stepped
+    exact fun _ is => sends_first stepped is
+  obtain ⟨⟨ps, sprayer, rest⟩, books, kept, settles, mid, token, enters⟩ := stored_tick (by rw [packets]; exact inv') first store
+  refine ⟨z, _, hosted, ⟨ps, sprayer, ?_⟩, books.frame noted.ledger rfl, kept, ?_, mid, ?_, enters⟩
+  · obtain ⟨_, rfl⟩ := noted; exact .trans ⟨_, _, _, _, rfl⟩ rest
+  · obtain ⟨_, rfl⟩ := noted; exact Settles.before (emitted := tick.emitted) settles rfl rfl rfl
+  · unfold SourceTick.entries at token; rw [packets] at token; exact token
 
 theorem rate_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {d : image.PacketDescriptor} {position : Usize}
     {before out : Children} {t : scalar.HostTables} {look : Look}
@@ -222,32 +209,30 @@ theorem rate_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a :
     rate_hosted whole table owner reads ran
   have inv' : SourceTick.Inv z.packets := by obtain ⟨_, rfl, _⟩ := moved; exact inv
   have hosted : Hosted x z t node a d position look before all
-      (fun _ h g g' seq total => SourceSteps x.image a d g h.next_payload_seq h.sourced_packets (tick.map rateTick) g' seq total .Rate)
-      (settled (tick.map rateTick)) :=
+      (fun _ h g g' seq total => SourceSteps x.image a d g h.next_payload_seq h.sourced_packets (rateTick tick) g' seq total .Rate)
+      (rateTick tick) :=
     ⟨h, h', g, g', count, seq, total, port, hostAt, at', size, ⟨count, tick, size, by rw [← owner]; exact ticked, rfl⟩, went, stored, moved⟩
-  cases tick with
-  | none => cases same run; exact ⟨y, _, hosted, .stale inv'⟩
-  | some tick =>
-    obtain ⟨full, _, run⟩ := bound run
-    obtain ⟨⟨v, tick'⟩, noted, run⟩ := bound run
-    have eq : tick' = tick := by
-      cases full with
-      | true => simp only [ite_true] at noted; obtain ⟨_, _, noted⟩ := bound noted; cases same noted; rfl
-      | false => simp only [Bool.false_eq_true, ite_false] at noted; cases same noted; rfl
-    rw [eq] at run
-    have first : ∀ f, tick.fresh = some f → tick.emitted = true := by
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, steps, _⟩ := hosted
-      obtain ⟨_, _, stepped⟩ := steps.stepped
-      exact fun _ is => sends_first stepped is
-    obtain ⟨⟨r1, w⟩, store, run⟩ := bound run
-    cases same run
-    obtain ⟨⟨ps, sprayer, rest⟩, kept, settles, mid, token, enters⟩ := stored_tick (w := { z with mechanism_transitions := v }) (by exact inv') first store
-    exact ⟨z, _, hosted, ⟨ps, sprayer, .trans ⟨_, _, _, _, rfl⟩ rest⟩, kept, Settles.before (emitted := tick.emitted) settles rfl rfl rfl, mid, token, enters⟩
+  obtain ⟨full, _, run⟩ := bound run
+  obtain ⟨⟨v, tick'⟩, noted, run⟩ := bound run
+  have eq : tick' = tick := by
+    cases full with
+    | true => simp only [ite_true] at noted; obtain ⟨_, _, noted⟩ := bound noted; cases same noted; rfl
+    | false => simp only [Bool.false_eq_true, ite_false] at noted; cases same noted; rfl
+  rw [eq] at run
+  have first : ∀ f, tick.fresh = some f → tick.emitted = true := by
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, steps, _⟩ := hosted
+    obtain ⟨_, _, stepped⟩ := steps.stepped
+    exact fun _ is => sends_first stepped is
+  obtain ⟨⟨r1, w⟩, store, run⟩ := bound run
+  cases same run
+  obtain ⟨⟨ps, sprayer, rest⟩, books, kept, settles, mid, token, enters⟩ := stored_tick (w := { z with mechanism_transitions := v }) (by exact inv') first store
+  exact ⟨z, _, hosted, ⟨ps, sprayer, .trans ⟨_, _, _, _, rfl⟩ rest⟩, books.frame rfl rfl, kept, Settles.before (emitted := tick.emitted) settles rfl rfl rfl, mid, token, enters⟩
 
 /-- What a drop leaves of the packet itself. -/
 theorem drop_leaves {m m' : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)} {p : Nat} {wait : Bool}
     (run : StoreSpec.drop m p wait = .ok m') : ∃ e, m p = some e ∧ (∀ q, q ≠ p → m' q = m q) ∧
-      ∀ e', m' p = some e' → e'.descriptor = e.descriptor ∧ e'.resident.transmitters = e.resident.transmitters := by
+      ∀ e', m' p = some e' → e'.descriptor = e.descriptor ∧ e'.resident.transmitters = e.resident.transmitters ∧
+        0 < e'.resident.transmitters ∧ e'.resident.terminal = true := by
   unfold StoreSpec.drop at run
   split at run
   · cases run
@@ -260,8 +245,12 @@ theorem drop_leaves {m m' : StoreSpec.Map (StoreSpec.Entry image.PacketDescripto
     · unfold StoreSpec.settle at now
       split at now
       · simp [StoreSpec.Map.erase] at now
-      · simp only [StoreSpec.Map.put, ite_true, Option.some.injEq] at now
-        subst now; exact ⟨rfl, rfl⟩
+      · rename_i kept
+        simp only [StoreSpec.Map.put, ite_true, Option.some.injEq] at now
+        subst now
+        refine ⟨rfl, rfl, Nat.pos_of_ne_zero fun free => kept ?_, rfl⟩
+        have free : e.resident.transmitters = 0 := free
+        simp [QueueSpec.Resident.released, QueueSpec.Resident.drop, free]
 
 /-- What the packets are after a tick: the packet of the tick is `p`. -/
 private theorem changes {m mid m' : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)} {p : Nat} {time : U64}
@@ -272,7 +261,9 @@ private theorem changes {m mid m' : StoreSpec.Map (StoreSpec.Entry image.PacketD
     (∀ f, fresh = some f → m f.id.val = none ∧ f.id.val ≠ p ∧ m' f.id.val = some ⟨f, none, ⟨0, false⟩⟩) ∧
     (emitted = true → m' p = some { e with sourceTime := some time.val }) ∧
     (emitted = false → terminal = false → m' p = m p) ∧
-    (emitted = false → ∀ e', m' p = some e' → e'.descriptor = e.descriptor ∧ e'.resident.transmitters = e.resident.transmitters) := by
+    (emitted = false → terminal = true → ∀ e', m' p = some e' → e'.descriptor = e.descriptor ∧
+      e'.resident.transmitters = e.resident.transmitters ∧ 0 < e'.resident.transmitters ∧
+      e'.resident.terminal = true) := by
   cases emitted with
   | true =>
     simp only [SourceTick.Token, ite_true] at token
@@ -301,38 +292,39 @@ private theorem changes {m mid m' : StoreSpec.Map (StoreSpec.Entry image.PacketD
       | false =>
         simp only [SourceTick.Token, Bool.false_eq_true, ite_false] at token
         subst token
-        exact ⟨fun _ _ _ => rfl, nofun, nofun, fun _ _ => rfl,
-          fun _ e' now => by obtain rfl := Option.some.inj (stored.symm.trans now); exact ⟨rfl, rfl⟩⟩
+        exact ⟨fun _ _ _ => rfl, nofun, nofun, fun _ _ => rfl, nofun⟩
       | true =>
         simp only [SourceTick.Token, Bool.false_eq_true, ite_false, ite_true] at token
         obtain ⟨e', at', rest, own⟩ := drop_leaves token
         obtain rfl := Option.some.inj (at'.symm.trans stored)
-        exact ⟨fun q other _ => rest q other, nofun, nofun, nofun, fun _ => own⟩
+        exact ⟨fun q other _ => rest q other, nofun, nofun, nofun, fun _ _ => own⟩
 
-/-- The three cases of a step, and the stale token. -/
-private theorem decided {node : event.NodeId} {count next seq sourced total : U64} {d : image.PacketDescriptor}
-    {g g' : image.FlowGeneratorState} {o : Option Decision} (stepped : Stepped node count next seq sourced total d g g' o) :
-    (∀ f, (settled o).2.2.1 = some f → (settled o).1 = true ∧
+/-- The three cases of a step. -/
+private theorem decided {node : event.NodeId} {count next seq : U64} {d : image.PacketDescriptor}
+    {g g' : image.FlowGeneratorState} {o : Decision} (stepped : Stepped node count next seq d g g' o) :
+    (∀ f, o.2.2.1 = some f → o.1 = true ∧
       event.PayloadId.from_node_sequence node count next = ok (some f.id) ∧ seq.val = next.val + 1 ∧
       f.flow = d.flow ∧ f.kind = .Data ∧ f.ecn_marked = false) ∧
-    ((settled o).2.2.1 = none → seq = next) ∧
-    (∀ id time, (settled o).2.1 = some (id, time) → (∃ f, (settled o).2.2.1 = some f ∧ f.id = id) ∨
-      (settled o).2.2.1 = none ∧ (settled o).1 = false ∧ (settled o).2.2.2 = false ∧ id = d.id) ∧
-    (∀ f, (settled o).2.2.1 = some f → ∃ time, (settled o).2.1 = some (f.id, time)) := by
-  cases stepped with
-  | stale _ none' _ => exact ⟨nofun, fun _ => none', nofun, nofun⟩
-  | step follows =>
-    cases follows with
-    | sent is named more flow data plain =>
-      subst is
-      refine ⟨fun f is => ?_, nofun, fun id time is => ?_, fun f is => ?_⟩
-      · cases is; exact ⟨rfl, named, more, flow, data, plain⟩
-      · cases is; exact .inl ⟨_, rfl, rfl⟩
-      · cases is; exact ⟨_, rfl⟩
-    | waits same =>
-      refine ⟨nofun, fun _ => same, fun id time is => ?_, nofun⟩
-      cases is; exact .inr ⟨rfl, rfl, rfl, rfl⟩
-    | ends same => exact ⟨nofun, fun _ => same, nofun, nofun⟩
+    (o.2.2.1 = none → seq = next) ∧
+    (∀ id time, o.2.1 = some (id, time) → (∃ f, o.2.2.1 = some f ∧ f.id = id) ∨
+      o.2.2.1 = none ∧ o.1 = false ∧ o.2.2.2 = false ∧ id = d.id) ∧
+    (∀ f, o.2.2.1 = some f → ∃ time, o.2.1 = some (f.id, time)) ∧
+    (o.1 = false → o.2.2.2 = false → ∃ time, o.2.1 = some (d.id, time)) := by
+  obtain ⟨emitted, after, fresh, terminal⟩ := o
+  have follows := stepped.follows
+  dsimp only at follows
+  cases follows with
+  | sent is named more flow data plain =>
+    subst is
+    refine ⟨fun f is => ?_, nofun, fun id time is => ?_, fun f is => ?_, nofun⟩
+    · cases is; exact ⟨rfl, named, more, flow, data, plain⟩
+    · cases is; exact .inl ⟨_, rfl, rfl⟩
+    · cases is; exact ⟨_, rfl⟩
+  | waits same =>
+    refine ⟨nofun, fun _ => same, fun id time is => ?_, nofun, fun _ _ => ⟨_, rfl⟩⟩
+    cases is; exact .inr ⟨rfl, rfl, rfl, rfl⟩
+  | ends same => exact ⟨nofun, fun _ => same, nofun, nofun, fun off on => by
+    change (!_) = false at on; change _ = false at off; subst off; cases on⟩
 
 /-- **The shipped tick of a source is a turn.** -/
 theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {position : Usize}
@@ -341,7 +333,7 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
     (low : a.target.val < x.image.nodes.val.length) (stateAt : t.states.val[node.state_slot.val]? = some h)
     (older : Older x a h) (apart : a.payload ∉ h.queue.contents) (stored : packets x a.payload.val = some e)
     (data : e.descriptor.kind = .Data)
-    (owned : (rowOf sentBits x node.state_slot.val h).rest.owned e.descriptor.flow (some (source, position)))
+    (owned : (rowOf sentBits x node.state_slot.val h).rest.owned e.descriptor.flow (source, position))
     (finds : ∀ {g}, h.generators.val[position.val]? = some g → g.flow = e.descriptor.flow)
     (counted : ∀ g ∈ h.generators.val, Counted h.roce_selective g)
     (steers : Steers SPRAY x) (bare : ¬Noted x a.payload.val)
@@ -350,16 +342,15 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
       SourceTicks e.descriptor (rowOf sentBits x node.state_slot.val h).rest (idle (hostOf sentBits x node.state_slot.val h)) a own b ∧
       New y h b := by
   obtain ⟨z, o, ⟨h0, hN, g, g', _, seq, total, port, state0, generatorAt, _, steps, went, ⟨⟨gens, eqN⟩, put⟩, states', rfl, set'⟩,
-    ⟨ps, sprayer, summary, observed, departures, mechanism, rfl⟩, inv, settles, mid, token, enters⟩ := left
+    ⟨ps, sprayer, summary, observed, departures, mechanism, rfl⟩, books, inv, settles, mid, token, enters⟩ := left
   obtain rfl := Option.some.inj (state0.symm.trans stateAt)
   obtain ⟨count, size, stepped⟩ := steps.stepped
-  obtain ⟨new, old, timer, again⟩ := decided stepped
+  obtain ⟨new, old, timer, again, waits⟩ := decided stepped
   have id := stored_id real.store stored
   rw [id] at token
   obtain ⟨others, made, sent, stays, ended⟩ := changes stored (fun f is => (new f is).1) token enters
-  generalize eqT : settled o = tick at *
-  obtain ⟨emitted, after, fresh, terminal⟩ := tick
-  dsimp only at new old timer again others made sent stays ended went settles
+  obtain ⟨emitted, after, fresh, terminal⟩ := o
+  dsimp only at new old timer again waits others made sent stays ended went settles books
   let y : Rust := { x with
     hosts := retable x.hosts { t with states := states' }, packets := ps, summary := summary, observed_packets := observed
     departures := departures, mechanism_transitions := mechanism, spray := sprayer }
@@ -429,14 +420,13 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
     | false => cases is
   refine ⟨hN, own, ⟨erase hN, (rowOf sentBits x node.state_slot.val h0).rest.segments, [], fresh.toList.map (·.id.val), ops⟩, ?_, ?_, ?_⟩
   rotate_left
-  · refine ⟨source, position, g, o, g', seq, total, owned, generatorAt, steps, by rw [eqT], ?_⟩
-    rw [eqT]
+  · refine ⟨source, position, g, _, g', seq, total, owned, generatorAt, steps, rfl, ?_⟩
     simp only [ops, wake, eqN, gensEq]
     rfl
   · intro p inside e' now
     obtain ⟨f, is, rfl⟩ : ∃ f, fresh = some f ∧ f.id.val = p := by simpa [Born.ids] using inside
     obtain rfl := Option.some.inj ((issued f is).2.2.1.symm.trans now)
-    obtain ⟨busy, made⟩ := steps.new (counted g (List.mem_of_getElem? generatorAt)) (by rw [eqT]; exact is)
+    obtain ⟨busy, made⟩ := steps.new (counted g (List.mem_of_getElem? generatorAt)) is
     exact ⟨position.val, g, generatorAt, busy, (new f is).2.2.2.1.trans (finds generatorAt).symm, made⟩
   have looks : ∀ p : event.PayloadId, ((StoreProof.storeView x.packets p.val).map TcpTimeout.shows) = seesIn (packets x) p.val := by
     intro p
@@ -458,9 +448,13 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
       states := by rw [states_retable, table_states table]; exact set', index := layout_retable table, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, calm := Calm.wrote ⟨rfl, rfl, tabled_retable table⟩ rfl
       erased := rfl, flows := ?flows, line := ?line, wake := ?wake, busy := by rw [eqN], departed := by rw [eqN], records := by rw [eqN]
       sends := ⟨rows1 ++ rows2, _, batch_append batch1 batch2, wires, ?cursor, ?brings, ?own, ?one, ?fate⟩
+      due := fun o mem is => (List.mem_append.mp mem).elim (fun mem => by
+        obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp mem)
+        cases is) fun mem => readyOps_due o mem
       mine := ?mine
       inv := inv, distinct := ?distinct, absent := ?absent, enters := ?enters, kept := ?kept
-      grows := ?grows, numbered := ?numbered, paths := ?paths, noted := ?noted, chosen := ?chosen }
+      grows := ?grows, numbered := ?numbered, paths := ?paths, noted := ?noted, chosen := ?chosen
+      booked := ?booked, fresh := nofun }
   case flows =>
     rw [put, List.map_set]
     have flow : g'.flow = g.flow := by
@@ -552,9 +546,17 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
     | true => exact .queued stored (by rw [data]; rfl) (sent rfl)
     | false =>
       cases terminal with
-      | false => exact .same (stays rfl rfl)
+      | false =>
+        refine .same (stays rfl rfl) fun _ _ _ => ?_
+        obtain ⟨time, is⟩ := waits rfl rfl
+        have inside : (⟨a.target, .PacingTimer, e.descriptor.id, time⟩ : scalar.ChildEmission) ∈ ops :=
+          List.mem_append_left _ (by simp [next, is])
+        have listed := List.mem_map_of_mem (f := fun o : scalar.ChildEmission => (o.target, o.kind, o.payload)) inside
+        rw [← named] at listed
+        obtain ⟨r, mem, eq⟩ := List.mem_map.mp listed
+        exact ⟨r, mem, .inr (congrArg (·.2.1) eq), (congrArg (·.2.2.val) eq).trans id⟩
       | true =>
-        refine .ended stored (.inl (by rw [data]; rfl)) (ended rfl) ?_
+        refine .ended stored (.inl (by rw [data]; rfl)) (ended rfl rfl) ?_
         rintro ⟨r, mem, k, same⟩
         obtain ⟨o', inside, _, k', payload⟩ := row_of named mem
         rcases (each o' inside).2 with is | ⟨is, time, next'⟩
@@ -597,6 +599,8 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
     refine ⟨l, r.ge, ?_⟩
     rw [show (erase hN).next_payload_seq = seq by rw [eqN]; rfl, r, (new f is).2.2.1]
     omega
+  case booked =>
+    cases emitted <;> exact books.frame rfl rfl
   case chosen =>
     intro p inside
     obtain ⟨d, is, rfl⟩ := List.mem_map.mp inside
@@ -622,14 +626,7 @@ theorem SourceTicks.renewed {d : image.PacketDescriptor} {k : Kept} {free : Bool
   obtain ⟨_, _, stepped⟩ := steps.stepped
   have fixed := stepped.fixed
   have flow : g'.flow = g.flow := congrArg Prod.fst fixed
-  have idle : Idle g → Idle g' := fun rests => by
-    cases stepped with
-    | stale same => rw [same]; exact rests
-    | step _ _ live => exact absurd rests live
-  have counted : ∀ sel, Counted sel g → Counted sel g' := fun sel c => by
-    cases stepped with
-    | stale same => rw [same]; exact c
-    | step _ _ _ keeps => exact keeps sel c
+  have idle : Idle g → Idle g' := fun rests => absurd rests stepped.live
   refine .sends (fun j g0 there rests => ?_) (fun all g0 mem => ?_) ?_ rfl rfl rfl (fun j g0 g1 there now tcp => ?_)
   · by_cases here : j = position.val
     · subst here
@@ -643,7 +640,7 @@ theorem SourceTicks.renewed {d : image.PacketDescriptor} {k : Kept} {free : Bool
   · simp only [alloc.vec.Vec.set_val_eq] at mem
     rcases List.mem_or_eq_of_mem_set mem with old | rfl
     · exact all g0 old
-    · exact counted _ (all g (List.mem_of_getElem? at'))
+    · exact stepped.counted _ (all g (List.mem_of_getElem? at'))
   · simp only [alloc.vec.Vec.set_val_eq]
     exact set_view at' _ fixed
   · simp only [alloc.vec.Vec.set_val_eq] at now
@@ -652,42 +649,8 @@ theorem SourceTicks.renewed {d : image.PacketDescriptor} {k : Kept} {free : Bool
       obtain rfl := Option.some.inj (at'.symm.trans there)
       obtain rfl := Option.some.inj ((List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1).symm.trans now)
       obtain ⟨t, is⟩ := tcp
-      cases stepped with
-      | stale same => rw [same]; exact .same
-      | step _ _ _ _ untcp => exact absurd is (untcp t)
+      exact absurd is (stepped.untcp t)
     · rw [List.getElem?_set_ne (Ne.symm here)] at now
       exact Option.some.inj (there.symm.trans now) ▸ .same
-
-/-- **A timer whose flow has no sender here** leaves everything as it was. -/
-theorem quiet_turn {SPRAY : Bool} {x : Rust} {slot : Nat} {a : Raw} {before : Children} {h : image.HostState}
-    (real : Real (hostStorage sentBits) x) (stateAt : (states x.hosts)[slot]? = some h) :
-    Turn SPRAY x x slot a h h none ⟨erase h, (rowOf sentBits x slot h).rest.segments, [], [], []⟩ before before where
-  old := stateAt
-  states := by
-    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp stateAt
-    rw [← eq, List.set_getElem_self]
-  index := rfl
-  other := ⟨rfl, rfl, rfl, rfl⟩
-  tables := ⟨rfl, rfl⟩
-  calm := Calm.wrote ⟨rfl, rfl, rfl⟩ rfl
-  erased := rfl
-  flows := rfl
-  line := rfl
-  wake := by simp [joining]
-  busy := rfl
-  departed := rfl
-  records := rfl
-  sends := ⟨[], _, .nil _ _, rfl, rfl, fun _ _ => rfl, nofun, nofun, .same rfl⟩
-  mine := nofun
-  inv := real.store
-  distinct := .nil
-  absent := nofun
-  enters := nofun
-  kept _ _ _ := rfl
-  grows := Nat.le_refl _
-  numbered := nofun
-  paths := .of rfl rfl
-  noted _ now := .inl now
-  chosen := nofun
 
 end DispatchProof.HostArm

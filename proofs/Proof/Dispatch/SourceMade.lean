@@ -114,34 +114,24 @@ theorem whole_next {d : image.PacketDescriptor} {size total sent : U64} {v : Uni
   · assumption
   · cases Completion.same run
 
-/-- **One tick of a source.** A stale token changes nothing. Any other tick is of a
-    sender that is not done, and keeps what the run says of it. -/
-inductive Stepped (node : event.NodeId) (count next seq sourced sourced' : U64) (d : image.PacketDescriptor)
-    (g g' : image.FlowGeneratorState) :
-    Option (Bool × Option (event.PayloadId × U64) × Option image.PacketDescriptor × Bool) → Prop
-  | stale (same : g' = g) (none' : seq = next) (kept : sourced' = sourced) : Stepped node count next seq sourced sourced' d g g' none
-  | step {emitted after fresh terminal} (follows : Successor node count next seq d emitted after fresh terminal)
-      (fixed : fixedOf g' = fixedOf g) (live : ¬Idle g) (counted : ∀ sel, Counted sel g → Counted sel g')
-      (untcp : ∀ t, g.kind ≠ .Tcp t) :
-      Stepped node count next seq sourced sourced' d g g' (some (emitted, after, fresh, terminal))
-
-theorem Stepped.fixed {node : event.NodeId} {count next seq sourced sourced' : U64} {d : image.PacketDescriptor}
-    {g g' : image.FlowGeneratorState} {o} (stepped : Stepped node count next seq sourced sourced' d g g' o) : fixedOf g' = fixedOf g := by
-  cases stepped with
-  | stale same => rw [same]
-  | step _ fixed => exact fixed
+/-- **One tick of a source** is of a sender that is not done, and keeps what the run says of it. -/
+structure Stepped (node : event.NodeId) (count next seq : U64) (d : image.PacketDescriptor) (g g' : image.FlowGeneratorState)
+    (tick : Bool × Option (event.PayloadId × U64) × Option image.PacketDescriptor × Bool) : Prop where
+  follows : Successor node count next seq d tick.1 tick.2.1 tick.2.2.1 tick.2.2.2
+  fixed : fixedOf g' = fixedOf g
+  live : ¬Idle g
+  counted : ∀ sel, Counted sel g → Counted sel g'
+  untcp : ∀ t, g.kind ≠ .Tcp t
 
 theorem rate_step {node : event.NodeId} {count stop next sourced : U64} {a : event.Event} {d : image.PacketDescriptor}
     {g : image.FlowGeneratorState} :
     Holds (scalar.source.rate node count stop a d g next sourced) fun res =>
-      ∀ o, res.1 = .Ok o → Stepped node count next res.2.2.1 sourced res.2.2.2 d g res.2.1
-        (o.map fun t => (t.emitted, t.next, t.fresh, t.terminal)) := by
+      ∀ t, res.1 = .Ok t → Stepped node count next res.2.2.1 d g res.2.1 (t.emitted, t.next, t.fresh, t.terminal) := by
   unfold scalar.source.rate
   unwind
   all_goals intro o eq
   all_goals first
     | (simp at eq; done)
-    | (cases eq; exact .stale rfl rfl rfl)
     | (cases eq
        have kind : g.kind = .Rate _ := ‹_›
        have live : ¬Idle g := by
@@ -152,13 +142,13 @@ theorem rate_step {node : event.NodeId} {count stop next sourced : U64} {a : eve
        obtain ⟨follows, _, same⟩ := successor_follows _ ‹scalar.source.successor _ _ _ _ _ _ _ _ _ _ _ = _› _ (went ‹_›)
        first
          | (obtain ⟨k, flow, _, bytes⟩ := count_keeps ‹scalar.source.count _ _ _ _ = _› (went ‹_›)
-            refine .step follows ?_ live (fun sel counted => ?_) (by rw [kind]; nofun)
+            refine ⟨follows, ?_, live, fun sel counted => ?_, by rw [kind]; nofun⟩
             · simp only [fixedOf, kind, same, flow]
             · unfold Counted at counted ⊢
               rw [kind] at counted
               simp only [same, bytes]
               exact counted.step fits)
-         | (refine .step follows ?_ live (fun sel counted => ?_) (by rw [kind]; nofun)
+         | (refine ⟨follows, ?_, live, fun sel counted => ?_, by rw [kind]; nofun⟩
             · simp only [fixedOf, kind, same]
             · unfold Counted at counted ⊢
               rw [kind] at counted
@@ -179,14 +169,12 @@ private theorem settles_rate {frozen : Bool} {advance : dcqcn.DcqcnAdvance} {s :
 theorem dcqcn_step {node : event.NodeId} {count stop next sourced : U64} {full : Bool} {a : event.Event}
     {d : image.PacketDescriptor} {g : image.FlowGeneratorState} {record : Option dcqcn.DcqcnTransitionRecord} :
     Holds (scalar.dcqcn.tick node count stop full a d g next sourced record) fun res =>
-      ∀ o, res.1 = .Ok o → Stepped node count next res.2.2.1 sourced res.2.2.2.1 d g res.2.1
-        (o.map fun t => (t.emitted, t.next, t.fresh, t.terminal)) := by
+      ∀ t, res.1 = .Ok t → Stepped node count next res.2.2.1 d g res.2.1 (t.emitted, t.next, t.fresh, t.terminal) := by
   unfold scalar.dcqcn.tick
   unwind
   all_goals intro o eq
   all_goals first
     | (simp at eq; done)
-    | (cases eq; exact .stale rfl rfl rfl)
     | (have fits := whole_next ‹scalar.source.next_packet _ _ _ _ = _› ‹_›
        have kind : g.kind = .Dcqcn _ := ‹_›
        have live : ¬Idle g := by
@@ -205,7 +193,7 @@ theorem dcqcn_step {node : event.NodeId} {count stop next sourced : U64} {full :
                  have rate := settles_rate _ ‹(if _ then _ else _) = ok (_, _)›
                  dsimp only at rate
                  cases eq
-                 refine .step follows ?_ live (fun sel counted => ?_) (by rw [kind]; nofun)
+                 refine ⟨follows, ?_, live, fun sel counted => ?_, by rw [kind]; nofun⟩
                  · simp only [fixedOf, kind, same, flow, rate]
                  · unfold Counted at counted ⊢
                    rw [kind] at counted
@@ -219,7 +207,7 @@ theorem dcqcn_step {node : event.NodeId} {count stop next sourced : U64} {full :
                  have rate := settles_rate _ ‹(if _ then _ else _) = ok (_, _)›
                  dsimp only at rate
                  cases eq
-                 refine .step follows ?_ live (fun sel counted => ?_) (by rw [kind]; nofun)
+                 refine ⟨follows, ?_, live, fun sel counted => ?_, by rw [kind]; nofun⟩
                  · simp only [fixedOf, kind, same, rate]
                  · unfold Counted at counted ⊢
                    rw [kind] at counted

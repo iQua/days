@@ -873,6 +873,292 @@ theorem select_within {l : Table} {flow : event.FlowId} {total : U64} {retry : O
         exact old _ inside rfl _ inside'
 
 
+/-! ## The packets of the table
+
+An acknowledgment removes segments and may cut one, which keeps its id. A record brings the id
+of its packet. -/
+
+/-- One segment of the table comes from the old segments `q` of its flow, or it is one of `ps`. -/
+private def Stems (flow : event.FlowId) (q : List (U64 × image.PacketDescriptor)) (ps : List image.PacketDescriptor)
+    (s : U64 × image.PacketDescriptor) : Prop :=
+  (∃ t ∈ q, t.2.id = s.2.id ∧ t.2.flow = s.2.flow ∧ t.2.ecn_marked = s.2.ecn_marked) ∨
+  ∃ p ∈ ps, p.id = s.2.id ∧ p.flow = flow ∧ s.2.flow = flow ∧ s.2.ecn_marked = false
+
+/-- **From `l` to `l'` the table took at most the packets `ps`**, each among the segments of its flow
+    and without its CE bit. -/
+def Adds (l l' : Table) (ps : List image.PacketDescriptor) : Prop :=
+  ∀ e ∈ l'.entries, ∀ s ∈ e.2.entries,
+    (∃ f ∈ l.entries, f.1 = e.1 ∧ ∃ t ∈ f.2.entries, t.2.id = s.2.id ∧ t.2.flow = s.2.flow ∧ t.2.ecn_marked = s.2.ecn_marked) ∨
+    ∃ p ∈ ps, p.id = s.2.id ∧ p.flow = e.1 ∧ s.2.flow = e.1 ∧ s.2.ecn_marked = false
+
+theorem Adds.refl (l : Table) (ps : List image.PacketDescriptor) : Adds l l ps :=
+  fun e mem s inside => .inl ⟨e, mem, rfl, s, inside, rfl, rfl, rfl⟩
+
+theorem Adds.trans {l m n : Table} {ps qs : List image.PacketDescriptor} (one : Adds l m ps) (two : Adds m n qs) :
+    Adds l n (ps ++ qs) := by
+  intro e mem s inside
+  rcases two e mem s inside with ⟨f, memF, flow, t, insideF, id', flow', bit⟩ | ⟨p, mem', more⟩
+  · rcases one f memF t insideF with ⟨g, memG, flowG, u, insideG, idG, flowG', bitG⟩ | ⟨p, mem', idP, flowP, flowT, bitT⟩
+    · exact .inl ⟨g, memG, flowG.trans flow, u, insideG, idG.trans id', flowG'.trans flow', bitG.trans bit⟩
+    · exact .inr ⟨p, List.mem_append_left _ mem', idP.trans id', flowP.trans flow, (flow'.symm.trans flowT).trans flow, bit.symm.trans bitT⟩
+  · exact .inr ⟨p, List.mem_append_right _ mem', more⟩
+
+theorem Adds.more {l m : Table} {ps qs : List image.PacketDescriptor} (one : Adds l m ps) (sub : ∀ p ∈ ps, p ∈ qs) : Adds l m qs :=
+  fun e mem s inside => (one e mem s inside).imp_right fun ⟨p, mem', more⟩ => ⟨p, sub p mem', more⟩
+
+/-- One flow's segments change, and the others stay. -/
+private theorem adds_of {l l' : Table} {flow : event.FlowId} {q : List (U64 × image.PacketDescriptor)} {ps : List image.PacketDescriptor}
+    (source : ∀ s ∈ q, ∃ e ∈ l.entries, e.1 = flow ∧ s ∈ e.2.entries)
+    (rest : ∀ e ∈ l'.entries, e ∈ l.entries ∨ e.1 = flow ∧ ∀ s ∈ e.2.entries, Stems flow q ps s) : Adds l l' ps := by
+  intro e mem s inside
+  rcases rest e mem with old | ⟨rfl, all⟩
+  · exact .inl ⟨e, old, rfl, s, inside, rfl, rfl, rfl⟩
+  · rcases all s inside with ⟨t, mem', same⟩ | new
+    · obtain ⟨f, memF, flow, insideF⟩ := source t mem'
+      exact .inl ⟨f, memF, flow, t, insideF, same⟩
+    · exact .inr new
+
+/-- `insert` puts one segment among the others. -/
+private theorem inserted_mem {q q' : Queue} {k : U64} {p : image.PacketDescriptor} {o}
+    (run : ledger.SegmentsInst.insert q k p = ok (o, q')) : ∀ s ∈ q'.entries, s = (k, p) ∨ s ∈ q.entries := by
+  have run : (do
+      let r ← Entries.insert (fun a b => ok (core.cmp.impls.OrdU64.cmp a b)) k p q.entries
+      ok (r.1, (⟨r.2⟩ : Queue))) = ok (o, q') := run
+  obtain ⟨⟨o', es⟩, put, run⟩ := bound run
+  cases same run
+  unfold Entries.insert at put
+  obtain ⟨found, look, put⟩ := bound put
+  intro s mem
+  change s ∈ es at mem
+  cases found with
+  | none =>
+    obtain ⟨placed, place, put⟩ := bound put
+    cases same put
+    exact placed_mem place s mem
+  | some f =>
+    obtain ⟨before, t, w, after⟩ := f
+    cases same put
+    obtain ⟨rfl, eq⟩ := split_mem look
+    rw [eq]
+    rcases List.mem_append.mp mem with inside | inside
+    · exact .inr (List.mem_append_left _ inside)
+    · exact (List.mem_cons.mp inside).imp_right fun inside => List.mem_append_right _ (List.mem_cons_of_mem _ inside)
+
+/-- `acknowledge` keeps segments, and may cut one. -/
+private theorem acknowledge_stems {q q' : Queue} {flow f : event.FlowId} {ack : U64} {r}
+    (run : tcp_ledger.acknowledge ledger.SegmentsInst q flow ack = ok (r, q')) : ∀ s ∈ q'.entries, Stems f q.entries [] s := by
+  have part : ∀ s ∈ q.entries, Stems f q.entries [] s := fun s mem => .inl ⟨s, mem, rfl, rfl, rfl⟩
+  unfold tcp_ledger.acknowledge at run
+  obtain ⟨⟨high, low⟩, split', run⟩ := bound run
+  have split' : (do
+      let parts ← Entries.cut ok (fun a b => ok (core.cmp.impls.OrdU64.cmp a b)) ack q.entries
+      ok ((⟨parts.2⟩ : Queue), (⟨parts.1⟩ : Queue))) = ok (high, low) := split'
+  obtain ⟨parts, cuts, split'⟩ := bound split'
+  cases same split'
+  obtain ⟨inLow, inHigh⟩ := cut_mem cuts
+  have above : ∀ s ∈ (⟨parts.2⟩ : Queue).entries, Stems f q.entries [] s := fun s mem => part s (inHigh s mem)
+  simp only [uncurry] at run
+  obtain ⟨⟨o, rest⟩, pop, run⟩ := bound run
+  have pop : ok (parts.1.getLast?, (⟨parts.1.dropLast⟩ : Queue)) = ok (o, rest) := pop
+  cases same pop
+  have below : ∀ s ∈ (⟨parts.1.dropLast⟩ : Queue).entries, Stems f q.entries [] s :=
+    fun s mem => part s (inLow s (List.dropLast_subset _ mem))
+  simp only [uncurry] at run
+  cases last : parts.1.getLast? with
+  | none => rw [last] at run; cases same run; exact above
+  | some p =>
+    rw [last] at run
+    dsimp only at run
+    obtain ⟨sequence, packet⟩ := p
+    have here := inLow _ (List.mem_of_getLast? last)
+    obtain ⟨gone, sub, run⟩ := bound run
+    split at run
+    · obtain ⟨left, sub', run⟩ := bound run
+      split at run
+      case h_3 header kind =>
+        obtain ⟨o1, _, run⟩ := bound run
+        cases o1 with
+        | none =>
+          obtain ⟨⟨_, more⟩, put, run⟩ := bound run
+          cases same run
+          intro s mem
+          rcases inserted_mem put s mem with rfl | old
+          · exact .inl ⟨_, here, rfl, rfl, rfl⟩
+          · exact above s old
+        | some original =>
+          dsimp only at run
+          split at run <;> cases same run
+          · exact below
+          · exact above
+      all_goals exact absurd run (by simp)
+    · cases same run; exact above
+
+/-- **`acknowledge_segments` brings no packet into the table.** -/
+theorem acknowledged_adds {l l' : Table} {flow : event.FlowId} {ack : U64} {r}
+    (run : tcp_ledger.acknowledge_segments ledger l flow ack = ok (r, l')) : Adds l l' [] := by
+  unfold tcp_ledger.acknowledge_segments at run
+  rcases borrowed l flow with ⟨none', absent⟩ | ⟨before, w, after, back, lend, eq, put⟩
+  · simp only [none', bind_ok] at run
+    cases same run
+    exact .refl _ _
+  · simp only [lend, bind_ok] at run
+    obtain ⟨⟨r1, v⟩, step, run⟩ := bound run
+    have here : (flow, w) ∈ l.entries := by rw [eq]; simp
+    have source : ∀ s ∈ w.entries, ∃ e ∈ l.entries, e.1 = flow ∧ s ∈ e.2.entries := fun s mem => ⟨_, here, rfl, mem⟩
+    have rest : ∀ e ∈ (back (some v)).entries, e ∈ l.entries ∨ e.1 = flow ∧ ∀ s ∈ e.2.entries, Stems flow w.entries [] s := by
+      rw [put, eq]
+      intro e mem
+      rcases List.mem_append.mp mem with inside | inside
+      · exact .inl (List.mem_append_left _ inside)
+      · rcases List.mem_cons.mp inside with rfl | inside
+        · exact .inr ⟨rfl, acknowledge_stems step⟩
+        · exact .inl (List.mem_append_right _ (List.mem_cons_of_mem _ inside))
+    obtain ⟨c, _, run⟩ := bound run
+    cases c with
+    | Break e =>
+      obtain ⟨_, _, run⟩ := bound run
+      cases same run
+      exact adds_of source rest
+    | Continue u =>
+    obtain ⟨b, _, run⟩ := bound run
+    split at run
+    · simp only [show ∀ l, alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.remove_flow l flow = _ from fun l => removed l flow, bind_ok] at run
+      cases same run
+      exact adds_of source fun e mem => rest e (List.mem_filter.mp mem).1
+    · cases same run
+      exact adds_of source rest
+
+/-- **`seed_segment` brings at most its packet into the table.** -/
+theorem seeded_adds {l l' : Table} {packet : image.PacketDescriptor} {r}
+    (run : tcp_ledger.seed_segment ledger l packet = ok (r, l')) : Adds l l' [packet] := by
+  unfold tcp_ledger.seed_segment at run
+  split at run
+  case h_3 header kind =>
+    obtain ⟨⟨q, back⟩, lend, run⟩ := bound run
+    simp only [uncurry] at run
+    obtain ⟨⟨r', q'⟩, record, run⟩ := bound run
+    cases same run
+    have rows : (∀ s ∈ q.entries, ∃ e ∈ l.entries, e.1 = packet.flow ∧ s ∈ e.2.entries) ∧
+        ∀ q', ∀ e ∈ (back q').entries, e ∈ l.entries ∨ e = (packet.flow, q') := by
+      change alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.queue_or_default
+        l packet.flow = _ at lend
+      unfold alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.queue_or_default
+        alloc.collections.btree.map.BTreeMap.entry at lend
+      rcases split packet.flow l.entries with ⟨look, absent⟩ | ⟨before, w, after, look, eq⟩
+      · simp only [look, bind_ok, cut, uncurry, alloc.collections.btree.map.entry.Entry.or_default,
+          alloc.collections.btree.map.BTreeMapKVGlobal.Insts.CoreDefaultDefault.default] at lend
+        cases same lend
+        refine ⟨fun s mem => (nomatch mem), fun q' e mem => ?_⟩
+        simp only [alloc.collections.btree.map.entry.Entry.close, List.mem_append, List.mem_cons, List.mem_filter] at mem
+        rcases mem with inside | rfl | inside
+        · exact .inl inside.1
+        · exact .inr rfl
+        · exact .inl inside.1
+      · simp only [look, bind_ok, uncurry, alloc.collections.btree.map.entry.Entry.or_default] at lend
+        cases same lend
+        refine ⟨fun s mem => ⟨(packet.flow, q), by rw [eq]; simp, rfl, mem⟩, fun q' e mem => ?_⟩
+        simp only [alloc.collections.btree.map.entry.Entry.close, List.mem_append, List.mem_cons] at mem
+        rcases mem with inside | rfl | inside
+        · exact .inl (by rw [eq]; simp [inside])
+        · exact .inr rfl
+        · exact .inl (by rw [eq]; simp [inside])
+    obtain ⟨source, rest⟩ := rows
+    unfold tcp_ledger.record at record
+    obtain ⟨⟨o, q1⟩, insert, record⟩ := bound record
+    have all : ∀ s ∈ q1.entries, Stems packet.flow q.entries [packet] s := fun s mem => by
+      rcases inserted_mem insert s mem with rfl | old
+      · exact .inr ⟨packet, List.mem_cons_self, rfl, rfl, rfl, rfl⟩
+      · exact .inl ⟨s, old, rfl, rfl, rfl⟩
+    have done : Adds l (back q1) [packet] := adds_of source fun e mem => (rest q1 e mem).imp_right fun eq => by subst eq; exact ⟨rfl, all⟩
+    simp only [uncurry] at record
+    cases o with
+    | none => cases same record; exact done
+    | some original => dsimp only at record; split at record <;> cases same record <;> exact done
+  all_goals
+    cases same run
+    exact .refl _ _
+
+private theorem attempted_adds (ps : Slice image.PacketDescriptor) {l' : Table} :
+    ∀ (n : Nat) (l : Table) (i : Usize), ps.val.length - i.val = n →
+      scalar.tcp.record_attempts_loop ledger l ps i = ok (.Ok (), l') → Adds l l' ps.val := by
+  intro n
+  induction n with
+  | zero =>
+    intro l i size run
+    rw [scalar.tcp.record_attempts_loop] at run
+    rw [ite_eq_right (by simp only [UScalar.lt_equiv, Slice.len_val, Slice.length]; omega)] at run
+    cases same run
+    exact .refl _ _
+  | succ n more =>
+    intro l i size run
+    have lt : i.val < ps.val.length := by omega
+    rw [scalar.tcp.record_attempts_loop] at run
+    rw [ite_eq_left (by simp only [UScalar.lt_equiv, Slice.len_val, Slice.length]; omega)] at run
+    simp only [Slice.index_usize, Slice.getElem?_Usize_eq, List.getElem?_eq_getElem lt, bind_ok] at run
+    obtain ⟨⟨r, m⟩, seed, run⟩ := bound run
+    cases r with
+    | Err e =>
+      simp [core.result.Result.Insts.CoreOpsTry.branch,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok u =>
+    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+    obtain ⟨j, add, run⟩ := bound run
+    obtain ⟨j', add', step⟩ := Protocols.success (Usize.add_spec (x := i) (y := 1#usize) (by scalar_tac))
+    obtain rfl := same (add.symm.trans add')
+    change j.val = i.val + 1 at step
+    refine ((seeded_adds seed).trans (more m j (by omega) run)).more fun p mem => ?_
+    rcases List.mem_append.mp mem with mem | mem
+    · rw [List.mem_singleton.mp mem]; exact List.getElem_mem lt
+    · exact mem
+
+/-- **`record_attempts` brings at most its packets into the table.** -/
+theorem recorded_adds {l l' : Table} {ps : Slice image.PacketDescriptor}
+    (run : scalar.tcp.record_attempts ledger l ps = ok (.Ok (), l')) : Adds l l' ps.val :=
+  attempted_adds ps _ l 0#usize rfl run
+
+/-- **The table of a run has each packet at one flow, after a call that recorded `ps`.** The
+    packets `ps` are stored now and wait in `queue`. A packet is in the store since before the call, or its id is new. -/
+theorem _root_.DispatchProof.HostArm.SentOnce.step {x y : Completion.Rust} {ps : List image.PacketDescriptor} {below : Nat → Prop}
+    {queue : List Nat} (once : HostArm.SentOnce x) (issued : ∀ p, HostArm.SentHas x p → below p)
+    (adds : Adds x.tcp_sent_segments y.tcp_sent_segments ps)
+    (kept : ∀ p r', SwitchArm.packets y p = some r' →
+      (∃ r, SwitchArm.packets x p = some r ∧ r.descriptor.flow = r'.descriptor.flow) ∨ ¬below p)
+    (stored : ∀ p ∈ ps, (∃ r, SwitchArm.packets y p.id.val = some r ∧ r.descriptor.flow = p.flow) ∧ p.id.val ∈ queue) :
+    HostArm.SentOnce y ∧ ∀ p, HostArm.SentHas y p → HostArm.SentHas x p ∨ p ∈ queue := by
+  -- The store has the flow of each packet of the table.
+  have flows : ∀ e ∈ y.tcp_sent_segments.entries, ∀ s ∈ e.2.entries, ∀ r, SwitchArm.packets y s.2.id.val = some r →
+      r.descriptor.flow = e.1 := by
+    intro e mem s inside r now
+    rcases adds e mem s inside with ⟨f, memF, flow, t, insideF, id', _⟩ | ⟨p, mem', id', flow, _⟩
+    · rcases kept _ r now with ⟨r0, was, eq⟩ | new
+      · rw [← id'] at was
+        exact (eq.symm.trans (once.stored f memF t insideF r0 was)).trans flow
+      · exact absurd (issued _ ⟨f, memF, t, insideF, congrArg (·.val) id'⟩) new
+    · obtain ⟨⟨r1, at', eq⟩, _⟩ := stored p mem'
+      rw [id', now] at at'
+      obtain rfl := Option.some.inj at'
+      exact eq.trans flow
+  refine ⟨⟨fun e mem s inside => ?_, fun e mem f mem' s inside t inside' same => ?_, flows⟩, ?_⟩
+  · rcases adds e mem s inside with ⟨f, memF, flow, t, insideF, _, flow', bit⟩ | ⟨_, _, _, _, own⟩
+    · obtain ⟨own, plain⟩ := once.own f memF t insideF
+      exact ⟨(flow'.symm.trans own).trans flow, bit.symm.trans plain⟩
+    · exact own
+  · have new : ∀ e ∈ y.tcp_sent_segments.entries, ∀ s ∈ e.2.entries, ∀ f ∈ y.tcp_sent_segments.entries, ∀ t ∈ f.2.entries,
+        s.2.id = t.2.id → (∃ p ∈ ps, p.id = s.2.id ∧ p.flow = e.1) → e.1 = f.1 := by
+      rintro e _ s _ f memF t insideF same ⟨p, mem', id', flow⟩
+      obtain ⟨⟨r, now, eq⟩, _⟩ := stored p mem'
+      rw [id', same] at now
+      exact (flow.symm.trans eq.symm).trans (flows f memF t insideF r now)
+    rcases adds e mem s inside with ⟨e0, mem0, flow0, s0, inside0, id0, _⟩ | ⟨p, mem', id', flow, _⟩
+    · rcases adds f mem' t inside' with ⟨f0, memF0, flowF, t0, insideF0, idF, _⟩ | ⟨p, memP, id', flow, _⟩
+      · exact (flow0.symm.trans (once.one e0 mem0 f0 memF0 s0 inside0 t0 insideF0 ((id0.trans same).trans idF.symm))).trans flowF
+      · exact (new f mem' t inside' e mem s inside same.symm ⟨p, memP, id', flow⟩).symm
+    · exact new e mem s inside f ‹_› t inside' same ⟨p, mem', id', flow⟩
+  · rintro p ⟨e, mem, s, inside, rfl⟩
+    rcases adds e mem s inside with ⟨f, memF, _, t, insideF, id', _⟩ | ⟨p, mem', id', _⟩
+    · exact .inl ⟨f, memF, t, insideF, congrArg (·.val) id'⟩
+    · exact .inr (id' ▸ (stored p mem').2)
+
 /-- **What a call at the host `h` leaves in the table**, if the table was within the flows of
     the host's senders. Either nothing changed, or one TCP sender sent the segments `ps`. A
     sender that is done sends none. -/

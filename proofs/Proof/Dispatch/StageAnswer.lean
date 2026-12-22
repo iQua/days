@@ -31,11 +31,12 @@ structure EndStarts (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a
     t.next_sequence.val ≠ 0 → c.senders.val[p]? = some g
   /-- With spraying each segment gets its path. -/
   row : Rewritten x y node.state_slot.val (c.host s q last) { i with index := c.index } (drawing SPRAY (ms.flatMap Begun.burst))
+    (ms.flatMap Begun.burst)
   queue : c.port.queue = line a.key.time_ns (TcpBurst.portOf (sends s) x s).queue (ms.flatMap Begun.burst)
   port : c.port = TcpBurst.portOf (sends s) y (c.host s q last)
   holds : Holds' x y a (ms.flatMap Begun.made)
   writes : Writes a s.next_origin_seq last mid out (ms.flatMap Begun.ops)
-  notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments
+  notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments (ms.flatMap Begun.burst)
   issued : (boardOf x s i noCauses).Ids x.image.nodes.val.length → c.Ids x.image.nodes.val.length
 
 /-- **The starts after the counters.** From `x` to `x1` the host counted for its stages. -/
@@ -387,7 +388,7 @@ structure FirstPart (SPRAY : Bool) (x x1 : Rust) (slot : Nat) (a : Raw) (s s1 : 
       line a.key.time_ns (s.queue.contents.map (·.val), (s.queue.contents.map (·.val)).map (seesIn m)) ps)
   answers : ∀ r ∈ rs, r ∈ ps
   own : ∀ p ∈ ps, p ∈ rs ∨ p.ecn_marked = false ∧ sends s p.flow = true ∧ kindOf p.kind = .data
-  notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments x1.tcp_sent_segments
+  notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments x1.tcp_sent_segments ps
   /-- With spraying each segment has its path. -/
   paths : DrawnAll SPRAY x x1 ps rs
 
@@ -430,7 +431,7 @@ theorem arrival_starts {image : SimulationImage (family (Role Kept))} {arm : mod
     {ps rs : List RustTime.image.PacketDescriptor} {echoes : Bool}
     {i : stage_index.HostStageSlot} {c : Board} {ms : List Begun}
     {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global} {last : U64}
-    {req : Option scalar.SupersededTimer} {timer : Option ArmedTimer}
+    {req : Option scalar.SupersededTimer} {timer : Option ArmedTimer} {ends : Option scalar.ArrivalDisposition}
     (sync : Synced image (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
       x before) (wf : MachineWellFormed image before)
     (live : IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) before.pending)
@@ -468,7 +469,8 @@ theorem arrival_starts {image : SimulationImage (family (Role Kept))} {arm : mod
       let l := landedLine (sentBits := sentBits) x n.state_slot.val a s ps
       replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a
         (withStarts { rest := N.rest, wake := N.wake, waiting := l.2
-                      join := ⟨false, ps.map (·.id.val), [], if echoes then rs.map (·.id.val) else [], l.1⟩, ops := ops } i c ms) timer) :
+                      join := ⟨false, ps.map (·.id.val), [], if echoes then rs.map (·.id.val) else [], l.1⟩, ops := ops, ends := ends } i c ms) timer)
+    (logged : Logged x x1 a ends ps) (now : ∀ o ∈ ops, o.kind = .TxReady → o.time_ns = a.key.time_ns) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   have there := sync.valid.2.2.2.2.2.2.2.2.2
@@ -590,10 +592,12 @@ theorem arrival_starts {image : SimulationImage (family (Role Kept))} {arm : mod
       some { i with index := c.index } := List.getElem?_set_self slots
   obtain ⟨_, _, sw, _, _, released', _⟩ := T.row.others
   refine landing (SPRAY := SPRAY) (sentBits := sentBits) (rs := rs) (echoes := echoes) (req := req) (timer := timer)
-    (ops := ops ++ ms.flatMap Begun.ops) (last := last)
+    (ops := ops ++ ms.flatMap Begun.ops) (last := last) (ends := ends)
     owned ids distinct listed begin'.starts fit run (fun there => given.filled (run.still there)) buf held rest' sync wf live mem owner shape role ran
     L drawn empty (first.trans T.writes) rfl ?rings ?brought ?lone (renewed.starts T.keeps F.slot slot2 F.grows (by have := T.issued; rw [F.moved.others.2.1] at this; exact this)) ?segments request
-    (by rw [released']; exact released) (releases ?news) ?minted sound echo (.inr ?records) ?does
+    (by rw [released']; exact released) (releases ?news) ?minted sound echo (.inr ?records) ?does (logged.then T.row.books)
+    (fun o inside is => (List.mem_append.mp inside).elim (fun inside => now o inside is) fun inside => T.begins.due o inside is)
+    (F.notes.adds.trans T.notes.adds)
   case rings =>
     intro o inside
     rcases List.mem_append.mp inside with inside | inside
@@ -662,12 +666,12 @@ theorem arrival_starts {image : SimulationImage (family (Role Kept))} {arm : mod
     have plan : ({ rest := N'.rest, wake := N'.wake, waiting := l.2
                    join := ⟨false, (ps ++ ms.flatMap Begun.burst).map (·.id.val), (ms.filterMap Begun.packet).map (·.id.val),
                      if echoes then rs.map (·.id.val) else [], l.1⟩
-                   ops := ops ++ ms.flatMap Begun.ops } : Plan Kept) =
+                   ops := ops ++ ms.flatMap Begun.ops, ends := ends } : Plan Kept) =
         withStarts { rest := (row sentBits (indices x1.hosts) x1.tcp_sent_segments x.image n.state_slot.val s1).rest
                      wake := s1.tx_ready_pending, waiting := (landedLine (sentBits := sentBits) x n.state_slot.val a s ps).2
                      join := ⟨false, ps.map (·.id.val), [], if echoes then rs.map (·.id.val) else [],
                        (landedLine (sentBits := sentBits) x n.state_slot.val a s ps).1⟩
-                     ops := ops } i c ms := by
+                     ops := ops, ends := ends } i c ms := by
       rw [rest, wake, show l = c.port.queue from line2, List.map_append]; rfl
     exact Eq.mpr (congrArg (fun plan => replies .host _ a plan _) plan) does
 
@@ -678,7 +682,7 @@ theorem Answering.first {SPRAY : Bool} {x x1 : Rust} {slot : Nat} {a : Raw} {s s
     FirstPart SPRAY x x1 slot a s s1 i reply.toList reply.toList := by
   obtain ⟨m, drops, entered⟩ := F.entered
   exact ⟨F.host, F.moved whole index, index, ⟨F.busy, F.departed⟩, F.grows, ⟨m, drops, entered, F.lined entered⟩, fun _ is => is, fun _ is => .inl is,
-    by rw [F.ledger]; exact .refl _ _, .kept F.paths choosing fun _ ⟨r, is, who⟩ => ⟨r, by rw [is]; exact List.mem_singleton_self r, who⟩⟩
+    by rw [F.ledger]; exact .refl _ _ _, .kept F.paths choosing fun _ ⟨r, is, who⟩ => ⟨r, by rw [is]; exact List.mem_singleton_self r, who⟩⟩
 
 /-- **The run-level half of an arrival with at most one answer, which may start stages.** `F` is the call without the
     starts, `T` are the starts, and `does` is the protocol of both. -/
@@ -699,7 +703,7 @@ theorem staging {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     {reply : Option RustTime.image.PacketDescriptor} {echoes : Bool} {mark : Option stage_index.HostStageSlot}
     {i : stage_index.HostStageSlot} {c : Board} {ms : List Begun}
     {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global} {last : U64}
-    {rows : List Recorded} {req : Option scalar.SupersededTimer} {timer : Option ArmedTimer}
+    {rows : List Recorded} {req : Option scalar.SupersededTimer} {timer : Option ArmedTimer} {ends : Option scalar.ArrivalDisposition}
     (sync : Synced image (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
       x before) (wf : MachineWellFormed image before)
     (live : IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) before.pending)
@@ -740,7 +744,8 @@ theorem staging {image : SimulationImage (family (Role Kept))} {arm : model.Tran
       let new := reply.toList.map (·.id.val)
       replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a
         (withStarts { rest := N.rest, wake := N.wake, waiting := l.2
-                      join := ⟨false, new, [], if echoes then new else [], l.1⟩, ops := ops } i c ms) timer) :
+                      join := ⟨false, new, [], if echoes then new else [], l.1⟩, ops := ops, ends := ends } i c ms) timer)
+    (logged : Logged x x1 a ends reply.toList) (now : ∀ o ∈ ops, o.kind = .TxReady → o.time_ns = a.key.time_ns) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   have real := sync.valid.2.2.1
@@ -751,7 +756,7 @@ theorem staging {image : SimulationImage (family (Role Kept))} {arm : model.Tran
   refine arrival_starts owned ids distinct listed begin' sized run given buf held rest' sync wf live mem owner shape role ran
     (F.first real.whole (run.still sync.valid.2.2.2.2.2.2.2.2.2).choosing slot) T senders empty ⟨rows, batch, wires, parts⟩ (fun o isOp => ?_) (by rw [eq, F.ledger]; exact renewed)
     request released releases (fun r is => minted r (by simpa using is)) (fun r is => (sound r (by simpa using is)).2.2.1)
-    (fun r is => ?_) (fun on r is => echo on r (by simpa using is)) records (by rw [eq, F.ledger]; exact does)
+    (fun r is => ?_) (fun on r is => echo on r (by simpa using is)) records (by rw [eq, F.ledger]; exact does) logged now
   · have there' : (o.target, o.kind, o.payload, o.time_ns, false) ∈ rows.map proposed := parts ▸ List.mem_map_of_mem isOp
     obtain ⟨row, inside, eq⟩ := List.mem_map.mp there'
     simp only [proposed, Prod.mk.injEq] at eq

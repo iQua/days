@@ -271,16 +271,46 @@ theorem swift_parts {x : Rust} {node : image.NodeDescriptor} {v : scalar.HostVie
 def SwiftAnswered (w y : Rust) (node : image.NodeDescriptor) (a : Raw) (blank mid : Children) :
     Option (image.PacketDescriptor × Bool) → Prop
   | none => y = w ∧ mid = blank
-  | some (reply, ready) => ∃ s s', Replied w y node.state_slot.val a reply s s' ∧
+  | some (reply, ready) => Completion.Wrote [.sourced reply] w y ∧ ∃ s s', Replied w y node.state_slot.val a reply s s' ∧
       if ready then scalar.switch.ChildEmission.emit ⟨node.id, .TxReady, reply.id, a.key.time_ns⟩ node.id
           s.next_origin_seq a blank = ok (.Ok (), s'.next_origin_seq, mid)
         else s'.next_origin_seq = s.next_origin_seq ∧ mid = blank
+
+/-- An answer is recorded as a packet that this host injects. -/
+theorem SwiftAnswered.wrote {w y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank mid : Children} :
+    ∀ {out : Option (image.PacketDescriptor × Bool)}, SwiftAnswered w y node a blank mid out →
+      Completion.Wrote ((out.map (·.1)).toList.map .sourced) w y
+  | none, sent => .silent (by rw [sent.1])
+  | some _, sent => sent.1
 
 /-- The drain timer of a Swift receiver was sent, from `y` to `z`. -/
 def Drains (y z : Rust) (node : image.NodeDescriptor) (a : Raw) (mid children : Children) (token : event.PayloadId) :
     Option U64 → Prop
   | none => z = y ∧ children = mid
   | some t => scalar.host.TransitionState.emit_from_host y node a ⟨node.id, .PacingTimer, token, t⟩ mid = ok (.Ok (), z, children)
+
+/-- `emit_from_host` records nothing. -/
+theorem emit_silent {v y : Rust} {node : image.NodeDescriptor} {a : Raw} {op : scalar.ChildEmission} {before out : Children}
+    (whole : v.local_node = none)
+    (run : scalar.host.TransitionState.emit_from_host v node a op before = ok (.Ok (), y, out)) :
+    Completion.ledger y = Completion.ledger v := by
+  unfold scalar.host.TransitionState.emit_from_host at run
+  obtain ⟨⟨r, back⟩, lend, run⟩ := bound run
+  cases r with
+  | Err e => cases same run
+  | Ok s =>
+  obtain ⟨_, put⟩ := state_lent whole lend
+  simp only [uncurry] at run
+  obtain ⟨⟨r1, last, out1⟩, _, run⟩ := bound run
+  cases same run
+  obtain ⟨_, eq, _⟩ := put { s with next_origin_seq := last }
+  rw [eq]; rfl
+
+theorem Drains.silent {y z : Rust} {node : image.NodeDescriptor} {a : Raw} {mid children : Children} {token : event.PayloadId}
+    (whole : y.local_node = none) :
+    ∀ {due : Option U64}, Drains y z node a mid children token due → Completion.ledger z = Completion.ledger y
+  | none, sent => by rw [sent.1]
+  | some _, sent => emit_silent whole sent
 
 /-- **The packet of an answer waits in the queue**: `insert_packet`, `enqueue_source_packet`
     and the trace. It is the work of `send_reply` without its wake. -/
@@ -289,7 +319,8 @@ theorem swift_queued {w u v y : Rust} {node : image.NodeDescriptor} {a : Raw} {r
     (enter : scalar.TransitionState.insert_packet w reply (some a.key.time_ns) = ok (.Ok (), u))
     (wait : scalar.host.TransitionState.enqueue_source_packet u node reply a.key.time_ns = ok (.Ok (), v))
     (log : scalar.record.sourced scalar.TransitionState.Insts.Days_executorScalarRecordSink v node.id reply = ok (.Ok (), y)) :
-    ∃ s s', Replied w y node.state_slot.val a reply s s' ∧ s'.next_origin_seq = s.next_origin_seq := by
+    ∃ s s', Replied w y node.state_slot.val a reply s s' ∧ s'.next_origin_seq = s.next_origin_seq ∧
+      Completion.Wrote [.sourced reply] w y := by
   obtain ⟨absent, ⟨ps, rfl⟩, inv', stock⟩ := SourceTick.entered inv enter
   unfold scalar.host.TransitionState.enqueue_source_packet at wait
   obtain ⟨⟨r2, back⟩, port, wait⟩ := bound wait
@@ -302,9 +333,11 @@ theorem swift_queued {w u v y : Rust} {node : image.NodeDescriptor} {a : Raw} {r
   cases same wait
   obtain ⟨hs, eq, slots, state⟩ := put { Arrival.portOf s ps with queue := q } s.sourced_packets
   rw [eq] at log
+  have wrote := Completion.sourced_wrote log
   obtain ⟨summary, observed, departures, mechanism, rfl⟩ := SourceTick.recorded log
   exact ⟨s, { s with queue := q }, ⟨host, state, slots, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, absent, inv', stock, order,
-    ((KeepsPaths.of rfl rfl : KeepsPaths w { w with packets := ps }).weaken fun _ => False.elim).around rfl rfl rfl rfl rfl, rfl⟩, rfl⟩
+    ((KeepsPaths.of rfl rfl : KeepsPaths w { w with packets := ps }).weaken fun _ => False.elim).around rfl rfl rfl rfl rfl, rfl⟩, rfl,
+    wrote.frame rfl rfl⟩
 
 /-- The wake after the answer. -/
 theorem swift_woken {w v y : Rust} {node : image.NodeDescriptor} {a : Raw} {reply : image.PacketDescriptor}
@@ -312,7 +345,8 @@ theorem swift_woken {w v y : Rust} {node : image.NodeDescriptor} {a : Raw} {repl
     (R : Replied w v node.state_slot.val a reply s s') (still : s'.next_origin_seq = s.next_origin_seq)
     (run : scalar.host.TransitionState.emit_from_host v node a op before = ok (.Ok (), y, out)) :
     ∃ t, Replied w y node.state_slot.val a reply s t ∧
-      scalar.switch.ChildEmission.emit op node.id s.next_origin_seq a before = ok (.Ok (), t.next_origin_seq, out) := by
+      scalar.switch.ChildEmission.emit op node.id s.next_origin_seq a before = ok (.Ok (), t.next_origin_seq, out) ∧
+      Completion.ledger y = Completion.ledger v := by
   unfold scalar.host.TransitionState.emit_from_host at run
   obtain ⟨⟨r, back⟩, lend, run⟩ := bound run
   cases r with
@@ -328,7 +362,7 @@ theorem swift_woken {w v y : Rust} {node : image.NodeDescriptor} {a : Raw} {repl
   obtain ⟨hs, eq, slots, state⟩ := put { s2 with next_origin_seq := last }
   rw [eq]
   refine ⟨{ s2 with next_origin_seq := last }, ⟨R.host, ?_, slots.trans R.slots, R.aside, R.absent, R.store, R.stock, R.queue,
-    R.paths.around rfl rfl rfl rfl rfl, by rw [R.row]⟩, still ▸ emit⟩
+    R.paths.around rfl rfl rfl rfl rfl, by rw [R.row]⟩, still ▸ emit, rfl⟩
   change states hs = _
   rw [state, R.hosts, List.set_set]
 
@@ -347,6 +381,7 @@ theorem swift_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pa
       Taken x w node.state_slot.val packet s { s with
         tx_ready_pending := wake, next_payload_seq := next, sourced_packets := sourced, received_packets := total
         swift_receivers := some { receivers := rs.receivers.set position r' } } ∧
+      Completion.Wrote [.arrived packet a.key .Delivered] x w ∧
       SwiftAnswered w x1 node a blank mid (out.reply.map (·, out.schedule_ready)) ∧
       Drains x1 y node a mid children out.drain_token out.drain_timer_ns := by
   unfold scalar.host.TransitionState.host_swift_data_arrival at run
@@ -409,6 +444,8 @@ theorem swift_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pa
     simp only [scalar.host.TransitionState.deliver, log, bind_ok, uncurry, core.result.Result.Insts.CoreOpsTry.branch,
       scalar.TransitionState.mark_terminal_mode, mark, Bool.false_eq_true, ite_false]
   have T := (quiet (mark := none) store (.inl rfl) host ⟨hs, x.spray, x.mechanism_transitions, rfl⟩ kept state (.of rfl rfl) ended).traced trace
+  have wrote : Completion.Wrote [.arrived packet a.key .Delivered] x { x2 with mechanism_transitions := trace } :=
+    (quiet_wrote store (.inl rfl) ⟨hs, x.spray, x.mechanism_transitions, rfl⟩ ended).frame rfl rfl
   have wholeW : x2.local_node = none := T.whole.trans whole
   have storeW : StoreProof.StoreInv StoreProof.payloadOf x2.packets := T.store
   rw [received, seq, sourced0, busy, pending] at take
@@ -428,7 +465,7 @@ theorem swift_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pa
   suffices ∃ x1 mid, SwiftAnswered { x2 with mechanism_transitions := trace } x1 node a blank mid (out.reply.map (·, out.schedule_ready)) ∧
       Drains x1 y node a mid children out.drain_token out.drain_timer_ns by
     obtain ⟨x1, mid, A, D⟩ := this
-    exact ⟨x1, mid, receivers ▸ has, found, at', Arrival.node_count convert read, take, here.1, here.2, T, A, D⟩
+    exact ⟨x1, mid, receivers ▸ has, found, at', Arrival.node_count convert read, take, here.1, here.2, T, wrote, A, D⟩
   have drain : ∀ {z : Rust} {mid : Children}, (match out.drain_timer_ns with
       | none => ok (core.result.Result.Ok (), z, mid)
       | some t => do
@@ -473,11 +510,11 @@ theorem swift_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pa
     | Err e => simp at run
     | Ok _ =>
     simp only [uncurry, bind_ok] at run
-    obtain ⟨t, t', R, still⟩ := swift_queued (w := { x2 with mechanism_transitions := trace }) wholeW storeW enter wait logged
+    obtain ⟨t, t', R, still, joins⟩ := swift_queued (w := { x2 with mechanism_transitions := trace }) wholeW storeW enter wait logged
     cases ready : out.schedule_ready with
     | false =>
       simp only [ready, Bool.false_eq_true, ite_false] at run
-      exact ⟨z, blank, ⟨t, t', R, by simpa using still⟩, drain run⟩
+      exact ⟨z, blank, ⟨joins, t, t', R, by simpa using still⟩, drain run⟩
     | true =>
       simp only [ready, ite_true] at run
       obtain ⟨⟨r9, z', mid⟩, wakes', run⟩ := bound run
@@ -485,14 +522,21 @@ theorem swift_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pa
       | Err e => simp at run
       | Ok _ =>
       simp only [uncurry, bind_ok] at run
-      obtain ⟨t'', R', emit⟩ := swift_woken (w := { x2 with mechanism_transitions := trace }) wholeW R still wakes'
-      exact ⟨z', mid, ⟨t, t'', R', by simpa using emit⟩, drain run⟩
+      obtain ⟨t'', R', emit, kept'⟩ := swift_woken (w := { x2 with mechanism_transitions := trace }) wholeW R still wakes'
+      exact ⟨z', mid, ⟨joins.frame rfl kept', t, t'', R', by simpa using emit⟩, drain run⟩
 
 /-! ## The step of the protocol -/
 
 /-- The drain timer that the receiver sets, if it sets one. -/
 def drainOps (node : event.NodeId) (token : event.PayloadId) (due : Option U64) : List scalar.ChildEmission :=
   (due.map fun t => ⟨node, .PacingTimer, token, t⟩).toList
+
+/-- The drain timer is no wake. -/
+theorem drainOps_due {node : event.NodeId} {token : event.PayloadId} {due : Option U64} {now : U64} :
+    ∀ o ∈ drainOps node token due, o.kind = .TxReady → o.time_ns = now := by
+  intro o mem is
+  obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp mem)
+  cases is
 
 /-- **What Swift data does to a host.** -/
 def swiftDataReplies (sent : Sent) : Replies (Role Kept)
@@ -511,7 +555,8 @@ def swiftDataReplies (sent : Sent) : Replies (Role Kept)
         st.sourced_packets busy.isNone input.privateState.wake = ok (.Ok out, r', total, next, sourced, wake) ∧
       plan = { settles input a { st with
           swift_receivers := some { receivers := rs.receivers.set position r' }, received_packets := total
-          next_payload_seq := next, sourced_packets := sourced } wake (out.reply.map (·, out.schedule_ready)) with
+          next_payload_seq := next, sourced_packets := sourced } wake (out.reply.map (·, out.schedule_ready))
+          (ends := some .Delivered) with
         ops := wakes a (out.reply.map (·, out.schedule_ready)) ++ drainOps a.target out.drain_token out.drain_timer_ns } ∧
       timer = none
 
@@ -627,7 +672,7 @@ theorem swift_data_arrival
   have kindN : (descriptor n).kind = .host := (Prod.mk.inj role).1.symm
   obtain ⟨e, header, stored, data⟩ := case
   obtain ⟨t, rs, position, r, r', count, out, total, next, sourced, wake, f, w, x1, mid, has, found, at', nodes, receive, target, here, T,
-    sent, drain⟩ := swift_data_does real.whole real.store
+    wrote, sent, drain⟩ := swift_data_does real.whole real.store
       (Into.swift_data enters (hosted_by (Prod.mk.inj role).1) call real.store stored data ran)
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
@@ -668,6 +713,7 @@ theorem swift_data_arrival
     rw [show (reply.flow, reply.size_bytes) = (r'.flow, r'.ack_size_bytes) from Prod.ext
       (flow'.trans (called.symm.trans flow.symm)) (bytes.trans size.symm)]
     exact List.mem_append_left _ (List.mem_flatten.mpr ⟨_, .tail _ (.tail _ (.tail _ (.head _))), List.mem_map_of_mem mem⟩)
+  have joins : Completion.Wrote ((given'.map (·.1)).toList.map .sourced) w x1 := sent.wrote
   -- The answer.
   obtain ⟨s', row', F, sends, timers⟩ : ∃ s', s' = { s₁ with queue := s'.queue, next_origin_seq := s'.next_origin_seq } ∧
       Answering x x1 n.state_slot.val a t s' (given'.map (·.1)) (wakes a given') none ∧
@@ -683,7 +729,7 @@ theorem swift_data_arrival
     | some reply =>
       have is : given' = some (reply, out.schedule_ready) := by simp only [given', answer, Option.map_some]
       rw [answer] at sent
-      obtain ⟨s2, s', R, sends⟩ := sent
+      obtain ⟨_, s2, s', R, sends⟩ := sent
       have M := made _ is
       have start : s2.next_origin_seq = t.next_origin_seq := by
         have at2 : (states w.hosts)[n.state_slot.val]? = some s₁ := by
@@ -716,7 +762,7 @@ theorem swift_data_arrival
       rw [due] at drain
       obtain ⟨_, _, _, eq, _⟩ := emit_took F.whole own drain
       exact eq.1.symm
-  refine receiving (SPRAY := false) (mark := none) listed returns run owned sync wf live mem owner rfl role ran F
+  refine receiving (SPRAY := false) (mark := none) (ends := some .Delivered) listed returns run owned sync wf live mem owner rfl role ran F
     (fun _ _ => by simp only [packets, packets1]) sends target (own ▸ here)
     (by rw [row']; exact ⟨hears.1, hears.2, hears.3, hears.4, hears.5⟩) (hops := none)
     (by rw [row']; rfl) (fun q is => by rw [row']; exact ⟨(made q is).1, (made q is).2, (made q is).3, (made q is).4, (made q is).5⟩)
@@ -727,9 +773,11 @@ theorem swift_data_arrival
     exact tokens there T.host r (by
       simp only [receiversOf, has, Option.map_some, Option.getD_some]; exact List.mem_of_getElem? at')
   refine answering (SPRAY := false) (later := []) (reply := given'.map (·.1)) (echoes := false) (rows := rows ++ rows')
-    (req := none) (timer := none) owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran G rfl
+    (req := none) (timer := none) owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran G rfl
     batch' wires' (fun row inside => ?_) renewed trivial (by rw [timers', timers]; simp) (fun silent _ => data_effect other silent)
-    minted sound echo' (fun m declared p => ?_) ?_
+    minted sound echo' (fun m declared p => ?_) ?_ (ends := some .Delivered)
+    (logged := ⟨e, stored, (wrote.trans joins).frame rfl (drain.silent F.whole)⟩)
+    (now := fun o mem is => (List.mem_append.mp mem).elim (fun mem => wakes_due o mem is) fun mem => drainOps_due o mem is)
   · rcases List.mem_append.mp inside with one | two
     · exact ⟨(rings row one).1, (rings row one).2.1, .inl (rings row one).2.2⟩
     · obtain ⟨at2, plain, kind', payload⟩ := rings' row two

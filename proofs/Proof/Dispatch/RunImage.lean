@@ -13,8 +13,9 @@ only the nodes of a model image (`values_of_nodes`).
 * `runImage_imports`: it is the Rust image in the sense of `Imports`.
 * `runImage_tokens`: each timer token of the model is loaded at the start.
 
-The image does not say anything about the TCP segments of a sender (`tcpSegments`,
-`tcpAttempt`, `tcpMss`): no proof here reads them. -/
+A host pins its timer tokens and the packets that go nowhere (`Loose`): the store has them for the whole
+run. `tcpAttempt` and `tcpMss` stay empty. The model reads them only for a TCP packet that waits for a
+wakeup at a cut, and at the end of a run of the engine no wakeup is pending. -/
 
 namespace DispatchProof.Start
 
@@ -49,12 +50,27 @@ def chunkOf (im : Image) (f : image.FlowDescriptor) : Nat :=
 def nodeOf (im : Image) (id : Nat) : Option NodeDescriptor :=
   (im.nodes.val.map descriptor).find? fun n => n.id = id
 
-/-- The tokens of the queue pairs at a host. They stay for the whole run. -/
-def pinsOf (im : Image) (id : Nat) : List Nat :=
+/-- **A packet that goes nowhere**: it waits in no queue, and no arrival and no timer of the image brings
+    it to one. So it stays in the store as it is. -/
+def Loose (im : Image) (d : Packet) : Prop :=
+  (∀ n ∈ im.nodes.val, (d.id.val, true) ∉ heldAt im n) ∧
+    ∀ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∨ e.kind = .PacketArrival ∨ e.kind = .PacingTimer ∧ Deferred (kindOf d.kind) →
+      e.payload.val ≠ d.id.val
+
+/-- The packets that the store has for the whole run: the tokens of the queue pairs at a host, and,
+    at every host, the packets that go nowhere. -/
+noncomputable def pinsOf (im : Image) (id : Nat) : List Nat :=
+  open Classical in
   match nodeOf im id with
-  | some ⟨_, .host, slot⟩ => (im.host_states.val[slot]?).elim [] fun s =>
-      (s.generators.val.filterMap tokenOf).map (·.val)
+  | some ⟨_, .host, slot⟩ => ((im.host_states.val[slot]?).elim [] fun s => (s.generators.val.filterMap tokenOf).map (·.val)) ++
+      ((imported im).filter fun d => Loose im d).map (·.id.val)
   | _ => []
+
+/-- **The sent TCP segments of a host**, from the last flow and the last sequence down. At a cut the engine
+    lists them in this order and keeps the first one of an id. -/
+def sentAt : {k : NodeKind} → RoleState Rows k → List TcpSegment
+  | .host, s => s.privateState.rest.segments.reverse.flatMap fun e => e.2.entries.reverse.map fun d => ⟨d.1.val, identityOf d.2⟩
+  | .switch, _ => []
 
 /-- The image with the nodes of `im` and nothing else. -/
 def nodesOnly (im : Image) : SimulationImage Rows where
@@ -100,7 +116,8 @@ noncomputable def runImage (sides : Sides) (values : Values) (im : Image) (x₀ 
       pfcIngress := sides.ingress
       notifyFlows := (im.flows.val.filter sides.marked).map fun f =>
         ⟨f.id.val, f.source.val, f.target.val, chunkOf im f⟩
-      armedTimers := HostArm.armedTimers }
+      armedTimers := HostArm.armedTimers
+      tcpSegments := fun _ => sentAt }
 
 /-! ## What holds by definition -/
 
@@ -179,16 +196,24 @@ theorem runImage_imports (ids : (im.nodes.val.map (·.id.val)).Nodup)
     cases kind with
     | switch => cases pin
     | host =>
+      intro kind
       refine ⟨rfl, ?_⟩
-      cases here : im.host_states.val[slot]? with
-      | none => simp [here] at pin
-      | some s =>
-        simp only [here, Option.elim_some, List.mem_map, List.mem_filterMap] at pin
-        obtain ⟨q, ⟨g, mg, token⟩, rfl⟩ := pin
-        obtain ⟨d, own, rfl, _, kind⟩ := tokens s (List.mem_of_getElem? here) g mg q token
+      have small : ∀ d ∈ imported im, d.id.val = p → ((runImage sides values im x₀).packetIdentity p).sizeBytes = 0 := by
+        rintro d mem rfl
+        change (packetOf values.identity d.id.val).kind = _ at kind
         change (packetOf values.identity d.id.val).sizeBytes = 0
-        simp only [packetOf, loaded d (Senders.token_imported own kind)]
-        exact zero d own kind
+        simp only [packetOf, loaded d mem] at kind ⊢
+        exact zero d (image_packet mem) kind
+      rcases List.mem_append.mp pin with token | loose
+      · cases here : im.host_states.val[slot]? with
+        | none => simp [here] at token
+        | some s =>
+          simp only [here, Option.elim_some, List.mem_map, List.mem_filterMap] at token
+          obtain ⟨q, ⟨g, mg, token⟩, rfl⟩ := token
+          obtain ⟨d, own, rfl, _, kind⟩ := tokens s (List.mem_of_getElem? here) g mg q token
+          exact small d (Senders.token_imported own kind) rfl
+      · obtain ⟨d, mem, id⟩ := List.mem_map.mp loose
+        exact small d (List.mem_filter.mp mem).1 id
   stores n mem s here := by
     change (match (im.nodes.val.map descriptor).find? fun m => m.id = n.id with
       | none => [] | some n => _) = _

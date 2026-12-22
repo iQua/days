@@ -60,7 +60,7 @@ theorem Implements.pinned_decoded (impl : Implements image body marks v d)
   exact ⟨seq, rows, req, r,
     ⟨⟨pub.op, pub.start.trans ((congrFun sync.cursor _).trans
         ((dec x before sync.valid).read sync declared).symm)⟩,
-      pub.start, pub.batch, pub.marked, pub.requests, pub.write, pub.cursor, pub.valid⟩⟩
+      pub.start, pub.batch, pub.marked, pub.requests, pub.write, pub.cursor, pub.valid, pub.books⟩⟩
 
 /-- One call on a decoded view: the written role state determines the
     new cursor, and every other LP keeps its own. -/

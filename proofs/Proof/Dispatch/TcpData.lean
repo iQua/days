@@ -111,6 +111,7 @@ structure Receives (SPRAY dctcp : Bool) (x w x1 y : Rust) (node : image.NodeDesc
   sent : scalar.host.TransitionState.send_reply SPRAY w node a (acknowledgment dctcp packet header.sent_time_ns r' id)
     echoed (s.in_service.isNone && !s.tx_ready_pending) blank = ok (.Ok (), x1, mid)
   act : scalar.host.TransitionState.activate_causes SPRAY x1 node a causes mid = ok (.Ok (), y, children)
+  wrote : Completion.Wrote [.arrived packet a.key .Delivered] x w
 
 /-- A segment keeps the flow of its receiver and the size of its acknowledgments. -/
 theorem received_fixed {node : event.NodeId} {r r' : image.TcpReceiverState} {start size advance : U64}
@@ -255,6 +256,7 @@ theorem tcp_received {SPRAY DCTCP : Bool} {x y : Rust} {node : image.NodeDescrip
         ⟨_, x.spray, x.mechanism_transitions, rfl⟩ (Prod.ext (at' ▸ E.indexed _ _) (E.formed _ _)) (at' ▸ E.stored _ _)
         (.of rfl rfl) ends
       sent := answer
-      act := run }⟩
+      act := run
+      wrote := quiet_wrote store (.inl rfl) ⟨_, x.spray, x.mechanism_transitions, rfl⟩ ends }⟩
 
 end DispatchProof.HostArm

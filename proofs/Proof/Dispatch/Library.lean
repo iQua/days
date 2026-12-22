@@ -50,11 +50,11 @@ abbrev tagOps :=
 def tag (m : Finish) (i : Nat) : Option WfqProof.Q :=
   (m.entries.find? (·.1.val = i)).map (·.2)
 
-private theorem compared (a b : PayloadId) :
+theorem compared (a b : PayloadId) :
     event.PayloadId.Insts.CoreCmpOrd.cmp a b = ok (compare a.val b.val) := by
   simp [event.PayloadId.Insts.CoreCmpOrd.cmp, core.cmp.impls.OrdU64.cmp]
 
-private theorem found (k : PayloadId) (es : List (PayloadId × WfqProof.Q)) :
+theorem found {V : Type} (k : PayloadId) (es : List (PayloadId × V)) :
     Entries.find ok event.PayloadId.Insts.CoreCmpOrd.cmp k es =
       ok ((es.find? (·.1.val = k.val)).map (·.2)) := by
   induction es with
@@ -67,7 +67,7 @@ private theorem found (k : PayloadId) (es : List (PayloadId × WfqProof.Q)) :
     · have : compare k.val t.val ≠ .eq := by simpa [Nat.compare_eq_eq] using Ne.symm h
       cases e : compare k.val t.val <;> simp_all [Entries.find, compared]
 
-private theorem others (k : PayloadId) (es : List (PayloadId × WfqProof.Q)) :
+theorem others {V : Type} (k : PayloadId) (es : List (PayloadId × V)) :
     Entries.others ok event.PayloadId.Insts.CoreCmpOrd.cmp k es =
       ok (es.filter (·.1.val ≠ k.val)) := by
   induction es with
@@ -80,7 +80,7 @@ private theorem others (k : PayloadId) (es : List (PayloadId × WfqProof.Q)) :
     · have : compare k.val t.val ≠ .eq := by simpa [Nat.compare_eq_eq] using Ne.symm h
       cases e : compare k.val t.val <;> simp_all [Entries.others, compared]
 
-private theorem place (k : PayloadId) (v : WfqProof.Q) (es : List (PayloadId × WfqProof.Q))
+theorem place {V : Type} (k : PayloadId) (v : V) (es : List (PayloadId × V))
     (absent : ∀ e ∈ es, e.1.val ≠ k.val) :
     ∃ out, Entries.place event.PayloadId.Insts.CoreCmpOrd.cmp k v es = ok out ∧
       ∀ i, out.find? (·.1.val = i) = if i = k.val then some (k, v) else es.find? (·.1.val = i) := by
@@ -105,7 +105,7 @@ private theorem place (k : PayloadId) (v : WfqProof.Q) (es : List (PayloadId × 
         simp [h, this]
       · simp [h, look]
 
-private theorem split (k : PayloadId) (es : List (PayloadId × WfqProof.Q)) :
+theorem split {V : Type} (k : PayloadId) (es : List (PayloadId × V)) :
     (Entries.split ok event.PayloadId.Insts.CoreCmpOrd.cmp k es = ok none ∧
       ∀ e ∈ es, e.1.val ≠ k.val) ∨
     ∃ before t w after, Entries.split ok event.PayloadId.Insts.CoreCmpOrd.cmp k es =

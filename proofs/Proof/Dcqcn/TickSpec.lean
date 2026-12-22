@@ -136,8 +136,7 @@ theorem tick_refines (node : NodeId) (nc stop : U64) (full : Bool) (parent : Eve
       scalar.dcqcn.tick node nc stop full parent packet g seq sourced rec =
         ok (res, g', seq', sourced', rec') ∧
       match res with
-      | .Ok (some t) => Refined node nc stop full parent packet g d seq sourced rec t g' seq' sourced' rec'
-      | .Ok none => False
+      | .Ok t => Refined node nc stop full parent packet g d seq sourced rec t g' seq' sourced' rec'
       | .Err e => e = .GeneratorTimeOverflow packet.flow ∨ e = .PayloadSequenceOverflow node ∨
           e = .CounterOverflow node ∨
           ¬ SourceProof.Next packet d.rate g ∧ e = .InconsistentSourcePacket packet.flow packet.id := by
@@ -146,8 +145,7 @@ theorem tick_refines (node : NodeId) (nc stop : U64) (full : Bool) (parent : Eve
   obtain ⟨res, g', seq', sourced', rec', hrun, hres⟩ :=
     tick_composes node nc stop full parent packet g d seq sourced rec due hv hs
   refine ⟨res, g', seq', sourced', rec', hrun, ?_⟩
-  rcases res with (_ | t) | e
-  · exact hres
+  rcases res with t | e
   · obtain ⟨token, c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', g1, g2, hcount, hsucc,
       cF, aF, hF, hcF, hαF, hg', hrec'⟩ := hres
     obtain ⟨-, -, -, ht⟩ := due

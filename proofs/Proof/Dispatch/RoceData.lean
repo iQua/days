@@ -54,7 +54,7 @@ def roceDataReplies (sent : Sent) : Replies (Role Kept)
       Carries packet header ready answer out ∧ input.privateState.rest.index = some i ∧
       first = settles input a { st with
         roce_receivers := some (rs.set position r'), received_packets := total, next_payload_seq := next
-        sourced_packets := sourced } wake out ∧
+        sourced_packets := sourced } wake out (ends := some .Delivered) ∧
       Arrived input.privateState.rest.net a.target a.key.time_ns st.roce_selective packet.flow
         (.Segment header.psn packet.size_bytes arrival.advance) (boardAfter input first i) ms c ∧
       plan = withStarts first i c ms ∧ timer = none
@@ -160,6 +160,7 @@ theorem roce_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
       Taken x w node.state_slot.val packet s { s with
         tx_ready_pending := wake, next_payload_seq := next, sourced_packets := sourced, received_packets := total
         roce_receivers := some (rs.set position r'), stages := keptStages stages } (some { i with index := index }) ∧
+      Completion.Wrote [.arrived packet a.key .Delivered] x w ∧
       AnswerSent false w x1 node a blank mid out ∧
       scalar.host.TransitionState.activate_causes false x1 node a causes mid = ok (.Ok (), y, children) := by
   unfold scalar.host.TransitionState.host_roce_data_arrival at run
@@ -217,11 +218,12 @@ theorem roce_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
       ok (.Ok (), w) := eq ▸ ends
   rw [pfc, selective] at state
   have T := (quiet (mark := some { i with index := index' }) store (.inl rfl) host ⟨hs, x.spray, x.mechanism_transitions, rfl⟩ kept state (.of rfl rfl) ends).traced trace
+  have booked : Completion.Wrote [.arrived packet a.key .Delivered] x _ := (HostReply.delivered_wrote (x := { x with hosts := hs }) store (.inl rfl) ends).frame rfl (y' := { w with mechanism_transitions := trace }) rfl
   have facts := And.intro found (And.intro at' (And.intro (Arrival.node_count convert read) (And.intro arrive respond)))
   cases answer with
   | none =>
     exact ⟨s, i, rs, position, receiver, r', count, arrival, none, ready, record, total, next, sourced, wake, none, st, index', causes',
-      _, _, _, slot, receivers ▸ has, facts.1, facts.2.1, facts.2.2.1, facts.2.2.2.1, facts.2.2.2.2, rfl, progress, T, ⟨rfl, rfl⟩, run⟩
+      _, _, _, slot, receivers ▸ has, facts.1, facts.2.1, facts.2.2.1, facts.2.2.2.1, facts.2.2.2.2, rfl, progress, T, booked, ⟨rfl, rfl⟩, run⟩
   | some answer =>
     dsimp only at run
     obtain ⟨r6, made, run⟩ := bound run
@@ -237,7 +239,7 @@ theorem roce_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     exact ⟨s, i, rs, position, receiver, r', count, arrival, some answer, ready, record, total, next, sourced, wake,
       some (reply, ready), st, index', causes', _, _, _, slot, receivers ▸ has, facts.1, facts.2.1, facts.2.2.1, facts.2.2.2.1,
-      facts.2.2.2.2, ⟨reply, made, rfl⟩, progress, T, ⟨_, send⟩, run⟩
+      facts.2.2.2.2, ⟨reply, made, rfl⟩, progress, T, booked, ⟨_, send⟩, run⟩
 
 /-- **The receiver keeps its flow and the size of its answers**, and it expects a packet
     boundary again. -/
@@ -383,7 +385,7 @@ theorem roce_data
   obtain ⟨e, header, t0, stored, data, host, free⟩ := case
   obtain ⟨⟨f, target, here⟩, ran⟩ := roce_data_routed real.whole real.store stored data host free ran
   obtain ⟨t, i, rs, position, receiver, r', count, arrival, answer, ready, record, total, next, sourced, wake, out, stages, index,
-    causes, w, x1, mid, slot, has, found, at', nodes, arrive, respond, carries, counts, T, sent, act⟩ :=
+    causes, w, x1, mid, slot, has, found, at', nodes, arrive, respond, carries, counts, T, booked, sent, act⟩ :=
     roce_data_does real.whole real.store ran
   obtain rfl : t = t0 := Option.some.inj (T.host.symm.trans host)
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
@@ -421,10 +423,11 @@ theorem roce_data
       have none' := (selecting on).unheard (run.still there) T.host
       simp only [receiversOf, has, Option.map_some, Option.getD_some] at none'
       rw [none'] at at'; cases at'
-  refine received (SPRAY := false) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
+  refine received (SPRAY := false) (ends := some .Delivered) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
     (fun t => (sized t).2) run given
     buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T sent act empty other target here named ?_ ?_
     ⟨rfl, rfl, rfl, rfl⟩ hears rfl ?_
+    (logged := by exact ⟨e, stored, booked⟩)
   · cases answer with
     | none => obtain rfl : out = none := carries; exact shape
     | some answer =>

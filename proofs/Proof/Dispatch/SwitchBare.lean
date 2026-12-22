@@ -39,12 +39,12 @@ theorem Took.policy {policy policy' : Policy} {x y : Rust} {node : image.NodeDes
   have counts : (counting HPCC policy).start R.rest = (counting HPCC policy').start R.rest := by
     funext seen i a; simp only [counting, start]
   cases T with
-  | idle moved free nothing after packets none records =>
-    exact .idle moved free (pick ▸ nothing) after packets none records
+  | idle moved free nothing after packets none records silent =>
+    exact .idle moved free (pick ▸ nothing) after packets none records silent
   | serve moved free picks at' fits after stored named store frame novel table source choice path arrives departs
-      started prior send records handed =>
+      started prior send records handed silent =>
     exact .serve moved free (pick ▸ picks) at' fits (counts ▸ after) stored named store (sends ▸ frame) novel table
-      source choice path arrives departs started prior send records handed
+      source choice path arrives departs started prior send records handed silent
 
 /-- **The effect at a port without PFC or credits.** -/
 theorem bare_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
