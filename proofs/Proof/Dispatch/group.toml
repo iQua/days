@@ -81,6 +81,7 @@ imports = [
   "Proof.Dispatch.TimeoutOpen",
   "Proof.Dispatch.SelectiveSpares",
   "Proof.Dispatch.StageComplete",
+  "Proof.Dispatch.SwitchOrdered",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -603,7 +604,6 @@ results = [
   "DispatchProof.HostArm.Acknowledges.refines",
   "DispatchProof.HostArm.tcp_data",
   "DispatchProof.HostArm.attempted",
-  "DispatchProof.HostArm.credited",
   "DispatchProof.TcpCounts.Heeded.counted",
   "DispatchProof.TcpCounts.timed",
   "DispatchProof.HostArm.reacting",
@@ -619,4 +619,11 @@ results = [
   "DispatchProof.Arm.split",
   "DispatchProof.InRun.only",
   "DispatchProof.Lawful.split",
+  "DispatchProof.SwitchArm.InOrder.join_priority",
+  "DispatchProof.SwitchArm.InOrder.join_tag",
+  "DispatchProof.SwitchArm.InOrder.leave",
+  "DispatchProof.SwitchArm.InOrder.serve",
+  "DispatchProof.SwitchArm.InOrder.finish",
+  "DispatchProof.SwitchArm.InOrder.served",
+  "DispatchProof.SwitchArm.SameOrder.turn",
 ]

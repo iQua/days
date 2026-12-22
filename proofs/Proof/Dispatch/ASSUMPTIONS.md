@@ -796,6 +796,11 @@ handler bodies remains open.
    Another way to serve the queue owes only `Took` and `Starts`. That
    does not cover a start that also returns a credit or sends a resume frame,
    because the body `Serves` has no child for them.
+   The order of a queue is defined in [SwitchOrder.lean](SwitchOrder.lean).
+   [SwitchOrdered.lean](SwitchOrdered.lean) proves that a join, a start and a
+   completion keep it, and that the first packet that may leave is the choice of
+   `SpSpec.select` or `WfqSpec.winner` (`InOrder.served`). **Not yet used:** the
+   invariant of the arms does not contain the order.
 4. **F1 to F5 hold for one successful run**, in [Lawful.lean](Lawful.lean). Each has
    the same two premises: the `Execution` of the run, which
    [Production.lean](Production.lean) builds from a call of the driver
