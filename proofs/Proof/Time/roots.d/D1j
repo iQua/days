@@ -29,3 +29,4 @@ validate::senders::compute_token
 validate::senders::stage_notice
 validate::tcp::control_mss
 validate::tcp::controller
+validate::senders::allocated

@@ -4,7 +4,7 @@
 
 use crate::{
     FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorTermination, NodeId,
-    PacketDescriptor, PacketKind,
+    PacketDescriptor, PacketKind, PayloadId,
 };
 
 /// Why a sender is not the one of its flow.
@@ -70,6 +70,14 @@ pub(super) fn compute_timer(generator: &FlowGeneratorState, duration_ns: u64) ->
         && duration_ns != 0
         && generator.packets_emitted == 0
         && generator.bytes_emitted == 0
+}
+
+/// `owner`, one of `nodes` LPs, has issued `payload`: its sequence is below the `next` one.
+pub(super) const fn allocated(payload: PayloadId, owner: NodeId, nodes: u64, next: u64) -> bool {
+    match payload.0.checked_sub(owner.0) {
+        Some(offset) => nodes != 0 && offset % nodes == 0 && offset / nodes < next,
+        None => false,
+    }
 }
 
 /// A pending input is data at the source of its flow.

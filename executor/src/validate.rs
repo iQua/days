@@ -4883,11 +4883,7 @@ fn validate_blocked_tcp_timer(
         .state_slot as usize;
     let next_payload_seq = image.host_states[state_slot].next_payload_seq;
     let node_count = u64::try_from(image.nodes.len()).unwrap_or(u64::MAX);
-    let allocated = |attempt: PayloadId| {
-        attempt.0.checked_sub(owner.0).is_some_and(|offset| {
-            node_count != 0 && offset % node_count == 0 && offset / node_count < next_payload_seq
-        })
-    };
+    let allocated = |attempt| senders::allocated(attempt, owner, node_count, next_payload_seq);
     if !allocated(timer.attempt) {
         return Err(ValidationError::new(format!(
             "flow {flow:?} TCP active retransmission timer attempt {:?} was not allocated by source node {owner:?}",
