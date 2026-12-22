@@ -284,13 +284,17 @@ def named (joins : Slice event.FlowId) (side : image.StageDependencies → image
 def FreshSet (stages : List (Option image.CollectiveStage)) (count : Nat) (set : stage_index.ReleasableStages) : Prop :=
   (members set).Pairwise (· < ·) ∧ ∀ p, p ∈ members set ↔ p < count ∧ startable stages[p]?.join = true
 
-/-- **The index of a host agrees with its stage records.** `count` is the number of its senders. -/
-def StageIndexed (joins : Slice event.FlowId) (count : Nat) (stages : List (Option image.CollectiveStage)) (index : stage_index.HostStageIndex) : Prop :=
-  match index.stage_views with
+/-- **The tables and the set of an index agree with the stage records of its host.** `count` is the number of its senders. -/
+def Viewed (joins : Slice event.FlowId) (count : Nat) (stages : List (Option image.CollectiveStage)) (views : Option stage_index.StageViews) : Prop :=
+  match views with
   | none => ∀ p < count, stages[p]?.join = none
   | some views => (∀ flow, listed views.local_successors flow = named joins (·.local) stages count flow) ∧
       (∀ flow, listed views.inbound_successors flow = named joins (·.inbound) stages count flow) ∧
       FreshSet stages count views.releasable
+
+/-- **The index of a host agrees with its stage records.** -/
+abbrev StageIndexed (joins : Slice event.FlowId) (count : Nat) (stages : List (Option image.CollectiveStage)) (index : stage_index.HostStageIndex) : Prop :=
+  Viewed joins count stages index.stage_views
 
 theorem named_succ {joins side} {stages : List (Option image.CollectiveStage)} {count : Nat} {flow : event.FlowId} :
     named joins side stages (count + 1) flow = named joins side stages count flow ++

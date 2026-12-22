@@ -331,7 +331,8 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
       g.flow = e.descriptor.flow := by
     rintro q g ⟨i, index, look⟩ at'
     have index' : (indices x.hosts)[slotU.val]? = some i := by rw [table]; exact index
-    refine still.finds.at' sendersAt (o := ⟨h.roce_selective, some i.index.generators_by_flow, receiversOf h, h.stages.val⟩) ?_ rfl
+    refine still.finds.at' sendersAt (o := ⟨h.roce_selective, some i.index.generators_by_flow, receiversOf h, h.stages.val,
+      some i.index.stage_views⟩) ?_ rfl
       (first_position_of look) at'
     unfold HostArm.others
     rw [List.getElem?_mapIdx, stateAt, index']; rfl

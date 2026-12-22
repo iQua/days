@@ -302,7 +302,7 @@ private theorem ending {message : Bool} {way : U64} {x : Rust} {node : image.Nod
   exact ⟨own, slots, form, hs, _, _, _, rfl⟩
 
 /-- What a lent table of stages reads, with `none` behind its end. -/
-private theorem stage_looked {l : Slice (Option image.CollectiveStage)} {position : Usize} {o : Option image.CollectiveStage}
+theorem stage_looked {l : Slice (Option image.CollectiveStage)} {position : Usize} {o : Option image.CollectiveStage}
     (run : stage_index.ProbedTable0OptionCollectiveStage.stage ⟨l⟩ position = ok o) : l.val[position.val]?.join = o := by
   unfold stage_index.ProbedTable0OptionCollectiveStage.stage stage_index.stage_at at run
   dsimp only at run

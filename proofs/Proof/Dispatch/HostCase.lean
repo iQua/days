@@ -199,7 +199,8 @@ theorem drop_other {m m' : Nat → Option (StoreSpec.Entry RustTime.image.Packet
 /-- A fact about the senders of each host, at one host. -/
 theorem at_host {P} {x : Rust} (each : Each P x) {slot : Nat} {s : image.HostState}
     (host : (states x.hosts)[slot]? = some s) : P s.generators.val
-      ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val⟩ :=
+      ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val,
+        (indices x.hosts)[slot]?.map fun i => i.index.stage_views⟩ :=
   each.at' (slot := slot) (by unfold senders; rw [List.getElem?_map, host]; rfl)
     (by unfold others; rw [List.getElem?_mapIdx, host]; rfl)
 

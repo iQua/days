@@ -1,5 +1,6 @@
 import Proof.Dispatch.HostState
 import Proof.Dispatch.InRun
+import Proof.Dispatch.StageIndex
 import Proof.Tcp.HostBase
 
 /-! # What the arms read from a Rust state for the facts of the run
@@ -184,13 +185,16 @@ structure Others where
   table : Option stage_index.KeyedList
   receivers : Receivers
   stages : List (Option image.CollectiveStage)
+  views : Option (Option stage_index.StageViews)
 
 def othersOf (k : Kept) : Others :=
-  ⟨k.state.roce_selective, k.index.map fun i => i.index.generators_by_flow, receiversOf k.state, k.state.stages.val⟩
+  ⟨k.state.roce_selective, k.index.map fun i => i.index.generators_by_flow, receiversOf k.state, k.state.stages.val,
+    k.index.map fun i => i.index.stage_views⟩
 
 def others (x : Rust) : List Others :=
   (states x.hosts).mapIdx fun slot s =>
-    ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val⟩
+    ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val,
+      (indices x.hosts)[slot]?.map fun i => i.index.stage_views⟩
 
 /-! ### Stages -/
 
@@ -311,6 +315,10 @@ structure Segments (net : image.SimulationImage) (table : alloc.collections.btre
   order : table.entries.Pairwise (·.1.val < ·.1.val)
   within : ∀ e ∈ table.entries, ∀ s ∈ e.2.entries, 1 ≤ s.2.size_bytes.val ∧ Edged net e.1 (s.1.val + s.2.size_bytes.val)
 
+/-- The stage index of a host agrees with its stage records. `joins` is the table of joins of the image. -/
+def Viewing (joins : Slice event.FlowId) (senders : List image.FlowGeneratorState) (o : Others) : Prop :=
+  ∀ v, o.views = some v → Viewed joins senders.length o.stages v
+
 /-- **What a state of the run says besides its rows.** `net` is the run's image. The
     fields `fixed` to `switches` are parts that no call changes. A call that writes a
     sender or a receiver owes `Renewed`. -/
@@ -329,6 +337,8 @@ structure Still (net : image.SimulationImage) (x : Rust) : Prop where
   planned : (others x).map (HostArm.planned ·.stages) = net.host_states.val.map fun s => HostArm.planned s.stages.val
   unreleased : Each (fun l o => Unreleased l o.stages) x
   finds : Each (fun l o => Finds l o.table) x
+  /-- The stage index of each host agrees with its stage records. -/
+  indexed : Each (Viewing net.stage_joins.deref) x
   flag : x.has_selective_roce = net.host_states.val.any (·.roce_selective.isSome)
   switches : x.switch_states.val.length = net.switch_states.val.length
   sent : Segments net x.tcp_sent_segments
@@ -436,6 +446,19 @@ theorem Unreleased.waits {l l' : List image.FlowGeneratorState} {stages : List (
     ⟨blocked, fun u other => image.FlowGeneratorKind.Tcp.inj (kind.symm.trans other) ▸ none'⟩
   exact ⟨blocked', none'' _ is⟩
 
+/-- A call that keeps the number of senders also keeps the agreement of the stage index. -/
+def Agreeing (before after : Kept) : Prop :=
+  after.state.generators.val.length = before.state.generators.val.length → ∀ joins,
+    Viewing joins before.state.generators.val (othersOf before) → Viewing joins after.state.generators.val (othersOf after)
+
+/-- A call that writes neither a stage record nor the tables and the set of the index. -/
+theorem Agreeing.still {before after : Kept} (stages : after.state.stages.val = before.state.stages.val)
+    (views : (othersOf after).views = (othersOf before).views) : Agreeing before after := by
+  intro count joins old v is
+  change Viewed joins after.state.generators.val.length after.state.stages.val v
+  rw [count, stages]
+  exact old v (views ▸ is)
+
 /-- **What a call owes that writes the senders or the receivers of a host.** -/
 structure Renewed (before after : Kept) : Prop where
   rests : Rests before after
@@ -448,6 +471,7 @@ structure Renewed (before after : Kept) : Prop where
     Unreleased after.state.generators.val after.state.stages.val
   /-- The set of stages that wait for a release may change, the table of the senders not. -/
   table : (othersOf after).table = (othersOf before).table
+  indexed : Agreeing before after
   received : (∀ r ∈ (receiversOf before.state).roce, Edged before.net r.flow r.expected_psn.val) →
     ∀ r ∈ (receiversOf after.state).roce, Edged before.net r.flow r.expected_psn.val
   replies : (receiversOf after.state).fixed = (receiversOf before.state).fixed
@@ -461,8 +485,9 @@ theorem Renewed.sends {before after : Kept} (rests : Rests before after)
     (records : recorded after.state.roce_selective = recorded before.state.roce_selective)
     (index : (othersOf after).table = (othersOf before).table) (same : receiversOf after.state = receiversOf before.state)
     (waits : Waits before.state.generators.val after.state.generators.val)
-    (stages : Progress before.state.stages.val after.state.stages.val := by rfl) : Renewed before after :=
-  ⟨rests, counted, fixed, records, stages.planned, fun old => (old.waits fixed waits).progress stages, index, by rw [same]; exact id, by rw [same]⟩
+    (stages : Progress before.state.stages.val after.state.stages.val := by rfl)
+    (indexed : Agreeing before after := by exact .still rfl rfl) : Renewed before after :=
+  ⟨rests, counted, fixed, records, stages.planned, fun old => (old.waits fixed waits).progress stages, index, indexed, by rw [same]; exact id, by rw [same]⟩
 
 /-- A call that writes no sender owes the last two. -/
 theorem Renewed.receives {before after : Kept} (senders : after.state.generators = before.state.generators)
@@ -471,7 +496,8 @@ theorem Renewed.receives {before after : Kept} (senders : after.state.generators
     (received : (∀ r ∈ (receiversOf before.state).roce, Edged before.net r.flow r.expected_psn.val) →
       ∀ r ∈ (receiversOf after.state).roce, Edged before.net r.flow r.expected_psn.val)
     (replies : (receiversOf after.state).fixed = (receiversOf before.state).fixed)
-    (stages : Progress before.state.stages.val after.state.stages.val := by rfl) : Renewed before after where
+    (stages : Progress before.state.stages.val after.state.stages.val := by rfl)
+    (indexed : Agreeing before after := by exact .still rfl rfl) : Renewed before after where
   rests _ g there idle := ⟨g, senders ▸ there, rfl, idle⟩
   counted all := by rw [senders, selective]; exact all
   fixed := by rw [senders]
@@ -479,6 +505,7 @@ theorem Renewed.receives {before after : Kept} (senders : after.state.generators
   planned := stages.planned
   unreleased := by rw [senders]; exact fun old => old.progress stages
   table := index
+  indexed := indexed
   received := received
   replies := replies
 
@@ -528,6 +555,7 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
     exact set_view old _ renewed.planned
   unreleased := still.unreleased.set own (renewed.unreleased (still.unreleased.row old))
   finds := still.finds.set own (by rw [renewed.table]; exact Finds.kept (still.finds.row old) renewed.fixed)
+  indexed := still.indexed.set own (renewed.indexed (by simpa using congrArg List.length renewed.fixed) _ (still.indexed.row old))
   flag := flag.trans still.flag
   switches := switches.trans still.switches
   sent := sent
@@ -548,6 +576,7 @@ theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still ne
   planned := quiet.others ▸ still.planned
   unreleased := ⟨fun at' other => still.unreleased.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
   finds := ⟨fun at' other => still.finds.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
+  indexed := ⟨fun at' other => still.indexed.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
   flag := quiet.calm.flag.trans still.flag
   switches := quiet.switches.trans still.switches
   sent := quiet.calm.ledger ▸ still.sent

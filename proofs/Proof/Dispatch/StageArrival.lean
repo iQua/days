@@ -160,6 +160,9 @@ theorem told {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
   subst begun
   let s1 : image.HostState := { s with stages := keptStages stages }
   let i1 : stage_index.HostStageSlot := { i with index := index }
+  have counts' : scalar.record_inbound_progress (lentSenders s.generators) (lentStages s.stages) i.index packet.flow
+      (.Segment 0#u64 packet.size_bytes packet.size_bytes) node.id noCauses =
+        ok (.Ok (), lentSenders s.generators, stages, index, causes) := by rw [← gens, ← vstages]; exact counts
   -- The counters keep what the run says of the host.
   have K : Keeps' s.roce_selective (boardOf s i noCauses) (boardOf s1 i1 causes) :=
     { rests := fun _ g at' idle => ⟨g, at', rfl, idle⟩
@@ -170,15 +173,14 @@ theorem told {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
         obtain ⟨t0, was, eq⟩ := moved.live j t stage
         rw [vstages] at was
         exact old j g t0 k at' was (eq.trans off) is
-      table := table }
+      table := table
+      indexed := fun _ => counted_indexed counts'
+      timers := rfl }
   have sound1 : Sound (boardOf s1 i1 causes) := (sound host slot).kept K (keys keyed_none)
   let z : Rust := { x with hosts := hs, packets := ps }
   have R1 : Rewritten x z node.state_slot.val s1 i1 :=
     ⟨by rw [gens, payload, seq] at own; exact own, slots, form, hs, ps, _, _, rfl⟩
   obtain ⟨host1, slot1⟩ := R1.here host slot
-  have counts' : scalar.record_inbound_progress (lentSenders s.generators) (lentStages s.stages) i.index packet.flow
-      (.Segment 0#u64 packet.size_bytes packet.size_bytes) node.id noCauses =
-        ok (.Ok (), lentSenders s.generators, stages, index, causes) := by rw [← gens, ← vstages]; exact counts
   unfold scalar.host.TransitionState.activate_causes at run5
   obtain ⟨b, empty, run6⟩ := bound run5
   clear run5
@@ -500,6 +502,9 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
       table := by
         simp only [othersOf, N, R, row, slot', T.slot, Option.map_some]
         exact congrArg some T.keeps.table
+      indexed := fun _ joins old v is => by
+        obtain rfl := Option.some.inj is
+        exact T.keeps.indexed joins (old _ (by simp only [othersOf, R, row, T.slot, Option.map_some]))
       received := fun all => all
       replies := rfl }
   refine E.answers (SPRAY := SPRAY) (net := net) (fits := fits) (rows := rows) (blank := blank) (req := none) (timer := none)
