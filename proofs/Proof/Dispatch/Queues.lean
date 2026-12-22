@@ -24,6 +24,9 @@ structure Plan (T : Type) where
   join : Join
   /-- The events to send, in order. -/
   ops : List scalar.ChildEmission
+  /-- What is recorded of an arriving packet that ends here. A pause frame and a credit return
+      leave no record. -/
+  ends : Option scalar.ArrivalDisposition := none
 
 /-- `plans k input a plan`: at the event `a`, an LP in the state `input` does `plan`. -/
 abbrev Plans (R : NodeKind → Type) := ∀ k, RoleState (family R) k → Raw → Plan (R k) → Prop
@@ -43,8 +46,8 @@ def queued (image : SimulationImage (family R)) {n : NodeDescriptor} (a : Raw) (
   children := emits a seq plan.ops
   packetReferenceIncrements := (plan.join.own a ++ plan.join.fresh).map (ownedQueueReference image n.id)
   packetReferenceConsumptions := eventPacketReferences image (wire a mark)
-  summaryDelta := RunSummary.zero
-  observedPackets := []
+  summaryDelta := injected (plan.join.sourced image a mark marks)
+  observedPackets := plan.join.sourced image a mark marks
   arrivals := []
   departures := []
   decisions := []
@@ -100,7 +103,7 @@ theorem Queues.effects (call : Queues image plans h n a mark input seq rows req 
     cases a.kind <;> simp [kind]
   exact joins.effects owner host completes once event valid rfl wires.symm rfl rfl machine
     (by simp [TimerUpdateValid, FeedbackTimerEffect, other, queued, cancelledTimer])
-    (by simp [queued])
+    (fun packet mem => joins.sourced valid packet mem)
 
 theorem Queues.returned (call : Queues image plans h n a mark input seq rows req r) :
     ∃ blank last out, Returned (Queues image plans) n a mark input r
@@ -153,9 +156,11 @@ theorem Queues.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFo
     obtain ⟨p, q, busy, marks, from', to', plan, call⟩ := returned.called
     rw [call.result]
     simp only [queued, List.mem_map]
-    refine ⟨?_, fun reference inside => ?_, by simp⟩
+    refine ⟨?_, fun reference inside => ?_, ?_⟩
     · rintro _ ⟨p, _, rfl⟩; exact congrArg image.packetIdentity (oracle p).1.symm
     · rw [eq_ownedEventReference_of_mem inside]; exact congrArg image.packetIdentity (oracle _).1.symm
+    · simp only [Join.sourced, List.mem_map]
+      rintro _ ⟨p, _, rfl⟩; exact recordOf_identity oracle p _
 
 /-- **The protocol half of `Arm`.** -/
 theorem Queues.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image) :

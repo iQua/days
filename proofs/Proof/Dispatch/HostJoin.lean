@@ -634,7 +634,7 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
       simp only [Reads.bit, k]
       change (packets y row.event.payload.val).any _ = false
       rw [stored, Option.any_some, bit, echo]; simp
-  refine ⟨seq, rows, none, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_⟩⟩
+  refine ⟨seq, rows, none, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun on => by rw [role] at on; cases on⟩⟩
   · rw [held]
     change y.superseded_timers.val = x.superseded_timers.val ++ []
     rw [timers, List.append_nil]

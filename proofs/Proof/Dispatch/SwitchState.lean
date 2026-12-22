@@ -1,4 +1,4 @@
-import Proof.Dispatch.Completion
+import Proof.Dispatch.Recording
 
 /-! # The production storage of the switches
 
@@ -134,6 +134,7 @@ def storage (sentBits : SentBits) (hosts : Rust → List (Row H)) : Storage Rust
     | .switch => x.switch_states.val.mapIdx (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image)
   table x p := (packets x p).map resident
   timers x := x.superseded_timers.val
+  sees x s := Ledger.Sees HostArm.kindOf (ledger x) (observe s)
 
 /-- How often a packet is in service, over all LPs. -/
 def serving (S : Storage Rust (Role H)) (x : Rust) (p : Nat) : Nat :=

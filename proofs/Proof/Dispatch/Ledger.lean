@@ -160,11 +160,13 @@ theorem Entries.sees {classify : Trace.Classify} {es : List Entry} {r s : Record
 def _root_.DaysExecutor.TransitionResult.notes {S : StateFamily} {k : NodeKind} (r : TransitionResult S k) : Notes :=
   ⟨r.summaryDelta, r.observedPackets, r.departures, r.arrivals⟩
 
-/-- **The records `es` of a call are those of its event in the model**, `n`. A packet may have a
-newer mark if the model's records `old` have it already. -/
+/-- **The records `es` of a call are those of its event in the model**, `n`. `old` are the packets
+that the model has recorded before. The packets may come in another order, and a packet may have a
+newer mark if `old` has it already. -/
 structure Booked (classify : Trace.Classify) (old : List PacketDescriptor) (es : List Entry) (n : Notes) : Prop where
   summary : (notes classify es).summary = n.summary
-  packets : List.Forall₂ (Trace.Later old) n.packets (notes classify es).packets
+  packets : Trace.Sorted old → (notes classify es).packets.foldl (fun xs p => installDescriptor p xs) old =
+    n.packets.foldl (fun xs p => installDescriptor p xs) old
   departures : (notes classify es).departures = n.departures
   arrivals : (notes classify es).arrivals = n.arrivals
 
@@ -172,7 +174,7 @@ structure Booked (classify : Trace.Classify) (old : List PacketDescriptor) (es :
 theorem Booked.of {classify : Trace.Classify} {old : List PacketDescriptor} {es : List Entry} {n : Notes}
     (same : notes classify es = n) : Booked classify old es n := by
   subst same
-  exact ⟨rfl, List.forall₂_same.mpr fun _ _ => .inl rfl, rfl, rfl⟩
+  exact ⟨rfl, fun _ => rfl, rfl, rfl⟩
 
 /-- **One event of the run**: the engine and the model still have recorded the same. -/
 theorem Booked.sees {classify : Trace.Classify} {es : List Entry} {n : Notes} {r s : Records Unit}
@@ -180,6 +182,14 @@ theorem Booked.sees {classify : Trace.Classify} {es : List Entry} {n : Notes} {r
     (sees : Sees classify r o) (sorted : Trace.Sorted o.packets) : Sees classify s (n.add o) := by
   have := wrote.sees sees sorted
   rwa [show (notes classify es).add o = n.add o by
-    simp only [Notes.add, booked.summary, booked.departures, booked.arrivals, Trace.Later.same booked.packets sorted]] at this
+    simp only [Notes.add, booked.summary, booked.departures, booked.arrivals, booked.packets sorted]] at this
+
+/-- **What an arm proves of its records**: `sees` holds after the call. -/
+theorem Booked.after {S : StateFamily} {image : SimulationImage S} {n : NodeDescriptor} {e : Event}
+    {t : TransitionResult S n.kind} {before : MachineState S} {classify : Trace.Classify} {es : List Entry}
+    {r s : Records Unit} (booked : Booked classify before.observedPackets es t.notes) (wrote : Entries es r s)
+    (wf : MachineWellFormed image before) (sees : Sees classify r (DispatchSpec.observe before)) :
+    Sees classify s (DispatchSpec.observe (materializeScalarResult image n e t before)) :=
+  Booked.sees (n := t.notes) booked wrote sees wf.2.2.2.2.2.2.1
 
 end DispatchProof.Ledger

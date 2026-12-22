@@ -598,7 +598,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       ∃ seq rows req r, Shown buf image (Serves image (portOf HPCC fix policy other)) fix.marks before x shown mid
         .SwitchTxReady a children seq rows req r := by
     intro seq rows r body started batch marked written advanced good' clock' behind' lined' forwards joins joins' alive recorded
-    refine ⟨seq, rows, none, r, ⟨body, started, batch, marked, ?_, ?_, ?_, ?_⟩⟩
+    refine ⟨seq, rows, none, r, ⟨body, started, batch, marked, ?_, ?_, ?_, ?_, nofun⟩⟩
     · rw [held]
       change shown.superseded_timers.val = x.superseded_timers.val ++ []
       rw [M.timers, List.append_nil]

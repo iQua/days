@@ -276,6 +276,7 @@ results = [
   "DispatchProof.Trace.Later.same",
   "DispatchProof.Ledger.Entries.sees",
   "DispatchProof.Ledger.Booked.sees",
+  "DispatchProof.Ledger.Booked.after",
   "DispatchProof.Completion.sourced_wrote",
   "DispatchProof.Completion.departure_wrote",
   "DispatchProof.Completion.arrival_wrote",

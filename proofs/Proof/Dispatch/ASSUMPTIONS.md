@@ -108,21 +108,25 @@ of the transports, TCP included. All nine bodies are proved for these runs.
   event-key premise from such calls on every branch. Sorting and
   normalized agreement are conclusions.
 
-  **The CE bit of a completion's record**
+  **The records of one call** ([Ledger.lean](Ledger.lean),
+  [Recording.lean](Recording.lean)). Each of the four shipped functions
+  `sourced`, `departure`, `arrival` and `decided` writes exactly one `Entry`
+  (`sourced_wrote`, `departure_wrote`, `arrival_wrote`, `decided_wrote`).
+  `Sees` says that the engine has recorded what the model has: the summary
+  counters in every mode and, in Full observation, the packets, the arrivals
+  and the departures. If the entries of a call are those of its event in the
+  model (`Booked`), `Sees` holds after the call too (`Booked.sees`). The rows of
+  the schedulers, of the ECN queues and of the transports are left out, because
+  the model has none.
+
+  A packet in `Booked` may have a newer CE bit than in the model
   ([RecordedMark.lean](RecordedMark.lean)). On a link without propagation
   delay, the next switch can mark a packet before the sender's completion
   runs, at the same instant. The completion then records the packet from
   the one packet table, with the new bit. The model's completion records
   the bit with which the packet left the queue (`observedMark` in
-  `lean/DaysExecutor/WireEffects.lean`). Both give the same records: the
-  switch that set the bit has recorded it (`marking_recorded`), and a
-  second record of a packet adds only its bit (`Marked.same`).
-  `observed_late` is `observed` for this case. Its `LateLog` lets Rust
-  record a newer bit if an earlier event of the run has recorded that bit.
-
-  **Open:** no arm gives the `LateLog` of its call yet. For that, seven
-  bodies need their records, and the run needs that a packet in service
-  with a bit newer than `Row.sent` was marked by an earlier event.
+  `lean/DaysExecutor/WireEffects.lean`). If an earlier event has recorded the
+  bit, both give the same records (`Later.same`).
 - [Agreement.lean](Agreement.lean) proves uniqueness for completed
   canonical executions on the declared nodes. This identifies the
   scheduler's existential serial witness with this very loop, even
@@ -1429,17 +1433,24 @@ of the transports, TCP included. All nine bodies are proved for these runs.
    that returned, and `Lawful` for the body of the arms.
    - *What the run says about the records: nothing yet.* The theorem is about
      the events and the state: hosts, switches, queues, packets and new events.
-     It does not say that the summary counters, the retained descriptors and the
-     arrival, departure and scheduler rows of the engine are those of the model.
-     Seven of the nine bodies say that their event records nothing, although
-     Rust records arrivals and new packets there. The two completion bodies
-     state a departure, but no arm compares its record with the one that Rust
-     wrote (`Recorded` in [Completion.lean](Completion.lean) leaves those fields
-     open). So `SameMachineResult` in F2, F3 and F5 compares two results of the
+     It does not say that the summary counters, the retained packets, the
+     arrivals and the departures of the engine are those of the model.
+     `Execution.sees` says it for a run in which each handler records what
+     its event records. The table `recording` ([Binding.lean](Binding.lean)) has one
+     line for each handler for which this is proved. **It is empty, so all nine are
+     open:** `host_packet_arrival`, `host_pacing_timer`, `host_tx_ready`,
+     `host_tx_complete`, `host_retransmission_timeout`, `host_remote_arrival`,
+     `switch_remote_arrival`, `switch_tx_ready` and `switch_tx_complete`.
+     The bodies state what their events record. One is not finished: at the
+     arrival at a host no protocol gives `Plan.ends` yet, the record of the packet that
+     arrives.
+     So `SameMachineResult` in F2, F3 and F5 compares two results of the
      model. For the state and the pending events this is also the engine's
      result; for the summary, the retained packets and the rows in
      `projectRunResult` it is not. D1 is complete only when each arm proves its
      records.
+   - *The rows of the mechanisms stay outside:* the scheduler, AQM and transport rows
+     of the engine have no counterpart in the model.
    - *`Lawful`* is one lemma per body: its result is determined, its
      observations carry the key of the event, each event for another LP
      has a declared channel, and service starts as `Starts` says.
