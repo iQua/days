@@ -237,7 +237,7 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
     (rest' : buf.rest = Rest (hostStorage sentBits) image (SwitchArm.Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Queues image (Paces image fix.timed)) fix.marks .HostPacingTimer := by
   refine turn_arm (SPRAY := false) owned ids oracle distinct listed nodes starts ?_ filled sized run buf held rest'
-  intro x y s n a old out h there called kindA real owner stateAt older apart
+  intro x y s n a old out h there called kindA real owner stateAt older apart _
   obtain ⟨blank, empty, ran⟩ := routes called.ran
   obtain ⟨t, table⟩ := tabled there
   obtain ⟨e, stored, token⟩ := tokens there called.least.1 kindA
@@ -258,7 +258,7 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
   rcases token with kind | kind
   · obtain ⟨found, look, run'⟩ := roce kind
     obtain ⟨h', b, turn, does⟩ := pair_turn real owner low stateAt older stored look search run'
-    refine ⟨h', none, b, empty, turn, ⟨none, b, .pair (by rw [named]; simp [kind, kindOf, Deferred]) (by rw [named]) does, rfl⟩, ?_⟩
+    refine ⟨h', none, b, none, empty, turn.stays, ⟨none, b, .pair (by rw [named]; simp [kind, kindOf, Deferred]) (by rw [named]) does, rfl⟩, ?_⟩
     have keep := does
     obtain ⟨_, at0, g0, _, _, _, _, _, _, _, ⟨i0, index0, first0⟩, at', _⟩ := keep
     refine does.renewed (fun {i position} index first {j g} there => ?_) counted
@@ -283,7 +283,7 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
       rfl
     rcases found with _ | ⟨source, position⟩
     · obtain ⟨rfl, rfl⟩ := run'
-      refine ⟨h, none, _, empty, quiet_turn real stateAt, ⟨none, _, .alone deferred known (by rw [desc]; exact own), rfl⟩, ?_⟩
+      refine ⟨h, none, _, none, empty, (quiet_turn real stateAt).stays, ⟨none, _, .alone deferred known (by rw [desc]; exact own), rfl⟩, ?_⟩
       exact .sends (fun _ g at' rests => ⟨g, at', rfl, rests⟩) id rfl rfl rfl rfl
         fun _ _ _ there now _ unsent => Option.some.inj (there.symm.trans now) ▸ unsent
     · have first : ∃ i, (indices x.hosts)[n.state_slot.val]? = some i ∧
@@ -299,9 +299,9 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
           exact absurd rfl (steady (stages := alloc.vec.Vec.deref h.stages) (by simpa using unstaged there h (List.mem_of_getElem? stateAt)) chosen)
         | Dcqcn => exact dcqcn_left real.whole table owner reads real.store run'
         | Rate => exact rate_left real.whole table owner reads real.store run'
-      obtain ⟨h', own', b, turn, does⟩ := source_turn real table owner low stateT older (apart books) stored kind own
+      obtain ⟨h', own', b, turn, does⟩ := source_turn real table owner low stateT older (apart books).1 stored kind own
         (search index first) left
-      exact ⟨h', own', b, empty, turn, ⟨own', b, .source deferred known (by rw [desc]; exact does), rfl⟩, does.renewed⟩
+      exact ⟨h', own', b, none, empty, turn.stays, ⟨own', b, .source deferred known (by rw [desc]; exact does), rfl⟩, does.renewed⟩
 
 /-- What the scheduling results need of this arm. -/
 theorem pacing_lawful {image : SimulationImage (family (Role Kept))} {choice : Choice (family (Role Kept))}

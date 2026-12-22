@@ -229,14 +229,14 @@ theorem pair_turn {found : Option roce_selective.RoceSelectiveSenderState} {x y 
   case own =>
     intro r mem
     obtain ⟨o, inside, target, k, payload⟩ := row_of named mem
-    refine ⟨target.trans (each o inside).1, plain r mem, ?_⟩
+    refine .inl ⟨target.trans (each o inside).1, plain r mem, ?_⟩
     rw [k, payload]
     rcases (each o inside).2 with is | is | ⟨is, same⟩
     · exact .inl is
     · exact .inr (.inl is)
-    · exact .inr (.inr ⟨is, .inr ⟨rfl, congrArg _ same⟩⟩)
+    · exact .inr (.inr ⟨is, .inr (.inl ⟨rfl, congrArg _ same⟩)⟩)
   case one =>
-    intro r mem r' mem' is is'
+    intro r mem r' mem' is is' _ _
     refine only_one (f := fun r : EventProof.Recorded => kind r.event.kind) (v := .pacingTimer) ?_ mem mem' (by rw [is]; rfl) (by rw [is']; rfl)
     have := congrArg (List.map fun t : event.NodeId × event.EventKind × event.PayloadId => kind t.2.1) named
     simp only [List.map_map] at this
