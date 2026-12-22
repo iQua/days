@@ -1,5 +1,6 @@
 import Proof.Dispatch.TcpData
 import Proof.Dispatch.Line
+import Proof.Dispatch.HostCase
 import Proof.Tcp.Dispatch
 
 /-! # The protocol step of a TCP receiver

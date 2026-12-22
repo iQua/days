@@ -470,8 +470,8 @@ theorem Taken.alone {x y : Rust} {slot : Nat} {packet : image.PacketDescriptor} 
 
 section
 variable {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
-    {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
-    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
+    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
 
 /-- **Plain feedback at a host** is the step `feedbackReplies`, on the shipped

@@ -89,8 +89,8 @@ theorem Brings.once {sent : Sent} {a : Raw} {p q : RustTime.image.PacketDescript
 
 /-- **The stored packet of an arrival is the one that was sent**, and the event has its CE bit. -/
 theorem brought {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
-    {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
-    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)} {body : Body (family (Role Kept))}
+    {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
+    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {body : Body (family (Role Kept))}
     {arm : model.TransitionHandler} {course : Course} {reached : Reached Kept}
     (run : InRun d image (reads SPRAY net fits payloads) course fix arm body reached)
     {x : Rust} {s : MachineState (family (Role Kept))} {a : Raw} {e : StoreSpec.Entry RustTime.image.PacketDescriptor}
@@ -307,8 +307,8 @@ def queueAfter {sentBits : SentBits} (x : Rust) (slot : Nat) (a : Raw) (s : imag
     protocol, on the host's row before the call. `echoes` says that the answer carries the
     CE bit of the event. -/
 theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.TransitionHandler} {SPRAY : Bool}
-    {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
-    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
+    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (run : InRun d image (reads SPRAY net fits payloads) course fix arm (Answers image replies) reached)
@@ -606,8 +606,8 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
 /-- **The run-level half of an arrival that queues no packet.** `does` is the protocol, on
     the host's row before the call. -/
 theorem alone {image : SimulationImage (family (Role Kept))} {arm : model.TransitionHandler} {SPRAY : Bool}
-    {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
-    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
+    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (run : InRun d image (reads SPRAY net fits payloads) course fix arm (Answers image replies) reached)
