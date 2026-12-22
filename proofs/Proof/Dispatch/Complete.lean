@@ -91,7 +91,7 @@ theorem Approved.arms (p : Approved im)
     (start : Starts im mode x) {t : Tables d (first c d sides im x log).setting.image}
     (o : Driven (first c d sides im x log).setting t) {T : Type} {n : Wiring.Notebook T} {last : T}
     (ledger : Wiring.Used t.channels (n.limit last) (n.needed last)) (walks : Wiring.Walks n last im)
-    (linking : Linking im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
+    (linking : Linking false im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
     (staging : Staging im t.channels.notifies.marked) (owed : Owed (first c d sides im x log).setting) :
     Open (Passed.machine (l := first c d sides im x log) p.passed start o) t :=
   have plain : First (first c d sides im x log).setting := ⟨rfl, rfl, p.swift⟩
@@ -118,7 +118,7 @@ theorem first_run (p : Approved im)
     (start : Starts im mode x) {t : Tables d (first c d sides im x log).setting.image}
     (o : Driven (first c d sides im x log).setting t) {T : Type} {n : Wiring.Notebook T} {notes : T}
     (ledger : Wiring.Used t.channels (n.limit notes) (n.needed notes)) (walks : Wiring.Walks n notes im)
-    (linking : Linking im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
+    (linking : Linking false im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
     (staging : Staging im t.channels.notifies.marked) (owed : Owed (first c d sides im x log).setting)
     (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y : Y} {final : State}
     (startup : Startup c (first c d sides im x log).setting.image q)

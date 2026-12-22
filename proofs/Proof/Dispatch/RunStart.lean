@@ -101,13 +101,13 @@ theorem Starts.imports (start : Starts im mode x) (one : OneQueue im)
     Imports (valuesAt SPRAY fits im x log).sent im (caches x) (imageAt sides SPRAY fits im x log) :=
   runImage_imports ids (fun _ => start.names) (start.busy one served hosts switches) tokens zero
 
-/-- **Each timer token of the model is loaded**, for `Setting.Tokens`. `plain` says that the
-    image has no token of another protocol. -/
-theorem Starts.tokens (start : Starts im mode x)
+/-- **Each timer token of the model is loaded**, for `Setting.Tokens` and `Loaded`. `plain` says
+    which tokens the image has. -/
+theorem Starts.tokens {Token : image.PacketKind → Prop} (start : Starts im mode x)
     (unmade : ∀ t : SwitchArm.Facts, fits t → t.kind ≠ .rocePacingTimer)
-    (plain : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.kind = .RocePacingTimer) (p : Nat)
+    (plain : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → Token d.kind) (p : Nat)
     (token : ((imageAt sides SPRAY fits im x log).packetIdentity p).kind = .rocePacingTimer) :
-    ∃ u, (valuesAt SPRAY fits im x log).loaded p = some u ∧ u.2.kind = .RocePacingTimer := by
+    ∃ u, (valuesAt SPRAY fits im x log).loaded p = some u ∧ Token u.2.kind := by
   obtain ⟨t, held, kind⟩ := runImage_tokens unmade token
   obtain ⟨e, stored, rfl⟩ := Option.map_eq_some_iff.mp
     (show (packets x p).map (fun e => factsOf e.descriptor) = some t from held)
