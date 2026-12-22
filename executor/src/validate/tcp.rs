@@ -360,7 +360,8 @@ pub(super) fn unreleased(
     tcp: &crate::TcpGenerator,
     acks: super::PreloadedTcpAcks,
 ) -> Result<(), StageRefusal> {
-    if generator.packets_emitted != 0
+    if generator.next_emission.status != GeneratorStatus::Blocked
+        || generator.packets_emitted != 0
         || generator.bytes_emitted != 0
         || tcp.next_sequence != 0
         || tcp.highest_ack != 0

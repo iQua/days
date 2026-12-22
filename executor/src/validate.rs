@@ -3073,9 +3073,7 @@ fn validate_generators(
                 tcp::status(generator.next_emission.status, &tcp, remaining)
                     .map_err(|what| ValidationError::new(format!("flow {:?} {what}", flow.id)))?;
                 match generator.next_emission.status {
-                    GeneratorStatus::Blocked
-                        if generator.stage.is_some_and(|stage| !stage.activated) =>
-                    {
+                    _ if generator.stage.is_some_and(|stage| !stage.activated) => {
                         tcp::unreleased(generator.generator, &tcp, flow_index.preloaded_tcp_acks(flow.id))
                             .map_err(|error| match error {
                                 tcp::StageRefusal::SendingState => ValidationError::new(format!(
