@@ -5,3 +5,5 @@ validate::ownership::unique_payloads
 validate::placement::may_mark
 validate::placement::service_events
 validate::placement::positions
+validate::placement::leaving
+validate::placement::one_transmission

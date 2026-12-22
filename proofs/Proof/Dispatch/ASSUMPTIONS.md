@@ -343,8 +343,10 @@ handler bodies remains open.
      of the initial service slots, events and packet ids. The first three
      parts of `Positions` follow from a successful `service_events` and
      `positions` (`completions_match`, `completes_once`). The part on a
-     completion and an arrival of one packet, and those on routes and packet
-     ids, remain premises.
+     completion and an arrival of one packet follows from `one_transmission`
+     (`arrives_ahead`). It assumes that the course of the packet is the path
+     that the validator reads for it, and that no LP is on it twice. The
+     parts on routes and packet ids remain premises.
 
    [Imported.lean](Imported.lean) says what else the model image reads from the
    Rust image (`Imports`): the initial events with the CE bits of their packets,
