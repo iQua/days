@@ -962,11 +962,15 @@ handler bodies remains open.
      function that it calls (`Routes`). They hold by definition once
      `dispatch_selected` is extracted.
    - *The image:* `StaticImageWellFormed`, `DescriptorOracleWellFormed`,
-     `Wired`, that no packet visits an LP twice, and `Accepted`: the
-     lengths of the tables, and that a flow has one sender.
+     that no packet visits an LP twice, and `Accepted`: the lengths of the
+     tables, and that a flow has one sender. `Mapped` ([Mapped.lean](Mapped.lean))
+     says that the course of each packet is `Wiring.courseOf` of the accepted
+     routes, and that each sender is at the source of its flow
+     (`validate.rs` refuses other images). From it follow the wiring of the
+     links, where data of a flow starts, and where an answer starts.
    - *Arriving packets:* `Arriving` says that a pending arrival at a source
-     is data at the first LP of its course, that data of one flow start at
-     one LP, and that a new packet has a size that `fits`.
+     is data at the first LP of its course, and that a new packet has a size
+     that `fits`.
    - *The model image and the run:* `Listed`, and that the marks of the
      events are those of the log. The marks can be read from the log,
      because the log is the same for any marks (`logged`). The packets of the

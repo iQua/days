@@ -1,5 +1,6 @@
 import Proof.Dispatch.ArrivalArm
 import Proof.Dispatch.HostComplete
+import Proof.Dispatch.Mapped
 import Proof.Dispatch.RemoteOpen
 import Proof.Dispatch.TimeoutOpen
 import Proof.Dispatch.Wired
@@ -63,9 +64,6 @@ structure Arriving (r : Setting HeapT M A Y) : Prop where
   calls : ∀ {x y n a old out}, r.d.ops.dispatch_into x n .HostPacketArrival a old = ok (.Ok (), y, out) →
     ∃ blank, blank.val = [] ∧
       scalar.host.TransitionState.host_packet_arrival false x n a blank = ok (.Ok (), y, out)
-  /-- Data of one flow start at one LP. -/
-  starts : ∀ {p q t u}, r.values.identity p = some t → r.values.identity q = some u → t.flow = u.flow →
-    t.kind = .data → u.kind = .data → (r.course q).head? = (r.course p).head?
   /-- The packet is data at the first LP of its course. A first TCP segment is within its flow. -/
   begins : ∀ {x s} {a : Raw} {e}, r.During x s → project r.values.marks a ∈ s.pending → a.kind = .PacketArrival →
     packets x a.payload.val = some e → kindOf e.descriptor.kind = .data ∧
@@ -97,7 +95,8 @@ theorem Arriving.comes (o : Arriving r) {arm : model.TransitionHandler} {body : 
     rfl
 
 theorem packet_arrival {m : Machine r selected} {choice : Choice Rows} (s : MachineState Rows)
-    (given : Accepted r) (listed : Listed r.image r.values.identity) (o : Arriving r) :
+    (given : Accepted r) (listed : Listed r.image r.values.identity)
+    {t : Tables r.d r.image} (mapped : Mapped r t) (o : Arriving r) :
     Proves m choice .HostPacketArrival (Queues r.image (Injects r.brings r.values.marks r.values.carried)) := by
   refine .of_arm (Queues.protocol m.ids m.oracle) (arrival_lawful s) fun run => ?_
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
@@ -106,7 +105,7 @@ theorem packet_arrival {m : Machine r selected} {choice : Choice Rows} (s : Mach
   have made := fun {x y s n a old out} => run.made (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
   have sized := fun {x y s n a old out} => o.sized (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
   rw [facts] at run made sized
-  exact arrival_arm m.owned m.ids m.oracle m.distinct listed given.count given.small o.starts o.calls (fun there => o.plain.tabled (still there))
+  exact arrival_arm m.owned m.ids m.oracle m.distinct listed given.count given.small (mapped.together listed) o.calls (fun there => o.plain.tabled (still there))
     (fun there => given.lone (still there)) (fun there => given.filled (still there)) comes made sized run m.buffer rfl rfl
 
 /-- A stored packet has its facts, and it is one of the image or its maker kept `fits`. -/
@@ -121,17 +120,17 @@ theorem stored {arm : model.TransitionHandler} {body : Body Rows}
   exact ⟨_, run.known there _ _ now, run.fits there _ _ now⟩
 
 /-- **What the final theorem still needs of the arms.** `ready`, `done` and `served`
-    say which shipped function an arm calls. `declared`, `wiring` and `covered` are the
+    say which shipped function an arm calls. `declared`, `mapped` and `covered` are the
     accepted image's nodes, routes and channels (`Wiring.covered_run` gives `covered`), and `listed` joins the model's image with
     the packets of the run. `remains` says that a completion keeps `good`. Then there is
     one field for each open arm. `other` is the switch part of the port. -/
-structure Open (m : Machine r selected) (other : Port (Role HostArm.Kept))
+structure Open (m : Machine r selected) (t : Tables r.d r.image) (other : Port (Role HostArm.Kept))
     (kinds : Replies (Role HostArm.Kept)) (rest : model.TransitionHandler → Body Rows) : Prop where
   ready : Routes r.d .HostTxReady (HostArm.step r.HPCC r.SPRAY)
   done : Routes r.d .HostTxComplete (scalar.host.TransitionState.host_tx_complete r.HPCC r.SPRAY)
   served : Routes r.d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete r.SPRAY)
   declared : ∀ n ∈ r.net.nodes.val, descriptor n ∈ r.image.nodes
-  wiring : Wiring.Wired r.image r.net (pathsOf r.values.chosen) r.course
+  mapped : Mapped r t
   covered : (∀ p, HostArm.Known r.During p → ∃ t, r.values.identity p = some t ∧ (SwitchArm.Given r.net t ∨ r.fits t)) →
     Wiring.Covered r.image r.net (pathsOf r.values.chosen) (HostArm.Known r.During)
   listed : Listed r.image r.values.identity
@@ -144,26 +143,26 @@ structure Open (m : Machine r selected) (other : Port (Role HostArm.Kept))
   timeout : Timing r
   pacing : Proves m (portOf r.HPCC r.values other).choice .HostPacingTimer (rest .HostPacingTimer)
 
-theorem Open.proves {m : Machine r selected} {other : Port (Role HostArm.Kept)} {kinds : Replies (Role HostArm.Kept)}
-    {rest : model.TransitionHandler → Body Rows} (o : Open m other kinds rest) (s : MachineState Rows) :
+theorem Open.proves {m : Machine r selected} {t : Tables r.d r.image} {other : Port (Role HostArm.Kept)} {kinds : Replies (Role HostArm.Kept)}
+    {rest : model.TransitionHandler → Body Rows} (o : Open m t other kinds rest) (s : MachineState Rows) :
     ∀ h, Proves m (portOf r.HPCC r.values other).choice h (bodies r other kinds rest h)
   | .HostTxReady => ⟨Serves.protocol m.ids m.oracle, Serves.lawful s, fun run =>
       HostArm.ready_handles m.owned m.ids m.distinct o.ready
-        (wired o.declared m.static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 o.wiring (o.covered (stored run))) o.listed run m.buffer rfl rfl⟩
+        (wired o.declared m.static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 o.mapped.wiring (o.covered (stored run))) o.listed run m.buffer rfl rfl⟩
   | .HostTxComplete => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun run =>
       finishing_arm m.owned m.ids m.oracle m.distinct o.done run m.buffer rfl rfl
   | .SwitchTxComplete => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun run =>
       ports_arm (finishing r.HPCC) hosts_agree m.owned m.ids m.oracle m.distinct o.remains o.served run m.buffer rfl rfl
-  | .HostPacketArrival => packet_arrival s o.accepted o.listed o.packetArrival
-  | .HostRemoteArrival => remote_arrival o.accepted o.listed o.remoteArrival
+  | .HostPacketArrival => packet_arrival s o.accepted o.listed o.mapped o.packetArrival
+  | .HostRemoteArrival => remote_arrival o.accepted o.listed o.mapped o.remoteArrival
   | .SwitchTxReady => o.switchReady
   | .SwitchRemoteArrival => o.switchArrival
-  | .HostRetransmissionTimeout => retransmission s o.accepted o.listed o.timeout
+  | .HostRetransmissionTimeout => retransmission s o.accepted o.listed o.mapped o.timeout
   | .HostPacingTimer => o.pacing
 
 /-- **The run of the shipped driver, from the open arms.** -/
-theorem Open.assembled {m : Machine r selected} {other : Port (Role HostArm.Kept)} {kinds : Replies (Role HostArm.Kept)}
-    {rest : model.TransitionHandler → Body Rows} (o : Open m other kinds rest) {q last : Queue HeapT M} {y : Y}
+theorem Open.assembled {m : Machine r selected} {t : Tables r.d r.image} {other : Port (Role HostArm.Kept)} {kinds : Replies (Role HostArm.Kept)}
+    {rest : model.TransitionHandler → Body Rows} (o : Open m t other kinds rest) {q last : Queue HeapT M} {y : Y}
     {final : Rust} {s : MachineState Rows} (w : Whole r q last y final s) :
     Lawful r.image (portOf r.HPCC r.values other).choice (Dispatched (bodies r other kinds rest)) ∧
       ∃ frames after, Execution r.c r.d r.image (pinned (Dispatched (bodies r other kinds rest)) origin) r.shape q s

@@ -84,6 +84,7 @@ imports = [
   "Proof.Dispatch.TcpAckSpec",
   "Proof.Dispatch.TcpAckArrival",
   "Proof.Dispatch.Open",
+  "Proof.Dispatch.Mapped",
   "Proof.Dispatch.TimeoutOpen",
   "Proof.Dispatch.RemoteOpen",
 ]
@@ -663,6 +664,9 @@ results = [
   "DispatchProof.HostArm.tcp_timeouts",
   "DispatchProof.HostArm.host_timeouts",
   "DispatchProof.HostArm.host_timeouts_lawful",
+  "DispatchProof.Assembly.Mapped.head",
+  "DispatchProof.Assembly.Mapped.sender",
+  "DispatchProof.Assembly.Mapped.returns",
   "DispatchProof.Assembly.retransmission",
   "DispatchProof.Assembly.remote_arrival",
   "DispatchProof.HostArm.armed_others",
