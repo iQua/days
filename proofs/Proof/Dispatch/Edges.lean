@@ -984,23 +984,20 @@ theorem edged {net : image.SimulationImage} {t : SwitchArm.Facts} (fits : Switch
     {n : Nat} (ends : t.edge = some n) : Edged net t.flow n :=
   fits.elim (·.2 n ends) (·.1 n ends)
 
-/-- **A stored TCP segment is not empty.** The validator checks the packets of the image. -/
-theorem full {net : image.SimulationImage} {x : Completion.Rust} (still : Still net x) (single : Single net)
-    (given : ∀ q ∈ net.initial_packets.val, kindOf q.kind = .data → 1 ≤ q.size_bytes.val)
-    {slot i : Nat} {l : List image.FlowGeneratorState} {g : image.FlowGeneratorState}
-    (host : (senders x)[slot]? = some l) (here : l[i]? = some g) {t : image.TcpGenerator} (tcp : g.kind = .Tcp t)
-    {p : image.PacketDescriptor} (kind : kindOf p.kind = .data) (flow : g.flow = p.flow)
-    (stored : SwitchArm.Given net (factsOf p) ∨ Fits net (factsOf p)) : 1 ≤ p.size_bytes.val := by
-  rcases stored with ⟨⟨q, mem, same⟩, _⟩ | fits
-  · have size : q.size_bytes = p.size_bytes := congrArg SwitchArm.Facts.size same
-    have kind' : kindOf q.kind = kindOf p.kind := congrArg SwitchArm.Facts.kind same
-    exact size ▸ given q mem (kind'.trans kind)
+/-- No data packet of a TCP flow is empty. -/
+def Nonempty (net : image.SimulationImage) (fits : SwitchArm.Facts → Prop) : Prop :=
+  ∀ t, SwitchArm.Given net t ∨ fits t → t.kind = .data → ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val,
+    g.flow = t.flow → (∃ u, g.kind = .Tcp u) → 1 ≤ t.size.val
+
+/-- **No data packet of a TCP flow is empty.** The validator checks the packets of the image. -/
+theorem nonempty {net : image.SimulationImage} (single : Single net)
+    (given : ∀ q ∈ net.initial_packets.val, kindOf q.kind = .data → 1 ≤ q.size_bytes.val) : Nonempty net (Fits net) := by
+  rintro t (⟨⟨q, mem, rfl⟩, _⟩ | fits) kind s inS g inG flow ⟨u, tcp⟩
+  · exact given q mem kind
   · have := fits.2
-    simp only [factsOf, kind] at this
-    obtain ⟨s, inS, g₀, inG, own, _, least⟩ := this
-    obtain ⟨s', inS', g', inG', eq, _⟩ := source still host here
-    cases single s inS g₀ inG s' inS' g' inG' (own.trans (flow.symm.trans (congrArg Prod.fst eq).symm))
-    rw [congrArg Prod.snd eq] at least
+    simp only [kind] at this
+    obtain ⟨s₀, inS₀, g₀, inG₀, own, _, least⟩ := this
+    cases single s₀ inS₀ g₀ inG₀ s inS g inG (own.trans flow.symm)
     simpa only [fixedOf, tcp, Transport.least] using least
 
 /-- **A reply fits**, if the data that it answers fits or is a packet of the image. -/

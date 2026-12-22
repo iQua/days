@@ -160,23 +160,22 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
   obtain ⟨asideS, sortedS⟩ := TcpLedger.seeded sorted seed
   obtain ⟨asideR, sortedR⟩ := TcpLedger.recorded_attempts (ps := plan.packets.deref) (flow := e.descriptor.flow) sortedS
     (fun p mem => (fromFlow p (by simpa [alloc.vec.Vec.deref] using mem)).1) noted
-  have logs : (∀ header, e.descriptor.kind = .TcpData header → 1 ≤ e.descriptor.size_bytes.val) → (∀ g ∈ h.generators.val, Counted h.roce_selective g) →
-      (∀ header, e.descriptor.kind = .TcpData header → ∀ g ∈ h.generators.val, g.flow = e.descriptor.flow →
-        ∀ t, g.kind = .Tcp t → header.sequence = t.next_sequence →
-          t.next_sequence.val + e.descriptor.size_bytes.val ≤ t.total_bytes.val) →
+  have logs : (∀ header, e.descriptor.kind = .TcpData header → ∀ g ∈ h.generators.val, g.flow = e.descriptor.flow →
+        ∀ t, g.kind = .Tcp t → 1 ≤ e.descriptor.size_bytes.val) →
+      (∀ g ∈ h.generators.val, Counted h.roce_selective g) →
       TcpLedger.Logs h x.tcp_sent_segments sent plan.packets.val := by
-    intro full counted whole within
+    intro full counted within
     have mem := List.mem_of_getElem? generatorAt
-    obtain ⟨t0, kind0, starts⟩ := TcpCounts.started initial
-    have ends := whole header kind g mem flowG t0 kind0 starts
-    obtain ⟨counted1, fixed1⟩ := TcpCounts.initial (whole header kind g mem flowG) (counted g mem) initial
+    obtain ⟨t0, kind0, starts, size⟩ := TcpCounts.started initial
+    have within0 := ((TcpCounts.counted_tcp kind0).mp (counted g mem)).1.within
+    obtain ⟨counted1, fixed1⟩ := TcpCounts.initial (counted g mem) initial
     obtain ⟨t1, kind1, total1⟩ := TcpCounts.same_total fixed1 kind0
     have fresh := TcpCounts.planned (retry := none) kind1 ((TcpCounts.counted_tcp kind1).mp counted1).1.within
       (fun _ _ is => by cases is) step
     rw [total1] at fresh
     exact .inr ⟨_, g, t0, generatorAt, kind0, flowG ▸ asideS.trans asideR, sortedR,
       TcpLedger.recorded_within (TcpLedger.seeded_within (within _ g t0 generatorAt kind0)
-        ⟨full header kind, header, kind, starts ▸ ends⟩ seed) (fun p mem => fresh p (by simpa [alloc.vec.Vec.deref] using mem)) noted,
+        ⟨full header kind g mem flowG t0 kind0, header, kind, by rw [starts]; omega⟩ seed) (fun p mem => fresh p (by simpa [alloc.vec.Vec.deref] using mem)) noted,
       fun p mem => ⟨(fromFlow p mem).1.trans flowG.symm, fresh p mem⟩⟩
   -- The source's part, for any wake that names the head of the queue.
   let L := line a.key.time_ns (h.queue.contents.map (·.val), (h.queue.contents.map (·.val)).map (seesIn (packets x)))

@@ -1,5 +1,7 @@
 import Proof.Dispatch.TcpMade
 import Proof.Dispatch.Facts
+import Proof.Tcp.Initial
+import Proof.Source.Constant
 
 /-! # The counters of a TCP sender
 
@@ -129,6 +131,17 @@ theorem armed {x : scalar.tcp.Source} {t : image.TcpGenerator} {bytes : U64} {re
        have : t.bytes_in_flight.val ≠ 0 := fun none => some' (UScalar.eq_of_val_eq none)
        simp only; omega)
 
+/-- The step's check of its packet. -/
+theorem next {packet : image.PacketDescriptor} {size total sent : U64} {v : Unit}
+    {r : core.result.Result Unit scalar.ExecutionError}
+    (run : scalar.source.next_packet packet size total sent = ok r)
+    (went' : core.result.Result.Insts.CoreOpsTry.branch r = ok (.Continue v)) :
+    packet.size_bytes.val = min size.val (total.val - sent.val) := by
+  rw [went went', SourceProof.next_packet_checks] at run
+  split at run
+  · assumption
+  · cases Completion.same run
+
 /-- How `prepare` ends: the status says whether everything is acknowledged. -/
 private theorem closed {A : Type} {a b c : U64} {e : image.ScheduledEmission} {t : image.TcpGenerator} {ps : A}
     {reserved : Bool} {x : U64 × U64 × image.ScheduledEmission × U64 × image.TcpGenerator × A}
@@ -233,11 +246,10 @@ theorem prepared {sel : Option roce_selective.HostSelectiveRoceState} {x : scala
               exact finish counted kind stored rfl t rfl now' keep' done))
   exact all _ run _ rfl
 
-/-- **A first segment keeps the counters**, if it does not go beyond the flow's bytes. -/
+/-- **A first segment keeps the counters.** The step checks that it is the flow's next
+    one, so it does not go beyond the flow's bytes. -/
 theorem initial {sel : Option roce_selective.HostSelectiveRoceState} {node : event.NodeId} {now sourced sourced' : U64}
     {packet : image.PacketDescriptor} {header : image.TcpDataHeader} {g g' : image.FlowGeneratorState}
-    (whole : ∀ t, g.kind = .Tcp t → header.sequence = t.next_sequence →
-      t.next_sequence.val + packet.size_bytes.val ≤ t.total_bytes.val)
     (counted : Counted sel g)
     (run : scalar.tcp.initial node now packet header g sourced = ok (.Ok (), g', sourced')) :
     Counted sel g' ∧ fixedOf g' = fixedOf g := by
@@ -250,8 +262,9 @@ theorem initial {sel : Option roce_selective.HostSelectiveRoceState} {node : eve
       | (intro _
          have kind : g.kind = .Tcp _ := ‹_›
          have start := ((counted_tcp kind).mp counted).1
-         have next : ¬(header.sequence != _) = true := ‹_›
-         have now := start.more (whole _ kind (UScalar.eq_of_val_eq (by simpa using next))) (added ‹scalar.tcp.add _ (image.TcpGenerator.next_sequence _) _ = _› ‹_›)
+         have fits := next ‹scalar.source.next_packet packet (image.TcpGenerator.mss_bytes _) _ _ = _› ‹_›
+         have within := start.within
+         have now := start.more (size := packet.size_bytes) (by omega) (added ‹scalar.tcp.add _ (image.TcpGenerator.next_sequence _) _ = _› ‹_›)
            (added ‹scalar.tcp.add _ (image.TcpGenerator.bytes_in_flight _) _ = _› ‹_›) (added ‹scalar.tcp.add _ g.bytes_emitted _ = _› ‹_›)
            (id := packet.id)
          have stored := ‹scalar.tcp.store _ _ = _›

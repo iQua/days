@@ -103,20 +103,23 @@ theorem same_total {g g' : image.FlowGeneratorState} {t : image.TcpGenerator} (f
   rename_i t'
   exact ⟨t', rfl, (Transport.tcp.inj eq).2.2⟩
 
-/-- `tcp::initial` accepts the segment at the sender's next sequence number only. -/
+/-- `tcp::initial` accepts only the sender's next segment, in its place and with its size. -/
 theorem started {node : event.NodeId} {now sourced sourced' : U64} {packet : image.PacketDescriptor}
     {header : image.TcpDataHeader} {g g' : image.FlowGeneratorState}
     (run : scalar.tcp.initial node now packet header g sourced = ok (.Ok (), g', sourced')) :
-    ∃ t, g.kind = .Tcp t ∧ header.sequence = t.next_sequence := by
+    ∃ t, g.kind = .Tcp t ∧ header.sequence = t.next_sequence ∧
+      packet.size_bytes.val = min t.mss_bytes.val (t.total_bytes.val - t.next_sequence.val) := by
   have all : Holds (scalar.tcp.initial node now packet header g sourced) fun res => res.1 = .Ok () →
-      ∃ t, g.kind = .Tcp t ∧ header.sequence = t.next_sequence := by
+      ∃ t, g.kind = .Tcp t ∧ header.sequence = t.next_sequence ∧
+      packet.size_bytes.val = min t.mss_bytes.val (t.total_bytes.val - t.next_sequence.val) := by
     unfold scalar.tcp.initial
     unwind
     all_goals first
       | (intro eq; cases eq; done)
       | (intro _
          have kind : g.kind = .Tcp _ := ‹_›
-         exact ⟨_, kind, UScalar.eq_of_val_eq (by simpa using ‹¬(header.sequence != _) = true›)⟩)
+         exact ⟨_, kind, UScalar.eq_of_val_eq (by simpa using ‹¬(header.sequence != _) = true›),
+           next ‹scalar.source.next_packet packet (image.TcpGenerator.mss_bytes _) _ _ = _› ‹_›⟩)
   exact all _ run rfl
 
 /-- **What a sender plans lies within its flow**, by its counters. `choice` is a segment of the

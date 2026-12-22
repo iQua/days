@@ -73,10 +73,11 @@ theorem initial_record (c : Contract ops view read) (l : L) (node : Node) (g : G
       a.val = g.packets_emitted.val + 1 ∧ b.val = sourced.val + 1 ∧
       n.val = s.next_sequence.val + size p ∧ f.val = s.bytes_in_flight.val + size p := by
   have seq := start.2.2.2.1
-  have endPos := end_of_import data allowed
-  rw [seq] at endPos
+  have whole : size p = min s.mss_bytes.val (left s) := by
+    rw [reservedSize, ite_eq_left start.1] at slot
+    exact (Option.some.inj slot).symm
   obtain ⟨a,b,n,f,run,av,bv,nv,fv,valid⟩ :=
-    initial_send node now p hd g s sourced kind v start bytes endPos count source
+    initial_send node now p hd g s sourced kind v start bytes whole count source
   obtain ⟨l', call, eq, state⟩ := record_new c l g.flow p tiled (by simp [Consumes,slot]) flow
     positive ⟨hd,data,seq⟩
   exact ⟨a,b,n,f,l',run,call,eq,valid,by rw [nv]; exact state,av,bv,nv,fv⟩
