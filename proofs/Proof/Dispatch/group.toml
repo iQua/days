@@ -15,6 +15,8 @@ imports = [
   "Proof.Dispatch.Initial",
   "Proof.Dispatch.ArmsWitness",
   "Proof.Dispatch.Model",
+  "Proof.Dispatch.Library",
+  "Proof.Dispatch.Rational",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -235,4 +237,9 @@ results = [
   "DispatchProof.Model.Completes.returned",
   "DispatchProof.Model.Completes.laws",
   "DispatchProof.Model.Completes.protocol",
+  "DispatchProof.Library.deque",
+  "DispatchProof.Library.table",
+  "DispatchProof.Rational.new",
+  "DispatchProof.Rational.order",
+  "DispatchProof.Rational.exact",
 ]
