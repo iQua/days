@@ -117,8 +117,8 @@ theorem hpcc_feedback_once {sent : Sent} {carried : Carried}
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨p, header, nack, hops, position, i, g, out, c, ms, came, kind, brings, index, first, gen, reacts, step, rfl, rfl⟩ := one
-  obtain ⟨p', header', nack', hops', position', i', g', out', c', ms', came', kind', brings', index', first', gen', reacts',
+  obtain ⟨p, header, nack, hops, position, i, g, out, c, ms, _, came, kind, brings, index, first, gen, reacts, rfl, step, rfl, rfl⟩ := one
+  obtain ⟨p', header', nack', hops', position', i', g', out', c', ms', _, came', kind', brings', index', first', gen', reacts', rfl,
     step', rfl, rfl⟩ := two
   obtain rfl := came.once came'
   have kinds := kind.symm.trans kind'

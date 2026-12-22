@@ -67,16 +67,17 @@ theorem roce_data_once {sent : Sent}
   simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at same
   obtain ⟨⟨rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl⟩ := same
   obtain rfl := Option.some.inj (slot.symm.trans slot')
-  obtain ⟨rfl, rfl⟩ := starts.once starts'
   cases answer with
   | none =>
     obtain rfl : out = none := carries
     obtain rfl : out' = none := carries'
+    obtain ⟨rfl, rfl⟩ := starts.once starts'
     exact ⟨rfl, rfl⟩
   | some answer =>
     obtain ⟨m, made, rfl⟩ := carries
     obtain ⟨m', made', rfl⟩ := carries'
     obtain rfl : m = m' := by simpa using made.symm.trans made'
+    obtain ⟨rfl, rfl⟩ := starts.once starts'
     exact ⟨rfl, rfl⟩
 
 /-- **The step at a DCQCN receiver is the one of the notification point** in the DCQCN

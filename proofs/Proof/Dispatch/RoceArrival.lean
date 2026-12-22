@@ -310,15 +310,8 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
       own ▸ F.reacts, rfl, sel ▸ step, rfl, rfl⟩
   have distinct' := given.distinct still inside
   obtain ⟨others, old, new⟩ := one_timer (sel := s.roce_selective) distinct' F.generator P.flow
-  have distinct1 : (s'.generators.val.map (·.flow)).Nodup := by
-    have := congrArg (List.map Prod.fst) senders
-    rw [List.map_map, List.map_map] at this
-    exact Eq.mpr (congrArg List.Nodup this) distinct'
-  have mine : out.generator ∈ s'.generators.val := by
-    rw [F.row]
-    change _ ∈ (s.generators.set position out.generator).val
-    rw [alloc.vec.Vec.set_val_eq]
-    exact List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp F.generator).1)
+  have distinct1 := flows_apart senders distinct'
+  have mine : out.generator ∈ s'.generators.val := written_here F.generator (by rw [F.row])
   have quits : ms ≠ [] → Idle out.generator ∧ armedOf s.roce_selective out.generator = none := fun some' =>
     F.reacts.quits P (by rw [show ({ out with pfc := unrecorded out.pfc } : Reaction).generator.flow = g.flow from P.flow]; exact single)
       (sel ▸ counted1 _ mine) (step.ended some')

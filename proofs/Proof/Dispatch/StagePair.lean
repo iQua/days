@@ -275,6 +275,19 @@ theorem feedback_starts {image : SimulationImage (family (Role Kept))} {replies 
     rw [← is]
     exact ⟨target, later, (news.data q new).1, wired, news.waits q new, start, timed⟩
 
+/-- The senders of a host keep their flows, so the flows stay distinct. -/
+theorem flows_apart {s s' : image.HostState} (fixed : s'.generators.val.map fixedOf = s.generators.val.map fixedOf)
+    (distinct : (s.generators.val.map (·.flow)).Nodup) : (s'.generators.val.map (·.flow)).Nodup := by
+  have := congrArg (List.map Prod.fst) fixed
+  rw [List.map_map, List.map_map] at this
+  exact Eq.mpr (congrArg List.Nodup this) distinct
+
+/-- The written sender is one of the host. -/
+theorem written_here {s s' : image.HostState} {position : Usize} {g g' : image.FlowGeneratorState}
+    (at' : s.generators.val[position.val]? = some g) (write : s'.generators = s.generators.set position g') : g' ∈ s'.generators.val := by
+  rw [write, alloc.vec.Vec.set_val_eq]
+  exact List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1)
+
 /-- Stages start only after feedback that ends its pair. -/
 theorem PairFollows.ended {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {ended : Option (U64 × U64 × U64)}
     {ack : image.PacketDescriptor} {b c : Board} {ms : List Begun} (one : PairFollows net node now sel ended ack b ms c) (some' : ms ≠ []) :
