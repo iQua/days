@@ -663,9 +663,9 @@ handler bodies remains open.
      run's log, so the final theorem must build it that way. It is not
      built yet.
 
-   **The arm `host_remote_arrival`, six kinds of packet.** `HandlesCase`
+   **The arm `host_remote_arrival`, seven kinds of packet.** `HandlesCase`
    is `HandlesAt` for one kind of packet, and `HandlesAt.of_cases` puts
-   the kinds together. Six are proved, on the shipped arm, for every host
+   the kinds together. Seven are proved, on the shipped arm, for every host
    and for runs with and without HPCC and spraying:
 
    - *RoCE feedback* (`roce_feedback`, [RoceArrival.lean](RoceArrival.lean)):
@@ -695,8 +695,27 @@ handler bodies remains open.
      yet for these two: that the state and the event fix the step, and that
      it is the step of the protocol's specification.
 
+   - *Credit returns* (`credit_return`, [CreditArrival.lean](CreditArrival.lean)):
+     the credits go back to the counter of the link, the host wakes its
+     transmitter if the credits pay for the first packet, and the parked
+     pairs that can now send leave the parked sets and start again
+     ([Restart.lean](Restart.lean)). It holds for Go-back-N, selective and
+     HPCC pairs. [CreditLaws.lean](CreditLaws.lean) shows that the state
+     and the event fix the step (`credit_once`), and that the counter and
+     the wake-up are those of the credit specification (`credit_spec`),
+     without a further premise. Which pairs start again and how
+     (`Unparks.spec`, `restart_spec`) is proved for a host without
+     selective pairs, from a premise about the state before the call: each
+     parked position holds a Go-back-N pair that matches the
+     specification's view (`Senders`, `PairTable`). The run does not
+     supply it yet.
+
+   Runs with Swift are outside `Routes` for pause frames and credit
+   returns: their dispatcher calls `host_swift_resume_pfc` or
+   `host_swift_resume_credit` after this handler.
+
    **Not proved yet:** all other packets: data of TCP and HPCC, feedback
-   of TCP and HPCC, selective RoCE, pause frames, credits and stage
+   of TCP and HPCC, selective RoCE, pause frames and stage
    messages. So `HandlesAt` does not hold yet for the arm. The premises are
    `Routes`, `InRun`, `Listed`, and:
 
@@ -707,6 +726,10 @@ handler bodies remains open.
      a stage of a collective. What an arriving packet holds, that a finished
      pair has everything acknowledged, and that a pending event is marked
      only if it may be, all come from the run.
+   - `Tokens` ([Restart.lean](Restart.lean)), for credit returns: the token
+     of a RoCE or HPCC pair of the image is not a data packet. A fact about
+     the image, which the final theorem's start must supply. `Fits` has it
+     for RoCE pairs only.
    - `bare`, for RoCE feedback: the pair that a Go-back-N ACK or NACK reaches
      has no selective record. A selective pair gets selective feedback, so
      no run of the engine is outside this, but the handler does not check it.

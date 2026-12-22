@@ -56,6 +56,9 @@ imports = [
   "Proof.Dispatch.RoceData",
   "Proof.Dispatch.TcpPlan",
   "Proof.Dispatch.Unreleased",
+  "Proof.Dispatch.Restart",
+  "Proof.Dispatch.CreditArrival",
+  "Proof.Dispatch.CreditLaws",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -569,4 +572,16 @@ results = [
   "DispatchProof.HostArm.Unreleased.set_tcp",
   "DispatchProof.HostArm.Unreleased.released",
   "DispatchProof.HostArm.Unreleased.unarmed",
+  "DispatchProof.HostArm.restarted_all",
+  "DispatchProof.HostArm.resumed",
+  "DispatchProof.HostArm.senders_lent",
+  "DispatchProof.HostArm.Restarts.renewed",
+  "DispatchProof.HostArm.Tokens.here",
+  "DispatchProof.HostArm.credited",
+  "DispatchProof.HostArm.credit_return",
+  "DispatchProof.HostArm.credit_once",
+  "DispatchProof.HostArm.refund_spec",
+  "DispatchProof.HostArm.credit_spec",
+  "DispatchProof.HostArm.Unparks.spec",
+  "DispatchProof.HostArm.restart_spec",
 ]
