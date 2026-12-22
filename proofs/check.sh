@@ -14,7 +14,37 @@ python3 -I groups.py generate
 ./extract.sh
 bash ../lean/scripts/scan-proof-sources.sh Proof ./*.lean ../tests ../lean/KernelAudit.lean
 lake --no-cache build +Proof.Result +KernelAudit
-lake env lean Audit.lean
-python3 -I groups.py check
-lake env leanchecker --fresh --verbose Proof.Result
-echo "PASS fresh kernel replay of Proof.Result"
+
+# These three only read the finished build. Each has its own process group, so that nothing
+# outlives this script, and its own log, printed below in a fixed order.
+logs=$(mktemp -d "$PWD/target/check.XXXXXXXX")
+names=(audit "witness checks" "fresh kernel replay of Proof.Result")
+commands=("lake env lean Audit.lean" "python3 -I groups.py check"
+  "lake env leanchecker --fresh --verbose Proof.Result")
+jobs=()
+trap 'for job in ${jobs[@]+"${jobs[@]}"}; do kill -- "-$job" 2> /dev/null || true; done; rm -rf "$logs"' EXIT
+set -m
+for i in "${!names[@]}"; do
+  # shellcheck disable=SC2086
+  (SECONDS=0; status=0; ${commands[i]} || status=$?; echo "$SECONDS" > "$logs/$i.time"; exit "$status") \
+    < /dev/null > "$logs/$i.log" 2>&1 &
+  jobs[i]=$!
+done
+set +m
+failed=()
+for i in "${!names[@]}"; do
+  status=0
+  wait "${jobs[i]}" || status=$?
+  unset "jobs[i]"
+  cat "$logs/$i.log"
+  if [[ $status == 0 ]]; then
+    echo "PASS ${names[i]} ($(< "$logs/$i.time") s)"
+  else
+    echo "FAIL ${names[i]} (exit $status)" >&2
+    failed+=("${names[i]}")
+  fi
+done
+if [[ ${#failed[@]} != 0 ]]; then
+  printf 'Failed: %s\n' "${failed[@]}" >&2
+  exit 1
+fi
