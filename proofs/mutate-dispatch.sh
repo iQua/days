@@ -654,3 +654,7 @@ mutate silent-replies executor/src/validate/packets.rs PacketWalks.sent_of \
 # The LP after a link inside a route is a switch.
 mutate inner-host executor/src/validate/route.rs Returned.hop_relays \
   '    if !last && !forwards(nodes, target) {' '    if !last && !forwards(nodes, link.source) {' ''
+# A wake-up at a switch is due at the time of the event that causes it.
+mutate pfc-wake-time executor/src/scalar/pfc.rs SwitchPfcArrival.metered_touched \
+  '                    time_ns: parent.key.time_ns,' \
+  '                    time_ns: parent.key.time_ns.max(1),' ''
