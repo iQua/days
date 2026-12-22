@@ -91,14 +91,15 @@ theorem reuse (m : Machine r) : Reuses r.d r.facts.timers Into.emptied := have �
 theorem keeps_emptied (m : Machine r) (y : Rust) (s : MachineState Rows) :
     r.Keeps (Into.emptied y) s ↔ r.Keeps y s := by
   have real : Real (hostStorage r.values.sent) (Into.emptied y) ↔ Real (hostStorage r.values.sent) y :=
-    ⟨fun h => ⟨h.whole, h.single, h.store, h.counted, h.idle⟩,
-      fun h => ⟨h.whole, h.single, h.store, h.counted, h.idle⟩⟩
+    ⟨fun h => ⟨h.whole, h.single, h.store, h.counted, h.idle, h.leaves⟩,
+      fun h => ⟨h.whole, h.single, h.store, h.counted, h.idle, h.leaves⟩⟩
   have still : Still r.net (Into.emptied y) ↔ Still r.net y := by
     constructor <;> rintro ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20⟩ <;>
       exact ⟨h1, ⟨h2.table, h2.steered⟩, h3, h4, ⟨h5.at'⟩, ⟨h6.at'⟩, h7, h8, h9, h10, ⟨h11.at'⟩, ⟨h12.at'⟩, ⟨h13.at'⟩, ⟨h14.at'⟩, h15, h16, h17, h18, h19, ⟨h20.at'⟩⟩
   have stage := Stage.clear_iff (c := r.c) (d := r.d) (image := r.image) (course := r.course) (x₀ := r.x₀)
     (events := r.events) (log := r.log) (x := y) (s := s) m.reuse (fun _ => rfl) (fun _ => rfl) still
     (fun _ _ => rfl) (fun _ => rfl) (fun _ => Iff.rfl)
+    ⟨fun h => ⟨h.own, h.one, h.stored⟩, fun h => ⟨h.own, h.one, h.stored⟩⟩ (fun _ => Iff.rfl)
   exact and_congr real (and_congr Iff.rfl (and_congr Iff.rfl (and_congr Iff.rfl (and_congr Iff.rfl
     (and_congr Iff.rfl (and_congr Iff.rfl stage))))))
 

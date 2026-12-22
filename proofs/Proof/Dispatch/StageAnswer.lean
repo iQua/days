@@ -36,7 +36,7 @@ structure EndStarts (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a
   port : c.port = TcpBurst.portOf (sends s) y (c.host s q last)
   holds : Holds' x y a (ms.flatMap Begun.made)
   writes : Writes a s.next_origin_seq last mid out (ms.flatMap Begun.ops)
-  notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments
+  notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments (ms.flatMap Begun.burst)
   issued : (boardOf x s i noCauses).Ids x.image.nodes.val.length → c.Ids x.image.nodes.val.length
 
 /-- **The starts after the counters.** From `x` to `x1` the host counted for its stages. -/
@@ -388,7 +388,7 @@ structure FirstPart (SPRAY : Bool) (x x1 : Rust) (slot : Nat) (a : Raw) (s s1 : 
       line a.key.time_ns (s.queue.contents.map (·.val), (s.queue.contents.map (·.val)).map (seesIn m)) ps)
   answers : ∀ r ∈ rs, r ∈ ps
   own : ∀ p ∈ ps, p ∈ rs ∨ p.ecn_marked = false ∧ sends s p.flow = true ∧ kindOf p.kind = .data
-  notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments x1.tcp_sent_segments
+  notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments x1.tcp_sent_segments ps
   /-- With spraying each segment has its path. -/
   paths : DrawnAll SPRAY x x1 ps rs
 
@@ -680,7 +680,7 @@ theorem Answering.first {SPRAY : Bool} {x x1 : Rust} {slot : Nat} {a : Raw} {s s
     FirstPart SPRAY x x1 slot a s s1 i reply.toList reply.toList := by
   obtain ⟨m, drops, entered⟩ := F.entered
   exact ⟨F.host, F.moved whole index, index, ⟨F.busy, F.departed⟩, F.grows, ⟨m, drops, entered, F.lined entered⟩, fun _ is => is, fun _ is => .inl is,
-    by rw [F.ledger]; exact .refl _ _, .kept F.paths choosing fun _ ⟨r, is, who⟩ => ⟨r, by rw [is]; exact List.mem_singleton_self r, who⟩⟩
+    by rw [F.ledger]; exact .refl _ _ _, .kept F.paths choosing fun _ ⟨r, is, who⟩ => ⟨r, by rw [is]; exact List.mem_singleton_self r, who⟩⟩
 
 /-- **The run-level half of an arrival with at most one answer, which may start stages.** `F` is the call without the
     starts, `T` are the starts, and `does` is the protocol of both. -/

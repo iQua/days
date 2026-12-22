@@ -1,4 +1,5 @@
 import Proof.Dispatch.Lanes
+import Proof.Dispatch.Resting
 import Proof.Dispatch.RunStart
 import Proof.Dispatch.Segments
 import Proof.Dispatch.Senders
@@ -102,7 +103,7 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
   obtain ⟨claims, outside⟩ := p.claimed
   have distinct := (Wiring.wired tabled decoded).distinct
   have positions := p.positions h distinct
-  obtain ⟨_, _, segment, siblings, s0, s1, places, _⟩ := p.places
+  obtain ⟨_, _, segment, siblings, s0, s1, places, siblings'⟩ := p.places
   have single : Placed.Single siblings s1 im.initial_events.val := by simpa only [slice_val] using Placed.positions places
   have named : ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer → ∃ q ∈ im.initial_packets.val, q.id.val = e.payload.val :=
     fun e me kind => (p.claims.packet e me kind).imp fun _ found => ⟨found.1, congrArg UScalar.val found.2.1⟩
@@ -119,6 +120,8 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
     (fun e me comes => start.live positions me (comes.elim .inl .inr)) (start.carries h p.claims)
     (fun b mem => ⟨p.lanes.begins h tabled decoded b mem, h.paces p.claims b mem⟩) (fun m declared p' some' => ?_) (fun e me => (residual.marks.1 e me).1)
     (fun b mem is => ?_) (fun p' has => ?_)
+    (fun _ => start.residing h owned p.one positions claims outside single siblings' p.packets fun e me =>
+      ⟨_, List.getElem_mem (p.targets e me), p.nodes _ _ (List.getElem?_eq_getElem (p.targets e me))⟩)
   · rw [h.events]
     exact List.map_congr_left fun e me => by simp [project, bit e me]
   · intro p' held

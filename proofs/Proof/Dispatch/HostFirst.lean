@@ -161,6 +161,9 @@ theorem first_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
   obtain ⟨asideS, sortedS⟩ := TcpLedger.seeded sorted seed
   obtain ⟨asideR, sortedR⟩ := TcpLedger.recorded_attempts (ps := plan.packets.deref) (flow := e.descriptor.flow) sortedS
     (fun p mem => (fromFlow p (by simpa [alloc.vec.Vec.deref] using mem)).1) noted
+  have fresh := TcpLedger.recorded_adds noted
+  rw [show plan.packets.deref.val = plan.packets.val from by simp [alloc.vec.Vec.deref]] at fresh
+  have adds : TcpLedger.Adds x.tcp_sent_segments sent (e.descriptor :: plan.packets.val) := (TcpLedger.seeded_adds seed).trans fresh
   have logs : (∀ header, e.descriptor.kind = .TcpData header → ∀ g ∈ h.generators.val, g.flow = e.descriptor.flow →
         ∀ t, g.kind = .Tcp t → 1 ≤ e.descriptor.size_bytes.val) →
       (∀ g ∈ h.generators.val, Counted h.roce_selective g) →
@@ -316,7 +319,7 @@ theorem first_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
       tx_ready_pending := pending, next_origin_seq := seq }, ⟨{ erase h with generators := gens3, next_payload_seq := cursor, sourced_packets := v2 },
       sent.entries.filter fun s => sends h s.1, plan.packets.val, [], TcpSend.issues a plan.timer ready⟩,
     { other := ⟨rfl, rfl, rfl, rfl⟩, draws := injects1.join (ps := [e.descriptor]) (qs := plan.packets.val) injects2 rfl rfl rfl rfl
-      books := .trans (es := [.sourced e.descriptor]) (y := z) (books1.frame rfl rfl) books2, tables := ⟨rfl, rfl⟩, flag := rfl, logs := logs
+      books := .trans (es := [.sourced e.descriptor]) (y := z) (books1.frame rfl rfl) books2, tables := ⟨rfl, rfl⟩, flag := rfl, logs := logs, adds := adds
       rows := ⟨states', by simp only [z, retable_retable], ?_⟩
       old := hostAt, erased := rfl, flows := flows, ledger := rfl, aside := .inr ⟨on, asideS.trans asideR⟩
       sources := fun sb => source sb ready head.1

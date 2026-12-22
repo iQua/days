@@ -318,7 +318,7 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
         exact fresh q is
       enter := fun p inside => by
         obtain ⟨q, is, rfl⟩ := mine.mp ((onlyNew p).mp inside)
-        refine ⟨_, entry q is, ?_, rfl⟩
+        refine ⟨_, entry q is, ?_, rfl, rfl⟩
         change q.ecn_marked = (fix.marks a && decide (q.id.val ∈ if echoes then rs.map (·.id.val) else []))
         rcases F.own q is with answer | ⟨unmarked, _⟩
         · rw [(sound q answer).1]
@@ -346,9 +346,9 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
         have older : p ∉ new := fun inside => other ((onlyNew p).mpr inside)
         rw [stay p older] at now
         obtain ⟨e, was, _, _, _, final⟩ := gone.kept p e' now
-        rcases final done with before' | rfl
+        rcases final done with before' | ⟨rfl, stays⟩
         · exact .inl ⟨e, was, before'⟩
-        · refine .inr ⟨fun waits => ?_, gone.away⟩
+        · refine .inr ⟨fun waits => ?_, gone.away, stays⟩
           rcases List.mem_append.mp (order.mem_iff.mp waits) with waited | isNew
           · exact gone.away mid mem (by rw [here]; exact waited)
           · exact older (by simp only [new, both, List.map_append]; exact List.mem_append_left _ isNew) }

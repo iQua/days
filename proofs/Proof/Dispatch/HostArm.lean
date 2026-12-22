@@ -1,4 +1,5 @@
 import Proof.Dispatch.HostReady
+import Proof.Dispatch.ServeResides
 import Proof.Dispatch.Telemetry
 
 /-! # The arm `host_tx_ready` at D1g's interface
@@ -139,7 +140,7 @@ theorem Took.real (T : Took sentBits HPCC SPRAY x y node parent before out seq R
   have old : ((hostStorage sentBits).rows x .host)[node.state_slot.val]? = some R := old
   have entry : ∀ p e', packets y p = some e' → ∃ e, packets x p = some e ∧
       e'.resident.terminal = e.resident.terminal ∧
-      e.resident.transmitters + (if N.busy = some p then 1 else 0) ≤ e'.resident.transmitters := by
+      e.resident.transmitters + (if N.busy = some p then 1 else 0) = e'.resident.transmitters := by
     intro p e' stored'
     cases T with
     | idle free _ after same =>
@@ -160,7 +161,7 @@ theorem Took.real (T : Took sentBits HPCC SPRAY x y node parent before out seq R
     cases T with
     | idle _ _ after => rw [after]; exact fun _ mem => mem
     | serve _ _ _ after => rw [after]; exact fun _ mem => List.mem_of_mem_eraseIdx mem
-  refine ⟨F.whole.trans real.whole, F.single, ?_, ?_, ?_⟩
+  refine ⟨F.whole.trans real.whole, F.single, ?_, ?_, ?_, ?_⟩
   · cases T with
     | idle _ _ _ same => rw [same]; exact real.store
     | serve _ _ _ _ _ _ store => exact store
@@ -183,6 +184,10 @@ theorem Took.real (T : Took sentBits HPCC SPRAY x y node parent before out seq R
       rcases List.mem_or_eq_of_mem_set mem with old' | rfl
       · exact real.idle p e stored gone .host r old'
       · exact fun waits => real.idle p e stored gone .host _ (List.mem_of_getElem? old) (shorter p waits)
+  · intro p e' stored' gone
+    obtain ⟨e, stored, same, more⟩ := entry p e' stored'
+    have := real.leaves p e stored (same ▸ gone)
+    omega
 
 /-! ## A write into the packet that leaves
 
@@ -250,11 +255,13 @@ theorem Written.real (W : Written write x z left now) (writes : HeaderWrites wri
   have same := W.same writes
   have store := W.store
   obtain ⟨⟨_, _, rfl⟩, _, _⟩ := W
-  refine ⟨real.whole, real.single, store, fun p e' stored => ?_, fun p e' stored gone k r mem => ?_⟩
+  refine ⟨real.whole, real.single, store, fun p e' stored => ?_, fun p e' stored gone k r mem => ?_, fun p e' stored gone => ?_⟩
   · obtain ⟨e, old, eq, _⟩ := same p e' stored
     rw [eq]; exact real.counted p e old
   · obtain ⟨e, old, eq, _⟩ := same p e' stored
     exact real.idle p e old (eq ▸ gone) k r mem
+  · obtain ⟨e, old, eq, _⟩ := same p e' stored
+    rw [eq] at gone ⊢; exact real.leaves p e old gone
 
 /-- **The write changes no record.** The model does not have the header field. The packet has a CE bit
     only if its record has it (`Reports.marks`). -/
@@ -682,7 +689,17 @@ theorem ready_writes {HPCC SPRAY : Bool}
               · refine .inl (Eq.trans ?_ (congrFun T.content p))
                 unfold SwitchArm.content
                 rw [W.elsewhere here]) alive (fun c inside timer => body.untimed c inside timer.1)
-             fun c inside kind => body.old _ (.inr ⟨c, inside, .inl kind, rfl⟩)) moves⟩
+             (fun c inside kind => body.old _ (.inr ⟨c, inside, .inl kind, rfl⟩)) mem
+             (body.resides (reads := reads SPRAY net fits payloads) (x := x) (y := shown) (fun p other => by
+               refine Eq.trans ?_ (congrFun T.content p)
+               change SwitchArm.content shown p = _
+               unfold SwitchArm.content
+               rw [W.elsewhere fun is => ?_]
+               obtain ⟨c, there, eq⟩ := Option.map_eq_some_iff.mp is
+               have inside := List.mem_of_mem_head? there
+               rw [batch] at inside
+               obtain ⟨row, here, rfl⟩ := List.mem_map.mp inside
+               exact other row.wire (by rw [body.wires]; exact List.mem_map_of_mem here) eq) alive)) moves⟩
       · intro r inside; exact fine r (F.switches ▸ inside)
       · exact sound.step wf.1 ids mem live.1 owner wire.wire keeps
       · exact ticking.step wf.1 mem live.1 (least_first live) ⟨trivial, trivial, body.later⟩

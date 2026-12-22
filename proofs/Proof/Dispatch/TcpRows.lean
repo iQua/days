@@ -234,6 +234,7 @@ structure Moved (SPRAY : Bool) (sentBits : Model.SentBits) (x y : Rust) (node : 
   flag : y.has_selective_roce = x.has_selective_roce
   form : HostArm.tabled y.hosts = HostArm.tabled x.hosts
   logs : TcpLedger.Logs h x.tcp_sent_segments y.tcp_sent_segments ps
+  adds : TcpLedger.Adds x.tcp_sent_segments y.tcp_sent_segments ps
   wake : h2.tx_ready_pending = plan.wake
   rest : (HostArm.row sentBits t.indices.val y.tcp_sent_segments y.image node.state_slot.val h2).rest = plan.rest
   waiting : plan.waiting = plan.join.queue.map fun q => ((entries y q).map SwitchArm.resident).map Model.Resident.seen
@@ -269,6 +270,8 @@ theorem Due.moved {SPRAY : Bool} {sentBits : Model.SentBits} {x w y : Rust} {nod
   obtain ⟨states, transitions, sent, eqW, set⟩ := P.state
   have fits := (List.getElem?_eq_some_iff.mp hostAt).1
   subst eqW
+  have adds := TcpLedger.recorded_adds P.noted
+  rw [show plan.packets.deref.val = plan.packets.val from by simp [alloc.vec.Vec.deref]] at adds
   let mid : Rust := { x with
     hosts := retable x.hosts { t with states := states }, tcp_transitions := transitions, tcp_sent_segments := sent }
   obtain ⟨q, ready, pending, seq, rows, ⟨packets, states', sprayer, ⟨summary, observed, departures, mechanism, eqY⟩, set'⟩,
@@ -384,6 +387,7 @@ theorem Due.moved {SPRAY : Bool} {sentBits : Model.SentBits} {x w y : Rust} {nod
       does := .due (o := ⟨h'.generators, h'.next_payload_seq, h'.sourced_packets, TcpLedger.slice (sends h) sent, p,
         plan.timer⟩) (ready := ready) (owner ▸ resends) ?_
       renewed := ?_, flag := flagY, form := by rw [hostsY]; exact tabled_retable table, logs := by rw [ledgerY, ← one]; exact logs
+      adds := by rw [ledgerY, ← one]; exact adds
       wake := ?_, rest := ?_, waiting := ?_, sent := ⟨rows, batch, wires, all⟩ }⟩
   · -- The other hosts do not send the flow, so they keep their rows.
     unfold HostArm.hosts
@@ -501,7 +505,7 @@ theorem moved {sentBits : Model.SentBits} {SPRAY : Bool} {x y : Rust} {node : im
       { hosts := ?_, states := ?_, same := ⟨rfl, rfl, rfl, rfl⟩, injects := by rw [drawing_nil]; exact ⟨rfl, rfl⟩, books := .refl _, tables := ⟨rfl, rfl⟩, port := ⟨rfl, rfl, rfl⟩
         store := inv, distinct := by simp, absent := by simp, enters := by simp, kept := fun _ _ => rfl
         data := by simp, numbered := by simp, grows := Nat.le_refl _, join := rfl, order := by simp
-        does := .stale ran, renewed := .sends (fun _ g at' idle => ⟨g, at', rfl, idle⟩) id rfl rfl rfl rfl .same, flag := rfl, form := rfl, logs := fun _ => .inl ⟨rfl, rfl⟩, wake := rfl, rest := rfl, waiting := rfl
+        does := .stale ran, renewed := .sends (fun _ g at' idle => ⟨g, at', rfl, idle⟩) id rfl rfl rfl rfl .same, flag := rfl, form := rfl, logs := fun _ => .inl ⟨rfl, rfl⟩, adds := .refl _ _, wake := rfl, rest := rfl, waiting := rfl
         sent := ⟨[], .nil .., rfl, by simp⟩ }⟩
     · obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp here
       exact ((congrArg _ eq.symm).trans (List.set_getElem_self inside)).symm

@@ -53,7 +53,7 @@ theorem _root_.DispatchProof.TcpTimeout.Moved.seats {SPRAY : Bool} {x y : Rust} 
     exact M.absent d inside
   · rw [news] at mem
     obtain ⟨d, inside, rfl⟩ := List.mem_map.mp mem
-    exact ⟨_, M.enters d inside, by rw [M.join]; simp [(M.data d inside).1], rfl⟩
+    exact ⟨_, M.enters d inside, by rw [M.join]; simp [(M.data d inside).1], rfl, rfl⟩
   · rw [news] at old
     have now := (M.kept p old).symm.trans now
     exact ⟨e', now, .refl _, rfl, rfl⟩

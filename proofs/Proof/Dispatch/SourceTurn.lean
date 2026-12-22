@@ -247,7 +247,8 @@ theorem rate_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a :
 /-- What a drop leaves of the packet itself. -/
 theorem drop_leaves {m m' : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)} {p : Nat} {wait : Bool}
     (run : StoreSpec.drop m p wait = .ok m') : ∃ e, m p = some e ∧ (∀ q, q ≠ p → m' q = m q) ∧
-      ∀ e', m' p = some e' → e'.descriptor = e.descriptor ∧ e'.resident.transmitters = e.resident.transmitters := by
+      ∀ e', m' p = some e' → e'.descriptor = e.descriptor ∧ e'.resident.transmitters = e.resident.transmitters ∧
+        0 < e'.resident.transmitters := by
   unfold StoreSpec.drop at run
   split at run
   · cases run
@@ -260,8 +261,12 @@ theorem drop_leaves {m m' : StoreSpec.Map (StoreSpec.Entry image.PacketDescripto
     · unfold StoreSpec.settle at now
       split at now
       · simp [StoreSpec.Map.erase] at now
-      · simp only [StoreSpec.Map.put, ite_true, Option.some.injEq] at now
-        subst now; exact ⟨rfl, rfl⟩
+      · rename_i kept
+        simp only [StoreSpec.Map.put, ite_true, Option.some.injEq] at now
+        subst now
+        refine ⟨rfl, rfl, Nat.pos_of_ne_zero fun free => kept ?_⟩
+        have free : e.resident.transmitters = 0 := free
+        simp [QueueSpec.Resident.released, QueueSpec.Resident.drop, free]
 
 /-- What the packets are after a tick: the packet of the tick is `p`. -/
 private theorem changes {m mid m' : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)} {p : Nat} {time : U64}
@@ -272,7 +277,8 @@ private theorem changes {m mid m' : StoreSpec.Map (StoreSpec.Entry image.PacketD
     (∀ f, fresh = some f → m f.id.val = none ∧ f.id.val ≠ p ∧ m' f.id.val = some ⟨f, none, ⟨0, false⟩⟩) ∧
     (emitted = true → m' p = some { e with sourceTime := some time.val }) ∧
     (emitted = false → terminal = false → m' p = m p) ∧
-    (emitted = false → ∀ e', m' p = some e' → e'.descriptor = e.descriptor ∧ e'.resident.transmitters = e.resident.transmitters) := by
+    (emitted = false → terminal = true → ∀ e', m' p = some e' → e'.descriptor = e.descriptor ∧
+      e'.resident.transmitters = e.resident.transmitters ∧ 0 < e'.resident.transmitters) := by
   cases emitted with
   | true =>
     simp only [SourceTick.Token, ite_true] at token
@@ -301,13 +307,12 @@ private theorem changes {m mid m' : StoreSpec.Map (StoreSpec.Entry image.PacketD
       | false =>
         simp only [SourceTick.Token, Bool.false_eq_true, ite_false] at token
         subst token
-        exact ⟨fun _ _ _ => rfl, nofun, nofun, fun _ _ => rfl,
-          fun _ e' now => by obtain rfl := Option.some.inj (stored.symm.trans now); exact ⟨rfl, rfl⟩⟩
+        exact ⟨fun _ _ _ => rfl, nofun, nofun, fun _ _ => rfl, nofun⟩
       | true =>
         simp only [SourceTick.Token, Bool.false_eq_true, ite_false, ite_true] at token
         obtain ⟨e', at', rest, own⟩ := drop_leaves token
         obtain rfl := Option.some.inj (at'.symm.trans stored)
-        exact ⟨fun q other _ => rest q other, nofun, nofun, nofun, fun _ => own⟩
+        exact ⟨fun q other _ => rest q other, nofun, nofun, nofun, fun _ _ => own⟩
 
 /-- The three cases of a step, and the stale token. -/
 private theorem decided {node : event.NodeId} {count next seq sourced total : U64} {d : image.PacketDescriptor}
@@ -555,7 +560,7 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
       cases terminal with
       | false => exact .same (stays rfl rfl)
       | true =>
-        refine .ended stored (.inl (by rw [data]; rfl)) (ended rfl) ?_
+        refine .ended stored (.inl (by rw [data]; rfl)) (ended rfl rfl) ?_
         rintro ⟨r, mem, k, same⟩
         obtain ⟨o', inside, _, k', payload⟩ := row_of named mem
         rcases (each o' inside).2 with is | ⟨is, time, next'⟩

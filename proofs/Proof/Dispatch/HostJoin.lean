@@ -34,7 +34,7 @@ structure Seats (sentBits : SentBits) (x y : Rust) (slot : Nat) (R N : Row Kept)
       bit of the event. -/
   absent : ∀ p ∈ j.fresh ++ j.later, packets x p = none
   enter : ∀ p ∈ j.fresh ++ j.later, ∃ e, packets y p = some e ∧
-    e.descriptor.ecn_marked = (echoes && j.echo.contains p) ∧ e.resident.terminal = false
+    e.descriptor.ecn_marked = (echoes && j.echo.contains p) ∧ e.resident.terminal = false ∧ e.resident.transmitters = 0
   /-- An older packet keeps what the run fixed, its CE bit and its transmissions. -/
   kept : ∀ p, p ∉ j.fresh ++ j.later → ∀ e', packets y p = some e' → ∃ e, packets x p = some e ∧
     Alike e'.descriptor e.descriptor ∧ e'.descriptor.ecn_marked = e.descriptor.ecn_marked ∧
@@ -49,7 +49,7 @@ structure Apart (sentBits : SentBits) (image : SimulationImage (family (Role Kep
     ∀ m ∈ image.nodes, p ∉ (before.localState m).wireCopies
   ended : ∀ p e', p ∉ j.fresh ++ j.later → packets y p = some e' → e'.resident.terminal = true →
     (∃ e, packets x p = some e ∧ e.resident.terminal = true) ∨
-    p ∉ j.queue ∧ ∀ m ∈ image.nodes, p ∉ (before.localState m).serviceQueue
+    p ∉ j.queue ∧ (∀ m ∈ image.nodes, p ∉ (before.localState m).serviceQueue) ∧ 0 < e'.resident.transmitters
 
 /-- Every row of the tables is the row of a declared LP. -/
 def Filled (sentBits : SentBits) (image : SimulationImage (family (Role Kept))) (x : Rust) : Prop :=
@@ -318,7 +318,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
       simp only [serving, E.own, E.switches]
       rw [busyN] at count
       omega
-    refine ⟨E.whole.trans real.whole, E.single, E.store, ?_, ?_⟩
+    refine ⟨E.whole.trans real.whole, E.single, E.store, ?_, ?_, ?_⟩
     · intro p e' stored
       rw [countN]
       by_cases fresh : p ∈ j.fresh ++ j.later
@@ -332,18 +332,21 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
             simpa using busy
           simp only [serving]
           exact Nat.add_eq_zero_iff.mpr ⟨away .host, away .switch⟩
-        rw [none]; exact Nat.zero_le _
+        obtain ⟨e, now, _, _, idle⟩ := E.enter p fresh
+        rw [stored] at now
+        obtain rfl := Option.some.inj now
+        rw [none, idle]
       · obtain ⟨e, was, _, _, same⟩ := E.kept p fresh e' stored
         rw [same]; exact real.counted p e was
     · intro p e' stored gone k r inside
       by_cases fresh : p ∈ j.fresh ++ j.later
-      · obtain ⟨e, now, _, alive⟩ := E.enter p fresh
+      · obtain ⟨e, now, _, alive, _⟩ := E.enter p fresh
         rw [stored] at now
         obtain rfl := Option.some.inj now
         rw [alive] at gone; cases gone
       · have rowsX : ∀ r', r' ∈ (hostStorage sentBits).rows x k → p ∉ r'.queue := by
           intro r' old'
-          rcases apart.ended p e' fresh stored gone with ⟨e, was, dead⟩ | ⟨_, off⟩
+          rcases apart.ended p e' fresh stored gone with ⟨e, was, dead⟩ | ⟨_, off, _⟩
           · exact real.idle p e was dead k r' old'
           · obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp old'
             obtain ⟨m, declared, _, _, queues, _⟩ := filled.at_node owned read at'
@@ -366,6 +369,17 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
                 rw [alive] at gone; cases gone
               · exact fresh (List.mem_append_left _ new')
             · exact off
+    · intro p e' stored gone
+      by_cases fresh : p ∈ j.fresh ++ j.later
+      · obtain ⟨e, now, _, alive, _⟩ := E.enter p fresh
+        rw [stored] at now
+        obtain rfl := Option.some.inj now
+        rw [alive] at gone; cases gone
+      · rcases apart.ended p e' fresh stored gone with ⟨e, was, dead⟩ | ⟨_, _, stays⟩
+        · obtain ⟨e2, was2, _, _, same⟩ := E.kept p fresh e' stored
+          obtain rfl := Option.some.inj (was.symm.trans was2)
+          rw [same]; exact real.leaves p e was dead
+        · exact stays
   have low : (reads (H := Kept) SPRAY net fits payloads).counter (before.localState mid) = R.rest.payloads :=
     start'.symm
   have high : (reads (H := Kept) SPRAY net fits payloads).counter r.nextState = N.rest.payloads := stop.symm
@@ -399,7 +413,8 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
       content := fun p => ?_
       sends := fun c inside came => ?_
       carries := fun c inside books => ?_
-      flies := fun c inside is => ?_ }
+      flies := fun c inside is => ?_
+      resides := nofun }
   · obtain ⟨e', stored, rfl⟩ := Option.map_eq_some_iff.mp now
     by_cases fresh : p ∈ j.fresh ++ j.later
     · obtain ⟨home, above, below⟩ := counted p fresh
@@ -439,7 +454,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
     · simp [Arrives, Recorded.wire, wire, kind, k] at came
     · simp [Arrives, Recorded.wire, wire, kind, k] at came
     · simp [Arrives, Recorded.wire, wire, kind, k] at came
-    · obtain ⟨e, stored, _, alive⟩ := E.enter _ (List.mem_append_right j.fresh later)
+    · obtain ⟨e, stored, _, alive, _⟩ := E.enter _ (List.mem_append_right j.fresh later)
       change content y row.event.payload.val ≠ none
       simp [content, stored, alive]
     · change content y row.event.payload.val ≠ none
@@ -453,7 +468,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
     have unmarked : row.event.kind = .PacingTimer → row.event.payload.val ∈ j.later →
         ∃ u, content y row.event.payload.val = some u ∧ ForLater u := by
       intro tick later
-      obtain ⟨e, stored, bit, alive⟩ := E.enter _ (List.mem_append_right _ later)
+      obtain ⟨e, stored, bit, alive, _⟩ := E.enter _ (List.mem_append_right _ later)
       have silent : j.echo.contains row.event.payload.val = false := by
         rw [Bool.eq_false_iff]
         intro is

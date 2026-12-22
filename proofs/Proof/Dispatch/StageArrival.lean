@@ -79,7 +79,7 @@ structure Told (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a : Ra
   landed : Landed x y node.state_slot.val a s (c.host s q last) (ms.flatMap Begun.burst) (ms.filterMap Begun.packet)
     (some { i with index := c.index })
   port : c.port = TcpBurst.portOf (TcpTimeout.sends s) y (c.host s q last)
-  notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments
+  notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments (ms.flatMap Begun.burst)
   issued : (boardOf x s i noCauses).Ids x.image.nodes.val.length → c.Ids x.image.nodes.val.length
   injects : DrawsAll x y (drawing SPRAY (ms.flatMap Begun.burst))
   writes : Writes a s.next_origin_seq last blank out (ms.flatMap Begun.ops)

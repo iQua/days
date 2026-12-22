@@ -986,7 +986,7 @@ def Released (SPRAY : Bool) (x y : Rust) (work work' : scalar.stage.Work) (s : i
     c.port = TcpBurst.portOf (TcpTimeout.sends s) y (c.host s q last) ∧
     Holds' x y work.parent (ms.flatMap Begun.made) ∧
     Writes work.parent s.next_origin_seq last work.children work'.children (ms.flatMap Begun.ops) ∧
-    TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments
+    TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments (ms.flatMap Begun.burst)
 
 /-- **One round of the loop** is one release. -/
 theorem round {SPRAY : Bool} {x x1 x2 x3 x4 : Rust} {work work1 work2 work3 work4 : scalar.stage.Work}
@@ -1004,7 +1004,7 @@ theorem round {SPRAY : Bool} {x x1 x2 x3 x4 : Rust} {work work1 work2 work3 work
       c.port = TcpBurst.portOf (TcpTimeout.sends s) x4 (c.host s q last) ∧
       Holds' x x4 work.parent m.made ∧
       Writes work.parent s.next_origin_seq last work.children work4.children m.ops ∧
-      TcpBurst.Notes s.generators.val x.tcp_sent_segments x4.tcp_sent_segments := by
+      TcpBurst.Notes s.generators.val x.tcp_sent_segments x4.tcp_sent_segments m.burst := by
   have whole := supplied.whole
   have sound := supplied.sound
   obtain ⟨s0, i0, position, stage, waiting, index1, causes1, host0, slot0, first', at', wait, refresh, take, rfl, same1, R1⟩ :=
@@ -1101,7 +1101,7 @@ theorem round {SPRAY : Bool} {x x1 x2 x3 x4 : Rust} {work work1 work2 work3 work
       TcpBurst.portOf (TcpTimeout.sends s0) x s0⟩, m, s0.queue, last1,
       ⟨position, place, stage, waiting, g, cause, first', at', wait, refresh, take, found, sender, rfl, .plain start rfl, rfl, rfl⟩,
       rfl, by rw [bare1, drawing_nil]; exact R, ?_, by rw [Begun.made, bare1, List.append_nil]; exact H0, by rw [Begun.ops, bare2, List.append_nil]; exact W1,
-      by rw [ledger, S.2]; exact .refl _ _⟩
+      by rw [ledger, S.2]; exact .refl _ _ _⟩
     exact (H0.port (ledger.trans S.2) apart).symm
 
 
@@ -1122,7 +1122,7 @@ theorem Supplied.next {x y : Rust} {node : event.NodeId} {a : Raw} {s : image.Ho
     (one : Opens x.image node now s.roce_selective (boardOf x s i causes) c m)
     {lot joins} (R : Rewritten x y slot (c.host s q cursor) { i with index := c.index } lot joins)
     (port : c.port = TcpBurst.portOf (TcpTimeout.sends s) y (c.host s q cursor)) (H : Holds' x y a m.made)
-    (N : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments) :
+    (N : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments m.burst) :
     Supplied y node (c.host s q cursor) { i with index := c.index } c.causes := by
   obtain ⟨K, sound1, _⟩ := one.kept supplied.sound supplied.low supplied.counted supplied.unreleased
   have net := R.image
@@ -1195,7 +1195,7 @@ theorem launched {SPRAY : Bool} {x y : Rust} {work work' : scalar.stage.Work} {f
     obtain ⟨R, same'⟩ := traced.rewritten host index
     exact ⟨_, [], s.queue, s.next_origin_seq, .done none', rfl, by rw [List.flatMap_nil, drawing_nil]; exact R, (same'.port rfl rfl rfl rfl).symm,
       ⟨by rw [same'.1]; exact supplied.store, by simp, fun _ _ => by rw [packets, same'.1], by simp⟩,
-      ⟨[], .nil _ _, by simp [emits], rfl⟩, by rw [same'.2]; exact .refl _ _⟩
+      ⟨[], .nil _ _, by simp [emits], rfl⟩, by rw [same'.2]; exact .refl _ _ _⟩
   | some cause =>
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run1
   obtain ⟨⟨r1, x2, work2⟩, prepare, run2⟩ := bound run1
@@ -1238,7 +1238,7 @@ theorem launched {SPRAY : Bool} {x y : Rust} {work work' : scalar.stage.Work} {f
   dsimp only at rest work6 R5 H2 W2
   rw [board] at rest
   refine ⟨c, m :: ms, q, last, .more one (by rw [← R.image]; exact rest), work6,
-    by rw [List.flatMap_cons, drawing_append]; exact R.trans R5, ?_, ?_, ?_, N1.trans (.fixed K.fixed N2)⟩
+    by rw [List.flatMap_cons, drawing_append]; exact R.trans R5, ?_, ?_, ?_, by rw [List.flatMap_cons]; exact N1.trans (.fixed K.fixed N2)⟩
   · have sends : TcpTimeout.sends (b1.host s q1 last1) = TcpTimeout.sends s := sends_same K.fixed
     rw [← sends]; exact port5
   · rw [List.flatMap_cons]; exact H1.trans H2

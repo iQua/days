@@ -814,7 +814,7 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
         exact (fresh r is).1
       enter := fun p inside => by
         obtain ⟨r, is, rfl⟩ := all.mp ((onlyFresh p).mp inside)
-        refine ⟨_, entry r is, ?_, rfl⟩
+        refine ⟨_, entry r is, ?_, rfl, rfl⟩
         rcases List.mem_append.mp is with is | is
         · have is : r ∈ reply := by simpa using is
           refine (sound r is).1.trans ?_
@@ -840,9 +840,9 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
         have older : p ∉ every := fun inside => other ((onlyFresh p).mpr inside)
         rw [stay p older] at now
         obtain ⟨e, was, _, _, _, final⟩ := gone.kept p e' now
-        rcases final done with before' | rfl
+        rcases final done with before' | ⟨rfl, stays⟩
         · exact .inl ⟨e, was, before'⟩
-        · refine .inr ⟨fun waits => ?_, gone.away⟩
+        · refine .inr ⟨fun waits => ?_, gone.away, stays⟩
           rcases List.mem_append.mp (order.mem_iff.mp waits) with waited | isNew
           · exact gone.away mid mem (by rw [here]; exact waited)
           · exact older (List.mem_append_left _ isNew) }

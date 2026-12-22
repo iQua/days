@@ -209,7 +209,7 @@ theorem burst_took {SPRAY : Bool} {sel} {x x1 x2 y : Rust} {work work1 work2 : s
         port = TcpBurst.portOf keep y s' ∧
         Rewritten x y work.node.state_slot.val s' i (drawing SPRAY m.burst) m.burst ∧ Holds' x y work.parent m.burst ∧
         Writes work.parent s.next_origin_seq cursor work.children work2.children m.rings ∧
-        TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments := by
+        TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments m.burst := by
   obtain ⟨one, two, h', g', choice, nodes, cursor, sourced, plan', sent, ready, _, A⟩ :=
     burst whole store owner host slot first sender kind prepare row publish
   refine ⟨one, two, windowOf work.node.id flow work.parent.key.time_ns g' h'.next_payload_seq plan'.packets.val plan'.timer ready,

@@ -82,7 +82,7 @@ def Added (policy : Policy) (x y : Rust) (node : image.NodeDescriptor) (parent :
 /-- What the call did to one packet of the store. -/
 theorem Took.entry (T : Took sentBits HPCC SPRAY policy x y node parent before out slot R N) (p : Nat) :
     Added policy x y node parent R p ∨ packets y p = packets x p ∧ N.busy ≠ some p ∨
-      p ∈ R.queue ∧ ∃ e, packets x p = some e ∧ packets y p =
+      (p ∈ R.queue ∧ N.busy = some p) ∧ ∃ e, packets x p = some e ∧ packets y p =
         some { e with resident := { e.resident with transmitters := e.resident.transmitters + 1 } } := by
   cases T with
   | idle _ free _ after same =>
@@ -91,7 +91,7 @@ theorem Took.entry (T : Took sentBits HPCC SPRAY policy x y node parent before o
   | @serve i payload e link target arrival departure first cursor last way mid frame
       moved _ _ at' _ after stored _ _ sends novel table source _ path _ _ started =>
     have old : (∀ f ∈ frame, p ≠ f.1.event.payload.val) → packets y p = packets x p ∧ N.busy ≠ some p ∨
-        p ∈ R.queue ∧ ∃ e, packets x p = some e ∧ packets y p =
+        (p ∈ R.queue ∧ N.busy = some p) ∧ ∃ e, packets x p = some e ∧ packets y p =
           some { e with resident := { e.resident with transmitters := e.resident.transmitters + 1 } } := by
       intro other
       have : packets y p = if p = payload.val then
@@ -103,7 +103,7 @@ theorem Took.entry (T : Took sentBits HPCC SPRAY policy x y node parent before o
         | some f => exact ite_eq_right (other f rfl)
       by_cases here : p = payload.val
       · subst here
-        exact .inr ⟨List.mem_of_getElem? at', e, stored, by rw [this, ite_eq_left rfl]⟩
+        exact .inr ⟨⟨List.mem_of_getElem? at', by rw [after]⟩, e, stored, by rw [this, ite_eq_left rfl]⟩
       · exact .inl ⟨by rw [this, ite_eq_right here], by rw [after]; simpa using Ne.symm here⟩
     cases frame with
     | none => exact .inr (old (by simp))
@@ -170,7 +170,7 @@ theorem Took.real (T : Took sentBits HPCC SPRAY policy x y node parent before ou
       exact apart p new k r inside (List.mem_append_right _ (by simpa using at'))
     simp only [serving]
     exact Nat.add_eq_zero_iff.mpr ⟨away .host, away .switch⟩
-  refine ⟨M.whole.trans real.whole, M.single, ?_, ?_, ?_⟩
+  refine ⟨M.whole.trans real.whole, M.single, ?_, ?_, ?_, ?_⟩
   · cases T with
     | idle _ _ _ _ same => rw [same]; exact real.store
     | serve _ _ _ _ _ _ _ _ store => exact store
@@ -185,14 +185,16 @@ theorem Took.real (T : Took sentBits HPCC SPRAY policy x y node parent before ou
         serving (hostStorage sentBits) x p + if N.busy = some p then 1 else 0 := by
       simp only [serving, hostRows, M.new]; omega
     rw [more]
-    rcases T.entry p with new | ⟨same, idle⟩ | ⟨_, e, was, now⟩
+    rcases T.entry p with new | ⟨same, idle⟩ | ⟨⟨_, serves⟩, e, was, now⟩
     · obtain ⟨zero, idle⟩ := none' p new
+      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, now, _⟩ := new
+      obtain rfl := Option.some.inj (stored'.symm.trans now)
       simp [zero, idle]
     · rw [ite_eq_right idle]; exact real.counted p e' (same ▸ stored')
     · obtain rfl := Option.some.inj (stored'.symm.trans now)
       have := real.counted p e was
-      change _ ≤ e.resident.transmitters + 1
-      split <;> omega
+      change _ = e.resident.transmitters + 1
+      rw [ite_eq_left serves]; omega
   · intro p e' stored' gone k r mem
     rcases T.entry p with new | old
     · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, now, _⟩ := new
@@ -211,6 +213,14 @@ theorem Took.real (T : Took sentBits HPCC SPRAY policy x y node parent before ou
       rcases List.mem_or_eq_of_mem_set mem with old' | rfl
       · exact real.idle p e was gone .switch r old'
       · exact fun waits => real.idle p e was gone .switch _ oldRow (T.shorter p waits)
+  · intro p e' stored' gone
+    rcases T.entry p with new | ⟨same, _⟩ | ⟨_, e, was, now⟩
+    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, now, _⟩ := new
+      obtain rfl := Option.some.inj (stored'.symm.trans now)
+      cases gone
+    · exact real.leaves p e' (same ▸ stored') gone
+    · obtain rfl := Option.some.inj (stored'.symm.trans now)
+      exact Nat.succ_pos _
 
 /-! ## The arm -/
 
@@ -676,7 +686,8 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
             · exact .inl (T.content new)
           sends := alive
           carries := fun c inside timer => absurd timer.1 (body.untimed c inside)
-          flies := body.flies }
+          flies := body.flies
+          resides := nofun }
       rw [rest']
       refine ⟨stateN.range range, real', ?_, ?_, on', ?_, issued', lining.step lined',
         stays body (started.trans counter) batch marked
