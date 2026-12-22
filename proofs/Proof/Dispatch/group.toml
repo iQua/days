@@ -117,6 +117,7 @@ imports = [
   "Proof.Dispatch.Open",
   "Proof.Dispatch.Mapped",
   "Proof.Dispatch.TimeoutOpen",
+  "Proof.Dispatch.PacingOpen",
   "Proof.Dispatch.RemoteOpen",
   "Proof.Dispatch.SwitchOpen",
 ]
@@ -804,4 +805,5 @@ results = [
   "DispatchProof.Assembly.Switching.controls",
   "DispatchProof.Assembly.linked_stepped",
   "DispatchProof.Assembly.switch_ready",
+  "DispatchProof.Assembly.pacing_timer",
 ]

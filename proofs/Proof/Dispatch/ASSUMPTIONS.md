@@ -938,7 +938,7 @@ handler bodies remains open.
    `filled`, `sized`, `nodes`, `small`), the arm takes:
 
    - `tokens`: a pending pacing timer carries a stored packet that is a RoCE
-     token or data. With a stage message it could also be `StageNotify`.
+     token or data. In the assembly the start and the run give it for a token. With a stage message it could also be `StageNotify`.
    - `unstaged`: no host has a stage. The two premises go away with the
      ticks of the stages.
    - `alone`: a host has one sender for a flow. The validator checks it.
@@ -1043,11 +1043,12 @@ handler bodies remains open.
    takes what each arm proves (`Proves`) and gives the `Execution` of the
    shipped driver and `Lawful` for all arms together. All arms use one
    invariant, one timer buffer and one `choice`. [Open.lean](Open.lean) puts in
-   `host_tx_ready`, `host_tx_complete`, `switch_tx_complete`,
-   `host_packet_arrival`, `host_retransmission_timeout` and
-   `host_remote_arrival` (`bodies`). The last three hold for the runs of
-   `First`. `Open` has a field for each of the other three arms, and the
-   premises that the six arms still have. `Remote`
+   all arms except `switch_remote_arrival` (`bodies`). `switch_tx_ready`
+   ([SwitchOpen.lean](SwitchOpen.lean)) holds for the runs without HPCC, and
+   `host_packet_arrival`, `host_retransmission_timeout`,
+   `host_remote_arrival` and `host_pacing_timer` hold for the runs of
+   `First`. `Open` has a field for the ninth arm, and the
+   premises that the eight arms still have. `Remote`
    ([RemoteOpen.lean](RemoteOpen.lean)) has those of the remote arrival at a
    host. There `kinds` is the step of the packet kinds without a case, and
    `left` is their case. What remains besides them:
@@ -1065,7 +1066,13 @@ handler bodies remains open.
      that `fits`. That a pending arrival at a source is data at the first LP
      of its course comes from the run (`InRun.begins`).
    - *Tokens:* the run starts with the token of each queue pair
-     (`Timing.tokens`). That it stays comes from the run (`InRun.tokens`).
+     (`Setting.Tokens`). That it stays comes from the run (`InRun.tokens`,
+     `Mapped.token`).
+   - *Pacing timers:* `Clocking` ([PacingOpen.lean](PacingOpen.lean)) says that
+     a pending pacing timer has the token of a queue pair or the data of a
+     rate or DCQCN source (`carries`), that no host has a stage
+     (`unstaged`), and that a new packet `fits` (`sized`). The run facts do
+     not name the kind of a timer's packet yet.
    - *The model image and the run:* `Listed`, and that the marks of the
      events are those of the log. The marks can be read from the log,
      because the log is the same for any marks (`logged`). The packets of the

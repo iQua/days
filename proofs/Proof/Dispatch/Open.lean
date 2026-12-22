@@ -1,6 +1,7 @@
 import Proof.Dispatch.ArrivalArm
 import Proof.Dispatch.HostComplete
 import Proof.Dispatch.Mapped
+import Proof.Dispatch.PacingOpen
 import Proof.Dispatch.RemoteOpen
 import Proof.Dispatch.SwitchOpen
 import Proof.Dispatch.TimeoutOpen
@@ -25,16 +26,17 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {selected : Into.Selecte
 noncomputable def Setting.brings (r : Setting HeapT M A Y) (a : Raw) : Seen :=
   (r.values.content a.payload.val a.target.val).map fun c => (c.1, unmarked c.2)
 
-/-- The bodies of the arms that this file has. `rest` is the body of each other arm, and
-    `kinds` the step of the packet kinds at a host that have no case yet. -/
+/-- The bodies of the nine arms. `rest` is the body of `switch_remote_arrival`, which has no
+    proof yet, and `kinds` the step of the packet kinds at a host that have no case yet. -/
 noncomputable def bodies (r : Setting HeapT M A Y) (kinds : Replies (Role HostArm.Kept))
-    (rest : model.TransitionHandler → Body Rows) : model.TransitionHandler → Body Rows
+    (rest : Body Rows) : model.TransitionHandler → Body Rows
   | .HostTxReady | .SwitchTxReady => Serves r.image r.port
   | .HostTxComplete | .SwitchTxComplete => Completes r.image (ports (finishing r.HPCC))
   | .HostPacketArrival => Queues r.image (Injects r.brings r.values.marks r.values.carried)
   | .HostRetransmissionTimeout => Timeout r.image
   | .HostRemoteArrival => Answers r.image (r.replies kinds)
-  | h => rest h
+  | .HostPacingTimer => Queues r.image (Paces r.image r.values.timed)
+  | .SwitchRemoteArrival => rest
 
 /-- **The wiring that a ready arm asks for**, from the accepted tables and routes
     (`Wiring.wired`) and the channels of the recorded packets (`Wiring.covered`). -/
@@ -113,7 +115,7 @@ theorem stored {arm : model.TransitionHandler} {body : Body Rows}
     accepted image's nodes, routes and channels (`Wiring.covered_run` gives `covered`), and `listed` joins the model's image with
     the packets of the run. Then there is one field for each open arm. -/
 structure Open (m : Machine r selected) (t : Tables r.d r.image) (kinds : Replies (Role HostArm.Kept))
-    (rest : model.TransitionHandler → Body Rows) : Prop where
+    (rest : Body Rows) : Prop where
   ready : Routes r.d .HostTxReady (HostArm.step r.HPCC r.SPRAY)
   done : Routes r.d .HostTxComplete (scalar.host.TransitionState.host_tx_complete r.HPCC r.SPRAY)
   served : Routes r.d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete r.SPRAY)
@@ -123,15 +125,16 @@ structure Open (m : Machine r selected) (t : Tables r.d r.image) (kinds : Replie
     Wiring.Covered r.image r.net (pathsOf r.values.chosen) (HostArm.Known r.During)
   listed : Listed r.image r.values.identity
   accepted : Accepted r
+  tokens : r.Tokens
   packetArrival : Arriving r
   remoteArrival : Remote m kinds
   switchReady : Switching r
-  switchArrival : Proves m r.port.choice .SwitchRemoteArrival (rest .SwitchRemoteArrival)
+  switchArrival : Proves m r.port.choice .SwitchRemoteArrival rest
   timeout : Timing r
-  pacing : Proves m r.port.choice .HostPacingTimer (rest .HostPacingTimer)
+  pacing : Clocking r
 
 theorem Open.proves {m : Machine r selected} {t : Tables r.d r.image} {kinds : Replies (Role HostArm.Kept)}
-    {rest : model.TransitionHandler → Body Rows} (o : Open m t kinds rest) (s : MachineState Rows) :
+    {rest : Body Rows} (o : Open m t kinds rest) (s : MachineState Rows) :
     ∀ h, Proves m r.port.choice h (bodies r kinds rest h)
   | .HostTxReady => ⟨Serves.protocol m.ids m.oracle, Serves.lawful s, fun run =>
       HostArm.ready_handles m.owned m.ids m.distinct o.ready
@@ -145,12 +148,12 @@ theorem Open.proves {m : Machine r selected} {t : Tables r.d r.image} {kinds : R
   | .SwitchTxReady => switch_ready s o.accepted o.listed o.mapped o.switchReady fun run =>
       wired o.declared m.static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 o.mapped.wiring (o.covered (stored run))
   | .SwitchRemoteArrival => o.switchArrival
-  | .HostRetransmissionTimeout => retransmission s o.accepted o.listed o.mapped o.timeout
-  | .HostPacingTimer => o.pacing
+  | .HostRetransmissionTimeout => retransmission s o.accepted o.listed o.mapped o.tokens o.timeout
+  | .HostPacingTimer => pacing_timer s o.accepted o.listed o.mapped o.tokens o.pacing
 
 /-- **The run of the shipped driver, from the open arms.** -/
 theorem Open.assembled {m : Machine r selected} {t : Tables r.d r.image} {kinds : Replies (Role HostArm.Kept)}
-    {rest : model.TransitionHandler → Body Rows} (o : Open m t kinds rest) {q last : Queue HeapT M} {y : Y}
+    {rest : Body Rows} (o : Open m t kinds rest) {q last : Queue HeapT M} {y : Y}
     {final : Rust} {s : MachineState Rows} (w : Whole r q last y final s) :
     Lawful r.image r.port.choice (Dispatched (bodies r kinds rest)) ∧
       ∃ frames after, Execution r.c r.d r.image (pinned (Dispatched (bodies r kinds rest)) origin) r.shape q s

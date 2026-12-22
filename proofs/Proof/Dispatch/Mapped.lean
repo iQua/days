@@ -68,6 +68,46 @@ theorem Mapped.sender (o : Mapped r t) (listed : Listed r.image r.values.identit
   have := o.head listed known data inside (id.trans (own.trans (of_decide_eq_true flow)))
   exact source ▸ List.mem_of_mem_head? this
 
+/-- The source of a flow is on the course of its data and of its notices, for the pacing
+    timers. -/
+theorem Mapped.waits (o : Mapped r t) (listed : Listed r.image r.values.identity) {x : Rust} (still : Still r.net x)
+    {h : RustTime.image.HostState} {n : NodeDescriptor} {p : Nat} {f : SwitchArm.Facts} (declared : n ∈ r.image.nodes)
+    (host : n.kind = .host) (at' : (states x.hosts)[n.stateSlot]? = some h) (known : r.values.identity p = some f)
+    (later : Deferred f.kind) (sends : TcpTimeout.sends h f.flow = true) : n.id ∈ r.course p := by
+  rcases later with data | notice
+  · exact o.sender listed still declared host at' known data sends
+  obtain ⟨g, mem, flow⟩ := List.any_eq_true.mp sends
+  obtain ⟨s, here, g₀, mem₀, own⟩ := source_of still at' mem
+  obtain ⟨d, inside, id, source⟩ := o.placed n declared host s here g₀ mem₀
+  have is := listed.packet known
+  have ids := flow_ids_unique t.channels.notifies.ids
+  rw [o.tabled.flows] at ids
+  have same : (r.image.packetIdentity p).flow = d.id.val := by
+    rw [is, id.trans (own.trans (of_decide_eq_true flow))]
+  have kind : (r.image.packetIdentity p).kind = .stageNotify := by rw [is]; exact notice
+  have pick := Wiring.found_at ids inside same
+  rw [o.course]
+  unfold Wiring.courseOf
+  simp only [pick, kind]
+  simp [source]
+
+/-- **The run starts with the token of each queue pair.** -/
+def Setting.Tokens (r : Setting HeapT M A Y) : Prop :=
+  ∀ p, (r.image.packetIdentity p).kind = .rocePacingTimer → ∃ u, r.values.loaded p = some u ∧ u.2.kind = .RocePacingTimer
+
+/-- A token stays as it was loaded. -/
+theorem Mapped.token (o : Mapped r t) (start : r.Tokens) {arm : model.TransitionHandler} {body : Body Rows}
+    (run : InRun r.d r.image r.facts r.course r.values arm body r.During) {x : Rust} {s : MachineState Rows}
+    (there : r.During x s) {p : Nat} (ticks : (r.image.packetIdentity p).kind = .rocePacingTimer) :
+    ∃ e, packets x p = some e ∧ e.descriptor.kind = .RocePacingTimer := by
+  obtain ⟨u, loaded, kind⟩ := start _ ticks
+  have away : r.course p = [] := by rw [o.course]; unfold Wiring.courseOf; rw [ticks]
+  have now : SwitchArm.content x p = some u := run.tokens there _ u loaded away (by rw [ticks]; simp [Deferred])
+  obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp now
+  split at is
+  · cases is
+  · cases is; exact ⟨e, stored, kind⟩
+
 /-- The answers of the run start at the target of their flow. -/
 theorem Mapped.returns (o : Mapped r t) (given : Accepted r) (listed : Listed r.image r.values.identity) :
     HostArm.Returns r.image r.net r.values.identity r.course where
