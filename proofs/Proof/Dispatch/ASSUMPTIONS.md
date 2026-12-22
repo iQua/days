@@ -46,7 +46,7 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `paced`: WFQ clocks and tags | Validator | A |
 | `apart`: HPCC without selective records | Validator | A |
 | `spraying`: the spray plan, its fabric, hosts and stored choices | Validator | B |
-| `alone`: no HPCC state in a sprayed image | Compiler; the validator refuses only an HPCC sender | A |
+| `alone`: no HPCC state in a sprayed image | Validator, which refuses HPCC with spraying | A |
 | `Walks`: the validator notes each hop that a packet can still take | Validator; compiler for data that no queue, port or event holds | A, B |
 | `Fanned.room`, in `Walks`: the hops of all paths fit into memory | Contract | - |
 | `Used`: each noted hop has a channel, with the right delay | Validator | - |
@@ -1453,9 +1453,8 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
    (`gbn_roce_flows` and `validate_flow_spray_state`), and `Recovers.here` proves
    it for each reached state ([Recovers.lean](Recovers.lean)). *More premises for
    a run with spraying:* the image has a sprayer, its choices lead to paths
-   (`Charted`), and no run has both HPCC and spraying. The compiler and the
-   validator refuse that pair only through the Go-back-N rule, because each HPCC
-   pair recovers by Go-back-N and has a RoCE receiver.
+   (`Charted`), and no run has both HPCC and spraying. The validator
+   refuses an image with both.
 
    `turn_arm` ([Turn.lean](Turn.lean)) is the part that all ticks share: it takes the
    effect of a tick on one host (`Turn`) to `Arm`. Each new packet meets

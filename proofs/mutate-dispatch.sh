@@ -525,11 +525,10 @@ mutate record-cnp executor/src/scalar/host.rs FeedbackArrival.cnp_does \
 mutate record-plain executor/src/scalar/host.rs FeedbackArrival.feedback_does \
   '            return Ok(ArrivalDisposition::Feedback);' \
   '            return Ok(ArrivalDisposition::Delivered);' ''
-# An answer is recorded when it is sent.
+# An answer is recorded when it is sent, with its own CE bit.
 mutate record-answer executor/src/scalar/host.rs HostRecords.replied_wrote \
-  '        record::sourced(self, node.id, *reply)?;
-        let port' \
-  '        let port' ''
+  '        record::sourced(self, node.id, *reply)?;' \
+  '        record::sourced(self, node.id, PacketDescriptor { ecn_marked: true, ..*reply })?;' ''
 # Data of RoCE, HPCC and DCQCN is recorded as delivered, and their feedback as feedback.
 mutate record-roce-data executor/src/scalar/host.rs RoceData.roce_data_does \
   '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
