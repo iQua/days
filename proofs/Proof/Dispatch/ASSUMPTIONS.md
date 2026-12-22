@@ -327,6 +327,13 @@ handler bodies remains open.
    `Effects` and `Laws`. These include inventory changes, next
    owners, timers, wire copies, channels, target roles and descriptor
    coherence. `Plain.protocol` supplies these for projected FIFO.
+   An arm that releases a retransmission timer names it
+   (`Protocol.timers`). It does not prove that the timer is pending. A
+   successful run proves this: Rust's removal fails if no pending timer
+   matches (`released` in [Queue.lean](Queue.lean), then
+   `Called.effects` for the loop and `InRun.released` for an arm). So the
+   proofs do not exclude that a run ends with the error
+   `SupersededTimerMissing`.
 
    **The arm `switch_tx_complete`.** [SwitchState.lean](SwitchState.lean)
    gives the production `Storage` over the extracted `TransitionState`.
@@ -394,12 +401,14 @@ handler bodies remains open.
      Each arm takes one premise about it, `InRun` ([InRun.lean](InRun.lean)).
      It names five values that the run fixes (`Fixed`): the CE bit of an
      event, the CE bit with which a packet left a queue, the identity of a
-     packet id, the path that a sprayed run chose for it, and the HPCC
+     packet id (also of one that the call makes), the path that a sprayed run chose for it, and the HPCC
      record with which it arrives. The fields of `InRun` say that the Rust
      states have these values, and that the state after the call occurs in
      the run too. For the last fact the arm owes `Stores` and `Moves`.
-     `Moves`: the arm's `Travels`, a part of its `Keeps`, and the invariant
-     after the call. `Stores`: the call changes no stored identity, makes
+     `Moves`: the arm's `Travels`, a part of its `Keeps`, the invariant
+     before and after the call, and where new packets come from. A packet
+     that starts at the LP has a new id, or the event was the pacing timer
+     that carried it. `Stores`: the call changes no stored identity, makes
      new ids with its own counter and with a size that `fits`, and keeps
      the image. It keeps the chosen path of a stored packet. A packet that
      joins a queue may use links and has its path. Records change only at
@@ -413,12 +422,24 @@ handler bodies remains open.
      is proved (`Drive.recover`, `Calls.remark`). A value per packet and
      LP is well defined because a packet is served at an LP, and arrives
      there, at most once. [Once.lean](Once.lean) proves this once for all
-     arms from `Moves` (`Ahead.step`). `Reuses` is a premise of
+     arms from `Moves` (`Ahead.step`). A rate or DCQCN tick makes the data
+     packet of the next tick, and a `PacingTimer` carries its id. Until
+     that tick the packet is in no queue, in no service and on no link
+     (`Booked`), and `Booked.step` proves that every arm keeps this.
+     `Reuses` is a premise of
      `Stage.inRun` about the driver: `dispatch_into` clears its children
      buffer and `take_timers_into` empties the timer buffer. Not yet
      connected: `Reuses` for the shipped driver, and the initial `Stage`.
      The condition `fits` on the size of a new packet is a parameter. No
      proof here uses it yet. It is for the channel check of the validator.
+     That check requires channels only on the routes of senders that can
+     still send. So the run also keeps `Resting`: a sender that was
+     `Finished` at admission stays `Finished`. The validator accepts that
+     status only when all data is acknowledged. `Stopped` does not
+     suffice: an ACK can let a stopped Swift sender send again. The arms
+     that change a sender still owe `Resting.set`, and that a `Finished`
+     sender creates no data. A call that keeps the senders proves it
+     with one equation (`senders_kept`).
 
      `chosen` is a value of its own because a sprayed packet is stored
      before its path is chosen: the injection chooses it. A finished packet
@@ -530,7 +551,8 @@ handler bodies remains open.
    - `InRun`: the facts about the run that all arms take. `Stage.inRun`
      proves them.
    - `Listed`: the packet tables of the model image hold the identities
-     that the run fixed. The model image of a run takes them from the
+     that the run fixed: the flow, the size and the model's kind of each
+     packet id. The model image of a run takes them from the
      run's log, so the final theorem must build it that way. It is not
      built yet.
 
@@ -551,7 +573,33 @@ handler bodies remains open.
    Another way to serve the queue owes only `Took` and `Starts`. That
    does not cover a start that also returns a credit or sends a resume frame,
    because the body `Serves` has no child for them.
-4. F1 derives empty-outbox readiness and constant global bounds from
+4. **F1 to F5 hold for one successful run**, in [Lawful.lean](Lawful.lean). Each has
+   the same two premises: the `Execution` of the run, which
+   [Production.lean](Production.lean) builds from a call of the driver
+   that returned, and `Lawful` for the body of the arms.
+   - *`Lawful`* is one lemma per body: its result is determined, its
+     observations carry the key of the event, each event for another LP
+     has a declared channel, and service starts as `Starts` says.
+     `Serves` and `Completes` have it. The arrivals, the timers and
+     the timeouts still owe it.
+   - *F1* (`lookahead`): each event that the run sends to another LP
+     arrives at least its channel's delay later.
+   - *F2 and F3* (`serial_round`, `serial_rounds`) are about rounds of the
+     model: every safe-horizon round from a point of the run ends in the
+     run's result. They do not say that the parallel engines perform
+     such rounds.
+   - *F4* (`starts`) names the packet by `choice`, and it says only as much as
+     that choice does. The final theorem must fix it to the
+     specification of each discipline.
+   - *F5* (`reordered`): an order that keeps each cause before its effect,
+     and the key order at each LP, can be executed and ends in the
+     run's result. It has no premise about commutation.
+     `UnsoundReorderingCounterexampleShape` shows that the key order at
+     an LP is needed. [EagerStart.lean](EagerStart.lean) shows that a port
+     which chooses early changes the result.
+
+   The older forms follow. They go away once every arm has `Lawful`.
+   F1 derives empty-outbox readiness and constant global bounds from
    the stopped machine given acceptance and a successful drain.
    F2 requires a matching round. F3 requires successful rounds and
    inclusive stopping. F2 and F3 need deterministic transitions and
