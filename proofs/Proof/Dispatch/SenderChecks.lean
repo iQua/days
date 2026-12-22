@@ -93,7 +93,7 @@ theorem allocated {p : event.PayloadId} {owner : event.NodeId} {nodes next : U64
       split at run
       · next zero =>
         obtain ⟨d, div, run⟩ := bound run
-        obtain ⟨d', div', divVal⟩ := Protocols.success (UScalar.div_spec offset (show nodes.val ≠ 0 by omega))
+        obtain ⟨d', div', divVal⟩ := UScalar.div_spec offset (show nodes.val ≠ 0 by omega)
         cases same (div.symm.trans div')
         have zero : offset.val % nodes.val = 0 := by rw [← remVal]; simp [zero]
         have less : d.val < next.val := by simpa [UScalar.lt_equiv] using run
