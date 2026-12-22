@@ -9,8 +9,9 @@ namespace TcpProof.Host
 open Aeneas Aeneas.Std Result RustTime TcpHost
 open EventProof (Children)
 
-theorem install_attempts {T Q : Type} (sink : Sink T) (send : T → Packet → Sent × T)
-    (call : ∀ t p, sink.call_mut t p = ok (send t p)) (ps : Packets) (initial final : T)
+theorem install_attempts {T Q : Type} {spray : Bool} {node : image.NodeDescriptor} {now : U64}
+    (sink : Sink T) (send : T → Packet → Sent × T)
+    (call : Sends sink spray node now send) (ps : Packets) (initial final : T)
     (sent : enqueue send initial ps.val = (.Ok (),final))
     (queue : scalar.pfc.host.Queue Q) (q : T → Q) (busy : Option U64)
     (pending : Bool) (head : Option U64) (peek : queue.head (q final) = ok head)
@@ -20,7 +21,7 @@ theorem install_attempts {T Q : Type} (sink : Sink T) (send : T → Packet → S
     (room : seq.val + (order p tm (ready busy pending head)).length ≤ U64.max)
     (space : out.val.length + (order p tm (ready busy pending head)).length ≤ Usize.max) :
     let next := ready busy pending head
-    scalar.tcp.publish sink ps.slice initial = ok (.Ok (),final) ∧
+    scalar.tcp.publish spray sink initial node now ps.slice = ok (.Ok (),final) ∧
     scalar.tcp.wake queue (q final) busy pending = ok (next, pending || next.isSome) ∧
     ∃ seq' out', scalar.tcp.issue p.target p tm next seq out = ok (.Ok (),seq',out') ∧
       seq'.val = seq.val + (order p tm next).length ∧

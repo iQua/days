@@ -381,26 +381,30 @@ pub(super) fn data(flow: FlowId, now: u64, emission: RoceEmission) -> PacketDesc
 #[inline(always)]
 pub(super) fn timers(
     node: NodeId,
+    parent: Event,
     token: PayloadId,
     tick: Option<u64>,
     deadline: Option<u64>,
-    mut emit: impl FnMut(ChildEmission) -> Result<(), ExecutionError>,
+    cursor: &mut u64,
+    children: &mut Vec<Event>,
 ) -> Result<(), ExecutionError> {
     if let Some(time_ns) = tick {
-        emit(ChildEmission {
+        let tick = ChildEmission {
             target: node,
             kind: EventKind::PacingTimer,
             payload: token,
             time_ns,
-        })?;
+        };
+        tick.emit(node, cursor, parent, children)?;
     }
     if let Some(time_ns) = deadline {
-        emit(ChildEmission {
+        let timeout = ChildEmission {
             target: node,
             kind: EventKind::RetransmissionTimeout,
             payload: token,
             time_ns,
-        })?;
+        };
+        timeout.emit(node, cursor, parent, children)?;
     }
     Ok(())
 }

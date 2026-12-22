@@ -70,7 +70,6 @@ scalar::pfc::reception::Receipt::finish
 scalar::pfc::reception::switch
 scalar::pfc::order::restore
 scalar::pfc::order::first
-scalar::pfc::order::selected
 scalar::pfc::order::candidates
 scalar::pfc::order::Eligible::winner
 scalar::pfc::egress::arrive

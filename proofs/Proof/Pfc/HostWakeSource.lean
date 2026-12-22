@@ -58,7 +58,7 @@ empty service choice is evaluated on the physical queue and controller
 sets after the intervening controls. -/
 theorem Missed.of_calls {before out : EventProof.Children} {last : U64} {child : Event}
     {Q C P F : Type} {ops : pfc.host.Queue Q} {controllers : pfc.reception.Controllers C}
-    {read : PacketRead P} {flows : FlowRead F} {packets : P} {image : F}
+    {read : PacketRead P} {flows : FlowRead F} {classes : Switch.KindRead F} {packets : P} {image : F}
     {values : Q → List PayloadId} {q final : Q} {sets : Sets C}
     {mask : LeanGuard.Days.Semantics.Pfc.PauseMask} {xs : HostRole.Packets} {cursor : Nat}
     {node : NodeId} {link : LinkId} {middle rest : List Item}
@@ -68,10 +68,9 @@ theorem Missed.of_calls {before out : EventProof.Children} {last : U64} {child :
       ⟨mask, xs.map Switch.waiter, none, true, cursor⟩)
     (queue : Deque ops values q)
     (d : Descriptors read flows packets image (values q) xs)
-    (counts : Counts controllers sets mask)
-    (run : pfc.host.ready ops controllers read flows node link q none true
-      (some (sets, none)) packets image = ok (.Ok none, final, none, false,
-        some (sets, none))) :
+    (labels : Switch.Classified classes image xs) (counts : Counts controllers sets mask)
+    (run : pfc.host.ready ops controllers read classes node link q none true
+      (some sets) none packets image = ok (.Ok none, final, none, false, none)) :
     Missed a (middle ++ rest) := by
   obtain ⟨suffix, split, same⟩ := numbered.children
   rw [split, List.drop_left] at issued
@@ -80,7 +79,7 @@ theorem Missed.of_calls {before out : EventProof.Children} {last : U64} {child :
     exact List.mem_map_of_mem issued
   refine .selection recorded (by simp [EventProof.wire, ready, EventProof.kind]) rfl events ?_
   obtain ⟨_, picked, _, service, selected, _, _⟩ :=
-    ready_refines queue d counts node link none true cursor
+    ready_refines queue d labels counts node link none true cursor
   rw [run] at service
   refine selected.symm.trans ?_
   cases picked with

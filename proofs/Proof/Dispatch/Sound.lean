@@ -68,24 +68,25 @@ variable {image : SimulationImage S} {s : MachineState S} {n : NodeDescriptor} {
 /-- A packet held before and after the call keeps its mark, unless the event
     itself carries that packet. -/
 private theorem same_mark (wire : WireEffectsValid image n e (s.localState n) r) {p : Nat}
-    (here : p ∈ r.nextState.wireCopies)
+    (held : p ∈ (s.localState n).wireCopies) (here : p ∈ r.nextState.wireCopies)
     (other : ¬(e.payload = p ∧ (Arrives e ∨ e.kind = .txComplete))) :
     r.nextState.marked.contains p = (s.localState n).marked.contains p := by
   obtain ⟨valid, _, _, _, keep, new, _, _⟩ := wire
   rw [Bool.eq_iff_iff, List.contains_iff_mem, List.contains_iff_mem]
   constructor
   · intro mem
-    rcases new p mem with old | ⟨_, kind, eq, _⟩
+    rcases new p mem with old | ⟨_, kind, eq, _⟩ | echo
     · simp only [incomingMark, Bool.or_eq_true, List.contains_iff_mem, Bool.and_eq_true,
         beq_iff_eq] at old
       rcases old with old | ⟨eq, mark⟩
       · exact old
       · refine absurd ⟨eq, ?_⟩ other
-        rcases (valid mark).2 with k | k | k
+        rcases (valid mark).2 with ⟨k, _⟩ | k | k
         · exact .inl (.inr k)
         · exact .inl (.inl k)
         · exact .inr k
     · exact absurd ⟨eq, .inl (.inl kind)⟩ other
+    · exact absurd held echo.2.2.2.2.2.2.1
   · intro mem
     exact keep p here (by simp [incomingMark, mem])
 
@@ -148,7 +149,8 @@ theorem Sound.step (sound : Sound image s) (canonical : CanonicalPending s.pendi
       obtain rfl := unique m declared (aim.trans home)
       rw [here]
       refine ⟨held, ?_⟩
-      rw [same_mark wire (List.mem_append_right _ held) (started b child kind),
+      rw [same_mark wire (List.mem_append_left _ queued) (List.mem_append_right _ held)
+          (started b child kind),
         wire.2.2.2.2.2.2.1 b child]
       simp [emittedMark, kind]
     · obtain ⟨held, mark⟩ := sound.serving b old kind m declared aim
@@ -158,7 +160,8 @@ theorem Sound.step (sound : Sound image s) (canonical : CanonicalPending s.pendi
           ne (sound.alone b old e live (.inl ⟨kind, done⟩) (aim.symm.trans target) same.symm)
         have held' := keeps.stays _ held mine
         rw [here]
-        refine ⟨held', mark.trans (same_mark wire (List.mem_append_right _ held') ?_).symm⟩
+        refine ⟨held', mark.trans (same_mark wire
+          (List.mem_append_right _ held) (List.mem_append_right _ held') ?_).symm⟩
         rintro ⟨same, came | done⟩
         · exact sound.coming e live came m member target (same ▸ List.mem_append_right _ held)
         · exact mine ⟨done, same⟩

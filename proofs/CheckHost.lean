@@ -65,8 +65,7 @@ def dataWords (p : Packet) : List ℕ :=
   | _ => []
 
 def sink : Sink (List Packet) where
-  FnOnceInst := ⟨fun _ _ => .ok (.Ok ())⟩
-  call_mut ps p := .ok (.Ok (),ps ++ [p])
+  send _ ps _ _ p := .ok (.Ok (),ps ++ [p])
 
 def plan (e : event.Event) (g : Gen) (l : Model.Table) (r : Request)
     (cursor sourced origin : U64) (prior : List Packet) (expect : Output) :
@@ -78,7 +77,7 @@ def plan (e : event.Event) (g : Gen) (l : Model.Table) (r : Request)
     | throw "preparation refused"
   let (.Ok (),l') ← get "record" (scalar.tcp.record_attempts Model.ops l result.packets.slice)
     | throw "ledger conflict"
-  let (.Ok (),ps) ← get "publish" (scalar.tcp.publish sink result.packets.slice prior)
+  let (.Ok (),ps) ← get "publish" (scalar.tcp.publish false sink prior ⟨owner,.Host,0#u32⟩ x.now result.packets.slice)
     | throw "publication refused"
   let ids := ps.map image.PacketDescriptor.id
   let q ← if h : ids.length ≤ Usize.max then pure (Slice.from ids h) else throw "queue too long"

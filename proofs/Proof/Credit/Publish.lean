@@ -11,8 +11,7 @@ namespace CreditProof
 open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.scalar CreditSpec
 open EventProof (Children wire)
 
-abbrev Insert (T : Type) := core.ops.function.FnMut T (PacketDescriptor × U64)
-  (core.result.Result Unit ExecutionError)
+abbrev Insert (T : Type) := residency.Store T
 
 variable {T : Type} {put : Insert T} {ctx : T}
 
@@ -50,11 +49,11 @@ theorem publish_refines (e : Event) (r : CreditReturnPlan) (op : pfc.egress.Suff
     (clock : e.key.time_ns.val + ch.min_delay_ns.val ≤ U64.max)
     (space : children.val.length < Usize.max)
     (stored : ∀ id : PayloadId, id.val = e.target.val + nodes.val * seq.val →
-      ∃ ctx', put.call_mut ctx (frame id r, e.key.time_ns) = ok (.Ok (), ctx')) :
+      ∃ ctx', residency.enter put ctx (frame id r) (some e.key.time_ns) = ok (.Ok (), ctx')) :
     let m := message e.target.val nodes.val seq.val r.flow.val r.header.controlled_link.val
       r.header.credits.val ch.target.val e.key.time_ns.val ch.min_delay_ns.val
     ∃ id ctx' next mid child, id.val = m.id ∧
-      put.call_mut ctx (frame id r, e.key.time_ns) = ok (.Ok (), ctx') ∧
+      residency.enter put ctx (frame id r) (some e.key.time_ns) = ok (.Ok (), ctx') ∧
       next.val = seq.val + 1 ∧ mid.val = children.val ++ [child] ∧
       wire child false = ⟨⟨m.time, DaysExecutor.eventPhase .remoteArrival, e.target.val, seq.val⟩,
         m.target, .remoteArrival, m.id, false⟩ ∧

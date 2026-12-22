@@ -100,7 +100,7 @@ theorem marked_then_delivered :
   decide
 
 /-- CE cannot disappear in the next queue, in the envelope or on delivery,
-and no permission to set CE at a receiving host. -/
+and a receiving host has no permission to set CE on data. -/
 theorem illegal_ce_changes_rejected :
     ¬ WireEffectsValid image port ingress empty
         { admission with arrivals := [⟨ingress.key, ⟨50, 47000, .dropped⟩⟩] } ∧
@@ -113,6 +113,36 @@ theorem illegal_ce_changes_rejected :
     ¬ WireEffectsValid image receiver { delivered with ecnMarked := false } empty delivery ∧
     ¬ EventMarkValid image { wakeup with ecnMarked := true } := by
   unfold RemoteEnvelope.Coherent EventMarkValid service port
+  decide
+
+/-- Payload 60 is the receiver's acknowledgment, on flow 1 or on another flow. -/
+private def replies (flow : FlowId) : SimulationImage Ports :=
+  { image with packetIdentity := fun p => if p = 60 then ⟨60, flow, 40, .feedback⟩ else packet p }
+
+/-- The LP receives `delivered` and queues packet 60, marked. -/
+private def reply (node : NodeDescriptor) (flow : FlowId) (ce : Bool) :
+    TransitionResult Ports node.kind :=
+  { delivery with
+    nextState := ⟨(), [60], [], [60]⟩
+    observedPackets := [{ data with ecnMarked := ce }, ⟨60, flow, 40, true, .feedback⟩]
+    packetReferenceIncrements := [], packetReferenceConsumptions := [], children := []
+    decisions := [], arrivals := [], departures := [], summaryDelta := RunSummary.zero }
+
+/-- A host echoes the mark of the data it receives (RFC 8257 §3.2). It cannot
+echo a mark the data lacks, echo on another flow, or mark an acknowledgment it
+already holds. A switch neither echoes nor
+marks an acknowledgment. -/
+theorem echo_is_not_congestion :
+    WireEffectsValid (replies 1) receiver delivered empty (reply receiver 1 true) ∧
+    ¬ WireEffectsValid (replies 1) receiver { delivered with ecnMarked := false } empty
+        (reply receiver 1 false) ∧
+    ¬ WireEffectsValid (replies 2) receiver delivered empty (reply receiver 2 true) ∧
+    ¬ WireEffectsValid (replies 1) receiver delivered ⟨(), [60], [], []⟩ (reply receiver 1 true) ∧
+    ¬ WireEffectsValid (replies 1) downstream { delivered with target := 3 } empty
+        (reply downstream 1 true) ∧
+    ¬ WireEffectsValid (replies 1) port { ingress with payload := 60 } empty
+        { admission with nextState := ⟨(), [60], [], [60]⟩
+                         observedPackets := [⟨60, 1, 40, true, .feedback⟩] } := by
   decide
 
 /-- At import, a remote arrival and its transmission completion must agree.

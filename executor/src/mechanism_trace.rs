@@ -1593,11 +1593,17 @@ fn initial_packet(
 }
 
 pub(crate) fn paused_priorities(queue: &SwitchQueueState) -> Vec<u8> {
-    queue.pfc_state().map_or_else(Vec::new, |pfc| {
-        (0..8_u8)
-            .filter(|priority| pfc.is_paused(usize::from(*priority)))
-            .collect()
-    })
+    let mut paused = Vec::new();
+    if let Some(pfc) = queue.pfc_state() {
+        let mut priority = 0;
+        while priority < 8 {
+            if pfc.is_paused(priority) {
+                paused.push(priority as u8);
+            }
+            priority += 1;
+        }
+    }
+    paused
 }
 
 fn priorities_list(values: &[u8]) -> String {

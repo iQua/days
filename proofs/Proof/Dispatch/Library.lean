@@ -37,6 +37,7 @@ theorem deque (q : Ids) (fits : q.contents.length ≤ Usize.max) :
     refine ⟨_, by
       simp only [alloc.collections.vec_deque.VecDequePayloadIdGlobal.Insts.Days_executorScalarPfcHostQueue.remove,
         alloc.collections.vec_deque.VecDeque.remove, found]; rfl, rfl⟩
+  pop := ⟨_, rfl, rfl⟩
 
 /-! ## The WFQ finish tags: `BTreeMap<PayloadId, ExactRational>` -/
 

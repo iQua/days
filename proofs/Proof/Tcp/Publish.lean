@@ -1,7 +1,7 @@
 import Proof.Tcp.Plan
 
 /-! Both installation passes visit packets in order. Ledger conflicts and
-fallible external enqueue operations stop at the first failure. -/
+fallible sends stop at the first failure. -/
 
 namespace TcpProof.Host
 
@@ -49,9 +49,14 @@ theorem record_attempts (c : Contract ops view read) (l : L) (ps : Slice Packet)
   record_loop c l ps 0#usize (by simp)
 
 abbrev Sent := core.result.Result Unit Error
-abbrev Sink (T : Type) := core.ops.function.FnMut T Packet Sent
+abbrev Sink (T : Type) := scalar.tcp.SegmentSink T
 
-variable {T : Type}
+/-- `send` is what the sink does with one segment of `node` at time `now`. -/
+def Sends {T : Type} (sink : Sink T) (spray : Bool) (node : image.NodeDescriptor) (now : U64)
+    (send : T → Packet → Sent × T) : Prop :=
+  ∀ t p, sink.send spray t node now p = ok (send t p)
+
+variable {T : Type} {spray : Bool} {node : image.NodeDescriptor} {now : U64}
 
 def enqueue (send : T → Packet → Sent × T) : T → List Packet → Sent × T
   | t, [] => (.Ok (),t)
@@ -61,9 +66,9 @@ def enqueue (send : T → Packet → Sent × T) : T → List Packet → Sent × 
     | (.Err e, t') => (.Err e,t')
 
 theorem publish_loop (sink : Sink T) (send : T → Packet → Sent × T)
-    (call : ∀ t p, sink.call_mut t p = ok (send t p))
+    (call : Sends sink spray node now send)
     (ps : Slice Packet) (t : T) (i : Usize) (le : i.val ≤ ps.val.length) :
-    scalar.tcp.publish_loop sink ps t i = ok (enqueue send t (ps.val.drop i.val)) := by
+    scalar.tcp.publish_loop spray sink t node now ps i = ok (enqueue send t (ps.val.drop i.val)) := by
   rw [scalar.tcp.publish_loop]
   simp only [UScalar.lt_equiv, Slice.len_val, Slice.length]
   split
@@ -73,7 +78,7 @@ theorem publish_loop (sink : Sink T) (send : T → Packet → Sent × T)
   case isTrue =>
     rename_i lt
     simp only [Slice.index_usize, Slice.getElem?_Usize_eq, List.getElem?_eq_getElem lt,
-      bind_ok, call, List.drop_eq_getElem_cons lt, enqueue]
+      bind_ok, call t, List.drop_eq_getElem_cons lt, enqueue]
     cases send t ps.val[i.val] with
     | mk r t' =>
       cases r with
@@ -92,8 +97,8 @@ termination_by ps.val.length - i.val
 decreasing_by omega
 
 theorem publish (sink : Sink T) (send : T → Packet → Sent × T)
-    (call : ∀ t p, sink.call_mut t p = ok (send t p)) (ps : Slice Packet) (t : T) :
-    scalar.tcp.publish sink ps t = ok (enqueue send t ps.val) :=
+    (call : Sends sink spray node now send) (ps : Slice Packet) (t : T) :
+    scalar.tcp.publish spray sink t node now ps = ok (enqueue send t ps.val) :=
   publish_loop sink send call ps t 0#usize (by simp)
 
 /-- No permission to wake an already busy or pending transmitter. -/

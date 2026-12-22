@@ -188,33 +188,29 @@ fn reverse_lane_retains_the_trigger_and_checks_identity_before_time() {
     let plan = frame.unwrap();
     let mut children = vec![parent()];
     let mut seq = 2;
-    let mut inserted = vec![];
+    let mut packets = PacketStore::<ResidentPacket>::new();
     deliver(
         plan,
         &channels,
         8,
         parent(),
         &mut seq,
-        &mut |packet, now| {
-            inserted.push((packet, now));
-            Ok(())
-        },
+        &mut packets,
         &mut children,
     )
     .unwrap();
-    assert_eq!(
-        inserted,
-        [(
-            PacketDescriptor {
-                id: PayloadId(21),
-                flow: FlowId(12),
-                size_bytes: 64,
-                ecn_marked: false,
-                kind: PacketKind::Pfc(plan.header)
-            },
-            17
-        )]
-    );
+    let frame = PacketDescriptor {
+        id: PayloadId(21),
+        flow: FlowId(12),
+        size_bytes: 64,
+        ecn_marked: false,
+        kind: PacketKind::Pfc(plan.header),
+    };
+    let entered = |packets: &PacketStore<ResidentPacket>| {
+        let packet = packets.get(&PayloadId(21)).unwrap();
+        (packet.descriptor, packet.source_time_ns)
+    };
+    assert_eq!(entered(&packets), (frame, Some(17)));
     assert_eq!(seq, 3);
     assert_eq!(
         children,
@@ -238,15 +234,7 @@ fn reverse_lane_retains_the_trigger_and_checks_identity_before_time() {
     late.key.time_ns = u64::MAX;
     seq = u64::MAX;
     assert_eq!(
-        deliver(
-            plan,
-            &[],
-            8,
-            late,
-            &mut seq,
-            &mut |_, _| panic!(),
-            &mut children
-        ),
+        deliver(plan, &[], 8, late, &mut seq, &mut packets, &mut children),
         Err(ExecutionError::UnknownLink(LinkId(3)))
     );
     assert_eq!(
@@ -256,7 +244,7 @@ fn reverse_lane_retains_the_trigger_and_checks_identity_before_time() {
             8,
             late,
             &mut seq,
-            &mut |_, _| panic!(),
+            &mut packets,
             &mut children
         ),
         Err(ExecutionError::PayloadSequenceOverflow(NodeId(5)))
@@ -270,11 +258,12 @@ fn reverse_lane_retains_the_trigger_and_checks_identity_before_time() {
             8,
             late,
             &mut seq,
-            &mut |p, _| Err(ExecutionError::DuplicatePayload(p.id)),
+            &mut packets,
             &mut children
         ),
         Err(ExecutionError::DuplicatePayload(PayloadId(21)))
     );
+    let mut empty = PacketStore::<ResidentPacket>::new();
     assert_eq!(
         deliver(
             plan,
@@ -282,15 +271,13 @@ fn reverse_lane_retains_the_trigger_and_checks_identity_before_time() {
             8,
             late,
             &mut seq,
-            &mut |packet, now| {
-                inserted.push((packet, now));
-                Ok(())
-            },
+            &mut empty,
             &mut children
         ),
         Err(ExecutionError::Time(TimeError::ArrivalOverflow))
     );
-    assert_eq!(inserted[1], (inserted[0].0, u64::MAX));
+    assert_eq!(entered(&packets), (frame, Some(17)));
+    assert_eq!(entered(&empty), (frame, Some(u64::MAX)));
     assert_eq!(children, before);
     assert_eq!(seq, 2);
 }

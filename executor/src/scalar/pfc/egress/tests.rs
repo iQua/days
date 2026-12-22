@@ -226,7 +226,8 @@ fn control_and_data_children_share_one_cursor_in_production_order() {
         min_delay_ns: 12,
     };
     for failed_target in [false, true] {
-        let (mut cursor, mut out, mut descriptors) = (4, vec![], vec![]);
+        let (mut cursor, mut out) = (4, vec![]);
+        let mut packets = PacketStore::<ResidentPacket>::new();
         let error = ExecutionError::UnknownLink(LinkId(12));
         let target = if failed_target {
             Err(error)
@@ -245,15 +246,14 @@ fn control_and_data_children_share_one_cursor_in_production_order() {
             &[reverse],
             10,
             &mut cursor,
-            &mut |packet, time| {
-                descriptors.push((packet, time));
-                Ok(())
-            },
+            &mut packets,
             &mut out,
         );
-        assert_eq!(descriptors.len(), 1);
-        assert_eq!((descriptors[0].0.id, descriptors[0].1), (PayloadId(48), 42));
-        assert_eq!(out[0].payload, descriptors[0].0.id);
+        assert_eq!(
+            packets.get(&PayloadId(48)).unwrap().source_time_ns,
+            Some(42)
+        );
+        assert_eq!(out[0].payload, PayloadId(48));
         assert_eq!(out[0].key.time_ns, 54);
         assert_eq!(
             (out[1].kind, out[1].payload),

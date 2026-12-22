@@ -70,13 +70,13 @@ theorem completion :
     capture.before.queue = waiting.val.map UScalar.val ∧
     capture.before.busy = some parent.payload.val ∧
     model.resolve_transition .Host parent.kind = ok (some .HostTxComplete) ∧
-    scalar.pfc.host.complete ops OrderedSet.ops read flows parent waiting (some parent.payload)
+    scalar.pfc.host.complete ops OrderedSet.ops read kinds parent waiting (some parent.payload)
       false 0#u64 none [] [] = ok (.Ok true, none, true, 1#u64) ∧
     ∃ out, scalar.pfc.host.Completion.issue true parent (.Ok ()) 5#u64 blank =
       ok (.Ok (), 6#u64, out) ∧ out.val = [ready] ∧
       Batch parent 5#u64 blank [Host.wake parent 5#u64] 6#u64 out := by
   obtain ⟨selected, next, reserve, reserved, count, last, out, spec, call, req, total,
-      issued, batch⟩ := DispatchProof.Host.complete OrderedSet.ops read flows
+      issued, batch⟩ := DispatchProof.Host.complete OrderedSet.ops read kinds
     waiting parent false 0#u64 5#u64 blank [] [] [⟨96, 1460, false, false⟩]
     (PhysicalQueue.model waiting).head rfl rfl rfl
     (by scalar_tac) (by scalar_tac) (by simp [blank]; scalar_tac)
@@ -95,8 +95,8 @@ theorem completion :
     occupies exactly the two observed positions in the post-cut list. -/
 theorem service_pair :
     model.resolve_transition .Host ready.kind = ok (some .HostTxReady) ∧
-    (∃ rest, scalar.pfc.host.ready ops OrderedSet.ops read flows ready.target line.id
-        waiting none true none [] [] = ok (.Ok (some (line.id, send.payload)),
+    (∃ rest, scalar.pfc.host.ready ops OrderedSet.ops read kinds ready.target line.id
+        waiting none true none none [] [] = ok (.Ok (some (line.id, send.payload)),
           rest, some send.payload, false, none) ∧ rest.val = []) ∧
     ∃ out, Sent send blank 234#u64 1234#u64 7#u64 8#u64 out ∧
       scalar.pfc.egress.Suffix.emit (.Service send.payload 234#u64 1234#u64 (.Ok send.target))
@@ -107,7 +107,7 @@ theorem service_pair :
   have pop : QueueRole.Pops ops contents waiting :=
     ⟨Slice.from [] (by simp), by simp [ops, waiting, contents], rfl⟩
   obtain ⟨rest, call, remains⟩ := QueueRole.ready_plain (ctrl := OrderedSet.ops)
-    (read := read) (flows := flows) waiting pop ready.target line.id none true [] []
+    (read := read) (classes := kinds) waiting pop ready.target line.id none true [] []
   refine ⟨rfl, ⟨rest, call, remains rfl⟩, ?_⟩
   obtain ⟨d, a, n, last, out, sent⟩ := (sent_iff send blank rfl).mpr
     ⟨by decide, by decide, by change 1234 ≤ U64.max; scalar_tac,

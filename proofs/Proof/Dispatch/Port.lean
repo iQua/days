@@ -44,7 +44,7 @@ def portOps : scalar.ScalarDispatch Port where
     match h with
     | .HostTxComplete =>
       let (result, busy, pending, departed) ←
-        scalar.pfc.host.complete ops OrderedSet.ops read flows a x.fifo x.busy
+        scalar.pfc.host.complete ops OrderedSet.ops read kinds a x.fifo x.busy
           x.pending x.departed none [] []
       match result with
       | .Ok reserved =>
@@ -54,8 +54,8 @@ def portOps : scalar.ScalarDispatch Port where
       | .Err _ => fail .panic
     | .HostTxReady =>
       let (choice, fifo, busy, pending, _) ←
-        scalar.pfc.host.ready ops OrderedSet.ops read flows a.target line.id x.fifo
-          x.busy x.pending none [] []
+        scalar.pfc.host.ready ops OrderedSet.ops read kinds a.target line.id x.fifo
+          x.busy x.pending none none [] []
       match choice with
       | .Ok (some (_, payload)) =>
         let result ← line.arrival_time_ns a.key.time_ns send.bytes

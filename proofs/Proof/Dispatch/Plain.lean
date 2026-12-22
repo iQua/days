@@ -86,8 +86,8 @@ inductive Fired (image : SimulationImage Ports) :
   | idle {n : NodeDescriptor} {a : Raw} {pending : Bool} {departed : Nat} {seq link : U64}
       (member : n ∈ image.nodes) (host : n.kind = .host)
       (kind : a.kind = .TxReady) (owner : n.id = a.target.val)
-      (call : scalar.pfc.host.ready ops OrderedSet.ops read flows a.target link
-        emptyQueue none pending none [] [] = ok (.Ok none, emptyQueue, none, false, none)) :
+      (call : scalar.pfc.host.ready ops OrderedSet.ops read kinds a.target link
+        emptyQueue none pending none none [] [] = ok (.Ok none, emptyQueue, none, false, none)) :
       Fired image .HostTxReady n a false (port [] [] pending departed) seq [] none
         (idleResult image n a departed)
   | complete {n : NodeDescriptor} {a : Raw} {pending reserve flag mark : Bool}
@@ -100,7 +100,7 @@ inductive Fired (image : SimulationImage Ports) :
         (port (k := n.kind) (contentsOf q) [a.payload.val] pending departed.val marks))
       (snapshot : marks.contains a.payload.val = mark)
       (empty : blank.val = []) (phase : a.key.phase.val = 1) (room : seq.val < U64.max)
-      (call : scalar.pfc.host.complete ops OrderedSet.ops read flows a q
+      (call : scalar.pfc.host.complete ops OrderedSet.ops read kinds a q
         (some a.payload) pending departed none [] [] = ok (.Ok reserve, none, flag, count))
       (issue : scalar.pfc.host.Completion.issue reserve a (.Ok ()) seq blank =
         ok (.Ok (), last, out)) :
@@ -119,8 +119,8 @@ inductive Fired (image : SimulationImage Ports) :
       (valid : LocalMarksValid image
         (port (k := n.kind) (s.payload.val :: contentsOf rest) [] pending departed marks))
       (snapshot : marks.contains s.payload.val = s.marked) (route : Route image s)
-      (call : scalar.pfc.host.ready ops OrderedSet.ops read flows s.parent.target s.link.id
-        q none pending none [] [] = ok (.Ok (some (s.link.id, s.payload)),
+      (call : scalar.pfc.host.ready ops OrderedSet.ops read kinds s.parent.target s.link.id
+        q none pending none none [] [] = ok (.Ok (some (s.link.id, s.payload)),
           rest, some s.payload, false, none))
       (time : ServiceCalls s blank d a next last out) :
       Fired image .HostTxReady n s.parent false

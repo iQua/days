@@ -64,7 +64,7 @@ theorem finish {t u : Packets} (inv : StoreInv payloadOf t) {node : event.NodeId
     exact ⟨iv, by rw [same]; rfl⟩
 
 variable {Q C P F : Type} {ops : pfc.host.Queue Q} {values : Q → List event.PayloadId}
-         (ctrl : pfc.reception.Controllers C) (read : PacketRead P) (flows : FlowRead F)
+         (ctrl : pfc.reception.Controllers C) (read : PacketRead P) (classes : PfcControl.Switch.KindRead F)
 
 /-- For a nonempty, plain FIFO the ready call reselects its actual head.
     The service payload need not equal the payload of the triggering wake.
@@ -81,7 +81,7 @@ theorem ready (q : Q) (pops : QueueRole.Pops ops values q) (pending : Bool)
     (bounded : s.start.val + DaysExecutor.linkDelayNs (TimeProof.link s.link) p.size_bytes.val ≤ U64.max)
     (room : s.seq.val + 2 ≤ U64.max) (space : before.val.length + 2 ≤ Usize.max) :
     model.resolve_transition .Host s.parent.kind = ok (some .HostTxReady) ∧
-    (∃ q', pfc.host.ready ops ctrl read flows s.parent.target s.link.id q none pending none
+    (∃ q', pfc.host.ready ops ctrl read classes s.parent.target s.link.id q none pending none none
         packets net = ok (.Ok (some (s.link.id, s.payload)), q', some s.payload, false, none) ∧
       values q' = rest) ∧
     StoreInv payloadOf u ∧
@@ -93,7 +93,7 @@ theorem ready (q : Q) (pops : QueueRole.Pops ops values q) (pending : Bool)
       (s.done d).event.target = s.link.source ∧
       d.val = s.start.val + DaysExecutor.serializationTimeNs p.size_bytes.val s.link.rate_bps.val ∧
       a.val = d.val + s.link.propagation_ns.val := by
-  obtain ⟨q', call, tail⟩ := QueueRole.ready_plain (ctrl := ctrl) (read := read) (flows := flows)
+  obtain ⟨q', call, tail⟩ := QueueRole.ready_plain (ctrl := ctrl) (read := read) (classes := classes)
     q pops s.parent.target s.link.id none pending packets net
   rw [head] at call tail
   obtain ⟨after, applied, id⟩ := start inv started

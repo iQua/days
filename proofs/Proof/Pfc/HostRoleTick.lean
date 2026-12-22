@@ -27,7 +27,8 @@ structure TickPrefix (table : Host.Generators) (i : Usize) (g : FlowGeneratorSta
     (parent : Event) (r : RoceGenerator) (full : Bool) (before : RoceSenderView)
     (ctrl : DcqcnController) (advance : Option DcqcnTransitionRecord) : Prop where
   slot : table.items.index_mut_usize i = ok (g, table.items.set i)
-  token : pfc.host.armed parent g.flow g = ok (.Ok r)
+  token : pfc.host.armed parent g.flow g = ok (.Ok ())
+  sender : g.kind = .Roce r
   view : pfc.host.snapshot full g r = ok (if full then some before else none)
   consumed : pfc.host.activate parent g.flow full r =
     ok (advance, {r with controller := ctrl, pacer_armed := false})
@@ -55,7 +56,7 @@ variable {C W F : Type} {controllers : pfc.reception.Controllers C} {sets : Sets
   {table : Host.Generators} {stages : Slice (Option CollectiveStage)}
   {classes : FlowId → Option U8} {mask : Pfc.PauseMask} {i : Usize} {flow : FlowDescriptor}
   {parent : Event} {g t : FlowGeneratorState} {prior r : RoceGenerator}
-  {flows : FlowRead F} {image : F}
+  {data : core.ops.function.FnOnce F Unit (core.result.Result U8 ExecutionError)} {key : F}
 
 private theorem preserved {before : Option RoceSenderView} {out : Sets W}
     {step : pfc.park.Blocked} (source : Located table classes i g prior flow)
@@ -102,7 +103,7 @@ theorem tick_prefix {full : Bool} {before : RoceSenderView}
     (phase : pfc.host.phase_one parent g.flow full (frozen prior) prior.controller =
       ok (advance, ctrl)) :
     TickPrefix table i g parent prior full before ctrl advance := by
-  refine ⟨?_, ?_, view, ?_⟩
+  refine ⟨?_, ?_, kind, view, ?_⟩
   · simp [Slice.index_mut_usize, Slice.index_usize, Slice.getElem?_Usize_eq, slot]
   · simp [pfc.host.armed, kind, armed.tick, armed.token, armed.time,
       core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
@@ -119,15 +120,15 @@ theorem tick_refines (laws : SetLaws ops entries)
     (source : Located table classes i g prior flow) (armed : Armed parent g prior)
     (active : Host.activeAt stages i.val = true) (window : prior.window_parked = false)
     (outstanding : prior.snd_una.val ≤ g.bytes_emitted.val)
-    (lookup : flows.call image g.flow = ok (.Ok flow))
+    (lookup : data.call_once key () = ok (.Ok flow.priority))
     (valid : frozen prior = false →
       Host.WhenDue prior.controller (Dcqcn.later parent.key.time_ns.val 1))
     (full : Bool) :
     ∃ before ctrl advance choice post out,
       TickPrefix table i g parent prior full before ctrl advance ∧
-      pfc.host.tick controllers ops flows g.flow i g
+      pfc.host.tick controllers ops data i g
         {prior with controller := ctrl, pacer_armed := false}
-        (some ⟨holders, sets, none⟩) image =
+        (some ⟨holders, sets, none⟩) key =
         ok (.Ok choice, post, some ⟨holders, out, none⟩) ∧
       Grid.senderView before = Grid.senderState g prior ∧
       pfc.host.phase_one parent g.flow full (frozen prior) prior.controller = ok (advance, ctrl) ∧

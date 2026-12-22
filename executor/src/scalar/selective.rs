@@ -47,9 +47,13 @@ pub(super) fn find_sender_mut(
     selective: &mut Option<Box<crate::HostSelectiveRoceState>>,
     flow: FlowId,
 ) -> Option<&mut RoceSelectiveSenderState> {
-    let senders = &mut selective.as_deref_mut()?.senders;
-    let idx = senders.binary_search_by_key(&flow, |s| s.flow).ok()?;
-    Some(&mut senders[idx])
+    let Some(state) = selective else {
+        return None;
+    };
+    match sender_position(&state.senders, flow) {
+        Some(position) => Some(&mut state.senders[position]),
+        None => None,
+    }
 }
 
 #[inline(always)]
@@ -57,9 +61,33 @@ pub(super) fn find_sender(
     selective: &Option<Box<crate::HostSelectiveRoceState>>,
     flow: FlowId,
 ) -> Option<&RoceSelectiveSenderState> {
-    let senders = &selective.as_deref()?.senders;
-    let idx = senders.binary_search_by_key(&flow, |s| s.flow).ok()?;
-    Some(&senders[idx])
+    let Some(state) = selective else {
+        return None;
+    };
+    match sender_position(&state.senders, flow) {
+        Some(position) => Some(&state.senders[position]),
+        None => None,
+    }
+}
+
+/// The position of `flow` among a host's selective senders, which are sorted by flow.
+#[inline(always)]
+fn sender_position(senders: &[RoceSelectiveSenderState], flow: FlowId) -> Option<usize> {
+    let mut low = 0;
+    let mut high = senders.len();
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if senders[middle].flow.0 < flow.0 {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    if low < senders.len() && senders[low].flow == flow {
+        Some(low)
+    } else {
+        None
+    }
 }
 
 #[inline(always)]

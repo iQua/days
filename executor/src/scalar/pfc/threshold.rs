@@ -131,7 +131,7 @@ pub(in crate::scalar) fn deliver(
     node_count: u64,
     parent: Event,
     cursor: &mut u64,
-    insert: &mut impl FnMut(PacketDescriptor, u64) -> Result<(), ExecutionError>,
+    packets: &mut impl residency::Store,
     children: &mut Vec<Event>,
 ) -> Result<(), ExecutionError> {
     let index = plan.channel_index as usize;
@@ -142,7 +142,8 @@ pub(in crate::scalar) fn deliver(
     let origin = parent.target;
     let payload = PayloadId::from_node_sequence(origin, node_count, *cursor)
         .ok_or(ExecutionError::PayloadSequenceOverflow(origin))?;
-    insert(
+    residency::enter(
+        packets,
         PacketDescriptor {
             id: payload,
             flow: plan.flow,
@@ -150,7 +151,7 @@ pub(in crate::scalar) fn deliver(
             ecn_marked: false,
             kind: PacketKind::Pfc(plan.header),
         },
-        parent.key.time_ns,
+        Some(parent.key.time_ns),
     )?;
     let time_ns = parent
         .key

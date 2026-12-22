@@ -172,7 +172,7 @@ pub(super) fn arrive(
     pending: &mut bool,
     dropped: &mut u64,
     depth: &mut u64,
-    insert: &mut impl FnMut() -> Result<bool, ExecutionError>,
+    single: bool,
 ) -> Result<Admission, ExecutionError> {
     let mark = match action {
         QueueAdmissionAction::Drop => {
@@ -188,7 +188,6 @@ pub(super) fn arrive(
         QueueAdmissionAction::Mark => true,
         QueueAdmissionAction::Enqueue => false,
     };
-    let single = insert()?;
     let bytes = packet.size_bytes;
     if let Some(ingress) = monitor(ingresses, incoming) {
         ingress.occupancy_units = ingress
@@ -254,8 +253,8 @@ fn release(
 }
 
 /// Debit only the selected packet. On a miss the physical queue and the
-/// entire trial scheduler stay untouched. On success commit the choice
-/// before releasing space in the incoming pool.
+/// scheduler stay untouched. On success the caller commits the scheduler's
+/// own step.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 pub(super) fn start<Q: pfc::host::Queue>(
@@ -264,12 +263,11 @@ pub(super) fn start<Q: pfc::host::Queue>(
     packet: PacketDescriptor,
     incoming: Option<LinkId>,
     pending: &mut bool,
-    egress: Option<&mut CreditEgressState>,
+    egress: &mut Option<CreditEgressState>,
     ingresses: &mut [CreditIngressState],
     waiting: &mut Q,
     busy: &mut Option<PayloadId>,
     depth: &mut u64,
-    discipline: &mut impl FnMut(&Q, PayloadId) -> Result<(), ExecutionError>,
 ) -> Result<Option<(PayloadId, Option<CreditReturnPlan>)>, ExecutionError> {
     *pending = false;
     if let Some(credit) = egress {
@@ -282,7 +280,6 @@ pub(super) fn start<Q: pfc::host::Queue>(
     let id = waiting
         .remove(position)
         .ok_or(ExecutionError::InvalidSchedulerState(node))?;
-    discipline(waiting, id)?;
     *busy = Some(id);
     let plan = release(node, monitor(ingresses, incoming), packet)?;
     *depth = depth
@@ -302,7 +299,7 @@ pub(super) fn publish(
     channels: &[RemoteChannel],
     nodes: u64,
     cursor: &mut u64,
-    insert: &mut impl FnMut(PacketDescriptor, u64) -> Result<(), ExecutionError>,
+    packets: &mut impl residency::Store,
     children: &mut Vec<Event>,
 ) -> Result<(), ExecutionError> {
     if let Some(plan) = plan {
@@ -314,7 +311,8 @@ pub(super) fn publish(
         let origin = parent.target;
         let payload = PayloadId::from_node_sequence(origin, nodes, *cursor)
             .ok_or(ExecutionError::PayloadSequenceOverflow(origin))?;
-        insert(
+        residency::enter(
+            packets,
             PacketDescriptor {
                 id: payload,
                 flow: plan.flow,
@@ -322,7 +320,7 @@ pub(super) fn publish(
                 ecn_marked: false,
                 kind: PacketKind::CreditReturn(plan.header),
             },
-            parent.key.time_ns,
+            Some(parent.key.time_ns),
         )?;
         let time_ns = parent
             .key

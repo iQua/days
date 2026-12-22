@@ -36,6 +36,27 @@ structure alloc.collections.btree.set.BTreeSet (T : Type) (A : Type) : Type wher
 structure alloc.collections.btree.set.Iter (T : Type) : Type where
   rest : List T
 
+/-- The place of a missing key, between the smaller and the greater entries. -/
+structure alloc.collections.btree.map.entry.VacantEntry (K : Type) (V : Type) (A : Type) : Type where
+  before : List (K × V)
+  key : K
+  after : List (K × V)
+
+/-- A stored entry, with the entries before and after it. -/
+structure alloc.collections.btree.map.entry.OccupiedEntry (K : Type) (V : Type) (A : Type) : Type where
+  before : List (K × V)
+  key : K
+  value : V
+  after : List (K × V)
+
+/-- The entries a range has yet to return, in ascending order. -/
+structure alloc.collections.btree.map.Range (K : Type) (V : Type) : Type where
+  rest : List (K × V)
+
+/-- Uninitialized memory. No extracted function reads it. -/
+structure core.mem.maybe_uninit.MaybeUninit (T : Type) : Type where
+  value : Option T
+
 abbrev num_bigint.biguint.BigUint : Type := Nat
 
 inductive num_bigint.ParseBigIntError : Type where

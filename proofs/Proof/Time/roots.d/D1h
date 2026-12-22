@@ -6,3 +6,4 @@ validate::route::check
 --include=core::cmp::Ordering::_
 --include=core::option::_::as_ref
 --include=core::option::_::copied
+scalar::TransitionState::host_tx_complete

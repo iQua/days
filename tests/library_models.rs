@@ -70,7 +70,12 @@ fn map(random: &mut Random) -> Value {
         let key = (random.below(6) as usize, random.below(4) as usize);
         let value = random.next();
         let mut cut = BTreeMap::new();
-        let (name, result) = match random.below(24) {
+        let (name, result) = match random.below(28) {
+            24 | 25 => {
+                *map.entry(key).or_default() ^= value;
+                ("or_default", None)
+            }
+            26 | 27 => ("range", map.range(key..).next().map(|(_, v)| *v)),
             0..=8 => ("insert", map.insert(key, value)),
             9..=13 => ("remove", map.remove(&key)),
             14..=16 => ("get", map.get(&key).copied()),
@@ -119,7 +124,13 @@ fn slice(random: &mut Random) -> Value {
         let words = (0..len).map(|_| random.below(16)).collect::<Vec<_>>();
         let mut sorted = words.clone().into_boxed_slice();
         sorted.sort_unstable();
-        json!([words, sorted])
+        let (mut joined, mut rest) = (words.clone(), sorted.to_vec());
+        joined.append(&mut rest);
+        let mut first = words.first().copied();
+        if let Some(word) = first.as_mut() {
+            *word += 1;
+        }
+        json!([words, sorted, joined, rest, first])
     });
     steps.collect()
 }

@@ -80,9 +80,10 @@ theorem reply_effects
     delta timers = RoceSpec.replace (senderConfig r) (senderState g r)
       h.acknowledgment.val parent.key.time_ns.val nack ∧
     RoceSpec.consistentStop stop.val (clockAnswer g r h nack parent.key.time_ns stop) output ∧
-    (∀ {T : Type} (f : Consumer T) (ctx : T),
-      qp.timers f parent.target a.pacing_timer_payload timers.tick_ns timers.timer_ns ctx =
-        emitAll f parent.target r.pacing_timer_payload ctx (RoceSpec.children
+    (∀ (seq : U64) (children : Children),
+      qp.timers parent.target parent a.pacing_timer_payload timers.tick_ns timers.timer_ns seq
+          children =
+        emitAll parent parent.target r.pacing_timer_payload seq children (RoceSpec.children
           (output.stopQuery.filter (· ≤ stop.val))
           (RoceSpec.replace (senderConfig r) (senderState g r)
             h.acknowledgment.val parent.key.time_ns.val nack).install)) := by
@@ -95,7 +96,7 @@ theorem reply_effects
   have ht := result.timer
   rw [out] at hc ht
   refine ⟨diff, hc, ?_⟩
-  intro T f ctx
+  intro seq children
   rw [timers_refines, result.token, ← diff, ← ht]
   rfl
 

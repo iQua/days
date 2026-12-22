@@ -11,16 +11,6 @@ open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.scalar
 open LeanGuard.Days.Semantics Reception Storage HostRole
 open RustTime.scalar.pfc.order (Lane PfcClassOrder)
 
-/-- The PFC class of a packet of a flow, by the packet's kind. -/
-abbrev KindRead (F : Type) :=
-  core.ops.function.Fn F (FlowId × PacketKind) (core.result.Result Usize ExecutionError)
-
-/-- The class lookup agrees with each queued packet's flow descriptor. -/
-def Classified {F : Type} (classes : KindRead F) (image : F) (xs : Packets) : Prop :=
-  ∀ x ∈ xs, classes.call image (x.2.flow, x.2.kind) = (do
-    let c ← x.1.packet_priority x.2.kind
-    ok (.Ok (core.convert.num.FromUsizeU8.from c)))
-
 variable {K Q C P F : Type}
   {ops : pfc.host.Queue Q} {ctrl : pfc.reception.Controllers C}
   {read : PacketRead P} {flows : FlowRead F} {classes : KindRead F} {packets : P} {image : F}
@@ -30,27 +20,6 @@ variable {K Q C P F : Type}
 def Stored {K : Type} (contents : K → List U64) (order : Option (PfcClassOrder K))
     (xs : Packets) : Prop :=
   ∀ v ∈ order, ∃ es cursor, Table contents v es cursor ∧ es.map Prod.snd = xs.map waiter
-
-/-- The class lookup that reads the flow descriptor, as the switch arms do. -/
-def classOf {F : Type} (flows : FlowRead F) : KindRead F :=
-  let call (image : F) (arg : FlowId × PacketKind) : Result (core.result.Result Usize ExecutionError) := do
-    let r ← flows.call image arg.1
-    match r with
-    | core.result.Result.Ok f =>
-      let c ← f.packet_priority arg.2
-      ok (.Ok (core.convert.num.FromUsizeU8.from c))
-    | core.result.Result.Err e => ok (.Err e)
-  { FnMutInst :=
-      { FnOnceInst := { call_once := call }
-        call_mut := fun image arg => do
-          let r ← call image arg
-          ok (r, image) }
-    call := call }
-
-theorem classified {ids : List PayloadId} (ds : Descriptors read flows packets image ids xs) :
-    Classified (classOf flows) image xs := by
-  intro x hx
-  simp [classOf, ds.flow x hx]
 
 private theorem paused (queue : Deque ops values q)
     (ds : Descriptors read flows packets image (values q) xs)
@@ -72,7 +41,8 @@ private theorem paused (queue : Deque ops values q)
         _) = _
       have label := labels x hx
       simp [ds.packet x hx, core.result.Result.Insts.CoreOpsTry.branch, label]
-  obtain ⟨waiting, assemble, indexed, view⟩ := queue_view rings order res.rows stored
+  obtain ⟨waiting, assemble, indexed, view⟩ := queue_view rings order res.rows
+    (by have := queue.fits; rw [ds.ids_match] at this; simpa using this) stored
   obtain ⟨bits, build, mask_ok⟩ := mask_refines counts
   obtain ⟨hit, reads, call, choice, cost⟩ := waiting_refines view mask_ok node
   refine ⟨hit, reads, ?_, choice, indexed ▸ cost⟩

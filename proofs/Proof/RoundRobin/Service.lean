@@ -14,10 +14,10 @@ open Aeneas.Std.alloc.vec (Vec)
 open RustTime.event RustTime.scalar RustTime.image RustTime.model
 open PfcControl HostRole SwitchRole
 
-variable {K Q T C P F H : Type} {ops : pfc.host.Queue Q}
+variable {K Q T C P F : Type} {ops : pfc.host.Queue Q}
   {ctrl : pfc.reception.Controllers C} {sets : Option (Reception.Sets C)}
   {read : Reception.PacketRead P} {flows : Reception.FlowRead F} {store : P} {image : F}
-  {incoming : Switch.Incoming H} {links : H} {ids : Q → List PayloadId} {queue : Q}
+  {classes : Switch.KindRead F} {ids : Q → List PayloadId} {queue : Q}
   {lanes : pfc.order.Lane K} {contents : K → List U64} {find : Lookup T} {ctx : T}
   {b : pfc.egress.Buffer K} {cursor : U64} {m : Pfc.PauseMask}
   {xs : Packets} {hop : Switch.Hop} {input : pfc.order.Eligible}
@@ -26,6 +26,24 @@ variable {K Q T C P F H : Type} {ops : pfc.host.Queue Q}
 abbrev ServiceRun (Fair K Q : Type) :=
   Result (core.result.Result (Option round_robin.Service) ExecutionError ×
     SchedulerKind Fair × pfc.egress.Buffer K × Q × Option PayloadId)
+
+/-- The arm's two calls: the scheduler chooses among the eligible packets,
+and `serve` commits the choice. `link` reads the incoming link of the packet
+at the chosen rank, between the two calls. -/
+def served {Fair : Type} (lanes : pfc.order.Lane K) (ops : pfc.host.Queue Q) (find : Lookup T)
+    (link : PacketDescriptor → Option LinkId)
+    (e : Event) (id : U64) (kind : SchedulerKind Fair) (input : pfc.order.Eligible)
+    (b : pfc.egress.Buffer K) (queue : Q) (ctx : T) (full : Bool) : ServiceRun Fair K Q := do
+  let (choice, kind) ← round_robin.choose kind input.packets.deref e.target full
+  match choice with
+  | .Err fault => ok (.Err fault, kind, b, queue, none)
+  | .Ok none => ok (.Ok none, kind, b, queue, none)
+  | .Ok (some choice) => do
+    let d ← Vec.index (core.slice.index.SliceIndexUsizeSlice PacketDescriptor) input.packets choice.rank
+    let (r, rest) ← round_robin.serve lanes ops find e id kind input choice (link d) b queue none ctx
+    ok (match r with
+      | .Ok s => .Ok (some s)
+      | .Err fault => .Err fault, rest)
 
 /-- All mutable outputs of the extracted step. In particular the
 post-service PFC buffer and the debit of the physical queue belong
@@ -85,9 +103,10 @@ theorem serve_refines (Fair : Type) (full : Bool)
     (unique : ((ids queue).map UScalar.val).Nodup)
     (lookup : Reads find ctx ((xs.map (Switch.traffic hop)).map RoundSpec.packet))
     (aligned : Offers b.order.isSome m hop xs input)
+    {link : PacketDescriptor → Option LinkId} (links : ∀ v ∈ xs, link v.2 = hop v.1 v.2.kind)
     (wf : Shape q d u) (bounds : Frames kind q xs) :
     ServiceView lanes contents b cursor ids queue (xs.map (Switch.traffic hop)) m e full kind q d u
-      (round_robin.serve lanes ops find e 0#u64 (wrap Fair kind q d u) input b queue none ctx full) := by
+      (served lanes ops find link e 0#u64 (wrap Fair kind q d u) input b queue ctx full) := by
   let waiting := xs.map (Switch.traffic hop)
   let physical := waiting.map RoundSpec.packet
   let eligible := input.packets.deref
@@ -99,13 +118,20 @@ theorem serve_refines (Fair : Type) (full : Bool)
     · change RoundSpec.ready _ m waiting = _
       rw [RoundSpec.ready, idle]
       rfl
-    · simp only [round_robin.serve, snapshot_refines,
+    · simp only [served, round_robin.choose, snapshot_refines,
         select_idle (wrap Fair kind q d u) input.packets.deref e.target empty,
         bind_ok, uncurry, core.result.Result.Insts.CoreOpsTry.branch]
   obtain ⟨rank, steps, x, paid, u', choose, pos, live, model⟩ :=
     scheduler_select_position_refines Fair kind q d u e.target eligible empty wf
       (aligned.capacity bounds d u)
-  obtain ⟨s, win, rankEq, sel, fields⟩ := aligned.winner pos
+  obtain ⟨v, inside, named, make⟩ := aligned.winner pos
+  subst named
+  obtain ⟨s, win, rankEq, sel, fields⟩ := make (link v.2) (links v inside)
+  have pos' : input.packets.val[rank.val]? = some v.2 := by simpa [eligible, Vec.deref] using pos
+  obtain ⟨d0, dget, dval⟩ := Protocols.success (Vec.index_usize_spec input.packets rank
+    (List.getElem?_eq_some_iff.mp pos').choose)
+  have same : d0 = v.2 := dval.trans (List.getElem?_eq_some_iff.mp pos').choose_spec
+  subst same
   obtain ⟨b', rest, update, started, erase, view⟩ :=
     start Fair find sel pre (deque queue) ds rings phase positive
   have actual : (ids queue).map UScalar.val = waiting.map Traffic.payload := by
@@ -133,8 +159,8 @@ theorem serve_refines (Fair : Type) (full : Bool)
     rw [← fields, ← after] at exactChoice
     exact exactChoice
   · unfold noOp at started
-    simp only [round_robin.serve, snapshot_refines, show input.packets.deref = eligible from rfl,
-      choose, win, started, drain, record, core.option.Option.is_some, Option.isSome_some, ↓reduceIte, bind_ok, uncurry,
+    simp only [served, round_robin.choose, round_robin.serve, snapshot_refines, show input.packets.deref = eligible from rfl,
+      choose, Vec.index_slice_index, dget, win, started, drain, record, core.option.Option.is_some, Option.isSome_some, ↓reduceIte, bind_ok, uncurry,
       core.result.Result.Insts.CoreOpsTry.branch]
   · rw [offers] at reports
     exact reports
@@ -146,30 +172,31 @@ Otherwise even a delayed wake uses the current candidates and mask. -/
 theorem switch_tx_ready_refines (Fair : Type) (full : Bool)
     (pre : Switch.BufferView contents b (xs.map (Switch.traffic hop)) cursor)
     (deque : ∀ r, Deque ops ids r) (ds : Descriptors read flows store image (ids queue) xs)
+    (labels : Switch.Classified classes image xs)
     (counts : Gates ctrl sets m) (active : Switch.Active false b.order.isSome m)
-    (routes : ∀ v ∈ xs, incoming.call links (v.1, v.2.kind) = ok (.Ok (hop v.1 v.2.kind)))
+    {link : PacketDescriptor → Option LinkId} (links : ∀ v ∈ xs, link v.2 = hop v.1 v.2.kind)
     (rings : Switch.Storage.Rings lanes contents) (phase : e.key.phase.val = 2)
     (positive : ∀ v ∈ xs, 0 < v.2.size_bytes.val)
     (unique : ((ids queue).map UScalar.val).Nodup)
     (lookup : Reads find ctx ((xs.map (Switch.traffic hop)).map RoundSpec.packet))
     (wf : Shape q d u) (bounds : Frames kind q xs)
-    (link : LinkId) (busy : Option PayloadId) (pending : Bool) :
-    ∃ eligible, pfc.order.candidates ops ctrl read flows incoming queue sets store image links =
+    (egress : LinkId) (busy : Option PayloadId) (pending : Bool) :
+    ∃ eligible, pfc.order.candidates ops ctrl read classes queue sets store image =
         ok (.Ok eligible) ∧
       eligible.packets.deref.val.map packet = RoundSpec.offered m (xs.map (Switch.traffic hop)) ∧
       (match busy with
-       | some _ => pfc.egress.claim e link busy pending =
-           ok (.Err (.SwitchAlreadyTransmitting e.target link), false)
-       | none => pfc.egress.claim e link busy pending = ok (.Ok (), false) ∧
+       | some _ => pfc.egress.claim e egress busy pending =
+           ok (.Err (.SwitchAlreadyTransmitting e.target egress), false)
+       | none => pfc.egress.claim e egress busy pending = ok (.Ok (), false) ∧
            ServiceView lanes contents b cursor ids queue (xs.map (Switch.traffic hop)) m e full kind q d u
-             (round_robin.serve lanes ops find e 0#u64 (wrap Fair kind q d u) eligible b queue none ctx full)) := by
-  obtain ⟨eligible, run, aligned⟩ := candidates_refines (deque queue) ds counts active routes
+             (served lanes ops find link e 0#u64 (wrap Fair kind q d u) eligible b queue ctx full)) := by
+  obtain ⟨eligible, run, aligned⟩ := candidates_refines hop (deque queue) ds labels counts active
   refine ⟨_, run, aligned.packets, ?_⟩
-  have claim := (Switch.claim_refines e link busy pending m (xs.map (Switch.traffic hop)) cursor).1
+  have claim := (Switch.claim_refines e egress busy pending m (xs.map (Switch.traffic hop)) cursor).1
   cases busy with
   | some _ => exact claim
   | none =>
-    exact ⟨claim, serve_refines Fair full pre deque ds rings phase positive unique lookup aligned wf bounds⟩
+    exact ⟨claim, serve_refines Fair full pre deque ds rings phase positive unique lookup aligned links wf bounds⟩
 
 /-- The link formula uses the size of the physical selection. The
 possibly stale wake token plays no part in serialization. -/

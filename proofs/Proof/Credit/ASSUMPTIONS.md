@@ -16,7 +16,7 @@ imported checkpoints, independent of their producer.
 | Import | `conservation_iff`, `checkpoint_iff`, `downstream_sum`, `forward_sum`, `return_sum`, `occupancy_iff`, `valid_import`, `imported`, `ready_refines`, `blocked_refines`, `host_events_refines`, `work_exact` | A checkpoint is accepted only when every link's free, forward, waiting, batched and returning units sum to its grant, each tracker holds exactly its waiters' units, every in-flight return has one arrival and a declared lane, an imported ready token is justified and a parked sender is short in bytes. The host event budget and the return budget are `extraHostEvents` and `returnBound`. |
 | Arrive | `accepted`, `arrival_conserves` | The queue decision is never a drop. The tracker of the input link gains the packet's units, rounded up per packet. The ledger moves the units from forward to waiting. The wake decision is the specified direct, select or none. |
 | Preview | `next_empty`, `next_open`, `next_head`, `next_trial`, `claim_refines` | The grant is tested on the discipline's winner only (`CreditSpec.next`). A shortage gives no token and no bypass. At most one ready token is outstanding. |
-| Serve | `start_refines`, `shortage`, `authorize`, `send_refines`, `head_service`, `round_robin_service`, `serves_head` | A shortage spends the token and changes nothing else. A grant debits the winner's units, removes exactly that physical packet, releases the input reservation and lowers the byte depth (`Port.start`). For DRR and WRR the winner, removal and drained scheduler are Q3's (`credit_candidate_refines`). For FIFO, SP and WFQ the winner is the physical head (`serves_head`, Q2's `scheduler_state`); `head_service` is parameterized over the commit callback, and the head order itself is the queue invariant of Q1, Q2 and Q4. |
+| Serve | `start_refines`, `shortage`, `authorize`, `send_refines`, `head_service`, `round_robin_service`, `serves_head` | A shortage spends the token and changes nothing else. A grant debits the winner's units, removes exactly that physical packet, releases the input reservation and lowers the byte depth (`Port.start`). For DRR and WRR the winner and removal are Q3's (`credit_candidate_refines`), and the drain that the caller runs on the remaining queue leaves Q3's scheduler. For FIFO, SP and WFQ the winner is the physical head (`serves_head`, Q2's `scheduler_state`); the head order itself is the queue invariant of Q1, Q2 and Q4. |
 | Release | `release_refines`, `release_conserves`, `unmonitored_release` | The input pool releases the packet's units and flushes the whole debt on a full batch or a drain (`Pool.release`). The ledger is conserved with the issued amount in flight. |
 | Publish | `publish_none`, `publish_unknown`, `publish_refines` | The return is the specified `message` (node-strided identity at the parent's cursor, the lane's target and delay) and precedes the ordinary completion and forward arrival. |
 | Return | `refund_refines`, `receive_refines` | Host and switch apply the same gate: the right link, a positive amount and no more than the grant. The ledger moves the amount from returning to free. |
@@ -41,14 +41,13 @@ byte comparison is refined (`blocked_refines`).
 ## Premises at the boundary
 
 - **Caller bindings in `executor/src/scalar/{switch,host}.rs`.** The
-  handlers are not extracted. The extracted steps take closures, and the
-  handlers must supply them as stated: `arrive`'s insertion is the
-  discipline's placement (Q1, Q2, Q4) and reports whether the packet is
-  alone; `next`'s packet read returns the resident descriptor and its trial
-  runs `scheduler_select_position` on a copy of the scheduler; `start`'s
-  commit installs that trial, runs `round_robin::drain` on the remaining
-  queue (`Drains`) and checks the WFQ selection; `publish` inserts into the
-  packet store. `switch_credit_return_arrival` finds the queue whose egress
+  switch handlers are extracted, but no theorem here covers them. They must
+  call the steps as stated: before `arrive`, the packet is at the
+  discipline's place (Q1, Q2, Q4) and `single` says whether it is alone;
+  `next`'s packet read returns the resident descriptor and its trial runs
+  `scheduler_select_position` on a copy of the scheduler; after `start`, the
+  handler installs that trial, runs `round_robin::drain` on the remaining
+  queue and checks the WFQ selection; `publish` gets the packet store. `switch_credit_return_arrival` finds the queue whose egress
   is the header's link. `host_credit_return_arrival` passes the parked sets
   in class order and sorts the selected positions before `restart_all`.
   These bindings, and the order of the calls in each handler, are reviewed.

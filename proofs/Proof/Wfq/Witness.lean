@@ -21,7 +21,7 @@ def deque : pfc.host.Queue (List PayloadId) where
 
 private theorem model (xs : List PayloadId) (fits : xs.length ≤ Usize.max) :
     PfcControl.HostRole.Deque deque id xs := by
-  refine ⟨rfl, ⟨_, _, dite_eq_left fits, by simp⟩, fits, ?_⟩
+  refine ⟨rfl, ⟨_, _, dite_eq_left fits, by simp⟩, fits, ?_, ⟨_, rfl, rfl⟩⟩
   intro i payload atI
   exact ⟨xs.eraseIdx i.val, by simp [deque, show xs[i.val]? = _ from atI], rfl⟩
 

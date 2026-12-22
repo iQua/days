@@ -25,14 +25,14 @@ Days is an **LP executor**, not an actor runtime. A logical process (LP) owns on
 
 | Path | Scheduling model | Primary entrypoint |
 | --- | --- | --- |
-| Global scalar | One global ordered event calendar. This reference path can execute zero-delay channels. | `run_scalar` |
+| Global scalar | One global ordered event calendar. This is the reference path. | `run_scalar` |
 | Round scalar | One thread, per-LP future queues and outboxes, using the same safe-horizon protocol as the parallel paths. | `run_scalar_rounds` |
 | CPU | A persistent worker pool with static ownership of whole LPs. Workers exchange cross-owner events only at round barriers. | `run_cpu` |
 | Metal / CUDA | A planned, bounded device image with per-LP work and canonical exchange between rounds. | `run_metal` / `run_cuda` |
 
 Round execution starts at the minimum pending LP frontier. Its exclusive horizon is the smaller of the run boundary and `frontier + minimum_channel_lookahead`. The run boundary is exclusive: `stop_time_ns + 1`, or the requested exclusive horizon if that is earlier. An image with no channel has no lookahead, and its single round runs to the run boundary. Every active LP drains events strictly before that horizon. Cross-LP outboxes are then sorted by the canonical event key and merged at the barrier before the next frontier is chosen.
 
-This rule is implemented in `executor/src/safe_horizon.rs`. A zero-delay channel is valid for global scalar execution but is rejected by scalar-round, CPU, Metal, and CUDA execution because it provides no positive safe horizon.
+This rule is implemented in `executor/src/safe_horizon.rs`. Validation rejects a zero-delay channel for every engine, because it provides no positive safe horizon. Serialization of a nonempty packet takes at least 1 ns, so no compiled configuration has one.
 
 ## Checkpoints and admission
 

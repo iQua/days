@@ -45,7 +45,7 @@ When you add a gate test, run it once on an inverted control, an input with the 
 ## CI test shards
 
 CI runs the four commands above, plus `cargo test -p xtask`, in debug, as parallel `test-shard`
-jobs. `.github/test-shards.sh` holds the layout: six shards, each a list of units, where a unit is
+jobs. `.github/test-shards.sh` holds the layout: eight shards, each a list of units, where a unit is
 a whole package, one integration-test target (`days:roce_fixtures`), one target with its
 ignored tests included (`days:leanguard_switch_replay+ignored`), or `days:rest`, every `days` target not named
 in another unit. `rest` first runs the package's default `--no-run` build, so every example and
@@ -67,6 +67,9 @@ leanguard               days:leanguard_invalid_certificates days:leanguard_pipel
                         days:leanguard_roce_replay+ignored days:leanguard_transport_replay+ignored
                         days:leanguard_collective_replay+ignored
                         days:leanguard_witness_derivation+ignored days:leanguard_testgen_days
+rubin-fixed-rate        days:rubin_nvl72_credit days:rubin_nvl72 days:roce_fixed_rate
+partition-overlap       days:partition_cpu days:overlap_schedule
+                        days:leanguard_certificates
 rest                    days:rest days-legacy xtask
 ```
 
@@ -76,11 +79,9 @@ installs `elan` and caches `lean/.lake` for that shard only. An integration test
 that calls a binary in `lean/.lake/build/bin` must be in a Lean shard; the layout check fails
 otherwise, because the other shards do not build the checkers.
 
-The layout balances the shards' times on GitHub's hosted runners. The slowest shard sets CI's
-wall time, and it cannot be shorter than the largest unit: `days-validation`, whose
-`width_via_load_full` test alone takes 5 to 9 minutes there. The named `days` targets are the slow
-ones moved out of `rest`. In each shard the `days` unit runs first, so a later package reuses its
-build.
+The layout balances the shards' times on GitHub's hosted runners, because the slowest shard sets
+the wall time of the test matrix. The named `days` targets are the slow ones moved out of `rest`.
+In each shard the `days` unit runs first, so a later package reuses its build.
 
 Before any shard runs, a `test-plan` job checks the layout against `cargo metadata`: every target
 the five commands build or run must belong to exactly one shard, every test named in the layout

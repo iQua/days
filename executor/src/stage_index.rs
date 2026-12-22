@@ -90,8 +90,15 @@ fn first_blocked(
 
 /// The stage record at `position` of a host's stage table, which is empty on a host without
 /// stages.
-fn stage_at(stages: &[Option<CollectiveStage>], position: usize) -> Option<CollectiveStage> {
-    stages.get(position).copied().flatten()
+pub(crate) fn stage_at(
+    stages: &[Option<CollectiveStage>],
+    position: usize,
+) -> Option<CollectiveStage> {
+    if position < stages.len() {
+        stages[position]
+    } else {
+        None
+    }
 }
 
 /// The retired activation scan: the first stage in table order that is ready to activate.
@@ -110,11 +117,30 @@ fn first_ready_by_scan(
         })
 }
 
+/// The first entry of `flow` or of a later flow in a `(flow, position)` list sorted by flow, or the
+/// list's length.
+pub(crate) fn first_entry(entries: &[(FlowId, usize)], flow: FlowId) -> usize {
+    let mut low = 0;
+    let mut high = entries.len();
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if entries[middle].0.0 < flow.0 {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
 /// The contiguous entries of `flow` in a `(flow, position)` list sorted by flow then position.
 fn entries_of(entries: &[(FlowId, usize)], flow: FlowId) -> &[(FlowId, usize)] {
-    let start = entries.partition_point(|(key, _)| *key < flow);
-    let length = entries[start..].partition_point(|(key, _)| *key == flow);
-    &entries[start..start + length]
+    let start = first_entry(entries, flow);
+    let mut end = start;
+    while end < entries.len() && entries[end].0 == flow {
+        end += 1;
+    }
+    &entries[start..end]
 }
 
 /// A `(flow, position)` list sorted by flow and then position, held inline when it has at most one
@@ -131,16 +157,25 @@ enum KeyedList {
     Many(Vec<(FlowId, usize)>),
 }
 
+/// The position the entry at `index` gives, if there is one and it belongs to `flow`.
+#[inline(always)]
+fn position_at(entries: &[(FlowId, usize)], index: usize, flow: FlowId) -> Option<usize> {
+    if index < entries.len() && entries[index].0 == flow {
+        Some(entries[index].1)
+    } else {
+        None
+    }
+}
+
 impl KeyedList {
     /// First owner in table order. Resolving a single sender or receiver
     /// only needs the lower bound, even for many entries with this flow.
     #[inline]
     fn first_position(&self, flow: FlowId) -> Option<usize> {
-        let &(id, position) = match self {
-            Self::One([entry]) => entry,
-            Self::Many(entries) => entries.get(entries.partition_point(|(id, _)| *id < flow))?,
-        };
-        (id == flow).then_some(position)
+        match self {
+            Self::One(entry) => position_at(entry, 0, flow),
+            Self::Many(entries) => position_at(entries, first_entry(entries, flow), flow),
+        }
     }
 }
 

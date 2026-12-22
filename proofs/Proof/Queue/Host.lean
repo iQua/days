@@ -12,13 +12,13 @@ open PfcControl (maxWord)
 variable {Q C P F : Type} {ops : pfc.host.Queue Q} {values : Q → List PayloadId}
   {ctrl : pfc.reception.Controllers C}
   {read : core.ops.function.Fn P PayloadId (core.result.Result PacketDescriptor ExecutionError)}
-  {flows : core.ops.function.Fn F FlowId (core.result.Result FlowDescriptor ExecutionError)}
+  {classes : PfcControl.Switch.KindRead F}
 
 /-- A ready event spends the request. A busy host is an error; an idle
 host serves its head if any, on the given link. -/
 theorem ready_plain (q : Q) (pops : Pops ops values q) (node : NodeId) (link : LinkId)
     (busy : Option PayloadId) (pending : Bool) (packets : P) (image : F) :
-    ∃ q', pfc.host.ready ops ctrl read flows node link q busy pending none packets image =
+    ∃ q', pfc.host.ready ops ctrl read classes node link q busy pending none none packets image =
       ok (match busy with
         | some _ => (.Err (.HostAlreadyTransmitting node), q, busy, false, none)
         | none => (.Ok ((values q).head?.map fun id => (link, id)), q', (values q).head?, false,
@@ -50,7 +50,7 @@ def Completed (e : Event) (ids : List PayloadId) (busy : Option PayloadId) (pend
 theorem complete_plain (q : Q) (e : Event) (busy : Option PayloadId) (pending : Bool)
     (departed : U64) (packets : P) (image : F) (head : ops.head q = ok (values q).head?) :
     ∃ out busy' pending' departed',
-      pfc.host.complete ops ctrl read flows e q busy pending departed none packets image =
+      pfc.host.complete ops ctrl read classes e q busy pending departed none packets image =
         ok (out, busy', pending', departed') ∧
       Completed e (values q) busy pending departed (out, busy', pending', departed') := by
   by_cases same : busy = some e.payload

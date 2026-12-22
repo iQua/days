@@ -579,16 +579,28 @@ pub(super) fn record_attempts(
     Ok(())
 }
 
-/// Insertion into the store, enqueue and source observation use the same
-/// descriptor. Stop at the first failure, before claiming the transmitter.
+/// Where a planned segment goes.
+pub(super) trait SegmentSink {
+    fn send<const SPRAY: bool>(
+        &mut self,
+        node: crate::NodeDescriptor,
+        now_ns: u64,
+        packet: PacketDescriptor,
+    ) -> Result<(), ExecutionError>;
+}
+
+/// Sends the planned segments in order and stops at the first failure, before
+/// claiming the transmitter.
 #[inline(always)]
-pub(super) fn publish(
+pub(super) fn publish<S: SegmentSink, const SPRAY: bool>(
+    sink: &mut S,
+    node: crate::NodeDescriptor,
+    now_ns: u64,
     packets: &[PacketDescriptor],
-    send: &mut impl FnMut(PacketDescriptor) -> Result<(), ExecutionError>,
 ) -> Result<(), ExecutionError> {
     let mut i = 0;
     while i < packets.len() {
-        send(packets[i])?;
+        sink.send::<SPRAY>(node, now_ns, packets[i])?;
         i += 1;
     }
     Ok(())

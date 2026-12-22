@@ -43,17 +43,23 @@ def journal : Projection Unit := ⟨(), true, [], fun _ => none⟩
 
 def vacant : Threshold.Inventory := fun _ => none
 
-private def write (ctx : Threshold.Inventory) (p : PacketDescriptor × U64) :
-    Status × Threshold.Inventory :=
-  if (ctx p.1.id.val).isSome then (.Err (.DuplicatePayload p.1.id), ctx)
-  else (.Ok (), Function.update ctx p.1.id.val (some ⟨p.1, some p.2, 0#u64, false⟩))
+private def saved (r : Threshold.Resident) : ResidentPacket :=
+  ⟨r.descriptor, r.created, r.transmitters, r.terminal⟩
 
-def put : Threshold.Insert Threshold.Inventory :=
-  ⟨⟨fun t a => ok (write t a).1⟩, fun t a => ok (write t a)⟩
+private def entry (r : ResidentPacket) : Threshold.Resident :=
+  ⟨r.descriptor, r.source_time_ns, r.transmitters, r.terminal⟩
+
+/-- A packet store that is its own table. -/
+def put : Threshold.Insert Threshold.Inventory where
+  contains t p := ok (t p.val).isSome
+  get_mut t p := ok ((t p.val).map saved, fun r => Function.update t p.val (r.map entry))
+  insert t r := ok ((t r.descriptor.id.val).map saved,
+    Function.update t r.descriptor.id.val (some (entry r)))
+  remove t p := ok ((t p.val).map saved, Function.update t p.val none)
 
 theorem store (ctx : Threshold.Inventory) : Threshold.Store put ctx id := by
   intro p t
-  simp only [id, put, write]
+  simp only [id, put, residency.enter, bind_ok]
   split
   · rfl
   · exact ⟨_, rfl, rfl⟩

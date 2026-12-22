@@ -50,9 +50,8 @@ the residency steps are proved for every state reachable from `PacketStore::new`
 
 ## Not covered
 
-- `indexed_reader` (a closure over `Slab::get`, which is proved), `into_sorted` (also
-  `sort_unstable_by_key`) and the checkpoint loads that insert resident packets stay reviewed;
-  final state and checkpoint reconstruction belong to D1.
+- `into_sorted` (also `sort_unstable_by_key`) and the checkpoint loads that insert resident
+  packets stay reviewed; final state and checkpoint reconstruction belong to D1.
 - Which residency step each handler calls is handler wiring (D1).
 - `shippedSink` keeps the records other than the residents as Q1b's model does;
   `TransitionState`'s `Sink` impl reaches them through its fields (reviewed, as in Q1b).

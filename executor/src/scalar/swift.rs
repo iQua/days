@@ -313,7 +313,7 @@ pub(super) struct TimeoutOut {
 #[inline(always)]
 pub(super) fn timeout(
     node: NodeId,
-    event: Event,
+    parent: Event,
     flow: FlowId,
     stop_time_ns: u64,
     full: bool,
@@ -330,9 +330,9 @@ pub(super) fn timeout(
         &mut next_tick_ns,
         &mut status,
         stop_time_ns,
-        event.key.time_ns,
+        parent.key.time_ns,
     )
-    .map_err(|r| refusal_error(r, node, flow, event.payload))?;
+    .map_err(|r| refusal_error(r, node, flow, parent.payload))?;
     generator.next_emission.departure_time_ns = next_tick_ns;
     generator.next_emission.status = status;
     generator.kind = FlowGeneratorKind::Swift(*sender);
@@ -340,7 +340,7 @@ pub(super) fn timeout(
     let record = if full {
         Some(crate::MechanismTransitionRecord::Swift(Box::new(
             SwiftTransitionRecord {
-                key: event.key,
+                key: parent.key,
                 node,
                 flow,
                 kind: SwiftTransitionKind::Timeout,
@@ -356,7 +356,7 @@ pub(super) fn timeout(
                 rx_buffer_level: 0,
                 used_packets: 0,
                 used_bytes: 0,
-                payload: Some(event.payload),
+                payload: Some(parent.payload),
             },
         )))
     } else {

@@ -11,7 +11,8 @@ open LeanGuard.Days Reception
 variable {C W F : Type} {controllers : pfc.reception.Controllers C}
   {ops : pfc.reception.Parked W} {table : Host.Generators} {i : Usize}
   {g : FlowGeneratorState} {r : RoceGenerator} {parent : Event}
-  {flows : FlowRead F} {image : F} {e : ExecutionError}
+  {data : core.ops.function.FnOnce F Unit (core.result.Result U8 ExecutionError)} {key : F}
+  {e : ExecutionError}
 
 private theorem mismatch (a b : PayloadId) :
     core.cmp.PartialEq.ne.trait_default PayloadId.Insts.CoreCmpPartialEqPayloadId a b =
@@ -48,12 +49,12 @@ The disarm and controller advance are still local to the failed step. -/
 theorem missing_tick_flow (slot : table.items.val[i.val]? = some g)
     (kind : g.kind = .Roce r) (armed : Armed parent g r)
     (valid : frozen r = false → Host.WhenDue r.controller (Dcqcn.later parent.key.time_ns.val 1))
-    (lookup : flows.call image g.flow = ok (.Err e))
+    (lookup : data.call_once key () = ok (.Err e))
     (controllers : pfc.reception.Controllers C) (ops : pfc.reception.Parked W)
     (link : pfc.host.Link C W) (full : Bool) :
     ∃ before ctrl advance, TickPrefix table i g parent r full before ctrl advance ∧
-      pfc.host.tick controllers ops flows g.flow i g
-        {r with controller := ctrl, pacer_armed := false} (some link) image =
+      pfc.host.tick controllers ops data i g
+        {r with controller := ctrl, pacer_armed := false} (some link) key =
         ok (.Err e, g, some link) ∧
       table.items.set i g = table.items := by
   obtain ⟨_, same, _⟩ := Host.at_index table.items i g slot

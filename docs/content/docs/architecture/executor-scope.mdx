@@ -26,7 +26,7 @@ The image has a closed set of model and event kinds. Runtime callbacks, dynamic 
 
 ## Execution paths
 
-Global scalar uses one canonical event calendar and accepts zero-delay channels. The other paths use conservative safe-horizon rounds:
+Global scalar uses one canonical event calendar. The other paths use conservative safe-horizon rounds:
 
 - **Round scalar** is the single-threaded per-LP reference.
 - **CPU** uses persistent workers with static whole-LP ownership and barrier exchange.

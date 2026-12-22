@@ -105,6 +105,21 @@ handler bodies remains open.
   observation fields between those calls. `provenance` derives the
   event-key premise from such calls on every branch. Sorting and
   normalized agreement are conclusions.
+
+  **Open: the CE bit of a completion's record.** On a link without
+  propagation delay, the next switch can mark a packet before the
+  sender's completion runs, at the same instant. The completion then
+  observes the packet from the one packet table, with the new bit
+  (`executor/src/scalar/record.rs:101`, `observe(sink, packet);` in
+  `departure`). The model's completion observes the bit with which the
+  packet left the queue (`observedMark` in
+  `lean/DaysExecutor/WireEffects.lean`). So the two calls do not observe
+  the same packet, and the correspondence of raw calls to returned
+  records, which `observed` requires, is false there. The retained packet
+  should be the same at the end, because the observations of one packet
+  are merged by OR (`record.rs:66`,
+  `observed.ecn_marked |= packet.ecn_marked;`) and the next switch
+  observed the new bit too. Nothing here proves that.
 - [Agreement.lean](Agreement.lean) proves uniqueness for completed
   canonical executions on the declared nodes. This identifies the
   scheduler's existential serial witness with this very loop, even
@@ -188,6 +203,12 @@ handler bodies remains open.
   D1d's `Loose` family gives a one-host image that is `Decoded` and
   `OriginsStored`, and a body that `Advances`.
 
+- **Retransmission timeouts are not bound yet.** [Alarm.lean](Alarm.lean) has
+  the body of an event that only sends timers, for Go-back-N, selective
+  repeat, HPCC and Swift, with everything that it owes the shared invariants.
+  The proofs that the shipped timeout handlers follow this body, and the TCP
+  timeout, are still open.
+
 ## Hypotheses and remaining boundaries
 
 1. The [FEL contracts](../Fel/ASSUMPTIONS.md) include heap, map,
@@ -210,10 +231,20 @@ handler bodies remains open.
    `InitialKeysCanonical`) and all of `InitialEventsRoleCorrect` from
    successful returns of the extracted `validate::structure::node_ids`
    on the driver's node slice and `validate::structure::initial_events`
-   on the loader's event slice (`Validated`). `production_validated`,
+   on the loader's event slice (`Validated`). It derives seven more from
+   the successful checks of the link and channel tables that the image
+   decodes (`Tables`). `UniqueLinkIds`, `PositiveLinkRates` and
+   `DeclaredLinkEndpoints` follow from `validate::structure::link_ids`
+   and `validate::structure::links`. `UniqueChannelRoutes`,
+   `PositiveChannelBounds`, `DeclaredChannelEndpoints` and
+   `ChannelsReferenceDirectedLinks` follow from `ChannelTable`, described
+   below. `production_validated`,
    `production_pinned_validated` and `accepted_validated` take
-   `Validated` in place of those premises. Two facts are reviewed
-   glue, not extracted: `validate_passes` calls `validate_node_ids` and
+   `Validated` and `Tables` in place of those premises. Two facts are
+   reviewed glue, not extracted: `validate_passes` calls
+   `validate_node_ids`, `validate_link_ids`, `validate_links`,
+   `validate_flow_ids`, `validate_flows`, `validate_pfc`,
+   `validate_notify_lanes`, `validate_channels` and
    `validate_events`, which return these helpers' refusals with `?`
    (`executor/src/validate.rs`); the CLI lowers through
    `compile_config_with_source` with `Backend::Scalar`
@@ -223,12 +254,44 @@ handler bodies remains open.
    same image, whose
    `image.nodes` `run_scalar_event_loop` passes to `drive` and whose
    `image.initial_events` the loader reads. `ExactStateOwnership` stays
-   in `Binding.slots`. The other twelve conjuncts are named in
-   `Residual` and remain premises: committed-service uniqueness, link
-   IDs, channel routes, the descriptor oracle, packet stores, origin
-   reservations, link rates and endpoints, channel bounds, endpoints
-   and links, and initial marks. Their validators take the whole
+   in `Binding.slots`. The other five conjuncts are named in
+   `Residual` and remain premises: committed-service uniqueness, the
+   descriptor oracle, packet stores, origin reservations and initial
+   marks. Their validators take the whole
    `SimulationImage` or need the production state family.
+
+   [ChannelTable.lean](ChannelTable.lean) lists what the channel
+   conditions take from the validators, and
+   [Channel.lean](Channel.lean) derives them. The channel scan
+   (`validate::channel::check`), the lane search
+   (`validate::channel::notify_lanes`), the check of a flow's ends and
+   each monitor's `pfc::lane` or `credit::lane` are extracted. Their
+   callers are not, so these are premises. The scan's `out_of_band` set
+   holds the channels that the monitors and the lane search claimed. Its
+   `claim` and the monitors' two sets are set inserts (`SetWrite`), and
+   `slot` finds a pair in the sorted list of notify pairs. The monitors
+   of all switches ran in turn on the same sets, and every flow passed
+   `ends`. A key of the derived delays or declared routes is a hop
+   (`Hop`): a step of a route that `route::check` accepted, or a sprayed
+   hop, which `validate_fabric_links` lets enter only a switch or its
+   target host.
+
+   The model has no credit lane. `ChannelTable` decodes a channel that a
+   credit monitor claimed as `.pfc` of its controlled link, because both
+   lanes obey the same rules: a switch claims the channel, which returns
+   over the reverse link to the source of the controlled link after the
+   delay of a 64-byte frame. Only the endpoint and latency conditions
+   above use this reading. No statement about credit frames follows from
+   it.
+
+   [Reserved.lean](Reserved.lean) proves the two facts behind
+   `InitialOriginSequencesReserved` and `SwitchPayloadsReserved` in terms
+   of the Rust tables: each initial event lies below the cursor of its
+   origin node (`events_below`), and each initial packet that a switch
+   owns lies below that switch's cursor (`payloads_below`). Its input
+   `Reserved` records that `validate::pfc::reserve::origin` accepted each
+   node with the outputs of `reserve::latest` and `reserve::owned`.
+
    Mapping the rest of Rust validation, and the arena and cursors of
    `TransitionState::new` (Scalar, `local_node = None`, cloned host and
    switch tables), to those inputs remains open: `TransitionState` has
@@ -252,9 +315,10 @@ handler bodies remains open.
    RoCE pacing push (`scalar/host.rs` around 1498) alongside the proved
    TCP push (`TcpProof.Host.commit`), stage wiring and the credit-return
    model still require bindings to `Handles`. By `Handles.dispatched`
-   each arm owes only its own `HandlesAt`. One of the nine arms is
-   bound, `switch_tx_complete`, on queues without PFC or credit and under
-   the premises below. The other eight call the extracted row functions from
+   each arm owes only its own `HandlesAt`. Four of the nine arms are
+   bound under the premises below: `switch_tx_complete`,
+   `host_tx_complete`, `host_tx_ready`, and `switch_tx_ready` at ports
+   without PFC or credits. The other five call the extracted row functions from
    unextracted `TransitionState` methods. One arm
    serves several rows; the pacing-timer arm, for example, selects RoCE,
    stage notification, compute, DCQCN or rate sources by packet and
@@ -267,14 +331,30 @@ handler bodies remains open.
    **The arm `switch_tx_complete`.** [SwitchState.lean](SwitchState.lean)
    gives the production `Storage` over the extracted `TransitionState`.
    [SwitchArm.lean](SwitchArm.lean) proves `HandlesAt` for the whole
-   extracted arm (`handles`), and `Arm` where no queue has PFC or credit,
-   for all five disciplines (`uncontrolled_arm`). Both hold for either
-   value of the arm's `SPRAY` parameter. `Inv` is the invariant that all
-   nine arms share. It has six parts, and this arm keeps each of them:
+   extracted arm (`handles`), and `Arm` for every switch queue
+   (`ports_arm`): all five disciplines, with PFC, with credits or with
+   neither, with and without HPCC's telemetry. Both hold for either value
+   of the arm's `SPRAY` parameter.
+
+   **The arm `host_tx_complete`.** [HostComplete.lean](HostComplete.lean)
+   proves `Arm` for every host port (`finishing_arm`): with PFC, with
+   credits or with neither, with and without HPCC and spraying. A host's
+   wake carries the completed payload and names no choice, because
+   `host_tx_ready` chooses again. `follows` specifies when the port wakes
+   ([HostChoice.lean](HostChoice.lean)): under PFC if any waiting packet's
+   class is not paused, with credits if they pay for the head, and
+   otherwise if a packet waits. `completed` proves it of the extracted
+   `pfc::host::complete`. The two completion arms share
+   [CompletionArm.lean](CompletionArm.lean): `Released` states what a
+   completion does to one row, and `Released.shown` derives the rest of the
+   obligation once.
+
+   `Inv` is the invariant that all nine arms share. It
+   has eight parts, and both arms keep each of them:
 
    - `Real`: the Rust state (`Effect.real`).
-   - `Good`: the configuration of the switch queues. In
-     `uncontrolled_arm` no switch queue of the image has PFC or credit.
+   - `Good`: a condition on the configuration of the switch queues.
+     `ports_arm` needs none. Other arms may.
    - `Sound`: facts of the whole machine ([Sound.lean](Sound.lean)). A
      pending completion names a packet in service here, with its CE bit.
      An LP holds a packet at most once. An arriving packet is not there
@@ -302,6 +382,78 @@ handler bodies remains open.
      once for all arms from the per-arm obligation `Issues`. Node ids must
      be below the number of nodes, which `validate::structure::node_ids`
      checks.
+   - `Lining`: at a switch queue with PFC, the class order in
+     `switch_pfc_orders` lists the queued packets with their classes in
+     queue order, and every queued packet has a flow with valid classes
+     ([PfcChoice.lean](PfcChoice.lean)). `Lining.step` proves this once for
+     all arms from the per-arm obligation `LinedAt`. The extracted code has
+     debug assertions on. It stops if a paused FIFO queue has no class
+     order, where a release build scans the queue, and it compares each
+     choice with a scan. The proof does not use that comparison.
+   - `reached`: a fact of the run that a state alone does not determine.
+     Each arm takes one premise about it, `InRun` ([InRun.lean](InRun.lean)).
+     It names four values that the run fixes (`Fixed`): the CE bit of an
+     event, the CE bit with which a packet left a queue, the identity of a
+     packet id, and the HPCC record with which a packet arrives. The
+     fields of `InRun` say that the Rust state after a call has these
+     values, and that this state occurs in the run too. For the last fact
+     the arm owes `Stores` and `Moves`. `Stores`: the call changes no
+     stored identity, and it makes new ids with its own counter. `Moves`:
+     the arm's `Travels`, a part of its `Keeps`, and the invariant after
+     the call.
+
+     `Stage.inRun` proves `InRun` for every successful run of the driver,
+     for any protocol. The values are read from the run's log
+     (`valuesOf`), which holds Rust values only and exists before any arm
+     is proved (`Drive.recover`, `Calls.remark`). A value per packet and
+     LP is well defined because a packet is served at an LP, and arrives
+     there, at most once. [Once.lean](Once.lean) proves this once for all
+     arms from `Moves` (`Ahead.step`). `Reuses` is a premise of
+     `Stage.inRun` about the driver: `dispatch_into` clears its children
+     buffer and `take_timers_into` empties the timer buffer. Not yet
+     connected: `Reuses` for the shipped driver, and the initial `Stage`.
+
+   **The CE bit of a packet in service.** Scalar has one packet table for
+   all LPs. On a link without propagation delay, a packet arrives at the
+   next switch in phase 0 of the instant in which its transmission
+   completes in phase 1. If that switch marks the packet, the table shows
+   the mark before the sender's completion runs. The model's completion
+   carries the bit from before the hop. So the view reads the table only
+   for the packets in an LP's queue. A packet in service has the bit with
+   which it left the queue (`Row.sent`), which the run fixes. The arm that
+   starts the service proves that this is the bit in the table then
+   (`InRun.sent`). A call may therefore change the CE bit of a packet that
+   is in service at another LP (`Same`). The view is weaker in one point:
+   it does not show a later change of that bit in the table. The next LP
+   shows it as soon as it holds the packet.
+
+   **HPCC's telemetry records.** Scalar writes the record of a departing
+   packet into the next LP's `live_int` table during the sender's call.
+   The CPU engine sends it as a message. The view treats a record as
+   carried by its packet: a row shows the records of the packets in its
+   own queue only (`Kept.records`), so no call changes another LP's row.
+   [Telemetry.lean](Telemetry.lean) states the rest: `Flying` says that
+   every arriving packet finds its record at its target. `InRun.hands`
+   says that a call leaves there the record that the run carries on. Two
+   limits follow from this view:
+
+   - The record of a packet in flight is in no row. At the end of a run
+     the theorem therefore does not state the record of a packet that is
+     still in flight. The engine comparison does compare it: its
+     fingerprint covers the whole `RunResult`, with every `live_int`
+     table.
+   - An arm that fails to remove a record, for example of a dropped
+     packet, still satisfies its theorem, because no row shows that
+     record. The HPCC row proves that `live_int_remove` takes out exactly
+     this packet's record (`live_int_remove_spec`), and that
+     `switch_int_drop` leaves one record less for such a packet
+     (`switch_int_drop_refines`). No theorem here says that every arm calls
+     them. The engine comparison finds such an error only where the
+     engines differ.
+
+   Whoever constructs `reached` for a real run must also prove
+   `Described` and `Flying`. They are open obligations, not permanent
+   assumptions.
 
    The premises are:
 
@@ -312,17 +464,80 @@ handler bodies remains open.
    - `Inv` in the initial state. One queue per switch LP is an admission
      check. Scalar also runs unvalidated images with several queues per
      switch, which this theorem does not cover.
-   - `quiet` (a wake carries no mark), `agree` (the host decoding reads
-     only the host store and the TCP ledger) and the static image facts.
+   - `agree` (for a switch arm: the host decoding reads only the host
+     store, the TCP ledger and the image) and the static image facts.
 
    The discipline's completion step in this `Arm` is the shipped WFQ
    step itself (`stepped`). `Clock.meets_spec` proves that in every state
    of `Inv` it is the specification's clock, over the proved arithmetic
    and tag table.
 
-   `Supplied` is open for PFC and credit queues. `decided` already
-   reduces their decision to `pfc_first_eligible` and
-   `switch_credit_next_eligible`.
+   `wakes` specifies which packet the port wakes for. Under PFC it is the
+   first packet whose class is not paused (`firstOpen`, proved by
+   `chosen`). With credits it is the discipline's winner, if the credits
+   pay for all of it (`afforded`, proved by `paid`). DRR and WRR find the
+   winner by the round-robin row's `RoundSpec.choose`, on a copy of the
+   scheduler. One difference from the credit row's `CreditSpec.next`: a
+   port whose credits are used up does not wake for a packet of zero
+   bytes, which would cost nothing.
+
+   **The arm `host_tx_ready`.** [HostReady.lean](HostReady.lean) proves
+   what every successful call of the extracted arm does to the Rust state
+   (`took`). [HostArm.lean](HostArm.lean) proves `HandlesAt`
+   (`ready_handles`). Both cover every host port: with and without PFC,
+   credits and HPCC. Per-packet spraying may be on or off. With HPCC, an
+   ACK or NACK takes its record to the next LP ([Handover.lean](Handover.lean)).
+   [HostPick.lean](HostPick.lean) states which packet the port serves
+   (`serves`): under PFC the first one whose class is not paused, with
+   credits the head if they pay for all of it. `readied` reads that off a
+   successful call, so no premise on classes or credits is needed.
+   [Serve.lean](Serve.lean) has the body `Serves`, which both `tx_ready`
+   arms share, with its laws, effects and the obligations `Keeps`,
+   `Travels` and `Issues`. The premises that remain are:
+
+   - `Routes`: the outer dispatcher calls this arm. All arms have it.
+   - `Wired`: a packet that leaves over a link of its route, or of the path
+     that it was sprayed on, reaches the next LP of its course, and a
+     declared channel covers its size. [Wired.lean](Wired.lean) proves the parts on
+     links, next LPs and courses (`Wiring.wired`) from the accepted tables.
+     Two inputs remain (`Tabled.routes`, `Decoded`): `validate_flows`
+     accepted each route, and a sprayed packet has a decoded path. The
+     arm still uses its own older form of `Wired`, which also says that
+     every LP of the Rust image is declared.
+     [Covered.lean](Covered.lean) proves the part on channels
+     (`Wiring.covered`) for each packet whose hops the validator noted
+     (`Noted`). For an initial packet `noted` gives this from the
+     validator's walk of its route with its size. For a packet that the
+     run creates, each transport owes that the packet is at least as
+     large as the size that the validator used, and that it creates
+     packets only where the validator counted the traffic as live. The
+     closures that note a hop, and the last loop of `validate_channels`,
+     are stated as contracts (`Notebook.Notes`, `Used`).
+   - `InRun`: the facts about the run that all arms take. `Stage.inRun`
+     proves them.
+   - `Described`: the run keeps its image, and the stored packets agree
+     with the image's packet table. In a sprayed run it also says that a
+     packet that waits at a host keeps the path chosen at its injection
+     (`Described.sprayed`).
+
+   **The arm `switch_tx_ready`.** [SwitchBare.lean](SwitchBare.lean) proves
+   `Arm` at every port without PFC or credits, in runs without HPCC
+   (`bare_arm`), for all five disciplines. Per-packet spraying may be on or
+   off. FIFO, static priority and WFQ serve the head of the queue
+   (`head_took`). DRR and WRR serve the packet that `RoundSpec.choose`
+   selects, at any position, and the scheduler goes on from the
+   specification's next state (`round_took`, [SwitchRound.lean](SwitchRound.lean)).
+   A start takes the packet's own bytes off the port's counter (`charged`)
+   and changes no class order. The premises are those of `host_tx_ready`:
+   `Routes`, `Wired`, `InRun` and `Described`, which here speaks of the
+   packets that wait at switches. The invariant's `Good` is `Bare`: no PFC, no
+   credits and no class order. **Not proved yet:** ports with PFC or
+   credits, and runs with HPCC. [SwitchReadyArm.lean](SwitchReadyArm.lean)
+   has the part of the proof that does not depend on the discipline
+   (`ready_handles`). It takes the effect of the call (`Took`) for any policy.
+   Another way to serve the queue owes only `Took` and `Starts`. That
+   does not cover a start that also returns a credit or sends a resume frame,
+   because the body `Serves` has no child for them.
 4. F1 derives empty-outbox readiness and constant global bounds from
    the stopped machine given acceptance and a successful drain.
    F2 requires a matching round. F3 requires successful rounds and
@@ -372,8 +587,11 @@ handler bodies remains open.
 a Scalar run through the model's body. Packet 0 completes while packet 10
 waits, and the wake names packet 10. The executor test
 `a_completion_wakes_for_the_next_packet` asserts the same numbers on the
-run. Every outcome that the body admits is the observed one. The two
-files repeat the numbers by hand.
+run. Every outcome that the body admits is the observed one.
+[HostCompleteWitness.lean](HostCompleteWitness.lean) does the same for two
+completions of a host, of which the second finds nothing waiting and emits
+no wake (`a_host_completion_wakes_with_the_completed_payload`). The files
+repeat the numbers by hand.
 
 [Witness.lean](Witness.lean) uses the executor's projected RoCE ACK
 case. It instantiates a nonempty loop with list-backed container

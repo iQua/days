@@ -80,7 +80,7 @@ private theorem notify (parent : Event) (seq : U64) (children : Children)
       EventProof.kind]
 
 variable {Q C P F : Type} {ops : pfc.host.Queue Q} {controllers : pfc.reception.Controllers C}
-  {read : PacketRead P} {flows : FlowRead F} {packets : P} {image : F}
+  {read : PacketRead P} {flows : FlowRead F} {classes : Switch.KindRead F} {packets : P} {image : F}
   {values : Q → List PayloadId} {q : Q} {sets : Sets C} {mask : Pfc.PauseMask} {xs : Packets}
 
 theorem increment (n : U64) :
@@ -103,30 +103,35 @@ theorem increment (n : U64) :
 
 private theorem claimed (queue : Deque ops values q)
     (d : Descriptors read flows packets image (values q) xs)
+    (labels : Switch.Classified classes image xs)
     (counts : Counts controllers sets mask) (parent : Event)
     (pending : Bool) (n next : U64) (inc : U64.checked_add n 1#u64 = some next) :
     let reserve := !pending && (Host.eligible mask (xs.map Switch.waiter)).isSome
-    pfc.host.complete ops controllers read flows parent q (some parent.payload) pending n
+    pfc.host.complete ops controllers read classes parent q (some parent.payload) pending n
       (some (sets, none)) packets image = ok (.Ok reserve, none, pending || reserve, next) := by
-  obtain ⟨hit, run, same⟩ := eligible_refines queue d counts
   dsimp only
-  rw [← same]
-  cases pending <;> cases hit <;>
-    simp [pfc.host.complete, PayloadId.Insts.CoreCmpPartialEqPayloadId.eq, lift, inc,
-      core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, run]
+  rcases eligible_refines queue d labels counts with ⟨test, hit, run, same⟩ | ⟨test, same⟩ <;>
+    rw [← same]
+  · cases pending <;> cases hit <;>
+      simp [pfc.host.complete, PayloadId.Insts.CoreCmpPartialEqPayloadId.eq, lift, inc, test,
+        core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, run]
+  · cases pending <;> cases h : (values q).head? <;>
+      simp [pfc.host.complete, PayloadId.Insts.CoreCmpPartialEqPayloadId.eq, lift, inc, test,
+        core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, queue.head, h]
 
 /-- The publication order and failure prefix of every host completion.
 The input is a phase-one event. The departure result belongs to the
 packet store and observation layer. No gate or reservation is supplied. -/
 theorem complete_refines (queue : Deque ops values q)
     (d : Descriptors read flows packets image (values q) xs)
+    (labels : Switch.Classified classes image xs)
     (counts : Counts controllers sets mask) (parent : Event)
     (busy : Option PayloadId) (pending : Bool) (n seq : U64) (children : Children)
     (departure : Status) (phase : parent.key.phase.val = DaysExecutor.eventPhase .txComplete)
     (space : children.val.length < Usize.max) :
     let p : Port := ⟨mask, xs.map Switch.waiter, busy.map UScalar.val, pending, seq.val⟩
     let s := complete p n.val (wire parent false) (accepted departure)
-    ∃ token serving count, pfc.host.complete ops controllers read flows parent q
+    ∃ token serving count, pfc.host.complete ops controllers read classes parent q
         busy pending n (some (sets, none)) packets image = ok (token, serving, s.port.ready, count) ∧
       serving.map UScalar.val = s.port.busy ∧ count.val = s.departed ∧
       Delivered parent busy departure seq children token s := by
@@ -153,8 +158,8 @@ theorem complete_refines (queue : Deque ops values q)
   rename_i fits
   obtain ⟨next, inc, size⟩ := add
   let reserve := !pending && (Host.eligible mask (xs.map Switch.waiter)).isSome
-  have request := claimed queue d counts parent pending n next inc
-  change pfc.host.complete ops controllers read flows parent q (some parent.payload) pending n
+  have request := claimed queue d labels counts parent pending n next inc
+  change pfc.host.complete ops controllers read classes parent q (some parent.payload) pending n
     (some (sets, none)) packets image = ok (.Ok reserve, none, pending || reserve, next) at request
   refine ⟨.Ok reserve, none, next, ?_⟩
   simp only [complete, wire, Option.map_some, Option.map_none, bne_self_eq_false,

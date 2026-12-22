@@ -47,9 +47,9 @@ theorem Paced.record {P : Type} (lookup : ClassRead P) (ctx : P)
 /-- Data placement and ordered timer calls at the same dispatch boundary.
 No credit-only, window-blocked or exhausted tick allocates a data packet. -/
 def Dispatch (parent : Event) (flow : FlowId) (tick : qp.Tick) (out : SenderResult) : Prop :=
-  (∀ {T : Type} (f : Consumer T) (ctx : T),
-    qp.timers f parent.target parent.payload tick.tick_ns tick.timer_ns ctx =
-      emitAll f parent.target parent.payload ctx (RoceSpec.children (pendingTick out.state)
+  (∀ (seq : U64) (children : Children),
+    qp.timers parent.target parent parent.payload tick.tick_ns tick.timer_ns seq children =
+      emitAll parent parent.target parent.payload seq children (RoceSpec.children (pendingTick out.state)
         (tick.timer_ns.map UScalar.val))) ∧
     match tick.emission with
     | none => out.emission = none
@@ -62,7 +62,7 @@ theorem Paced.dispatch (parent : Event) {g post : FlowGeneratorState} {r a : Roc
     (step : Paced g r next sourced parent.target count parent.key.time_ns priority out tick post a k v) :
     Dispatch parent g.flow tick out := by
   constructor
-  · intro T f ctx
+  · intro seq children
     rw [timers_refines, step.pace]
   · rw [← step.packet]
     cases tick.emission

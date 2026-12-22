@@ -46,10 +46,18 @@ abbrev Seen := Option (Option Nat × image.PacketDescriptor)
 
 def Resident.seen (r : Resident) : Option Nat × image.PacketDescriptor := (r.stamp, r.packet)
 
-/-- One role state of either kind. A switch LP owns exactly one queue. -/
+/-- The CE bit with which a packet in service left the queue: by kind and slot of
+    the LP, and packet. A run fixes it (`InRun.lean`). -/
+abbrev SentBits := NodeKind → Nat → Nat → Bool
+
+/-- One role state of either kind. A switch LP owns exactly one queue. `sent` is
+    the CE bit of the packet in service. It is not in the packet table: all LPs
+    share that table, and on a link without propagation delay the next switch can
+    mark a packet there before the sender's completion runs. -/
 structure Row (T : Type) where
   queue : List Nat
   busy : Option Nat
+  sent : Bool
   wake : Bool
   departed : Nat
   cursor : Nat
@@ -86,20 +94,30 @@ def decode {k : NodeKind} (t : Nat → Option Resident) (r : Row (R k)) :
       serving := r.busy.toList.map fun p => (t p).map Resident.seen, rest := r.rest }
   serviceQueue := r.queue
   committedService := r.busy.toList
-  marked := r.wire.filter fun p => (t p).any Resident.marked
+  marked := (r.queue.filter fun p => (t p).any Resident.marked) ++ r.busy.toList.filter fun _ => r.sent
 
-/-- The decoding reads the table only at the row's own wire copies. -/
+/-- What the decoding of a row reads of the table: the whole entry of a packet that
+    waits, and all but the CE bit of the packet in service. -/
+structure Same {T : Type} (t u : Nat → Option Resident) (r : Row T) : Prop where
+  waits : ∀ p ∈ r.queue, t p = u p
+  serves : ∀ p ∈ r.busy.toList, (t p).map Resident.seen = (u p).map Resident.seen
+
+theorem Same.of {T : Type} {t u : Nat → Option Resident} {r : Row T} (same : ∀ p ∈ r.wire, t p = u p) :
+    Same t u r :=
+  ⟨fun p mem => same p (List.mem_append_left _ mem),
+    fun p mem => by rw [same p (List.mem_append_right _ mem)]⟩
+
 theorem decode_congr {k : NodeKind} {t u : Nat → Option Resident} (r : Row (R k))
-    (same : ∀ p ∈ r.wire, t p = u p) : decode t r = decode u r := by
+    (same : Same t u r) : decode t r = decode u r := by
   have waiting : (r.queue.map fun p => (t p).map Resident.seen) =
       r.queue.map fun p => (u p).map Resident.seen :=
-    List.map_congr_left fun p mem => by rw [same p (List.mem_append_left _ mem)]
+    List.map_congr_left fun p mem => by rw [same.waits p mem]
   have serving : (r.busy.toList.map fun p => (t p).map Resident.seen) =
       r.busy.toList.map fun p => (u p).map Resident.seen :=
-    List.map_congr_left fun p mem => by rw [same p (List.mem_append_right _ mem)]
-  have marks : (r.wire.filter fun p => (t p).any Resident.marked) =
-      r.wire.filter fun p => (u p).any Resident.marked :=
-    List.filter_congr fun p mem => by rw [same p mem]
+    List.map_congr_left same.serves
+  have marks : (r.queue.filter fun p => (t p).any Resident.marked) =
+      r.queue.filter fun p => (u p).any Resident.marked :=
+    List.filter_congr fun p mem => by rw [same.waits p mem]
   simp only [decode, waiting, serving, marks]
 
 /-- `next_origin_seq`, read from the role state. -/
@@ -181,7 +199,7 @@ structure Wrote (S : Storage X R) (x next : X) (n : NodeDescriptor) (new : Row (
   own : S.rows next n.kind = (S.rows x n.kind).set n.stateSlot new
   kinds : ∀ k, k ≠ n.kind → S.rows next k = S.rows x k
   others : ∀ (k : NodeKind) (i : Nat) (r : Row (R k)), (S.rows x k)[i]? = some r →
-    ¬(k = n.kind ∧ i = n.stateSlot) → ∀ p ∈ r.wire, S.table next p = S.table x p
+    ¬(k = n.kind ∧ i = n.stateSlot) → Same (S.table next) (S.table x) r
 
 variable {n : NodeDescriptor} {new : Row (R n.kind)}
 

@@ -3,17 +3,14 @@ import Proof.Credit.Release
 import Proof.Pfc.HostRoleQueue
 
 /-! Switch service. The scheduler supplies a *trial* physical index and
-state. Committing a trial is a separate operation after removal. It also
-includes the discipline's drain update on the remaining physical line. -/
+state. The caller commits the trial after `credit.start`, with the
+discipline's drain update on the remaining physical line. -/
 
 namespace CreditProof
 
 open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.scalar CreditSpec
 
-abbrev Commit (Q T : Type) := core.ops.function.FnMut T (Q × PayloadId)
-  (core.result.Result Unit ExecutionError)
-
-variable {Q T : Type} {ops : pfc.host.Queue Q} {commit : Commit Q T}
+variable {Q T : Type} {ops : pfc.host.Queue Q}
     {contents : Q → List PayloadId} {q q' : Q} {trial final : T} {node : NodeId}
     {pos : Usize} {pkt : PacketDescriptor} {depth : U64} {input : Option LinkId}
     {ms : Trackers} {pending : Bool} {c : CreditEgressState} {out : Option CreditEgressState}
@@ -24,14 +21,14 @@ def port (line : List PayloadId) (busy : Option PayloadId) (pending : Bool)
 
 /-- A shortage consumes the token, without a physical removal, debit,
 reservation release or scheduler update. No later packet can bypass it. -/
-theorem shortage (ops : pfc.host.Queue Q) (commit : Commit Q T)
+theorem shortage (ops : pfc.host.Queue Q)
     (node : NodeId) (input : Option LinkId) (pending : Bool) (ms : Trackers)
     (depth : U64) (trial final : T)
     (atPos : (contents q)[pos.val]? = some pkt.id)
     (hq : 0 < c.unit_bytes.val)
     (short : c.available_credits.val * c.unit_bytes.val < pkt.size_bytes.val) :
-    credit.start ops commit node pos pkt input pending (some c) ms q none depth trial =
-      ok (.Ok none, false, some c, ms, q, none, depth, trial) ∧
+    credit.start ops node pos pkt input pending (some c) ms q none depth =
+      ok (.Ok none, false, some c, ms, q, none, depth) ∧
     (port (contents q) none pending (some c) trial).start
       (some (pos.val, pkt.size_bytes.val, final)) =
         some (port (contents q) none false (some c) trial) := by
@@ -73,20 +70,18 @@ theorem send_refines (c : CreditEgressState) (bytes : U64)
     by rw [grantEq]; exact send_conserved whole (by rwa [free, cost_le hq])⟩
 
 /-- One successful service, with or without a downstream credit gate.
-Only the chosen monitor is written back. The removal and the call that
-commits the scheduler use the same payload and the same remaining queue,
-in that order. -/
-theorem start_refines (pending : Bool) {next : Option CreditEgressState}
+Only the chosen monitor is written back. `final` is the scheduler state that
+the caller commits. -/
+theorem start_refines (pending : Bool) (trial final : T) {next : Option CreditEgressState}
     {plan : Option CreditReturnPlan} {changed : Option CreditIngressState} {rest : Q}
     (atPos : (contents q)[pos.val]? = some pkt.id)
     (remove : ops.remove q pos = ok (some pkt.id, rest))
     (values : contents rest = (contents q).eraseIdx pos.val)
     (granted : Authorized pkt.size_bytes out next)
-    (record : commit.call_mut trial (rest, pkt.id) = ok (.Ok (), final))
     (release : credit.release node (lookup ms input) pkt = ok (.Ok plan, changed))
     (waiting : pkt.size_bytes.val ≤ depth.val) :
-    ∃ updated bytes, credit.start ops commit node pos pkt input pending out ms q none depth trial =
-      ok (.Ok (some (pkt.id, plan)), false, next, updated, rest, some pkt.id, bytes, final) ∧
+    ∃ updated bytes, credit.start ops node pos pkt input pending out ms q none depth =
+      ok (.Ok (some (pkt.id, plan)), false, next, updated, rest, some pkt.id, bytes) ∧
       updated.val = replaced ms input changed ∧ bytes.val + pkt.size_bytes.val = depth.val ∧
       (port (contents q) none pending out trial).start
           (some (pos.val, pkt.size_bytes.val, final)) =
@@ -97,11 +92,11 @@ theorem start_refines (pending : Bool) {next : Option CreditEgressState}
   · cases granted with
     | openPort =>
       simp only [credit.start, remove, bind_ok, uncurry, core.option.Option.ok_or,
-        core.result.Result.Insts.CoreOpsTry.branch, record, get, release, lift, sub]
+        core.result.Result.Insts.CoreOpsTry.branch, get, release, lift, sub]
     | @debit c n left units enough debit _ =>
       simp only [credit.start, units, bind_ok, UScalar.lt_equiv, Nat.not_lt.mpr enough, ↓reduceIte,
         debit, remove, uncurry, core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch,
-        record, get, release, lift, sub]
+        get, release, lift, sub]
   · cases granted with
     | openPort => simp [port, Port.start, List.getElem?_map, atPos, values, List.eraseIdx_map]
     | debit _ _ _ chargeEq =>

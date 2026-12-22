@@ -41,23 +41,22 @@ theorem selected_of_pick {ids : List PayloadId}
   have same := core.result.Result.Ok.inj actual
   exact ⟨pick, by rw [List.getElem?_map, inQueue, eq, same]; rfl, pick.bound ds.classes⟩
 
-theorem head_refines {fetch : SelectedRead R} {route : RouteRead H} {ctx : R} {links : H}
+theorem head_refines (hop : Hop)
     (pre : BufferView contents b (xs.map (traffic hop)) cursor)
     (deque : Deque ops values queue) (ds : Descriptors read flows packets image (values queue) xs)
     (counts : Reception.Counts ctrl sets m) (rings : Storage.Rings lanes contents)
     (labels : Classified classes image xs)
-    (data : ∀ v ∈ xs, fetch.call_once ctx v.2.id = ok (.Ok v.2))
-    (routes : ∀ v ∈ xs, route.call_once links v.2 = ok (.Ok (v.1, hop v.1 v.2.kind)))
     (node : NodeId) :
     ∃ hit reads out,
       pfc.order.first lanes ops ctrl read classes node queue sets b.order packets image =
-        ok (.Ok (hit, reads)) ∧ pfc.order.selected fetch route hit ctx links = ok (.Ok out) ∧
+        ok (.Ok (hit, reads)) ∧ Picks xs hop hit out ∧
       out.map winner = (contenders m (xs.map (traffic hop))).head? ∧
       (∀ sel ∈ out, Selected b.order.isSome m hop xs sel) ∧
       (b.order.isSome → reads.val = 0) := by
   obtain ⟨hit, reads, run, found, cost⟩ :=
     first_refines deque ds labels counts rings pre.order.stored node
-  obtain ⟨out, chosen, fields, member⟩ := selected_refines found data routes
+  obtain ⟨out, chosen⟩ := Picks.total found hop
+  obtain ⟨fields, member⟩ := selected_refines ds found chosen
   refine ⟨_, _, _, run, chosen, fields, ?_, cost⟩
   intro sel hs
   rw [show out = some sel from hs] at fields
@@ -65,22 +64,26 @@ theorem head_refines {fetch : SelectedRead R} {route : RouteRead H} {ctx : R} {l
 
 /-- An RR policy chooses among eligible packets only. It never sees
 a blocked packet as an eligible candidate of some other class. -/
-theorem round_robin_refines {incoming : Incoming H} {links : H}
+theorem round_robin_refines (hop : Hop)
     (deque : Deque ops values queue) (ds : Descriptors read flows packets image (values queue) xs)
-    (counts : Reception.Counts ctrl sets m) (active : Active false b.order.isSome m)
-    (routes : ∀ v ∈ xs, incoming.call links (v.1, v.2.kind) = ok (.Ok (hop v.1 v.2.kind))) :
-    ∃ eligible, pfc.order.candidates ops ctrl read flows incoming queue (some sets)
-        packets image links = ok (.Ok eligible) ∧
+    (labels : Classified classes image xs)
+    (counts : Reception.Counts ctrl sets m) (active : Active false b.order.isSome m) :
+    ∃ eligible, pfc.order.candidates ops ctrl read classes queue (some sets)
+        packets image = ok (.Ok eligible) ∧
       eligible.packets.val = offered m xs ∧
       ∀ rank : Usize, rank.val < eligible.packets.val.length →
-        ∃ sel, eligible.winner rank = ok sel ∧
+        ∃ v ∈ xs, eligible.packets.val[rank.val]? = some v.2 ∧
+        ∀ incoming, incoming = hop v.1 v.2.kind → ∃ sel, eligible.winner rank incoming = ok sel ∧
           (contenders m (xs.map (traffic hop)))[rank.val]? = some (winner sel) ∧
           Selected b.order.isSome m hop xs sel := by
-  obtain ⟨eligible, run, aligned⟩ := candidates_refines deque ds counts routes
+  obtain ⟨eligible, run, aligned⟩ := candidates_refines deque ds labels counts
   refine ⟨_, run, aligned.input, ?_⟩
   intro rank valid
   rw [aligned.input] at valid
-  obtain ⟨sel, pick, packet, fields⟩ := aligned.winner rank valid
+  obtain ⟨v, inside, named, make⟩ := aligned.winner (hop := hop) rank valid
+  refine ⟨v, inside, by rw [aligned.input, List.getElem?_eq_getElem valid, named], ?_⟩
+  intro incoming link
+  obtain ⟨sel, pick, packet, fields⟩ := make incoming link
   have present : b.order.isSome = false := by
     cases eq : b.order.isSome
     · rfl

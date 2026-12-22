@@ -26,17 +26,16 @@ structure Resident where
   terminal : Bool
 
 abbrev Inventory := Nat → Option Resident
-abbrev Insert (T : Type) := core.ops.function.FnMut T (PacketDescriptor × U64)
-  (core.result.Result Unit ExecutionError)
+abbrev Insert (T : Type) := residency.Store T
 
-/-- Contract of the executor's packet insertion callback for every descriptor
+/-- Contract of the executor's packet insertion for every descriptor
 and timestamp. It checks identity only. The controller computes the descriptor,
 its identity, creation time, error order and whether to call this operation. -/
 def Store {T : Type} (put : Insert T) (ctx : T) (table : T → Inventory) : Prop :=
   ∀ packet now,
     if (table ctx packet.id.val).isSome then
-      put.call_mut ctx (packet, now) = ok (.Err (.DuplicatePayload packet.id), ctx)
-    else ∃ ctx', put.call_mut ctx (packet, now) = ok (.Ok (), ctx') ∧
+      residency.enter put ctx packet (some now) = ok (.Err (.DuplicatePayload packet.id), ctx)
+    else ∃ ctx', residency.enter put ctx packet (some now) = ok (.Ok (), ctx') ∧
       table ctx' = Function.update (table ctx) packet.id.val
         (some ⟨packet, some now, 0#u64, false⟩)
 
