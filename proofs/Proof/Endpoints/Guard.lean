@@ -128,6 +128,13 @@ private theorem dcqcn_seedWords_inj {a b : DcqcnInputs} (h : a.seedWords = b.see
   rcases h with ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   rfl
 
+private theorem swift_seedWords_inj {a b : SwiftInputs} (h : a.seedWords = b.seedWords) :
+    a = b := by
+  cases a; cases b
+  simp only [SwiftInputs.seedWords, List.cons.injEq, and_true] at h
+  rcases h with ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  rfl
+
 private theorem recovery_ordWords_inj {a b : RoceRecoveryInputs}
     (h : a.ordWords = b.ordWords) : a = b := by
   cases a <;> cases b <;> simp [RoceRecoveryInputs.ordWords] at h ⊢
@@ -143,6 +150,8 @@ private def kindOrd : TrafficKindInputs → Nat × List Nat
     (5, d.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++ rec.ordWords)
   | .roceLineRate fb rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
     (6, [fb, rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++ rec.ordWords)
+  | .roceSwift s rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
+    (7, s.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++ rec.ordWords)
 
 private theorem traffic_ordKey_inj {a b : TrafficInputs} (h : a.ordKey = b.ordKey) :
     a = b := by
@@ -185,6 +194,18 @@ private theorem traffic_ordKey_inj {a b : TrafficInputs} (h : a.ordKey = b.ordKe
        simp only [List.cons.injEq, and_true] at hhead
        rcases hhead with ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
        rw [recovery_ordWords_inj hsp.2])
+    | (have hlen1 : ∀ (s : SwiftInputs), s.seedWords.length = 15 := fun _ => rfl
+       have hlen_l : ∀ (s : SwiftInputs) (a b c e f g h : Nat),
+           (s.seedWords ++ [a, b, c, e, f, g, h]).length = 22 := fun s _ _ _ _ _ _ _ => by
+         rw [List.length_append, hlen1]; rfl
+       have hsp := List.append_inj hk.2 ((hlen_l _ _ _ _ _ _ _ _).trans (hlen_l _ _ _ _ _ _ _ _).symm)
+       have hsp1 := List.append_inj hsp.1 ((hlen1 _).trans (hlen1 _).symm)
+       have hs := swift_seedWords_inj hsp1.1
+       have htail := hsp1.2
+       simp only [List.cons.injEq, and_true] at htail
+       rcases htail with ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+       have hrec := recovery_ordWords_inj hsp.2
+       rw [hs, hrec])
 
 theorem setKey_words_inj {a b : SetKey} (h : a.words = b.words) : a = b := by
   cases a with | mk c1 p1 t1 r1 =>

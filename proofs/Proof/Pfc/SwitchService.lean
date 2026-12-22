@@ -12,11 +12,11 @@ open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.scalar
 open SwitchRole HostRole
 open LeanGuard.Days.Semantics
 
-variable {K Q C P F I H R : Type} {ops : pfc.host.Queue Q}
+variable {K Q C P F H R : Type} {ops : pfc.host.Queue Q}
   {ctrl : pfc.reception.Controllers C} {sets : Reception.Sets C}
   {read : Reception.PacketRead P} {flows : Reception.FlowRead F} {packets : P} {image : F}
   {lanes : pfc.order.Lane K} {contents : K → List U64}
-  {lookup : OrderRead I K} {slot : I} {values : Q → List PayloadId} {queue : Q}
+  {classes : KindRead F} {values : Q → List PayloadId} {queue : Q}
   {b : pfc.egress.Buffer K} {cursor : U64} {m : Pfc.PauseMask}
   {xs : Packets} {hop : Hop} {s : PfcSelection} {indexed : Bool} {fifo : Bool}
 
@@ -45,18 +45,18 @@ theorem head_refines {fetch : SelectedRead R} {route : RouteRead H} {ctx : R} {l
     (pre : BufferView contents b (xs.map (traffic hop)) cursor)
     (deque : Deque ops values queue) (ds : Descriptors read flows packets image (values queue) xs)
     (counts : Reception.Counts ctrl sets m) (rings : Storage.Rings lanes contents)
-    (get : lookup.call_once slot () = ok b.order)
+    (labels : Classified classes image xs)
     (data : ∀ v ∈ xs, fetch.call_once ctx v.2.id = ok (.Ok v.2))
     (routes : ∀ v ∈ xs, route.call_once links v.2 = ok (.Ok (v.1, hop v.1 v.2.kind)))
     (node : NodeId) :
     ∃ hit reads out,
-      pfc.order.first lanes ops ctrl lookup read flows node queue sets slot packets image =
+      pfc.order.first lanes ops ctrl read classes node queue sets b.order packets image =
         ok (.Ok (hit, reads)) ∧ pfc.order.selected fetch route hit ctx links = ok (.Ok out) ∧
       out.map winner = (contenders m (xs.map (traffic hop))).head? ∧
       (∀ sel ∈ out, Selected b.order.isSome m hop xs sel) ∧
       (b.order.isSome → reads.val = 0) := by
   obtain ⟨hit, reads, run, found, cost⟩ :=
-    first_refines deque ds counts rings get pre.order.stored node
+    first_refines deque ds labels counts rings pre.order.stored node
   obtain ⟨out, chosen, fields, member⟩ := selected_refines found data routes
   refine ⟨_, _, _, run, chosen, fields, ?_, cost⟩
   intro sel hs
@@ -118,18 +118,18 @@ theorem release_refines {T : Type} {finish : Finish T} {ctx : T}
     (pre : BufferView contents b (xs.map (traffic hop)) cursor)
     (deque : Deque ops values queue) (ds : Descriptors read flows packets image (values queue) xs)
     (counts : Reception.Counts ctrl sets m) (rings : Storage.Rings lanes contents)
-    (get : lookup.call_once slot () = ok b.order)
+    (labels : Classified classes image xs)
     (e : Event) (busy : Option PayloadId) (pending : Bool) (departed : U64) (answer : Status)
     (work : busy = some e.payload → finish.call_once ctx () = ok answer) :
     ∃ hit reads result,
-      pfc.order.first lanes ops ctrl lookup read flows e.target queue sets slot packets image =
+      pfc.order.first lanes ops ctrl read classes e.target queue sets b.order packets image =
         ok (.Ok (hit, reads)) ∧
       pfc.egress.complete finish e (hit.map Prod.snd) busy pending departed ctx =
         ok result ∧
       CompletionView e (port m (xs.map (traffic hop)) busy pending cursor)
         busy departed answer result := by
   obtain ⟨hit, reads, run, found, _⟩ :=
-    first_refines deque ds counts rings get pre.order.stored e.target
+    first_refines deque ds labels counts rings pre.order.stored e.target
   have first : First m ((xs.map (traffic hop)).map Traffic.waiter) 0 hit := by
     rw [List.map_map]; exact found
   obtain ⟨_, call, view⟩ := complete_refines first e busy pending cursor departed answer work

@@ -39,7 +39,7 @@ fn validation_corpus_requires_every_current_scenario_on_both_devices() {
         ("ci", 1, "executor_smoke.toml"),
         ("dcqcn", 8, "dcqcn_single_flow_pfc.toml"),
         ("pfc", 1, "leanguard_pfc_executable.toml"),
-        ("roce", 15, "roce_allgather_lossless.toml"),
+        ("roce", 16, "roce_allgather_lossless.toml"),
         ("host_pfc", 4, "host_pfc_incast_lossless.toml"),
         ("dcqcn_controller", 6, "dcqcn_mlx_coincident.toml"),
         ("rail", 2, "rail_mini_roce.toml"),

@@ -415,7 +415,7 @@ test('placement preserves exact UTF-8 names, names-only records and extreme fini
   assert.ok(!('placement' in replacement))
 })
 
-test('tree, broadcast, hierarchical and recursive labels keep their own phases and a positive step', () => {
+test('tree, NVLS, broadcast, hierarchical and recursive labels keep their own phases and a positive step', () => {
   // The single fixture has one route (flow 0), no stages and no placement.
   const [dict] = split('single')
   const decode = (algorithm, phase, step) => {
@@ -431,12 +431,12 @@ test('tree, broadcast, hierarchical and recursive labels keep their own phases a
     return out.stages[0]
   }
   for (const phase of [4, 5]) assert.equal(decode(5, phase, 1).phase, phase)
-  for (const [id, phase] of [[6, 0], [6, 1], [7, 0], [8, 1], [9, 0], [9, 1], [10, 5]]) {
+  for (const [id, phase] of [[6, 0], [6, 1], [7, 0], [8, 1], [9, 0], [9, 1], [10, 5], [11, 4], [11, 5]]) {
     assert.equal(decode(id, phase, 3).phase, phase)
   }
   for (const row of [
     [5, 3, 1], [4, 4, 1], [5, 4, 0], [6, 4, 1],
-    [6, 0, 0], [7, 1, 2], [8, 0, 2], [9, 0, 0], [9, 2, 1], [10, 0, 1], [10, 4, 2], [11, 5, 1]
+    [6, 0, 0], [7, 1, 2], [8, 0, 2], [9, 0, 0], [9, 2, 1], [10, 0, 1], [10, 4, 2], [11, 3, 1], [11, 5, 0], [12, 5, 1]
   ]) {
     assert.throws(() => decode(...row), /BadCollective/)
   }

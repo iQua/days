@@ -23,8 +23,8 @@ pub(crate) use compile::{decimal_probability, workload_transport_mtu};
 pub use display::{CompiledScenario, Coordinates, NodeDisplay};
 pub use ecmp_manifest::{
     EcmpDcqcnInputs, EcmpFlowInputs, EcmpFlowKeyInputs, EcmpHostAttachment, EcmpInputManifest,
-    EcmpManifestPolicy, EcmpPhysicalEndpoint, EcmpPhysicalLink, EcmpTerminationInputs,
-    EcmpTopologyParams, EcmpTrafficInputs, EcmpTrafficKindInputs,
+    EcmpManifestPolicy, EcmpPhysicalEndpoint, EcmpPhysicalLink, EcmpSwiftInputs,
+    EcmpTerminationInputs, EcmpTopologyParams, EcmpTrafficInputs, EcmpTrafficKindInputs,
 };
 pub use ids::PhysicalNodeKey;
 

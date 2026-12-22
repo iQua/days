@@ -1,5 +1,5 @@
 import Proof.Endpoints.Guard
-import Proof.FatTree.Guard
+import Proof.FatTree.GuardRows
 import Proof.Shortest.GuardTrace
 
 /-!
@@ -185,6 +185,20 @@ theorem attach_eq {m : Manifest} {Edge : Endpoint → Endpoint → Prop} {fabric
 theorem short_routed : ∀ i (hi : i < fatTreeShortManifest.flows.length),
     fatTreeShortManifest.flows[i].routed = true := by decide
 
+theorem short_admitted {fabric : VerifiedFabric}
+    (hModel : FabricModel fatTreeShortManifest (fatTreeEdge ⟨4⟩ k4Hosts) fabric) :
+    AdmittedFatTreeFlows fabric fatTreeShortManifest.flows := by
+  have hHost : ∀ hid < 16, ∃ sw, fabric.hostAttach.get? hid = some sw := by
+    intro hid hLt
+    rw [attach_found hModel]
+    have h : ∀ hid < 16, ((hostIn fatTreeShortManifest hid).map (·.switchId)).isSome = true := by
+      decide +kernel
+    exact Option.isSome_iff_exists.mp (h hid hLt)
+  intro fl hMem _
+  simp only [fatTreeShortManifest, List.mem_cons, List.not_mem_nil, or_false] at hMem
+  rcases hMem with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    exact ⟨hHost _ (by decide), hHost _ (by decide), tcpReno3k, _, rfl, trivial, rfl⟩
+
 theorem short_agrees {fabric : VerifiedFabric} (hV : verifyFabric fatTreeShortManifest = .ok fabric)
     (hModel : FabricModel fatTreeShortManifest (fatTreeEdge ⟨4⟩ k4Hosts) fabric) :
     ∃ routes cache rs,
@@ -201,17 +215,7 @@ theorem short_agrees {fabric : VerifiedFabric} (hV : verifyFabric fatTreeShortMa
   computeFlowRoutes_fatTree_agrees fatTreeShortManifest 4 fabric rfl rfl hV
     ((EndpointGuard.checkFlowSets_iff _ (by decide) (by decide)).mpr
       ⟨by decide, Or.inl ⟨by decide, rfl⟩⟩)
-    (by
-      have hHost : ∀ hid < 16, ∃ sw, fabric.hostAttach.get? hid = some sw := by
-        intro hid hLt
-        rw [attach_found hModel]
-        have h : ∀ hid < 16, ((hostIn fatTreeShortManifest hid).map (·.switchId)).isSome = true := by
-          decide +kernel
-        exact Option.isSome_iff_exists.mp (h hid hLt)
-      intro fl hMem _
-      simp only [fatTreeShortManifest, List.mem_cons, List.not_mem_nil, or_false] at hMem
-      rcases hMem with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        exact ⟨hHost _ (by decide), hHost _ (by decide), tcpReno3k, _, rfl, trivial, rfl⟩)
+    (short_admitted hModel)
     (by decide)
 
 /-- Positive CI trace witness: `fatTreeShortManifest` passes `verifyFabric` and `computeFlowRoutes`,
@@ -341,5 +345,60 @@ theorem fatTree_offEdge_remainder_witness :
     (⟨2⟩ : Tree).routesFrom (fun _ => 2) 0 [] = .ok [] ∧
     (verifyFabric offEdgeUnroutedManifest).isOk = false :=
   offEdge_unrouted_remainder
+
+/-! ## The rows of a committed log -/
+
+/-- The `tx_start` rows of `ecmp_fattree_short_1ns_prefix_executor_accept.csv`, whose manifest is
+`fatTreeShortManifest`. -/
+def shortPrefixStarts : List TxStartRow :=
+  [ startRow 2 0 4 0 0 18 0 0 "tcp_data" 1000 80 7 580 8,
+    startRow 3 0 2 1 1 22 1 3 "tcp_data" 1000 80 3 580 4,
+    startRow 4 0 2 2 2 27 2 4 "tcp_data" 1000 80 3 580 4,
+    startRow 5 0 2 3 3 31 3 5 "tcp_data" 1000 80 3 580 4,
+    startRow 6 0 2 8 8 18 8 6 "tcp_data" 1000 80 3 580 4 ]
+
+private def check (xs : List TxStartRow) : Bool :=
+  match (⟨4⟩ : Tree).routesFrom (attachIn fatTreeShortManifest) 0
+      (fatTreeFlowRequests fatTreeShortManifest.seed fatTreeShortManifest.flows) with
+  | .ok rs => decide (Follows fatTreeShortManifest rs xs)
+  | .error _ => false
+
+/-- The bridge at the committed manifest. Every other hypothesis is discharged here. -/
+private theorem short_checker : ∃ rs : SpecRoutes,
+    (⟨4⟩ : Tree).routesFrom (attachIn fatTreeShortManifest) 0
+      (fatTreeFlowRequests fatTreeShortManifest.seed fatTreeShortManifest.flows) = .ok rs ∧ ∀ records,
+    (checkRows fatTreeShortManifest records = .ok () ↔ Accepted fatTreeShortManifest rs records) ∧
+      check (startsOf records) = decide (Follows fatTreeShortManifest rs (startsOf records)) := by
+  obtain ⟨fabric, hV, hModel⟩ := short_fabric
+  obtain ⟨rs, hSpec, h, _⟩ := checker_fatTree_iff fatTreeShortManifest 4 fabric rfl rfl hV
+    ((EndpointGuard.checkFlowSets_iff _ (by decide) (by decide)).mpr
+      ⟨by decide, Or.inl ⟨by decide, rfl⟩⟩) (short_admitted hModel) (by decide) (by decide)
+  rw [attach_eq hModel] at hSpec
+  exact ⟨rs, hSpec, fun records => ⟨h records, by unfold check; rw [hSpec]⟩⟩
+
+/-- The committed log's start rows satisfy the route condition, so LeanGuard accepts a log with
+these start rows exactly when its remaining checks do. -/
+theorem short_rows_follow (records : List EventRecord) (hS : startsOf records = shortPrefixStarts) :
+    ∃ rs, (⟨4⟩ : Tree).routesFrom (attachIn fatTreeShortManifest) 0
+        (fatTreeFlowRequests fatTreeShortManifest.seed fatTreeShortManifest.flows) = .ok rs ∧
+      (checkRows fatTreeShortManifest records = .ok () ↔
+        ∃ s, summariesOf records = [s] ∧ settle records s (lengthsOf rs) = .ok ()) := by
+  obtain ⟨rs, hSpec, h⟩ := short_checker
+  obtain ⟨hIff, hC⟩ := h records
+  refine ⟨rs, hSpec, hIff.trans (and_iff_right (of_decide_eq_true (hC.symm.trans ?_)))⟩
+  rw [hS]
+  decide +kernel
+
+/-- Send flow 3's packet to its edge switch's other uplink, LP 23 instead of LP 22. No log with
+these start rows is accepted. -/
+theorem short_other_uplink_rejected (records : List EventRecord)
+    (hS : startsOf records = shortPrefixStarts.map fun r =>
+      if r.flow = 3 then { r with remoteTargetLp := 23 } else r) :
+    checkRows fatTreeShortManifest records ≠ .ok () := by
+  obtain ⟨rs, _, h⟩ := short_checker
+  obtain ⟨hIff, hC⟩ := h records
+  intro hOk
+  have : check (startsOf records) = false := by rw [hS]; decide +kernel
+  exact of_decide_eq_false (hC.symm.trans this) (hIff.mp hOk).1
 
 end FatTreeGuardWitness

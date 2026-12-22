@@ -31,10 +31,12 @@ checkpoints.
 - `rank_refines` accepts any split of the physical payload deque into
   two slices in order, with a combined length fitting usize. The
   read-only indexed or general store lookup must resolve the flow for
-  each resident ID. The scan returns the count of all waiting packets
-  with equal or greater priority. It agrees with LeanGuard's scheduler
-  enqueue operation. Empty tables return an error. A missing descriptor
-  violates the lookup contract.
+  each resident ID. A bisection of each slice returns the count of all
+  waiting packets with equal or greater priority. It needs the
+  descending physical order, which `Represents` supplies: startup
+  establishes it and every enqueue and removal preserves it. The result
+  agrees with LeanGuard's scheduler enqueue operation. Empty tables
+  return an error. A missing descriptor violates the lookup contract.
 - `arrive_plain` and `arrive_monitored` pass that rank to the shipped
   queue step. They inherit [Q1](../Queue/ASSUMPTIONS.md) policy admission,
   count bounds and the waiting-sequence trait. Append, put, head and

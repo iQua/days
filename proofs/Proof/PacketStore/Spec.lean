@@ -96,15 +96,15 @@ def start {D : Type} (m : Map (Entry D)) (k : Nat) : Except Error (D × Map (Ent
     if QueueSpec.maxWord < e.resident.transmitters + 1 then .error .overflow
     else .ok (e.descriptor, m.put k { e with resident := e.resident.start })
 
-/-- A transmission completes. The owner may release the packet. -/
+/-- A transmission completes: the descriptor it sent. The owner may release the packet. -/
 def finish {D : Type} (m : Map (Entry D)) (k : Nat) (partitioned : Bool) :
-    Except Error (Map (Entry D)) :=
+    Except Error (D × Map (Entry D)) :=
   match m k with
   | none => .error .unknown
   | some e =>
     match e.resident.finish with
     | none => .error .unexpected
-    | some r => .ok (settle m k { e with resident := r } partitioned)
+    | some r => .ok (e.descriptor, settle m k { e with resident := r } partitioned)
 
 /-- A drop or delivery makes the packet terminal. The owner may release it. -/
 def drop {D : Type} (m : Map (Entry D)) (k : Nat) (partitioned : Bool) :

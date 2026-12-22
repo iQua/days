@@ -12,7 +12,7 @@ variable {K Q C P F I T : Type} {ops : pfc.host.Queue Q}
   {ctrl : pfc.reception.Controllers C} {sets : Reception.Sets C}
   {read : Reception.PacketRead P} {flows : Reception.FlowRead F} {packets : P} {image : F}
   {lanes : pfc.order.Lane K} {contents : K → List U64}
-  {lookup : OrderRead I K} {slot : I} {values : Q → List PayloadId} {q : Q}
+  {classes : KindRead F} {values : Q → List PayloadId} {q : Q}
   {b : pfc.egress.Buffer K} {cursor : U64} {m : Pfc.PauseMask}
   {xs history : List Entry} {hop : Hop} {t : Slice U64}
 
@@ -87,11 +87,11 @@ theorem finish_monitored {finish : Finish T} {ctx : T}
     (pre : BufferView contents b (xs.map (traffic hop)) cursor)
     (deque : Deque ops values q) (ds : Descriptors read flows packets image (values q) xs)
     (counts : Reception.Counts ctrl sets m) (rings : Storage.Rings lanes contents)
-    (get : lookup.call_once slot () = ok b.order)
+    (labels : Classified classes image xs)
     (e : Event) (busy : Option PayloadId) (pending : Bool) (departed : U64)
     (work : busy = some e.payload → finish.call_once ctx () = ok (.Ok ())) :
     ∃ hit reads result,
-      pfc.order.first lanes ops ctrl lookup read flows e.target q sets slot packets image =
+      pfc.order.first lanes ops ctrl read classes e.target q sets b.order packets image =
         ok (.Ok (hit, reads)) ∧
       pfc.egress.complete finish e (hit.map Prod.snd) busy pending departed ctx = ok result ∧
       CompletionView e (port m (xs.map (traffic hop)) busy pending cursor)
@@ -100,7 +100,7 @@ theorem finish_monitored {finish : Finish T} {ctx : T}
         if pending then none
         else (SpSpec.select (level t) (allowed m) history).map fun p => p.2.id.val := by
   obtain ⟨hit, reads, result, scan, run, view⟩ :=
-    release_refines pre deque ds counts rings get e busy pending departed (.Ok ()) work
+    release_refines pre deque ds counts rings labels e busy pending departed (.Ok ()) work
   exact ⟨hit, reads, result, scan, run, view, next_token rep _ _ _ _ _⟩
 
 theorem finish_plain {finish : Finish T} {ctx : T}

@@ -62,8 +62,7 @@ theorem shipped_refines (h : ShippedStoreIsMap) :
           (StoreSpec.start (specOf storeView t) payload.val)
           (scalar.residency.start shippedStore t node payload)) ∧
         (∀ node payload partitioned, Refines storeView inv node payload t id
-          ((StoreSpec.finish (specOf storeView t) payload.val partitioned).map
-            fun m => ((), m))
+          (StoreSpec.finish (specOf storeView t) payload.val partitioned)
           (scalar.residency.finish shippedStore t node payload partitioned)) ∧
         (∀ node payload partitioned, Refines storeView inv node payload t id
           ((StoreSpec.drop (specOf storeView t) payload.val partitioned).map fun m => ((), m))

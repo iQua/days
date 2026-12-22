@@ -1,0 +1,57 @@
+# Four ranks on one server. Two heads share both a full round and a short tail.
+seed = 26
+duration = 0.01
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 8
+gpus_per_server = 4
+nics_per_asw = 2
+psws = 2
+gpu_type = "H100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2400000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[routing]
+policy = "SimAiEcmp"
+
+[switch]
+capacity = 400
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[compute]]
+name = "begin"
+hosts = [0, 1, 2, 3]
+duration_ns = 2000
+
+[[collective]]
+name = "nvls"
+after = "begin"
+collective_type = "NvlsAllReduce"
+flow_type = "TCP"
+flow_count = 4
+sources = [3, 1, 0, 2]
+nvls_heads = [2, 0]
+nvls_chunk_bytes = 65536
+reduce_ns = 37
+
+[collective.traffic]
+initial_delay = 0.0
+size = 151073
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1500, high = 1500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+[[compute]]
+name = "out"
+hosts = [0, 1, 2, 3]
+duration_ns = 1000
+after = "nvls"

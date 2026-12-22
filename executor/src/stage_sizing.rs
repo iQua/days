@@ -243,6 +243,13 @@ impl SizingConcurrency {
             .filter(|packets| *packets != 0)
     }
 
+    /// Sum the per-host bounds directly, without a temporary array for every node.
+    pub(crate) fn compute_timer_slots(&self) -> Option<usize> {
+        self.compute_timers
+            .iter()
+            .try_fold(0_usize, |total, &(_, timers)| total.checked_add(timers))
+    }
+
     /// Adds each host's pending compute-timer bound to its fallback-heap capacity.
     pub(crate) fn add_compute_timers(&self, capacities: &mut [usize]) {
         for &(source, timers) in &self.compute_timers {
@@ -585,10 +592,11 @@ pub(crate) mod tests {
             tx_ready_pending: false,
             generators,
             stages,
-            tcp_receivers: Vec::new(),
+            tcp_receivers: crate::TcpReceivers::new(),
             dcqcn_receivers: None,
             roce_receivers: None,
             roce_selective: None,
+            swift_receivers: None,
             pfc: None,
             next_origin_seq: 0,
             next_payload_seq: 0,
@@ -691,6 +699,7 @@ pub(crate) mod tests {
         let mut timers = vec![0; 3];
         concurrency.add_compute_timers(&mut timers);
         assert_eq!(timers, [2, 1, 0]);
+        assert_eq!(concurrency.compute_timer_slots(), Some(timers.iter().sum()));
     }
 
     #[test]
@@ -1349,7 +1358,8 @@ pub(crate) mod tests {
             ack_size_bytes: 40,
             next_expected_sequence: 0,
             out_of_order: Vec::new(),
-        }];
+        }]
+        .into();
 
         SimulationImage {
             stop_time_ns: 10_000_000_000_000,

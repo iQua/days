@@ -47,14 +47,15 @@ in service at the checkpoint. No intended class is supplied. -/
 def TrafficAt (f : FlowDescriptor) (slots : Slots) (starts : List Nat) (d : PacketDescriptor)
     (link : LinkId) : Prop :=
   match d.kind with
-  | .Data | .RoceData _ | .TcpData _ => link ∈ f.route.val
-  | .DcqcnCnp _ | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _ | .RoceSelectiveNack _ =>
-    link ∈ f.reverse_route.val
+  | .Data | .RoceData _ | .SwiftData _ | .TcpData _ => link ∈ f.route.val
+  | .DcqcnCnp _ | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _ | .RoceSelectiveNack _
+  | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ => link ∈ f.reverse_route.val
   | .TcpAck _ => f.feedback_priority = f.priority
   | .Feedback =>
     (∃ j, 1 ≤ j ∧ f.reverse_route.val[j]? = some link ∧ ∃ k ∈ starts, k ≤ j) ∨
       (link ∈ f.reverse_route.val ∧ slots link = some (some d))
-  | .StageNotify | .Pfc _ | .CreditReturn _ | .RocePacingTimer => False
+  | .StageNotify | .Pfc _ | .CreditReturn _ | .RocePacingTimer | .SwiftPacingTimer
+  | .SwiftDrainTimer => False
 
 variable {f : FlowDescriptor} {slots : Slots} {starts : List Nat} {link : LinkId}
   {d : PacketDescriptor}

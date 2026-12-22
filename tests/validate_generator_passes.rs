@@ -100,4 +100,7 @@ fn validation_passes_over_each_host_generator_table_a_fixed_number_of_times() {
 /// Passes over one host's generator table. The PFC headroom check bounds frames for all
 /// controlled links in one pass. Flow validation checks table order once per host, and the
 /// service-time pass also finds the longest timer interval for the shared time horizon.
-const PASSES_PER_HOST: usize = 19;
+/// Partition validation reads the stage table without revisiting any generator.
+/// The existing generator index already identifies arrivals without a generator.
+/// The packet, PFC, time and future-work checks share the same resident inventory.
+const PASSES_PER_HOST: usize = 14;

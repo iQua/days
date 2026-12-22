@@ -2,6 +2,7 @@ crate = "days-executor"
 imports = [
   "Proof.Seeded.Witness",
   "Proof.Seeded.Facts",
+  "Proof.Seeded.GuardWitness",
 ]
 checks = [
   { test = "seeded_witness", expect = ["PASS 9 seeded stages"] },
@@ -9,6 +10,13 @@ checks = [
 
 results = [
   "SeededWitness.applies",
+  "SeededGuard.bytes_eq",
+  "SeededGuard.restore_eq",
+  "SeededGuard.partition_eq",
+  "SeededGuardWitness.captured_matrix",
+  "SeededGuardWitness.dispatch_matrix",
+  "SeededGuardWitness.combine_matrix",
+  "SeededGuardWitness.uneven_refused",
   "SeededWitness.heap_unbounded",
   "SeededProof.bytes_refines",
   "SeededProof.received_refines",

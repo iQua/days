@@ -15,8 +15,8 @@ abbrev Sources (S E : Type) :=
 
 def path (f : FlowDescriptor) (k : PacketKind) : List LinkId :=
   match k with
-  | .Data | .TcpData _ | .RoceData _ => f.route.val
-  | .RocePacingTimer | .StageNotify => []
+  | .Data | .TcpData _ | .RoceData _ | .SwiftData _ => f.route.val
+  | .RocePacingTimer | .StageNotify | .SwiftPacingTimer | .SwiftDrainTimer => []
   | _ => f.reverse_route.val
 
 private theorem route_path (f : FlowDescriptor) (k : PacketKind) :

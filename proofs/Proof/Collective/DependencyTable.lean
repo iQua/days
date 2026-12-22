@@ -182,7 +182,7 @@ theorem coll_ok_of (r : GroupRow)
     ((Nat.mul_le_mul hsmall hsmall).trans (le_trans (by decide) usize_ge)), hspec, ?_, hhosts, ha,
     fun _ => hpairs, hadm.2.2.2.2.2.2.2.1, fun h => by rw [h] at hstd; contradiction,
     fun _ h => by rw [h] at hstd; contradiction, fun h => by rw [h] at hstd; contradiction,
-    fun h => by rw [h] at hstd; contradiction⟩
+    fun h => by rw [h] at hstd; contradiction, fun h => by rw [h] at hstd; contradiction⟩
   rw [hspec]
   exact identity_agrees _ _ _ hch _ rfl rfl
 

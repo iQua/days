@@ -72,9 +72,9 @@ fn service_rechecks_the_gate_and_keeps_original_round_robin_positions() {
         NodeId(2),
         &q,
         &sets,
-        || -> Option<&PfcClassOrder> { panic!("unpaused service consulted the index") },
-        packet,
-        flow,
+        None::<&PfcClassOrder>,
+        |_| panic!("unpaused service read a packet"),
+        |_, _| panic!("unpaused service read a class"),
     )
     .unwrap();
     assert_eq!((open, reads), (Some((0, PayloadId(12))), 0));
@@ -83,9 +83,9 @@ fn service_rechecks_the_gate_and_keeps_original_round_robin_positions() {
         NodeId(2),
         &q,
         &sets,
-        || None::<&PfcClassOrder>,
+        None::<&PfcClassOrder>,
         packet,
-        flow,
+        |_, kind| Ok(usize::from(f.packet_priority(kind))),
     )
     .unwrap();
     assert_eq!((hit, reads), (Some((1, PayloadId(8))), 2));

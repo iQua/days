@@ -533,6 +533,7 @@ def Completing (s : image.CollectiveStageIdentity) : Prop :=
   | .HierarchicalAllReduce =>
     let g := s.channel.val % 65536
     s.phase = .AllGather ∧ 0 < g ∧ s.step.val + 2 = g + s.group_size.val / g
+  | .NvlsAllReduce => s.phase = .Broadcast
   | .AllToAll | .SendRecv | .TreeAllReduce | .Broadcast => True
 
 open scoped Classical in
@@ -668,6 +669,7 @@ image. A ring starts once per channel, a pair once per message. -/
 theorem ordinary_entry_refines (s : image.CollectiveStageIdentity) :
     validate.trees.ordinary_entry s = ok (decide (
       s.algorithm = .AllToAll ∨ s.algorithm = .SendRecv ∨
+      (s.algorithm = .NvlsAllReduce ∧ s.phase = .Reduce) ∨
       (s.step.val = 1 ∧ (s.algorithm = .Broadcast ∨ s.algorithm = .AllGather ∨ s.algorithm = .ReduceScatter ∨
         s.algorithm = .RecursiveAllGather ∨
         (s.algorithm = .RingAllReduce ∨ s.algorithm = .HierarchicalAllReduce ∨ s.algorithm = .RecursiveReduceScatter ∨

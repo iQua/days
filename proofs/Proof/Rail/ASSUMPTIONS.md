@@ -125,11 +125,21 @@ addresses and ports, `verifyFabric` and `computeFlowRoutes`.
   `computeFlowRoutes_spectrumX_iff` states that `computeFlowRoutes` succeeds
   exactly when `Fabric.routes` does. Every stored flow then has the hops of the
   specification's data and feedback links.
+- **Logged rows.** [GuardRows.lean](GuardRows.lean) covers the verdict on a run
+  whose routed flows join different hosts, as in every scenario that Days
+  compiles. `checkRows_spectrumX_iff`: `checkRows` accepts a log exactly when
+  `Fabric.routes` succeeds, start row `k` of each payload carries link `k` of its
+  flow's route, the start rows are well formed, and `settle` accepts.
+  `checkRoutes_spectrumX_iff`: `checkRoutes` accepts the flow and link tables
+  exactly when every flow row lists the link IDs of the specification's routes
+  and `joinLinks` accepts. `settle` and `joinLinks` are described in the
+  [Shortest assumptions](../Shortest/ASSUMPTIONS.md).
 - **Recorded remainder.** `verifyFabric` does not check the 32-bit bound, which
-  `Config.accept` does. The comparison of each logged row with the stored routes
-  (`checkRoutes`, `checkRows`) is not restated.
+  `Config.accept` does. `settle` and `joinLinks` are not restated.
 - **Evidence.** [GuardWitness.lean](GuardWitness.lean) holds the manifest of the
   committed CI certificate `ecmp_rail_multi_compiled_executor_accept` and
   derives all five flows' hops in both directions through the bridge. A changed
-  PSW and a non-GPU endpoint are refused. `./proofs/mutate-bridges.sh ecmp`
+  PSW and a non-GPU endpoint are refused. `rail_multi_rows_follow` shows that all
+  72 start rows of that log meet the route condition. Sending one packet over the
+  other PSW makes every log with those start rows refused. `./proofs/mutate-bridges.sh ecmp`
   reverses the checker's PSW order.
