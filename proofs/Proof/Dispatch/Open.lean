@@ -115,7 +115,7 @@ structure Open (m : Machine r) (t : Tables r.d r.image) : Prop where
     Wiring.Covered r.image r.net (pathsOf r.values.chosen) (HostArm.Known r.During)
   listed : Listed r.image r.values.identity
   accepted : Accepted r
-  tokens : r.Tokens
+  tokens : Loaded r
   /-- No stage has a TCP sender, a limit of the present arms. A compute stage has a constant source. -/
   staffed : Staffed r.net
   packetArrival : Arriving r

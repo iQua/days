@@ -242,11 +242,10 @@ nine handler bodies for a run without HPCC, spraying and Swift
   data of a flow starts at its sender's host.
   `Assembly.retransmission` ([TimeoutOpen.lean](TimeoutOpen.lean)) is this arm in the
   form of `Open.timeout`. `Timing` lists what it still needs.
-  It is proved for the runs of `First` ([Accepted.lean](Accepted.lean)): no HPCC,
-  no spraying and no Swift. `flat_retransmission` is the same arm for the runs of
-  `Flat` ([Flat.lean](Flat.lean)), which may have HPCC. It asks that a run with HPCC
-  has no selective records (`apart`; `validate_hpcc_state` refuses such an image), and
-  that each timer token is loaded at the start (`Loaded`). In such a run the hosts are in one table (`HostStore::Table`).
+  It is proved for the runs of `Flat` ([Flat.lean](Flat.lean)): no spraying and no
+  Swift, with or without HPCC. A run with HPCC has no selective records (`apart`;
+  `validate_hpcc_state` refuses such an image). Each timer token is loaded at the start
+  (`Loaded`, from `Launch.tokens`). In such a run the hosts are in one table (`HostStore::Table`).
   This is a fact of the run (`Still.form`): each write of a host keeps the form of
   the store together with the stage indices (`layout`).
   **Open:** TCP timers in runs with spraying or Swift.
@@ -1418,11 +1417,10 @@ nine handler bodies for a run without HPCC, spraying and Swift
    shipped driver and `Lawful` for all arms together. All arms use one
    invariant, one timer buffer and one `choice`. [Open.lean](Open.lean) puts in
    all nine arms (`bodies`). `switch_tx_ready` ([SwitchOpen.lean](SwitchOpen.lean))
-   holds for the runs without HPCC, `switch_remote_arrival` for those without
-   HPCC and spraying. `host_packet_arrival` and `host_remote_arrival` hold for
-   the runs of `Flat`, with HPCC on or off. `host_retransmission_timeout` and
-   `host_pacing_timer` hold for the runs of `First` there, and `flat_retransmission`
-   and `flat_pacing` prove them for `Flat`. `Open` has the
+   holds for every run, `switch_remote_arrival` for the runs without
+   HPCC and spraying. `host_packet_arrival`, `host_remote_arrival`,
+   `host_retransmission_timeout` and `host_pacing_timer` hold for the runs of `Flat`,
+   with HPCC on or off. `Open` has the
    premises that the arms still have. `Remote`
    ([RemoteOpen.lean](RemoteOpen.lean)) has those of the remote arrival at a
    host. What remains besides them:

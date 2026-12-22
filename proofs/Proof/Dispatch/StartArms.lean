@@ -105,11 +105,11 @@ theorem Launch.rooted {claimed : List (Nat × Nat × Nat)} (linking : Linking l.
 theorem frame_fits (im : Image) (flow : event.FlowId) (h : DaysExecutor.PfcHeader) : Edges.Fits im ⟨64#u64, flow, .pfc h, none⟩ :=
   ⟨fun _ is => by simp at is, trivial⟩
 
-/-- **The run starts with the token of each queue pair**, for `Setting.Tokens`. -/
+/-- **The run starts with the token of each queue pair**, for `Open.tokens`. An HPCC
+    token needs a run with HPCC. -/
 theorem Launch.tokens {mode : scalar.ObservationMode} (start : Starts l.im mode l.x) (fits : l.fits = Edges.Fits l.im)
-    (plain : ∀ d ∈ l.im.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.kind = .RocePacingTimer) (p : Nat)
-    (token : (l.setting.image.packetIdentity p).kind = .rocePacingTimer) :
-    ∃ u, l.setting.values.loaded p = some u ∧ u.2.kind = .RocePacingTimer :=
+    (plain : ∀ d ∈ l.im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token l.HPCC d.kind) :
+    Loaded l.setting := fun p token =>
   start.tokens (fun t made is => by have := (show Edges.Fits l.im t from fits ▸ made).2; simp only [is] at this) plain p token
 
 end DispatchProof.Start
