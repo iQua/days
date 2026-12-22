@@ -1146,7 +1146,7 @@ trait ScalarDispatch {
         &mut self,
         node: NodeDescriptor,
         handler: TransitionHandler,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError>;
     fn take_timers_into(&mut self, timers: &mut Vec<SupersededTimer>);
@@ -1167,16 +1167,16 @@ impl<const HPCC: bool, const SPRAY: bool, const SWIFT: bool> ScalarDispatch
         &mut self,
         node: NodeDescriptor,
         handler: TransitionHandler,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         children.clear();
         if SWIFT {
             self.0
-                .dispatch_swift_selected(node, handler, event, children)
+                .dispatch_swift_selected(node, handler, parent, children)
         } else {
             self.0
-                .dispatch_selected::<HPCC, SPRAY>(node, handler, event, children, None)
+                .dispatch_selected::<HPCC, SPRAY>(node, handler, parent, children, None)
         }
     }
 
@@ -1565,15 +1565,15 @@ impl HostStore {
         state_slot: usize,
         generator_position: usize,
     ) -> Option<&crate::swift::SwiftScaleTable> {
-        match self {
-            Self::LocalSwift(swift) if state_slot == 0 => {
-                swift.tables.get(generator_position)?.as_ref()
+        let tables = match self {
+            Self::LocalSwift(host) if state_slot == 0 => &host.tables,
+            Self::TableSwift(hosts) if state_slot < hosts.swift_tables.len() => {
+                &hosts.swift_tables[state_slot]
             }
-            Self::TableSwift(swift) => swift
-                .swift_tables
-                .get(state_slot)?
-                .get(generator_position)?
-                .as_ref(),
+            _ => return None,
+        };
+        match tables.get(generator_position) {
+            Some(Some(table)) => Some(table),
             _ => None,
         }
     }
@@ -1582,11 +1582,9 @@ impl HostStore {
     fn swift_positions(&self, state_slot: usize) -> &[usize] {
         match self {
             Self::LocalSwift(swift) if state_slot == 0 => &swift.positions,
-            Self::TableSwift(swift) => swift
-                .swift_positions
-                .get(state_slot)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]),
+            Self::TableSwift(swift) if state_slot < swift.swift_positions.len() => {
+                &swift.swift_positions[state_slot]
+            }
             _ => &[],
         }
     }
@@ -2966,32 +2964,32 @@ impl<'image> TransitionState<'image> {
         &mut self,
         node: NodeDescriptor,
         handler: TransitionHandler,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         if node.kind == NodeKind::Host {
-            match event.kind {
+            match parent.kind {
                 EventKind::TxReady => {
                     let start = children.len();
-                    self.dispatch_selected::<false, false>(node, handler, event, children, None)?;
+                    self.dispatch_selected::<false, false>(node, handler, parent, children, None)?;
                     if let Some(first) = children.get(start) {
-                        self.stamp_swift_tx_ready(node.id, first.payload, event.key.time_ns)?;
+                        self.stamp_swift_tx_ready(node.id, first.payload, parent.key.time_ns)?;
                     }
                     return Ok(());
                 }
                 EventKind::RemoteArrival => {
-                    let packet = self.packet(event.payload)?;
+                    let packet = self.packet(parent.payload)?;
                     match packet.kind {
                         PacketKind::SwiftData(header) => {
                             self.stage_probe.note_dispatch();
                             return self
-                                .host_swift_data_arrival(node, event, packet, header, children);
+                                .host_swift_data_arrival(node, parent, packet, header, children);
                         }
                         PacketKind::SwiftAck(header) => {
                             self.stage_probe.note_dispatch();
                             return self.host_swift_feedback_arrival(
                                 node,
-                                event,
+                                parent,
                                 packet,
                                 crate::SwiftFeedbackKind::Ack,
                                 header,
@@ -3002,7 +3000,7 @@ impl<'image> TransitionState<'image> {
                             self.stage_probe.note_dispatch();
                             return self.host_swift_feedback_arrival(
                                 node,
-                                event,
+                                parent,
                                 packet,
                                 crate::SwiftFeedbackKind::Nack,
                                 header,
@@ -3013,7 +3011,7 @@ impl<'image> TransitionState<'image> {
                             self.stage_probe.note_dispatch();
                             return self.host_swift_feedback_arrival(
                                 node,
-                                event,
+                                parent,
                                 packet,
                                 crate::SwiftFeedbackKind::ResourceNack,
                                 header,
@@ -3023,48 +3021,53 @@ impl<'image> TransitionState<'image> {
                         PacketKind::Pfc(header) => {
                             let was_paused = self.host_pfc_class_paused(node, header.priority)?;
                             self.dispatch_selected::<false, false>(
-                                node, handler, event, children, None,
+                                node, handler, parent, children, None,
                             )?;
                             if was_paused && !self.host_pfc_class_paused(node, header.priority)? {
-                                self.host_swift_resume_pfc(node, event, header.priority, children)?;
+                                self.host_swift_resume_pfc(
+                                    node,
+                                    parent,
+                                    header.priority,
+                                    children,
+                                )?;
                             }
                             return Ok(());
                         }
                         PacketKind::CreditReturn(_) => {
                             self.dispatch_selected::<false, false>(
-                                node, handler, event, children, None,
+                                node, handler, parent, children, None,
                             )?;
-                            return self.host_swift_resume_credit(node, event, children);
+                            return self.host_swift_resume_credit(node, parent, children);
                         }
                         _ => {}
                     }
                 }
                 EventKind::PacingTimer => {
-                    let packet = self.packet(event.payload)?;
+                    let packet = self.packet(parent.payload)?;
                     match packet.kind {
                         PacketKind::SwiftPacingTimer => {
                             self.stage_probe.note_dispatch();
-                            return self.host_swift_pacing_timer(node, event, packet, children);
+                            return self.host_swift_pacing_timer(node, parent, packet, children);
                         }
                         PacketKind::SwiftDrainTimer => {
                             self.stage_probe.note_dispatch();
-                            return self.host_swift_drain_timer(node, event, packet, children);
+                            return self.host_swift_drain_timer(node, parent, packet, children);
                         }
                         _ => {}
                     }
                 }
                 EventKind::RetransmissionTimeout
-                    if self.packets.get(&event.payload).is_some_and(|resident| {
+                    if self.packets.get(&parent.payload).is_some_and(|resident| {
                         matches!(resident.descriptor.kind, PacketKind::SwiftPacingTimer)
                     }) =>
                 {
                     self.stage_probe.note_dispatch();
-                    return self.host_swift_timeout(node, event, children);
+                    return self.host_swift_timeout(node, parent, children);
                 }
                 _ => {}
             }
         }
-        self.dispatch_selected::<false, false>(node, handler, event, children, None)
+        self.dispatch_selected::<false, false>(node, handler, parent, children, None)
     }
 
     fn insert_child(
@@ -3633,9 +3636,17 @@ impl<'image> TransitionState<'image> {
         &self,
         node: NodeDescriptor,
         position: usize,
-    ) -> Result<Option<crate::swift::SwiftScaleTable>, ExecutionError> {
+        sender: &crate::SwiftGenerator,
+    ) -> Result<crate::swift::SwiftScaleTable, ExecutionError> {
         let slot = self.local_state_slot(node)?;
-        Ok(self.hosts.swift_table(slot, position).copied())
+        match self.hosts.swift_table(slot, position) {
+            Some(table) => Ok(*table),
+            None => Ok(crate::swift::build_scale_table(
+                sender.min_cwnd_q16,
+                sender.max_cwnd_packets * crate::swift::SWIFT_Q16,
+                sender.flow_scale_ns,
+            )),
+        }
     }
 
     fn swift_generator_positions(
