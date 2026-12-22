@@ -545,7 +545,7 @@ nine handler bodies for a run without HPCC, spraying and Swift
    - `Siblings`: `same_transmission_siblings` calls `one_transmission` with the
      packet's route or its decoded path (`Way`).
    - `Decodes`: `validate_live_packet_choices` decoded the choice of each
-     waiting packet of a sprayed flow.
+     packet of a sprayed flow that waits or arrives over a link at the start.
    - `Tabled`: `live_int_is_sorted`, `live_int_matches` and the length check of
      each table of HPCC telemetry records.
    - `Asked` finds the selective record of a flow with the engine's
@@ -672,7 +672,10 @@ nine handler bodies for a run without HPCC, spraying and Swift
      that carried it. `Stores`: the call changes no stored identity, makes
      new ids with its own counter and with a size that `fits`, and keeps
      the image. It keeps the chosen path of a stored packet. A packet that
-     joins a queue may use links and has its path. Records change only at
+     joins a queue may use links and has its path. What a call sends over a
+     link waited in its queue, or it is a stage message or a control frame.
+     So a data or feedback packet that arrives over a link has its path
+     (`InRun.arrived`), also with spraying. Records change only at
      this LP or where the call sends. [Facts.lean](Facts.lean) says what
      is read from a Rust state (`reads`) and proves `Stores` for a call
      that creates no packet and queues none (`stores`).

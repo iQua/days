@@ -113,6 +113,7 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
     (start.waits h owned p.one p.stands outside positions.served choices) ids marks
     (fun e me comes => start.live positions me (comes.elim .inl .inr)) (start.carries h p.claims)
     (fun b mem => ⟨p.lanes.begins h tabled decoded b mem, h.paces p.claims b mem⟩) (fun m declared p' some' => ?_) (fun e me => (residual.marks.1 e me).1)
+    (fun b mem is => ?_)
   · rw [h.events]
     exact List.map_congr_left fun e me => by simp [project, bit e me]
   · intro p' held
@@ -125,6 +126,9 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
     exact ⟨⟨q, mq, facts⟩, fun n ends => facts ▸ p.fit.edged p.sequenced mq (by rw [← ends, ← facts]; rfl)⟩
   · obtain ⟨q, mq, id, _⟩ := start.recorded p.tables some'
     exact ⟨id ▸ h.below owned p.one positions mq, start.unrecorded h p.claims p.tables p.packets some'⟩
+  · rw [h.events] at mem
+    obtain ⟨e, me, rfl⟩ := List.mem_map.mp mem
+    exact start.arrived positions choices me (kind_injective is)
 
 /-! ## The run of the model image -/
 

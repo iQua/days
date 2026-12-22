@@ -671,6 +671,17 @@ theorem Serves.old (call : Serves image port h n a mark (s.localState n) seq row
   · exact here
   · rw [none] at some'; cases some'
 
+/-- **What the arm sends over a link**: a packet that waited, or a frame outside the service lane. -/
+theorem Serves.flies (call : Serves image port h n a mark (s.localState n) seq rows req r) :
+    ∀ c ∈ r.children, c.kind = .remoteArrival → c.payload ∈ (s.localState n).serviceQueue ∨
+      (image.packetIdentity c.payload).kind.deliveryLane ≠ some .service := by
+  intro c mem is
+  rcases call.origins c.payload (.inr ⟨c, mem, .inl is, rfl⟩) with here | ⟨x, framed', sent, eq⟩
+  · exact .inl here
+  · obtain ⟨_, _, _, ⟨none, _⟩ | ⟨_, _, _, _, _, _, _, _, _, _, _, frame, control, _⟩⟩ := call.shape
+    · rw [none] at sent; cases sent
+    · exact .inr (eq ▸ (control x (Option.mem_def.mpr (frame.trans framed'))).lane)
+
 /-- **The control frame is the only packet that the arm creates.** Its id comes
     from the LP's counter. -/
 theorem Serves.issues {next : Counter (family R)} (issued : Issued image next s)

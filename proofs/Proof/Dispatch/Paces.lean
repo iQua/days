@@ -476,7 +476,7 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
           (by rw [named]; change kindOf _ = _; rw [notice']; rfl) (by rw [named, flow]) (by rw [flow, ← still.image]; exact look)
         have target' : r.event.target.val = f.target.val := by rw [target, aim]
         have here : (descriptor n).id = a.target.val := congrArg (fun i : event.NodeId => i.val) owner
-        refine ⟨?_, ?_, ?_, ?_, only'⟩
+        refine ⟨by rw [named]; change kindOf _ = _; rw [notice']; rfl, ?_, ?_, ?_, ?_, only'⟩
         · rw [target', ← here]; exact W.away
         · rw [target']; exact W.peer
         · obtain ⟨ch, declared, source, aims, sort, lane, delay⟩ := W.channel

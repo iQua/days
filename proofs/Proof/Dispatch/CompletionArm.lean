@@ -430,9 +430,12 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
           (fun p => .inl (congrFun E.content p)) (fun c inside came => absurd came fun came => by
             have idle := (body.shape.2.2.2.2.2 c inside).1
             rcases came with came | came <;> rw [idle] at came <;> cases came)
-          fun c inside timer => by
+          (fun c inside timer => by
             have idle := (body.shape.2.2.2.2.2 c inside).1
-            rw [timer.1] at idle; cases idle) moves⟩
+            rw [timer.1] at idle; cases idle)
+          fun c inside kind => by
+            have idle := (body.shape.2.2.2.2.2 c inside).1
+            rw [kind] at idle; cases idle) moves⟩
     · exact sound.step wf.1 ids mem live.1 owner
         (Completes.effects oracle body before).wire body.keeps
     · exact ticking.step wf.1 mem live.1 (least_first live)

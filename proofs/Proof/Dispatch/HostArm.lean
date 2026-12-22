@@ -455,7 +455,8 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
           ((congrArg (fun t => t.val) F.timers).trans sync.valid.1)
           (stores (run.still trace) F.net quiet (.of F.net F.choices) real'.store T.same grows
             (fun p waits => body.old p (.inl (List.mem_append_left _ waits))) records
-            (fun p => .inl (congrFun T.content p)) alive fun c inside timer => body.untimed c inside timer.1) moves⟩
+            (fun p => .inl (congrFun T.content p)) alive (fun c inside timer => body.untimed c inside timer.1)
+            fun c inside kind => body.old _ (.inr ⟨c, inside, .inl kind, rfl⟩)) moves⟩
       · intro r inside; exact fine r (F.switches ▸ inside)
       · exact sound.step wf.1 ids mem live.1 owner wire.wire keeps
       · exact ticking.step wf.1 mem live.1 (least_first live) ⟨trivial, trivial, body.later⟩

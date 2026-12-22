@@ -66,6 +66,7 @@ structure Join.Leaves (j : Join) (image : SimulationImage (family R)) (a : Raw) 
   plain : r.marked = false
   gone : j.stays = false
   books : Books image (wire a false)
+  notice : (image.packetIdentity a.payload.val).kind = .stageNotify
   carries : r.event.payload.val = a.payload.val
   away : r.event.target.val ≠ a.target.val
   peer : ∃ m ∈ image.nodes, r.event.target.val = m.id

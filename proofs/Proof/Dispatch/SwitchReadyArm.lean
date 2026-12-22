@@ -568,7 +568,8 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
               exact .inr (.inr (.inr (.inl (unissued mod div.ge))))
             · exact .inl (T.content new)
           sends := alive
-          carries := fun c inside timer => absurd timer.1 (body.untimed c inside) }
+          carries := fun c inside timer => absurd timer.1 (body.untimed c inside)
+          flies := body.flies }
       rw [rest']
       refine ⟨stateN.range range, real', ?_, ?_, on', ?_, issued', lining.step lined',
         stays body (started.trans counter) batch marked
