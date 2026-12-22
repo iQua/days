@@ -406,6 +406,28 @@ theorem looked {α : Type} {v : alloc.vec.Vec α} {i : Usize} {a : α}
   · simp [alloc.vec.Vec.index_slice_index, alloc.vec.Vec.index_usize,
       alloc.vec.Vec.getElem?_Nat_eq, List.getElem?_eq_none (Nat.not_lt.mp h)] at run
 
+/-- The rate of the link behind a port, as `TransitionState::link` finds it. -/
+def rateOf (net : image.SimulationImage) (link : Option event.LinkId) : U64 :=
+  match link with
+  | none => 0#u64
+  | some id => match (scalar.indexed_lookup
+      scalar.TransitionState.link.closure.Insts.CoreOpsFunctionFnTupleShared2LinkDescriptorBool
+      (alloc.vec.Vec.deref net.links) id id).match with
+    | .ok (some found) => found.rate_bps
+    | _ => 0#u64
+
+theorem linked {x : Rust} {id : event.LinkId} {found : image.LinkDescriptor}
+    (run : scalar.TransitionState.link x id = ok (.Ok found)) :
+    rateOf x.image (some id) = found.rate_bps := by
+  unfold scalar.TransitionState.link at run
+  obtain ⟨o, look, run⟩ := bound run
+  cases o with
+  | none => simp [core.option.Option.ok_or] at run
+  | some d =>
+    simp only [core.option.Option.ok_or] at run
+    cases same run
+    simp only [rateOf, look, Result.match.ok]
+
 /-- The control part of `switch_completion`. The extracted function repeats
     this text per discipline; `decided` checks each copy against it. -/
 def choice (x : Rust) (node : image.NodeDescriptor) (state_slot queue_slot : Usize)
@@ -473,14 +495,14 @@ structure Answer (x : Rust) (node : image.NodeDescriptor) (q : image.SwitchQueue
 theorem choice_answer {x : Rust} {node : image.NodeDescriptor} {at' slot : Usize}
     {q : image.SwitchQueueState} {rate : U64} {c : scalar.switch.SwitchCompletion}
     (run : choice x node at' slot q rate = ok (.Ok c)) :
-    c.state_slot = at' ∧ c.queue_slot = slot ∧ Answer x node q c := by
+    c.state_slot = at' ∧ c.queue_slot = slot ∧ c.rate_bps = rate ∧ Answer x node q c := by
   unfold choice at run
   cases control : q.pfc with
   | none =>
     simp only [control, alloc.collections.vec_deque.VecDeque.front, bind_ok] at run
     cases first : q.queue.contents.head? <;>
       simp only [first, core.option.OptionShared0T.copied, bind_ok] at run <;>
-      cases same run <;> exact ⟨rfl, rfl, by simp [first], by simp [control], by simp [control]⟩
+      cases same run <;> exact ⟨rfl, rfl, rfl, by simp [first], by simp [control], by simp [control]⟩
   | some ctl =>
   cases ctl with
   | Pfc pfc =>
@@ -499,7 +521,7 @@ theorem choice_answer {x : Rust} {node : image.NodeDescriptor} {at' slot : Usize
         scalar.switch.TransitionState.switch_completion.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizePayloadIdPayloadId.call_once]
         at mapped <;> simp [mapped]
     cases same run
-    refine ⟨rfl, rfl, by simp [control], ?_, by simp [control]⟩
+    refine ⟨rfl, rfl, rfl, by simp [control], ?_, by simp [control]⟩
     intro ctl eq
     cases control.symm.trans eq
     exact ⟨first, reads, read, named⟩
@@ -513,7 +535,7 @@ theorem choice_answer {x : Rust} {node : image.NodeDescriptor} {at' slot : Usize
     obtain ⟨cf, again, run⟩ := bound run
     cases same again
     cases same run
-    refine ⟨rfl, rfl, by simp [control], by simp [control], ?_⟩
+    refine ⟨rfl, rfl, rfl, by simp [control], by simp [control], ?_⟩
     intro ctl eq
     cases control.symm.trans eq
     exact read
@@ -525,6 +547,7 @@ theorem decided {x : Rust} {node : image.NodeDescriptor} {payload : event.Payloa
     c.state_slot.val = node.state_slot.val ∧
       ∃ s q, x.switch_states.val[c.state_slot.val]? = some s ∧
         s.queues.val[c.queue_slot.val]? = some q ∧
+        (∀ wfq, q.scheduler = .WeightedFairQueue wfq → c.rate_bps = rateOf x.image q.egress_link) ∧
         Answer x node q c := by
   unfold scalar.switch.TransitionState.switch_completion at run
   obtain ⟨r, look, run⟩ := bound run
@@ -547,7 +570,9 @@ theorem decided {x : Rust} {node : image.NodeDescriptor} {payload : event.Payloa
     · cases same run
     · obtain ⟨_, _, run⟩ := bound run; cases same run
   obtain ⟨queue, readQueue, run⟩ := bound run
-  have placed : ∃ rate, choice x node (UScalar.cast .Usize node.state_slot) slot queue rate = ok (.Ok c) := by
+  have placed : ∃ rate, (∀ wfq, queue.scheduler = .WeightedFairQueue wfq →
+      rate = rateOf x.image queue.egress_link) ∧
+      choice x node (UScalar.cast .Usize node.state_slot) slot queue rate = ok (.Ok c) := by
     obtain ⟨link, kind, capacity, policy, control, waiting, busy, wake⟩ := queue
     cases kind with
     | WeightedFairQueue wfq =>
@@ -555,21 +580,21 @@ theorem decided {x : Rust} {node : image.NodeDescriptor} {payload : event.Payloa
       | none => cases same run
       | some link =>
         change (scalar.TransitionState.link x link >>= _) = _ at run
-        obtain ⟨r, _, run⟩ := bound run
+        obtain ⟨r, found, run⟩ := bound run
         cases r with
         | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
             core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
         | Ok val =>
         obtain ⟨cf, again, run⟩ := bound run
         cases same again
-        exact ⟨val.rate_bps, run⟩
-    | Fifo => exact ⟨_, run⟩
-    | StaticPriority _ => exact ⟨_, run⟩
-    | DeficitRoundRobin _ => exact ⟨_, run⟩
-    | WeightedRoundRobin _ => exact ⟨_, run⟩
-  obtain ⟨rate, run⟩ := placed
-  obtain ⟨atState, atQueue, answer⟩ := choice_answer run
-  refine ⟨by rw [atState]; simp, state, queue, ?_, ?_, answer⟩
+        exact ⟨val.rate_bps, fun _ _ => (linked found).symm, run⟩
+    | Fifo => exact ⟨_, (by intro _ kind; cases kind), run⟩
+    | StaticPriority _ => exact ⟨_, (by intro _ kind; cases kind), run⟩
+    | DeficitRoundRobin _ => exact ⟨_, (by intro _ kind; cases kind), run⟩
+    | WeightedRoundRobin _ => exact ⟨_, (by intro _ kind; cases kind), run⟩
+  obtain ⟨rate, known, run⟩ := placed
+  obtain ⟨atState, atQueue, atRate, answer⟩ := choice_answer run
+  refine ⟨by rw [atState]; simp, state, queue, ?_, ?_, fun w kind => atRate.trans (known w kind), answer⟩
   · rw [atState]; exact looked read
   · rw [atQueue]; exact looked readQueue
 
