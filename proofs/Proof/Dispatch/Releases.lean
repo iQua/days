@@ -1,4 +1,5 @@
 import Proof.Dispatch.StageRelease
+import Proof.Dispatch.StageIndexed
 import Proof.Dispatch.HostSource
 import Proof.Stage.Start
 import Proof.Stage.Progress
@@ -39,9 +40,12 @@ structure Keeps' (sel : Option roce_selective.HostSelectiveRoceState) (b c : Boa
   planned : HostArm.planned c.stages.val = HostArm.planned b.stages.val
   unreleased : Unreleased b.senders.val b.stages.val → Unreleased c.senders.val c.stages.val
   table : c.index.generators_by_flow = b.index.generators_by_flow
+  indexed : ∀ joins, StageIndexed joins b.senders.val.length b.stages.val b.index →
+    StageIndexed joins c.senders.val.length c.stages.val c.index
+  timers : armedIn sel c.senders.val = armedIn sel b.senders.val
 
 theorem Keeps'.refl {sel} (b : Board) : Keeps' sel b b :=
-  ⟨fun _ g at' idle => ⟨g, at', rfl, idle⟩, id, rfl, rfl, id, rfl⟩
+  ⟨fun _ g at' idle => ⟨g, at', rfl, idle⟩, id, rfl, rfl, id, rfl, fun _ => id, rfl⟩
 
 theorem Keeps'.trans {sel} {b c d : Board} (one : Keeps' sel b c) (two : Keeps' sel c d) : Keeps' sel b d where
   rests i g at' idle := by
@@ -53,6 +57,21 @@ theorem Keeps'.trans {sel} {b c d : Board} (one : Keeps' sel b c) (two : Keeps' 
   planned := two.planned.trans one.planned
   unreleased := two.unreleased ∘ one.unreleased
   table := two.table.trans one.table
+  indexed joins := two.indexed joins ∘ one.indexed joins
+  timers := two.timers.trans one.timers
+
+/-- A sender with the same armed timer, at its place. -/
+theorem armed_set {sel} {l : List image.FlowGeneratorState} {i : Nat} {g g' : image.FlowGeneratorState} (at' : l[i]? = some g)
+    (flow : g'.flow = g.flow) (timer : armedOf sel g' = armedOf sel g) : armedIn sel (l.set i g') = armedIn sel l := by
+  induction l generalizing i with
+  | nil => simp
+  | cons h t ih =>
+    cases i with
+    | zero => obtain rfl := Option.some.inj at'; simp only [List.set_cons_zero, armedIn, List.filterMap_cons, flow, timer]
+    | succ i =>
+      have := ih (i := i) at'
+      unfold armedIn at this ⊢
+      rw [List.set_cons_succ, List.filterMap_cons, List.filterMap_cons, this]
 
 /-- Two senders with the same fixed part are of the same kind. -/
 theorem tcp_fixed {g g' : image.FlowGeneratorState} (fixed : fixedOf g' = fixedOf g) {t : image.TcpGenerator}
@@ -216,14 +235,14 @@ private theorem paced_kept {sel} {g g' : image.FlowGeneratorState}
     (flow : g'.flow = g.flow) (bytes : g'.bytes_emitted = g.bytes_emitted) (on : ¬Idle g')
     (kind : (∃ r, g.kind = .Roce r ∧ ∃ t b, g'.kind = .Roce { r with pacer := { r.pacer with first_pacing_time_ns := t }, pacer_armed := b }) ∨
       ∃ q, g.kind = .Hpcc q ∧ ∃ t b, g'.kind = .Hpcc { q with pacer := { q.pacer with first_pacing_time_ns := t }, pacer_armed := b }) :
-    fixedOf g' = fixedOf g ∧ (Counted sel g → Counted sel g') := by
+    fixedOf g' = fixedOf g ∧ armedOf sel g' = armedOf sel g ∧ (Counted sel g → Counted sel g') := by
   rcases kind with ⟨r, is, t, b, is'⟩ | ⟨q, is, t, b, is'⟩
-  · refine ⟨by simp only [fixedOf, is, is', flow], fun old => ?_⟩
+  · refine ⟨by simp only [fixedOf, is, is', flow], by simp only [armedOf, is, is', flow, bytes], fun old => ?_⟩
     simp only [Counted, is, is', flow, bytes] at old ⊢
     exact ⟨fun back none' => (old.1 back none').imp (busy on) id, fun s back some' => by
       obtain ⟨total, count, counts⟩ := old.2 s back some'
       exact ⟨total, count, busy on counts.1, counts.2⟩⟩
-  · refine ⟨by simp only [fixedOf, is, is', flow], fun old => ?_⟩
+  · refine ⟨by simp only [fixedOf, is, is', flow], by simp only [armedOf, is, is', bytes], fun old => ?_⟩
     simp only [Counted, is, is', bytes] at old ⊢
     exact old.imp (busy on) id
 
@@ -231,7 +250,7 @@ private theorem paced_kept {sel} {g g' : image.FlowGeneratorState}
 theorem opened_kept {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64} {sel}
     {g : image.FlowGeneratorState} {stage : Option image.CollectiveStage} {seq : U64} {m : Begun}
     (run : opened net node flow now sel g stage seq = some m) :
-    fixedOf m.sender = fixedOf g ∧ (Counted sel g → Counted sel m.sender) ∧ Begins net node flow g seq m := by
+    fixedOf m.sender = fixedOf g ∧ armedOf sel m.sender = armedOf sel g ∧ (Counted sel g → Counted sel m.sender) ∧ Begins net node flow g seq m := by
   unfold opened at run
   simp only [Option.bind_eq_bind] at run
   obtain ⟨opening, opens, run⟩ := Option.bind_eq_some_iff.mp run
@@ -249,7 +268,7 @@ theorem opened_kept {net : image.SimulationImage} {node : event.NodeId} {flow : 
         unfold scalar.stage.opening at opens
         cases kind : g.kind <;> rw [kind] at opens <;> first | exact ⟨_, rfl⟩ | cases same opens
       obtain ⟨c, is⟩ := constant
-      refine ⟨by simp [fixedOf, is], fun _ => by simp [Counted, is], ?_⟩
+      refine ⟨by simp [fixedOf, is], by simp [armedOf, is], fun _ => by simp [Counted, is], ?_⟩
       unfold scalar.stage.Timer.start at start
       obtain ⟨⟨delay, size, kind⟩, which, start⟩ := bound start
       have which : kind = .Data ∨ kind = .StageNotify := by
@@ -312,9 +331,9 @@ theorem opened_kept {net : image.SimulationImage} {node : event.NodeId} {flow : 
           cases arm
           exact ⟨rfl, rfl, rfl, selective_busy _ _ _ (result_some read)⟩
         · cases arm; exact ⟨rfl, rfl, rfl, on1⟩
-      obtain ⟨fixed, counts⟩ := paced_kept (sel := sel) (last.1.trans flow1) (last.2.1.trans bytes1) last.2.2.2
+      obtain ⟨fixed, armed, counts⟩ := paced_kept (sel := sel) (last.1.trans flow1) (last.2.1.trans bytes1) last.2.2.2
         (by rw [last.2.2.1]; exact kinds)
-      exact ⟨fixed, counts, .pace rfl own rfl⟩
+      exact ⟨fixed, armed, counts, .pace rfl own rfl⟩
     · cases run
   · cases run
 
@@ -322,6 +341,7 @@ theorem opened_kept {net : image.SimulationImage} {node : event.NodeId} {flow : 
 theorem Opens.kept {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {m : Begun}
     (one : Opens net node now sel b c m) (sound : Sound b) :
     Keeps' sel b c ∧ Sound c ∧ ∃ g ∈ b.senders.val, Begins net node g.flow g b.next m := by
+  have viewed := fun joins => one.indexed (joins := joins)
   obtain ⟨position, place, stage, waiting, g, cause, ready, at', wait, refresh, take, first, at2, stages, start, senders, next⟩ := one
   obtain ⟨own, keyed⟩ := cause_taken sound.keyed take
   have table := refresh_table refresh
@@ -332,13 +352,14 @@ theorem Opens.kept {net : image.SimulationImage} {node : event.NodeId} {now : U6
   have here : place.val = position.val := sound.sole at2 wait (flow.trans (own _ rfl))
   rw [here] at at2
   obtain rfl := Option.some.inj (at2.symm.trans wait)
-  obtain ⟨fixed, counts, made⟩ := opened_kept start
+  obtain ⟨fixed, armed, counts, made⟩ := opened_kept start
   obtain ⟨inside, value⟩ := List.getElem?_eq_some_iff.mp at2
   obtain ⟨inside', value'⟩ := List.getElem?_eq_some_iff.mp at'
   have list : c.senders.val = b.senders.val.set position.val m.sender := by rw [senders, ← here]; simp
   have records : c.stages.val = b.stages.val.set position.val (some (started stage)) := by rw [stages]; simp
   have K : Keeps' sel b c := by
-    refine ⟨fun i h there idle => ?_, fun all h mem => ?_, ?_, ?_, fun old i h s t there there' off is => ?_, table⟩
+    refine ⟨fun i h there idle => ?_, fun all h mem => ?_, ?_, ?_, fun old i h s t there there' off is => ?_, table, viewed,
+      by rw [list]; exact armed_set at2 (congrArg Prod.fst fixed) armed⟩
     · by_cases eq : position.val = i
       · subst eq
         obtain rfl := Option.some.inj (there.symm.trans at2)

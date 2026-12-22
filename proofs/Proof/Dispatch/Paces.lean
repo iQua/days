@@ -245,7 +245,8 @@ theorem paced {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : Raw} {bef
 /-- A fact about the senders of each host, at one host. -/
 private theorem at_slot {P} {x : Rust} (each : Each P x) {slot : Nat} {s : RustTime.image.HostState}
     (host : (states x.hosts)[slot]? = some s) : P s.generators.val
-      ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val⟩ :=
+      ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val,
+        (indices x.hosts)[slot]?.map fun i => i.index.stage_views⟩ :=
   each.at' (slot := slot) (by unfold senders; rw [List.getElem?_map, host]; rfl)
     (by unfold others; rw [List.getElem?_mapIdx, host]; rfl)
 
@@ -444,7 +445,7 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
     have numbered := T.numbered owner low
     obtain ⟨apart', booked⟩ := apart books
     have meets : ∀ q ∈ ms.filterMap Begun.packet, Edges.Fits net (factsOf q) := fun q new =>
-      start_fits timers still stateAt (numbered q new).2.2.2.1 (T.computes q new)
+      start_fits timers still stateAt (T.begets q new)
     refine ⟨_, _, _, fun p inside f now => ?_, stage_turn (SPRAY := false) (sentBits := sentBits) T owner low older apart' booked stored deferred ?_ ?_,
       T.does index rfl rfl rfl rfl rfl, T.renewed rfl⟩
     · obtain ⟨q, new, rfl⟩ := List.mem_map.mp (show p ∈ (ms.filterMap Begun.packet).map (·.id.val) by simpa [Born.ids] using inside)

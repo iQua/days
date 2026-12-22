@@ -37,12 +37,14 @@ noncomputable def first (c : Containers HeapT M A) (d : Driver A State Y) (sides
   x := x
   log := log
 
-/-- **What the validator checked**, beside `Passed`. The last four fields are the limits of the
+/-- **What the validator checked**, beside `Passed`. `separate` is about the pairs with selective
+    records. The last four fields are the limits of the
     first theorem: no Swift, no spraying, no HPCC token, and no stage with a TCP sender. -/
 structure Approved (im : Image) (via : Wiring.Choices) : Prop extends Passed im via where
   bound : Bound im
   paced : Paced im
   flowing : Flowing im
+  separate : Edges.Separate im
   swift : HostArm.Swiftless im
   unsprayed : im.spray = none
   ticks : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.kind = .RocePacingTimer
@@ -56,18 +58,10 @@ open HostArm
 /-- **What the arms do not prove yet.** Each field is a premise of one arm in
     [Open.lean](Open.lean), and goes away with the proof that it names. -/
 structure Owed (r : Setting HeapT M A Y) : Prop where
-  /-- `Remote`: no host has a stage when a packet arrives. -/
-  unstaged : ∀ {x s}, r.During x s → ∀ h ∈ states x.hosts, ∀ o ∈ h.stages.val, o = none
-  /-- `Remote`: Go-back-N feedback reaches a pair without a selective record. -/
-  bare : ∀ {x s}, r.During x s → ∀ b ∈ s.pending, Arrives b → ∀ {e header nack}, packets x b.payload = some e →
-    Says e.descriptor.kind header nack → ∀ n ∈ r.image.nodes, n.id = b.target →
-      ∀ {h}, (states x.hosts)[n.stateSlot]? = some h → Bare h.roce_selective e.descriptor.flow
-  /-- `Remote`: a new packet meets the channel check of the validator. -/
-  sized : ∀ {x y s n a old out}, r.During x s →
-    Call r.d r.image r.values.marks r.facts.timers x y s n .HostRemoteArrival a old out →
-    ∀ p t, r.facts.identity y p = some t → ¬Below r.image r.facts.counter s p → r.fits t
-  /-- `Clocking`: a new stage notice belongs to a stage of a collective. -/
-  noticed : ∀ u, r.fits u → u.kind = .stageNotify → Noticed r.net u.flow
+  /-- `Remote`: no host that a TCP packet reaches has a stage. -/
+  unstaged : TcpUnstaged r.image r.During
+  /-- `Remote`: the flow table of a host finds the receiver of a TCP packet. -/
+  heard : TcpHeard r.During
 
 end
 
@@ -105,14 +99,14 @@ theorem Approved.arms (p : Approved im (pathsOf (first c d sides im x log).setti
     tokens := fun q token => Launch.tokens (l := first c d sides im x log) start rfl p.ticks q token
     staffed := staging.staffed p.tcpless
     packetArrival := ⟨plain, p.toPassed.nonempty p.toPassed.single p.bound, fun _ fits => fits⟩
-    remoteArrival := ⟨plain, runImage_armed, p.bound.controlled, owed.unstaged, Edges.bounded, owed.bare, owed.sized,
-      fun _ fits => fits⟩
+    remoteArrival := ⟨plain, runImage_armed, p.bound.controlled, owed.unstaged, owed.heard, p.separate, staging.timers,
+      fun _ => Iff.rfl⟩
     switchReady := ⟨rfl, by change im.spray.isSome = false; rw [p.unsprayed]; rfl, rfl, frame_fits im⟩
     switchArrival := ⟨rfl, p.flowing.classed, Launch.rooted (l := first c d sides im x log) linking⟩
     timeout := ⟨plain, fun _ fits => fits⟩
     pacing := ⟨plain, Launch.ways (l := first c d sides im x log) p.toPassed o.tabled channels
       (Passed.formed (l := first c d sides im x log) p.toPassed start o).1.1
-      (Passed.facts (l := first c d sides im x log) p.toPassed start o) staging start owed.noticed, staging.timers, fun _ fits => fits⟩ }
+      (Passed.facts (l := first c d sides im x log) p.toPassed start o) staging start (fun _ fits => fits.noticed), staging.timers, fun _ fits => fits⟩ }
 
 /-- **The run of the shipped driver**, for an accepted image without HPCC, spraying and Swift. -/
 theorem first_run (p : Approved im (pathsOf (first c d sides im x log).setting.values.chosen))

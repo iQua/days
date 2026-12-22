@@ -1,5 +1,5 @@
 import Proof.Dispatch.StageIndex
-import Proof.Dispatch.StageLaws
+import Proof.Dispatch.StageRelease
 import Proof.Stage.Index
 
 /-! # The calls that keep the stage index in agreement
@@ -7,9 +7,8 @@ import Proof.Stage.Index
 Three calls write stage records: a delivery counts bytes (`record_inbound_progress`), a completion
 counts a local parent (`complete_local_successors`), and a start sets the flag of a stage
 (`Opens`). Each writes one record and then the membership of that record in the set, so
-`StageIndexed` holds after each of them. From it follow what the index names (`waiters_named`), at
-which stages a stage message counts (`counted_stage`), and that a search returns the first stage of
-the table that can start (`ready_first`). -/
+`StageIndexed` holds after each of them. From it follows that a search returns the first stage
+of the table that can start (`ready_first`). `StageNamed.lean` says which stages the index names. -/
 
 namespace DispatchProof.HostArm
 
@@ -24,7 +23,7 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 /-- The fixed part of the records gives the stages that wait. -/
 theorem named_planned {joins : Slice event.FlowId} {side : image.StageDependencies → image.StagePredecessors} {stages stages' : Records} (blind : ∀ s, side (plannedOf s).dependencies = side s.dependencies)
     (same' : planned stages' = planned stages) (count : Nat) (flow : event.FlowId) :
-    named joins side stages' count flow = named joins side stages count flow := by
+    awaiting joins side stages' count flow = awaiting joins side stages count flow := by
   have parts : ∀ (l : Records) (p : Nat), (l[p]?.join).elim [] (fun s => parents joins (side s.dependencies)) =
       ((planned l)[p]?.join).elim [] fun s => parents joins (side s.dependencies) := by
     intro l p
@@ -167,7 +166,7 @@ theorem counted_indexed {joins : Slice event.FlowId} {gens gens' : stage_index.P
 /-! ## A completion -/
 
 /-- What `complete_stage` writes. -/
-theorem completed_stage {stage : Option image.CollectiveStage} {flow completed : event.FlowId}
+theorem completed_record {stage : Option image.CollectiveStage} {flow completed : event.FlowId}
     {completion : scalar.CompletionSignal} {cause : scalar.PendingCollectiveProgress} {next : image.CollectiveStage}
     (run : scalar.complete_stage stage flow completed completion = ok (some (cause, next))) :
     ∃ s n, stage = some s ∧ next = { s with dependencies := { s.dependencies with local_completed := n } } := by
@@ -236,7 +235,7 @@ theorem completed_indexed {joins : Slice event.FlowId} {gens gens' : stage_index
         obtain ⟨_, refresh, write⟩ := bound write
         cases same write
         obtain ⟨items, rfl⟩ := stage_set set
-        obtain ⟨s, n, rfl, rfl⟩ := completed_stage complete
+        obtain ⟨s, n, rfl, rfl⟩ := completed_record complete
         have was := stage_read look
         simp only [uncurry] at run5
         obtain ⟨_, _, run6⟩ := bound run5
@@ -315,96 +314,6 @@ theorem Openings.indexed {joins : Slice event.FlowId} {net : image.SimulationIma
   | more one _ ih => exact ih (one.indexed old)
 
 /-! ## What the index then says -/
-
-/-- **The index names exactly the stages that wait for the flow.** -/
-theorem waiters_named {joins : Slice event.FlowId} {count : Nat} {stages : Records} {index : stage_index.HostStageIndex}
-    {flow : event.FlowId} {r} (old : StageIndexed joins count stages index)
-    (run : stage_index.HostStageIndex.inbound_successors_of index flow = ok r) :
-    waiters index flow = named joins (·.inbound) stages count flow := by
-  unfold waiters
-  rw [run]
-  unfold stage_index.HostStageIndex.inbound_successors_of at run
-  unfold StageIndexed at old
-  cases has : index.stage_views with
-  | none =>
-    rw [has] at run old
-    obtain ⟨_, _, run⟩ := bound run
-    cases same run
-    refine (List.flatMap_eq_nil_iff.mpr fun p mem => ?_).symm
-    rw [old p (List.mem_range.mp mem)]; rfl
-  | some views =>
-    rw [has] at run old
-    obtain ⟨o, get, run⟩ := bound run
-    have table := listed_get get
-    rw [old.2.1 flow] at table
-    rw [table]
-    cases o with
-    | none => obtain ⟨_, _, run⟩ := bound run; cases same run; rfl
-    | some successors =>
-      obtain ⟨_, _, run⟩ := bound run
-      obtain ⟨_, _, run⟩ := bound run
-      cases same run; rfl
-
-/-- A stage is named exactly if it lists the flow among the flows that it waits for. -/
-theorem named_mem {joins : Slice event.FlowId} {side : image.StageDependencies → image.StagePredecessors} {stages : Records} {count : Nat} {flow : event.FlowId} {p : Nat} :
-    p ∈ named joins side stages count flow ↔ p < count ∧ ∃ s, stages[p]? = some (some s) ∧ flow ∈ parents joins (side s.dependencies) := by
-  simp only [named, List.mem_flatMap, List.mem_range, List.mem_replicate, ne_eq, List.count_eq_zero, not_not]
-  constructor
-  · rintro ⟨q, less, inside, rfl⟩
-    refine ⟨less, ?_⟩
-    cases look : stages[p]?.join with
-    | none => rw [look] at inside; simp at inside
-    | some s => rw [look] at inside; exact ⟨s, Option.join_eq_some_iff.mp look, inside⟩
-  · rintro ⟨less, s, look, inside⟩
-    exact ⟨p, less, by rw [look]; exact inside, rfl⟩
-
-/-- **No stage is named twice**, if no stage lists a flow twice. The validator checks that the flows of a join ascend. -/
-theorem named_once {joins : Slice event.FlowId} {side : image.StageDependencies → image.StagePredecessors} {stages : Records} {count : Nat} {flow : event.FlowId}
-    (once : ∀ (p : Nat) (s : image.CollectiveStage), stages[p]? = some (some s) → (parents joins (side s.dependencies)).Nodup) :
-    (named joins side stages count flow).Nodup := by
-  refine List.nodup_flatMap.mpr ⟨fun p _ => ?_, List.nodup_range.imp fun ne => ?_⟩
-  · refine List.nodup_replicate.mpr ?_
-    cases look : stages[p]?.join with
-    | none => simp
-    | some s => exact List.nodup_iff_count_le_one.mp (once p s (Option.join_eq_some_iff.mp look)) flow
-  · intro q one two
-    exact ne ((List.eq_of_mem_replicate one).symm.trans (List.eq_of_mem_replicate two))
-
-/-- **A stage message counts at exactly the stages that wait for its flow**: a stage below the number of senders that
-    lists the flow among the flows that it waits for, has not started and lacks bytes takes one step of the
-    specification, and every other record keeps its counters. The index does not occur in the statement. -/
-theorem counted_stage {joins : Slice event.FlowId} {gens gens' : stage_index.ProbedTable image.FlowGeneratorState}
-    {stages stages' : stage_index.ProbedTable (Option image.CollectiveStage)} {index index' : stage_index.HostStageIndex}
-    {inbound : event.FlowId} {q b n : U64} {node : event.NodeId} {causes causes' : scalar.PendingCauses}
-    (run : scalar.record_inbound_progress gens stages index inbound (.Segment q b n) node causes =
-      ok (.Ok (), gens', stages', index', causes'))
-    (old : StageIndexed joins gens.items.val.length stages.items.val index)
-    (once : ∀ (p : Nat) (s : image.CollectiveStage), stages.items.val[p]? = some (some s) →
-      (parents joins s.dependencies.inbound).Nodup)
-    {p : Nat} {s : image.CollectiveStage} (at' : stages.items.val[p]? = some (some s)) :
-    ∃ s', stages'.items.val[p]? = some (some s') ∧ s'.activated = s.activated ∧
-      StageProof.required s'.dependencies = StageProof.required s.dependencies ∧
-      StageProof.current s'.dependencies =
-        if (p < gens.items.val.length ∧ inbound ∈ parents joins s.dependencies.inbound) ∧ owes s n.val = true
-        then StageSpec.advance (StageProof.current s.dependencies) (.delivered n.val)
-        else StageProof.current s.dependencies := by
-  have asked : ∃ r, stage_index.HostStageIndex.inbound_successors_of index inbound = ok r := by
-    unfold scalar.record_inbound_progress at run
-    obtain ⟨r, look, _⟩ := bound run
-    exact ⟨r, look⟩
-  obtain ⟨r, look⟩ := asked
-  have tallies := counted_spec run
-  rw [waiters_named old look] at tallies
-  obtain ⟨s', now, live, same', counts⟩ := tallies.stage (named_once once) at'
-  refine ⟨s', now, live, same', counts.trans ?_⟩
-  have here : p ∈ named joins (·.inbound) stages.items.val gens.items.val.length inbound ↔
-      p < gens.items.val.length ∧ inbound ∈ parents joins s.dependencies.inbound := by
-    rw [named_mem]
-    refine and_congr_right fun _ => ⟨?_, fun mem => ⟨s, at', mem⟩⟩
-    rintro ⟨t, there, mem⟩
-    cases at'.symm.trans there
-    exact mem
-  simp only [here]
 
 /-- **A search returns the first stage of the table that can start** and whose sender waits. If it returns none, there is no
     such stage. -/

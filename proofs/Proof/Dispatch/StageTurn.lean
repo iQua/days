@@ -110,7 +110,12 @@ theorem StageEnded.keeps {message : Bool} {way : U64} {x x1 : Rust} {node : imag
   obtain ⟨inside, value⟩ := List.getElem?_eq_some_iff.mp E.at'
   have list : (s.generators.set position g').val = s.generators.val.set position.val g' := by simp
   have C := E.moved plannedOf fun _ _ => rfl
-  refine ⟨fun j h there idle => ?_, fun all h mem => ?_, ?_, C.same, fun old j h r t there stage off tcp => ?_, E.table⟩
+  refine ⟨fun j h there idle => ?_, fun all h mem => ?_, ?_, C.same, fun old j h r t there stage off tcp => ?_, E.table, fun joins old =>
+    (completed_indexed E.counts (by
+      have count : (lentSenders (s.generators.set position g')).items.val.length = s.generators.val.length := by
+        change (s.generators.set position g').val.length = _; rw [list, List.length_set]
+      rw [count]; exact old)).1,
+    by dsimp only [boardOf]; rw [list]; exact armed_set E.at' E.closed.flow (by simp only [armedOf, is, is'])⟩
   · dsimp only [boardOf] at there ⊢
     rw [list]
     by_cases eq : position.val = j
@@ -163,13 +168,11 @@ theorem stage_followed {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
     exact ⟨c, ms, last, .inr ⟨some', opens⟩, K, begins, R.trans R', ⟨by rw [same']; exact H.store,
       fun p mem => by rw [eq]; exact H.fresh p mem, fun id other => by rw [eq]; exact H.kept id other, H.distinct⟩, W⟩
 
-/-- The data packets of the starts, as compute stages of an earlier state `b0` of the host's tables. -/
-private theorem Ensues.timers {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b0 b c : Board}
+/-- The packets of the starts, as those of stages of an earlier state `b0` of the host's tables. -/
+private theorem Ensues.begets_from {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b0 b c : Board}
     {ms : List Begun} (all : Ensues net node now sel b ms c) (sound : Sound b) (K : Keeps' sel b0 b) :
-    ∀ p ∈ ms.filterMap Begun.packet, p.kind = .Data → Computes b0.senders.val b0.stages.val p.flow := by
-  rcases all with ⟨_, rfl, _⟩ | ⟨_, all⟩
-  · simp
-  · exact fun p inside data => (all.computes sound p inside data).earlier K.rests K.fixed K.planned
+    ∀ p ∈ ms.filterMap Begun.packet, Begets b0.senders.val b0.stages.val p.kind p.flow :=
+  fun p inside => (all.begets sound p inside).earlier K.rests K.fixed K.planned
 
 /-- **What a successful tick of a stage did.** `z` is the store after the end of the timer's packet. -/
 structure StageTicked (message : Bool) (x y z : Rust) (node : image.NodeDescriptor) (a : Raw) (flow : event.FlowId)
@@ -188,8 +191,8 @@ structure StageTicked (message : Bool) (x y z : Rust) (node : image.NodeDescript
   row : Rewritten x y node.state_slot.val (c.host s last) { i with index := c.index }
   packet : if message then packets z = packets x else StoreSpec.drop (packets x) a.payload.val false = .ok (packets z)
   stored : Holds' z y a (ms.filterMap Begun.packet)
-  /-- A new data packet is the timer of a compute stage. -/
-  computes : ∀ p ∈ ms.filterMap Begun.packet, p.kind = .Data → Computes s.generators.val s.stages.val p.flow
+  /-- Each new packet is of a stage of the host whose sender is not done. -/
+  begets : ∀ p ∈ ms.filterMap Begun.packet, Begets s.generators.val s.stages.val p.kind p.flow
   writes : Writes a s.next_origin_seq last before out (op.toList ++ ms.filterMap Begun.op)
 
 /-- The two handlers of a stage's timer. -/
@@ -229,7 +232,7 @@ theorem stage_ticked {SPRAY message : Bool} {x y : Rust} {node : image.NodeDescr
     obtain ⟨c, ms, last, follows, K2, begins, R2, H, W⟩ := stage_followed (x := z) (s := s1) (i := { i with index := index })
       (R1.whole whole) store1 owner host1 slot1 sound1 rest
     refine ⟨z, none, c, ms, last, ⟨host, slot, ?_, ⟨0#u64, g, rfl, List.mem_of_getElem? E.at', own E.first E.at', nofun⟩, K.trans K2,
-      begins.earlier K.fixed, R1.trans R2, ends, H, follows.timers sound1 K, W⟩⟩
+      begins.earlier K.fixed, R1.trans R2, ends, H, follows.begets_from sound1 K, W⟩⟩
     intro k one net gens stages' seq sel
     refine ⟨i, position, g, g', signal, 0#u64, stages, index, causes, none, c, ms, one, E.first, by rw [gens]; exact E.at',
       by rw [stages', ← owner]; exact E.ends, by rw [gens, stages']; exact E.counts, rfl, ?_, rfl, rfl⟩
@@ -254,7 +257,7 @@ theorem stage_ticked {SPRAY message : Bool} {x y : Rust} {node : image.NodeDescr
     refine ⟨x2, some child, c, ms, last, ⟨host, slot, ?_,
       ⟨d.first_departure_ns, g, ⟨f, child, flow_found look, deliver, rfl⟩, List.mem_of_getElem? E.at',
         own E.first E.at', fun _ => ⟨d, kind, rfl⟩⟩, K.trans K2,
-      begins.earlier K.fixed, (R.trans R2).trans R3, ?_, H, follows.timers sound1 K, W1.trans W2⟩⟩
+      begins.earlier K.fixed, (R.trans R2).trans R3, ?_, H, follows.begets_from sound1 K, W1.trans W2⟩⟩
     · intro k one net gens stages' seq sel
       refine ⟨i, position, g, g', signal, d.first_departure_ns, stages, index, causes, some child, c, ms, one, E.first,
         by rw [gens]; exact E.at', by rw [stages', ← owner]; exact E.ends, by rw [gens, stages']; exact E.counts,
@@ -481,13 +484,22 @@ theorem StageTicked.renewed (T : StageTicked message x y z node a flow s i op c 
       (takes (hostOf sentBits x node.state_slot.val s) a none b (some { i with index := c.index })).rest := by
   have index : (rowOf sentBits x node.state_slot.val s).rest.index = some i := T.slot
   refine
-    { rests := ?_, counted := ?_, fixed := ?_, records := ?_, planned := ?_, unreleased := ?_, table := ?table, received := ?_, replies := ?_ }
+    { rests := ?_, counted := ?_, fixed := ?_, records := ?_, planned := ?_, unreleased := ?_, table := ?table, indexed := ?indexed, received := ?_, replies := ?_ }
   case table =>
     change (reindex (rowOf sentBits x node.state_slot.val s).rest.index (some { i with index := c.index })).map
       (fun i => i.index.generators_by_flow) = (rowOf sentBits x node.state_slot.val s).rest.index.map
       (fun i => i.index.generators_by_flow)
     rw [index]
     exact congrArg some T.keeps.table
+  case indexed =>
+    intro _ joins old v is
+    change (reindex (rowOf sentBits x node.state_slot.val s).rest.index (some { i with index := c.index })).map
+      (fun i => i.index.stage_views) = some v at is
+    rw [index] at is
+    obtain rfl := Option.some.inj is
+    have now := T.keeps.indexed joins (old _ (by unfold othersOf; rw [index]; rfl))
+    simp only [takes, state]
+    exact now
   all_goals simp only [takes, state]
   · exact T.keeps.rests
   · exact T.keeps.counted
