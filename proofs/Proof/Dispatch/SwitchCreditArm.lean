@@ -485,7 +485,7 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
           scheduler := kind, pfc := putCredit (some { egress := egress', ingresses := putPorts (write watch') })
           queue := left', in_service := some payload, tx_ready_pending := false })
         (plan := fun first => returnOf x.image plan parent first) (target := target)
-        real at' lone home zero free link' unique ahead ?_ ?_ ?_ ?_ ⟨summary, observations, departures, mechanism, rfl⟩
+        real at' lone home zero free link' unique ahead ?_ ?_ ?_ ?_ ⟨mechanism, rfl⟩
         send ?_
       · exact {
           at' := waits
