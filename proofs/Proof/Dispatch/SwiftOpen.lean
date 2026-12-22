@@ -31,6 +31,7 @@ noncomputable def swiftBodies (r : Setting HeapT M A Y) : model.TransitionHandle
 structure SwiftOpen (m : Machine r) (t : Tables r.d r.image) : Prop extends Shared m t where
   enters : Into.Enters r.d Into.swiftly
   hpcc : r.HPCC = false
+  spray : r.SPRAY = false
   tokens : SwiftLoaded r.image r.values.loaded
   /-- The token of each Swift pair is a timer packet of the image. -/
   pairs : SwiftTokens r.image r.net
@@ -45,7 +46,7 @@ structure SwiftOpen (m : Machine r) (t : Tables r.d r.image) : Prop extends Shar
 /-- **The driver of a Swift run is a worker** on the common calls. -/
 noncomputable def SwiftOpen.worker {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpen m t) : Worker r where
   d := r.d.only Into.Common
-  routed := by rw [o.hpcc, o.packetArrival.plain.spray]; exact fun without => Into.common_routes o.enters without
+  routed := by rw [o.hpcc, o.spray]; exact fun without => Into.common_routes o.enters without
   buffer := m.buffer.only Into.Common
   held := rfl
   rest := rfl
@@ -85,7 +86,7 @@ theorem SwiftOpen.ready {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpen 
         rw [o.mapped.course] at next ⊢; exact o.relayed.first o.unsprayed declared host next
       filled := fun there => o.accepted.filled (run.still there) }
   have hpcc := o.hpcc
-  have spray := o.packetArrival.plain.spray
+  have spray := o.spray
   have enters := o.enters
   have listed := o.listed
   clear o
@@ -112,7 +113,7 @@ theorem SwiftOpen.arrival {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpe
     fun h host g sender q kind => o.accepted.steady h host g sender _ (by simp only [tokenOf, fixedOf, kind]),
     OneSender.lone o.accepted.one⟩
   have returns := o.mapped.returns o.accepted o.listed
-  have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.packetArrival.plain.spray]
+  have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.spray]
   rw [facts] at run
   intro x shown before n h a old children slot
   refine swift_arrivals run m.buffer common ?_ ?_ ?_ ?_
@@ -130,7 +131,7 @@ theorem SwiftOpen.expiry {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpen
     Proves m choice .HostRetransmissionTimeout (SwiftTimeout r.image r.values.loaded) := by
   refine .of_arm ((Alarms.protocol m.ids m.oracle).split (Queues.protocol m.ids m.oracle)) (swift_host_timeouts_lawful s) fun run => ?_
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
-  have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.packetArrival.plain.spray]
+  have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.spray]
   rw [facts] at run
   exact swift_host_timeouts m.owned m.ids m.oracle m.distinct o.accepted.count o.enters o.tokens o.mapped.away o.listed any_spares
     o.accepted.one o.accepted.small (fun there => o.accepted.filled (still there)) (fun there => o.mapped.sender o.listed (still there))
@@ -141,7 +142,7 @@ theorem SwiftOpen.ticking {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpe
     Proves m choice .HostPacingTimer (Queues r.image (SwiftPaces r.image r.values.timed)) := by
   refine .of_arm (Queues.protocol m.ids m.oracle) (swift_pacing_lawful s) fun run => ?_
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
-  have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.packetArrival.plain.spray]
+  have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.spray]
   rw [facts] at run
   exact swift_pacing_arm m.owned m.ids m.oracle m.distinct o.listed o.accepted.count o.accepted.small o.enters o.tokens o.mapped.away o.apart
     (fun there at' one two same => (OneSender.still o.accepted.one (still there) at' at' one two same).2) o.accepted.steady o.staffed

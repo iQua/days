@@ -50,10 +50,10 @@ theorem wired {image : SimulationImage Rows} {net : RustTime.image.SimulationIma
     obtain ⟨_, _, _, _, event⟩ := directed c declared
     exact ⟨peer, next, c, declared, event, service, link', source, target, delay⟩
 
-/-- **What `host_packet_arrival` still needs.** `plain` says for which runs the arm is
-    proved. -/
+/-- **What `host_packet_arrival` still needs.** -/
 structure Arriving (r : Setting HeapT M A Y) : Prop where
-  plain : Flat r
+  /-- A run with spraying has a sprayed image, and each choice of a sprayed flow leads to a path of the fabric. -/
+  sprayer : Sprayer r.SPRAY r.net
   /-- No data packet of a TCP flow is empty (`Edges.nonempty`). -/
   full : Edges.Nonempty r.net r.fits
   /-- A new packet has a size that the validator's channel check covers. -/
@@ -87,11 +87,8 @@ theorem packet_arrival (m : Machine r) {choice : Choice Rows} (s : MachineState 
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
   have comes := fun {x s} {a : Raw} => comes listed run (x := x) (s := s) (a := a)
   have calls : Routes w.d .HostPacketArrival (scalar.host.TransitionState.host_packet_arrival r.SPRAY) := w.routed Into.packet_arrival
-  rw [o.plain.spray] at calls
-  have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
-  rw [facts] at run
-  exact arrival_arm m.owned m.ids m.oracle m.distinct listed (OneSender.single given.one) o.full given.count given.small
-    (mapped.together listed) calls (fun there => has_table (still there).form)
+  exact spray_arrival_arm m.owned m.ids m.oracle m.distinct listed (OneSender.single given.one) o.full given.count given.small
+    (mapped.together listed) calls o.sprayer.on o.sprayer.charted (fun there => has_table (still there).form)
     (fun there => given.lone (still there)) (fun there => given.filled (still there)) comes o.sized run w.buffer w.held w.rest
 
 /-- A stored packet has its facts, and it is one of the image or its maker kept `fits`. -/
@@ -105,7 +102,7 @@ theorem stored {arm : model.TransitionHandler} {body : Body Rows}
     rw [is]; rfl
   exact ⟨_, run.known there _ _ now, run.fits there _ _ now⟩
 
-/-- **What the arms of every run without spraying need**, with and without Swift. `declared`, `mapped` and
+/-- **What the arms of every run need**, with and without Swift. `declared`, `mapped` and
     `covered` are the accepted image's nodes, routes and channels (`Wiring.covered_run` gives `covered`), and
     `listed` joins the model's image with the packets of the run. -/
 structure Shared (m : Machine r) (t : Tables r.d r.image) : Prop where

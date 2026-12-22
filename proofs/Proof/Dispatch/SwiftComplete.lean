@@ -22,7 +22,7 @@ def Relays (im : Image) : Prop :=
     ∀ n ∈ im.nodes.val, n.id = Route.sourceOf im.links.deref l → n.kind = .Switch
 
 /-- **What the validator checked of an image with Swift**, beside `Screened`. -/
-structure SwiftApproved (im : Image) : Prop extends Screened false im where
+structure SwiftApproved (im : Image) : Prop extends Screened false false im where
   /-- No timer packet is one of HPCC. -/
   unpaced : ∀ d ∈ im.initial_packets.val, d.kind ≠ .HpccPacingTimer
   /-- No host sends the flow of its own Swift receiver. -/
@@ -44,54 +44,60 @@ theorem Relays.relayed {l : Launch HeapT M A Y} (relays : Relays l.im) : HostArm
 
 /-- **The premises of the nine arms** of a run with Swift. -/
 theorem SwiftApproved.arms (p : SwiftApproved im) (start : Starts im mode x)
-    {t : Tables d (first false c d sides im x log).setting.image}
-    (o : Driven (first false c d sides im x log).setting t)
+    {t : Tables d (first false false c d sides im x log).setting.image}
+    (o : Driven (first false false c d sides im x log).setting t)
     (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch false false true)
     {T : Type} {n : Wiring.Notebook T} {last : T}
     (ledger : Wiring.Used t.channels (n.limit last) (n.needed last)) (walks : Wiring.Walks n last im)
     (linking : Linking false im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
-    (staging : Staging im t.channels.notifies.marked) :
-    SwiftOpen (Passed.machine (l := first false c d sides im x log) p.passed start o) t :=
-  { p.toScreened.shared start o ledger walks linking channels staging with
+    (staging : Staging im t.channels.notifies.marked) (m : Machine (first false false c d sides im x log).setting) : SwiftOpen m t :=
+  { p.toScreened.shared start o ledger walks linking channels staging m with
     enters := Into.enters_swift ops
     hpcc := rfl
+    spray := rfl
     tokens := fun q token => by
-      obtain ⟨u, loaded, kind⟩ := Launch.swift_loaded (l := first false c d sides im x log) start rfl p.unpaced q token
+      obtain ⟨u, loaded, kind⟩ := Launch.swift_loaded (l := first false false c d sides im x log) start rfl p.unpaced q token
       refine ⟨u, loaded, ?_⟩
       rcases kind with kind | kind | kind
       · exact .inr (.inr (.inl kind))
       · exact .inl kind
       · exact .inr (.inl kind)
-    pairs := Passed.swift_tokens (l := first false c d sides im x log) p.toPassed start
-    drains := Passed.drain_tokens (l := first false c d sides im x log) p.toPassed start p.drained fun stage => stage.still
+    pairs := Passed.swift_tokens (l := first false false c d sides im x log) p.toPassed start
+    drains := Passed.drain_tokens (l := first false false c d sides im x log) p.toPassed start p.drained fun stage => stage.still
     apart := p.sided
-    relayed := Relays.relayed (l := first false c d sides im x log) p.relays
+    relayed := Relays.relayed (l := first false false c d sides im x log) p.relays
     unsprayed := fun q => by
       unfold Wiring.chosen
       split
-      · exact Launch.unsprayed (l := first false c d sides im x log) rfl _
+      · by_contra some'
+        obtain ⟨way, is⟩ := Option.ne_none_iff_exists'.mp some'
+        obtain ⟨_, _, on, _⟩ := Launch.offered (l := first false false c d sides im x log) is
+        cases on
       · rfl }
 
 /-- **The run of the shipped driver**, for an accepted image with Swift, without HPCC and spraying. -/
 theorem first_swift_run (p : SwiftApproved im) (start : Starts im mode x)
-    {t : Tables d (first false c d sides im x log).setting.image}
-    (o : Driven (first false c d sides im x log).setting t)
+    {t : Tables d (first false false c d sides im x log).setting.image}
+    (o : Driven (first false false c d sides im x log).setting t)
     (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch false false true)
     {T : Type} {n : Wiring.Notebook T} {notes : T}
     (ledger : Wiring.Used t.channels (n.limit notes) (n.needed notes)) (walks : Wiring.Walks n notes im)
     (linking : Linking false im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
     (staging : Staging im t.channels.notifies.marked)
     (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y : Y} {final : State}
-    (startup : Startup c (first false c d sides im x log).setting.image q)
+    (startup : Startup c (first false false c d sides im x log).setting.image q)
     (calls : Calls c d q x y (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit) :
-    let r := (first false c d sides im x log).setting
+    let r := (first false false c d sides im x log).setting
     ∃ before, InitialMachine r.image before ∧ Lawful r.image r.port.choice (Dispatched (swiftBodies r)) ∧
       ∃ frames after, Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log
         frames after := by
   intro r
-  obtain ⟨init, whole⟩ := Passed.whole (l := first false c d sides im x log) p.passed start o p.paced p.flowing
-    (Passed.ported (l := first false c d sides im x log) p.passed start o linking channels) fallback startup calls memory
-  exact ⟨_, init, (p.arms start o ops ledger walks linking channels staging).assembled whole⟩
+  have passed := p.passed start o
+  have inner := p.decoding start o
+  have machine := Passed.machine (l := first false false c d sides im x log) passed start inner
+  obtain ⟨init, whole⟩ := Passed.whole (l := first false false c d sides im x log) passed start inner p.paced p.flowing
+    (Passed.ported (l := first false false c d sides im x log) passed start inner linking channels) fallback startup calls memory
+  exact ⟨_, init, (p.arms start o ops ledger walks linking channels staging machine).assembled whole⟩
 
 end DispatchProof.Start

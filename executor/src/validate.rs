@@ -5,16 +5,20 @@ mod channel;
 mod control;
 mod credit;
 mod dcqcn;
+mod flows;
 mod hierarchy;
 mod hpcc;
 mod inventory;
+mod monitors;
 mod nvls;
 mod ownership;
 mod pacing;
+mod packets;
 mod parked;
 mod partitions;
 mod pfc;
 mod placement;
+mod ports;
 mod qp;
 mod recursive;
 mod route;
@@ -32,7 +36,7 @@ mod wfq;
 
 use pfc::reserve;
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::error::Error;
 use std::fmt;
@@ -1002,28 +1006,8 @@ fn validate_flow_ids(image: &SimulationImage) -> Result<(), ValidationError> {
 }
 
 fn validate_packet_ids(image: &SimulationImage) -> Result<(), ValidationError> {
-    for (previous_index, pair) in image.initial_packets.windows(2).enumerate() {
-        let previous = pair[0].id;
-        let id = pair[1].id;
-        if id <= previous {
-            let index = previous_index + 1;
-            // The preceding IDs are strictly ascending. Recover the original duplicate
-            // diagnostic from this prefix only when a descriptor breaks that order.
-            if previous == id
-                || image.initial_packets[..previous_index]
-                    .binary_search_by_key(&id, |packet| packet.id)
-                    .is_ok()
-            {
-                return Err(ValidationError::new(format!(
-                    "duplicate packet ID {id:?} at descriptor {index}"
-                )));
-            }
-            return Err(ValidationError::new(format!(
-                "packet ID {id:?} at descriptor {index} does not advance previous packet ID {previous:?}"
-            )));
-        }
-    }
-    Ok(())
+    structure::packet_ids(&image.initial_packets)
+        .map_err(|refusal| refusal.report(&image.initial_packets))
 }
 
 fn validate_state_ownership(image: &SimulationImage) -> Result<(), ValidationError> {
@@ -1040,19 +1024,7 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
     // Whether each host's generator table is strictly ascending by flow, checked once per host
     // at its first lookup.
     let mut ascending = BTreeMap::<u32, bool>::new();
-    for flow in &image.flows {
-        if flow.priority > 7 {
-            return Err(ValidationError::new(format!(
-                "flow {:?} priority {} is outside IEEE 802.1Q range 0..=7",
-                flow.id, flow.priority
-            )));
-        }
-        if flow.feedback_priority > 7 {
-            return Err(ValidationError::new(format!(
-                "flow {:?} feedback priority {} is outside IEEE 802.1Q range 0..=7",
-                flow.id, flow.feedback_priority
-            )));
-        }
+    let mut sender = |flow: &FlowDescriptor| {
         // Only a DCQCN or RoCE receiver sends feedback that may ride its own class (a CNP, a RoCE
         // ACK or NACK). A TCP ACK rides the data class. DCTCP also needs a TCP source,
         // including for imported images that contain a descriptor without a generator.
@@ -1102,71 +1074,26 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
                 flow.id, flow.feedback_priority, flow.priority
             )));
         }
-        channel::ends(&image.nodes, flow).map_err(|refusal| refusal.report(flow))?;
+        Ok(())
+    };
+    let carrier = |flow: &FlowDescriptor| {
         if flow_index.is_compute_flow(image, flow.id) {
-            // A compute stage is a timer on its own host: it sends nothing and has no route.
-            if flow.source != flow.target
-                || !flow.route.is_empty()
-                || !flow.reverse_route.is_empty()
-            {
-                return Err(ValidationError::new(format!(
-                    "compute flow {:?} must stay on its host with empty routes",
-                    flow.id
-                )));
-            }
-            continue;
+            flows::Carrier::Timer
+        } else if flow_index.is_notify_flow(image, flow.id) {
+            flows::Carrier::Lane
+        } else {
+            flows::Carrier::Routes
         }
-        if flow_index.is_notify_flow(image, flow.id) {
-            if !channel::off_fabric(flow) {
-                return Err(ValidationError::new(format!(
-                    "stage notify flow {:?} must join two hosts with empty routes",
-                    flow.id
-                )));
-            }
-            continue;
-        }
-        if flow.route.is_empty() {
-            return Err(ValidationError::new(format!(
-                "flow {:?} has an empty route",
-                flow.id
-            )));
-        }
-        validate_route(image, flow, &flow.route, flow.source, flow.target, "route")?;
-        if !flow.reverse_route.is_empty() {
-            validate_route(
-                image,
-                flow,
-                &flow.reverse_route,
-                flow.target,
-                flow.source,
-                "reverse route",
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn validate_route(
-    image: &SimulationImage,
-    flow: &FlowDescriptor,
-    path: &[LinkId],
-    start: NodeId,
-    terminal: NodeId,
-    label: &str,
-) -> Result<(), ValidationError> {
-    let tables = (&image.links[..], &image.nodes[..], &image.switch_states[..]);
-    route::check(tables.0, tables.1, tables.2, path, start, terminal)
-        .map_err(|refusal| refusal.report(image, flow, path, start, terminal, label))
+    };
+    let (nodes, links, switches) = (&image.nodes, &image.links, &image.switch_states);
+    flows::check(nodes, links, switches, &image.flows, &mut sender, &carrier)
+        .map_err(|refusal| refusal.report(image))
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum PhysicalLocation {
     Host(NodeId),
     Switch(u64),
-}
-
-fn physical_location(image: &SimulationImage, id: NodeId) -> PhysicalLocation {
-    route::location(&image.nodes, &image.switch_states, id)
 }
 
 struct TransportFrames<'a> {
@@ -1296,6 +1223,15 @@ fn undeclared_controller(
     )
 }
 
+fn monitor_tables(image: &SimulationImage) -> monitors::Tables<'_> {
+    monitors::Tables {
+        nodes: &image.nodes,
+        channels: &image.channels,
+        hosts: &image.host_states,
+        switches: &image.switch_states,
+    }
+}
+
 fn validate_pfc<'image>(
     image: &'image SimulationImage,
     flow_index: &FlowIndex,
@@ -1319,98 +1255,78 @@ fn validate_pfc<'image>(
     let mut controller_monitors = BTreeSet::<(LinkId, NodeId)>::new();
     let mut controlled_priorities = BTreeSet::<(LinkId, u8)>::new();
     let mut controllers_by_link_priority = BTreeMap::<LinkId, [BTreeSet<NodeId>; 8]>::new();
-    for owner in image
-        .nodes
-        .iter()
-        .filter(|node| node.kind == NodeKind::Switch)
-    {
-        let state = &image.switch_states[owner.state_slot as usize];
-        for (queue_index, queue) in state.queues.iter().enumerate() {
-            let Some(pfc) = queue.pfc_state() else {
-                continue;
-            };
-            for ingress in &pfc.ingresses {
-                let (controlled, reverse_delay) = pfc::lane(
-                    (owner.id, ingress),
-                    &image.channels,
-                    |id| link(image, id),
-                    |id| physical_location(image, id),
-                    |id| {
-                        let source = node(image, id)
-                            .expect("link validation established the controlled-link source");
-                        match source.kind {
-                            NodeKind::Host => {
-                                let host = &image.host_states[source.state_slot as usize];
-                                pfc::Upstream::Host(host.egress_link, host.pfc_state().is_some())
-                            }
-                            NodeKind::Switch => {
-                                let queue = image.switch_states[source.state_slot as usize]
-                                    .queues
-                                    .first();
-                                pfc::Upstream::Switch(
-                                    queue.and_then(|q| q.egress_link),
-                                    queue.is_some_and(|q| q.pfc_state().is_some()),
-                                )
-                            }
-                        }
-                    },
-                    &mut |id, controller| controller_monitors.insert((id, controller)),
-                    &mut |channel| control_lanes.insert(channel),
-                )
-                .map_err(|error| error.report(owner.id, queue_index, ingress))?;
-                if !flow_index.pfc_arrival_origins.is_empty() {
-                    ingresses.insert((owner.id, controlled.source, controlled.id), ingress);
-                }
-                if frame_bounds.is_none() {
-                    // Every controlled link, bounded in one pass at the first monitor.
-                    let controlled_links = image
-                        .switch_states
-                        .iter()
-                        .flat_map(|state| &state.queues)
-                        .filter_map(|queue| queue.pfc_state())
-                        .flat_map(|pfc| &pfc.ingresses)
-                        .map(|ingress| ingress.controlled_link)
-                        .collect::<BTreeSet<_>>();
-                    frame_bounds = Some(derived_pfc_max_frame_bytes(
-                        image,
-                        flow_index,
-                        resident_packets,
-                        &controlled_links,
-                    )?);
-                }
-                let reachable_frame_bytes = frame_bounds
-                    .as_ref()
-                    .and_then(|bounds| bounds.get(&controlled.id))
-                    .expect("every controlled link has a frame bound");
-
-                pfc::monitor(
-                    (owner.id, ingress),
-                    controlled,
-                    reverse_delay,
-                    reachable_frame_bytes,
-                    queue.queue.as_slices(),
-                    |payload| {
-                        let packet = packet(image, payload)
-                            .expect("owned-state validation established queue payloads");
-                        let flow =
-                            flow(image, packet.flow).expect("packet validation established flow");
-                        (
-                            flow,
-                            packet,
-                            packet_incoming_link_at(image, packet, owner.id),
-                        )
-                    },
-                    &mut |link, priority, controller| {
-                        controlled_priorities.insert((link, priority));
-                        controllers_by_link_priority.entry(link).or_default()
-                            [usize::from(priority)]
-                        .insert(controller);
-                    },
-                )
-                .map_err(|error| error.report(owner.id, queue_index, ingress))?;
+    let tables = monitor_tables(image);
+    monitors::pause(
+        tables,
+        |id| route::link_at(&image.links, id),
+        &mut |id, controller| controller_monitors.insert((id, controller)),
+        &mut |channel| control_lanes.insert(channel),
+        &mut |monitor| -> Result<(), ValidationError> {
+            let monitors::Paused {
+                owner,
+                index: queue_index,
+                queue,
+                ingress,
+                controlled,
+                delay_ns,
+            } = monitor;
+            if !flow_index.pfc_arrival_origins.is_empty() {
+                ingresses.insert((owner, controlled.source, controlled.id), ingress);
             }
-        }
-    }
+            if frame_bounds.is_none() {
+                // Every controlled link, bounded in one pass at the first monitor.
+                let controlled_links = image
+                    .switch_states
+                    .iter()
+                    .flat_map(|state| &state.queues)
+                    .filter_map(|queue| queue.pfc_state())
+                    .flat_map(|pfc| &pfc.ingresses)
+                    .map(|ingress| ingress.controlled_link)
+                    .collect::<BTreeSet<_>>();
+                frame_bounds = Some(derived_pfc_max_frame_bytes(
+                    image,
+                    flow_index,
+                    resident_packets,
+                    &controlled_links,
+                )?);
+            }
+            let reachable_frame_bytes = frame_bounds
+                .as_ref()
+                .and_then(|bounds| bounds.get(&controlled.id))
+                .expect("every controlled link has a frame bound");
+
+            pfc::monitor(
+                (owner, ingress),
+                controlled,
+                delay_ns,
+                reachable_frame_bytes,
+                queue.queue.as_slices(),
+                |payload| {
+                    let packet = packet(image, payload)
+                        .expect("owned-state validation established queue payloads");
+                    let flow =
+                        flow(image, packet.flow).expect("packet validation established flow");
+                    (flow, packet, packet_incoming_link_at(image, packet, owner))
+                },
+                &mut |link, priority, controller| {
+                    controlled_priorities.insert((link, priority));
+                    controllers_by_link_priority.entry(link).or_default()[usize::from(priority)]
+                        .insert(controller);
+                },
+            )
+            .map_err(|error| error.report(owner, queue_index, ingress))?;
+            Ok(())
+        },
+    )
+    .map_err(|refusal| {
+        refusal.report(
+            tables,
+            |owner, index, queue, monitor, error: pfc::LaneError| {
+                let pfc = queue.pfc_state().expect("the queue has monitors");
+                error.report(owner, index, &pfc.ingresses[monitor])
+            },
+        )
+    })?;
 
     let mut missing_tags = BTreeMap::new();
     let mut monitored_sp = false;
@@ -1603,83 +1519,45 @@ fn validate_credit<'image>(
     let mut egresses = BTreeMap::<LinkId, crate::CreditEgressState>::new();
     let mut controller_monitors = BTreeSet::<(LinkId, NodeId)>::new();
 
-    for owner in image
-        .nodes
-        .iter()
-        .filter(|node| node.kind == NodeKind::Switch)
-    {
-        let state = &image.switch_states[owner.state_slot as usize];
-        for (queue_index, queue) in state.queues.iter().enumerate() {
-            let Some(credit) = queue.credit_state() else {
-                continue;
-            };
-            let mut reserved = credit::Reservation::default();
-            for ingress in &credit.ingresses {
-                let (controlled, upstream) = credit::lane(
-                    (owner.id, ingress),
-                    &image.channels,
-                    |id| link(image, id),
-                    |id| physical_location(image, id),
-                    |id, link| {
-                        let source = node(image, id)
-                            .expect("link validation established the controlled-link source");
-                        let slot = source.state_slot as usize;
-                        match source.kind {
-                            NodeKind::Switch => {
-                                image.switch_states[slot]
-                                    .queues
-                                    .iter()
-                                    .find(|q| q.egress_link == Some(link))?
-                                    .credit_state()?
-                                    .egress
-                            }
-                            NodeKind::Host => {
-                                let host = &image.host_states[slot];
-                                if host.egress_link != link {
-                                    return None;
-                                }
-                                host.credit_state().copied()
-                            }
-                        }
-                    },
-                    &mut |link, node| controller_monitors.insert((link, node)),
-                    &mut |index| control_lanes.insert(index),
-                )
-                .map_err(|error| error.report(owner.id, queue_index, ingress))?;
-                egresses.insert(controlled.id, upstream);
-                ingresses.insert((owner.id, controlled.source, controlled.id), ingress);
-                let mut waiting = queue.queue.iter();
-                credit::occupancy(ingress, || {
-                    let packet = packet(image, *waiting.next()?)
-                        .expect("owned-state validation established queue payloads");
-                    Some((
-                        packet_incoming_link_at(image, packet, owner.id),
-                        packet.size_bytes,
-                    ))
-                })
-                .map_err(|error| error.report(owner.id, queue_index, ingress))?;
-                reserved.include(upstream);
-            }
-            if !reserved.fits(&queue.drop_mark, queue.queue_capacity_packets) {
-                return Err(ValidationError::new(match queue.drop_mark {
-                    crate::DropMarkPolicy::TailDrop if reserved.bytes > u128::from(u64::MAX) => {
-                        format!(
-                            "switch node {:?} queue {queue_index} credited TailDrop byte reservation exceeds u64::MAX ({} bytes)",
-                            owner.id, reserved.bytes
-                        )
-                    }
-                    crate::DropMarkPolicy::TailDrop => format!(
-                        "switch node {:?} queue {queue_index} capacity {} packets is below sum of credited input pools ({} units); credited switch queues must be lossless",
-                        owner.id, queue.queue_capacity_packets, reserved.packets
-                    ),
-                    crate::DropMarkPolicy::EcnRamp(policy) => format!(
-                        "switch node {:?} queue {queue_index} ECN byte capacity {} is below sum of credited input pools ({} bytes); credited switch queues must be lossless",
-                        owner.id, policy.capacity_bytes, reserved.bytes
-                    ),
-                }));
-            }
-        }
-    }
+    let tables = monitor_tables(image);
+    monitors::grants(
+        tables,
+        |id| route::link_at(&image.links, id),
+        &mut |link, node| controller_monitors.insert((link, node)),
+        &mut |index| control_lanes.insert(index),
+        &mut |monitor| -> Result<(), ValidationError> {
+            let monitors::Granted {
+                owner,
+                index: queue_index,
+                queue,
+                ingress,
+                controlled,
+                egress,
+            } = monitor;
+            egresses.insert(controlled.id, egress);
+            ingresses.insert((owner, controlled.source, controlled.id), ingress);
+            let mut waiting = queue.queue.iter();
+            credit::occupancy(ingress, || {
+                let packet = packet(image, *waiting.next()?)
+                    .expect("owned-state validation established queue payloads");
+                Some((
+                    packet_incoming_link_at(image, packet, owner),
+                    packet.size_bytes,
+                ))
+            })
+            .map_err(|error| error.report(owner, queue_index, ingress))?;
+            Ok(())
+        },
+    )
+    .map_err(|refusal| {
+        refusal.report(
+            tables,
+            |owner, index, queue, monitor, error: credit::LaneError| {
+                let credit = queue.credit_state().expect("the queue has monitors");
+                error.report(owner, index, &credit.ingresses[monitor])
+            },
+        )
+    })?;
 
     // Verify every host and switch egress owning credit state is monitored by at least one
     // downstream ingress tracker, and pin every host's credit-parked RoCE queue-pair set.
@@ -3944,8 +3822,9 @@ fn staged_generator(state: &crate::HostState, position: usize) -> StagedGenerato
 
 #[cfg(feature = "planner-test-hooks")]
 std::thread_local! {
-    /// Test-only: passes over a host's generator table ([`staged_generators`] calls) on
-    /// this thread, so a test can pin validation's generator passes per host.
+    /// Test-only: passes over a host's generator table ([`staged_generators`] calls and
+    /// [`packets::senders`]) on this thread, so a test can pin validation's generator passes per
+    /// host.
     static GENERATOR_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -4962,28 +4841,6 @@ impl DerivedChannelDelays {
             self.required.insert(route);
         }
     }
-
-    /// Notes each hop of the route that a flow's packets of at least `bytes` bytes take.
-    fn note_route(
-        &mut self,
-        image: &SimulationImage,
-        (path, terminal): (&[LinkId], NodeId),
-        bytes: u64,
-        live: bool,
-        who: impl std::fmt::Display,
-    ) -> Result<(), ValidationError> {
-        route::delays(
-            &image.links,
-            path,
-            terminal,
-            bytes,
-            &mut |link, target, delay| {
-                self.note((link, target), delay, live);
-                true
-            },
-        )
-        .map_err(|(link, error)| hop_error(link, &error, who))
-    }
 }
 
 fn hop_error(
@@ -5016,76 +4873,53 @@ fn validate_packets_and_derive_delays(
         possible: BTreeMap::new(),
         required: BTreeSet::new(),
     };
-    for packet in &image.initial_packets {
-        // Reuse the compute check's sender for tokens and feedback. Without
-        // stages the flow index has no generator table, so look up only the
-        // packet kinds that still need one.
-        let indexed = if flow_index.has_stage_generators() {
+    let mut note = |link: LinkId, target: NodeId, delay: u64, live: bool| {
+        derived.note((link, target), delay, live);
+    };
+    // Reuse the compute check's sender for tokens and feedback. Without
+    // stages the flow index has no generator table, so look up only the
+    // packet kinds that still need one.
+    let indexed = Cell::new(None::<StagedGenerator<'_>>);
+    let compute = |packet: &crate::PacketDescriptor| {
+        indexed.set(if flow_index.has_stage_generators() {
             flow_index.generator_for_flow(image, packet.flow)
         } else {
             None
+        });
+        indexed.get().is_some_and(is_compute_generator)
+    };
+    let sender = |flow: &FlowDescriptor| {
+        if let Some(sender) = indexed.get() {
+            return Some(sender.generator);
+        }
+        let source = node(image, flow.source).expect("flow validation established the source node");
+        ascending_generator(&image.host_states[source.state_slot as usize], flow.id)
+    };
+    let owned = |packet: &crate::PacketDescriptor, flow: &FlowDescriptor| {
+        let kind = || sender(flow).map(|generator| &generator.kind);
+        let token = match packet.kind {
+            PacketKind::RocePacingTimer => match kind() {
+                Some(FlowGeneratorKind::Roce(roce)) => Some(roce.pacing_timer_payload),
+                _ => None,
+            },
+            PacketKind::SwiftPacingTimer => match kind() {
+                Some(FlowGeneratorKind::Swift(swift)) => Some(swift.pacing_timer_payload),
+                _ => None,
+            },
+            PacketKind::HpccPacingTimer => match kind() {
+                Some(FlowGeneratorKind::Hpcc(hpcc)) => Some(hpcc.pacing_timer_payload),
+                _ => None,
+            },
+            PacketKind::SwiftDrainTimer => {
+                swift_receiver(image, flow).map(|receiver| receiver.drain_timer_payload)
+            }
+            _ => None,
         };
-        if indexed.is_some_and(is_compute_generator) {
-            // A compute timer token names its timer event; it is never enqueued or transmitted.
-            if packet.size_bytes != 0 || packet.kind != PacketKind::Data || packet.ecn_marked {
-                return Err(ValidationError::new(format!(
-                    "compute timer token {:?} must be a zero-byte NotECT data token",
-                    packet.id
-                )));
-            }
-            continue;
-        }
-        if packet.size_bytes == 0 && !packet.kind.is_timer_token() {
-            return Err(ValidationError::new(format!(
-                "packet {:?} has zero size, which cannot certify positive serialization",
-                packet.id
-            )));
-        }
-        let flow = flow(image, packet.flow).ok_or_else(|| {
-            ValidationError::new(format!(
-                "packet {:?} references unknown flow {:?}",
-                packet.id, packet.flow
-            ))
-        })?;
-        if packet.ecn_marked && !placement::may_mark(packet.kind, flow.dctcp) {
-            return Err(ValidationError::new(format!(
-                "packet {:?} has an ECN mark on non-data kind {:?}; control and feedback are NotECT",
-                packet.id, packet.kind
-            )));
-        }
-        let sender = || {
-            if let Some(sender) = indexed {
-                return Some(sender.generator);
-            }
-            let source =
-                node(image, flow.source).expect("flow validation established the source node");
-            ascending_generator(&image.host_states[source.state_slot as usize], flow.id)
-        };
-        if packet.kind.is_timer_token() {
-            let owns_token = match packet.kind {
-                PacketKind::RocePacingTimer => sender().is_some_and(|generator| {
-                    matches!(generator.kind, FlowGeneratorKind::Roce(roce) if roce.pacing_timer_payload == packet.id)
-                }),
-                PacketKind::SwiftPacingTimer => sender().is_some_and(|generator| {
-                    matches!(generator.kind, FlowGeneratorKind::Swift(swift) if swift.pacing_timer_payload == packet.id)
-                }),
-                PacketKind::HpccPacingTimer => sender().is_some_and(|generator| {
-                    matches!(generator.kind, FlowGeneratorKind::Hpcc(hpcc) if hpcc.pacing_timer_payload == packet.id)
-                }),
-                PacketKind::SwiftDrainTimer => swift_receiver(image, flow)
-                    .is_some_and(|receiver| receiver.drain_timer_payload == packet.id),
-                _ => false,
-            };
-            if packet.size_bytes != 0 || !owns_token {
-                return Err(ValidationError::new(format!(
-                    "timer token {:?} must be zero-byte NotECT state owned by its queue pair",
-                    packet.id
-                )));
-            }
-            continue;
-        }
+        token == Some(packet.id)
+    };
+    let frame = |packet: &crate::PacketDescriptor, flow: &FlowDescriptor| {
         if matches!(packet.kind, PacketKind::DcqcnCnp(_)) {
-            let is_dcqcn = sender()
+            let is_dcqcn = sender(flow)
                 .is_some_and(|generator| matches!(generator.kind, FlowGeneratorKind::Dcqcn(_)));
             // A queue pair echoes ECN on its ACKs and never sends a CNP.
             if packet.size_bytes != 64 || !is_dcqcn {
@@ -5105,7 +4939,7 @@ fn validate_packets_and_derive_delays(
                 packet.id, priority
             )),
         })? {
-            continue;
+            return Ok(());
         }
         if let PacketKind::CreditReturn(header) = packet.kind {
             credit::frame(packet.size_bytes, header).map_err(|error| {
@@ -5122,11 +4956,11 @@ fn validate_packets_and_derive_delays(
                     ),
                 })
             })?;
-            continue;
+            return Ok(());
         }
         // validate_generators already bound TCP and RoCE replies to their
         // senders. CNPs were checked above. Generic feedback still needs an owner.
-        if packet.kind == PacketKind::Feedback && sender().is_none() {
+        if packet.kind == PacketKind::Feedback && sender(flow).is_none() {
             return Err(ValidationError::new(format!(
                 "feedback packet {:?} for flow {:?} has no generator at source node {:?}",
                 packet.id, flow.id, flow.source
@@ -5134,7 +4968,7 @@ fn validate_packets_and_derive_delays(
         }
         // Even a zero-frontier NACK can arm an unreleased stage's pacer.
         if packet.kind.is_feedback()
-            && indexed.is_some_and(|sender| {
+            && indexed.get().is_some_and(|sender| {
                 sender.stage.is_some_and(|stage| !stage.activated)
                     && matches!(
                         sender.kind,
@@ -5147,178 +4981,38 @@ fn validate_packets_and_derive_delays(
                 packet.id, flow.id
             )));
         }
-        let mut cumulative_delay = 0_u64;
-        let sprayed_path = spray::live_sprayed_data_path(image, packet);
-        let route: &[LinkId] = match &sprayed_path {
-            Some(decoded) => &decoded.links[..decoded.len as usize],
-            None => packet_route(flow, packet.kind),
-        };
+        Ok(())
+    };
+    packets::check(
+        &image.links,
+        &image.flows,
+        &image.initial_packets,
+        &compute,
+        &owned,
+        &frame,
+        &|packet| spray::live_sprayed_data_path(image, packet),
         // Liveness belongs to the packet. Every hop requires the same answer.
-        let live = !route.is_empty() && flow_index.live_payloads(image).contains(&packet.id);
-        let terminal = packet_terminal(flow, packet.kind);
-        route::delays(
-            &image.links,
-            route,
-            terminal,
-            packet.size_bytes,
-            &mut |link, target, delay| match cumulative_delay.checked_add(delay) {
-                Some(total) => {
-                    cumulative_delay = total;
-                    derived.note((link, target), delay, live);
-                    true
-                }
-                None => false,
-            },
-        )
-        .map_err(|(link, error)| hop_error(link, &error, format_args!("packet {:?}", packet.id)))?;
-    }
-    for state in &image.host_states {
-        for generator in staged_generators(state) {
-            let flow = flow(image, generator.flow).expect("generator validation established flow");
-            // Only a finished sender stays silent. Feedback can restart a stopped one. The reply
-            // channels are required as long as the image has any data of the flow, also data that
-            // can no longer cause a reply: the proofs know only which packets the image has.
-            let generator_can_emit = generator.next_emission.status != GeneratorStatus::Finished;
-            let (packet_size_bytes, route, terminal) = match generator.kind {
-                FlowGeneratorKind::Constant(constant) => (
-                    constant.packet_size_bytes,
-                    flow.route.as_slice(),
-                    flow.target,
-                ),
-                FlowGeneratorKind::Tcp(tcp) => {
-                    let ack_can_be_emitted =
-                        generator_can_emit || resident_data(image, flow_index, flow.id);
-                    derived.note_route(
-                        image,
-                        (&flow.reverse_route, flow.source),
-                        tcp.ack_size_bytes,
-                        ack_can_be_emitted,
-                        format_args!("flow {:?} TCP ACK", flow.id),
-                    )?;
-                    // TCP may emit a short final or congestion-window-limited segment.  A
-                    // single byte is therefore the conservative lower bound for every future
-                    // forward transmission on this route.
-                    (1, flow.route.as_slice(), flow.target)
-                }
-                FlowGeneratorKind::Rate(rate) => {
-                    let remaining = rate.total_bytes.saturating_sub(generator.bytes_emitted);
-                    (
-                        least_packet_bytes(remaining, rate.packet_size_bytes),
-                        flow.route.as_slice(),
-                        flow.target,
-                    )
-                }
-                FlowGeneratorKind::Dcqcn(dcqcn) => {
-                    let cnp_can_be_emitted =
-                        generator_can_emit || resident_data(image, flow_index, flow.id);
-                    derived.note_route(
-                        image,
-                        (&flow.reverse_route, flow.source),
-                        dcqcn.cnp_size_bytes,
-                        cnp_can_be_emitted,
-                        format_args!("flow {:?} DCQCN CNP", flow.id),
-                    )?;
-                    (
-                        least_packet_bytes(
-                            dcqcn
-                                .rate
-                                .total_bytes
-                                .saturating_sub(generator.bytes_emitted),
-                            dcqcn.rate.packet_size_bytes,
-                        ),
-                        flow.route.as_slice(),
-                        flow.target,
-                    )
-                }
-                FlowGeneratorKind::Roce(roce) => {
-                    let feedback_can_be_emitted = generator_can_emit
-                        || roce.snd_una < generator.bytes_emitted
-                        || resident_data(image, flow_index, flow.id);
-                    let feedback_size = roce_feedback_max_bytes(image, flow);
-                    derived.note_route(
-                        image,
-                        (&flow.reverse_route, flow.source),
-                        feedback_size,
-                        feedback_can_be_emitted,
-                        format_args!("flow {:?} RoCE feedback", flow.id),
-                    )?;
-                    (
-                        roce_future_data_min_bytes(roce),
-                        flow.route.as_slice(),
-                        flow.target,
-                    )
-                }
-                FlowGeneratorKind::Swift(swift) => {
-                    let feedback_can_be_emitted = generator_can_emit
-                        || swift.snd_una < generator.bytes_emitted
-                        || resident_data(image, flow_index, flow.id);
-                    let feedback_size = roce_feedback_max_bytes(image, flow);
-                    derived.note_route(
-                        image,
-                        (&flow.reverse_route, flow.source),
-                        feedback_size,
-                        feedback_can_be_emitted,
-                        format_args!("flow {:?} Swift feedback", flow.id),
-                    )?;
-                    (
-                        swift_future_data_min_bytes(swift),
-                        flow.route.as_slice(),
-                        flow.target,
-                    )
-                }
-                FlowGeneratorKind::Hpcc(hpcc_gen) => {
-                    let feedback_can_be_emitted = generator_can_emit
-                        || hpcc_gen.snd_una < generator.bytes_emitted
-                        || resident_data(image, flow_index, flow.id);
-                    let feedback_size = roce_feedback_max_bytes(image, flow);
-                    derived.note_route(
-                        image,
-                        (&flow.reverse_route, flow.source),
-                        feedback_size,
-                        feedback_can_be_emitted,
-                        format_args!("flow {:?} HPCC feedback", flow.id),
-                    )?;
-                    (
-                        hpcc_future_data_min_bytes(hpcc_gen),
-                        flow.route.as_slice(),
-                        flow.target,
-                    )
-                }
-            };
-            if image.spray.is_some() {
-                let mut hop_err = None;
-                spray::for_each_forward_hop(image, flow, |link_id, target| {
-                    if hop_err.is_some() {
-                        return;
-                    }
-                    let link =
-                        link(image, link_id).expect("validated spray route names an existing link");
-                    match link.delay_ns(packet_size_bytes) {
-                        Ok(delay) => {
-                            derived.note((link.id, target), delay, generator_can_emit);
-                        }
-                        Err(error) => {
-                            hop_err = Some(ValidationError::new(format!(
-                                "link {:?} delay overflows for flow {:?} generator: {error}",
-                                link.id, flow.id
-                            )));
-                        }
-                    }
-                });
-                if let Some(error) = hop_err {
-                    return Err(error);
-                }
-            } else {
-                derived.note_route(
-                    image,
-                    (route, terminal),
-                    packet_size_bytes,
-                    generator_can_emit,
-                    format_args!("flow {:?} generator", flow.id),
-                )?;
-            }
-        }
-    }
+        &|payload| flow_index.live_payloads(image).contains(&payload),
+        &mut note,
+    )
+    .map_err(|refusal| refusal.report(&image.initial_packets))?;
+    #[cfg(feature = "planner-test-hooks")]
+    GENERATOR_PASSES.set(GENERATOR_PASSES.get() + image.host_states.len());
+    packets::senders(
+        &image.links,
+        &image.flows,
+        &image.host_states,
+        image.spray.is_some(),
+        &|flow| {
+            let mut hops = Vec::new();
+            spray::for_each_forward_hop(image, flow, |link, target| hops.push((link, target)));
+            hops
+        },
+        &|flow| roce_feedback_max_bytes(image, flow),
+        &|flow| resident_data(image, flow_index, flow),
+        &mut note,
+    )
+    .map_err(packets::SenderRefusal::report)?;
     Ok(derived)
 }
 
@@ -5415,161 +5109,134 @@ fn validate_owned_service_state(
         }
     }
 
-    let mut switch_egress_owners = BTreeMap::new();
-    for owner in image
-        .nodes
-        .iter()
-        .filter(|node| node.kind == NodeKind::Switch)
-    {
-        let state = &image.switch_states[owner.state_slot as usize];
-        if state.queues.len() > 1 {
-            return Err(ValidationError::new(format!(
-                "switch node {:?} owns {} egress queues; a switch LP may own at most one",
-                owner.id,
-                state.queues.len()
-            )));
-        }
-        let mut egresses = BTreeSet::new();
-        for (queue_index, queue) in state.queues.iter().enumerate() {
-            if queue.drop_mark == crate::DropMarkPolicy::TailDrop {
-                if let Some(limit) = backend.capacity_limit() {
-                    if queue.queue_capacity_packets > limit {
-                        return Err(ValidationError::new(format!(
-                            "switch node {:?} queue {queue_index} capacity {} exceeds backend {backend} limit {limit}",
-                            owner.id, queue.queue_capacity_packets
-                        )));
-                    }
-                }
-                if queue.queue_capacity_packets != 0
-                    && queue.queue.len() as u64 > queue.queue_capacity_packets
-                {
+    let room = |owner: &NodeDescriptor, queue_index: usize, queue: &crate::SwitchQueueState| {
+        if queue.drop_mark == crate::DropMarkPolicy::TailDrop {
+            if let Some(limit) = backend.capacity_limit() {
+                if queue.queue_capacity_packets > limit {
                     return Err(ValidationError::new(format!(
-                        "switch node {:?} queue {queue_index} contains {} packets, exceeding capacity {}",
-                        owner.id,
-                        queue.queue.len(),
-                        queue.queue_capacity_packets
+                        "switch node {:?} queue {queue_index} capacity {} exceeds backend {backend} limit {limit}",
+                        owner.id, queue.queue_capacity_packets
                     )));
                 }
             }
-            let Some(egress_id) = queue.egress_link else {
+            if queue.queue_capacity_packets != 0
+                && queue.queue.len() as u64 > queue.queue_capacity_packets
+            {
                 return Err(ValidationError::new(format!(
-                    "switch node {:?} queue {queue_index} has no egress link",
-                    owner.id
-                )));
-            };
-            if !egresses.insert(egress_id) {
-                return Err(ValidationError::new(format!(
-                    "switch node {:?} has duplicate queues for egress link {egress_id:?}",
-                    owner.id
+                    "switch node {:?} queue {queue_index} contains {} packets, exceeding capacity {}",
+                    owner.id,
+                    queue.queue.len(),
+                    queue.queue_capacity_packets
                 )));
             }
-            if let Some(first_owner) = switch_egress_owners.insert(egress_id, owner.id) {
-                return Err(ValidationError::new(format!(
-                    "switch nodes {first_owner:?} and {:?} both own egress link {egress_id:?}",
-                    owner.id
-                )));
-            }
-            let egress = link(image, egress_id).ok_or_else(|| {
-                ValidationError::new(format!(
-                    "switch node {:?} queue {queue_index} references unknown egress link {egress_id:?}",
-                    owner.id
-                ))
-            })?;
-            if egress.source != owner.id {
-                return Err(ValidationError::new(format!(
-                    "switch node {:?} queue {queue_index} egress link {egress_id:?} starts at node {:?}",
-                    owner.id, egress.source
-                )));
-            }
+        }
+        Ok(())
+    };
+    let mut switch_egress_owners = BTreeMap::new();
+    let mut claim = |owner: &NodeDescriptor, egress_id: LinkId| {
+        if let Some(first_owner) = switch_egress_owners.insert(egress_id, owner.id) {
+            return Err(ValidationError::new(format!(
+                "switch nodes {first_owner:?} and {:?} both own egress link {egress_id:?}",
+                owner.id
+            )));
+        }
+        Ok(())
+    };
+    let service = |owner: &NodeDescriptor,
+                   queue_index: usize,
+                   queue: &crate::SwitchQueueState,
+                   egress_id: LinkId| {
+        validate_payload_egress(
+            image,
+            owner.id,
+            egress_id,
+            "switch queue",
+            queue.queue.iter().copied(),
+        )?;
+        if let Some(payload) = queue.in_service {
             validate_payload_egress(
                 image,
                 owner.id,
                 egress_id,
-                "switch queue",
-                queue.queue.iter().copied(),
+                "switch in-service slot",
+                [payload],
             )?;
-            if let Some(payload) = queue.in_service {
-                validate_payload_egress(
-                    image,
-                    owner.id,
-                    egress_id,
-                    "switch in-service slot",
-                    [payload],
-                )?;
-            }
-            validate_scheduler_state(
-                image,
-                flow_index,
-                owner.id,
-                queue_index,
-                queue,
-                pending_event_frontier,
-            )?;
-            if queue.in_service.is_some() && queue.tx_ready_pending {
-                return Err(ValidationError::new(format!(
-                    "switch node {:?} queue {queue_index} cannot be in service and have TxReady pending",
-                    owner.id
-                )));
-            }
-            if queue.tx_ready_pending && queue.queue.is_empty() {
-                return Err(ValidationError::new(format!(
-                    "switch node {:?} queue {queue_index} has TxReady pending with an empty queue",
-                    owner.id
-                )));
-            }
-            let has_eligible_packet = if let Some(credit) = queue.credit_state() {
-                // Zero quantum is invalid, but the grant check comes later.
-                if let Some(egress) = credit.egress.filter(|e| e.unit_bytes == 0) {
-                    !queue.queue.is_empty() && egress.available_credits != 0
-                } else {
-                    let read = |id| {
-                        *packet(image, id)
-                            .expect("owned-state validation established queue payloads")
-                    };
-                    crate::scalar::credit::next(
-                        queue.queue.front().copied(),
-                        credit.egress,
-                        &queue.scheduler,
-                        |id| Ok(read(id)),
-                        || {
-                            let packets = queue.queue.iter().copied().map(read).collect::<Vec<_>>();
-                            let mut candidate = queue.scheduler.clone();
-                            Ok(crate::scalar::scheduler_select_position(
-                                &mut candidate,
-                                &packets,
-                                owner.id,
-                            )?
-                            .map(|(position, _)| packets[position]))
-                        },
-                    )
-                    .is_ok_and(|winner| winner.is_some())
-                }
+        }
+        validate_scheduler_state(
+            image,
+            flow_index,
+            owner.id,
+            queue_index,
+            queue,
+            pending_event_frontier,
+        )?;
+        if queue.in_service.is_some() && queue.tx_ready_pending {
+            return Err(ValidationError::new(format!(
+                "switch node {:?} queue {queue_index} cannot be in service and have TxReady pending",
+                owner.id
+            )));
+        }
+        if queue.tx_ready_pending && queue.queue.is_empty() {
+            return Err(ValidationError::new(format!(
+                "switch node {:?} queue {queue_index} has TxReady pending with an empty queue",
+                owner.id
+            )));
+        }
+        let has_eligible_packet = if let Some(credit) = queue.credit_state() {
+            // Zero quantum is invalid, but the grant check comes later.
+            if let Some(egress) = credit.egress.filter(|e| e.unit_bytes == 0) {
+                !queue.queue.is_empty() && egress.available_credits != 0
             } else {
-                pfc::ready::eligible(
-                    queue.queue.as_slices(),
-                    queue.pfc_state().map(|pfc| &pfc.paused_by_controller),
-                    BTreeSet::is_empty,
-                    |id| {
-                        let packet = packet(image, id)
-                            .expect("owned-state validation established queue payloads");
-                        let flow =
-                            flow(image, packet.flow).expect("packet validation established flow");
-                        Some((flow, packet))
+                let read = |id| {
+                    *packet(image, id).expect("owned-state validation established queue payloads")
+                };
+                crate::scalar::credit::next(
+                    queue.queue.front().copied(),
+                    credit.egress,
+                    &queue.scheduler,
+                    |id| Ok(read(id)),
+                    || {
+                        let packets = queue.queue.iter().copied().map(read).collect::<Vec<_>>();
+                        let mut candidate = queue.scheduler.clone();
+                        Ok(crate::scalar::scheduler_select_position(
+                            &mut candidate,
+                            &packets,
+                            owner.id,
+                        )?
+                        .map(|(position, _)| packets[position]))
                     },
                 )
-            };
-            if pfc::ready::missing(
-                has_eligible_packet,
-                queue.in_service,
-                queue.tx_ready_pending,
-            ) {
-                return Err(ValidationError::new(format!(
-                    "switch node {:?} queue {queue_index} has eligible packets but neither active service nor TxReady pending",
-                    owner.id
-                )));
+                .is_ok_and(|winner| winner.is_some())
             }
+        } else {
+            pfc::ready::eligible(
+                queue.queue.as_slices(),
+                queue.pfc_state().map(|pfc| &pfc.paused_by_controller),
+                BTreeSet::is_empty,
+                |id| {
+                    let packet = packet(image, id)
+                        .expect("owned-state validation established queue payloads");
+                    let flow =
+                        flow(image, packet.flow).expect("packet validation established flow");
+                    Some((flow, packet))
+                },
+            )
+        };
+        if pfc::ready::missing(
+            has_eligible_packet,
+            queue.in_service,
+            queue.tx_ready_pending,
+        ) {
+            return Err(ValidationError::new(format!(
+                "switch node {:?} queue {queue_index} has eligible packets but neither active service nor TxReady pending",
+                owner.id
+            )));
         }
-    }
+        Ok(())
+    };
+    let (nodes, links, switches) = (&image.nodes, &image.links, &image.switch_states);
+    ports::check(nodes, links, switches, &room, &mut claim, &service)
+        .map_err(|refusal| refusal.report(nodes, links, switches))?;
 
     for link_id in possible_emission_links(image) {
         let link = link(image, link_id).expect("route validation established the link");

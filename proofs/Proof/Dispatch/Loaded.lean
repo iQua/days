@@ -1,11 +1,10 @@
 import Proof.Dispatch.Mapped
 import Proof.Dispatch.TimeoutRoute
 
-/-! # Runs with HPCC, without spraying and Swift
+/-! # The timer tokens of a run
 
-`Flat` says for which runs the arrivals and the timers of a host are proved. In a run with HPCC the timer of a queue pair carries a RoCE or an HPCC
-token (`Loaded`), and no host has selective records, because the validator refuses an image
-with both (`validate_hpcc_state`). -/
+In a run with HPCC the timer of a queue pair carries a RoCE or an HPCC token. `Loaded` says that
+each token is there at the start, and `Loaded.token` that the run keeps it. -/
 
 namespace DispatchProof.Assembly
 
@@ -13,11 +12,6 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm HostArm
 
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {t : Tables r.d r.image}
-
-/-- **Runs without spraying and Swift.** With HPCC no host has selective records. -/
-structure Flat (r : Setting HeapT M A Y) : Prop where
-  spray : r.SPRAY = false
-  apart : r.HPCC = true → r.net.host_states.val.any (·.roce_selective.isSome) = false
 
 /-- **Each timer token is loaded at the start**, and is one of RoCE, or of HPCC in a run with HPCC. -/
 def Loaded (r : Setting HeapT M A Y) : Prop :=

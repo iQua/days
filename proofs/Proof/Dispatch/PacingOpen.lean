@@ -1,10 +1,10 @@
-import Proof.Dispatch.Flat
+import Proof.Dispatch.Loaded
 import Proof.Dispatch.Paces
 import Proof.Dispatch.StageCourse
 
 /-! # The pacing timer of a host in the assembly
 
-`pacing_timer` gives the arm of `HostPacingTimer` for a run without spraying and Swift:
+`pacing_timer` gives the arm of `HostPacingTimer` for a run without Swift (`Loaded`):
 Go-back-N, selective repeat, HPCC, rate and DCQCN, compute intervals and the leads of stage
 messages, in any mix that the validator accepts. `Clocking` lists what it still needs. -/
 
@@ -15,9 +15,16 @@ open Model Completion SwitchArm HostArm
 
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
 
-/-- **What the pacing timer still needs.** `plain` says for which runs the arm is proved. -/
+/-- **What the pacing timer still needs.** `alone`, `recovers` and
+    `sprayer` have no case in a run without spraying. -/
 structure Clocking (r : Setting HeapT M A Y) : Prop where
-  plain : Flat r
+  /-- With HPCC no host has selective records. -/
+  apart : r.HPCC = true → r.net.host_states.val.any (·.roce_selective.isSome) = false
+  alone : r.HPCC = true → r.SPRAY = false
+  /-- A Go-back-N sender has no sprayed flow. -/
+  recovers : r.SPRAY = true → Recovers r.net
+  /-- A run with spraying has a sprayed image, and each choice of a sprayed flow leads to a path of the fabric. -/
+  sprayer : Sprayer r.SPRAY r.net
   /-- A stage message has a channel of its own, with the lead time of its sender. -/
   ways : Ways r.image r.course r.net
   /-- The timer of a compute stage has 0 bytes. -/
@@ -34,12 +41,10 @@ theorem pacing_timer (m : Machine r) {choice : Choice Rows} (s : MachineState Ro
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
   have tokens := fun {x s p} (there : r.During x s) => start.token mapped run there (p := p)
   have calls : Routes w.d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer r.HPCC r.SPRAY) := w.routed Into.pacing
-  rw [o.plain.spray] at calls
-  have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
-  rw [facts] at run
-  exact pacing_arm m.owned m.ids m.oracle m.distinct listed given.count given.small calls o.plain.apart
-    (fun there => has_table (still there).form) (fun there _ _ _ _ => tokens there)
-    (fun there at' one two same => (OneSender.still given.one (still there) at' at' one two same).2) given.steady
+  exact spray_pacing_arm m.owned m.ids m.oracle m.distinct listed given.count given.small calls o.apart
+    (fun there => has_table (still there).form) (fun there _ _ => tokens there)
+    (fun there at' one two same => (OneSender.still given.one (still there) at' at' one two same).2)
+    o.alone o.recovers o.sprayer.on o.sprayer.charted given.steady
     staffed o.ways
     (fun there => mapped.opener listed (still there)) (fun there => given.filled (still there)) given.one o.timers o.sized run w.buffer w.held w.rest
 

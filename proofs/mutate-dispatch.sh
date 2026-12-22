@@ -415,6 +415,14 @@ mutate spray-arrival executor/src/scalar/host.rs Arrival.constant_stored \
   '        let next = self.constant_departure(node, parent, packet, position, children)?;
         if SPRAY {
             self.spray_commit_injection(packet.flow, crate::PayloadId(0), parent.key.time_ns)?;' ''
+# A packet that arrives at its source leaves on the first link of its path.
+mutate first-step executor/src/validate/placement.rs StartSpray.Offered \
+  '    let mut step = 0;
+    while step < path.len() {
+        if leaves(' \
+  '    let mut step = 1;
+    while step < path.len() {
+        if leaves(' ''
 # The tick of a rate source injects the packet of the timer.
 mutate spray-tick executor/src/scalar/host.rs SprayTick.stored_tick \
   '                self.spray_commit_injection(packet.flow, packet.id, parent.key.time_ns)?;
@@ -458,3 +466,23 @@ mutate spray-tcp-timeout executor/src/scalar/host/timeout.rs TcpTimeout.split \
 mutate spray-tcp-stage executor/src/scalar/host.rs StageBurst.burst_took \
   'self.install_tcp_attempts::<SPRAY>(work.node, work.parent, plan, &mut work.children)' \
   'self.install_tcp_attempts::<false>(work.node, work.parent, plan, &mut work.children)' ''
+# The class of a flow's replies is below 8.
+mutate reply-class executor/src/validate/flows.rs TableChecks.flows_classed \
+  '    if flow.feedback_priority > 7 {' '    if flow.feedback_priority > 8 {' ''
+# The link of a switch port starts at the LP of the port.
+mutate foreign-port executor/src/validate/ports.rs TableChecks.ports_homed \
+  '    if link.source != owner.id {' '    if link.source != link.source {' ''
+# The lane check runs for each PFC monitor of a port, also for the first one.
+mutate first-monitor executor/src/validate/monitors.rs MonitorLanes.pause_lanes \
+  '    let mut next = 0;
+    while next < state.ingresses.len() {
+        let ingress = &state.ingresses[next];
+        let lane = pfc::lane(' \
+  '    let mut next = 1;
+    while next < state.ingresses.len() {
+        let ingress = &state.ingresses[next];
+        let lane = pfc::lane(' ''
+# The reply channels are needed as long as the image has data of the flow.
+mutate silent-replies executor/src/validate/packets.rs PacketWalks.sent_of \
+  '        let live = live || caused || data(flow.id);' \
+  '        let live = live || caused || (caused && data(flow.id));' ''

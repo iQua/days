@@ -287,16 +287,14 @@ theorem fabric_shape_valid_sound (fabric : spray.SprayFabric)
                   · simp at hok
                 · simp at hok
 
-/-- `validate::spray::validate_flow_spray_state` unconditionally refuses every routed
-Go-Back-N RoCE queue pair (`is_roce_gbn = true`), enforcing the R25/R26 selective-recovery
+/-- `validate::spray::validate_flow_spray_state` refuses every Go-Back-N RoCE queue pair
+(`is_roce_gbn = true`), with or without a route, enforcing the R25/R26 selective-recovery
 transport boundary (`SpraySpec.transportAllowedForSpray .roceGoBackN = false`). -/
 theorem validate_flow_spray_state_refuses_gbn
     (config : spray.SprayConfig) (fabric : spray.SprayFabric)
-    (sf : spray.SprayFlowState) (min_pending_time_ns : Option U64) :
-    validate.spray.validate_flow_spray_state config fabric sf false true min_pending_time_ns =
-      ok false := by
-  unfold validate.spray.validate_flow_spray_state
-  cases sf.routed <;> rfl
+    (sf : spray.SprayFlowState) (route_is_empty : Bool) (min_pending_time_ns : Option U64) :
+    validate.spray.validate_flow_spray_state config fabric sf route_is_empty true min_pending_time_ns =
+      ok false := rfl
 
 /-- Soundness of `validate::spray::validate_flow_spray_state`: accepted flows satisfy the
 transport boundary, host leaf bounds, non-zero candidate path count, and mode-matched
@@ -308,10 +306,10 @@ theorem validate_flow_spray_state_sound
     (hp : ParamsMatch fabric.kind fabric.param_a fabric.param_b)
     (hok : validate.spray.validate_flow_spray_state config fabric sf route_is_empty is_roce_gbn
       min_pending_time_ns = ok true) :
-    match route_is_empty with
+    is_roce_gbn = false ∧ match route_is_empty with
     | true => sf.routed = false ∧ sf.send_ordinal = 0#u64 ∧ sf.feedback = none
     | false =>
-        sf.routed = true ∧ is_roce_gbn = false ∧
+        sf.routed = true ∧
         ∃ (hs : sf.src_slot.val < fabric.host_switch.length)
           (hd : sf.dst_slot.val < fabric.host_switch.length),
           1 ≤ (fabricOf fabric.kind fabric.param_a.val fabric.param_b.val).candidateCount
@@ -323,6 +321,11 @@ theorem validate_flow_spray_state_sound
                 spray.feedback_fifo_valid fb config.entropy_count config.hold_ns min_pending_time_ns = ok true
           | _ => sf.feedback = none := by
   unfold validate.spray.validate_flow_spray_state at hok
+  cases is_roce_gbn with
+  | true => simp at hok
+  | false =>
+  simp only [Bool.false_eq_true, ↓reduceIte] at hok
+  refine ⟨rfl, ?_⟩
   cases route_is_empty with
   | true =>
     simp only [↓reduceIte] at hok
@@ -337,51 +340,49 @@ theorem validate_flow_spray_state_sound
     simp only [Bool.false_eq_true, ↓reduceIte] at hok
     cases hr : sf.routed <;> simp only [hr, Bool.false_eq_true, ↓reduceIte] at hok
     · simp at hok
-    · cases is_roce_gbn <;> simp only [Bool.false_eq_true, ↓reduceIte] at hok
-      · simp only [lift, bind_ok] at hok
+    · simp only [lift, bind_ok] at hok
+      split at hok
+      · simp at hok
+      · rename_i hns
         split at hok
         · simp at hok
-        · rename_i hns
+        · rename_i hnd
+          have hs : sf.src_slot.val < fabric.host_switch.length := by
+            have : ¬ fabric.host_switch.length ≤ (UScalar.cast .Usize sf.src_slot).val := hns
+            rw [u32_to_usize_val] at this; omega
+          have hd : sf.dst_slot.val < fabric.host_switch.length := by
+            have : ¬ fabric.host_switch.length ≤ (UScalar.cast .Usize sf.dst_slot).val := hnd
+            rw [u32_to_usize_val] at this; omega
+          obtain ⟨src_sw, hsrc_sw, vsrc_sw⟩ :=
+            success (alloc.vec.Vec.index_usize_spec fabric.host_switch (UScalar.cast .Usize sf.src_slot)
+              (by rw [u32_to_usize_val]; exact hs))
+          obtain ⟨dst_sw, hdst_sw, vdst_sw⟩ :=
+            success (alloc.vec.Vec.index_usize_spec fabric.host_switch (UScalar.cast .Usize sf.dst_slot)
+              (by rw [u32_to_usize_val]; exact hd))
+          obtain ⟨m, hm, vm⟩ := candidate_count_refines fabric.kind fabric.param_a fabric.param_b src_sw dst_sw hp
+          simp only [alloc.vec.Vec.index_slice_index, hsrc_sw, hdst_sw, hm, bind_ok] at hok
           split at hok
           · simp at hok
-          · rename_i hnd
-            have hs : sf.src_slot.val < fabric.host_switch.length := by
-              have : ¬ fabric.host_switch.length ≤ (UScalar.cast .Usize sf.src_slot).val := hns
-              rw [u32_to_usize_val] at this; omega
-            have hd : sf.dst_slot.val < fabric.host_switch.length := by
-              have : ¬ fabric.host_switch.length ≤ (UScalar.cast .Usize sf.dst_slot).val := hnd
-              rw [u32_to_usize_val] at this; omega
-            obtain ⟨src_sw, hsrc_sw, vsrc_sw⟩ :=
-              success (alloc.vec.Vec.index_usize_spec fabric.host_switch (UScalar.cast .Usize sf.src_slot)
-                (by rw [u32_to_usize_val]; exact hs))
-            obtain ⟨dst_sw, hdst_sw, vdst_sw⟩ :=
-              success (alloc.vec.Vec.index_usize_spec fabric.host_switch (UScalar.cast .Usize sf.dst_slot)
-                (by rw [u32_to_usize_val]; exact hd))
-            obtain ⟨m, hm, vm⟩ := candidate_count_refines fabric.kind fabric.param_a fabric.param_b src_sw dst_sw hp
-            simp only [alloc.vec.Vec.index_slice_index, hsrc_sw, hdst_sw, hm, bind_ok] at hok
-            split at hok
-            · simp at hok
-            · rename_i hm_ne0
-              have hm_pos : 1 ≤ m.val := by
-                by_contra hlt
-                exact hm_ne0 ((UScalar.eq_equiv _ _).mpr (by simp; omega))
-              have hsrc_v : src_sw.val = (fabric.host_switch.val[sf.src_slot.val]'hs).val := by
-                rw [vsrc_sw]; simp only [u32_to_usize_val]
-              have hdst_v : dst_sw.val = (fabric.host_switch.val[sf.dst_slot.val]'hd).val := by
-                rw [vdst_sw]; simp only [u32_to_usize_val]
-              have hcnt_pos : 1 ≤ (fabricOf fabric.kind fabric.param_a.val fabric.param_b.val).candidateCount
-                  (fabric.host_switch.val[sf.src_slot.val]'hs).val
-                  (fabric.host_switch.val[sf.dst_slot.val]'hd).val := by
-                rw [← hsrc_v, ← hdst_v, ← vm]; exact hm_pos
-              refine ⟨rfl, rfl, hs, hd, hcnt_pos, ?_⟩
-              cases hmode : config.mode <;> simp only [hmode] at hok ⊢
-              · cases hfb : sf.feedback <;> simp [core.option.Option.is_none, hfb] at hok ⊢
-              · cases hfb : sf.feedback <;> simp [core.option.Option.is_none, hfb] at hok ⊢
-              · cases hfb : sf.feedback <;> simp [core.option.Option.is_none, hfb] at hok ⊢
-              · cases hfb : sf.feedback with
-                | none => simp [hfb] at hok
-                | some fb => simp only [hfb] at hok; exact ⟨fb, rfl, hok⟩
-      · simp at hok
+          · rename_i hm_ne0
+            have hm_pos : 1 ≤ m.val := by
+              by_contra hlt
+              exact hm_ne0 ((UScalar.eq_equiv _ _).mpr (by simp; omega))
+            have hsrc_v : src_sw.val = (fabric.host_switch.val[sf.src_slot.val]'hs).val := by
+              rw [vsrc_sw]; simp only [u32_to_usize_val]
+            have hdst_v : dst_sw.val = (fabric.host_switch.val[sf.dst_slot.val]'hd).val := by
+              rw [vdst_sw]; simp only [u32_to_usize_val]
+            have hcnt_pos : 1 ≤ (fabricOf fabric.kind fabric.param_a.val fabric.param_b.val).candidateCount
+                (fabric.host_switch.val[sf.src_slot.val]'hs).val
+                (fabric.host_switch.val[sf.dst_slot.val]'hd).val := by
+              rw [← hsrc_v, ← hdst_v, ← vm]; exact hm_pos
+            refine ⟨rfl, hs, hd, hcnt_pos, ?_⟩
+            cases hmode : config.mode <;> simp only [hmode] at hok ⊢
+            · cases hfb : sf.feedback <;> simp [core.option.Option.is_none, hfb] at hok ⊢
+            · cases hfb : sf.feedback <;> simp [core.option.Option.is_none, hfb] at hok ⊢
+            · cases hfb : sf.feedback <;> simp [core.option.Option.is_none, hfb] at hok ⊢
+            · cases hfb : sf.feedback with
+              | none => simp [hfb] at hok
+              | some fb => simp only [hfb] at hok; exact ⟨fb, rfl, hok⟩
 
 /-- `validate::spray::valid_packet_choice` agrees exactly with `SpraySpec.choiceDomain`. -/
 theorem valid_packet_choice_iff (cfg : spray.SprayConfig) (m value : U32) :
