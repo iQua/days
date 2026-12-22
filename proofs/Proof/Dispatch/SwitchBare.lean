@@ -107,6 +107,13 @@ theorem bare_order {kept : Kept} {seen : List Seen} {i : Nat} {parent : event.Ev
   · obtain rfl := List.singleton_inj.mp one
     exact ⟨q0, one', .inr (unsorted new)⟩
 
+/-- The discipline's own step keeps the link and whether the port has link control. -/
+theorem bare_wires (kept : Kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
+    HostArm.wiresOf (bare.start kept seen i parent).queues = HostArm.wiresOf kept.queues := by
+  rcases bare_start kept seen i parent with eq | ⟨q, scheduler, one, _, _, eq⟩ <;> rw [eq]
+  · rfl
+  · rw [one]; rfl
+
 theorem bare_starts : Starts bare Bare where
   keeps := by
     intro kept seen i parent good
@@ -123,6 +130,7 @@ theorem bare_starts : Starts bare Bare where
       simp only [servesHead] at old new
       cases h : q.scheduler <;> cases h' : scheduler <;> simp_all
   order _ := .turn fun _ => bare_order
+  wires _ := bare_wires ..
   classes := by
     intro kept queue seen i parent cursor later good _ _ _ _ _ _ q control one which
     have same : ∃ q', kept.queues = [q'] ∧ q.pfc = q'.pfc := by

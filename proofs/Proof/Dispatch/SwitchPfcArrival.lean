@@ -259,7 +259,8 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
         good := ?_
         clock := ?_
         behind := fun wfq which => ?_
-        lines := ⟨fun r control eq which => ?_, ?_⟩ }, ?_⟩
+        lines := ⟨fun r control eq which => ?_, ?_⟩
+        wires := by simp [HostArm.wiresOf, rest1, queues, erase, pfcQ, egressQ, which] }, ?_⟩
     · rw [pends] at wakeQ
       simp only [Landing.queue, queueR, contentsN, wakeQ, bytesN, drops, rest1, order1]
       rw [cursorE]
@@ -425,7 +426,8 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
         good := port.after queues rfl which pfcQ policyQ egressQ (fun is => ⟨is, fun k => schedQ.trans k⟩) alike
         clock := ?_
         behind := fun wfq is => F.behind wfq ((wfqOf_one queues).mpr (schedQ ▸ (wfqOf_one (kept := rest1) (q := q') rfl).mp is))
-        lines := ⟨fun r control' eq is => ?_, F.lines.order.leave (.refl _) (.of ?_ _)⟩ }, ?_⟩
+        lines := ⟨fun r control' eq is => ?_, F.lines.order.leave (.refl _) (.of ?_ _)⟩
+        wires := by simp [HostArm.wiresOf, rest1, queues, erase, pfcQ, egressQ, which] }, ?_⟩
     · simp only [Landing.queue, queueR, contents, pends, bytesN, vEq, List.length_nil, Nat.add_zero, rest1, order1]
       rw [count']
       rw [byteR]

@@ -221,6 +221,8 @@ structure Starts (policy : Policy) (good : Kept → Prop) : Prop where
     good kept → wfqOf (policy.start kept seen i parent) = wfqOf kept
   order : ∀ {kept : Kept} {seen : List Seen} {i : Nat} {parent : event.Event},
     good kept → ∀ rest, SameOrder kept (policy.start kept seen i parent) rest
+  wires : ∀ {kept : Kept} {seen : List Seen} {i : Nat} {parent : event.Event},
+    good kept → HostArm.wiresOf (policy.start kept seen i parent).queues = HostArm.wiresOf kept.queues
   classes : ∀ {kept : Kept} {queue : List Nat} {seen : List Seen} {i : Nat} {parent : event.Event}
     {cursor : Nat} {later : U64}, good kept → Classes kept cursor seen → queue.Nodup →
     seen.map (fun x => x.map fun y => y.2.id.val) = queue.map some →
@@ -468,6 +470,10 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
   have lined : Lines p.rest R.cursor p.waiting := by
     have := lining _ mem
     rwa [inputEq] at this
+  have wired' : HostArm.wiresOf N.rest.queues = HostArm.wiresOf R.rest.queues := by
+    cases T with
+    | idle _ _ _ after => rw [after]
+    | serve _ _ _ _ _ after => rw [after]; exact starts.wires suits
   -- The part of the call that both cases share, once the body is known.
   have finish : ∀ {seq : U64} {rows : List Recorded}
       {r : TransitionResult (family (Role H)) mid.kind},
@@ -527,7 +533,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         · exact absurd (List.mem_append_left _ here) (unused.1 mid mem)
         · obtain ⟨mod, div⟩ := numbered (joins f is).1
           rw [← eq]; exact .inl (unissued mod div.ge)
-      have quiet : HostArm.Quiet x shown := .of_hosts M.hosts (HostArm.switches_kept (.inr ⟨_, _, M.new⟩)) M.calm
+      have quiet : HostArm.Quiet x shown := .of_hosts M.hosts (HostArm.switches_kept (.inr ⟨_, _, _, M.new, M.old, wired'⟩)) M.calm
       have still := run.still trace
       have stores : Stores image (reads SPRAY net fits payloads) x shown before mid (project fix.marks a) r :=
         { grows := grows

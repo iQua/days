@@ -113,10 +113,8 @@ structure Receiving (r : Setting HeapT M A Y) : Prop where
   calls : Routes r.d .SwitchRemoteArrival (scalar.switch.TransitionState.switch_remote_arrival r.HPCC r.SPRAY)
   /-- The validator checks both classes of a flow. -/
   classes : SwitchArrive.Classed r.net
-  /-- The link out of a port with link control starts at the LP of the port. -/
-  homed : ∀ {x s}, r.During x s → ∀ (id : event.NodeId) (slot : Nat) (R : Row Kept),
-    (⟨id.val, .switch, slot⟩ : NodeDescriptor) ∈ r.image.nodes →
-    ((storage r.values.sent (HostArm.hosts r.values.sent)).rows x .switch)[slot]? = some R → SwitchArrive.Homed r.net id R.rest
+  /-- The validator refuses a port with link control whose link starts at another LP. -/
+  rooted : SwitchArrive.Rooted r.image r.net
 
 /-- **`switch_tx_ready` is an arm of every run without HPCC**: FIFO, static priority, WFQ, DRR
     and WRR, each without link control, with PFC and with credits. Per-packet spraying may
@@ -160,13 +158,13 @@ theorem switch_arrival {m : Machine r selected} {choice : Choice Rows} (s : Mach
     fun _ mem switch p visits => Wiring.roads mapped.tabled m.ids mem switch (mapped.course ▸ visits)
   have ported := o.ported
   have spray := p.spray
-  have homed := fun {x s} => p.homed (x := x) (s := s)
+  have rooted := p.rooted
   have classes := p.classes
   obtain ⟨c, d, image, net, HPCC, SPRAY, fits, good, course, x₀, events, log⟩ := r
   change good = Ported image net at ported
   change SPRAY = false at spray
   subst ported spray
   exact SwitchArrive.remote_arm HostArm.hosts_agree m.owned m.ids m.oracle m.distinct calls listed controls classes roads
-    homed run filled m.buffer rfl rfl
+    rooted run filled m.buffer rfl rfl
 
 end DispatchProof.Assembly

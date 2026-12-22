@@ -180,7 +180,11 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
         simp only [List.nil_append, reserved, stored]
         cases q'.tx_ready_pending <;> cases c.next <;> simp
       stored := E.stored, table := E.table, store := E.store, whole := E.whole, net := E.net
-      quiet := .of_hosts E.hosts (by simp [E.states]) ⟨E.flag, E.segments, congrArg _ E.hosts⟩
+      quiet := .of_hosts E.hosts (by
+        rw [HostArm.wires, E.states]
+        refine HostArm.set_view E.read _ ?_
+        rw [E.queues, E.lone]
+        simp only [HostArm.wiresOf, List.map_cons, List.map_nil, freed, advanced_link E.step, (advanced_keeps E.step).2.2.2]) ⟨E.flag, E.segments, congrArg _ E.hosts⟩
       paths := E.paths
       records := funext fun m => funext fun p => HostArm.held_switch E.read E.states E.hosts fun _ _ => by
         have same := advanced_control E.step

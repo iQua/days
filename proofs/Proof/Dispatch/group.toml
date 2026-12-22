@@ -412,6 +412,8 @@ results = [
   "DispatchProof.SwitchArm.InOrder.serve",
   "DispatchProof.SwitchArm.InOrder.completed",
   "DispatchProof.SwitchArm.InOrder.served",
+  "DispatchProof.HostArm.switches_kept",
+  "DispatchProof.SwitchArrive.Rooted.homed",
   "DispatchProof.SwitchArm.SameOrder.turn",
   "DispatchProof.Booked.step",
   "DispatchProof.Ahead.step",

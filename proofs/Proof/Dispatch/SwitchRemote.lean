@@ -211,8 +211,8 @@ theorem remote_took (controls : Controls image x.image course fits) (classes : C
 
 /-- **The arm `switch_remote_arrival` in every run without HPCC and without spraying**: FIFO,
     static priority, WFQ, DRR and WRR, each without link control, with PFC and with credits,
-    and every packet kind that visits a switch. `homed` says that the link out of a port
-    starts at its LP. -/
+    and every packet kind that visits a switch. `rooted` says of the image that the
+    link out of a port with link control starts at its LP. -/
 theorem remote_arm {A Y : Type} {d : Driver A Rust Y} {payloads : RoleState (family (Role H)) .host → Nat}
     {reached : Reached H}
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
@@ -223,9 +223,7 @@ theorem remote_arm {A Y : Type} {d : Driver A Rust Y} {payloads : RoleState (fam
     (listed : Listed image fix.identity) (controls : Controls image net course fits) (classes : Classed net)
     (roads : ∀ m ∈ image.nodes, m.kind = .switch → ∀ p, m.id ∈ course p →
       (image.packetIdentity p).kind ≠ .stageNotify ∧ (image.packetIdentity p).kind ≠ .rocePacingTimer)
-    (homed : ∀ {x s}, reached x s → ∀ (id : event.NodeId) (slot : Nat) (R : Row Kept),
-      (⟨id.val, .switch, slot⟩ : NodeDescriptor) ∈ image.nodes →
-      ((storage fix.sent hosts).rows x .switch)[slot]? = some R → Homed net id R.rest)
+    (rooted : Rooted image net)
     (run : InRun d image (reads false net fits payloads) course fix .SwitchRemoteArrival
       (Lands image (landings fix.content)) reached)
     (filled : ∀ {x s}, reached x s → ∀ k, ((storage fix.sent hosts).rows x k).length = (image.stateArena k).length)
@@ -239,7 +237,7 @@ theorem remote_arm {A Y : Type} {d : Driver A Rust Y} {payloads : RoleState (fam
   · rintro x y node a before out R e empty real ⟨s, there⟩ same owner member visits F ran
     have road := roads _ member rfl _ visits
     rw [show (image.packetIdentity a.payload.val).kind = kindOf e.descriptor.kind by rw [listed.packet F.known]; rfl] at road
-    have home := homed there a.target node.state_slot.val R member F.old
+    have home := rooted.homed (run.still there) member F.old
     subst same
     exact remote_took controls classes real empty owner member F home road.1 road.2 ran
   · intro x s _ b _ _ e stored _ none'

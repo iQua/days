@@ -110,6 +110,7 @@ theorem ported_starts (via : Paths) : Starts (switched via) (Ported image net) w
   keeps {_ seen i parent} good := ⟨(switched_starts via).keeps good.1, Firm.started good seen i parent⟩
   clock good := (switched_starts (image := image) (net := net) via).clock good.1
   order good := (switched_starts (image := image) (net := net) via).order good.1
+  wires good := (switched_starts (image := image) (net := net) via).wires good.1
   classes good := (switched_starts (image := image) (net := net) via).classes good.1
 
 /-- **The arm `switch_tx_ready` in every run without HPCC**: FIFO, static priority,

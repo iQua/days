@@ -517,6 +517,9 @@ theorem paused_took {image : SimulationImage (family (Role H))} {course : Course
     have records : recordsOf port1 = recordsOf q.pfc := by
       simp only [port1]
       rcases h : q.pfc with _ | (_ | _ | _ | _ | _) <;> simp only [h, pfcOf] at pfc <;> first | rfl | cases pfc
+    have stay : port1.isSome = q.pfc.isSome := by
+      simp only [port1]
+      rcases h : q.pfc with _ | (_ | _ | _ | _ | _) <;> simp only [h, pfcOf] at pfc <;> first | rfl | cases pfc
     have packetsW : packets w = packets x := by rw [whole]
     have order' : orderAt y.switch_pfc_orders node.state_slot.val =
         ordered header.pause q.scheduler x.image R.rest.order (seenIn x R.queue) := by
@@ -525,6 +528,7 @@ theorem paused_took {image : SimulationImage (family (Role H))} {course : Course
     have later : R.cursor ≤ step.cursor.val := by rw [cursorR, (rang sends).1]; omega
     obtain ⟨N, touched⟩ := ended (image := image) (course := course) (fits := fits) (y := y) (next := next) (wake := step.ready)
       (control := port1) rfl faces real.single atState one (by rw [eqY, whole]; exact slotV ▸ statesV) rfl queuesV rfl records
+      stay
       (by rw [eqY, whole]) (fun i ne => by rw [eqY]; exact (orders i).trans (ite_eq_right ne))
       (by rw [eqY, whole]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)
       (by rw [eqY]; exact store1) (by rw [← packetsW, ← terminal]; exact ends) sends

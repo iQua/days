@@ -311,6 +311,13 @@ structure Segments (net : image.SimulationImage) (table : alloc.collections.btre
   order : table.entries.Pairwise (·.1.val < ·.1.val)
   within : ∀ e ∈ table.entries, ∀ s ∈ e.2.entries, 1 ≤ s.2.size_bytes.val ∧ Edged net e.1 (s.1.val + s.2.size_bytes.val)
 
+/-- The links out of a switch, and which of its ports have link control. -/
+def wiresOf (queues : List image.SwitchQueueState) : List (Option event.LinkId × Bool) :=
+  queues.map fun q => (q.egress_link, q.pfc.isSome)
+
+def wires (states : List image.SwitchState) : List (List (Option event.LinkId × Bool)) :=
+  states.map fun s => wiresOf s.queues.val
+
 /-- **What a state of the run says besides its rows.** `net` is the run's image. The
     fields `fixed` to `switches` are parts that no call changes. A call that writes a
     sender or a receiver owes `Renewed`. -/
@@ -330,7 +337,7 @@ structure Still (net : image.SimulationImage) (x : Rust) : Prop where
   unreleased : Each (fun l o => Unreleased l o.stages) x
   finds : Each (fun l o => Finds l o.table) x
   flag : x.has_selective_roce = net.host_states.val.any (·.roce_selective.isSome)
-  switches : x.switch_states.val.length = net.switch_states.val.length
+  switches : wires x.switch_states.val = wires net.switch_states.val
   sent : Segments net x.tcp_sent_segments
   form : Swiftless net → tabled x.hosts = true
 
@@ -338,23 +345,46 @@ structure Still (net : image.SimulationImage) (x : Rust) : Prop where
 structure Quiet (x y : Rust) : Prop where
   senders : senders y = senders x
   others : others y = others x
-  switches : y.switch_states.val.length = x.switch_states.val.length
+  switches : wires y.switch_states.val = wires x.switch_states.val
   calm : Calm x y
 
 theorem Quiet.of_hosts {x y : Rust} (same : y.hosts = x.hosts)
-    (switches : y.switch_states.val.length = x.switch_states.val.length) (calm : Calm x y) : Quiet x y :=
+    (switches : wires y.switch_states.val = wires x.switch_states.val) (calm : Calm x y) : Quiet x y :=
   ⟨by unfold HostArm.senders; rw [same], by unfold HostArm.others; rw [same], switches, calm⟩
 
-/-- Every switch keeps its row, or one row changes. -/
+/-- The rows of the switches show their links. -/
+theorem wires_rows (bits : SentBits) (hosts : Rust → List (Row H)) (x : Rust) :
+    wires x.switch_states.val = ((storage bits hosts).rows x .switch).map fun R => wiresOf (SwitchArm.Kept.queues R.rest) := by
+  refine List.ext_getElem? fun j => ?_
+  have at' : ((storage bits hosts).rows x .switch)[j]? = x.switch_states.val[j]?.map
+      (SwitchArm.row bits x.switch_queue_bytes x.switch_pfc_orders x.image j) := List.getElem?_mapIdx
+  rw [List.getElem?_map, at', wires, List.getElem?_map]
+  refine Eq.trans ?_ (Option.map_map (g := SwitchArm.row bits x.switch_queue_bytes x.switch_pfc_orders x.image j)
+    (h := fun R : Row SwitchArm.Kept => wiresOf R.rest.queues) (x := x.switch_states.val[j]?)).symm
+  refine congrFun (congrArg Option.map (funext fun s => ?_)) _
+  simp only [Function.comp, SwitchArm.row, wiresOf, List.map_map]
+  refine List.map_congr_left fun q _ => ?_
+  simp only [Function.comp, SwitchArm.erase]
+  rcases q.pfc with _ | (_ | _ | _ | _ | _) <;> rfl
+
+/-- Every switch keeps its row, or one row changes and keeps its links. -/
 theorem switches_kept {bits : SentBits} {hosts : Rust → List (Row H)} {x y : Rust}
     (rows : (storage bits hosts).rows y .switch = (storage bits hosts).rows x .switch ∨
-      ∃ slot N, (storage bits hosts).rows y .switch = ((storage bits hosts).rows x .switch).set slot N) :
-    y.switch_states.val.length = x.switch_states.val.length := by
-  have count : ∀ z : Rust, ((storage bits hosts).rows z .switch).length = z.switch_states.val.length :=
-    fun z => List.length_mapIdx
-  rw [← count, ← count]
-  rcases rows with same | ⟨slot, N, same⟩ <;> rw [same]
-  exact List.length_set
+      ∃ slot R N, (storage bits hosts).rows y .switch = ((storage bits hosts).rows x .switch).set slot N ∧
+        ((storage bits hosts).rows x .switch)[slot]? = some R ∧
+        wiresOf (SwitchArm.Kept.queues N.rest) = wiresOf (SwitchArm.Kept.queues R.rest)) :
+    wires y.switch_states.val = wires x.switch_states.val := by
+  rw [wires_rows bits hosts, wires_rows bits hosts]
+  rcases rows with same | ⟨slot, R, N, same, old, keeps⟩ <;> rw [same]
+  refine List.ext_getElem? fun j => ?_
+  rw [List.getElem?_map, List.getElem?_map, List.getElem?_set]
+  split
+  · next hit =>
+    subst hit
+    split
+    · rw [old]; exact congrArg some keeps
+    · next out => exact absurd (List.getElem?_eq_some_iff.mp old).1 out
+  · rfl
 
 theorem others_rows (bits : SentBits) (x : Rust) : others x = (hosts bits x).map fun R => othersOf R.rest := by
   unfold others hosts
@@ -497,7 +527,7 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
     (old : (hosts bits x)[slot]? = some R) (own : hosts bits y = (hosts bits x).set slot N)
     (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
     (form : tabled y.hosts = tabled x.hosts)
-    (switches : y.switch_states.val.length = x.switch_states.val.length)
+    (switches : wires y.switch_states.val = wires x.switch_states.val)
     (sent : Segments net y.tcp_sent_segments) : Still net y where
   image := same.trans still.image
   choosing := paths.choosing still.choosing
@@ -572,7 +602,7 @@ theorem Still.plain {net : image.SimulationImage} {x : Rust} (still : Still net 
 theorem Still.lengths {net : image.SimulationImage} {x : Rust} (still : Still net x) :
     (states x.hosts).length = net.host_states.val.length ∧
       x.switch_states.val.length = net.switch_states.val.length := by
-  refine ⟨?_, still.switches⟩
+  refine ⟨?_, by simpa [wires] using congrArg List.length still.switches⟩
   have := congrArg List.length still.fixed
   simpa [senders] using this
 
@@ -590,7 +620,7 @@ theorem first_position_of {i next : stage_index.HostStageIndex} {flow : event.Fl
 theorem senders_kept {bits : SentBits} {x y : Rust} {slot : Nat} {R N : Row Kept}
     (old : (hosts bits x)[slot]? = some R) (own : hosts bits y = (hosts bits x).set slot N)
     (same : N.rest.state.generators = R.rest.state.generators ∧ othersOf N.rest = othersOf R.rest)
-    (switches : y.switch_states.val.length = x.switch_states.val.length) (calm : Calm x y) : Quiet x y where
+    (switches : wires y.switch_states.val = wires x.switch_states.val) (calm : Calm x y) : Quiet x y where
   senders := by rw [senders_rows bits, senders_rows bits, own]; exact set_view old _ (by rw [same.1])
   others := by rw [others_rows bits, others_rows bits, own]; exact set_view old _ same.2
   switches := switches

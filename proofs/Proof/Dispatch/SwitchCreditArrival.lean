@@ -261,7 +261,8 @@ theorem credited_touched (real : Real (storage fix.sent hosts) x) (owner : node.
         lines := ⟨fun r control eq is => (by
           obtain rfl := List.singleton_inj.mp eq
           cases is), by
-            simp only [Landing.waiting, queueR]; exact after _ _ _ _ rfl rfl rfl rfl⟩ }, ?_⟩
+            simp only [Landing.waiting, queueR]; exact after _ _ _ _ rfl rfl rfl rfl⟩
+        wires := by simp [HostArm.wiresOf, rest1, q', queues, erase, egressJ, which] }, ?_⟩
     · have last2 : s2.next_origin_seq = last := by rw [shape2]
       have arrived2 : s2.arrived_packets = s'.arrived_packets := by rw [shape2]
       have dropped2 : s2.dropped_packets = s.dropped_packets := by rw [shape2]; exact drops
@@ -367,7 +368,8 @@ theorem credited_touched (real : Real (storage fix.sent hosts) x) (owner : node.
         good := port
         clock := ?_
         behind := F.behind
-        lines := ⟨fun r control' eq is => ?_, F.lines.order⟩ }, ?_⟩
+        lines := ⟨fun r control' eq is => ?_, F.lines.order⟩
+        wires := rfl }, ?_⟩
     · simp only [Landing.queue, queueR, bytesN, vEq, List.length_nil, Nat.add_zero, rest1, cursor, queues, byteR]
       rfl
     · simp only [Row.wire, Landing.waiting, queueR, busyR]

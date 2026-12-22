@@ -1197,9 +1197,10 @@ handler bodies remains open.
    The body uses the shipped functions, evaluated, for the thresholds of PFC and
    credits and for the stamp of WFQ. Their own rows prove what they do. The arm has three
    premises of its own. `classes`: both classes of a flow are below 8, which the
-   validator checks. `homed`: the link out of a port with link control starts at
-   the LP of the port. The validator checks it for the image, and no call changes a
-   link, but no fact of the run says so yet. `roads`: a stage notice and a pacing token do not visit a switch
+   validator checks. `rooted`: in the image, the link out of a port with link
+   control starts at the LP of the port, which the validator checks too. No call
+   changes a link (`Still.switches`, [Facts.lean](Facts.lean)), so this holds in each
+   state (`Rooted.homed`). `roads`: a stage notice and a pacing token do not visit a switch
    (`Wiring.roads` proves it). **Not proved yet:** HPCC and spraying.
 4. **F1 to F5 hold for one successful run**, in [Lawful.lean](Lawful.lean). Each has
    the same two premises: the `Execution` of the run, which

@@ -668,6 +668,10 @@ theorem openRounds_starts (via : Paths) : Starts (openRounds via) (OpenTurning i
     · exact unsorted (port' q' one').2
     · obtain rfl := List.singleton_inj.mp one'
       exact unsorted (fair (port' q0 one0).2)
+  wires {kept seen i parent} _ := by
+    rcases openRounds_start via kept seen i parent with eq | ⟨q, scheduler, one, _, eq⟩ <;> rw [eq]
+    · exact draining_wires ..
+    · rw [← draining_wires via kept seen i parent, one]; rfl
   classes {kept queue seen i parent cursor later} good lines _ named _ _ _ := by
     obtain ⟨_, unordered, _⟩ := good
     have none' := draining_unordered (via := via) (seen := seen) (i := i) (parent := parent) unordered

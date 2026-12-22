@@ -588,7 +588,8 @@ theorem bare_touched (real : Real (storage fix.sent hosts) x) (empty : before.va
           obtain rfl := List.singleton_inj.mp eq
           have free : pfcOf (unrecorded q'.pfc) = none := by rw [pfcOf_unrecorded, pfcQ]; exact noPfc
           exact absurd (free.symm.trans which) (by simp), by
-            simp only [Landing.waiting, queueR]; exact after _ _ _ _ rfl rfl rfl rfl⟩ }, ?_⟩
+            simp only [Landing.waiting, queueR]; exact after _ _ _ _ rfl rfl rfl rfl⟩
+        wires := by simp [HostArm.wiresOf, queues, erase, pfcQ, shapeQ, shapeM] }, ?_⟩
     · rw [pends] at wakeQ
       simp only [Landing.queue, queueR, contentsN, wakeQ, bytesN, drops, w]
       rw [count']
@@ -699,7 +700,8 @@ theorem bare_touched (real : Real (storage fix.sent hosts) x) (empty : before.va
         behind := fun wfq which => F.behind wfq ((wfqOf_one queues).mpr (schedQ ▸ (wfqOf_one (q := q') rfl).mp which))
         lines := ⟨fun r control eq which => (by
           obtain ⟨free, _⟩ := one.1 _ eq
-          rw [free] at which; cases which), F.lines.order.leave (.refl _) (.of (by simp [queues, erase, schedQ]) _)⟩ }, ?_⟩
+          rw [free] at which; cases which), F.lines.order.leave (.refl _) (.of (by simp [queues, erase, schedQ]) _)⟩
+        wires := by simp [HostArm.wiresOf, queues, erase, pfcQ, shapeM] }, ?_⟩
     · simp only [Landing.queue, queueR, contents, pends, bytesN, vEq, List.length_nil, Nat.add_zero]
       rw [count']
       rw [byteR]

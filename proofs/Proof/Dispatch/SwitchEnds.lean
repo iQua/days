@@ -57,7 +57,7 @@ theorem ended {image : SimulationImage (family (Role H))} {course : Course} {fit
     (states : y.switch_states.val = x.switch_states.val.set slot s')
     (shape : s' = { s with queues := s'.queues, next_origin_seq := last }) (one' : s'.queues.val = [q'])
     (port : q' = { q with pfc := control, tx_ready_pending := wake })
-    (records : recordsOf control = recordsOf q.pfc)
+    (records : recordsOf control = recordsOf q.pfc) (stay : control.isSome = q.pfc.isSome)
     (bytes : y.switch_queue_bytes = x.switch_queue_bytes)
     (orders : ∀ i, i ≠ slot → orderAt y.switch_pfc_orders i = orderAt x.switch_pfc_orders i)
     (others : y.hosts = x.hosts ∧ y.tcp_sent_segments = x.tcp_sent_segments ∧ y.superseded_timers = x.superseded_timers ∧
@@ -97,7 +97,7 @@ theorem ended {image : SimulationImage (family (Role H))} {course : Course} {fit
                within := by simp [rung], marking := by simp [rung], waits := by simp [rung], joins := by simp [rung]
                ends := fun _ => ⟨_, drops, rfl⟩
                other := fun p other _ => HostArm.drop_other drops other
-               sends := ?_, alone := ?_, good := stays, clock := ?_, behind := ?_, lines := ?_ }⟩
+               sends := ?_, alone := ?_, good := stays, clock := ?_, behind := ?_, lines := ?_, wires := ?_ }⟩
   · rw [← kept]
     rw [shape]
     simp only [row, one, one', port, rung, Landing.queue, List.head?_cons, Option.map_some, Option.bind_some,
@@ -125,5 +125,7 @@ theorem ended {image : SimulationImage (family (Role H))} {course : Course} {fit
     refine ⟨lines, faces.lines.order.leave (.refl _) (.of ?_ _)⟩
     change [(erase q).scheduler] = _
     simp [row, one]
+  · change HostArm.wiresOf [{ erase q with pfc := unrecorded control }] = _
+    simp [HostArm.wiresOf, row, one, erase, stay]
 
 end DispatchProof.SwitchReady

@@ -494,6 +494,10 @@ theorem Starts.by {test : Kept → Bool} {yes no : Policy} {good goodY goodN : K
     cases is : test kept with
     | true => rw [(Policy.by_yes is).2.1]; exact left.order (toY fine is)
     | false => rw [(Policy.by_no is).2.1]; exact right.order (toN fine is)
+  wires {kept _ _ _} fine := by
+    cases is : test kept with
+    | true => rw [(Policy.by_yes is).2.1]; exact left.wires (toY fine is)
+    | false => rw [(Policy.by_no is).2.1]; exact right.wires (toN fine is)
   classes {kept _ _ _ _ _ _} fine := by
     cases is : test kept with
     | true => rw [(Policy.by_yes is).2.1, (Policy.by_yes is).1]; exact left.classes (toY fine is)
@@ -514,6 +518,16 @@ theorem Frames.by {course : Course} {fits : SwitchArm.Facts → Prop} {test : Ke
 /-- A PFC port without credits that serves its head. -/
 def Opens (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) : Prop :=
   (∀ q, kept.queues = [q] → (∃ p, q.pfc = some (.Pfc p)) ∧ servesHead q = true) ∧ Monitored image net kept
+
+/-- Link control keeps the link and stays at the port. -/
+theorem draining_wires (via : Paths) (kept : Kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
+    HostArm.wiresOf (draining via kept seen i parent).queues = HostArm.wiresOf kept.queues := by
+  rcases draining_eq via kept seen i parent with ⟨_, eq⟩ |
+    ⟨q, p, d, s, egress, lane, incoming, u, p', one, which, _, _, _, _, _, eq⟩ <;> rw [eq]
+  · rfl
+  · rw [one]
+    rcases h : q.pfc with _ | (_ | _ | _ | _ | _) <;> simp only [h, pfcOf] at which <;>
+      first | (simp only [HostArm.wiresOf, List.map_cons, List.map_nil, h]; rfl) | cases which
 
 theorem openHeads_starts (via : Paths) : Starts (openHeads via) (Opens image net) where
   keeps {kept seen i parent} good := by
@@ -540,6 +554,7 @@ theorem openHeads_starts (via : Paths) : Starts (openHeads via) (Opens image net
       rw [show (openHeads via).start kept seen i parent = _ from eq]
     · rfl
     · rw [one]; rfl
+  wires _ := draining_wires ..
   classes {kept queue seen i parent cursor later} good lines unique named picks short spent := by
     intro q0 p0 one0 which0
     rcases draining_eq via kept seen i parent with ⟨_, eq⟩ |
