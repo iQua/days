@@ -8,3 +8,7 @@ mutate exclude-stop executor/src/scalar.rs Drive.drive_guard \
   '        time_ns <= stop_time_ns' '        time_ns < stop_time_ns' ''
 mutate local-slot executor/src/scalar.rs Local.local_slot_self \
   '        Some(local) if local == node => Ok(0),' '        Some(local) if local == node => Ok(1),' ''
+# The header scan must reject a key that does not exceed its predecessor.
+mutate header-order executor/src/validate/structure.rs Admitted.header_facts \
+  '    if index > 0 && current.key <= events[index - 1].key {' \
+  '    if index > 0 && current.key < events[index - 1].key {' ''

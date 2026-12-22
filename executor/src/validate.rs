@@ -17,6 +17,7 @@ mod source;
 mod sp;
 pub(crate) mod spray;
 mod stages;
+mod structure;
 mod tcp;
 mod trees;
 mod wfq;
@@ -33,7 +34,7 @@ use num_bigint::BigUint;
 use crate::{
     EventKind, FlowDescriptor, FlowGeneratorKind, GeneratorStatus, GeneratorTermination,
     LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind, PacketKind, PayloadId, SchedulerKind,
-    SimulationImage, event_phase, resolve_transition,
+    SimulationImage, resolve_transition,
 };
 
 /// Execution target whose representational limits are checked before running.
@@ -1004,31 +1005,7 @@ fn validate_stage_tables(image: &SimulationImage) -> Result<(), ValidationError>
 }
 
 fn validate_node_ids(image: &SimulationImage) -> Result<(), ValidationError> {
-    let count = image.nodes.len() as u64;
-    for (index, node) in image.nodes.iter().enumerate() {
-        // Every earlier descriptor passed all three checks, so its ID equals its position: the IDs
-        // seen so far are exactly 0..index, and this one repeats one of them iff it is below
-        // `index`.
-        if node.id.0 < index as u64 {
-            return Err(ValidationError::new(format!(
-                "duplicate node ID {:?} at descriptor {index}",
-                node.id
-            )));
-        }
-        if node.id.0 >= count {
-            return Err(ValidationError::new(format!(
-                "node ID {:?} at descriptor {index} is outside dense range 0..{count}",
-                node.id
-            )));
-        }
-        if node.id.0 != index as u64 {
-            return Err(ValidationError::new(format!(
-                "node ID {:?} at descriptor {index} does not match dense table index {index}",
-                node.id
-            )));
-        }
-    }
-    Ok(())
+    structure::node_ids(&image.nodes).map_err(|refusal| refusal.report(&image.nodes))
 }
 
 fn validate_link_ids(image: &SimulationImage) -> Result<(), ValidationError> {
@@ -6687,210 +6664,46 @@ fn validate_events(
         })
         .collect::<BTreeSet<_>>();
     let mut semantic_events = BTreeSet::new();
-    let mut previous = None;
-    for (index, event) in image.initial_events.iter().enumerate() {
-        if let Some(previous) = previous {
-            if event.key <= previous {
-                // The accepted prefix is strictly increasing. Only an out-of-order key can
-                // duplicate a previous one, and duplicates take diagnostic precedence.
-                if image.initial_events[..index]
-                    .binary_search_by_key(&event.key, |prior| prior.key)
-                    .is_ok()
-                {
+    structure::initial_events(
+        &image.nodes,
+        &image.initial_events,
+        &mut |index, event, origin, target| -> Result<(), ValidationError> {
+            if event.kind == EventKind::RetransmissionTimeout {
+                if origin.id != target.id || target.kind != NodeKind::Host {
                     return Err(ValidationError::new(format!(
-                        "duplicate event key {:?} at initial event {index}",
-                        event.key
+                        "RetransmissionTimeout event {index} must be owned by one host node"
                     )));
                 }
+                return Ok(());
+            }
+
+            let packet = packet(image, event.payload).ok_or_else(|| {
+                ValidationError::new(format!(
+                    "initial event {index} references unknown packet {:?}",
+                    event.payload
+                ))
+            })?;
+            let flow = flow(image, packet.flow).expect("packet validation established the flow");
+            if !semantic_events.insert((event.payload, event.kind, event.target)) {
                 return Err(ValidationError::new(format!(
-                    "initial event {index} key {:?} does not advance previous key {previous:?}",
-                    event.key
+                    "initial event {index} duplicates {:?} for payload {:?} at node {:?}",
+                    event.kind, event.payload, event.target
                 )));
             }
-        }
-        previous = Some(event.key);
 
-        let origin = node(image, event.key.origin_node).ok_or_else(|| {
-            ValidationError::new(format!(
-                "initial event {index} has unknown origin node {:?}",
-                event.key.origin_node
-            ))
-        })?;
-        let target = node(image, event.target).ok_or_else(|| {
-            ValidationError::new(format!(
-                "initial event {index} targets unknown node {:?}",
-                event.target
-            ))
-        })?;
-        let expected_phase = event_phase(event.kind);
-        if event.key.phase != expected_phase {
-            return Err(ValidationError::new(format!(
-                "initial event {index} has noncanonical phase {} for {:?}; expected {expected_phase}",
-                event.key.phase, event.kind
-            )));
-        }
-        if resolve_transition(target.kind, event.kind).is_none() {
-            return Err(ValidationError::new(format!(
-                "initial event {index} targets {:?} node {:?}, which does not support {:?}",
-                target.kind, target.id, event.kind
-            )));
-        }
-        if event.kind == EventKind::RetransmissionTimeout {
-            if origin.id != target.id || target.kind != NodeKind::Host {
-                return Err(ValidationError::new(format!(
-                    "RetransmissionTimeout event {index} must be owned by one host node"
-                )));
-            }
-            continue;
-        }
-
-        let packet = packet(image, event.payload).ok_or_else(|| {
-            ValidationError::new(format!(
-                "initial event {index} references unknown packet {:?}",
-                event.payload
-            ))
-        })?;
-        let flow = flow(image, packet.flow).expect("packet validation established the flow");
-        if !semantic_events.insert((event.payload, event.kind, event.target)) {
-            return Err(ValidationError::new(format!(
-                "initial event {index} duplicates {:?} for payload {:?} at node {:?}",
-                event.kind, event.payload, event.target
-            )));
-        }
-
-        match event.kind {
-            EventKind::PacketArrival => {
-                if !packet.kind.is_data() || event.target != flow.source {
-                    return Err(ValidationError::new(format!(
-                        "PacketArrival event {index} for payload {:?} targets node {:?}, but flow {:?} is sourced by node {:?}",
-                        event.payload, event.target, flow.id, flow.source
-                    )));
-                }
-                if origin.id != event.target {
-                    return Err(ValidationError::new(format!(
-                        "PacketArrival event {index} origin {:?} must equal its owner node {:?}",
-                        origin.id, event.target
-                    )));
-                }
-                validate_remaining_route_time(
-                    image,
-                    flow,
-                    packet,
-                    event.key.time_ns,
-                    event.target,
-                    index,
-                )?;
-            }
-            EventKind::TxReady | EventKind::TxComplete => {
-                // A reverse control lane delivers a single RemoteArrival.
-                // The tagged flow's reverse route cannot reserve port time.
-                if packet.kind.is_control_frame() {
-                    return Err(ValidationError::new(format!(
-                        "{:?} event {index} cannot serve a control frame {:?}",
-                        event.kind, event.payload
-                    )));
-                }
-                if origin.id != event.target {
-                    return Err(ValidationError::new(format!(
-                        "{:?} event {index} origin {:?} must equal target owner {:?}",
-                        event.kind, origin.id, event.target
-                    )));
-                }
-                if packet_egress_at(image, flow, packet, event.target).is_none() {
-                    return Err(ValidationError::new(format!(
-                        "{:?} event {index} targets node {:?}, which does not own service for payload {:?}",
-                        event.kind, event.target, event.payload
-                    )));
-                }
-            }
-            EventKind::RemoteArrival => {
-                if packet.kind == PacketKind::StageNotify {
-                    // A stage notify crosses its host pair's lane, source to target.
-                    let on_lane = lane_channels.iter().any(|channel_index| {
-                        let channel = &image.channels[*channel_index];
-                        channel.source == origin.id && channel.target == event.target
-                    });
-                    if !on_lane || origin.id != flow.source || event.target != flow.target {
+            match event.kind {
+                EventKind::PacketArrival => {
+                    if !packet.kind.is_data() || event.target != flow.source {
                         return Err(ValidationError::new(format!(
-                            "stage notify RemoteArrival event {index} from {:?} to {:?} is not on its flow's lane",
+                            "PacketArrival event {index} for payload {:?} targets node {:?}, but flow {:?} is sourced by node {:?}",
+                            event.payload, event.target, flow.id, flow.source
+                        )));
+                    }
+                    if origin.id != event.target {
+                        return Err(ValidationError::new(format!(
+                            "PacketArrival event {index} origin {:?} must equal its owner node {:?}",
                             origin.id, event.target
                         )));
-                    }
-                } else if let PacketKind::Pfc(header) = packet.kind {
-                    control::record(
-                        *event,
-                        header,
-                        |owner, target, link| pfc_ingresses.get(&(owner, target, link)).copied(),
-                        &mut actions,
-                    ).map_err(|error| match error {
-                        control::ImportError::Undeclared => ValidationError::new(format!(
-                            "PFC RemoteArrival event {index} from {:?} to {:?} has no declared control lane for link {:?}",
-                            origin.id, event.target, header.controlled_link
-                        )),
-                        control::ImportError::Disabled(channel_index) => ValidationError::new(format!(
-                            "PFC RemoteArrival event {index} uses disabled priority {} on control lane {channel_index}",
-                            header.priority
-                        )),
-                    })?;
-                } else if let PacketKind::CreditReturn(header) = packet.kind {
-                    if !credit::returned(
-                        origin.id,
-                        event.target,
-                        header,
-                        |from, to, link| {
-                            credit
-                                .ingresses
-                                .get(&(from, to, link))
-                                .map(|i| i.control_channel_index)
-                        },
-                        credit_inflight
-                            .return_units_by_link
-                            .entry(header.controlled_link)
-                            .or_default(),
-                        &mut |index| {
-                            *credit_inflight
-                                .imported_returns_by_channel
-                                .entry(index)
-                                .or_default() += 1
-                        },
-                    ) {
-                        return Err(ValidationError::new(format!(
-                            "credit-return RemoteArrival event {index} from {:?} to {:?} has no declared control lane for link {:?}",
-                            origin.id, event.target, header.controlled_link
-                        )));
-                    }
-                } else {
-                    let decoded = spray::live_sprayed_data_path(image, packet);
-                    let route = match &decoded {
-                        Some(path) => &path.links[..path.len as usize],
-                        None => packet_route(flow, packet.kind),
-                    };
-                    if !route.iter().any(|link_id| {
-                        declared_route_channels.contains(&(
-                            origin.id,
-                            event.target,
-                            EventKind::RemoteArrival,
-                            *link_id,
-                        ))
-                    }) {
-                        return Err(ValidationError::new(format!(
-                            "RemoteArrival event {index} from {:?} to {:?} has no declared route channel for payload {:?}",
-                            origin.id, event.target, event.payload
-                        )));
-                    }
-                    if !credit.egresses.is_empty() && target.kind == NodeKind::Switch {
-                        if let Some(incoming) = routed_arrival_link(image, *event, packet) {
-                            if let Some(&egress) = credit.egresses.get(&incoming) {
-                                credit::sent(
-                                    egress,
-                                    packet.size_bytes,
-                                    credit_inflight
-                                        .data_units_by_link
-                                        .entry(incoming)
-                                        .or_default(),
-                                );
-                            }
-                        }
                     }
                     validate_remaining_route_time(
                         image,
@@ -6901,27 +6714,155 @@ fn validate_events(
                         index,
                     )?;
                 }
-            }
-            EventKind::PacingTimer => {
-                if origin.id != event.target || event.target != flow.source {
-                    return Err(ValidationError::new(format!(
-                        "PacingTimer event {index} for payload {:?} must be owned by source host {:?}",
-                        event.payload, flow.source
-                    )));
+                EventKind::TxReady | EventKind::TxComplete => {
+                    // A reverse control lane delivers a single RemoteArrival.
+                    // The tagged flow's reverse route cannot reserve port time.
+                    if packet.kind.is_control_frame() {
+                        return Err(ValidationError::new(format!(
+                            "{:?} event {index} cannot serve a control frame {:?}",
+                            event.kind, event.payload
+                        )));
+                    }
+                    if origin.id != event.target {
+                        return Err(ValidationError::new(format!(
+                            "{:?} event {index} origin {:?} must equal target owner {:?}",
+                            event.kind, origin.id, event.target
+                        )));
+                    }
+                    if packet_egress_at(image, flow, packet, event.target).is_none() {
+                        return Err(ValidationError::new(format!(
+                            "{:?} event {index} targets node {:?}, which does not own service for payload {:?}",
+                            event.kind, event.target, event.payload
+                        )));
+                    }
                 }
-                if !packet.kind.is_data()
-                    && !packet.kind.is_timer_token()
-                    && packet.kind != PacketKind::StageNotify
-                {
-                    return Err(ValidationError::new(format!(
-                        "PacingTimer event {index} references non-data payload {:?}",
-                        event.payload
-                    )));
+                EventKind::RemoteArrival => {
+                    if packet.kind == PacketKind::StageNotify {
+                        // A stage notify crosses its host pair's lane, source to target.
+                        let on_lane = lane_channels.iter().any(|channel_index| {
+                            let channel = &image.channels[*channel_index];
+                            channel.source == origin.id && channel.target == event.target
+                        });
+                        if !on_lane || origin.id != flow.source || event.target != flow.target {
+                            return Err(ValidationError::new(format!(
+                                "stage notify RemoteArrival event {index} from {:?} to {:?} is not on its flow's lane",
+                                origin.id, event.target
+                            )));
+                        }
+                    } else if let PacketKind::Pfc(header) = packet.kind {
+                        control::record(
+                            *event,
+                            header,
+                            |owner, target, link| pfc_ingresses.get(&(owner, target, link)).copied(),
+                            &mut actions,
+                        ).map_err(|error| match error {
+                            control::ImportError::Undeclared => ValidationError::new(format!(
+                                "PFC RemoteArrival event {index} from {:?} to {:?} has no declared control lane for link {:?}",
+                                origin.id, event.target, header.controlled_link
+                            )),
+                            control::ImportError::Disabled(channel_index) => ValidationError::new(format!(
+                                "PFC RemoteArrival event {index} uses disabled priority {} on control lane {channel_index}",
+                                header.priority
+                            )),
+                        })?;
+                    } else if let PacketKind::CreditReturn(header) = packet.kind {
+                        if !credit::returned(
+                            origin.id,
+                            event.target,
+                            header,
+                            |from, to, link| {
+                                credit
+                                    .ingresses
+                                    .get(&(from, to, link))
+                                    .map(|i| i.control_channel_index)
+                            },
+                            credit_inflight
+                                .return_units_by_link
+                                .entry(header.controlled_link)
+                                .or_default(),
+                            &mut |index| {
+                                *credit_inflight
+                                    .imported_returns_by_channel
+                                    .entry(index)
+                                    .or_default() += 1
+                            },
+                        ) {
+                            return Err(ValidationError::new(format!(
+                                "credit-return RemoteArrival event {index} from {:?} to {:?} has no declared control lane for link {:?}",
+                                origin.id, event.target, header.controlled_link
+                            )));
+                        }
+                    } else {
+                        let decoded = spray::live_sprayed_data_path(image, packet);
+                        let route = match &decoded {
+                            Some(path) => &path.links[..path.len as usize],
+                            None => packet_route(flow, packet.kind),
+                        };
+                        if !route.iter().any(|link_id| {
+                            declared_route_channels.contains(&(
+                                origin.id,
+                                event.target,
+                                EventKind::RemoteArrival,
+                                *link_id,
+                            ))
+                        }) {
+                            return Err(ValidationError::new(format!(
+                                "RemoteArrival event {index} from {:?} to {:?} has no declared route channel for payload {:?}",
+                                origin.id, event.target, event.payload
+                            )));
+                        }
+                        if !credit.egresses.is_empty() && target.kind == NodeKind::Switch {
+                            if let Some(incoming) = routed_arrival_link(image, *event, packet) {
+                                if let Some(&egress) = credit.egresses.get(&incoming) {
+                                    credit::sent(
+                                        egress,
+                                        packet.size_bytes,
+                                        credit_inflight
+                                            .data_units_by_link
+                                            .entry(incoming)
+                                            .or_default(),
+                                    );
+                                }
+                            }
+                        }
+                        validate_remaining_route_time(
+                            image,
+                            flow,
+                            packet,
+                            event.key.time_ns,
+                            event.target,
+                            index,
+                        )?;
+                    }
                 }
+                EventKind::PacingTimer => {
+                    if origin.id != event.target || event.target != flow.source {
+                        return Err(ValidationError::new(format!(
+                            "PacingTimer event {index} for payload {:?} must be owned by source host {:?}",
+                            event.payload, flow.source
+                        )));
+                    }
+                    if !packet.kind.is_data()
+                        && !packet.kind.is_timer_token()
+                        && packet.kind != PacketKind::StageNotify
+                    {
+                        return Err(ValidationError::new(format!(
+                            "PacingTimer event {index} references non-data payload {:?}",
+                            event.payload
+                        )));
+                    }
+                }
+                EventKind::RetransmissionTimeout => unreachable!("handled before packet lookup"),
             }
-            EventKind::RetransmissionTimeout => unreachable!("handled before packet lookup"),
+            Ok(())
+        },
+    )
+    .map_err(|refusal| match refusal {
+        structure::EventRefusal::Header(refusal) => {
+            refusal.report(&image.nodes, &image.initial_events)
         }
-    }
+        structure::EventRefusal::Body(error) => error,
+    })?;
     Ok((actions, credit_inflight))
 }
 
