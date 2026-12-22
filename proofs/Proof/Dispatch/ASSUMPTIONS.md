@@ -472,7 +472,33 @@ handler bodies remains open.
      packet id. The model image of a run takes them from the
      run's log, so the final theorem must build it that way. It is not
      built yet.
-4. F1 derives empty-outbox readiness and constant global bounds from
+4. **F1 to F5 hold for one successful run**, in [Lawful.lean](Lawful.lean). Each has
+   the same two premises: the `Execution` of the run, which
+   [Production.lean](Production.lean) builds from a call of the driver
+   that returned, and `Lawful` for the body of the arms.
+   - *`Lawful`* is one lemma per body: its result is determined, its
+     observations carry the key of the event, each event for another LP
+     has a declared channel, and service starts as `Starts` says.
+     `Serves` and `Completes` have it. The arrivals, the timers and
+     the timeouts still owe it.
+   - *F1* (`lookahead`): each event that the run sends to another LP
+     arrives at least its channel's delay later.
+   - *F2 and F3* (`serial_round`, `serial_rounds`) are about rounds of the
+     model: every safe-horizon round from a point of the run ends in the
+     run's result. They do not say that the parallel engines perform
+     such rounds.
+   - *F4* (`starts`) names the packet by `choice`, and it says only as much as
+     that choice does. The final theorem must fix it to the
+     specification of each discipline.
+   - *F5* (`reordered`): an order that keeps each cause before its effect,
+     and the key order at each LP, can be executed and ends in the
+     run's result. It has no premise about commutation.
+     `UnsoundReorderingCounterexampleShape` shows that the key order at
+     an LP is needed. [EagerStart.lean](EagerStart.lean) shows that a port
+     which chooses early changes the result.
+
+   The older forms follow. They go away once every arm has `Lawful`.
+   F1 derives empty-outbox readiness and constant global bounds from
    the stopped machine given acceptance and a successful drain.
    F2 requires a matching round. F3 requires successful rounds and
    inclusive stopping. F2 and F3 need deterministic transitions and
