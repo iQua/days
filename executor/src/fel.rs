@@ -204,8 +204,8 @@ impl<H: PendingHeap, M: TimerMap> FutureEvents<H, M> {
     }
 
     /// Pop the minimum and reject a duplicate if it now heads the queue.
-    #[cfg_attr(not(feature = "viz"), inline)]
-    #[cfg_attr(feature = "viz", inline(always))]
+    // The static and the sprayed worker loop both pop here, so `inline` alone leaves a call.
+    #[inline(always)]
     pub(crate) fn pop(&mut self) -> Result<Option<Event>, ExecutionError> {
         self.pop_hot()
     }

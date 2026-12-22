@@ -1390,7 +1390,7 @@ rx_target = 12
 }
 
 /// Witness 10: Swift and R25 selective recovery coexist in the same image and on the same host
-/// (plain, PFC, and credit modes, exercising CUDA modules 8 and 9 and Metal `DAYS_SELECTIVE` +
+/// (plain, PFC, and credit modes, exercising CUDA modules 10 and 11 and Metal `DAYS_SELECTIVE` +
 /// `DAYS_SWIFT`), while combining both on the same flow is refused.
 #[test]
 fn swift_coexists_with_selective_roce_and_refuses_same_flow() {
@@ -1547,7 +1547,7 @@ pacing_interval_ns = 800
         }
     }
 
-    // 2. Host-link PFC coexistence on the same host (exercises CUDA module 8 / Metal selective+swift).
+    // 2. Host-link PFC coexistence on the same host (exercises CUDA module 10 / Metal selective+swift).
     let pfc = r#"
 [link]
 mode = "Pfc"
@@ -1568,7 +1568,7 @@ buffer_capacity = [0, 0, 0, 100000, 0, 0, 0, 0]
     let suffix = assert_scalar_cpu_identical(&cut, ObservationMode::Summary);
     assert_eq!(suffix.host_states, pfc_sum.host_states);
 
-    // 3. Hop-by-hop credit coexistence on the same host (exercises CUDA module 9 / Metal selective+swift+credit).
+    // 3. Hop-by-hop credit coexistence on the same host (exercises CUDA module 11 / Metal selective+swift+credit).
     let credit = r#"
 [link]
 mode = "Credit"

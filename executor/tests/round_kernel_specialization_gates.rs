@@ -707,3 +707,29 @@ fn the_plain_build_has_no_device_side_stop() {
         );
     }
 }
+
+/// `days_round` reaches these helpers from many sites or through long bodies. If Apple's
+/// compiler inlines them all, one cold round kernel takes tens of minutes to compile.
+#[test]
+fn metal_keeps_the_large_round_helpers_out_of_line() {
+    for helper in [
+        "heap_push",
+        "source_queue_insert",
+        "emit_child",
+        "prepare_tcp_attempts",
+        "dcqcn_pacing_timer",
+        "dcqcn_cnp_arrival",
+        "dcqcn_data_arrival",
+        "roce_pacing_tick",
+        "roce_feedback_arrival",
+        "roce_timeout",
+        "roce_data_arrival",
+        "roce_resume_parked",
+        "pfc_frame_arrival",
+        "stage_release",
+        "stage_after_event",
+    ] {
+        let definition = format!("\n[[gnu::noinline]]\ninline bool {helper}(");
+        assert_eq!(METAL.matches(&definition).count(), 1, "{helper}");
+    }
+}

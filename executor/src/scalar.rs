@@ -3676,13 +3676,21 @@ impl<'image> TransitionState<'image> {
         residency::start(&mut self.packets, node, payload)
     }
 
+    fn finish_transmission(
+        &mut self,
+        node: NodeId,
+        payload: PayloadId,
+    ) -> Result<(), ExecutionError> {
+        residency::finish(&mut self.packets, node, payload, self.local_node.is_some())
+    }
+
     #[inline(always)]
     fn finish_transmission_mode<const SPRAY: bool>(
         &mut self,
         node: NodeId,
         payload: PayloadId,
     ) -> Result<(), ExecutionError> {
-        residency::finish(&mut self.packets, node, payload, self.local_node.is_some())?;
+        self.finish_transmission(node, payload)?;
         if SPRAY && self.packets.get(&payload).is_none() {
             self.drop_spray_choice(payload);
         }
@@ -3709,14 +3717,13 @@ impl<'image> TransitionState<'image> {
         &mut self,
         payload: PayloadId,
     ) -> Result<(), ExecutionError> {
-        residency::terminal(&mut self.packets, payload)?;
+        self.mark_terminal(payload)?;
         if SPRAY && self.packets.get(&payload).is_none() {
             self.drop_spray_choice(payload);
         }
         Ok(())
     }
 
-    #[allow(dead_code)]
     fn mark_terminal(&mut self, payload: PayloadId) -> Result<(), ExecutionError> {
         residency::terminal(&mut self.packets, payload)
     }

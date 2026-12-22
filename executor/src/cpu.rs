@@ -2620,7 +2620,8 @@ struct OwnedRoundDrain {
     physical_lp_probes: u64,
     minimum_ns: Option<u64>,
 }
-#[cfg_attr(feature = "viz", inline(always))]
+// The static and the sprayed worker loop both call this once per round.
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn receive_owned_command_and_merge(
     shard: &mut WorkerShard<'_>,
@@ -5873,12 +5874,21 @@ impl<'image> WorkerShard<'image> {
             };
             #[cfg(feature = "viz")]
             tap.next(self.frontier.heap.first().map(|e| e.time_ns));
+            // Lowering refuses Swift flows in a sprayed image. A static LP checks its own tag.
             #[rustfmt::skip]
-            let work = lp.drain_with_mode::<SPRAY>(
-                &mut self.drain_scratch, exclusive_horizon_ns, outbox_capacity,
-                fault, self.worker, round,
-                #[cfg(feature = "viz")] tap,
-            )?;
+            let work = if !SPRAY && lp.transitions.has_swift() {
+                lp.drain_with_mode::<false, true>(
+                    &mut self.drain_scratch, exclusive_horizon_ns, outbox_capacity,
+                    fault, self.worker, round,
+                    #[cfg(feature = "viz")] tap,
+                )
+            } else {
+                lp.drain_with_mode::<SPRAY, false>(
+                    &mut self.drain_scratch, exclusive_horizon_ns, outbox_capacity,
+                    fault, self.worker, round,
+                    #[cfg(feature = "viz")] tap,
+                )
+            }?;
             let outbox = &mut self.drain_scratch.outbox;
             let messages_exchanged = u64::try_from(outbox.len())
                 .map_err(|_| ExecutionError::CounterOverflow(lp.node.id))?;

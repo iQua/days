@@ -152,7 +152,10 @@ fn assemble_observed_metal() {
     let viz = read("src/metal/viz.metal");
     let reduce = read("src/metal/reduce.metal");
     for (site, addition) in [
-        ("inline bool source_queue_insert(", viz.as_str()),
+        (
+            "[[gnu::noinline]]\ninline bool source_queue_insert(",
+            viz.as_str(),
+        ),
         (
             "bool control = DAYS_MECHANISMS && roce_control_kind(record[PK_KIND]);",
             "viz_enqueue(viz_owner(error, node, params), record[PK_SIZE]);",

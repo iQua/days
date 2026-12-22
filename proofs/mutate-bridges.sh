@@ -5,8 +5,8 @@ set -euo pipefail
 
 suite=${1:-all}
 case "$suite" in
-  all|endpoints|ecmp|collectives|seeded) ;;
-  *) echo "usage: $0 [all|endpoints|ecmp|collectives|seeded]" >&2; exit 2 ;;
+  all|endpoints|ecmp|collectives) ;;
+  *) echo "usage: $0 [all|endpoints|ecmp|collectives]" >&2; exit 2 ;;
 esac
 
 # shellcheck source=snapshot.sh
@@ -88,4 +88,46 @@ if [[ "$suite" == "all" || "$suite" == "endpoints" ]]; then
     '| .switchOffsetHalf => grid[(sw + switches / 2) % switches]![ord]!' \
     '| .switchOffsetHalf => grid[(sw + switches / 3) % switches]![ord]!' \
     'Tactic `rfl` failed'
+fi
+
+if [[ "$suite" == "all" || "$suite" == "ecmp" ]]; then
+  mutate_guard ecmp-shortest-direction \
+    lean/LeanGuard/Days/EcmpEventLog.lean \
+    Proof.Shortest.GuardRoute route_loops \
+    'let forwardHops ← materializeHops fabric f.srcHost f.dstHost rev.reverse' \
+    'let forwardHops ← materializeHops fabric f.srcHost f.dstHost rev' \
+    'Application type mismatch'
+  mutate_guard ecmp-rail-order \
+    lean/LeanGuard/Days/EcmpEventLog.lean \
+    Proof.Rail.Guard routed_step \
+    'let pswCands ← shortestNextSwitches fabric fwdDist srcSw true' \
+    'let pswCands ← shortestNextSwitches fabric fwdDist srcSw false' \
+    'Application type mismatch'
+  mutate_guard ecmp-fattree-core \
+    lean/LeanGuard/Days/EcmpEventLog.lean \
+    Proof.FatTree.Guard computeFlowRoutes_fatTree_agrees \
+    '((h >>> 32) % coreCands.size)' \
+    '((h >>> 31) % coreCands.size)' \
+    'Application type mismatch'
+fi
+
+if [[ "$suite" == "all" || "$suite" == "collectives" ]]; then
+  mutate_guard collectives-owner \
+    lean/LeanGuard/Days/Collective/Semantics.lean \
+    Proof.Collective.Guard owner_offset \
+    '| .ringAllReduce, .allGather => 2' \
+    '| .ringAllReduce, .allGather => 1' \
+    'Application type mismatch'
+  mutate_guard collectives-predecessor \
+    lean/LeanGuard/Days/CollectiveWitness.lean \
+    Proof.Collective.Guard prev_rank \
+    'g.rankAt ch ((g.posOf ch rank + n - 1) % n)' \
+    'g.rankAt ch ((g.posOf ch rank + n - 2) % n)' \
+    'Did not find an occurrence of the pattern'
+  mutate_guard collectives-block \
+    lean/LeanGuard/Days/CollectiveEventLog.lean \
+    Proof.Collective.GuardReplay partition_iff \
+    '(row.chunkBytes = bytes && row.chunkOffsetBytes = owner * bytes)' \
+    '(row.chunkBytes = bytes && row.chunkOffsetBytes = row.rank * bytes)' \
+    '`grind` failed'
 fi

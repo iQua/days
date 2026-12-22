@@ -22,7 +22,7 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cpu.rs",
         predicate: r#"feature = "viz""#,
-        count: 68,
+        count: 69,
         purpose: "CPU worker and merge specializations (including const-SPRAY and const-SWIFT drain dispatch), exact drain counters, window requests and Finish samples, observation entry point and tests",
     },
     AllowedFeatureGate {
@@ -54,18 +54,6 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         predicate: r#"feature = "viz""#,
         count: 4,
         purpose: "Observe PFC frames and ECN marks at a switch egress",
-    },
-    AllowedFeatureGate {
-        path: "fel.rs",
-        predicate: r#"feature = "viz""#,
-        count: 1,
-        purpose: "Keep the event pop inlined in the specialized CPU drains",
-    },
-    AllowedFeatureGate {
-        path: "fel.rs",
-        predicate: r#"not(feature = "viz")"#,
-        count: 1,
-        purpose: "Keep the ordinary inline hint in builds without the CPU observer",
     },
     AllowedFeatureGate {
         path: "partition/mod.rs",
