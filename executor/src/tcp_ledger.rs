@@ -94,15 +94,17 @@ pub(crate) fn initial_non_tcp_orphan_packets(image: &SimulationImage) -> Vec<Pac
 }
 
 pub(crate) fn seed_image(image: &SimulationImage) -> Result<TcpSegmentLedger, TcpSegmentConflict> {
-    seed_packets(image, image.initial_packets.iter().copied())
+    seed_packets(&image.host_states, image.initial_packets.iter().copied())
 }
 
+/// The ledger of `packets`. `hosts` must hold their flows' generators, which validation puts on
+/// each flow's source, so one LP passes only its own host.
 pub(crate) fn seed_packets(
-    image: &SimulationImage,
+    hosts: &[crate::HostState],
     packets: impl IntoIterator<Item = PacketDescriptor>,
 ) -> Result<TcpSegmentLedger, TcpSegmentConflict> {
     let mut packets = packets.into_iter();
-    let mut generators = image.host_states.iter().flat_map(|state| &state.generators);
+    let mut generators = hosts.iter().flat_map(|state| &state.generators);
     seed(|| packets.next(), || generators.next())
 }
 

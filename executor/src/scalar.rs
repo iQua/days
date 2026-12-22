@@ -2160,8 +2160,9 @@ impl<'image> TransitionState<'image> {
                 return Err(ExecutionError::DuplicatePayload(descriptor.id));
             }
         }
-        let tcp_sent_segments = crate::tcp_ledger::seed_packets(image, tcp_segment_seeds)
-            .map_err(tcp_segment_conflict_error)?;
+        let tcp_sent_segments =
+            crate::tcp_ledger::seed_packets(hosts.slices().0, tcp_segment_seeds)
+                .map_err(tcp_segment_conflict_error)?;
         let in_service = match node.kind {
             NodeKind::Host => hosts.slices().0[0]
                 .in_service
