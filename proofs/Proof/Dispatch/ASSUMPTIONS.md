@@ -438,16 +438,19 @@ handler bodies remains open.
      channels is that of the image. With it `Passed.ported` proves the fact
      `ported` about each port. A run with HPCC keeps `ported` as a premise.
    - `one` and `placed`: no two senders have one flow, and each sender is at the
-     source of its flow (`validate_generators`).
+     source of its flow. `Passed.single` and `Passed.placed`
+     ([StartArms.lean](StartArms.lean)) prove both from the results of
+     `validate.senders.sender_flow`.
 
    **What the arms ask of the image.** [StartArms.lean](StartArms.lean) gives
-   three premises of `Open` for this setting. `Launch.covered` gives the
+   premises of `Open` for this setting. `Launch.covered` gives the
    declared channels for a run without spraying, from the walks of
    `validate_packets_and_derive_delays` (`Walks`) and their use in
    `validate_channels` (`Used`). `Passed.nonempty` and `Bound.controlled` use
    `Bound`: the data packets of a TCP flow are TCP segments, and both ends of
-   the flow agree on DCTCP. `validate_generators` checks this, and only its
-   part `validate.tcp.dctcp` is extracted. `Launch.tokens` and `Passed.steady`
+   the flow agree on DCTCP. `validate_generators` checks this, and
+   `validate_hpcc_state` for HPCC data. Only the part `validate.tcp.dctcp` is
+   extracted. `Launch.tokens` and `Passed.steady`
    give the timer tokens of the queue pairs.
 
    `Starts.tokens` has the premise `plain`: in a run without HPCC and Swift
