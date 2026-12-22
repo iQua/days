@@ -402,6 +402,14 @@ mutate spray-arrival executor/src/scalar/host.rs Arrival.constant_stored \
   '        let next = self.constant_departure(node, parent, packet, position, children)?;
         if SPRAY {
             self.spray_commit_injection(packet.flow, crate::PayloadId(0), parent.key.time_ns)?;' ''
+# A packet that arrives at its source leaves on the first link of its path.
+mutate first-step executor/src/validate/placement.rs StartSpray.Offered \
+  '    let mut step = 0;
+    while step < path.len() {
+        if leaves(' \
+  '    let mut step = 1;
+    while step < path.len() {
+        if leaves(' ''
 # The tick of a rate source injects the packet of the timer.
 mutate spray-tick executor/src/scalar/host.rs SprayTick.stored_tick \
   '                self.spray_commit_injection(packet.flow, packet.id, parent.key.time_ns)?;

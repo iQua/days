@@ -9,7 +9,8 @@ import Proof.Dispatch.StartPorts
 returned the state `x`, and the driver returned from its loop. Then the run is an execution of
 the model with the bodies of the nine arms, and these bodies are lawful, so F1 to F5
 ([Lawful.lean](Lawful.lean)) hold for it. `HPCC` and `SPRAY` are the flags of the driver
-(`image_has_hpcc`, and whether the image has a spray plan), on or off.
+(`image_has_hpcc`, and whether the image has a spray plan). Each may be on or off, but not both on:
+the pacing arm does not cover a run with HPCC and spraying.
 
 The theorem covers all transports except Swift, collectives whose stages use any of them, TCP
 included, the five disciplines, PFC and credits. It does not cover Swift, a driver that returns an
@@ -46,7 +47,7 @@ noncomputable def first (HPCC SPRAY : Bool) (c : Containers HeapT M A) (d : Driv
     `separate` is about the pairs with selective records. A run with HPCC has no selective records (`apart`), and
     only such a run has timer tokens of HPCC (`ticks`). The driver sprays exactly the images with a spray plan
     (`moded`). No image has HPCC and a spray plan (`alone`), and in a sprayed image a RoCE sender without a selective
-    record has no sprayed flow (`recovers`). The last two fields are the limits of the theorem: no Swift, and no TCP
+    record has no sprayed flow (`recovers`). Three fields are limits of the theorem: `alone`, no Swift, and no TCP
     sender in a sprayed image. -/
 structure Approved (HPCC SPRAY : Bool) (im : Image) : Prop extends Passed im (imagePath im) where
   bound : Bound im
@@ -61,6 +62,16 @@ structure Approved (HPCC SPRAY : Bool) (im : Image) : Prop extends Passed im (im
   recovers : SPRAY = true → HostArm.Recovers im
   swift : HostArm.Swiftless im
   sources : SPRAY = true → ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ u, g.kind ≠ .Tcp u
+
+/-- **An image without a spray plan** needs only what the theorem asked before it covered spraying. -/
+theorem Approved.unsprayed {HPCC : Bool} {im : Image} (passed : Passed im fun _ => none) (off : im.spray = none)
+    (bound : Bound im) (paced : Paced im) (flowing : Flowing im) (separate : Edges.Separate im)
+    (apart : HPCC = true → im.host_states.val.any (·.roce_selective.isSome) = false)
+    (ticks : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token HPCC d.kind)
+    (swift : HostArm.Swiftless im) : Approved HPCC false im :=
+  { imagePath_off off ▸ passed with
+    bound, paced, flowing, separate, apart, ticks, swift, moded := by simp [off], spraying := .off off, alone := fun _ => rfl
+    recovers := fun on => (Bool.false_ne_true on).elim, sources := fun on => (Bool.false_ne_true on).elim }
 
 variable {HPCC SPRAY : Bool} {c : Containers HeapT M A} {d : Driver A State Y} {sides : Sides} {im : Image} {x : State}
   {log : List (Visit HeapT M State)} {mode : scalar.ObservationMode}

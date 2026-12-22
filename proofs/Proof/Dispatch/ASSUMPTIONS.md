@@ -504,10 +504,14 @@ spraying. For a run with spraying seven are proved, and the theorem names the ot
    `Walks` says of a sprayed flow that the validator noted the hops of all paths that
    the shipped `collect_pair_forward_hops` lists (`fans`). These are the hops of
    every rank (`collect_pair_forward_hops_covers_all_ranks`). `early` says that a
-   sprayed packet that has not left its source has a sender that is not done.
+   sprayed packet that has not left its source has a sender that is not done. The
+   validator refuses a constant source that is `Finished` with a packet left
+   (`source::constant_emission`), and a source counts its packet when it arrives.
+   The probe reached this state 71 times, 18 times with the last packet of a flow.
    Without a spray plan `Sprayable` holds, and `fans` and `early` have no case
    (`Sprayable.off`). All predicates hold for the nine sprayed configurations of the
-   probe and for 460 checkpoints of their runs.
+   probe and for 460 checkpoints of their runs. The validator refuses their changed
+   images.
 
    **The stages of a collective.** [StartStages.lean](StartStages.lean) uses
    `Staging`, what the validator checks of a stage with a constant source:
@@ -1498,7 +1502,10 @@ spraying. For a run with spraying seven are proved, and the theorem names the ot
    about one run of the shipped driver for an accepted image, from the state that
    `new` returned to the return of the loop. It gives the initial state of the
    model, the `Execution` with the bodies of the nine arms, and `Lawful` for them, so
-   F1 to F5 hold for this run. The flags `HPCC` and `SPRAY` of the driver may be on or off. So the
+   F1 to F5 hold for this run. Each of the flags `HPCC` and `SPRAY` of the driver may be on or off, but not both on
+   (`alone`): the pacing arm does not cover such a run (`separate`). This is a limit of
+   the theorem. The compiler sprays no HPCC flow, and no configuration in the repository has both.
+   The validator has no check of its own for it. So the
    theorem covers all transports except Swift, the five disciplines, PFC and
    credits. The stages of a collective may use any of these transports. Its premises are:
    - *The validator:* `Approved` (with `Passed`), `Linking`, `Staging`, the walks of the
@@ -1512,7 +1519,9 @@ spraying. For a run with spraying seven are proved, and the theorem names the ot
      pacing arm, see there: `alone` (no image has HPCC and a spray plan) and `recovers`.
    - *Open for runs with spraying:* `unproved` names the two arms that are proved
      only without spraying: the remote arrival at a host and the timeout
-     (`Unproved`, [Open.lean](Open.lean)). Without spraying this premise is empty.
+     (`Unproved`, [Open.lean](Open.lean)). It says only that each call in the run is a
+     step of the body; that the two bodies are lawful is proved. Without spraying
+     this premise is empty.
    - *The limits:* no Swift, and no TCP sender in a sprayed image (`sources`). The theorem says nothing about a driver
      that returns an error, and it does not say that the driver returns.
    - *The driver and the contracts:* `Driven`, `Startup`, the calls of the loop, and `StorageOK`.

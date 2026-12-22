@@ -704,6 +704,7 @@ results = [
   "DispatchProof.Start.Stamped.ordered",
   "DispatchProof.Start.Passed.facts",
   "DispatchProof.Start.Approved.passed",
+  "DispatchProof.Start.Approved.unsprayed",
   "DispatchProof.Start.Approved.arms",
   "DispatchProof.Start.first_run",
   "DispatchProof.Small.image_premises",

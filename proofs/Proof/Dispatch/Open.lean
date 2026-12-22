@@ -106,11 +106,15 @@ theorem stored {arm : model.TransitionHandler} {body : Body Rows}
     rw [is]; rfl
   exact ⟨_, run.known there _ _ now, run.fits there _ _ now⟩
 
+/-- What is open about an arm: each call in the run is a step of its body. That the body is lawful is proved. -/
+def Handled (m : Machine r) (arm : model.TransitionHandler) : Prop :=
+  InRun r.d r.image r.facts r.course r.values arm (bodies r arm) r.During → HandlesAt m.buffer r.image (bodies r arm) r.values.marks arm
+
 /-- **The arms that are not proved yet for a run with spraying** (D1p). Each field goes when its arm holds for both
     values of `SPRAY`. -/
 structure Unproved (m : Machine r) : Prop where
-  remoteArrival : Proves m r.port.choice .HostRemoteArrival (bodies r .HostRemoteArrival)
-  timeout : Proves m r.port.choice .HostRetransmissionTimeout (bodies r .HostRetransmissionTimeout)
+  remoteArrival : Handled m .HostRemoteArrival
+  timeout : Handled m .HostRetransmissionTimeout
 
 /-- **What the final theorem still needs of the arms.** `declared`, `mapped` and `covered` are the
     accepted image's nodes, routes and channels (`Wiring.covered_run` gives `covered`), and `listed` joins the model's image with
@@ -145,13 +149,13 @@ theorem Open.proves {m : Machine r} {t : Tables r.d r.image} (o : Open m t) (s :
   | .HostPacketArrival => packet_arrival s o.accepted o.listed o.mapped o.packetArrival
   | .HostRemoteArrival => match is : r.SPRAY with
     | false => remote_arrival o.accepted o.listed o.mapped (o.remoteArrival is)
-    | true => (o.unproved is).remoteArrival
+    | true => ⟨Answers.protocol m.ids m.oracle, Answers.lawful hostReplies_once, (o.unproved is).remoteArrival⟩
   | .SwitchTxReady => switch_ready s o.accepted o.listed o.mapped o.switchReady fun run =>
       wired o.declared m.static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 o.mapped.wiring (o.covered (stored run))
   | .SwitchRemoteArrival => switch_arrival s o.accepted o.listed o.mapped o.switchReady o.switchArrival
   | .HostRetransmissionTimeout => match is : r.SPRAY with
     | false => retransmission s o.accepted o.listed o.mapped o.tokens (o.timeout is)
-    | true => (o.unproved is).timeout
+    | true => ⟨(Alarm.Alarms.protocol m.ids m.oracle).split (Queues.protocol m.ids m.oracle), host_timeouts_lawful s, (o.unproved is).timeout⟩
   | .HostPacingTimer => pacing_timer s o.accepted o.listed o.mapped o.tokens o.staffed o.pacing
 
 /-- **The run of the shipped driver, from its nine arms.** -/
