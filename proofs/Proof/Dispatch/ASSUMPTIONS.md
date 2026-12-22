@@ -131,19 +131,80 @@ handler bodies remains open.
   establishes the specified ordered suffix under the export contract.
   [Results.lean](Results.lean) connects the callback batches to F1–F5.
 
+- D1e factors four premises into smaller contracts, stated first in
+  [Contracts.lean](Contracts.lean). [Sorted.lean](Sorted.lean) derives
+  `Export` from `SortContract`: a permutation of the drained heap, timer
+  map and occupied bins, sorted by nondecreasing key. Strict order is
+  not assumed. It follows from the unique keys of the modeled pending
+  list, so the adjacent duplicate check in `into_sorted_vec` never fires
+  on a modeled queue. Bins with a clear occupancy bit are empty by the
+  cache invariant, so the mask loop misses no stored event.
+  `production_sorted` composes this with `production`. `sort_of_model`
+  shows the contract is satisfiable on every modeled queue, and
+  `Tcp.port_sorted` instantiates it on the captured four-event export.
+  [Space.lean](Space.lean) restates `StorageOK.fits` on the physical
+  containers, with no logical layout. [Adapter.lean](Adapter.lean)
+  derives `Implements` from `Handles`, which ends at the handler's return.
+  `take_timers_into` clears the driver's vector and appends the state's
+  own buffer. That buffer is empty at construction and after every
+  hand-over. A handler that pushes exactly `req.toList` (zero or one
+  `SupersededTimer`) therefore hands the loop exactly the one optional
+  retirement it performs before inserting children. On a driver whose
+  hand-over is idle, `handles_of_implements` gives the converse, and
+  `Tcp.port_round_trip` runs both directions on the projected FIFO port.
+  [TcpTimer.lean](TcpTimer.lean) gives the `pushed` shape on extracted
+  `scalar::tcp::commit`: an ACK appends exactly the optional request
+  naming this node, the disarmed attempt and its deadline. The RoCE
+  pacing push and the exclusion of the two in one call remain unbound.
+  [Local.lean](Local.lean) proves that the extracted `state_slot` maps only
+  the local node of `new_local` to slot zero and rejects every other
+  descriptor with `UnknownNode`, even one with the same kind and slot.
+  The Scalar `production` path uses only `state_slot none`.
+
+- D1g states the per-arm and initial-cursor obligations first in
+  [ArmSpec.lean](ArmSpec.lean). [Arms.lean](Arms.lean) proves that
+  `Handles` of the union `Dispatched` follows from one `HandlesAt` per
+  arm (`Handles.dispatched`). `Arms.binding` builds D1c's `Binding`
+  from one `Arm` (the arm's `Protocol` and `HandlesAt`) per handler,
+  with slot ownership taken from `StaticImageWellFormed`.
+  `production_arms` runs D1d's `production_pinned` from these, with the
+  `valid` premise replaced by the empty timer buffer. In
+  [Initial.lean](Initial.lean), a `Decoded` view reads each declared
+  LP's cursor from its stored role state, as Rust keeps
+  `next_origin_seq` in each `HostState` and `SwitchState`; a node ID
+  outside the image keeps the image's initial value. `Decoded.initial`
+  derives the `cursor` premise of `production` from its `arena` premise
+  and `OriginsStored`. `Implements.pinned_decoded` pins the cursor
+  without D1d's separate `CursorLinked` invariant. `Decoded.step`
+  derives a handler's `cursor` field from its `write` field and
+  `Advances` (the written role state carries the advanced cursor). It is
+  a standalone lemma: `Arm` still asks for the `cursor` field, and using
+  `Decoded.step` there needs `Decoded` at the post-call state, which
+  `valid` does not give while a timer request is held.
+  `production_decoded` composes the rest.
+  [ArmsWitness.lean](ArmsWitness.lean) instantiates `Arm` and
+  `Arms.binding` on the projected FIFO port of `Port.lean`, which runs
+  one body on every arm; it is not a binding of the nine Rust arms.
+  D1d's `Loose` family gives a one-host image that is `Decoded` and
+  `OriginsStored`, and a body that `Advances`.
+
 ## Hypotheses and remaining boundaries
 
 1. The [FEL contracts](../Fel/ASSUMPTIONS.md) include heap, map,
    iterator, allocation, bit scan, detached buffers and installation.
    `LiveStorage` requires the wrapper contract for reached radix pops.
-   After retirement, the held entries plus the child slice must fit
-   `usize`. Export must sort in strict key order and preserve physical
-   membership. The top-level loader closures, allocation choices,
-   `into_sorted_vec` and shrink are reviewed library adapters.
+   After retirement, the physical records of the residual queue plus the
+   child vector must fit `usize` (`Resident`). Export needs only
+   `SortContract`: a permutation of the drained containers with
+   nondecreasing keys. The top-level loader closures, allocation choices,
+   collection inside `into_sorted_vec`, the library sort and the final
+   `shrink_to_fit` are reviewed library adapters.
 2. The supplied image satisfies `StaticImageWellFormed` and
    `InitialEventsRoleCorrect`. The loader slice, node table, stop,
    arena and cursors project to that image. The view has an initial
-   invariant for any further private fields. [Admitted.lean](Admitted.lean)
+   invariant for any further private fields; with a `TimerBuffer` this is
+   the empty buffer that `TransitionState::new` constructs and the
+   remaining invariant (`TimerBuffer.initial`). [Admitted.lean](Admitted.lean)
    derives five of the eighteen static conjuncts (`UniqueNodeIds`,
    `UniqueEventKeys`, `InitialEventsOrdered`, `InitialTargetsDeclared`,
    `InitialKeysCanonical`) and all of `InitialEventsRoleCorrect` from
@@ -168,15 +229,34 @@ handler bodies remains open.
    reservations, link rates and endpoints, channel bounds, endpoints
    and links, and initial marks. Their validators take the whole
    `SimulationImage` or need the production state family.
-   Mapping `TransitionState::new` to the arena and cursor remains open.
+   Mapping the rest of Rust validation, and the arena and cursors of
+   `TransitionState::new` (Scalar, `local_node = None`, cloned host and
+   switch tables), to those inputs remains open: `TransitionState` has
+   no extracted projection. On a `Decoded` view the initial cursor
+   follows from the arena and `OriginsStored` (`Decoded.initial`), so
+   only the arena remains for `new`. `OriginsStored` is owed by the
+   production image projection: the image's initial cursors must be
+   those of its stored tables.
 3. `Implements` is a local contract for an eligible minimum, its
-   actual role, selected node and readable slot. It must relate
-   `dispatch_into` and `take_timers_into` to the protocol operation,
-   exact emitted vector and marks, zero or one timer request, arena
-   write, cursor and private invariant. The vector clearing and
-   timer collection in the concrete trait adapter, nine-arm
-   `dispatch_selected`, route and hop selection, mixed emissions,
-   stage wiring and credit-return model still require bindings.
+   actual role, selected node and readable slot. `implements_of_handles`
+   reduces it to `Handles` and the reviewed `TimerBuffer` contract for
+   `take_timers_into` (clear then `Vec::append`, leaving the state's
+   buffer empty and the decoded arena, cursor and other invariant
+   unchanged). `Handles` relates `dispatch_into` to the protocol
+   operation, exact emitted vector and marks, the push of zero or one
+   timer request onto the empty buffer, arena write, cursor and private
+   invariant. The child-vector clearing in `dispatch_into`, the nine-arm
+   `dispatch_selected`, route and hop selection, mixed emissions, the
+   RoCE pacing push (`scalar/host.rs` around 1498) alongside the proved
+   TCP push (`TcpProof.Host.commit`), stage wiring and the credit-return
+   model still require bindings to `Handles`. By `Handles.dispatched`
+   each arm owes only its own `HandlesAt`. None of the nine arms is
+   bound: each arm calls the extracted row functions from unextracted
+   `TransitionState` methods, and no production state family, body,
+   view or driver over the extracted `TransitionState` exists. One arm
+   serves several rows; the pacing-timer arm, for example, selects RoCE,
+   stage notification, compute, DCQCN or rate sources by packet and
+   generator kind.
    `Protocol` requires M3 batch correctness and the protocol's
    `Effects` and `Laws`. These include inventory changes, next
    owners, timers, wire copies, channels, target roles and descriptor

@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Mutate one LeanGuard checker expression at a time inside an isolated snapshot
+# and confirm that the corresponding bridge proof rejects the mutant.
+set -euo pipefail
+
+suite=${1:-all}
+case "$suite" in
+  all|endpoints|ecmp|collectives|seeded) ;;
+  *) echo "usage: $0 [all|endpoints|ecmp|collectives|seeded]" >&2; exit 2 ;;
+esac
+
+# shellcheck source=snapshot.sh
+source "$(dirname "$0")/snapshot.sh"
+echo "snapshot base $(git -C "$root" rev-parse HEAD), suite $suite"
+
+# Bridge mutants edit LeanGuard (.lean) only. Reuse existing extracted Lean
+# sources from the caller checkout if present; otherwise extract once.
+(cd proofs && python3 -I groups.py generate)
+need_extract=0
+while read -r group _crate types; do
+  if [[ -f "$root/proofs/Proof/$group/Funs.lean" && -f "$root/proofs/Proof/$group/$types.lean" ]]; then
+    cp "$root/proofs/Proof/$group/Funs.lean" "proofs/Proof/$group/Funs.lean"
+    cp "$root/proofs/Proof/$group/$types.lean" "proofs/Proof/$group/$types.lean"
+  else
+    need_extract=1
+  fi
+done < <(cd proofs && python3 -I groups.py extract)
+if [[ $need_extract == 1 ]]; then
+  ./proofs/extract.sh > "$work/extract.log" 2>&1 || { tail -60 "$work/extract.log" >&2; exit 1; }
+fi
+
+mutate_guard() {
+  local label=$1 file=$2 module=$3 lemma=$4 old=$5 new=$6 reason=$7 log="$work/check.log"
+  local rel="${module//.//}"
+  echo "MUTATE $label in $file: $old -> $new"
+  test -f "$file" && test ! -L "$file" || exit 1
+  cp "$file" "$work/original.lean"
+  echo "proof    $(git hash-object "proofs/$rel.lean") $module.$lemma"
+  echo "original $(git hash-object "$file")"
+  python3 - "$file" "$old" "$new" <<'PY'
+from pathlib import Path
+import sys
+path, old, new = sys.argv[1:]
+p = Path(path)
+text = p.read_text()
+if text.count(old) != 1 or old == new:
+    raise SystemExit(f"Expected exactly one mutation site in {p}: {old}")
+p.write_text(text.replace(old, new))
+PY
+  echo "mutated  $(git hash-object "$file")"
+  rm -rf "$work/tree/lean/.lake/build" "$work/tree/proofs/.lake/build/lib/lean/$rel"* \
+    "$work/tree/proofs/.lake/build/ir/$rel"*
+  if (cd proofs && LEAN_NUM_THREADS=4 lake --no-cache build "+$module") > "$log" 2>&1; then
+    echo "Mutation survived: $label" >&2
+    exit 1
+  fi
+  python3 - "$log" "$module" "$lemma" "$reason" <<'PY'
+from pathlib import Path
+import re, sys
+log = Path(sys.argv[1]).read_text()
+module, lemma, reason = sys.argv[2:]
+source = module.replace(".", "/") + ".lean"
+failure = f"Some required targets logged failures:\n- {module}\nerror: build failed"
+error = re.search(r"^error: (.+\.lean):(\d+):\d+: (.+)", log, re.M)
+if failure not in log or not error or error[1] != source or reason not in error[3]:
+    sys.exit(f"Expected proof failure in {source} ({reason})\n" + log[-5000:])
+prefix = Path("proofs", source).read_text().splitlines()[:int(error[2])]
+names = re.findall(r"^(?:private )?theorem (\w+)", "\n".join(prefix), re.M)
+if not names or names[-1] != lemma:
+    sys.exit(f"Expected {lemma}, got {names[-1] if names else '<none>'} at {error[0]}")
+print(error[0])
+PY
+  cp "$work/original.lean" "$file"
+  cmp "$file" "$root/$file"
+  echo "PASS $label failed in $module.$lemma and original $(git hash-object "$root/$file") is unchanged"
+}
+
+if [[ "$suite" == "all" || "$suite" == "endpoints" ]]; then
+  mutate_guard endpoints-distinct-bound \
+    lean/LeanGuard/Days/EcmpEventLog.lean \
+    Proof.Endpoints.GuardSample sample_gt_err \
+    'if count > len then' \
+    'if count ≥ len then' \
+    'Tactic `rfl` failed'
+  mutate_guard endpoints-structural-shift \
+    lean/LeanGuard/Days/EcmpEventLog.lean \
+    Proof.Endpoints.Guard structural_ok_of_rect \
+    '| .switchOffsetHalf => grid[(sw + switches / 2) % switches]![ord]!' \
+    '| .switchOffsetHalf => grid[(sw + switches / 3) % switches]![ord]!' \
+    'Tactic `rfl` failed'
+fi
