@@ -42,10 +42,10 @@ theorem selective_data_once {sent : Sent}
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨p, h, sel, i, r, q, count, busy, arrival, answer, ready, total, next, sourced, wake, out, j, ms, c, came, kind, has,
-    chosen, nodes, port, arrive, respond, carries, slot, starts, rfl, rfl⟩ := one
+  obtain ⟨p, h, sel, i, r, q, count, busy, arrival, answer, ready, total, next, sourced, wake, out, j, ms, c, _, came, kind, has,
+    chosen, nodes, port, arrive, respond, carries, slot, rfl, starts, rfl, rfl⟩ := one
   obtain ⟨p', h', sel', i', r', q', count', busy', arrival', answer', ready', total', next', sourced', wake', out', j',
-    ms', c', came', kind', has', chosen', nodes', port', arrive', respond', carries', slot', starts', rfl, rfl⟩ := two
+    ms', c', _, came', kind', has', chosen', nodes', port', arrive', respond', carries', slot', rfl, starts', rfl, rfl⟩ := two
   obtain rfl := came.once came'
   obtain rfl : h = h' := by simpa using kind.symm.trans kind'
   obtain rfl := Option.some.inj (has.symm.trans has')
@@ -154,8 +154,8 @@ theorem selective_feedback_once {sent : Sent}
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨p, said, position, i, g, out, c, ms, came, kind, index, first, gen, reacts, step, rfl, rfl⟩ := one
-  obtain ⟨p', said', position', i', g', out', c', ms', came', kind', index', first', gen', reacts', step', rfl, rfl⟩ := two
+  obtain ⟨p, said, position, i, g, out, c, ms, _, came, kind, index, first, gen, reacts, rfl, step, rfl, rfl⟩ := one
+  obtain ⟨p', said', position', i', g', out', c', ms', _, came', kind', index', first', gen', reacts', rfl, step', rfl, rfl⟩ := two
   obtain rfl := came.once came'
   obtain rfl : said = said' := by
     have := kind.symm.trans kind'
@@ -196,7 +196,7 @@ theorem selective_ack_spec {node : event.NodeId} {net : image.SimulationImage} {
   have e := same (found.symm.trans found')
   simp only [Prod.mk.injEq, Option.some.injEq] at e
   obtain ⟨rfl, rfl⟩ := e
-  obtain ⟨frozen, o, controller, u, r2, s2, drawn, took, _, lands⟩ := ack_reaches _ react _ rfl
+  obtain ⟨frozen, o, controller, u, r2, s2, drawn, took, _, _, lands⟩ := ack_reaches _ react _ rfl
   obtain ⟨_, _, _, part, _⟩ := lands _ rfl
   obtain ⟨_, _, _, took', _, _, spec⟩ := SelectiveProof.apply_selective_ack_refines (domain.1 _ _ _ drawn) domain.2.1 header
     a.key.time_ns domain.2.2.1 domain.2.2.2
@@ -238,7 +238,7 @@ theorem selective_nack_spec {node : event.NodeId} {net : image.SimulationImage} 
   have e := same (found.symm.trans found')
   simp only [Prod.mk.injEq, Option.some.injEq] at e
   obtain ⟨rfl, rfl⟩ := e
-  obtain ⟨frozen, o, controller, u, r2, s2, drawn, took, _, lands⟩ := nack_reaches _ react _ rfl
+  obtain ⟨frozen, o, controller, u, r2, s2, drawn, took, _, _, lands⟩ := nack_reaches _ react _ rfl
   obtain ⟨_, _, _, part, _⟩ := lands _ rfl
   obtain ⟨_, _, _, took', _, _, una, high, acked, spec⟩ := SelectiveProof.apply_selective_nack_refines (domain.1 _ _ _ drawn)
     domain.2.1 header.acknowledgment a.key.time_ns domain.2.2.1 domain.2.2.2

@@ -3,8 +3,7 @@ import Proof.Dispatch.SwitchMeter
 /-! # `decide_arrival` at a PFC port
 
 `Weighed` says what one successful call does to the state: the monitor and the policy decide,
-the packet joins the queue and the class order, or the port counts a drop. HPCC and spraying
-are off. -/
+the packet joins the queue and the class order, or the port counts a drop. Spraying is off. -/
 
 namespace DispatchProof.SwitchArrive
 
@@ -14,7 +13,7 @@ open Model Completion SwitchArm ServiceProof SwitchReady
 /-- **What `decide_arrival` does at a PFC port.** Queue `q` with the PFC state `p` becomes
     `q'` with `p'`, by way of `mid`, before WFQ stamps the packet. The packet has the flow `f`
     and the class `lane`. -/
-structure Weighed (x y : Rust) (node : image.NodeDescriptor) (parent : event.Event) (packet : image.PacketDescriptor)
+structure Weighed (via : Option spray.DecodedPath) (x y : Rust) (node : image.NodeDescriptor) (parent : event.Event) (packet : image.PacketDescriptor)
     (slot : Nat) (s s' : image.SwitchState) (q mid q' : image.SwitchQueueState) (p p' : image.PfcQueueState)
     (f : image.FlowDescriptor) (lane : Usize) (o : scalar.pfc.egress.Admission) (place : scalar.queue.Place)
     (rate b b' count : U64) (v v' : alloc.vec.Vec U64) : Prop where
@@ -33,11 +32,11 @@ structure Weighed (x y : Rust) (node : image.NodeDescriptor) (parent : event.Eve
   counted : U64.checked_add s.arrived_packets 1#u64 = some s'.arrived_packets
   state : ∃ queues arrived dropped, s' =
     { s with queues := queues, arrived_packets := arrived, dropped_packets := dropped }
-  waiting : ∃ queue pending, mid = { q with queue := queue, tx_ready_pending := pending, pfc := some (.Pfc p') }
+  waiting : ∃ queue pending, mid = { q with queue := queue, tx_ready_pending := pending, pfc := withPfc q.pfc p' }
   size : count.val = q.queue.contents.length
   short : q.queue.contents.length ≤ Usize.max
   classed : laneIn f packet.kind = some lane
-  gauged : gauge p parent packet lane (enteredOver x.image node.id q.egress_link f packet.kind)
+  gauged : gauge p parent packet lane (enteredOver x.image via node.id q.egress_link f packet.kind)
     (QueueRole.decision q.drop_mark q.queue_capacity_packets count b packet x.image.seed parent 0#u64) =
       some (o.choice, o.update, p')
   kept : o.kept = stays o.choice
@@ -53,14 +52,15 @@ structure Weighed (x y : Rust) (node : image.NodeDescriptor) (parent : event.Eve
       mid.tx_ready_pending = q.tx_ready_pending ∧ mid.queue = q.queue
   ranks : if o.kept then scalar.switch.rank mid packet parent.key.time_ns rate node.id = ok (.Ok (), q') else q' = mid
 
-theorem weighed_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+theorem weighed_at {HPCC SPRAY : Bool} {via : Option spray.DecodedPath} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {packet : image.PacketDescriptor} {slot zero : Usize} {s : image.SwitchState} {q : image.SwitchQueueState}
     {p : image.PfcQueueState} {o : scalar.pfc.egress.Admission} (read : x.switch_states.val[slot.val]? = some s)
-    (lone : s.queues.val = [q]) (first : zero.val = 0) (which : q.pfc = some (.Pfc p))
+    (lone : s.queues.val = [q]) (first : zero.val = 0) (which : pfcOf q.pfc = some p) (known : Telemetric HPCC q.pfc)
     (adm : QueueRole.Admitted q.drop_mark)
-    (run : scalar.switch.TransitionState.decide_arrival false false x node parent packet slot zero = ok (.Ok o, y)) :
+    (ways : ∀ v, HostArm.decodes SPRAY x packet = ok v → v = via)
+    (run : scalar.switch.TransitionState.decide_arrival HPCC SPRAY x node parent packet slot zero = ok (.Ok o, y)) :
     ∃ s' mid q' p' f lane place rate b b' count v v',
-      Weighed x y node parent packet slot.val s s' q mid q' p p' f lane o place rate b b' count v v' := by
+      Weighed via x y node parent packet slot.val s s' q mid q' p p' f lane o place rate b b' count v v' := by
   unfold scalar.switch.TransitionState.decide_arrival at run
   obtain ⟨s0, readState, run⟩ := bound run
   obtain rfl : s = s0 := Option.some.inj (read.symm.trans (looked readState))
@@ -83,7 +83,7 @@ theorem weighed_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Ev
   swap
   · failed run
   obtain ⟨_, look, run⟩ := bound run
-  rw [which] at look
+  rw [pfc_read known, which] at look
   cases same look
   simp only [core.option.Option.is_some, Option.isSome_some, ite_true] at run
   obtain ⟨r, enter, run⟩ := bound run
@@ -113,22 +113,21 @@ theorem weighed_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Ev
   obtain ⟨⟨b, putByte⟩, readByte, run⟩ := bound run
   obtain ⟨atByte, writeByte⟩ := taken readByte
   obtain ⟨⟨_, putPfc⟩, look, run⟩ := bound run
-  rw [which] at look
-  cases same look
-  dsimp only at run
+  obtain ⟨rfl, wrote⟩ := pfc_lent known which look
   obtain ⟨⟨ports, putPorts⟩, open', run⟩ := bound run
   obtain ⟨⟨old, putOrder⟩, entry, run⟩ := bound run
   obtain ⟨ordered, put⟩ := lent first entry
   subst ordered
   subst id0
   obtain ⟨⟨r, b1, pending, drops, left⟩, arrive, run⟩ := bound run
-  dsimp only at run
   replace run := passed run
   rcases run with ⟨admission, rfl, run⟩ | ⟨_, rfl, run⟩
   swap
   · failed run
   obtain ⟨count, lane, size, short, lanes, gauged, keeps, marked, arrived'⟩ := arrival_metered adm open' arrive
-  rw [← entered enter] at gauged
+  obtain ⟨_, taken', came⟩ := entered enter
+  obtain rfl := ways _ taken'
+  rw [← came] at gauged
   have queue1 : ∀ qn, (putQueue qn).val = [qn] := fun qn => by simp [writeQueue, lone, first]
   cases hold : admission.kept with
   | true =>
@@ -141,7 +140,7 @@ theorem weighed_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Ev
     swap
     · failed run
     cases same run
-    exact ⟨_, { q with queue := left, tx_ready_pending := pending, pfc := some (.Pfc _) }, q',
+    exact ⟨_, { q with queue := left, tx_ready_pending := pending, pfc := withPfc q.pfc _ }, q',
       { p with ingresses := putPorts b1.ingresses },
       flow, lane, place, rate, b, b1.bytes, count, v, putByte b1.bytes,
       { flow := HostArm.flow_found flowRun, placed := placeRun, bytes := atBytes, byte := by rw [← first]; exact atByte
@@ -150,13 +149,13 @@ theorem weighed_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Ev
         queues := queue1 _, counted := counted, state := ⟨_, _, _, rfl⟩
         waiting := ⟨_, _, rfl⟩, size := size, short := short, classed := lanes, gauged := gauged, kept := keeps, mark := marked
         arrived := by rw [hold, ite_eq_left rfl]; exact ⟨charge, takes, dropped, contents, token, pends⟩
-        ranks := by rw [hold]; exact rank }⟩
+        ranks := by rw [hold, ite_eq_left rfl, ← wrote]; exact rank }⟩
   | false =>
     simp only [hold, Bool.false_eq_true, ite_false] at run arrived'
     obtain ⟨charge, orders, dropped, token, pends, contents⟩ := arrived'
     obtain ⟨here, others⟩ := put b1.order (by rw [orders])
     cases same run
-    exact ⟨_, { q with queue := left, tx_ready_pending := pending, pfc := some (.Pfc _) }, _,
+    exact ⟨_, { q with queue := left, tx_ready_pending := pending, pfc := withPfc q.pfc _ }, _,
       { p with ingresses := putPorts b1.ingresses },
       flow, lane, place, rate, b, b1.bytes, count, v, putByte b1.bytes,
       { flow := HostArm.flow_found flowRun, placed := placeRun, bytes := atBytes, byte := by rw [← first]; exact atByte
@@ -165,7 +164,7 @@ theorem weighed_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Ev
         queues := queue1 _, counted := counted, state := ⟨_, _, _, rfl⟩
         waiting := ⟨_, _, rfl⟩, size := size, short := short, classed := lanes, gauged := gauged, kept := keeps, mark := marked
         arrived := by rw [hold, ite_eq_right (by simp)]; exact ⟨charge, dropped, token, pends, contents⟩
-        ranks := by rw [hold]; simp only [Bool.false_eq_true, ite_false] }⟩
+        ranks := by rw [hold, ite_eq_right (by simp), ← wrote] }⟩
 
 /-- The rank changes the scheduler and the queue only. -/
 theorem rank_rest {mid q' : image.SwitchQueueState} {packet : image.PacketDescriptor} {now rate : U64}

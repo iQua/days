@@ -53,13 +53,14 @@ theorem reaches {said : SelectiveSaid} {g : image.FlowGeneratorState} {r : image
     {cls : U8} {stop : U64} :
     Holds (said.feedback g r s node a packet cls stop false) fun v => ∀ res, v.1 = .Ok res →
       ∃ r1 s1, Steps a.key.time_ns r r1 s s1 res.timers.superseded_ns res.timers.timer_ns ∧
+        (res.completed_stage ≠ none → Over r1 s1 ∧ s1.exhausted = false) ∧
         Lands g r1 s1 res.timers.superseded_ns res.timers.timer_ns v := by
   intro v run res eq
   cases said
-  · obtain ⟨_, _, _, _, r1, s1, _, _, steps, lands⟩ := ack_reaches _ run res eq
-    exact ⟨r1, s1, steps, lands⟩
-  · obtain ⟨_, _, _, _, r1, s1, _, _, steps, lands⟩ := nack_reaches _ run res eq
-    exact ⟨r1, s1, steps, lands⟩
+  · obtain ⟨_, _, _, u, r1, s1, _, took, steps, ends, lands⟩ := ack_reaches _ run res eq
+    exact ⟨r1, s1, steps, fun some' => ends_over _ took u rfl (ends some').1 (ends some').2, lands⟩
+  · obtain ⟨_, _, _, _, r1, s1, _, _, steps, ends, lands⟩ := nack_reaches _ run res eq
+    exact ⟨r1, s1, steps, fun some' => (ends some').elim, lands⟩
 
 end SelectiveSaid
 
@@ -208,6 +209,7 @@ structure SelectiveReacted (sel : Option roce_selective.HostSelectiveRoceState) 
       (out.timers.superseded_ns.map fun t => ⟨.roce out.token.val, t.val⟩)
       ((emits a seq (asks a.target out.token out.timers.tick_ns out.timers.timer_ns)).filter
         fun child => child.kind == .retransmissionTimeout)
+  quits : Counted sel g → out.ended ≠ none → Idle out.generator ∧ armedOf out.selective out.generator = none
 
 /-- The three cases of a timer are those of the model. -/
 private theorem Turns.swap {a : Raw} {seq : Nat} {token : event.PayloadId} {r r' : image.RoceGenerator} {s s' : Record}
@@ -235,9 +237,9 @@ theorem SelectiveReacts.keeps {node : event.NodeId} {net : image.SimulationImage
     {said : SelectiveSaid} {sel : Option roce_selective.HostSelectiveRoceState} {pfc : Option image.HostPfcState}
     {position : Usize} {g : image.FlowGeneratorState} {a : Raw} {out : SelectiveReaction} (own : g.flow = packet.flow)
     (run : SelectiveReacts node net packet said sel pfc position g a out) : SelectiveReacted sel g a out := by
-  obtain ⟨flow, r, s, back, res, r', s', _, kind, found, react, _, stored, token, timers, _⟩ := run
+  obtain ⟨flow, r, s, back, res, r', s', _, kind, found, react, _, stored, token, timers, ended⟩ := run
   rw [← own] at found
-  obtain ⟨r1, s1, steps, lands⟩ := SelectiveSaid.reaches _ react _ rfl
+  obtain ⟨r1, s1, steps, ends, lands⟩ := SelectiveSaid.reaches _ react _ rfl
   obtain ⟨settles, ⟨r2, kind', clock⟩, clock', part, released, fresh⟩ := lands _ rfl
   dsimp only at settles kind' clock' part released fresh
   have over : ∀ h, Idle h → Counted sel g → h = g → Over r1 s1 := by
@@ -266,7 +268,8 @@ theorem SelectiveReacts.keeps {node : event.NodeId} {net : image.SimulationImage
         show s'.active_timer_generation = s1.active_timer_generation from congrArg (·.active_timer_generation) part, una',
         show s'.high_ord = s1.high_ord from congrArg (·.high_ord) part]; exact runs⟩
   refine ⟨settles.flow, ?_, records, fun counted idle => settles.done (over g idle counted rfl), fun counted => ?_,
-    fun counted h old => ?_, fun f other => ?_, ⟨r, kind, by rw [token, clock'.1, steps.token]⟩, fun counted seq => ?_⟩
+    fun counted h old => ?_, fun f other => ?_, ⟨r, kind, by rw [token, clock'.1, steps.token]⟩, fun counted seq => ?_,
+    fun counted some' => ?_⟩
   · unfold fixedOf
     rw [kind, kind', settles.flow]
     dsimp only
@@ -312,9 +315,28 @@ theorem SelectiveReacts.keeps {node : event.NodeId} {net : image.SimulationImage
     dsimp only
     rw [recordFor_some found, recordFor_some now]
     dsimp only
-    rw [clock.1, clock.2.2.2.2, show s'.active_timer_generation = s1.active_timer_generation from congrArg (·.active_timer_generation) part, timers, released, fresh, ← steps.token, ← clock'.1, ← token]
+    rw [clock.1, clock.2.2.2.2.1, show s'.active_timer_generation = s1.active_timer_generation from congrArg (·.active_timer_generation) part, timers, released, fresh, ← steps.token, ← clock'.1, ← token]
     rw [timers] at this
     exact this
+  · obtain ⟨⟨total, count, all⟩, open'⟩ := ends (ended ▸ some')
+    refine ⟨settles.done ⟨total, count, all⟩, ?_⟩
+    obtain ⟨back', now⟩ := now
+    have was := (steps.timer (ready counted)).1.2 open'
+    unfold Counted at counted
+    rw [kind] at counted
+    obtain ⟨total', count', C, _, _⟩ := counted.2 _ _ found
+    rw [steps.mtu, steps.total] at count
+    obtain rfl := same (count.symm.trans count')
+    have within := C.within
+    unfold armedOf
+    rw [kind', settles.flow]
+    dsimp only
+    rw [recordFor_some now]
+    dsimp only
+    rw [show s'.active_timer_generation = s1.active_timer_generation from congrArg (·.active_timer_generation) part]
+    refine if_neg ?_
+    rw [decide_eq_true_eq, was, steps.high]
+    omega
 
 /-! ## The shipped handler -/
 
@@ -490,9 +512,7 @@ private theorem echo_settled {SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDe
       (y := { x1 with hosts := hs, superseded_timers := ts, mechanism_transitions := rows }) rfl rfl rfl rfl rfl
     exact ⟨host, index, first, generator, reacts, records, rfl, state, kept, switches1, node1, image1, ledger1, flag1,
       store', drop,
-      ⟨fun before => rest.choosing (keeps.choosing before), fun before d stored was =>
-        (rest.path (keeps.choosing before) d stored was).trans (keeps.path before d was was),
-        rest.sprays.trans keeps.sprays⟩,
+      (keeps.trans rest fun _ _ was => was).weaken fun _ who => who.elim id id,
       sent, by rw [← timers1]; exact asked⟩
   · rw [over]
     cases done : outcome.completed_stage with
@@ -547,22 +567,21 @@ theorem selective_fed {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} 
 def selectiveReplies (sent : Sent) : Replies (Role Kept)
   | .switch, _, _, _, _ => False
   | .host, input, a, plan, timer =>
-    ∃ packet said position i g out c ms, Brings sent a packet ∧ packet.kind = said.kind ∧
+    ∃ packet said position i g out c ms first, Brings sent a packet ∧ packet.kind = said.kind ∧
       input.privateState.rest.index = some i ∧
       stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) ∧
       input.privateState.rest.state.generators.val[position.val]? = some g ∧
       SelectiveReacts a.target input.privateState.rest.net packet said input.privateState.rest.state.roce_selective
         input.privateState.rest.state.pfc position g a out ∧
+      first = { rest := { input.privateState.rest with state := { input.privateState.rest.state with
+                    generators := input.privateState.rest.state.generators.set position out.generator
+                    roce_selective := out.selective, pfc := out.pfc } }
+                wake := input.privateState.wake, waiting := input.privateState.waiting
+                join := ⟨false, [], [], [], input.serviceQueue⟩
+                ops := asks a.target out.token out.timers.tick_ns out.timers.timer_ns } ∧
       PairFollows input.privateState.rest.net a.target a.key.time_ns out.selective out.ended packet
-        ⟨input.privateState.rest.state.generators.set position out.generator, input.privateState.rest.state.stages,
-          input.privateState.rest.state.next_payload_seq, i.index, noCauses⟩ ms c ∧
-      plan = withStarts
-             { rest := { input.privateState.rest with state := { input.privateState.rest.state with
-                  generators := input.privateState.rest.state.generators.set position out.generator
-                  roce_selective := out.selective, pfc := out.pfc } }
-               wake := input.privateState.wake, waiting := input.privateState.waiting
-               join := ⟨false, [], [], [], input.serviceQueue⟩
-               ops := asks a.target out.token out.timers.tick_ns out.timers.timer_ns } i c ms ∧
+        (boardAfter input first i) ms c ∧
+      plan = withStarts first i c ms ∧
       timer = out.timers.superseded_ns.map fun t => ⟨.roce out.token.val, t.val⟩
 
 /-- **`host_remote_arrival` gives selective feedback to its handler**, in a run with selective repeat. -/
@@ -610,7 +629,7 @@ theorem renewed_pair {indices : List stage_index.HostStageSlot} {ledger ledger' 
   have list : s'.generators.val = s.generators.val.set position.val out.generator := by rw [write]; simp
   obtain ⟨inside, here⟩ := List.getElem?_eq_some_iff.mp at'
   refine .sends (fun i g0 old done => ?_) (fun all g0 mem => ?_) ?_ ((congrArg recorded sel).trans P.records) rfl receivers
-    (fun i g0 g1 old now tcp unsent => ?_) (.of stages) (.still (congrArg (·.val) stages) rfl)
+    (fun i g0 g1 old now tcp => ?_) (.of stages) (.still (congrArg (·.val) stages) rfl)
   · change s.generators.val[i]? = some g0 at old
     change ∃ g1 : RustTime.image.FlowGeneratorState, s'.generators.val[i]? = some g1 ∧ _
     rw [list]
@@ -642,7 +661,7 @@ theorem renewed_pair {indices : List stage_index.HostStageSlot} {ledger ledger' 
       exact tcp.elim fun _ kind => nomatch roce.symm.trans kind
     · rw [List.getElem?_set_ne eq] at now
       obtain rfl := Option.some.inj (old.symm.trans now)
-      exact unsent
+      exact .same
 
 /-- The packet of the event is selective feedback, at a host with selective records. -/
 def SelectiveFeedback (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
@@ -666,7 +685,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
       (Answers image replies) reached)
     (given : Fits image net reached)
-    (begin' : Starting image net course fix.identity reached)
+    (begin' : Starting SPRAY image net course fix.identity reached)
     (sized : ∀ t, fits t ↔ Edges.Fits net t)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
@@ -700,7 +719,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
   have flows : g.flow = e.descriptor.flow := found_flow still F.host F.index F.first F.generator
   have P := F.reacts.keeps flows
   have P : SelectiveReacted s.roce_selective g a out :=
-    ⟨P.flow, P.fixed, P.records, P.idle, P.counted, P.others, P.kept, P.token, P.swap⟩
+    ⟨P.flow, P.fixed, P.records, P.idle, P.counted, P.others, P.kept, P.token, P.swap, P.quits⟩
   obtain ⟨q, kindq, token⟩ := P.token
   have other : (image.packetIdentity out.token.val).kind = .rocePacingTimer := by
     rw [token]; exact given.token still inside sender kindq
@@ -717,20 +736,39 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
   have senders : s'.generators.val.map fixedOf = s.generators.val.map fixedOf := by
     rw [F.row, show (s.generators.set position out.generator).val = s.generators.val.set position.val out.generator by simp]
     exact set_view F.generator fixedOf P.fixed
-  obtain ⟨c, ms, last, step, T⟩ := followed (F.whole.trans real.whole) F.store own host1 index1
-    (begin'.sound still F.host F.index senders (by rw [F.row]) rfl) follow
-  have step := step
-  rw [F.net, own, F.row] at step
+  have A : Answering (reply := none) x x1 n.state_slot.val a s s' ops (none : Option stage_index.HostStageSlot) :=
+    ⟨F.host, F.hosts, F.indices, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
+      ⟨_, named ▸ F.ends, by simp, rfl⟩, by rw [F.row]; rfl, F.paths.weaken fun _ => False.elim, by rw [F.row], by rw [F.row], by rw [F.row],
+      by rw [F.row]; exact count⟩
+  have renewed : Renewed (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest
+      (row sentBits (reindexed x.hosts n.state_slot.val none) x.tcp_sent_segments x.image n.state_slot.val s').rest :=
+    renewed_pair F.generator (by rw [F.row]) (by rw [F.row]) P (at_host still.counted F.host g sender) (by rw [F.row]; rfl) (by rw [F.row])
+  have counted1 : ∀ g ∈ s'.generators.val, Counted s'.roce_selective g := renewed.counted (show ∀ g ∈ s.generators.val, Counted s.roce_selective g from at_host still.counted F.host)
+  obtain ⟨c, ms, q, last, step, T⟩ := followed
+    (A.supplied (supplied_start mem kindN begin'.nodes begin'.small begin'.lone sync still F.host F.index) index1 senders rfl counted1
+      (renewed.unreleased (show Unreleased s.generators.val s.stages.val from at_host still.unreleased F.host)) keyed_none (by simp)) own host1 index1
+    (begin'.lane.imp_right fun plain => NoTcpStage.kept (still_plain still plain F.host) senders renewed.planned) follow
   have rest : (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s').rest =
       { (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest with state := erase s' } := by
     simp only [row, records, flows_of F.generator (show s'.generators = _ by rw [F.row]) P.flow]
+  let input := decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
+    (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)
+  let first : Plan Kept :=
+    { rest := { input.privateState.rest with state := { input.privateState.rest.state with
+        generators := input.privateState.rest.state.generators.set position out.generator, roce_selective := out.selective, pfc := unrecorded out.pfc } }
+      wake := input.privateState.wake, waiting := input.privateState.waiting
+      join := ⟨false, [], [], [], input.serviceQueue⟩, ops := ops }
+  have state : first.rest.state = erase s' := by rw [F.row]; rfl
+  have board := A.board (sentBits := sentBits) (marks := indices x.hosts) (first := first) (i := i) (causes := noCauses)
+    (answered_line A mem kindN owner sync live.1 call (by simp)) senders rfl (by rw [F.row]; rfl) state rfl
+  rw [F.net, own, ← board] at step
   have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
     run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
   have back : kindOf e.descriptor.kind = .feedback := by rw [spoken]; cases said <;> rfl
-  have does : replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
-      (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)) a (withStarts _ i c ms) _ :=
-    includes ⟨e.descriptor, said, position, i, g, { out with pfc := unrecorded out.pfc }, c, ms,
-      (brought run there live.1 call stored).1, spoken, F.index, F.first, F.generator, own ▸ F.reacts, step, rfl, rfl⟩
+  have sel : s'.roce_selective = out.selective := by rw [F.row]
+  have does : replies .host input a (withStarts first i c ms) _ :=
+    includes ⟨e.descriptor, said, position, i, g, { out with pfc := unrecorded out.pfc }, c, ms, first,
+      (brought run there live.1 call stored).1, spoken, F.index, F.first, F.generator, own ▸ F.reacts, rfl, sel ▸ step, rfl, rfl⟩
   have lone := given.distinct still inside
   have at'' := (List.getElem?_eq_some_iff.mp F.generator).1
   have table : (s.generators.set position out.generator).val = s.generators.val.set position.val out.generator := by simp
@@ -742,19 +780,22 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
     rw [table, ← P.flow]
     refine armed_lookup (i := position.val) ?_ (by rw [List.getElem?_set_self at''])
     rwa [set_view F.generator (·.flow) P.flow]
-  have keeps := T.keeps.timers
-  simp only [boardOf, F.row] at keeps
-  refine staging (SPRAY := SPRAY) (mark := none) (reply := none) (echoes := false) (ops := ops) (rows := rows)
+  have distinct1 := flows_apart senders lone
+  have mine : out.generator ∈ s'.generators.val := written_here F.generator (by rw [F.row])
+  have quits : ms ≠ [] → Idle out.generator ∧ armedOf out.selective out.generator = none := fun some' =>
+    P.quits (at_host still.counted F.host g sender) (step.ended some')
+  refine staging (SPRAY := SPRAY) (reply := none) (echoes := false) (mark := none) (ops := ops) (rows := rows)
     (req := out.timers.superseded_ns.map fun t => ⟨n.id, out.token, t⟩)
     (timer := out.timers.superseded_ns.map fun t => ⟨.roce out.token.val, t.val⟩)
-    owned ids distinct listed begin' (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' (s := s) (s1 := s')
-    ⟨F.host, F.hosts, F.indices, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
-      ⟨_, named ▸ F.ends, by simp, rfl⟩, by rw [F.row]; rfl, F.paths, by rw [F.row], by rw [F.row], by rw [F.row],
-      by rw [F.row]; exact count⟩ T index1 senders empty (by rw [F.row]; exact batch) wires ?_
-    (renewed_pair F.generator (by rw [F.row]) (by rw [F.row]) P (at_host still.counted F.host g sender) (by rw [F.row]; rfl) (by rw [F.row])) ?_
-    F.released (fun _ => feedback_starts once armed kindN owner call (flow := g.flow.val)
+    owned ids distinct listed begin' (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' A T index1 senders
+    empty (by rw [F.row]; exact batch) wires ?_ renewed ?_
+    F.released (fun news {_ _ _ _} _ => feedback_starts once armed kindN owner call (flow := g.flow.val)
       (by rw [listed.packet identity]; exact back) (by rw [listed.packet identity, flows]; rfl)
-      (host_state mem kindN sync F.host) does keeps T.begins others fun seq => ?_) (by simp) (by simp) (by simp) (fun m declared p => ?_) ?_
+      (host_state mem kindN sync F.host) does (own ▸ T.begins) (by rw [state]; exact T.timers) (by rw [T.port]; exact news)
+      (by rw [state]; exact T.sole distinct1) (fun entry inside => P.flow ▸ T.apart distinct1 mine (fun some' => (quits some').1) entry inside)
+      others (fun seq => ?_) fun some' => new.trans (quits some').2)
+    (by simp) (by simp) (by simp)
+    (fun m declared p => ?_) ?_
   · intro row inside
     obtain ⟨target, plain, timer, token⟩ := rings row inside
     exact ⟨target, plain, .inr (timer.imp_left fun is => ⟨is, token ▸ other⟩)⟩
@@ -769,7 +810,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
     exact congrFun (congrArg recordIn F.records) p
   · intro R N l new'
     have wake : N.wake = R.wake := by change s'.tx_ready_pending = s.tx_ready_pending; rw [F.row]
-    rw [wake, show N.rest = { R.rest with state := erase s' } from rest, F.row]
+    rw [wake, show N.rest = { R.rest with state := erase s' } from rest, ← state]
     exact does
 
 /-- The packet of the event is feedback that this host only counts. -/

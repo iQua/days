@@ -296,12 +296,13 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
         kept := fun p t there => .inl (by
           change (packets y p).map _ = _ at there
           rw [same] at there; exact there)
-        still := still.set E.net paths E.old E.own renewed E.calm.flag E.calm.form (switches_kept (.inl E.switches))
+        still := still.set E.net paths E.old E.own renewed (Nat.le_of_eq E.ids.symm) E.calm.flag E.calm.form (switches_kept (.inl E.switches))
           (E.calm.ledger ▸ still.sent)
         chosen := fun p w chose there => by
           obtain ⟨t, there⟩ := Option.ne_none_iff_exists'.mp there
           obtain ⟨e, there, _⟩ := Option.map_eq_some_iff.mp there
           exact (chosen_kept E.net still.choosing paths (E.real real).store (same ▸ there) there (.refl _)).trans chose
+        noted := fun p now => .inl (noted_same paths still.choosing now)
         queued := fun p waits => .inl (body.still.1 ▸ waits)
         records := fun m _ p => .inl (E.records m p)
         content := fun p => .inl (by simp only [reads, SwitchArm.content, same])

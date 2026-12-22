@@ -25,15 +25,16 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 theorem path_noted {SPRAY : Bool} {x y : Rust} {packet : image.PacketDescriptor} {a : Raw}
     (run : scalar.host.TransitionState.note_marked_choice SPRAY x packet a = ok (.Ok (), y)) :
     (∃ sp, y = { x with spray := sp }) ∧ KeepsPaths x y := by
+  have steers : Steered x → Steered y := fun before => before.noted run
   have table : ∀ {rt : scalar.SprayRuntime} {fs : scalar.SprayFlowStore}, x.spray = some rt →
+      (Steered x → Steered { x with spray := some { rt with flows := fs } }) →
       KeepsPaths x { x with spray := some { rt with flows := fs } } := by
-    intro rt fs has
-    have choosing : Choosing x → Choosing { x with spray := some { rt with flows := fs } } := by
-      intro before rt' eq
-      obtain rfl := Option.some.inj eq
-      exact before rt has
-    refine ⟨choosing, fun before d _ _ => path_congr (x := x) (y := { x with spray := some { rt with flows := fs } }) rfl
-      before (choosing before) (by change some _ = Option.map _ x.spray; rw [has]; rfl), by simp [has]⟩
+    intro rt fs has steers
+    have choosing : Choosing x → Choosing { x with spray := some { rt with flows := fs } } := fun before =>
+      ⟨fun _ eq => by cases eq; exact before.table rt has, steers before.steered⟩
+    exact ⟨choosing, fun before d _ _ => path_congr (x := x) (y := { x with spray := some { rt with flows := fs } }) rfl
+      before (choosing before) (by change some _ = Option.map _ x.spray; rw [has]; rfl), by simp [has],
+      fun _ p drawn => .inl (by simpa [drawnFor, has, choiceAt] using drawn)⟩
   have whole : (∃ sp, x = { x with spray := sp }) ∧ KeepsPaths x x := ⟨⟨x.spray, rfl⟩, .of rfl rfl⟩
   unfold scalar.host.TransitionState.note_marked_choice at run
   split at run
@@ -54,12 +55,12 @@ theorem path_noted {SPRAY : Bool} {x y : Rust} {packet : image.PacketDescriptor}
   rename_i rt has
   obtain ⟨⟨o, back⟩, _, run⟩ := bound run
   cases o with
-  | none => cases same run; exact ⟨⟨_, rfl⟩, table has⟩
+  | none => cases same run; exact ⟨⟨_, rfl⟩, table has steers⟩
   | some p =>
   obtain ⟨sf, sec⟩ := p
   dsimp only [uncurry] at run
   split at run
-  case isFalse => cases same run; exact ⟨⟨_, rfl⟩, table has⟩
+  case isFalse => cases same run; exact ⟨⟨_, rfl⟩, table has steers⟩
   obtain ⟨⟨o1, back1⟩, _, run⟩ := bound run
   cases o1 with
   | none => cases same run
@@ -68,7 +69,7 @@ theorem path_noted {SPRAY : Bool} {x y : Rust} {packet : image.PacketDescriptor}
   obtain ⟨⟨b1, fb1⟩, _, run⟩ := bound run
   dsimp only [uncurry] at run
   split at run
-  · cases same run; exact ⟨⟨_, rfl⟩, table has⟩
+  · cases same run; exact ⟨⟨_, rfl⟩, table has steers⟩
   · cases same run
 
 /-! ## The steps of the protocol -/
@@ -207,9 +208,7 @@ theorem quiet {SPRAY : Bool} {x w y : Rust} {node : event.NodeId} {a : Raw} {pac
     obtain ⟨_, ⟨_, _, _, _, _, rfl⟩, _, _, rfl⟩ := settled
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   exact ⟨host, hosts1 ▸ state, hosts1 ▸ kept, switches1, node1, image1, ledger1, flag1, timers1, store', drop,
-    ⟨fun b => paths.choosing (keeps.choosing b), fun b d stored was =>
-      (paths.path (keeps.choosing b) d stored was).trans (keeps.path b d was was),
-      paths.sprays.trans keeps.sprays⟩⟩
+    (keeps.trans paths fun _ _ was => was).weaken fun _ who => who.elim id id⟩
 
 /-- Both branches of `host_remote_arrival` take a CNP to its handler. -/
 theorem cnp_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
@@ -405,8 +404,8 @@ private theorem rated_sizes {b : Bool} {r rg : image.RateGenerator} {emitted v :
 /-- A TCP sender takes no congestion notification. -/
 theorem feedback_waits {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' : image.FlowGeneratorState}
     {trace : Option dcqcn.DcqcnTransitionRecord}
-    (run : scalar.dcqcn.feedback a node flow g = ok (.Ok trace, g')) : ∀ t, g.kind = .Tcp t → Unsent g → Unsent g' := by
-  intro t kind _
+    (run : scalar.dcqcn.feedback a node flow g = ok (.Ok trace, g')) : ∀ {nodes next next'} t, g.kind = .Tcp t → TcpKept nodes next next' g g' := by
+  intro _ _ _ t kind
   unfold scalar.dcqcn.feedback at run
   obtain ⟨o, _, run⟩ := bound run
   obtain ⟨r, _, run⟩ := bound run
@@ -614,7 +613,7 @@ theorem plain_feedback
     refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
       owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
       (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
-      (renewed_one generator rfl rfl rfl id id rfl (fun _ _ unsent => unsent)) trivial (by rw [Q.timers]; simp)
+      (renewed_one generator rfl rfl rfl id id rfl (fun _ _ => .alike rfl rfl)) trivial (by rw [Q.timers]; simp)
       (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val) back named'
         (host_state mem (Prod.mk.inj role).1.symm sync host) does others fun seq => ?_) ?_
     · rw [armed_row]

@@ -10,6 +10,7 @@ the start come from the state `x` that `new` returns and from the validator's ch
 * `Starts.names`, `Starts.busy`: the two premises of `runImage_imports` about the values.
 * `Starts.imports`: so the model image is the Rust image (`Imports`).
 * `Starts.tokens`: each timer token of the model is loaded, with its packet.
+* `runImage_named`: each id that the image names is the id of a packet of it.
 * `runImage_reserved`: the origin counters are past all ids and keys of the image.
 * `Starts.static`: the model image is well formed (`Machine.static`). -/
 
@@ -155,6 +156,60 @@ theorem runImage_origin {values : Values} {x₀ : State} (ids : (im.nodes.val.ma
     change ((im.switch_states.val.mapIdx _)[slot.val]?).elim 0 _ = (im.switch_states.val[slot.val]?).elim 0 _
     exact counted fun _ => rfl
 
+/-- **Each id that the image names is the id of a packet of the image.** -/
+theorem runImage_named {values : Values} (h : Imports values.sent im (caches x) (runImage sides values im x))
+    (owned : ExactStateOwnership (runImage sides values im x)) (one : OneQueue im) (positions : Positions im course)
+    (tokens : Tokens im) (named : ∀ e ∈ im.initial_events.val, e.kind ≠ .RetransmissionTimeout →
+      ∃ q ∈ im.initial_packets.val, q.id = e.payload) {p : Nat} (mem : p ∈ initialPayloadIds (runImage sides values im x)) :
+    ∃ q ∈ im.initial_packets.val, q.id.val = p := by
+  have event {e : Event} (mem : e ∈ (runImage sides values im x).initialEvents)
+      (kind : e.kind ≠ .retransmissionTimeout) : ∃ q ∈ im.initial_packets.val, q.id.val = e.payload := by
+    rw [h.events] at mem
+    obtain ⟨a, own, rfl⟩ := List.mem_map.mp mem
+    obtain ⟨q, mq, id⟩ := named a own fun is => kind (by simp [project, wire, is, EventProof.kind])
+    exact ⟨q, mq, congrArg UScalar.val id⟩
+  have at_lp {n : NodeDescriptor} (declared : n ∈ (runImage sides values im x).nodes)
+      {s : RoleState Rows n.kind} (here : stateAt? (runImage sides values im x) n = some s)
+      {p : Nat} (holds : p ∈ s.wireCopies) : ∃ q ∈ im.initial_packets.val, q.id.val = p := by
+    obtain ⟨d, own, rfl, r, at', rfl⟩ := h.toProjects.state declared here
+    refine positions.known p (.inl ⟨d, own, ?_⟩)
+    rw [row_at one at']
+    rcases List.mem_append.mp holds with waits | serves
+    · exact ⟨true, by simpa [decode] using waits⟩
+    · exact ⟨false, by simpa [decode] using serves⟩
+  simp only [initialPayloadIds, List.mem_append, List.mem_map, List.mem_filter, List.mem_flatMap,
+    Option.mem_toList] at mem
+  rcases mem with ⟨e, ⟨mem, kind⟩, rfl⟩ | ⟨n, declared, (⟨entry, mem, rfl⟩ | pin) | ⟨s, here, holds | ⟨_, none, _⟩⟩⟩
+  · exact event mem (by simpa using kind)
+  · obtain ⟨s, here⟩ := declared_state owned declared
+    rw [h.stores n declared s here] at mem
+    obtain ⟨p, inside, rfl⟩ := List.mem_map.mp mem
+    obtain ⟨r, own, rfl⟩ := mem_named.mp inside
+    rw [h.ids]
+    simp only [initialOwnedReferencesFor, ownedRoleStateReferences, pendingOwnedReferencesFor,
+      List.mem_append, List.mem_map, List.mem_filter] at own
+    rcases own with ⟨e, ⟨me, both⟩, rfl⟩ | ⟨p, waits, rfl⟩ | ⟨p, serves, rfl⟩
+    · simp only [ownedEventReference, h.ids]
+      exact event me (by simp at both; exact both.2)
+    · simp only [ownedQueueReference, h.ids]
+      exact at_lp declared here (List.mem_append_left _ waits)
+    · simp only [ownedInServiceReference, h.ids]
+      exact at_lp declared here (List.mem_append_right _ serves)
+  · change p ∈ pinsOf im n.id at pin
+    unfold pinsOf at pin
+    split at pin
+    · rename_i slot _
+      cases host : im.host_states.val[slot]? with
+      | none => simp [host] at pin
+      | some s =>
+        simp only [host, Option.elim_some, List.mem_map, List.mem_filterMap] at pin
+        obtain ⟨q, ⟨g, mg, token⟩, rfl⟩ := pin
+        obtain ⟨d, own, id, _⟩ := tokens s (List.mem_of_getElem? host) g mg q token
+        exact ⟨d, own, congrArg UScalar.val id⟩
+    · cases pin
+  · exact at_lp declared here holds
+  · cases none
+
 /-- **The counters are past every key and every id of the image** (`Residual.reserved`).
     `named` is the lookup of the packet of each event that is no retransmission timer. -/
 theorem runImage_reserved {values : Values} (h : Imports values.sent im (caches x) (runImage sides values im x))
@@ -165,55 +220,7 @@ theorem runImage_reserved {values : Values} (h : Imports values.sent im (caches 
     (checked : Reserved im.nodes.deref im.initial_events.deref im.initial_packets.deref next)
     (counts : ∀ d ∈ im.nodes.val, (next d.id).val = originAt im d) :
     InitialOriginSequencesReserved (runImage sides values im x) := by
-  have packet {p : Nat} (mem : p ∈ initialPayloadIds (runImage sides values im x)) :
-      ∃ q ∈ im.initial_packets.val, q.id.val = p := by
-    have event {e : Event} (mem : e ∈ (runImage sides values im x).initialEvents)
-        (kind : e.kind ≠ .retransmissionTimeout) : ∃ q ∈ im.initial_packets.val, q.id.val = e.payload := by
-      rw [h.events] at mem
-      obtain ⟨a, own, rfl⟩ := List.mem_map.mp mem
-      obtain ⟨q, mq, id⟩ := named a own fun is => kind (by simp [project, wire, is, EventProof.kind])
-      exact ⟨q, mq, congrArg UScalar.val id⟩
-    have at_lp {n : NodeDescriptor} (declared : n ∈ (runImage sides values im x).nodes)
-        {s : RoleState Rows n.kind} (here : stateAt? (runImage sides values im x) n = some s)
-        {p : Nat} (holds : p ∈ s.wireCopies) : ∃ q ∈ im.initial_packets.val, q.id.val = p := by
-      obtain ⟨d, own, rfl, r, at', rfl⟩ := h.toProjects.state declared here
-      refine positions.known p (.inl ⟨d, own, ?_⟩)
-      rw [row_at one at']
-      rcases List.mem_append.mp holds with waits | serves
-      · exact ⟨true, by simpa [decode] using waits⟩
-      · exact ⟨false, by simpa [decode] using serves⟩
-    simp only [initialPayloadIds, List.mem_append, List.mem_map, List.mem_filter, List.mem_flatMap,
-      Option.mem_toList] at mem
-    rcases mem with ⟨e, ⟨mem, kind⟩, rfl⟩ | ⟨n, declared, (⟨entry, mem, rfl⟩ | pin) | ⟨s, here, holds | ⟨_, none, _⟩⟩⟩
-    · exact event mem (by simpa using kind)
-    · obtain ⟨s, here⟩ := declared_state owned declared
-      rw [h.stores n declared s here] at mem
-      obtain ⟨p, inside, rfl⟩ := List.mem_map.mp mem
-      obtain ⟨r, own, rfl⟩ := mem_named.mp inside
-      rw [h.ids]
-      simp only [initialOwnedReferencesFor, ownedRoleStateReferences, pendingOwnedReferencesFor,
-        List.mem_append, List.mem_map, List.mem_filter] at own
-      rcases own with ⟨e, ⟨me, both⟩, rfl⟩ | ⟨p, waits, rfl⟩ | ⟨p, serves, rfl⟩
-      · simp only [ownedEventReference, h.ids]
-        exact event me (by simp at both; exact both.2)
-      · simp only [ownedQueueReference, h.ids]
-        exact at_lp declared here (List.mem_append_left _ waits)
-      · simp only [ownedInServiceReference, h.ids]
-        exact at_lp declared here (List.mem_append_right _ serves)
-    · change p ∈ pinsOf im n.id at pin
-      unfold pinsOf at pin
-      split at pin
-      · rename_i slot _
-        cases host : im.host_states.val[slot]? with
-        | none => simp [host] at pin
-        | some s =>
-          simp only [host, Option.elim_some, List.mem_map, List.mem_filterMap] at pin
-          obtain ⟨q, ⟨g, mg, token⟩, rfl⟩ := pin
-          obtain ⟨d, own, id, _⟩ := tokens s (List.mem_of_getElem? host) g mg q token
-          exact ⟨d, own, congrArg UScalar.val id⟩
-      · cases pin
-    · exact at_lp declared here holds
-    · cases none
+  have packet {p : Nat} := runImage_named (p := p) h owned one positions tokens named
   have size : (runImage sides values im x).nodes.length = im.nodes.val.length := by rw [← h.nodes, List.length_map]
   refine ⟨fun n declared e mem owner => ?_, fun n declared kind p mem owner => ?_⟩
   · rw [← h.nodes] at declared

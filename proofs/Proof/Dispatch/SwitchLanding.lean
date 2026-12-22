@@ -13,12 +13,23 @@ namespace DispatchProof.SwitchReady
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm ServiceProof
-open HostArm (linkOf Paths Wired Listed pathsOf kindOf)
+open HostArm (linkOf Paths Wired Listed pathsOf kindOf decodes)
 open scoped HostArm
+
+/-- The records of a port after the packet `p` joined with the record `r`. -/
+def brought (records : Nat → Option Hops) (p : Nat) (r : Option Hops) : Nat → Option Hops :=
+  fun k => if k = p then r else records k
+
+/-- **A packet that joins a queue brings its record with it.** The LP before this one has
+    left the record in the telemetry of the port. -/
+def _root_.DispatchProof.Model.Landing.bring (l : Landing Kept) (p : Nat) (r : Option Hops) : Landing Kept :=
+  match l.place with
+  | some _ => { l with rest := { l.rest with records := brought l.rest.records p r } }
+  | none => l
 
 /-- **What the run says before an arrival.** The switch at `slot` has row `R`, and the
     event `a` brings the packet with the entry `e`. -/
-structure Facing (good : Kept → Prop)
+structure Facing (SPRAY : Bool) (good : Kept → Prop)
     (fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)) (x : Rust) (a : Raw) (slot : Nat) (R : Row Kept)
     (e : StoreSpec.Entry RustTime.image.PacketDescriptor) : Prop where
   old : ((hostStorage fix.sent).rows x .switch)[slot]? = some R
@@ -38,6 +49,10 @@ structure Facing (good : Kept → Prop)
   sent : fix.content a.payload.val a.target.val = some (e.sourceTime, e.descriptor)
   bit : fix.marks a = e.descriptor.ecn_marked
   known : fix.identity a.payload.val = some (factsOf e.descriptor)
+  /-- The path of the packet is the one that the run chose for it. -/
+  ways : (factsOf e.descriptor).travels → ∀ v, decodes SPRAY x e.descriptor = ok v → v = pathsOf fix.chosen e.descriptor.id
+  /-- The record of the packet is here already. -/
+  record : HostArm.held x ⟨a.target.val, .switch, slot⟩ a.payload.val = fix.carried a.payload.val a.target.val
 
 /-- **What one arrival does to the run.** Row `R` becomes `N`. The packet joins the
     queue with one bit more at most, or it ends. Nothing else of the table changes,
@@ -54,9 +69,9 @@ structure Touched (image : SimulationImage (family (Role H))) (course : Course) 
   timers : y.superseded_timers = x.superseded_timers
   whole : y.local_node = x.local_node
   net : y.image = x.image
-  spray : y.spray = x.spray
+  paths : KeepsPaths x y
   calm : HostArm.Calm x y
-  records : ∀ n p, HostArm.held y n p = HostArm.held x n p ∨ n = m ∧ p = a.payload.val
+  records : ∀ n p, HostArm.held y n p = HostArm.held x n p ∨ HostArm.At n m.kind m.stateSlot ∧ p = a.payload.val
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   start : R.cursor = seq.val
   row : N = { R with queue := l.queue a R.queue, wake := l.wake, cursor := seq.val + l.rows.length, rest := l.rest }
@@ -103,7 +118,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       {before out : alloc.vec.Vec event.Event} {R : Row Kept} {e : StoreSpec.Entry RustTime.image.PacketDescriptor},
       before.val = [] → Real (hostStorage fix.sent) x → (∃ s, reached x s) → x.image = net → node.id = a.target →
       (⟨a.target.val, .switch, node.state_slot.val⟩ : NodeDescriptor) ∈ image.nodes →
-      a.target.val ∈ course a.payload.val → Facing good fix x a node.state_slot.val R e →
+      a.target.val ∈ course a.payload.val → Facing SPRAY good fix x a node.state_slot.val R e →
       call' x node a before = ok (.Ok (), y, out) →
       ∃ N l seq, Touched image course fits fix.sent good x y ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq
         before out ∧ landing .switch (decode (R := Role H) (k := .switch) ((hostStorage fix.sent).table x) R) a seq = some l)
@@ -167,7 +182,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     run.known trace _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
   have split : seenIn x R.wire = seenIn x R.queue ++ seenIn x R.busy.toList := List.map_append
   have copies : R.wire.Nodup := wires ▸ sound.copies _ mem
-  have faces : Facing good fix x a n.state_slot.val R e :=
+  have faces : Facing SPRAY good fix x a n.state_slot.val R e :=
     { old := old, good := fine _ oldRow, unique := copies, absent := absent
       named := by
         have := (ticking.clocks _ mem).named
@@ -183,7 +198,15 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       phase := (sound.phases _ live.1).trans (by change eventPhase (kind a.kind) = 0; rw [kindA]; rfl)
       stored := stored
       id := UScalar.eq_of_val_eq (SwitchArm.stored_id real.store stored)
-      alive := alive, sent := fixed, bit := bit, known := identity }
+      alive := alive, sent := fixed, bit := bit, known := identity
+      ways := by
+        intro goes v decoded
+        obtain ⟨w, now⟩ := Option.ne_none_iff_exists'.mp
+          (arrived trace _ live.1 (by change kind a.kind = _; rw [kindA]; rfl) e stored goes)
+        have fixed : fix.chosen a.payload.val = some w := run.chosen trace _ _ now
+        rw [chosen_decodes stored now decoded, UScalar.eq_of_val_eq (SwitchArm.stored_id real.store stored)]
+        simp only [pathsOf, fixed, Option.join_some]
+      record := run.flying trace _ live.1 came mid mem rfl }
   obtain ⟨N, l, seq, T, does⟩ := took empty real ⟨_, trace⟩ (run.still trace).1 (UScalar.eq_of_val_eq owner') mem
     (on.flying _ live.1 came).1 faces arm
   -- The control frame, if there is one.
@@ -511,7 +534,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
           obtain rfl := Option.some.inj at3
           exact .inr ⟨home, low, high', ok.fits⟩
         · exact .inl (Option.map_eq_some_iff.mpr ⟨e0, was, alike.facts.symm⟩)
-      still := still.quiet T.net (.of T.net T.spray) quiet
+      still := still.quiet T.net T.paths quiet
       chosen := by
         intro p w chose kept'
         obtain ⟨t, kept'⟩ := Option.ne_none_iff_exists'.mp kept'
@@ -520,7 +543,8 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         · obtain ⟨_, _, none, _⟩ := control c inside goes
           have := (reads (H := H) SPRAY net fits payloads).stored (p := c.wire.payload) (x := x) (by rw [chose]; simp)
           exact absurd (by change (packets x _).map _ = _; rw [none]; rfl) this
-        · exact (chosen_kept T.net still.choosing (.of T.net T.spray) T.store was now alike).trans chose
+        · exact (chosen_kept T.net still.choosing T.paths T.store was now alike).trans chose
+      noted := fun p now => .inl (noted_same T.paths still.choosing now)
       queued := by
         intro p waits
         rcases body.mem.mp waits with ⟨placed, rfl⟩ | waits
@@ -529,10 +553,11 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
           have goes := (T.waits placed).1
           refine ⟨⟨_, by change (packets shown a.payload.val).map _ = _; rw [now]; rfl, goes⟩, ?_⟩
           change chosenPath SPRAY shown a.payload.val ≠ none
-          rw [chosen_kept T.net still.choosing (.of T.net T.spray) T.store stored now ⟨rfl, rfl, rfl, rfl, rfl⟩]
+          rw [chosen_kept T.net still.choosing T.paths T.store stored now ⟨rfl, rfl, rfl, rfl, rfl⟩]
           exact arrived trace _ live.1 (by change kind a.kind = _; rw [kindA]; rfl) e stored goes
         · exact .inl (by rw [inputEq]; exact waits)
-      records := fun m _ p => (T.records m p).imp_right fun ⟨eq, eq'⟩ => .inl ⟨eq, .inr ⟨came, eq'.symm⟩⟩
+      records := fun m declared' p => (T.records m p).imp_right fun ⟨ours, eq'⟩ =>
+        .inl ⟨HostArm.sole owned declared' mem ours, .inr ⟨came, eq'.symm⟩⟩
       content := by
         intro p
         by_cases new : ∃ c ∈ l.rows, Arrives c.wire ∧ c.wire.payload = p

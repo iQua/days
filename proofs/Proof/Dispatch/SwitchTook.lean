@@ -28,7 +28,7 @@ structure Moved (sentBits : SentBits) (x y : Rust) (slot : Nat) (R N : Row Kept)
   timers : y.superseded_timers = x.superseded_timers
   whole : y.local_node = x.local_node
   net : y.image = x.image
-  spray : y.spray = x.spray
+  paths : KeepsPaths x y
   calm : HostArm.Calm x y
 
 /-- **A switch port** under `policy`. With HPCC the port counts the bytes that
@@ -111,7 +111,7 @@ theorem moved_of {x y : Rust} {slot : Nat} {s s' : image.SwitchState}
     (one : s'.queues.val.length = 1)
     (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
     (hosts' : y.hosts = x.hosts) (timers : y.superseded_timers = x.superseded_timers)
-    (whole : y.local_node = x.local_node) (net : y.image = x.image) (spray : y.spray = x.spray)
+    (whole : y.local_node = x.local_node) (net : y.image = x.image) (paths : KeepsPaths x y)
     (calm : HostArm.Calm x y) :
     Moved sentBits x y slot (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s)
       (row sentBits y.switch_queue_bytes y.switch_pfc_orders y.image slot s') where
@@ -138,7 +138,7 @@ theorem moved_of {x y : Rust} {slot : Nat} {s s' : image.SwitchState}
   timers := timers
   whole := whole
   net := net
-  spray := spray
+  paths := paths
   calm := calm
 
 theorem set_found {α : Type} {l : List α} {i j : Nat} {a b : α} (at' : (l.set i a)[j]? = some b) :
@@ -269,7 +269,7 @@ theorem started_took {HPCC SPRAY : Bool} {policy : Policy} {x x1 x2 x3 y : Rust}
     rintro z rfl rfl rfl net hosts timers whole spray calm
     have := moved_of (sentBits := sentBits) at' written
       (fun i ne => by rw [bytesOut, List.getElem?_set_ne (Ne.symm ne)]) F.orders (by rw [one]; rfl) real.single hosts
-      timers whole net spray calm
+      timers whole net (.of net spray) calm
     rwa [net] at this
   have M2 := M (z := { x with
       switch_states := states1, switch_queue_bytes := bytes1, switch_pfc_orders := orders1, packets := ps
@@ -425,7 +425,7 @@ theorem started_took {HPCC SPRAY : Bool} {policy : Policy} {x x1 x2 x3 y : Rust}
       new := ?_
       single := singles
       hosts := D.hosts.trans M2.hosts
-      timers := rfl, whole := rfl, net := rfl, spray := rfl, calm := ⟨rfl, rfl, form⟩ }
+      timers := rfl, whole := rfl, net := rfl, paths := .of rfl rfl, calm := ⟨rfl, rfl, form⟩ }
     (by simp [row, lone, free]) picks waits F.fits ?_ F.stored F.named kept (sends _) novel
     (joins.trans (congrArg (fun t => joined parent t (plan s.next_origin_seq)) F.table)) source choice path
     arrives departs rfl prior emit (fun m p => ?_) (fun on int hops dep => ?_)⟩
@@ -516,7 +516,7 @@ theorem serve_took {HPCC SPRAY : Bool} {policy : Policy} {x y : Rust}
     obtain ⟨nothing, s', states, one, shape, rfl, written⟩ := effect
     cases same run
     refine ⟨_, _, .idle (moved_of at' written (fun _ _ => rfl) (fun _ _ => rfl) (by rw [one]; rfl)
-      real.single rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl⟩) (by simp [row, lone, free]) nothing ?_ rfl rfl
+      real.single rfl rfl rfl rfl (.of rfl rfl) ⟨rfl, rfl, rfl⟩) (by simp [row, lone, free]) nothing ?_ rfl rfl
       fun m p => HostArm.held_switch at' written rfl fun _ _ => by rw [one, lone]; rfl⟩
     rw [shape]
     simp [row, lone, one, erase]

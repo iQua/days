@@ -41,7 +41,7 @@ def roceDataReplies (sent : Sent) : Replies (Role Kept)
       (rs : Slice RustTime.image.RoceReceiverState) (position : Usize) (receiver r' : RustTime.image.RoceReceiverState)
       (count : U64) (busy : Option event.PayloadId) (arrival : scalar.qp.Arrival) (answer : Option scalar.qp.Feedback)
       (ready : Bool) (record : mechanism_trace.MechanismTransitionRecord) (total next sourced : U64) (wake : Bool)
-      (out : Option (RustTime.image.PacketDescriptor × Bool)) (i : stage_index.HostStageSlot) (ms : List Begun) (c : Board),
+      (out : Option (RustTime.image.PacketDescriptor × Bool)) (i : stage_index.HostStageSlot) (ms : List Begun) (c : Board) (first : Plan Kept),
       Brings sent a packet ∧ packet.kind = .RoceData header ∧ Unselective st.roce_selective packet.flow ∧
       st.roce_receivers = some rs ∧
       scalar.flow_position image.RoceReceiverState.Insts.Days_executorScalarOfFlow rs packet.flow = ok (some position) ∧
@@ -52,11 +52,12 @@ def roceDataReplies (sent : Sent) : Replies (Role Kept)
         st.sourced_packets busy.isNone input.privateState.wake =
           ok (.Ok (answer, ready, record), total, next, sourced, wake) ∧
       Carries packet header ready answer out ∧ input.privateState.rest.index = some i ∧
-      Arrived input.privateState.rest.net a.target a.key.time_ns st.roce_selective packet.flow
-        (.Segment header.psn packet.size_bytes arrival.advance) (boardOf { st with next_payload_seq := next } i noCauses) ms c ∧
-      plan = withStarts (settles input a { st with
+      first = settles input a { st with
         roce_receivers := some (rs.set position r'), received_packets := total, next_payload_seq := next
-        sourced_packets := sourced } wake out) i c ms ∧ timer = none
+        sourced_packets := sourced } wake out ∧
+      Arrived input.privateState.rest.net a.target a.key.time_ns st.roce_selective packet.flow
+        (.Segment header.psn packet.size_bytes arrival.advance) (boardAfter input first i) ms c ∧
+      plan = withStarts first i c ms ∧ timer = none
 
 /-- The packet of the event is RoCE data for a Go-back-N receiver. -/
 def RoceData (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
@@ -360,7 +361,7 @@ theorem roce_data
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
     (separate : Edges.Separate net)
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
-    (begin' : Starting image net course fix.identity reached)
+    (begin' : Starting SPRAY image net course fix.identity reached)
     (sized : ∀ t, fits t ↔ Edges.Fits net t)
     (includes : ∀ {input a plan timer}, roceDataReplies fix.content .host input a plan timer →
       replies .host input a plan timer)
@@ -412,7 +413,7 @@ theorem roce_data
         exact edges _ (called ▸ before) packet
     · simp only [Receivers.fixed, receiversOf, s₁, has, Option.map_some, Option.getD_some, Slice.set_val_eq]
       rw [set_view at' (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size])]
-  refine received (SPRAY := SPRAY) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
+  refine received (SPRAY := SPRAY) (by simp) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
     (fun t => (sized t).2) run given
     buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T sent act empty other target here named ?_ ?_
     ⟨rfl, rfl, rfl, rfl⟩ hears rfl ?_
@@ -444,11 +445,12 @@ theorem roce_data
           (flow.trans (called.symm.trans flow'.symm)) ((Sizes.roce_reply made).trans (Sizes.roce_answer respond))]
         exact roce_row mem
       · rw [← Edges.roce_answer respond]; exact Option.some.inj (ends.symm.trans is)
-  · intro s' ms c eq arrived input
+  · intro s' ms c eq input first arrived
     refine includes ⟨e.descriptor, header, rs, position, receiver, r', count, t.in_service, arrival, answer, ready, record,
-      total, next, sourced, wake, out, i, ms, c, (brought run there live.1 call stored).1, data, free, has, found, at', nodes, rfl,
-      arrive, respond, carries, slot, arrived, ?_, rfl⟩
-    rw [eq]; rfl
+      total, next, sourced, wake, out, i, ms, c, _, (brought run there live.1 call stored).1, data, free, has, found, at', nodes, rfl,
+      arrive, respond, carries, slot, rfl, ?_, ?_, rfl⟩
+    · simp only [first, input] at arrived; rw [eq] at arrived; exact arrived
+    · simp only [first]; rw [eq]; rfl
 
 end
 

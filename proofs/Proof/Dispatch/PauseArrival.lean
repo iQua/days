@@ -424,7 +424,8 @@ theorem pause_frame {image : SimulationImage (family (Role Kept))} {HPCC SPRAY :
     (ops := restartOps a.target a.key.time_ns ready timers) (rows := rows) (req := none) (timer := none)
     owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
     (s := s) (s' := s') ⟨F.host, F.hosts, F.slots, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
-      ⟨_, F.ends, by simp, rfl⟩, by rw [F.row]; rfl, .of F.net F.spray, by rw [F.row], by rw [F.row], by rw [F.row],
+      ⟨_, F.ends, by simp, rfl⟩, by rw [F.row]; rfl,
+      (KeepsPaths.of F.net F.spray).weaken fun _ => False.elim, by rw [F.row], by rw [F.row], by rw [F.row],
       by rw [F.row]; exact count⟩ empty F.batch F.wires ?_
     (R.renewed (by rw [F.row]) (by rw [F.row]; rfl) (by rw [F.row])) trivial (by rw [F.timers']; simp)
     (fun silent _ => data_effect other silent) (by simp) (by simp) (by simp)

@@ -649,7 +649,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
               exact .inr ⟨mod, by change counters payloads (before.localState mid) ≤ _; rw [counts, div], by change _ < counters payloads r.nextState; rw [cursorR]; exact low, (allowed sent source path).fits⟩
             · obtain ⟨e, before', alike⟩ := T.same new e' stored
               exact .inl (Option.map_eq_some_iff.mpr ⟨e, before', alike.facts.symm⟩)
-          still := still.quiet M.net (.of M.net M.spray) quiet
+          still := still.quiet M.net M.paths quiet
           chosen := by
             intro p w chose stored
             obtain ⟨t, now⟩ := Option.ne_none_iff_exists'.mp stored
@@ -659,7 +659,8 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
               rintro ⟨_, _, _, _, _, _, _, _, _, _, _, none, _⟩
               exact was (by change (packets x p).map _ = _; rw [none]; rfl)
             obtain ⟨e, before', alike⟩ := T.same old e' now
-            exact (chosen_kept M.net still.choosing (.of M.net M.spray) real'.store before' now alike).trans chose
+            exact (chosen_kept M.net still.choosing M.paths real'.store before' now alike).trans chose
+          noted := fun p now => .inl (noted_same M.paths still.choosing now)
           queued := fun p waits => .inl (old p waits)
           records := recorded
           content := by
