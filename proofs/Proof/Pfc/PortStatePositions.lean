@@ -47,18 +47,16 @@ theorem remove_mem (s : PositionSet) (i : Usize) :
   · rintro ⟨⟨x, hx, rfl⟩, ne⟩
     exact ⟨x, ⟨fun eq => ne (by rw [eq]), hx⟩, rfl⟩
 
-def start : Start Unit PositionSet (List Usize) := ⟨fun _ s => ok s.values⟩
-
 def next : Host.Positions (List Usize) :=
   ⟨⟨fun xs _ => ok xs.head?⟩, fun xs _ => ok (xs.head?, xs.tail)⟩
 
-private theorem iter (xs : List Usize) : Host.GetPositions next xs (xs.map (·.val)) := by
+theorem iter (xs : List Usize) : Host.GetPositions next xs (xs.map (·.val)) := by
   induction xs with
   | nil => exact ⟨[], rfl⟩
   | cons x xs ih => exact ⟨x, xs, rfl, rfl, ih⟩
 
-theorem parked : ParkedOps ops entries start () next :=
-  ⟨sorted, fun s => ⟨s.values, rfl, iter s.values⟩, fun _ => ⟨BoundedSet.empty, rfl, rfl⟩⟩
+theorem parked : ParkedOps ops entries :=
+  ⟨sorted, fun _ => ⟨BoundedSet.empty, rfl, rfl⟩⟩
 
 end PositionSet
 

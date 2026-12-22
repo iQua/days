@@ -77,7 +77,7 @@ fn image(stop_time_ns: u64, event_time_ns: u64, channel_delay_ns: u64) -> Simula
                 swift_receivers: None,
                 pfc: None,
                 next_origin_seq: 1,
-                next_payload_seq: 0,
+                next_payload_seq: 1,
                 sourced_packets: 0,
                 departed_packets: 0,
                 received_packets: 0,
@@ -255,6 +255,7 @@ fn ready_token_and_remote_arrival_image() -> SimulationImage {
     image.host_states[0].queue = VecDeque::from([queued]);
     image.host_states[0].tx_ready_pending = true;
     image.host_states[0].next_origin_seq = 3;
+    image.host_states[0].next_payload_seq = 2;
     image.host_states[0].sourced_packets = 2;
     image.host_states[0].departed_packets = 1;
     image.initial_events = vec![
@@ -713,6 +714,7 @@ fn direct_packets(channel_delay_ns: u64, packet_count: u64) -> SimulationImage {
     image.initial_packets.clear();
     image.initial_events.clear();
     image.host_states[0].next_origin_seq = packet_count;
+    image.host_states[0].next_payload_seq = packet_count;
     for sequence in 0..packet_count {
         let flow = FlowId(sequence);
         let payload = PayloadId::from_node_sequence(SOURCE, 2, sequence).unwrap();
@@ -1091,7 +1093,7 @@ fn blocked_feedback_with_ready() -> SimulationImage {
                 swift_receivers: None,
                 pfc: None,
                 next_origin_seq: 0,
-                next_payload_seq: 0,
+                next_payload_seq: 1,
                 sourced_packets: 0,
                 departed_packets: 0,
                 received_packets: 0,
@@ -1110,7 +1112,7 @@ fn blocked_feedback_with_ready() -> SimulationImage {
                 swift_receivers: None,
                 pfc: None,
                 next_origin_seq: 1,
-                next_payload_seq: 0,
+                next_payload_seq: 1,
                 sourced_packets: 0,
                 departed_packets: 0,
                 received_packets: 0,
@@ -1307,7 +1309,7 @@ fn canonical_exchange_image() -> SimulationImage {
                 swift_receivers: None,
                 pfc: None,
                 next_origin_seq: 1,
-                next_payload_seq: 0,
+                next_payload_seq: 1,
                 sourced_packets: 0,
                 departed_packets: 0,
                 received_packets: 0,
@@ -1326,7 +1328,7 @@ fn canonical_exchange_image() -> SimulationImage {
                 swift_receivers: None,
                 pfc: None,
                 next_origin_seq: 1,
-                next_payload_seq: 0,
+                next_payload_seq: 1,
                 sourced_packets: 0,
                 departed_packets: 0,
                 received_packets: 0,
@@ -1848,7 +1850,7 @@ fn heterogeneous_image(seed: u64) -> SimulationImage {
                 swift_receivers: None,
                 pfc: None,
                 next_origin_seq: packet_count,
-                next_payload_seq: 0,
+                next_payload_seq: packet_count,
                 sourced_packets: 0,
                 departed_packets: 0,
                 received_packets: 0,
@@ -3248,7 +3250,7 @@ fn incast_image(sender_count: usize) -> SimulationImage {
             swift_receivers: None,
             pfc: None,
             next_origin_seq: 2,
-            next_payload_seq: 0,
+            next_payload_seq: 1,
             sourced_packets: 1,
             departed_packets: 0,
             received_packets: 0,
@@ -3444,7 +3446,7 @@ fn high_lp_only_image(node_count: usize) -> SimulationImage {
         swift_receivers: None,
         pfc: None,
         next_origin_seq: 1,
-        next_payload_seq: 0,
+        next_payload_seq: 1,
         sourced_packets: 0,
         departed_packets: 0,
         received_packets: 0,
@@ -3556,6 +3558,7 @@ fn multiple_high_lp_image(node_count: usize) -> SimulationImage {
         PayloadId::from_node_sequence(source, node_count as u64, 0).expect("payload ID must fit");
 
     image.host_states[source.0 as usize].next_origin_seq = 1;
+    image.host_states[source.0 as usize].next_payload_seq = 1;
     image.flows.push(FlowDescriptor {
         id: flow,
         source,

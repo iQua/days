@@ -396,7 +396,8 @@ const STAGE_HELPERS: &[&str] = &["complete_local_successors", "record_inbound_pr
 const HOST_STAGE_HANDLERS: &[&str] = &[
     "host_packet_arrival",
     "activate_ready_collectives",
-    "ready", // Activation::ready selects the next stage through the counted view.
+    "publish_progress",
+    "ready", // `stage::Batch::ready` selects the next stage through the counted view.
     "activate_wrapped_stage",
     "start_compute_stage",
     "host_compute_timer",
@@ -417,15 +418,16 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     "roce_tick",
     "host_roce_pacing_timer",
     "host_roce_feedback_arrival",
+    "roce_feedback",
+    "complete_pair",
     // An arrival advances collective stages waiting on the pair's Go-back-N frontier.
     // A stage release re-anchors and arms the pair.
     "host_roce_data_arrival",
     // Selective-recovery RoCE transitions (R25) use keyed lookups through the counted view.
     "host_roce_selective_pacing_timer",
-    "host_roce_selective_ack_arrival",
-    "host_roce_selective_nack_arrival",
+    "host_roce_selective_feedback_arrival",
+    "selective_feedback",
     "host_roce_selective_data_arrival",
-    "arm_selective_roce_stage",
     "start_roce_stage",
     // Swift queue-pair transitions use keyed lookups through the counted view and pre-indexed
     // Swift generator positions for PFC/credit resume.
@@ -438,27 +440,24 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     // HPCC queue-pair transitions use the same keyed lookups through the counted view.
     "host_hpcc_pacing_timer",
     "host_hpcc_feedback_arrival",
+    "hpcc_feedback",
     "host_hpcc_data_arrival",
     // A PFC RESUME restarts queue pairs parked for that class. The counted view reads
     // them by generator position from the host's parked list.
-    "host_pfc_remote_arrival",
-    "host_pfc_remote_arrival_selective",
+    "receive_pause",
     // A credit return uses the same counted view to restart pairs parked for credit.
-    "host_credit_return_arrival",
-    "host_credit_return_arrival_selective",
+    "receive_credit",
+    "restart_parked",
     // A stage notification's sender timer completes its local successors. Its arrival
     // advances waiting stages through the counted view.
     "host_notify_timer",
     "host_notify_arrival",
 ];
 
-/// The only functions of `scalar/host.rs` that may scan a host's generator or TCP-receiver
-/// table (`audit_scalar_table_access`, default-deny). None is on the stage path; every other
-/// function reads those tables by key through the stage index.
-const SCALAR_TABLE_SCANNERS: &[AllowedTableScanner] = &[AllowedTableScanner {
-    scope: "host_remote_arrival",
-    reason: "non-TCP feedback for constant and rate generators; TCP stage segments and ACKs dispatch to their own handlers first",
-}];
+/// The functions of `scalar/host.rs` that may scan a host's generator or TCP-receiver table
+/// (`audit_scalar_table_access`, default-deny): none. Every function reads those tables by key
+/// through the stage index.
+const SCALAR_TABLE_SCANNERS: &[AllowedTableScanner] = &[];
 
 /// The timeout handlers in `scalar/host/timeout.rs`, all on the counted stage view.
 const TIMEOUT_HANDLERS: &[&str] = &[
@@ -511,10 +510,6 @@ const STAGE_INDEX_TABLE_SCANNERS: &[AllowedTableScanner] = &[
     AllowedTableScanner {
         scope: "build",
         reason: "derives a host's index once, when the transition state is constructed, not per event",
-    },
-    AllowedTableScanner {
-        scope: "first_ready_by_scan",
-        reason: "debug-build oracle of the indexed activation choice (debug_assert_eq! only)",
     },
     AllowedTableScanner {
         scope: "legacy_scans",
