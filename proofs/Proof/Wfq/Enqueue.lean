@@ -47,6 +47,7 @@ theorem enqueue_refines (ex : Exact a) (map : Table table get) (valid : Valid s)
     (monotone : s.last_updated_ns.val ≤ now.val) (room : count s p < U64.max)
     (line : QueueRole.Line write values) (deque : PfcControl.HostRole.Deque read values q)
     (all : ∀ id ∈ values q, Bound get s.packet_finish_times id.val)
+    (sorted : WfqSpec.Ordered (tags get s.packet_finish_times) ((values q).map UScalar.val))
     (fresh : get s.packet_finish_times p.id.val = none) :
     ∃ out q' start finish, wfq.enqueue a table read write s q p now rate node =
         ok (.Ok (), out, q') ∧ Valid out ∧
@@ -85,7 +86,7 @@ theorem enqueue_refines (ex : Exact a) (map : Table table get) (valid : Valid s)
   have prevGood : Good prev := good _ (List.getElem_mem h)
   obtain ⟨f, stamp, gf, fv⟩ := stamp_refines ex time prevGood p.size_bytes w slot.positive
   obtain ⟨t, q', put, change, placed⟩ :=
-    place_refines ex map gf node p.id fresh line deque all
+    place_refines ex map gf node p.id fresh line deque all sorted
   let start := if rat current < rat prev then rat prev else rat current
   let out : State T := ⟨s.weights, current, now, fs.set i f, s.active_packets.set i m, t⟩
   refine ⟨out, q', start, rat f, ?_, ?_, ?_, ?_⟩

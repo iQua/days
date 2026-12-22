@@ -278,10 +278,11 @@ impl SwitchStore for TransitionState<'_> {
         let state = &mut self.switch_states[slot];
         let egress = &mut state.queues[queue];
         let ready = &mut egress.tx_ready_pending;
-        let sets = match &mut egress.pfc {
-            Some(crate::SwitchLinkControl::Pfc(pfc)) => Some(&mut pfc.paused_by_controller),
-            _ => None,
-        };
+        let sets = egress
+            .pfc
+            .as_mut()
+            .and_then(crate::SwitchLinkControl::as_pfc_mut)
+            .map(|pfc| &mut pfc.paused_by_controller);
         PortWrite {
             sets,
             ready,

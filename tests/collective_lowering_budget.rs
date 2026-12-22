@@ -523,3 +523,80 @@ fn broadcast_heap_scales_with_channel_hops() {
         assert!(b <= 14 * a, "broadcast {label} {a} -> {b}");
     }
 }
+
+/// Eight times as many stripes on the same switch. The one reduction
+/// and six notifications per stripe must not copy a stripe table.
+#[test]
+fn nvls_heap_grows_with_nonempty_stripes() {
+    let heap = |k| {
+        let path = ring_all_reduce_scenario("nvls-heap", k);
+        let text = include_str!("fixtures/nvls_witness.toml")
+            .replace("size = 151073", &format!("size = {}", 65536 * k));
+        fs::write(&path, text).unwrap();
+        stage_heap_use(4, path, 7 * k + 8)
+    };
+    let small = heap(32);
+    let large = heap(256);
+    for (label, a, b) in [
+        ("allocations", small.allocations, large.allocations),
+        ("bytes", small.allocated_bytes, large.allocated_bytes),
+        ("peak", small.peak_bytes, large.peak_bytes),
+    ] {
+        eprintln!("nvls {label} {a} -> {b}");
+        assert!(b <= 10 * a, "nvls {label} {a} -> {b}");
+    }
+}
+
+#[test]
+fn sizing_skips_unused_indexes_for_pending_notifications() {
+    use days_executor::{PacketKind, SimulationImage, run_scalar, size_default_device_plan};
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/nvls_witness.toml");
+    let mut image = compile_config(&path).unwrap();
+    let cut = run_scalar(&image, Some(2001)).unwrap();
+    image.host_states = cut.host_states;
+    image.switch_states = cut.switch_states;
+    image.initial_packets = cut.resident_packets;
+    image.initial_events = cut.pending_events;
+    days_executor::validate(&image, days_executor::Backend::Scalar).unwrap();
+    assert_eq!(image.initial_packets.len(), 12);
+    assert!(
+        image
+            .initial_packets
+            .iter()
+            .all(|p| p.kind == PacketKind::StageNotify)
+    );
+    let project = |image: &SimulationImage| {
+        let start = ALLOCATIONS.with(Cell::get);
+        let report = size_default_device_plan(image).unwrap();
+        (report, ALLOCATIONS.with(Cell::get) - start)
+    };
+    // Direct sizing control only. The events already account for the local
+    // notification tokens, which never occupy a switch queue.
+    let with_tokens = project(&image);
+    image.initial_packets.clear();
+    let without_tokens = project(&image);
+    assert_eq!(with_tokens.0, without_tokens.0);
+    assert_eq!(with_tokens.1, without_tokens.1);
+    // These timers occupy slots. With no TCP data, Rate or DCQCN sources,
+    // sizing needs neither the live-payload nor the pacing-token index.
+    let events = image.initial_events.len();
+    assert!(
+        events > 0
+            && image
+                .initial_events
+                .iter()
+                .all(|e| e.kind == days_executor::EventKind::PacingTimer)
+    );
+    image.initial_events.clear();
+    let without_events = project(&image);
+    assert_eq!(
+        without_tokens.0.event_arenas.fallback_heap_event_slots,
+        without_events.0.event_arenas.fallback_heap_event_slots + events
+    );
+    eprintln!(
+        "record=nvls_sizing_allocations tokens={} timers={} control={}",
+        with_tokens.1, without_tokens.1, without_events.1
+    );
+    assert_eq!(without_tokens.1, without_events.1);
+}

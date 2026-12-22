@@ -132,8 +132,8 @@ private def phase : String → Except String Nat
   | other => throw s!"unknown event kind {other}"
 
 private def feedback (p : Packet) : Bool :=
-  ["tcp_ack", "roce_ack", "roce_nack", "roce_selective_ack", "roce_selective_nack", "dcqcn_cnp",
-    "feedback"].contains p.kind
+  ["tcp_ack", "roce_ack", "roce_nack", "roce_selective_ack", "roce_selective_nack", "hpcc_ack",
+    "hpcc_nack", "dcqcn_cnp", "feedback"].contains p.kind
 
 private def transportPacket (s : Source) (p : Packet) : Bool :=
   match s.kind with
@@ -141,6 +141,7 @@ private def transportPacket (s : Source) (p : Packet) : Bool :=
   | "roce" =>
       ["roce_data", "roce_ack", "roce_nack", "roce_selective_ack", "roce_selective_nack",
         "roce_pacing_timer"].contains p.kind
+  | "hpcc" => ["hpcc_data", "hpcc_ack", "hpcc_nack", "hpcc_pacing_timer"].contains p.kind
   | "dcqcn" => p.kind == "data" || p.kind == "dcqcn_cnp"
   | _ => ["data", "feedback", "stage_notify"].contains p.kind
 
@@ -209,11 +210,12 @@ private def dispatches (t : Trace) (events : List EventRow) : Except String (Arr
     if p.kind == "pfc" then continue
     let some src := t.sources.get? p.flow | throw "unknown packet flow"
     unless transportPacket src p do throw s!"wrong packet type for flow {p.flow}"
-    if future.contains id || p.kind == "roce_pacing_timer" ||
+    if future.contains id || p.kind == "roce_pacing_timer" || p.kind == "hpcc_pacing_timer" ||
         (injected.contains id && !terminal.contains id) then
       unless t.resident.contains id do throw s!"missing resident packet {id}"
-    if src.kind == "tcp" || src.kind == "roce" then
-      unless p.kind == "roce_pacing_timer" || injected.contains id || future.contains id do
+    if src.kind == "tcp" || src.kind == "roce" || src.kind == "hpcc" then
+      unless p.kind == "roce_pacing_timer" || p.kind == "hpcc_pacing_timer" ||
+          injected.contains id || future.contains id do
         throw s!"unaccounted payload {id}"
   return steps.map fun s => { s with children := s.children.reverse, cancelled := s.cancelled.reverse }
 

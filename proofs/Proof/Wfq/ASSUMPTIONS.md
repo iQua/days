@@ -58,7 +58,10 @@ and [M10](../Pfc/ASSUMPTIONS.md) apply.
    all classes at that finish before further work. The proof covers
    zero elapsed time, exact exhaustion, no backlog and unused work.
 2. [Rank](Rank.lean) and [enqueue](Enqueue.lean) insert after every
-   earlier or equal finish across both deque slices. The idle arrival
+   earlier or equal finish across both deque slices. The search bisects
+   each slice, so `rank_refines`, `place_refines` and `enqueue_refines`
+   take the waiters' finish order as a premise. `admitted` discharges it
+   from the inventory that every step preserves. The idle arrival
    resets all finishes. [Complete](Complete.lean) advances the clock,
    erases just the completing key, decrements its class and, at final
    departure, resets virtual time and that class finish. It leaves the

@@ -225,8 +225,8 @@ fn stamp<A: Arithmetic>(
     }
 }
 
-/// Stop at the first strictly larger tag, retaining arrival order on ties.
-/// An unchecked missing tag matters only if the search reaches it.
+/// Bisect the sorted tags for the first strictly larger one, retaining arrival order on ties.
+/// An unchecked missing tag matters only if the search reads it.
 #[inline(always)]
 fn rank<A: Arithmetic>(
     tags: &impl Tags<A::Fraction>,
@@ -234,18 +234,21 @@ fn rank<A: Arithmetic>(
     finish: &A::Fraction,
     node: NodeId,
 ) -> Result<usize, ExecutionError> {
-    let mut i = 0;
-    while i < block.len() {
-        let payload = block[i];
+    let mut lo = 0;
+    let mut hi = block.len();
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let payload = block[mid];
         let tag = tags
             .read(payload)
             .ok_or(ExecutionError::MissingWfqFinishTag { node, payload })?;
         if A::less(finish, tag) {
-            break;
+            hi = mid;
+        } else {
+            lo = mid + 1;
         }
-        i += 1;
     }
-    Ok(i)
+    Ok(lo)
 }
 
 #[inline(always)]
@@ -528,4 +531,44 @@ pub(super) fn record<A: Arithmetic>(
         paused_priorities,
         pfc_priority,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every sorted run of up to eight tags over three finishes, the middle one unreduced.
+    #[test]
+    fn rank_follows_equal_finishes() {
+        let ratio = |a: u8, b: u8| Q::new_raw(a.into(), b.into());
+        let finishes = [ratio(1, 3), ratio(2, 4), ratio(5, 7)];
+        for n in 0..=8_u64 {
+            for a in 0..=n {
+                for b in a..=n {
+                    let finish = |i| &finishes[usize::from(i >= a) + usize::from(i >= b)];
+                    let block: Vec<_> = (0..n).map(PayloadId).collect();
+                    let tags: BTreeMap<_, _> =
+                        block.iter().map(|&id| (id, finish(id.0).clone())).collect();
+                    for (finish, ahead) in [
+                        (ratio(0, 1), 0),
+                        (ratio(1, 3), a),
+                        (ratio(1, 2), b),
+                        (ratio(5, 7), n),
+                    ] {
+                        let got = rank::<Exact>(&tags, &block, &finish, NodeId(2));
+                        assert_eq!(got, Ok(ahead as usize));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rank_refuses_a_missing_tag_it_reads() {
+        let (node, payload) = (NodeId(2), PayloadId(5));
+        assert_eq!(
+            rank::<Exact>(&BTreeMap::new(), &[payload], &Exact::zero(), node),
+            Err(ExecutionError::MissingWfqFinishTag { node, payload })
+        );
+    }
 }

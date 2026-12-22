@@ -35,8 +35,9 @@ cudarc = { version = "0.19.8", default-features = false, features = [
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = { version = "=0.6.4", default-features = false, features = ["std"], optional = true }
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSError", "NSString", "std"], optional = true }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSArray", "NSError", "NSString", "std"], optional = true }
 objc2-metal = { version = "=0.3.2", default-features = false, features = [
+    "MTLAllocation",
     "MTLBuffer",
     "MTLCommandBuffer",
     "MTLCommandEncoder",
@@ -46,7 +47,13 @@ objc2-metal = { version = "=0.3.2", default-features = false, features = [
     "MTLDataType",
     "MTLDevice",
     "MTLFunctionConstantValues",
+    "MTLFunctionDescriptor",
+    "MTLFunctionHandle",
+    "MTLLibrary",
+    "MTLLinkedFunctions",
+    "MTLResource",
     "MTLTypes",
+    "MTLVisibleFunctionTable",
     "objc2-core-foundation",
     "std",
 ], optional = true }

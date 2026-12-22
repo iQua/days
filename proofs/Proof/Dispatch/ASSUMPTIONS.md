@@ -245,7 +245,9 @@ handler bodies remains open.
    unchanged). `Handles` relates `dispatch_into` to the protocol
    operation, exact emitted vector and marks, the push of zero or one
    timer request onto the empty buffer, arena write, cursor and private
-   invariant. The child-vector clearing in `dispatch_into`, the nine-arm
+   invariant. `drive` runs on `ScalarRun<HPCC, SPRAY>`, a transparent wrapper of
+   `TransitionState` that fixes the HPCC and spraying handlers for the whole
+   run and forwards both calls. The child-vector clearing in `dispatch_into`, the nine-arm
    `dispatch_selected`, route and hop selection, mixed emissions, the
    RoCE pacing push (`scalar/host.rs` around 1498) alongside the proved
    TCP push (`TcpProof.Host.commit`), stage wiring and the credit-return
@@ -262,13 +264,13 @@ handler bodies remains open.
    owners, timers, wire copies, channels, target roles and descriptor
    coherence. `Plain.protocol` supplies these for projected FIFO.
 
-   **The arm `switch_tx_complete`.** [SwitchArm.lean](SwitchArm.lean)
-   gives the production `Storage` over the extracted `TransitionState`
-   and proves `HandlesAt` for the whole extracted arm (`handles`), and
-   `Arm` where no queue has PFC or credit, for all five disciplines
-   (`uncontrolled_arm`). Both hold for either value of the arm's `SPRAY`
-   parameter. `Inv` is the invariant that all nine
-   arms share. It has three parts, and this arm keeps each of them:
+   **The arm `switch_tx_complete`.** [SwitchState.lean](SwitchState.lean)
+   gives the production `Storage` over the extracted `TransitionState`.
+   [SwitchArm.lean](SwitchArm.lean) proves `HandlesAt` for the whole
+   extracted arm (`handles`), and `Arm` where no queue has PFC or credit,
+   for all five disciplines (`uncontrolled_arm`). Both hold for either
+   value of the arm's `SPRAY` parameter. `Inv` is the invariant that all
+   nine arms share. It has six parts, and this arm keeps each of them:
 
    - `Real`: the Rust state (`Effect.real`).
    - `Good`: the configuration of the switch queues. In
@@ -279,6 +281,27 @@ handler bodies remains open.
      yet. `Sound.step` proves, once for all arms, that `Effects` and the
      per-arm obligation `Keeps` preserve it. `Completes.keeps` proves
      `Keeps` for both completion bodies.
+   - `OnCourse`: a queued or arriving packet is ahead of its other copies
+     on its route ([Course.lean](Course.lean)). So a packet never returns
+     to an LP. `OnCourse.step` proves this once for all arms from the
+     per-arm obligation `Travels`. A course is a list of different LPs per
+     payload. `Route.distinct` proves that the LPs of every route that the
+     extracted `validate::route::check` accepts are different.
+     `SprayRoute.decoded_distinct` proves it for the physical nodes of a
+     decoded sprayed path, under the spray row's `FabricWired`. Still open:
+     the course of each packet in the image, that is, which route its flow
+     and kind select, and that each port LP lies at the physical switch
+     that `FabricWired` names.
+   - `Ticking`: every WFQ clock is valid, tags each held packet and counts
+     it once in its class, and is not ahead of an event that has yet to
+     run ([Clock.lean](Clock.lean)). `Ticking.step` proves this once for
+     all arms from the per-arm obligation `Ticks`.
+   - `Issued`: every packet id that an LP holds or that is in flight is
+     below the counter of the node that made it ([Fresh.lean](Fresh.lean)).
+     So a new id is unused (`Issued.unused`). `Issued.step` proves this
+     once for all arms from the per-arm obligation `Issues`. Node ids must
+     be below the number of nodes, which `validate::structure::node_ids`
+     checks.
 
    The premises are:
 
@@ -293,11 +316,9 @@ handler bodies remains open.
      only the host store and the TCP ledger) and the static image facts.
 
    The discipline's completion step in this `Arm` is the shipped WFQ
-   step itself (`stepped`). `wfq_clock` proves that it is the
-   specification's clock, over the proved arithmetic and tag table. It
-   needs a valid clock, a time that does not run backwards, and a tag and
-   a nonzero count for the packet in service. `Inv` does not contain these
-   four facts yet, so nothing establishes them for a run.
+   step itself (`stepped`). `Clock.meets_spec` proves that in every state
+   of `Inv` it is the specification's clock, over the proved arithmetic
+   and tag table.
 
    `Supplied` is open for PFC and credit queues. `decided` already
    reduces their decision to `pfc_first_eligible` and

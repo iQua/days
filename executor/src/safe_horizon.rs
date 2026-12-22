@@ -188,6 +188,7 @@ impl OwnerFrontierIndex {
 
 struct RoundExecutor<'image> {
     image: &'image SimulationImage,
+    hpcc_enabled: bool,
     transitions: TransitionState<'image>,
     futures: Vec<BTreeMap<EventKey, Event>>,
     pending_keys: BTreeSet<EventKey>,
@@ -205,6 +206,7 @@ impl<'image> RoundExecutor<'image> {
         image: &'image SimulationImage,
         observation_mode: ObservationMode,
     ) -> Result<Self, ExecutionError> {
+        let hpcc_enabled = crate::scalar::image_has_hpcc(image);
         let transitions = TransitionState::new(image, observation_mode)?;
         let mut futures = (0..image.nodes.len())
             .map(|_| BTreeMap::new())
@@ -247,6 +249,7 @@ impl<'image> RoundExecutor<'image> {
 
         Ok(Self {
             image,
+            hpcc_enabled,
             transitions,
             futures,
             pending_keys,
@@ -426,6 +429,23 @@ impl<'image> RoundExecutor<'image> {
         exclusive_horizon_ns: u128,
         children: &mut Vec<Event>,
     ) -> Result<DrainedLp, ExecutionError> {
+        if self.transitions.has_swift() {
+            self.drain_lp_inner::<false, false, true>(lp_slot, exclusive_horizon_ns, children)
+        } else if self.hpcc_enabled {
+            self.drain_lp_inner::<true, false, false>(lp_slot, exclusive_horizon_ns, children)
+        } else if self.transitions.has_spray() {
+            self.drain_lp_inner::<false, true, false>(lp_slot, exclusive_horizon_ns, children)
+        } else {
+            self.drain_lp_inner::<false, false, false>(lp_slot, exclusive_horizon_ns, children)
+        }
+    }
+
+    fn drain_lp_inner<const HPCC: bool, const SPRAY: bool, const SWIFT: bool>(
+        &mut self,
+        lp_slot: usize,
+        exclusive_horizon_ns: u128,
+        children: &mut Vec<Event>,
+    ) -> Result<DrainedLp, ExecutionError> {
         let node = self.image.nodes[lp_slot].id;
         let mut events_processed = 0_u64;
         let mut same_time_continuations = 0_u64;
@@ -449,7 +469,8 @@ impl<'image> RoundExecutor<'image> {
             let removed = self.pending_keys.remove(&event.key);
             debug_assert!(removed, "executing event must own a pending key");
 
-            self.transitions.dispatch(event, children)?;
+            self.transitions
+                .dispatch_inner::<HPCC, SPRAY, SWIFT>(event, children, None)?;
             // Before selecting the next event, remove each superseded timeout from the source
             // LP's future map and the pending-key index. The timeout targets its own host.
             // After the drain, `update_frontier` republishes the LP minimum.
@@ -812,10 +833,11 @@ pub(crate) mod tests {
                     tx_ready_pending: false,
                     generators: vec![],
                     stages: Vec::new(),
-                    tcp_receivers: vec![],
+                    tcp_receivers: crate::TcpReceivers::new(),
                     dcqcn_receivers: None,
                     roce_receivers: None,
                     roce_selective: None,
+                    swift_receivers: None,
                     pfc: None,
                     next_origin_seq: packet_count,
                     next_payload_seq: 0,
@@ -830,10 +852,11 @@ pub(crate) mod tests {
                     tx_ready_pending: false,
                     generators: vec![],
                     stages: Vec::new(),
-                    tcp_receivers: vec![],
+                    tcp_receivers: crate::TcpReceivers::new(),
                     dcqcn_receivers: None,
                     roce_receivers: None,
                     roce_selective: None,
+                    swift_receivers: None,
                     pfc: None,
                     next_origin_seq: 0,
                     next_payload_seq: 0,

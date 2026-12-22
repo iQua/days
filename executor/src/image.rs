@@ -4,8 +4,9 @@ use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 
 use crate::{
-    DcqcnController, DropMarkPolicy, Event, EventKind, FlowId, LinkId, NodeId, NodeKind, PayloadId,
-    SchedulerKind, TcpCongestionControl, TimeError, link_arrival_time_ns,
+    CreditIntQueueState, DcqcnController, DropMarkPolicy, Event, EventKind, FlowId, HostHpccState,
+    HpccDataHeader, HpccGenerator, LinkId, NodeId, NodeKind, PayloadId, PfcIntQueueState,
+    SchedulerKind, SwitchIntState, TcpCongestionControl, TimeError, link_arrival_time_ns,
 };
 
 /// The plan's default constant propagation delay for a directed link.
@@ -21,6 +22,91 @@ pub struct NodeDescriptor {
     pub kind: NodeKind,
     /// Index into `SimulationImage::host_states` or `switch_states`, selected by `kind`.
     pub state_slot: u32,
+}
+
+/// Target-owned TCP cumulative-ACK table stored as a boxed slice (16 B) so `HostState`
+/// keeps its 224-byte budget while carrying both `roce_selective` (R25) and `swift_receivers`
+/// (R28). Empty tables make zero allocations and render identically to `Vec<TcpReceiverState>`.
+#[derive(Clone, Default, Eq, PartialEq)]
+pub struct TcpReceivers(Box<[TcpReceiverState]>);
+
+impl TcpReceivers {
+    pub fn new() -> Self {
+        Self(Box::default())
+    }
+
+    pub fn from_vec(values: Vec<TcpReceiverState>) -> Self {
+        Self(values.into_boxed_slice())
+    }
+
+    pub fn clear(&mut self) {
+        self.0 = Box::default();
+    }
+
+    pub fn push(&mut self, value: TcpReceiverState) {
+        let mut values = std::mem::take(&mut self.0).into_vec();
+        values.push(value);
+        self.0 = values.into_boxed_slice();
+    }
+}
+
+impl std::ops::Deref for TcpReceivers {
+    type Target = [TcpReceiverState];
+
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for TcpReceivers {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl From<Vec<TcpReceiverState>> for TcpReceivers {
+    fn from(values: Vec<TcpReceiverState>) -> Self {
+        Self::from_vec(values)
+    }
+}
+
+impl<'a> IntoIterator for &'a TcpReceivers {
+    type Item = &'a TcpReceiverState;
+    type IntoIter = std::slice::Iter<'a, TcpReceiverState>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut TcpReceivers {
+    type Item = &'a mut TcpReceiverState;
+    type IntoIter = std::slice::IterMut<'a, TcpReceiverState>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter_mut()
+    }
+}
+
+impl<const N: usize> PartialEq<[TcpReceiverState; N]> for TcpReceivers {
+    fn eq(&self, other: &[TcpReceiverState; N]) -> bool {
+        &*self.0 == other.as_slice()
+    }
+}
+
+impl fmt::Debug for TcpReceivers {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+/// Target-owned Swift queue-pair receivers in canonical `FlowId` order, boxed behind a single
+/// pointer so non-Swift hosts pay 8 bytes and zero allocations.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SwiftHostReceivers {
+    pub receivers: Box<[SwiftReceiverState]>,
 }
 
 /// Host-owned semantic state.
@@ -41,7 +127,7 @@ pub struct HostState {
     /// `Debug` output determines the table.
     pub stages: Vec<Option<CollectiveStage>>,
     /// Target-owned TCP cumulative-ACK state in canonical `FlowId` order.
-    pub tcp_receivers: Vec<TcpReceiverState>,
+    pub tcp_receivers: TcpReceivers,
     /// Target-owned DCQCN CNP interval state in canonical `FlowId` order, or `None` on a host
     /// that receives no DCQCN flow.
     ///
@@ -58,6 +144,10 @@ pub struct HostState {
     /// Owner-local selective-recovery state (R25) for a host that owns at least one selective
     /// RoCE sender or receiver, or `None` otherwise (8 B, zero allocation when unused).
     pub roce_selective: Option<Box<crate::HostSelectiveRoceState>>,
+    /// Target-owned Swift queue-pair receivers in canonical `FlowId` order, or `None` on a host
+    /// that receives no Swift flow (8 B, zero allocation when unused). `validate` refuses `Some`
+    /// of an empty slice.
+    pub swift_receivers: Option<Box<SwiftHostReceivers>>,
     /// Host egress flow control for PFC (`[link.pfc] host_links`) or hop-by-hop credits.
     /// A host with neither pays for the 8-byte pointer and makes no allocation.
     pub pfc: Option<Box<HostPfcState>>,
@@ -141,7 +231,29 @@ impl HostState {
     /// Host-link hop-by-hop credit egress state, or `None` when absent or PFC-controlled.
     #[inline(always)]
     pub fn credit_state(&self) -> Option<&CreditEgressState> {
-        self.pfc.as_deref().and_then(|pfc| pfc.credit.as_deref())
+        self.pfc.as_deref().and_then(HostPfcState::credit_state)
+    }
+
+    /// Mutable host-link hop-by-hop credit egress state, or `None` when absent or PFC-controlled.
+    #[inline(always)]
+    pub fn credit_state_mut(&mut self) -> Option<&mut CreditEgressState> {
+        self.pfc
+            .as_deref_mut()
+            .and_then(HostPfcState::credit_state_mut)
+    }
+
+    /// Host-owned HPCC sender history and live INT prefixes, or `None` on non-HPCC hosts.
+    #[inline(always)]
+    pub fn hpcc_state(&self) -> Option<&HostHpccState> {
+        self.pfc.as_deref().and_then(HostPfcState::hpcc_state)
+    }
+
+    /// Mutable host-owned HPCC sender history and live INT prefixes.
+    #[inline(always)]
+    pub fn hpcc_state_mut(&mut self) -> Option<&mut HostHpccState> {
+        self.pfc
+            .as_deref_mut()
+            .and_then(HostPfcState::hpcc_state_mut)
     }
 
     /// Target-owned DCQCN receiver slice (empty when absent).
@@ -255,6 +367,10 @@ impl fmt::Debug for HostState {
         if let Some(selective) = &self.roce_selective {
             debug.field("roce_selective", selective);
         }
+        // Omit absent Swift receivers to preserve the frozen image bytes.
+        if let Some(swift) = &self.swift_receivers {
+            debug.field("swift_receivers", &swift.receivers);
+        }
         // Omitting the absent host-link PFC state preserves every image byte without it.
         if let Some(pfc) = &self.pfc {
             debug.field("pfc", pfc);
@@ -293,34 +409,32 @@ pub struct SwitchQueueState {
 impl SwitchQueueState {
     #[inline(always)]
     pub fn pfc_state(&self) -> Option<&PfcQueueState> {
-        match self.pfc.as_ref() {
-            Some(SwitchLinkControl::Pfc(pfc)) => Some(pfc),
-            _ => None,
-        }
+        self.pfc.as_ref().and_then(SwitchLinkControl::as_pfc)
     }
 
     #[inline(always)]
     pub fn pfc_state_mut(&mut self) -> Option<&mut PfcQueueState> {
-        match self.pfc.as_mut() {
-            Some(SwitchLinkControl::Pfc(pfc)) => Some(pfc),
-            _ => None,
-        }
+        self.pfc.as_mut().and_then(SwitchLinkControl::as_pfc_mut)
     }
 
     #[inline(always)]
     pub fn credit_state(&self) -> Option<&CreditQueueState> {
-        match self.pfc.as_ref() {
-            Some(SwitchLinkControl::Credit(credit)) => Some(credit),
-            _ => None,
-        }
+        self.pfc.as_ref().and_then(SwitchLinkControl::as_credit)
     }
 
     #[inline(always)]
     pub fn credit_state_mut(&mut self) -> Option<&mut CreditQueueState> {
-        match self.pfc.as_mut() {
-            Some(SwitchLinkControl::Credit(credit)) => Some(credit),
-            _ => None,
-        }
+        self.pfc.as_mut().and_then(SwitchLinkControl::as_credit_mut)
+    }
+
+    #[inline(always)]
+    pub fn int_state(&self) -> Option<&SwitchIntState> {
+        self.pfc.as_ref().and_then(SwitchLinkControl::as_int)
+    }
+
+    #[inline(always)]
+    pub fn int_state_mut(&mut self) -> Option<&mut SwitchIntState> {
+        self.pfc.as_mut().and_then(SwitchLinkControl::as_int_mut)
     }
 }
 
@@ -342,6 +456,17 @@ impl fmt::Debug for SwitchQueueState {
             Some(SwitchLinkControl::Credit(credit)) => {
                 debug.field("credit", credit);
             }
+            Some(SwitchLinkControl::Int(int)) => {
+                debug.field("int", int);
+            }
+            Some(SwitchLinkControl::PfcInt(both)) => {
+                debug.field("pfc", &Some(&both.pfc));
+                debug.field("int", &both.int);
+            }
+            Some(SwitchLinkControl::CreditInt(both)) => {
+                debug.field("credit", &both.credit);
+                debug.field("int", &both.int);
+            }
         }
         debug
             .field("queue", &self.queue)
@@ -351,22 +476,58 @@ impl fmt::Debug for SwitchQueueState {
     }
 }
 
-/// Queue-level link flow control owned by a switch egress queue: mutually exclusive PFC state
-/// (216 B inline, zero extra allocation on PFC runs) or boxed hop-by-hop credit state (8 B).
-/// `Option<SwitchLinkControl>` stays 216 B via `PfcQueueState::ingresses`'s `Vec` capacity niche.
+/// Queue-level link flow control and optional HPCC INT state owned by a switch egress queue.
+/// `Pfc` stays 216 B inline (zero extra allocation on PFC runs); Credit and INT combinations are
+/// boxed (8 B). `Option<SwitchLinkControl>` stays 216 B via `PfcQueueState::ingresses`'s `Vec`
+/// capacity niche.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SwitchLinkControl {
     Pfc(PfcQueueState),
     Credit(Box<CreditQueueState>),
+    Int(Box<SwitchIntState>),
+    PfcInt(Box<PfcIntQueueState>),
+    CreditInt(Box<CreditIntQueueState>),
 }
 
 impl SwitchLinkControl {
+    /// PFC state as a run's handlers read it. A run without HPCC has no INT variant, so with
+    /// `HPCC` false the test for one compiles away.
+    #[inline(always)]
+    pub(crate) fn pfc_in<const HPCC: bool>(&self) -> Option<&PfcQueueState> {
+        match self {
+            Self::Pfc(pfc) => Some(pfc),
+            Self::PfcInt(both) if HPCC => Some(&both.pfc),
+            _ => None,
+        }
+    }
+
+    /// Mutable [`Self::pfc_in`].
+    #[inline(always)]
+    pub(crate) fn pfc_in_mut<const HPCC: bool>(&mut self) -> Option<&mut PfcQueueState> {
+        match self {
+            Self::Pfc(pfc) => Some(pfc),
+            Self::PfcInt(both) if HPCC => Some(&mut both.pfc),
+            _ => None,
+        }
+    }
+
+    /// Credit state as a run's handlers read it; see [`Self::pfc_in`].
+    #[inline(always)]
+    pub(crate) fn credit_in<const HPCC: bool>(&self) -> Option<&CreditQueueState> {
+        match self {
+            Self::Credit(credit) => Some(credit),
+            Self::CreditInt(both) if HPCC => Some(&both.credit),
+            _ => None,
+        }
+    }
+
     #[inline(always)]
     pub fn as_pfc(&self) -> Option<&PfcQueueState> {
         match self {
             Self::Pfc(pfc) => Some(pfc),
-            Self::Credit(_) => None,
+            Self::PfcInt(both) => Some(&both.pfc),
+            Self::Credit(_) | Self::Int(_) | Self::CreditInt(_) => None,
         }
     }
 
@@ -374,7 +535,8 @@ impl SwitchLinkControl {
     pub fn as_pfc_mut(&mut self) -> Option<&mut PfcQueueState> {
         match self {
             Self::Pfc(pfc) => Some(pfc),
-            Self::Credit(_) => None,
+            Self::PfcInt(both) => Some(&mut both.pfc),
+            Self::Credit(_) | Self::Int(_) | Self::CreditInt(_) => None,
         }
     }
 
@@ -382,7 +544,8 @@ impl SwitchLinkControl {
     pub fn as_credit(&self) -> Option<&CreditQueueState> {
         match self {
             Self::Credit(credit) => Some(credit),
-            Self::Pfc(_) => None,
+            Self::CreditInt(both) => Some(&both.credit),
+            Self::Pfc(_) | Self::Int(_) | Self::PfcInt(_) => None,
         }
     }
 
@@ -390,7 +553,28 @@ impl SwitchLinkControl {
     pub fn as_credit_mut(&mut self) -> Option<&mut CreditQueueState> {
         match self {
             Self::Credit(credit) => Some(credit),
-            Self::Pfc(_) => None,
+            Self::CreditInt(both) => Some(&mut both.credit),
+            Self::Pfc(_) | Self::Int(_) | Self::PfcInt(_) => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn as_int(&self) -> Option<&SwitchIntState> {
+        match self {
+            Self::Int(int) => Some(int),
+            Self::PfcInt(both) => Some(&both.int),
+            Self::CreditInt(both) => Some(&both.int),
+            Self::Pfc(_) | Self::Credit(_) => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn as_int_mut(&mut self) -> Option<&mut SwitchIntState> {
+        match self {
+            Self::Int(int) => Some(int),
+            Self::PfcInt(both) => Some(&mut both.int),
+            Self::CreditInt(both) => Some(&mut both.int),
+            Self::Pfc(_) | Self::Credit(_) => None,
         }
     }
 }
@@ -494,7 +678,19 @@ pub struct CreditQueueState {
     pub ingresses: Vec<CreditIngressState>,
 }
 
-/// PFC or hop-by-hop credit state for one host's outgoing link.
+/// Optional host-level credit and/or HPCC INT extensions boxed inside `HostPfcState`.
+/// Keeps `HostPfcState` at 392 B (zero byte growth on PFC-only runs) and `HostState` at 224 B.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HostLinkExtra {
+    Credit(CreditEgressState),
+    Hpcc(HostHpccState),
+    CreditHpcc {
+        credit: CreditEgressState,
+        hpcc: HostHpccState,
+    },
+}
+
+/// PFC, hop-by-hop credit, and/or HPCC state for one host's outgoing link.
 ///
 /// Downstream switch egress LPs assert pause per priority, as for a switch queue
 /// (`PfcQueueState::paused_by_controller`). A pacing tick parks the queue pair if its data
@@ -508,10 +704,9 @@ pub struct HostPfcState {
     /// Generator positions (canonical `FlowId` order) of the queue pairs a paused or
     /// credit-blocked tick parked, by data class.
     pub pause_parked: [BTreeSet<usize>; 8],
-    /// Upstream egress credit counter when this host's egress link is credit-controlled, or `None`
-    /// on a PFC-controlled host. Boxed so `HostPfcState` grows by only 8 B (keeping
-    /// `rail_mini_roce` within its byte cap) and `HostState` stays 224 B.
-    pub credit: Option<Box<CreditEgressState>>,
+    /// Optional credit and/or HPCC state. Boxed behind one pointer so `HostPfcState` stays 392 B
+    /// (zero growth on `rail_mini_roce`) and `HostState` stays 224 B.
+    pub extra: Option<Box<HostLinkExtra>>,
 }
 
 impl fmt::Debug for HostPfcState {
@@ -520,9 +715,19 @@ impl fmt::Debug for HostPfcState {
         debug
             .field("paused_by_controller", &self.paused_by_controller)
             .field("pause_parked", &self.pause_parked);
-        // Omitting the absent credit field preserves every frozen PFC image and result byte.
-        if let Some(credit) = &self.credit {
-            debug.field("credit", credit);
+        // Omitting absent fields preserves every frozen PFC and Credit image and result byte.
+        match self.extra.as_deref() {
+            None => {}
+            Some(HostLinkExtra::Credit(credit)) => {
+                debug.field("credit", credit);
+            }
+            Some(HostLinkExtra::Hpcc(hpcc)) => {
+                debug.field("hpcc", hpcc);
+            }
+            Some(HostLinkExtra::CreditHpcc { credit, hpcc }) => {
+                debug.field("credit", credit);
+                debug.field("hpcc", hpcc);
+            }
         }
         debug.finish()
     }
@@ -534,13 +739,142 @@ impl HostPfcState {
     }
 
     #[inline(always)]
-    pub const fn is_pfc(&self) -> bool {
-        self.credit.is_none()
+    pub fn is_pfc(&self) -> bool {
+        match self.extra.as_deref() {
+            None => true,
+            Some(HostLinkExtra::Hpcc(hpcc)) => hpcc.link_pfc,
+            Some(HostLinkExtra::Credit(_) | HostLinkExtra::CreditHpcc { .. }) => false,
+        }
     }
 
     #[inline(always)]
-    pub const fn has_credit(&self) -> bool {
-        self.credit.is_some()
+    pub fn has_credit(&self) -> bool {
+        matches!(
+            self.extra.as_deref(),
+            Some(HostLinkExtra::Credit(_) | HostLinkExtra::CreditHpcc { .. })
+        )
+    }
+
+    #[inline(always)]
+    pub fn has_link_control(&self) -> bool {
+        self.is_pfc() || self.has_credit()
+    }
+
+    #[inline(always)]
+    pub fn credit_state(&self) -> Option<&CreditEgressState> {
+        match self.extra.as_deref() {
+            Some(HostLinkExtra::Credit(credit) | HostLinkExtra::CreditHpcc { credit, .. }) => {
+                Some(credit)
+            }
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn credit_state_mut(&mut self) -> Option<&mut CreditEgressState> {
+        match self.extra.as_deref_mut() {
+            Some(HostLinkExtra::Credit(credit) | HostLinkExtra::CreditHpcc { credit, .. }) => {
+                Some(credit)
+            }
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn hpcc_state(&self) -> Option<&HostHpccState> {
+        match self.extra.as_deref() {
+            Some(HostLinkExtra::Hpcc(hpcc) | HostLinkExtra::CreditHpcc { hpcc, .. }) => Some(hpcc),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn hpcc_state_mut(&mut self) -> Option<&mut HostHpccState> {
+        match self.extra.as_deref_mut() {
+            Some(HostLinkExtra::Hpcc(hpcc) | HostLinkExtra::CreditHpcc { hpcc, .. }) => Some(hpcc),
+            _ => None,
+        }
+    }
+
+    /// Split borrow for host egress `TxReady` when PFC or credit flow control is active. A run
+    /// without HPCC (`HPCC` false) has no HPCC state, so its test compiles away here and below.
+    #[inline(always)]
+    pub(crate) fn link_control_parts_mut<const HPCC: bool>(
+        &mut self,
+    ) -> Option<(&[BTreeSet<NodeId>; 8], Option<&mut CreditEgressState>)> {
+        let paused = &self.paused_by_controller;
+        match self.extra.as_deref_mut() {
+            None => Some((paused, None)),
+            Some(HostLinkExtra::Credit(credit)) => Some((paused, Some(credit))),
+            Some(HostLinkExtra::Hpcc(hpcc)) if HPCC => hpcc.link_pfc.then_some((paused, None)),
+            Some(HostLinkExtra::CreditHpcc { credit, .. }) if HPCC => Some((paused, Some(credit))),
+            _ => None,
+        }
+    }
+
+    /// Split borrow for host egress `TxComplete` when PFC or credit flow control is active.
+    #[inline(always)]
+    pub(crate) fn link_control_parts<const HPCC: bool>(
+        &self,
+    ) -> Option<(&[BTreeSet<NodeId>; 8], Option<CreditEgressState>)> {
+        let paused = &self.paused_by_controller;
+        match self.extra.as_deref() {
+            None => Some((paused, None)),
+            Some(HostLinkExtra::Credit(credit)) => Some((paused, Some(*credit))),
+            Some(HostLinkExtra::Hpcc(hpcc)) if HPCC => hpcc.link_pfc.then_some((paused, None)),
+            Some(HostLinkExtra::CreditHpcc { credit, .. }) if HPCC => Some((paused, Some(*credit))),
+            _ => None,
+        }
+    }
+
+    /// Split borrow for RoCE/HPCC pacing tick link gate when PFC or credit is active.
+    #[inline(always)]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn link_tick_parts_mut<const HPCC: bool>(
+        &mut self,
+    ) -> Option<(
+        &[BTreeSet<NodeId>; 8],
+        &mut [BTreeSet<usize>; 8],
+        Option<CreditEgressState>,
+    )> {
+        let credit = match &self.extra {
+            None => None,
+            Some(extra) => match &**extra {
+                HostLinkExtra::Credit(credit) => Some(*credit),
+                HostLinkExtra::Hpcc(hpcc) if HPCC && hpcc.link_pfc => None,
+                HostLinkExtra::CreditHpcc { credit, .. } if HPCC => Some(*credit),
+                _ => return None,
+            },
+        };
+        Some((&self.paused_by_controller, &mut self.pause_parked, credit))
+    }
+
+    /// Construct a credit-controlled host state (no PFC, no HPCC).
+    pub fn with_credit(credit: CreditEgressState) -> Self {
+        Self {
+            paused_by_controller: std::array::from_fn(|_| BTreeSet::new()),
+            pause_parked: std::array::from_fn(|_| BTreeSet::new()),
+            extra: Some(Box::new(HostLinkExtra::Credit(credit))),
+        }
+    }
+
+    /// Attach or retrieve mutable HPCC state on this host, preserving existing PFC or credit state.
+    pub fn ensure_hpcc_mut(&mut self) -> &mut HostHpccState {
+        let existing_extra = self.extra.take();
+        let next = match existing_extra.map(|b| *b) {
+            None => HostLinkExtra::Hpcc(HostHpccState {
+                link_pfc: true,
+                histories: Vec::new(),
+                live_int: Vec::new(),
+            }),
+            Some(HostLinkExtra::Credit(credit)) => HostLinkExtra::CreditHpcc {
+                credit,
+                hpcc: HostHpccState::default(),
+            },
+            Some(already @ (HostLinkExtra::Hpcc(_) | HostLinkExtra::CreditHpcc { .. })) => already,
+        };
+        self.extra = Some(Box::new(next));
+        self.hpcc_state_mut().expect("hpcc state was installed")
     }
 }
 
@@ -651,7 +985,12 @@ impl FlowDescriptor {
             | PacketKind::RoceAck(_)
             | PacketKind::RoceNack(_)
             | PacketKind::RoceSelectiveAck(_)
-            | PacketKind::RoceSelectiveNack(_) => self.feedback_priority,
+            | PacketKind::RoceSelectiveNack(_)
+            | PacketKind::SwiftAck(_)
+            | PacketKind::SwiftNack(_)
+            | PacketKind::SwiftResourceNack(_)
+            | PacketKind::HpccAck(_)
+            | PacketKind::HpccNack(_) => self.feedback_priority,
             _ => self.priority,
         }
     }
@@ -737,6 +1076,8 @@ pub enum CollectiveAlgorithm {
     HierarchicalAllReduce = 9,
     /// One path per stripe, starting at the designated root.
     Broadcast = 10,
+    /// Single-domain NVLink SHARP AllReduce.
+    NvlsAllReduce = 11,
 }
 
 /// Resolved phase tag for one collective stage.
@@ -786,6 +1127,8 @@ pub enum CollectiveChannelPolicy {
     Hierarchy = 6,
     /// Ordered stripes. The last receiver does not send back to the root.
     Broadcast = 7,
+    /// Dense interval of nonempty head slots, starting at the server width.
+    Nvls = 8,
 }
 
 /// The predecessors of one kind (local or inbound) of a dependency-gated stage.
@@ -960,6 +1303,59 @@ pub enum FlowGeneratorKind {
     Rate(RateGenerator),
     Dcqcn(DcqcnGenerator),
     Roce(RoceGenerator),
+    Swift(SwiftGenerator),
+    Hpcc(HpccGenerator),
+}
+
+/// Source-owned Swift delay-based congestion controller and Go-Back-N sender state (200 B).
+///
+/// Fits inside the 256-byte `FlowGeneratorKind` payload without growing `FlowGeneratorState`
+/// (352 B). All windows and gains use exact Q16.16 fixed point.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SwiftGenerator {
+    pub mtu_bytes: u64,
+    pub total_bytes: u64,
+    /// Stable zero-byte token for the sender's pacing timer and retransmission timeout
+    /// (`PacketKind::SwiftPacingTimer`).
+    pub pacing_timer_payload: PayloadId,
+    /// Byte offset of the next packet to transmit.
+    pub next_psn: u64,
+    /// Cumulative acknowledgment frontier.
+    pub snd_una: u64,
+    /// Active retransmission timeout duration (0 disables timeouts).
+    pub rto_ns: u64,
+    /// Configured minimum retransmission timeout floor (0 disables timeouts).
+    pub min_rto_ns: u64,
+    /// Deadline of the armed retransmission timeout (0 when unarmed).
+    pub rto_deadline_ns: u64,
+    pub base_target_ns: u64,
+    pub hop_ns: u64,
+    pub flow_scale_ns: u64,
+    pub smoothed_rtt_ns: u64,
+    pub smoothed_delay_ns: u64,
+    pub fcwnd_q16: u64,
+    pub ncwnd_q16: u64,
+    pub fabric_marker_ns: u64,
+    pub nic_marker_ns: u64,
+    pub inter_packet_gap_ns: u64,
+    pub last_send_ns: u64,
+    pub min_cwnd_q16: u64,
+    pub max_cwnd_packets: u64,
+    pub ai_q16: u32,
+    pub beta_q16: u32,
+    pub max_cut_q16: u32,
+    pub ema_q16: u32,
+    pub retransmit_count: u32,
+    pub forward_hops: u32,
+    pub rx_target: u8,
+    /// `0` = Increase, `1` = Decrease (Falcon §10.3.1).
+    pub ncwnd_direction: u8,
+    pub has_sample: bool,
+    pub has_sent: bool,
+    pub in_retransmit: bool,
+    pub pacer_armed: bool,
+    pub pause_parked: bool,
 }
 
 /// Exact rational rate source paced by a timer in the fallback heap.
@@ -1253,6 +1649,47 @@ pub struct RoceReceiverState {
     pub duplicate_ack: bool,
 }
 
+/// One FIFO receiver buffer reservation held by a Swift receiver pool pair.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SwiftRxReservation {
+    pub finish_ns: u64,
+    pub bytes: u64,
+}
+
+/// Target-owned Swift receiver: Go-Back-N frontier plus per-flow Rx packet and byte pools
+/// with bounded FIFO release ring and occupancy EMAs (Falcon §10.2).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SwiftReceiverState {
+    pub flow: FlowId,
+    pub total_bytes: u64,
+    pub mtu_bytes: u64,
+    pub expected_psn: u64,
+    pub ack_every_packets: u64,
+    pub packets_since_ack: u64,
+    pub ack_size_bytes: u64,
+    pub nack_interval_ns: u64,
+    pub last_nack: Option<RoceNackMark>,
+    pub duplicate_ack: bool,
+    /// Stable zero-byte token for the receiver's single earliest drain event
+    /// (`PacketKind::SwiftDrainTimer`).
+    pub drain_timer_payload: PayloadId,
+    pub rx_packets: u64,
+    pub rx_bytes: u64,
+    pub rx_service_bps: u64,
+    pub ema_q16: u32,
+    pub used_packets: u64,
+    pub used_bytes: u64,
+    pub ema_packets_q16: u64,
+    pub ema_bytes_q16: u128,
+    pub last_finish_ns: u64,
+    pub drain_armed: bool,
+    pub ring_head: u32,
+    pub ring_len: u32,
+    /// Fixed-length (`rx_packets`) bounded index ring; empty slots hold `(0, 0)`.
+    pub ring: Vec<SwiftRxReservation>,
+}
+
 /// Immutable per-packet data referenced by a persistent event payload.
 ///
 /// Lowered images retain only the first scheduled packet for each active flow. Later records are
@@ -1357,6 +1794,28 @@ pub struct RoceAckHeader {
     pub ce_echo: bool,
 }
 
+/// Swift data packet metadata (24 B). `t1_ns` is stamped at sender host `TxReady`
+/// (`departed = true`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SwiftDataHeader {
+    pub psn: u64,
+    pub t1_ns: u64,
+    pub retransmission: bool,
+    pub departed: bool,
+}
+
+/// Swift feedback packet metadata (24 B) shared by `SwiftAck`, `SwiftNack` and
+/// `SwiftResourceNack`. `meta` packs `turnaround_or_t2_ns` (bits `0..56`), `rx_buffer_level`
+/// (bits `56..61`), and `departed` (bit `61`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SwiftAckHeader {
+    pub acknowledgment: u64,
+    pub t1_ns: u64,
+    pub meta: u64,
+}
+
 /// Closed packet direction used to route ordinary data and feedback packets.
 #[repr(C, u8)]
 #[derive(Clone, Copy, Debug, Eq)]
@@ -1388,6 +1847,26 @@ pub enum PacketKind {
     /// Targeted selective NACK naming the specific missing byte PSN in `acknowledgment`
     /// (UE 1.0.2 §§3.5.12.7, 3.5.15.2).
     RoceSelectiveNack(RoceAckHeader) = 14,
+    /// Swift data packet carrying PSN and wire-departure timestamp `T1`.
+    SwiftData(SwiftDataHeader) = 15,
+    /// Swift cumulative ACK carrying frontier, echoed `T1`, turnaround `T3 - T2`, and RX level.
+    SwiftAck(SwiftAckHeader) = 16,
+    /// Swift ordinary Go-Back-N NACK (non-resource-exhaustion).
+    SwiftNack(SwiftAckHeader) = 17,
+    /// Swift NIC resource-exhaustion NACK (Falcon §10.3.3).
+    SwiftResourceNack(SwiftAckHeader) = 18,
+    /// Source-local zero-byte token for Swift pacing and retransmission timeout events.
+    SwiftPacingTimer = 19,
+    /// Target-local zero-byte token for Swift receiver pool FIFO drain events.
+    SwiftDrainTimer = 20,
+    /// HPCC RoCE data packet carrying application payload plus configured INT wire overhead.
+    HpccData(HpccDataHeader) = 21,
+    /// HPCC cumulative ACK echoing the triggering data packet's INT prefix.
+    HpccAck(RoceAckHeader) = 22,
+    /// HPCC cumulative NACK echoing the triggering data packet's INT prefix.
+    HpccNack(RoceAckHeader) = 23,
+    /// A source-local zero-byte token of an HPCC pacer. Never enqueued or transmitted.
+    HpccPacingTimer = 24,
 }
 
 impl PartialEq for PacketKind {
@@ -1397,7 +1876,10 @@ impl PartialEq for PacketKind {
             (Self::Data, Self::Data)
             | (Self::Feedback, Self::Feedback)
             | (Self::RocePacingTimer, Self::RocePacingTimer)
-            | (Self::StageNotify, Self::StageNotify) => true,
+            | (Self::StageNotify, Self::StageNotify)
+            | (Self::SwiftPacingTimer, Self::SwiftPacingTimer)
+            | (Self::SwiftDrainTimer, Self::SwiftDrainTimer)
+            | (Self::HpccPacingTimer, Self::HpccPacingTimer) => true,
             (Self::TcpData(a), Self::TcpData(b)) => a == b,
             (Self::TcpAck(a), Self::TcpAck(b)) => a == b,
             (Self::Pfc(a), Self::Pfc(b)) => a == b,
@@ -1405,9 +1887,16 @@ impl PartialEq for PacketKind {
             (Self::RoceData(a), Self::RoceData(b)) => a == b,
             (Self::RoceAck(a), Self::RoceAck(b))
             | (Self::RoceNack(a), Self::RoceNack(b))
-            | (Self::RoceSelectiveNack(a), Self::RoceSelectiveNack(b)) => a == b,
+            | (Self::RoceSelectiveNack(a), Self::RoceSelectiveNack(b))
+            | (Self::HpccAck(a), Self::HpccAck(b))
+            | (Self::HpccNack(a), Self::HpccNack(b)) => a == b,
             (Self::RoceSelectiveAck(a), Self::RoceSelectiveAck(b)) => a == b,
             (Self::CreditReturn(a), Self::CreditReturn(b)) => a == b,
+            (Self::SwiftData(a), Self::SwiftData(b)) => a == b,
+            (Self::SwiftAck(a), Self::SwiftAck(b))
+            | (Self::SwiftNack(a), Self::SwiftNack(b))
+            | (Self::SwiftResourceNack(a), Self::SwiftResourceNack(b)) => a == b,
+            (Self::HpccData(a), Self::HpccData(b)) => a == b,
             _ => false,
         }
     }
@@ -1416,7 +1905,14 @@ impl PartialEq for PacketKind {
 impl PacketKind {
     #[inline(always)]
     pub const fn is_data(self) -> bool {
-        matches!(self, Self::Data | Self::TcpData(_) | Self::RoceData(_))
+        matches!(
+            self,
+            Self::Data
+                | Self::TcpData(_)
+                | Self::RoceData(_)
+                | Self::SwiftData(_)
+                | Self::HpccData(_)
+        )
     }
 
     /// Out-of-band link flow-control frame (`Pfc` or `CreditReturn`) travelling on a reverse
@@ -1439,13 +1935,18 @@ impl PacketKind {
                 | Self::RoceNack(_)
                 | Self::RoceSelectiveAck(_)
                 | Self::RoceSelectiveNack(_)
+                | Self::SwiftAck(_)
+                | Self::SwiftNack(_)
+                | Self::SwiftResourceNack(_)
+                | Self::HpccAck(_)
+                | Self::HpccNack(_)
         )
     }
 
-    /// A host NIC serves RoCE ACKs, RoCE NACKs and DCQCN CNPs ahead of other queued packets.
-    /// [`FlowDescriptor::packet_priority`] assigns only these kinds to `feedback_priority`.
-    /// The broader `is_feedback` also includes TCP ACKs, PFC frames, credit returns and
-    /// constant-generator feedback.
+    /// A host NIC serves RoCE, Swift and HPCC ACKs and NACKs and DCQCN CNPs ahead of other queued
+    /// packets. [`FlowDescriptor::packet_priority`] assigns only these kinds to
+    /// `feedback_priority`. The broader `is_feedback` also includes TCP ACKs, PFC frames, credit
+    /// returns and constant-generator feedback.
     #[inline(always)]
     pub const fn is_roce_control(self) -> bool {
         matches!(
@@ -1454,14 +1955,25 @@ impl PacketKind {
                 | Self::RoceNack(_)
                 | Self::RoceSelectiveAck(_)
                 | Self::RoceSelectiveNack(_)
+                | Self::HpccAck(_)
+                | Self::HpccNack(_)
                 | Self::DcqcnCnp(_)
+                | Self::SwiftAck(_)
+                | Self::SwiftNack(_)
+                | Self::SwiftResourceNack(_)
         )
     }
 
-    /// A zero-byte source-local timer token (a RoCE pacing tick): never enqueued, transmitted or
-    /// delivered.
+    /// A zero-byte local timer token: never enqueued, transmitted or delivered.
+    #[inline(always)]
     pub const fn is_timer_token(self) -> bool {
-        matches!(self, Self::RocePacingTimer)
+        matches!(
+            self,
+            Self::RocePacingTimer
+                | Self::SwiftPacingTimer
+                | Self::SwiftDrainTimer
+                | Self::HpccPacingTimer
+        )
     }
 
     pub const fn code(self) -> u8 {
@@ -1480,6 +1992,16 @@ impl PacketKind {
             Self::CreditReturn(_) => 12,
             Self::RoceSelectiveAck(_) => 13,
             Self::RoceSelectiveNack(_) => 14,
+            Self::SwiftData(_) => 15,
+            Self::SwiftAck(_) => 16,
+            Self::SwiftNack(_) => 17,
+            Self::SwiftResourceNack(_) => 18,
+            Self::SwiftPacingTimer => 19,
+            Self::SwiftDrainTimer => 20,
+            Self::HpccData(_) => 21,
+            Self::HpccAck(_) => 22,
+            Self::HpccNack(_) => 23,
+            Self::HpccPacingTimer => 24,
         }
     }
 }
@@ -1850,10 +2372,11 @@ mod tests {
             tx_ready_pending: false,
             generators: Vec::new(),
             stages: Vec::new(),
-            tcp_receivers: Vec::new(),
+            tcp_receivers: super::TcpReceivers::new(),
             dcqcn_receivers: None,
             roce_receivers: None,
             roce_selective: None,
+            swift_receivers: None,
             pfc: None,
             next_origin_seq: 0,
             next_payload_seq: 0,

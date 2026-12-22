@@ -54,13 +54,24 @@ pub(super) fn wakeups<'a>(
 ) -> Result<Vec<(usize, usize)>, ExecutionError> {
     let mut eligible = Vec::new();
     while let Some((position, class)) = parked() {
-        let FlowGeneratorKind::Roce(sender) = read(position).kind else {
-            return Err(ExecutionError::InvalidSchedulerState(node));
-        };
-        let needed = if sender.next_psn < sender.pacer.total_bytes {
-            credit.packet_units(crate::roce::packet_size(&sender, sender.next_psn))
-        } else {
-            0
+        let needed = match read(position).kind {
+            FlowGeneratorKind::Roce(sender) => {
+                if sender.next_psn < sender.pacer.total_bytes {
+                    credit.packet_units(crate::roce::packet_size(&sender, sender.next_psn))
+                } else {
+                    0
+                }
+            }
+            FlowGeneratorKind::Hpcc(sender) => {
+                if sender.next_psn < sender.pacer.total_bytes {
+                    let wire =
+                        hpcc::packet_wire_bytes(&sender, sender.next_psn).unwrap_or(u64::MAX);
+                    credit.packet_units(wire)
+                } else {
+                    0
+                }
+            }
+            _ => return Err(ExecutionError::InvalidSchedulerState(node)),
         };
         if credit.available_credits >= needed {
             eligible.push((position, class));

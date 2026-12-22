@@ -38,6 +38,8 @@ def ackClass (k : scenario.compile.RoceTrafficKey) : Nat :=
   match k.control with
   | .Dcqcn d => d.cnp_priority.val
   | .LineRate p => p.val
+  | .Swift s => s.feedback_priority.val
+  | .Hpcc h => h.feedback_priority.val
 
 /-- The feedback a flow's traffic names. -/
 def feedbackOf (roce : List scenario.compile.RoceTrafficKey) (t : scenario.compile.TrafficKey) :
@@ -96,6 +98,16 @@ theorem feedback_spec (roce : Slice scenario.compile.RoceTrafficKey) (f : scenar
         scenario.compile.RoceControlKey.feedback_priority, hc, hlt]
     | LineRate p =>
       refine ⟨p, ?_, fun h => by simp [feedbackClass, flowOf, feedbackOf, hk, h, kget, ackClass, hc]⟩
+      simp [scenario.compile.roce_key, scenario.compile.entry, lift, massert, hkx,
+        scenario.compile.RoceControlKey.feedback_priority, hc, hlt]
+    | Swift s =>
+      refine ⟨s.feedback_priority, ?_, fun h => by
+        simp [feedbackClass, flowOf, feedbackOf, hk, h, kget, ackClass, hc]⟩
+      simp [scenario.compile.roce_key, scenario.compile.entry, lift, massert, hkx,
+        scenario.compile.RoceControlKey.feedback_priority, hc, hlt]
+    | Hpcc hp =>
+      refine ⟨hp.feedback_priority, ?_, fun h => by
+        simp [feedbackClass, flowOf, feedbackOf, hk, h, kget, ackClass, hc]⟩
       simp [scenario.compile.roce_key, scenario.compile.entry, lift, massert, hkx,
         scenario.compile.RoceControlKey.feedback_priority, hc, hlt]
 

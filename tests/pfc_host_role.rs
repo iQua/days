@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 fn holders(h: &HostState) -> Value {
     let port = h.pfc_state().unwrap();
-    assert!(port.credit.is_none());
+    assert!(port.credit_state().is_none());
     json!(
         port.paused_by_controller
             .each_ref()

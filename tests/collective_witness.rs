@@ -115,6 +115,7 @@ fn collective_stages() {
             CollectiveAlgorithm::RecursiveAllReduce
             | CollectiveAlgorithm::RecursiveReduceScatter
             | CollectiveAlgorithm::RecursiveAllGather
+            | CollectiveAlgorithm::NvlsAllReduce
             | CollectiveAlgorithm::Broadcast
             | CollectiveAlgorithm::HierarchicalAllReduce
             | CollectiveAlgorithm::TreeAllReduce => {

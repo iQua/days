@@ -142,6 +142,7 @@ def policyOf : Pattern → days_executor.image.CollectiveChannelPolicy
   | .recursive => .Recursive
   | .hierarchy => .Hierarchy
   | .broadcast => .Broadcast
+  | .nvls => .Nvls
 
 /-- Flow `f` is spec stage `st` of the key's collective `C`, declaring `S` bytes and waiting for
 `w`: its key, endpoints, class, traffic and every stage field. -/

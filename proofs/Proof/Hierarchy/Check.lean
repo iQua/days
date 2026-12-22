@@ -45,7 +45,7 @@ private def declarations (x : Capture) (ranks total n stride : Nat) (verify : De
   let some g := groups[0]? | throw "missing collective declaration"
   verify rail g (fun src => collectDeps groups names (GroupDecl.after g) src (groups.size + 1))
   let (stages, lanes) ← deriveStages groups names (some rail)
-  let (positions, table) ← bindMessages (← text "messages_csv") stages x.rows.length
+  let (positions, table) ← bindMessages (← text "messages_csv") stages x.rows.length groups
   checkNotifyChannels (← text "channels_csv") hosts lanes
   let initial ← parseInitialStages (← text "stages_csv")
   unless table.size == x.rows.length && initial.size == table.size do

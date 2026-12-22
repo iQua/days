@@ -113,7 +113,7 @@ theorem tree_coll_ok (h : Shape p key c bs) (hs : key.traffic.termination = .Byt
   have ha : C.algorithm = .treeAllReduce := by simp [C, specOf, h.algorithm, algOf]
   have ch : channelsOf key = [] := by simp [channelsOf, h.shape]
   refine ⟨admitted_of_shape h hs hl sq, rfl, identity_agrees _ _ _ ch _ rings positions,
-    hosts, after, ?_, ?_, fun _ => completion_spec (by rw [hp]; exact h) ha hs rfl, fun _ => ?_, ?_, ?_⟩
+    hosts, after, ?_, ?_, fun _ => completion_spec (by rw [hp]; exact h) ha hs rfl, fun _ => ?_, ?_, ?_, ?_⟩
   all_goals intro alg; exact False.elim (by rw [ha] at alg; cases alg)
 
 /-- The common record proof requires the empty predecessor list to be
@@ -344,6 +344,56 @@ private theorem hierarchy_clean (key : Key) (o : U64) (r : U32) (d : Bool) (w : 
   · cases core.result.Result.Ok.inj (Result.ok_injective h)
     exact both
 
+private theorem sent_clean (stamp : Stamp) (s : days_executor.nvls.Slot) (d : Bool) :
+    ∀ l i, OnReturn (Clean l) Clean id (nvls.sent_loop stamp s d l i) := by
+  refine nvls.sent_loop.fixpoint_induct stamp s d
+    (fun loop => ∀ l i, OnReturn (Clean l) Clean id (loop l i)) ?_ ?_
+  · repeat' apply Aeneas.DspecInduction.curry_admissible
+    repeat' (first | exact admissible_call _ _ _ _ | apply admissible_pi; intro)
+  · intro loop ih l i hl w h
+    dsimp only [id] at h
+    split at h
+    · iterate 2 obtain ⟨_,_,h⟩ := bind_eq_ok h
+      obtain ⟨⟨_,l'⟩,hi,h⟩ := bind_eq_ok h
+      obtain ⟨i',_,h⟩ := bind_eq_ok h
+      exact ih l' i' (insert_clean hl hi) w h
+    · cases Result.ok_injective h; exact hl
+
+private theorem nvls_clean (key : Key) (o : U64) (r : U32) (d : Bool) (w : Waits) :
+    Preserves w (nvls.completion key o r d w) := by
+  obtain ⟨a,b,t⟩ := w
+  intro before v h
+  simp only [nvls.completion,lift,bind_ok] at h
+  obtain ⟨p,_,h⟩ := bind_eq_ok h
+  refine nvls.completion_loop.fixpoint_induct r d p o o (UScalar.cast .U32 key.flow_count)
+    (fun loop => ∀ l i n j, Preserves (l,i,n) (loop l i n j)) ?_ ?_ a b t 0#u32 before v h
+  · repeat' apply Aeneas.DspecInduction.curry_admissible
+    repeat' (first | exact admissible_call _ _ _ _ | apply admissible_pi; intro)
+  · intro loop ih l i n j hw out hr
+    simp only [lift,bind_ok] at hr
+    split at hr
+    · obtain ⟨s,_,hr⟩ := bind_eq_ok hr
+      split at hr
+      · obtain ⟨l',hl,hr⟩ := bind_eq_ok hr
+        obtain ⟨j',_,hr⟩ := bind_eq_ok hr
+        exact ih l' i n j' ⟨sent_clean _ s d l 1#u32 hw.1 _ hl,hw.2⟩ out hr
+      · iterate 3 obtain ⟨_,_,hr⟩ := bind_eq_ok hr
+        obtain ⟨⟨_,i'⟩,hi,hr⟩ := bind_eq_ok hr
+        have both : Clean l ∧ Clean i' := ⟨hw.1,insert_clean hw.2 hi⟩
+        simp only [uncurry_apply_pair] at hr
+        split at hr
+        · obtain ⟨added,_,hr⟩ := bind_eq_ok hr
+          cases added <;> simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok,
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+            core.convert.FromSame.from] at hr
+          · obtain ⟨j',_,hr⟩ := bind_eq_ok hr
+            exact ih l i' _ j' both out hr
+          · simp at hr
+        · obtain ⟨j',_,hr⟩ := bind_eq_ok hr
+          exact ih l i' n j' both out hr
+    · cases core.result.Result.Ok.inj (Result.ok_injective hr)
+      exact hw
+
 private theorem tree_clean (key : Key) (o : U64) (r : U32) (d : Bool) (w : Waits) :
     Preserves w (trees.completion key o r d w) := by
   obtain ⟨a,b,t⟩ := w
@@ -490,6 +540,7 @@ private theorem follow_clean {G : Type} (GI : entries.Groups G) (groups : G) :
     case RecursiveAllReduce | RecursiveReduceScatter | RecursiveAllGather =>
       exact recursive_clean k o r dedup _ hw out h
     case HierarchicalAllReduce => exact hierarchy_clean k o r dedup _ hw out h
+    case NvlsAllReduce => exact nvls_clean k o r dedup _ hw out h
     case Broadcast => exact broadcast_clean k o r dedup _ hw out h
     case TreeAllReduce => exact tree_clean k o r dedup _ hw out h
     case SendRecv =>

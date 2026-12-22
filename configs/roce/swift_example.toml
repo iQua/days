@@ -1,0 +1,46 @@
+seed = 28
+edges = [[0, 2], [2, 1]]
+hosts = [0, 1]
+duration = 0.005
+
+[switch]
+port_rate = 10000000000
+capacity = 64
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[flow]]
+flow_type = "RoCE"
+priority = 0
+graph = [[0, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 16000
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "swift"
+retransmit_timeout_ns = 50000
+ack_every_packets = 1
+nack_interval_ns = 10000
+feedback_priority = 0
+duplicate_ack = true
+ack_size_bytes = 64
+
+[flow.traffic.swift]
+base_target_ns = 2500
+hop_ns = 200
+flow_scale_ns = 1000
+min_cwnd_packets = 0.1
+max_cwnd_packets = 16
+initial_cwnd_packets = 1.0
+ai = 1.0
+beta = 0.8
+max_cut = 0.5
+ema_alpha = 1.0
+rx_packets = 8
+rx_bytes = 16000
+rx_service_gbps = 10
+rx_target = 16

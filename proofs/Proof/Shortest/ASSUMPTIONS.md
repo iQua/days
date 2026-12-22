@@ -93,13 +93,34 @@ SimAI and fat-tree bridges.
   exactly when every routed flow joins attached hosts on connected switches.
   It then stores a path that is `Shortest` in both directions, with the hops of
   that path's links, and nothing for the other flows.
+- **Logged rows.** `checkRows_split` in [GuardRows.lean](GuardRows.lean)
+  separates `checkRows` into the comparison of start rows with the stored routes
+  and `settle`, for all three policies.
+  [GuardColumns.lean](GuardColumns.lean) does the same for the flow table of
+  `checkRoutes`. `checker_shortestPath_iff` in
+  [GuardFollow.lean](GuardFollow.lean) states the result for runs whose routed
+  flows join different hosts, as in every scenario that Days compiles. There is
+  one path per flow, `Shortest` in both directions. `checkRows` accepts a log
+  exactly when start row `k` of each payload carries link `k` of that path, the
+  start rows are well formed (keys ascend, a payload is one packet, times and
+  sequence numbers agree, no two rows emit the same event), and `settle` accepts.
+  `checkRoutes` accepts the flow and link tables exactly when every flow row
+  lists the path's link IDs and `joinLinks` accepts. If some routed flow crosses
+  a cut, both refuse everything.
 - **Recorded remainder.** The specification accepts any shortest path. The
   checker fixes one by its search order, so it can refuse a different shortest
-  path. Tagged torus ports are outside the domain. The later comparison of each
-  logged row with these routes (`checkRoutes`, `checkRows`) is not restated.
-  `checkRows_hop_optimal` only shows that the distances it compares are exact.
+  path. Tagged torus ports are outside the domain. Two parts of the checker keep
+  their own definition. `settle` joins completions, arrivals and pending events
+  with the start rows and checks the summary count. Its type shows that it sees
+  only the log and the route lengths. `joinLinks` compares the link table with the
+  fabric and the endpoints of flows that have no route. The CSV readers are not
+  bridged.
 - **Evidence.** No committed certificate uses this policy, so
   [GuardWitness.lean](GuardWitness.lean) uses the captured CI chain of the
   [kernel instance](Witness.lean): `chain_routes` derives the stored hops of
   both flows, and `disconnected_witness` shows the refusal across a cut.
-  `./proofs/mutate-bridges.sh ecmp` stores the forward path backwards.
+  `chain_rows_follow` and `chain_backwards_row_rejected` judge a hand-written
+  packet that follows the chain and one that turns back.
+  `./proofs/mutate-bridges.sh ecmp` stores the forward path backwards, compares
+  data rows with the reverse route, and compares the reverse column with the
+  forward route.
