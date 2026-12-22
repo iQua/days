@@ -130,6 +130,7 @@ structure Released {k : NodeKind} (S : Storage Rust (Role H)) (x y : Rust) (slot
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   whole : y.local_node = x.local_node
   net : y.image = x.image
+  quiet : HostArm.senders y = HostArm.senders x
   paths : KeepsPaths x y
   records : HostArm.held y = HostArm.held x
   single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
@@ -408,7 +409,7 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     rw [rest']
     refine ⟨stateN.range range, E.real real, fine, ?_, on', ?_, issued', lining.step (written ▸ lined),
       stays body cursor batch marked' (E.timers.trans sync.valid.1)
-        (stores still E.net E.paths E.store E.same (by rw [read, ← written]; exact counts)
+        (stores still E.net E.quiet E.paths E.store E.same (by rw [read, ← written]; exact counts)
           (fun p waits => body.shape.2.1 ▸ waits) fun _ _ _ => .inl (by rw [E.records])) moves⟩
     · exact sound.step wf.1 ids mem live.1 owner
         (Completes.effects oracle body before).wire body.keeps

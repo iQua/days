@@ -21,12 +21,11 @@ theorem tinyQueue_independentStepsCommute :
       queueCounterexampleImage
       (tinyQueueTransition false)
       queueCounterexampleRoundTwoEmissions :=
-  acceptedModel_independentStepsCommute
+  independentStepsCommute
     queueCounterexampleImage
     (tinyQueueTransition false)
     queueCounterexampleRoundTwoEmissions
-    (tinyQueue_accepted_model false)
-    tinyQueueCanonicalRoundEmissions_payload
+    (tinyQueue_accepted_model false).replayAssumptions
 
 /--
 License in hand: every conflict-respecting permutation of a canonical FIFO round with the fixture's
