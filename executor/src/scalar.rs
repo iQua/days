@@ -2764,7 +2764,7 @@ impl<'image> TransitionState<'image> {
         &mut self,
         node: NodeId,
         payload: PayloadId,
-    ) -> Result<(), ExecutionError> {
+    ) -> Result<PacketDescriptor, ExecutionError> {
         residency::finish(&mut self.packets, node, payload, self.local_node.is_some())
     }
 

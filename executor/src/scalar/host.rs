@@ -596,9 +596,8 @@ impl TransitionState<'_> {
 
     #[inline(always)]
     fn host_departure(&mut self, node: NodeId, event: Event) -> Result<(), ExecutionError> {
-        let packet = self.packet(event.payload)?;
-        record::departure(self, node, packet, event.key)?;
-        self.finish_transmission(node, event.payload)
+        let packet = self.finish_transmission(node, event.payload)?;
+        record::departure(self, node, packet, event.key)
     }
 
     /// A PFC PAUSE or RESUME at a host's egress (host-link PFC, `hostpfc-design.md` §3.2).

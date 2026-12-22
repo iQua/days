@@ -46,10 +46,10 @@ theorem start {t u : Packets} (inv : StoreInv payloadOf t) {node : event.NodeId}
       · cases eq; exact UScalar.eq_of_val_eq key
 
 theorem finish {t u : Packets} (inv : StoreInv payloadOf t) {node : event.NodeId}
-    {id : event.PayloadId}
-    (call : residency.finish shippedStore t node id false = ok (.Ok (), u)) :
+    {id : event.PayloadId} {p : image.PacketDescriptor}
+    (call : residency.finish shippedStore t node id false = ok (.Ok p, u)) :
     StoreInv payloadOf u ∧
-      StoreSpec.finish (specOf storeView t) id.val false = .ok (specOf storeView u) := by
+      StoreSpec.finish (specOf storeView t) id.val false = .ok (p, specOf storeView u) := by
   have step := shipped_finish t inv node id false
   unfold Refines at step
   cases eq : StoreSpec.finish (specOf storeView t) id.val false with
@@ -61,7 +61,7 @@ theorem finish {t u : Packets} (inv : StoreInv payloadOf t) {node : event.NodeId
     rw [eq] at step
     obtain ⟨v, run, iv, same⟩ := step
     cases ok_injective (call.symm.trans run)
-    exact ⟨iv, by rw [same]⟩
+    exact ⟨iv, by rw [same]; rfl⟩
 
 variable {Q C P F : Type} {ops : pfc.host.Queue Q} {values : Q → List event.PayloadId}
          (ctrl : pfc.reception.Controllers C) (read : PacketRead P) (flows : FlowRead F)
