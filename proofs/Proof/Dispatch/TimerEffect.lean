@@ -19,7 +19,8 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
 
 /-- **What a call may do to the timer of one flow.** It keeps it, or it releases it and arms
-    no timer, or it releases it and arms the same token again at a later time. The arguments
+    no timer, or it releases it and arms the same token again at a later time. A TCP sender may also arm a timer with a
+    new token, after it released the old one if it had one. The arguments
     are the timers before and after the call, the released one, and the events for new ones. -/
 inductive Swap (host now : Nat) (old : Option ArmedTimer) :
     Option ArmedTimer → Option ArmedTimer → List Event → Prop
@@ -28,6 +29,9 @@ inductive Swap (host now : Nat) (old : Option ArmedTimer) :
   | renew {token before : Nat} {child : Event} (was : old = some ⟨.roce token, before⟩)
       (carries : (⟨.roce token, child.key.timeNs⟩ : ArmedTimer).carries host child) (later : now < child.key.timeNs) :
       Swap host now old (some ⟨.roce token, child.key.timeNs⟩) old [child]
+  | start {attempt : Nat} {child : Event} (was : ∀ t, old = some t → ∃ i, t.token = .tcp i)
+      (carries : (⟨.tcp attempt, child.key.timeNs⟩ : ArmedTimer).carries host child) (later : now < child.key.timeNs) :
+      Swap host now old (some ⟨.tcp attempt, child.key.timeNs⟩) old [child]
 
 /-- **A call that swaps the timer of its flow and keeps the others** has the effect that the
     model allows. -/
@@ -68,6 +72,15 @@ theorem Swap.effect {image : SimulationImage (family (Role Kept))} (armed : imag
     refine ⟨by simpa using later, by simpa using quiet, ?_⟩
     simp only [List.cons_ne_nil, and_false, ite_false, Option.isSome_some, ite_true]
     exact ⟨trivial, by simp [timerScheduleMatches, TimerToken.canRearm, carries]⟩
+  | start was carries later =>
+    refine ⟨by simpa using later, by simpa using quiet, ?_⟩
+    simp only [List.cons_ne_nil, and_false, ite_false, Option.isSome_some, ite_true]
+    refine ⟨trivial, ?_⟩
+    cases o with
+    | none => simp [timerScheduleMatches, carries]
+    | some t =>
+      obtain ⟨i, is⟩ := was t rfl
+      simp [timerScheduleMatches, TimerToken.canRearm, is, carries]
 
 /-! ## The timers that a reaction asks for -/
 

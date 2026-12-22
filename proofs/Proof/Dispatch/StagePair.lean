@@ -225,6 +225,28 @@ theorem followed {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : 
     obtain rfl := no_causes blank
     exact paired supplied owner host index lane ends act
 
+/-- A timer of the starts belongs to a sender that was not done. -/
+theorem AllBegin.arms {net : image.SimulationImage} {node : event.NodeId} {now : U64} {l : List image.FlowGeneratorState}
+    {seq last : U64} {ms : List Begun} (h : AllBegin net node now l seq ms last) :
+    ∀ entry ∈ ms.flatMap Begun.armed, ∃ g ∈ l, entry.1 = g.flow.val ∧ ¬Idle g := by
+  induction h with
+  | nil => simp
+  | @cons g seq m ms last _ _ live one _ ih =>
+    intro entry mem
+    rcases List.mem_append.mp (List.flatMap_cons ▸ mem) with mem | mem
+    · obtain ⟨g0, inside, fixed, busy⟩ := live
+      refine ⟨g0, inside, ?_, busy⟩
+      rw [show g0.flow = g.flow from congrArg Prod.fst fixed]
+      cases one with
+      | nothing _ _ bare => rw [bare.2.2] at mem; cases mem
+      | packet _ _ _ _ _ _ _ bare => rw [bare.2.2] at mem; cases mem
+      | pace _ _ _ bare => rw [bare.2.2] at mem; cases mem
+      | window _ made _ _ _ _ =>
+        rw [made] at mem
+        obtain ⟨e, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp mem)
+        rfl
+    · exact ih entry mem
+
 /-- **The effect of feedback on the timers of its host, with the starts** `ms` after the plan `first`. The feedback
     does `own` to the timer of its flow. A sender that starts has another flow, and it starts only if the
     feedback leaves its own flow without a timer (`done`). -/
@@ -244,7 +266,7 @@ theorem feedback_starts {image : SimulationImage (family (Role Kept))} {replies 
       (armedIn first.rest.state.roce_selective first.rest.state.generators.val ++ ms.flatMap Begun.armed))
     (news : NewSegments image R c.port.queue.1 (ms.flatMap Begun.burst))
     (sole : ((armedIn first.rest.state.roce_selective c.senders.val).map (·.1)).Nodup)
-    (apart : ∀ q ∈ ms.flatMap Begun.burst, q.flow.val ≠ flow)
+    (apart : ∀ entry ∈ ms.flatMap Begun.armed, entry.1 ≠ flow)
     (others : besides flow (armedIn first.rest.state.roce_selective first.rest.state.generators.val) = besides flow (armedAt R))
     (own : ∀ seq, Swap a.target.val a.key.time_ns.val ((armedAt R).lookup flow)
       ((armedIn first.rest.state.roce_selective first.rest.state.generators.val).lookup flow) timer
@@ -261,15 +283,9 @@ theorem feedback_starts {image : SimulationImage (family (Role Kept))} {replies 
   obtain rfl := call.result
   obtain ⟨tells, each⟩ := begins.alarms (flow := fun p => (image.packetIdentity p).flow) fun q inside => (news.data q inside).2
   refine starting_effect armed (a := a) (seq := seq.val) (ops1 := first.ops) (ops2 := ms.flatMap Begun.ops) rfl owner rfl
-    (by change kind a.kind = _; rw [came]; rfl) feedback others timers sole (fun entry inside eq => ?_) rfl tells
+    (by change kind a.kind = _; rw [came]; rfl) feedback others timers sole apart rfl tells
     (fun o inside alarm => ?_) (by change Swap id _ _ _ _ _; rw [show id = a.target.val from owner]; exact own seq.val)
     fun some' => done fun none' => some' (by rw [none']; rfl)
-  · rw [← tells] at inside
-    obtain ⟨o, listed, rfl⟩ := List.mem_map.mp inside
-    obtain ⟨op, alarm⟩ := List.mem_filter.mp listed
-    obtain ⟨_, _, q, new, is⟩ := each o op (by unfold alarming at alarm; split at alarm <;> simp_all)
-    refine apart q new ?_
-    rw [← (news.data q new).2, is]; exact eq
   · obtain ⟨target, later, q, new, is⟩ := each o inside alarm
     obtain ⟨wired, start, timed⟩ := news.new q new
     rw [← is]
@@ -300,11 +316,34 @@ theorem EndStarts.apart {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {s 
     {c : Board} {ms : List Begun} {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global} {last : U64}
     {mid out : Children} (T : EndStarts x y node a s i c ms q last mid out) (distinct : (s.generators.val.map (·.flow)).Nodup)
     {g : image.FlowGeneratorState} (sender : g ∈ s.generators.val) (idle : ms ≠ [] → Idle g) :
-    ∀ p ∈ ms.flatMap Begun.burst, p.flow.val ≠ g.flow.val := by
-  intro p inside eq
-  obtain ⟨_, _, g1, other, _, _, busy, flow, _⟩ := T.begins.windows p inside
-  obtain rfl := List.inj_on_of_nodup_map distinct other sender (flow.symm.trans (UScalar.eq_of_val_eq eq))
+    ∀ entry ∈ ms.flatMap Begun.armed, entry.1 ≠ g.flow.val := by
+  intro entry inside eq
+  obtain ⟨g1, other, flow, busy⟩ := T.begins.arms entry inside
+  obtain rfl := List.inj_on_of_nodup_map distinct other sender (UScalar.eq_of_val_eq (flow.symm.trans eq))
   exact busy (idle fun none' => by rw [none'] at inside; cases inside)
+
+/-- A TCP sender that has begun does not start again. If it has no timer, no timer of the starts is its own. -/
+theorem EndStarts.begun {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {s : image.HostState} {i : stage_index.HostStageSlot}
+    {c : Board} {ms : List Begun} {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global} {last : U64}
+    {mid out : Children} (T : EndStarts x y node a s i c ms q last mid out) (distinct : (s.generators.val.map (·.flow)).Nodup)
+    {g : image.FlowGeneratorState} {t : image.TcpGenerator} (sender : g ∈ s.generators.val) (kind : g.kind = .Tcp t)
+    (sent : ms ≠ [] → t.next_sequence.val ≠ 0 ∧ t.active_timer = none) : ∀ entry ∈ ms.flatMap Begun.armed, entry.1 ≠ g.flow.val := by
+  intro entry inside eq
+  obtain ⟨began, rests⟩ := sent fun none' => by rw [none'] at inside; cases inside
+  obtain ⟨p, here⟩ := List.mem_iff_getElem?.mp sender
+  have now := T.stays here kind began
+  have all := T.timers.mem_iff.mpr (List.mem_append_right _ inside)
+  obtain ⟨g1, other, shown⟩ := List.mem_filterMap.mp all
+  obtain ⟨timer, armed, rfl⟩ := Option.map_eq_some_iff.mp shown
+  have distinct : (c.senders.val.map (·.flow)).Nodup := by
+    have := congrArg (List.map Prod.fst) T.keeps.fixed
+    rw [List.map_map, List.map_map] at this
+    exact Eq.mpr (congrArg List.Nodup this) distinct
+  obtain rfl := List.inj_on_of_nodup_map distinct other (List.mem_of_getElem? now) (UScalar.eq_of_val_eq eq)
+  unfold armedOf at armed
+  rw [kind] at armed
+  simp only [rests, Option.map_none] at armed
+  cases armed
 
 /-- After the starts each flow has at most one timer. -/
 theorem EndStarts.sole {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {s : image.HostState} {i : stage_index.HostStageSlot}

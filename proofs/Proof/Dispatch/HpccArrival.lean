@@ -247,7 +247,7 @@ theorem hpcc_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
     F.released (fun news {_ _ _ _} _ => feedback_starts once armed kindN owner call (flow := g.flow.val)
       (by rw [listed.packet identity]; exact back) (by rw [listed.packet identity, flows]; rfl)
       (host_state mem kindN sync F.host) does (own ▸ T.begins) (by rw [state]; exact T.timers) (by rw [T.port]; exact news)
-      (by rw [state]; exact T.sole distinct1) (fun p inside => P.flow ▸ T.apart distinct1 mine (fun some' => (quits some').1) p inside)
+      (by rw [state]; exact T.sole distinct1) (fun entry inside => P.flow ▸ T.apart distinct1 mine (fun some' => (quits some').1) entry inside)
       others (fun seq => ?_) fun some' => new.trans (quits some').2)
     (by simp) (by simp) (by simp)
     (fun m declared p => ?_) ?_

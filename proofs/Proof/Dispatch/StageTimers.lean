@@ -187,6 +187,7 @@ theorem starting_effect {image : SimulationImage (family (Role Kept))} (armed : 
       | keep => subst eq; exact ⟨rfl, rfl⟩
       | stop => exact ⟨rfl, rfl⟩
       | renew _ _ _ => cases eq
+      | start _ _ _ => cases eq
     have silent : ops1.filter alarming = [] := by
       refine (List.map_eq_nil_iff (f := fun _ => ())).mp ?_
       rw [← (emits_rung (a := a) (seq := seq) (ops := ops1)).2 (fun _ => ()) (fun _ => ()) fun _ _ _ => rfl, facts.2]; rfl
