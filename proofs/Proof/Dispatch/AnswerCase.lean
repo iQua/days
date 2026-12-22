@@ -277,30 +277,32 @@ def wakes (a : Raw) : Option (image.PacketDescriptor × Bool) → List scalar.Ch
 
 /-- The data packet ended, and the host has no answer. -/
 theorem Taken.silent {x y : Rust} {slot : Nat} {packet : image.PacketDescriptor} {s s' : image.HostState} {a : Raw}
-    (T : Taken x y slot packet s s') (whole : x.local_node = none) (named : packet.id = a.payload)
+    {mark : Option stage_index.HostStageSlot} (T : Taken x y slot packet s s' mark) (whole : x.local_node = none) (named : packet.id = a.payload)
     (grows : s.next_payload_seq.val ≤ s'.next_payload_seq.val)
     (port : s'.queue = s.queue ∧ s'.in_service = s.in_service ∧ s'.departed_packets = s.departed_packets ∧
       s'.next_origin_seq = s.next_origin_seq) :
-    Answering x y slot a s s' none [] :=
+    Answering x y slot a s s' none [] mark :=
   ⟨T.host, T.hosts, T.indices, T.switches, T.whole.trans whole, T.net, T.ledger, T.flag, T.store, ⟨_, named ▸ T.ends, rfl⟩,
     (show s'.queue.contents = s.queue.contents by rw [port.1]), T.paths, grows, port.2.1, port.2.2.1, by rw [port.2.2.2]; rfl⟩
 
 /-- A row of the trace changes nothing that the run reads. -/
 theorem Taken.traced {x w : Rust} {slot : Nat} {packet : image.PacketDescriptor} {s s' : image.HostState}
-    (T : Taken x w slot packet s s') (trace) : Taken x { w with mechanism_transitions := trace } slot packet s s' :=
+    {mark : Option stage_index.HostStageSlot} (T : Taken x w slot packet s s' mark) (trace) :
+    Taken x { w with mechanism_transitions := trace } slot packet s s' mark :=
   ⟨T.host, T.hosts, T.indices, T.switches, T.whole, T.net, T.ledger, T.flag, T.timers, T.store, T.ends,
     T.paths.around rfl rfl rfl rfl rfl⟩
 
 /-- The data packet ended, and the answer joined the queue. -/
 theorem Taken.answers {x w y : Rust} {slot : Nat} {packet reply : image.PacketDescriptor}
-    {s s₁ s₂ s' : image.HostState} {a : Raw} {ready : Bool} (T : Taken x w slot packet s s₁)
+    {s s₁ s₂ s' : image.HostState} {a : Raw} {ready : Bool} {mark : Option stage_index.HostStageSlot}
+    (T : Taken x w slot packet s s₁ mark)
     (R : Replied w y slot a reply s₂ s')
     (whole : x.local_node = none) (named : packet.id = a.payload) (differs : reply.id.val ≠ packet.id.val)
     (grows : s.next_payload_seq.val ≤ s₁.next_payload_seq.val)
     (port : s₁.queue = s.queue ∧ s₁.in_service = s.in_service ∧ s₁.departed_packets = s.departed_packets ∧
       s₁.next_origin_seq = s.next_origin_seq)
     (cursor : s'.next_origin_seq.val = s₂.next_origin_seq.val + (wakes a (some (reply, ready))).length) :
-    s₂ = s₁ ∧ Answering x y slot a s s' (some reply) (wakes a (some (reply, ready))) := by
+    s₂ = s₁ ∧ Answering x y slot a s s' (some reply) (wakes a (some (reply, ready))) mark := by
   have at' : (states w.hosts)[slot]? = some s₁ := by
     rw [T.hosts, List.getElem?_set_self (List.getElem?_eq_some_iff.mp T.host).1]
   obtain rfl : s₂ = s₁ := Option.some.inj (R.host.symm.trans at')
@@ -340,13 +342,15 @@ theorem Taken.answers {x w y : Rust} {slot : Nat} {packet reply : image.PacketDe
   · rw [cursor, port.2.2.2]
 
 /-- **The plan of a receiver.** `state'` is the host's new private state, `wake` its new
-    ready bit and `out` the answer that it queues. With `echoes` the answer carries the CE bit. -/
+    ready bit and `out` the answer that it queues. With `echoes` the answer carries the CE bit.
+    `mark` is the new stage index of the host, if the call changed it. -/
 def settles (input : RoleState (family (Role Kept)) .host) (a : Raw) (state' : image.HostState) (wake : Bool)
-    (out : Option (image.PacketDescriptor × Bool)) (echoes : Bool := false) : Plan Kept :=
+    (out : Option (image.PacketDescriptor × Bool)) (echoes : Bool := false)
+    (mark : Option stage_index.HostStageSlot := none) : Plan Kept :=
   let p := input.privateState
   let l := line a.key.time_ns (input.serviceQueue, p.waiting) (out.map (·.1)).toList
   let new := (out.map (·.1)).toList.map (·.id.val)
-  { rest := { p.rest with state := state' }, wake := wake, waiting := l.2
+  { rest := { p.rest with state := state', index := reindex p.rest.index mark }, wake := wake, waiting := l.2
     join := ⟨false, new, [], if echoes then new else [], l.1⟩, ops := wakes a out }
 
 /-- **What the image says of the answers of a run.** A feedback packet starts at the declared
@@ -476,6 +480,7 @@ theorem replying
     {x shown : Rust} {before : MachineState (family (Role Kept))} {n : RustTime.image.NodeDescriptor} {a : Raw}
     {old children blank : Children} {s s' : RustTime.image.HostState} {out : Option (RustTime.image.PacketDescriptor × Bool)}
     {packet : RustTime.image.PacketDescriptor} {f : RustTime.image.FlowDescriptor} {echoes : Bool}
+    {mark : Option stage_index.HostStageSlot}
     (sync : Synced image (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
       x before) (wf : MachineWellFormed image before)
     (live : IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) before.pending)
@@ -483,7 +488,7 @@ theorem replying
     (shape : handler arm = (.host, .remoteArrival))
     (role : handler arm = ((descriptor n).kind, kind a.kind))
     (ran : d.ops.dispatch_into x n arm a old = ok (.Ok (), shown, children))
-    (F : Answering x shown n.state_slot.val a s s' (out.map (·.1)) (wakes a out)) (empty : blank.val = [])
+    (F : Answering x shown n.state_slot.val a s s' (out.map (·.1)) (wakes a out) mark) (empty : blank.val = [])
     (sends : Sends a s.next_origin_seq s'.next_origin_seq blank children out)
     (other : (image.packetIdentity a.payload.val).kind ≠ .feedback)
     (target : flowOf x.image packet.flow = some f) (here : a.target = f.target)
@@ -492,9 +497,10 @@ theorem replying
     (does :
       let input := decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
         (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)
-      replies .host input a (settles input a (erase s') s'.tx_ready_pending out echoes) none)
+      replies .host input a (settles input a (erase s') s'.tx_ready_pending out echoes mark) none)
     (echo : echoes = true → fix.marks a = packet.ecn_marked ∧ (image.packetIdentity a.payload.val).kind = .data ∧
-      (image.packetIdentity a.payload.val).flow = packet.flow.val := by simp) :
+      (image.packetIdentity a.payload.val).flow = packet.flow.val := by simp)
+    (finds : tableAt (reindexed x.hosts n.state_slot.val mark) n.state_slot.val = tableAt (indices x.hosts) n.state_slot.val := by rfl) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   have there := sync.valid.2.2.2.2.2.2.2.2.2
@@ -553,14 +559,15 @@ theorem replying
         rw [show (states x.hosts)[(descriptor n).stateSlot]? = some s from F.host] at none'
         exact none'
       · rfl
-  have rest : (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s').rest =
-      { (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest with state := erase s' } := by
-    simp only [row, records, hears.senders]
+  have rest : (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s').rest =
+      { (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest with
+        state := erase s', index := reindex (indices x.hosts)[n.state_slot.val]? mark } := by
+    simp only [row, records, hears.senders, reindexed_at]
   obtain ⟨rows, batch, wires, rings⟩ := rows_of F.cursor sends
   refine answering (SPRAY := SPRAY) (reply := out.map (·.1)) (ops := wakes a out) (echoes := echoes) (rows := rows)
     (req := none) (timer := none) owned ids distinct run given buf held rest' sync wf live mem owner shape role ran F empty
     batch wires (fun row inside => ⟨(rings row inside).1, (rings row inside).2.1, .inl (rings row inside).2.2⟩)
-    (Reception.renewed (still.image.symm ▸ hears)) trivial (by rw [timers]; simp) (fun silent _ => data_effect other silent) minted ?_ ?_
+    (Reception.renewed (still.image.symm ▸ hears) finds) trivial (by rw [timers]; simp) (fun silent _ => data_effect other silent) minted ?_ ?_
     (fun m _ p => .inl (held_host F.host F.hosts F.switches.1 fun _ _ => by rw [pfc])) ?_
   · intro r is
     obtain ⟨q, isOut, rfl⟩ := Option.map_eq_some_iff.mp is
@@ -591,9 +598,9 @@ theorem replying
     have eq : ({ rest := N.rest, wake := N.wake, waiting := l.2
                  join := ⟨false, new, [], if echoes then new else [], l.1⟩, ops := wakes a out } : Plan Kept) =
         settles (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a (erase s')
-          s'.tx_ready_pending out echoes := by
+          s'.tx_ready_pending out echoes mark := by
       change ({ rest := N.rest, .. } : Plan Kept) = _
-      rw [show N.rest = { R.rest with state := erase s' } from rest]
+      rw [show N.rest = { R.rest with state := erase s', index := reindex (indices x.hosts)[n.state_slot.val]? mark } from rest]
       rfl
     exact Eq.mpr (congrArg (fun plan => replies .host _ a plan none) eq) does
 
@@ -613,6 +620,7 @@ theorem answered {S : Bool}
     {x w shown : Rust} {before : MachineState (family (Role Kept))} {n : RustTime.image.NodeDescriptor} {a : Raw}
     {old children blank : Children} {s s₁ : RustTime.image.HostState} {packet reply : RustTime.image.PacketDescriptor}
     {ready echoes : Bool} {echoed : Option U32} {f : RustTime.image.FlowDescriptor}
+    {mark : Option stage_index.HostStageSlot}
     (sync : Synced image (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
       x before) (wf : MachineWellFormed image before)
     (live : IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) before.pending)
@@ -621,7 +629,7 @@ theorem answered {S : Bool}
     (role : handler arm = ((descriptor n).kind, kind a.kind))
     (ran : d.ops.dispatch_into x n arm a old = ok (.Ok (), shown, children))
     (own : n.id = a.target) (call : a.kind = .RemoteArrival) (whole : x.local_node = none)
-    (T : Taken x w n.state_slot.val packet s s₁)
+    (T : Taken x w n.state_slot.val packet s s₁ mark)
     (sent : scalar.host.TransitionState.send_reply S w n a reply echoed ready blank = ok (.Ok (), shown, children))
     (empty : blank.val = []) (other : (image.packetIdentity a.payload.val).kind ≠ .feedback)
     (target : flowOf x.image packet.flow = some f) (here : n.id = f.target) (named : packet.id = a.payload)
@@ -632,9 +640,10 @@ theorem answered {S : Bool}
     (does : ∀ s', s' = { s₁ with queue := s'.queue, next_origin_seq := s'.next_origin_seq } →
       let input := decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
         (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)
-      replies .host input a (settles input a (erase s') s'.tx_ready_pending (some (reply, ready)) echoes) none)
+      replies .host input a (settles input a (erase s') s'.tx_ready_pending (some (reply, ready)) echoes mark) none)
     (echo : echoes = true → fix.marks a = packet.ecn_marked ∧ (image.packetIdentity a.payload.val).kind = .data ∧
-      (image.packetIdentity a.payload.val).flow = packet.flow.val := by simp) :
+      (image.packetIdentity a.payload.val).flow = packet.flow.val := by simp)
+    (finds : tableAt (reindexed x.hosts n.state_slot.val mark) n.state_slot.val = tableAt (indices x.hosts) n.state_slot.val := by rfl) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   have there := sync.valid.2.2.2.2.2.2.2.2.2
@@ -662,7 +671,7 @@ theorem answered {S : Bool}
   refine replying (SPRAY := SPRAY) (out := some (reply, ready)) (s' := s') owned ids distinct listed returns sized run given buf
     held rest' sync wf live mem owner shape role ran F empty ?_ other target (own ▸ here) (by rw [row]; exact ⟨hears.1, hears.2, hears.3, hears.4, hears.5⟩)
     (by rw [row]; exact pfc) (R.aside.2.2.2.2.2.2.1.trans T.timers)
-    (fun r is => by cases is; exact ⟨M.id, by rw [row]; exact M.counter, M.mark, M.kind, M.flow⟩) (does s' row) echo
+    (fun r is => by cases is; exact ⟨M.id, by rw [row]; exact M.counter, M.mark, M.kind, M.flow⟩) (does s' row) echo finds
   cases ready with
   | false => exact sends.2
   | true => exact sends

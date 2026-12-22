@@ -210,7 +210,7 @@ theorem roce_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
   have ends : scalar.host.TransitionState.deliver false { x with hosts := hs } node.id a packet .Delivered =
       ok (.Ok (), w) := eq ▸ ends
   rw [pfc] at state
-  have T := (quiet store (.inl rfl) host ⟨hs, x.spray, x.mechanism_transitions, rfl⟩ kept state (.of rfl rfl) ends).traced trace
+  have T := (quiet (mark := none) store (.inl rfl) host ⟨hs, x.spray, x.mechanism_transitions, rfl⟩ kept state (.of rfl rfl) ends).traced trace
   have facts := And.intro found (And.intro at' (And.intro (Arrival.node_count convert read) (And.intro arrive respond)))
   cases answer with
   | none =>
