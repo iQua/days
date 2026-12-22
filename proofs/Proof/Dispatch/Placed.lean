@@ -723,6 +723,39 @@ theorem by_packet_loop (events : Slice Ev) (n : Nat) : ∀ {i : Usize} {m out : 
       cases same run
       rwa [List.take_of_length_le past] at grouped
 
+/-- **No `TxReady` is pending at the start.** A checkpoint is taken after the events of its instant. -/
+theorem by_packet_quiet (events : Slice Ev) (n : Nat) : ∀ {i : Usize} {m out : Names}, events.val.length - i.val = n →
+    validate.placement.by_packet_loop events m i = ok (.Ok out) → ∀ e ∈ events.val.drop i.val, e.kind ≠ .TxReady := by
+  induction n using Nat.strong_induction_on with
+  | _ n ih =>
+    intro i m out size run
+    unfold validate.placement.by_packet_loop at run
+    dsimp only at run
+    split at run
+    next less =>
+      obtain ⟨e, at', run⟩ := bound run
+      obtain ⟨inside, here⟩ := List.getElem?_eq_some_iff.mp (slice_at at')
+      obtain ⟨b, test, run⟩ := bound run
+      cases b with
+      | true => simp only [ite_true] at run; cases same run
+      | false =>
+        simp only [Bool.false_eq_true, ite_false] at run
+        obtain ⟨⟨_, _⟩, _, run⟩ := bound run
+        obtain ⟨⟨_, _⟩, _, run⟩ := bound run
+        obtain ⟨_, _, run⟩ := bound run
+        obtain ⟨j, step, run⟩ := bound run
+        have step := next step
+        rw [List.drop_eq_getElem_cons inside, here]
+        intro a mem
+        rcases List.mem_cons.mp mem with rfl | mem
+        · intro is
+          rw [is] at test
+          simp [event.EventKind.Insts.CoreCmpPartialEqEventKind.eq] at test
+        · exact ih _ (by omega) rfl run a (step ▸ mem)
+    next more =>
+      have past : events.val.length ≤ i.val := by simpa [Slice.len] using more
+      rw [List.drop_eq_nil_of_le past]; simp
+
 section Accepts
 
 variable {T0 T1 : Type} {segment : core.ops.function.Fn T0 event.PayloadId Bool}
@@ -853,6 +886,7 @@ structure Single (siblings : core.ops.function.Fn T1 (Ev × Ev) Bool) (s1 : T1) 
     b.kind = .PacingTimer ∨ b.kind = .RetransmissionTimeout
   siblings : ∀ a ∈ events, ∀ b ∈ events, a.kind = .TxComplete → b.kind = .RemoteArrival →
     a.payload.val = b.payload.val → siblings.call s1 (a, b) = ok true
+  quiet : ∀ a ∈ events, a.kind ≠ .TxReady
 
 theorem Kept.one {done : List Ev} {P : Ev → Prop} {one two : Option Usize} (kept : Kept done P one two)
     (single : one = none ∨ two = none) {i : Nat} {e : Ev} (at' : done[i]? = some e) (holds : P e) :
@@ -867,11 +901,11 @@ theorem positions (run : validate.placement.positions segment siblings events s0
   obtain ⟨c, branch, run⟩ := bound run
   rcases carried branch with ⟨m, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
   swap; · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-  have grouped : Grouped events.val m := by
+  have ⟨grouped, quiet⟩ : Grouped events.val m ∧ ∀ e ∈ events.val, e.kind ≠ .TxReady := by
     unfold validate.placement.by_packet at group
     obtain ⟨m0, new, group⟩ := bound group
     cases same new
-    exact by_packet_loop events _ rfl ⟨by simp, by simp, by simp⟩ group
+    exact ⟨by_packet_loop events _ rfl ⟨by simp, by simp, by simp⟩ group, by simpa using by_packet_quiet events _ rfl group⟩
   obtain ⟨rest, whole, run⟩ := bound run
   have all : ∀ x ∈ m.entries, x ∈ rest.rest := by
     unfold alloc.collections.btree.map.BTreeMap.range at whole
@@ -886,7 +920,7 @@ theorem positions (run : validate.placement.positions segment siblings events s0
     intro a mem
     obtain ⟨x, inside, eq⟩ := grouped.covers a mem
     exact ⟨x.2, eq ▸ grouped.sums x inside, accepts x (all x inside)⟩
-  refine ⟨?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, quiet⟩
   · intro k known a ma b mb ka kb same'
     obtain ⟨n, sums, fine⟩ := record a ma
     obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem ma

@@ -71,6 +71,27 @@ theorem _root_.DispatchProof.Model.Completes.keeps
     rcases came with kind | kind <;> rw [(child c mem).1] at kind <;> cases kind
   · rintro c mem _ _ (⟨kind, _⟩ | ⟨kind | kind, _⟩) <;> rw [(child c mem).1] at kind <;> cases kind
 
+/-- **A completion keeps `Resides`**: it changes no queue, and it plans nothing but a wake that is due now. -/
+theorem _root_.DispatchProof.Model.Completes.resides {X T V W : Type} {reads : Reads (family R) X T V W} {x y : X}
+    (call : Completes image disc h n a mark (s.localState n) seq rows req r)
+    (same : ∀ p, reads.content y p = reads.content x p)
+    (logs : reads.once x → (∀ p, reads.listed x p → Below image reads.counter s p) →
+      reads.once y ∧ ∀ p, reads.listed y p → reads.listed x p ∨ p ∈ r.nextState.serviceQueue) :
+    Resides image reads x y s n (wire a mark) r := by
+  obtain ⟨done, queue, _, free, _, child⟩ := call.shape
+  have done : (wire a mark).kind = .txComplete := congrArg kind done
+  refine
+    { waits := fun all p waits => same p ▸ all p (queue ▸ waits), ends := fun p came now => ?_
+      serves := fun p now => ?_, pairs := fun c mem is => ?_, wakes := fun c mem _ => (child c mem).2.2, logs := logs }
+  · rcases came with waits | ⟨(is | is) | books, _⟩ | gone
+    · exact .inl (queue ▸ waits)
+    · rw [done] at is; cases is
+    · rw [done] at is; cases is
+    · have := books.1; rw [done] at this; cases this
+    · exact absurd ((same p).trans gone) now
+  · rw [free] at now; cases now
+  · rw [(child c mem).1] at is; cases is
+
 /-- **A completion keeps `OnCourse`.** -/
 theorem _root_.DispatchProof.Model.Completes.travels (course : Course)
     (call : Completes image disc h n a mark (s.localState n) seq rows req r) :
@@ -213,7 +234,7 @@ theorem Released.others (real : Real (storage sentBits hosts) x) (j : NodeKind) 
 
 /-- **`Real` survives a completion.** -/
 theorem Released.real (real : Real (storage sentBits hosts) x) : Real (storage sentBits hosts) y := by
-  refine ⟨E.whole.trans real.whole, E.single, E.store, ?_, ?_⟩
+  refine ⟨E.whole.trans real.whole, E.single, E.store, ?_, ?_, ?_⟩
   · intro p e' stored
     have count := countP_replaced (P := fun r : Row (Role H k) => decide (r.busy = some p))
       (b := N) E.old
@@ -235,6 +256,7 @@ theorem Released.real (real : Real (storage sentBits hosts) x) : Real (storage s
         simp only; omega
     · simp only [here, ite_false] at stored
       have := real.counted _ e' stored
+      rw [if_neg (Ne.symm here)] at total
       omega
   · intro p e' stored gone j r mem
     rw [E.table] at stored
@@ -254,6 +276,20 @@ theorem Released.real (real : Real (storage sentBits hosts) x) : Real (storage s
       · rw [E.queue]
         exact real.idle p e0 stored0 gone0 j _ (List.mem_of_getElem? E.old)
     · exact real.idle p e0 stored0 gone0 j r (E.kinds j kinds ▸ mem)
+  · intro p e' stored gone
+    rw [E.table] at stored
+    by_cases here : p = a.payload.val
+    · subst here
+      simp only [ite_true] at stored
+      split at stored
+      · cases stored
+      · rename_i more
+        obtain rfl := Option.some.inj stored
+        have := real.leaves _ e E.stored gone
+        have : e.resident.transmitters ≠ 1 := fun one => more ⟨one, gone⟩
+        simp only; omega
+    · simp only [here, ite_false] at stored
+      exact real.leaves p e' stored gone
 
 end Rows
 
@@ -467,9 +503,10 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
           (fun c inside timer => by
             have idle := (body.shape.2.2.2.2.2 c inside).1
             rw [timer.1] at idle; cases idle)
-          fun c inside kind => by
+          (fun c inside kind => by
             have idle := (body.shape.2.2.2.2.2 c inside).1
-            rw [kind] at idle; cases idle) moves⟩
+            rw [kind] at idle; cases idle)
+          mem (body.resides (reads := reads SPRAY net fits payloads) (x := x) (y := y) fun p => congrFun E.content p)) moves⟩
     · exact sound.step wf.1 ids mem live.1 owner
         (Completes.effects oracle body before).wire body.keeps
     · exact ticking.step wf.1 mem live.1 (least_first live)

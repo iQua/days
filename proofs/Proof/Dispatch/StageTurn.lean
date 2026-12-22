@@ -238,7 +238,7 @@ structure StageTicked (SPRAY message : Bool) (x y z : Rust) (node : image.NodeDe
     (message = true → ∃ c, g.kind = .Constant c ∧ way = c.first_departure_ns)
   keeps : Keeps' s.roce_selective (boardOf x s i noCauses) c
   begins : AllBegin x.image node.id a.key.time_ns s.generators.val s.next_payload_seq ms c.next
-  notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments
+  notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments (ms.flatMap Begun.burst)
   /-- With spraying each segment gets its path. -/
   row : Rewritten x y node.state_slot.val (c.host s q last) { i with index := c.index } (drawing SPRAY (ms.flatMap Begun.burst))
     (ms.flatMap Begun.burst)

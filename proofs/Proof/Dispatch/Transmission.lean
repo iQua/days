@@ -45,6 +45,7 @@ structure Transmission (links : Slice image.LinkDescriptor) (path : List event.L
   hop : ∃ front back, Route.lps links path terminal = front ++ completion.target :: arrival.target :: back
   origin : completion.target = arrival.key.origin_node
   order : completion.key.origin_seq.val + 1 = arrival.key.origin_seq.val
+  later : completion.key.time_ns.val ≤ arrival.key.time_ns.val
 
 theorem leaving_loop {source : event.NodeId} {found : Usize} (n : Nat) : ∀ {step : Usize},
     path.val.length - step.val = n → validate.placement.leaving_loop links path source step = ok (some found) →
@@ -122,17 +123,18 @@ theorem one_transmission
     | false => simp at run
     | true =>
     simp only [ite_true] at run
-    obtain ⟨b, _, run⟩ := bound run
+    obtain ⟨b, takes, run⟩ := bound run
     cases b with
     | false => simp at run
     | true =>
     simp only [ite_true] at run
+    have takes := adds takes
     have head := Route.direct leads
     obtain ⟨back, rest⟩ : ∃ back, Route.lps links (path.val.drop (step.val + 1)) terminal = target :: back := by
       cases tail : Route.lps links (path.val.drop (step.val + 1)) terminal with
       | nil => simp [tail] at head
       | cons t back => rw [tail] at head; exact ⟨back, by rw [Option.some.inj head]⟩
-    exact ⟨⟨_, back, by rw [leaving first, rest, same_id two]⟩, same_id one, by simpa using adds run⟩
+    exact ⟨⟨_, back, by rw [leaving first, rest, same_id two]⟩, same_id one, by simpa using adds run, by omega⟩
 
 /-- **The arrival is after the completing LP on the packet's course**, if the course is the
     path that the check was given. -/

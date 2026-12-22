@@ -208,8 +208,14 @@ theorem Starts.real (h : Starts im mode x) (one : OneQueue im) : Real (store bit
     replace here : Start.packets x p = some e := here
     rw [h.table] at here
     obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp here
-    simp only [serving, hostCount, switchCount, List.map_append, List.count_append, le_refl]
+    simp only [serving, hostCount, switchCount, List.map_append, List.count_append]
   idle := by
+    intro p e here gone
+    replace here : Start.packets x p = some e := here
+    rw [h.table] at here
+    obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp here
+    cases gone
+  leaves := by
     intro p e here gone
     replace here : Start.packets x p = some e := here
     rw [h.table] at here

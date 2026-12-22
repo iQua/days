@@ -123,7 +123,7 @@ theorem landed {x x1 y : Rust} {m : StoreSpec.Map (StoreSpec.Entry image.PacketD
     (all : c.port.queue = line a.key.time_ns b.port.queue (ms.flatMap Begun.burst)) (begins : AllBegin x.image node a.key.time_ns b.senders.val s1.next_payload_seq ms c.next)
     (R2 : Rewritten x1 y slot (c.host s1 q last) { i1 with index := c.index } lot joins)
     (port2 : c.port = TcpBurst.portOf (sends s1) y (c.host s1 q last))
-    (H2 : Holds' x1 y a (ms.flatMap Begun.made)) (N : TcpBurst.Notes s1.generators.val x1.tcp_sent_segments y.tcp_sent_segments) :
+    (H2 : Holds' x1 y a (ms.flatMap Begun.made)) (N : TcpBurst.Notes s1.generators.val x1.tcp_sent_segments y.tcp_sent_segments (ms.flatMap Begun.burst)) :
     Landed x y slot a s (c.host s1 q last) (ps ++ ms.flatMap Begun.burst) (ms.filterMap Begun.packet) (some { i1 with index := c.index }) rs := by
   have R := R1.trans R2.moved
   obtain ⟨o1, o2, o3, o4, o5, o7⟩ := R.others

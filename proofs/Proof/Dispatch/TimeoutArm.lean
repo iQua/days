@@ -251,7 +251,7 @@ theorem SameRun.real {x z : Rust} (same : SameRun sentBits x z) (real : Real (ho
     intro k; cases k with
     | host => exact rows
     | switch => rfl
-  refine ⟨real.whole, real.single, real.store, fun p e stored => ?_, fun p e stored gone k r mem => ?_⟩
+  refine ⟨real.whole, real.single, real.store, fun p e stored => ?_, fun p e stored gone k r mem => ?_, real.leaves⟩
   · have := real.counted p e stored
     simp only [serving, all] at this ⊢
     exact this

@@ -175,6 +175,7 @@ structure Outcome (SPRAY : Bool) (brings : Raw → image.PacketDescriptor → Pr
   logs : ∀ g t, s.generators.val[position.val]? = some g → g.flow = packet.flow → g.kind = .Tcp t →
     Counted s.roce_selective g' → fixedOf g' = fixedOf g → (Idle g → note.request = none) →
     TcpLedger.Logs s x.tcp_sent_segments y.tcp_sent_segments ps
+  adds : TcpLedger.Adds x.tcp_sent_segments y.tcp_sent_segments ps
   minted : ∀ p ∈ ps, p.id.val % x.image.nodes.val.length = a.target.val ∧
     s.next_payload_seq.val ≤ p.id.val / x.image.nodes.val.length ∧
     p.id.val / x.image.nodes.val.length < s'.next_payload_seq.val
@@ -201,6 +202,12 @@ theorem Cleared.within {l l' : TcpLedger.Table} {flow f : event.FlowId} {k : Opt
   cases k with
   | none => obtain rfl : l' = l := cleared; exact old
   | some k => exact TcpLedger.acknowledged_within old cleared
+
+theorem Cleared.adds {l l' : TcpLedger.Table} {flow : event.FlowId} {k : Option U64} (cleared : Cleared l l' flow k) :
+    TcpLedger.Adds l l' [] := by
+  cases k with
+  | none => obtain rfl : l' = l := cleared; exact .refl _ _
+  | some k => exact TcpLedger.acknowledged_adds cleared
 
 /-- **The shipped handler takes the step `Credits`.** Three premises hold in a run: a new id is
     not the one of the arriving packet (`differs`), the end of that packet changes no waiting packet
@@ -247,6 +254,7 @@ theorem advanced {SPRAY : Bool} {brings : Raw → image.PacketDescriptor → Pro
         plans := .inl ⟨asks, rfl, rfl⟩
         logs := fun g t at' flow kind _ _ _ within => .inr ⟨_, g, t, at', kind, flow ▸ aside, sorted',
           cleared.within (within _ g t at' kind), by simp⟩
+        adds := cleared.adds
         minted := by simp
         step := .rests hears asks }
   | some r =>
@@ -326,6 +334,10 @@ theorem advanced {SPRAY : Bool} {brings : Raw → image.PacketDescriptor → Pro
             TcpLedger.recorded_within old (fun p mem => new p (by simpa [alloc.vec.Vec.deref] using mem)) records,
             fun p mem => ⟨(fromFlow p mem).1.trans flow.symm, new p mem,
               fun idle => by have := silent idle; rw [asks] at this; cases this⟩⟩
+        adds := by rw [segments]; exact cleared.adds.trans (by
+          have fresh := TcpLedger.recorded_adds records
+          rw [show plan.packets.deref.val = plan.packets.val from by simp [alloc.vec.Vec.deref]] at fresh
+          exact fresh)
         minted := minted
         step := ?_ }
     · refine A.hosts.trans ?_

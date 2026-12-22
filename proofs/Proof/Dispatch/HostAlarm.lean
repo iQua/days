@@ -170,7 +170,7 @@ theorem Rung.real (E : Rung sentBits x y slot a R N ops seq before out) (real : 
   have table : packets y = packets x := by funext p; simp only [packets, E.stored]
   have busy : N.busy = R.busy := by rw [E.same]
   have queue : N.queue = R.queue := by rw [E.same]
-  refine ⟨E.whole.trans real.whole, E.single, E.stored ▸ real.store, ?_, ?_⟩
+  refine ⟨E.whole.trans real.whole, E.single, E.stored ▸ real.store, ?_, ?_, fun p e stored => real.leaves p e (table ▸ stored)⟩
   · intro p e stored
     have count := countP_replaced (P := fun r : Row (Role Kept .host) => decide (r.busy = some p))
       (b := N) E.old
@@ -301,6 +301,8 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
         exact .inl token
     have same : packets y = packets x := by simp only [packets, E.stored]
     have paths : KeepsPaths x y := .of E.net E.choices
+    have shown : ∀ p, SwitchArm.content y p = SwitchArm.content x p := fun p => by simp only [SwitchArm.content, same]
+    have silentKind : (project marks a).kind = .retransmissionTimeout := by change kind a.kind = _; rw [due]; rfl
     have stored : Stores image (reads SPRAY net fits payloads) x y before mid (project marks a) result :=
       { grows := grows
         kept := fun p t there => .inl (by
@@ -320,7 +322,26 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
         carries := fun c inside books => by
           obtain ⟨i, _, rfl⟩ := List.mem_mapIdx.mp inside
           exact absurd books.2 (not_deferred token)
-        flies := fun c inside kind => absurd (.inl kind) (packetless c inside).1 }
+        flies := fun c inside kind => absurd (.inl kind) (packetless c inside).1
+        resides := fun _ =>
+          { waits := fun all p waits => by
+              change SwitchArm.content y p ≠ none
+              rw [shown p]; exact all p (body.still.1 ▸ waits)
+            ends := fun p came now => by
+              have now : SwitchArm.content y p ≠ none := now
+              rw [shown p] at now
+              rcases came with waits | ⟨kind' | books, _⟩ | gone
+              · exact .inl (body.still.1.symm ▸ waits)
+              · have := silentKind
+                rcases kind' with kind' | kind' <;> rw [this] at kind' <;> cases kind'
+              · exact absurd (silentKind.symm.trans books.1) (by decide)
+              · exact absurd gone now
+            serves := fun p now => .inl ⟨body.still.2.1 ▸ now, fun done => absurd (silentKind.symm.trans done.1) (by decide)⟩
+            pairs := fun c inside done => absurd done (packetless c inside).2
+            wakes := fun c inside wake => by rcases (body.children c inside).1 with k | k <;> rw [wake] at k <;> cases k
+            logs := logs_kept (r := result) (SPRAY := SPRAY) (net := net) (fits := fits) mem E.calm.ledger fun p t there => .inl (by
+              change (packets y p).map _ = _ at there
+              rw [same] at there; exact there) } }
     rw [rest']
     refine ⟨stateN.range range, E.real real, ?_, ?_, on', ?_, issued', lining.step trivial,
       stays body (start.trans (congrFun sync.cursor id)) grown marked'

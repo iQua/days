@@ -19,7 +19,7 @@ structure Ended (image : SimulationImage (family (Role H))) (before : MachineSta
   /-- A packet that is still stored is the same packet with the same transmissions. -/
   kept : ∀ q e', m q = some e' → ∃ e, packets x q = some e ∧ e'.descriptor = e.descriptor ∧
     e'.sourceTime = e.sourceTime ∧ e'.resident.transmitters = e.resident.transmitters ∧
-    (e'.resident.terminal = true → e.resident.terminal = true ∨ q = p)
+    (e'.resident.terminal = true → e.resident.terminal = true ∨ q = p ∧ 0 < e'.resident.transmitters)
   /-- Its entry as an LP decodes it stays, or no LP holds it. -/
   moved : ∀ q, (m q).map resident = (packets x q).map resident ∨
     ∀ n ∈ image.nodes, q ∉ (before.localState n).wireCopies
@@ -49,9 +49,12 @@ theorem ended {S : Storage Rust (Role H)} {image : SimulationImage (family (Role
     · subst eq
       split at now
       · simp [StoreSpec.Map.erase] at now
-      · simp only [StoreSpec.Map.put, if_true, Option.some.injEq] at now
+      · rename_i kept
+        simp only [StoreSpec.Map.put, if_true, Option.some.injEq] at now
         subst now
-        exact ⟨r, old, rfl, rfl, rfl, fun _ => .inr rfl⟩
+        refine ⟨r, old, rfl, rfl, rfl, fun _ => .inr ⟨rfl, Nat.pos_of_ne_zero fun free => kept ?_⟩⟩
+        have free : r.resident.transmitters = 0 := free
+        simp [QueueSpec.Resident.released, QueueSpec.Resident.drop, free]
     · have now : packets x q = some e' := by
         split at now <;> simpa [StoreSpec.Map.erase, StoreSpec.Map.put, eq] using now
       exact ⟨e', now, rfl, rfl, rfl, .inl⟩

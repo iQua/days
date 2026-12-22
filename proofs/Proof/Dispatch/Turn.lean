@@ -61,7 +61,7 @@ inductive Fate (x y : Rust) (a : Raw) (again : Prop) : Option image.PacketDescri
       Fate x y a again (some e.descriptor)
   | ended {e} (stored : packets x a.payload.val = some e) (carried : Deferred (kindOf e.descriptor.kind))
       (now : ∀ e', packets y a.payload.val = some e' → e'.descriptor = e.descriptor ∧
-        e'.resident.transmitters = e.resident.transmitters) (free : ¬again) : Fate x y a again none
+        e'.resident.transmitters = e.resident.transmitters ∧ 0 < e'.resident.transmitters) (free : ¬again) : Fate x y a again none
 
 /-- **What a tick may send** if `own` joins the queue: a wake, a retransmission timer, or a
     pacing timer. That timer carries a new packet, the event's packet once more, or the `token`
@@ -80,13 +80,13 @@ def TickSends (x : Rust) (a : Raw) (own : Option image.PacketDescriptor) (later 
 structure Wrote (x y : Rust) (h : image.HostState) (b : Born) : Prop where
   flag : y.has_selective_roce = x.has_selective_roce
   form : tabled y.hosts = tabled x.hosts
-  notes : TcpBurst.Notes h.generators.val x.tcp_sent_segments y.tcp_sent_segments
+  notes : TcpBurst.Notes h.generators.val x.tcp_sent_segments y.tcp_sent_segments b.fresh
   segments : (y.tcp_sent_segments.entries.filter fun s => sends h s.1) = b.segments
 
 /-- A tick that sends no TCP segment. -/
 theorem Calm.wrote {x y : Rust} {h : image.HostState} {b : Born} (calm : Calm x y)
     (stay : (x.tcp_sent_segments.entries.filter fun s => sends h s.1) = b.segments) : Wrote x y h b :=
-  ⟨calm.flag, calm.form, by rw [calm.ledger]; exact .refl _ _, by rw [calm.ledger]; exact stay⟩
+  ⟨calm.flag, calm.form, by rw [calm.ledger]; exact .refl _ _ _, by rw [calm.ledger]; exact stay⟩
 
 /-- **What the shipped code leaves**: the host `h` at `slot` becomes `h'`, and its sender
     makes `b`. -/
@@ -235,7 +235,7 @@ theorem Turn.seats (E : Turn SPRAY x y slot a h h' own b before out mark token g
     dsimp only
     rw [← queue, ← cursor, ← busy, ← sent, ← departed]
   · obtain ⟨d, time, at', _, _, _, _, plain⟩ := E.enters p mem
-    exact ⟨_, at', by rw [plain]; simp [takes], rfl⟩
+    exact ⟨_, at', by rw [plain]; simp [takes], rfl, rfl⟩
   · by_cases eq : p = a.payload.val
     · subst eq
       cases fate with
@@ -245,7 +245,7 @@ theorem Turn.seats (E : Turn SPRAY x y slot a h h' own b before out mark token g
         exact ⟨_, stored, .refl _, rfl, rfl⟩
       | ended stored _ after =>
         obtain ⟨descriptor, count⟩ := after _ now
-        exact ⟨_, stored, descriptor ▸ .refl _, by rw [descriptor], count⟩
+        exact ⟨_, stored, descriptor ▸ .refl _, by rw [descriptor], count.1⟩
     · exact ⟨e', (E.kept p old eq).symm.trans now, .refl _, rfl, rfl⟩
 
 /-- **Where the packet of a timer leaves to.** It is a stage message, and it goes to another LP of its course, over a channel of its
@@ -451,9 +451,9 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
         | queued stored data now =>
           obtain rfl := Option.some.inj (now.symm.trans at')
           exact .inl ⟨_, stored, gone⟩
-        | ended stored carried =>
+        | ended stored carried now =>
           have away := nowhere (books_of stored carried)
-          refine .inr ⟨fun waits => ?_, fun m declared waits => away m declared (List.mem_append_left _ waits)⟩
+          refine .inr ⟨fun waits => ?_, fun m declared waits => away m declared (List.mem_append_left _ waits), (now f at').2.2⟩
           rcases List.mem_append.mp (perm.mem_iff.mp waits) with waits | new
           · have := away _ mem
             rw [here] at this

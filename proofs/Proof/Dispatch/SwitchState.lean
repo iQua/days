@@ -197,14 +197,16 @@ def serving (S : Storage Rust (Role H)) (x : Rust) (p : Nat) : Nat :=
 
 /-- **What `TransitionState::new` establishes and every arm keeps.** All LPs
     share one packet table, and a completion may drop a terminal packet from
-    it. `idle` says that no other LP still decodes that packet. -/
+    it. `idle` says that no other LP still decodes that packet, and `leaves` that a
+    terminal packet stays only as long as an LP transmits it. -/
 structure Real (S : Storage Rust (Role H)) (x : Rust) : Prop where
   whole : x.local_node = none
   single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1
   store : StoreProof.StoreInv StoreProof.payloadOf x.packets
-  counted : ∀ p e, packets x p = some e → serving S x p ≤ e.resident.transmitters
+  counted : ∀ p e, packets x p = some e → serving S x p = e.resident.transmitters
   idle : ∀ p e, packets x p = some e → e.resident.terminal = true →
     ∀ k, ∀ r ∈ S.rows x k, p ∉ r.queue
+  leaves : ∀ p e, packets x p = some e → e.resident.terminal = true → 0 < e.resident.transmitters
 
 /-- `index_mut` reads one slot and writes back that slot. -/
 theorem taken {α : Type} {v : alloc.vec.Vec α} {i : Usize} {a : α} {back : α → alloc.vec.Vec α}

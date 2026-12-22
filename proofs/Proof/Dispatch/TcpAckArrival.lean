@@ -334,10 +334,10 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
   have before' : armedOf s.roce_selective g = t0.active_timer.map shown' := by unfold armedOf; rw [kind0]; rfl
   have after' : armedOf s.roce_selective g2 = t2.active_timer.map shown' := by unfold armedOf; rw [kind2]; rfl
   have logs := O.logs g t0 C.generator mine kind0 counted1 fixed1 fun idle => (H.idle counts idle).2
-  have notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y1.tcp_sent_segments :=
+  have notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y1.tcp_sent_segments ps :=
     logs.notes still.sent.order (fun j g t at' kind => still.sent.mine still
       (show (senders x)[n.state_slot.val]? = some s.generators.val by unfold senders; rw [List.getElem?_map, hostX]; rfl) at' kind)
-      fun at' at'' flow => (OneSender.still begin'.lone still hostX hostX at' at'' flow).2
+      (fun at' at'' flow => (OneSender.still begin'.lone still hostX hostX at' at'' flow).2) O.adds
   have F : FirstPart SPRAY x y1 n.state_slot.val a s s' i' ps [] :=
     { host := hostX, moved := O.moved, slot := index1, calm := by rw [shape]; exact ⟨rfl, rfl⟩, grows := O.grows
       stock := ⟨_, O.ends, O.holds.entered, O.joined⟩, answers := by simp

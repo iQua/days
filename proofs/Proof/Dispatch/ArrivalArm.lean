@@ -254,7 +254,7 @@ theorem Left.seats (E : Left SPRAY x y t slot.val a e h h' b before out)
     dsimp only
     rw [← queue, ← cursor, ← busy, ← sent, ← departed]
   · obtain ⟨d, time, at', _, _, plain⟩ := E.enters p mem
-    exact ⟨_, at', by rw [plain]; simp [planOf, inject], rfl⟩
+    exact ⟨_, at', by rw [plain]; simp [planOf, inject], rfl, rfl⟩
   · rw [E.kept p old, StoreSpec.Map.put] at now
     split at now
     · rename_i eq; subst eq
