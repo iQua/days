@@ -210,10 +210,20 @@ handler bodies remains open.
    `InitialKeysCanonical`) and all of `InitialEventsRoleCorrect` from
    successful returns of the extracted `validate::structure::node_ids`
    on the driver's node slice and `validate::structure::initial_events`
-   on the loader's event slice (`Validated`). `production_validated`,
+   on the loader's event slice (`Validated`). It derives seven more from
+   the successful checks of the link and channel tables that the image
+   decodes (`Tables`). `UniqueLinkIds`, `PositiveLinkRates` and
+   `DeclaredLinkEndpoints` follow from `validate::structure::link_ids`
+   and `validate::structure::links`. `UniqueChannelRoutes`,
+   `PositiveChannelBounds`, `DeclaredChannelEndpoints` and
+   `ChannelsReferenceDirectedLinks` follow from `ChannelTable`, described
+   below. `production_validated`,
    `production_pinned_validated` and `accepted_validated` take
-   `Validated` in place of those premises. Two facts are reviewed
-   glue, not extracted: `validate_passes` calls `validate_node_ids` and
+   `Validated` and `Tables` in place of those premises. Two facts are
+   reviewed glue, not extracted: `validate_passes` calls
+   `validate_node_ids`, `validate_link_ids`, `validate_links`,
+   `validate_flow_ids`, `validate_flows`, `validate_pfc`,
+   `validate_notify_lanes`, `validate_channels` and
    `validate_events`, which return these helpers' refusals with `?`
    (`executor/src/validate.rs`); the CLI lowers through
    `compile_config_with_source` with `Backend::Scalar`
@@ -223,12 +233,44 @@ handler bodies remains open.
    same image, whose
    `image.nodes` `run_scalar_event_loop` passes to `drive` and whose
    `image.initial_events` the loader reads. `ExactStateOwnership` stays
-   in `Binding.slots`. The other twelve conjuncts are named in
-   `Residual` and remain premises: committed-service uniqueness, link
-   IDs, channel routes, the descriptor oracle, packet stores, origin
-   reservations, link rates and endpoints, channel bounds, endpoints
-   and links, and initial marks. Their validators take the whole
+   in `Binding.slots`. The other five conjuncts are named in
+   `Residual` and remain premises: committed-service uniqueness, the
+   descriptor oracle, packet stores, origin reservations and initial
+   marks. Their validators take the whole
    `SimulationImage` or need the production state family.
+
+   [ChannelTable.lean](ChannelTable.lean) lists what the channel
+   conditions take from the validators, and
+   [Channel.lean](Channel.lean) derives them. The channel scan
+   (`validate::channel::check`), the lane search
+   (`validate::channel::notify_lanes`), the check of a flow's ends and
+   each monitor's `pfc::lane` or `credit::lane` are extracted. Their
+   callers are not, so these are premises. The scan's `out_of_band` set
+   holds the channels that the monitors and the lane search claimed. Its
+   `claim` and the monitors' two sets are set inserts (`SetWrite`), and
+   `slot` finds a pair in the sorted list of notify pairs. The monitors
+   of all switches ran in turn on the same sets, and every flow passed
+   `ends`. A key of the derived delays or declared routes is a hop
+   (`Hop`): a step of a route that `route::check` accepted, or a sprayed
+   hop, which `validate_fabric_links` lets enter only a switch or its
+   target host.
+
+   The model has no credit lane. `ChannelTable` decodes a channel that a
+   credit monitor claimed as `.pfc` of its controlled link, because both
+   lanes obey the same rules: a switch claims the channel, which returns
+   over the reverse link to the source of the controlled link after the
+   delay of a 64-byte frame. Only the endpoint and latency conditions
+   above use this reading. No statement about credit frames follows from
+   it.
+
+   [Reserved.lean](Reserved.lean) proves the two facts behind
+   `InitialOriginSequencesReserved` and `SwitchPayloadsReserved` in terms
+   of the Rust tables: each initial event lies below the cursor of its
+   origin node (`events_below`), and each initial packet that a switch
+   owns lies below that switch's cursor (`payloads_below`). Its input
+   `Reserved` records that `validate::pfc::reserve::origin` accepted each
+   node with the outputs of `reserve::latest` and `reserve::owned`.
+
    Mapping the rest of Rust validation, and the arena and cursors of
    `TransitionState::new` (Scalar, `local_node = None`, cloned host and
    switch tables), to those inputs remains open: `TransitionState` has
@@ -267,14 +309,15 @@ handler bodies remains open.
    **The arm `switch_tx_complete`.** [SwitchState.lean](SwitchState.lean)
    gives the production `Storage` over the extracted `TransitionState`.
    [SwitchArm.lean](SwitchArm.lean) proves `HandlesAt` for the whole
-   extracted arm (`handles`), and `Arm` where no queue has PFC or credit,
-   for all five disciplines (`uncontrolled_arm`). Both hold for either
-   value of the arm's `SPRAY` parameter. `Inv` is the invariant that all
-   nine arms share. It has six parts, and this arm keeps each of them:
+   extracted arm (`handles`), and `Arm` for every switch queue
+   (`ports_arm`): all five disciplines, with PFC, with credits or with
+   neither, with and without HPCC's telemetry. Both hold for either value
+   of the arm's `SPRAY` parameter. `Inv` is the invariant that all nine arms share. It
+   has seven parts, and this arm keeps each of them:
 
    - `Real`: the Rust state (`Effect.real`).
-   - `Good`: the configuration of the switch queues. In
-     `uncontrolled_arm` no switch queue of the image has PFC or credit.
+   - `Good`: a condition on the configuration of the switch queues.
+     `ports_arm` needs none. Other arms may.
    - `Sound`: facts of the whole machine ([Sound.lean](Sound.lean)). A
      pending completion names a packet in service here, with its CE bit.
      An LP holds a packet at most once. An arriving packet is not there
@@ -302,6 +345,14 @@ handler bodies remains open.
      once for all arms from the per-arm obligation `Issues`. Node ids must
      be below the number of nodes, which `validate::structure::node_ids`
      checks.
+   - `Lining`: at a switch queue with PFC, the class order in
+     `switch_pfc_orders` lists the queued packets with their classes in
+     queue order, and every queued packet has a flow with valid classes
+     ([PfcChoice.lean](PfcChoice.lean)). `Lining.step` proves this once for
+     all arms from the per-arm obligation `LinedAt`. The extracted code has
+     debug assertions on. It stops if a paused FIFO queue has no class
+     order, where a release build scans the queue, and it compares each
+     choice with a scan. The proof does not use that comparison.
 
    The premises are:
 
@@ -320,9 +371,57 @@ handler bodies remains open.
    of `Inv` it is the specification's clock, over the proved arithmetic
    and tag table.
 
-   `Supplied` is open for PFC and credit queues. `decided` already
-   reduces their decision to `pfc_first_eligible` and
-   `switch_credit_next_eligible`.
+   `wakes` specifies which packet the port wakes for. Under PFC it is the
+   first packet whose class is not paused (`firstOpen`, proved by
+   `chosen`). With credits it is the discipline's winner, if the credits
+   pay for all of it (`afforded`, proved by `paid`). DRR and WRR find the
+   winner by the round-robin row's `RoundSpec.choose`, on a copy of the
+   scheduler. One difference from the credit row's `CreditSpec.next`: a
+   port whose credits are used up does not wake for a packet of zero
+   bytes, which would cost nothing.
+
+   **The arm `host_tx_ready`.** [HostReady.lean](HostReady.lean) proves
+   what every successful call of the extracted arm does to the Rust state
+   (`took`). [HostArm.lean](HostArm.lean) proves `HandlesAt`
+   (`ready_handles`). Both cover every host port, with and without PFC and
+   credits, in runs without HPCC. Per-packet spraying may be on or off.
+   [HostPick.lean](HostPick.lean) states which packet the port serves
+   (`serves`): under PFC the first one whose class is not paused, with
+   credits the head if they pay for all of it. `readied` reads that off a
+   successful call, so no premise on classes or credits is needed.
+   [Serve.lean](Serve.lean) has the body `Serves`, which both `tx_ready`
+   arms share, with its laws, effects and the obligations `Keeps`,
+   `Travels` and `Issues`. The premises that remain are:
+
+   - `Routes`: the outer dispatcher calls this arm. All arms have it.
+   - `Wired`: a packet that leaves over a link of its route, or of the path
+     that it was sprayed on, reaches the next LP of its course, and a
+     declared channel covers its size. [Wired.lean](Wired.lean) proves the parts on
+     links, next LPs and courses (`Wiring.wired`) from the accepted tables.
+     Two inputs remain (`Tabled.routes`, `Decoded`): `validate_flows`
+     accepted each route, and a sprayed packet has a decoded path. The
+     arm still uses its own older form of `Wired`.
+     [Covered.lean](Covered.lean) proves the part on channels
+     (`Wiring.covered`) for each packet whose hops the validator noted
+     (`Noted`). For an initial packet `noted` gives this from the
+     validator's walk of its route with its size. For a packet that the
+     run creates, each transport owes that the packet is at least as
+     large as the size that the validator used, and that it creates
+     packets only where the validator counted the traffic as live. The
+     closures that note a hop, and the last loop of `validate_channels`,
+     are stated as contracts (`Notebook.Notes`, `Used`).
+   - `Traced`: the CE bit that the run records for each new event is the
+     one that the arm gives it, and the stored packets agree with the
+     image's packet table. A state alone does not determine either fact,
+     so this is a premise on the states of one run (`traced`). In a
+     sprayed run it also says that a packet that waits at a host keeps the
+     path chosen at its injection (`Described.sprayed`).
+   - The row of every host is on the run's image (part of `HostInv`).
+
+   HPCC is not covered. In an HPCC run a departing ACK or NACK moves its
+   INT record from this host's private state to the private state of the
+   next LP. The machine lets a call change its own LP only, so the shared
+   storage must first keep these records with the packets.
 4. F1 derives empty-outbox readiness and constant global bounds from
    the stopped machine given acceptance and a successful drain.
    F2 requires a matching round. F3 requires successful rounds and

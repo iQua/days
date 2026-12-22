@@ -38,6 +38,8 @@ inductive PacketKind where
 Semantic classification of Rust's channel indices. The validator separates PFC monitors and
 notify lanes from routed service (`executor/src/validate.rs:809–813,6238–6280`).
 The PFC link below is the *controlled* link, distinct from the channel's reverse link.
+A credit lane obeys the same endpoint and latency rules, so the Dispatch proof decodes it as
+`pfc` for those conditions only (`proofs/Proof/Dispatch/ChannelTable.lean`).
 -/
 inductive DeliveryLane where
   | service
@@ -304,22 +306,43 @@ def SimulationImage.armedTimer (image : SimulationImage State) (node : NodeDescr
     (state : RoleState State node.kind) (flow : FlowId) : Option ArmedTimer :=
   (image.armedTimers node state).lookup flow
 
-/-- A wakeup, timer or control token never carries CE. Imported data packets
-may already be marked (executor/src/validate.rs:4820–4824, scalar.rs:2718–2741).
-The CE echo carried in a RoCE feedback header is a separate field. -/
+/-- The packets whose descriptor bit `ecn_marked` can be set. The bit means one
+of two things, and the packet kind says which:
+
+* on **data**, a congestion mark: a switch set CE (RFC 3168 §5), or the packet
+  was imported marked;
+* on **feedback**, the ECN echo of a DCTCP receiver. Every data segment is
+  acknowledged in the event that delivers it, duplicates and segments beyond a
+  gap included, and the ACK carries that segment's own bit
+  (`executor/src/scalar/tcp.rs`, `reply`). RFC 8257 §3.2 allows this without its
+  DCTCP.CE state, which only delayed ACKs need.
+
+No other feedback has the bit. RoCE ACKs and NACKs (Go-back-N and selective),
+Swift and HPCC feedback echo CE, if at all, in a header field. DCQCN CNPs, PFC
+and credit frames, stage notifications and timer tokens are created unmarked,
+and no switch marks them. The model does not tell a DCTCP ACK from other
+feedback, so it admits a mark on any. -/
+def PacketKind.carriesMark : PacketKind → Bool
+  | .data | .feedback => true
+  | .pfc _ | .rocePacingTimer | .stageNotify => false
+
+/-- A wakeup, timer or control token never carries the bit. Imported packets may
+already be marked (`validate_packets_and_derive_delays` in
+`executor/src/validate.rs`). Only data is injected by a `packetArrival`. -/
 def EventMarkValid (image : SimulationImage State) (e : Event) : Prop :=
   e.ecnMarked = true →
-    (image.packetIdentity e.payload).kind = .data ∧
-      (e.kind = .packetArrival ∨ e.kind = .remoteArrival ∨ e.kind = .txComplete)
+    (image.packetIdentity e.payload).kind.carriesMark ∧
+      (e.kind = .packetArrival ∧ (image.packetIdentity e.payload).kind = .data ∨
+        e.kind = .remoteArrival ∨ e.kind = .txComplete)
 
 def RoleState.wireCopies (state : RoleState State kind) : List PayloadId :=
   state.serviceQueue ++ state.committedService
 
-/-- Marks belong to data actually queued or committed here. They cannot be
+/-- Marks belong to packets actually queued or committed here. They cannot be
 read from another LP, a sender seed or a previous observation. -/
 def LocalMarksValid (image : SimulationImage State) (state : RoleState State kind) : Prop :=
   state.marked.Nodup ∧ ∀ p ∈ state.marked,
-    p ∈ state.wireCopies ∧ (image.packetIdentity p).kind = .data
+    p ∈ state.wireCopies ∧ (image.packetIdentity p).kind.carriesMark
 
 /-- Initial siblings and the committed owner come from the *same* imported
 packet. Subsequent copies are LP-local and may have different marks. -/
@@ -332,7 +355,7 @@ def InitialMarksValid (image : SimulationImage State) : Prop :=
   (∀ kind, ∀ state ∈ image.stateArena kind, LocalMarksValid image state ∧
     ∀ p ∈ state.wireCopies, state.marked.contains p = image.initialCE p) ∧
   (∀ node ∈ image.nodes, ∀ p ∈ image.pinnedPayloads node.id,
-    (image.initialCE p = true → (image.packetIdentity p).kind = .data) ∧
+    (image.initialCE p = true → (image.packetIdentity p).kind.carriesMark) ∧
     ((image.packetIdentity p).kind = .rocePacingTimer →
       node.kind = .host ∧ (image.packetIdentity p).sizeBytes = 0))
 
@@ -686,9 +709,9 @@ def DeclaredLinkEndpoints (image : SimulationImage State) : Prop :=
     (∃ target ∈ image.nodes, target.id = link.physicalTarget)
 
 /--
-Every channel used by a safe-horizon backend has positive certified lookahead. Load-time validation
-rejects zero specifically for parallel backends at `executor/src/validate.rs:1059-1062`; the
-single-threaded safe-horizon constructor independently rejects it at
+Every channel has positive certified lookahead. Load-time validation rejects zero on every backend
+(`executor/src/validate.rs`, `validate_channels`); the single-threaded safe-horizon constructor
+independently rejects it at
 `executor/src/safe_horizon.rs:200-207` (the CPU constructors do likewise at
 `executor/src/cpu.rs:247-255,366-374,462-470`).
 -/
