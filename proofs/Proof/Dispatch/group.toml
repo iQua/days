@@ -638,6 +638,8 @@ results = [
   "DispatchProof.Start.Passed.nonempty",
   "DispatchProof.Start.Bound.controlled",
   "DispatchProof.Start.Launch.covered",
+  "DispatchProof.Start.Launch.tokens",
+  "DispatchProof.Start.Passed.steady",
   "DispatchProof.Start.Starts.live",
   "DispatchProof.Start.Imports.below",
   "DispatchProof.Start.Imports.booked",

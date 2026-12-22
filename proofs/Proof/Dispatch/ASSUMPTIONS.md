@@ -447,7 +447,8 @@ handler bodies remains open.
    `validate_channels` (`Used`). `Passed.nonempty` and `Bound.controlled` use
    `Bound`: the data packets of a TCP flow are TCP segments, and both ends of
    the flow agree on DCTCP. `validate_generators` checks this, and only its
-   part `validate.tcp.dctcp` is extracted.
+   part `validate.tcp.dctcp` is extracted. `Launch.tokens` and `Passed.steady`
+   give the timer tokens of the queue pairs.
 
    `Starts.tokens` has the premise `plain`: in a run without HPCC and Swift
    each timer token of the image is a RoCE one, because its sender owns it.

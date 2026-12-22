@@ -1,4 +1,5 @@
 import Proof.Dispatch.Open
+import Proof.Dispatch.Restart
 import Proof.Dispatch.Setup
 import Proof.Dispatch.Walks
 
@@ -6,8 +7,9 @@ import Proof.Dispatch.Walks
 
 `Open` ([Open.lean](Open.lean)) lists what the arms of a run still need. This file proves
 the part of it that is a fact about the image: the channels cover each packet
-(`Launch.covered`), no data packet of a TCP flow is empty (`Passed.nonempty`), and each TCP
-sender runs the congestion control of its flow (`Bound.controlled`). -/
+(`Launch.covered`), no data packet of a TCP flow is empty (`Passed.nonempty`), each TCP
+sender runs the congestion control of its flow (`Bound.controlled`), and the run starts with
+the timer token of each queue pair (`Launch.tokens`, `Passed.steady`). -/
 
 namespace DispatchProof.Start
 
@@ -68,5 +70,31 @@ theorem Launch.covered (off : l.SPRAY = false) (fits : l.fits = Edges.Fits l.im)
   Wiring.covered_run tabled ledger walks Launch.listed
     (fun p known => by have := stored p known; rwa [show l.setting.fits = Edges.Fits l.im from fits] at this)
     fun p _ _ own => absurd (Launch.unsprayed off p.id) own
+
+/-- `Open.declared`. -/
+theorem Launch.declared : ∀ n ∈ l.setting.net.nodes.val, descriptor n ∈ l.setting.image.nodes :=
+  fun _ mem => List.mem_map_of_mem mem
+
+/-- `Switching.frames`: a control frame meets the validator's channel check. -/
+theorem frame_fits (im : Image) (flow : event.FlowId) (h : DaysExecutor.PfcHeader) : Edges.Fits im ⟨64#u64, flow, .pfc h, none⟩ :=
+  ⟨fun _ is => by simp at is, trivial⟩
+
+/-- **The run starts with the token of each queue pair**, for `Setting.Tokens`. -/
+theorem Launch.tokens {mode : scalar.ObservationMode} (start : Starts l.im mode l.x) (fits : l.fits = Edges.Fits l.im)
+    (plain : ∀ d ∈ l.im.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.kind = .RocePacingTimer) (p : Nat)
+    (token : (l.setting.image.packetIdentity p).kind = .rocePacingTimer) :
+    ∃ u, l.setting.values.loaded p = some u ∧ u.2.kind = .RocePacingTimer :=
+  start.tokens (fun t made is => by have := (show Edges.Fits l.im t from fits ▸ made).2; simp only [is] at this) plain p token
+
+/-- **The token of a queue pair is no packet for later**, for `Accepted.steady`. -/
+theorem Passed.steady {via : Wiring.Choices} {mode : scalar.ObservationMode} (p : Passed l.im via)
+    (start : Starts l.im mode l.x) : HostArm.Tokens l.setting.image l.im := by
+  intro h host g mem token is
+  have own : tokenOf g = some token := by
+    cases kind : g.kind <;> simpa [HostArm.tokenOf, HostArm.fixedOf, tokenOf, kind] using is
+  have kind := (Senders.token_known (p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log))
+    p.tokens host mem own).1
+  change ((imageAt l.sides l.SPRAY l.fits l.im l.x l.log).packetIdentity token.val).kind = _ at kind
+  rintro (is | is) <;> exact nomatch kind.symm.trans is
 
 end DispatchProof.Start
