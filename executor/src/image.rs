@@ -716,10 +716,12 @@ impl HostPfcState {
 
     #[inline(always)]
     pub fn is_pfc(&self) -> bool {
-        match self.extra.as_deref() {
+        match &self.extra {
             None => true,
-            Some(HostLinkExtra::Hpcc(hpcc)) => hpcc.link_pfc,
-            Some(HostLinkExtra::Credit(_) | HostLinkExtra::CreditHpcc { .. }) => false,
+            Some(extra) => match &**extra {
+                HostLinkExtra::Hpcc(hpcc) => hpcc.link_pfc,
+                HostLinkExtra::Credit(_) | HostLinkExtra::CreditHpcc { .. } => false,
+            },
         }
     }
 
@@ -748,11 +750,14 @@ impl HostPfcState {
 
     #[inline(always)]
     pub fn credit_state_mut(&mut self) -> Option<&mut CreditEgressState> {
-        match self.extra.as_deref_mut() {
-            Some(HostLinkExtra::Credit(credit) | HostLinkExtra::CreditHpcc { credit, .. }) => {
-                Some(credit)
-            }
-            _ => None,
+        match &mut self.extra {
+            Some(extra) => match &mut **extra {
+                HostLinkExtra::Credit(credit) | HostLinkExtra::CreditHpcc { credit, .. } => {
+                    Some(credit)
+                }
+                HostLinkExtra::Hpcc(_) => None,
+            },
+            None => None,
         }
     }
 
@@ -1487,14 +1492,6 @@ impl fmt::Debug for RoceGenerator {
         }
         debug.finish()
     }
-}
-
-/// Fixed-width result of routing an ordinary feedback packet into a source generator.
-#[repr(C, u8)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum GeneratorFeedbackAction {
-    None,
-    Emit { flow: FlowId, size_bytes: u64 },
 }
 
 /// Mutable generator state owned exclusively by the source host LP.

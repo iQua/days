@@ -90,17 +90,19 @@ private theorem Moves.effects (steps : Moves p full x y n m is rs) :
 /-- The output of the shipped release loop followed by its remainder
 iterator. Moving the remaining causes into the iterator changes only the
 cause storage. The two loops need no shared representation of that storage. -/
-theorem host_batch {S T : Type} {ops : stage.Batch S} {host : S → Host}
-    {p : Event} (calls : Calls ops host p full)
-    (read : Feed T Cause) (s : T) (start mid detached finish : S) (ordinal : U64)
-    (released : stage.activate ops p.target start = ok (.Ok ordinal, mid))
-    (moved : host detached = { host mid with causes := (host detached).causes })
-    (remaining : Reads read s (pending (host mid).causes))
-    (finished : stage.finish_progress ops read p.target detached ordinal s = ok (.Ok (), finish)) :
-    let a := host start
-    let b := host finish
-    let rest := pending (host mid).causes
-    ∃ is rs, Moves p full a (host mid) 0 ordinal.val is rs ∧
+theorem host_batch {S T : Type} {spray : Bool} {ops : stage.Batch S} {host : S → stage.Work → Host}
+    {p : Event} (calls : Calls spray ops host p full)
+    (read : Feed T Cause) (s : T) (start mid detached finish : S)
+    (start' mid' detached' finish' : stage.Work) (ordinal : U64)
+    (released : stage.activate spray ops start start' = ok (.Ok ordinal, mid, mid'))
+    (moved : host detached detached' = { host mid mid' with causes := (host detached detached').causes })
+    (remaining : Reads read s (pending (host mid mid').causes))
+    (finished : stage.finish_progress ops read detached detached' ordinal s =
+      ok (.Ok (), finish, finish')) :
+    let a := host start start'
+    let b := host finish finish'
+    let rest := pending (host mid mid').causes
+    ∃ is rs, Moves p full a (host mid mid') 0 ordinal.val is rs ∧
       is.Pairwise (· < ·) ∧ (∀ i, i ∈ is ↔ Eligible a.generators (view a.stages) i) ∧
       Spends (pending a.causes) rs rest ∧ ordinal.val = rs.length ∧
       (pending a.causes).length = rs.length + rest.length ∧
@@ -109,8 +111,8 @@ theorem host_batch {S T : Type} {ops : stage.Batch S} {host : S → Host}
       logRows b.rows = logRows a.rows ++ (StageSpec.batch rs rest 0 full).1 ∧
       b.queue.val.map tagged = a.queue.val.map tagged ++ (StageSpec.batch rs rest 0 full).2 ∧
       b.cursor.val = a.cursor.val + (StageSpec.batch rs rest 0 full).2.length := by
-  obtain ⟨is, rs, steps⟩ := activation_loop calls start mid ordinal released
-  obtain ⟨rows, queue, cursor, gens, slots⟩ := unused_progress calls read s _ detached finish ordinal
+  obtain ⟨is, rs, steps⟩ := activation_loop calls start mid start' mid' ordinal released
+  obtain ⟨rows, queue, cursor, gens, slots⟩ := unused_progress calls read s _ detached finish detached' finish' ordinal
     remaining finished
   rw [moved] at rows queue cursor gens slots
   obtain ⟨sorted, eligible⟩ := release_order steps.trace

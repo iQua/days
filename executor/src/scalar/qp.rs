@@ -27,6 +27,21 @@ pub(super) struct Arrival {
     pub advance: u64,
 }
 
+/// The receiver of a queue pair whose data arrives at this host.
+#[inline(always)]
+pub(super) fn receiver_mut(
+    receivers: &mut Option<Box<[RoceReceiverState]>>,
+    flow: FlowId,
+) -> Option<&mut RoceReceiverState> {
+    let Some(receivers) = receivers else {
+        return None;
+    };
+    match flow_position(receivers, flow) {
+        Some(position) => Some(&mut receivers[position]),
+        None => None,
+    }
+}
+
 /// Only the increase in the contiguous prefix counts toward a dependency.
 #[inline(always)]
 pub(super) fn arrive(

@@ -1,7 +1,7 @@
 //! Transmission selection and queue-pair backpressure at a host.
 
 use super::*;
-use crate::{CreditEgressState, FlowDescriptor};
+use crate::CreditEgressState;
 use reception::Controllers;
 
 /// The port borrows the physical queue in ring order, removing by position.
@@ -300,39 +300,24 @@ pub(in crate::scalar) fn tick(
     Ok(None)
 }
 
-/// Transport may have changed pacing or completed the transfer. Commit
-/// the sender and discard any obsolete pause park before posting records.
+/// Install the settled sender after an ACK or NACK, and discard any obsolete pause park.
+/// The caller propagates a transport error first, so neither write happens then.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-pub(in crate::scalar) fn respond<T>(
+pub(in crate::scalar) fn respond(
     parent: Event,
-    flow: &FlowDescriptor,
-    feedback: Option<(bool, crate::RoceAckHeader)>,
+    class: u8,
+    action: Response,
     position: usize,
-    generators: &mut ProbedTable<'_, crate::FlowGeneratorState>,
+    generator: &mut crate::FlowGeneratorState,
     parked: Option<&mut [impl reception::Parked; 8]>,
     sender: &crate::RoceGenerator,
     before: Option<crate::RoceSenderView>,
-    update: Result<T, ExecutionError>,
-) -> Result<(T, Option<crate::MechanismTransitionRecord>), ExecutionError> {
-    let next = update?;
-    let action = match feedback {
-        Some((true, header)) => Response::Nack(header),
-        Some((false, header)) => Response::Ack(header),
-        None => Response::Timeout,
-    };
-    let mut generator = generators[position];
-    let (discard, row) = action.finish(
-        parent,
-        flow.priority,
-        parked.is_some().then_some(position),
-        &mut generator,
-        sender,
-        before,
-    );
-    generators.set(position, generator);
-    remove(parked, flow.priority, discard);
-    Ok((next, row))
+) -> Option<crate::MechanismTransitionRecord> {
+    let tracked = parked.is_some().then_some(position);
+    let (discard, row) = action.finish(parent, class, tracked, generator, sender, before);
+    remove(parked, class, discard);
+    row
 }
 
 #[inline(always)]

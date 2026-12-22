@@ -41,7 +41,11 @@ theorem timeout_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
       IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) s.pending →
       a.kind = .RetransmissionTimeout → Real (hostStorage sentBits) x → node.id = a.target →
       d.ops.dispatch_into x node .HostRetransmissionTimeout a old = ok (.Ok (), y, out) →
-      ∃ blank, blank.val = [] ∧ Does sentBits flowOf qp x y node a blank out)
+      ∃ blank, blank.val = [] ∧ (image.packetIdentity a.payload.val).kind ≠ .data ∧
+        Does sentBits flowOf qp x y node a blank out)
+    (idle : ∀ {x s} {slot : Nat} {R : Row Kept} {a : Raw} {after ops}, reached x s →
+      (hosts sentBits x)[slot]? = some R →
+      Renews flowOf qp .host R.rest a after ops → Rests R.rest after)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRetransmissionTimeout
       (Alarms image (Renews flowOf qp)) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
@@ -62,7 +66,7 @@ theorem timeout_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
   have kindN : (descriptor n).kind = .host := (Prod.mk.inj role).1.symm
   have kindA : a.kind = .RetransmissionTimeout := by
     have := (Prod.mk.inj role).2; cases k : a.kind <;> simp [k, kind] at this ⊢
-  obtain ⟨blank, empty, R, N, ops, seq, E, step⟩ := does there live kindA sync.valid.2.2.1 own ran
+  obtain ⟨blank, empty, token, R, N, ops, seq, E, step⟩ := does there live kindA sync.valid.2.2.1 own ran
   have slotted : slot.val = n.state_slot.val := by
     simp only [scalar.state_slot, lift, bind_ok] at call
     have eq := core.result.Result.Ok.inj (same call)
@@ -74,7 +78,7 @@ theorem timeout_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
   subst kindN place
   rw [slotted] at read
   exact E.shown owned ids distinct quiet buf held rest' sync wf live mem owner rfl kindA
-    (input read E.old) empty step (run.still there) stays
+    token (input read E.old) empty step (idle there E.old step) (run.still there) stays
 
 /-! ## The four transports together -/
 
@@ -125,6 +129,69 @@ theorem anyQp_unique {net : image.SimulationImage} {flow : event.FlowId}
   · obtain ⟨_, k, _⟩ := left; obtain ⟨_, _, _, k', _⟩ := right; cases kinds k k'
   · obtain ⟨_, k, _⟩ := left; obtain ⟨_, k', _⟩ := right; cases kinds k k'
   · exact swiftQp_unique left right
+
+/-! ## A sender that is done -/
+
+/-- All data of the pair that takes the flow's timeout is acknowledged. A pair with
+    a selective record counts packets there. -/
+def Settled (sel : Option roce_selective.HostSelectiveRoceState) (flow : event.FlowId)
+    (g : image.FlowGeneratorState) : Prop :=
+  match g.kind with
+  | .Roce r => (plain sel flow → g.bytes_emitted.val ≤ r.snd_una.val) ∧
+      ∀ s back, scalar.selective.find_sender_mut sel flow = ok (some s, back) → s.high_ord.val ≤ s.una_ord.val
+  | .Hpcc q => g.bytes_emitted.val ≤ q.snd_una.val
+  | .Swift q => g.bytes_emitted.val ≤ q.snd_una.val
+  | _ => True
+
+/-- **A sender with status `Finished` has no data in flight**, in every host. -/
+def Acked (x : Rust) : Prop :=
+  ∀ {slot : Nat} {s : image.HostState} {i : stage_index.HostStageSlot} {flow : event.FlowId} {position : Usize}
+    {g : image.FlowGeneratorState}, (states x.hosts)[slot]? = some s → (indices x.hosts)[slot]? = some i →
+    stage_index.HostStageIndex.first_generator i.index flow = ok (some position, i.index) →
+    s.generators.val[position.val]? = some g → Idle g → Settled s.roce_selective flow g
+
+/-- **A live timeout finds data in flight.** All four shipped tests ask for it. -/
+theorem anyQp_live {net : image.SimulationImage} {flow : event.FlowId} {pfc : Option image.HostPfcState}
+    {sel : Option roce_selective.HostSelectiveRoceState} {position : Usize} {g : image.FlowGeneratorState}
+    {a : Raw} {new : Renewal} (step : anyQp net flow pfc sel position g a (some new)) : ¬Settled sel flow g := by
+  intro settled
+  unfold Settled at settled
+  rcases step with ⟨p, r, kind, live, _⟩ | ⟨r, s, back, kind, found, live, _⟩ | ⟨q, kind, live, _⟩ |
+    ⟨q, kind, ⟨live, _⟩, _⟩ <;> rw [kind] at settled <;> dsimp only at settled
+  · have none := settled.1 p
+    unfold scalar.qp.live_timeout at live
+    split at live <;> [skip; simp at live]
+    split at live <;> [scalar_tac; simp at live]
+  · have none := settled.2 s back found
+    unfold roce_selective.live_selective_timeout at live
+    split at live <;> [simp at live; skip]
+    split at live <;> [scalar_tac; simp at live]
+  · unfold scalar.hpcc.live_timeout at live
+    split at live <;> [skip; simp at live]
+    split at live <;> [scalar_tac; simp at live]
+  · unfold swift.live_timeout at live
+    split at live <;> [skip; simp at live]
+    split at live <;> [scalar_tac; simp at live]
+
+/-- **A timeout keeps every sender that is done.** -/
+theorem Acked.rests {x : Rust} (acked : Acked x) {flowOf : Raw → Nat} {slot : Nat} {R : Row Kept} {a : Raw}
+    {after : Kept} {ops : List (event.EventKind × U64)} (at' : (hosts sentBits x)[slot]? = some R)
+    (step : Renews flowOf anyQp .host R.rest a after ops) : Rests R.rest after := by
+  obtain ⟨flow, position, i, g, out, _, index, first, here, step, result⟩ := step
+  intro j g0 there idle
+  cases out with
+  | none => rw [result.1]; exact ⟨g0, there, rfl, idle⟩
+  | some new =>
+    have away : position.val ≠ j := by
+      rintro rfl
+      obtain rfl := Option.some.inj (here.symm.trans there)
+      rw [hosts, List.getElem?_mapIdx] at at'
+      obtain ⟨s, state, rfl⟩ := Option.map_eq_some_iff.mp at'
+      exact anyQp_live step (acked (s := s) state index first here idle)
+    rw [result.2]
+    refine ⟨g0, ?_, rfl, idle⟩
+    simp only [alloc.vec.Vec.set_val_eq, List.getElem?_set_ne away]
+    exact there
 
 /-- **Which handler ran.** The dispatcher picks one of the four by the token's
     packet and, for RoCE, by the host's selective records. -/
@@ -222,11 +289,16 @@ theorem Ran.does {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescripto
 def tokenFlow (image : SimulationImage (family (Role Kept))) (a : Raw) : Nat :=
   (image.packetIdentity a.payload.val).flow
 
+/-- The timer carries a token of a pair, and no data packet. -/
+def Tokened (x : Rust) (a : Raw) : Prop :=
+  ∃ e, packets x a.payload.val = some e ∧ kindOf e.descriptor.kind ≠ .data
+
 /-- **The timeouts of the four transports.** `routed` is the only premise about
     the code in front of the handlers. `TimeoutRoute.lean` proves it for the
     shipped dispatcher. `listed` says
     that the image's packet table holds what the run fixed, so a stored token has
-    the image's flow. -/
+    the image's flow. `acked` is a fact of the run: a finished sender has no data in
+    flight. -/
 theorem queue_pair_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
     {d : Driver A Rust Y}
     {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
@@ -239,19 +311,26 @@ theorem queue_pair_timeouts {image : SimulationImage (family (Role Kept))} {A Y 
       IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) s.pending →
       a.kind = .RetransmissionTimeout → Real (hostStorage sentBits) x →
       d.ops.dispatch_into x node .HostRetransmissionTimeout a old = ok (.Ok (), y, out) →
-      ∃ blank z, blank.val = [] ∧ SameRun sentBits x z ∧ Ran z y node a blank out)
-    (listed : Listed image fix.identity)
+      ∃ blank z, blank.val = [] ∧ Tokened x a ∧ SameRun sentBits x z ∧ Ran z y node a blank out)
+    (listed : Listed image fix.identity) (acked : ∀ {x s}, reached x s → Acked x)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRetransmissionTimeout
       (Alarms image (Renews (tokenFlow image) anyQp)) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Alarms image (Renews (tokenFlow image) anyQp)) fix.marks .HostRetransmissionTimeout := by
-  refine timeout_arm owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real owner ran => ?_) run buf held rest'
-  obtain ⟨blank, z, empty, same, ran⟩ := routed there live due real ran
+  refine timeout_arm owned ids oracle distinct (fun {x _ _ _ a _ _} there live due real owner ran => ?_)
+    (fun there => Acked.rests (acked there)) run buf held rest'
+  obtain ⟨blank, z, empty, ⟨e, token, data⟩, same, ran⟩ := routed there live due real ran
   have store : packets z = packets x := by obtain ⟨_, _, _, rfl⟩ := same; rfl
-  exact ⟨blank, empty, same.does (ran.does (same.real real) owner fun e stored =>
-    (listed.flow (run.known there _ _ (show (packets x _).map (fun e => factsOf e.descriptor) = _ by
-      rw [← store, stored]; rfl))).symm)⟩
+  have named : ∀ e, packets x a.payload.val = some e → image.packetIdentity a.payload.val =
+      ⟨a.payload.val, e.descriptor.flow.val, e.descriptor.size_bytes.val, kindOf e.descriptor.kind⟩ :=
+    fun e stored => listed.packet (run.known there _ (factsOf e.descriptor) (by
+      change (packets x _).map (fun e => factsOf e.descriptor) = _
+      rw [stored]; rfl))
+  refine ⟨blank, empty, ?_, same.does (ran.does (same.real real) owner fun e stored => ?_)⟩
+  · rw [named e token]; exact data
+  · unfold tokenFlow
+    rw [named e (store ▸ stored)]
 
 end DispatchProof.HostArm

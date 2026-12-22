@@ -255,6 +255,4 @@ sequence 2. Its notification interval can suppress this reply.
   feeds only the origin-sequence reservation; exceeding it needs a sequence
   within the run's event count of `u64::MAX`, which no fresh configuration
   reaches.
-- **Unreachable.** `emit_feedback_driven_packet` has no caller path
-  (`apply_generator_feedback` returns `None` for every generator kind).
 - Complete-state comparisons test the separate Metal and CUDA arithmetic.
