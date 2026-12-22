@@ -368,4 +368,96 @@ theorem dcqcn_ticked {x y : Rust} {node : image.NodeDescriptor} {parent : event.
   exact ⟨h, h', g, g', count, full, seq, sourced, port, hostAt, generatorAt, ticked, went, stored,
     moved⟩
 
+/-- **The DCQCN tick on the Scalar state is the specification's tick.** At the
+    due token of an admitted DCQCN source, the generator, the record and the
+    two cursors are those of `DcqcnHostSpec.tick`, and the port departs. -/
+theorem dcqcn_refines {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+    {packet : image.PacketDescriptor} {position : Usize} {before out : Children}
+    {record record' : Option dcqcn.DcqcnTransitionRecord} {tick : scalar.dcqcn.Tick}
+    {t : scalar.HostTables} {look : Look} {h : image.HostState} {g : image.FlowGeneratorState}
+    {d : image.DcqcnGenerator}
+    (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = parent.target)
+    (reads : SourceProof.Reads x.packets look)
+    (hostAt : t.states.val[node.state_slot.val]? = some h)
+    (generatorAt : h.generators.val[position.val]? = some g)
+    (due : DcqcnProof.TickDue g d parent) (admitted : DcqcnProof.Admitted g d x.image.stop_time_ns)
+    (token : packet.size_bytes.val =
+      min d.rate.packet_size_bytes.val (d.rate.total_bytes.val - g.bytes_emitted.val))
+    (run : scalar.host.TransitionState.dcqcn_tick x node parent packet position record before =
+      ok (.Ok (some tick), y, record', out)) :
+    ∃ h' g' count full seq sourced port,
+      DcqcnProof.Refined node.id count x.image.stop_time_ns full parent packet g d
+        h.next_payload_seq h.sourced_packets record tick g' seq sourced record' ∧
+      Departs look parent packet tick.emitted (next node.id tick.next)
+        (view h g x.packets).port port before out ∧
+      Stored h h' position { generator := g', next_payload_seq := seq, sourced_packets := sourced
+                             pfc := h.pfc, port := port } ∧
+      Rehosted x y t node.state_slot.val h' := by
+  obtain ⟨h0, h', g0, g', count, full, seq, sourced, port, host0, generator0, ticked, went, stored,
+    moved⟩ := dcqcn_ticked whole table owner reads run
+  obtain rfl := Option.some.inj (hostAt.symm.trans host0)
+  obtain rfl := Option.some.inj (generatorAt.symm.trans generator0)
+  obtain ⟨res, a, b, c, r, ran, result⟩ := DcqcnProof.tick_refines node.id count x.image.stop_time_ns
+    full parent packet g d h.next_payload_seq h.sourced_packets record due admitted token
+  rw [ticked] at ran
+  simp only [ok.injEq, Prod.mk.injEq] at ran
+  obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := ran
+  exact ⟨h', g', count, full, seq, sourced, port, result, went, stored, moved⟩
+
+/-- What a rate source's tick does to the Scalar state before the packet
+    store is written: as `dcqcn_ticked`, with `source::rate` as the step. -/
+theorem rate_ticked {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+    {packet : image.PacketDescriptor} {position : Usize} {before out : Children}
+    {tick : scalar.source.Tick}
+    {t : scalar.HostTables} {look : Look}
+    (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = parent.target)
+    (reads : SourceProof.Reads x.packets look)
+    (run : scalar.host.TransitionState.rate_tick x node parent packet position before =
+      ok (.Ok (some tick), y, out)) :
+    ∃ h h' g g' count seq sourced port,
+      t.states.val[node.state_slot.val]? = some h ∧ h.generators.val[position.val]? = some g ∧
+      scalar.source.rate node.id count x.image.stop_time_ns parent packet g
+        h.next_payload_seq h.sourced_packets = ok (.Ok (some tick), g', seq, sourced) ∧
+      Departs look parent packet tick.emitted (next node.id tick.next)
+        (view h g x.packets).port port before out ∧
+      Stored h h' position { generator := g', next_payload_seq := seq, sourced_packets := sourced
+                             pfc := h.pfc, port := port } ∧
+      Rehosted x y t node.state_slot.val h' := by
+  unfold scalar.host.TransitionState.rate_tick at run
+  obtain ⟨r0, _, run⟩ := bound run
+  obtain ⟨count, _, run⟩ := bound run
+  obtain ⟨⟨r1, back⟩, source, run⟩ := bound run
+  dsimp only at run
+  cases r1 with
+  | Err e => cases same run
+  | Ok v =>
+  obtain ⟨h, g, hostAt, generatorAt, rfl, put⟩ := viewed whole table source
+  obtain ⟨⟨r2, g', seq, sourced⟩, ticked, run⟩ := bound run
+  cases r2 with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok val =>
+  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  cases val with
+  | none => cases same run
+  | some step =>
+  simp only [pacing, bind_ok] at run
+  obtain ⟨⟨r3, port, all⟩, leave, run⟩ := bound run
+  cases r3 with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok u =>
+  simp only [uncurry, bind_ok] at run
+  have went := departs (look := look) owner reads leave
+  have joined : { port with packets := (view h g x.packets).port.packets
+                            in_service := (view h g x.packets).port.in_service } = port := by
+    rw [← went.packets, ← went.busy]
+  rw [joined] at run
+  cases same run
+  obtain ⟨h', stored, moved⟩ := put
+    { generator := g', next_payload_seq := seq, sourced_packets := sourced, pfc := h.pfc, port := port }
+  exact ⟨h, h', g, g', count, seq, sourced, port, hostAt, generatorAt, ticked, went, stored,
+    moved⟩
+
 end DispatchProof.SourceTick
