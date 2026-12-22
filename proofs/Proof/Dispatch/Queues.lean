@@ -154,7 +154,15 @@ theorem Queues.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWe
     Protocol image (Queues image plans) where
   laws := Queues.laws ids oracle
   emit := Queues.returned
-  effects tr s _ _ _ := by
+  timers tr := by
+    obtain ⟨a, mark, b, rfl, ret⟩ := tr
+    obtain ⟨_, _, _, _, _, _, _, call⟩ := ret.called
+    refine (no_timer _ _ _ ?_ (by rw [call.result]; rfl) []).1
+    change kind a.kind ≠ _
+    have := call.remote
+    revert this
+    cases a.kind <;> simp [kind]
+  effects tr s _ _ _ _ := by
     obtain ⟨a, mark, b, rfl, ret⟩ := tr
     exact Queues.effects ret.called s
 

@@ -17,8 +17,7 @@ variable {sentBits : SentBits} {x y : Rust} {R N : Row Kept} {seq : U64}
 
 /-- **From `Seats` to D1g's interface**, for the body `Answers`. The proof follows
     `Seats.shown`. New here are an echo, which may carry the event's bit, and the
-    released timer `req`. `timed` comes from the run: the released timer was the flow's, and
-    it is pending. No packet of the call arrives here later. -/
+    released timer `req`. `timed` comes from the run (`InRun.released`). No packet of the call arrives here later. -/
 theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Role Kept)}
     {good : SwitchArm.Kept → Prop} {marks : Mark} {course : Course} {reached : Reached Kept}
     {h : model.TransitionHandler} {a : Raw} {children blank : Children} {last : U64} {rows : List Recorded}
@@ -54,7 +53,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     (wires : rows.map Recorded.wire = emits a seq.val plan.ops)
     (does : replies .host (before.localState ⟨id, .host, place⟩) a plan timer)
     (request : Request req (wire a (marks a)) timer)
-    (timed : ∀ {seq rows req r}, Answers image replies h ⟨id, .host, place⟩ a (marks a)
+    (timed : ∀ {seq rows req r}, r.supersededTimer = timer → Answers image replies h ⟨id, .host, place⟩ a (marks a)
       (before.localState ⟨id, .host, place⟩) seq rows req r → TimerUpdateValid image ⟨id, .host, place⟩
         (project marks a) (before.localState ⟨id, .host, place⟩) r before.pending)
     (wake : N.wake = plan.wake) (rest : N.rest = plan.rest)
@@ -162,7 +161,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
           have idle : x.superseded_timers.val = [] := sync.valid.1
           rw [idle, List.nil_append])) settled.stores settled.moves⟩
     · intro r inside; exact fine r (E.switches ▸ inside)
-    · exact sound.step wf.1 ids mem live.1 owner (body.effects before (timed body)).wire settled.keeps
+    · exact sound.step wf.1 ids mem live.1 owner (body.effects before (timed rfl body)).wire settled.keeps
     · refine ticking.step wf.1 mem live.1 (least_first live) ⟨trivial, trivial, fun c inside => ?_⟩
       rw [show result.children = rows.map Recorded.wire from wires.symm] at inside
       obtain ⟨row, there, rfl⟩ := List.mem_map.mp inside

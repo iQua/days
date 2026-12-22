@@ -215,10 +215,6 @@ theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
       (Answers image replies) reached)
     (given : Fits image fix.marks sentBits said reached)
-    (timed : ∀ {x s h n a seq rows req r}, reached x s → project fix.marks a ∈ s.pending →
-      n ∈ image.nodes → n.id = a.target.val →
-      Answers image replies h n a (fix.marks a) (s.localState n) seq rows req r →
-      TimerUpdateValid image n (project fix.marks a) (s.localState n) r s.pending)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
@@ -257,11 +253,17 @@ theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
         rw [List.getElem?_eq_none (Nat.le_of_not_lt out)]
     · rfl
   refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
-    owned ids distinct run given.filled given.marked timed buf held rest' sync wf live mem owner rfl role ran'
+    owned ids distinct run given.filled given.marked buf held rest' sync wf live mem owner rfl role ran'
     (s := s) (s' := { s with received_packets := total }) ⟨host, hosts1 ▸ state, hosts1 ▸ kept, switches1,
       node1.trans real.whole, image1, ledger1, store, named ▸ drop, paths.around rfl rfl rfl rfl rfl, rfl, Nat.le_refl _,
       fun tcp net => ⟨(row sentBits (indices x.hosts) tcp net n.state_slot.val { s with received_packets := total }).rest,
-        rfl⟩⟩ empty (.nil ..) rfl (by simp) (calm ▸ id) trivial (by rw [timers1]; simp) ?_
+        rfl⟩⟩ empty (.nil ..) rfl (by simp) (calm ▸ id) trivial (by rw [timers1]; simp) (fun silent _ => ?_) ?_
+  · have other : (image.packetIdentity a.payload.val).kind ≠ .feedback := by
+      rw [listed.packet identity]; simp [factsOf, data, kindOf]
+    unfold FeedbackTimerEffect
+    dsimp only
+    rw [if_neg (fun both => other both.2.2)]
+    exact silent
   intro R
   refine includes ⟨e.descriptor.flow, total, data ▸ given.said there _ _ stored (.inl data), ?_, free, more, rfl, rfl⟩
   rw [listed.packet identity]; rfl

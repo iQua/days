@@ -570,26 +570,37 @@ handler bodies remains open.
      run's log, so the final theorem must build it that way. It is not
      built yet.
 
-   **The arm `host_remote_arrival`, RoCE feedback only.**
-   [RoceArrival.lean](RoceArrival.lean) proves the arm for calls whose
-   packet is a Go-back-N ACK or NACK (`roce_feedback`), with and without
-   PFC, at every host. [ArrivalLaws.lean](ArrivalLaws.lean) shows that the
-   state and the event fix this step (`once`), and that its reaction is the
-   one of the RoCE specification (`Reacts.spec`). `HandlesCase` is
-   `HandlesAt` for one kind of packet, and `HandlesAt.of_cases` puts the
-   kinds together. **Not proved yet:** all other packets: data of every
-   transport, TCP and HPCC feedback, selective RoCE, CNPs, pause frames and
-   credits. The premises are `Routes`, `InRun`, `Listed`, and:
+   **The arm `host_remote_arrival`, two kinds of packet.** `HandlesCase`
+   is `HandlesAt` for one kind of packet, and `HandlesAt.of_cases` puts
+   the kinds together. Two are proved, on the shipped arm, for every host
+   and for runs with and without HPCC and spraying:
 
-   - `Fits`: facts about the reached states that no other file proves yet.
-     A stored feedback packet keeps its header. No flow is a stage of a
-     collective. The timer token of a queue pair is not a data packet. A
-     finished pair has everything acknowledged. The state tables have the
-     image's lengths. A pending event is marked only if it may be.
-   - `timed`: the timer that the feedback releases was the flow's, is
-     pending, and is due after the feedback. `Protocol.effects` cannot
-     give this, because it speaks of every well-formed machine and
-     `MachineWellFormed` does not say it.
+   - *RoCE feedback* (`roce_feedback`, [RoceArrival.lean](RoceArrival.lean)):
+     a Go-back-N ACK or NACK, with and without PFC.
+     [ArrivalLaws.lean](ArrivalLaws.lean) shows that the state and the event
+     fix this step (`once`), and that its reaction is the one of the RoCE
+     specification (`Reacts.spec`).
+   - *Plain data* (`plain_data`, [PlainArrival.lean](PlainArrival.lean)):
+     data of a source without a transport, at a host that keeps no DCQCN
+     receiver for its flow. The host counts the packet.
+
+   **Not proved yet:** all other packets: plain feedback, data with a
+   DCQCN receiver, CNPs, data of TCP, RoCE and HPCC, feedback of TCP and
+   HPCC, selective RoCE, pause frames, credits and stage messages. So
+   `HandlesAt` does not hold yet for the arm. The premises are `Routes`,
+   `InRun`, `Listed`, and:
+
+   - `Fits`: facts about the reached states that no file proves yet for
+     every arm. A stored feedback packet keeps its header, and plain data
+     stays plain data. No flow is a stage of a collective. The timer token
+     of a queue pair is not a data packet. A finished pair has everything
+     acknowledged. The state tables have the image's lengths. A pending
+     event is marked only if it may be.
+   - `releases`, for RoCE feedback only: the call satisfies
+     `FeedbackTimerEffect`. This contains that the armed timers of the
+     LP are valid before the call (`senderTimersValid`), which no arm
+     proves yet. That the released timer is pending comes from
+     `InRun.released`.
    - `Reacts.spec` has the premises of `host_feedback_refines`, about the
      pair before the call. The run does not supply them yet.
 

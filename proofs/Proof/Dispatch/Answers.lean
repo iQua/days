@@ -8,8 +8,8 @@ packets that join the queue (feedback, and what an acknowledgment releases), and
 the events to send. A call may also release one sender's timer. The protocol half
 of the arm is proved here once.
 
-For feedback, `TimerUpdateValid` is a premise of `Answers.effects`. It speaks of the timers
-of all flows of the LP and of the machine's pending events. The run supplies it. -/
+`TimerUpdateValid` is a premise of `Answers.effects`. The run supplies that the released
+timer is pending. -/
 
 namespace DispatchProof.Model
 
@@ -134,22 +134,22 @@ def Untimed (image : SimulationImage (family R)) (replies : Replies R) : Prop :=
   ∀ {h n a mark input seq rows req r}, Answers image replies h n a mark input seq rows req r →
     (image.packetIdentity a.payload.val).kind ≠ .feedback ∧ r.supersededTimer = none
 
-/-- **The protocol half of `Arm`**, for packets that are not feedback. For feedback use
-    `Answers.effects`: `Protocol.effects` speaks of every well-formed machine, and
-    `MachineWellFormed` does not say that the timer to release is pending. -/
+/-- **The protocol half of `Arm`**, for packets that are not feedback. For feedback the field
+    `timers` owes `FeedbackTimerEffect` in every state of the model. It needs that the armed
+    timers of the LP are valid before the call, which only a run gives. -/
 theorem Answers.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image)
     (untimed : Untimed image replies) : Protocol image (Answers image replies) where
   laws := Answers.laws ids oracle
   emit := Answers.returned
-  effects tr s _ _ _ := by
+  timers tr := by
     obtain ⟨a, mark, b, rfl, ret⟩ := tr
     obtain ⟨other, silent⟩ := untimed ret.called
-    refine Answers.effects ret.called s ⟨?_, ?_, ?_⟩
-    · unfold FeedbackTimerEffect
-      dsimp only
-      rw [if_neg (fun both => other both.2.2)]
-      exact silent
-    · rw [silent]; rfl
-    · rw [silent]; intro stale mem; cases mem
+    unfold FeedbackTimerEffect
+    dsimp only
+    rw [if_neg (fun both => other both.2.2)]
+    exact silent
+  effects tr s _ _ _ update := by
+    obtain ⟨a, mark, b, rfl, ret⟩ := tr
+    exact Answers.effects ret.called s update
 
 end DispatchProof.Model

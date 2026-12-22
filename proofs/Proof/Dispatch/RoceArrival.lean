@@ -282,10 +282,6 @@ theorem alone {image : SimulationImage (family (Role Kept))} {arm : model.Transi
     (run : InRun d image (reads SPRAY net fits payloads) course fix arm (Answers image replies) reached)
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)
     (marked : ∀ {x s}, reached x s → ∀ e ∈ s.pending, EventMarkValid image e)
-    (timed : ∀ {x s h n a seq rows req r}, reached x s → project fix.marks a ∈ s.pending →
-      n ∈ image.nodes → n.id = a.target.val →
-      Answers image replies h n a (fix.marks a) (s.localState n) seq rows req r →
-      TimerUpdateValid image n (project fix.marks a) (s.localState n) r s.pending)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
@@ -307,6 +303,9 @@ theorem alone {image : SimulationImage (family (Role Kept))} {arm : model.Transi
     (calm : ∀ {start}, Resting start (senders x) → Resting start (senders shown))
     (request : Request req (wire a (fix.marks a)) timer)
     (released : shown.superseded_timers.val = x.superseded_timers.val ++ req.toList)
+    (releases : ∀ {seq rows req r}, r.supersededTimer = timer →
+      Answers image replies arm (descriptor n) a (fix.marks a) (before.localState (descriptor n)) seq rows req r →
+      FeedbackTimerEffect image (descriptor n) (project fix.marks a) (before.localState (descriptor n)) r)
     (does : let R := row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s
       replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a
         { rest := (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s').rest
@@ -317,6 +316,10 @@ theorem alone {image : SimulationImage (family (Role Kept))} {arm : model.Transi
   obtain ⟨_, range, real, fine, sound, on, ticking, issued, lining, there⟩ := sync.valid
   have next := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) there
     ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
+  have pending := fun {r : TransitionResult (family (Role Kept)) (descriptor n).kind}
+      (same : r.supersededTimer = timer) => run.released (r := r) there ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
+    (req := req) (by change shown.superseded_timers.val = _; rw [released, show x.superseded_timers.val = [] from sync.valid.1]; rfl)
+    (same ▸ request)
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   rw [shape] at role
   have kindN : (descriptor n).kind = .host := (Prod.mk.inj role).1.symm
@@ -402,7 +405,7 @@ theorem alone {image : SimulationImage (family (Role Kept))} {arm : model.Transi
     apart (filled there) owned ids distinct run.quiet buf held rest' sync wf live mem owner
     (by rw [shape, kindA]; rfl) (marked there _ live.1) kindA rfl rfl ?_ ?_ (by simp [plan]) (by simp [plan])
     (by simp [plan]) ?_ ?_ ?_ (by simp [plan]) (run.booked there) empty batch wires does request
-    (fun call => timed there live.1 mem owner call) ?_ rfl waiting released (run.still there) F.paths calm
+    (fun same call => pending same (releases same call)) ?_ rfl waiting released (run.still there) F.paths calm
     (by simp [plan]) (by simp [plan, Join.own]) (fun m _ p => .inl ?_) next
   · simp [plan, Join.own]
   · exact F.grows
@@ -422,7 +425,8 @@ theorem alone {image : SimulationImage (family (Role Kept))} {arm : model.Transi
 
 /-- **RoCE feedback at a host** is the step `roceReplies`, on the shipped
     `host_remote_arrival`. PFC may be on or off. `replies` is the step of the whole arm.
-    `timed` is owed by the run: the released timer was the flow's, and it is pending. -/
+    `releases` says that the released timer was the flow's. That it is pending comes from
+    the run. -/
 theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
     {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
@@ -436,10 +440,10 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
       (Answers image replies) reached)
     (given : Fits image fix.marks sentBits said reached)
-    (timed : ∀ {x s h n a seq rows req r}, reached x s → project fix.marks a ∈ s.pending →
+    (releases : ∀ {x s h n a seq rows req r}, reached x s → project fix.marks a ∈ s.pending →
       n ∈ image.nodes → n.id = a.target.val →
       Answers image replies h n a (fix.marks a) (s.localState n) seq rows req r →
-      TimerUpdateValid image n (project fix.marks a) (s.localState n) r s.pending)
+      FeedbackTimerEffect image n (project fix.marks a) (s.localState n) r)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
@@ -504,11 +508,11 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   refine alone (SPRAY := SPRAY) (ops := ops) (rows := rows)
     (req := out.timers.superseded_ns.map fun t => ⟨n.id, out.sender.pacing_timer_payload, t⟩)
     (timer := out.timers.superseded_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩)
-    owned ids distinct run given.filled given.marked timed buf held rest' sync wf live mem owner rfl role ran'
+    owned ids distinct run given.filled given.marked buf held rest' sync wf live mem owner rfl role ran'
     (s := s) (s' := s') ⟨F.host, F.hosts, F.indices, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.store,
       named ▸ F.ends, F.paths, by rw [F.row]; exact F.records, by rw [F.row],
       fun tcp net => ⟨(row sentBits (indices x.hosts) tcp net n.state_slot.val s').rest, ?_⟩⟩ empty batch wires ?_ calm ?_
-      F.released ?_
+      F.released (fun _ => releases there live.1 mem owner) ?_
   · simp only [row, F.row, count]
   · intro row inside
     obtain ⟨target, plain, timer, token⟩ := rings row inside
