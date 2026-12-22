@@ -1436,6 +1436,55 @@ impl HostStore {
         }
     }
 
+    /// One host's state and index, writable.
+    #[inline(always)]
+    fn entry_mut(&mut self, slot: usize) -> Option<(&mut HostState, &mut HostStageSlot)> {
+        match self {
+            Self::Empty => None,
+            Self::Local(entry) => {
+                if slot == 0 {
+                    let HostEntry { state, index } = &mut **entry;
+                    Some((state, index))
+                } else {
+                    None
+                }
+            }
+            Self::Table(tables) => {
+                let HostTables { states, indices } = &mut **tables;
+                if slot < states.len() && slot < indices.len() {
+                    Some((&mut states[slot], &mut indices[slot]))
+                } else {
+                    None
+                }
+            }
+            Self::LocalSwift(_) | Self::TableSwift(_) => self.swift_entry_mut(slot),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn swift_entry_mut(&mut self, slot: usize) -> Option<(&mut HostState, &mut HostStageSlot)> {
+        match self {
+            Self::LocalSwift(swift) => {
+                if slot == 0 {
+                    let HostEntry { state, index } = &mut swift.entry;
+                    Some((state, index))
+                } else {
+                    None
+                }
+            }
+            Self::TableSwift(swift) => {
+                let HostTables { states, indices } = &mut swift.tables;
+                if slot < states.len() && slot < indices.len() {
+                    Some((&mut states[slot], &mut indices[slot]))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// The config-time Swift scaling table for `(state_slot, generator_position)`.
     fn swift_table(
         &self,
@@ -3459,37 +3508,40 @@ impl<'image> TransitionState<'image> {
         packet: PacketDescriptor,
         record: crate::HpccPacketInt,
     ) -> Result<(), ExecutionError> {
+        let inconsistent = ExecutionError::InconsistentRocePacket {
+            flow: packet.flow,
+            payload: packet.id,
+        };
+        let state_slot = self.local_state_slot(target_node)?;
         match target_node.kind {
             NodeKind::Host => {
-                let host = self.host_state_mut(target_node)?;
-                let hpcc = host
-                    .hpcc_state_mut()
-                    .ok_or(ExecutionError::InconsistentRocePacket {
-                        flow: packet.flow,
-                        payload: packet.id,
-                    })?;
-                if !crate::hpcc::live_int_insert(&mut hpcc.live_int, record) {
+                let Some((host, _)) = self.hosts.entry_mut(state_slot) else {
+                    return Err(invalid_slot(target_node));
+                };
+                let Some(state) = host.hpcc_state_mut() else {
+                    return Err(inconsistent);
+                };
+                if !crate::hpcc::live_int_insert(&mut state.live_int, record) {
                     return Err(ExecutionError::DuplicatePayload(packet.id));
                 }
                 Ok(())
             }
             NodeKind::Switch => {
                 let egress_link = self.packet_egress_link(packet, target_node.id)?;
-                let state_slot = self.local_state_slot(target_node)?;
-                let queue = self.switch_states[state_slot]
-                    .queues
-                    .iter_mut()
-                    .find(|q| q.egress_link == egress_link)
-                    .ok_or(ExecutionError::MissingSwitchQueue {
+                let queues = &mut self.switch_states[state_slot].queues;
+                let queue_slot = match egress_link {
+                    Some(link) => egress_slot(queues, link),
+                    None => queues.len(),
+                };
+                if queue_slot >= queues.len() {
+                    return Err(ExecutionError::MissingSwitchQueue {
                         node: target_node.id,
                         egress_link,
-                    })?;
-                let int = queue
-                    .int_state_mut()
-                    .ok_or(ExecutionError::InconsistentRocePacket {
-                        flow: packet.flow,
-                        payload: packet.id,
-                    })?;
+                    });
+                }
+                let Some(int) = queues[queue_slot].int_state_mut() else {
+                    return Err(inconsistent);
+                };
                 if !crate::hpcc::live_int_insert(&mut int.live_int, record) {
                     return Err(ExecutionError::DuplicatePayload(packet.id));
                 }
@@ -3630,13 +3682,7 @@ impl<'image> TransitionState<'image> {
             if let Some(decoded) = self.spray_decoded_data_path(packet) {
                 let flow = self.flow(packet.flow)?;
                 let route = &decoded.links[..decoded.len as usize];
-                let Some(index) = route.iter().position(|link| *link == egress) else {
-                    return Err(ExecutionError::FlowRouteMiss {
-                        flow: flow.id,
-                        node: self.link(egress)?.source,
-                    });
-                };
-                return self.route_target(flow, packet.kind, route.get(index + 1).copied());
+                return self.next_lp(flow, packet.kind, route, egress);
             }
         }
         self.packet_remote_target_for(packet, egress)
@@ -3654,13 +3700,19 @@ impl<'image> TransitionState<'image> {
         } else {
             &flow.reverse_route
         };
-        let Some(index) = route.iter().position(|link| *link == egress) else {
-            return Err(ExecutionError::FlowRouteMiss {
-                flow: flow.id,
-                node: self.link(egress)?.source,
-            });
-        };
-        self.route_target(flow, packet.kind, route.get(index + 1).copied())
+        self.next_lp(flow, packet.kind, route, egress)
+    }
+
+    /// The LP behind `egress` on `route`: the source of the next link, or the packet's endpoint.
+    #[inline(always)]
+    fn next_lp(
+        &self,
+        flow: &crate::FlowDescriptor,
+        kind: PacketKind,
+        route: &[LinkId],
+        egress: LinkId,
+    ) -> Result<NodeId, ExecutionError> {
+        self.lp_behind(flow, kind, route, link_position(route, egress), egress)
     }
 
     #[inline]
@@ -4170,6 +4222,14 @@ fn state_slot(
     }
 }
 
+fn invalid_slot(node: NodeDescriptor) -> ExecutionError {
+    ExecutionError::InvalidStateSlot {
+        node: node.id,
+        kind: node.kind,
+        state_slot: node.state_slot,
+    }
+}
+
 #[inline]
 fn node_descriptor(nodes: &[NodeDescriptor], id: NodeId) -> Result<NodeDescriptor, ExecutionError> {
     match indexed_lookup(nodes, id.0, |node| node.id == id) {
@@ -4499,6 +4559,16 @@ fn route_position(
     }
 }
 
+/// The position of `link` on the route, or the route's length.
+#[inline(always)]
+fn link_position(route: &[LinkId], link: LinkId) -> usize {
+    let mut position = 0;
+    while position < route.len() && route[position] != link {
+        position += 1;
+    }
+    position
+}
+
 /// The newest path choice recorded for `payload` among the packets that left.
 fn departed_choice(choices: &[crate::SprayPacketChoice], payload: PayloadId) -> Option<u32> {
     let mut end = choices.len();
@@ -4510,16 +4580,6 @@ fn departed_choice(choices: &[crate::SprayPacketChoice], payload: PayloadId) -> 
     } else {
         None
     }
-}
-
-/// The position of `link` on a route, or the route's length.
-#[inline]
-fn link_position(route: &[LinkId], link: LinkId) -> usize {
-    let mut position = 0;
-    while position < route.len() && route[position] != link {
-        position += 1;
-    }
-    position
 }
 
 /// The position of the route's link that reaches `node`, or the route's length. A link reaches the

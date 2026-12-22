@@ -263,7 +263,7 @@ def noChildren : EventProof.Children := alloc.vec.Vec.from [] (Nat.zero_le _)
 
 def Issued (s : Service) : Prop :=
   s.after.departed = 7 ∧ ∃ token seq out,
-    pfc.host.complete PhysicalQueue.ops OrderedSet.ops PhysicalQueue.read PhysicalQueue.flows
+    pfc.host.complete PhysicalQueue.ops OrderedSet.ops PhysicalQueue.read PhysicalQueue.kinds
       complete queue (some 101#u64) false 6#u64 (some (clearPort, none))
       [reply, data] [reverse, forward] = ok (.Ok token, none, true, 7#u64) ∧
     pfc.host.Completion.issue token complete (.Ok ()) 78#u64 noChildren = ok (.Ok (), seq, out) ∧
@@ -271,7 +271,7 @@ def Issued (s : Service) : Prop :=
 
 private theorem issued : Issued captured.service := by
   obtain ⟨reserved, busy, n, run, serving, count, issue⟩ :=
-    complete_refines (PhysicalQueue.model queue) chosen openPort complete
+    complete_refines (PhysicalQueue.model queue) chosen (Switch.classified chosen) openPort complete
       (some 101#u64) false 6#u64 78#u64 noChildren (.Ok ()) rfl
       (by simp [noChildren]; scalar_tac)
   have eq : HostRole.complete
@@ -293,16 +293,16 @@ private theorem issued : Issued captured.service := by
 
 def Selected (s : Service) : Prop :=
   ∃ remaining, ∃ picked serving : Option PayloadId,
-    pfc.host.ready PhysicalQueue.ops OrderedSet.ops PhysicalQueue.read PhysicalQueue.flows
-      ready.target 3#u64 queue none true (some (clearPort, none)) [reply, data] [reverse, forward] =
+    pfc.host.ready PhysicalQueue.ops OrderedSet.ops PhysicalQueue.read PhysicalQueue.kinds
+      ready.target 3#u64 queue none true (some clearPort) none [reply, data] [reverse, forward] =
       ok (.Ok (picked.map fun id => (3#u64, id)), remaining, serving, s.after.pending,
-        some (clearPort, none)) ∧
+        none) ∧
     picked.map UScalar.val = s.after.busy ∧ serving.map UScalar.val = s.after.busy ∧
     remaining.val.map UScalar.val = s.after.queue
 
 private theorem selectedPacket : Selected captured.service := by
   obtain ⟨remaining, picked, serving, run, winner, busy, kept⟩ :=
-    ready_refines (PhysicalQueue.model queue) chosen openPort ready.target 3#u64 none true 79
+    ready_refines (PhysicalQueue.model queue) chosen (Switch.classified chosen) openPort ready.target 3#u64 none true 79
   have eq : HostRole.ready
       ⟨unpaused, [(reverse, reply), (forward, data)].map Switch.waiter,
         (none : Option PayloadId).map UScalar.val, true, 79⟩ =
