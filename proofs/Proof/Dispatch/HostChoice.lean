@@ -26,6 +26,11 @@ def gate (HPCC : Bool) : Option image.HostPfcState → Option (Paused × Option 
     | some (.Hpcc hpcc) => if HPCC && hpcc.link_pfc then some (link.paused_by_controller, none) else none
     | some (.CreditHpcc credit _) => if HPCC then some (link.paused_by_controller, some credit) else none
 
+/-- HPCC's records gate nothing. -/
+@[simp] theorem gate_unrecorded (HPCC : Bool) (port : Option image.HostPfcState) :
+    gate HPCC (unrecorded port) = gate HPCC port := by
+  rcases port with _ | ⟨_, _, _ | (_ | _ | _)⟩ <;> rfl
+
 /-- No controller has paused the packet's class. -/
 def passes (net : image.SimulationImage) (sets : Paused) (packet : Seen) : Bool :=
   packet.all fun p => (flowAt net p.2.flow).all fun f => openAt sets (PfcControl.Admission.packetClass f p.2.kind)

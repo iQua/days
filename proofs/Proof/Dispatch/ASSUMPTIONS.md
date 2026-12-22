@@ -330,6 +330,34 @@ handler bodies remains open.
      Each arm takes `Continues`, that its own successful calls keep it, as
      a premise. `True` satisfies it.
 
+   **HPCC's telemetry records.** Scalar writes the record of a departing
+   packet into the next LP's `live_int` table during the sender's call.
+   The CPU engine sends it as a message. The view treats a record as
+   carried by its packet: a row shows the records of the packets in its
+   own queue only (`Kept.records`), so no call changes another LP's row.
+   [Telemetry.lean](Telemetry.lean) states the rest: `Flying` says that
+   every arriving packet finds its record at its target, and `Hands` says
+   that a call leaves there the record that the run carries on. Two
+   limits follow from this view:
+
+   - The record of a packet in flight is in no row. At the end of a run
+     the theorem therefore does not state the record of a packet that is
+     still in flight. The engine comparison does compare it: its
+     fingerprint covers the whole `RunResult`, with every `live_int`
+     table.
+   - An arm that fails to remove a record, for example of a dropped
+     packet, still satisfies its theorem, because no row shows that
+     record. The HPCC row proves that `live_int_remove` takes out exactly
+     this packet's record (`live_int_remove_spec`), and that
+     `switch_int_drop` leaves one record less for such a packet
+     (`switch_int_drop_refines`). No theorem here says that every arm calls
+     them. The engine comparison finds such an error only where the
+     engines differ.
+
+   Whoever constructs `reached` for a real run must prove `Continues` for
+   every arm, `Marked`, `Described`, `Flying` and `Hands`. They are open
+   obligations, not permanent assumptions.
+
    The premises are:
 
    - **`Routes`**: `dispatch_into` clears its buffer and calls the arm.
@@ -375,18 +403,14 @@ handler bodies remains open.
      that it was sprayed on, reaches the next LP of its course, and a
      declared channel covers its size. The validator checks the routes and the channels. The proof does not yet
      connect those checks to this premise.
-   - `Traced`: the CE bit that the run records for each new event is the
-     one that the arm gives it, and the stored packets agree with the
-     image's packet table. A state alone does not determine either fact,
-     so this is a premise on the states of one run (`traced`). In a
-     sprayed run it also says that a packet that waits at a host keeps the
-     path chosen at its injection (`Described.sprayed`).
-   - The row of every host is on the run's image (part of `HostInv`).
+   - `Marked`: the CE bit that the run records for each new event is the
+     one that the arm gives it.
+   - `Described`: the run keeps its image, and the stored packets agree
+     with the image's packet table. In a sprayed run it also says that a
+     packet that waits at a host keeps the path chosen at its injection
+     (`Described.sprayed`).
 
-   HPCC is not covered. In an HPCC run a departing ACK or NACK moves its
-   INT record from this host's private state to the private state of the
-   next LP. The machine lets a call change its own LP only, so the shared
-   storage must first keep these records with the packets.
+   HPCC is not covered yet.
 4. F1 derives empty-outbox readiness and constant global bounds from
    the stopped machine given acceptance and a successful drain.
    F2 requires a matching round. F3 requires successful rounds and

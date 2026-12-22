@@ -1,4 +1,5 @@
 import Proof.Dispatch.HostReady
+import Proof.Dispatch.Telemetry
 
 /-! # The arm `host_tx_ready` at D1g's interface
 
@@ -12,26 +13,17 @@ open Model Completion SwitchArm ServiceProof
 
 /-! ## Facts of the run and of the image -/
 
-/-- **What the run supplies.** `marks` and the image's packet table are fixed
-    for the whole run, but a state alone does not determine the CE bit of an
-    event that is still to come. `traced` holds of the states of one run, and
-    each successful call stays in it. Every event key occurs once in a run, so
-    these facts are consistent there. Over all states they would not be. -/
-structure Traced {A Y : Type} {S : StateFamily} (d : Driver A Rust Y) (image : SimulationImage S)
-    (marks : Mark) (arm : model.TransitionHandler) (body : Body S) (described : Rust → Prop)
-    (traced : Rust → MachineState S → Prop) : Prop where
-  next : ∀ {x y : Rust} {s : MachineState S} {n a old out seq rows req r}, traced x s →
-    IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) s.pending →
-    d.ops.dispatch_into x n arm a old = ok (.Ok (), y, out) →
-    body arm (descriptor n) a (marks a) (s.localState (descriptor n)) seq rows req r →
-    out.val = rows.map Recorded.event →
-    traced y (materializeScalarResult image (descriptor n) (project marks a) r s)
-  marked : ∀ {x y : Rust} {s : MachineState S} {n a old out seq rows req r}, traced x s →
+/-- **The marks of the events that a call sends are the run's.** A state alone
+    does not determine the CE bit of an event that is still to come, so `marks`
+    is fixed for the whole run. Every event key occurs once in a run. -/
+def Marked {A Y : Type} (d : Driver A Rust Y) (image : SimulationImage (family (Role Kept)))
+    (marks : Mark) (arm : model.TransitionHandler) (body : Body (family (Role Kept)))
+    (reached : Reached Kept) : Prop :=
+  ∀ {x y : Rust} {s : MachineState (family (Role Kept))} {n a old out seq rows req r}, reached x s →
     IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) s.pending →
     d.ops.dispatch_into x n arm a old = ok (.Ok (), y, out) →
     body arm (descriptor n) a (marks a) (s.localState (descriptor n)) seq rows req r →
     out.val = rows.map Recorded.event → ∀ row ∈ rows, marks row.event = row.marked
-  stored : ∀ {x : Rust} {s : MachineState S}, traced x s → described x
 
 variable {image : SimulationImage (family (Role Kept))}
 
@@ -47,9 +39,11 @@ structure Agrees (image : SimulationImage (family (Role Kept))) (d : RustTime.im
     a packet that is not sprayed, there is none. -/
 abbrev Paths := event.PayloadId → Option spray.DecodedPath
 
-/-- The stored packets and the packets that wait at hosts are the image's. -/
-structure Described (image : SimulationImage (family (Role Kept))) (SPRAY : Bool) (via : Paths)
-    (x : Rust) : Prop where
+/-- **What `reached` says about a Rust state**: the run keeps its image, and the
+    stored packets and the packets that wait at hosts are the image's. -/
+structure Described (image : SimulationImage (family (Role Kept))) (net : RustTime.image.SimulationImage)
+    (SPRAY : Bool) (via : Paths) (x : Rust) : Prop where
+  net : x.image = net
   agrees : ∀ p e, packets x p = some e → Agrees image e.descriptor
   lane : ∀ r ∈ hosts x, ∀ p ∈ r.queue,
     (image.packetIdentity p).kind.deliveryLane = some .service
@@ -80,8 +74,9 @@ def hostPort (via : Paths) (other : Port (Role Kept)) : Port (Role Kept) where
     | .host => fun kept packet => pathVia kept.net (via packet.id) kept.state.egress_link packet
     | .switch => other.path .switch
   start k := match k with
-    | .host => fun kept seen i _ => { kept with state := { kept.state with
-        pfc := billed false seen[i]?.join kept.state.pfc } }
+    | .host => fun kept seen i _ => { kept with
+        state := { kept.state with pfc := billed false seen[i]?.join kept.state.pfc }
+        records := without kept.records seen[i]?.join }
     | .switch => other.start .switch
 
 /-! ## `Real` after the call -/
@@ -242,14 +237,6 @@ theorem service_sent {v : Service} {before out : Children} {d arr last : U64}
   obtain rfl : two = 0#u16 := UScalar.eq_of_val_eq phase0
   exact ⟨next, arrives, departs, .cons wrote1 (.cons wrote2 (.nil ..))⟩
 
-/-- The invariant of a host arm: the shared one, the host configuration and
-    the run. -/
-def HostInv (image : SimulationImage (family (Role Kept))) (net : RustTime.image.SimulationImage)
-    (good : SwitchArm.Kept → Prop) (course : Course)
-    (traced : Rust → MachineState (family (Role Kept)) → Prop) (x : Rust)
-    (s : MachineState (family (Role Kept))) : Prop :=
-  Inv image hosts good course payloads x s ∧ (∀ r ∈ hosts x, r.rest.net = net) ∧ traced x s
-
 /-- The marks of the wire after the packet at position `i` left the queue. -/
 theorem remarked {q : List Nat} {i id : Nat} (at' : q[i]? = some id) (unique : q.Nodup) (bit : Nat → Bool) :
     (q.eraseIdx i ++ [id]).filter bit = remark (q.filter bit) id := by
@@ -265,23 +252,24 @@ theorem remarked {q : List Nat} {i id : Nat} (at' : q[i]? = some id) (unique : q
     credits, in runs without HPCC. Per-packet spraying may be on or off. -/
 theorem ready_handles {SPRAY : Bool} {via : Paths} {A Y : Type} {d : Driver A Rust Y} {other : Port (Role Kept)}
     {net : RustTime.image.SimulationImage} {good : SwitchArm.Kept → Prop} {marks : Mark} {course : Course}
-    {traced : Rust → MachineState (family (Role Kept)) → Prop}
+    {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostTxReady (step false SPRAY))
     (quiet : ∀ e : Raw, e.kind = .TxReady → marks e = false)
     (wired : Wired image net via course)
-    (facts : Traced d image marks .HostTxReady (Serves image (hostPort via other)) (Described image SPRAY via)
-      traced)
-    (buf : TimerBuffer d (view (storage hosts) image (HostInv image net good course traced)))
+    (continues : Continues d image marks .HostTxReady (Serves image (hostPort via other)) reached)
+    (honest : Marked d image marks .HostTxReady (Serves image (hostPort via other)) reached)
+    (described : ∀ {x s}, reached x s → Described image net SPRAY via x)
+    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts good course payloads reached)))
     (held : buf.held = (storage hosts).timers)
-    (rest' : buf.rest = Rest (storage hosts) image (HostInv image net good course traced)) :
+    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts good course payloads reached)) :
     HandlesAt buf image (Serves image (hostPort via other)) marks .HostTxReady := by
   intro x shown before n h a old children slot this sync wf live mem owner role call read ran
   subst this
   obtain ⟨blank, empty, arm⟩ := routes ran
-  obtain ⟨_, range, ⟨real, fine, sound, on, ticking, issued, lining⟩, opens, trace⟩ := sync.valid
-  have known : Described image SPRAY via x := facts.stored trace
+  obtain ⟨_, range, real, fine, sound, on, ticking, issued, lining, trace⟩ := sync.valid
+  have known := described trace
   obtain ⟨place, s, s', placed, T⟩ := took real.whole real.store arm
   have F := T.frame
   have shape : handler .HostTxReady = (.host, .txReady) := rfl
@@ -295,8 +283,8 @@ theorem ready_handles {SPRAY : Bool} {via : Paths} {A Y : Type} {d : Driver A Ru
     subst eq; simp
   have at' : (descriptor n).stateSlot = n.state_slot.val := rfl
   have owner' : n.id.val = a.target.val := owner
-  have next := @facts.next x shown before n a old children
-  have marked := @facts.marked x shown before n a old children
+  have next := @continues x shown before n a old children
+  have marked := @honest x shown before n a old children
   generalize descriptor n = m at *
   obtain ⟨id, k, stateSlot⟩ := m
   simp only at kindN at' owner
@@ -332,7 +320,7 @@ theorem ready_handles {SPRAY : Bool} {via : Paths} {A Y : Type} {d : Driver A Ru
     simpa [RoleState.wireCopies] using this
   have localMarks : LocalMarksValid image (before.localState mid) := sound.marks _ mem
   have declared := cursorAt_declared (S := storage hosts) ids range mem
-  have opened : R.rest.net = net := opens _ (List.mem_of_getElem? oldRow)
+  have opened : R.rest.net = net := known.net
   have start : s.next_origin_seq.val = cursorAt (storage hosts) image x id := by
     refine Eq.trans ?_ declared.symm
     have at3 : ((storage hosts).rows x .host)[n.state_slot.val]? = some R := oldRow
@@ -381,7 +369,7 @@ theorem ready_handles {SPRAY : Bool} {via : Paths} {A Y : Type} {d : Driver A Ru
     · have travels := body.travels course forwards
       have wire := body.effects before
       rw [rest']
-      refine ⟨stateN.range range, ⟨real', ?_, ?_, ?_, ?_, ?_, lining.step trivial⟩, ?_, next trace live ran body batch⟩
+      refine ⟨stateN.range range, real', ?_, ?_, ?_, ?_, ?_, lining.step trivial, next trace live ran body batch⟩
       · intro r inside; exact fine r (F.switchRows ▸ inside)
       · exact sound.step wf.1 ids mem live.1 owner wire.wire
           (body.keeps on distinct mem owner travels)
@@ -391,19 +379,15 @@ theorem ready_handles {SPRAY : Bool} {via : Paths} {A Y : Type} {d : Driver A Ru
         change payloads (before.localState mid) ≤ payloads r.nextState
         rw [← written, input]
         exact Nat.le_of_eq issuedN.symm
-      · intro r inside
-        have inside : r ∈ ((storage hosts).rows x .host).set n.state_slot.val N := rows' ▸ inside
-        rcases List.mem_or_eq_of_mem_set inside with old' | rfl
-        · exact opens r old'
-        · exact opened
   cases T with
   | idle _ _ pick left after same none' =>
-    have restN : N.rest = R.rest := by simp only [N, R, row]; rw [after]; rfl
+    have restN : N.rest = R.rest := by
+      simp only [N, R, row, left]; rw [after]; rfl
     refine finish (seq := s.next_origin_seq) (rows := []) (r := (idleFrame image mid p R.queue bits a).result)
       ⟨p, R.queue, bits, mem, owner, kindA, rfl, phase, silent, inputEq, unique, localMarks, rfl, ?_⟩
       start ?_ ?_ ?_ ?_
     · rw [show (hostPort via other).pick mid.kind p.rest a R.queue p.waiting = none by
-        rw [waits]; exact pick]
+        rw [waits]; exact (serves_unrecorded ..).trans pick]
       exact ⟨rfl, rfl⟩
     · rw [none', empty]; rfl
     · rw [tables]
@@ -463,7 +447,7 @@ theorem ready_handles {SPRAY : Bool} {via : Paths} {A Y : Type} {d : Driver A Ru
       ⟨p, R.queue, bits, mem, owner, kindA, rfl, phase, silent, inputEq, unique, localMarks, rfl, ?_⟩
       start ?_ ?_ ?_ ?_
     · rw [show (hostPort via other).pick mid.kind p.rest a R.queue p.waiting = some i by
-        rw [waits]; exact pick]
+        rw [waits]; exact (serves_unrecorded ..).trans pick]
       exact ⟨v, departure, arrival, nxt, leaves, rfl, rfl⟩
     · rw [grown, empty]; rfl
     · rw [tables]
@@ -480,8 +464,19 @@ theorem ready_handles {SPRAY : Bool} {via : Paths} {A Y : Type} {d : Driver A Ru
         rw [old']; exact remarked atR unique _
       have waitI : p.waiting[i]? = some (seenAt x payload) := by
         rw [waits, seenOf, List.getElem?_map, at'']; rfl
+      have packetI : seenAt x payload = some (e.sourceTime, { e.descriptor with ecn_marked := false }) := by
+        change ((packets x payload.val).map resident).map Resident.seen = _
+        rw [stored]; rfl
+      have recordsN : SwitchArm.shown (s'.queue.contents.map (·.val)) (HostArm.recordsOf s'.pfc) =
+          without R.rest.records (seenAt x payload) := by
+        have pfcN : s'.pfc = billed false (seenAt x payload) s.pfc := by rw [after]
+        rw [left, pfcN, billed_records, ← List.eraseIdx_map, packetI]
+        exact shown_erase (atR.trans (congrArg some here.symm)) unique fun _ _ => rfl
       have restN : N.rest = (hostPort via other).start .host p.rest p.waiting i a := by
-        simp only [hostPort, waitI, Option.join_some, N, row]; rw [after]; rfl
+        change (⟨erase s', _, _, _, SwitchArm.shown (s'.queue.contents.map (·.val)) (HostArm.recordsOf s'.pfc)⟩ : Kept) = _
+        rw [recordsN]
+        simp only [hostPort, waitI, Option.join_some, erase]; rw [after]
+        simp only [← billed_unrecorded]; rfl
       have servingN : (N.busy.toList.map fun i => ((storage hosts).table x i).map Resident.seen) =
           p.waiting[i]?.toList := by rw [waitI, busyN]; rfl
       have waitingN : (N.queue.map fun i => ((storage hosts).table x i).map Resident.seen) =
