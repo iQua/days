@@ -1,6 +1,6 @@
 import Proof.Dispatch.ArmSpec
 import Proof.Dispatch.Fresh
-import Proof.Dispatch.Clock
+import Proof.Dispatch.CreditChoice
 
 /-! # The arm `switch_tx_complete` at D1g's interface -/
 
@@ -24,12 +24,13 @@ def Routes {A Y : Type} (d : Driver A Rust Y) (arm : model.TransitionHandler)
     port's control names its token, and the discipline's step is `finish`. -/
 structure Supplied (hosts : Rust → List (Row H)) (disc : Discipline (Role H))
     (good : Kept → Prop) : Prop where
-  chooses : ∀ {x : Rust} {ps choices node} {parent : event.Event} {c s q},
-    Answer { x with packets := ps, spray := choices } node q c →
-    x.switch_states.val[c.state_slot.val]? = some s → s.queues.val = [q] →
+  chooses : ∀ {x : Rust} {node} {parent : event.Event} {c s q},
+    Answer x node q c → s.queues.val = [q] → c.queue_slot.val = 0 →
+    StoreProof.StoreInv StoreProof.payloadOf x.packets →
     let r := row x.switch_queue_bytes x.switch_pfc_orders x.image c.state_slot.val s
-    good r.rest → c.next.map (·.val) = disc.token .switch r.rest parent r.queue
-      (r.queue.map fun p => ((storage hosts).table x p).map Resident.seen)
+    let seen := seenOf x q.queue.contents
+    good r.rest → seen.map (fun x => x.map fun y => y.2.id.val) = r.queue.map some →
+    Lines r.rest r.cursor seen → c.next.map (·.val) = disc.token .switch r.rest parent r.queue seen
   advances : ∀ {q q' : image.SwitchQueueState} {e : StoreSpec.Entry image.PacketDescriptor}
     {parent : event.Event} {rate : U64} {node : event.NodeId} {kept : Kept},
     kept.queues = [erase q] → good kept → node = parent.target →
@@ -39,6 +40,9 @@ structure Supplied (hosts : Rust → List (Row H)) (disc : Discipline (Role H))
       disc.finish .switch kept [some (resident e).seen] parent
   remains : ∀ {kept : Kept} {seen : List Seen} {parent : event.Event},
     good kept → good (disc.finish .switch kept seen parent)
+  lines : ∀ {kept : Kept} {cursor : Nat} {later : U64} {waiting seen : List Seen}
+    {parent : event.Event}, Lines kept cursor waiting → cursor ≤ later.val →
+    Lines (disc.finish .switch kept seen parent) later.val waiting
   ticks : ∀ {kept : Kept} {ids : List Nat} {payload : Nat} {waiting : List Seen} {last : Seen}
     {parent : event.Event}, Clock kept (ids ++ [payload]) (waiting ++ [last]) → payload ∉ ids →
     (∀ wfq, wfqOf kept = some wfq → wfq.last_updated_ns.val ≤ parent.key.time_ns.val) →
@@ -119,7 +123,7 @@ def Inv (image : SimulationImage (family (Role H))) (hosts : Rust → List (Row 
     (good : Kept → Prop) (course : Course) (payloads : RoleState (family (Role H)) .host → Nat)
     (x : Rust) (s : MachineState (family (Role H))) : Prop :=
   Real (storage hosts) x ∧ Good hosts good x ∧ Sound image s ∧ OnCourse image course s ∧
-    Ticking image s ∧ Issued image (counters payloads) s
+    Ticking image s ∧ Issued image (counters payloads) s ∧ Lining image s
 
 theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
     {disc : Discipline (Role H)} {good : Kept → Prop} {marks : Mark}
@@ -139,8 +143,8 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
   intro x shown before n h a old children slot this sync wf live mem owner role call read ran
   subst this
   obtain ⟨blank, empty, ran⟩ := routes ran
-  obtain ⟨_, range, real, fine, sound, on, ticking, issued⟩ := sync.valid
-  obtain ⟨c, x', decide, ⟨ps, choices, rfl⟩, s, s', q, q', e, E⟩ := effect (hosts := hosts) real ran
+  obtain ⟨_, range, real, fine, sound, on, ticking, issued, lining⟩ := sync.valid
+  obtain ⟨c, x', decide, ⟨choices, rfl⟩, s, s', q, q', e, E⟩ := effect (hosts := hosts) real ran
   have shape : handler .SwitchTxComplete = (.switch, .txComplete) := rfl
   rw [shape] at role
   have kindN : (descriptor n).kind = .switch := (Prod.mk.inj role).1.symm
@@ -156,17 +160,14 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
   obtain ⟨id, k, place⟩ := m
   simp only at kindN at' owner
   subst kindN at'
-  obtain ⟨at'', s0, q0, sHere, qHere, rated, answer⟩ := decided (x := { x with packets := ps, spray := choices }) real.whole decide
+  obtain ⟨at'', s0, q0, sHere, qHere, rated, answer⟩ := decided (x := { x with packets := shown.packets, spray := choices }) real.whole decide
   obtain rfl : s = s0 := Option.some.inj (E.read.symm.trans sHere)
-  obtain rfl : q = q0 := by
-    rw [E.lone] at qHere; cases h : c.queue_slot.val <;> simp [h] at qHere; exact qHere
+  obtain ⟨slot0, rfl⟩ : c.queue_slot.val = 0 ∧ q = q0 := by
+    rw [E.lone] at qHere; cases h : c.queue_slot.val <;> simp [h] at qHere; exact ⟨rfl, qHere⟩
   replace E : Effect x shown n a blank children n.state_slot.val s s' q q' c.next e c.rate_bps :=
     at'' ▸ E
-  have chosen := supplied.chooses (x := x) (ps := ps) (choices := choices) (parent := a) answer (at'' ▸ E.read) E.lone
-  simp only [at''] at chosen
   have suits : good (row x.switch_queue_bytes x.switch_pfc_orders x.image n.state_slot.val s).rest :=
     fine _ (List.mem_of_getElem? (E.old (hosts := hosts)))
-  replace chosen := chosen suits
   have done : (project marks a).kind = .txComplete := congrArg kind kindA
   have phase : a.key.phase.val = 1 := by
     have := sound.phases _ live.1; rw [done] at this; exact this
@@ -209,6 +210,26 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
     intro i mem
     change (packets shown i).map resident = (packets x i).map resident
     rw [E.table]; simp [show i ≠ a.payload.val from fun eq => absent (eq ▸ mem)]
+  have clock : Clock p.rest (R.queue ++ R.busy.toList) (p.waiting ++ p.serving) := by
+    have := ticking.clocks _ mem
+    rwa [input] at this
+  have lined : Lines p.rest R.cursor p.waiting := by
+    have := lining _ mem
+    rwa [input] at this
+  have seen : seenOf { x with packets := shown.packets, spray := choices } q.queue.contents =
+      p.waiting := by
+    have queueR : R.queue = q.queue.contents.map (·.val) := by simp [R, row, E.lone]
+    have : p.waiting = R.queue.map fun i => ((storage hosts).table shown i).map Resident.seen :=
+      List.map_congr_left fun i mem => by rw [tableAt i mem]
+    rw [this, queueR, List.map_map]; rfl
+  have names : p.waiting.map (fun x => x.map fun y => y.2.id.val) = R.queue.map some := by
+    have both := clock.named
+    rw [List.map_append, List.map_append] at both
+    exact (List.append_inj both (by simp [p, decode])).1
+  have chosen := supplied.chooses (x := { x with packets := shown.packets, spray := choices })
+    (s := s) (parent := a) answer E.lone slot0 E.store
+  simp only [at'', seen] at chosen
+  replace chosen := chosen suits names lined
   have home : n.id = a.target := UScalar.eq_of_val_eq owner'
   have sending : p.serving = [some (resident e).seen] := by
     have entry : (storage hosts).table x a.payload.val = some (resident e) :=
@@ -304,7 +325,7 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
   · rw [size]
     exact stateN.cursor owned ids range mem next
   · rw [rest']
-    refine ⟨stateN.range range, real', ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨stateN.range range, real', ?_, ?_, ?_, ?_, ?_, lining.step ?_⟩
     · intro r inside
       rw [rows'] at inside
       rcases List.mem_or_eq_of_mem_set inside with old | rfl
@@ -315,10 +336,8 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
         (Completes.effects oracle body before).wire body.keeps
     · exact on.step distinct wf.1 ids mem live.1 owner (body.travels course)
     · refine ticking.step wf.1 mem live.1 (least_first live) ?_
-      have clock := ticking.clocks _ mem
       have behind := ticking.past _ mem _ live.1
-      rw [input] at clock behind
-      change Clock p.rest (R.queue ++ R.busy.toList) (p.waiting ++ p.serving) at clock
+      rw [input] at behind
       rw [busyR, sending] at clock
       obtain ⟨clock', behind'⟩ := supplied.ticks clock absent behind
       refine ⟨?_, ?_, fun c inside => (body.shape.2.2.2.2.2 c inside).2.2.ge⟩
@@ -337,30 +356,75 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
           rw [input]; exact List.mem_append_left _ kept
         · have idle := (body.shape.2.2.2.2.2 c inside).1
           rcases came with came | came <;> rw [idle] at came <;> cases came
+    · change Lines (disc.finish .switch p.rest p.serving a)
+        (seq.val + (if reserve then 1 else 0)) p.waiting
+      rw [← next]
+      exact supplied.lines lined (by change _ ≤ N.cursor; rw [next]; exact Nat.le_add_right _ _)
 
-/-! ## Queues without PFC or credit -/
+/-! ## Every switch queue -/
 
-/-- No queue has a pause monitor or credits. Any discipline may serve it, and
-    HPCC's telemetry may be present: it does not change which packet is next. -/
-def Open (kept : Kept) : Prop := ∀ q ∈ kept.queues, pfcOf q.pfc = none ∧ creditOf q.pfc = none
+/-- **The packet a switch port wakes for**, for every discipline and control.
+    Under PFC it is the first packet whose class is not paused. With credits it
+    is the discipline's winner, if the credits pay for it. Otherwise it is the
+    head. HPCC's telemetry may stand beside any control and changes nothing. -/
+def wakes (kept : Kept) (queue : List Nat) (seen : List Seen) : Option Nat :=
+  match kept.queues with
+  | [q] =>
+    match pfcOf q.pfc, creditOf q.pfc with
+    | some control, _ => firstOpen kept.net control.paused_by_controller seen
+    | none, some control => afforded control q.scheduler seen
+    | none, none => queue.head?
+  | _ => queue.head?
 
-/-- A switch port without control wakes for its head. `host` is the host's part. -/
-def uncontrolled (host : Discipline (Role H)) : Discipline (Role H) where
+/-- The switch part of the discipline. `host` is the host's part. -/
+def ports (host : Discipline (Role H)) : Discipline (Role H) where
   token k := match k with
     | .host => host.token .host
-    | .switch => fun _ _ queue _ => queue.head?
+    | .switch => fun kept _ queue seen => wakes kept queue seen
   finish k := match k with
     | .host => host.finish .host
     | .switch => stepped
 
-theorem uncontrolled_supplied (hosts : Rust → List (Row H)) (host : Discipline (Role H)) :
-    Supplied hosts (uncontrolled host) Open where
+/-- A completion changes no control, class order or image. -/
+theorem stepped_keeps (kept : Kept) (seen : List Seen) (parent : event.Event) :
+    (∀ q', (stepped kept seen parent).queues = [q'] → ∃ q, kept.queues = [q] ∧ q'.pfc = q.pfc) ∧
+      (stepped kept seen parent).net = kept.net ∧ (stepped kept seen parent).order = kept.order := by
+  unfold stepped
+  split
+  · rename_i q _ packet queues
+    split
+    · split
+      · exact ⟨fun q' one => ⟨q, queues, by obtain rfl := List.singleton_inj.mp one; rfl⟩, rfl, rfl⟩
+      · exact ⟨fun q' one => ⟨q', one, rfl⟩, rfl, rfl⟩
+    · exact ⟨fun q' one => ⟨q', one, rfl⟩, rfl, rfl⟩
+  · exact ⟨fun q' one => ⟨q', one, rfl⟩, rfl, rfl⟩
+
+theorem ports_supplied (hosts : Rust → List (Row H)) (host : Discipline (Role H)) :
+    Supplied hosts (ports host) (fun _ => True) where
   chooses := by
-    intro x ps choices node parent c s q answer _ lone r good
-    have closed := good (erase q) (by simp [r, row, lone])
-    have free := answer.open_ closed.1 closed.2
-    change c.next.map (·.val) = r.queue.head?
-    rw [free]; simp [r, row, lone, List.head?_map]
+    intro x node parent c s q answer lone zero inv r seen _ named lines
+    have queues : r.rest.queues = [erase q] := by simp [r, row, lone]
+    have queueR : r.queue = q.queue.contents.map (·.val) := by simp [r, row, lone]
+    rw [queueR] at named
+    change _ = wakes r.rest r.queue seen
+    simp only [wakes, queues]
+    change _ = match pfcOf q.pfc, creditOf q.pfc with
+      | some control, _ => firstOpen r.rest.net control.paused_by_controller seen
+      | none, some control => afforded control q.scheduler seen
+      | none, none => r.queue.head?
+    cases which : pfcOf q.pfc with
+    | some control =>
+      obtain ⟨first, reads, run, next⟩ := answer.pfc control which
+      rw [next, Option.map_map]
+      exact chosen run zero inv named (lines (erase q) control queues which)
+    | none =>
+      cases credit : creditOf q.pfc with
+      | none => rw [answer.open_ which credit, queueR, List.head?_map]
+      | some control => exact paid (answer.credit control credit) inv named
+  lines := by
+    intro kept cursor later waiting seen parent lines le
+    obtain ⟨queues, net, order⟩ := stepped_keeps kept seen parent
+    exact lines.later le queues net order
   advances := by
     intro q q' e parent rate node kept queues good home rated step
     subst home
@@ -381,24 +445,12 @@ theorem uncontrolled_supplied (hosts : Rust → List (Row H)) (host : Discipline
       have same' : (erase q).scheduler = q.scheduler := rfl
       simp only [stepped, queues, Resident.seen, same']
       rw [← queues]
-  remains := by
-    intro kept seen parent good
-    change Open (stepped kept seen parent)
-    unfold stepped
-    split
-    · rename_i q _ packet queues
-      split
-      · split
-        · intro q' mem
-          obtain rfl := List.mem_singleton.mp mem
-          exact good q (by simp [queues])
-        · exact good
-      · exact good
-    · exact good
+  remains := fun _ => trivial
   ticks := stepped_clock
 
-/-- **The arm `switch_tx_complete`** on queues of every discipline, without PFC or credit. -/
-theorem uncontrolled_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
+/-- **The arm `switch_tx_complete`**, for every switch queue: all disciplines,
+    with PFC, credits or neither, with and without HPCC's telemetry. -/
+theorem ports_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
     (host : Discipline (Role H)) {marks : Mark} {course : Course}
     {payloads : RoleState (family (Role H)) .host → Nat}
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
@@ -408,11 +460,11 @@ theorem uncontrolled_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {host
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
     (quiet : ∀ e : Raw, e.kind = .TxReady → marks e = false)
-    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts Open course payloads)))
+    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts (fun _ => True) course payloads)))
     (held : buf.held = (storage hosts).timers)
-    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts Open course payloads)) :
-    Arm buf image (Completes image (uncontrolled host)) marks .SwitchTxComplete :=
+    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts (fun _ => True) course payloads)) :
+    Arm buf image (Completes image (ports host)) marks .SwitchTxComplete :=
   ⟨Completes.protocol ids oracle,
-    handles agree owned ids oracle distinct routes quiet (uncontrolled_supplied hosts host) buf held rest'⟩
+    handles agree owned ids oracle distinct routes quiet (ports_supplied hosts host) buf held rest'⟩
 
 end DispatchProof.SwitchArm

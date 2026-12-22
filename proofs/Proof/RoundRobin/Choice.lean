@@ -50,10 +50,11 @@ shorter packet of the same class bypasses the one which earned it. -/
 def Capacity (kind : RoundSpec.Kind) (q d : Vec U64) (u : U64) (xs : Slice PacketDescriptor) : Prop :=
   kind = .drr → Drr.Room (Drr.initial (values q) (values d) u.val (xs.val.map packet))
 
-theorem scheduler_select_position_refines
+private theorem either
     (Fair : Type) (kind : RoundSpec.Kind) (q d : Vec U64) (u node : U64)
     (xs : Slice PacketDescriptor) (live : xs.val ≠ []) (wf : Shape q d u)
-    (room : Capacity kind q d u xs) :
+    (possible : Capacity kind q d u xs ∨
+      ∃ out s, scheduler_select_position (wrap Fair kind q d u) xs node = ok (.Ok out, s)) :
     ∃ rank steps x d' u',
       scheduler_select_position (wrap Fair kind q d u) xs node =
         ok (.Ok (some (rank, steps)), wrap Fair kind q d' u') ∧
@@ -82,9 +83,8 @@ theorem scheduler_select_position_refines
       apply values_fit d
       rw [← length_eq, wf.2.1]
       exact lt
-    have safe : Drr.Fits s v := Drr.fits_of_room (room rfl) small v
-    rcases answer with ⟨_, rank, steps, x, ⟨w, credit, cursor⟩, run, pos, rfl, skipped,
-        shares, winner, debit⟩ | ⟨overflow, _⟩
+    rcases answer with ⟨safe, rank, steps, x, ⟨w, credit, cursor⟩, run, pos, rfl, skipped,
+        shares, winner, debit⟩ | ⟨overflow, run⟩
     · change w = q at shares
       subst w
       change cursor.val = v % s.count at winner
@@ -102,6 +102,41 @@ theorem scheduler_select_position_refines
         Bind.bind, Except.bind, Pure.pure, Except.pure, afterDrain, retained, fixed, winner,
         debit, skipped]
       rfl
-    · exact (overflow safe).elim
+    · rcases possible with room | ⟨out, after, ran⟩
+      · exact (overflow (Drr.fits_of_room (room rfl) small v)).elim
+      · obtain ⟨kept, run⟩ := run
+        simp [scheduler_select_position, core.slice.Slice.is_empty, Slice.length, live, wrap, run] at ran
+
+/-- Under the admitted envelope a selection succeeds and is the specification's. -/
+theorem scheduler_select_position_refines
+    (Fair : Type) (kind : RoundSpec.Kind) (q d : Vec U64) (u node : U64)
+    (xs : Slice PacketDescriptor) (live : xs.val ≠ []) (wf : Shape q d u)
+    (room : Capacity kind q d u xs) :
+    ∃ rank steps x d' u',
+      scheduler_select_position (wrap Fair kind q d u) xs node =
+        ok (.Ok (some (rank, steps)), wrap Fair kind q d' u') ∧
+      xs.val[rank.val]? = some x ∧ Drainable kind q d' u' ∧
+      ∀ waiting, RoundSpec.choose (profile kind q d u) waiting (xs.val.map packet) =
+        .ok (some ⟨packet x, afterDrain kind q d' u' (packet x) waiting, steps.val⟩) :=
+  either Fair kind q d u node xs live wf (.inl room)
+
+/-- A selection that succeeded is the specification's. The success implies
+    the shape of the state and that no balance overflowed. -/
+theorem scheduler_select_position_ran {Fair : Type} {kind : RoundSpec.Kind} {q d : Vec U64} {u node : U64}
+    {xs : Slice PacketDescriptor} {out : Option (Usize × U128)} {after : SchedulerKind Fair}
+    (live : xs.val ≠ [])
+    (ran : scheduler_select_position (wrap Fair kind q d u) xs node = ok (.Ok out, after)) :
+    ∃ rank steps x, out = some (rank, steps) ∧ xs.val[rank.val]? = some x ∧
+      ∀ waiting, ∃ next skipped, RoundSpec.choose (profile kind q d u) waiting (xs.val.map packet) =
+        .ok (some ⟨packet x, next, skipped⟩) := by
+  have wf : Shape q d u := by
+    by_contra bad
+    rw [select_reject Fair kind q d u node xs live bad] at ran
+    simp at ran
+  obtain ⟨rank, steps, x, d', u', run, pos, _, spec⟩ :=
+    either Fair kind q d u node xs live wf (.inr ⟨out, after, ran⟩)
+  rw [run] at ran
+  simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at ran
+  exact ⟨rank, steps, x, ran.1.symm, pos, fun waiting => ⟨_, _, spec waiting⟩⟩
 
 end RoundProof
