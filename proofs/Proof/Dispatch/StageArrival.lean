@@ -211,10 +211,10 @@ theorem notify_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescrip
 
 /-! ## The case -/
 
-/-- The packet of the event is a stage message. With spraying, no TCP sender of the host has a stage. -/
-def Notifies (SPRAY : Bool) (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
+/-- The packet of the event is a stage message. -/
+def Notifies (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
   ∃ e s, packets x a.payload.val = some e ∧ (states x.hosts)[n.state_slot.val]? = some s ∧
-    e.descriptor.kind = .StageNotify ∧ (SPRAY = false ∨ NoTcpStage s)
+    e.descriptor.kind = .StageNotify
 
 /-- **The run-level half of a stage message.** `T` is what the shipped code did, and `does` is the step of the
     protocol. `starts` says that the packets of a flow start at the host with its sender. -/
@@ -330,6 +330,7 @@ theorem stage_notice {image : SimulationImage (family (Role Kept))} {HPCC SPRAY 
       (states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → Deferred f.kind →
       TcpTimeout.sends h f.flow = true → m.id ∈ course p)
     (timers : EmptyTimers net) (sized : ∀ t, Edges.Fits net t → fits t)
+    (lane : ∀ {x s}, reached x s → ∀ h ∈ states x.hosts, SPRAY = false ∨ NoTcpStage h)
     (includes : ∀ {input a plan timer}, noticeReplies fix.content .host input a plan timer →
       replies .host input a plan timer)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival (Answers image replies) reached)
@@ -337,7 +338,7 @@ theorem stage_notice {image : SimulationImage (family (Role Kept))} {HPCC SPRAY 
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
-    HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival (Notifies SPRAY) := by
+    HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival Notifies := by
   intro x shown before n h a old children slot this case sync wf live mem owner role _ _ ran
   subst this
   have there := sync.valid.2.2.2.2.2.2.2.2.2
@@ -345,7 +346,8 @@ theorem stage_notice {image : SimulationImage (family (Role Kept))} {HPCC SPRAY 
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   have still := run.still there
   obtain ⟨blank, empty, ran'⟩ := routes ran
-  obtain ⟨e, s0, stored, here, notice, plain⟩ := case
+  obtain ⟨e, s0, stored, here, notice⟩ := case
+  have plain := lane there s0 (List.mem_of_getElem? here)
   have kindA := arrives role
   have hostKind : (descriptor n).kind = .host := (Prod.mk.inj role).1.symm
   obtain ⟨s, i, stages, index, causes, c, ms, q, last, T⟩ := told own (fun {s i} host index =>

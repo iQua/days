@@ -38,8 +38,8 @@ noncomputable def first (c : Containers HeapT M A) (d : Driver A State Y) (sides
   log := log
 
 /-- **What the validator checked**, beside `Passed`. `separate` is about the pairs with selective
-    records. The last four fields are the limits of the
-    first theorem: no Swift, no spraying, no HPCC token, and no stage with a TCP sender. -/
+    records. The last three fields are the limits of the
+    first theorem: no Swift, no spraying and no HPCC token. -/
 structure Approved (im : Image) : Prop extends Passed im fun _ => none where
   bound : Bound im
   paced : Paced im
@@ -48,8 +48,6 @@ structure Approved (im : Image) : Prop extends Passed im fun _ => none where
   swift : HostArm.Swiftless im
   unsprayed : im.spray = none
   ticks : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.kind = .RocePacingTimer
-  tcpless : ∀ h ∈ im.host_states.val, ∀ {k : Nat} {g : image.FlowGeneratorState} {r t}, h.generators.val[k]? = some g →
-    h.stages.val[k]? = some (some r) → g.kind ≠ .Tcp t
 
 section
 
@@ -58,8 +56,8 @@ open HostArm
 /-- **What the arms do not prove yet.** Each field is a premise of one arm in
     [Open.lean](Open.lean), and goes away with the proof that it names. -/
 structure Owed (r : Setting HeapT M A Y) : Prop where
-  /-- `Remote`: no host that a TCP packet reaches has a stage. -/
-  unstaged : TcpUnstaged r.image r.During
+  /-- `Remote`: a new packet id is none of the start, and no timer has it. -/
+  young : Young r.image r.During
 
 end
 
@@ -102,9 +100,9 @@ theorem Approved.arms (p : Approved im)
     listed := Launch.listed
     accepted := Passed.accepted (l := first c d sides im x log) p.toPassed start p.toPassed.single
     tokens := Launch.loaded (l := first c d sides im x log) start rfl fun d mem is => .inl (p.ticks d mem is)
-    staffed := staging.staffed p.tcpless
+    staffed := staging.staffed
     packetArrival := ⟨plain, p.toPassed.nonempty p.toPassed.single p.bound, fun _ fits => fits⟩
-    remoteArrival := ⟨plain, runImage_armed, p.bound.controlled, owed.unstaged, p.separate, staging.timers,
+    remoteArrival := ⟨plain, runImage_armed, p.bound.controlled, owed.young, p.separate, staging.timers,
       fun _ => Iff.rfl⟩
     switchReady := ⟨by change im.spray.isSome = false; rw [p.unsprayed]; rfl, rfl, frame_fits im⟩
     switchArrival := ⟨rfl, rfl, p.flowing.classed, Launch.rooted (l := first c d sides im x log) linking⟩

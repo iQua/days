@@ -109,7 +109,13 @@ theorem Renewed.starts {before : Kept} {is is' : List stage_index.HostStageSlot}
   received := R.received
   replies := R.replies
 
-/-- **What the start of a stage needs of the run.** All but `starts` are facts about the image. -/
+/-- **An id that the counter of a host has not reached yet** is none of the start, and no timer of its senders has it. -/
+def Young (image : SimulationImage (family (Role Kept))) (reached : Reached Kept) : Prop :=
+  ∀ {x s h} {m : NodeDescriptor} {p : Nat}, reached x s → m ∈ image.nodes → m.kind = .host →
+    (states x.hosts)[m.stateSlot]? = some h → p % image.nodes.length = m.id → h.next_payload_seq.val ≤ p / image.nodes.length →
+    p ∉ initialPayloadIds image ∧ ∀ g ∈ h.generators.val, ∀ timer, armedOf h.roce_selective g = some timer → timer.token.payload ≠ p
+
+/-- **What the start of a stage needs of the run.** All but `starts` and `young` are facts about the image. -/
 structure Starting (SPRAY : Bool) (image : SimulationImage (family (Role Kept))) (net : RustTime.image.SimulationImage) (course : Course)
     (identity : Nat → Option SwitchArm.Facts) (reached : Reached Kept) : Prop where
   nodes : net.nodes.val.length = image.nodes.length
@@ -124,10 +130,7 @@ structure Starting (SPRAY : Bool) (image : SimulationImage (family (Role Kept)))
   starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
     (states x.hosts)[m.stateSlot]? = some h → identity p = some f → Deferred f.kind →
     TcpTimeout.sends h f.flow = true → m.id ∈ course p
-  /-- An id that the counter of a host has not reached yet is none of the start, and no timer of its senders has it. -/
-  young : ∀ {x s h} {m : NodeDescriptor} {p : Nat}, reached x s → m ∈ image.nodes → m.kind = .host →
-    (states x.hosts)[m.stateSlot]? = some h → p % image.nodes.length = m.id → h.next_payload_seq.val ≤ p / image.nodes.length →
-    p ∉ initialPayloadIds image ∧ ∀ g ∈ h.generators.val, ∀ timer, armedOf h.roce_selective g = some timer → timer.token.payload ≠ p
+  young : Young image reached
 
 /-- Which stages have a TCP sender does not change with the flows and the plans of a host. -/
 theorem NoTcpStage.kept {s s' : RustTime.image.HostState} (plain : NoTcpStage s)

@@ -578,7 +578,7 @@ theorem source_turn {source : scalar.TickSource} {x y : Rust} {node : image.Node
 
 /-- The tick keeps what the run says of the host's senders. -/
 theorem SourceTicks.renewed {d : image.PacketDescriptor} {k : Kept} {free : Bool} {a : Raw}
-    {own : Option image.PacketDescriptor} {b : Born} (does : SourceTicks d k free a own b) : Renewed k { k with state := b.state } := by
+    {own : Option image.PacketDescriptor} {b : Born} (does : SourceTicks d k free a own b) : Renewed k { k with state := b.state, segments := b.segments } := by
   obtain ⟨source, position, g, o, g', seq, total, _, at', steps, _, rfl⟩ := does
   obtain ⟨_, _, stepped⟩ := steps.stepped
   have fixed := stepped.fixed

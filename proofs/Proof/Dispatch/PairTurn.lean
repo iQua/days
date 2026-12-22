@@ -425,7 +425,7 @@ theorem PairTicks.renewed {HPCC : Bool} {flow : event.FlowId} {k : Kept} {free :
     (alone : ∀ {i : stage_index.HostStageSlot} {position : Usize}, k.index = some i →
       stage_index.HostStageIndex.first_generator i.index flow = ok (some position, i.index) →
       ∀ {j g}, k.state.generators.val[j]? = some g → (g.flow = flow ↔ j = position.val))
-    (counted : ∀ g ∈ k.state.generators.val, Counted k.state.roce_selective g) : Renewed k { k with state := b.state } := by
+    (counted : ∀ g ∈ k.state.generators.val, Counted k.state.roce_selective g) : Renewed k { k with state := b.state, segments := b.segments } := by
   obtain ⟨found, position, g, count, step, g', seq, sourced, pfc, sel, ⟨i, index, first⟩, at', look, _, run, rfl⟩ := does
   have own : g.flow = flow := (alone index first at').mpr rfl
   obtain ⟨fixed, records, mine, others, plain⟩ := tick_keeps own look (counted g (List.mem_of_getElem? at')) run

@@ -25,8 +25,8 @@ structure Remote (r : Setting HeapT M A Y) : Prop where
   armed : r.image.armedTimers = armedTimers
   /-- A TCP sender runs the congestion control that its flow asks for. -/
   controlled : Controlled r.net
-  /-- No stage is at a host that a TCP packet reaches. -/
-  unstaged : TcpUnstaged r.image r.During
+  /-- A new packet id is none of the start, and no timer has it. -/
+  young : Young r.image r.During
   /-- A selective pair has no Go-back-N feedback and no Go-back-N receiver in the image. -/
   separate : Edges.Separate r.net
   /-- The sender of a compute stage has packets of 0 bytes. -/
@@ -47,7 +47,7 @@ theorem _root_.DispatchProof.HostArm.OneSender.lone {net : RustTime.image.Simula
 /-- **The arm of a remote arrival at a host**, for `Open.remoteArrival`. -/
 theorem remote_arrival {m : Machine r} {choice : Choice Rows}
     (given : Accepted r) (listed : Listed r.image r.values.identity)
-    {t : Tables r.d r.image} (mapped : Mapped r t) (staffed : Staffed r.net) (o : Remote r) :
+    {t : Tables r.d r.image} (mapped : Mapped r t) (o : Remote r) :
     Proves m choice .HostRemoteArrival (Answers r.image (r.replies)) := by
   have once : ∀ {k input a plan plan' timer timer'}, r.replies k input a plan timer →
       r.replies k input a plan' timer' → plan = plan' ∧ timer = timer' := hostReplies_once
@@ -59,9 +59,9 @@ theorem remote_arrival {m : Machine r} {choice : Choice Rows}
     fun h host g sender q kind => given.steady h host g sender _ (by simp only [tokenOf, fixedOf, kind]),
     fun h host g sender q kind => given.steady h host g sender _ (by simp only [tokenOf, fixedOf, kind]),
     OneSender.lone given.one⟩
-  have begin' : Starting r.image r.net r.course r.values.identity r.During :=
-    { nodes := given.count, small := given.small, tokens := given.steady, lone := given.one, plain := staffed.plain, timers := o.timers
-      starts := fun there => mapped.opener listed (still there) }
+  have begin' : Starting r.SPRAY r.image r.net r.course r.values.identity r.During :=
+    { nodes := given.count, small := given.small, tokens := given.steady, lone := given.one, lane := .inl o.plain.spray, timers := o.timers
+      starts := fun there => mapped.opener listed (still there), young := o.young }
   have includes : ∀ (i : Kind) {input a plan timer}, i.replies r.HPCC r.values.content r.values.carried .host input a plan timer →
       r.replies .host input a plan timer := fun i _ _ _ _ does => ⟨i, does⟩
   have each : ∀ i : Kind, HandlesCase m.buffer r.image (Answers r.image (r.replies)) r.values.marks .HostRemoteArrival
@@ -70,15 +70,15 @@ theorem remote_arrival {m : Machine r} {choice : Choice Rows}
     cases i with
     | plain => exact plain_data m.owned m.ids m.distinct routed listed (includes .plain) run fits m.buffer rfl rfl
     | dcqcn => exact dcqcn_data m.owned m.ids m.distinct routed listed returns o.sized (includes .dcqcn) run fits m.buffer rfl rfl
-    | tcpData => exact tcp_data m.owned m.ids m.distinct routed listed returns o.sized (includes .tcpData) run fits o.unstaged m.buffer rfl rfl
+    | tcpData => exact tcp_data m.owned m.ids m.distinct routed listed returns begin' o.sized (includes .tcpData) run fits m.buffer rfl rfl
     | tcpAck =>
       have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
       have calls : Routes r.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := routed
       rw [o.plain.spray] at calls
       rw [facts] at run
-      exact tcp_ack m.owned m.ids m.distinct calls listed returns o.armed given.one o.controlled
-        (fun there => mapped.sender listed (still there)) (fun t => (o.sized t).2)
-        (includes .tcpAck) once run fits o.unstaged m.buffer rfl rfl
+      rw [o.plain.spray] at begin'
+      exact tcp_ack m.owned m.ids m.distinct calls listed o.armed o.controlled (fun t => (o.sized t).2)
+        (includes .tcpAck) once run fits begin' m.buffer rfl rfl
     | roceData =>
       exact roce_data m.owned m.ids m.distinct routed o.separate listed returns begin' o.sized (includes .roceData) run fits
         m.buffer rfl rfl
@@ -108,11 +108,12 @@ theorem remote_arrival {m : Machine r} {choice : Choice Rows}
     | credit => exact credit_return m.owned m.ids m.distinct routed listed (includes .credit) run fits given.steady m.buffer rfl rfl
     | notice =>
       exact stage_notice m.owned m.ids m.distinct routed given.count given.small listed given.steady given.one
-        (fun there => mapped.opener listed (still there)) o.timers (fun t => (o.sized t).2) (includes .notice) run
+        (fun there => mapped.opener listed (still there)) o.timers (fun t => (o.sized t).2)
+        (fun there h mem => begin'.lane.imp_right fun plain => by
+          obtain ⟨slot, at'⟩ := List.mem_iff_getElem?.mp mem
+          exact still_plain (still there) plain at') (includes .notice) run
         (fun there => given.filled (still there)) m.buffer rfl rfl
   intro x shown before n h a old children slot
-  exact arrivals routed m.buffer each (fun there stored => mapped.still listed run there stored) fun there mem => by
-    intro _ _ _ _ sender stage
-    exact staffed.plain_here (still there) mem sender stage
+  exact arrivals routed m.buffer each (fun there stored => mapped.still listed run there stored)
 
 end DispatchProof.Assembly

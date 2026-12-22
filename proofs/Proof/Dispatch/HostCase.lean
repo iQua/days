@@ -124,12 +124,6 @@ structure Fits (image : SimulationImage (family (Role Kept))) (net : RustTime.im
   /-- No two senders of a host have the same flow. -/
   lone : ∀ h ∈ net.host_states.val, (h.generators.val.map (·.flow)).Nodup
 
-/-- **No stage is at a host that a TCP packet reaches.** The TCP cases still need this. -/
-def TcpUnstaged (image : SimulationImage (family (Role Kept))) (reached : Reached Kept) : Prop :=
-  ∀ {x s}, reached x s → ∀ b ∈ s.pending, Arrives b → ∀ {e}, packets x b.payload = some e →
-    ((∃ header, e.descriptor.kind = .TcpData header) ∨ ∃ header, e.descriptor.kind = .TcpAck header) →
-    ∀ m ∈ image.nodes, m.id = b.target → ∀ {h}, (states x.hosts)[m.stateSlot]? = some h → ∀ o ∈ h.stages.val, o = none
-
 theorem Fits.filled {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage}
     {reached : Reached Kept} {bits : SentBits} {x : Rust} (given : Fits image net reached) (still : Still net x) :
     Filled bits image x := by
