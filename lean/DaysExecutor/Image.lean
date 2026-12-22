@@ -686,9 +686,9 @@ def DeclaredLinkEndpoints (image : SimulationImage State) : Prop :=
     (∃ target ∈ image.nodes, target.id = link.physicalTarget)
 
 /--
-Every channel used by a safe-horizon backend has positive certified lookahead. Load-time validation
-rejects zero specifically for parallel backends at `executor/src/validate.rs:1059-1062`; the
-single-threaded safe-horizon constructor independently rejects it at
+Every channel has positive certified lookahead. Load-time validation rejects zero on every backend
+(`executor/src/validate.rs`, `validate_channels`); the single-threaded safe-horizon constructor
+independently rejects it at
 `executor/src/safe_horizon.rs:200-207` (the CPU constructors do likewise at
 `executor/src/cpu.rs:247-255,366-374,462-470`).
 -/

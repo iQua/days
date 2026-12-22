@@ -83,10 +83,6 @@ pub fn rate_source_lookahead(image: &SimulationImage) -> Vec<RateSourceLookahead
 }
 
 impl Backend {
-    const fn is_parallel(self) -> bool {
-        !matches!(self, Self::Scalar)
-    }
-
     const fn capacity_limit(self) -> Option<u64> {
         match self {
             Self::Scalar | Self::Cpu { .. } => None,
@@ -757,9 +753,9 @@ pub(crate) fn validate_node_layout(image: &SimulationImage) -> Result<(), Valida
 ///
 /// What it accepts is exactly what the two validations together accepted. For a device backend
 /// [`ValidatedImage::new`] runs the Scalar validation and then the device's own refusals, reusing
-/// the Scalar passes' products: the device's capability checks, its queue capacity limit
-/// (`validate_owned_service_state`) and the parallel backends' zero-delay channel check, in
-/// [`validate`]'s order, so the first device error is the one the device validation reports.
+/// the Scalar passes' products: the device's capability checks and its queue capacity limit
+/// (`validate_owned_service_state`), in [`validate`]'s order, so the first device error is the one
+/// the device validation reports.
 /// Time capacity is a property of the image and is identical on every backend.
 #[derive(Clone, Debug)]
 pub struct ValidatedImage {
@@ -902,7 +898,7 @@ fn validate_passes(
         validate_pfc(image, &flow_index, &resident_packets)?;
     let lane_channels = validate_notify_lanes(image, &flow_index, &derived_delays)?;
     out_of_band_channels.extend(lane_channels.iter().copied());
-    validate_channels(image, backend, &derived_delays, &out_of_band_channels)?;
+    validate_channels(image, &derived_delays, &out_of_band_channels)?;
     let (actions, credit_inflight) = validate_events(
         image,
         &out_of_band_channels,
@@ -930,7 +926,6 @@ fn validate_passes(
     if let Some(device) = device {
         validate_backend_capabilities(image, device)?;
         validate_owned_service_state(image, &flow_index, device)?;
-        validate_channels(image, device, &derived_delays, &out_of_band_channels)?;
     }
     Ok(())
 }
@@ -6784,7 +6779,6 @@ fn declared_channel_routes(image: &SimulationImage) -> BTreeSet<(LinkId, NodeId)
 
 fn validate_channels(
     image: &SimulationImage,
-    backend: Backend,
     derived_delays: &DerivedChannelDelays,
     pfc_channels: &BTreeSet<usize>,
 ) -> Result<(), ValidationError> {
@@ -6842,9 +6836,9 @@ fn validate_channels(
                 channel.link, channel.target,
             )));
         };
-        if backend.is_parallel() && channel.min_delay_ns == 0 {
+        if channel.min_delay_ns == 0 {
             return Err(ValidationError::new(format!(
-                "parallel backend {backend} channel {index} has zero min_delay_ns"
+                "channel {index} has zero min_delay_ns"
             )));
         }
         // Only routes with a resident packet or a generator have a
