@@ -12,11 +12,11 @@ use days_executor::partition::{
 };
 use days_executor::{
     Backend, CaptureRequest, ChunkGranularity, CpuConfig, Event, FlowDescriptor,
-    FlowGeneratorState, HostState, MechanismTransitionRecord, ObservationMode, PacketDescriptor,
-    PacketKind, PayloadId, RoceAckHeader, RunResult, SimulationImage, SprayImage,
-    SprayPacketChoice, SwitchQueueState, SwitchState, fifo_transitions_csv, observed_route,
-    run_cpu_with_observations, run_scalar_with_certificate_capture, run_scalar_with_observations,
-    validate,
+    FlowGeneratorState, HostHpccState, HostLinkExtra, HostPfcState, HostState,
+    MechanismTransitionRecord, ObservationMode, PacketDescriptor, PacketKind, PayloadId,
+    RoceAckHeader, RunResult, SimulationImage, SprayImage, SprayPacketChoice, SwitchLinkControl,
+    SwitchQueueState, SwitchState, fifo_transitions_csv, observed_route, run_cpu_with_observations,
+    run_scalar_with_certificate_capture, run_scalar_with_observations, validate,
 };
 
 static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -1026,6 +1026,27 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
             .to_string(),
         "an image cannot combine Swift with per-packet spraying"
     );
+
+    // HPCC state has its own handlers too, also at a port or host that no HPCC flow uses.
+    let sprayed = lower(&fat_tree_k6_spray_toml(
+        "[routing]\npolicy = \"Spray\"\nspray = \"permute\"",
+        udp_flow,
+    ))
+    .expect("the open-loop flow is sprayed");
+    let (mut port, mut host) = (sprayed.clone(), sprayed);
+    port.switch_states[0].queues[0].pfc = Some(SwitchLinkControl::Int(Box::default()));
+    host.host_states[0].pfc = Some(Box::new(HostPfcState {
+        extra: Some(Box::new(HostLinkExtra::Hpcc(HostHpccState::default()))),
+        ..Default::default()
+    }));
+    for image in [host, port] {
+        assert_eq!(
+            validate(&image, Backend::Scalar)
+                .expect_err("an image with HPCC state and spraying must be refused")
+                .to_string(),
+            "an image cannot combine HPCC with per-packet spraying"
+        );
+    }
 
     for bad_routing in [
         "[routing]\npolicy = \"Spray\"",

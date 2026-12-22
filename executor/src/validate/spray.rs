@@ -105,10 +105,15 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
     let Some(spray) = image.spray.as_deref() else {
         return Ok(());
     };
-    // A run has one handler for its hosts: the Swift one or the sprayed one.
+    // A run has one set of handlers: for Swift, for HPCC or for spraying.
     if crate::scalar::image_has_swift(image) {
         return Err(ValidationError::new(
             "an image cannot combine Swift with per-packet spraying",
+        ));
+    }
+    if crate::scalar::image_has_hpcc(image) {
+        return Err(ValidationError::new(
+            "an image cannot combine HPCC with per-packet spraying",
         ));
     }
     if !config_valid(spray.config) {
