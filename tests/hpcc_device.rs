@@ -35,6 +35,7 @@ fn checkpoint_from(image: &SimulationImage, cut: &RunResult) -> SimulationImage 
         switch_states: cut.switch_states.clone(),
         initial_packets: cut.resident_packets.clone(),
         initial_events: cut.pending_events.clone(),
+        spray: None,
     }
 }
 

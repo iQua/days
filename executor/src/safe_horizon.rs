@@ -430,13 +430,15 @@ impl<'image> RoundExecutor<'image> {
         children: &mut Vec<Event>,
     ) -> Result<DrainedLp, ExecutionError> {
         if self.hpcc_enabled {
-            self.drain_lp_inner::<true>(lp_slot, exclusive_horizon_ns, children)
+            self.drain_lp_inner::<true, false>(lp_slot, exclusive_horizon_ns, children)
+        } else if self.transitions.has_spray() {
+            self.drain_lp_inner::<false, true>(lp_slot, exclusive_horizon_ns, children)
         } else {
-            self.drain_lp_inner::<false>(lp_slot, exclusive_horizon_ns, children)
+            self.drain_lp_inner::<false, false>(lp_slot, exclusive_horizon_ns, children)
         }
     }
 
-    fn drain_lp_inner<const HPCC: bool>(
+    fn drain_lp_inner<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         lp_slot: usize,
         exclusive_horizon_ns: u128,
@@ -466,7 +468,7 @@ impl<'image> RoundExecutor<'image> {
             debug_assert!(removed, "executing event must own a pending key");
 
             self.transitions
-                .dispatch_inner::<HPCC>(event, children, None)?;
+                .dispatch_inner::<HPCC, SPRAY>(event, children, None)?;
             // Before selecting the next event, remove each superseded timeout from the source
             // LP's future map and the pending-key index. The timeout targets its own host.
             // After the drain, `update_frontier` republishes the LP minimum.
@@ -868,7 +870,8 @@ pub(crate) mod tests {
             seed: 1,
             stage_joins: Vec::new(),
             seeded_all_to_alls: Vec::new(),
-            stage_streams: Vec::new(),
+            stage_streams: Box::default(),
+            spray: None,
         }
     }
 

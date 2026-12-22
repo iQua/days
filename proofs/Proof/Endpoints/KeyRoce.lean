@@ -54,7 +54,7 @@ private def recoveryWords (r : RoceRecoveryKey) : List Nat := (recovery r).ordWo
 private def controlWords : RoceControlKey → List Nat
   | .Dcqcn d => 5 :: (dcqcn d).seedWords
   | .LineRate p => [6, p.val]
-  | .Hpcc h => 7 :: (hpcc h).ordWords
+  | .Hpcc h => 8 :: (hpcc h).ordWords
 
 private def qpWords (r : RoceTrafficKey) : List Nat :=
   [r.retransmit_timeout_ns.val, r.ack_every_packets.val, r.nack_interval_ns.val,

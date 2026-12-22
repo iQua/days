@@ -229,15 +229,15 @@ fn decode_packet_kind(code: u64, metadata: &[u64]) -> Result<PacketKind, Executi
         }
         13 => roce_selective_ack().map(PacketKind::RoceSelectiveAck),
         14 => roce_ack().map(PacketKind::RoceSelectiveNack),
-        15 if metadata[2] >> 33 == 0 => Ok(PacketKind::HpccData(HpccDataHeader {
+        21 if metadata[2] >> 33 == 0 => Ok(PacketKind::HpccData(HpccDataHeader {
             psn: metadata[0],
             sent_time_ns: metadata[1],
             payload_bytes: metadata[2] as u32,
             retransmission: metadata[2] >> 32 != 0,
         })),
-        16 => roce_ack().map(PacketKind::HpccAck),
-        17 => roce_ack().map(PacketKind::HpccNack),
-        18 if metadata == [0, 0, 0] => Ok(PacketKind::HpccPacingTimer),
+        22 => roce_ack().map(PacketKind::HpccAck),
+        23 => roce_ack().map(PacketKind::HpccNack),
+        24 if metadata == [0, 0, 0] => Ok(PacketKind::HpccPacingTimer),
         _ => Err(ExecutionError::InvalidFrame(
             "a record's packet kind or its metadata is invalid",
         )),
@@ -436,7 +436,8 @@ pub(crate) mod tests {
         };
         reject(&|bad| bad[1] = u64::from(u16::MAX) + 1);
         reject(&|bad| bad[7] = 6);
-        reject(&|bad| bad[7] = 19);
+        reject(&|bad| bad[7] = 15);
+        reject(&|bad| bad[7] = 25);
         reject(&|bad| bad[9] = 8);
         reject(&|bad| bad[10] = 2);
         let selective_ack = every_packet_kind()[12];

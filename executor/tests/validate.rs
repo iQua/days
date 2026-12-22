@@ -174,7 +174,8 @@ fn valid_image() -> SimulationImage {
         seed: 7,
         stage_joins: Vec::new(),
         seeded_all_to_alls: Vec::new(),
-        stage_streams: Vec::new(),
+        stage_streams: Box::default(),
+        spray: None,
     }
 }
 
@@ -483,7 +484,8 @@ fn host_resident_waiter_image(
         seed: 26,
         stage_joins: Vec::new(),
         seeded_all_to_alls: Vec::new(),
-        stage_streams: Vec::new(),
+        stage_streams: Box::default(),
+        spray: None,
     };
     let checkpoint = checkpoint_image(&image, 1);
     assert_eq!(checkpoint.host_states[0].in_service, Some(PayloadId(0)));
@@ -693,7 +695,8 @@ fn switch_resident_waiter_image(
         seed: 26,
         stage_joins: Vec::new(),
         seeded_all_to_alls: Vec::new(),
-        stage_streams: Vec::new(),
+        stage_streams: Box::default(),
+        spray: None,
     };
     let checkpoint = checkpoint_image(&image, 3);
     assert_eq!(
@@ -1738,5 +1741,38 @@ fn switch_payload_sequences_report_the_first_offender_in_initial_packet_order() 
     assert_eq!(
         rejection(&image, Backend::Scalar),
         "switch node NodeId(1) PFC payload sequence 2 is not below next origin sequence 2"
+    );
+}
+
+/// Pins the remaining header refusals of `validate_events` and their precedence: within one
+/// pass, a body refusal of an earlier event is reported before a header refusal of a later one.
+#[test]
+fn event_header_refusals_keep_their_messages_and_precedence() {
+    let mut unknown_origin = valid_image();
+    unknown_origin.initial_events[0].key.origin_node = NodeId(9);
+    assert_eq!(
+        rejection(&unknown_origin, Backend::Scalar),
+        "initial event 0 has unknown origin node NodeId(9)"
+    );
+
+    let mut foreign_timeout = valid_image();
+    let event = &mut foreign_timeout.initial_events[0];
+    event.kind = EventKind::RetransmissionTimeout;
+    event.key.phase = event_phase(EventKind::RetransmissionTimeout);
+    event.key.origin_node = SINK;
+    assert_eq!(
+        rejection(&foreign_timeout, Backend::Scalar),
+        "RetransmissionTimeout event 0 must be owned by one host node"
+    );
+
+    let mut two_defects = valid_image();
+    two_defects.initial_events[0].key.origin_node = SWITCH;
+    let mut later = two_defects.initial_events[0];
+    later.key.time_ns = 1;
+    later.target = NodeId(9);
+    two_defects.initial_events.push(later);
+    assert_eq!(
+        rejection(&two_defects, Backend::Scalar),
+        "PacketArrival event 0 origin NodeId(1) must equal its owner node NodeId(0)"
     );
 }

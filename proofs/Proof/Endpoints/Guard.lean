@@ -150,7 +150,7 @@ private def kindOrd : TrafficKindInputs → Nat × List Nat
   | .roceLineRate fb rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
     (6, [fb, rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++ rec.ordWords)
   | .roceHpcc h rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
-    (7, h.ordWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++ rec.ordWords)
+    (8, h.ordWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++ rec.ordWords)
 
 private theorem traffic_ordKey_inj {a b : TrafficInputs} (h : a.ordKey = b.ordKey) :
     a = b := by

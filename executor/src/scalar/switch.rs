@@ -7,7 +7,7 @@ use super::*;
 mod tests;
 
 impl TransitionState<'_> {
-    pub(super) fn switch_remote_arrival<const HPCC: bool>(
+    pub(super) fn switch_remote_arrival<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -26,7 +26,7 @@ impl TransitionState<'_> {
             }
             _ => {}
         }
-        let hop = self.packet_hop_at(packet, node.id)?;
+        let hop = self.packet_hop_at_mode::<SPRAY>(packet, node.id)?;
         let egress_link = hop.egress.map(|link| link.id);
         let rate_bps = hop.egress.map(|link| link.rate_bps);
         let (state_slot, state) = self.switch_slot_and_state(node)?;
@@ -50,7 +50,7 @@ impl TransitionState<'_> {
                 Some(
                     crate::SwitchLinkControl::Credit(_) | crate::SwitchLinkControl::CreditInt(_),
                 ) => {
-                    let marked = self.switch_credit_remote_arrival::<HPCC>(
+                    let marked = self.switch_credit_remote_arrival::<HPCC, SPRAY>(
                         node,
                         event,
                         queue_slot,
@@ -78,7 +78,7 @@ impl TransitionState<'_> {
             // An unchecked route can start at the switch.
             match hop.incoming {
                 Some(link) => Some(link),
-                None => self.packet_incoming_link_at(hop.flow, packet.kind, node.id)?,
+                None => self.packet_incoming_link_mode::<SPRAY>(packet, node.id)?,
             }
         } else {
             None
@@ -189,7 +189,7 @@ impl TransitionState<'_> {
             {
                 self.switch_hpcc_drop(state_slot, queue_slot, packet, egress_link)?;
             }
-            self.mark_terminal(event.payload)?;
+            self.mark_terminal_mode::<SPRAY>(event.payload)?;
         }
 
         self.publish_switch_children(
@@ -218,7 +218,7 @@ impl TransitionState<'_> {
     /// Credit arrival continues with the queue and insertion position already resolved.
     #[cold]
     #[inline(never)]
-    fn switch_credit_remote_arrival<const HPCC: bool>(
+    fn switch_credit_remote_arrival<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -231,7 +231,7 @@ impl TransitionState<'_> {
         let state_slot = self.local_state_slot(node)?;
         let queue_id = u64::try_from(queue_slot).unwrap_or(u64::MAX);
         let queue_bytes = self.switch_queue_bytes[state_slot][queue_slot];
-        let incoming_link = self.packet_incoming_link(packet, node.id)?;
+        let incoming_link = self.packet_incoming_link_mode::<SPRAY>(packet, node.id)?;
         let ecn_seed = self.image.seed;
         let (admission, aqm_transition) = {
             let state = &mut self.switch_states[state_slot];
@@ -328,7 +328,7 @@ impl TransitionState<'_> {
                 let egress_link = self.switch_states[state_slot].queues[queue_slot].egress_link;
                 self.switch_hpcc_drop(state_slot, queue_slot, packet, egress_link)?;
             }
-            self.mark_terminal(event.payload)?;
+            self.mark_terminal_mode::<SPRAY>(event.payload)?;
         }
         match admission.wake {
             credit::Wake::None => {}
@@ -499,20 +499,20 @@ impl TransitionState<'_> {
     }
 
     #[cfg(test)]
-    pub(super) fn switch_tx_ready(
+    pub(super) fn switch_tx_ready<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         if image_has_hpcc(self.image) {
-            self.switch_tx_ready_with::<true>(node, event, children, None)
+            self.switch_tx_ready_with::<true, SPRAY>(node, event, children, None)
         } else {
-            self.switch_tx_ready_with::<false>(node, event, children, None)
+            self.switch_tx_ready_with::<false, SPRAY>(node, event, children, None)
         }
     }
 
-    pub(super) fn switch_tx_ready_with<const HPCC: bool>(
+    pub(super) fn switch_tx_ready_with<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -522,7 +522,7 @@ impl TransitionState<'_> {
         // A delayed imported wakeup may fire after delivery and ACK.
         let wakeup = self.packets.get(&event.payload);
         let hop = wakeup
-            .map(|packet| self.packet_hop_at(packet.descriptor, node.id))
+            .map(|packet| self.packet_hop_at_mode::<SPRAY>(packet.descriptor, node.id))
             .transpose()?;
         let egress_link = match &hop {
             Some(hop) => hop.egress.map(|link| link.id),
@@ -569,10 +569,12 @@ impl TransitionState<'_> {
                         }
                     }
                     let flow = self.flow(packet.flow)?;
-                    Ok((
-                        flow,
-                        self.packet_incoming_link_at(flow, packet.kind, node.id)?,
-                    ))
+                    let incoming = if SPRAY {
+                        self.packet_incoming_link_mode::<true>(packet, node.id)?
+                    } else {
+                        self.packet_incoming_link_at(flow, packet.kind, node.id)?
+                    };
+                    Ok((flow, incoming))
                 })?;
                 probed_entries = Some((
                     reads + usize::from(selection.is_some()),
@@ -580,18 +582,33 @@ impl TransitionState<'_> {
                 ));
                 SwitchServicePlan::PfcFirst(selection)
             } else if queue.credit_state().is_some() {
-                return self.switch_credit_tx_ready::<HPCC>(node, event, children, hpcc_outbound);
+                return self.switch_credit_tx_ready::<HPCC, SPRAY>(
+                    node,
+                    event,
+                    children,
+                    hpcc_outbound,
+                );
             } else {
                 if queue.pfc_state().is_some() {
                     probed_entries = Some((queue.queue.len(), None));
                 }
-                SwitchServicePlan::Eligible(pfc::order::candidates(
-                    &queue.queue,
-                    queue.pfc_state().map(|s| &s.paused_by_controller),
-                    |id| self.packet(id),
-                    |flow| self.flow(flow),
-                    |flow, kind| self.packet_incoming_link_at(flow, kind, node.id),
-                )?)
+                if SPRAY {
+                    SwitchServicePlan::Eligible(pfc::order::candidates_by_packet(
+                        &queue.queue,
+                        queue.pfc_state().map(|s| &s.paused_by_controller),
+                        |id| self.packet(id),
+                        |flow| self.flow(flow),
+                        |pkt| self.packet_incoming_link_mode::<true>(pkt, node.id),
+                    )?)
+                } else {
+                    SwitchServicePlan::Eligible(pfc::order::candidates(
+                        &queue.queue,
+                        queue.pfc_state().map(|s| &s.paused_by_controller),
+                        |id| self.packet(id),
+                        |flow| self.flow(flow),
+                        |flow, kind| self.packet_incoming_link_at(flow, kind, node.id),
+                    )?)
+                }
             };
             (queue_slot, plan)
         };
@@ -737,7 +754,7 @@ impl TransitionState<'_> {
             Some(hop) if payload == event.payload => {
                 self.route_target(hop.flow, selected_packet.kind, hop.next)
             }
-            _ => self.packet_remote_target_for(selected_packet, link.id),
+            _ => self.packet_remote_target_for_mode::<SPRAY>(selected_packet, link.id),
         };
         if HPCC
             && self.switch_states[state_slot].queues[queue_slot]
@@ -771,14 +788,14 @@ impl TransitionState<'_> {
         )
     }
 
-    pub(super) fn switch_tx_complete(
+    pub(super) fn switch_tx_complete<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         let packet = self.packet(event.payload)?;
-        let Some(link) = self.packet_hop_at(packet, node.id)?.egress else {
+        let Some(link) = self.packet_hop_at_mode::<SPRAY>(packet, node.id)?.egress else {
             return Err(ExecutionError::MissingSwitchQueue {
                 node: node.id,
                 egress_link: None,
@@ -849,7 +866,7 @@ impl TransitionState<'_> {
         };
 
         record::departure(self, node.id, packet, event.key)?;
-        self.finish_transmission(node.id, event.payload)?;
+        self.finish_transmission_mode::<SPRAY>(node.id, event.payload)?;
 
         egress::Suffix::Wake(next_payload).emit(
             event,
@@ -884,7 +901,7 @@ impl TransitionState<'_> {
     /// the layout of `switch_tx_ready` for queues without credits.
     #[cold]
     #[inline(never)]
-    fn switch_credit_tx_ready<const HPCC: bool>(
+    fn switch_credit_tx_ready<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1036,7 +1053,7 @@ impl TransitionState<'_> {
             .checked_sub(link.propagation_ns)
             .ok_or(ExecutionError::Time(TimeError::ArrivalOverflow))?;
 
-        let target = self.packet_remote_target_for(selected_packet, link.id);
+        let target = self.packet_remote_target_for_mode::<SPRAY>(selected_packet, link.id);
         if HPCC
             && self.switch_states[state_slot].queues[queue_slot]
                 .int_state()

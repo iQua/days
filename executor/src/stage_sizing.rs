@@ -655,7 +655,8 @@ pub(crate) mod tests {
             seed: 0,
             stage_joins: Vec::new(),
             seeded_all_to_alls: Vec::new(),
-            stage_streams: Vec::new(),
+            stage_streams: Box::default(),
+            spray: None,
         }
     }
 
@@ -877,7 +878,8 @@ pub(crate) mod tests {
             seed: 0,
             stage_joins: Vec::new(),
             seeded_all_to_alls: Vec::new(),
-            stage_streams: Vec::new(),
+            stage_streams: Box::default(),
+            spray: None,
         };
 
         let concurrency = SizingConcurrency::for_image(&image).expect("stages");
@@ -1166,7 +1168,8 @@ pub(crate) mod tests {
             seed: 11,
             stage_joins: Vec::new(),
             seeded_all_to_alls: Vec::new(),
-            stage_streams: Vec::new(),
+            stage_streams: Box::default(),
+            spray: None,
         }
     }
 
@@ -1282,7 +1285,8 @@ pub(crate) mod tests {
             seed: 11,
             stage_joins: Vec::new(),
             seeded_all_to_alls: Vec::new(),
-            stage_streams: Vec::new(),
+            stage_streams: Box::default(),
+            spray: None,
         }
     }
 
@@ -1399,7 +1403,8 @@ pub(crate) mod tests {
             seed: 11,
             stage_joins: Vec::new(),
             seeded_all_to_alls: Vec::new(),
-            stage_streams: Vec::new(),
+            stage_streams: Box::default(),
+            spray: None,
         }
     }
 

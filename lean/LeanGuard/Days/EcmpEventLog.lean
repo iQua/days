@@ -732,7 +732,7 @@ def parseEventsCsv (content : String) : Except String (List EventRecord) :=
     parseEventRow
 
 -- Fabric verification and reverse-BFS shortest-path distances.
-private structure VerifiedFabric where
+structure VerifiedFabric where
   hostAttach : Std.HashMap Nat Nat
   hostLp : Std.HashMap Nat Nat
   linkById : Std.HashMap Nat LinkDecl
@@ -862,13 +862,13 @@ private def computeReverseDistances (revAdj : Std.HashMap Endpoint (List Endpoin
   let init : Std.HashMap Endpoint Nat := ({} : Std.HashMap Endpoint Nat).insert dest 0
   bfs (revAdj.size + 2) [dest] 0 init
 
-private structure ExpectedHop where
+structure ExpectedHop where
   linkId : Nat
   senderLp : Nat
   remoteTargetLp : Nat
   deriving DecidableEq, Repr
 
-private structure ExpectedFlowRoutes where
+structure ExpectedFlowRoutes where
   srcHost : Nat
   dstHost : Nat
   forwardHops : Array ExpectedHop
@@ -977,7 +977,8 @@ def TrafficInputs.ordKey (t : TrafficInputs) : List Nat :=
       (6, [fbPrio, rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++
         recovery.ordWords)
     | .roceHpcc h rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
-      (7, h.ordWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++
+      -- Tag 7 belongs to Swift, which precedes HPCC in the Rust enum order.
+      (8, h.ordWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++
         recovery.ordWords)
   [t.initialDelayNs, t.intervalNs, t.packetSizeBytes, termTag, termVal, kindTag] ++ kindWords
 

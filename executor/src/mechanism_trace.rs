@@ -1837,6 +1837,8 @@ pub fn fifo_transitions_csv(
         "time_ns,event_phase,event_origin_node,event_origin_sequence,kind,node_id,queue_id,rate_bps,pfc_monitor,payload,flow_id,size_bytes,pfc_priority,paused_priorities,departure_time_ns,egress_link,ready_time_ns,ingress_link,next_node,propagation_ns,initial_packet_priority\n",
     );
     let links: BTreeMap<_, _> = image.links.iter().map(|link| (link.id, link)).collect();
+    let spray = image.spray.as_deref().map(|spray| (image.seed, spray));
+    let route_of = |packet| crate::observed_route(&image.flows, spray, result, packet);
     // TxReady identifies its egress via the token packet's route. That packet need not be the
     // first waiting packet when the event fires.
     let ready_times: BTreeMap<_, _> = image
@@ -2014,7 +2016,8 @@ pub fn fifo_transitions_csv(
         let (kind, departure) = match record.kind {
             FifoTransitionKind::Enqueue => {
                 let packet = descriptor()?;
-                let link_id = crate::validate::packet_incoming_link_at(image, packet, record.node)
+                let route = route_of(packet);
+                let link_id = crate::validate::incoming_link_on(image, &route, packet, record.node)
                     .ok_or(missing)?;
                 let link = links.get(&link_id).ok_or(missing)?;
                 if link.source != key.origin_node {
@@ -2063,8 +2066,10 @@ pub fn fifo_transitions_csv(
                 ("schedule", Some(departure_time_ns))
             }
             FifoTransitionKind::Depart => {
+                let packet = descriptor()?;
+                let route = route_of(packet);
                 next = Some(
-                    crate::validate::packet_target_after_link(image, descriptor()?, *egress)
+                    crate::validate::target_after_link_on(image, &route, packet, *egress)
                         .ok_or(missing)?
                         .0,
                 );
@@ -2138,9 +2143,9 @@ pub fn fifo_transitions_csv(
                 node: NodeId(0),
                 payload,
             })?;
-        let route = crate::validate::packet_route(flow, packet.kind);
+        let route = route_of(packet);
         let start_hop = if let Some(&target) = imported_target.get(&payload) {
-            crate::validate::packet_incoming_link_at(image, packet, target)
+            crate::validate::incoming_link_on(image, &route, packet, target)
                 .and_then(|link_id| route.iter().position(|hop| *hop == link_id))
                 .unwrap_or(0)
         } else if let Some(&egress) = initial_switch_egress.get(&payload) {

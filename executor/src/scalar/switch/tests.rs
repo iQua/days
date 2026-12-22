@@ -29,10 +29,22 @@ fn service_buffer_stays_inlined() {
 fn pfc_handlers_resolve_each_egress_queue_once() {
     let source = include_str!("../switch.rs");
     for (name, suffix, lookups) in [
-        ("switch_remote_arrival", "<const HPCC: bool>(", 1),
-        ("switch_credit_remote_arrival", "<const HPCC: bool>(", 0),
-        ("switch_tx_ready_with", "<const HPCC: bool>(", 1),
-        ("switch_tx_complete", "(", 1),
+        (
+            "switch_remote_arrival",
+            "<const HPCC: bool, const SPRAY: bool>(",
+            1,
+        ),
+        (
+            "switch_credit_remote_arrival",
+            "<const HPCC: bool, const SPRAY: bool>(",
+            0,
+        ),
+        (
+            "switch_tx_ready_with",
+            "<const HPCC: bool, const SPRAY: bool>(",
+            1,
+        ),
+        ("switch_tx_complete", "<const SPRAY: bool>(", 1),
     ] {
         let (_, tail) = source.split_once(&format!("fn {name}{suffix}")).unwrap();
         let (body, _) = tail.split_once("\n    }").unwrap();
@@ -62,7 +74,7 @@ fn pfc_handlers_resolve_each_egress_queue_once() {
 fn pfc_arrival_reuses_the_egress_walk() {
     let source = include_str!("../switch.rs");
     let (_, tail) = source
-        .split_once("fn switch_remote_arrival<const HPCC: bool>(")
+        .split_once("fn switch_remote_arrival<const HPCC: bool, const SPRAY: bool>(")
         .unwrap();
     let (arrival, _) = tail.split_once("\n    }").unwrap();
     assert!(arrival.contains("hop.incoming"));
@@ -266,7 +278,9 @@ fn service_uses_the_selected_packet_when_the_wakeup_names_another() {
         queue.queue.push_back(selected);
         let mut state = TransitionState::new(&image, ObservationMode::Full).unwrap();
         let mut children = vec![];
-        state.switch_tx_ready(node, wakeup, &mut children).unwrap();
+        state
+            .switch_tx_ready::<false>(node, wakeup, &mut children)
+            .unwrap();
         assert_eq!(children.len(), 2);
         assert_eq!(children[0].kind, EventKind::TxComplete);
         assert_eq!(children[0].key.time_ns, wakeup.key.time_ns + 2);
@@ -293,7 +307,7 @@ fn bad_next_hop_is_reported_only_after_the_completion_child() {
         let mut state = TransitionState::new(&image, ObservationMode::Summary).unwrap();
         let mut children = vec![];
         let error = state
-            .switch_tx_ready(node, event, &mut children)
+            .switch_tx_ready::<false>(node, event, &mut children)
             .unwrap_err();
         if exhausted {
             assert_eq!(error, ExecutionError::OriginSequenceOverflow(node.id));

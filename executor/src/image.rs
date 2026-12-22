@@ -1594,13 +1594,13 @@ pub enum PacketKind {
     /// (UE 1.0.2 §§3.5.12.7, 3.5.15.2).
     RoceSelectiveNack(RoceAckHeader) = 14,
     /// HPCC RoCE data packet carrying application payload plus configured INT wire overhead.
-    HpccData(HpccDataHeader) = 15,
+    HpccData(HpccDataHeader) = 21,
     /// HPCC cumulative ACK echoing the triggering data packet's INT prefix.
-    HpccAck(RoceAckHeader) = 16,
+    HpccAck(RoceAckHeader) = 22,
     /// HPCC cumulative NACK echoing the triggering data packet's INT prefix.
-    HpccNack(RoceAckHeader) = 17,
+    HpccNack(RoceAckHeader) = 23,
     /// A source-local zero-byte token of an HPCC pacer. Never enqueued or transmitted.
-    HpccPacingTimer = 18,
+    HpccPacingTimer = 24,
 }
 
 impl PartialEq for PacketKind {
@@ -1704,10 +1704,10 @@ impl PacketKind {
             Self::CreditReturn(_) => 12,
             Self::RoceSelectiveAck(_) => 13,
             Self::RoceSelectiveNack(_) => 14,
-            Self::HpccData(_) => 15,
-            Self::HpccAck(_) => 16,
-            Self::HpccNack(_) => 17,
-            Self::HpccPacingTimer => 18,
+            Self::HpccData(_) => 21,
+            Self::HpccAck(_) => 22,
+            Self::HpccNack(_) => 23,
+            Self::HpccPacingTimer => 24,
         }
     }
 }
@@ -1825,7 +1825,10 @@ pub struct SimulationImage {
     /// Nonzero issue streams by stage group, in ascending operation order. At each host,
     /// sizing counts the widest operation on each stream once. The table stays empty without
     /// allocation when every group uses stream 0.
-    pub stage_streams: Vec<StageStream>,
+    pub stage_streams: Box<[StageStream]>,
+    /// Per-packet spraying tables and initial ordinals/choices (R26); `None` on static images
+    /// (zero allocation, omitted from `Debug` when absent).
+    pub spray: Option<Box<crate::SprayImage>>,
 }
 
 /// A stage group: a collective by its id, or a compute group by its id.
@@ -1873,6 +1876,9 @@ impl fmt::Debug for SimulationImage {
         if !self.stage_streams.is_empty() {
             debug.field("stage_streams", &self.stage_streams);
         }
+        if let Some(spray) = &self.spray {
+            debug.field("spray", spray);
+        }
         debug.finish()
     }
 }
@@ -1881,6 +1887,12 @@ impl SimulationImage {
     /// Whether any host in this image owns selective-recovery RoCE state.
     pub fn has_selective_roce(&self) -> bool {
         self.host_states.iter().any(HostState::has_selective_roce)
+    }
+
+    /// Whether per-packet spraying (`[routing] policy = "Spray"`) is enabled on this image.
+    #[inline(always)]
+    pub fn has_spray(&self) -> bool {
+        self.spray.is_some()
     }
 }
 

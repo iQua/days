@@ -43,8 +43,11 @@ pub(crate) const MECHANISM_DCTCP: u64 = 128;
 /// The image contains selective-recovery RoCE queue pairs (R25). Selects the selective device
 /// module so Go-Back-N and non-selective builds compile zero selective instructions or registers.
 pub(crate) const MECHANISM_ROCE_SELECTIVE: u64 = 256;
+/// The image uses per-packet spraying (R26). Selects the specialized spray device module so
+/// non-spray builds compile zero spray instructions, registers, or branches (decision 1097).
+pub(crate) const MECHANISM_SPRAY: u64 = 512;
 /// The image contains an HPCC queue pair, INT switch state, or HPCC packets.
-pub(crate) const MECHANISM_HPCC: u64 = 512;
+pub(crate) const MECHANISM_HPCC: u64 = 2048;
 
 /// The round kernel reported by both device backends. The mechanisms kernel has
 /// separate builds for PFC and credit, which cannot occur in the same image.
@@ -153,6 +156,9 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
             flags |= MECHANISM_ECN;
         }
     }
+    if image.spray.is_some() {
+        flags |= MECHANISM_SPRAY;
+    }
     flags
 }
 
@@ -209,6 +215,8 @@ pub(crate) struct UploadedPlan<'a> {
     pub(crate) roce_offset: u64,
     /// `params[P_STAGE_OFFSET]` holds the stage offset in `tcp_state` or `NONE` without stages.
     pub(crate) stage_offset: u64,
+    /// `params[P_SPRAY_OFFSET]` holds the spray offset in `tcp_state` or `NONE` without spraying.
+    pub(crate) spray_offset: u64,
     /// `params[P_HPCC_OFFSET]` holds the HPCC region offset in `tcp_state` or `NONE` without HPCC.
     pub(crate) hpcc_offset: u64,
     pub(crate) node_count: usize,
@@ -241,6 +249,8 @@ pub(crate) enum PlainKernelRefusal {
     PfcRegion,
     /// The plan carries a RoCE receiver region.
     RoceRegion,
+    /// The plan carries a per-packet spraying region.
+    SprayRegion,
     /// The plan carries an HPCC INT/history region.
     HpccRegion,
     /// A TCP generator needs the DCTCP observation window.
@@ -284,6 +294,7 @@ impl PlainKernelRefusal {
             Self::StageRegion
             | Self::PfcRegion
             | Self::RoceRegion
+            | Self::SprayRegion
             | Self::HpccRegion
             | Self::MalformedPlan => None,
             Self::DctcpGenerator { owner, .. }
@@ -338,6 +349,9 @@ fn scan_uploaded_plan(plan: &UploadedPlan<'_>) -> Result<Option<PlainKernelRefus
     }
     if plan.roce_offset != PLAN_NONE {
         return Ok(Some(PlainKernelRefusal::RoceRegion));
+    }
+    if plan.spray_offset != PLAN_NONE {
+        return Ok(Some(PlainKernelRefusal::SprayRegion));
     }
     if plan.hpcc_offset != PLAN_NONE {
         return Ok(Some(PlainKernelRefusal::HpccRegion));
@@ -1571,7 +1585,8 @@ mod tests {
             seed: 0,
             stage_joins: Vec::new(),
             seeded_all_to_alls: Vec::new(),
-            stage_streams: Vec::new(),
+            stage_streams: Box::default(),
+            spray: None,
         }
     }
 
@@ -2159,6 +2174,7 @@ mod tests {
                 pfc_offset: self.pfc_offset,
                 roce_offset: self.roce_offset,
                 stage_offset: self.stage_offset,
+                spray_offset: PLAN_NONE,
                 hpcc_offset: self.hpcc_offset,
                 receiver_offset: self.receiver_offset,
                 node_count: 2,
@@ -2360,6 +2376,7 @@ mod tests {
             pfc_offset: plan.pfc_offset,
             roce_offset: plan.roce_offset,
             stage_offset: plan.stage_offset,
+            spray_offset: PLAN_NONE,
             hpcc_offset: plan.hpcc_offset,
             receiver_offset: plan.receiver_offset,
             node_count: 2,

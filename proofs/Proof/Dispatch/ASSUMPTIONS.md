@@ -204,14 +204,39 @@ handler bodies remains open.
    arena and cursors project to that image. The view has an initial
    invariant for any further private fields; with a `TimerBuffer` this is
    the empty buffer that `TransitionState::new` constructs and the
-   remaining invariant (`TimerBuffer.initial`). Mapping Rust validation
-   and the arena and cursors of `TransitionState::new` (Scalar,
-   `local_node = None`, cloned host and switch tables) to those inputs
-   remains open: `TransitionState` has no extracted projection.
-   On a `Decoded` view the initial cursor follows from the arena and
-   `OriginsStored` (`Decoded.initial`), so only the arena remains for
-   `new`. `OriginsStored` is owed by the production image projection:
-   the image's initial cursors must be those of its stored tables.
+   remaining invariant (`TimerBuffer.initial`). [Admitted.lean](Admitted.lean)
+   derives five of the eighteen static conjuncts (`UniqueNodeIds`,
+   `UniqueEventKeys`, `InitialEventsOrdered`, `InitialTargetsDeclared`,
+   `InitialKeysCanonical`) and all of `InitialEventsRoleCorrect` from
+   successful returns of the extracted `validate::structure::node_ids`
+   on the driver's node slice and `validate::structure::initial_events`
+   on the loader's event slice (`Validated`). `production_validated`,
+   `production_pinned_validated` and `accepted_validated` take
+   `Validated` in place of those premises. Two facts are reviewed
+   glue, not extracted: `validate_passes` calls `validate_node_ids` and
+   `validate_events`, which return these helpers' refusals with `?`
+   (`executor/src/validate.rs`); the CLI lowers through
+   `compile_config_with_source` with `Backend::Scalar`
+   (`src/bin/days.rs` around 694), which returns a `ValidatedImage`
+   built only by `ValidatedImage::new` and hence `validate`
+   (`src/scenario/compile.rs` around 1576), and runs Scalar on that
+   same image, whose
+   `image.nodes` `run_scalar_event_loop` passes to `drive` and whose
+   `image.initial_events` the loader reads. `ExactStateOwnership` stays
+   in `Binding.slots`. The other twelve conjuncts are named in
+   `Residual` and remain premises: committed-service uniqueness, link
+   IDs, channel routes, the descriptor oracle, packet stores, origin
+   reservations, link rates and endpoints, channel bounds, endpoints
+   and links, and initial marks. Their validators take the whole
+   `SimulationImage` or need the production state family.
+   Mapping the rest of Rust validation, and the arena and cursors of
+   `TransitionState::new` (Scalar, `local_node = None`, cloned host and
+   switch tables), to those inputs remains open: `TransitionState` has
+   no extracted projection. On a `Decoded` view the initial cursor
+   follows from the arena and `OriginsStored` (`Decoded.initial`), so
+   only the arena remains for `new`. `OriginsStored` is owed by the
+   production image projection: the image's initial cursors must be
+   those of its stored tables.
 3. `Implements` is a local contract for an eligible minimum, its
    actual role, selected node and readable slot. `implements_of_handles`
    reduces it to `Handles` and the reviewed `TimerBuffer` contract for
@@ -220,9 +245,9 @@ handler bodies remains open.
    unchanged). `Handles` relates `dispatch_into` to the protocol
    operation, exact emitted vector and marks, the push of zero or one
    timer request onto the empty buffer, arena write, cursor and private
-   invariant. `drive` runs on `ScalarRun<HPCC>`, a transparent wrapper of
-   `TransitionState` that fixes the HPCC handlers for the whole run and
-   forwards both calls. The child-vector clearing in `dispatch_into`, the nine-arm
+   invariant. `drive` runs on `ScalarRun<HPCC, SPRAY>`, a transparent wrapper of
+   `TransitionState` that fixes the HPCC and spraying handlers for the whole
+   run and forwards both calls. The child-vector clearing in `dispatch_into`, the nine-arm
    `dispatch_selected`, route and hop selection, mixed emissions, the
    RoCE pacing push (`scalar/host.rs` around 1498) alongside the proved
    TCP push (`TcpProof.Host.commit`), stage wiring and the credit-return

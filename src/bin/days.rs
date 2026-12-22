@@ -1104,9 +1104,10 @@ fn run_metal(
         config.round_kernel_override = cli.round_kernel.map(Into::into);
     }
     // Device execution consumes the image. Full export needs only its routing tables.
-    let routes = cli
-        .observe
-        .map(|_| (image.flows.clone(), image.links.clone()));
+    let routes = cli.observe.map(|_| {
+        let spray = image.spray.clone().map(|spray| (image.seed, spray));
+        (image.flows.clone(), image.links.clone(), spray)
+    });
     let mut running = ui::running(cli, &image, 0);
     let started = Instant::now();
     let run = executor
@@ -1121,8 +1122,9 @@ fn run_metal(
         .map_err(|error| format!("Metal run failed: {error:?}"))?;
     let run_ns = started.elapsed().as_nanos();
     let stop = running.finish(u128::from(run.transitions));
-    if let Some((flows, links)) = routes {
-        observations::packets(output, &flows, &links, &run.result)?;
+    if let Some((flows, links, spray)) = routes {
+        let spray = spray.as_ref().map(|(seed, spray)| (*seed, &**spray));
+        observations::packets(output, &flows, &links, spray, &run.result)?;
     }
     if let Some(path) = cli.dump_capacity_warm_start.as_deref() {
         warm_start::dump(output, path, &run.capacity_warm_start)?;
@@ -1193,9 +1195,10 @@ fn run_cuda(
         config.round_kernel_override = cli.round_kernel.map(Into::into);
     }
     // Device execution consumes the image. Full export needs only its routing tables.
-    let routes = cli
-        .observe
-        .map(|_| (image.flows.clone(), image.links.clone()));
+    let routes = cli.observe.map(|_| {
+        let spray = image.spray.clone().map(|spray| (image.seed, spray));
+        (image.flows.clone(), image.links.clone(), spray)
+    });
     let mut running = ui::running(cli, &image, 0);
     let started = Instant::now();
     let run = executor
@@ -1210,8 +1213,9 @@ fn run_cuda(
         .map_err(|error| format!("CUDA run failed: {error:?}"))?;
     let run_ns = started.elapsed().as_nanos();
     let stop = running.finish(u128::from(run.transitions));
-    if let Some((flows, links)) = routes {
-        observations::packets(output, &flows, &links, &run.result)?;
+    if let Some((flows, links, spray)) = routes {
+        let spray = spray.as_ref().map(|(seed, spray)| (*seed, &**spray));
+        observations::packets(output, &flows, &links, spray, &run.result)?;
     }
     if let Some(path) = cli.dump_capacity_warm_start.as_deref() {
         warm_start::dump(output, path, &run.capacity_warm_start)?;

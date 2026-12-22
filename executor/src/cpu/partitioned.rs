@@ -89,6 +89,11 @@ pub(crate) fn run_cpu_partition(
     let me = links.partition();
     let own = |error: ExecutionError| RunnerError::own(0, error.into());
     let setup = (|| {
+        if task.image.has_spray() {
+            return Err(ExecutionError::InvalidPartition(
+                "partitioned CPU execution does not support per-packet spraying",
+            ));
+        }
         let (lps, seeded_events) = build_owned_lps(task.image, task.observation_mode, |slot| {
             task.map.owner(slot) == me
         })?;
@@ -136,9 +141,9 @@ pub(crate) fn run_cpu_partition(
             let drain = tap.worker(worker);
             scope.spawn(move |_| {
                 let loop_fn = if shard.hpcc_enabled {
-                    owned_worker_loop::<true>
+                    owned_worker_loop::<true, false>
                 } else {
-                    owned_worker_loop::<false>
+                    owned_worker_loop::<false, false>
                 };
                 let outcome = catch_unwind(AssertUnwindSafe(|| {
                     loop_fn(
@@ -581,7 +586,9 @@ impl<'image> Runner<'_, 'image> {
                     }
                     received += 1;
                 }
-                OwnerMessage::Batch(_) | OwnerMessage::Hpcc { .. } => {
+                OwnerMessage::SprayChoices(_)
+                | OwnerMessage::Batch(_)
+                | OwnerMessage::Hpcc { .. } => {
                     return Err(self.fail(ExecutionError::WorkerChannelDisconnected));
                 }
             }

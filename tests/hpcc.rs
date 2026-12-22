@@ -5,8 +5,9 @@ use std::path::PathBuf;
 
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, CpuConfig, FlowGeneratorKind, ObservationMode, RunResult, SimulationImage, run_cpu,
-    run_cpu_with_observations, run_scalar, run_scalar_with_observations, validate,
+    Backend, ChunkGranularity, CpuConfig, FlowGeneratorKind, ObservationMode, RunResult,
+    SimulationImage, run_cpu, run_cpu_with_observations, run_scalar, run_scalar_with_observations,
+    validate,
 };
 
 fn compile_toml(name: &str, text: &str) -> Result<SimulationImage, days::scenario::CompileError> {
@@ -43,6 +44,25 @@ fn assert_scalar_cpu_identical(image: &SimulationImage, horizon: Option<u64>) ->
     .expect("cpu-4 succeeds");
     assert_eq!(scalar, cpu1.result, "Scalar vs CPU-1 mismatch");
     assert_eq!(scalar, cpu4.result, "Scalar vs CPU-4 mismatch");
+    // INT prefixes cross workers on three paths: static owners above, stolen chunks and
+    // straggler classes here.
+    for (label, straggler_threshold_events, dedicated_straggler_workers) in
+        [("dynamic", None, 0), ("classified", Some(2), 1)]
+    {
+        let run = run_cpu(
+            image,
+            horizon,
+            CpuConfig {
+                workers: 4,
+                granularity: ChunkGranularity::Fixed(2),
+                straggler_threshold_events,
+                dedicated_straggler_workers,
+                ..CpuConfig::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("cpu-4 {label}: {error}"));
+        assert_eq!(scalar, run.result, "Scalar vs CPU-4 {label} mismatch");
+    }
 
     let scalar_full = run_scalar_with_observations(image, horizon, ObservationMode::Full)
         .expect("scalar full succeeds");
@@ -78,6 +98,7 @@ fn checkpoint_from(image: &SimulationImage, cut: &RunResult) -> SimulationImage 
         switch_states: cut.switch_states.clone(),
         initial_packets: cut.resident_packets.clone(),
         initial_events: cut.pending_events.clone(),
+        spray: None,
     }
 }
 
@@ -882,6 +903,66 @@ retransmit_timeout_ns = 500000
         error
             .to_string()
             .contains("cannot combine HPCC with selective RoCE recovery"),
+        "{error}"
+    );
+}
+
+/// Spraying admits a RoCE pair only with selective recovery, which HPCC does not support.
+#[test]
+fn hpcc_under_spraying_is_refused() {
+    let text = r#"
+seed = 26
+duration = 0.0005
+
+[topology]
+category = "FatTree"
+
+[topology.fat_tree]
+k = 4
+hosts_per_edge = 1
+
+[routing]
+policy = "Spray"
+spray = "permute"
+
+[switch]
+port_rate = 100000000000
+capacity = 256
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+mode = "None"
+propagation_ns = 100
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 3]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 8000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "hpcc"
+retransmit_timeout_ns = 500000
+
+[flow.traffic.hpcc]
+base_rtt_ns = 10000
+"#;
+    compile_toml(
+        "hpcc_static_fat_tree",
+        &text.replace(
+            "policy = \"Spray\"\nspray = \"permute\"",
+            "policy = \"FatTreeEcmp\"",
+        ),
+    )
+    .expect("the same scenario lowers with static routing");
+    let error = compile_toml("hpcc_spray", text).expect_err("HPCC under spraying must be refused");
+    assert!(
+        error.to_string().contains("requires selective recovery"),
         "{error}"
     );
 }
