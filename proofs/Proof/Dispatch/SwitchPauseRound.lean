@@ -520,7 +520,7 @@ theorem served_open {SPRAY : Bool} {via : Paths} {x y : Rust} {node : image.Node
             frame := ⟨_, _, ps, _, _, rfl⟩
             orders := others
             stored := stored, named := by rw [desc]; exact stands.1
-            store := inv, table := table
+            store := inv, table := table, size := by exact (begun_size (by exact store) start :)
             step := fun t l link aim => by rw [desc]; exact step_found step link aim }
 
 /-! ## The arm -/
@@ -537,13 +537,13 @@ theorem turn_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDescript
       r.queue.Nodup ∧ Named x r.queue)
     (lined : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
       Lines r.rest r.cursor (seenIn x r.queue) ∧ Chosen SPRAY via x r.queue)
-    (roomy : ControlFrame.Roomy x) (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
+    (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
     ∃ R N, Took sentBits SPRAY hosts (openRounds via) x y node parent before out node.state_slot.val R N := by
   refine serve_took real single (fun r here q queues => by
     obtain ⟨⟨p, is⟩, _⟩ := (opens r here).1 _ queues
     rw [← creditOf_unrecorded]
     change creditOf (erase q).pfc = none
-    rw [is]; rfl) ?_ roomy run
+    rw [is]; rfl) ?_ run
   intro port s q served y at' lone home zero egress held run
   have old := home ▸ row_at (sentBits := sentBits) (hosts := hosts) at'
   have queues : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).rest.queues =
@@ -739,12 +739,12 @@ theorem controlled_frames {via : Paths} {course : Course} {fits : SwitchArm.Fact
 /-- **The effect at a port without credits.** -/
 theorem controlled_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDescriptor} {parent : event.Event}
     {before out : alloc.vec.Vec event.Event} (real : Real (storage sentBits hosts) x)
-    (good : ∀ r ∈ (storage sentBits hosts).rows x .switch, Uncredited image net r.rest)
+    (good : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r → Uncredited image net r.rest)
     (single : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
       r.queue.Nodup ∧ Named x r.queue ∧ Chosen SPRAY via x r.queue)
     (lines : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
       Lines r.rest r.cursor (seenIn x r.queue))
-    (roomy : ControlFrame.Roomy x) (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
+    (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
     ∃ R N, Took sentBits SPRAY hosts (controlled via) x y node parent before out node.state_slot.val R N := by
   have two := fun r at' => And.intro (single r at').1 (single r at').2.1
   have lined := fun r at' => And.intro (lines r at') (single r at').2.2
@@ -752,15 +752,15 @@ theorem controlled_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDe
   | none =>
     have never : ∀ {P : Row Kept → Prop} r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
         P r := fun r at' => by rw [slot] at at'; cases at'
-    obtain ⟨R, _, T⟩ := head_took (sentBits := sentBits) (SPRAY := SPRAY) real never two roomy run
+    obtain ⟨R, _, T⟩ := head_took (sentBits := sentBits) (SPRAY := SPRAY) real never two run
     exact never (P := fun _ => _) R T.moved.old
   | some r =>
     have sole : ∀ {P : Row Kept → Prop}, P r → ∀ r', ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? =
         some r' → P r' := fun holds r' at' => by obtain rfl := Option.some.inj (slot.symm.trans at'); exact holds
-    have fine := good r (List.mem_of_getElem? slot)
+    have fine := good r slot
     cases is : SwitchReady.paused r.rest with
     | false =>
-      obtain ⟨R, N, T⟩ := bare_at real (sole (P := fun r => Bare r.rest) (fine.free is)) two roomy run
+      obtain ⟨R, N, T⟩ := bare_at real (sole (P := fun r => Bare r.rest) (fine.free is)) two run
       obtain rfl := Option.some.inj (slot.symm.trans T.moved.old)
       obtain ⟨pick, start, sends⟩ := Policy.by_no (yes := .by byHead (openHeads via) (openRounds via)) (no := bare) is
       exact ⟨_, N, T.policy pick.symm start.symm sends.symm⟩
@@ -769,13 +769,13 @@ theorem controlled_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDe
       have both := opens_head (fine.paused is)
       cases head : byHead r.rest with
       | true =>
-        obtain ⟨R, N, T⟩ := open_took real (sole (P := fun r => Opens image net r.rest) (both.1 head)) two lined roomy run
+        obtain ⟨R, N, T⟩ := open_took real (sole (P := fun r => Opens image net r.rest) (both.1 head)) two lined run
         obtain rfl := Option.some.inj (slot.symm.trans T.moved.old)
         obtain ⟨pick', start', sends'⟩ := Policy.by_yes (yes := openHeads via) (no := openRounds via) head
         exact ⟨_, N, T.policy (pick.trans pick').symm (start.trans start').symm (sends.trans sends').symm⟩
       | false =>
         obtain ⟨R, N, T⟩ :=
-          turn_took real (sole (P := fun r => OpenTurning image net r.rest) (both.2 head)) two lined roomy run
+          turn_took real (sole (P := fun r => OpenTurning image net r.rest) (both.2 head)) two lined run
         obtain rfl := Option.some.inj (slot.symm.trans T.moved.old)
         obtain ⟨pick', start', sends'⟩ := Policy.by_no (yes := openHeads via) (no := openRounds via) head
         exact ⟨_, N, T.policy (pick.trans pick').symm (start.trans start').symm (sends.trans sends').symm⟩
@@ -797,7 +797,6 @@ theorem paused_arm {A Y : Type} {d : Driver A Rust Y}
     (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxReady
       (Serves image (switchPort (pathsOf fix.chosen) (controlled (pathsOf fix.chosen)) other)) reached)
     (filled : ∀ {x s}, reached x s → ∀ k, ((storage fix.sent hosts).rows x k).length = (image.stateArena k).length)
-    (roomy : ∀ {x s}, reached x s → ControlFrame.Roomy x)
     (buf : TimerBuffer d (view (storage fix.sent hosts) image
       (Inv fix.sent image hosts (Uncredited image net) course payloads reached)))
     (held : buf.held = (storage fix.sent hosts).timers)
@@ -807,8 +806,8 @@ theorem paused_arm {A Y : Type} {d : Driver A Rust Y}
       .SwitchTxReady :=
   ⟨Serves.protocol ids oracle,
     ready_handles agree owned ids distinct routes
-      (fun real good here single run => controlled_took real good (fun r at' => (single r at').1)
-        (fun r at' => (single r at').2) (roomy here.choose_spec) run)
+      (fun real good here _ single run => controlled_took real (fun r at' => good r (List.mem_of_getElem? at')) (fun r at' => (single r at').1)
+        (fun r at' => (single r at').2) run)
       (controlled_starts _) (controlled_frames controls) filled wired listed run buf held rest'⟩
 
 end DispatchProof.SwitchReady
