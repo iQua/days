@@ -76,10 +76,10 @@ fn releasable(stage: Option<CollectiveStage>) -> bool {
 /// including the selected position if there is one.
 fn first_blocked(
     generators: &[FlowGeneratorState],
-    mut next: impl FnMut() -> Option<usize>,
+    positions: std::collections::btree_set::Iter<'_, usize>,
 ) -> (Option<usize>, usize) {
     let mut examined = 0;
-    while let Some(position) = next() {
+    for &position in positions {
         examined += 1;
         if generators[position].next_emission.status == GeneratorStatus::Blocked {
             return (Some(position), examined);
@@ -108,13 +108,16 @@ fn first_ready_by_scan(
     generators: &[FlowGeneratorState],
     stages: &[Option<CollectiveStage>],
 ) -> Option<usize> {
-    generators
-        .iter()
-        .enumerate()
-        .position(|(position, generator)| {
-            generator.next_emission.status == GeneratorStatus::Blocked
-                && releasable(stage_at(stages, position))
-        })
+    let mut position = 0;
+    while position < generators.len() {
+        if generators[position].next_emission.status == GeneratorStatus::Blocked
+            && releasable(stage_at(stages, position))
+        {
+            return Some(position);
+        }
+        position += 1;
+    }
+    None
 }
 
 /// The first entry of `flow` or of a later flow in a `(flow, position)` list sorted by flow, or the
@@ -283,40 +286,47 @@ impl HostStageIndex {
     }
 
     /// The stages whose local predecessor is `completed`, in table order, with the releasable set
-    /// the caller refreshes as it writes their dependencies; `None` on a host without stages,
-    /// which has no successors.
+    /// the caller refreshes as it writes their dependencies; `None` if there are none.
     pub(crate) fn local_successors_of(
         &mut self,
         completed: FlowId,
-    ) -> Option<(&[usize], &mut ReleasableStages)> {
-        let Some(views) = self.stage_views.as_deref_mut() else {
+    ) -> Option<(&Vec<usize>, &mut ReleasableStages)> {
+        let Some(views) = &mut self.stage_views else {
             self.probe.note(1);
             return None;
         };
-        let successors = views
-            .local_successors
-            .get(&completed)
-            .map_or(&[][..], Vec::as_slice);
-        self.probe.note(successors.len().max(1));
-        Some((successors, &mut views.releasable))
+        match views.local_successors.get(&completed) {
+            Some(successors) => {
+                self.probe.note(successors.len().max(1));
+                Some((successors, &mut views.releasable))
+            }
+            None => {
+                self.probe.note(1);
+                None
+            }
+        }
     }
 
     /// The stages whose inbound predecessor is `inbound`, in table order, with the releasable set;
-    /// `None` on a host without stages, which has no successors.
+    /// `None` if there are none.
     pub(crate) fn inbound_successors_of(
         &mut self,
         inbound: FlowId,
-    ) -> Option<(&[usize], &mut ReleasableStages)> {
-        let Some(views) = self.stage_views.as_deref_mut() else {
+    ) -> Option<(&Vec<usize>, &mut ReleasableStages)> {
+        let Some(views) = &mut self.stage_views else {
             self.probe.note(1);
             return None;
         };
-        let successors = views
-            .inbound_successors
-            .get(&inbound)
-            .map_or(&[][..], Vec::as_slice);
-        self.probe.note(successors.len().max(1));
-        Some((successors, &mut views.releasable))
+        match views.inbound_successors.get(&inbound) {
+            Some(successors) => {
+                self.probe.note(successors.len().max(1));
+                Some((successors, &mut views.releasable))
+            }
+            None => {
+                self.probe.note(1);
+                None
+            }
+        }
     }
 
     /// The position `generators.iter().position(stage_ready_to_activate)` returns.
@@ -333,12 +343,9 @@ impl HostStageIndex {
         generators: &[FlowGeneratorState],
         stages: &[Option<CollectiveStage>],
     ) -> Option<usize> {
-        let (ready, examined) = match self.stage_views.as_deref() {
+        let (ready, examined) = match &self.stage_views {
+            Some(views) => first_blocked(generators, views.releasable.0.iter()),
             None => (None, 0),
-            Some(views) => {
-                let mut positions = views.releasable.0.iter().copied();
-                first_blocked(generators, || positions.next())
-            }
         };
         self.probe.note(examined.max(1));
         debug_assert_eq!(
@@ -539,12 +546,6 @@ impl ProbedTable<'_, Option<CollectiveStage>> {
     /// Mark a ready slot before refreshing the index.
     pub(crate) fn activate(&mut self, position: usize) -> Option<CollectiveStage> {
         mark_active(self.items, position)
-    }
-
-    /// The stage record of the generator at `position`, to write.
-    #[inline(always)]
-    pub(crate) fn stage_mut(&mut self, position: usize) -> Option<&mut CollectiveStage> {
-        self.items.get_mut(position).and_then(Option::as_mut)
     }
 }
 

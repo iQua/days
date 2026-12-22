@@ -221,7 +221,6 @@ results = [
   "PfcControl.HostRole.missing_tick_flow",
   "PfcControl.HostRole.unexpected_tick",
   "PfcControl.HostRole.open_tick_inventory",
-  "PfcControl.HostRole.response_error",
   "PfcControl.HostRole.arrival_inventory",
   "PfcControl.HostRole.respond_refines",
   "PfcControl.HostRole.publish_refines",

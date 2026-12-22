@@ -280,46 +280,65 @@ pub(super) enum Publication {
     Pace(ChildEmission),
 }
 
-/// One host event. Its lookups, packet store and output buffers stay with
-/// the caller. Each step visits one ready stage or one unused cause.
+/// One host event whose stage progress is being published.
+pub(super) struct Work {
+    pub node: NodeDescriptor,
+    pub parent: Event,
+    pub causes: PendingCauses,
+    pub children: Vec<Event>,
+}
+
+/// The engine that publishes one host event's stage progress. Each step visits one ready stage
+/// or one unused cause.
 pub(super) trait Batch {
-    fn ready(&mut self) -> Result<Option<PendingCollectiveProgress>, ExecutionError>;
-    fn prepare(&mut self, flow: FlowId) -> Result<Publication, ExecutionError>;
+    fn ready(
+        &mut self,
+        work: &mut Work,
+    ) -> Result<Option<PendingCollectiveProgress>, ExecutionError>;
+    fn prepare(&mut self, work: &mut Work, flow: FlowId) -> Result<Publication, ExecutionError>;
     fn record(
         &mut self,
+        work: &mut Work,
         cause: PendingCollectiveProgress,
         ordinal: u64,
         activated: bool,
     ) -> Result<(), ExecutionError>;
-    fn publish(&mut self, plan: Publication) -> Result<(), ExecutionError>;
+    fn publish<const SPRAY: bool>(
+        &mut self,
+        work: &mut Work,
+        plan: Publication,
+    ) -> Result<(), ExecutionError>;
 }
 
 #[inline]
-pub(super) fn activate(node: NodeId, batch: &mut impl Batch) -> Result<u64, ExecutionError> {
+pub(super) fn activate<B: Batch, const SPRAY: bool>(
+    batch: &mut B,
+    work: &mut Work,
+) -> Result<u64, ExecutionError> {
     let mut ordinal = 0_u64;
-    while let Some(cause) = batch.ready()? {
-        let plan = batch.prepare(cause.flow)?;
-        batch.record(cause, ordinal, true)?;
-        batch.publish(plan)?;
+    while let Some(cause) = batch.ready(work)? {
+        let plan = batch.prepare(work, cause.flow)?;
+        batch.record(work, cause, ordinal, true)?;
+        batch.publish::<SPRAY>(work, plan)?;
         ordinal = ordinal
             .checked_add(1)
-            .ok_or(ExecutionError::CounterOverflow(node))?;
+            .ok_or(ExecutionError::CounterOverflow(work.node.id))?;
     }
     Ok(ordinal)
 }
 
 #[inline]
 pub(super) fn finish_progress(
-    node: NodeId,
     batch: &mut impl Batch,
+    work: &mut Work,
     mut ordinal: u64,
     mut next: impl FnMut() -> Option<PendingCollectiveProgress>,
 ) -> Result<(), ExecutionError> {
     while let Some(cause) = next() {
-        batch.record(cause, ordinal, false)?;
+        batch.record(work, cause, ordinal, false)?;
         ordinal = ordinal
             .checked_add(1)
-            .ok_or(ExecutionError::CounterOverflow(node))?;
+            .ok_or(ExecutionError::CounterOverflow(work.node.id))?;
     }
     Ok(())
 }

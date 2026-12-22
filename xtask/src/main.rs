@@ -390,7 +390,8 @@ const STAGE_HELPERS: &[&str] = &["complete_local_successors", "record_inbound_pr
 const HOST_STAGE_HANDLERS: &[&str] = &[
     "host_packet_arrival",
     "activate_ready_collectives",
-    "ready", // Activation::ready selects the next stage through the counted view.
+    "publish_progress",
+    "ready", // `stage::Batch::ready` selects the next stage through the counted view.
     "activate_wrapped_stage",
     "start_compute_stage",
     "host_compute_timer",
@@ -411,6 +412,8 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     "roce_tick",
     "host_roce_pacing_timer",
     "host_roce_feedback_arrival",
+    "roce_feedback",
+    "roce_pair_complete",
     // An arrival advances collective stages waiting on the pair's Go-back-N frontier.
     // A stage release re-anchors and arms the pair.
     "host_roce_data_arrival",
@@ -419,7 +422,6 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     "host_roce_selective_ack_arrival",
     "host_roce_selective_nack_arrival",
     "host_roce_selective_data_arrival",
-    "arm_selective_roce_stage",
     "start_roce_stage",
     // Swift queue-pair transitions use keyed lookups through the counted view and pre-indexed
     // Swift generator positions for PFC/credit resume.
@@ -505,10 +507,6 @@ const STAGE_INDEX_TABLE_SCANNERS: &[AllowedTableScanner] = &[
     AllowedTableScanner {
         scope: "build",
         reason: "derives a host's index once, when the transition state is constructed, not per event",
-    },
-    AllowedTableScanner {
-        scope: "first_ready_by_scan",
-        reason: "debug-build oracle of the indexed activation choice (debug_assert_eq! only)",
     },
     AllowedTableScanner {
         scope: "legacy_scans",

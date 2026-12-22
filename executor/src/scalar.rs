@@ -574,10 +574,10 @@ enum TickSource {
 /// The collective progress one event produced, taken by flow in push order.
 ///
 /// The stage path pushes causes here as it records them, and reads them back only through `take`
-/// and `into_remaining`, which count what they examine. `take` replaces
+/// and `next_remaining`, which count what they examine. `take` replaces
 /// `causes.iter().position(|cause| cause.flow == flow)` followed by `causes.remove`: it returns the
 /// first cause for `flow` not yet taken, which is the first match the shrinking vector held.
-/// `into_remaining` yields the causes never taken in push order, the order the shrinking vector
+/// `next_remaining` yields the causes never taken in push order, the order the shrinking vector
 /// kept.
 #[derive(Default)]
 struct PendingCauses {
@@ -610,18 +610,30 @@ impl PendingCauses {
             self.sorted = true;
         }
         let start = self.by_flow.partition_point(|(key, _)| *key < flow);
-        let mut suffix = self.by_flow[start..].iter().copied();
-        let (cause, examined) = stage::take(&mut self.causes, flow, || suffix.next());
+        let by_flow = &self.by_flow;
+        let mut at = start;
+        let (cause, examined) = stage::take(&mut self.causes, flow, || {
+            if at == by_flow.len() {
+                return None;
+            }
+            at += 1;
+            Some(by_flow[at - 1])
+        });
         probe.note(examined);
         cause
     }
 
-    fn into_remaining(
-        self,
-        probe: &mut StageScanProbe,
-    ) -> impl Iterator<Item = PendingCollectiveProgress> {
-        probe.note(self.causes.len());
-        self.causes.into_iter().flatten()
+    /// The next cause never taken, in push order. `cursor` starts at zero.
+    fn next_remaining(&mut self, cursor: &mut usize) -> Option<PendingCollectiveProgress> {
+        while *cursor < self.causes.len() && self.causes[*cursor].is_none() {
+            *cursor += 1;
+        }
+        if *cursor == self.causes.len() {
+            return None;
+        }
+        let cause = self.causes[*cursor];
+        *cursor += 1;
+        cause
     }
 }
 
@@ -630,8 +642,8 @@ impl PendingCauses {
 /// Causes are pushed in canonical `FlowId` order, the order of the host's generator table: the
 /// index lists exactly the stages naming `completed` as their local predecessor, in table order.
 fn complete_local_successors(
-    generators: &ProbedTable<'_, crate::FlowGeneratorState>,
-    stages: &mut ProbedTable<'_, Option<crate::CollectiveStage>>,
+    generators: ProbedTable<'_, crate::FlowGeneratorState>,
+    mut stages: ProbedTable<'_, Option<crate::CollectiveStage>>,
     index: &mut HostStageIndex,
     completed: FlowId,
     completion: CompletionSignal,
@@ -640,22 +652,31 @@ fn complete_local_successors(
     let Some((successors, releasable)) = index.local_successors_of(completed) else {
         return;
     };
-    for &position in successors {
-        let successor = &generators[position];
-        let Some(stage) = stages.stage_mut(position) else {
-            continue;
-        };
-        let Some(cause) = stage::complete(
-            &mut stage.dependencies,
-            successor.flow,
-            completed,
-            completion,
-        ) else {
-            continue;
-        };
-        causes.push(cause);
-        releasable.refresh(position, Some(*stage));
+    let mut i = 0;
+    while i < successors.len() {
+        let position = successors[i];
+        let flow = generators[position].flow;
+        let stage = stages.stage(position);
+        if let Some((cause, stage)) = complete_stage(stage, flow, completed, completion) {
+            stages.set(position, Some(stage));
+            causes.push(cause);
+            releasable.refresh(position, Some(stage));
+        }
+        i += 1;
     }
+}
+
+/// A stage after one of its local predecessors completed, or `None` if that changes nothing.
+#[inline(always)]
+fn complete_stage(
+    stage: Option<crate::CollectiveStage>,
+    flow: FlowId,
+    completed: FlowId,
+    completion: CompletionSignal,
+) -> Option<(PendingCollectiveProgress, crate::CollectiveStage)> {
+    let mut stage = stage?;
+    let cause = stage::complete(&mut stage.dependencies, flow, completed, completion)?;
+    Some((cause, stage))
 }
 
 /// How delivery of an inbound predecessor's bytes was observed at this host.
@@ -679,8 +700,8 @@ enum InboundProgress {
 /// index's first test, so an out-of-line call would cost every TCP segment of every image a call.
 #[inline(always)]
 fn record_inbound_progress(
-    generators: &ProbedTable<'_, crate::FlowGeneratorState>,
-    stages: &mut ProbedTable<'_, Option<crate::CollectiveStage>>,
+    generators: ProbedTable<'_, crate::FlowGeneratorState>,
+    mut stages: ProbedTable<'_, Option<crate::CollectiveStage>>,
     index: &mut HostStageIndex,
     inbound: FlowId,
     progress: InboundProgress,
@@ -690,25 +711,42 @@ fn record_inbound_progress(
     let Some((successors, releasable)) = index.inbound_successors_of(inbound) else {
         return Ok(());
     };
-    for &position in successors {
-        let generator = &generators[position];
-        let Some(stage) = stages.stage_mut(position) else {
-            continue;
-        };
-        let Some(cause) = stage::receive(
-            &mut stage.dependencies,
-            generator.flow,
-            inbound,
-            progress,
-            node,
-        )?
-        else {
-            continue;
-        };
-        causes.push(cause);
-        releasable.refresh(position, Some(*stage));
+    let mut i = 0;
+    while i < successors.len() {
+        let position = successors[i];
+        let flow = generators[position].flow;
+        let stage = stages.stage(position);
+        match receive_stage(stage, flow, inbound, progress, node) {
+            Ok(Some((cause, stage))) => {
+                stages.set(position, Some(stage));
+                causes.push(cause);
+                releasable.refresh(position, Some(stage));
+            }
+            Ok(None) => {}
+            Err(error) => return Err(error),
+        }
+        i += 1;
     }
     Ok(())
+}
+
+/// A stage after bytes of its inbound predecessor arrived, or `None` if that changes nothing.
+#[inline(always)]
+fn receive_stage(
+    stage: Option<crate::CollectiveStage>,
+    flow: FlowId,
+    inbound: FlowId,
+    progress: InboundProgress,
+    node: NodeId,
+) -> Result<Option<(PendingCollectiveProgress, crate::CollectiveStage)>, ExecutionError> {
+    let Some(mut stage) = stage else {
+        return Ok(None);
+    };
+    match stage::receive(&mut stage.dependencies, flow, inbound, progress, node) {
+        Ok(Some(cause)) => Ok(Some((cause, stage))),
+        Ok(None) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 impl fmt::Display for ExecutionError {
@@ -4637,20 +4675,36 @@ fn unloaded_round_trip_ns(
 ) -> Result<u64, ExecutionError> {
     let descriptor = indexed_lookup(&image.flows, flow.0, |candidate| candidate.id == flow)
         .ok_or(ExecutionError::UnknownFlow(flow))?;
+    let there = route_delay_ns(image, flow, &descriptor.route, data_bytes)?;
+    let back = route_delay_ns(image, flow, &descriptor.reverse_route, ack_bytes)?;
+    there
+        .checked_add(back)
+        .ok_or(ExecutionError::GeneratorTimeOverflow(flow))
+}
+
+/// The delay of `bytes` over every link of a route in turn, with nothing else on them.
+fn route_delay_ns(
+    image: &SimulationImage,
+    flow: FlowId,
+    links: &[LinkId],
+    bytes: u64,
+) -> Result<u64, ExecutionError> {
+    let overflow = ExecutionError::GeneratorTimeOverflow(flow);
     let mut total = 0_u64;
-    for (links, bytes) in [
-        (&descriptor.route, data_bytes),
-        (&descriptor.reverse_route, ack_bytes),
-    ] {
-        for &id in links {
-            let delay = indexed_lookup(&image.links, id.0, |link| link.id == id)
-                .ok_or(ExecutionError::UnknownLink(id))?
-                .delay_ns(bytes)
-                .map_err(|_| ExecutionError::GeneratorTimeOverflow(flow))?;
-            total = total
-                .checked_add(delay)
-                .ok_or(ExecutionError::GeneratorTimeOverflow(flow))?;
-        }
+    let mut i = 0;
+    while i < links.len() {
+        let id = links[i];
+        let Some(link) = indexed_lookup(&image.links, id.0, |link| link.id == id) else {
+            return Err(ExecutionError::UnknownLink(id));
+        };
+        let Ok(delay) = link.delay_ns(bytes) else {
+            return Err(overflow);
+        };
+        total = match total.checked_add(delay) {
+            Some(total) => total,
+            None => return Err(overflow),
+        };
+        i += 1;
     }
     Ok(total)
 }

@@ -1,1 +1,2 @@
 scalar::TransitionState::host_tx_ready
+scalar::TransitionState::host_roce_feedback_arrival
