@@ -29,7 +29,7 @@ mutate two-completions executor/src/validate/placement.rs Placed.port \
   '        Some(payload) if service.completions == 1 && service.payload == payload => Ok(()),' \
   '        Some(payload) if service.completions >= 1 && service.payload == payload => Ok(()),' ''
 # The arrival of a transmission is the event right after its completion.
-mutate sibling-order executor/src/validate/placement.rs Placed.one_transmission \
+mutate sibling-order executor/src/validate/placement.rs Transmission.one_transmission \
   '        && adds(completion.key.origin_seq, 1, arrival.key.origin_seq)' \
   '        && adds(completion.key.origin_seq, 0, arrival.key.origin_seq)' ''
 # A switch wakes for the packet it may serve next, not for the one that completed.
@@ -47,10 +47,10 @@ mutate route-revisit executor/src/validate/route.rs Route.hop \
 mutate pfc-head executor/src/scalar/switch.rs Completion.decided \
   '                (first.map(|(_, payload)| payload), reads)
             }
-            Some(crate::SwitchLinkControl::PfcInt(both)) => {' \
-  '                (first.and(queue.queue.front().copied()), reads)
+            Some(SwitchLinkControl::PfcInt(both)) => {' \
+  '                (queue.queue.front().copied(), reads)
             }
-            Some(crate::SwitchLinkControl::PfcInt(both)) => {' ''
+            Some(SwitchLinkControl::PfcInt(both)) => {' ''
 # A host port wakes only if PFC or the credits let a packet follow.
 mutate host-control executor/src/scalar/host.rs HostComplete.effect \
   '            crate::HostPfcState::link_control_parts::<HPCC>(&state.pfc),
@@ -77,8 +77,8 @@ mutate lane-count executor/src/validate/channel.rs Channel.accept_found \
 mutate host-departure executor/src/scalar/host.rs HostReady.took \
   '            departure: departure_time_ns,' '            departure: arrival_time_ns,' ''
 # A packet goes to the source of the link after the egress on its route.
-mutate next-lp executor/src/scalar.rs HostReady.next_found \
-  '            Some(route[index + 1])' '            Some(route[index])' ''
+mutate next-lp executor/src/scalar.rs HostReady.behind_found \
+  '            Some(route[position + 1])' '            Some(route[position])' ''
 # The cursor of a node passes its latest initial event, not the first one.
 mutate origin-latest executor/src/validate/pfc/reserve.rs Reserved.latest_from \
   '            if seen.is_none_or(|seen| seen < sequence) {' \
@@ -153,7 +153,7 @@ mutate pending-input executor/src/validate/senders.rs SenderChecks.input \
 mutate issued-id executor/src/validate/senders.rs SenderChecks.allocated \
   'offset / nodes < next,' 'offset / nodes <= next,' ''
 # The packets of a WFQ port wait in the order of their finish tags.
-mutate tag-order executor/src/validate/wfq.rs Stamps.Stamped.ordered \
+mutate tag-order executor/src/validate/wfq.rs Stamps.Stamped \
   '        Some(previous) => !A::less(finish, previous),' \
   '        Some(previous) => !A::less(previous, finish),' ''
 # A DCTCP sender sees the CE echo. (A sender without DCTCP never reads it, so
@@ -315,3 +315,15 @@ mutate dcqcn-next executor/src/scalar/host.rs SourceHost.dcqcn_hosted \
             return Ok(None);
         };
         let next = pacing_tick(node.id, None);' 'Application type mismatch'
+# An HPCC pair that waits for a paused link is blocked, not finished.
+mutate hpcc-gate-status executor/src/scalar/hpcc.rs HpccTick.hpcc_gate_keeps \
+  '    settle_sender(generator, sender, GeneratorStatus::Blocked);
+    generator.kind = FlowGeneratorKind::Hpcc(*sender);
+    Ok(true)' \
+  '    settle_sender(generator, sender, GeneratorStatus::Finished);
+    generator.kind = FlowGeneratorKind::Hpcc(*sender);
+    Ok(true)' 'Tactic `assumption` failed'
+# An HPCC token runs the HPCC step.
+mutate hpcc-token-step executor/src/scalar/host.rs Paces.paced \
+  'self.host_pair_timer::<{ pair::HPCC }, true, false>(node, parent, packet, children)' \
+  'self.host_pair_timer::<{ pair::GO_BACK_N }, true, false>(node, parent, packet, children)' 'Type mismatch'
