@@ -24,7 +24,7 @@ private theorem went {α E : Type} {r : core.result.Result α E} {v : α}
   cases r <;> simp [core.result.Result.Insts.CoreOpsTry.branch] at run
   rw [run]
 
-private theorem allocated {node : event.NodeId} {nodes c c' : U64} {id : event.PayloadId}
+theorem allocated {node : event.NodeId} {nodes c c' : U64} {id : event.PayloadId}
     (run : scalar.tcp.allocate node nodes c = ok (.Ok id, c')) :
     event.PayloadId.from_node_sequence node nodes c = ok (some id) ∧ c'.val = c.val + 1 := by
   have all : Holds (scalar.tcp.allocate node nodes c) fun res => ∀ id, res.1 = .Ok id →

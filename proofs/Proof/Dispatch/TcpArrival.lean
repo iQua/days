@@ -23,6 +23,13 @@ def tcpDataReplies (sent : Sent) : Replies (Role Kept)
   | .switch, _, _, _, _ => False
   | .host, input, a, plan, timer => Acknowledges (Brings sent) input a plan timer
 
+/-- **The state and the event fix the step of TCP data.** -/
+theorem tcp_data_once {sent : Sent} {k input a plan plan' timer timer'} (one : tcpDataReplies sent k input a plan timer)
+    (two : tcpDataReplies sent k input a plan' timer') : plan = plan' ∧ timer = timer' := by
+  cases k with
+  | switch => exact one.elim
+  | host => exact Acknowledges.once (fun _ _ _ a b => a.once b) one two
+
 /-- **The arm for a TCP segment.** -/
 theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}

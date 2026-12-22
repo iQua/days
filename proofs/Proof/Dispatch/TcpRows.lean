@@ -143,14 +143,15 @@ structure Ready (x : Rust) (node : image.NodeDescriptor) (a : event.Event) (t : 
     (h : image.HostState) : Prop where
   good : ∀ g ∈ h.generators.val, TcpProof.Host.Good g
   declared : node.id.val < x.image.nodes.val.length
-  /-- The host's index names the flow's one generator. -/
-  first : ∀ (position : Usize) g, h.generators.val[position.val]? = some g →
-    Finds t node.state_slot.val g.flow position
+  /-- The flow has one sender here. -/
+  single : ∀ (position q : Usize) g k, h.generators.val[position.val]? = some g →
+    Finds t node.state_slot.val g.flow q → h.generators.val[q.val]? = some k → q = position
   /-- No other host sends the flow. -/
   sole : ∀ g ∈ h.generators.val, ∀ (j : Nat) h', t.states.val[j]? = some h' → j ≠ node.state_slot.val →
     ∀ g' ∈ h'.generators.val, g'.flow ≠ g.flow
-  /-- No HPCC runs here. -/
-  apart : HostArm.recordsOf h.pfc = []
+  /-- An id that was never given out has no HPCC record. -/
+  unused : ∀ id, id % x.image.nodes.val.length = node.id.val → h.next_payload_seq.val ≤ id / x.image.nodes.val.length →
+    SwitchArm.recordIn (HostArm.recordsOf h.pfc) id = none
 
 /-- A sender whose timer is due has data in flight, by what the run says of it. -/
 theorem flying_of {sel : Option roce_selective.HostSelectiveRoceState} {a : event.Event} {g : image.FlowGeneratorState}
@@ -214,6 +215,7 @@ structure Moved (sentBits : Model.SentBits) (x y : Rust) (node : image.NodeDescr
   renewed : HostArm.Renewed (HostArm.row sentBits t.indices.val x.tcp_sent_segments x.image node.state_slot.val h).rest
     (HostArm.row sentBits t.indices.val y.tcp_sent_segments y.image node.state_slot.val h2).rest
   flag : y.has_selective_roce = x.has_selective_roce
+  form : HostArm.tabled y.hosts = HostArm.tabled x.hosts
   sorted : TcpLedger.Ordered y.tcp_sent_segments.entries
   wake : h2.tx_ready_pending = plan.wake
   rest : (HostArm.row sentBits t.indices.val y.tcp_sent_segments y.image node.state_slot.val h2).rest = plan.rest
@@ -243,10 +245,10 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
     (run : scalar.host.TransitionState.install_tcp_attempts false w node a plan blank = ok (.Ok (), y, out)) :
     ∃ h2 p plan, Moved sentBits x y node a t h h2 [p] plan blank out := by
   have member := List.mem_of_getElem? D.sender
-  obtain ⟨s, h', kind, flow, P, choice, nodes, g2, S⟩ := D.repeats whole hostAt (R.first _ _ D.sender)
+  obtain ⟨s, h', kind, flow, P, choice, nodes, g2, S⟩ := D.repeats whole hostAt (fun q k => R.single position q g k D.sender)
     (fun s kind => flying_of (counted g member) kind D.due)
   obtain ⟨p, one⟩ := List.length_eq_one_iff.mp P.one
-  obtain ⟨i, resends⟩ := D.resends (sentBits := sentBits) flow P S (R.first _ _ D.sender) sorted one
+  obtain ⟨i, resends⟩ := D.resends (sentBits := sentBits) flow P S sorted one
   obtain ⟨states, transitions, sent, eqW, set⟩ := P.state
   have fits := (List.getElem?_eq_some_iff.mp hostAt).1
   subst eqW
@@ -275,7 +277,6 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
     p.id.val / nodes'.val < h'.next_payload_seq.val at named
   rw [count] at named
   obtain ⟨aside, sortedY⟩ := P.aside sorted
-  have rest := P.rest (sentBits := sentBits) (y := y) (p := p) D.sender R.apart ⟨q, pending, seq, rfl⟩
   have data := planned_data planned p inside
   have queue : h'.queue = h.queue := by rw [eq]
   have busy : h'.in_service = h.in_service := by rw [eq]
@@ -289,6 +290,24 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
   rw [queue] at order
   rw [busy, woken] at wake
   rw [cursor] at batch wires
+  -- The new id has no HPCC record, so the queue shows the same records.
+  have perm : (q.contents.map (·.val)).Perm (h.queue.contents.map (·.val) ++ [p.id.val]) := by
+    refine (List.Perm.map _ (order ▸ placed_perm _ _ _ _)).trans ?_
+    exact (List.perm_append_singleton _ _).symm
+  have records : SwitchArm.shown (q.contents.map (·.val)) (HostArm.recordsOf h'.pfc) =
+      SwitchArm.shown (h.queue.contents.map (·.val)) (HostArm.recordsOf h.pfc) := by
+    rw [link]
+    funext o
+    unfold SwitchArm.shown
+    by_cases was : o ∈ h.queue.contents.map (·.val)
+    · rw [ite_eq_left was, ite_eq_left (perm.mem_iff.mpr (List.mem_append_left _ was))]
+    · rw [ite_eq_right was]
+      split
+      · rename_i now
+        obtain rfl := List.mem_singleton.mp ((List.mem_append.mp (perm.mem_iff.mp now)).resolve_left was)
+        exact R.unused _ named.1 named.2.1
+      · rfl
+  have rest := P.rest (sentBits := sentBits) (y := y) (p := p) D.sender ⟨q, pending, seq, rfl⟩ records
   clear eq P
   -- The place of the new packet, from what the waiting packets show.
   have away : ∀ o ∈ h.queue.contents, o.val ≠ p.id.val := by
@@ -332,7 +351,7 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
       numbered := by simpa using named, grows := by change _ ≤ h'.next_payload_seq.val; omega, join := ?_, order := ?_
       does := .due (o := ⟨h'.generators, h'.next_payload_seq, h'.sourced_packets, TcpLedger.slice (sends h) sent, p,
         plan.timer⟩) (ready := ready) (owner ▸ resends) ?_
-      renewed := ?_, flag := flagY, sorted := ledgerY ▸ sortedY
+      renewed := ?_, flag := flagY, form := by rw [hostsY, table]; rfl, sorted := ledgerY ▸ sortedY
       wake := ?_, rest := ?_, waiting := ?_, sent := ⟨rows, batch, wires, all⟩ }⟩
   · -- The other hosts do not send the flow, so they keep their rows.
     unfold HostArm.hosts
@@ -439,7 +458,7 @@ theorem moved {sentBits : Model.SentBits} {x y : Rust} {node : image.NodeDescrip
       { hosts := ?_, states := ?_, same := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, port := ⟨rfl, rfl, rfl⟩
         store := inv, distinct := by simp, absent := by simp, enters := by simp, kept := fun _ _ => rfl
         data := by simp, numbered := by simp, grows := Nat.le_refl _, join := rfl, order := by simp
-        does := .stale ran, renewed := .sends (fun _ g at' idle => ⟨g, at', rfl, idle⟩) id rfl rfl rfl rfl (fun _ _ _ at' now _ unsent => Option.some.inj (at'.symm.trans now) ▸ unsent), flag := rfl, sorted := sorted, wake := rfl, rest := rfl, waiting := rfl
+        does := .stale ran, renewed := .sends (fun _ g at' idle => ⟨g, at', rfl, idle⟩) id rfl rfl rfl rfl (fun _ _ _ at' now _ unsent => Option.some.inj (at'.symm.trans now) ▸ unsent), flag := rfl, form := rfl, sorted := sorted, wake := rfl, rest := rfl, waiting := rfl
         sent := ⟨[], .nil .., rfl, by simp⟩ }⟩
     · obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp here
       exact ((congrArg _ eq.symm).trans (List.set_getElem_self inside)).symm

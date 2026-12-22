@@ -228,7 +228,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
         ∀ {h}, (states x.hosts)[m.stateSlot]? = some h → Bare h.roce_selective e.descriptor.flow)
     (releases : ∀ {x s h n a seq rows req r}, reached x s → project fix.marks a ∈ s.pending →
       n ∈ image.nodes → n.id = a.target.val →
-      Answers image replies h n a (fix.marks a) (s.localState n) seq rows req r →
+      Replied image replies h n a (fix.marks a) (s.localState n) seq rows req r →
       FeedbackTimerEffect image n (project fix.marks a) (s.localState n) r)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
@@ -258,7 +258,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   have still := run.still there
   have inside := List.mem_of_getElem? F.host
   have sender := List.mem_of_getElem? F.generator
-  have other : (image.packetIdentity out.sender.pacing_timer_payload.val).kind ≠ .data := by
+  have other : ¬Deferred (image.packetIdentity out.sender.pacing_timer_payload.val).kind := by
     rw [P.keeps.token]; exact given.token still inside sender P.before
   have flows : g.flow = e.descriptor.flow := found_flow still F.host F.index F.first F.generator
   have single : Bare s.roce_selective g.flow := by

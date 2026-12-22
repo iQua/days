@@ -297,6 +297,7 @@ structure Still (net : image.SimulationImage) (x : Rust) : Prop where
   switches : x.switch_states.val.length = net.switch_states.val.length
   /-- The table of sent TCP segments is in the order of the flows. -/
   ledger : x.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val)
+  form : Swiftless net → tabled x.hosts = true
 
 /-- **The call changes no sender and no receiver**, and nothing else that `Still` reads. -/
 structure Quiet (x y : Rust) : Prop where
@@ -453,6 +454,7 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
     (still : Still net x) (same : y.image = x.image) (paths : KeepsPaths x y)
     (old : (hosts bits x)[slot]? = some R) (own : hosts bits y = (hosts bits x).set slot N)
     (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
+    (form : tabled y.hosts = tabled x.hosts)
     (switches : y.switch_states.val.length = x.switch_states.val.length)
     (ledger : y.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val)) : Still net y where
   image := same.trans still.image
@@ -487,6 +489,7 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
   flag := flag.trans still.flag
   switches := switches.trans still.switches
   ledger := ledger
+  form none := form.trans (still.form none)
 
 /-- **A call that changes no sender keeps `Still`.** -/
 theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still net x) (same : y.image = x.image)
@@ -506,6 +509,7 @@ theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still ne
   flag := quiet.calm.flag.trans still.flag
   switches := quiet.switches.trans still.switches
   ledger := quiet.calm.ledger ▸ still.ledger
+  form none := quiet.calm.form.trans (still.form none)
 
 /-- Without the flag no host has a selective record. -/
 theorem Still.plain {net : image.SimulationImage} {x : Rust} (still : Still net x)
@@ -708,6 +712,10 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
   record := held
   blank := none
   content := content
+  bare u := u.2.ecn_marked = false
+  present {x p c} at' := by
+    obtain ⟨e, stored, _⟩ := Option.bind_eq_some_iff.mp at'
+    simp [stored]
   shows {x p c} at' := by
     obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp at'
     split at is <;> cases is
@@ -786,8 +794,9 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
       m = n ∧ (p ∈ r.nextState.wireCopies ∨ Arrives e ∧ e.payload = p) ∨
       ∃ c ∈ r.children, Arrives c ∧ c.payload = p ∧ c.target = m.id)
     (shows : ∀ p, content y p = content x p ∨ p ∈ (s.localState n).serviceQueue ∨
-      Arrives e ∧ e.payload = p ∨ Unused image s p)
-    (sends : ∀ c ∈ r.children, Arrives c → content y c.payload ≠ none) :
+      Arrives e ∧ e.payload = p ∨ ¬Below image (counters payloads) s p ∨ Books image e ∧ e.payload = p)
+    (sends : ∀ c ∈ r.children, Arrives c → content y c.payload ≠ none)
+    (untimed : ∀ c ∈ r.children, ¬Books image c) :
     Stores image (reads SPRAY net fits payloads) x y s n e r where
   grows := grows
   kept p t now := by
@@ -804,5 +813,6 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
   records := records
   content := shows
   sends := sends
+  carries c inside books := absurd books (untimed c inside)
 
 end DispatchProof.SwitchArm

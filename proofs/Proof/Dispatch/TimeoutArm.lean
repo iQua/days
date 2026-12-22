@@ -41,7 +41,7 @@ theorem timeout_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
       IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) s.pending →
       a.kind = .RetransmissionTimeout → Real (hostStorage sentBits) x → node.id = a.target →
       d.ops.dispatch_into x node .HostRetransmissionTimeout a old = ok (.Ok (), y, out) →
-      ∃ blank, blank.val = [] ∧ (image.packetIdentity a.payload.val).kind ≠ .data ∧
+      ∃ blank, blank.val = [] ∧ ¬Deferred (image.packetIdentity a.payload.val).kind ∧
         Does sentBits flowOf qp x y node a blank out)
     (renewed : ∀ {x} {slot : Nat} {R : Row Kept} {a : Raw} {after ops}, Still net x →
       (hosts sentBits x)[slot]? = some R →
@@ -240,13 +240,13 @@ inductive Ran (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (blank out : 
 structure SameRun (sentBits : SentBits) (x z : Rust) : Prop where
   rows : hosts sentBits z = hosts sentBits x
   stored : states z.hosts = states x.hosts
-  rest : ∃ store, z = { x with hosts := store }
+  rest : ∃ store, z = { x with hosts := store } ∧ tabled store = tabled x.hosts
 
-theorem SameRun.refl (x : Rust) : SameRun sentBits x x := ⟨rfl, rfl, x.hosts, rfl⟩
+theorem SameRun.refl (x : Rust) : SameRun sentBits x x := ⟨rfl, rfl, x.hosts, rfl, rfl⟩
 
 theorem SameRun.real {x z : Rust} (same : SameRun sentBits x z) (real : Real (hostStorage sentBits) x) :
     Real (hostStorage sentBits) z := by
-  obtain ⟨rows, _, store, rfl⟩ := same
+  obtain ⟨rows, _, store, rfl, _⟩ := same
   have all : ∀ k, (hostStorage sentBits).rows { x with hosts := store } k = (hostStorage sentBits).rows x k := by
     intro k; cases k with
     | host => exact rows
@@ -261,11 +261,11 @@ theorem SameRun.real {x z : Rust} (same : SameRun sentBits x z) (real : Real (ho
 theorem SameRun.does {flowOf : Raw → Nat} {qp : Qp} {x z y : Rust} {node : image.NodeDescriptor} {a : Raw}
     {blank out : Children} (same : SameRun sentBits x z) (run : Does sentBits flowOf qp z y node a blank out) :
     Does sentBits flowOf qp x y node a blank out := by
-  obtain ⟨rows, stored, store, rfl⟩ := same
+  obtain ⟨rows, stored, store, rfl, form⟩ := same
   obtain ⟨R, N, ops, seq, E, step⟩ := run
   have rows' : (hostStorage sentBits).rows { x with hosts := store } .host = (hostStorage sentBits).rows x .host := rows
   exact ⟨R, N, ops, seq, ⟨rows' ▸ E.old, rows' ▸ E.own, E.switches, E.same, E.ids, E.start, E.sent,
-    E.stored, E.whole, E.single, E.timers, E.net, E.choices, ⟨E.calm.1, E.calm.2⟩,
+    E.stored, E.whole, E.single, E.timers, E.net, E.choices, ⟨E.calm.1, E.calm.2, E.calm.3.trans form⟩,
     fun n p => (E.records n p).trans (by simp only [HostArm.held, stored])⟩, step⟩
 
 /-- A step of one protocol is a step of the four. -/
@@ -319,9 +319,9 @@ theorem Ran.does {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescripto
 def tokenFlow (image : SimulationImage (family (Role Kept))) (a : Raw) : Nat :=
   (image.packetIdentity a.payload.val).flow
 
-/-- The timer carries a token of a pair, and no data packet. -/
+/-- The timer carries a token of a pair, and no packet for later. -/
 def Tokened (x : Rust) (a : Raw) : Prop :=
-  ∃ e, packets x a.payload.val = some e ∧ kindOf e.descriptor.kind ≠ .data
+  ∃ e, packets x a.payload.val = some e ∧ ¬Deferred (kindOf e.descriptor.kind)
 
 /-- **The timeouts of the four transports.** `routed` is the only premise about
     the code in front of the handlers. `TimeoutRoute.lean` proves it for the
@@ -353,7 +353,7 @@ theorem queue_pair_timeouts {image : SimulationImage (family (Role Kept))} {A Y 
   refine timeout_arm owned ids oracle distinct (fun {x _ _ _ a _ _} there live due real owner ran => ?_)
     (fun still => renewed_of still spares) run buf held rest'
   obtain ⟨blank, z, empty, ⟨e, token, data⟩, same, ran⟩ := routed there live due real ran
-  have store : packets z = packets x := by obtain ⟨_, _, _, rfl⟩ := same; rfl
+  have store : packets z = packets x := by obtain ⟨_, _, _, rfl, _⟩ := same; rfl
   have named : ∀ e, packets x a.payload.val = some e → image.packetIdentity a.payload.val =
       ⟨a.payload.val, e.descriptor.flow.val, e.descriptor.size_bytes.val, kindOf e.descriptor.kind⟩ :=
     fun e stored => listed.packet (run.known there _ (factsOf e.descriptor) (by
