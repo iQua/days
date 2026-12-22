@@ -79,6 +79,8 @@ structure Due (x w : Rust) (node : image.NodeDescriptor) (a : event.Event) (t : 
     generators.val = h.generators.val.set position.val g' ∧
     scalar.host.TransitionState.prepare_tcp_attempts { x1 with tcp_transitions := transitions } node hit.1
       a.key.time_ns (again hit.2.1) = ok (.Ok plan, w)
+  found : scalar.tcp.expire h.generators.deref_mut.1 node.id a =
+    ok (some hit, h.generators.deref_mut.1.set position g')
 
 /-- **`host_tcp_timeout` on the shipped code.** Either no timer is due and nothing
     changes, or one sender shrinks, plans and installs. -/
@@ -137,8 +139,8 @@ theorem split {x y : Rust} {node : image.NodeDescriptor} {a : event.Event} {blan
     | Ok plan =>
     simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     exact .inr ⟨w, position, g, g', (flow, sequence, transition), plan,
-      ⟨skipped, sender, due, shrinks, _, transitions, _, put _,
-        by simp only [alloc.vec.Vec.deref_mut]; exact Slice.set_val_eq _ _ _, plans⟩, run⟩
+      ⟨skipped, sender, due, shrinks, ⟨_, transitions, _, put _,
+        by simp only [alloc.vec.Vec.deref_mut]; exact Slice.set_val_eq _ _ _, plans⟩, search⟩, run⟩
 
 /-! ## The plan of a timeout -/
 
@@ -250,6 +252,17 @@ structure Repeats (x w : Rust) (node : image.NodeDescriptor) (a : event.Event) (
   noted : scalar.tcp.record_attempts ledger x.tcp_sent_segments plan.packets.deref =
     ok (.Ok (), w.tcp_sent_segments)
 
+/-- The shipped calls of the plan, on the host's own state. -/
+structure Shipped (x : Rust) (node : image.NodeDescriptor) (a : event.Event) (h : image.HostState)
+    (position : Usize) (g' : image.FlowGeneratorState) (hit : TcpProof.Host.Hit) (plan : scalar.TcpSendPlan)
+    (h' : image.HostState) (choice : Retry) (nodes : U64) (g2 : image.FlowGeneratorState) : Prop where
+  chooses : scalar.tcp.select ledger x.tcp_sent_segments hit.1 (some hit.2.1) = ok (.Ok choice)
+  counts : nodes.val = x.image.nodes.val.length
+  prepares : scalar.tcp.prepare { node := node.id, nodes := nodes, flow := hit.1, now := a.key.time_ns } g'
+    h.next_payload_seq h.sourced_packets choice false false =
+      ok (.Ok plan, g2, h'.next_payload_seq, h'.sourced_packets)
+  stores : h'.generators.val = (h.generators.val.set position.val g').set position.val g2
+
 /-- **A due timer repeats one segment.** -/
 theorem Due.repeats {x w : Rust} {node : image.NodeDescriptor} {a : event.Event} {t : scalar.HostTables}
     {h : image.HostState} {position : Usize} {g g' : image.FlowGeneratorState}
@@ -258,8 +271,9 @@ theorem Due.repeats {x w : Rust} {node : image.NodeDescriptor} {a : event.Event}
     (first : Finds t node.state_slot.val g.flow position)
     (ample : ∀ s, g.kind = .Tcp s → Ample x.image.nodes.val.length a.key.time_ns node.id h s g)
     (D : Due x w node a t h position g g' hit plan) :
-    ∃ s h', g.kind = .Tcp s ∧ Repeats x w node a t h position g s plan h' := by
-  obtain ⟨_, sender, _, shrinks, x1, transitions, generators, ⟨states, rfl, set⟩, gens, plans⟩ := D
+    ∃ s h', g.kind = .Tcp s ∧ hit.1 = g.flow ∧ Repeats x w node a t h position g s plan h' ∧
+      ∃ choice nodes g2, Shipped x node a h position g' hit plan h' choice nodes g2 := by
+  obtain ⟨_, sender, _, shrinks, ⟨x1, transitions, generators, ⟨states, rfl, set⟩, gens, plans⟩, _⟩ := D
   obtain ⟨s, e, c, rto, kind, armedE, _, _, rfl, rfl, back, control, valid⟩ := shrinks.effect
   have A := ample s kind
   have fits := (List.getElem?_eq_some_iff.mp hostAt).1
@@ -321,15 +335,19 @@ theorem Due.repeats {x w : Rust} {node : image.NodeDescriptor} {a : event.Event}
     | some clock => exact ⟨clock, rfl⟩
   obtain ⟨timer', rfl⟩ := armed
   refine ⟨s, { h with
-      generators := generators', next_payload_seq := cursor, sourced_packets := sourced }, kind,
-    ⟨c, rto, u, timer', nodes, emitted, sourced, n, ⟨e, armedE, back⟩, control, count, rfl,
-    batch, valid', timer, ?_, by rw [total, one], generators', rfl⟩, length, by rw [batch.used, one], ?_, noted⟩
+      generators := generators', next_payload_seq := cursor, sourced_packets := sourced }, kind, rfl,
+    ⟨⟨c, rto, u, timer', nodes, emitted, sourced, n, ⟨e, armedE, back⟩, control, count, rfl,
+    batch, valid', timer, ?_, by rw [total, one], generators', rfl⟩, length, by rw [batch.used, one], ?_, noted⟩,
+    ⟨_, nodes, _, select, count, step, ?_⟩⟩
   · rw [write]
     change generators.val.set _ _ = _
     rw [gens, List.set_set]
   · refine ⟨states', transitions, sent, rfl, ?_⟩
     rw [set', set, List.set_set]
     rfl
+  · rw [write]
+    change generators.val.set _ _ = _
+    rw [gens]
 
 /-- **The repeated segment changes the ledger for its own flow only.** A host
     that does not send this flow keeps its row. -/
