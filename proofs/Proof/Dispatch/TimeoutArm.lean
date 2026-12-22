@@ -151,7 +151,7 @@ theorem anyQp_live {net : image.SimulationImage} {flow : event.FlowId} {pfc : Op
       cases sel with
       | none => exact ⟨_, rfl⟩
       | some state => dsimp only; rw [p state rfl, bind_ok]; exact ⟨_, rfl⟩
-    have none := settled (counted.1 back absent)
+    have none := settled (counted.1 back absent).1
     unfold scalar.qp.live_timeout at live
     split at live <;> [skip; simp at live]
     split at live <;> [scalar_tac; simp at live]
@@ -160,11 +160,11 @@ theorem anyQp_live {net : image.SimulationImage} {flow : event.FlowId} {pfc : Op
     unfold roce_selective.live_selective_timeout at live
     split at live <;> [simp at live; skip]
     split at live <;> [scalar_tac; simp at live]
-  · have none := settled counted
+  · have none := settled counted.1
     unfold scalar.hpcc.live_timeout at live
     split at live <;> [skip; simp at live]
     split at live <;> [scalar_tac; simp at live]
-  · have none := settled counted
+  · have none := settled counted.1
     unfold swift.live_timeout at live
     split at live <;> [skip; simp at live]
     split at live <;> [scalar_tac; simp at live]
@@ -185,14 +185,14 @@ theorem renewed_of {net : image.SimulationImage} {x : Rust} (still : Still net x
   cases out with
   | none =>
     rw [result.1]
-    exact ⟨fun _ g0 there idle => ⟨g0, there, rfl, idle⟩, fun all => all, rfl, rfl, rfl⟩
+    exact .receives rfl rfl rfl id rfl
   | some new =>
     have own : g.flow = flow :=
-      still.finds.row at' (by rw [index]; rfl) (first_position_of first) here
+      still.finds.row at' (by unfold othersOf; rw [index]; rfl) (first_position_of first) here
     have counted := still.counted.row at' g (List.mem_of_getElem? here)
     obtain ⟨fixed, records, others, mine⟩ := spares step own counted
     rw [result.2]
-    refine ⟨fun j g0 there idle => ?_, fun all g0 mem => ?_, ?_, records, rfl⟩
+    refine .sends (fun j g0 there idle => ?_) (fun all g0 mem => ?_) ?_ records rfl rfl
     · have away : position.val ≠ j := by
         rintro rfl
         obtain rfl := Option.some.inj (here.symm.trans there)

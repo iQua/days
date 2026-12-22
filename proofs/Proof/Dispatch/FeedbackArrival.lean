@@ -357,11 +357,27 @@ theorem feedback_does {x w : Rust} {node : image.NodeDescriptor} {flow : image.F
     rw [show U64.checked_add g.feedback.arrivals 1#u64 = some count from sum] at this
     exact this.2.1
 
-/-- A cut changes the controller only, and a finished source stays finished. -/
+/-- A new rate keeps the packet size and the bytes in all. -/
+private theorem rated_sizes {b : Bool} {r rg : image.RateGenerator} {emitted v : U64} {st gs : image.GeneratorStatus}
+    (run : (if b then (do
+        let i ← r.total_bytes - emitted
+        let size ← lift (core.cmp.impls.OrdU64.min r.packet_size_bytes i)
+        let gs1 ← scalar.dcqcn_tick_status { r with rate_numerator_bits_per_second := v } size
+        ok (gs1, { r with rate_numerator_bits_per_second := v }))
+      else ok (st, r)) = ok (gs, rg)) :
+    rg.packet_size_bytes = r.packet_size_bytes ∧ rg.total_bytes = r.total_bytes := by
+  split at run
+  · obtain ⟨_, _, run⟩ := bound run
+    obtain ⟨_, _, run⟩ := bound run
+    obtain ⟨_, _, run⟩ := bound run
+    cases same run; exact ⟨rfl, rfl⟩
+  · cases same run; exact ⟨rfl, rfl⟩
+
+/-- A cut changes the controller and the rate only, and a finished source stays finished. -/
 theorem feedback_cut {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' : image.FlowGeneratorState}
     {trace : Option dcqcn.DcqcnTransitionRecord}
     (run : scalar.dcqcn.feedback a node flow g = ok (.Ok trace, g')) :
-    (fixedOf g' = fixedOf g ∧ ∃ d, g'.kind = .Dcqcn d) ∧ (Idle g → Idle g') := by
+    (fixedOf g' = fixedOf g ∧ ∀ sel, Counted sel g → Counted sel g') ∧ (Idle g → Idle g') := by
   unfold scalar.dcqcn.feedback at run
   obtain ⟨o, _, run⟩ := bound run
   obtain ⟨r, _, run⟩ := bound run
@@ -374,19 +390,30 @@ theorem feedback_cut {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g'
     rw [kind] at run
     simp only at run
     refine ⟨?_, fun idle => ?_⟩
-    · obtain ⟨b, _, run⟩ := bound run
+    · have cut : ∀ {rg : image.RateGenerator} {c st count}, rg.packet_size_bytes = sender.rate.packet_size_bytes ∧
+          rg.total_bytes = sender.rate.total_bytes → g' = { g with
+            next_emission := { g.next_emission with status := st }, feedback := { g.feedback with arrivals := count }
+            kind := .Dcqcn { sender with rate := rg, controller := c } } →
+          fixedOf g' = fixedOf g ∧ ∀ sel, Counted sel g → Counted sel g' := by
+        rintro rg c st count ⟨one, two⟩ rfl
+        exact ⟨by simp only [fixedOf, kind, one, two], fun sel => by simp only [Counted, kind, one, two]; exact id⟩
+      obtain ⟨b, _, run⟩ := bound run
       split at run
       · obtain ⟨b1, _, run⟩ := bound run
         split at run
-        · simp only [ok.injEq, Prod.mk.injEq] at run; obtain ⟨_, rfl⟩ := run; exact ⟨by simp [fixedOf, kind], _, by first | rfl | exact kind⟩
+        · simp only [ok.injEq, Prod.mk.injEq] at run
+          obtain ⟨_, rfl⟩ := run
+          exact ⟨by simp only [fixedOf, kind], fun sel => by simp only [Counted, kind]; exact id⟩
         · obtain ⟨⟨_, _⟩, _, run⟩ := bound run
-          obtain ⟨⟨_, _⟩, _, run⟩ := bound run
+          obtain ⟨⟨_, _⟩, rated, run⟩ := bound run
           obtain ⟨_, _, run⟩ := bound run
-          simp only [ok.injEq, Prod.mk.injEq] at run; obtain ⟨_, rfl⟩ := run; exact ⟨by simp [fixedOf, kind], _, by first | rfl | exact kind⟩
+          simp only [ok.injEq, Prod.mk.injEq] at run
+          exact cut (rated_sizes rated) run.2.symm
       · obtain ⟨⟨_, _⟩, _, run⟩ := bound run
-        obtain ⟨⟨_, _⟩, _, run⟩ := bound run
+        obtain ⟨⟨_, _⟩, rated, run⟩ := bound run
         obtain ⟨_, _, run⟩ := bound run
-        simp only [ok.injEq, Prod.mk.injEq] at run; obtain ⟨_, rfl⟩ := run; exact ⟨by simp [fixedOf, kind], _, by first | rfl | exact kind⟩
+        simp only [ok.injEq, Prod.mk.injEq] at run
+        exact cut (rated_sizes rated) run.2.symm
     · have done : g.next_emission.status = .Finished := idle
       have differs : ∀ {status : image.GeneratorStatus} {b}, status ≠ .Finished →
           core.cmp.PartialEq.ne.trait_default image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus
@@ -510,7 +537,7 @@ theorem plain_feedback
   · refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
       owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
       (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
-      (renewed_one generator rfl rfl rfl id id) trivial (by rw [Q.timers]; simp)
+      (renewed_one generator rfl rfl rfl id id rfl) trivial (by rw [Q.timers]; simp)
       (fun _ => releases there live.1 mem owner) ?_
     intro R
     rw [rest_of (s := s) (s' := { s with generators := s.generators.set position { g with
@@ -520,7 +547,7 @@ theorem plain_feedback
   · refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
       owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
       (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
-      (renewed_same rfl rfl) trivial (by rw [Q.timers]; simp)
+      (Reception.renewed (net := x.image) (.same rfl rfl rfl)) trivial (by rw [Q.timers]; simp)
       (fun _ => releases there live.1 mem owner) ?_
     intro R
     rw [rest_of (s := s) (s' := { s with received_packets := total }) rfl rfl (fun _ => rfl)]
@@ -555,14 +582,13 @@ theorem cnp_arrival
   obtain ⟨e, header, stored, kind'⟩ := case
   obtain ⟨rfl, handle⟩ := cnp_routed real.store stored kind' ran
   obtain ⟨s, i, position, g, g', trace, Q, index, first, generator, react⟩ := cnp_does real.whole real.store handle
-  obtain ⟨⟨fixed, _, still'⟩, over⟩ := feedback_cut react
+  obtain ⟨⟨fixed, counted⟩, over⟩ := feedback_cut react
   have flow : g'.flow = g.flow := congrArg Prod.fst fixed
-  have counted : Counted s.roce_selective g' := by unfold Counted; rw [still']; trivial
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
     owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
     (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
-    (renewed_one generator rfl rfl fixed over fun _ => counted) trivial (by rw [Q.timers]; simp)
+    (renewed_one generator rfl rfl fixed over (counted _) rfl) trivial (by rw [Q.timers]; simp)
     (fun _ => releases there live.1 mem owner) ?_
   intro R
   rw [rest_of (s := s) (s' := { s with generators := s.generators.set position g' }) rfl rfl

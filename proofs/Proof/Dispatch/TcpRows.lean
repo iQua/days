@@ -39,7 +39,7 @@ theorem installs_one {x y : Rust} {node : image.NodeDescriptor} {parent : event.
       q.contents = placed (fun i => StoreProof.storeView y.packets i.val) p parent.key.time_ns h.queue.contents ∧
       scalar.tcp.wake fifo q h.in_service h.tx_ready_pending = ok (ready, pending) ∧
       Batch parent h.next_origin_seq before rows seq out ∧
-      rows.map Recorded.wire = emits parent h.next_origin_seq.val (issues parent plan.timer ready) ∧
+      rows.map Recorded.wire = TcpSend.emits parent h.next_origin_seq.val (issues parent plan.timer ready) ∧
       ∀ row ∈ rows, row.event.target = parent.target ∧ row.marked = false ∧
         (row.event.kind = .TxReady ∨ row.event.kind = .RetransmissionTimeout) := by
   obtain ⟨w, leave, last⟩ := installed run
@@ -189,7 +189,7 @@ structure Moved (sentBits : Model.SentBits) (x y : Rust) (node : image.NodeDescr
   rest : (HostArm.row sentBits t.indices.val y.tcp_sent_segments y.image node.state_slot.val h2).rest = plan.rest
   waiting : plan.waiting = plan.join.queue.map fun q => ((entries y q).map SwitchArm.resident).map Model.Resident.seen
   sent : ∃ rows, Batch a h.next_origin_seq blank rows h2.next_origin_seq out ∧
-    rows.map Recorded.wire = emits a h.next_origin_seq.val plan.ops ∧
+    rows.map Recorded.wire = TcpSend.emits a h.next_origin_seq.val plan.ops ∧
     ∀ row ∈ rows, row.event.target = a.target ∧ row.marked = false ∧
       (row.event.kind = .TxReady ∨ row.event.kind = .RetransmissionTimeout)
 

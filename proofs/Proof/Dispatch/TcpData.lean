@@ -1,4 +1,5 @@
 import Proof.Dispatch.Inbound
+import Proof.Dispatch.AnswerCase
 import Proof.Tcp.Arrival
 
 /-! # TCP data at its receiver, on the shipped code
@@ -84,12 +85,12 @@ theorem acknowledged {node : event.NodeId} {nodes : U64} {packet ack : image.Pac
   exact ⟨id, made, rfl, grown, counted first, counted second⟩
 
 /-- **What one TCP segment does to its host.** `r` is the receiver of the flow, `r'` the
-    receiver after the segment, and `advance` the bytes that its frontier moved. -/
-structure Receives (dctcp : Bool) (x y : Rust) (node : image.NodeDescriptor) (a : Raw)
+    receiver after the segment, and `advance` the bytes that its frontier moved. The segment has
+    ended in `w`, where the host is `s'`. Then `send_reply` queues the acknowledgment. -/
+structure Receives (SPRAY dctcp : Bool) (x w y : Rust) (node : image.NodeDescriptor) (a : Raw)
     (packet : image.PacketDescriptor) (header : image.TcpDataHeader) (blank children : Children)
     (s s' : image.HostState) (position : Usize) (r r' : image.TcpReceiverState) (advance : U64)
-    (id : event.PayloadId) (count total cursor sent : U64) : Prop where
-  host : (states x.hosts)[node.state_slot.val]? = some s
+    (id : event.PayloadId) (count total cursor : U64) (echoed : Option U32) : Prop where
   first : ∃ i, (indices x.hosts)[node.state_slot.val]? = some i ∧
     stage_index.HostStageIndex.first_receiver i.index packet.flow = ok (some position, i.index)
   receiver : s.tcp_receivers.val[position.val]? = some r
@@ -98,41 +99,64 @@ structure Receives (dctcp : Bool) (x y : Rust) (node : image.NodeDescriptor) (a 
     event.PayloadId.from_node_sequence node.id nodes s.next_payload_seq = ok (some id)
   counts : count.val = s.received_packets.val + 1 ∧ total.val = s.sourced_packets.val + 1 ∧
     cursor.val = s.next_payload_seq.val + 1
-  row : ∃ q, s' = { s with
+  row : s' = { s with
       tcp_receivers := s.tcp_receivers.set position r', received_packets := count, sourced_packets := total
-      next_payload_seq := cursor, tx_ready_pending := s.tx_ready_pending || s.in_service.isNone
-      queue := q, next_origin_seq := sent } ∧
-    q.contents = SourceTick.placed (fun p => StoreProof.storeView y.packets p.val)
-      (acknowledgment dctcp packet header.sent_time_ns r' id) a.key.time_ns s.queue.contents
-  hosts : states y.hosts = (states x.hosts).set node.state_slot.val s'
-  indices : indices y.hosts = indices x.hosts
-  switches : y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
-    y.switch_pfc_orders = x.switch_pfc_orders
-  whole : y.local_node = none
-  net : y.image = x.image
-  ledger : y.tcp_sent_segments = x.tcp_sent_segments
-  timers : y.superseded_timers = x.superseded_timers
-  store : StoreProof.StoreInv StoreProof.payloadOf y.packets
-  stock : ∃ m, StoreSpec.drop (SourceTick.entries x) packet.id.val false = .ok m ∧ m id.val = none ∧
-    SourceTick.entries y = m.put id.val
-      ⟨acknowledgment dctcp packet header.sent_time_ns r' id, some a.key.time_ns.val, ⟨0, false⟩⟩
-  sends : if s.in_service.isNone && !s.tx_ready_pending then
-      scalar.switch.ChildEmission.emit ⟨node.id, .TxReady, id, a.key.time_ns⟩ node.id s.next_origin_seq a blank =
-        ok (.Ok (), sent, children)
-    else sent = s.next_origin_seq ∧ children = blank
+      next_payload_seq := cursor, tx_ready_pending := s.tx_ready_pending || s.in_service.isNone }
+  taken : Taken x w node.state_slot.val packet s s'
+  sent : scalar.host.TransitionState.send_reply SPRAY w node a (acknowledgment dctcp packet header.sent_time_ns r' id)
+    echoed (s.in_service.isNone && !s.tx_ready_pending) blank = ok (.Ok (), y, children)
 
-/-- **`host_tcp_data_arrival` on the shipped code.** `room` is the store's room for one more
-    packet after the segment ends. It goes when the store proves it from the call. -/
+/-- A segment keeps the flow of its receiver and the size of its acknowledgments. -/
+theorem received_fixed {node : event.NodeId} {r r' : image.TcpReceiverState} {start size advance : U64}
+    (run : scalar.tcp.receive node r start size = ok (.Ok advance, r')) :
+    r'.flow = r.flow ∧ r'.ack_size_bytes = r.ack_size_bytes := by
+  unfold scalar.tcp.receive at run
+  obtain ⟨r0, _, run⟩ := bound run
+  cases r0 with
+  | Err e => simp at run
+  | Ok stop =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  obtain ⟨r1, merge, run⟩ := bound run
+  obtain ⟨_, _, run⟩ := bound run
+  cases same run
+  unfold scalar.tcp_receive_range at merge
+  split at merge
+  · cases same merge; exact ⟨rfl, rfl⟩
+  split at merge
+  · cases same merge; exact ⟨rfl, rfl⟩
+  obtain ⟨_, _, merge⟩ := bound merge
+  obtain ⟨_, _, merge⟩ := bound merge
+  obtain ⟨_, _, merge⟩ := bound merge
+  obtain ⟨_, _, merge⟩ := bound merge
+  cases same merge; exact ⟨rfl, rfl⟩
+
+/-- **What the host owes the run**: no sender changes, and each receiver keeps what is fixed. -/
+theorem Receives.hears {SPRAY dctcp : Bool} {x w y : Rust} {node : image.NodeDescriptor} {a : Raw}
+    {packet : image.PacketDescriptor} {header : image.TcpDataHeader} {blank children : Children}
+    {s s' : image.HostState} {position : Usize} {r r' : image.TcpReceiverState} {advance : U64}
+    {id : event.PayloadId} {count total cursor : U64} {echoed : Option U32} (net : image.SimulationImage)
+    (does : Receives SPRAY dctcp x w y node a packet header blank children s s' position r r' advance id count total
+      cursor echoed) : Reception net s s' := by
+  obtain ⟨flow, size⟩ := received_fixed does.receives
+  rw [does.row]
+  refine ⟨rfl, rfl, fun all => all, ?_⟩
+  have kept : (s.tcp_receivers.val.set position.val r').map (fun r => (r.flow, r.ack_size_bytes)) =
+      s.tcp_receivers.val.map fun r => (r.flow, r.ack_size_bytes) := by
+    obtain ⟨fits, at'⟩ := List.getElem?_eq_some_iff.mp does.receiver
+    rw [List.map_set, flow, size, ← at', ← List.map_set, List.set_getElem_self]
+  simp only [Receivers.fixed, receiversOf, List.cons.injEq, and_true]
+  simpa using kept
+
+/-- **`host_tcp_data_arrival` on the shipped code.** -/
 theorem tcp_received {SPRAY DCTCP : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
     {packet : image.PacketDescriptor} {header : image.TcpDataHeader} {blank children : Children}
     (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (unstaged : ∀ s, (states x.hosts)[node.state_slot.val]? = some s → ∀ o ∈ s.stages.val, o = none)
-    (room : ∀ {hs w}, scalar.host.TransitionState.deliver SPRAY { x with hosts := hs } node.id a packet .Delivered =
-      ok (.Ok (), w) → StoreProof.storeRoom w.packets)
     (run : scalar.host.TransitionState.host_tcp_data_arrival SPRAY DCTCP x node a packet header blank =
       ok (.Ok (), y, children)) :
-    ∃ s s' position r r' advance id count total cursor sent,
-      Receives DCTCP x y node a packet header blank children s s' position r r' advance id count total cursor sent := by
+    ∃ w s s' position r r' advance id count total cursor echoed,
+      Receives SPRAY DCTCP x w y node a packet header blank children s s' position r r' advance id count total cursor
+        echoed := by
   unfold scalar.host.TransitionState.host_tcp_data_arrival at run
   obtain ⟨echoed, _, run⟩ := bound run
   obtain ⟨conv, convert, run⟩ := bound run
@@ -210,55 +234,21 @@ theorem tcp_received {SPRAY DCTCP : Bool} {x y : Rust} {node : image.NodeDescrip
   | Ok _ =>
   simp only [bind_ok, uncurry] at run
   obtain ⟨rfl, rfl⟩ := no_cause fresh run
-  have homed := rehomed E at'
-  obtain ⟨settled, store1, dropped, _⟩ := HostReply.delivered (.inl rfl) (by exact store) ends
-  have more := room ends
-  have hosts1 := settled.hosts
-  have rest1 : x1.image = x.image ∧ x1.local_node = none ∧ x1.tcp_sent_segments = x.tcp_sent_segments ∧
-      x1.superseded_timers = x.superseded_timers ∧ (x1.switch_states = x.switch_states ∧
-        x1.switch_queue_bytes = x.switch_queue_bytes ∧ x1.switch_pfc_orders = x.switch_pfc_orders) := by
-    obtain ⟨_, ⟨_, _, _, _, _, rfl⟩, _, _, rfl⟩ := settled
-    exact ⟨rfl, whole, rfl, rfl, rfl, rfl, rfl⟩
-  obtain ⟨h, q, sent, w, host1, absent, store2, stock, order, settled2, ⟨hs2, rfl, index2, state2⟩, sends⟩ :=
-    answered_at rest1.2.1 store1 (fun _ => more) answer
-  have rest2 : w.image = x1.image ∧ w.local_node = x1.local_node ∧ w.tcp_sent_segments = x1.tcp_sent_segments ∧
-      w.superseded_timers = x1.superseded_timers ∧ (w.switch_states = x1.switch_states ∧
-        w.switch_queue_bytes = x1.switch_queue_bytes ∧ w.switch_pfc_orders = x1.switch_pfc_orders) := by
-    obtain ⟨_, ⟨_, _, _, _, _, rfl⟩, _, _, rfl⟩ := settled2
-    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  obtain ⟨_, same0, index0, state0⟩ := homed { s with
+  obtain ⟨_, same0, index0, state0⟩ := rehomed E at' { s with
     tcp_receivers := s.tcp_receivers.set position r', received_packets := count, sourced_packets := total
     next_payload_seq := cursor, tx_ready_pending := s.tx_ready_pending || s.in_service.isNone }
   have same0 := congrArg (·.hosts) same0
   dsimp only at same0
   subst same0
-  have there : node.state_slot.val < (states x.hosts).length := (List.getElem?_eq_some_iff.mp (at' ▸ E.state)).1
-  have hosts1' : states x1.hosts = _ := (congrArg states hosts1).trans state0
-  have index1' : indices x1.hosts = _ := (congrArg indices hosts1).trans index0
-  rw [hosts1', List.getElem?_set_self there] at host1
-  obtain rfl := Option.some.inj host1
-  exact ⟨s, _, position, r, r', advance, id, count, total, cursor, sent,
-    { host := at' ▸ E.state
-      first := ⟨i, at' ▸ E.index, first⟩
+  exact ⟨x1, s, _, position, r, r', advance, id, count, total, cursor, echoed,
+    { first := ⟨i, at' ▸ E.index, first⟩
       receiver := item
       receives := receives
       minted := ⟨nodes, Arrival.node_count convert many, minted⟩
       counts := ⟨received, sourced, grown⟩
-      row := ⟨q, rfl, order⟩
-      hosts := by
-        change states hs2 = _
-        rw [state2, congrArg states settled2.hosts, hosts1', List.set_set]
-      indices := by
-        change indices hs2 = _
-        rw [index2, congrArg indices settled2.hosts, index1']
-      switches := ⟨rest2.2.2.2.2.1.trans rest1.2.2.2.2.1, rest2.2.2.2.2.2.1.trans rest1.2.2.2.2.2.1,
-        rest2.2.2.2.2.2.2.trans rest1.2.2.2.2.2.2⟩
-      whole := rest2.2.1.trans rest1.2.1
-      net := rest2.1.trans rest1.1
-      ledger := rest2.2.2.1.trans rest1.2.2.1
-      timers := rest2.2.2.2.1.trans rest1.2.2.2.1
-      store := store2
-      stock := ⟨_, dropped, absent, stock⟩
-      sends := sends }⟩
+      row := rfl
+      taken := quiet store (.inl rfl) (at' ▸ E.state) ⟨_, x.spray, x.mechanism_transitions, rfl⟩ index0 state0
+        (.of rfl rfl) ends
+      sent := answer }⟩
 
 end DispatchProof.HostArm

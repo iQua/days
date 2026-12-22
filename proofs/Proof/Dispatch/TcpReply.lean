@@ -1,13 +1,11 @@
 import Proof.Dispatch.TcpData
-import Proof.Dispatch.Line
-import Proof.Dispatch.HostCase
 import Proof.Tcp.Dispatch
 
 /-! # The protocol step of a TCP receiver
 
-`acknowledges` is what a segment does to the host of its receiver, as a function of the
-host's row and the packet that the run brings. `Receives.acknowledges` says that the shipped
-handler takes this step. `acknowledges_refines` says that the step is the receiver of the TCP
+`Acknowledges` is what a segment does to the host of its receiver, as a function of the
+host's row and the packet that the run brings. `tcp_acknowledges` says that the shipped
+handler takes this step. `Acknowledges.refines` says that the step is the receiver of the TCP
 specification: it merges the segment, and answers with one cumulative acknowledgment. -/
 
 namespace DispatchProof.HostArm
@@ -16,10 +14,6 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm
 
 variable {sentBits : SentBits}
-
-/-- The packets that wake an idle transmitter. -/
-def rouses (idle : Bool) (node : event.NodeId) (id : event.PayloadId) (now : U64) : List scalar.ChildEmission :=
-  if idle then [⟨node, .TxReady, id, now⟩] else []
 
 /-- **What a TCP segment does to its host.** `brings` is the packet of the event, fixed by the
     run. The first receiver of the flow takes the segment, and one acknowledgment joins the
@@ -42,63 +36,38 @@ inductive Acknowledges (brings : Raw → image.PacketDescriptor → Prop) (input
         total.val = input.privateState.rest.state.sourced_packets.val + 1 ∧
         cursor.val = input.privateState.rest.state.next_payload_seq.val + 1) :
       Acknowledges brings input a
-        (let l := line a.key.time_ns (input.serviceQueue, input.privateState.waiting)
-            [acknowledgment false packet header.sent_time_ns r' id]
-         let idle := input.committedService.isEmpty && !input.privateState.wake
-         { rest := { input.privateState.rest with state := { input.privateState.rest.state with
-              tcp_receivers := input.privateState.rest.state.tcp_receivers.set position r'
-              received_packets := count, sourced_packets := total, next_payload_seq := cursor } }
-           wake := input.privateState.wake || input.committedService.isEmpty
-           waiting := l.2
-           join := ⟨false, [id.val], [], if flow.dctcp then [id.val] else [], l.1⟩
-           ops := rouses idle a.target id a.key.time_ns }) none
+        (settles input a { input.privateState.rest.state with
+            tcp_receivers := input.privateState.rest.state.tcp_receivers.set position r'
+            received_packets := count, sourced_packets := total, next_payload_seq := cursor }
+          (input.privateState.wake || input.committedService.isEmpty)
+          (some (acknowledgment flow.dctcp packet header.sent_time_ns r' id,
+            input.committedService.isEmpty && !input.privateState.wake)) flow.dctcp) none
 
-/-- The CE bit of a packet does not change its place, nor what the queue shows. -/
-theorem enter_unmarked {time : U64} {l : List Nat × List Seen} {p : image.PacketDescriptor} {b : Bool} :
-    enter time l { p with ecn_marked := b } = enter time l p := rfl
-
-/-- **The step is the shipped handler's**, in the form that `answering` asks for. `bare`: no HPCC
-    record waits for the new id, because the ids of the run are fresh. -/
-theorem acknowledges_of {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
+/-- **The step is the shipped handler's**, in the form that `answered` asks for. -/
+theorem tcp_acknowledges {SPRAY : Bool} {x w y : Rust} {node : image.NodeDescriptor} {a : Raw}
     {packet : image.PacketDescriptor} {header : image.TcpDataHeader} {blank children : Children}
-    {s s' : image.HostState} {position : Usize} {r r' : image.TcpReceiverState} {advance : U64}
-    {id : event.PayloadId} {count total cursor sent : U64} {flow : image.FlowDescriptor}
+    {s s₁ s' : image.HostState} {position : Usize} {r r' : image.TcpReceiverState} {advance : U64}
+    {id : event.PayloadId} {count total cursor : U64} {echoed : Option U32} {flow : image.FlowDescriptor}
     {brings : Raw → image.PacketDescriptor → Prop}
-    (does : Receives flow.dctcp x y node a packet header blank children s s' position r r' advance id count total cursor sent)
+    (does : Receives SPRAY flow.dctcp x w y node a packet header blank children s s₁ position r r' advance id count total
+      cursor echoed)
     (owner : node.id = a.target) (brought : brings a packet) (kind : packet.kind = .TcpData header)
     (route : scalar.image_flow x.image packet.flow = ok (.Ok flow))
-    (bare : recordIn (recordsOf s.pfc) id.val = none) :
-    let R := row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s
-    let N := row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s'
-    let l := line a.key.time_ns (R.queue, R.queue.map fun p => ((hostStorage sentBits).table x p).map Resident.seen)
-      [acknowledgment flow.dctcp packet header.sent_time_ns r' id]
-    Acknowledges brings (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a
-      { rest := N.rest, wake := N.wake, waiting := l.2
-        join := ⟨false, [id.val], [], if flow.dctcp then [id.val] else [], l.1⟩
-        ops := rouses (s.in_service.isNone && !s.tx_ready_pending) node.id id a.key.time_ns } none := by
-  intro R N l
+    (after : s' = { s₁ with queue := s'.queue, next_origin_seq := s'.next_origin_seq }) :
+    let input := decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
+      (row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s)
+    Acknowledges brings input a (settles input a (erase s') s'.tx_ready_pending
+      (some (acknowledgment flow.dctcp packet header.sent_time_ns r' id, s.in_service.isNone && !s.tx_ready_pending))
+      flow.dctcp) none := by
+  intro input
   obtain ⟨i, index, first⟩ := does.first
   obtain ⟨nodes, many, minted⟩ := does.minted
-  obtain ⟨q, rfl, order⟩ := does.row
-  have step := Acknowledges.takes (brings := brings)
-    (input := decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) (a := a)
+  have step := Acknowledges.takes (brings := brings) (input := input) (a := a)
     brought kind route index first does.receiver (owner ▸ does.receives) many (owner ▸ minted) does.counts
-  have shows : shown (q.contents.map (·.val)) (recordsOf s.pfc) = shown (s.queue.contents.map (·.val)) (recordsOf s.pfc) := by
-    funext p
-    have mem : p ∈ q.contents.map (·.val) ↔ p = id.val ∨ p ∈ s.queue.contents.map (·.val) := by
-      rw [order, ((TcpSend.placed_perm _ _ _ _).map (·.val)).mem_iff, List.map_cons, List.mem_cons]; rfl
-    unfold shown
-    by_cases eq : p = id.val
-    · subst eq; rw [bare]; simp
-    · simp only [mem, eq, false_or]
   have idle : ((s.in_service.map (·.val)).toList.isEmpty) = s.in_service.isNone := by cases s.in_service <;> rfl
-  have rest : N.rest = { R.rest with state := { R.rest.state with
-      tcp_receivers := R.rest.state.tcp_receivers.set position r', received_packets := count
-      sourced_packets := total, next_payload_seq := cursor } } := by
-    change Kept.mk _ _ _ _ _ = Kept.mk _ _ _ _ _
-    congr 1
-  have wake : N.wake = (R.wake || (s.in_service.map (·.val)).toList.isEmpty) := by rw [idle]; rfl
-  rw [rest, wake, owner, ← idle]
+  have ready : input.committedService.isEmpty = s.in_service.isNone := idle
+  rw [ready] at step
+  rw [after, does.row]
   exact step
 
 /-- **The step is the receiver of the TCP specification.** The segment is merged into the
@@ -147,6 +116,6 @@ theorem Acknowledges.refines {brings : Raw → image.PacketDescriptor → Prop}
       rw [← Option.some.inj this, value, many]
     · exact absurd (same (label.symm.trans minted)) (by simp)
   · simp only [TcpProof.Host.replyOf, acknowledgment, TcpSpec.Dctcp.reply, TcpHost.reply, TcpProof.Host.data, reception.2.1]
-  · cases flow.dctcp <;> simp
+  · cases flow.dctcp <;> simp [settles, acknowledgment]
 
 end DispatchProof.HostArm

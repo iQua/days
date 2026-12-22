@@ -515,13 +515,19 @@ handler bodies remains open.
      `Still` ([Facts.lean](Facts.lean)) holds every fact about one state of
      the run that is not in a row. It has three kinds of field. Some parts
      of the state are never changed: the image, the flow, the transport,
-     the timer packet and the total bytes of each sender (`fixedOf`), the
-     flows with a selective record, the table that finds a sender by its
-     flow, and the lengths of the tables. The senders keep `Resting` and
-     `Counted`: a sender that is done has all its data acknowledged. The
-     table of sent TCP segments keeps the order of the flows. A call that
-     writes no sender proves all of it with one argument (`Quiet`), and a
-     call that writes the senders of one host owes `Renewed`. The final
+     the timer packet, the packet size and the total bytes of each sender
+     (`fixedOf`), the flows with a selective record, the flow and the reply
+     size of each receiver, the table that finds a sender by its flow, and
+     the lengths of the tables. The senders keep `Resting` and `Counted`: a
+     sender that is done has all its data acknowledged, and a sender starts
+     each packet at a multiple of its packet size (`Edge`). The RoCE and
+     HPCC receivers keep the same for the byte that they expect
+     (`received`). For a RoCE or HPCC packet, `Facts.edge` is the byte at
+     which it ends or that it acknowledges. The condition `fits` can ask
+     that this is a packet boundary of the flow (`Edged`). The table of sent
+     TCP segments keeps the order of the flows. A call that writes no sender
+     and no receiver proves all of it with one argument (`Quiet`), and a call
+     that writes those of one host owes `Renewed`. The final
      theorem must supply `Still` for the initial state. The timeouts of
      the queue pairs still take their part of `Renewed` as a premise
      (`Spares`).
@@ -657,15 +663,15 @@ handler bodies remains open.
      run's log, so the final theorem must build it that way. It is not
      built yet.
 
-   **The arm `host_remote_arrival`, four kinds of packet.** `HandlesCase`
+   **The arm `host_remote_arrival`, six kinds of packet.** `HandlesCase`
    is `HandlesAt` for one kind of packet, and `HandlesAt.of_cases` puts
-   the kinds together. Four are proved, on the shipped arm, for every host
+   the kinds together. Six are proved, on the shipped arm, for every host
    and for runs with and without HPCC and spraying:
 
    - *RoCE feedback* (`roce_feedback`, [RoceArrival.lean](RoceArrival.lean)):
      a Go-back-N ACK or NACK, with and without PFC.
      [ArrivalLaws.lean](ArrivalLaws.lean) shows that the state and the event
-     fix this step (`once`, and one such theorem for each kind below), and that its reaction is the one of the RoCE
+     fix this step (`once`, and one such theorem for each of the next three kinds), and that its reaction is the one of the RoCE
      specification (`Reacts.spec`).
    - *Plain data* (`plain_data`, [PlainArrival.lean](PlainArrival.lean)):
      data of a source without a transport, at a host that keeps no DCQCN
@@ -677,11 +683,30 @@ handler bodies remains open.
      `dcqcn::feedback`. `cnp_spec` in `ArrivalLaws.lean` says that this is
      the reaction of the DCQCN specification, for an admitted source.
 
-   **Not proved yet:** all other packets: data with a DCQCN
-   receiver, data of TCP, RoCE and HPCC, feedback of TCP and
-   HPCC, selective RoCE, pause frames, credits and stage messages. So
-   `HandlesAt` does not hold yet for the arm. The premises are `Routes`,
-   `InRun`, `Listed`, and:
+   - *Data at a host with a DCQCN receiver* (`dcqcn_data`,
+     [DcqcnData.lean](DcqcnData.lean)): the receiver runs the shipped
+     `notify` and sends a CNP if it returns one.
+   - *RoCE data* (`roce_data`, [RoceData.lean](RoceData.lean)): the
+     Go-back-N receiver runs the shipped `arrive` and `respond`, and sends the
+     ACK or NACK, if there is one. The host keeps no selective receiver for
+     the flow. The last two kinds share what an answer does to the host
+     ([AnswerCase.lean](AnswerCase.lean)): its id is new, it joins the
+     queue, and it wakes the transmitter if the port is free. Not proved
+     yet for these two: that the state and the event fix the step, and that
+     it is the step of the protocol's specification.
+
+   - *TCP data* (`tcp_data`, [TcpArrival.lean](TcpArrival.lean)): the receiver
+     runs the shipped `receive` and answers with one ACK. DCTCP and
+     per-packet spraying may be on or off. `Acknowledges.refines`
+     ([TcpReply.lean](TcpReply.lean)) says that this is the receiver of the
+     TCP specification, with its CE echo. It asks that the segment lies in
+     the bytes of the flow and that the receiver is in the validator's
+     domain. The step keeps that domain.
+
+   **Not proved yet:** all other packets: data of HPCC, feedback
+   of TCP and HPCC, selective RoCE, pause frames, credits and stage
+   messages. So `HandlesAt` does not hold yet for the arm. The premises are
+   `Routes`, `InRun`, `Listed`, and:
 
    - `Fits` ([HostCase.lean](HostCase.lean)): three facts that `InRun` does
      not give. Two are about the image: the state tables have the lengths of
@@ -702,6 +727,19 @@ handler bodies remains open.
      `InRun.released`.
    - `Reacts.spec` has the premises of `host_feedback_refines`, about the
      pair before the call. The run does not supply them yet.
+   - `Bounded`, for RoCE feedback and RoCE data: a packet that `fits` starts
+     and ends at packet boundaries of its flow. It becomes a part of the
+     definition of `fits`.
+   - `AcksAtEdges` and `ReceivesAtEdges`: the shipped `qp::feedback` and
+     `roce::receive` keep packet boundaries. They are statements about these two
+     functions alone, and will be replaced by their proofs.
+   - `Rooms`, for the two kinds with an answer: an insertion into the packet
+     store, or into the sprayer's choices, that returned had room. The limit
+     of packets in the store proves it when it is merged.
+   - `Returns`, for the same two: three facts about the image. The node
+     tables have the same length, each node id is a position in the table,
+     and a feedback packet starts at the declared target of its flow.
+   - `sized`, for the same two: a packet with a new id `fits`.
 
    **The arm `switch_tx_ready`.** [SwitchBare.lean](SwitchBare.lean) proves
    `Arm` at every port without PFC or credits, in runs without HPCC

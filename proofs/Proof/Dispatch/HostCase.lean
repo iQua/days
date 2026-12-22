@@ -164,9 +164,31 @@ theorem drop_other {m m' : Nat → Option (StoreSpec.Entry RustTime.image.Packet
 /-- A fact about the senders of each host, at one host. -/
 theorem at_host {P} {x : Rust} (each : Each P x) {slot : Nat} {s : image.HostState}
     (host : (states x.hosts)[slot]? = some s) : P s.generators.val
-      (s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow) :=
+      ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s⟩ :=
   each.at' (slot := slot) (by unfold senders; rw [List.getElem?_map, host]; rfl)
     (by unfold others; rw [List.getElem?_mapIdx, host]; rfl)
+
+/-- **A packet that `fits` starts and ends at packet boundaries of its flow.** -/
+def Bounded (net : image.SimulationImage) (fits : SwitchArm.Facts → Prop) : Prop :=
+  ∀ t, fits t → ∀ n, t.edge = some n → Edged net t.flow n
+
+/-- A boundary of the flow is one of its sender in every reached state, because the sender
+    keeps its packet size and its bytes in all. -/
+theorem edge_here {net : image.SimulationImage} {x : Rust} (still : Still net x) {h : image.HostState}
+    (host : h ∈ states x.hosts) {g : image.FlowGeneratorState} (sender : g ∈ h.generators.val) {n size total : Nat}
+    (edged : Edged net g.flow n) (here : grid g = some (size, total)) : Edge size total n := by
+  have row : h.generators.val.map fixedOf ∈ (senders x).map (·.map fixedOf) :=
+    List.mem_map_of_mem (List.mem_map_of_mem (f := fun h : image.HostState => h.generators.val) host)
+  rw [still.fixed] at row
+  obtain ⟨h0, first, same⟩ := List.mem_map.mp row
+  have inside : fixedOf g ∈ h0.generators.val.map fixedOf := same ▸ List.mem_map_of_mem sender
+  obtain ⟨g0, there, eq⟩ := List.mem_map.mp inside
+  refine edged h0 first g0 there (congrArg Prod.fst eq) size total (Eq.trans ?_ here)
+  have eq := congrArg Prod.snd eq
+  unfold grid
+  simp only [fixedOf] at eq
+  cases old : g0.kind <;> cases now : g.kind <;> rw [old, now] at eq <;>
+    first | rfl | (cases eq; done) | (simp at eq; simp [eq])
 
 /-- The search of an arm finds a sender of the flow. -/
 theorem found_flow {x : Rust} {net : image.SimulationImage} (still : Still net x) {slot : Nat} {s : image.HostState}
@@ -191,11 +213,12 @@ theorem renewed_one {sentBits : SentBits} {indices : List stage_index.HostStageS
     {g g' : image.FlowGeneratorState} (at' : s.generators.val[position.val]? = some g)
     (write : s'.generators = s.generators.set position g') (sel : s'.roce_selective = s.roce_selective)
     (fixed : fixedOf g' = fixedOf g) (idle : Idle g → Idle g')
-    (counted : Counted s.roce_selective g → Counted s.roce_selective g') :
+    (counted : Counted s.roce_selective g → Counted s.roce_selective g')
+    (receivers : receiversOf s' = receiversOf s) :
     Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices ledger' net' slot s').rest := by
   have list : s'.generators.val = s.generators.val.set position.val g' := by rw [write]; simp
   obtain ⟨inside, here⟩ := List.getElem?_eq_some_iff.mp at'
-  refine ⟨fun i g0 old done => ?_, fun all g0 mem => ?_, ?_, congrArg recorded sel, rfl⟩
+  refine .sends (fun i g0 old done => ?_) (fun all g0 mem => ?_) ?_ (congrArg recorded sel) rfl receivers
   · change s.generators.val[i]? = some g0 at old
     change ∃ g1 : image.FlowGeneratorState, s'.generators.val[i]? = some g1 ∧ _
     rw [list]
@@ -218,15 +241,24 @@ theorem renewed_one {sentBits : SentBits} {indices : List stage_index.HostStageS
     · subst eq; simp [inside, here]
     · simp [eq]
 
-/-- A call that keeps the senders of its host. -/
-theorem renewed_same {sentBits : SentBits} {indices : List stage_index.HostStageSlot} {ledger ledger' : Ledger}
-    {net net' : image.SimulationImage} {slot : Nat} {s s' : image.HostState}
-    (same : s'.generators = s.generators) (sel : s'.roce_selective = s.roce_selective) :
-    Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices ledger' net' slot s').rest := by
-  refine ⟨fun i g old idle => ⟨g, ?_, rfl, idle⟩, fun all g mem => ?_, ?_, congrArg recorded sel, rfl⟩
-  · change s'.generators.val[i]? = some g; rw [same]; exact old
-  · change Counted s'.roce_selective g; rw [sel]; exact all g (same ▸ mem)
-  · change s'.generators.val.map fixedOf = s.generators.val.map fixedOf; rw [same]
+/-- **What a call owes that writes no sender**: the receivers still expect packet
+    boundaries, and they keep their flows and the sizes of their replies. -/
+structure Reception (net : image.SimulationImage) (s s' : image.HostState) : Prop where
+  senders : s'.generators = s.generators
+  selective : s'.roce_selective = s.roce_selective
+  received : (∀ r ∈ (receiversOf s).roce, Edged net r.flow r.expected_psn.val) →
+    ∀ r ∈ (receiversOf s').roce, Edged net r.flow r.expected_psn.val
+  replies : (receiversOf s').fixed = (receiversOf s).fixed
+
+/-- A call that writes no receiver either. -/
+theorem Reception.same {net : image.SimulationImage} {s s' : image.HostState} (senders : s'.generators = s.generators)
+    (selective : s'.roce_selective = s.roce_selective) (receivers : receiversOf s' = receiversOf s) : Reception net s s' :=
+  ⟨senders, selective, by rw [receivers]; exact id, by rw [receivers]⟩
+
+theorem Reception.renewed {sentBits : SentBits} {indices : List stage_index.HostStageSlot} {ledger ledger' : Ledger}
+    {net net' : image.SimulationImage} {slot : Nat} {s s' : image.HostState} (own : Reception net s s') :
+    Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices ledger' net' slot s').rest :=
+  .receives own.senders own.selective rfl own.received own.replies
 
 /-- The flows of the senders stay, so the host keeps its part of the TCP ledger. -/
 theorem flows_of {s s' : image.HostState} {position : Usize} {g g' : image.FlowGeneratorState}

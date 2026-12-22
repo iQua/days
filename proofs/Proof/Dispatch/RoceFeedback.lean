@@ -1,3 +1,4 @@
+import Proof.Dispatch.Inbound
 import Proof.Dispatch.HostBorrow
 import Proof.Dispatch.HostReply
 import Proof.Roce.Settle
@@ -365,8 +366,8 @@ theorem respond_ended {link link' : Option image.HostPfcState} {a : Raw} {cls : 
     cases same respond
     exact finish fin
 
-/-- **What the whole reaction keeps of the pair.** -/
-structure Reacted (g g' : image.FlowGeneratorState) (r r' : image.RoceGenerator) : Prop where
+/-- **What the whole reaction to an acknowledgment of `ack` keeps of the pair.** -/
+structure Reacted (g g' : image.FlowGeneratorState) (r r' : image.RoceGenerator) (ack : Nat) : Prop where
   before : g.kind = .Roce r
   after : g'.kind = .Roce r'
   flow : g'.flow = g.flow
@@ -374,6 +375,9 @@ structure Reacted (g g' : image.FlowGeneratorState) (r r' : image.RoceGenerator)
   keeps : Keeps r r'
   done : r'.pacer.total_bytes.val ≤ r'.snd_una.val → Idle g'
   just : Idle g' → r'.pacer.total_bytes.val ≤ r'.snd_una.val ∨ Idle g
+  /-- The shipped reaction, which moves the two sequence numbers. -/
+  moved : ∃ g1 g2 node a packet header nack stop v, header.acknowledgment.val = ack ∧
+    scalar.qp.feedback g1 r node a packet header nack stop false = ok (.Ok v, g2, r')
 
 /-! ## The shipped handler -/
 
@@ -458,7 +462,7 @@ structure Feeds (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (packet : i
   reacts : Reacts node.id x.image.stop_time_ns cls packet header nack (unrecorded s.pfc) position g a
     { out with pfc := unrecorded out.pfc }
   records : recordsOf out.pfc = recordsOf s.pfc
-  pair : ∃ r, Reacted g out.generator r out.sender
+  pair : ∃ r, Reacted g out.generator r out.sender header.acknowledgment.val
   row : s' = { s with generators := s.generators.set position out.generator, pfc := out.pfc
                       next_origin_seq := cursor }
   hosts : states y.hosts = (states x.hosts).set node.state_slot.val s'
@@ -491,7 +495,7 @@ theorem roce_fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : 
       scalar.image_flow_priority x.image packet.flow = ok (.Ok cls) ∧
       Reacts node.id x.image.stop_time_ns cls packet header nack (unrecorded s.pfc) position g a
         { out with pfc := unrecorded out.pfc } ∧
-      recordsOf out.pfc = recordsOf s.pfc ∧ (∃ r, Reacted g out.generator r out.sender) ∧
+      recordsOf out.pfc = recordsOf s.pfc ∧ (∃ r, Reacted g out.generator r out.sender header.acknowledgment.val) ∧
       (∃ hs, y = { x with hosts := hs } ∧ indices hs = indices x.hosts ∧
         states hs = (states x.hosts).set node.state_slot.val { s with
           generators := s.generators.set position out.generator, pfc := out.pfc, next_origin_seq := cursor }) ∧
@@ -572,7 +576,8 @@ theorem roce_fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : 
     refine ⟨s, i, g, position, flow.priority, cursor, ⟨g3, r', pfc, timers⟩, L.state, L.index, L.first,
       L.generator, priority, ⟨r, g1, g2, una, answer, kind, note, quiet, answered, respond⟩, records,
       ⟨r, kind, ended.kind, flow'.trans (noted.trans stay).flow, ended.bytes.trans (noted.trans stay).bytes, keep,
-        ended.done, fun idle => (ended.just idle).imp_right (noted.trans stay).idle⟩, ?_⟩
+        ended.done, fun idle => (ended.just idle).imp_right (noted.trans stay).idle,
+        g1, g2, node.id, a, packet, header, nack, _, _, rfl, quiet⟩, ?_⟩
     split at run <;>
       (cases same run
        exact ⟨⟨hs, put, index, state⟩, sent, rfl, rfl⟩)
@@ -596,24 +601,6 @@ theorem superseded {x y : Rust} {node : event.NodeId} {token : event.PayloadId} 
     split at push
     · cases same push; simp
     · simp at push
-
-/-- Without causes no collective activates. -/
-theorem no_causes {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {causes : scalar.PendingCauses}
-    {before out : Children} (none' : scalar.PendingCauses.Insts.CoreDefaultDefault.default = ok causes)
-    (run : scalar.host.TransitionState.activate_causes false x node a causes before = ok (.Ok (), y, out)) :
-    y = x ∧ out = before := by
-  have empty : scalar.PendingCauses.is_empty causes = ok true := by
-    unfold scalar.PendingCauses.Insts.CoreDefaultDefault.default at none'
-    obtain ⟨v, first, none'⟩ := bound none'
-    obtain ⟨_, _, none'⟩ := bound none'
-    obtain ⟨_, _, none'⟩ := bound none'
-    cases same none'
-    cases same first
-    rfl
-  unfold scalar.host.TransitionState.activate_causes at run
-  rw [empty, bind_ok] at run
-  cases same run
-  exact ⟨rfl, rfl⟩
 
 /-- **`host_roce_feedback_arrival` on the shipped code.** -/
 theorem fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor}
@@ -670,7 +657,7 @@ theorem fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image
         rw [state, List.getElem?_set_self (List.getElem?_eq_some_iff.mp host).1] at at'
         cases at'
         exact unstaged s (hosts1 ▸ host)) complete
-      obtain ⟨rfl, rfl⟩ := no_causes blank' run
+      obtain ⟨rfl, rfl⟩ := no_cause blank' run
       exact ⟨rfl, hs', rfl, states', indices'⟩
     · cases same run
       exact ⟨rfl, hs, rfl, rfl, rfl⟩
