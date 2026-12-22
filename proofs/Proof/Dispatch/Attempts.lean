@@ -238,7 +238,7 @@ theorem attempted_traced {SPRAY : Bool} {x v v1 y : Rust} {node : image.NodeDesc
       slots := (congrArg (fun z : Rust => layout z.hosts) eq2).trans (slots2.trans (slots'.trans slots))
       other := by rw [eq2]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
       injects := (injects.before (x := x) rfl rfl).after (by rw [eq2]) (by rw [eq2])
-      books := books.frame rfl (congrArg ledger eq2)
+      books := books.frame rfl (by rw [eq2]; rfl)
       segments := by rw [eq2]
       store := by rw [eq2]; exact inv'
       distinct := distinct

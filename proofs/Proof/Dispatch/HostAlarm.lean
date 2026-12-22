@@ -270,7 +270,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
   have grows : payloads (before.localState mid) ≤ payloads result.nextState := by
     rw [← written, read]
     exact Nat.le_of_eq E.ids.symm
-  refine ⟨seq, rows, none, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun _ sees => Ledger.Booked.after (es := []) (.of rfl) (.silent E.silent) wf sees⟩⟩
+  refine ⟨seq, rows, none, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun _ sees => Ledger.Booked.after (es := []) (.of rfl) (Completion.Wrote.silent E.silent) wf sees⟩⟩
   · rw [held]
     change y.superseded_timers.val = x.superseded_timers.val ++ []
     rw [E.timers, List.append_nil]
