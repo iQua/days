@@ -665,10 +665,11 @@ handler bodies remains open.
      run's log, so the final theorem must build it that way. It is not
      built yet.
 
-   **The arm `host_remote_arrival`, six kinds of packet.** `HandlesCase`
+   **The arm `host_remote_arrival`, eight kinds of packet.** `HandlesCase`
    is `HandlesAt` for one kind of packet, and `HandlesAt.of_cases` puts
-   the kinds together. Six are proved, on the shipped arm, for every host
-   and for runs with and without HPCC and spraying:
+   the kinds together. Eight are proved, on the shipped arm, for every host
+   and for runs with and without HPCC and spraying (TCP acknowledgments
+   only without spraying):
 
    - *RoCE feedback* (`roce_feedback`, [RoceArrival.lean](RoceArrival.lean)):
      a Go-back-N ACK or NACK, with and without PFC.
@@ -703,10 +704,32 @@ handler bodies remains open.
      ([TcpReply.lean](TcpReply.lean)) says that this is the receiver of the
      TCP specification, with its CE echo. It asks that the segment lies in
      the bytes of the flow and that the receiver is in the validator's
-     domain. The step keeps that domain.
+     domain. The step keeps that domain. `tcp_data_once`: the state and the
+     event fix the step.
+   - *TCP acknowledgments* (`tcp_ack`, [TcpAckArrival.lean](TcpAckArrival.lean)):
+     new and duplicate acknowledgments, fast retransmission, and the release
+     and the start of the sender's timer, with and without DCTCP, in runs without
+     per-packet spraying. The sender runs the shipped `feedback`, the
+     ledger drops the acknowledged segments, and `prepare` plans the segments
+     that the sender asks for. `Credits` ([TcpAckStep.lean](TcpAckStep.lean))
+     is this step, and `tcp_ack_once` says that the state and the event fix it.
+     `Credits.refines` ([TcpAckSpec.lean](TcpAckSpec.lean)) says that it is
+     the step of the TCP specification: the window, the recovery, the
+     retry, the new data and the timer. It assumes nothing about overflow, because a call that
+     returned did not overflow (`planned_spec`,
+     [TcpPrepared.lean](TcpPrepared.lean)). `tcp_ack` proves
+     `FeedbackTimerEffect` itself, so it has no premise `releases`. Its own
+     premises are:
+     - `OneSender`: a flow has one sender in the image. The validator checks it.
+     - `able`: a TCP sender is in the validator's domain, and its congestion
+       control is the one of its flow. `Counted` will say so.
+     - `armed`: the model image reads the armed timers with `armedTimers`.
+     - `starts`: data starts at the host with its sender.
+     - `once`: the whole relation of the arm is a function. The final theorem
+       needs this as well.
 
    **Not proved yet:** all other packets: data of HPCC, feedback
-   of TCP and HPCC, selective RoCE, pause frames, credits and stage
+   of HPCC, selective RoCE, pause frames, credits and stage
    messages. So `HandlesAt` does not hold yet for the arm. The premises are
    `Routes`, `InRun`, `Listed`, and:
 
@@ -735,13 +758,13 @@ handler bodies remains open.
    - `AcksAtEdges` and `ReceivesAtEdges`: the shipped `qp::feedback` and
      `roce::receive` keep packet boundaries. They are statements about these two
      functions alone, and will be replaced by their proofs.
-   - `Rooms`, for the two kinds with an answer: an insertion into the packet
+   - `Rooms`, for the kinds with an answer and for TCP acknowledgments: an insertion into the packet
      store, or into the sprayer's choices, that returned had room. The limit
      of packets in the store proves it when it is merged.
-   - `Returns`, for the same two: three facts about the image. The node
+   - `Returns`, for the same kinds: three facts about the image. The node
      tables have the same length, each node id is a position in the table,
      and a feedback packet starts at the declared target of its flow.
-   - `sized`, for the same two: a packet with a new id `fits`.
+   - `sized`, for the same kinds: a packet with a new id `fits`.
 
    **The arm `switch_tx_ready`.** [SwitchBare.lean](SwitchBare.lean) proves
    `Arm` at every port without PFC or credits, in runs without HPCC

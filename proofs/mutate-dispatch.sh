@@ -132,3 +132,12 @@ mutate timeout-token executor/src/scalar/host/timeout.rs SwiftTimeout.swift_rung
 # A TCP timeout repeats one segment and sends no new data.
 mutate timeout-fill executor/src/scalar/host/timeout.rs TcpTimeout.split \
   '                fill: false,' '                fill: true,' ''
+# Without DCTCP a sender does not see the CE echo.
+mutate tcp-ack-echo executor/src/scalar/host.rs TcpAck.credited \
+  '                ece: DCTCP & packet.ecn_marked,' '                ece: packet.ecn_marked,' ''
+# Without DCTCP a receiver does not echo the CE bit.
+mutate tcp-data-echo executor/src/scalar/host.rs TcpData.tcp_received \
+  '                header.sent_time_ns,
+                DCTCP,' \
+  '                header.sent_time_ns,
+                true,' ''

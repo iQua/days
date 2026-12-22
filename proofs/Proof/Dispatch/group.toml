@@ -74,6 +74,9 @@ imports = [
   "Proof.Dispatch.TcpAckCounts",
   "Proof.Dispatch.TcpReact",
   "Proof.Dispatch.TcpAckStep",
+  "Proof.Dispatch.TcpPrepared",
+  "Proof.Dispatch.TcpAckSpec",
+  "Proof.Dispatch.TcpAckArrival",
   "Proof.Dispatch.Assembly",
 ]
 checks = [
@@ -599,6 +602,13 @@ results = [
   "DispatchProof.HostArm.reacting",
   "DispatchProof.HostArm.Credits.once",
   "DispatchProof.HostArm.advanced",
+  "DispatchProof.TcpPrepared.planned_spec",
+  "DispatchProof.HostArm.Credits.refines",
+  "DispatchProof.HostArm.freed_effect",
+  "DispatchProof.HostArm.OneSender.still",
+  "DispatchProof.HostArm.tcp_data_once",
+  "DispatchProof.HostArm.tcp_ack_once",
+  "DispatchProof.HostArm.tcp_ack",
   "DispatchProof.Arm.split",
   "DispatchProof.InRun.only",
   "DispatchProof.Lawful.split",
