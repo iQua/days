@@ -659,6 +659,7 @@ results = [
   "DispatchProof.Start.Launch.rooted",
   "DispatchProof.Start.Launch.ways",
   "DispatchProof.Start.Check.input",
+  "DispatchProof.Start.Check.allocated",
   "DispatchProof.Start.Check.notice",
   "DispatchProof.Start.Check.compute",
   "DispatchProof.Start.Check.token",

@@ -3,9 +3,9 @@ import Proof.Dispatch.Started
 
 /-! # The validator's checks of pending packets and stage timers
 
-The five predicates of `executor/src/validate/senders.rs` that the validator calls for each
-pending input, each notice on its way, the timer of each compute stage, and the packet of
-each pending stage timer. Each theorem says what a return of `true` means. -/
+The predicates of `executor/src/validate/senders.rs` that the validator calls for each
+pending input, each notice on its way, the timer of each compute stage, the packet of each
+pending stage timer, and the ids of a TCP timer. Each theorem says what a return of `true` means. -/
 
 namespace DispatchProof.Start.Check
 
@@ -69,5 +69,40 @@ theorem stageNotice {q : image.PacketDescriptor} {flow : event.FlowId} {chunk : 
     refine ⟨flowId own, ?_⟩
     cases is : q.kind <;> rw [is] at kind <;> cases same kind <;> simp_all
   · simp at run
+
+attribute [local irreducible] U64.checked_sub in
+/-- **An issued id is one that its owner made**: its number is below the owner's counter for packets. -/
+theorem allocated {p : event.PayloadId} {owner : event.NodeId} {nodes next : U64}
+    (run : validate.senders.allocated p owner nodes next = ok true) (low : owner.val < nodes.val) :
+    p.val % nodes.val = owner.val ∧ p.val / nodes.val < next.val := by
+  unfold validate.senders.allocated at run
+  obtain ⟨o, sub, run⟩ := bound run
+  have spec := U64.checked_sub_bv_spec p owner
+  cases o with
+  | none => simp at run
+  | some offset =>
+    rw [same sub] at spec
+    obtain ⟨le, eq, _⟩ := spec
+    have eq : p.val = owner.val + offset.val := by omega
+    have positive : 0 < nodes.val := by omega
+    simp only at run
+    split at run
+    · obtain ⟨r, rem, run⟩ := bound run
+      obtain ⟨r', rem', remVal⟩ := Protocols.success (UScalar.rem_spec offset (show nodes.val ≠ 0 by omega))
+      cases same (rem.symm.trans rem')
+      split at run
+      · next zero =>
+        obtain ⟨d, div, run⟩ := bound run
+        obtain ⟨d', div', divVal⟩ := Protocols.success (UScalar.div_spec offset (show nodes.val ≠ 0 by omega))
+        cases same (div.symm.trans div')
+        have zero : offset.val % nodes.val = 0 := by rw [← remVal]; simp [zero]
+        have less : d.val < next.val := by simpa [UScalar.lt_equiv] using run
+        obtain ⟨k, multiple⟩ := Nat.dvd_of_mod_eq_zero zero
+        rw [eq, multiple]
+        rw [divVal, multiple, Nat.mul_div_cancel_left _ positive] at less
+        exact ⟨by rw [Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt low],
+          by rw [Nat.add_mul_div_left _ _ positive, Nat.div_eq_of_lt low]; omega⟩
+      · simp at run
+    · simp at run
 
 end DispatchProof.Start.Check

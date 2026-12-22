@@ -140,6 +140,17 @@ mutate timeout-token executor/src/scalar/host/timeout.rs SwiftTimeout.swift_rung
 # A TCP timeout repeats one segment and sends no new data.
 mutate timeout-fill executor/src/scalar/host/timeout.rs TcpTimeout.split \
   '                fill: false,' '                fill: true,' ''
+# A pending input is data, and it stands at the source of its flow.
+mutate pending-input executor/src/validate/senders.rs SenderChecks.input \
+  '    packet.kind.is_data() && target == source' \
+  '    packet.kind.is_data() || target == source' ''
+# A host has not yet issued the id that its counter names.
+mutate issued-id executor/src/validate/senders.rs SenderChecks.allocated \
+  'offset / nodes < next,' 'offset / nodes <= next,' ''
+# The packets of a WFQ port wait in the order of their finish tags.
+mutate tag-order executor/src/validate/wfq.rs Stamps.Stamped.ordered \
+  '        Some(previous) => !A::less(finish, previous),' \
+  '        Some(previous) => !A::less(previous, finish),' ''
 # A DCTCP sender sees the CE echo. (A sender without DCTCP never reads it, so
 # dropping `DCTCP &` would change nothing.)
 mutate tcp-ack-echo executor/src/scalar/host.rs TcpAck.credited \

@@ -405,10 +405,14 @@ handler bodies remains open.
    - `lanes`: a `PacketArrival` is data at the source of its flow, a stage
      notice arrives at the target of its flow, a PFC or credit frame arrives at
      the LP that sends on the controlled link, and no token arrives
-     (`validate_events`; [Lanes.lean](Lanes.lean)).
+     (`validate_events`; [Lanes.lean](Lanes.lean)). For inputs and notices the
+     field is the return of `validate.senders.input` and
+     `validate.senders.notice`, which are extracted
+     ([SenderChecks.lean](SenderChecks.lean)).
    - `claims`: a pending pacing timer carries a token, or an unmarked packet
      that is plain data or a stage notice (`validate_events`,
-     `validate_generators`).
+     `validate_generators`). For these packets the field is the return of
+     `validate.senders.compute_token` or `validate.senders.stage_notice`.
 
    **One run, ready for its arms.** `Launch.setting` ([Setup.lean](Setup.lean))
    is the `Setting` of a real run, and `Passed.whole` proves `Whole` for it:
@@ -420,11 +424,14 @@ handler bodies remains open.
    - `Driven`: the driver runs this image, its queue has the marks of the run,
      and the tables of routes, links and sprayed paths are those that the
      validator accepted.
-   - `Paced` ([Ticked.lean](Ticked.lean)): the clock of each WFQ port is valid
-     and not ahead of a pending event, each packet of the port has a finish
-     tag, the clock counts each once in its class, and the packets wait in the
-     order of their tags. The text of `validate_scheduler_state` checks this,
-     and it is not extracted.
+   - `Paced` ([Ticked.lean](Ticked.lean)): the calls of `validate.wfq` for each
+     WFQ port returned without a refusal (`Stamped` in
+     [Stamps.lean](Stamps.lean)). `classes` checks the weights and the lengths
+     of the class tables, `count` counts the packets of the port in their
+     classes, and `follows` compares the finish tags of neighbours in the
+     queue. These functions are extracted. The text of
+     `validate_scheduler_state`, which calls them and also checks that each tag
+     is a valid fraction and that no clock is ahead of a pending event, is not.
    - `Flowing` ([StartLanes.lean](StartLanes.lean)): each packet has a flow,
      and each flow has two classes below 8. The text of `validate_flows` and
      `validate_packets_and_derive_delays` checks this, and it is not extracted.
@@ -460,9 +467,10 @@ handler bodies remains open.
 
    **The stages of a collective.** [StartStages.lean](StartStages.lean) uses
    `Staging`, what the validator checks of a stage with a constant source:
-   a compute stage has one, and the source of a stage without a transport keeps
-   the delay of the channel between its two hosts. The text of
-   `validate_compute_stage`, `validate_notify_timer` and
+   `validate.senders.compute_timer` accepted the timer of each compute stage,
+   and the source of a stage without a transport keeps the delay of the channel
+   between its two hosts. The text of `validate_compute_stage`, which makes
+   that call, `validate_notify_timer` and
    `FlowIndex::notify_lane` is not extracted. `validate.channel.notify_lanes`
    is, and with it `Launch.ways` proves the way of each notice. `made`, an
    argument, says that a notice made in the run belongs to a stage of a
