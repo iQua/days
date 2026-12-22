@@ -402,7 +402,9 @@ handler bodies remains open.
      two more facts, `0 < mss_bytes` and `Control.Valid`. The text of
      `validate_for` checks them (positive sizes, the packet size of the
      controller, the recovery points and the CUBIC windows), and that text is
-     not extracted.
+     not extracted. For a selective pair `Asked` names two checks of
+     `selective::validate_sender`: `state`, and `timeout` with the count of the
+     pair's timer events.
    - `Heard`: the check of each RoCE receiver against the sender of its flow.
      The validator refuses such a receiver if the sender is not RoCE without
      selective repeat, or HPCC.
