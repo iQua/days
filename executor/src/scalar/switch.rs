@@ -719,48 +719,70 @@ impl TransitionState<'_> {
         )
     }
 
+    /// What the completion of `payload` reads before it commits. The packet in service names its
+    /// queue, so its route is not read.
+    #[inline(always)]
+    fn switch_completion(
+        &self,
+        node: NodeDescriptor,
+        payload: PayloadId,
+    ) -> Result<SwitchCompletion, ExecutionError> {
+        let (state_slot, state) = self.switch_slot_and_state(node)?;
+        let queue_slot = serving_queue(&state.queues, payload);
+        if queue_slot >= state.queues.len() {
+            return Err(ExecutionError::UnexpectedTxComplete {
+                node: node.id,
+                expected: match state.queues.first() {
+                    Some(queue) => queue.in_service,
+                    None => None,
+                },
+                actual: payload,
+            });
+        }
+        let queue = &state.queues[queue_slot];
+        let rate_bps = match (&queue.scheduler, queue.egress_link) {
+            (SchedulerKind::WeightedFairQueue(_), Some(link)) => self.link(link)?.rate_bps,
+            (SchedulerKind::WeightedFairQueue(_), None) => {
+                return Err(ExecutionError::InvalidSchedulerState(node.id));
+            }
+            _ => 0,
+        };
+        // Without a PFC monitor no priority can be paused, so the first eligible packet is
+        // the queue head and no per-packet inspection is observable.
+        let (next, reads) = match &queue.pfc {
+            None => (queue.queue.front().copied(), 0),
+            Some(crate::SwitchLinkControl::Pfc(pfc)) => {
+                let (first, reads) =
+                    self.pfc_first_eligible(node, state_slot, queue_slot, queue, pfc)?;
+                (first.map(|(_, payload)| payload), reads)
+            }
+            Some(crate::SwitchLinkControl::Credit(credit)) => {
+                (self.switch_credit_next_eligible(node, queue, credit)?, 0)
+            }
+        };
+        Ok(SwitchCompletion {
+            state_slot,
+            queue_slot,
+            rate_bps,
+            next,
+            reads,
+        })
+    }
+
     pub(super) fn switch_tx_complete(
         &mut self,
         node: NodeDescriptor,
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let packet = self.packet(event.payload)?;
-        let Some(link) = self.packet_hop_at(packet, node.id)?.egress else {
-            return Err(ExecutionError::MissingSwitchQueue {
-                node: node.id,
-                egress_link: None,
-            });
-        };
-        let egress_link = link.id;
-        let rate_bps = link.rate_bps;
-
-        let (state_slot, state) = self.switch_slot_and_state(node)?;
-        let (queue_slot, eligible_next_payload, probed_reads) = {
-            let (queue_slot, queue) = state
-                .queues
-                .iter()
-                .enumerate()
-                .find(|(_, queue)| queue.egress_link == Some(egress_link))
-                .ok_or(ExecutionError::MissingSwitchQueue {
-                    node: node.id,
-                    egress_link: Some(egress_link),
-                })?;
-            // Without a PFC monitor no priority can be paused, so the first eligible packet is
-            // the queue head and no per-packet inspection is observable.
-            let (next, reads) = match &queue.pfc {
-                None => (queue.queue.front().copied(), 0),
-                Some(crate::SwitchLinkControl::Pfc(pfc)) => {
-                    let (first, reads) =
-                        self.pfc_first_eligible(node, state_slot, queue_slot, queue, pfc)?;
-                    (first.map(|(_, payload)| payload), reads)
-                }
-                Some(crate::SwitchLinkControl::Credit(credit)) => {
-                    (self.switch_credit_next_eligible(node, queue, credit)?, 0)
-                }
-            };
-            (queue_slot, next, reads)
-        };
+        let packet = self.finish_transmission(node.id, event.payload)?;
+        let SwitchCompletion {
+            state_slot,
+            queue_slot,
+            rate_bps,
+            next: eligible_next_payload,
+            reads: probed_reads,
+        } = self.switch_completion(node, event.payload)?;
         self.pfc_service_probe.note_reads(probed_reads);
         let next_payload = {
             let state = &mut self.switch_states[state_slot];
@@ -788,7 +810,6 @@ impl TransitionState<'_> {
         };
 
         record::departure(self, node.id, packet, event.key)?;
-        self.finish_transmission(node.id, event.payload)?;
 
         egress::Suffix::Wake(next_payload).emit(
             event,
@@ -1011,6 +1032,26 @@ impl TransitionState<'_> {
             children,
         )
     }
+}
+
+/// The queue a completion commits to, its WFQ clock rate (zero for the other disciplines), the next
+/// packet it could serve and the queued entries read to find it.
+struct SwitchCompletion {
+    state_slot: usize,
+    queue_slot: usize,
+    rate_bps: u64,
+    next: Option<PayloadId>,
+    reads: usize,
+}
+
+/// The slot of the queue that has `payload` in service, or the number of queues.
+#[inline(always)]
+fn serving_queue(queues: &[crate::SwitchQueueState], payload: PayloadId) -> usize {
+    let mut slot = 0;
+    while slot < queues.len() && queues[slot].in_service != Some(payload) {
+        slot += 1;
+    }
+    slot
 }
 
 impl ChildEmission {
