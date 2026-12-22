@@ -88,6 +88,19 @@ theorem Launch.covered [Ord M] (off : l.SPRAY = false) (fits : l.fits = Edges.Fi
 theorem Launch.declared : ∀ n ∈ l.setting.net.nodes.val, descriptor n ∈ l.setting.image.nodes :=
   fun _ mem => List.mem_map_of_mem mem
 
+/-- **The link out of each switch port starts at the LP of the port**, for `Receiving.rooted`. -/
+theorem Launch.rooted {claimed : List (Nat × Nat × Nat)} (linking : Linking l.im claimed) :
+    SwitchArrive.Rooted l.setting.image l.im := by
+  intro id slot s mem found q inside _
+  obtain ⟨n, own, is⟩ := List.mem_map.mp (show _ ∈ l.im.nodes.val.map descriptor from mem)
+  obtain ⟨n, kind, place⟩ := n
+  simp only [descriptor, NodeDescriptor.mk.injEq] at is
+  obtain ⟨label, side, rfl⟩ := is
+  obtain rfl : n = id := UScalar.eq_of_val_eq label
+  cases kind with
+  | Host => cases side
+  | Switch => exact linking.homed _ own rfl s found q inside
+
 /-- `Switching.frames`: a control frame meets the validator's channel check. -/
 theorem frame_fits (im : Image) (flow : event.FlowId) (h : DaysExecutor.PfcHeader) : Edges.Fits im ⟨64#u64, flow, .pfc h, none⟩ :=
   ⟨fun _ is => by simp at is, trivial⟩

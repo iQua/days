@@ -222,9 +222,11 @@ theorem repaid_took {image : SimulationImage (family (Role H))} {course : Course
       rcases h : q0.pfc with _ | (_ | _ | _ | _ | _) <;> simp only [h, creditOf] at which <;> first | rfl | cases which
     have plain : pfcOf (withCredit q0.pfc c') = none := by
       rcases h : q0.pfc with _ | (_ | _ | _ | _ | _) <;> simp only [h, creditOf] at which <;> first | rfl | cases which
+    have stay : (withCredit q0.pfc c').isSome = q0.pfc.isSome := by
+      rcases h : q0.pfc with _ | (_ | _ | _ | _ | _) <;> simp only [h, creditOf] at which <;> first | rfl | cases which
     have order' : orderAt y.switch_pfc_orders node.state_slot.val = R.rest.order := by rw [whole, orderR]
     obtain ⟨N, touched⟩ := ended (y := y) (s' := s') (next := next) rfl faces real.single atState one states shape one' rfl
-      records (by rw [whole]) (fun i _ => by rw [whole]) (by rw [whole]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)
+      records stay (by rw [whole]) (fun i _ => by rw [whole]) (by rw [whole]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)
       (by rw [whole]; exact store1) (by rw [whole]; exact ends) sends
       (by
         have := stays R.rest (erase q0) c c' faces.good queuesR (by simp only [erase, creditOf_unrecorded]; exact which.symm) rfl

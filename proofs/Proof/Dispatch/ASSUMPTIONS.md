@@ -422,12 +422,16 @@ handler bodies remains open.
      validator accepted.
    - `Paced` ([Ticked.lean](Ticked.lean)): the clock of each WFQ port is valid
      and not ahead of a pending event, each packet of the port has a finish
-     tag, and the clock counts each once in its class. The text of
-     `validate_wfq_state` checks this, and it is not extracted.
+     tag, the clock counts each once in its class, and the packets wait in the
+     order of their tags. The text of `validate_scheduler_state` checks this,
+     and it is not extracted.
    - `Flowing` ([StartLanes.lean](StartLanes.lean)): each packet has a flow,
      and each flow has two classes below 8. The text of `validate_flows` and
      `validate_packets_and_derive_delays` checks this, and it is not extracted.
-     With it `Starts.lining` proves that each class order agrees with its queue.
+     Each static-priority queue passed `validate.sp.ordered`, which is extracted.
+     With `Flowing` and `Paced`, `Starts.lining` proves that each switch queue
+     is in the service order of its discipline, and that its class order
+     agrees with it.
    - `Linking` ([StartPorts.lean](StartPorts.lean)), for a run without HPCC:
      the ECN policy of each switch port is admitted, its link starts at the LP
      of the port, no port has telemetry, and each PFC or credit monitor is one
@@ -451,7 +455,8 @@ handler bodies remains open.
    the flow agree on DCTCP. `validate_generators` checks this, and
    `validate_hpcc_state` for HPCC data. Only the part `validate.tcp.dctcp` is
    extracted. `Launch.tokens` and `Passed.steady`
-   give the timer tokens of the queue pairs.
+   give the timer tokens of the queue pairs. `Launch.rooted` gives the link
+   of each switch port from `Linking`.
 
    `Starts.tokens` has the premise `plain`: in a run without HPCC and Swift
    each timer token of the image is a RoCE one, because its sender owns it.
@@ -613,10 +618,15 @@ handler bodies remains open.
      once for all arms from the per-arm obligation `Issues`. Node ids must
      be below the number of nodes, which `validate::structure::node_ids`
      checks.
-   - `Lining`: at a switch queue with PFC, the class order in
+   - `Lining`: each switch queue is in the service order of its discipline
+     (`InOrder`, [SwitchOrder.lean](SwitchOrder.lean)): by priority under static
+     priority, and by finish tag under WFQ. With PFC, the class order in
      `switch_pfc_orders` lists the queued packets with their classes in
      queue order, and every queued packet has a flow with valid classes
-     ([PfcChoice.lean](PfcChoice.lean)). `Lining.step` proves this once for
+     (`Lines`, [PfcChoice.lean](PfcChoice.lean)). [SwitchOrdered.lean](SwitchOrdered.lean)
+     proves that a join, a start and a completion keep the service order, and that
+     the first packet that may leave is the choice of `SpSpec.select` or
+     `WfqSpec.winner` (`InOrder.served`). `Lining.step` proves `Lining` once for
      all arms from the per-arm obligation `LinedAt`. The extracted code has
      debug assertions on. It stops if a paused FIFO queue has no class
      order, where a release build scans the queue, and it compares each
@@ -1233,7 +1243,7 @@ handler bodies remains open.
    invariant of the arms does not contain the order.
 
    **Ports with credits.** `ported_arm`
-   ([SwitchFirm.lean](SwitchFirm.lean)) is the same theorem for every
+   ([SwitchSelect.lean](SwitchSelect.lean)) is the same theorem for every
    port in a run without HPCC: the five disciplines, each without link control,
    with PFC and with credits. It contains `paused_arm`. At a port with credits
    (`credited`):
@@ -1281,12 +1291,12 @@ handler bodies remains open.
      [SwitchRepaid.lean](SwitchRepaid.lean)). Both frames end here.
 
    The body uses the shipped functions, evaluated, for the thresholds of PFC and
-   credits and for the stamp of WFQ. Their own rows prove what they do. The arm has four
+   credits and for the stamp of WFQ. Their own rows prove what they do. The arm has three
    premises of its own. `classes`: both classes of a flow are below 8, which the
-   validator checks. `homed`: the link out of a port with link control starts at
-   the LP of the port. The validator checks it for the image, and no call changes a
-   link, but no fact of the run says so yet. `ordered`: each queue is in the order of its
-   discipline. `roads`: a stage notice and a pacing token do not visit a switch
+   validator checks. `rooted`: in the image, the link out of a port with link
+   control starts at the LP of the port, which the validator checks too. No call
+   changes a link (`Still.switches`, [Facts.lean](Facts.lean)), so this holds in each
+   state (`Rooted.homed`). `roads`: a stage notice and a pacing token do not visit a switch
    (`Wiring.roads` proves it). **Not proved yet:** HPCC and spraying.
 4. **F1 to F5 hold for one successful run**, in [Lawful.lean](Lawful.lean). Each has
    the same two premises: the `Execution` of the run, which
@@ -1306,8 +1316,13 @@ handler bodies remains open.
      run's result. They do not say that the parallel engines perform
      such rounds.
    - *F4* (`starts`) names the packet by `choice`, and it says only as much as
-     that choice does. The final theorem must fix it to the
-     specification of each discipline.
+     that choice does. At a switch the choice of the run (`Setting.port`) is the
+     specification's: `disciplined` ([SwitchSelect.lean](SwitchSelect.lean)).
+     Under static priority the packet that leaves is `SpSpec.select`, under WFQ
+     `WfqSpec.winner`, and under FIFO the oldest one, each among the packets whose
+     class is not paused. DRR and WRR use `RoundSpec.choose`. The proof uses that
+     each queue is in service order (`Lining`). At a host the choice is that
+     of `hostPort`.
    - *F5* (`reordered`): an order that keeps each cause before its effect,
      and the key order at each LP, can be executed and ends in the
      run's result. It has no premise about commutation.

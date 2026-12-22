@@ -185,7 +185,7 @@ theorem Passed.whole (paced : Paced l.im) (flowing : Flowing l.im)
     refine ⟨start.unused.timers, start.range h.toProjects owned, start.real p.one, ?_,
       h.sound owned p.one positions claims outside static.2.2.2.2.2.2.2.2.1 static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2,
       h.on_course owned p.one positions claims outside static.1, h.ticking owned p.one p.stands paced,
-      h.issued owned p.one positions, start.lining h owned p.one p.stands flowing, stage⟩
+      h.issued owned p.one positions, start.lining h owned p.one p.stands flowing paced, stage⟩
     intro r mem
     rw [start.rows] at mem
     exact ported r mem
