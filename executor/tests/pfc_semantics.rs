@@ -191,7 +191,13 @@ fn path_image() -> SimulationImage {
                 state_slot: 1,
             },
         ],
-        host_states: vec![host_state(SOURCE_LINK), host_state(SINK_EGRESS)],
+        host_states: vec![
+            HostState {
+                next_payload_seq: 1,
+                ..host_state(SOURCE_LINK)
+            },
+            host_state(SINK_EGRESS),
+        ],
         switch_states: vec![
             switch_state(10, CONTROLLED_LINK, Some(pfc_queue(None))),
             switch_state(
@@ -389,6 +395,7 @@ fn branched_path_image() -> SimulationImage {
         reverse_route: vec![],
     });
     let branch_payload = PayloadId(5);
+    image.host_states[0].next_payload_seq = 2;
     image.initial_packets.push(PacketDescriptor {
         id: branch_payload,
         flow: FlowId(1),
@@ -698,6 +705,7 @@ fn live_pfc_checkpoint_image(stop_time_ns: u64) -> SimulationImage {
     let mut image = path_image();
     image.stop_time_ns = stop_time_ns;
     image.initial_packets = vec![data_packet(DATA_0, 1_000), data_packet(DATA_1, 1_000)];
+    image.host_states[0].next_payload_seq = 2;
     image.switch_states[1].queues[0].in_service = Some(DATA_0);
     image.initial_events = vec![
         Event {
@@ -756,6 +764,7 @@ fn wfq_checkpoint_survives_a_pfc_bypass() {
         ..data_packet(DATA_1, 1)
     });
     image.host_states[0].next_origin_seq = 2;
+    image.host_states[0].next_payload_seq = 2;
     for (origin_seq, payload) in [(0, DATA_0), (1, DATA_1)] {
         image.initial_events.push(Event {
             key: EventKey {
@@ -802,6 +811,7 @@ fn wfq_checkpoint_keeps_same_priority_service_order_after_bypass() {
         ..data_packet(bypasser, 1)
     });
     image.host_states[0].next_origin_seq = 3;
+    image.host_states[0].next_payload_seq = 3;
     for (origin_seq, payload) in [(0, DATA_0), (1, DATA_1), (2, bypasser)] {
         image.initial_events.push(Event {
             key: EventKey {
@@ -954,6 +964,7 @@ fn pause_during_service_completes_in_service_and_blocks_the_next_priority() {
     let mut image = path_image();
     image.stop_time_ns = 10;
     image.initial_packets = vec![data_packet(DATA_0, 100), data_packet(DATA_1, 100)];
+    image.host_states[0].next_payload_seq = 2;
     image.switch_states[0].queues[0].in_service = Some(DATA_0);
     image.switch_states[0].queues[0].queue.push_back(DATA_1);
     image.switch_states[0].next_origin_seq = 1;
@@ -1518,6 +1529,7 @@ fn disabled_priority_waiting_bytes_remain_zero_in_a_checkpoint() {
     image.flows[0].priority = 2;
     image.flows[0].feedback_priority = 2;
     image.initial_packets = vec![data_packet(DATA_0, 100), data_packet(DATA_1, 100)];
+    image.host_states[0].next_payload_seq = 2;
     image.switch_states[1].queues[0].in_service = Some(DATA_0);
     image.initial_events.extend([
         Event {

@@ -77,36 +77,34 @@ def one {α : Type} (x : α) : Slice α := .from [x] (by scalar_tac)
 def table (active : Bool) := one (some (slot 2#u32 active))
 
 private theorem scan : Scanned (one waiting) (view (table false)) (some 0) := by
-  have feed : Enumerates read [0#usize] [0] := ⟨0#usize, [], rfl, rfl, [], rfl⟩
-  obtain ⟨o, n, call, first, _⟩ := first_blocked_refines read (one waiting) [0#usize] [0]
-    feed (by simp [one]) (by simp)
-  refine ⟨_, read, [0#usize], [0], o, n, feed, ?_, ?_, by simp, call, ?_⟩
+  obtain ⟨o, n, call, first, _⟩ := first_blocked_refines (one waiting) ⟨[0#usize]⟩
+    (by simp [one, Positions.list]) (by simp [Positions.list])
+  refine ⟨⟨[0#usize]⟩, o, n, ?_, ?_, by simp [Positions.list], call, ?_⟩
   · intro i h
     cases i with
     | zero => simp [one] at h
     | succ => simp [view, table, one]
   · intro i
     cases i with
-    | zero => simp [view, table, one, releasable_refines, StageSpec.member, StageSpec.ready,
+    | zero => simp [Positions.list, view, table, one, releasable_refines, StageSpec.member, StageSpec.ready,
         slot, required, current, count, deps]
-    | succ => simp [view, table, one, releasable_refines]
+    | succ => simp [Positions.list, view, table, one, releasable_refines]
   · cases o with
-    | none => exact False.elim (first 0 ⟨by simp, rfl⟩)
+    | none => exact False.elim (first 0 ⟨by simp [Positions.list], rfl⟩)
     | some i =>
       have mem : i.val ∈ [0] := first.1.1
       simp [List.mem_singleton.mp mem]
 
 private theorem stop_scan : Scanned (one opened) (view (table true)) none := by
-  have feed : Enumerates read ([] : List Usize) [] := ⟨[], rfl⟩
-  obtain ⟨o, n, call, first, _⟩ := first_blocked_refines read (one opened) [] []
-    feed (by simp) (by simp)
-  refine ⟨_, read, [], [], o, n, feed, ?_, ?_, by simp, call, ?_⟩
+  obtain ⟨o, n, call, first, _⟩ := first_blocked_refines (one opened) ⟨[]⟩
+    (by simp [Positions.list]) (by simp [Positions.list])
+  refine ⟨⟨[]⟩, o, n, ?_, ?_, by simp [Positions.list], call, ?_⟩
   · intro i h
     cases i with
     | zero => simp [one] at h
     | succ => simp [view, table, one]
   · intro i
-    cases i <;> simp [view, table, one, releasable_refines, StageSpec.member, slot]
+    cases i <;> simp [Positions.list, view, table, one, releasable_refines, StageSpec.member, slot]
   · cases o with
     | none => rfl
     | some i => exact False.elim (List.not_mem_nil first.1.1)
@@ -116,26 +114,31 @@ argument or order fails. The noncomputable equality tests compare whole
 Rust structures in the kernel proof of this one trace. -/
 inductive Point | initial | selected | prepared | recorded | sent
 
-private def rejected {α : Type} (x : Point) :
-    Result (core.result.Result α ExecutionError × Point) :=
-  ok (.Err (.CounterOverflow 0#u64), x)
+private def rejected {α : Type} (x : Point) (w : stage.Work) :
+    Result (core.result.Result α ExecutionError × Point × stage.Work) :=
+  ok (.Err (.CounterOverflow 0#u64), x, w)
 
 noncomputable def replay : stage.Batch Point := by
   classical
   exact {
-    ready := fun x => match x with
-      | .initial => ok (.Ok (some cause), .selected)
-      | .sent => ok (.Ok none, .sent)
-      | _ => rejected x
-    prepare := fun x f => match x with
-      | .selected => if f = cause.flow then ok (.Ok plan, .prepared) else rejected x
-      | _ => rejected x
-    record := fun x c n active => match x with
-      | .prepared => if c = cause ∧ n = 0#u64 ∧ active then ok (.Ok (), .recorded) else rejected x
-      | _ => rejected x
-    publish := fun x op => match x with
-      | .recorded => if op = plan then ok (.Ok (), .sent) else rejected x
-      | _ => rejected x }
+    ready := fun x w => match x with
+      | .initial => ok (.Ok (some cause), .selected, w)
+      | .sent => ok (.Ok none, .sent, w)
+      | _ => rejected x w
+    prepare := fun x w f => match x with
+      | .selected => if f = cause.flow then ok (.Ok plan, .prepared, w) else rejected x w
+      | _ => rejected x w
+    record := fun x w c n active => match x with
+      | .prepared =>
+        if c = cause ∧ n = 0#u64 ∧ active then ok (.Ok (), .recorded, w) else rejected x w
+      | _ => rejected x w
+    publish := fun _ x w op => match x with
+      | .recorded => if op = plan then ok (.Ok (), .sent, w) else rejected x w
+      | _ => rejected x w }
+
+/-- The event of this release. The recorded points hold the causes and children. -/
+def work : stage.Work :=
+  ⟨⟨0#u64, .Host, 0#u32⟩, parent, ⟨.new _, .new _, false⟩, .new _⟩
 
 def emptyRows : Records := .new _
 def emptyQueue : EventProof.Children := .new _
@@ -183,23 +186,23 @@ private theorem slot_write :
 private theorem callbacks (rows : Records) (seq : U64) (q : EventProof.Children)
     (log : RecordedAt true emptyRows rows cause 0#u64 true)
     (send : Submitted parent 5#u64 seq emptyQueue q none plan) :
-    Calls replay (capture rows seq q) parent true := by
+    Calls false replay (fun x _ => capture rows seq q x) parent true := by
   constructor
-  · intro x y run
+  · intro x v y w run
     cases x <;> simp [replay, rejected] at run
-    subst y
+    obtain ⟨rfl, _⟩ := run
     exact ⟨stop_scan, rfl⟩
-  · intro x y c run
+  · intro x v y w c run
     cases x <;> simp [replay, rejected] at run
-    obtain ⟨rfl, rfl⟩ := run
+    obtain ⟨rfl, rfl, _⟩ := run
     exact ⟨0#usize, waiting, slot 2#u32 false, slot 2#u32 true, table true, one none,
       scan, rfl, rfl, slot_write, consume, rfl⟩
-  · intro x y flow op i g run get _
+  · intro x v y w flow op i g run get _
     cases x <;> simp [replay, rejected] at run
     split at run
     case isFalse => simp at run
     simp at run
-    obtain ⟨rfl, rfl⟩ := run
+    obtain ⟨rfl, rfl, _⟩ := run
     have iz : i = 0#usize := by
       have bound := (List.getElem?_eq_some_iff.mp get).1
       simp [capture, one] at bound
@@ -210,23 +213,23 @@ private theorem callbacks (rows : Records) (seq : U64) (q : EventProof.Children)
     obtain ⟨⟨_, _⟩, borrow, rfl, rfl⟩ :=
       Protocols.success (Slice.index_mut_usize_spec (one waiting) 0#usize (by simp [one]))
     exact ⟨_, opened, borrow, rfl⟩
-  · intro x y c n active run
+  · intro x v y w c n active run
     cases x <;> simp [replay, rejected] at run
     split at run
     case isFalse => simp at run
     rename_i eq
     obtain ⟨rfl, rfl, rfl⟩ := eq
     simp at run
-    subst y
+    obtain ⟨rfl, _⟩ := run
     exact ⟨rows, log, rfl⟩
-  · intro x y op run
+  · intro x v y w op run
     cases x <;> simp [replay, rejected] at run
     split at run
     case isFalse => simp at run
     rename_i eq
     subst op
     simp at run
-    subst y
+    obtain ⟨rfl, _⟩ := run
     exact ⟨none, seq, q, send, rfl⟩
 
 /-- Join release is the fourth start in the existing capture. -/
@@ -260,7 +263,7 @@ theorem actual_plan :
     subst host now payload pk
     exact start
 
-private theorem replayed : stage.activate replay parent.target .initial = ok (.Ok 1#u64, .sent) := by
+private theorem replayed : stage.activate false replay .initial work = ok (.Ok 1#u64, .sent, work) := by
   have step : U64.checked_add 0#u64 1#u64 = some 1#u64 := by
     have inc := checked_add 0#u64 1#u64
     rw [ite_eq_left (by rw [U64.max_eq]; decide)] at inc
@@ -276,7 +279,7 @@ private theorem replayed : stage.activate replay parent.target .initial = ok (.O
 /-- A nonempty instance of the complete batch theorem, checked against the
 observed 92 ns row and start. It ends with no pending causes. -/
 theorem live_batch :
-    ∃ rows seq q, Calls replay (capture rows seq q) parent true ∧
+    ∃ rows seq q, Calls false replay (fun x _ => capture rows seq q x) parent true ∧
       Moves parent true (capture rows seq q .initial) (capture rows seq q .sent)
         0 1 [0] [⟨cause, [issued parent 5#u64 child]⟩] ∧
       logRows rows = [((cause, true), 0)] ∧
@@ -296,12 +299,13 @@ theorem live_batch :
   have valid := callbacks rows seq q log send
   have feed : Reads read ([] : List Cause) (pending (capture rows seq q .sent).causes) :=
     ⟨[], rfl⟩
-  have tailRun : stage.finish_progress replay read parent.target .sent 1#u64 [] = ok (.Ok (), .sent) := by
+  have tailRun : stage.finish_progress replay read .sent work 1#u64 [] =
+      ok (.Ok (), .sent, work) := by
     unfold stage.finish_progress
     rw [stage.finish_progress_loop.eq_def]
     simp [read]
   obtain ⟨is, rs, moves, _, _, _, num, _, _, row, emitted, _⟩ :=
-    host_batch valid read [] .initial .sent .sent .sent 1#u64 replayed rfl feed tailRun
+    host_batch valid read [] .initial .sent .sent .sent work work work work 1#u64 replayed rfl feed tailRun
   have logEq : logRows rows = [((cause, true), 0)] := logged log
   have sentEq : q.val.map TcpProof.Host.tagged = [issued parent 5#u64 child] := children
   refine ⟨rows, seq, q, valid, ?_, logEq, sentEq, inc⟩

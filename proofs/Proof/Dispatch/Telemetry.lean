@@ -1,38 +1,17 @@
 import Proof.Dispatch.HostState
 import Proof.Dispatch.CompletionArm
 
-/-! # The HPCC record of a packet in flight
+/-! # The HPCC records of a queue
 
 `SwitchState.lean` shows a record in the row of the LP where its packet is
 queued. While the packet is in flight the record already lies in the table of
-the target LP, and no row shows it. `carried p n` names the record with which
-packet `p` arrives at LP `n`. A packet visits an LP once, so one value is
-enough for a run. It is `none` for a packet that carries no record: every
-packet that is not an HPCC packet, and HPCC data on its way to its first
-switch. -/
+the target LP, and no row shows it. `InRun.flying` says that each arriving
+packet finds it there. This file has the laws of the records that a row shows. -/
 
 namespace DispatchProof.HostArm
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm
-
-/-- The record that each packet brings to each LP: `carried packet lp`. -/
-abbrev Carried := Nat → Nat → Option Hops
-
-/-- The record of packet `p` in the table of LP `n`, queued there or not. -/
-def held (x : Rust) (n : NodeDescriptor) (p : Nat) : Option Hops :=
-  match n.kind with
-  | .host => (states x.hosts)[n.stateSlot]?.bind fun s => recordIn (HostArm.recordsOf s.pfc) p
-  | .switch => x.switch_states.val[n.stateSlot]?.bind fun s =>
-      recordIn (SwitchArm.recordsOf (s.queues.val.head?.bind (·.pfc))) p
-
-/-- **The records in flight.** For every pending arrival the target LP holds
-    the record that the packet carries. An arm that receives a packet reads
-    its record from here. It is a part of `reached`. -/
-def Flying (image : SimulationImage (family (Role Kept))) (carried : Carried) (x : Rust)
-    (s : MachineState (family (Role Kept))) : Prop :=
-  ∀ e ∈ s.pending, Arrives e → ∀ n ∈ image.nodes, n.id = e.target →
-    held x n e.payload = carried e.payload n.id
 
 /-! ## The records of a queue -/
 

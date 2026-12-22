@@ -36,7 +36,7 @@ if [[ $group_to_test == all || $group_to_test == port ]]; then
     'let class = class()?;' 'let class = class()? ^ 1;' \
     'Application type mismatch'
   mutate feedback-set "$host" Settlement.respond_refines \
-    'remove(parked, flow.priority, discard);' 'remove(parked, flow.feedback_priority, discard);' \
+    'remove(parked, class, discard);' 'remove(parked, class ^ 1, discard);' \
     "Tactic \`rfl\` failed"
 fi
 

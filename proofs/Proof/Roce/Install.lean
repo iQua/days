@@ -48,33 +48,30 @@ theorem Response.indexed {ops : pfc.reception.Parked W} {entries : W → List Na
     (step : Response parent signal g j prior r inside)
     (laws : HostRole.SetLaws ops entries)
     (inv : Reception.Inventory entries sets initial stages classes mask)
-    (source : Located initial classes i g prior flow) (full : Bool) (output : T) :
+    (source : Located initial classes i g prior flow) (full : Bool) :
     ∃ before t out row,
       pfc.host.snapshot full (noted g j) prior = ok (if full then some before else none) ∧
       senderView before = senderState g prior ∧
-      pfc.host.respond ops parent flow signal i (stage initial i j) (some sets) r
-        (if full then some before else none) (.Ok output) =
-        ok (.Ok (output, row), stage (stage initial i j) i t, fun u => u, some out) ∧
+      pfc.host.respond ops parent flow.priority (responseAction signal) i j (some sets) r
+        (if full then some before else none) = ok (row, t, some out) ∧
       Reply parent signal flow.priority full before j t r row ∧
       senderState t r = (expected parent signal g prior r inside).1 ∧ mirrors t r ∧
       Reception.Inventory entries out (stage (stage initial i j) i t) stages classes mask := by
   obtain ⟨slot, others⟩ := staged_slot source j
   obtain ⟨before, t, out, row, snapshot, first, run, reply, _, inventory⟩ :=
     HostRole.respond_refines laws inv source slot others step.transport step.outstanding
-      step.maximum full output
+      step.maximum full
   exact ⟨before, t, out, row, snapshot, first, run, reply, (step.finish reply).1,
     (step.finish reply).2.1, inventory⟩
 
 theorem Response.unindexed (ops : pfc.reception.Parked W)
     (step : Response parent signal g j prior r inside)
-    (slot : initial.items.val[i.val]? = some g) (flow : FlowDescriptor)
-    (full : Bool) (output : T) :
+    (i : Usize) (flow : FlowDescriptor) (full : Bool) :
     ∃ before t row,
       pfc.host.snapshot full (noted g j) prior = ok (if full then some before else none) ∧
       senderView before = senderState g prior ∧
-      pfc.host.respond ops parent flow signal i (stage initial i j) none r
-        (if full then some before else none) (.Ok output) =
-        ok (.Ok (output, row), stage (stage initial i j) i t, fun u => u, none) ∧
+      pfc.host.respond ops parent flow.priority (responseAction signal) i j none r
+        (if full then some before else none) = ok (row, t, none) ∧
       Reply parent signal flow.priority full before j t r row ∧
       senderState t r = (expected parent signal g prior r inside).1 ∧ mirrors t r := by
   obtain ⟨before, snapshot, first⟩ := HostRole.snapshot_refines full (noted g j) prior
@@ -88,13 +85,9 @@ theorem Response.unindexed (ops : pfc.reception.Parked W)
       fun advance => publish_refines full advance row⟩
   refine ⟨before, t, row, snapshot, first, ?_, reply, (step.finish reply).1,
     (step.finish reply).2.1⟩
-  have hit : (initial.items.set i j).val[i.val]? = some j := by
-    rw [Slice.set_val_eq, List.getElem?_set_self (List.getElem?_eq_some_iff.mp slot).choose]
-  obtain ⟨get, _, write⟩ := Host.at_index _ i j hit
   unfold start at finish
-  rcases signal with _ | ⟨_ | _, h⟩ <;> simp only [responseAction] at finish <;>
-    simp only [stage, pfc.host.respond, core.result.Result.Insts.CoreOpsTry.branch, bind_ok,
-      get, core.option.Option.is_some, core.bool.Bool.then_some, Option.isSome_none, Bool.false_eq_true,
-      ite_false, ite_true, finish, uncurry, write, pfc.host.remove] <;> rfl
+  simp only [pfc.host.respond, core.option.Option.is_some, core.bool.Bool.then_some, Option.isSome_none,
+    Bool.false_eq_true, ite_false, bind_ok, finish, uncurry, pfc.host.remove]
+  rfl
 
 end RoceProof

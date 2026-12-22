@@ -200,6 +200,36 @@ theorem retire {e : Event} {request : Option scalar.SupersededTimer} {timer : Op
         · simpa [dispatchResidue, eq, found, eraseDispatched] using good
         · rw [← view_floor c view, ← view_floor c obs, retire_floor c run]
 
+/-- **A timer that the queue removed was pending, after this event.** Rust's removal
+    fails if no pending timer matches the request. So its success is the proof. -/
+theorem released {e : Event} {request : Option scalar.SupersededTimer} {timer : Option ArmedTimer}
+    (model : c.store.models c.marks s p) (order : CanonicalPending (e :: p))
+    (matchReq : Request request e timer) (other : timer ≠ none → e.kind ≠ .retransmissionTimeout)
+    (removed : Retire c s request out) :
+    (cancelledTimer e timer (e :: p)).isSome = timer.isSome ∧
+      ∀ x ∈ (cancelledTimer e timer (e :: p)).toList, e.key < x.key := by
+  cases request with
+  | none => cases timer with
+    | none => simp [cancelledTimer]
+    | some => contradiction
+  | some t => cases timer with
+    | none => contradiction
+    | some timer =>
+      have skip : ¬ timer.carries e.target e := fun hit => other (by simp) hit.2.2.1
+      have eq : cancelledTimer e (some timer) (e :: p) = cancelledTimer e (some timer) p := by
+        simp [cancelledTimer, skip]
+      obtain ⟨reply, mid, run, result⟩ :=
+        Live.cancel_refines c.store c.marks c.search t e timer matchReq s p model
+      obtain ⟨x, took⟩ := removed
+      cases ok_injective (run.symm.trans took)
+      rw [eq]
+      cases found : cancelledTimer e (some timer) p with
+      | none => rw [found] at result; exact absurd result.1 (by simp)
+      | some stale =>
+        refine ⟨rfl, fun x mem => ?_⟩
+        obtain rfl : stale = x := by simpa [eq_comm] using mem
+        exact (List.pairwise_cons.mp order).1 _ (cancelledTimer_spec found).1
+
 theorem drain (view : c.store.view c.marks s q) (valid : Rep q p) (xs : List Raw)
     (fresh : FreshEventKeys (xs.map (project c.marks)) p)
     (unique : UniqueEventKeys (xs.map (project c.marks)))

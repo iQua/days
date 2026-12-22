@@ -163,15 +163,6 @@ def DecisionPointScope
     CommittedServiceMultiplicityCounterexamples
 
 /--
-A packet's parent and child transitions determine its causal order
-in `executor/src/scalar.rs:351-356`.
--/
-def PacketCausalBefore
-    (emissions : List (Event × Event))
-    (left right : Event) : Prop :=
-  left.payload = right.payload ∧ RecordedCausalBefore emissions left right
-
-/--
 Events in one queue conflict class at the same node retain key order because they can
 mutate the same queue in `executor/src/scalar.rs:975-1016,1091-1233`.
 -/
@@ -182,14 +173,14 @@ def SameNodeSameQueueTypeBefore
     left.key < right.key
 
 /--
-An intra-round schedule must preserve packet causality and key order within each
-queue conflict class at a node, as required by
+A schedule must keep every recorded cause before its effect, and the key order
+within each queue conflict class at a node, as required by
 `executor/src/scalar.rs:975-1233`.
 -/
 def RequiredIntraRoundBefore
     (emissions : List (Event × Event))
     (left right : Event) : Prop :=
-  PacketCausalBefore emissions left right ∨
+  RecordedCausalBefore emissions left right ∨
     SameNodeSameQueueTypeBefore left right
 
 /--
@@ -231,8 +222,8 @@ def CrossLPSameKindClusteringLicensed : Prop :=
   ∀ emissions left right,
     left.kind = right.kind →
     left.target ≠ right.target →
-    ¬ PacketCausalBefore emissions left right →
-    ¬ PacketCausalBefore emissions right left →
+    ¬ RecordedCausalBefore emissions left right →
+    ¬ RecordedCausalBefore emissions right left →
     IntraRoundIndependent emissions left right
 
 /--

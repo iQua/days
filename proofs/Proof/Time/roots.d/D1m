@@ -9,3 +9,6 @@ validate::channel::off_fabric
 validate::pfc::reserve::latest
 validate::pfc::reserve::owned
 validate::route::delays
+validate::least_packet_bytes
+validate::hpcc_future_data_min_bytes
+scalar::TransitionState::take_superseded_timers

@@ -359,6 +359,8 @@ structure Moved (sentBits : SentBits) (hosts : Rust → List (Row H)) (x y : Rus
   timers : y.superseded_timers = x.superseded_timers
   whole : y.local_node = x.local_node
   net : y.image = x.image
+  spray : y.spray = x.spray
+  records : ∀ n p, HostArm.held y n p = HostArm.held x n p
 
 /-- What a discipline does for a token: the queue position of the packet that
     may leave, and its own step for that packet. -/
@@ -429,7 +431,9 @@ theorem moved_of {hosts : Rust → List (Row H)} {x y : Rust} {slot : Nat} {s s'
     (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
     (hosts' : y.hosts = x.hosts) (segments : y.tcp_sent_segments = x.tcp_sent_segments)
     (timers : y.superseded_timers = x.superseded_timers) (whole : y.local_node = x.local_node)
-    (net : y.image = x.image) :
+    (net : y.image = x.image) (spray : y.spray = x.spray)
+    (records : ∀ p, recordIn (recordsOf (s'.queues.val.head?.bind (·.pfc))) p =
+      recordIn (recordsOf (s.queues.val.head?.bind (·.pfc))) p) :
     Moved sentBits hosts x y slot (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s)
       (row sentBits y.switch_queue_bytes y.switch_pfc_orders y.image slot s') where
   old := row_at read
@@ -457,6 +461,8 @@ theorem moved_of {hosts : Rust → List (Row H)} {x y : Rust} {slot : Nat} {s s'
   timers := timers
   whole := whole
   net := net
+  spray := spray
+  records n p := HostArm.held_switch read states hosts' fun _ _ => records p
 
 /-! ## Ports that serve their head -/
 
@@ -785,7 +791,7 @@ theorem serve_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {policy : Poli
     obtain ⟨nothing, s', states, one, shape, rfl, written⟩ := effect
     cases same run
     refine ⟨_, _, .idle (moved_of at' written (fun _ _ => rfl) (fun _ _ => rfl) (by rw [one]; rfl)
-      real.single rfl rfl rfl rfl rfl) (by simp [row, lone, free]) nothing ?_ rfl rfl⟩
+      real.single rfl rfl rfl rfl rfl rfl fun _ => by rw [one, lone]; rfl) (by simp [row, lone, free]) nothing ?_ rfl rfl⟩
     rw [shape]
     simp [row, lone, one, erase]
   | some v =>
@@ -826,7 +832,8 @@ theorem serve_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {policy : Poli
         some payload.val := by rw [queueR, List.getElem?_map, F.at']; rfl
     refine ⟨_, _, .serve (i := i) (payload := payload) (e := e) (link := link) (target := t)
       (moved_of at' final (fun i ne => by dsimp only; rw [bytesOut, List.getElem?_set_ne (Ne.symm ne)])
-        (fun _ _ => rfl) (by simp [one]) real.single rfl rfl rfl rfl rfl)
+        (fun _ _ => rfl) (by simp [one]) real.single rfl rfl rfl rfl rfl rfl
+        fun _ => by simp only [one, lone, List.head?_cons, Option.bind_some, F.control])
       (by simp [row, lone, free]) picks waits ?_ F.stored F.named F.store F.table source choice ?_
       arrives departs rfl emit⟩
     · rw [start]

@@ -11,8 +11,8 @@ use std::path::Path;
 
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, EventKind, FlowGeneratorKind, LinkId, NodeId, NodeKind, RemoteChannel,
-    SimulationImage, validate,
+    Backend, EventKind, FlowGeneratorKind, GeneratorStatus, LinkId, NodeId, NodeKind,
+    RemoteChannel, SimulationImage, validate,
 };
 
 const NOWHERE: u64 = u64::MAX;
@@ -129,6 +129,39 @@ fn channel_rejections_keep_their_messages_and_precedence() {
     );
     assert_eq!(
         first_error(&base, |image| {
+            image.channels.remove(0);
+        }),
+        format!(
+            "link {link:?} can emit RemoteArrival from node {source:?} to node {target:?}, but no \
+             channel is declared"
+        )
+    );
+}
+
+/// A `Stopped` sender may send again: an ACK can shorten the gap of a Swift sender. So its route
+/// needs its channels, although this flow starts after the stop time.
+#[test]
+fn a_stopped_sender_needs_its_channels() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("configs/roce/swift_example.toml");
+    let text = std::fs::read_to_string(path).unwrap();
+    let late = text.replace("initial_delay = 0.0", "initial_delay = 0.01");
+    assert_ne!(late, text);
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("late.toml");
+    std::fs::write(&config, late).unwrap();
+    let image = compile_config(&config).expect("the late flow lowers");
+    validate(&image, Backend::Scalar).expect("the late flow validates");
+    let sender = image.host_states[0].generators[0];
+    assert_eq!(sender.next_emission.status, GeneratorStatus::Stopped);
+
+    let RemoteChannel {
+        source,
+        target,
+        link,
+        ..
+    } = image.channels[0];
+    assert_eq!(
+        first_error(&image, |image| {
             image.channels.remove(0);
         }),
         format!(
