@@ -428,7 +428,15 @@ handler bodies remains open.
      and each flow has two classes below 8. The text of `validate_flows` and
      `validate_packets_and_derive_delays` checks this, and it is not extracted.
      With it `Starts.lining` proves that each class order agrees with its queue.
-   - `ported`: the fact about the link control of each switch port.
+   - `Linking` ([StartPorts.lean](StartPorts.lean)), for a run without HPCC:
+     the ECN policy of each switch port is admitted, its link starts at the LP
+     of the port, no port has telemetry, and each PFC or credit monitor is one
+     of those for which the validator ran its lane check (`validate_owned_service_state`,
+     `validate_pfc` and `validate_credit`, which are not extracted). `away`
+     says that no monitor watches the link of its own port. The lane check
+     does not say this. The table of
+     channels is that of the image. With it `Passed.ported` proves the fact
+     `ported` about each port. A run with HPCC keeps `ported` as a premise.
    - `one` and `placed`: no two senders have one flow, and each sender is at the
      source of its flow (`validate_generators`).
 

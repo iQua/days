@@ -1,6 +1,6 @@
 import Proof.Dispatch.Launch
 import Proof.Dispatch.Mapped
-import Proof.Dispatch.StartLanes
+import Proof.Dispatch.StartPorts
 
 /-! # One run of the shipped driver, ready for its arms
 
@@ -129,8 +129,40 @@ theorem Driven.mapped (o : Driven l.setting selected t)
     exact ⟨f, by change f ∈ l.im.flows.deref.val; rw [slice_val]; exact mf, id, congrArg UScalar.val source⟩
 
 include p start o in
+/-- **Each switch port of the run satisfies `Ported`**, in a run without HPCC. The control
+    channels are those that the validator's lane checks claimed. -/
+theorem Passed.ported (linking : Linking l.im t.channels.controls.owners)
+    (channels : t.channels.channels = l.im.channels.deref) :
+    ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, SwitchReady.Ported l.setting.image l.im r.rest := by
+  have h := p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log)
+  have owned := DispatchProof.Projects.owned h.toProjects p.exact.1 p.exact.2
+  have nodes := o.tabled.nodes
+  have same := o.tabled.links
+  obtain ⟨links, linked, ids, ends, table⟩ := t
+  dsimp only at same linking channels
+  subst same
+  have joined : ∀ k ∈ l.im.links.deref.val, LinkFacts l.d.nodes.val k := by
+    intro k mem
+    obtain ⟨j, low, rfl⟩ := List.getElem_of_mem mem
+    exact links_loop_facts l.d.nodes _ _ 0#usize rfl ends j low (by simp)
+  have declared {id : event.NodeId} (found : ∃ n ∈ l.d.nodes.val, n.id = id) : ∃ n ∈ l.setting.image.nodes, n.id = id.val := by
+    obtain ⟨n, mem, rfl⟩ := found
+    exact ⟨descriptor n, nodes ▸ List.mem_map_of_mem mem, rfl⟩
+  refine start.ported linking (table.facts nodes (p.formed start o).1.1 linked joined)
+    (fun k mem => ⟨declared (joined k mem).source, declared (joined k mem).target⟩) channels p.one fun i low => ?_
+  have inside : i < ((imageAt l.sides l.SPRAY l.fits l.im l.x l.log).stateArena .switch).length := by
+    rw [h.toProjects.arena, List.length_map]; exact lt_of_lt_of_eq low List.length_mapIdx.symm
+  obtain ⟨m, declared', kind, rfl, _⟩ := (owned.2 _ _).mp inside
+  obtain ⟨n, own, rfl⟩ := List.mem_map.mp (show m ∈ l.im.nodes.val.map descriptor from declared')
+  refine ⟨n, own, ?_, rfl⟩
+  cases is : n.kind with
+  | Switch => rfl
+  | Host => simp [descriptor, role, is] at kind
+
+include p start o in
 /-- **`Whole` of the run**: the state that `new` returns has all facts that the arms keep.
-    `ported` is the fact about the link control of the switch ports. -/
+    `ported` is the fact about the link control of the switch ports: `Passed.ported` gives it for
+    a run without HPCC. -/
 theorem Passed.whole (paced : Paced l.im) (flowing : Flowing l.im)
     (ported : ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, l.good r.rest)
     (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y : Y} {final : State}
