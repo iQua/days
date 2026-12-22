@@ -1,6 +1,6 @@
 import Proof.Dispatch.ArrivalLaws
-import Proof.Dispatch.DcqcnData
-import Proof.Dispatch.RoceData
+import Proof.Dispatch.ReceiverLaws
+import Proof.Dispatch.SelectiveArrival
 import Proof.Dispatch.TcpAckArrival
 
 /-! # The packet kinds of `host_remote_arrival` together
@@ -22,69 +22,6 @@ variable {sentBits : SentBits} {HPCC : Bool}
 
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-
-private theorem busy_once {a b : Option event.PayloadId} {l : List Nat} (one : (a.map UScalar.val).toList = l)
-    (two : (b.map UScalar.val).toList = l) : a = b := by
-  subst one
-  cases a <;> cases b <;> simp_all [UScalar.eq_equiv]
-
-private theorem count_once {a b : U64} {n : Nat} (one : a.val = n) (two : b.val = n) : a = b :=
-  UScalar.eq_of_val_eq (one.trans two.symm)
-
-/-- **The state and the event fix the step of DCQCN data.** -/
-theorem dcqcn_once {sent : Sent} {k input a plan plan' timer timer'} (one : dcqcnReplies sent k input a plan timer)
-    (two : dcqcnReplies sent k input a plan' timer') : plan = plan' ∧ timer = timer' := by
-  cases k with
-  | switch => exact one.elim
-  | host =>
-  obtain ⟨p, rs, position, r, r', count, busy, total, next, sourced, wake, out, came, _, has, first, at', many, serves,
-    run, rfl, rfl⟩ := one
-  obtain ⟨p2, rs2, position2, r2, r2', count2, busy2, total2, next2, sourced2, wake2, out2, came2, _, has2, first2,
-    at2, many2, serves2, run2, rfl, rfl⟩ := two
-  obtain rfl := came.once came2
-  obtain rfl := Option.some.inj (has.symm.trans has2)
-  obtain rfl : position = position2 := by simpa using first.symm.trans first2
-  obtain rfl := Option.some.inj (at'.symm.trans at2)
-  obtain rfl := count_once many many2
-  obtain rfl := busy_once serves serves2
-  obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ : out = out2 ∧ r' = r2' ∧ total = total2 ∧ next = next2 ∧ sourced = sourced2 ∧
-      wake = wake2 := by simpa using run.symm.trans run2
-  exact ⟨rfl, rfl⟩
-
-private theorem carries_once {p : RustTime.image.PacketDescriptor} {header : RustTime.image.RoceDataHeader} {ready : Bool}
-    {answer : Option scalar.qp.Feedback} {out out' : Option (RustTime.image.PacketDescriptor × Bool)}
-    (one : Carries p header ready answer out) (two : Carries p header ready answer out') : out = out' := by
-  cases answer with
-  | none => exact one.trans two.symm
-  | some answer =>
-    obtain ⟨r, made, rfl⟩ := one
-    obtain ⟨r2, made2, rfl⟩ := two
-    obtain rfl : r = r2 := by simpa using made.symm.trans made2
-    rfl
-
-/-- **The state and the event fix the step of RoCE data.** -/
-theorem roce_data_once {sent : Sent} {k input a plan plan' timer timer'}
-    (one : roceDataReplies sent k input a plan timer) (two : roceDataReplies sent k input a plan' timer') :
-    plan = plan' ∧ timer = timer' := by
-  cases k with
-  | switch => exact one.elim
-  | host =>
-  obtain ⟨p, header, rs, position, r, r', count, busy, arrival, answer, ready, record, total, next, sourced, wake, out,
-    came, kind, _, has, first, at', many, serves, takes, run, carries, rfl, rfl⟩ := one
-  obtain ⟨p2, header2, rs2, position2, r2, r2', count2, busy2, arrival2, answer2, ready2, record2, total2, next2,
-    sourced2, wake2, out2, came2, kind2, _, has2, first2, at2, many2, serves2, takes2, run2, carries2, rfl, rfl⟩ := two
-  obtain rfl := came.once came2
-  obtain rfl : header = header2 := by simpa using kind.symm.trans kind2
-  obtain rfl := Option.some.inj (has.symm.trans has2)
-  obtain rfl : position = position2 := by simpa using first.symm.trans first2
-  obtain rfl := Option.some.inj (at'.symm.trans at2)
-  obtain rfl := count_once many many2
-  obtain rfl := busy_once serves serves2
-  obtain ⟨rfl, rfl⟩ : arrival = arrival2 ∧ r' = r2' := by simpa using takes.symm.trans takes2
-  obtain ⟨⟨rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl⟩ : (answer = answer2 ∧ ready = ready2 ∧ record = record2) ∧
-      total = total2 ∧ next = next2 ∧ sourced = sourced2 ∧ wake = wake2 := by simpa using run.symm.trans run2
-  obtain rfl := carries_once carries carries2
-  exact ⟨rfl, rfl⟩
 
 /-- The packet kinds of `host_remote_arrival` that have a case. -/
 inductive Kind
@@ -109,7 +46,7 @@ def Kind.takes (HPCC : Bool) : Kind → RustTime.image.PacketDescriptor → Rust
   | .tcpData, p, _ => ∃ header, p.kind = .TcpData header
   | .tcpAck, p, _ => ∃ header, p.kind = .TcpAck header
   | .roceData, p, s => (∃ header, p.kind = .RoceData header) ∧ Unselective s.roce_selective p.flow
-  | .plainFeedback, p, _ => p.kind = .Feedback
+  | .plainFeedback, p, s => Tallied p.kind s.roce_selective
   | .cnp, p, _ => ∃ header, p.kind = .DcqcnCnp header
   | .roceFeedback, p, _ => ∃ header nack, Says p.kind header nack
 
@@ -128,7 +65,7 @@ theorem Kind.takes_once {i j : Kind} {p : RustTime.image.PacketDescriptor} {s : 
        simp at this)
     | (exfalso
        simp only [Kind.takes, Says] at one two
-       grind [PlainKind])
+       grind [PlainKind, Tallied, SelectiveKind])
 
 /-- The step of a kind is about a packet of this kind. -/
 theorem Kind.brings {sent : Sent} {i : Kind} {input : RoleState (family (Role Kept)) .host} {a : Raw} {plan : Plan Kept}
@@ -155,7 +92,7 @@ theorem Kind.once {sent : Sent} (i : Kind) {k input a plan plan' timer timer'} (
     (two : i.replies HPCC sent k input a plan' timer') : plan = plan' ∧ timer = timer' := by
   cases i with
   | plain => exact plain_once one two
-  | dcqcn => exact dcqcn_once one two
+  | dcqcn => exact dcqcn_data_once one two
   | tcpData => exact tcp_data_once one two
   | tcpAck => exact tcp_ack_once one two
   | roceData => exact roce_data_once one two
@@ -214,7 +151,7 @@ def Kind.case (HPCC : Bool) : Kind → Rust → RustTime.image.NodeDescriptor �
   | .tcpData => TcpData
   | .tcpAck => TcpAck
   | .roceData => RoceData
-  | .plainFeedback => PlainFeedback
+  | .plainFeedback => TalliedFeedback
   | .cnp => Cnp
   | .roceFeedback => Feedback
 
@@ -233,7 +170,7 @@ theorem Kind.case_of {i : Kind} {x : Rust} {n : RustTime.image.NodeDescriptor} {
   | tcpData => obtain ⟨header, kind⟩ := takes; exact ⟨e, header, stored, kind⟩
   | tcpAck => obtain ⟨header, kind⟩ := takes; exact ⟨e, header, stored, kind⟩
   | roceData => obtain ⟨⟨header, kind⟩, free⟩ := takes; exact ⟨e, header, s, stored, kind, host, free⟩
-  | plainFeedback => exact ⟨e, stored, takes⟩
+  | plainFeedback => exact ⟨e, s, stored, host, takes⟩
   | cnp => obtain ⟨header, kind⟩ := takes; exact ⟨e, header, stored, kind⟩
   | roceFeedback => obtain ⟨header, nack, kind⟩ := takes; exact ⟨e, header, nack, stored, kind⟩
 

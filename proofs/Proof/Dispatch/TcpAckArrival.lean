@@ -301,7 +301,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
     rw [nodes] at home ⊢
     by_contra not
     exact new_id mem hostKind sync hostX (home.trans owner.symm) (Nat.not_lt.mp not) (issued.held m mem _ (waiting o waits))
-  obtain ⟨s', g2, ps, tm, ready, O⟩ := advanced (sentBits := sentBits) C after real.whole own named still.ledger
+  obtain ⟨s', g2, ps, tm, ready, O⟩ := advanced (sentBits := sentBits) C after real.whole own named still.sent.order
     mine kept low differs stays older brought' kind' route
   have flow2 : g2.flow = g'.flow ∧ (note.request = none → g2 = g') ∧
       Counted s.roce_selective g2 ∧ fixedOf g2 = fixedOf g' ∧
@@ -383,7 +383,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
     rest' sync wf live mem owner rfl role ran' O.leaves empty batch wires rings lone
     (renewed_one C.generator O.sender sel (fixed2.trans fixed1) (fun idle => ?_) (fun _ => counted2) (by rw [shape]; rfl)
       (fun _ _ unsent => ?_) (by rw [shape]))
-    ?_ ?_ (fun {seq rows req r} _ answers => ?_) minted ?_
+    (.logs still one.single hostX (O.logs g t0 C.generator mine kind0 counted1 fixed1)) ?_ ?_ (fun {seq rows req r} _ answers => ?_) minted ?_
   · obtain ⟨idle1, silent⟩ := H.idle counts idle
     exact idle2 silent ▸ idle1
   · obtain ⟨unsent1, silent⟩ := H.unsent counts unsent

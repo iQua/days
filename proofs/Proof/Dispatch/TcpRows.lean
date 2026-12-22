@@ -1,5 +1,5 @@
 import Proof.Dispatch.TcpPlan
-import Proof.Dispatch.TcpCounts
+import Proof.Dispatch.TcpInside
 import Proof.Dispatch.HostChoice
 import Proof.Tcp.Publish
 import Proof.Dispatch.Queues
@@ -216,7 +216,7 @@ structure Moved (sentBits : Model.SentBits) (x y : Rust) (node : image.NodeDescr
     (HostArm.row sentBits t.indices.val y.tcp_sent_segments y.image node.state_slot.val h2).rest
   flag : y.has_selective_roce = x.has_selective_roce
   form : HostArm.tabled y.hosts = HostArm.tabled x.hosts
-  sorted : TcpLedger.Ordered y.tcp_sent_segments.entries
+  logs : TcpLedger.Logs h x.tcp_sent_segments y.tcp_sent_segments ps
   wake : h2.tx_ready_pending = plan.wake
   rest : (HostArm.row sentBits t.indices.val y.tcp_sent_segments y.image node.state_slot.val h2).rest = plan.rest
   waiting : plan.waiting = plan.join.queue.map fun q => ((entries y q).map SwitchArm.resident).map Model.Resident.seen
@@ -277,6 +277,19 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
     p.id.val / nodes'.val < h'.next_payload_seq.val at named
   rw [count] at named
   obtain ⟨aside, sortedY⟩ := P.aside sorted
+  have logs : TcpLedger.Logs h x.tcp_sent_segments sent plan.packets.val := by
+    intro within
+    obtain ⟨s0, e, c0, rto0, kind0, armed, _, _, _, eqG, back, control, valid⟩ := D.shrinks.effect
+    obtain ⟨one', same'⟩ := expired_counted (c := c0) (counted g member) kind0 armed back valid (mode_timeout control)
+    rw [← eqG] at one' same'
+    obtain ⟨t1, kind1, total1⟩ := TcpCounts.same_total same' kind0
+    have old := within position.val g s0 D.sender kind0
+    have new := TcpCounts.plans (l := x.tcp_sent_segments) (flow := g.flow) one' kind1 (total1 ▸ old) (flow ▸ S.chooses)
+      S.prepares
+    rw [total1] at new
+    exact .inr ⟨position.val, g, s0, D.sender, kind0, aside, sortedY,
+      TcpLedger.recorded_within old (fun p mem => new p (by simpa [alloc.vec.Vec.deref] using mem)) P.noted,
+      fun p mem => ⟨TcpLedger.planned_flow planned p mem, new p mem⟩⟩
   have data := planned_data planned p inside
   have queue : h'.queue = h.queue := by rw [eq]
   have busy : h'.in_service = h.in_service := by rw [eq]
@@ -351,7 +364,7 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
       numbered := by simpa using named, grows := by change _ ≤ h'.next_payload_seq.val; omega, join := ?_, order := ?_
       does := .due (o := ⟨h'.generators, h'.next_payload_seq, h'.sourced_packets, TcpLedger.slice (sends h) sent, p,
         plan.timer⟩) (ready := ready) (owner ▸ resends) ?_
-      renewed := ?_, flag := flagY, form := by rw [hostsY, table]; rfl, sorted := ledgerY ▸ sortedY
+      renewed := ?_, flag := flagY, form := by rw [hostsY, table]; rfl, logs := by rw [ledgerY, ← one]; exact logs
       wake := ?_, rest := ?_, waiting := ?_, sent := ⟨rows, batch, wires, all⟩ }⟩
   · -- The other hosts do not send the flow, so they keep their rows.
     unfold HostArm.hosts
@@ -385,7 +398,7 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
     obtain ⟨two, same''⟩ := TcpCounts.prepared one' S.prepares
     have wrote : h'.generators.val = h.generators.val.set position.val g2 := by rw [S.stores, List.set_set]
     refine .sends (fun i g0 at' idle => ?_) (fun _ k inside => ?_) ?_ ?_ rfl ?_
-      (fun i g0 g1 at' now ⟨t, kind⟩ unsent => ?_) stages
+      (fun i g0 g1 at' now ⟨t, kind⟩ unsent => ?_) (.of stages)
     · have ne : position.val ≠ i := by
         rintro rfl
         obtain rfl := Option.some.inj (D.sender.symm.trans at')
@@ -458,7 +471,7 @@ theorem moved {sentBits : Model.SentBits} {x y : Rust} {node : image.NodeDescrip
       { hosts := ?_, states := ?_, same := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, port := ⟨rfl, rfl, rfl⟩
         store := inv, distinct := by simp, absent := by simp, enters := by simp, kept := fun _ _ => rfl
         data := by simp, numbered := by simp, grows := Nat.le_refl _, join := rfl, order := by simp
-        does := .stale ran, renewed := .sends (fun _ g at' idle => ⟨g, at', rfl, idle⟩) id rfl rfl rfl rfl (fun _ _ _ at' now _ unsent => Option.some.inj (at'.symm.trans now) ▸ unsent), flag := rfl, form := rfl, sorted := sorted, wake := rfl, rest := rfl, waiting := rfl
+        does := .stale ran, renewed := .sends (fun _ g at' idle => ⟨g, at', rfl, idle⟩) id rfl rfl rfl rfl (fun _ _ _ at' now _ unsent => Option.some.inj (at'.symm.trans now) ▸ unsent), flag := rfl, form := rfl, logs := fun _ => .inl ⟨rfl, rfl⟩, wake := rfl, rest := rfl, waiting := rfl
         sent := ⟨[], .nil .., rfl, by simp⟩ }⟩
     · obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp here
       exact ((congrArg _ eq.symm).trans (List.set_getElem_self inside)).symm

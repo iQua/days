@@ -300,12 +300,12 @@ theorem place_kept {items items' : Slice Record} (same' : ∀ i : Nat, (items'.v
     rw [ite_eq_right less]; exact run
 
 /-- **The record that was found, rewritten.** The table has the same flows, and a search in it
-    finds a record that the old table has for this flow, with the same counters. -/
+    finds the record that the old table has for this flow, or the new one in place of `s`. -/
 theorem found_before {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId} {s s' : Record} {back}
-    (found : scalar.selective.find_sender_mut sel flow = ok (some s, back)) (kin : Kin s s') :
+    (found : scalar.selective.find_sender_mut sel flow = ok (some s, back)) (keeps : s'.flow = s.flow) :
     recorded (back (some s')) = recorded sel ∧
       (∀ {other o back'}, scalar.selective.find_sender_mut (back (some s')) other = ok (o, back') →
-        ∃ o0 back0, scalar.selective.find_sender_mut sel other = ok (o0, back0) ∧ Option.Rel (fun a b => Kin a b) o0 o) ∧
+        ∃ o0 back0, scalar.selective.find_sender_mut sel other = ok (o0, back0) ∧ Option.Rel (fun a b => a = b ∨ a = s ∧ b = s') o0 o) ∧
       ∃ back', scalar.selective.find_sender_mut (back (some s')) flow = ok (some s', back') := by
   cases sel with
   | none => cases same found
@@ -335,10 +335,10 @@ theorem found_before {sel : Option roce_selective.HostSelectiveRoceState} {flow 
     rw [value]
     by_cases here : position.val = i
     · subst here
-      rw [List.getElem?_set_self inside, at']; exact congrArg some kin.flow
+      rw [List.getElem?_set_self inside, at']; exact congrArg some keeps
     · rw [List.getElem?_set_ne here]
   have entry : ∀ (p : Usize) (t : Record), Slice.index_usize (state.senders.set position s') p = ok t →
-      ∃ t0, Slice.index_usize state.senders p = ok t0 ∧ Kin t0 t := by
+      ∃ t0, Slice.index_usize state.senders p = ok t0 ∧ (t0 = t ∨ t0 = s1 ∧ t = s') := by
     intro p t got
     have now := DispatchProof.Route.slice_at got
     rw [value] at now
@@ -346,9 +346,9 @@ theorem found_before {sel : Option roce_selective.HostSelectiveRoceState} {flow 
     · obtain rfl := UScalar.eq_of_val_eq here
       rw [List.getElem?_set_self inside] at now
       obtain rfl := Option.some.inj now
-      exact ⟨_, read, kin⟩
+      exact ⟨_, read, .inr ⟨rfl, rfl⟩⟩
     · rw [List.getElem?_set_ne here] at now
-      exact ⟨t, by unfold Slice.index_usize; simp [now], rfl, rfl, rfl⟩
+      exact ⟨t, by unfold Slice.index_usize; simp [now], .inl rfl⟩
   refine ⟨?_, ?_, ?_⟩
   · unfold recorded
     simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq, and_true]
@@ -392,7 +392,7 @@ theorem selective_spares {net : image.SimulationImage} {flow : event.FlowId} {pf
   subst own
   obtain ⟨flow', kind', kin, size, token, timed, done⟩ := selective_timeout busy _ late _ rfl
   dsimp only at flow' kind' kin size token timed done
-  obtain ⟨records, before, now⟩ := found_before found kin
+  obtain ⟨records, before, now⟩ := found_before found kin.flow
   rw [← stored] at records before now
   have others : ∀ other, Counted sel other → Counted new.selective other := by
     intro other old
@@ -406,7 +406,9 @@ theorem selective_spares {net : image.SimulationImage} {flow : event.FlowId} {pf
       cases rel with
       | some rel =>
       obtain ⟨total, count, C⟩ := old.2 _ back0 was
-      exact ⟨total, count, by rw [rel.una, rel.high]; exact C⟩
+      rcases rel with rfl | ⟨rfl, rfl⟩
+      · exact ⟨total, count, C⟩
+      · exact ⟨total, count, by rw [kin.una, kin.high]; exact C⟩
   refine ⟨?_, records, others, ?_⟩
   · unfold fixedOf
     rw [kind, kind', flow']

@@ -59,9 +59,9 @@ def Ticked (node : NodeId) (nc stop : U64) (full : Bool) (parent : Event)
       else rec)
 
 /-- The controller is copied only for a full trace. -/
-private theorem pick {S T : Type} (full : Bool) (s : S) (x : T) :
-    (if full then ok (s, some x) else ok (s, none) : Result (S × Option T)) =
-      ok (s, if full then some x else none) := by cases full <;> rfl
+private theorem pick {T : Type} (full : Bool) (x : T) :
+    (if full then ok (some x) else ok none : Result (Option T)) =
+      ok (if full then some x else none) := by cases full <;> rfl
 
 /-- The next tick neither reads nor writes the generator's kind. -/
 private theorem rekind {node : NodeId} {nc stop : U64} {parent : Event} {packet : PacketDescriptor}
@@ -78,17 +78,17 @@ theorem tick_composes (node : NodeId) (nc stop : U64) (full : Bool) (parent : Ev
     (packet : PacketDescriptor) (g : FlowGeneratorState) (d : DcqcnGenerator) (seq sourced : U64)
     (rec : Option dcqcn.DcqcnTransitionRecord) (due : TickDue g d parent)
     (hv : validConfig (cfg d.controller.config) = true)
-    (hs : validState (cfg d.controller.config) (state d.controller) = true)
-    (token : packet.size_bytes.val =
-      min d.rate.packet_size_bytes.val (d.rate.total_bytes.val - g.bytes_emitted.val)) :
+    (hs : validState (cfg d.controller.config) (state d.controller) = true) :
     ∃ res g' seq' sourced' rec',
       scalar.dcqcn.tick node nc stop full parent packet g seq sourced rec =
         ok (res, g', seq', sourced', rec') ∧
       match res with
-      | .Ok (some t) => Ticked node nc stop full parent packet g d seq sourced rec t g' seq' sourced' rec'
+      | .Ok (some t) => SourceProof.Next packet d.rate g ∧
+          Ticked node nc stop full parent packet g d seq sourced rec t g' seq' sourced' rec'
       | .Ok none => False
       | .Err e => e = .GeneratorTimeOverflow packet.flow ∨ e = .PayloadSequenceOverflow node ∨
-          e = .CounterOverflow node := by
+          e = .CounterOverflow node ∨
+          ¬ SourceProof.Next packet d.rate g ∧ e = .InconsistentSourcePacket packet.flow packet.id := by
   obtain ⟨kind, hst, hp, ht⟩ := due
   have ha := valid_alpha hs
   have hbv := sat_val parent.key.time_ns 1#u64
@@ -110,13 +110,24 @@ theorem tick_composes (node : NodeId) (nc stop : U64) (full : Bool) (parent : Ev
     rcases hoa with ⟨-, rfl⟩ | h
     · exact default_eq
     · cases h
+  obtain ⟨passes, refuses⟩ := SourceProof.next_packet_spec packet d.rate g
+  by_cases token : SourceProof.Next packet d.rate g
+  case neg =>
+    unfold scalar.dcqcn.tick
+    simp only [bind_ok, hpend]
+    rcases hst with hs' | hs' <;>
+    simp [kind, hs', SourceProof.status, SourceProof.ne_payload, hp, ht, refuses token, token,
+      core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, core.convert.FromSame]
+  have going : core.result.Result.Insts.CoreOpsTry.branch (core.result.Result.Ok (E := ExecutionError) ()) =
+      ok (.Continue ()) := rfl
   unfold scalar.dcqcn.tick
   simp only [bind_ok, hpend]
   rcases hoa with ⟨rfl, -⟩ | rfl <;>
   rcases hst with hs' | hs' <;>
   simp only [kind, pick, hs', SourceProof.status, uncurry, ne_eq, not_true_eq_false, decide_false, decide_true,
     reduceCtorEq, not_false_eq_true, Bool.false_eq_true, ↓reduceIte, SourceProof.ne_payload, hp, ht,
-    bne_self_eq_false, bind_ok, lift, hmat, hdflt, hscale, htick, Bool.and_false, Bool.false_and,
+    bne_self_eq_false, bind_ok, passes token, going, lift, hmat, hdflt, hscale, htick, Bool.and_false, Bool.false_and,
     Bool.or_false, Bool.false_or]
   all_goals
     obtain ⟨rs, c', hspend, hsv'⟩ := SourceProof.spend_spec node d.rate.credit_quanta tick scale
@@ -147,7 +158,7 @@ theorem tick_composes (node : NodeId) (nc stop : U64) (full : Bool) (parent : Ev
             { d.rate with credit_quanta := c' } scale tick true seq htok
           simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, hsucc, uncurry]
           cases rq with
-          | Err e => simp at hsv2 ⊢; simp [hsv2]
+          | Err e => simp at hsv2 ⊢; rcases hsv2 with h | h | h <;> simp [h]
           | Ok sc =>
             have kind2 : g2.kind = .Dcqcn sent := by
               have same : g2.kind = g1.kind := hsv2.2.2.2.2.2.1
@@ -174,7 +185,7 @@ theorem tick_composes (node : NodeId) (nc stop : U64) (full : Bool) (parent : Ev
               cases full
               · simp only [Bool.false_eq_true, ite_false]
                 refine ⟨_, _, _, _, _, rfl, ?_⟩
-                refine ⟨c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', { g1 with kind := g.kind },
+                refine ⟨token, c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', { g1 with kind := g.kind },
                   { g2 with kind := g.kind }, (by simp only [↓reduceIte]; exact ⟨hf, hn, hr, hfb, trivial, hpk, hby, hso⟩), ?_,
                   c2, ⟨i1, i2, i3⟩, ?_, hc2.trans hc1, hα2, rfl, ?_⟩
                 · exact rekind g.kind hsv2
@@ -182,7 +193,7 @@ theorem tick_composes (node : NodeId) (nc stop : U64) (full : Bool) (parent : Ev
                 · simp
               · simp only [ite_true, scalar.dcqcn_record, bind_ok]
                 refine ⟨_, _, _, _, _, rfl, ?_⟩
-                refine ⟨c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', { g1 with kind := g.kind },
+                refine ⟨token, c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', { g1 with kind := g.kind },
                   { g2 with kind := g.kind }, (by simp only [↓reduceIte]; exact ⟨hf, hn, hr, hfb, trivial, hpk, hby, hso⟩), ?_,
                   c2, ⟨i1, i2, i3⟩, ?_, hc2.trans hc1, hα2, rfl, ?_⟩
                 · exact rekind g.kind hsv2
@@ -194,7 +205,7 @@ theorem tick_composes (node : NodeId) (nc stop : U64) (full : Bool) (parent : Ev
               cases full
               · simp only [Bool.false_eq_true, ite_false]
                 refine ⟨_, _, _, _, _, rfl, ?_⟩
-                refine ⟨c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', { g1 with kind := g.kind },
+                refine ⟨token, c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', { g1 with kind := g.kind },
                   { g2 with kind := g.kind }, (by simp only [↓reduceIte]; exact ⟨hf, hn, hr, hfb, trivial, hpk, hby, hso⟩), ?_,
                   c1, a1, ?_, hc1, hα1, rfl, ?_⟩
                 · exact rekind g.kind hsv2
@@ -202,7 +213,7 @@ theorem tick_composes (node : NodeId) (nc stop : U64) (full : Bool) (parent : Ev
                 · simp
               · simp only [ite_true, scalar.dcqcn_record, bind_ok]
                 refine ⟨_, _, _, _, _, rfl, ?_⟩
-                refine ⟨c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', { g1 with kind := g.kind },
+                refine ⟨token, c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', { g1 with kind := g.kind },
                   { g2 with kind := g.kind }, (by simp only [↓reduceIte]; exact ⟨hf, hn, hr, hfb, trivial, hpk, hby, hso⟩), ?_,
                   c1, a1, ?_, hc1, hα1, rfl, ?_⟩
                 · exact rekind g.kind hsv2
@@ -219,7 +230,7 @@ theorem tick_composes (node : NodeId) (nc stop : U64) (full : Bool) (parent : Ev
         simp only [g0, sent] at hsucc
         simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, hsucc, uncurry]
         cases rq with
-        | Err e => simp at hsv2 ⊢; simp [hsv2]
+        | Err e => simp at hsv2 ⊢; rcases hsv2 with h | h | h <;> simp [h]
         | Ok sc =>
           have kind2 : g2.kind = .Dcqcn sent := hsv2.2.2.2.2.2.1
           simp only [bind_ok, kind2, sent]
@@ -244,14 +255,14 @@ theorem tick_composes (node : NodeId) (nc stop : U64) (full : Bool) (parent : Ev
             cases full
             · simp only [Bool.false_eq_true, ite_false]
               refine ⟨_, _, _, _, _, rfl, ?_⟩
-              refine ⟨c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', g, { g2 with kind := g.kind }, (by simp), ?_,
+              refine ⟨token, c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', g, { g2 with kind := g.kind }, (by simp), ?_,
                 c2, ⟨i1, i2, i3⟩, ?_, hc2.trans hc1, hα2, rfl, ?_⟩
               · exact rekind (g := g0) g.kind hsv2
               · simp [hfz, hcF]
               · simp
             · simp only [ite_true, scalar.dcqcn_record, bind_ok]
               refine ⟨_, _, _, _, _, rfl, ?_⟩
-              refine ⟨c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', g, { g2 with kind := g.kind }, (by simp), ?_,
+              refine ⟨token, c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', g, { g2 with kind := g.kind }, (by simp), ?_,
                 c2, ⟨i1, i2, i3⟩, ?_, hc2.trans hc1, hα2, rfl, ?_⟩
               · exact rekind (g := g0) g.kind hsv2
               · simp [hfz, hcF]
@@ -262,14 +273,14 @@ theorem tick_composes (node : NodeId) (nc stop : U64) (full : Bool) (parent : Ev
             cases full
             · simp only [Bool.false_eq_true, ite_false]
               refine ⟨_, _, _, _, _, rfl, ?_⟩
-              refine ⟨c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', g, { g2 with kind := g.kind }, (by simp), ?_,
+              refine ⟨token, c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', g, { g2 with kind := g.kind }, (by simp), ?_,
                 c1, a1, ?_, hc1, hα1, rfl, ?_⟩
               · exact rekind (g := g0) g.kind hsv2
               · simp [hfz, he1]
               · simp
             · simp only [ite_true, scalar.dcqcn_record, bind_ok]
               refine ⟨_, _, _, _, _, rfl, ?_⟩
-              refine ⟨c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', g, { g2 with kind := g.kind }, (by simp), ?_,
+              refine ⟨token, c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', g, { g2 with kind := g.kind }, (by simp), ?_,
                 c1, a1, ?_, hc1, hα1, rfl, ?_⟩
               · exact rekind (g := g0) g.kind hsv2
               · simp [hfz, he1]

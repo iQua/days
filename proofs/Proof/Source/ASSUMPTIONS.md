@@ -21,14 +21,15 @@ checkpoints and image-API generators.
 - `inject_spec` counts the sourced packet and claims the transmitter
   (`SourceSpec.claims`) for the constant and preloaded arrivals.
 - `rate_refines` runs the extracted rate tick (`scalar::source::rate`, which
-  composes `spend`, `count` and `successor`: `rate_composes`) on a due rate
-  generator whose token is the next packet (`min(size, total - sent)`
-  bytes) and a positive denominator. Its `Ok` result is the specification's
+  composes `next_packet`, `spend`, `count` and `successor`: `rate_composes`)
+  on a due rate generator with a positive denominator. The tick refuses a
+  token that is not the next packet (`min(size, total - sent)` bytes,
+  `next_packet_spec`), so this is not a premise. Its `Ok` result is the specification's
   token-bucket tick (`SourceSpec.Rate.tick`) on the bucket the credit
   represents (`credit / (denominator · 10⁹)` bits, `gain_eq` and `fits_iff`),
   and the next emission `SourceSpec.Rate.after`; it records the typed
   `RateTransitionRecord` of the tick. A stale token returns `None` only when
-  the premise fails. `Err` is an overflow.
+  the premise fails. `Err` is an overflow or that refusal.
 - `rate_guarded` shows that, under the same premises, the shipped tick
   agrees with `LeanGuard.Days.Semantics.Rate.tick`, the quanta tick that
   LeanGuard replays over the rate transition records
@@ -121,6 +122,7 @@ checkpoints and image-API generators.
   `record::sourced` (Q1) are composed by review, as in the other rows.
 - The token's resident descriptor is the image packet the validator read
   or the successor the previous step created (row PS proves the store).
+  Its size needs no assumption: the tick checks it.
 - **LOW, documented.** A rate source whose credit lies within two ticks
   of `u128::MAX` (`credit + 2 · tick > u128::MAX`) is outside
   `rate_refines` and `rate_guarded`: only the `Scheduled`/`Blocked` label

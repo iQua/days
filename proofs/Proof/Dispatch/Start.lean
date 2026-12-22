@@ -111,6 +111,7 @@ structure Starts (im : Image) (mode : scalar.ObservationMode) (x : State) : Prop
   whole : x.local_node = none
   hosts : List.Forall₂ HostCopy im.host_states.val (HostArm.states x.hosts)
   indexed : (HostArm.indices x.hosts).length = (HostArm.states x.hosts).length
+  form : HostArm.Swiftless im → HostArm.tabled x.hosts = true
   switches : List.Forall₂ SwitchCopy im.switch_states.val x.switch_states.val
 
 /-- **One CPU LP's state over `im`**: the role state its descriptor names, at

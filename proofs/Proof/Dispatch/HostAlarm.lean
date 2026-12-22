@@ -295,7 +295,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
           change (packets y p).map _ = _ at there
           rw [same] at there; exact there)
         still := still.set E.net paths E.old E.own renewed E.calm.flag E.calm.form (switches_kept (.inl E.switches))
-          (E.calm.ledger ▸ still.ledger)
+          (E.calm.ledger ▸ still.sent)
         chosen := fun p w chose there => by
           obtain ⟨t, there⟩ := Option.ne_none_iff_exists'.mp there
           obtain ⟨e, there, _⟩ := Option.map_eq_some_iff.mp there
