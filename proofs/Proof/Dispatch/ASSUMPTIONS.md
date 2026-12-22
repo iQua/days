@@ -470,6 +470,20 @@ nine handler bodies for a run without HPCC, spraying and Swift
    collective. `Staging.staffed` has the premise `tcpless`: no stage has a TCP
    sender. The validator accepts such stages, so this limits the runs.
 
+   **Three conditions on the image that the validator does not check.** Each
+   needs an image that was edited by hand. The counts are for the 164
+   configurations that compile and for 3,755 checkpoints of their runs.
+
+   - No PFC or credit monitor of a switch port watches a link that starts at
+     the LP of this port (`Linking.away`). 0 of 29,955 monitors do.
+   - No TCP sender with the status `Scheduled` has data in flight. The id of
+     its last attempt is then not needed (`TcpIssued.Drawn.last`). 0 of 728,952
+     have.
+   - A data or feedback packet of the image that is in no queue, in no service
+     and in no event (other than a retransmission timeout) belongs to a flow
+     whose sender is not `Finished` (`Walks.given`). Then the validator walked
+     the routes of the flow. 0 of 1,884,987 such packets break this.
+
    `Starts.tokens` has the premise `plain`: in a run without HPCC and Swift
    each timer token of the image is a RoCE one, because its sender owns it.
 
