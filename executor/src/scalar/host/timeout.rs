@@ -58,13 +58,7 @@ impl TransitionState<'_> {
             return self.host_hpcc_timeout(node, event, children);
         }
         let Some((flow, sequence, transition)) = timed_out else {
-            // Eager removal leaves only imported timer identities eligible for lazy retirement.
-            #[cfg(debug_assertions)]
-            debug_assert!(
-                self.imported_timeout(event),
-                "superseded retransmission timeout {:?} survived its disarm transition",
-                event.key
-            );
+            self.retire_stale_timeout(event);
             return Ok(());
         };
         if self.observation_mode == ObservationMode::Full {
@@ -81,6 +75,15 @@ impl TransitionState<'_> {
             },
         )?;
         self.install_tcp_attempts::<SPRAY>(node, event, plan, children)
+    }
+
+    /// A timeout that finds no armed timer does nothing. Disarming a live timer removes its event
+    /// in the same transition, so only an imported event can arrive here.
+    fn retire_stale_timeout(&self, event: Event) {
+        debug_assert!(
+            imported(&self.image.initial_events, event),
+            "a superseded retransmission timeout survived its disarm transition"
+        );
     }
 
     /// A RoCE queue pair's retransmission timeout: Go-back-N rewinds to
@@ -119,7 +122,7 @@ impl TransitionState<'_> {
                 // event in the same transition.
                 #[cfg(debug_assertions)]
                 debug_assert!(
-                    self.imported_timeout(event),
+                    imported(&self.image.initial_events, event),
                     "superseded RoCE retransmission timeout {:?} survived its disarm transition",
                     event.key
                 );
@@ -164,48 +167,60 @@ impl TransitionState<'_> {
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
+        if !self.hpcc_expire(node, event, children)? {
+            self.retire_stale_timeout(event);
+        }
+        Ok(())
+    }
+
+    /// The timeout in its host's own state. Returns whether the timer was armed.
+    #[inline(always)]
+    fn hpcc_expire(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<bool, ExecutionError> {
         let flow = self.packet(event.payload)?.flow;
         let now = event.key.time_ns;
         let stop_time_ns = self.image.stop_time_ns;
-        let flow_priority = image_flow_priority(self.image, flow)?;
-        let (timer_ns, tick_ns) = {
-            let (mut state, index) = self.host_parts_mut(node)?;
-            let position = index
-                .first_generator(flow)
-                .ok_or(ExecutionError::UnknownGenerator {
-                    node: node.id,
-                    flow,
-                })?;
-            let generator = &mut state.generators[position];
-            let FlowGeneratorKind::Hpcc(mut sender) = generator.kind else {
-                return Err(ExecutionError::UnknownGenerator {
-                    node: node.id,
-                    flow,
-                });
-            };
-            if !hpcc::live_timeout(generator, &sender, event) {
-                #[cfg(debug_assertions)]
-                debug_assert!(
-                    self.imported_timeout(event),
-                    "superseded HPCC retransmission timeout {:?} survived its disarm transition",
-                    event.key
-                );
-                return Ok(());
-            }
-            let (deadline, tick_ns) =
-                hpcc::timeout(generator, &mut sender, flow, now, stop_time_ns)?;
-            let keep_parked = !sender.pacer_armed
-                && !matches!(generator.next_emission.status, GeneratorStatus::Stopped)
-                && sender.next_psn < sender.pacer.total_bytes
-                && sender.snd_una < sender.pacer.total_bytes;
-            if !keep_parked {
-                if let Some(pfc) = state.pfc.as_deref_mut() {
-                    pfc.pause_parked[usize::from(flow_priority)].remove(&position);
-                }
-            }
-            (Some(deadline), tick_ns)
+        let class = image_flow_priority(self.image, flow)?;
+        let unknown = ExecutionError::UnknownGenerator {
+            node: node.id,
+            flow,
         };
-        self.emit_roce_timers(node, event, event.payload, tick_ns, timer_ns, children)
+        let (position, state) = match self.flow_source_mut(node, flow) {
+            Ok(Some(source)) => source,
+            Ok(None) => return Err(unknown),
+            Err(error) => return Err(error),
+        };
+        let generator = state.generator;
+        let FlowGeneratorKind::Hpcc(mut sender) = generator.kind else {
+            return Err(unknown);
+        };
+        if !hpcc::live_timeout(generator, &sender, event) {
+            return Ok(false);
+        }
+        let (deadline, tick_ns) = hpcc::timeout(generator, &mut sender, flow, now, stop_time_ns)?;
+        let keep_parked = !sender.pacer_armed
+            && !matches!(generator.next_emission.status, GeneratorStatus::Stopped)
+            && sender.next_psn < sender.pacer.total_bytes
+            && sender.snd_una < sender.pacer.total_bytes;
+        if !keep_parked {
+            if let Some(pfc) = state.pfc {
+                pfc.pause_parked[usize::from(class)].remove(&position);
+            }
+        }
+        qp::timers(
+            node.id,
+            event,
+            event.payload,
+            tick_ns,
+            Some(deadline),
+            state.port.next_origin_seq,
+            children,
+        )?;
+        Ok(true)
     }
 
     #[cold]
@@ -261,7 +276,7 @@ impl TransitionState<'_> {
             else {
                 #[cfg(debug_assertions)]
                 debug_assert!(
-                    self.imported_timeout(event),
+                    imported(&self.image.initial_events, event),
                     "superseded selective RoCE retransmission timeout {:?} survived its disarm transition",
                     event.key
                 );
@@ -297,59 +312,84 @@ impl TransitionState<'_> {
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
+        let mut record = None;
+        if !self.swift_expire(node, event, &mut record, children)? {
+            self.retire_stale_timeout(event);
+        }
+        if let Some(record) = record {
+            self.mechanism_transitions.push(record);
+        }
+        Ok(())
+    }
+
+    /// The timeout in its host's own state. Returns whether the timer was armed.
+    #[inline(always)]
+    fn swift_expire(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        record: &mut Option<crate::MechanismTransitionRecord>,
+        children: &mut Vec<Event>,
+    ) -> Result<bool, ExecutionError> {
         let flow = self.packet(event.payload)?.flow;
         let stop_time_ns = self.image.stop_time_ns;
         let full = self.observation_mode == ObservationMode::Full;
-        let out = {
-            let (mut state, index) = self.host_parts_mut(node)?;
-            let position = index
-                .first_generator(flow)
-                .ok_or(ExecutionError::UnknownGenerator {
-                    node: node.id,
-                    flow,
-                })?;
-            let generator = &mut state.generators[position];
-            let FlowGeneratorKind::Swift(mut sender) = generator.kind else {
-                return Err(ExecutionError::UnknownGenerator {
-                    node: node.id,
-                    flow,
-                });
-            };
-            if sender.rto_ns == 0
-                || sender.snd_una >= generator.bytes_emitted
-                || sender.rto_deadline_ns != event.key.time_ns
-                || sender.pacing_timer_payload != event.payload
-            {
-                #[cfg(debug_assertions)]
-                debug_assert!(
-                    self.imported_timeout(event),
-                    "superseded Swift retransmission timeout {:?} survived its disarm transition",
-                    event.key
-                );
-                return Ok(());
-            }
-            swift::timeout(
-                node.id,
-                event,
-                flow,
-                stop_time_ns,
-                full,
-                generator,
-                &mut sender,
-            )?
+        let unknown = ExecutionError::UnknownGenerator {
+            node: node.id,
+            flow,
         };
-        if full {
-            if let Some(record) = out.record {
-                self.mechanism_transitions.push(record);
-            }
+        let state = match self.flow_source_mut(node, flow) {
+            Ok(Some((_, state))) => state,
+            Ok(None) => return Err(unknown),
+            Err(error) => return Err(error),
+        };
+        let generator = state.generator;
+        let FlowGeneratorKind::Swift(mut sender) = generator.kind else {
+            return Err(unknown);
+        };
+        if !crate::swift::live_timeout(&sender, generator.bytes_emitted, event.key.time_ns)
+            || sender.pacing_timer_payload != event.payload
+        {
+            return Ok(false);
         }
-        self.emit_roce_timers(
-            node,
+        let out = swift::timeout(
+            node.id,
+            event,
+            flow,
+            stop_time_ns,
+            full,
+            generator,
+            &mut sender,
+        )?;
+        *record = out.record;
+        qp::timers(
+            node.id,
             event,
             event.payload,
             out.pace_timer_ns,
             Some(out.new_rto_ns),
+            state.port.next_origin_seq,
             children,
-        )
+        )?;
+        Ok(true)
     }
+}
+
+/// Whether `event` is an imported timeout. One can become the canonical owner on rearm. In that
+/// case the later, newly emitted event inherits the import's residue status.
+fn imported(initial: &[Event], event: Event) -> bool {
+    let mut i = 0;
+    while i < initial.len() {
+        let candidate = initial[i];
+        if candidate.kind == EventKind::RetransmissionTimeout
+            && candidate.target == event.target
+            && candidate.payload == event.payload
+            && candidate.key.time_ns == event.key.time_ns
+            && candidate.key <= event.key
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
