@@ -875,7 +875,7 @@ fn validate_passes(
     // The image is immutable. Derive the executable residents once, in packet
     // order, and reuse the slice through the last capacity check that needs it.
     let resident_packets = executable_resident_packets(image, &flow_index);
-    let derived_delays = validate_packets_and_derive_delays(image, &flow_index, &resident_packets)?;
+    let derived_delays = validate_packets_and_derive_delays(image, &flow_index)?;
     validate_tcp_segment_ledger(image)?;
     validate_owned_service_state(image, &flow_index, backend)?;
     let (mut out_of_band_channels, pfc_ingresses, credit_ingresses) =
@@ -1232,7 +1232,7 @@ impl pfc::forecast::Transport for TransportFrames<'_> {
         self.cnp.contains(&id)
     }
     fn resident_roce(&self, id: crate::FlowId) -> bool {
-        resident_roce_data(self.image, self.index, id)
+        resident_data(self.image, self.index, id)
     }
     fn reply_size(&self, flow: &FlowDescriptor) -> u64 {
         roce_feedback_max_bytes(self.image, flow)
@@ -5149,12 +5149,7 @@ fn least_packet_bytes(bytes: u64, size: u64) -> u64 {
 fn validate_packets_and_derive_delays(
     image: &SimulationImage,
     flow_index: &FlowIndex,
-    resident_packets: &[&crate::PacketDescriptor],
 ) -> Result<DerivedChannelDelays, ValidationError> {
-    // A CE packet already admitted into the image can still create its CNP after the source has
-    // finished producing data.  Its reverse path is therefore live independently of generator
-    // status, just as an in-flight TCP data packet keeps its ACK path live.
-    let live_dcqcn_cnp_flows = live_cnp_flows(image, flow_index, resident_packets);
     let mut derived = DerivedChannelDelays {
         possible: BTreeMap::new(),
         required: BTreeSet::new(),
@@ -5318,7 +5313,9 @@ fn validate_packets_and_derive_delays(
     for state in &image.host_states {
         for generator in staged_generators(state) {
             let flow = flow(image, generator.flow).expect("generator validation established flow");
-            // Only a finished sender stays silent. Feedback can restart a stopped one.
+            // Only a finished sender stays silent. Feedback can restart a stopped one. The reply
+            // channels are required as long as the image has any data of the flow, also data that
+            // can no longer cause a reply: the proofs know only which packets the image has.
             let generator_can_emit = generator.next_emission.status != GeneratorStatus::Finished;
             let (packet_size_bytes, route, terminal) = match generator.kind {
                 FlowGeneratorKind::Constant(constant) => (
@@ -5328,7 +5325,7 @@ fn validate_packets_and_derive_delays(
                 ),
                 FlowGeneratorKind::Tcp(tcp) => {
                     let ack_can_be_emitted =
-                        generator_can_emit || live_tcp_data(image, flow_index, flow.id);
+                        generator_can_emit || resident_data(image, flow_index, flow.id);
                     derived.note_route(
                         image,
                         (&flow.reverse_route, flow.source),
@@ -5351,7 +5348,7 @@ fn validate_packets_and_derive_delays(
                 }
                 FlowGeneratorKind::Dcqcn(dcqcn) => {
                     let cnp_can_be_emitted =
-                        generator_can_emit || live_dcqcn_cnp_flows.contains(&flow.id);
+                        generator_can_emit || resident_data(image, flow_index, flow.id);
                     derived.note_route(
                         image,
                         (&flow.reverse_route, flow.source),
@@ -5374,7 +5371,7 @@ fn validate_packets_and_derive_delays(
                 FlowGeneratorKind::Roce(roce) => {
                     let feedback_can_be_emitted = generator_can_emit
                         || roce.snd_una < generator.bytes_emitted
-                        || resident_roce_data(image, flow_index, flow.id);
+                        || resident_data(image, flow_index, flow.id);
                     let feedback_size = roce_feedback_max_bytes(image, flow);
                     derived.note_route(
                         image,
@@ -5392,7 +5389,7 @@ fn validate_packets_and_derive_delays(
                 FlowGeneratorKind::Swift(swift) => {
                     let feedback_can_be_emitted = generator_can_emit
                         || swift.snd_una < generator.bytes_emitted
-                        || resident_roce_data(image, flow_index, flow.id);
+                        || resident_data(image, flow_index, flow.id);
                     let feedback_size = roce_feedback_max_bytes(image, flow);
                     derived.note_route(
                         image,
@@ -5410,7 +5407,7 @@ fn validate_packets_and_derive_delays(
                 FlowGeneratorKind::Hpcc(hpcc_gen) => {
                     let feedback_can_be_emitted = generator_can_emit
                         || hpcc_gen.snd_una < generator.bytes_emitted
-                        || resident_roce_data(image, flow_index, flow.id);
+                        || resident_data(image, flow_index, flow.id);
                     let feedback_size = roce_feedback_max_bytes(image, flow);
                     derived.note_route(
                         image,
@@ -6082,7 +6079,7 @@ fn drr_generator_frames(
             roce_future_data_max_bytes(roce),
             if active
                 || roce.snd_una < generator.bytes_emitted
-                || resident_roce_data(image, flow_index, flow.id)
+                || resident_data(image, flow_index, flow.id)
             {
                 roce_feedback_max_bytes(image, flow)
             } else {
@@ -6093,7 +6090,7 @@ fn drr_generator_frames(
             swift_future_data_max_bytes(swift),
             if active
                 || swift.snd_una < generator.bytes_emitted
-                || resident_roce_data(image, flow_index, flow.id)
+                || resident_data(image, flow_index, flow.id)
             {
                 roce_feedback_max_bytes(image, flow)
             } else {
@@ -6104,7 +6101,7 @@ fn drr_generator_frames(
             hpcc_future_data_max_bytes(hpcc_gen),
             if active
                 || hpcc_gen.snd_una < generator.bytes_emitted
-                || resident_roce_data(image, flow_index, flow.id)
+                || resident_data(image, flow_index, flow.id)
             {
                 roce_feedback_max_bytes(image, flow)
             } else {
@@ -7257,15 +7254,13 @@ fn swift_receiver<'a>(
         .map(|index| &swift.receivers[index])
 }
 
-// A completed sender can still have retransmissions on the wire. Their
-// ACKs need the same reverse channels, DRR allowance and PFC headroom.
-fn resident_roce_data(image: &SimulationImage, index: &FlowIndex, flow: crate::FlowId) -> bool {
-    index.packets_for_flow(image, flow).any(|packet| {
-        matches!(
-            packet.kind,
-            PacketKind::RoceData(_) | PacketKind::SwiftData(_) | PacketKind::HpccData(_)
-        )
-    })
+// A completed sender can still have data on the wire. Its replies need the
+// same reverse channels, and for a queue pair the same DRR allowance and
+// PFC headroom.
+fn resident_data(image: &SimulationImage, index: &FlowIndex, flow: crate::FlowId) -> bool {
+    index
+        .packets_for_flow(image, flow)
+        .any(|packet| packet.kind.is_data())
 }
 
 /// The largest feedback packet of a RoCE or Swift flow: an ACK or NACK (no CNP).

@@ -4574,6 +4574,22 @@ fn fully_sent_unacknowledged_tcp_requires_its_reverse_ack_channel() {
         .expect("quiescent completed TCP does not require dormant channels for Scalar");
     validate(&quiescent_without_channels, Backend::Cpu { workers: 2 })
         .expect("quiescent completed TCP does not require dormant channels for CPU");
+    // Any data of the flow requires them, also a segment that waits nowhere.
+    let segment = *checkpoint
+        .initial_packets
+        .iter()
+        .find(|packet| packet.kind.is_data())
+        .expect("the boundary has an unacknowledged segment");
+    quiescent_without_channels.initial_packets.push(segment);
+    quiescent_without_channels
+        .initial_packets
+        .sort_by_key(|packet| packet.id);
+    let expected = "link LinkId(1) can emit RemoteArrival from node NodeId(1) to node NodeId(0), but no channel is declared";
+    for backend in [Backend::Scalar, Backend::Cpu { workers: 2 }] {
+        let error = validate(&quiescent_without_channels, backend)
+            .expect_err("resident TCP data requires the reverse ACK channel");
+        assert_eq!(error.to_string(), expected);
+    }
 
     let mut missing_reverse = checkpoint;
     missing_reverse
