@@ -91,6 +91,9 @@ imports = [
   "Proof.Dispatch.PauseArrival",
   "Proof.Dispatch.PauseLaws",
   "Proof.Dispatch.StageProgress",
+  "Proof.Dispatch.StageCauses",
+  "Proof.Dispatch.StageRelease",
+  "Proof.Dispatch.Releases",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -728,4 +731,8 @@ results = [
   "DispatchProof.HostArm.pushed",
   "DispatchProof.HostArm.finish_traced",
   "DispatchProof.HostArm.noted",
+  "DispatchProof.HostArm.cause_taken",
+  "DispatchProof.HostArm.Openings.once",
+  "DispatchProof.HostArm.launched",
+  "DispatchProof.HostArm.Openings.kept",
 ]
