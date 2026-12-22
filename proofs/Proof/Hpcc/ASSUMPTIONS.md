@@ -48,6 +48,9 @@ their producer.
   record the explicit premise `noHpcc` (`∀ g ∈ generators, ∀ h, g.kind ≠ .Hpcc h`).
   HPCC host-link PFC and credit coexistence is tested across Scalar, CPU, Metal, and
   CUDA in `tests/hpcc.rs` and `tests/hpcc_device.rs`.
+- **Selective recovery (R25).** HPCC is specified over Go-Back-N. The compiler refuses a queue
+  pair that combines HPCC with `recovery = "selective"`, and `validate_hpcc_state` refuses an
+  image that holds both. These two refusals are tested in `tests/hpcc.rs`, not proved.
 - **Out of scope.** Composing local host and switch steps into a full run, event
   delivery, and progress belong to D1. Metal (`metal_kernels.metal` + `device_hpcc.rs`)
   and CUDA (`cuda_kernels.cu` + `device_hpcc.rs`) device kernels are verified by the
