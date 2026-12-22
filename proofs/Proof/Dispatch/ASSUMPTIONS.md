@@ -229,14 +229,38 @@ handler bodies remains open.
    reservations, link rates and endpoints, channel bounds, endpoints
    and links, and initial marks. Their validators take the whole
    `SimulationImage` or need the production state family.
-   Mapping the rest of Rust validation, and the arena and cursors of
-   `TransitionState::new` (Scalar, `local_node = None`, cloned host and
-   switch tables), to those inputs remains open: `TransitionState` has
-   no extracted projection. On a `Decoded` view the initial cursor
-   follows from the arena and `OriginsStored` (`Decoded.initial`), so
-   only the arena remains for `new`. `OriginsStored` is owed by the
-   production image projection: the image's initial cursors must be
-   those of its stored tables.
+   Mapping the rest of Rust validation to those inputs remains open.
+
+   **The initial engine state.** [Start.lean](Start.lean) states what the
+   two constructors return, on the image alone.
+   [Started.lean](Started.lean) proves it for the extracted
+   `TransitionState::new` (`new_starts`) and `new_local`
+   (`new_local_starts`), for every successful return: the image's own
+   role states, one fresh packet for each imported descriptor with one
+   transmission in progress per port that sends it, no held timer, and no
+   observation. [Genesis.lean](Genesis.lean) projects the image
+   (`Projects`) and proves that the arena of the returned state is the
+   model image's, that each LP's stored cursor is the image's
+   (`OriginsStored`), and that the state satisfies `Real`.
+   `production_new` is `production_decoded` without its premises on the
+   initial engine state. It assumes:
+
+   - `Projects`: the model image has the Rust image's nodes, arena and
+     cursors, read from the image's own tables.
+   - `OneQueue`: each switch LP has one queue. Lowered images do. Validation
+     admits a hand-built LP without a queue, which the theorem excludes.
+   - At most `2^30` initial packets and `2^30` placed payloads, the size up
+     to which the packet store is proved.
+   - `Sound`, `OnCourse` and `Ticking` for the prepared machine, and `good`
+     for the switch queues. These are facts of the image.
+   - `HostDecoding`: the host rows read the fields `hostRow` names, and the
+     rest does not depend on a queue's wrap point.
+
+   The byte counters, class orders, stage indices, spraying state and TCP
+   ledger that `new` derives belong to the private state. The theorem carries
+   the first three as they are and says nothing about their contents. For
+   `new_local`, the packets that `build_owned_lps` (`cpu.rs`) hands each LP
+   are an input.
 3. `Implements` is a local contract for an eligible minimum, its
    actual role, selected node and readable slot. `implements_of_handles`
    reduces it to `Handles` and the reviewed `TimerBuffer` contract for
@@ -296,9 +320,10 @@ handler bodies remains open.
      It is one premise with one name for all nine arms.
      `dispatch_selected` calls every arm, so it extracts only when all
      nine do. The premise goes away then.
-   - `Inv` in the initial state. One queue per switch LP is an admission
-     check. Scalar also runs unvalidated images with several queues per
-     switch, which this theorem does not cover.
+   - `Inv` in the initial state. `production_new` supplies its part `Real`
+     from `TransitionState::new` and one queue per switch LP. Scalar also
+     runs unvalidated images with several queues per switch, which this
+     theorem does not cover.
    - `quiet` (a wake carries no mark), `agree` (the host decoding reads
      only the host store and the TCP ledger) and the static image facts.
 
@@ -362,6 +387,14 @@ waits, and the wake names packet 10. The executor test
 run. Every outcome that the body admits is the observed one. The two
 files repeat the numbers by hand.
 
+The ignored `start_witness` test takes a checkpoint of a Full Scalar run
+of `tcp_loss_k4.toml` at 1,300 ns, checks that a run from it which stops
+before its first event returns the same role states, and passes its
+packets, placements, queues and cursors to `tests/CheckStart.lean`. That
+program runs the extracted `TransitionState::new` on them, applies
+`new_starts` to the result, and compares the packet table with the one the
+test derives. The generators, links and flows are left out.
+
 [Witness.lean](Witness.lean) uses the executor's projected RoCE ACK
 case. It instantiates a nonempty loop with list-backed container
 contracts, the probe transition and a checked timeout emission. The
@@ -401,3 +434,6 @@ witness uses the list implementation of the container contracts.
 `./proofs/mutate-fel.sh scatter` reverses the scatter destination test.
 `./proofs/mutate-dispatch.sh` excludes the exact stop timestamp and
 checks that the freshly extracted guard fails its refinement theorem.
+Two of its mutants change the constructors: one imports the TCP
+segments that no wire carries, and one gives a CPU switch LP the state in
+slot zero.

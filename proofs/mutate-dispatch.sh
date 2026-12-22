@@ -12,3 +12,11 @@ mutate local-slot executor/src/scalar.rs Local.local_slot_self \
 mutate header-order executor/src/validate/structure.rs Admitted.header_facts \
   '    if index > 0 && current.key <= events[index - 1].key {' \
   '    if index > 0 && current.key < events[index - 1].key {' ''
+# A run must start with the TCP segments that are on a wire.
+mutate wire-segments executor/src/scalar.rs Started.import_loop \
+  '        if !matches!(packet.kind, PacketKind::TcpData(_)) || live.contains_key(&packet.id) {' \
+  '        if !matches!(packet.kind, PacketKind::TcpData(_)) || !live.contains_key(&packet.id) {' ''
+# A CPU LP must hold the switch state its own descriptor names.
+mutate local-switch executor/src/scalar.rs Started.new_local_starts \
+  '                state.switch_states = vec![network.switch_states[slot].clone()];' \
+  '                state.switch_states = vec![network.switch_states[0].clone()];' ''

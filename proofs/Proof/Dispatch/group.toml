@@ -21,9 +21,11 @@ imports = [
   "Proof.Dispatch.SwitchArmWitness",
   "Proof.Dispatch.Sound",
   "Proof.Dispatch.Course",
+  "Proof.Dispatch.Genesis",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
+  { test = "start_witness", expect = ["PASS start witness: 28 of 32 packets, 12 in transmission, 80 switch and 16 host states"] },
 ]
 
 results = [
@@ -281,4 +283,17 @@ results = [
   "DispatchProof.Travels.sends",
   "DispatchProof.Model.Completes.keeps",
   "DispatchProof.Model.Completes.travels",
+  "DispatchProof.Cloned.host",
+  "DispatchProof.Cloned.queue",
+  "DispatchProof.Start.wire_payloads",
+  "DispatchProof.Start.import_table",
+  "DispatchProof.Start.enter_table",
+  "DispatchProof.Start.derived",
+  "DispatchProof.Start.new_starts",
+  "DispatchProof.Start.new_local_starts",
+  "DispatchProof.Start.Starts.arena",
+  "DispatchProof.Start.Starts.range",
+  "DispatchProof.Start.Starts.real",
+  "DispatchProof.Start.Projects.origins",
+  "DispatchProof.Start.production_new",
 ]
