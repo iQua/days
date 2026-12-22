@@ -1,5 +1,5 @@
 import Proof.Dispatch.HostFirst
-import Proof.Dispatch.TcpCounts
+import Proof.Dispatch.TcpInside
 
 /-! # The arm of `host_packet_arrival`
 
@@ -252,10 +252,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
       Call d image fix.marks (reads false net fits payloads).timers x y s n .HostPacketArrival a old out →
       ∀ p t, (reads (H := Kept) false net fits payloads).identity y p = some t →
         ¬Below image (reads (H := Kept) false net fits payloads).counter s p → fix.identity p = some t)
-    (sized : ∀ {x y s n a old out}, reached x s →
-      Call d image fix.marks (reads false net fits payloads).timers x y s n .HostPacketArrival a old out →
-      ∀ p t, (reads (H := Kept) false net fits payloads).identity y p = some t →
-        ¬Below image (reads (H := Kept) false net fits payloads).counter s p → fits t)
+    (sized : ∀ t, Edges.Fits net t → fits t)
     (run : InRun d image (reads false net fits payloads) course fix .HostPacketArrival
       (Queues image (Injects brings fix.marks fix.carried)) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (SwitchArm.Inv sentBits image (hosts sentBits) good course payloads reached)))
@@ -395,14 +392,15 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
   have entryO : ∀ p, p ∉ b.ids → p ≠ a.payload.val → packets shown p = packets x p := by
     intro p old ne
     rw [E.kept _ old]; simp [StoreSpec.Map.put, ne]
-  have segments : Segments net shown.tcp_sent_segments := .logs still single stateAt (E.logs
+  have logs := E.logs
     (fun _ _ g inside flow u tcp => by
       obtain ⟨i, here⟩ := List.mem_iff_getElem?.mp inside
       obtain ⟨s, inS, g₀, inG, eq, _⟩ := Edges.source still sendersAt here
       obtain ⟨u₀, tcp₀, _⟩ := TcpCounts.same_total eq tcp
       exact full _ (run.fits there a.payload.val (factsOf e.descriptor) (by simp [reads, came.stored])) came.data s inS g₀ inG
         ((congrArg Prod.fst eq).trans flow) ⟨u₀, tcp₀⟩)
-    (still.counted.row (bits := sentBits) oldR))
+    (still.counted.row (bits := sentBits) oldR)
+  have segments : Segments net shown.tcp_sent_segments := .logs still single stateAt logs
   -- A source that is finished makes nothing, so it stays.
   have renewed : Renewed R.rest (rowTo sentBits x shown slotU.val hN).rest := by
     obtain ⟨selective, receivers, stages, fixed', counted⟩ := (E.sources sentBits).renewed
@@ -516,7 +514,20 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     · exact .inl (by unfold content; rw [entryO p old eq])
   case fit =>
     intro p inside f at'
-    exact sized there called p _ (by simp [reads, at']) (unissued p inside)
+    refine sized _ ?_
+    rcases List.mem_append.mp inside with new | new
+    · obtain ⟨q, drawn, rfl⟩ := List.mem_map.mp new
+      have is := E.fresh q drawn
+      rw [at'] at is
+      obtain rfl := Option.some.inj is
+      exact Segments.fits still single stateAt logs _ drawn
+    · obtain ⟨_, g, _, _, _, _, _, _, _, _, found, generator, step, flow, is⟩ := E.later p new
+      rw [at'] at is
+      obtain rfl := Option.some.inj is
+      refine Edges.fits_data still single sendersAt generator ?_ (flow.trans (indexed found generator).symm) (Edges.constant_new step)
+      unfold Idle
+      rw [(Arrival.minted step).2.2]
+      simp
   case queued =>
     intro p inside
     obtain ⟨f, at', data⟩ : ∃ f, packets shown p = some f ∧ kindOf f.descriptor.kind = .data := by

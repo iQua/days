@@ -223,10 +223,10 @@ handler bodies remains open.
   `Still` says that the flag `has_selective_roce` tells whether the image has a
   selective record, and that a sender with status `Finished` has all its data
   acknowledged (`Counted`). So the timeout of a finished sender is stale
-  (`anyQp_live`), and finished senders stay finished. `spares` is one more
-  premise, about the four handlers only: a live timeout keeps the fixed parts
-  of the sender and the counters of every sender of the host. It is not proved
-  yet. `timeouts_lawful` gives what F1 to F5 ask of the four arms.
+  (`anyQp_live`), and finished senders stay finished. A live
+  timeout keeps the fixed parts of the sender and the counters of every sender
+  of the host (`any_spares`, [PairSpares.lean](PairSpares.lean); selective
+  repeat is in [SelectiveSpares.lean](SelectiveSpares.lean)). `timeouts_lawful` gives what F1 to F5 ask of the four arms.
   `host_timeouts` ([TcpTimeoutArm.lean](TcpTimeoutArm.lean)) covers RoCE and
   TCP timers in one run, stale or due, through the same dispatcher. A due TCP
   timer sends the oldest unacknowledged segment again, puts it into the host's
@@ -997,7 +997,10 @@ handler bodies remains open.
    - `Returns`, for the kinds with an answer and for TCP acknowledgments: three facts about the image. The node
      tables have the same length, each node id is a position in the table,
      and a feedback packet starts at the declared target of its flow.
-   - `sized`, for the same kinds: a packet with a new id `fits`.
+   - `sized`, for the kinds with an answer: a packet with a new id `fits`.
+     For TCP acknowledgments, and for the TCP timeout, `sized` is only about
+     the image: what meets `Edges.Fits` also `fits`. `Segments.fits` in
+     [TcpInside.lean](TcpInside.lean) gives `Edges.Fits` for each new segment.
    - `roce_data_spec` needs a valid receiver before the call
      (`validReceiverState`). The run does not supply this yet.
 
@@ -1046,9 +1049,9 @@ handler bodies remains open.
    - `starts`: the courses of two data packets of one flow start at the same
      LP. The static rule for courses in [Wired.lean](Wired.lean) will prove it: a course of data
      starts at the source of its flow.
-   - `sized`: a packet with a new id `fits`. It follows from the proved
-     sizes of what each source makes, once the packet boundaries are
-     proved for the shipped functions.
+   - `sized`: what meets `Edges.Fits` also `fits`. The arm proves
+     `Edges.Fits` for each packet that it makes, from what the shipped
+     `source::constant` and `tcp::prepare` make.
    - `nodes` and `small`: the two node tables have the same length, and each
      node id is a position in the table. Both are facts about the accepted
      image.
@@ -1146,6 +1149,11 @@ handler bodies remains open.
    [SwitchReadyArm.lean](SwitchReadyArm.lean) has the part of the proof that
    does not depend on the discipline (`ready_handles`). Another way to serve
    the queue owes only `Took`, `Starts` and `Frames`.
+   The order of a queue is defined in [SwitchOrder.lean](SwitchOrder.lean).
+   [SwitchOrdered.lean](SwitchOrdered.lean) proves that a join, a start and a
+   completion keep it, and that the first packet that may leave is the choice of
+   `SpSpec.select` or `WfqSpec.winner` (`InOrder.served`). **Not yet used:** the
+   invariant of the arms does not contain the order.
 
    **Ports with credits.** `ported_arm`
    ([SwitchFirm.lean](SwitchFirm.lean)) is the same theorem for every
@@ -1210,10 +1218,7 @@ handler bodies remains open.
    - *`Lawful`* is one lemma per body: its result is determined, its
      observations carry the key of the event, each event for another LP
      has a declared channel, and service starts as `Starts` says.
-     `Serves`, `Completes` and `Answers` (an arrival at a host) have it,
-     and so does `Alarms` with the retransmission timeouts of a queue pair
-     (`timeouts_lawful`). The other arrivals, the other timers and the TCP
-     timeout still owe it.
+     The bodies of all nine arms have it (`Assembly.Proves.lawful`).
    - *F1* (`lookahead`): each event that the run sends to another LP
      arrives at least its channel's delay later.
    - *F2 and F3* (`serial_round`, `serial_rounds`) are about rounds of the
@@ -1234,9 +1239,9 @@ handler bodies remains open.
    takes what each arm proves (`Proves`) and gives the `Execution` of the
    shipped driver and `Lawful` for all arms together. All arms use one
    invariant, one timer buffer and one `choice`. [Open.lean](Open.lean) puts in
-   all nine arms (`bodies`). `switch_tx_ready` and `switch_remote_arrival`
-   ([SwitchOpen.lean](SwitchOpen.lean)) hold for the runs without HPCC, and
-   `host_packet_arrival`, `host_retransmission_timeout`,
+   all nine arms (`bodies`). `switch_tx_ready` ([SwitchOpen.lean](SwitchOpen.lean))
+   holds for the runs without HPCC, `switch_remote_arrival` for those without
+   HPCC and spraying, and `host_packet_arrival`, `host_retransmission_timeout`,
    `host_remote_arrival` and `host_pacing_timer` hold for the runs of
    `First`. `Open` has the
    premises that the arms still have. `Remote`
@@ -1251,8 +1256,13 @@ handler bodies remains open.
      routes, and that each sender is at the source of its flow
      (`validate.rs` refuses other images). From it follow the wiring of the
      links, where data of a flow starts, and where an answer starts.
-   - *Arriving packets:* `Arriving` says that a new packet has a size
-     that `fits`. That a pending arrival at a source is data at the first LP
+   - *New packets:* the invariant keeps a condition `fits` for each stored
+     packet. The packet arrival and the timeout prove `Edges.Fits` for each new packet
+     (a packet boundary of its flow, and a size that the validator's channel check
+     covers), so there `sized` asks only that `Edges.Fits` implies `fits`. The
+     remote arrival and the pacing timer still have `sized` as a premise about each call.
+   - *Arriving packets:* `Arriving` says that no data packet of a TCP flow is
+     empty (`full`; `Edges.nonempty` gives it from the image). That a pending arrival at a source is data at the first LP
      of its course comes from the run (`InRun.begins`).
    - *Tokens:* the run starts with the token of each queue pair
      (`Setting.Tokens`). That it stays comes from the run (`InRun.tokens`,
@@ -1260,8 +1270,8 @@ handler bodies remains open.
    - *Pacing timers:* `Clocking` ([PacingOpen.lean](PacingOpen.lean)) says
      which packet a pending pacing timer has (`carries`; the run facts do not
      name its kind yet), and that a new packet `fits` (`sized`). Its other
-     fields are `tcpless`, `constant` and `ways`, the premises about stages
-     of `pacing_arm`.
+     fields are `constant` and `ways`, the premises about stages of
+     `pacing_arm`. `Open.tcpless` says that no stage has a TCP sender.
    - *The model image and the run:* `Listed`, and that the marks of the
      events are those of the log. The marks can be read from the log,
      because the log is the same for any marks (`logged`). The packets of the

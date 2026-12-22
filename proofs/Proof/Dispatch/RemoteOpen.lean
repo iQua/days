@@ -38,6 +38,8 @@ structure Remote (r : Setting HeapT M A Y) : Prop where
   sized : ∀ {x y s n a old out}, r.During x s →
     Call r.d r.image r.values.marks r.facts.timers x y s n .HostRemoteArrival a old out →
     ∀ p t, r.facts.identity y p = some t → ¬Below r.image r.facts.counter s p → r.fits t
+  /-- The same for the segments of a TCP sender. -/
+  segments : ∀ t, Edges.Fits r.net t → r.fits t
 
 /-- The senders of one host have different flows. -/
 theorem _root_.DispatchProof.HostArm.OneSender.lone {net : RustTime.image.SimulationImage} (one : OneSender net) :
@@ -76,11 +78,10 @@ theorem remote_arrival {m : Machine r} {choice : Choice Rows}
     | tcpAck =>
       have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
       have calls : Routes r.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := routed
-      have sized := fun {x y s n a old out} => o.sized (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
       rw [o.plain.spray] at calls
-      rw [facts] at run sized
+      rw [facts] at run
       exact tcp_ack m.owned m.ids m.distinct calls listed returns o.armed given.one o.controlled
-        (fun there => mapped.sender listed (still there)) sized
+        (fun there => mapped.sender listed (still there)) o.segments
         (includes .tcpAck) once run fits m.buffer rfl rfl
     | roceData =>
       exact roce_data m.owned m.ids m.distinct routed o.bounded listed returns o.sized (includes .roceData) run fits
@@ -114,6 +115,6 @@ theorem remote_arrival {m : Machine r} {choice : Choice Rows}
         (fun there => mapped.opener listed (still there)) o.sized (includes .notice) run
         (fun there => given.filled (still there)) m.buffer rfl rfl
   intro x shown before n h a old children slot
-  exact arrivals routed m.buffer each (mapped.still listed run) (fun there mem => tcpless there mem)
+  exact arrivals routed m.buffer each (fun there stored => mapped.still listed run there stored) (fun there mem => tcpless there mem)
 
 end DispatchProof.Assembly

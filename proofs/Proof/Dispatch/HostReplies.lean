@@ -371,8 +371,8 @@ theorem arrivals {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {
   rcases Kind.every HPCC e.descriptor s with ⟨i, takes⟩ | token | ⟨_, staged⟩
   · exact each i rfl (Kind.case_of stored host takes) sync wf live mem owner role call read ran
   · have on := (sync.valid.2.2.2.2.2.1.flying _ live.1 (.inl (congrArg EventProof.kind (arrives role)))).1
-    rw [show course _ = [] from tokens there stored token] at on
+    rw [show course (project marks a).payload = [] from tokens there stored token] at on
     cases on
-  · exact absurd (tcpless there (List.mem_of_getElem? host)) staged
+  · exact (staged fun sender stage => tcpless there (List.mem_of_getElem? host) sender stage).elim
 
 end DispatchProof.HostArm

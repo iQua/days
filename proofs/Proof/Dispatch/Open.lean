@@ -57,9 +57,7 @@ structure Arriving (r : Setting HeapT M A Y) : Prop where
   /-- No data packet of a TCP flow is empty (`Edges.nonempty`). -/
   full : Edges.Nonempty r.net r.fits
   /-- A new packet has a size that the validator's channel check covers. -/
-  sized : ∀ {x y s n a old out}, r.During x s →
-    Call r.d r.image r.values.marks r.facts.timers x y s n .HostPacketArrival a old out →
-    ∀ p t, r.facts.identity y p = some t → ¬Below r.image r.facts.counter s p → r.fits t
+  sized : ∀ t, Edges.Fits r.net t → r.fits t
 
 /-- A pending arrival of a packet at its source finds the packet as it was sent. -/
 theorem comes (listed : Listed r.image r.values.identity) {arm : model.TransitionHandler} {body : Body Rows}
@@ -92,11 +90,10 @@ theorem packet_arrival {m : Machine r} {choice : Choice Rows} (s : MachineState 
   rw [o.plain.spray] at calls
   have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
   have made := fun {x y s n a old out} => run.made (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
-  have sized := fun {x y s n a old out} => o.sized (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
-  rw [facts] at run made sized
+  rw [facts] at run made
   exact arrival_arm m.owned m.ids m.oracle m.distinct listed (OneSender.single given.one) o.full given.count given.small
     (mapped.together listed) calls (fun there => o.plain.tabled (still there))
-    (fun there => given.lone (still there)) (fun there => given.filled (still there)) comes made sized run m.buffer rfl rfl
+    (fun there => given.lone (still there)) (fun there => given.filled (still there)) comes made o.sized run m.buffer rfl rfl
 
 /-- A stored packet has its facts, and it is one of the image or its maker kept `fits`. -/
 theorem stored {arm : model.TransitionHandler} {body : Body Rows}

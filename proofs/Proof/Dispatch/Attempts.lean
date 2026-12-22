@@ -150,13 +150,17 @@ structure Attempted (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (flow :
     ∀ row ∈ rows, row.event.target = a.target ∧ row.marked = false ∧
       (row.event.kind = .TxReady ∨ row.event.kind = .RetransmissionTimeout)
 
-/-- **`prepare_tcp_attempts` and `install_tcp_attempts` on the shipped code.** -/
-theorem attempted {x v y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}
+/-- **`prepare_tcp_attempts` and `install_tcp_attempts` on the shipped code**, with a trace row
+    between them: the release of a stage writes one. `v1` is `v` with other trace rows and the same
+    hosts, in whatever form they are stored. -/
+theorem attempted_traced {x v v1 y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}
     {request : scalar.tcp.Request} {plan : scalar.TcpSendPlan} {blank out : Children} {h : image.HostState}
     (whole : x.local_node = none) (hostAt : (states x.hosts)[node.state_slot.val]? = some h) (inv : Inv x.packets)
     (owner : node.id = a.target)
     (prepare : scalar.host.TransitionState.prepare_tcp_attempts x node flow a.key.time_ns request = ok (.Ok plan, v))
-    (install : scalar.host.TransitionState.install_tcp_attempts false v node a plan blank = ok (.Ok (), y, out)) :
+    (gap : ∃ hs trace, v1 = { v with hosts := hs, mechanism_transitions := trace } ∧ states hs = states v.hosts ∧
+      layout hs = layout v.hosts)
+    (install : scalar.host.TransitionState.install_tcp_attempts false v1 node a plan blank = ok (.Ok (), y, out)) :
     ∃ h' i position g g' choice nodes cursor sourced sent ready,
       Attempted x y node a flow request h h' i position g g' choice nodes cursor sourced plan sent ready blank out := by
   obtain ⟨choice, w, sent, chooses, planned, records, rfl⟩ := TcpSend.prepared prepare
@@ -178,13 +182,16 @@ theorem attempted {x v y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow :
   cases same planned
   obtain ⟨hs, eq, slots, state⟩ := L.back { SourceTick.view h0 g x.packets with
     generator := g', next_payload_seq := cursor, sourced_packets := sourced }
-  rw [eq] at records install
+  obtain ⟨hsm, trace, rfl, sameS, sameI⟩ := gap
+  rw [eq] at records install sameS sameI
+  have state := sameS.trans state
+  have slots := sameI.trans slots
   have there := (List.getElem?_eq_some_iff.mp hostAt).1
   let h1 : image.HostState := { h0 with
     generators := h0.generators.set position g', next_payload_seq := cursor, sourced_packets := sourced }
-  let z : Rust := { x with hosts := hs, tcp_sent_segments := sent }
+  let z : Rust := { x with hosts := hsm, tcp_sent_segments := sent, mechanism_transitions := trace }
   have stateZ : (states z.hosts)[node.state_slot.val]? = some h1 := by
-    change (states hs)[_]? = _
+    change (states hsm)[_]? = _
     rw [state, List.getElem?_set_self there]; rfl
   obtain ⟨w, leave, last⟩ := TcpSend.installed install
   obtain ⟨q, ⟨packets', hs', ⟨summary, observed, departures, mechanism, rfl⟩, state', slots'⟩, inv', distinct, absent,
@@ -221,7 +228,7 @@ theorem attempted {x v y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow :
       hosts := by
         refine (congrArg (fun z : Rust => states z.hosts) eq2).trans (state2.trans ?_)
         change (states hs').set _ _ = _
-        rw [state']; change ((states hs).set _ _).set _ _ = _
+        rw [state']; change ((states hsm).set _ _).set _ _ = _
         rw [state, List.set_set, List.set_set]; rfl
       slots := (congrArg (fun z : Rust => layout z.hosts) eq2).trans (slots2.trans (slots'.trans slots))
       other := by rw [eq2]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
@@ -237,5 +244,16 @@ theorem attempted {x v y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow :
         unfold TcpTimeout.wakes TcpProof.Host.ready
         cases h0.in_service <;> cases h0.tx_ready_pending <;> simp [List.head?_map]
       sends := ⟨rows, batch, wires, rings⟩ }
+
+/-- **`prepare_tcp_attempts` and `install_tcp_attempts` on the shipped code.** -/
+theorem attempted {x v y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}
+    {request : scalar.tcp.Request} {plan : scalar.TcpSendPlan} {blank out : Children} {h : image.HostState}
+    (whole : x.local_node = none) (hostAt : (states x.hosts)[node.state_slot.val]? = some h) (inv : Inv x.packets)
+    (owner : node.id = a.target)
+    (prepare : scalar.host.TransitionState.prepare_tcp_attempts x node flow a.key.time_ns request = ok (.Ok plan, v))
+    (install : scalar.host.TransitionState.install_tcp_attempts false v node a plan blank = ok (.Ok (), y, out)) :
+    ∃ h' i position g g' choice nodes cursor sourced sent ready,
+      Attempted x y node a flow request h h' i position g g' choice nodes cursor sourced plan sent ready blank out :=
+  attempted_traced whole hostAt inv owner prepare ⟨v.hosts, v.mechanism_transitions, rfl, rfl, rfl⟩ install
 
 end DispatchProof.HostArm
