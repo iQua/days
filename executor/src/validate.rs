@@ -5319,10 +5319,8 @@ fn validate_packets_and_derive_delays(
     for state in &image.host_states {
         for generator in staged_generators(state) {
             let flow = flow(image, generator.flow).expect("generator validation established flow");
-            let generator_can_emit = matches!(
-                generator.next_emission.status,
-                GeneratorStatus::Scheduled | GeneratorStatus::Blocked
-            );
+            // Only a finished sender stays silent. Feedback can restart a stopped one.
+            let generator_can_emit = generator.next_emission.status != GeneratorStatus::Finished;
             let (packet_size_bytes, route, terminal) = match generator.kind {
                 FlowGeneratorKind::Constant(constant) => (
                     constant.packet_size_bytes,

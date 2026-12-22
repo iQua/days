@@ -428,8 +428,9 @@ handler bodies remains open.
      (`Booked`), and `Booked.step` proves that every arm keeps this.
      `Reuses` is a premise of
      `Stage.inRun` about the driver: `dispatch_into` clears its children
-     buffer and `take_timers_into` empties the timer buffer. Not yet
-     connected: `Reuses` for the shipped driver, and the initial `Stage`.
+     buffer and `take_timers_into` empties the timer buffer.
+     [Into.lean](Into.lean) proves it (`Into.reuses`) from the premises
+     `Enters` and `Takes` below. Not yet connected: the initial `Stage`.
      The condition `fits` on the size of a new packet is a parameter. No
      proof here uses it yet. It is for the channel check of the validator.
      That check requires channels only on the routes of senders that can
@@ -486,9 +487,14 @@ handler bodies remains open.
    The premises are:
 
    - **`Routes`**: `dispatch_into` clears its buffer and calls the arm.
-     It is one premise with one name for all nine arms.
-     `dispatch_selected` calls every arm, so it extracts only when all
-     nine do. The premise goes away then.
+     It is one premise with one name for all nine arms. `Into.routes`
+     proves it for each arm from `Enters`: `dispatch_into` calls the
+     selected arm with a cleared buffer. `Takes` says the same of
+     `take_timers_into`, whose inner function `take_superseded_timers`
+     is extracted and proved (`Into.take`). The two methods share one
+     `impl`, which extracts only when all nine arms do. `Enters` and
+     `Takes` go away then. A run with Swift calls its own dispatcher,
+     which needs an `Enters` of its own.
    - `Inv` in the initial state. One queue per switch LP is an admission
      check. Scalar also runs unvalidated images with several queues per
      switch, which this theorem does not cover.
@@ -540,12 +546,11 @@ handler bodies remains open.
      function that builds it: constant, rate, DCQCN, TCP, RoCE, selective
      and HPCC data, and their replies. Swift is not extracted yet. An arm
      still owes three facts about the run: a RoCE or HPCC packet starts
-     at a packet boundary, a segment that TCP repeats is not empty, and a
-     packet is created only where the validator counted the traffic as
-     live. `Sizes` proves the last one for constant, rate and DCQCN
-     sources, which check their status, and `tcp_done` for new TCP
-     segments. For RoCE and HPCC it needs the invariant that the next
-     pacing time of a `Stopped` sender is after the stop time. The
+     at a packet boundary, a segment that TCP repeats is not empty, and
+     the sender of a new data packet is not `Finished`, because the
+     validator asks for the channels of every other sender. `Sizes`
+     proves the last one for constant, rate and DCQCN sources, which
+     check their status, and `tcp_done` for new TCP segments. The
      closures that note a hop, and the last loop of `validate_channels`,
      are stated as contracts (`Notebook.Notes`, `Used`).
    - `InRun`: the facts about the run that all arms take. `Stage.inRun`
