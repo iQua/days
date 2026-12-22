@@ -706,42 +706,6 @@ private theorem fatTree_expectedEdges_equiv (m : Manifest) (k : Nat) (hV : FatTr
     · exact Or.inr ⟨p, hp, g, hg, c, hc, Or.inl hEq⟩
     · exact Or.inr ⟨p, hp, g, hg, c, hc, Or.inr hEq⟩
 
-/-- An accepted link was not seen before, and it is the only endpoint pair the step adds. -/
-private theorem link_step {hostLp : Std.HashMap Nat Nat} {ee : Std.HashSet (Endpoint × Endpoint)}
-    {l : LinkDecl} {acc : LinkAcc} {step : ForInStep LinkAcc}
-    (h : verifyLinkStep hostLp ee l acc = .ok step) :
-    ∃ mid, step = .yield mid ∧ (l.src, l.dst) ∉ acc.2.2.1 ∧
-      ∀ uv, uv ∈ mid.2.2.1 ↔ uv ∈ acc.2.2.1 ∨ uv = (l.src, l.dst) := by
-  obtain ⟨lpOwn, lId, lEp, swEg, fwd, rev⟩ := acc
-  simp only [verifyLinkStep, require_bind_ok_iff] at h
-  obtain ⟨_, hNew, _, h⟩ := h
-  have hNotIn : (l.src, l.dst) ∉ lEp := fun hIn => by
-    rw [Std.HashMap.contains_iff_mem.mpr hIn] at hNew; cases hNew
-  have hAdd : ∀ uv, uv ∈ lEp.insert (l.src, l.dst) l ↔ uv ∈ lEp ∨ uv = (l.src, l.dst) := by
-    intro uv
-    rw [Std.HashMap.mem_insert, beq_iff_eq]
-    exact ⟨fun h => h.symm.imp id Eq.symm, fun h => (h.imp id Eq.symm).symm⟩
-  cases hSrc : l.src with
-  | host hid =>
-    rw [hSrc] at h
-    dsimp only at h
-    cases hG : hostLp.get? hid with
-    | none => rw [hG] at h; cases h
-    | some hlp =>
-      rw [hG] at h
-      dsimp only at h
-      rw [require_bind_ok_iff] at h
-      cases h.2
-      rw [← hSrc]
-      exact ⟨_, rfl, hNotIn, fun uv => by dsimp only; rw [hSrc]; rw [hSrc] at hAdd; exact hAdd uv⟩
-  | switch sw =>
-    rw [hSrc] at h
-    dsimp only at h
-    rw [require_bind_ok_iff] at h
-    cases h.2
-    rw [← hSrc]
-    exact ⟨_, rfl, hNotIn, fun uv => by dsimp only; rw [hSrc]; rw [hSrc] at hAdd; exact hAdd uv⟩
-
 /-- Soundness of `verifyFabric` for FatTree manifests, including `FatTreeSpec.Tree.Is` on the
 canonical undirected switch cables. -/
 theorem verifyFabric_fatTree_sound (m : Manifest) (k : Nat) (fabric : VerifiedFabric)
@@ -902,33 +866,6 @@ theorem verifyFabric_fatTree_sound (m : Manifest) (k : Nat) (fabric : VerifiedFa
           obtain ⟨hlM, hS, hD, _⟩ := hModel.linkByEndpoints_spec _ l hlG
           refine ⟨(a, b), ⟨l, hlM, by simp [hS, hD, hLt]⟩, ?_⟩
           simp [Nat.min_eq_left (Nat.le_of_lt hLt), Nat.max_eq_right (Nat.le_of_lt hLt)]
-      -- Prove `(switchCables.map undirected).Nodup` from `verifyLinkLoop_sound` (no duplicate `(l.src, l.dst)`).
-      have hLinksEpNodup : (m.links.map fun l => (l.src, l.dst)).Nodup := by
-        have hNoDupLoop : ∀ (ls : List LinkDecl) (acc out' : LinkAcc),
-            (forIn ls acc (verifyLinkStep hl ee) : Except String LinkAcc) = .ok out' →
-            (ls.map fun l => (l.src, l.dst)).Nodup ∧
-            ∀ l ∈ ls, (l.src, l.dst) ∉ acc.2.2.1 := by
-          intro ls
-          induction ls with
-          | nil => intro _ _ _; exact ⟨List.nodup_nil, by simp⟩
-          | cons l rest ih =>
-            intro acc out' hL
-            rw [List.forIn_cons] at hL
-            cases hS : verifyLinkStep hl ee l acc with
-            | error _ => rw [hS] at hL; cases hL
-            | ok step =>
-                obtain ⟨mid, rfl, hMidEp⟩ := link_step hS
-                rw [hS, ft_except_ok_bind] at hL
-                obtain ⟨hNdRest, hFreshRest⟩ := ih mid out' hL
-                refine ⟨List.nodup_cons.mpr ⟨?_, hNdRest⟩, fun l' hl' => ?_⟩
-                · intro hIn
-                  obtain ⟨l', hl', hEq⟩ := List.mem_map.mp hIn
-                  exact hFreshRest l' hl' ((hMidEp.2 _).mpr (Or.inr hEq))
-                · rcases List.mem_cons.mp hl' with rfl | hl''
-                  · exact hMidEp.1
-                  · intro hInAcc
-                    exact hFreshRest l' hl'' ((hMidEp.2 _).mpr (Or.inl hInAcc))
-        exact (hNoDupLoop m.links (lo, {}, {}, {}, {}, {}) out hLinkLoop).1
       have hSwNodup : (switchCables.map undirected).Nodup := by
         have hGen : ∀ ls : List LinkDecl, (ls.map fun l => (l.src, l.dst)).Nodup →
             ((ls.filterMap fun l =>
@@ -961,7 +898,7 @@ theorem verifyFabric_fatTree_sound (m : Manifest) (k : Nat) (fabric : VerifiedFa
                 exact hNotIn (List.mem_map.mpr ⟨l', hl', by simp [hS, hD, hS', hD']⟩)
               · simp only [List.filterMap_cons, hS, hD, hLt, ↓reduceIte]
                 exact ih hNd'
-        exact hGen m.links hLinksEpNodup
+        exact hGen m.links hModel.links_nodup
       have hPerm : (switchCables.map undirected).Perm t.cables :=
         (List.perm_ext_iff_of_nodup hSwNodup hCablesNodup).mpr hSwMem
       exact ⟨hV, hHostEdge, hModel, ⟨hV.1, hV.2, rfl, hPerm⟩⟩
@@ -2063,29 +2000,13 @@ private theorem ft_bind_forIn_routes_spec (t : Tree) (seed : Nat) (fabric : Veri
   rw [bind_ok_iff]
   exact ⟨out, hL, hPost out hBy⟩
 
-/-- End-to-end FatTree ECMP routing bridge: on a verified FatTree manifest with `checkFlowSets m = .ok ()`,
-contiguous flow IDs, and admitted FatTree flows (`AdmittedFatTreeFlows`), `computeFlowRoutes m fabric`
-succeeds AND agrees on every flow (both forward and reversed hops) with `FatTreeSpec.Tree.routesFrom`. -/
-theorem computeFlowRoutes_fatTree_agrees (m : Manifest) (k : Nat) (fabric : VerifiedFabric)
-    (hPol : m.policy = .fatTreeEcmp) (hTopo : m.topology = .fatTree k)
-    (hVer : verifyFabric m = .ok fabric)
-    (hFlowSets : checkFlowSets m = .ok ())
-    (hAdm : AdmittedFatTreeFlows fabric m.flows)
-    (hContig : ∀ i (hi : i < m.flows.length), m.flows[i].flowId = i) :
+/-- The loop body of `computeFlowRoutes` stores the spec's route for an admitted flow. -/
+private theorem ft_routed_step (m : Manifest) (k : Nat) (fabric : VerifiedFabric)
+    (hPol : m.policy = .fatTreeEcmp) (hTopo : m.topology = .fatTree k) (hV : FatTreeValid ⟨k⟩)
+    (hEdgeAll : ∀ h ∈ m.hosts, h.switchId < (⟨k⟩ : Tree).leaves)
+    (hModel : FabricModel m (fatTreeEdge ⟨k⟩ m.hosts) fabric) (hFlowSets : checkFlowSets m = .ok ()) :
     let t : Tree := ⟨k⟩
-    ∃ routes cache rs,
-      computeFlowRoutes m fabric = .ok (routes, cache) ∧
-      t.routesFrom (attachOf fabric) 0 (fatTreeFlowRequests m.seed m.flows) = .ok rs ∧
-      rs.length = m.flows.length ∧
-      ∀ i (hi : i < m.flows.length),
-        let fl := m.flows[i]
-        if fl.routed then
-          ∃ er, routes.get? i = some er ∧
-            ExpectedFlowMatches fabric fl.srcHost fl.dstHost rs[i]! er
-        else routes.get? i = none ∧ rs[i]! = ([], []) := by
-  set t : Tree := ⟨k⟩
-  obtain ⟨hV, hEdgeAll, hModel, _⟩ := verifyFabric_fatTree_sound m k fabric hPol hTopo hVer
-  suffices hEx : ∃ (step : FlowDecl → FtLoopState → Except String (ForInStep FtLoopState))
+    ∃ (step : FlowDecl → FtLoopState → Except String (ForInStep FtLoopState))
       (post : FtLoopState →
         Except String (Std.HashMap Nat ExpectedFlowRoutes × Std.HashMap Endpoint (Std.HashMap Endpoint Nat))),
       computeFlowRoutes m fabric = (forIn m.flows ({}, {}, {}, ∅, 0) step >>= post) ∧
@@ -2103,10 +2024,8 @@ theorem computeFlowRoutes_fatTree_agrees (m : Manifest) (k : Nat) (fabric : Veri
           ExpectedFlowMatches fabric fl.srcHost fl.dstHost
             (RailSpec.links fl.srcHost fl.dstHost path,
              RailSpec.links fl.dstHost fl.srcHost path.reverse) er) ∧
-      (∀ out : FtLoopState, out.2.2.2.1 = ∅ → post out = .ok (out.1, out.2.1)) by
-    obtain ⟨step, post, hEq, h1, h2, h3⟩ := hEx
-    rw [hEq]
-    exact ft_bind_forIn_routes_spec t m.seed fabric m.flows step post h1 h2 h3 hAdm hContig
+      (∀ out : FtLoopState, out.2.2.2.1 = ∅ → post out = .ok (out.1, out.2.1)) := by
+  intro t
   unfold computeFlowRoutes
   rw [hFlowSets, ft_except_ok_bind]
   refine ⟨_, _, rfl, ?_, ?_, ?_⟩
@@ -2213,6 +2132,33 @@ theorem computeFlowRoutes_fatTree_agrees (m : Manifest) (k : Nat) (fabric : Veri
       simp [EmptyCollection.emptyCollection]
     simp [hEmp, Std.HashMap.forIn_eq_forIn_toList, hToList, pure, Except.pure]
     rfl
+
+/-- End-to-end FatTree ECMP routing bridge: on a verified FatTree manifest with `checkFlowSets m = .ok ()`,
+contiguous flow IDs, and admitted FatTree flows (`AdmittedFatTreeFlows`), `computeFlowRoutes m fabric`
+succeeds AND agrees on every flow (both forward and reversed hops) with `FatTreeSpec.Tree.routesFrom`. -/
+theorem computeFlowRoutes_fatTree_agrees (m : Manifest) (k : Nat) (fabric : VerifiedFabric)
+    (hPol : m.policy = .fatTreeEcmp) (hTopo : m.topology = .fatTree k)
+    (hVer : verifyFabric m = .ok fabric)
+    (hFlowSets : checkFlowSets m = .ok ())
+    (hAdm : AdmittedFatTreeFlows fabric m.flows)
+    (hContig : ∀ i (hi : i < m.flows.length), m.flows[i].flowId = i) :
+    let t : Tree := ⟨k⟩
+    ∃ routes cache rs,
+      computeFlowRoutes m fabric = .ok (routes, cache) ∧
+      t.routesFrom (attachOf fabric) 0 (fatTreeFlowRequests m.seed m.flows) = .ok rs ∧
+      rs.length = m.flows.length ∧
+      ∀ i (hi : i < m.flows.length),
+        let fl := m.flows[i]
+        if fl.routed then
+          ∃ er, routes.get? i = some er ∧
+            ExpectedFlowMatches fabric fl.srcHost fl.dstHost rs[i]! er
+        else routes.get? i = none ∧ rs[i]! = ([], []) := by
+  set t : Tree := ⟨k⟩
+  obtain ⟨hV, hEdgeAll, hModel, _⟩ := verifyFabric_fatTree_sound m k fabric hPol hTopo hVer
+  obtain ⟨step, post, hEq, h1, h2, h3⟩ := ft_routed_step m k fabric hPol hTopo hV hEdgeAll hModel
+    hFlowSets
+  rw [hEq]
+  exact ft_bind_forIn_routes_spec t m.seed fabric m.flows step post h1 h2 h3 hAdm hContig
 
 /-! ## 5. Recorded remainder witness (C3 LOW: unrouted off-edge host) -/
 

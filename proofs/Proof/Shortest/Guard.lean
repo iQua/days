@@ -958,6 +958,7 @@ theorem materializeHops_iff (fabric : VerifiedFabric) (srcHost dstHost : Nat) (s
 structure FabricModel (m : Manifest) (Edge : Endpoint → Endpoint → Prop) (f : VerifiedFabric) : Prop where
   hosts_nodup : (m.hosts.map (·.hostId)).Nodup
   hostLp_nodup : (m.hosts.map (·.hostLp)).Nodup
+  links_nodup : (m.links.map fun l => (l.src, l.dst)).Nodup
   hostAttach_iff : ∀ hid sw, f.hostAttach.get? hid = some sw ↔
     ∃ h ∈ m.hosts, h.hostId = hid ∧ h.switchId = sw
   hostLp_iff : ∀ hid hlp, f.hostLp.get? hid = some hlp ↔
@@ -1556,6 +1557,63 @@ theorem verifyLinkLoop_complete (hostLp : Std.HashMap Nat Nat)
           simpa [nextAcc, Std.HashMap.contains_insert, beq_false_of_ne hNe] using hSwFresh l' (List.mem_cons_of_mem l hl') sw' hSw')
       exact ⟨out, hOut, by rw [hSz]; dsimp only [nextAcc]; rw [hSizeIns]; simp; omega⟩
 
+/-- An accepted link was not seen before, and it is the only endpoint pair the step adds. -/
+private theorem link_step {hostLp : Std.HashMap Nat Nat} {ee : Std.HashSet (Endpoint × Endpoint)}
+    {l : LinkDecl} {acc : LinkAcc} {step : ForInStep LinkAcc}
+    (h : verifyLinkStep hostLp ee l acc = .ok step) :
+    ∃ mid, step = .yield mid ∧ (l.src, l.dst) ∉ acc.2.2.1 ∧
+      ∀ uv, uv ∈ mid.2.2.1 ↔ uv ∈ acc.2.2.1 ∨ uv = (l.src, l.dst) := by
+  obtain ⟨lpOwn, lId, lEp, swEg, fwd, rev⟩ := acc
+  simp only [verifyLinkStep, require_bind_ok_iff] at h
+  obtain ⟨_, hNew, _, h⟩ := h
+  have hNotIn : (l.src, l.dst) ∉ lEp := fun hIn => by
+    rw [Std.HashMap.contains_iff_mem.mpr hIn] at hNew; cases hNew
+  have hAdd : ∀ uv, uv ∈ lEp.insert (l.src, l.dst) l ↔ uv ∈ lEp ∨ uv = (l.src, l.dst) := by
+    intro uv
+    rw [Std.HashMap.mem_insert, beq_iff_eq]
+    exact ⟨fun h => h.symm.imp id Eq.symm, fun h => (h.imp id Eq.symm).symm⟩
+  cases hSrc : l.src with
+  | host hid =>
+    rw [hSrc] at h
+    dsimp only at h
+    cases hG : hostLp.get? hid with
+    | none => rw [hG] at h; cases h
+    | some hlp =>
+      rw [hG] at h
+      dsimp only at h
+      rw [require_bind_ok_iff] at h
+      cases h.2
+      rw [← hSrc]
+      exact ⟨_, rfl, hNotIn, fun uv => by dsimp only; rw [hSrc]; rw [hSrc] at hAdd; exact hAdd uv⟩
+  | switch sw =>
+    rw [hSrc] at h
+    dsimp only at h
+    rw [require_bind_ok_iff] at h
+    cases h.2
+    rw [← hSrc]
+    exact ⟨_, rfl, hNotIn, fun uv => by dsimp only; rw [hSrc]; rw [hSrc] at hAdd; exact hAdd uv⟩
+
+/-- The accepted links have distinct endpoint pairs. -/
+private theorem links_nodup_of_loop {hostLp : Std.HashMap Nat Nat} {ee : Std.HashSet (Endpoint × Endpoint)} :
+    ∀ (ls : List LinkDecl) (acc out : LinkAcc),
+      (forIn ls acc (verifyLinkStep hostLp ee) : Except String LinkAcc) = .ok out →
+      (ls.map fun l => (l.src, l.dst)).Nodup ∧ ∀ l ∈ ls, (l.src, l.dst) ∉ acc.2.2.1
+  | [], _, _, _ => ⟨List.nodup_nil, fun _ h => (List.not_mem_nil h).elim⟩
+  | l :: ls, acc, out, h => by
+    rw [List.forIn_cons] at h
+    cases hS : verifyLinkStep hostLp ee l acc with
+    | error e => rw [hS] at h; cases h
+    | ok step =>
+      obtain ⟨mid, rfl, hNew, hAdd⟩ := link_step hS
+      rw [hS] at h
+      obtain ⟨hNd, hFresh⟩ := links_nodup_of_loop ls mid out h
+      refine ⟨List.nodup_cons.mpr ⟨fun hIn => ?_, hNd⟩, fun l' hl' => ?_⟩
+      · obtain ⟨l', hl', he⟩ := List.mem_map.mp hIn
+        exact hFresh l' hl' ((hAdd _).mpr (Or.inr he))
+      · rcases List.mem_cons.mp hl' with rfl | hl'
+        · exact hNew
+        · exact fun hIn => hFresh l' hl' ((hAdd _).mpr (Or.inl hIn))
+
 /-- Helper tying the final `linkByEndpoints.size != expectedEdges.size` check to `FabricModel`. -/
 theorem finish_verifyFabric {m : Manifest} {Edge : Endpoint → Endpoint → Prop}
     {hostAttach hostLp : Std.HashMap Nat Nat} {lpOwner : Std.HashMap Nat Endpoint}
@@ -1592,6 +1650,7 @@ theorem finish_verifyFabric {m : Manifest} {Edge : Endpoint → Endpoint → Pro
   exact
     { hosts_nodup := hNdId
       hostLp_nodup := hNdLp
+      links_nodup := (links_nodup_of_loop m.links _ out hLoop).1
       hostAttach_iff := hHa
       hostLp_iff := hHl
       linkByEndpoints_mem := fun uv => (hExact uv).trans (hEdge uv)

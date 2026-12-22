@@ -105,10 +105,22 @@ if [[ "$suite" == "all" || "$suite" == "ecmp" ]]; then
     'Application type mismatch'
   mutate_guard ecmp-fattree-core \
     lean/LeanGuard/Days/EcmpEventLog.lean \
-    Proof.FatTree.Guard computeFlowRoutes_fatTree_agrees \
+    Proof.FatTree.Guard ft_routed_step \
     '((h >>> 32) % coreCands.size)' \
     '((h >>> 31) % coreCands.size)' \
     'Application type mismatch'
+  mutate_guard ecmp-row-direction \
+    lean/LeanGuard/Days/EcmpEventLog.lean \
+    Proof.Shortest.GuardRows row_loops \
+    'let expectedPath := if isData then fRoute.forwardHops else fRoute.reverseHops' \
+    'let expectedPath := if isData then fRoute.reverseHops else fRoute.forwardHops' \
+    'Type mismatch'
+  mutate_guard ecmp-column-direction \
+    lean/LeanGuard/Days/EcmpEventLog.lean \
+    Proof.Shortest.GuardColumns split_routes \
+    'f.reverse == path.reverseHops.toList.map (·.linkId)' \
+    'f.reverse == path.forwardHops.toList.map (·.linkId)' \
+    'Type mismatch: After simplification'
 fi
 
 if [[ "$suite" == "all" || "$suite" == "collectives" ]]; then

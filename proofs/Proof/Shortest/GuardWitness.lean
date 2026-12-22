@@ -1,5 +1,5 @@
 import Proof.Endpoints.Guard
-import Proof.Shortest.GuardRoute
+import Proof.Shortest.GuardFollow
 import Proof.Shortest.GuardTrace
 import Proof.Shortest.Witness
 
@@ -377,6 +377,15 @@ private theorem follows_eq {fabric : VerifiedFabric} {a b : Nat} {path : List Na
   rw [hk] at this
   exact (Except.ok.inj this).symm
 
+private theorem chain_only {p : List Nat} (hp : Shortest (graphOf chainManifest 7) 0 6 p) :
+    p = [0, 1, 2, 3, 4, 5, 6] := by
+  obtain ⟨hF, _⟩ := chain_bridge_instantiated
+  have h1 := hp.2 _ hF.1
+  have h2 := hF.2 _ hp.1
+  have h3 := walk_length_pos hp.1
+  simp only [List.length_cons, List.length_nil] at h1 h2
+  exact chain_walk_06_unique p hp.1 (by omega)
+
 /-- `computeFlowRoutes` accepts the chain and stores the captured paths for both flows. -/
 theorem chain_routes :
     ∃ fabric routes cache, verifyFabric chainManifest = .ok fabric ∧
@@ -404,18 +413,10 @@ theorem chain_routes :
     rcases hfl with rfl | rfl
     · exact ⟨6, 0, h6, h0, fun h => h _ hB.1⟩
     · exact ⟨0, 6, h0, h6, fun h => h _ hF.1⟩)
-  -- A shortest path from switch 0 to switch 6 is the chain.
-  have hOnly : ∀ p, Shortest (graphOf chainManifest 7) 0 6 p → p = [0, 1, 2, 3, 4, 5, 6] := by
-    intro p hp
-    have h1 := hp.2 _ hF.1
-    have h2 := hF.2 _ hp.1
-    have h3 := walk_length_pos hp.1
-    simp only [List.length_cons, List.length_nil] at h1 h2
-    exact chain_walk_06_unique p hp.1 (by omega)
   refine ⟨fabric, routes, cache, hV, hC, ?_, ?_⟩
   · obtain ⟨er, s, d, path, hG, hs, hd, _, hR, _, _, hFwd, hBack⟩ := hRoutes routes cache hC 0 (by decide)
     cases h6.symm.trans hs; cases h0.symm.trans hd
-    have hRev := hOnly _ hR
+    have hRev := chain_only hR
     have hPath : path = [6, 5, 4, 3, 2, 1, 0] := by
       rw [← List.reverse_reverse path, hRev]; rfl
     rw [hRev] at hBack; subst hPath
@@ -423,9 +424,70 @@ theorem chain_routes :
       hL0, hL1]
   · obtain ⟨er, s, d, path, hG, hs, hd, hS, _, _, _, hFwd, hBack⟩ := hRoutes routes cache hC 1 (by decide)
     cases h0.symm.trans hs; cases h6.symm.trans hd
-    cases hOnly _ hS
+    cases chain_only hS
     rw [hG, Option.map_some, follows_eq (by decide) hFwd hM1, follows_eq (by decide) hBack hM0,
       hL0, hL1]
+
+/-- The bridge at the chain: a log is judged by the captured paths of its two flows. -/
+theorem chain_checker (records : List EventRecord) : checkRows chainManifest records = .ok () ↔
+    Accepted chainManifest (routesAlong chainManifest.flows
+      [[6, 5, 4, 3, 2, 1, 0], [0, 1, 2, 3, 4, 5, 6]]) records := by
+  obtain ⟨fabric, hV, hModel⟩ := chain_verify_complete
+  have h0 : fabric.hostAttach.get? 0 = some 0 :=
+    (hModel.hostAttach_iff 0 0).mpr ⟨⟨0, 100, 0, 1⟩, by simp [chainManifest], rfl, rfl⟩
+  have h6 : fabric.hostAttach.get? 6 = some 6 :=
+    (hModel.hostAttach_iff 6 6).mpr ⟨⟨6, 106, 6, 7⟩, by simp [chainManifest], rfl, rfl⟩
+  obtain ⟨hF, hB⟩ := chain_bridge_instantiated
+  obtain ⟨paths, hLen, hPaths, hRows, _⟩ := (checker_shortestPath_iff chainManifest 7 fabric rfl rfl
+    chain_untagged hV ((EndpointGuard.checkFlowSets_iff _ (by decide) (by decide)).mpr
+      ⟨by decide, Or.inl ⟨by decide, rfl⟩⟩) (by decide) (by decide)).1 (by
+    intro fl hfl _
+    simp only [chainManifest, List.mem_cons, List.not_mem_nil, or_false] at hfl
+    rcases hfl with rfl | rfl
+    · exact ⟨6, 0, h6, h0, fun h => h _ hB.1⟩
+    · exact ⟨0, 6, h0, h6, fun h => h _ hF.1⟩)
+  obtain ⟨_, _, hs, hd, _, h1⟩ := hPaths 0 (by decide) rfl
+  cases h6.symm.trans hs; cases h0.symm.trans hd
+  obtain ⟨_, _, hs, hd, h2, _⟩ := hPaths 1 (by decide) rfl
+  cases h0.symm.trans hs; cases h6.symm.trans hd
+  have e : paths = [[6, 5, 4, 3, 2, 1, 0], [0, 1, 2, 3, 4, 5, 6]] := by
+    match paths, hLen with
+    | [a, b], _ =>
+      have ha : a.reverse = _ := chain_only h1
+      have hb : b = _ := chain_only h2
+      rw [hb, ← List.reverse_reverse a, ha]; rfl
+  rw [← e]
+  exact hRows records
+
+/-- One packet of flow 1 along the chain, hand-written: no committed log uses this policy. -/
+def chainStarts : List TxStartRow :=
+  [ startRow 2 0 0 100 0 300 0 1 "data" 1000 80 1 90 2,
+    startRow 3 100 0 300 14 302 0 1 "data" 1000 180 1 190 2,
+    startRow 4 200 0 302 16 304 0 1 "data" 1000 280 1 290 2,
+    startRow 5 300 0 304 18 306 0 1 "data" 1000 380 1 390 2,
+    startRow 6 400 0 306 20 308 0 1 "data" 1000 480 1 490 2,
+    startRow 7 500 0 308 22 310 0 1 "data" 1000 580 1 590 2,
+    startRow 8 600 0 310 24 206 0 1 "data" 1000 680 1 690 2,
+    startRow 9 700 0 206 13 106 0 1 "data" 1000 780 1 790 2 ]
+
+/-- LeanGuard accepts a log with these start rows exactly when its remaining checks do. -/
+theorem chain_rows_follow (records : List EventRecord) (hS : startsOf records = chainStarts) :
+    checkRows chainManifest records = .ok () ↔ ∃ s, summariesOf records = [s] ∧
+      settle records s (lengthsOf (routesAlong chainManifest.flows
+        [[6, 5, 4, 3, 2, 1, 0], [0, 1, 2, 3, 4, 5, 6]])) = .ok () :=
+  (chain_checker records).trans (and_iff_right (by rw [hS]; decide +kernel))
+
+/-- Turn the packet back from switch 1 to switch 0. No log with these start rows is accepted. -/
+theorem chain_backwards_row_rejected (records : List EventRecord)
+    (hS : startsOf records = chainStarts.map fun r =>
+      if r.egressLink = 16 then
+        { r with key := { r.key with originNode := 301 }, senderLp := 301, egressLink := 15,
+                 remoteTargetLp := 200 }
+      else r) : checkRows chainManifest records ≠ .ok () := by
+  intro hOk
+  have h := ((chain_checker records).mp hOk).1
+  rw [hS] at h
+  exact absurd h (by decide +kernel)
 
 /-- Disconnected two-switch manifest with no switch-switch link (`H:0 -> S:0`, `H:1 -> S:1`). -/
 def disconnectedManifest : Manifest :=
