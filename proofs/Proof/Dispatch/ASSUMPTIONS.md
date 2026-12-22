@@ -658,7 +658,7 @@ handler bodies remains open.
    - `Routes`: the outer dispatcher calls this arm. All arms have it.
    - `Wired`: a packet that leaves over a link of its route, or of the path
      that it was sprayed on, reaches the next LP of its course, and a
-     declared channel covers each packet that the run has recorded.
+     declared channel covers each packet that the run has stored (`Known`).
      `Assembly.wired` ([Open.lean](Open.lean)) derives it from the two parts
      that follow.
      [Wired.lean](Wired.lean) proves the parts on
@@ -684,7 +684,14 @@ handler bodies remains open.
      keep the boundaries of the sender or receiver that they write
      (`Keeps`, `Awaits`), and that a RoCE or HPCC
      sender that is done has nothing to send (`Tally.busy`). An arm gets
-     `Fits` for its new packet with `fits_data` or `fits_reply`. Still
+     `Fits` for its new packet with `fits_data` or `fits_reply`.
+     [Walks.lean](Walks.lean) proves `Covered` for each packet that the
+     run has stored (`covered_run`), from `Given` or `Fits` and the walks
+     of the validator (`Walks`). `Walks` is a premise, because
+     `validate_packets_and_derive_delays` is not extracted. It also asks
+     that each data or feedback packet of the image is live, and it is
+     for runs without spraying. A sprayed packet owes `Noted` itself
+     (`sprayed`). Still
      owed: a segment that TCP repeats is not empty, a packet of selective
      retransmission starts below the end of the transfer (`inside` in
      `selective_new`), and `Single`: a flow has one sender. The validator
