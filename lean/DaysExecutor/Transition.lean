@@ -176,7 +176,8 @@ def senderTimersValid (image : SimulationImage State) (node : NodeDescriptor)
 alone. A new ACK or fast retransmit (scalar.rs:3994–4049,4121–4147) or a non-stale
 RoCE ACK/NACK (5022–5052,5158–5199) retires the old arm, even when the new
 deadline and payload coincide. RTOs are positive (validate.rs:2642–2647,
-scalar.rs:5040–5049,7189–7197), including when a deadline exceeds the stop. -/
+scalar.rs:5040–5049,7189–7197), including when a deadline exceeds the stop. Who owns
+a timer's payload is a fact about the state (`senderTimersValid`) and not part of the effect. -/
 def FeedbackTimerEffect (image : SimulationImage State) (node : NodeDescriptor)
     (event : Event) (state : RoleState State node.kind)
     (result : TransitionResult State node.kind) : Prop :=
@@ -185,9 +186,7 @@ def FeedbackTimerEffect (image : SimulationImage State) (node : NodeDescriptor)
     let old := image.armedTimer node state packet.flow
     let next := image.armedTimer node result.nextState packet.flow
     let emitted := result.children.filter fun child => child.kind == .retransmissionTimeout
-    senderTimersValid image node state = true ∧
-      senderTimersValid image node result.nextState = true ∧
-      (∀ child ∈ emitted, event.key.timeNs < child.key.timeNs) ∧
+    (∀ child ∈ emitted, event.key.timeNs < child.key.timeNs) ∧
       releasedTcpTimersMatch image node state result.nextState packet.flow
         (if next.isSome then [] else emitted) = true ∧
       if old = next ∧ emitted = [] then result.supersededTimer = none
@@ -212,25 +211,6 @@ instance (image : SimulationImage State) (node : NodeDescriptor)
   unfold TimerUpdateValid FeedbackTimerEffect
   dsimp only
   infer_instance
-
-/-- Every non-trigger arm survives and every additional arm has exactly one emitted
-TCP carrier, independent of the stop time and any pending imported copies. -/
-theorem TimerUpdateValid.otherArms {image : SimulationImage State} {node : NodeDescriptor}
-    {event : Event} {state : RoleState State node.kind}
-    {result : TransitionResult State node.kind} {pending : List Event}
-    (h : TimerUpdateValid image node event state result pending)
-    (hfeedback : node.kind = .host ∧ event.kind = .remoteArrival ∧
-      (image.packetIdentity event.payload).kind = .feedback) :
-    let flow := (image.packetIdentity event.payload).flow
-    let others := fun s => (image.armedTimers node s).filter fun entry => entry.1 != flow
-    let emitted := if (image.armedTimer node result.nextState flow).isSome then []
-      else result.children.filter fun child => child.kind == .retransmissionTimeout
-    (others result.nextState).Perm (others state ++ emitted.map fun child =>
-      ((image.packetIdentity child.payload).flow, ArmedTimer.mk (.tcp child.payload) child.key.timeNs)) := by
-  have effect := h.1
-  simp only [FeedbackTimerEffect, ite_eq_left hfeedback, Bool.and_eq_true, releasedTcpTimersMatch,
-    decide_eq_true_eq] at effect
-  exact effect.2.2.2.1.1
 
 theorem TimerUpdateValid.transfer {image : SimulationImage State} {node : NodeDescriptor}
     {event : Event} {state : RoleState State node.kind}
