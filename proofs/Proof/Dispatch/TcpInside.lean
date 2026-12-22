@@ -122,6 +122,29 @@ theorem started {node : event.NodeId} {now sourced sourced' : U64} {packet : ima
            next ‹scalar.source.next_packet packet (image.TcpGenerator.mss_bytes _) _ _ = _› ‹_›⟩)
   exact all _ run rfl
 
+private theorem equal {a b : image.GeneratorStatus} {other : Bool}
+    (run : core.cmp.PartialEq.ne.trait_default image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus a b = ok other)
+    (same : ¬other = true) : a = b := by
+  obtain ⟨equal, test, run⟩ := Completion.bound run
+  cases Completion.same run
+  cases Completion.same test
+  cases a <;> cases b <;> first | rfl | exact absurd rfl same
+
+/-- `tcp::initial` accepts only a sender with a scheduled packet. -/
+theorem scheduled {node : event.NodeId} {now sourced sourced' : U64} {packet : image.PacketDescriptor}
+    {header : image.TcpDataHeader} {g g' : image.FlowGeneratorState}
+    (run : scalar.tcp.initial node now packet header g sourced = ok (.Ok (), g', sourced')) :
+    g.next_emission.status = .Scheduled := by
+  have all : Holds (scalar.tcp.initial node now packet header g sourced) fun res => res.1 = .Ok () →
+      g.next_emission.status = .Scheduled := by
+    unfold scalar.tcp.initial
+    unwind
+    all_goals first
+      | (intro eq; cases eq; done)
+      | (intro _
+         exact equal ‹core.cmp.PartialEq.ne.trait_default _ _ _ = _› ‹_›)
+  exact all _ run rfl
+
 /-- **What a sender plans lies within its flow**, by its counters. `choice` is a segment of the
     table. -/
 theorem plans {sel : Option roce_selective.HostSelectiveRoceState} {x : scalar.tcp.Source}
@@ -141,6 +164,7 @@ namespace DispatchProof.HostArm
 
 open Aeneas Aeneas.Std Result RustTime
 open TcpLedger (Within Logs)
+open SwitchArm (factsOf)
 
 /-- The recorded segments of a sender's flow are within it. -/
 theorem Segments.mine {net : image.SimulationImage} {x : Completion.Rust} {l : TcpLedger.Table}
@@ -166,5 +190,21 @@ theorem Segments.logs {net : image.SimulationImage} {x : Completion.Rust} {l' : 
         rw [← aside (fun f => decide (f ≠ g.flow)) (by simp)]
         exact List.mem_filter.mpr ⟨mem, by simpa using own⟩
       exact still.sent.within e (List.mem_filter.mp was).1 s inside
+
+/-- **A new segment passes the validator's channel check**: it comes from a sender that is
+    not done, has at least one byte and ends within the flow. -/
+theorem Segments.fits {net : image.SimulationImage} {x : Completion.Rust} {l' : TcpLedger.Table} (still : Still net x)
+    (single : Edges.Single net) {slot : Nat} {h : image.HostState} (host : (states x.hosts)[slot]? = some h)
+    {ps : List image.PacketDescriptor} (logs : Logs h x.tcp_sent_segments l' ps) :
+    ∀ p ∈ ps, Edges.Fits net (factsOf p) := by
+  have row : (senders x)[slot]? = some h.generators.val := by unfold senders; rw [List.getElem?_map, host]; rfl
+  intro p mem
+  rcases logs fun i g t here kind => still.sent.mine still row here kind with ⟨_, rfl⟩ |
+    ⟨i, g, t, here, kind, _, _, _, new⟩
+  · cases mem
+  · obtain ⟨flow, ⟨full, header, data, ends⟩, busy⟩ := new p mem
+    refine Edges.fits_data still single row here busy flow ?_
+    simp only [fixedOf, kind]
+    exact Edges.tcp_new data full ends
 
 end DispatchProof.HostArm

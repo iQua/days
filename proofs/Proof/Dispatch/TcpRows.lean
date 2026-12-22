@@ -163,6 +163,17 @@ theorem flying_of {sel : Option roce_selective.HostSelectiveRoceState} {a : even
   | none => unfold fires at due; rw [kind] at due; simp [armed] at due
   | some timer => exact (T.timer timer armed).1
 
+/-- A sender with a due timer is not done. -/
+theorem busy_of {sel : Option roce_selective.HostSelectiveRoceState} {a : event.Event} {g : image.FlowGeneratorState}
+    {s : image.TcpGenerator} (counted : HostArm.Counted sel g) (kind : g.kind = .Tcp s) (due : fires a g = true) :
+    ¬HostArm.Idle g := fun idle => by
+  obtain ⟨T, done⟩ := (TcpCounts.counted_tcp kind).mp counted
+  have := T.within
+  have := done idle
+  cases armed : s.active_timer with
+  | none => unfold fires at due; rw [kind] at due; simp [armed] at due
+  | some timer => have := (T.timer timer armed).1; omega
+
 /-- A timeout keeps the kind of the controller. -/
 theorem mode_timeout {c c' : tcp.TcpCongestionControl} {flight high : Nat}
     (same : TcpProof.controlOf c' = (TcpProof.controlOf c).timeout flight high) :
@@ -289,7 +300,8 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
     rw [total1] at new
     exact .inr ⟨position.val, g, s0, D.sender, kind0, aside, sortedY,
       TcpLedger.recorded_within old (fun p mem => new p (by simpa [alloc.vec.Vec.deref] using mem)) P.noted,
-      fun p mem => ⟨TcpLedger.planned_flow planned p mem, new p mem⟩⟩
+      fun p mem => ⟨TcpLedger.planned_flow planned p mem, new p mem,
+        busy_of (counted g member) kind0 D.due⟩⟩
   have data := planned_data planned p inside
   have queue : h'.queue = h.queue := by rw [eq]
   have busy : h'.in_service = h.in_service := by rw [eq]

@@ -153,7 +153,8 @@ structure Outcome (brings : Raw → image.PacketDescriptor → Prop) (sentBits :
       scalar.tcp.prepare source g' c v choice fill reserved = ok (.Ok plan, g2, c', v')
   /-- The segments are recorded, and lie within the flow. -/
   logs : ∀ g t, s.generators.val[position.val]? = some g → g.flow = packet.flow → g.kind = .Tcp t →
-    Counted s.roce_selective g' → fixedOf g' = fixedOf g → TcpLedger.Logs s x.tcp_sent_segments y.tcp_sent_segments ps
+    Counted s.roce_selective g' → fixedOf g' = fixedOf g → (Idle g → note.request = none) →
+    TcpLedger.Logs s x.tcp_sent_segments y.tcp_sent_segments ps
   minted : ∀ p ∈ ps, p.id.val % x.image.nodes.val.length = a.target.val ∧
     s.next_payload_seq.val ≤ p.id.val / x.image.nodes.val.length ∧
     p.id.val / x.image.nodes.val.length < s'.next_payload_seq.val
@@ -186,8 +187,8 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
     {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor} {header : image.TcpAckHeader}
     {flow : image.FlowDescriptor} {s : image.HostState} {i : stage_index.HostStageSlot} {position : Usize}
     {g g' : image.FlowGeneratorState} {note : scalar.tcp.Feedback} {blank out : Children}
-    (C : Credited flow.dctcp x w z node a packet header s i position g g' note)
-    (after : Follows false z y node a packet.flow note blank out) (whole : x.local_node = none)
+    (C : Credited flow.dctcp x w z node a packet header s i s.stages i.index position g g' note)
+    (after : Refills false z y node a packet.flow note blank out) (whole : x.local_node = none)
     (own : node.id = a.target) (named : packet.id = a.payload) (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries)
     (mine : g.flow = packet.flow) (kept : g'.flow = g.flow) (low : a.target.val < x.image.nodes.val.length)
     (differs : ∀ p, p % x.image.nodes.val.length = a.target.val →
@@ -199,7 +200,12 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
     (brought : brings a packet) (kind : packet.kind = .TcpAck header)
     (route : scalar.image_flow x.image packet.flow = ok (.Ok flow)) :
     ∃ s' g2 ps timer ready, Outcome brings sentBits x y node a packet s s' position g' g2 note ps timer ready blank out := by
-  obtain ⟨T, index, first, generator, step, ⟨hs, rs, cs, l, rfl, state, slots⟩, cleared, cancels⟩ := C
+  obtain ⟨T, index, first, generator, step, ⟨hs, rs, cs, l, rfl, state, written, form⟩, _, _, cleared, cancels⟩ := C
+  have slots : layout hs = layout x.hosts := by
+    refine Prod.ext (Eq.trans written ?_) form
+    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp index
+    exact (congrArg _ eq.symm).trans (List.set_getElem_self fits)
+  clear written
   have on : sends s packet.flow = true :=
     List.any_eq_true.mpr ⟨g, List.mem_of_getElem? generator, by simp [mine]⟩
   obtain ⟨aside, sorted', sliced⟩ := cleared.kept sorted
@@ -208,7 +214,7 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
       header flow i position g g' note (TcpLedger.slice (sends s) l) :=
     { brought := brought, kind := kind, route := route, index := index, first := first, sender := generator
       step := own ▸ step, cleared := sliced _ on }
-  unfold Follows at after
+  unfold Refills at after
   cases asks : note.request with
   | none =>
     rw [asks] at after
@@ -225,7 +231,7 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
         rows := ⟨[], .nil .., rfl, by simp⟩
         timers := cancels
         plans := .inl ⟨asks, rfl, rfl⟩
-        logs := fun g t at' flow kind _ _ within => .inr ⟨_, g, t, at', kind, flow ▸ aside, sorted',
+        logs := fun g t at' flow kind _ _ _ within => .inr ⟨_, g, t, at', kind, flow ▸ aside, sorted',
           cleared.within (within _ g t at' kind), by simp⟩
         minted := by simp
         step := .rests hears asks }
@@ -293,7 +299,7 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
         rows := ⟨rows, batch, wires, rings⟩
         timers := by rw [timers]; exact cancels
         plans := .inr ⟨_, _, _, _, _, _, _, _, plan, by rw [asks]; simp, rfl, rfl, prepares⟩
-        logs := fun g t at' flow kind counted fixed within => by
+        logs := fun g t at' flow kind counted fixed silent within => by
           obtain ⟨t1, kind1, total1⟩ := TcpCounts.same_total fixed kind
           have old := cleared.within (within _ g t at' kind)
           have new := TcpCounts.plans (l := l) (flow := g.flow) counted kind1 (total1 ▸ old) (flow ▸ A.chooses) prepares
@@ -301,7 +307,8 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
           rw [segments]
           exact .inr ⟨_, g, t, at', kind, flow ▸ aside.trans aside2, sorted2,
             TcpLedger.recorded_within old (fun p mem => new p (by simpa [alloc.vec.Vec.deref] using mem)) records,
-            fun p mem => ⟨(fromFlow p mem).1.trans flow.symm, new p mem⟩⟩
+            fun p mem => ⟨(fromFlow p mem).1.trans flow.symm, new p mem,
+              fun idle => by have := silent idle; rw [asks] at this; cases this⟩⟩
         minted := minted
         step := ?_ }
     · refine A.hosts.trans ?_

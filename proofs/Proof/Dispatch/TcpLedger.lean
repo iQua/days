@@ -874,12 +874,14 @@ theorem select_within {l : Table} {flow : event.FlowId} {total : U64} {retry : O
 
 
 /-- **What a call at the host `h` leaves in the table**, if the table was within the flows of
-    the host's senders. Either nothing changed, or one TCP sender sent the segments `ps`. -/
+    the host's senders. Either nothing changed, or one TCP sender sent the segments `ps`. A
+    sender that is done sends none. -/
 def Logs (h : image.HostState) (l l' : Table) (ps : List image.PacketDescriptor) : Prop :=
   (∀ (i : Nat) (g : image.FlowGeneratorState) (t : image.TcpGenerator), h.generators.val[i]? = some g →
       g.kind = .Tcp t → Within g.flow t.total_bytes l) →
     (l' = l ∧ ps = []) ∨ ∃ (i : Nat) (g : image.FlowGeneratorState) (t : image.TcpGenerator),
       h.generators.val[i]? = some g ∧ g.kind = .Tcp t ∧ Aside g.flow l.entries l'.entries ∧ Ordered l'.entries ∧
-        Within g.flow t.total_bytes l' ∧ ∀ p ∈ ps, p.flow = g.flow ∧ Inside t.total_bytes p
+        Within g.flow t.total_bytes l' ∧
+          ∀ p ∈ ps, p.flow = g.flow ∧ Inside t.total_bytes p ∧ g.next_emission.status ≠ .Finished
 
 end DispatchProof.TcpLedger
