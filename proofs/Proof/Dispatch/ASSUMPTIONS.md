@@ -558,6 +558,29 @@ handler bodies remains open.
      run's log, so the final theorem must build it that way. It is not
      built yet.
 
+   **The arm `host_remote_arrival`, RoCE feedback only.**
+   [RoceArrival.lean](RoceArrival.lean) proves the arm for calls whose
+   packet is a Go-back-N ACK or NACK (`roce_feedback`), with and without
+   PFC, at every host. [ArrivalLaws.lean](ArrivalLaws.lean) shows that the
+   state and the event fix this step (`once`), and that its reaction is the
+   one of the RoCE specification (`Reacts.spec`). `HandlesCase` is
+   `HandlesAt` for one kind of packet, and `HandlesAt.of_cases` puts the
+   kinds together. **Not proved yet:** all other packets: data of every
+   transport, TCP and HPCC feedback, selective RoCE, CNPs, pause frames and
+   credits. The premises are `Routes`, `InRun`, `Listed`, and:
+
+   - `Fits`: facts about the reached states that no other file proves yet.
+     A stored feedback packet keeps its header. No flow is a stage of a
+     collective. The timer token of a queue pair is not a data packet. A
+     finished pair has everything acknowledged. The state tables have the
+     image's lengths. A pending event is marked only if it may be.
+   - `timed`: the timer that the feedback releases was the flow's, is
+     pending, and is due after the feedback. `Protocol.effects` cannot
+     give this, because it speaks of every well-formed machine and
+     `MachineWellFormed` does not say it.
+   - `Reacts.spec` has the premises of `host_feedback_refines`, about the
+     pair before the call. The run does not supply them yet.
+
    **The arm `switch_tx_ready`.** [SwitchBare.lean](SwitchBare.lean) proves
    `Arm` at every port without PFC or credits, in runs without HPCC
    (`bare_arm`), for all five disciplines. Per-packet spraying may be on or
@@ -582,8 +605,8 @@ handler bodies remains open.
    - *`Lawful`* is one lemma per body: its result is determined, its
      observations carry the key of the event, each event for another LP
      has a declared channel, and service starts as `Starts` says.
-     `Serves` and `Completes` have it. The arrivals, the timers and
-     the timeouts still owe it.
+     `Serves`, `Completes` and `Answers` (an arrival at a host) have
+     it. The other arrivals, the timers and the timeouts still owe it.
    - *F1* (`lookahead`): each event that the run sends to another LP
      arrives at least its channel's delay later.
    - *F2 and F3* (`serial_round`, `serial_rounds`) are about rounds of the

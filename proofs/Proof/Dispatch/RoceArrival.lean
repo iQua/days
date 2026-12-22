@@ -148,7 +148,7 @@ def roceReplies (image : SimulationImage (family (Role Kept))) (said : Nat → O
   | .switch, _, _, _, _ => False
   | .host, input, a, plan, timer =>
     ∃ packet header nack cls position i g out, said a.payload.val = some packet.kind ∧
-      Says packet.kind header nack ∧ packet.flow.val = (image.packetIdentity a.payload.val).flow ∧
+      Says packet.kind header nack ∧ packet.id = a.payload ∧ packet.flow.val = (image.packetIdentity a.payload.val).flow ∧
       input.privateState.rest.index = some i ∧
       stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) ∧
       input.privateState.rest.state.generators.val[position.val]? = some g ∧
@@ -419,7 +419,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
       (out.timers.superseded_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩) := by
     rw [here]
     refine ⟨e.descriptor, header, nack, cls, position, i, g, { out with pfc := unrecorded out.pfc },
-      given.said there _ _ stored answers, spoken, ?_, F.index, F.first, F.generator, F.priority, own ▸ F.reacts,
+      given.said there _ _ stored answers, spoken, named, ?_, F.index, F.first, F.generator, F.priority, own ▸ F.reacts,
       rfl, rfl⟩
     rw [listed.packet identity]; rfl
   refine E.answers (SPRAY := SPRAY) (net := net) (fits := fits) (rows := rows) (blank := blank)
