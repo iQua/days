@@ -340,7 +340,7 @@ private theorem decided {node : event.NodeId} {count next seq sourced total : U6
       refine ⟨nofun, fun _ => same, fun id time is => ?_, nofun, fun _ _ _ => ⟨_, rfl⟩⟩
       cases is; exact .inr ⟨rfl, rfl, rfl, rfl⟩
     | ends same => exact ⟨nofun, fun _ => same, nofun, nofun, fun _ off on => by
-      change (!_) = false at on; rw [show _ = false from off] at on; cases on⟩
+      change (!_) = false at on; change _ = false at off; subst off; cases on⟩
 
 /-- **The shipped tick of a source is a turn.** -/
 theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {position : Usize}
