@@ -646,13 +646,25 @@ handler bodies remains open.
      validator's walk of its route with its size. For a packet that the
      run creates, [Sizes.lean](Sizes.lean) proves the size from the
      function that builds it: constant, rate, DCQCN, TCP, RoCE, selective,
-     HPCC and Swift data, and their replies. An arm
-     still owes three facts about the run: a RoCE, HPCC or Swift packet starts
-     at a packet boundary, a segment that TCP repeats is not empty, and
-     the sender of a new data packet is not `Finished`, because the
-     validator asks for the channels of every other sender. `Sizes`
-     proves the last one for constant, rate and DCQCN sources, which
-     check their status, and `tcp_done` for new TCP segments. The
+     HPCC and Swift data, and their replies.
+     [Edges.lean](Edges.lean) connects this to the run. It defines the
+     condition on a new packet (`Fits`): data comes from a sender that was
+     not `Finished` at the start and has at least the size that the
+     validator used, a reply has the size of its receiver, and a RoCE or
+     HPCC packet ends at a packet boundary. It also proves that the shipped
+     functions for pacing, acknowledgments, timeouts and received data
+     keep the boundaries of the sender or receiver that they write
+     (`Keeps`, `Awaits`), and that a RoCE or HPCC
+     sender that is done has nothing to send (`Tally.busy`). An arm gets
+     `Fits` for its new packet with `fits_data` or `fits_reply`. Still
+     owed: a segment that TCP repeats is not empty, a packet of selective
+     retransmission starts below the end of the transfer (`inside` in
+     `selective_new`), and `Single`: a flow has one sender. The validator
+     refuses a second one (`validate_generators`), but this is not proved
+     yet. The validator asks for the reply channel of a sender that was
+     done at the start only if the image has data of the flow. For TCP
+     and DCQCN it now counts only live data, which is less than `Fits`
+     says. The
      closures that note a hop, and the last loop of `validate_channels`,
      are stated as contracts (`Notebook.Notes`, `Used`).
    - `InRun`: the facts about the run that all arms take. `Stage.inRun`
