@@ -606,7 +606,7 @@ theorem served_round {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {
             frame := ⟨_, _, ps, _, _, rfl⟩
             orders := fun _ _ => by rw [order', keepOrder]
             stored := stored, named := by rw [desc]; exact stands.1
-            store := inv, table := table
+            store := inv, table := table, size := by exact (begun_size (by exact store) start :)
             step := fun t l link aim => by rw [desc]; exact step_found step link aim }
 
 /-- **The effect at a round-robin port** without PFC or credits. -/

@@ -618,11 +618,34 @@ handler bodies remains open.
 
    The invariant's `Good` is `Uncredited`: a port without credits. Each monitor
    of a PFC port has a declared control channel to the LP that sends on its
-   link (`Claimed`), and a port with DRR or WRR has no class order. **Not
-   proved yet:** ports with credits, and runs with HPCC.
+   link (`Claimed`), and a port with DRR or WRR has no class order. Ports with credits have their own theorem, `switched_arm`, below. **Not
+   proved yet:** runs with HPCC.
    [SwitchReadyArm.lean](SwitchReadyArm.lean) has the part of the proof that
    does not depend on the discipline (`ready_handles`). Another way to serve
    the queue owes only `Took`, `Starts` and `Frames`.
+
+   **Ports with credits.** `switched_arm`
+   ([SwitchCreditArm.lean](SwitchCreditArm.lean)) is the same theorem for every
+   port in a run without HPCC: the five disciplines, each without link control,
+   with PFC and with credits. It contains `paused_arm`. At a port with credits
+   (`credited`):
+
+   - The discipline picks a packet as at a port without link control. The packet
+     leaves if the credits of the link out pay for it (`pays`, `affords`).
+     Otherwise the call only spends its token.
+   - A start takes the credits, removes the packet from the monitor of the link
+     over which it came, and may send one frame first that returns the freed
+     credits (`credits`, `returnOf`). The link is the first one of the packet's
+     route, or of its sprayed path, that leads to this LP (`cameOver`; `came`
+     proves that the shipped walk finds it). The body gives the units, the release and
+     the threshold for a return through the shipped `packet_units` and
+     `credit::release`, evaluated. The credit row proves what they do.
+
+   The premises are those of `paused_arm` and one more, `moded`: the run has a
+   spray table exactly if the arm runs with spraying. The credited handler asks the run
+   for it, and the other parts of the arm use their constant. The invariant's
+   `Good` is `Linked`: `Uncredited`, or a port with credits in which each monitor has a declared
+   channel to the LP that sends on its link.
 4. **F1 to F5 hold for one successful run**, in [Lawful.lean](Lawful.lean). Each has
    the same two premises: the `Execution` of the run, which
    [Production.lean](Production.lean) builds from a call of the driver

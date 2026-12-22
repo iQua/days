@@ -150,7 +150,7 @@ theorem bare_arm {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.Simula
     Arm buf image (Serves image (switchPort (pathsOf fix.chosen) bare other)) fix.marks .SwitchTxReady :=
   ⟨Serves.protocol ids oracle,
     ready_handles agree owned ids distinct routes
-      (fun real good here single run => bare_at real (fun r at' => good r (List.mem_of_getElem? at')) (fun r at' => ⟨(single r at').1.1, (single r at').1.2.1⟩) (roomy here.choose_spec) run)
+      (fun real good here _ single run => bare_at real (fun r at' => good r (List.mem_of_getElem? at')) (fun r at' => ⟨(single r at').1.1, (single r at').1.2.1⟩) (roomy here.choose_spec) run)
       bare_starts (fun _ _ _ _ _ _ sent => by cases sent) filled wired listed run buf held rest'⟩
 
 end DispatchProof.SwitchReady
