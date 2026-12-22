@@ -266,7 +266,8 @@ handler bodies remains open.
    gives the production `Storage` over the extracted `TransitionState`
    and proves `HandlesAt` for the whole extracted arm (`handles`), and
    `Arm` where no queue has PFC or credit, for all five disciplines
-   (`uncontrolled_arm`). `Inv` is the invariant that all nine
+   (`uncontrolled_arm`). Both hold for either value of the arm's `SPRAY`
+   parameter. `Inv` is the invariant that all nine
    arms share. It has three parts, and this arm keeps each of them:
 
    - `Real`: the Rust state (`Effect.real`).

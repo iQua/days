@@ -27,7 +27,7 @@ structure Kept where
   net : image.SimulationImage
 
 /-- One switch LP. An admitted LP has exactly one queue (`Real.single`). -/
-def row (bytes : alloc.vec.Vec (alloc.vec.Vec U64)) (orders : Option scalar.PfcClassOrders)
+def row (bytes : Slice (alloc.vec.Vec U64)) (orders : Option scalar.PfcClassOrders)
     (net : image.SimulationImage) (slot : Nat) (s : image.SwitchState) : Row Kept where
   queue := (s.queues.val.head?.map fun q => q.queue.contents.map (·.val)).getD []
   busy := s.queues.val.head?.bind fun q => q.in_service.map (·.val)
@@ -181,16 +181,17 @@ structure Effect (x y : Rust) (node : image.NodeDescriptor) (parent : event.Even
   orders : y.switch_pfc_orders = x.switch_pfc_orders
   net : y.image = x.image
 
-theorem effect {node : image.NodeDescriptor} {parent : event.Event}
+theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Event}
     {before out : alloc.vec.Vec event.Event} (real : Real (storage hosts) x)
-    (run : scalar.switch.TransitionState.switch_tx_complete x node parent before =
+    (run : scalar.switch.TransitionState.switch_tx_complete SPRAY x node parent before =
       ok (.Ok (), y, out)) :
     ∃ c x', scalar.switch.TransitionState.switch_completion x' node parent.payload = ok (.Ok c) ∧
-      (∃ ps, x' = { x with packets := ps }) ∧ ∃ s s' q q' e,
+      (∃ ps choices, x' = { x with packets := ps, spray := choices }) ∧ ∃ s s' q q' e,
         Effect x y node parent before out c.state_slot.val s s' q q' c.next e c.rate_bps := by
   obtain ⟨packet, x', c, state, putState, queue, putQueue, queue', finish, decide, readState,
     readQueue, step, tail⟩ := arm_split run
-  obtain ⟨e, stored, rfl, left, ⟨ps, rfl⟩, inv, view⟩ := finished real.whole real.store finish
+  obtain ⟨x1, ended, choices, rfl⟩ := finish_mode finish
+  obtain ⟨e, stored, rfl, left, ⟨ps, rfl⟩, inv, view⟩ := finished real.whole real.store ended
   obtain ⟨atState, writeState⟩ := taken readState
   obtain ⟨atQueue, writeQueue⟩ := taken readQueue
   obtain ⟨busy, count, last, z, held, put, counted, ⟨a, b, d, m, rfl⟩, reread, send, rfl⟩ :=
@@ -205,7 +206,7 @@ theorem effect {node : image.NodeDescriptor} {parent : event.Event}
     split at step
     · obtain ⟨_, _, rfl⟩ := step; exact busy
     · subst step; exact busy
-  exact ⟨c, _, decide, ⟨ps, rfl⟩, state,
+  exact ⟨c, _, decide, ⟨ps, choices, rfl⟩, state,
     { state with queues := putQueue (freed queue' c.next), departed_packets := count,
                  next_origin_seq := last }, queue, queue', e,
     { read := atState, lone := lone, busy := serve, step := step
@@ -400,8 +401,8 @@ def Routes {A Y : Type} (d : Driver A Rust Y) (arm : model.TransitionHandler)
     port's control names its token, and the discipline's step is `finish`. -/
 structure Supplied (hosts : Rust → List (Row H)) (disc : Discipline (Role H))
     (good : Kept → Prop) : Prop where
-  chooses : ∀ {x : Rust} {ps node} {parent : event.Event} {c s q},
-    Answer { x with packets := ps } node q c →
+  chooses : ∀ {x : Rust} {ps choices node} {parent : event.Event} {c s q},
+    Answer { x with packets := ps, spray := choices } node q c →
     x.switch_states.val[c.state_slot.val]? = some s → s.queues.val = [q] →
     let r := row x.switch_queue_bytes x.switch_pfc_orders x.image c.state_slot.val s
     good r.rest → c.next.map (·.val) = disc.token .switch r.rest parent r.queue
@@ -465,13 +466,13 @@ def Inv (image : SimulationImage (family (Role H))) (hosts : Rust → List (Row 
     (good : Kept → Prop) (x : Rust) (s : MachineState (family (Role H))) : Prop :=
   Real (storage hosts) x ∧ Good hosts good x ∧ Sound image s
 
-theorem handles {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
+theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
     {disc : Discipline (Role H)} {good : Kept → Prop} {marks : Mark}
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
       hosts x = hosts y)
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
-    (routes : Routes d .SwitchTxComplete scalar.switch.TransitionState.switch_tx_complete)
+    (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
     (quiet : ∀ e : Raw, e.kind = .TxReady → marks e = false)
     (supplied : Supplied hosts disc good)
     (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts good)))
@@ -482,7 +483,7 @@ theorem handles {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H
   subst this
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨_, range, real, fine, sound⟩ := sync.valid
-  obtain ⟨c, x', decide, ⟨ps, rfl⟩, s, s', q, q', e, E⟩ := effect (hosts := hosts) real ran
+  obtain ⟨c, x', decide, ⟨ps, choices, rfl⟩, s, s', q, q', e, E⟩ := effect (hosts := hosts) real ran
   have shape : handler .SwitchTxComplete = (.switch, .txComplete) := rfl
   rw [shape] at role
   have kindN : (descriptor n).kind = .switch := (Prod.mk.inj role).1.symm
@@ -498,13 +499,13 @@ theorem handles {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H
   obtain ⟨id, k, place⟩ := m
   simp only at kindN at' owner
   subst kindN at'
-  obtain ⟨at'', s0, q0, sHere, qHere, rated, answer⟩ := decided (x := { x with packets := ps }) real.whole decide
+  obtain ⟨at'', s0, q0, sHere, qHere, rated, answer⟩ := decided (x := { x with packets := ps, spray := choices }) real.whole decide
   obtain rfl : s = s0 := Option.some.inj (E.read.symm.trans sHere)
   obtain rfl : q = q0 := by
     rw [E.lone] at qHere; cases h : c.queue_slot.val <;> simp [h] at qHere; exact qHere
   replace E : Effect x shown n a blank children n.state_slot.val s s' q q' c.next e c.rate_bps :=
     at'' ▸ E
-  have chosen := supplied.chooses (x := x) (ps := ps) (parent := a) answer (at'' ▸ E.read) E.lone
+  have chosen := supplied.chooses (x := x) (ps := ps) (choices := choices) (parent := a) answer (at'' ▸ E.read) E.lone
   simp only [at''] at chosen
   have suits : good (row x.switch_queue_bytes x.switch_pfc_orders x.image n.state_slot.val s).rest :=
     fine _ (List.mem_of_getElem? (E.old (hosts := hosts)))
@@ -687,7 +688,7 @@ def uncontrolled (host : Discipline (Role H)) : Discipline (Role H) where
 theorem uncontrolled_supplied (hosts : Rust → List (Row H)) (host : Discipline (Role H)) :
     Supplied hosts (uncontrolled host) Open where
   chooses := by
-    intro x ps node parent c s q answer _ lone r good
+    intro x ps choices node parent c s q answer _ lone r good
     have free := answer.open_ (by simpa [erase] using good (erase q) (by simp [r, row, lone]))
     change c.next.map (·.val) = r.queue.head?
     rw [free]; simp [r, row, lone, List.head?_map]
@@ -746,13 +747,13 @@ theorem wfq_clock {kept : Kept} {q : RustTime.image.SwitchQueueState} {stamp : O
   exact ⟨after, by simp only [stepped, queues, kind, run, Result.match.ok], good, spec⟩
 
 /-- **The arm `switch_tx_complete`** on queues of every discipline, without PFC or credit. -/
-theorem uncontrolled_arm {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
+theorem uncontrolled_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
     (host : Discipline (Role H)) {marks : Mark}
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
       hosts x = hosts y)
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
-    (routes : Routes d .SwitchTxComplete scalar.switch.TransitionState.switch_tx_complete)
+    (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
     (quiet : ∀ e : Raw, e.kind = .TxReady → marks e = false)
     (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts Open)))
     (held : buf.held = (storage hosts).timers)

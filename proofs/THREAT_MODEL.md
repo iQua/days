@@ -45,7 +45,7 @@ cannot establish that it came from a particular simulation.
 
   From core, they define equality and `Debug` of `Option`, comparison
   and `Debug` of pairs, equality and `reverse` of `Ordering`, and
-  `Option::flatten`. `sort_unstable` keeps equal elements in order here,
+  `Option::flatten` and `?` on an `Option`. `sort_unstable` keeps equal elements in order here,
   which the library does not promise. It is sound only where equal
   elements are identical, as for words.
   `Debug` output and the parsing of a `BigUint` are not modelled. No
