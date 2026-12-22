@@ -3018,6 +3018,36 @@ impl<'image> TransitionState<'image> {
         }
     }
 
+    /// A host's transmit port and its count of sourced packets.
+    // The library model of `?` drops the borrow that this function returns.
+    #[allow(clippy::question_mark)]
+    #[inline(always)]
+    fn port_mut(
+        &mut self,
+        node: NodeDescriptor,
+    ) -> Result<(HostPort<'_>, &mut u64), ExecutionError> {
+        let state_slot = match self.local_state_slot(node) {
+            Ok(slot) => slot,
+            Err(error) => return Err(error),
+        };
+        let packets = &self.packets;
+        let Some((state, _)) = self.hosts.entry_mut(state_slot) else {
+            return Err(ExecutionError::InvalidStateSlot {
+                node: node.id,
+                kind: node.kind,
+                state_slot: node.state_slot,
+            });
+        };
+        let port = HostPort {
+            queue: &mut state.queue,
+            packets,
+            in_service: state.in_service,
+            tx_ready_pending: &mut state.tx_ready_pending,
+            next_origin_seq: &mut state.next_origin_seq,
+        };
+        Ok((port, &mut state.sourced_packets))
+    }
+
     /// The source that ticks for `flow` at this host and the position of the flow's first owner,
     /// which every handler uses.
     #[inline(always)]
