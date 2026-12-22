@@ -141,8 +141,8 @@ theorem planned_data {x : TcpProof.Host.Source} {s t : TcpProof.Host.Sender} {cu
 structure Ready (x : Rust) (node : image.NodeDescriptor) (a : event.Event) (t : scalar.HostTables)
     (h : image.HostState) : Prop where
   good : ∀ g ∈ h.generators.val, TcpProof.Host.Good g
-  ample : ∀ g ∈ h.generators.val, fires a g = true → ∀ s, g.kind = .Tcp s →
-    Ample x.image.nodes.val.length a.key.time_ns node.id h s g
+  flying : ∀ g ∈ h.generators.val, fires a g = true → ∀ s, g.kind = .Tcp s → Flying s g
+  declared : node.id.val < x.image.nodes.val.length
   /-- A finished sender has no data in flight. -/
   acked : ∀ g ∈ h.generators.val, ∀ s, g.kind = .Tcp s → HostArm.Idle g → s.next_sequence.val ≤ s.highest_ack.val
   /-- The host's index names the flow's one generator. -/
@@ -155,9 +155,6 @@ structure Ready (x : Rust) (node : image.NodeDescriptor) (a : event.Event) (t : 
   /-- No HPCC runs here. -/
   apart : HostArm.recordsOf h.pfc = []
   small : size x + 1 ≤ 2 ^ 30
-  /-- The packets of the queue have ids that this host's counter has passed. -/
-  old : ∀ p ∈ h.queue.contents, p.val % x.image.nodes.val.length = node.id.val →
-    p.val / x.image.nodes.val.length < h.next_payload_seq.val
 
 /-- **A timeout, in rows.** `h2` is the host after the call. `ps` is the repeated
     segment of a due timeout, and empty for a stale one. -/
@@ -209,11 +206,13 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
     (whole : x.local_node = none) (table : x.hosts = .Table t) (inv : Inv x.packets)
     (hostAt : t.states.val[node.state_slot.val]? = some h) (owner : node.id = a.target)
     (R : Ready x node a t h) (D : Due x w node a t h position g g' hit plan)
+    (old : ∀ p ∈ h.queue.contents, p.val % x.image.nodes.val.length = node.id.val →
+      p.val / x.image.nodes.val.length < h.next_payload_seq.val)
     (run : scalar.host.TransitionState.install_tcp_attempts false w node a plan blank = ok (.Ok (), y, out)) :
     ∃ h2 p plan, Moved sentBits x y node a t h h2 [p] plan blank out := by
   have member := List.mem_of_getElem? D.sender
   obtain ⟨s, h', kind, flow, P, choice, nodes, g2, S⟩ := D.repeats whole hostAt (R.first _ _ D.sender)
-    (fun s kind => R.ample g member D.due s kind)
+    (fun s kind => R.flying g member D.due s kind)
   obtain ⟨p, one⟩ := List.length_eq_one_iff.mp P.one
   obtain ⟨i, resends⟩ := D.resends (sentBits := sentBits) flow P S (R.first _ _ D.sender) R.sorted one
   obtain ⟨states, transitions, sent, eqW, set⟩ := P.state
@@ -236,7 +235,7 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
   clear eqY run
   obtain ⟨c, rto, u, timer, nodes', emitted, sourced, n, _, _, count, _, planned, _, _, _, _, generators, eq⟩ := P.step
   have inside : p ∈ plan.packets.val := by rw [one]; exact List.mem_singleton_self p
-  have small : node.id.val < x.image.nodes.val.length := (R.ample g member D.due s kind).small
+  have small : node.id.val < x.image.nodes.val.length := R.declared
   have named := (numbered planned (by change node.id.val < nodes'.val; omega)).2 p.id.val
     (List.mem_map_of_mem inside)
   change p.id.val % nodes'.val = node.id.val ∧ h.next_payload_seq.val ≤ p.id.val / nodes'.val ∧
@@ -258,7 +257,7 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
   -- The place of the new packet, from what the waiting packets show.
   have away : ∀ o ∈ h.queue.contents, o.val ≠ p.id.val := by
     intro o mem same'
-    have := R.old o mem (by rw [same']; exact named.1)
+    have := old o mem (by rw [same']; exact named.1)
     rw [same'] at this; omega
   have stay : ∀ o ∈ h.queue.contents, entries y o.val = entries x o.val := fun o mem => by
     rw [after]; simp [StoreSpec.Map.put, away o mem]
@@ -301,7 +300,7 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
         have ne : position.val ≠ i := by
           rintro rfl
           obtain rfl := Option.some.inj (D.sender.symm.trans at')
-          exact absurd (R.ample _ member D.due s kind).unacked (Nat.not_lt.mpr (R.acked _ member s kind idle))
+          exact absurd (R.flying _ member D.due s kind).unacked (Nat.not_lt.mpr (R.acked _ member s kind idle))
         refine ⟨g0, ?_, rfl, idle⟩
         change h'.generators.val[i]? = _
         rw [S.stores, List.getElem?_set_ne ne, List.getElem?_set_ne ne]; exact at'
@@ -349,6 +348,8 @@ theorem moved {sentBits : Model.SentBits} {x y : Rust} {node : image.NodeDescrip
     {t : scalar.HostTables} {h : image.HostState} {blank out : Children}
     (whole : x.local_node = none) (table : x.hosts = .Table t) (inv : Inv x.packets)
     (hostAt : t.states.val[node.state_slot.val]? = some h) (owner : node.id = a.target) (R : Ready x node a t h)
+    (old : ∀ p ∈ h.queue.contents, p.val % x.image.nodes.val.length = node.id.val →
+      p.val / x.image.nodes.val.length < h.next_payload_seq.val)
     (run : scalar.host.timeout.TransitionState.host_tcp_timeout false x node a blank = ok (.Ok (), y, out)) :
     ∃ h2 ps plan, Moved sentBits x y node a t h h2 ps plan blank out := by
   obtain ⟨h0, at', stale | ⟨w, position, g, g', hit, plan, due, install⟩⟩ :=
@@ -376,7 +377,7 @@ theorem moved {sentBits : Model.SentBits} {x y : Rust} {node : image.NodeDescrip
     · rw [table]
       exact ((congrArg _ fits.2.symm).trans (List.set_getElem_self fits.1)).symm
   · obtain rfl := Option.some.inj (hostAt.symm.trans at')
-    obtain ⟨h2, p, plan, M⟩ := due.moved (sentBits := sentBits) whole table inv hostAt owner R install
+    obtain ⟨h2, p, plan, M⟩ := due.moved (sentBits := sentBits) whole table inv hostAt owner R old install
     exact ⟨h2, [p], plan, M⟩
 
 /-! ## What the plan means -/
@@ -385,12 +386,11 @@ theorem moved {sentBits : Model.SentBits} {x y : Rust} {node : image.NodeDescrip
     due, nothing changes. Otherwise the first sender whose timer is due takes its
     timeout: it doubles its timer, shrinks its window by its own controller, sends
     its oldest unacknowledged segment again, opens no new window, and arms the timer.
-    `Ample` and `lone` are facts about the host's state. -/
+    `flying` and `lone` are facts about the host's state. -/
 theorem Timeouts.refines {input : DaysExecutor.RoleState (Model.family (SwitchArm.Role Kept)) .host} {a : event.Event}
     {plan : Plan Kept} (does : Timeouts input a plan)
     (good : ∀ g ∈ input.privateState.rest.state.generators.val, TcpProof.Host.Good g)
-    (ample : ∀ g ∈ input.privateState.rest.state.generators.val, fires a g = true → ∀ s, g.kind = .Tcp s →
-      Ample input.privateState.rest.net.nodes.val.length a.key.time_ns a.target input.privateState.rest.state s g)
+    (flying : ∀ g ∈ input.privateState.rest.state.generators.val, fires a g = true → ∀ s, g.kind = .Tcp s → Flying s g)
     (lone : ∀ (position q : Usize) g i, input.privateState.rest.state.generators.val[position.val]? = some g →
       input.privateState.rest.index = some i →
       stage_index.HostStageIndex.first_generator i.index g.flow = ok (some q, i.index) → q = position) :
@@ -431,7 +431,7 @@ theorem Timeouts.refines {input : DaysExecutor.RoleState (Model.family (SwitchAr
     obtain ⟨position, g, g', skipped, sender, due, shrinks, rfl⟩ := first
     have sender : input.privateState.rest.state.generators.val[position.val]? = some g := sender
     obtain ⟨s, e, c, rto, kind, armedE, _, _, rfl, rfl, back, control, valid⟩ := shrinks.effect
-    have A := ample g (List.mem_of_getElem? sender) due s kind
+    have A := flying g (List.mem_of_getElem? sender) due s kind
     obtain rfl : q = position := lone position q g i sender R.index R.finds
     obtain ⟨n, rfl⟩ := chosen R.chooses
     have values : (input.privateState.rest.state.generators.deref_mut.1.set q
@@ -444,21 +444,24 @@ theorem Timeouts.refines {input : DaysExecutor.RoleState (Model.family (SwitchAr
     have one : TcpProof.Host.attempts (expired s c rto) (some (s.highest_ack, n)) false = 1 := by
       simp [TcpProof.Host.attempts, TcpProof.Host.chosen]
     have bound := g.packets_emitted.hBounds
-    have capped := backoff_le e.rto_ns.val
-    have time := A.time
+    have inside : s.highest_ack.val < s.total_bytes.val := Nat.lt_of_lt_of_le A.unacked valid.sent
+    have some' : 0 < s.bytes_in_flight.val := by
+      rw [show s.bytes_in_flight.val = s.next_sequence.val - s.highest_ack.val from valid.flight]
+      exact Nat.sub_pos_of_lt A.unacked
+    have room := roomy (s := expired s c rto) rfl inside rfl some' R.prepares
     obtain ⟨u, tm, cursor, emitted, src, ps, ran, batch, timer, _, _, _⟩ := TcpProof.Host.prepare
       ⟨a.target, nodes, g.flow, a.key.time_ns⟩ { g with kind := .Tcp (expired s c rto) } (expired s c rto)
       input.privateState.rest.state.next_payload_seq input.privateState.rest.state.sourced_packets
       (some (s.highest_ack, n)) false false rfl A.bytes valid
       (fun p mem => by obtain rfl := Option.some.inj mem; exact ⟨rfl, A.unacked⟩)
-      (by rw [one]; exact ⟨A.cursor, fun i less => by
+      (by rw [one]; exact ⟨room.counter, fun i less => by
         obtain rfl : i = 0 := by omega
-        rw [Nat.add_zero, R.counts]; exact A.id⟩)
+        rw [Nat.add_zero]; exact room.id⟩)
       (by rw [one]; scalar_tac)
       (by simp only [TcpProof.Host.chosen, Bool.false_eq_true, ite_false, List.length_nil, TcpProof.Host.word,
             TcpStream.word]; scalar_tac)
-      (by rw [one]; exact A.sourced) (fun _ => A.generation)
-      (fun _ => by change a.key.time_ns.val + rto.val ≤ _; omega)
+      (by rw [one]; exact room.total) (fun _ => room.generation)
+      (fun _ => room.time)
     have eq := same (R.prepares.symm.trans ran)
     simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at eq
     obtain ⟨rfl, rfl, next, _⟩ := eq

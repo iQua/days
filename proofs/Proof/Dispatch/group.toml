@@ -520,6 +520,7 @@ results = [
   "DispatchProof.TcpTimeout.Resends.unique",
   "DispatchProof.TcpTimeout.Due.resends",
   "DispatchProof.TcpTimeout.Repeats.rest",
+  "DispatchProof.TcpTimeout.roomy",
   "DispatchProof.TcpTimeout.timeouts_unique",
   "DispatchProof.TcpTimeout.moved",
   "DispatchProof.TcpTimeout.Timeouts.refines",

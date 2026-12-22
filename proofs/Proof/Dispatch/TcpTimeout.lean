@@ -1,4 +1,5 @@
 import Proof.Dispatch.TcpLedger
+import Proof.Dispatch.TcpRoom
 import Proof.Tcp.Expire
 import Proof.Tcp.Retry
 
@@ -141,19 +142,12 @@ theorem split {x y : Rust} {node : image.NodeDescriptor} {a : event.Event} {blan
 
 /-! ## The plan of a timeout -/
 
-/-- **What the shrunk sender needs to plan its repeated segment**: the counters
-    have room for one more packet and one more timer, and the ledger's view of the
-    flow is not empty. -/
-structure Ample (nodes : Nat) (now : U64) (node : event.NodeId) (h : image.HostState)
-    (s : image.TcpGenerator) (g : image.FlowGeneratorState) : Prop where
+/-- **A sender whose timer is due has data in flight.** Its byte counter is the end of
+    what it sent. The counters and the clock need no premise: the call returned, so
+    they did not overflow (`roomy`). -/
+structure Flying (s : image.TcpGenerator) (g : image.FlowGeneratorState) : Prop where
   bytes : g.bytes_emitted = s.next_sequence
   unacked : s.highest_ack.val < s.next_sequence.val
-  small : node.val < nodes
-  cursor : h.next_payload_seq.val + 1 ≤ TcpProof.Host.word
-  id : TcpHost.payload node.val nodes h.next_payload_seq.val ≤ TcpProof.Host.word
-  sourced : h.sourced_packets.val + 1 ≤ TcpProof.Host.word
-  generation : s.timer_generation.val < TcpProof.Host.word
-  time : now.val + TcpSpec.maxRto ≤ TcpProof.Host.word
 
 /-- The ledger's choice is the requested sequence number. -/
 theorem chosen {L S : Type} {ops : tcp_ledger.Flows L S} {l : L} {flow : event.FlowId} {k : U64}
@@ -266,13 +260,13 @@ theorem Due.repeats {x w : Rust} {node : image.NodeDescriptor} {a : event.Event}
     {hit : TcpProof.Host.Hit} {plan : scalar.TcpSendPlan} (whole : x.local_node = none)
     (hostAt : t.states.val[node.state_slot.val]? = some h)
     (first : Finds t node.state_slot.val g.flow position)
-    (ample : ∀ s, g.kind = .Tcp s → Ample x.image.nodes.val.length a.key.time_ns node.id h s g)
+    (flying : ∀ s, g.kind = .Tcp s → Flying s g)
     (D : Due x w node a t h position g g' hit plan) :
     ∃ s h', g.kind = .Tcp s ∧ hit.1 = g.flow ∧ Repeats x w node a t h position g s plan h' ∧
       ∃ choice nodes g2, Shipped x node a h position g' hit plan h' choice nodes g2 := by
   obtain ⟨_, sender, _, shrinks, ⟨x1, transitions, generators, ⟨states, rfl, set⟩, gens, plans⟩, _⟩ := D
   obtain ⟨s, e, c, rto, kind, armedE, _, _, rfl, rfl, back, control, valid⟩ := shrinks.effect
-  have A := ample s kind
+  have A := flying s kind
   have fits := (List.getElem?_eq_some_iff.mp hostAt).1
   obtain ⟨choice, v, sent, select, planned, noted, rfl⟩ := TcpSend.prepared plans
   obtain ⟨n, rfl⟩ := chosen select
@@ -302,20 +296,23 @@ theorem Due.repeats {x w : Rust} {node : image.NodeDescriptor} {a : event.Event}
   have one : attempts (expired s c rto) (some (s.highest_ack, n)) false = 1 := by
     simp [attempts, TcpProof.Host.chosen]
   have bound := g.packets_emitted.hBounds
-  have capped := backoff_le e.rto_ns.val
-  have time := A.time
+  have inside : s.highest_ack.val < s.total_bytes.val := Nat.lt_of_lt_of_le A.unacked valid.sent
+  have some' : 0 < s.bytes_in_flight.val := by
+    rw [show s.bytes_in_flight.val = s.next_sequence.val - s.highest_ack.val from valid.flight]
+    exact Nat.sub_pos_of_lt A.unacked
+  have room := roomy (s := expired s c rto) rfl inside rfl some' step
   obtain ⟨u, tm, cursor', emitted, src, ps, ran, batch, timer, valid', total, _⟩ := TcpProof.Host.prepare
     ⟨node.id, nodes, g.flow, a.key.time_ns⟩ { g with kind := .Tcp (expired s c rto) } (expired s c rto)
     h.next_payload_seq h.sourced_packets (some (s.highest_ack, n)) false false rfl A.bytes valid
     (fun p mem => by obtain rfl := Option.some.inj mem; exact ⟨rfl, A.unacked⟩)
-    (by rw [one]; exact ⟨A.cursor, fun i less => by
+    (by rw [one]; exact ⟨room.counter, fun i less => by
       obtain rfl : i = 0 := by omega
-      rw [Nat.add_zero, count]; exact A.id⟩)
+      rw [Nat.add_zero]; exact room.id⟩)
     (by rw [one]; scalar_tac)
     (by simp only [TcpProof.Host.chosen, Bool.false_eq_true, ite_false, List.length_nil, TcpProof.Host.word,
           TcpStream.word]; scalar_tac)
-    (by rw [one]; exact A.sourced) (fun _ => A.generation)
-    (fun _ => by change a.key.time_ns.val + rto.val ≤ _; omega)
+    (by rw [one]; exact room.total) (fun _ => room.generation)
+    (fun _ => room.time)
   have eq := same (step.symm.trans ran)
   simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at eq
   obtain ⟨rfl, rfl, rfl, rfl⟩ := eq

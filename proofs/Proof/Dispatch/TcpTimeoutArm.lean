@@ -62,8 +62,8 @@ theorem _root_.DispatchProof.TcpTimeout.Moved.seats {x y : Rust} {node : RustTim
     what the handler needs of a reached state. `starts` says that the data of a flow
     starts at the host with the flow's sender. -/
 theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
-    {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
-    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
+    {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
+    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
@@ -126,14 +126,28 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
       rw [table]; rfl
     exact ⟨_, List.getElem?_eq_getElem (size ▸ fits)⟩
   have stateAt : (HostArm.states x.hosts)[n.state_slot.val]? = some h := by rw [table]; exact hostAt
-  obtain ⟨h2, ps, plan, M⟩ := moved (sentBits := sentBits) real.whole table real.store hostAt own
-    (ready there table hostAt live.1 kindA own) ran
-  have seats := M.seats real table hostAt (fix.marks a)
-  have here := input read seats.old
-  obtain ⟨rows, batch, wires, sent⟩ := M.sent
-  obtain ⟨_, netY, switches, timers, sprayY⟩ := M.same
   have still := run.still there
   have lengths : x.image.nodes.val.length = image.nodes.length := by rw [still.1]; exact nodes
+  -- A queued packet with an id of this host is older than its counter.
+  have rowAt : ((hostStorage sentBits).rows x .host)[n.state_slot.val]? =
+      some (row sentBits t.indices.val x.tcp_sent_segments x.image n.state_slot.val h) := by
+    change (hosts sentBits x)[n.state_slot.val]? = _
+    simp only [hosts, List.getElem?_mapIdx, table, states, indices, hostAt, Option.map_some]
+  have here := input read rowAt
+  have older : ∀ p ∈ h.queue.contents, p.val % x.image.nodes.val.length = n.id.val →
+      p.val / x.image.nodes.val.length < h.next_payload_seq.val := by
+    intro p waits mine
+    rw [lengths] at mine ⊢
+    have := sync.valid.2.2.2.2.2.2.2.1.held _ mem p.val
+      (by rw [here]; exact List.mem_append_left _ (List.mem_map_of_mem waits)) _ mem
+      ((owner.trans (congrArg (·.val) own).symm).trans mine.symm)
+    rw [here] at this
+    exact this
+  obtain ⟨h2, ps, plan, M⟩ := moved (sentBits := sentBits) real.whole table real.store hostAt own
+    (ready there table hostAt live.1 kindA own) older ran
+  have seats := M.seats real table hostAt (fix.marks a)
+  obtain ⟨rows, batch, wires, sent⟩ := M.sent
+  obtain ⟨_, netY, switches, timers, sprayY⟩ := M.same
   have news : plan.join.fresh ++ plan.join.later = ps.map (·.id.val) := by rw [M.join]; simp
   have unissued : ∀ q ∈ ps, ¬Below image (reads (H := Kept) false net fits payloads).counter before q.id.val := by
     intro q inside below
@@ -298,8 +312,8 @@ abbrev Timeout (image : SimulationImage (family (Role Kept))) : Body (family (Ro
     HPCC, Swift or spraying are in `token_timeouts` and `swift_timeouts`, without
     TCP. `ready` collects what the TCP handler needs of a reached state. -/
 theorem host_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
-    {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
-    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
+    {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
+    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)

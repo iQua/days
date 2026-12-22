@@ -233,9 +233,9 @@ handler bodies remains open.
   [Split.lean](Split.lean) makes one arm from two that serve different events.
   The TCP half has more premises about reached states, collected in `Ready`:
   the index finds each sender, no other host sends the flow, the ledger is
-  sorted, the store has room for one packet, each queued packet has an issued
-  id, and `Ample`: a sender whose timer is due has data in flight, and its counters and the
-  clock do not overflow. `starts` says that the data of a flow starts at its sender's host.
+  sorted, the store has room for one packet, and a sender whose timer is due has
+  data in flight (`Flying`). The counters and the clock need no premise, because the
+  handler returns an error if one overflows (`roomy`). `starts` says that the data of a flow starts at its sender's host.
   **Open:** TCP timers in runs with spraying, HPCC or Swift.
 
 ## Hypotheses and remaining boundaries
