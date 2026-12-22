@@ -252,10 +252,10 @@ handler bodies remains open.
    RoCE pacing push (`scalar/host.rs` around 1498) alongside the proved
    TCP push (`TcpProof.Host.commit`), stage wiring and the credit-return
    model still require bindings to `Handles`. By `Handles.dispatched`
-   each arm owes only its own `HandlesAt`. None of the nine arms is
-   bound: each arm calls the extracted row functions from unextracted
-   `TransitionState` methods, and no production state family, body,
-   view or driver over the extracted `TransitionState` exists. One arm
+   each arm owes only its own `HandlesAt`. One of the nine arms is
+   bound, `switch_tx_complete`, on queues without PFC or credit and under
+   the premises below. The other eight call the extracted row functions from
+   unextracted `TransitionState` methods. One arm
    serves several rows; the pacing-timer arm, for example, selects RoCE,
    stage notification, compute, DCQCN or rate sources by packet and
    generator kind.
@@ -263,6 +263,66 @@ handler bodies remains open.
    `Effects` and `Laws`. These include inventory changes, next
    owners, timers, wire copies, channels, target roles and descriptor
    coherence. `Plain.protocol` supplies these for projected FIFO.
+
+   **The arm `switch_tx_complete`.** [SwitchState.lean](SwitchState.lean)
+   gives the production `Storage` over the extracted `TransitionState`.
+   [SwitchArm.lean](SwitchArm.lean) proves `HandlesAt` for the whole
+   extracted arm (`handles`), and `Arm` where no queue has PFC or credit,
+   for all five disciplines (`uncontrolled_arm`). Both hold for either
+   value of the arm's `SPRAY` parameter. `Inv` is the invariant that all
+   nine arms share. It has six parts, and this arm keeps each of them:
+
+   - `Real`: the Rust state (`Effect.real`).
+   - `Good`: the configuration of the switch queues. In
+     `uncontrolled_arm` no switch queue of the image has PFC or credit.
+   - `Sound`: facts of the whole machine ([Sound.lean](Sound.lean)). A
+     pending completion names a packet in service here, with its CE bit.
+     An LP holds a packet at most once. An arriving packet is not there
+     yet. `Sound.step` proves, once for all arms, that `Effects` and the
+     per-arm obligation `Keeps` preserve it. `Completes.keeps` proves
+     `Keeps` for both completion bodies.
+   - `OnCourse`: a queued or arriving packet is ahead of its other copies
+     on its route ([Course.lean](Course.lean)). So a packet never returns
+     to an LP. `OnCourse.step` proves this once for all arms from the
+     per-arm obligation `Travels`. A course is a list of different LPs per
+     payload. `Route.distinct` proves that the LPs of every route that the
+     extracted `validate::route::check` accepts are different.
+     `SprayRoute.decoded_distinct` proves it for the physical nodes of a
+     decoded sprayed path, under the spray row's `FabricWired`. Still open:
+     the course of each packet in the image, that is, which route its flow
+     and kind select, and that each port LP lies at the physical switch
+     that `FabricWired` names.
+   - `Ticking`: every WFQ clock is valid, tags each held packet and counts
+     it once in its class, and is not ahead of an event that has yet to
+     run ([Clock.lean](Clock.lean)). `Ticking.step` proves this once for
+     all arms from the per-arm obligation `Ticks`.
+   - `Issued`: every packet id that an LP holds or that is in flight is
+     below the counter of the node that made it ([Fresh.lean](Fresh.lean)).
+     So a new id is unused (`Issued.unused`). `Issued.step` proves this
+     once for all arms from the per-arm obligation `Issues`. Node ids must
+     be below the number of nodes, which `validate::structure::node_ids`
+     checks.
+
+   The premises are:
+
+   - **`Routes`**: `dispatch_into` clears its buffer and calls the arm.
+     It is one premise with one name for all nine arms.
+     `dispatch_selected` calls every arm, so it extracts only when all
+     nine do. The premise goes away then.
+   - `Inv` in the initial state. One queue per switch LP is an admission
+     check. Scalar also runs unvalidated images with several queues per
+     switch, which this theorem does not cover.
+   - `quiet` (a wake carries no mark), `agree` (the host decoding reads
+     only the host store and the TCP ledger) and the static image facts.
+
+   The discipline's completion step in this `Arm` is the shipped WFQ
+   step itself (`stepped`). `Clock.meets_spec` proves that in every state
+   of `Inv` it is the specification's clock, over the proved arithmetic
+   and tag table.
+
+   `Supplied` is open for PFC and credit queues. `decided` already
+   reduces their decision to `pfc_first_eligible` and
+   `switch_credit_next_eligible`.
 4. F1 derives empty-outbox readiness and constant global bounds from
    the stopped machine given acceptance and a successful drain.
    F2 requires a matching round. F3 requires successful rounds and
@@ -307,6 +367,13 @@ handler bodies remains open.
    retain complete-state comparisons.
 
 ## Executable checks
+
+[SwitchArmWitness.lean](SwitchArmWitness.lean) replays one completion of
+a Scalar run through the model's body. Packet 0 completes while packet 10
+waits, and the wake names packet 10. The executor test
+`a_completion_wakes_for_the_next_packet` asserts the same numbers on the
+run. Every outcome that the body admits is the observed one. The two
+files repeat the numbers by hand.
 
 [Witness.lean](Witness.lean) uses the executor's projected RoCE ACK
 case. It instantiates a nonempty loop with list-backed container

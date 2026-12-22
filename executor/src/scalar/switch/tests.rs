@@ -335,3 +335,62 @@ fn bad_next_hop_is_reported_only_after_the_completion_child() {
         }
     }
 }
+
+/// `proofs/Proof/Dispatch/SwitchArmWitness.lean` replays this completion through the model of the
+/// arm. A wake names the packet the port may serve next, not the one that completed.
+#[test]
+fn a_completion_wakes_for_the_next_packet() {
+    let mut image = crate::cpu::target_interleaved_outbox_image();
+    // The switches send four times slower than the source, so packets wait.
+    image.stop_time_ns = 100;
+    for link in &mut image.links[1..3] {
+        link.rate_bps /= 4;
+    }
+    let mut seen = Vec::new();
+    run_scalar_events(
+        &image,
+        None,
+        ObservationMode::Full,
+        |state, event, children| {
+            let node = state.node_descriptor(event.target).unwrap();
+            if (node.kind, event.kind) == (NodeKind::Switch, EventKind::TxComplete) {
+                let port = &state.switch_states[node.state_slot as usize];
+                let queue = &port.queues[0];
+                assert_eq!(queue.in_service, None);
+                seen.push((
+                    event,
+                    children.to_vec(),
+                    queue.queue.iter().map(|id| id.0).collect::<Vec<_>>(),
+                    (
+                        queue.tx_ready_pending,
+                        port.next_origin_seq,
+                        port.departed_packets,
+                    ),
+                ));
+            }
+        },
+    )
+    .unwrap();
+    let event = |phase, origin_seq, kind, payload| Event {
+        key: EventKey {
+            time_ns: 5,
+            phase,
+            origin_node: NodeId(2),
+            origin_seq,
+        },
+        target: NodeId(2),
+        kind,
+        payload: PayloadId(payload),
+    };
+    assert_eq!(seen.len(), 3);
+    // Packet 0 completes while packet 10 waits.
+    assert_eq!(
+        seen[0],
+        (
+            event(1, 1, EventKind::TxComplete, 0),
+            vec![event(2, 3, EventKind::TxReady, 10)],
+            vec![10],
+            (true, 4, 1),
+        )
+    );
+}

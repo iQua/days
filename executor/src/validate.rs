@@ -14,6 +14,7 @@ mod partitions;
 mod pfc;
 mod qp;
 mod recursive;
+mod route;
 mod selective;
 mod source;
 mod sp;
@@ -1297,74 +1298,14 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
 fn validate_route(
     image: &SimulationImage,
     flow: &FlowDescriptor,
-    route: &[LinkId],
+    path: &[LinkId],
     start: NodeId,
     terminal: NodeId,
     label: &str,
 ) -> Result<(), ValidationError> {
-    for (step, link_id) in route.iter().enumerate() {
-        if link(image, *link_id).is_none() {
-            return Err(ValidationError::new(format!(
-                "flow {:?} {label} step {step} references unknown link {link_id:?}",
-                flow.id,
-            )));
-        }
-    }
-
-    let mut expected_source = start;
-    let mut visited = BTreeSet::from([physical_location(image, start)]);
-    for (step, link_id) in route.iter().enumerate() {
-        let link = link(image, *link_id).expect("route links were resolved before validation");
-        if link.source != expected_source {
-            return Err(ValidationError::new(format!(
-                "flow {:?} {label} step {step} link {:?} starts at {:?}, expected {:?}",
-                flow.id, link.id, link.source, expected_source,
-            )));
-        }
-        if step > 0 {
-            let interior =
-                node(image, link.source).expect("link validation established every route source");
-            if interior.kind != NodeKind::Switch {
-                return Err(ValidationError::new(format!(
-                    "flow {:?} {label} step {step} uses interior {:?} node {:?}; only Switch nodes may forward",
-                    flow.id, interior.kind, interior.id,
-                )));
-            }
-        }
-        let direct_target = route_target(image, route, step, terminal)
-            .expect("flow route lookup established the next link");
-        let physical_target = physical_location(image, link.target);
-        if step + 1 < route.len() && physical_target != physical_location(image, direct_target) {
-            return Err(ValidationError::new(format!(
-                "flow {:?} {label} step {step} physical link {:?} reaches {:?}, but next egress LP {:?} belongs to a different physical node",
-                flow.id, link.id, link.target, direct_target,
-            )));
-        }
-        if step + 1 == route.len() && link.target != terminal {
-            return Err(ValidationError::new(format!(
-                "flow {:?} {label} ends at node {:?}, expected {:?}",
-                flow.id, link.target, terminal,
-            )));
-        }
-        if !visited.insert(physical_target) {
-            return Err(ValidationError::new(format!(
-                "flow {:?} {label} revisits physical node {:?} at step {step}",
-                flow.id, link.target,
-            )));
-        }
-        if step + 1 < route.len() {
-            let interior = node(image, direct_target)
-                .expect("link validation established the direct route target");
-            if interior.kind != NodeKind::Switch {
-                return Err(ValidationError::new(format!(
-                    "flow {:?} {label} reaches interior {:?} node {:?} at step {step}; only Switch nodes may forward",
-                    flow.id, interior.kind, interior.id,
-                )));
-            }
-        }
-        expected_source = direct_target;
-    }
-    Ok(())
+    let tables = (&image.links[..], &image.nodes[..], &image.switch_states[..]);
+    route::check(tables.0, tables.1, tables.2, path, start, terminal)
+        .map_err(|refusal| refusal.report(image, flow, path, start, terminal, label))
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -1374,13 +1315,7 @@ enum PhysicalLocation {
 }
 
 fn physical_location(image: &SimulationImage, id: NodeId) -> PhysicalLocation {
-    let descriptor = node(image, id).expect("link and flow validation established the node");
-    match descriptor.kind {
-        NodeKind::Host => PhysicalLocation::Host(id),
-        NodeKind::Switch => PhysicalLocation::Switch(
-            image.switch_states[descriptor.state_slot as usize].physical_switch,
-        ),
-    }
+    route::location(&image.nodes, &image.switch_states, id)
 }
 
 struct TransportFrames<'a> {
