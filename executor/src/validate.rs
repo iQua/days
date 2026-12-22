@@ -5139,6 +5139,13 @@ fn hop_error(
     })
 }
 
+/// The smallest packet when `bytes` bytes leave in packets of `size` bytes: the short last one,
+/// if there is one.
+fn least_packet_bytes(bytes: u64, size: u64) -> u64 {
+    let tail = bytes % size.max(1);
+    if tail == 0 { size } else { tail }
+}
+
 fn validate_packets_and_derive_delays(
     image: &SimulationImage,
     flow_index: &FlowIndex,
@@ -5338,13 +5345,11 @@ fn validate_packets_and_derive_delays(
                 }
                 FlowGeneratorKind::Rate(rate) => {
                     let remaining = rate.total_bytes.saturating_sub(generator.bytes_emitted);
-                    let tail = remaining % rate.packet_size_bytes;
-                    let minimum = if remaining == 0 || tail == 0 {
-                        rate.packet_size_bytes
-                    } else {
-                        tail
-                    };
-                    (minimum, flow.route.as_slice(), flow.target)
+                    (
+                        least_packet_bytes(remaining, rate.packet_size_bytes),
+                        flow.route.as_slice(),
+                        flow.target,
+                    )
                 }
                 FlowGeneratorKind::Dcqcn(dcqcn) => {
                     let cnp_can_be_emitted =
@@ -5357,18 +5362,13 @@ fn validate_packets_and_derive_delays(
                         format_args!("flow {:?} DCQCN CNP", flow.id),
                     )?;
                     (
-                        {
-                            let remaining = dcqcn
+                        least_packet_bytes(
+                            dcqcn
                                 .rate
                                 .total_bytes
-                                .saturating_sub(generator.bytes_emitted);
-                            let tail = remaining % dcqcn.rate.packet_size_bytes;
-                            if remaining == 0 || tail == 0 {
-                                dcqcn.rate.packet_size_bytes
-                            } else {
-                                tail
-                            }
-                        },
+                                .saturating_sub(generator.bytes_emitted),
+                            dcqcn.rate.packet_size_bytes,
+                        ),
                         flow.route.as_slice(),
                         flow.target,
                     )
@@ -7292,8 +7292,7 @@ fn swift_future_data_max_bytes(swift: crate::SwiftGenerator) -> u64 {
 }
 
 fn swift_future_data_min_bytes(swift: crate::SwiftGenerator) -> u64 {
-    let tail = swift.total_bytes % swift.mtu_bytes.max(1);
-    if tail == 0 { swift.mtu_bytes } else { tail }
+    least_packet_bytes(swift.total_bytes, swift.mtu_bytes)
 }
 
 /// Conservative upper bound on the data packets a Swift sender can still emit through `stop_time_ns`.
@@ -7364,13 +7363,8 @@ fn hpcc_future_data_max_bytes(sender: crate::HpccGenerator) -> u64 {
 }
 
 fn hpcc_future_data_min_bytes(sender: crate::HpccGenerator) -> u64 {
-    let tail = sender.pacer.total_bytes % sender.pacer.mtu_bytes.max(1);
-    let payload = if tail == 0 {
-        sender.pacer.mtu_bytes
-    } else {
-        tail
-    };
-    payload.saturating_add(sender.int_wire_bytes)
+    least_packet_bytes(sender.pacer.total_bytes, sender.pacer.mtu_bytes)
+        .saturating_add(sender.int_wire_bytes)
 }
 
 fn remaining_hpcc_ticks(
@@ -7927,12 +7921,7 @@ fn roce_future_data_max_bytes(roce: crate::RoceGenerator) -> u64 {
 
 /// The smallest data packet a RoCE queue pair can still send: a full MTU, or the short last one.
 fn roce_future_data_min_bytes(roce: crate::RoceGenerator) -> u64 {
-    let tail = roce.pacer.total_bytes % roce.pacer.mtu_bytes.max(1);
-    if tail == 0 {
-        roce.pacer.mtu_bytes
-    } else {
-        tail
-    }
+    least_packet_bytes(roce.pacer.total_bytes, roce.pacer.mtu_bytes)
 }
 
 /// Bounds the reachable simulation time, and returns the future-work reservation it derives.

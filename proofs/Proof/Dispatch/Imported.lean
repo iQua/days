@@ -1,5 +1,6 @@
 import Proof.Dispatch.Genesis
 import Proof.Dispatch.Owners
+import Proof.Dispatch.Facts
 import Proof.Dispatch.HostReady
 import Proof.Dispatch.Structure
 
@@ -23,24 +24,9 @@ namespace DispatchProof.Start
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model SwitchArm
+open HostArm (kindOf)
 
 /-! ## Packets -/
-
-/-- What the model distinguishes of a packet kind. The model has no credit lane:
-    a credit return takes the control lane of its link, as in `ChannelTable`. The
-    tokens of all pacing timers and of Swift's drain timer never leave their LP. -/
-def kindOf : image.PacketKind → PacketKind
-  | .Data | .TcpData _ | .RoceData _ | .SwiftData _ | .HpccData _ => .data
-  | .Pfc h => .pfc ⟨h.controlled_link.val, h.priority.val, h.pause⟩
-  | .CreditReturn h => .pfc ⟨h.controlled_link.val, 0, false⟩
-  | .RocePacingTimer | .SwiftPacingTimer | .SwiftDrainTimer | .HpccPacingTimer => .rocePacingTimer
-  | .StageNotify => .stageNotify
-  | .Feedback | .TcpAck _ | .DcqcnCnp _ | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _
-  | .RoceSelectiveNack _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ | .HpccAck _
-  | .HpccNack _ => .feedback
-
-theorem kindOf_data (k : image.PacketKind) : kindOf k = .data ↔ HostArm.forward k = true := by
-  cases k <;> simp [kindOf, HostArm.forward, image.PacketKind.is_data]
 
 /-- What the model reads of a stored packet. The CE bit is not part of it. -/
 def identityOf (d : Packet) : PacketIdentity := ⟨d.id.val, d.flow.val, d.size_bytes.val, kindOf d.kind⟩

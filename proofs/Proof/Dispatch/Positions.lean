@@ -15,6 +15,7 @@ namespace DispatchProof.Start
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model SwitchArm
+open HostArm (kindOf)
 
 /-- The event brings a packet to its target. -/
 def Brings (e : Raw) : Prop := e.kind = .RemoteArrival ∨ e.kind = .PacketArrival

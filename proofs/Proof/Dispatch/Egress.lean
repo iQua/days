@@ -38,11 +38,6 @@ private theorem exchange (xs : List OwnedPacketReference) (a b : OwnedPacketRefe
     simp only [List.count_cons, List.count_append, List.count_nil, beq_iff_eq]
   all_goals split <;> split <;> first | omega | grind
 
-private theorem no_timer (e : Event) (input : RoleState S n.kind) (r : TransitionResult S n.kind)
-    (plain : e.kind ≠ .remoteArrival) (none : r.supersededTimer = Option.none)
-    (pending : List Event) : TimerUpdateValid image n e input r pending := by
-  simp [TimerUpdateValid, FeedbackTimerEffect, plain, none, cancelledTimer]
-
 def startFrame (old new : S n.kind) (rest marks : List Nat) (s : Service) (d a next : U64) :
     Frame S :=
   let e := wire s.parent false
@@ -83,7 +78,7 @@ theorem started (old new : S n.kind) (rest marks : List Nat) (s : Service)
     refine ⟨valid.1, fun p hp => ⟨?_, (valid.2 p hp).2⟩⟩
     have mem := (valid.2 p hp).1
     simpa [f, startFrame, RoleState.wireCopies, or_comm] using mem
-  refine ⟨⟨?_, ?_, ?_, no_timer image n f.parent f.input f.result (by simp [parent]) rfl _, ?_, ?_⟩,
+  refine ⟨⟨?_, ?_, ?_, no_timer f.parent f.input f.result (by simp [parent]) rfl _, ?_, ?_⟩,
     (service_decision s d a next image lane f.result rfl).mpr rfl⟩
   · rw [eventPacketReferences, parent]
     simpa [f, startFrame, stateReferenceConsumptions, ownedRoleStateReferences] using
@@ -142,7 +137,7 @@ theorem finished (old new : S n.kind) (rest marks : List Nat) (a : RustTime.even
     refine ⟨?_, (valid.2 p mem).2⟩
     simpa [f, finishFrame, RoleState.wireCopies, show p ≠ a.payload.val from bne_iff_ne.mp ne] using seen
   change Effects image machine f
-  refine ⟨?_, ?_, ?_, no_timer image n f.parent f.input f.result (by simp [parent]) rfl _, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, no_timer f.parent f.input f.result (by simp [parent]) rfl _, ?_, ?_⟩
   · rw [eventPacketReferences, parent]
     simp only [f, finishFrame, stateReferenceConsumptions, ownedRoleStateReferences, List.map_nil,
       List.map_singleton, List.append_nil, List.perm_iff_count]

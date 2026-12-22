@@ -116,7 +116,7 @@ theorem effect {HPCC SPRAY : Bool} {node : image.NodeDescriptor} {parent : event
   | Ok packet =>
   obtain ⟨cf, again, record⟩ := bound record
   cases same again
-  obtain ⟨x4, ended, choices, rfl⟩ := finish_mode finish
+  obtain ⟨x4, ended, chosenKept, choices, rfl⟩ := finish_mode finish
   obtain ⟨e, stored, rfl, sending, ⟨ps, rfl⟩, inv, view⟩ :=
     finished (by exact real.whole) (by exact real.store) ended
   obtain ⟨a, b, d, m, rfl⟩ := departure record
@@ -172,7 +172,11 @@ theorem effect {HPCC SPRAY : Bool} {node : image.NodeDescriptor} {parent : event
     sent := by
       rw [grown, empty]
       simp only [next]; cases token <;> cases may <;> rfl
-    stored := stored, table := view, store := inv, whole := rfl, single := real.single, timers := rfl }
+    stored := stored, table := view, store := inv, whole := rfl, single := real.single, timers := rfl
+    net := rfl, quiet := senders_kept (row_at (sentBits := sentBits) E.state)
+      (hosts_set finalStates finalIndices rfl rfl) rfl
+    paths := (chosenKept inv).around rfl rfl rfl rfl rfl
+    records := funext fun m => funext fun p => held_host E.state finalStates rfl fun _ _ => rfl }
 
 variable {image : SimulationImage (family (Role Kept))}
 
@@ -180,13 +184,13 @@ variable {image : SimulationImage (family (Role Kept))}
     switch arm's, with the shipped host rows. -/
 theorem finishing_arm {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
-    {T V : Type} {describe : RustTime.image.PacketDescriptor → T}
-    {record : Rust → NodeDescriptor → Nat → V} {fix : Fixed T V}
+    {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
+    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostTxComplete (scalar.host.TransitionState.host_tx_complete HPCC SPRAY))
-    (run : InRun d image (reads describe record payloads) course fix .HostTxComplete
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostTxComplete
       (Completes image (ports (finishing HPCC))) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image
       (Inv sentBits image (hosts sentBits) good course payloads reached)))
@@ -223,7 +227,8 @@ theorem finishing_arm {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
   rw [place] at E
   have input := input read E.old
   refine E.shown (disc := ports (finishing HPCC)) owned ids oracle distinct buf held rest' sync wf live
-    mem owner rfl kindA input ?_ keeps ?_ ?_ trivial trivial trivial told stays
+    mem owner rfl kindA input ?_ keeps ?_ ?_ trivial trivial trivial (run.still here) told
+    stays
   · change _ = if _ then _ else _
     split <;> rfl
   · intro r inside

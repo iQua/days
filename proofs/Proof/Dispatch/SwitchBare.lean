@@ -11,7 +11,7 @@ namespace DispatchProof.SwitchReady
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm ServiceProof
-open HostArm (Paths Wired)
+open HostArm (Wired Listed pathsOf)
 
 /-- Whether the port serves the head of its queue. -/
 def byHead (kept : Kept) : Bool :=
@@ -127,28 +127,26 @@ variable {image : SimulationImage (family (Role H))}
 /-- **The arm `switch_tx_ready` at every port without PFC or credits**: FIFO,
     static priority, WFQ, DRR and WRR, in runs without HPCC. Per-packet spraying
     may be on or off. -/
-theorem bare_arm {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {via : Paths}
+theorem bare_arm {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.SimulationImage}
     {course : Course} {payloads : RoleState (family (Role H)) .host → Nat} {reached : Reached H}
-    {T V : Type} {describe : RustTime.image.PacketDescriptor → T} {record : Rust → NodeDescriptor → Nat → V}
-    {fix : Fixed T V} (other : Port (Role H))
+    {fits : Facts → Prop} {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)} (other : Port (Role H))
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
       x.image = y.image → hosts x = hosts y)
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .SwitchTxReady (step false SPRAY))
-    (wired : Wired image net via course)
-    (run : InRun d image (reads describe record payloads) course fix .SwitchTxReady
-      (Serves image (switchPort via bare other)) reached)
-    (described : ∀ {x s}, reached x s → Described fix.sent hosts image net SPRAY via x)
+    (wired : Wired image net (pathsOf fix.chosen) course) (listed : Listed image fix.identity)
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxReady
+      (Serves image (switchPort (pathsOf fix.chosen) bare other)) reached)
     (buf : TimerBuffer d (view (storage fix.sent hosts) image
       (Inv fix.sent image hosts Bare course payloads reached)))
     (held : buf.held = (storage fix.sent hosts).timers)
     (rest' : buf.rest = Rest (storage fix.sent hosts) image
       (Inv fix.sent image hosts Bare course payloads reached)) :
-    Arm buf image (Serves image (switchPort via bare other)) fix.marks .SwitchTxReady :=
+    Arm buf image (Serves image (switchPort (pathsOf fix.chosen) bare other)) fix.marks .SwitchTxReady :=
   ⟨Serves.protocol ids oracle,
     ready_handles agree owned ids distinct routes
       (fun real good single run => bare_took real good single run)
-      bare_starts wired run described buf held rest'⟩
+      bare_starts wired listed run buf held rest'⟩
 
 end DispatchProof.SwitchReady
