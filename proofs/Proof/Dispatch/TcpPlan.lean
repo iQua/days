@@ -142,14 +142,13 @@ theorem Due.resends {sentBits : Model.SentBits} {x w : Rust} {node : image.NodeD
     {hit : TcpProof.Host.Hit} {plan : scalar.TcpSendPlan} {s : image.TcpGenerator} {choice : Retry} {nodes : U64}
     {p : image.PacketDescriptor} (D : Due x w node a t h position g g' hit plan)
     (flow : hit.1 = g.flow) (R : Repeats x w node a t h position g s plan h')
-    (S : Shipped x node a h position g' hit plan h' choice nodes g2)
-    (first : Finds t node.state_slot.val g.flow position)
+    (S : Shipped x node a t h position g' hit plan h' choice nodes g2)
     (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries) (one : plan.packets.val = [p]) :
     ∃ i, Resends (restOf sentBits x x.tcp_sent_segments t node.state_slot.val h) node.id a hit
       (h.generators.deref_mut.1.set position g') choice i position g' g2 nodes plan
       ⟨h'.generators, h'.next_payload_seq, h'.sourced_packets, TcpLedger.slice (sends h) w.tcp_sent_segments, p,
         plan.timer⟩ := by
-  obtain ⟨i, index, found⟩ := first
+  obtain ⟨i, index, found⟩ := S.finds
   have on : sends h g.flow = true :=
     List.any_eq_true.mpr ⟨g, List.mem_of_getElem? D.sender, by simp⟩
   have values : (h.generators.deref_mut.1.set position g').val = h.generators.val.set position.val g' := by
@@ -160,7 +159,7 @@ theorem Due.resends {sentBits : Model.SentBits} {x w : Rust} {node : image.NodeD
     { expires := D.found
       chooses := (TcpLedger.select_slice (keep := sends h) (by rw [flow]; exact on) x.tcp_sent_segments _).trans S.chooses
       index := index
-      finds := by rw [flow]; exact found
+      finds := found
       sender := by
         rw [values, List.getElem?_set_self (List.getElem?_eq_some_iff.mp D.sender).1]
       counts := S.counts
@@ -171,14 +170,15 @@ theorem Due.resends {sentBits : Model.SentBits} {x w : Rust} {node : image.NodeD
       one := one
       timer := rfl }
 
-/-- **The row after the call has the computed rest.** `apart` holds in a run without
-    HPCC: this host keeps no HPCC records. -/
+/-- **The row after the call has the computed rest.** `records`: the queue shows the same
+    HPCC records, because a new packet has none. -/
 theorem Repeats.rest {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeDescriptor} {a : event.Event}
     {t : scalar.HostTables} {h h' h2 : image.HostState} {position : Usize} {g : image.FlowGeneratorState}
     {s : image.TcpGenerator} {plan : scalar.TcpSendPlan} {p : image.PacketDescriptor}
     (R : Repeats x w node a t h position g s plan h') (sender : h.generators.val[position.val]? = some g)
-    (apart : HostArm.recordsOf h.pfc = [])
-    (last : ∃ q pending seq, h2 = { h' with queue := q, tx_ready_pending := pending, next_origin_seq := seq }) :
+    (last : ∃ q pending seq, h2 = { h' with queue := q, tx_ready_pending := pending, next_origin_seq := seq })
+    (records : SwitchArm.shown (h2.queue.contents.map (·.val)) (HostArm.recordsOf h2.pfc) =
+      SwitchArm.shown (h.queue.contents.map (·.val)) (HostArm.recordsOf h.pfc)) :
     restOf sentBits x w.tcp_sent_segments t node.state_slot.val h2 =
       Resent.rest ⟨h'.generators, h'.next_payload_seq, h'.sourced_packets,
         TcpLedger.slice (sends h) w.tcp_sent_segments, p, plan.timer⟩
@@ -209,16 +209,14 @@ theorem Repeats.rest {sentBits : Model.SentBits} {x w y : Rust} {node : image.No
         rw [← is, at']; rfl
       · exact ⟨_, List.mem_iff_getElem?.mpr ⟨j, by rw [List.getElem?_set_ne here]; exact List.getElem?_eq_getElem inside⟩,
           is⟩
-  have none : ∀ queue, SwitchArm.shown queue (HostArm.recordsOf h.pfc) = fun _ => none := by
-    intro queue; funext q; rw [apart]; simp [SwitchArm.shown, SwitchArm.recordIn]
   have kept : (w.tcp_sent_segments.entries.filter fun e => sends { h with
         generators := G, next_payload_seq := N, sourced_packets := S } e.1) =
       w.tcp_sent_segments.entries.filter fun e => sends h e.1 := by rw [flows]
   unfold restOf HostArm.row Resent.rest
   dsimp only
-  rw [none, none]
+  rw [show SwitchArm.shown (q.contents.map (·.val)) (HostArm.recordsOf h.pfc) = _ from records]
   exact congrArg (fun l => (⟨HostArm.erase { h with
     generators := G, next_payload_seq := N, sourced_packets := S }, t.indices.val[node.state_slot.val]?, l, x.image,
-    fun _ => .none⟩ : Kept)) kept
+    SwitchArm.shown (h.queue.contents.map (·.val)) (HostArm.recordsOf h.pfc)⟩ : Kept)) kept
 
 end DispatchProof.TcpTimeout

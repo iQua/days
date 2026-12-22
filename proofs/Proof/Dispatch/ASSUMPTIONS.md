@@ -233,12 +233,14 @@ handler bodies remains open.
   queue at its place, arms the timer and wakes an idle transmitter.
   `Timeouts.refines` says that this is the timeout of the TCP specification.
   [Split.lean](Split.lean) makes one arm from two that serve different events.
-  The TCP half has more premises about reached states, collected in `Ready`:
-  each controller is valid, the index finds each sender, no other host sends the
-  flow, and no HPCC runs. The run says the
-  rest (`Still`): the ledger is sorted, and a sender whose timer is due has data
-  in flight (`flying_of`). The counters and the clock need no premise, because the
-  handler returns an error if one overflows (`roomy`). `starts` says that the data of a flow starts at its sender's host.
+  The TCP half asks of the image that each flow has one sender (`OneSender`). The
+  run says the rest (`ready_of`): each controller is valid, the ledger is
+  sorted, a sender whose timer is due has data in flight (`flying_of`), and a new
+  packet has no HPCC record. The counters and the clock need no premise, because
+  the handler returns an error if one overflows (`roomy`). `starts` says that the
+  data of a flow starts at its sender's host.
+  `Assembly.retransmission` ([TimeoutOpen.lean](TimeoutOpen.lean)) is this arm in the
+  form of `Open.timeout`. `Timing` lists what it still needs.
   **Open:** TCP timers in runs with spraying, HPCC or Swift.
 
 ## Hypotheses and remaining boundaries
@@ -677,11 +679,11 @@ handler bodies remains open.
      run's log, so the final theorem must build it that way. It is not
      built yet.
 
-   **The arm `host_remote_arrival`, six kinds of packet.** `HandlesCase`
+   **The arm `host_remote_arrival`, eight kinds of packet.** `HandlesCase`
    is `HandlesAt` for one kind of packet, and `HandlesAt.of_cases` puts
-   the kinds together. Six are proved, on the shipped arm, for every host
-   and for runs with and without HPCC and spraying. The body `Answers` also
-   states the effect on the timers of the sender's host
+   the kinds together. Eight are proved, on the shipped arm, for every host
+   and for runs with and without HPCC and spraying (TCP acknowledgments
+   only without spraying). The body `Answers` also states the effect on the timers of the sender's host
    (`FeedbackTimerEffect`). A case proves it for each call, because it needs
    facts about the state. So `Answers.protocol` holds for data and feedback.
    [HostReplies.lean](HostReplies.lean) joins the kinds. `hostReplies` is the
@@ -725,10 +727,33 @@ handler bodies remains open.
      ([TcpReply.lean](TcpReply.lean)) says that this is the receiver of the
      TCP specification, with its CE echo. It asks that the segment lies in
      the bytes of the flow and that the receiver is in the validator's
-     domain. The step keeps that domain.
+     domain. The step keeps that domain. `tcp_data_once`: the state and the
+     event fix the step.
+   - *TCP acknowledgments* (`tcp_ack`, [TcpAckArrival.lean](TcpAckArrival.lean)):
+     new and duplicate acknowledgments, fast retransmission, and the release
+     and the start of the sender's timer, with and without DCTCP, in runs without
+     per-packet spraying. The sender runs the shipped `feedback`, the
+     ledger drops the acknowledged segments, and `prepare` plans the segments
+     that the sender asks for. `Credits` ([TcpAckStep.lean](TcpAckStep.lean))
+     is this step, and `tcp_ack_once` says that the state and the event fix it.
+     `Credits.refines` ([TcpAckSpec.lean](TcpAckSpec.lean)) says that it is
+     the step of the TCP specification: the window, the recovery, the
+     retry, the new data and the timer. It assumes nothing about overflow, because a call that
+     returned did not overflow (`planned_spec`,
+     [TcpPrepared.lean](TcpPrepared.lean)). `tcp_ack` proves
+     `FeedbackTimerEffect` itself, so it has no premise `releases`. Its own
+     premises are:
+     - `OneSender`: a flow has one sender in the image. The validator checks it.
+     - `Controlled`: in the image, the congestion control of each TCP sender is
+       the one of its flow. The validator checks it (`validate.tcp.dctcp`). That
+       the sender stays in the validator's domain comes from `Counted`.
+     - `armed`: the model image reads the armed timers with `armedTimers`.
+     - `starts`: data starts at the host with its sender.
+     - `once`: the whole relation of the arm is a function. The final theorem
+       needs this as well.
 
    **Not proved yet:** all other packets: data of HPCC, feedback
-   of TCP and HPCC, selective RoCE, pause frames, credits and stage
+   of HPCC, selective RoCE, pause frames, credits and stage
    messages. So `HandlesAt` does not hold yet for the arm. The premises are
    `Routes`, `InRun`, `Listed`, and:
 
@@ -757,10 +782,10 @@ handler bodies remains open.
    - `AcksAtEdges` and `ReceivesAtEdges`: the shipped `qp::feedback` and
      `roce::receive` keep packet boundaries. They are statements about these two
      functions alone, and will be replaced by their proofs.
-   - `Returns`, for the two kinds with an answer: three facts about the image. The node
+   - `Returns`, for the kinds with an answer and for TCP acknowledgments: three facts about the image. The node
      tables have the same length, each node id is a position in the table,
      and a feedback packet starts at the declared target of its flow.
-   - `sized`, for the same two: a packet with a new id `fits`.
+   - `sized`, for the same kinds: a packet with a new id `fits`.
 
    **The arm `switch_tx_ready`.** [SwitchBare.lean](SwitchBare.lean) proves
    `Arm` at every port without PFC or credits, in runs without HPCC
