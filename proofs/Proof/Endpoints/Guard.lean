@@ -135,6 +135,12 @@ private theorem swift_seedWords_inj {a b : SwiftInputs} (h : a.seedWords = b.see
   rcases h with ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   rfl
 
+private theorem hpcc_ordWords_inj {a b : HpccInputs} (h : a.ordWords = b.ordWords) : a = b := by
+  cases a; cases b
+  simp only [HpccInputs.ordWords, List.cons.injEq, and_true] at h
+  rcases h with ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  rfl
+
 private theorem recovery_ordWords_inj {a b : RoceRecoveryInputs}
     (h : a.ordWords = b.ordWords) : a = b := by
   cases a <;> cases b <;> simp [RoceRecoveryInputs.ordWords] at h ⊢
@@ -152,6 +158,8 @@ private def kindOrd : TrafficKindInputs → Nat × List Nat
     (6, [fb, rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++ rec.ordWords)
   | .roceSwift s rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
     (7, s.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++ rec.ordWords)
+  | .roceHpcc h rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
+    (8, h.ordWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++ rec.ordWords)
 
 private theorem traffic_ordKey_inj {a b : TrafficInputs} (h : a.ordKey = b.ordKey) :
     a = b := by
@@ -206,6 +214,12 @@ private theorem traffic_ordKey_inj {a b : TrafficInputs} (h : a.ordKey = b.ordKe
        rcases htail with ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
        have hrec := recovery_ordWords_inj hsp.2
        rw [hs, hrec])
+    | (have hsp := List.append_inj hk.2 rfl
+       have hsp1 := List.append_inj hsp.1 rfl
+       have htail := hsp1.2
+       simp only [List.cons.injEq, and_true] at htail
+       rcases htail with ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+       rw [hpcc_ordWords_inj hsp1.1, recovery_ordWords_inj hsp.2])
 
 theorem setKey_words_inj {a b : SetKey} (h : a.words = b.words) : a = b := by
   cases a with | mk c1 p1 t1 r1 =>

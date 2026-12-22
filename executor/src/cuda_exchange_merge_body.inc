@@ -11,6 +11,13 @@
     ulong owned_index = target;
     target = uint(OWNED_LP(target));
 #endif
+#if DAYS_HPCC
+    if (!hpcc_exchange_merge_node(
+            ulong(target), lp_state + ulong(target) * LP_STATE_WORDS, params, inbound_meta,
+            inbound_producers, tcp_state)) {
+        return;
+    }
+#endif
     // Only a streams plan with a clipped ring selects the tracked entry.
     if (TRACK_CHANNEL_HIGH_WATER || params[P_STREAMS_ENABLED] != 0) {
         // Local pushes, pops and timer removals maintain the active list. For each inbound

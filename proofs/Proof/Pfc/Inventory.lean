@@ -48,28 +48,31 @@ private def slot (g : FlowGeneratorState) (active : Bool)
   | _, _ => none
 
 private theorem visit_eq (view : InventoryView read gate visit p b classes mask put)
-    (g : FlowGeneratorState) (stages : Slice (Option CollectiveStage)) (i : Usize) (v : V) :
+    (g : FlowGeneratorState) (stages : Slice (Option CollectiveStage)) (i : Usize) (v : V)
+    (noHpcc : ∀ h, g.kind ≠ .Hpcc h) :
     visit_parked read gate visit g stages i none p b v =
       ok ((slot g (activeAt stages i.val) classes mask).elim v fun c => put v (c, i.val)) := by
   unfold visit_parked slot
-  cases g.kind <;> try rfl
-  rename_i r
-  simp only
-  rw [stage_gate]
-  cases active : activeAt stages i.val
-  · cases classes g.flow <;> simp [member]
-  simp only [ite_true, view.lookup]
-  cases hp : classes g.flow with
-  | none => simp
-  | some c =>
-    let k := core.convert.num.FromUsizeU8.from c
-    have small : k.val < 8 := by
-      rw [show k.val = c.val from core.convert.num.FromUsizeU8.from_val_eq c]
-      exact view.bound _ _ hp
-    simp [lift, view.paused k small, view.insert v k i small, unstopped,
-      member_iff, UScalar.lt_equiv, ite_and, k]
-    simp only [Bool.eq_false_iff, ite_not]
-    split_ifs <;> rfl
+  cases hk : g.kind <;> try rfl
+  · rename_i r
+    simp only
+    rw [stage_gate]
+    cases active : activeAt stages i.val
+    · cases classes g.flow <;> simp [member]
+    simp only [ite_true, view.lookup]
+    cases hp : classes g.flow with
+    | none => simp
+    | some c =>
+      let k := core.convert.num.FromUsizeU8.from c
+      have small : k.val < 8 := by
+        rw [show k.val = c.val from core.convert.num.FromUsizeU8.from_val_eq c]
+        exact view.bound _ _ hp
+      simp [lift, view.paused k small, view.insert v k i small, unstopped,
+        member_iff, UScalar.lt_equiv, ite_and, k]
+      simp only [Bool.eq_false_iff, ite_not]
+      split_ifs <;> rfl
+  · rename_i h
+    exact absurd hk (noHpcc h)
 
 variable {generators : Slice FlowGeneratorState} {stages : Slice (Option CollectiveStage)}
 
@@ -101,6 +104,7 @@ its starting index. The current insertion therefore precedes every later
 one, even when two successive entries belong to different classes. -/
 private theorem scan (view : InventoryView read gate visit p b classes mask put)
     (generators : Slice FlowGeneratorState) (stages : Slice (Option CollectiveStage))
+    (noHpcc : ∀ g ∈ generators.val, ∀ h, g.kind ≠ .Hpcc h)
     (v : V) (i : Usize) :
     ∃ entries : List (Nat × Nat),
       inventory_loop read gate visit generators stages none p b v i = ok (entries.foldl put v) ∧
@@ -116,9 +120,10 @@ private theorem scan (view : InventoryView read gate visit p b classes mask put)
     change j.val = i.val + 1 at eq
     let choice := slot generators.val[i.val] (activeAt stages i.val) classes mask
     let v' := choice.elim v fun c => put v (c, i.val)
-    obtain ⟨es, run, order, visited⟩ := scan view generators stages v' j
+    obtain ⟨es, run, order, visited⟩ := scan view generators stages noHpcc v' j
     rw [eq] at visited
-    simp only [h, ↓reduceIte, at_i, bind_ok, visit_eq view, add]
+    simp only [h, ↓reduceIte, at_i, bind_ok,
+      visit_eq view _ _ _ _ (noHpcc _ (List.getElem_mem h)), add]
     cases selected : slot generators.val[i.val] (activeAt stages i.val) classes mask with
     | none =>
       refine ⟨es, by simpa [v', choice, selected] using run, order, ?_⟩
@@ -150,12 +155,13 @@ decreasing_by omega
 state is exactly the fold over all and only the selected class/position
 pairs. The scan makes no request to sort or deduplicate positions. -/
 theorem inventory_refines (view : InventoryView read gate visit p b classes mask put)
-    (generators : Slice FlowGeneratorState) (stages : Slice (Option CollectiveStage)) (initial : V) :
+    (generators : Slice FlowGeneratorState) (stages : Slice (Option CollectiveStage))
+    (noHpcc : ∀ g ∈ generators.val, ∀ h, g.kind ≠ .Hpcc h) (initial : V) :
     ∃ entries : List (Nat × Nat),
       inventory read gate visit generators stages none p b initial = ok (entries.foldl put initial) ∧
       entries.Pairwise (fun x y => x.2 < y.2) ∧
       ∀ c i, (c, i) ∈ entries ↔ Selected generators stages classes mask c i := by
-  simpa [inventory] using scan view generators stages initial 0#usize
+  simpa [inventory] using scan view generators stages noHpcc initial 0#usize
 
 /-- Generator validation requires strict flow order. In that order, each
 pair of visited positions names two concrete senders in strict flow order.
@@ -190,13 +196,14 @@ private theorem fold_mem (contains : V → Nat × Nat → Prop)
 /-- With the empty-set and insertion laws of the caller's per-class
 sets, their final contents are exactly the specified inventory. -/
 theorem inventory_sets (view : InventoryView read gate visit p b classes mask put)
-    (generators : Slice FlowGeneratorState) (stages : Slice (Option CollectiveStage)) (initial : V)
+    (generators : Slice FlowGeneratorState) (stages : Slice (Option CollectiveStage))
+    (noHpcc : ∀ g ∈ generators.val, ∀ h, g.kind ≠ .Hpcc h) (initial : V)
     (contains : V → Nat × Nat → Prop) (empty : ∀ x, ¬ contains initial x)
     (insert : ∀ v x y, y.1 < 8 → y.2 < generators.val.length →
       (contains (put v y) x ↔ x = y ∨ contains v x)) :
     ∃ out, inventory read gate visit generators stages none p b initial = ok out ∧
       ∀ c i, contains out (c, i) ↔ Selected generators stages classes mask c i := by
-  obtain ⟨entries, run, _, listed⟩ := inventory_refines view generators stages initial
+  obtain ⟨entries, run, _, listed⟩ := inventory_refines view generators stages noHpcc initial
   have bounds : ∀ e ∈ entries, e.1 < 8 ∧ e.2 < generators.val.length := by
     intro e he
     have selected := (listed e.1 e.2).mp he

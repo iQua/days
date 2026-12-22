@@ -40,6 +40,7 @@ pub(super) fn describe(cli: &Cli, image: &SimulationImage, lookahead: Option<u64
                 RoceCongestionControl::None => "RoCE",
             },
             FlowGeneratorKind::Swift(_) => "RoCE with Swift",
+            FlowGeneratorKind::Hpcc(_) => "RoCE with HPCC",
         });
     }
     let transports = if transports.is_empty() {

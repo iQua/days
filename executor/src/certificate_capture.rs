@@ -342,10 +342,18 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                     },
                 });
             }
-            if let Some(credit) = pfc.credit.as_deref() {
+            if let Some(credit) = pfc.credit_state() {
                 if credit.available_credits != credit.initial_credits {
                     return Err(CertificateCaptureError::ResumedImageUnsupported {
                         reason: "host credit state is not pristine",
+                    });
+                }
+            }
+            if let Some(hpcc) = pfc.hpcc_state() {
+                if !hpcc.live_int.is_empty() || hpcc.histories.iter().any(|h| !h.entries.is_empty())
+                {
+                    return Err(CertificateCaptureError::ResumedImageUnsupported {
+                        reason: "host HPCC state is not pristine",
                     });
                 }
             }
@@ -519,6 +527,36 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                     {
                         return Err(CertificateCaptureError::ResumedImageUnsupported {
                             reason: "Swift generator is already finished",
+                        });
+                    }
+                }
+                FlowGeneratorKind::Hpcc(hpcc_gen) => {
+                    if hpcc_gen.pacer.credit_quanta != 0
+                        || hpcc_gen.next_psn != 0
+                        || hpcc_gen.snd_una != 0
+                        || hpcc_gen.rto_deadline_ns != 0
+                        || hpcc_gen.window_parked
+                        || hpcc_gen.control_state()
+                            != crate::hpcc::initial_control_state(hpcc_gen.config)
+                    {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "HPCC generator state is not pristine",
+                        });
+                    }
+                    if hpcc_gen.pacer_armed
+                        && generator.next_emission.status == GeneratorStatus::Scheduled
+                        && generator.next_emission.departure_time_ns
+                            != hpcc_gen.pacer.first_pacing_time_ns
+                    {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "HPCC generator pacer progressed past first tick",
+                        });
+                    }
+                    if hpcc_gen.pacer.total_bytes != 0
+                        && generator.next_emission.status == GeneratorStatus::Finished
+                    {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "HPCC generator is already finished",
                         });
                     }
                 }
@@ -1290,6 +1328,10 @@ const fn packet_kind_name(kind: PacketKind) -> &'static str {
         PacketKind::SwiftResourceNack(_) => "swift_resource_nack",
         PacketKind::SwiftPacingTimer => "swift_pacing_timer",
         PacketKind::SwiftDrainTimer => "swift_drain_timer",
+        PacketKind::HpccData(_) => "hpcc_data",
+        PacketKind::HpccAck(_) => "hpcc_ack",
+        PacketKind::HpccNack(_) => "hpcc_nack",
+        PacketKind::HpccPacingTimer => "hpcc_pacing_timer",
     }
 }
 

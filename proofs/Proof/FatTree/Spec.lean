@@ -253,11 +253,27 @@ def Swift.words (s : Swift) : List Nat :=
     s.rxPackets, s.rxBytes, s.rxServiceBps, s.ai, s.beta, s.maxCut, s.ema,
     s.rxTarget, s.feedbackPriority]
 
+structure Hpcc where
+  baseRttNs : Nat
+  targetPpm : Nat
+  aiBytes : Nat
+  maxStage : Nat
+  minRateBps : Nat
+  maxRateBps : Nat
+  intBytesPerHop : Nat
+  feedbackPriority : Nat
+  deriving DecidableEq
+
+def Hpcc.words (h : Hpcc) : List Nat :=
+  [h.baseRttNs, h.targetPpm, h.aiBytes, h.maxStage, h.minRateBps, h.maxRateBps,
+    h.intBytesPerHop, h.feedbackPriority]
+
 inductive Control where
   | dcqcn (d : Dcqcn)
   /-- No congestion control; the feedback priority of the pair's ACKs and NACKs. -/
   | lineRate (feedback : Nat)
   | swift (s : Swift)
+  | hpcc (h : Hpcc)
 
 /-- Queue-pair recovery mode: Go-Back-N adds no hash words so existing seeds are unchanged. -/
 inductive Recovery where
@@ -281,7 +297,8 @@ def Roce.words (r : Roce) : List Nat :=
   (match r.control with
     | .dcqcn d => d.words
     | .lineRate fb => [tag "NOCCLINE", fb]
-    | .swift s => tag "SWIFT_CC" :: s.words) ++
+    | .swift s => tag "SWIFT_CC" :: s.words
+    | .hpcc h => tag "HPCCINT" :: h.words) ++
   [r.retransmitTimeout, r.ackEvery, r.nackInterval, bit r.duplicateAck, r.ackSize] ++
   (if r.window ≠ 0 then [r.window, bit r.variableWindow] else []) ++
   (match r.recovery with

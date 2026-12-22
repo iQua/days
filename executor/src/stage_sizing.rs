@@ -450,18 +450,24 @@ impl WidthScratch {
 fn window_packets(image: &SimulationImage) -> Vec<usize> {
     let mut packets = Vec::new();
     for generator in image.host_states.iter().flat_map(|state| &state.generators) {
-        let FlowGeneratorKind::Roce(roce) = generator.kind else {
-            continue;
+        let (window_bytes, mtu_bytes, rto_ns) = match generator.kind {
+            FlowGeneratorKind::Roce(roce) => (roce.window_bytes, roce.pacer.mtu_bytes, roce.rto_ns),
+            FlowGeneratorKind::Hpcc(hpcc) => (
+                crate::hpcc::window_max(hpcc.config),
+                hpcc.pacer.mtu_bytes,
+                hpcc.rto_ns,
+            ),
+            _ => continue,
         };
         // A timeout rewinds the pair behind a backlog, so its window bounds nothing there.
-        if roce.window_bytes == 0 || roce.rto_ns != 0 {
+        if window_bytes == 0 || rto_ns != 0 {
             continue;
         }
         if packets.is_empty() {
             packets = vec![0; image.flows.len()];
         }
         packets[generator.flow.0 as usize] =
-            usize::try_from(roce.window_bytes.div_ceil(roce.pacer.mtu_bytes.max(1)))
+            usize::try_from(window_bytes.div_ceil(mtu_bytes.max(1)))
                 .unwrap_or(usize::MAX)
                 .saturating_add(1);
     }

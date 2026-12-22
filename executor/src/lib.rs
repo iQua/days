@@ -18,6 +18,7 @@ mod device_capacity;
 mod device_compaction;
 mod device_credit;
 mod device_event_record;
+mod device_hpcc;
 #[cfg(any(
     test,
     feature = "cuda",
@@ -51,6 +52,7 @@ pub mod collective_csv {
 
 pub mod broadcast;
 pub mod hierarchy;
+pub mod hpcc;
 #[cfg(any(
     feature = "cuda-test-hooks",
     all(feature = "metal-test-hooks", target_vendor = "apple")
@@ -153,13 +155,18 @@ pub use event::{
     Event, EventFelClass, EventKey, EventKind, FlowId, LinkId, NodeId, PayloadId, event_fel_class,
     event_phase,
 };
+pub use hpcc::{
+    CreditIntQueueState, HostHpccState, HpccConfig, HpccControlState, HpccDataHeader,
+    HpccGenerator, HpccHistoryEntry, HpccIntHop, HpccLinkSample, HpccPacketInt, HpccSenderHistory,
+    PfcIntQueueState, SwitchIntState,
+};
 pub use image::{
     CREDIT_RETURN_FRAME_BYTES, CollectiveAlgorithm, CollectiveChannelPolicy, CollectiveChunkPolicy,
     CollectivePhase, CollectiveStage, CollectiveStageIdentity, ComputeStage, ConstantGenerator,
     CreditEgressState, CreditIngressState, CreditQueueState, CreditReturnHeader, DcqcnCnpHeader,
     DcqcnGenerator, DcqcnReceiverState, EcnCodepoint, FlowDescriptor, FlowGeneratorKind,
     FlowGeneratorState, GeneratorFeedbackAction, GeneratorFeedbackState, GeneratorStatus,
-    GeneratorTermination, HostPfcState, HostState, LinkDescriptor, NodeDescriptor,
+    GeneratorTermination, HostLinkExtra, HostPfcState, HostState, LinkDescriptor, NodeDescriptor,
     PacketDescriptor, PacketKind, PfcHeader, PfcIngressState, PfcQueueState, RateGenerator,
     RemoteChannel, RoceAckHeader, RoceCongestionControl, RoceDataHeader, RoceGenerator,
     RoceNackMark, RocePacer, RoceReceiverState, ScheduledEmission, SeededCollective,

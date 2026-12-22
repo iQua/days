@@ -25,7 +25,7 @@ pub(super) fn opening(
 ) -> Option<Opening> {
     match kind {
         FlowGeneratorKind::Tcp(_) => Some(Opening::Tcp),
-        FlowGeneratorKind::Roce(_) => Some(Opening::Roce),
+        FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_) => Some(Opening::Roce),
         FlowGeneratorKind::Constant(c) => {
             let timer = match stage {
                 Some(crate::CollectiveStage {
@@ -349,23 +349,41 @@ pub(super) fn start_roce(
     host: NodeId,
     now: u64,
 ) -> Option<ChildEmission> {
-    let FlowGeneratorKind::Roce(mut sender) = generator.kind else {
-        return None;
-    };
-    sender.pacer.first_pacing_time_ns = now;
-    sender.pacer_armed = true;
-    generator.next_emission = ScheduledEmission {
-        status: crate::roce::armed_status(&sender),
-        departure_time_ns: now,
-        payload: sender.pacing_timer_payload,
-    };
-    generator.kind = FlowGeneratorKind::Roce(sender);
-    Some(ChildEmission {
-        target: host,
-        kind: EventKind::PacingTimer,
-        payload: sender.pacing_timer_payload,
-        time_ns: now,
-    })
+    match generator.kind {
+        FlowGeneratorKind::Roce(mut sender) => {
+            sender.pacer.first_pacing_time_ns = now;
+            sender.pacer_armed = true;
+            generator.next_emission = ScheduledEmission {
+                status: crate::roce::armed_status(&sender),
+                departure_time_ns: now,
+                payload: sender.pacing_timer_payload,
+            };
+            generator.kind = FlowGeneratorKind::Roce(sender);
+            Some(ChildEmission {
+                target: host,
+                kind: EventKind::PacingTimer,
+                payload: sender.pacing_timer_payload,
+                time_ns: now,
+            })
+        }
+        FlowGeneratorKind::Hpcc(mut sender) => {
+            sender.pacer.first_pacing_time_ns = now;
+            sender.pacer_armed = true;
+            generator.next_emission = ScheduledEmission {
+                status: hpcc::armed_status(&sender),
+                departure_time_ns: now,
+                payload: sender.pacing_timer_payload,
+            };
+            generator.kind = FlowGeneratorKind::Hpcc(sender);
+            Some(ChildEmission {
+                target: host,
+                kind: EventKind::PacingTimer,
+                payload: sender.pacing_timer_payload,
+                time_ns: now,
+            })
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn append_progress(

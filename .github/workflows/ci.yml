@@ -220,6 +220,9 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.lint.result == 'success' }}
 
     steps:
+      # The inventory below builds the tests of every backend and can fill the runner's disk.
+      - name: Remove unused toolchains from the runner
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet && df -h /
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2

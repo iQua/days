@@ -117,7 +117,8 @@ def mutate (rows : Array Row) (kind : Kind) (g : Rng) : Option (Array Row) × Rn
       -- Any of the executor's kinds other than the row's, so the shipped and the reference kind
       -- tables are both exercised.
       let kinds := ["data", "feedback", "tcp_data", "tcp_ack", "pfc", "dcqcn_cnp", "roce_data",
-        "roce_ack", "roce_nack", "roce_pacing_timer", "stage_notify"].filter (· != row.packetKind)
+        "roce_ack", "roce_nack", "roce_pacing_timer", "hpcc_data", "hpcc_ack", "hpcc_nack",
+        "hpcc_pacing_timer", "stage_notify"].filter (· != row.packetKind)
       let (k, g) := g.below kinds.length
       (some (rows.set! i { row with packetKind := kinds.getD k "roce_ack" }), g)
   | .action =>

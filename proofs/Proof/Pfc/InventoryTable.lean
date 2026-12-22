@@ -107,6 +107,7 @@ bounds are required from the iterator. -/
 theorem inventory_table (f : Frame)
     (view : InventoryView lookup gate visit p b classes mask put)
     (input : InventoryInputs read ctx f.now generators stages classes mask)
+    (noHpcc : ∀ g ∈ generators.val, ∀ h, g.kind ≠ .Hpcc h)
     (initial : V) (contains : V → Nat × Nat → Prop) (empty : ∀ x, ¬ contains initial x)
     (insert : ∀ v x y, y.1 < 8 → y.2 < generators.val.length →
       (contains (put v y) x ↔ x = y ∨ contains v x))
@@ -123,8 +124,8 @@ theorem inventory_table (f : Frame)
       let picked := qs.filter (fun q => q.parked.priority == f.header.priority)
       Enumerates next it picked ∧ PairTable read ctx f.now generators picked ∧
         2 * picked.length ≤ Usize.max := by
-  obtain ⟨entries, _, order, listed⟩ := inventory_refines view generators stages initial
-  obtain ⟨out, run, sets⟩ := inventory_sets view generators stages initial contains empty insert
+  obtain ⟨entries, _, order, listed⟩ := inventory_refines view generators stages noHpcc initial
+  obtain ⟨out, run, sets⟩ := inventory_sets view generators stages noHpcc initial contains empty insert
   obtain ⟨qs, projected, table⟩ :=
     pairs input entries order (fun e he => (listed e.1 e.2).mp he)
   have complete (c i : Nat) : (∃ q ∈ qs, q.parked.priority = c ∧ q.position = i) ↔

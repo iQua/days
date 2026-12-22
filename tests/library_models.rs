@@ -34,8 +34,8 @@ impl Random {
 
 fn deque(random: &mut Random) -> Value {
     let mut queue = VecDeque::new();
-    let steps = (0..STEPS).map(|_| match random.below(8) {
-        0..=3 => {
+    let steps = (0..STEPS).map(|_| match random.below(9) {
+        0..=2 => {
             let x = random.next();
             queue.push_back(x);
             json!(["push_back", x, null])
@@ -45,10 +45,15 @@ fn deque(random: &mut Random) -> Value {
             let i = random.below(queue.len() as u64 + 2);
             json!(["remove", i, queue.remove(i as usize)])
         }
+        7 => {
+            let (i, x) = (random.below(queue.len() as u64 + 1), random.next());
+            queue.insert(i as usize, x);
+            json!(["insert", i, x])
+        }
         _ => {
             let (left, right) = queue.as_slices();
             let contents = [left, right].concat();
-            json!(["contents", 0, [queue.front()], contents])
+            json!(["contents", queue.len(), [queue.front()], contents])
         }
     });
     steps.collect()
@@ -57,25 +62,37 @@ fn deque(random: &mut Random) -> Value {
 fn map(random: &mut Random) -> Value {
     // Lexicographic keys, as `PfcClassOrders` uses. A small range makes keys collide.
     let mut map = BTreeMap::<(usize, usize), u64>::new();
+    let rows = |map: &BTreeMap<(usize, usize), u64>| {
+        let rows = map.iter().map(|((a, b), v)| json!([a, b, v]));
+        rows.collect::<Value>()
+    };
     let steps = (0..STEPS).map(|_| {
         let key = (random.below(6) as usize, random.below(4) as usize);
         let value = random.next();
-        let (name, result) = match random.below(8) {
-            0..=2 => ("insert", map.insert(key, value)),
-            3 | 4 => ("remove", map.remove(&key)),
-            5 => ("get", map.get(&key).copied()),
+        let mut cut = BTreeMap::new();
+        let (name, result) = match random.below(24) {
+            0..=8 => ("insert", map.insert(key, value)),
+            9..=13 => ("remove", map.remove(&key)),
+            14..=16 => ("get", map.get(&key).copied()),
+            17 => ("pop_last", map.pop_last().map(|(_, last)| last)),
+            18 => {
+                cut = map.split_off(&key);
+                ("split_off", None)
+            }
             _ => (
                 "get_mut",
                 map.get_mut(&key).map(|slot| std::mem::replace(slot, value)),
             ),
         };
-        let entries = map.clone().into_iter().map(|((a, b), v)| json!([a, b, v]));
+        let (kept, cut) = (rows(&map.clone()), rows(&cut));
         json!([
             name,
             [key.0, key.1],
             value,
             result,
-            entries.collect::<Value>()
+            kept,
+            cut,
+            map.is_empty()
         ])
     });
     steps.collect()
@@ -84,13 +101,25 @@ fn map(random: &mut Random) -> Value {
 fn set(random: &mut Random) -> Value {
     let mut set = BTreeSet::<u64>::new();
     let steps = (0..STEPS).map(|_| {
-        let x = random.below(24);
+        let (x, y) = (random.below(24), random.below(24));
         let (name, changed) = if random.below(5) < 3 {
             ("insert", set.insert(x))
         } else {
             ("remove", set.remove(&x))
         };
-        json!([name, x, changed, set.len(), set.iter().collect::<Vec<_>>()])
+        let copy = set.clone();
+        json!([name, x, changed, set.len(), copy, y, set.contains(&y)])
+    });
+    steps.collect()
+}
+
+fn slice(random: &mut Random) -> Value {
+    let steps = (0..STEPS).map(|_| {
+        let len = random.below(12);
+        let words = (0..len).map(|_| random.below(16)).collect::<Vec<_>>();
+        let mut sorted = words.clone().into_boxed_slice();
+        sorted.sort_unstable();
+        json!([words, sorted])
     });
     steps.collect()
 }
@@ -146,6 +175,7 @@ fn models_match_the_library() {
         "deque": sequences(deque),
         "map": sequences(map),
         "set": sequences(set),
+        "slice": sequences(slice),
         "natural": sequences(natural),
     });
     let input = tempfile::NamedTempFile::new().unwrap();

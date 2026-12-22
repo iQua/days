@@ -99,7 +99,12 @@ fn host_queue_pairs(state: &HostState) -> impl Iterator<Item = (usize, u64)> + '
         .generators
         .iter()
         .enumerate()
-        .filter(|(_, generator)| matches!(generator.kind, FlowGeneratorKind::Roce(_)))
+        .filter(|(_, generator)| {
+            matches!(
+                generator.kind,
+                FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)
+            )
+        })
         .chain(
             state
                 .generators
@@ -253,8 +258,7 @@ pub(crate) fn append_credit_region(
             CreditRow::Host(state) => {
                 let pfc = state.pfc.as_deref().expect("credit host owns HostPfcState");
                 let egress = pfc
-                    .credit
-                    .as_deref()
+                    .credit_state()
                     .expect("credit host owns CreditEgressState");
                 let pairs: Vec<(usize, u64)> = host_queue_pairs(state).collect();
                 let bitset_words = parked_bitset_words(pairs.len());
@@ -348,9 +352,7 @@ pub(crate) fn restore_host_credit(
         ));
     }
     let dst = state
-        .pfc
-        .as_deref_mut()
-        .and_then(|pfc| pfc.credit.as_deref_mut())
+        .credit_state_mut()
         .expect("checked host credit state above");
     dst.available_credits = available;
     Ok(())
@@ -535,11 +537,11 @@ pub(crate) mod tests {
             pfc: Some(Box::new(HostPfcState {
                 paused_by_controller: Default::default(),
                 pause_parked: parked,
-                credit: Some(Box::new(CreditEgressState {
+                extra: Some(Box::new(crate::HostLinkExtra::Credit(CreditEgressState {
                     initial_credits: 8,
                     available_credits: 5,
                     unit_bytes: 9000,
-                })),
+                }))),
             })),
             next_origin_seq: 0,
             next_payload_seq: 0,

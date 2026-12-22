@@ -97,6 +97,13 @@ impl ProducerWitnesses {
                 h.t1_ns,
                 bit(h.retransmission)
             ),
+            HpccData(h) => writeln!(
+                csv,
+                "{},{},{},,,,,,,,",
+                h.psn,
+                h.sent_time_ns,
+                bit(h.retransmission)
+            ),
             TcpAck(h) => writeln!(
                 csv,
                 ",,,{},{},{},{},,,,",
@@ -105,7 +112,7 @@ impl ProducerWitnesses {
                 h.echoed_sent_time_ns,
                 if packet.ecn_marked { "1" } else { "" }
             ),
-            RoceAck(h) | RoceNack(h) | RoceSelectiveNack(h) => writeln!(
+            RoceAck(h) | RoceNack(h) | RoceSelectiveNack(h) | HpccAck(h) | HpccNack(h) => writeln!(
                 csv,
                 ",,,{},{},{},{},,,,",
                 h.acknowledgment,
@@ -138,7 +145,7 @@ impl ProducerWitnesses {
             ),
             CreditReturn(h) => writeln!(csv, ",,,,,,,,{},{},", h.controlled_link.0, h.credits),
             Data | Feedback | RocePacingTimer | StageNotify | SwiftPacingTimer
-            | SwiftDrainTimer => writeln!(csv, ",,,,,,,,,,"),
+            | SwiftDrainTimer | HpccPacingTimer => writeln!(csv, ",,,,,,,,,,"),
         }
         .unwrap();
     }

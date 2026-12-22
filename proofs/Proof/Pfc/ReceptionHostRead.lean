@@ -45,6 +45,7 @@ structure Checked {A B V : Type} (lookup : Host.PriorityRead A) (gate : Host.Pau
     (stages : Slice (Option CollectiveStage)) (classes : FlowId → Option U8)
     (mask : Pfc.PauseMask) (parked : Nat → List Nat) : Prop where
   view : Host.InventoryView lookup gate visit arg b classes mask put
+  noHpcc : ∀ g ∈ generators.val, ∀ h, g.kind ≠ .Hpcc h
   empty : ∀ x, ¬ contains initial x
   insert : ∀ v x y, y.1 < 8 → y.2 < generators.val.length →
     (contains (put v y) x ↔ x = y ∨ contains v x)
@@ -99,7 +100,7 @@ theorem Checked.members {generators : Host.Table} {mask : Pfc.PauseMask}
     (check : Checked lookup gate visit arg b put initial contains generators stages classes mask parked)
     (c i : Nat) : i ∈ parked c ↔ Host.Selected generators stages classes mask c i := by
   obtain ⟨out, run, members⟩ :=
-    Host.inventory_sets check.view generators stages initial contains check.empty check.insert
+    Host.inventory_sets check.view generators stages check.noHpcc initial contains check.empty check.insert
   exact (check.equal out run (c, i)).symm.trans (members c i)
 
 /-- The caller supplies the indexed table and raw queue and obtains the
@@ -127,7 +128,7 @@ theorem host_read (lib : Ordered ops ids) (inventory : ParkedOps park entries st
   obtain ⟨it, beginIter, iter⟩ := inventory.iterate w
   obtain ⟨qs, order, all, _, pairs, actual, final, out, run, result⟩ :=
     Host.checked_host stop children input (queue.host ops next start) queue.order image.resolved
-      check.view (image.view ops next start read) initial contains check.empty check.insert
+      check.view (image.view ops next start read) check.noHpcc initial contains check.empty check.insert
       (fun e => e.2 ∈ parked e.1) check.equal (entries w) (inventory.order w)
       (by simp [stored]) iter allocated
   have seq : port.cursor = cursor := UScalar.eq_of_val_eq (input.cursor.trans state.sequence.symm)

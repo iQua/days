@@ -888,6 +888,35 @@ saturation bypass, Selective RoCE retry across an unedited checkpoint cut,
 negative corrupted captures, and LeanGuard CLI checks. Run
 `./proofs/mutate-spray.sh` for the semantic mutations. The
 [ledger](Proof/Spray/ASSUMPTIONS.md) lists caller bindings and boundaries.
+## INT-based HPCC
+
+The [HPCC specification](Proof/Hpcc/Spec.lean) models Li et al. (ACM
+SIGCOMM 2019, §§3.1–3.2, Eqs. 1–4, Algorithm 1 aggregate-window variant)
+with exact Q32.32 integer arithmetic and documented Days differences.
+The HPCC roots in [Proof/Time/roots.d/R30](Proof/Time/roots.d/R30) extract
+`days_executor::hpcc`, `days_executor::scalar::hpcc`, and
+`days_executor::validate::hpcc` in the shared `Time` extraction group.
+
+- [Arith](Proof/Hpcc/Arith.lean) refines every pure arithmetic helper,
+  including the 32-step restoring-division loop in `mul_div_floor_q32`,
+  `link_util_q32`, `ewma_q32`, and `compute_wind`.
+- [Int](Proof/Hpcc/Int.lean) refines switch egress stamping, sample
+  reconstruction, staleness checks, and strictly sorted `live_int` and
+  sender-history table operations.
+- [Control](Proof/Hpcc/Control.lean) refines `initial_control_state`,
+  `valid_control_state`, and `on_ack` across all regimes (seeding,
+  path-length reseed, stale no-op, same-tick skip, first-hop tie-break,
+  fast ACK, and full-RTT ACK) and proves `HpccSpec.validState`
+  preservation.
+- [Host](Proof/Hpcc/Host.lean) and [Admit](Proof/Hpcc/Admit.lean) refine
+  the scalar host/switch steps and checkpoint admission rules.
+
+CI runs [the HPCC witness test](../tests/hpcc_witness.rs) and
+[CheckHpcc.lean](CheckHpcc.lean) against six real Scalar ACK steps and
+switch `live_int` cuts from `configs/roce/hpcc_int.toml` (`Proof/Hpcc/Witness.lean`).
+See the [assumption ledger](Proof/Hpcc/ASSUMPTIONS.md) for boundary
+obligations and the `LeanGuard.Days.Roce` scope boundary. Run
+`./proofs/mutate-hpcc.sh` for the semantic mutation tests.
 
 ## Register a proof group
 
