@@ -25,7 +25,7 @@ def before : RoleState (family (Role H)) .switch :=
   ⟨⟨false, 0, 3, [second], [first], kept⟩, [10], [0], []⟩
 
 theorem admitted (mem : switch ∈ image.nodes) :
-    ∃ rows r, Completes image (plain host) .SwitchTxComplete switch done false
+    ∃ rows r, Completes image (uncontrolled host) .SwitchTxComplete switch done false
       (before kept first second) 3#u64 rows none r := by
   refine ⟨_, _, _, _, _, some 10#u64, _, mem, rfl, rfl, rfl, rfl, ?_, rfl, rfl, ?_, rfl, rfl, rfl,
     rfl, rfl⟩
@@ -36,18 +36,18 @@ theorem admitted (mem : switch ∈ image.nodes) :
 /-- **Every outcome the body admits is the observed one.** -/
 theorem observed {rows : List Recorded} {req : Option scalar.SupersededTimer}
     {r : TransitionResult (family (Role H)) .switch}
-    (call : Completes image (plain host) .SwitchTxComplete switch done false
+    (call : Completes image (uncontrolled host) .SwitchTxComplete switch done false
       (before kept first second) 3#u64 rows req r) :
     rows.map Recorded.event = [event 2#u16 3#u64 .TxReady 10#u64] ∧ req = none ∧
       r.nextState.serviceQueue = [10] ∧ r.nextState.committedService = [] ∧
-      r.nextState.privateState = ⟨true, 1, 4, [second], [], kept⟩ := by
+      r.nextState.privateState = ⟨true, 1, 4, [second], [], stepped kept [first] done⟩ := by
   obtain ⟨p, q, marks, next, reserve, _, _, _, _, _, _, shape, _, _, named, rfl, rfl, rfl, rfl⟩ := call
   obtain ⟨rfl, rfl, _, rfl⟩ := RoleState.mk.inj shape
   obtain rfl : next = some 10#u64 := by
     cases next with
-    | none => simp [plain, switch] at named
+    | none => simp [uncontrolled, switch] at named
     | some n =>
-      have : n.val = 10 := by simpa [plain, switch] using named
+      have : n.val = 10 := by simpa [uncontrolled, switch] using named
       exact congrArg some (UScalar.eq_of_val_eq this)
   exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 

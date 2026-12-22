@@ -139,7 +139,8 @@ CPU-1 and CPU-16 exercise the same backend.
   lookup, role selection and ordered timer and child loops are covered.
   The F1–F5 results have explicit protocol and scheduling premises.
   One handler, `switch_tx_complete`, is bound over the extracted
-  transition state on plain queues, under named premises. The other eight,
+  transition state on queues without PFC or credit, under named premises.
+  The other eight,
   route lookup, checkpoint reconstruction and diagnostic projections
   remain open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
