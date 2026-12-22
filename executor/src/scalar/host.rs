@@ -159,6 +159,24 @@ fn pacing_tick(node: NodeId, next: Option<(PayloadId, u64)>) -> Option<ChildEmis
     })
 }
 
+impl tcp::SegmentSink for TransitionState<'_> {
+    /// The segment enters the store and the host's queue, and is recorded.
+    #[inline(always)]
+    fn send<const SPRAY: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        now_ns: u64,
+        packet: PacketDescriptor,
+    ) -> Result<(), ExecutionError> {
+        self.insert_packet(packet, Some(now_ns))?;
+        if SPRAY {
+            self.spray_commit_injection(packet.flow, packet.id, now_ns)?;
+        }
+        self.enqueue_source_packet(node, &packet, now_ns)?;
+        record::sourced(self, node.id, packet)
+    }
+}
+
 impl TransitionState<'_> {
     pub(super) fn host_packet_arrival<const SPRAY: bool>(
         &mut self,
@@ -3086,14 +3104,19 @@ impl TransitionState<'_> {
     }
 
     /// Enqueue the packet just inserted or timestamped at this source.
+    // The library model of `?` drops the borrow that the port holds.
+    #[allow(clippy::question_mark)]
     fn enqueue_source_packet(
         &mut self,
         node: NodeDescriptor,
         packet: &PacketDescriptor,
         source_time_ns: u64,
     ) -> Result<(), ExecutionError> {
-        let (state, _) = self.host_parts_mut(node)?;
-        enqueue(state.queue, state.packets, packet, source_time_ns);
+        let port = match self.port_mut(node) {
+            Ok((port, _)) => port,
+            Err(error) => return Err(error),
+        };
+        enqueue(port.queue, port.packets, packet, source_time_ns);
         Ok(())
     }
 
@@ -3160,33 +3183,51 @@ impl TransitionState<'_> {
         now_ns: u64,
         request: tcp::Request,
     ) -> Result<TcpSendPlan, ExecutionError> {
-        let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
         let retry = tcp::select(&self.tcp_sent_segments, flow, request.retry)?;
-        let (mut state, index) = self.host_parts_mut(node)?;
-        let generator_index =
-            index
-                .first_generator(flow)
-                .ok_or(ExecutionError::UnknownGenerator {
+        let plan = self.plan_tcp_attempts(node, flow, now_ns, request, retry)?;
+        match tcp::record_attempts(&mut self.tcp_sent_segments, &plan.packets) {
+            Ok(()) => Ok(plan),
+            Err(conflict) => Err(tcp_segment_conflict_error(conflict)),
+        }
+    }
+
+    /// The sender's own part of `prepare_tcp_attempts`.
+    // The library model of `?` drops the borrow that the view holds.
+    #[allow(clippy::question_mark)]
+    #[inline(always)]
+    fn plan_tcp_attempts(
+        &mut self,
+        node: NodeDescriptor,
+        flow: FlowId,
+        now_ns: u64,
+        request: tcp::Request,
+        retry: Option<(u64, u64)>,
+    ) -> Result<TcpSendPlan, ExecutionError> {
+        let source = tcp::Source {
+            node: node.id,
+            nodes: u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX),
+            flow,
+            now: now_ns,
+        };
+        let state = match self.flow_source_mut(node, flow) {
+            Ok(Some((_, state))) => state,
+            Ok(None) => {
+                return Err(ExecutionError::UnknownGenerator {
                     node: node.id,
                     flow,
-                })?;
-        let plan = tcp::prepare(
-            tcp::Source {
-                node: node.id,
-                nodes: node_count,
-                flow,
-                now: now_ns,
-            },
-            &mut state.generators[generator_index],
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        tcp::prepare(
+            source,
+            state.generator,
             state.next_payload_seq,
             state.sourced_packets,
             retry,
             request.fill,
             request.reserved,
-        )?;
-        tcp::record_attempts(&mut self.tcp_sent_segments, &plan.packets)
-            .map_err(tcp_segment_conflict_error)?;
-        Ok(plan)
+        )
     }
 
     fn install_tcp_attempts<const SPRAY: bool>(
@@ -3196,22 +3237,32 @@ impl TransitionState<'_> {
         plan: TcpSendPlan,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        tcp::publish(&plan.packets, &mut |packet| {
-            self.insert_packet(packet, Some(parent.key.time_ns))?;
-            if SPRAY {
-                self.spray_commit_injection(packet.flow, packet.id, parent.key.time_ns)?;
-            }
-            self.enqueue_source_packet(node, &packet, parent.key.time_ns)?;
-            record::sourced(self, node.id, packet)
-        })?;
-        let (state, _) = self.host_parts_mut(node)?;
-        let ready = tcp::wake(state.queue, *state.in_service, state.tx_ready_pending);
+        tcp::publish::<_, SPRAY>(self, node, parent.key.time_ns, &plan.packets)?;
+        self.issue_tcp(node, parent, plan.timer, children)
+    }
+
+    /// Arms the planned timer and wakes an idle transmitter for the head of the queue.
+    // The library model of `?` drops the borrow that the port holds.
+    #[allow(clippy::question_mark)]
+    #[inline(always)]
+    fn issue_tcp(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        timer: Option<TcpTimerState>,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let port = match self.port_mut(node) {
+            Ok((port, _)) => port,
+            Err(error) => return Err(error),
+        };
+        let ready = tcp::wake(port.queue, port.in_service, port.tx_ready_pending);
         tcp::issue(
             node.id,
             parent,
-            plan.timer,
+            timer,
             ready,
-            state.next_origin_seq,
+            port.next_origin_seq,
             children,
         )
     }
