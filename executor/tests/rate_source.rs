@@ -151,7 +151,8 @@ fn rate_image(rate: RateGenerator, status: GeneratorStatus, stop_time_ns: u64) -
         seed: 25,
         stage_joins: Vec::new(),
         seeded_all_to_alls: Vec::new(),
-        stage_streams: Vec::new(),
+        stage_streams: Box::default(),
+        spray: None,
     }
 }
 

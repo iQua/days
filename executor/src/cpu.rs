@@ -927,7 +927,13 @@ fn run_owned_static_cpu_with_observations(
             let drain = tap.worker(shard.worker);
             scope.spawn(move |_| {
                 let outcome = catch_unwind(AssertUnwindSafe(|| {
-                    owned_worker_loop(
+                    // The one choice between the static and the sprayed worker of this run.
+                    let run = if shard.has_spray {
+                        owned_worker_loop::<true>
+                    } else {
+                        owned_worker_loop::<false>
+                    };
+                    run(
                         shard,
                         command_rx,
                         worker_ingress,
@@ -1117,7 +1123,7 @@ impl CpuLp<'_> {
         worker: usize,
         round: u64,
         #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
-    ) -> Result<(LpRoundWork, Vec<RemoteEnvelope>), ExecutionError> {
+    ) -> Result<DrainOutput, ExecutionError> {
         let mut scratch = DrainScratch::default();
         #[rustfmt::skip]
         let work = self.drain_with(
@@ -1125,7 +1131,7 @@ impl CpuLp<'_> {
             fault, worker, round,
             #[cfg(feature = "viz")] tap,
         )?;
-        Ok((work, scratch.outbox))
+        Ok((work, scratch.outbox, scratch.spray_choices))
     }
     /// Drain below the horizon, leaving remote children in emission order in scratch.outbox.
     #[cfg_attr(feature = "viz", allow(clippy::too_many_arguments))]
@@ -1140,7 +1146,19 @@ impl CpuLp<'_> {
         #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<LpRoundWork, ExecutionError> {
         if self.transitions.has_swift() {
-            self.drain_loop::<true>(
+            // Lowering refuses Swift flows in a sprayed image.
+            self.drain_with_mode::<false, true>(
+                scratch,
+                exclusive_horizon_ns,
+                outbox_capacity,
+                fault,
+                worker,
+                round,
+                #[cfg(feature = "viz")]
+                tap,
+            )
+        } else if self.transitions.has_spray() {
+            self.drain_with_mode::<true, false>(
                 scratch,
                 exclusive_horizon_ns,
                 outbox_capacity,
@@ -1151,7 +1169,7 @@ impl CpuLp<'_> {
                 tap,
             )
         } else {
-            self.drain_loop::<false>(
+            self.drain_with_mode::<false, false>(
                 scratch,
                 exclusive_horizon_ns,
                 outbox_capacity,
@@ -1165,7 +1183,7 @@ impl CpuLp<'_> {
     }
 
     #[cfg_attr(feature = "viz", allow(clippy::too_many_arguments))]
-    fn drain_loop<const HAS_SWIFT: bool>(
+    fn drain_with_mode<const SPRAY: bool, const SWIFT: bool>(
         &mut self,
         scratch: &mut DrainScratch,
         exclusive_horizon_ns: u128,
@@ -1179,10 +1197,14 @@ impl CpuLp<'_> {
             children,
             outbox,
             superseded,
+            spray_choices,
         } = scratch;
         children.clear();
         outbox.clear();
         superseded.clear();
+        if SPRAY {
+            spray_choices.clear();
+        }
         let mut events_processed = 0_u64;
         let mut same_time_continuations = 0_u64;
         let mut fallback_classified_pushes = 0_u64;
@@ -1222,10 +1244,10 @@ impl CpuLp<'_> {
                 None
             };
             #[cfg(not(feature = "viz"))]
-            if HAS_SWIFT {
+            if SWIFT {
                 self.transitions.dispatch_swift(event, children)?;
             } else {
-                self.transitions.dispatch_plain(event, children)?;
+                self.transitions.dispatch_mode::<SPRAY>(event, children)?;
             }
             #[cfg(feature = "viz")]
             tap.dispatch(&mut self.transitions, self.node, event, children)?;
@@ -1276,6 +1298,17 @@ impl CpuLp<'_> {
                     let packet = self.transitions.packet_descriptor(child.payload)?;
                     #[cfg(feature = "viz")]
                     tap.remote(event.kind, child.kind, &packet);
+                    if SPRAY {
+                        if let Some(value) = self.transitions.spray_packet_choice(child.payload) {
+                            spray_choices.push((
+                                child.target,
+                                crate::SprayPacketChoice {
+                                    payload: child.payload,
+                                    value,
+                                },
+                            ));
+                        }
+                    }
                     #[rustfmt::skip]
                     outbox.push(RemoteEnvelope { event: child, packet });
                 }
@@ -1308,12 +1341,32 @@ struct DrainScratch {
     children: Vec<Event>,
     outbox: Vec<RemoteEnvelope>,
     superseded: Vec<crate::scalar::SupersededTimer>,
+    /// Sprayed packet choices for remote children in this LP drain (0-cap on static images).
+    spray_choices: Vec<(NodeId, crate::SprayPacketChoice)>,
 }
+
+type DrainOutput = (
+    LpRoundWork,
+    Vec<RemoteEnvelope>,
+    Vec<(NodeId, crate::SprayPacketChoice)>,
+);
 
 #[derive(Clone, Copy)]
 struct RemoteEnvelope {
     event: Event,
     packet: PacketDescriptor,
+}
+
+#[derive(Default)]
+struct DynamicOwnerBatch {
+    envelopes: Vec<RemoteEnvelope>,
+    spray_choices: Vec<(NodeId, crate::SprayPacketChoice)>,
+}
+
+impl DynamicOwnerBatch {
+    fn is_empty(&self) -> bool {
+        self.envelopes.is_empty() && self.spray_choices.is_empty()
+    }
 }
 
 struct ActiveLp<'image> {
@@ -1339,11 +1392,11 @@ struct ReturnedLp<'image> {
 
 #[derive(Clone)]
 struct OwnerRoutes {
-    remote: Sender<Vec<RemoteEnvelope>>,
+    remote: Sender<DynamicOwnerBatch>,
 }
 
 struct OwnerIngress {
-    remote: Receiver<Vec<RemoteEnvelope>>,
+    remote: Receiver<DynamicOwnerBatch>,
 }
 
 #[derive(Clone)]
@@ -1363,6 +1416,11 @@ enum OwnerMessage {
         owner: usize,
         buffer: Vec<RemoteEnvelope>,
     },
+    /// Sprayed images only: the choices of the packets in the sender's next batch. A channel
+    /// keeps one sender's order, so the owner has them before it merges that batch. A separate
+    /// message keeps the batch as small as on static images.
+    #[allow(clippy::box_collection)]
+    SprayChoices(Box<Vec<(NodeId, crate::SprayPacketChoice)>>),
 }
 
 struct StaticOwnerBatch {
@@ -1390,6 +1448,7 @@ struct ClassifiedReturnBatch<'image> {
     source: usize,
     states: Vec<ReturnedLp<'image>>,
     envelopes: Vec<RemoteEnvelope>,
+    spray_choices: Vec<(NodeId, crate::SprayPacketChoice)>,
 }
 
 /// One bit per recipient. Up to 64 owners fit inline (16 B), otherwise use a thin pointer.
@@ -1596,6 +1655,7 @@ impl OwnerFrontierIndex {
 
 struct WorkerShard<'image> {
     worker: usize,
+    has_spray: bool,
     lps: Vec<Option<CpuLp<'image>>>,
     frontier: OwnerFrontierIndex,
     /// Merge scratch, one mark per owned LP: whether the batch being merged has touched it.
@@ -1606,6 +1666,8 @@ struct WorkerShard<'image> {
     drain_scratch: DrainScratch,
     /// This round's outbound envelopes, one buffer per owner (static path).
     outboxes: Vec<Vec<RemoteEnvelope>>,
+    /// This round's outbound spray choices, allocated only on spray images (0-cap on static).
+    spray_outboxes: Vec<Vec<(NodeId, crate::SprayPacketChoice)>>,
     /// Emptied buffers of batches this worker sent, handed back by each owner, at most two per
     /// owner (static path). Buffers move between workers only inside messages.
     returned_buffers: Vec<Vec<Vec<RemoteEnvelope>>>,
@@ -1679,7 +1741,7 @@ enum WorkerReply<'image> {
         class: WorkClass,
         executed: Vec<ExecutedLp>,
         returned: Vec<ReturnedLp<'image>>,
-        remote_by_owner: Vec<Vec<RemoteEnvelope>>,
+        remote_by_owner: Vec<DynamicOwnerBatch>,
         busy_ns: u64,
     },
     MergeComplete {
@@ -1816,7 +1878,9 @@ fn worker_loop<'image>(
                 let chunk_started = Instant::now();
                 let mut executed = Vec::with_capacity(items.len());
                 let mut returned = Vec::with_capacity(items.len());
-                let mut remote_by_owner = (0..workers).map(|_| Vec::new()).collect::<Vec<_>>();
+                let mut remote_by_owner = (0..workers)
+                    .map(|_| DynamicOwnerBatch::default())
+                    .collect::<Vec<_>>();
                 for (offset, mut active) in items.into_iter().enumerate() {
                     let lp_started = Instant::now();
                     let started_after_ns =
@@ -1830,7 +1894,7 @@ fn worker_loop<'image>(
                         #[cfg(feature = "viz")]
                         &mut tap,
                     );
-                    let (work, outbox) = match drain {
+                    let (work, outbox, spray_choices) = match drain {
                         Ok(result) => result,
                         Err(error) => {
                             let _ = replies.send(WorkerReply::Failed { error });
@@ -1867,7 +1931,20 @@ fn worker_loop<'image>(
                             });
                             return;
                         };
-                        remote_by_owner[target_slot % workers].push(envelope);
+                        remote_by_owner[target_slot % workers]
+                            .envelopes
+                            .push(envelope);
+                    }
+                    for (target, choice) in spray_choices {
+                        let Ok(target_slot) = usize::try_from(target.0) else {
+                            let _ = replies.send(WorkerReply::Failed {
+                                error: ExecutionError::UnknownNode(target),
+                            });
+                            return;
+                        };
+                        remote_by_owner[target_slot % workers]
+                            .spray_choices
+                            .push((target, choice));
                     }
                     executed.push(ExecutedLp {
                         work,
@@ -2100,12 +2177,15 @@ fn classified_worker_loop<'image>(
                 let mut remote_by_owner = (0..config.workers)
                     .map(|_| Vec::new())
                     .collect::<Vec<Vec<RemoteEnvelope>>>();
+                let mut spray_by_owner = (0..config.workers)
+                    .map(|_| Vec::new())
+                    .collect::<Vec<Vec<(NodeId, crate::SprayPacketChoice)>>>();
                 let mut outbound_owners = OwnerSet::new(config.workers);
                 for (dispatch_order, mut active) in assigned.into_iter().enumerate() {
                     let lp_started = Instant::now();
                     let started_after_ns =
                         duration_ns(lp_started.saturating_duration_since(started));
-                    let (work, outbox) = match active.lp.drain(
+                    let (work, outbox, spray_choices) = match active.lp.drain(
                         exclusive_horizon_ns,
                         config.max_outbox_events_per_lp,
                         config.fault_injection,
@@ -2147,6 +2227,24 @@ fn classified_worker_loop<'image>(
                         };
                         remote_by_owner[owner].push(envelope);
                     }
+                    for (target, choice) in spray_choices {
+                        let target_slot = match usize::try_from(target.0) {
+                            Ok(slot) => slot,
+                            Err(_) => {
+                                let _ = replies.send(OwnedWorkerReply::Failed {
+                                    error: ExecutionError::UnknownNode(target),
+                                });
+                                return;
+                            }
+                        };
+                        let Some((owner, _)) = placement.locate(target_slot) else {
+                            let _ = replies.send(OwnedWorkerReply::Failed {
+                                error: ExecutionError::UnknownNode(target),
+                            });
+                            return;
+                        };
+                        spray_by_owner[owner].push((target, choice));
+                    }
                     let node = active.lp.node.id;
                     let class = if active.estimated_events > threshold {
                         WorkClass::Straggler
@@ -2186,6 +2284,7 @@ fn classified_worker_loop<'image>(
                             source: shard.worker,
                             states: std::mem::take(&mut returned_by_owner[owner]),
                             envelopes: std::mem::take(&mut remote_by_owner[owner]),
+                            spray_choices: std::mem::take(&mut spray_by_owner[owner]),
                         })
                         .is_err()
                     {
@@ -2198,6 +2297,7 @@ fn classified_worker_loop<'image>(
 
                 let mut returned = Vec::new();
                 let mut inbox = Vec::new();
+                let mut spray_inbox = Vec::new();
                 let mut return_seen = vec![false; config.workers];
                 for _ in 0..config.workers {
                     let mut batch = match receive_classified_or_abort(&return_ingress, &commands) {
@@ -2219,10 +2319,16 @@ fn classified_worker_loop<'image>(
                     return_seen[batch.source] = true;
                     returned.append(&mut batch.states);
                     inbox.append(&mut batch.envelopes);
+                    spray_inbox.append(&mut batch.spray_choices);
                 }
                 let (frontier_updates, heap_pops, physical_lp_probes, minimum_ns) = match shard
-                    .restore_classified_round(returned, inbox, exclusive_horizon_ns, placement)
-                {
+                    .restore_classified_round(
+                        returned,
+                        inbox,
+                        spray_inbox,
+                        exclusive_horizon_ns,
+                        placement,
+                    ) {
                     Ok(result) => result,
                     Err(error) => {
                         let _ = replies.send(OwnedWorkerReply::Failed { error });
@@ -2302,7 +2408,7 @@ fn receive_classified_or_abort<T>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn owned_worker_loop<'image>(
+fn owned_worker_loop<'image, const SPRAY: bool>(
     mut shard: WorkerShard<'image>,
     commands: Receiver<OwnedWorkerCommand>,
     ingress: StaticOwnerIngress,
@@ -2367,7 +2473,7 @@ fn owned_worker_loop<'image>(
                 let measure_lp_wall = observation_mode == ObservationMode::Full
                     || round.is_multiple_of(WALL_CLOCK_SAMPLE_ROUNDS);
                 #[rustfmt::skip]
-                let drain = shard.drain_owned_round(
+                let drain = shard.drain_owned_round::<SPRAY>(
                     exclusive_horizon_ns, config.max_outbox_events_per_lp,
                     config.fault_injection, round,
                     placement,
@@ -2407,6 +2513,13 @@ fn owned_worker_loop<'image>(
                         }
                     };
                     let envelopes = std::mem::replace(&mut shard.outboxes[owner], next);
+                    if SPRAY && !shard.spray_outboxes[owner].is_empty() {
+                        let choices = std::mem::take(&mut shard.spray_outboxes[owner]);
+                        // A closed channel also fails the send of the batch below.
+                        let _ = route
+                            .remote
+                            .send(OwnerMessage::SprayChoices(Box::new(choices)));
+                    }
                     outbound_owners.insert(owner);
                     next_minimum_ns = envelopes
                         .iter()
@@ -2650,6 +2763,9 @@ impl OwnerInbox<'_> {
                 shard.keep_returned(owner, buffer);
                 Ok(())
             }
+            OwnerMessage::SprayChoices(choices) => {
+                shard.merge_spray_choices(&choices, |slot| self.placement.locate(slot))
+            }
             OwnerMessage::Batch(batch) if batch.round == self.completed_round => {
                 merge_static_owner_batch(
                     shard,
@@ -2739,7 +2855,7 @@ struct RoundAssignment<'image> {
 struct RoundExecution<'image> {
     executed: Vec<ExecutedLp>,
     returned_by_owner: Vec<Vec<ReturnedLp<'image>>>,
-    remote_by_source_and_owner: Vec<Vec<Vec<RemoteEnvelope>>>,
+    remote_by_source_and_owner: Vec<Vec<DynamicOwnerBatch>>,
 }
 
 impl RoundExecution<'_> {
@@ -2748,7 +2864,7 @@ impl RoundExecution<'_> {
             executed: Vec::new(),
             returned_by_owner: (0..workers).map(|_| Vec::new()).collect(),
             remote_by_source_and_owner: (0..workers)
-                .map(|_| (0..workers).map(|_| Vec::new()).collect())
+                .map(|_| (0..workers).map(|_| DynamicOwnerBatch::default()).collect())
                 .collect(),
         }
     }
@@ -3766,7 +3882,9 @@ fn execute_assignment<'image>(
                     execution.returned_by_owner[state.owner_worker].push(state);
                 }
                 for (owner, batch) in remote_by_owner.into_iter().enumerate() {
-                    execution.remote_by_source_and_owner[worker][owner].extend(batch);
+                    let target = &mut execution.remote_by_source_and_owner[worker][owner];
+                    target.envelopes.extend(batch.envelopes);
+                    target.spray_choices.extend(batch.spray_choices);
                 }
 
                 let next = match class {
@@ -4250,6 +4368,64 @@ pub(crate) fn route_offered_load(image: &SimulationImage) -> Vec<u128> {
     }
 
     let mut offered_load = vec![0_u128; image.nodes.len()];
+    if let Some(spray) = image.spray.as_deref() {
+        let mut hops = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (flow_slot, flow) in image.flows.iter().enumerate() {
+            let rate = flow_rates.get(flow_slot).copied().unwrap_or(0);
+            let Some(sf) = spray.flows.get(flow_slot) else {
+                continue;
+            };
+            if !sf.routed {
+                continue;
+            }
+            let Some(&src_sw) = spray.fabric.host_switch.get(sf.src_slot as usize) else {
+                continue;
+            };
+            let Some(&dst_sw) = spray.fabric.host_switch.get(sf.dst_slot as usize) else {
+                continue;
+            };
+            let m = crate::spray::candidate_count(
+                spray.fabric.kind,
+                spray.fabric.param_a,
+                spray.fabric.param_b,
+                src_sw,
+                dst_sw,
+            )
+            .max(1);
+            let share = rate.div_ceil(u128::from(m));
+            hops.clear();
+            seen.clear();
+            crate::spray::collect_pair_forward_hops(
+                &spray.fabric,
+                sf.src_slot as usize,
+                sf.dst_slot as usize,
+                &mut hops,
+            );
+            for &(link_id, _) in &hops {
+                if !seen.insert(link_id) {
+                    continue;
+                }
+                let Ok(link_slot) = usize::try_from(link_id.0) else {
+                    continue;
+                };
+                let Some(link) = image.links.get(link_slot).filter(|link| link.id == link_id)
+                else {
+                    continue;
+                };
+                let Some(lp_slot) = node_slot(image, link.source) else {
+                    continue;
+                };
+                let weight = if link.source == flow.source {
+                    rate
+                } else {
+                    share
+                };
+                offered_load[lp_slot] = offered_load[lp_slot].saturating_add(weight);
+            }
+        }
+        return offered_load;
+    }
     for flow in &image.flows {
         let Ok(flow_slot) = usize::try_from(flow.id.0) else {
             continue;
@@ -4324,6 +4500,7 @@ fn assemble_result(
         aqm_transitions,
         mechanism_transitions,
         pending_events,
+        spray,
     } = gather_lps(image, lps)?;
     for packet in tcp_segment_ledger.into_values() {
         resident_packets.entry(packet.id).or_insert(packet);
@@ -4351,6 +4528,7 @@ fn assemble_result(
             mechanism_transitions,
         }),
         pending_events,
+        spray,
     })
 }
 
@@ -4370,6 +4548,7 @@ struct GatheredLps {
     aqm_transitions: Vec<crate::AqmTransitionRecord>,
     mechanism_transitions: Vec<crate::MechanismTransitionRecord>,
     pending_events: Vec<Event>,
+    spray: Option<Box<crate::SprayRunState>>,
 }
 
 fn gather_lps(image: &SimulationImage, lps: Vec<CpuLp<'_>>) -> Result<GatheredLps, ExecutionError> {
@@ -4389,6 +4568,14 @@ fn gather_lps(image: &SimulationImage, lps: Vec<CpuLp<'_>>) -> Result<GatheredLp
     let mut aqm_transitions = Vec::new();
     let mut mechanism_transitions = Vec::new();
     let mut pending_events = Vec::new();
+    let has_spray = image.spray.is_some();
+    let mut spray_flows: Vec<Option<crate::SprayFlowState>> = if has_spray {
+        vec![None; image.flows.len()]
+    } else {
+        Vec::new()
+    };
+    let mut spray_packets_raw: Vec<crate::SprayPacketChoice> = Vec::new();
+    let mut spray_departed: Vec<crate::SprayPacketChoice> = Vec::new();
 
     let partitioned = lps.len() < image.nodes.len();
     let mut ready = crate::scalar::TcpReadyTokens::default();
@@ -4417,7 +4604,21 @@ fn gather_lps(image: &SimulationImage, lps: Vec<CpuLp<'_>>) -> Result<GatheredLp
             }
         }
         pending_events.extend(lp_pending);
-        let local = lp.transitions.finish_local();
+        let mut local = lp.transitions.finish_local();
+        if has_spray {
+            for (flow_id, sf) in std::mem::take(&mut local.spray_flows) {
+                let slot =
+                    usize::try_from(flow_id.0).map_err(|_| ExecutionError::UnknownFlow(flow_id))?;
+                let entry = spray_flows
+                    .get_mut(slot)
+                    .ok_or(ExecutionError::UnknownFlow(flow_id))?;
+                if entry.replace(sf).is_some() {
+                    return Err(ExecutionError::UnknownFlow(flow_id));
+                }
+            }
+            spray_packets_raw.extend(std::mem::take(&mut local.spray_packets));
+            spray_departed.append(&mut local.spray_departed);
+        }
         add_state_payloads(&local, &mut referenced);
         install_local_result(
             local,
@@ -4436,6 +4637,62 @@ fn gather_lps(image: &SimulationImage, lps: Vec<CpuLp<'_>>) -> Result<GatheredLp
         )?;
     }
     pending_events.sort_unstable_by_key(|event| event.key);
+    let spray = if has_spray {
+        let mut live_injected = BTreeSet::new();
+        for host in host_states.iter().flatten() {
+            live_injected.extend(host.queue.iter().copied());
+            if let Some(id) = host.in_service {
+                live_injected.insert(id);
+            }
+        }
+        for switch in switch_states.iter().flatten() {
+            for queue in &switch.queues {
+                live_injected.extend(queue.queue.iter().copied());
+                if let Some(id) = queue.in_service {
+                    live_injected.insert(id);
+                }
+            }
+        }
+        for event in &pending_events {
+            if event.kind == crate::EventKind::RemoteArrival {
+                live_injected.insert(event.payload);
+            }
+        }
+        let moved: BTreeSet<_> = (departures.iter().map(|(_, row)| row.payload))
+            .chain(arrivals.iter().map(|(_, row)| row.payload))
+            .filter(|id| observed_packets.get(id).is_some_and(|p| p.kind.is_data()))
+            .collect();
+        let observed_choices = crate::spray::observed_choices(
+            (spray_departed.into_iter()).chain(spray_packets_raw.iter().copied()),
+            |id| moved.contains(&id),
+        );
+        let mut live_choices = BTreeMap::new();
+        for choice in spray_packets_raw {
+            if live_injected.contains(&choice.payload) {
+                if let Some(existing) = live_choices.insert(choice.payload, choice.value) {
+                    if existing != choice.value {
+                        return Err(ExecutionError::DuplicatePayload(choice.payload));
+                    }
+                }
+            }
+        }
+        let flows = spray_flows
+            .into_iter()
+            .enumerate()
+            .map(|(slot, sf)| sf.ok_or(ExecutionError::UnknownFlow(crate::FlowId(slot as u64))))
+            .collect::<Result<Vec<_>, _>>()?;
+        let packet_choices = live_choices
+            .into_iter()
+            .map(|(payload, value)| crate::SprayPacketChoice { payload, value })
+            .collect();
+        Some(Box::new(crate::SprayRunState {
+            flows,
+            packet_choices,
+            observed_choices,
+        }))
+    } else {
+        None
+    };
     if !ready.is_empty() {
         for segment in tcp_segment_ledger.values() {
             ready.record_segment(segment);
@@ -4465,6 +4722,7 @@ fn gather_lps(image: &SimulationImage, lps: Vec<CpuLp<'_>>) -> Result<GatheredLp
         aqm_transitions,
         mechanism_transitions,
         pending_events,
+        spray,
     })
 }
 
@@ -4796,14 +5054,17 @@ impl<'image> WorkerShard<'image> {
             )?;
         }
         let lp_count = lps.len();
+        let has_spray = lps.first().is_some_and(|lp| lp.transitions.has_spray());
         Ok(Self {
             worker,
+            has_spray,
             lps: lps.into_iter().map(Some).collect(),
             frontier,
             merge_marks: vec![false; lp_count],
             merge_touched: Vec::new(),
             drain_scratch: DrainScratch::default(),
             outboxes: Vec::new(),
+            spray_outboxes: Vec::new(),
             returned_buffers: Vec::new(),
         })
     }
@@ -4845,7 +5106,12 @@ impl<'image> WorkerShard<'image> {
         let mut frontier_updates = 0_u64;
         let mut heap_pops = 0_u64;
         let mut physical_lp_probes = 0_u64;
-        let mut inbox = ingress.remote.try_iter().flatten().collect::<Vec<_>>();
+        let mut inbox = Vec::new();
+        let mut spray_inbox = Vec::new();
+        for batch in ingress.remote.try_iter() {
+            inbox.extend(batch.envelopes);
+            spray_inbox.extend(batch.spray_choices);
+        }
         for state in states {
             let node = state.lp.node.id;
             let next = state.lp.next_key();
@@ -4866,6 +5132,11 @@ impl<'image> WorkerShard<'image> {
             self.merge_remote_with(&mut inbox, exclusive_horizon_ns, |global_slot| {
                 Some((global_slot % workers, global_slot / workers))
             })?;
+        if !spray_inbox.is_empty() {
+            self.merge_spray_choices(&spray_inbox, |global_slot| {
+                Some((global_slot % workers, global_slot / workers))
+            })?;
+        }
         frontier_updates = frontier_updates.saturating_add(remote_updates);
         physical_lp_probes = physical_lp_probes.saturating_add(remote_probes);
 
@@ -5139,7 +5410,8 @@ pub(crate) fn target_interleaved_outbox_image() -> SimulationImage {
         seed: 1,
         stage_joins: Vec::new(),
         seeded_all_to_alls: Vec::new(),
-        stage_streams: Vec::new(),
+        stage_streams: Box::default(),
+        spray: None,
     }
 }
 
@@ -5201,7 +5473,7 @@ fn merge_test_shard(
         .next()
         .unwrap();
     #[rustfmt::skip]
-    let (_, outbox) = source.drain(4, None, None, 0, 0, #[cfg(feature = "viz")] &mut ()).unwrap();
+    let (_, outbox, _) = source.drain(4, None, None, 0, 0, #[cfg(feature = "viz")] &mut ()).unwrap();
     let template = |target: u64| {
         *outbox
             .iter()
@@ -5363,7 +5635,7 @@ fn one_lp_outbox_is_event_key_ordered_not_target_major() {
         .next()
         .unwrap();
     #[rustfmt::skip]
-    let (work, outbox) = source.drain(4, None, None, 0, 0, #[cfg(feature = "viz")] &mut ()).unwrap();
+    let (work, outbox, _) = source.drain(4, None, None, 0, 0, #[cfg(feature = "viz")] &mut ()).unwrap();
 
     assert_eq!(
         work,
@@ -5551,7 +5823,7 @@ fn indexed_frontier_updates_remove_and_reinsert_without_stale_entries() {
 
 impl<'image> WorkerShard<'image> {
     #[allow(clippy::too_many_arguments)]
-    fn drain_owned_round(
+    fn drain_owned_round<const SPRAY: bool>(
         &mut self,
         exclusive_horizon_ns: u128,
         outbox_capacity: Option<usize>,
@@ -5569,6 +5841,9 @@ impl<'image> WorkerShard<'image> {
             self.outboxes.resize_with(placement.workers, Vec::new);
             self.returned_buffers
                 .resize_with(placement.workers, Vec::new);
+        }
+        if SPRAY && self.spray_outboxes.len() != placement.workers {
+            self.spray_outboxes.resize_with(placement.workers, Vec::new);
         }
         let mut frontier_updates = 0_u64;
         let mut heap_pops = 0_u64;
@@ -5599,7 +5874,7 @@ impl<'image> WorkerShard<'image> {
             #[cfg(feature = "viz")]
             tap.next(self.frontier.heap.first().map(|e| e.time_ns));
             #[rustfmt::skip]
-            let work = lp.drain_with(
+            let work = lp.drain_with_mode::<SPRAY>(
                 &mut self.drain_scratch, exclusive_horizon_ns, outbox_capacity,
                 fault, self.worker, round,
                 #[cfg(feature = "viz")] tap,
@@ -5614,6 +5889,16 @@ impl<'image> WorkerShard<'image> {
                     .locate(target_slot)
                     .ok_or(ExecutionError::UnknownNode(envelope.event.target))?;
                 self.outboxes[owner_worker].push(envelope);
+            }
+            if SPRAY {
+                for (target, choice) in self.drain_scratch.spray_choices.drain(..) {
+                    let target_slot = usize::try_from(target.0)
+                        .map_err(|_| ExecutionError::UnknownNode(target))?;
+                    let (owner_worker, _) = placement
+                        .locate(target_slot)
+                        .ok_or(ExecutionError::UnknownNode(target))?;
+                    self.spray_outboxes[owner_worker].push((target, choice));
+                }
             }
             let node = lp.node.id;
             let next = lp.next_key();
@@ -5729,6 +6014,7 @@ impl<'image> WorkerShard<'image> {
         &mut self,
         states: Vec<ReturnedLp<'image>>,
         mut inbox: Vec<RemoteEnvelope>,
+        spray_inbox: Vec<(NodeId, crate::SprayPacketChoice)>,
         exclusive_horizon_ns: u128,
         placement: &StaticPlacement,
     ) -> Result<(u64, u64, u64, Option<u64>), ExecutionError> {
@@ -5754,6 +6040,9 @@ impl<'image> WorkerShard<'image> {
         }
         let (remote_updates, remote_heap_pops, remote_probes) =
             self.merge_static_remote(&mut inbox, exclusive_horizon_ns, placement)?;
+        if !spray_inbox.is_empty() {
+            self.merge_spray_choices(&spray_inbox, |global_slot| placement.locate(global_slot))?;
+        }
         frontier_updates = frontier_updates.saturating_add(remote_updates);
         heap_pops = heap_pops.saturating_add(remote_heap_pops);
         physical_lp_probes = physical_lp_probes.saturating_add(remote_probes);
@@ -5818,6 +6107,34 @@ impl<'image> WorkerShard<'image> {
         self.merge_touched = touched;
         self.merge_touched.clear();
         Ok((frontier_updates, heap_pops, physical_lp_probes))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn merge_spray_choices(
+        &mut self,
+        spray_choices: &[(NodeId, crate::SprayPacketChoice)],
+        locate: impl Fn(usize) -> Option<(usize, usize)>,
+    ) -> Result<(), ExecutionError> {
+        for &(target, choice) in spray_choices {
+            let global_slot =
+                usize::try_from(target.0).map_err(|_| ExecutionError::UnknownNode(target))?;
+            let Some((owner_worker, owner_slot)) = locate(global_slot) else {
+                return Err(ExecutionError::UnknownNode(target));
+            };
+            if owner_worker != self.worker {
+                return Err(ExecutionError::UnknownNode(target));
+            }
+            let lp = self
+                .lps
+                .get_mut(owner_slot)
+                .and_then(Option::as_mut)
+                .filter(|lp| lp.node.id == target)
+                .ok_or(ExecutionError::UnknownNode(target))?;
+            lp.transitions
+                .install_spray_choice(choice.payload, choice.value);
+        }
+        Ok(())
     }
 
     fn merge_envelopes(
@@ -5913,4 +6230,11 @@ impl WorkerShard<'_> {
                 .map(|lp| (lp.node, &lp.transitions)),
         );
     }
+}
+/// Sprayed choices travel in their own boxed message, so they widen no static batch.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn spray_choices_do_not_widen_the_owner_message() {
+    assert_eq!(size_of::<StaticOwnerBatch>(), 40);
+    assert_eq!(size_of::<OwnerMessage>(), 40);
 }

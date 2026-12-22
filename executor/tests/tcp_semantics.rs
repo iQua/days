@@ -234,7 +234,8 @@ fn tcp_image(control: TcpCongestionControl, total_bytes: u64) -> SimulationImage
         seed: 1,
         stage_joins: Vec::new(),
         seeded_all_to_alls: Vec::new(),
-        stage_streams: Vec::new(),
+        stage_streams: Box::default(),
+        spray: None,
     }
 }
 
@@ -443,7 +444,8 @@ fn switched_tcp_image(
         seed: 11,
         stage_joins: Vec::new(),
         seeded_all_to_alls: Vec::new(),
-        stage_streams: Vec::new(),
+        stage_streams: Box::default(),
+        spray: None,
     }
 }
 
@@ -941,7 +943,7 @@ fn stitch_checkpoint_run(
         switch_states: suffix.switch_states.clone(),
         summary,
         resident_packets: suffix.resident_packets.clone(),
-        observed_packets,
+        observed_packets: observed_packets.into_boxed_slice(),
         departures,
         arrivals,
         diagnostics: Some(DiagnosticPlanes {
@@ -950,6 +952,7 @@ fn stitch_checkpoint_run(
             mechanism_transitions,
         }),
         pending_events: suffix.pending_events.clone(),
+        spray: suffix.spray.clone(),
     }
 }
 

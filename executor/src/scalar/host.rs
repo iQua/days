@@ -2,7 +2,7 @@
 
 use super::*;
 
-struct Activation<'a, 'image> {
+struct Activation<'a, 'image, const SPRAY: bool> {
     host: &'a mut TransitionState<'image>,
     node: NodeDescriptor,
     parent: Event,
@@ -10,7 +10,7 @@ struct Activation<'a, 'image> {
     children: &'a mut Vec<Event>,
 }
 
-impl stage::Batch for Activation<'_, '_> {
+impl<const SPRAY: bool> stage::Batch for Activation<'_, '_, SPRAY> {
     fn ready(&mut self) -> Result<Option<PendingCollectiveProgress>, ExecutionError> {
         let (mut state, index) = self.host.host_parts_mut(self.node)?;
         let Some(position) = index.first_ready(&state.generators, &state.stages) else {
@@ -51,7 +51,7 @@ impl stage::Batch for Activation<'_, '_> {
         match plan {
             stage::Publication::Tcp(plan) => {
                 self.host
-                    .install_tcp_attempts(self.node, self.parent, plan, self.children)
+                    .install_tcp_attempts::<SPRAY>(self.node, self.parent, plan, self.children)
             }
             stage::Publication::Timer(None) => Ok(()),
             stage::Publication::Timer(Some((packet, child))) => {
@@ -69,7 +69,7 @@ impl stage::Batch for Activation<'_, '_> {
 }
 
 impl TransitionState<'_> {
-    pub(super) fn host_packet_arrival(
+    pub(super) fn host_packet_arrival<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -80,10 +80,10 @@ impl TransitionState<'_> {
         let generator_index = index.first_generator(packet.flow);
         self.set_source_time(event.payload, event.key.time_ns)?;
         let Some(generator_index) = generator_index else {
-            return self.host_preloaded_packet_arrival(node, event, packet, children);
+            return self.host_preloaded_packet_arrival::<SPRAY>(node, event, packet, children);
         };
         if let PacketKind::TcpData(header) = packet.kind {
-            return self.host_tcp_initial_send(
+            return self.host_tcp_initial_send::<SPRAY>(
                 node,
                 event,
                 packet,
@@ -117,6 +117,9 @@ impl TransitionState<'_> {
                 source::inject(node.id, sourced_packets, *in_service, tx_ready_pending)?;
             (next_packet, schedule_ready)
         };
+        if SPRAY {
+            self.spray_commit_injection(packet.flow, packet.id, event.key.time_ns)?;
+        }
         self.enqueue_source_packet(node, &packet, event.key.time_ns)?;
 
         record::sourced(self, node.id, packet)?;
@@ -151,14 +154,14 @@ impl TransitionState<'_> {
         Ok(())
     }
 
-    fn activate_ready_collectives(
+    fn activate_ready_collectives<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         parent: Event,
         causes: PendingCauses,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let mut batch = Activation {
+        let mut batch = Activation::<SPRAY> {
             host: self,
             node,
             parent,
@@ -296,7 +299,7 @@ impl TransitionState<'_> {
         Ok(stage::Publication::Timer(request))
     }
 
-    fn host_compute_timer(
+    fn host_compute_timer<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -330,7 +333,7 @@ impl TransitionState<'_> {
         }
         self.mark_terminal(event.payload)?;
         if !causes.is_empty() {
-            self.activate_ready_collectives(node, event, causes, children)?;
+            self.activate_ready_collectives::<SPRAY>(node, event, causes, children)?;
         }
         Ok(())
     }
@@ -340,7 +343,7 @@ impl TransitionState<'_> {
     /// generator's `first_departure_ns`). Then the stage's local successors are released, after
     /// the transition's own emission, as every stage pass runs.
     #[inline(never)]
-    fn host_notify_timer(
+    fn host_notify_timer<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -371,7 +374,7 @@ impl TransitionState<'_> {
         let child = stage::delivery(event, self.flow(flow)?.target, lane_ns)?;
         self.emit_from_host(node, event, child, children)?;
         if !causes.is_empty() {
-            self.activate_ready_collectives(node, event, causes, children)?;
+            self.activate_ready_collectives::<SPRAY>(node, event, causes, children)?;
         }
         Ok(())
     }
@@ -379,7 +382,7 @@ impl TransitionState<'_> {
     /// A stage notify arrives at its target: the whole chunk is delivered at once, so
     /// the stages waiting on it as their inbound predecessor advance by it, and are released.
     #[inline(never)]
-    fn host_notify_arrival(
+    fn host_notify_arrival<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -401,7 +404,7 @@ impl TransitionState<'_> {
         }
         self.mark_terminal(event.payload)?;
         if !causes.is_empty() {
-            self.activate_ready_collectives(node, event, causes, children)?;
+            self.activate_ready_collectives::<SPRAY>(node, event, causes, children)?;
         }
         Ok(())
     }
@@ -448,7 +451,7 @@ impl TransitionState<'_> {
         stage::append_progress(&mut self.mechanism_transitions, record).ok_or(invalid)
     }
 
-    fn host_tcp_initial_send(
+    fn host_tcp_initial_send<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -470,14 +473,17 @@ impl TransitionState<'_> {
         }
         crate::tcp_ledger::seed_segment(&mut self.tcp_sent_segments, packet)
             .map_err(tcp_segment_conflict_error)?;
+        if SPRAY {
+            self.spray_commit_injection(packet.flow, packet.id, event.key.time_ns)?;
+        }
         self.enqueue_source_packet(node, &packet, event.key.time_ns)?;
         record::sourced(self, node.id, packet)?;
         let plan =
             self.prepare_tcp_attempts(node, packet.flow, event.key.time_ns, tcp::Request::START)?;
-        self.install_tcp_attempts(node, event, plan, children)
+        self.install_tcp_attempts::<SPRAY>(node, event, plan, children)
     }
 
-    fn host_preloaded_packet_arrival(
+    fn host_preloaded_packet_arrival<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -493,6 +499,9 @@ impl TransitionState<'_> {
                 &mut state.tx_ready_pending,
             )?
         };
+        if SPRAY && packet.kind.is_data() {
+            self.spray_commit_injection(packet.flow, packet.id, event.key.time_ns)?;
+        }
         self.enqueue_source_packet(node, &packet, event.key.time_ns)?;
         record::sourced(self, node.id, packet)?;
         if schedule_ready {
@@ -511,7 +520,7 @@ impl TransitionState<'_> {
         Ok(())
     }
 
-    pub(super) fn host_tx_ready(
+    pub(super) fn host_tx_ready<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -553,7 +562,7 @@ impl TransitionState<'_> {
             .ok_or(ExecutionError::Time(TimeError::ArrivalOverflow))?;
 
         // Service has the same completion-before-delivery order at both roles.
-        let target = self.packet_remote_target_for(packet, link.id);
+        let target = self.packet_remote_target_for_mode::<SPRAY>(packet, link.id);
         pfc::egress::Suffix::Service {
             payload,
             departure: departure_time_ns,
@@ -567,7 +576,7 @@ impl TransitionState<'_> {
         )
     }
 
-    pub(super) fn host_tx_complete(
+    pub(super) fn host_tx_complete<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -589,16 +598,20 @@ impl TransitionState<'_> {
             |id| resident_packet(state.packets, id),
             |flow| image_flow(image, flow),
         )?;
-        let departure = self.host_departure(node.id, event);
+        let departure = self.host_departure::<SPRAY>(node.id, event);
         let cursor = &mut self.host_state_mut(node)?.next_origin_seq;
         completion.issue(event, departure, cursor, children)
     }
 
     #[inline(always)]
-    fn host_departure(&mut self, node: NodeId, event: Event) -> Result<(), ExecutionError> {
+    fn host_departure<const SPRAY: bool>(
+        &mut self,
+        node: NodeId,
+        event: Event,
+    ) -> Result<(), ExecutionError> {
         let packet = self.packet(event.payload)?;
         record::departure(self, node, packet, event.key)?;
-        self.finish_transmission(node, event.payload)
+        self.finish_transmission_mode::<SPRAY>(node, event.payload)
     }
 
     /// A PFC PAUSE or RESUME at a host's egress (host-link PFC, `hostpfc-design.md` §3.2).
@@ -960,7 +973,7 @@ impl TransitionState<'_> {
         )
     }
 
-    pub(super) fn host_remote_arrival(
+    pub(super) fn host_remote_arrival<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -973,7 +986,7 @@ impl TransitionState<'_> {
             tap.pfc_received();
         }
         if self.has_selective_roce
-            && self.host_remote_arrival_maybe_selective(node, &event, &packet, children)?
+            && self.host_remote_arrival_maybe_selective::<SPRAY>(node, &event, &packet, children)?
         {
             return Ok(());
         }
@@ -984,20 +997,22 @@ impl TransitionState<'_> {
         match packet.kind {
             PacketKind::TcpData(header) => {
                 return if tcp::arrival_profile(node.id, flow_target, flow_id, flow.dctcp)? {
-                    self.host_tcp_data_arrival::<true>(node, event, packet, header, children)
+                    self.host_tcp_data_arrival::<SPRAY, true>(node, event, packet, header, children)
                 } else {
-                    self.host_tcp_data_arrival::<false>(node, event, packet, header, children)
+                    self.host_tcp_data_arrival::<SPRAY, false>(
+                        node, event, packet, header, children,
+                    )
                 };
             }
             PacketKind::TcpAck(header) => {
                 return if tcp::arrival_profile(node.id, flow_source, flow_id, flow.dctcp)? {
-                    self.host_tcp_ack_arrival::<true>(node, event, packet, header, children)
+                    self.host_tcp_ack_arrival::<SPRAY, true>(node, event, packet, header, children)
                 } else {
-                    self.host_tcp_ack_arrival::<false>(node, event, packet, header, children)
+                    self.host_tcp_ack_arrival::<SPRAY, false>(node, event, packet, header, children)
                 };
             }
             PacketKind::DcqcnCnp(header) => {
-                return self.host_dcqcn_cnp_arrival(node, event, packet, header);
+                return self.host_dcqcn_cnp_arrival::<SPRAY>(node, event, packet, header);
             }
             PacketKind::RoceData(header) => {
                 return self.host_roce_data_arrival(node, event, packet, header, children);
@@ -1019,7 +1034,7 @@ impl TransitionState<'_> {
                 return self.host_credit_return_arrival(node, event, header, children);
             }
             PacketKind::StageNotify => {
-                return self.host_notify_arrival(node, event, packet, children);
+                return self.host_notify_arrival::<SPRAY>(node, event, packet, children);
             }
             _ => {}
         }
@@ -1030,7 +1045,7 @@ impl TransitionState<'_> {
                 .iter()
                 .any(|receiver| receiver.flow == packet.flow)
         {
-            return self.host_dcqcn_data_arrival(node, event, packet, children);
+            return self.host_dcqcn_data_arrival::<SPRAY>(node, event, packet, children);
         }
         let expected_target = if packet.kind.is_data() {
             flow_target
@@ -1068,15 +1083,20 @@ impl TransitionState<'_> {
                 (ArrivalDisposition::Delivered, GeneratorFeedbackAction::None)
             }
         };
+        if SPRAY && packet.kind == PacketKind::Feedback && packet.ecn_marked {
+            if let Some(ev) = self.spray_packet_choice(packet.id) {
+                self.spray_record_marked_feedback(packet.flow, event.key.time_ns, ev)?;
+            }
+        }
         record::arrival(self, node.id, packet, event.key, disposition)?;
-        self.mark_terminal(event.payload)?;
+        self.mark_terminal_mode::<SPRAY>(event.payload)?;
         if let GeneratorFeedbackAction::Emit { flow, size_bytes } = feedback_action {
-            self.emit_feedback_driven_packet(node, event, flow, size_bytes, children)?;
+            self.emit_feedback_driven_packet::<SPRAY>(node, event, flow, size_bytes, children)?;
         }
         Ok(())
     }
 
-    fn host_dcqcn_data_arrival(
+    fn host_dcqcn_data_arrival<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1090,6 +1110,11 @@ impl TransitionState<'_> {
                 node: node.id,
             });
         }
+        let echoed = if SPRAY {
+            self.spray_packet_choice(packet.id)
+        } else {
+            None
+        };
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
         let cnp = {
             let state = self.host_state_mut(node)?;
@@ -1123,9 +1148,14 @@ impl TransitionState<'_> {
             event.key,
             ArrivalDisposition::Delivered,
         )?;
-        self.mark_terminal(packet.id)?;
+        self.mark_terminal_mode::<SPRAY>(packet.id)?;
         if let Some((cnp, schedule_ready)) = cnp {
             self.insert_packet(cnp, Some(event.key.time_ns))?;
+            if SPRAY {
+                if let Some(val) = echoed {
+                    self.install_spray_choice(cnp.id, val);
+                }
+            }
             self.enqueue_source_packet(node, &cnp, event.key.time_ns)?;
             record::sourced(self, node.id, cnp)?;
             if schedule_ready {
@@ -1145,7 +1175,7 @@ impl TransitionState<'_> {
         Ok(())
     }
 
-    fn host_dcqcn_cnp_arrival(
+    fn host_dcqcn_cnp_arrival<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1158,6 +1188,11 @@ impl TransitionState<'_> {
                 flow: flow.id,
                 node: node.id,
             });
+        }
+        if SPRAY {
+            if let Some(ev) = self.spray_packet_choice(packet.id) {
+                self.spray_record_marked_feedback(packet.flow, event.key.time_ns, ev)?;
+            }
         }
         let transition = {
             // Keyed: a host can hold many queue pairs (the first generator of the flow is the
@@ -1183,10 +1218,10 @@ impl TransitionState<'_> {
             event.key,
             ArrivalDisposition::Feedback,
         )?;
-        self.mark_terminal(packet.id)
+        self.mark_terminal_mode::<SPRAY>(packet.id)
     }
 
-    fn host_tcp_data_arrival<const DCTCP: bool>(
+    fn host_tcp_data_arrival<const SPRAY: bool, const DCTCP: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1194,6 +1229,11 @@ impl TransitionState<'_> {
         header: TcpDataHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
+        let echoed = if SPRAY {
+            self.spray_packet_choice(packet.id)
+        } else {
+            None
+        };
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
         let (ack, stage_causes) = {
             let (mut state, index) = self.host_parts_mut(node)?;
@@ -1241,20 +1281,25 @@ impl TransitionState<'_> {
             event.key,
             ArrivalDisposition::Delivered,
         )?;
-        self.mark_terminal(packet.id)?;
+        self.mark_terminal_mode::<SPRAY>(packet.id)?;
         self.insert_packet(ack, Some(event.key.time_ns))?;
+        if SPRAY {
+            if let Some(val) = echoed {
+                self.install_spray_choice(ack.id, val);
+            }
+        }
         self.enqueue_source_packet(node, &ack, event.key.time_ns)?;
         record::sourced(self, node.id, ack)?;
         let (state, _) = self.host_parts_mut(node)?;
         let ready = source::claim(*state.in_service, state.tx_ready_pending).then_some(ack.id);
         tcp::issue(node.id, event, None, ready, state.next_origin_seq, children)?;
         if !stage_causes.is_empty() {
-            self.activate_ready_collectives(node, event, stage_causes, children)?;
+            self.activate_ready_collectives::<SPRAY>(node, event, stage_causes, children)?;
         }
         Ok(())
     }
 
-    fn host_tcp_ack_arrival<const DCTCP: bool>(
+    fn host_tcp_ack_arrival<const SPRAY: bool, const DCTCP: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1262,6 +1307,11 @@ impl TransitionState<'_> {
         header: TcpAckHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
+        if SPRAY && DCTCP && packet.ecn_marked {
+            if let Some(ev) = self.spray_packet_choice(packet.id) {
+                self.spray_record_marked_feedback(packet.flow, event.key.time_ns, ev)?;
+            }
+        }
         record::arrival(
             self,
             node.id,
@@ -1269,7 +1319,7 @@ impl TransitionState<'_> {
             event.key,
             ArrivalDisposition::Feedback,
         )?;
-        self.mark_terminal(packet.id)?;
+        self.mark_terminal_mode::<SPRAY>(packet.id)?;
 
         let feedback = {
             let (mut state, index) = self.host_parts_mut(node)?;
@@ -1347,40 +1397,40 @@ impl TransitionState<'_> {
         .map_err(tcp_segment_conflict_error)?;
         if let Some(request) = feedback.request {
             let plan = self.prepare_tcp_attempts(node, packet.flow, event.key.time_ns, request)?;
-            self.install_tcp_attempts(node, event, plan, children)?;
+            self.install_tcp_attempts::<SPRAY>(node, event, plan, children)?;
         }
         if !stage_causes.is_empty() {
-            self.activate_ready_collectives(node, event, stage_causes, children)?;
+            self.activate_ready_collectives::<SPRAY>(node, event, stage_causes, children)?;
         }
         Ok(())
     }
 
     #[inline(always)]
-    pub(super) fn dispatch_host_retransmission_timeout(
+    pub(super) fn dispatch_host_retransmission_timeout<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         if self.has_selective_roce {
-            return self.host_retransmission_timeout_selective(node, event, children);
+            return self.host_retransmission_timeout_selective::<SPRAY>(node, event, children);
         }
-        self.host_retransmission_timeout::<false>(node, event, children)
+        self.host_retransmission_timeout::<SPRAY, false>(node, event, children)
     }
 
     #[cold]
     #[inline(never)]
-    fn host_retransmission_timeout_selective(
+    fn host_retransmission_timeout_selective<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        self.host_retransmission_timeout::<true>(node, event, children)
+        self.host_retransmission_timeout::<SPRAY, true>(node, event, children)
     }
 
     #[inline(always)]
-    fn host_retransmission_timeout<const SELECTIVE: bool>(
+    fn host_retransmission_timeout<const SPRAY: bool, const SELECTIVE: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1421,35 +1471,35 @@ impl TransitionState<'_> {
                 reserved: false,
             },
         )?;
-        self.install_tcp_attempts(node, event, plan, children)
+        self.install_tcp_attempts::<SPRAY>(node, event, plan, children)
     }
 
     #[inline(always)]
-    pub(super) fn dispatch_host_pacing_timer(
+    pub(super) fn dispatch_host_pacing_timer<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         if self.has_selective_roce {
-            return self.host_pacing_timer_selective(node, event, children);
+            return self.host_pacing_timer_selective::<SPRAY>(node, event, children);
         }
-        self.host_pacing_timer::<false>(node, event, children)
+        self.host_pacing_timer::<SPRAY, false>(node, event, children)
     }
 
     #[cold]
     #[inline(never)]
-    fn host_pacing_timer_selective(
+    fn host_pacing_timer_selective<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        self.host_pacing_timer::<true>(node, event, children)
+        self.host_pacing_timer::<SPRAY, true>(node, event, children)
     }
 
     #[inline(always)]
-    fn host_pacing_timer<const SELECTIVE: bool>(
+    fn host_pacing_timer<const SPRAY: bool, const SELECTIVE: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1459,14 +1509,16 @@ impl TransitionState<'_> {
         // A queue pair's pacing token names its own transition: no generator scan is needed.
         if matches!(packet.kind, PacketKind::RocePacingTimer) {
             return if SELECTIVE {
-                self.host_roce_pacing_timer_dispatch_selective(node, event, packet, children)
+                self.host_roce_pacing_timer_dispatch_selective::<SPRAY>(
+                    node, event, packet, children,
+                )
             } else {
                 self.host_roce_pacing_timer(node, event, packet, children)
             };
         }
         // A stage notify's token names its sender's timer.
         if matches!(packet.kind, PacketKind::StageNotify) {
-            return self.host_notify_timer(node, event, packet.flow, children);
+            return self.host_notify_timer::<SPRAY>(node, event, packet.flow, children);
         }
         let stop_time_ns = self.image.stop_time_ns;
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
@@ -1484,12 +1536,12 @@ impl TransitionState<'_> {
                     .stage(position)
                     .is_some_and(|stage| matches!(stage.role, crate::StageRole::Compute(_)))
             }) {
-                return self.host_compute_timer(node, event, packet.flow, children);
+                return self.host_compute_timer::<SPRAY>(node, event, packet.flow, children);
             }
             if owners.iter().any(|&(_, position)| {
                 matches!(state.generators[position].kind, FlowGeneratorKind::Dcqcn(_))
             }) {
-                return self.host_dcqcn_pacing_timer(
+                return self.host_dcqcn_pacing_timer::<SPRAY>(
                     node,
                     event,
                     packet,
@@ -1519,10 +1571,13 @@ impl TransitionState<'_> {
 
         if tick.emitted {
             self.set_source_time(packet.id, event.key.time_ns)?;
+            if SPRAY {
+                self.spray_commit_injection(packet.flow, packet.id, event.key.time_ns)?;
+            }
             self.enqueue_source_packet(node, &packet, event.key.time_ns)?;
             record::sourced(self, node.id, packet)?;
         } else if tick.terminal {
-            self.mark_terminal(packet.id)?;
+            self.mark_terminal_mode::<SPRAY>(packet.id)?;
         }
         if let Some(fresh) = tick.fresh {
             self.insert_packet(fresh, None)?;
@@ -1562,7 +1617,7 @@ impl TransitionState<'_> {
         Ok(())
     }
 
-    fn host_dcqcn_pacing_timer(
+    fn host_dcqcn_pacing_timer<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1599,10 +1654,13 @@ impl TransitionState<'_> {
         }
         if tick.emitted {
             self.set_source_time(packet.id, event.key.time_ns)?;
+            if SPRAY {
+                self.spray_commit_injection(packet.flow, packet.id, event.key.time_ns)?;
+            }
             self.enqueue_source_packet(node, &packet, event.key.time_ns)?;
             record::sourced(self, node.id, packet)?;
         } else if tick.terminal {
-            self.mark_terminal(packet.id)?;
+            self.mark_terminal_mode::<SPRAY>(packet.id)?;
         }
         if let Some(fresh) = tick.fresh {
             self.insert_packet(fresh, None)?;
@@ -1870,7 +1928,7 @@ impl TransitionState<'_> {
                 );
             }
             if !stage_causes.is_empty() {
-                self.activate_ready_collectives(node, event, stage_causes, children)?;
+                self.activate_ready_collectives::<false>(node, event, stage_causes, children)?;
             }
         }
         Ok(())
@@ -2065,14 +2123,14 @@ impl TransitionState<'_> {
             }
         }
         if !stage_causes.is_empty() {
-            self.activate_ready_collectives(node, event, stage_causes, children)?;
+            self.activate_ready_collectives::<false>(node, event, stage_causes, children)?;
         }
         Ok(())
     }
 
     #[cold]
     #[inline(never)]
-    fn host_remote_arrival_maybe_selective(
+    fn host_remote_arrival_maybe_selective<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: &Event,
@@ -2081,11 +2139,15 @@ impl TransitionState<'_> {
     ) -> Result<bool, ExecutionError> {
         match packet.kind {
             PacketKind::RoceSelectiveAck(header) => {
-                self.host_roce_selective_ack_arrival(node, *event, *packet, header, children)?;
+                self.host_roce_selective_ack_arrival::<SPRAY>(
+                    node, *event, *packet, header, children,
+                )?;
                 Ok(true)
             }
             PacketKind::RoceSelectiveNack(header) => {
-                self.host_roce_selective_nack_arrival(node, *event, *packet, header, children)?;
+                self.host_roce_selective_nack_arrival::<SPRAY>(
+                    node, *event, *packet, header, children,
+                )?;
                 Ok(true)
             }
             PacketKind::RoceData(header) => {
@@ -2101,7 +2163,9 @@ impl TransitionState<'_> {
                     .selective_receiver(packet.flow)
                     .is_some()
                 {
-                    self.host_roce_selective_data_arrival(node, *event, *packet, header, children)?;
+                    self.host_roce_selective_data_arrival::<SPRAY>(
+                        node, *event, *packet, header, children,
+                    )?;
                     return Ok(true);
                 }
                 Ok(false)
@@ -2128,7 +2192,7 @@ impl TransitionState<'_> {
 
     #[cold]
     #[inline(never)]
-    fn host_roce_pacing_timer_dispatch_selective(
+    fn host_roce_pacing_timer_dispatch_selective<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -2140,7 +2204,7 @@ impl TransitionState<'_> {
             .selective_sender(packet.flow)
             .is_some()
         {
-            return self.host_roce_selective_pacing_timer(node, event, packet, children);
+            return self.host_roce_selective_pacing_timer::<SPRAY>(node, event, packet, children);
         }
         self.host_roce_pacing_timer(node, event, packet, children)
     }
@@ -2162,7 +2226,7 @@ impl TransitionState<'_> {
 
     #[cold]
     #[inline(never)]
-    fn host_roce_selective_pacing_timer(
+    fn host_roce_selective_pacing_timer<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -2241,6 +2305,9 @@ impl TransitionState<'_> {
         if let Some(emission) = emission {
             let data = qp::data(packet.flow, now, emission);
             self.insert_packet(data, Some(now))?;
+            if SPRAY {
+                self.spray_commit_injection(data.flow, data.id, now)?;
+            }
             self.enqueue_source_packet(node, &data, now)?;
             record::sourced(self, node.id, data)?;
             self.schedule_host_ready(node, event, data.id, children)?;
@@ -2250,7 +2317,7 @@ impl TransitionState<'_> {
 
     #[cold]
     #[inline(never)]
-    fn host_roce_selective_ack_arrival(
+    fn host_roce_selective_ack_arrival<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -2265,6 +2332,11 @@ impl TransitionState<'_> {
                 node: node.id,
             });
         }
+        if SPRAY && header.ce_echo {
+            if let Some(ev) = self.spray_packet_choice(packet.id) {
+                self.spray_record_marked_feedback(packet.flow, event.key.time_ns, ev)?;
+            }
+        }
         let data_class = flow.priority;
         let full = self.observation_mode == ObservationMode::Full;
         record::arrival(
@@ -2274,7 +2346,7 @@ impl TransitionState<'_> {
             event.key,
             ArrivalDisposition::Feedback,
         )?;
-        self.mark_terminal(packet.id)?;
+        self.mark_terminal_mode::<SPRAY>(packet.id)?;
         let stop_time_ns = self.image.stop_time_ns;
         let (outcome, token) = {
             let (mut state, index) = self.host_parts_mut(node)?;
@@ -2356,7 +2428,7 @@ impl TransitionState<'_> {
                 );
             }
             if !stage_causes.is_empty() {
-                self.activate_ready_collectives(node, event, stage_causes, children)?;
+                self.activate_ready_collectives::<SPRAY>(node, event, stage_causes, children)?;
             }
         }
         Ok(())
@@ -2364,7 +2436,7 @@ impl TransitionState<'_> {
 
     #[cold]
     #[inline(never)]
-    fn host_roce_selective_nack_arrival(
+    fn host_roce_selective_nack_arrival<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -2379,6 +2451,11 @@ impl TransitionState<'_> {
                 node: node.id,
             });
         }
+        if SPRAY && header.ce_echo {
+            if let Some(ev) = self.spray_packet_choice(packet.id) {
+                self.spray_record_marked_feedback(packet.flow, event.key.time_ns, ev)?;
+            }
+        }
         let data_class = flow.priority;
         let full = self.observation_mode == ObservationMode::Full;
         record::arrival(
@@ -2388,7 +2465,7 @@ impl TransitionState<'_> {
             event.key,
             ArrivalDisposition::Feedback,
         )?;
-        self.mark_terminal(packet.id)?;
+        self.mark_terminal_mode::<SPRAY>(packet.id)?;
         let stop_time_ns = self.image.stop_time_ns;
         let (outcome, token) = {
             let (mut state, index) = self.host_parts_mut(node)?;
@@ -2515,7 +2592,7 @@ impl TransitionState<'_> {
 
     #[cold]
     #[inline(never)]
-    fn host_roce_selective_data_arrival(
+    fn host_roce_selective_data_arrival<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -2524,6 +2601,11 @@ impl TransitionState<'_> {
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         let now = event.key.time_ns;
+        let echoed = if SPRAY {
+            self.spray_packet_choice(packet.id)
+        } else {
+            None
+        };
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
         let full = self.observation_mode == ObservationMode::Full;
         let (feedback, schedule_ready, record, stage_causes) = {
@@ -2573,13 +2655,18 @@ impl TransitionState<'_> {
             event.key,
             ArrivalDisposition::Delivered,
         )?;
-        self.mark_terminal(packet.id)?;
+        self.mark_terminal_mode::<SPRAY>(packet.id)?;
         if let Some(record) = record {
             self.mechanism_transitions.push(record);
         }
         if let Some(feedback) = feedback {
             let reply = selective::reply(packet, feedback);
             self.insert_packet(reply, Some(now))?;
+            if SPRAY {
+                if let Some(val) = echoed {
+                    self.install_spray_choice(reply.id, val);
+                }
+            }
             self.enqueue_source_packet(node, &reply, now)?;
             record::sourced(self, node.id, reply)?;
             if schedule_ready {
@@ -2597,7 +2684,7 @@ impl TransitionState<'_> {
             }
         }
         if !stage_causes.is_empty() {
-            self.activate_ready_collectives(node, event, stage_causes, children)?;
+            self.activate_ready_collectives::<SPRAY>(node, event, stage_causes, children)?;
         }
         Ok(())
     }
@@ -2662,7 +2749,7 @@ impl TransitionState<'_> {
         Ok(())
     }
 
-    fn emit_feedback_driven_packet(
+    fn emit_feedback_driven_packet<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         parent: Event,
@@ -2697,6 +2784,9 @@ impl TransitionState<'_> {
             kind: PacketKind::Data,
         };
         self.insert_packet(packet, Some(parent.key.time_ns))?;
+        if SPRAY {
+            self.spray_commit_injection(flow, payload, parent.key.time_ns)?;
+        }
         self.enqueue_source_packet(node, &packet, parent.key.time_ns)?;
         record::sourced(self, node.id, packet)?;
         if schedule_ready {
@@ -2751,7 +2841,7 @@ impl TransitionState<'_> {
         Ok(plan)
     }
 
-    fn install_tcp_attempts(
+    fn install_tcp_attempts<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         parent: Event,
@@ -2760,6 +2850,9 @@ impl TransitionState<'_> {
     ) -> Result<(), ExecutionError> {
         tcp::publish(&plan.packets, &mut |packet| {
             self.insert_packet(packet, Some(parent.key.time_ns))?;
+            if SPRAY {
+                self.spray_commit_injection(packet.flow, packet.id, parent.key.time_ns)?;
+            }
             self.enqueue_source_packet(node, &packet, parent.key.time_ns)?;
             record::sourced(self, node.id, packet)
         })?;

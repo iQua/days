@@ -22,8 +22,9 @@ fn main() {
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"));
     // Each CUDA module includes the shared kernels and one round kernel. The runtime selects the
     // plain (0), mechanisms (1), partitioned (2), credit (3), selective (4), selective+credit (5),
-    // swift (6), swift+credit (7), swift+selective (8), or swift+selective+credit (9) variant.
-    // Credit substitutes credit flow control for PFC; Swift builds keep modules 0..=5 bit-identical.
+    // spray (6), spray+credit (7), swift (8), swift+credit (9), swift+selective (10) or
+    // swift+selective+credit (11) variant. Modules 0..=5 contain no spray or Swift code. Lowering
+    // refuses Swift flows in a sprayed image, so no module holds both.
     let modules = [
         ("0", out_dir.join("days_cuda_kernels.fatbin")),
         ("1", out_dir.join("days_cuda_kernels_mechanisms.fatbin")),
@@ -34,14 +35,16 @@ fn main() {
             "5",
             out_dir.join("days_cuda_kernels_selective_credit.fatbin"),
         ),
-        ("6", out_dir.join("days_cuda_kernels_swift.fatbin")),
-        ("7", out_dir.join("days_cuda_kernels_swift_credit.fatbin")),
+        ("6", out_dir.join("days_cuda_kernels_spray.fatbin")),
+        ("7", out_dir.join("days_cuda_kernels_spray_credit.fatbin")),
+        ("8", out_dir.join("days_cuda_kernels_swift.fatbin")),
+        ("9", out_dir.join("days_cuda_kernels_swift_credit.fatbin")),
         (
-            "8",
+            "10",
             out_dir.join("days_cuda_kernels_swift_selective.fatbin"),
         ),
         (
-            "9",
+            "11",
             out_dir.join("days_cuda_kernels_swift_selective_credit.fatbin"),
         ),
     ];

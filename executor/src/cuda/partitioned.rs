@@ -641,6 +641,16 @@ pub(crate) fn run_device_partitions(
             0,
         ));
     }
+    if task.image.has_spray() {
+        return Err(fail_all(
+            links,
+            0,
+            PartitionError::Cuda(CudaError::Validation(
+                "partitioned CUDA execution does not support per-packet spraying".into(),
+            )),
+            0,
+        ));
+    }
     let mut retry = task.retry.clone();
     let next_device = turn.wait();
     let direct = match direct_cuda(task.config.device_index) {
