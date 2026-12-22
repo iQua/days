@@ -30,6 +30,7 @@ imports = [
   "Proof.Dispatch.Telemetry",
   "Proof.Dispatch.Handover",
   "Proof.Dispatch.HostArm",
+  "Proof.Dispatch.SwitchReadyWitness",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -351,4 +352,17 @@ results = [
   "DispatchProof.HostArm.Took.keeps",
   "DispatchProof.HostArm.Took.real",
   "DispatchProof.HostArm.ready_handles",
+  "DispatchProof.SwitchReady.step_found",
+  "DispatchProof.SwitchReady.serve_took",
+  "DispatchProof.SwitchReady.head_took",
+  "DispatchProof.SwitchReady.round_took",
+  "DispatchProof.SwitchReady.bare_took",
+  "DispatchProof.SwitchReady.Took.keeps",
+  "DispatchProof.SwitchReady.Took.real",
+  "DispatchProof.SwitchReady.ready_handles",
+  "DispatchProof.SwitchReady.bare_starts",
+  "DispatchProof.SwitchReady.bare_arm",
+  "DispatchProof.SwitchReady.Witness.behind",
+  "DispatchProof.SwitchReady.Witness.head",
+  "DispatchProof.SwitchReady.Witness.charges",
 ]

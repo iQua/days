@@ -267,9 +267,10 @@ handler bodies remains open.
    RoCE pacing push (`scalar/host.rs` around 1498) alongside the proved
    TCP push (`TcpProof.Host.commit`), stage wiring and the credit-return
    model still require bindings to `Handles`. By `Handles.dispatched`
-   each arm owes only its own `HandlesAt`. Two of the nine arms are
-   bound under the premises below: `switch_tx_complete` and
-   `host_tx_complete`. The other seven call the extracted row functions from
+   each arm owes only its own `HandlesAt`. Four of the nine arms are
+   bound under the premises below: `switch_tx_complete`,
+   `host_tx_complete`, `host_tx_ready`, and `switch_tx_ready` at ports
+   without PFC or credits. The other five call the extracted row functions from
    unextracted `TransitionState` methods. One arm
    serves several rows; the pacing-timer arm, for example, selects RoCE,
    stage notification, compute, DCQCN or rate sources by packet and
@@ -458,6 +459,25 @@ handler bodies remains open.
      with the image's packet table. In a sprayed run it also says that a
      packet that waits at a host keeps the path chosen at its injection
      (`Described.sprayed`).
+
+   **The arm `switch_tx_ready`.** [SwitchBare.lean](SwitchBare.lean) proves
+   `Arm` at every port without PFC or credits, in runs without HPCC
+   (`bare_arm`), for all five disciplines. Per-packet spraying may be on or
+   off. FIFO, static priority and WFQ serve the head of the queue
+   (`head_took`). DRR and WRR serve the packet that `RoundSpec.choose`
+   selects, at any position, and the scheduler goes on from the
+   specification's next state (`round_took`, [SwitchRound.lean](SwitchRound.lean)).
+   A start takes the packet's own bytes off the port's counter (`charged`)
+   and changes no class order. The premises are those of `host_tx_ready`:
+   `Routes`, `Wired`, `InRun` and `Described`, which here speaks of the
+   packets that wait at switches. The invariant's `Good` is `Bare`: no PFC, no
+   credits and no class order. **Not proved yet:** ports with PFC or
+   credits, and runs with HPCC. [SwitchReadyArm.lean](SwitchReadyArm.lean)
+   has the part of the proof that does not depend on the discipline
+   (`ready_handles`). It takes the effect of the call (`Took`) for any policy.
+   Another way to serve the queue owes only `Took` and `Starts`. That
+   does not cover a start that also returns a credit or sends a resume frame,
+   because the body `Serves` has no child for them.
 4. F1 derives empty-outbox readiness and constant global bounds from
    the stopped machine given acceptance and a successful drain.
    F2 requires a matching round. F3 requires successful rounds and
