@@ -14,10 +14,10 @@ also for packets that the LP only forwards.
 `Covered` is about the packets that a run sends, which no check of the initial
 image can list. -/
 
-namespace DispatchProof.HostArm
+namespace DispatchProof.Wiring
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof
-open Model Completion SwitchArm Route
+open Model Completion SwitchArm Route HostArm
 
 /-- The image's packet table describes the size, flow and direction of `d`. -/
 structure Tells {S : StateFamily} (image : SimulationImage S) (d : RustTime.image.PacketDescriptor) :
@@ -342,4 +342,4 @@ theorem wired {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {image : Simul
         rw [this]
         exact nodup
 
-end DispatchProof.HostArm
+end DispatchProof.Wiring

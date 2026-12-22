@@ -263,6 +263,14 @@ handler bodies remains open.
    above use this reading. No statement about credit frames follows from
    it.
 
+   [Reserved.lean](Reserved.lean) proves the two facts behind
+   `InitialOriginSequencesReserved` and `SwitchPayloadsReserved` in terms
+   of the Rust tables: each initial event lies below the cursor of its
+   origin node (`events_below`), and each initial packet that a switch
+   owns lies below that switch's cursor (`payloads_below`). Its input
+   `Reserved` records that `validate::pfc::reserve::origin` accepted each
+   node with the outputs of `reserve::latest` and `reserve::owned`.
+
    Mapping the rest of Rust validation, and the arena and cursors of
    `TransitionState::new` (Scalar, `local_node = None`, cloned host and
    switch tables), to those inputs remains open: `TransitionState` has
@@ -388,8 +396,20 @@ handler bodies remains open.
    - `Routes`: the outer dispatcher calls this arm. All arms have it.
    - `Wired`: a packet that leaves over a link of its route, or of the path
      that it was sprayed on, reaches the next LP of its course, and a
-     declared channel covers its size. The validator checks the routes and the channels. The proof does not yet
-     connect those checks to this premise.
+     declared channel covers its size. [Wired.lean](Wired.lean) proves the parts on
+     links, next LPs and courses (`Wiring.wired`) from the accepted tables.
+     Two inputs remain (`Tabled.routes`, `Decoded`): `validate_flows`
+     accepted each route, and a sprayed packet has a decoded path. The
+     arm still uses its own older form of `Wired`.
+     [Covered.lean](Covered.lean) proves the part on channels
+     (`Wiring.covered`) for each packet whose hops the validator noted
+     (`Noted`). For an initial packet `noted` gives this from the
+     validator's walk of its route with its size. For a packet that the
+     run creates, each transport owes that the packet is at least as
+     large as the size that the validator used, and that it creates
+     packets only where the validator counted the traffic as live. The
+     closures that note a hop, and the last loop of `validate_channels`,
+     are stated as contracts (`Notebook.Notes`, `Used`).
    - `Traced`: the CE bit that the run records for each new event is the
      one that the arm gives it, and the stored packets agree with the
      image's packet table. A state alone does not determine either fact,

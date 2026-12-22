@@ -47,3 +47,15 @@ mutate host-departure executor/src/scalar/host.rs HostReady.took \
 # A packet goes to the source of the link after the egress on its route.
 mutate next-lp executor/src/scalar.rs HostReady.next_found \
   '            Some(route[index + 1])' '            Some(route[index])' ''
+# The cursor of a node passes its latest initial event, not the first one.
+mutate origin-latest executor/src/validate/pfc/reserve.rs Reserved.latest_from \
+  '            if seen.is_none_or(|seen| seen < sequence) {' \
+  '            if seen.is_none_or(|seen| seen > sequence) {' ''
+# A packet belongs to the node that its ID names.
+mutate packet-owner executor/src/validate/pfc/reserve.rs Reserved.owned_from \
+  '        owned[(id % nodes as u64) as usize].push(id / nodes as u64);' \
+  '        owned[(id % nodes as u64) as usize].push(id % nodes as u64);' ''
+# Each hop has the delay of its own link.
+mutate hop-walk executor/src/validate/route.rs Covered.walk_notes \
+  '        let link = link_at(links, path[step]).expect("route links were resolved before validation");' \
+  '        let link = link_at(links, path[0]).expect("route links were resolved before validation");' ''

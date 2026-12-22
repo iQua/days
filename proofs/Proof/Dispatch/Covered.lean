@@ -8,16 +8,16 @@ packet, and, if the traffic is live, that the hop needs a channel.
 `validate_channels` then refuses a live hop without a channel, and a channel
 slower than the noted delay.
 
-`Walked` says that a live walk of a packet's route, for a size that the packet
-reaches, is part of the notebook. `covered` derives `Covered` from it. For an
-initial packet this is the validator's own walk with the packet's size. For a new
-packet it is what the transport that creates the packet owes. The validator walks
-the route for the smallest packet that the flow can still send, if it can send. -/
+`Noted` states this for each hop of a packet, and `covered` derives `Covered`
+from it. `noted` derives `Noted` from a live walk for at most the packet's size.
+For an initial packet this is the validator's own walk. For a new packet, the
+transport that creates it owes the size: the validator walks the route for the
+smallest packet that the flow can still send, if it can send. -/
 
-namespace DispatchProof.HostArm
+namespace DispatchProof.Wiring
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof
-open Model Completion SwitchArm Route
+open Model Completion SwitchArm Route HostArm
 
 /-- A hop: a link and the LP behind it. -/
 abbrev Crossing := event.LinkId × event.NodeId
@@ -241,14 +241,18 @@ structure Used {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {image : Simu
   empty : ∀ x, ¬t.once.member t.served x
   served : ∀ x, needed x → t.once.member t.served' x
 
-/-- A live walk of the route of `d`, for at most its size, is part of the notebook `last`. -/
-def Walked (net : RustTime.image.SimulationImage) (via : Choices) {T : Type} (n : Notebook T) (last : T)
-    (d : RustTime.image.PacketDescriptor) : Prop :=
-  ∀ f, flowOf net d.flow = some f → ∃ (path : Slice event.LinkId) (terminal : event.NodeId) (bytes : U64)
-    (put : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64) Bool) (a b : T),
-    (path.val, terminal) = trip (via d.id) f (forward d.kind) ∧ bytes.val ≤ d.size_bytes.val ∧
-    n.Notes put ∧ validate.route.delays put net.links.deref path terminal bytes a = ok (.Ok (), b) ∧
-    n.Later b last
+/-- **Each hop of the packet's route is noted**, with at most the packet's delay. The
+    validator notes the hops of a fixed route with `delays`, and those of sprayed
+    data with `spray::for_each_forward_hop`. -/
+def Noted (net : RustTime.image.SimulationImage) (via : Choices) (limit : Crossing → Option U64)
+    (needed : Crossing → Prop) (d : RustTime.image.PacketDescriptor) : Prop :=
+  ∀ f, flowOf net d.flow = some f → ∃ (path : Slice event.LinkId) (terminal : event.NodeId),
+    (path.val, terminal) = trip (via d.id) f (forward d.kind) ∧
+    ∀ step : Usize, step.val < path.val.length →
+      ∃ (l : RustTime.image.LinkDescriptor) (u : event.NodeId) (m : U64),
+        path.val[step.val]? = some l.id ∧ net.links.deref.val[l.id.val]? = some l ∧
+        validate.route.direct_target net.links.deref path step terminal = ok u ∧ needed (l.id, u) ∧
+        limit (l.id, u) = some m ∧ m.val ≤ linkDelayNs (TimeProof.link l) d.size_bytes.val
 
 theorem delay_mono (l : RustTime.image.LinkDescriptor) (rate : 0 < l.rate_bps.val) {a b : Nat}
     (le : a ≤ b) : linkDelayNs (TimeProof.link l) a ≤ linkDelayNs (TimeProof.link l) b := by
@@ -258,13 +262,45 @@ theorem delay_mono (l : RustTime.image.LinkDescriptor) (rate : 0 < l.rate_bps.va
     ((Nat.mul_le_mul_right _ (Nat.mul_le_mul_left 8 le)).trans
       ((TimeProof.ceil_le _ _ _ rate).mp (Nat.le_refl _)))
 
-/-- **A declared channel covers each packet whose route was walked live.** -/
+/-- A live walk of the packet's route for at most its size notes each hop. For an
+    initial packet, the size is its own. -/
+theorem noted {net : RustTime.image.SimulationImage} {via : Choices} {T : Type} {n : Notebook T}
+    {last : T} {d : RustTime.image.PacketDescriptor}
+    (rates : ∀ l ∈ net.links.deref.val, 0 < l.rate_bps.val)
+    (walked : ∀ f, flowOf net d.flow = some f →
+      ∃ (path : Slice event.LinkId) (terminal : event.NodeId) (bytes : U64)
+        (put : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64) Bool) (a b : T),
+        (path.val, terminal) = trip (via d.id) f (forward d.kind) ∧ bytes.val ≤ d.size_bytes.val ∧
+        n.Notes put ∧ validate.route.delays put net.links.deref path terminal bytes a = ok (.Ok (), b) ∧
+        n.Later b last) :
+    Noted net via (n.limit last) (n.needed last) d := by
+  intro f found
+  obtain ⟨path, terminal, bytes, put, a, b, same', small, notes, run, after⟩ := walked f found
+  obtain ⟨_, facts⟩ := walk_notes notes _ rfl run
+  refine ⟨path, terminal, same', fun step inside => ?_⟩
+  obtain ⟨l, u, m, atStep, atLink, leads, need, limit, le⟩ := facts step (by simp) inside
+  obtain ⟨m', limit', le'⟩ := after.1 _ m limit
+  exact ⟨l, u, m', atStep, atLink, leads, after.2 _ need, limit',
+    (le'.trans le).trans (delay_mono l (rates l (List.mem_of_getElem? atLink)) small)⟩
+
+/-- The accepted links have positive rates. -/
+theorem Tabled.rates {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {image : SimulationImage S}
+    {net : RustTime.image.SimulationImage} {t : Tables d image} (tabled : Tabled d image net t) :
+    ∀ l ∈ net.links.deref.val, 0 < l.rate_bps.val := by
+  intro l mem
+  obtain ⟨j, h, rfl⟩ := List.getElem_of_mem mem
+  have run := t.ends
+  rw [tabled.links] at run
+  unfold validate.structure.links at run
+  exact (links_loop_facts d.nodes _ _ 0#usize rfl run j h (by simp)).rate
+
+/-- **A declared channel covers each packet whose hops are noted.** -/
 theorem covered {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {image : SimulationImage S}
     {net : RustTime.image.SimulationImage} {t : Tables d image} {via : Choices} {used : Nat → Prop}
-    (tabled : Tabled d image net t) {T : Type} {n : Notebook T} {last : T}
-    (ledger : Used t.channels (n.limit last) (n.needed last))
-    (walked : ∀ p : RustTime.image.PacketDescriptor, used p.id.val → Tells image p →
-      (image.packetIdentity p.id.val).kind.deliveryLane = some .service → Walked net via n last p) :
+    (tabled : Tabled d image net t) {limit : Crossing → Option U64} {needed : Crossing → Prop}
+    (ledger : Used t.channels limit needed)
+    (hops : ∀ p : RustTime.image.PacketDescriptor, used p.id.val → Tells image p →
+      (image.packetIdentity p.id.val).kind.deliveryLane = some .service → Noted net via limit needed p) :
     Covered image net via used := by
   intro p egress l u known tells path lane
   have dense := link_ids_dense t.ids
@@ -276,14 +312,12 @@ theorem covered {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {image : Sim
     rw [dense j h]
     exact List.getElem?_eq_getElem h
   obtain ⟨here, f, found, inside, next⟩ := path_trip path
-  obtain ⟨route, terminal, bytes, put, a, b, same', small, notes, run, after⟩ :=
-    walked p known tells lane f found
+  obtain ⟨route, terminal, same', facts⟩ := hops p known tells lane f found
   rw [← same'] at inside next
   dsimp only at inside next
   obtain ⟨step, eq⟩ : ∃ i : Usize, i.val = route.val.idxOf l.id :=
     ⟨UScalar.ofNatCore _ (lt_trans (by simpa using inside) route.len.hBounds), UScalar.ofNatCore_val_eq _⟩
-  obtain ⟨_, facts⟩ := walk_notes notes _ rfl run
-  obtain ⟨e, v, m, atStep, atLink, leads, need, limit, le⟩ := facts step (by simp) (by rw [eq]; exact inside)
+  obtain ⟨e, v, m, atStep, atLink, leads, need, bounds', le⟩ := facts step (by rw [eq]; exact inside)
   have idE : e.id = l.id := by
     rw [eq, List.getElem?_eq_getElem inside, List.getElem_idxOf inside] at atStep
     exact (Option.some.inj atStep).symm
@@ -318,7 +352,6 @@ theorem covered {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {image : Sim
         omega
       rw [none'] at next
       exact (same leads).symm.trans (Option.some.inj next)
-  obtain ⟨m', limit', le'⟩ := after.1 _ m limit
   have ran := t.channels.ran
   obtain ⟨bounded, taken⟩ := check_bounded
     (fun i => decide (laneOf t.channels.control t.channels.notify i ≠ .service)) t.channels.lanes
@@ -327,24 +360,18 @@ theorem covered {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {image : Sim
     (fun i => decide (laneOf t.channels.control t.channels.notify i ≠ .service)) t.channels.lanes
     t.channels.once (fun _ _ _ _ _ _ => trivial) _ 0#usize _ _ rfl ran
   obtain ⟨i, c, atC, free, pair⟩ :=
-    (taken _ (ledger.served _ (after.2 _ need))).resolve_left (ledger.empty _)
+    (taken _ (ledger.served _ need)).resolve_left (ledger.empty _)
   have service : laneOf t.channels.control t.channels.notify i = .service := by simpa using free
   obtain ⟨linkC, targetC⟩ := Prod.mk.inj pair
   obtain ⟨g, atG, _, source⟩ := (passed i c (by simp) atC).1.link
   rw [tabled.links, linkC] at atG
   obtain rfl : g = e := Option.some.inj (atG.symm.trans ours)
-  have rate : 0 < g.rate_bps.val := by
-    obtain ⟨j, h, rfl⟩ := List.getElem_of_mem (List.mem_of_getElem? ours)
-    have run := t.ends
-    rw [tabled.links] at run
-    unfold validate.structure.links at run
-    exact (links_loop_facts d.nodes _ _ 0#usize rfl run j h (by simp)).rate
   refine ⟨channelAt t.channels.control t.channels.notify i c, ?_, service, congrArg UScalar.val linkC,
     congrArg UScalar.val (source free), congrArg UScalar.val targetC, ?_⟩
   · rw [← t.channels.decoded]
     refine List.mem_of_getElem? (i := i) ?_
     rw [List.getElem?_mapIdx, atC]; rfl
-  · have fits := bounded i c (by simp) atC free m' (by rw [pair]; exact limit')
-    exact ((fits.trans le').trans le).trans (delay_mono g rate small)
+  · have fits := bounded i c (by simp) atC free m (by rw [pair]; exact bounds')
+    exact fits.trans le
 
-end DispatchProof.HostArm
+end DispatchProof.Wiring
