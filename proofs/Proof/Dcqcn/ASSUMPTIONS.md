@@ -29,15 +29,15 @@ known counterexamples within those domains.
   are unchanged. A finished or stopped flow is frozen. `Err` is a counter
   overflow.
 - `tick_refines` runs the extracted pacing tick (`scalar::dcqcn::tick`) on an
-  `Admitted` generator due at the event (`TickDue`) whose token is the next
-  packet. It is `DcqcnHostSpec.tick`: the controller advance at `now + 1`
+  `Admitted` generator due at the event (`TickDue`). The tick refuses a token
+  that is not the next packet. Otherwise it is `DcqcnHostSpec.tick`: the controller advance at `now + 1`
   (`materialize`), the rate-source tick at the advanced controller's rate
   (the H1a pieces `spend`, `count`, `successor`, then `pacer_refines` on the
   bucket of `credit / 10⁹` bits), the next emission `Rate.after`, the freeze
   (`settle` from the controller before, `settle_split`) when no tick follows,
   the rate mirror, the host count, the next token, and, for a full trace,
   the tick record with its bound, counts and freeze flag. `Err` is a time,
-  payload-sequence or counter overflow.
+  payload-sequence or counter overflow, or that refusal.
 - `tick_guarded` and `feedback_guarded` (in [Guard](Guard.lean)) show that
   every record of `DcqcnHostSpec.tick` and `DcqcnHostSpec.feedback` from a
   valid controller passes LeanGuard's row check

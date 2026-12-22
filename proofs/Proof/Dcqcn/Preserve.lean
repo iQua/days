@@ -156,14 +156,12 @@ theorem feedback_preserves (parent : Event) (node : NodeId) (flow : FlowId)
 theorem tick_preserves (node : NodeId) (nc stop : U64) (full : Bool) (parent : Event)
     (packet : PacketDescriptor) {g g' : FlowGeneratorState} {d : DcqcnGenerator} (seq sourced : U64)
     (rec : Option dcqcn.DcqcnTransitionRecord) (due : TickDue g d parent) (h : Admitted g d stop)
-    (token : packet.size_bytes.val =
-      min d.rate.packet_size_bytes.val (d.rate.total_bytes.val - g.bytes_emitted.val))
     (t : scalar.dcqcn.Tick) (seq' sourced' : U64) (rec' : Option dcqcn.DcqcnTransitionRecord)
     (run : scalar.dcqcn.tick node nc stop full parent packet g seq sourced rec =
         ok (.Ok (some t), g', seq', sourced', rec')) :
     ∃ d', Admitted g' d' stop := by
   obtain ⟨res, post, s, n, r, e, result⟩ :=
-    tick_refines node nc stop full parent packet g d seq sourced rec due h token
+    tick_refines node nc stop full parent packet g d seq sourced rec due h
   rw [run] at e
   simp only [ok.injEq, Prod.mk.injEq] at e
   obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := e
