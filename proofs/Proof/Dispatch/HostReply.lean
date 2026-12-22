@@ -124,8 +124,8 @@ theorem delivered {SPRAY : Bool} {x y : Rust} {node : event.NodeId} {parent : ev
     cases same run
     exact dropped look gone drop
   obtain ⟨w, mark, keeps, choices, rfl⟩ := split
-  obtain ⟨⟨ps, rfl⟩, inv', step⟩ := retired (log.packets ▸ inv) mark
-  refine ⟨⟨z, log, ps, choices, rfl⟩, inv', ?_, _, sprayed, rfl, keeps inv'⟩
+  obtain ⟨⟨ps, rfl⟩, inv', step⟩ := SourceTick.retired (log.packets ▸ inv) mark
+  refine ⟨⟨z, log, ps, choices, rfl⟩, inv', ?_, { z with packets := ps }, sprayed, rfl, keeps inv'⟩
   simpa only [entries, log.packets] using step
 
 /-- **An answer joins the queue** (`send_reply`). The packet enters the store with
@@ -175,26 +175,23 @@ theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
           cases same install; exact ⟨_, rfl⟩
     · cases same choose; exact ⟨rfl, _, rfl⟩
   obtain ⟨rfl, choices, rfl⟩ := chosen
-  dsimp only at run
   obtain ⟨⟨r1, l⟩, log, run⟩ := bound run
-  have log := SourceTick.recorded log
+  have kept := SourceTick.recorded log
   cases r1 with
   | Err e => simp at run
   | Ok u =>
-  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  have whole' : l.local_node = none := by obtain ⟨_, _, _, _, rfl⟩ := log; exact whole
-  have table2 : l.hosts = .Table t := by obtain ⟨_, _, _, _, rfl⟩ := log; exact table
-  have packets : l.packets = ps := log.packets
+  simp only [uncurry, bind_ok] at run
+  have whole' : l.local_node = none := by obtain ⟨_, _, _, _, rfl⟩ := kept; exact whole
+  have table2 : l.hosts = .Table t := by obtain ⟨_, _, _, _, rfl⟩ := kept; exact table
+  have packets : l.packets = ps := kept.packets
   have settled : Settled x l := by
-    obtain ⟨_, _, _, _, rfl⟩ := log
+    obtain ⟨_, _, _, _, rfl⟩ := kept
     exact ⟨_, ⟨x.arrivals, _, _, _, _, rfl⟩, ps, choices, rfl⟩
   obtain ⟨⟨r2, back⟩, port, run⟩ := bound run
-  dsimp only at run
   cases r2 with
   | Err e => cases same run
   | Ok p =>
   obtain ⟨h, hostAt, rfl, put⟩ := port_viewed whole' table2 port
-  dsimp only at run
   obtain ⟨q, wait, run⟩ := bound run
   have order := SourceTick.enqueued (packets := l.packets) (packets ▸ TcpSend.reads_of inv') wait
   have rest : ∀ {seq}, y = back (.Ok ({ portOf h l.packets with queue := q, next_origin_seq := seq },
@@ -209,14 +206,14 @@ theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
     cases same run
     have eq := rest rfl
     exact ⟨h, q, seq, l, hostAt, absent, by rw [eq, packets]; exact inv',
-      by simp only [entries, eq, packets]; exact table', by simp only [eq]; rw [order, packets],
+      (congrArg (StoreProof.specOf StoreProof.storeView) (eq.trans packets)).trans table', by rw [order, eq]; rfl,
       settled, put _ _, send⟩
   | false =>
     simp only [Bool.false_eq_true, ite_false] at run ⊢
     cases same run
     have eq := rest (seq := h.next_origin_seq) rfl
     exact ⟨h, q, h.next_origin_seq, l, hostAt, absent, by rw [eq, packets]; exact inv',
-      by simp only [entries, eq, packets]; exact table', by simp only [eq]; rw [order, packets],
+      (congrArg (StoreProof.specOf StoreProof.storeView) (eq.trans packets)).trans table', by rw [order, eq]; rfl,
       settled, put _ _, rfl, rfl⟩
 
 end DispatchProof.HostReply

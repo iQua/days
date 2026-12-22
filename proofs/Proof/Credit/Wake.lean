@@ -56,13 +56,13 @@ private theorem loop (node : NodeId) (c : CreditEgressState) (hq : 0 < c.unit_by
         (alloc.vec.Vec.push_spec acc (pos, cls) (by omega))
       obtain ⟨out, run, eq⟩ := loop node c hq rs parked table senders j acc'
         (by rw [value, jv]; simp; omega)
-      refine ⟨out, by simp [index, next, h, push, step, run], ?_⟩
+      refine ⟨out, by simp [index, next, show n.val ≤ c.available_credits.val from h, push, step, run], ?_⟩
       rw [eq, value, jv, rest, List.filter_cons_of_pos (by simpa using pass)]
       simp
     · have fail : ¬ restartable c (rs pos.val) = true := by
         simp only [restartable, decide_eq_true_eq]; rw [Nat.mul_comm]; exact mt iff.mpr h
       obtain ⟨out, run, eq⟩ := loop node c hq rs parked table senders j acc (by omega)
-      refine ⟨out, by simp [index, next, h, step, run], ?_⟩
+      refine ⟨out, by simp [index, next, show ¬n.val ≤ c.available_credits.val from h, step, run], ?_⟩
       rw [eq, jv, rest, List.filter_cons_of_neg (by simpa using fail)]
   · have done : ¬ i < parked.len := by simpa [UScalar.lt_equiv, Slice.len_val] using more
     exact ⟨acc, by simp [done], by simp [List.drop_eq_nil_of_le (Nat.le_of_not_lt more)]⟩
