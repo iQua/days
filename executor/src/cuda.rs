@@ -2421,9 +2421,16 @@ struct FlowRows<'a> {
 
 impl<'a> FlowRows<'a> {
     fn from_params(params: &'a [u64]) -> Self {
+        // A sprayed plan is not partitioned and ends at `PARAM_SPRAY_OFFSET`, which is the same
+        // word as `PARAM_FLOW_COUNTS`. Only a partition also has the second count.
+        let partitioned = params.len() >= PARAM_FLOW_BLOCKS;
         Self {
             flow_count: params[1] as usize,
-            directory: params.get(PARAM_FLOW_COUNTS..).unwrap_or_default(),
+            directory: if partitioned {
+                &params[PARAM_FLOW_COUNTS..]
+            } else {
+                &[]
+            },
         }
     }
 
@@ -8066,6 +8073,17 @@ mod tests {
             super::selected_round_kernel(&plain, config),
             (super::RoundKernel::Plain, false, false, false)
         );
+    }
+
+    /// The spray offset sits in the word where a partition keeps its flow counts.
+    #[test]
+    fn a_spray_offset_is_not_read_as_a_partition_directory() {
+        let mut params = vec![0_u64; super::PARAM_SPRAY_OFFSET + 1];
+        params[1] = 3;
+        params[super::PARAM_SPRAY_OFFSET] = 27;
+        let rows = super::FlowRows::from_params(&params);
+        assert!(!rows.is_partitioned());
+        assert_eq!((rows.source_count(), rows.target_count()), (3, 3));
     }
 
     #[test]
