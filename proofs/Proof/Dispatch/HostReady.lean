@@ -7,7 +7,8 @@ import Proof.Dispatch.Route
 /-! # What `host_tx_ready` does to the real state
 
 `Took` states the effect of one successful call at any host port: without link
-control, under PFC or with credits. The run has no HPCC and no spraying. -/
+control, under PFC or with credits, with and without per-packet spraying. The
+run has no HPCC. -/
 
 namespace DispatchProof.HostArm
 
@@ -55,6 +56,50 @@ def pathOf (net : image.SimulationImage) (egress : event.LinkId) (packet : image
   match linkOf net egress with
   | none => none
   | some l => (onward net packet l.id).map fun t => (l, t)
+
+/-- `pathOf` for a packet that a sprayed run sent along `via`. A packet without
+    a decoded path takes its flow's route. -/
+def pathVia (net : image.SimulationImage) (via : Option spray.DecodedPath) (egress : event.LinkId)
+    (packet : image.PacketDescriptor) : Option (TimeProof.Hop × U64) :=
+  match via with
+  | none => pathOf net egress packet
+  | some path =>
+    match linkOf net egress, flowOf net packet.flow with
+    | some l, some f =>
+      let route := path.links.val.take path.len.val
+      if route.idxOf l.id < route.length then
+        let next : Option U64 := match route[route.idxOf l.id + 1]? with
+          | some next => (linkOf net next).map (·.source)
+          | none => some (if forward packet.kind then f.target else f.source)
+        next.map fun t => (l, t)
+      else none
+    | _, _ => none
+
+/-- Every path leaves over the port's own link. -/
+theorem via_link {net : image.SimulationImage} {via : Option spray.DecodedPath} {egress : event.LinkId}
+    {packet : image.PacketDescriptor} {l : TimeProof.Hop} {t : U64}
+    (path : pathVia net via egress packet = some (l, t)) : linkOf net egress = some l := by
+  cases link : linkOf net egress with
+  | none => cases via <;> simp [pathVia, pathOf, link] at path
+  | some l' =>
+    cases via with
+    | none =>
+      simp only [pathVia, pathOf, link, Option.map_eq_some_iff] at path
+      obtain ⟨_, _, eq⟩ := path
+      rw [(Prod.mk.inj eq).1]
+    | some path' =>
+      simp only [pathVia, link] at path
+      split at path
+      · rename_i l'' _ first _
+        split at path
+        · obtain ⟨_, _, eq⟩ := Option.map_eq_some_iff.mp path
+          rw [first, (Prod.mk.inj eq).1]
+        · cases path
+      · cases path
+
+/-- The path that the run decodes for a packet. Without spraying there is none. -/
+def decodes (SPRAY : Bool) (x : Rust) (packet : image.PacketDescriptor) : Result (Option spray.DecodedPath) :=
+  if SPRAY then scalar.TransitionState.spray_decoded_data_path x packet else ok none
 
 theorem link_found {x : Rust} {id : event.LinkId} {found : image.LinkDescriptor}
     (run : scalar.TransitionState.link x id = ok (.Ok found)) : linkOf x.image id = some found := by
@@ -206,6 +251,49 @@ theorem target_found {x : Rust} {packet : image.PacketDescriptor} {egress : even
       at inside found ⊢
     exact (if_pos inside).trans found
 
+theorem target_via {SPRAY : Bool} {x : Rust} {packet : image.PacketDescriptor} {egress : event.LinkId}
+    {l : image.LinkDescriptor} {via : Option spray.DecodedPath} {t : event.NodeId}
+    (link : linkOf x.image egress = some l) (choice : decodes SPRAY x packet = ok via)
+    (run : scalar.TransitionState.packet_remote_target_for_mode SPRAY x packet l.id = ok (.Ok t)) :
+    pathVia x.image via egress packet = some (l, t) := by
+  unfold scalar.TransitionState.packet_remote_target_for_mode at run
+  have plain : ∀ {t}, scalar.TransitionState.packet_remote_target_for x packet l.id = ok (.Ok t) →
+      pathVia x.image none egress packet = some (l, t) := by
+    intro t run
+    simp only [pathVia, pathOf, link, target_found run, Option.map_some]
+  cases SPRAY with
+  | false =>
+    cases same choice
+    exact plain (by simpa using run)
+  | true =>
+  simp only [ite_true] at run
+  obtain ⟨o, look, run⟩ := bound run
+  obtain rfl : o = via := same (look.symm.trans (by simpa [decodes] using choice))
+  cases o with
+  | none => exact plain run
+  | some path =>
+  obtain ⟨r, found, run⟩ := bound run
+  cases r with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok f =>
+  obtain ⟨cf, again, run⟩ := bound run
+  cases same again
+  obtain ⟨n, cast, run⟩ := bound run
+  cases same cast
+  obtain ⟨route, cut, run⟩ := bound run
+  have cut : route.val = path.links.val.take path.len.val := by
+    change (if (UScalar.cast .Usize path.len).val ≤ path.links.to_slice.length then
+      ok (Slice.from (path.links.to_slice.val.slice 0 (UScalar.cast .Usize path.len).val) _) else fail .panic) =
+        ok route at cut
+    split at cut
+    · cases same cut; simp [List.slice, Array.to_slice, Slice.from_val]
+    · simp at cut
+  obtain ⟨inside, next⟩ := next_found run
+  rw [cut] at inside next
+  simp only [pathVia, link, flow_found found]
+  rw [if_pos inside, next]; rfl
+
 /-! ## The packet store -/
 
 /-- A start adds one transmission to the packet's entry and changes nothing else. -/
@@ -262,9 +350,10 @@ structure Framed (x y : Rust) (slot : Usize) (s s' : image.HostState) : Prop whe
   timers : y.superseded_timers = x.superseded_timers
   whole : y.local_node = x.local_node
   net : y.image = x.image
+  choices : y.spray = x.spray
 
 /-- What a token does at a host port. -/
-inductive Took (x y : Rust) (node : image.NodeDescriptor) (parent : event.Event)
+inductive Took (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (parent : event.Event)
     (before out : alloc.vec.Vec event.Event) (slot : Usize) (s s' : image.HostState) : Prop
   | idle (frame : Framed x y slot s s') (free : s.in_service = none)
       (pick : serves false x.image s.pfc (seenOf x s.queue.contents) = none)
@@ -273,7 +362,7 @@ inductive Took (x y : Rust) (node : image.NodeDescriptor) (parent : event.Event)
       (packets : y.packets = x.packets) (none : out = before)
   | serve {i : Nat} {payload : event.PayloadId}
       {e : StoreSpec.Entry image.PacketDescriptor} {link : image.LinkDescriptor}
-      {target : event.NodeId} {arrival departure : U64}
+      {target : event.NodeId} {arrival departure : U64} {via : Option spray.DecodedPath}
       (frame : Framed x y slot s s') (free : s.in_service = none)
       (pick : serves false x.image s.pfc (seenOf x s.queue.contents) = some i)
       (at' : s.queue.contents[i]? = some payload)
@@ -287,7 +376,8 @@ inductive Took (x y : Rust) (node : image.NodeDescriptor) (parent : event.Event)
         some { e with resident := { e.resident with transmitters := e.resident.transmitters + 1 } }
         else packets x p)
       (source : link.source = node.id)
-      (path : pathOf x.image s.egress_link e.descriptor = some (link, target))
+      (choice : ∀ other, decodes SPRAY x e.descriptor = ok other → other = via)
+      (path : pathVia x.image via s.egress_link e.descriptor = some (link, target))
       (arrives : link.arrival_time_ns parent.key.time_ns e.descriptor.size_bytes = ok (.Ok arrival))
       (departs : U64.checked_sub arrival link.propagation_ns = some departure)
       (send : scalar.pfc.egress.Suffix.emit (.Service payload departure arrival (.Ok target)) parent
@@ -337,7 +427,7 @@ theorem service {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor} {slot :
     exact { read := E.state, states := E.stored _ _
             indices := by rw [← kept, ← E.indexed]
             segments := rfl, switches := rfl, bytes := rfl, orders := rfl, timers := rfl
-            whole := rfl, net := rfl }
+            whole := rfl, net := rfl, choices := rfl }
   -- With the state in constructor form, the match on its control reduces.
   cases s with
   | mk link waiting serving wake f1 f2 f3 f4 f5 f6 f7 pfc f8 f9 f10 f11 f12 =>
@@ -393,11 +483,11 @@ def step (HPCC SPRAY : Bool) (x : Rust) (node : image.NodeDescriptor) (parent : 
   ok (r, y, out)
 
 /-- **What the shipped arm does.** -/
-theorem took {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+theorem took {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {before out : alloc.vec.Vec event.Event} (whole : x.local_node = none)
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (run : step false false x node parent before = ok (.Ok (), y, out)) :
-    ∃ slot s s', slot.val = node.state_slot.val ∧ Took x y node parent before out slot s s' := by
+    (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
+    ∃ slot s s', slot.val = node.state_slot.val ∧ Took SPRAY x y node parent before out slot s s' := by
   unfold step at run
   obtain ⟨⟨r, y', out', outbound⟩, run, eq⟩ := bound run
   cases same eq
@@ -492,12 +582,24 @@ theorem took {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
   rw [F.states, List.getElem?_set_self fits, Option.some.injEq] at at1
   subst at1
   obtain ⟨t, rfl⟩ := targeted send
-  have aim : scalar.TransitionState.packet_remote_target_for { x1 with packets := ps } e.descriptor
-      link.id = ok (.Ok t) := by
-    simpa [scalar.TransitionState.packet_remote_target_for_mode] using aim
-  have onward' := target_found aim
   have net : ({ x1 with packets := ps } : Rust).image = x.image := F.net
-  rw [net] at onward'
+  -- The decoded path reads the image and the run's path choices only.
+  have decoded : ∀ d, decodes SPRAY { x1 with packets := ps } d = decodes SPRAY x d := by
+    intro d
+    unfold decodes scalar.TransitionState.spray_decoded_data_path
+    rw [show ({ x1 with packets := ps } : Rust).image = x.image from F.net,
+      show ({ x1 with packets := ps } : Rust).spray = x.spray from F.choices]
+  obtain ⟨via, choice⟩ : ∃ via, decodes SPRAY { x1 with packets := ps } e.descriptor = ok via := by
+    cases SPRAY with
+    | false => exact ⟨none, rfl⟩
+    | true =>
+      unfold scalar.TransitionState.packet_remote_target_for_mode at aim
+      simp only [ite_true] at aim
+      obtain ⟨via, look, _⟩ := bound aim
+      exact ⟨via, by simpa [decodes] using look⟩
+  have path := target_via (egress := s.egress_link) (by rw [net]; exact link') choice aim
+  rw [net] at path
+  rw [decoded] at choice
   have kept' : (indices x1.hosts).set (UScalar.cast .Usize node.state_slot : Usize).val i =
       indices x1.hosts := by
     obtain ⟨fits, rfl⟩ := List.getElem?_eq_some_iff.mp E.index
@@ -505,7 +607,7 @@ theorem took {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
   refine ⟨{ s with queue := q, in_service := some payload, tx_ready_pending := false
                    pfc := billed false (seenAt x payload) s.pfc
                    next_origin_seq := last }, slotted, .serve ?_ idle pick at' tail rfl stored named
-    inv table source (by simp only [pathOf, link', onward', Option.map_some]) arrives departs send⟩
+    inv table source (fun _ other => same (other.symm.trans choice)) path arrives departs send⟩
   exact { read := F.read
           states := by
             have := E.stored { s with queue := q, in_service := some payload
@@ -516,6 +618,6 @@ theorem took {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
             rw [F.states, List.set_set]
           indices := (E.indexed _ i).trans (kept'.trans F.indices)
           segments := F.segments, switches := F.switches, bytes := F.bytes, orders := F.orders
-          timers := F.timers, whole := F.whole, net := F.net }
+          timers := F.timers, whole := F.whole, net := F.net, choices := F.choices }
 
 end DispatchProof.HostArm

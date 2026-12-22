@@ -342,7 +342,7 @@ handler bodies remains open.
    what every successful call of the extracted arm does to the Rust state
    (`took`). [HostArm.lean](HostArm.lean) proves `HandlesAt`
    (`ready_handles`). Both cover every host port, with and without PFC and
-   credits, in runs without HPCC and per-packet spraying.
+   credits, in runs without HPCC. Per-packet spraying may be on or off.
    [HostPick.lean](HostPick.lean) states which packet the port serves
    (`serves`): under PFC the first one whose class is not paused, with
    credits the head if they pay for all of it. `readied` reads that off a
@@ -352,15 +352,22 @@ handler bodies remains open.
    `Travels` and `Issues`. The premises that remain are:
 
    - `Routes`: the outer dispatcher calls this arm. All arms have it.
-   - `Wired`: a packet that leaves over a link of its route reaches the
-     next LP of its course, and a declared channel covers its size. The
-     validator checks the routes and the channels. The proof does not yet
+   - `Wired`: a packet that leaves over a link of its route, or of the path
+     that it was sprayed on, reaches the next LP of its course, and a
+     declared channel covers its size. The validator checks the routes and the channels. The proof does not yet
      connect those checks to this premise.
    - `Traced`: the CE bit that the run records for each new event is the
      one that the arm gives it, and the stored packets agree with the
      image's packet table. A state alone does not determine either fact,
-     so this is a premise on the states of one run (`traced`).
+     so this is a premise on the states of one run (`traced`). In a
+     sprayed run it also says that a packet that waits at a host keeps the
+     path chosen at its injection (`Described.sprayed`).
    - The row of every host is on the run's image (part of `HostInv`).
+
+   HPCC is not covered. In an HPCC run a departing ACK or NACK moves its
+   INT record from this host's private state to the private state of the
+   next LP. The machine lets a call change its own LP only, so the shared
+   storage must first keep these records with the packets.
 4. F1 derives empty-outbox readiness and constant global bounds from
    the stopped machine given acceptance and a successful drain.
    F2 requires a matching round. F3 requires successful rounds and
