@@ -250,6 +250,8 @@ structure StageTicked (message : Bool) (x y z : Rust) (node : image.NodeDescript
   /-- Each new packet is of a stage of the host whose sender is not done. -/
   begets : ∀ p ∈ ms.filterMap Begun.packet, Begets s.generators.val s.stages.val p.kind p.flow
   writes : Writes a s.next_origin_seq last before out (op.toList ++ ms.flatMap Begun.ops)
+  /-- Without a TCP stage no segment joins the queue. -/
+  quiet : NoTcpStage s → ms.flatMap Begun.burst = []
 
 /-- The two handlers of a stage's timer. -/
 def StageHandler (SPRAY : Bool) (message : Bool) (x : Rust) (node : image.NodeDescriptor) (a : Raw) (flow : event.FlowId)
@@ -313,7 +315,8 @@ theorem stage_ticked {SPRAY message : Bool} {x y : Rust} {node : image.NodeDescr
     refine ⟨z, none, c, ms, q, last, ⟨host, slot, ?_, ⟨0#u64, g, rfl, List.mem_of_getElem? E.at', own E.first E.at', nofun⟩, K.trans S.keeps,
       S.begins.earlier K, S.notes.fixed K.fixed, R1.trans S.row, S.port.trans (by rw [show TcpTimeout.sends s1 = TcpTimeout.sends s from sends_same K.fixed]; rfl),
       follows.queued.1, follows.woke S.begins,
-      fun old => S.issued (E.ids (constant E.at' (Option.join_eq_some_iff.mp computes) role) old), ends, S.holds, feeds, S.writes⟩⟩
+      fun old => S.issued (E.ids (constant E.at' (Option.join_eq_some_iff.mp computes) role) old), ends, S.holds, feeds, S.writes,
+      fun plain => (S.quiet (Board.Plain.kept (fun _ _ _ _ one two => plain one two) K)).2.2.2.1⟩⟩
     intro k one net gens stages' seq sel
     refine ⟨i, position, g, g', signal, 0#u64, stages, index, causes, none, c, ms, one, E.first, by rw [gens]; exact E.at',
       by rw [stages', ← owner]; exact E.ends, by rw [gens, stages']; exact E.counts, rfl, ?_, rfl, rfl⟩
@@ -360,7 +363,8 @@ theorem stage_ticked {SPRAY message : Bool} {x y : Rust} {node : image.NodeDescr
         rw [show TcpTimeout.sends { s with generators := s.generators.set position g', stages := keptStages stages, next_origin_seq := next } =
           TcpTimeout.sends s from sends_same flows]
         rfl), follows.queued.1, follows.woke begins,
-      fun old => by have := S.issued; rw [net2] at this; exact this (E.ids ⟨d, kind⟩ old), ?_, S.holds, feeds, W1.trans S.writes⟩⟩
+      fun old => by have := S.issued; rw [net2] at this; exact this (E.ids ⟨d, kind⟩ old), ?_, S.holds, feeds, W1.trans S.writes,
+      fun plain => (S.quiet (Board.Plain.kept (fun _ _ _ _ one two => plain one two) K1)).2.2.2.1⟩⟩
     · intro k one net gens stages' seq sel
       refine ⟨i, position, g, g', signal, d.first_departure_ns, stages, index, causes, some child, c, ms, one, E.first,
         by rw [gens]; exact E.at', by rw [stages', ← owner]; exact E.ends, by rw [gens, stages']; exact E.counts,
@@ -618,6 +622,7 @@ theorem stage_turn (T : StageTicked message x y z node a flow s i op c ms q last
         obtain ⟨q, inside, rfl⟩ := List.mem_map.mp (born p mem)
         exact (numbered q inside).1
       paths := .of o2 o7
+      noted := fun p ⟨id, eq, drawn⟩ => .inl ⟨id, eq, by unfold drawnFor at drawn ⊢; rwa [o7] at drawn⟩
       chosen := fun p mem => ?chosen }
   case chosen =>
     rcases lane with rfl | none'

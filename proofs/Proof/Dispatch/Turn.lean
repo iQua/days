@@ -131,7 +131,9 @@ structure Turn (SPRAY : Bool) (x y : Rust) (slot : Nat) (a : Raw) (h h' : image.
   numbered : ∀ p ∈ b.ids, p % x.image.nodes.val.length = a.target.val ∧
     h.next_payload_seq.val ≤ p / x.image.nodes.val.length ∧
     p / x.image.nodes.val.length < b.state.next_payload_seq.val
-  paths : KeepsPaths x y
+  paths : AddsPaths x y
+  /-- Only a packet that joins the queue gets a recorded path. -/
+  noted : ∀ p, Noted y p → Noted x p ∨ p ∈ (joining own b).map (·.id.val)
   chosen : ∀ p ∈ (joining own b).map (·.id.val), chosenPath SPRAY y p ≠ none
 
 variable {SPRAY : Bool} {x y : Rust} {slot : Nat} {a : Raw} {h h' : image.HostState}
@@ -274,6 +276,7 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
         a.payload.val / x.image.nodes.val.length < h.next_payload_seq.val)) →
       (∀ {p e}, p % x.image.nodes.val.length = a.target.val → h.next_payload_seq.val ≤ p / x.image.nodes.val.length →
         packets y p = some e → Edges.Fits net (factsOf e.descriptor) → fix.identity p = some (factsOf e.descriptor)) →
+      (∀ {p}, p % x.image.nodes.val.length = a.target.val → h.next_payload_seq.val ≤ p / x.image.nodes.val.length → ¬Noted x p) →
       ∃ blank h' own b mark, blank.val = [] ∧ (∀ p ∈ b.ids, ∀ e, packets y p = some e → Edges.Fits net (factsOf e.descriptor)) ∧ Turn SPRAY x y n.state_slot.val a h h' own b blank out mark
         (fun p => (image.packetIdentity p).kind = .rocePacingTimer) (TickLeaves image course a) ∧
         plans .host (hostOf sentBits x n.state_slot.val h) a (takes (hostOf sentBits x n.state_slot.val h) a own b mark) ∧
@@ -352,7 +355,12 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
     · rw [lengths] at mine ⊢
       have := booked.issued _ live.1 (toA books) _ mem (owner.trans mine.symm)
       rw [here] at this
-      exact this) news
+      exact this) news fun {p} home above => by
+    refine run.unnoted there p (.inl fun below => ?_)
+    rw [lengths] at home above
+    have := below _ mem (owner.trans home.symm)
+    rw [here] at this
+    exact absurd this (Nat.not_lt.mpr above)
   obtain ⟨rows, last, batch, wires, count, brought, sent, one, fate⟩ := E.sends
   obtain ⟨_, netY, switches, timers⟩ := E.other
   have seats := E.seats (sentBits := sentBits) real (fix.marks a) fun i k other at' g inside g' inside' flow => by
@@ -415,7 +423,7 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
     distinct run.quiet told buf held rest' sync wf live mem owner (by rw [shape, kindA]; rfl) ?event (by simp [kindA])
     (by simp [kindA]) (by simp [kindA]) (fun on => .inr (books_own on)) ?arrives ?order ?grows E.distinct ?counted rfl
     (brought _ rfl) ?own ?again ?starts ?heads ?home ?onward booked (run.carried there) empty batch wires (by rw [here]; exact does) ?wake rest ?waiting
-    timers still E.paths (fun _ now => .inl (noted_same E.paths still.choosing now)) (rest ▸ renewed) E.calm.flag (congrArg Prod.snd E.index) (E.calm.notes.segments still solo.single stateAt) ?shows ?fit ?laters ?joined ?records stays
+    timers still E.paths (fun p now => (E.noted p now).imp_right fun joins => perm.mem_iff.mpr (List.mem_append_right _ joins)) (rest ▸ renewed) E.calm.flag (congrArg Prod.snd E.index) (E.calm.notes.segments still solo.single stateAt) ?shows ?fit ?laters ?joined ?records stays
   case apart =>
     refine ⟨fun p old => ?_, fun p f old at' gone => ?_⟩
     · by_cases eq : p = a.payload.val
