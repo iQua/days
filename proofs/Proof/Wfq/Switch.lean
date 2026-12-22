@@ -37,24 +37,21 @@ private theorem payloads (ds : Descriptors read flows packets image (values q) x
 
 /-- For a monitored port the first eligible payload is exactly the minimum
 of the unpaused packets. This includes the all-paused and empty results. -/
-theorem monitored_head {H R : Type} {fetch : SelectedRead R} {route : RouteRead H}
-    {ctx : R} {links : H} (live : Live get s (values q) none)
+theorem monitored_head (hop : Hop) (live : Live get s (values q) none)
     (pre : BufferView contents b (xs.map (traffic hop)) cursor)
     (deque : Deque ops values q) (ds : Descriptors read flows packets image (values q) xs)
     (counts : Reception.Counts ctrl sets m) (rings : Switch.Storage.Rings lanes contents)
     (labels : Classified classes image xs)
-    (data : ∀ v ∈ xs, fetch.call_once ctx v.2.id = ok (.Ok v.2))
-    (routes : ∀ v ∈ xs, route.call_once links v.2 = ok (.Ok (v.1, hop v.1 v.2.kind)))
     (eligible : Nat → Bool)
     (gate : ∀ v ∈ xs, eligible v.2.id.val = Pfc.eligible m (Admission.packetClass v.1 v.2.kind))
     (node : NodeId) :
     ∃ hit reads out,
       pfc.order.first lanes ops ctrl read classes node q sets b.order packets image =
-        ok (.Ok (hit, reads)) ∧ pfc.order.selected fetch route hit ctx links = ok (.Ok out) ∧
+        ok (.Ok (hit, reads)) ∧ Picks xs hop hit out ∧
       wins get s (values q) eligible = out.map (fun sel => sel.packet.id.val) ∧
       ∀ sel ∈ out, Selected b.order.isSome m hop xs sel := by
   obtain ⟨hit, reads, out, run, choose, fields, valid, _⟩ :=
-    Switch.head_refines pre deque ds counts rings labels data routes node
+    Switch.head_refines hop pre deque ds counts rings labels node
   have sorted : WfqSpec.Ordered (tags get s.packet_finish_times) ((values q).map UScalar.val) :=
     live.order.ordered
   refine ⟨_, _, _, run, choose, ?_, valid⟩

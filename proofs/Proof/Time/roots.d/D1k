@@ -1,0 +1,2 @@
+scalar::TransitionState::switch_tx_ready_with
+scalar::TransitionState::switch_remote_arrival

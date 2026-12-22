@@ -70,7 +70,12 @@ fn map(random: &mut Random) -> Value {
         let key = (random.below(6) as usize, random.below(4) as usize);
         let value = random.next();
         let mut cut = BTreeMap::new();
-        let (name, result) = match random.below(24) {
+        let (name, result) = match random.below(28) {
+            24 | 25 => {
+                *map.entry(key).or_default() ^= value;
+                ("or_default", None)
+            }
+            26 | 27 => ("range", map.range(key..).next().map(|(_, v)| *v)),
             0..=8 => ("insert", map.insert(key, value)),
             9..=13 => ("remove", map.remove(&key)),
             14..=16 => ("get", map.get(&key).copied()),

@@ -203,6 +203,12 @@ handler bodies remains open.
   D1d's `Loose` family gives a one-host image that is `Decoded` and
   `OriginsStored`, and a body that `Advances`.
 
+- **Retransmission timeouts are not bound yet.** [Alarm.lean](Alarm.lean) has
+  the body of an event that only sends timers, for Go-back-N, selective
+  repeat, HPCC and Swift, with everything that it owes the shared invariants.
+  The proofs that the shipped timeout handlers follow this body, and the TCP
+  timeout, are still open.
+
 ## Hypotheses and remaining boundaries
 
 1. The [FEL contracts](../Fel/ASSUMPTIONS.md) include heap, map,
@@ -309,9 +315,10 @@ handler bodies remains open.
    RoCE pacing push (`scalar/host.rs` around 1498) alongside the proved
    TCP push (`TcpProof.Host.commit`), stage wiring and the credit-return
    model still require bindings to `Handles`. By `Handles.dispatched`
-   each arm owes only its own `HandlesAt`. Two of the nine arms are
-   bound under the premises below: `switch_tx_complete` and
-   `host_tx_complete`. The other seven call the extracted row functions from
+   each arm owes only its own `HandlesAt`. Four of the nine arms are
+   bound under the premises below: `switch_tx_complete`,
+   `host_tx_complete`, `host_tx_ready`, and `switch_tx_ready` at ports
+   without PFC or credits. The other five call the extracted row functions from
    unextracted `TransitionState` methods. One arm
    serves several rows; the pacing-timer arm, for example, selects RoCE,
    stage notification, compute, DCQCN or rate sources by packet and
@@ -385,15 +392,20 @@ handler bodies remains open.
      choice with a scan. The proof does not use that comparison.
    - `reached`: a fact of the run that a state alone does not determine.
      Each arm takes one premise about it, `InRun` ([InRun.lean](InRun.lean)).
-     It names four values that the run fixes (`Fixed`): the CE bit of an
+     It names five values that the run fixes (`Fixed`): the CE bit of an
      event, the CE bit with which a packet left a queue, the identity of a
-     packet id, and the HPCC record with which a packet arrives. The
-     fields of `InRun` say that the Rust state after a call has these
-     values, and that this state occurs in the run too. For the last fact
-     the arm owes `Stores` and `Moves`. `Stores`: the call changes no
-     stored identity, and it makes new ids with its own counter. `Moves`:
-     the arm's `Travels`, a part of its `Keeps`, and the invariant after
-     the call.
+     packet id, the path that a sprayed run chose for it, and the HPCC
+     record with which it arrives. The fields of `InRun` say that the Rust
+     states have these values, and that the state after the call occurs in
+     the run too. For the last fact the arm owes `Stores` and `Moves`.
+     `Moves`: the arm's `Travels`, a part of its `Keeps`, and the invariant
+     after the call. `Stores`: the call changes no stored identity, makes
+     new ids with its own counter and with a size that `fits`, and keeps
+     the image. It keeps the chosen path of a stored packet. A packet that
+     joins a queue may use links and has its path. Records change only at
+     this LP or where the call sends. [Facts.lean](Facts.lean) says what
+     is read from a Rust state (`reads`) and proves `Stores` for a call
+     that creates no packet and queues none (`stores`).
 
      `Stage.inRun` proves `InRun` for every successful run of the driver,
      for any protocol. The values are read from the run's log
@@ -406,6 +418,13 @@ handler bodies remains open.
      buffer and `take_timers_into` empties the timer buffer.
      [Into.lean](Into.lean) proves it (`Into.reuses`) from the premises
      `Enters` and `Takes` below. Not yet connected: the initial `Stage`.
+     The condition `fits` on the size of a new packet is a parameter. No
+     proof here uses it yet. It is for the channel check of the validator.
+
+     `chosen` is a value of its own because a sprayed packet is stored
+     before its path is chosen: the injection chooses it. A finished packet
+     gives up its path, but only after it has left the packet table
+     (`dropped_choice`).
 
    **The CE bit of a packet in service.** Scalar has one packet table for
    all LPs. On a link without propagation delay, a packet arrives at the
@@ -426,10 +445,9 @@ handler bodies remains open.
    The CPU engine sends it as a message. The view treats a record as
    carried by its packet: a row shows the records of the packets in its
    own queue only (`Kept.records`), so no call changes another LP's row.
-   [Telemetry.lean](Telemetry.lean) states the rest: `Flying` says that
-   every arriving packet finds its record at its target. `InRun.hands`
-   says that a call leaves there the record that the run carries on. Two
-   limits follow from this view:
+   `InRun.flying` states the rest: every arriving packet finds its record
+   at its target. `InRun.hands` says that a call leaves there the record
+   that the run carries on. Two limits follow from this view:
 
    - The record of a packet in flight is in no row. At the end of a run
      the theorem therefore does not state the record of a packet that is
@@ -444,10 +462,6 @@ handler bodies remains open.
      (`switch_int_drop_refines`). No theorem here says that every arm calls
      them. The engine comparison finds such an error only where the
      engines differ.
-
-   Whoever constructs `reached` for a real run must also prove
-   `Described` and `Flying`. They are open obligations, not permanent
-   assumptions.
 
    The premises are:
 
@@ -501,7 +515,8 @@ handler bodies remains open.
      links, next LPs and courses (`Wiring.wired`) from the accepted tables.
      Two inputs remain (`Tabled.routes`, `Decoded`): `validate_flows`
      accepted each route, and a sprayed packet has a decoded path. The
-     arm still uses its own older form of `Wired`.
+     arm still uses its own older form of `Wired`, which also says that
+     every LP of the Rust image is declared.
      [Covered.lean](Covered.lean) proves the part on channels
      (`Wiring.covered`) for each packet whose hops the validator noted
      (`Noted`). For an initial packet `noted` gives this from the
@@ -519,10 +534,28 @@ handler bodies remains open.
      are stated as contracts (`Notebook.Notes`, `Used`).
    - `InRun`: the facts about the run that all arms take. `Stage.inRun`
      proves them.
-   - `Described`: the run keeps its image, and the stored packets agree
-     with the image's packet table. In a sprayed run it also says that a
-     packet that waits at a host keeps the path chosen at its injection
-     (`Described.sprayed`).
+   - `Listed`: the packet tables of the model image hold the identities
+     that the run fixed. The model image of a run takes them from the
+     run's log, so the final theorem must build it that way. It is not
+     built yet.
+
+   **The arm `switch_tx_ready`.** [SwitchBare.lean](SwitchBare.lean) proves
+   `Arm` at every port without PFC or credits, in runs without HPCC
+   (`bare_arm`), for all five disciplines. Per-packet spraying may be on or
+   off. FIFO, static priority and WFQ serve the head of the queue
+   (`head_took`). DRR and WRR serve the packet that `RoundSpec.choose`
+   selects, at any position, and the scheduler goes on from the
+   specification's next state (`round_took`, [SwitchRound.lean](SwitchRound.lean)).
+   A start takes the packet's own bytes off the port's counter (`charged`)
+   and changes no class order. The premises are those of `host_tx_ready`:
+   `Routes`, `Wired`, `InRun` and `Listed`. The invariant's `Good` is `Bare`: no PFC, no
+   credits and no class order. **Not proved yet:** ports with PFC or
+   credits, and runs with HPCC. [SwitchReadyArm.lean](SwitchReadyArm.lean)
+   has the part of the proof that does not depend on the discipline
+   (`ready_handles`). It takes the effect of the call (`Took`) for any policy.
+   Another way to serve the queue owes only `Took` and `Starts`. That
+   does not cover a start that also returns a credit or sends a resume frame,
+   because the body `Serves` has no child for them.
 4. F1 derives empty-outbox readiness and constant global bounds from
    the stopped machine given acceptance and a successful drain.
    F2 requires a matching round. F3 requires successful rounds and

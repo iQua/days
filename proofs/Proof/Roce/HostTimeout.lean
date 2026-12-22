@@ -59,9 +59,9 @@ theorem timeout_response {g j : FlowGeneratorState} {r a : RoceGenerator} {paren
 
 theorem timeout_children {g j : FlowGeneratorState} {r a : RoceGenerator} {parent : Event}
     {d stop : U64} {tick : Option U64} (step : Expired g r parent.key.time_ns stop j a d tick)
-    {T : Type} (f : Consumer T) (ctx : T) :
-    qp.timers f parent.target parent.payload tick (some d) ctx =
-      emitAll f parent.target parent.payload ctx
+    (seq : U64) (children : Children) :
+    qp.timers parent.target parent parent.payload tick (some d) seq children =
+      emitAll parent parent.target parent.payload seq children
         (RoceSpec.children ((alarm g r parent.key.time_ns stop).stopQuery.filter (· ≤ stop.val))
           (some (parent.key.time_ns.val + r.rto_ns.val))) := by
   rw [timers_refines, step.tickTime, Option.map_some, step.deadlineTime]

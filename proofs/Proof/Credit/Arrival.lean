@@ -6,9 +6,6 @@ namespace CreditProof
 
 open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.scalar CreditSpec
 
-abbrev Insertion (T : Type) := core.ops.function.FnMut T Unit
-  (core.result.Result Bool ExecutionError)
-
 def action (mark : Bool) : QueueAdmissionAction := if mark then .Mark else .Enqueue
 
 /-- Physical effect of the fast path. A switch already holding waiters
@@ -31,29 +28,28 @@ inductive Charge (bytes : U64) :
       i.packet_units bytes = ok n → U64.checked_add i.occupancy_units n = some held →
       Charge bytes (some i) (some { i with occupancy_units := held })
 
-variable {T : Type} {ins : Insertion T} {x x' : T} {single : Bool}
+variable {single : Bool}
   {ms : Trackers} {input : Option LinkId} {pkt : PacketDescriptor}
   {out : Option CreditEgressState} {e : Event}
 
 set_option maxHeartbeats 1800000 in
 /-- The live transition on either kind of successful admission, including
-an unmonitored input. Its only queue operation is the discipline insertion,
-whose result states whether the newly placed packet is alone. -/
+an unmonitored input. The caller has placed the packet, and `single` states
+whether it is alone. -/
 theorem accepted (e : Event) (mark attached : Bool) (busy : Option PayloadId)
     (pending : Bool) (drops depth : U64) {after : Option CreditIngressState}
-    (write : ins.call_mut x () = ok (.Ok single, x'))
     (bill : Charge pkt.size_bytes (lookup ms input) after)
     (valid : ∀ c ∈ out, 0 < c.unit_bytes.val)
     (fits : depth.val + pkt.size_bytes.val ≤ U64.max) :
     let wake := signal attached busy pending single out pkt.size_bytes.val
-    ∃ next total, credit.arrive ins e pkt (action mark) input ms out attached busy pending drops
-        depth x = ok (.Ok ⟨true, mark, wake.1⟩, next, wake.2, drops, total, x') ∧
+    ∃ next total, credit.arrive e pkt (action mark) input ms out attached busy pending drops
+        depth single = ok (.Ok ⟨true, mark, wake.1⟩, next, wake.2, drops, total) ∧
       next.val = replaced ms input after ∧ total.val = depth.val + pkt.size_bytes.val := by
   obtain ⟨back, get, _, set⟩ := monitor_refines ms input
   obtain ⟨total, add, sum⟩ := plus fits
   refine ⟨back after, total, ?_, set _, sum⟩
   generalize eq : lookup ms input = found at get bill
-  cases mark <;> simp only [action, Bool.false_eq_true, ↓reduceIte, credit.arrive, write,
+  cases mark <;> simp only [action, Bool.false_eq_true, ↓reduceIte, credit.arrive,
     bind_ok, uncurry, core.result.Result.Insts.CoreOpsTry.branch, get]
   all_goals cases bill
   all_goals
@@ -98,12 +94,11 @@ theorem arrival_conserves {i : CreditIngressState} {rest : Ledger} {g : Grant}
     (flight : cost g.quantum pkt.size_bytes.val ≤ rest.forward)
     (other : Reserved gs others bytes)
     (length : count.val = waiting.length + others) (used : depth.val = waiting.sum + bytes)
-    (write : ins.call_mut x () = ok (.Ok single, x'))
     (valid : ∀ c ∈ out, 0 < c.unit_bytes.val) :
     let wake := signal attached busy pending single out pkt.size_bytes.val
     ∃ mark next total j, queue.decide pol cap count depth pkt seed e slot = ok (.Ok (action mark)) ∧
-      credit.arrive ins e pkt (action mark) input ms out attached busy pending drops depth x =
-        ok (.Ok ⟨true, mark, wake.1⟩, next, wake.2, drops, total, x') ∧
+      credit.arrive e pkt (action mark) input ms out attached busy pending drops depth single =
+        ok (.Ok ⟨true, mark, wake.1⟩, next, wake.2, drops, total) ∧
       next.val = replaced ms input (some j) ∧ total.val = depth.val + pkt.size_bytes.val ∧
       pool j = (pool i).accept (cost g.quantum pkt.size_bytes.val) ∧
       ((rest.withPool (pool i)).arrive (cost g.quantum pkt.size_bytes.val)).conserved g := by
@@ -131,8 +126,8 @@ theorem arrival_conserves {i : CreditIngressState} {rest : Ledger} {g : Grant}
       exact h.trans (capOk.trans (by scalar_tac))
   have bill : Charge pkt.size_bytes (lookup ms input) (some {i with occupancy_units := a}) :=
     covered.symm ▸ Charge.hit units inc
-  obtain ⟨next, total, run, effect, final⟩ := accepted e mark attached busy pending drops depth
-    write bill valid room
+  obtain ⟨next, total, run, effect, final⟩ := accepted (single := single) e mark attached busy pending drops depth
+    bill valid room
   exact ⟨mark, next, total, _, decision, run, effect, final,
     by simp [pool, Pool.accept, value, costEq], conserved⟩
 
