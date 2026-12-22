@@ -10,7 +10,7 @@ shrinks its window, and sends its oldest unacknowledged segment again. If no
 timer is due, the call changes nothing. `Proof/Tcp` proves the sender's step
 (`expire`) and the plan (`prepare`). This file composes the two on the shipped
 handler (`split`, `Due.repeats`) and says what the plan writes to the ledger
-(`Repeats.aside`). Runs without spraying. The arm is in `TcpTimeoutArm.lean`. -/
+(`Repeats.aside`), with and without spraying. The arm is in `TcpTimeoutArm.lean`. -/
 
 namespace DispatchProof.TcpTimeout
 
@@ -25,7 +25,7 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 theorem host_viewed {x : Rust} {node : image.NodeDescriptor} {h : image.HostState}
     {t : scalar.HostTables}
     {back : core.result.Result image.HostState scalar.ExecutionError → Rust}
-    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (run : scalar.TransitionState.host_state_mut x node = ok (.Ok h, back)) :
     t.states.val[node.state_slot.val]? = some h ∧
       ∀ h', Rehosted x (back (.Ok h')) t node.state_slot.val h' := by
@@ -35,29 +35,17 @@ theorem host_viewed {x : Rust} {node : image.NodeDescriptor} {h : image.HostStat
   obtain rfl := same slot
   dsimp only at run
   obtain ⟨⟨o, entry⟩, read, run⟩ := bound run
-  unfold scalar.HostStore.entry_mut at read
-  rw [table] at read
-  dsimp only at read
-  split at read
-  case isFalse => cases same read; simp at run
-  split at read
-  case isFalse => cases same read; simp at run
-  obtain ⟨⟨h', putHost⟩, host, read⟩ := bound read
-  obtain ⟨⟨i, putIndex⟩, index, read⟩ := bound read
-  cases same read
+  cases o with
+  | none => simp at run
+  | some p =>
+  obtain ⟨h', i⟩ := p
+  obtain ⟨hostAt, _, _, put⟩ := table_entry table read
   cases same run
-  obtain ⟨hostAt, hostPut⟩ := SwitchArm.taken host
-  obtain ⟨indexAt, indexPut⟩ := SwitchArm.taken index
   have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
-  rw [at'] at hostAt hostPut
+  simp only [at'] at hostAt put
   refine ⟨hostAt, fun h' => ?_⟩
-  have indices : putIndex i = t.indices := by
-    apply alloc.vec.Vec.ext
-    rw [indexPut]
-    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp indexAt
-    rw [← eq, List.set_getElem_self]
-  refine ⟨putHost _, ?_, hostPut _⟩
-  simp only [indices]
+  obtain ⟨states, eq, set⟩ := put h'
+  exact ⟨states, by rw [← eq], set⟩
 
 /-- The request of a timeout: repeat one segment and open no new window. -/
 def again (sequence : U64) : scalar.tcp.Request :=
@@ -82,15 +70,15 @@ structure Due (x w : Rust) (node : image.NodeDescriptor) (a : event.Event) (t : 
 
 /-- **`host_tcp_timeout` on the shipped code.** Either no timer is due and nothing
     changes, or one sender shrinks, plans and installs. -/
-theorem split {x y : Rust} {node : image.NodeDescriptor} {a : event.Event} {blank out : Children}
-    {t : scalar.HostTables} (whole : x.local_node = none) (table : x.hosts = .Table t)
+theorem split {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : event.Event} {blank out : Children}
+    {t : scalar.HostTables} (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (good : ∀ h, t.states.val[node.state_slot.val]? = some h → ∀ g ∈ h.generators.val, Good g)
-    (run : scalar.host.timeout.TransitionState.host_tcp_timeout false x node a blank =
+    (run : scalar.host.timeout.TransitionState.host_tcp_timeout SPRAY x node a blank =
       ok (.Ok (), y, out)) :
     ∃ h, t.states.val[node.state_slot.val]? = some h ∧
       ((∀ g ∈ h.generators.val, fires a g = false) ∧ y = x ∧ out = blank ∨
         ∃ w position g g' hit plan, Due x w node a t h position g g' hit plan ∧
-          scalar.host.TransitionState.install_tcp_attempts false w node a plan blank =
+          scalar.host.TransitionState.install_tcp_attempts SPRAY w node a plan blank =
             ok (.Ok (), y, out)) := by
   unfold scalar.host.timeout.TransitionState.host_tcp_timeout at run
   obtain ⟨⟨r, back⟩, borrow, run⟩ := bound run
@@ -124,7 +112,7 @@ theorem split {x y : Rust} {node : image.NodeDescriptor} {a : event.Event} {blan
         apply alloc.vec.Vec.ext
         obtain ⟨fits, at'⟩ := List.getElem?_eq_some_iff.mp hostAt
         rw [set, ← at', List.set_getElem_self]
-      rw [this, ← table]
+      rw [this, retable_self table]
   | some hit =>
     obtain ⟨position, g, g', skipped, sender, due, shrinks, rfl⟩ := first
     obtain ⟨flow, sequence, transition⟩ := hit
@@ -180,7 +168,7 @@ theorem nodes_counted {v : image.SimulationImage} {r : core.result.Result U64 Ru
 /-- `planned` (`TcpSend.lean`), with the number of LPs that the plan counts with. -/
 theorem planned_by {x y : Rust} {node : image.NodeDescriptor} {flow : event.FlowId} {now : U64}
     {request : scalar.tcp.Request} {retry : Option (U64 × U64)} {plan : scalar.TcpSendPlan}
-    {t : scalar.HostTables} (whole : x.local_node = none) (table : x.hosts = .Table t)
+    {t : scalar.HostTables} (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (run : scalar.host.TransitionState.plan_tcp_attempts x node flow now request retry =
       ok (.Ok plan, y)) :
     ∃ h h' g g' position nodes cursor sourced, nodes.val = x.image.nodes.val.length ∧
@@ -237,7 +225,7 @@ structure Repeats (x w : Rust) (node : image.NodeDescriptor) (a : event.Event) (
   one : plan.packets.val.length = 1
   used : h'.next_payload_seq.val = h.next_payload_seq.val + 1
   state : ∃ states transitions sent, w = { x with
-    hosts := .Table { t with states := states }, tcp_transitions := transitions, tcp_sent_segments := sent } ∧
+    hosts := retable x.hosts { t with states := states }, tcp_transitions := transitions, tcp_sent_segments := sent } ∧
     states.val = t.states.val.set node.state_slot.val h'
   /-- The ledger records the repeated segment. -/
   noted : scalar.tcp.record_attempts ledger x.tcp_sent_segments plan.packets.deref =
@@ -273,8 +261,8 @@ theorem Due.repeats {x w : Rust} {node : image.NodeDescriptor} {a : event.Event}
   obtain ⟨n, rfl⟩ := chosen select
   obtain ⟨h1, h', g1, g2, position', nodes, cursor, sourced, count, at', finds, generatorAt, step, stored,
     states', rfl, set'⟩ := planned_by (x := { x with
-      hosts := .Table { t with states := states }, tcp_transitions := transitions })
-      (t := { t with states := states }) whole rfl planned
+      hosts := retable x.hosts { t with states := states }, tcp_transitions := transitions })
+      (t := { t with states := states }) whole (tableOf_retable _ _) planned
   have eq1 : h1 = { h with generators := generators } := by
     have : (states.val)[node.state_slot.val]? = some h1 := at'
     rw [set, List.getElem?_set_self fits] at this
@@ -336,7 +324,7 @@ theorem Due.repeats {x w : Rust} {node : image.NodeDescriptor} {a : event.Event}
   · rw [write]
     change generators.val.set _ _ = _
     rw [gens, List.set_set]
-  · refine ⟨states', transitions, sent, rfl, ?_⟩
+  · refine ⟨states', transitions, sent, by simp only [retable_retable], ?_⟩
     rw [set', set, List.set_set]
     rfl
   · rw [write]

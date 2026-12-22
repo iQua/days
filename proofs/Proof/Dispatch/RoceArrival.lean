@@ -1,5 +1,5 @@
 import Proof.Dispatch.RoceTimer
-import Proof.Dispatch.Edges
+import Proof.Dispatch.Selecting
 import Proof.Dispatch.StagePair
 import Proof.Words
 
@@ -116,6 +116,44 @@ private theorem searched {items : Slice roce_selective.RoceSelectiveSenderState}
       · exact ih low middle (by scalar_tac) (by scalar_tac)
     · simp
 
+/-- The engine's own search in a table of records always ends. -/
+theorem search_ends (state : roce_selective.HostSelectiveRoceState) (flow : event.FlowId) :
+    ∃ o, scalar.flow_position roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow
+      state.senders flow = ok o := by
+  obtain ⟨⟨f, low⟩, loop, _⟩ := Protocols.success (searched (items := state.senders) (flow := flow) _ 0#usize
+    (Slice.len state.senders) (Nat.le_refl _) (by simp))
+  unfold scalar.flow_position
+  dsimp only
+  rw [loop, bind_ok]
+  simp only [uncurry]
+  split
+  · rename_i inside
+    obtain ⟨t, read, _⟩ := Protocols.success (Slice.index_usize_spec state.senders low (by simpa [UScalar.lt_equiv] using inside))
+    rw [read, bind_ok]
+    simp only [roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow.flow, bind_ok,
+      event.FlowId.Insts.CoreCmpPartialEqFlowId.eq]
+    split <;> exact ⟨_, rfl⟩
+  · exact ⟨_, rfl⟩
+
+/-- So the search for a record of the flow always ends. -/
+theorem record_search_ends (sel : Option roce_selective.HostSelectiveRoceState) (flow : event.FlowId) :
+    ∃ found, scalar.selective.find_sender sel flow = ok found := by
+  cases sel with
+  | none => exact ⟨_, rfl⟩
+  | some state =>
+    obtain ⟨o, search⟩ := search_ends state flow
+    unfold scalar.selective.find_sender
+    dsimp only
+    rw [search, bind_ok]
+    cases o with
+    | none => exact ⟨_, rfl⟩
+    | some position =>
+      obtain ⟨t, at', _⟩ := position_flow search
+      dsimp only
+      unfold Slice.index_usize
+      rw [show state.senders[position]? = some t from at', bind_ok]
+      exact ⟨_, rfl⟩
+
 /-- **A flow without a record**, for the engine's own search. -/
 theorem unrecorded_bare {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId}
     (none' : Edges.Unrecorded sel flow) : Bare sel flow := by
@@ -124,23 +162,7 @@ theorem unrecorded_bare {sel : Option roce_selective.HostSelectiveRoceState} {fl
   | some state =>
     unfold Bare scalar.selective.find_sender_mut
     dsimp only
-    have ends : ∃ o, scalar.flow_position roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow
-        state.senders flow = ok o := by
-      obtain ⟨⟨f, low⟩, loop, _⟩ := Protocols.success (searched (items := state.senders) (flow := flow) _ 0#usize
-        (Slice.len state.senders) (Nat.le_refl _) (by simp))
-      unfold scalar.flow_position
-      dsimp only
-      rw [loop, bind_ok]
-      simp only [uncurry]
-      split
-      · rename_i inside
-        obtain ⟨t, read, _⟩ := Protocols.success (Slice.index_usize_spec state.senders low (by simpa [UScalar.lt_equiv] using inside))
-        rw [read, bind_ok]
-        simp only [roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow.flow, bind_ok,
-          event.FlowId.Insts.CoreCmpPartialEqFlowId.eq]
-        split <;> exact ⟨_, rfl⟩
-      · exact ⟨_, rfl⟩
-    obtain ⟨o, search⟩ := ends
+    obtain ⟨o, search⟩ := search_ends state flow
     rw [search, bind_ok]
     cases o with
     | none => exact ⟨_, rfl⟩
@@ -214,7 +236,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
       (Answers image replies) reached)
     (given : Fits image net reached)
-    (separate : Edges.Separate net)
+    (separate : Edges.Separate net) (selecting : SPRAY = true → Selecting net)
     (begin' : Starting SPRAY image net course fix.identity reached)
     (sized : ∀ t, fits t ↔ Edges.Fits net t)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
@@ -248,13 +270,19 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   have other : (image.packetIdentity out.sender.pacing_timer_payload.val).kind = .rocePacingTimer := by
     rw [P.keeps.token]; exact given.token still inside sender P.before
   have flows : g.flow = e.descriptor.flow := found_flow still F.host F.index F.first F.generator
-  have single : Bare s.roce_selective g.flow := by
+  have cumulative : Edges.Cumulative net g.flow := by
     rw [flows]
-    refine unrecorded_bare (Edges.Cumulative.unrecorded (Edges.cumulative_feedback separate (factsOf e.descriptor) ((run.fits there a.payload.val _
-      (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)).imp_right (sized _).1) ?_ header.acknowledgment.val ?_) still
-      (by unfold others; rw [List.getElem?_mapIdx, F.host]; rfl)) <;>
+    refine Edges.cumulative_feedback separate (factsOf e.descriptor) ((run.fits there a.payload.val _
+      (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)).imp_right (sized _).1) ?_ header.acknowledgment.val ?_ <;>
     · unfold Says at spoken
       cases nack <;> simp only [Bool.false_eq_true, ite_false, ite_true] at spoken <;> simp [factsOf, edgeOf, kindOf, spoken]
+  have single : Bare s.roce_selective g.flow := unrecorded_bare (cumulative.unrecorded still
+    (by unfold others; rw [List.getElem?_mapIdx, F.host]; rfl))
+  -- A sprayed image has no such sender.
+  obtain rfl : SPRAY = false := by
+    cases on : SPRAY with
+    | false => rfl
+    | true => exact absurd cumulative ((selecting on).recorded still F.host sender P.before)
   have edge := edge_here still inside sender (n := header.acknowledgment.val) (by
     rw [flows]
     exact edged_here run (fun t is => Edges.bounded t ((sized t).1 is)) there stored (by
@@ -282,8 +310,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   have kindN : (descriptor n).kind = .host := (Prod.mk.inj role).1.symm
   obtain ⟨c, ms, q, last, step, T⟩ := followed
     (A.supplied (supplied_start mem kindN begin'.nodes begin'.small begin'.lone sync still F.host F.index) index1 senders rfl counted1
-      (renewed.unreleased (show Unreleased s.generators.val s.stages.val from at_host still.unreleased F.host)) keyed_none (by simp)) own host1 index1
-    (.inl rfl) follow
+      (renewed.unreleased (show Unreleased s.generators.val s.stages.val from at_host still.unreleased F.host)) keyed_none (by simp)) own host1 index1 follow
   have rest := rest_of (sentBits := sentBits) (indices := indices x.hosts) (ledger := x.tcp_sent_segments)
     (net := x.image) (slot := n.state_slot.val) (s := s) (s' := s') (by rw [F.row]) (by rw [F.row]; exact F.records)
     (flows_of F.generator (by rw [F.row]) P.flow)
@@ -315,7 +342,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   have quits : ms ≠ [] → Idle out.generator ∧ armedOf s.roce_selective out.generator = none := fun some' =>
     F.reacts.quits P (by rw [show ({ out with pfc := unrecorded out.pfc } : Reaction).generator.flow = g.flow from P.flow]; exact single)
       (sel ▸ counted1 _ mine) (step.ended some')
-  refine staging (SPRAY := SPRAY) (reply := none) (echoes := false) (mark := none) (ops := ops) (rows := rows)
+  refine staging (SPRAY := false) (reply := none) (echoes := false) (mark := none) (ops := ops) (rows := rows)
     (req := out.timers.superseded_ns.map fun t => ⟨n.id, out.sender.pacing_timer_payload, t⟩)
     (timer := out.timers.superseded_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩)
     owned ids distinct listed begin' (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' A T index1 senders

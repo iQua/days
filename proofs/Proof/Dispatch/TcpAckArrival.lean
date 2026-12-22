@@ -8,7 +8,8 @@ import Proof.Dispatch.TcpRoute
 `tcp_ack` is the whole arm for a TCP acknowledgment at its sender, from the shipped
 `host_remote_arrival` to the run: new and duplicate acknowledgments, fast retransmission, the
 release and the start of the sender's timer, and the stages that start when the last byte of a flow is acknowledged. It holds
-for every form of the host store, with or without DCTCP, in runs without per-packet spraying. -/
+for every form of the host store, with or without DCTCP, and with or without per-packet spraying. With spraying
+each new segment gets its path. -/
 
 namespace DispatchProof.HostArm
 
@@ -139,21 +140,21 @@ theorem Controlled.still {net : RustTime.image.SimulationImage} {x : Rust} (all 
   | _ => rw [kind0] at kinds; cases kinds
 
 /-- **The arm for a TCP acknowledgment.** -/
-theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A Y : Type}
+theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
     {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC false))
+    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
     (listed : Listed image fix.identity) (armed : image.armedTimers = armedTimers) (controlled : Controlled net)
     (sized : ∀ t, Edges.Fits net t → fits t)
     (includes : ∀ {input a plan timer}, tcpAckReplies fix.content .host input a plan timer →
       replies .host input a plan timer)
     (once : ∀ {k input a plan plan' timer timer'}, replies k input a plan timer → replies k input a plan' timer' →
       plan = plan' ∧ timer = timer')
-    (run : InRun d image (reads false net fits payloads) course fix .HostRemoteArrival
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
       (Answers image replies) reached)
-    (given : Fits image net reached) (begin' : Starting false image net course fix.identity reached)
+    (given : Fits image net reached) (begin' : Starting SPRAY image net course fix.identity reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
@@ -322,7 +323,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
         exact (older o' waits' (home.trans owner)).trans_le O.grows
       · obtain ⟨p, is, eq⟩ := List.mem_map.mp new
         rw [← eq]; exact (O.minted p is).2.2
-  obtain ⟨c, ms, q, last, S⟩ := stages_started supplied own host1 index1 (.inl rfl) (stage_releases act)
+  obtain ⟨c, ms, q, last, S⟩ := stages_started supplied own host1 index1 (stage_releases act)
   have T := S.ends host1 index1
   have rests := rest_after (sentBits := sentBits) (indices := indices y1.hosts) (ledger := x.tcp_sent_segments)
     (ledger' := y1.tcp_sent_segments) (net := x.image) (slot := n.state_slot.val) (s := s) (s' := s') records
@@ -337,10 +338,13 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
     logs.notes still.sent.order (fun j g t at' kind => still.sent.mine still
       (show (senders x)[n.state_slot.val]? = some s.generators.val by unfold senders; rw [List.getElem?_map, hostX]; rfl) at' kind)
       fun at' at'' flow => (OneSender.still begin'.lone still hostX hostX at' at'' flow).2
-  have F : FirstPart x y1 n.state_slot.val a s s' i' ps [] :=
+  have F : FirstPart SPRAY x y1 n.state_slot.val a s s' i' ps [] :=
     { host := hostX, moved := O.moved, slot := index1, calm := by rw [shape]; exact ⟨rfl, rfl⟩, grows := O.grows
       stock := ⟨_, O.ends, O.holds.entered, O.joined⟩, answers := by simp
-      own := fun p is => .inr ((O.own p is).imp_right id), notes := notes, paths := O.paths.weaken fun _ => False.elim }
+      own := fun p is => .inr ((O.own p is).imp_right id), notes := notes
+      paths := (DrawnAll.kept O.paths still.choosing (fun _ => False.elim) : DrawnAll SPRAY x w [] []).more (begin'.sprayer.steers still) C.taken.net O.injects
+        (fun p now was => (stored_at _ p).mpr (O.stays p ((stored_at _ p).mp now) ((stored_at _ p).mp was)))
+        (fun p is => run.unnoted there _ (.inl (new_id mem hostKind sync hostX ((minted p is).1.trans owner.symm) (minted p is).2.1))) O.holds.distinct }
   -- The protocol.
   let input := decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
     (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)
@@ -411,7 +415,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
     · exact .inl ⟨same', none'⟩
     · exact .inr ⟨none', all⟩
   refine arrival_starts (sentBits := sentBits) (ops := issues a tm ready) (echoes := false) (req := note.superseded.map (cancelled n.id)) (timer := freed note)
-    owned ids distinct listed begin' sized run given buf held rest' sync wf live mem owner rfl role ran' F T (.inl rfl) fixed empty
+    owned ids distinct listed begin' sized run given buf held rest' sync wf live mem owner rfl role ran' F T fixed empty
     O.writes (fun o is => ?_) ?_ ?_ O.timers
     (fun news {_ _ _ _} _ => feedback_starts once armed hostKind owner call (flow := g.flow.val) feedback (by rw [flowOf, mine])
       (host_state mem hostKind sync hostX) does (own ▸ T.begins) T.timers (by rw [T.port]; exact news) (T.sole distinct1)

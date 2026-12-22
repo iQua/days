@@ -525,31 +525,6 @@ theorem availableEventStepCore_preserves_owned_stores
     exact hafterStructural.trans
       ((hbeforePerm.append_left childReferences).trans hinstalled.2.symm)
 
-/-- Public available steps preserve exact owned stores. -/
-theorem availableEventStep_preserves_owned_stores
-    (image : SimulationImage State)
-    (transition : TransitionRelation State)
-    (hunique : UniqueNodeIds image)
-    (horacle : DescriptorOracleWellFormed image)
-    (hdescriptors : TransitionDescriptorEffectsCoherent image transition)
-    (event : Event)
-    (before after : MachineState State)
-    (hbefore : MachineWellFormed image before)
-    (hstep : AvailableEventStep image transition event before after) :
-    (∀ target ∈ image.nodes,
-      DescriptorStoreCoherent image (after.packetStore target)) ∧
-    ∀ target ∈ image.nodes,
-      OwnedReferencesMatchStore
-        (machineOwnedReferencesFor image after target)
-        (after.packetStore target) := by
-  rcases hstep with
-    ⟨hevent, node, hnode, result, htarget, htransition, hfresh,
-      hallocates, happlies, hsourceCoherent, _, hpending, hemissions⟩
-  exact availableEventStepCore_preserves_owned_stores image transition
-    hunique horacle hdescriptors event before after hbefore
-    ⟨hevent, node, hnode, result, htarget, htransition, hfresh,
-      hallocates, happlies, hsourceCoherent, hpending, hemissions⟩
-
 /--
 Every scalar-style event step preserves the full machine invariant.  This is the induction
 closure needed when a CPU round is replayed with immediate child insertion.

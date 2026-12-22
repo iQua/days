@@ -195,8 +195,8 @@ private def retired := { data with sizeBytes := 1 }
 private local instance (k : NodeKind) (e : EventKind) : Decidable (roleSupports k e) := by
   cases k <;> cases e <;> unfold roleSupports <;> infer_instance
 
-/-- At the 5 ns stop in the two-host projection of
-`a4ca3b34:executor/tests/safe_horizon_rounds.rs:234–275`, move the wakeup to
+/-- At the 5 ns stop in the two-host projection of `ready_token_and_remote_arrival_image` in
+`executor/tests/safe_horizon_rounds.rs`, move the wakeup to
 6 ns. In Scalar, delivery at 4 ns consumes the last physical copy of packet 0. The
 pending owner survives and the observation keeps its CE bit. -/
 theorem delivered_before_wakeup (ce : Bool) :
@@ -236,7 +236,8 @@ theorem delivered_before_wakeup (ce : Bool) :
 
 /-- Add an unarmed imported timeout to the same two-host cut. At 5 ns the
 modeled source holds IDs 0 and 2. Scalar exports only the queued packet 2
-for either CE value (`a4ca3b34:executor/src/scalar.rs:163–169,7432–7444,7602–7633`). -/
+for either CE value (`terminal` in `executor/src/scalar/residency.rs`, `resumable_packets` in
+`executor/src/scalar.rs`). -/
 theorem imported_timeout_after_delivery (ce : Bool) :
     let arrived : Event := ⟨⟨4, 0, 0, 1⟩, 1, .remoteArrival, 0, ce⟩
     let wake : Event := ⟨⟨6, 2, 0, 2⟩, 0, .txReady, 0, false⟩
@@ -270,7 +271,8 @@ theorem independent_packet_holds :
 
 /-- The delayed wakeup wins over a clipped seed matching its suffix.
 After the last wire copy and the ledger have gone it is a one-byte
-control. A live copy takes priority (`7598e7e9:executor/src/scalar.rs:7473–7633`). -/
+control. A live copy takes priority (`TcpReadyTokens::finish` and `resumable_packets` in
+`executor/src/scalar.rs`). -/
 theorem delayed_ready_after_ack :
     let suffix := { packet 50 with sizeBytes := 600 }
     let matching := tcpImage [⟨400, suffix⟩]
@@ -284,7 +286,10 @@ theorem delayed_ready_after_ack :
 /-- Two controls for one segment agree in length. A surviving wire copy can
 supply the length to both but only its own ID retains CE. Once delivered,
 the old length cannot be recovered from the original image or observation
-history (`7598e7e9:executor/tests/tcp_semantics.rs:5572–5621,5622–5670`). -/
+history (`TcpReadyTokens::finish` in `executor/src/scalar.rs`). A saved image cannot contain
+such controls: validation refuses a pending `TxReady` (the test
+`partitioned_tcp_wakeups_preserve_only_the_live_wire_mark` in
+`executor/tests/tcp_semantics.rs`). -/
 theorem twin_ready_at_cut :
     let copy := { forwarded with payload := 51 }
     let both := snapshot [token, twin]
@@ -296,7 +301,7 @@ theorem twin_ready_at_cut :
 
 /-- Scalar exports the delayed control only when the original descriptor
 is available. A generated retry can still have a real wire placement
-(`7598e7e9:executor/src/scalar.rs:7473–7479,7562–7565`). -/
+(`tcp_ready_token` and `TcpReadyTokens::finish` in `executor/src/scalar.rs`). -/
 theorem ready_needs_sender_and_import :
     let foreign := { tcpImage [] with tcpMss := fun _ => none }
     let generated := { tcpImage [] with tcpAttempt := fun _ => some ⟨0, false⟩ }
@@ -308,8 +313,7 @@ theorem ready_needs_sender_and_import :
 
 /-- Only a later wire predecessor inside the segment can take over a
 nonmatching trim. Crossing the next MSS or advancing the ACK cannot bring
-back the retired bytes
-(`7598e7e9:executor/src/scalar.rs:7570–7588`, `7598e7e9:executor/tests/tcp_semantics.rs:5672–5721`). -/
+back the retired bytes (`TcpReadyTokens::finish` in `executor/src/scalar.rs`). -/
 theorem retired_ready_length :
     let bytes := fun (ack size : Nat) (live : List PayloadId) =>
       tcpReadyBytes (tcpImage []) [packet 50] live [⟨ack, { packet 52 with sizeBytes := size }⟩] 1 0
@@ -319,7 +323,7 @@ theorem retired_ready_length :
   decide
 
 /-- An imported orphan is still resident with its initial CE, even with
-no temporary packet holders (executor/src/cpu.rs:3927–3947). -/
+no temporary packet holders (`build_owned_lps` in `executor/src/cpu.rs`). -/
 theorem marked_orphan :
     let imported := { image with
       pinnedPayloads := fun n => if n = 9 then [50] else []

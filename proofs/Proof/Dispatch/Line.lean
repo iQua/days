@@ -69,12 +69,12 @@ theorem entered_line {look : Look} {packet : image.PacketDescriptor} {time : U64
   simp only [enter, List.map_insertIdx, stays, new]
 
 /-- **The segments of a plan join the queue in their order.** -/
-theorem lined {node : image.NodeDescriptor} {now : U64} : ∀ (ps : List image.PacketDescriptor) {x y : Rust}
+theorem lined {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} : ∀ (ps : List image.PacketDescriptor) {x y : Rust}
     {t : scalar.HostTables} {h : image.HostState},
-    x.local_node = none → x.hosts = .Table t → t.states.val[node.state_slot.val]? = some h →
-    Inv x.packets → Leave node now x ps y →
+    x.local_node = none → tableOf x.hosts = some t → t.states.val[node.state_slot.val]? = some h →
+    Inv x.packets → Leave SPRAY node now x ps y →
     (∀ q ∈ h.queue.contents, ∀ p ∈ ps, q.val ≠ p.id.val) →
-    ∃ s h', y.hosts = .Table s ∧ s.states.val[node.state_slot.val]? = some h' ∧
+    ∃ s h', tableOf y.hosts = some s ∧ s.states.val[node.state_slot.val]? = some h' ∧
       (h'.queue.contents.map (·.val), (h'.queue.contents.map (·.val)).map (seesIn (entries y))) =
         line now (h.queue.contents.map (·.val), (h.queue.contents.map (·.val)).map (seesIn (entries x))) ps := by
   intro ps
@@ -85,12 +85,12 @@ theorem lined {node : image.NodeDescriptor} {now : U64} : ∀ (ps : List image.P
     exact ⟨t, h, table, hostAt, rfl⟩
   | cons p ps more =>
     intro x y t h whole table hostAt inv run apart
-    obtain ⟨_, _, _, _, distinct, _, _⟩ := TcpSend.left (p :: ps) whole table hostAt inv run
+    obtain ⟨_, _, _, _, distinct, _, _, _⟩ := TcpSend.left (p :: ps) whole table hostAt inv run
     obtain ⟨z, send, rest⟩ := run
-    obtain ⟨v, w, enter, wait, kept⟩ := TcpSend.segment send
+    obtain ⟨v, sprayer, w, enter, _, wait, kept⟩ := TcpSend.segment send
     obtain ⟨absent, ⟨packets, rfl⟩, inv', after⟩ := SourceTick.entered inv enter
     obtain ⟨h0, q, at0, order, states, moved, set⟩ :=
-      enqueued (x := { x with packets := packets }) whole table (reads_of inv') wait
+      enqueued (x := { x with packets := packets, spray := sprayer }) whole table (reads_of inv') wait
     subst moved
     obtain rfl := Option.some.inj (at0.symm.trans hostAt)
     obtain ⟨summary, observed, departures, mechanism, rfl⟩ := kept
@@ -115,9 +115,9 @@ theorem lined {node : image.NodeDescriptor} {now : U64} : ∀ (ps : List image.P
     simp only [List.map_cons, List.nodup_cons] at distinct
     obtain ⟨s, h', table', at', eq⟩ :=
       more (x := { x with
-          packets := packets, hosts := .Table { t with states := states }, summary := summary
+          packets := packets, spray := sprayer, hosts := retable x.hosts { t with states := states }, summary := summary
           observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
-        whole rfl hostAt' inv' rest
+        whole (tableOf_retable _ _) hostAt' inv' rest
         (fun r mem s inside eq => by
           have mem : r ∈ q.contents := mem
           rw [order] at mem
@@ -128,15 +128,15 @@ theorem lined {node : image.NodeDescriptor} {now : U64} : ∀ (ps : List image.P
     exact congrArg (fun l => line now l ps) step
 
 /-- **The queue after `install_tcp_attempts`.** -/
-theorem installs_line {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+theorem installs_line {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {plan : scalar.TcpSendPlan} {before out : Children} {t : scalar.HostTables} {h : image.HostState}
-    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (hostAt : t.states.val[node.state_slot.val]? = some h)
     (inv : Inv x.packets)
     (apart : ∀ q ∈ h.queue.contents, ∀ p ∈ plan.packets.val, q.val ≠ p.id.val)
-    (run : scalar.host.TransitionState.install_tcp_attempts false x node parent plan before =
+    (run : scalar.host.TransitionState.install_tcp_attempts SPRAY x node parent plan before =
       ok (.Ok (), y, out)) :
-    ∃ s h', y.hosts = .Table s ∧ s.states.val[node.state_slot.val]? = some h' ∧
+    ∃ s h', tableOf y.hosts = some s ∧ s.states.val[node.state_slot.val]? = some h' ∧
       (h'.queue.contents.map (·.val), (h'.queue.contents.map (·.val)).map (seesIn (entries y))) =
         line parent.key.time_ns
           (h.queue.contents.map (·.val), (h.queue.contents.map (·.val)).map (seesIn (entries x))) plan.packets.val := by
@@ -145,7 +145,7 @@ theorem installs_line {x y : Rust} {node : image.NodeDescriptor} {parent : event
   obtain ⟨q, sent, _⟩ := TcpSend.left _ whole table hostAt inv leave
   obtain ⟨h', ready, pending, seq, at', wake, send, states', rfl, set'⟩ := TcpSend.issued (sent.whole.1.trans whole) table1 last
   obtain rfl := Option.some.inj (at'.symm.trans at1)
-  refine ⟨{ s with states := states' }, { h' with tx_ready_pending := pending, next_origin_seq := seq }, rfl, ?_, eq⟩
+  refine ⟨{ s with states := states' }, { h' with tx_ready_pending := pending, next_origin_seq := seq }, tableOf_retable _ _, ?_, eq⟩
   change states'.val[_]? = _
   rw [set', List.getElem?_set_self (List.getElem?_eq_some_iff.mp at1).1]
 

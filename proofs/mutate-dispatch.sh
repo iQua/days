@@ -288,6 +288,19 @@ mutate switch-pause-held executor/src/scalar/switch.rs SwitchWeighed.weighed_at 
 mutate switch-rank-rate executor/src/scalar/switch.rs SwitchArrive.place_joins \
   'Some(link) => Ok((queue::Place::Ranked, self.link(link)?.rate_bps)),' \
   'Some(link) => Ok((queue::Place::Ranked, self.link(link)?.propagation_ns)),' ''
+# A port with PFC finds the incoming link of a sprayed packet on the path of that packet.
+mutate switch-spray-ingress executor/src/scalar/switch.rs SwitchWeighed.weighed_at \
+  'pfc_in::<HPCC>(&queue.pfc).is_some() {
+            self.packet_ingress::<SPRAY>(' \
+  'pfc_in::<HPCC>(&queue.pfc).is_some() {
+            self.packet_ingress::<false>(' 'Application type mismatch'
+# The INT record has the queue length and the time, each in its own field.
+mutate hpcc-stamp-swap executor/src/scalar/switch.rs SwitchTelemetry.dequeued_int \
+  '                waiting_after_dequeue,
+                now_ns,
+' '                now_ns,
+                waiting_after_dequeue,
+' 'Application type mismatch'
 # The round robin state moves on when a packet leaves a port with credits.
 mutate switch-credit-round executor/src/scalar/switch.rs SwitchCreditArm.credited_took \
   '                queue.scheduler = updated;' '                let _ = updated;' ''
@@ -402,6 +415,14 @@ mutate spray-arrival executor/src/scalar/host.rs Arrival.constant_stored \
   '        let next = self.constant_departure(node, parent, packet, position, children)?;
         if SPRAY {
             self.spray_commit_injection(packet.flow, crate::PayloadId(0), parent.key.time_ns)?;' ''
+# A packet that arrives at its source leaves on the first link of its path.
+mutate first-step executor/src/validate/placement.rs StartSpray.Offered \
+  '    let mut step = 0;
+    while step < path.len() {
+        if leaves(' \
+  '    let mut step = 1;
+    while step < path.len() {
+        if leaves(' ''
 # The tick of a rate source injects the packet of the timer.
 mutate spray-tick executor/src/scalar/host.rs SprayTick.stored_tick \
   '                self.spray_commit_injection(packet.flow, packet.id, parent.key.time_ns)?;
@@ -420,3 +441,48 @@ mutate spray-pair executor/src/scalar/host/pair.rs SprayTick.pair_stored \
 mutate spray-selective executor/src/scalar/host.rs Paces.paced \
   'self.host_pair_timer::<{ pair::SELECTIVE }, false, SPRAY>(node, parent, packet, children)' \
   'self.host_pair_timer::<{ pair::SELECTIVE }, false, false>(node, parent, packet, children)' ''
+# A segment of a TCP sender gets a path for its own id.
+mutate spray-tcp-segment executor/src/scalar/host.rs TcpSend.segment \
+  '            self.spray_commit_injection(packet.flow, packet.id, now_ns)?;' \
+  '            self.spray_commit_injection(packet.flow, crate::PayloadId(0), now_ns)?;' ''
+# The first segment of a TCP flow gets a path too.
+mutate spray-tcp-first executor/src/scalar/host.rs TcpSend.started \
+  '            return Err(tcp_segment_conflict_error(conflict));
+        }
+        if SPRAY {
+            self.spray_commit_injection(packet.flow, packet.id, parent.key.time_ns)?;' \
+  '            return Err(tcp_segment_conflict_error(conflict));
+        }
+        if SPRAY {
+            self.spray_commit_injection(packet.flow, crate::PayloadId(0), parent.key.time_ns)?;' ''
+# The answer to an acknowledgment and the timeout keep the spraying flag.
+mutate spray-tcp-ack executor/src/scalar/host.rs TcpAck.credited \
+  '            self.install_tcp_attempts::<SPRAY>(node, parent, plan, children)?;' \
+  '            self.install_tcp_attempts::<false>(node, parent, plan, children)?;' ''
+mutate spray-tcp-timeout executor/src/scalar/host/timeout.rs TcpTimeout.split \
+  'self.install_tcp_attempts::<SPRAY>(node, parent, plan, children)' \
+  'self.install_tcp_attempts::<false>(node, parent, plan, children)' ''
+# The first window of a TCP stage keeps it too.
+mutate spray-tcp-stage executor/src/scalar/host.rs StageBurst.burst_took \
+  'self.install_tcp_attempts::<SPRAY>(work.node, work.parent, plan, &mut work.children)' \
+  'self.install_tcp_attempts::<false>(work.node, work.parent, plan, &mut work.children)' ''
+# The class of a flow's replies is below 8.
+mutate reply-class executor/src/validate/flows.rs TableChecks.flows_classed \
+  '    if flow.feedback_priority > 7 {' '    if flow.feedback_priority > 8 {' ''
+# The link of a switch port starts at the LP of the port.
+mutate foreign-port executor/src/validate/ports.rs TableChecks.ports_homed \
+  '    if link.source != owner.id {' '    if link.source != link.source {' ''
+# The lane check runs for each PFC monitor of a port, also for the first one.
+mutate first-monitor executor/src/validate/monitors.rs MonitorLanes.pause_lanes \
+  '    let mut next = 0;
+    while next < state.ingresses.len() {
+        let ingress = &state.ingresses[next];
+        let lane = pfc::lane(' \
+  '    let mut next = 1;
+    while next < state.ingresses.len() {
+        let ingress = &state.ingresses[next];
+        let lane = pfc::lane(' ''
+# The reply channels are needed as long as the image has data of the flow.
+mutate silent-replies executor/src/validate/packets.rs PacketWalks.sent_of \
+  '        let live = live || caused || data(flow.id);' \
+  '        let live = live || caused || (caused && data(flow.id));' ''

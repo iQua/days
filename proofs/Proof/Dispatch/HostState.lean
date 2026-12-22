@@ -81,20 +81,27 @@ def indices : scalar.HostStore → List stage_index.HostStageSlot
   | .LocalSwift s => [s.entry.index]
   | .TableSwift s => s.tables.indices.val
 
-/-- The hosts are in a table: the Scalar run without Swift. -/
-def tabled : scalar.HostStore → Bool
-  | .Table _ => true
-  | _ => false
+/-- The two Swift tables of a store, with one entry for each host: the delay table of each pair,
+    and the places of the pairs. -/
+def swiftTables : scalar.HostStore →
+    Option (List (alloc.vec.Vec (Option swift.SwiftScaleTable)) × List (alloc.vec.Vec Usize))
+  | .TableSwift s => some (s.swift_tables.val, s.swift_positions.val)
+  | .LocalSwift s => some ([s.tables], [s.positions])
+  | _ => none
+
+/-- The form of the store, which no call changes: whether the hosts are in a table, and the
+    Swift tables. -/
+abbrev Form := Bool × Option (List (alloc.vec.Vec (Option swift.SwiftScaleTable)) × List (alloc.vec.Vec Usize))
+
+def tabled (store : scalar.HostStore) : Form :=
+  (match store with | .Table _ | .TableSwift _ => true | _ => false, swiftTables store)
 
 /-- The image has no sender and no receiver that uses Swift. -/
 def Swiftless (net : image.SimulationImage) : Prop :=
   ∀ s ∈ net.host_states.val, s.swift_receivers = none ∧ ∀ g ∈ s.generators.val, ∀ w, g.kind ≠ .Swift w
 
-theorem of_tabled {store : scalar.HostStore} (is : tabled store = true) : ∃ t, store = .Table t := by
-  cases store <;> first | exact ⟨_, rfl⟩ | cases is
-
 /-- What no call changes in the store: the stage indices and its form. -/
-def layout (store : scalar.HostStore) : List stage_index.HostStageSlot × Bool := (indices store, tabled store)
+def layout (store : scalar.HostStore) : List stage_index.HostStageSlot × Form := (indices store, tabled store)
 
 theorem layout_indices {a b : scalar.HostStore} (same : layout a = layout b) : indices a = indices b :=
   congrArg Prod.fst same
@@ -112,7 +119,7 @@ abbrev reindex (old : Option stage_index.HostStageSlot) : Option stage_index.Hos
 
 /-- The layout after a call at host `slot`. The form of the store stays. -/
 abbrev relaid (store : scalar.HostStore) (slot : Nat) (mark : Option stage_index.HostStageSlot) :
-    List stage_index.HostStageSlot × Bool := (reindexed store slot mark, tabled store)
+    List stage_index.HostStageSlot × Form := (reindexed store slot mark, tabled store)
 
 theorem reindexed_at (store : scalar.HostStore) (slot : Nat) (mark : Option stage_index.HostStageSlot) :
     (reindexed store slot mark)[slot]? = reindex (indices store)[slot]? mark := by
@@ -179,7 +186,7 @@ theorem entered {store : scalar.HostStore} {slot : Usize} {s : image.HostState}
     · rename_i h
       cases same run
       have h := zero h
-      constructor <;> simp [states, indices, tabled, h]
+      constructor <;> simp [states, indices, tabled, swiftTables, h]
     · simp at run
   | Table t =>
     simp only [scalar.HostStore.entry_mut] at run
@@ -199,7 +206,7 @@ theorem entered {store : scalar.HostStore} {slot : Usize} {s : image.HostState}
     · rename_i h
       cases same run
       have h := zero h
-      constructor <;> simp [states, indices, tabled, h]
+      constructor <;> simp [states, indices, tabled, swiftTables, h]
     · simp at run
   | TableSwift t =>
     simp only [scalar.HostStore.entry_mut, scalar.HostStore.swift_entry_mut] at run

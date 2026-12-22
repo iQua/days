@@ -79,34 +79,6 @@ theorem remoteEnvelopesFromStore_map_event
           simp only [List.map_cons]
           rw [hfrom.2.1, ih hfrom.2.2.2.2.2]
 
-/-- Every constructed envelope carries the exact source-side child owner. -/
-theorem ownedEnvelopeReference_eq_ownedChildReference
-    (image : SimulationImage State)
-    (source : NodeId)
-    (store : List PacketStoreEntry)
-    {events : List Event}
-    {envelopes : List RemoteEnvelope}
-    (hfrom :
-      RemoteEnvelopesFromStore image source store events envelopes)
-    {envelope : RemoteEnvelope}
-    (henvelope : envelope ∈ envelopes) :
-    ownedEnvelopeReference envelope =
-      ownedEnvelopeEventReference image source envelope.event := by
-  induction events generalizing envelopes with
-  | nil =>
-      cases envelopes <;> simp_all [RemoteEnvelopesFromStore]
-  | cons event events ih =>
-      cases envelopes with
-      | nil =>
-          simp [RemoteEnvelopesFromStore] at hfrom
-      | cons head tail =>
-          simp only [RemoteEnvelopesFromStore] at hfrom
-          simp only [List.mem_cons] at henvelope
-          rcases henvelope with rfl | htail
-          · unfold ownedEnvelopeReference ownedEnvelopeEventReference
-            rw [hfrom.1, hfrom.2.2.2.2.1, PacketIdentity.identity_toDescriptor]
-          · exact ih hfrom.2.2.2.2.2 htail
-
 /-- Pointwise equality on a node list lifts through outbox flattening. -/
 private theorem flatMap_outboxes_eq
     (nodes : List NodeDescriptor)
@@ -182,76 +154,6 @@ theorem flatMap_outbox_update_perm
             (ih htailUnique hsource
               (fun other hmem =>
                 hother other (List.mem_cons_of_mem _ hmem))))
-
-/-- One local step adds precisely its newly constructed envelopes to flattened outboxes. -/
-theorem localRoundStep_flattenedOutboxes_perm
-    (image : SimulationImage State)
-    (transition : TransitionRelation State)
-    (bounds : BoundFamily)
-    (node : NodeDescriptor)
-    (before after : RoundState State)
-    (event : Event)
-    (hunique : UniqueNodeIds image)
-    (hstep :
-      LocalRoundStep image transition bounds node before event after) :
-    ∃ result emittedRemote,
-      transition node event (before.machine.localState node) result ∧
-      RemoteEnvelopesFromStore image node.id
-        (after.machine.packetStore node)
-        (remoteChildren node.id result.children)
-        emittedRemote ∧
-      ((flattenedOutboxes image before) ++ emittedRemote).Perm
-        (flattenedOutboxes image after) := by
-  rcases hstep with
-    ⟨hnode, _, result, htransition, _, _, _, _, _, _, _, _,
-      emittedRemote, hfrom, hsource, hother, _⟩
-  exact ⟨result, emittedRemote, htransition, hfrom,
-    flatMap_outbox_update_perm image.nodes node before.outboxes after.outboxes
-      emittedRemote hunique hnode hsource hother⟩
-
-/--
-Pure machine obtained by virtually exchanging a chosen ordering of all currently buffered
-envelopes.
--/
-def materializeRoundMachine
-    (state : RoundState State)
-    (ordered : List RemoteEnvelope) : MachineState State :=
-  { state.machine with
-    packetStore := fun node =>
-      installRemoteEnvelopesFor node.id ordered
-        (consumeRemoteEnvelopesFor node.id ordered
-          (state.machine.packetStore node))
-    pending :=
-      insertEvents (ordered.map RemoteEnvelope.event)
-        state.machine.pending }
-
-/-- A complete exchange is exactly the corresponding virtual materialization. -/
-theorem completeCanonicalExchange_materializes
-    (image : SimulationImage State)
-    (drained next : RoundState State)
-    (hexchange : CompleteCanonicalExchange image drained next) :
-    ∃ ordered,
-      (flattenedOutboxes image drained).Perm ordered ∧
-      ordered.Pairwise exchangeLT ∧
-      (∀ envelope ∈ ordered, RemoteEnvelope.Coherent image envelope) ∧
-      StrongMachineReplay image next.machine
-        (materializeRoundMachine drained ordered) := by
-  rcases hexchange with
-    ⟨ordered, hperm, hsorted, hcoherent, _, hstores, hpending,
-      hsummary, hobserved, hdepartures, harrivals, hcursors,
-      hallocated, hemissions, _, _⟩
-  refine ⟨ordered, hperm, hsorted, hcoherent, ?_⟩
-  refine ⟨?_, ?_, hsummary, hobserved, hdepartures, harrivals,
-    hpending, hcursors, ?_, ?_⟩
-  · intro node hnode
-    exact (hstores node hnode).1
-  · intro node hnode
-    rw [(hstores node hnode).2]
-    exact ownedStoresEquivalent_refl _
-  · rw [hallocated]
-    exact List.Perm.refl _
-  · rw [hemissions]
-    exact List.Perm.refl _
 
 /-- Pending events plus not-yet-exchanged envelope events at one CPU round state. -/
 def roundEventUniverse

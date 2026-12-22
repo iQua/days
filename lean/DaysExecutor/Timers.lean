@@ -3,7 +3,8 @@ import DaysExecutor.Event
 namespace DaysExecutor
 
 /-- The sender owns a TCP attempt or a permanent RoCE queue-pair token.
-The two use the same timeout queue (executor/src/scalar.rs:1783–1793,5121–5127). -/
+The two use the same timeout queue (`commit` in `executor/src/scalar/tcp.rs`, `supersede` in
+`executor/src/scalar/host.rs`). -/
 inductive TimerToken where
   | tcp (attempt : PayloadId)
   | roce (pacingToken : PayloadId)
@@ -14,21 +15,22 @@ def TimerToken.payload : TimerToken → PayloadId
   | .roce token => token
 
 /-- The host is implicit in the sender state. The queue owner resolves the sequence
-number, which the sender does not store (executor/src/scalar.rs:1209–1243). -/
+number, which the sender does not store (`SupersededTimer` in `executor/src/scalar.rs`). -/
 structure ArmedTimer where
   token : TimerToken
   deadlineNs : Nat
   deriving DecidableEq, Repr
 
 /-- A TCP re-arm may name a new attempt. A RoCE re-arm retains its pacing token
-(executor/src/scalar.rs:7143–7163,7210–7222,5003–5015,5268–5296). -/
+(`prepare` in `executor/src/scalar/tcp.rs`, `timers` in `executor/src/scalar/qp.rs`). -/
 def TimerToken.canRearm : TimerToken → TimerToken → Bool
   | .tcp _, .tcp _ => true
   | .roce old, .roce next => old == next
   | _, _ => false
 
 /-- Matching includes the key range as well as the event fields. An unrelated timeout
-or pacing tick on the same token is ineligible (executor/src/scalar.rs:1221–1268). -/
+or pacing tick on the same token is ineligible (`SupersededTimer::key_bounds` and
+`SupersededTimer::matches` in `executor/src/scalar.rs`). -/
 def ArmedTimer.carries (timer : ArmedTimer) (host : NodeId) (event : Event) : Prop :=
   event.target = host ∧ event.key.originNode = host ∧
     event.kind = .retransmissionTimeout ∧
@@ -42,7 +44,7 @@ instance (timer : ArmedTimer) (host : NodeId) (event : Event) :
 
 /-- The first match in the canonical future list owns this identity. A successful
 dispatch must find its requested timer. Imported duplicates behind it remain schedulable
-(executor/src/scalar.rs:163–169,1245–1268). -/
+(`remove_superseded_timer` in `executor/src/scalar.rs`). -/
 def cancelledTimer (parent : Event) (request : Option ArmedTimer)
     (pending : List Event) : Option Event :=
   request.bind fun timer =>
@@ -50,7 +52,8 @@ def cancelledTimer (parent : Event) (request : Option ArmedTimer)
 
 /-- Queue owners pop the processed event, retire a superseded timeout, then insert
 children. The lookup can use the original queue because feedback is never a timeout
-(executor/src/scalar.rs:946–964, safe_horizon.rs:454–461, cpu.rs:1158–1164). -/
+(`drive` in `executor/src/scalar.rs`, `drain_lp_inner` in `executor/src/safe_horizon.rs`,
+`drain_with_mode` in `executor/src/cpu.rs`). -/
 def eraseDispatched (parent : Event) (cancelled : Option Event)
     (pending : List Event) : List Event :=
   match cancelled with

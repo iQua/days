@@ -66,6 +66,12 @@ variable {image : SimulationImage (family R)} {replies : Replies R} {h : model.T
   {req : Option scalar.SupersededTimer} {r : TransitionResult (family R) n.kind}
   {input : RoleState (family R) n.kind}
 
+/-- A larger protocol has the call too, if it has the plans of this event. -/
+theorem Answers.widen {replies' : Replies R} (into : ∀ {k input plan timer}, replies k input a plan timer → replies' k input a plan timer)
+    (call : Answers image replies h n a mark input seq rows req r) : Answers image replies' h n a mark input seq rows req r := by
+  obtain ⟨⟨p, q, busy, marks, from', to', plan, timer, call⟩, effect⟩ := call
+  exact ⟨⟨p, q, busy, marks, from', to', plan, timer, { call with does := into call.does }⟩, effect⟩
+
 /-- The states around the call. -/
 theorem Answered.around {s : MachineState (family R)} {p q busy marks from' to' plan timer}
     (call : Answered image replies h n a mark (s.localState n) seq rows req r p q busy marks from' to'

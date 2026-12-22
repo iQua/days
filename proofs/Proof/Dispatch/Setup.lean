@@ -1,6 +1,7 @@
 import Proof.Dispatch.Launch
 import Proof.Dispatch.Mapped
 import Proof.Dispatch.Routed
+import Proof.Dispatch.SwiftRoutes
 import Proof.Dispatch.StartPorts
 
 /-! # One run of the shipped driver, ready for its arms
@@ -56,21 +57,24 @@ theorem Launch.values : l.setting.values = valuesAt l.SPRAY l.fits l.im l.x l.lo
 
 theorem Launch.listed : HostArm.Listed l.setting.image l.setting.values.identity := runImage_listed
 
-/-- What this theorem needs of the driver, of the tables of routes and links, and of the
-    paths of sprayed packets. -/
+/-- What the theorem needs of the driver and of the tables of routes and links. -/
 structure Driven (r : Setting HeapT M A Y) (t : Tables r.d r.image) : Prop where
   nodes : r.d.nodes = r.net.nodes.deref
   stop : r.d.stop = r.net.stop_time_ns
   valid : Nonempty (Validated r.d r.net.initial_events.deref)
-  /-- The driver uses the shipped dispatcher, with the flags of the run and without Swift. -/
-  ops : r.d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch r.HPCC r.SPRAY false
+  /-- The driver uses the shipped dispatcher, with the flags of the run, and with Swift on or off. -/
+  ops : ∃ SWIFT, r.d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch r.HPCC r.SPRAY SWIFT
   tabled : Wiring.Tabled r.d r.image r.net t
-  decoded : Wiring.Decoded r.image r.net (pathsOf r.values.chosen)
-  choices : Decodes r.SPRAY r.net r.x₀
   marks : r.c.marks = r.values.marks
 
+/-- `Driven`, with what is proved about the paths of sprayed packets (`Launch.decoding`): each is a path of the
+    fabric, and the first state has the paths of the packets on their way. -/
+structure Decoding (r : Setting HeapT M A Y) (t : Tables r.d r.image) : Prop extends Driven r t where
+  decoded : Wiring.Decoded r.image r.net (pathsOf r.values.chosen)
+  choices : Decodes r.SPRAY r.net r.x₀
+
 variable {t : Tables l.setting.d l.setting.image}
-  (p : Passed l.im (pathsOf l.setting.values.chosen)) (start : Starts l.im mode l.x) (o : Driven l.setting t)
+  (p : Passed l.im (pathsOf l.setting.values.chosen)) (start : Starts l.im mode l.x) (o : Decoding l.setting t)
 
 include p start o in
 /-- The image of the run is well formed. -/
@@ -85,8 +89,12 @@ theorem Passed.formed : StaticImageWellFormed l.setting.image ∧ InitialEventsR
 include p start o in
 /-- **`Machine` of the run.** -/
 theorem Passed.machine : Machine l.setting where
-  enters := Into.enters o.ops
-  takes := Into.takes o.ops
+  enters := by
+    obtain ⟨SWIFT, ops⟩ := o.ops
+    cases SWIFT with
+    | false => exact ⟨_, Into.enters ops⟩
+    | true => exact ⟨_, Into.enters_swift ops⟩
+  takes := o.ops.elim fun _ ops => Into.takes ops
   nodes := o.tabled.nodes
   stop := congrArg UScalar.val o.stop
   static := (p.formed start o).1
@@ -145,7 +153,7 @@ theorem Passed.accepted {via : Wiring.Choices} (p : Passed l.im via) (start : St
 
 /-- **`Mapped` of the run.** `placed` is the validator's check that each sender is at the
     source of its flow. -/
-theorem Driven.mapped (o : Driven l.setting t)
+theorem Decoding.mapped (o : Decoding l.setting t)
     (placed : ∀ n ∈ l.im.nodes.val, n.kind = .Host → ∀ h, l.im.host_states.val[n.state_slot.val]? = some h →
       ∀ g ∈ h.generators.val, ∃ f ∈ l.im.flows.val, f.id = g.flow ∧ f.source = n.id) : Mapped l.setting t where
   tabled := o.tabled

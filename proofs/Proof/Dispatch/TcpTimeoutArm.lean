@@ -7,7 +7,7 @@ import Proof.Dispatch.Split
 /-! # The arm of a TCP timeout
 
 `tcp_timeouts` proves the arm of `HostRetransmissionTimeout` on the shipped handler
-for a TCP timer, stale or due, in runs without spraying and without HPCC. The payload of
+for a TCP timer, stale or due, with and without per-packet spraying. The payload of
 a TCP timer is a data packet, which may have left the host or the store. So the
 dispatcher sends every timer without a queue pair's token to TCP
 (`dispatched_tcp`). -/
@@ -21,14 +21,14 @@ open TcpTimeout (Moved Ready moved timeouts timeouts_unique)
 variable {sentBits : SentBits}
 
 /-- The rows of one call, in D1i's form. -/
-theorem _root_.DispatchProof.TcpTimeout.Moved.seats {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : Raw} {t : scalar.HostTables}
+theorem _root_.DispatchProof.TcpTimeout.Moved.seats {SPRAY : Bool} {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : Raw} {t : scalar.HostTables}
     {h h2 : RustTime.image.HostState} {ps : List RustTime.image.PacketDescriptor} {plan : Plan Kept} {blank out : Children}
-    (M : Moved sentBits x y node a t h h2 ps plan blank out) (real : Real (hostStorage sentBits) x)
-    (table : x.hosts = .Table t) (hostAt : t.states.val[node.state_slot.val]? = some h) (mark : Bool) :
+    (M : Moved SPRAY sentBits x y node a t h h2 ps plan blank out) (real : Real (hostStorage sentBits) x)
+    (table : tableOf x.hosts = some t) (hostAt : t.states.val[node.state_slot.val]? = some h) (mark : Bool) :
     Seats sentBits x y node.state_slot.val (row sentBits t.indices.val x.tcp_sent_segments x.image node.state_slot.val h)
       (row sentBits t.indices.val y.tcp_sent_segments y.image node.state_slot.val h2)
       plan.join mark h.next_origin_seq plan.ops.length := by
-  obtain ⟨whole, net, switches, _, _⟩ := M.same
+  obtain ⟨whole, net, switches, _⟩ := M.same
   obtain ⟨busy, departed, _⟩ := M.port
   obtain ⟨rows, batch, wires, _⟩ := M.sent
   have count : h2.next_origin_seq.val = h.next_origin_seq.val + plan.ops.length := by
@@ -42,7 +42,7 @@ theorem _root_.DispatchProof.TcpTimeout.Moved.seats {x y : Rust} {node : RustTim
       absent := fun p mem => ?_, enter := fun p mem => ?_, kept := fun p old e' now => ?_ }
   · have here : (hosts sentBits x)[node.state_slot.val]? =
         some (row sentBits t.indices.val x.tcp_sent_segments x.image node.state_slot.val h) := by
-      simp only [hosts, List.getElem?_mapIdx, table, states, indices, hostAt, Option.map_some]
+      simp only [hosts, List.getElem?_mapIdx, table_states table, table_indices table, hostAt, Option.map_some]
     exact here
   · change y.switch_states.val.mapIdx _ = x.switch_states.val.mapIdx _
     rw [switches, M.tables.1, M.tables.2, net]
@@ -99,16 +99,16 @@ theorem OneSender.still {net : RustTime.image.SimulationImage} {x : Rust} (one :
 /-- **What the timeout needs of the state**, from what the run says of it. -/
 theorem ready_of {net : RustTime.image.SimulationImage} {x : Rust} {node : RustTime.image.NodeDescriptor} {a : Raw}
     {t : scalar.HostTables} {h : RustTime.image.HostState} (one : OneSender net) (still : Still net x)
-    (table : x.hosts = .Table t) (hostAt : t.states.val[node.state_slot.val]? = some h)
+    (table : tableOf x.hosts = some t) (hostAt : t.states.val[node.state_slot.val]? = some h)
     (declared : node.id.val < x.image.nodes.val.length)
     (unused : ∀ id, id % x.image.nodes.val.length = node.id.val → h.next_payload_seq.val ≤ id / x.image.nodes.val.length →
       recordIn (HostArm.recordsOf h.pfc) id = none) : Ready x node a t h := by
-  have eq : HostArm.states x.hosts = t.states.val := by rw [table]; rfl
+  have eq : HostArm.states x.hosts = t.states.val := table_states table
   have here : (HostArm.states x.hosts)[node.state_slot.val]? = some h := eq ▸ hostAt
   refine ⟨fun g mem s kind => ((TcpCounts.counted_tcp kind).mp (at_host still.counted here g mem)).1.valid, declared,
     fun position q g k atP finds atQ => ?_, fun g mem j h' other apart g' mem' flow => ?_, unused⟩
   · obtain ⟨i, index, first⟩ := finds
-    have index : (HostArm.indices x.hosts)[node.state_slot.val]? = some i := by rw [table]; exact index
+    have index : (HostArm.indices x.hosts)[node.state_slot.val]? = some i := by rw [table_indices table]; exact index
     have flow := found_flow still here index first atQ
     exact UScalar.eq_of_val_eq (one.still still here here atQ atP flow).2
   · obtain ⟨p, _, atP⟩ := List.getElem_of_mem mem
@@ -116,11 +116,11 @@ theorem ready_of {net : RustTime.image.SimulationImage} {x : Rust} {node : RustT
     exact apart (one.still still (eq ▸ other) here (List.getElem?_eq_some_iff.mpr ⟨_, atQ⟩)
       (List.getElem?_eq_some_iff.mpr ⟨_, atP⟩) flow).1
 
-/-- **The arm of a TCP timeout**, in runs without spraying and without HPCC. `tcp`
+/-- **The arm of a TCP timeout**, with and without spraying. `tcp`
     says that the dispatcher sends the timer to the TCP handler. `one` and `small` are
-    facts about the image. `starts` says that the data of a flow
+    facts about the image, and so is `sprayer`: with spraying there is a sprayer. `starts` says that the data of a flow
     starts at the host with the flow's sender. -/
-theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
+theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
     {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
@@ -132,15 +132,16 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
       a.kind = .RetransmissionTimeout → Real (hostStorage sentBits) x →
       d.ops.dispatch_into x n .HostRetransmissionTimeout a old = ok (.Ok (), y, out) →
       ∃ blank, blank.val = [] ∧
-        scalar.host.timeout.TransitionState.host_tcp_timeout false x n a blank = ok (.Ok (), y, out))
-    (tabled : ∀ {x s}, reached x s → ∃ t, x.hosts = .Table t)
+        scalar.host.timeout.TransitionState.host_tcp_timeout SPRAY x n a blank = ok (.Ok (), y, out))
+    (sprayer : Sprayer SPRAY net)
+    (tabled : ∀ {x s}, reached x s → ∃ t, tableOf x.hosts = some t)
     (one : OneSender net) (small : ∀ m ∈ image.nodes, m.id < image.nodes.length)
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
       (HostArm.states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → f.kind = .data →
       TcpTimeout.sends h f.flow = true → m.id ∈ course p)
     (sized : ∀ t, Edges.Fits net t → fits t)
-    (run : InRun d image (reads false net fits payloads) course fix .HostRetransmissionTimeout
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRetransmissionTimeout
       (Queues image timeouts) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (SwitchArm.Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
@@ -151,7 +152,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
   subst this
   have there := sync.valid.2.2.2.2.2.2.2.2.2
   have real : Real (hostStorage sentBits) x := sync.valid.2.2.1
-  have called : Call d image fix.marks (reads (H := Kept) false net fits payloads).timers x shown before n
+  have called : Call d image fix.marks (reads (H := Kept) SPRAY net fits payloads).timers x shown before n
       .HostRetransmissionTimeout a old children := ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
   have stays := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) there called
   have told := run.marked there called
@@ -176,17 +177,16 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
   obtain ⟨h, hostAt⟩ : ∃ h, t.states.val[n.state_slot.val]? = some h := by
     have fits := sync.valid.2.1 _ mem
     have size : ((hostStorage sentBits).rows x .host).length = t.states.val.length := by
-      refine List.length_mapIdx.trans ?_
-      rw [table]; rfl
+      exact List.length_mapIdx.trans (congrArg List.length (table_states table))
     exact ⟨_, List.getElem?_eq_getElem (size ▸ fits)⟩
-  have stateAt : (HostArm.states x.hosts)[n.state_slot.val]? = some h := by rw [table]; exact hostAt
+  have stateAt : (HostArm.states x.hosts)[n.state_slot.val]? = some h := by rw [table_states table]; exact hostAt
   have still := run.still there
   have lengths : x.image.nodes.val.length = image.nodes.length := by rw [still.image]; exact nodes
   -- A queued packet with an id of this host is older than its counter.
   have rowAt : ((hostStorage sentBits).rows x .host)[n.state_slot.val]? =
       some (row sentBits t.indices.val x.tcp_sent_segments x.image n.state_slot.val h) := by
     change (hosts sentBits x)[n.state_slot.val]? = _
-    simp only [hosts, List.getElem?_mapIdx, table, states, indices, hostAt, Option.map_some]
+    simp only [hosts, List.getElem?_mapIdx, table_states table, table_indices table, hostAt, Option.map_some]
   have here := input read rowAt
   have older : ∀ p ∈ h.queue.contents, p.val % x.image.nodes.val.length = n.id.val →
       p.val / x.image.nodes.val.length < h.next_payload_seq.val := by
@@ -203,7 +203,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
       recordIn (HostArm.recordsOf h.pfc) id = none := by
     intro p home low
     rw [lengths] at home low
-    have fresh : ¬Below image (reads (H := Kept) false net fits payloads).counter before p := by
+    have fresh : ¬Below image (reads (H := Kept) SPRAY net fits payloads).counter before p := by
       intro below
       have := below _ mem ((owner.trans (congrArg (·.val) own).symm).trans home.symm)
       rw [here] at this
@@ -218,9 +218,9 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
       (by rw [lengths, congrArg (·.val) own, ← owner]; exact small _ mem) unused) (still.counted.row rowHere) sorted older ran
   have seats := M.seats real table hostAt (fix.marks a)
   obtain ⟨rows, batch, wires, sent⟩ := M.sent
-  obtain ⟨_, netY, switches, timers, sprayY⟩ := M.same
+  obtain ⟨_, netY, switches, timers⟩ := M.same
   have news : plan.join.fresh ++ plan.join.later = ps.map (·.id.val) := by rw [M.join]; simp
-  have unissued : ∀ q ∈ ps, ¬Below image (reads (H := Kept) false net fits payloads).counter before q.id.val := by
+  have unissued : ∀ q ∈ ps, ¬Below image (reads (H := Kept) SPRAY net fits payloads).counter before q.id.val := by
     intro q inside below
     obtain ⟨l, r, _⟩ := M.numbered q inside
     rw [lengths] at l r
@@ -228,7 +228,9 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
     rw [here] at this
     have this : q.id.val / image.nodes.length < h.next_payload_seq.val := this
     omega
-  have stored : ∀ q ∈ ps, (reads (H := Kept) false net fits payloads).identity shown q.id.val = some (factsOf q) :=
+  -- A new id has no choice yet, so each new packet gets its path here.
+  have drawn := (sprayer.steers still).injected M.injects (fun q inside => run.unnoted there _ (.inl (unissued q inside))) M.distinct
+  have stored : ∀ q ∈ ps, (reads (H := Kept) SPRAY net fits payloads).identity shown q.id.val = some (factsOf q) :=
     fun q inside => by
       change (packets shown q.id.val).map _ = _
       rw [show packets shown q.id.val = _ from M.enters q inside]; rfl
@@ -238,7 +240,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner (by rw [shape, kindA]; rfl) ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) ?stays ?arrives ?order
     grows (by rw [news]; exact M.distinct) ?counted (by rw [M.join]) ?brought ?own ?again ?starts ?heads ?home ?onward (run.booked there) (run.carried there)
-    empty batch wires (by rw [here]; exact M.does) M.wake M.rest M.waiting timers still (KeepsPaths.of netY sprayY) (fun _ now => .inl (noted_same (.of netY sprayY) still.choosing now)) M.renewed M.flag M.form (.logs still one.single stateAt M.logs) ?shows ?fit ?laters
+    empty batch wires (by rw [here]; exact M.does) M.wake M.rest M.waiting timers still drawn.adds (fun p now => (drawn.noted p now).imp_right fun inside => ?noted) M.renewed M.flag M.form (.logs still one.single stateAt M.logs) ?shows ?fit ?laters
     ?queued ?records stays
   case apart =>
     refine ⟨fun p old => .inl ?_, fun p f old at' gone => .inl ⟨f, ?_, gone⟩⟩
@@ -246,6 +248,9 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
       exact congrArg (Option.map resident) (M.kept p old)
     · rw [news] at old
       exact (M.kept p old).symm.trans at'
+  case noted =>
+    rw [M.join]
+    exact M.order.mem_iff.mpr (List.mem_append_right _ inside)
   case event => rw [silent]; intro on; cases on
   case stays => rw [M.join]; simp
   case arrives => rw [M.join]; simp
@@ -305,13 +310,11 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
   case queued =>
     intro p inside
     rw [M.join] at inside
-    obtain ⟨q, drawn, rfl⟩ := List.mem_map.mp (by simpa [Join.own] using inside : p ∈ ps.map (·.id.val))
-    have at' : packets shown q.id.val = _ := M.enters q drawn
+    obtain ⟨q, isNew, rfl⟩ := List.mem_map.mp (by simpa [Join.own] using inside : p ∈ ps.map (·.id.val))
+    have at' : packets shown q.id.val = _ := M.enters q isNew
     refine ⟨⟨_, at', ?_⟩, ?_⟩
-    · simp [Facts.travels, factsOf, (M.data q drawn).2.1, PacketKind.deliveryLane]
-    · unfold chosenPath decodes
-      rw [at']
-      simp [Result.match.ok]
+    · simp [Facts.travels, factsOf, (M.data q isNew).2.1, PacketKind.deliveryLane]
+    · exact drawn.chosen netY isNew List.not_mem_nil at'
   case records =>
     intro m _ p
     left
@@ -389,9 +392,9 @@ abbrev Timeout (image : SimulationImage (family (Role Kept))) : Body (family (Ro
 
 /-- **The arm of `HostRetransmissionTimeout` for RoCE and TCP together**, on the
     shipped dispatcher: Go-back-N, selective repeat, HPCC and TCP, in any mix that the
-    validator accepts (`apart`). Runs with Swift or spraying are in `token_timeouts` and
-    `swift_timeouts`, without TCP. -/
-theorem host_timeouts {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A Y : Type} {d : Driver A Rust Y}
+    validator accepts (`apart`). With spraying the segment that is sent again gets
+    a new path. Runs with Swift are in `swift_host_timeouts`. -/
+theorem host_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
     {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
@@ -399,35 +402,36 @@ theorem host_timeouts {image : SimulationImage (family (Role Kept))} {HPCC : Boo
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
     (nodes : net.nodes.val.length = image.nodes.length)
     (routes : Routes d .HostRetransmissionTimeout
-      (scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout HPCC false))
+      (scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout HPCC SPRAY))
     (tokens : ∀ {x s} {a : Raw}, reached x s → project fix.marks a ∈ s.pending → a.kind = .RetransmissionTimeout →
       Ticks image a → ∃ e, packets x a.payload.val = some e ∧ Token HPCC e.descriptor.kind)
     (apart : HPCC = true → net.host_states.val.any (·.roce_selective.isSome) = false)
     (listed : Listed image fix.identity)
     (spares : ∀ {net flow pfc sel position g a new}, anyQp net flow pfc sel position g a (some new) →
       g.flow = flow → Counted sel g → Spares sel g new)
-    (tabled : ∀ {x s}, reached x s → ∃ t, x.hosts = .Table t)
+    (sprayer : Sprayer SPRAY net)
+    (tabled : ∀ {x s}, reached x s → ∃ t, tableOf x.hosts = some t)
     (one : OneSender net) (small : ∀ m ∈ image.nodes, m.id < image.nodes.length)
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
       (states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → f.kind = .data →
       TcpTimeout.sends h f.flow = true → m.id ∈ course p)
     (sized : ∀ t, Edges.Fits net t → fits t)
-    (run : InRun d image (reads false net fits payloads) course fix .HostRetransmissionTimeout (Timeout image) reached)
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRetransmissionTimeout (Timeout image) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Timeout image) fix.marks .HostRetransmissionTimeout := by
   refine Arm.split ?_ ?_
-  · refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real ran => ?_) listed spares
-      (run.only fun on call => .inl ⟨on, call⟩) (buf.only _) held rest'
+  · refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real _ ran => ?_) listed spares
+      (run.only fun _ _ on call => .inl ⟨on, call⟩) (buf.only _) held rest'
     obtain ⟨on, ran⟩ := Driver.only_ran ran
     obtain ⟨blank, empty, ran⟩ := routes ran
     obtain ⟨e, stored, token⟩ := tokens there live.1 due on
     obtain ⟨z, same, ran⟩ := dispatched real stored token (run.still there).plain (fun hpcc => (run.still there).flag.trans (apart hpcc)) ran
     exact ⟨blank, z, empty, ⟨e, stored, by rcases token with kind | ⟨_, kind⟩ <;> simp [kind, kindOf, Deferred]⟩, same, ran⟩
-  · refine tcp_timeouts owned ids oracle distinct nodes (fun {x _ _ _ a _ _} there _ _ real ran => ?_) tabled one small filled
-      starts sized (run.only fun off call => .inr ⟨off, call⟩) (buf.only _) held rest'
+  · refine tcp_timeouts owned ids oracle distinct nodes (fun {x _ _ _ a _ _} there _ _ real ran => ?_) sprayer tabled one small filled
+      starts sized (run.only fun _ _ off call => .inr ⟨off, call⟩) (buf.only _) held rest'
     obtain ⟨off, ran⟩ := Driver.only_ran ran
     obtain ⟨blank, empty, ran⟩ := routes ran
     refine ⟨blank, empty, dispatched_tcp real (HPCC := HPCC) (fun e stored token => off ?_) ran⟩

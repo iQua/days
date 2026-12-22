@@ -219,7 +219,7 @@ variable {H M A : Type} {c : Containers H M A} {s popped : Queue H M}
 /-- A plain port call needs no separate release, acquisition, next owner,
     timer, wire, or channel premise to run the queue transition. -/
 theorem tick (oracle : DescriptorOracleWellFormed image)
-    (check : Check c s image.stopTimeNs cut true) (setup : Configured c s)
+    (check : Check c s image.stopTimeNs cut true)
     (pop : Pop c s a popped)
     (call : Called image (Fired image) c.marks before a b f)
     (room : (dispatchResidue f.parent f.result.supersededTimer before.pending).length +
@@ -227,7 +227,7 @@ theorem tick (oracle : DescriptorOracleWellFormed image)
     Dispatch c image (Fired image) cut s before a popped b f := by
   have tr := call.transition
   rw [← call.input] at tr
-  exact ⟨check, setup, pop, call, effects oracle tr before, room⟩
+  exact ⟨check, pop, call, effects oracle tr before, room⟩
 
 /-- An empty FIFO clears the wake flag and emits nothing. The wake
     payload need not designate an extant queued packet. -/
@@ -244,7 +244,7 @@ theorem idle {p : Raw} (member : n ∈ image.nodes) (host : n.kind = .host)
     No handler return certificate or post-state property is assumed. -/
 theorem invoke {h} {seq : U64} {rows : List Recorded} (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image)
     (initial : Represents c image s before)
-    (check : Check c s image.stopTimeNs cut true) (setup : Configured c s)
+    (check : Check c s image.stopTimeNs cut true)
     (pop : Pop c s a popped)
     (cursor : seq.val = before.nextOriginSeq n.id)
     (op : Fired image h n a (c.marks a) (before.localState n) seq rows none r)
@@ -271,7 +271,7 @@ theorem invoke {h} {seq : U64} {rows : List Recorded} (ids : UniqueNodeIds image
   have length : b.output.val.length = rows.length := by
     obtain ⟨_, _, emitted⟩ := batch_result call.returned.batch
     rw [emitted, call.returned.empty, List.nil_append, List.length_map]
-  have turn := tick oracle check setup pop call (by rw [length]; exact room)
+  have turn := tick oracle check pop call (by rw [length]; exact room)
   obtain ⟨step, mid, final, retire, drain, after⟩ := dispatch (laws ids oracle) initial turn
   change mid = popped at retire
   subst mid

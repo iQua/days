@@ -317,16 +317,6 @@ theorem RunSummary.add_left_comm (first second third : RunSummary) :
   rw [RunSummary.add_assoc, RunSummary.add_comm second third,
     ← RunSummary.add_assoc]
 
-theorem foldl_runSummary_add_eq_of_perm
-    {left right : List RunSummary}
-    (hperm : List.Perm left right)
-    (initial : RunSummary) :
-    left.foldl RunSummary.add initial =
-      right.foldl RunSummary.add initial := by
-  apply hperm.foldl_eq'
-  intro first _ second _ current
-  exact RunSummary.add_left_comm current first second
-
 set_option linter.unusedSimpArgs false in
 private theorem installDescriptor_commutes_of_distinct_id
     (left right : PacketDescriptor)
@@ -639,66 +629,5 @@ theorem foldl_insertArrival_batches_commute
         (insertArrival head initial)]
       rw [foldl_insertArrival_commutes_with_one head right
         (hkeys head List.mem_cons_self)]
-
-theorem foldl_insertDeparture_eq_of_perm
-    {left right : List RecordedDeparture}
-    (hperm : List.Perm left right)
-    (hkeys :
-      ∀ first ∈ left, ∀ second ∈ left,
-        first ≠ second → first.eventKey ≠ second.eventKey)
-    (initial : List RecordedDeparture) :
-    left.foldl
-        (fun current record => insertDeparture record current)
-        initial =
-      right.foldl
-        (fun current record => insertDeparture record current)
-        initial := by
-  apply hperm.foldl_eq'
-  intro first hfirst second hsecond current
-  by_cases heq : first = second
-  · subst second
-    rfl
-  · exact (insertDeparture_commutes_of_key_ne first second
-      (hkeys first hfirst second hsecond heq) current).symm
-
-theorem foldl_insertArrival_eq_of_perm
-    {left right : List RecordedArrival}
-    (hperm : List.Perm left right)
-    (hkeys :
-      ∀ first ∈ left, ∀ second ∈ left,
-        first ≠ second → first.eventKey ≠ second.eventKey)
-    (initial : List RecordedArrival) :
-    left.foldl
-        (fun current record => insertArrival record current)
-        initial =
-      right.foldl
-        (fun current record => insertArrival record current)
-        initial := by
-  apply hperm.foldl_eq'
-  intro first hfirst second hsecond current
-  by_cases heq : first = second
-  · subst second
-    rfl
-  · exact (insertArrival_commutes_of_key_ne first second
-      (hkeys first hfirst second hsecond heq) current).symm
-
-theorem foldl_eq_of_perm_of_commute
-    {f : β → α → β}
-    {left right : List α}
-    (hperm : List.Perm left right)
-    (hcommute :
-      ∀ first ∈ left, ∀ second ∈ left, ∀ current,
-        f (f current first) second = f (f current second) first)
-    (initial : β) :
-    left.foldl f initial = right.foldl f initial :=
-  hperm.foldl_eq' hcommute initial
-
-theorem perm_swap_adjacent
-    (beforePart afterPart : List α)
-    (left right : α) :
-    List.Perm
-      (beforePart ++ left :: right :: afterPart)
-      (beforePart ++ right :: left :: afterPart) := by
-  exact (List.Perm.swap left right afterPart).symm.append_left beforePart
 
 end DaysExecutor

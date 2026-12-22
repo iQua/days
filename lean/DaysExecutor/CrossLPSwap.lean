@@ -2,20 +2,6 @@ import DaysExecutor.ScalarMaterialization
 
 namespace DaysExecutor
 
-/-- A generated key is allocated by the materialized step that emitted it. -/
-theorem child_key_mem_allocated_after
-    (node : NodeDescriptor)
-    (children : List Event)
-    (before after : MachineState State)
-    (hallocates :
-      AllocatesChildrenInOrder node children before after)
-    {child : Event}
-    (hchild : child ∈ children) :
-    child.key ∈ after.allocatedKeys := by
-  rw [hallocates.2.2.2.1]
-  exact List.mem_append_right _
-    (List.mem_map.mpr ⟨child, hchild, rfl⟩)
-
 /-- A different LP can neither retire a local carrier nor manufacture one.
 Indeed every inserted child names the other LP as its origin. -/
 theorem cancelledTimer_eq_of_other_step
@@ -215,37 +201,6 @@ theorem cross_lp_co_pending_steps_replay
       (by rw [hleftStateAfterRight]; exact hleftWire)
   exact ⟨afterRight, afterRightLeft, hrightStep,
     hleftMaterialized.1, hleftMaterialized.2⟩
-
-/--
-The key-inverted replay used by canonical sorting is the co-pending replay specialization: strict
-child-key advance proves that the smaller second event was already pending.
--/
-theorem inverted_cross_lp_steps_replay
-    (image : SimulationImage State)
-    (transition : TransitionRelation State)
-    (hunique : UniqueNodeIds image)
-    (horacle : DescriptorOracleWellFormed image)
-    (hgenerated : GeneratedEventsRoleCorrect image transition)
-    (hdescriptors : TransitionDescriptorEffectsCoherent image transition)
-    (hadvance : ChildrenAdvanceParent transition)
-    (before afterLeft afterLeftRight : MachineState State)
-    (left right : Event)
-    (hbefore : MachineWellFormed image before)
-    (hleft :
-      AvailableEventStep image transition left before afterLeft)
-    (hright :
-      AvailableEventStep image transition right afterLeft afterLeftRight)
-    (htarget : left.target ≠ right.target)
-    (hkey : right.key < left.key) :
-    ∃ afterRight afterRightLeft,
-      AvailableEventStep image transition right before afterRight ∧
-      AvailableEventStep image transition left afterRight afterRightLeft ∧
-      MachineWellFormed image afterRightLeft := by
-  apply cross_lp_co_pending_steps_replay image transition hunique horacle
-    hgenerated hdescriptors before afterLeft afterLeftRight left right
-    hbefore hleft hright htarget
-  exact right_mem_before_of_inverted_steps image transition hadvance
-    left right before afterLeft afterLeftRight hleft hright hkey
 
 /--
 The co-pending cross-LP replay has the same complete owner-preserving result. Public equality is a

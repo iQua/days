@@ -257,6 +257,16 @@ theorem identified_iff {reads : Reads S X T V W} {x : X} {log : List (Visit H M 
       first reads.identity x log p = some t ∧ (reads.identity x p = some t ∨ reads.fits t) := by
   simp [identified, Option.filter_eq_some_iff]
 
+/-- **The choice for `p`, if the state `z` can occur in the run**: it keeps the invariant, and `p` is the
+    packet that the run fixed. So a fixed choice is one of the image's fabric. -/
+noncomputable def fixedChoice (reads : Reads S X T V W) (x : X) (log : List (Visit H M X)) (z : X) (p : Nat) : Option W :=
+  open Classical in if reads.still z ∧ reads.identity z p = identified reads x log p then reads.chosen z p else none
+
+theorem fixedChoice_iff {reads : Reads S X T V W} {x z : X} {log : List (Visit H M X)} {p : Nat} {w : W} :
+    fixedChoice reads x log z p = some w ↔
+      (reads.still z ∧ reads.identity z p = identified reads x log p) ∧ reads.chosen z p = some w := by
+  unfold fixedChoice; split <;> simp_all
+
 /-- **The values of one run**, read from its log. -/
 noncomputable def valuesOf (reads : Reads S X T V W) (image : SimulationImage S) (x : X) (events : List Raw)
     (log : List (Visit H M X)) : Fixed T V W where
@@ -265,7 +275,7 @@ noncomputable def valuesOf (reads : Reads S X T V W) (image : SimulationImage S)
     let m := (image.nodes.find? fun m => m.kind = k ∧ m.stateSlot = i).getD ⟨0, k, i⟩
     pick (Leaving m p) (reads.mark · p) x events log
   identity := identified reads x log
-  chosen := first reads.chosen x log
+  chosen := first (fixedChoice reads x log) x log
   carried p id :=
     let m := (image.nodes.find? fun m => m.id = id).getD ⟨id, .host, 0⟩
     pick (Coming m p) (reads.record · m p) x events log
@@ -302,7 +312,7 @@ structure Stage (c : Containers H M A) (d : Driver A X Y) (image : SimulationIma
   /-- A stored packet is one of the image, or it fits. -/
   fits : ∀ p t, reads.identity x p = some t → reads.identity x₀ p = some t ∧ reads.given t ∨ reads.fits t
   known : ∀ p t, reads.identity x p = some t → first reads.identity x₀ log p = some t
-  chosen : ∀ p w, reads.chosen x p = some w → first reads.chosen x₀ log p = some w
+  chosen : ∀ p w, reads.chosen x p = some w → first (fixedChoice reads x₀ log) x₀ log p = some w
   initial : ∀ e ∈ events, key e.key ∈ s.allocatedKeys
   booked : Booked image reads.counter s
   waits : ∀ m ∈ image.nodes, ∀ p ∈ (s.localState m).serviceQueue,
@@ -373,7 +383,7 @@ theorem Stage.found (stage : Stage c d image clear reads course x₀ events log 
       guard pop select invoke observe take retire insert tail =>
     rw [stop] at guard
     have storage := memory _ List.mem_cons_self
-    obtain ⟨_, live, _⟩ := selected c storage.pull start.model start.size guard pop
+    obtain ⟨_, live, _⟩ := selected c start.model start.size guard pop
     obtain rfl := project_injective (least_unique start.machine.1 call.least live)
     obtain ⟨member, owner, _, branch⟩ := dispatch_target select
     have same : descriptor n = descriptor n' :=
@@ -536,7 +546,7 @@ theorem Stage.released (stage : Stage c d image clear reads course x₀ events l
     TimerUpdateValid image (descriptor n) (project c.marks a) (s.localState (descriptor n)) r s.pending := by
   obtain ⟨done, rest, q, popped, mid, after', y', last, final, _, guard, pop,
     ⟨requests, taken, retire, _⟩, _, rep, storage, _⟩ := stage.found reuse nodes stop ids call
-  obtain ⟨head, _, _, view, good, _⟩ := selected c storage.pull rep.model rep.size guard pop
+  obtain ⟨head, _, _, view, good, _⟩ := selected c rep.model rep.size guard pop
   have pending := DispatchProof.released c ⟨_, view, good⟩ (head ▸ rep.machine.1) request
     (feedback_only update) (retire.one (taken.trans pushed))
   rw [← head] at pending
@@ -574,10 +584,10 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
     have empty : blank.val = [] := ret.empty
     rw [written, empty, List.nil_append, batch]
   have removed : Retire c popped b.request mid := retire.one (taken.trans pushed)
-  have effects := called.effects protocol rep guard storage.pull pop removed
+  have effects := called.effects protocol rep guard pop removed
   have tick : Dispatch c image body d.cut q s a popped b f :=
-    ⟨guard, storage.pull, pop, called, effects,
-      publication_space rep guard storage.pull pop called effects removed (by
+    ⟨guard, pop, called, effects,
+      publication_space rep guard pop called effects removed (by
         change ∀ layout, c.store.view c.marks mid layout → _ + output.val.length ≤ _
         rw [written]; exact storage.fits)⟩
   have insert : Drain c mid b.output.val after' := by change Drain c mid output.val after'; rw [written]; exact insert
@@ -679,12 +689,18 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
     · obtain ⟨z, inside, is⟩ := waited m declared p (away m eq ▸ waits)
       exact ⟨z, (states z).mpr (.inl inside), is⟩
   · intro p w now
+    have here' : reads.identity y p ≠ none := reads.stored (by simp [now])
+    obtain ⟨t, held⟩ := Option.ne_none_iff_exists'.mp here'
+    have settles : fixedChoice reads x₀ log y p = some w := fixedChoice_iff.mpr
+      ⟨⟨stores.still, held.trans (identified_iff.mpr ⟨known p t held, (fits p t held).imp_left (·.1)⟩).symm⟩, now⟩
+    have read' : ∀ z u, fixedChoice reads x₀ log z p = some u → reads.chosen z p = some u := fun _ _ is => (fixedChoice_iff.mp is).2
+    generalize fixedChoice reads x₀ log = read at settles read' ⊢
     rw [split]
-    by_cases some' : ∃ z ∈ x₀ :: done.map Visit.shown, reads.chosen z p ≠ none
+    by_cases some' : ∃ z ∈ x₀ :: done.map Visit.shown, read z p ≠ none
     · refine first_same some' fun z inside u was => ?_
-      exact Option.some.inj ((chose' z inside p u was (reads.stored (by simp [now]))).symm.trans now)
+      exact Option.some.inj ((chose' z inside p u (read' z u was) here').symm.trans now)
     · exact first_new (v := ⟨q, mid, y, a, out⟩)
-        (fun z inside => by_contra fun is => some' ⟨z, inside, is⟩) now
+        (fun z inside => by_contra fun is => some' ⟨z, inside, is⟩) settles
   · intro m declared p waits
     by_cases eq : m = descriptor n
     · subst eq
@@ -889,12 +905,16 @@ theorem Stage.start (reuse : Reuses d reads.timers clear) {q last : Queue H M} {
     by simpa using gone, by simp +contextual,
       fun m mem p queued => ⟨x, by simp, (waits m mem p queued).2⟩⟩, still, below, opening,
     fun p t held => .inl ⟨held, given p t held⟩,
-    known, fun p w held => by simp [first, held], ?_, booked, fun m mem p queued => ?_, ?_,
+    known, fun p w held => ?_, ?_, booked, fun m mem p queued => ?_, ?_,
     ?_, ?_, fun b mem => begins b (initial b mem), fun _ _ loaded _ _ => loaded, fun m declared p some' =>
       ⟨(blank m declared p some').1, fun b mem => (blank m declared p some').2 b (initial b mem)⟩,
     fun b mem => valid b (initial b mem), fun b mem kind _ => arrived b (initial b mem) kind,
     fun p on => ⟨(noted p on).1, fun b mem => (noted p on).2 b (initial b mem)⟩⟩
   · rwa [reuse.idle empty]
+  · obtain ⟨t, is⟩ := Option.ne_none_iff_exists'.mp (reads.stored (x := x) (p := p) (by simp [held]))
+    have settles : fixedChoice reads x log x p = some w :=
+      fixedChoice_iff.mpr ⟨⟨still, is.trans (identified_iff.mpr ⟨known p t is, .inl is⟩).symm⟩, held⟩
+    simp [first, settles]
   · intro e mem
     rw [init.2.2.2.2.2.2.1, ← same, List.map_map]
     exact List.mem_map.mpr ⟨e, mem, rfl⟩

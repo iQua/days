@@ -4,12 +4,15 @@ import DaysExecutor.TimerWitness
 namespace DaysExecutor
 
 /-!
-Supported-abstraction obligations for the Days mechanism vocabulary.
+Facts of the model about the mechanisms of Days: where their events stand in the canonical order,
+which role handles them, and how a packet carries a mark or a control frame.
 
-These statements intentionally cover only facts represented by the frozen executor model: canonical
-event placement, role support, packet mark/control typing, and conservative conflict coverage. The
-concrete DRR/WRR counters, RED average/counter, rate credit, and PFC pause-eligibility state are not
-modelled here; no concrete transition-refinement claim is made here.
+The state of a mechanism is private to its handler, so this library does not define the DRR and WRR
+counters, the ECN ramp, the credit of a rate source or the paused priorities of PFC. The shipped
+Rust handlers are proved in `proofs/Proof/`: `RoundRobin` (DRR and WRR), `Queue` (tail drop and
+the ECN ramp), `Source` (rate sources) and `Pfc`. `first_run` and `first_swift_run` in
+`proofs/Proof/Dispatch/` prove that a run of the shipped Scalar engine is an execution of this model
+with these handlers. They leave out per-packet spraying together with HPCC or Swift.
 -/
 
 @[simp] theorem markEcn_is_marked (packet : PacketDescriptor) :
@@ -55,26 +58,6 @@ theorem pacingTimer_structural_obligations :
       roleSupports .host .pacingTimer ∧
       ¬ roleSupports .switch .pacingTimer := by
   exact ⟨rfl, rfl, trivial, id⟩
-
-/-- DRR arrival, service start, and completion stay in one conservative queue conflict class. -/
-theorem drr_queueMutationConflictCoverage :
-    fifoQueueConflictClass .remoteArrival = fifoQueueConflictClass .txReady ∧
-      fifoQueueConflictClass .txReady = fifoQueueConflictClass .txComplete := by
-  exact ⟨rfl, rfl⟩
-
-/-- WRR arrival, service start and completion share a queue conflict class. -/
-theorem wrr_queueMutationConflictCoverage :
-    fifoQueueConflictClass .remoteArrival = fifoQueueConflictClass .txReady ∧
-      fifoQueueConflictClass .txReady = fifoQueueConflictClass .txComplete := by
-  exact ⟨rfl, rfl⟩
-
-/-- RED/ECN enqueue mutation conflicts with service selection at the same queue LP. -/
-theorem dropMark_enqueue_conflicts_with_serviceStart :
-    fifoQueueConflictClass .remoteArrival = fifoQueueConflictClass .txReady := rfl
-
-/-- A PFC pause/resume arrival conflicts with service eligibility at the gated egress LP. -/
-theorem pfc_pauseArrival_conflicts_with_serviceStart :
-    fifoQueueConflictClass .remoteArrival = fifoQueueConflictClass .txReady := rfl
 
 namespace DeliveryProbe
 
@@ -126,7 +109,7 @@ theorem sibling_reverse_control :
   decide
 
 /-- Notify flows may share a host pair, but Rust counts every direct channel on that pair,
-even service on a different link (`executor/src/validate.rs:6329–6354`). -/
+even service on a different link (`search` in `executor/src/validate/channel.rs`). -/
 theorem notify_pair_uses_exactly_one_lane :
     let direct : RemoteChannel := ⟨0, 1, 4, .remoteArrival, 1, .service⟩
     let pair := { image with links := ⟨4, 0, 1, 8_000_000_000, 0⟩ :: image.links }
@@ -171,7 +154,8 @@ theorem notify_without_service :
   unfold sender
   decide
 
-/-- RESUME precedes the selected packet's service pair (`scalar.rs:5906–5931`).
+/-- RESUME precedes the selected packet's service pair (`publish` in
+`executor/src/scalar/pfc/egress.rs`).
 The ready token names packet 10 while packet 5 is the selected packet. -/
 theorem resume_with_service :
     let r := result .switch [resume, completion, arrival] [] [⟨3, ready.key, 5, true⟩]
@@ -185,7 +169,8 @@ private def rekey (e : Event) (seq : Nat) : Event :=
 
 /-- All three orders allocate contiguous keys and the PFC payload matching its
 own sequence. Only RESUME, completion, arrival uses the switch's actual order
-(executor/src/scalar.rs:5906–5931,6066–6103,6865–6894). -/
+(`publish` in `executor/src/scalar/pfc/egress.rs`, `deliver` in
+`executor/src/scalar/pfc/threshold.rs`). -/
 theorem resume_order :
     let ordered := result .switch [resume, completion, arrival] [] [⟨3, ready.key, 5, true⟩]
     let late := { ordered with children := [rekey completion 24, rekey arrival 25,
@@ -202,8 +187,9 @@ theorem resume_order :
   refine ⟨?_, ?_, ?_, by decide⟩ <;>
     simp [ChildrenUseOriginSequence, result, rekey, resume, completion, arrival]
 
-/-- PAUSE precedes the optional local wakeup (executor/src/scalar.rs:3247–3262).
-StageNotify precedes a released compute timer (2284–2304,2591–2604). -/
+/-- PAUSE precedes the optional local wakeup (`publish` in
+`executor/src/scalar/pfc/egress.rs`). StageNotify precedes a released compute timer
+(`host_notify_timer` in `executor/src/scalar/host.rs`). -/
 theorem control_before_local_successor :
     let wake : Event := ⟨⟨5000, 2, 3, 10⟩, 3, .txReady, 5, false⟩
     let compute : Event := ⟨⟨2401, 1, 0, 19⟩, 0, .pacingTimer, 15, false⟩
@@ -228,7 +214,7 @@ theorem control_before_local_successor :
 /-- The imported key 22 fits below cursor 24. Payload 123 belongs to switch 3
 at sequence 24, so the same cursor fails. Raising it or using the old ID 113
 restores the reservation. A pin at a different LP reserves its ID too
-(executor/src/validate.rs:643–659,8659–8681). -/
+(`owned` and `origin` in `executor/src/validate/pfc/reserve.rs`). -/
 theorem imported_payload_reservation :
     let imported := fun p =>
       let prior : Event := ⟨⟨12127, 0, 3, 22⟩, 2, .remoteArrival, p, false⟩

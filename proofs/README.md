@@ -948,6 +948,7 @@ results = [
   `crate` and `roots`, as in [Queue](Proof/Queue/group.toml).
 - List the modules that transitively import every proof in the group.
   List each published theorem once by its full Lean name in `results`.
+  `groups.py generate` refuses a name that no source under `Proof/` declares.
 - Put ignored Rust integration tests in `tests/` and new standalone Lean
   adapters alongside the tests. Each `test` selects a Cargo test target.
   Use `lib` for an exact ignored unit test as in [Shortest](Proof/Shortest/group.toml).
@@ -963,6 +964,12 @@ before scanning and building. For interactive Lean work, run
 `./proofs/extract.sh` and `(cd proofs && python3 -I groups.py generate)`
 before building to generate the extraction and registration files.
 Run `python3 -I proofs/test_groups.py` to test registration in isolation.
+
+Two steps run in parallel. `extract.sh` translates Time in the background
+while it extracts the other groups. After the build, `check.sh` runs the
+axiom audit, the witness checks and the kernel replay side by side, waits
+for all three and prints their logs one after the other. It names each part
+that failed and then fails itself.
 
 ## Reproduce
 

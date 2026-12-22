@@ -79,81 +79,92 @@ theorem initial_roles : InitialEventsRoleCorrect network := by
   unfold InitialEventsRoleCorrect
   decide
 
-private def emptySmall : Small L L := { heap := [], timers := [] }
-private def one : Small L L := { heap := [parent], timers := [] }
-private def two : Small L L := { heap := [parent, Sample.rawRemote 0], timers := [] }
+def initialEvents : Slice Raw :=
+  Slice.from [parent, Sample.rawRemote 0, deadline] (by scalar_tac)
 
-private abbrev loadList := loader api.marks
-
-private theorem load_step {a : Raw} {xs : L} {seen : List EventKey} {s next : Small L L}
-    {final : Queue L L}
-    (fresh : key a.key ∉ seen)
-    (insert : fel.ScalarFutureEvents.insert_with store.heap store.map allocate
-      (.Small s) a () = ok (.Ok (), .Small next))
-    (rest : scalar.load_events_loop loadList.next loadList.fresh loadList.put xs
-      (key a.key :: seen) (.Small next) = ok (.Ok (), final)) :
-    scalar.load_events_loop loadList.next loadList.fresh loadList.put (a :: xs)
-      seen (.Small s) = ok (.Ok (), final) := by
-  rw [scalar.load_events_loop.eq_def]
-  have read : loadList.next.call_mut (a :: xs) () = ok (some a, xs) := rfl
-  have check : loadList.fresh.call_mut seen a.key = ok (true, key a.key :: seen) := by
-    change ok (decide (key a.key ∉ seen), _) = _
-    rw [decide_eq_true fresh]
-  have put : loadList.put.call_mut (.Small s) a = ok (.Ok (), .Small next) := insert
-  simp only [read, bind_ok, uncurry, check, ↓reduceIte, put,
-    core.result.Result.Insts.CoreOpsTry.branch]
+private theorem load_step {a : Raw} {read next : Usize} {set set' : KeySet} {s s' q : Queue L L}
+    (guard : read < Slice.len initialEvents) (get : Slice.index_usize initialEvents read = ok a)
+    (check : RustTime.alloc.collections.btree.set.BTreeSet.insert
+      alloc.alloc.Global.Insts.CoreAllocAllocatorClone event.EventKey.Insts.CoreCmpOrd set a.key =
+        ok (true, set'))
+    (insert : fel.ScalarFutureEvents.insert_with store.heap store.map allocate s a () = ok (.Ok (), s'))
+    (step : read + 1#usize = ok next)
+    (rest : fel.ScalarFutureEvents.load_loop store.heap store.map allocate initialEvents () set' s'
+      next = ok (.Ok q)) :
+    fel.ScalarFutureEvents.load_loop store.heap store.map allocate initialEvents () set s read =
+      ok (.Ok q) := by
+  rw [fel.ScalarFutureEvents.load_loop.eq_def]
+  simp only [guard, ↓reduceIte, get, bind_ok, check, uncurry, insert,
+    core.result.Result.Insts.CoreOpsTry.branch, step]
   exact rest
 
-private theorem loaded :
-    scalar.load_events loadList.next loadList.fresh loadList.put
-      [parent, Sample.rawRemote 0, deadline] [] (.Small emptySmall) =
-      ok (.Ok (), queue parent) := by
-  unfold scalar.load_events
-  refine load_step (next := one) (by decide) ?_ ?_
-  · rw [fel.ScalarFutureEvents.insert_with, needs_promotion store api.marks emptySmall parent
+/-- The extracted loader on the three events of the image. -/
+private theorem loaded : fel.ScalarFutureEvents.load api.store.heap api.store.map
+    Lists.copy api.alloc initialEvents api.env = ok (.Ok (queue parent)) := by
+  have len : (Slice.len initialEvents).val = 3 := rfl
+  have at' (i : Usize) (h : i.val < 3) : Slice.index_usize initialEvents i =
+      ok ([parent, Sample.rawRemote 0, deadline][i.val]) := by
+    obtain ⟨_, get, rfl⟩ := Protocols.success (Slice.index_usize_spec initialEvents i h)
+    exact get
+  have inside0 : (0#usize : Usize).val < 3 := by decide
+  have inside1 : (1#usize : Usize).val < 3 := by decide
+  have inside2 : (2#usize : Usize).val < 3 := by decide
+  have up (a b : Usize) (h : b.val = a.val + 1) (small : b.val ≤ 3) : a + 1#usize = ok b := by
+    obtain ⟨out, run, val⟩ := Protocols.success
+      (Usize.add_spec (x := a) (y := 1#usize) (by simp; scalar_tac))
+    rw [run, (Aeneas.Std.UScalar.eq_equiv out b).mpr (by simpa [h] using val)]
+  have few : ¬ Slice.len initialEvents > fel.RADIX_PROMOTION_THRESHOLD := by
+    rw [gt_iff_lt, Aeneas.Std.UScalar.lt_equiv, len, FelProof.threshold]; decide
+  have start : fel.ScalarFutureEvents.sized store.heap store.map allocate
+      (Slice.len initialEvents) () = ok (.Small {heap := [], timers := []}) := by
+    simp only [fel.ScalarFutureEvents.sized, few, ↓reduceIte, fel.FutureEvents.with_capacity]
+    simp [store, heap, timers]
+  have fresh {t : KeySet} {ks : List EventKey} (a : Raw) (held : (seenKeys t).Perm ks)
+      (new : key a.key ∉ ks) : ∃ t', RustTime.alloc.collections.btree.set.BTreeSet.insert
+        alloc.alloc.Global.Insts.CoreAllocAllocatorClone event.EventKey.Insts.CoreCmpOrd t a.key =
+          ok (true, t') ∧ (seenKeys t').Perm (key a.key :: ks) := by
+    obtain ⟨t', run, more⟩ := key_insert t a.key
+    have out : key a.key ∉ seenKeys t := fun mem => new (held.subset mem)
+    exact ⟨t', by simpa [out] using run, (more out).trans (held.cons _)⟩
+  obtain ⟨t₁, one, held₁⟩ := fresh (t := ⟨[]⟩) (ks := []) parent (.refl _) List.not_mem_nil
+  obtain ⟨t₂, two, held₂⟩ := fresh (Sample.rawRemote 0) held₁ (by decide)
+  obtain ⟨t₃, three, _⟩ := fresh deadline held₂ (by decide)
+  change fel.ScalarFutureEvents.load store.heap store.map Lists.copy allocate initialEvents () = _
+  simp only [fel.ScalarFutureEvents.load,
+    RustTime.alloc.collections.btree.set.BTreeSetTGlobal.new, bind_ok, start]
+  refine load_step (a := parent) (s' := .Small {heap := [parent], timers := []}) (next := 1#usize)
+    ((Aeneas.Std.UScalar.lt_equiv ..).mpr (len ▸ inside0)) (at' 0#usize inside0) one ?_
+    (up 0#usize 1#usize rfl (by decide)) ?_
+  · rw [fel.ScalarFutureEvents.insert_with, needs_promotion store api.marks ⟨[], []⟩ parent
       (by change 0 ≤ Usize.max; scalar_tac), bind_ok]
     have test : kind parent.kind ≠ .retransmissionTimeout := by decide
-    simp [needsPromotion, Store.small, store, emptySmall, one, fel.FutureEvents.insert,
-      Live.timeout, test, heap]
+    simp [needsPromotion, Store.small, store, fel.FutureEvents.insert, Live.timeout, test, heap]
     rfl
-  refine load_step (next := two) (by decide) ?_ ?_
-  · rw [fel.ScalarFutureEvents.insert_with, needs_promotion store api.marks one
+  refine load_step (a := Sample.rawRemote 0)
+    (s' := .Small {heap := [parent, Sample.rawRemote 0], timers := []}) (next := 2#usize)
+    ((Aeneas.Std.UScalar.lt_equiv ..).mpr (len ▸ inside1)) (at' 1#usize inside1) two ?_
+    (up 1#usize 2#usize rfl (by decide)) ?_
+  · rw [fel.ScalarFutureEvents.insert_with, needs_promotion store api.marks ⟨[parent], []⟩
       (Sample.rawRemote 0) (by change 1 ≤ Usize.max; scalar_tac), bind_ok]
     have test : kind (Sample.rawRemote 0).kind ≠ .retransmissionTimeout := by decide
-    simp [needsPromotion, Store.small, store, one, two, fel.FutureEvents.insert,
-      Live.timeout, test, heap]
+    simp [needsPromotion, Store.small, store, fel.FutureEvents.insert, Live.timeout, test, heap]
     rfl
-  refine load_step (next := {two with timers := [deadline]}) (by decide) ?_ ?_
-  · rw [fel.ScalarFutureEvents.insert_with, needs_promotion store api.marks two deadline
-      (by change 2 ≤ Usize.max; scalar_tac), bind_ok]
+  refine load_step (a := deadline) (s' := queue parent) (next := 3#usize)
+    ((Aeneas.Std.UScalar.lt_equiv ..).mpr (len ▸ inside2)) (at' 2#usize inside2) three ?_
+    (up 2#usize 3#usize rfl (by decide)) ?_
+  · rw [fel.ScalarFutureEvents.insert_with, needs_promotion store api.marks
+      ⟨[parent, Sample.rawRemote 0], []⟩ deadline (by change 2 ≤ Usize.max; scalar_tac), bind_ok]
     have test : kind deadline.kind = .retransmissionTimeout := by decide
-    simp [needsPromotion, Store.small, store, two, fel.FutureEvents.insert,
-      Live.timeout, test, timers]
+    simp [needsPromotion, Store.small, store, fel.FutureEvents.insert, Live.timeout, test, timers]
     rfl
-  rw [scalar.load_events_loop.eq_def]
-  have done : loadList.next.call_mut [] () = ok (none, []) := rfl
-  simp only [done, uncurry, bind_ok]
-  rfl
+  rw [fel.ScalarFutureEvents.load_loop.eq_def, ite_eq_right (by
+    rw [Aeneas.Std.UScalar.lt_equiv, len]; decide)]
 
 def startup : Startup api network (queue parent) where
-  I := L
-  F := List EventKey
-  Q := Queue L L
-  B := Unit
-  loader := loadList
-  it := [parent, Sample.rawRemote 0, deadline]
-  seen := []
-  emptyQueue := .Small emptySmall
-  loaded := queue parent
-  events := Slice.from [parent, Sample.rawRemote 0, deadline] (by scalar_tac)
-  input := rfl
+  events := initialEvents
   same := rfl
-  view := by
-    change empty 3 = store.small api.marks emptySmall
-    simp [empty, Store.small, store, emptySmall]
-  blank := rfl
+  copy := Lists.copy
   load := loaded
-  queue := rfl
 
 theorem startup_rep : InitialMachine network firstState ∧
     Represents api network (queue parent) firstState :=

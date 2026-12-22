@@ -204,11 +204,11 @@ theorem follows {bits : SentBits} {c : Caches} {net : SimulationImage (family (R
 
 /-! ## All positions -/
 
-/-- The validator takes two events of one packet for one transmission only on the packet's way
-    (`same_transmission_siblings`). -/
+/-- The validator takes a completion of the image and another event of its packet for one transmission only on
+    the packet's way (`same_transmission_siblings`). -/
 def Siblings {T : Type} (im : Image) (via : Wiring.Choices) (siblings : core.ops.function.Fn T (Raw × Raw) Bool)
     (s : T) : Prop :=
-  ∀ a b : Raw, siblings.call s (a, b) = ok true → ∃ q ∈ im.initial_packets.val, q.id = a.payload ∧
+  ∀ a ∈ im.initial_events.val, a.kind = .TxComplete → ∀ b : Raw, siblings.call s (a, b) = ok true → ∃ q ∈ im.initial_packets.val, q.id = a.payload ∧
     ∃ path terminal, Way im (via q.id) q path terminal ∧
       validate.placement.one_transmission im.links.deref path terminal a b = ok true
 
@@ -232,7 +232,7 @@ theorem Stands.positions {T0 T1 : Type} {segment : core.ops.function.Fn T0 event
   refine ⟨serving, served, completes_once places, arrives_ahead places ?_ distinct,
     stands.home follows outside served, stands.enters follows lanes, stands.known, made⟩
   intro a ma kind b both
-  obtain ⟨q, mem, id, path, terminal, way, sent⟩ := pairs a b both
+  obtain ⟨q, mem, id, path, terminal, way, sent⟩ := pairs a ma kind b both
   have some' : path.val ≠ [] := by
     obtain ⟨step, run⟩ := Placed.transmission_leaves sent
     exact leaving_some run

@@ -22,8 +22,8 @@ structure MachineState (State : StateFamily) where
   emissions : List (Event × Event)
 
 /--
-Canonical insertion into an `EventKey`-ordered future-event list, modeling Rust's `BTreeMap`
-insertion at `executor/src/scalar.rs:352-355`.
+Canonical insertion into an `EventKey`-ordered future-event list. Rust keeps the pending events in
+`ScalarFutureEvents` (`executor/src/fel.rs`), whose pops follow the same order.
 -/
 def insertEvent (event : Event) : List Event → List Event
   | [] => [event]
@@ -34,29 +34,31 @@ def insertEvent (event : Event) : List Event → List Event
         head :: insertEvent event tail
 
 /--
-Canonical insertion of deterministic child emissions, modeling the scalar child loop at
-`executor/src/scalar.rs:351-356`.
+Canonical insertion of deterministic child emissions, modeling `insert_children` in
+`executor/src/scalar.rs`.
 -/
 def insertEvents (children pending : List Event) : List Event :=
   children.foldl (fun queue child => insertEvent child queue) pending
 
 /--
-Canonical pending-event normalization used for initial images and comparison, corresponding to the
-ordered scalar queue built at `executor/src/scalar.rs:1714-1723`.
+Canonical pending-event normalization used for initial images and comparison, corresponding to
+the order in which Scalar's queue of pending events is read out
+(`ScalarFutureEvents::into_sorted_vec` in `executor/src/fel.rs`).
 -/
 def canonicalizeEvents (events : List Event) : List Event :=
   insertEvents events []
 
 /--
-Generated child keys are fresh relative to the remaining future-event list, matching the duplicate
-diagnostic at `executor/src/scalar.rs:352-355`.
+Generated child keys are fresh relative to the remaining future-event list. Rust reports a
+duplicate key at the latest when it pops or reads out the queue (`pop_heads` and
+`into_sorted_vec` in `executor/src/fel.rs`).
 -/
 def FreshEventKeys (children existing : List Event) : Prop :=
   ∀ child ∈ children, ∀ pending ∈ existing, child.key ≠ pending.key
 
 /--
 Payload ordering used only to normalize descriptor-valued public result fields after Rust forgets
-resident counts at `executor/src/scalar.rs:577-590`.
+resident counts (`resumable_packets` in `executor/src/scalar.rs`).
 -/
 def descriptorLE (left right : PacketDescriptor) : Prop :=
   left.id ≤ right.id
@@ -68,8 +70,9 @@ instance (left right : PacketDescriptor) : Decidable (descriptorLE left right) :
 
 /--
 The first observation supplies the packet identity. Later observations OR in the CE bit
-(`executor/src/scalar.rs:7341–7347`, `executor/src/cpu.rs:4428–4441`). Coherence below
-excludes conflicting identities, which CPU result assembly rejects.
+(`observe` in `executor/src/scalar/record.rs`, `install_local_result` in
+`executor/src/cpu.rs`). Coherence below excludes conflicting identities, which CPU result
+assembly rejects.
 -/
 def installDescriptor (descriptor : PacketDescriptor) : List PacketDescriptor → List PacketDescriptor
   | [] => [descriptor]
@@ -106,9 +109,9 @@ def DescriptorStoreCoherent
 
 /--
 Acquire one exact owner, inserting its immutable descriptor entry when necessary. Rust creates
-pending-event and envelope owners at `executor/src/cpu.rs:649-667`; queue and in-service owners
-are established by the corresponding handler state transition in
-`executor/src/scalar.rs:869-892,999-1015,1105-1138,1473-1511`.
+pending-event and envelope owners in `drain_with_mode` in `executor/src/cpu.rs`; queue and
+in-service owners are established by the corresponding handler state transition in
+`executor/src/scalar/host.rs` and `executor/src/scalar/switch.rs`.
 -/
 def acquireOwnedReference
     (reference : OwnedPacketReference) : List PacketStoreEntry → List PacketStoreEntry
@@ -158,191 +161,6 @@ theorem ownedStoresEquivalent_refl (store : List PacketStoreEntry) :
   | cons head tail ih =>
       exact .cons ⟨rfl, List.Perm.refl _⟩ ih
 
-/--
-Two acquisitions for the same immutable descriptor commute modulo owner-list permutation. This is
-the owned lift of the round-9 increment commutation lemma.
--/
-theorem acquireOwnedReference_commutes
-    (left right : OwnedPacketReference)
-    (hdescriptor : left.descriptor = right.descriptor)
-    (store : List PacketStoreEntry) :
-    OwnedStoresEquivalent
-      (acquireOwnedReference left (acquireOwnedReference right store))
-      (acquireOwnedReference right (acquireOwnedReference left store)) := by
-  rcases left with ⟨descriptor, leftOwner⟩
-  rcases right with ⟨rightDescriptor, rightOwner⟩
-  simp only at hdescriptor
-  subst rightDescriptor
-  induction store with
-  | nil =>
-      simp only [acquireOwnedReference]
-      apply OwnedStoresEquivalent.cons
-      · exact ⟨rfl, List.Perm.swap rightOwner leftOwner []⟩
-      · exact .nil
-  | cons head tail ih =>
-      by_cases hhead : descriptor.id = head.descriptor.id
-      · simp only [acquireOwnedReference, hhead, ↓reduceIte]
-        apply OwnedStoresEquivalent.cons
-        · exact
-            ⟨rfl, List.Perm.swap rightOwner leftOwner head.owners⟩
-        · exact ownedStoresEquivalent_refl tail
-      · by_cases hle : identityLE descriptor head.descriptor
-        · simp only [acquireOwnedReference, hhead, hle, ↓reduceIte]
-          apply OwnedStoresEquivalent.cons
-          · exact ⟨rfl, List.Perm.swap rightOwner leftOwner []⟩
-          · exact ownedStoresEquivalent_refl (head :: tail)
-        · simp only [acquireOwnedReference, hhead, hle, ↓reduceIte]
-          apply OwnedStoresEquivalent.cons
-          · exact ⟨rfl, List.Perm.refl _⟩
-          · exact ih
-
-/-- Acquisitions of distinct payloads commute as exact canonical-store updates. -/
-theorem acquireOwnedReference_commutes_of_distinct_payload
-    (left right : OwnedPacketReference)
-    (hne : left.descriptor.id ≠ right.descriptor.id)
-    (store : List PacketStoreEntry) :
-    acquireOwnedReference left (acquireOwnedReference right store) =
-      acquireOwnedReference right (acquireOwnedReference left store) := by
-  rcases Nat.lt_trichotomy left.descriptor.id right.descriptor.id with hlt | heq | hgt
-  · have hne' : right.descriptor.id ≠ left.descriptor.id := Nat.ne_of_gt hlt
-    have hle : left.descriptor.id ≤ right.descriptor.id := Nat.le_of_lt hlt
-    have hnle : ¬ right.descriptor.id ≤ left.descriptor.id := Nat.not_le_of_gt hlt
-    induction store with
-    | nil =>
-        simp [acquireOwnedReference, identityLE, hne, hne', hle, hnle]
-    | cons head tail ih =>
-        rcases Nat.lt_trichotomy left.descriptor.id head.descriptor.id with hlh | hlh | hlh
-        <;> rcases Nat.lt_trichotomy right.descriptor.id head.descriptor.id with hrh | hrh | hrh
-        <;> simp_all! +arith [acquireOwnedReference, identityLE,
-          Nat.ne_of_lt, Nat.ne_of_gt, Nat.le_of_lt, Nat.not_le_of_gt]
-        <;> omega
-  · exact False.elim (hne heq)
-  · have hne' : right.descriptor.id ≠ left.descriptor.id := Nat.ne_of_lt hgt
-    have hle : right.descriptor.id ≤ left.descriptor.id := Nat.le_of_lt hgt
-    have hnle : ¬ left.descriptor.id ≤ right.descriptor.id := Nat.not_le_of_gt hgt
-    induction store with
-    | nil =>
-        simp [acquireOwnedReference, identityLE, hne, hne', hle, hnle]
-    | cons head tail ih =>
-        rcases Nat.lt_trichotomy left.descriptor.id head.descriptor.id with hlh | hlh | hlh
-        <;> rcases Nat.lt_trichotomy right.descriptor.id head.descriptor.id with hrh | hrh | hrh
-        <;> simp_all! +arith [acquireOwnedReference, identityLE,
-          Nat.ne_of_lt, Nat.ne_of_gt, Nat.le_of_lt, Nat.not_le_of_gt]
-        <;> omega
-
-/-- Two exact-owner releases commute within one payload's owner multiset. -/
-theorem releaseOwnedOwners_commutes
-    (left right : ReferenceOwner)
-    (owners : List ReferenceOwner) :
-    (owners.erase left).erase right =
-      (owners.erase right).erase left := by
-  exact List.erase_comm left right
-
-/-- Releases of owners belonging to distinct payloads commute as exact store updates. -/
-theorem releaseOwnedReference_commutes_of_distinct_payload
-    (left right : OwnedPacketReference)
-    (hne : left.descriptor.id ≠ right.descriptor.id)
-    (store : List PacketStoreEntry) :
-    releaseOwnedReference left (releaseOwnedReference right store) =
-      releaseOwnedReference right (releaseOwnedReference left store) := by
-  induction store with
-  | nil => rfl
-  | cons head tail ih =>
-      by_cases hl : head.descriptor.id = left.descriptor.id
-      <;> by_cases hr : head.descriptor.id = right.descriptor.id
-      <;> simp_all only [releaseOwnedReference, ↓reduceIte]
-      <;> split <;> simp_all [releaseOwnedReference]
-
-/--
-Acquisition commutes with release of a different owner. Equal owners are deliberately excluded:
-their acquire/release order is sequenced by that owner's lifecycle.
--/
-theorem acquire_releaseOwnedOwners_commutes_of_ne
-    (acquired released : ReferenceOwner)
-    (howner : acquired ≠ released)
-    (owners : List ReferenceOwner) :
-    (acquired :: owners).erase released =
-      acquired :: owners.erase released := by
-  simp [howner]
-
-/--
-The same owner is not commuted: a fresh acquisition followed by that owner's release is exactly
-one lifecycle segment.
--/
-theorem acquire_releaseOwnedOwner_lifecycle
-    (owner : ReferenceOwner)
-    (owners : List ReferenceOwner) :
-    (owner :: owners).erase owner = owners := by
-  exact List.erase_cons_head owner owners
-
-/--
-Releasing two distinct owners of the same payload commutes whenever both owners are present. The
-presence premises rule out the malformed duplicate-payload case where dropping one entry could
-expose a second entry with the same payload.
--/
-theorem releaseOwnedReference_commutes_same_payload
-    (left right : OwnedPacketReference)
-    (hpayload : left.descriptor.id = right.descriptor.id)
-    (howner : left.owner ≠ right.owner)
-    (store : List PacketStoreEntry)
-    (hleft : 0 < ownedReferenceCount left store)
-    (hright : 0 < ownedReferenceCount right store) :
-    releaseOwnedReference left (releaseOwnedReference right store) =
-      releaseOwnedReference right (releaseOwnedReference left store) := by
-  induction store with
-  | nil =>
-      simp [ownedReferenceCount] at hleft
-  | cons head tail ih =>
-      by_cases hl : head.descriptor.id = left.descriptor.id
-      · have hr : head.descriptor.id = right.descriptor.id := hl.trans hpayload
-        have hleftMem : left.owner ∈ head.owners := by
-          apply List.count_pos_iff.mp
-          simpa [ownedReferenceCount, hl] using hleft
-        have hrightMem : right.owner ∈ head.owners := by
-          apply List.count_pos_iff.mp
-          simpa [ownedReferenceCount, hr] using hright
-        have hafterLeft : (head.owners.erase left.owner).isEmpty = false := by
-          apply List.isEmpty_eq_false_iff.mpr
-          intro hempty
-          have hmem : right.owner ∈ head.owners.erase left.owner :=
-            (List.mem_erase_of_ne (Ne.symm howner)).mpr hrightMem
-          rw [hempty] at hmem
-          exact (List.not_mem_nil (a := right.owner)) hmem
-        have hafterRight : (head.owners.erase right.owner).isEmpty = false := by
-          apply List.isEmpty_eq_false_iff.mpr
-          intro hempty
-          have hmem : left.owner ∈ head.owners.erase right.owner :=
-            (List.mem_erase_of_ne howner).mpr hleftMem
-          rw [hempty] at hmem
-          exact (List.not_mem_nil (a := left.owner)) hmem
-        simp only [releaseOwnedReference, hl, hpayload, hafterLeft, hafterRight,
-          Bool.false_eq_true, ↓reduceIte]
-        rw [releaseOwnedOwners_commutes]
-      · have hr : head.descriptor.id ≠ right.descriptor.id := by
-          intro heq
-          exact hl (heq.trans hpayload.symm)
-        simp only [releaseOwnedReference, hl, hr, ↓reduceIte]
-        apply congrArg (head :: ·)
-        apply ih
-        · simpa [ownedReferenceCount, hl] using hleft
-        · simpa [ownedReferenceCount, hr] using hright
-
-/-- Acquiring a payload before all current entries inserts its owner at the store head. -/
-private theorem acquireOwnedReference_before
-    (reference : OwnedPacketReference)
-    (store : List PacketStoreEntry)
-    (hbefore : ∀ entry ∈ store,
-      reference.descriptor.id < entry.descriptor.id) :
-    acquireOwnedReference reference store =
-      { descriptor := reference.descriptor, owners := [reference.owner] } :: store := by
-  cases store with
-  | nil => rfl
-  | cons head tail =>
-      have hlt := hbefore head List.mem_cons_self
-      have hne : reference.descriptor.id ≠ head.descriptor.id := Nat.ne_of_lt hlt
-      have hle : identityLE reference.descriptor head.descriptor := Nat.le_of_lt hlt
-      simp [acquireOwnedReference, hne, hle]
-
 /-- A positive exact-owner count identifies a payload entry in the store. -/
 theorem exists_payload_of_ownedReferenceCount_positive
     (reference : OwnedPacketReference)
@@ -358,81 +176,6 @@ theorem exists_payload_of_ownedReferenceCount_positive
       · rcases ih (by simpa [ownedReferenceCount, hid] using hpositive) with
           ⟨entry, hentry, heq⟩
         exact ⟨entry, List.mem_cons_of_mem _ hentry, heq⟩
-
-/--
-Acquisition commutes with release of a different owner, including the final-owner case where
-release deletes the payload entry and acquisition canonically recreates it.
--/
-theorem acquire_releaseOwnedReference_commutes_of_distinct_owner
-    (acquired released : OwnedPacketReference)
-    (hdescriptor : acquired.descriptor = released.descriptor)
-    (howner : acquired.owner ≠ released.owner)
-    (store : List PacketStoreEntry)
-    (hsorted : DescriptorStoreSorted store)
-    (hdescriptors : ∀ entry ∈ store,
-      entry.descriptor.id = acquired.descriptor.id →
-        entry.descriptor = acquired.descriptor)
-    (hheld : 0 < ownedReferenceCount released store) :
-    releaseOwnedReference released (acquireOwnedReference acquired store) =
-      acquireOwnedReference acquired (releaseOwnedReference released store) := by
-  have hdescriptorId :
-      acquired.descriptor.id = released.descriptor.id :=
-    congrArg PacketIdentity.id hdescriptor
-  induction store with
-  | nil =>
-      simp [ownedReferenceCount] at hheld
-  | cons head tail ih =>
-      have hhead := (List.pairwise_cons.mp hsorted).1
-      have htail := (List.pairwise_cons.mp hsorted).2
-      by_cases hid : head.descriptor.id = acquired.descriptor.id
-      · have hreleasedId : head.descriptor.id = released.descriptor.id :=
-          hid.trans hdescriptorId
-        have hheadDescriptor : head.descriptor = acquired.descriptor :=
-          hdescriptors head List.mem_cons_self hid
-        have hreleasedMem : released.owner ∈ head.owners := by
-          apply List.count_pos_iff.mp
-          simpa [ownedReferenceCount, hreleasedId] using hheld
-        have hremaining :
-            (acquired.owner :: head.owners).erase released.owner =
-              acquired.owner :: head.owners.erase released.owner :=
-          acquire_releaseOwnedOwners_commutes_of_ne _ _ howner _
-        have hnotEmpty :
-            (acquired.owner :: head.owners.erase released.owner).isEmpty = false := by
-          simp
-        have hbefore : ∀ entry ∈ tail,
-            acquired.descriptor.id < entry.descriptor.id := by
-          intro entry hentry
-          simpa [hid] using hhead entry hentry
-        by_cases hempty : (head.owners.erase released.owner).isEmpty = true
-        · have heraseNil : head.owners.erase released.owner = [] :=
-            List.isEmpty_iff.mp hempty
-          have hreinsert := acquireOwnedReference_before acquired tail hbefore
-          simp only [acquireOwnedReference, releaseOwnedReference, hdescriptorId,
-            hheadDescriptor, hremaining, hnotEmpty, hempty,
-            Bool.false_eq_true, ↓reduceIte]
-          simpa [heraseNil] using hreinsert.symm
-        · simp [acquireOwnedReference, releaseOwnedReference, hdescriptorId,
-            hheadDescriptor, hremaining, hnotEmpty, hempty]
-      · have hreleasedNe : head.descriptor.id ≠ released.descriptor.id := by
-          intro heq
-          exact hid (heq.trans hdescriptorId.symm)
-        have htailHeld : 0 < ownedReferenceCount released tail := by
-          simpa [ownedReferenceCount, hreleasedNe] using hheld
-        rcases exists_payload_of_ownedReferenceCount_positive released tail htailHeld with
-          ⟨entry, hentry, hentryId⟩
-        have hlt : head.descriptor.id < acquired.descriptor.id := by
-          simpa [hentryId, hdescriptorId] using hhead entry hentry
-        have hacquiredNe : acquired.descriptor.id ≠ head.descriptor.id := Nat.ne_of_gt hlt
-        have hnle : ¬ identityLE acquired.descriptor head.descriptor :=
-          Nat.not_le_of_gt hlt
-        simp only [acquireOwnedReference, releaseOwnedReference, hreleasedNe,
-          hacquiredNe, hnle, ↓reduceIte]
-        apply congrArg (head :: ·)
-        apply ih
-        · exact htail
-        · intro candidate hcandidate
-          exact hdescriptors candidate (List.mem_cons_of_mem _ hcandidate)
-        · exact htailHeld
 
 /-- Every acquired entry is either the new descriptor or preserves an existing descriptor. -/
 theorem mem_acquireOwnedReference_cases
@@ -722,7 +465,7 @@ theorem canonicalizeDescriptors_marked_iff (ds : List PacketDescriptor) (id : Pa
   simp [hid, and_or_left]
 
 /-- Observations agree with the immutable fields of their packet attempt, independently
-of the CE bit (`executor/src/cpu.rs:4428–4441`). -/
+of the CE bit (`install_local_result` in `executor/src/cpu.rs`). -/
 def DescriptorListCoherent
     (image : SimulationImage State)
     (descriptors : List PacketDescriptor) : Prop :=
@@ -763,7 +506,7 @@ def ownedChildReferenceAtSource
 
 /--
 Only packet-bearing children acquire a local-event or remote-envelope reference.
-The CPU keeps timeouts in its own future list (executor/src/cpu.rs:1158–1165).
+The CPU keeps timeouts in its own future list (`FutureEvents` in `executor/src/fel.rs`).
 -/
 def childPacketReferences (image : SimulationImage State) (source : NodeId)
     (children : List Event) : List OwnedPacketReference :=
@@ -857,7 +600,7 @@ def applyRecordedOutput
 
 /--
 Consecutive lifetime origin-sequence allocation in child-emission order, matching cursor
-consumption at `executor/src/scalar.rs:1236-1297`.
+consumption by `ChildEmission::emit` in `executor/src/scalar/switch.rs`.
 -/
 def ChildrenUseOriginSequence
     (origin : NodeId) : Nat → List Event → Prop
@@ -886,15 +629,15 @@ def AllocatesChildrenInOrder
       after.nextOriginSeq other = before.nextOriginSeq other
 
 /--
-Strictly key-ordered pending queue expected by both Rust executors at
-`executor/src/scalar.rs:341-350` and `executor/src/safe_horizon.rs:170`.
+Strictly key-ordered pending queue expected by both Rust executors (`drive` in
+`executor/src/scalar.rs`, `RoundExecutor` in `executor/src/safe_horizon.rs`).
 -/
 def CanonicalPending (pending : List Event) : Prop :=
   pending.Pairwise (fun left right => left.key < right.key)
 
 /--
-One event is the least currently eligible event, matching the scalar `pop_first` choice at
-`executor/src/scalar.rs:344-350`.
+One event is the least currently eligible event, matching the pop of `drive` in
+`executor/src/scalar.rs`.
 -/
 def IsLeastEligible
     (eligible : Event → Prop)
@@ -905,8 +648,8 @@ def IsLeastEligible
     ∀ other ∈ pending, eligible other → event.key ≤ other.key
 
 /--
-No pending event satisfies the current boundary/cut predicate, matching loop termination at
-`executor/src/scalar.rs:344-347`.
+No pending event satisfies the current boundary/cut predicate, matching loop termination of
+`drive` in `executor/src/scalar.rs`.
 -/
 def NoEligibleEvent (eligible : Event → Prop) (pending : List Event) : Prop :=
   ∀ event ∈ pending, ¬ eligible event
@@ -914,7 +657,7 @@ def NoEligibleEvent (eligible : Event → Prop) (pending : List Event) : Prop :=
 /--
 The processing LP releases only held references, applies acquisitions and holds
 packet-bearing children until local insertion or remote exchange. Retiring a timeout
-changes only its own futures (`executor/src/cpu.rs:1154–1203`).
+changes only its own futures (`drain_with_mode` in `executor/src/cpu.rs`).
 -/
 def AppliesTransitionResult
     (image : SimulationImage State)
@@ -940,8 +683,9 @@ def AppliesTransitionResult
 /--
 Scalar application releases the parent's pending hold if present. Queue and service
 changes use their structural owners. Packet-bearing children acquire their holds
-immediately at the target (`executor/src/scalar.rs:946–964`). The CPU transfers remote
-holds via envelopes at exchange (`executor/src/cpu.rs:1199–1202,5674–5681`).
+immediately at the target (`drive` in `executor/src/scalar.rs`). The CPU transfers remote
+holds via envelopes at exchange (`drain_with_mode` and `merge_envelopes` in
+`executor/src/cpu.rs`).
 -/
 def AppliesScalarTransitionResult
     (image : SimulationImage State)
@@ -970,7 +714,7 @@ def AppliesScalarTransitionResult
 One arbitrary available-event step used to define an explicit candidate reordering; unlike the
 canonical scalar loop, it does not itself impose least-key choice. Child descriptors become
 available in their target LP projections when their events enter the scalar future list
-(`executor/src/scalar.rs:344-356,362-372`).
+(`drive` in `executor/src/scalar.rs`).
 -/
 def AvailableEventStep
     (image : SimulationImage State)
@@ -992,8 +736,8 @@ def AvailableEventStep
         before.emissions ++ (result.children.map fun child => (event, child))
 
 /--
-One canonical least-key-first serial step over the same semantic image, mirroring
-`executor/src/scalar.rs:335-359`.
+One canonical least-key-first serial step over the same semantic image, mirroring one iteration
+of `drive` in `executor/src/scalar.rs`.
 -/
 def CanonicalSerialStep
     (image : SimulationImage State)
@@ -1006,8 +750,8 @@ def CanonicalSerialStep
     AvailableEventStep image transition event before after
 
 /--
-Finite canonical least-key-first reference execution, mirroring repeated scalar dispatch at
-`executor/src/scalar.rs:335-359`.
+Finite canonical least-key-first reference execution, mirroring repeated scalar dispatch by
+`drive` in `executor/src/scalar.rs`.
 -/
 inductive CanonicalSerialExecution
     (image : SimulationImage State)
@@ -1025,7 +769,7 @@ inductive CanonicalSerialExecution
 
 /--
 Execution in a caller-supplied event order, using the same transition and immediate child
-insertion semantics as `executor/src/scalar.rs:351-356`.
+insertion semantics as `drive` in `executor/src/scalar.rs`.
 -/
 inductive ExecutionInOrder
     (image : SimulationImage State)
@@ -1041,7 +785,7 @@ inductive ExecutionInOrder
 /--
 Canonical serial execution restricted to a consistent cut. The least eligible event runs,
 and non-cut events remain pending unless explicitly superseded by feedback. This is the cut projection required when per-LP bounds differ; the
-global scalar loop at `executor/src/scalar.rs:344-350` is the constant-bound specialization.
+global scalar loop (`drive` in `executor/src/scalar.rs`) is the constant-bound specialization.
 -/
 def CanonicalSerialRestricted
     (image : SimulationImage State)
@@ -1055,7 +799,7 @@ def CanonicalSerialRestricted
 
 /--
 Canonical scalar execution through Rust's inclusive configured stop, intentionally distinct from
-the half-open round bound (`executor/src/scalar.rs:322-359`).
+the half-open round bound (`drive` in `executor/src/scalar.rs`).
 -/
 def CanonicalSerialThroughStop
     (image : SimulationImage State)
@@ -1068,8 +812,8 @@ def CanonicalSerialThroughStop
     NoEligibleEvent (withinInclusiveStop image.stopTimeNs) after.pending
 
 /--
-Canonical initial owned store derived for each LP. Rust's CPU constructor derives the future,
-queue, and in-service ownership partition at `executor/src/cpu.rs:3053-3166`.
+Canonical initial owned store derived for each LP. Rust derives the future, queue, and in-service
+ownership partition in `build_owned_lps` in `executor/src/cpu.rs`.
 -/
 def initialPacketStore
     (image : SimulationImage State)
@@ -1088,7 +832,7 @@ def machineOwnedReferencesFor
 Structural machine invariant used at round boundaries: pending events are declared and supported,
 their lifetime keys remain allocated below the corresponding cursor, and every LP holds the exact
 pending, queue, and in-service owner multiset derived from its public state
-(`executor/src/cpu.rs:563-569,3053-3166,3389-3447`).
+(`CpuLp`, `build_owned_lps` and `gather_lps` in `executor/src/cpu.rs`).
 -/
 def MachineWellFormed
     (image : SimulationImage State)
@@ -1112,9 +856,10 @@ def MachineWellFormed
     DescriptorListCoherent image machine.observedPackets
 
 /--
-Initial machine relation resolving Rust's role arena plus `state_slot` representation at
-`executor/src/image.rs:247-260` into the semantic node-indexed view used by the proof, including
-the validated initial origin-sequence cursors from `executor/src/validate.rs:1876-1953`.
+Initial machine relation resolving Rust's role arena plus `state_slot` representation
+(`SimulationImage` in `executor/src/image.rs`) into the semantic node-indexed view used by the
+proof, including the validated initial origin-sequence cursors (`validate_origin_sequences` in
+`executor/src/validate.rs`).
 -/
 def InitialMachine
     (image : SimulationImage State)
@@ -1145,13 +890,15 @@ structure RunResultView where
   pendingEvents : List Event
 
 /-- CE belongs to live local copies and in-flight messages. Full observation
-history and TCP ledger entries cannot supply a mark (tcp_ledger.rs:130–150). -/
+history and TCP ledger entries cannot supply a mark (`record` in
+`executor/src/tcp_ledger.rs`). -/
 def markedPayloads (pending : List Event) (queued : List PayloadId) : List PayloadId :=
   queued ++ (pending.filter fun event => event.ecnMarked).map Event.payload
 
 /-- The live wire copy wins over a sender seed with the same ID. A seed on
 its own is unmarked, including a segment clipped by a partial ACK
-(executor/src/scalar.rs:7433–7446, tcp_ledger.rs:154–189). -/
+(`resumable_packets` in `executor/src/scalar.rs`, `record` and `acknowledge` in
+`executor/src/tcp_ledger.rs`). -/
 def residentDescriptors (live : List PacketIdentity) (marked : List PayloadId)
     (seeds : List PacketIdentity) : List PacketDescriptor :=
   canonicalizeDescriptors
@@ -1182,7 +929,8 @@ theorem residentDescriptors_marked_iff (live seeds : List PacketIdentity)
 /-- Scalar exports a TCP wakeup descriptor only for an imported ID with its
 sender present. The event itself need not have been imported. A readback pin
 represents a surviving wakeup, never a physical wire placement
-(`7598e7e9:executor/src/scalar.rs:7473–7479,7562–7565,7614–7622`). -/
+(`tcp_ready_token`, `TcpReadyTokens::finish` and `resumable_packets` in
+`executor/src/scalar.rs`). -/
 def tcpReadyTokens (image : SimulationImage State) (pending : List Event) : List PacketIdentity :=
   pending.filterMap fun e => do
     guard (e.kind == .txReady)
@@ -1194,7 +942,8 @@ def tcpReadyTokens (image : SimulationImage State) (pending : List Event) : List
 /-- All controls for one (flow, sequence) use one length at the cut.
 A live attempt wins. Otherwise the sender's first unacknowledged segment
 and any intervening wire predecessor determine whether to keep the original
-length or the first acknowledged byte (`7598e7e9:executor/src/scalar.rs:7507–7598`). -/
+length or the first acknowledged byte (`TcpReadyTokens::finish` in
+`executor/src/scalar.rs`). -/
 def tcpReadyBytes (image : SimulationImage State) (ready : List PacketIdentity)
     (wire : List PayloadId) (segments : List TcpSegment) (flow : FlowId) (start : Nat) : Nat :=
   let sameStart := fun (p : PacketIdentity) =>
@@ -1244,14 +993,12 @@ theorem residentIdentity_same_length (image : SimulationImage State)
 
 /-- Resident export follows Scalar (the oracle). Queue, service, arrival and
 non-TCP pacing placements retain a stored packet. A completion has its own
-in-service slot (validate.rs:7556–7569). Pins contribute separately. TCP
-readback prefers a live copy, then a clear wakeup, then a sender seed.
+in-service slot (`service_events` in `executor/src/validate/placement.rs`). Pins contribute
+separately. TCP readback prefers a live copy, then a clear wakeup, then a sender seed.
 
 After terminal delivery, neither an ordinary wakeup nor an imported timeout
-naming the same ID restores that packet (`a4ca3b34:executor/src/scalar.rs:7432–7444,7602–7633`).
-At `a4ca3b34`, CPU could retain the wakeup copy through the timeout
-(`executor/src/cpu.rs:4328–4341,4474–4484`) and Metal through the wakeup alone
-(`executor/src/metal.rs:4945–4958`). This projection models Scalar's behavior. -/
+naming the same ID restores that packet (`terminal` in `executor/src/scalar/residency.rs`,
+`resumable_packets` in `executor/src/scalar.rs`). -/
 def gatherResidents (image : SimulationImage State) (pending : List Event)
     (stored : List PacketIdentity) (held marked : List PayloadId)
     (segments : List TcpSegment) : List PacketDescriptor :=
@@ -1398,7 +1145,7 @@ theorem sameMachineProvenance_implies_result
 
 /--
 One direct parent/child emission edge produced by the abstract handler relation, corresponding to
-child generation at `executor/src/scalar.rs:351-356`.
+the children that `drive` in `executor/src/scalar.rs` inserts.
 -/
 def PotentialEmissionEdge
     (transition : TransitionRelation State)
@@ -1407,21 +1154,8 @@ def PotentialEmissionEdge
     transition node parent state result ∧ child ∈ result.children
 
 /--
-Transitive causal/emission order generated by handler children, formalizing the dependency behind
-immediate local insertion at `executor/src/safe_horizon.rs:422-435`.
--/
-inductive PotentialCausalBefore
-    (transition : TransitionRelation State) : Event → Event → Prop
-  | direct (edge : PotentialEmissionEdge transition parent child) :
-      PotentialCausalBefore transition parent child
-  | tail
-      (edge : PotentialEmissionEdge transition parent middle)
-      (rest : PotentialCausalBefore transition middle child) :
-      PotentialCausalBefore transition parent child
-
-/--
 Events reachable from round-start pending work through zero or more handler emissions, including
-local children drained immediately at `executor/src/safe_horizon.rs:422-435`.
+local children drained immediately by `drain_lp_inner` in `executor/src/safe_horizon.rs`.
 -/
 inductive PotentiallyReachableEvent
     (transition : TransitionRelation State)
@@ -1436,7 +1170,7 @@ inductive PotentiallyReachableEvent
 /--
 An unseen remote event for a target is any transitively reachable child crossing an LP boundary,
 not merely an event already present in the current outbox. This is the semantic closure required
-by relay chains beyond `executor/src/safe_horizon.rs:309-335`.
+by relay chains beyond one exchange of `execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
 def UnseenRemoteAt
     (transition : TransitionRelation State)
@@ -1450,8 +1184,8 @@ def UnseenRemoteAt
       parent.target ≠ event.target
 
 /--
-One parent/child edge recorded by an actual successful execution step, corresponding to the child
-loop at `executor/src/scalar.rs:351-356`.
+One parent/child edge recorded by an actual successful execution step, corresponding to
+`insert_children` in `executor/src/scalar.rs`.
 -/
 def RecordedEmissionEdge
     (emissions : List (Event × Event))
@@ -1470,7 +1204,8 @@ def RoundEmissionDelta
 
 /--
 Trace-specific causal closure of actual recorded child emissions, avoiding hypothetical handler
-branches while modeling immediate insertion at `executor/src/safe_horizon.rs:422-435`.
+branches while modeling immediate insertion in `drain_lp_inner` in
+`executor/src/safe_horizon.rs`.
 -/
 inductive RecordedCausalBefore
     (emissions : List (Event × Event)) : Event → Event → Prop
@@ -1483,7 +1218,8 @@ inductive RecordedCausalBefore
 
 /--
 Actual events reachable from round-start pending work through the recorded emission trace,
-including local children drained immediately at `executor/src/safe_horizon.rs:422-435`.
+including local children drained immediately by `drain_lp_inner` in
+`executor/src/safe_horizon.rs`.
 -/
 inductive RecordedReachableEvent
     (emissions : List (Event × Event))
@@ -1497,7 +1233,7 @@ inductive RecordedReachableEvent
 
 /--
 Per-LP key-prefix closure over the reachable serial event universe, formalizing the cut drained by
-per-LP variants of `executor/src/safe_horizon.rs:381-448`.
+per-LP variants of `drain_lp_inner` in `executor/src/safe_horizon.rs`.
 -/
 def PerLPPrefix
     (eventUniverse cut : Event → Prop) : Prop :=
@@ -1509,7 +1245,7 @@ def PerLPPrefix
 
 /--
 Backward closure of a cut under the transition emission order, formalizing the causal constraint
-implicit in immediate child insertion at `executor/src/safe_horizon.rs:422-435`.
+implicit in immediate child insertion in `drain_lp_inner` in `executor/src/safe_horizon.rs`.
 -/
 def CausallyClosed
     (emissions : List (Event × Event))
@@ -1521,8 +1257,8 @@ def CausallyClosed
 
 /--
 The round's live event universe excludes precisely the events removed by superseding
-feedback (`executor/src/safe_horizon.rs:453–464`). Use complete events, not just payloads
-or deadlines. The empty history reduces to ordinary recorded reachability.
+feedback (`drain_lp_inner` in `executor/src/safe_horizon.rs`). Use complete events, not just
+payloads or deadlines. The empty history reduces to ordinary recorded reachability.
 -/
 abbrev LiveReachableEvent
     (emissions : List (Event × Event))
@@ -1552,7 +1288,8 @@ def IsConsistentCut
     CausallyClosed emissions cut
 
 /--
-Live event set below Rust's constant horizon (`executor/src/safe_horizon.rs:437–464`).
+Live event set below Rust's constant horizon (`drain_lp_inner` in
+`executor/src/safe_horizon.rs`).
 -/
 def TimePrefix
     (emissions : List (Event × Event))
@@ -1565,7 +1302,7 @@ def TimePrefix
 /--
 The drain covers all reachable, uncancelled events below their LP bounds. A timer that
 would itself fall below the bound may be removed before its turn. A re-armed timer has
-its own key and remains eligible (`executor/src/safe_horizon.rs:437–498`).
+its own key and remains eligible (`drain_lp_inner` in `executor/src/safe_horizon.rs`).
 -/
 def DrainedConsistentCut
     (emissions : List (Event × Event))

@@ -3,8 +3,8 @@ import DaysExecutor.Image
 namespace DaysExecutor
 
 /--
-Constant-space result counters mirroring every field of `executor/src/scalar.rs:49-62`
-(`RunSummary`).
+Constant-space result counters mirroring every field of `RunSummary` in
+`executor/src/scalar.rs`.
 -/
 structure RunSummary where
   sourcedPackets : Nat
@@ -51,7 +51,7 @@ def RunSummary.add (left right : RunSummary) : RunSummary where
   feedbackPackets := left.feedbackPackets + right.feedbackPackets
   feedbackBytes := left.feedbackBytes + right.feedbackBytes
 
-/-- Remote-arrival outcome mirroring `executor/src/scalar.rs:14-21`. -/
+/-- Remote-arrival outcome mirroring `ArrivalDisposition` in `executor/src/scalar.rs`. -/
 inductive ArrivalDisposition where
   | admitted
   | dropped
@@ -59,13 +59,14 @@ inductive ArrivalDisposition where
   | feedback
   deriving DecidableEq, Repr, Ord
 
-/-- Completed transmission record mirroring `executor/src/scalar.rs:23-29`. -/
+/-- Completed transmission record mirroring `PacketDeparture` in `executor/src/scalar.rs`. -/
 structure PacketDeparture where
   payload : PayloadId
   timeNs : Nat
   deriving DecidableEq, Repr
 
-/-- Processed remote-arrival record mirroring `executor/src/scalar.rs:31-37`. -/
+/-- Processed remote-arrival record mirroring `PacketArrivalObservation` in
+`executor/src/scalar.rs`. -/
 structure PacketArrivalObservation where
   payload : PayloadId
   timeNs : Nat
@@ -86,8 +87,9 @@ structure RecordedArrival where
 
 /--
 Proof metadata for one state-dependent, committed service selection corresponding to a `TxReady`
-handler at `executor/src/scalar.rs:863-921,1091-1166`. Completeness is stated separately, so an
-implementation cannot omit a selection from this trace.
+handler (`host_tx_ready` in `executor/src/scalar/host.rs`, `switch_tx_ready_with` in
+`executor/src/scalar/switch.rs`). Completeness is stated separately, so an implementation cannot
+omit a selection from this trace.
 -/
 structure ServiceDecision where
   node : NodeId
@@ -99,9 +101,10 @@ structure ServiceDecision where
 /--
 Abstract result of one role-correct run-to-completion handler, including explicit owned-reference
 acquisitions and releases beyond separately derived child ownership, summary, and observation
-effects accumulated by `TransitionState.dispatch` and finish assembly at
-`executor/src/scalar.rs:575-663`. The owners expose the exact pending event, queue residency, or
-in-service slot changed by the handler; remote child envelopes are derived from `children`.
+effects accumulated by `TransitionState::dispatch_inner` and assembled by
+`TransitionState::finish` in `executor/src/scalar.rs`. The owners expose the exact pending event,
+queue residency, or in-service slot changed by the handler; remote child envelopes are derived
+from `children`.
 -/
 structure TransitionResult (State : StateFamily) (kind : NodeKind) where
   nextState : RoleState State kind
@@ -114,11 +117,13 @@ structure TransitionResult (State : StateFamily) (kind : NodeKind) where
   arrivals : List RecordedArrival
   decisions : List ServiceDecision
   /-- The sender requests eager removal by identity, never by queue position
-  (executor/src/scalar.rs:1210–1243,4121–4123,5158–5164). -/
+  (`SupersededTimer` in `executor/src/scalar.rs`, `commit` in `executor/src/scalar/tcp.rs`,
+  `supersede` in `executor/src/scalar/host.rs`). -/
   supersededTimer : Option ArmedTimer := none
 
 /-- The feedback flow's own re-arm emits exactly one carrier of the next identity.
-RoCE feedback can only re-arm an already outstanding QP (scalar.rs:5031–5049). -/
+RoCE feedback can only re-arm an already outstanding QP (`acknowledge` in
+`executor/src/scalar/qp.rs`). -/
 def timerScheduleMatches (host : NodeId) (old next : Option ArmedTimer)
     (timers : List Event) : Bool :=
   match next, timers with
@@ -132,7 +137,8 @@ def timerScheduleMatches (host : NodeId) (old next : Option ArmedTimer)
   | _, _ => false
 
 /-- On a completing ACK, every released TCP stage arms one newly queued attempt
-(executor/src/scalar.rs:2204–2238,2316–2318,7183–7203,7233–7237,7250–7262).
+(`activate_ready_collectives`, `install_tcp_attempts` and `issue_tcp` in
+`executor/src/scalar/host.rs`).
 The other arms after dispatch are exactly the earlier ones plus these carriers.
 Table order is immaterial. Imported timeouts do not count as emissions. -/
 def releasedTcpTimersMatch (image : SimulationImage State) (node : NodeDescriptor)
@@ -150,8 +156,9 @@ def releasedTcpTimersMatch (image : SimulationImage State) (node : NodeDescripto
         child.payload ∉ (image.armedTimers node before).map (fun entry => entry.2.token.payload))
 
 /-- An active TCP attempt may have no packet left. When represented, it belongs
-to its data flow and cannot alias a pinned RoCE token (executor/src/validate.rs:
-2727–2778,4868–4899,8734–8759). A RoCE token stays pinned between ticks (2029–2036). -/
+to its data flow and cannot alias a pinned RoCE token (`validate_generators` and
+`validate_blocked_tcp_timer` in `executor/src/validate.rs`). A RoCE token stays pinned between
+ticks (`build_owned_lps` in `executor/src/cpu.rs`). -/
 def timerTokenOwned (image : SimulationImage State) (node : NodeDescriptor)
     (state : RoleState State node.kind) (flow : FlowId) : TimerToken → Bool
   | .roce id =>
@@ -164,7 +171,7 @@ def timerTokenOwned (image : SimulationImage State) (node : NodeDescriptor)
         (image.packetIdentity id).flow = flow ∧ (image.packetIdentity id).kind = .data)
 
 /-- One timer per sender and one owner per attempt, even across different deadlines
-(executor/src/validate.rs:2738–2761,4853–4867). -/
+(`validate_generators` in `executor/src/validate.rs`). -/
 def senderTimersValid (image : SimulationImage State) (node : NodeDescriptor)
     (state : RoleState State node.kind) : Bool :=
   let timers := image.armedTimers node state
@@ -173,11 +180,11 @@ def senderTimersValid (image : SimulationImage State) (node : NodeDescriptor)
     timers.all fun entry => timerTokenOwned image node state entry.1 entry.2.token
 
 /-- Exact cancellation interface for host feedback. A stale ACK leaves the timer
-alone. A new ACK or fast retransmit (scalar.rs:3994–4049,4121–4147) or a non-stale
-RoCE ACK/NACK (5022–5052,5158–5199) retires the old arm, even when the new
-deadline and payload coincide. RTOs are positive (validate.rs:2642–2647,
-scalar.rs:5040–5049,7189–7197), including when a deadline exceeds the stop. Who owns
-a timer's payload is a fact about the state (`senderTimersValid`) and not part of the effect. -/
+alone. A new ACK or fast retransmit (`progress` and `duplicate` in `executor/src/scalar/tcp.rs`)
+or a non-stale RoCE ACK/NACK (`acknowledge` in `executor/src/scalar/qp.rs`) retires the old arm,
+even when the new deadline and payload coincide. RTOs are positive, including when a deadline
+exceeds the stop. Who owns a timer's payload is a fact about the state (`senderTimersValid`) and
+not part of the effect. -/
 def FeedbackTimerEffect (image : SimulationImage State) (node : NodeDescriptor)
     (event : Event) (state : RoleState State node.kind)
     (result : TransitionResult State node.kind) : Prop :=
@@ -195,7 +202,8 @@ def FeedbackTimerEffect (image : SimulationImage State) (node : NodeDescriptor)
   else result.supersededTimer = none
 
 /-- Successful queue-owner side of dispatch. Missing requests fail, just as in
-scalar.rs:1255–1264. Only an event still ahead of this LP can be retired. -/
+`remove_superseded_timer` in `executor/src/scalar.rs`. Only an event still ahead of this LP can
+be retired. -/
 def TimerUpdateValid (image : SimulationImage State) (node : NodeDescriptor)
     (event : Event) (state : RoleState State node.kind)
     (result : TransitionResult State node.kind) (pending : List Event) : Prop :=
@@ -225,9 +233,8 @@ theorem TimerUpdateValid.transfer {image : SimulationImage State} {node : NodeDe
 
 /--
 Every full observation emitted by one handler carries the key of the event being processed. Rust
-passes `event.key` at the departure and arrival recording sites
-`executor/src/scalar.rs:955,1018,1083,1217`, and the record helpers retain that exact key at
-`executor/src/scalar.rs:1577-1635`.
+passes the key of the parent event to `departure` and `arrival` in
+`executor/src/scalar/record.rs`, and both retain that exact key.
 -/
 def ObservationRecordsUseEventKey
     (event : Event)
@@ -245,8 +252,8 @@ instance
 
 /--
 Per-LP abstract transition relation. The `node` argument deliberately permits different LPs and
-roles to use different code while retaining Rust's `(NodeKind, EventKind)` dispatch shape at
-`executor/src/scalar.rs:638-663`.
+roles to use different code while retaining Rust's `(NodeKind, EventKind)` dispatch shape
+(`TransitionState::dispatch_selected` in `executor/src/scalar.rs`).
 -/
 abbrev TransitionRelation (State : StateFamily) :=
   (node : NodeDescriptor) →
@@ -256,8 +263,7 @@ abbrev TransitionRelation (State : StateFamily) :=
   Prop
 
 /--
-Closed role/event support table mirroring `executor/src/model.rs:41-60`
-(`resolve_transition`).
+Closed role/event support table mirroring `resolve_transition` in `executor/src/model.rs`.
 -/
 def roleSupports : NodeKind → EventKind → Prop
   | .host, _ => True
@@ -270,8 +276,8 @@ def roleSupports : NodeKind → EventKind → Prop
   id
 
 /--
-Determinism of each LP's abstract handler, matching the single-result dispatch in
-`executor/src/scalar.rs:638-663`.
+Determinism of each LP's abstract handler, matching the single-result dispatch of
+`TransitionState::dispatch_selected` in `executor/src/scalar.rs`.
 -/
 def TransitionDeterministic
     (transition : TransitionRelation State) : Prop :=
@@ -281,8 +287,8 @@ def TransitionDeterministic
     left = right
 
 /--
-Role and target correctness of dispatched handlers, matching the checks before
-`executor/src/scalar.rs:652-662`.
+Role and target correctness of dispatched handlers, matching the checks of `dispatch_target` in
+`executor/src/scalar.rs`.
 -/
 def TransitionRoleCorrect
     (transition : TransitionRelation State) : Prop :=
@@ -292,7 +298,7 @@ def TransitionRoleCorrect
 
 /--
 Every generated child targets a declared LP whose closed role supports the child's event kind,
-mirroring the target-role dispatch guard at `executor/src/scalar.rs:638-663`.
+mirroring the check that `dispatch_target` in `executor/src/scalar.rs` makes when the child runs.
 -/
 def GeneratedEventsRoleCorrect
     (image : SimulationImage State)
@@ -305,7 +311,7 @@ def GeneratedEventsRoleCorrect
 
 /--
 Every generated child strictly advances its complete parent key, mirroring
-`executor/src/scalar.rs:1300-1313`.
+`TransitionState::insert_child` in `executor/src/scalar.rs`.
 -/
 def ChildrenAdvanceParent
     (transition : TransitionRelation State) : Prop :=
@@ -314,8 +320,8 @@ def ChildrenAdvanceParent
     ∀ child ∈ result.children, event.key < child.key
 
 /--
-Every child's key origin is the emitting LP, mirroring per-owner origin allocation at
-`executor/src/scalar.rs:1236-1297`.
+Every child's key origin is the emitting LP, mirroring per-owner origin allocation by
+`ChildEmission::emit` in `executor/src/scalar/switch.rs`.
 -/
 def ChildrenUseOwnerOrigin
     (transition : TransitionRelation State) : Prop :=
@@ -324,8 +330,8 @@ def ChildrenUseOwnerOrigin
     ∀ child ∈ result.children, child.key.originNode = node.id
 
 /--
-Every generated child uses the canonical phase for its closed event kind, mirroring construction at
-`executor/src/scalar.rs:1251-1263,1283-1295`.
+Every generated child uses the canonical phase for its closed event kind, mirroring
+`ChildEmission::emit` in `executor/src/scalar/switch.rs`.
 -/
 def ChildrenUseCanonicalPhase
     (transition : TransitionRelation State) : Prop :=
@@ -335,7 +341,7 @@ def ChildrenUseCanonicalPhase
 
 /--
 Children of one deterministic transition have unique keys, matching Rust's duplicate-key
-diagnostic at `executor/src/safe_horizon.rs:422-431`.
+diagnostic in `drain_lp_inner` in `executor/src/safe_horizon.rs`.
 -/
 def TransitionChildrenHaveUniqueKeys
     (transition : TransitionRelation State) : Prop :=
@@ -344,29 +350,23 @@ def TransitionChildrenHaveUniqueKeys
     UniqueEventKeys result.children
 
 /-- Match the emitting LP, destination, event kind and descriptor-derived lane.
-See `executor/src/validate.rs:6530–6576` and `executor/src/scalar.rs:5987–6063`. -/
+See `validate_events` in `executor/src/validate.rs` and `ChildEmission::emit` in
+`executor/src/scalar/switch.rs`. -/
 def ChannelCarries (image : SimulationImage State) (source : NodeId)
     (child : Event) (channel : RemoteChannel) : Prop :=
   channel.source = source ∧ channel.target = child.target ∧
     channel.eventKind = child.kind ∧
     some channel.lane = (image.packetIdentity child.payload).kind.deliveryLane
 
-/-- Every cross-LP child has a declared channel of the right type. -/
-def RemoteEmissionCoverage
-    (image : SimulationImage State)
-    (transition : TransitionRelation State) : Prop :=
-  ∀ node event state result,
-    transition node event state result →
-    ∀ child ∈ result.children,
-      child.target ≠ node.id →
-      ∃ channel ∈ image.channels, ChannelCarries image node.id child channel
-
 /--
 Routed traffic uses the certified payload-size lower bound on its egress link
-(`executor/src/validate.rs:6273–6298`, `executor/src/scalar.rs:2785–2824,5851–5891`).
-PFC uses exactly the validated reverse delay for 64 bytes (scalar.rs:6812–6855).
-StageNotify uses the host-pair latency, without serializing the chunk (scalar.rs:2544–2562,
-validate.rs:4357–4365). The latter two lanes bypass ordinary service.
+(`channel` in `executor/src/validate/channel.rs`, `host_tx_ready` in
+`executor/src/scalar/host.rs`, `launch` in `executor/src/scalar/switch.rs`).
+PFC uses exactly the validated reverse delay for 64 bytes (`deliver` in
+`executor/src/scalar/pfc/threshold.rs`, `lane` in `executor/src/validate/pfc.rs`).
+StageNotify uses the host-pair latency, without serializing the chunk (`delivery` in
+`executor/src/scalar/stage.rs`, `validate_notify_timer` in `executor/src/validate.rs`).
+The latter two lanes bypass ordinary service.
 -/
 def ChannelAdvance (image : SimulationImage State) (parent child : Event)
     (channel : RemoteChannel) : Prop :=
@@ -415,18 +415,10 @@ def CertifiedBoundSoundness (image : SimulationImage State)
   ∀ node event state result,
     transition node event state result → RemoteChildrenCertified image node event result
 
-theorem CertifiedBoundSoundness.coverage
-    {image : SimulationImage State} {transition : TransitionRelation State}
-    (h : CertifiedBoundSoundness image transition) :
-    RemoteEmissionCoverage image transition := by
-  intro node event state result step child hchild hremote
-  obtain ⟨channel, hmem, hmatch, _⟩ := h node event state result step child hchild hremote
-  exact ⟨channel, hmem, hmatch⟩
-
 /--
 PAUSE names the admitted packet's ingress and class. RESUME names those of the selected
-packet, which may differ from the ready token (`executor/src/scalar.rs:3013–3026,3136–3165,
-5747–5791,6790–6814`).
+packet, which may differ from the ready token (`arrive` and `start` in
+`executor/src/scalar/pfc/egress.rs`).
 -/
 def PfcTrigger (image : SimulationImage State) (controller : NodeId)
     (header : PfcHeader) (flow : FlowId) (trigger : PayloadId) : Prop :=
@@ -436,7 +428,7 @@ def PfcTrigger (image : SimulationImage State) (controller : NodeId)
 
 /-- A switch emits RESUME, then the selected packet's completion, then
 its arrival. The cursor advances in that order, even if the arrival will
-execute first (executor/src/scalar.rs:5906–5931,6066–6103). -/
+execute first (`publish` in `executor/src/scalar/pfc/egress.rs`). -/
 def resumeServicePair (controller : NodeId) (packet : PayloadId) : List Event → Bool
   | [done, arrival] =>
     done.kind == .txComplete && done.target == controller && done.payload == packet &&
@@ -444,7 +436,8 @@ def resumeServicePair (controller : NodeId) (packet : PayloadId) : List Event �
   | _ => false
 
 /-- A PFC frame travels only as a control arrival. A receiving LP consumes
-it without enqueueing it (executor/src/scalar.rs:2983–2987,3271–3368,3394–3446). -/
+it without enqueueing it (`switch_pfc_remote_arrival` in `executor/src/scalar/switch.rs`,
+`host_pfc_remote_arrival` in `executor/src/scalar/host.rs`). -/
 def isPfcPayload (image : SimulationImage State) (id : PayloadId) : Bool :=
   match (image.packetIdentity id).kind.deliveryLane with
   | some (.pfc _) => true
@@ -452,12 +445,15 @@ def isPfcPayload (image : SimulationImage State) (id : PayloadId) : Bool :=
 
 /--
 The switch's fresh, 64-byte control frame has the triggering flow and the controller's
-per-node payload identity (`executor/src/event.rs:33–48`, `executor/src/scalar.rs:6852–6894`).
-PAUSE precedes the optional same-time local wakeup (3247–3262). RESUME precedes service
-(5906–5931). The ordering is on the handler's vector, before future-list sorting.
+per-node payload identity (`PayloadId::from_node_sequence` in `executor/src/event.rs`, `deliver`
+in `executor/src/scalar/pfc/threshold.rs`).
+PAUSE precedes the optional same-time local wakeup and RESUME precedes service (`publish` in
+`executor/src/scalar/pfc/egress.rs`). The ordering is on the handler's vector, before
+future-list sorting.
 A StageNotify instead transfers the very token of the host's expiring lead timer to the
-flow's target before releasing local successors (2533–2604), with the full positive chunk
-(`executor/src/validate.rs:4498–4546`). Neither consumes service for its own payload.
+flow's target before releasing local successors (`host_notify_timer` in
+`executor/src/scalar/host.rs`), with the full positive chunk (`validate_notify_timer` in
+`executor/src/validate.rs`). Neither consumes service for its own payload.
 -/
 def OutOfBandChildValid (image : SimulationImage State) (node : NodeDescriptor)
     (event : Event) (result : TransitionResult State node.kind) (child : Event) : Prop :=
@@ -500,7 +496,8 @@ instance (image : SimulationImage State) (node : NodeDescriptor) (event : Event)
 
 /--
 One handler generates at most one out-of-band arrival. An expiring notify token must be
-forwarded once (`executor/src/scalar.rs:2591–2604,3247–3262,5906–5931`).
+forwarded once (`host_notify_timer` in `executor/src/scalar/host.rs`, `publish` in
+`executor/src/scalar/pfc/egress.rs`).
 -/
 def OutOfBandChildrenValid (image : SimulationImage State) (node : NodeDescriptor)
     (event : Event) (result : TransitionResult State node.kind) : Prop :=
@@ -522,23 +519,9 @@ instance (image : SimulationImage State) (node : NodeDescriptor) (event : Event)
   unfold OutOfBandChildrenValid
   infer_instance
 
-def OutOfBandEmissionsMatch (image : SimulationImage State)
-    (transition : TransitionRelation State) : Prop :=
-  ∀ node event state result, transition node event state result →
-    OutOfBandChildrenValid image node event result
-
-/-- Service-only fixtures have no out-of-band obligations. -/
-theorem outOfBandEmissionsMatch_of_service (image : SimulationImage State)
-    (transition : TransitionRelation State)
-    (h : ∀ id, (image.packetIdentity id).kind.deliveryLane = some .service) :
-    OutOfBandEmissionsMatch image transition := by
-  intro node event state result _
-  have hnone : (result.children.filter fun _ => false) = [] := by simp
-  simp [OutOfBandChildrenValid, isPfcPayload, h, hnone]
-
 /--
 Acquisitions, releases and Full observations agree on immutable attempt identity.
-A wire observation can differ in CE (executor/src/cpu.rs:4428–4441).
+A wire observation can differ in CE (`install_local_result` in `executor/src/cpu.rs`).
 -/
 def TransitionDescriptorEffectsCoherent
     (image : SimulationImage State)
@@ -567,8 +550,9 @@ def TransitionObservationsUseEventKey
 
 /--
 All completions and exactly the service arrivals carry the decided payloads in order
-(`executor/src/scalar.rs:2801–2824,5866–5891`). A RESUME may precede the service pair.
-`OutOfBandEmissionsMatch` states the obligations of PFC frames and stage notifies.
+(`host_tx_ready` in `executor/src/scalar/host.rs`, `Suffix::emit` in
+`executor/src/scalar/pfc/egress.rs`). A RESUME may precede the service pair.
+`OutOfBandChildrenValid` states the obligations of PFC frames and stage notifies.
 -/
 def ServiceDecisionChildrenMatch
     (image : SimulationImage State)
@@ -588,20 +572,9 @@ instance
   unfold ServiceDecisionChildrenMatch
   infer_instance
 
-/-- For ordinary data and feedback this is exactly the original two equalities. -/
-theorem ServiceDecisionChildrenMatch.serviceOnly
-    (image : SimulationImage State) (result : TransitionResult State kind)
-    (h : ∀ id, (image.packetIdentity id).kind.deliveryLane = some .service) :
-    ServiceDecisionChildrenMatch image result ↔
-      (result.children.filter fun child => child.kind = .txComplete).map Event.payload =
-        result.decisions.map ServiceDecision.packet ∧
-      (result.children.filter fun child => child.kind = .remoteArrival).map Event.payload =
-        result.decisions.map ServiceDecision.packet := by
-  simp [ServiceDecisionChildrenMatch, h]
-
 /--
-Every initial event has a supported handler for its target role, mirroring validation before
-`executor/src/scalar.rs:638-650`.
+Every initial event has a supported handler for its target role, mirroring `header` in
+`executor/src/validate/structure.rs`.
 -/
 def InitialEventsRoleCorrect
     (image : SimulationImage State) : Prop :=
@@ -612,8 +585,9 @@ def InitialEventsRoleCorrect
 /--
 Conservative queue-conflict class for all accepted queueing handlers.
 
-Rust's FIFO, SP, and WFQ arrival, readiness, and completion handlers mutate one discipline-owned
-queue (`executor/src/scalar.rs`), so formal "same-type" ordering must mean a shared queue-conflict
+In Rust, arrival, readiness and completion at a switch port mutate one queue, whatever its
+discipline (`queued_arrival`, `switch_tx_ready_with` and `switch_tx_complete` in
+`executor/src/scalar/switch.rs`), so formal "same-type" ordering must mean a shared queue-conflict
 class rather than literal equality of `EventKind`. This intentionally restricts same-node
 reordering while still permitting same-stage batching across LPs.
 -/

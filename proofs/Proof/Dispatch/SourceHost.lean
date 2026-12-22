@@ -40,7 +40,7 @@ theorem dcqcn_hosted {x y : Rust} {node : image.NodeDescriptor} {parent : event.
     {packet : image.PacketDescriptor} {position : Usize} {before out : Children}
     {record record' : Option dcqcn.DcqcnTransitionRecord} {tick : Option scalar.dcqcn.Tick}
     {t : scalar.HostTables} {look : Look}
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = parent.target)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (owner : node.id = parent.target)
     (reads : SourceProof.Reads x.packets look)
     (run : scalar.host.TransitionState.dcqcn_tick x node parent packet position record before =
       ok (.Ok tick, y, record', out)) :
@@ -94,7 +94,7 @@ theorem dcqcn_hosted {x y : Rust} {node : image.NodeDescriptor} {parent : event.
 theorem rate_hosted {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {packet : image.PacketDescriptor} {position : Usize} {before out : Children}
     {tick : Option scalar.source.Tick} {t : scalar.HostTables} {look : Look}
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = parent.target)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (owner : node.id = parent.target)
     (reads : SourceProof.Reads x.packets look)
     (run : scalar.host.TransitionState.rate_tick x node parent packet position before =
       ok (.Ok tick, y, out)) :
@@ -151,7 +151,7 @@ theorem dcqcn_refines {x y : Rust} {node : image.NodeDescriptor} {parent : event
     {record record' : Option dcqcn.DcqcnTransitionRecord} {tick : scalar.dcqcn.Tick}
     {t : scalar.HostTables} {look : Look} {h : image.HostState} {g : image.FlowGeneratorState}
     {d : image.DcqcnGenerator}
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = parent.target)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (owner : node.id = parent.target)
     (reads : SourceProof.Reads x.packets look)
     (hostAt : t.states.val[node.state_slot.val]? = some h)
     (generatorAt : h.generators.val[position.val]? = some g)
