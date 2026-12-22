@@ -21,6 +21,7 @@ imports = [
   "Proof.Dispatch.SwitchArmWitness",
   "Proof.Dispatch.Sound",
   "Proof.Dispatch.SourceTick",
+  "Proof.Dispatch.SourceStore",
   "Proof.Dispatch.Course",
   "Proof.Dispatch.Fresh",
   "Proof.Dispatch.Route",
@@ -300,5 +301,9 @@ results = [
   "DispatchProof.SourceTick.dcqcn_handled",
   "DispatchProof.SourceTick.flow_viewed",
   "DispatchProof.SourceTick.roce_ticked",
+  "DispatchProof.SourceTick.dated",
+  "DispatchProof.SourceTick.entered",
+  "DispatchProof.SourceTick.retired",
+  "DispatchProof.SourceTick.stored_tick",
   "DispatchProof.Model.Completes.travels",
 ]
