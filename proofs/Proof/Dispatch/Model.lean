@@ -28,8 +28,8 @@ Field map of `TransitionState`:
 * `stage_probe`, `pfc_service_probe`: empty without the test features.
 
 Results: the view is `Decoded` whether or not a timer is held (open since
-D1g), one slot write gives `Shown.write` and `Shown.cursor`, and the shared
-completion body advances its cursor and has the machine effects. -/
+D1g), one slot write gives `Shown.write` and `Shown.cursor`, and the body
+shared by the two completion arms satisfies `Protocol`. -/
 
 namespace DispatchProof.Model
 
@@ -233,55 +233,117 @@ def completed {T : Type} (p : Private T) (rest : T) (reserve : Bool) : Private T
   { p with wake := p.wake || reserve, departed := p.departed + 1
            cursor := p.cursor + (if reserve then 1 else 0), rest := rest }
 
+/-- The port facts a completion starts from: the queue holds distinct packets
+    other than the committed one, and marks name local data. The production
+    invariant `inv` owes them, as `Plain.Fired` does for the FIFO port. -/
+structure Holds {k : NodeKind} (image : SimulationImage (family R)) (st : RoleState (family R) k)
+    (payload : Nat) : Prop where
+  unique : st.serviceQueue.Nodup
+  absent : payload ∉ st.serviceQueue
+  marks : LocalMarksValid image st
+
 /-- **The body of `host_tx_complete` and `switch_tx_complete`.** Both arms
     release the committed packet, count it, and reserve one `TxReady` when
-    none is pending and the port has an eligible packet. -/
+    none is pending and the port has an eligible packet. It names no cursor,
+    so it is the cursor-free body of `Pin.lean`; `Completes.stored` relates
+    the two when the call's cursor is the stored one. -/
 def Completes (image : SimulationImage (family R)) (disc : Discipline R) : Body (family R) :=
   fun h n a mark input seq rows req r =>
     ∃ (p : Private (R n.kind)) (q marks : List Nat) (reserve : Bool),
       n ∈ image.nodes ∧ n.id = a.target.val ∧ a.kind = .TxComplete ∧
-      handler h = (n.kind, .txComplete) ∧
+      handler h = (n.kind, .txComplete) ∧ a.key.phase.val = 1 ∧ seq.val < U64.max ∧
       input = ⟨p, q, [a.payload.val], marks⟩ ∧ marks.contains a.payload.val = mark ∧
+      Holds image input a.payload.val ∧
       reserve = (!p.wake && disc.eligible n.kind p.rest q) ∧
-      seq.val = p.cursor ∧ rows = (if reserve then [Host.wake a seq] else []) ∧ req = none ∧
+      rows = (if reserve then [Host.wake a seq] else []) ∧ req = none ∧
       r = (Egress.finishFrame image n p
-        (completed p (disc.finish n.kind p.rest a) reserve) q marks a seq reserve mark).result
+        { completed p (disc.finish n.kind p.rest a) reserve with
+          cursor := seq.val + (if reserve then 1 else 0) } q marks a seq reserve mark).result
 
 variable {disc : Discipline R}
 
 /-- The body stores the advanced cursor. -/
 theorem Completes.advances : Advances (Completes image disc) origin := by
   rintro h n a mark input seq rows req r
-    ⟨p, q, marks, reserve, _, _, _, _, _, _, _, start, rfl, _, rfl⟩
-  change p.cursor + _ = _
-  cases reserve <;> simp [start]
+    ⟨p, q, marks, reserve, _, _, _, _, _, _, _, _, _, _, rfl, _, rfl⟩
+  change seq.val + _ = _
+  cases reserve <;> simp
 
-/-- The cursor and the result are functions of the arm's inputs. -/
-theorem Completes.functional : Functional (Completes image disc) origin where
-  start := by
-    rintro h n a mark input seq rows req r
-      ⟨p, q, marks, reserve, _, _, _, _, rfl, _, _, start, _, _, _⟩
-    exact start
-  unique := by
-    rintro h n a mark input seq rows rows' req req' r r'
-      ⟨p, q, marks, reserve, _, _, _, _, same, _, rfl, _, _, _, rfl⟩
-      ⟨p', q', marks', reserve', _, _, _, _, same', _, rfl, _, _, _, rfl⟩
-    obtain ⟨rfl, rfl, _, rfl⟩ := RoleState.mk.inj (same.symm.trans same')
-    rfl
+/-- On the stored cursor the result is `completed`, which only counts. -/
+theorem Completes.stored {T : Type} (p : Private T) (rest : T) (reserve : Bool) {seq : Nat}
+    (start : seq = p.cursor) :
+    { completed p rest reserve with cursor := seq + (if reserve then 1 else 0) } =
+      completed p rest reserve := by
+  subst start; rfl
 
-/-- The machine effects of a completion, from the port facts that
-    `MachineWellFormed` and the packet oracle supply. -/
+/-- The result is a function of the arm's inputs and the cursor. -/
+theorem Completes.determinate_at {h : model.TransitionHandler} {n : NodeDescriptor} {a : Raw}
+    {mark : Bool} {input : RoleState (family R) n.kind} {seq : U64} {rows rows' : List Recorded}
+    {req req' : Option scalar.SupersededTimer} {r r' : TransitionResult (family R) n.kind}
+    (left : Completes image disc h n a mark input seq rows req r)
+    (right : Completes image disc h n a mark input seq rows' req' r') : r = r' := by
+  obtain ⟨p, q, marks, reserve, _, _, _, _, _, _, same, _, _, rfl, _, _, rfl⟩ := left
+  obtain ⟨p', q', marks', reserve', _, _, _, _, _, _, same', _, _, rfl, _, _, rfl⟩ := right
+  obtain ⟨rfl, rfl, _, rfl⟩ := RoleState.mk.inj (same.symm.trans same')
+  rfl
+
+/-- D1d's `Determinate`, for the F2 and F3 premises of these two arms. -/
+theorem Completes.determinate : Determinate (Completes image disc) :=
+  fun left right => determinate_at left right
+
+/-- The machine effects of a completion. -/
 theorem Completes.effects {h : model.TransitionHandler} {n : NodeDescriptor} {a : Raw} {mark : Bool}
     {input : RoleState (family R) n.kind} {seq : U64} {rows : List Recorded}
     {req : Option scalar.SupersededTimer} {r : TransitionResult (family R) n.kind}
+    (oracle : DescriptorOracleWellFormed image)
     (call : Completes image disc h n a mark input seq rows req r)
-    (unique : input.serviceQueue.Nodup) (absent : a.payload.val ∉ input.serviceQueue)
-    (valid : LocalMarksValid image input)
-    (oracle : (image.packetIdentity a.payload.val).id = a.payload.val)
     (machine : MachineState (family R)) :
     Effects image machine ⟨n, wire a mark, input, r⟩ := by
-  obtain ⟨p, q, marks, reserve, _, owner, done, _, rfl, snapshot, _, _, _, _, rfl⟩ := call
-  exact Egress.finished image n p _ q marks a seq reserve mark done owner unique absent valid
-    snapshot oracle machine
+  obtain ⟨p, q, marks, reserve, _, owner, done, _, _, _, rfl, snapshot, holds, _, _, _, rfl⟩ := call
+  exact Egress.finished image n p _ q marks a seq reserve mark done owner holds.unique
+    holds.absent holds.marks snapshot (oracle _).1 machine
+
+/-- The ordered batch: at most one same-instant wake. -/
+theorem Completes.returned {h : model.TransitionHandler} {n : NodeDescriptor} {a : Raw} {mark : Bool}
+    {input : RoleState (family R) n.kind} {seq : U64} {rows : List Recorded}
+    {req : Option scalar.SupersededTimer} {r : TransitionResult (family R) n.kind}
+    (call : Completes image disc h n a mark input seq rows req r) :
+    ∃ blank last out, Returned (Completes image disc) n a mark input r
+      ⟨h, seq, blank, rows, last, out, req⟩ := by
+  have keep := call
+  obtain ⟨p, q, marks, reserve, _, owner, done, branch, phase, room, _, _, _, _, rfl, rfl, rfl⟩ := call
+  obtain ⟨last, out, _, batch⟩ := Host.issue a seq Plain.blank reserve phase room
+    (by change 0 < Usize.max; scalar_tac)
+  refine ⟨Plain.blank, last, out, owner, ?_, keep, rfl, batch, ?_, trivial⟩
+  · refine (handler_iff ..).mpr ?_
+    rw [role_round_trip, branch, done]; rfl
+  · cases reserve <;> rfl
+
+theorem Completes.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image) :
+    Laws image (Completes image disc) := by
+  refine ⟨ids, oracle, ?_, ?_⟩
+  · rintro n e input r ⟨a, mark, ⟨h, seq, buf, rows, last, out, req⟩, rfl, returned⟩
+    obtain ⟨p, q, marks, reserve, member, owner, _, _, _, _, _, _, _, _, _, _, rfl⟩ :=
+      returned.called
+    intro child mem
+    simp only [Egress.finishFrame] at mem
+    split at mem
+    · obtain rfl := List.mem_singleton.mp mem
+      exact ⟨n, member, owner.symm, by cases n.kind <;> trivial⟩
+    · contradiction
+  · rintro n e input r ⟨a, mark, ⟨h, seq, buf, rows, last, out, req⟩, rfl, returned⟩
+    obtain ⟨p, q, marks, reserve, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := returned.called
+    have keyId := fun i => (oracle i).1
+    simp [Egress.finishFrame, ownedEventReference, ownedInServiceReference, keyId]
+
+/-- **The protocol half of `Arm` for both completion arms.** What remains of
+    each `Arm` is `HandlesAt`: that the shipped Rust arm realizes this body. -/
+theorem Completes.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image) :
+    Protocol image (Completes image disc) where
+  laws := Completes.laws ids oracle
+  emit := Completes.returned
+  effects tr s _ _ _ := by
+    obtain ⟨a, mark, b, rfl, ret⟩ := tr
+    exact Completes.effects oracle ret.called s
 
 end DispatchProof.Model

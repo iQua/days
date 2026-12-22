@@ -14,6 +14,7 @@ imports = [
   "Proof.Dispatch.ArmSpec",
   "Proof.Dispatch.Initial",
   "Proof.Dispatch.ArmsWitness",
+  "Proof.Dispatch.Model",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -220,4 +221,18 @@ results = [
   "DispatchProof.Loose.origins",
   "DispatchProof.Loose.decoded_initial",
   "DispatchProof.Loose.advances",
+  "DispatchProof.Model.decode_congr",
+  "DispatchProof.Model.cursorAt_declared",
+  "DispatchProof.Model.InRange.decoded",
+  "DispatchProof.Model.valid_decoded",
+  "DispatchProof.Model.Wrote.arena",
+  "DispatchProof.Model.Wrote.range",
+  "DispatchProof.Model.Wrote.cursor",
+  "DispatchProof.Model.Completes.advances",
+  "DispatchProof.Model.Completes.stored",
+  "DispatchProof.Model.Completes.determinate",
+  "DispatchProof.Model.Completes.effects",
+  "DispatchProof.Model.Completes.returned",
+  "DispatchProof.Model.Completes.laws",
+  "DispatchProof.Model.Completes.protocol",
 ]
