@@ -336,6 +336,15 @@ theorem Completes.effects {h : model.TransitionHandler} {n : NodeDescriptor} {a 
   exact Egress.finished image n p _ q marks a seq reserve mark done owner holds.unique
     holds.absent holds.marks snapshot (oracle _).1 machine _
 
+/-- The departure carries the key of the completion, for F2, F3 and F5. -/
+theorem Completes.keys {h : model.TransitionHandler} {n : NodeDescriptor} {a : Raw} {mark : Bool}
+    {input : RoleState (family R) n.kind} {seq : U64} {rows : List Recorded}
+    {req : Option scalar.SupersededTimer} {r : TransitionResult (family R) n.kind}
+    (call : Completes image disc h n a mark input seq rows req r) :
+    ObservationRecordsUseEventKey (wire a mark) r := by
+  obtain ⟨p, q, marks, next, reserve, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := call
+  simp [ObservationRecordsUseEventKey, Egress.finishFrame]
+
 /-- The ordered batch: at most one same-instant wake. -/
 theorem Completes.returned {h : model.TransitionHandler} {n : NodeDescriptor} {a : Raw} {mark : Bool}
     {input : RoleState (family R) n.kind} {seq : U64} {rows : List Recorded}
