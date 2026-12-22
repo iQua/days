@@ -267,15 +267,15 @@ handler bodies remains open.
    **The arm `switch_tx_complete`.** [SwitchState.lean](SwitchState.lean)
    gives the production `Storage` over the extracted `TransitionState`.
    [SwitchArm.lean](SwitchArm.lean) proves `HandlesAt` for the whole
-   extracted arm (`handles`), and `Arm` where no queue needs credits, with
-   and without PFC, for all five disciplines (`creditless_arm`). HPCC's
-   telemetry may be present. Both hold for either value of the arm's
-   `SPRAY` parameter. `Inv` is the invariant that all nine arms share. It
+   extracted arm (`handles`), and `Arm` for every switch queue
+   (`ports_arm`): all five disciplines, with PFC, with credits or with
+   neither, with and without HPCC's telemetry. Both hold for either value
+   of the arm's `SPRAY` parameter. `Inv` is the invariant that all nine arms share. It
    has seven parts, and this arm keeps each of them:
 
    - `Real`: the Rust state (`Effect.real`).
-   - `Good`: the configuration of the switch queues. In
-     `creditless_arm` no switch queue of the image needs credits.
+   - `Good`: a condition on the configuration of the switch queues.
+     `ports_arm` needs none. Other arms may.
    - `Sound`: facts of the whole machine ([Sound.lean](Sound.lean)). A
      pending completion names a packet in service here, with its CE bit.
      An LP holds a packet at most once. An arriving packet is not there
@@ -329,10 +329,14 @@ handler bodies remains open.
    of `Inv` it is the specification's clock, over the proved arithmetic
    and tag table.
 
-   Under PFC the port wakes for the first packet whose class is not
-   paused (`firstOpen`, proved by `chosen`). `Supplied` is open for credit
-   queues. `decided` already reduces their decision to
-   `switch_credit_next_eligible`.
+   `wakes` specifies which packet the port wakes for. Under PFC it is the
+   first packet whose class is not paused (`firstOpen`, proved by
+   `chosen`). With credits it is the discipline's winner, if the credits
+   pay for all of it (`afforded`, proved by `paid`). DRR and WRR find the
+   winner by the round-robin row's `RoundSpec.choose`, on a copy of the
+   scheduler. One difference from the credit row's `CreditSpec.next`: a
+   port whose credits are used up does not wake for a packet of zero
+   bytes, which would cost nothing.
 4. F1 derives empty-outbox readiness and constant global bounds from
    the stopped machine given acceptance and a successful drain.
    F2 requires a matching round. F3 requires successful rounds and

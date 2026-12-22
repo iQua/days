@@ -1,6 +1,6 @@
 import Proof.Dispatch.ArmSpec
 import Proof.Dispatch.Fresh
-import Proof.Dispatch.PfcChoice
+import Proof.Dispatch.CreditChoice
 
 /-! # The arm `switch_tx_complete` at D1g's interface -/
 
@@ -361,22 +361,26 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
       rw [← next]
       exact supplied.lines lined (by change _ ≤ N.cursor; rw [next]; exact Nat.le_add_right _ _)
 
-/-! ## Queues without credits -/
+/-! ## Every switch queue -/
 
-/-- No queue needs credits. Any discipline may serve it, PFC may pause its
-    classes, and HPCC's telemetry may be present: it does not change which
-    packet is next. -/
-def Creditless (kept : Kept) : Prop := ∀ q ∈ kept.queues, creditOf q.pfc = none
+/-- **The packet a switch port wakes for**, for every discipline and control.
+    Under PFC it is the first packet whose class is not paused. With credits it
+    is the discipline's winner, if the credits pay for it. Otherwise it is the
+    head. HPCC's telemetry may stand beside any control and changes nothing. -/
+def wakes (kept : Kept) (queue : List Nat) (seen : List Seen) : Option Nat :=
+  match kept.queues with
+  | [q] =>
+    match pfcOf q.pfc, creditOf q.pfc with
+    | some control, _ => firstOpen kept.net control.paused_by_controller seen
+    | none, some control => afforded control q.scheduler seen
+    | none, none => queue.head?
+  | _ => queue.head?
 
-/-- A switch port wakes for its head. Under PFC it wakes for the first packet
-    whose class is not paused. `host` is the host's part. -/
-def creditless (host : Discipline (Role H)) : Discipline (Role H) where
+/-- The switch part of the discipline. `host` is the host's part. -/
+def ports (host : Discipline (Role H)) : Discipline (Role H) where
   token k := match k with
     | .host => host.token .host
-    | .switch => fun kept _ queue seen =>
-      match kept.queues.head?.bind fun q => pfcOf q.pfc with
-      | some control => firstOpen kept.net control.paused_by_controller seen
-      | none => queue.head?
+    | .switch => fun kept _ queue seen => wakes kept queue seen
   finish k := match k with
     | .host => host.finish .host
     | .switch => stepped
@@ -395,28 +399,28 @@ theorem stepped_keeps (kept : Kept) (seen : List Seen) (parent : event.Event) :
     · exact ⟨fun q' one => ⟨q', one, rfl⟩, rfl, rfl⟩
   · exact ⟨fun q' one => ⟨q', one, rfl⟩, rfl, rfl⟩
 
-theorem creditless_supplied (hosts : Rust → List (Row H)) (host : Discipline (Role H)) :
-    Supplied hosts (creditless host) Creditless where
+theorem ports_supplied (hosts : Rust → List (Row H)) (host : Discipline (Role H)) :
+    Supplied hosts (ports host) (fun _ => True) where
   chooses := by
-    intro x node parent c s q answer lone zero inv r seen good named lines
+    intro x node parent c s q answer lone zero inv r seen _ named lines
     have queues : r.rest.queues = [erase q] := by simp [r, row, lone]
-    have uncredited : creditOf q.pfc = none := good (erase q) (by simp [queues])
-    change _ = match r.rest.queues.head?.bind fun q => pfcOf q.pfc with
-      | some control => firstOpen r.rest.net control.paused_by_controller seen
-      | none => r.queue.head?
-    rw [queues]
-    change _ = match pfcOf q.pfc with
-      | some control => firstOpen r.rest.net control.paused_by_controller seen
-      | none => r.queue.head?
     have queueR : r.queue = q.queue.contents.map (·.val) := by simp [r, row, lone]
+    rw [queueR] at named
+    change _ = wakes r.rest r.queue seen
+    simp only [wakes, queues]
+    change _ = match pfcOf q.pfc, creditOf q.pfc with
+      | some control, _ => firstOpen r.rest.net control.paused_by_controller seen
+      | none, some control => afforded control q.scheduler seen
+      | none, none => r.queue.head?
     cases which : pfcOf q.pfc with
-    | none =>
-      rw [answer.open_ which uncredited, queueR, List.head?_map]
     | some control =>
       obtain ⟨first, reads, run, next⟩ := answer.pfc control which
       rw [next, Option.map_map]
-      rw [queueR] at named
       exact chosen run zero inv named (lines (erase q) control queues which)
+    | none =>
+      cases credit : creditOf q.pfc with
+      | none => rw [answer.open_ which credit, queueR, List.head?_map]
+      | some control => exact paid (answer.credit control credit) inv named
   lines := by
     intro kept cursor later waiting seen parent lines le
     obtain ⟨queues, net, order⟩ := stepped_keeps kept seen parent
@@ -441,25 +445,12 @@ theorem creditless_supplied (hosts : Rust → List (Row H)) (host : Discipline (
       have same' : (erase q).scheduler = q.scheduler := rfl
       simp only [stepped, queues, Resident.seen, same']
       rw [← queues]
-  remains := by
-    intro kept seen parent good
-    change Creditless (stepped kept seen parent)
-    unfold stepped
-    split
-    · rename_i q _ packet queues
-      split
-      · split
-        · intro q' mem
-          obtain rfl := List.mem_singleton.mp mem
-          exact good q (by simp [queues])
-        · exact good
-      · exact good
-    · exact good
+  remains := fun _ => trivial
   ticks := stepped_clock
 
-/-- **The arm `switch_tx_complete`** on queues of every discipline, with and
-    without PFC, that need no credits. -/
-theorem creditless_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
+/-- **The arm `switch_tx_complete`**, for every switch queue: all disciplines,
+    with PFC, credits or neither, with and without HPCC's telemetry. -/
+theorem ports_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
     (host : Discipline (Role H)) {marks : Mark} {course : Course}
     {payloads : RoleState (family (Role H)) .host → Nat}
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
@@ -469,11 +460,11 @@ theorem creditless_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts 
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
     (quiet : ∀ e : Raw, e.kind = .TxReady → marks e = false)
-    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts Creditless course payloads)))
+    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts (fun _ => True) course payloads)))
     (held : buf.held = (storage hosts).timers)
-    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts Creditless course payloads)) :
-    Arm buf image (Completes image (creditless host)) marks .SwitchTxComplete :=
+    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts (fun _ => True) course payloads)) :
+    Arm buf image (Completes image (ports host)) marks .SwitchTxComplete :=
   ⟨Completes.protocol ids oracle,
-    handles agree owned ids oracle distinct routes quiet (creditless_supplied hosts host) buf held rest'⟩
+    handles agree owned ids oracle distinct routes quiet (ports_supplied hosts host) buf held rest'⟩
 
 end DispatchProof.SwitchArm
