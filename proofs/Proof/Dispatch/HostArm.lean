@@ -385,6 +385,10 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
     cases T with
     | idle _ _ after => rw [after]
     | serve _ _ _ after => rw [after]; rfl
+  have quiet : senders shown = senders x := senders_kept oldRow F.own (by
+    cases T with
+    | idle _ _ after => rw [after]
+    | serve _ _ _ after => rw [after]; rfl)
   have waits : p.waiting = Row.seen x R := rfl
   -- The part of the call that both cases share, once the body is known.
   have finish : ∀ {seq : U64} {rows : List Recorded}
@@ -432,7 +436,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
       refine ⟨stateN.range range, real', ?_, ?_, on', ?_, issued', lining.step trivial,
         next body (started.trans (congrFun sync.cursor id)) batch marked
           ((congrArg (fun t => t.val) F.timers).trans sync.valid.1)
-          (stores (run.still trace) F.net (.of F.net F.choices) real'.store T.same grows
+          (stores (run.still trace) F.net quiet (.of F.net F.choices) real'.store T.same grows
             (fun p waits => body.old p (.inl (List.mem_append_left _ waits))) records) moves⟩
       · intro r inside; exact fine r (F.switches ▸ inside)
       · exact sound.step wf.1 ids mem live.1 owner wire.wire keeps
