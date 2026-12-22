@@ -1354,7 +1354,7 @@ impl CudaExecutor {
     pub fn round_module_kernels_for_testing(&self, build: RoundKernel) -> Vec<&'static str> {
         let held = self
             .direct
-            .hold_round_module(build, false, false, false, false)
+            .hold_round_module(build, false, false, false, false, false)
             .unwrap_or_else(|error| panic!("{build:?} round module: {error}"));
         let module = &held.module.handle;
         KERNEL_NAMES
@@ -1389,7 +1389,7 @@ impl CudaExecutor {
         };
         let held = self
             .direct
-            .hold_round_module(build, false, false, false, false)
+            .hold_round_module(build, false, false, false, false, false)
             .unwrap_or_else(|error| panic!("{build:?} round module: {error}"));
         let own = &held.module;
         // Declared after `held`, so it is dropped (unloaded) first, while the guard is held.
