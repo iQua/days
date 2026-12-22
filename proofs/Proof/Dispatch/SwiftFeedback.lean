@@ -412,6 +412,8 @@ structure SwiftFeeds (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (packe
   released : y.superseded_timers.val = x.superseded_timers.val ++
     (out.timers.superseded_rto_ns.map fun t => (⟨node.id, out.sender.pacing_timer_payload, t⟩ :
       scalar.SupersededTimer)).toList
+  /-- The packet of the event is recorded, and nothing else. -/
+  books : Completion.Wrote [.arrived packet a.key .Feedback] x y
 
 /-- A swift reaction keeps the token of the pair, in every state. -/
 private theorem token_kept {q : image.SwiftGenerator} {bytes tick stop now : U64} {st : image.GeneratorStatus}
@@ -582,7 +584,7 @@ theorem swift_fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet :
     rw [released] at asked
     rw [fresh, tick, vseq2] at sent
     refine ⟨s, { s with generators := s.generators.set position g', next_origin_seq := last }, i, g, position,
-      ⟨g', q', timers⟩, host, slot, first, at', reacts, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      ⟨g', q', timers⟩, host, slot, first, at', reacts, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     all_goals try rw [eq2]
     · change states hs2 = _
       rw [own2, own1, List.set_set, vgens2, vstages2, vpay2]
@@ -600,6 +602,7 @@ theorem swift_fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet :
     · exact paths.around rfl rfl rfl rfl rfl
     · rw [vseq1] at sent; exact sent
     · rw [← timers1]; exact asked
+    · exact (quiet_wrote store (.inr rfl) ⟨x.hosts, x.spray, x.mechanism_transitions, rfl⟩ ends).frame rfl rfl
   all_goals cases same run
 
 /-! ## The case -/
@@ -618,7 +621,8 @@ def swiftFeedback (sent : Sent) : Replies (Role Kept)
                   generators := input.privateState.rest.state.generators.set position out.generator } }
                wake := input.privateState.wake, waiting := input.privateState.waiting
                join := ⟨false, [], [], [], input.serviceQueue⟩
-               ops := asks a.target out.sender.pacing_timer_payload out.timers.pace_timer_ns out.timers.new_rto_ns } ∧
+               ops := asks a.target out.sender.pacing_timer_payload out.timers.pace_timer_ns out.timers.new_rto_ns
+               ends := some .Feedback } ∧
       timer = out.timers.superseded_rto_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩
 
 /-- The kind of the packet gives the word and the header. -/
@@ -722,6 +726,7 @@ theorem swift_feedback_arrival {image : SimulationImage (family (Role Kept))} {A
       (by rw [listed.packet identity]; exact back) (by rw [listed.packet identity, flows]; rfl)
       (host_state mem kindN sync F.host) does others fun seq => ?_) (by simp) (by simp) (by simp)
     (fun m _ p => .inl (held_host F.host F.hosts F.switches.1 fun _ _ => by rw [F.row])) ?_
+    (ends := some .Feedback) (logged := fun _ => ⟨e, stored, F.books⟩)
   · intro row inside
     obtain ⟨target, plain, timer, token⟩ := rings row inside
     exact ⟨target, plain, .inr (timer.imp_left fun is => ⟨is, .inl (token ▸ other)⟩)⟩
