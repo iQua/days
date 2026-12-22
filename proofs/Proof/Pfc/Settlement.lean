@@ -118,5 +118,6 @@ theorem respond_refines (laws : SetLaws ops entries)
   unfold start at finish
   simp only [pfc.host.respond, core.option.Option.is_some, RustTime.core.bool.Bool.then_some,
     Option.isSome_some, ↓reduceIte, bind_ok, finish, uncurry, erase]
+  rfl
 
 end PfcControl.HostRole

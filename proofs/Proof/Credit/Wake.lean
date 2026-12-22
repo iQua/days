@@ -36,17 +36,18 @@ private theorem loop (node : NodeId) (c : CreditEgressState) (hq : 0 < c.unit_by
       rw [slot]
     obtain ⟨g, get, roce⟩ := senders (pos, cls) (List.mem_of_getElem? slot)
     dsimp only at get roce
-    have index := PfcControl.Validated.at_index get
+    have index : stage_index.ProbedTable.Insts.CoreOpsIndexIndexUsizeT.index
+        (stage_index.ProbedTable.mk table) pos = ok g := PfcControl.Validated.at_index get
     obtain ⟨n, units, iff⟩ := PfcControl.Park.needed c (rs pos.val) hq
     have next : credit.next_units node c g none = ok (.Ok n) := by
       simp only [credit.next_units, roce, credit.roce_units, selective.find_sender, bind_ok]
       rw [units]
-      rfl
+      simp
     have bound : parked.val.length ≤ Usize.max := parked.property
     obtain ⟨j, step, jv⟩ := Protocols.success (Usize.add_spec (x := i) (y := 1#usize) (by scalar_tac))
     have jv : j.val = i.val + 1 := by simpa using jv
     have here : i < parked.len := by simpa [UScalar.lt_equiv, Slice.len_val] using more
-    simp only [here, ↓reduceIte, PfcControl.Validated.at_index slot, bind_ok, index, next,
+    simp only [here, ↓reduceIte, PfcControl.Validated.at_index slot, bind_ok,
       core.result.Result.Insts.CoreOpsTry.branch]
     by_cases h : c.available_credits ≥ n
     · have pass : restartable c (rs pos.val) = true := by
@@ -55,13 +56,13 @@ private theorem loop (node : NodeId) (c : CreditEgressState) (hq : 0 < c.unit_by
         (alloc.vec.Vec.push_spec acc (pos, cls) (by omega))
       obtain ⟨out, run, eq⟩ := loop node c hq rs parked table senders j acc'
         (by rw [value, jv]; simp; omega)
-      refine ⟨out, by simp [h, push, step, run], ?_⟩
+      refine ⟨out, by simp [index, next, h, push, step, run], ?_⟩
       rw [eq, value, jv, rest, List.filter_cons_of_pos (by simpa using pass)]
       simp
     · have fail : ¬ restartable c (rs pos.val) = true := by
         simp only [restartable, decide_eq_true_eq]; rw [Nat.mul_comm]; exact mt iff.mpr h
       obtain ⟨out, run, eq⟩ := loop node c hq rs parked table senders j acc (by omega)
-      refine ⟨out, by simp [h, step, run], ?_⟩
+      refine ⟨out, by simp [index, next, h, step, run], ?_⟩
       rw [eq, jv, rest, List.filter_cons_of_neg (by simpa using fail)]
   · have done : ¬ i < parked.len := by simpa [UScalar.lt_equiv, Slice.len_val] using more
     exact ⟨acc, by simp [done], by simp [List.drop_eq_nil_of_le (Nat.le_of_not_lt more)]⟩

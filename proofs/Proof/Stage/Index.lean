@@ -31,8 +31,9 @@ private theorem scan (table : Table) (positions : List Usize) (examined : Usize)
       n.val = examined.val + visits (blocked table) (positions.map UScalar.val) := by
   induction positions generalizing examined with
   | nil =>
-    rw [stage_index.first_blocked_loop.eq_def]
-    exact ⟨_, _, rfl, rfl, rfl⟩
+    exact ⟨none, examined, by
+      rw [stage_index.first_blocked_loop.eq_def]
+      simp [alloc.collections.btree.set.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.next], rfl, rfl⟩
   | cons j is ih =>
     simp only [List.map_cons, List.forall_mem_cons] at valid
     rw [List.length_cons] at fits
