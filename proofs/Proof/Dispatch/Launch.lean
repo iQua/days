@@ -1,0 +1,119 @@
+import Proof.Dispatch.Lanes
+import Proof.Dispatch.Segments
+
+/-! # The state that `new` returns is the first state of a run
+
+`Stage.start` asks for fourteen facts about the first state. `Passed` lists the
+checks of the validator that they need, each a check that returned without a
+refusal, and `Passed.stage` proves the facts from them and from the return of `new`.
+What the driver gives stays a premise: the calls, the event queue and its model. -/
+
+namespace DispatchProof.Start
+
+open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
+open Model SwitchArm
+open HostArm (kindOf payloads)
+
+/-- **The checks of the validator that the first state needs**, for the paths `via` of the
+    sprayed packets. The callers in `validate.rs` are reviewed and not extracted. -/
+structure Passed (im : Image) (via : Wiring.Choices) : Prop where
+  flows : (im.flows.val.map (·.id.val)).Nodup
+  packets : (im.initial_packets.val.map (·.id.val)).Nodup
+  nodes : ∀ (i : Nat) (d : image.NodeDescriptor), im.nodes.val[i]? = some d → d.id.val = i
+  links : ∀ j (h : j < im.links.val.length), (im.links.val[j]).id.val = j
+  apart : ∀ f ∈ im.flows.val, f.source ≠ f.target
+  targets : ∀ e ∈ im.initial_events.val, e.target.val < im.nodes.val.length
+  one : OneQueue im
+  owners : validate.ownership.unique_payloads im.nodes.deref im.host_states.deref im.switch_states.deref
+    im.initial_events.deref = ok (.Ok ())
+  services : validate.placement.service_events im.nodes.deref im.host_states.deref im.switch_states.deref
+    im.initial_events.deref = ok (.Ok ())
+  places : ∃ (T0 T1 : Type) (segment : core.ops.function.Fn T0 event.PayloadId Bool)
+    (siblings : core.ops.function.Fn T1 (Raw × Raw) Bool) (s0 : T0) (s1 : T1),
+    validate.placement.positions segment siblings im.initial_events.deref s0 s1 = ok (.Ok ()) ∧
+      Siblings im via siblings s1
+  stands : Stands im via
+  lanes : Lanes im
+  claims : Claims im
+  tables : Tabled im
+  /-- The owner of an id has made it (`validate.pfc.reserve.origin`). -/
+  made : ∀ q ∈ im.initial_packets.val, ∀ d ∈ im.nodes.val, d.id.val = q.id.val % im.nodes.val.length →
+    q.id.val / im.nodes.val.length < nextId im d
+  fit : Fit im
+  sequenced : Sequenced im
+  asked : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Asked s.roce_selective g
+  heard : Heard im
+  unreleased : ∀ s ∈ im.host_states.val, HostArm.Unreleased s.generators.val s.stages.val
+  marks : Marking im
+  /-- No TCP segment is empty. -/
+  full : ∀ q ∈ im.initial_packets.val, ∀ d, q.kind = .TcpData d → 1 ≤ q.size_bytes.val
+  few : ∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30
+
+variable {im : Image} {via : Wiring.Choices} {bits : SentBits} {c' : Caches}
+  {net : SimulationImage (family (Role HostArm.Kept))}
+  {fallback : (n : NodeDescriptor) → RoleState (family (Role HostArm.Kept)) n.kind}
+  {mode : scalar.ObservationMode} {x : State} {SPRAY : Bool}
+
+theorem Passed.claimed (p : Passed im via) :
+    ((Owners.allHeld im.nodes.val im.host_states.val im.switch_states.val).map Prod.fst).Nodup ∧
+      ∀ e ∈ im.initial_events.val,
+        Owners.Outside (Owners.allHeld im.nodes.val im.host_states.val im.switch_states.val) e := by
+  simpa [slice_val] using Owners.unique_payloads p.owners
+
+/-- The validator placed each packet of the image on its course. -/
+theorem Passed.positions (p : Passed im via) (h : Imports bits im c' net)
+    (distinct : ∀ q, (Wiring.courseOf net im via q).Nodup) : Positions im (Wiring.courseOf net im via) := by
+  obtain ⟨_, _, segment, siblings, s0, s1, places, pairs⟩ := p.places
+  exact p.stands.positions (follows h p.flows) distinct p.claimed.2 p.services places p.nodes p.targets p.one pairs
+    (p.lanes.course h p.flows p.links p.apart) p.made
+
+variable {H M A X Y : Type} [Ord M] {c : Containers H M A} {d : Driver A State Y} {clear : State → State}
+  {fits : SwitchArm.Facts → Prop} {events : List Raw} {log : List (Visit H M State)}
+
+/-- **The state that `new` returns is the first state of the run.** -/
+theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : Decodes SPRAY im x) (h : Imports bits im c' net)
+    (owned : ExactStateOwnership net) (ids : UniqueNodeIds net) (keys : UniqueEventKeys net.initialEvents)
+    (reserved : InitialOriginSequencesReserved net) {t : Tables d net} (tabled : Wiring.Tabled d net im t)
+    (decoded : Wiring.Decoded net im via)
+    (reuse : Reuses d (reads SPRAY im fits payloads).timers clear) {q last : Queue H M} {y₀ : Y} {final : State}
+    {old₀ : Children} {ts : Timers} (calls : Calls c d q x y₀ old₀ ts log last final)
+    (memory : ∀ visit ∈ log, StorageOK c visit) (init : InitialMachine net (prepared net fallback))
+    (rep : Represents c net q (prepared net fallback)) (loaded : events = im.initial_events.val)
+    (bit : ∀ e ∈ im.initial_events.val, c.marks e = bitOf im e)
+    (marks : c.marks = (valuesOf (reads SPRAY im fits payloads) net x events log).marks) :
+    Stage c d net clear (reads SPRAY im fits payloads) (Wiring.courseOf net im via) x events log x
+      (prepared net fallback) := by
+  subst loaded
+  obtain ⟨claims, outside⟩ := p.claimed
+  have distinct := (Wiring.wired tabled decoded).distinct
+  have positions := p.positions h distinct
+  obtain ⟨_, _, segment, siblings, s0, s1, places, _⟩ := p.places
+  have single : Placed.Single siblings s1 im.initial_events.val := by simpa only [slice_val] using Placed.positions places
+  have named : ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer → ∃ q ∈ im.initial_packets.val, q.id.val = e.payload.val :=
+    fun e me kind => (p.claims e me kind).imp fun _ found => ⟨found.1, congrArg UScalar.val found.2.1⟩
+  have packet : ∀ {p' t}, (SwitchArm.packets x p').map (fun e => factsOf e.descriptor) = some t →
+      ∃ q ∈ im.initial_packets.val, q.id.val = p' ∧ factsOf q = t := fun held => by
+    obtain ⟨q, mem, id, facts⟩ := start.identity held
+    exact ⟨q, image_packet mem, id, facts⟩
+  have residual := h.residual p.one owned keys p.marks p.owners reserved
+  refine Stage.start reuse start.unused.timers calls memory init rep ?_ ?_ (fun e me => ?_)
+    (start.still p.few (fun s host g sends => (p.asked s host g sends).counted) (fun s host r mem => p.heard.edged host mem) p.unreleased
+      (start.segments p.sequenced p.full))
+    (h.booked owned p.one positions outside single named) (fun p' t held => ?_)
+    (start.waits h owned p.one p.stands outside positions.served choices) ids marks
+    (fun e me comes => start.live positions me (comes.elim .inl .inr)) (start.carries h p.claims)
+    (p.lanes.begins h tabled decoded) (fun m declared p' some' => ?_) (fun e me => (residual.marks.1 e me).1)
+  · rw [h.events]
+    exact List.map_congr_left fun e me => by simp [project, bit e me]
+  · intro p' held
+    obtain ⟨t, is⟩ := Option.ne_none_iff_exists'.mp held
+    obtain ⟨q, mq, id, _⟩ := packet is
+    exact id ▸ h.below owned p.one positions mq
+  · exact h.gone owned p.one positions claims outside single named me
+      ⟨_, List.getElem_mem (p.targets e me), p.nodes _ _ (List.getElem?_eq_getElem (p.targets e me))⟩
+  · obtain ⟨q, mq, id, facts⟩ := packet held
+    exact ⟨⟨q, mq, facts⟩, fun n ends => facts ▸ p.fit.edged p.sequenced mq (by rw [← ends, ← facts]; rfl)⟩
+  · obtain ⟨q, mq, id, _⟩ := start.recorded p.tables some'
+    exact ⟨id ▸ h.below owned p.one positions mq, start.unrecorded h p.claims p.tables p.packets some'⟩
+
+end DispatchProof.Start
