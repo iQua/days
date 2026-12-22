@@ -170,7 +170,7 @@ private theorem selective_settled {g : image.FlowGeneratorState} {r : image.Roce
 /-! ## One pair -/
 
 /-- The pacer that starts again rings with the token of its pair. -/
-private theorem named {F : Type} {inst : core.ops.function.FnOnce F U64 (event.PayloadId × U64)}
+private theorem token_named {F : Type} {inst : core.ops.function.FnOnce F U64 (event.PayloadId × U64)}
     {token : F → event.PayloadId} (pair : ∀ c time, inst.call_once c time = ok (token c, time)) {c : F}
     {tick : Option U64} {o : Option (event.PayloadId × U64)} (run : core.option.Option.map inst tick c = ok o) :
     ∀ t ∈ o, t.1 = token c := by
@@ -298,7 +298,7 @@ private theorem selective_one {g g' : image.FlowGeneratorState} {s : roce_select
         exact ⟨⟨counts.1.within, fun idle => (F.just idle).elim id fun old => counts.1.all (stays.idle old)⟩, counts.2.1,
           keeps.rto ▸ counts.2.2.1, counts.2.2.2⟩
     · intro t mem
-      rw [named (fun _ _ => rfl) timer t mem, token]
+      rw [token_named (fun _ _ => rfl) timer t mem, token]
       simp only [tokenOf, fixedOf, kind]
   | _ => rw [kind] at run; cases same run
 
@@ -372,7 +372,7 @@ theorem restarted_one {g g' : image.FlowGeneratorState}
       rw [bytes, una, next, mtu, total]
       exact ⟨⟨mine.1.within, fun idle => (F.just idle).elim id fun old => mine.1.all (stays.idle old)⟩, mine.2⟩
     · intro t mem
-      rw [named (fun _ _ => rfl) timer t mem, token]
+      rw [token_named (fun _ _ => rfl) timer t mem, token]
       simp only [tokenOf, fixedOf, kind]
   | Hpcc q =>
     rw [kind] at run
@@ -401,7 +401,7 @@ theorem restarted_one {g g' : image.FlowGeneratorState}
       rw [bytes, una, next, mtu, total]
       exact ⟨⟨counted.1.within, fun idle => (F.just idle).elim id fun old => counted.1.all (stays.idle old)⟩, counted.2⟩
     · intro t mem
-      rw [named (fun _ _ => rfl) timer t mem, token]
+      rw [token_named (fun _ _ => rfl) timer t mem, token]
       simp only [tokenOf, fixedOf, kind]
   | _ => rw [kind] at run; cases same run
 
@@ -628,11 +628,11 @@ private theorem pacers {loop : U64 → Slice (event.PayloadId × U64) → Childr
       simpa using this.2.1
     have rest' : timers.val.drop i2.val = rest := by
       rw [inc, ← List.drop_drop, left]; rfl
-    obtain ⟨phase, named, wrote⟩ := emitted_one rfl send
+    obtain ⟨phase, token_named, wrote⟩ := emitted_one rfl send
     obtain ⟨rows, batch, wires, all⟩ := ih cursor1 children1 i2 rest' run
     refine ⟨⟨⟨⟨p.2, phase, a.target, cursor⟩, a.target, .PacingTimer, p.1⟩, none, false⟩ :: rows, .cons wrote batch, ?_, ?_⟩
     · rw [List.map_cons, wires, (wrote_spec wrote).2.1]
-      simp only [emits, Recorded.wire, EventProof.wire, EventProof.key, named, List.map_cons, List.mapIdx_cons, Nat.add_zero,
+      simp only [emits, Recorded.wire, EventProof.wire, EventProof.key, token_named, List.map_cons, List.mapIdx_cons, Nat.add_zero,
         Nat.add_assoc, Nat.add_comm 1]
     · intro row mem
       rcases List.mem_cons.mp mem with rfl | mem
@@ -719,7 +719,7 @@ theorem Restarts.renewed {sentBits : SentBits} {indices : List stage_index.HostS
     (stages : s'.stages = s.stages) :
     Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices ledger' net' slot s').rest := by
   refine .sends (fun i g at' done => ?_) (fun _ g mem => ?_) R.fixed (congrArg recorded sel) rfl receivers
-    (fun i g g' at' there tcp blocked => ?_) (.of stages)
+    (fun i g g' at' there tcp blocked => ?_) (.of stages) (.still (congrArg (·.val) stages) rfl)
   · obtain ⟨g', there, one⟩ := R.each i g at'
     exact ⟨g', there, congrArg Prod.fst one.fixed, one.idle done⟩
   · change Counted s'.roce_selective g

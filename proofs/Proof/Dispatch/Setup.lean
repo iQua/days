@@ -145,7 +145,7 @@ include p start o in
     channels are those that the validator's lane checks claimed. -/
 theorem Passed.ported (linking : Linking l.im t.channels.controls.owners)
     (channels : t.channels.channels = l.im.channels.deref) :
-    ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, SwitchReady.Ported l.setting.image l.im r.rest := by
+    ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, SwitchReady.Ported false l.setting.image l.im r.rest := by
   have h := p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log)
   have owned := DispatchProof.Projects.owned h.toProjects p.exact.1 p.exact.2
   have nodes := o.tabled.nodes

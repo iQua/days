@@ -399,11 +399,6 @@ def drained (via : Paths) (kept : Kept) (seen : List Seen) (i : Nat) (parent : e
     return (lane, u, p')
   | _ => none
 
-/-- A link control with a new PFC state. -/
-def withPfc : Option image.SwitchLinkControl → image.PfcQueueState → Option image.SwitchLinkControl
-  | some (.PfcInt both), p => some (.PfcInt { both with pfc := p })
-  | _, p => some (.Pfc p)
-
 /-- What a start changes at a PFC port, besides its own discipline. The second
     case does not arise in a call that returns. -/
 def draining (via : Paths) (kept : Kept) (seen : List Seen) (i : Nat) (parent : event.Event) : Kept :=
@@ -445,18 +440,18 @@ theorem step_way {SPRAY : Bool} {x : Rust} {packet : image.PacketDescriptor} {eg
 variable {H : Type} {sentBits : SentBits}
 
 /-- **What `serve_first` does**: the call of `serve` at a PFC port that serves its head. -/
-theorem served_first {SPRAY : Bool} {via : Paths} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+theorem served_first {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {port : scalar.switch.SwitchPort} {s : image.SwitchState} {q : image.SwitchQueueState}
     {p : image.PfcQueueState} {served : Option scalar.switch.ServedPacket} {cursor : Nat}
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (read : x.switch_states.val[port.state_slot.val]? = some s) (lone : s.queues.val = [q])
     (zero : port.queue_slot.val = 0) (egress : q.egress_link = some port.egress_link)
-    (which : q.pfc = some (.Pfc p)) (unique : q.queue.contents.Nodup)
+    (which : pfcOf q.pfc = some p) (known : Telemetric HPCC q.pfc) (unique : q.queue.contents.Nodup)
     (named : (seenOf x q.queue.contents).map (fun x => x.map fun y => y.2.id.val) =
       (q.queue.contents.map (·.val)).map some)
     (lined : Lined x.image (orderAt x.switch_pfc_orders port.state_slot.val) cursor (seenOf x q.queue.contents))
     (chose : Chosen SPRAY via x (q.queue.contents.map (·.val)))
-    (run : scalar.switch.TransitionState.serve_first false SPRAY x node parent port = ok (.Ok served, y)) :
+    (run : scalar.switch.TransitionState.serve_first HPCC SPRAY x node parent port = ok (.Ok served, y)) :
     let R := row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s
     q.in_service = none ∧ Serving SPRAY x y port.state_slot.val s q port.egress_link
       ((openHeads via).pick R.rest R.queue (seenIn x R.queue)) (fun i u q' =>
@@ -468,7 +463,7 @@ theorem served_first {SPRAY : Bool} {via : Paths} {x y : Rust} {node : image.Nod
   intro R
   have queueR : R.queue = q.queue.contents.map (·.val) := by simp [R, row, lone]
   have queues : R.rest.queues = [erase q] := by simp [R, row, lone]
-  have control : pfcOf (erase q).pfc = some p := by simp only [erase, which]; rfl
+  have control : pfcOf (erase q).pfc = some p := (pfcOf_unrecorded q.pfc).trans which
   have seen : seenIn x R.queue = seenOf x q.queue.contents := by
     rw [queueR]; simp only [seenIn, seenOf, List.map_map]; rfl
   have choice : (openHeads via).pick R.rest R.queue (seenIn x R.queue) =
@@ -481,7 +476,7 @@ theorem served_first {SPRAY : Bool} {via : Paths} {x y : Rust} {node : image.Nod
   obtain rfl : s = s0 := Option.some.inj (read.symm.trans (looked readS))
   obtain rfl : q = q0 := by
     have := looked readQ; rw [lone, zero] at this; simpa using this
-  rw [which, show image.SwitchLinkControl.pfc_in false (some (.Pfc p)) = ok (some p) from rfl, bind_ok] at run
+  rw [pfc_read known, which, bind_ok] at run
   dsimp only at run
   obtain ⟨r, first, run⟩ := bound run
   replace run := passed run
@@ -551,8 +546,7 @@ theorem served_first {SPRAY : Bool} {via : Paths} {x y : Rust} {node : image.Nod
     intro z; rw [writeQueue2, fresh, zero]; rfl
   obtain ⟨⟨o1, putPfc⟩, pfcOf', run⟩ := bound run
   dsimp only at pfcOf'
-  rw [which] at pfcOf'
-  cases same pfcOf'
+  obtain ⟨rfl, putPfc'⟩ := pfc_lent known which pfcOf'
   dsimp only at run
   obtain ⟨slot, cast, run⟩ := bound run
   obtain ⟨⟨ports, putPorts⟩, open', run⟩ := bound run
@@ -596,7 +590,7 @@ theorem served_first {SPRAY : Bool} {via : Paths} {x y : Rust} {node : image.Nod
     rw [order']; simp [dequeued]
   obtain ⟨here, others⟩ := put b1.order kept'
   refine ⟨position.val, { q with
-    pfc := some (.Pfc { p with ingresses := putPorts b1.ingresses }), queue := left
+    pfc := withPfc q.pfc { p with ingresses := putPorts b1.ingresses }, queue := left
     in_service := some payload, tx_ready_pending := false }, payload, e, ?_, ⟨?_, fun first => ?_⟩, rfl, ?_⟩
   · rw [← eligible]
     have nodup : R.queue.Nodup := by
@@ -607,20 +601,23 @@ theorem served_first {SPRAY : Bool} {via : Paths} {x y : Rust} {node : image.Nod
     have here' : orderAt (putOrder b1.order) port.state_slot.val = dequeued R.rest.order step'.class :=
       here.trans order'
     simp only [draining, queues, out, here']
-    simp only [erase, which, withPfc, unrecorded]
+    simp only [erase, unrecorded_withPfc]
   · change (drained via R.rest _ _ _).bind _ = _
     rw [out]; rfl
   · exact { at' := at'
             fits := by scalar_tac
             left := rest
             busy := rfl, wake := rfl
-            records := by simp [which, recordsOf]
-            states := ⟨_, fresh2 _, rfl, by rw [writeState2, writeState, List.set_set]⟩
+            records := (withPfc_int which _).2, gauge := (withPfc_int which _).1
+            states := by
+              refine ⟨_, ?_, ?_, by rw [writeState2, writeState, List.set_set]⟩
+              · rw [fresh2, putPfc']
+              · rfl
             bytes := ⟨v, b, b1.bytes, putByte b1.bytes, atBytes, by rw [zero] at atByte; exact atByte, less,
               by rw [writeByte, zero], writeBytes _⟩
             frame := ⟨_, _, _, _, _, rfl⟩
             orders := others
-            stored := stored, named := named', store := inv, table := table, size := by exact (begun_size store start' :)
+            stored := stored, named := named', store := inv, table := table
             step := fun t l link aim => step_found step link aim }
 
 end DispatchProof.SwitchReady

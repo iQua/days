@@ -49,10 +49,10 @@ theorem roce_data_once {sent : Sent}
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨p, h, rs, i, r, q, count, busy, arrival, answer, ready, record, total, next, sourced, wake, out, came, kind, _, has,
-    found, at', nodes, port, arrive, respond, carries, rfl, rfl⟩ := one
+  obtain ⟨p, h, rs, i, r, q, count, busy, arrival, answer, ready, record, total, next, sourced, wake, out, j, ms, c, came, kind, _,
+    has, found, at', nodes, port, arrive, respond, carries, slot, starts, rfl, rfl⟩ := one
   obtain ⟨p', h', rs', i', r', q', count', busy', arrival', answer', ready', record', total', next', sourced', wake', out',
-    came', kind', _, has', found', at'', nodes', port', arrive', respond', carries', rfl, rfl⟩ := two
+    j', ms', c', came', kind', _, has', found', at'', nodes', port', arrive', respond', carries', slot', starts', rfl, rfl⟩ := two
   obtain rfl := came.once came'
   obtain rfl : h = h' := by simpa using kind.symm.trans kind'
   obtain rfl := Option.some.inj (has.symm.trans has')
@@ -66,6 +66,8 @@ theorem roce_data_once {sent : Sent}
   have same := respond.symm.trans respond'
   simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at same
   obtain ⟨⟨rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl⟩ := same
+  obtain rfl := Option.some.inj (slot.symm.trans slot')
+  obtain ⟨rfl, rfl⟩ := starts.once starts'
   cases answer with
   | none =>
     obtain rfl : out = none := carries

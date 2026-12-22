@@ -228,7 +228,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
       plan = plan' ∧ timer = timer')
     (run : InRun d image (reads false net fits payloads) course fix .HostRemoteArrival
       (Answers image replies) reached)
-    (given : Fits image net reached)
+    (given : Fits image net reached) (unstaged : TcpUnstaged image reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
@@ -243,7 +243,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
   obtain ⟨e, header, stored, kind'⟩ := case
   obtain ⟨flow, route, here, ran⟩ := tcp_ack_routed real.store stored kind' ran
   obtain ⟨w, z, s, i, position, g, g', note, C, after⟩ :=
-    credited_bare real.whole real.store (fun s host => given.unstaged there s (List.mem_of_getElem? host)) ran
+    credited_bare real.whole real.store (fun s host => unstaged there _ live.1 (.inl (by change kind a.kind = _; rw [call]; rfl)) stored (.inr ⟨header, kind'⟩) _ mem owner host) ran
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have brought' := (brought run there live.1 call stored).1
@@ -381,7 +381,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
     (fun q is => sized _ (Segments.fits still one.single hostX logs q is)) run given buf held
     rest' sync wf live mem owner rfl role ran' O.leaves empty batch wires rings lone
     (renewed_one C.generator O.sender sel (fixed2.trans fixed1) (fun idle => ?_) (fun _ => counted2) (by rw [shape]; rfl)
-      (fun _ _ unsent => ?_) (by rw [shape]))
+      (fun _ _ unsent => ?_) (by rw [shape]) rfl (.still (congrArg (·.stages.val) shape) rfl))
     (.logs still one.single hostX logs) ?_ ?_ (fun {seq rows req r} _ answers => ?_) minted ?_
   · obtain ⟨idle1, silent⟩ := H.idle counts idle
     exact idle2 silent ▸ idle1

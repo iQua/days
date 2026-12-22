@@ -3,11 +3,12 @@ import Proof.Dispatch.Posted
 import Proof.Dispatch.SelectiveKeeps
 import Proof.Dispatch.PairKeeps
 import Proof.Dispatch.PairQuiet
+import Proof.Dispatch.HpccTick
 
 /-! # The tick of a queue pair, as a turn
 
 `PairTicks` is the plan: the shipped step `pair.tick` on the pair of the flow, for
-Go-back-N or for selective repeat. It reads the host alone: the step on a link without
+Go-back-N, selective repeat or HPCC. It reads the host alone: the step on a link without
 records and without trace rows is the same step (`PairQuiet`). `pair_turn` shows that the
 shipped handler is a `Turn` with this plan. -/
 
@@ -23,13 +24,22 @@ variable {sentBits : SentBits}
 /-- Go-back-N, or selective repeat if the host has a record for the flow. -/
 def protocolOf (selective : Bool) : U8 := if selective then scalar.host.pair.SELECTIVE else scalar.host.pair.GO_BACK_N
 
+/-- `pair::HPCC`. The extraction has the number itself. -/
+def hpccPair : U8 := 2#u8
+
+/-- The protocol of a pair: HPCC for an HPCC sender. -/
+def transportOf (kind : image.FlowGeneratorKind) (selective : Bool) : U8 :=
+  match kind with
+  | .Hpcc _ => hpccPair
+  | _ => protocolOf selective
+
 /-- **What the tick of a queue pair does to its host**, on the flow of the timer. `free`
     says that the transmitter is idle. -/
-def PairTicks (flow : event.FlowId) (k : Kept) (free : Bool) (a : Raw) (b : Born) : Prop :=
+def PairTicks (HPCC : Bool) (flow : event.FlowId) (k : Kept) (free : Bool) (a : Raw) (b : Born) : Prop :=
   ∃ found position g count step g' seq sourced pfc sel,
     k.finds flow (some position) ∧ k.state.generators.val[position.val]? = some g ∧
     scalar.selective.find_sender k.state.roce_selective flow = ok found ∧ count.val = k.net.nodes.val.length ∧
-    scalar.host.pair.tick (protocolOf found.isSome) false
+    scalar.host.pair.tick (transportOf g.kind found.isSome) HPCC
       { network := k.net, full := false, node := a.target, node_count := count, parent := a, flow := flow, position := position }
       g k.state.next_payload_seq k.state.sourced_packets k.state.pfc k.state.roce_selective ⟨none, none⟩ =
         ok (.Ok step, g', seq, sourced, pfc, sel, ⟨none, none⟩) ∧
@@ -38,8 +48,8 @@ def PairTicks (flow : event.FlowId) (k : Kept) (free : Bool) (a : Raw) (b : Born
              sourced_packets := sourced, pfc := pfc, roce_selective := sel },
           k.segments, step.data.toList, [], timerOps a step.tick_ns step.timer_ns ++ readyOps a free step.data⟩
 
-theorem PairTicks.once {flow : event.FlowId} {k : Kept} {free : Bool} {a : Raw} {b b' : Born}
-    (one : PairTicks flow k free a b) (two : PairTicks flow k free a b') : b = b' := by
+theorem PairTicks.once {HPCC : Bool} {flow : event.FlowId} {k : Kept} {free : Bool} {a : Raw} {b b' : Born}
+    (one : PairTicks HPCC flow k free a b) (two : PairTicks HPCC flow k free a b') : b = b' := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, ⟨i, index, first⟩, at', found, count, step, rfl⟩ := one
   obtain ⟨_, _, _, _, _, _, _, _, _, _, ⟨i', index', first'⟩, at'', found', count', step', rfl⟩ := two
   obtain rfl := Option.some.inj (index.symm.trans index')
@@ -54,14 +64,70 @@ theorem PairTicks.once {flow : event.FlowId} {k : Kept} {free : Bool} {a : Raw} 
   obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := this
   rfl
 
-/-- The step does not read the trace flag, the trace rows or the records. -/
-theorem tick_quiet {found : Bool} {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState}
+theorem transport_hpcc {kind : image.FlowGeneratorKind} {q : hpcc.HpccGenerator} {selective : Bool} (is : kind = .Hpcc q) :
+    transportOf kind selective = hpccPair := by subst is; rfl
+
+theorem transport_other {kind : image.FlowGeneratorKind} {selective : Bool} (other : ¬∃ q, kind = .Hpcc q) :
+    transportOf kind selective = protocolOf selective := by
+  cases kind <;> first | rfl | exact absurd ⟨_, rfl⟩ other
+
+theorem tick_hpcc {HPCC : Bool} {c : scalar.host.pair.Context} {g : image.FlowGeneratorState} {next v : U64}
+    {link : Option image.HostPfcState} {sel : Option roce_selective.HostSelectiveRoceState} {rows : scalar.host.RoceRows} :
+    scalar.host.pair.tick hpccPair HPCC c g next v link sel rows = (do
+      let (r, g1, next1, sourced1, link1) ← scalar.host.pair.hpcc c g next v link
+      ok (r, g1, next1, sourced1, link1, sel, rows)) := by
+  unfold scalar.host.pair.tick
+  rw [ite_eq_right (by simp [hpccPair, scalar.host.pair.GO_BACK_N]),
+    ite_eq_right (by simp [hpccPair, scalar.host.pair.SELECTIVE]),
+    ite_eq_right (by simp [hpccPair, scalar.host.pair.SWIFT])]
+
+/-- **The handler that ran is that of the pair's protocol**, because the step of another protocol fails. -/
+theorem spoken {PAIR : U8} {HPCC selective : Bool} {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState}
     {next seq v sourced : U64} {link pfc : Option image.HostPfcState} {sel sel' : Option roce_selective.HostSelectiveRoceState}
     {rows rows' : scalar.host.RoceRows} {step : scalar.host.pair.Tick}
-    (run : scalar.host.pair.tick (protocolOf found) false c g next v link sel rows =
+    (names : PAIR = hpccPair ∨ PAIR = protocolOf selective)
+    (run : scalar.host.pair.tick PAIR HPCC c g next v link sel rows = ok (.Ok step, g', seq, sourced, pfc, sel', rows')) :
+    PAIR = transportOf g.kind selective := by
+  rcases names with rfl | rfl
+  · rw [tick_hpcc] at run
+    obtain ⟨⟨r, a, b, d, e⟩, one, run⟩ := bound run
+    cases same run
+    obtain ⟨q, _, kind, _⟩ := hpcc_ticked one
+    exact (transport_hpcc kind).symm
+  · refine (transport_other ?_).symm
+    rintro ⟨q, kind⟩
+    unfold scalar.host.pair.tick at run
+    cases selective with
+    | false =>
+      rw [show protocolOf false = scalar.host.pair.GO_BACK_N from rfl, ite_eq_left rfl] at run
+      obtain ⟨⟨r, a, b, d, e, f⟩, one, run⟩ := bound run
+      cases same run
+      obtain ⟨roce, _, _, _, is, _⟩ := go_back_n_ticked one
+      cases kind.symm.trans is
+    | true =>
+      have ne : scalar.host.pair.SELECTIVE ≠ scalar.host.pair.GO_BACK_N := fun eq => by
+        have := congrArg UScalar.val eq; simp [scalar.host.pair.SELECTIVE, scalar.host.pair.GO_BACK_N] at this
+      rw [show protocolOf true = scalar.host.pair.SELECTIVE from rfl, ite_eq_right ne, ite_eq_left rfl] at run
+      obtain ⟨r, r', _, _, _, is, _⟩ := selective_repeat_keeps run
+      cases kind.symm.trans is
+
+/-- The step does not read the trace flag, the trace rows or the records. -/
+theorem tick_quiet {HPCC found : Bool} {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState}
+    {next seq v sourced : U64} {link pfc : Option image.HostPfcState} {sel sel' : Option roce_selective.HostSelectiveRoceState}
+    {rows rows' : scalar.host.RoceRows} {step : scalar.host.pair.Tick}
+    (run : scalar.host.pair.tick (transportOf g.kind found) HPCC c g next v link sel rows =
       ok (.Ok step, g', seq, sourced, pfc, sel', rows')) :
-    scalar.host.pair.tick (protocolOf found) false { c with full := false } g next v (unrecorded link) sel ⟨none, none⟩ =
+    scalar.host.pair.tick (transportOf g.kind found) HPCC { c with full := false } g next v (unrecorded link) sel ⟨none, none⟩ =
       ok (.Ok step, g', seq, sourced, unrecorded pfc, sel', ⟨none, none⟩) ∧ recordsOf pfc = recordsOf link := by
+  by_cases hpcc : ∃ q, g.kind = .Hpcc q
+  · obtain ⟨q, kind⟩ := hpcc
+    rw [transport_hpcc kind, tick_hpcc] at *
+    obtain ⟨⟨r, a, b, d, e⟩, one, run⟩ := bound run
+    cases same run
+    obtain ⟨quiet, records⟩ := hpcc_quiet one
+    rw [quiet, bind_ok]
+    exact ⟨rfl, records⟩
+  rw [transport_other hpcc] at *
   unfold scalar.host.pair.tick at run ⊢
   cases found with
   | false =>
@@ -78,19 +144,21 @@ theorem tick_quiet {found : Bool} {c : scalar.host.pair.Context} {g g' : image.F
     exact selective_repeat_quiet run
 
 /-- **The shipped tick of a queue pair is a turn.** The timer's packet is a token and stays. -/
-theorem pair_turn {found : Option roce_selective.RoceSelectiveSenderState} {x y : Rust} {node : image.NodeDescriptor}
+theorem pair_turn {PAIR : U8} {HPCC : Bool} {found : Option roce_selective.RoceSelectiveSenderState} {x y : Rust} {node : image.NodeDescriptor}
     {a : Raw} {packet : image.PacketDescriptor} {before out : Children} {h : image.HostState}
     {e : StoreSpec.Entry image.PacketDescriptor} (real : Real (hostStorage sentBits) x) (owner : node.id = a.target)
     (low : a.target.val < x.image.nodes.val.length) (stateAt : (states x.hosts)[node.state_slot.val]? = some h)
     (older : Older x a h) (stored : packets x a.payload.val = some e)
     (look : scalar.selective.find_sender h.roce_selective packet.flow = ok found)
+    (names : PAIR = hpccPair ∨ PAIR = protocolOf found.isSome)
     (finds : ∀ {i : stage_index.HostStageSlot} {position : Usize} {g}, (indices x.hosts)[node.state_slot.val]? = some i →
       stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) →
       h.generators.val[position.val]? = some g → g.flow = packet.flow)
-    (run : scalar.host.pair.TransitionState.host_pair_timer (protocolOf found.isSome) false false x node a packet before =
+    (run : scalar.host.pair.TransitionState.host_pair_timer PAIR HPCC false x node a packet before =
       ok (.Ok (), y, out)) :
     ∃ h' b, Turn false x y node.state_slot.val a h h' none b before out ∧
-      PairTicks packet.flow (rowOf sentBits x node.state_slot.val h).rest (idle (hostOf sentBits x node.state_slot.val h)) a b := by
+      PairTicks HPCC packet.flow (rowOf sentBits x node.state_slot.val h).rest (idle (hostOf sentBits x node.state_slot.val h)) a b ∧
+      ∀ d ∈ b.fresh, ∃ time resident, packets y d.id.val = some ⟨d, time, resident⟩ := by
   obtain ⟨w, rows, sent, tick, enters⟩ := pair_stored run
   have reads := TcpSend.reads_of real.store
   obtain ⟨s, i, position, g, back, full, count, step, g', seq, sourced, pfc, sel, port, L, size, ticked', rfl, went, rfl⟩ :=
@@ -100,6 +168,7 @@ theorem pair_turn {found : Option roce_selective.RoceSelectiveSenderState} {x y 
                                             pfc := pfc, selective := sel, port := port }
   rw [eq] at enters
   obtain ⟨⟨ps, summary, observed, departures, mechanism, rfl⟩, inv, table⟩ := enters real.store
+  rw [spoken names ticked'] at ticked'
   obtain ⟨quiet, records⟩ := tick_quiet ticked'
   have made := ticked ticked'
   have issued := made.issued
@@ -149,11 +218,13 @@ theorem pair_turn {found : Option roce_selective.RoceSelectiveSenderState} {x y 
     (idle_host sentBits x _ h).symm
   let hN := written h position
     { generator := g', next_payload_seq := seq, sourced_packets := sourced, pfc := pfc, selective := sel, port := port }
-  refine ⟨hN, ⟨erase hN, (rowOf sentBits x node.state_slot.val h).rest.segments, step.data.toList, [], ops⟩, ?_, ?_⟩
+  refine ⟨hN, ⟨erase hN, (rowOf sentBits x node.state_slot.val h).rest.segments, step.data.toList, [], ops⟩, ?_, ?_, fun d is => ?_⟩
   rotate_left
   · refine ⟨found, position, g, count, step, g', seq, sourced, unrecorded pfc, sel, ⟨i, L.index, L.first⟩, L.generator, look, size, ?_, ?_⟩
     · rw [← owner]; exact quiet
     · simp only [ops, wake]; rfl
+  · refine ⟨some a.key.time_ns.val, ⟨0, false⟩, ?_⟩
+    rw [(fresh d (by simpa using is)).2.1, StoreSpec.Map.put, ite_eq_left rfl]
   have port' : port.queue.contents = (match step.data with
       | none => h.queue.contents
       | some d => placed (fun p => StoreProof.storeView x.packets p.val) d a.key.time_ns h.queue.contents) ∧
@@ -311,17 +382,25 @@ theorem mut_found {sel : Option roce_selective.HostSelectiveRoceState} {flow : e
           cases o <;> rfl⟩
 
 /-- The state of the step's transport is what the run needs. -/
-theorem tick_keeps {found : Option roce_selective.RoceSelectiveSenderState} {c : scalar.host.pair.Context}
+theorem tick_keeps {HPCC : Bool} {found : Option roce_selective.RoceSelectiveSenderState} {c : scalar.host.pair.Context}
     {g g' : image.FlowGeneratorState}
     {next seq v sourced : U64} {link pfc : Option image.HostPfcState} {sel sel' : Option roce_selective.HostSelectiveRoceState}
     {rows rows' : scalar.host.RoceRows} {step : scalar.host.pair.Tick} (own : g.flow = c.flow)
-    (look : scalar.selective.find_sender sel c.flow = ok found)
-    (run : scalar.host.pair.tick (protocolOf found.isSome) false c g next v link sel rows =
+    (look : scalar.selective.find_sender sel c.flow = ok found) (start : Counted sel g)
+    (run : scalar.host.pair.tick (transportOf g.kind found.isSome) HPCC c g next v link sel rows =
       ok (.Ok step, g', seq, sourced, pfc, sel', rows')) :
     fixedOf g' = fixedOf g ∧ recorded sel' = recorded sel ∧
       (Counted sel g → (Idle g → Idle g') ∧ Counted sel' g') ∧
-      (∀ other, other.flow ≠ g.flow → Counted sel other → Counted sel' other) ∧ ∃ r, g.kind = .Roce r := by
+      (∀ other, other.flow ≠ g.flow → Counted sel other → Counted sel' other) ∧ ¬∃ t, g.kind = .Tcp t := by
   have flow := (ticked run).flow
+  by_cases hpcc : ∃ q, g.kind = .Hpcc q
+  · obtain ⟨q, kind⟩ := hpcc
+    rw [transport_hpcc kind, tick_hpcc] at run
+    obtain ⟨⟨r, a, b, d, e⟩, one, run⟩ := bound run
+    cases same run
+    obtain ⟨_, fixed, idle, counted⟩ := hpcc_keeps start one
+    exact ⟨fixed, rfl, fun _ => ⟨idle, counted⟩, fun _ _ c => c, fun ⟨t, is⟩ => by cases kind.symm.trans is⟩
+  rw [transport_other hpcc] at run
   obtain ⟨back, find⟩ := mut_found look
   unfold scalar.host.pair.tick at run
   cases found with
@@ -331,24 +410,24 @@ theorem tick_keeps {found : Option roce_selective.RoceSelectiveSenderState} {c :
     cases same run
     obtain ⟨r, r', K⟩ := go_back_n_keeps one
     obtain ⟨fixed, idle, counted⟩ := K.renews flow ⟨back, own ▸ find⟩
-    exact ⟨fixed, rfl, fun c => ⟨fun i => idle i c, counted c⟩, fun _ _ c => c, r, K.before⟩
+    exact ⟨fixed, rfl, fun c => ⟨fun i => idle i c, counted c⟩, fun _ _ c => c, fun ⟨t, is⟩ => by cases K.before.symm.trans is⟩
   | some s =>
     have ne : scalar.host.pair.SELECTIVE ≠ scalar.host.pair.GO_BACK_N := fun eq => by
       have := congrArg UScalar.val eq; simp [scalar.host.pair.SELECTIVE, scalar.host.pair.GO_BACK_N] at this
     rw [show protocolOf (some s).isSome = scalar.host.pair.SELECTIVE from rfl, ite_eq_right ne, ite_eq_left rfl] at run
     obtain ⟨r, r', s1, s2, back1, kind, find1, rfl, K⟩ := selective_repeat_keeps run
     obtain ⟨fixed, records, mine, others⟩ := K.renews kind flow (own ▸ find1)
-    exact ⟨fixed, records, mine, others, r, kind⟩
+    exact ⟨fixed, records, mine, others, fun ⟨t, is⟩ => by cases kind.symm.trans is⟩
 
 /-- **The tick keeps what the run says of the host's senders.** -/
-theorem PairTicks.renewed {flow : event.FlowId} {k : Kept} {free : Bool} {a : Raw} {b : Born} (does : PairTicks flow k free a b)
+theorem PairTicks.renewed {HPCC : Bool} {flow : event.FlowId} {k : Kept} {free : Bool} {a : Raw} {b : Born} (does : PairTicks HPCC flow k free a b)
     (alone : ∀ {i : stage_index.HostStageSlot} {position : Usize}, k.index = some i →
       stage_index.HostStageIndex.first_generator i.index flow = ok (some position, i.index) →
       ∀ {j g}, k.state.generators.val[j]? = some g → (g.flow = flow ↔ j = position.val))
     (counted : ∀ g ∈ k.state.generators.val, Counted k.state.roce_selective g) : Renewed k { k with state := b.state } := by
   obtain ⟨found, position, g, count, step, g', seq, sourced, pfc, sel, ⟨i, index, first⟩, at', look, _, run, rfl⟩ := does
   have own : g.flow = flow := (alone index first at').mpr rfl
-  obtain ⟨fixed, records, mine, others, r, roce⟩ := tick_keeps own look run
+  obtain ⟨fixed, records, mine, others, plain⟩ := tick_keeps own look (counted g (List.mem_of_getElem? at')) run
   obtain ⟨idle, counted'⟩ := mine (counted g (List.mem_of_getElem? at'))
   have flow' := (ticked run).flow
   have away : ∀ {j other}, j ≠ position.val → k.state.generators.val[j]? = some other → other.flow ≠ g.flow :=
@@ -378,8 +457,7 @@ theorem PairTicks.renewed {flow : event.FlowId} {k : Kept} {free : Bool} {a : Ra
     by_cases here : j = position.val
     · subst here
       obtain rfl := Option.some.inj (at'.symm.trans there)
-      obtain ⟨t, is⟩ := tcp
-      cases roce.symm.trans is
+      exact absurd tcp plain
     · rw [List.getElem?_set_ne (Ne.symm here)] at now
       exact Option.some.inj (there.symm.trans now) ▸ unsent
 
