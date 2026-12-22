@@ -158,12 +158,6 @@ private theorem exchange {ys xs : List OwnedPacketReference} {a b : OwnedPacketR
     simp only [List.count_cons, List.count_append, List.count_nil, beq_iff_eq]
   all_goals split <;> split <;> first | omega | grind
 
-private theorem no_timer (e : Event) (input : RoleState (family R) n.kind)
-    (r : TransitionResult (family R) n.kind) (plain : e.kind ≠ .remoteArrival)
-    (none : r.supersededTimer = Option.none) (pending : List Event) :
-    TimerUpdateValid image n e input r pending := by
-  simp [TimerUpdateValid, FeedbackTimerEffect, plain, none, cancelledTimer]
-
 theorem served {p new : Private (R n.kind)} {q marks : List Nat} {i : Nat} {s : Service}
     {d arr next last : U64} {out : Children} (sent : Sent s Plain.blank d arr next last out)
     (ready : s.parent.kind = .TxReady) (owner : n.id = s.parent.target.val) (unique : q.Nodup)
@@ -300,6 +294,22 @@ theorem Serves.keys (call : Serves image port h n a mark input seq rows req r) :
   · obtain ⟨_, rfl⟩ := call; simp [ObservationRecordsUseEventKey, idleFrame]
   · obtain ⟨s, d, arr, next, _, _, rfl⟩ := call; simp [ObservationRecordsUseEventKey, serveFrame]
 
+/-- **A ready token chooses the packet that goes into service**, and says so. -/
+theorem Serves.decided (call : Serves image port h n a mark input seq rows req r) :
+    Decided image n (wire a mark) input r := by
+  obtain ⟨p, q, marks, _, _, ready, _, _, _, rfl, _, _, _, call⟩ := call
+  split at call
+  · obtain ⟨_, rfl⟩ := call
+    exact ⟨by simp [idleFrame], fun packet => by simp [SelectionIntroduced, idleFrame],
+      by simp [ServiceDecisionChildrenMatch, idleFrame]⟩
+  · obtain ⟨s, d, arr, next, one, _, rfl⟩ := call
+    obtain rfl := one.parent
+    refine ⟨by simp [serveFrame, wire, ready, kind], fun packet => ?_, ?_⟩
+    · simp [SelectionIntroduced, serveFrame]
+    · have lane := one.routed.lane
+      simp [ServiceDecisionChildrenMatch, serveFrame, servicePair, Service.done, Service.arrival, Recorded.wire,
+        wire, kind, lane]
+
 theorem Serves.returned (call : Serves image port h n a mark input seq rows req r) :
     ∃ blank last out, Returned (Serves image port) n a mark input r
       ⟨h, seq, blank, rows, last, out, req⟩ := by
@@ -346,7 +356,14 @@ theorem Serves.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWe
     Protocol image (Serves image port) where
   laws := Serves.laws ids oracle
   emit := Serves.returned
-  effects tr s _ _ _ := by
+  timers tr := by
+    obtain ⟨a, mark, b, rfl, ret⟩ := tr
+    obtain ⟨p, q, marks, _, _, ready, _, _, _, _, _, _, _, call⟩ := ret.called
+    refine (no_timer _ _ _ (by simp [wire, ready, kind]) ?_ []).1
+    split at call
+    · obtain ⟨_, rfl⟩ := call; rfl
+    · obtain ⟨_, _, _, _, _, _, rfl⟩ := call; rfl
+  effects tr s _ _ _ _ := by
     obtain ⟨a, mark, b, rfl, ret⟩ := tr
     exact Serves.effects ret.called s
 

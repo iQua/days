@@ -393,6 +393,35 @@ theorem Stage.hands (stage : Stage c d image clear reads course x₀ events log 
     (v := ⟨q, mid, y, a, out⟩) (fun e' old => never e' (.inl old))
     (fun u inside e' old => never e' (.inr ⟨u, inside, old⟩)) mem ⟨kind, home.symm, rfl⟩
 
+/-- **The identity of a packet that this call makes** is the one that the run fixes. -/
+theorem Stage.made (stage : Stage c d image clear reads course x₀ events log x s)
+    (reuse : Reuses d reads.timers clear) (nodes : d.nodes.val.map descriptor = image.nodes)
+    (stop : d.stop.val = image.stopTimeNs) (ids : UniqueNodeIds image)
+    (call : Call d image c.marks reads.timers x y s n h a old out) {p : Nat} {t : T}
+    (held : reads.identity y p = some t) (new : ¬Below image reads.counter s p) :
+    first reads.identity x₀ log p = some t := by
+  obtain ⟨done, rest, q, popped, mid, after', y', last, final, rfl, _, _, _, _, _, _, _, _, past, _⟩ :=
+    stage.found reuse nodes stop ids call
+  exact first_new (v := ⟨q, mid, y, a, out⟩) (fun z inside => by_contra fun used => new (past z inside p used)) held
+
+/-- **The timer that this call releases is pending**, after the event of the call. The
+    rest of the log removes it. -/
+theorem Stage.released (stage : Stage c d image clear reads course x₀ events log x s)
+    (reuse : Reuses d reads.timers clear) (nodes : d.nodes.val.map descriptor = image.nodes)
+    (stop : d.stop.val = image.stopTimeNs) (ids : UniqueNodeIds image)
+    (call : Call d image c.marks reads.timers x y s n h a old out)
+    {req : Option scalar.SupersededTimer} {r : TransitionResult S (descriptor n).kind}
+    (pushed : reads.timers y = req.toList) (request : Request req (project c.marks a) r.supersededTimer)
+    (update : FeedbackTimerEffect image (descriptor n) (project c.marks a) (s.localState (descriptor n)) r) :
+    TimerUpdateValid image (descriptor n) (project c.marks a) (s.localState (descriptor n)) r s.pending := by
+  obtain ⟨done, rest, q, popped, mid, after', y', last, final, _, guard, pop,
+    ⟨requests, taken, retire, _⟩, _, rep, storage, _⟩ := stage.found reuse nodes stop ids call
+  obtain ⟨head, _, _, view, good, _⟩ := selected c storage.pull rep.model rep.size guard pop
+  have pending := DispatchProof.released c ⟨_, view, good⟩ (head ▸ rep.machine.1) request
+    (feedback_only update) (retire.one (taken.trans pushed))
+  rw [← head] at pending
+  exact ⟨update, pending⟩
+
 /-- **The state after the call occurs in the run.** The premises are the fields
     of `Shown` without `rest`. -/
 theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x₀ events log x s)
@@ -418,13 +447,13 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
     { node := descriptor n, parent := project c.marks a,
       input := s.localState (descriptor n), result := r }
   have called : Called image body c.marks s a b f := ⟨call.node, rfl, rfl, start, ret, marked⟩
-  have effects : Effects image s f := protocol.effects called.transition s call.wf call.least.1 rfl
   obtain ⟨_, _, written⟩ := batch_result ret.batch
   have written : output.val = out.val := by
     change output.val = blank.val ++ rows.map Recorded.event at written
     have empty : blank.val = [] := ret.empty
     rw [written, empty, List.nil_append, batch]
   have removed : Retire c popped b.request mid := retire.one (taken.trans pushed)
+  have effects := called.effects protocol rep guard storage.pull pop removed
   have tick : Dispatch c image body d.cut q s a popped b f :=
     ⟨guard, storage.pull, pop, called, effects,
       publication_space rep guard storage.pull pop called effects removed (by
@@ -626,6 +655,15 @@ structure InRun (d : Driver A X Y) (image : SimulationImage S) (reads : Reads S 
     (reached : X → MachineState S → Prop) : Prop where
   /-- A stored packet has the identity that the run fixed for its id. -/
   known : ∀ {x s}, reached x s → ∀ p t, reads.identity x p = some t → fix.identity p = some t
+  /-- So has a packet that this call makes. -/
+  made : ∀ {x y s n a old out}, reached x s → Call d image fix.marks reads.timers x y s n arm a old out →
+    ∀ p t, reads.identity y p = some t → ¬Below image reads.counter s p → fix.identity p = some t
+  /-- A timer that the call releases is pending. The arm says which one it is. -/
+  released : ∀ {x y s n a old out req} {r : TransitionResult S (descriptor n).kind}, reached x s →
+    Call d image fix.marks reads.timers x y s n arm a old out → reads.timers y = req.toList →
+    Request req (project fix.marks a) r.supersededTimer →
+    FeedbackTimerEffect image (descriptor n) (project fix.marks a) (s.localState (descriptor n)) r →
+    TimerUpdateValid image (descriptor n) (project fix.marks a) (s.localState (descriptor n)) r s.pending
   still : ∀ {x s}, reached x s → reads.still x
   /-- The data packet of a pending pacing timer is unused. -/
   booked : ∀ {x s}, reached x s → Booked image reads.counter s
@@ -675,6 +713,11 @@ theorem Stage.inRun {body : Body S} (reuse : Reuses d reads.timers clear)
     InRun d image reads course (valuesOf reads image x₀ events log) arm body
       (Stage c d image clear reads course x₀ events log) where
   known stage := stage.known
+  made stage call p t held new :=
+    stage.made reuse nodes stop protocol.laws.ids (marks ▸ call) held new
+  released stage call pushed request update := by
+    rw [← marks] at call request update ⊢
+    exact stage.released reuse nodes stop protocol.laws.ids call pushed request update
   still stage := stage.still
   booked stage := stage.booked
   fits stage := stage.fits
