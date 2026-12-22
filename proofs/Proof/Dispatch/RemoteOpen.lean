@@ -12,7 +12,7 @@ namespace DispatchProof.Assembly
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open Model Completion SwitchArm HostArm
 
-variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {selected : Into.Selected}
+variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
 
 /-- The step of the arm in this run. -/
 noncomputable def Setting.replies (r : Setting HeapT M A Y) : Replies (Role HostArm.Kept) :=
@@ -21,7 +21,6 @@ noncomputable def Setting.replies (r : Setting HeapT M A Y) : Replies (Role Host
 /-- **What `host_remote_arrival` still needs.** `plain` says for which runs the arm is proved. -/
 structure Remote (r : Setting HeapT M A Y) : Prop where
   plain : First r
-  calls : Routes r.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY)
   armed : r.image.armedTimers = armedTimers
   /-- A TCP sender runs the congestion control that its flow asks for. -/
   controlled : Controlled r.net
@@ -51,13 +50,14 @@ theorem _root_.DispatchProof.HostArm.OneSender.lone {net : RustTime.image.Simula
   exact Nat.ne_of_lt less (one at' at' (List.getElem?_eq_getElem inside) (List.getElem?_eq_getElem inside') eq).2
 
 /-- **The arm of a remote arrival at a host**, for `Open.remoteArrival`. -/
-theorem remote_arrival {m : Machine r selected} {choice : Choice Rows}
+theorem remote_arrival {m : Machine r} {choice : Choice Rows}
     (given : Accepted r) (listed : Listed r.image r.values.identity)
     {t : Tables r.d r.image} (mapped : Mapped r t) (tcpless : r.Tcpless) (o : Remote r) :
     Proves m choice .HostRemoteArrival (Answers r.image (r.replies)) := by
   have once : ∀ {k input a plan plan' timer timer'}, r.replies k input a plan timer →
       r.replies k input a plan' timer' → plan = plan' ∧ timer = timer' := hostReplies_once
   refine ⟨Answers.protocol m.ids m.oracle, Answers.lawful once, fun run => ?_⟩
+  have routed : Routes r.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := Into.host_arrival m.enters
   have returns := mapped.returns given listed
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
   have fits : Fits r.image r.net r.During := ⟨given.arenas,
@@ -70,12 +70,12 @@ theorem remote_arrival {m : Machine r selected} {choice : Choice Rows}
       (i.case r.HPCC) := by
     intro i x shown before n h a old children slot
     cases i with
-    | plain => exact plain_data m.owned m.ids m.distinct o.calls listed (includes .plain) run fits m.buffer rfl rfl
-    | dcqcn => exact dcqcn_data m.owned m.ids m.distinct o.calls listed returns o.sized (includes .dcqcn) run fits m.buffer rfl rfl
-    | tcpData => exact tcp_data m.owned m.ids m.distinct o.calls listed returns o.sized (includes .tcpData) run fits m.buffer rfl rfl
+    | plain => exact plain_data m.owned m.ids m.distinct routed listed (includes .plain) run fits m.buffer rfl rfl
+    | dcqcn => exact dcqcn_data m.owned m.ids m.distinct routed listed returns o.sized (includes .dcqcn) run fits m.buffer rfl rfl
+    | tcpData => exact tcp_data m.owned m.ids m.distinct routed listed returns o.sized (includes .tcpData) run fits m.buffer rfl rfl
     | tcpAck =>
       have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
-      have calls : Routes r.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := o.calls
+      have calls : Routes r.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := routed
       have sized := fun {x y s n a old out} => o.sized (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
       rw [o.plain.spray] at calls
       rw [facts] at run sized
@@ -83,37 +83,37 @@ theorem remote_arrival {m : Machine r selected} {choice : Choice Rows}
         (fun there => mapped.sender listed (still there)) sized
         (includes .tcpAck) once run fits m.buffer rfl rfl
     | roceData =>
-      exact roce_data m.owned m.ids m.distinct o.calls o.bounded listed returns o.sized (includes .roceData) run fits
+      exact roce_data m.owned m.ids m.distinct routed o.bounded listed returns o.sized (includes .roceData) run fits
         m.buffer rfl rfl
-    | plainFeedback => exact tallied_feedback m.owned m.ids m.distinct o.calls (includes .plainFeedback) run fits once listed o.armed m.buffer rfl rfl
-    | cnp => exact cnp_arrival m.owned m.ids m.distinct o.calls (includes .cnp) run fits once listed o.armed m.buffer rfl rfl
+    | plainFeedback => exact tallied_feedback m.owned m.ids m.distinct routed (includes .plainFeedback) run fits once listed o.armed m.buffer rfl rfl
+    | cnp => exact cnp_arrival m.owned m.ids m.distinct routed (includes .cnp) run fits once listed o.armed m.buffer rfl rfl
     | roceFeedback =>
-      exact roce_feedback m.owned m.ids m.distinct o.calls (includes .roceFeedback) once listed o.armed run fits o.bounded o.bare
+      exact roce_feedback m.owned m.ids m.distinct routed (includes .roceFeedback) once listed o.armed run fits o.bounded o.bare
         m.buffer rfl rfl
     | selectiveData =>
-      exact selective_data m.owned m.ids m.distinct o.calls listed returns o.sized (includes .selectiveData) run fits m.buffer rfl rfl
+      exact selective_data m.owned m.ids m.distinct routed listed returns o.sized (includes .selectiveData) run fits m.buffer rfl rfl
     | selectiveFeedback =>
-      exact selective_feedback m.owned m.ids m.distinct o.calls (includes .selectiveFeedback) once listed o.armed o.timed run fits
+      exact selective_feedback m.owned m.ids m.distinct routed (includes .selectiveFeedback) once listed o.armed o.timed run fits
         m.buffer rfl rfl
     | hpccData =>
       intro this ⟨on, case⟩
-      have calls : Routes r.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := o.calls
+      have calls : Routes r.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := routed
       rw [on] at calls
       exact hpcc_data m.owned m.ids m.distinct calls o.bounded listed returns o.sized
         (fun does => includes .hpccData ⟨on, does⟩) run fits m.buffer rfl rfl this case
     | hpccFeedback =>
       intro this ⟨on, case⟩
-      have calls : Routes r.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := o.calls
+      have calls : Routes r.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := routed
       rw [on] at calls
       exact hpcc_feedback m.owned m.ids m.distinct calls (fun does => includes .hpccFeedback ⟨on, does⟩) once listed o.armed
         run fits o.bounded m.buffer rfl rfl this case
-    | pause => exact pause_frame m.owned m.ids m.distinct o.calls listed (includes .pause) run fits given.steady m.buffer rfl rfl
-    | credit => exact credit_return m.owned m.ids m.distinct o.calls listed (includes .credit) run fits given.steady m.buffer rfl rfl
+    | pause => exact pause_frame m.owned m.ids m.distinct routed listed (includes .pause) run fits given.steady m.buffer rfl rfl
+    | credit => exact credit_return m.owned m.ids m.distinct routed listed (includes .credit) run fits given.steady m.buffer rfl rfl
     | notice =>
-      exact stage_notice m.owned m.ids m.distinct o.calls given.count given.small listed given.steady given.one
+      exact stage_notice m.owned m.ids m.distinct routed given.count given.small listed given.steady given.one
         (fun there => mapped.opener listed (still there)) o.sized (includes .notice) run
         (fun there => given.filled (still there)) m.buffer rfl rfl
   intro x shown before n h a old children slot
-  exact arrivals o.calls m.buffer each (mapped.still listed run) (fun there mem => tcpless there mem)
+  exact arrivals routed m.buffer each (mapped.still listed run) (fun there mem => tcpless there mem)
 
 end DispatchProof.Assembly

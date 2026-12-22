@@ -13,12 +13,11 @@ namespace DispatchProof.Assembly
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open Model Completion SwitchArm HostArm
 
-variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {selected : Into.Selected}
+variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
 
 /-- **What the pacing timer still needs.** `plain` says for which runs the arm is proved. -/
 structure Clocking (r : Setting HeapT M A Y) : Prop where
   plain : First r
-  calls : Routes r.d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer false false)
   /-- A pending pacing timer has the token of a queue pair, the next packet of a rate or DCQCN
       source, the packet of a compute interval, or a stage message. -/
   carries : ∀ {x s} {a : Raw}, r.During x s → project r.values.marks a ∈ s.pending → a.kind = .PacingTimer →
@@ -39,7 +38,7 @@ structure Clocking (r : Setting HeapT M A Y) : Prop where
     ∀ p t, r.facts.identity y p = some t → ¬Below r.image r.facts.counter s p → r.fits t
 
 /-- **The arm of the pacing timer**, for `Open`. -/
-theorem pacing_timer {m : Machine r selected} {choice : Choice Rows} (s : MachineState Rows) (given : Accepted r)
+theorem pacing_timer {m : Machine r} {choice : Choice Rows} (s : MachineState Rows) (given : Accepted r)
     (listed : Listed r.image r.values.identity) {t : Tables r.d r.image} (mapped : Mapped r t) (start : r.Tokens)
     (tcpless : r.Tcpless) (o : Clocking r) : Proves m choice .HostPacingTimer (Queues r.image (Paces r.image r.values.timed)) := by
   refine .of_arm (Queues.protocol m.ids m.oracle) (pacing_lawful s) fun run => ?_
@@ -50,10 +49,12 @@ theorem pacing_timer {m : Machine r selected} {choice : Choice Rows} (s : Machin
     fun there pending kind => (o.carries there pending kind).elim
       (fun ticks => (mapped.token start run there ticks).imp fun _ is => ⟨is.1, .inl is.2⟩)
       fun data => data.imp fun _ is => ⟨is.1, .inr is.2⟩
+  have calls : Routes r.d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer r.HPCC r.SPRAY) := Into.pacing m.enters
+  rw [o.plain.hpcc, o.plain.spray] at calls
   have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
   have sized := fun {x y s n a old out} => o.sized (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
   rw [facts] at run sized
-  exact pacing_arm m.owned m.ids m.oracle m.distinct listed given.count given.small o.calls
+  exact pacing_arm m.owned m.ids m.oracle m.distinct listed given.count given.small calls
     (fun there => o.plain.tabled (still there)) tokens
     (fun there at' one two same => (OneSender.still given.one (still there) at' at' one two same).2) given.steady
     (fun there mem one two => tcpless there mem one two) o.constant o.ways

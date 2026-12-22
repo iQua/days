@@ -132,7 +132,7 @@ theorem armed {x : scalar.tcp.Source} {t : image.TcpGenerator} {bytes : U64} {re
        simp only; omega)
 
 /-- The step's check of its packet. -/
-private theorem next {packet : image.PacketDescriptor} {size total sent : U64} {v : Unit}
+theorem next {packet : image.PacketDescriptor} {size total sent : U64} {v : Unit}
     {r : core.result.Result Unit scalar.ExecutionError}
     (run : scalar.source.next_packet packet size total sent = ok r)
     (went' : core.result.Result.Insts.CoreOpsTry.branch r = ok (.Continue v)) :

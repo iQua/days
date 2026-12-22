@@ -12,13 +12,11 @@ namespace DispatchProof.Assembly
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open Model Completion SwitchArm HostArm Alarm
 
-variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {selected : Into.Selected}
+variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
 
 /-- **What the host timeout still needs.** `plain` says for which runs the arm is proved. -/
 structure Timing (r : Setting HeapT M A Y) : Prop where
   plain : First r
-  calls : Routes r.d .HostRetransmissionTimeout
-    (scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout false false)
   /-- A live timeout keeps what the run says of its queue pair. -/
   spares : ∀ {net flow pfc sel position g a new}, anyQp net flow pfc sel position g a (some new) →
     g.flow = flow → Counted sel g → Spares sel g new
@@ -28,7 +26,7 @@ structure Timing (r : Setting HeapT M A Y) : Prop where
     ∀ p t, r.facts.identity y p = some t → ¬Below r.image r.facts.counter s p → r.fits t
 
 /-- **The arm of the host timeout**, for `Open.timeout`. -/
-theorem retransmission {m : Machine r selected} {choice : Choice Rows} (s : MachineState Rows)
+theorem retransmission {m : Machine r} {choice : Choice Rows} (s : MachineState Rows)
     (given : Accepted r) (listed : Listed r.image r.values.identity) {t : Tables r.d r.image}
     (mapped : Mapped r t) (start : r.Tokens) (o : Timing r) :
     Proves m choice .HostRetransmissionTimeout (Timeout r.image) := by
@@ -36,10 +34,13 @@ theorem retransmission {m : Machine r selected} {choice : Choice Rows} (s : Mach
     fun run => ?_
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
   have tokens := fun {x s p} (there : r.During x s) => mapped.token start run there (p := p)
+  have calls : Routes r.d .HostRetransmissionTimeout
+      (scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout r.HPCC r.SPRAY) := Into.timeout m.enters
+  rw [o.plain.hpcc, o.plain.spray] at calls
   have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
   have sized := fun {x y s n a old out} => o.sized (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
   rw [facts] at run sized
-  exact host_timeouts m.owned m.ids m.oracle m.distinct given.count o.calls (fun there _ _ => tokens there) listed o.spares
+  exact host_timeouts m.owned m.ids m.oracle m.distinct given.count calls (fun there _ _ => tokens there) listed o.spares
     (fun there => o.plain.tabled (still there)) given.one
     given.small (fun there => given.filled (still there))
     (fun there => mapped.sender listed (still there)) sized run m.buffer rfl rfl
