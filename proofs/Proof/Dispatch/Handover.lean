@@ -13,6 +13,8 @@ namespace DispatchProof.HostArm
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm
 
+variable {sentBits : SentBits}
+
 abbrev Table := alloc.vec.Vec hpcc.HpccPacketInt
 abbrev read := alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice hpcc.HpccPacketInt)
 
@@ -290,28 +292,29 @@ theorem queue_table {q : image.SwitchQueueState} {state : hpcc.SwitchIntState}
 /-! ## Rows -/
 
 /-- Packet `p` does not wait at this LP. -/
-def Absent (x : Rust) (n : NodeDescriptor) (p : Nat) : Prop :=
-  ∀ r, ((storage hosts).rows x n.kind)[n.stateSlot]? = some r → p ∉ r.queue
+def Absent (sentBits : SentBits) (x : Rust) (n : NodeDescriptor) (p : Nat) : Prop :=
+  ∀ r, ((hostStorage sentBits).rows x n.kind)[n.stateSlot]? = some r → p ∉ r.queue
 
-theorem Absent.same {x y : Rust} {n : NodeDescriptor} {p : Nat} (absent : Absent x n p)
-    (rows : hosts y = hosts x)
-    (switches : (storage hosts).rows y .switch = (storage hosts).rows x .switch) : Absent y n p := by
+theorem Absent.same {x y : Rust} {n : NodeDescriptor} {p : Nat} (absent : Absent sentBits x n p)
+    (rows : hosts sentBits y = hosts sentBits x)
+    (switches : (hostStorage sentBits).rows y .switch = (hostStorage sentBits).rows x .switch) :
+    Absent sentBits y n p := by
   obtain ⟨id, k, slot⟩ := n
   cases k with
   | host => exact fun r found => absent r ((congrArg (·[slot]?) rows).symm.trans found)
   | switch => exact fun r found => absent r ((congrArg (·[slot]?) switches).symm.trans found)
 
 /-- A call that writes one host, whose queue lacks the packet too. -/
-theorem Absent.set {x y : Rust} {n : NodeDescriptor} {p i : Nat} {N : Row Kept} (absent : Absent x n p)
-    (rows : hosts y = (hosts x).set i N)
-    (switches : (storage hosts).rows y .switch = (storage hosts).rows x .switch) (gone : p ∉ N.queue) :
-    Absent y n p := by
+theorem Absent.set {x y : Rust} {n : NodeDescriptor} {p i : Nat} {N : Row Kept} (absent : Absent sentBits x n p)
+    (rows : hosts sentBits y = (hosts sentBits x).set i N)
+    (switches : (hostStorage sentBits).rows y .switch = (hostStorage sentBits).rows x .switch) (gone : p ∉ N.queue) :
+    Absent sentBits y n p := by
   obtain ⟨id, k, slot⟩ := n
   cases k with
   | switch => exact fun r found => absent r ((congrArg (·[slot]?) switches).symm.trans found)
   | host =>
     intro r found
-    have found : (hosts y)[slot]? = some r := found
+    have found : (hosts sentBits y)[slot]? = some r := found
     rw [rows, List.getElem?_set] at found
     split at found
     · split at found
@@ -325,17 +328,17 @@ theorem row_repacked {indices : List stage_index.HostStageSlot} {ledger : Ledger
     {net : image.SimulationImage} {slot p : Nat} {s : image.HostState} {port : Option image.HostPfcState}
     (absent : p ∉ s.queue.contents.map (·.val)) (same : unrecorded port = unrecorded s.pfc)
     (others : ∀ q, q ≠ p → recordIn (recordsOf port) q = recordIn (recordsOf s.pfc) q) :
-    row indices ledger net slot { s with pfc := port } = row indices ledger net slot s := by
+    row sentBits indices ledger net slot { s with pfc := port } = row sentBits indices ledger net slot s := by
   have records := shown_congr (queue := s.queue.contents.map (·.val)) (before := recordsOf s.pfc)
     (after := recordsOf port) fun q mem => others q fun eq => absent (eq ▸ mem)
   simp only [row, erase, same, records]
 
 /-- **What a delivery leaves.** Only the record tables change, no row changes,
     and LP `n` holds the record now. -/
-structure Delivered (x y : Rust) (n : NodeDescriptor) (p : Nat) (hops : Hops) : Prop where
+structure Delivered (sentBits : SentBits) (x y : Rust) (n : NodeDescriptor) (p : Nat) (hops : Hops) : Prop where
   fields : ∃ hs ss, y = { x with hosts := hs, switch_states := ss }
-  rows : hosts y = hosts x
-  switches : (storage hosts).rows y .switch = (storage hosts).rows x .switch
+  rows : hosts sentBits y = hosts sentBits x
+  switches : (hostStorage sentBits).rows y .switch = (hostStorage sentBits).rows x .switch
   single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
   held : held y n p = some hops
 
@@ -355,9 +358,9 @@ theorem set_same {α β : Type} {f : Nat → α → β} {l : List α} {i : Nat} 
 theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.PacketDescriptor}
     {record : hpcc.HpccPacketInt} (whole : x.local_node = none)
     (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
-    (absent : Absent x (descriptor n) record.payload.val)
+    (absent : Absent sentBits x (descriptor n) record.payload.val)
     (run : scalar.TransitionState.install_hpcc_int_at x n packet record = ok (.Ok (), y)) :
-    Delivered x y (descriptor n) record.payload.val record.hops := by
+    Delivered sentBits x y (descriptor n) record.payload.val record.hops := by
   unfold scalar.TransitionState.install_hpcc_int_at at run
   obtain ⟨r, place, run⟩ := bound run
   simp only [scalar.TransitionState.local_state_slot, whole, scalar.state_slot, lift, bind_ok] at place
@@ -391,7 +394,7 @@ theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.Packet
     have here := E.state
     rw [slotted] at here
     have away : record.payload.val ∉ s.queue.contents.map (·.val) := absent _ (by
-      have := row_at E.state
+      have := row_at (sentBits := sentBits) E.state
       rw [slotted] at this; exact this)
     have written := E.stored (put (some { state with live_int := v })) i
     have kept : HostArm.indices (back (some (put (some { state with live_int := v }), i))) =
@@ -443,13 +446,13 @@ theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.Packet
     have after : (putQ (put (some { state with live_int := v }))).val = [{ q with pfc := control }] := by
       rw [wroteQ, lone, zero, eq]; rfl
     have away : record.payload.val ∉ q.queue.contents.map (·.val) := by
-      have := absent _ (SwitchArm.row_at (hosts := HostArm.hosts) (slot := slot) (by simpa using here))
+      have := absent _ (SwitchArm.row_at (hosts := HostArm.hosts sentBits) (slot := slot) (by simpa using here))
       simpa [SwitchArm.row, lone] using this
     have records := shown_congr (queue := q.queue.contents.map (·.val))
       (before := SwitchArm.recordsOf q.pfc) (after := SwitchArm.recordsOf control)
       fun p mem => by rw [now, old]; exact others p fun eq => away (eq ▸ mem)
     refine { fields := ⟨_, _, rfl⟩, rows := rfl, switches := ?_, single := ?_, held := ?_ }
-    · change List.mapIdx (SwitchArm.row x.switch_queue_bytes x.switch_pfc_orders x.image) _ = _
+    · change List.mapIdx (SwitchArm.row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image) _ = _
       rw [wrote, slotted]
       refine set_same here ?_
       simp only [SwitchArm.row, after, lone, List.head?_cons, Option.map_some, Option.bind_some,
@@ -470,10 +473,10 @@ theorem delivered {x y : Rust} {target : event.NodeId} {packet : image.PacketDes
     {record : hpcc.HpccPacketInt} {rest : Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt)}
     (whole : x.local_node = none)
     (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
-    (absent : ∀ n ∈ x.image.nodes.val, n.id = target → Absent x (descriptor n) record.payload.val)
+    (absent : ∀ n ∈ x.image.nodes.val, n.id = target → Absent sentBits x (descriptor n) record.payload.val)
     (run : scalar.TransitionState.deliver_hpcc_int x target packet record none = ok (.Ok (), y, rest)) :
     ∃ n ∈ x.image.nodes.val, n.id = target ∧
-      Delivered x y (descriptor n) record.payload.val record.hops := by
+      Delivered sentBits x y (descriptor n) record.payload.val record.hops := by
   unfold scalar.TransitionState.deliver_hpcc_int at run
   dsimp only at run
   obtain ⟨r, look, run⟩ := bound run

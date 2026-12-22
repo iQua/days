@@ -78,10 +78,11 @@ structure Kept where
   records : Nat → Option Hops
 
 /-- One switch LP. An admitted LP has exactly one queue (`Real.single`). -/
-def row (bytes : Slice (alloc.vec.Vec U64)) (orders : Option scalar.PfcClassOrders)
+def row (sentBits : SentBits) (bytes : Slice (alloc.vec.Vec U64)) (orders : Option scalar.PfcClassOrders)
     (net : image.SimulationImage) (slot : Nat) (s : image.SwitchState) : Row Kept where
   queue := (s.queues.val.head?.map fun q => q.queue.contents.map (·.val)).getD []
   busy := s.queues.val.head?.bind fun q => q.in_service.map (·.val)
+  sent := (s.queues.val.head?.bind fun q => q.in_service.map (·.val)).any (sentBits .switch slot)
   wake := s.queues.val.head?.any (·.tx_ready_pending)
   departed := s.departed_packets.val
   cursor := s.next_origin_seq.val
@@ -104,10 +105,10 @@ def resident (e : StoreSpec.Entry image.PacketDescriptor) : Model.Resident :=
 abbrev packets (x : Rust) := StoreProof.specOf StoreProof.storeView x.packets
 
 /-- The production storage. `hosts` decodes the host table. -/
-def storage (hosts : Rust → List (Row H)) : Storage Rust (Role H) where
+def storage (sentBits : SentBits) (hosts : Rust → List (Row H)) : Storage Rust (Role H) where
   rows x k := match k with
     | .host => hosts x
-    | .switch => x.switch_states.val.mapIdx (row x.switch_queue_bytes x.switch_pfc_orders x.image)
+    | .switch => x.switch_states.val.mapIdx (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image)
   table x p := (packets x p).map resident
   timers x := x.superseded_timers.val
 
@@ -183,13 +184,13 @@ theorem finished {x y : Rust} {node : event.NodeId} {payload : event.PayloadId}
         by_cases here : p = payload.val <;>
         simp [StoreSpec.Map.erase, StoreSpec.Map.put, one, last, gone, here]
 
-variable {hosts : Rust → List (Row H)} {x y : Rust}
+variable {sentBits : SentBits} {hosts : Rust → List (Row H)} {x y : Rust}
 
 theorem row_at {slot : Nat} {s : image.SwitchState} (here : x.switch_states.val[slot]? = some s) :
-    ((storage hosts).rows x .switch)[slot]? =
-      some (row x.switch_queue_bytes x.switch_pfc_orders x.image slot s) := by
-  have at' : (x.switch_states.val.mapIdx (row x.switch_queue_bytes x.switch_pfc_orders x.image))[slot]? =
-      some (row x.switch_queue_bytes x.switch_pfc_orders x.image slot s) := by
+    ((storage sentBits hosts).rows x .switch)[slot]? =
+      some (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s) := by
+  have at' : (x.switch_states.val.mapIdx (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image))[slot]? =
+      some (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s) := by
     rw [List.getElem?_mapIdx, here]; rfl
   exact at'
 
@@ -235,7 +236,7 @@ structure Effect (x y : Rust) (node : image.NodeDescriptor) (parent : event.Even
   net : y.image = x.image
 
 theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Event}
-    {before out : alloc.vec.Vec event.Event} (real : Real (storage hosts) x)
+    {before out : alloc.vec.Vec event.Event} (real : Real (storage sentBits hosts) x)
     (run : scalar.switch.TransitionState.switch_tx_complete SPRAY x node parent before =
       ok (.Ok (), y, out)) :
     ∃ c x', scalar.switch.TransitionState.switch_completion x' node parent.payload = ok (.Ok c) ∧
@@ -308,7 +309,7 @@ variable {node : image.NodeDescriptor} {parent : event.Event} {before out : allo
 
 /-- The written row. -/
 abbrev Effect.new (_ : Effect x y node parent before out slot s s' q q' next e rate) : Row Kept :=
-  row x.switch_queue_bytes x.switch_pfc_orders x.image slot s'
+  row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s'
 
 theorem advanced_keeps {q q' : image.SwitchQueueState} {packet : image.PacketDescriptor}
     {now rate : U64} {node : event.NodeId} (step : Advanced q packet now rate node q') :
@@ -322,11 +323,12 @@ theorem advanced_keeps {q q' : image.SwitchQueueState} {packet : image.PacketDes
 variable (E : Effect x y node parent before out slot s s' q q' next e rate)
 include E
 
-theorem Effect.rows : (storage hosts).rows y .switch =
-    ((storage hosts).rows x .switch).set slot (row x.switch_queue_bytes x.switch_pfc_orders x.image slot s') := by
-  have eq : y.switch_states.val.mapIdx (row y.switch_queue_bytes y.switch_pfc_orders y.image) =
-      (x.switch_states.val.mapIdx (row x.switch_queue_bytes x.switch_pfc_orders x.image)).set slot
-        (row x.switch_queue_bytes x.switch_pfc_orders x.image slot s') := by
+theorem Effect.rows : (storage sentBits hosts).rows y .switch =
+    ((storage sentBits hosts).rows x .switch).set slot
+      (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s') := by
+  have eq : y.switch_states.val.mapIdx (row sentBits y.switch_queue_bytes y.switch_pfc_orders y.image) =
+      (x.switch_states.val.mapIdx (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image)).set slot
+        (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s') := by
     rw [E.states, E.bytes, E.orders, E.net]
     apply List.ext_getElem?
     intro i
@@ -337,17 +339,17 @@ theorem Effect.rows : (storage hosts).rows y .switch =
     · simp [here]
   exact eq
 
-theorem Effect.old : ((storage hosts).rows x .switch)[slot]? =
-    some (row x.switch_queue_bytes x.switch_pfc_orders x.image slot s) := row_at E.read
+theorem Effect.old : ((storage sentBits hosts).rows x .switch)[slot]? =
+    some (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s) := row_at E.read
 
-theorem Effect.busy' : (row x.switch_queue_bytes x.switch_pfc_orders x.image slot s).busy =
+theorem Effect.busy' : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s).busy =
     some parent.payload.val := by simp [row, E.lone, E.busy]
 
-theorem Effect.free : (row x.switch_queue_bytes x.switch_pfc_orders x.image slot s').busy = none := by
+theorem Effect.free : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s').busy = none := by
   simp [row, E.queues, freed]
 
-theorem Effect.queue : (row x.switch_queue_bytes x.switch_pfc_orders x.image slot s').queue =
-    (row x.switch_queue_bytes x.switch_pfc_orders x.image slot s).queue := by
+theorem Effect.queue : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s').queue =
+    (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s).queue := by
   simp [row, E.queues, E.lone, freed, (advanced_keeps E.step).1]
 
 end Frame
