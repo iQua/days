@@ -85,6 +85,12 @@ variable {image : SimulationImage (family R)} {plans : Plans R} {h : model.Trans
   {req : Option scalar.SupersededTimer} {r : TransitionResult (family R) n.kind}
   {input : RoleState (family R) n.kind}
 
+/-- A larger protocol has the call too. -/
+theorem Queues.widen {plans' : Plans R} (into : ∀ {k st a plan}, plans k st a plan → plans' k st a plan)
+    (call : Queues image plans h n a mark input seq rows req r) : Queues image plans' h n a mark input seq rows req r := by
+  obtain ⟨p, q, busy, marks, from', to', plan, call⟩ := call
+  exact ⟨p, q, busy, marks, from', to', plan, { call with does := into call.does }⟩
+
 /-- The states around the call. -/
 theorem Queued.around {s : MachineState (family R)} {p q busy marks from' to' plan}
     (call : Queued image plans h n a mark (s.localState n) seq rows req r p q busy marks from' to' plan) :

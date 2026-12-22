@@ -3,6 +3,7 @@ import Proof.Dispatch.HostArm
 import Proof.Dispatch.PacketEnd
 import Proof.Dispatch.RoceFeedback
 import Proof.Dispatch.Line
+import Proof.Dispatch.Split
 
 /-! # `host_remote_arrival`, one kind of packet at a time
 
@@ -41,6 +42,36 @@ theorem HandlesAt.of_cases {buf : TimerBuffer d v} {image : SimulationImage S} {
   subst this
   obtain ⟨i, here⟩ := all ran
   exact each i rfl here sync wf live mem owner role call read ran
+
+/-- **An arm of the restricted driver is a case of the arm.** It has the calls that meet the restriction. `into` puts
+    its body into the body of the arm. -/
+theorem HandlesAt.part {buf : TimerBuffer d v} {image : SimulationImage S} {part body : Body S} {marks : Mark}
+    {arm : model.TransitionHandler} {on : X → RustTime.image.NodeDescriptor → Raw → Prop}
+    (one : HandlesAt (buf.only on) image part marks arm)
+    (into : ∀ {x before n a h m mark input seq rows req r}, Synced image v x before → project marks a ∈ before.pending →
+      handler arm = ((descriptor n).kind, kind a.kind) → on x n a → part h m a mark input seq rows req r →
+      body h m a mark input seq rows req r) : HandlesCase buf image body marks arm on := by
+  intro x shown before n h a old children slot this is sync wf live mem owner role call read ran
+  subst this
+  obtain ⟨seq, rows, req, r, S⟩ := one rfl sync wf live mem owner role call read (Driver.only_runs is ran)
+  exact ⟨seq, rows, req, r, S.whole (into sync live.1 role is S.op)⟩
+
+/-- **Every call meets the case**, so the case is the arm. -/
+theorem HandlesCase.all {buf : TimerBuffer d v} {image : SimulationImage S} {body : Body S} {marks : Mark}
+    {arm : model.TransitionHandler} {case : X → RustTime.image.NodeDescriptor → Raw → Prop}
+    (one : HandlesCase buf image body marks arm case)
+    (every : ∀ {x before n a}, Synced image v x before → project marks a ∈ before.pending → descriptor n ∈ image.nodes →
+      handler arm = ((descriptor n).kind, kind a.kind) → case x n a) : HandlesAt buf image body marks arm := by
+  intro x shown before n h a old children slot this sync wf live mem owner role call read ran
+  subst this
+  exact one rfl (every sync live.1 mem role) sync wf live mem owner role call read ran
+
+/-- Two cases that together have every call make the arm. -/
+theorem HandlesCase.or {buf : TimerBuffer d v} {image : SimulationImage S} {body : Body S} {marks : Mark}
+    {arm : model.TransitionHandler} {case other : X → RustTime.image.NodeDescriptor → Raw → Prop}
+    (one : HandlesCase buf image body marks arm case) (two : HandlesCase buf image body marks arm other) :
+    HandlesCase buf image body marks arm fun x n a => case x n a ∨ other x n a :=
+  fun this is => is.elim (one this) (two this)
 
 end DispatchProof
 

@@ -463,6 +463,20 @@ fn compute_validator_rejects_inconsistent_stage_state() {
         },
         format!("flow {forward:?} compute stage requires a zero-byte constant timer generator"),
     );
+    reject(
+        &|image| image.flows[forward.0 as usize].route = vec![days_executor::LinkId(0)],
+        format!("compute flow {forward:?} must stay on its host with empty routes"),
+    );
+    let mut second = *image.initial_packets.last().unwrap();
+    (second.id.0, second.flow, second.size_bytes) = (second.id.0 + 1, forward, 1);
+    second.kind = days_executor::PacketKind::Data;
+    reject(
+        &|image| image.initial_packets.push(second),
+        format!(
+            "compute timer token {:?} must be a zero-byte NotECT data token",
+            second.id
+        ),
+    );
 }
 
 #[test]

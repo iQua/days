@@ -1,5 +1,5 @@
 import Proof.Dispatch.HostReplies
-import Proof.Dispatch.SwiftResume
+import Proof.Dispatch.SwiftLists
 import Proof.Dispatch.SwiftRoutes
 
 /-! # A pause frame and a credit return at a host of a Swift run
@@ -170,7 +170,7 @@ abbrev creditTest (credit : image.CreditEgressState) : Test :=
   testOf scalar.host.TransitionState.host_swift_resume_credit.closure.Insts.CoreOpsFunctionFnPairFlowIdShared3SwiftGeneratorResultBoolExecutionError
     credit
 
-/-- **Which parked Swift pairs get their turn after a packet.** `before` is the host before the
+/-- **Which parked Swift pairs get their turn after a pause frame or a credit return.** `before` is the host before the
     packet, and `k` the host after the common handler. The senders become `left`. -/
 def Reopens (kind : image.PacketKind) (before k : Kept) (now : U64) (left : List image.FlowGeneratorState)
     (ticks : List (event.PayloadId × U64)) : Prop :=
@@ -182,7 +182,7 @@ def Reopens (kind : image.PacketKind) (before k : Kept) (now : U64) (left : List
   | .CreditReturn _ => match creditOf k.state.pfc with
     | some credit => resumes (creditTest credit)
     | none => rests
-  | _ => rests
+  | _ => False
 
 theorem Reopens.once {kind : image.PacketKind} {before k : Kept} {now : U64} {left left' : List image.FlowGeneratorState}
     {ticks ticks' : List (event.PayloadId × U64)} (one : Reopens kind before k now left ticks)
@@ -201,7 +201,7 @@ theorem Reopens.once {kind : image.PacketKind} {before k : Kept} {now : U64} {le
     split at one
     · rename_i has; rw [has] at two; exact one.once two
     · rename_i has; rw [has] at two; exact rests one two
-  | _ => exact rests one two
+  | _ => exact one.elim
 
 /-- **An arrival in a Swift run**: the step `base` of the common handler, and then the turn of the
     parked Swift pairs. -/
@@ -259,6 +259,32 @@ structure Half (x y : Rust) (slot : Nat) (a : Raw) (s s' : image.HostState) (rea
   rings : ∀ row ∈ rows, Resumes a timers row
   /-- The call records nothing. -/
   silent : Completion.ledger y = Completion.ledger x
+
+/-- The lists of Swift pairs in the store are still right. -/
+theorem Half.placed {net : RustTime.image.SimulationImage} {x z : Rust} {slot : Nat} {a : Raw} {s m : image.HostState}
+    {ready : Option event.PayloadId} {timers : List (event.PayloadId × U64)} {rows : List Recorded} {blank mid : Children}
+    (H : Half x z slot a s m ready timers rows blank mid) (still : Still net x) : Placed z := by
+  intro slot' s' l host read
+  have lists := still.lists.same (congrArg Prod.snd H.slots)
+  rw [H.hosts, List.getElem?_set] at host
+  split at host
+  · rename_i here
+    subst here
+    split at host <;> cases host
+    obtain ⟨h, first, gens, _⟩ := still.host_at H.host
+    rw [lists.places first read, places_fixed gens]
+    refine places_fixed (List.ext_getElem? fun i => ?_)
+    rw [List.getElem?_map, List.getElem?_map]
+    cases at' : s.generators.val[i]? with
+    | none =>
+      have : m.generators.val[i]? = none := by
+        rw [List.getElem?_eq_none_iff] at at' ⊢; rw [H.restarts.length]; exact at'
+      rw [this]
+    | some g =>
+      obtain ⟨g', now, one⟩ := H.restarts.each i g at'
+      rw [now]; exact congrArg some one.fixed.symm
+  · obtain ⟨h, first, gens, _⟩ := still.host_at host
+    rw [lists.places first read, places_fixed gens]
 
 /-- The turn of the parked Swift pairs, after a first change of the host. -/
 theorem reopened_half {test : Test} {x z y : Rust} {slot : Nat} {a : Raw} {s m s' : image.HostState}
@@ -451,11 +477,6 @@ variable {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver
   {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
   {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
 
-/-- **The lists of Swift pairs in the store stay right** in an arrival at a host. -/
-def Listing (reached : Reached Kept) : Prop :=
-  ∀ {x s n a blank y out}, reached x s →
-    scalar.host.TransitionState.host_remote_arrival false false x n a blank = ok (.Ok (), y, out) → Placed y
-
 /-- The run-level half of a packet that sends no answer. -/
 private theorem half_shown (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (distinct : ∀ p, (course p).Nodup) (listed : Listed image fix.identity)
@@ -510,14 +531,14 @@ private theorem half_shown (owned : ExactStateOwnership image) (ids : UniqueNode
 
 variable {base : Replies (Role Kept)}
   (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-  (enters : Into.Enters d Into.swiftly) (keeps : Listing reached) (listed : Listed image fix.identity)
+  (enters : Into.Enters d Into.swiftly) (listed : Listed image fix.identity)
   (includes : ∀ {input a plan timer}, reopening fix.content base .host input a plan timer → replies .host input a plan timer)
   (run : InRun d image (reads false net fits payloads) course fix .HostRemoteArrival (Answers image replies) reached)
   (given : Fits image net reached) (tokens : Tokens image net) (swifts : SwiftTokens image net)
   (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
   (held : buf.held = (hostStorage sentBits).timers)
   (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
-include owned ids distinct enters keeps listed includes run given tokens swifts held rest'
+include owned ids distinct enters listed includes run given tokens swifts held rest'
 
 /-- **A pause frame at a host, in a run with Swift.** -/
 theorem swift_pause_frame (first : ∀ {input a plan timer}, pauseReplies fix.content .host input a plan timer →
@@ -566,7 +587,7 @@ theorem swift_pause_frame (first : ∀ {input a plan timer}, pauseReplies fix.co
   | false =>
   have second : scalar.host.TransitionState.host_swift_resume_pfc z n a header.priority mid = ok (.Ok (), shown, children) := second
   unfold scalar.host.TransitionState.host_swift_resume_pfc at second
-  obtain ⟨s', ticks, rows', R⟩ := swift_resumed wholeZ now (keeps there common) second
+  obtain ⟨s', ticks, rows', R⟩ := swift_resumed wholeZ now (H.placed (run.still there)) second
   have all := reopened_half H R
   have flows := (R.step.keeps (sel := s.roce_selective) H.restarts.counted).1.flows
   refine half_shown owned ids distinct listed run given tokens swifts buf held rest' sync wf live mem owner role ran stored
@@ -635,7 +656,7 @@ theorem swift_credit_return (first : ∀ {input a plan timer}, creditReplies fix
       change match creditOf (unrecorded m.pfc) with | some credit => _ | none => _
       rw [this]
       exact ⟨rfl, rfl⟩
-  · obtain ⟨s', ticks, rows', R⟩ := swift_resumed wholeZ now (keeps there common) second
+  · obtain ⟨s', ticks, rows', R⟩ := swift_resumed wholeZ now (H.placed (run.still there)) second
     have all := reopened_half H R
     have flows := (R.step.keeps (sel := s.roce_selective) H.restarts.counted).1.flows
     refine half_shown owned ids distinct listed run given tokens swifts buf held rest' sync wf live mem owner role ran stored

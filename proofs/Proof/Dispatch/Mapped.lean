@@ -70,7 +70,7 @@ theorem Mapped.sender (o : Mapped r t) (listed : Listed r.image r.values.identit
 
 /-- The token of a timer goes nowhere. -/
 theorem Mapped.still (o : Mapped r t) (listed : Listed r.image r.values.identity) {arm : model.TransitionHandler} {body : Body Rows}
-    (run : InRun r.d r.image r.facts r.course r.values arm body r.During) {x : Rust} {s : MachineState Rows}
+    {d : Driver A Rust Y} (run : InRun d r.image r.facts r.course r.values arm body r.During) {x : Rust} {s : MachineState Rows}
     (there : r.During x s) {p : Nat} {e : StoreSpec.Entry RustTime.image.PacketDescriptor} (stored : packets x p = some e)
     (token : kindOf e.descriptor.kind = .rocePacingTimer) : r.course p = [] := by
   have is := listed.packet (run.known there p (factsOf e.descriptor) (by change (packets x p).map _ = _; rw [stored]; rfl))

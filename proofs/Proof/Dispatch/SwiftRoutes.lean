@@ -1,4 +1,5 @@
 import Proof.Dispatch.Routed
+import Proof.Dispatch.Split
 
 /-! # Each arm is the call that the dispatcher of a Swift run makes
 
@@ -197,6 +198,17 @@ theorem commonly {arm : model.TransitionHandler}
   without (d := plain d) (Into.enters rfl) (old := alloc.vec.Vec.new _) (by
     rw [Into.enters (d := plain d) (HPCC := false) (SPRAY := false) rfl]
     exact common is (enters _ _ _ _ _ ▸ run))
+
+/-- **On the common calls the driver of a Swift run has the routes of a run without Swift.** So each arm of such a
+    run holds for these calls (`HandlesAt.part`). -/
+theorem common_routes {arm : model.TransitionHandler}
+    {step : Rust → image.NodeDescriptor → event.Event → alloc.vec.Vec event.Event →
+      Result (core.result.Result Unit scalar.ExecutionError × Rust × alloc.vec.Vec event.Event)}
+    (enters : Enters d swiftly)
+    (without : ∀ {d : Driver A Rust Y}, Enters d (shipped false false) → Routes d arm step) :
+    Routes (d.only Common) arm step := fun ran =>
+  have ⟨is, ran⟩ := Driver.only_ran ran
+  commonly enters without is ran
 
 /-! ## The calls of the Swift handlers
 

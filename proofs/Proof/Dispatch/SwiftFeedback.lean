@@ -249,7 +249,7 @@ private theorem windows {q : image.SwiftGenerator} {table : swift.SwiftScaleTabl
 
 /-- The pace of a pair with data left: its sequence numbers and its timer stay, and it is not
     finished. -/
-private theorem paced {q : image.SwiftGenerator} {tick now stop : U64} {st : image.GeneratorStatus} :
+private theorem pace_step {q : image.SwiftGenerator} {tick now stop : U64} {st : image.GeneratorStatus} :
     Holds (swift.maybe_schedule_pace q tick st now stop) fun v => ∀ t, v.1 = .Ok t →
       SwiftStays q v.2.1 ∧ (v.2.2.2 = .Finished → q.total_bytes.val ≤ q.snd_una.val) := by
   have settles : Holds (swift.settle_status q .Blocked) fun s => s = .Finished → q.total_bytes.val ≤ q.snd_una.val := by
@@ -346,7 +346,7 @@ theorem SwiftReacts.keeps {sel : Option roce_selective.HostSelectiveRoceState} {
     cases r with
     | Err e => simp at step
     | Ok t =>
-    obtain ⟨three, over⟩ := paced _ pace _ rfl
+    obtain ⟨three, over⟩ := pace_step _ pace _ rfl
     simp only [uncurry, bind_ok] at step
     cases same step
     have una : q'.snd_una = q1.snd_una :=

@@ -27,10 +27,13 @@ pub fn validate_flow_spray_state(
     is_roce_gbn: bool,
     min_pending_time_ns: Option<u64>,
 ) -> bool {
+    if is_roce_gbn {
+        return false;
+    }
     if route_is_empty {
         return !sf.routed && sf.send_ordinal == 0 && sf.feedback.is_none();
     }
-    if !sf.routed || is_roce_gbn {
+    if !sf.routed {
         return false;
     }
     let src_slot = sf.src_slot as usize;
@@ -624,5 +627,43 @@ mod tests {
             assert!(packet_needs_spray_choice(kind), "{kind:?}");
         }
         assert!(!packet_needs_spray_choice(PacketKind::StageNotify));
+    }
+
+    /// The Go-Back-N handlers release stages without the sprayer, so a sprayed image has no such
+    /// pair, also not one whose flow has no route.
+    #[test]
+    fn a_go_back_n_pair_is_refused_with_or_without_a_route() {
+        let config = SprayConfig {
+            mode: SprayMode::Permute,
+            entropy_count: 0,
+            saturated_pct: 0,
+            hold_ns: 0,
+        };
+        let fabric = SprayFabric {
+            kind: SprayFabricKind::FatTree,
+            param_a: 2,
+            param_b: 1,
+            host_switch: vec![0, 1],
+            host_uplink: Vec::new(),
+            host_downlink: Vec::new(),
+            link_a: Vec::new(),
+            link_b: Vec::new(),
+            link_c: Vec::new(),
+            link_d: Vec::new(),
+        };
+        for routed in [true, false] {
+            let flow = SprayFlowState {
+                flow_key: 0,
+                routed,
+                src_slot: 0,
+                dst_slot: 1,
+                send_ordinal: 0,
+                feedback: None,
+            };
+            let accepted =
+                |gbn| validate_flow_spray_state(config, &fabric, &flow, !routed, gbn, None);
+            assert!(accepted(false), "routed {routed}");
+            assert!(!accepted(true), "Go-Back-N, routed {routed}");
+        }
     }
 }

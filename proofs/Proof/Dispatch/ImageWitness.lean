@@ -201,8 +201,6 @@ theorem named : ∀ e ∈ compiled.initial_events.val, e.kind ≠ .Retransmissio
 theorem separate : Edges.Separate compiled := by
   constructor <;> look [kindOf, edgeOf, HostArm.receiversOf, Edges.Cumulative, Edges.Unrecorded, HostArm.recorded]
 
-theorem swift : HostArm.Swiftless compiled := by unfold HostArm.Swiftless; look []
-
 theorem apart : compiled.host_states.val.any (·.roce_selective.isSome) = false := by look []
 
 theorem ticks (HPCC : Bool) : ∀ d ∈ compiled.initial_packets.val, kindOf d.kind = .rocePacingTimer →
@@ -302,8 +300,8 @@ def note (t : Hops) (r : Wiring.Crossing) (d : U64) : Hops :=
   | some m => if m.val ≤ d.val then t else (r, d) :: t
   | none => (r, d) :: t
 
-def noting : core.ops.function.FnMut Hops (event.LinkId × event.NodeId × U64) Bool :=
-  ⟨⟨fun _ _ => ok true⟩, fun t x => ok (true, note t (x.1, x.2.1) x.2.2)⟩
+def noting : core.ops.function.FnMut Hops (event.LinkId × event.NodeId × U64 × Bool) Unit :=
+  ⟨⟨fun _ _ => ok ()⟩, fun t x => ok ((), note t (x.1, x.2.1) x.2.2.1)⟩
 
 def notebook : Wiring.Notebook Hops := ⟨leastAt, fun t r => (leastAt t r).isSome = true⟩
 
@@ -323,7 +321,7 @@ theorem note_at (t : Hops) (r s : Wiring.Crossing) (d : U64) : leastAt (note t r
 
 theorem notes : notebook.Notes noting := by
   constructor
-  intro t t' l u delay run
+  intro t t' l u delay live run
   simp only [noting, ok.injEq, Prod.mk.injEq, true_and] at run
   subst run
   refine ⟨⟨fun r m is => ?_, fun r has => ?_⟩, ?_, ?_⟩ <;> dsimp only [notebook] at *
@@ -374,19 +372,19 @@ def walkedHops : Hops := [((4#u64, 1#u64), 1#u64), ((3#u64, 4#u64), 1#u64), ((0#
 def forwardHops (n : U64) : Hops := [((4#u64, 1#u64), n), ((3#u64, 4#u64), n), ((0#u64, 3#u64), n)]
 def reverseHops (n : U64) : Hops := [((2#u64, 0#u64), n), ((5#u64, 2#u64), n), ((1#u64, 5#u64), n)]
 
-theorem forward_walk : validate.route.delays noting compiled.links.deref (lit [0#u64, 3#u64, 4#u64]) 1#u64 1#u64 [] =
+theorem forward_walk : validate.route.delays noting compiled.links.deref (lit [0#u64, 3#u64, 4#u64]) 1#u64 1#u64 true false [] =
     ok (.Ok (), forwardHops 1#u64) := by
   evaluate [noting, note, leastAt, forwardHops]
 
 theorem reverse_walk (n : U64) (is : n = 40#u64 ∨ n = 64#u64) :
-    validate.route.delays noting compiled.links.deref (lit [1#u64, 5#u64, 2#u64]) 0#u64 n [] = ok (.Ok (), reverseHops n) := by
+    validate.route.delays noting compiled.links.deref (lit [1#u64, 5#u64, 2#u64]) 0#u64 n true false [] = ok (.Ok (), reverseHops n) := by
   rcases is with rfl | rfl
   · evaluate [noting, note, leastAt, reverseHops]
   · evaluate [noting, note, leastAt, reverseHops]
 
-theorem forward_walked (flow : event.FlowId) : Wiring.Walked notebook walkedHops compiled flow true 1 := by
+theorem forward_walked (flow : event.FlowId) : Wiring.Walked notebook walkedHops compiled none flow true 1 := by
   intro f found
-  refine ⟨lit [0#u64, 3#u64, 4#u64], 1#u64, 1#u64, noting, [], forwardHops 1#u64, ?_,
+  refine ⟨lit [0#u64, 3#u64, 4#u64], 1#u64, 1#u64, false, noting, [], forwardHops 1#u64, ?_,
     le_refl _, notes, forward_walk, later ?_⟩
   · have := (flows_of found).1
     look [] at this
@@ -394,9 +392,9 @@ theorem forward_walked (flow : event.FlowId) : Wiring.Walked notebook walkedHops
   · simp [forwardHops, walkedHops, leastAt]
 
 theorem reverse_walked (flow : event.FlowId) (n : U64) (is : n = 40#u64 ∨ n = 64#u64) :
-    Wiring.Walked notebook walkedHops compiled flow false n.val := by
+    Wiring.Walked notebook walkedHops compiled none flow false n.val := by
   intro f found
-  refine ⟨lit [1#u64, 5#u64, 2#u64], 0#u64, n, noting, [], reverseHops n, ?_,
+  refine ⟨lit [1#u64, 5#u64, 2#u64], 0#u64, n, false, noting, [], reverseHops n, ?_,
     le_refl _, notes, reverse_walk n is, later ?_⟩
   · have := (flows_of found).1
     look [] at this
@@ -404,16 +402,20 @@ theorem reverse_walked (flow : event.FlowId) (n : U64) (is : n = 40#u64 ∨ n = 
   · rcases is with rfl | rfl <;> simp [reverseHops, walkedHops, leastAt]
 
 theorem walks : Wiring.Walks notebook walkedHops compiled := by
+  have still (q : image.PacketDescriptor) : HostArm.sprays compiled q = false := Bool.and_false _
   constructor
-  · intro q mq travels
+  · intro q mq travels _
+    rw [imagePath_off (im := compiled) rfl]
     look [] at mq
     rcases mq with rfl | rfl
     · exact (forward_walked _).more (by decide)
     · simp [factsOf, Facts.travels, kindOf, PacketKind.deliveryLane] at travels
-  · intro s ms g mg _
+  · intro q _ on; rw [still] at on; cases on
+  · intro s ms g mg _ _
     look [] at ms
     rcases ms with rfl | rfl <;> look [] at mg
     rcases mg with rfl | rfl <;> refine (forward_walked _).more ?_ <;> decide
+  · intro s _ g _ _ on; cases on
   · intro s ms row mr _
     look [] at ms
     rcases ms with rfl | rfl <;> look [Edges.replies, HostArm.receiversOf, HostArm.Receivers.fixed, HostArm.recorded] at mr
@@ -454,7 +456,7 @@ theorem paced : Paced compiled := by
 
 /-! ## Together -/
 
-theorem approved (HPCC : Bool) : Approved HPCC compiled where
+theorem approved (HPCC : Bool) : Approved HPCC false compiled where
   flows := flow_ids
   packets := packet_ids
   nodes := node_ids
@@ -463,8 +465,8 @@ theorem approved (HPCC : Bool) : Approved HPCC compiled where
   one := one_queue
   owners := owners
   services := services
-  places := ⟨_, _, never _, never _, (), (), places, fun _ _ => by simp [never]⟩
-  stands := stands
+  places := ⟨_, _, never _, never _, (), (), places, fun _ _ _ _ => by simp [never]⟩
+  stands := by rw [imagePath_off (im := compiled) rfl]; exact stands
   lanes := lanes
   sends := sends
   claims := claims
@@ -488,14 +490,16 @@ theorem approved (HPCC : Bool) : Approved HPCC compiled where
   paced := paced
   flowing := flowing
   separate := separate
-  swift := swift
-  unsprayed := rfl
+  moded := rfl
+  spraying := .off rfl
+  alone _ := rfl
   ticks := ticks _
   apart := fun _ => apart
 
 /-- **The premises of `first_run` about the image hold together** for an image of the compiler. `marked`
-    is the choice of the notified flows; this image has none. HPCC is off, because the image has no HPCC state. -/
-theorem image_premises (marked : image.FlowDescriptor → Bool) : Approved false compiled ∧
+    is the choice of the notified flows; this image has none. HPCC and spraying are off, because the image has no HPCC state and
+    no spray plan. -/
+theorem image_premises (marked : image.FlowDescriptor → Bool) : Approved false false compiled ∧
     Linking false compiled monitors ∧ Staging compiled marked ∧ ∃ (T : Type) (n : Wiring.Notebook T) (notes : T), Wiring.Walks n notes compiled :=
   ⟨approved _, linking _, staging marked, _, notebook, walkedHops, walks⟩
 

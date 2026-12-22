@@ -1835,3 +1835,122 @@ fn a_resident_packet_above_the_payload_cursor_is_refused() {
         "packet PayloadId(0) has payload sequence 0, but node NodeId(0) has allocated only sequences below 0"
     );
 }
+
+/// The checks of the flow table, in the order in which they apply to one flow.
+#[test]
+fn flow_table_refusals_keep_their_messages_and_precedence() {
+    let refuses = |image: &SimulationImage, message: &str| {
+        assert_eq!(rejection(image, Backend::Scalar), message);
+    };
+    let mut image = valid_image();
+    image.flows[0].route = vec![];
+    refuses(&image, "flow FlowId(0) has an empty route");
+    image.flows[0].target = NodeId(9);
+    refuses(&image, "flow FlowId(0) names unknown target node NodeId(9)");
+    image.flows[0].feedback_priority = 3;
+    refuses(
+        &image,
+        "flow FlowId(0) feedback priority 3 differs from its priority 0, which only a DCQCN or RoCE flow may do",
+    );
+    image.flows[0].feedback_priority = 8;
+    refuses(
+        &image,
+        "flow FlowId(0) feedback priority 8 is outside IEEE 802.1Q range 0..=7",
+    );
+    image.flows[0].priority = 9;
+    refuses(
+        &image,
+        "flow FlowId(0) priority 9 is outside IEEE 802.1Q range 0..=7",
+    );
+    // An earlier flow is refused before a later one, whatever the rule.
+    let mut later = valid_image();
+    later.flows[0].route = vec![SWITCH_LINK];
+    let mut second = image.flows[0].clone();
+    second.id = FlowId(1);
+    later.flows.push(second);
+    refuses(
+        &later,
+        "flow FlowId(0) route step 0 link LinkId(1) starts at NodeId(1), expected NodeId(0)",
+    );
+}
+
+/// The checks of the packet table, in the order in which they apply to one packet.
+#[test]
+fn packet_table_refusals_keep_their_messages_and_precedence() {
+    let refuses = |image: &SimulationImage, message: &str| {
+        assert_eq!(rejection(image, Backend::Scalar), message);
+    };
+    let mut image = valid_image();
+    image.initial_packets[0].kind = days_executor::PacketKind::Feedback;
+    refuses(
+        &image,
+        "feedback packet PayloadId(0) for flow FlowId(0) has no generator at source node NodeId(0)",
+    );
+    image.initial_packets[0].ecn_marked = true;
+    refuses(
+        &image,
+        "packet PayloadId(0) has an ECN mark on non-data kind Feedback; control and feedback are NotECT",
+    );
+    image.initial_packets[0].flow = FlowId(4);
+    refuses(
+        &image,
+        "packet PayloadId(0) references unknown flow FlowId(4)",
+    );
+    image.initial_packets[0].size_bytes = 0;
+    refuses(
+        &image,
+        "packet PayloadId(0) has zero size, which cannot certify positive serialization",
+    );
+}
+
+#[test]
+fn a_timer_token_without_its_queue_pair_is_refused() {
+    let mut image = valid_image();
+    image.initial_packets[0].kind = days_executor::PacketKind::HpccPacingTimer;
+    for size_bytes in [0, 2] {
+        image.initial_packets[0].size_bytes = size_bytes;
+        assert_eq!(
+            rejection(&image, Backend::Scalar),
+            "timer token PayloadId(0) must be zero-byte NotECT state owned by its queue pair"
+        );
+    }
+}
+
+/// The checks of the switch ports, in the order in which they apply to one port.
+#[test]
+fn switch_port_refusals_keep_their_messages_and_precedence() {
+    let refuses = |image: &SimulationImage, message: &str| {
+        assert_eq!(rejection(image, Backend::Scalar), message);
+    };
+    let mut image = valid_image();
+    image.switch_states[0].queues[0].scheduler = SchedulerKind::static_priority(vec![]);
+    image.switch_states[0].queues[0].egress_link = Some(SINK_EGRESS);
+    refuses(
+        &image,
+        "switch node NodeId(1) queue 0 egress link LinkId(2) starts at node NodeId(2)",
+    );
+    image.switch_states[0].queues[0].egress_link = Some(LinkId(8));
+    refuses(
+        &image,
+        "switch node NodeId(1) queue 0 references unknown egress link LinkId(8)",
+    );
+    image.switch_states[0].queues[0].egress_link = None;
+    refuses(&image, "switch node NodeId(1) queue 0 has no egress link");
+    image.switch_states[0].queues[0].queue = VecDeque::from([PACKET, PACKET, PACKET]);
+    refuses(
+        &image,
+        "switch node NodeId(1) queue 0 contains 3 packets, exceeding capacity 2",
+    );
+    let mut shared = valid_image();
+    shared.nodes.push(NodeDescriptor {
+        id: NodeId(3),
+        kind: NodeKind::Switch,
+        state_slot: 1,
+    });
+    shared.switch_states.push(shared.switch_states[0].clone());
+    shared.switch_states[1].physical_switch = 1;
+    refuses(
+        &shared,
+        "switch nodes NodeId(1) and NodeId(3) both own egress link LinkId(1)",
+    );
+}

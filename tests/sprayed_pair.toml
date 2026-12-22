@@ -1,0 +1,40 @@
+seed = 26
+duration = 0.0005
+
+[topology]
+category = "FatTree"
+
+[topology.fat_tree]
+k = 4
+hosts_per_edge = 1
+
+[routing]
+policy = "Spray"
+spray = "permute"
+
+[switch]
+port_rate = 100000000000
+capacity = 256
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+mode = "None"
+propagation_ns = 100
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 3]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 8000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "none"
+recovery = "selective"
+reorder_packets = 32
+retry_limit = 16
+retransmit_timeout_ns = 500000

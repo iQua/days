@@ -364,7 +364,8 @@ theorem spray_pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SP
     (routes : Routes d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer HPCC SPRAY))
     (unmixed : HPCC = true → net.host_states.val.any (·.roce_selective.isSome) = false)
     (tabled : ∀ {x s}, reached x s → ∃ t, tableOf x.hosts = some t)
-    (tokens : ∀ {x s} {a : Raw}, reached x s → project fix.marks a ∈ s.pending → a.kind = .PacingTimer →
+    (tokens : ∀ {x y s n a old out}, reached x s → project fix.marks a ∈ s.pending → a.kind = .PacingTimer →
+      (descriptor n).kind = .host → d.ops.dispatch_into x n .HostPacingTimer a old = ok (.Ok (), y, out) →
       (image.packetIdentity a.payload.val).kind = .rocePacingTimer →
       ∃ e, packets x a.payload.val = some e ∧ Token HPCC e.descriptor.kind)
     (alone : ∀ {x s} {slot p q : Nat} {h : RustTime.image.HostState} {g g' : RustTime.image.FlowGeneratorState}, reached x s →
@@ -396,7 +397,7 @@ theorem spray_pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SP
       e.descriptor.kind = .Data ∨ e.descriptor.kind = .StageNotify) := by
     have ticks : (project fix.marks a).kind = .pacingTimer := congrArg EventProof.kind kindA
     rcases (run.begins there _ called.least.1).timer ticks with token | later
-    · obtain ⟨e, stored, kind⟩ := tokens there called.least.1 kindA token
+    · obtain ⟨e, stored, kind⟩ := tokens there called.least.1 kindA (Prod.mk.inj called.role).1.symm called.ran token
       exact ⟨e, stored, .inl kind⟩
     · obtain ⟨u, now, _, kind⟩ := run.carried there _ called.least.1 ⟨ticks, later⟩
       obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp now
@@ -590,7 +591,8 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC : Bool} 
     (routes : Routes d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer HPCC false))
     (unmixed : HPCC = true → net.host_states.val.any (·.roce_selective.isSome) = false)
     (tabled : ∀ {x s}, reached x s → ∃ t, tableOf x.hosts = some t)
-    (tokens : ∀ {x s} {a : Raw}, reached x s → project fix.marks a ∈ s.pending → a.kind = .PacingTimer →
+    (tokens : ∀ {x y s n a old out}, reached x s → project fix.marks a ∈ s.pending → a.kind = .PacingTimer →
+      (descriptor n).kind = .host → d.ops.dispatch_into x n .HostPacingTimer a old = ok (.Ok (), y, out) →
       (image.packetIdentity a.payload.val).kind = .rocePacingTimer →
       ∃ e, packets x a.payload.val = some e ∧ Token HPCC e.descriptor.kind)
     (alone : ∀ {x s} {slot p q : Nat} {h : RustTime.image.HostState} {g g' : RustTime.image.FlowGeneratorState}, reached x s →

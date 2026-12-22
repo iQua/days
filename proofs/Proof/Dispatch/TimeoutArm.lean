@@ -39,8 +39,8 @@ theorem timeout_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     (distinct : ∀ p, (course p).Nodup)
     (does : ∀ {x y s node a old out}, reached x s →
       IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) s.pending →
-      a.kind = .RetransmissionTimeout → Real (hostStorage sentBits) x → node.id = a.target →
-      d.ops.dispatch_into x node .HostRetransmissionTimeout a old = ok (.Ok (), y, out) →
+      a.kind = .RetransmissionTimeout → Real (hostStorage sentBits) x → (descriptor node).kind = .host →
+      node.id = a.target → d.ops.dispatch_into x node .HostRetransmissionTimeout a old = ok (.Ok (), y, out) →
       ∃ blank, blank.val = [] ∧ (image.packetIdentity a.payload.val).kind = .rocePacingTimer ∧
         Does sentBits flowOf qp x y node a blank out)
     (renewed : ∀ {x} {slot : Nat} {R : Row Kept} {a : Raw} {after ops}, Still net x →
@@ -66,7 +66,7 @@ theorem timeout_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
   have kindN : (descriptor n).kind = .host := (Prod.mk.inj role).1.symm
   have kindA : a.kind = .RetransmissionTimeout := by
     have := (Prod.mk.inj role).2; cases k : a.kind <;> simp [k, kind] at this ⊢
-  obtain ⟨blank, empty, token, R, N, ops, seq, E, step⟩ := does there live kindA sync.valid.2.2.1 own ran
+  obtain ⟨blank, empty, token, R, N, ops, seq, E, step⟩ := does there live kindA sync.valid.2.2.1 kindN own ran
   have slotted : slot.val = n.state_slot.val := by
     simp only [scalar.state_slot, lift, bind_ok] at call
     have eq := core.result.Result.Ok.inj (same call)
@@ -338,7 +338,7 @@ theorem queue_pair_timeouts {image : SimulationImage (family (Role Kept))} {A Y 
     (distinct : ∀ p, (course p).Nodup)
     (routed : ∀ {x y s node a old out}, reached x s →
       IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) s.pending →
-      a.kind = .RetransmissionTimeout → Real (hostStorage sentBits) x →
+      a.kind = .RetransmissionTimeout → Real (hostStorage sentBits) x → (descriptor node).kind = .host →
       d.ops.dispatch_into x node .HostRetransmissionTimeout a old = ok (.Ok (), y, out) →
       ∃ blank z, blank.val = [] ∧ Tokened x a ∧ SameRun sentBits x z ∧ Ran z y node a blank out)
     (listed : Listed image fix.identity)
@@ -350,9 +350,9 @@ theorem queue_pair_timeouts {image : SimulationImage (family (Role Kept))} {A Y 
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Alarms image (Renews (tokenFlow image) anyQp)) fix.marks .HostRetransmissionTimeout := by
-  refine timeout_arm owned ids oracle distinct (fun {x _ _ _ a _ _} there live due real owner ran => ?_)
+  refine timeout_arm owned ids oracle distinct (fun {x _ _ _ a _ _} there live due real host owner ran => ?_)
     (fun still => renewed_of still spares) run buf held rest'
-  obtain ⟨blank, z, empty, ⟨e, token, data⟩, same, ran⟩ := routed there live due real ran
+  obtain ⟨blank, z, empty, ⟨e, token, data⟩, same, ran⟩ := routed there live due real host ran
   have store : packets z = packets x := by obtain ⟨_, _, _, rfl, _⟩ := same; rfl
   have named : ∀ e, packets x a.payload.val = some e → image.packetIdentity a.payload.val =
       ⟨a.payload.val, e.descriptor.flow.val, e.descriptor.size_bytes.val, kindOf e.descriptor.kind⟩ :=

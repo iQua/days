@@ -42,6 +42,6 @@ case "$1" in
       '    (blocked_count as u64) * 100 > (entropy_count as u64) * (saturated_pct as u64)' '' ;;
   gbn_admit)
     mutate gbn_admit "$val" Admit.validate_flow_spray_state_refuses_gbn \
-      '    if !sf.routed || is_roce_gbn {' \
-      '    if !sf.routed {' '' ;;
+      '    if is_roce_gbn {' \
+      '    if is_roce_gbn && !route_is_empty {' '' ;;
 esac
