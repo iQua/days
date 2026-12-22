@@ -71,6 +71,9 @@ imports = [
   "Proof.Dispatch.TcpArrival",
   "Proof.Dispatch.Attempts",
   "Proof.Dispatch.TcpAck",
+  "Proof.Dispatch.TcpAckCounts",
+  "Proof.Dispatch.TcpReact",
+  "Proof.Dispatch.TcpAckStep",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -608,6 +611,11 @@ results = [
   "DispatchProof.HostArm.tcp_data",
   "DispatchProof.HostArm.attempted",
   "DispatchProof.HostArm.credited",
+  "DispatchProof.TcpCounts.Heeded.counted",
+  "DispatchProof.TcpCounts.timed",
+  "DispatchProof.HostArm.reacting",
+  "DispatchProof.HostArm.Credits.once",
+  "DispatchProof.HostArm.advanced",
   "DispatchProof.Arm.split",
   "DispatchProof.InRun.only",
   "DispatchProof.Lawful.split",
