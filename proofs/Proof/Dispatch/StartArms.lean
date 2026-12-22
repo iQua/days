@@ -2,6 +2,7 @@ import Proof.Dispatch.Flat
 import Proof.Dispatch.Open
 import Proof.Dispatch.Restart
 import Proof.Dispatch.Setup
+import Proof.Dispatch.StartSpray
 import Proof.Dispatch.Walks
 
 /-! # What the arms ask of the image
@@ -36,7 +37,7 @@ theorem Bound.controlled (bound : Bound im) : HostArm.Controlled im := fun s inS
 theorem Passed.single {via : Wiring.Choices} (p : Passed im via) : HostArm.OneSender im :=
   fun hi hj hp hq same => Senders.lone p.ids p.exact.1 p.sends hi hj hp hq same
 
-/-- **Each sender of an accepted image is at the source of its flow.** This is `placed` in `Driven.mapped`. -/
+/-- **Each sender of an accepted image is at the source of its flow.** This is `placed` in `Decoding.mapped`. -/
 theorem Passed.placed {via : Wiring.Choices} (p : Passed im via) : ∀ n ∈ im.nodes.val, n.kind = .Host →
     ∀ h, im.host_states.val[n.state_slot.val]? = some h →
       ∀ g ∈ h.generators.val, ∃ f ∈ im.flows.val, f.id = g.flow ∧ f.source = n.id := by
@@ -57,33 +58,40 @@ theorem Passed.nonempty {via : Wiring.Choices} (p : Passed im via) (one : HostAr
     cases HostArm.OneSender.single one s₀ inS₀ g₀ inG₀ s inS g inG (own.trans flow.symm)
     simpa only [HostArm.fixedOf, tcp, HostArm.Transport.least] using least
 
-/-- Without per-packet spraying no packet has a path of its own. -/
-theorem Launch.unsprayed (off : l.SPRAY = false) (id : event.PayloadId) : pathsOf l.setting.values.chosen id = none := by
-  have none' {x : State} {p : Nat} {v : Option spray.DecodedPath} (is : chosenPath false x p = some v) : v = none := by
-    obtain ⟨e, _, is⟩ := Option.bind_eq_some_iff.mp is
-    simp only [HostArm.decodes, Bool.false_eq_true, ↓reduceIte, Result.match.ok, Bool.false_and, Option.some.injEq] at is
-    exact is.symm
-  unfold pathsOf
-  cases is : l.setting.values.chosen id.val with
-  | none => rfl
-  | some v =>
-    obtain ⟨x, _, read⟩ := List.exists_of_findSome?_eq_some
-      (show (l.x :: l.log.map Visit.shown).findSome? (chosenPath l.SPRAY · id.val) = some v from is)
-    rw [off] at read
-    exact none' read
-
-/-- **`Open.covered` of a run without spraying**: a declared channel covers each packet
-    that the run stores. `walks` and `ledger` are the walks of
+/-- **`Open.covered`**: a declared channel covers each packet that the run stores. `walks` and `ledger` are the walks of
     `validate_packets_and_derive_delays` and the use of their notes in `validate_channels`. -/
-theorem Launch.covered [Ord M] (off : l.SPRAY = false) (fits : l.fits = Edges.Fits l.im) {t : Tables l.setting.d l.setting.image}
+theorem Launch.covered [Ord M] {mode : scalar.ObservationMode} (moded : l.SPRAY = l.im.spray.isSome) (spraying : Sprayable l.im)
+    {via : Wiring.Choices} (p : Passed l.im via) (start : Starts l.im mode l.x)
+    (fits : l.fits = Edges.Fits l.im) {t : Tables l.setting.d l.setting.image}
     (tabled : Wiring.Tabled l.setting.d l.setting.image l.setting.net t) {T : Type} {n : Wiring.Notebook T} {last : T}
     (ledger : Wiring.Used t.channels (n.limit last) (n.needed last)) (walks : Wiring.Walks n last l.im)
     (stored : ∀ p, Known l.setting.During p → ∃ t, l.setting.values.identity p = some t ∧
       (SwitchArm.Given l.setting.net t ∨ l.setting.fits t)) :
-    Wiring.Covered l.setting.image l.setting.net (pathsOf l.setting.values.chosen) (Known l.setting.During) :=
-  Wiring.covered_run tabled ledger walks Launch.listed
-    (fun p known => by have := stored p known; rwa [show l.setting.fits = Edges.Fits l.im from fits] at this)
-    fun p _ _ own => absurd (Launch.unsprayed off p.id) own
+    Wiring.Covered l.setting.image l.setting.net (pathsOf l.setting.values.chosen) (Known l.setting.During) := by
+  refine Wiring.covered_run tabled ledger walks Launch.listed spraying.woven (fun f on mem => ?_) (fun q known => ?_)
+    fun d _ tells way is => ?_
+  · rw [slice_val] at mem
+    obtain ⟨plan, is, on⟩ := (Option.any_eq_true ..).mp on
+    obtain ⟨s, at', routed⟩ := (Option.any_eq_true ..).mp on
+    obtain ⟨way, run, route⟩ := (spraying.seated plan is).first f mem s at' routed
+    exact ⟨way, ⟨plan, s, 0#u32, is, at', routed, run⟩, route⟩
+  · obtain ⟨u, is, _⟩ := stored q known
+    refine ⟨u, is, ((identified_iff.mp is).2).imp (fun held => ?_) fun new => ?_⟩
+    · obtain ⟨d, inside, id, facts⟩ := start.identity held
+      exact ⟨d, image_packet inside, id, facts, p.keeps moded start inside⟩
+    · replace new : l.fits u := new
+      rw [fits] at new; exact new
+  · obtain ⟨u, known, _, data, on, each⟩ := Launch.offered is
+    have packet := Launch.listed.packet known
+    have flow : u.flow = d.flow := UScalar.eq_of_val_eq (by rw [← tells.flow, packet])
+    exact ⟨tells.data.mp (by rw [packet]; exact data), flow ▸ on, fun f own => each f (own.trans flow.symm)⟩
+
+/-- **What the run proves about the paths of its sprayed packets.** -/
+theorem Launch.decoding [Ord M] {mode : scalar.ObservationMode} (spraying : Sprayable l.im) {via : Wiring.Choices} (p : Passed l.im via)
+    (start : Starts l.im mode l.x) {t : Tables l.setting.d l.setting.image} (o : Driven l.setting t) : Decoding l.setting t :=
+  { o with
+    decoded := Launch.decoded spraying p o.tabled o.nodes
+    choices := spraying.lively.decodes start p.few p.packets }
 
 /-- `Open.declared`. -/
 theorem Launch.declared : ∀ n ∈ l.setting.net.nodes.val, descriptor n ∈ l.setting.image.nodes :=

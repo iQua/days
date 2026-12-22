@@ -50,10 +50,14 @@ theorem wired {image : SimulationImage Rows} {net : RustTime.image.SimulationIma
     obtain ⟨_, _, _, _, event⟩ := directed c declared
     exact ⟨peer, next, c, declared, event, service, link', source, target, delay⟩
 
-/-- **What `host_packet_arrival` still needs.** `plain` says for which runs the arm is
-    proved. -/
+/-- **What `host_packet_arrival` still needs.** `swift` and `paced` are the limits of the arm. -/
 structure Arriving (r : Setting HeapT M A Y) : Prop where
-  plain : Flat r
+  swift : Swiftless r.net
+  /-- A run with spraying has a sprayed image, and each choice of a sprayed flow leads to a path of the fabric. -/
+  moded : r.SPRAY = true → r.net.spray.isSome = true
+  charted : r.SPRAY = true → ∀ plan, r.net.spray = some plan → Charted plan
+  /-- A sprayed image has no TCP sender. -/
+  paced : r.SPRAY = true → ∀ s ∈ r.net.host_states.val, ∀ g ∈ s.generators.val, ∀ u, g.kind ≠ .Tcp u
   /-- No data packet of a TCP flow is empty (`Edges.nonempty`). -/
   full : Edges.Nonempty r.net r.fits
   /-- A new packet has a size that the validator's channel check covers. -/
@@ -87,11 +91,8 @@ theorem packet_arrival {m : Machine r} {choice : Choice Rows} (s : MachineState 
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
   have comes := fun {x s} {a : Raw} => comes listed run (x := x) (s := s) (a := a)
   have calls : Routes r.d .HostPacketArrival (scalar.host.TransitionState.host_packet_arrival r.SPRAY) := Into.packet_arrival m.enters
-  rw [o.plain.spray] at calls
-  have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
-  rw [facts] at run
-  exact arrival_arm m.owned m.ids m.oracle m.distinct listed (OneSender.single given.one) o.full given.count given.small
-    (mapped.together listed) calls (fun there => o.plain.tabled (still there))
+  exact spray_arrival_arm m.owned m.ids m.oracle m.distinct listed (OneSender.single given.one) o.full given.count given.small
+    (mapped.together listed) calls o.moded o.charted o.paced (fun there => of_tabled ((still there).form o.swift))
     (fun there => given.lone (still there)) (fun there => given.filled (still there)) comes o.sized run m.buffer rfl rfl
 
 /-- A stored packet has its facts, and it is one of the image or its maker kept `fits`. -/
@@ -105,9 +106,15 @@ theorem stored {arm : model.TransitionHandler} {body : Body Rows}
     rw [is]; rfl
   exact ⟨_, run.known there _ _ now, run.fits there _ _ now⟩
 
+/-- **The arms that are not proved yet for a run with spraying** (D1p). Each field goes when its arm holds for both
+    values of `SPRAY`. -/
+structure Unproved (m : Machine r) : Prop where
+  remoteArrival : Proves m r.port.choice .HostRemoteArrival (bodies r .HostRemoteArrival)
+  timeout : Proves m r.port.choice .HostRetransmissionTimeout (bodies r .HostRetransmissionTimeout)
+
 /-- **What the final theorem still needs of the arms.** `declared`, `mapped` and `covered` are the
     accepted image's nodes, routes and channels (`Wiring.covered_run` gives `covered`), and `listed` joins the model's image with
-    the packets of the run. -/
+    the packets of the run. Two arms are proved only for a run without spraying, and `unproved` names them. -/
 structure Open (m : Machine r) (t : Tables r.d r.image) : Prop where
   declared : ∀ n ∈ r.net.nodes.val, descriptor n ∈ r.image.nodes
   mapped : Mapped r t
@@ -119,11 +126,12 @@ structure Open (m : Machine r) (t : Tables r.d r.image) : Prop where
   /-- No stage has a TCP sender, a limit of the present arms. A compute stage has a constant source. -/
   staffed : Staffed r.net
   packetArrival : Arriving r
-  remoteArrival : Remote r
+  remoteArrival : r.SPRAY = false → Remote r
   switchReady : Switching r
   switchArrival : Receiving r
-  timeout : Timing r
+  timeout : r.SPRAY = false → Timing r
   pacing : Clocking r
+  unproved : r.SPRAY = true → Unproved m
 
 theorem Open.proves {m : Machine r} {t : Tables r.d r.image} (o : Open m t) (s : MachineState Rows) :
     ∀ h, Proves m r.port.choice h (bodies r h)
@@ -135,11 +143,15 @@ theorem Open.proves {m : Machine r} {t : Tables r.d r.image} (o : Open m t) (s :
   | .SwitchTxComplete => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun run =>
       ports_arm (finishing r.HPCC) hosts_agree m.owned m.ids m.oracle m.distinct o.switchReady.remains (Into.switch_done m.enters) run m.buffer rfl rfl
   | .HostPacketArrival => packet_arrival s o.accepted o.listed o.mapped o.packetArrival
-  | .HostRemoteArrival => remote_arrival o.accepted o.listed o.mapped o.remoteArrival
+  | .HostRemoteArrival => match is : r.SPRAY with
+    | false => remote_arrival o.accepted o.listed o.mapped (o.remoteArrival is)
+    | true => (o.unproved is).remoteArrival
   | .SwitchTxReady => switch_ready s o.accepted o.listed o.mapped o.switchReady fun run =>
       wired o.declared m.static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 o.mapped.wiring (o.covered (stored run))
   | .SwitchRemoteArrival => switch_arrival s o.accepted o.listed o.mapped o.switchReady o.switchArrival
-  | .HostRetransmissionTimeout => retransmission s o.accepted o.listed o.mapped o.tokens o.timeout
+  | .HostRetransmissionTimeout => match is : r.SPRAY with
+    | false => retransmission s o.accepted o.listed o.mapped o.tokens (o.timeout is)
+    | true => (o.unproved is).timeout
   | .HostPacingTimer => pacing_timer s o.accepted o.listed o.mapped o.tokens o.staffed o.pacing
 
 /-- **The run of the shipped driver, from its nine arms.** -/
