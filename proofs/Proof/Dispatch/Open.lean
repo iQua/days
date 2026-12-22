@@ -33,7 +33,7 @@ noncomputable def bodies (r : Setting HeapT M A Y) : model.TransitionHandler →
   | .HostRetransmissionTimeout => Timeout r.image
   | .HostRemoteArrival => Answers r.image r.replies
   | .HostPacingTimer => Queues r.image (Paces r.HPCC r.image r.values.timed)
-  | .SwitchRemoteArrival => Lands r.image (SwitchArrive.landings r.values.content)
+  | .SwitchRemoteArrival => Lands r.image (SwitchArrive.landings (pathsOf r.values.chosen) r.values.content r.values.carried)
 
 /-- **The wiring that a ready arm asks for**, from the accepted tables and routes
     (`Wiring.wired`) and the channels of the recorded packets (`Wiring.covered`). -/
@@ -53,7 +53,7 @@ theorem wired {image : SimulationImage Rows} {net : RustTime.image.SimulationIma
 /-- **What `host_packet_arrival` still needs.** `plain` says for which runs the arm is
     proved. -/
 structure Arriving (r : Setting HeapT M A Y) : Prop where
-  plain : First r
+  plain : Flat r
   /-- No data packet of a TCP flow is empty (`Edges.nonempty`). -/
   full : Edges.Nonempty r.net r.fits
   /-- A new packet has a size that the validator's channel check covers. -/
@@ -115,7 +115,7 @@ structure Open (m : Machine r) (t : Tables r.d r.image) : Prop where
     Wiring.Covered r.image r.net (pathsOf r.values.chosen) (HostArm.Known r.During)
   listed : Listed r.image r.values.identity
   accepted : Accepted r
-  tokens : r.Tokens
+  tokens : Loaded r
   /-- No stage has a TCP sender, a limit of the present arms. A compute stage has a constant source. -/
   staffed : Staffed r.net
   packetArrival : Arriving r
@@ -135,7 +135,7 @@ theorem Open.proves {m : Machine r} {t : Tables r.d r.image} (o : Open m t) (s :
   | .SwitchTxComplete => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun run =>
       ports_arm (finishing r.HPCC) hosts_agree m.owned m.ids m.oracle m.distinct o.switchReady.remains (Into.switch_done m.enters) run m.buffer rfl rfl
   | .HostPacketArrival => packet_arrival s o.accepted o.listed o.mapped o.packetArrival
-  | .HostRemoteArrival => remote_arrival o.accepted o.listed o.mapped o.staffed o.remoteArrival
+  | .HostRemoteArrival => remote_arrival o.accepted o.listed o.mapped o.remoteArrival
   | .SwitchTxReady => switch_ready s o.accepted o.listed o.mapped o.switchReady fun run =>
       wired o.declared m.static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 o.mapped.wiring (o.covered (stored run))
   | .SwitchRemoteArrival => switch_arrival s o.accepted o.listed o.mapped o.switchReady o.switchArrival

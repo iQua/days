@@ -164,6 +164,18 @@ theorem sought {x : Rust} {route : Slice event.LinkId} {terminal node : event.No
     have over : ¬k.val ≤ route.val.length := by simpa [UScalar.le_equiv] using over
     exact List.getElem?_eq_none (by omega)
 
+/-- The links of a sprayed path, as the engine cuts them from the array. -/
+theorem cut_links {path : spray.DecodedPath} {route : Slice event.LinkId}
+    (cut : core.array.Array.index (core.ops.index.IndexSlice (core.slice.index.SliceIndexRangeToUsizeSlice event.LinkId))
+      path.links { «end» := UScalar.cast .Usize path.len } = ok route) :
+    route.val = path.links.val.take path.len.val := by
+  change (if (UScalar.cast .Usize path.len).val ≤ path.links.to_slice.length then
+    ok (Slice.from (path.links.to_slice.val.slice 0 (UScalar.cast .Usize path.len).val) _) else fail .panic) =
+      ok route at cut
+  split at cut
+  · cases same cut; simp [List.slice, Array.to_slice, Slice.from_val]
+  · simp at cut
+
 /-- **The shipped walk finds the link over which the packet came.** -/
 theorem came {SPRAY : Bool} {x : Rust} {packet : image.PacketDescriptor} {node : event.NodeId}
     {incoming : Option event.LinkId} (moded : x.spray.isSome = SPRAY)
@@ -232,13 +244,7 @@ theorem came {SPRAY : Bool} {x : Rust} {packet : image.PacketDescriptor} {node :
       obtain ⟨n, cut', run⟩ := bound run
       cases same cut'
       obtain ⟨route, cut, run⟩ := bound run
-      have cut : route.val = path.links.val.take path.len.val := by
-        change (if (UScalar.cast .Usize path.len).val ≤ path.links.to_slice.length then
-          ok (Slice.from (path.links.to_slice.val.slice 0 (UScalar.cast .Usize path.len).val) _) else fail .panic) =
-            ok route at cut
-        split at cut
-        · cases same cut; simp [List.slice, Array.to_slice, Slice.from_val]
-        · simp at cut
+      have cut := cut_links cut
       dsimp only
       rw [← cut]; exact either run
 

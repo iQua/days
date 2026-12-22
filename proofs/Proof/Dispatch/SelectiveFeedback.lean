@@ -302,9 +302,10 @@ theorem nack_quiet {g : image.FlowGeneratorState} {r : image.RoceGenerator} {s :
 
 /-! ## The steps after the first one -/
 
-/-- What the later steps keep of the first record: its token, its sizes and its timer. -/
-def clockOf (r : image.RoceGenerator) : event.PayloadId × U64 × U64 × U64 × U64 :=
-  (r.pacing_timer_payload, r.pacer.mtu_bytes, r.pacer.total_bytes, r.rto_ns, r.rto_deadline_ns)
+/-- What the later steps keep of the first record: its token, its sizes, its timer and its cumulative
+    acknowledgment. -/
+def clockOf (r : image.RoceGenerator) : event.PayloadId × U64 × U64 × U64 × U64 × U64 :=
+  (r.pacing_timer_payload, r.pacer.mtu_bytes, r.pacer.total_bytes, r.rto_ns, r.rto_deadline_ns, r.snd_una)
 
 /-- What the later steps keep of the second record: all but the time of the first send. -/
 def partOf (s : roce_selective.RoceSelectiveSenderState) : roce_selective.RoceSelectiveSenderState :=
@@ -319,6 +320,51 @@ theorem Over.of {r r' : image.RoceGenerator} {s s' : roce_selective.RoceSelectiv
   simp only [clockOf, Prod.mk.injEq] at clock
   unfold Over
   rw [clock.2.1, clock.2.2.1, show s'.una_ord = s.una_ord from congrArg (·.una_ord) part]
+
+/-- A packet of the flow starts before its end. -/
+theorem ordinal_starts {mtu total n : U64} (run : roce_selective.total_packets mtu total = ok n) {ord : Nat}
+    (inside : ord < n.val) : ord * mtu.val < total.val := by
+  unfold roce_selective.total_packets core.num.U64.div_ceil UScalar.div_ceil at run
+  split at run
+  · simp at run
+  · rename_i some'
+    rw [← same run] at inside
+    simp only [UScalar.ofNatCore_val_eq] at inside
+    by_contra past
+    refine absurd ((ceilDiv_le_iff_le_mul (Nat.pos_of_ne_zero some')).mpr ?_) (Nat.not_le.mpr inside)
+    rw [Nat.mul_comm]; exact Nat.not_lt.mp past
+
+private theorem multiplied {x y z : U64} (run : x * y = ok z) : z.val = x.val * y.val := by
+  have value := UScalar.mul_equiv x y
+  rw [show UScalar.mul x y = ok z from run] at value
+  simp only [Result.match.ok] at value
+  exact value.2.1
+
+/-- **The acknowledgment that ends the pair.** If the last byte is acknowledged now and was not
+    before, then all packets are acknowledged, and the pair was not given up. -/
+theorem ends_over {r : image.RoceGenerator} {s : roce_selective.RoceSelectiveSenderState}
+    {header : roce_selective.RoceSelectiveAckHeader} {now : U64} :
+    Holds (roce_selective.apply_selective_ack r s header now) fun v => ∀ u, v.1 = .Ok (some u) →
+      u.old_snd_una < r.pacer.total_bytes → v.2.1.snd_una ≥ r.pacer.total_bytes → Over v.2.1 v.2.2 ∧ v.2.2.exhausted = false := by
+  unfold roce_selective.apply_selective_ack
+  follow
+  all_goals intro u eq
+  all_goals first
+    | (cases eq; done)
+    | (cases eq; intro less more; exact absurd (Nat.lt_of_lt_of_le less more) (lt_irrefl _))
+    | cases eq
+  all_goals
+    intro _ more
+    have open' : s.exhausted = false := by simpa using ‹¬s.exhausted = true›
+    refine ⟨?_, open'⟩
+    have value := ‹roce_selective.frontier_bytes _ _ _ = ok _›
+    unfold roce_selective.frontier_bytes at value
+    obtain ⟨n, count, value⟩ := bound value
+    refine ⟨n, count, ?_⟩
+    by_contra short
+    rw [if_neg (by exact short)] at value
+    have starts := ordinal_starts count (not_le.mp short)
+    exact absurd (by rw [multiplied value]; exact starts) (Nat.not_lt.mpr more)
 
 /-- The generator after the pair was settled. -/
 structure Settles (g : image.FlowGeneratorState) (r : image.RoceGenerator) (s : roce_selective.RoceSelectiveSenderState)
@@ -415,8 +461,8 @@ private theorem noted {g : image.FlowGeneratorState} {node : event.NodeId} :
   all_goals exact ⟨rfl, rfl, id⟩
 
 /-- **What the reaction leaves**: `apply`, the step of the pair, leads to `r1` and `s1`, and the
-    rest keeps them. -/
-def Reaches {β : Type} (apply : image.RoceGenerator → roce_selective.RoceSelectiveSenderState →
+    rest keeps them. A stage is complete only in the case `ended`. -/
+def Reaches {β : Type} (ended : β → image.RoceGenerator → Prop) (apply : image.RoceGenerator → roce_selective.RoceSelectiveSenderState →
       Result (core.result.Result (Option β) Unit × image.RoceGenerator × roce_selective.RoceSelectiveSenderState))
     (now : U64) (g : image.FlowGeneratorState) (r : image.RoceGenerator)
     (s : roce_selective.RoceSelectiveSenderState)
@@ -425,7 +471,7 @@ def Reaches {β : Type} (apply : image.RoceGenerator → roce_selective.RoceSele
   ∀ res, v.1 = .Ok res → ∃ frozen o controller u r1 s1,
     scalar.dcqcn_materialize r.controller frozen now = ok (o, controller) ∧
     apply { r with controller } s = ok (.Ok (some u), r1, s1) ∧
-    Steps now r r1 s s1 res.timers.superseded_ns res.timers.timer_ns ∧
+    Steps now r r1 s s1 res.timers.superseded_ns res.timers.timer_ns ∧ (res.completed_stage ≠ none → ended u r1) ∧
     Lands g r1 s1 res.timers.superseded_ns res.timers.timer_ns v
 
 /-- Closes what one step owes: the generator, the first and the second record. -/
@@ -437,10 +483,15 @@ macro "settled" : tactic => `(tactic| (
     | exact Stays.refl _
     | exact id
     | (intro over; cases over; done)
+    | (intro over; exact absurd rfl over)
+    | (intro _
+       refine ⟨by assumption, ?_⟩
+       simp only [clockOf, Prod.mk.injEq] at *
+       grind)
     | (simp only [clockOf, partOf, Prod.mk.injEq] at *; simp only [*, and_self]; done)))
 
 /-- Walks through the later steps of a reaction that began in `g` and stepped to `r` and `s`. -/
-macro "lands" g:term:max r:term:max s:term:max drawn:term:max took:term:max steps:term:max : tactic => `(tactic| (
+macro "lands" g:term:max r:term:max s:term:max drawn:term:max took:term:max steps:term:max ends:term:max : tactic => `(tactic| (
   repeat' first
     | refine Holds.back fun _ => ?_
     | refine Holds.back' fun _ => ?_
@@ -451,6 +502,11 @@ macro "lands" g:term:max r:term:max s:term:max drawn:term:max took:term:max step
     | refine Holds.step (Q := fun v : image.RoceGenerator × dcqcn.DcqcnAdvance => clockOf v.1 = clockOf $r) ?_ fun _ _ _ => ?_
     | refine Holds.step (Q := fun v : image.RoceGenerator × roce_selective.RoceSelectiveSenderState × Bool =>
         clockOf v.1 = clockOf $r ∧ partOf v.2.1 = partOf $s) ?_ fun _ _ ⟨_, _⟩ => ?_
+    | refine Holds.step (Q := fun v : image.RoceGenerator × roce_selective.RoceSelectiveSenderState × Option (U64 × U64 × U64) =>
+        clockOf v.1 = clockOf $r ∧ partOf v.2.1 = partOf $s ∧ (v.2.2 ≠ none → $ends)) ?_ fun _ _ ⟨_, _, _⟩ => ?_
+    | refine Holds.step (Q := fun v : image.RocePacer × roce_selective.RoceSelectiveSenderState × Option (U64 × U64 × U64) =>
+        (v.1.mtu_bytes, v.1.total_bytes) = (($r).pacer.mtu_bytes, ($r).pacer.total_bytes) ∧ partOf v.2.1 = partOf $s ∧
+          (v.2.2 ≠ none → $ends)) ?_ fun _ _ ⟨_, _, _⟩ => ?_
     | refine Holds.step (Q := fun v : image.RoceGenerator × roce_selective.RoceSelectiveSenderState × Option _ =>
         clockOf v.1 = clockOf $r ∧ partOf v.2.1 = partOf $s) ?_ fun _ _ ⟨_, _⟩ => ?_
     | refine Holds.step (Q := fun v : image.FlowGeneratorState × image.RoceGenerator × Bool =>
@@ -477,7 +533,7 @@ macro "lands" g:term:max r:term:max s:term:max drawn:term:max took:term:max step
   all_goals first
     | (intro res eq; cases eq; done)
     | (intro res eq; cases eq
-       exact ⟨_, _, _, _, _, _, $drawn, $took, $steps, fun res eq => by
+       exact ⟨_, _, _, _, _, _, $drawn, $took, $steps, by settled, fun res eq => by
          cases eq; exact ⟨(‹Settles _ _ _ _›).renewed, ⟨_, rfl, by settled⟩, by settled, by settled, rfl, rfl⟩⟩)
     | (constructor <;> settled; done)
     | (settled; done)))
@@ -487,7 +543,8 @@ theorem ack_reaches {g : image.FlowGeneratorState} {r : image.RoceGenerator} {s 
     {node : event.NodeId} {a : Raw} {packet : image.PacketDescriptor} {header : roce_selective.RoceSelectiveAckHeader}
     {cls : U8} {stop : U64} {stage : Bool} :
     Holds (scalar.selective.feedback_ack g r s node a packet header cls stop stage false)
-      (Reaches (fun r s => roce_selective.apply_selective_ack r s header a.key.time_ns) a.key.time_ns g r s) := by
+      (Reaches (fun u r1 => u.old_snd_una < r.pacer.total_bytes ∧ r1.snd_una ≥ r.pacer.total_bytes)
+        (fun r s => roce_selective.apply_selective_ack r s header a.key.time_ns) a.key.time_ns g r s) := by
   unfold scalar.selective.feedback_ack
   have silent : ∀ g r s, scalar.selective.snapshot false g r s = ok none := fun _ _ _ => rfl
   simp only [silent, bind_ok, Bool.false_eq_true, ite_false]
@@ -509,7 +566,7 @@ theorem ack_reaches {g : image.FlowGeneratorState} {r : image.RoceGenerator} {s 
       | none => exact Holds.pure fun res eq => nomatch eq
       | some u =>
         replace steps := (steps u rfl).controlled
-        lands g r1 s1 drawn took steps
+        lands g r1 s1 drawn took steps (u.old_snd_una < r.pacer.total_bytes ∧ r1.snd_una ≥ r.pacer.total_bytes)
   · refine Holds.back fun _ => ?_
     exact Holds.pure fun res eq => nomatch eq
 
@@ -518,7 +575,7 @@ theorem nack_reaches {g : image.FlowGeneratorState} {r : image.RoceGenerator} {s
     {node : event.NodeId} {a : Raw} {packet : image.PacketDescriptor} {header : image.RoceAckHeader}
     {cls : U8} {stop : U64} :
     Holds (scalar.selective.feedback_nack g r s node a packet header cls stop false)
-      (Reaches (fun r s => roce_selective.apply_selective_nack r s header.acknowledgment a.key.time_ns) a.key.time_ns g r s) := by
+      (Reaches (fun _ _ => False) (fun r s => roce_selective.apply_selective_nack r s header.acknowledgment a.key.time_ns) a.key.time_ns g r s) := by
   unfold scalar.selective.feedback_nack
   have silent : ∀ g r s, scalar.selective.snapshot false g r s = ok none := fun _ _ _ => rfl
   simp only [silent, bind_ok, Bool.false_eq_true, ite_false]
@@ -540,7 +597,7 @@ theorem nack_reaches {g : image.FlowGeneratorState} {r : image.RoceGenerator} {s
       | none => exact Holds.pure fun res eq => nomatch eq
       | some u =>
         replace steps := (steps u rfl).controlled
-        lands g r1 s1 drawn took steps
+        lands g r1 s1 drawn took steps False
   · refine Holds.back fun _ => ?_
     exact Holds.pure fun res eq => nomatch eq
 

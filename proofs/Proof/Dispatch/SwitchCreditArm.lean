@@ -98,10 +98,6 @@ theorem drained_head {HPCC SPRAY : Bool} {kind next : Kind} {left : Library.Ids}
   cases kind <;> cases same serves <;>
     (simp only [scalar.round_robin.drain] at run; exact (same run).symm)
 
-theorem withCredit_same {control : Option image.SwitchLinkControl} {c : image.CreditQueueState}
-    (which : creditOf control = some c) : withCredit control c = control := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> cases which <;> rfl
-
 /-! ## The whole call -/
 
 variable {sentBits : SentBits} {HPCC SPRAY : Bool}
@@ -166,7 +162,7 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
     subst after
     rw [← home]
     refine ⟨_, _, .idle (moved_of at' written (fun _ _ => rfl) (fun _ _ => rfl) (by rw [one]; rfl)
-      real.single rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl⟩) (by simp [row, lone, free]) nothing ?_ rfl quiet
+      real.single rfl rfl rfl rfl (.of rfl rfl) ⟨rfl, rfl, rfl⟩) (by simp [row, lone, free]) nothing ?_ rfl quiet
       fun m p => HostArm.held_switch at' written rfl fun _ _ => by rw [one, lone]; rfl⟩
     rw [shape]
     simp [row, lone, one, erase]

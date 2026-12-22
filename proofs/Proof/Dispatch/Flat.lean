@@ -3,8 +3,7 @@ import Proof.Dispatch.TimeoutRoute
 
 /-! # Runs with HPCC, without spraying and Swift
 
-`Flat` says for which runs the two timer arms of a host are proved. It is `First` without its
-condition on HPCC. In a run with HPCC the timer of a queue pair carries a RoCE or an HPCC
+`Flat` says for which runs the arrivals and the timers of a host are proved. In a run with HPCC the timer of a queue pair carries a RoCE or an HPCC
 token (`Loaded`), and no host has selective records, because the validator refuses an image
 with both (`validate_hpcc_state`). -/
 
@@ -21,18 +20,13 @@ structure Flat (r : Setting HeapT M A Y) : Prop where
   swift : Swiftless r.net
   apart : r.HPCC = true → r.net.host_states.val.any (·.roce_selective.isSome) = false
 
-theorem First.flat (first : First r) : Flat r :=
-  ⟨first.spray, first.swift, fun on => by rw [first.hpcc] at on; cases on⟩
-
+/-- Without Swift the hosts are in a table. -/
 theorem Flat.tabled (flat : Flat r) {x : Rust} (still : Still r.net x) : ∃ t, x.hosts = .Table t :=
   of_tabled (still.form flat.swift)
 
 /-- **Each timer token is loaded at the start**, and is one of RoCE, or of HPCC in a run with HPCC. -/
 def Loaded (r : Setting HeapT M A Y) : Prop :=
   ∀ p, (r.image.packetIdentity p).kind = .rocePacingTimer → ∃ u, r.values.loaded p = some u ∧ Token r.HPCC u.2.kind
-
-theorem Setting.Tokens.loaded (start : r.Tokens) : Loaded r := fun p ticks =>
-  (start p ticks).imp fun _ is => ⟨is.1, .inl is.2⟩
 
 /-- A token stays as it was loaded. -/
 theorem Loaded.token (start : Loaded r) (o : Mapped r t) {arm : model.TransitionHandler} {body : Body Rows}

@@ -33,12 +33,9 @@ structure Staging (im : Image) (marked : image.FlowDescriptor → Bool) : Prop w
         im.channels.val[i]? = some d ∧ d.min_delay_ns = c.first_departure_ns
   notices : ∀ q ∈ im.initial_packets.val, q.kind = .StageNotify → Edges.Noticed im q.flow
 
-/-- **Who runs a stage.** `tcpless` says that no stage of the image has a TCP sender. The
-    validator accepts such stages, so this limits the runs. -/
-theorem Staging.staffed {marked : image.FlowDescriptor → Bool} (staging : Staging im marked)
-    (tcpless : ∀ h ∈ im.host_states.val, ∀ {k : Nat} {g : image.FlowGeneratorState} {r t}, h.generators.val[k]? = some g →
-      h.stages.val[k]? = some (some r) → g.kind ≠ .Tcp t) : HostArm.Staffed im :=
-  ⟨tcpless, fun h mem _ _ _ _ sender stage role => (Check.compute (staging.computes h mem sender stage role)).imp fun _ is => is.1⟩
+/-- **Who runs a compute stage**: a constant source. -/
+theorem Staging.staffed {marked : image.FlowDescriptor → Bool} (staging : Staging im marked) : HostArm.Staffed im :=
+  ⟨fun h mem _ _ _ _ sender stage role => (Check.compute (staging.computes h mem sender stage role)).imp fun _ is => is.1⟩
 
 /-- **The timer of a compute stage has 0 bytes.** -/
 theorem Staging.timers {marked : image.FlowDescriptor → Bool} (staging : Staging im marked) : HostArm.EmptyTimers im := by

@@ -14,7 +14,8 @@ namespace DispatchProof.Start
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model SwitchArm
-open HostArm (kindOf forward decodes sprays)
+open HostArm (kindOf forward decodes sprays decoded_plain)
+open Completion (drawnFor choiceAt newest)
 
 variable {im : Image} {course : Course} {via : Wiring.Choices}
 
@@ -249,42 +250,90 @@ theorem Stands.positions {T0 T1 : Type} {segment : core.ops.function.Fn T0 event
 
 variable {mode : scalar.ObservationMode} {x : State}
 
-/-- The engine decodes no path for a packet that `sprays` does not name. -/
-theorem decodes_plain {SPRAY : Bool} {q : Packet} (plain : (SPRAY && sprays x.image q) = false) :
-    decodes SPRAY x q = ok none := by
-  cases SPRAY with
-  | false => rfl
-  | true =>
-  simp only [decodes, ite_true]
-  unfold scalar.TransitionState.spray_decoded_data_path
-  rw [HostArm.data_kind, bind_ok]
-  simp only [Bool.true_and, sprays, HostArm.forward_kind] at plain
-  by_cases data : kindOf q.kind = .data
-  · simp only [data, decide_true, Bool.true_and, ite_true] at plain ⊢
-    cases plan : x.image.spray with
-    | none => rfl
-    | some plan' =>
-    simp only [plan, Option.any_some] at plain
-    cases runtime : x.spray with
-    | none => rfl
-    | some _ =>
-    simp only [lift, bind_ok]
-    split
-    · rfl
-    · next inside =>
-      have less : (UScalar.cast .Usize q.flow : Usize).val < plan'.flows.val.length := by
-        simpa using inside
-      obtain ⟨f, read, value⟩ := Protocols.success
-        (alloc.vec.Vec.index_usize_spec plan'.flows (UScalar.cast .Usize q.flow) less)
-      rw [List.getElem?_eq_getElem less, Option.any_some, ← value] at plain
-      simp [read, plain]
-  · simp [data]
-
-/-- **Each waiting packet of a sprayed flow has its choice**, and the engine decodes it
-    (`validate_live_packet_choices`). -/
-def Decodes (SPRAY : Bool) (im : Image) (x : State) : Prop :=
-  ∀ d ∈ im.nodes.val, ∀ q ∈ im.initial_packets.val, (q.id.val, true) ∈ heldAt im d →
+/-- **What `validate_live_packet_choices` checks**: each packet of a sprayed flow that waits or
+    is on a link has its choice, and the engine decodes it. A choice belongs to a packet that
+    waits, is in service or is on a link. -/
+structure Decodes (SPRAY : Bool) (im : Image) (x : State) : Prop where
+  paths : ∀ q ∈ im.initial_packets.val, ((∃ d ∈ im.nodes.val, (q.id.val, true) ∈ heldAt im d) ∨
+      ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = q.id) →
     (SPRAY && sprays im q) = true → ∃ path, decodes SPRAY x q = ok (some path)
+  listed : ∀ plan, im.spray = some plan → ∀ c ∈ plan.packet_choices.val, ∃ q ∈ im.initial_packets.val, q.id = c.payload ∧
+    ((∃ d ∈ im.nodes.val, ∃ w, (q.id.val, w) ∈ heldAt im d) ∨
+      ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = q.id)
+
+theorem choices_listed {p : Nat} (l : List spray.SprayPacketChoice) (has : choices l p ≠ none) :
+    ∃ c ∈ l, c.payload.val = p := by
+  suffices ∀ m : StoreSpec.Map scalar.SprayPacketEntry,
+      l.foldl (fun m c => m.put c.payload.val ⟨c.payload, c.value⟩) m p ≠ none → m p ≠ none ∨ ∃ c ∈ l, c.payload.val = p from
+    (this _ has).resolve_left (by simp [StoreSpec.Map.empty])
+  clear has
+  induction l with
+  | nil => exact fun _ has => .inl has
+  | cons c l ih =>
+    intro m has
+    rcases ih _ has with old | ⟨d, mem, eq⟩
+    · by_cases here : c.payload.val = p
+      · exact .inr ⟨c, List.mem_cons_self, here⟩
+      · exact .inl (by simpa [StoreSpec.Map.put, Ne.symm here] using old)
+    · exact .inr ⟨d, List.mem_cons_of_mem _ mem, eq⟩
+
+/-- **`Stage.start`'s `noted`**: the choices at the start are those that the image lists, and
+    a packet that a source or a pacer brings in is not among them. -/
+theorem Starts.noted {SPRAY : Bool} (start : Starts im mode x)
+    (few : ∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30) (decoded : Decodes SPRAY im x)
+    (outside : ∀ e ∈ im.initial_events.val,
+      Owners.Outside (Owners.allHeld im.nodes.val im.host_states.val im.switch_states.val) e)
+    {T1 : Type} {siblings : core.ops.function.Fn T1 (event.Event × event.Event) Bool} {s1 : T1}
+    (single : Placed.Single siblings s1 im.initial_events.val) {p : Nat} (has : Noted x p) : (∃ q ∈ im.initial_packets.val, q.id.val = p) ∧
+      ∀ e ∈ im.initial_events.val, e.kind = .PacketArrival ∨ e.kind = .PacingTimer → e.payload.val ≠ p := by
+  obtain ⟨id, rfl, drawn⟩ := has
+  have sprayed := start.sprayed few
+  unfold Sprayed at sprayed
+  cases plan : im.spray with
+  | none => rw [plan] at sprayed; simp [drawnFor, sprayed] at drawn
+  | some plan' =>
+    rw [plan] at sprayed
+    obtain ⟨runtime, there, _, view, gone, _⟩ := sprayed
+    simp only [drawnFor, there, Option.bind_some, choiceAt, view] at drawn
+    cases entry : choices plan'.packet_choices.val id.val with
+    | none => simp [entry, gone, newest] at drawn
+    | some _ =>
+      obtain ⟨c, mem, eq⟩ := choices_listed _ (by rw [entry]; simp)
+      obtain ⟨q, own, same', where'⟩ := decoded.listed _ plan c mem
+      have same' : q.id.val = id.val := (congrArg UScalar.val same').trans eq
+      refine ⟨⟨q, own, same'⟩, fun e me kind eq' => ?_⟩
+      rcases where' with ⟨d, md, w, at'⟩ | ⟨b, mb, arrives, eq''⟩
+      · exact (outside e me).input kind w (List.mem_flatMap.mpr ⟨d, md, by rw [eq', ← same']; exact at'⟩)
+      · have both : e.payload.val = b.payload.val := by rw [eq'', eq', same']
+        rcases kind with kind | kind
+        · have := single.input e me b mb kind both; rw [arrives] at this; cases this
+        · rcases single.timer e me b mb kind both with this | this <;> rw [arrives] at this <;> cases this
+
+/-- A packet that is not sprayed, or whose path the engine decodes, has its path. -/
+theorem Starts.path {SPRAY : Bool} (start : Starts im mode x) {p : Nat} {e : StoreSpec.Entry Packet}
+    (stored : SwitchArm.packets x p = some e)
+    (decoded : (SPRAY && sprays im e.descriptor) = true → ∃ path, decodes SPRAY x e.descriptor = ok (some path)) :
+    chosenPath SPRAY x p ≠ none := by
+  unfold chosenPath
+  rw [stored, Option.bind_some]
+  cases plan : SPRAY && sprays im e.descriptor with
+  | true =>
+    obtain ⟨path, run⟩ := decoded plan
+    simp [run]
+  | false =>
+    have plain : (SPRAY && sprays x.image e.descriptor) = false := by rw [start.image]; exact plan
+    simp [decoded_plain plain, plain]
+
+/-- **`Stage.start`'s `arrived`**: a packet that is on a link at the start has its path. -/
+theorem Starts.arrived {SPRAY : Bool} {course : Course} (start : Starts im mode x) (positions : Positions im course)
+    (decoded : Decodes SPRAY im x) {e : event.Event} (mem : e ∈ im.initial_events.val) (is : e.kind = .RemoteArrival) :
+    chosenPath SPRAY x e.payload.val ≠ none := by
+  obtain ⟨q, own, id⟩ := positions.known _ (.inr ⟨e, mem, .inl is, rfl⟩)
+  have id : q.id = e.payload := UScalar.eq_of_val_eq id
+  obtain ⟨f, stored, eq⟩ := start.stored (placed_import own (id ▸ brought_placed mem (.inl is)))
+  rw [id] at stored
+  subst eq
+  exact start.path stored (decoded.paths _ own (.inr ⟨e, mem, is, id.symm⟩))
 
 section Machine
 
@@ -306,16 +355,7 @@ theorem Starts.waits {SPRAY : Bool} (start : Starts im mode x) (h : Imports bits
   obtain ⟨q, mem, rfl, lane, _⟩ := stands.holds outside ends md own
   obtain ⟨e, stored, rfl⟩ := start.stored (placed_import mem (held_placed own))
   replace stored : SwitchArm.packets x e.descriptor.id.val = some e := stored
-  refine ⟨⟨factsOf e.descriptor, by rw [stored]; rfl, lane⟩, ?_⟩
-  unfold chosenPath
-  rw [stored, Option.bind_some]
-  cases plan : SPRAY && sprays im e.descriptor with
-  | true =>
-    obtain ⟨path, run⟩ := decoded d md _ mem own plan
-    simp [run]
-  | false =>
-    have plain : (SPRAY && sprays x.image e.descriptor) = false := by rw [start.image]; exact plan
-    simp [decodes_plain plain, plain]
+  exact ⟨⟨factsOf e.descriptor, by rw [stored]; rfl, lane⟩, start.path stored (decoded.paths _ mem (.inl ⟨d, md, own⟩))⟩
 
 end Machine
 

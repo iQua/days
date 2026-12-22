@@ -1,5 +1,6 @@
 import Proof.Dispatch.Launch
 import Proof.Dispatch.Mapped
+import Proof.Dispatch.Routed
 import Proof.Dispatch.StartPorts
 
 /-! # One run of the shipped driver, ready for its arms
@@ -61,8 +62,8 @@ structure Driven (r : Setting HeapT M A Y) (t : Tables r.d r.image) : Prop where
   nodes : r.d.nodes = r.net.nodes.deref
   stop : r.d.stop = r.net.stop_time_ns
   valid : Nonempty (Validated r.d r.net.initial_events.deref)
-  enters : Into.Enters r.d (Into.shipped r.HPCC r.SPRAY)
-  takes : Into.Takes r.d
+  /-- The driver uses the shipped dispatcher, with the flags of the run and without Swift. -/
+  ops : r.d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch r.HPCC r.SPRAY false
   tabled : Wiring.Tabled r.d r.image r.net t
   decoded : Wiring.Decoded r.image r.net (pathsOf r.values.chosen)
   choices : Decodes r.SPRAY r.net r.x₀
@@ -84,8 +85,8 @@ theorem Passed.formed : StaticImageWellFormed l.setting.image ∧ InitialEventsR
 include p start o in
 /-- **`Machine` of the run.** -/
 theorem Passed.machine : Machine l.setting where
-  enters := o.enters
-  takes := o.takes
+  enters := Into.enters o.ops
+  takes := Into.takes o.ops
   nodes := o.tabled.nodes
   stop := congrArg UScalar.val o.stop
   static := (p.formed start o).1
@@ -102,6 +103,26 @@ theorem Passed.steady {via : Wiring.Choices} {mode : scalar.ObservationMode} (p 
       simpa [tokenOf, kind] using is
   exact (Senders.token_known (p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log))
     p.tokens host mem own).1
+
+/-- **The image names the token of each queue pair**, for `Remote.pinned`. -/
+theorem Passed.pinned {via : Wiring.Choices} (p : Passed l.im via) : HostArm.Pinned l.setting.image l.im := by
+  intro h host g mem token is
+  have own : tokenOf g = some token := by
+    cases kind : g.kind <;> simp only [HostArm.tokenIn, HostArm.fixedOf, kind, reduceCtorEq] at is <;>
+      simpa [tokenOf, kind] using is
+  obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp host
+  obtain ⟨⟨id, k, slot⟩, md, is'⟩ := List.mem_filterMap.mp ((p.exact.1.2 i).mpr (List.getElem?_eq_some_iff.mp at').1)
+  cases k with
+  | Switch => simp [role] at is'
+  | Host =>
+    obtain rfl : slot.val = i := by simpa using is'
+    have declared : (⟨id.val, .host, slot.val⟩ : NodeDescriptor) ∈ l.im.nodes.val.map descriptor := List.mem_map_of_mem md
+    refine List.mem_append_right _ (List.mem_flatMap.mpr ⟨_, declared, List.mem_append_left _ (List.mem_append_right _ ?_)⟩)
+    change _ ∈ pinsOf l.im id.val
+    unfold pinsOf
+    rw [nodeOf_mem p.ids declared]
+    simp only [at', Option.elim_some]
+    exact List.mem_map_of_mem (List.mem_filterMap.mpr ⟨g, mem, own⟩)
 
 /-- **`Accepted` of the run**, from the image. `one` is the validator's check that no
     two senders have one flow. -/
@@ -141,11 +162,11 @@ theorem Driven.mapped (o : Driven l.setting t)
     exact ⟨f, by change f ∈ l.im.flows.deref.val; rw [slice_val]; exact mf, id, congrArg UScalar.val source⟩
 
 include p start o in
-/-- **Each switch port of the run satisfies `Ported`**, in a run without HPCC. The control
+/-- **Each switch port of the run satisfies `Ported`**, with HPCC on or off. The control
     channels are those that the validator's lane checks claimed. -/
-theorem Passed.ported (linking : Linking l.im t.channels.controls.owners)
+theorem Passed.ported (linking : Linking l.HPCC l.im t.channels.controls.owners)
     (channels : t.channels.channels = l.im.channels.deref) :
-    ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, SwitchReady.Ported false l.setting.image l.im r.rest := by
+    ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, SwitchReady.Ported l.HPCC l.setting.image l.im r.rest := by
   have h := p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log)
   have owned := DispatchProof.Projects.owned h.toProjects p.exact.1 p.exact.2
   have nodes := o.tabled.nodes
@@ -173,8 +194,7 @@ theorem Passed.ported (linking : Linking l.im t.channels.controls.owners)
 
 include p start o in
 /-- **`Whole` of the run**: the state that `new` returns has all facts that the arms keep.
-    `ported` is the fact about the link control of the switch ports: `Passed.ported` gives it for
-    a run without HPCC. -/
+    `ported` is the fact about the link control of the switch ports: `Passed.ported` gives it. -/
 theorem Passed.whole (paced : Paced l.im) (flowing : Flowing l.im)
     (ported : ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, l.good r.rest)
     (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y : Y} {final : State}
