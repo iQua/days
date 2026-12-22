@@ -8,16 +8,16 @@ namespace DispatchProof.SwitchArm
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion
 
-variable {H : Type} {hosts : Rust → List (Row H)} {x y : Rust}
+variable {H : Type} {sentBits : SentBits} {hosts : Rust → List (Row H)} {x y : Rust}
 
 /-- What the queue rows owe this arm, on the LPs that satisfy `good`: the
     port's control names its token, and the discipline's step is `finish`. -/
-structure Supplied (hosts : Rust → List (Row H)) (disc : Discipline (Role H))
+structure Supplied (sentBits : SentBits) (hosts : Rust → List (Row H)) (disc : Discipline (Role H))
     (good : Kept → Prop) : Prop where
   chooses : ∀ {x : Rust} {node} {parent : event.Event} {c s q},
     Answer x node q c → s.queues.val = [q] → c.queue_slot.val = 0 →
     StoreProof.StoreInv StoreProof.payloadOf x.packets →
-    let r := row x.switch_queue_bytes x.switch_pfc_orders x.image c.state_slot.val s
+    let r := row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image c.state_slot.val s
     let seen := seenOf x q.queue.contents
     good r.rest → seen.map (fun x => x.map fun y => y.2.id.val) = r.queue.map some →
     Lines r.rest r.cursor seen → c.next.map (·.val) = disc.token .switch r.rest parent r.queue seen
@@ -43,24 +43,27 @@ structure Supplied (hosts : Rust → List (Row H)) (disc : Discipline (Role H))
 variable {image : SimulationImage (family (Role H))}
 
 theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
-    {disc : Discipline (Role H)} {good : Kept → Prop} {marks : Mark}
+    {disc : Discipline (Role H)} {good : Kept → Prop}
     {course : Course} {payloads : RoleState (family (Role H)) .host → Nat} {reached : Reached H}
+    {T V : Type} {describe : RustTime.image.PacketDescriptor → T}
+    {record : Rust → NodeDescriptor → Nat → V} {fix : Fixed T V}
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
       x.image = y.image → hosts x = hosts y)
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
-    (run : InRun d image marks (storage hosts).timers (bit hosts) .SwitchTxComplete (Completes image disc) reached)
-    (supplied : Supplied hosts disc good)
-    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts good course payloads reached)))
-    (held : buf.held = (storage hosts).timers)
-    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts good course payloads reached)) :
-    HandlesAt buf image (Completes image disc) marks .SwitchTxComplete := by
+    (run : InRun d image (reads describe record payloads) course fix .SwitchTxComplete (Completes image disc) reached)
+    (supplied : Supplied sentBits hosts disc good)
+    (buf : TimerBuffer d (view (storage sentBits hosts) image (Inv sentBits image hosts good course payloads reached)))
+    (held : buf.held = (storage sentBits hosts).timers)
+    (rest' : buf.rest = Rest (storage sentBits hosts) image (Inv sentBits image hosts good course payloads reached)) :
+    HandlesAt buf image (Completes image disc) fix.marks .SwitchTxComplete := by
   intro x shown before n h a old children slot this sync wf live mem owner role call read ran
   subst this
   have here := sync.valid.2.2.2.2.2.2.2.2.2
-  have call' : Call d image marks (storage hosts).timers x shown before n .SwitchTxComplete a old children :=
+  have call' : Call d image fix.marks (storage sentBits hosts).timers x shown before n .SwitchTxComplete a old
+      children :=
     ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
   have told := run.marked here call'
   have stays := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) here call'
@@ -89,14 +92,14 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
     rw [E.lone] at qHere; cases h : c.queue_slot.val <;> simp [h] at qHere; exact ⟨rfl, qHere⟩
   replace E : Effect x shown n a blank children n.state_slot.val s s' q q' c.next e c.rate_bps :=
     at'' ▸ E
-  have suits : good (row x.switch_queue_bytes x.switch_pfc_orders x.image n.state_slot.val s).rest :=
+  have suits : good (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image n.state_slot.val s).rest :=
     fine _ (List.mem_of_getElem? (E.old (hosts := hosts)))
-  let R : Row Kept := row x.switch_queue_bytes x.switch_pfc_orders x.image n.state_slot.val s
-  let N : Row Kept := row x.switch_queue_bytes x.switch_pfc_orders x.image n.state_slot.val s'
-  let p := (decode (R := Role H) (k := .switch) ((storage hosts).table x) R).privateState
+  let R : Row Kept := row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image n.state_slot.val s
+  let N : Row Kept := row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image n.state_slot.val s'
+  let p := (decode (R := Role H) (k := .switch) ((storage sentBits hosts).table x) R).privateState
   rw [slotted] at read
   have input : before.localState ⟨id, .switch, n.state_slot.val⟩ =
-      decode (R := Role H) (k := .switch) ((storage hosts).table x) R := input read (E.old (hosts := hosts))
+      decode (R := Role H) (k := .switch) ((storage sentBits hosts).table x) R := input read (E.old (hosts := hosts))
   obtain ⟨room, advanced, sent⟩ := emitted E.send
   have stored : R.wake = q'.tx_ready_pending := by
     rw [(advanced_keeps E.step).2.1]; simp [R, row, E.lone]
@@ -112,11 +115,11 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
     have apart := sound.copies _ mem
     rw [input] at apart
     exact fun waits => List.disjoint_of_nodup_append apart waits (by simp [decode, R, E.busy'])
-  have tableAt : ∀ i ∈ R.queue, (storage hosts).table shown i = (storage hosts).table x i := by
+  have tableAt : ∀ i ∈ R.queue, (storage sentBits hosts).table shown i = (storage sentBits hosts).table x i := by
     intro i mem
     change (packets shown i).map resident = (packets x i).map resident
     rw [E.table]; simp [show i ≠ a.payload.val from fun eq => absent (eq ▸ mem)]
-  have same' : (R.queue.map fun i => ((storage hosts).table shown i).map Resident.seen) = p.waiting :=
+  have same' : (R.queue.map fun i => ((storage sentBits hosts).table shown i).map Resident.seen) = p.waiting :=
     List.map_congr_left fun i mem => by rw [tableAt i mem]
   have seen : seenOf { x with packets := shown.packets, spray := choices } q.queue.contents =
       p.waiting := by
@@ -132,9 +135,9 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
   replace chosen := chosen suits names lined
   have home : n.id = a.target := UScalar.eq_of_val_eq owner'
   have sending : p.serving = [some (resident e).seen] := by
-    have entry : (storage hosts).table x a.payload.val = some (resident e) :=
+    have entry : (storage sentBits hosts).table x a.payload.val = some (resident e) :=
       congrArg (Option.map resident) E.stored
-    change (R.busy.toList.map fun i => ((storage hosts).table x i).map Resident.seen) = _
+    change (R.busy.toList.map fun i => ((storage sentBits hosts).table x i).map Resident.seen) = _
     rw [E.busy']; simp [entry]
   have restN : N.rest = disc.finish .switch R.rest [some (resident e).seen] a := by
     have queues : R.rest.queues = [erase q] := by simp [R, row, E.lone]
@@ -149,16 +152,17 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
   have after : N.cursor = s.next_origin_seq.val + if reserved R c.next then 1 else 0 := by
     change s'.next_origin_seq.val = _
     rw [advanced, wakes]
-  have rows' := E.rows (hosts := hosts)
-  have freeN : (decode (R := Role H) (k := .switch) ((storage hosts).table shown) N).wireCopies =
+  have rows' := E.rows (sentBits := sentBits) (hosts := hosts)
+  have freeN : (decode (R := Role H) (k := .switch) ((storage sentBits hosts).table shown) N).wireCopies =
       R.queue ++ [] := by simp only [RoleState.wireCopies, decode, N, E.queue, E.free]; rfl
-  have privateN : (decode (R := Role H) (k := .switch) ((storage hosts).table shown) N).privateState.waiting =
+  have privateN : (decode (R := Role H) (k := .switch) ((storage sentBits hosts).table shown) N).privateState.waiting =
       p.waiting := by
     refine Eq.trans ?_ same'
     simp only [decode, N, E.queue]; rfl
-  have servingN : (decode (R := Role H) (k := .switch) ((storage hosts).table shown) N).privateState.serving =
+  have servingN : (decode (R := Role H) (k := .switch) ((storage sentBits hosts).table shown) N).privateState.serving =
       [] := by simp only [decode, N, E.free]; rfl
-  have released : Released (k := .switch) (storage hosts) x shown n.state_slot.val a R N c.next e s.next_origin_seq
+  have released : Released (k := .switch) (storage sentBits hosts) x shown n.state_slot.val a R N c.next e
+      s.next_origin_seq
       children :=
     { old := E.old, own := rows', busy := E.busy', free := E.free, queue := E.queue
       kinds := by
@@ -244,7 +248,7 @@ theorem stepped_keeps (kept : Kept) (seen : List Seen) (parent : event.Event) :
   · exact ⟨fun q' one => ⟨q', one, rfl⟩, rfl, rfl⟩
 
 theorem ports_supplied (hosts : Rust → List (Row H)) (host : Discipline (Role H)) :
-    Supplied hosts (ports host) (fun _ => True) where
+    Supplied sentBits hosts (ports host) (fun _ => True) where
   chooses := by
     intro x node parent c s q answer lone zero inv r seen _ named lines
     have queues : r.rest.queues = [erase q] := by simp [r, row, lone]
@@ -295,20 +299,24 @@ theorem ports_supplied (hosts : Rust → List (Row H)) (host : Discipline (Role 
 /-- **The arm `switch_tx_complete`**, for every switch queue: all disciplines,
     with PFC, credits or neither, with and without HPCC's telemetry. -/
 theorem ports_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
-    (host : Discipline (Role H)) {marks : Mark} {course : Course}
+    (host : Discipline (Role H)) {course : Course}
     {payloads : RoleState (family (Role H)) .host → Nat} {reached : Reached H}
+    {T V : Type} {describe : RustTime.image.PacketDescriptor → T}
+    {record : Rust → NodeDescriptor → Nat → V} {fix : Fixed T V}
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
       x.image = y.image → hosts x = hosts y)
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
-    (run : InRun d image marks (storage hosts).timers (bit hosts) .SwitchTxComplete
+    (run : InRun d image (reads describe record payloads) course fix .SwitchTxComplete
       (Completes image (ports host)) reached)
-    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts (fun _ => True) course payloads reached)))
-    (held : buf.held = (storage hosts).timers)
-    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts (fun _ => True) course payloads reached)) :
-    Arm buf image (Completes image (ports host)) marks .SwitchTxComplete :=
+    (buf : TimerBuffer d (view (storage sentBits hosts) image
+      (Inv sentBits image hosts (fun _ => True) course payloads reached)))
+    (held : buf.held = (storage sentBits hosts).timers)
+    (rest' : buf.rest = Rest (storage sentBits hosts) image
+      (Inv sentBits image hosts (fun _ => True) course payloads reached)) :
+    Arm buf image (Completes image (ports host)) fix.marks .SwitchTxComplete :=
   ⟨Completes.protocol ids oracle,
     handles agree owned ids oracle distinct routes run (ports_supplied hosts host) buf held rest'⟩
 

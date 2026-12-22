@@ -34,18 +34,6 @@ def Flying (image : SimulationImage (family (Role Kept))) (carried : Carried) (x
   ∀ e ∈ s.pending, Arrives e → ∀ n ∈ image.nodes, n.id = e.target →
     held x n e.payload = carried e.payload n.id
 
-/-- **What an arm that sends a packet takes as a premise**: `carried` is the
-    record that the call left at the target. `Continues` cannot give this,
-    because it needs the finished body, and the body names the record. In a
-    real run it holds by the choice of `carried`. -/
-def Hands {A Y : Type} (d : Driver A Rust Y) (image : SimulationImage (family (Role Kept)))
-    (marks : Mark) (arm : model.TransitionHandler) (carried : Carried) (reached : Reached Kept) : Prop :=
-  ∀ {x y : Rust} {s : MachineState (family (Role Kept))} {n a old out}, reached x s →
-    IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) s.pending →
-    d.ops.dispatch_into x n arm a old = ok (.Ok (), y, out) →
-    ∀ c ∈ out.val, c.kind = .RemoteArrival ∨ c.kind = .PacketArrival →
-      ∀ m ∈ image.nodes, m.id = c.target.val → held y m c.payload.val = carried c.payload.val m.id
-
 /-! ## The records of a queue -/
 
 /-- The records after a packet left the queue. -/
