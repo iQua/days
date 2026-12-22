@@ -129,7 +129,7 @@ theorem credit_service {T : Type} (put : CreditProof.Insert T) (ctx : T)
     (clock : s.parent.key.time_ns.val + ch.min_delay_ns.val ≤ U64.max)
     (room : seq.val + 3 ≤ U64.max) (space : before.val.length + 3 ≤ Usize.max)
     (stored : ∀ id : event.PayloadId, id.val = s.parent.target.val + nodes.val * seq.val →
-      ∃ ctx', put.call_mut ctx (CreditProof.frame id r, s.parent.key.time_ns) = ok (.Ok (), ctx'))
+      ∃ ctx', scalar.residency.enter put ctx (CreditProof.frame id r) (some s.parent.key.time_ns) = ok (.Ok (), ctx'))
     (phase : s.parent.key.phase.val = 2) (size : 0 < s.bytes.val)
     (delivery : s.link.arrival_time_ns s.start s.bytes = ok (.Ok a))
     (departure : U64.checked_sub a s.link.propagation_ns = some d) :
@@ -138,7 +138,7 @@ theorem credit_service {T : Type} (put : CreditProof.Insert T) (ctx : T)
       s.parent.key.time_ns.val ch.min_delay_ns.val
     ∃ id : event.PayloadId, ∃ ctx' child next last out,
       id.val = m.id ∧
-      put.call_mut ctx (CreditProof.frame id r, s.parent.key.time_ns) = ok (.Ok (), ctx') ∧
+      scalar.residency.enter put ctx (CreditProof.frame id r) (some s.parent.key.time_ns) = ok (.Ok (), ctx') ∧
       wire child false = ⟨⟨m.time, 0, s.parent.target.val, seq.val⟩, m.target, .remoteArrival, m.id, false⟩ ∧
       scalar.credit.publish put s.parent (some r) (.Service s.payload d a (.Ok s.target))
         channels nodes seq ctx before = ok (.Ok (), last, ctx', out) ∧
