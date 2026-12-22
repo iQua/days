@@ -247,7 +247,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
         cases k with
         | host => exact absurd rfl ne
         | switch => exact E.switches
-      others := fun _ _ _ _ _ p _ => congrFun E.table p }
+      others := fun _ _ _ _ _ => .of fun p _ => congrFun E.table p }
   have declared := cursorAt_declared (S := hostStorage sentBits) ids range mem
   have start : seq.val = cursorAt (hostStorage sentBits) image x id := by
     refine Eq.trans ?_ declared.symm

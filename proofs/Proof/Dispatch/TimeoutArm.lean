@@ -228,7 +228,9 @@ def tokenFlow (image : SimulationImage (family (Role Kept))) (a : Raw) : Nat :=
     that the image's packet table holds what the run fixed, so a stored token has
     the image's flow. -/
 theorem queue_pair_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
-    {d : Driver A Rust Y} {marks : Mark}
+    {d : Driver A Rust Y}
+    {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
+    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
@@ -249,6 +251,7 @@ theorem queue_pair_timeouts {image : SimulationImage (family (Role Kept))} {A Y 
   obtain ⟨blank, z, empty, same, ran⟩ := routed there live due real ran
   have store : packets z = packets x := by obtain ⟨_, _, _, rfl⟩ := same; rfl
   exact ⟨blank, empty, same.does (ran.does (same.real real) owner fun e stored =>
-    (listed.flow (run.known there _ _ (congrArg (Option.map _) (store ▸ stored)))).symm)⟩
+    (listed.flow (run.known there _ _ (show (packets x _).map (fun e => factsOf e.descriptor) = _ by
+      rw [← store, stored]; rfl))).symm)⟩
 
 end DispatchProof.HostArm

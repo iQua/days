@@ -127,8 +127,10 @@ theorem dispatched {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor
 /-- **The arm of `HostRetransmissionTimeout` in runs without TCP and Swift.**
     It covers Go-back-N, selective repeat and HPCC, with and without spraying,
     PFC and credits. `tokens` says that no TCP timer is pending. -/
-theorem token_timeouts {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A Y : Type}
-    {d : Driver A Rust Y} {marks : Mark}
+theorem token_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
+    {d : Driver A Rust Y}
+    {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
+    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
@@ -159,8 +161,10 @@ theorem token_timeouts {image : SimulationImage (family (Role Kept))} {HPCC : Bo
 /-- **The same arm in a run with Swift**, which may also have RoCE pairs. The
     Swift run loop takes its own tokens out first (`swiftly`), and sends the rest
     to the common dispatcher (`others`). It admits neither HPCC nor spraying. -/
-theorem swift_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
-    {d : Driver A Rust Y} {marks : Mark}
+theorem swift_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Type}
+    {d : Driver A Rust Y}
+    {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
+    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
