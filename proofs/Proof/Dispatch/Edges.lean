@@ -42,7 +42,8 @@ theorem _root_.DispatchProof.HostArm.Edge.least {mtu total n bytes : Nat} (edge 
     (value : bytes = min mtu (total - n)) : Sizes.least total mtu ≤ bytes :=
   roce_least inside (edge.resolve_left (by omega)) value
 
-private theorem ite {α : Type} {c : Prop} [Decidable c] {a b : Result α} {P : α → Prop}
+/-- `split` for a call that branches. -/
+theorem ite {α : Type} {c : Prop} [Decidable c] {a b : Result α} {P : α → Prop}
     (yes : c → Holds a P) (no : ¬c → Holds b P) : Holds (if c then a else b) P := by
   split
   · exact yes ‹_›

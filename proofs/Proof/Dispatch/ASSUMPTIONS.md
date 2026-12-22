@@ -223,11 +223,10 @@ handler bodies remains open.
   `Still` says that the flag `has_selective_roce` tells whether the image has a
   selective record, and that a sender with status `Finished` has all its data
   acknowledged (`Counted`). So the timeout of a finished sender is stale
-  (`anyQp_live`), and finished senders stay finished. `spares` is one more
-  premise, about the four handlers only: a live timeout keeps the fixed parts
-  of the sender and the counters of every sender of the host. It is proved for
-  selective repeat (`selective_spares`,
-  [SelectiveSpares.lean](SelectiveSpares.lean)), and not yet for the others. `timeouts_lawful` gives what F1 to F5 ask of the four arms.
+  (`anyQp_live`), and finished senders stay finished. A live
+  timeout keeps the fixed parts of the sender and the counters of every sender
+  of the host (`any_spares`, [PairSpares.lean](PairSpares.lean); selective
+  repeat is in [SelectiveSpares.lean](SelectiveSpares.lean)). `timeouts_lawful` gives what F1 to F5 ask of the four arms.
   `host_timeouts` ([TcpTimeoutArm.lean](TcpTimeoutArm.lean)) covers RoCE and
   TCP timers in one run, stale or due, through the same dispatcher. A due TCP
   timer sends the oldest unacknowledged segment again, puts it into the host's
