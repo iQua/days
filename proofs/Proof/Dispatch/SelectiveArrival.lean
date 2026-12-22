@@ -746,8 +746,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
   have counted1 : ∀ g ∈ s'.generators.val, Counted s'.roce_selective g := renewed.counted (show ∀ g ∈ s.generators.val, Counted s.roce_selective g from at_host still.counted F.host)
   obtain ⟨c, ms, q, last, step, T⟩ := followed
     (A.supplied (supplied_start mem kindN begin'.nodes begin'.small begin'.lone sync still F.host F.index) index1 senders rfl counted1
-      (renewed.unreleased (show Unreleased s.generators.val s.stages.val from at_host still.unreleased F.host)) keyed_none (by simp)) own host1 index1
-    (begin'.lane.imp_right fun plain => NoTcpStage.kept (still_plain still plain F.host) senders renewed.planned) follow
+      (renewed.unreleased (show Unreleased s.generators.val s.stages.val from at_host still.unreleased F.host)) keyed_none (by simp)) own host1 index1 follow
   have rest : (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s').rest =
       { (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest with state := erase s' } := by
     simp only [row, records, flows_of F.generator (show s'.generators = _ by rw [F.row]) P.flow]

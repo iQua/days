@@ -29,10 +29,6 @@ structure Sound (b : Board) : Prop where
   sole : ∀ {p q : Nat} {g g' : image.FlowGeneratorState}, b.senders.val[p]? = some g → b.senders.val[q]? = some g' →
     g.flow = g'.flow → p = q
 
-/-- No TCP sender of the host belongs to a stage. -/
-def Board.Plain (b : Board) : Prop :=
-  ∀ ⦃p : Nat⦄ ⦃g : image.FlowGeneratorState⦄ ⦃s t⦄, b.senders.val[p]? = some g → b.stages.val[p]? = some (some s) → g.kind ≠ .Tcp t
-
 /-- **What a release keeps**, for what the run says of a host. -/
 structure Keeps' (sel : Option roce_selective.HostSelectiveRoceState) (b c : Board) : Prop where
   rests : ∀ (i : Nat) (g : image.FlowGeneratorState), b.senders.val[i]? = some g → Idle g →
@@ -118,17 +114,6 @@ theorem Sound.kept {sel} {b c : Board} (sound : Sound b) (K : Keeps' sel b c) (k
     obtain ⟨h, there, same1⟩ := same_at K.fixed one
     obtain ⟨h', there', same2⟩ := same_at K.fixed two
     exact sound.sole there there' (((congrArg Prod.fst same1).symm.trans flow).trans (congrArg Prod.fst same2))
-
-theorem Board.Plain.kept {sel} {b c : Board} (plain : b.Plain) (K : Keeps' sel b c) : c.Plain := by
-  intro p g s t one two is
-  obtain ⟨h, there, same1⟩ := same_at K.fixed one
-  have := K.planned
-  obtain ⟨r, there', same2⟩ := same_at (f := fun o : Option image.CollectiveStage => o.map plannedOf) this two
-  cases r with
-  | none => simp at same2
-  | some r =>
-    obtain ⟨t', is'⟩ := tcp_fixed same1 is
-    exact plain there there' is'
 
 /-! ## One release -/
 
@@ -680,33 +665,6 @@ theorem Openings.issued {net : image.SimulationImage} {node : event.NodeId} {now
     obtain ⟨K, sound1, _⟩ := one.kept sound low counted unreleased
     exact ih sound1 (K.counted counted) (K.unreleased unreleased) (one.issued sound low counted unreleased old)
 
-/-- **Starts without TCP** leave the sending side of the host, and arm no timer. -/
-theorem Openings.bare {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {ms : List Begun}
-    (all : Openings net node now sel b ms c) (plain : b.Plain) (sound : Sound b) (low : node.val < net.nodes.val.length)
-    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.senders.val b.stages.val) :
-    c.port = b.port ∧ ms.flatMap Begun.burst = [] ∧ ms.flatMap Begun.armed = [] ∧ ms.flatMap Begun.ops = ms.filterMap Begun.op ∧
-      ms.flatMap Begun.made = ms.filterMap Begun.packet := by
-  induction all with
-  | done _ => exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-  | @more b b' b'' m ms one _ ih =>
-    obtain ⟨K, sound1, _⟩ := one.kept sound low counted unreleased
-    obtain ⟨port, burst, armed, ops, made⟩ := ih (plain.kept K) sound1 (K.counted counted) (K.unreleased unreleased)
-    obtain ⟨position, place, stage, waiting, g, cause, ready, at', wait, refresh, take, first, at2, stages, start, _⟩ := one
-    have flow : g.flow = cause.flow := by
-      have := first_position_of first
-      rw [refresh_table refresh] at this
-      exact sound.finds rfl this at2
-    have here : place.val = position.val := sound.sole at2 wait (flow.trans ((cause_taken sound.keyed take).1 _ rfl))
-    cases start with
-    | window kind => exact absurd kind (plain (here ▸ at2) at')
-    | plain run stays =>
-      obtain ⟨none1, none2, none3⟩ := opened_bare run
-      refine ⟨port.trans stays, by simp [none1, burst], by simp [none3, armed], ?_, ?_⟩
-      · rw [List.flatMap_cons, ops, Begun.ops, none2]
-        cases eq : m.op <;> simp [eq]
-      · rw [List.flatMap_cons, made, Begun.made, none1]
-        cases eq : m.packet <;> simp [eq]
-
 /-- **Each new packet has its own number** between the old and the new counter of the host. -/
 theorem AllBegin.minted {net : image.SimulationImage} {node : event.NodeId} {l : List image.FlowGeneratorState}
     {seq last : U64} {ms : List Begun} (h : AllBegin net node now l seq ms last) :
@@ -978,17 +936,17 @@ theorem Traced.rewritten {x y : Rust} (T : Traced x y) {slot : Nat} {s i} (host 
     (index : (indices x.hosts)[slot]? = some i) : Rewritten x y slot s i ∧ Restocked x y := by
   obtain ⟨hs, trace, rfl, hosts, lay⟩ := T
   have R := Rewritten.refl host index
-  exact ⟨⟨hosts.trans R.hosts, (congrArg Prod.fst lay).trans R.slots, congrArg Prod.snd lay, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+  exact ⟨⟨hosts.trans R.hosts, (congrArg Prod.fst lay).trans R.slots, congrArg Prod.snd lay, ⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
     rfl, rfl⟩
 
 theorem Rewritten.here {x y : Rust} {slot : Nat} {s s' : image.HostState} {i i' : stage_index.HostStageSlot}
-    (R : Rewritten x y slot s' i') (host : (states x.hosts)[slot]? = some s) (index : (indices x.hosts)[slot]? = some i) :
+    {lot} (R : Rewritten x y slot s' i' lot) (host : (states x.hosts)[slot]? = some s) (index : (indices x.hosts)[slot]? = some i) :
     (states y.hosts)[slot]? = some s' ∧ (indices y.hosts)[slot]? = some i' := by
   obtain ⟨inside, _⟩ := List.getElem?_eq_some_iff.mp host
   obtain ⟨inside', _⟩ := List.getElem?_eq_some_iff.mp index
   exact ⟨by rw [R.hosts, List.getElem?_set_self inside], by rw [R.slots, List.getElem?_set_self inside']⟩
 
-theorem Rewritten.image {x y : Rust} {slot : Nat} {s i} (R : Rewritten x y slot s i) : y.image = x.image := R.others.2.1
+theorem Rewritten.image {x y : Rust} {slot : Nat} {s i lot} (R : Rewritten x y slot s i lot) : y.image = x.image := R.others.2.1
 
 /-- New packets that do not wait yet leave the sending side of the host. -/
 theorem Holds'.port {x y : Rust} {a : Raw} {made : List image.PacketDescriptor} (H : Holds' x y a made)
@@ -1019,16 +977,15 @@ structure Supplied (x : Rust) (node : event.NodeId) (s : image.HostState) (i : s
 
 /-- **What `stage::activate` did**, from any state and after any events: the releases, their new
     packets in the store, their events after those of `work`, and the segments of first windows in the
-    queue `q` and in the table. -/
-def Released (x y : Rust) (work work' : scalar.stage.Work) (s : image.HostState) (i : stage_index.HostStageSlot) : Prop :=
+    queue `q` and in the table. With spraying each segment gets its path. -/
+def Released (SPRAY : Bool) (x y : Rust) (work work' : scalar.stage.Work) (s : image.HostState) (i : stage_index.HostStageSlot) : Prop :=
   ∃ c ms q last, Openings x.image work.node.id work.parent.key.time_ns s.roce_selective (boardOf x s i work.causes) ms c ∧
     work' = { work with causes := c.causes, children := work'.children } ∧
-    Rewritten x y work.node.state_slot.val (c.host s q last) { i with index := c.index } ∧
+    Rewritten x y work.node.state_slot.val (c.host s q last) { i with index := c.index } (drawing SPRAY (ms.flatMap Begun.burst)) ∧
     c.port = TcpBurst.portOf (TcpTimeout.sends s) y (c.host s q last) ∧
     Holds' x y work.parent (ms.flatMap Begun.made) ∧
     Writes work.parent s.next_origin_seq last work.children work'.children (ms.flatMap Begun.ops) ∧
-    TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments ∧
-    ((boardOf x s i work.causes).Plain → q = s.queue ∧ y.tcp_sent_segments = x.tcp_sent_segments)
+    TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments
 
 /-- **One round of the loop** is one release. -/
 theorem round {SPRAY : Bool} {x x1 x2 x3 x4 : Rust} {work work1 work2 work3 work4 : scalar.stage.Work}
@@ -1036,19 +993,17 @@ theorem round {SPRAY : Bool} {x x1 x2 x3 x4 : Rust} {work work1 work2 work3 work
     {i : stage_index.HostStageSlot} (supplied : Supplied x work.node.id s i work.causes) (owner : work.node.id = work.parent.target)
     (host : (states x.hosts)[work.node.state_slot.val]? = some s)
     (index : (indices x.hosts)[work.node.state_slot.val]? = some i)
-    (lane : SPRAY = false ∨ (boardOf x s i work.causes).Plain)
     (ready : scalar.TransitionState.Insts.Days_executorScalarStageBatch.ready x work = ok (.Ok (some cause), x1, work1))
     (prepare : scalar.TransitionState.Insts.Days_executorScalarStageBatch.prepare x1 work1 cause.flow = ok (.Ok plan, x2, work2))
     (record : scalar.TransitionState.Insts.Days_executorScalarStageBatch.record x2 work2 cause ordinal lit = ok (.Ok (), x3, work3))
     (publish : scalar.TransitionState.Insts.Days_executorScalarStageBatch.publish SPRAY x3 work3 plan = ok (.Ok (), x4, work4)) :
     ∃ c m q last, Opens x.image work.node.id work.parent.key.time_ns s.roce_selective (boardOf x s i work.causes) c m ∧
       work4 = { work with causes := c.causes, children := work4.children } ∧
-      Rewritten x x4 work.node.state_slot.val (c.host s q last) { i with index := c.index } ∧
+      Rewritten x x4 work.node.state_slot.val (c.host s q last) { i with index := c.index } (drawing SPRAY m.burst) ∧
       c.port = TcpBurst.portOf (TcpTimeout.sends s) x4 (c.host s q last) ∧
       Holds' x x4 work.parent m.made ∧
       Writes work.parent s.next_origin_seq last work.children work4.children m.ops ∧
-      TcpBurst.Notes s.generators.val x.tcp_sent_segments x4.tcp_sent_segments ∧
-      ((boardOf x s i work.causes).Plain → q = s.queue ∧ x4.tcp_sent_segments = x.tcp_sent_segments) := by
+      TcpBurst.Notes s.generators.val x.tcp_sent_segments x4.tcp_sent_segments := by
   have whole := supplied.whole
   have sound := supplied.sound
   obtain ⟨s0, i0, position, stage, waiting, index1, causes1, host0, slot0, first', at', wait, refresh, take, rfl, same1, R1⟩ :=
@@ -1082,9 +1037,7 @@ theorem round {SPRAY : Bool} {x x1 x2 x3 x4 : Rust} {work work1 work2 work3 work
       stage_index.HostStageIndex.first_generator index1 cause.flow = ok (some place, index1) ∧
       s0.generators.val[place.val]? = some g ∧ g.kind = .Tcp t
   · obtain ⟨place, g, t, found, there, kind⟩ := tcp
-    obtain ⟨flow, same'⟩ := here found there
-    have unplain : ¬(boardOf x s0 i0 work.causes).Plain := fun plain => plain (p := position.val) (same' ▸ there) at' kind
-    obtain rfl : SPRAY = false := lane.resolve_right unplain
+    obtain ⟨flow, _⟩ := here found there
     have sole : ∀ g1 ∈ s0.generators.val, g1.flow = cause.flow → g1 = g := by
       intro g1 mem own
       obtain ⟨j, inside, rfl⟩ := List.getElem_of_mem mem
@@ -1103,7 +1056,7 @@ theorem round {SPRAY : Bool} {x x1 x2 x3 x4 : Rust} {work work1 work2 work3 work
     rw [port0, net1] at B
     refine ⟨⟨s0.generators.set place m.sender, s0.stages.set position (some (started stage)), m.next, index1, causes1, port⟩, m, q, cursor,
       ⟨position, place, stage, waiting, g, cause, first', at', wait, refresh, take, found, there, rfl, .window kind B made, rfl, rfl⟩,
-      work5, R1.trans R2, ends, ?_, ?_, by rw [← same1.2]; exact N, fun plain => absurd plain unplain⟩
+      work5, R1.trans R2, ends, ?_, ?_, by rw [← same1.2]; exact N⟩
     · have eq : packets x1 = packets x := by rw [packets, packets, same1.1]
       rw [Begun.made, show m.packet = none by rw [made]; rfl]
       exact ⟨H.store, fun p mem => by rw [← eq]; exact H.fresh p mem, fun id other => by rw [← eq]; exact H.kept id other, H.distinct⟩
@@ -1146,8 +1099,8 @@ theorem round {SPRAY : Bool} {x x1 x2 x3 x4 : Rust} {work work1 work2 work3 work
     refine ⟨⟨s0.generators.set place m.sender, s0.stages.set position (some (started stage)), m.next, index1, causes1,
       TcpBurst.portOf (TcpTimeout.sends s0) x s0⟩, m, s0.queue, last1,
       ⟨position, place, stage, waiting, g, cause, first', at', wait, refresh, take, found, sender, rfl, .plain start rfl, rfl, rfl⟩,
-      rfl, R, ?_, by rw [Begun.made, bare1, List.append_nil]; exact H0, by rw [Begun.ops, bare2, List.append_nil]; exact W1,
-      by rw [ledger, S.2]; exact .refl _ _, fun _ => ⟨rfl, ledger.trans S.2⟩⟩
+      rfl, by rw [bare1, drawing_nil]; exact R, ?_, by rw [Begun.made, bare1, List.append_nil]; exact H0, by rw [Begun.ops, bare2, List.append_nil]; exact W1,
+      by rw [ledger, S.2]; exact .refl _ _⟩
     exact (H0.port (ledger.trans S.2) apart).symm
 
 
@@ -1166,7 +1119,7 @@ theorem Supplied.next {x y : Rust} {node : event.NodeId} {a : Raw} {s : image.Ho
     {causes : scalar.PendingCauses} (supplied : Supplied x node s i causes) {c : Board} {m : Begun} {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global}
     {cursor now : U64} {slot : Nat}
     (one : Opens x.image node now s.roce_selective (boardOf x s i causes) c m)
-    (R : Rewritten x y slot (c.host s q cursor) { i with index := c.index })
+    {lot} (R : Rewritten x y slot (c.host s q cursor) { i with index := c.index } lot)
     (port : c.port = TcpBurst.portOf (TcpTimeout.sends s) y (c.host s q cursor)) (H : Holds' x y a m.made)
     (N : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments) :
     Supplied y node (c.host s q cursor) { i with index := c.index } c.causes := by
@@ -1206,29 +1159,27 @@ theorem Supplied.next {x y : Rust} {node : event.NodeId} {a : Raw} {s : image.Ho
       have := (each p new).2.2.1
       rwa [eq] at this
 
-/-- **The shipped `stage::activate`** makes exactly the releases of `Openings`. With spraying, no stage has a
-    TCP sender. -/
+/-- **The shipped `stage::activate`** makes exactly the releases of `Openings`, with and without spraying. -/
 theorem launched {SPRAY : Bool} {x y : Rust} {work work' : scalar.stage.Work} {first ordinal : U64} {s : image.HostState}
     {i : stage_index.HostStageSlot} (supplied : Supplied x work.node.id s i work.causes) (owner : work.node.id = work.parent.target)
     (host : (states x.hosts)[work.node.state_slot.val]? = some s)
     (index : (indices x.hosts)[work.node.state_slot.val]? = some i)
-    (lane : SPRAY = false ∨ (boardOf x s i work.causes).Plain)
     (run : scalar.stage.activate_loop SPRAY scalar.TransitionState.Insts.Days_executorScalarStageBatch x work first =
-      ok (.Ok ordinal, y, work')) : Released x y work work' s i := by
+      ok (.Ok ordinal, y, work')) : Released SPRAY x y work work' s i := by
   suffices all : ∀ x work first, Holds (scalar.stage.activate_loop SPRAY
       scalar.TransitionState.Insts.Days_executorScalarStageBatch x work first) fun res => ∀ n, res.1 = .Ok n →
       ∀ s i, Supplied x work.node.id s i work.causes → work.node.id = work.parent.target →
         (states x.hosts)[work.node.state_slot.val]? = some s → (indices x.hosts)[work.node.state_slot.val]? = some i →
-        (SPRAY = false ∨ (boardOf x s i work.causes).Plain) → Released x res.2.1 work res.2.2 s i from
-    all x work first _ run _ rfl s i supplied owner host index lane
+        Released SPRAY x res.2.1 work res.2.2 s i from
+    all x work first _ run _ rfl s i supplied owner host index
   refine scalar.stage.activate_loop.fixpoint_induct SPRAY scalar.TransitionState.Insts.Days_executorScalarStageBatch
     (fun loop => ∀ (x : Rust) (work : scalar.stage.Work) (first : U64), Holds (loop x work first) fun res => ∀ n, res.1 = .Ok n →
       ∀ s i, Supplied x work.node.id s i work.causes → work.node.id = work.parent.target →
         (states x.hosts)[work.node.state_slot.val]? = some s → (indices x.hosts)[work.node.state_slot.val]? = some i →
-        (SPRAY = false ∨ (boardOf x s i work.causes).Plain) → Released x res.2.1 work res.2.2 s i) ?_ ?_
+        Released SPRAY x res.2.1 work res.2.2 s i) ?_ ?_
   · repeat' apply Aeneas.DspecInduction.curry_admissible
     repeat' (first | exact Holds.call _ | (apply Lean.Order.admissible_pi; intro))
-  intro loop step x work first res run n good s i supplied owner host index lane
+  intro loop step x work first res run n good s i supplied owner host index
   beta_reduce at run
   obtain ⟨⟨r, x1, work1⟩, ready, run1⟩ := bound run
   clear run
@@ -1241,9 +1192,9 @@ theorem launched {SPRAY : Bool} {x y : Rust} {work work' : scalar.stage.Work} {f
     cases same run1
     obtain ⟨none', traced, rfl⟩ := ready_none supplied.whole host index ready
     obtain ⟨R, same'⟩ := traced.rewritten host index
-    exact ⟨_, [], s.queue, s.next_origin_seq, .done none', rfl, R, (same'.port rfl rfl rfl rfl).symm,
+    exact ⟨_, [], s.queue, s.next_origin_seq, .done none', rfl, by rw [List.flatMap_nil, drawing_nil]; exact R, (same'.port rfl rfl rfl rfl).symm,
       ⟨by rw [same'.1]; exact supplied.store, by simp, fun _ _ => by rw [packets, same'.1], by simp⟩,
-      ⟨[], .nil _ _, by simp [emits], rfl⟩, by rw [same'.2]; exact .refl _ _, fun _ => ⟨rfl, same'.2⟩⟩
+      ⟨[], .nil _ _, by simp [emits], rfl⟩, by rw [same'.2]; exact .refl _ _⟩
   | some cause =>
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run1
   obtain ⟨⟨r1, x2, work2⟩, prepare, run2⟩ := bound run1
@@ -1270,7 +1221,7 @@ theorem launched {SPRAY : Bool} {x y : Rust} {work work' : scalar.stage.Work} {f
   | none => simp [core.option.Option.ok_or] at run5; cases run5; cases good
   | some next =>
   simp only [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run5
-  obtain ⟨b1, m, q1, last1, one, work5, R, port, H1, W1, N1, quiet⟩ := round supplied owner host index lane ready prepare record publish
+  obtain ⟨b1, m, q1, last1, one, work5, R, port, H1, W1, N1⟩ := round supplied owner host index ready prepare record publish
   obtain ⟨K, _⟩ := one.kept supplied.sound supplied.low supplied.counted supplied.unreleased
   obtain ⟨host4, slot4⟩ := R.here host index
   have supplied' := supplied.next one R port H1 N1
@@ -1280,20 +1231,16 @@ theorem launched {SPRAY : Bool} {x y : Rust} {work work' : scalar.stage.Work} {f
     unfold boardOf
     rw [sends, ← port]
     rfl
-  obtain ⟨c, ms, q, last, rest, work6, R5, port5, H2, W2, N2, quiet2⟩ := step x4 work4 next res run5 n good (b1.host s q1 last1) { i with index := b1.index }
+  obtain ⟨c, ms, q, last, rest, work6, R5, port5, H2, W2, N2⟩ := step x4 work4 next res run5 n good (b1.host s q1 last1) { i with index := b1.index }
     (by rw [work5]; exact supplied') (by rw [work5]; exact owner) (by rw [work5]; exact host4) (by rw [work5]; exact slot4)
-    (by rw [work5]; dsimp only; rw [board]; exact lane.imp id fun plain => Board.Plain.kept plain K)
-  rw [work5] at rest work6 R5 H2 W2 quiet2
-  dsimp only at rest work6 R5 H2 W2 quiet2
-  rw [board] at rest quiet2
-  refine ⟨c, m :: ms, q, last, .more one (by rw [← R.image]; exact rest), work6, R.trans R5, ?_, ?_, ?_,
-    N1.trans (.fixed K.fixed N2), fun plain => ?_⟩
+  rw [work5] at rest work6 R5 H2 W2
+  dsimp only at rest work6 R5 H2 W2
+  rw [board] at rest
+  refine ⟨c, m :: ms, q, last, .more one (by rw [← R.image]; exact rest), work6,
+    by rw [List.flatMap_cons, drawing_append]; exact R.trans R5, ?_, ?_, ?_, N1.trans (.fixed K.fixed N2)⟩
   · have sends : TcpTimeout.sends (b1.host s q1 last1) = TcpTimeout.sends s := sends_same K.fixed
     rw [← sends]; exact port5
   · rw [List.flatMap_cons]; exact H1.trans H2
   · rw [List.flatMap_cons]; exact W1.trans W2
-  · obtain ⟨one1, one2⟩ := quiet plain
-    obtain ⟨two1, two2⟩ := quiet2 (Board.Plain.kept plain K)
-    exact ⟨two1.trans one1, two2.trans one2⟩
 
 end DispatchProof.HostArm
