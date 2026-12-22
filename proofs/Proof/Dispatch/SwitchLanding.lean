@@ -107,6 +107,22 @@ structure Touched (image : SimulationImage (family (Role H))) (course : Course) 
   wires : HostArm.wiresOf l.rest.queues = HostArm.wiresOf R.rest.queues
   noted : Completion.Wrote (l.notes a e.descriptor) x y
 
+/-- A packet that ends shows nothing any more, also if its last transmission still runs. -/
+theorem dropped_content {x y : Rust} {p : Nat} {t : StoreSpec.Map (StoreSpec.Entry RustTime.image.PacketDescriptor)}
+    (step : StoreSpec.drop (packets x) p false = .ok t) (here : packets y p = t p) : content y p = none := by
+  unfold StoreSpec.drop at step
+  cases old : packets x p with
+  | none => rw [old] at step; cases step
+  | some e =>
+    rw [old] at step
+    obtain rfl := Except.ok.inj step
+    unfold content
+    rw [here]
+    unfold StoreSpec.settle
+    split
+    · simp [StoreSpec.Map.erase]
+    · simp [StoreSpec.Map.put, StoreSpec.Resident.drop]
+
 /-! ## The arm -/
 
 /-- **The arm `switch_remote_arrival`** for any protocol that supplies its effect.
@@ -541,19 +557,23 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       exact ok.bit
   have quiet : HostArm.Quiet x shown := .of_hosts T.hosts (HostArm.switches_kept (.inr ⟨_, _, _, T.own, T.old, by rw [T.row]; exact T.wires⟩)) T.calm
   have still := run.still trace
+  have kept' : ∀ p t, (reads (H := H) SPRAY net fits payloads).identity shown p = some t →
+      (reads (H := H) SPRAY net fits payloads).identity x p = some t ∨
+      p % image.nodes.length = mid.id ∧ counters payloads (before.localState mid) ≤ p / image.nodes.length ∧
+        p / image.nodes.length < counters payloads result.nextState ∧ fits t := by
+    intro p t now
+    obtain ⟨e', at3, rfl⟩ := Option.map_eq_some_iff.mp now
+    clear now
+    rcases entry p e' at3 with ⟨c, there, goes, rfl⟩ | ⟨e0, was, alike, _⟩
+    · obtain ⟨d, ok, _, now'⟩ := control c there goes
+      obtain ⟨home, low, high', _⟩ := novel c there goes
+      rw [now'] at at3
+      obtain rfl := Option.some.inj at3
+      exact .inr ⟨home, low, high', ok.fits⟩
+    · exact .inl (Option.map_eq_some_iff.mpr ⟨e0, was, alike.facts.symm⟩)
   have stores : Stores image (reads SPRAY net fits payloads) x shown before mid (project fix.marks a) result :=
     { grows := grows
-      kept := by
-        intro p t now
-        obtain ⟨e', at3, rfl⟩ := Option.map_eq_some_iff.mp now
-        clear now
-        rcases entry p e' at3 with ⟨c, there, goes, rfl⟩ | ⟨e0, was, alike, _⟩
-        · obtain ⟨d, ok, _, now'⟩ := control c there goes
-          obtain ⟨home, low, high', _⟩ := novel c there goes
-          rw [now'] at at3
-          obtain rfl := Option.some.inj at3
-          exact .inr ⟨home, low, high', ok.fits⟩
-        · exact .inl (Option.map_eq_some_iff.mpr ⟨e0, was, alike.facts.symm⟩)
+      kept := kept'
       still := still.quiet T.net T.paths quiet
       chosen := by
         intro p w chose kept'
@@ -603,7 +623,48 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         rcases first' c there with woken | first
         · have := woken.wire.1; rw [is] at this; cases this
         · exact .inr first.lane
-      resides := nofun }
+      resides := fun _ =>
+        { waits := by
+            intro all p waits
+            change content shown p ≠ none
+            rcases body.mem.mp waits with ⟨placed, rfl⟩ | waits
+            · simp [content, T.joins placed, alive]
+            · have same : content shown p = content x p := by
+                unfold content
+                rw [tableO .switch R oldRow p (List.mem_append_left _ waits) fun eq => away .switch R oldRow (eq ▸ waits)]
+              rw [same]
+              exact all p (by rw [inputEq]; exact waits)
+          ends := by
+            intro p how now
+            have now : content shown p ≠ none := now
+            by_cases new : ∃ c ∈ l.rows, Arrives c.wire ∧ c.wire.payload = p
+            · obtain ⟨c, there, goes, eq⟩ := new
+              exact .inr ⟨_, List.mem_map_of_mem there, .inl goes, eq⟩
+            refine .inl (body.mem.mpr ?_)
+            by_cases eq : p = a.payload.val
+            · subst eq
+              cases where' : l.place with
+              | some i => exact .inl ⟨by rw [where']; rfl, rfl⟩
+              | none =>
+                obtain ⟨t, step, now'⟩ := T.ends where'
+                exact absurd (dropped_content step now') now
+            · rcases how with waits | ⟨_, eq'⟩ | gone
+              · exact .inr (by rw [inputEq] at waits; exact waits)
+              · exact absurd eq'.symm eq
+              · refine absurd ?_ now
+                unfold content
+                rw [T.other p eq fun c there goes eq' => new ⟨c, there, goes, eq'⟩]
+                exact gone
+          serves := fun p now => .inl ⟨by rw [inputEq]; exact now, fun done => by
+            have := done.1; change kind a.kind = _ at this; rw [kindA] at this; cases this⟩
+          pairs := fun c inside done => by rcases body.untimed inside with k | k <;> rw [k] at done <;> cases done
+          wakes := by
+            intro c inside is
+            obtain ⟨c, there, rfl⟩ := List.mem_map.mp inside
+            rcases T.sends c there with woken | ⟨d, ok, _⟩
+            · exact congrArg UScalar.val woken.now
+            · have := ok.kind; change EventProof.kind c.event.kind = _ at is; rw [this] at is; cases is
+          logs := HostArm.logs_kept (SPRAY := SPRAY) (net := net) (fits := fits) (r := result) mem T.segments kept' } }
   -- The records of the call are those of the event.
   have booked : Ledger.notes kindOf (l.notes a e.descriptor) = result.notes := by
     have packet := listed.packet identity
