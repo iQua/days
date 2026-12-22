@@ -178,18 +178,38 @@ def Receivers.fixed (r : Receivers) : List (List (event.FlowId × U64)) :=
     r.roce.map fun r => (r.flow, r.ack_size_bytes), r.swift.map fun r => (r.flow, r.ack_size_bytes)]
 
 /-- What a host has besides its senders: the selective records, the table that finds
-    a sender by its flow, and the receivers. -/
+    a sender by its flow, the receivers and the stage records. -/
 structure Others where
   selective : Option roce_selective.HostSelectiveRoceState
   table : Option stage_index.KeyedList
   receivers : Receivers
+  stages : List (Option image.CollectiveStage)
 
 def othersOf (k : Kept) : Others :=
-  ⟨k.state.roce_selective, k.index.map fun i => i.index.generators_by_flow, receiversOf k.state⟩
+  ⟨k.state.roce_selective, k.index.map fun i => i.index.generators_by_flow, receiversOf k.state, k.state.stages.val⟩
 
 def others (x : Rust) : List Others :=
   (states x.hosts).mapIdx fun slot s =>
-    ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s⟩
+    ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val⟩
+
+/-! ### Stages -/
+
+/-- What no call changes of a stage record: all but the release and the progress. -/
+def plannedOf (s : image.CollectiveStage) : image.CollectiveStage :=
+  { s with activated := false, dependencies := { s.dependencies with
+      inbound_bytes_received := 0#u64, local_completed := 0#u32 } }
+
+/-- The fixed part of the stage records of a host. -/
+def planned (stages : List (Option image.CollectiveStage)) : List (Option image.CollectiveStage) :=
+  stages.map (·.map plannedOf)
+
+/-- **A TCP sender whose stage is not released waits and has sent nothing.** `l` and `stages`
+    are the two tables of one host. With `Counted` such a sender has no timer either
+    (`Unreleased.unarmed`). -/
+def Unreleased (l : List image.FlowGeneratorState) (stages : List (Option image.CollectiveStage)) : Prop :=
+  ∀ (i : Nat) (g : image.FlowGeneratorState) (s : image.CollectiveStage) (t : image.TcpGenerator),
+    l[i]? = some g → stages[i]? = some (some s) → s.activated = false → g.kind = .Tcp t →
+    g.next_emission.status = .Blocked ∧ t.next_sequence.val = 0
 
 /-- `P` holds for the senders of each host. -/
 structure Each (P : List image.FlowGeneratorState → Others → Prop) (x : Rust) : Prop where
@@ -211,10 +231,12 @@ def grid (g : image.FlowGeneratorState) : Option (Nat × Nat) :=
   | .Swift q => some (q.mtu_bytes.val, q.total_bytes.val)
   | _ => none
 
-/-- `n` is a packet boundary of the flow, by the image. -/
+/-- The first `n` bytes of the flow are whole packets, by the image. A TCP sender may cut
+    its bytes anywhere, so there `n` is only at most the number of bytes in all. -/
 def Edged (net : image.SimulationImage) (flow : event.FlowId) (n : Nat) : Prop :=
   ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, g.flow = flow →
-    ∀ size total, grid g = some (size, total) → Edge size total n
+    (∀ size total, grid g = some (size, total) → Edge size total n) ∧
+      ∀ t, g.kind = .Tcp t → n ≤ t.total_bytes.val
 
 /-- `sent` of `total` were sent at least once. A sender that is done has them all
     acknowledged. -/
@@ -259,6 +281,7 @@ def Finds (senders : List image.FlowGeneratorState) (table : Option stage_index.
 structure Still (net : image.SimulationImage) (x : Rust) : Prop where
   image : x.image = net
   choosing : Choosing x
+  sprays : x.spray.isSome = net.spray.isSome
   resting : Resting (net.host_states.val.map fun s => s.generators.val) (senders x)
   /-- A sender that is done has all its data acknowledged. -/
   counted : Each (fun l o => ∀ g ∈ l, Counted o.selective g) x
@@ -267,11 +290,14 @@ structure Still (net : image.SimulationImage) (x : Rust) : Prop where
   fixed : (senders x).map (·.map fixedOf) = net.host_states.val.map fun s => s.generators.val.map fixedOf
   records : (others x).map (recorded ·.selective) = net.host_states.val.map fun s => recorded s.roce_selective
   replies : (others x).map (·.receivers.fixed) = net.host_states.val.map fun s => (receiversOf s).fixed
+  planned : (others x).map (HostArm.planned ·.stages) = net.host_states.val.map fun s => HostArm.planned s.stages.val
+  unreleased : Each (fun l o => Unreleased l o.stages) x
   finds : Each (fun l o => Finds l o.table) x
   flag : x.has_selective_roce = net.host_states.val.any (·.roce_selective.isSome)
   switches : x.switch_states.val.length = net.switch_states.val.length
   /-- The table of sent TCP segments is in the order of the flows. -/
   ledger : x.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val)
+  form : Swiftless net → tabled x.hosts = true
 
 /-- **The call changes no sender and no receiver**, and nothing else that `Still` reads. -/
 structure Quiet (x y : Rust) : Prop where
@@ -343,6 +369,31 @@ def Rests (before after : Kept) : Prop :=
   ∀ (i : Nat) (g : image.FlowGeneratorState), before.state.generators.val[i]? = some g → Idle g →
     ∃ g' : image.FlowGeneratorState, after.state.generators.val[i]? = some g' ∧ g'.flow = g.flow ∧ Idle g'
 
+/-- The sender waits for its stage and, if it is TCP, has sent nothing. -/
+def Unsent (g : image.FlowGeneratorState) : Prop :=
+  g.next_emission.status = .Blocked ∧ ∀ t, g.kind = .Tcp t → t.next_sequence.val = 0
+
+/-- A TCP sender that waits and has sent nothing still does after the call. -/
+def Waits (l l' : List image.FlowGeneratorState) : Prop :=
+  ∀ (i : Nat) (g g' : image.FlowGeneratorState), l[i]? = some g → l'[i]? = some g' → (∃ t, g.kind = .Tcp t) →
+    Unsent g → Unsent g'
+
+theorem Unreleased.waits {l l' : List image.FlowGeneratorState} {stages : List (Option image.CollectiveStage)}
+    (old : Unreleased l stages) (fixed : l'.map fixedOf = l.map fixedOf) (waits : Waits l l') :
+    Unreleased l' stages := by
+  intro i g' s t' at' stage off is
+  have there := congrArg (·[i]?) fixed
+  simp only [List.getElem?_map, at', Option.map_some] at there
+  obtain ⟨g, before, eq⟩ := Option.map_eq_some_iff.mp there.symm
+  have eq := congrArg Prod.snd eq
+  simp only [fixedOf, is] at eq
+  cases kind : g.kind <;> rw [kind] at eq <;> try cases eq
+  rename_i t
+  obtain ⟨blocked, none'⟩ := old i g s t before stage off kind
+  obtain ⟨blocked', none''⟩ := waits i g g' before at' ⟨t, kind⟩
+    ⟨blocked, fun u other => image.FlowGeneratorKind.Tcp.inj (kind.symm.trans other) ▸ none'⟩
+  exact ⟨blocked', none'' _ is⟩
+
 /-- **What a call owes that writes the senders or the receivers of a host.** -/
 structure Renewed (before after : Kept) : Prop where
   rests : Rests before after
@@ -350,32 +401,42 @@ structure Renewed (before after : Kept) : Prop where
     ∀ g ∈ after.state.generators.val, Counted after.state.roce_selective g
   fixed : after.state.generators.val.map fixedOf = before.state.generators.val.map fixedOf
   records : recorded after.state.roce_selective = recorded before.state.roce_selective
-  index : after.index = before.index
+  planned : HostArm.planned after.state.stages.val = HostArm.planned before.state.stages.val
+  unreleased : Unreleased before.state.generators.val before.state.stages.val →
+    Unreleased after.state.generators.val after.state.stages.val
+  /-- The set of stages that wait for a release may change, the table of the senders not. -/
+  table : (othersOf after).table = (othersOf before).table
   received : (∀ r ∈ (receiversOf before.state).roce, Edged before.net r.flow r.expected_psn.val) →
     ∀ r ∈ (receiversOf after.state).roce, Edged before.net r.flow r.expected_psn.val
   replies : (receiversOf after.state).fixed = (receiversOf before.state).fixed
 
-/-- A call that writes no receiver owes the first five parts. -/
+/-- A call that writes no receiver and no stage record owes the first four parts, and that
+    a TCP sender which waits and has sent nothing still does. -/
 theorem Renewed.sends {before after : Kept} (rests : Rests before after)
     (counted : (∀ g ∈ before.state.generators.val, Counted before.state.roce_selective g) →
       ∀ g ∈ after.state.generators.val, Counted after.state.roce_selective g)
     (fixed : after.state.generators.val.map fixedOf = before.state.generators.val.map fixedOf)
     (records : recorded after.state.roce_selective = recorded before.state.roce_selective)
-    (index : after.index = before.index) (same : receiversOf after.state = receiversOf before.state) :
-    Renewed before after :=
-  ⟨rests, counted, fixed, records, index, by rw [same]; exact id, by rw [same]⟩
+    (index : after.index = before.index) (same : receiversOf after.state = receiversOf before.state)
+    (waits : Waits before.state.generators.val after.state.generators.val)
+    (stages : after.state.stages = before.state.stages := by rfl) : Renewed before after :=
+  ⟨rests, counted, fixed, records, by rw [stages], by rw [stages]; exact fun old => old.waits fixed waits,
+    by unfold othersOf; rw [index], by rw [same]; exact id, by rw [same]⟩
 
 /-- A call that writes no sender owes the last two. -/
 theorem Renewed.receives {before after : Kept} (senders : after.state.generators = before.state.generators)
     (selective : after.state.roce_selective = before.state.roce_selective) (index : after.index = before.index)
     (received : (∀ r ∈ (receiversOf before.state).roce, Edged before.net r.flow r.expected_psn.val) →
       ∀ r ∈ (receiversOf after.state).roce, Edged before.net r.flow r.expected_psn.val)
-    (replies : (receiversOf after.state).fixed = (receiversOf before.state).fixed) : Renewed before after where
+    (replies : (receiversOf after.state).fixed = (receiversOf before.state).fixed)
+    (stages : after.state.stages = before.state.stages := by rfl) : Renewed before after where
   rests _ g there idle := ⟨g, senders ▸ there, rfl, idle⟩
   counted all := by rw [senders, selective]; exact all
   fixed := by rw [senders]
   records := by rw [selective]
-  index := index
+  planned := by rw [stages]
+  unreleased := by rw [stages, senders]; exact id
+  table := by unfold othersOf; rw [index]
   received := received
   replies := replies
 
@@ -393,10 +454,12 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
     (still : Still net x) (same : y.image = x.image) (paths : KeepsPaths x y)
     (old : (hosts bits x)[slot]? = some R) (own : hosts bits y = (hosts bits x).set slot N)
     (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
+    (form : tabled y.hosts = tabled x.hosts)
     (switches : y.switch_states.val.length = x.switch_states.val.length)
     (ledger : y.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val)) : Still net y where
   image := same.trans still.image
   choosing := paths.choosing still.choosing
+  sprays := paths.sprays.trans still.sprays
   resting := by
     rw [senders_rows bits, own, List.map_set, ← senders_rows bits]
     exact Resting.set still.resting (by rw [senders_rows bits, List.getElem?_map, old]; rfl) renewed.rests
@@ -418,26 +481,35 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
   replies := by
     rw [← still.replies, others_rows bits, others_rows bits, own, List.map_map, List.map_map]
     exact set_view old _ renewed.replies
-  finds := still.finds.set own (by rw [show (othersOf N.rest).table = (othersOf R.rest).table by unfold othersOf; rw [renewed.index]]; exact Finds.kept (still.finds.row old) renewed.fixed)
+  planned := by
+    rw [← still.planned, others_rows bits, others_rows bits, own, List.map_map, List.map_map]
+    exact set_view old _ renewed.planned
+  unreleased := still.unreleased.set own (renewed.unreleased (still.unreleased.row old))
+  finds := still.finds.set own (by rw [renewed.table]; exact Finds.kept (still.finds.row old) renewed.fixed)
   flag := flag.trans still.flag
   switches := switches.trans still.switches
   ledger := ledger
+  form none := form.trans (still.form none)
 
 /-- **A call that changes no sender keeps `Still`.** -/
 theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still net x) (same : y.image = x.image)
     (paths : KeepsPaths x y) (quiet : Quiet x y) : Still net y where
   image := same.trans still.image
   choosing := paths.choosing still.choosing
+  sprays := paths.sprays.trans still.sprays
   resting := quiet.senders ▸ still.resting
   counted := ⟨fun at' other => still.counted.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
   fixed := quiet.senders ▸ still.fixed
   records := quiet.others ▸ still.records
   received := ⟨fun at' other => still.received.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
   replies := quiet.others ▸ still.replies
+  planned := quiet.others ▸ still.planned
+  unreleased := ⟨fun at' other => still.unreleased.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
   finds := ⟨fun at' other => still.finds.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
   flag := quiet.calm.flag.trans still.flag
   switches := quiet.switches.trans still.switches
   ledger := quiet.calm.ledger ▸ still.ledger
+  form none := quiet.calm.form.trans (still.form none)
 
 /-- Without the flag no host has a selective record. -/
 theorem Still.plain {net : image.SimulationImage} {x : Rust} (still : Still net x)
@@ -554,10 +626,11 @@ structure Facts where
   /-- The number of bytes to which this packet moves its receiver or its sender. -/
   edge : Option Nat
 
-/-- The end of the bytes that a RoCE or HPCC packet carries, or that it acknowledges.
-    Swift checks its acknowledgments itself, and TCP has no packet boundaries. -/
+/-- The end of the bytes that a TCP, RoCE or HPCC packet carries, or that a RoCE or HPCC
+    answer acknowledges. Swift and TCP check their acknowledgments themselves. -/
 def edgeOf (packet : RustTime.image.PacketDescriptor) : Option Nat :=
   match packet.kind with
+  | .TcpData h => some (h.sequence.val + packet.size_bytes.val)
   | .RoceData h => some (h.psn.val + packet.size_bytes.val)
   | .HpccData h => some (h.psn.val + h.payload_bytes.val)
   | .RoceAck h | .RoceNack h | .HpccAck h | .HpccNack h => some h.acknowledgment.val
@@ -613,7 +686,7 @@ theorem content_waits {S : Storage Rust (Role H)} (real : Real S x) {k : NodeKin
     exact real.idle p e stored (by simpa using ended) k R row waits
   simp [content, stored, live]
 
-/-- A packet of the image. It ends at a packet boundary. -/
+/-- A packet of the image. It ends at a packet boundary (`Edged`). -/
 def Given (net : RustTime.image.SimulationImage) (t : Facts) : Prop :=
   (∃ q ∈ net.initial_packets.val, factsOf q = t) ∧ ∀ n, t.edge = some n → Edged net t.flow n
 
@@ -639,6 +712,10 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
   record := held
   blank := none
   content := content
+  bare u := u.2.ecn_marked = false
+  present {x p c} at' := by
+    obtain ⟨e, stored, _⟩ := Option.bind_eq_some_iff.mp at'
+    simp [stored]
   shows {x p c} at' := by
     obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp at'
     split at is <;> cases is
@@ -717,8 +794,9 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
       m = n ∧ (p ∈ r.nextState.wireCopies ∨ Arrives e ∧ e.payload = p) ∨
       ∃ c ∈ r.children, Arrives c ∧ c.payload = p ∧ c.target = m.id)
     (shows : ∀ p, content y p = content x p ∨ p ∈ (s.localState n).serviceQueue ∨
-      Arrives e ∧ e.payload = p ∨ Unused image s p)
-    (sends : ∀ c ∈ r.children, Arrives c → content y c.payload ≠ none) :
+      Arrives e ∧ e.payload = p ∨ ¬Below image (counters payloads) s p ∨ Books image e ∧ e.payload = p)
+    (sends : ∀ c ∈ r.children, Arrives c → content y c.payload ≠ none)
+    (untimed : ∀ c ∈ r.children, ¬Books image c) :
     Stores image (reads SPRAY net fits payloads) x y s n e r where
   grows := grows
   kept p t now := by
@@ -735,5 +813,6 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
   records := records
   content := shows
   sends := sends
+  carries c inside books := absurd books (untimed c inside)
 
 end DispatchProof.SwitchArm

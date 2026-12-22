@@ -241,8 +241,7 @@ theorem roce_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
 def ReceivesAtEdges : Prop :=
   ∀ {r r' : image.RoceReceiverState} {psn bytes now : U64} {out}, roce.receive r psn bytes now = ok (out, r') →
     (r'.flow = r.flow ∧ r'.ack_size_bytes = r.ack_size_bytes) ∧
-      ∀ size total, Edge size total r.expected_psn.val → Edge size total (psn.val + bytes.val) →
-        Edge size total r'.expected_psn.val
+      ∀ P : Nat → Prop, P r.expected_psn.val → P (psn.val + bytes.val) → P r'.expected_psn.val
 
 /-- **The receiver keeps its flow and the size of its answers**, and it expects a packet
     boundary again. -/
@@ -250,8 +249,8 @@ theorem arrive_edges (receives : ReceivesAtEdges) {receiver r' : image.RoceRecei
     {header : image.RoceDataHeader} {now : U64} {arrival : scalar.qp.Arrival}
     (run : scalar.qp.arrive receiver packet header now = ok (.Ok arrival, r')) :
     (r'.flow = receiver.flow ∧ r'.ack_size_bytes = receiver.ack_size_bytes) ∧
-      ∀ size total, Edge size total receiver.expected_psn.val → Edge size total (header.psn.val + packet.size_bytes.val) →
-        Edge size total r'.expected_psn.val := by
+      ∀ P : Nat → Prop, P receiver.expected_psn.val → P (header.psn.val + packet.size_bytes.val) →
+        P r'.expected_psn.val := by
   unfold scalar.qp.arrive at run
   obtain ⟨o, _, run⟩ := bound run
   obtain ⟨b, _, run⟩ := bound run
@@ -405,7 +404,7 @@ theorem roce_data
     roce_receivers := some (rs.set position r') }
   have hears : Reception net t s₁ := by
     obtain ⟨⟨flow, size⟩, edges⟩ := arrive_edges receives arrive
-    refine ⟨rfl, rfl, fun all r mem => ?_, ?_⟩
+    refine ⟨rfl, rfl, fun all r mem => ?_, ?_, rfl⟩
     · simp only [receiversOf, s₁, Option.map_some, Option.getD_some, Slice.set_val_eq] at mem
       simp only [receiversOf, has, Option.map_some, Option.getD_some] at all
       rcases List.mem_or_eq_of_mem_set mem with old | rfl
@@ -416,9 +415,8 @@ theorem roce_data
         have before := all r0 (List.mem_of_getElem? at')
         have packet : Edged net e.descriptor.flow (header.psn.val + e.descriptor.size_bytes.val) :=
           edged_here run bounded there stored (by simp [factsOf, edgeOf, data])
-        intro h host' g sender same size' total' here'
-        rw [flow] at same
-        exact edges _ _ (before h host' g sender same _ _ here') (packet h host' g sender (same.trans called) _ _ here')
+        rw [flow, called]
+        exact edges _ (called ▸ before) packet
     · simp only [Receivers.fixed, receiversOf, s₁, has, Option.map_some, Option.getD_some, Slice.set_val_eq]
       rw [set_view at' (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size])]
   -- The protocol, for any host state that differs from `s₁` in its queue and its event cursor.
@@ -438,7 +436,7 @@ theorem roce_data
     have shape : next = t.next_payload_seq := shape
     exact replying (SPRAY := SPRAY) (out := none) owned ids distinct listed returns sized run given buf held rest' sync wf
       live mem owner rfl role ran' (T.silent real.whole named (by rw [shape]) ⟨rfl, rfl, rfl, rfl⟩) empty rfl other target
-      (own ▸ here) ⟨hears.1, hears.2, hears.3, hears.4⟩ rfl T.timers (by simp) (does s₁ rfl)
+      (own ▸ here) ⟨hears.1, hears.2, hears.3, hears.4, hears.5⟩ rfl T.timers (by simp) (does s₁ rfl)
   | some answer =>
     obtain ⟨reply, made, rfl⟩ := carries
     obtain ⟨id, counter⟩ := shape

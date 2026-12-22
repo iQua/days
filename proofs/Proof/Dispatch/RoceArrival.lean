@@ -228,7 +228,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
         ∀ {h}, (states x.hosts)[m.stateSlot]? = some h → Bare h.roce_selective e.descriptor.flow)
     (releases : ∀ {x s h n a seq rows req r}, reached x s → project fix.marks a ∈ s.pending →
       n ∈ image.nodes → n.id = a.target.val →
-      Answers image replies h n a (fix.marks a) (s.localState n) seq rows req r →
+      Replied image replies h n a (fix.marks a) (s.localState n) seq rows req r →
       FeedbackTimerEffect image n (project fix.marks a) (s.localState n) r)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
@@ -258,7 +258,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   have still := run.still there
   have inside := List.mem_of_getElem? F.host
   have sender := List.mem_of_getElem? F.generator
-  have other : (image.packetIdentity out.sender.pacing_timer_payload.val).kind ≠ .data := by
+  have other : ¬Deferred (image.packetIdentity out.sender.pacing_timer_payload.val).kind := by
     rw [P.keeps.token]; exact given.token still inside sender P.before
   have flows : g.flow = e.descriptor.flow := found_flow still F.host F.index F.first F.generator
   have single : Bare s.roce_selective g.flow := by
@@ -282,7 +282,8 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
       named ▸ F.ends, F.paths, by rw [F.row]; exact F.records, by rw [F.row],
       by rw [F.row], by rw [F.row], by rw [F.row],
       fun tcp net => ⟨(row sentBits (indices x.hosts) tcp net n.state_slot.val s').rest, ?_⟩⟩ empty batch wires ?_
-      (renewed_one F.generator (by rw [F.row]) (by rw [F.row]) fixed over (fun _ => counted) (by rw [F.row]; rfl)) ?_
+      (renewed_one F.generator (by rw [F.row]) (by rw [F.row]) fixed over (fun _ => counted) (by rw [F.row]; rfl)
+        (fun _ kind => nomatch P.before.symm.trans kind) (by rw [F.row])) ?_
       F.released (fun _ => releases there live.1 mem owner) ?_
   · simp only [row, F.row, count]
   · intro row inside

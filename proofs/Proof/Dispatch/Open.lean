@@ -1,6 +1,6 @@
-import Proof.Dispatch.Assembly
 import Proof.Dispatch.ArrivalArm
 import Proof.Dispatch.HostComplete
+import Proof.Dispatch.TimeoutOpen
 import Proof.Dispatch.Wired
 
 /-! # What the final theorem still needs
@@ -35,6 +35,7 @@ noncomputable def bodies (r : Setting HeapT M A Y) (other : Port (Role HostArm.K
   | .HostTxReady => Serves r.image (portOf r.HPCC r.values other)
   | .HostTxComplete | .SwitchTxComplete => Completes r.image (ports (finishing r.HPCC))
   | .HostPacketArrival => Queues r.image (Injects r.brings r.values.marks r.values.carried)
+  | .HostRetransmissionTimeout => Timeout r.image
   | h => rest h
 
 /-- **The wiring that a ready arm asks for**, from the accepted tables and routes
@@ -47,62 +48,18 @@ theorem wired {image : SimulationImage Rows} {net : RustTime.image.SimulationIma
   link := wiring.link
   onward {d egress l t} agrees path here lane := by
     have tells : Wiring.Tells image d := ⟨agrees.size, agrees.flow, agrees.data⟩
-    obtain ⟨peer, next⟩ := wiring.onward tells path
+    obtain ⟨peer, next⟩ := wiring.onward tells path lane
     obtain ⟨c, declared, service, link', source, target, delay⟩ := covered here tells path lane
     obtain ⟨_, _, _, _, event⟩ := directed c declared
     exact ⟨peer, next, c, declared, event, service, link', source, target, delay⟩
 
-/-- **What the tables of an accepted image say**, for all arms. -/
-structure Accepted (r : Setting HeapT M A Y) : Prop where
-  count : r.net.nodes.val.length = r.image.nodes.length
-  small : ∀ m ∈ r.image.nodes, m.id < r.image.nodes.length
-  arenas : ∀ k, (r.image.stateArena k).length = match k with
-    | .host => r.net.host_states.val.length
-    | .switch => r.net.switch_states.val.length
-  /-- Two hosts do not send the same flow. -/
-  alone : ∀ {i j : Nat} {s t : RustTime.image.HostState}, r.net.host_states.val[i]? = some s →
-    r.net.host_states.val[j]? = some t → ∀ g ∈ s.generators.val, ∀ g' ∈ t.generators.val, g.flow = g'.flow → i = j
-
-/-- A sender of a state is the image's sender at the same host. -/
-theorem source_of {net : RustTime.image.SimulationImage} {x : Rust} (still : Still net x) {i : Nat}
-    {h : RustTime.image.HostState} (at' : (states x.hosts)[i]? = some h) {g : RustTime.image.FlowGeneratorState}
-    (mem : g ∈ h.generators.val) :
-    ∃ s, net.host_states.val[i]? = some s ∧ ∃ g₀ ∈ s.generators.val, g₀.flow = g.flow := by
-  have same := congrArg (·[i]?) still.fixed
-  simp only [senders, List.getElem?_map, at', Option.map_some] at same
-  obtain ⟨s, here, eq⟩ := Option.map_eq_some_iff.mp same.symm
-  have inside : fixedOf g ∈ s.generators.val.map fixedOf := eq ▸ List.mem_map_of_mem mem
-  obtain ⟨g₀, mem₀, one⟩ := List.mem_map.mp inside
-  exact ⟨s, here, g₀, mem₀, congrArg Prod.fst one⟩
-
-theorem Accepted.lone (given : Accepted r) {x : Rust} (still : Still r.net x) {i j : Nat}
-    {h k : RustTime.image.HostState} {flow : event.FlowId} (one : (states x.hosts)[i]? = some h)
-    (two : (states x.hosts)[j]? = some k) (sends : TcpTimeout.sends h flow = true) (apart : j ≠ i) :
-    ∀ g ∈ k.generators.val, g.flow ≠ flow := by
-  intro g mem eq
-  obtain ⟨g', mem', eq'⟩ := List.any_eq_true.mp sends
-  obtain ⟨s, here, g₀, in₀, own⟩ := source_of still one mem'
-  obtain ⟨t, there, g₁, in₁, own'⟩ := source_of still two mem
-  exact apart (given.alone there here g₁ in₁ g₀ in₀
-    (own'.trans (eq.trans ((of_decide_eq_true eq').symm.trans own.symm))))
-
-theorem Accepted.filled (given : Accepted r) {bits : SentBits} {x : Rust} (still : Still r.net x) :
-    Filled bits r.image x := by
-  intro k
-  rw [given.arenas]
-  cases k with
-  | host => exact List.length_mapIdx.trans still.lengths.1
-  | switch => exact List.length_mapIdx.trans still.lengths.2
-
 /-- **What `host_packet_arrival` still needs.** `plain` says for which runs the arm is
     proved. -/
 structure Arriving (r : Setting HeapT M A Y) : Prop where
-  plain : r.HPCC = false ∧ r.SPRAY = false
+  plain : First r
   calls : ∀ {x y n a old out}, r.d.ops.dispatch_into x n .HostPacketArrival a old = ok (.Ok (), y, out) →
     ∃ blank, blank.val = [] ∧
       scalar.host.TransitionState.host_packet_arrival false x n a blank = ok (.Ok (), y, out)
-  /-- The hosts are in a table. Only a Swift host is stored alone. -/
-  tabled : ∀ {x s}, r.During x s → ∃ t, x.hosts = .Table t
   /-- Data of one flow start at one LP. -/
   starts : ∀ {p q t u}, r.values.identity p = some t → r.values.identity q = some u → t.flow = u.flow →
     t.kind = .data → u.kind = .data → (r.course q).head? = (r.course p).head?
@@ -142,11 +99,11 @@ theorem packet_arrival {m : Machine r selected} {choice : Choice Rows} (s : Mach
   refine .of_arm (Queues.protocol m.ids m.oracle) (arrival_lawful s) fun run => ?_
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
   have comes := fun {x s} {a : Raw} => o.comes run (x := x) (s := s) (a := a)
-  have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.2]
+  have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
   have made := fun {x y s n a old out} => run.made (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
   have sized := fun {x y s n a old out} => o.sized (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
   rw [facts] at run made sized
-  exact arrival_arm m.owned m.ids m.oracle m.distinct listed given.count given.small o.starts o.calls o.tabled
+  exact arrival_arm m.owned m.ids m.oracle m.distinct listed given.count given.small o.starts o.calls (fun there => o.plain.tabled (still there))
     (fun there => given.lone (still there)) (fun there => given.filled (still there)) comes made sized run m.buffer rfl rfl
 
 /-- **What the final theorem still needs of the arms.** `ready`, `done` and `served`
@@ -168,7 +125,7 @@ structure Open (m : Machine r selected) (other : Port (Role HostArm.Kept)) (rest
   remoteArrival : Proves m (portOf r.HPCC r.values other).choice .HostRemoteArrival (rest .HostRemoteArrival)
   switchReady : Proves m (portOf r.HPCC r.values other).choice .SwitchTxReady (rest .SwitchTxReady)
   switchArrival : Proves m (portOf r.HPCC r.values other).choice .SwitchRemoteArrival (rest .SwitchRemoteArrival)
-  timeout : Proves m (portOf r.HPCC r.values other).choice .HostRetransmissionTimeout (rest .HostRetransmissionTimeout)
+  timeout : Timing r
   pacing : Proves m (portOf r.HPCC r.values other).choice .HostPacingTimer (rest .HostPacingTimer)
 
 theorem Open.proves {m : Machine r selected} {other : Port (Role HostArm.Kept)} {rest : model.TransitionHandler → Body Rows}
@@ -185,7 +142,7 @@ theorem Open.proves {m : Machine r selected} {other : Port (Role HostArm.Kept)} 
   | .HostRemoteArrival => o.remoteArrival
   | .SwitchTxReady => o.switchReady
   | .SwitchRemoteArrival => o.switchArrival
-  | .HostRetransmissionTimeout => o.timeout
+  | .HostRetransmissionTimeout => retransmission s o.accepted o.listed o.timeout
   | .HostPacingTimer => o.pacing
 
 /-- **The run of the shipped driver, from the open arms.** -/

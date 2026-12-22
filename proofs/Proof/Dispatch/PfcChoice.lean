@@ -457,9 +457,19 @@ theorem class_small (p : image.FlowDescriptor × image.PacketDescriptor)
   · exact small.1
   · exact small.2
 
+theorem find_at {α : Type} {p : α → Bool} : ∀ {l : List α} {a : α}, l.find? p = some a →
+    l[(l.takeWhile fun b => !p b).length]? = some a
+  | [], _, found => by cases found
+  | b :: l, a, found => by
+    cases here : p b with
+    | true => rw [List.find?_cons_of_pos here] at found; simpa [List.takeWhile, here] using found
+    | false =>
+      rw [List.find?_cons_of_neg (by simp [here])] at found
+      simpa [List.takeWhile, here] using find_at found
+
 /-- **The decision under PFC is the specification's**: the first queued packet
-    whose class is not paused. -/
-theorem chosen {x : Rust} {node : image.NodeDescriptor} {slot queue : Usize}
+    whose class is not paused, with its position. -/
+theorem first_open {x : Rust} {node : image.NodeDescriptor} {slot queue : Usize}
     {q : image.SwitchQueueState} {control : image.PfcQueueState} {first reads} {cursor : Nat}
     (run : switch.TransitionState.pfc_first_eligible x node slot queue q control =
       ok (.Ok (first, reads))) (zero : queue.val = 0)
@@ -468,7 +478,8 @@ theorem chosen {x : Rust} {node : image.NodeDescriptor} {slot queue : Usize}
       (q.queue.contents.map (·.val)).map some)
     (lined : Lined x.image (orderAt x.switch_pfc_orders slot.val) cursor (seenOf x q.queue.contents)) :
     first.map (·.2.val) =
-      firstOpen x.image control.paused_by_controller (seenOf x q.queue.contents) := by
+      firstOpen x.image control.paused_by_controller (seenOf x q.queue.contents) ∧
+      ∀ hit, first = some hit → q.queue.contents[hit.1.val]? = some hit.2 := by
   obtain ⟨order, which, run⟩ := asked run
   obtain ⟨xs, all⟩ := entries named lined
   have kept : Stored (alloc.collections.vec_deque.VecDeque.contents (A := alloc.alloc.Global)) order xs := by
@@ -488,7 +499,7 @@ theorem chosen {x : Rust} {node : image.NodeDescriptor} {slot queue : Usize}
   | nil =>
     rw [front', content] at looked
     cases same looked
-    rfl
+    exact ⟨rfl, fun _ no => by cases no⟩
   | cons i rest =>
     rw [front', content] at looked
     obtain ⟨blocked, any, looked⟩ := bound looked
@@ -497,6 +508,7 @@ theorem chosen {x : Rust} {node : image.NodeDescriptor} {slot queue : Usize}
     | false =>
       cases same looked
       have free := idle_reads 0#usize any
+      refine ⟨?_, fun hit is => by cases is; rw [content]; rfl⟩
       rw [firstOpen, seen_packets all]
       rw [content] at all
       cases all with
@@ -523,6 +535,23 @@ theorem chosen {x : Rust} {node : image.NodeDescriptor} {slot queue : Usize}
       obtain ⟨hit, reads', ran, choice, _⟩ :=
         first_refines (Library.deque q.queue fits) ids (classed all) counts rings kept node.id
       cases same (run.symm.trans ran)
+      refine ⟨?_, fun hit is => ?_⟩
+      swap
+      · subst is
+        have choice : some (hit.1.val, hit.2.val) = _ := choice
+        obtain ⟨w, found, eq⟩ := Option.map_eq_some_iff.mp choice.symm
+        have at' := find_at found
+        obtain ⟨pos, same⟩ := Prod.mk.inj eq
+        rw [Nat.zero_add] at pos
+        rw [pos, List.getElem?_map] at at'
+        obtain ⟨p, at2, rfl⟩ := Option.map_eq_some_iff.mp at'
+        obtain ⟨fits', here⟩ := List.getElem?_eq_some_iff.mp at2
+        have long := all.length_eq
+        have entry := all.get (i := hit.1.val) (by omega) fits'
+        rw [List.getElem?_eq_getElem (by omega)]
+        have entry' := entry.id
+        simp only [List.get_eq_getElem, here] at entry'
+        exact congrArg some (entry'.symm.trans (UScalar.eq_of_val_eq same))
       have picked := congrArg (Option.map Prod.snd) choice
       rw [Option.map_map, Option.map_map] at picked
       rw [firstOpen, seen_packets all]
@@ -541,5 +570,16 @@ theorem chosen {x : Rust} {node : image.NodeDescriptor} {slot queue : Usize}
         List.find?_congr agree
       rw [found]
       rfl
+
+theorem chosen {x : Rust} {node : image.NodeDescriptor} {slot queue : Usize}
+    {q : image.SwitchQueueState} {control : image.PfcQueueState} {first reads} {cursor : Nat}
+    (run : switch.TransitionState.pfc_first_eligible x node slot queue q control =
+      ok (.Ok (first, reads))) (zero : queue.val = 0)
+    (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (named : (seenOf x q.queue.contents).map (fun x => x.map fun y => y.2.id.val) =
+      (q.queue.contents.map (·.val)).map some)
+    (lined : Lined x.image (orderAt x.switch_pfc_orders slot.val) cursor (seenOf x q.queue.contents)) :
+    first.map (·.2.val) = firstOpen x.image control.paused_by_controller (seenOf x q.queue.contents) :=
+  (first_open run zero inv named lined).1
 
 end DispatchProof.SwitchArm

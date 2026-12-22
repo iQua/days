@@ -150,7 +150,9 @@ theorem effect {HPCC SPRAY : Bool} {node : image.NodeDescriptor} {parent : event
   rw [wakes] at room advanced grown
   have finalStates : states (put (some (s', i))) = (states x.hosts).set slot.val s' := by
     rw [E2.stored, E.stored, List.set_set]
-  have finalIndices : indices (put (some (s', i))) = indices x.hosts := by
+  have finalIndices : layout (put (some (s', i))) = layout x.hosts := by
+    refine Prod.ext ?_ ((E2.formed _ _).trans (E.formed _ _))
+    change indices _ = indices _
     rw [E2.indexed, E.indexed, List.set_set]
     obtain ⟨inside, same⟩ := List.getElem?_eq_some_iff.mp E.index
     rw [← same]; exact List.set_getElem_self inside
@@ -174,7 +176,7 @@ theorem effect {HPCC SPRAY : Bool} {node : image.NodeDescriptor} {parent : event
       simp only [next]; cases token <;> cases may <;> rfl
     stored := stored, table := view, store := inv, whole := rfl, single := real.single, timers := rfl
     net := rfl, quiet := senders_kept (row_at (sentBits := sentBits) E.state)
-      (hosts_set finalStates finalIndices rfl rfl) ⟨rfl, rfl⟩ rfl ⟨rfl, rfl⟩
+      (hosts_set finalStates finalIndices rfl rfl) ⟨rfl, rfl⟩ rfl ⟨rfl, rfl, congrArg Prod.snd finalIndices⟩
     paths := (chosenKept inv).around rfl rfl rfl rfl rfl
     records := funext fun m => funext fun p => held_host E.state finalStates rfl fun _ _ => rfl }
 

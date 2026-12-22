@@ -188,7 +188,8 @@ theorem complete_counted {R} (C : Counting R) {x y : Rust} {node : image.NodeDes
       (indices x.hosts)[node.state_slot.val]? = some i ∧ y = { x with hosts := hs } ∧
       R s.stages.val stages.val ∧ index.generators_by_flow = i.index.generators_by_flow ∧
       states hs = (states x.hosts).set node.state_slot.val { s with stages := stages } ∧
-      indices hs = (indices x.hosts).set node.state_slot.val { i with index := index } := by
+      indices hs = (indices x.hosts).set node.state_slot.val { i with index := index } ∧
+      tabled hs = tabled x.hosts := by
   unfold scalar.host.TransitionState.complete_pair at run
   obtain ⟨⟨r, back⟩, borrow, run⟩ := bound run
   unfold scalar.TransitionState.host_parts_mut at borrow
@@ -219,8 +220,9 @@ theorem complete_counted {R} (C : Counting R) {x y : Rust} {node : image.NodeDes
       (indices x.hosts)[node.state_slot.val]? = some i' ∧ { x with hosts := entry (some (s, i)) } = { x with hosts := hs } ∧
       R s'.stages.val stages.val ∧ index.generators_by_flow = i'.index.generators_by_flow ∧
       states hs = (states x.hosts).set node.state_slot.val { s' with stages := stages } ∧
-      indices hs = (indices x.hosts).set node.state_slot.val { i' with index := index } :=
-    ⟨s, i, s.stages, i.index, _, at' ▸ E.state, at' ▸ E.index, rfl, C.refl _, rfl, at' ▸ E.stored _ _, at' ▸ E.indexed _ _⟩
+      indices hs = (indices x.hosts).set node.state_slot.val { i' with index := index } ∧
+      tabled hs = tabled x.hosts :=
+    ⟨s, i, s.stages, i.index, _, at' ▸ E.state, at' ▸ E.index, rfl, C.refl _, rfl, at' ▸ E.stored _ _, at' ▸ E.indexed _ _, E.formed _ _⟩
   cases o1 with
   | none => cases same run; exact plain
   | some position =>
@@ -239,6 +241,6 @@ theorem complete_counted {R} (C : Counting R) {x y : Rust} {node : image.NodeDes
     cases same run
     obtain ⟨rfl, counts, table⟩ := completes C all
     exact ⟨s, i, ⟨stages.items⟩, index, _, at' ▸ E.state, at' ▸ E.index, rfl, counts, table,
-      at' ▸ E.stored _ _, at' ▸ E.indexed _ _⟩
+      at' ▸ E.stored _ _, at' ▸ E.indexed _ _, E.formed _ _⟩
 
 end DispatchProof.HostArm

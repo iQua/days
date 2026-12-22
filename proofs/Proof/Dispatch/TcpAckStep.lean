@@ -190,9 +190,9 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
     (brought : brings a packet) (kind : packet.kind = .TcpAck header)
     (route : scalar.image_flow x.image packet.flow = ok (.Ok flow)) :
     ∃ s' g2 ps timer ready, Outcome brings sentBits x y node a packet s s' position g' g2 note ps timer ready blank out := by
-  obtain ⟨T, index, first, generator, step, ⟨hs, rs, cs, l, rfl, state, written⟩, _, _, cleared, cancels⟩ := C
-  have slots : indices hs = indices x.hosts := by
-    rw [written]
+  obtain ⟨T, index, first, generator, step, ⟨hs, rs, cs, l, rfl, state, written, form⟩, _, _, cleared, cancels⟩ := C
+  have slots : layout hs = layout x.hosts := by
+    refine Prod.ext (Eq.trans written ?_) form
     obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp index
     exact (congrArg _ eq.symm).trans (List.set_getElem_self fits)
   clear written
@@ -232,7 +232,7 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
       attempted (by exact T.whole.trans whole) (by exact hostZ) (by exact T.store) own prepare install
     obtain ⟨q, pending, seq, rfl⟩ := A.row
     have index' := A.index
-    obtain rfl : i' = i := Option.some.inj ((index'.symm.trans (congrArg (·[node.state_slot.val]?) slots)).trans index)
+    obtain rfl : i' = i := Option.some.inj ((index'.symm.trans (congrArg (·[node.state_slot.val]?) (layout_indices slots))).trans index)
     obtain rfl : position' = position := by simpa using A.first.symm.trans first
     obtain rfl : g1 = g' := by
       have at' : (s.generators.set position' g').val[position'.val]? = some g1 := A.generator
@@ -297,7 +297,8 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
     · have last : ∀ d, (Choosing w) → scalar.TransitionState.spray_decoded_data_path y d =
           scalar.TransitionState.spray_decoded_data_path w d := fun d before =>
         path_congr net before (fun rt eq => before rt (spray ▸ eq)) (by rw [spray])
-      refine ⟨fun b rt eq => T.paths.choosing b rt (spray ▸ eq), fun b d stored was => ?_⟩
+      refine ⟨fun b rt eq => T.paths.choosing b rt (spray ▸ eq), fun b d stored was => ?_,
+        (by rw [spray] : y.spray.isSome = w.spray.isSome).trans T.paths.sprays⟩
       refine (last d (T.paths.choosing b)).trans (T.paths.path b d ?_ was)
       -- A packet that is stored before and after the call is not a new one, so it is stored in `w`.
       intro gone

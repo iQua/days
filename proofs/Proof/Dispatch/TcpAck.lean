@@ -92,7 +92,8 @@ structure Credited (dctcp : Bool) (x w z : Rust) (node : image.NodeDescriptor) (
       hosts := hs, tcp_transitions := rs, tcp_sent_segments := l, superseded_timers := cs } ∧
     states hs = (states x.hosts).set node.state_slot.val
       { s with generators := s.generators.set position g', stages := stages } ∧
-    indices hs = (indices x.hosts).set node.state_slot.val { i with index := index }
+    indices hs = (indices x.hosts).set node.state_slot.val { i with index := index } ∧
+    tabled hs = tabled x.hosts
   counts : Finishes s.stages.val stages.val
   table : index.generators_by_flow = i.index.generators_by_flow
   cleared : Cleared x.tcp_sent_segments z.tcp_sent_segments packet.flow note.through
@@ -233,23 +234,25 @@ macro "ack_tail" run:ident mid:ident x:ident store:ident whole:ident node:ident 
       states hs1 = (states ($x).hosts).set ($node).state_slot.val
         { s with generators := s.generators.set position g', stages := stages } →
       indices hs1 = (indices ($x).hosts).set ($node).state_slot.val { i with index := index } →
+      tabled hs1 = tabled ($x).hosts →
       Finishes s.stages.val stages.val → index.generators_by_flow = i.index.generators_by_flow →
       Cleared w.tcp_sent_segments l ($packet).flow note.through →
       cs.val = w.superseded_timers.val ++ (note.superseded.map (cancelled ($node).id)).toList →
       Credited _ $x w { w with hosts := hs1, tcp_transitions := rs, tcp_sent_segments := l, superseded_timers := cs }
-        $node _ $packet _ s i stages index position g g' note := fun stages index _ _ _ _ state slots counts table cleared cancels =>
+        $node _ $packet _ s i stages index position g g' note := fun stages index _ _ _ _ state slots form counts table cleared cancels =>
     { taken := T
       slot := rowed
       first := L.first
       generator := L.generator
       step := step
-      state := ⟨_, _, _, _, rfl, state, slots⟩
+      state := ⟨_, _, _, _, rfl, state, slots, form⟩
       counts := counts
       table := table
       cleared := T.ledger ▸ cleared
       cancels := T.timers ▸ cancels }
+  have form : tabled hs = tabled ($x).hosts := congrArg Prod.snd slots
   have slots : indices hs = (indices ($x).hosts).set ($node).state_slot.val { i with index := i.index } := by
-    rw [slots]
+    rw [layout_indices slots]
     obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp rowed
     exact (List.set_getElem_self fits).symm.trans (congrArg _ eq)
   rw [eq] at $run:ident
@@ -257,13 +260,13 @@ macro "ack_tail" run:ident mid:ident x:ident store:ident whole:ident node:ident 
   · split at $run:ident
     · obtain ⟨l, cs, rs, cleared, cancels, after⟩ := ends $run
       exact ⟨w, _, s, i, _, _, causes, position, g, g', note,
-        done s.stages i.index state slots (.refl _) rfl cleared cancels, after, fun _ => ⟨rfl, rfl, fresh⟩⟩
+        done s.stages i.index state slots form (.refl _) rfl cleared cancels, after, fun _ => ⟨rfl, rfl, fresh⟩⟩
     · obtain ⟨⟨r4, z1, causes'⟩, complete, $run⟩ := bound $run
       cases r4 with
       | Err e => simp at $run:ident
       | Ok _ =>
       simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at $run:ident
-      obtain ⟨s1, i1, stages, index, hs1, at1, slot1, stay1, counts, table, state1, slots1⟩ :=
+      obtain ⟨s1, i1, stages, index, hs1, at1, slot1, stay1, counts, table, state1, slots1, form1⟩ :=
         complete_counted Finishes.counting (x := { w with hosts := hs }) (node0.trans $whole) complete
       subst stay1
       have at1 : (states hs)[($node).state_slot.val]? = some s1 := at1
@@ -278,7 +281,7 @@ macro "ack_tail" run:ident mid:ident x:ident store:ident whole:ident node:ident 
       rw [slots, List.set_set] at slots1
       obtain ⟨l, cs, rs, cleared, cancels, after⟩ := ends $run
       refine ⟨w, _, s, i, stages, index, causes', position, g, g', note,
-        done stages index state1 slots1 counts table cleared cancels, after, fun bare => ?_⟩
+        done stages index state1 slots1 (Eq.trans form1 form) counts table cleared cancels, after, fun bare => ?_⟩
       obtain ⟨same0, hs2, stay, same1, same2⟩ := complete_unstaged (x := { w with hosts := hs }) (node0.trans $whole)
         (fun s1 at1 => by
           have at1 : (states hs)[($node).state_slot.val]? = some s1 := at1
@@ -289,13 +292,13 @@ macro "ack_tail" run:ident mid:ident x:ident store:ident whole:ident node:ident 
       dsimp only at one two same1 same2
       rw [state1, same1, state, List.getElem?_set_self (List.getElem?_eq_some_iff.mp host).1,
         List.getElem?_set_self (List.getElem?_eq_some_iff.mp host).1] at one
-      rw [slots1, same2, slots, List.getElem?_set_self (List.getElem?_eq_some_iff.mp rowed).1,
+      rw [slots1, layout_indices same2, slots, List.getElem?_set_self (List.getElem?_eq_some_iff.mp rowed).1,
         List.getElem?_set_self (List.getElem?_eq_some_iff.mp rowed).1] at two
       exact ⟨congrArg image.HostState.stages (Option.some.inj one),
         congrArg stage_index.HostStageSlot.index (Option.some.inj two), by rw [same0]; exact fresh⟩
   · obtain ⟨l, cs, rs, cleared, cancels, after⟩ := ends $run
     exact ⟨w, _, s, i, _, _, causes, position, g, g', note,
-        done s.stages i.index state slots (.refl _) rfl cleared cancels, after, fun _ => ⟨rfl, rfl, fresh⟩⟩))
+        done s.stages i.index state slots form (.refl _) rfl cleared cancels, after, fun _ => ⟨rfl, rfl, fresh⟩⟩))
 
 
 -- A wrong argument of the sender's step is then a mismatch, and not a long search.
