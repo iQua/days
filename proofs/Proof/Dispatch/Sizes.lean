@@ -213,6 +213,11 @@ private theorem count {node : event.NodeId} {g : image.FlowGeneratorState} {size
     | exact plus ((Completion.same ‹lift (U64.checked_add g.bytes_emitted size) = ok _›).trans
         (present ‹_› ‹_›))
 
+/-- Only the trace copies the state of the sender. -/
+private theorem untraced {S T : Type} {full : Bool} {s : S} {some' none' : T} {x : S × T}
+    (run : (if full then ok (s, some') else ok (s, none')) = ok x) : x.1 = s := by
+  split at run <;> (cases Completion.same run; rfl)
+
 /-- Both paced sources count the packet that left and then look for the next. -/
 local macro "ticked" : tactic => `(tactic| (
   unwind
@@ -228,7 +233,11 @@ local macro "ticked" : tactic => `(tactic| (
          rw [sent] at next
          refine ⟨?_, _, ‹_›, ?_⟩
          rotate_left
-         · exact next
+         · first
+             | exact next
+             | (have same := untraced ‹(if _ then ok (_, _) else ok (_, _)) = ok _›
+                rw [← same]
+                exact next)
          exact status ‹_› ‹_› (by intro h; cases h))))
 
 /-- **A packet of a rate source** follows the one that just left. -/
