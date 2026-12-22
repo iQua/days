@@ -228,7 +228,7 @@ nine handler bodies for a run without HPCC, spraying and Swift
   timeout keeps the fixed parts of the sender and the counters of every sender
   of the host (`any_spares`, [PairSpares.lean](PairSpares.lean); selective
   repeat is in [SelectiveSpares.lean](SelectiveSpares.lean)). `timeouts_lawful` gives what F1 to F5 ask of the four arms.
-  `host_timeouts` ([TcpTimeoutArm.lean](TcpTimeoutArm.lean)) covers RoCE and
+  `host_timeouts` ([TcpTimeoutArm.lean](TcpTimeoutArm.lean)) covers RoCE, HPCC and
   TCP timers in one run, stale or due, through the same dispatcher. A due TCP
   timer sends the oldest unacknowledged segment again, puts it into the host's
   queue at its place, arms the timer and wakes an idle transmitter.
@@ -243,10 +243,13 @@ nine handler bodies for a run without HPCC, spraying and Swift
   `Assembly.retransmission` ([TimeoutOpen.lean](TimeoutOpen.lean)) is this arm in the
   form of `Open.timeout`. `Timing` lists what it still needs.
   It is proved for the runs of `First` ([Accepted.lean](Accepted.lean)): no HPCC,
-  no spraying and no Swift. In such a run the hosts are in one table (`HostStore::Table`).
+  no spraying and no Swift. `flat_retransmission` is the same arm for the runs of
+  `Flat` ([Flat.lean](Flat.lean)), which may have HPCC. It asks that a run with HPCC
+  has no selective records (`apart`; `validate_hpcc_state` refuses such an image), and
+  that each timer token is loaded at the start (`Loaded`). In such a run the hosts are in one table (`HostStore::Table`).
   This is a fact of the run (`Still.form`): each write of a host keeps the form of
   the store together with the stage indices (`layout`).
-  **Open:** TCP timers in runs with spraying, HPCC or Swift.
+  **Open:** TCP timers in runs with spraying or Swift.
 
 ## Hypotheses and remaining boundaries
 
@@ -1198,16 +1201,19 @@ nine handler bodies for a run without HPCC, spraying and Swift
      node id is a position in the table. Both are facts about the accepted
      image.
 
-   **The arm `host_pacing_timer`, in runs without HPCC, Swift and
+   **The arm `host_pacing_timer`, in runs without Swift and
    spraying.** [Paces.lean](Paces.lean) proves `Arm` (`pacing_arm`) for the shipped
    `dispatch_host_pacing_timer`. The handler reads the packet of the timer
    (`paced`), and the policy `Paces` names the shipped step for each packet:
 
-   - *A RoCE token* is the tick of a queue pair. Go-back-N, selective repeat,
+   - *A RoCE or an HPCC token* is the tick of a queue pair. Go-back-N, selective repeat,
      HPCC and Swift have one function for it, `host_pair_timer`.
-     `pair_turn` ([PairTurn.lean](PairTurn.lean)) is its proof for Go-back-N and selective
-     repeat. `PairTicks` states what the pair does: at most one new packet,
-     its next tick, and its retransmission timer.
+     `pair_turn` ([PairTurn.lean](PairTurn.lean)) is its proof for the first three.
+     `PairTicks` states what the pair does: at most one new packet,
+     its next tick, and its retransmission timer. The sender of the pair says
+     which step it is (`transportOf`), because the step of another protocol
+     returns an error (`spoken`). What the HPCC step keeps, and the size of
+     its packet, is in [HpccTick.lean](HpccTick.lean).
    - *A data packet* is the tick of the rate or DCQCN source that owns the
      flow (`tick_owned`, [TickOwner.lean](TickOwner.lean)). The packet joins the queue of
      the host, and the source makes its next packet if it has one
@@ -1234,6 +1240,8 @@ nine handler bodies for a run without HPCC, spraying and Swift
    run began. Besides `Routes`, `InRun`, `Listed` and the premises that the
    arrival has (`tabled`, `filled`, `nodes`, `small`), the arm takes:
 
+   - `unmixed`: a run with HPCC has no selective records. The validator refuses
+     such an image (`validate_hpcc_state`).
    - `sized`: `fits` holds where `Edges.Fits` does.
    - `single` (`Edges.Single`): no two senders of the image have the same flow.
    - `timers` (`EmptyTimers`): the sender of a compute stage of the image has
@@ -1413,7 +1421,8 @@ nine handler bodies for a run without HPCC, spraying and Swift
    holds for the runs without HPCC, `switch_remote_arrival` for those without
    HPCC and spraying, and `host_packet_arrival`, `host_retransmission_timeout`,
    `host_remote_arrival` and `host_pacing_timer` hold for the runs of
-   `First`. `Open` has the
+   `First`. `flat_retransmission` and `flat_pacing` prove the two timer arms also
+   for runs with HPCC. `Open` has the
    premises that the arms still have. `Remote`
    ([RemoteOpen.lean](RemoteOpen.lean)) has those of the remote arrival at a
    host. What remains besides them:
