@@ -4,8 +4,9 @@
 return of the extracted Scalar driver has a canonical execution through
 the requested cut, under the contracts below. The public statement
 [ExecutionSpec.lean](ExecutionSpec.lean) covers the callback batches
-and the ordered pending suffix. The production binding of all nine
-handler bodies remains open.
+and the ordered pending suffix. [Complete.lean](Complete.lean) binds all
+nine handler bodies for a run without HPCC, spraying and Swift
+(`first_run`). `Owed` lists what this theorem still takes as a premise.
 
 ## What the proof constructs
 
@@ -1252,11 +1253,6 @@ handler bodies remains open.
    [SwitchReadyArm.lean](SwitchReadyArm.lean) has the part of the proof that
    does not depend on the discipline (`ready_handles`). Another way to serve
    the queue owes only `Took`, `Starts` and `Frames`.
-   The order of a queue is defined in [SwitchOrder.lean](SwitchOrder.lean).
-   [SwitchOrdered.lean](SwitchOrdered.lean) proves that a join, a start and a
-   completion keep it, and that the first packet that may leave is the choice of
-   `SpSpec.select` or `WfqSpec.winner` (`InOrder.served`). **Not yet used:** the
-   invariant of the arms does not contain the order.
 
    **Ports with credits.** `ported_arm`
    ([SwitchSelect.lean](SwitchSelect.lean)) is the same theorem for every
@@ -1342,6 +1338,27 @@ handler bodies remains open.
      `UnsoundReorderingCounterexampleShape` shows that the key order at
      an LP is needed. [EagerStart.lean](EagerStart.lean) shows that a port
      which chooses early changes the result.
+
+   **The first complete theorem.** `first_run` ([Complete.lean](Complete.lean)) is
+   about one run of the shipped driver for an accepted image, from the state that
+   `new` returned to the return of the loop. It gives the initial state of the
+   model, the `Execution` with the bodies of the nine arms, and `Lawful` for them, so
+   F1 to F5 hold for this run. It covers all transports except HPCC and
+   Swift, the five disciplines, PFC, credits and the stages of a collective. Its
+   premises are:
+   - *The validator:* `Approved` (with `Passed`), `Linking`, `Staging`, the walks of the
+     routes (`Walks`) and their use (`Used`). Some parts of the validator
+     are extracted, and the entries above name the parts that are not.
+   - *The limits:* no Swift, HPCC or spraying, and no stage with a TCP sender
+     (`tcpless`).
+   - *The driver and the contracts:* `Driven`, `Startup`, the calls of the loop, and `StorageOK`.
+   - *What the arms still owe* (`Owed`): no host has a stage when a packet
+     arrives (`unstaged`), Go-back-N feedback reaches a pair without a selective
+     record (`bare`), each packet that a remote arrival (`sized`) or a pacing timer
+     (`paced`) makes meets the channel check, and a new stage notice belongs
+     to a stage of a collective (`noticed`).
+
+   No theorem says yet that a concrete image meets all premises together.
 
    **The nine arms of one run**, in [Assembly.lean](Assembly.lean). `assembled`
    takes what each arm proves (`Proves`) and gives the `Execution` of the
