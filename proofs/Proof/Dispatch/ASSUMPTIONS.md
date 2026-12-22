@@ -1136,9 +1136,6 @@ nine handler bodies for a run without HPCC, spraying and Swift
      TCP segment.
    - `EmptyTimers` (a part of `Starting`): the sender of a compute stage of the
      image has packets of 0 bytes. `validate_compute_stage` checks it.
-   - `TcpHeard`, for TCP data: in each reached state the table of the
-     receivers finds a TCP receiver by its flow. This is a fact about the run,
-     not yet proved.
    - `roce_data_spec` needs a valid receiver before the call
      (`validReceiverState`). The run does not supply this yet.
 
@@ -1396,8 +1393,7 @@ nine handler bodies for a run without HPCC, spraying and Swift
      (`tcpless`).
    - *The driver and the contracts:* `Driven`, `Startup`, the calls of the loop, and `StorageOK`.
    - *What the arms still owe* (`Owed`): no host that a TCP packet reaches has a
-     stage (`unstaged`), and the receiver table finds the receiver of a TCP packet
-     (`heard`).
+     stage (`unstaged`).
 
    No theorem says yet that a concrete image meets all premises together.
 

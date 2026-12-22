@@ -203,7 +203,7 @@ theorem received {S S' : Bool}
   obtain ⟨c, ms, last, follows, K, begins, R, H, W⟩ := stage_followed (s := s') (i := i') (causes := causes) F.whole F.store own
     host1 slot1 ⟨keys keyed_none, sound0.finds, sound0.sole, sound0.plain⟩ (stage_releases act)
   have starts : Starts x1 shown n a s' i' c ms last mid children :=
-    ⟨⟨K.rests, K.counted, K.fixed, K.planned, K.unreleased, K.table, K.indexed, K.timers⟩, begins, R, H, follows.begets ⟨keys keyed_none, sound0.finds, sound0.sole, sound0.plain⟩, W⟩
+    ⟨⟨K.rests, K.counted, K.fixed, K.planned, K.unreleased, K.table, K.indexed, K.timers, K.heard⟩, begins, R, H, follows.begets ⟨keys keyed_none, sound0.finds, sound0.sole, sound0.plain⟩, W⟩
   have stays : ∀ r ∈ out.map (·.1), packets shown r.id.val = packets x1 r.id.val := by
     intro r is
     refine H.kept _ fun q inside eq => ?_
@@ -224,7 +224,7 @@ theorem received {S S' : Bool}
   refine receiving (SPRAY := SPRAY) (mark := some i') listed returns run owned sync wf live mem owner shape role ran F stays sends
     target (own ▸ here) (by rw [row']; exact ⟨hears'.1, hears'.2, hears'.3, hears'.4, hears'.5⟩) (by rw [row']; exact pfc)
     (fun r is => by rw [row']; exact ⟨(made' r is).1, (made' r is).2, (made' r is).3, (made' r is).4, (made' r is).5⟩) fitting echo finds
-    (fun _ joins old v is => by
+    ⟨fun _ joins old v is => by
       have now : some index.stage_views = some v := by
         rw [← is]
         exact (congrArg (·.map fun i : stage_index.HostStageSlot => i.index.stage_views)
@@ -233,7 +233,10 @@ theorem received {S S' : Bool}
       have := counted_indexed counts (old i.index.stage_views (by simp only [othersOf, row, slot, Option.map_some]))
       change Viewed joins s'.generators.val.length s'.stages.val index.stage_views
       rw [gens', plans]
-      exact this)
+      exact this,
+    (congrArg (·.map fun i : stage_index.HostStageSlot => i.index.receivers_by_flow)
+      (List.getElem?_set_self (List.getElem?_eq_some_iff.mp slot).1 : (reindexed x.hosts n.state_slot.val (some i'))[n.state_slot.val]? = some i')).trans
+      (by simp only [othersOf, row, slot, Option.map_some]; exact congrArg some (counted_heard counts))⟩
     fun rows batch wires rings renewed minted sound echo' records plan => ?_
   exact staging (SPRAY := SPRAY) (reply := out.map (·.1)) (ops := wakes a out) (echoes := echoes) (rows := rows)
     (req := none) (timer := none) owned ids distinct listed begin' sized run given buf held rest' sync wf live mem owner shape role
