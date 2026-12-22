@@ -31,6 +31,7 @@ structure EndStarts (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a
     t.next_sequence.val ≠ 0 → c.senders.val[p]? = some g
   /-- With spraying each segment gets its path. -/
   row : Rewritten x y node.state_slot.val (c.host s q last) { i with index := c.index } (drawing SPRAY (ms.flatMap Begun.burst))
+    (ms.flatMap Begun.burst)
   queue : c.port.queue = line a.key.time_ns (TcpBurst.portOf (sends s) x s).queue (ms.flatMap Begun.burst)
   port : c.port = TcpBurst.portOf (sends s) y (c.host s q last)
   holds : Holds' x y a (ms.flatMap Begun.made)

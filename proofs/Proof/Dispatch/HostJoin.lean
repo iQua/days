@@ -475,8 +475,33 @@ theorem keyed {a : Raw} : ∀ (rows : List Recorded) (start : Nat), Keys a start
     · obtain ⟨node, low, less⟩ := keyed rs _ keys.2 row mem
       exact ⟨node, by omega, less⟩
 
+/-- The records of packets that a host injects, in the model. -/
+theorem notes_sourced {classify : Trace.Classify} : ∀ ds : List RustTime.image.PacketDescriptor,
+    Ledger.notes classify (ds.map .sourced) =
+      { summary := injected (ds.map (Trace.descriptor classify)), packets := ds.map (Trace.descriptor classify) }
+  | [] => rfl
+  | d :: ds => by
+    have := notes_sourced (classify := classify) ds
+    unfold Ledger.notes at this ⊢
+    rw [List.map_cons, List.foldr_cons, this]; rfl
+
+/-- **The descriptors that the call records are those of the model.** `ds` are the packets that
+    join, and the run fixed their identities. An event without a CE bit gives none to them. -/
+theorem sourced_same {image : SimulationImage (family (Role Kept))} {identity : Nat → Option Facts}
+    (listed : Listed image identity) {j : Join} {a : Raw} {marks : List Nat} {ds : List RustTime.image.PacketDescriptor}
+    (ids : ds.map (·.id.val) = j.own a ++ j.fresh)
+    (each : ∀ d ∈ ds, identity d.id.val = some (factsOf d) ∧ d.ecn_marked = false ∧ d.id.val ∉ marks) :
+    ds.map (Trace.descriptor kindOf) = j.sourced image a false marks := by
+  unfold Join.sourced
+  rw [← ids, List.map_map]
+  refine List.map_congr_left fun d inside => ?_
+  obtain ⟨known, plain, away⟩ := each d inside
+  have bit : j.bit a false marks d.id.val = false := by simp [Join.bit, away]
+  simp only [Function.comp, recordOf, bit, listed.packet known, Trace.descriptor, PacketIdentity.toDescriptor, plain, factsOf]
+
 /-- **From `Seats` to D1g's interface**, for the body `Queues`. A protocol adds its own
-    step `does`, what its packets are, and what it adds to the run's record. -/
+    step `does`, what its packets are, and what it adds to the run's record. `books` says that
+    the call records the packets that join, with their CE bits. -/
 theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept)}
     {good : SwitchArm.Kept → Prop} {marks : Mark} {course : Course} {reached : Reached Kept}
     {h : model.TransitionHandler} {a : Raw} {children blank : Children} {last : U64} {rows : List Recorded}
@@ -544,7 +569,9 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
       (∀ row ∈ rows, marks row.event = row.marked) → (hostStorage sentBits).timers y = req.toList →
       Stores image (reads SPRAY net fits payloads) x y before ⟨id, .host, place⟩ (project marks a) r →
       Moves image (counters payloads) course before ⟨id, .host, place⟩ (project marks a) r →
-      reached y (materializeScalarResult image ⟨id, .host, place⟩ (project marks a) r before)) :
+      reached y (materializeScalarResult image ⟨id, .host, place⟩ (project marks a) r before))
+    (books : recording (handler h) = true → ∃ ds : List RustTime.image.PacketDescriptor, Completion.Wrote (ds.map .sourced) x y ∧
+      ds.map (Trace.descriptor kindOf) = plan.join.sourced image a (marks a) ((before.localState ⟨id, .host, place⟩).marked)) :
     ∃ seq rows req r, Shown buf image (Queues image plans) marks before x y ⟨id, .host, place⟩ h a children
       seq rows req r := by
   obtain ⟨_, range, real, fine, sound, on, ticking, issued, lining, _⟩ := sync.valid
@@ -634,7 +661,11 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
       simp only [Reads.bit, k]
       change (packets y row.event.payload.val).any _ = false
       rw [stored, Option.any_some, bit, echo]; simp
-  refine ⟨seq, rows, none, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_⟩⟩
+  refine ⟨seq, rows, none, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun on sees => ?_⟩⟩
+  rotate_right
+  · obtain ⟨ds, wrote, same⟩ := books on
+    refine Ledger.Booked.after (.of ?_) wrote wf sees
+    rw [notes_sourced, same]; rfl
   · rw [held]
     change y.superseded_timers.val = x.superseded_timers.val ++ []
     rw [timers, List.append_nil]

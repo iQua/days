@@ -154,7 +154,7 @@ theorem told {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
   have K : Keeps' s.roce_selective (boardOf x s i noCauses) (boardOf z s1 i1 causes) :=
     (inbound_keeps (b := boardOf x s i noCauses) counts').2.2.port _ _
   have R1 : Rewritten x z node.state_slot.val s1 i1 :=
-    ⟨by rw [gens, payload, seq] at own; exact own, slots, form, ⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    ⟨by rw [gens, payload, seq] at own; exact own, slots, form, ⟨rfl, rfl⟩, .silent rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   have supplied1 : Supplied z node.id s1 i1 causes := start.moved R1.moved store1 rfl K (keys keyed_none) start.sorted start.older
   obtain ⟨host1, slot1⟩ := R1.here host slot
   obtain ⟨c, ms, q, last, S⟩ := stages_started supplied1 owner host1 slot1 (stage_releases run5)

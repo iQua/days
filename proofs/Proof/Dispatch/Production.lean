@@ -83,17 +83,18 @@ theorem assemble (binding : Binding c d image body v)
     (memory : ∀ visit ∈ log, StorageOK c visit)
     (start : Represents c image q before) (sync : Synced image v x before) :
     ∃ frames after, Loop c image body d.cut q before frames last after ∧
-      log.map (Visit.view c) = frames.map Frame.observation ∧ Synced image v final after := by
+      log.map (Visit.view c) = frames.map Frame.observation ∧ Synced image v final after ∧
+      ((∀ h, recording (handler h) = true) → v.sees x before → v.sees final after) := by
   induction calls generalizing before with
   | done guard =>
     rw [binding.stop] at guard
-    exact ⟨[], before, .stop guard, rfl, sync⟩
+    exact ⟨[], before, .stop guard, rfl, sync, fun _ sees => sees⟩
   | @step q x y old ts a popped n h shown children y' next requests mid out rest last final
       guard pop select invoke observe take retire insert tail ih =>
     rw [binding.stop] at guard
     have storage := memory _ List.mem_cons_self
     obtain ⟨_, live, _⟩ := selected c start.model start.size guard pop
-    obtain ⟨b, f, call, output, timers, valid⟩ :=
+    obtain ⟨b, f, call, output, timers, valid, booked⟩ :=
       bind_handler binding.protocol binding.slots binding.nodes binding.handlers sync start.machine
         live select invoke take
     have removed := retire.one timers
@@ -103,9 +104,9 @@ theorem assemble (binding : Binding c d image body v)
         publication_space start guard pop call effects removed (by rw [output]; exact storage.fits)⟩
     rw [← output] at insert
     have after := (iteration binding.protocol.laws start tick removed insert).2
-    obtain ⟨frames, finish, suffix, callbacks, related⟩ :=
+    obtain ⟨frames, finish, suffix, callbacks, related, later⟩ :=
       ih (fun visit mem => memory visit (List.mem_cons_of_mem _ mem)) after valid
-    refine ⟨f :: frames, finish, .next tick removed insert suffix, ?_, related⟩
+    refine ⟨f :: frames, finish, .next tick removed insert suffix, ?_, related, fun all sees => later all (booked (all h) sees)⟩
     rw [List.map_cons, List.map_cons, callbacks]
     simp only [Visit.view, Frame.observation, call.parent, ← output, call.output.1]
 
@@ -125,6 +126,9 @@ structure Execution (c : Containers H M A) (d : Driver A X Y) (image : Simulatio
   serial : Run image (graph body) d.cut before frames after
   pending : Represents c image last after
   synced : Synced image v final after
+  /-- If each handler is known to record what its event records, the run has recorded what the
+      model has. -/
+  sees : (∀ h, recording (handler h) = true) → v.sees x before → v.sees final after
 
 def LiveStorage (c : Containers H M A) (d : Driver A X Y) (q : Queue H M)
     (x : X) (y : Y) (last : Queue H M) (final : X) : Prop :=
@@ -137,10 +141,10 @@ theorem execute_run (binding : Binding c d image body v)
     (ran : execute c d q x y = ok (.Ok (), last, final)) :
     ∃ log frames after, Execution c d image body v q before x y last final log frames after := by
   obtain ⟨log, calls⟩ := recover c d ran
-  obtain ⟨frames, after, loop, same, related⟩ :=
+  obtain ⟨frames, after, loop, same, related, sees⟩ :=
     assemble binding calls (memory _ calls) start sync
   obtain ⟨serial, pending⟩ := run binding.protocol.laws start loop
-  exact ⟨log, frames, after, start, binding.protocol, calls, calls.observed, same, loop, serial, pending, related⟩
+  exact ⟨log, frames, after, start, binding.protocol, calls, calls.observed, same, loop, serial, pending, related, sees⟩
 
 /-- The extracted loader returned this queue for the initial events of the image. -/
 structure Startup (c : Containers H M A) (image : SimulationImage S) (q : Queue H M) where

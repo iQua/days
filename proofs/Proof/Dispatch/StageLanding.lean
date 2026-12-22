@@ -49,7 +49,7 @@ structure HostMoved (x y : Rust) (slot : Nat) (s' : image.HostState) (i' : stage
     y.switch_queue_bytes = x.switch_queue_bytes ∧ y.switch_pfc_orders = x.switch_pfc_orders ∧
     y.has_selective_roce = x.has_selective_roce
 
-theorem Rewritten.moved {x y : Rust} {slot : Nat} {s' i' lot} (R : Rewritten x y slot s' i' lot) : HostMoved x y slot s' i' :=
+theorem Rewritten.moved {x y : Rust} {slot : Nat} {s' i' lot joins} (R : Rewritten x y slot s' i' lot joins) : HostMoved x y slot s' i' :=
   ⟨R.hosts, R.slots, R.form, by obtain ⟨a, b, c, d, e, _, g⟩ := R.others; exact ⟨a, b, c, d, e, g⟩⟩
 
 theorem HostMoved.trans {x y z : Rust} {slot : Nat} {s s' : image.HostState} {i i' : stage_index.HostStageSlot}
@@ -108,7 +108,7 @@ theorem Entered'.perm {m m' : StoreSpec.Map (StoreSpec.Entry image.PacketDescrip
     state before the starts. Before them the arrival queued the packets `ps`. -/
 theorem landed {x x1 y : Rust} {m : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)} {slot : Nat} {a : Raw} {node : event.NodeId} {s s1 : image.HostState}
     {i1 : stage_index.HostStageSlot} {b c : Board} {ms : List Begun} {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global}
-    {last : U64} {ps rs lot : List image.PacketDescriptor}
+    {last : U64} {ps rs lot joins : List image.PacketDescriptor}
     (host : (states x.hosts)[slot]? = some s) (whole : x.local_node = none)
     (R1 : HostMoved x x1 slot s1 i1) (calm : s1.in_service = s.in_service ∧ s1.departed_packets = s.departed_packets)
     (grows : s.next_payload_seq.val ≤ s1.next_payload_seq.val) (flows : sends s1 = sends s)
@@ -121,7 +121,7 @@ theorem landed {x x1 y : Rust} {m : StoreSpec.Map (StoreSpec.Entry image.PacketD
       x1.tcp_sent_segments.entries.filter (keep ·.1) = x.tcp_sent_segments.entries.filter (keep ·.1))
     (senders : b.senders = s1.generators) (port : b.port = TcpBurst.portOf (sends s1) x1 s1)
     (all : c.port.queue = line a.key.time_ns b.port.queue (ms.flatMap Begun.burst)) (begins : AllBegin x.image node a.key.time_ns b.senders.val s1.next_payload_seq ms c.next)
-    (R2 : Rewritten x1 y slot (c.host s1 q last) { i1 with index := c.index } lot)
+    (R2 : Rewritten x1 y slot (c.host s1 q last) { i1 with index := c.index } lot joins)
     (port2 : c.port = TcpBurst.portOf (sends s1) y (c.host s1 q last))
     (H2 : Holds' x1 y a (ms.flatMap Begun.made)) (N : TcpBurst.Notes s1.generators.val x1.tcp_sent_segments y.tcp_sent_segments) :
     Landed x y slot a s (c.host s1 q last) (ps ++ ms.flatMap Begun.burst) (ms.filterMap Begun.packet) (some { i1 with index := c.index }) rs := by

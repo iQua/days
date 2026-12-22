@@ -125,7 +125,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
     {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
-    (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
+    (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup) (listed : Listed image fix.identity)
     (nodes : net.nodes.val.length = image.nodes.length)
     (tcp : ∀ {x y s n a old out}, reached x s →
       IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) s.pending →
@@ -242,6 +242,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
     grows (by rw [news]; exact M.distinct) ?counted (by rw [M.join]) ?brought ?own ?again ?starts ?heads ?home ?onward (run.booked there) (run.carried there)
     empty batch wires (by rw [here]; exact M.does) M.wake M.rest M.waiting timers still drawn.adds (fun p now => (drawn.noted p now).imp_right fun inside => ?noted) M.renewed M.flag M.form (.logs still one.single stateAt M.logs) ?shows ?fit ?laters
     ?queued ?records stays
+    fun _ => ⟨ps, M.books, ?books⟩
   case apart =>
     refine ⟨fun p old => .inl ?_, fun p f old at' gone => .inl ⟨f, ?_, gone⟩⟩
     · rw [news] at old
@@ -315,6 +316,17 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
     refine ⟨⟨_, at', ?_⟩, ?_⟩
     · simp [Facts.travels, factsOf, (M.data q isNew).2.1, PacketKind.deliveryLane]
     · exact drawn.chosen netY isNew List.not_mem_nil at'
+  case books =>
+    rw [silent]
+    refine sourced_same listed (by rw [M.join]; simp [Join.own]) fun q isNew => ?_
+    refine ⟨run.made there called _ _ (stored q isNew) (unissued q isNew)
+      (sized _ (Segments.fits still one.single stateAt M.logs q isNew)), (M.data q isNew).1, fun marked => ?_⟩
+    obtain ⟨l, r, _⟩ := M.numbered q isNew
+    rw [lengths] at l r
+    have := sync.valid.2.2.2.2.2.2.2.1.held _ mem _ ((sync.valid.2.2.2.2.1.marks _ mem).2 _ marked).1 _ mem
+      ((owner.trans (congrArg (·.val) own).symm).trans l.symm)
+    rw [here] at this
+    exact absurd this (Nat.not_lt.mpr r)
   case records =>
     intro m _ p
     left
@@ -430,7 +442,7 @@ theorem host_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     obtain ⟨e, stored, token⟩ := tokens there live.1 due on
     obtain ⟨z, same, ran⟩ := dispatched real stored token (run.still there).plain (fun hpcc => (run.still there).flag.trans (apart hpcc)) ran
     exact ⟨blank, z, empty, ⟨e, stored, by rcases token with kind | ⟨_, kind⟩ <;> simp [kind, kindOf, Deferred]⟩, same, ran⟩
-  · refine tcp_timeouts owned ids oracle distinct nodes (fun {x _ _ _ a _ _} there _ _ real ran => ?_) sprayer tabled one small filled
+  · refine tcp_timeouts owned ids oracle distinct listed nodes (fun {x _ _ _ a _ _} there _ _ real ran => ?_) sprayer tabled one small filled
       starts sized (run.only fun off call => .inr ⟨off, call⟩) (buf.only _) held rest'
     obtain ⟨off, ran⟩ := Driver.only_ran ran
     obtain ⟨blank, empty, ran⟩ := routes ran

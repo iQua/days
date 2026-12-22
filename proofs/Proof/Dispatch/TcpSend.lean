@@ -175,7 +175,7 @@ theorem segment {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {now :
     ∃ v sprayer w, scalar.TransitionState.insert_packet x packet (some now) = ok (.Ok (), v) ∧
       DrawsAll v { v with spray := sprayer } (drawing SPRAY [packet]) ∧
       scalar.host.TransitionState.enqueue_source_packet { v with spray := sprayer } node packet now = ok (.Ok (), w) ∧
-      Recorded w y := by
+      Recorded w y ∧ Completion.Wrote [.sourced packet] w y := by
   change scalar.TransitionState.Insts.Days_executorScalarTcpSegmentSink.send SPRAY x node now packet =
     _ at run
   unfold scalar.TransitionState.Insts.Days_executorScalarTcpSegmentSink.send at run
@@ -194,7 +194,7 @@ theorem segment {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {now :
     simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
   | Ok u =>
   simp only [uncurry, bind_ok] at run
-  exact ⟨v, sprayer, w, enter, injects, wait, recorded run⟩
+  exact ⟨v, sprayer, w, enter, injects, wait, recorded run, sourced_wrote run⟩
 
 /-- The planned segments leave one after the other. -/
 def Leave (SPRAY : Bool) (node : image.NodeDescriptor) (now : U64) : Rust → List image.PacketDescriptor → Rust → Prop
@@ -385,7 +385,7 @@ theorem left {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} :
   | cons p ps more =>
     intro x y t h whole table hostAt inv run
     obtain ⟨z, send, rest⟩ := run
-    obtain ⟨v, sprayer, w, enter, injects, wait, kept⟩ := segment send
+    obtain ⟨v, sprayer, w, enter, injects, wait, kept, _⟩ := segment send
     obtain ⟨absent, ⟨packets, rfl⟩, inv', after⟩ := entered inv enter
     obtain ⟨h0, q, at0, order, states, moved, set⟩ :=
       enqueued (x := { x with packets := packets, spray := sprayer }) whole table (reads_of inv') wait

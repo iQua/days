@@ -241,6 +241,7 @@ structure StageTicked (SPRAY message : Bool) (x y z : Rust) (node : image.NodeDe
   notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments
   /-- With spraying each segment gets its path. -/
   row : Rewritten x y node.state_slot.val (c.host s q last) { i with index := c.index } (drawing SPRAY (ms.flatMap Begun.burst))
+    (ms.flatMap Begun.burst)
   /-- The sending side after the call, and what joined it. -/
   port : c.port = TcpBurst.portOf (TcpTimeout.sends s) y (c.host s q last)
   queued : c.port.queue = line a.key.time_ns (TcpBurst.portOf (TcpTimeout.sends s) x s).queue (ms.flatMap Begun.burst)
@@ -285,7 +286,7 @@ theorem stage_ticked {SPRAY message : Bool} {x y : Rust} {node : image.NodeDescr
     obtain ⟨hs, rfl, R⟩ := E.row
     let s1 : image.HostState := { s with generators := s.generators.set position g', stages := keptStages stages }
     let z : Rust := { x with hosts := hs, packets := ps }
-    have R1 : Rewritten x z node.state_slot.val s1 { i with index := index } := ⟨R.hosts, R.slots, R.form, ⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    have R1 : Rewritten x z node.state_slot.val s1 { i with index := index } := ⟨R.hosts, R.slots, R.form, ⟨rfl, rfl⟩, .silent rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
     obtain ⟨host1, slot1⟩ := R1.here host slot
     have K := K (TcpBurst.portOf (TcpTimeout.sends s1) z s1)
     have supplied1 : Supplied z node.id s1 { i with index := index } causes :=
@@ -618,7 +619,9 @@ theorem stage_turn (T : StageTicked SPRAY message x y z node a flow s i op c ms 
         exact (numbered q inside).1
       paths := drawn.adds
       noted := drawn.noted
-      chosen := fun p mem => ?chosen }
+      chosen := fun p mem => ?chosen
+      booked := T.row.books
+      fresh := fun d is => ⟨_, (entered.fresh d (List.mem_append_left _ is)).2⟩ }
   case chosen =>
     obtain ⟨q, inside, rfl⟩ := List.mem_map.mp mem
     exact drawn.chosen o2 inside (by simp) (entered.fresh q (List.mem_append_left _ inside)).2

@@ -20,6 +20,16 @@ structure View (S : StateFamily) (X : Type) where
   arena : X → StateArena S
   cursor : X → NodeId → Nat
   valid : X → MachineState S → Prop
+  /-- The state has recorded what the model has: the counters of the summary and, in Full
+      observation, the packets, the arrivals and the departures. -/
+  sees : X → MachineState S → Prop := fun _ _ => True
+
+/-- **The events for which the records of the engine are proved to be those of the model.** One
+    line is added for each event whose handler is done. The statements about the records of a
+    whole run hold for a table that is true everywhere. -/
+def recording : NodeKind × EventKind → Bool
+  | (.host, .pacingTimer) | (.host, .retransmissionTimeout) => true
+  | _ => false
 
 structure Synced (image : SimulationImage S) (v : View S X) (x : X) (s : MachineState S) : Prop where
   arena : Agrees image (v.arena x) s
@@ -69,6 +79,8 @@ structure Publication (image : SimulationImage S) (body : Body S)
   cursor : v.cursor next = fun id =>
     if id = n.id then seq.val + rows.length else v.cursor x id
   valid : v.valid next (materializeScalarResult image n (project marks a) r before)
+  books : recording (handler h) = true → v.sees x before →
+    v.sees next (materializeScalarResult image n (project marks a) r before)
 
 /-- The remaining binding at the Rust transition-state boundary.
     Selection, slot access, the queue and observer are outside it. -/
@@ -104,7 +116,8 @@ theorem bind_handler (protocol : Protocol image body) (owned : ExactStateOwnersh
     (taken : d.ops.take_timers_into shown previous = ok (next, timers)) :
     ∃ b f, Called image body marks before a b f ∧
       b.output.val = children.val ∧ timers.val = b.request.toList ∧
-      Synced image v next (commit image before b f) := by
+      Synced image v next (commit image before b f) ∧
+      (recording (handler h) = true → v.sees x before → v.sees next (commit image before b f)) := by
   obtain ⟨mem, id, _, branch⟩ := dispatch_target selected
   have declared : descriptor n ∈ image.nodes := nodes ▸ List.mem_map.mpr ⟨n, mem, rfl⟩
   obtain ⟨slot, call, read⟩ := sync.arena.read n declared
@@ -123,7 +136,7 @@ theorem bind_handler (protocol : Protocol image body) (owned : ExactStateOwnersh
   change out.val = blank.val ++ rows.map Recorded.event at output
   have empty : blank.val = [] := ret.empty
   refine ⟨b, f, called, ?_,
-    pub.requests, ?_, ?_, ?_⟩
+    pub.requests, ⟨?_, ?_, ?_⟩, ?_⟩
   · change out.val = _
     rw [output, empty, List.nil_append, pub.batch]
   · rw [pub.write]
@@ -132,5 +145,7 @@ theorem bind_handler (protocol : Protocol image body) (owned : ExactStateOwnersh
     rfl
   · rw [committed called]
     exact pub.valid
+  · rw [committed called]
+    exact pub.books
 
 end DispatchProof
