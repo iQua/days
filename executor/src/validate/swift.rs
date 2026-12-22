@@ -254,10 +254,7 @@ pub fn validate_sender_timers(
     let Some(token) = resident_token else {
         return Err(Invalid("names a missing pacing timer token"));
     };
-    if token.flow != generator.flow
-        || !matches!(token.kind, PacketKind::SwiftPacingTimer)
-        || token.size_bytes != 0
-        || token.ecn_marked
+    if !super::senders::timer_token(generator, token)
         || generator.next_emission.payload != sender.pacing_timer_payload
     {
         return Err(Invalid("pacing timer token is inconsistent"));

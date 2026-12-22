@@ -5,9 +5,9 @@ use std::path::PathBuf;
 
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, ChunkGranularity, CpuConfig, FlowGeneratorKind, ObservationMode, RunResult,
-    SimulationImage, run_cpu, run_cpu_with_observations, run_scalar, run_scalar_with_observations,
-    validate,
+    Backend, ChunkGranularity, CpuConfig, FlowGeneratorKind, ObservationMode, PacketDescriptor,
+    PacketKind, RunResult, SimulationImage, run_cpu, run_cpu_with_observations, run_scalar,
+    run_scalar_with_observations, validate,
 };
 
 fn compile_toml(name: &str, text: &str) -> Result<SimulationImage, days::scenario::CompileError> {
@@ -855,6 +855,31 @@ int_bytes_per_hop = 8
         validate(&bad_hops, Backend::Scalar).is_err(),
         "truncated INT prefix must be refused"
     );
+
+    // 2e. The timer token of a sender is an empty, unmarked HPCC token.
+    let FlowGeneratorKind::Hpcc(sender) = valid_ckpt.host_states[0].generators[0].kind else {
+        panic!("expected Hpcc");
+    };
+    let changes: [fn(&mut PacketDescriptor); 3] = [
+        |token| token.kind = PacketKind::RocePacingTimer,
+        |token| token.size_bytes = 1,
+        |token| token.ecn_marked = true,
+    ];
+    for change in changes {
+        let mut bad_token = valid_ckpt.clone();
+        let token = bad_token
+            .initial_packets
+            .iter_mut()
+            .find(|packet| packet.id == sender.pacing_timer_payload)
+            .expect("the token is resident");
+        change(token);
+        assert_eq!(
+            validate(&bad_token, Backend::Scalar)
+                .expect_err("a wrong token must be refused")
+                .to_string(),
+            "flow FlowId(0) HPCC has an invalid HpccPacingTimer token packet"
+        );
+    }
 }
 
 /// HPCC runs over Go-Back-N. One queue pair cannot combine it with selective recovery, and one

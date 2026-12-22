@@ -4758,6 +4758,94 @@ fn retransmission_timer_requires_unacknowledged_ledger_coverage() {
 }
 
 #[test]
+fn a_host_sends_only_its_own_flows_in_order() {
+    let image = tcp_image(TcpCongestionControl::reno(MSS), MSS);
+    let rejected = |change: fn(&mut SimulationImage), expected: String| {
+        let mut image = image.clone();
+        change(&mut image);
+        let error = validate(&image, Backend::Scalar).expect_err(&expected);
+        assert_eq!(error.to_string(), expected);
+    };
+    rejected(
+        |image| {
+            let sender = image.host_states[0].generators[0];
+            image.host_states[0].generators.push(sender);
+        },
+        format!(
+            "host node {SOURCE:?} generator 1 flow FlowId(0) does not advance previous flow FlowId(0)"
+        ),
+    );
+    rejected(
+        |image| image.host_states[0].generators[0].flow = FlowId(7),
+        format!("host node {SOURCE:?} generator 0 references unknown flow FlowId(7)"),
+    );
+    rejected(
+        |image| {
+            let sender = image.host_states[0].generators.pop().expect("one sender");
+            image.host_states[1].generators.push(sender);
+        },
+        format!(
+            "host node {SINK:?} owns generator for flow FlowId(0), but the flow source is {SOURCE:?}"
+        ),
+    );
+}
+
+/// The status, the byte counters and the timer of a sender must agree.
+#[test]
+fn sender_status_must_agree_with_its_counters() {
+    let fresh = tcp_image(TcpCongestionControl::reno(MSS), MSS);
+    let at = |stop| {
+        let run = run_scalar_with_observations(&fresh, Some(stop), ObservationMode::Full)
+            .expect("TCP prefix");
+        checkpoint_image(&fresh, &run)
+    };
+    let (blocked, done) = (at(1), at(fresh.stop_time_ns));
+    let status =
+        |status| move |sender: &mut FlowGeneratorState| sender.next_emission.status = status;
+    let newer_timer = |sender: &mut FlowGeneratorState| {
+        let FlowGeneratorKind::Tcp(ref mut tcp) = sender.kind else {
+            unreachable!()
+        };
+        tcp.timer_generation += 1;
+    };
+    let fewer_bytes = |sender: &mut FlowGeneratorState| sender.bytes_emitted -= 1;
+    let sent = format!(
+        "TCP emitted bytes {} do not match next sequence {MSS}",
+        MSS - 1
+    );
+    type Change<'a> = &'a dyn Fn(&mut FlowGeneratorState);
+    let cases: [(&SimulationImage, Change<'_>, &str); 5] = [
+        (
+            &done,
+            &status(GeneratorStatus::Scheduled),
+            "has a scheduled emission after its TCP generator finished",
+        ),
+        (
+            &fresh,
+            &status(GeneratorStatus::Finished),
+            "TCP generator is Finished before all bytes are acknowledged",
+        ),
+        (
+            &fresh,
+            &status(GeneratorStatus::Stopped),
+            "TCP generator cannot use the open-loop Stopped state",
+        ),
+        (
+            &blocked,
+            &newer_timer,
+            "TCP active retransmission timer is inconsistent with sender state",
+        ),
+        (&blocked, &fewer_bytes, &sent),
+    ];
+    for (image, change, expected) in cases {
+        let mut image = image.clone();
+        change(&mut image.host_states[0].generators[0]);
+        let error = validate(&image, Backend::Scalar).expect_err(expected);
+        assert_eq!(error.to_string(), format!("flow FlowId(0) {expected}"));
+    }
+}
+
+#[test]
 fn active_timer_attempt_must_be_source_allocated() {
     let image = tcp_image(TcpCongestionControl::reno(MSS), 2 * MSS);
     let prefix = run_scalar_with_observations(&image, Some(1), ObservationMode::Full)

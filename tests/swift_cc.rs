@@ -770,6 +770,31 @@ rx_target = 12
     }
     assert!(validate(&bad_fcwnd, Backend::Scalar).is_err());
 
+    // The timer token of a sender is an empty, unmarked Swift token.
+    let FlowGeneratorKind::Swift(sender) = valid_cut.host_states[0].generators[0].kind else {
+        panic!("expected Swift");
+    };
+    let changes: [fn(&mut PacketDescriptor); 3] = [
+        |token| token.kind = PacketKind::RocePacingTimer,
+        |token| token.size_bytes = 1,
+        |token| token.ecn_marked = true,
+    ];
+    for change in changes {
+        let mut bad_token = valid_cut.clone();
+        let token = bad_token
+            .initial_packets
+            .iter_mut()
+            .find(|packet| packet.id == sender.pacing_timer_payload)
+            .expect("the token is resident");
+        change(token);
+        assert_eq!(
+            validate(&bad_token, Backend::Scalar)
+                .expect_err("a wrong token must be refused")
+                .to_string(),
+            "flow FlowId(0) Swift queue pair pacing timer token is inconsistent"
+        );
+    }
+
     let mut bad_ipg = valid_cut.clone();
     if let FlowGeneratorKind::Swift(ref mut s) = bad_ipg.host_states[0].generators[0].kind {
         s.fcwnd_q16 = SWIFT_Q16 * 2;

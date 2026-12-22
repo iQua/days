@@ -19,6 +19,7 @@ mod qp;
 mod recursive;
 mod route;
 mod selective;
+mod senders;
 mod source;
 mod sp;
 pub(crate) mod spray;
@@ -1035,47 +1036,9 @@ fn validate_packet_ids(image: &SimulationImage) -> Result<(), ValidationError> {
 }
 
 fn validate_state_ownership(image: &SimulationImage) -> Result<(), ValidationError> {
-    let mut host_owners = vec![None; image.host_states.len()];
-    let mut switch_owners = vec![None; image.switch_states.len()];
-
-    for node in &image.nodes {
-        let (owners, arena_len) = match node.kind {
-            NodeKind::Host => (&mut host_owners, image.host_states.len()),
-            NodeKind::Switch => (&mut switch_owners, image.switch_states.len()),
-        };
-        let Ok(slot) = usize::try_from(node.state_slot) else {
-            return Err(invalid_state_slot(node, arena_len));
-        };
-        let Some(owner) = owners.get_mut(slot) else {
-            return Err(invalid_state_slot(node, arena_len));
-        };
-        if let Some(first) = owner {
-            return Err(ValidationError::new(format!(
-                "{:?} state slot {} is owned by both node {first:?} and node {:?}",
-                node.kind, node.state_slot, node.id
-            )));
-        }
-        *owner = Some(node.id);
-    }
-
-    if let Some(slot) = host_owners.iter().position(Option::is_none) {
-        return Err(ValidationError::new(format!(
-            "Host state slot {slot} has no owner node"
-        )));
-    }
-    if let Some(slot) = switch_owners.iter().position(Option::is_none) {
-        return Err(ValidationError::new(format!(
-            "Switch state slot {slot} has no owner node"
-        )));
-    }
-    Ok(())
-}
-
-fn invalid_state_slot(node: &NodeDescriptor, arena_len: usize) -> ValidationError {
-    ValidationError::new(format!(
-        "node {:?} has {:?} state slot {}, but the arena length is {arena_len}",
-        node.id, node.kind, node.state_slot
-    ))
+    let (hosts, switches) = (image.host_states.len(), image.switch_states.len());
+    structure::state_slots(&image.nodes, hosts, switches)
+        .map_err(|refusal| refusal.report(&image.nodes, hosts, switches))
 }
 
 fn validate_links(image: &SimulationImage) -> Result<(), ValidationError> {
@@ -2986,29 +2949,26 @@ fn validate_generators(
                 claimed_ticks += usize::from(receiver.drain_armed);
             }
         }
-        let mut previous = None;
         for (index, generator) in staged_generators(state).enumerate() {
-            if previous.is_some_and(|flow| flow >= generator.flow) {
-                return Err(ValidationError::new(format!(
-                    "host node {:?} generator {index} flow {:?} does not advance previous flow {:?}",
-                    owner.id,
-                    generator.flow,
-                    previous.expect("checked Some")
-                )));
-            }
-            previous = Some(generator.flow);
-            let flow = flow(image, generator.flow).ok_or_else(|| {
-                ValidationError::new(format!(
-                    "host node {:?} generator {index} references unknown flow {:?}",
-                    owner.id, generator.flow
-                ))
-            })?;
-            if flow.source != owner.id {
-                return Err(ValidationError::new(format!(
-                    "host node {:?} owns generator for flow {:?}, but the flow source is {:?}",
-                    owner.id, flow.id, flow.source
-                )));
-            }
+            let flow = senders::sender_flow(&image.flows, owner.id, &state.generators, index)
+                .map_err(|refusal| {
+                    ValidationError::new(match refusal {
+                        senders::SenderRefusal::Order => format!(
+                            "host node {:?} generator {index} flow {:?} does not advance previous flow {:?}",
+                            owner.id,
+                            generator.flow,
+                            state.generators[index - 1].flow
+                        ),
+                        senders::SenderRefusal::Unknown => format!(
+                            "host node {:?} generator {index} references unknown flow {:?}",
+                            owner.id, generator.flow
+                        ),
+                        senders::SenderRefusal::Source(flow) => format!(
+                            "host node {:?} owns generator for flow {:?}, but the flow source is {:?}",
+                            owner.id, flow.id, flow.source
+                        ),
+                    })
+                })?;
             if let Some((first, ..)) = owners.insert(
                 flow.id,
                 (
@@ -3053,7 +3013,7 @@ fn validate_generators(
                         flow.id
                     )));
                 }
-                if tcp.rto_ns == 0 || tcp.active_timer.is_some_and(|timer| timer.rto_ns == 0) {
+                if !tcp::positive_timeouts(&tcp) {
                     return Err(ValidationError::new(format!(
                         "flow {:?} TCP retransmission timeout must be positive",
                         flow.id
@@ -3110,41 +3070,9 @@ fn validate_generators(
                         )));
                     }
                 }
+                tcp::status(generator.next_emission.status, &tcp, remaining)
+                    .map_err(|what| ValidationError::new(format!("flow {:?} {what}", flow.id)))?;
                 match generator.next_emission.status {
-                    GeneratorStatus::Scheduled if remaining == 0 => {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} has a scheduled emission after its TCP generator finished",
-                            flow.id
-                        )));
-                    }
-                    GeneratorStatus::Scheduled if tcp.active_timer.is_some() => {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} TCP generator is Scheduled with an active retransmission timer",
-                            flow.id
-                        )));
-                    }
-                    GeneratorStatus::Finished
-                        if remaining != 0
-                            || tcp.highest_ack != tcp.total_bytes
-                            || tcp.bytes_in_flight != 0 =>
-                    {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} TCP generator is Finished before all bytes are acknowledged",
-                            flow.id
-                        )));
-                    }
-                    GeneratorStatus::Finished if tcp.active_timer.is_some() => {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} TCP generator is Finished with an active retransmission timer",
-                            flow.id
-                        )));
-                    }
-                    GeneratorStatus::Stopped => {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} TCP generator cannot use the open-loop Stopped state",
-                            flow.id
-                        )));
-                    }
                     GeneratorStatus::Blocked
                         if generator.stage.is_some_and(|stage| !stage.activated) =>
                     {
@@ -3221,7 +3149,9 @@ fn validate_generators(
                             )));
                         }
                     }
-                    GeneratorStatus::Scheduled | GeneratorStatus::Finished => {}
+                    GeneratorStatus::Scheduled
+                    | GeneratorStatus::Finished
+                    | GeneratorStatus::Stopped => {}
                 }
                 if flow.reverse_route.is_empty() {
                     return Err(ValidationError::new(format!(
@@ -4995,21 +4925,8 @@ fn validate_blocked_tcp_timer(
     flow: crate::FlowId,
     tcp: crate::TcpGenerator,
 ) -> Result<(), ValidationError> {
-    let timer = tcp.active_timer.ok_or_else(|| {
-        ValidationError::new(format!(
-            "flow {flow:?} TCP generator is Blocked without an active retransmission timer"
-        ))
-    })?;
-    if tcp.bytes_in_flight == 0 {
-        return Err(ValidationError::new(format!(
-            "flow {flow:?} TCP generator is Blocked without unacknowledged data"
-        )));
-    }
-    if timer.sequence != tcp.highest_ack || timer.generation != tcp.timer_generation {
-        return Err(ValidationError::new(format!(
-            "flow {flow:?} TCP active retransmission timer is inconsistent with sender state"
-        )));
-    }
+    let timer =
+        tcp::armed(&tcp).map_err(|what| ValidationError::new(format!("flow {flow:?} {what}")))?;
     // The timer attempt identifies its pending event. It can legitimately precede last_attempt:
     // later duplicate ACKs may fill the window without replacing the oldest active timer.
     let state_slot = node(image, owner)
@@ -7461,11 +7378,7 @@ fn validate_hpcc_generator(
     let Some(token_packet) = packet(image, token) else {
         return Err(invalid("is missing its HpccPacingTimer token packet"));
     };
-    if token_packet.flow != flow.id
-        || token_packet.size_bytes != 0
-        || token_packet.ecn_marked
-        || token_packet.kind != PacketKind::HpccPacingTimer
-    {
+    if !senders::timer_token(&generator, token_packet) {
         return Err(invalid("has an invalid HpccPacingTimer token packet"));
     }
     let total_ticks = pending_ticks_with_payload(pacing_counts, owner, token);
@@ -8657,23 +8570,18 @@ fn remaining_generator_packets(generator: StagedGenerator<'_>) -> Result<u64, Va
         let FlowGeneratorKind::Tcp(tcp) = generator.kind else {
             unreachable!("rate, DCQCN, RoCE and collective generators return above")
         };
-        if generator.bytes_emitted > tcp.total_bytes || tcp.next_sequence > tcp.total_bytes {
-            return Err(ValidationError::new(format!(
-                "flow {:?} TCP emitted byte state exceeds total bytes {}",
-                generator.flow, tcp.total_bytes
-            )));
-        }
-        if generator.bytes_emitted != tcp.next_sequence {
-            return Err(ValidationError::new(format!(
-                "flow {:?} TCP emitted bytes {} do not match next sequence {}",
-                generator.flow, generator.bytes_emitted, tcp.next_sequence
-            )));
-        }
-        return Ok(tcp::remaining(
-            tcp.total_bytes,
-            tcp.next_sequence,
-            tcp.mss_bytes,
-        ));
+        return tcp::emitted(generator.bytes_emitted, &tcp).map_err(|error| {
+            ValidationError::new(match error {
+                tcp::EmittedRefusal::BeyondTotal => format!(
+                    "flow {:?} TCP emitted byte state exceeds total bytes {}",
+                    generator.flow, tcp.total_bytes
+                ),
+                tcp::EmittedRefusal::Sequence => format!(
+                    "flow {:?} TCP emitted bytes {} do not match next sequence {}",
+                    generator.flow, generator.bytes_emitted, tcp.next_sequence
+                ),
+            })
+        });
     };
     source::constant_remaining(generator.generator, constant)
         .map_err(|refusal| ValidationError::new(refusal.message(generator.flow)))

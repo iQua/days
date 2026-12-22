@@ -1,0 +1,59 @@
+//! Which flow each sender of a host serves, and which packet is its timer token. The Dispatch
+//! proofs extract these checks (`proofs/Proof/Time/roots.d/D1j`): no two hosts send the same flow,
+//! and a timer token is no data packet.
+
+use crate::{
+    FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId, NodeId, PacketDescriptor,
+    PacketKind,
+};
+
+/// Why a sender is not the one of its flow.
+pub(super) enum SenderRefusal<'a> {
+    /// Its flow does not follow the flow of the sender before it.
+    Order,
+    Unknown,
+    /// The flow starts at another node.
+    Source(&'a FlowDescriptor),
+}
+
+/// The flow `id`, which starts at `owner`.
+fn own_flow(
+    flows: &[FlowDescriptor],
+    owner: NodeId,
+    id: FlowId,
+) -> Result<&FlowDescriptor, SenderRefusal<'_>> {
+    let position = id.0 as usize;
+    if position >= flows.len() || flows[position].id != id {
+        return Err(SenderRefusal::Unknown);
+    }
+    let flow = &flows[position];
+    if flow.source != owner {
+        return Err(SenderRefusal::Source(flow));
+    }
+    Ok(flow)
+}
+
+/// The flow of the sender at `index` in the table of host `owner`. The flows of the table ascend,
+/// and each one starts at `owner`.
+pub(super) fn sender_flow<'a>(
+    flows: &'a [FlowDescriptor],
+    owner: NodeId,
+    senders: &[FlowGeneratorState],
+    index: usize,
+) -> Result<&'a FlowDescriptor, SenderRefusal<'a>> {
+    let id = senders[index].flow;
+    if index > 0 && senders[index - 1].flow.0 >= id.0 {
+        return Err(SenderRefusal::Order);
+    }
+    own_flow(flows, owner, id)
+}
+
+/// `packet` can be the timer token of an HPCC or Swift sender. `qp::token` checks a RoCE sender's.
+pub(super) fn timer_token(generator: &FlowGeneratorState, packet: &PacketDescriptor) -> bool {
+    let kind = match generator.kind {
+        FlowGeneratorKind::Hpcc(_) => matches!(packet.kind, PacketKind::HpccPacingTimer),
+        FlowGeneratorKind::Swift(_) => matches!(packet.kind, PacketKind::SwiftPacingTimer),
+        _ => false,
+    };
+    kind && packet.flow == generator.flow && packet.size_bytes == 0 && !packet.ecn_marked
+}
