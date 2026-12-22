@@ -147,18 +147,17 @@ theorem least_le {bytes size left : Nat} (more : 0 < left) (whole : bytes % size
 
 /-! ## Open-loop sources -/
 
-/-- The status with which the validator lets a generator create packets. -/
-def Able (g : image.FlowGeneratorState) : Prop :=
-  g.next_emission.status = .Scheduled ∨ g.next_emission.status = .Blocked
+/-- The senders whose route needs channels: `generator_can_emit` in `validate.rs`. -/
+def Able (g : image.FlowGeneratorState) : Prop := g.next_emission.status ≠ .Finished
 
 private theorem status {a b : image.GeneratorStatus} {other : Bool}
     (run : core.cmp.PartialEq.ne.trait_default
       image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus a b = ok other)
-    (same : ¬other = true) : a = b := by
+    (same : ¬other = true) (left : b ≠ .Finished) : a ≠ .Finished := by
   obtain ⟨equal, test, run⟩ := Completion.bound run
   cases Completion.same run
   cases Completion.same test
-  cases a <;> cases b <;> first | rfl | exact absurd rfl same
+  cases a <;> cases b <;> first | exact left | exact absurd rfl same
 
 theorem constant {node : event.NodeId} {nodes stop seq seq' at' : U64} {parent : event.Event}
     {packet made : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
@@ -173,7 +172,7 @@ theorem constant {node : event.NodeId} {nodes stop seq seq' at' : U64} {parent :
     all_goals intro made at' eq
     all_goals first
       | (simp at eq; done)
-      | (cases eq; exact ⟨.inl (status ‹_› ‹_›), _, ‹_›, rfl⟩)
+      | (cases eq; exact ⟨status ‹_› ‹_› (by intro h; cases h), _, ‹_›, rfl⟩)
   exact all _ run _ _ rfl
 
 /-- What a rate source creates once it has sent `g.bytes_emitted` bytes: a full
@@ -230,9 +229,7 @@ local macro "ticked" : tactic => `(tactic| (
          refine ⟨?_, _, ‹_›, ?_⟩
          rotate_left
          · exact next
-         first
-           | exact .inl (status ‹_› ‹_›)
-           | exact .inr (status ‹_› ‹_›))))
+         exact status ‹_› ‹_› (by intro h; cases h))))
 
 /-- **A packet of a rate source** follows the one that just left. -/
 theorem rate {node : event.NodeId} {nodes stop seq seq' sourced sourced' : U64} {parent : event.Event}
