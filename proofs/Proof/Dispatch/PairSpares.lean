@@ -25,12 +25,19 @@ private theorem roce_open {r : image.RoceGenerator} : Holds (roce.armed_status r
   unwind
   all_goals simp
 
+/-- `split` for a call that branches. -/
+private theorem either {α : Type} {c : Prop} [Decidable c] {a b : Result α} {P : α → Prop}
+    (yes : c → Holds a P) (no : ¬c → Holds b P) : Holds (if c then a else b) P := by
+  split
+  · exact yes ‹_›
+  · exact no ‹_›
+
 private theorem roce_rewound {g : image.FlowGeneratorState} {r : image.RoceGenerator} {now stop : U64} {back : Bool} :
     Holds (scalar.restart_roce_pacer g r now stop back) fun res => Same g res.2.1 := by
   unfold scalar.restart_roce_pacer
   dsimp only [core.mem.replace, uncurry]
   repeat' first
-    | refine ite (fun _ => ?_) fun _ => ?_
+    | refine either (fun _ => ?_) fun _ => ?_
     | refine Holds.back fun _ => ?_
     | refine Holds.bind fun _ _ => ?_
     | refine Holds.pure ?_
