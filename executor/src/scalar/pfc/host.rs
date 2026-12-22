@@ -249,7 +249,7 @@ pub(in crate::scalar) fn armed(
     parent: Event,
     id: FlowId,
     generator: &crate::FlowGeneratorState,
-) -> Result<&crate::RoceGenerator, ExecutionError> {
+) -> Result<(), ExecutionError> {
     let unexpected = ExecutionError::UnexpectedGeneratorEmission {
         node: parent.target,
         flow: id,
@@ -264,7 +264,7 @@ pub(in crate::scalar) fn armed(
     {
         return Err(unexpected);
     }
-    Ok(sender)
+    Ok(())
 }
 
 /// Consume the pacing token and advance the controller before testing the link.
@@ -282,16 +282,15 @@ pub(in crate::scalar) fn activate(
 
 /// Commit a link-blocked tick without testing the transport window.
 #[inline(always)]
-pub(in crate::scalar) fn tick<'a>(
-    id: FlowId,
+pub(in crate::scalar) fn tick(
     position: usize,
     generator: &mut crate::FlowGeneratorState,
     sender: &crate::RoceGenerator,
     link: Option<Link<'_, impl Controllers, impl reception::Parked>>,
-    flow: impl Fn(FlowId) -> Result<&'a FlowDescriptor, ExecutionError>,
+    class: impl FnOnce() -> Result<u8, ExecutionError>,
 ) -> Result<Option<park::Blocked>, ExecutionError> {
     if let Some(link) = link {
-        let class = flow(id)?.priority;
+        let class = class()?;
         let gate = data_gate(link.controllers, link.credit, class);
         if let Some(step) = park::tick(gate, class, position, generator, sender) {
             step.insert(link.parked);

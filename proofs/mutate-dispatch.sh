@@ -23,6 +23,16 @@ mutate wfq-rate executor/src/scalar/switch.rs Completion.decided \
 # A route may not come back to a physical node that it has left.
 mutate route-revisit executor/src/validate/route.rs Route.hop \
   '    if seen(visited, place) {' '    if seen(&visited[..1], place) {' ''
+# Both ends of a link must be declared.
+mutate link-source executor/src/validate/structure.rs LinkTable.links_loop_facts \
+  '        if node_at(nodes, link.source).is_none() {' \
+  '        if node_at(nodes, link.target).is_none() {' ''
+# Every service channel has a latency.
+mutate channel-zero executor/src/validate/channel.rs Channel.channel_passed \
+  '    if channel.min_delay_ns == 0 {' '    if channel.min_delay_ns == u64::MAX {' ''
+# A host pair with stage notifies has one direct channel, not several.
+mutate lane-count executor/src/validate/channel.rs Channel.accept_found \
+  '        if count != 1 {' '        if count == 0 {' ''
 # Under PFC a completion may pass over a head whose class is paused.
 mutate pfc-head executor/src/scalar/switch.rs Completion.decided \
   '                (first.map(|(_, payload)| payload), reads)
@@ -37,3 +47,15 @@ mutate host-departure executor/src/scalar/host.rs HostReady.took \
 # A packet goes to the source of the link after the egress on its route.
 mutate next-lp executor/src/scalar.rs HostReady.next_found \
   '            Some(route[index + 1])' '            Some(route[index])' ''
+# The cursor of a node passes its latest initial event, not the first one.
+mutate origin-latest executor/src/validate/pfc/reserve.rs Reserved.latest_from \
+  '            if seen.is_none_or(|seen| seen < sequence) {' \
+  '            if seen.is_none_or(|seen| seen > sequence) {' ''
+# A packet belongs to the node that its ID names.
+mutate packet-owner executor/src/validate/pfc/reserve.rs Reserved.owned_from \
+  '        owned[(id % nodes as u64) as usize].push(id / nodes as u64);' \
+  '        owned[(id % nodes as u64) as usize].push(id % nodes as u64);' ''
+# Each hop has the delay of its own link.
+mutate hop-walk executor/src/validate/route.rs Covered.walk_notes \
+  '        let link = link_at(links, path[step]).expect("route links were resolved before validation");' \
+  '        let link = link_at(links, path[0]).expect("route links were resolved before validation");' ''

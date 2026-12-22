@@ -113,10 +113,10 @@ theorem standing {x : Rust} (inv : StoreProof.StoreInv StoreProof.payloadOf x.pa
 theorem collected {x : Rust} {left right : Slice event.PayloadId} {ds : List image.PacketDescriptor}
     (all : List.Forall₂ (Stands x) (left.val ++ right.val) ds) {before out : alloc.vec.Vec image.PacketDescriptor}
     {missing} (i : Usize)
-    (run : switch.credit_trial_loop x.packets left right before i = ok (out, missing)) :
+    (run : switch.waiting_packets_loop x.packets left right before i = ok (out, missing)) :
     missing = none ∧ out.val = before.val ++ ds.drop i.val := by
   have size := all.length_eq
-  rw [switch.credit_trial_loop.eq_def] at run
+  rw [switch.waiting_packets_loop.eq_def] at run
   obtain ⟨total, add, run⟩ := bound run
   have sum : total.val = left.val.length + right.val.length := by
     have := UScalar.add_equiv (Slice.len left) (Slice.len right)
@@ -167,6 +167,22 @@ theorem copied (v : alloc.vec.Vec U64) : alloc.vec.CloneVec.clone core.clone.Clo
     exact (Slice.eq_iff _ _).mpr (by rw [Slice.from_val]; exact val)
   simp only [alloc.vec.CloneVec.clone, whole, bind_tc_ok]
 
+/-- The descriptors of the queue, in queue order. -/
+theorem gathered {x : Rust} {q : image.SwitchQueueState} {ds : List image.PacketDescriptor} {r}
+    (all : List.Forall₂ (Stands x) q.queue.contents ds)
+    (run : switch.waiting_packets x.packets q = ok r) : ∃ packets, r = .Ok packets ∧ packets.val = ds := by
+  unfold switch.waiting_packets at run
+  obtain ⟨⟨left, right⟩, cut, run⟩ := bound run
+  have ring : left.val ++ right.val = q.queue.contents := by
+    unfold alloc.collections.vec_deque.VecDeque.as_slices at cut
+    split at cut
+    · cases same cut; simp [Slice.from_val]
+    · simp at cut
+  obtain ⟨⟨packets, missing⟩, gather, run⟩ := bound run
+  obtain ⟨rfl, listed⟩ := collected (ring ▸ all) 0#usize gather
+  cases same run
+  exact ⟨packets, rfl, by simpa using listed⟩
+
 /-- The trial's winner is the round-robin specification's. -/
 theorem tried {x : Rust} {q : image.SwitchQueueState} {node : event.NodeId} {w}
     {ds : List image.PacketDescriptor} {state : RoundSpec.State}
@@ -176,15 +192,10 @@ theorem tried {x : Rust} {q : image.SwitchQueueState} {node : event.NodeId} {w}
     ∃ d service, w = some d ∧ service.selected = RoundProof.packet d ∧
       RoundSpec.choose state (ds.map RoundProof.packet) (ds.map RoundProof.packet) = .ok (some service) := by
   unfold switch.credit_trial at run
-  obtain ⟨⟨left, right⟩, cut, run⟩ := bound run
-  have ring : left.val ++ right.val = q.queue.contents := by
-    unfold alloc.collections.vec_deque.VecDeque.as_slices at cut
-    split at cut
-    · cases same cut; simp [Slice.from_val]
-    · simp at cut
-  obtain ⟨⟨packets, missing⟩, gather, run⟩ := bound run
-  obtain ⟨rfl, listed⟩ := collected (ring ▸ all) 0#usize gather
-  have listed : packets.val = ds := by simpa using listed
+  obtain ⟨_, gather, run⟩ := bound run
+  obtain ⟨packets, rfl, listed⟩ := gathered all gather
+  obtain ⟨cf, again, run⟩ := bound run
+  cases same again
   obtain ⟨kind, clone, run⟩ := bound run
   have view : packets.deref.val = ds := by
     rw [← listed]; unfold alloc.vec.Vec.deref; exact Slice.from_val _ _

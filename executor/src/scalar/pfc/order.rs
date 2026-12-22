@@ -196,40 +196,21 @@ fn paused<K: Lane>(
     })
 }
 
-/// First in eligible order, with the route of the winner even when the
-/// wake token has already left the packet store.
-#[inline]
-pub(in crate::scalar) fn selected<'a>(
-    first: Option<(usize, PayloadId)>,
-    packet: impl FnOnce(PayloadId) -> Result<PacketDescriptor, ExecutionError>,
-    route: impl FnOnce(
-        PacketDescriptor,
-    ) -> Result<(&'a crate::FlowDescriptor, Option<LinkId>), ExecutionError>,
-) -> Result<Option<PfcSelection>, ExecutionError> {
-    let Some((position, payload)) = first else {
-        return Ok(None);
-    };
-    let packet = packet(payload)?;
-    let (flow, incoming_link) = route(packet)?;
-    Ok(Some(PfcSelection {
-        position,
-        packet,
-        priority: usize::from(flow.packet_priority(packet.kind)),
-        incoming_link,
-    }))
-}
-
 /// The round-robin discipline selects by eligible rank. Keep each
-/// original position and incoming link aligned with the scheduler input.
+/// original position and class aligned with the scheduler input.
 pub(in crate::scalar) struct Eligible {
-    slots: Vec<(usize, usize, Option<LinkId>)>,
+    slots: Vec<(usize, usize)>,
     pub(in crate::scalar) packets: Vec<PacketDescriptor>,
 }
 
 impl Eligible {
     #[inline]
-    pub(in crate::scalar) fn winner(&self, rank: usize) -> PfcSelection {
-        let (position, priority, incoming_link) = self.slots[rank];
+    pub(in crate::scalar) fn winner(
+        &self,
+        rank: usize,
+        incoming_link: Option<LinkId>,
+    ) -> PfcSelection {
+        let (position, priority) = self.slots[rank];
         PfcSelection {
             position,
             priority,
@@ -247,12 +228,11 @@ pub(in crate::scalar) fn open(sets: Option<&[impl reception::Controllers; 8]>, p
     }
 }
 
-pub(in crate::scalar) fn candidates<'a>(
+pub(in crate::scalar) fn candidates(
     queue: &impl host::Queue,
     sets: Option<&[impl reception::Controllers; 8]>,
     packet: impl Fn(PayloadId) -> Result<PacketDescriptor, ExecutionError>,
-    flow: impl Fn(FlowId) -> Result<&'a crate::FlowDescriptor, ExecutionError>,
-    incoming: impl Fn(&'a crate::FlowDescriptor, PacketKind) -> Result<Option<LinkId>, ExecutionError>,
+    class: impl Fn(FlowId, PacketKind) -> Result<usize, ExecutionError>,
 ) -> Result<Eligible, ExecutionError> {
     let (left, right) = queue.slices();
     let mut slots = Vec::new();
@@ -260,38 +240,9 @@ pub(in crate::scalar) fn candidates<'a>(
     let mut position = 0;
     while position < left.len() + right.len() {
         let d = packet(at(left, right, position))?;
-        let f = flow(d.flow)?;
-        let priority = usize::from(f.packet_priority(d.kind));
+        let priority = class(d.flow, d.kind)?;
         if open(sets, priority) {
-            slots.push((position, priority, incoming(f, d.kind)?));
-            packets.push(d);
-        }
-        position += 1;
-    }
-    Ok(Eligible { slots, packets })
-}
-
-/// Variant of [`candidates`] used only by per-packet spraying (`SPRAY = true`), where a packet's
-/// incoming link depends on its committed per-packet path choice (`PacketDescriptor`), not only
-/// `(flow, kind)`. Never called on static images.
-#[cold]
-pub(in crate::scalar) fn candidates_by_packet<'a>(
-    queue: &impl host::Queue,
-    sets: Option<&[impl reception::Controllers; 8]>,
-    packet: impl Fn(PayloadId) -> Result<PacketDescriptor, ExecutionError>,
-    flow: impl Fn(FlowId) -> Result<&'a crate::FlowDescriptor, ExecutionError>,
-    incoming: impl Fn(PacketDescriptor) -> Result<Option<LinkId>, ExecutionError>,
-) -> Result<Eligible, ExecutionError> {
-    let (left, right) = queue.slices();
-    let mut slots = Vec::new();
-    let mut packets = Vec::new();
-    let mut position = 0;
-    while position < left.len() + right.len() {
-        let d = packet(at(left, right, position))?;
-        let f = flow(d.flow)?;
-        let priority = usize::from(f.packet_priority(d.kind));
-        if open(sets, priority) {
-            slots.push((position, priority, incoming(d)?));
+            slots.push((position, priority));
             packets.push(d);
         }
         position += 1;

@@ -25,7 +25,7 @@ pub(in crate::scalar) struct Tick {
 /// beyond the stop time) the controller freezes at this tick. `None` when the token is stale: the
 /// generator is not DCQCN, is not pending, or is due at another payload or time. A full trace's
 /// controller record is written to `record`, which the caller owns, so the returned decision
-/// stays small.
+/// stays small. The sender advances in place; its state is copied only for a full trace.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 pub(in crate::scalar) fn tick(
@@ -40,9 +40,6 @@ pub(in crate::scalar) fn tick(
     sourced: &mut u64,
     record: &mut Option<crate::DcqcnTransitionRecord>,
 ) -> Result<Option<Tick>, ExecutionError> {
-    let FlowGeneratorKind::Dcqcn(mut sender) = generator.kind else {
-        return Ok(None);
-    };
     let status = generator.next_emission.status;
     if status != GeneratorStatus::Scheduled && status != GeneratorStatus::Blocked
         || generator.next_emission.payload != parent.payload
@@ -51,8 +48,11 @@ pub(in crate::scalar) fn tick(
         return Ok(None);
     }
 
+    let FlowGeneratorKind::Dcqcn(sender) = &mut generator.kind else {
+        return Ok(None);
+    };
     let bound = parent.key.time_ns.saturating_add(1);
-    let before = sender.controller;
+    let before = if full { Some(sender.controller) } else { None };
     let mut advance = match dcqcn_materialize(&mut sender.controller, false, bound) {
         Some((_, advance)) => advance,
         None => crate::DcqcnAdvance::default(),
@@ -71,6 +71,7 @@ pub(in crate::scalar) fn tick(
         scale,
         packet.size_bytes,
     )?;
+    let rate = sender.rate;
     if emitted {
         source::count(node, generator, packet.size_bytes, sourced)?;
     }
@@ -85,12 +86,15 @@ pub(in crate::scalar) fn tick(
         parent,
         packet,
         generator,
-        &sender.rate,
+        &rate,
         scale,
         tick_credit,
         emitted,
         next_payload_seq,
     )?;
+    let FlowGeneratorKind::Dcqcn(sender) = &mut generator.kind else {
+        return Ok(None);
+    };
     let frozen = next.is_none();
     if frozen {
         let settled = sender.controller.settle(bound);
@@ -99,10 +103,9 @@ pub(in crate::scalar) fn tick(
         advance.decrease_cuts += settled.decrease_cuts;
     }
     sender.rate.rate_numerator_bits_per_second = sender.controller.current_rate_bps;
-    generator.kind = FlowGeneratorKind::Dcqcn(sender);
     // Every tick of an unreliable flow is a row; the rate it read is the row's
     // `after.current_rate_bps`, unchanged by a freeze.
-    if full {
+    if let Some(before) = before {
         *record = Some(dcqcn_record(
             parent.key,
             node,

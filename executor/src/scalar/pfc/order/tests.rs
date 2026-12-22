@@ -67,7 +67,7 @@ fn service_rechecks_the_gate_and_keeps_original_round_robin_positions() {
             },
         })
     };
-    let flow = |_| Ok(&f);
+    let class = |_, kind| Ok(usize::from(f.packet_priority(kind)));
     let (open, reads) = first(
         NodeId(2),
         &q,
@@ -79,28 +79,11 @@ fn service_rechecks_the_gate_and_keeps_original_round_robin_positions() {
     .unwrap();
     assert_eq!((open, reads), (Some((0, PayloadId(12))), 0));
     sets[1].insert(NodeId(18));
-    let (hit, reads) = first(
-        NodeId(2),
-        &q,
-        &sets,
-        None::<&PfcClassOrder>,
-        packet,
-        |_, kind| Ok(usize::from(f.packet_priority(kind))),
-    )
-    .unwrap();
+    let (hit, reads) = first(NodeId(2), &q, &sets, None::<&PfcClassOrder>, packet, class).unwrap();
     assert_eq!((hit, reads), (Some((1, PayloadId(8))), 2));
-    let winner = selected(hit, packet, |_| Ok((&f, Some(LinkId(7)))))
-        .unwrap()
-        .unwrap();
-    assert_eq!(winner.priority, 4);
-    assert_eq!(winner.packet.id, PayloadId(8));
-    let eligible = candidates(&q, Some(&sets), packet, flow, |_, kind| {
-        assert!(matches!(kind, PacketKind::DcqcnCnp(_)));
-        Ok(Some(LinkId(7)))
-    })
-    .unwrap();
+    let eligible = candidates(&q, Some(&sets), packet, class).unwrap();
     assert_eq!(eligible.packets.len(), 2);
-    let winner = eligible.winner(1);
+    let winner = eligible.winner(1, Some(LinkId(7)));
     assert_eq!(winner.packet.id, PayloadId(5));
     assert_eq!(winner.position, 2);
     assert_eq!(winner.priority, 4);
