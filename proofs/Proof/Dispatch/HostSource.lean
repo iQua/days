@@ -25,7 +25,7 @@ def Kept.finds (k : Kept) (flow : event.FlowId) (found : Option Usize) : Prop :=
 def idle (st : Source) : Bool := st.committedService.isEmpty && !st.privateState.wake
 
 /-- The wake of an idle transmitter by the packet of the event. -/
-def wakes (st : Source) (a : Raw) : List scalar.ChildEmission :=
+def sourceWake (st : Source) (a : Raw) : List scalar.ChildEmission :=
   if idle st then [⟨a.target, .TxReady, a.payload, a.key.time_ns⟩] else []
 
 /-- What the source leaves: the host's private state, its part of the TCP ledger, the
@@ -50,7 +50,7 @@ inductive Sources (st : Source) (a : Raw) (d : image.PacketDescriptor) : Born �
   | preloaded {v : U64} (alone : st.privateState.rest.finds d.flow none)
       (count : v.val = st.privateState.rest.state.sourced_packets.val + 1) :
       Sources st a d ⟨{ st.privateState.rest.state with sourced_packets := v }, st.privateState.rest.segments, [], [],
-        wakes st a⟩
+        sourceWake st a⟩
   | constant {position : Usize} {g g' : image.FlowGeneratorState} {nodes seq v : U64}
       {generators : alloc.vec.Vec image.FlowGeneratorState} {next : Option (image.PacketDescriptor × U64)}
       (found : st.privateState.rest.finds d.flow (some position)) (plain : ∀ header, d.kind ≠ .TcpData header)
@@ -62,7 +62,7 @@ inductive Sources (st : Source) (a : Raw) (d : image.PacketDescriptor) : Born �
       (stored : generators.val = st.privateState.rest.state.generators.val.set position.val g') :
       Sources st a d ⟨{ st.privateState.rest.state with
         generators := generators, next_payload_seq := seq, sourced_packets := v }, st.privateState.rest.segments, [],
-        (next.map (·.1.id.val)).toList, (Arrival.arriving a.target next).toList ++ wakes st a⟩
+        (next.map (·.1.id.val)).toList, (Arrival.arriving a.target next).toList ++ sourceWake st a⟩
   | tcp {header : image.TcpDataHeader} {position : Usize} {g g1 g2 : image.FlowGeneratorState}
       {nodes cursor v1 v2 : U64} {seeded sent : TcpLedger.Table} {plan : scalar.TcpSendPlan}
       {generators : alloc.vec.Vec image.FlowGeneratorState} {ready : Option event.PayloadId}
