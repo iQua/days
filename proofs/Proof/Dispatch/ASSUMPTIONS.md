@@ -1186,7 +1186,11 @@ nine handler bodies for a run without HPCC, spraying and Swift
    decodes, and changes the choice of no other packet. It asks that the
    packet has no choice yet, that the sprayer's table is that of the image
    (`Choosing`), and, about the image, that its link tables join the
-   switches and hold both hosts of each sprayed flow (`Charted`). The run
+   switches and hold both hosts of each sprayed flow (`Charted`).
+   `Woven.charted` ([Fabric.lean](Fabric.lean)) proves `Charted` from two
+   checks of the validator. `validate_flow_spray_state` is the extracted
+   function. `validate_fabric_links` is **not extracted**: `Joined` says
+   what it checks, as a predicate that can be evaluated on an image. The run
    gives the first two in every state (`Still.choosing`, `InRun.unnoted`):
    a packet of a pending arrival or pacing timer, and a packet with a new
    id, have no choice. Each arm shows for this that only a packet that it
