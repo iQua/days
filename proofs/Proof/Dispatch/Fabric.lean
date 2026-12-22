@@ -59,7 +59,7 @@ theorem Woven.charted {net : image.SimulationImage} {plan : spray.SprayImage} (w
     obtain ⟨empty, gbn, first, run⟩ := woven.flows f mem
     have sound := validate_flow_spray_state_sound _ _ _ _ _ _ woven.joined.wired.params_match run
     cases empty with
-    | true => rw [sound.1] at routed; cases routed
+    | true => rw [sound.2.1] at routed; cases routed
     | false => obtain ⟨_, _, src, dst, _⟩ := sound; exact ⟨src, dst⟩
 
 end DispatchProof.Completion
