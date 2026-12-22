@@ -1,6 +1,7 @@
 //! Load-time validation for backend-neutral simulation images.
 
 mod broadcast;
+mod channel;
 mod control;
 mod credit;
 mod dcqcn;
@@ -38,7 +39,7 @@ use num_bigint::BigUint;
 use crate::{
     EventKind, FlowDescriptor, FlowGeneratorKind, GeneratorStatus, GeneratorTermination,
     LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind, PacketKind, PayloadId, SchedulerKind,
-    SimulationImage, resolve_transition,
+    SimulationImage,
 };
 
 /// Execution target whose representational limits are checked before running.
@@ -83,10 +84,6 @@ pub fn rate_source_lookahead(image: &SimulationImage) -> Vec<RateSourceLookahead
 }
 
 impl Backend {
-    const fn is_parallel(self) -> bool {
-        !matches!(self, Self::Scalar)
-    }
-
     const fn capacity_limit(self) -> Option<u64> {
         match self {
             Self::Scalar | Self::Cpu { .. } => None,
@@ -717,25 +714,6 @@ impl ResidentFlowGroups {
     }
 }
 
-/// Groups initial payload sequences by their node-strided owner, in `initial_packets` order.
-///
-/// The owner of `PayloadId(value)` is `value % node_count` and its sequence is
-/// `value / node_count`. Recovering that per node with a full packet rescan costs one scan per
-/// LP; one bucketing pass answers it for every node at once, and because `initial_packets` is
-/// strictly ascending in `PayloadId` each bucket is ascending in sequence — so the first bucket
-/// entry meeting a predicate is the same packet the rescan would have reported first.
-fn payload_sequences_by_owner(image: &SimulationImage) -> Vec<Vec<u64>> {
-    let mut sequences = vec![Vec::<u64>::new(); image.nodes.len()];
-    let node_count = image.nodes.len() as u64;
-    if node_count == 0 {
-        return sequences;
-    }
-    for packet in &image.initial_packets {
-        sequences[(packet.id.0 % node_count) as usize].push(packet.id.0 / node_count);
-    }
-    sequences
-}
-
 /// Validates all scenario-dependent assumptions required by the selected backend.
 pub fn validate(image: &SimulationImage, backend: Backend) -> Result<(), ValidationError> {
     validate_passes(image, backend, None)
@@ -757,9 +735,9 @@ pub(crate) fn validate_node_layout(image: &SimulationImage) -> Result<(), Valida
 ///
 /// What it accepts is exactly what the two validations together accepted. For a device backend
 /// [`ValidatedImage::new`] runs the Scalar validation and then the device's own refusals, reusing
-/// the Scalar passes' products: the device's capability checks, its queue capacity limit
-/// (`validate_owned_service_state`) and the parallel backends' zero-delay channel check, in
-/// [`validate`]'s order, so the first device error is the one the device validation reports.
+/// the Scalar passes' products: the device's capability checks and its queue capacity limit
+/// (`validate_owned_service_state`), in [`validate`]'s order, so the first device error is the one
+/// the device validation reports.
 /// Time capacity is a property of the image and is identical on every backend.
 #[derive(Clone, Debug)]
 pub struct ValidatedImage {
@@ -902,7 +880,7 @@ fn validate_passes(
         validate_pfc(image, &flow_index, &resident_packets)?;
     let lane_channels = validate_notify_lanes(image, &flow_index, &derived_delays)?;
     out_of_band_channels.extend(lane_channels.iter().copied());
-    validate_channels(image, backend, &derived_delays, &out_of_band_channels)?;
+    validate_channels(image, &derived_delays, &out_of_band_channels)?;
     let (actions, credit_inflight) = validate_events(
         image,
         &out_of_band_channels,
@@ -930,7 +908,6 @@ fn validate_passes(
     if let Some(device) = device {
         validate_backend_capabilities(image, device)?;
         validate_owned_service_state(image, &flow_index, device)?;
-        validate_channels(image, device, &derived_delays, &out_of_band_channels)?;
     }
     Ok(())
 }
@@ -1016,59 +993,18 @@ fn validate_stage_tables(image: &SimulationImage) -> Result<(), ValidationError>
 }
 
 fn validate_node_ids(image: &SimulationImage) -> Result<(), ValidationError> {
-    structure::node_ids(&image.nodes).map_err(|refusal| refusal.report(&image.nodes))
+    structure::node_ids(&image.nodes)
+        .map_err(|refusal| refusal.report("node", image.nodes.len(), |index| image.nodes[index].id))
 }
 
 fn validate_link_ids(image: &SimulationImage) -> Result<(), ValidationError> {
-    let mut seen = BTreeSet::new();
-    let count = image.links.len() as u64;
-    for (index, link) in image.links.iter().enumerate() {
-        if !seen.insert(link.id) {
-            return Err(ValidationError::new(format!(
-                "duplicate link ID {:?} at descriptor {index}",
-                link.id
-            )));
-        }
-        if link.id.0 >= count {
-            return Err(ValidationError::new(format!(
-                "link ID {:?} at descriptor {index} is outside dense range 0..{count}",
-                link.id
-            )));
-        }
-        if link.id.0 != index as u64 {
-            return Err(ValidationError::new(format!(
-                "link ID {:?} at descriptor {index} does not match dense table index {index}",
-                link.id
-            )));
-        }
-    }
-    Ok(())
+    structure::link_ids(&image.links)
+        .map_err(|refusal| refusal.report("link", image.links.len(), |index| image.links[index].id))
 }
 
 fn validate_flow_ids(image: &SimulationImage) -> Result<(), ValidationError> {
-    let mut seen = BTreeSet::new();
-    let count = image.flows.len() as u64;
-    for (index, flow) in image.flows.iter().enumerate() {
-        if !seen.insert(flow.id) {
-            return Err(ValidationError::new(format!(
-                "duplicate flow ID {:?} at descriptor {index}",
-                flow.id
-            )));
-        }
-        if flow.id.0 >= count {
-            return Err(ValidationError::new(format!(
-                "flow ID {:?} at descriptor {index} is outside dense range 0..{count}",
-                flow.id
-            )));
-        }
-        if flow.id.0 != index as u64 {
-            return Err(ValidationError::new(format!(
-                "flow ID {:?} at descriptor {index} does not match dense table index {index}",
-                flow.id
-            )));
-        }
-    }
-    Ok(())
+    structure::flow_ids(&image.flows)
+        .map_err(|refusal| refusal.report("flow", image.flows.len(), |index| image.flows[index].id))
 }
 
 fn validate_packet_ids(image: &SimulationImage) -> Result<(), ValidationError> {
@@ -1141,27 +1077,7 @@ fn invalid_state_slot(node: &NodeDescriptor, arena_len: usize) -> ValidationErro
 }
 
 fn validate_links(image: &SimulationImage) -> Result<(), ValidationError> {
-    for link in &image.links {
-        if node(image, link.source).is_none() {
-            return Err(ValidationError::new(format!(
-                "link {:?} names unknown source node {:?}",
-                link.id, link.source
-            )));
-        }
-        if node(image, link.target).is_none() {
-            return Err(ValidationError::new(format!(
-                "link {:?} names unknown target node {:?}",
-                link.id, link.target
-            )));
-        }
-        if link.rate_bps == 0 {
-            return Err(ValidationError::new(format!(
-                "link {:?} rate_bps must be positive",
-                link.id
-            )));
-        }
-    }
-    Ok(())
+    structure::links(&image.nodes, &image.links).map_err(|refusal| refusal.report(&image.links))
 }
 
 fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(), ValidationError> {
@@ -1230,24 +1146,7 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
                 flow.id, flow.feedback_priority, flow.priority
             )));
         }
-        let source = node(image, flow.source).ok_or_else(|| {
-            ValidationError::new(format!(
-                "flow {:?} names unknown source node {:?}",
-                flow.id, flow.source
-            ))
-        })?;
-        let target = node(image, flow.target).ok_or_else(|| {
-            ValidationError::new(format!(
-                "flow {:?} names unknown target node {:?}",
-                flow.id, flow.target
-            ))
-        })?;
-        if source.kind != NodeKind::Host || target.kind != NodeKind::Host {
-            return Err(ValidationError::new(format!(
-                "flow {:?} endpoints must both be Host nodes, got {:?} and {:?}",
-                flow.id, source.kind, target.kind
-            )));
-        }
+        channel::ends(&image.nodes, flow).map_err(|refusal| refusal.report(flow))?;
         if flow_index.is_compute_flow(image, flow.id) {
             // A compute stage is a timer on its own host: it sends nothing and has no route.
             if flow.source != flow.target
@@ -1262,11 +1161,7 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
             continue;
         }
         if flow_index.is_notify_flow(image, flow.id) {
-            // A stage notify crosses its host pair's lane out of band: no fabric route.
-            if flow.source == flow.target
-                || !flow.route.is_empty()
-                || !flow.reverse_route.is_empty()
-            {
+            if !channel::off_fabric(flow) {
                 return Err(ValidationError::new(format!(
                     "stage notify flow {:?} must join two hosts with empty routes",
                     flow.id
@@ -5192,15 +5087,54 @@ struct DerivedChannelDelays {
     required: BTreeSet<(LinkId, NodeId)>,
 }
 
-fn insert_derived_delay(
-    delays: &mut BTreeMap<(LinkId, NodeId), u64>,
-    route: (LinkId, NodeId),
-    delay: u64,
-) {
-    delays
-        .entry(route)
-        .and_modify(|minimum| *minimum = (*minimum).min(delay))
-        .or_insert(delay);
+impl DerivedChannelDelays {
+    /// A packet can take this hop with `delay`. If it is `live`, the hop needs a channel.
+    fn note(&mut self, route: (LinkId, NodeId), delay: u64, live: bool) {
+        self.possible
+            .entry(route)
+            .and_modify(|minimum| *minimum = (*minimum).min(delay))
+            .or_insert(delay);
+        if live {
+            self.required.insert(route);
+        }
+    }
+
+    /// Notes each hop of the route that a flow's packets of at least `bytes` bytes take.
+    fn note_route(
+        &mut self,
+        image: &SimulationImage,
+        (path, terminal): (&[LinkId], NodeId),
+        bytes: u64,
+        live: bool,
+        who: impl std::fmt::Display,
+    ) -> Result<(), ValidationError> {
+        route::delays(
+            &image.links,
+            path,
+            terminal,
+            bytes,
+            &mut |link, target, delay| {
+                self.note((link, target), delay, live);
+                true
+            },
+        )
+        .map_err(|(link, error)| hop_error(link, &error, who))
+    }
+}
+
+fn hop_error(
+    link: LinkId,
+    error: &route::HopError,
+    who: impl std::fmt::Display,
+) -> ValidationError {
+    ValidationError::new(match error {
+        route::HopError::Delay(error) => {
+            format!("link {link:?} delay overflows for {who}: {error}")
+        }
+        route::HopError::Total => {
+            format!("{who} cumulative minimum route delay overflows at link {link:?}")
+        }
+    })
 }
 
 fn validate_packets_and_derive_delays(
@@ -5212,8 +5146,10 @@ fn validate_packets_and_derive_delays(
     // finished producing data.  Its reverse path is therefore live independently of generator
     // status, just as an in-flight TCP data packet keeps its ACK path live.
     let live_dcqcn_cnp_flows = live_cnp_flows(image, flow_index, resident_packets);
-    let mut possible = BTreeMap::<(LinkId, NodeId), u64>::new();
-    let mut required = BTreeSet::<(LinkId, NodeId)>::new();
+    let mut derived = DerivedChannelDelays {
+        possible: BTreeMap::new(),
+        required: BTreeSet::new(),
+    };
     for packet in &image.initial_packets {
         // Reuse the compute check's sender for tokens and feedback. Without
         // stages the flow index has no generator table, so look up only the
@@ -5357,30 +5293,21 @@ fn validate_packets_and_derive_delays(
         // Liveness belongs to the packet. Every hop requires the same answer.
         let live = !route.is_empty() && flow_index.live_payloads(image).contains(&packet.id);
         let terminal = packet_terminal(flow, packet.kind);
-        for (index, link_id) in route.iter().enumerate() {
-            let link = link(image, *link_id).expect("validated flow route names an existing link");
-            let delay = link.delay_ns(packet.size_bytes).map_err(|error| {
-                ValidationError::new(format!(
-                    "link {:?} delay overflows for packet {:?}: {error}",
-                    link.id, packet.id
-                ))
-            })?;
-            cumulative_delay = cumulative_delay.checked_add(delay).ok_or_else(|| {
-                ValidationError::new(format!(
-                    "packet {:?} cumulative minimum route delay overflows at link {:?}",
-                    packet.id, link.id
-                ))
-            })?;
-            let route = (
-                link.id,
-                route_target(image, route, index, terminal)
-                    .expect("validated route has a direct target"),
-            );
-            insert_derived_delay(&mut possible, route, delay);
-            if live {
-                required.insert(route);
-            }
-        }
+        route::delays(
+            &image.links,
+            route,
+            terminal,
+            packet.size_bytes,
+            &mut |link, target, delay| match cumulative_delay.checked_add(delay) {
+                Some(total) => {
+                    cumulative_delay = total;
+                    derived.note((link, target), delay, live);
+                    true
+                }
+                None => false,
+            },
+        )
+        .map_err(|(link, error)| hop_error(link, &error, format_args!("packet {:?}", packet.id)))?;
     }
     for state in &image.host_states {
         for generator in staged_generators(state) {
@@ -5398,25 +5325,13 @@ fn validate_packets_and_derive_delays(
                 FlowGeneratorKind::Tcp(tcp) => {
                     let ack_can_be_emitted =
                         generator_can_emit || live_tcp_data(image, flow_index, flow.id);
-                    for (index, link_id) in flow.reverse_route.iter().enumerate() {
-                        let link = link(image, *link_id)
-                            .expect("validated reverse route names an existing link");
-                        let delay = link.delay_ns(tcp.ack_size_bytes).map_err(|error| {
-                            ValidationError::new(format!(
-                                "link {:?} delay overflows for flow {:?} TCP ACK: {error}",
-                                link.id, flow.id
-                            ))
-                        })?;
-                        let route = (
-                            link.id,
-                            route_target(image, &flow.reverse_route, index, flow.source)
-                                .expect("validated reverse route has a direct target"),
-                        );
-                        insert_derived_delay(&mut possible, route, delay);
-                        if ack_can_be_emitted {
-                            required.insert(route);
-                        }
-                    }
+                    derived.note_route(
+                        image,
+                        (&flow.reverse_route, flow.source),
+                        tcp.ack_size_bytes,
+                        ack_can_be_emitted,
+                        format_args!("flow {:?} TCP ACK", flow.id),
+                    )?;
                     // TCP may emit a short final or congestion-window-limited segment.  A
                     // single byte is therefore the conservative lower bound for every future
                     // forward transmission on this route.
@@ -5435,25 +5350,13 @@ fn validate_packets_and_derive_delays(
                 FlowGeneratorKind::Dcqcn(dcqcn) => {
                     let cnp_can_be_emitted =
                         generator_can_emit || live_dcqcn_cnp_flows.contains(&flow.id);
-                    for (index, link_id) in flow.reverse_route.iter().enumerate() {
-                        let link = link(image, *link_id)
-                            .expect("validated reverse route names an existing link");
-                        let delay = link.delay_ns(dcqcn.cnp_size_bytes).map_err(|error| {
-                            ValidationError::new(format!(
-                                "link {:?} delay overflows for flow {:?} DCQCN CNP: {error}",
-                                link.id, flow.id
-                            ))
-                        })?;
-                        let route = (
-                            link.id,
-                            route_target(image, &flow.reverse_route, index, flow.source)
-                                .expect("validated reverse route has a direct target"),
-                        );
-                        insert_derived_delay(&mut possible, route, delay);
-                        if cnp_can_be_emitted {
-                            required.insert(route);
-                        }
-                    }
+                    derived.note_route(
+                        image,
+                        (&flow.reverse_route, flow.source),
+                        dcqcn.cnp_size_bytes,
+                        cnp_can_be_emitted,
+                        format_args!("flow {:?} DCQCN CNP", flow.id),
+                    )?;
                     (
                         {
                             let remaining = dcqcn
@@ -5476,25 +5379,13 @@ fn validate_packets_and_derive_delays(
                         || roce.snd_una < generator.bytes_emitted
                         || resident_roce_data(image, flow_index, flow.id);
                     let feedback_size = roce_feedback_max_bytes(image, flow);
-                    for (index, link_id) in flow.reverse_route.iter().enumerate() {
-                        let link = link(image, *link_id)
-                            .expect("validated reverse route names an existing link");
-                        let route = (
-                            link.id,
-                            route_target(image, &flow.reverse_route, index, flow.source)
-                                .expect("validated reverse route has a direct target"),
-                        );
-                        let delay = link.delay_ns(feedback_size).map_err(|error| {
-                            ValidationError::new(format!(
-                                "link {:?} delay overflows for flow {:?} RoCE feedback: {error}",
-                                link.id, flow.id
-                            ))
-                        })?;
-                        insert_derived_delay(&mut possible, route, delay);
-                        if feedback_can_be_emitted {
-                            required.insert(route);
-                        }
-                    }
+                    derived.note_route(
+                        image,
+                        (&flow.reverse_route, flow.source),
+                        feedback_size,
+                        feedback_can_be_emitted,
+                        format_args!("flow {:?} RoCE feedback", flow.id),
+                    )?;
                     (
                         roce_future_data_min_bytes(roce),
                         flow.route.as_slice(),
@@ -5506,25 +5397,13 @@ fn validate_packets_and_derive_delays(
                         || swift.snd_una < generator.bytes_emitted
                         || resident_roce_data(image, flow_index, flow.id);
                     let feedback_size = roce_feedback_max_bytes(image, flow);
-                    for (index, link_id) in flow.reverse_route.iter().enumerate() {
-                        let link = link(image, *link_id)
-                            .expect("validated reverse route names an existing link");
-                        let route = (
-                            link.id,
-                            route_target(image, &flow.reverse_route, index, flow.source)
-                                .expect("validated reverse route has a direct target"),
-                        );
-                        let delay = link.delay_ns(feedback_size).map_err(|error| {
-                            ValidationError::new(format!(
-                                "link {:?} delay overflows for flow {:?} Swift feedback: {error}",
-                                link.id, flow.id
-                            ))
-                        })?;
-                        insert_derived_delay(&mut possible, route, delay);
-                        if feedback_can_be_emitted {
-                            required.insert(route);
-                        }
-                    }
+                    derived.note_route(
+                        image,
+                        (&flow.reverse_route, flow.source),
+                        feedback_size,
+                        feedback_can_be_emitted,
+                        format_args!("flow {:?} Swift feedback", flow.id),
+                    )?;
                     (
                         swift_future_data_min_bytes(swift),
                         flow.route.as_slice(),
@@ -5536,25 +5415,13 @@ fn validate_packets_and_derive_delays(
                         || hpcc_gen.snd_una < generator.bytes_emitted
                         || resident_roce_data(image, flow_index, flow.id);
                     let feedback_size = roce_feedback_max_bytes(image, flow);
-                    for (index, link_id) in flow.reverse_route.iter().enumerate() {
-                        let link = link(image, *link_id)
-                            .expect("validated reverse route names an existing link");
-                        let route = (
-                            link.id,
-                            route_target(image, &flow.reverse_route, index, flow.source)
-                                .expect("validated reverse route has a direct target"),
-                        );
-                        let delay = link.delay_ns(feedback_size).map_err(|error| {
-                            ValidationError::new(format!(
-                                "link {:?} delay overflows for flow {:?} HPCC feedback: {error}",
-                                link.id, flow.id
-                            ))
-                        })?;
-                        insert_derived_delay(&mut possible, route, delay);
-                        if feedback_can_be_emitted {
-                            required.insert(route);
-                        }
-                    }
+                    derived.note_route(
+                        image,
+                        (&flow.reverse_route, flow.source),
+                        feedback_size,
+                        feedback_can_be_emitted,
+                        format_args!("flow {:?} HPCC feedback", flow.id),
+                    )?;
                     (
                         hpcc_future_data_min_bytes(hpcc_gen),
                         flow.route.as_slice(),
@@ -5572,11 +5439,7 @@ fn validate_packets_and_derive_delays(
                         link(image, link_id).expect("validated spray route names an existing link");
                     match link.delay_ns(packet_size_bytes) {
                         Ok(delay) => {
-                            let route = (link.id, target);
-                            insert_derived_delay(&mut possible, route, delay);
-                            if generator_can_emit {
-                                required.insert(route);
-                            }
+                            derived.note((link.id, target), delay, generator_can_emit);
                         }
                         Err(error) => {
                             hop_err = Some(ValidationError::new(format!(
@@ -5590,29 +5453,17 @@ fn validate_packets_and_derive_delays(
                     return Err(error);
                 }
             } else {
-                for (index, link_id) in route.iter().enumerate() {
-                    let link =
-                        link(image, *link_id).expect("validated flow route names an existing link");
-                    let delay = link.delay_ns(packet_size_bytes).map_err(|error| {
-                        ValidationError::new(format!(
-                            "link {:?} delay overflows for flow {:?} generator: {error}",
-                            link.id, flow.id
-                        ))
-                    })?;
-                    let route = (
-                        link.id,
-                        route_target(image, route, index, terminal)
-                            .expect("validated route has a direct target"),
-                    );
-                    insert_derived_delay(&mut possible, route, delay);
-                    if generator_can_emit {
-                        required.insert(route);
-                    }
-                }
+                derived.note_route(
+                    image,
+                    (route, terminal),
+                    packet_size_bytes,
+                    generator_can_emit,
+                    format_args!("flow {:?} generator", flow.id),
+                )?;
             }
         }
     }
-    Ok(DerivedChannelDelays { possible, required })
+    Ok(derived)
 }
 
 fn validate_owned_service_state(
@@ -6824,81 +6675,33 @@ fn declared_channel_routes(image: &SimulationImage) -> BTreeSet<(LinkId, NodeId)
 
 fn validate_channels(
     image: &SimulationImage,
-    backend: Backend,
     derived_delays: &DerivedChannelDelays,
-    pfc_channels: &BTreeSet<usize>,
+    out_of_band_channels: &BTreeSet<usize>,
 ) -> Result<(), ValidationError> {
-    let mut channels_by_route = BTreeMap::<(LinkId, NodeId), usize>::new();
+    let mut served = BTreeSet::<(LinkId, NodeId)>::new();
     let mut declared_routes = None;
-    for (index, channel) in image.channels.iter().enumerate() {
-        let link = link(image, channel.link).ok_or_else(|| {
-            ValidationError::new(format!(
-                "channel {index} references unknown link {:?}",
-                channel.link
-            ))
-        })?;
-        if !pfc_channels.contains(&index) && channel.source != link.source {
-            return Err(ValidationError::new(format!(
-                "channel {index} source {:?} does not match physical link {:?} source {:?}",
-                channel.source, link.id, link.source,
-            )));
-        }
-        let target = node(image, channel.target).ok_or_else(|| {
-            ValidationError::new(format!(
-                "channel {index} names unknown target node {:?}",
-                channel.target
-            ))
-        })?;
-        if resolve_transition(target.kind, EventKind::RemoteArrival).is_none() {
-            return Err(ValidationError::new(format!(
-                "channel {index} targets {:?} node {:?}, which cannot receive RemoteArrival",
-                target.kind, target.id
-            )));
-        }
-        if channel.event_kind != EventKind::RemoteArrival {
-            return Err(ValidationError::new(format!(
-                "channel {index} declares unsupported {:?}; packet links emit RemoteArrival",
-                channel.event_kind
-            )));
-        }
-        if pfc_channels.contains(&index) {
-            continue;
-        }
-        if let Some(first) = channels_by_route.insert((channel.link, channel.target), index) {
-            return Err(ValidationError::new(format!(
-                "channel {index} duplicates channel {first} for link {:?} to node {:?}",
-                channel.link, channel.target,
-            )));
-        }
-        let route = (channel.link, channel.target);
-        let derived = derived_delays.possible.get(&route).copied();
-        if derived.is_none()
-            && !declared_routes
+    let (nodes, links, channels) = (&image.nodes, &image.links, &image.channels);
+    let out_of_band = |index: usize| out_of_band_channels.contains(&index);
+    channel::check(
+        nodes,
+        links,
+        channels,
+        &out_of_band,
+        &mut |link, target| served.insert((link, target)),
+        // Only routes with a resident packet or a generator have a serialization bound. Never
+        // relax that bound on a shared route.
+        &mut |link, target| match derived_delays.possible.get(&(link, target)) {
+            Some(&bound) => Some(Some(bound)),
+            None => declared_routes
                 .get_or_insert_with(|| declared_channel_routes(image))
-                .contains(&route)
-        {
-            return Err(ValidationError::new(format!(
-                "channel {index} references link {:?} to node {:?}, which has no possible route-selected packet emission",
-                channel.link, channel.target,
-            )));
-        };
-        if backend.is_parallel() && channel.min_delay_ns == 0 {
-            return Err(ValidationError::new(format!(
-                "parallel backend {backend} channel {index} has zero min_delay_ns"
-            )));
-        }
-        // Only routes with a resident packet or a generator have a
-        // serialization bound. Never relax that bound on a shared route.
-        if let Some(derived) = derived.filter(|&bound| channel.min_delay_ns > bound) {
-            return Err(ValidationError::new(format!(
-                "channel {index} declares min_delay_ns {}, exceeding derived bound {derived} for link {:?}",
-                channel.min_delay_ns, channel.link
-            )));
-        }
-    }
+                .contains(&(link, target))
+                .then_some(None),
+        },
+    )
+    .map_err(|refusal| refusal.report(nodes, links, channels, &out_of_band))?;
 
     for &(link_id, target) in &derived_delays.required {
-        if !channels_by_route.contains_key(&(link_id, target)) {
+        if !served.contains(&(link_id, target)) {
             let link = link(image, link_id).expect("derived delay names a validated link");
             return Err(ValidationError::new(format!(
                 "link {:?} can emit RemoteArrival from node {:?} to node {:?}, but no channel is declared",
@@ -6920,51 +6723,24 @@ fn validate_notify_lanes(
     flow_index: &FlowIndex,
     derived_delays: &DerivedChannelDelays,
 ) -> Result<BTreeSet<usize>, ValidationError> {
-    let mut lanes = BTreeSet::new();
-    if !flow_index.has_stage_generators() {
-        return Ok(lanes);
-    }
-    let mut candidates = BTreeMap::<(NodeId, NodeId), Vec<usize>>::new();
-    for flow in &image.flows {
-        if flow_index.is_notify_flow(image, flow.id) {
-            candidates.entry((flow.source, flow.target)).or_default();
-        }
-    }
-    if candidates.is_empty() {
-        return Ok(lanes);
-    }
-    for (index, channel) in image.channels.iter().enumerate() {
-        let Some(link) = link(image, channel.link) else {
-            continue;
-        };
-        if let Some(found) = candidates.get_mut(&(link.source, link.target)) {
-            if channel.source == link.source && channel.target == link.target {
-                found.push(index);
+    let mut pairs = BTreeSet::<(NodeId, NodeId)>::new();
+    if flow_index.has_stage_generators() {
+        for flow in &image.flows {
+            if flow_index.is_notify_flow(image, flow.id) {
+                pairs.insert((flow.source, flow.target));
             }
         }
     }
-    for ((source, target), found) in candidates {
-        let [index] = found[..] else {
-            return Err(ValidationError::new(format!(
-                "stage notifies from {source:?} to {target:?} need exactly one lane, found {}",
-                found.len()
-            )));
-        };
-        let channel = image.channels[index];
-        if channel.event_kind != EventKind::RemoteArrival
-            || channel.min_delay_ns == 0
-            || derived_delays
-                .possible
-                .contains_key(&(channel.link, channel.target))
-        {
-            return Err(ValidationError::new(format!(
-                "channel {index} is not a stage-notify lane: it must deliver RemoteArrival after a \
-                 positive latency on a link no routed packet crosses"
-            )));
-        }
-        lanes.insert(index);
-    }
-    Ok(lanes)
+    let pairs = pairs.into_iter().collect::<Vec<_>>();
+    let lanes = channel::notify_lanes(
+        &image.links,
+        &image.channels,
+        &pairs,
+        &|source, target| pairs.binary_search(&(source, target)).ok(),
+        &|link, target| derived_delays.possible.contains_key(&(link, target)),
+    )
+    .map_err(|refusal| refusal.report(&pairs))?;
+    Ok(lanes.iter().map(|lane| lane.index).collect())
 }
 
 fn foreign_timeout_token(
@@ -9370,13 +9146,7 @@ fn validate_origin_sequences(
     actions: &PfcActions,
     credit_inflight: &CreditInFlight,
 ) -> Result<(), ValidationError> {
-    let mut maximum = BTreeMap::<NodeId, u64>::new();
-    for event in &image.initial_events {
-        maximum
-            .entry(event.key.origin_node)
-            .and_modify(|value| *value = (*value).max(event.key.origin_seq))
-            .or_insert(event.key.origin_seq);
-    }
+    let latest = reserve::latest(&image.initial_events, image.nodes.len());
     let mut transmissions_by_node = vec![0_u128; image.nodes.len()];
     let mut emissions_by_node = vec![0_u128; image.nodes.len()];
     let mut pfc_wakeups = None;
@@ -9649,7 +9419,7 @@ fn validate_origin_sequences(
         }
     }
     let node_count = u64::try_from(image.nodes.len()).unwrap_or(u64::MAX);
-    let owned_sequences = payload_sequences_by_owner(image);
+    let owned_sequences = reserve::owned(&image.initial_packets, image.nodes.len());
     for node in &image.nodes {
         let next = match node.kind {
             NodeKind::Host => image.host_states[node.state_slot as usize].next_origin_seq,
@@ -9660,7 +9430,7 @@ fn validate_origin_sequences(
             node,
             node_count,
             next,
-            maximum.get(&node.id).copied(),
+            latest[slot],
             &owned_sequences[slot],
             (transmissions_by_node[slot], emissions_by_node[slot]),
             work.pfc_by_node[slot],
@@ -10735,7 +10505,7 @@ pub fn assert_validate_flow_index_equivalent_for_testing(
         }
     }
 
-    let owned_sequences = payload_sequences_by_owner(image);
+    let owned_sequences = reserve::owned(&image.initial_packets, image.nodes.len());
     for node in &image.nodes {
         let scanned = legacy_scans::owned_payload_sequences(image, node);
         // `.get` rather than indexing: the gate must report a mismatch, never panic, if it is

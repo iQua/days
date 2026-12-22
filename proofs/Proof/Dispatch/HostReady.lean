@@ -160,16 +160,16 @@ theorem positioned {route : Slice event.LinkId} {link : event.LinkId} {j : Usize
   have := position_from _ rfl (by simpa [scalar.link_position] using run) (Nat.zero_le _)
   simpa using this
 
-theorem next_found {x : Rust} {f : image.FlowDescriptor} {kind : image.PacketKind}
-    {route : Slice event.LinkId} {egress : event.LinkId} {t : event.NodeId}
-    (run : scalar.TransitionState.next_lp x f kind route egress = ok (.Ok t)) :
+/-- `lp_behind` reads the LP after the link's position on the route. -/
+theorem behind_found {x : Rust} {f : image.FlowDescriptor} {kind : image.PacketKind}
+    {route : Slice event.LinkId} {egress : event.LinkId} {j : Usize} {t : event.NodeId}
+    (at' : j.val = route.val.idxOf egress)
+    (run : scalar.TransitionState.lp_behind x f kind route j egress = ok (.Ok t)) :
     route.val.idxOf egress < route.val.length ∧
       (match route.val[route.val.idxOf egress + 1]? with
         | some next => (linkOf x.image next).map (·.source)
         | none => some (if forward kind then f.target else f.source)) = some t := by
-  unfold scalar.TransitionState.next_lp at run
-  obtain ⟨j, found, run⟩ := bound run
-  have at' := positioned found
+  unfold scalar.TransitionState.lp_behind at run
   dsimp only at run
   split at run
   · obtain ⟨r, _, run⟩ := bound run
@@ -215,6 +215,17 @@ theorem next_found {x : Rust} {f : image.FlowDescriptor} {kind : image.PacketKin
       have : ¬ k.val < route.val.length := by simpa using last
       omega)
     rw [this]; exact ending run
+
+theorem next_found {x : Rust} {f : image.FlowDescriptor} {kind : image.PacketKind}
+    {route : Slice event.LinkId} {egress : event.LinkId} {t : event.NodeId}
+    (run : scalar.TransitionState.next_lp x f kind route egress = ok (.Ok t)) :
+    route.val.idxOf egress < route.val.length ∧
+      (match route.val[route.val.idxOf egress + 1]? with
+        | some next => (linkOf x.image next).map (·.source)
+        | none => some (if forward kind then f.target else f.source)) = some t := by
+  unfold scalar.TransitionState.next_lp at run
+  obtain ⟨j, found, run⟩ := bound run
+  exact behind_found (positioned found) run
 
 theorem target_found {x : Rust} {packet : image.PacketDescriptor} {egress : event.LinkId}
     {t : event.NodeId}

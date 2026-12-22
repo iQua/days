@@ -198,8 +198,8 @@ impl Sink for TransitionState<'_> {
         self.mechanism_transitions.push(row);
     }
 
-    fn extend(&mut self, rows: Vec<MechanismTransitionRecord>) {
-        self.mechanism_transitions.extend(rows);
+    fn extend(&mut self, mut rows: Vec<MechanismTransitionRecord>) {
+        self.mechanism_transitions.append(&mut rows);
     }
 
     fn terminal(&mut self, payload: PayloadId) -> Result<(), ExecutionError> {
@@ -265,7 +265,10 @@ impl SwitchStore for TransitionState<'_> {
         let state = &self.switch_states[slot];
         let egress = &state.queues[queue];
         PortRead {
-            sets: egress.pfc_state().map(|s| &s.paused_by_controller),
+            sets: match egress.pfc_state() {
+                Some(pfc) => Some(&pfc.paused_by_controller),
+                None => None,
+            },
             in_service: egress.in_service,
             ready: egress.tx_ready_pending,
             cursor: state.next_origin_seq,
@@ -306,16 +309,17 @@ impl SwitchStore for TransitionState<'_> {
     }
 
     fn install(&mut self, slot: usize, queue: usize, order: PfcClassOrder<Self::Keys>) {
-        self.switch_pfc_orders
-            .get_or_insert_with(Box::default)
-            .0
-            .insert((slot, queue), order);
+        if self.switch_pfc_orders.is_none() {
+            self.switch_pfc_orders = Some(Box::new(PfcClassOrders(BTreeMap::new())));
+        }
+        if let Some(orders) = &mut self.switch_pfc_orders {
+            orders.0.insert((slot, queue), order);
+        }
     }
 
-    fn note(&mut self, _node: NodeDescriptor, _slot: usize, _queue: usize, reads: usize) {
+    fn note(&mut self, node: NodeDescriptor, slot: usize, queue: usize, reads: usize) {
         self.pfc_service_probe.note_reads(reads);
-        #[cfg(debug_assertions)]
-        self.debug_assert_switch_queue_aux(_node, _slot, _queue);
+        self.debug_assert_switch_queue_aux(node, slot, queue);
     }
 }
 

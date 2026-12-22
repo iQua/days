@@ -51,6 +51,8 @@ shard width-via-load days:width_via_load_fixtures days:aicb_scenario
 shard roce-fixtures-executor days:roce_fixtures days-executor
 shard roce-collectives days:roce_collectives days:aicb_runs days:executor_small_lookahead days:roce_window
 shard leanguard days:leanguard_invalid_certificates days:leanguard_pipeline days:leanguard_csv_validation days:leanguard_run_days days:leanguard_testgen_seeds days:leanguard_capture_manifest+ignored days:leanguard_capture_transport+ignored days:leanguard_capture_witnesses+ignored days:leanguard_switch_replay+ignored days:leanguard_dcqcn_replay+ignored days:leanguard_roce_replay+ignored days:leanguard_transport_replay+ignored days:leanguard_collective_replay+ignored days:leanguard_witness_derivation+ignored days:leanguard_testgen_days
+shard rubin-fixed-rate days:rubin_nvl72_credit days:rubin_nvl72 days:roce_fixed_rate
+shard partition-overlap days:partition_cpu days:overlap_schedule days:leanguard_certificates
 shard rest days:rest days-legacy xtask
 '
 
@@ -299,9 +301,9 @@ inventory_backend() {
         pkg="${spec%%|*}"
         flags="${spec#*|}"
         # shellcheck disable=SC2086
-        all=$(cargo test --locked -p "$pkg" $flags -- --list 2>/dev/null | count_list)
+        all=$(cargo test --locked -p "$pkg" $flags -- --list | count_list)
         # shellcheck disable=SC2086
-        ign=$(cargo test --locked -p "$pkg" $flags -- --list --ignored 2>/dev/null | count_list)
+        ign=$(cargo test --locked -p "$pkg" $flags -- --list --ignored | count_list)
         run=$((all - ign))
         total_all=$((total_all + all))
         total_ign=$((total_ign + ign))

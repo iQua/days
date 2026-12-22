@@ -120,8 +120,28 @@ theorem scheduler_select_position_refines
         .ok (some ⟨packet x, afterDrain kind q d' u' (packet x) waiting, steps.val⟩) :=
   either Fair kind q d u node xs live wf (.inl room)
 
-/-- A selection that succeeded is the specification's. The success implies
-    the shape of the state and that no balance overflowed. -/
+/-- A selection that succeeded is the specification's, and leaves the scheduler
+    that the drain finishes. The success implies the shape of the state and that
+    no balance overflowed. -/
+theorem scheduler_select_position_left {Fair : Type} {kind : RoundSpec.Kind} {q d : Vec U64} {u node : U64}
+    {xs : Slice PacketDescriptor} {out : Option (Usize × U128)} {after : SchedulerKind Fair}
+    (live : xs.val ≠ [])
+    (ran : scheduler_select_position (wrap Fair kind q d u) xs node = ok (.Ok out, after)) :
+    ∃ rank steps x d' u', out = some (rank, steps) ∧ after = wrap Fair kind q d' u' ∧
+      xs.val[rank.val]? = some x ∧ Drainable kind q d' u' ∧
+      ∀ waiting, RoundSpec.choose (profile kind q d u) waiting (xs.val.map packet) =
+        .ok (some ⟨packet x, afterDrain kind q d' u' (packet x) waiting, steps.val⟩) := by
+  have wf : Shape q d u := by
+    by_contra bad
+    rw [select_reject Fair kind q d u node xs live bad] at ran
+    simp at ran
+  obtain ⟨rank, steps, x, d', u', run, pos, drains, spec⟩ :=
+    either Fair kind q d u node xs live wf (.inr ⟨out, after, ran⟩)
+  rw [run] at ran
+  simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at ran
+  exact ⟨rank, steps, x, d', u', ran.1.symm, ran.2.symm, pos, drains, spec⟩
+
+/-- A selection that succeeded is the specification's. -/
 theorem scheduler_select_position_ran {Fair : Type} {kind : RoundSpec.Kind} {q d : Vec U64} {u node : U64}
     {xs : Slice PacketDescriptor} {out : Option (Usize × U128)} {after : SchedulerKind Fair}
     (live : xs.val ≠ [])
@@ -129,14 +149,7 @@ theorem scheduler_select_position_ran {Fair : Type} {kind : RoundSpec.Kind} {q d
     ∃ rank steps x, out = some (rank, steps) ∧ xs.val[rank.val]? = some x ∧
       ∀ waiting, ∃ next skipped, RoundSpec.choose (profile kind q d u) waiting (xs.val.map packet) =
         .ok (some ⟨packet x, next, skipped⟩) := by
-  have wf : Shape q d u := by
-    by_contra bad
-    rw [select_reject Fair kind q d u node xs live bad] at ran
-    simp at ran
-  obtain ⟨rank, steps, x, d', u', run, pos, _, spec⟩ :=
-    either Fair kind q d u node xs live wf (.inr ⟨out, after, ran⟩)
-  rw [run] at ran
-  simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at ran
-  exact ⟨rank, steps, x, ran.1.symm, pos, fun waiting => ⟨_, _, spec waiting⟩⟩
+  obtain ⟨rank, steps, x, _, _, some', _, pos, _, spec⟩ := scheduler_select_position_left live ran
+  exact ⟨rank, steps, x, some', pos, fun waiting => ⟨_, _, spec waiting⟩⟩
 
 end RoundProof
