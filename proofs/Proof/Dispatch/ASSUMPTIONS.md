@@ -348,6 +348,13 @@ handler bodies remains open.
    `Effects` and `Laws`. These include inventory changes, next
    owners, timers, wire copies, channels, target roles and descriptor
    coherence. `Plain.protocol` supplies these for projected FIFO.
+   An arm that releases a retransmission timer names it
+   (`Protocol.timers`). It does not prove that the timer is pending. A
+   successful run proves this: Rust's removal fails if no pending timer
+   matches (`released` in [Queue.lean](Queue.lean), then
+   `Called.effects` for the loop and `InRun.released` for an arm). So the
+   proofs do not exclude that a run ends with the error
+   `SupersededTimerMissing`.
 
    **The arm `switch_tx_complete`.** [SwitchState.lean](SwitchState.lean)
    gives the production `Storage` over the extracted `TransitionState`.

@@ -40,7 +40,8 @@ theorem Protocol.pinned (protocol : Protocol image body) : Protocol image (pinne
     obtain ⟨blank, last, out, ret⟩ := protocol.emit call.1
     exact ⟨blank, last, out,
       ⟨ret.target, ret.selected, call, ret.empty, ret.batch, ret.children, ret.request⟩⟩
-  effects := fun tr s wf mem input => protocol.effects (pinned_graph tr) s wf mem input
+  timers := fun tr => protocol.timers (pinned_graph tr)
+  effects := fun tr s wf mem input pending => protocol.effects (pinned_graph tr) s wf mem input pending
 
 /-- The cursor of every actual call is the decoded one. -/
 theorem Implements.pinned (impl : Implements image body marks v d)
