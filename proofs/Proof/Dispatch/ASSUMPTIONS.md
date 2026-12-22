@@ -1419,10 +1419,10 @@ nine handler bodies for a run without HPCC, spraying and Swift
    invariant, one timer buffer and one `choice`. [Open.lean](Open.lean) puts in
    all nine arms (`bodies`). `switch_tx_ready` ([SwitchOpen.lean](SwitchOpen.lean))
    holds for the runs without HPCC, `switch_remote_arrival` for those without
-   HPCC and spraying, and `host_packet_arrival`, `host_retransmission_timeout`,
-   `host_remote_arrival` and `host_pacing_timer` hold for the runs of
-   `First`. `flat_retransmission` and `flat_pacing` prove the two timer arms also
-   for runs with HPCC. `Open` has the
+   HPCC and spraying. `host_packet_arrival` and `host_remote_arrival` hold for
+   the runs of `Flat`, with HPCC on or off. `host_retransmission_timeout` and
+   `host_pacing_timer` hold for the runs of `First` there, and `flat_retransmission`
+   and `flat_pacing` prove them for `Flat`. `Open` has the
    premises that the arms still have. `Remote`
    ([RemoteOpen.lean](RemoteOpen.lean)) has those of the remote arrival at a
    host. What remains besides them:
