@@ -201,18 +201,13 @@ private theorem gated : Gated captured.sender := by
   rw [actual]
   rfl
 
-/-- No timeout is present, and the ACK re-arms a tick at 329000 ns. -/
-def metadata : Option U64 × Option U64 × Option U64 × Option RustTime.dcqcn.DcqcnTransitionRecord × U64 :=
-  (none, none, some 329000#u64, none, 19000#u64)
-
 def Acknowledged (s : Sender) : Prop :=
   s.parked = stateRow asserted holding parked pausedSender ∧
   ∃ before row out,
     pfc.host.snapshot true {parked with feedback := {parked.feedback with arrivals := 20#u64}}
       pausedSender = ok (some before) ∧
-    pfc.host.respond PositionSet.ops feedback source signal 0#usize (single staged)
-      (some holding) restarted (some before) (.Ok metadata) =
-      ok (.Ok (metadata, row), single installed, fun t => t, some out) ∧
+    pfc.host.respond PositionSet.ops feedback source.priority (responseAction signal) 0#usize staged
+      (some holding) restarted (some before) = ok (row, installed, some out) ∧
     row.bind traceRow = s.rows[1]? ∧ Observed out installed restarted s.after ∧
     Inventory PositionSet.entries out (single installed) stages classes paused
 
@@ -225,7 +220,7 @@ private theorem acknowledged : Acknowledged captured.sender := by
     | succ j => simp [single]
   obtain ⟨before, t, out, row, snapshot, _, run, result, _, inv⟩ :=
     respond_refines laws blocked held slot same transported (by decide)
-      (by simp [restarted, sender]) true metadata
+      (by simp [restarted, sender]) true
   have actual : t.next_emission.status = .Blocked := by
     apply status
     change (Grid.senderState t restarted).status = .blocked
@@ -235,7 +230,7 @@ private theorem acknowledged : Acknowledged captured.sender := by
     (UScalar.eq_equiv _ _).mpr result.outstanding
   have eq : t = installed := by rw [result.fields, actual, outstanding]; rfl
   subst t
-  rw [install] at run inv
+  rw [install] at inv
   refine ⟨rfl, before, row, out, snapshot, run, ?_, matches_capture inv final, inv⟩
   obtain ⟨_, _, _, _, typed⟩ := result.trace
   rw [typed]

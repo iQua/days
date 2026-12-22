@@ -48,8 +48,10 @@ byte comparison is refined (`blocked_refines`).
   `scheduler_select_position` on a copy of the scheduler; after `start`, the
   handler installs that trial, runs `round_robin::drain` on the remaining
   queue and checks the WFQ selection; `publish` gets the packet store. `switch_credit_return_arrival` finds the queue whose egress
-  is the header's link. `host_credit_return_arrival` passes the parked sets
-  in class order and sorts the selected positions before `restart_all`.
+  is the header's link. `receive_credit` lists the parked pairs in
+  class order (`credit::parked`), and `restart_parked` sorts the selected
+  positions before `restart_all`. The theorems cover hosts without a
+  selective record (`pairs = none`).
   These bindings, and the order of the calls in each handler, are reviewed.
 - **Descriptors.** Positive packet sizes and units, distinct payloads, a
   packet's incoming link from its route and kind, and RoCE senders at

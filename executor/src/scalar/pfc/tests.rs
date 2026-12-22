@@ -261,6 +261,7 @@ fn host_releases_only_the_indexed_pairs_and_wakes_before_their_timers() {
             Ok(if id.0 == 19 { 3 } else { 2 })
         },
         ProbedTable::new(&mut generators, &mut StageScanProbe::default()),
+        &None,
         || positions.next(),
         |_| Ok(3),
         &mut children,
@@ -328,6 +329,7 @@ fn host_restarts_only_on_last_release_even_when_busy_or_already_pending() {
                 Ok(3)
             },
             ProbedTable::new(&mut generators, &mut StageScanProbe::default()),
+            &None,
             || {
                 assert!(release);
                 positions.next()
@@ -362,6 +364,7 @@ fn host_grid_errors_precede_origin_errors_and_successful_prefixes_stay_written()
             (&[PayloadId(1)], &[]),
             |_| Ok(3),
             ProbedTable::new(&mut generators, &mut StageScanProbe::default()),
+            &None,
             || positions.next(),
             |_| Ok(3),
             &mut children,
@@ -410,6 +413,7 @@ fn phase_zero_resume_records_only_the_rate_instants_before_it() {
         (&[], &[]),
         |_| unreachable!(),
         ProbedTable::new(&mut generators, &mut StageScanProbe::default()),
+        &None,
         || positions.next(),
         |_| Ok(3),
         &mut vec![],

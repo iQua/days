@@ -23,8 +23,7 @@ private theorem identified {q : PfcControl.Parked}
 
 private theorem one {qs : List Host.Pair}
     (order : qs.Pairwise (fun q r => q.parked.flow < r.parked.flow))
-    (atIndex : Host.PairTable (hostData OrderedSet.ops PositionSet.next PositionSet.start
-      Model.read Model.flow) [flow] input.frame.now table.items qs)
+    (atIndex : Host.PairTable Model.priority [flow] input.frame.now table.items qs)
     (all : ∀ c i, (∃ q ∈ qs, q.parked.priority = c ∧ q.position = i) ↔
       Host.Selected table.items stages classes input.mask c i) :
     qs.map Host.Pair.parked = [pair] := by
@@ -78,9 +77,10 @@ inventory and numbers one pacing timer for 488000 ns. -/
 def Realized (c : Capture) : Prop :=
   c = captured ∧ ∃ actual final out controllers cleared rows endState,
     let changed : Slots := ⟨controllers, cleared, actual.ready, actual.cursor, final⟩
-    pfc.reception.host OrderedSet.ops PositionSet.next PositionSet.start Model.read Model.flow
-      input.event input.header input.stop input.sets positions () input.busy false input.cursor
-      (input.ring, Slice.new _) table input.packets [flow] (Vec.new _) = ok (actual, final, out) ∧
+    pfc.reception.host OrderedSet.ops Model.look PositionSet.next Model.priority
+      input.event input.header input.stop input.sets input.busy false input.cursor
+      (input.ring, Slice.new _) (input.packets, [flow]) table none [0#usize] [flow]
+      (Vec.new _) = ok (actual, final, out) ∧
     pfc.reception.HostStep.store OrderedSet.ops PositionSet.ops actual input.sets positions
       false input.cursor = ok (hostReceipt actual, controllers, cleared, actual.ready, actual.cursor) ∧
     pfc.reception.Receipt.finish (Model.sink Slots) (hostReceipt actual) (write changed) =
@@ -91,12 +91,22 @@ def Realized (c : Capture) : Prop :=
     Numbered input.port plan (Vec.new _) out actual.cursor ∧ emitted input.port plan = [timer] ∧
     Delivered plan rows (write changed) endState (.Ok ()) ∧ endState.owner = changed
 
+private theorem iter (w : PositionSet) (slot : positions.val[input.frame.header.priority]? = some w) :
+    Host.GetPositions PositionSet.next [0#usize] (PositionSet.entries w) := by
+  have three : input.frame.header.priority = 3 := by simp [Input.frame, input]
+  rw [three] at slot
+  have same : w = ⟨[0#usize], by simp, by simp; scalar_tac⟩ := by
+    simpa [positions, class3] using slot.symm
+  subst same
+  exact PositionSet.iter [0#usize]
+
 theorem applies : Realized captured := by
   have small : input.held.values.length < Usize.max := by simp [input]; scalar_tac
   obtain ⟨qs, actual, final, out, controllers, cleared, rows, status, endState, run, store, finish,
     order, entries, all, _, installed, left, inventory, numbered, delivery, done, _⟩ :=
     host_refines OrderedSet.model PositionSet.parked (input.wire rfl) input.state stored
-      (input.room small) queue image check input.stop (Vec.new _) (by simp)
+      (input.room small) queue image check (Model.closures _ _)
+      iter input.stop (Vec.new _) (by simp)
       (Model.sink_ops _) initial rfl (fun _ => rfl) write (fun _ _ => rfl) (by simp [initial])
   have proposal : Host.proposal input.port input.frame input.stop.val qs = plan := by
     rw [Host.proposal, one order entries all]
