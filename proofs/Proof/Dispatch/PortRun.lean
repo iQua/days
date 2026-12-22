@@ -112,10 +112,7 @@ theorem port_run (hot : Bool) :
       after.pending = [nextTx 0, remote 0, nextArrival 0, old] ∧
       after.nextOriginSeq source.id = capture.after.cursor ∧
       (after.localState source).committedService = capture.after.busy.toList ∧
-      (after.localState source).serviceQueue = capture.after.queue ∧
-      ∀ f ∈ frames, ∀ packet, SelectionIntroduced f.input f.result.nextState packet →
-        f.parent.kind = .txReady ∧ f.result.decisions.map ServiceDecision.packet = [packet] ∧
-        ServiceDecisionChildrenMatch network f.result := by
+      (after.localState source).serviceQueue = capture.after.queue := by
   obtain ⟨last, log, runs, same, fits⟩ := calls hot
   have arena : view.arena active = network.stateArena := by funext k; cases k <;> rfl
   obtain ⟨other, frames, after, init, ex⟩ :=
@@ -126,7 +123,7 @@ theorem port_run (hot : Bool) :
     Option.some.inj (ex.synced.arena source List.mem_cons_self).symm
   refine ⟨last, log, frames, after, runs.replay, init, ex, same, ?_,
     (congrFun ex.synced.cursor source.id).symm, by rw [atHost]; rfl,
-    by rw [atHost]; rfl, Plain.decisions ex⟩
+    by rw [atHost]; rfl⟩
   rcases ex.synced.valid with ⟨eq, _⟩ | ⟨eq, _⟩ | ⟨_, result⟩
   · have : 8 = (5 : Nat) := congrArg (fun p => p.cursor.val) eq
     contradiction

@@ -109,8 +109,8 @@ def RelayArrivalSchedulesReady
     arrival.key < ready.key
 
 /--
-Minimum executable channel-bound shape of an `m → i → j` relay. This fixture does not claim a full
-`AcceptedModel` trace: instead, each remote event is constructed from its parent and declared
+Minimum executable channel-bound shape of an `m → i → j` relay. This fixture does not claim the
+trace of an accepted image: instead, each remote event is constructed from its parent and declared
 channel, and the exact link certificates prevent an unrelated timestamp from satisfying the check.
 -/
 def TwoHopRelayPath (fixture : RelayCounterexample) : Prop :=
@@ -289,19 +289,17 @@ structure TinyQueueState where
   deriving DecidableEq, Repr
 
 /--
-Private bookkeeping for the accepted-model fixture. The authoritative waiting queue and committed
-service slot live in `RoleState`; `hiddenReservation` exists only to exercise the forbidden eager
-private-state smuggling policy.
+Private bookkeeping of the fixture. The authoritative waiting queue and committed service slot
+live in `RoleState`.
 -/
 structure TinyQueuePrivateState where
   capacity : Nat
-  hiddenReservation : Option PayloadId
   accepted : List PayloadId
   dropped : List PayloadId
   deriving DecidableEq, Repr
 
 /--
-Tiny queue events needed to execute the eager-selection and unsound-reordering shapes from
+Tiny queue events needed to execute the unsound-reordering shape from
 `executor/src/scalar.rs:975-1016,1091-1128`.
 -/
 inductive TinyQueueEvent where
@@ -350,14 +348,12 @@ def queueCounterexampleInitial : TinyQueueState :=
 /-- Unused source-host bookkeeping in the concrete heterogeneous countermodel. -/
 def queueCounterexampleSourceState : TinyQueuePrivateState :=
   { capacity := 0
-    hiddenReservation := none
     accepted := []
     dropped := [] }
 
 /-- Initial switch bookkeeping; its authoritative FIFO is exposed separately in `RoleState`. -/
 def queueCounterexamplePrivateState : TinyQueuePrivateState :=
   { capacity := 1
-    hiddenReservation := none
     accepted := []
     dropped := [] }
 
@@ -369,7 +365,7 @@ def queueCounterexampleCanonicalOrder : List TinyQueueEvent :=
   [.remoteArrival 21, .txReady]
 
 /--
-Unsound order: an eager or otherwise reordered service choice frees the slot before the arrival,
+Unsound order: a reordered service choice frees the slot before the arrival,
 contrary to `executor/src/scalar.rs:975-1016,1091-1128`.
 -/
 def queueCounterexampleUnsoundOrder : List TinyQueueEvent :=
@@ -388,8 +384,7 @@ def queueCounterexampleArrival : Event :=
     payload := 21 }
 
 /--
-Concrete later `TxReady` decision point from the eager-selection counterexample, matching
-`executor/src/scalar.rs:1091-1128`.
+Concrete later `TxReady` decision point, matching `executor/src/scalar.rs:1091-1128`.
 -/
 def queueCounterexampleReady : Event :=
   { key :=
@@ -400,80 +395,12 @@ def queueCounterexampleReady : Event :=
     payload := 12 }
 
 /--
-Post-exchange start queue for the eager-selection fixture: the remote arrival is already merged
+Post-exchange start queue of the fixture: the remote arrival is already merged
 before the round, matching the premise enforced around
 `executor/src/safe_horizon.rs:309-336`.
 -/
 def queueCounterexampleStartPending : List Event :=
   [queueCounterexampleArrival, queueCounterexampleReady]
-
-/--
-The eager-selection fixture has no unseen remote event; its only remote arrival is already in the
-post-exchange start queue, matching the validity premise behind
-`executor/src/safe_horizon.rs:322-327`.
--/
-def queueCounterexampleUnseenRemote : List Event :=
-  []
-
-/--
-Executable finite-list form of the no-unseen-event-below-bound validity condition checked at
-`executor/src/safe_horizon.rs:322-327`.
--/
-def listedUnseenRemoteValidCheck
-    (unseen : List Event)
-    (bounds : NodeId → Nat) : Bool :=
-  unseen.all fun event => decide (¬ belowBound bounds event)
-
-/--
-Executable sound-horizon check for the eager-selection fixture: both relevant events are already
-merged below `H = 11` and no unseen remote event exists, so any divergence comes from choosing
-early rather than from `executor/src/safe_horizon.rs:309-336`.
--/
-def queueCounterexampleHorizonSoundCheck : Bool :=
-  decide (
-      queueCounterexampleArrival ∈ queueCounterexampleStartPending ∧
-      queueCounterexampleReady ∈ queueCounterexampleStartPending ∧
-      belowBound (fun _ => 11) queueCounterexampleArrival ∧
-      belowBound (fun _ => 11) queueCounterexampleReady) &&
-    listedUnseenRemoteValidCheck
-      queueCounterexampleUnseenRemote
-      (fun _ => 11)
-
-/--
-Execute the same chronological event list under the forbidden eager policy: a remote arrival first
-performs the future `TxReady` selection, then applies its own arrival effect.
--/
-def runTinyQueueEagerPolicy
-    (initial : TinyQueueState)
-    (events : List TinyQueueEvent) : TinyQueueState :=
-  events.foldl
-    (fun state event =>
-      match event with
-      | .remoteArrival packet =>
-          tinyQueueStep (tinyQueueStep state .txReady) (.remoteArrival packet)
-      | .txReady => tinyQueueStep state .txReady)
-    initial
-
-/--
-Executable eager-selection divergence check for the service-start scope enforced at
-`executor/src/scalar.rs:975-1016,1091-1128`.
--/
-def eagerSelectionCounterexampleCheck : Bool :=
-  let initial := queueCounterexampleInitial
-  queueCounterexampleHorizonSoundCheck &&
-    decide (
-      queueCounterexampleArrival.key < queueCounterexampleReady.key ∧
-      runTinyQueue initial queueCounterexampleCanonicalOrder ≠
-        runTinyQueueEagerPolicy initial queueCounterexampleCanonicalOrder)
-
-/--
-Executable eager-selection counterexample shape: both events lie inside an otherwise sound
-half-open horizon, yet reserving the waiting packet before the actual `TxReady` changes acceptance
-and final state. This witnesses the scope boundary at
-`executor/src/scalar.rs:975-1016,1091-1128`.
--/
-def EagerSelectionCounterexampleShape : Prop :=
-  eagerSelectionCounterexampleCheck = true
 
 /-- Constant role-indexed state family for the concrete modeled queue counterexample. -/
 abbrev TinyQueueStateFamily : StateFamily :=
@@ -849,18 +776,13 @@ def queueCounterexampleLocalState
         committedService := [] }
 
 /--
-Packet selected at `TxReady`. The canonical FIFO reads only the observable queue and ledger; the
-forbidden eager policy first consults its hidden private reservation.
+Packet selected at `TxReady`. The FIFO reads only the observable queue and ledger.
 -/
 def tinyQueueSelectedPacket
-    (eager : Bool)
     (state : RoleState TinyQueueStateFamily kind) : Option PayloadId :=
   match state.committedService with
   | _ :: _ => none
-  | [] =>
-      match eager, state.privateState.hiddenReservation with
-      | true, some packet => some packet
-      | _, _ => state.serviceQueue.head?
+  | [] => state.serviceQueue.head?
 
 /-- The one service decision introduced by a successful tiny `TxReady`, if any. -/
 def tinyQueueDecisions
@@ -902,28 +824,12 @@ def tinyQueueServiceChildren
           kind := .remoteArrival
           payload := packet } ]
 
-/--
-Forbidden arrival-time reservation: remove the current public FIFO head and hide it in private
-state without committing the service ledger or recording a decision.
--/
-def tinyQueueReservePrivately
-    (state : RoleState TinyQueueStateFamily kind) :
-    TinyQueuePrivateState × List PayloadId :=
-  match state.committedService, state.privateState.hiddenReservation, state.serviceQueue with
-  | [], none, packet :: rest =>
-      ({ state.privateState with hiddenReservation := some packet }, rest)
-  | _, _, _ => (state.privateState, state.serviceQueue)
-
-/-- Arrival effect after any forbidden eager reservation has been applied. -/
+/-- Arrival effect: a full queue drops the packet. -/
 def tinyQueueArrivalState
-    (eager : Bool)
     (state : RoleState TinyQueueStateFamily kind)
     (packet : PayloadId) : RoleState TinyQueueStateFamily kind :=
-  let reserved :=
-    if eager then tinyQueueReservePrivately state
-    else (state.privateState, state.serviceQueue)
-  let privateState := reserved.1
-  let serviceQueue := reserved.2
+  let privateState := state.privateState
+  let serviceQueue := state.serviceQueue
   if privateState.capacity ≠ 0 ∧ privateState.capacity ≤ serviceQueue.length then
     { privateState :=
         { privateState with dropped := privateState.dropped ++ [packet] }
@@ -935,7 +841,7 @@ def tinyQueueArrivalState
       serviceQueue := serviceQueue ++ [packet]
       committedService := state.committedService }
 
-/-- Service-start effect for the packet selected by the canonical or eager policy. -/
+/-- Service-start effect for the selected packet. -/
 def tinyQueueReadyState
     (selected : Option PayloadId)
     (state : RoleState TinyQueueStateFamily kind) :
@@ -943,23 +849,21 @@ def tinyQueueReadyState
   match selected with
   | none => state
   | some packet =>
-      { privateState :=
-          { state.privateState with hiddenReservation := none }
+      { privateState := state.privateState
         serviceQueue := state.serviceQueue.erase packet
         committedService := [packet] }
 
-/-- Complete transition result for the concrete canonical/eager policies. -/
+/-- Complete transition result of the FIFO. -/
 def tinyQueueTransitionResult
-    (eager : Bool)
     (node : NodeDescriptor)
     (event : Event)
     (state : RoleState TinyQueueStateFamily node.kind) :
     TransitionResult TinyQueueStateFamily node.kind :=
   let selected :=
-    if event.kind = .txReady then tinyQueueSelectedPacket eager state else none
+    if event.kind = .txReady then tinyQueueSelectedPacket state else none
   let nextState :=
     match event.kind with
-    | .remoteArrival => tinyQueueArrivalState eager state event.payload
+    | .remoteArrival => tinyQueueArrivalState state event.payload
     | .txReady => tinyQueueReadyState selected state
     | .txComplete =>
         { state with
@@ -977,172 +881,6 @@ def tinyQueueTransitionResult
     departures := []
     arrivals := []
     decisions := tinyQueueDecisions node event selected }
-
-/--
-Concrete successful transition relation. Both policies are deterministic and enabled for every
-role-supported reachable configuration; they differ only in whether arrival eagerly performs the
-future service selection. There is deliberately no fixture-local equality relating private state
-to the service ledger: the general private-irrelevance premise must reject smuggling.
--/
-def tinyQueueTransition (eager : Bool) : TransitionRelation TinyQueueStateFamily :=
-  fun node event state result =>
-    node ∈ queueCounterexampleImage.nodes ∧
-      event.target = node.id ∧
-      roleSupports node.kind event.kind ∧
-      (event.kind = .txComplete → event.payload ∈ state.committedService) ∧
-      result = tinyQueueTransitionResult eager node event state
-
-/--
-Executable per-LP commutation sketch for the accepted FIFO instance. Two decisionless arrivals on
-distinct LPs consume their own held event references, so each local application touches only its
-own exact owner store. Updating the components in either order gives pointwise-equal stores. This
-is the concrete owner-disjoint case required by `IndependentStepsCommute`.
-The ownership split mirrors `CpuLp.transitions` at `executor/src/cpu.rs:563-569` and local drain at
-`executor/src/cpu.rs:586-690`.
--/
-def fifoPerLPStoreCommutationCheck : Bool :=
-  let firstNode : NodeDescriptor :=
-    { id := 1, kind := .switch, stateSlot := 0 }
-  let secondNode : NodeDescriptor :=
-    { id := 2, kind := .host, stateSlot := 1 }
-  let firstEvent := queueCounterexampleArrival
-  let secondEvent : Event :=
-    { queueCounterexampleArrival with
-      key :=
-        { timeNs := 6, phase := eventPhase .remoteArrival
-          originNode := 2, originSeq := 0 }
-      target := secondNode.id
-      payload := 12 }
-  let firstState := queueCounterexampleLocalState firstNode
-  let secondState := queueCounterexampleLocalState secondNode
-  let firstResult :=
-    tinyQueueTransitionResult false firstNode firstEvent firstState
-  let secondResult :=
-    tinyQueueTransitionResult false secondNode secondEvent secondState
-  let initialStores := initialPacketStore queueCounterexampleImage
-  let stores : NodeDescriptor → List PacketStoreEntry :=
-    fun owner =>
-      if owner.id = secondNode.id then
-        [ownedReferenceFixtureEntry secondEvent.payload
-          [(ownedEventReference queueCounterexampleImage secondEvent).owner]]
-      else
-        initialStores owner
-  let replaceStore :=
-    fun (owner : NodeDescriptor) (value : List PacketStoreEntry)
-        (current : NodeDescriptor → List PacketStoreEntry) =>
-      fun candidate =>
-        if candidate.id = owner.id then value else current candidate
-  let firstStore := applyPacketEffects firstResult (stores firstNode)
-  let secondStore := applyPacketEffects secondResult (stores secondNode)
-  let afterFirstThenSecond :=
-    replaceStore secondNode secondStore
-      (replaceStore firstNode firstStore stores)
-  let afterSecondThenFirst :=
-    replaceStore firstNode firstStore
-      (replaceStore secondNode secondStore stores)
-  decide (
-    firstNode.id ≠ secondNode.id ∧
-      firstResult.children = [] ∧
-      secondResult.children = [] ∧
-      firstResult.packetReferenceIncrements = [] ∧
-      firstResult.packetReferenceConsumptions =
-        [ownedEventReference queueCounterexampleImage firstEvent] ∧
-      secondResult.packetReferenceIncrements =
-        [ownedQueueReference queueCounterexampleImage secondNode.id secondEvent.payload] ∧
-      secondResult.packetReferenceConsumptions =
-        [ownedEventReference queueCounterexampleImage secondEvent] ∧
-      queueCounterexampleImage.nodes.map afterFirstThenSecond =
-        queueCounterexampleImage.nodes.map afterSecondThenFirst)
-
-/--
-Executable strengthened-FIFO satisfiability sketch. Canonical selection is identical under private
-replacement, consumes the ready-event reference, creates two child references, transfers the remote
-one, and consumes the completion reference to zero. Exact source/target counts therefore match the
-transmitter decrement and CPU exchange sites at
-`executor/src/scalar.rs:1645-1683` and `executor/src/cpu.rs:649-667,4485-4500`.
--/
-def fifoStrengthenedServiceContractCheck : Bool :=
-  let node : NodeDescriptor :=
-    { id := 1, kind := .switch, stateSlot := 0 }
-  let initial : RoleState TinyQueueStateFamily .switch :=
-    { privateState := queueCounterexamplePrivateState
-      serviceQueue := [12]
-      committedService := [] }
-  let alternate : RoleState TinyQueueStateFamily .switch :=
-    { initial with
-      privateState :=
-        { initial.privateState with
-          hiddenReservation := some 21
-          accepted := [30] } }
-  let readyResult :=
-    tinyQueueTransitionResult false node queueCounterexampleReady initial
-  let alternateReadyResult :=
-    tinyQueueTransitionResult false node queueCounterexampleReady alternate
-  match readyResult.children with
-  | [completion, remote] =>
-      let afterArrival :=
-        tinyQueueTransitionResult false node remote readyResult.nextState
-      let afterCompletion :=
-        tinyQueueTransitionResult false node completion afterArrival.nextState
-      let remoteStore :=
-        installChildDescriptorsFor
-          queueCounterexampleImage 2 readyResult.children []
-      let readyStore :=
-        [ownedReferenceFixtureEntry 12
-          [(ownedEventReference queueCounterexampleImage
-              queueCounterexampleReady).owner,
-           (ownedQueueReference queueCounterexampleImage node.id 12).owner]]
-      let sourceStoreAfterEmission :=
-        holdEmittedChildReferences queueCounterexampleImage node.id readyResult.children
-          (applyPacketEffects readyResult readyStore)
-      let sourceStoreAfterExchange :=
-        releaseOwnedReference
-          (ownedEnvelopeReference
-            { source := node.id
-              event := remote
-              packet := (queueCounterexampleDescriptor remote.payload).toDescriptor false })
-          sourceStoreAfterEmission
-      let sourceStoreAfterCompletion :=
-        applyPacketEffects afterCompletion sourceStoreAfterExchange
-      decide (
-        fifoPerLPStoreCommutationCheck = true ∧
-          SameServiceSelectionResult readyResult alternateReadyResult ∧
-          ObservationRecordsUseEventKey queueCounterexampleReady readyResult ∧
-          descriptorReferenceCount 12 sourceStoreAfterEmission = 3 ∧
-          descriptorReferenceCount 12 sourceStoreAfterExchange = 2 ∧
-          descriptorReferenceCount 12 remoteStore = 1 ∧
-          sourceStoreAfterCompletion = [] ∧
-          initial.committedService.Nodup ∧
-          SelectionIntroduced initial readyResult.nextState 12 ∧
-          CommittedServiceTransitionValid
-            queueCounterexampleReady readyResult.decisions initial readyResult.nextState ∧
-          readyResult.nextState.committedService = [12] ∧
-          readyResult.nextState.committedService.Nodup ∧
-          readyResult.decisions.map ServiceDecision.packet = [12] ∧
-          ServiceDecisionChildrenMatch queueCounterexampleImage readyResult ∧
-          readyResult.children.map Event.kind =
-            [.txComplete, .remoteArrival] ∧
-          readyResult.children.map Event.payload = [12, 12] ∧
-          afterArrival.nextState.committedService =
-            readyResult.nextState.committedService ∧
-          afterArrival.nextState.committedService.Nodup ∧
-          afterArrival.decisions = [] ∧
-          ObservationRecordsUseEventKey remote afterArrival ∧
-          ServiceDecisionChildrenMatch queueCounterexampleImage afterArrival ∧
-          CommittedServiceTransitionValid
-            remote afterArrival.decisions readyResult.nextState afterArrival.nextState ∧
-          afterArrival.nextState.committedService = [12] ∧
-          afterCompletion.nextState.committedService =
-            afterArrival.nextState.committedService.erase completion.payload ∧
-          afterCompletion.nextState.committedService.Nodup ∧
-          afterCompletion.decisions = [] ∧
-          ObservationRecordsUseEventKey completion afterCompletion ∧
-          ServiceDecisionChildrenMatch queueCounterexampleImage afterCompletion ∧
-          CommittedServiceTransitionValid
-            completion afterCompletion.decisions
-              afterArrival.nextState afterCompletion.nextState ∧
-          afterCompletion.nextState.committedService = [])
-  | _ => false
 
 /--
 Executable owned-form regression for the former packet-lifetime removal race. A pending-event
@@ -1166,7 +904,7 @@ def packetLifetimeRemovalRaceRejectedCheck : Bool :=
   let state := queueCounterexampleLocalState node
   let eventReference := ownedEventReference queueCounterexampleImage event
   let envelopeReference := ownedEnvelopeReference envelope
-  let consumption := tinyQueueTransitionResult false node event state
+  let consumption := tinyQueueTransitionResult node event state
   let underConsumption :=
     { consumption with
       packetReferenceConsumptions := [eventReference, eventReference] }
@@ -1246,7 +984,7 @@ def referenceProvenanceLaundererRejectedCheck : Bool :=
         event := remote
         packet := (queueCounterexampleDescriptor remote.payload).toDescriptor false }
   let forged :=
-    { tinyQueueTransitionResult false node e2 state with
+    { tinyQueueTransitionResult node e2 state with
       packetReferenceIncrements := [foreignCompletion, foreignEnvelope]
       packetReferenceConsumptions := [foreignCompletion, foreignEnvelope] }
   let store :=
@@ -1295,12 +1033,12 @@ def aliasedObservationKeyRejectedCheck : Bool :=
       kind := .txComplete
       payload := 21 }
   let firstResult :=
-    { tinyQueueTransitionResult false firstNode firstEvent initial with
+    { tinyQueueTransitionResult firstNode firstEvent initial with
       departures :=
         [ { eventKey := firstEvent.key
             departure := { payload := 12, timeNs := firstEvent.key.timeNs } } ] }
   let aliasedSecondResult :=
-    { tinyQueueTransitionResult false secondNode secondEvent initial with
+    { tinyQueueTransitionResult secondNode secondEvent initial with
       departures :=
         [ { eventKey := firstEvent.key
             departure := { payload := 21, timeNs := secondEvent.key.timeNs } } ] }
@@ -1308,289 +1046,6 @@ def aliasedObservationKeyRejectedCheck : Bool :=
     firstEvent.key ≠ secondEvent.key ∧
       ObservationRecordsUseEventKey firstEvent firstResult ∧
       ¬ ObservationRecordsUseEventKey secondEvent aliasedSecondResult)
-
-/--
-Executable private-smuggling check behind the eager model's failure of the general premise. The
-observable queue and ledger are identical, but replacing only the hidden reservation changes the
-`TxReady` service result.
--/
-def eagerSelectionPrivateSmugglingCheck : Bool :=
-  let node : NodeDescriptor :=
-    { id := 1, kind := .switch, stateSlot := 0 }
-  let smuggled : RoleState TinyQueueStateFamily .switch :=
-    { privateState :=
-        { capacity := 1
-          hiddenReservation := some 12
-          accepted := [21]
-          dropped := [] }
-      serviceQueue := [21]
-      committedService := [] }
-  let alternate : RoleState TinyQueueStateFamily .switch :=
-    { smuggled with
-      privateState := { smuggled.privateState with hiddenReservation := none } }
-  decide (
-    smuggled.serviceQueue = alternate.serviceQueue ∧
-      smuggled.committedService = alternate.committedService ∧
-      ¬ SameServiceSelectionResult
-        (tinyQueueTransitionResult true node queueCounterexampleReady smuggled)
-        (tinyQueueTransitionResult true node queueCounterexampleReady alternate))
-
-/--
-Forbidden private-payload smuggler. Public FIFO selection still commits and records packet 12, but
-the `TxComplete` and `RemoteArrival` payload is taken from private state. Under replacement private
-state every old comparison field agrees; only the emitted children diverge.
--/
-def tinyQueuePrivatePayloadResult
-    (node : NodeDescriptor)
-    (event : Event)
-    (state : RoleState TinyQueueStateFamily node.kind) :
-    TransitionResult TinyQueueStateFamily node.kind :=
-  let selected :=
-    if event.kind = .txReady then tinyQueueSelectedPacket false state else none
-  let emitted :=
-    match selected, state.privateState.hiddenReservation with
-    | some _, some hidden => some hidden
-    | _, _ => selected
-  { tinyQueueTransitionResult false node event state with
-    children := tinyQueueServiceChildren node event emitted }
-
-/-- Successful transition relation for the private-payload smuggler shape. -/
-def tinyQueuePrivatePayloadTransition : TransitionRelation TinyQueueStateFamily :=
-  fun node event state result =>
-    node ∈ queueCounterexampleImage.nodes ∧
-      event.target = node.id ∧
-      roleSupports node.kind event.kind ∧
-      (event.kind = .txComplete → event.payload ∈ state.committedService) ∧
-      result = tinyQueuePrivatePayloadResult node event state
-
-/--
-Executable payload-smuggling regression. Queue, commitment, decisions, and every non-child effect
-agree after private replacement, but the private payload produces `[21, 21]` children instead of
-the committed packet's `[12, 12]`. The widened `SameServiceSelectionResult` and the explicit
-decision/child payload axiom therefore both reject the shape.
--/
-def privatePayloadSmugglingCheck : Bool :=
-  let node : NodeDescriptor :=
-    { id := 1, kind := .switch, stateSlot := 0 }
-  let smuggled : RoleState TinyQueueStateFamily .switch :=
-    { privateState :=
-        { capacity := 1
-          hiddenReservation := some 21
-          accepted := []
-          dropped := [] }
-      serviceQueue := [12]
-      committedService := [] }
-  let alternate : RoleState TinyQueueStateFamily .switch :=
-    { smuggled with
-      privateState := { smuggled.privateState with hiddenReservation := none } }
-  let smuggledResult :=
-    tinyQueuePrivatePayloadResult node queueCounterexampleReady smuggled
-  let alternateResult :=
-    tinyQueuePrivatePayloadResult node queueCounterexampleReady alternate
-  decide (
-    smuggledResult.nextState.serviceQueue =
-        alternateResult.nextState.serviceQueue ∧
-      smuggledResult.nextState.committedService =
-        alternateResult.nextState.committedService ∧
-      smuggledResult.decisions = alternateResult.decisions ∧
-      smuggledResult.packetReferenceIncrements =
-        alternateResult.packetReferenceIncrements ∧
-      smuggledResult.packetReferenceConsumptions =
-        alternateResult.packetReferenceConsumptions ∧
-      smuggledResult.summaryDelta = alternateResult.summaryDelta ∧
-      smuggledResult.observedPackets = alternateResult.observedPackets ∧
-      smuggledResult.departures = alternateResult.departures ∧
-      smuggledResult.arrivals = alternateResult.arrivals ∧
-      smuggledResult.nextState.committedService = [12] ∧
-      smuggledResult.decisions.map ServiceDecision.packet = [12] ∧
-      smuggledResult.children.map Event.payload = [21, 21] ∧
-      alternateResult.children.map Event.payload = [12, 12] ∧
-      ¬ SameServiceSelectionResult smuggledResult alternateResult)
-
-/--
-Countermodel-shaped statement for the former emitted-child channel. It obeys the actual-start,
-exact decision-trace, and non-preemption clauses, but violates both new protections: its children
-do not carry the decided packet, and private replacement changes a public transition effect.
--/
-def PrivatePayloadSmugglerCountermodel : Prop :=
-  privatePayloadSmugglingCheck = true ∧
-    ActualServiceStartDiscipline tinyQueuePrivatePayloadTransition ∧
-    ServiceDecisionTraceComplete tinyQueuePrivatePayloadTransition ∧
-    CommittedServiceNonPreemptive tinyQueuePrivatePayloadTransition ∧
-    ¬ ServiceDecisionEmissionsMatch queueCounterexampleImage tinyQueuePrivatePayloadTransition ∧
-    ¬ TxReadySelectionPrivateIrrelevant tinyQueuePrivatePayloadTransition ∧
-    ¬ CompleteActualServiceStartDiscipline queueCounterexampleImage tinyQueuePrivatePayloadTransition
-
-/--
-Forbidden erasure-preemptor. A `RemoteArrival` applies its ordinary queue effect and then silently
-clears all committed service; the next `TxReady` can consequently choose a different packet.
--/
-def tinyQueueErasurePreemptingResult
-    (node : NodeDescriptor)
-    (event : Event)
-    (state : RoleState TinyQueueStateFamily node.kind) :
-    TransitionResult TinyQueueStateFamily node.kind :=
-  let ordinary := tinyQueueTransitionResult false node event state
-  if event.kind = .remoteArrival then
-    { ordinary with
-      nextState := { ordinary.nextState with committedService := [] } }
-  else
-    ordinary
-
-/-- Successful transition relation for the committed-service erasure shape. -/
-def tinyQueueErasurePreemptingTransition : TransitionRelation TinyQueueStateFamily :=
-  fun node event state result =>
-    node ∈ queueCounterexampleImage.nodes ∧
-      event.target = node.id ∧
-      roleSupports node.kind event.kind ∧
-      (event.kind = .txComplete → event.payload ∈ state.committedService) ∧
-      result = tinyQueueErasurePreemptingResult node event state
-
-/--
-Executable erasure-preemption regression. Arrival removes commitment 12 without introducing any
-selection or decision; the later readiness event then commits packet 21. The exact decisionless
-delta rejects the erasure immediately, before the later selection can replace packet 12.
--/
-def committedServiceErasureCheck : Bool :=
-  let node : NodeDescriptor :=
-    { id := 1, kind := .switch, stateSlot := 0 }
-  let arrival : Event :=
-    { queueCounterexampleArrival with payload := 30 }
-  let ready : Event :=
-    { queueCounterexampleReady with payload := 21 }
-  let transmitting : RoleState TinyQueueStateFamily .switch :=
-    { privateState := queueCounterexamplePrivateState
-      serviceQueue := [21]
-      committedService := [12] }
-  let erased :=
-    tinyQueueErasurePreemptingResult node arrival transmitting
-  let restarted :=
-    tinyQueueErasurePreemptingResult node ready erased.nextState
-  decide (
-    12 ∈ transmitting.committedService ∧
-      12 ∉ erased.nextState.committedService ∧
-      erased.nextState.committedService = [] ∧
-      erased.decisions = [] ∧
-      ¬ (12 ∉ transmitting.committedService ∧
-        12 ∈ erased.nextState.committedService) ∧
-      ¬ (21 ∉ transmitting.committedService ∧
-        21 ∈ erased.nextState.committedService) ∧
-      restarted.nextState.committedService = [21] ∧
-      restarted.decisions.map ServiceDecision.packet = [21] ∧
-      restarted.children.map Event.payload = [21, 21])
-
-/--
-Executable multiplicity regression for the forbidden decisionless duplicator `[12] → [12, 12]`
-on a non-completion. The exact selection delta now observes the append, while exact
-decision-payload accounting and `Nodup` preservation both make the step fail non-preemption.
--/
-def committedServiceDuplicatorCheck : Bool :=
-  let before : RoleState TinyQueueStateFamily .switch :=
-    { privateState := queueCounterexamplePrivateState
-      serviceQueue := [21]
-      committedService := [12] }
-  let after : RoleState TinyQueueStateFamily .switch :=
-    { before with committedService := [12, 12] }
-  decide (
-    before.committedService.Nodup ∧
-      ¬ after.committedService.Nodup ∧
-      SelectionIntroduced before after 12 ∧
-      ¬ CommittedServiceTransitionValid
-        queueCounterexampleArrival [] before after)
-
-/--
-Executable multiplicity regression for the forbidden decisionless partial eraser
-`[12, 12] → [12]` on a non-completion. Even from the deliberately malformed duplicate source, the
-unconditional exact list delta makes the step fail non-preemption.
--/
-def committedServicePartialEraserCheck : Bool :=
-  let before : RoleState TinyQueueStateFamily .switch :=
-    { privateState := queueCounterexamplePrivateState
-      serviceQueue := [21]
-      committedService := [12, 12] }
-  let after : RoleState TinyQueueStateFamily .switch :=
-    { before with committedService := [12] }
-  decide (
-    ¬ SelectionIntroduced before after 12 ∧
-      ¬ CommittedServiceTransitionValid
-        queueCounterexampleArrival [] before after)
-
-/-- Both commitment-multiplicity attacks execute and fail the exact non-preemption statement. -/
-def CommittedServiceMultiplicityCounterexamples : Prop :=
-  committedServiceDuplicatorCheck = true ∧
-    committedServicePartialEraserCheck = true
-
-/--
-Countermodel-shaped statement for decision-trace completeness. The erasure policy retains actual
-start, exact decision tracing, child payload binding, and private irrelevance, but violates exact
-non-preemption and therefore fails the complete service contract.
--/
-def CommittedServiceErasurePreemptorCountermodel : Prop :=
-  committedServiceErasureCheck = true ∧
-    ActualServiceStartDiscipline tinyQueueErasurePreemptingTransition ∧
-    ServiceDecisionTraceComplete tinyQueueErasurePreemptingTransition ∧
-    TxReadySelectionPrivateIrrelevant tinyQueueErasurePreemptingTransition ∧
-    ServiceDecisionEmissionsMatch queueCounterexampleImage tinyQueueErasurePreemptingTransition ∧
-    ¬ CommittedServiceNonPreemptive tinyQueueErasurePreemptingTransition ∧
-    ¬ CompleteActualServiceStartDiscipline queueCounterexampleImage tinyQueueErasurePreemptingTransition
-
-/-- Concrete initial machine for both modeled executions. -/
-def queueCounterexampleMachine : MachineState TinyQueueStateFamily :=
-  { localState := queueCounterexampleLocalState
-    packetStore := initialPacketStore queueCounterexampleImage
-    pending := canonicalizeEvents queueCounterexampleImage.initialEvents
-    summary := RunSummary.zero
-    observedPackets := []
-    departures := []
-    arrivals := []
-    nextOriginSeq := queueCounterexampleImage.initialNextOriginSeq
-    allocatedKeys := queueCounterexampleImage.initialEvents.map Event.key
-    emissions := [] }
-
-/--
-The service counterexample runs the same accepted image and canonical event order
-under deterministic canonical and eager policies. The horizon is valid, yet results differ; the
-eager policy records its eventual `TxReady` decision completely but fails the general
-private-state-irrelevance premise. With public queue `[21]` and an empty ledger, hidden reservation
-`some 12` selects packet 12 while alternate private state with no reservation selects packet 21.
-
-The accepted FIFO instance remains satisfiable: the arrival at 5 sees public queue `[12]` at
-capacity one and drops packet 21; `TxReady` at 10 removes public head 12, commits `[12]`, and emits
-exactly one completion and one remote-arrival child carrying packet 12. Its selection and every
-public effect are unchanged by arbitrary private bookkeeping; the duplicate-free list `[12]`
-persists by exact equality until a matching `TxComplete 12` produces `[12].erase 12`.
--/
-def ReachableEagerSelectionCountermodel : Prop :=
-  EagerSelectionCounterexampleShape ∧
-    eagerSelectionPrivateSmugglingCheck = true ∧
-    AcceptedModel queueCounterexampleImage (tinyQueueTransition false) ∧
-    AcceptedModel queueCounterexampleImage (tinyQueueTransition true) ∧
-    InitialMachine queueCounterexampleImage queueCounterexampleMachine ∧
-    ConstantGlobalBoundsValid
-      queueCounterexampleImage
-      (tinyQueueTransition true)
-      queueCounterexampleMachine ∧
-    CompleteActualServiceStartDiscipline queueCounterexampleImage (tinyQueueTransition false) ∧
-    ActualServiceStartDiscipline (tinyQueueTransition true) ∧
-    ServiceDecisionTraceComplete (tinyQueueTransition true) ∧
-    ServiceDecisionEmissionsMatch queueCounterexampleImage (tinyQueueTransition true) ∧
-    CommittedServiceNonPreemptive (tinyQueueTransition true) ∧
-    ¬ TxReadySelectionPrivateIrrelevant (tinyQueueTransition true) ∧
-    ¬ CompleteActualServiceStartDiscipline queueCounterexampleImage (tinyQueueTransition true) ∧
-    ∃ canonicalFinish eagerFinish,
-      ExecutionInOrder
-        queueCounterexampleImage
-        (tinyQueueTransition false)
-        queueCounterexampleMachine
-        [queueCounterexampleArrival, queueCounterexampleReady]
-        canonicalFinish ∧
-      ExecutionInOrder
-        queueCounterexampleImage
-        (tinyQueueTransition true)
-        queueCounterexampleMachine
-        [queueCounterexampleArrival, queueCounterexampleReady]
-        eagerFinish ∧
-      ¬ SameMachineResult queueCounterexampleImage canonicalFinish eagerFinish
 
 /--
 Executable check for the unsound intra-round reversal of the finite-capacity handlers at

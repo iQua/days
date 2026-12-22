@@ -5,15 +5,14 @@ import Proof.Dispatch.Results
 The scheduling model's `TransitionRelation` sees a role state, not the
 machine's `nextOriginSeq`. `graph body` keeps the cursor of a call as a
 field of its existential reply. Every emitted child carries that cursor
-in its key. F2 and F3 need a deterministic relation and F4 needs one
-whose `TxReady` results do not depend on the private state. No single
-relation with the cursor in the role state meets both.
+in its key. The results about rounds need a deterministic relation, so the
+cursor must come from the role state.
 
-The design separates them. The production body is cursor free, as in
-D1c, and carries F4. `pinned body cursor` restricts it to calls whose
-cursor is the one decoded from the role input. A run is executed with
-the pinned body. Its frames are also transitions of the cursor-free
-body, so F4 transfers to them.
+The production body is cursor free, as in D1c. `pinned body cursor`
+restricts it to calls whose cursor is the one decoded from the role
+input. A run is executed with the pinned body. Its frames are also
+transitions of the cursor-free body, so what each call of the body
+satisfies holds for them.
 
 `Dispatched` assembles one body per handler arm of `dispatch_selected`.
 -/

@@ -1,12 +1,13 @@
 import Proof.Dispatch.Union
 
-/-! # Running the pinned body: F2 and F3 by determinism, F4 by inclusion
+/-! # Running the pinned body
 
 Every obligation transfers from the cursor-free body to the pinned one.
 `Implements` needs the view's private invariant to link the decoded
 cursor to the machine's. A run of the pinned body is deterministic when
 the cursor-free body is determinate, and each of its frames is also a
-transition of the cursor-free body, which carries F4. -/
+transition of the cursor-free body. `Lawful.lean` proves F1 to F5 for such
+a run. -/
 
 namespace DispatchProof
 
@@ -58,90 +59,15 @@ theorem Binding.pinned (binding : Binding c d image body v) (link : CursorLinked
   ⟨binding.nodes, binding.stop, binding.slots, binding.protocol.pinned,
     Implements.pinned binding.handlers link⟩
 
-theorem observations_pinned (obs : TransitionObservationsUseEventKey (graph body)) :
-    TransitionObservationsUseEventKey (graph (pinned body cursor)) :=
-  fun n e input r tr => obs n e input r (pinned_graph tr)
-
 variable (ex : Execution c d image (pinned body cursor) v q before x y last final log frames after)
 
 include ex in
-/-- F2 for a pinned run. Determinism is no longer a premise. -/
-theorem Execution.round_pinned (det : Determinate body)
-    (obs : TransitionObservationsUseEventKey (graph body))
-    (steps : SafeHorizonRound image (graph (pinned body cursor)) bounds
-      (FelSpec.Eligible image.stopTimeNs d.cut) (barrier before) drained finish) :
-    (∀ e, e ∈ (log.map (Visit.view c)).map Prod.fst ↔ e ∈ drained) ∧
-      SameMachineResult image after finish.machine :=
-  ex.round (graph_deterministic (Functional.pinned det)) (observations_pinned obs) steps
-
 include ex in
-/-- F3 for a pinned run. -/
-theorem Execution.rounds_pinned (det : Determinate body)
-    (obs : TransitionObservationsUseEventKey (graph body))
-    (init : InitialMachine image before) (full : d.cut = none) {schedule : List BoundFamily}
-    (steps : SafeHorizonRounds image (graph (pinned body cursor)) (barrier before) schedule finish)
-    (stop : StoppedThroughInclusiveStop image finish) :
-    CanonicalSerialThroughStop image (graph (pinned body cursor)) before
-      ((log.map (Visit.view c)).map Prod.fst) after ∧ SameMachineResult image after finish.machine :=
-  ex.rounds (graph_deterministic (Functional.pinned det)) (observations_pinned obs) init full
-    steps stop
-
 include ex in
-/-- F4 for a pinned run from the discipline of the cursor-free body. -/
-theorem Execution.decisions_pinned (policy : CompleteActualServiceStartDiscipline image (graph body)) :
-    ∀ f ∈ frames, ∀ packet, SelectionIntroduced f.input f.result.nextState packet →
-      f.parent.kind = .txReady ∧ f.result.decisions.map ServiceDecision.packet = [packet] ∧
-      ServiceDecisionChildrenMatch image f.result := by
-  intro f mem
-  have tr := ((run ex.protocol.laws ex.start ex.loop).1.2.2.1 f mem).2.2.2.1
-  exact ((decisionPointScope_proved image (graph body)).1 policy).2.2 _ _ _ _ (pinned_graph tr)
-
 include ex in
-/-- F4 for a pinned run, from what each call decides. -/
-theorem Execution.decisions_of (decided : ∀ {h n a mark input seq rows req r},
-      body h n a mark input seq rows req r → Decided image n (wire a mark) input r) :
-    ∀ f ∈ frames, ∀ packet, SelectionIntroduced f.input f.result.nextState packet →
-      f.parent.kind = .txReady ∧ f.result.decisions.map ServiceDecision.packet = [packet] ∧
-      ServiceDecisionChildrenMatch image f.result :=
-  have ⟨once, complete, carried⟩ := graph_decided (body := pinned body cursor) fun call => decided call.1
-  service_of ex.protocol.laws ex.start ex.loop once complete carried
-
 include ex in
-/-- F1 for a pinned run, from the effects of each call in some machine. -/
-theorem Execution.bound_pinned (machine : MachineState S)
-    (effects : ∀ {h n a mark input seq rows req r}, body h n a mark input seq rows req r →
-      Effects image machine ⟨n, wire a mark, input, r⟩)
-    (drain : SequentialRoundDrain image (graph (pinned body cursor)) (constantGlobalBounds image after)
-      (barrier after) drained finish) :
-    ConstantGlobalBoundsValid image (graph (pinned body cursor)) after ∧
-    (∀ target e, UnseenRemoteAt (graph (pinned body cursor)) after.pending target e →
-      constantGlobalBounds image after target ≤ e.key.timeNs) ∧
-    ∀ env ∈ flattenedOutboxes image finish,
-      ¬ belowBound (constantGlobalBounds image after) env.event :=
-  ex.bound_of (graph_certified machine fun call => effects call.1) drain
-
-/-- F1 and F5 consume `AcceptedModel`. For the pinned body it reduces
-    to the static image checks, a determinate cursor-free body, its
-    protocol laws, out-of-band and channel certification, observation
-    keys and reachable progress. -/
-theorem accepted_pinned (static : StaticImageWellFormed image)
-    (initial : InitialEventsRoleCorrect image) (det : Determinate body)
-    (laws : Laws image body)
-    (oob : OutOfBandEmissionsMatch image (graph body))
-    (certified : CertifiedBoundSoundness image (graph body))
-    (obs : TransitionObservationsUseEventKey (graph body))
-    (progress : TransitionEnabledOnReachable image (graph (pinned body cursor))) :
-    AcceptedModel image (graph (pinned body cursor)) :=
-  accepted static initial (graph_deterministic (Functional.pinned det))
-    (fun n e input r tr => laws.targets n e input r (pinned_graph tr))
-    (fun n e input r tr => oob n e input r (pinned_graph tr))
-    (fun n e input r tr => certified n e input r (pinned_graph tr))
-    (fun n e input r tr => laws.descriptors n e input r (pinned_graph tr))
-    (observations_pinned obs) progress
-
 /-- The production run of the pinned body from a binding of the
-    cursor-free body. Its execution then carries `round_pinned`,
-    `rounds_pinned` and `decisions_pinned`. -/
+    cursor-free body. `Lawful.lean` takes the execution from here. -/
 theorem production_pinned (binding : Binding c d image body v)
     (link : CursorLinked image v cursor)
     (static : StaticImageWellFormed image) (roles : InitialEventsRoleCorrect image)

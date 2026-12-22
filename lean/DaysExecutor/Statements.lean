@@ -3,37 +3,30 @@ import DaysExecutor.Counterexamples
 namespace DaysExecutor
 
 /--
-V1 policy obligation missing from the generic bound-family lemma: the actual
-`min(stopExclusive, G + L)` family computed at `executor/src/safe_horizon.rs:231-264` is valid at
-every well-formed post-exchange start.
--/
-def ConstantGlobalBoundPolicySound
-    (image : SimulationImage State)
-    (transition : TransitionRelation State) : Prop :=
-  AcceptedModel image transition →
-    ∀ start,
-      PostExchangeStart image start →
-      ConstantGlobalBoundsValid image transition start.machine
-
-/--
-The first conjunct establishes Rust's concrete `G + L` policy. The second gives the remote
-arrival bound for any valid family and the runtime outbox assertion at
-`executor/src/safe_horizon.rs:322-327`.
+The remote lower bound. The first conjunct is Rust's concrete `min(stopExclusive, G + L)` policy
+(`executor/src/safe_horizon.rs:231-264`). It needs three facts about the handlers: an event runs
+at its target, no child precedes its parent, and each remote child has a channel that covers it.
+The second conjunct gives the remote arrival bound for any valid family, and the runtime outbox
+assertion at `executor/src/safe_horizon.rs:322-327`.
 -/
 def RemoteLowerBound
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
-  ConstantGlobalBoundPolicySound image transition ∧
-    (AcceptedModel image transition →
-      ∀ bounds start drainedEvents afterDrain,
-        PostExchangeStart image start →
-        BoundFamilyValid transition start.machine bounds →
-        SequentialRoundDrain image transition bounds start drainedEvents afterDrain →
-        (∀ target event,
-          UnseenRemoteAt transition start.machine.pending target event →
-          bounds target ≤ event.key.timeNs) ∧
-        (∀ envelope ∈ flattenedOutboxes image afterDrain,
-          ¬ belowBound bounds envelope.event))
+  (TransitionRoleCorrect transition →
+    ChildrenAdvanceParent transition →
+    CertifiedBoundSoundness image transition →
+    ∀ start,
+      PostExchangeStart image start →
+      ConstantGlobalBoundsValid image transition start.machine) ∧
+    ∀ bounds start drainedEvents afterDrain,
+      PostExchangeStart image start →
+      BoundFamilyValid transition start.machine bounds →
+      SequentialRoundDrain image transition bounds start drainedEvents afterDrain →
+      (∀ target event,
+        UnseenRemoteAt transition start.machine.pending target event →
+        bounds target ≤ event.key.timeNs) ∧
+      (∀ envelope ∈ flattenedOutboxes image afterDrain,
+        ¬ belowBound bounds envelope.event)
 
 /--
 Post-exchange boundary reached by zero or more actual safe-horizon rounds from an initial machine.
@@ -70,13 +63,6 @@ def ReplayAssumptions (image : SimulationImage State) (transition : TransitionRe
     TransitionDeterministic transition ∧ GeneratedEventsRoleCorrect image transition ∧
     ChildrenAdvanceParent transition ∧ TransitionDescriptorEffectsCoherent image transition ∧
     TransitionObservationsUseEventKey transition
-
-theorem AcceptedModel.replayAssumptions
-    {image : SimulationImage State} {transition : TransitionRelation State}
-    (h : AcceptedModel image transition) : ReplayAssumptions image transition := by
-  obtain ⟨⟨hu, _, _, _, _, _, _, _, _, hd, _⟩, _,
-    ⟨hdet, _, hroles, ha, _, _, _, _, _, hc, ho⟩, _⟩ := h
-  exact ⟨hu, hd, hdet, hroles, ha, hc, ho⟩
 
 /-- A successful drain and exchange can be replayed from any post-exchange start.
 This gives no progress guarantee for arbitrary machine states. -/
@@ -137,30 +123,6 @@ def RunComposition
         CanonicalSerialThroughStop image transition
           start.machine serialOrder serialFinish ∧
         SameMachineResult image serialFinish finish.machine
-
-/--
-The service contract ties an actual commitment to the unique decision made at `TxReady`
-and its completion and service arrival (executor/src/scalar.rs:2757–2824,5851–5891).
-Round and run proofs compare schedules of the same transition relation. The eager witness
-distinguishes *different* policies. The remaining witnesses refute incomplete service
-contracts. None establishes that this contract is necessary for serialization.
--/
-def DecisionPointScope
-    (image : SimulationImage State)
-    (transition : TransitionRelation State) : Prop :=
-  (CompleteActualServiceStartDiscipline image transition →
-      RoundSerializability image transition ∧
-      RunComposition image transition ∧
-      ∀ node event state result,
-        transition node event state result →
-        ∀ packet, SelectionIntroduced state result.nextState packet →
-          event.kind = .txReady ∧
-          result.decisions.map ServiceDecision.packet = [packet] ∧
-          ServiceDecisionChildrenMatch image result) ∧
-    ReachableEagerSelectionCountermodel ∧
-    PrivatePayloadSmugglerCountermodel ∧
-    CommittedServiceErasurePreemptorCountermodel ∧
-    CommittedServiceMultiplicityCounterexamples
 
 /--
 Events in one queue conflict class at the same node retain key order because they can
@@ -242,7 +204,8 @@ def StepEmissionsRecorded
       RecordedEmissionEdge emissions event child
 
 /--
-Explicit scoped commutation premise required for abstract heterogeneous handlers.
+Two steps that the required order does not relate commute. `independentStepsCommute` proves it
+from `ReplayAssumptions`; the sorting proof in `IntraRoundReordering.lean` uses it.
 
 The first clause is dependency completeness: an independent consecutive pair whose actual child
 suffix is recorded must have been co-pending before the first step. The second clause is the
@@ -279,41 +242,5 @@ def IndependentStepsCommute
         AvailableEventStep image transition right before afterRight ∧
         AvailableEventStep image transition left afterRight afterRightLeft ∧
         SameMachineResult image afterLeftRight afterRightLeft
-
-/--
-When dependencies are complete and independent steps commute,
-any permutation preserving per-packet causality and per-node same queue-type order produces the
-same complete normalized result, and the statement itself constructs an execution for every
-permitted order. It also retains the concrete unsound reversal shape forced by the finite-capacity
-handlers at
-`executor/src/scalar.rs:975-1016,1091-1128`.
-
-The commutation premise records an implementation/specification tension: those two base orders are
-not consequences of deterministic abstract handlers, and literal `EventKind` equality would miss
-arrival-versus-service capacity conflicts. The premise is scoped to well-formed, co-pending actual
-steps because unrestricted arbitrary-machine quantification admits the malformed countermodels
-described above.
--/
-def IntraRoundReordering
-    (image : SimulationImage State)
-    (transition : TransitionRelation State) : Prop :=
-  (AcceptedModel image transition →
-    ∀ bounds cut start drainedEvents roundFinish
-        canonicalOrder canonicalFinish candidateOrder roundEmissions,
-      SafeHorizonRound image transition bounds cut
-        start drainedEvents roundFinish →
-      CanonicalSerialRestricted image transition cut
-        start.machine canonicalOrder canonicalFinish →
-      RoundEmissionDelta start.machine canonicalFinish roundEmissions →
-      IndependentStepsCommute image transition roundEmissions →
-      (∀ event, event ∈ canonicalOrder ↔ event ∈ drainedEvents) →
-      PreservesRequiredIntraRoundOrder roundEmissions
-        drainedEvents candidateOrder →
-      ∃ candidateFinish,
-        ExecutionInOrder image transition
-          start.machine candidateOrder candidateFinish ∧
-        SameMachineResult image canonicalFinish candidateFinish) ∧
-    CrossLPSameKindClusteringLicensed ∧
-    UnsoundReorderingCounterexampleShape
 
 end DaysExecutor

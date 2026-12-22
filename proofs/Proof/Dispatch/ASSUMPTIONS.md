@@ -124,7 +124,7 @@ handler bodies remains open.
   canonical executions on the declared nodes. This identifies the
   scheduler's existential serial witness with this very loop, even
   when functions differ on descriptors outside the image.
-  [Scheduling.lean](Scheduling.lean) applies F1–F5 to the graph.
+  [Scheduling.lean](Scheduling.lean) applies run composition to the graph.
 
 - [Drive.lean](Drive.lean) recovers the raw calls from a return of
   `scalar.drive` by fixed point induction. This includes ordinary and
@@ -144,7 +144,8 @@ handler bodies remains open.
 - [Export.lean](Export.lean) identifies every remaining event in the
   heap, timers or one of the 64 radix bins. `Execution.completed`
   establishes the specified ordered suffix under the export contract.
-  [Results.lean](Results.lean) connects the callback batches to F1–F5.
+  [Results.lean](Results.lean) connects the callback batches to run
+  composition, and [Lawful.lean](Lawful.lean) has F1–F5.
 
 - D1e factors four premises into smaller contracts, stated first in
   [Contracts.lean](Contracts.lean). [Sorted.lean](Sorted.lean) derives
@@ -238,8 +239,8 @@ handler bodies remains open.
    and `validate::structure::links`. `UniqueChannelRoutes`,
    `PositiveChannelBounds`, `DeclaredChannelEndpoints` and
    `ChannelsReferenceDirectedLinks` follow from `ChannelTable`, described
-   below. `production_validated`,
-   `production_pinned_validated` and `accepted_validated` take
+   below. `production_validated` and
+   `production_pinned_validated` take
    `Validated` and `Tables` in place of those premises. Two facts are
    reviewed glue, not extracted: `validate_passes` calls
    `validate_node_ids`, `validate_link_ids`, `validate_links`,
@@ -584,28 +585,14 @@ handler bodies remains open.
      an LP is needed. [EagerStart.lean](EagerStart.lean) shows that a port
      which chooses early changes the result.
 
-   The older forms follow. They go away once every arm has `Lawful`.
-   F1 derives empty-outbox readiness and constant global bounds from
-   the stopped machine given acceptance and a successful drain.
-   F2 requires a matching round. F3 requires successful rounds and
-   inclusive stopping. F2 and F3 need deterministic transitions and
-   observation keys. F4 uses the service discipline, proved for the
-   plain host by [Discipline.lean](Discipline.lean). F5 needs acceptance,
-   a matching round, preserved order and independent-step commutation.
-   The latter follows automatically on payload-preserving edges.
-   Wakes selecting another payload need a separate proof.
+
    [Determinism.lean](Determinism.lean) shows why F2 and F3 cannot use
    the cursor-free `graph body`. Its reply carries the cursor and every
    child key records it, so `pins_cursor` makes determinism force one
    cursor per role input. `Loose.nondeterministic` is an emitting body
-   without the pin. `public_cursor` shows that determinism and F4's
-   private irrelevance on one relation make an emitting `TxReady`
-   cursor depend on public role fields only. [Pin.lean](Pin.lean)
-   therefore runs the restriction `pinned body cursor`. Its graph is
-   deterministic when the cursor-free body is `Determinate`
-   (`Execution.round_pinned`, `Execution.rounds_pinned`), and its
-   frames are transitions of the cursor-free body, which carries F4
-   (`Execution.decisions_pinned`). [Pinned.lean](Pinned.lean) lifts
+   without the pin. [Pin.lean](Pin.lean) therefore runs the restriction `pinned body cursor`. Its graph is
+   deterministic when the cursor-free body is `Determinate`, and its
+   frames are transitions of the cursor-free body. [Pinned.lean](Pinned.lean) lifts
    `Protocol`, `Implements` and `Binding` to the pinned body given
    `CursorLinked`: the view's invariant equates the decoded cursor with
    `nextOriginSeq`. `Loose.pinned_deterministic` and
@@ -613,11 +600,6 @@ handler bodies remains open.
    state family must decode the per-LP cursor into the private state
    and store the advanced cursor in `nextState`. `production_pinned`
    runs the pinned body from a binding of the cursor-free body.
-   `accepted_pinned` reduces F1 and F5's `AcceptedModel` to the static
-   image checks, a determinate body, its laws, out-of-band matching,
-   channel certification, observation keys and
-   `TransitionEnabledOnReachable`. The last is a progress claim that a
-   successful return cannot supply. It remains a premise.
    [Union.lean](Union.lean) assembles one body per handler arm.
    `Protocol`, `Functional`, observation keys and every other
    per-transition obligation (`Dispatched.lift`) distribute over the

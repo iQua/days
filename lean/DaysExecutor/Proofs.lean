@@ -185,16 +185,6 @@ theorem constantGlobalBoundsValid_of_channels
     (belowConstantTimeBound_iff (globalHorizon image start.machine) child).mp hbelow
   omega
 
-theorem constantGlobalBoundsValid
-    (image : SimulationImage State)
-    (transition : TransitionRelation State)
-    (haccepted : AcceptedModel image transition)
-    (start : RoundState State)
-    (hstart : PostExchangeStart image start) :
-    ConstantGlobalBoundsValid image transition start.machine :=
-  have ⟨_, hroles, _, hadvance, _, _, _, _, hsoundness, _, _⟩ := haccepted.2.2.1
-  constantGlobalBoundsValid_of_channels image transition hroles hadvance hsoundness start hstart
-
 private theorem mem_insertEvent
     (candidate inserted : Event)
     (pending : List Event) :
@@ -448,7 +438,7 @@ theorem remoteLowerBound_proved
     (image : SimulationImage State)
     (transition : TransitionRelation State) :
     RemoteLowerBound image transition :=
-  ⟨constantGlobalBoundsValid image transition, fun _ => sequentialRoundDrain_bounds image transition⟩
+  ⟨constantGlobalBoundsValid_of_channels image transition, sequentialRoundDrain_bounds image transition⟩
 
 theorem globalTimePrefixCorollary_proved :
     GlobalTimePrefixCorollary :=

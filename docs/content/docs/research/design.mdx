@@ -31,13 +31,14 @@ state machines over an immutable image.
 
 ## The proof surface
 
-Five theorems in `lean/DaysExecutor*` describe the execution model.
+Four theorems in `lean/DaysExecutor*` describe the execution model.
 
 - The horizon computed by Rust bounds the arrival time of every unseen remote event from below.
 - Under seven replay conditions, a successful round has the same result as canonical serial execution.
 - The same equality holds for a whole run of successful rounds through the stop time.
-- Under a complete service contract, service starts only at `TxReady`. Both equalities still require the seven replay conditions. Counterexamples refute weaker contracts without proving the full contract necessary.
-- If all dependencies are present and independent steps commute, events at different targets within a round may run in any order that preserves each packet's causal order and each target's event order.
+- Under the same conditions, the events of a run may be executed in any order that keeps each event after its cause and keeps each target's event order.
+
+`proofs/Proof/Dispatch/Lawful.lean` applies these theorems to one successful run of Scalar's own event loop, and adds that service starts only at `TxReady`. It assumes a lemma for each event handler that is not yet proved for all of them.
 
 An audit driver checks that every declaration these theorems
 reach rests only on Lean's three standard axioms. The theorems are about the

@@ -1,4 +1,3 @@
-import DaysExecutor.SchedulerInstances
 import DaysExecutor.WireWitness
 import DaysExecutor.TimerWitness
 

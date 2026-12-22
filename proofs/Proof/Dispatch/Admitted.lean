@@ -397,18 +397,6 @@ theorem production_pinned_validated (binding : Binding c d image body v)
   let ⟨static, roles⟩ := admitted binding startup valid tables rest
   production_pinned binding link static roles fallback arena start sync startup memory ran
 
-/-- D1d's `accepted_pinned` with the static and initial-role premises derived. -/
-theorem accepted_validated (binding : Binding c d image body v) (startup : Startup c image q)
-    (valid : Validated d startup.events) (tables : Tables d image) (rest : Residual image)
-    (det : Determinate body) (laws : Laws image body)
-    (oob : OutOfBandEmissionsMatch image (graph body))
-    (certified : CertifiedBoundSoundness image (graph body))
-    (obs : TransitionObservationsUseEventKey (graph body))
-    (progress : TransitionEnabledOnReachable image (graph (pinned body cursor))) :
-    AcceptedModel image (graph (pinned body cursor)) :=
-  let ⟨static, roles⟩ := admitted binding startup valid tables rest
-  accepted_pinned static roles det laws oob certified obs progress
-
 end Connect
 
 end DispatchProof
