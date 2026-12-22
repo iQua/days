@@ -1,13 +1,13 @@
-import Proof.Dispatch.HostAnswer
+import Proof.Dispatch.HostJoin
 import Proof.Dispatch.HostReply
 import Proof.Dispatch.SwitchDrop
 
 /-! # What an arrival at a host records
 
 Each transport calls `deliver` once, and sends at most one answer after it (`send_reply`,
-`executor/src/scalar/host.rs`). Then the packets of the stages follow that start. `delivered_wrote` and
-`replied_wrote` say what the two shipped functions record. `answered_notes` says that these entries
-are the records of the event in the model (`Model.answered`). -/
+`executor/src/scalar/host.rs`). `delivered_wrote` and `replied_wrote` say what the two shipped
+functions record. `joined_same` compares the packets that join the queue with those that the model
+records, for an answer that may carry the CE bit of the event. -/
 
 namespace DispatchProof.HostReply
 
@@ -94,20 +94,6 @@ theorem replied_wrote {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} 
 
 /-! ## The same records in the model -/
 
-/-- What an arrival records: its own packet, if the packet ends here, and then each packet that joins the queue. -/
-def arrivalEntries (ends : Option scalar.ArrivalDisposition) (packet : RustTime.image.PacketDescriptor) (a : Raw)
-    (joins : List RustTime.image.PacketDescriptor) : List Ledger.Entry :=
-  (ends.toList.map fun how => .arrived packet a.key how) ++ joins.map .sourced
-
-private theorem joined {classify : Trace.Classify} : ∀ ds : List RustTime.image.PacketDescriptor,
-    Ledger.notes classify (ds.map .sourced) =
-      { summary := injected (ds.map (Trace.descriptor classify)), packets := ds.map (Trace.descriptor classify) }
-  | [] => rfl
-  | d :: ds => by
-    have := joined (classify := classify) ds
-    unfold Ledger.notes at this ⊢
-    rw [List.map_cons, List.foldr_cons, this]; rfl
-
 /-- The packets that join are recorded with the CE bits that the model gives them. An answer that
     echoes the event may have its bit. -/
 theorem joined_same {image : SimulationImage (family (Role Kept))} {identity : Nat → Option Facts}
@@ -120,28 +106,5 @@ theorem joined_same {image : SimulationImage (family (Role Kept))} {identity : N
   refine List.map_congr_left fun d inside => ?_
   obtain ⟨known, bit⟩ := each d inside
   simp only [Function.comp, recordOf, listed.packet known, Trace.descriptor, PacketIdentity.toDescriptor, bit, factsOf]
-
-/-- **The entries of an arrival are the records of its event in the model.** -/
-theorem answered_notes {image : SimulationImage (family (Role Kept))} {identity : Nat → Option Facts}
-    (listed : Listed image identity) {n : NodeDescriptor} {a : Raw} {mark : Bool} {seq : Nat} {p : Private (Role Kept n.kind)}
-    {busy : Option Nat} {marks : List Nat} {plan : Plan (Role Kept n.kind)} {timer : Option ArmedTimer}
-    {packet : RustTime.image.PacketDescriptor} {ds : List RustTime.image.PacketDescriptor} (named : packet.id = a.payload)
-    (known : identity a.payload.val = some (factsOf packet)) (bit : mark = packet.ecn_marked)
-    (joins : ds.map (Trace.descriptor kindOf) = plan.join.sourced image a mark marks) :
-    Ledger.notes kindOf (arrivalEntries plan.ends packet a ds) = (answered image a mark seq p busy marks plan timer).notes := by
-  have same : Trace.descriptor kindOf packet = recordOf image a.payload.val mark := by
-    simp only [recordOf, listed.packet known, Trace.descriptor, PacketIdentity.toDescriptor, factsOf, bit, named]
-  have size : (image.packetIdentity a.payload.val).sizeBytes = packet.size_bytes.val := by rw [listed.packet known]; rfl
-  have rest := joined (classify := kindOf) ds
-  rw [joins] at rest
-  unfold Ledger.notes at rest ⊢
-  cases ends : plan.ends with
-  | none =>
-    simp only [arrivalEntries, Option.toList_none, List.map_nil, List.nil_append, rest, TransitionResult.notes, answered,
-      queued, ends]
-  | some how =>
-    simp only [arrivalEntries, Option.toList_some, List.map_cons, List.map_nil, List.cons_append, List.nil_append,
-      List.foldr_cons, rest, Ledger.Entry.note, TransitionResult.notes, answered, queued, ends, same, size, named]
-    rfl
 
 end DispatchProof.HostReply
