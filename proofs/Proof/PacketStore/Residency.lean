@@ -133,18 +133,18 @@ theorem erase_put {α : Type} (m : StoreSpec.Map α) (k : Nat) (x : α) :
     (m.put k x).erase k = m.erase k := by
   funext q; simp only [StoreSpec.Map.erase, StoreSpec.Map.put]; split <;> simp_all
 
-/-- `finish`: one fewer transmission, released when none remains and the packet is terminal
+/-- `finish`: one fewer transmission and the descriptor it sent, released when none remains and the packet is terminal
 or the owner partitioned; or the unknown-packet or unexpected-completion error. -/
 theorem finish_refines (S : StoreOps ops view inv room) (t : T) (it : inv t)
     (node : event.NodeId) (payload : event.PayloadId) (partitioned : Bool) :
     Refines view inv node payload t id
-      ((StoreSpec.finish (specOf view t) payload.val partitioned).map fun m => ((), m))
+      (StoreSpec.finish (specOf view t) payload.val partitioned)
       (scalar.residency.finish ops t node payload partitioned) := by
   obtain ⟨back, gm, none_back, some_back⟩ := S.get_mut t payload it
   unfold scalar.residency.finish StoreSpec.finish
   cases hv : view t payload.val with
   | none =>
-    simp only [specOf, hv, Option.map_none, Except.map, Refines]
+    simp only [specOf, hv, Option.map_none, Refines]
     refine ⟨t, ?_, it, rfl⟩
     simp [gm, hv, none_back hv, errorOf]
   | some r =>
@@ -155,7 +155,7 @@ theorem finish_refines (S : StoreOps ops view inv room) (t : T) (it : inv t)
     | none =>
       rw [hc] at spec
       have zero : r.transmitters.val = 0 := by simp at spec; omega
-      simp only [zero, ite_true, Except.map, Refines]
+      simp only [zero, ite_true, Refines]
       obtain ⟨i, v⟩ := write_same S t it payload r hv some_back
       refine ⟨_, ?_, i, v⟩
       simp [gm, hv, hc, lift, errorOf, core.result.Result.Insts.CoreOpsTry.branch,
@@ -164,7 +164,7 @@ theorem finish_refines (S : StoreOps ops view inv room) (t : T) (it : inv t)
       rw [hc] at spec
       obtain ⟨fit, zv, -⟩ := spec
       have nz : r.transmitters.val ≠ 0 := by simp at fit; omega
-      simp only [nz, ite_false, Except.map, Refines, StoreSpec.settle,
+      simp only [nz, ite_false, Refines, StoreSpec.settle,
         QueueSpec.Resident.released]
       obtain ⟨i, v⟩ := some_back { r with transmitters := z } (by simpa using key) (by simp [hv])
       have put' := spec_put t payload.val _ _ v

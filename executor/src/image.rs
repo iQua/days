@@ -1074,6 +1074,8 @@ pub enum CollectiveAlgorithm {
     HierarchicalAllReduce = 9,
     /// One path per stripe, starting at the designated root.
     Broadcast = 10,
+    /// Single-domain NVLink SHARP AllReduce.
+    NvlsAllReduce = 11,
 }
 
 /// Resolved phase tag for one collective stage.
@@ -1123,6 +1125,8 @@ pub enum CollectiveChannelPolicy {
     Hierarchy = 6,
     /// Ordered stripes. The last receiver does not send back to the root.
     Broadcast = 7,
+    /// Dense interval of nonempty head slots, starting at the server width.
+    Nvls = 8,
 }
 
 /// The predecessors of one kind (local or inbound) of a dependency-gated stage.

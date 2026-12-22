@@ -76,7 +76,7 @@ theorem admitted (ex : Exact a) (map : Table table get)
     counts.room (classId s p) (by simpa [port, Option.toList_map] using short)
   obtain ⟨out, q', start, finish, run, valid, step, tag⟩ :=
     enqueue_refines ex map live.valid e.key.time_ns rate e.target busy time room line deque
-      (fun i mem => live.present i (List.mem_append_left _ mem)) fresh
+      (fun i mem => live.present i (List.mem_append_left _ mem)) live.order.ordered fresh
   obtain ⟨next, keep⟩ := live.insert valid fresh step tag
   have account := counts.enqueued (x := packet p) classEq
     (by rw [show (packet p).id = p.id.val from rfl, classEq]; exact live.valid.fits p) step

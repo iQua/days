@@ -33,7 +33,8 @@ def Service.queue (c : Service) : Queue :=
 
 def Service.packets (c : Service) := c.waiting.map Prod.snd
 
-def keys : OrderRead Keys (Slice U64) := ⟨fun order () => ok order⟩
+/-- The class of a packet of one of the image's flows. -/
+def kinds : KindRead (List FlowDescriptor) := classOf PhysicalQueue.flows
 def fetch : SelectedRead (List PacketDescriptor) :=
   ⟨fun xs id => PhysicalQueue.read.call xs id⟩
 
@@ -97,8 +98,8 @@ def Started (c : Service) (b b' : pfc.egress.Buffer (Slice U64))
   let s := c.chosen
   pfc.egress.claim c.e 14#u64 none true = ok (.Ok (), false) ∧
   ∃ hit reads rest h,
-    pfc.order.first Storage.bounded PhysicalQueue.ops OrderedSet.ops keys PhysicalQueue.read
-      PhysicalQueue.flows c.e.target c.queue (sets c.holders) b.order c.packets [flow0, flow1] =
+    pfc.order.first Storage.bounded PhysicalQueue.ops OrderedSet.ops PhysicalQueue.read kinds
+      c.e.target c.queue (sets c.holders) b.order c.packets [flow0, flow1] =
         ok (.Ok (hit, reads)) ∧
     pfc.order.selected fetch route hit c.packets [flow0, flow1] = ok (.Ok (some s)) ∧
     (b.order.isSome → reads.val = 0) ∧
@@ -112,9 +113,9 @@ theorem started (which : Example c) (pre : BufferView Slice.val b (trafficOf c.w
     ∃ b' actual, Started c b b' actual := by
   obtain ⟨ds, routes, positive⟩ := supplied which
   obtain ⟨i, reads, out, first, choice, best, picked, cost⟩ :=
-    head_refines (hop := incoming) (lookup := keys) (slot := b.order) (fetch := fetch)
+    head_refines (hop := incoming) (classes := kinds) (fetch := fetch)
       (route := route) (ctx := c.packets) (links := [flow0, flow1])
-      pre (PhysicalQueue.model _) ds (counts c.holders) Storage.bounded_rings rfl ds.packet
+      pre (PhysicalQueue.model _) ds (counts c.holders) Storage.bounded_rings (classified ds) ds.packet
       routes c.e.target
   have best := best.trans (hit which).1
   cases out with

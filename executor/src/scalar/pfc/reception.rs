@@ -22,11 +22,21 @@ impl Controllers for BTreeSet<NodeId> {
     }
 
     fn members(&self) -> Vec<NodeId> {
-        self.iter().copied().collect()
+        let mut row = Vec::with_capacity(self.len());
+        for id in self.iter() {
+            row.push(*id);
+        }
+        row
     }
 
     fn matches(&self, row: &[NodeId]) -> bool {
-        self.iter().eq(row)
+        let mut i = 0;
+        let mut same = true;
+        for id in self.iter() {
+            same = same && i < row.len() && row[i] == *id;
+            i += 1;
+        }
+        same && i == row.len()
     }
 
     fn insert(&mut self, id: NodeId) {

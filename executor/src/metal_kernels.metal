@@ -11412,7 +11412,7 @@ inline bool dispatch_host_timeout(
         }
     }
 #if DAYS_SWIFT
-    if (DAYS_MECHANISMS && kind == RETRANSMISSION_TIMEOUT && role == HOST &&
+    if (DAYS_MECHANISMS &&
         event[PK_FLOW] < params[P_FLOW_COUNT] &&
         generators[event[PK_FLOW] * GENERATOR_WORDS + G_VALID] != 0 &&
         generators[event[PK_FLOW] * GENERATOR_WORDS + G_KIND] == GENERATOR_KIND_SWIFT) {

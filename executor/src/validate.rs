@@ -7,6 +7,7 @@ mod dcqcn;
 mod hierarchy;
 mod hpcc;
 mod inventory;
+mod nvls;
 mod pacing;
 mod parked;
 mod partitions;
@@ -887,14 +888,17 @@ fn validate_passes(
     if !flow_index.retransmission_timeouts.is_empty() {
         validate_timeout_owners(image, &flow_index)?;
     }
-    validate_generators(image, &flow_index)?;
+    let has_preloaded_arrivals = validate_generators(image, &flow_index)?;
     spray::validate_spray_image(image)?;
     validate_backend_capabilities(image, backend)?;
-    let derived_delays = validate_packets_and_derive_delays(image, &flow_index)?;
+    // The image is immutable. Derive the executable residents once, in packet
+    // order, and reuse the slice through the last capacity check that needs it.
+    let resident_packets = executable_resident_packets(image, &flow_index);
+    let derived_delays = validate_packets_and_derive_delays(image, &flow_index, &resident_packets)?;
     validate_tcp_segment_ledger(image)?;
     validate_owned_service_state(image, &flow_index, backend)?;
     let (mut out_of_band_channels, pfc_ingresses, credit_ingresses) =
-        validate_pfc(image, &flow_index)?;
+        validate_pfc(image, &flow_index, &resident_packets)?;
     let lane_channels = validate_notify_lanes(image, &flow_index, &derived_delays)?;
     out_of_band_channels.extend(lane_channels.iter().copied());
     validate_channels(image, backend, &derived_delays, &out_of_band_channels)?;
@@ -910,13 +914,16 @@ fn validate_passes(
     // `future_work` is a pure function of the image and was previously recomputed by
     // `validate_counters`. It is computed at its first consumer so that a rejection raised while
     // deriving it still surfaces from `validate_global_time_capacity`, exactly as before.
-    let future_work = validate_global_time_capacity(image, &flow_index)?;
+    let future_work = validate_global_time_capacity(image, &flow_index, &resident_packets)?;
+    drop(resident_packets);
     validate_service_event_consistency(image)?;
     control::validate_order(image, &pfc_ingresses, &actions, &future_work)?;
     validate_counters(image, &future_work)?;
     validate_origin_sequences(image, &flow_index, &future_work, &actions, &credit_inflight)?;
     validate_payload_sequences(image, &flow_index, &future_work)?;
-    validate_preloaded_arrival_capacity(image)?;
+    if has_preloaded_arrivals {
+        validate_preloaded_arrival_capacity(image)?;
+    }
     validate_initial_payload_positions(image, &pfc_ingresses, &credit_ingresses)?;
     validate_hpcc_state(image, &flow_index)?;
     if let Some(device) = device {
@@ -1410,20 +1417,20 @@ impl pfc::forecast::Transport for TransportFrames<'_> {
 fn derived_pfc_max_frame_bytes(
     image: &SimulationImage,
     flow_index: &FlowIndex,
+    resident_packets: &[&crate::PacketDescriptor],
     links: &BTreeSet<LinkId>,
 ) -> Result<BTreeMap<LinkId, [u64; 8]>, ValidationError> {
     let mut maxima = links
         .iter()
         .map(|&link| (link, [0_u64; 8]))
         .collect::<BTreeMap<_, _>>();
-    let resident_packets = executable_resident_packets(image, flow_index);
-    let live_dcqcn_cnp_flows = live_cnp_flows(image, flow_index, &resident_packets);
+    let live_dcqcn_cnp_flows = live_cnp_flows(image, flow_index, resident_packets);
     let transport = TransportFrames {
         image,
         index: flow_index,
         cnp: live_dcqcn_cnp_flows,
     };
-    let mut residents = resident_packets.into_iter().map(|packet| {
+    let mut residents = resident_packets.iter().map(|&packet| {
         let flow = flow(image, packet.flow).expect("packet validation established the flow");
         (flow, packet, flow_index.position(image, packet.id))
     });
@@ -1506,6 +1513,7 @@ fn undeclared_controller(
 fn validate_pfc<'image>(
     image: &'image SimulationImage,
     flow_index: &FlowIndex,
+    resident_packets: &[&crate::PacketDescriptor],
 ) -> Result<
     (
         BTreeSet<usize>,
@@ -1515,7 +1523,7 @@ fn validate_pfc<'image>(
     ValidationError,
 > {
     if crate::device_pfc::image_has_credit(image) {
-        let (lanes, credit) = validate_credit(image, flow_index)?;
+        let (lanes, credit) = validate_credit(image, flow_index, resident_packets)?;
         return Ok((lanes, PfcIngresses::new(), credit));
     }
     // Each controlled link's frame bound, computed for every link at the first monitor.
@@ -1580,6 +1588,7 @@ fn validate_pfc<'image>(
                     frame_bounds = Some(derived_pfc_max_frame_bytes(
                         image,
                         flow_index,
+                        resident_packets,
                         &controlled_links,
                     )?);
                 }
@@ -1758,6 +1767,7 @@ fn validate_pfc<'image>(
 fn validate_credit<'image>(
     image: &'image SimulationImage,
     flow_index: &FlowIndex,
+    resident_packets: &[&crate::PacketDescriptor],
 ) -> Result<(BTreeSet<usize>, CreditValidation<'image>), ValidationError> {
     // Credit flow control and PFC are mutually exclusive mechanisms on an image.
     if image
@@ -2059,7 +2069,8 @@ fn validate_credit<'image>(
 
     // Admission refusal 1: initial credits must be at least the largest reachable packet's units.
     let credited_links: BTreeSet<LinkId> = egresses.keys().copied().collect();
-    let frame_bounds = derived_pfc_max_frame_bytes(image, flow_index, &credited_links)?;
+    let frame_bounds =
+        derived_pfc_max_frame_bytes(image, flow_index, resident_packets, &credited_links)?;
     for (&controlled_link, &egress) in &egresses {
         let max_frame_bytes = frame_bounds
             .get(&controlled_link)
@@ -2902,10 +2913,12 @@ fn validate_timeout_owners(
     Ok(())
 }
 
+/// Returns whether any PacketArrival lacks a generator. Check its capacity later,
+/// in the original refusal order, without rebuilding the owner set for generated traffic.
 fn validate_generators(
     image: &SimulationImage,
     flow_index: &FlowIndex,
-) -> Result<(), ValidationError> {
+) -> Result<bool, ValidationError> {
     let mut arrival_counts = BTreeMap::<(NodeId, PayloadId, u64), usize>::new();
     let mut pacing_counts = BTreeMap::<(NodeId, PayloadId, u64), usize>::new();
     let mut claimed_ticks = 0;
@@ -3618,7 +3631,16 @@ fn validate_generators(
             }
         }
     }
-    validate_collective_partitions(image, flow_index, &collective_positions)?;
+    // Each collective stage inserted its position above. An orphaned seeded table
+    // still needs checking even when no stage names a collective.
+    if !collective_positions.is_empty() || !image.seeded_all_to_alls.is_empty() {
+        validate_collective_partitions(
+            image,
+            flow_index,
+            &collective_positions,
+            &compute_positions,
+        )?;
+    }
     validate_stage_streams(image)?;
     for (receiver_flow, receiver_owner) in receiver_owners {
         match owners.get(&receiver_flow) {
@@ -3743,6 +3765,7 @@ fn validate_generators(
             _ => {}
         }
     }
+    let mut has_preloaded_arrivals = false;
     for event in image
         .initial_events
         .iter()
@@ -3762,9 +3785,11 @@ fn validate_generators(
                     packet.flow, event.payload, event.target, event.key.time_ns
                 )));
             }
+        } else {
+            has_preloaded_arrivals = true;
         }
     }
-    Ok(())
+    Ok(has_preloaded_arrivals)
 }
 
 #[derive(Clone)]
@@ -3883,19 +3908,23 @@ fn validate_stage_streams(image: &SimulationImage) -> Result<(), ValidationError
 /// (one or several channels): every message is `floor(floor(S / n) / c)` bytes and each of the
 /// `c` channels has `n (n - 1)` stages per phase. A uniform all-to-all has `n (n - 1)` messages of
 /// `floor(S / n)`; a seeded one at most that many; a send/recv one message of `S`.
+// Keep the algorithm-specific validators out of the ordinary generator path.
+#[inline(never)]
 fn validate_collective_partitions(
     image: &SimulationImage,
     index: &FlowIndex,
     positions: &BTreeMap<CollectivePosition, crate::FlowId>,
+    computes: &BTreeMap<(u64, u32), crate::FlowId>,
 ) -> Result<(), ValidationError> {
     use crate::CollectiveChunkPolicy as Chunk;
     let mut collectives = BTreeMap::<u64, CollectivePartitionState>::new();
-    for generator in image.host_states.iter().flat_map(staged_generators) {
-        let Some(crate::CollectiveStage {
-            role: crate::StageRole::Collective(stage),
-            ..
-        }) = generator.stage
-        else {
+    // Canonical stage tables preserve generator order. No transport state is needed here.
+    for record in image
+        .host_states
+        .iter()
+        .flat_map(|h| h.stages.iter().flatten())
+    {
+        let crate::StageRole::Collective(stage) = &record.role else {
             continue;
         };
         let state =
@@ -3935,6 +3964,7 @@ fn validate_collective_partitions(
 
     let mut check_group_exits = false;
     let mut hierarchy_width = 0;
+    let mut nvls_domain = None;
     for (collective_id, state) in &collectives {
         if state.shape.algorithm == crate::CollectiveAlgorithm::TreeAllReduce {
             check_group_exits = true;
@@ -3944,6 +3974,27 @@ fn validate_collective_partitions(
         if state.shape.algorithm == crate::CollectiveAlgorithm::Broadcast {
             check_group_exits = true;
             broadcast::check(image, index, positions, *collective_id, state)?;
+            continue;
+        }
+        if state.shape.algorithm == crate::CollectiveAlgorithm::NvlsAllReduce {
+            check_group_exits = true;
+            let domain = match nvls_domain {
+                Some(domain) => domain,
+                None => {
+                    let domain = nvls::domain(image, index, &collectives, computes)?;
+                    nvls_domain = Some(domain);
+                    domain
+                }
+            };
+            hierarchy_width = nvls::check(
+                image,
+                index,
+                positions,
+                computes,
+                *collective_id,
+                state,
+                (hierarchy_width, domain),
+            )?;
             continue;
         }
         if state.shape.algorithm == crate::CollectiveAlgorithm::HierarchicalAllReduce {
@@ -4357,6 +4408,7 @@ fn validate_collective_stage(
         | Algorithm::RecursiveReduceScatter
         | Algorithm::RecursiveAllGather => recursive::policy(&collective),
         Algorithm::Broadcast => broadcast::policy(&collective),
+        Algorithm::NvlsAllReduce => nvls::policy(&collective),
         Algorithm::HierarchicalAllReduce => hierarchy::policy(&collective),
         Algorithm::TreeAllReduce => {
             matches!(collective.phase, Phase::Reduce | Phase::Broadcast)
@@ -4393,13 +4445,17 @@ fn validate_collective_stage(
             | Channels::Tree
             | Channels::Recursive
             | Channels::Hierarchy
+            | Channels::Nvls
             | Channels::Broadcast => false,
         })
         && (ring
             || collective.channel == 0
             || matches!(
                 collective.algorithm,
-                Algorithm::TreeAllReduce | Algorithm::HierarchicalAllReduce | Algorithm::Broadcast
+                Algorithm::TreeAllReduce
+                    | Algorithm::HierarchicalAllReduce
+                    | Algorithm::Broadcast
+                    | Algorithm::NvlsAllReduce
             ));
     if !consistent {
         return Err(ValidationError::new(format!(
@@ -4436,6 +4492,14 @@ fn validate_collective_stage(
     }
     let inline = validate_stage_dependencies(image, flow_index, state, flow, stage)?;
 
+    if collective.algorithm == Algorithm::NvlsAllReduce {
+        return if collective.phase == Phase::Reduce {
+            validate_entry_predecessors(image, flow_index, flow, dependencies, inline)
+        } else {
+            // Check the private timer with the rest of the head's stripe.
+            Ok(())
+        };
+    }
     if collective.algorithm == Algorithm::Broadcast {
         return if broadcast::entry(&collective) {
             validate_entry_predecessors(image, flow_index, flow, dependencies, inline)
@@ -4975,6 +5039,9 @@ fn validate_compute_stage(
 const fn is_completion_stage(stage: crate::CollectiveStageIdentity) -> bool {
     match stage.algorithm {
         crate::CollectiveAlgorithm::HierarchicalAllReduce => hierarchy::complete(&stage),
+        crate::CollectiveAlgorithm::NvlsAllReduce => {
+            matches!(stage.phase, crate::CollectivePhase::Broadcast)
+        }
         crate::CollectiveAlgorithm::RecursiveAllReduce
         | crate::CollectiveAlgorithm::RecursiveReduceScatter
         | crate::CollectiveAlgorithm::RecursiveAllGather => recursive::complete(&stage),
@@ -5049,7 +5116,18 @@ fn validate_entry_predecessors(
         let Some(crate::StageRole::Collective(inbound)) = role_of(inline.inbound, id) else {
             return Err(shape_error());
         };
-        if !is_completion_stage(inbound) || inbound.phase == crate::CollectivePhase::Reduce {
+        if inbound.phase == crate::CollectivePhase::Reduce {
+            // The only reduction input at an entry is a contribution to
+            // this group's private timer. Check its slot at partition time.
+            if inbound.algorithm == crate::CollectiveAlgorithm::NvlsAllReduce
+                && matches!(role_of(None,flow.id), Some(crate::StageRole::Compute(c))
+                    if nvls::owner(c.compute_id)==Some(inbound.collective_id))
+            {
+                continue;
+            }
+            return Err(shape_error());
+        }
+        if !is_completion_stage(inbound) {
             return Err(shape_error());
         }
         // A send/recv's receiver waits for the send alone, and an all-to-all rank that sends
@@ -5193,16 +5271,12 @@ fn insert_derived_delay(
 fn validate_packets_and_derive_delays(
     image: &SimulationImage,
     flow_index: &FlowIndex,
+    resident_packets: &[&crate::PacketDescriptor],
 ) -> Result<DerivedChannelDelays, ValidationError> {
-    let live_payloads = flow_index.live_payloads(image);
     // A CE packet already admitted into the image can still create its CNP after the source has
     // finished producing data.  Its reverse path is therefore live independently of generator
     // status, just as an in-flight TCP data packet keeps its ACK path live.
-    let live_dcqcn_cnp_flows = live_cnp_flows(
-        image,
-        flow_index,
-        &executable_resident_packets(image, flow_index),
-    );
+    let live_dcqcn_cnp_flows = live_cnp_flows(image, flow_index, resident_packets);
     let mut possible = BTreeMap::<(LinkId, NodeId), u64>::new();
     let mut required = BTreeSet::<(LinkId, NodeId)>::new();
     for packet in &image.initial_packets {
@@ -5346,7 +5420,7 @@ fn validate_packets_and_derive_delays(
             None => packet_route(flow, packet.kind),
         };
         // Liveness belongs to the packet. Every hop requires the same answer.
-        let live = !route.is_empty() && live_payloads.contains(&packet.id);
+        let live = !route.is_empty() && flow_index.live_payloads(image).contains(&packet.id);
         let terminal = packet_terminal(flow, packet.kind);
         for (index, link_id) in route.iter().enumerate() {
             let link = link(image, *link_id).expect("validated flow route names an existing link");
@@ -5918,12 +5992,11 @@ fn executable_resident_packets<'a>(
         .flat_map(staged_generators)
         .filter_map(|generator| pending_emission_payload(&generator))
         .collect::<BTreeSet<_>>();
-    let live_payloads = flow_index.live_payloads(image);
     let mut residents = Vec::new();
     inventory::executable_resident_packets(
         &image.initial_packets,
         |id| scheduled_payloads.contains(&id),
-        |id| live_payloads.contains(&id),
+        |id| flow_index.live_payloads(image).contains(&id),
         &mut |i| residents.push(&image.initial_packets[i]),
     );
     residents
@@ -8160,10 +8233,11 @@ fn roce_future_data_min_bytes(roce: crate::RoceGenerator) -> u64 {
 fn validate_global_time_capacity(
     image: &SimulationImage,
     flow_index: &FlowIndex,
+    resident_packets: &[&crate::PacketDescriptor],
 ) -> Result<FutureWork, ValidationError> {
     let mut service_bound = 0_u64;
     let mut timer_bound = 0_u64;
-    for packet in executable_resident_packets(image, flow_index) {
+    for &packet in resident_packets {
         let flow = flow(image, packet.flow).expect("packet validation established the flow");
         // A packet whose only placement is an arrival at its destination
         // has no link service left, even at the inclusive endpoint.
@@ -8276,7 +8350,7 @@ fn validate_global_time_capacity(
             return Err(error);
         }
     }
-    let work = future_work(image, flow_index)?;
+    let work = future_work(image, flow_index, resident_packets)?;
     for generator in image.host_states.iter().flat_map(staged_generators) {
         let flow = flow(image, generator.flow).expect("generator validation established the flow");
         // Resident replies were charged above. Each resident or future data packet
@@ -8821,10 +8895,10 @@ fn pfc_entering_flows(
 fn future_work(
     image: &SimulationImage,
     flow_index: &FlowIndex,
+    resident_packets: &[&crate::PacketDescriptor],
 ) -> Result<FutureWork, ValidationError> {
     let mut data_by_flow = vec![0_u64; image.flows.len()];
     let mut feedback_by_flow = vec![0_u64; image.flows.len()];
-    let resident_packets = executable_resident_packets(image, flow_index);
     inventory::resident_counts(
         resident_packets.len(),
         |i| resident_packets[i],
@@ -8869,7 +8943,7 @@ fn future_work(
     }
     // Grouped after the counting loop above so that a resident whose flow is outside the dense
     // table still reaches that loop's direct index first, exactly as before.
-    let resident_groups = ResidentFlowGroups::build(image, &resident_packets);
+    let resident_groups = ResidentFlowGroups::build(image, resident_packets);
     // Built at the first PFC monitor, so an image without one never builds it.
     let mut entering = None;
     let mut pfc_by_node = vec![0_u64; image.nodes.len()];
@@ -8905,7 +8979,7 @@ fn future_work(
                         )
                     },
                     |id| {
-                        let mut group = resident_groups.group(image, &resident_packets, id);
+                        let mut group = resident_groups.group(image, resident_packets, id);
                         move || group.next()
                     },
                     |id| flow_index.position(image, id),
@@ -8935,7 +9009,7 @@ fn future_work(
                         )
                     },
                     |id| {
-                        let mut group = resident_groups.group(image, &resident_packets, id);
+                        let mut group = resident_groups.group(image, resident_packets, id);
                         move || group.next()
                     },
                     |id| flow_index.position(image, id),
@@ -8970,7 +9044,7 @@ fn future_work(
                         )
                     },
                     |id| {
-                        let mut group = resident_groups.group(image, &resident_packets, id);
+                        let mut group = resident_groups.group(image, resident_packets, id);
                         move || group.next()
                     },
                     |id| flow_index.position(image, id),
@@ -8991,7 +9065,7 @@ fn future_work(
                         )
                     },
                     |id| {
-                        let mut group = resident_groups.group(image, &resident_packets, id);
+                        let mut group = resident_groups.group(image, resident_packets, id);
                         move || group.next()
                     },
                     |id| flow_index.position(image, id),
@@ -10372,8 +10446,12 @@ mod legacy_scans {
         image: &SimulationImage,
         flow_index: &FlowIndex,
     ) -> Result<(), String> {
-        let first = super::future_work(image, flow_index);
-        let second = super::future_work(image, flow_index);
+        let derive = || {
+            let residents = super::executable_resident_packets(image, flow_index);
+            super::future_work(image, flow_index, &residents)
+        };
+        let first = derive();
+        let second = derive();
         match (first, second) {
             (Ok(left), Ok(right)) => {
                 let matches = left.data_by_flow == right.data_by_flow

@@ -1,0 +1,7 @@
+scalar::TransitionState::switch_tx_complete
+--include=num_rational::_
+--include=num_integer::Integer::_
+--include=num_traits::identities::One::_
+--include=core::cmp::Ordering::_
+--include=core::option::_::as_ref
+--include=core::option::_::copied

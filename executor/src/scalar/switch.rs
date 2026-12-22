@@ -395,23 +395,13 @@ impl TransitionState<'_> {
         queue: &crate::SwitchQueueState,
         credit: &crate::CreditQueueState,
     ) -> Result<Option<PayloadId>, ExecutionError> {
+        let packets = &self.packets;
         credit::next(
-            queue.queue.front().copied(),
+            pfc::host::Queue::head(&queue.queue),
             credit.egress,
             &queue.scheduler,
-            |id| self.packet(id),
-            || {
-                let packets = queue
-                    .queue
-                    .iter()
-                    .map(|payload| self.packet(*payload))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let mut candidate = queue.scheduler.clone();
-                Ok(
-                    scheduler_select_position(&mut candidate, &packets, node.id)?
-                        .map(|(position, _)| packets[position]),
-                )
-            },
+            move |id| resident_packet(packets, id),
+            move || credit_trial(packets, queue, node.id),
         )
     }
 
@@ -456,27 +446,26 @@ impl TransitionState<'_> {
         queue: &crate::SwitchQueueState,
         pfc: &crate::PfcQueueState,
     ) -> Result<(Option<(usize, PayloadId)>, usize), ExecutionError> {
-        let indexed = self.packets.indexed_reader();
+        // Only a paused queue consults its class order.
+        let order = if pfc::order::any_paused(&pfc.paused_by_controller) {
+            let order = self.pfc_order(state_slot, queue_slot);
+            debug_assert!(
+                order.is_some() || !matches!(queue.scheduler, SchedulerKind::Fifo),
+                "switch {:?}: a paused FIFO queue needs its class order",
+                node.id,
+            );
+            order
+        } else {
+            None
+        };
+        let (image, packets) = (self.image, &self.packets);
         let result = pfc::order::first(
             node.id,
             &queue.queue,
             &pfc.paused_by_controller,
-            || {
-                let order = self.pfc_order(state_slot, queue_slot);
-                debug_assert!(
-                    order.is_some() || !matches!(queue.scheduler, SchedulerKind::Fifo),
-                    "switch {:?}: a paused FIFO queue needs its class order",
-                    node.id,
-                );
-                order
-            },
-            |id| match &indexed {
-                Some(read) => read(id)
-                    .map(|entry| entry.descriptor)
-                    .ok_or(ExecutionError::UnknownPacket(id)),
-                None => self.packet(id),
-            },
-            |flow| self.flow(flow),
+            order,
+            |id| resident_packet(packets, id),
+            |flow, kind| flow_class(image, flow, kind),
         );
         #[cfg(debug_assertions)]
         if let Ok((selected, _)) = &result {
@@ -784,78 +773,102 @@ impl TransitionState<'_> {
         )
     }
 
-    pub(super) fn switch_tx_complete<const HPCC: bool, const SPRAY: bool>(
-        &mut self,
+    /// What the completion of `payload` reads before it commits. The packet in service names its
+    /// queue, so its route is not read.
+    #[inline(always)]
+    fn switch_completion(
+        &self,
         node: NodeDescriptor,
-        event: Event,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        let packet = self.packet(event.payload)?;
-        let Some(link) = self.packet_hop_at_mode::<SPRAY>(packet, node.id)?.egress else {
-            return Err(ExecutionError::MissingSwitchQueue {
-                node: node.id,
-                egress_link: None,
-            });
-        };
-        let egress_link = link.id;
-        let rate_bps = link.rate_bps;
-
+        payload: PayloadId,
+    ) -> Result<SwitchCompletion, ExecutionError> {
         let (state_slot, state) = self.switch_slot_and_state(node)?;
-        let (queue_slot, eligible_next_payload, probed_reads) = {
-            let (queue_slot, queue) = state
-                .queues
-                .iter()
-                .enumerate()
-                .find(|(_, queue)| queue.egress_link == Some(egress_link))
-                .ok_or(ExecutionError::MissingSwitchQueue {
-                    node: node.id,
-                    egress_link: Some(egress_link),
-                })?;
-            // Without a PFC monitor no priority can be paused, so the first eligible packet is
-            // the queue head and no per-packet inspection is observable.
-            let control = queue.pfc.as_ref();
-            let (next, reads) = if let Some(pfc) = control.and_then(|c| c.pfc_in::<HPCC>()) {
+        let queue_slot = serving_queue(&state.queues, payload);
+        if queue_slot >= state.queues.len() {
+            return Err(ExecutionError::UnexpectedTxComplete {
+                node: node.id,
+                expected: if state.queues.is_empty() {
+                    None
+                } else {
+                    state.queues[0].in_service
+                },
+                actual: payload,
+            });
+        }
+        let queue = &state.queues[queue_slot];
+        let rate_bps = match (&queue.scheduler, queue.egress_link) {
+            (SchedulerKind::WeightedFairQueue(_), Some(link)) => self.link(link)?.rate_bps,
+            (SchedulerKind::WeightedFairQueue(_), None) => {
+                return Err(ExecutionError::InvalidSchedulerState(node.id));
+            }
+            _ => 0,
+        };
+        // Without a PFC monitor no priority can be paused, so the first eligible packet is
+        // the queue head and no per-packet inspection is observable.
+        let (next, reads) = match &queue.pfc {
+            None | Some(crate::SwitchLinkControl::Int(_)) => (queue.queue.front().copied(), 0),
+            Some(crate::SwitchLinkControl::Pfc(pfc)) => {
                 let (first, reads) =
                     self.pfc_first_eligible(node, state_slot, queue_slot, queue, pfc)?;
                 (first.map(|(_, payload)| payload), reads)
-            } else if let Some(credit) = control.and_then(|c| c.credit_in::<HPCC>()) {
+            }
+            Some(crate::SwitchLinkControl::PfcInt(both)) => {
+                let (first, reads) =
+                    self.pfc_first_eligible(node, state_slot, queue_slot, queue, &both.pfc)?;
+                (first.map(|(_, payload)| payload), reads)
+            }
+            Some(crate::SwitchLinkControl::Credit(credit)) => {
                 (self.switch_credit_next_eligible(node, queue, credit)?, 0)
-            } else {
-                (queue.queue.front().copied(), 0)
-            };
-            (queue_slot, next, reads)
+            }
+            Some(crate::SwitchLinkControl::CreditInt(both)) => (
+                self.switch_credit_next_eligible(node, queue, &both.credit)?,
+                0,
+            ),
         };
-        self.pfc_service_probe.note_reads(probed_reads);
-        let next_payload = {
+        Ok(SwitchCompletion {
+            state_slot,
+            queue_slot,
+            rate_bps,
+            next,
+            reads,
+        })
+    }
+
+    pub(super) fn switch_tx_complete<const SPRAY: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let packet = self.finish_transmission_mode::<SPRAY>(node.id, parent.payload)?;
+        let SwitchCompletion {
+            state_slot,
+            queue_slot,
+            rate_bps,
+            next,
+            reads,
+        } = self.switch_completion(node, parent.payload)?;
+        self.pfc_service_probe.note_reads(reads);
+        let next = {
             let state = &mut self.switch_states[state_slot];
             let queue = &mut state.queues[queue_slot];
+            // `switch_completion` found this packet in service, so the port accepts it.
+            if let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler {
+                wfq::complete::<wfq::Exact>(wfq, packet, parent.key.time_ns, rate_bps, node.id)?;
+            }
             egress::complete(
-                event,
-                eligible_next_payload,
+                parent,
+                next,
                 &mut queue.in_service,
                 &mut queue.tx_ready_pending,
                 &mut state.departed_packets,
-                #[inline(always)]
-                || {
-                    if let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler {
-                        wfq::complete::<wfq::Exact>(
-                            wfq,
-                            packet,
-                            event.key.time_ns,
-                            rate_bps,
-                            node.id,
-                        )?;
-                    }
-                    Ok(())
-                },
+                || Ok(()),
             )?
         };
 
-        record::departure(self, node.id, packet, event.key)?;
-        self.finish_transmission_mode::<SPRAY>(node.id, event.payload)?;
+        record::departure(self, node.id, packet, parent.key)?;
 
-        egress::Suffix::Wake(next_payload).emit(
-            event,
+        egress::Suffix::Wake(next).emit(
+            parent,
             &mut self.switch_states[state_slot].next_origin_seq,
             children,
         )
@@ -1155,6 +1168,57 @@ impl TransitionState<'_> {
             self.deliver_hpcc_int(target, packet, record, hpcc_outbound)?;
         }
         Ok(())
+    }
+}
+
+/// The queue a completion commits to, its WFQ clock rate (zero for the other disciplines), the next
+/// packet it could serve and the queued entries read to find it.
+struct SwitchCompletion {
+    state_slot: usize,
+    queue_slot: usize,
+    rate_bps: u64,
+    next: Option<PayloadId>,
+    reads: usize,
+}
+
+/// The slot of the queue that has `payload` in service, or the number of queues.
+#[inline(always)]
+fn serving_queue(queues: &[crate::SwitchQueueState], payload: PayloadId) -> usize {
+    let mut slot = 0;
+    while slot < queues.len() && queues[slot].in_service != Some(payload) {
+        slot += 1;
+    }
+    slot
+}
+
+/// The packet a round-robin discipline would serve, on a copy of its state.
+fn credit_trial(
+    store: &PacketStore<ResidentPacket>,
+    queue: &crate::SwitchQueueState,
+    node: NodeId,
+) -> Result<Option<PacketDescriptor>, ExecutionError> {
+    let (left, right) = queue.queue.as_slices();
+    let mut packets = Vec::new();
+    let mut missing = None;
+    let mut i = 0;
+    while i < left.len() + right.len() {
+        let id = pfc::at(left, right, i);
+        match store.get(&id) {
+            Some(packet) => packets.push(packet.descriptor),
+            None => {
+                missing = Some(id);
+                break;
+            }
+        }
+        i += 1;
+    }
+    if let Some(id) = missing {
+        return Err(ExecutionError::UnknownPacket(id));
+    }
+    let mut candidate = queue.scheduler.clone();
+    match scheduler_select_position(&mut candidate, &packets, node)? {
+        Some((position, _)) => Ok(Some(packets[position])),
+        None => Ok(None),
     }
 }
 

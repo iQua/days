@@ -5,6 +5,7 @@
 //! materializes event planes or initializes a device backend. Exact allocated layouts come from
 //! `size_cuda_plan_for_testing` and `size_metal_plan_for_testing`.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
@@ -645,11 +646,14 @@ pub fn size_default_device_plan(
         &flow_feedback_counts,
         minimum_lookahead_ns,
     )?;
-    let initial_by_payload = image
-        .initial_packets
-        .iter()
-        .map(|packet| (packet.id, packet))
-        .collect::<BTreeMap<_, _>>();
+    // Build the resident packet index only for a nonempty switch queue.
+    let initial_by_payload = LazyCell::new(|| {
+        image
+            .initial_packets
+            .iter()
+            .map(|packet| (packet.id, packet))
+            .collect::<BTreeMap<_, _>>()
+    });
     // Use the same stage concurrency groups for queue and event charges.
     let concurrency = crate::stage_sizing::SizingConcurrency::for_image(image);
     let mut queue_charges = crate::stage_sizing::ConcurrentCharges::default();
@@ -750,9 +754,9 @@ pub fn size_default_device_plan(
         queue_charges.apply(concurrency, &mut queue_capacities);
         fel_charges.apply(concurrency, &mut legacy_fel_capacities);
         concurrency.add_compute_timers(&mut legacy_fel_capacities);
-        let mut timers = vec![0_usize; node_count];
-        concurrency.add_compute_timers(&mut timers);
-        compute_timer_slots = checked_sum(&timers, "compute timer slots")?;
+        compute_timer_slots = concurrency
+            .compute_timer_slots()
+            .ok_or_else(|| sizing_error("compute timer slots overflow usize"))?;
     }
     // Include unfired stage notifications at both ends of each lane.
     let notify = notify_capacities(image);
@@ -1190,7 +1194,8 @@ pub(crate) fn initial_packet_is_routed(packet: &crate::PacketDescriptor) -> bool
 fn flow_packet_counts(
     image: &SimulationImage,
 ) -> Result<(Vec<usize>, Vec<usize>), DeviceSizingError> {
-    let live_payloads = crate::tcp_ledger::initial_live_payloads(image);
+    // Only resident TCP data needs a distinction between a live packet and a ledger record.
+    let live_payloads = LazyCell::new(|| crate::tcp_ledger::initial_live_payloads(image));
     let mut data_counts = vec![0_usize; image.flows.len()];
     let mut feedback_counts = vec![0_usize; image.flows.len()];
     for packet in &image.initial_packets {
@@ -1207,12 +1212,16 @@ fn flow_packet_counts(
         };
         counts[packet.flow.0 as usize] = counts[packet.flow.0 as usize].saturating_add(1);
     }
-    let pacing_timer_tokens = image
-        .initial_events
-        .iter()
-        .filter(|event| event.kind == EventKind::PacingTimer)
-        .map(|event| (event.target, event.payload, event.key.time_ns))
-        .collect::<HashSet<_>>();
+    // A stage notification also uses a pacing timer. Only Rate and DCQCN
+    // generators need to subtract a pacing token from the packet count.
+    let pacing_timer_tokens = LazyCell::new(|| {
+        image
+            .initial_events
+            .iter()
+            .filter(|event| event.kind == EventKind::PacingTimer)
+            .map(|event| (event.target, event.payload, event.key.time_ns))
+            .collect::<HashSet<_>>()
+    });
     for state in &image.host_states {
         for generator in &state.generators {
             let index = generator.flow.0 as usize;

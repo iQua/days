@@ -29,6 +29,25 @@ cannot establish that it came from a particular simulation.
   writeback, default insertion, emptiness and removal by flow.
   `TcpProof.MapModel.contract` and `TcpProof.Bank.Model.contract` prove
   both contracts satisfiable. The library and its adapters are trusted.
+- Two hand-written files of Lean definitions for library items:
+  `Proof/Time/TypesExternal.lean` and `Proof/Time/FunsExternal.lean`.
+  `extract.sh` accepts exactly these two and rejects any `days_executor`
+  item among them. They add no axiom. `tests/library_models.rs` runs the
+  models of the four library types against the real types on random
+  operation sequences, which samples this trust without proving it.
+
+  | Library type | Model | Operations |
+  |---|---|---|
+  | `VecDeque` | its contents, and a wrap point of which nothing is known | `push_back`, `pop_front`, `front`, `remove`, `as_slices` |
+  | `BTreeMap` | its entries in ascending key order | `new`, `get`, `get_mut`, `insert`, `remove`, `clone` |
+  | `BTreeSet`, its iterator | its elements in ascending order | `insert`, `remove`, `len`, `iter`, `next` |
+  | `num_bigint::BigUint` | a natural number | `+`, `*`, `-`, `/`, `%`, comparison, `clone`, conversion from words, zero, one, `gcd`, `lcm`, `num-integer` division |
+
+  From core, they define equality and `Debug` of `Option`, comparison
+  and `Debug` of pairs, and equality and `reverse` of `Ordering`.
+  `Debug` output and the parsing of a `BigUint` are not modelled. No
+  extracted function uses either result. The random test does not call
+  `BigUint`'s identities, parity, `lcm` or `div_rem`, or the pairs' `<=`.
 - The specifications. Review their cited standards, papers and Days
   semantics, especially the documented differences from each standard.
 
@@ -75,7 +94,7 @@ CPU-1 and CPU-16 exercise the same backend.
   `num-bigint` operations and conversions as natural-number arithmetic.
   The concrete library and its thin adapter are trusted. The proofs
   check subtraction, division, narrowing and the maximum-rate choice.
-  No external arithmetic templates are trusted. The origin-sequence
+  The pacing bounds use no external arithmetic template. The origin-sequence
   bound at the configured minimum rate and edited pending timers
   beyond stop are documented LOW limits.
 - [Credit flow control](Proof/Credit/ASSUMPTIONS.md) has zero known
@@ -319,6 +338,17 @@ CPU-1 and CPU-16 exercise the same backend.
   An image alone cannot reconstruct the original spelling of a cyclic
   order or the list of named parents. Parsing, building the indexes,
   transport events and device execution remain outside this proof.
+- [Single-domain NVLS](Proof/Nvls/ASSUMPTIONS.md) covers symbolic
+  AllReduce of every byte, head assignment, all-input gates, a single
+  sender charge, recipient service, the indexed schedule and restart
+  checks. The importer observes the active head cycle, the first
+  stripe and the direct GPU links. Rounding can hide the configured
+  packet size. Missing transport timestamps must permit one common
+  release of the external waits per rank. The wrapper supplies the
+  link and table lookups, timed parent maxima and the sequence of
+  activated rows. Reachability of an arbitrary imported history, tensor
+  arithmetic, hardware multicast contention and device execution are
+  outside the proof.
 - [NVLink](Proof/Nvlink/ASSUMPTIONS.md) has zero known counterexamples for
   locality, both message delays, the per-rank counts and per-host loads,
   every lane, lead and notify start, and the single-server ring fold.
