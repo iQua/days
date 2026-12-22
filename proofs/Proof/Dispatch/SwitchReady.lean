@@ -479,6 +479,14 @@ theorem watched_free {control : Option image.SwitchLinkControl} {p : image.PfcQu
     (which : pfcOf control = some p) : creditOf control = none := by
   rcases control with _ | (_ | _ | _ | _ | _) <;> first | rfl | cases which
 
+theorem credit_alone {control : Option image.SwitchLinkControl} {c : image.CreditQueueState}
+    (which : creditOf control = some c) : pfcOf control = none := by
+  rcases control with _ | (_ | _ | _ | _ | _) <;> first | rfl | cases which
+
+theorem withCredit_same {control : Option image.SwitchLinkControl} {c : image.CreditQueueState}
+    (which : creditOf control = some c) : withCredit control c = control := by
+  rcases control with _ | (_ | _ | _ | _ | _) <;> cases which <;> rfl
+
 theorem unrecorded_withPfc (control : Option image.SwitchLinkControl) (p : image.PfcQueueState) :
     unrecorded (withPfc control p) = withPfc (unrecorded control) p := by
   rcases control with _ | (_ | _ | _ | _ | _) <;> rfl

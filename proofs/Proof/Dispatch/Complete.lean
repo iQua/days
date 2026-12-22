@@ -107,7 +107,7 @@ theorem Approved.arms (p : Approved im)
     remoteArrival := ⟨plain, runImage_armed, p.bound.controlled, owed.unstaged, p.separate, staging.timers,
       fun _ => Iff.rfl⟩
     switchReady := ⟨by change im.spray.isSome = false; rw [p.unsprayed]; rfl, rfl, frame_fits im⟩
-    switchArrival := ⟨rfl, rfl, p.flowing.classed, Launch.rooted (l := first c d sides im x log) linking⟩
+    switchArrival := ⟨p.flowing.classed, Launch.rooted (l := first c d sides im x log) linking⟩
     timeout := ⟨plain, fun _ fits => fits⟩
     pacing := ⟨plain, Launch.ways (l := first c d sides im x log) passed o.tabled channels
       (Passed.formed (l := first c d sides im x log) passed start o).1.1
