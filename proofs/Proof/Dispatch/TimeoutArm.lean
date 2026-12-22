@@ -84,7 +84,8 @@ theorem timeout_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
 
 /-- The host holds no selective record for the flow. -/
 def plain (sel : Option roce_selective.HostSelectiveRoceState) (flow : event.FlowId) : Prop :=
-  ∀ state, sel = some state → scalar.selective.sender_position state.senders flow = ok none
+  ∀ state, sel = some state → scalar.flow_position
+    roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow state.senders flow = ok none
 
 /-- **The timeout of a pair of any of the four transports.** -/
 def anyQp : Qp := fun net flow pfc sel position g a out =>
