@@ -72,6 +72,47 @@ structure Clock (kept : Kept) (ids : List Nat) (seen : List Seen) : Prop where
     (WfqProof.clock wfq).activePackets.getD c 0 =
       (descriptors seen).countP fun d => WfqProof.classId wfq d = c
 
+theorem wfqOf_some {kept : Kept} {wfq : WfqProof.State Library.Finish}
+    (which : wfqOf kept = some wfq) :
+    ∃ q, kept.queues = [q] ∧ q.scheduler = .WeightedFairQueue wfq := by
+  unfold wfqOf at which
+  split at which
+  · rename_i q queues
+    split at which
+    · rename_i w kind; exact ⟨q, queues, by rw [kind, Option.some.inj which]⟩
+    · cases which
+  · cases which
+
+/-- The class of a held packet is not empty. -/
+theorem Clock.positive {kept : Kept} {ids : List Nat} {seen : List Seen}
+    {wfq : WfqProof.State Library.Finish} {packet : image.PacketDescriptor} (clock : Clock kept ids seen)
+    (which : wfqOf kept = some wfq) (mine : packet ∈ descriptors seen) :
+    0 < WfqProof.count wfq packet := by
+  have inside : WfqProof.classId wfq packet < wfq.weights.val.length := by
+    have := Nat.mod_lt packet.flow.val (clock.valid wfq which).classes
+    simpa [WfqProof.classId, WfqProof.weights, WfqProof.packet,
+      LeanGuard.Days.Semantics.packetClass] using this
+  rw [WfqProof.count, clock.counted wfq which _ inside]
+  exact List.countP_pos_iff.mpr ⟨packet, mine, by simp⟩
+
+/-- **In every state of the invariant, the shipped WFQ completion is the
+    specification's.** `Clock` and `BehindAt` give the premises of `wfq_clock`. -/
+theorem Clock.meets_spec {kept : Kept} {ids : List Nat} {payload : Nat} {waiting : List Seen}
+    {stamp : Option Nat} {packet : image.PacketDescriptor} {parent : event.Event}
+    {wfq : WfqProof.State Library.Finish}
+    (clock : Clock kept (ids ++ [payload]) (waiting ++ [some (stamp, packet)]))
+    (which : wfqOf kept = some wfq) (time : wfq.last_updated_ns.val ≤ parent.key.time_ns.val)
+    (queue : List event.PayloadId) :
+    ∃ q after, kept.queues = [q] ∧ wfqOf (stepped kept [some (stamp, packet)] parent) = some after ∧
+      WfqSpec.complete (WfqProof.port Library.tag wfq queue (some packet.id))
+          (rateOf kept.net q.egress_link).val parent.key.time_ns.val (WfqProof.packet packet) =
+        .ok (WfqProof.port Library.tag after queue none) := by
+  obtain ⟨q, queues, kind⟩ := wfqOf_some which
+  have mine : packet ∈ descriptors (waiting ++ [some (stamp, packet)]) := by simp [descriptors]
+  obtain ⟨after, result, _, spec⟩ := wfq_clock (stamp := stamp) queues kind (clock.valid wfq which) time
+    (clock.positive which mine) (clock.tagged wfq which packet mine) queue
+  exact ⟨q, after, queues, by rw [result]; rfl, spec⟩
+
 /-- The specification's completion takes one packet off its class and moves
     the clock to the present. -/
 theorem complete_counts {line rate : Nat} {weights : List Nat} {before after : LeanGuard.Days.Semantics.Wfq.State}
@@ -131,24 +172,10 @@ theorem stepped_clock {kept : Kept} {ids : List Nat} {payload : Nat} {waiting : 
     rw [idle]
     exact ⟨⟨names, by simp [which], by simp [which], by simp [which]⟩, by simp [which]⟩
   | some wfq =>
-    obtain ⟨q, queues, kind⟩ : ∃ q, kept.queues = [q] ∧ q.scheduler = .WeightedFairQueue wfq := by
-      unfold wfqOf at which
-      split at which
-      · rename_i q queues
-        split at which
-        · rename_i w kind; exact ⟨q, queues, by rw [kind, Option.some.inj which]⟩
-        · cases which
-      · cases which
+    obtain ⟨q, queues, kind⟩ := wfqOf_some which
     have valid := clock.valid wfq which
     have mine : packet ∈ descriptors (waiting ++ [some (stamp, packet)]) := by simp [held]
-    have inside : WfqProof.classId wfq packet < wfq.weights.val.length := by
-      have := Nat.mod_lt packet.flow.val valid.classes
-      simpa [WfqProof.classId, WfqProof.weights, WfqProof.packet,
-        LeanGuard.Days.Semantics.packetClass] using this
-    have total := clock.counted wfq which _ inside
-    have positive : 0 < WfqProof.count wfq packet := by
-      rw [WfqProof.count, total]
-      exact List.countP_pos_iff.mpr ⟨packet, mine, by simp⟩
+    have positive := clock.positive which mine
     obtain ⟨after, run, good, spec, tags⟩ := WfqProof.complete_refines Rational.exact Library.table
       valid parent.key.time_ns (rateOf kept.net q.egress_link) parent.target [] (time wfq which)
       positive (clock.tagged wfq which packet mine)

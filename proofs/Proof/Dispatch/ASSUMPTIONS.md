@@ -262,13 +262,13 @@ handler bodies remains open.
    owners, timers, wire copies, channels, target roles and descriptor
    coherence. `Plain.protocol` supplies these for projected FIFO.
 
-   **The arm `switch_tx_complete`.** [SwitchArm.lean](SwitchArm.lean)
-   gives the production `Storage` over the extracted `TransitionState`
-   and proves `HandlesAt` for the whole extracted arm (`handles`), and
-   `Arm` where no queue has PFC or credit, for all five disciplines
-   (`uncontrolled_arm`). Both hold for either value of the arm's `SPRAY`
-   parameter. `Inv` is the invariant that all nine
-   arms share. It has four parts, and this arm keeps each of them:
+   **The arm `switch_tx_complete`.** [SwitchState.lean](SwitchState.lean)
+   gives the production `Storage` over the extracted `TransitionState`.
+   [SwitchArm.lean](SwitchArm.lean) proves `HandlesAt` for the whole
+   extracted arm (`handles`), and `Arm` where no queue has PFC or credit,
+   for all five disciplines (`uncontrolled_arm`). Both hold for either
+   value of the arm's `SPRAY` parameter. `Inv` is the invariant that all
+   nine arms share. It has five parts, and this arm keeps each of them:
 
    - `Real`: the Rust state (`Effect.real`).
    - `Good`: the configuration of the switch queues. In
@@ -285,6 +285,10 @@ handler bodies remains open.
      per-arm obligation `Travels`. A course is a list of different LPs per
      payload. Nothing yet ties it to the image's routes, or to the decoded
      path of a sprayed packet.
+   - `Ticking`: every WFQ clock is valid, tags each held packet and counts
+     it once in its class, and is not ahead of an event that has yet to
+     run ([Clock.lean](Clock.lean)). `Ticking.step` proves this once for
+     all arms from the per-arm obligation `Ticks`.
 
    The premises are:
 
@@ -299,11 +303,9 @@ handler bodies remains open.
      only the host store and the TCP ledger) and the static image facts.
 
    The discipline's completion step in this `Arm` is the shipped WFQ
-   step itself (`stepped`). `wfq_clock` proves that it is the
-   specification's clock, over the proved arithmetic and tag table. It
-   needs a valid clock, a time that does not run backwards, and a tag and
-   a nonzero count for the packet in service. `Inv` does not contain these
-   four facts yet, so nothing establishes them for a run.
+   step itself (`stepped`). `Clock.meets_spec` proves that in every state
+   of `Inv` it is the specification's clock, over the proved arithmetic
+   and tag table.
 
    `Supplied` is open for PFC and credit queues. `decided` already
    reduces their decision to `pfc_first_eligible` and

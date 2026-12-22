@@ -39,6 +39,12 @@ structure Supplied (hosts : Rust → List (Row H)) (disc : Discipline (Role H))
       disc.finish .switch kept [some (resident e).seen] parent
   remains : ∀ {kept : Kept} {seen : List Seen} {parent : event.Event},
     good kept → good (disc.finish .switch kept seen parent)
+  ticks : ∀ {kept : Kept} {ids : List Nat} {payload : Nat} {waiting : List Seen} {last : Seen}
+    {parent : event.Event}, Clock kept (ids ++ [payload]) (waiting ++ [last]) → payload ∉ ids →
+    (∀ wfq, wfqOf kept = some wfq → wfq.last_updated_ns.val ≤ parent.key.time_ns.val) →
+    Clock (disc.finish .switch kept [last] parent) ids waiting ∧
+      ∀ wfq, wfqOf (disc.finish .switch kept [last] parent) = some wfq →
+        wfq.last_updated_ns.val ≤ parent.key.time_ns.val
 
 variable {image : SimulationImage (family (Role H))}
 
@@ -56,13 +62,13 @@ theorem _root_.DispatchProof.Model.Completes.shape
     a.kind = .TxComplete ∧ r.nextState.serviceQueue = (s.localState n).serviceQueue ∧
       (s.localState n).serviceQueue.Nodup ∧ r.nextState.committedService = [] ∧
       (s.localState n).committedService = [a.payload.val] ∧
-      ∀ c ∈ r.children, c.kind = .txReady ∧ c.key.phase = 2 := by
+      ∀ c ∈ r.children, c.kind = .txReady ∧ c.key.phase = 2 ∧ c.key.timeNs = a.key.time_ns.val := by
   obtain ⟨p, q, marks, next, reserve, _, _, done, _, _, _, shape, _, holds, _, _, _, _, rfl⟩ := call
   refine ⟨done, by rw [shape]; rfl, holds.unique, rfl, by rw [shape], ?_⟩
   intro c mem
   simp only [Egress.finishFrame] at mem
   split at mem
-  · obtain rfl := List.mem_singleton.mp mem; exact ⟨rfl, rfl⟩
+  · obtain rfl := List.mem_singleton.mp mem; exact ⟨rfl, rfl, rfl⟩
   · contradiction
 
 /-- **A completion keeps `Sound`.** It sends nothing, starts no service and
@@ -80,7 +86,7 @@ theorem _root_.DispatchProof.Model.Completes.keeps
   · intro i mem
     rw [copies] at mem
     exact .inl (List.mem_append_left _ mem)
-  · intro c mem; rw [(child c mem).1, (child c mem).2]; rfl
+  · intro c mem; rw [(child c mem).1, (child c mem).2.1]; rfl
   · intro c mem kind; rw [(child c mem).1] at kind; cases kind
   · intro c mem came
     rcases came with kind | kind <;> rw [(child c mem).1] at kind <;> cases kind
@@ -105,7 +111,8 @@ def Good (hosts : Rust → List (Row H)) (good : Kept → Prop) (x : Rust) : Pro
     and the machine. -/
 def Inv (image : SimulationImage (family (Role H))) (hosts : Rust → List (Row H))
     (good : Kept → Prop) (course : Course) (x : Rust) (s : MachineState (family (Role H))) : Prop :=
-  Real (storage hosts) x ∧ Good hosts good x ∧ Sound image s ∧ OnCourse image course s
+  Real (storage hosts) x ∧ Good hosts good x ∧ Sound image s ∧ OnCourse image course s ∧
+    Ticking image s
 
 theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
     {disc : Discipline (Role H)} {good : Kept → Prop} {marks : Mark}
@@ -125,7 +132,7 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
   intro x shown before n h a old children slot this sync wf live mem owner role call read ran
   subst this
   obtain ⟨blank, empty, ran⟩ := routes ran
-  obtain ⟨_, range, real, fine, sound, on⟩ := sync.valid
+  obtain ⟨_, range, real, fine, sound, on, ticking⟩ := sync.valid
   obtain ⟨c, x', decide, ⟨ps, choices, rfl⟩, s, s', q, q', e, E⟩ := effect (hosts := hosts) real ran
   have shape : handler .SwitchTxComplete = (.switch, .txComplete) := rfl
   rw [shape] at role
@@ -196,14 +203,14 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
     change (packets shown i).map resident = (packets x i).map resident
     rw [E.table]; simp [show i ≠ a.payload.val from fun eq => absent (eq ▸ mem)]
   have home : n.id = a.target := UScalar.eq_of_val_eq owner'
+  have sending : p.serving = [some (resident e).seen] := by
+    have entry : (storage hosts).table x a.payload.val = some (resident e) :=
+      congrArg (Option.map resident) E.stored
+    change (R.busy.toList.map fun i => ((storage hosts).table x i).map Resident.seen) = _
+    rw [busyR]; simp [entry]
   have restN : N.rest = disc.finish .switch p.rest p.serving a := by
     have queues : R.rest.queues = [erase q] := by simp [R, row, E.lone]
     have step := supplied.advances queues suits home rated E.step
-    have sending : p.serving = [some (resident e).seen] := by
-      have entry : (storage hosts).table x a.payload.val = some (resident e) :=
-        congrArg (Option.map resident) E.stored
-      change (R.busy.toList.map fun i => ((storage hosts).table x i).map Resident.seen) = _
-      rw [busyR]; simp [entry]
     rw [sending]
     refine Eq.trans ?_ step
     simp only [N, R, row, E.physical, E.arrived, E.dropped, E.queues, List.map_cons, List.map_nil]
@@ -290,7 +297,7 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
   · rw [size]
     exact stateN.cursor owned ids range mem next
   · rw [rest']
-    refine ⟨stateN.range range, real', ?_, ?_, ?_⟩
+    refine ⟨stateN.range range, real', ?_, ?_, ?_, ?_⟩
     · intro r inside
       rw [rows'] at inside
       rcases List.mem_or_eq_of_mem_set inside with old | rfl
@@ -300,6 +307,18 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
     · exact sound.step wf.1 ids mem live.1 owner
         (Completes.effects oracle body before).wire body.keeps
     · exact on.step distinct wf.1 ids mem live.1 owner (body.travels course)
+    · refine ticking.step wf.1 mem live.1 (least_first live) ?_
+      have clock := ticking.clocks _ mem
+      have behind := ticking.past _ mem _ live.1
+      rw [input] at clock behind
+      change Clock p.rest (R.queue ++ R.busy.toList) (p.waiting ++ p.serving) at clock
+      rw [busyR, sending] at clock
+      obtain ⟨clock', behind'⟩ := supplied.ticks clock absent behind
+      refine ⟨?_, ?_, fun c inside => (body.shape.2.2.2.2.2 c inside).2.2.ge⟩
+      · change Clock (disc.finish .switch p.rest p.serving a) (R.queue ++ []) (p.waiting ++ [])
+        rw [sending, List.append_nil, List.append_nil]; exact clock'
+      · change ∀ wfq, wfqOf (disc.finish .switch p.rest p.serving a) = some wfq → _
+        rw [sending]; exact behind'
 
 /-! ## Queues without PFC or credit -/
 
@@ -356,6 +375,7 @@ theorem uncontrolled_supplied (hosts : Rust → List (Row H)) (host : Discipline
         · exact good
       · exact good
     · exact good
+  ticks := stepped_clock
 
 /-- **The arm `switch_tx_complete`** on queues of every discipline, without PFC or credit. -/
 theorem uncontrolled_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
