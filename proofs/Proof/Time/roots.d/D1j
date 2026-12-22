@@ -35,3 +35,5 @@ validate::flows::check
 validate::packets::check
 validate::packets::senders
 validate::ports::check
+validate::monitors::pause
+validate::monitors::grants

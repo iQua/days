@@ -9,6 +9,7 @@ mod flows;
 mod hierarchy;
 mod hpcc;
 mod inventory;
+mod monitors;
 mod nvls;
 mod ownership;
 mod pacing;
@@ -1095,10 +1096,6 @@ enum PhysicalLocation {
     Switch(u64),
 }
 
-fn physical_location(image: &SimulationImage, id: NodeId) -> PhysicalLocation {
-    route::location(&image.nodes, &image.switch_states, id)
-}
-
 struct TransportFrames<'a> {
     image: &'a SimulationImage,
     index: &'a FlowIndex,
@@ -1226,6 +1223,15 @@ fn undeclared_controller(
     )
 }
 
+fn monitor_tables(image: &SimulationImage) -> monitors::Tables<'_> {
+    monitors::Tables {
+        nodes: &image.nodes,
+        channels: &image.channels,
+        hosts: &image.host_states,
+        switches: &image.switch_states,
+    }
+}
+
 fn validate_pfc<'image>(
     image: &'image SimulationImage,
     flow_index: &FlowIndex,
@@ -1249,98 +1255,78 @@ fn validate_pfc<'image>(
     let mut controller_monitors = BTreeSet::<(LinkId, NodeId)>::new();
     let mut controlled_priorities = BTreeSet::<(LinkId, u8)>::new();
     let mut controllers_by_link_priority = BTreeMap::<LinkId, [BTreeSet<NodeId>; 8]>::new();
-    for owner in image
-        .nodes
-        .iter()
-        .filter(|node| node.kind == NodeKind::Switch)
-    {
-        let state = &image.switch_states[owner.state_slot as usize];
-        for (queue_index, queue) in state.queues.iter().enumerate() {
-            let Some(pfc) = queue.pfc_state() else {
-                continue;
-            };
-            for ingress in &pfc.ingresses {
-                let (controlled, reverse_delay) = pfc::lane(
-                    (owner.id, ingress),
-                    &image.channels,
-                    |id| link(image, id),
-                    |id| physical_location(image, id),
-                    |id| {
-                        let source = node(image, id)
-                            .expect("link validation established the controlled-link source");
-                        match source.kind {
-                            NodeKind::Host => {
-                                let host = &image.host_states[source.state_slot as usize];
-                                pfc::Upstream::Host(host.egress_link, host.pfc_state().is_some())
-                            }
-                            NodeKind::Switch => {
-                                let queue = image.switch_states[source.state_slot as usize]
-                                    .queues
-                                    .first();
-                                pfc::Upstream::Switch(
-                                    queue.and_then(|q| q.egress_link),
-                                    queue.is_some_and(|q| q.pfc_state().is_some()),
-                                )
-                            }
-                        }
-                    },
-                    &mut |id, controller| controller_monitors.insert((id, controller)),
-                    &mut |channel| control_lanes.insert(channel),
-                )
-                .map_err(|error| error.report(owner.id, queue_index, ingress))?;
-                if !flow_index.pfc_arrival_origins.is_empty() {
-                    ingresses.insert((owner.id, controlled.source, controlled.id), ingress);
-                }
-                if frame_bounds.is_none() {
-                    // Every controlled link, bounded in one pass at the first monitor.
-                    let controlled_links = image
-                        .switch_states
-                        .iter()
-                        .flat_map(|state| &state.queues)
-                        .filter_map(|queue| queue.pfc_state())
-                        .flat_map(|pfc| &pfc.ingresses)
-                        .map(|ingress| ingress.controlled_link)
-                        .collect::<BTreeSet<_>>();
-                    frame_bounds = Some(derived_pfc_max_frame_bytes(
-                        image,
-                        flow_index,
-                        resident_packets,
-                        &controlled_links,
-                    )?);
-                }
-                let reachable_frame_bytes = frame_bounds
-                    .as_ref()
-                    .and_then(|bounds| bounds.get(&controlled.id))
-                    .expect("every controlled link has a frame bound");
-
-                pfc::monitor(
-                    (owner.id, ingress),
-                    controlled,
-                    reverse_delay,
-                    reachable_frame_bytes,
-                    queue.queue.as_slices(),
-                    |payload| {
-                        let packet = packet(image, payload)
-                            .expect("owned-state validation established queue payloads");
-                        let flow =
-                            flow(image, packet.flow).expect("packet validation established flow");
-                        (
-                            flow,
-                            packet,
-                            packet_incoming_link_at(image, packet, owner.id),
-                        )
-                    },
-                    &mut |link, priority, controller| {
-                        controlled_priorities.insert((link, priority));
-                        controllers_by_link_priority.entry(link).or_default()
-                            [usize::from(priority)]
-                        .insert(controller);
-                    },
-                )
-                .map_err(|error| error.report(owner.id, queue_index, ingress))?;
+    let tables = monitor_tables(image);
+    monitors::pause(
+        tables,
+        |id| route::link_at(&image.links, id),
+        &mut |id, controller| controller_monitors.insert((id, controller)),
+        &mut |channel| control_lanes.insert(channel),
+        &mut |monitor| -> Result<(), ValidationError> {
+            let monitors::Paused {
+                owner,
+                index: queue_index,
+                queue,
+                ingress,
+                controlled,
+                delay_ns,
+            } = monitor;
+            if !flow_index.pfc_arrival_origins.is_empty() {
+                ingresses.insert((owner, controlled.source, controlled.id), ingress);
             }
-        }
-    }
+            if frame_bounds.is_none() {
+                // Every controlled link, bounded in one pass at the first monitor.
+                let controlled_links = image
+                    .switch_states
+                    .iter()
+                    .flat_map(|state| &state.queues)
+                    .filter_map(|queue| queue.pfc_state())
+                    .flat_map(|pfc| &pfc.ingresses)
+                    .map(|ingress| ingress.controlled_link)
+                    .collect::<BTreeSet<_>>();
+                frame_bounds = Some(derived_pfc_max_frame_bytes(
+                    image,
+                    flow_index,
+                    resident_packets,
+                    &controlled_links,
+                )?);
+            }
+            let reachable_frame_bytes = frame_bounds
+                .as_ref()
+                .and_then(|bounds| bounds.get(&controlled.id))
+                .expect("every controlled link has a frame bound");
+
+            pfc::monitor(
+                (owner, ingress),
+                controlled,
+                delay_ns,
+                reachable_frame_bytes,
+                queue.queue.as_slices(),
+                |payload| {
+                    let packet = packet(image, payload)
+                        .expect("owned-state validation established queue payloads");
+                    let flow =
+                        flow(image, packet.flow).expect("packet validation established flow");
+                    (flow, packet, packet_incoming_link_at(image, packet, owner))
+                },
+                &mut |link, priority, controller| {
+                    controlled_priorities.insert((link, priority));
+                    controllers_by_link_priority.entry(link).or_default()[usize::from(priority)]
+                        .insert(controller);
+                },
+            )
+            .map_err(|error| error.report(owner, queue_index, ingress))?;
+            Ok(())
+        },
+    )
+    .map_err(|refusal| {
+        refusal.report(
+            tables,
+            |owner, index, queue, monitor, error: pfc::LaneError| {
+                let pfc = queue.pfc_state().expect("the queue has monitors");
+                error.report(owner, index, &pfc.ingresses[monitor])
+            },
+        )
+    })?;
 
     let mut missing_tags = BTreeMap::new();
     let mut monitored_sp = false;
@@ -1533,83 +1519,45 @@ fn validate_credit<'image>(
     let mut egresses = BTreeMap::<LinkId, crate::CreditEgressState>::new();
     let mut controller_monitors = BTreeSet::<(LinkId, NodeId)>::new();
 
-    for owner in image
-        .nodes
-        .iter()
-        .filter(|node| node.kind == NodeKind::Switch)
-    {
-        let state = &image.switch_states[owner.state_slot as usize];
-        for (queue_index, queue) in state.queues.iter().enumerate() {
-            let Some(credit) = queue.credit_state() else {
-                continue;
-            };
-            let mut reserved = credit::Reservation::default();
-            for ingress in &credit.ingresses {
-                let (controlled, upstream) = credit::lane(
-                    (owner.id, ingress),
-                    &image.channels,
-                    |id| link(image, id),
-                    |id| physical_location(image, id),
-                    |id, link| {
-                        let source = node(image, id)
-                            .expect("link validation established the controlled-link source");
-                        let slot = source.state_slot as usize;
-                        match source.kind {
-                            NodeKind::Switch => {
-                                image.switch_states[slot]
-                                    .queues
-                                    .iter()
-                                    .find(|q| q.egress_link == Some(link))?
-                                    .credit_state()?
-                                    .egress
-                            }
-                            NodeKind::Host => {
-                                let host = &image.host_states[slot];
-                                if host.egress_link != link {
-                                    return None;
-                                }
-                                host.credit_state().copied()
-                            }
-                        }
-                    },
-                    &mut |link, node| controller_monitors.insert((link, node)),
-                    &mut |index| control_lanes.insert(index),
-                )
-                .map_err(|error| error.report(owner.id, queue_index, ingress))?;
-                egresses.insert(controlled.id, upstream);
-                ingresses.insert((owner.id, controlled.source, controlled.id), ingress);
-                let mut waiting = queue.queue.iter();
-                credit::occupancy(ingress, || {
-                    let packet = packet(image, *waiting.next()?)
-                        .expect("owned-state validation established queue payloads");
-                    Some((
-                        packet_incoming_link_at(image, packet, owner.id),
-                        packet.size_bytes,
-                    ))
-                })
-                .map_err(|error| error.report(owner.id, queue_index, ingress))?;
-                reserved.include(upstream);
-            }
-            if !reserved.fits(&queue.drop_mark, queue.queue_capacity_packets) {
-                return Err(ValidationError::new(match queue.drop_mark {
-                    crate::DropMarkPolicy::TailDrop if reserved.bytes > u128::from(u64::MAX) => {
-                        format!(
-                            "switch node {:?} queue {queue_index} credited TailDrop byte reservation exceeds u64::MAX ({} bytes)",
-                            owner.id, reserved.bytes
-                        )
-                    }
-                    crate::DropMarkPolicy::TailDrop => format!(
-                        "switch node {:?} queue {queue_index} capacity {} packets is below sum of credited input pools ({} units); credited switch queues must be lossless",
-                        owner.id, queue.queue_capacity_packets, reserved.packets
-                    ),
-                    crate::DropMarkPolicy::EcnRamp(policy) => format!(
-                        "switch node {:?} queue {queue_index} ECN byte capacity {} is below sum of credited input pools ({} bytes); credited switch queues must be lossless",
-                        owner.id, policy.capacity_bytes, reserved.bytes
-                    ),
-                }));
-            }
-        }
-    }
+    let tables = monitor_tables(image);
+    monitors::grants(
+        tables,
+        |id| route::link_at(&image.links, id),
+        &mut |link, node| controller_monitors.insert((link, node)),
+        &mut |index| control_lanes.insert(index),
+        &mut |monitor| -> Result<(), ValidationError> {
+            let monitors::Granted {
+                owner,
+                index: queue_index,
+                queue,
+                ingress,
+                controlled,
+                egress,
+            } = monitor;
+            egresses.insert(controlled.id, egress);
+            ingresses.insert((owner, controlled.source, controlled.id), ingress);
+            let mut waiting = queue.queue.iter();
+            credit::occupancy(ingress, || {
+                let packet = packet(image, *waiting.next()?)
+                    .expect("owned-state validation established queue payloads");
+                Some((
+                    packet_incoming_link_at(image, packet, owner),
+                    packet.size_bytes,
+                ))
+            })
+            .map_err(|error| error.report(owner, queue_index, ingress))?;
+            Ok(())
+        },
+    )
+    .map_err(|refusal| {
+        refusal.report(
+            tables,
+            |owner, index, queue, monitor, error: credit::LaneError| {
+                let credit = queue.credit_state().expect("the queue has monitors");
+                error.report(owner, index, &credit.ingresses[monitor])
+            },
+        )
+    })?;
 
     // Verify every host and switch egress owning credit state is monitored by at least one
     // downstream ingress tracker, and pin every host's credit-parked RoCE queue-pair set.
