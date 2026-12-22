@@ -63,7 +63,7 @@ theorem HostMoved.trans {x y z : Rust} {slot : Nat} {s s' : image.HostState} {i 
     exact ⟨a'.trans a, b'.trans b, c'.trans c, d'.trans d, e'.trans e, g'.trans g⟩
 
 /-- The last part of a call changes no path choice, and stores only new packets. -/
-theorem KeepsPaths.later {x x1 y : Rust} (one : KeepsPaths x x1) (net : y.image = x1.image) (spray : y.spray = x1.spray)
+theorem _root_.DispatchProof.Completion.KeepsPaths.later {x x1 y : Rust} (one : KeepsPaths x x1) (net : y.image = x1.image) (spray : y.spray = x1.spray)
     (older : ∀ p, packets y p ≠ none → packets x p ≠ none → packets x1 p ≠ none) : KeepsPaths x y := by
   have two := KeepsPaths.of net spray
   have seen : ∀ (z : Rust) p, StoreProof.storeMap StoreProof.payloadOf z.packets p ≠ none ↔ packets z p ≠ none := by
@@ -75,22 +75,55 @@ theorem KeepsPaths.later {x x1 y : Rust} (one : KeepsPaths x x1) (net : y.image 
     (seen _ _).mpr (older _ ((seen _ _).mp stored) ((seen _ _).mp was))
   exact (two.path (one.choosing before) d stored was').trans (one.path before d was' was)
 
-theorem Holds'.perm {x y : Rust} {a : Raw} {l m : List image.PacketDescriptor} (H : Holds' x y a l) (same : l.Perm m) :
-    Holds' x y a m :=
-  ⟨H.store, fun p mem => H.fresh p (same.mem_iff.mpr mem), fun id other => H.kept id fun p mem => other p (same.mem_iff.mp mem),
+/-- **New packets entered the store**, from `m` to `m'`, at the instant of the event. -/
+structure Entered' (m m' : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)) (a : Raw) (made : List image.PacketDescriptor) : Prop where
+  fresh : ∀ p ∈ made, m p.id.val = none ∧ m' p.id.val = some ⟨p, some a.key.time_ns.val, ⟨0, false⟩⟩
+  kept : ∀ id, (∀ p ∈ made, p.id.val ≠ id) → m' id = m id
+  distinct : (made.map (·.id.val)).Nodup
+
+theorem Holds'.entered {x y : Rust} {a : Raw} {l : List image.PacketDescriptor} (H : Holds' x y a l) : Entered' (packets x) (packets y) a l :=
+  ⟨H.fresh, H.kept, H.distinct⟩
+
+theorem Entered'.refl (m : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)) (a : Raw) : Entered' m m a [] :=
+  ⟨by simp, fun _ _ => rfl, by simp⟩
+
+theorem Entered'.trans {m m1 m2 : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)} {a : Raw} {l k : List image.PacketDescriptor}
+    (one : Entered' m m1 a l) (two : Entered' m1 m2 a k) : Entered' m m2 a (l ++ k) := by
+  have apart : ∀ p ∈ k, ∀ q ∈ l, q.id.val ≠ p.id.val := fun p mem q mem' eq => by
+    have := (two.fresh p mem).1
+    rw [← eq, (one.fresh q mem').2] at this
+    cases this
+  refine ⟨fun p mem => ?_, fun id other => ?_, ?_⟩
+  · rcases List.mem_append.mp mem with mem | mem
+    · refine ⟨(one.fresh p mem).1, ?_⟩
+      rw [two.kept _ fun q mem' eq => apart q mem' p mem eq.symm]; exact (one.fresh p mem).2
+    · exact ⟨by rw [← one.kept _ (apart p mem)]; exact (two.fresh p mem).1, (two.fresh p mem).2⟩
+  · rw [two.kept id fun p mem => other p (List.mem_append_right _ mem),
+      one.kept id fun p mem => other p (List.mem_append_left _ mem)]
+  · rw [List.map_append, List.nodup_append]
+    refine ⟨one.distinct, two.distinct, ?_⟩
+    intro u memU v memV eq
+    obtain ⟨q, mem', rfl⟩ := List.mem_map.mp memU
+    obtain ⟨p, mem, rfl⟩ := List.mem_map.mp memV
+    exact apart p mem q mem' eq
+
+theorem Entered'.perm {m m' : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)} {a : Raw} {l k : List image.PacketDescriptor}
+    (H : Entered' m m' a l) (same : l.Perm k) : Entered' m m' a k :=
+  ⟨fun p mem => H.fresh p (same.mem_iff.mpr mem), fun id other => H.kept id fun p mem => other p (same.mem_iff.mp mem),
     (same.map _).nodup_iff.mp H.distinct⟩
 
-/-- **What the starts did to the state before the call.** `z` is the store after the end of the packet, and `x1` the
-    state before the starts. Before them the arrival queued the segments `ps`. -/
-theorem landed {x z x1 y : Rust} {slot : Nat} {a : Raw} {node : event.NodeId} {s s1 : image.HostState}
+/-- **What the starts did to the state before the call.** `m` is the store after the end of the packet, and `x1` the
+    state before the starts. Before them the arrival queued the packets `ps`. -/
+theorem landed {x x1 y : Rust} {m : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)} {slot : Nat} {a : Raw} {node : event.NodeId} {s s1 : image.HostState}
     {i1 : stage_index.HostStageSlot} {b c : Board} {ms : List Begun} {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global}
     {last : U64} {ps rs : List image.PacketDescriptor}
     (host : (states x.hosts)[slot]? = some s) (whole : x.local_node = none)
     (R1 : HostMoved x x1 slot s1 i1) (calm : s1.in_service = s.in_service ∧ s1.departed_packets = s.departed_packets)
     (grows : s.next_payload_seq.val ≤ s1.next_payload_seq.val) (flows : sends s1 = sends s)
-    (ends : StoreSpec.drop (packets x) a.payload.val false = .ok (packets z)) (H1 : Holds' z x1 a ps)
+    (ends : StoreSpec.drop (packets x) a.payload.val false = .ok m) (H1 : Entered' m (packets x1) a ps)
     (line1 : (∀ o ∈ s.queue.contents, ∀ p ∈ ps, o.val ≠ p.id.val) →
-      (TcpBurst.portOf (sends s1) x1 s1).queue = line a.key.time_ns (TcpBurst.portOf (sends s1) z s).queue ps)
+      (TcpBurst.portOf (sends s1) x1 s1).queue = 
+        line a.key.time_ns (s.queue.contents.map (·.val), (s.queue.contents.map (·.val)).map (seesIn m)) ps)
     (answers : ∀ r ∈ rs, r ∈ ps) (own1 : ∀ p ∈ ps, p ∈ rs ∨ p.ecn_marked = false ∧ sends s p.flow = true ∧ kindOf p.kind = .data)
     (aside1 : ∀ keep : event.FlowId → Bool, (∀ g ∈ s.generators.val, keep g.flow = false) →
       x1.tcp_sent_segments.entries.filter (keep ·.1) = x.tcp_sent_segments.entries.filter (keep ·.1))
@@ -103,15 +136,15 @@ theorem landed {x z x1 y : Rust} {slot : Nat} {a : Raw} {node : event.NodeId} {s
     Landed x y slot a s (c.host s1 q last) (ps ++ ms.flatMap Begun.burst) (ms.filterMap Begun.packet) (some { i1 with index := c.index }) rs := by
   have R := R1.trans R2.moved
   obtain ⟨o1, o2, o3, o4, o5, o7⟩ := R.others
-  have H := (H1.trans H2).perm (m := (ps ++ ms.flatMap Begun.burst) ++ ms.filterMap Begun.packet)
+  have H := (H1.trans H2.entered).perm (k := (ps ++ ms.flatMap Begun.burst) ++ ms.filterMap Begun.packet)
     (by rw [List.append_assoc]; exact (made_perm ms).append_left _)
   have sender : ∀ {f}, SendsIn b.senders.val f → sends s f = true := by
     rintro f ⟨g, inside, eq⟩
     rw [← flows]
     exact List.any_eq_true.mpr ⟨g, by rw [← senders]; exact inside, by simp [eq]⟩
   have windows := begins.windows
-  refine ⟨host, R.hosts, Prod.ext R.slots R.form, ⟨o3, o4, o5⟩, o1.trans whole, o2, ?_, o7, H.store,
-    ⟨packets z, ends, H.fresh, H.kept, fun apart => ?_⟩, H.distinct, fun r is => List.mem_append_left _ (answers r is), ?_, ?_, fun p mem => (begins.minted.2 p mem).elim fun _ ⟨_, _, _, _, _, which, _⟩ => which, paths, ?_, calm.1, calm.2⟩
+  refine ⟨host, R.hosts, Prod.ext R.slots R.form, ⟨o3, o4, o5⟩, o1.trans whole, o2, ?_, o7, H2.store,
+    ⟨m, ends, H.fresh, H.kept, fun apart => ?_⟩, H.distinct, fun r is => List.mem_append_left _ (answers r is), ?_, ?_, fun p mem => (begins.minted.2 p mem).elim fun _ ⟨_, _, _, _, _, which, _⟩ => which, paths, ?_, calm.1, calm.2⟩
   · intro keep off
     refine (N.aside keep fun g mem _ _ => ?_).trans (aside1 keep off)
     have : sends s g.flow = true := by rw [← flows]; exact List.any_eq_true.mpr ⟨g, mem, by simp⟩
@@ -122,7 +155,7 @@ theorem landed {x z x1 y : Rust} {slot : Nat} {a : Raw} {node : event.NodeId} {s
     rw [port2, port, one] at two
     refine Eq.trans two ?_
     unfold line
-    rw [List.foldl_append]; rfl
+    rw [List.foldl_append]
   · intro p mem
     rcases List.mem_append.mp mem with mem | mem
     · rcases List.mem_append.mp mem with mem | mem

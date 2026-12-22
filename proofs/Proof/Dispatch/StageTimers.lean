@@ -119,4 +119,82 @@ theorem completing_effect {image : SimulationImage (family (Role Kept))} (armed 
       exact none'.1
     · simp [timerScheduleMatches]
 
+/-- With one entry for each flow, the search finds exactly the entries of the list. -/
+private theorem lookup_iff {k : Nat} {v : ArmedTimer} : ∀ {l : List (Nat × ArmedTimer)}, (l.map (·.1)).Nodup →
+    (l.lookup k = some v ↔ (k, v) ∈ l)
+  | [], _ => by simp
+  | (k', v') :: l, sole => by
+    simp only [List.map_cons, List.nodup_cons] at sole
+    rw [List.lookup_cons, List.mem_cons]
+    by_cases eq : k = k'
+    · subst eq
+      simp only [beq_self_eq_true]
+      refine ⟨fun is => .inl (by cases is; rfl), fun is => is.elim (fun is => by cases is; rfl) fun is => ?_⟩
+      exact absurd (List.mem_map.mpr ⟨_, is, rfl⟩) sole.1
+    · rw [show (k == k') = false from by simpa using eq]
+      simp only [Prod.mk.injEq, eq, false_and, false_or]
+      exact lookup_iff sole.2
+
+/-- **Feedback whose call may start stages.** `mid` are the timers of the host after the feedback did `ops1`, and `new`
+    those of the senders that start with `ops2`. New timers come only after feedback that leaves its own flow
+    without a timer (`done`). -/
+theorem starting_effect {image : SimulationImage (family (Role Kept))} (armed : image.armedTimers = armedTimers)
+    {n : NodeDescriptor} {e : Event} {st : RoleState (family (Role Kept)) n.kind}
+    {r : TransitionResult (family (Role Kept)) n.kind} {a : Raw} {seq : Nat} {ops1 ops2 : List scalar.ChildEmission}
+    {mid new : List (Nat × ArmedTimer)}
+    (host : n.kind = .host) (owner : n.id = a.target.val) (time : e.key.timeNs = a.key.time_ns.val)
+    (kind : e.kind = .remoteArrival) (feedback : (image.packetIdentity e.payload).kind = .feedback)
+    (same : besides (image.packetIdentity e.payload).flow mid = besides (image.packetIdentity e.payload).flow (armedAt st))
+    (timers : (armedAt r.nextState).Perm (mid ++ new)) (sole : ((armedAt r.nextState).map (·.1)).Nodup)
+    (apart : ∀ entry ∈ new, entry.1 ≠ (image.packetIdentity e.payload).flow)
+    (sent : r.children = emits a seq (ops1 ++ ops2))
+    (tells : (ops2.filter alarming).map (armedBy fun p => (image.packetIdentity p).flow) = new)
+    (each : ∀ o ∈ ops2, o.kind = .RetransmissionTimeout → o.target = a.target ∧ a.key.time_ns.val < o.time_ns.val ∧
+      (image.packetIdentity o.payload.val).kind = .data ∧ o.payload.val ∉ st.wireCopies ∧ o.payload.val ∈ r.nextState.serviceQueue ∧
+      o.payload.val ∉ initialPayloadIds image ∧ o.payload.val ∉ (armedAt st).map fun entry => entry.2.token.payload)
+    (own : Swap n.id e.key.timeNs ((armedAt st).lookup (image.packetIdentity e.payload).flow)
+      (mid.lookup (image.packetIdentity e.payload).flow) r.supersededTimer
+      ((emits a seq ops1).filter fun child => child.kind == .retransmissionTimeout))
+    (done : new ≠ [] → mid.lookup (image.packetIdentity e.payload).flow = none) : FeedbackTimerEffect image n e st r := by
+  have sole' : ((mid ++ new).map (·.1)).Nodup := (timers.map _).nodup_iff.mp sole
+  have look : (armedAt r.nextState).lookup (image.packetIdentity e.payload).flow = mid.lookup (image.packetIdentity e.payload).flow := by
+    have first : ((mid.map (·.1))).Nodup := by rw [List.map_append] at sole'; exact (List.nodup_append.mp sole').1
+    refine Option.ext fun v => ?_
+    rw [lookup_iff sole, lookup_iff first, timers.mem_iff, List.mem_append]
+    exact ⟨fun is => is.resolve_right fun is => apart _ is rfl, .inl⟩
+  by_cases none' : new = []
+  · subst none'
+    have quiet : ((emits a (seq + ops1.length) ops2).filter fun child => child.kind == .retransmissionTimeout) = [] := by
+      refine (List.map_eq_nil_iff (f := fun _ => ())).mp ?_
+      rw [(emits_rung (a := a) (seq := seq + ops1.length) (ops := ops2)).2 (fun _ => ()) (fun _ => ()) fun _ _ _ => rfl]
+      rw [List.map_eq_nil_iff] at tells ⊢; exact tells
+    refine Swap.effect armed host kind feedback ?_ ?_
+    · rw [← same]
+      have := timers.filter fun entry => entry.1 != (image.packetIdentity e.payload).flow
+      rwa [List.append_nil] at this
+    · rw [look, sent, emits_append, List.filter_append, quiet, List.append_nil]; exact own
+  · have quiet := done none'
+    rw [quiet] at own look
+    have facts : r.supersededTimer = (armedAt st).lookup (image.packetIdentity e.payload).flow ∧
+        ((emits a seq ops1).filter fun child => child.kind == .retransmissionTimeout) = [] := by
+      revert own
+      generalize (armedAt st).lookup (image.packetIdentity e.payload).flow = o
+      generalize ((emits a seq ops1).filter fun child => child.kind == .retransmissionTimeout) = sent
+      generalize r.supersededTimer = s
+      intro own
+      generalize eq : (none : Option ArmedTimer) = m at own
+      cases own with
+      | keep => subst eq; exact ⟨rfl, rfl⟩
+      | stop => exact ⟨rfl, rfl⟩
+      | renew _ _ _ => cases eq
+    have silent : ops1.filter alarming = [] := by
+      refine (List.map_eq_nil_iff (f := fun _ => ())).mp ?_
+      rw [← (emits_rung (a := a) (seq := seq) (ops := ops1)).2 (fun _ => ()) (fun _ => ()) fun _ _ _ => rfl, facts.2]; rfl
+    refine completing_effect armed host owner time kind feedback facts.1 look same timers sent
+      (by rw [List.filter_append, silent, List.nil_append]; exact tells) fun o inside timer => ?_
+    rcases List.mem_append.mp inside with inside | inside
+    · have : o ∈ ops1.filter alarming := List.mem_filter.mpr ⟨inside, by simp [alarming, timer]⟩
+      rw [silent] at this; cases this
+    · exact each o inside timer
+
 end DispatchProof.HostArm

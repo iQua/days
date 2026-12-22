@@ -201,15 +201,24 @@ theorem start_fits {net : image.SimulationImage} (timers : EmptyTimers net) {x :
   · obtain ⟨w, role0⟩ := role0
     exact ⟨h0, mem, i, g0, r0, w, there, there', role0, own0⟩
 
-/-- **Each segment of a first window meets `Edges.Fits`.** `s` is the host before the call. -/
+/-- **Each segment of a first window meets `Edges.Fits`.** `s` is the host before the call, and `l` are its senders
+    before the starts. -/
 theorem AllBegin.windows_fit {net net' : image.SimulationImage} {node : event.NodeId} {now seq last : U64} {ms : List Begun} {x : Rust}
     (still : Still net x) (single : Edges.Single net) {slot : Nat} {s : image.HostState} (host : (states x.hosts)[slot]? = some s)
-    (begins : AllBegin net' node now s.generators.val seq ms last) : ∀ q ∈ ms.flatMap Begun.burst, Edges.Fits net (factsOf q) := by
+    {l : List image.FlowGeneratorState} (rests : ∀ (i : Nat) (g : image.FlowGeneratorState), s.generators.val[i]? = some g → Idle g →
+      ∃ g' : image.FlowGeneratorState, l[i]? = some g' ∧ g'.flow = g.flow ∧ Idle g')
+    (fixed : l.map fixedOf = s.generators.val.map fixedOf) (begins : AllBegin net' node now l seq ms last) : ∀ q ∈ ms.flatMap Begun.burst, Edges.Fits net (factsOf q) := by
   intro q mem
   obtain ⟨_, _, g, inside, t, kind, busy, flow, full, header, data, ends⟩ := begins.windows q mem
-  obtain ⟨i, here⟩ := List.mem_iff_getElem?.mp inside
+  obtain ⟨i, there⟩ := List.mem_iff_getElem?.mp inside
+  obtain ⟨g0, here, eq⟩ := same_at fixed there
+  have busy : ¬Idle g0 := fun idle => by
+    obtain ⟨g', at', _, idle'⟩ := rests i g0 here idle
+    obtain rfl := Option.some.inj (there.symm.trans at')
+    exact busy idle'
   have row : (senders x)[slot]? = some s.generators.val := by unfold senders; rw [List.getElem?_map, host]; rfl
-  refine Edges.fits_data still single row here busy flow ?_
+  refine Edges.fits_data still single row here busy (flow.trans (congrArg Prod.fst eq)) ?_
+  rw [← eq]
   simp only [fixedOf, kind]
   exact Edges.tcp_new data full ends
 

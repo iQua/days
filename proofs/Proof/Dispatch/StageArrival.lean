@@ -29,7 +29,7 @@ abbrev counted (rest : Kept) (slot : stage_index.HostStageSlot) (flow : event.Fl
 
 /-- **No TCP sender of the host belongs to a stage.** -/
 def NoTcpStage (s : image.HostState) : Prop :=
-  ∀ {p : Nat} {g : image.FlowGeneratorState} {r t}, s.generators.val[p]? = some g → s.stages.val[p]? = some (some r) → g.kind ≠ .Tcp t
+  ∀ ⦃p : Nat⦄ ⦃g : image.FlowGeneratorState⦄ ⦃r t⦄, s.generators.val[p]? = some g → s.stages.val[p]? = some (some r) → g.kind ≠ .Tcp t
 
 /-- **What a stage message does to its host.** The stages that wait for its flow count it, and the
     stages that are ready start. The first packets of a stage come later, with their timers. The first
@@ -172,7 +172,7 @@ theorem told {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
   have lane1 : SPRAY = false ∨ (boardOf z s1 i1 causes).Plain := lane.imp id fun plain =>
     Board.Plain.kept (b := boardOf x s i noCauses) (fun _ _ _ _ one two => plain one two) K
   obtain ⟨c, ms, q, last, S⟩ := stages_started supplied1 owner host1 slot1 lane1 (stage_releases run5)
-  have L := landed (z := z) (ps := []) host whole R1.moved ⟨rfl, rfl⟩ (Nat.le_refl _) rfl ends ⟨store1, by simp, fun _ _ => rfl, by simp⟩
+  have L := landed (m := packets z) (ps := []) host whole R1.moved ⟨rfl, rfl⟩ (Nat.le_refl _) rfl ends (.refl _ a)
     (fun _ => rfl) (rs := []) (by simp) (by simp) (fun _ _ => rfl) rfl rfl S.follows.queued.1 S.begins S.row S.port S.holds S.notes
     (.of (R1.trans S.row).others.2.1 (R1.trans S.row).others.2.2.2.2.2.2.1)
   refine ⟨s, i, stages, index, causes, c, ms, q, last,
@@ -286,7 +286,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     fun p inside => new_id mem hostKind sync T.host ((minted p inside).1.trans owner.symm) (minted p inside).2.1
   obtain ⟨_, _, enters, _⟩ := T.landed.stock
   have fitting : ∀ p ∈ ms.flatMap Begun.burst ++ ms.filterMap Begun.packet, Edges.Fits net (factsOf p) := fun p inside =>
-    (List.mem_append.mp inside).elim (T.begins.windows_fit still (OneSender.single lone) T.host p) fun inside => start_fits timers still T.host (T.begets p inside)
+    (List.mem_append.mp inside).elim (T.begins.windows_fit still (OneSender.single lone) T.host (fun _ g at' idle => ⟨g, at', rfl, idle⟩) rfl p) fun inside => start_fits timers still T.host (T.begets p inside)
   have stored : ∀ p ∈ ms.flatMap Begun.burst ++ ms.filterMap Begun.packet,
       (reads (H := Kept) SPRAY net fits payloads).identity y p.id.val = some (factsOf p) := fun p inside => by
     change (packets y p.id.val).map _ = _; rw [(enters p inside).2]; rfl

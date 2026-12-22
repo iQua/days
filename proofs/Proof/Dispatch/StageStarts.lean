@@ -187,24 +187,19 @@ def portAfter (input : RoleState (family (Role Kept)) .host) (first : Plan Kept)
   sourced := first.rest.state.sourced_packets
   sent := ⟨first.rest.segments⟩
 
-/-- **The plan `first` goes on with the stages that are ready.** `b` has the tables of the stages and the causes after
-    the event has counted, and `slot` is the place of the host. -/
-def Continues (input : RoleState (family (Role Kept)) .host) (a : Raw) (slot : stage_index.HostStageSlot) (b : Board)
-    (first plan : Plan Kept) : Prop :=
-  ∃ ms c, Ensues input.privateState.rest.net a.target a.key.time_ns input.privateState.rest.state.roce_selective
-      ⟨first.rest.state.generators, b.stages, first.rest.state.next_payload_seq, b.index, b.causes, portAfter input first⟩ ms c ∧
-    plan = { rest := first.rest.after slot c, wake := c.port.wake, waiting := c.port.queue.2
-             join := ⟨false, first.join.fresh ++ (ms.flatMap Begun.burst).map (·.id.val), (ms.filterMap Begun.packet).map (·.id.val), [],
-               c.port.queue.1⟩
-             ops := first.ops ++ ms.flatMap Begun.ops }
+/-- **The tables of the host after the plan `first`**, with the causes `causes`. `slot` is the place of the host. -/
+def boardAfter (input : RoleState (family (Role Kept)) .host) (first : Plan Kept) (slot : stage_index.HostStageSlot)
+    (causes : scalar.PendingCauses := noCauses) : Board :=
+  ⟨first.rest.state.generators, first.rest.state.stages, first.rest.state.next_payload_seq, slot.index, causes, portAfter input first⟩
 
-theorem Continues.once {input : RoleState (family (Role Kept)) .host} {a : Raw} {slot : stage_index.HostStageSlot} {b : Board}
-    {first plan plan' : Plan Kept} (one : Continues input a slot b first plan) (two : Continues input a slot b first plan') :
-    plan = plan' := by
-  obtain ⟨ms, c, follows, rfl⟩ := one
-  obtain ⟨ms', c', follows', rfl⟩ := two
-  obtain ⟨rfl, rfl⟩ := follows.once follows'
-  rfl
+/-- **The plan `first` with the starts `ms` after it**, which lead to the host `c`. The first windows of the TCP senders
+    join the queue at once. The other new packets come later, with their timers. -/
+def withStarts (first : Plan Kept) (slot : stage_index.HostStageSlot) (c : Board) (ms : List Begun) : Plan Kept :=
+  { rest := first.rest.after slot c, wake := c.port.wake, waiting := c.port.queue.2
+    join := { first.join with
+      fresh := first.join.fresh ++ (ms.flatMap Begun.burst).map (·.id.val)
+      later := (ms.filterMap Begun.packet).map (·.id.val), queue := c.port.queue.1 }
+    ops := first.ops ++ ms.flatMap Begun.ops }
 
 /-! ## What the run says of the host after both -/
 

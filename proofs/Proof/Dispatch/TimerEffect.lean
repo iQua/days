@@ -35,8 +35,8 @@ theorem Swap.effect {image : SimulationImage (family (Role Kept))} (armed : imag
     {n : NodeDescriptor} {e : Event} {input : RoleState (family (Role Kept)) n.kind}
     {r : TransitionResult (family (Role Kept)) n.kind} (host : n.kind = .host) (remote : e.kind = .remoteArrival)
     (feedback : (image.packetIdentity e.payload).kind = .feedback)
-    (others : besides (image.packetIdentity e.payload).flow (armedAt r.nextState) =
-      besides (image.packetIdentity e.payload).flow (armedAt input))
+    (others : (besides (image.packetIdentity e.payload).flow (armedAt r.nextState)).Perm
+      (besides (image.packetIdentity e.payload).flow (armedAt input)))
     (own : Swap n.id e.key.timeNs ((armedAt input).lookup (image.packetIdentity e.payload).flow)
       ((armedAt r.nextState).lookup (image.packetIdentity e.payload).flow) r.supersededTimer
       (r.children.filter fun child => child.kind == .retransmissionTimeout)) :
@@ -289,7 +289,7 @@ theorem feedback_effect {image : SimulationImage (family (Role Kept))} {replies 
   obtain ⟨p, q, busy, marks, _, _, plan', timer', call⟩ := called
   obtain ⟨rfl, rfl⟩ := once does call.does
   obtain rfl := call.result
-  exact Swap.effect armed rfl (by change kind a.kind = _; rw [came]; rfl) feedback others
+  exact Swap.effect armed rfl (by change kind a.kind = _; rw [came]; rfl) feedback (.of_eq others)
     (by change Swap id _ _ _ _ _; rw [show id = a.target.val from owner]; exact own seq.val)
 
 /-- **A call that writes one sender of the host** changes the timer of that sender alone, if

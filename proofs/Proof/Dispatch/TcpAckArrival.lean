@@ -52,7 +52,7 @@ theorem freed_effect {image : SimulationImage (family (Role Kept))} (armed : ima
   unfold FeedbackTimerEffect
   dsimp only
   rw [ite_eq_left ⟨host, kind, feedback⟩, sent, rung_of]
-  have none' := none_released (image := image) (node := n) armed same
+  have none' := none_released (image := image) (node := n) armed (.of_eq same)
   have older : image.armedTimer n st (image.packetIdentity e.payload).flow = old.map shown' := by
     unfold SimulationImage.armedTimer; rw [armed]; exact before
   have newer : image.armedTimer n r.nextState (image.packetIdentity e.payload).flow = next.map shown' := by
