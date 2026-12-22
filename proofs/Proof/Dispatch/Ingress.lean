@@ -109,7 +109,7 @@ theorem led_from {net : image.SimulationImage} {route : Slice event.LinkId} {ter
         exact this
 
 /-- What `packet_ingress` does with a route when the caller names no egress link. -/
-private def seek (x : Rust) (route : Slice event.LinkId) (terminal node : event.NodeId) :
+def seek (x : Rust) (route : Slice event.LinkId) (terminal node : event.NodeId) :
     Result (core.result.Result (Option event.LinkId) scalar.ExecutionError) := do
   let r ← scalar.arrival_position (alloc.vec.Vec.deref x.image.links) route terminal node
   let cf ← core.result.Result.Insts.CoreOpsTry.branch r
@@ -127,7 +127,7 @@ private def seek (x : Rust) (route : Slice event.LinkId) (terminal node : event.
     core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
       (Option event.LinkId) (core.convert.FromSame scalar.ExecutionError) residual
 
-private theorem sought {x : Rust} {route : Slice event.LinkId} {terminal node : event.NodeId}
+theorem sought {x : Rust} {route : Slice event.LinkId} {terminal node : event.NodeId}
     {incoming : Option event.LinkId} (run : seek x route terminal node = ok (.Ok incoming)) :
     ledOver x.image terminal node route.val = incoming := by
   unfold seek at run

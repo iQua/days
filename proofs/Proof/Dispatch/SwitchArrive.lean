@@ -222,7 +222,7 @@ theorem published_wake {x y : Rust} {slot : Usize} {parent : event.Event} {next 
 
 /-- The ready event of an arrival, as a record. -/
 theorem wake_batch {a : event.Event} {next : Option event.PayloadId} {seq last : U64}
-    {before out : alloc.vec.Vec event.Event} (phase : a.key.phase.val = 0) (empty : before.val = [])
+    {before out : alloc.vec.Vec event.Event} (phase : a.key.phase.val = 0) (few : before.val.length ≤ 1)
     (own : ∀ p, next = some p → p = a.payload)
     (run : scalar.pfc.egress.Suffix.emit (.Wake next) a seq before = ok (.Ok (), last, out)) :
     Batch a seq before (if next.isSome then [Host.wake a seq] else []) last out ∧
@@ -241,7 +241,7 @@ theorem wake_batch {a : event.Event} {next : Option event.PayloadId} {seq last :
       change a.key.phase.val < 2
       omega
     obtain ⟨last', out', wrote⟩ := (can_write a (Host.wake a seq).event seq before).mpr
-      ⟨room rfl, by rw [empty]; simp only [List.length_nil]; scalar_tac, rfl, rfl, rfl, later⟩
+      ⟨room rfl, by scalar_tac, rfl, rfl, rfl, later⟩
     have send := PfcControl.Switch.emit_eq a (Host.wake a seq).event seq before
     rw [wrote.1] at send
     simp only [scalar.pfc.egress.Suffix.emit] at run
@@ -501,7 +501,7 @@ theorem bare_touched (real : Real (storage fix.sent hosts) x) (empty : before.va
     have bytesY : y.switch_queue_bytes = bytes := by rw [yEq]
     have M := moved_of (sentBits := fix.sent) (hosts := hosts) read statesY (by rw [bytesY]; exact bytesO)
       (fun _ _ => by rw [yEq]) (by rw [T.queues]; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
-      (by rw [yEq]) (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq]⟩
+      (by rw [yEq]) (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
       (fun p => by simp only [T.queues, lone, List.head?_cons, Option.bind_some, pfcQ])
     have rowN := row_after (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (bytes' := bytes)
       (orders := x.switch_pfc_orders) (net := x.image) (slot := slot.val) (t := { s' with next_origin_seq := last })
@@ -512,7 +512,7 @@ theorem bare_touched (real : Real (storage fix.sent hosts) x) (empty : before.va
     rw [bytesY, ordersY, netY, rowN] at new
     have tableY : packets y = marking (packets x) a.payload.val (decide (act = .mark)) := by rw [yEq]; exact table
     let w := q.egress_link.isSome && q.in_service.isNone && !q.tx_ready_pending
-    obtain ⟨batch, count'⟩ := wake_batch F.phase empty (by intro p; split <;> simp +contextual [eq_comm]) emit
+    obtain ⟨batch, count'⟩ := wake_batch F.phase (by simp [empty]) (by intro p; split <;> simp +contextual [eq_comm]) emit
     have token : (if (q.egress_link.isSome && q.in_service.isNone && !q.tx_ready_pending) = true then some a.payload
         else none).isSome = w := by simp only [w]; split <;> simp_all
     rw [token, cursor] at batch count'
@@ -619,7 +619,7 @@ theorem bare_touched (real : Real (storage fix.sent hosts) x) (empty : before.va
     have bytesY : y.switch_queue_bytes = bytes := by rw [yEq]
     have M := moved_of (sentBits := fix.sent) (hosts := hosts) read statesY (by rw [bytesY]; exact bytesO)
       (fun _ _ => by rw [yEq]) (by rw [T.queues]; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
-      (by rw [yEq]) (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq]⟩
+      (by rw [yEq]) (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
       (fun p => by simp only [T.queues, lone, List.head?_cons, Option.bind_some, pfcQ])
     have rowN := row_after (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (bytes' := bytes)
       (orders := x.switch_pfc_orders) (net := x.image) (slot := slot.val) (t := { s' with next_origin_seq := last })
@@ -634,7 +634,7 @@ theorem bare_touched (real : Real (storage fix.sent hosts) x) (empty : before.va
       rw [← F.id] at table
       rw [← F.id]
       exact (congrArg (StoreSpec.drop · e.descriptor.id.val false) table.symm).trans step
-    obtain ⟨batch, count'⟩ := wake_batch F.phase empty (by simp) emit
+    obtain ⟨batch, count'⟩ := wake_batch F.phase (by simp [empty]) (by simp) emit
     rw [cursor] at batch count'
     have vEq : v' = v := alloc.vec.Vec.ext _ _ (by
       rw [T.byte']
