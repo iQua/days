@@ -64,6 +64,7 @@ imports = [
   "Proof.Dispatch.Alarm",
   "Proof.Dispatch.Sizes",
   "Proof.Dispatch.Edges",
+  "Proof.Dispatch.Walks",
   "Proof.Dispatch.Unreleased",
   "Proof.Dispatch.Into",
   "Proof.Dispatch.TcpTimeout",
