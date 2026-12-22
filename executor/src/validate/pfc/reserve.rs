@@ -165,10 +165,10 @@ pub(in crate::validate) fn latest(events: &[Event], nodes: usize) -> Vec<Option<
         let origin = events[i].key.origin_node.0 as usize;
         let sequence = events[i].key.origin_seq;
         if origin < latest.len() {
-            latest[origin] = match latest[origin] {
-                Some(seen) if sequence < seen => Some(seen),
-                _ => Some(sequence),
-            };
+            let seen = latest[origin];
+            if seen.is_none_or(|seen| seen < sequence) {
+                latest[origin] = Some(sequence);
+            }
         }
         i += 1;
     }
