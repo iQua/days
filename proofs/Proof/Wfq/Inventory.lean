@@ -21,7 +21,7 @@ private theorem unchanged {t : Tags} {xs : List Nat} {id : Nat} (fresh : id ∉ 
   have ne : ∀ k ∈ xs, k ≠ id := fun k mem eq => fresh (eq ▸ mem)
   simpa only [put, ne a ha, ne b hb, ite_false] using le
 
-private theorem ordered_insert {t : Tags} {xs : List Nat} {id : Nat}
+theorem ordered_insert {t : Tags} {xs : List Nat} {id : Nat}
     (h : Ordered t xs) (fresh : id ∉ xs) (f : Rat) :
     Ordered (put t id (some f)) (xs.insertIdx (rank t xs f) id) := by
   induction xs with

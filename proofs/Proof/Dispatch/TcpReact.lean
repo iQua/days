@@ -66,10 +66,7 @@ theorem reacting {image : SimulationImage (family (Role Kept))} {arm : model.Tra
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
       (states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → f.kind = .data →
       sends h f.flow = true → m.id ∈ course p)
-    (sized : ∀ {x y s n a old out}, reached x s →
-      Call d image fix.marks (reads (H := Kept) false net fits payloads).timers x y s n arm a old out →
-      ∀ p t, (reads (H := Kept) false net fits payloads).identity y p = some t →
-        ¬Below image (reads (H := Kept) false net fits payloads).counter s p → fits t)
+    {ps : List RustTime.image.PacketDescriptor} (sized : ∀ q ∈ ps, fits (factsOf q))
     (run : InRun d image (reads false net fits payloads) course fix arm (Answers image replies) reached)
     (given : Fits image net reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
@@ -77,7 +74,7 @@ theorem reacting {image : SimulationImage (family (Role Kept))} {arm : model.Tra
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
     {x shown : Rust} {before : MachineState (family (Role Kept))} {n : RustTime.image.NodeDescriptor} {a : Raw}
     {old children blank : Children} {s s' : RustTime.image.HostState} {ops : List scalar.ChildEmission} {flow : event.FlowId}
-    {ps : List RustTime.image.PacketDescriptor} {mark : Option stage_index.HostStageSlot}
+    {mark : Option stage_index.HostStageSlot}
     {rows : List Recorded} {cursor : U64} {req : Option scalar.SupersededTimer} {timer : Option ArmedTimer}
     (sync : Synced image (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
       x before) (wf : MachineWellFormed image before)
@@ -248,10 +245,13 @@ theorem reacting {image : SimulationImage (family (Role Kept))} {arm : model.Tra
       rw [entry q inside]; rfl
   refine E.answers (SPRAY := false) (net := net) (fits := fits) (rows := rows) (blank := blank) (req := req)
     apart (given.filled (run.still there)) owned ids distinct run.quiet buf held rest' sync wf live mem owner
-    (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl rfl ?order F.grows
+    (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl ?soon ?order F.grows
     (by simpa [plan] using F.distinct) ?counted (by simp [plan]) ?brought ?own ?again ?starts (run.booked there) (run.carried there) empty batch
     wires does request (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there)
     F.paths renewed F.flag (congrArg Prod.snd F.slots) segments ?shows ?fit ?queued ?records next
+  case soon =>
+    intro row inside is
+    rcases (rings row inside).2.2 with k | k <;> rw [k] at is <;> cases is
   case order => simpa [plan, Join.own] using order
   case counted =>
     intro p inside
@@ -276,11 +276,14 @@ theorem reacting {image : SimulationImage (family (Role Kept))} {arm : model.Tra
     intro p inside
     obtain ⟨q, is, rfl⟩ := mine.mp ((onlyFresh p).mp inside)
     obtain ⟨_, data, sender⟩ := F.data q is
-    exact starts there mem rfl F.host (run.made there called _ _ (stored q is) (unissued q is)) data sender
+    exact starts there mem rfl F.host (run.made there called _ _ (stored q is) (unissued q is)
+      (sized q is)) data sender
   case fit =>
     intro p inside e at'
     obtain ⟨q, is, rfl⟩ := mine.mp ((onlyFresh p).mp inside)
-    exact sized there called _ _ (by simp [reads, at']) (unissued q is)
+    rw [entry q is] at at'
+    cases at'
+    exact sized q is
   case shows =>
     intro p old
     by_cases eq : p = a.payload.val

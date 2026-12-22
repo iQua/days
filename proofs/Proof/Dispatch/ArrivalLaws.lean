@@ -34,7 +34,7 @@ theorem Model.Answers.lawful {R : NodeKind → Type} {image : SimulationImage (f
     obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
     refine absurd ?_ away
     change row.event.target.val = n.id
-    rw [(call.joins.children row inside).1, call.owner]
+    rw [((call.joins.children row inside).here (by simp [call.remote])).1, call.owner]
   starts := by
     rintro h n a mark input seq rows req r ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩
     refine ⟨fun h => absurd (call.remote.symm.trans h) (by simp),
