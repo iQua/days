@@ -3748,6 +3748,12 @@ fn validate_traffic(
                     RoceRecoveryKey::GoBackN
                 }
                 SourceRoceRecovery::Selective => {
+                    if matches!(control, RoceControlKey::Hpcc(_)) {
+                        return Err(CompileError::Unsupported(
+                            "unsupported `recovery = \"selective\"` with `congestion_control = \"hpcc\"` in `[flow.traffic.roce]`: HPCC requires Go-Back-N recovery"
+                                .to_owned(),
+                        ));
+                    }
                     if retransmit_timeout_ns == 0 {
                         return Err(CompileError::Invalid(
                             "selective RoCE recovery requires a positive `retransmit_timeout_ns`"

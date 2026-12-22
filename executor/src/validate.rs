@@ -7339,6 +7339,11 @@ fn validate_hpcc_state(
     if !any_hpcc {
         return Ok(());
     }
+    if image.has_selective_roce() {
+        return Err(ValidationError::new(
+            "an image cannot combine HPCC with selective RoCE recovery",
+        ));
+    }
 
     // 1. Validate every host's HostHpccState sorting and history membership.
     let mut hpcc_flows = BTreeMap::<crate::FlowId, (crate::HpccGenerator, usize)>::new();

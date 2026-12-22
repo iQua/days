@@ -835,3 +835,53 @@ int_bytes_per_hop = 8
         "truncated INT prefix must be refused"
     );
 }
+
+/// HPCC runs over Go-Back-N. One queue pair cannot combine it with selective recovery, and one
+/// image cannot hold an HPCC pair and a selective pair: no device module compiles both.
+#[test]
+fn hpcc_with_selective_recovery_is_refused() {
+    let hpcc = fs::read_to_string("configs/roce/hpcc_int.toml").expect("read the HPCC config");
+    let selective = "recovery = \"selective\"\nreorder_packets = 64\nretry_limit = 7\n";
+
+    let same_pair = hpcc.replacen(
+        "congestion_control = \"hpcc\"\n",
+        &format!("congestion_control = \"hpcc\"\n{selective}"),
+        1,
+    );
+    assert_ne!(same_pair, hpcc);
+    let error = compile_toml("hpcc_selective_pair", &same_pair)
+        .expect_err("an HPCC queue pair with selective recovery must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("HPCC requires Go-Back-N recovery"),
+        "{error}"
+    );
+
+    let two_pairs = format!(
+        "{hpcc}
+[[flow]]
+flow_type = \"RoCE\"
+priority = 0
+graph = [[2, 3]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 20000
+arr_dist = {{ type = \"Uniform\", low = 1, high = 1 }}
+pkt_size_dist = {{ type = \"DiscreteUniform\", low = 1000, high = 1000 }}
+
+[flow.traffic.roce]
+congestion_control = \"none\"
+retransmit_timeout_ns = 500000
+{selective}"
+    );
+    let error = compile_toml("hpcc_selective_image", &two_pairs)
+        .expect_err("an image with an HPCC pair and a selective pair must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("cannot combine HPCC with selective RoCE recovery"),
+        "{error}"
+    );
+}
