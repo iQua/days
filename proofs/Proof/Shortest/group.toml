@@ -2,12 +2,29 @@ crate = "days"
 imports = [
   "Proof.Shortest.Witness",
   "Proof.Shortest.Existence",
+  "Proof.Shortest.GuardWitness",
 ]
 checks = [
   { lib = "topos::route::shortest::tests::shortest_witness", expect = ["PASS 7 shortest paths"] },
 ]
 
 results = [
+  "ShortestGuardWitness.chain_graph_matches_captured",
+  "ShortestGuardWitness.chain_witness",
+  "ShortestGuardWitness.chain_routes",
+  "ShortestGuardWitness.chain_bridge_instantiated",
+  "ShortestGuardWitness.disconnected_witness",
+  "ShortestGuardWitness.chain_backwards_hop_rejected",
+  "ShortestGuard.computeFlowRoutes_shortestPath_iff",
+  "ShortestGuard.shortestPath_bridge",
+  "ShortestGuard.shortestPaths_spec",
+  "ShortestGuard.verifyFabric_shortestPath_sound",
+  "ShortestGuard.verifyFabric_shortestPath_complete",
+  "ShortestGuard.computeReverseDistances_exact",
+  "ShortestGuard.shortestNextSwitches_eq",
+  "ShortestGuard.materializeHops_iff",
+  "ShortestGuard.checkRows_hop_optimal",
+  "ShortestGuard.traces_found",
   "ShortestWitness.applies",
   "ShortestWitness.lib",
   "ShortestWitness.ids",
