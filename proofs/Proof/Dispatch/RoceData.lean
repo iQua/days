@@ -167,7 +167,7 @@ theorem roce_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
   | Err e => simp at run
   | Ok p =>
   obtain ⟨v, index⟩ := p
-  obtain ⟨s, host, stages, pfc, receivers, received, seq, sourced0, busy, pending, put⟩ := parts_lent whole lend
+  obtain ⟨s, host, stages, pfc, receivers, received, seq, sourced0, busy, pending, selective, put⟩ := parts_lent whole lend
   obtain ⟨⟨o, restore⟩, look, run⟩ := bound run
   simp only [uncurry] at run
   cases o with
@@ -206,10 +206,10 @@ theorem roce_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
   obtain ⟨b, _, run⟩ := bound run
   obtain ⟨trace, _, run⟩ := bound run
   rw [received, seq, sourced0, busy, pending] at respond
-  obtain ⟨hs, eq, kept, state⟩ := put wake next sourced total v.pfc (some (rs.set position r'))
+  obtain ⟨hs, eq, kept, state⟩ := put wake next sourced total v.pfc (some (rs.set position r')) v.roce_selective
   have ends : scalar.host.TransitionState.deliver false { x with hosts := hs } node.id a packet .Delivered =
       ok (.Ok (), w) := eq ▸ ends
-  rw [pfc] at state
+  rw [pfc, selective] at state
   have T := (quiet store (.inl rfl) host ⟨hs, x.spray, x.mechanism_transitions, rfl⟩ kept state (.of rfl rfl) ends).traced trace
   have facts := And.intro found (And.intro at' (And.intro (Arrival.node_count convert read) (And.intro arrive respond)))
   cases answer with
@@ -415,8 +415,7 @@ theorem roce_data
         have called : r0.flow = e.descriptor.flow := Result.ok_injective called
         have before := all r0 (List.mem_of_getElem? at')
         have packet : Edged net e.descriptor.flow (header.psn.val + e.descriptor.size_bytes.val) :=
-          bounded _ (run.fits there a.payload.val (factsOf e.descriptor)
-            (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)) _ (by simp [factsOf, edgeOf, data])
+          edged_here run bounded there stored (by simp [factsOf, edgeOf, data])
         intro h host' g sender same size' total' here'
         rw [flow] at same
         exact edges _ _ (before h host' g sender same _ _ here') (packet h host' g sender (same.trans called) _ _ here')
@@ -437,7 +436,7 @@ theorem roce_data
     obtain rfl : out = none := carries
     obtain ⟨rfl, rfl⟩ := tail
     have shape : next = t.next_payload_seq := shape
-    exact replying (SPRAY := SPRAY) (out := none) owned ids distinct listed returns sized run given buf held rest' sync wf
+    exact replying (SPRAY := SPRAY) (hops := none) (out := none) owned ids distinct listed returns sized run given buf held rest' sync wf
       live mem owner rfl role ran' (T.silent real.whole named (by rw [shape]) ⟨rfl, rfl, rfl, rfl⟩) empty rfl other target
       (own ▸ here) ⟨hears.1, hears.2, hears.3, hears.4⟩ rfl T.timers (by simp) (does s₁ rfl)
   | some answer =>
@@ -445,7 +444,7 @@ theorem roce_data
     obtain ⟨id, counter⟩ := shape
     obtain ⟨taken, mark, kind', flow⟩ := reply_made made
     have M : Made x a e.descriptor t s₁ reply := ⟨by rw [taken, id, nodes, own], counter, mark, kind', flow⟩
-    exact answered (SPRAY := SPRAY) rooms owned ids distinct listed returns sized run given buf held rest' sync wf live mem owner rfl
+    exact answered (SPRAY := SPRAY) (hops := none) rooms owned ids distinct listed returns sized run given buf held rest' sync wf live mem owner rfl
       role ran' own call real.whole T tail empty other target here named M ⟨rfl, rfl, rfl, rfl⟩ hears rfl does
 
 end

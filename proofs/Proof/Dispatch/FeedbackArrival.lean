@@ -1,5 +1,6 @@
 import Proof.Dispatch.PlainArrival
 import Proof.Dispatch.HostBorrow
+import Proof.Dispatch.TimerEffect
 
 /-! # Plain feedback and CNPs, as cases of `host_remote_arrival`
 
@@ -473,6 +474,24 @@ theorem cnp_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : 
   exact ⟨s, i, position, g, g', trace, quiet store (.inr rfl) L.state ⟨hs, sp, rows, rfl⟩ kept state
     (keeps.around rfl rfl rfl rfl rfl) run, L.index, L.first, L.generator, react⟩
 
+/-- A DCQCN source has no retransmission timer, before the cut and after it. -/
+theorem cut_unarmed {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' : image.FlowGeneratorState}
+    {trace : Option dcqcn.DcqcnTransitionRecord} (sel : Option roce_selective.HostSelectiveRoceState)
+    (run : scalar.dcqcn.feedback a node flow g = ok (.Ok trace, g')) : armedOf sel g = none ∧ armedOf sel g' = none := by
+  have same := congrArg Prod.snd (feedback_cut run).1.1
+  unfold scalar.dcqcn.feedback at run
+  obtain ⟨o, _, run⟩ := bound run
+  obtain ⟨r, _, run⟩ := bound run
+  cases r with
+  | Err e => simp at run
+  | Ok count =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  simp only [fixedOf] at same
+  unfold armedOf
+  cases kind : g.kind <;> rw [kind] at run same <;> first
+    | (simp at run; done)
+    | (cases kind' : g'.kind <;> rw [kind'] at same <;> first | exact ⟨rfl, rfl⟩ | (cases same; done))
+
 /-! ## The two cases -/
 
 /-- The packet is feedback for a source without a transport. -/
@@ -511,10 +530,9 @@ theorem plain_feedback
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
       (Answers image replies) reached)
     (given : Fits image net reached)
-    (releases : ∀ {x s h n a seq rows req r}, reached x s → project fix.marks a ∈ s.pending →
-      n ∈ image.nodes → n.id = a.target.val →
-      Answers image replies h n a (fix.marks a) (s.localState n) seq rows req r →
-      FeedbackTimerEffect image n (project fix.marks a) (s.localState n) r)
+    (once : ∀ {k input a plan plan' timer timer'}, replies k input a plan timer → replies k input a plan' timer' →
+      plan = plan' ∧ timer = timer')
+    (listed : Listed image fix.identity) (armed : image.armedTimers = armedTimers)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
@@ -533,25 +551,45 @@ theorem plain_feedback
     (keeps.around rfl rfl rfl rfl rfl) ends
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have sent := (brought run there live.1 call stored).1
+  have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
+    run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
+  have back : (image.packetIdentity a.payload.val).kind = .feedback := by
+    rw [listed.packet identity]; simp [factsOf, plain, kindOf]
   rcases does with ⟨position, g, first, generator, more, rfl⟩ | ⟨first, more, rfl⟩
-  · refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
+  · have named' : (image.packetIdentity a.payload.val).flow = g.flow.val := by
+      rw [listed.packet identity, found_flow (run.still there) host index first generator]; rfl
+    have does : replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
+        (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)) a _ _ :=
+      includes ⟨e.descriptor, i, total, _, sent, plain, index,
+        .inl ⟨position, g, first, generator, more, rfl⟩, rfl, rfl⟩
+    obtain ⟨others, old, new⟩ := one_timer (sel := s.roce_selective)
+      (g' := { g with feedback := { g.feedback with arrivals := total } })
+      (given.distinct (run.still there) (List.mem_of_getElem? host)) generator rfl
+    refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
       owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
       (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
       (renewed_one generator rfl rfl rfl id id rfl) trivial (by rw [Q.timers]; simp)
-      (fun _ => releases there live.1 mem owner) ?_
-    intro R
-    rw [rest_of (s := s) (s' := { s with generators := s.generators.set position { g with
-      feedback := { g.feedback with arrivals := total } } }) rfl rfl (flows_of generator rfl rfl)]
-    exact includes ⟨e.descriptor, i, total, _, sent, plain, index,
-      .inl ⟨position, g, first, generator, more, rfl⟩, rfl, rfl⟩
-  · refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
+      (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val) back named'
+        (host_state mem (Prod.mk.inj role).1.symm sync host) does others fun seq => ?_) ?_
+    · rw [armed_row]
+      refine Eq.mpr (congrArg₂ (Swap _ _ · · _ _) old new) ?_
+      exact .keep
+    · intro R
+      rw [rest_of (s := s) (s' := { s with generators := s.generators.set position { g with
+        feedback := { g.feedback with arrivals := total } } }) rfl rfl (flows_of generator rfl rfl)]
+      exact does
+  · have does : replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
+        (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)) a _ _ :=
+      includes ⟨e.descriptor, i, total, _, sent, plain, index, .inr ⟨first, more, rfl⟩, rfl, rfl⟩
+    refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
       owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
       (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
       (Reception.renewed (net := x.image) (.same rfl rfl rfl)) trivial (by rw [Q.timers]; simp)
-      (fun _ => releases there live.1 mem owner) ?_
+      (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call back rfl (host_state mem (Prod.mk.inj role).1.symm sync host) does rfl
+        fun seq => .keep) ?_
     intro R
     rw [rest_of (s := s) (s' := { s with received_packets := total }) rfl rfl (fun _ => rfl)]
-    exact includes ⟨e.descriptor, i, total, _, sent, plain, index, .inr ⟨first, more, rfl⟩, rfl, rfl⟩
+    exact does
 
 /-- **A CNP at its source** is the step `cnpReplies`, on the shipped
     `host_remote_arrival`, in every run. -/
@@ -563,10 +601,9 @@ theorem cnp_arrival
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
       (Answers image replies) reached)
     (given : Fits image net reached)
-    (releases : ∀ {x s h n a seq rows req r}, reached x s → project fix.marks a ∈ s.pending →
-      n ∈ image.nodes → n.id = a.target.val →
-      Answers image replies h n a (fix.marks a) (s.localState n) seq rows req r →
-      FeedbackTimerEffect image n (project fix.marks a) (s.localState n) r)
+    (once : ∀ {k input a plan plan' timer timer'}, replies k input a plan timer → replies k input a plan' timer' →
+      plan = plan' ∧ timer = timer')
+    (listed : Listed image fix.identity) (armed : image.armedTimers = armedTimers)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
@@ -585,17 +622,30 @@ theorem cnp_arrival
   obtain ⟨⟨fixed, counted⟩, over⟩ := feedback_cut react
   have flow : g'.flow = g.flow := congrArg Prod.fst fixed
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
+  have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
+    run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
+  have does : replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
+      (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)) a _ _ :=
+    includes ⟨header, e.descriptor, i, position, g, g', trace,
+      (brought run there live.1 call stored).1, kind', index, first, generator, own ▸ react, rfl, rfl⟩
+  obtain ⟨others, old, new⟩ := one_timer (sel := s.roce_selective)
+    (given.distinct (run.still there) (List.mem_of_getElem? Q.host)) generator flow
+  obtain ⟨before', after'⟩ := cut_unarmed s.roce_selective react
   refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
     owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
     (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
     (renewed_one generator rfl rfl fixed over (counted _) rfl) trivial (by rw [Q.timers]; simp)
-    (fun _ => releases there live.1 mem owner) ?_
-  intro R
-  rw [rest_of (s := s) (s' := { s with generators := s.generators.set position g' }) rfl rfl
-    (flows_of generator rfl flow)]
-  exact includes ⟨header, e.descriptor, i, position, g, g', trace,
-    (brought run there live.1 call stored).1, kind', index, first,
-    generator, own ▸ react, rfl, rfl⟩
+    (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val)
+      (by rw [listed.packet identity]; simp [factsOf, kind', kindOf])
+      (by rw [listed.packet identity, found_flow (run.still there) Q.host index first generator]; rfl)
+      (host_state mem (Prod.mk.inj role).1.symm sync Q.host) does others fun seq => ?_) ?_
+  · rw [armed_row]
+    refine Eq.mpr (congrArg₂ (Swap _ _ · · _ _) (old.trans before') (new.trans after')) ?_
+    exact .keep
+  · intro R
+    rw [rest_of (s := s) (s' := { s with generators := s.generators.set position g' }) rfl rfl
+      (flows_of generator rfl flow)]
+    exact does
 
 end
 
