@@ -641,7 +641,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
           obtain ⟨e0, was, desc, _⟩ := ended.kept _ e' (now' ▸ now)
           rw [desc, ← Option.some.inj (stored.symm.trans was), off, Bool.or_false]
       cases seen : result.observedPackets with
-      | nil => exact .inr (.inr ⟨fun _ q inside => nomatch inside, .inl ⟨e, stored, by rw [bit', control' seen, Bool.or_false]⟩⟩)
+      | nil => exact .inr (.inr ⟨fun _ q inside => (nomatch inside), .inl ⟨e, stored, by rw [bit', control' seen, Bool.or_false]⟩⟩)
       | cons q rest =>
         have inside : q ∈ result.observedPackets := seen ▸ List.mem_cons_self
         obtain ⟨id, same⟩ := reported q inside

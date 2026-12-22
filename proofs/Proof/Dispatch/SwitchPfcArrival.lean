@@ -452,7 +452,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
         clock := ?_
         behind := fun wfq is => F.behind wfq ((wfqOf_one queues).mpr (schedQ ▸ (wfqOf_one (kept := rest1) (q := q') rfl).mp is))
         lines := ⟨fun r control' eq is => ?_, F.lines.order.leave (.refl _) (.of ?_ _)⟩
-        noted := noted goes record still (by rw [yEq]; rfl) (by rw [hold]; rfl) T.mark
+        noted := noted goes record still (by rw [yEq]; rfl) (by rw [hold]; rfl) bit
         wires := by simp [HostArm.wiresOf, rest1, queues, erase, egressQ, isSomeQ] }, ?_⟩
     · simp only [Landing.queue, queueR, pends, bytesN, vEq, List.length_nil, Nat.add_zero, rest1, order1]
       rw [count']

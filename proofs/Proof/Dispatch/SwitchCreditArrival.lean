@@ -389,7 +389,7 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
         clock := ?_
         behind := F.behind
         lines := ⟨fun r control' eq is => ?_, F.lines.order⟩
-        noted := noted goes record still (by rw [yEq]; rfl) (by rw [T.kept, hold]; rfl) T.mark
+        noted := noted goes record still (by rw [yEq]; rfl) (by rw [T.kept, hold]; rfl) bit'
         wires := rfl }, ?_⟩
     · simp only [Landing.queue, queueR, bytesN, vEq, List.length_nil, Nat.add_zero, rest1, cursor, queues, byteR]
       rfl
