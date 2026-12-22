@@ -19,7 +19,7 @@ def ops : pfc.host.Queue (Slice PayloadId) where
 
 theorem model (q : Slice PayloadId) : HostRole.Deque ops contents q := by
   refine ⟨rfl, ⟨q, Slice.from [] (Nat.zero_le _), rfl, by simp [contents]⟩, q.length_ineq,
-    fun i id hit => ?_⟩
+    fun i id hit => ?_, ⟨_, rfl, by simp [contents]⟩⟩
   unfold contents at hit
   simp only [ops, contents, hit]
   exact ⟨_, rfl, by simp⟩
@@ -38,5 +38,8 @@ def flows : Reception.FlowRead (List FlowDescriptor) :=
     match xs.find? (·.id == id) with
     | some f => .Ok f
     | none => .Err (.UnknownFlow id)
+
+/-- The class of a packet of one of the image's flows. -/
+def kinds : Switch.KindRead (List FlowDescriptor) := Switch.classOf flows
 
 end PfcControl.PhysicalQueue
