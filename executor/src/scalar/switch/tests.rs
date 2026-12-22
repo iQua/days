@@ -28,6 +28,8 @@ fn service_steps_stay_inlined() {
         "eligible_packets<",
         "observe_service(",
         "launch<",
+        "admit<",
+        "arrival_place(",
     ] {
         assert!(
             source.contains(&format!("    #[inline(always)]\n    fn {step}")),
@@ -36,11 +38,11 @@ fn service_steps_stay_inlined() {
     }
 }
 
-/// A service finds its queue once and reads no route to find it.
+/// An arrival and a service find their queue once and read no route to find it.
 #[test]
 fn handlers_resolve_each_egress_queue_once() {
     let source = include_str!("../switch.rs");
-    for (name, packets) in [("switch_tx_ready_with", 0)] {
+    for (name, packets) in [("switch_remote_arrival", 1), ("switch_tx_ready_with", 0)] {
         let (_, tail) = source.split_once(&format!("fn {name}<")).unwrap();
         let (body, _) = tail.split_once("\n    }").unwrap();
         assert_eq!(body.matches("self.switch_port(").count(), 1, "{name}");
@@ -75,18 +77,7 @@ fn completion_resolves_its_queue_by_the_packet_in_service() {
 }
 
 #[test]
-fn pfc_arrival_reuses_the_egress_walk() {
-    let source = include_str!("../switch.rs");
-    let (_, tail) = source
-        .split_once("fn switch_remote_arrival<const HPCC: bool, const SPRAY: bool>(")
-        .unwrap();
-    let (arrival, _) = tail.split_once("\n    }").unwrap();
-    assert!(arrival.contains("hop.incoming"));
-    assert!(!arrival.contains("self.flow("));
-}
-
-#[test]
-fn packet_hop_follows_the_logical_port_in_both_directions() {
+fn a_route_follows_the_logical_port_in_both_directions() {
     let mut image = crate::cpu::target_interleaved_outbox_image();
     image.flows[0].reverse_route = vec![LinkId(4)];
     image.flows[2].source = NodeId(4);
@@ -105,24 +96,35 @@ fn packet_hop_follows_the_logical_port_in_both_directions() {
         (PacketKind::Feedback, 0, Some(4), None),
     ] {
         packet.kind = kind;
-        let hop = state.packet_hop_at(packet, NodeId(node)).unwrap();
-        assert_eq!(hop.flow.id, packet.flow);
-        assert_eq!(hop.incoming, incoming.map(LinkId));
-        assert_eq!(hop.egress.map(|link| link.id), outgoing.map(LinkId));
-        assert_eq!(
-            hop.incoming,
-            state.packet_incoming_link(packet, NodeId(node)).unwrap()
-        );
+        let node = NodeId(node);
+        let egress = state.packet_egress_link(packet, node).unwrap();
+        assert_eq!(egress, outgoing.map(LinkId));
+        for egress in [egress, None] {
+            assert_eq!(
+                state.packet_ingress::<false>(
+                    &state.image.flows[packet.flow.0 as usize],
+                    packet,
+                    node,
+                    egress
+                ),
+                Ok(incoming.map(LinkId))
+            );
+        }
     }
     let mut feedback = image.initial_packets[2];
     feedback.kind = PacketKind::Feedback;
-    let reverse = state.packet_hop_at(feedback, NodeId(2)).unwrap();
-    assert_eq!(reverse.incoming, Some(LinkId(0)));
-    assert_eq!(reverse.egress.map(|link| link.id), Some(LinkId(2)));
+    assert_eq!(
+        state.packet_incoming_link(feedback, NodeId(2)),
+        Ok(Some(LinkId(0)))
+    );
+    assert_eq!(
+        state.packet_egress_link(feedback, NodeId(2)),
+        Ok(Some(LinkId(2)))
+    );
 
     packet.kind = PacketKind::Data;
     assert!(matches!(
-        state.packet_hop_at(packet, NodeId(1)),
+        state.packet_egress_link(packet, NodeId(1)),
         Err(ExecutionError::FlowRouteMiss {
             node: NodeId(1),
             ..
@@ -252,11 +254,11 @@ fn sp_insertion_preserves_wrapped_ties_and_reads_only_what_it_needs() {
                 }));
         }
         let state = TransitionState::new(&image, ObservationMode::Summary).unwrap();
-        assert_eq!(state.packets.indexed_reader().is_some(), indexed);
+        assert_eq!(state.packets.is_indexed(), indexed);
         let position = |queue: &crate::SwitchQueueState| {
-            state.switch_sp_insertion_position(image.nodes[2], queue, FlowId(0))
+            state.switch_sp_insertion_position(image.nodes[2], queue, &[2, 2, 1], FlowId(0))
         };
-        assert_eq!(position(&queue), Ok(Some(2)));
+        assert_eq!(position(&queue), Ok(2));
         // Only an unvalidated image can lack a packet, and only one the search reads matters.
         queue.queue.swap(3, 4);
         assert_eq!(
