@@ -254,6 +254,7 @@ fn feedback_image() -> SimulationImage {
     image.host_states[0].next_origin_seq = 0;
     image.host_states[0].next_payload_seq = 0;
     image.host_states[1].next_origin_seq = 1;
+    image.host_states[1].next_payload_seq = 1;
     let feedback = PacketDescriptor {
         id: PayloadId(1),
         flow: FLOW,
@@ -321,6 +322,7 @@ fn rich_mid_state_image() -> SimulationImage {
     image.host_states[1].queue.push_back(feedback.id);
     image.host_states[1].tx_ready_pending = true;
     image.host_states[1].next_origin_seq = 1;
+    image.host_states[1].next_payload_seq = 1;
     image.channels.push(
         RemoteChannel::for_packet_link(image.links[1], feedback.size_bytes)
             .expect("feedback channel delay must fit"),
@@ -414,7 +416,7 @@ fn multi_producer_target_image(producers: usize) -> SimulationImage {
             roce_selective: None,
             pfc: None,
             next_origin_seq: 1,
-            next_payload_seq: 0,
+            next_payload_seq: 1,
             sourced_packets: 0,
             departed_packets: 0,
             received_packets: 0,
@@ -579,7 +581,7 @@ fn fan_in_tail_drop_contention_image() -> SimulationImage {
                 roce_selective: None,
                 pfc: None,
                 next_origin_seq: 1,
-                next_payload_seq: 0,
+                next_payload_seq: 1,
                 sourced_packets: 0,
                 departed_packets: 0,
                 received_packets: 0,
@@ -597,7 +599,7 @@ fn fan_in_tail_drop_contention_image() -> SimulationImage {
                 roce_selective: None,
                 pfc: None,
                 next_origin_seq: 1,
-                next_payload_seq: 0,
+                next_payload_seq: 1,
                 sourced_packets: 0,
                 departed_packets: 0,
                 received_packets: 0,
@@ -921,7 +923,6 @@ fn cuda_full_domain_stop_uses_the_one_past_u64_sentinel() {
     let mut image = generator_image(GeneratorTermination::Bytes(2));
     image.stop_time_ns = u64::MAX;
     image.host_states[0].generators.clear();
-    image.host_states[0].next_payload_seq = 0;
     image.initial_events[0] = Event {
         key: EventKey {
             time_ns: u64::MAX - 2,
@@ -941,7 +942,6 @@ fn terminal_arrival_at_max(stop_time_ns: u64) -> SimulationImage {
     let mut image = generator_image(GeneratorTermination::Bytes(2));
     image.stop_time_ns = stop_time_ns;
     image.host_states[0].generators.clear();
-    image.host_states[0].next_payload_seq = 0;
     image.initial_events[0] = Event {
         key: EventKey {
             time_ns: u64::MAX,

@@ -126,7 +126,7 @@ fn image(
                 roce_selective: None,
                 pfc: None,
                 next_origin_seq: packets.len() as u64,
-                next_payload_seq: 0,
+                next_payload_seq: packets.iter().map(|packet| packet.0 + 1).max().unwrap_or(0),
                 sourced_packets: 0,
                 departed_packets: 0,
                 received_packets: 0,

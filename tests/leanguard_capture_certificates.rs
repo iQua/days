@@ -589,7 +589,7 @@ fn u64_byte_overflow_from_zero_image() -> SimulationImage {
         RemoteChannel::for_packet_link(links[2], 1).unwrap(),
         RemoteChannel::for_packet_link(links[3], 1).unwrap(),
     ];
-    let mk_host = |egress_link, next_origin_seq| HostState {
+    let mk_host = |egress_link, sent| HostState {
         egress_link,
         queue: VecDeque::new(),
         in_service: None,
@@ -601,8 +601,8 @@ fn u64_byte_overflow_from_zero_image() -> SimulationImage {
         roce_receivers: None,
         roce_selective: None,
         pfc: None,
-        next_origin_seq,
-        next_payload_seq: 0,
+        next_origin_seq: sent,
+        next_payload_seq: sent,
         sourced_packets: 0,
         departed_packets: 0,
         received_packets: 0,

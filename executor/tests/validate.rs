@@ -62,7 +62,7 @@ fn valid_image() -> SimulationImage {
                 roce_receivers: None,
                 roce_selective: None,
                 pfc: None,
-                next_payload_seq: 0,
+                next_payload_seq: 1,
                 next_origin_seq: 1,
                 sourced_packets: 0,
                 departed_packets: 0,
@@ -195,6 +195,7 @@ fn service_horizon_includes_stop_and_events_past_stop_on_every_backend() {
     arrival.key.origin_seq = 1;
     pair.initial_events.push(arrival);
     pair.host_states[0].next_origin_seq = 2;
+    pair.host_states[0].next_payload_seq = 2;
 
     // Each packet needs 2 + 6 ns. Both routes fit individually on both
     // sides of the boundary, even when the last arrival is past the stop.
@@ -1214,6 +1215,7 @@ fn channel_bounds_use_the_minimum_delay_across_packets_on_the_link() {
         ecn_marked: false,
         kind: days_executor::PacketKind::Data,
     });
+    image.host_states[0].next_payload_seq = 2;
 
     validate(&image, Backend::Scalar)
         .expect("the two-nanosecond bound must cover every packet on the link");
@@ -1308,6 +1310,7 @@ fn channel_bounds_use_only_packets_admitted_to_the_referenced_link() {
         payload: PayloadId(2),
     });
     image.host_states[1].next_origin_seq = 1;
+    image.host_states[1].next_payload_seq = 1;
 
     validate(&image, Backend::Scalar)
         .expect("the unrelated one-byte packet must not lower the 100-byte link bound");
@@ -1596,6 +1599,7 @@ fn wfq_service_precedes_its_first_waiter_even_with_a_later_maximum() {
         state.packet_finish_times.insert(payload, tag(finish));
     }
     state.finish_times[0] = tag(48);
+    image.host_states[0].next_payload_seq = 3;
     validate(&image, Backend::Scalar).unwrap();
 
     let SchedulerKind::WeightedFairQueue(state) = &mut image.switch_states[0].queues[0].scheduler
