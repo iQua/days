@@ -11,7 +11,11 @@ means every header check passed, whatever the body did.
 `Validated` records the two successful returns on the driver's node slice and
 the loader's event slice. `Headers` is what they establish, stated on D1c's
 projections. `Residual` names the conjuncts of `StaticImageWellFormed` that
-these two validators do not establish. -/
+these two validators and the link checks do not establish.
+
+`Tables` records the successful returns on the image's link table:
+`validate_link_ids` and `validate_links` run the extracted
+`validate.structure.link_ids` and `validate.structure.links`. -/
 
 namespace DispatchProof
 
@@ -35,6 +39,13 @@ structure Validated (d : Driver A X Y) (events : Slice Raw) : Type 1 where
   ids : validate.structure.node_ids d.nodes = ok (.Ok ())
   scan : Scanned d.nodes events
 
+/-- The shipped validators accepted the link table that the image decodes. -/
+structure Tables (d : Driver A X Y) (image : SimulationImage S) where
+  links : Slice RustTime.image.LinkDescriptor
+  linked : links.val.map TimeProof.link = image.links
+  ids : validate.structure.link_ids links = ok (.Ok ())
+  ends : validate.structure.links d.nodes links = ok (.Ok ())
+
 /-- What `Validated` establishes about the image. -/
 structure Headers (image : SimulationImage S) : Prop where
   nodes : UniqueNodeIds image
@@ -48,13 +59,10 @@ structure Headers (image : SimulationImage S) : Prop where
     is not listed: `Binding.slots` already carries it. -/
 structure Residual (image : SimulationImage S) : Prop where
   services : InitialCommittedServicesNodup image
-  links : UniqueLinkIds image
   routes : UniqueChannelRoutes image
   oracle : DescriptorOracleWellFormed image
   stores : InitialPacketStoresWellFormed image
   reserved : InitialOriginSequencesReserved image
-  rates : PositiveLinkRates image
-  endpoints : DeclaredLinkEndpoints image
   bounds : PositiveChannelBounds image
   channels : DeclaredChannelEndpoints image
   directed : ChannelsReferenceDirectedLinks image

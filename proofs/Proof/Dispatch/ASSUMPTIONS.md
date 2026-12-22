@@ -210,10 +210,15 @@ handler bodies remains open.
    `InitialKeysCanonical`) and all of `InitialEventsRoleCorrect` from
    successful returns of the extracted `validate::structure::node_ids`
    on the driver's node slice and `validate::structure::initial_events`
-   on the loader's event slice (`Validated`). `production_validated`,
+   on the loader's event slice (`Validated`). It derives three more
+   (`UniqueLinkIds`, `PositiveLinkRates`, `DeclaredLinkEndpoints`) from
+   successful returns of the extracted `validate::structure::link_ids`
+   and `validate::structure::links` on the slice that decodes to the
+   image's links (`Tables`). `production_validated`,
    `production_pinned_validated` and `accepted_validated` take
-   `Validated` in place of those premises. Two facts are reviewed
-   glue, not extracted: `validate_passes` calls `validate_node_ids` and
+   `Validated` and `Tables` in place of those premises. Two facts are
+   reviewed glue, not extracted: `validate_passes` calls
+   `validate_node_ids`, `validate_link_ids`, `validate_links` and
    `validate_events`, which return these helpers' refusals with `?`
    (`executor/src/validate.rs`); the CLI lowers through
    `compile_config_with_source` with `Backend::Scalar`

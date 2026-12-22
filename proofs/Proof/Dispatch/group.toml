@@ -223,6 +223,8 @@ results = [
   "DispatchProof.scan_loop_headers",
   "DispatchProof.Scanned.headers",
   "DispatchProof.headers",
+  "DispatchProof.link_ids_dense",
+  "DispatchProof.Tables.facts",
   "DispatchProof.admitted",
   "DispatchProof.prepare_validated",
   "DispatchProof.production_validated",
