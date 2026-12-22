@@ -46,6 +46,9 @@ pub(crate) const MECHANISM_ROCE_SELECTIVE: u64 = 256;
 /// The image uses per-packet spraying (R26). Selects the specialized spray device module so
 /// non-spray builds compile zero spray instructions, registers, or branches (decision 1097).
 pub(crate) const MECHANISM_SPRAY: u64 = 512;
+/// The image contains a Swift delay-based RoCE generator, receiver, packet or timer token (R28).
+/// Swift compiles into dedicated Metal/CUDA builds so the other modules stay unchanged.
+pub(crate) const MECHANISM_SWIFT: u64 = 1024;
 
 /// The round kernel reported by both device backends. The mechanisms kernel has
 /// separate builds for PFC and credit, which cannot occur in the same image.
@@ -99,10 +102,14 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
         if state.roce_selective.is_some() {
             flags |= MECHANISM_ROCE | MECHANISM_ROCE_SELECTIVE;
         }
+        if state.swift_receivers.is_some() {
+            flags |= MECHANISM_SWIFT;
+        }
         for generator in &state.generators {
             match generator.kind {
                 FlowGeneratorKind::Dcqcn(_) => flags |= MECHANISM_DCQCN,
                 FlowGeneratorKind::Roce(_) => flags |= MECHANISM_ROCE,
+                FlowGeneratorKind::Swift(_) => flags |= MECHANISM_SWIFT,
                 FlowGeneratorKind::Tcp(crate::TcpGenerator {
                     control: TcpCongestionControl::Dctcp(..),
                     ..
@@ -125,6 +132,12 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
             PacketKind::RoceSelectiveAck(_) | PacketKind::RoceSelectiveNack(_) => {
                 MECHANISM_ROCE | MECHANISM_ROCE_SELECTIVE
             }
+            PacketKind::SwiftData(_)
+            | PacketKind::SwiftAck(_)
+            | PacketKind::SwiftNack(_)
+            | PacketKind::SwiftResourceNack(_)
+            | PacketKind::SwiftPacingTimer
+            | PacketKind::SwiftDrainTimer => MECHANISM_SWIFT,
             // The host's stage table already sets `MECHANISM_STAGES` for a stage notification.
             PacketKind::StageNotify => 0,
             PacketKind::Data
@@ -152,6 +165,8 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
 pub(crate) const GENERATOR_KIND_DCQCN: u64 = 3;
 /// Generator kind of a RoCE queue pair.
 pub(crate) const GENERATOR_KIND_ROCE: u64 = 4;
+/// Generator kind of a Swift delay-based RoCE queue pair.
+pub(crate) const GENERATOR_KIND_SWIFT: u64 = 5;
 
 // Word layout shared by both device plans and kernels; `plan_check_word_indices_match_both_kernels`
 // pins each against `cuda_kernels.cu` and `metal_kernels.metal`.
@@ -181,6 +196,12 @@ const STAGE_NOTIFY_PACKET: u64 = 11;
 const CREDIT_RETURN_PACKET: u64 = 12;
 const ROCE_SELECTIVE_ACK_PACKET: u64 = 13;
 const ROCE_SELECTIVE_NACK_PACKET: u64 = 14;
+const SWIFT_DATA_PACKET: u64 = 15;
+const SWIFT_ACK_PACKET: u64 = 16;
+const SWIFT_NACK_PACKET: u64 = 17;
+const SWIFT_RESOURCE_NACK_PACKET: u64 = 18;
+const SWIFT_PACING_TIMER_PACKET: u64 = 19;
+const SWIFT_DRAIN_TIMER_PACKET: u64 = 20;
 
 /// The planes of one uploaded device plan that the plain-kernel check reads, in the word layout
 /// both device backends share (`cuda_kernels.cu` and `metal_kernels.metal`). Each backend fills it
@@ -242,6 +263,10 @@ pub(crate) enum PlainKernelRefusal {
     RoceGenerator { flow: u64, owner: u64 },
     /// A flow's receiver row carries the RoCE queue-pair receiver marker.
     RoceReceiver { flow: u64, target: u64 },
+    /// A valid generator row is a Swift delay-based RoCE queue pair.
+    SwiftGenerator { flow: u64, owner: u64 },
+    /// A flow's receiver row carries the Swift receiver marker.
+    SwiftReceiver { flow: u64, target: u64 },
     /// A meta or row index points outside its plane, so the plan cannot be checked.
     MalformedPlan,
     /// A live packet requires a transition omitted from the plain kernel.
@@ -273,10 +298,12 @@ impl PlainKernelRefusal {
             | Self::MalformedPlan => None,
             Self::DctcpGenerator { owner, .. }
             | Self::DcqcnGenerator { owner, .. }
-            | Self::RoceGenerator { owner, .. } => Some(crate::NodeId(owner)),
+            | Self::RoceGenerator { owner, .. }
+            | Self::SwiftGenerator { owner, .. } => Some(crate::NodeId(owner)),
             Self::DctcpReceiver { target, .. }
             | Self::DcqcnReceiver { target, .. }
-            | Self::RoceReceiver { target, .. } => Some(crate::NodeId(target)),
+            | Self::RoceReceiver { target, .. }
+            | Self::SwiftReceiver { target, .. } => Some(crate::NodeId(target)),
             Self::MechanismPacket { lp, .. } => lp.map(crate::NodeId),
         }
     }
@@ -354,6 +381,12 @@ fn scan_uploaded_plan(plan: &UploadedPlan<'_>) -> Result<Option<PlainKernelRefus
                 owner: row[G_OWNER],
             }));
         }
+        if row[G_VALID] != 0 && row[G_KIND] == GENERATOR_KIND_SWIFT {
+            return Ok(Some(PlainKernelRefusal::SwiftGenerator {
+                flow: flow as u64,
+                owner: row[G_OWNER],
+            }));
+        }
     }
     if plan.receiver_offset != PLAN_NONE {
         for flow in 0..plan.flow_count {
@@ -363,6 +396,7 @@ fn scan_uploaded_plan(plan: &UploadedPlan<'_>) -> Result<Option<PlainKernelRefus
             )?;
             let marker = words(plan.tcp_state, row as usize, 1)?[0];
             // Distinguish known markers before conservatively refusing any other marker >= 2.
+            // RoCE (4), DCTCP (5) and Swift (6) lie inside `marker >= 2` and are named apart.
             if marker == DCTCP_RECEIVER_MARKER {
                 return Ok(Some(PlainKernelRefusal::DctcpReceiver {
                     flow: flow as u64,
@@ -371,6 +405,12 @@ fn scan_uploaded_plan(plan: &UploadedPlan<'_>) -> Result<Option<PlainKernelRefus
             }
             if marker == ROCE_RECEIVER_MARKER || marker == ROCE_SELECTIVE_RECEIVER_MARKER {
                 return Ok(Some(PlainKernelRefusal::RoceReceiver {
+                    flow: flow as u64,
+                    target: flow_word(plan, flow, 1)?,
+                }));
+            }
+            if marker == SWIFT_RECEIVER_MARKER {
+                return Ok(Some(PlainKernelRefusal::SwiftReceiver {
                     flow: flow as u64,
                     target: flow_word(plan, flow, 1)?,
                 }));
@@ -398,6 +438,12 @@ fn scan_uploaded_plan(plan: &UploadedPlan<'_>) -> Result<Option<PlainKernelRefus
                 | CREDIT_RETURN_PACKET
                 | ROCE_SELECTIVE_ACK_PACKET
                 | ROCE_SELECTIVE_NACK_PACKET
+                | SWIFT_DATA_PACKET
+                | SWIFT_ACK_PACKET
+                | SWIFT_NACK_PACKET
+                | SWIFT_RESOURCE_NACK_PACKET
+                | SWIFT_PACING_TIMER_PACKET
+                | SWIFT_DRAIN_TIMER_PACKET
         )
         .then_some(PlainKernelRefusal::MechanismPacket { arena, lp, kind })
     };
@@ -1311,24 +1357,532 @@ pub(crate) fn decode_roce_receiver_rows<'a>(
     Ok(())
 }
 
-/// Collects each queue pair's stable pacing token for readback. A parked or finished pair
-/// may have no live event carrying the token, but Scalar keeps it resident for the pair's
+/// Collects each queue pair's stable pacing and drain tokens for readback. A parked or finished
+/// pair may have no live event carrying the token, but Scalar keeps it resident for the pair's
 /// lifetime. Both device backends pin these descriptors in the restored packet set.
 pub(crate) fn queue_pair_tokens(
     image: &SimulationImage,
     initial_by_payload: &std::collections::BTreeMap<crate::PayloadId, crate::PacketDescriptor>,
 ) -> Vec<crate::PacketDescriptor> {
-    image
+    let mut tokens: Vec<crate::PacketDescriptor> = image
         .host_states
         .iter()
         .flat_map(|state| &state.generators)
         .filter_map(|generator| match generator.kind {
-            FlowGeneratorKind::Roce(roce) => Some(roce),
+            FlowGeneratorKind::Roce(roce) => Some(roce.pacing_timer_payload),
+            FlowGeneratorKind::Swift(swift) => Some(swift.pacing_timer_payload),
             _ => None,
         })
-        .map(|roce| roce.pacing_timer_payload)
         .filter_map(|payload| initial_by_payload.get(&payload).copied())
-        .collect()
+        .collect();
+    tokens.extend(
+        image
+            .host_states
+            .iter()
+            .filter_map(|state| state.swift_receivers.as_deref())
+            .flat_map(|swift| swift.receivers.iter())
+            .filter_map(|receiver| {
+                initial_by_payload
+                    .get(&receiver.drain_timer_payload)
+                    .copied()
+            }),
+    );
+    tokens
+}
+
+// Swift delay-based RoCE generator row layout (`G_KIND == GENERATOR_KIND_SWIFT`).
+// Words `0..=11` follow the common generator prefix (`G_PAYLOAD` holds `pacing_timer_payload`).
+// Words `12..=36` hold Swift configuration, state and the `tcp_state` offset of the 130-word
+// flow-scaling table (`PLAN_NONE` when `flow_scale_ns == 0`). Words `37..=42` stay zero.
+pub(crate) const G_SWIFT_MTU: usize = 12;
+pub(crate) const G_SWIFT_TOTAL: usize = 13;
+pub(crate) const G_SWIFT_NEXT_PSN: usize = 14;
+pub(crate) const G_SWIFT_SND_UNA: usize = 15;
+pub(crate) const G_SWIFT_RTO: usize = 16;
+pub(crate) const G_SWIFT_MIN_RTO: usize = 17;
+pub(crate) const G_SWIFT_RTO_DEADLINE: usize = 18;
+pub(crate) const G_SWIFT_BASE_TARGET: usize = 19;
+pub(crate) const G_SWIFT_HOP_NS: usize = 20;
+pub(crate) const G_SWIFT_FLOW_SCALE: usize = 21;
+pub(crate) const G_SWIFT_SRTT: usize = 22;
+pub(crate) const G_SWIFT_SDELAY: usize = 23;
+pub(crate) const G_SWIFT_FCWND: usize = 24;
+pub(crate) const G_SWIFT_NCWND: usize = 25;
+pub(crate) const G_SWIFT_FABRIC_MARKER: usize = 26;
+pub(crate) const G_SWIFT_NIC_MARKER: usize = 27;
+pub(crate) const G_SWIFT_IPG: usize = 28;
+pub(crate) const G_SWIFT_LAST_SEND: usize = 29;
+pub(crate) const G_SWIFT_MIN_CWND: usize = 30;
+pub(crate) const G_SWIFT_MAX_CWND: usize = 31;
+pub(crate) const G_SWIFT_AI_BETA: usize = 32;
+pub(crate) const G_SWIFT_MAXCUT_EMA: usize = 33;
+pub(crate) const G_SWIFT_HOPS_TARGET: usize = 34;
+pub(crate) const G_SWIFT_STATE: usize = 35;
+pub(crate) const G_SWIFT_SCALE_OFFSET: usize = 36;
+
+pub(crate) const SWIFT_STATE_NIC_DECREASE_BIT: u64 = 1 << 32;
+pub(crate) const SWIFT_STATE_HAS_SAMPLE_BIT: u64 = 1 << 33;
+pub(crate) const SWIFT_STATE_HAS_SENT_BIT: u64 = 1 << 34;
+pub(crate) const SWIFT_STATE_IN_RETRANSMIT_BIT: u64 = 1 << 35;
+pub(crate) const SWIFT_STATE_PACER_ARMED_BIT: u64 = 1 << 36;
+pub(crate) const SWIFT_STATE_PAUSE_PARKED_BIT: u64 = 1 << 37;
+
+/// Swift receiver marker in the 7-word per-flow receiver row. Word 1 holds the absolute
+/// `tcp_state` offset of the Swift receiver record. Words `2..=6` stay zero.
+pub(crate) const SWIFT_RECEIVER_MARKER: u64 = 7;
+/// Fixed header words per Swift receiver record before its `2 * rx_packets` FIFO ring words.
+pub(crate) const SWIFT_RECEIVER_HEADER_WORDS: usize =
+    crate::device_sizing::SWIFT_RECEIVER_HEADER_WORDS;
+pub(crate) const SW_TOTAL: usize = 0;
+pub(crate) const SW_MTU: usize = 1;
+pub(crate) const SW_ACK_EVERY: usize = 2;
+pub(crate) const SW_ACK_SIZE: usize = 3;
+pub(crate) const SW_NACK_INTERVAL: usize = 4;
+pub(crate) const SW_DRAIN_PAYLOAD: usize = 5;
+pub(crate) const SW_RX_PACKETS: usize = 6;
+pub(crate) const SW_RX_BYTES: usize = 7;
+pub(crate) const SW_RX_SERVICE_BPS: usize = 8;
+pub(crate) const SW_CONFIG_PACKED: usize = 9;
+pub(crate) const SW_EXPECTED: usize = 10;
+pub(crate) const SW_SINCE_ACK: usize = 11;
+pub(crate) const SW_NACK_PSN: usize = 12;
+pub(crate) const SW_NACK_TIME: usize = 13;
+pub(crate) const SW_USED_PACKETS: usize = 14;
+pub(crate) const SW_USED_BYTES: usize = 15;
+pub(crate) const SW_EMA_PACKETS: usize = 16;
+pub(crate) const SW_EMA_BYTES_LO: usize = 17;
+pub(crate) const SW_EMA_BYTES_HI: usize = 18;
+pub(crate) const SW_LAST_FINISH: usize = 19;
+pub(crate) const SW_RING_STATE: usize = 20;
+pub(crate) const SW_FLAGS: usize = 21;
+pub(crate) const SW_FLAG_LAST_NACK: u64 = 1;
+pub(crate) const SW_FLAG_DRAIN_ARMED: u64 = 2;
+
+/// Packs `SwiftDataHeader` flags (`retransmission`, `departed`) into packet metadata word 2.
+#[inline(always)]
+pub(crate) const fn swift_data_flags_word(header: crate::SwiftDataHeader) -> u64 {
+    (header.retransmission as u64) | ((header.departed as u64) << 1)
+}
+
+/// Decodes a `SwiftDataHeader` from packet metadata words, rejecting reserved flag bits.
+#[inline(always)]
+pub(crate) const fn swift_data_header_of_words(metadata: &[u64]) -> Option<crate::SwiftDataHeader> {
+    if metadata[2] >> 2 != 0 {
+        return None;
+    }
+    Some(crate::SwiftDataHeader {
+        psn: metadata[0],
+        t1_ns: metadata[1],
+        retransmission: metadata[2] & 1 != 0,
+        departed: (metadata[2] >> 1) & 1 != 0,
+    })
+}
+
+/// Decodes a `SwiftAckHeader` from packet metadata words, rejecting invalid reserved meta bits.
+#[inline(always)]
+pub(crate) const fn swift_ack_header_of_words(metadata: &[u64]) -> Option<crate::SwiftAckHeader> {
+    if !crate::swift::ack_meta_valid(metadata[2]) {
+        return None;
+    }
+    Some(crate::SwiftAckHeader {
+        acknowledgment: metadata[0],
+        t1_ns: metadata[1],
+        meta: metadata[2],
+    })
+}
+
+/// Whether a packet descriptor carries a wire-stamped Swift header (`departed == true`).
+#[inline(always)]
+const fn swift_packet_is_stamped(kind: &PacketKind) -> bool {
+    match kind {
+        PacketKind::SwiftData(header) => header.departed,
+        PacketKind::SwiftAck(header)
+        | PacketKind::SwiftNack(header)
+        | PacketKind::SwiftResourceNack(header) => crate::swift::ack_meta_departed(header.meta),
+        _ => false,
+    }
+}
+
+/// Merges an incoming Full-mode observed packet into the per-payload entry: ORs ECN marking and
+/// promotes an unstamped Swift packet to its wire-stamped `TxReady` descriptor.
+#[inline(always)]
+pub(crate) fn merge_observed_packet(
+    existing: &mut crate::PacketDescriptor,
+    incoming: crate::PacketDescriptor,
+) {
+    existing.ecn_marked |= incoming.ecn_marked;
+    if swift_packet_is_stamped(&incoming.kind) && !swift_packet_is_stamped(&existing.kind) {
+        existing.kind = incoming.kind;
+    }
+}
+
+/// Writes one Swift generator's kind word and kind-specific words into its 43-word row.
+pub(crate) fn encode_swift_generator(
+    swift: &crate::SwiftGenerator,
+    scale_table_offset: u64,
+    row: &mut [u64],
+) {
+    let bit = |flag: bool, mask: u64| if flag { mask } else { 0 };
+    row[11] = GENERATOR_KIND_SWIFT;
+    row[G_SWIFT_MTU] = swift.mtu_bytes;
+    row[G_SWIFT_TOTAL] = swift.total_bytes;
+    row[G_SWIFT_NEXT_PSN] = swift.next_psn;
+    row[G_SWIFT_SND_UNA] = swift.snd_una;
+    row[G_SWIFT_RTO] = swift.rto_ns;
+    row[G_SWIFT_MIN_RTO] = swift.min_rto_ns;
+    row[G_SWIFT_RTO_DEADLINE] = swift.rto_deadline_ns;
+    row[G_SWIFT_BASE_TARGET] = swift.base_target_ns;
+    row[G_SWIFT_HOP_NS] = swift.hop_ns;
+    row[G_SWIFT_FLOW_SCALE] = swift.flow_scale_ns;
+    row[G_SWIFT_SRTT] = swift.smoothed_rtt_ns;
+    row[G_SWIFT_SDELAY] = swift.smoothed_delay_ns;
+    row[G_SWIFT_FCWND] = swift.fcwnd_q16;
+    row[G_SWIFT_NCWND] = swift.ncwnd_q16;
+    row[G_SWIFT_FABRIC_MARKER] = swift.fabric_marker_ns;
+    row[G_SWIFT_NIC_MARKER] = swift.nic_marker_ns;
+    row[G_SWIFT_IPG] = swift.inter_packet_gap_ns;
+    row[G_SWIFT_LAST_SEND] = swift.last_send_ns;
+    row[G_SWIFT_MIN_CWND] = swift.min_cwnd_q16;
+    row[G_SWIFT_MAX_CWND] = swift.max_cwnd_packets;
+    row[G_SWIFT_AI_BETA] = u64::from(swift.ai_q16) | (u64::from(swift.beta_q16) << 32);
+    row[G_SWIFT_MAXCUT_EMA] = u64::from(swift.max_cut_q16) | (u64::from(swift.ema_q16) << 32);
+    row[G_SWIFT_HOPS_TARGET] = u64::from(swift.forward_hops) | (u64::from(swift.rx_target) << 32);
+    row[G_SWIFT_STATE] = u64::from(swift.retransmit_count)
+        | bit(
+            swift.ncwnd_direction == crate::swift::SWIFT_NIC_DECREASE,
+            SWIFT_STATE_NIC_DECREASE_BIT,
+        )
+        | bit(swift.has_sample, SWIFT_STATE_HAS_SAMPLE_BIT)
+        | bit(swift.has_sent, SWIFT_STATE_HAS_SENT_BIT)
+        | bit(swift.in_retransmit, SWIFT_STATE_IN_RETRANSMIT_BIT)
+        | bit(swift.pacer_armed, SWIFT_STATE_PACER_ARMED_BIT)
+        | bit(swift.pause_parked, SWIFT_STATE_PAUSE_PARKED_BIT);
+    row[G_SWIFT_SCALE_OFFSET] = scale_table_offset;
+    row[37..43].fill(0);
+}
+
+/// Restores the mutable words of one Swift generator row after verifying immutable configuration.
+pub(crate) fn decode_swift_generator(
+    row: &[u64],
+    swift: &mut crate::SwiftGenerator,
+) -> Result<(), &'static str> {
+    let mut expected = [0_u64; 43];
+    encode_swift_generator(swift, row[G_SWIFT_SCALE_OFFSET], &mut expected);
+    let immutable = [
+        G_SWIFT_MTU,
+        G_SWIFT_TOTAL,
+        G_SWIFT_MIN_RTO,
+        G_SWIFT_BASE_TARGET,
+        G_SWIFT_HOP_NS,
+        G_SWIFT_FLOW_SCALE,
+        G_SWIFT_MIN_CWND,
+        G_SWIFT_MAX_CWND,
+        G_SWIFT_AI_BETA,
+        G_SWIFT_MAXCUT_EMA,
+        G_SWIFT_HOPS_TARGET,
+    ];
+    if row[11] != GENERATOR_KIND_SWIFT
+        || row[6] != swift.pacing_timer_payload.0
+        || immutable.iter().any(|&word| row[word] != expected[word])
+        || row[37..43].iter().any(|&word| word != 0)
+    {
+        return Err("Swift generator row changed immutable configuration");
+    }
+    let state = row[G_SWIFT_STATE];
+    if state >> 38 != 0 {
+        return Err("Swift generator row carries unknown state bits");
+    }
+    swift.next_psn = row[G_SWIFT_NEXT_PSN];
+    swift.snd_una = row[G_SWIFT_SND_UNA];
+    swift.rto_ns = row[G_SWIFT_RTO];
+    swift.rto_deadline_ns = row[G_SWIFT_RTO_DEADLINE];
+    swift.smoothed_rtt_ns = row[G_SWIFT_SRTT];
+    swift.smoothed_delay_ns = row[G_SWIFT_SDELAY];
+    swift.fcwnd_q16 = row[G_SWIFT_FCWND];
+    swift.ncwnd_q16 = row[G_SWIFT_NCWND];
+    swift.fabric_marker_ns = row[G_SWIFT_FABRIC_MARKER];
+    swift.nic_marker_ns = row[G_SWIFT_NIC_MARKER];
+    swift.inter_packet_gap_ns = row[G_SWIFT_IPG];
+    swift.last_send_ns = row[G_SWIFT_LAST_SEND];
+    swift.retransmit_count = state as u32;
+    swift.ncwnd_direction = if state & SWIFT_STATE_NIC_DECREASE_BIT != 0 {
+        crate::swift::SWIFT_NIC_DECREASE
+    } else {
+        crate::swift::SWIFT_NIC_INCREASE
+    };
+    swift.has_sample = state & SWIFT_STATE_HAS_SAMPLE_BIT != 0;
+    swift.has_sent = state & SWIFT_STATE_HAS_SENT_BIT != 0;
+    swift.in_retransmit = state & SWIFT_STATE_IN_RETRANSMIT_BIT != 0;
+    swift.pacer_armed = state & SWIFT_STATE_PACER_ARMED_BIT != 0;
+    swift.pause_parked = state & SWIFT_STATE_PAUSE_PARKED_BIT != 0;
+    Ok(())
+}
+
+/// The 7-word receiver row of a Swift receiver whose record starts at `record_offset`.
+pub(crate) fn swift_receiver_row(record_offset: usize, row: &mut [u64]) {
+    row.fill(0);
+    row[0] = SWIFT_RECEIVER_MARKER;
+    row[1] = record_offset as u64;
+}
+
+/// Exact word length of one Swift receiver record (header plus bounded FIFO ring).
+#[inline(always)]
+pub(crate) fn swift_receiver_record_words(receiver: &crate::SwiftReceiverState) -> usize {
+    SWIFT_RECEIVER_HEADER_WORDS + receiver.ring.len() * 2
+}
+
+/// Writes one Swift receiver and its bounded FIFO ring into `record`.
+pub(crate) fn encode_swift_receiver(receiver: &crate::SwiftReceiverState, record: &mut [u64]) {
+    record[SW_TOTAL] = receiver.total_bytes;
+    record[SW_MTU] = receiver.mtu_bytes;
+    record[SW_ACK_EVERY] = receiver.ack_every_packets;
+    record[SW_ACK_SIZE] = receiver.ack_size_bytes;
+    record[SW_NACK_INTERVAL] = receiver.nack_interval_ns;
+    record[SW_DRAIN_PAYLOAD] = receiver.drain_timer_payload.0;
+    record[SW_RX_PACKETS] = receiver.rx_packets;
+    record[SW_RX_BYTES] = receiver.rx_bytes;
+    record[SW_RX_SERVICE_BPS] = receiver.rx_service_bps;
+    record[SW_CONFIG_PACKED] =
+        u64::from(receiver.ema_q16) | (u64::from(receiver.duplicate_ack) << 32);
+    record[SW_EXPECTED] = receiver.expected_psn;
+    record[SW_SINCE_ACK] = receiver.packets_since_ack;
+    record[SW_NACK_PSN] = receiver.last_nack.map_or(0, |mark| mark.expected_psn);
+    record[SW_NACK_TIME] = receiver.last_nack.map_or(0, |mark| mark.time_ns);
+    record[SW_USED_PACKETS] = receiver.used_packets;
+    record[SW_USED_BYTES] = receiver.used_bytes;
+    record[SW_EMA_PACKETS] = receiver.ema_packets_q16;
+    record[SW_EMA_BYTES_LO] = receiver.ema_bytes_q16 as u64;
+    record[SW_EMA_BYTES_HI] = (receiver.ema_bytes_q16 >> 64) as u64;
+    record[SW_LAST_FINISH] = receiver.last_finish_ns;
+    record[SW_RING_STATE] = u64::from(receiver.ring_head) | (u64::from(receiver.ring_len) << 32);
+    record[SW_FLAGS] = if receiver.last_nack.is_some() {
+        SW_FLAG_LAST_NACK
+    } else {
+        0
+    } | if receiver.drain_armed {
+        SW_FLAG_DRAIN_ARMED
+    } else {
+        0
+    };
+    for (index, entry) in receiver.ring.iter().enumerate() {
+        let base = SWIFT_RECEIVER_HEADER_WORDS + index * 2;
+        record[base] = entry.finish_ns;
+        record[base + 1] = entry.bytes;
+    }
+}
+
+/// Restores one Swift receiver and its FIFO ring from `record`, verifying immutable configuration.
+pub(crate) fn decode_swift_receiver(
+    record: &[u64],
+    receiver: &mut crate::SwiftReceiverState,
+) -> Result<(), &'static str> {
+    let expected_len = swift_receiver_record_words(receiver);
+    if record.len() < expected_len {
+        return Err("Swift receiver record is truncated");
+    }
+    let config_packed = u64::from(receiver.ema_q16) | (u64::from(receiver.duplicate_ack) << 32);
+    if record[SW_TOTAL] != receiver.total_bytes
+        || record[SW_MTU] != receiver.mtu_bytes
+        || record[SW_ACK_EVERY] != receiver.ack_every_packets
+        || record[SW_ACK_SIZE] != receiver.ack_size_bytes
+        || record[SW_NACK_INTERVAL] != receiver.nack_interval_ns
+        || record[SW_DRAIN_PAYLOAD] != receiver.drain_timer_payload.0
+        || record[SW_RX_PACKETS] != receiver.rx_packets
+        || record[SW_RX_BYTES] != receiver.rx_bytes
+        || record[SW_RX_SERVICE_BPS] != receiver.rx_service_bps
+        || record[SW_CONFIG_PACKED] != config_packed
+    {
+        return Err("Swift receiver record changed immutable configuration");
+    }
+    let flags = record[SW_FLAGS];
+    if flags & !(SW_FLAG_LAST_NACK | SW_FLAG_DRAIN_ARMED) != 0 {
+        return Err("Swift receiver record carries unknown flags");
+    }
+    receiver.expected_psn = record[SW_EXPECTED];
+    receiver.packets_since_ack = record[SW_SINCE_ACK];
+    receiver.last_nack = (flags & SW_FLAG_LAST_NACK != 0).then_some(crate::RoceNackMark {
+        expected_psn: record[SW_NACK_PSN],
+        time_ns: record[SW_NACK_TIME],
+    });
+    receiver.used_packets = record[SW_USED_PACKETS];
+    receiver.used_bytes = record[SW_USED_BYTES];
+    receiver.ema_packets_q16 = record[SW_EMA_PACKETS];
+    receiver.ema_bytes_q16 =
+        u128::from(record[SW_EMA_BYTES_LO]) | (u128::from(record[SW_EMA_BYTES_HI]) << 64);
+    receiver.last_finish_ns = record[SW_LAST_FINISH];
+    let ring_state = record[SW_RING_STATE];
+    receiver.ring_head = ring_state as u32;
+    receiver.ring_len = (ring_state >> 32) as u32;
+    receiver.drain_armed = flags & SW_FLAG_DRAIN_ARMED != 0;
+    for (index, entry) in receiver.ring.iter_mut().enumerate() {
+        let base = SWIFT_RECEIVER_HEADER_WORDS + index * 2;
+        entry.finish_ns = record[base];
+        entry.bytes = record[base + 1];
+    }
+    Ok(())
+}
+
+/// Layout of the Swift receiver and scaling-table region appended at the tail of `tcp_state`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct SwiftRegionLayout {
+    pub(crate) offset: usize,
+    pub(crate) receiver_words: usize,
+    pub(crate) total_words: usize,
+}
+
+/// Appends Swift receiver records and deduplicated 130-word flow-scaling tables to `tcp_state`,
+/// updating each receiver's 7-word row at `receiver_offset` and recording each sender's table
+/// offset in `scale_offsets` (indexed by flow id, or `PLAN_NONE` when `flow_scale_ns == 0`).
+pub(crate) fn append_swift_region_filtered<'a>(
+    receivers: impl Iterator<Item = (&'a crate::SwiftReceiverState, usize)>,
+    generators: impl Iterator<Item = (usize, &'a crate::SwiftGenerator)>,
+    receiver_offset: usize,
+    tcp_state: &mut Vec<u64>,
+    scale_offsets: &mut std::collections::BTreeMap<usize, u64>,
+) -> Option<SwiftRegionLayout> {
+    let start = tcp_state.len();
+    for (receiver, local_flow_row) in receivers {
+        let record_offset = tcp_state.len();
+        let len = swift_receiver_record_words(receiver);
+        tcp_state.resize(record_offset + len, 0);
+        encode_swift_receiver(receiver, &mut tcp_state[record_offset..record_offset + len]);
+        let row = receiver_offset + local_flow_row * PLAN_TCP_RECEIVER_WORDS;
+        swift_receiver_row(
+            record_offset,
+            &mut tcp_state[row..row + PLAN_TCP_RECEIVER_WORDS],
+        );
+    }
+    let receiver_words = tcp_state.len() - start;
+    let mut dedup = std::collections::BTreeMap::<(u64, u64, u64), u64>::new();
+    for (flow_index, swift) in generators {
+        if swift.flow_scale_ns == 0 {
+            scale_offsets.insert(flow_index, PLAN_NONE);
+            continue;
+        }
+        let key = (
+            swift.min_cwnd_q16,
+            swift.max_cwnd_packets * crate::swift::SWIFT_Q16,
+            swift.flow_scale_ns,
+        );
+        let offset = *dedup.entry(key).or_insert_with(|| {
+            let table_offset = tcp_state.len() as u64;
+            let table = crate::swift::build_scale_table(key.0, key.1, key.2);
+            tcp_state.extend_from_slice(&table.entries);
+            table_offset
+        });
+        scale_offsets.insert(flow_index, offset);
+    }
+    let total_words = tcp_state.len() - start;
+    if total_words == 0 {
+        None
+    } else {
+        Some(SwiftRegionLayout {
+            offset: start,
+            receiver_words,
+            total_words,
+        })
+    }
+}
+
+/// Appends the full-image Swift region (all receivers and deduplicated scale tables).
+pub(crate) fn append_swift_region(
+    image: &SimulationImage,
+    receiver_offset: usize,
+    tcp_state: &mut Vec<u64>,
+    scale_offsets: &mut std::collections::BTreeMap<usize, u64>,
+) -> Option<SwiftRegionLayout> {
+    let receivers = image
+        .host_states
+        .iter()
+        .filter_map(|state| state.swift_receivers.as_deref())
+        .flat_map(|swift| swift.receivers.iter())
+        .map(|receiver| (receiver, receiver.flow.0 as usize));
+    let generators = image
+        .host_states
+        .iter()
+        .flat_map(|state| &state.generators)
+        .filter_map(|generator| match &generator.kind {
+            FlowGeneratorKind::Swift(swift) => Some((generator.flow.0 as usize, swift)),
+            _ => None,
+        });
+    append_swift_region_filtered(
+        receivers,
+        generators,
+        receiver_offset,
+        tcp_state,
+        scale_offsets,
+    )
+}
+
+/// Restores every Swift receiver from the Swift region's receiver prefix in host order.
+pub(crate) fn decode_swift_receivers(
+    region: &[u64],
+    host_states: &mut [crate::HostState],
+) -> Result<(), &'static str> {
+    let receivers = host_states
+        .iter_mut()
+        .filter_map(|state| state.swift_receivers.as_deref_mut())
+        .flat_map(|swift| swift.receivers.iter_mut());
+    decode_swift_receiver_rows(region, receivers)
+}
+
+/// Restores Swift receivers in the same host order the plan used to encode them.
+pub(crate) fn decode_swift_receiver_rows<'a>(
+    region: &[u64],
+    receivers: impl Iterator<Item = &'a mut crate::SwiftReceiverState>,
+) -> Result<(), &'static str> {
+    let mut cursor = 0;
+    for receiver in receivers {
+        let len = swift_receiver_record_words(receiver);
+        let words = region
+            .get(cursor..cursor + len)
+            .ok_or("Swift region is shorter than its receivers")?;
+        decode_swift_receiver(words, receiver)?;
+        cursor += len;
+    }
+    Ok(())
+}
+
+/// Conservative bound on execution transitions for one Swift flow (round and dispatch bounds only).
+pub(crate) fn swift_transition_bound(
+    image: &SimulationImage,
+    generator: &crate::FlowGeneratorState,
+    swift: crate::SwiftGenerator,
+) -> usize {
+    let stop = image.stop_time_ns;
+    let flow = image.flows.get(generator.flow.0 as usize);
+    let first_link_ser = flow
+        .and_then(|flow| flow.route.first().copied())
+        .and_then(|link_id| image.links.get(link_id.0 as usize))
+        .and_then(|link| {
+            crate::serialization_time_ns(
+                swift.mtu_bytes.min(swift.total_bytes).max(1),
+                link.rate_bps,
+            )
+            .ok()
+        })
+        .unwrap_or(1)
+        .max(1);
+    let span = u128::from(stop.saturating_sub(generator.next_emission.departure_time_ns)) + 1;
+    let line_packets = span.div_ceil(u128::from(first_link_ser)).saturating_add(16);
+    let total_packets = u128::from(swift.total_bytes.div_ceil(swift.mtu_bytes.max(1)));
+    let max_packets = line_packets.min(total_packets.saturating_mul(8).saturating_add(64));
+    let timeouts = if swift.min_rto_ns > 0 {
+        crate::validate::ticks_from(0, stop, swift.min_rto_ns)
+    } else {
+        0
+    };
+    let hops = flow.map_or(0, |flow| {
+        flow.route.len().max(flow.reverse_route.len()) as u64
+    });
+    // Each data packet can elicit 1 feedback packet, 1 pacing tick, 1 drain tick, and 3*hops per leg.
+    let per_packet = 4_u128.saturating_add(u128::from(hops).saturating_mul(6));
+    usize::try_from(
+        max_packets
+            .saturating_mul(per_packet)
+            .saturating_add(timeouts),
+    )
+    .unwrap_or(usize::MAX)
 }
 
 /// Recomputes parked pairs from the restored pause or credit state and the decoded generators.
@@ -1488,10 +2042,11 @@ mod tests {
             tx_ready_pending: false,
             generators,
             stages: Vec::new(),
-            tcp_receivers: Vec::new(),
+            tcp_receivers: crate::TcpReceivers::new(),
             dcqcn_receivers: None,
             roce_receivers: None,
             roce_selective: None,
+            swift_receivers: None,
             pfc: None,
             next_origin_seq: 0,
             next_payload_seq: 0,
@@ -2249,7 +2804,7 @@ mod tests {
 
     #[test]
     fn a_dcqcn_receiver_marker_refuses_the_plain_kernel_only_with_a_receiver_region() {
-        for marker in [DCQCN_RECEIVER_NO_CNP, DCQCN_RECEIVER_LAST_CNP, 7] {
+        for marker in [DCQCN_RECEIVER_NO_CNP, DCQCN_RECEIVER_LAST_CNP, 8] {
             let mut plan = PlanFixture::clean();
             plan.tcp_state[7] = marker;
             let refusal = plan.refusal();
@@ -2511,6 +3066,79 @@ mod tests {
                 ("uint RR_NACK_TIME", RR_NACK_TIME),
                 ("uint RR_FLAGS", RR_FLAGS),
                 ("ulong RR_FLAG_LAST_NACK", RR_FLAG_LAST_NACK as usize),
+                ("ulong SWIFT_DATA_PACKET", SWIFT_DATA_PACKET as usize),
+                ("ulong SWIFT_ACK_PACKET", SWIFT_ACK_PACKET as usize),
+                ("ulong SWIFT_NACK_PACKET", SWIFT_NACK_PACKET as usize),
+                (
+                    "ulong SWIFT_RESOURCE_NACK_PACKET",
+                    SWIFT_RESOURCE_NACK_PACKET as usize,
+                ),
+                (
+                    "ulong SWIFT_PACING_TIMER_PACKET",
+                    SWIFT_PACING_TIMER_PACKET as usize,
+                ),
+                (
+                    "ulong SWIFT_DRAIN_TIMER_PACKET",
+                    SWIFT_DRAIN_TIMER_PACKET as usize,
+                ),
+                ("ulong GENERATOR_KIND_SWIFT", GENERATOR_KIND_SWIFT as usize),
+                (
+                    "ulong SWIFT_RECEIVER_MARKER",
+                    SWIFT_RECEIVER_MARKER as usize,
+                ),
+                (
+                    "uint SWIFT_RECEIVER_HEADER_WORDS",
+                    SWIFT_RECEIVER_HEADER_WORDS,
+                ),
+                ("uint G_SWIFT_MTU", G_SWIFT_MTU),
+                ("uint G_SWIFT_TOTAL", G_SWIFT_TOTAL),
+                ("uint G_SWIFT_NEXT_PSN", G_SWIFT_NEXT_PSN),
+                ("uint G_SWIFT_SND_UNA", G_SWIFT_SND_UNA),
+                ("uint G_SWIFT_RTO", G_SWIFT_RTO),
+                ("uint G_SWIFT_MIN_RTO", G_SWIFT_MIN_RTO),
+                ("uint G_SWIFT_RTO_DEADLINE", G_SWIFT_RTO_DEADLINE),
+                ("uint G_SWIFT_BASE_TARGET", G_SWIFT_BASE_TARGET),
+                ("uint G_SWIFT_HOP_NS", G_SWIFT_HOP_NS),
+                ("uint G_SWIFT_FLOW_SCALE", G_SWIFT_FLOW_SCALE),
+                ("uint G_SWIFT_SRTT", G_SWIFT_SRTT),
+                ("uint G_SWIFT_SDELAY", G_SWIFT_SDELAY),
+                ("uint G_SWIFT_FCWND", G_SWIFT_FCWND),
+                ("uint G_SWIFT_NCWND", G_SWIFT_NCWND),
+                ("uint G_SWIFT_FABRIC_MARKER", G_SWIFT_FABRIC_MARKER),
+                ("uint G_SWIFT_NIC_MARKER", G_SWIFT_NIC_MARKER),
+                ("uint G_SWIFT_IPG", G_SWIFT_IPG),
+                ("uint G_SWIFT_LAST_SEND", G_SWIFT_LAST_SEND),
+                ("uint G_SWIFT_MIN_CWND", G_SWIFT_MIN_CWND),
+                ("uint G_SWIFT_MAX_CWND", G_SWIFT_MAX_CWND),
+                ("uint G_SWIFT_AI_BETA", G_SWIFT_AI_BETA),
+                ("uint G_SWIFT_MAXCUT_EMA", G_SWIFT_MAXCUT_EMA),
+                ("uint G_SWIFT_HOPS_TARGET", G_SWIFT_HOPS_TARGET),
+                ("uint G_SWIFT_STATE", G_SWIFT_STATE),
+                ("uint G_SWIFT_SCALE_OFFSET", G_SWIFT_SCALE_OFFSET),
+                ("uint SW_TOTAL", SW_TOTAL),
+                ("uint SW_MTU", SW_MTU),
+                ("uint SW_ACK_EVERY", SW_ACK_EVERY),
+                ("uint SW_ACK_SIZE", SW_ACK_SIZE),
+                ("uint SW_NACK_INTERVAL", SW_NACK_INTERVAL),
+                ("uint SW_DRAIN_PAYLOAD", SW_DRAIN_PAYLOAD),
+                ("uint SW_RX_PACKETS", SW_RX_PACKETS),
+                ("uint SW_RX_BYTES", SW_RX_BYTES),
+                ("uint SW_RX_SERVICE_BPS", SW_RX_SERVICE_BPS),
+                ("uint SW_CONFIG_PACKED", SW_CONFIG_PACKED),
+                ("uint SW_EXPECTED", SW_EXPECTED),
+                ("uint SW_SINCE_ACK", SW_SINCE_ACK),
+                ("uint SW_NACK_PSN", SW_NACK_PSN),
+                ("uint SW_NACK_TIME", SW_NACK_TIME),
+                ("uint SW_USED_PACKETS", SW_USED_PACKETS),
+                ("uint SW_USED_BYTES", SW_USED_BYTES),
+                ("uint SW_EMA_PACKETS", SW_EMA_PACKETS),
+                ("uint SW_EMA_BYTES_LO", SW_EMA_BYTES_LO),
+                ("uint SW_EMA_BYTES_HI", SW_EMA_BYTES_HI),
+                ("uint SW_LAST_FINISH", SW_LAST_FINISH),
+                ("uint SW_RING_STATE", SW_RING_STATE),
+                ("uint SW_FLAGS", SW_FLAGS),
+                ("ulong SW_FLAG_LAST_NACK", SW_FLAG_LAST_NACK as usize),
+                ("ulong SW_FLAG_DRAIN_ARMED", SW_FLAG_DRAIN_ARMED as usize),
             ] {
                 let line = format!("{declare} {name} = {value};");
                 assert!(source.contains(&line), "{backend}: `{line}`");
@@ -3059,5 +3687,306 @@ mod tests {
             roce_transition_bound(&image, &generator, roce),
             11 + (11 + unacknowledged + 1) + 11 * 2 * 7
         );
+    }
+
+    fn swift_generator() -> crate::SwiftGenerator {
+        crate::SwiftGenerator {
+            mtu_bytes: 1000,
+            total_bytes: 10_000,
+            pacing_timer_payload: PayloadId(41),
+            next_psn: 2,
+            snd_una: 1,
+            min_rto_ns: 50_000,
+            rto_ns: 60_000,
+            rto_deadline_ns: 95_000,
+            base_target_ns: 20_000,
+            hop_ns: 1_000,
+            flow_scale_ns: 4_000,
+            min_cwnd_q16: 16_384,
+            max_cwnd_packets: 64,
+            ai_q16: 65_536,
+            beta_q16: 52_429,
+            max_cut_q16: 32_768,
+            ema_q16: 8_192,
+            forward_hops: 2,
+            rx_target: 12,
+            smoothed_rtt_ns: 24_000,
+            smoothed_delay_ns: 19_500,
+            fcwnd_q16: 131_072,
+            ncwnd_q16: 98_304,
+            fabric_marker_ns: 10_000,
+            nic_marker_ns: 12_000,
+            inter_packet_gap_ns: 500,
+            last_send_ns: 15_000,
+            retransmit_count: 1,
+            ncwnd_direction: crate::swift::SWIFT_NIC_DECREASE,
+            has_sample: true,
+            has_sent: true,
+            in_retransmit: true,
+            pacer_armed: true,
+            pause_parked: true,
+        }
+    }
+
+    #[test]
+    fn swift_mechanism_flags_and_plain_kernel_refusal() {
+        assert_eq!(
+            mechanism_flags(&image(
+                vec![host(vec![generator_state(FlowGeneratorKind::Swift(
+                    swift_generator()
+                ))])],
+                Vec::new(),
+            )),
+            MECHANISM_SWIFT
+        );
+        let mut receiver_host = host(Vec::new());
+        receiver_host.swift_receivers = Some(Box::new(crate::SwiftHostReceivers {
+            receivers: Vec::new().into(),
+        }));
+        assert_eq!(
+            mechanism_flags(&image(vec![receiver_host], Vec::new())),
+            MECHANISM_SWIFT
+        );
+        for resident in [
+            PacketKind::SwiftData(crate::SwiftDataHeader {
+                psn: 0,
+                t1_ns: 0,
+                departed: false,
+                retransmission: false,
+            }),
+            PacketKind::SwiftAck(crate::SwiftAckHeader {
+                acknowledgment: 0,
+                t1_ns: 0,
+                meta: 0,
+            }),
+            PacketKind::SwiftNack(crate::SwiftAckHeader {
+                acknowledgment: 0,
+                t1_ns: 0,
+                meta: 0,
+            }),
+            PacketKind::SwiftResourceNack(crate::SwiftAckHeader {
+                acknowledgment: 0,
+                t1_ns: 0,
+                meta: 0,
+            }),
+            PacketKind::SwiftPacingTimer,
+            PacketKind::SwiftDrainTimer,
+        ] {
+            assert_eq!(
+                mechanism_flags(&image(vec![host(Vec::new())], vec![resident])),
+                MECHANISM_SWIFT,
+                "{resident:?}"
+            );
+        }
+
+        let mut plan = PlanFixture::clean();
+        plan.generators[PLAN_GENERATOR_WORDS + G_VALID] = 1;
+        plan.generators[PLAN_GENERATOR_WORDS + G_OWNER] = 1;
+        plan.generators[PLAN_GENERATOR_WORDS + G_KIND] = GENERATOR_KIND_SWIFT;
+        assert_eq!(
+            plan.refusal(),
+            Some(PlainKernelRefusal::SwiftGenerator { flow: 1, owner: 1 })
+        );
+
+        let mut plan = PlanFixture::clean();
+        plan.tcp_state[PLAN_TCP_RECEIVER_WORDS] = SWIFT_RECEIVER_MARKER;
+        assert!(matches!(
+            plan.refusal(),
+            Some(PlainKernelRefusal::SwiftReceiver { flow: 1, .. })
+        ));
+
+        for kind in [
+            SWIFT_DATA_PACKET,
+            SWIFT_ACK_PACKET,
+            SWIFT_NACK_PACKET,
+            SWIFT_RESOURCE_NACK_PACKET,
+            SWIFT_PACING_TIMER_PACKET,
+            SWIFT_DRAIN_TIMER_PACKET,
+        ] {
+            let mut plan = PlanFixture::clean();
+            plan.fel_records[PK_KIND] = kind;
+            assert!(
+                matches!(
+                    plan.refusal(),
+                    Some(PlainKernelRefusal::MechanismPacket { kind: refused, .. }) if refused == kind
+                ),
+                "kind {kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn swift_generator_and_receiver_region_round_trip() {
+        let original = swift_generator();
+        let mut row = [0_u64; 43];
+        row[6] = original.pacing_timer_payload.0;
+        encode_swift_generator(&original, 777, &mut row);
+        let mut decoded = original;
+        decoded.next_psn = 0;
+        decoded.snd_una = 0;
+        decoded.fcwnd_q16 = 0;
+        decoded.ncwnd_q16 = 0;
+        decoded.retransmit_count = 0;
+        decoded.ncwnd_direction = crate::swift::SWIFT_NIC_INCREASE;
+        decoded.has_sample = false;
+        decoded.has_sent = false;
+        decoded.in_retransmit = false;
+        decoded.pacer_armed = false;
+        decoded.pause_parked = false;
+        decode_swift_generator(&row, &mut decoded).expect("Swift generator row decodes");
+        assert_eq!(decoded, original);
+
+        let receiver = crate::SwiftReceiverState {
+            flow: FlowId(0),
+            total_bytes: 10_000,
+            mtu_bytes: 1000,
+            ack_every_packets: 1,
+            packets_since_ack: 0,
+            ack_size_bytes: 64,
+            nack_interval_ns: 1000,
+            last_nack: Some(crate::RoceNackMark {
+                expected_psn: 2,
+                time_ns: 9_000,
+            }),
+            duplicate_ack: true,
+            drain_timer_payload: PayloadId(42),
+            rx_packets: 4,
+            rx_bytes: 4000,
+            rx_service_bps: 10_000_000_000,
+            ema_q16: 8192,
+            expected_psn: 2,
+            used_packets: 2,
+            used_bytes: 1800,
+            ema_packets_q16: 131_072,
+            ema_bytes_q16: (1_u128 << 70) + 99,
+            last_finish_ns: 20_000,
+            drain_armed: true,
+            ring_head: 1,
+            ring_len: 2,
+            ring: vec![
+                crate::SwiftRxReservation {
+                    finish_ns: 10_000,
+                    bytes: 800,
+                },
+                crate::SwiftRxReservation {
+                    finish_ns: 12_000,
+                    bytes: 1000,
+                },
+                crate::SwiftRxReservation {
+                    finish_ns: 15_000,
+                    bytes: 800,
+                },
+                crate::SwiftRxReservation::default(),
+            ],
+        };
+        let mut receiving = host(Vec::new());
+        receiving.swift_receivers = Some(Box::new(crate::SwiftHostReceivers {
+            receivers: vec![receiver.clone()].into(),
+        }));
+        let mut sender = host(vec![generator_state(FlowGeneratorKind::Swift(original))]);
+        let mut pfc = crate::HostPfcState::default();
+        pfc.paused_by_controller[2].insert(crate::NodeId(9));
+        sender.pfc = Some(Box::new(pfc));
+        let mut img = image(vec![sender, receiving], Vec::new());
+        img.flows.push(crate::FlowDescriptor {
+            id: FlowId(0),
+            source: crate::NodeId(0),
+            target: crate::NodeId(1),
+            priority: 2,
+            feedback_priority: 0,
+            dctcp: false,
+            route: Vec::new(),
+            reverse_route: Vec::new(),
+        });
+        img.initial_packets.push(crate::PacketDescriptor {
+            id: PayloadId(41),
+            flow: FlowId(0),
+            size_bytes: 0,
+            ecn_marked: false,
+            kind: PacketKind::SwiftPacingTimer,
+        });
+        img.initial_packets.push(crate::PacketDescriptor {
+            id: PayloadId(42),
+            flow: FlowId(0),
+            size_bytes: 0,
+            ecn_marked: false,
+            kind: PacketKind::SwiftDrainTimer,
+        });
+
+        let mut words = vec![0_u64; PLAN_TCP_RECEIVER_WORDS];
+        let mut scale_offsets = std::collections::BTreeMap::new();
+        let region = append_swift_region(&img, 0, &mut words, &mut scale_offsets)
+            .expect("a receiver plans a Swift region");
+        assert_eq!(words[0], SWIFT_RECEIVER_MARKER);
+        assert_eq!(words[1] as usize, region.offset);
+        assert!(scale_offsets.contains_key(&0));
+
+        let mut states = img.host_states.clone();
+        let dst = &mut states[1].swift_receivers.as_deref_mut().unwrap().receivers[0];
+        dst.expected_psn = 0;
+        dst.used_packets = 0;
+        dst.ema_bytes_q16 = 0;
+        dst.drain_armed = false;
+        dst.ring_len = 0;
+        decode_swift_receivers(&words[region.offset..], &mut states)
+            .expect("Swift receivers decode");
+        assert_eq!(
+            states[1].swift_receivers.as_deref().unwrap().receivers[0],
+            receiver
+        );
+
+        let by_payload = img
+            .initial_packets
+            .iter()
+            .map(|packet| (packet.id, *packet))
+            .collect();
+        let tokens = queue_pair_tokens(&img, &by_payload);
+        assert_eq!(
+            tokens.iter().map(|packet| packet.id.0).collect::<Vec<_>>(),
+            vec![41, 42]
+        );
+
+        let data_hdr = crate::SwiftDataHeader {
+            psn: 2048,
+            t1_ns: 9_000,
+            retransmission: true,
+            departed: true,
+        };
+        let data_words = [
+            data_hdr.psn,
+            data_hdr.t1_ns,
+            swift_data_flags_word(data_hdr),
+        ];
+        assert_eq!(swift_data_header_of_words(&data_words), Some(data_hdr));
+        assert_eq!(swift_data_header_of_words(&[0, 0, 4]), None);
+
+        let ack_meta = crate::swift::pack_ack_meta(1024, 55, true);
+        let ack_words = [4096, 9_000, ack_meta];
+        let ack_hdr = swift_ack_header_of_words(&ack_words).expect("valid ack meta");
+        assert_eq!(ack_hdr.acknowledgment, 4096);
+        assert_eq!(ack_hdr.meta, ack_meta);
+        assert_eq!(swift_ack_header_of_words(&[0, 0, u64::MAX]), None);
+
+        let mut observed = crate::PacketDescriptor {
+            id: PayloadId(50),
+            flow: FlowId(0),
+            size_bytes: 1024,
+            ecn_marked: false,
+            kind: PacketKind::SwiftData(crate::SwiftDataHeader {
+                departed: false,
+                ..data_hdr
+            }),
+        };
+        let stamped = crate::PacketDescriptor {
+            ecn_marked: true,
+            kind: PacketKind::SwiftData(data_hdr),
+            ..observed
+        };
+        merge_observed_packet(&mut observed, stamped);
+        assert!(observed.ecn_marked);
+        assert_eq!(observed.kind, PacketKind::SwiftData(data_hdr));
+
+        let bound = swift_transition_bound(&img, &img.host_states[0].generators[0], original);
+        assert!(bound > 0);
     }
 }

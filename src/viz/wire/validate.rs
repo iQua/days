@@ -183,6 +183,7 @@ impl Dict {
                                 | (7, 0)
                                 | (8, 1)
                                 | (10, 5)
+                                | (11, 4 | 5)
                         ),
                     "invalid collective",
                 )?,

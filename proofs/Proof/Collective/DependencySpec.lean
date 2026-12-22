@@ -238,6 +238,23 @@ def broadcastSentAt (name : String) (p : BroadcastSpec.Profile) (r : Nat) : List
 def broadcastReceivedAt (name : String) (p : BroadcastSpec.Profile) (r : Nat) : List (Key × Nat) :=
   (BroadcastSpec.receipts p r).map fun e => (.stage name (broadcastPosition e), (e.chunk p).2)
 
+/-- Only the physical channel origin and stripe geometry affect completion. -/
+def nvlsProfile (C : Collective) : NvlsSpec.Profile :=
+  ⟨C.n, C.total, C.pairs.drop 3, C.pairs[1]?.getD 0, C.pairs[2]?.getD 0⟩
+
+def nvlsWidth (C : Collective) : Nat := C.pairs.headD 0
+
+def nvlsPosition (p : NvlsSpec.Profile) (width : Nat) : NvlsSpec.Action → Position
+  | .send j r => ⟨.reduce, width + j, r, NvlsSpec.step (p.head j) r⟩
+  | .reduce j => ⟨.reduce, width + j, p.head j, 1⟩
+  | .deliver j r => ⟨.broadcast, width + j, p.head j, NvlsSpec.step (p.head j) r⟩
+
+def nvlsSentAt (name : String) (p : NvlsSpec.Profile) (width r : Nat) : List Key :=
+  (p.sends r).map fun e => .stage name (nvlsPosition p width e)
+
+def nvlsReceivedAt (name : String) (p : NvlsSpec.Profile) (width r : Nat) : List (Key × Nat) :=
+  (p.receipts r).map fun e => (.stage name (nvlsPosition p width e), (p.range e.index).2)
+
 /-- The stages a collective's rank `r` must have sent, acknowledged, to complete. -/
 def sentAt (name : String) (C : Collective) (r : Nat) : List Key :=
   match C.algorithm with
@@ -248,6 +265,7 @@ def sentAt (name : String) (C : Collective) (r : Nat) : List Key :=
   | .recursive op => recursiveSentAt name ⟨op, C.n, C.total⟩ r
   | .hierarchy => hierarchySentAt name (hierarchyProfile C) (hierarchyStride C) r
   | .broadcast => broadcastSentAt name (broadcastProfile C) r
+  | .nvls => nvlsSentAt name (nvlsProfile C) (nvlsWidth C) r
   | _ => (List.range C.c).map fun k => .stage name ⟨lastPhase C, k, r, C.n - 1⟩
 
 /-- The stages a collective's rank `r` must have received, delivered, to complete, with their
@@ -261,6 +279,7 @@ def receivedAt (name : String) (C : Collective) (r : Nat) : List (Key × Nat) :=
   | .recursive op => recursiveReceivedAt name ⟨op, C.n, C.total⟩ r
   | .hierarchy => hierarchyReceivedAt name (hierarchyProfile C) (hierarchyStride C) r
   | .broadcast => broadcastReceivedAt name (broadcastProfile C) r
+  | .nvls => nvlsReceivedAt name (nvlsProfile C) (nvlsWidth C) r
   | _ => (List.range C.c).map fun k =>
       let before := prev (C.rings.getD k []) C.n r
       (.stage name ⟨lastPhase C, k, before, C.n - 1⟩,

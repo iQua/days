@@ -124,6 +124,26 @@ pub struct EcmpDcqcnInputs {
     pub cnp_priority: u8,
 }
 
+/// Pre-hash Swift delay-based congestion-control parameters.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EcmpSwiftInputs {
+    pub base_target_ns: u64,
+    pub hop_ns: u64,
+    pub flow_scale_ns: u64,
+    pub min_cwnd_q16: u64,
+    pub max_cwnd_packets: u64,
+    pub initial_cwnd_q16: u64,
+    pub ai_q16: u32,
+    pub beta_q16: u32,
+    pub max_cut_q16: u32,
+    pub ema_q16: u32,
+    pub rx_packets: u64,
+    pub rx_bytes: u64,
+    pub rx_service_bps: u64,
+    pub rx_target: u8,
+    pub feedback_priority: u8,
+}
+
 /// Pre-hash transport/controller parameters for one routed flow.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EcmpTrafficKindInputs {
@@ -153,6 +173,14 @@ pub enum EcmpTrafficKindInputs {
         ack_size_bytes: u64,
         window_bytes: u64,
         variable_window: bool,
+    },
+    RoceSwift {
+        swift: EcmpSwiftInputs,
+        retransmit_timeout_ns: u64,
+        ack_every_packets: u64,
+        nack_interval_ns: u64,
+        duplicate_ack: bool,
+        ack_size_bytes: u64,
     },
 }
 
@@ -361,6 +389,36 @@ fn format_traffic_inputs(traffic: EcmpTrafficInputs) -> String {
                 "roce_line_rate;{feedback_priority};{retransmit_timeout_ns};{ack_every_packets};{nack_interval_ns};{};{ack_size_bytes};{window_bytes};{}",
                 u8::from(duplicate_ack),
                 u8::from(variable_window)
+            )
+            .expect("writing to String cannot fail");
+        }
+        EcmpTrafficKindInputs::RoceSwift {
+            swift,
+            retransmit_timeout_ns,
+            ack_every_packets,
+            nack_interval_ns,
+            duplicate_ack,
+            ack_size_bytes,
+        } => {
+            write!(
+                out,
+                "roce_swift;{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{retransmit_timeout_ns};{ack_every_packets};{nack_interval_ns};{};{ack_size_bytes}",
+                swift.base_target_ns,
+                swift.hop_ns,
+                swift.flow_scale_ns,
+                swift.min_cwnd_q16,
+                swift.max_cwnd_packets,
+                swift.initial_cwnd_q16,
+                swift.ai_q16,
+                swift.beta_q16,
+                swift.max_cut_q16,
+                swift.ema_q16,
+                swift.rx_packets,
+                swift.rx_bytes,
+                swift.rx_service_bps,
+                swift.rx_target,
+                swift.feedback_priority,
+                u8::from(duplicate_ack),
             )
             .expect("writing to String cannot fail");
         }

@@ -13,7 +13,7 @@ variable {T D K C P F I : Type} {table : wfq.Tags T Q} {get : Lookup T}
   {s : State T} {ops : pfc.host.Queue D} {values : D → List PayloadId} {q : D}
   {ctrl : pfc.reception.Controllers C} {sets : Reception.Sets C}
   {read : Reception.PacketRead P} {flows : Reception.FlowRead F} {packets : P} {image : F}
-  {lanes : pfc.order.Lane K} {contents : K → List U64} {lookup : OrderRead I K} {slot : I}
+  {lanes : pfc.order.Lane K} {contents : K → List U64} {classes : KindRead F}
   {b : pfc.egress.Buffer K} {cursor : U64} {m : Pfc.PauseMask} {xs : Packets} {hop : Hop}
 
 private theorem first_payload (mask : Pfc.PauseMask) (ys : List Traffic) (i : Nat)
@@ -42,19 +42,19 @@ theorem monitored_head {H R : Type} {fetch : SelectedRead R} {route : RouteRead 
     (pre : BufferView contents b (xs.map (traffic hop)) cursor)
     (deque : Deque ops values q) (ds : Descriptors read flows packets image (values q) xs)
     (counts : Reception.Counts ctrl sets m) (rings : Switch.Storage.Rings lanes contents)
-    (getOrder : lookup.call_once slot () = ok b.order)
+    (labels : Classified classes image xs)
     (data : ∀ v ∈ xs, fetch.call_once ctx v.2.id = ok (.Ok v.2))
     (routes : ∀ v ∈ xs, route.call_once links v.2 = ok (.Ok (v.1, hop v.1 v.2.kind)))
     (eligible : Nat → Bool)
     (gate : ∀ v ∈ xs, eligible v.2.id.val = Pfc.eligible m (Admission.packetClass v.1 v.2.kind))
     (node : NodeId) :
     ∃ hit reads out,
-      pfc.order.first lanes ops ctrl lookup read flows node q sets slot packets image =
+      pfc.order.first lanes ops ctrl read classes node q sets b.order packets image =
         ok (.Ok (hit, reads)) ∧ pfc.order.selected fetch route hit ctx links = ok (.Ok out) ∧
       wins get s (values q) eligible = out.map (fun sel => sel.packet.id.val) ∧
       ∀ sel ∈ out, Selected b.order.isSome m hop xs sel := by
   obtain ⟨hit, reads, out, run, choose, fields, valid, _⟩ :=
-    Switch.head_refines pre deque ds counts rings getOrder data routes node
+    Switch.head_refines pre deque ds counts rings labels data routes node
   have sorted : WfqSpec.Ordered (tags get s.packet_finish_times) ((values q).map UScalar.val) :=
     live.order.ordered
   refine ⟨_, _, _, run, choose, ?_, valid⟩

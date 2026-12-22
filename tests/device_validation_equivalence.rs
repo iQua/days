@@ -88,7 +88,7 @@ fn validating_once_for_a_device_matches_scalar_then_device() {
         skipped, EXPECTED_LEGACY_SKIPS,
         "unexpected lowering skip in validation corpus"
     );
-    assert_eq!(checked, 102, "all 51 current scenarios on both devices");
+    assert_eq!(checked, 104, "all 52 current scenarios on both devices");
 }
 
 /// A lowered image mutated into each device-only refusal class, with the class's name.

@@ -69,9 +69,32 @@ Workload generation is outside the claim. That includes
 `ExpertDelays::charge` (which reads `received_copies`), serving `ep_step`
 (which derives the declared total from `routed_bytes_per_source`) and
 AICB lowering. Their parameters enter through admission, and the theorems
-hold for any parameters. LeanGuard's
-[SeededMatrix](../../../lean/LeanGuard/Days/Collective/SeededMatrix.lean)
-is a separate checker. It does not include N1's Zipf(1) support refusal.
+hold for any parameters.
+
+## LeanGuard checker bridge
+
+[Guard.lean](Guard.lean) bridges
+[SeededMatrix.lean](../../../lean/LeanGuard/Days/Collective/SeededMatrix.lean),
+which the collective checkers use to derive the pair bytes of a seeded
+all-to-all.
+
+- **Domain of agreement.** Fewer than `2^24` experts, and an `index` that holds
+  the experts and the `n x n` entries. There, `bytes_eq` states that
+  `SeededMatrix.bytes` returns `SeededSpec.bytes`: the same row-major matrix, or
+  no matrix in the same cases. The checker keeps cumulative weights and shifts
+  each draw past the intervals already chosen. The specification sums the
+  weights that remain. `restore_eq` and `partition_eq` show that both reach the
+  same expert.
+- **Recorded remainder.** The `2^24` limit comes from the proof. It bounds every
+  weight by `2^40`, so that the total fits in 64 bits. Beyond the limit the two
+  are not compared. One difference there is known: the specification refuses a
+  Zipf matrix with more than `2^40` choices per token, and the checker has no
+  such check. The CSV parser of the parameters is not bridged, and neither is
+  the comparison of rows with the matrix.
+- **Evidence.** [GuardWitness.lean](GuardWitness.lean) derives the matrix of the
+  CI collective below and both matrices of the committed certificate
+  `collective_operations_a2a_seeded_roce_executor_accept`.
+  `./proofs/mutate-bridges.sh seeded` drops the shift past a chosen interval.
 
 ## Checks
 

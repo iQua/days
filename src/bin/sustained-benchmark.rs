@@ -139,7 +139,8 @@ fn benchmark_workload(image: &days_executor::SimulationImage) -> BenchmarkWorklo
         match generator.kind {
             // The report groups closed-loop RoCE queue pairs with TCP.
             days_executor::FlowGeneratorKind::Tcp(_)
-            | days_executor::FlowGeneratorKind::Roce(_) => {
+            | days_executor::FlowGeneratorKind::Roce(_)
+            | days_executor::FlowGeneratorKind::Swift(_) => {
                 has_tcp = true;
             }
             days_executor::FlowGeneratorKind::Constant(_)

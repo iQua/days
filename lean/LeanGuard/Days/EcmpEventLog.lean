@@ -92,6 +92,43 @@ def DcqcnInputs.seedWords (d : DcqcnInputs) : List Nat :=
   , d.cnpPriority
   ]
 
+structure SwiftInputs where
+  baseTargetNs : Nat
+  hopNs : Nat
+  flowScaleNs : Nat
+  minCwndQ16 : Nat
+  maxCwndPackets : Nat
+  initialCwndQ16 : Nat
+  rxPackets : Nat
+  rxBytes : Nat
+  rxServiceBps : Nat
+  aiQ16 : Nat
+  betaQ16 : Nat
+  maxCutQ16 : Nat
+  emaQ16 : Nat
+  rxTarget : Nat
+  feedbackPriority : Nat
+  deriving DecidableEq, Repr
+
+/-- Independently assembles the 15-word Swift hash and ordering fold (`SwiftTrafficKey`). -/
+def SwiftInputs.seedWords (s : SwiftInputs) : List Nat :=
+  [ s.baseTargetNs
+  , s.hopNs
+  , s.flowScaleNs
+  , s.minCwndQ16
+  , s.maxCwndPackets
+  , s.initialCwndQ16
+  , s.rxPackets
+  , s.rxBytes
+  , s.rxServiceBps
+  , s.aiQ16
+  , s.betaQ16
+  , s.maxCutQ16
+  , s.emaQ16
+  , s.rxTarget
+  , s.feedbackPriority
+  ]
+
 inductive RoceRecoveryInputs
   | goBackN
   | selective (reorderPackets retryLimit : Nat)
@@ -110,6 +147,8 @@ inductive TrafficKindInputs
   | roceDcqcn (dcqcn : DcqcnInputs) (rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
       (recovery : RoceRecoveryInputs := .goBackN)
   | roceLineRate (fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
+      (recovery : RoceRecoveryInputs := .goBackN)
+  | roceSwift (swift : SwiftInputs) (rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
       (recovery : RoceRecoveryInputs := .goBackN)
   deriving DecidableEq, Repr
 
@@ -182,6 +221,14 @@ def mixTrafficSeed (state : Nat) (t : TrafficInputs) : Nat :=
       foldWords s [0x53454c4543544956, reorderPackets, retryLimit]
   | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
     let s := mixWord (mixWord (mixWord s 0x524f43455f515000) 0x4e4f43434c494e45) fbPrio
+    let s := foldWords s [rto, ackEvery, nackInt, dupAck, ackSize]
+    let s := if winBytes != 0 then foldWords s [winBytes, varWin] else s
+    match recovery with
+    | .goBackN => s
+    | .selective reorderPackets retryLimit =>
+      foldWords s [0x53454c4543544956, reorderPackets, retryLimit]
+  | .roceSwift swift rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
+    let s := foldWords (mixWord (mixWord s 0x524f43455f515000) 0x53574946545f4343) swift.seedWords
     let s := foldWords s [rto, ackEvery, nackInt, dupAck, ackSize]
     let s := if winBytes != 0 then foldWords s [winBytes, varWin] else s
     match recovery with
@@ -405,6 +452,32 @@ private def parseTrafficFields (s : String) : Except String TrafficInputs := do
             (← parseBitToken dupAck) (← parseU64Token ackSize)
             (← parseU64Token winBytes) (← parseBitToken varWin))
         | _ => throw "roce_line_rate traffic requires 8 fields"
+      | "roce_swift" =>
+        match rest with
+        | [baseTarget, hop, flowScale, minCwnd, maxCwnd, initCwnd, ai, beta, maxCut, ema,
+           rxPkts, rxBytes, rxService, rxTarget, fbPrio, rto, ackEvery, nackInt, dupAck, ackSize] =>
+          let fp ← parseU64Token fbPrio
+          unless fp < 8 do throw "roce_swift feedback_priority must be < 8"
+          let swift : SwiftInputs :=
+            { baseTargetNs := ← parseU64Token baseTarget
+              hopNs := ← parseU64Token hop
+              flowScaleNs := ← parseU64Token flowScale
+              minCwndQ16 := ← parseU64Token minCwnd
+              maxCwndPackets := ← parseU64Token maxCwnd
+              initialCwndQ16 := ← parseU64Token initCwnd
+              rxPackets := ← parseU64Token rxPkts
+              rxBytes := ← parseU64Token rxBytes
+              rxServiceBps := ← parseU64Token rxService
+              aiQ16 := ← parseU64Token ai
+              betaQ16 := ← parseU64Token beta
+              maxCutQ16 := ← parseU64Token maxCut
+              emaQ16 := ← parseU64Token ema
+              rxTarget := ← parseU64Token rxTarget
+              feedbackPriority := fp }
+          pure (TrafficKindInputs.roceSwift swift
+            (← parseU64Token rto) (← parseU64Token ackEvery) (← parseU64Token nackInt)
+            (← parseBitToken dupAck) (← parseU64Token ackSize) 0 0)
+        | _ => throw "roce_swift traffic requires 20 fields"
       | other => throw s!"invalid traffic_kind: '{other}'"
     pure (TrafficInputs.mk initialDelayNs intervalNs packetSizeBytes termination kind)
   | _ => throw s!"invalid traffic_fields: '{s}'"
@@ -914,6 +987,9 @@ def TrafficInputs.ordKey (t : TrafficInputs) : List Nat :=
     | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
       (6, [fbPrio, rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++
         recovery.ordWords)
+    | .roceSwift swift rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
+      (7, swift.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++
+        recovery.ordWords)
   [t.initialDelayNs, t.intervalNs, t.packetSizeBytes, termTag, termVal, kindTag] ++ kindWords
 
 def Pairing.ordTag : Pairing → Nat
@@ -1298,6 +1374,7 @@ private def checkPriorities (decl : FlowDecl) (f : RunFlow) : Except String Unit
   let feedback := match decl.traffic.map (·.kind) with
     | some (.dcqcn d) | some (.roceDcqcn d ..) => d.cnpPriority
     | some (.roceLineRate p ..) => p
+    | some (.roceSwift s ..) => s.feedbackPriority
     | _ => priority
   require decl.line (priority < 8 && f.priority == priority && f.feedback == feedback)
     s!"flow {decl.flowId} priority mismatch"

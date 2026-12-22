@@ -36,6 +36,7 @@ def named : Algorithm → LeanGuard.Days.Collective.Algorithm
   | .recursive .allGather => .recursiveAllGather
   | .hierarchy => .hierarchicalAllReduce
   | .broadcast => .broadcast
+  | .nvls => .nvlsAllReduce
 
 def phased : Phase → LeanGuard.Days.Collective.Phase
   | .reduceScatter => .reduceScatter

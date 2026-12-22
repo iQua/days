@@ -59,6 +59,7 @@ mod merge_audit;
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 pub mod metal;
 pub mod model;
+pub mod nvls;
 mod packet_store;
 pub mod partition;
 pub mod phase_marks;
@@ -74,6 +75,7 @@ mod splitmix;
 pub mod spray;
 mod stage_index;
 mod stage_sizing;
+pub mod swift;
 pub mod tcp;
 mod tcp_ledger;
 mod tcp_ledger_ring;
@@ -162,8 +164,10 @@ pub use image::{
     RemoteChannel, RoceAckHeader, RoceCongestionControl, RoceDataHeader, RoceGenerator,
     RoceNackMark, RocePacer, RoceReceiverState, ScheduledEmission, SeededCollective,
     SimulationImage, StageDependencies, StageOperation, StagePredecessors, StageRole, StageStream,
-    SwitchLinkControl, SwitchQueueState, SwitchState, TcpAckHeader, TcpDataHeader, TcpGenerator,
-    TcpReceiveRange, TcpReceiverState, TcpTimerState, default_propagation_ns,
+    SwiftAckHeader, SwiftDataHeader, SwiftGenerator, SwiftHostReceivers, SwiftReceiverState,
+    SwiftRxReservation, SwitchLinkControl, SwitchQueueState, SwitchState, TcpAckHeader,
+    TcpDataHeader, TcpGenerator, TcpReceiveRange, TcpReceiverState, TcpReceivers, TcpTimerState,
+    default_propagation_ns,
 };
 pub use mechanism_trace::{
     CollectiveActivationCause, CollectiveProgressRecord, CollectiveStageKind, CollectiveTraceError,
@@ -243,6 +247,12 @@ pub use spray::{
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
 pub use stage_sizing::stage_widths_for_testing;
+pub use swift::{
+    SWIFT_MAX_CWND_PACKETS, SWIFT_MAX_RX_LEVEL, SWIFT_MAX_RX_PACKETS, SWIFT_MAX_TIME_NS,
+    SWIFT_NIC_DECREASE, SWIFT_NIC_INCREASE, SWIFT_Q16, SWIFT_RETRANSMIT_LIMIT,
+    SWIFT_RETRANSMIT_TIMEOUT_SCALAR, SWIFT_SCALE_TABLE_LEN, SwiftFeedbackKind, SwiftRefusal,
+    SwiftScaleTable, SwiftTransitionKind, SwiftTransitionRecord,
+};
 pub use tcp::{CUBIC_WINDOW_SCALE, DCTCP_SCALE, DctcpWindow, TcpCongestionControl, TcpPhase};
 pub use tcp_trace::{TcpTraceError, tcp_transitions_csv};
 pub use time::{TimeError, link_arrival_time_ns, serialization_time_ns};

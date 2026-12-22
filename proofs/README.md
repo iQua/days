@@ -430,12 +430,34 @@ records. The [ledger](Proof/Broadcast/ASSUMPTIONS.md) describes the
 interfaces. Run `./proofs/mutate-broadcast.sh` separately to test the
 effect of hard-coding the stop rank to zero.
 
+## Single-domain NVLS AllReduce
+
+[The schedule](Proof/Nvls/Spec.lean) uses MPI 4.1 §6.9.6 for the
+result and NCCL 2.30.7-1 for the single-node phases and head slots.
+[The data proof](Proof/Nvls/Data.lean) tracks every contributor for
+each byte. [Expansion](Proof/Nvls/Conformance.lean) and
+[resolution](Proof/Nvls/Recheck.lean) cover the ordered notifications,
+singleton reduction timers and typed joins.
+[Service](Proof/Nvls/Carrier.lean) connects each message to the NVLink
+delay model. [Import](Proof/Nvls/Physical.lean) recovers a common
+reduction charge and a packet size that explains the observed delays.
+Every entry at a rank must allow the same [external release
+time](Proof/Nvls/Frontier.lean), even when a transport wait has lost
+its timestamp.
+
+[The live capture](Proof/Nvls/Witness.lean) checks two heads and a short
+last stripe, including 24 notifications, 12 compute stages, 36 join
+words, 64 progress records and 32 activations. The
+[assumptions](Proof/Nvls/ASSUMPTIONS.md) describe the interfaces. Run
+`./proofs/mutate-nvls.sh` separately to force every stripe to the
+first head.
+
 ## Collective stages
 
 The five algorithms selected by `Algorithm.standard` share this stage
-specification. Double-tree, recursive and hierarchical exchanges and
-broadcast use the same names, host matching, IDs and join representation
-with the schedules above.
+specification. Double-tree, recursive, hierarchical and NVLS exchanges
+and ring broadcast use the same names, host matching, IDs and join
+representation with the schedules above.
 
 The [specification](Proof/Collective/Spec.lean) defines the point-to-point
 stages of one collective from MPI's operations, the ring algorithms of
@@ -738,6 +760,48 @@ CI compares [seven Scalar dispatches](../tests/roce_witness.rs) with
 window park, a live timeout, a cumulative reply that cancels its
 replacement and a short final packet. The [ledger](Proof/Roce/ASSUMPTIONS.md)
 lists the event, table and word conditions. Run `./proofs/mutate-roce.sh`
+for the semantic mutations.
+
+## Swift delay-based congestion control
+
+[The specification](Proof/Swift/Spec.lean) models the single-path OCP
+Falcon v1.2.0 §§10.1–10.3.6 and §10.5 Swift profile on Days' reliable
+RoCE transport, with Kumar et al. (SIGCOMM 2020) §3.5 endpoint-preserving
+inverse-square-root scaling (documenting Falcon §10.3.4's inverted
+denominator), Q16.16 fixed-point windows and gains, config-time 130-bin
+scaling tables, and bounded per-flow receiver resource pools.
+
+- [Arith](Proof/Swift/Arith.lean) and [Timestamp](Proof/Swift/Timestamp.lean)
+  prove exact integer ceiling division, clamping, EWMA updates, 56-bit
+  wire timestamp/turnaround packing, 5-bit `rx_buffer_level` encoding,
+  and `T1`/`T3` departure stamping with double-stamp and monotonicity
+  refusals.
+- [Scale](Proof/Swift/Scale.lean) proves the integer square root, octave
+  and mantissa binning, 130-entry `build_scale_table`, `lookup_flow_scale`,
+  and `fabric_delay_target` without floating-point arithmetic.
+- [Receiver](Proof/Swift/Receiver.lean) proves FIFO reservation and
+  drain on the bounded circular ring (`on_data`, `on_drain`), occupancy
+  EMA updates, 5-bit max-pool quantization, and pool-exhaustion
+  `SwiftResourceNack` without advancing `expected_psn`.
+- [Sender](Proof/Swift/Sender.lean) proves dual-window (`fcwnd`/`ncwnd`)
+  feedback updates, target tie handling (`<=`), RTT decrease guards,
+  `SwiftResourceNack` NIC cuts, sub-unity `inter_packet_gap_ns` pacing
+  (`on_pace`), consecutive-timeout resets (`on_timeout`), PFC resume
+  (`on_resume`), and completion settlement.
+- [Validate](Proof/Swift/Validate.lean) proves that accepted sender,
+  receiver, ring, timer, and packet validation checks establish all
+  specification invariants and representation premises (`SenderInv`,
+  `RingInv`) on fresh and imported images.
+- [LeanGuardBridge](Proof/Swift/LeanGuardBridge.lean) proves that
+  `RoceEventLog` is scoped to `dcqcn`/`none` and excludes Swift CC and
+  `SwiftResourceNack`, while fabric-level checkers (`AqmEventLog`,
+  `TailDropEventLog`, `LinkReplay`, `EcmpEventLog`) classify Swift
+  packets with split data/feedback priorities.
+
+CI compares [ten real Scalar transitions and tables](../tests/swift_witness.rs)
+against [the kernel witness](Proof/Swift/Witness.lean) via `CheckSwift.lean`
+(including a negative corruption check). The [ledger](Proof/Swift/ASSUMPTIONS.md)
+states the caller bindings and scope boundaries. Run `./proofs/mutate-swift.sh`
 for the semantic mutations.
 
 ## RoCE selective recovery

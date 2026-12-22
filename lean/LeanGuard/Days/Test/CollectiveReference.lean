@@ -70,6 +70,10 @@ def checkTransportPredecessorsReference (rows : List Row) (row : Row) (phase : C
     requireEarlierRelease row (findActivatedFlowReference rows row.causeFlowId)
       "broadcast predecessor stage did not activate earlier"
     return
+  if row.algorithm == some .nvlsAllReduce then
+    requireEarlierRelease row (findActivatedFlowReference rows row.causeFlowId)
+      "NVLS parent did not activate earlier"
+    return
   if row.algorithm == some .treeAllReduce then
     requireEarlierRelease row (findActivatedFlowReference rows row.causeFlowId)
       "tree predecessor stage did not activate earlier"
@@ -127,7 +131,8 @@ def checkTransportPredecessorsReference (rows : List Row) (row : Row) (phase : C
         "inbound predecessor stage did not activate earlier"
 
 def checkComputePredecessorsReference (rows : List Row) (row : Row) : Except String Unit := do
-  checkEntryPredecessors (entryLookupsReference rows) row
+  if (Collective.Nvls.timerGroup row.collectiveId).isNone then
+    checkEntryPredecessors (entryLookupsReference rows) row
   match row.cause with
   | .localCompletion =>
       requireEarlierRelease row (findActivatedFlowReference rows row.causeFlowId)

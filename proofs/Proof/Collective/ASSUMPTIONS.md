@@ -3,11 +3,12 @@
 The five original schedules satisfy `Algorithm.standard`.
 [Double-tree](../Trees/ASSUMPTIONS.md), [recursive
 exchanges](../Recursive/ASSUMPTIONS.md), [hierarchical
-AllReduce](../Hierarchy/ASSUMPTIONS.md) and [ring
-broadcast](../Broadcast/ASSUMPTIONS.md) have separate schedule proofs.
+AllReduce](../Hierarchy/ASSUMPTIONS.md), [ring
+broadcast](../Broadcast/ASSUMPTIONS.md) and [single-domain
+NVLS](../Nvls/ASSUMPTIONS.md) have separate schedule proofs.
 They share the [source-only checks](Sources.lean), `GroupsOk`, the entry
 walk, key ordering and join storage. `CollOk.tree`, `CollOk.recursive`,
-`CollOk.hierarchy` and `CollOk.broadcast` supply the respective completion
+`CollOk.hierarchy`, `CollOk.broadcast` and `CollOk.nvls` supply completion
 theorems to the mixed entry walk. A broadcast starts only at its root.
 `Group.entryHosts` restricts its external waits to that host. The full
 rank list remains available to a successor, including a rank with
@@ -295,12 +296,16 @@ Endpoints roots.
   between `endpoints` and `key`; each refusal's wording; refusal order is
   tested, not proved.
 - The pre-fold capture (`folded`, witness builds only).
-- Around the partition check: `validate_collective_partitions`' loop over the image's staged
-  generators (one map entry per collective, its metadata from the first stage), the seeded-table
-  check and each message. That the specification's own stages (`CollectiveSpec.stages`) meet
-  `Partition`, so that the check never refuses a lowered image, is tested by the identity corpus,
-  not proved. The executor's per-stage collective validators belong to the role proofs
-  (decision 1013).
+- The traversal in `validate_collective_partitions` reads the canonical
+  host stage tables in generator order. The validator has already
+  checked their lengths, ownership and the unique position of every
+  collective stage. It can skip this traversal only when both the
+  position map and the seeded table are empty. Stream checks still
+  run. The traversal takes metadata from the first stage of each
+  collective. It checks the seeded table and individual messages.
+  The identity corpus tests that `CollectiveSpec.stages` satisfies
+  `Partition` for lowered images. The executor's per-stage validators
+  belong to the role proofs (decision 1013).
 - `simai_ring_channels` builds the AICB producer's rings. Admission checks
   every channel independently, so the theorems hold for any producer
   (decision 1044); it stays with workload generation.
@@ -382,7 +387,9 @@ algorithms: AllGather, ReduceScatter, all-reduce, all-to-all and send/recv.
 - **Recorded remainder.** `policy_iff` lists the two other row shapes that the
   log checker admits. On explicit channels `checkCoverage` derives the block
   size from the log and `checkChannelRings` reads the ring order off it. On
-  seeded pairs the bytes come from the reconstructed matrix. Neither is restated.
+  seeded pairs the bytes come from the reconstructed matrix. Neither comparison
+  is restated. The [Seeded row](../Seeded/ASSUMPTIONS.md) proves that this matrix
+  is the specification's.
   `Reads` takes each channel's inverse as given, because `parseGroups` builds it
   in its permutation check. The reader's loops, its external dependency lookup
   and its NVLink delays are not restated. A row names its external predecessors,

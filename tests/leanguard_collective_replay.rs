@@ -1598,3 +1598,98 @@ fn broadcast_equivalent_after_forms_share_duplicate_ordinals() {
         accept(capture_toml(&text, None).path());
     }
 }
+
+#[test]
+#[ignore = "requires lake build days_collective_check"]
+fn nvls_reductions_release_one_multicast_after_every_input() {
+    let path = "tests/fixtures/nvls_witness.toml";
+    for cut in [0, 2000, 2130, 3021, 3022] {
+        accept(capture_path(path, Some(cut)).path());
+    }
+    let dir = capture_path(path, None);
+    accept(dir.path());
+    let csv = collective_progress(path);
+    assert_eq!(csv.lines().count(), 65);
+    check_standalone(&csv, 0);
+    for (old, new) in [
+        (",0;1;3,1,", ",0;1;5,1,"),     // wrong head input
+        (",nvls,2,,1,", ",nvls,4,,1,"), // wrong release timer
+        (",4611686018427387904,", ",4611686018427387908,"),
+        (",broadcast,1,147456,3617,", ",broadcast,1,147455,3617,"),
+        (",equal_remainder_last,nvls,", ",equal_remainder_last,tree,"),
+    ] {
+        let changed = csv.replace(old, new);
+        assert_ne!(csv, changed);
+        check_standalone(&changed, 1);
+    }
+    // Same total delay, but the lane is no longer the directed minimum.
+    mutate_and_reject(dir.path(), "messages", |s| {
+        s.replace("notify,0,65536,207,67", "notify,0,65536,206,68")
+    });
+    mutate_and_reject(dir.path(), "messages", |s| {
+        s.replace("compute,0,0,474,0", "compute,0,0,475,0")
+    });
+    mutate_and_reject(dir.path(), "stages", |s| {
+        s.replace(",28,0;1;3,196608,", ",28,0;1,131072,")
+    });
+    for heads in ["0;2", "2;2", "2;4"] {
+        mutate_and_reject(dir.path(), "groups", |s| {
+            s.replace("2;0|65536|37", &format!("{heads}|65536|37"))
+        });
+    }
+    for wrong in ["2;0|32768|37", "2;0|65536|38"] {
+        mutate_and_reject(dir.path(), "groups", |s| s.replace("2;0|65536|37", wrong));
+    }
+}
+
+#[test]
+#[ignore = "requires lake build days_collective_check"]
+fn nvls_ungated_entries_and_inbound_only_successors() {
+    let base = include_str!("fixtures/nvls_witness.toml");
+    let (lead, groups) = base.split_once("[[collective]]").unwrap();
+    let nvls = groups
+        .split_once("[[compute]]")
+        .unwrap()
+        .0
+        .replace("after = \"begin\"\n", "");
+    let later = nvls
+        .replace("name = \"nvls\"", "after = [\"begin\", \"nvls\"]")
+        .replace("nvls_heads = [2, 0]", "nvls_heads = [1, 3]")
+        .replace("size = 151073", "size = 1");
+    let ring = later
+        .split_once("nvls_heads")
+        .unwrap()
+        .0
+        .replace("NvlsAllReduce", "AllGather")
+        .replace("flow_count = 4", "flow_count = 5")
+        .replace("sources = [3, 1, 0, 2]", "sources = [3, 1, 0, 2, 4]")
+        + "sinks = [1, 0, 2, 4, 3]\n"
+        + &nvls[nvls.find("[collective.traffic]").unwrap()..]
+            .replace("size = 151073", "size = 4000");
+    let file = tempfile::NamedTempFile::new().unwrap();
+    // The first collective has no logged contribution releases. Of its hosts, only 3
+    // has an external compute. Hosts 1 and 2 enter solely on result delivery.
+    let lead = lead.replace("hosts = [0, 1, 2, 3]", "hosts = [3, 4]");
+    // The shorter NVLS and the ring sort before their predecessor.
+    for (next, base) in [(later, 7), (ring, 20)] {
+        let text = format!("{lead}[[collective]]{nvls}\n[[collective]]{next}");
+        fs::write(file.path(), text).unwrap();
+        for cut in [Some(925), None] {
+            accept(capture_path(file.path(), cut).path());
+        }
+        let csv = collective_progress(file.path());
+        check_standalone(&csv, 0);
+        // Relabel an unseen contribution throughout the timer's transitions.
+        let renamed = csv
+            .replace(
+                &format!(",inbound_arrival,{},65536,", base + 1),
+                ",inbound_arrival,111,65536,",
+            )
+            .replace(
+                &format!(",{base};{};{},", base + 1, base + 3),
+                &format!(",{base};{};111,", base + 3),
+            );
+        assert_ne!(csv, renamed);
+        check_standalone(&renamed, 1);
+    }
+}

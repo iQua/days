@@ -71,6 +71,8 @@ def ValidTrafficBits (t : TrafficInputs) : Prop :=
     ValidDcqcnBits d ∧ (dupAck = 0 ∨ dupAck = 1) ∧ (winBytes ≠ 0 → varWin = 0 ∨ varWin = 1)
   | .roceLineRate _ _ _ _ dupAck _ winBytes varWin _ =>
     (dupAck = 0 ∨ dupAck = 1) ∧ (winBytes ≠ 0 → varWin = 0 ∨ varWin = 1)
+  | .roceSwift _ _ _ _ dupAck _ winBytes varWin _ =>
+    (dupAck = 0 ∨ dupAck = 1) ∧ (winBytes ≠ 0 → varWin = 0 ∨ varWin = 1)
   | _ => True
 
 def specDcqcnOf (d : DcqcnInputs) : FatTreeSpec.Dcqcn :=
@@ -88,6 +90,23 @@ def specDcqcnOf (d : DcqcnInputs) : FatTreeSpec.Dcqcn :=
     cnpInterval := d.cnpIntervalNs
     pacingInterval := d.pacingIntervalNs
     cnpPriority := d.cnpPriority }
+
+def specSwiftOf (s : SwiftInputs) : FatTreeSpec.Swift :=
+  { baseTarget := s.baseTargetNs
+    hop := s.hopNs
+    flowScale := s.flowScaleNs
+    minCwnd := s.minCwndQ16
+    maxCwndPackets := s.maxCwndPackets
+    initialCwnd := s.initialCwndQ16
+    rxPackets := s.rxPackets
+    rxBytes := s.rxBytes
+    rxServiceBps := s.rxServiceBps
+    ai := s.aiQ16
+    beta := s.betaQ16
+    maxCut := s.maxCutQ16
+    ema := s.emaQ16
+    rxTarget := s.rxTarget
+    feedbackPriority := s.feedbackPriority }
 
 def specRecoveryOf : RoceRecoveryInputs → FatTreeSpec.Recovery
   | .goBackN => .goBackN
@@ -113,6 +132,10 @@ def specTrafficOf (t : TrafficInputs) : FatTreeSpec.Traffic :=
       | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
         .roce { control := .lineRate fbPrio, retransmitTimeout := rto, ackEvery,
                 nackInterval := nackInt, duplicateAck := dupAck != 0, ackSize, window := winBytes,
+                variableWindow := varWin != 0, recovery := specRecoveryOf rec }
+      | .roceSwift swift rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
+        .roce { control := .swift (specSwiftOf swift), retransmitTimeout := rto, ackEvery,
+                nackInterval := nackInt, duplicateAck := dupAck != 0, ackSize, window := winBytes,
                 variableWindow := varWin != 0, recovery := specRecoveryOf rec } }
 
 def specPairingOf : LeanGuard.Days.MechanismEventLog.EcmpLog.Pairing → FatTreeSpec.Pairing
@@ -135,6 +158,9 @@ private theorem bit_bne_zero (n : Nat) (h : n = 0 ∨ n = 1) : FatTreeSpec.bit (
 private theorem dcqcn_seedWords_eq (d : DcqcnInputs) (h : ValidDcqcnBits d) :
     d.seedWords = (specDcqcnOf d).words := by
   simp only [DcqcnInputs.seedWords, FatTreeSpec.Dcqcn.words, specDcqcnOf, bit_bne_zero _ h]
+
+private theorem swift_seedWords_eq (s : SwiftInputs) :
+    s.seedWords = (specSwiftOf s).words := rfl
 
 private theorem absorb_nil (s : Nat) : FatTreeSpec.absorb s [] = s := rfl
 
@@ -165,6 +191,10 @@ private def kindWords (k : TrafficKindInputs) : List Nat :=
     ({ control := .lineRate fbPrio, retransmitTimeout := rto, ackEvery,
        nackInterval := nackInt, duplicateAck := dupAck != 0, ackSize, window := winBytes,
        variableWindow := varWin != 0, recovery := specRecoveryOf rec } : FatTreeSpec.Roce).words
+  | .roceSwift swift rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
+    ({ control := .swift (specSwiftOf swift), retransmitTimeout := rto, ackEvery,
+       nackInterval := nackInt, duplicateAck := dupAck != 0, ackSize, window := winBytes,
+       variableWindow := varWin != 0, recovery := specRecoveryOf rec } : FatTreeSpec.Roce).words
 
 private theorem mixTrafficKind_eq (s1 : Nat) (k : TrafficKindInputs)
     (hBits : match k with
@@ -172,6 +202,8 @@ private theorem mixTrafficKind_eq (s1 : Nat) (k : TrafficKindInputs)
       | .roceDcqcn d _ _ _ dup _ win varWin _ =>
         ValidDcqcnBits d ∧ (dup = 0 ∨ dup = 1) ∧ (win ≠ 0 → varWin = 0 ∨ varWin = 1)
       | .roceLineRate _ _ _ _ dup _ win varWin _ =>
+        (dup = 0 ∨ dup = 1) ∧ (win ≠ 0 → varWin = 0 ∨ varWin = 1)
+      | .roceSwift _ _ _ _ dup _ win varWin _ =>
         (dup = 0 ∨ dup = 1) ∧ (win ≠ 0 → varWin = 0 ∨ varWin = 1)
       | _ => True) :
     (match (generalizing := false) k with
@@ -195,6 +227,15 @@ private theorem mixTrafficKind_eq (s1 : Nat) (k : TrafficKindInputs)
         match (generalizing := false) recovery with
         | .goBackN => s
         | .selective reorderPackets retryLimit =>
+          foldWords s [0x53454c4543544956, reorderPackets, retryLimit]
+      | .roceSwift swift rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
+        let s := foldWords (mixWord (mixWord s1 0x524f43455f515000) 0x53574946545f4343)
+          swift.seedWords
+        let s := foldWords s [rto, ackEvery, nackInt, dupAck, ackSize]
+        let s := if winBytes != 0 then foldWords s [winBytes, varWin] else s
+        match (generalizing := false) recovery with
+        | .goBackN => s
+        | .selective reorderPackets retryLimit =>
           foldWords s [0x53454c4543544956, reorderPackets, retryLimit]) =
     FatTreeSpec.absorb s1 (kindWords k) := by
   have hReno : FatTreeSpec.tag "TPC_RENO" = 0x5450435f52454e4f := by decide
@@ -203,6 +244,7 @@ private theorem mixTrafficKind_eq (s1 : Nat) (k : TrafficKindInputs)
   have hDcqcn : FatTreeSpec.tag "DCQCN" = 0x444351434e000000 := by decide
   have hRoce : FatTreeSpec.tag "ROCE_QP" = 0x524f43455f515000 := by decide
   have hNoCC : FatTreeSpec.tag "NOCCLINE" = 0x4e4f43434c494e45 := by decide
+  have hSwift : FatTreeSpec.tag "SWIFT_CC" = 0x53574946545f4343 := by decide
   have hSel : FatTreeSpec.tag "SELECTIV" = 0x53454c4543544956 := by decide
   cases k with
   | constant => rfl
@@ -245,6 +287,22 @@ private theorem mixTrafficKind_eq (s1 : Nat) (k : TrafficKindInputs)
         simp only [foldWords_eq, mixWord_eq_absorb, ← absorb_append, hW, ↓reduceIte] <;>
         refine congrArg (FatTreeSpec.absorb s1) ?_ <;>
         simp [kindWords, FatTreeSpec.Roce.words, specRecoveryOf, hB, hRoce, hNoCC, hSel, hWin, hV]
+  | roceSwift swift rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
+    obtain ⟨hDup, hVar⟩ := hBits
+    have hB := bit_bne_zero dupAck hDup
+    by_cases hWin : winBytes = 0
+    · subst hWin
+      cases rec <;>
+        simp only [foldWords_eq, mixWord_eq_absorb, ← absorb_append, bne_self_eq_false,
+          Bool.false_eq_true, ↓reduceIte] <;>
+        refine congrArg (FatTreeSpec.absorb s1) ?_ <;>
+        simp [kindWords, FatTreeSpec.Roce.words, specRecoveryOf, hB, swift_seedWords_eq swift, hRoce, hSwift, hSel]
+    · have hW : (winBytes != 0) = true := by simp [hWin]
+      have hV := bit_bne_zero varWin (hVar hWin)
+      cases rec <;>
+        simp only [foldWords_eq, mixWord_eq_absorb, ← absorb_append, hW, ↓reduceIte] <;>
+        refine congrArg (FatTreeSpec.absorb s1) ?_ <;>
+        simp [kindWords, FatTreeSpec.Roce.words, specRecoveryOf, hB, swift_seedWords_eq swift, hRoce, hSwift, hSel, hWin, hV]
 
 private def termWords : TerminationInputs → List Nat
   | .bytes b => [FatTreeSpec.tag "BYTES", b]
@@ -648,42 +706,6 @@ private theorem fatTree_expectedEdges_equiv (m : Manifest) (k : Nat) (hV : FatTr
     · exact Or.inr ⟨p, hp, g, hg, c, hc, Or.inl hEq⟩
     · exact Or.inr ⟨p, hp, g, hg, c, hc, Or.inr hEq⟩
 
-/-- An accepted link was not seen before, and it is the only endpoint pair the step adds. -/
-private theorem link_step {hostLp : Std.HashMap Nat Nat} {ee : Std.HashSet (Endpoint × Endpoint)}
-    {l : LinkDecl} {acc : LinkAcc} {step : ForInStep LinkAcc}
-    (h : verifyLinkStep hostLp ee l acc = .ok step) :
-    ∃ mid, step = .yield mid ∧ (l.src, l.dst) ∉ acc.2.2.1 ∧
-      ∀ uv, uv ∈ mid.2.2.1 ↔ uv ∈ acc.2.2.1 ∨ uv = (l.src, l.dst) := by
-  obtain ⟨lpOwn, lId, lEp, swEg, fwd, rev⟩ := acc
-  simp only [verifyLinkStep, require_bind_ok_iff] at h
-  obtain ⟨_, hNew, _, h⟩ := h
-  have hNotIn : (l.src, l.dst) ∉ lEp := fun hIn => by
-    rw [Std.HashMap.contains_iff_mem.mpr hIn] at hNew; cases hNew
-  have hAdd : ∀ uv, uv ∈ lEp.insert (l.src, l.dst) l ↔ uv ∈ lEp ∨ uv = (l.src, l.dst) := by
-    intro uv
-    rw [Std.HashMap.mem_insert, beq_iff_eq]
-    exact ⟨fun h => h.symm.imp id Eq.symm, fun h => (h.imp id Eq.symm).symm⟩
-  cases hSrc : l.src with
-  | host hid =>
-    rw [hSrc] at h
-    dsimp only at h
-    cases hG : hostLp.get? hid with
-    | none => rw [hG] at h; cases h
-    | some hlp =>
-      rw [hG] at h
-      dsimp only at h
-      rw [require_bind_ok_iff] at h
-      cases h.2
-      rw [← hSrc]
-      exact ⟨_, rfl, hNotIn, fun uv => by dsimp only; rw [hSrc]; rw [hSrc] at hAdd; exact hAdd uv⟩
-  | switch sw =>
-    rw [hSrc] at h
-    dsimp only at h
-    rw [require_bind_ok_iff] at h
-    cases h.2
-    rw [← hSrc]
-    exact ⟨_, rfl, hNotIn, fun uv => by dsimp only; rw [hSrc]; rw [hSrc] at hAdd; exact hAdd uv⟩
-
 /-- Soundness of `verifyFabric` for FatTree manifests, including `FatTreeSpec.Tree.Is` on the
 canonical undirected switch cables. -/
 theorem verifyFabric_fatTree_sound (m : Manifest) (k : Nat) (fabric : VerifiedFabric)
@@ -844,33 +866,6 @@ theorem verifyFabric_fatTree_sound (m : Manifest) (k : Nat) (fabric : VerifiedFa
           obtain ⟨hlM, hS, hD, _⟩ := hModel.linkByEndpoints_spec _ l hlG
           refine ⟨(a, b), ⟨l, hlM, by simp [hS, hD, hLt]⟩, ?_⟩
           simp [Nat.min_eq_left (Nat.le_of_lt hLt), Nat.max_eq_right (Nat.le_of_lt hLt)]
-      -- Prove `(switchCables.map undirected).Nodup` from `verifyLinkLoop_sound` (no duplicate `(l.src, l.dst)`).
-      have hLinksEpNodup : (m.links.map fun l => (l.src, l.dst)).Nodup := by
-        have hNoDupLoop : ∀ (ls : List LinkDecl) (acc out' : LinkAcc),
-            (forIn ls acc (verifyLinkStep hl ee) : Except String LinkAcc) = .ok out' →
-            (ls.map fun l => (l.src, l.dst)).Nodup ∧
-            ∀ l ∈ ls, (l.src, l.dst) ∉ acc.2.2.1 := by
-          intro ls
-          induction ls with
-          | nil => intro _ _ _; exact ⟨List.nodup_nil, by simp⟩
-          | cons l rest ih =>
-            intro acc out' hL
-            rw [List.forIn_cons] at hL
-            cases hS : verifyLinkStep hl ee l acc with
-            | error _ => rw [hS] at hL; cases hL
-            | ok step =>
-                obtain ⟨mid, rfl, hMidEp⟩ := link_step hS
-                rw [hS, ft_except_ok_bind] at hL
-                obtain ⟨hNdRest, hFreshRest⟩ := ih mid out' hL
-                refine ⟨List.nodup_cons.mpr ⟨?_, hNdRest⟩, fun l' hl' => ?_⟩
-                · intro hIn
-                  obtain ⟨l', hl', hEq⟩ := List.mem_map.mp hIn
-                  exact hFreshRest l' hl' ((hMidEp.2 _).mpr (Or.inr hEq))
-                · rcases List.mem_cons.mp hl' with rfl | hl''
-                  · exact hMidEp.1
-                  · intro hInAcc
-                    exact hFreshRest l' hl'' ((hMidEp.2 _).mpr (Or.inl hInAcc))
-        exact (hNoDupLoop m.links (lo, {}, {}, {}, {}, {}) out hLinkLoop).1
       have hSwNodup : (switchCables.map undirected).Nodup := by
         have hGen : ∀ ls : List LinkDecl, (ls.map fun l => (l.src, l.dst)).Nodup →
             ((ls.filterMap fun l =>
@@ -903,7 +898,7 @@ theorem verifyFabric_fatTree_sound (m : Manifest) (k : Nat) (fabric : VerifiedFa
                 exact hNotIn (List.mem_map.mpr ⟨l', hl', by simp [hS, hD, hS', hD']⟩)
               · simp only [List.filterMap_cons, hS, hD, hLt, ↓reduceIte]
                 exact ih hNd'
-        exact hGen m.links hLinksEpNodup
+        exact hGen m.links hModel.links_nodup
       have hPerm : (switchCables.map undirected).Perm t.cables :=
         (List.perm_ext_iff_of_nodup hSwNodup hCablesNodup).mpr hSwMem
       exact ⟨hV, hHostEdge, hModel, ⟨hV.1, hV.2, rfl, hPerm⟩⟩
@@ -2005,29 +2000,13 @@ private theorem ft_bind_forIn_routes_spec (t : Tree) (seed : Nat) (fabric : Veri
   rw [bind_ok_iff]
   exact ⟨out, hL, hPost out hBy⟩
 
-/-- End-to-end FatTree ECMP routing bridge: on a verified FatTree manifest with `checkFlowSets m = .ok ()`,
-contiguous flow IDs, and admitted FatTree flows (`AdmittedFatTreeFlows`), `computeFlowRoutes m fabric`
-succeeds AND agrees on every flow (both forward and reversed hops) with `FatTreeSpec.Tree.routesFrom`. -/
-theorem computeFlowRoutes_fatTree_agrees (m : Manifest) (k : Nat) (fabric : VerifiedFabric)
-    (hPol : m.policy = .fatTreeEcmp) (hTopo : m.topology = .fatTree k)
-    (hVer : verifyFabric m = .ok fabric)
-    (hFlowSets : checkFlowSets m = .ok ())
-    (hAdm : AdmittedFatTreeFlows fabric m.flows)
-    (hContig : ∀ i (hi : i < m.flows.length), m.flows[i].flowId = i) :
+/-- The loop body of `computeFlowRoutes` stores the spec's route for an admitted flow. -/
+private theorem ft_routed_step (m : Manifest) (k : Nat) (fabric : VerifiedFabric)
+    (hPol : m.policy = .fatTreeEcmp) (hTopo : m.topology = .fatTree k) (hV : FatTreeValid ⟨k⟩)
+    (hEdgeAll : ∀ h ∈ m.hosts, h.switchId < (⟨k⟩ : Tree).leaves)
+    (hModel : FabricModel m (fatTreeEdge ⟨k⟩ m.hosts) fabric) (hFlowSets : checkFlowSets m = .ok ()) :
     let t : Tree := ⟨k⟩
-    ∃ routes cache rs,
-      computeFlowRoutes m fabric = .ok (routes, cache) ∧
-      t.routesFrom (attachOf fabric) 0 (fatTreeFlowRequests m.seed m.flows) = .ok rs ∧
-      rs.length = m.flows.length ∧
-      ∀ i (hi : i < m.flows.length),
-        let fl := m.flows[i]
-        if fl.routed then
-          ∃ er, routes.get? i = some er ∧
-            ExpectedFlowMatches fabric fl.srcHost fl.dstHost rs[i]! er
-        else routes.get? i = none ∧ rs[i]! = ([], []) := by
-  set t : Tree := ⟨k⟩
-  obtain ⟨hV, hEdgeAll, hModel, _⟩ := verifyFabric_fatTree_sound m k fabric hPol hTopo hVer
-  suffices hEx : ∃ (step : FlowDecl → FtLoopState → Except String (ForInStep FtLoopState))
+    ∃ (step : FlowDecl → FtLoopState → Except String (ForInStep FtLoopState))
       (post : FtLoopState →
         Except String (Std.HashMap Nat ExpectedFlowRoutes × Std.HashMap Endpoint (Std.HashMap Endpoint Nat))),
       computeFlowRoutes m fabric = (forIn m.flows ({}, {}, {}, ∅, 0) step >>= post) ∧
@@ -2045,10 +2024,8 @@ theorem computeFlowRoutes_fatTree_agrees (m : Manifest) (k : Nat) (fabric : Veri
           ExpectedFlowMatches fabric fl.srcHost fl.dstHost
             (RailSpec.links fl.srcHost fl.dstHost path,
              RailSpec.links fl.dstHost fl.srcHost path.reverse) er) ∧
-      (∀ out : FtLoopState, out.2.2.2.1 = ∅ → post out = .ok (out.1, out.2.1)) by
-    obtain ⟨step, post, hEq, h1, h2, h3⟩ := hEx
-    rw [hEq]
-    exact ft_bind_forIn_routes_spec t m.seed fabric m.flows step post h1 h2 h3 hAdm hContig
+      (∀ out : FtLoopState, out.2.2.2.1 = ∅ → post out = .ok (out.1, out.2.1)) := by
+  intro t
   unfold computeFlowRoutes
   rw [hFlowSets, ft_except_ok_bind]
   refine ⟨_, _, rfl, ?_, ?_, ?_⟩
@@ -2155,6 +2132,33 @@ theorem computeFlowRoutes_fatTree_agrees (m : Manifest) (k : Nat) (fabric : Veri
       simp [EmptyCollection.emptyCollection]
     simp [hEmp, Std.HashMap.forIn_eq_forIn_toList, hToList, pure, Except.pure]
     rfl
+
+/-- End-to-end FatTree ECMP routing bridge: on a verified FatTree manifest with `checkFlowSets m = .ok ()`,
+contiguous flow IDs, and admitted FatTree flows (`AdmittedFatTreeFlows`), `computeFlowRoutes m fabric`
+succeeds AND agrees on every flow (both forward and reversed hops) with `FatTreeSpec.Tree.routesFrom`. -/
+theorem computeFlowRoutes_fatTree_agrees (m : Manifest) (k : Nat) (fabric : VerifiedFabric)
+    (hPol : m.policy = .fatTreeEcmp) (hTopo : m.topology = .fatTree k)
+    (hVer : verifyFabric m = .ok fabric)
+    (hFlowSets : checkFlowSets m = .ok ())
+    (hAdm : AdmittedFatTreeFlows fabric m.flows)
+    (hContig : ∀ i (hi : i < m.flows.length), m.flows[i].flowId = i) :
+    let t : Tree := ⟨k⟩
+    ∃ routes cache rs,
+      computeFlowRoutes m fabric = .ok (routes, cache) ∧
+      t.routesFrom (attachOf fabric) 0 (fatTreeFlowRequests m.seed m.flows) = .ok rs ∧
+      rs.length = m.flows.length ∧
+      ∀ i (hi : i < m.flows.length),
+        let fl := m.flows[i]
+        if fl.routed then
+          ∃ er, routes.get? i = some er ∧
+            ExpectedFlowMatches fabric fl.srcHost fl.dstHost rs[i]! er
+        else routes.get? i = none ∧ rs[i]! = ([], []) := by
+  set t : Tree := ⟨k⟩
+  obtain ⟨hV, hEdgeAll, hModel, _⟩ := verifyFabric_fatTree_sound m k fabric hPol hTopo hVer
+  obtain ⟨step, post, hEq, h1, h2, h3⟩ := ft_routed_step m k fabric hPol hTopo hV hEdgeAll hModel
+    hFlowSets
+  rw [hEq]
+  exact ft_bind_forIn_routes_spec t m.seed fabric m.flows step post h1 h2 h3 hAdm hContig
 
 /-! ## 5. Recorded remainder witness (C3 LOW: unrouted off-edge host) -/
 
