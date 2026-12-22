@@ -141,11 +141,11 @@ theorem Driven.mapped (o : Driven l.setting t)
     exact ⟨f, by change f ∈ l.im.flows.deref.val; rw [slice_val]; exact mf, id, congrArg UScalar.val source⟩
 
 include p start o in
-/-- **Each switch port of the run satisfies `Ported`**, in a run without HPCC. The control
+/-- **Each switch port of the run satisfies `Ported`**, with HPCC on or off. The control
     channels are those that the validator's lane checks claimed. -/
-theorem Passed.ported (linking : Linking l.im t.channels.controls.owners)
+theorem Passed.ported (linking : Linking l.HPCC l.im t.channels.controls.owners)
     (channels : t.channels.channels = l.im.channels.deref) :
-    ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, SwitchReady.Ported false l.setting.image l.im r.rest := by
+    ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, SwitchReady.Ported l.HPCC l.setting.image l.im r.rest := by
   have h := p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log)
   have owned := DispatchProof.Projects.owned h.toProjects p.exact.1 p.exact.2
   have nodes := o.tabled.nodes
@@ -173,8 +173,7 @@ theorem Passed.ported (linking : Linking l.im t.channels.controls.owners)
 
 include p start o in
 /-- **`Whole` of the run**: the state that `new` returns has all facts that the arms keep.
-    `ported` is the fact about the link control of the switch ports: `Passed.ported` gives it for
-    a run without HPCC. -/
+    `ported` is the fact about the link control of the switch ports: `Passed.ported` gives it. -/
 theorem Passed.whole (paced : Paced l.im) (flowing : Flowing l.im)
     (ported : ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, l.good r.rest)
     (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y : Y} {final : State}

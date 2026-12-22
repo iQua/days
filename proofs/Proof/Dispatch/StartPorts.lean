@@ -81,11 +81,12 @@ def watches (control : Option image.SwitchLinkControl) : List (U32 × event.Link
   (pfcOf control).toList.flatMap (fun p => p.ingresses.val.map fun m => (m.control_channel_index, m.controlled_link)) ++
     (creditOf control).toList.flatMap fun c => c.ingresses.val.map fun m => (m.control_channel_index, m.controlled_link)
 
-/-- **What the validator checks of the link control of a switch port.** `plain` holds for a
-    run without HPCC. `away` is not in the lane check: a monitor watches another LP's link. -/
-structure Linking (im : Image) (claimed : List (Nat × Nat × Nat)) : Prop where
+/-- **What the validator checks of the link control of a switch port.** `plain` is the flag of
+    the driver (`image_has_hpcc`): a run without HPCC has no port with telemetry. `away` is not in
+    the lane check: a monitor watches another LP's link. -/
+structure Linking (HPCC : Bool) (im : Image) (claimed : List (Nat × Nat × Nat)) : Prop where
   policy : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, QueueRole.Admitted q.drop_mark
-  plain : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, intOf q.pfc = none
+  plain : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, Telemetric HPCC q.pfc
   homed : ∀ n ∈ im.nodes.val, n.kind = .Switch → ∀ s, im.switch_states.val[n.state_slot.val]? = some s →
     ∀ q ∈ s.queues.val, ∃ egress l, q.egress_link = some egress ∧ HostArm.linkOf im egress = some l ∧ l.source = n.id
   watched : ∀ n ∈ im.nodes.val, n.kind = .Switch → ∀ s, im.switch_states.val[n.state_slot.val]? = some s →
@@ -217,7 +218,7 @@ theorem Starts.fifo (start : Starts im mode x) {i : Nat} {s : image.SwitchState}
     rwa [first.1] at this
 
 /-- **Each monitor has its declared channel.** -/
-theorem Linking.reaches {t : ChannelTable d net im.links.deref} (linking : Linking im t.controls.owners)
+theorem Linking.reaches {HPCC : Bool} {t : ChannelTable d net im.links.deref} (linking : Linking HPCC im t.controls.owners)
     (facts : Facts net im.links.deref.val t.channels.val t.control t.notify)
     (ends : ∀ l ∈ im.links.deref.val, (∃ n ∈ net.nodes, n.id = l.source.val) ∧ ∃ n ∈ net.nodes, n.id = l.target.val)
     (channels : t.channels = im.channels.deref) {n : image.NodeDescriptor} (own : n ∈ im.nodes.val) (kind : n.kind = .Switch)
@@ -242,13 +243,13 @@ theorem Linking.reaches {t : ChannelTable d net im.links.deref} (linking : Linki
       rw [← listed, List.pairwise_map]; exact t.controls.apart
     rw [eq, channelAt, lane_claimed control (listed ▸ List.mem_map_of_mem (f := Prod.snd) claimed)]
 
-/-- **Each switch port of the image satisfies `Ported`**, in a run without HPCC. -/
-theorem Starts.ported (start : Starts im mode x) {t : ChannelTable d net im.links.deref}
-    (linking : Linking im t.controls.owners) (facts : Facts net im.links.deref.val t.channels.val t.control t.notify)
+/-- **Each switch port of the image satisfies `Ported`**, with HPCC on or off. -/
+theorem Starts.ported {HPCC : Bool} (start : Starts im mode x) {t : ChannelTable d net im.links.deref}
+    (linking : Linking HPCC im t.controls.owners) (facts : Facts net im.links.deref.val t.channels.val t.control t.notify)
     (ends : ∀ l ∈ im.links.deref.val, (∃ n ∈ net.nodes, n.id = l.source.val) ∧ ∃ n ∈ net.nodes, n.id = l.target.val)
     (channels : t.channels = im.channels.deref)
     (one : OneQueue im) (placed : ∀ i < im.switch_states.val.length, ∃ n ∈ im.nodes.val, n.kind = .Switch ∧ n.state_slot.val = i) :
-    ∀ r ∈ imageRows bits im (caches x) .switch, Ported false net im r.rest := by
+    ∀ r ∈ imageRows bits im (caches x) .switch, Ported HPCC net im r.rest := by
   intro r mem
   obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp mem
   obtain ⟨s, found, rfl⟩ := DispatchProof.Start.indexed (f := row bits (caches x).bytes (caches x).orders im) at'
@@ -258,12 +259,7 @@ theorem Starts.ported (start : Starts im mode x) {t : ChannelTable d net im.link
   obtain ⟨n, own, kind, rfl⟩ := placed i (List.getElem?_eq_some_iff.mp found).1
   have reach := fun {m} => linking.reaches facts ends channels own kind found inQ (m := m)
   obtain ⟨egress, l, out, linked, home⟩ := linking.homed n own kind s found q inQ
-  have plain := linking.plain s inS q inQ
-  have told : Telemetric false (erase q).pfc := fun _ => by
-    change intOf (SwitchArm.unrecorded q.pfc) = none
-    cases control : q.pfc with
-    | none => rfl
-    | some control' => rw [control] at plain; cases control' <;> first | rfl | cases plain
+  have told : Telemetric HPCC (erase q).pfc := telemetric_unrecorded.mpr (linking.plain s inS q inQ)
   have order : (row bits (caches x).bytes (caches x).orders im n.state_slot.val s).rest.order =
       orderAt x.switch_pfc_orders n.state_slot.val := rfl
   have fifo : (orderAt x.switch_pfc_orders n.state_slot.val).isSome = true → q.scheduler = .Fifo ∧ ∃ p, q.pfc = some (.Pfc p) :=
@@ -273,53 +269,54 @@ theorem Starts.ported (start : Starts im mode x) {t : ChannelTable d net im.link
     simp only [row, lone, List.map_cons, List.map_nil, List.cons.injEq, and_true] at one'
     exact one'.symm
   constructor
-  · cases control : q.pfc with
+  · have mine := fun p => (pfcOf_unrecorded q.pfc).trans (b := pfcOf q.pfc) (c := p)
+    have lent := fun c => (creditOf_unrecorded q.pfc).trans (b := creditOf q.pfc) (c := c)
+    cases credits : creditOf q.pfc with
+    | some credit =>
+      refine .inr fun q' one' => ⟨credit, by rw [queues q' one']; exact lent _ credits, by rw [queues q' one']; exact told, ?_⟩
+      intro egress' l' out' linked' m mem'
+      rw [queues q' one'] at out'
+      cases out.symm.trans out'
+      cases linked.symm.trans linked'
+      rw [home]
+      exact reach (m := (m.control_channel_index, m.controlled_link)) (by
+        simp only [watches, credits, Option.toList, List.flatMap_cons, List.flatMap_nil, List.append_nil]
+        exact List.mem_append_right _ (List.mem_map_of_mem mem'))
     | none =>
-      refine .inl (.inl fun q' one' => ?_)
-      rw [queues q' one', order]
-      refine ⟨(pfcOf_unrecorded q.pfc).trans (by rw [control]; rfl), (creditOf_unrecorded q.pfc).trans (by rw [control]; rfl), ?_⟩
-      cases has : orderAt x.switch_pfc_orders n.state_slot.val with
-      | none => rfl
-      | some o =>
-        obtain ⟨_, p, is⟩ := fifo (by rw [has]; rfl)
-        rw [control] at is; cases is
-    | some control' =>
-      cases control' with
-      | Pfc p =>
+      cases paused : pfcOf q.pfc with
+      | none =>
+        refine .inl (.inl fun q' one' => ?_)
+        rw [queues q' one', order]
+        refine ⟨mine _ paused, lent _ credits, ?_⟩
+        cases has : orderAt x.switch_pfc_orders n.state_slot.val with
+        | none => rfl
+        | some o =>
+          obtain ⟨_, p, is⟩ := fifo (by rw [has]; rfl)
+          rw [is] at paused; cases paused
+      | some p =>
         have watched : Monitored net im (row bits (caches x).bytes (caches x).orders im n.state_slot.val s).rest := by
           intro q' p' egress' l' one' which out' linked' m mem'
           rw [queues q' one'] at which out'
-          obtain rfl : p = p' := Option.some.inj (((pfcOf_unrecorded q.pfc).trans (by rw [control]; rfl)).symm.trans which)
+          obtain rfl : p = p' := Option.some.inj ((mine _ paused).symm.trans which)
           cases out.symm.trans out'
           cases linked.symm.trans linked'
           rw [home]
           exact reach (m := (m.control_channel_index, m.controlled_link)) (by
-            simp only [watches, control, pfcOf, Option.toList, List.flatMap_cons, List.flatMap_nil, List.append_nil]
+            simp only [watches, paused, Option.toList, List.flatMap_cons, List.flatMap_nil, List.append_nil]
             exact List.mem_append_left _ (List.mem_map_of_mem mem'))
         cases head : servesHead q with
         | true =>
           refine .inl (.inr (.inl ⟨fun q' one' => ?_, watched⟩))
           rw [queues q' one']
-          exact ⟨⟨⟨p, (pfcOf_unrecorded q.pfc).trans (by rw [control]; rfl)⟩, told⟩, head⟩
+          exact ⟨⟨⟨p, mine _ paused⟩, told⟩, head⟩
         | false =>
           refine .inl (.inr (.inr ⟨fun q' one' => ?_, ?_, watched⟩))
           · rw [queues q' one']
-            exact ⟨⟨⟨p, (pfcOf_unrecorded q.pfc).trans (by rw [control]; rfl)⟩, told⟩, head⟩
+            exact ⟨⟨⟨p, mine _ paused⟩, told⟩, head⟩
           · rw [order]
             cases has : orderAt x.switch_pfc_orders n.state_slot.val with
             | none => rfl
             | some o => exact absurd (fifo (by rw [has]; rfl)).1 (fifo_heads head)
-      | Credit credit =>
-        refine .inr fun q' one' => ⟨credit, by rw [queues q' one']; exact (creditOf_unrecorded q.pfc).trans (by rw [control]; rfl), by rw [queues q' one']; exact told, ?_⟩
-        intro egress' l' out' linked' m mem'
-        rw [queues q' one'] at out'
-        cases out.symm.trans out'
-        cases linked.symm.trans linked'
-        rw [home]
-        exact reach (m := (m.control_channel_index, m.controlled_link)) (by
-          simp only [watches, control, creditOf, Option.toList, List.flatMap_cons, List.flatMap_nil, List.append_nil]
-          exact List.mem_append_right _ (List.mem_map_of_mem mem'))
-      | _ => rw [control] at plain; cases plain
   · intro q' one'
     rw [queues q' one', order]
     exact ⟨linking.policy s inS q inQ, told, fun _ is => (fifo is).1⟩
