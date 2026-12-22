@@ -298,5 +298,7 @@ results = [
   "DispatchProof.SourceTick.dcqcn_refines",
   "DispatchProof.SourceTick.rate_ticked",
   "DispatchProof.SourceTick.dcqcn_handled",
+  "DispatchProof.SourceTick.flow_viewed",
+  "DispatchProof.SourceTick.roce_ticked",
   "DispatchProof.Model.Completes.travels",
 ]

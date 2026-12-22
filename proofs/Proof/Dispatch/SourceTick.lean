@@ -497,4 +497,292 @@ theorem dcqcn_handled {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
   cases same run
   exact ⟨z, record, .inr ⟨tick, w, ticked, kept, stored⟩⟩
 
+/-! ## The host part of the Go-back-N tick -/
+
+/-- The stage index of a host answers `flow` with `position`. -/
+def Finds (t : scalar.HostTables) (slot : Nat) (flow : event.FlowId) (position : Usize) : Prop :=
+  ∃ i, t.indices.val[slot]? = some i ∧
+    stage_index.HostStageIndex.first_generator i.index flow = ok (some position, i.index)
+
+theorem flow_viewed {x : Rust} {node : image.NodeDescriptor} {flow : event.FlowId}
+    {position : Usize} {v : scalar.SourceView} {t : scalar.HostTables}
+    {back : core.result.Result (Option (Usize × scalar.SourceView)) scalar.ExecutionError → Rust}
+    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (run : scalar.TransitionState.flow_source_mut x node flow = ok (.Ok (some (position, v)), back)) :
+    ∃ h g, t.states.val[node.state_slot.val]? = some h ∧ Finds t node.state_slot.val flow position ∧
+      h.generators.val[position.val]? = some g ∧ v = view h g x.packets ∧
+      ∀ w, ∃ h', Stored h h' position w ∧
+        Rehosted x (back (.Ok (some (position, w)))) t node.state_slot.val h' := by
+  unfold scalar.TransitionState.flow_source_mut at run
+  obtain ⟨r, slot, run⟩ := bound run
+  simp only [scalar.TransitionState.local_state_slot, scalar.state_slot, whole, lift, bind_ok] at slot
+  obtain rfl := same slot
+  dsimp only at run
+  obtain ⟨⟨o, entry⟩, read, run⟩ := bound run
+  unfold scalar.HostStore.entry_mut at read
+  rw [table] at read
+  dsimp only at read
+  split at read
+  case isFalse => cases same read; simp at run
+  split at read
+  case isFalse => cases same read; simp at run
+  obtain ⟨⟨h, putHost⟩, host, read⟩ := bound read
+  obtain ⟨⟨i, putIndex⟩, index, read⟩ := bound read
+  cases same read
+  simp only [stage_index.HostStageSlot.parts_mut, bind_ok, uncurry] at run
+  obtain ⟨⟨o1, index'⟩, first, run⟩ := bound run
+  have still : index' = i.index := by
+    unfold stage_index.HostStageIndex.first_generator at first
+    obtain ⟨_, _, first⟩ := bound first
+    obtain ⟨_, note, first⟩ := bound first
+    cases same note
+    cases same first; rfl
+  subst still
+  cases o1 with
+  | none => cases same run
+  | some found =>
+  obtain ⟨⟨sv, putView⟩, source, run⟩ := bound run
+  cases same run
+  unfold scalar.source_view at source
+  obtain ⟨⟨g, putGenerator⟩, generator, source⟩ := bound source
+  cases same source
+  obtain ⟨hostAt, hostPut⟩ := SwitchArm.taken host
+  obtain ⟨indexAt, indexPut⟩ := SwitchArm.taken index
+  obtain ⟨generatorAt, generatorPut⟩ := SwitchArm.taken generator
+  have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
+  rw [at'] at hostAt hostPut indexAt indexPut
+  refine ⟨h, g, hostAt, ⟨i, indexAt, first⟩, generatorAt, rfl, fun w => ?_⟩
+  have indices : putIndex i = t.indices := by
+    apply alloc.vec.Vec.ext
+    rw [indexPut]
+    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp indexAt
+    rw [← eq, List.set_getElem_self]
+  refine ⟨_, ⟨⟨_, rfl⟩, generatorPut w.generator⟩, putHost _, ?_, hostPut _⟩
+  simp only [indices]
+
+/-- The two closures by which the tick reads its flow's data class. -/
+abbrev gateClass (HPCC : Bool) :=
+  scalar.host.TransitionState.roce_tick.closure.Insts.CoreOpsFunctionFnOnceTupleResultU8ExecutionError HPCC
+abbrev paceClass (HPCC : Bool) :=
+  scalar.host.TransitionState.roce_tick.closure_1.Insts.CoreOpsFunctionFnOnceTupleResultU8ExecutionError HPCC
+
+/-- What the tick leaves after an open link: the timers go out first, then the
+    packet, if one is sent, departs. -/
+def Sent (look : Look) (parent : event.Event) (flow : event.FlowId) (step : scalar.qp.Tick)
+    (sent : Option image.PacketDescriptor) (port after : scalar.HostPort) (before out : Children) :
+    Prop :=
+  ∃ cursor mid, scalar.qp.timers parent.target parent parent.payload step.tick_ns step.timer_ns
+      port.next_origin_seq before = ok (.Ok (), cursor, mid) ∧
+    match step.emission with
+    | none => sent = none ∧ after = { port with next_origin_seq := cursor } ∧ out = mid
+    | some e => ∃ data, scalar.qp.data flow parent.key.time_ns e = ok data ∧ sent = some data ∧
+        Departs look parent data true none { port with next_origin_seq := cursor } after mid out
+
+/-- The end of the shipped tick, after its optional trace row. -/
+private def Tail
+    (back : core.result.Result (Option (Usize × scalar.SourceView)) scalar.ExecutionError → Rust)
+    (position : Usize) (g : image.FlowGeneratorState) (seq sourced : U64)
+    (pfc : Option image.HostPfcState) (port : scalar.HostPort) (rows : scalar.host.RoceRows)
+    (node : event.NodeId) (parent : event.Event) (flow : event.FlowId) (step : scalar.qp.Tick)
+    (before : Children) :
+    Result (core.result.Result (Option image.PacketDescriptor) scalar.ExecutionError × Rust ×
+      scalar.host.RoceRows × Children) := do
+  let (r, cursor, mid) ← scalar.qp.timers node parent parent.payload step.tick_ns step.timer_ns
+    port.next_origin_seq before
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | .Continue _ =>
+    match step.emission with
+    | none =>
+      ok (.Ok none, back (.Ok (some (position,
+        { generator := g, next_payload_seq := seq, sourced_packets := sourced, pfc := pfc
+          port := { port with next_origin_seq := cursor } }))), rows, mid)
+    | some emission =>
+      let data ← scalar.qp.data flow parent.key.time_ns emission
+      let (r, after, out) ← scalar.host.depart { port with next_origin_seq := cursor } node parent
+        data true none mid
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      let y := back (.Ok (some (position,
+        { generator := g, next_payload_seq := seq, sourced_packets := sourced, pfc := pfc
+          port := { after with packets := port.packets, in_service := port.in_service } })))
+      match cf with
+      | .Continue _ => ok (.Ok (some data), y, rows, out)
+      | .Break residual =>
+        let r ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          (Option image.PacketDescriptor) (core.convert.FromSame scalar.ExecutionError) residual
+        ok (r, y, rows, out)
+  | .Break residual =>
+    let r ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      (Option image.PacketDescriptor) (core.convert.FromSame scalar.ExecutionError) residual
+    ok (r, back (.Ok (some (position,
+      { generator := g, next_payload_seq := seq, sourced_packets := sourced, pfc := pfc
+        port := { port with next_origin_seq := cursor } }))), rows, mid)
+
+private theorem tailed {x y : Rust} {t : scalar.HostTables} {slot : Nat} {h : image.HostState}
+    {back : core.result.Result (Option (Usize × scalar.SourceView)) scalar.ExecutionError → Rust}
+    {position : Usize} {g : image.FlowGeneratorState} {seq sourced : U64}
+    {pfc : Option image.HostPfcState} {port : scalar.HostPort} {rows rows' : scalar.host.RoceRows}
+    {node : event.NodeId} {parent : event.Event} {flow : event.FlowId} {step : scalar.qp.Tick}
+    {before out : Children} {sent : Option image.PacketDescriptor} {look : Look}
+    (owner : node = parent.target) (reads : SourceProof.Reads port.packets look)
+    (put : ∀ w, ∃ h', Stored h h' position w ∧ Rehosted x (back (.Ok (some (position, w)))) t slot h')
+    (run : Tail back position g seq sourced pfc port rows node parent flow step before =
+      ok (.Ok sent, y, rows', out)) :
+    ∃ h', Rehosted x y t slot h' ∧ ∃ after, Sent look parent flow step sent port after before out ∧
+      Stored h h' position { generator := g, next_payload_seq := seq, sourced_packets := sourced
+                             pfc := pfc, port := after } := by
+  subst owner
+  unfold Tail at run
+  obtain ⟨⟨r, cursor, mid⟩, timers, run⟩ := bound run
+  cases r with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok u =>
+  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  cases emission : step.emission with
+  | none =>
+    simp only [emission] at run
+    cases same run
+    obtain ⟨h', stored, moved⟩ := put { generator := g, next_payload_seq := seq
+                                        sourced_packets := sourced, pfc := pfc
+                                        port := { port with next_origin_seq := cursor } }
+    exact ⟨h', moved, _, ⟨cursor, _, timers, by simp [emission]⟩, stored⟩
+  | some e =>
+    simp only [emission] at run
+    obtain ⟨data, made, run⟩ := bound run
+    obtain ⟨⟨r, after, all⟩, leave, run⟩ := bound run
+    cases r with
+    | Err e =>
+      simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok u =>
+    simp only [uncurry, bind_ok] at run
+    have went := departs (look := look) (port := { port with next_origin_seq := cursor }) rfl
+      reads leave
+    have joined : { after with packets := port.packets, in_service := port.in_service } = after := by
+      have a := went.packets
+      have b := went.busy
+      dsimp only at a b
+      rw [← a, ← b]
+    rw [joined] at run
+    cases same run
+    obtain ⟨h', stored, moved⟩ := put { generator := g, next_payload_seq := seq
+                                        sourced_packets := sourced, pfc := pfc, port := after }
+    refine ⟨h', moved, _, ⟨cursor, mid, timers, ?_⟩, stored⟩
+    simp only [emission]
+    exact ⟨_, made, rfl, went⟩
+
+/-- **What a Go-back-N tick does to the Scalar state before the packet store
+    is written.** The token names the flow's first pair, and only its host
+    changes. A closed link commits the park and sends nothing. An open link
+    runs `qp::pace`, and then the port is as `Sent` says. -/
+theorem roce_ticked {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+    {packet : image.PacketDescriptor} {before out : Children} {rows rows' : scalar.host.RoceRows}
+    {sent : Option image.PacketDescriptor} {t : scalar.HostTables} {look : Look}
+    (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = parent.target)
+    (reads : SourceProof.Reads x.packets look)
+    (run : scalar.host.TransitionState.roce_tick HPCC x node parent packet rows before =
+      ok (.Ok sent, y, rows', out)) :
+    ∃ h h' position g roce full controller due pfc g1,
+      t.states.val[node.state_slot.val]? = some h ∧
+      Finds t node.state_slot.val packet.flow position ∧
+      h.generators.val[position.val]? = some g ∧ g.kind = .Roce roce ∧
+      scalar.pfc.host.armed parent packet.flow g = ok (.Ok ()) ∧
+      scalar.pfc.host.activate parent packet.flow full roce = ok (controller, due) ∧
+      Rehosted x y t node.state_slot.val h' ∧
+      ((∃ step, scalar.host.link_gate HPCC (gateClass HPCC) h.pfc position g due (x.image, packet.flow) =
+            ok (.Ok (some step), pfc, g1) ∧ sent = none ∧ out = before ∧
+          Stored h h' position { view h g x.packets with generator := g1, pfc := pfc }) ∨
+        (scalar.host.link_gate HPCC (gateClass HPCC) h.pfc position g due (x.image, packet.flow) =
+            ok (.Ok none, pfc, g1) ∧
+          ∃ step g2 roce' seq sourced count port,
+            scalar.qp.pace (paceClass HPCC) g1 due h.next_payload_seq h.sourced_packets node.id count
+              parent packet.flow x.image.stop_time_ns (x.image, packet.flow) =
+              ok (.Ok step, g2, roce', seq, sourced) ∧
+            Sent look parent packet.flow step sent (view h g x.packets).port port before out ∧
+            Stored h h' position { generator := g2, next_payload_seq := seq
+                                   sourced_packets := sourced, pfc := pfc, port := port })) := by
+  unfold scalar.host.TransitionState.roce_tick at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨count, _, run⟩ := bound run
+  obtain ⟨full, _, run⟩ := bound run
+  obtain ⟨⟨r1, back⟩, source, run⟩ := bound run
+  dsimp only at run
+  cases r1 with
+  | Err e => cases same run
+  | Ok o =>
+  cases o with
+  | none => cases same run
+  | some p =>
+  obtain ⟨position, v⟩ := p
+  obtain ⟨h, g, hostAt, finds, generatorAt, rfl, put⟩ := flow_viewed whole table source
+  obtain ⟨r2, armed, run⟩ := bound run
+  cases r2 with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok u =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  change (match g.kind with | _ => _) = _ at run
+  cases kind : g.kind with
+  | Roce roce =>
+    simp only [view, kind] at run
+    obtain ⟨snap, _, run⟩ := bound run
+    obtain ⟨⟨controller, due⟩, active, run⟩ := bound run
+    obtain ⟨⟨r3, pfc, g1⟩, gate, run⟩ := bound run
+    cases r3 with
+    | Err e =>
+      simp [core.result.Result.Insts.CoreOpsTry.branch,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok blocked =>
+    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+    cases blocked with
+    | some step =>
+      obtain ⟨h', stored, moved⟩ := put { view h g x.packets with generator := g1, pfc := pfc }
+      refine ⟨h, h', position, g, roce, full, controller, due, pfc, g1, hostAt, finds, generatorAt,
+        kind, armed, active, ?_⟩
+      change (if full = true then _ else _) = _ at run
+      split at run
+      · obtain ⟨_, _, run⟩ := bound run
+        cases same run
+        exact ⟨moved, .inl ⟨step, gate, rfl, rfl, stored⟩⟩
+      · cases same run
+        exact ⟨moved, .inl ⟨step, gate, rfl, rfl, stored⟩⟩
+    | none =>
+    obtain ⟨⟨r4, g2, roce', seq, sourced⟩, paced, run⟩ := bound run
+    cases r4 with
+    | Err e =>
+      simp [core.result.Result.Insts.CoreOpsTry.branch,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok step =>
+    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+    -- After the optional trace row both branches send the timers, then the packet.
+    have tail : ∀ {rows1 : scalar.host.RoceRows},
+        Tail back position g2 seq sourced pfc (view h g x.packets).port rows1 node.id parent
+          packet.flow step before = ok (.Ok sent, y, rows', out) →
+        ∃ h', Rehosted x y t node.state_slot.val h' ∧ ∃ port,
+          Sent look parent packet.flow step sent (view h g x.packets).port port before out ∧
+          Stored h h' position { generator := g2, next_payload_seq := seq
+                                 sourced_packets := sourced, pfc := pfc, port := port } :=
+      fun run => tailed owner reads put run
+    have done : ∃ h', Rehosted x y t node.state_slot.val h' ∧ ∃ port,
+        Sent look parent packet.flow step sent (view h g x.packets).port port before out ∧
+        Stored h h' position { generator := g2, next_payload_seq := seq
+                               sourced_packets := sourced, pfc := pfc, port := port } := by
+      cases snap with
+      | none => exact tail run
+      | some old =>
+        obtain ⟨r5, _, run⟩ := bound run
+        cases r5 with
+        | Err e =>
+          simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+        | Ok row =>
+          simp only [bind_ok] at run
+          exact tail run
+    obtain ⟨h', moved, port, went, stored⟩ := done
+    exact ⟨h, h', position, g, roce, full, controller, due, pfc, g1, hostAt, finds, generatorAt,
+      kind, armed, active, moved, .inr ⟨gate, step, g2, roce', seq, sourced, count, port, paced,
+        went, stored⟩⟩
+  | _ => simp [view, kind] at run
+
 end DispatchProof.SourceTick
