@@ -399,6 +399,7 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     // the counted view. The DCQCN controller schedules no timer events of its own.
     "host_dcqcn_cnp_arrival",
     "host_dcqcn_pacing_timer",
+    "store_tick",
     "host_roce_pacing_timer",
     "host_roce_feedback_arrival",
     "host_roce_timeout",
