@@ -1344,16 +1344,16 @@ nine handler bodies for a run without HPCC, spraying and Swift
    `new` returned to the return of the loop. It gives the initial state of the
    model, the `Execution` with the bodies of the nine arms, and `Lawful` for them, so
    F1 to F5 hold for this run. It covers all transports except HPCC and
-   Swift, the five disciplines, PFC, credits and the stages of a collective. Its
-   premises are:
+   Swift, the five disciplines, PFC and credits. Its premises are:
    - *The validator:* `Approved` (with `Passed`), `Linking`, `Staging`, the walks of the
      routes (`Walks`) and their use (`Used`). Some parts of the validator
      are extracted, and the entries above name the parts that are not.
-   - *The limits:* no Swift, HPCC or spraying, and no stage with a TCP sender
-     (`tcpless`).
+   - *The limits:* no Swift, HPCC or spraying, and no stage of a collective or of a
+     computation in any state of the run (`unstaged` in `Owed`). `tcpless`, `Staging` and
+     `noticed` are for runs with stages, so they say nothing until `unstaged` is gone. Then
+     the limit is `tcpless`: no stage with a TCP sender.
    - *The driver and the contracts:* `Driven`, `Startup`, the calls of the loop, and `StorageOK`.
-   - *What the arms still owe* (`Owed`): no host has a stage when a packet
-     arrives (`unstaged`), Go-back-N feedback reaches a pair without a selective
+   - *What the arms still owe* (`Owed`, beside `unstaged`): Go-back-N feedback reaches a pair without a selective
      record (`bare`), each packet that a remote arrival (`sized`) or a pacing timer
      (`paced`) makes meets the channel check, and a new stage notice belongs
      to a stage of a collective (`noticed`).
