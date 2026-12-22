@@ -14,14 +14,14 @@ open Aeneas Aeneas.Std Result RustTime
 open Completion Sizes
 
 /-- A stage record with another count of finished predecessors. -/
-abbrev finished (s : image.CollectiveStage) (count : U32) : image.CollectiveStage :=
+abbrev oneMoreDone (s : image.CollectiveStage) (count : U32) : image.CollectiveStage :=
   { s with dependencies := { s.dependencies with local_completed := count } }
 
 /-- **One stage after a predecessor finished**: only its count changes. -/
 theorem complete_stage {stage : Option image.CollectiveStage} {flow done : event.FlowId}
     {signal : scalar.CompletionSignal} {cause : scalar.PendingCollectiveProgress} {next : image.CollectiveStage}
     (run : scalar.complete_stage stage flow done signal = ok (some (cause, next))) :
-    ∃ s count, stage = some s ∧ next = finished s count := by
+    ∃ s count, stage = some s ∧ next = oneMoreDone s count := by
   unfold scalar.complete_stage at run
   cases stage with
   | none => cases same run
@@ -75,15 +75,15 @@ structure Counting (R : List (Option image.CollectiveStage) → List (Option ima
   refl : ∀ l, R l l
   trans : ∀ {l m n}, R l m → R m n → R l n
   step : ∀ {l : List (Option image.CollectiveStage)} {i : Nat} {s : image.CollectiveStage} (count : U32),
-    l[i]? = some (some s) → R l (l.set i (some (finished s count)))
+    l[i]? = some (some s) → R l (l.set i (some (oneMoreDone s count)))
 
 /-- The least such relation: some stages count some finished predecessors. -/
-inductive Finishes : List (Option image.CollectiveStage) → List (Option image.CollectiveStage) → Prop where
-  | refl l : Finishes l l
+inductive StageFinishes : List (Option image.CollectiveStage) → List (Option image.CollectiveStage) → Prop where
+  | refl l : StageFinishes l l
   | step {l m : List (Option image.CollectiveStage)} {i : Nat} {s : image.CollectiveStage} (count : U32) :
-      l[i]? = some (some s) → Finishes (l.set i (some (finished s count))) m → Finishes l m
+      l[i]? = some (some s) → StageFinishes (l.set i (some (oneMoreDone s count))) m → StageFinishes l m
 
-theorem Finishes.counting : Counting Finishes where
+theorem StageFinishes.counting : Counting StageFinishes where
   refl := .refl
   trans one two := by
     induction one with
@@ -92,7 +92,7 @@ theorem Finishes.counting : Counting Finishes where
   step count at' := .step count at' (.refl _)
 
 /-- **Each relation of this kind holds** where some stages counted. -/
-theorem Finishes.gives {R} (C : Counting R) {l m : List (Option image.CollectiveStage)} (h : Finishes l m) : R l m := by
+theorem StageFinishes.gives {R} (C : Counting R) {l m : List (Option image.CollectiveStage)} (h : StageFinishes l m) : R l m := by
   induction h with
   | refl l => exact C.refl l
   | step count at' _ ih => exact C.trans (C.step count at') ih

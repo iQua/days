@@ -5,9 +5,9 @@ use std::path::PathBuf;
 
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, ChunkGranularity, CpuConfig, FlowGeneratorKind, ObservationMode, RunResult,
-    SimulationImage, run_cpu, run_cpu_with_observations, run_scalar, run_scalar_with_observations,
-    validate,
+    Backend, ChunkGranularity, CpuConfig, FlowGeneratorKind, ObservationMode, PacketDescriptor,
+    PacketKind, RunResult, SimulationImage, run_cpu, run_cpu_with_observations, run_scalar,
+    run_scalar_with_observations, validate,
 };
 
 fn compile_toml(name: &str, text: &str) -> Result<SimulationImage, days::scenario::CompileError> {
@@ -854,6 +854,75 @@ int_bytes_per_hop = 8
     assert!(
         validate(&bad_hops, Backend::Scalar).is_err(),
         "truncated INT prefix must be refused"
+    );
+
+    // 2e. The timer token of a sender is an empty, unmarked HPCC token.
+    let FlowGeneratorKind::Hpcc(sender) = valid_ckpt.host_states[0].generators[0].kind else {
+        panic!("expected Hpcc");
+    };
+    let changes: [fn(&mut PacketDescriptor); 3] = [
+        |token| token.kind = PacketKind::RocePacingTimer,
+        |token| token.size_bytes = 1,
+        |token| token.ecn_marked = true,
+    ];
+    for change in changes {
+        let mut bad_token = valid_ckpt.clone();
+        let token = bad_token
+            .initial_packets
+            .iter_mut()
+            .find(|packet| packet.id == sender.pacing_timer_payload)
+            .expect("the token is resident");
+        change(token);
+        assert_eq!(
+            validate(&bad_token, Backend::Scalar)
+                .expect_err("a wrong token must be refused")
+                .to_string(),
+            "flow FlowId(0) HPCC has an invalid HpccPacingTimer token packet"
+        );
+    }
+
+    // 2f. A reply names a packet boundary that the receiver has reached.
+    let mut bad_reply = (1..60)
+        .map(|step| run_scalar(&quiet_img, Some(step * 1000)).expect("the prefix runs"))
+        .map(|cut| checkpoint_from(&quiet_img, &cut))
+        .find(|image| {
+            image.initial_packets.iter().any(
+                |packet| matches!(packet.kind, PacketKind::HpccAck(header) if header.acknowledgment > 1),
+            )
+        })
+        .expect("a reply is in flight at some cut");
+    validate(&bad_reply, Backend::Scalar).expect("the cut validates");
+    let (id, header) = bad_reply
+        .initial_packets
+        .iter_mut()
+        .find_map(|packet| match &mut packet.kind {
+            PacketKind::HpccAck(header) if header.acknowledgment > 1 => Some((packet.id, header)),
+            _ => None,
+        })
+        .expect("the reply");
+    header.acknowledgment -= 1;
+    assert_eq!(
+        validate(&bad_reply, Backend::Scalar)
+            .expect_err("a reply between two boundaries must be refused")
+            .to_string(),
+        format!(
+            "HPCC feedback packet {id:?} of flow FlowId(0) violates frontier/wire-size invariants"
+        )
+    );
+
+    // 2g. Move the next packet below the acknowledged data. A sender that is done would send again.
+    let mut behind = checkpoint_from(&quiet_img, &quiet_mid);
+    validate(&behind, Backend::Scalar).expect("checkpoint with acknowledged data validates");
+    if let FlowGeneratorKind::Hpcc(ref mut g) = behind.host_states[0].generators[0].kind {
+        assert!(g.snd_una > 0, "the cut must follow the first ACK");
+        g.next_psn = 0;
+    }
+    let refusal = validate(&behind, Backend::Scalar).expect_err("next_psn < snd_una is refused");
+    assert!(
+        refusal
+            .to_string()
+            .contains("snd_una or next_psn out of range"),
+        "{refusal}"
     );
 }
 

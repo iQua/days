@@ -237,7 +237,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
       (row sentBits t.indices.val shown.tcp_sent_segments shown.image n.state_slot.val h2).rest.payloads := M.grows
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner (by rw [shape, kindA]; rfl) ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) ?stays ?arrives ?order
-    grows (by rw [news]; exact M.distinct) ?counted (by rw [M.join]) ?brought ?own ?again ?starts ?heads ?home (run.booked there) (run.carried there)
+    grows (by rw [news]; exact M.distinct) ?counted (by rw [M.join]) ?brought ?own ?again ?starts ?heads ?home ?onward (run.booked there) (run.carried there)
     empty batch wires (by rw [here]; exact M.does) M.wake M.rest M.waiting timers still (KeepsPaths.of netY sprayY) M.renewed M.flag M.form (.logs still one.single stateAt M.logs) ?shows ?fit
     ?queued ?records stays
   case apart =>
@@ -268,8 +268,11 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
   case own =>
     intro r inside
     obtain ⟨target, plain, kind | kind⟩ := sent r inside
-    · exact ⟨target, plain, .inl kind⟩
-    · exact ⟨target, plain, .inr (.inr (.inl kind))⟩
+    · exact .inl ⟨target, plain, .inl kind⟩
+    · exact .inl ⟨target, plain, .inr (.inr (.inl kind))⟩
+  case onward =>
+    intro r inside is
+    obtain ⟨_, _, k | k⟩ := sent r inside <;> rw [is] at k <;> cases k
   case again =>
     intro r inside _ _ books
     have := And.left books

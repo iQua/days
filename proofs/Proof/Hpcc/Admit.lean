@@ -110,6 +110,7 @@ private theorem validate_generator_counters_total
         g.bytes_emitted.val ≤ sender.pacer.total_bytes.val ∧
         sender.snd_una.val ≤ g.bytes_emitted.val ∧
         sender.next_psn.val ≤ sender.pacer.total_bytes.val ∧
+        sender.snd_una.val ≤ sender.next_psn.val ∧
         g.feedback.outstanding_bytes.val = g.bytes_emitted.val - sender.snd_una.val ∧
         g.feedback.unacknowledged_bytes.val = g.bytes_emitted.val - sender.snd_una.val) := by
   unfold validate.hpcc.validate_generator_counters
@@ -119,12 +120,16 @@ private theorem validate_generator_counters_total
     · exact ⟨some _, by simp [h1, h2]; rfl, fun h => by cases h⟩
     · by_cases h3 : sender.next_psn > sender.pacer.total_bytes
       · exact ⟨some _, by simp [h1, h2, h3]; rfl, fun h => by cases h⟩
+      by_cases h4 : sender.snd_una > sender.next_psn
+      · exact ⟨some _, by simp [h1, h2, h3, h4]; rfl, fun h => by cases h⟩
       · have hb1 : g.bytes_emitted.val ≤ sender.pacer.total_bytes.val := by
           have := (UScalar.lt_equiv sender.pacer.total_bytes g.bytes_emitted).not.mp h1; omega
         have hb2 : sender.snd_una.val ≤ g.bytes_emitted.val := by
           have := (UScalar.lt_equiv g.bytes_emitted sender.snd_una).not.mp h2; omega
         have hb3 : sender.next_psn.val ≤ sender.pacer.total_bytes.val := by
           have := (UScalar.lt_equiv sender.pacer.total_bytes sender.next_psn).not.mp h3; omega
+        have hb4 : sender.snd_una.val ≤ sender.next_psn.val := by
+          have := (UScalar.lt_equiv sender.next_psn sender.snd_una).not.mp h4; omega
         have ha_spec : ∀ x : U64,
             ∃ b, validate.hpcc.is_mtu_aligned x sender.pacer.total_bytes sender.pacer.mtu_bytes = ok b := by
           intro x
@@ -139,30 +144,30 @@ private theorem validate_generator_counters_total
         obtain ⟨ep, hep, _⟩ := u64_div_ceil g.bytes_emitted sender.pacer.mtu_bytes hmtu
         obtain ⟨out, hout, houtv⟩ := u64_sub g.bytes_emitted sender.snd_una hb2
         cases b0 with
-        | false => exact ⟨some _, by simp [h1, h2, h3, hb0]; rfl, fun h => by cases h⟩
+        | false => exact ⟨some _, by simp [h1, h2, h3, h4, hb0]; rfl, fun h => by cases h⟩
         | true =>
           cases b1 with
-          | false => exact ⟨some _, by simp [h1, h2, h3, hb0, hba1]; rfl, fun h => by cases h⟩
+          | false => exact ⟨some _, by simp [h1, h2, h3, h4, hb0, hba1]; rfl, fun h => by cases h⟩
           | true =>
             cases b2 with
-            | false => exact ⟨some _, by simp [h1, h2, h3, hb0, hba1, hba2]; rfl, fun h => by cases h⟩
+            | false => exact ⟨some _, by simp [h1, h2, h3, h4, hb0, hba1, hba2]; rfl, fun h => by cases h⟩
             | true =>
               by_cases hpk : g.packets_emitted = ep
               · by_cases hfb1 : g.feedback.outstanding_bytes = out
                 · by_cases hfb2 : g.feedback.unacknowledged_bytes = out
-                  · exact ⟨none, by simp [h1, h2, h3, hb0, hba1, hba2, hep, hpk, hout, hfb1, hfb2],
-                      fun _ => ⟨hb1, hb2, hb3, by rw [hfb1, houtv], by rw [hfb2, houtv]⟩⟩
+                  · exact ⟨none, by simp [h1, h2, h3, h4, hb0, hba1, hba2, hep, hpk, hout, hfb1, hfb2],
+                      fun _ => ⟨hb1, hb2, hb3, hb4, by rw [hfb1, houtv], by rw [hfb2, houtv]⟩⟩
                   · have hfb2v : g.feedback.unacknowledged_bytes.val ≠ out.val :=
                       fun h => hfb2 ((UScalar.eq_equiv _ _).mpr h)
-                    exact ⟨some _, by simp [h1, h2, h3, hb0, hba1, hba2, hep, hpk, hout, hfb1, hfb2v]; rfl,
+                    exact ⟨some _, by simp [h1, h2, h3, h4, hb0, hba1, hba2, hep, hpk, hout, hfb1, hfb2v]; rfl,
                       fun h => by cases h⟩
                 · have hfb1v : g.feedback.outstanding_bytes.val ≠ out.val :=
                     fun h => hfb1 ((UScalar.eq_equiv _ _).mpr h)
-                  exact ⟨some _, by simp [h1, h2, h3, hb0, hba1, hba2, hep, hpk, hout, hfb1v]; rfl,
+                  exact ⟨some _, by simp [h1, h2, h3, h4, hb0, hba1, hba2, hep, hpk, hout, hfb1v]; rfl,
                     fun h => by cases h⟩
               · have hpkv : g.packets_emitted.val ≠ ep.val :=
                   fun h => hpk ((UScalar.eq_equiv _ _).mpr h)
-                exact ⟨some _, by simp [h1, h2, h3, hb0, hba1, hba2, hep, hpkv]; rfl, fun h => by cases h⟩
+                exact ⟨some _, by simp [h1, h2, h3, h4, hb0, hba1, hba2, hep, hpkv]; rfl, fun h => by cases h⟩
 
 private theorem validate_generator_flags_total
     (g : image.FlowGeneratorState) (sender : hpcc.HpccGenerator) :
@@ -216,6 +221,7 @@ theorem validate_generator_state_sound
     g.bytes_emitted.val ≤ sender.pacer.total_bytes.val ∧
     sender.snd_una.val ≤ g.bytes_emitted.val ∧
     sender.next_psn.val ≤ sender.pacer.total_bytes.val ∧
+    sender.snd_una.val ≤ sender.next_psn.val ∧
     g.feedback.outstanding_bytes.val = g.bytes_emitted.val - sender.snd_una.val ∧
     g.feedback.unacknowledged_bytes.val = g.bytes_emitted.val - sender.snd_una.val ∧
     HpccSpec.validState (cfgOf sender.config) hops.val
@@ -233,7 +239,7 @@ theorem validate_generator_state_sound
   cases oc with
   | some _ => simp at hok
   | none =>
-    obtain ⟨hb1, hb2, hb3, hfb1, hfb2⟩ := hcs rfl
+    obtain ⟨hb1, hb2, hb3, hb4, hfb1, hfb2⟩ := hcs rfl
     dsimp only at hok
     simp only [hpcc.HpccGenerator.control_state, bind_ok] at hok
     rw [valid_control_state_refines _ _ _ _ hvalid] at hok
@@ -260,7 +266,7 @@ theorem validate_generator_state_sound
       have hpay_eq : g.next_emission.payload = sender.pacing_timer_payload := by
         by_contra hne
         exact hpay (decide_eq_true hne)
-      exact ⟨hb1, hb2, hb3, hfb1, hfb2, hvs, hflags, hpay_eq⟩
+      exact ⟨hb1, hb2, hb3, hb4, hfb1, hfb2, hvs, hflags, hpay_eq⟩
 
 /-! ### `validate_receiver` soundness -/
 

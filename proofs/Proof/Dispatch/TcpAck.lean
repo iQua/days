@@ -94,7 +94,7 @@ structure Credited (dctcp : Bool) (x w z : Rust) (node : image.NodeDescriptor) (
       { s with generators := s.generators.set position g', stages := stages } ∧
     indices hs = (indices x.hosts).set node.state_slot.val { i with index := index } ∧
     tabled hs = tabled x.hosts
-  counts : Finishes s.stages.val stages.val
+  counts : StageFinishes s.stages.val stages.val
   table : index.generators_by_flow = i.index.generators_by_flow
   cleared : Cleared x.tcp_sent_segments z.tcp_sent_segments packet.flow note.through
   cancels : z.superseded_timers.val = x.superseded_timers.val ++ (note.superseded.map (cancelled node.id)).toList
@@ -235,7 +235,7 @@ macro "ack_tail" run:ident mid:ident x:ident store:ident whole:ident node:ident 
         { s with generators := s.generators.set position g', stages := stages } →
       indices hs1 = (indices ($x).hosts).set ($node).state_slot.val { i with index := index } →
       tabled hs1 = tabled ($x).hosts →
-      Finishes s.stages.val stages.val → index.generators_by_flow = i.index.generators_by_flow →
+      StageFinishes s.stages.val stages.val → index.generators_by_flow = i.index.generators_by_flow →
       Cleared w.tcp_sent_segments l ($packet).flow note.through →
       cs.val = w.superseded_timers.val ++ (note.superseded.map (cancelled ($node).id)).toList →
       Credited _ $x w { w with hosts := hs1, tcp_transitions := rs, tcp_sent_segments := l, superseded_timers := cs }
@@ -267,7 +267,7 @@ macro "ack_tail" run:ident mid:ident x:ident store:ident whole:ident node:ident 
       | Ok _ =>
       simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at $run:ident
       obtain ⟨s1, i1, stages, index, hs1, at1, slot1, stay1, counts, table, state1, slots1, form1⟩ :=
-        complete_counted Finishes.counting (x := { w with hosts := hs }) (node0.trans $whole) complete
+        complete_counted StageFinishes.counting (x := { w with hosts := hs }) (node0.trans $whole) complete
       subst stay1
       have at1 : (states hs)[($node).state_slot.val]? = some s1 := at1
       have slot1 : (indices hs)[($node).state_slot.val]? = some i1 := slot1

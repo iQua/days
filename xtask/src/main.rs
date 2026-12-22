@@ -401,6 +401,7 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     "activate_wrapped_stage",
     "start_compute_stage",
     "host_compute_timer",
+    "finish_compute",
     "push_stage_progress",
     "host_tcp_initial_send",
     "host_tcp_data_arrival",
@@ -415,7 +416,6 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     "store_tick",
     "rate_tick",
     "dcqcn_tick",
-    "roce_tick",
     "host_roce_pacing_timer",
     "host_roce_feedback_arrival",
     "roce_feedback",
@@ -451,6 +451,7 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     // A stage notification's sender timer completes its local successors. Its arrival
     // advances waiting stages through the counted view.
     "host_notify_timer",
+    "finish_notify",
     "host_notify_arrival",
 ];
 
@@ -458,6 +459,9 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
 /// (`audit_scalar_table_access`, default-deny): none. Every function reads those tables by key
 /// through the stage index.
 const SCALAR_TABLE_SCANNERS: &[AllowedTableScanner] = &[];
+
+/// The pacing tick of a queue pair in `scalar/host/pair.rs`, on the counted stage view.
+const PAIR_HANDLERS: &[&str] = &["host_pair_timer", "pair_tick", "tick"];
 
 /// The timeout handlers in `scalar/host/timeout.rs`, all on the counted stage view.
 const TIMEOUT_HANDLERS: &[&str] = &[
@@ -588,6 +592,7 @@ fn run_audits(workspace: &Path) {
             HOST_STAGE_HANDLERS,
             SCALAR_TABLE_SCANNERS,
         ),
+        ("executor/src/scalar/host/pair.rs", PAIR_HANDLERS, &[][..]),
         (
             "executor/src/scalar/host/timeout.rs",
             TIMEOUT_HANDLERS,
@@ -633,7 +638,7 @@ fn run_audits(workspace: &Path) {
         println!("legacy boundary audit: PASS");
         println!("semantic feature-gate audit: PASS");
         println!(
-            "scalar table-access audit (scalar.rs, scalar/host.rs, scalar/host/timeout.rs, PFC host steps): PASS"
+            "scalar table-access audit (scalar.rs, scalar/host.rs, scalar/host/pair.rs, scalar/host/timeout.rs, PFC host steps): PASS"
         );
         println!("host-table scan audit (scalar/switch.rs, cpu.rs, stage_index.rs): PASS");
     } else {

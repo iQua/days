@@ -121,6 +121,34 @@ pub(super) fn feedback_packet(
     }
 }
 
+/// Whether the host link is paused for the sender's class or has no credit for its next packet.
+#[inline(always)]
+pub(super) fn link_blocked(
+    network: &SimulationImage,
+    flow: FlowId,
+    sender: &SwiftGenerator,
+    link: &Option<Box<crate::HostPfcState>>,
+) -> Result<bool, ExecutionError> {
+    let Some(link) = link else {
+        return Ok(false);
+    };
+    match link.credit_state() {
+        Some(credit) => {
+            let needed = if sender.next_psn < sender.total_bytes {
+                credit.packet_units(crate::swift::packet_size(
+                    sender.mtu_bytes,
+                    sender.total_bytes,
+                    sender.next_psn,
+                ))
+            } else {
+                0
+            };
+            Ok(credit.available_credits < needed)
+        }
+        None => Ok(link.is_paused(usize::from(image_flow_priority(network, flow)?))),
+    }
+}
+
 pub(super) struct PaceOut {
     pub data: Option<PacketDescriptor>,
     pub pace_timer_ns: Option<u64>,
@@ -458,19 +486,19 @@ pub(super) fn receive_data(
 #[inline(always)]
 pub(super) fn drain(
     node: NodeId,
-    event: Event,
+    parent: Event,
     flow: FlowId,
     stop_time_ns: u64,
     full: bool,
     receiver: &mut SwiftReceiverState,
 ) -> Result<(Option<u64>, Option<crate::MechanismTransitionRecord>), ExecutionError> {
-    let next = crate::swift::on_drain(receiver, stop_time_ns, event.key.time_ns)
-        .map_err(|r| refusal_error(r, node, flow, event.payload))?;
+    let next = crate::swift::on_drain(receiver, stop_time_ns, parent.key.time_ns)
+        .map_err(|r| refusal_error(r, node, flow, parent.payload))?;
     let level = crate::swift::rx_buffer_level(receiver);
     let record = if full {
         Some(crate::MechanismTransitionRecord::Swift(Box::new(
             SwiftTransitionRecord {
-                key: event.key,
+                key: parent.key,
                 node,
                 flow,
                 kind: SwiftTransitionKind::Drain,
@@ -486,7 +514,7 @@ pub(super) fn drain(
                 rx_buffer_level: level,
                 used_packets: receiver.used_packets,
                 used_bytes: receiver.used_bytes,
-                payload: Some(event.payload),
+                payload: Some(parent.payload),
             },
         )))
     } else {

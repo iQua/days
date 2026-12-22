@@ -12,7 +12,7 @@ use std::path::Path;
 use days::scenario::compile_config;
 use days_executor::{
     Backend, EventKind, FlowGeneratorKind, GeneratorStatus, LinkId, NodeId, NodeKind,
-    RemoteChannel, SimulationImage, validate,
+    RemoteChannel, SimulationImage, run_scalar, validate,
 };
 
 const NOWHERE: u64 = u64::MAX;
@@ -166,6 +166,57 @@ fn a_stopped_sender_needs_its_channels() {
         }),
         format!(
             "link {link:?} can emit RemoteArrival from node {source:?} to node {target:?}, but no \
+             channel is declared"
+        )
+    );
+}
+
+/// A `Finished` DCQCN sender needs its reply channels as long as the image has data of its flow,
+/// also when that data has no mark and is past every queue that could mark it. So the rule is the
+/// one of the other transports; `executor/tests/tcp_semantics.rs` has the case for TCP.
+#[test]
+fn a_finished_dcqcn_sender_needs_its_reply_channels_while_data_remains() {
+    let base = lowered("configs/dcqcn/dcqcn_single_flow.toml");
+    let flow = &base.flows[0];
+    let checkpoint = |end| {
+        let run = run_scalar(&base, Some(end)).expect("the prefix runs");
+        SimulationImage {
+            host_states: run.host_states,
+            switch_states: run.switch_states,
+            initial_packets: run.resident_packets,
+            initial_events: run.pending_events,
+            ..base.clone()
+        }
+    };
+    // The last packet is on its last hop. The queue marked it; without the bit it causes no CNP.
+    let mut image = (1..=base.stop_time_ns / 100)
+        .map(|step| checkpoint(step * 100))
+        .find(|image| {
+            let sender = image.host_states[0].generators[0];
+            sender.flow == flow.id
+                && sender.next_emission.status == GeneratorStatus::Finished
+                && matches!(image.initial_packets[..], [packet] if packet.kind.is_data())
+                && image.initial_events.iter().any(|event| {
+                    event.kind == EventKind::RemoteArrival && event.target == flow.target
+                })
+        })
+        .expect("the last packet reaches its last hop");
+    image.initial_packets[0].ecn_marked = false;
+    validate(&image, Backend::Scalar).expect("the checkpoint validates");
+
+    let reply = flow.reverse_route[0];
+    let index = image
+        .channels
+        .iter()
+        .position(|channel| channel.link == reply)
+        .expect("the reverse route has a channel");
+    let RemoteChannel { source, target, .. } = image.channels[index];
+    assert_eq!(
+        first_error(&image, |image| {
+            image.channels.remove(index);
+        }),
+        format!(
+            "link {reply:?} can emit RemoteArrival from node {source:?} to node {target:?}, but no \
              channel is declared"
         )
     );
