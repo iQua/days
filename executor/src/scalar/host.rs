@@ -2023,21 +2023,6 @@ impl TransitionState<'_> {
         .emit(node.id, port.next_origin_seq, parent, children)
     }
 
-    /// Emits a queue pair's restarted pacing tick, then its re-armed timeout.
-    #[inline(always)]
-    fn emit_roce_timers(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        token: PayloadId,
-        tick_ns: Option<u64>,
-        timer_ns: Option<u64>,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        let cursor = &mut self.host_state_mut(node)?.next_origin_seq;
-        qp::timers(node.id, parent, token, tick_ns, timer_ns, cursor, children)
-    }
-
     /// Transfer a departing HPCC ACK/NACK's INT prefix out of the receiver host to the next LP.
     #[cold]
     #[inline(never)]
@@ -2758,10 +2743,9 @@ impl TransitionState<'_> {
         payload: PayloadId,
         now_ns: u64,
     ) -> Result<(), ExecutionError> {
-        let resident = self
-            .packets
-            .get_mut(&payload)
-            .ok_or(ExecutionError::UnknownPacket(payload))?;
+        let Some(resident) = self.packets.get_mut(&payload) else {
+            return Err(ExecutionError::UnknownPacket(payload));
+        };
         if !matches!(
             resident.descriptor.kind,
             PacketKind::SwiftData(_)
@@ -2789,13 +2773,10 @@ impl TransitionState<'_> {
         node: NodeDescriptor,
         priority: u8,
     ) -> Result<bool, ExecutionError> {
-        let Some(pfc) = self.host_state(node)?.pfc.as_deref() else {
-            return Ok(false);
-        };
-        Ok(pfc
-            .paused_by_controller
-            .get(usize::from(priority))
-            .is_some_and(|controllers| !controllers.is_empty()))
+        match &self.host_state(node)?.pfc {
+            Some(link) => Ok(link.is_paused(usize::from(priority))),
+            None => Ok(false),
+        }
     }
 
     #[inline(never)]
@@ -2813,7 +2794,7 @@ impl TransitionState<'_> {
     pub(super) fn host_swift_feedback_arrival(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         packet: PacketDescriptor,
         kind: crate::SwiftFeedbackKind,
         header: crate::SwiftAckHeader,
@@ -2831,75 +2812,61 @@ impl TransitionState<'_> {
             self,
             node.id,
             packet,
-            event.key,
+            parent.key,
             ArrivalDisposition::Feedback,
         )?;
         self.mark_terminal(packet.id)?;
         let stop_time_ns = self.image.stop_time_ns;
-        let (position, sender) = {
-            let (state, index) = self.host_parts_mut(node)?;
-            let position =
-                index
-                    .first_generator(packet.flow)
-                    .ok_or(ExecutionError::UnknownGenerator {
-                        node: node.id,
-                        flow: packet.flow,
-                    })?;
+        let unknown = ExecutionError::UnknownGenerator {
+            node: node.id,
+            flow: packet.flow,
+        };
+        let (position, mut sender) = {
+            let (state, index) = match self.host_parts_mut(node) {
+                Ok(parts) => parts,
+                Err(error) => return Err(error),
+            };
+            let Some(position) = index.first_generator(packet.flow) else {
+                return Err(unknown);
+            };
             let FlowGeneratorKind::Swift(sender) = state.generators[position].kind else {
-                return Err(ExecutionError::UnknownGenerator {
-                    node: node.id,
-                    flow: packet.flow,
-                });
+                return Err(unknown);
             };
             (position, sender)
         };
-        let table = match self.swift_scale_table(node, position)? {
-            Some(table) => table,
-            None => crate::swift::build_scale_table(
-                sender.min_cwnd_q16,
-                sender.max_cwnd_packets * crate::swift::SWIFT_Q16,
-                sender.flow_scale_ns,
-            ),
-        };
-        let (out, token) = {
-            let (mut state, _) = self.host_parts_mut(node)?;
-            let generator = &mut state.generators[position];
-            let FlowGeneratorKind::Swift(mut sender) = generator.kind else {
-                unreachable!("verified Swift generator above")
+        let token = sender.pacing_timer_payload;
+        let table = self.swift_scale_table(node, position, &sender)?;
+        let out = {
+            let (state, _) = match self.host_parts_mut(node) {
+                Ok(parts) => parts,
+                Err(error) => return Err(error),
             };
-            let token = sender.pacing_timer_payload;
-            let out = swift::feedback(
+            swift::feedback(
                 node.id,
-                event,
+                parent,
                 packet,
                 kind,
                 header,
                 stop_time_ns,
                 full,
                 &table,
-                generator,
+                state.generators.into_item(position),
                 &mut sender,
-            )?;
-            (out, token)
+            )?
         };
-        if let Some(deadline_ns) = out.superseded_rto_ns {
-            self.superseded_timers.push(SupersededTimer {
-                target: node.id,
-                payload: token,
-                deadline_ns,
-            });
-        }
-        if full {
-            if let Some(record) = out.record {
-                self.mechanism_transitions.push(record);
-            }
-        }
-        self.emit_roce_timers(
-            node,
-            event,
+        self.supersede(node.id, token, out.superseded_rto_ns);
+        pfc::host::publish(full, None, out.record, &mut self.mechanism_transitions);
+        let (state, _) = match self.host_parts_mut(node) {
+            Ok(parts) => parts,
+            Err(error) => return Err(error),
+        };
+        qp::timers(
+            node.id,
+            parent,
             token,
             out.pace_timer_ns,
             out.new_rto_ns,
+            state.next_origin_seq,
             children,
         )
     }
@@ -2908,7 +2875,7 @@ impl TransitionState<'_> {
     pub(super) fn host_swift_data_arrival(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         packet: PacketDescriptor,
         header: crate::SwiftDataHeader,
         children: &mut Vec<Event>,
@@ -2920,31 +2887,34 @@ impl TransitionState<'_> {
                 node: node.id,
             });
         }
-        let now = event.key.time_ns;
+        let now = parent.key.time_ns;
         let stop_time_ns = self.image.stop_time_ns;
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
         let full = self.observation_mode == ObservationMode::Full;
+        let unknown = ExecutionError::UnknownGenerator {
+            node: node.id,
+            flow: packet.flow,
+        };
         let out = {
-            let (state, _) = self.host_parts_mut(node)?;
-            let unknown = ExecutionError::UnknownGenerator {
-                node: node.id,
-                flow: packet.flow,
+            let (state, _) = match self.host_parts_mut(node) {
+                Ok(parts) => parts,
+                Err(error) => return Err(error),
             };
-            let swift = state.swift_receivers.as_deref_mut().ok_or(unknown)?;
-            let position = swift
-                .receivers
-                .binary_search_by_key(&packet.flow, |receiver| receiver.flow)
-                .map_err(|_| unknown)?;
-            let receiver = &mut swift.receivers[position];
+            let Some(swift) = state.swift_receivers else {
+                return Err(unknown);
+            };
+            let Some(position) = flow_position(&swift.receivers, packet.flow) else {
+                return Err(unknown);
+            };
             swift::receive_data(
                 node.id,
                 node_count,
-                event,
+                parent,
                 packet,
                 header,
                 stop_time_ns,
                 full,
-                receiver,
+                &mut swift.receivers[position],
                 state.received_packets,
                 state.next_payload_seq,
                 state.sourced_packets,
@@ -2956,15 +2926,11 @@ impl TransitionState<'_> {
             self,
             node.id,
             packet,
-            event.key,
+            parent.key,
             ArrivalDisposition::Delivered,
         )?;
         self.mark_terminal(packet.id)?;
-        if full {
-            if let Some(record) = out.record {
-                self.mechanism_transitions.push(record);
-            }
-        }
+        pfc::host::publish(full, None, out.record, &mut self.mechanism_transitions);
         if let Some(reply) = out.reply {
             self.insert_packet(reply, Some(now))?;
             self.enqueue_source_packet(node, &reply, now)?;
@@ -2972,7 +2938,7 @@ impl TransitionState<'_> {
             if out.schedule_ready {
                 self.emit_from_host(
                     node,
-                    event,
+                    parent,
                     ChildEmission {
                         target: node.id,
                         kind: EventKind::TxReady,
@@ -2986,7 +2952,7 @@ impl TransitionState<'_> {
         if let Some(drain_ns) = out.drain_timer_ns {
             self.emit_from_host(
                 node,
-                event,
+                parent,
                 ChildEmission {
                     target: node.id,
                     kind: EventKind::PacingTimer,
@@ -3067,198 +3033,89 @@ impl TransitionState<'_> {
     pub(super) fn host_swift_resume_pfc(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         priority: u8,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         let image = self.image;
-        let stop_time_ns = image.stop_time_ns;
-        let now_ns = event.key.time_ns;
-        let full = self.observation_mode == ObservationMode::Full;
-        let mut timers = Vec::new();
-        let mut records = Vec::new();
-        let positions = self.swift_generator_positions(node)?;
-        if positions.is_empty() {
-            return Ok(());
-        }
-        {
-            let (mut state, _) = self.host_parts_mut(node)?;
-            for position in positions {
-                let generator = &mut state.generators[position];
-                let FlowGeneratorKind::Swift(mut sender) = generator.kind else {
-                    continue;
-                };
-                if !sender.pause_parked || image_flow_priority(image, generator.flow)? != priority {
-                    continue;
-                }
-                let fcwnd_before = sender.fcwnd_q16;
-                let ncwnd_before = sender.ncwnd_q16;
-                let mut next_tick = generator.next_emission.departure_time_ns;
-                let mut status = generator.next_emission.status;
-                let tick = crate::swift::on_resume(
-                    &mut sender,
-                    &mut next_tick,
-                    &mut status,
-                    stop_time_ns,
-                    now_ns,
-                )
-                .map_err(|r| swift::refusal_error(r, node.id, generator.flow, event.payload))?;
-                generator.next_emission.departure_time_ns = next_tick;
-                generator.next_emission.status = status;
-                generator.kind = FlowGeneratorKind::Swift(sender);
-                if let Some(time_ns) = tick {
-                    timers.push((sender.pacing_timer_payload, time_ns));
-                }
-                if full {
-                    records.push(crate::MechanismTransitionRecord::Swift(Box::new(
-                        crate::SwiftTransitionRecord {
-                            key: event.key,
-                            node: node.id,
-                            flow: generator.flow,
-                            kind: crate::SwiftTransitionKind::Resume,
-                            fcwnd_before_q16: fcwnd_before,
-                            fcwnd_after_q16: sender.fcwnd_q16,
-                            ncwnd_before_q16: ncwnd_before,
-                            ncwnd_after_q16: sender.ncwnd_q16,
-                            rtt_ns: None,
-                            fabric_delay_ns: None,
-                            smoothed_rtt_ns: sender.smoothed_rtt_ns,
-                            smoothed_delay_ns: sender.smoothed_delay_ns,
-                            inter_packet_gap_ns: sender.inter_packet_gap_ns,
-                            rx_buffer_level: 0,
-                            used_packets: 0,
-                            used_bytes: 0,
-                            payload: Some(sender.pacing_timer_payload),
-                        },
-                    )));
-                }
-            }
-        }
-        if full {
-            self.mechanism_transitions.extend(records);
-        }
-        for (payload, time_ns) in timers {
-            self.emit_from_host(
-                node,
-                event,
-                ChildEmission {
-                    target: node.id,
-                    kind: EventKind::PacingTimer,
-                    payload,
-                    time_ns,
-                },
-                children,
-            )?;
-        }
-        Ok(())
+        self.swift_resume(
+            node,
+            parent,
+            move |flow, _| Ok(image_flow_priority(image, flow)? == priority),
+            children,
+        )
     }
 
     #[inline(never)]
     pub(super) fn host_swift_resume_credit(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let stop_time_ns = self.image.stop_time_ns;
-        let now_ns = event.key.time_ns;
-        let full = self.observation_mode == ObservationMode::Full;
-        let mut timers = Vec::new();
-        let mut records = Vec::new();
+        let (state, _) = match self.host_parts_mut(node) {
+            Ok(parts) => parts,
+            Err(error) => return Err(error),
+        };
+        let Some(link) = state.pfc else {
+            return Ok(());
+        };
+        let Some(&credit) = link.credit_state() else {
+            return Ok(());
+        };
+        self.swift_resume(
+            node,
+            parent,
+            move |_, sender| {
+                Ok(sender.next_psn >= sender.total_bytes
+                    || credit.packet_units(crate::swift::packet_size(
+                        sender.mtu_bytes,
+                        sender.total_bytes,
+                        sender.next_psn,
+                    )) <= credit.available_credits)
+            },
+            children,
+        )
+    }
+
+    /// Restarts the parked Swift pairs that are `released`, in generator order.
+    #[inline(always)]
+    fn swift_resume(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        released: impl Fn(FlowId, &crate::SwiftGenerator) -> Result<bool, ExecutionError>,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
         let positions = self.swift_generator_positions(node)?;
         if positions.is_empty() {
             return Ok(());
         }
-        {
-            let (mut state, _) = self.host_parts_mut(node)?;
-            let Some(credit) = state
-                .pfc
-                .as_deref()
-                .and_then(|pfc| pfc.credit_state())
-                .copied()
-            else {
-                return Ok(());
-            };
-            for position in positions {
-                let generator = &mut state.generators[position];
-                let FlowGeneratorKind::Swift(mut sender) = generator.kind else {
-                    continue;
-                };
-                if !sender.pause_parked {
-                    continue;
-                }
-                let needed = if sender.next_psn < sender.total_bytes {
-                    credit.packet_units(crate::swift::packet_size(
-                        sender.mtu_bytes,
-                        sender.total_bytes,
-                        sender.next_psn,
-                    ))
-                } else {
-                    0
-                };
-                if credit.available_credits < needed {
-                    continue;
-                }
-                let fcwnd_before = sender.fcwnd_q16;
-                let ncwnd_before = sender.ncwnd_q16;
-                let mut next_tick = generator.next_emission.departure_time_ns;
-                let mut status = generator.next_emission.status;
-                let tick = crate::swift::on_resume(
-                    &mut sender,
-                    &mut next_tick,
-                    &mut status,
-                    stop_time_ns,
-                    now_ns,
-                )
-                .map_err(|r| swift::refusal_error(r, node.id, generator.flow, event.payload))?;
-                generator.next_emission.departure_time_ns = next_tick;
-                generator.next_emission.status = status;
-                generator.kind = FlowGeneratorKind::Swift(sender);
-                if let Some(time_ns) = tick {
-                    timers.push((sender.pacing_timer_payload, time_ns));
-                }
-                if full {
-                    records.push(crate::MechanismTransitionRecord::Swift(Box::new(
-                        crate::SwiftTransitionRecord {
-                            key: event.key,
-                            node: node.id,
-                            flow: generator.flow,
-                            kind: crate::SwiftTransitionKind::Resume,
-                            fcwnd_before_q16: fcwnd_before,
-                            fcwnd_after_q16: sender.fcwnd_q16,
-                            ncwnd_before_q16: ncwnd_before,
-                            ncwnd_after_q16: sender.ncwnd_q16,
-                            rtt_ns: None,
-                            fabric_delay_ns: None,
-                            smoothed_rtt_ns: sender.smoothed_rtt_ns,
-                            smoothed_delay_ns: sender.smoothed_delay_ns,
-                            inter_packet_gap_ns: sender.inter_packet_gap_ns,
-                            rx_buffer_level: 0,
-                            used_packets: 0,
-                            used_bytes: 0,
-                            payload: Some(sender.pacing_timer_payload),
-                        },
-                    )));
-                }
-            }
-        }
-        if full {
-            self.mechanism_transitions.extend(records);
-        }
-        for (payload, time_ns) in timers {
-            self.emit_from_host(
-                node,
-                event,
-                ChildEmission {
-                    target: node.id,
-                    kind: EventKind::PacingTimer,
-                    payload,
-                    time_ns,
-                },
-                children,
-            )?;
-        }
-        Ok(())
+        let stop_time_ns = self.image.stop_time_ns;
+        let full = self.observation_mode == ObservationMode::Full;
+        let mut records = Vec::new();
+        let mut timers = Vec::new();
+        let (state, _) = match self.host_parts_mut(node) {
+            Ok(parts) => parts,
+            Err(error) => return Err(error),
+        };
+        swift::resume_all(
+            node.id,
+            parent,
+            stop_time_ns,
+            full,
+            state.generators,
+            &positions,
+            released,
+            &mut records,
+            &mut timers,
+        )?;
+        self.mechanism_transitions.append(&mut records);
+        let (state, _) = match self.host_parts_mut(node) {
+            Ok(parts) => parts,
+            Err(error) => return Err(error),
+        };
+        pfc::resume::issue(parent, state.next_origin_seq, None, &timers, children)
     }
 }
 

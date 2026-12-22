@@ -243,10 +243,10 @@ theorem Turn.seats (E : Turn SPRAY x y slot a h h' own b before out mark token g
         exact ⟨_, stored, descriptor ▸ .refl _, by rw [descriptor], count⟩
     · exact ⟨e', (E.kept p old eq).symm.trans now, .refl _, rfl, rfl⟩
 
-/-- **Where the packet of a timer leaves to**: another LP of its course, over a channel of its
+/-- **Where the packet of a timer leaves to.** It is a stage message, and it goes to another LP of its course, over a channel of its
     own, and no other child has it. -/
 def TickLeaves (image : SimulationImage (family (Role Kept))) (course : Course) (a : Raw) (rows : List Recorded) (r : Recorded) : Prop :=
-  r.event.target.val ≠ a.target.val ∧ (∃ m ∈ image.nodes, r.event.target.val = m.id) ∧
+  (image.packetIdentity a.payload.val).kind = .stageNotify ∧ r.event.target.val ≠ a.target.val ∧ (∃ m ∈ image.nodes, r.event.target.val = m.id) ∧
     (∃ c ∈ image.channels, ChannelCarries image a.target.val r.wire c ∧ ChannelAdvance image (wire a false) r.wire c) ∧
     r.event.target.val ∈ course a.payload.val ∧
     ∀ o ∈ rows, o.event.kind = .RemoteArrival ∨ o.event.kind = .PacingTimer → o.event.payload.val = a.payload.val → o = r
@@ -479,7 +479,7 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
     exact ⟨l.trans owner.symm, r, by rw [rest]; exact u⟩
   case own =>
     intro r inside
-    rcases sent r inside with ⟨target, plain, kind' | kind' | ⟨kind', how⟩⟩ | ⟨kind', plain, none', same, ⟨e, stored, carried⟩, away, peer, channel, _⟩
+    rcases sent r inside with ⟨target, plain, kind' | kind' | ⟨kind', how⟩⟩ | ⟨kind', plain, none', same, ⟨e, stored, carried⟩, notice, away, peer, channel, _⟩
     · exact .inl ⟨target, plain, .inl kind'⟩
     · exact .inl ⟨target, plain, .inr (.inr (.inl kind'))⟩
     · refine .inl ⟨target, plain, .inr (.inl ⟨kind', ?_⟩)⟩
@@ -499,13 +499,13 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
       · exact .inl token
     · exact .inr
         { kind := kind', plain := plain, gone := by simp [takes, none'], carries := same, away := away, peer := peer
-          channel := channel, books := books_of stored carried }
+          channel := channel, books := books_of stored carried, notice := notice }
   case again =>
     intro r inside r' inside' books books' here' here''
     exact one r inside r' inside' (timer books) (timer books') here' here''
   case onward =>
     intro r inside is
-    rcases sent r inside with ⟨_, _, k | k | ⟨k, _⟩⟩ | ⟨_, _, _, _, _, _, _, _, aim, sole⟩
+    rcases sent r inside with ⟨_, _, k | k | ⟨k, _⟩⟩ | ⟨_, _, _, _, _, _, _, _, _, aim, sole⟩
     · rw [is] at k; cases k
     · rw [is] at k; cases k
     · rw [is] at k; cases k

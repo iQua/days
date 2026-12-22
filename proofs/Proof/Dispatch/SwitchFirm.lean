@@ -3,36 +3,39 @@ import Proof.Dispatch.SwitchArrive
 
 /-! # The one fact about every switch port
 
-All arms of a run assume the same fact about each port. `Ported` is that fact for a run
-without HPCC: the link control of the port (`Linked`), and what the validator checks and no
-call changes (`Firm`). A start and a completion keep it. -/
+All arms of a run assume the same fact about each port. `Ported` is that fact: the link
+control of the port (`Linked`), and what the validator checks and no call changes (`Firm`).
+A start and a completion keep it, and so does the byte counter of HPCC (`Ported.metering`). -/
 
 namespace DispatchProof.SwitchReady
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm ServiceProof SwitchArrive
 open HostArm (Paths Wired Listed Known pathsOf)
+open scoped HostArm
 
-/-- **What no call changes at a port**: the validator accepted its ECN policy, it has no
-    telemetry, and only a FIFO queue with PFC has a class order. -/
-def Firm (kept : Kept) : Prop :=
-  ∀ q, kept.queues = [q] → QueueRole.Admitted q.drop_mark ∧ intOf q.pfc = none ∧
+/-- **What no call changes at a port**: the validator accepted its ECN policy, it has
+    telemetry only in a run with HPCC, and only a FIFO queue with PFC has a class order. -/
+def Firm (HPCC : Bool) (kept : Kept) : Prop :=
+  ∀ q, kept.queues = [q] → QueueRole.Admitted q.drop_mark ∧ Telemetric HPCC q.pfc ∧
     ((pfcOf q.pfc).isSome = true → kept.order.isSome = true → q.scheduler = .Fifo)
 
-/-- **The fact that every arm of a run without HPCC keeps.** -/
-def Ported (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) : Prop :=
-  Linked image net kept ∧ Firm kept
+/-- **The fact that every arm of a run keeps.** -/
+def Ported (HPCC : Bool) (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) : Prop :=
+  Linked HPCC image net kept ∧ Firm HPCC kept
+
+variable {HPCC : Bool}
 
 /-- `kept'` has the queue of `kept`, with a new scheduler and a new link control at most. -/
-theorem Firm.along {kept kept' : Kept} (firm : Firm kept)
+theorem Firm.along {kept kept' : Kept} (firm : Firm HPCC kept)
     (step : ∀ q', kept'.queues = [q'] → ∃ q, kept.queues = [q] ∧ q'.drop_mark = q.drop_mark ∧
       (intOf q.pfc = none → intOf q'.pfc = none) ∧ ((pfcOf q'.pfc).isSome = true → (pfcOf q.pfc).isSome = true) ∧
       (kept'.order.isSome = true → kept.order.isSome = true ∧ (q.scheduler = .Fifo → q'.scheduler = .Fifo))) :
-    Firm kept' := by
+    Firm HPCC kept' := by
   intro q' one'
   obtain ⟨q, one, policy, plain, paused, order⟩ := step q' one'
   obtain ⟨adm, none', fifo⟩ := firm q one
-  exact ⟨policy ▸ adm, plain none', fun is some => (order some).2 (fifo (paused is) (order some).1)⟩
+  exact ⟨policy ▸ adm, fun off => plain (none' off), fun is some => (order some).2 (fifo (paused is) (order some).1)⟩
 
 /-- A FIFO queue serves its head. -/
 theorem fifo_heads {q : RustTime.image.SwitchQueueState} (fair : servesHead q = false) : q.scheduler ≠ .Fifo :=
@@ -51,16 +54,16 @@ theorem pfcOf_withCredit {c : Option RustTime.image.SwitchLinkControl} (p : Rust
     (is : (pfcOf (withCredit c p)).isSome = true) : (pfcOf c).isSome = true := by
   rcases c with _ | (_ | _ | _ | _ | _) <;> simp_all [pfcOf, withCredit]
 
-theorem Firm.bare {kept : Kept} (firm : Firm kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
-    Firm (bare.start kept seen i parent) := by
+theorem Firm.bare {kept : Kept} (firm : Firm HPCC kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
+    Firm HPCC (bare.start kept seen i parent) := by
   rcases bare_start kept seen i parent with eq | ⟨q, scheduler, one, fair, _, eq⟩ <;> rw [eq]
   · exact firm
   · refine firm.along fun q' one' => ?_
     obtain rfl := List.singleton_inj.mp one'
     exact ⟨q, one, rfl, id, id, fun some => ⟨some, fun is => absurd is (fifo_heads fair)⟩⟩
 
-theorem Firm.draining {via : Paths} {kept : Kept} (firm : Firm kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
-    Firm (draining via kept seen i parent) := by
+theorem Firm.draining {via : Paths} {kept : Kept} (firm : Firm HPCC kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
+    Firm HPCC (draining via kept seen i parent) := by
   rcases draining_eq via kept seen i parent with ⟨_, eq⟩ |
     ⟨q, p, _, _, _, _, _, _, p', one, which, _, _, _, _, _, eq⟩ <;> rw [eq]
   · exact firm.along fun q one => ⟨q, one, rfl, id, id, fun no => by cases no⟩
@@ -70,8 +73,8 @@ theorem Firm.draining {via : Paths} {kept : Kept} (firm : Firm kept) (seen : Lis
       fun some => ⟨by simpa only [dequeued, Option.isSome_map] using some, id⟩⟩
 
 theorem Firm.started {image : SimulationImage (family (Role H))} {net : RustTime.image.SimulationImage} {via : Paths}
-    {kept : Kept} (good : Ported image net kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
-    Firm ((switched via).start kept seen i parent) := by
+    {kept : Kept} (good : Ported HPCC image net kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
+    Firm HPCC ((switched via).start kept seen i parent) := by
   obtain ⟨linked, firm⟩ := good
   cases credit : onCredit kept with
   | true =>
@@ -103,14 +106,21 @@ theorem Firm.started {image : SimulationImage (family (Role H))} {net : RustTime
             absurd is (fifo_heads (draining_port (via := via) (seen := seen) (i := i) (parent := parent) port q one).2)⟩⟩
 
 variable {image : SimulationImage (family (Role H))} {net : RustTime.image.SimulationImage} {SPRAY : Bool}
-  {hosts : Rust → List (Row H)}
+
+/-- New telemetry keeps the fact. -/
+theorem Ported.metering {kept : Kept} (on : HPCC = true) (good : Ported HPCC image net kept) (int : hpcc.SwitchIntState) :
+    Ported HPCC image net (metering kept int) := by
+  refine ⟨good.1.counted on int, fun q one => ?_⟩
+  obtain ⟨q0, one0, rfl⟩ := metering_queue one
+  obtain ⟨policy, _, fifo⟩ := good.2 q0 one0
+  exact ⟨policy, fun off => (by rw [on] at off; cases off), fun is => fifo (by rwa [pfcOf_int] at is)⟩
 
 /-- **A start keeps the fact.** -/
-theorem ported_starts (via : Paths) : Starts (switched via) (Ported image net) where
+theorem ported_starts (via : Paths) : Starts (switched via) (Ported HPCC image net) where
   keeps {_ seen i parent} good := ⟨(switched_starts via).keeps good.1, Firm.started good seen i parent⟩
-  clock good := (switched_starts (image := image) (net := net) via).clock good.1
-  order good := (switched_starts (image := image) (net := net) via).order good.1
-  wires good := (switched_starts (image := image) (net := net) via).wires good.1
-  classes good := (switched_starts (image := image) (net := net) via).classes good.1
+  clock good := (switched_starts (HPCC := HPCC) (image := image) (net := net) via).clock good.1
+  order good := (switched_starts (HPCC := HPCC) (image := image) (net := net) via).order good.1
+  wires good := (switched_starts (HPCC := HPCC) (image := image) (net := net) via).wires good.1
+  classes good := (switched_starts (HPCC := HPCC) (image := image) (net := net) via).classes good.1
 
 end DispatchProof.SwitchReady

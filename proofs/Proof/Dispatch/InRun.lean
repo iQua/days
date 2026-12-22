@@ -202,6 +202,9 @@ structure Stores (image : SimulationImage S) (reads : Reads S X T V W) (x y : X)
       it is, if the call sets its timer once more. -/
   carries : ∀ c ∈ r.children, Books image c → ∃ u, reads.content y c.payload = some u ∧ reads.bare u ∧
     (Books image e → c.payload = e.payload → reads.content x e.payload = some u)
+  /-- A packet of the service lane that the call sends over a link waited in the queue. -/
+  flies : ∀ c ∈ r.children, c.kind = .remoteArrival → c.payload ∈ (s.localState n).serviceQueue ∨
+    (image.packetIdentity c.payload).kind.deliveryLane ≠ some .service
 
 /-- The CE bit of an event: the bit that `y` stores for its packet, if the event
     carries one. -/
@@ -307,6 +310,9 @@ structure Stage (c : Containers H M A) (d : Driver A X Y) (image : SimulationIma
   blank : ∀ m ∈ image.nodes, ∀ p, reads.record x m p ≠ reads.blank →
     Below image reads.counter s p ∧ ∀ b ∈ s.pending, Books image b → b.payload ≠ p
   valid : ∀ b ∈ s.pending, EventMarkValid image b
+  /-- A packet of the service lane that is on a link has its path. -/
+  arrived : ∀ b ∈ s.pending, b.kind = .remoteArrival →
+    (image.packetIdentity b.payload).kind.deliveryLane = some .service → reads.chosen x b.payload ≠ none
 
 variable {c : Containers H M A} {d : Driver A X Y} {image : SimulationImage S} {clear : X → X}
   {reads : Reads S X T V W} {course : Course} {x₀ : X}
@@ -614,10 +620,19 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
     rcases stores.kept p t held with old | ⟨owner, new, _⟩
     · exact stores.chosen p w (chose z inside p w was (by simp [old])) still'
     · exact absurd (fresh z inside p owner new) (reads.stored (by simp [was]))
+  -- The content of a packet in flight stays, because only its next LP may change it.
+  have flown : ∀ b ∈ s.pending, b ≠ project c.marks a → Arrives b → reads.content y b.payload = reads.content x b.payload := by
+    intro b old other came
+    rcases stores.content b.payload with same | waits | ⟨came', same⟩ | new' | ⟨tick, same⟩
+    · exact same
+    · exact absurd rfl ((moves.before.queued _ call.node _ waits).2 b old came)
+    · exact absurd (moves.before.single b old _ call.least.1 came came' same.symm) other
+    · exact absurd (moves.known.flying b old came) new'
+    · exact absurd same.symm ((stage.booked.unused _ call.least.1 tick).2 b old came)
   refine ⟨⟨done ++ [⟨q, mid, y, a, out⟩], rest, after', y', out, requests, last, final, by simp [split], tail,
     model, memory, ?_, ?_, ?_, ?_, ?_⟩, stores.still, stored, fits, known, ?_,
     fun e mem => keeps _ (stage.initial e mem), booked,
-    ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro visit mem e inside
     rcases List.mem_append.mp mem with old | new
     · exact keeps _ (before visit old e inside)
@@ -689,8 +704,7 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
       · exact absurd (moves.before.single b old _ call.least.1 came came' same.symm) other
       · have : e = b := moves.course.single e ((mem_insertEvents_iff ..).mpr (.inl inside)) b mem came' came same
         exact sent b (this ▸ inside) came m declared home
-  · -- The content of a packet in flight stays, because only its next LP may change it.
-    intro b mem came
+  · intro b mem came
     rcases pending_after call.wf.1 b mem with new | ⟨old, other⟩
     · obtain ⟨e, inside, rfl⟩ := List.mem_map.mp (written ▸ children ▸ new)
       have kind : e.kind = .RemoteArrival ∨ e.kind = .PacketArrival := came.imp (kind_injective ·) (kind_injective ·)
@@ -706,13 +720,7 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
       unfold Reads.bit
       rcases kind with kind | kind <;> rw [kind] <;> exact reads.shows now
     · obtain ⟨u, before', fixed, bit⟩ := stage.comes b old came
-      refine ⟨u, ?_, fixed, bit⟩
-      rcases stores.content b.payload with same | waits | ⟨came', same⟩ | new' | ⟨tick, same⟩
-      · rw [same]; exact before'
-      · exact absurd rfl ((moves.before.queued _ call.node _ waits).2 b old came)
-      · exact absurd (moves.before.single b old _ call.least.1 came came' same.symm) other
-      · exact absurd (moves.known.flying b old came) new'
-      · exact absurd same.symm ((stage.booked.unused _ call.least.1 tick).2 b old came)
+      exact ⟨u, (flown b old other came).trans before', fixed, bit⟩
   · -- No call changes the packet of another timer.
     intro b mem is
     rcases pending_after call.wf.1 b mem with new | ⟨old, other⟩
@@ -776,6 +784,17 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
       refine ⟨(wire.2.2.1.2 b.payload (by simpa using on.2)).2, .inr ?_⟩
       simpa using on.1
     · exact stage.valid b old
+  · intro b mem kind lane
+    have came : Arrives b := .inl kind
+    rcases pending_after call.wf.1 b mem with new | ⟨old, other⟩
+    · -- A packet that the call sends waited here, so its path was chosen before.
+      obtain ⟨u, now⟩ := Option.ne_none_iff_exists'.mp (stores.sends b new came)
+      obtain ⟨z, inside, is⟩ := waited _ call.node _ ((stores.flies b new kind).resolve_right fun off => off lane)
+      obtain ⟨w, is⟩ := Option.ne_none_iff_exists'.mp is
+      rw [chose' z inside _ w is (reads.present now)]; simp
+    · obtain ⟨u, now, _⟩ := stage.comes b old came
+      obtain ⟨w, is⟩ := Option.ne_none_iff_exists'.mp (stage.arrived b old kind lane)
+      rw [stores.chosen _ w is (reads.present ((flown b old other came).trans now))]; simp
 
 /-- The view of the state before the call does not depend on the timer buffer. -/
 theorem Stage.clear_iff (reuse : Reuses d reads.timers clear)
@@ -790,12 +809,12 @@ theorem Stage.clear_iff (reuse : Reuses d reads.timers clear)
   have path : reads.chosen (clear x) = reads.chosen x := funext path
   have record : reads.record (clear x) = reads.record x := funext fun m => funext (record m)
   have content : reads.content (clear x) = reads.content x := funext content
-  constructor <;> rintro ⟨here, fixed, stored, fits, known, chosen, initial, booked, waits, flying, comes, carries, begins, tokens, blank, valid⟩
+  constructor <;> rintro ⟨here, fixed, stored, fits, known, chosen, initial, booked, waits, flying, comes, carries, begins, tokens, blank, valid, arrived⟩
   · rw [twice, same, path] at here
     exact ⟨here, still.mp fixed, same ▸ stored, same ▸ fits, same ▸ known, path ▸ chosen, initial, booked, waits,
-      record ▸ flying, content ▸ comes, content ▸ carries, begins, content ▸ tokens, record ▸ blank, valid⟩
+      record ▸ flying, content ▸ comes, content ▸ carries, begins, content ▸ tokens, record ▸ blank, valid, path ▸ arrived⟩
   · refine ⟨?_, still.mpr fixed, same ▸ stored, same ▸ fits, same ▸ known, path ▸ chosen, initial, booked, waits,
-      record ▸ flying, content ▸ comes, content ▸ carries, begins, content ▸ tokens, record ▸ blank, valid⟩
+      record ▸ flying, content ▸ comes, content ▸ carries, begins, content ▸ tokens, record ▸ blank, valid, path ▸ arrived⟩
     rw [twice, same, path]; exact here
 
 /-- **The initial state occurs in the run.** -/
@@ -815,7 +834,8 @@ theorem Stage.start (reuse : Reuses d reads.timers clear) {q last : Queue H M} {
     (begins : ∀ b ∈ image.initialEvents, Begins image course b)
     (blank : ∀ m ∈ image.nodes, ∀ p, reads.record x m p ≠ reads.blank →
       Below image reads.counter s p ∧ ∀ b ∈ image.initialEvents, Books image b → b.payload ≠ p)
-    (valid : ∀ e ∈ image.initialEvents, EventMarkValid image e) :
+    (valid : ∀ e ∈ image.initialEvents, EventMarkValid image e)
+    (arrived : ∀ b ∈ image.initialEvents, b.kind = .remoteArrival → reads.chosen x b.payload ≠ none) :
     Stage c d image clear reads course x events log x s := by
   have known : ∀ p t, reads.identity x p = some t → first reads.identity x log p = some t :=
     fun p t held => by simp [first, held]
@@ -828,7 +848,7 @@ theorem Stage.start (reuse : Reuses d reads.timers clear) {q last : Queue H M} {
     known, fun p w held => by simp [first, held], ?_, booked, fun m mem p queued => ?_, ?_,
     ?_, ?_, fun b mem => begins b (initial b mem), fun _ _ loaded _ _ => loaded, fun m declared p some' =>
       ⟨(blank m declared p some').1, fun b mem => (blank m declared p some').2 b (initial b mem)⟩,
-    fun b mem => valid b (initial b mem)⟩
+    fun b mem => valid b (initial b mem), fun b mem kind _ => arrived b (initial b mem) kind⟩
   · rwa [reuse.idle empty]
   · intro e mem
     rw [init.2.2.2.2.2.2.1, ← same, List.map_map]
@@ -923,6 +943,9 @@ structure InRun (d : Driver A X Y) (image : SimulationImage S) (reads : Reads S 
   bare : ∀ {x s}, reached x s → ∀ b ∈ s.pending, Books image b → ∀ m ∈ image.nodes,
     reads.record x m b.payload = reads.blank
   valid : ∀ {x s}, reached x s → ∀ b ∈ s.pending, EventMarkValid image b
+  /-- **An arriving packet of the service lane has its path.** -/
+  arrived : ∀ {x s}, reached x s → ∀ b ∈ s.pending, b.kind = .remoteArrival →
+    (image.packetIdentity b.payload).kind.deliveryLane = some .service → reads.chosen x b.payload ≠ none
   /-- An emitted event is marked as the state after the call stores its packet. -/
   marked : ∀ {x y s n a old out}, reached x s → Call d image fix.marks reads.timers x y s n arm a old out →
     (∀ e ∈ out.val, e.key.origin_node.val = (descriptor n).id ∧
@@ -1000,6 +1023,7 @@ theorem Stage.inRun {body : Body S} (reuse : Reuses d reads.timers clear)
   blank stage p new m declared := by_contra fun some' => new (stage.blank m declared p some').1
   bare stage b mem is m declared := by_contra fun some' => (stage.blank m declared _ some').2 b mem is rfl
   valid stage := stage.valid
+  arrived stage := stage.arrived
   marked stage call keys e mem := by
     rw [← marks] at call
     exact stage.tagged reuse nodes stop protocol.laws.ids call keys reads.bit e mem

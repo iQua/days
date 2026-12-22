@@ -369,7 +369,8 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
       records := fun m declared p => (records m declared p).imp_right fun ⟨eq, how⟩ => .inl ⟨eq, ?_⟩
       content := fun p => ?_
       sends := fun c inside came => ?_
-      carries := fun c inside books => ?_ }
+      carries := fun c inside books => ?_
+      flies := fun c inside is => ?_ }
   · obtain ⟨e', stored, rfl⟩ := Option.map_eq_some_iff.mp now
     by_cases fresh : p ∈ j.fresh ++ j.later
     · obtain ⟨home, above, below⟩ := counted p fresh
@@ -445,6 +446,18 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
     · have := books.1; simp [Recorded.wire, wire, kind, k] at this
     · have := books.1; simp [Recorded.wire, wire, kind, k] at this
     · have := books.1; simp [Recorded.wire, wire, kind, leaves.kind] at this
+  · -- Only a stage message leaves over a link, and it does not take the service lane.
+    rw [sent] at inside
+    obtain ⟨row, there, rfl⟩ := List.mem_map.mp inside
+    have is : kind row.event.kind = .remoteArrival := is
+    rcases children row there with ⟨_, _, k | ⟨k, _⟩ | k | ⟨k, _⟩⟩ | leaves
+    · rw [k] at is; cases is
+    · rw [k] at is; cases is
+    · rw [k] at is; cases is
+    · rw [k] at is; cases is
+    · right
+      change (image.packetIdentity row.event.payload.val).kind.deliveryLane ≠ _
+      rw [leaves.carries, leaves.notice]; simp [PacketKind.deliveryLane]
   · refine how.imp_left fun inside => ?_
     rw [after]; exact inside
 
