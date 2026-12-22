@@ -40,13 +40,6 @@ def leastPendingTimeFor (pending : List Event) (node : NodeId) : ExtendedTime :=
   minimumEventTime (pending.filter fun event => event.target = node)
 
 /--
-Global least pending event time, or infinity when the run has no work, mirroring the frontier read
-of `execute_rounds` in `executor/src/safe_horizon.rs`.
--/
-def globalLeastPendingTime (machine : MachineState State) : ExtendedTime :=
-  minimumEventTime machine.pending
-
-/--
 Explicit `min_i N_i` reduction over per-LP frontiers, corresponding to the global frontier used by
 `execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
@@ -429,22 +422,6 @@ def consumeRemoteEnvelopesFor
       else
         current)
     store
-
-/--
-For one exchanged envelope, the source-owned hold is released and the exact target pending-event
-hold is acquired. This is the owned store operation performed by Rust's move-and-install sequence
-in `merge_envelopes` in `executor/src/cpu.rs`.
--/
-theorem singleRemoteEnvelopeTransfersOwnership
-    (envelope : RemoteEnvelope)
-    (store : List PacketStoreEntry) :
-    installRemoteEnvelopesFor envelope.event.target [envelope]
-        (consumeRemoteEnvelopesFor envelope.source [envelope] store) =
-      acquireOwnedReference
-        { descriptor := envelope.packet.identity
-          owner := .pendingEvent envelope.event.key }
-        (releaseOwnedReference (ownedEnvelopeReference envelope) store) := by
-  simp [installRemoteEnvelopesFor, consumeRemoteEnvelopesFor]
 
 /--
 Complete exactly-once canonical exchange: every envelope-owned hold moves to the matching target

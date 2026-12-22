@@ -261,18 +261,6 @@ theorem listBagDifference_perm
   rw [count_listBagDifference, count_listBagDifference,
     hsource.count_eq item, hremoved.count_eq item]
 
-/-- Removing the old-only bag and adding the new-only bag reconstructs the new multiset. -/
-theorem bag_reconcile_perm
-    [BEq α] [LawfulBEq α]
-    (old new : List α) :
-    (listBagDifference old (listBagDifference old new) ++
-      listBagDifference new old).Perm new := by
-  rw [List.perm_iff_count]
-  intro item
-  rw [List.count_append, count_listBagDifference,
-    count_listBagDifference, count_listBagDifference]
-  omega
-
 /-- A structurally held release batch preserves coherence and removes exactly that owner bag. -/
 theorem releaseOwnedReferences_preserves
     (image : SimulationImage State)
@@ -411,31 +399,6 @@ theorem acquireOwnedReferences_preserves
       exact hrest.2.trans
         ((hheadPerm.append_left tail).trans List.perm_middle)
 
-/-- Mapping commutes with erasing an item when its image is unique in the list. -/
-theorem map_erase_of_pairwise_ne
-    [BEq α] [LawfulBEq α] [BEq β] [LawfulBEq β]
-    (f : α → β)
-    (item : α)
-    (items : List α)
-    (hpairwise : items.Pairwise fun left right => f left ≠ f right)
-    (hmem : item ∈ items) :
-    (items.erase item).map f =
-      (items.map f).erase (f item) := by
-  induction items with
-  | nil =>
-      simp at hmem
-  | cons head tail ih =>
-      have htailPairwise := (List.pairwise_cons.mp hpairwise).2
-      by_cases heq : item = head
-      · subst item
-        simp
-      · have htailMem : item ∈ tail := by
-          simpa [heq] using hmem
-        have hfne : f item ≠ f head := by
-          exact Ne.symm ((List.pairwise_cons.mp hpairwise).1 item htailMem)
-        simp [List.erase_cons, Ne.symm heq, Ne.symm hfne,
-          ih htailPairwise htailMem]
-
 /-- Canonical pending events map injectively to their pending-event owner references. -/
 theorem pending_ownedEventReference_pairwise
     (image : SimulationImage State)
@@ -487,25 +450,6 @@ theorem pendingOwnedReferencesFor_dispatchResidue (image : SimulationImage State
   | some stale =>
     obtain ⟨_, _, _, hmatch⟩ := cancelledTimer_spec h
     exact pendingOwnedReferencesFor_erase_irrelevant image target _ stale (.inr hmatch.2.2.1)
-
-theorem pendingOwnedReferencesFor_insertEvents_erase
-    (image : SimulationImage State) (target : NodeId)
-    (before children : List Event) (event : Event)
-    (hcanonical : CanonicalPending before) (hevent : event ∈ before) :
-    (pendingOwnedReferencesFor image target (insertEvents children (before.erase event))).Perm
-      (pendingOwnedReferencesFor image target children ++
-        if event.target = target ∧ event.kind ≠ .retransmissionTimeout then
-          (pendingOwnedReferencesFor image target before).erase (ownedEventReference image event)
-        else pendingOwnedReferencesFor image target before) := by
-  apply (pendingOwnedReferencesFor_insertEvents _ _ _ _).trans
-  split
-  next h =>
-    unfold pendingOwnedReferencesFor
-    rw [← List.erase_filter, map_erase_of_pairwise_ne _ _ _
-      ((pending_ownedEventReference_pairwise image before hcanonical).filter _)
-      (List.mem_filter.mpr ⟨hevent, decide_eq_true h⟩)]
-  next h =>
-    rw [pendingOwnedReferencesFor_erase_irrelevant image target before event (by grind)]
 
 /-- Acquiring an owner never decreases any exact-owner multiplicity in a sorted store. -/
 theorem ownedReferenceCount_le_acquire
@@ -794,18 +738,6 @@ theorem processing_owner_split_reconcile
   intro reference
   simp only [List.count_append, count_listBagDifference, hsplit.count_eq]
   omega
-
-/-- The one-packet specialization also holds without disjointness assumptions. -/
-theorem processing_owner_bag_reconcile
-    (pending oldState newState children : List OwnedPacketReference)
-    (processed : OwnedPacketReference)
-    (hprocessed : processed ∈ pending) :
-    (children ++ pending.erase processed ++ newState).Perm
-      ((listBagDifference newState oldState ++ children) ++
-        listBagDifference (pending ++ oldState)
-          (processed :: listBagDifference oldState newState)) :=
-  processing_owner_split_reconcile pending _ [processed] oldState newState children
-    (List.perm_cons_erase hprocessed)
 
 /-- Scalar target-child installation is exactly acquisition of the target-filtered owner list. -/
 theorem installChildDescriptorsFor_eq_acquire_fold

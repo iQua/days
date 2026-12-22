@@ -358,16 +358,6 @@ def ChannelCarries (image : SimulationImage State) (source : NodeId)
     channel.eventKind = child.kind ∧
     some channel.lane = (image.packetIdentity child.payload).kind.deliveryLane
 
-/-- Every cross-LP child has a declared channel of the right type. -/
-def RemoteEmissionCoverage
-    (image : SimulationImage State)
-    (transition : TransitionRelation State) : Prop :=
-  ∀ node event state result,
-    transition node event state result →
-    ∀ child ∈ result.children,
-      child.target ≠ node.id →
-      ∃ channel ∈ image.channels, ChannelCarries image node.id child channel
-
 /--
 Routed traffic uses the certified payload-size lower bound on its egress link
 (`channel` in `executor/src/validate/channel.rs`, `host_tx_ready` in
@@ -424,14 +414,6 @@ def CertifiedBoundSoundness (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
   ∀ node event state result,
     transition node event state result → RemoteChildrenCertified image node event result
-
-theorem CertifiedBoundSoundness.coverage
-    {image : SimulationImage State} {transition : TransitionRelation State}
-    (h : CertifiedBoundSoundness image transition) :
-    RemoteEmissionCoverage image transition := by
-  intro node event state result step child hchild hremote
-  obtain ⟨channel, hmem, hmatch, _⟩ := h node event state result step child hchild hremote
-  exact ⟨channel, hmem, hmatch⟩
 
 /--
 PAUSE names the admitted packet's ingress and class. RESUME names those of the selected
@@ -537,20 +519,6 @@ instance (image : SimulationImage State) (node : NodeDescriptor) (event : Event)
   unfold OutOfBandChildrenValid
   infer_instance
 
-def OutOfBandEmissionsMatch (image : SimulationImage State)
-    (transition : TransitionRelation State) : Prop :=
-  ∀ node event state result, transition node event state result →
-    OutOfBandChildrenValid image node event result
-
-/-- Service-only fixtures have no out-of-band obligations. -/
-theorem outOfBandEmissionsMatch_of_service (image : SimulationImage State)
-    (transition : TransitionRelation State)
-    (h : ∀ id, (image.packetIdentity id).kind.deliveryLane = some .service) :
-    OutOfBandEmissionsMatch image transition := by
-  intro node event state result _
-  have hnone : (result.children.filter fun _ => false) = [] := by simp
-  simp [OutOfBandChildrenValid, isPfcPayload, h, hnone]
-
 /--
 Acquisitions, releases and Full observations agree on immutable attempt identity.
 A wire observation can differ in CE (`install_local_result` in `executor/src/cpu.rs`).
@@ -603,17 +571,6 @@ instance
     Decidable (ServiceDecisionChildrenMatch image result) := by
   unfold ServiceDecisionChildrenMatch
   infer_instance
-
-/-- For ordinary data and feedback this is exactly the original two equalities. -/
-theorem ServiceDecisionChildrenMatch.serviceOnly
-    (image : SimulationImage State) (result : TransitionResult State kind)
-    (h : ∀ id, (image.packetIdentity id).kind.deliveryLane = some .service) :
-    ServiceDecisionChildrenMatch image result ↔
-      (result.children.filter fun child => child.kind = .txComplete).map Event.payload =
-        result.decisions.map ServiceDecision.packet ∧
-      (result.children.filter fun child => child.kind = .remoteArrival).map Event.payload =
-        result.decisions.map ServiceDecision.packet := by
-  simp [ServiceDecisionChildrenMatch, h]
 
 /--
 Every initial event has a supported handler for its target role, mirroring `header` in

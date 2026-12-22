@@ -5,8 +5,7 @@ namespace DaysExecutor
 
 /-!
 Facts of the model about the mechanisms of Days: where their events stand in the canonical order,
-which role handles them, how a packet carries a mark or a control frame, and which events share a
-queue conflict class.
+which role handles them, and how a packet carries a mark or a control frame.
 
 The state of a mechanism is private to its handler, so this library does not define the DRR and WRR
 counters, the ECN ramp, the credit of a rate source or the paused priorities of PFC. The shipped
@@ -59,26 +58,6 @@ theorem pacingTimer_structural_obligations :
       roleSupports .host .pacingTimer ∧
       ¬ roleSupports .switch .pacingTimer := by
   exact ⟨rfl, rfl, trivial, id⟩
-
-/-- DRR arrival, service start, and completion stay in one conservative queue conflict class. -/
-theorem drr_queueMutationConflictCoverage :
-    fifoQueueConflictClass .remoteArrival = fifoQueueConflictClass .txReady ∧
-      fifoQueueConflictClass .txReady = fifoQueueConflictClass .txComplete := by
-  exact ⟨rfl, rfl⟩
-
-/-- WRR arrival, service start and completion share a queue conflict class. -/
-theorem wrr_queueMutationConflictCoverage :
-    fifoQueueConflictClass .remoteArrival = fifoQueueConflictClass .txReady ∧
-      fifoQueueConflictClass .txReady = fifoQueueConflictClass .txComplete := by
-  exact ⟨rfl, rfl⟩
-
-/-- RED/ECN enqueue mutation conflicts with service selection at the same queue LP. -/
-theorem dropMark_enqueue_conflicts_with_serviceStart :
-    fifoQueueConflictClass .remoteArrival = fifoQueueConflictClass .txReady := rfl
-
-/-- A PFC pause/resume arrival conflicts with service eligibility at the gated egress LP. -/
-theorem pfc_pauseArrival_conflicts_with_serviceStart :
-    fifoQueueConflictClass .remoteArrival = fifoQueueConflictClass .txReady := rfl
 
 namespace DeliveryProbe
 

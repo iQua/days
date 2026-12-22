@@ -302,8 +302,10 @@ structure SimulationImage (State : StateFamily) where
   both projections for duplicate flows and attempts, independently of the event queue. -/
   armedTimers : (node : NodeDescriptor) → RoleState State node.kind →
     List (FlowId × ArmedTimer) := fun _ _ => []
-  /-- The host's normalized unacknowledged segments. Their size may reflect a
-  partial ACK, unlike the wire attempt (`record` and `acknowledge` in
+  /-- `tcpSegments`, `tcpAttempt` and `tcpMss` determine which TCP packets a result lists at a cut
+  (`gatherResidents`); `WireWitness.lean` fills them in, and the proofs about the shipped Rust
+  leave them at their defaults. This field has the host's normalized unacknowledged segments. Their
+  size may reflect a partial ACK, unlike the wire attempt (`record` and `acknowledge` in
   `executor/src/tcp_ledger.rs`). -/
   tcpSegments : (node : NodeDescriptor) → RoleState State node.kind →
     List TcpSegment := fun _ _ => []
@@ -664,18 +666,6 @@ def InitialPacketStoresWellFormed (image : SimulationImage State) : Prop :=
       OwnedReferencesMatchStore
         (initialOwnedReferencesFor image node state)
         (image.initialPacketStore node.id)
-
-/--
-Validated prepared arenas expose a strictly payload-sorted owned store at every LP, corresponding
-to `PacketStore::into_sorted` in `executor/src/packet_store.rs`.
--/
-theorem initialPacketStore_sorted_of_wellFormed
-    (image : SimulationImage State)
-    (hwellFormed : InitialPacketStoresWellFormed image)
-    (node : NodeDescriptor)
-    (hnode : node ∈ image.nodes) :
-    DescriptorStoreSorted (image.initialPacketStore node.id) :=
-  (hwellFormed.1 node hnode).1
 
 /-- Imported packet IDs across all LPs, including pins and sender-only segments.
 An unowned timeout has no packet to reserve (`owned` in

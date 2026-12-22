@@ -59,31 +59,6 @@ theorem ownedReferenceCount_eq_of_ownedStoresEquivalent
         simp only [hid, hid', ↓reduceIte]
         exact ih
 
-/-- Equivalent owner stores give the same aggregate payload count. -/
-theorem descriptorReferenceCount_eq_of_ownedStoresEquivalent
-    (payload : PayloadId)
-    {left right : List PacketStoreEntry}
-    (hequivalent : OwnedStoresEquivalent left right) :
-    descriptorReferenceCount payload left =
-      descriptorReferenceCount payload right := by
-  induction hequivalent with
-  | nil =>
-      rfl
-  | @cons leftHead rightHead leftTail rightTail head tail ih =>
-      rcases head with ⟨hdescriptor, howners⟩
-      simp only [descriptorReferenceCount]
-      by_cases hid : leftHead.descriptor.id = payload
-      · have hid' : rightHead.descriptor.id = payload := by
-          rw [← hdescriptor]
-          exact hid
-        simp only [hid, hid', ↓reduceIte]
-        exact howners.length_eq
-      · have hid' : rightHead.descriptor.id ≠ payload := by
-          rw [← hdescriptor]
-          exact hid
-        simp only [hid, hid', ↓reduceIte]
-        exact ih
-
 /-- Acquisition respects owner-store replay equality. -/
 theorem acquireOwnedReference_congr
     (reference : OwnedPacketReference)
@@ -253,18 +228,6 @@ theorem installChildDescriptorsFor_congr
     OwnedStoresEquivalent
       (installChildDescriptorsFor image target children left)
       (installChildDescriptorsFor image target children right) := by
-  exact acquireOwnedReferences_congr _ hequivalent
-
-/-- Source-side child holding respects owner-store replay equality. -/
-theorem holdEmittedChildReferences_congr
-    (image : SimulationImage State)
-    (source : NodeId)
-    (children : List Event)
-    {left right : List PacketStoreEntry}
-    (hequivalent : OwnedStoresEquivalent left right) :
-    OwnedStoresEquivalent
-      (holdEmittedChildReferences image source children left)
-      (holdEmittedChildReferences image source children right) := by
   exact acquireOwnedReferences_congr _ hequivalent
 
 /-- Equivalent stores have the same descriptor spine. -/
