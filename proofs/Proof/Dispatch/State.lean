@@ -36,16 +36,6 @@ theorem no_timer {image : SimulationImage S} {n : NodeDescriptor} (e : Event) (i
     (pending : List Event) : TimerUpdateValid image n e input r pending := by
   simp [TimerUpdateValid, FeedbackTimerEffect, plain, none, cancelledTimer]
 
-/-- **What F4 needs of one call.** At most one packet is chosen, by a ready token. The
-    packets that go into service are the chosen ones, and the completion and the
-    arrival carry them. -/
-structure Decided (image : SimulationImage S) (n : NodeDescriptor) (e : Event) (input : RoleState S n.kind)
-    (r : TransitionResult S n.kind) : Prop where
-  once : r.decisions.length ≤ 1 ∧ ∀ d ∈ r.decisions, e.kind = .txReady ∧ d.node = n.id ∧
-    d.decisionKey = e.key ∧ d.committedNonPreemptively = true
-  complete : ∀ packet, SelectionIntroduced input r.nextState packet ↔ ∃ d ∈ r.decisions, d.packet = packet
-  carried : ServiceDecisionChildrenMatch image r
-
 /-- Install the actual cursor from the producer. Packet-bearing children
     acquire holds at their targets, including the sending LP if local. -/
 def commit (image : SimulationImage S) (before : MachineState S) (b : Reply) (f : Frame S) :
