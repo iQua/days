@@ -178,7 +178,7 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
         simp only [List.nil_append, reserved, stored]
         cases q'.tx_ready_pending <;> cases c.next <;> simp
       stored := E.stored, table := E.table, store := E.store, whole := E.whole, net := E.net
-      quiet := .of_hosts E.hosts (by simp [E.states]) ⟨E.flag, E.segments⟩
+      quiet := .of_hosts E.hosts (by simp [E.states]) ⟨E.flag, E.segments, congrArg _ E.hosts⟩
       paths := E.paths
       records := funext fun m => funext fun p => HostArm.held_switch E.read E.states E.hosts fun _ _ => by
         have same := advanced_control E.step
@@ -253,8 +253,9 @@ theorem stepped_keeps (kept : Kept) (seen : List Seen) (parent : event.Event) :
     · exact ⟨fun q' one => ⟨q', one, rfl⟩, rfl, rfl⟩
   · exact ⟨fun q' one => ⟨q', one, rfl⟩, rfl, rfl⟩
 
-theorem ports_supplied (hosts : Rust → List (Row H)) (host : Discipline (Role H)) :
-    Supplied sentBits hosts (ports host) (fun _ => True) where
+theorem ports_supplied (hosts : Rust → List (Row H)) (host : Discipline (Role H)) {good : Kept → Prop}
+    (remains : ∀ {kept seen parent}, good kept → good (stepped kept seen parent)) :
+    Supplied sentBits hosts (ports host) good where
   chooses := by
     intro x node parent c s q answer lone zero inv r seen _ named lines
     have queues : r.rest.queues = [erase q] := by simp [r, row, lone]
@@ -299,13 +300,14 @@ theorem ports_supplied (hosts : Rust → List (Row H)) (host : Discipline (Role 
       have same' : (erase q).scheduler = q.scheduler := rfl
       simp only [stepped, queues, Resident.seen, same']
       rw [← queues]
-  remains := fun _ => trivial
+  remains := remains
   ticks := stepped_clock
 
 /-- **The arm `switch_tx_complete`**, for every switch queue: all disciplines,
-    with PFC, credits or neither, with and without HPCC's telemetry. -/
+    with PFC, credits or neither, with and without HPCC's telemetry. `good` is what
+    the other arms assume of a switch queue. This arm only keeps it. -/
 theorem ports_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
-    (host : Discipline (Role H)) {course : Course}
+    (host : Discipline (Role H)) {good : Kept → Prop} {course : Course}
     {payloads : RoleState (family (Role H)) .host → Nat} {reached : Reached H}
     {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
     {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
@@ -314,16 +316,17 @@ theorem ports_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rus
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
+    (remains : ∀ {kept seen parent}, good kept → good (stepped kept seen parent))
     (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
     (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxComplete
       (Completes image (ports host)) reached)
     (buf : TimerBuffer d (view (storage sentBits hosts) image
-      (Inv sentBits image hosts (fun _ => True) course payloads reached)))
+      (Inv sentBits image hosts good course payloads reached)))
     (held : buf.held = (storage sentBits hosts).timers)
     (rest' : buf.rest = Rest (storage sentBits hosts) image
-      (Inv sentBits image hosts (fun _ => True) course payloads reached)) :
+      (Inv sentBits image hosts good course payloads reached)) :
     Arm buf image (Completes image (ports host)) fix.marks .SwitchTxComplete :=
   ⟨Completes.protocol ids oracle,
-    handles agree owned ids oracle distinct routes run (ports_supplied hosts host) buf held rest'⟩
+    handles agree owned ids oracle distinct routes run (ports_supplied hosts host remains) buf held rest'⟩
 
 end DispatchProof.SwitchArm

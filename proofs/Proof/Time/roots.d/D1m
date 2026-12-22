@@ -12,3 +12,6 @@ validate::route::delays
 validate::least_packet_bytes
 validate::hpcc_future_data_min_bytes
 scalar::TransitionState::take_superseded_timers
+scalar::swift::pace
+scalar::swift::receive_data
+scalar::swift::feedback

@@ -117,7 +117,7 @@ theorem Imports.booked : Booked net (counters HostArm.payloads) (prepared net fa
     obtain ⟨a', ma', rfl⟩ := h.pending me
     rw [single.once .PacingTimer (by simp) a ma a' ma' (timer.mp books.1) (timer.mp books'.1) payload]
 
-include h owned one positions claims outside single in
+include h owned one positions claims outside single named in
 /-- **`Gone` holds at the start**: the packet of an initial completion waits and
     arrives only past its LP, and the packet of an arrival not before it. -/
 theorem Imports.gone {e : Raw} (mem : e ∈ im.initial_events.val)
@@ -169,6 +169,11 @@ theorem Imports.gone {e : Raw} (mem : e ∈ im.initial_events.val)
       exact le_rfl
     · rcases came with k | k <;> simp [k]
     · rcases came with k | k <;> simp [k]
+  · intro books
+    obtain ⟨q, mq, id⟩ := named e mem ((timer (im := im)).mp books.1)
+    have low := h.below (fallback := fallback) owned one positions mq
+    rw [id] at low
+    exact low
 
 end Machine
 

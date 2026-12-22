@@ -58,6 +58,17 @@ theorem saturating (a b : U64) :
     BitVec.toNat_ofNat, UScalarTy.U64_numBits_eq, Nat.zero_max]
   exact Nat.mod_eq_of_lt (by omega)
 
+/-- **A step checks its packet itself**: the packet size, or what is left. -/
+theorem next_packet_checks (packet : PacketDescriptor) (size total sent : U64) :
+    source.next_packet packet size total sent =
+      if packet.size_bytes.val = min size.val (total.val - sent.val) then ok (.Ok ())
+      else ok (.Err (.InconsistentSourcePacket packet.flow packet.id)) := by
+  have left := saturating total sent
+  have least := core.cmp.impls.OrdU64.min_val size (core.num.U64.saturating_sub total sent)
+  rw [left] at least
+  unfold source.next_packet
+  split <;> simp_all [lift, UScalar.eq_equiv]
+
 attribute [local simp] core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
   core.convert.FromSame
 

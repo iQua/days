@@ -122,6 +122,7 @@ structure Starts (im : Image) (mode : scalar.ObservationMode) (x : State) : Prop
   whole : x.local_node = none
   hosts : List.Forall₂ HostCopy im.host_states.val (HostArm.states x.hosts)
   indexed : (HostArm.indices x.hosts).length = (HostArm.states x.hosts).length
+  form : HostArm.Swiftless im → HostArm.tabled x.hosts = true
   switches : List.Forall₂ SwitchCopy im.switch_states.val x.switch_states.val
   flagged : x.has_selective_roce = im.host_states.val.any (·.roce_selective.isSome)
   ledger : tcp_ledger.seed_image im = ok (.Ok x.tcp_sent_segments)

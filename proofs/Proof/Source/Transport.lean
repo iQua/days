@@ -48,8 +48,6 @@ def Guarded (stop : U64) (parent : Event) (packet : PacketDescriptor)
 
 theorem rate_guarded (node : NodeId) (nc stop : U64) (parent : Event) (packet : PacketDescriptor)
     (g : FlowGeneratorState) (r : RateGenerator) (seq sourced : U64) (due : Due g r parent)
-    (token : packet.size_bytes.val =
-      min r.packet_size_bytes.val (r.total_bytes.val - g.bytes_emitted.val))
     (room : r.credit_quanta.val +
       2 * (r.rate_numerator_bits_per_second.val * r.pacing_interval_ns.val) ≤ U128.max) :
     ∃ res g' seq' sourced',
@@ -58,13 +56,14 @@ theorem rate_guarded (node : NodeId) (nc stop : U64) (parent : Event) (packet : 
       | .Ok (some t) => Guarded stop parent packet g r t g'
       | .Ok none => False
       | .Err e => e = .GeneratorTimeOverflow packet.flow ∨ e = .PayloadSequenceOverflow node ∨
-          e = .CounterOverflow node := by
+          e = .CounterOverflow node ∨
+          ¬ Next packet r g ∧ e = .InconsistentSourcePacket packet.flow packet.id := by
   obtain ⟨res, g', seq', sourced', hrun, hres⟩ :=
-    rate_composes node nc stop parent packet g r seq sourced due token
+    rate_composes node nc stop parent packet g r seq sourced due
   refine ⟨res, g', seq', sourced', hrun, ?_⟩
   rcases res with (_ | t) | e
   · exact hres
-  · obtain ⟨scale, tick, hsv, htv, c', hroom, hem, hc', g1, g2, hcount, hsucc, hg', -⟩ := hres
+  · obtain ⟨token, scale, tick, hsv, htv, c', hroom, hem, hc', g1, g2, hcount, hsucc, hg', -⟩ := hres
     obtain ⟨-, -, -, ht⟩ := due
     subst hg'
     refine ⟨{r with credit_quanta := c'}, rfl, rfl, ?_⟩

@@ -1133,56 +1133,6 @@ def InitialMachine
     MachineWellFormed image machine
 
 /--
-Canonical scalar reachability invariant used for handler progress. It contains exactly successful
-prefixes from an initial accepted machine, rather than arbitrary role/state combinations that Rust
-handlers reject with `ExecutionError` at `executor/src/scalar.rs:80-165,863-972,1091-1233`.
--/
-def CanonicallyReachableMachine
-    (image : SimulationImage State)
-    (transition : TransitionRelation State)
-    (machine : MachineState State) : Prop :=
-  ∃ initial executed,
-    InitialMachine image initial ∧
-      CanonicalSerialExecution image transition (fun _ => True)
-        initial executed machine
-
-/--
-Successful-handler progress only at a canonically reachable least-event configuration. This is the
-reachable-state invariant relied on by the theorem statements; it does not claim Rust's checked
-handlers succeed on inconsistent arbitrary states. Enabledness is required for the least pending
-event of each LP, which covers canonical scalar execution and ownership-preserving LP drains
-without admitting invalid same-LP reorderings.
--/
-def TransitionEnabledOnReachable
-    (image : SimulationImage State)
-    (transition : TransitionRelation State) : Prop :=
-  ∀ machine,
-    CanonicallyReachableMachine image transition machine →
-    ∀ node ∈ image.nodes,
-      ∀ event,
-        IsLeastEligible
-          (fun candidate => candidate.target = node.id)
-          event
-          machine.pending →
-        event.target = node.id →
-        roleSupports node.kind event.kind →
-        ∃ after, AvailableEventStep image transition event machine after
-
-/--
-Accepted heterogeneous image plus its successful abstract transition semantics. Static checks and
-transition safety hold globally; enabledness is required only for canonically reachable
-configurations, matching the validator-established preconditions consumed by the partial Rust
-handlers.
--/
-def AcceptedModel
-    (image : SimulationImage State)
-    (transition : TransitionRelation State) : Prop :=
-  StaticImageWellFormed image ∧
-    InitialEventsRoleCorrect image ∧
-    TransitionAxioms image transition ∧
-    TransitionEnabledOnReachable image transition
-
-/--
 Six fields of `executor/src/scalar.rs::RunResult`. The optional `DiagnosticPlanes` lie
 outside this projection. `SameMachineResult` separately compares role state and counted stores.
 -/

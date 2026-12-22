@@ -520,6 +520,8 @@ theorem Joins.moves {course : Course} {next : Counter (family R)} (issued : Issu
     (start : from' = next (s.localState n)) (stop : to' = next r.nextState)
     (starts : ∀ p ∈ j.fresh ++ j.later, n.id ∈ course p)
     (home : j.stays = true → Books image (wire a mark) → n.id ∈ course a.payload.val)
+    (heads : ∀ row ∈ rows, row.event.kind = .PacketArrival →
+      (image.packetIdentity row.event.payload.val).kind = .data ∧ (course row.event.payload.val).head? = some n.id)
     (phases : ∀ row ∈ rows, row.event.key.phase.val = eventPhase (kind row.event.kind)) :
     Moves image next course s n (wire a mark) r := by
   have unissued := joins.unissued issued member start
@@ -527,6 +529,17 @@ theorem Joins.moves {course : Course} {next : Counter (family R)} (issued : Issu
   have travels := joins.travels around owner (fun p mem => (unissued p mem).2) starts timer home
   have keeps := joins.keeps around on distinct member once (fun p mem => (unissued p mem).2) timer phases travels
   have issues := joins.issues issued booked member live around start stop
+  have begins : ∀ c ∈ r.children, Begins image course c := by
+    intro c mem came
+    rw [around.sent] at mem
+    obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
+    have begin' : row.event.kind = .PacketArrival := by
+      change kind row.event.kind = _ at came
+      cases k : row.event.kind <;> simp [k, kind] at came ⊢
+    obtain ⟨data, head⟩ := heads row inside begin'
+    refine ⟨data, head.trans (congrArg some ?_)⟩
+    change n.id = row.event.target.val
+    rw [(joins.children row inside).1, owner]
   obtain ⟨before, after, sent⟩ := around
   have later : ∀ c ∈ r.children, Arrives c → c.payload ∈ j.later := by
     intro c mem came
@@ -534,8 +547,8 @@ theorem Joins.moves {course : Course} {next : Counter (family R)} (issued : Issu
     obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
     exact (joins.arrives inside came).2
   refine ⟨travels, fun p mem unused => ?_, fun c mem came _ =>
-      (unissued _ (List.mem_append_right _ (later c mem came))).1, fun c mem is => ?_,
-    keeps.starts, issues.grows, keeps.copies, on, issued,
+      .inl (unissued _ (List.mem_append_right _ (later c mem came))).1, fun c mem is => ?_,
+    keeps.starts, begins, issues.grows, keeps.copies, on, issued,
     on.step distinct canonical ids member live owner travels, issued.step canonical ids member issues⟩
   · rw [after] at mem
     rcases joins.mem.mp mem with waits | own | fresh

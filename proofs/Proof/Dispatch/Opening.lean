@@ -44,97 +44,16 @@ section Ledger
 
 open TcpLedger (Ordered)
 
-variable {K V Q : Type}
+/-- An acknowledgment keeps `P`. -/
+def Acks (P : TcpLedger.Table → Prop) : Prop :=
+  ∀ {l l' : TcpLedger.Table} {flow ack r}, P l →
+    tcp_ledger.acknowledge_segments TcpSend.ledger l flow ack = ok (r, l') → P l'
 
-theorem split_parts {key : K → Result Q} {cmp : Q → Q → Result Ordering} {k : Q} :
-    ∀ {es : List (K × V)} {before t w after},
-      Entries.split key cmp k es = ok (some (before, t, w, after)) → es = before ++ (t, w) :: after
-  | [], _, _, _, _, run => by simp [Entries.split] at run
-  | (u, x) :: es, before, t, w, after, run => by
-    unfold Entries.split at run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨order, _, run⟩ := bound run
-    split at run
-    · cases same run; rfl
-    · obtain ⟨found, rest, run⟩ := bound run
-      cases found with
-      | none => cases same run
-      | some parts =>
-        obtain ⟨b, u', x', a⟩ := parts
-        cases same run
-        rw [split_parts rest]; rfl
+variable {P : TcpLedger.Table → Prop}
 
-theorem others_sublist {key : K → Result Q} {cmp : Q → Q → Result Ordering} {k : Q} :
-    ∀ {es fs : List (K × V)}, Entries.others key cmp k es = ok fs → fs.Sublist es
-  | [], _, run => by cases same run; exact .slnil
-  | (u, x) :: es, fs, run => by
-    unfold Entries.others at run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨order, _, run⟩ := bound run
-    obtain ⟨tail, rest, run⟩ := bound run
-    have sub := others_sublist rest
-    split at run <;> cases same run
-    · exact sub.cons _
-    · exact sub.cons_cons _
-
-/-- An acknowledgment keeps the table in the order of its flows. -/
-theorem acknowledged {l l' : TcpLedger.Table} {flow : event.FlowId} {ack : U64} {r} (sorted : Ordered l.entries)
-    (run : tcp_ledger.acknowledge_segments TcpSend.ledger l flow ack = ok (r, l')) : Ordered l'.entries := by
-  unfold tcp_ledger.acknowledge_segments at run
-  obtain ⟨⟨o, back⟩, lend, run⟩ := bound run
-  have lent : (∀ q, Ordered (back q).entries) := by
-    change alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.queue_mut l flow = _ at lend
-    unfold alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.queue_mut
-      alloc.collections.btree.map.BTreeMap.get_mut at lend
-    obtain ⟨found, split', lend⟩ := bound lend
-    cases found with
-    | none => cases same lend; exact fun _ => sorted
-    | some parts =>
-      obtain ⟨before, t, w, after⟩ := parts
-      cases same lend
-      intro q
-      cases q with
-      | none => exact sorted
-      | some v =>
-        have shape := split_parts split'
-        unfold TcpLedger.Ordered at sorted ⊢
-        rw [shape] at sorted
-        rw [← List.pairwise_map (f := fun e : event.FlowId × _ => e.1.val) (R := (· < ·))] at sorted ⊢
-        simpa using sorted
-  cases o with
-  | none => cases same run; exact lent _
-  | some q =>
-    simp only [uncurry] at run
-    obtain ⟨⟨r', q'⟩, _, run⟩ := bound run
-    simp only [uncurry] at run
-    obtain ⟨c, _, run⟩ := bound run
-    cases c with
-    | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact lent _
-    | Continue u =>
-      simp only at run
-      obtain ⟨b, _, run⟩ := bound run
-      cases b with
-      | false => cases same run; exact lent _
-      | true =>
-        simp only [ite_true] at run
-        obtain ⟨m, removed, run⟩ := bound run
-        cases same run
-        change alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.remove_flow _ flow = _ at removed
-        unfold alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.remove_flow at removed
-        obtain ⟨⟨old, m'⟩, take, removed⟩ := bound removed
-        cases same removed
-        unfold alloc.collections.btree.map.BTreeMap.remove at take
-        obtain ⟨⟨old', kept⟩, away, take⟩ := bound take
-        cases same take
-        unfold Entries.remove at away
-        obtain ⟨_, _, away⟩ := bound away
-        obtain ⟨_, rest, away⟩ := bound away
-        cases same away
-        exact (lent _).sublist (others_sublist rest)
-
-theorem acknowledged_host {senders : Slice image.FlowGeneratorState} (n : Nat) :
-    ∀ {i : Usize} {l l' : TcpLedger.Table} {r}, senders.val.length - i.val = n → Ordered l.entries →
-      tcp_ledger.acknowledge_host_loop TcpSend.ledger l senders i = ok (r, l') → Ordered l'.entries := by
+theorem acknowledged_host (acks : Acks P) {senders : Slice image.FlowGeneratorState} (n : Nat) :
+    ∀ {i : Usize} {l l' : TcpLedger.Table} {r}, senders.val.length - i.val = n → P l →
+      tcp_ledger.acknowledge_host_loop TcpSend.ledger l senders i = ok (r, l') → P l' := by
   induction n using Nat.strongRecOn with
   | _ n ih =>
     intro i l l' r left sorted run
@@ -147,7 +66,7 @@ theorem acknowledged_host {senders : Slice image.FlowGeneratorState} (n : Nat) :
       case h_2 =>
         obtain ⟨⟨r', m⟩, one, run⟩ := bound run
         simp only [uncurry] at run
-        have sorted := acknowledged sorted one
+        have sorted := acks sorted one
         obtain ⟨c, _, run⟩ := bound run
         cases c with
         | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact sorted
@@ -161,9 +80,9 @@ theorem acknowledged_host {senders : Slice image.FlowGeneratorState} (n : Nat) :
         exact ih _ (by omega) rfl sorted run
     · cases same run; exact sorted
 
-theorem normalized {hosts : Slice image.HostState} (n : Nat) :
-    ∀ {i : Usize} {l l' : TcpLedger.Table} {r}, hosts.val.length - i.val = n → Ordered l.entries →
-      tcp_ledger.normalize_image_loop TcpSend.ledger l hosts i = ok (r, l') → Ordered l'.entries := by
+theorem normalized (acks : Acks P) {hosts : Slice image.HostState} (n : Nat) :
+    ∀ {i : Usize} {l l' : TcpLedger.Table} {r}, hosts.val.length - i.val = n → P l →
+      tcp_ledger.normalize_image_loop TcpSend.ledger l hosts i = ok (r, l') → P l' := by
   induction n using Nat.strongRecOn with
   | _ n ih =>
     intro i l l' r left sorted run
@@ -173,7 +92,7 @@ theorem normalized {hosts : Slice image.HostState} (n : Nat) :
       have inside := (List.getElem?_eq_some_iff.mp (slice_at read)).1
       obtain ⟨⟨r', m⟩, one, run⟩ := bound run
       simp only [uncurry] at run
-      have sorted := acknowledged_host _ rfl sorted one
+      have sorted := acknowledged_host acks _ rfl sorted one
       obtain ⟨c, _, run⟩ := bound run
       cases c with
       | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact sorted
@@ -183,9 +102,12 @@ theorem normalized {hosts : Slice image.HostState} (n : Nat) :
         exact ih _ (by omega) rfl sorted run
     · cases same run; exact sorted
 
-theorem seeded_loop {seeds : Slice Packet} {hosts : Slice image.HostState} (n : Nat) :
-    ∀ {i : Usize} {l l' : TcpLedger.Table}, seeds.val.length - i.val = n → Ordered l.entries →
-      tcp_ledger.seed_loop TcpSend.ledger seeds hosts l i = ok (.Ok l') → Ordered l'.entries := by
+/-- **What each packet and each acknowledgment keeps holds of the whole table.** -/
+theorem seeded_loop (acks : Acks P) {seeds : Slice Packet} {hosts : Slice image.HostState}
+    (seed : ∀ p ∈ seeds.val, ∀ {l l' : TcpLedger.Table} {r}, P l →
+      tcp_ledger.seed_segment TcpSend.ledger l p = ok (r, l') → P l') (n : Nat) :
+    ∀ {i : Usize} {l l' : TcpLedger.Table}, seeds.val.length - i.val = n → P l →
+      tcp_ledger.seed_loop TcpSend.ledger seeds hosts l i = ok (.Ok l') → P l' := by
   induction n using Nat.strongRecOn with
   | _ n ih =>
     intro i l l' left sorted run
@@ -195,7 +117,7 @@ theorem seeded_loop {seeds : Slice Packet} {hosts : Slice image.HostState} (n : 
       have inside := (List.getElem?_eq_some_iff.mp (slice_at read)).1
       obtain ⟨⟨r', m⟩, one, run⟩ := bound run
       simp only [uncurry] at run
-      have sorted := (TcpLedger.seeded sorted one).2
+      have sorted := seed p (List.mem_of_getElem? (slice_at read)) sorted one
       obtain ⟨c, _, run⟩ := bound run
       cases c with
       | Break e =>
@@ -210,10 +132,10 @@ theorem seeded_loop {seeds : Slice Packet} {hosts : Slice image.HostState} (n : 
       simp only [uncurry] at run
       unfold tcp_ledger.normalize_image at one
       obtain ⟨b, _, one⟩ := bound one
-      have sorted : Ordered m.entries := by
+      have sorted : P m := by
         cases b with
         | true => cases same one; exact sorted
-        | false => exact normalized _ rfl sorted one
+        | false => exact normalized acks _ rfl sorted one
       obtain ⟨c, _, run⟩ := bound run
       cases c with
       | Break e =>
@@ -222,15 +144,23 @@ theorem seeded_loop {seeds : Slice Packet} {hosts : Slice image.HostState} (n : 
         | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
       | Continue u => cases same run; exact sorted
 
-/-- **The ledger that `new` builds is in the order of the flows.** -/
-theorem Starts.sorted (h : Starts im mode x) : Ordered x.tcp_sent_segments.entries := by
+/-- **A property of the table that `new` builds**, if each packet of the image and each
+    acknowledgment keeps it. -/
+theorem Starts.segmented (h : Starts im mode x) (acks : Acks P) (empty : ∀ l : TcpLedger.Table, l.entries = [] → P l)
+    (seed : ∀ p ∈ im.initial_packets.val, ∀ {l l' : TcpLedger.Table} {r}, P l →
+      tcp_ledger.seed_segment TcpSend.ledger l p = ok (r, l') → P l') : P x.tcp_sent_segments := by
   have run := h.ledger
   unfold tcp_ledger.seed_image tcp_ledger.seed_packets tcp_ledger.seed at run
   obtain ⟨l, init, run⟩ := bound run
-  have empty : l.entries = [] := by
+  have none' : l.entries = [] := by
     change ok _ = ok l at init
     rw [← same init]
-  exact seeded_loop _ rfl (by rw [empty]; exact .nil) run
+  exact seeded_loop acks (fun p mem => seed p (by simpa [alloc.vec.Vec.deref] using mem)) _ rfl (empty l none') run
+
+/-- **The ledger that `new` builds is in the order of the flows.** -/
+theorem Starts.sorted (h : Starts im mode x) : Ordered x.tcp_sent_segments.entries :=
+  h.segmented (P := fun l => Ordered l.entries) (fun sorted run => (TcpLedger.acknowledged sorted run).2)
+    (fun l none' => by rw [none']; exact .nil) fun _ _ _ _ _ sorted run => (TcpLedger.seeded sorted run).2
 
 end Ledger
 
@@ -407,9 +337,41 @@ theorem Starts.still (h : Starts im mode x)
     (few : ∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30)
     (counted : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, HostArm.Counted s.roce_selective g)
     (received : ∀ s ∈ im.host_states.val, ∀ r ∈ (HostArm.receiversOf s).roce,
-      HostArm.Edged im r.flow r.expected_psn.val) :
+      HostArm.Edged im r.flow r.expected_psn.val)
+    (unreleased : ∀ s ∈ im.host_states.val, HostArm.Unreleased s.generators.val s.stages.val) :
     HostArm.Still im x where
   image := h.image
+  sprays := by
+    have run := h.sprayed few
+    unfold Sprayed at run
+    cases plan : im.spray with
+    | none => rw [plan] at run; rw [run]; rfl
+    | some _ => rw [plan] at run; obtain ⟨_, is, _⟩ := run; rw [is]; rfl
+  planned := by
+    rw [show (HostArm.others x).map (HostArm.planned ·.stages) =
+        (HostArm.states x.hosts).map fun s => HostArm.planned s.stages.val by
+      unfold HostArm.others
+      refine List.ext_getElem? fun j => ?_
+      simp only [List.getElem?_map, List.getElem?_mapIdx, Option.map_map]
+      rfl]
+    have copied := h.hosts
+    generalize HostArm.states x.hosts = l at copied ⊢
+    generalize im.host_states.val = k at copied ⊢
+    induction copied with
+    | nil => rfl
+    | cons one _ ih => rw [List.map_cons, List.map_cons, ih, one.1]
+  unreleased := by
+    refine ⟨fun {slot l o} at' other => ?_⟩
+    rw [h.senders, List.getElem?_map] at at'
+    obtain ⟨H, here, rfl⟩ := Option.map_eq_some_iff.mp at'
+    unfold HostArm.others at other
+    rw [List.getElem?_mapIdx] at other
+    obtain ⟨s, there, rfl⟩ := Option.map_eq_some_iff.mp other
+    obtain ⟨H', here', copy⟩ := h.host there
+    cases here.symm.trans here'
+    rw [show s.stages = H.stages from congrArg (·.stages) copy.1]
+    exact unreleased H (List.mem_of_getElem? here)
+  form := h.form
   choosing := h.choosing few
   resting := h.senders ▸ HostArm.Resting.refl _
   counted := by

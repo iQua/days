@@ -156,7 +156,7 @@ end Places
 theorem follows {bits : SentBits} {c : Caches} {net : SimulationImage (family (Role HostArm.Kept))}
     (h : Imports bits im c net) (ids : (im.flows.val.map (·.id.val)).Nodup) :
     Follows im via (Wiring.courseOf net im via) := by
-  intro q mem lane path terminal way _
+  intro q mem lane path terminal way some'
   obtain ⟨f, mf, id, trip⟩ := way.trip lane
   have pick : im.flows.deref.val.find? (·.id.val == q.flow.val) = some f := by
     rw [slice_val]
@@ -167,7 +167,9 @@ theorem follows {bits : SentBits} {c : Caches} {net : SimulationImage (family (R
   have data : decide ((net.packetIdentity q.id.val).kind = .data) = forward q.kind := by
     rw [h.packets q mem, HostArm.forward_kind]; rfl
   have flow : (net.packetIdentity q.id.val).flow = q.flow.val := by rw [h.packets q mem]; rfl
-  simp only [Wiring.courseOf, flow, pick, Wiring.chosen_eq, data, trip]
+  have served : (net.packetIdentity q.id.val).kind.deliveryLane = some .service := by rw [h.packets q mem]; exact lane
+  rw [Wiring.course_travels served (flow ▸ pick), Wiring.chosen_eq, data, trip]
+  simp only [some', ite_false]
 
 /-! ## All positions -/
 
@@ -314,16 +316,22 @@ end Machine
 
 /-! ## The telemetry records -/
 
+/-- The packets that carry telemetry. -/
+def telemetry : image.PacketKind → Bool
+  | .HpccData _ | .HpccAck _ | .HpccNack _ => true
+  | _ => false
+
 /-- What the validator checks of one table of telemetry records: it is sorted, and it has exactly
-    the records of `expected`, which are packets of the image at this LP. -/
+    the records of `expected`, which are HPCC packets of the image at this LP. -/
 def Matched (im : Image) (table : Slice hpcc.HpccPacketInt) : Prop :=
   validate.hpcc.live_int_is_sorted table = ok true ∧ ∃ expected : List (event.PayloadId × Usize),
     (expected.map (·.1)).Nodup ∧ table.val.length = expected.length ∧ ∀ e ∈ expected,
-      validate.hpcc.live_int_matches table e.1 e.2 = ok true ∧ ∃ q ∈ im.initial_packets.val, q.id = e.1
+      validate.hpcc.live_int_matches table e.1 e.2 = ok true ∧
+        ∃ q ∈ im.initial_packets.val, q.id = e.1 ∧ telemetry q.kind = true
 
-/-- **A checked table has records of packets of the image only.** -/
+/-- **A checked table has records of HPCC packets of the image only.** -/
 theorem Matched.packet {table : Slice hpcc.HpccPacketInt} (matched : Matched im table) {r : hpcc.HpccPacketInt}
-    (mem : r ∈ table.val) : ∃ q ∈ im.initial_packets.val, q.id = r.payload := by
+    (mem : r ∈ table.val) : ∃ q ∈ im.initial_packets.val, q.id = r.payload ∧ telemetry q.kind = true := by
   obtain ⟨sorted, expected, nodup, size, each⟩ := matched
   obtain ⟨_, run, iff⟩ := HpccProof.live_int_is_sorted_iff table
   cases same (sorted.symm.trans run)
@@ -337,8 +345,8 @@ theorem Matched.packet {table : Slice hpcc.HpccPacketInt} (matched : Matched im 
     exact List.mem_map.mpr ⟨r, mr, same'⟩
   have all := (List.subperm_of_subset nodup inside).perm_of_length_le (by simp [size])
   obtain ⟨e, me, same'⟩ := List.mem_map.mp (all.mem_iff.mpr (List.mem_map.mpr ⟨r, mem, rfl⟩))
-  obtain ⟨q, mq, id⟩ := (each e me).2
-  exact ⟨q, mq, id.trans same'⟩
+  obtain ⟨q, mq, id, kind⟩ := (each e me).2
+  exact ⟨q, mq, id.trans same', kind⟩
 
 /-- Each table of telemetry records in the image was checked. -/
 structure Tabled (im : Image) : Prop where
@@ -346,15 +354,15 @@ structure Tabled (im : Image) : Prop where
   switches : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∃ table, Matched im table ∧
     table.val = SwitchArm.recordsOf q.pfc
 
-/-- **`Stage.start`'s `blank`**: an LP has a record only of a packet of the image. -/
+/-- **An LP has a record only of an HPCC packet of the image.** -/
 theorem Starts.recorded (start : Starts im mode x) (tabled : Tabled im) {m : NodeDescriptor} {p : Nat}
-    (has : HostArm.held x m p ≠ none) : ∃ q ∈ im.initial_packets.val, q.id.val = p := by
+    (has : HostArm.held x m p ≠ none) : ∃ q ∈ im.initial_packets.val, q.id.val = p ∧ telemetry q.kind = true := by
   have packet {table : Slice hpcc.HpccPacketInt} (matched : Matched im table)
-      (has : recordIn table.val p ≠ none) : ∃ q ∈ im.initial_packets.val, q.id.val = p := by
+      (has : recordIn table.val p ≠ none) : ∃ q ∈ im.initial_packets.val, q.id.val = p ∧ telemetry q.kind = true := by
     obtain ⟨hops, found⟩ := Option.ne_none_iff_exists'.mp has
     obtain ⟨r, found, _⟩ := Option.map_eq_some_iff.mp found
-    obtain ⟨q, mq, id⟩ := matched.packet (List.mem_of_find?_eq_some found)
-    exact ⟨q, mq, (congrArg UScalar.val id).trans (by simpa using List.find?_some found)⟩
+    obtain ⟨q, mq, id, kind⟩ := matched.packet (List.mem_of_find?_eq_some found)
+    exact ⟨q, mq, (congrArg UScalar.val id).trans (by simpa using List.find?_some found), kind⟩
   unfold HostArm.held at has
   split at has
   · cases here : (HostArm.states x.hosts)[m.stateSlot]? with

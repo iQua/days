@@ -1,5 +1,5 @@
 import Proof.Dispatch.TcpSend
-import Proof.Dispatch.Joins
+import Proof.Dispatch.Queues
 import Proof.Dispatch.HostArm
 import Proof.Tcp.Prepare
 
@@ -15,6 +15,7 @@ namespace DispatchProof.TcpSend
 open Aeneas Aeneas.Std Result RustTime
 open Completion SourceTick Arrival
 open EventProof hiding Children
+open Model (emits)
 
 /-! ## The ids of a plan -/
 
@@ -78,12 +79,6 @@ def issues (parent : event.Event) (timer : Option image.TcpTimerState)
     (ready : Option event.PayloadId) : List scalar.ChildEmission :=
   (timer.map fun t => ⟨parent.target, .RetransmissionTimeout, t.attempt, t.deadline_ns⟩).toList ++
     (ready.map fun p => ⟨parent.target, .TxReady, p, parent.key.time_ns⟩).toList
-
-/-- The model's events for a list of emissions. -/
-def emits (parent : event.Event) (seq : Nat) (ops : List scalar.ChildEmission) :
-    List DaysExecutor.Event :=
-  ops.mapIdx fun i op => ⟨⟨op.time_ns.val, DaysExecutor.eventPhase (kind op.kind), parent.target.val,
-    seq + i⟩, op.target.val, kind op.kind, op.payload.val, false⟩
 
 /-- **The rows of `tcp::issue`**, from its success alone. -/
 theorem issued_rows {parent : event.Event} {node : event.NodeId} {timer : Option image.TcpTimerState}
@@ -168,7 +163,7 @@ theorem installs {x y : Rust} {node : image.NodeDescriptor} {parent : event.Even
     {plan : scalar.TcpSendPlan} {before out : Children} {t : scalar.HostTables} {h : image.HostState}
     (whole : x.local_node = none) (table : x.hosts = .Table t)
     (hostAt : t.states.val[node.state_slot.val]? = some h) (owner : node.id = parent.target)
-    (inv : Inv x.packets) (small : size x + plan.packets.val.length ≤ 2 ^ 30)
+    (inv : Inv x.packets)
     (run : scalar.host.TransitionState.install_tcp_attempts false x node parent plan before =
       ok (.Ok (), y, out)) :
     ∃ q ready pending seq rows,
@@ -184,7 +179,7 @@ theorem installs {x y : Rust} {node : image.NodeDescriptor} {parent : event.Even
       ∀ row ∈ rows, row.event.target = parent.target ∧ row.marked = false ∧
         (row.event.kind = .TxReady ∨ row.event.kind = .RetransmissionTimeout) := by
   obtain ⟨w, leave, last⟩ := installed run
-  obtain ⟨q, sent, inv', order, distinct, absent, after⟩ := left _ whole table hostAt inv small leave
+  obtain ⟨q, sent, inv', order, distinct, absent, after⟩ := left _ whole table hostAt inv leave
   obtain ⟨packets, states, kept, set⟩ := sent
   obtain ⟨summary, observed, departures, mechanism, rfl⟩ := kept
   obtain ⟨h', ready, pending, seq, at', wake, send, states', rfl, set'⟩ :=

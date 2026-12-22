@@ -163,23 +163,23 @@ theorem constant {node : event.NodeId} {nodes stop seq seq' at' : U64} {parent :
     {packet made : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
     (run : scalar.source.constant node nodes stop parent packet g seq =
       ok (.Ok (some (made, at')), g', seq')) :
-    Able g ∧ ∃ c, g.kind = .Constant c ∧ made.size_bytes = c.packet_size_bytes := by
+    Able g ∧ ∃ c, g.kind = .Constant c ∧ made.size_bytes = c.packet_size_bytes ∧ made.kind = .Data := by
   have all : Holds (scalar.source.constant node nodes stop parent packet g seq) fun out =>
       ∀ made at', out.1 = .Ok (some (made, at')) →
-        Able g ∧ ∃ c, g.kind = .Constant c ∧ made.size_bytes = c.packet_size_bytes := by
+        Able g ∧ ∃ c, g.kind = .Constant c ∧ made.size_bytes = c.packet_size_bytes ∧ made.kind = .Data := by
     unfold scalar.source.constant
     unwind
     all_goals intro made at' eq
     all_goals first
       | (simp at eq; done)
-      | (cases eq; exact ⟨status ‹_› ‹_› (by intro h; cases h), _, ‹_›, rfl⟩)
+      | (cases eq; exact ⟨status ‹_› ‹_› (by intro h; cases h), _, ‹_›, rfl, rfl⟩)
   exact all _ run _ _ rfl
 
 /-- What a rate source creates once it has sent `g.bytes_emitted` bytes: a full
     packet, or the rest. -/
 def Next (r : image.RateGenerator) (sent : Nat) (made : image.PacketDescriptor) : Prop :=
   sent < r.total_bytes.val ∧
-    made.size_bytes.val = min r.packet_size_bytes.val (r.total_bytes.val - sent)
+    made.size_bytes.val = min r.packet_size_bytes.val (r.total_bytes.val - sent) ∧ made.kind = .Data
 
 private theorem successor {node : event.NodeId} {nodes stop seq : U64} {parent : event.Event}
     {packet : image.PacketDescriptor} {g : image.FlowGeneratorState} {r : image.RateGenerator}
@@ -199,7 +199,7 @@ private theorem successor {node : event.NodeId} {nodes stop seq : U64} {parent :
        have more := ‹¬g.bytes_emitted ≥ r.total_bytes›
        simp only [Next, ← size, core.cmp.impls.OrdU64.min_val, rest.2, ge_iff_le,
          UScalar.le_equiv] at more ⊢
-       exact ⟨‹_›, by omega, trivial⟩)
+       exact ⟨‹_›, by omega, trivial, trivial⟩)
 
 attribute [local irreducible] U64.checked_add in
 private theorem count {node : event.NodeId} {g : image.FlowGeneratorState} {size sourced : U64} :
@@ -573,7 +573,7 @@ theorem hpcc_emit {g : image.FlowGeneratorState} {r : hpcc.HpccGenerator}
     {next sourced count now : U64} {node : event.NodeId} {flow : event.FlowId} :
     Holds (scalar.hpcc.pace_emit g r next sourced node count now flow) fun res =>
       ∀ sent timer, res.1 = .Ok (some sent, timer) → sent.1.psn = r.next_psn ∧
-        r.next_psn.val < r.pacer.total_bytes.val ∧ sent.1.bytes.val ≤ sent.2.val ∧
+        r.next_psn.val < r.pacer.total_bytes.val ∧ sent.2.val = sent.1.bytes.val + r.int_wire_bytes.val ∧
         sent.1.bytes.val = min r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - r.next_psn.val) := by
   unfold scalar.hpcc.pace_emit
   split
@@ -596,7 +596,7 @@ theorem hpcc_emit {g : image.FlowGeneratorState} {r : hpcc.HpccGenerator}
   all_goals intro sent timer eq
   all_goals first
     | (simp at eq; done)
-    | (cases eq; exact ⟨rfl, by omega, Nat.le.intro wire.symm, hpcc_payload size⟩)
+    | (cases eq; exact ⟨rfl, by omega, wire, hpcc_payload size⟩)
 
 /-- **A paced HPCC packet** starts below the end of the transfer. -/
 theorem hpcc_pace {g g' : image.FlowGeneratorState} {r r' : hpcc.HpccGenerator}
@@ -604,11 +604,11 @@ theorem hpcc_pace {g g' : image.FlowGeneratorState} {r r' : hpcc.HpccGenerator}
     {parent : event.Event} {tick : scalar.hpcc.TickOutcome} {sent : roce.RoceEmission × U64}
     (run : scalar.hpcc.pace g r next sourced node count parent flow stop =
       ok (.Ok tick, g', r', next', sourced')) (some' : tick.emission = some sent) :
-    sent.1.psn = r.next_psn ∧ r.next_psn.val < r.pacer.total_bytes.val ∧ sent.1.bytes.val ≤ sent.2.val ∧
+    sent.1.psn = r.next_psn ∧ r.next_psn.val < r.pacer.total_bytes.val ∧ sent.2.val = sent.1.bytes.val + r.int_wire_bytes.val ∧
       sent.1.bytes.val = min r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - r.next_psn.val) := by
   have all : Holds (scalar.hpcc.pace g r next sourced node count parent flow stop) fun res =>
       ∀ tick sent, res.1 = .Ok tick → tick.emission = some sent → sent.1.psn = r.next_psn ∧
-        r.next_psn.val < r.pacer.total_bytes.val ∧ sent.1.bytes.val ≤ sent.2.val ∧
+        r.next_psn.val < r.pacer.total_bytes.val ∧ sent.2.val = sent.1.bytes.val + r.int_wire_bytes.val ∧
         sent.1.bytes.val = min r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - r.next_psn.val) := by
     unfold scalar.hpcc.pace
     unwind
@@ -655,6 +655,146 @@ theorem hpcc_answer {node : event.NodeId} {count now received' next sourced rece
       | (simp at eq; done)
       | (cases eq; simp at has; done)
       | (cases eq; cases has; exact received _ ‹roce.receive _ _ _ _ = _›)
+  exact all _ run _ _ rfl reply
+
+/-! ## Swift
+
+A Swift packet starts at `next_psn`. Repeating goes back to `snd_una`. -/
+
+theorem swift_size {mtu total psn n : U64} (run : swift.packet_size mtu total psn = ok n) :
+    n.val = min mtu.val (total.val - psn.val) := by
+  unfold swift.packet_size at run
+  obtain ⟨rest, sub, run⟩ := Completion.bound run
+  exact lesser (minus sub).2 run
+
+private theorem swift_emit {s : image.SwiftGenerator} {bytes count next stop now : U64}
+    {st : image.GeneratorStatus} :
+    Holds (swift.emit_paced_packet s bytes count next st stop now) fun res =>
+      ∀ out e, res.1 = .Ok out → out.emitted = some e → e.psn = s.next_psn ∧
+        e.bytes.val = min s.mtu_bytes.val (s.total_bytes.val - s.next_psn.val) := by
+  unfold swift.emit_paced_packet
+  refine Holds.bind fun size eq => ?_
+  have value := swift_size eq
+  unwind
+  all_goals intro out e eq has
+  all_goals first
+    | (simp at eq; done)
+    | (cases eq; cases has; exact ⟨rfl, value⟩)
+
+attribute [local irreducible] swift.emit_paced_packet in
+private theorem swift_pace {s : image.SwiftGenerator} {bytes count next stop now : U64}
+    {st : image.GeneratorStatus} {blocked : Bool} :
+    Holds (swift.on_pace s bytes count next st stop now blocked) fun res =>
+      ∀ out e, res.1 = .Ok out → out.emitted = some e → e.psn = s.next_psn ∧
+        s.next_psn.val < s.total_bytes.val ∧
+        e.bytes.val = min s.mtu_bytes.val (s.total_bytes.val - s.next_psn.val) := by
+  unfold swift.on_pace
+  unwind
+  all_goals first
+    | (have more := ‹¬s.next_psn ≥ s.total_bytes›
+       rw [ge_iff_le, UScalar.le_equiv] at more
+       exact fun _ run out e eq has =>
+         have sent := swift_emit _ run out e eq has
+         ⟨sent.1, by omega, sent.2⟩)
+    | (intro out e eq has
+       first
+         | (simp at eq; done)
+         | (cases eq; simp at has))
+
+/-- What a refused call maps to does not matter to a call that was not refused. -/
+private theorem unmapped {T E F O : Type} {inst : core.ops.function.FnOnce O E F} {r : core.result.Result T E}
+    {f : O} {v : T} {m : core.result.Result T F} (run : core.result.Result.map_err inst r f = ok m)
+    (some' : m = .Ok v) : r = .Ok v := by
+  cases some'
+  cases r with
+  | Ok x => cases Completion.same run; rfl
+  | Err e =>
+    obtain ⟨_, _, run⟩ := Completion.bound run
+    cases Completion.same run
+
+/-- **A Swift packet** starts below the end of the transfer. -/
+theorem swift_data {node : event.NodeId} {nodes stop seq seq' sourced sourced' : U64} {parent : event.Event}
+    {flow : event.FlowId} {full blocked : Bool} {g g' : image.FlowGeneratorState}
+    {s s' : image.SwiftGenerator} {out : scalar.swift.PaceOut} {made : image.PacketDescriptor}
+    (run : scalar.swift.pace node nodes parent flow stop full blocked g s seq sourced =
+      ok (.Ok out, g', s', seq', sourced')) (fresh : out.data = some made) :
+    s.next_psn.val < s.total_bytes.val ∧
+      made.size_bytes.val = min s.mtu_bytes.val (s.total_bytes.val - s.next_psn.val) ∧
+      ∃ h, made.kind = .SwiftData h := by
+  have all : Holds (scalar.swift.pace node nodes parent flow stop full blocked g s seq sourced) fun res =>
+      ∀ out made, res.1 = .Ok out → out.data = some made → s.next_psn.val < s.total_bytes.val ∧
+        made.size_bytes.val = min s.mtu_bytes.val (s.total_bytes.val - s.next_psn.val) ∧
+        ∃ h, made.kind = .SwiftData h := by
+    unfold scalar.swift.pace
+    refine Holds.bind fun res step => ?_
+    have paced := swift_pace _ step
+    unwind
+    all_goals intro out made eq has
+    all_goals first
+      | (simp at eq; done)
+      | (cases eq; simp at has; done)
+      | (cases eq; cases has
+         have made' := ‹scalar.swift.data_packet _ _ _ _ = ok _›
+         cases Completion.same made'
+         have sent := (paced _ _ (unmapped ‹core.result.Result.map_err _ _ _ = ok _› (went ‹_›)) ‹_›).2
+         exact ⟨sent.1, sent.2, _, rfl⟩)
+  exact all _ run _ _ rfl fresh
+
+private theorem swift_reserve {r : image.SwiftReceiverState} {stop now bytes : U64} :
+    Holds (swift.reserve_rx_pool r stop now bytes) fun out => out.2.ack_size_bytes = r.ack_size_bytes := by
+  unfold swift.reserve_rx_pool
+  unwind
+  all_goals first
+    | rfl
+    | (dsimp only
+       unwind
+       all_goals rfl)
+
+private theorem swift_settled {b : Bool} {r t : image.SwiftReceiverState} {none' : U64}
+    (run : (if b then ok { r with packets_since_ack := none' } else ok r) = ok t) :
+    t.ack_size_bytes = r.ack_size_bytes := by
+  split at run <;> (cases Completion.same run; rfl)
+
+private theorem swift_advance {r : image.SwiftReceiverState} {now psn bytes : U64} :
+    Holds (swift.apply_gbn_receive r now psn bytes) fun out => out.2.ack_size_bytes = r.ack_size_bytes := by
+  unfold swift.apply_gbn_receive
+  unwind
+  all_goals rfl
+
+private theorem swift_receive {r : image.SwiftReceiverState} {stop now bytes : U64}
+    {header : image.SwiftDataHeader} :
+    Holds (swift.on_data r stop now bytes header) fun out => out.2.ack_size_bytes = r.ack_size_bytes := by
+  unfold swift.on_data
+  unwind
+  all_goals first
+    | rfl
+    | exact swift_reserve _ ‹swift.reserve_rx_pool _ _ _ _ = ok _›
+    | (have settled := swift_settled ‹(if _ then ok _ else ok _) = ok _›
+       exact settled.trans ((swift_advance _ ‹swift.apply_gbn_receive _ _ _ _ = ok _›).trans
+         (swift_reserve _ ‹swift.reserve_rx_pool _ _ _ _ = ok _›)))
+
+/-- **A Swift ACK or NACK** has the size that the receiver declares. -/
+theorem swift_answer {node : event.NodeId} {nodes stop received received' seq seq' sourced sourced' : U64}
+    {parent : event.Event} {packet made : image.PacketDescriptor} {header : image.SwiftDataHeader}
+    {full idle pending pending' : Bool} {r r' : image.SwiftReceiverState} {out : scalar.swift.DataOut}
+    (run : scalar.swift.receive_data node nodes parent packet header stop full r received seq sourced idle
+      pending = ok (.Ok out, r', received', seq', sourced', pending')) (reply : out.reply = some made) :
+    made.size_bytes = r.ack_size_bytes := by
+  have all : Holds (scalar.swift.receive_data node nodes parent packet header stop full r received seq
+      sourced idle pending) fun res => ∀ out made, res.1 = .Ok out → out.reply = some made →
+        made.size_bytes = r.ack_size_bytes := by
+    unfold scalar.swift.receive_data
+    refine Holds.bind fun res step => ?_
+    have same := swift_receive _ step
+    unwind
+    all_goals intro out made eq has
+    all_goals first
+      | (simp at eq; done)
+      | (cases eq; simp at has; done)
+      | (cases eq; cases has
+         have made' := ‹scalar.swift.feedback_packet _ _ _ _ _ = ok _›
+         unfold scalar.swift.feedback_packet at made'
+         split at made' <;> (cases Completion.same made'; exact same))
   exact all _ run _ _ rfl reply
 
 /-! ## The bounds

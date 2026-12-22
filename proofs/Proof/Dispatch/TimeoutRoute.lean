@@ -104,10 +104,10 @@ theorem dispatched {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor
       | some p =>
       obtain ⟨position, v⟩ := p
       obtain ⟨s, i, g, L, rfl⟩ := lent real.whole borrow
-      obtain ⟨hs, eq, rows, all⟩ := L.untouched
+      obtain ⟨hs, eq, rows, all, form⟩ := L.untouched
       obtain ⟨o, found, run⟩ := bound run
       rw [eq] at run
-      refine ⟨{ x with hosts := hs }, ⟨rows, all, hs, rfl⟩, ?_⟩
+      refine ⟨{ x with hosts := hs }, ⟨rows, all, hs, rfl, form⟩, ?_⟩
       cases o with
       | some sender => exact .selective e' stored (by simpa [core.option.Option.is_some] using run)
       | none =>
@@ -157,7 +157,7 @@ theorem token_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRA
   obtain ⟨e, stored, token⟩ := tokens there live.1 due
   obtain ⟨z, same, ran⟩ := dispatched real stored token (run.still there).plain
     (fun on => (run.still there).flag.trans (apart on)) ran
-  exact ⟨blank, z, empty, ⟨e, stored, by rcases token with kind | ⟨_, kind⟩ <;> simp [kind, kindOf]⟩, same, ran⟩
+  exact ⟨blank, z, empty, ⟨e, stored, by rcases token with kind | ⟨_, kind⟩ <;> simp [kind, kindOf, Deferred]⟩, same, ran⟩
 
 /-- **The same arm in a run with Swift**, which may also have RoCE pairs. The
     Swift run loop takes its own tokens out first (`swiftly`), and sends the rest
@@ -198,11 +198,11 @@ theorem swift_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : B
     buf held rest'
   obtain ⟨e, stored, swift | token⟩ := tokens there live.1 due
   · obtain ⟨blank, empty, ran⟩ := swiftly stored swift ran
-    exact ⟨blank, x, empty, ⟨e, stored, by simp [swift, kindOf]⟩, .refl x, .swift ran⟩
+    exact ⟨blank, x, empty, ⟨e, stored, by simp [swift, kindOf, Deferred]⟩, .refl x, .swift ran⟩
   · obtain ⟨blank, empty, ran⟩ := others stored
       (by rcases token with kind | ⟨_, kind⟩ <;> simp [kind]) ran
     obtain ⟨z, same, ran⟩ := dispatched real stored token (run.still there).plain (by simp) ran
-    exact ⟨blank, z, empty, ⟨e, stored, by rcases token with kind | ⟨_, kind⟩ <;> simp [kind, kindOf]⟩, same, ran⟩
+    exact ⟨blank, z, empty, ⟨e, stored, by rcases token with kind | ⟨_, kind⟩ <;> simp [kind, kindOf, Deferred]⟩, same, ran⟩
 
 /-- **What the arm owes for F1 to F5.** A timeout keeps the packet in service. -/
 theorem timeouts_lawful {image : SimulationImage (family (Role Kept))} {choice : Choice (family (Role Kept))}

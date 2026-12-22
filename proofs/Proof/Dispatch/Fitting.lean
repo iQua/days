@@ -2,6 +2,7 @@ import Proof.Dispatch.Counters
 import Proof.Dispatch.Sizes
 import Proof.Roce.Peer
 import Proof.Selective.Bits
+import Proof.Tcp.Admission
 
 /-! # The packets of an image end at packet boundaries
 
@@ -110,10 +111,37 @@ theorem selective_fits {q : Packet} {g : image.FlowGeneratorState} {record : roc
     exact next_edge (.inr start) length within.le
   · exact nomatch same run
 
-/-- **Each packet of the image ends at a packet boundary of its flow.** -/
-theorem Fit.edged {im : Image} (fit : Fit im) {q : Packet} (mem : q ∈ im.initial_packets.val) {n : Nat}
-    (ends : SwitchArm.edgeOf q = some n) : Edged im q.flow n := by
-  intro s host g sends flow size total grid'
+/-- **What the validator checks of the packets of a TCP flow** (`validate_tcp_sequences`): it reads
+    all packets of the flow, in some order. A TCP packet belongs to a TCP sender, and only a
+    TCP packet does. -/
+def Sequenced (im : Image) : Prop :=
+  (∀ q ∈ im.initial_packets.val, ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, g.flow = q.flow →
+    match g.kind with
+    | .Tcp t => SwitchArm.edgeOf q = none ∨ (∃ h, q.kind = .TcpData h) ∧
+        ∃ (P : Type) (next : core.ops.function.FnMut P Unit (Option Packet)) (all : P) (packets : List Packet),
+          TcpProof.Bank.Reads next all packets ∧ q ∈ packets ∧
+            validate.tcp.sequences next t g.next_emission all = ok (.Ok ())
+    | _ => ∀ h, q.kind ≠ .TcpData h) ∧
+  ∀ q ∈ im.initial_packets.val, ∀ h, q.kind = .TcpData h →
+    ∃ s ∈ im.host_states.val, ∃ g ∈ s.generators.val, g.flow = q.flow
+
+/-- **Each packet of the image ends at a packet boundary of its flow**, and a TCP segment within
+    the flow. -/
+theorem Fit.edged {im : Image} (fit : Fit im) (sequenced : Sequenced im) {q : Packet}
+    (mem : q ∈ im.initial_packets.val) {n : Nat} (ends : SwitchArm.edgeOf q = some n) : Edged im q.flow n := by
+  intro s host g sends flow
+  have tcp := sequenced.1 q mem s host g sends flow
+  refine ⟨fun size total grid' => ?_, fun t sender => ?_⟩
+  swap
+  · simp only [sender] at tcp
+    rcases tcp with none' | ⟨⟨h, kind⟩, P, next, all, packets, reads, inside, run⟩
+    · exact nomatch none'.symm.trans ends
+    · obtain ⟨r, run', iff⟩ := TcpProof.Admit.sequences t g.next_emission reads
+      cases same (run'.symm.trans run)
+      have allowed := iff.mp rfl q inside
+      simp only [TcpProof.Admit.Allowed, kind, TcpHost.PacketAllowed] at allowed
+      simp only [SwitchArm.edgeOf, kind, Option.some.injEq] at ends
+      omega
   have check := fit q mem s host g sends flow
   unfold SwitchArm.edgeOf at ends
   have roce (run : ∃ (T : Type) (f : core.ops.function.FnOnce T Unit (Option (U64 × U64)))
@@ -126,6 +154,9 @@ theorem Fit.edged {im : Image} (fit : Fit im) {q : Packet} (mem : q ∈ im.initi
     simp only [kind, Option.some.injEq, Prod.mk.injEq] at grid'
     exact ⟨r, peer, kind, good, grid'.1.symm, grid'.2.symm⟩
   cases kind : q.kind <;> simp only [kind, reduceCtorEq, Option.some.injEq] at ends check
+  case TcpData h =>
+    unfold grid at grid'
+    cases sender : g.kind <;> simp only [sender, reduceCtorEq] at tcp grid' <;> exact absurd kind (tcp h)
   case RoceData h =>
     rcases check with check | ⟨record, receiver, check⟩
     swap

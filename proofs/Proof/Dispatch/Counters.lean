@@ -13,13 +13,16 @@ namespace DispatchProof.Start
 open Aeneas Aeneas.Std Result RustTime HostArm
 
 /-- **The calls of the validator for one sender returned without a refusal.** The RoCE
-    lines name the record that the engine finds for the sender. -/
+    lines name the record that the engine finds for the sender. The last two TCP facts are
+    checks in the text of `validate_for`: the packet size is positive, and the congestion
+    controller is in its domain. -/
 def Asked (selective : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) : Prop :=
   match g.kind with
   | .Tcp t => ∃ left, validate.tcp.positive_timeouts t = ok true ∧ validate.tcp.emitted g.bytes_emitted t = ok (.Ok left) ∧
       validate.tcp.consistent t g.feedback = ok true ∧
       validate.tcp.status g.next_emission.status t left = ok (.Ok ()) ∧
-      (t.active_timer.isSome → g.next_emission.status = .Blocked → ∃ timer, validate.tcp.armed t = ok (.Ok timer))
+      (t.active_timer.isSome → g.next_emission.status = .Blocked → ∃ timer, validate.tcp.armed t = ok (.Ok timer)) ∧
+      0 < t.mss_bytes.val ∧ (TcpProof.controlOf t.control).Valid t.mss_bytes.val t.next_sequence.val
   | .Roce r => (∀ back, scalar.selective.find_sender_mut selective g.flow = ok (none, back) →
         validate.qp.state g r = ok (.Ok ())) ∧
       ∀ s back, scalar.selective.find_sender_mut selective g.flow = ok (some s, back) →
@@ -181,8 +184,9 @@ theorem hpcc_expects {q : hpcc.HpccGenerator} {r : image.RoceReceiverState}
 /-- **Each RoCE receiver of the image expects a packet boundary.** -/
 theorem Heard.edged {im : Image} (heard : Heard im) {s : image.HostState} (host : s ∈ im.host_states.val)
     {r : image.RoceReceiverState} (mem : r ∈ (receiversOf s).roce) : Edged im r.flow r.expected_psn.val := by
-  intro t there g sends flow size total grid'
+  intro t there g sends flow
   have check := heard s host r mem t there g sends flow
+  refine ⟨fun size total grid' => ?_, fun u tcp => by simp only [tcp] at check⟩
   unfold grid at grid'
   cases kind : g.kind with
   | Roce q =>
@@ -373,7 +377,7 @@ theorem hpcc_sent {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator}
     (run : validate.hpcc.validate_generator_counters g q = ok none) :
     g.bytes_emitted.val ≤ q.pacer.total_bytes.val ∧
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.snd_una.val ∧
-      Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val := by
+      Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val ∧ q.snd_una.val ≤ q.next_psn.val := by
   unfold validate.hpcc.validate_generator_counters at run
   rcases either run with ⟨_, run⟩ | ⟨sent, run⟩
   · exact nomatch same run
@@ -381,14 +385,14 @@ theorem hpcc_sent {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator}
   · exact nomatch same run
   rcases either run with ⟨_, run⟩ | ⟨next', run⟩
   · exact nomatch same run
-  rcases either run with ⟨_, run⟩ | ⟨_, run⟩
+  rcases either run with ⟨_, run⟩ | ⟨order, run⟩
   · exact nomatch same run
-  simp only [gt_iff_lt, UScalar.lt_equiv, not_lt] at sent acked next'
+  simp only [gt_iff_lt, UScalar.lt_equiv, not_lt] at sent acked next' order
   obtain ⟨b, one, run⟩ := bound run
   rcases either run with ⟨yes, run⟩ | ⟨_, run⟩
   · obtain ⟨c, two, run⟩ := bound run
     rcases either run with ⟨yes', run⟩ | ⟨_, run⟩
-    · exact ⟨sent, hpcc_edge (acked.trans sent) (yes ▸ one), hpcc_edge next' (yes' ▸ two)⟩
+    · exact ⟨sent, hpcc_edge (acked.trans sent) (yes ▸ one), hpcc_edge next' (yes' ▸ two), by omega⟩
     · exact nomatch same run
   · exact nomatch same run
 
@@ -397,7 +401,7 @@ theorem hpcc_counts {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {hop
     (run : validate.hpcc.validate_generator_state g q hops history = ok none) :
     Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.pacer.total_bytes.val ∧
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.snd_una.val ∧
-      Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val := by
+      Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val ∧ q.snd_una.val ≤ q.next_psn.val := by
   unfold validate.hpcc.validate_generator_state at run
   obtain ⟨o, counters, run⟩ := bound run
   cases o with
@@ -473,13 +477,13 @@ theorem Asked.counted {selective : Option roce_selective.HostSelectiveRoceState}
     exact rate_edge run
   | Tcp t =>
     simp only [kind] at asked ⊢
-    obtain ⟨left, timeouts, emitted, consistent, status, armed⟩ := asked
+    obtain ⟨left, timeouts, emitted, consistent, status, armed, mss, control⟩ := asked
     obtain ⟨sent, within⟩ := emitted_all emitted
     have flight := consistent_flight consistent
     obtain ⟨finished, blocked⟩ := status_done status
     obtain ⟨positive, timed⟩ := timeouts_positive timeouts
     refine ⟨⟨within, fun idle => (finished idle ▸ le_rfl)⟩, sent, flight, positive, fun timer is =>
-      ⟨?_, timed timer is⟩⟩
+      ⟨?_, timed timer is⟩, TcpProof.Host.valid_of_checks t _ consistent within mss control⟩
     have some' : t.active_timer.isSome := by rw [is]; rfl
     obtain ⟨_, run⟩ := armed some' (blocked some')
     have := armed_flight run
@@ -492,7 +496,7 @@ theorem Asked.counted {selective : Option roce_selective.HostSelectiveRoceState}
     simp only [RoceSpec.sequence, LeanGuard.Days.Roce.boundary, PfcControl.Grid.senderConfig,
       PfcControl.Grid.senderState, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, and_assoc] at edges
     refine ⟨⟨ok.order.2.2, fun idle => (ok.completion.mp ?_).ge⟩, edges.2.2.2.1.symm.imp of_decide_eq_true of_decide_eq_true,
-      edges.2.2.2.2.1.symm.imp of_decide_eq_true of_decide_eq_true⟩
+      edges.2.2.2.2.1.symm.imp of_decide_eq_true of_decide_eq_true, ok.order.1⟩
     rw [show g.next_emission.status = .Finished from idle]; rfl
   | Hpcc q =>
     simp only [kind] at asked ⊢

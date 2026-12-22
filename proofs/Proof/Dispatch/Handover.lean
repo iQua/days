@@ -336,7 +336,7 @@ theorem row_repacked {indices : List stage_index.HostStageSlot} {ledger : Ledger
 /-- **What a delivery leaves.** Only the record tables change, no row changes,
     and LP `n` holds the record now. -/
 structure Delivered (sentBits : SentBits) (x y : Rust) (n : NodeDescriptor) (p : Nat) (hops : Hops) : Prop where
-  fields : ∃ hs ss, y = { x with hosts := hs, switch_states := ss }
+  fields : ∃ hs ss, y = { x with hosts := hs, switch_states := ss } ∧ tabled hs = tabled x.hosts
   rows : hosts sentBits y = hosts sentBits x
   switches : (hostStorage sentBits).rows y .switch = (hostStorage sentBits).rows x .switch
   single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
@@ -404,7 +404,7 @@ theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.Packet
       obtain ⟨fits, at'⟩ := List.getElem?_eq_some_iff.mp E.index
       rw [← at']; exact List.set_getElem_self fits
     rw [slotted, eq] at written
-    refine { fields := ⟨_, _, rfl⟩, rows := ?_, switches := rfl, single := single, held := ?_, others := ?_ }
+    refine { fields := ⟨_, _, rfl, E.formed _ _⟩, rows := ?_, switches := rfl, single := single, held := ?_, others := ?_ }
     · simp only [HostArm.hosts]
       rw [eq] at kept ⊢
       rw [written, kept]
@@ -457,7 +457,7 @@ theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.Packet
     have records := shown_congr (queue := q.queue.contents.map (·.val))
       (before := SwitchArm.recordsOf q.pfc) (after := SwitchArm.recordsOf control)
       fun p mem => by rw [now, old]; exact others p fun eq => away (eq ▸ mem)
-    refine { fields := ⟨_, _, rfl⟩, rows := rfl, switches := ?_, single := ?_, held := ?_, others := ?_ }
+    refine { fields := ⟨_, _, rfl, rfl⟩, rows := rfl, switches := ?_, single := ?_, held := ?_, others := ?_ }
     · change List.mapIdx (SwitchArm.row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image) _ = _
       rw [wrote, slotted]
       refine set_same here ?_
