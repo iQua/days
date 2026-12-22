@@ -22,6 +22,7 @@ imports = [
   "Proof.Dispatch.Sound",
   "Proof.Dispatch.Course",
   "Proof.Dispatch.Genesis",
+  "Proof.Dispatch.Owners",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -296,4 +297,5 @@ results = [
   "DispatchProof.Start.Starts.real",
   "DispatchProof.Start.Projects.origins",
   "DispatchProof.Start.production_new",
+  "DispatchProof.Owners.unique_payloads",
 ]

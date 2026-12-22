@@ -20,3 +20,7 @@ mutate wire-segments executor/src/scalar.rs Started.import_loop \
 mutate local-switch executor/src/scalar.rs Started.new_local_starts \
   '                state.switch_states = vec![network.switch_states[slot].clone()];' \
   '                state.switch_states = vec![network.switch_states[0].clone()];' ''
+# A packet in flight must not wait anywhere.
+mutate waiting-owner executor/src/validate/ownership.rs Owners.check_events_loop \
+  '                    if owner.waiting {' \
+  '                    if !owner.waiting {' ''

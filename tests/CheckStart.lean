@@ -1,9 +1,11 @@
 import Lean
 import Proof.Dispatch.Started
+import Proof.Dispatch.Owners
 
 /-! Run the extracted `TransitionState::new` on a checkpoint of a real Scalar
 run, apply `new_starts` to the result, and compare the packet table with the
-one the test derives from the checkpoint. -/
+one the test derives from the checkpoint. The extracted `unique_payloads` accepts the
+checkpoint, and refuses it with an arrival of a packet that still waits. -/
 
 open Lean Aeneas Aeneas.Std RustTime DispatchProof.Start
 
@@ -70,8 +72,22 @@ def project (c : Checkpoint) : Except String Image := do
     seed := word 0, stage_joins := .new _, seeded_all_to_alls := .new _, stage_streams := .new _
     spray := none }
 
+def owns (im : Image) :=
+  (validate.ownership.unique_payloads im.nodes.deref im.host_states.deref im.switch_states.deref
+    im.initial_events.deref).match
+
+def checkOwners (c : Checkpoint) (im : Image) : Except String Unit := do
+  match h : owns im with
+  | .ok (.Ok ()) => have _ := DispatchProof.Owners.unique_payloads (Result.match.isOk.mp h)
+  | _ => throw "the extracted ownership check refused the checkpoint"
+  let some waiting := (c.hosts ++ c.switches).findSome? (·.queue.head?) | throw "nothing waits"
+  match owns (← project { c with arrivals := waiting :: c.arrivals }) with
+  | .ok (.Err _) => return
+  | _ => throw "the extracted ownership check accepted a waiting packet in flight"
+
 def check (c : Checkpoint) : Except String String := do
   let im ← project c
+  checkOwners c im
   if small : im.initial_packets.val.length ≤ 2 ^ 30 then
     if wire : (placed im).length ≤ 2 ^ 30 then
       match h : (scalar.TransitionState.new im .Full).match with
