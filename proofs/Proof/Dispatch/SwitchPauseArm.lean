@@ -347,8 +347,12 @@ theorem sent_allowed {course : Course} {fits : SwitchArm.Facts → Prop} (contro
   have value := DispatchProof.made issue
   rw [nodes_val counted, controls.count, ← owner] at value
   have small := controls.small n mem
+  have edge : SwitchArm.edgeOf d = none := by
+    revert kind
+    unfold SwitchArm.edgeOf
+    cases d.kind <;> simp [HostArm.kindOf]
   refine { kind := rfl, packet := named, plain := rfl, bit := bit, id := ?_
-           fits := by unfold SwitchArm.factsOf; rw [size, kind]; exact controls.fits _ _
+           fits := by unfold SwitchArm.factsOf; rw [size, kind, edge]; exact controls.fits _ _
            lane := (by rw [kind]; simp [PacketKind.deliveryLane])
            away := away, peer := peer, onward := fun known => ?_ }
   · rw [← named, value]; exact ⟨idOf_mod small, idOf_div small⟩
