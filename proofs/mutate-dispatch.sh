@@ -244,3 +244,27 @@ mutate selective-wake executor/src/scalar/host.rs SelectiveData.selective_data_d
                 state.tx_ready_pending,
                 full,' \
   'Tactic `rewrite` failed'
+# The packet of a compute interval leaves the store when the interval ends.
+mutate compute-token executor/src/scalar/host.rs StageDone.compute_ticked \
+  '        self.finish_compute(node, parent, flow, &mut causes)?;
+        self.mark_terminal(parent.payload)?;' \
+  '        self.finish_compute(node, parent, flow, &mut causes)?;
+        self.mark_terminal(crate::PayloadId(0))?;' 'unsolved goals'
+# A stage message goes to the target of its flow.
+mutate message-target executor/src/scalar/host.rs StageDone.notify_ticked \
+  '        let child = stage::delivery(parent, target, lane_ns)?;' \
+  '        let child = stage::delivery(parent, node.id, lane_ns)?;' 'Application type mismatch'
+# A DCQCN source that has more to send arms its next tick.
+mutate dcqcn-next executor/src/scalar/host.rs SourceHost.dcqcn_hosted \
+  '            record,
+        )?
+        else {
+            return Ok(None);
+        };
+        let next = pacing_tick(node.id, tick.next);' \
+  '            record,
+        )?
+        else {
+            return Ok(None);
+        };
+        let next = pacing_tick(node.id, None);' 'Application type mismatch'
