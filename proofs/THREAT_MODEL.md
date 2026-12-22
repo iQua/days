@@ -32,21 +32,26 @@ cannot establish that it came from a particular simulation.
   `Proof/Time/TypesExternal.lean` and `Proof/Time/FunsExternal.lean`.
   `extract.sh` accepts exactly these two and rejects any `days_executor`
   item among them. They add no axiom. `tests/library_models.rs` runs the
-  models of the four library types against the real types on random
+  models of these types against the real types on random
   operation sequences, which samples this trust without proving it.
 
   | Library type | Model | Operations |
   |---|---|---|
-  | `VecDeque` | its contents, and a wrap point of which nothing is known | `push_back`, `pop_front`, `front`, `remove`, `insert`, `len`, `as_slices` |
-  | `BTreeMap` | its entries in ascending key order | `new`, `get`, `get_mut`, `insert`, `remove`, `clone` |
-  | `BTreeSet`, its iterator | its elements in ascending order | `insert`, `remove`, `len`, `iter`, `next` |
+  | `VecDeque` | its contents, and a wrap point of which nothing is known | `push_back`, `pop_front`, `front`, `remove`, `insert`, `len`, `as_slices`, `clone`, `default` |
+  | `BTreeMap` | its entries in ascending key order | `new`, `default`, `get`, `get_mut`, `insert`, `remove`, `split_off`, `pop_last`, `is_empty`, `clone` |
+  | `BTreeSet`, its iterator | its elements in ascending order | `new`, `default`, `insert`, `remove`, `contains`, `len`, `iter`, `next`, `clone` |
+  | `Box<[T]>`, `Vec`, slices | Aeneas's slices and vectors | `Box` `default` and `clone`, `Vec::default`, `into_boxed_slice`, `sort_unstable` |
   | `num_bigint::BigUint` | a natural number | `+`, `*`, `-`, `/`, `%`, comparison, `clone`, conversion from words, zero, one, `gcd`, `lcm`, `num-integer` division |
 
   From core, they define equality and `Debug` of `Option`, comparison
-  and `Debug` of pairs, and equality and `reverse` of `Ordering`.
+  and `Debug` of pairs, equality and `reverse` of `Ordering`, and
+  `Option::flatten` and `?` on an `Option`. `sort_unstable` keeps equal elements in order here,
+  which the library does not promise. It is sound only where equal
+  elements are identical, as for words.
   `Debug` output and the parsing of a `BigUint` are not modelled. No
   extracted function uses either result. The random test does not call
-  `BigUint`'s identities, parity, `lcm` or `div_rem`, or the pairs' `<=`.
+  `BigUint`'s identities, parity, `lcm` or `div_rem`, the pairs' `<=`,
+  `flatten`, `into_boxed_slice` or the `default` functions.
 - The specifications. Review their cited standards, papers and Days
   semantics, especially the documented differences from each standard.
 
@@ -139,9 +144,9 @@ CPU-1 and CPU-16 exercise the same backend.
   lookup, role selection and ordered timer and child loops are covered.
   The F1–F5 results have explicit protocol and scheduling premises.
   One handler, `switch_tx_complete`, is bound over the extracted
-  transition state on plain queues, under named premises. The other eight,
-  route lookup, checkpoint reconstruction and diagnostic projections
-  remain open.
+  transition state on queues without PFC or credit, under named premises.
+  The other eight handlers, route lookup, checkpoint reconstruction and
+  diagnostic projections remain open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
   known counterexamples for the shipped packet store (association list,
   open-addressing slab with backward-shift deletion, promotion and release)
