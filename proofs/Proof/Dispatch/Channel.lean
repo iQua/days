@@ -470,7 +470,7 @@ private theorem slot_cast (id : U64) (n : Usize) (inside : id.val < n.val) :
   simp only [UScalarTy.Usize_numBits_eq] at this ⊢
   omega
 
-private theorem slot_back (x : Usize) : (UScalar.cast .U64 x).val = x.val := by
+theorem slot_back (x : Usize) : (UScalar.cast .U64 x).val = x.val := by
   rw [UScalar.cast_val_eq]
   apply Nat.mod_eq_of_lt
   have := x.hBounds

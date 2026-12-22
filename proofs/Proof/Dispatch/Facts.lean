@@ -643,6 +643,10 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
   record := held
   blank := none
   content := content
+  bare u := u.2.ecn_marked = false
+  present {x p c} at' := by
+    obtain ⟨e, stored, _⟩ := Option.bind_eq_some_iff.mp at'
+    simp [stored]
   shows {x p c} at' := by
     obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp at'
     split at is <;> cases is
@@ -721,8 +725,9 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
       m = n ∧ (p ∈ r.nextState.wireCopies ∨ Arrives e ∧ e.payload = p) ∨
       ∃ c ∈ r.children, Arrives c ∧ c.payload = p ∧ c.target = m.id)
     (shows : ∀ p, content y p = content x p ∨ p ∈ (s.localState n).serviceQueue ∨
-      Arrives e ∧ e.payload = p ∨ Unused image s p)
-    (sends : ∀ c ∈ r.children, Arrives c → content y c.payload ≠ none) :
+      Arrives e ∧ e.payload = p ∨ ¬Below image (counters payloads) s p ∨ Books image e ∧ e.payload = p)
+    (sends : ∀ c ∈ r.children, Arrives c → content y c.payload ≠ none)
+    (untimed : ∀ c ∈ r.children, ¬Books image c) :
     Stores image (reads SPRAY net fits payloads) x y s n e r where
   grows := grows
   kept p t now := by
@@ -739,5 +744,6 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
   records := records
   content := shows
   sends := sends
+  carries c inside books := absurd books (untimed c inside)
 
 end DispatchProof.SwitchArm

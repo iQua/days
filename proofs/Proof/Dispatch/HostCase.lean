@@ -116,9 +116,9 @@ structure Fits (image : SimulationImage (family (Role Kept))) (net : RustTime.im
   arenas : ∀ k, (image.stateArena k).length = match k with
     | .host => net.host_states.val.length
     | .switch => net.switch_states.val.length
-  /-- The token of a queue pair is no data packet. -/
+  /-- The token of a queue pair is no packet for later. -/
   tokens : ∀ h ∈ net.host_states.val, ∀ g ∈ h.generators.val, ∀ r, g.kind = .Roce r →
-    (image.packetIdentity r.pacing_timer_payload.val).kind ≠ .data
+    ¬Deferred (image.packetIdentity r.pacing_timer_payload.val).kind
   /-- No flow of the run is a stage of a collective. -/
   unstaged : ∀ {x s}, reached x s → ∀ h ∈ states x.hosts, ∀ o ∈ h.stages.val, o = none
 
@@ -131,12 +131,12 @@ theorem Fits.filled {image : SimulationImage (family (Role Kept))} {net : RustTi
   | host => exact List.length_mapIdx.trans still.lengths.1
   | switch => exact List.length_mapIdx.trans still.lengths.2
 
-/-- A pair keeps its token, so the token of a reached state is no data packet either. -/
+/-- A pair keeps its token, so the token of a reached state is none either. -/
 theorem Fits.token {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage}
     {reached : Reached Kept} {x : Rust} (given : Fits image net reached) (still : Still net x)
     {h : RustTime.image.HostState} (host : h ∈ states x.hosts) {g : RustTime.image.FlowGeneratorState}
     (sender : g ∈ h.generators.val) {r : RustTime.image.RoceGenerator} (roce : g.kind = .Roce r) :
-    (image.packetIdentity r.pacing_timer_payload.val).kind ≠ .data := by
+    ¬Deferred (image.packetIdentity r.pacing_timer_payload.val).kind := by
   have here : h.generators.val.map fixedOf ∈ (senders x).map (·.map fixedOf) :=
     List.mem_map_of_mem (List.mem_map_of_mem (f := fun h : RustTime.image.HostState => h.generators.val) host)
   rw [still.fixed] at here
@@ -575,7 +575,7 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
   refine E.answers (SPRAY := SPRAY) (net := net) (fits := fits) (rows := rows) (blank := blank) (req := req)
     apart (given.filled (run.still there)) owned ids distinct run.quiet buf held rest' sync wf live mem owner
     (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl rfl ?order F.grows single ?counted
-    ?echo ?brought ?own ?again ?starts (run.booked there) empty batch wires does request
+    ?echo ?brought ?own ?again ?starts (run.booked there) (run.carried there) empty batch wires does request
     (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there) F.paths renewed F.flag (congrArg Prod.snd F.slots)
     (F.ledger ▸ (run.still there).ledger) ?shows ?fit ?queued ?records next
   case order => simpa [plan, Join.own] using order

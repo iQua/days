@@ -258,7 +258,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   have still := run.still there
   have inside := List.mem_of_getElem? F.host
   have sender := List.mem_of_getElem? F.generator
-  have other : (image.packetIdentity out.sender.pacing_timer_payload.val).kind ≠ .data := by
+  have other : ¬Deferred (image.packetIdentity out.sender.pacing_timer_payload.val).kind := by
     rw [P.keeps.token]; exact given.token still inside sender P.before
   have flows : g.flow = e.descriptor.flow := found_flow still F.host F.index F.first F.generator
   have single : Bare s.roce_selective g.flow := by

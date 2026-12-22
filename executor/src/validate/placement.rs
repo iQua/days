@@ -4,9 +4,10 @@
 use std::collections::BTreeMap;
 
 use super::ValidationError;
+use super::route::{direct_target, link_at};
 use crate::{
-    Event, EventKind, HostState, NodeDescriptor, NodeKind, PacketKind, PayloadId, SimulationImage,
-    SwitchState,
+    Event, EventKind, HostState, LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind,
+    PacketKind, PayloadId, SimulationImage, SwitchState,
 };
 
 /// Whether a packet may carry the ECN bit: a congestion mark on data, or the echo on the ACK of a
@@ -313,4 +314,56 @@ pub(super) fn positions(
         compatible(events, *payload, *named, &segment, &siblings)?;
     }
     Ok(())
+}
+
+/// Whether `link` leaves `source`.
+fn leaves(links: &[LinkDescriptor], link: LinkId, source: NodeId) -> bool {
+    match link_at(links, link) {
+        Some(link) => link.source == source,
+        None => false,
+    }
+}
+
+/// The step at which `path` first leaves `source`.
+pub(super) fn leaving(links: &[LinkDescriptor], path: &[LinkId], source: NodeId) -> Option<usize> {
+    let mut step = 0;
+    while step < path.len() {
+        if leaves(links, path[step], source) {
+            return Some(step);
+        }
+        step += 1;
+    }
+    None
+}
+
+/// Whether `sum` is `left + right`.
+fn adds(left: u64, right: u64, sum: u64) -> bool {
+    match left.checked_add(right) {
+        Some(total) => total == sum,
+        None => false,
+    }
+}
+
+/// Whether `completion` and `arrival` are one transmission of a packet that takes `path` to
+/// `terminal`: the completing LP sent it over its link of the path, and the next LP receives it
+/// one propagation delay later. The two events come from one departure, in this order.
+pub(super) fn one_transmission(
+    links: &[LinkDescriptor],
+    path: &[LinkId],
+    terminal: NodeId,
+    completion: Event,
+    arrival: Event,
+) -> bool {
+    let Some(step) = leaving(links, path, completion.target) else {
+        return false;
+    };
+    let link = links[path[step].0 as usize];
+    completion.target == arrival.key.origin_node
+        && arrival.target == direct_target(links, path, step, terminal)
+        && adds(
+            completion.key.time_ns,
+            link.propagation_ns,
+            arrival.key.time_ns,
+        )
+        && adds(completion.key.origin_seq, 1, arrival.key.origin_seq)
 }

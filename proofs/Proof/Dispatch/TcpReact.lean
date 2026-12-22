@@ -247,7 +247,7 @@ theorem reacting {image : SimulationImage (family (Role Kept))} {arm : model.Tra
   refine E.answers (SPRAY := false) (net := net) (fits := fits) (rows := rows) (blank := blank) (req := req)
     apart (given.filled (run.still there)) owned ids distinct run.quiet buf held rest' sync wf live mem owner
     (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl rfl ?order F.grows
-    (by simpa [plan] using F.distinct) ?counted (by simp [plan]) ?brought ?own ?again ?starts (run.booked there) empty batch
+    (by simpa [plan] using F.distinct) ?counted (by simp [plan]) ?brought ?own ?again ?starts (run.booked there) (run.carried there) empty batch
     wires does request (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there)
     F.paths renewed F.flag (congrArg Prod.snd F.slots) F.sorted ?shows ?fit ?queued ?records next
   case order => simpa [plan, Join.own] using order
