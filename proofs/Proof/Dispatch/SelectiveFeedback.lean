@@ -196,16 +196,16 @@ def bare (res : scalar.selective.SelectiveFeedbackResult) : scalar.selective.Sel
 /-- Walks through a call with a trace and the same call without one. -/
 macro "silently" : tactic => `(tactic| (
   repeat' first
-    | refine Follows.pure ?_
-    | exact Follows.fail
-    | refine Follows.back fun _ => ?_
-    | refine Follows.same fun _ _ => ?_
-    | refine Follows.pair ?_
-    | refine Follows.choice (fun _ => ?_) (fun _ => ?_)
-    | refine Follows.noted (γ := image.RoceGenerator) (δ := image.PacketDescriptor) (by follow <;> exact ⟨rfl, rfl⟩) fun _ => ?_
-    | refine Follows.noted' (γ := image.PacketDescriptor) (by follow <;> rfl) fun _ => ?_
-    | refine Follows.skip fun _ _ => ?_
-    | refine Follows.pair' ?_
+    | refine Partnered.pure ?_
+    | exact Partnered.fail
+    | refine Partnered.back fun _ => ?_
+    | refine Partnered.same fun _ _ => ?_
+    | refine Partnered.pair ?_
+    | refine Partnered.choice (fun _ => ?_) (fun _ => ?_)
+    | refine Partnered.noted (γ := image.RoceGenerator) (δ := image.PacketDescriptor) (by follow <;> exact ⟨rfl, rfl⟩) fun _ => ?_
+    | refine Partnered.noted' (γ := image.PacketDescriptor) (by follow <;> rfl) fun _ => ?_
+    | refine Partnered.skip fun _ _ => ?_
+    | refine Partnered.pair' ?_
     | split
   all_goals
     refine ⟨rfl, fun res eq => ?_⟩
@@ -217,7 +217,7 @@ macro "silently" : tactic => `(tactic| (
 theorem ack_quiet {g : image.FlowGeneratorState} {r : image.RoceGenerator} {s : roce_selective.RoceSelectiveSenderState}
     {node : event.NodeId} {a : Raw} {packet : image.PacketDescriptor} {header : roce_selective.RoceSelectiveAckHeader}
     {cls : U8} {stop : U64} {stage full : Bool} :
-    Follows (scalar.selective.feedback_ack g r s node a packet header cls stop stage full)
+    Partnered (scalar.selective.feedback_ack g r s node a packet header cls stop stage full)
       (scalar.selective.feedback_ack g r s node a packet header cls stop stage false) fun v v' =>
         v'.2 = v.2 ∧ ∀ res, v.1 = .Ok res → v'.1 = .Ok (bare res) := by
   unfold scalar.selective.feedback_ack
@@ -229,7 +229,7 @@ theorem ack_quiet {g : image.FlowGeneratorState} {r : image.RoceGenerator} {s : 
 theorem nack_quiet {g : image.FlowGeneratorState} {r : image.RoceGenerator} {s : roce_selective.RoceSelectiveSenderState}
     {node : event.NodeId} {a : Raw} {packet : image.PacketDescriptor} {header : image.RoceAckHeader}
     {cls : U8} {stop : U64} {full : Bool} :
-    Follows (scalar.selective.feedback_nack g r s node a packet header cls stop full)
+    Partnered (scalar.selective.feedback_nack g r s node a packet header cls stop full)
       (scalar.selective.feedback_nack g r s node a packet header cls stop false) fun v v' =>
         v'.2 = v.2 ∧ ∀ res, v.1 = .Ok res → v'.1 = .Ok (bare res) := by
   unfold scalar.selective.feedback_nack
