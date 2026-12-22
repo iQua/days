@@ -11,7 +11,7 @@ namespace DispatchProof.HostArm
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm Arrival
-open SourceTick hiding Children Sent
+open SourceTick hiding Children
 open TcpTimeout (sends)
 
 /-- The descriptor of a stored packet without its CE bit. -/
