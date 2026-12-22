@@ -332,6 +332,12 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         purpose: "Verify the Scalar stage index and expose counters for stage scans, PFC service and control packet insertion",
     },
     AllowedFeatureGate {
+        path: "scalar.rs",
+        predicate: r#"all(debug_assertions, any(test, feature = "planner-test-hooks"))"#,
+        count: 2,
+        purpose: "Debug builds of the tests check a switch queue's byte counter and class order against its contents after each switch event. No other build compiles the check, so the proofs do not extract it",
+    },
+    AllowedFeatureGate {
         path: "scalar/source.rs",
         predicate: r#"feature = "planner-test-hooks""#,
         count: 3,
