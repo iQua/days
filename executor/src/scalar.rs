@@ -2348,6 +2348,8 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
+    // Aeneas has no model of `?` on an `Option`.
+    #[allow(clippy::question_mark)]
     #[cold]
     #[inline(never)]
     fn spray_decoded_data_path(&self, packet: PacketDescriptor) -> Option<crate::DecodedPath> {
@@ -2365,12 +2367,15 @@ impl<'image> TransitionState<'image> {
         let choice = match runtime.packets.get(&packet.id) {
             Some(entry) => entry.value,
             // A Full run records a packet after its transmission has finished.
-            None => departed_choice(&runtime.departed, packet.id)?,
+            None => match departed_choice(&runtime.departed, packet.id) {
+                Some(choice) => choice,
+                None => return None,
+            },
         };
         let fabric = &plan.fabric;
         let src_sw = fabric.host_switch[sf.src_slot as usize];
         let dst_sw = fabric.host_switch[sf.dst_slot as usize];
-        let rank = crate::spray::choice_to_rank(
+        let Some(rank) = crate::spray::choice_to_rank(
             fabric.kind,
             fabric.param_a,
             fabric.param_b,
@@ -2380,7 +2385,9 @@ impl<'image> TransitionState<'image> {
             src_sw,
             dst_sw,
             choice,
-        )?;
+        ) else {
+            return None;
+        };
         crate::spray::decode_path_links(fabric, sf.src_slot as usize, sf.dst_slot as usize, rank)
     }
 
