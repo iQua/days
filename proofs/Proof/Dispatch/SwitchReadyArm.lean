@@ -281,7 +281,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     (took : ∀ {x y : Rust} {node : RustTime.image.NodeDescriptor} {parent : event.Event}
       {before out : alloc.vec.Vec event.Event}, Real (storage fix.sent hosts) x → Good fix.sent hosts good x →
       (∃ s, reached x s) → (∀ r, ((storage fix.sent hosts).rows x .switch)[node.state_slot.val]? = some r →
-        r.queue.Nodup ∧ Named x r.queue) →
+        r.queue.Nodup ∧ Named x r.queue ∧ Chosen SPRAY (pathsOf fix.chosen) x r.queue) →
       call' x node parent before = ok (.Ok (), y, out) →
       ∃ R N, Took fix.sent SPRAY hosts policy x y node parent before out node.state_slot.val R N)
     (starts : Starts policy good)
@@ -334,7 +334,40 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     have both := clock.named
     simp only [List.map_append, RoleState.wireCopies] at both
     exact ⟨(List.nodup_append.mp copies).1, (List.append_inj both (by simp [decode])).1⟩
-  obtain ⟨R, N, T⟩ := took real fine ⟨_, trace⟩ single arm
+  -- The values that the run fixed for a packet that waits here.
+  have known : ∀ {r}, ((storage fix.sent hosts).rows x .switch)[n.state_slot.val]? = some r →
+      ∀ {i : Nat} {payload : event.PayloadId} {e}, r.queue[i]? = some payload.val →
+      packets x payload.val = some e → e.descriptor.id = payload →
+      HostArm.Agrees image e.descriptor ∧ (image.packetIdentity payload.val).kind.deliveryLane = some .service ∧
+        ∀ {v}, decodes SPRAY x e.descriptor = ok v → v = pathsOf fix.chosen e.descriptor.id := by
+    intro r at3 i payload e waits stored named
+    have waiting : payload.val ∈ (before.localState mid).serviceQueue := by
+      rw [SwitchArm.input read at3]; exact List.mem_of_getElem? waits
+    have identity : fix.identity payload.val = some (factsOf e.descriptor) :=
+      run.known trace _ _ (by
+        change (packets x payload.val).map _ = _
+        rw [stored]; rfl)
+    obtain ⟨⟨t, is, travels⟩, path⟩ := run.waits trace mid mem _ waiting
+    obtain rfl := Option.some.inj (identity.symm.trans is)
+    obtain ⟨w, now, fixed⟩ := path (by
+      change (packets x payload.val).map _ ≠ none
+      rw [stored]; simp)
+    refine ⟨listed.agrees (by rw [named]; exact identity), by rw [listed.packet identity]; exact travels, fun decoded => ?_⟩
+    rw [chosen_decodes stored now decoded, named]
+    simp only [pathsOf, fixed, Option.join_some]
+  have paths : ∀ r, ((storage fix.sent hosts).rows x .switch)[n.state_slot.val]? = some r →
+      r.queue.Nodup ∧ Named x r.queue ∧ Chosen SPRAY (pathsOf fix.chosen) x r.queue := by
+    intro r at3
+    obtain ⟨unique, names⟩ := single r at3
+    refine ⟨unique, names, fun p inside e stored way decoded => ?_⟩
+    obtain ⟨i, at4⟩ := List.mem_iff_getElem?.mp inside
+    have id : e.descriptor.id.val = p := by
+      have := congrArg (·[i]?) names
+      simp only [seenIn, List.getElem?_map, at4, Option.map_some, stored, Option.some.injEq] at this
+      exact this
+    rw [← id] at at4 stored
+    exact (known at3 at4 stored rfl).2.2 decoded
+  obtain ⟨R, N, T⟩ := took real fine ⟨_, trace⟩ paths arm
   have M := T.moved
   have input : before.localState mid =
       decode (R := Role H) (k := .switch) ((storage fix.sent hosts).table x) R := SwitchArm.input read M.old
@@ -355,26 +388,6 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
   have onNet : R.rest.net = net := by
     obtain ⟨_, rfl⟩ := row_of M.old
     exact (run.still trace).1
-  -- The values that the run fixed for a packet that waits here.
-  have known : ∀ {i : Nat} {payload : event.PayloadId} {e}, R.queue[i]? = some payload.val →
-      packets x payload.val = some e → e.descriptor.id = payload →
-      HostArm.Agrees image e.descriptor ∧ (image.packetIdentity payload.val).kind.deliveryLane = some .service ∧
-        ∀ {v}, decodes SPRAY x e.descriptor = ok v → v = pathsOf fix.chosen e.descriptor.id := by
-    intro i payload e waits stored named
-    have waiting : payload.val ∈ (before.localState mid).serviceQueue := by
-      rw [input]; exact List.mem_of_getElem? waits
-    have identity : fix.identity payload.val = some (factsOf e.descriptor) :=
-      run.known trace _ _ (by
-        change (packets x payload.val).map _ = _
-        rw [stored]; rfl)
-    obtain ⟨⟨t, is, travels⟩, path⟩ := run.waits trace mid mem _ waiting
-    obtain rfl := Option.some.inj (identity.symm.trans is)
-    obtain ⟨w, now, fixed⟩ := path (by
-      change (packets x payload.val).map _ ≠ none
-      rw [stored]; simp)
-    refine ⟨listed.agrees (by rw [named]; exact identity), by rw [listed.packet identity]; exact travels, fun decoded => ?_⟩
-    rw [chosen_decodes stored now decoded, named]
-    simp only [pathsOf, fixed, Option.join_some]
   have counter : cursorAt (storage fix.sent hosts) image x id = before.nextOriginSeq id := congrFun sync.cursor id
   have start : R.cursor = cursorAt (storage fix.sent hosts) image x id := by
     refine Eq.trans ?_ declared.symm
@@ -586,7 +599,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       simp only [framed, inputEq, picked, Option.bind_some, ahead]
     have entry : (storage fix.sent hosts).table x payload.val = some (resident e) :=
       congrArg (Option.map resident) stored
-    obtain ⟨agrees, lane, chose⟩ := known at'' stored named
+    obtain ⟨agrees, lane, chose⟩ := known M.old at'' stored named
     have here : e.descriptor.id.val = payload.val := by rw [named]
     obtain rfl := chose choice
     obtain ⟨egress, linked, onward⟩ := way_link path

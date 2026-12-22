@@ -989,4 +989,8 @@ theorem head_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {x y : Rust}
     have same' : erase q' = erase q := by rw [shape]; rfl
     rw [same', ← queues, order]; rfl
 
+/-- The run decodes the path `via` for each stored packet of the queue. -/
+def Chosen (SPRAY : Bool) (via : HostArm.Paths) (x : Rust) (queue : List Nat) : Prop :=
+  ∀ p ∈ queue, ∀ e, packets x p = some e → ∀ way, decodes SPRAY x e.descriptor = ok way → way = via e.descriptor.id
+
 end DispatchProof.SwitchReady

@@ -425,10 +425,6 @@ def openHeads (via : Paths) : Policy where
   start := draining via
   sends := resumes via
 
-/-- The run decodes the path `via` for each stored packet of the queue. -/
-def Chosen (SPRAY : Bool) (via : Paths) (x : Rust) (queue : List Nat) : Prop :=
-  ∀ p ∈ queue, ∀ e, packets x p = some e → ∀ way, decodes SPRAY x e.descriptor = ok way → way = via e.descriptor.id
-
 theorem step_way {SPRAY : Bool} {x : Rust} {packet : image.PacketDescriptor} {egress : event.LinkId}
     {step : scalar.PacketStep} (run : scalar.TransitionState.packet_step SPRAY x packet egress = ok (.Ok step)) :
     ∃ way, decodes SPRAY x packet = ok way := by
