@@ -2,9 +2,7 @@ import Proof.Dispatch.Initial
 import Proof.Dispatch.Lawful
 import Proof.Dispatch.Into
 import Proof.Dispatch.HostArm
-import Proof.Dispatch.HostComplete
 import Proof.Dispatch.SwitchArm
-import Proof.Dispatch.Wired
 
 /-! # The nine arms of one run
 
@@ -13,9 +11,7 @@ fact about a state that all arms keep. `Proves` is what each arm supplies for th
 run. `assembled` takes the nine arms and gives the whole run of the shipped driver,
 with what F1 to F5 of `Lawful.lean` need.
 
-`bodies` lists the arms that this file already has. `rest` is the body of each other
-arm. `Open` has one field for each arm that is still a premise. So the fields of
-`Open`, `Machine` and `Whole` are together everything that the final theorem needs.
+[Open.lean](Open.lean) has the arms that are proved, and what is still missing.
 -/
 
 namespace DispatchProof.Assembly
@@ -169,84 +165,5 @@ theorem logged {c : Containers HeapT M A} {d : Driver A Rust Y} (empty : ∀ mar
       (alloc.vec.Vec.new scalar.SupersededTimer) log last final :=
   have ⟨log, calls⟩ := recover c d ran
   ⟨log, fun _ => calls.remark⟩
-
-/-! ## The arms that are proved here -/
-
-/-- Two ports that pick alike have one `choice`. So the host port with the switch port
-    as its other part, and the reverse, may each state one arm. -/
-theorem choice_same {p q : Port (Role HostArm.Kept)} (same : ∀ k, p.pick k = q.pick k) : p.choice = q.choice := by
-  funext n a input
-  simp only [Port.choice, same]
-
-/-- What `host_tx_ready` and the two completions are in this run. `rest` is the body
-    of each arm that this file does not have. -/
-noncomputable def bodies (r : Setting HeapT M A Y) (other : Port (Role HostArm.Kept))
-    (rest : model.TransitionHandler → Body Rows) :
-    model.TransitionHandler → Body Rows
-  | .HostTxReady => Serves r.image (portOf r.HPCC r.values other)
-  | .HostTxComplete | .SwitchTxComplete => Completes r.image (ports (finishing r.HPCC))
-  | h => rest h
-
-/-- **The wiring that a ready arm asks for**, from the accepted tables and routes
-    (`Wiring.wired`) and the channels of the recorded packets (`Wiring.covered`). -/
-theorem wired {image : SimulationImage Rows} {net : RustTime.image.SimulationImage} {via : Paths} {course : Course}
-    {used : Nat → Prop} (nodes : ∀ n ∈ net.nodes.val, descriptor n ∈ image.nodes)
-    (directed : ChannelsReferenceDirectedLinks image) (wiring : Wiring.Wired image net via course)
-    (covered : Wiring.Covered image net via used) : HostArm.Wired image net via course used where
-  nodes := nodes
-  link := wiring.link
-  onward {d egress l t} agrees path here lane := by
-    have tells : Wiring.Tells image d := ⟨agrees.size, agrees.flow, agrees.data⟩
-    obtain ⟨peer, next⟩ := wiring.onward tells path
-    obtain ⟨c, declared, service, link', source, target, delay⟩ := covered here tells path lane
-    obtain ⟨_, _, _, _, event⟩ := directed c declared
-    exact ⟨peer, next, c, declared, event, service, link', source, target, delay⟩
-
-/-- **What the final theorem still needs of the arms.** `ready`, `done` and `served`
-    say which shipped function an arm calls. `declared`, `wiring` and `covered` are the
-    accepted image's nodes, routes and channels, and `listed` joins the model's image with
-    the packets of the run. `remains` says that a completion keeps `good`. Then there is
-    one field for each open arm. `other` is the switch part of the port. -/
-structure Open (m : Machine r selected) (other : Port (Role HostArm.Kept)) (rest : model.TransitionHandler → Body Rows) : Prop where
-  ready : Routes r.d .HostTxReady (HostArm.step r.HPCC r.SPRAY)
-  done : Routes r.d .HostTxComplete (scalar.host.TransitionState.host_tx_complete r.HPCC r.SPRAY)
-  served : Routes r.d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete r.SPRAY)
-  declared : ∀ n ∈ r.net.nodes.val, descriptor n ∈ r.image.nodes
-  wiring : Wiring.Wired r.image r.net (pathsOf r.values.chosen) r.course
-  covered : Wiring.Covered r.image r.net (pathsOf r.values.chosen) (HostArm.Known r.values.identity)
-  listed : Listed r.image r.values.identity
-  remains : ∀ {kept seen parent}, r.good kept → r.good (stepped kept seen parent)
-  packetArrival : Proves m (portOf r.HPCC r.values other).choice .HostPacketArrival (rest .HostPacketArrival)
-  remoteArrival : Proves m (portOf r.HPCC r.values other).choice .HostRemoteArrival (rest .HostRemoteArrival)
-  switchReady : Proves m (portOf r.HPCC r.values other).choice .SwitchTxReady (rest .SwitchTxReady)
-  switchArrival : Proves m (portOf r.HPCC r.values other).choice .SwitchRemoteArrival (rest .SwitchRemoteArrival)
-  timeout : Proves m (portOf r.HPCC r.values other).choice .HostRetransmissionTimeout (rest .HostRetransmissionTimeout)
-  pacing : Proves m (portOf r.HPCC r.values other).choice .HostPacingTimer (rest .HostPacingTimer)
-
-theorem Open.proves {m : Machine r selected} {other : Port (Role HostArm.Kept)} {rest : model.TransitionHandler → Body Rows}
-    (o : Open m other rest) (s : MachineState Rows) :
-    ∀ h, Proves m (portOf r.HPCC r.values other).choice h (bodies r other rest h)
-  | .HostTxReady => ⟨Serves.protocol m.ids m.oracle, Serves.lawful s, fun run =>
-      HostArm.ready_handles m.owned m.ids m.distinct o.ready
-        (wired o.declared m.static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 o.wiring o.covered) o.listed run m.buffer rfl rfl⟩
-  | .HostTxComplete => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun run =>
-      finishing_arm m.owned m.ids m.oracle m.distinct o.done run m.buffer rfl rfl
-  | .SwitchTxComplete => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun run =>
-      ports_arm (finishing r.HPCC) hosts_agree m.owned m.ids m.oracle m.distinct o.remains o.served run m.buffer rfl rfl
-  | .HostPacketArrival => o.packetArrival
-  | .HostRemoteArrival => o.remoteArrival
-  | .SwitchTxReady => o.switchReady
-  | .SwitchRemoteArrival => o.switchArrival
-  | .HostRetransmissionTimeout => o.timeout
-  | .HostPacingTimer => o.pacing
-
-/-- **The run of the shipped driver, from the open arms.** -/
-theorem Open.assembled {m : Machine r selected} {other : Port (Role HostArm.Kept)}
-    {rest : model.TransitionHandler → Body Rows} (o : Open m other rest) {q last : Queue HeapT M} {y : Y}
-    {final : Rust} {s : MachineState Rows} (w : Whole r q last y final s) :
-    Lawful r.image (portOf r.HPCC r.values other).choice (Dispatched (bodies r other rest)) ∧
-      ∃ frames after, Execution r.c r.d r.image (pinned (Dispatched (bodies r other rest)) origin) r.shape q s
-        r.x₀ y last final r.log frames after :=
-  Assembly.assembled m (o.proves s) w
 
 end DispatchProof.Assembly

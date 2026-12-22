@@ -647,7 +647,8 @@ handler bodies remains open.
    - `Wired`: a packet that leaves over a link of its route, or of the path
      that it was sprayed on, reaches the next LP of its course, and a
      declared channel covers each packet that the run has recorded.
-     `Assembly.wired` derives it from the two parts that follow.
+     `Assembly.wired` ([Open.lean](Open.lean)) derives it from the two parts
+     that follow.
      [Wired.lean](Wired.lean) proves the parts on
      links, next LPs and courses (`Wiring.wired`) from the accepted tables.
      Two inputs remain (`Tabled.routes`, `Decoded`): `validate_flows`
@@ -798,14 +799,20 @@ handler bodies remains open.
    **The nine arms of one run**, in [Assembly.lean](Assembly.lean). `assembled`
    takes what each arm proves (`Proves`) and gives the `Execution` of the
    shipped driver and `Lawful` for all arms together. All arms use one
-   invariant, one timer buffer and one `choice`. `host_tx_ready`,
-   `host_tx_complete` and `switch_tx_complete` are plugged in. The other six
-   are fields of `Open`. What remains besides them:
+   invariant, one timer buffer and one `choice`. [Open.lean](Open.lean) puts in
+   `host_tx_ready`, `host_tx_complete`, `switch_tx_complete` and
+   `host_packet_arrival` (`bodies`). The last one holds for runs without HPCC
+   and spraying. `Open` has a field for each of the other five arms, and the
+   premises that the four arms still have. What remains besides them:
    - *The driver:* `Enters` and `Takes`, and for each arm the shipped
      function that it calls (`Routes`). They hold by definition once
      `dispatch_selected` is extracted.
    - *The image:* `StaticImageWellFormed`, `DescriptorOracleWellFormed`,
-     `Wired`, and that no packet visits an LP twice.
+     `Wired`, that no packet visits an LP twice, and `Accepted`: the
+     lengths of the tables, and that two hosts do not send the same flow.
+   - *Arriving packets:* `Arriving` says that a pending arrival at a source
+     is data at the first LP of its course, that data of one flow start at
+     one LP, and that a new packet has a size that `fits`.
    - *The model image and the run:* `Listed`, and that the marks of the
      events are those of the log. The marks can be read from the log,
      because the log is the same for any marks (`logged`). The packets of the
