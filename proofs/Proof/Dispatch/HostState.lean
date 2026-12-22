@@ -81,10 +81,60 @@ def indices : scalar.HostStore → List stage_index.HostStageSlot
   | .LocalSwift s => [s.entry.index]
   | .TableSwift s => s.tables.indices.val
 
+/-- The hosts are in a table: the Scalar run without Swift. -/
+def tabled : scalar.HostStore → Bool
+  | .Table _ => true
+  | _ => false
+
+/-- The image has no sender and no receiver that uses Swift. -/
+def Swiftless (net : image.SimulationImage) : Prop :=
+  ∀ s ∈ net.host_states.val, s.swift_receivers = none ∧ ∀ g ∈ s.generators.val, ∀ w, g.kind ≠ .Swift w
+
+theorem of_tabled {store : scalar.HostStore} (is : tabled store = true) : ∃ t, store = .Table t := by
+  cases store <;> first | exact ⟨_, rfl⟩ | cases is
+
+/-- What no call changes in the store: the stage indices and its form. -/
+def layout (store : scalar.HostStore) : List stage_index.HostStageSlot × Bool := (indices store, tabled store)
+
+theorem layout_indices {a b : scalar.HostStore} (same : layout a = layout b) : indices a = indices b :=
+  congrArg Prod.fst same
+
+/-- The stage indices after a call at host `slot`. With `none` they stay. With `some i` the
+    host has the index `i`. -/
+abbrev reindexed (store : scalar.HostStore) (slot : Nat) : Option stage_index.HostStageSlot → List stage_index.HostStageSlot
+  | none => indices store
+  | some i => (indices store).set slot i
+
+/-- The new index of one host. A slot without an index gets none. -/
+abbrev reindex (old : Option stage_index.HostStageSlot) : Option stage_index.HostStageSlot → Option stage_index.HostStageSlot
+  | none => old
+  | some i => old.map fun _ => i
+
+/-- The layout after a call at host `slot`. The form of the store stays. -/
+abbrev relaid (store : scalar.HostStore) (slot : Nat) (mark : Option stage_index.HostStageSlot) :
+    List stage_index.HostStageSlot × Bool := (reindexed store slot mark, tabled store)
+
+theorem reindexed_at (store : scalar.HostStore) (slot : Nat) (mark : Option stage_index.HostStageSlot) :
+    (reindexed store slot mark)[slot]? = reindex (indices store)[slot]? mark := by
+  cases mark with
+  | none => rfl
+  | some i => simp [reindexed, reindex, List.getElem?_set_self']; rfl
+
+theorem reindexed_other (store : scalar.HostStore) {slot other : Nat} (ne : slot ≠ other)
+    (mark : Option stage_index.HostStageSlot) : (reindexed store slot mark)[other]? = (indices store)[other]? := by
+  cases mark with
+  | none => rfl
+  | some i => exact List.getElem?_set_ne ne
+
+/-- The table of a host's index that finds the senders. -/
+abbrev tableAt (l : List stage_index.HostStageSlot) (slot : Nat) : Option stage_index.KeyedList :=
+  l[slot]?.map fun i => i.index.generators_by_flow
+
 /-- The parts of the state that only the TCP arms write, or that no arm writes. -/
 structure Calm (x y : Rust) : Prop where
   flag : y.has_selective_roce = x.has_selective_roce
   ledger : y.tcp_sent_segments = x.tcp_sent_segments
+  form : tabled y.hosts = tabled x.hosts
 
 /-- **The host rows of the run.** -/
 def hosts (sentBits : SentBits) (x : Rust) : List (Row Kept) :=
@@ -106,6 +156,14 @@ structure Entered (store : scalar.HostStore) (slot : Usize) (s : image.HostState
   index : (indices store)[slot.val]? = some i
   stored : ∀ s' i', states (back (some (s', i'))) = (states store).set slot.val s'
   indexed : ∀ s' i', indices (back (some (s', i'))) = (indices store).set slot.val i'
+  formed : ∀ s' i', tabled (back (some (s', i'))) = tabled store
+
+/-- A write that keeps the index of the host keeps the layout. -/
+theorem Entered.kept {store : scalar.HostStore} {slot : Usize} {s : image.HostState} {i : stage_index.HostStageSlot}
+    {back : Option (image.HostState × stage_index.HostStageSlot) → scalar.HostStore} (E : Entered store slot s i back)
+    (s' : image.HostState) : layout (back (some (s', i))) = layout store := by
+  obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp E.index
+  exact Prod.ext ((E.indexed s' i).trans ((congrArg _ eq.symm).trans (List.set_getElem_self fits))) (E.formed s' i)
 
 theorem entered {store : scalar.HostStore} {slot : Usize} {s : image.HostState}
     {i : stage_index.HostStageSlot}
@@ -121,7 +179,7 @@ theorem entered {store : scalar.HostStore} {slot : Usize} {s : image.HostState}
     · rename_i h
       cases same run
       have h := zero h
-      constructor <;> simp [states, indices, h]
+      constructor <;> simp [states, indices, tabled, h]
     · simp at run
   | Table t =>
     simp only [scalar.HostStore.entry_mut] at run
@@ -132,7 +190,7 @@ theorem entered {store : scalar.HostStore} {slot : Usize} {s : image.HostState}
         cases same run
         obtain ⟨atA, writeA⟩ := taken readA
         obtain ⟨atB, writeB⟩ := taken readB
-        exact ⟨atA, atB, fun _ _ => writeA _, fun _ _ => writeB _⟩
+        exact ⟨atA, atB, fun _ _ => writeA _, fun _ _ => writeB _, fun _ _ => rfl⟩
       · simp at run
     · simp at run
   | LocalSwift e =>
@@ -141,7 +199,7 @@ theorem entered {store : scalar.HostStore} {slot : Usize} {s : image.HostState}
     · rename_i h
       cases same run
       have h := zero h
-      constructor <;> simp [states, indices, h]
+      constructor <;> simp [states, indices, tabled, h]
     · simp at run
   | TableSwift t =>
     simp only [scalar.HostStore.entry_mut, scalar.HostStore.swift_entry_mut] at run
@@ -152,9 +210,16 @@ theorem entered {store : scalar.HostStore} {slot : Usize} {s : image.HostState}
         cases same run
         obtain ⟨atA, writeA⟩ := taken readA
         obtain ⟨atB, writeB⟩ := taken readB
-        exact ⟨atA, atB, fun _ _ => writeA _, fun _ _ => writeB _⟩
+        exact ⟨atA, atB, fun _ _ => writeA _, fun _ _ => writeB _, fun _ _ => rfl⟩
       · simp at run
     · simp at run
+
+/-- A write that also changes the index of the host. -/
+theorem Entered.relaid {store : scalar.HostStore} {slot : Usize} {s : image.HostState} {i : stage_index.HostStageSlot}
+    {back : Option (image.HostState × stage_index.HostStageSlot) → scalar.HostStore} (E : Entered store slot s i back)
+    (s' : image.HostState) (i' : stage_index.HostStageSlot) :
+    layout (back (some (s', i'))) = HostArm.relaid store slot.val (some i') :=
+  Prod.ext (E.indexed s' i') (E.formed s' i')
 
 variable {sentBits : SentBits} {x y : Rust} {slot : Usize} {s s' : image.HostState}
 
@@ -162,14 +227,36 @@ theorem row_at (here : (states x.hosts)[slot.val]? = some s) :
     (hosts sentBits x)[slot.val]? = some (row sentBits (indices x.hosts) x.tcp_sent_segments x.image slot.val s) := by
   rw [hosts, List.getElem?_mapIdx, here]; rfl
 
+/-- One row reads the index of its own slot only. -/
+theorem row_index {l l' : List stage_index.HostStageSlot} {ledger : Ledger} {net : image.SimulationImage} {j : Nat}
+    (same : l[j]? = l'[j]?) (s : image.HostState) : row sentBits l ledger net j s = row sentBits l' ledger net j s := by
+  simp only [row, same]
+
+/-- **A host arm writes its own row**, and at most the stage index of its host. The TCP
+    ledger and the image stay. -/
+theorem hosts_put {slot : Nat} {mark : Option stage_index.HostStageSlot}
+    (own : states y.hosts = (states x.hosts).set slot s') (index : layout y.hosts = relaid x.hosts slot mark)
+    (ledger : y.tcp_sent_segments = x.tcp_sent_segments) (net : y.image = x.image) :
+    hosts sentBits y = (hosts sentBits x).set slot
+      (row sentBits (reindexed x.hosts slot mark) x.tcp_sent_segments x.image slot s') := by
+  have index : indices y.hosts = reindexed x.hosts slot mark := congrArg Prod.fst index
+  simp only [hosts, own, index, ledger, net]
+  refine List.ext_getElem? fun i => ?_
+  simp only [List.getElem?_mapIdx, List.getElem?_set, List.length_mapIdx]
+  by_cases here : slot = i
+  · subst here
+    by_cases fits : slot < (states x.hosts).length <;> simp [fits]
+  · simp only [here, ite_false]
+    exact congrArg (fun f => Option.map f _) (funext fun s => row_index (reindexed_other x.hosts here mark) s)
+
 /-- **A host arm writes its own row.** The stage index, the TCP ledger and
     the image stay. -/
 theorem hosts_set (own : states y.hosts = (states x.hosts).set slot.val s')
-    (index : indices y.hosts = indices x.hosts)
+    (index : layout y.hosts = layout x.hosts)
     (ledger : y.tcp_sent_segments = x.tcp_sent_segments) (net : y.image = x.image) :
     hosts sentBits y = (hosts sentBits x).set slot.val
       (row sentBits (indices x.hosts) x.tcp_sent_segments x.image slot.val s') := by
-  simp only [hosts, own, index, ledger, net]
+  simp only [hosts, own, layout_indices index, ledger, net]
   apply List.ext_getElem?
   intro i
   simp only [List.getElem?_mapIdx, List.getElem?_set, List.length_mapIdx]

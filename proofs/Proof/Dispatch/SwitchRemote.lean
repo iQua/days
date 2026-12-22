@@ -1,0 +1,249 @@
+import Proof.Dispatch.SwitchCreditArrival
+import Proof.Dispatch.SwitchFirm
+import Proof.Dispatch.SwitchPaused
+import Proof.Dispatch.SwitchPfcArrival
+import Proof.Dispatch.SwitchRepaid
+import Proof.Dispatch.Wired
+
+/-! # The arm `switch_remote_arrival`
+
+A pause frame, a resume frame and a credit return change the link control of the port that
+they name. Every other packet joins the queue of the port or is dropped. `landings` says so,
+and `remote_arm` proves that the shipped function does it. -/
+
+namespace DispatchProof.SwitchArrive
+
+open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
+open Model Completion SwitchArm ServiceProof SwitchReady
+open HostArm (decodes kindOf Listed)
+
+variable {image : SimulationImage (family (Role H))} {net : RustTime.image.SimulationImage}
+
+/-! ## The protocol -/
+
+/-- An arriving packet at a port of a run without HPCC, by the link control of the port. -/
+def queueing (kept : Kept) : Bool → Bool → List Seen → Option Content → Raw → U64 → Option (Landing Kept) :=
+  if onCredit kept = true then creditedArrival kept else if SwitchReady.paused kept = true then meteredArrival kept else arrival kept
+
+/-- **What a switch does with an arriving packet**, in a run without HPCC. `content` is
+    each packet as it was sent. -/
+noncomputable def landings (content : Nat → Nat → Option Content) : Landings (Role H)
+  | .host, _, _, _ => none
+  | .switch, input, a, seq =>
+    match (content a.payload.val a.target.val).map fun c => c.2.kind with
+    | some (RustTime.image.PacketKind.Pfc _) => pauses content .switch input a seq
+    | some (RustTime.image.PacketKind.CreditReturn _) => repays content .switch input a seq
+    | _ => queueing input.privateState.rest input.privateState.wake input.committedService.isEmpty
+        input.privateState.waiting (content a.payload.val a.target.val) a seq
+
+/-! ## The one fact about a port -/
+
+theorem ported_metered {kept : Kept} (good : Ported image net kept) (is : SwitchReady.paused kept = true) : Metered image net kept := by
+  have free : onCredit kept = false := by
+    by_contra credit
+    have credit := good.1.credited (by simpa using credit)
+    unfold SwitchReady.paused at is
+    split at is
+    · rename_i q one
+      obtain ⟨c, which, _⟩ := credit q one
+      rw [which] at is; cases is
+    · cases is
+  rcases (good.1.free free).paused is with ⟨port, watched⟩ | ⟨port, _, watched⟩ <;>
+    exact ⟨fun q one => ⟨(good.2 q one).1, (port q one).1, (good.2 q one).2.2 (by
+      obtain ⟨p, which⟩ := (port q one).1; rw [which]; rfl)⟩, watched⟩
+
+theorem metered_ported {kept : Kept} (good : Metered image net kept) : Ported image net kept := by
+  obtain ⟨port, watched⟩ := good
+  refine ⟨.inl (.inr ?_), fun q one => ?_⟩
+  · by_cases one : ∃ q, kept.queues = [q]
+    · obtain ⟨q, one⟩ := one
+      obtain ⟨_, control, fifo⟩ := port q one
+      cases head : servesHead q with
+      | true =>
+        refine .inl ⟨fun q' one' => ?_, watched⟩
+        obtain rfl := List.singleton_inj.mp (one.symm.trans one')
+        exact ⟨control, head⟩
+      | false =>
+        refine .inr ⟨fun q' one' => ?_, ?_, watched⟩
+        · obtain rfl := List.singleton_inj.mp (one.symm.trans one')
+          exact ⟨control, head⟩
+        · cases order : kept.order with
+          | none => rfl
+          | some o => exact absurd (fifo (by rw [order]; rfl)) (fifo_heads head)
+    · exact .inl ⟨fun q eq => (one ⟨q, eq⟩).elim, watched⟩
+  · obtain ⟨adm, ⟨p, which⟩, fifo⟩ := port q one
+    exact ⟨adm, by rw [which]; rfl, fun _ => fifo⟩
+
+theorem ported_funded {kept : Kept} (good : Ported image net kept) (is : onCredit kept = true) : Funded image net kept :=
+  ⟨good.1.credited is, fun q one => (good.2 q one).1⟩
+
+theorem funded_ported {kept : Kept} (good : Funded image net kept) : Ported image net kept := by
+  refine ⟨.inr good.1, fun q one => ?_⟩
+  obtain ⟨c, which, _⟩ := good.1 q one
+  exact ⟨good.2 q one, by rw [which]; rfl, fun no => by rw [which] at no; cases no⟩
+
+theorem ported_bare {kept : Kept} (good : Ported image net kept) (credit : onCredit kept = false)
+    (pfc : SwitchReady.paused kept = false) : Bare kept ∧ Steady kept :=
+  ⟨(good.1.free credit).free pfc, fun q one => ⟨(good.2 q one).1, (good.2 q one).2.1⟩⟩
+
+theorem bare_ported {kept : Kept} (good : Bare kept ∧ Steady kept) : Ported image net kept := by
+  refine ⟨.inl (.inl good.1), fun q one => ⟨(good.2 q one).1, (good.2 q one).2, fun no => ?_⟩⟩
+  rw [(good.1 q one).1] at no; cases no
+
+/-- A pause or resume frame keeps the fact. -/
+theorem ported_paused (rest : Kept) (q : RustTime.image.SwitchQueueState) (control : RustTime.image.PfcQueueState)
+    (sets : _) (order : Option Order) (good : Ported image net rest) (one : rest.queues = [q])
+    (which : pfcOf q.pfc = some control) (same : order = rest.order ∨ q.scheduler = .Fifo) :
+    Ported image net { rest with queues := [{ q with pfc := withPfc q.pfc { control with paused_by_controller := sets } }]
+                                 order := order } := by
+  have metered := ported_metered good (by simp only [SwitchReady.paused, one, which]; rfl)
+  obtain ⟨port, watched⟩ := metered
+  obtain ⟨adm, ⟨p, is⟩, fifo⟩ := port q one
+  obtain rfl : p = control := by rw [is] at which; exact Option.some.inj which
+  refine metered_ported ⟨fun q' one' => ?_, fun q' p' egress l one' has link look m mem => ?_⟩ <;>
+    obtain rfl := List.singleton_inj.mp one'
+  · refine ⟨adm, ⟨_, by rw [is]; rfl⟩, fun some => ?_⟩
+    rcases same with same | head
+    · exact fifo (same ▸ some)
+    · exact head
+  · obtain rfl := Option.some.inj ((pfcOf_with _ _).symm.trans has)
+    exact watched q p egress l one which link look m mem
+
+/-- A credit return keeps the fact. -/
+theorem ported_repaid (rest : Kept) (q : RustTime.image.SwitchQueueState) (c c' : RustTime.image.CreditQueueState)
+    (good : Ported image net rest) (one : rest.queues = [q]) (which : creditOf q.pfc = some c)
+    (same : c'.ingresses = c.ingresses) :
+    Ported image net { rest with queues := [{ q with pfc := withCredit q.pfc c' }] } := by
+  obtain ⟨port, adm⟩ := ported_funded good (by simp only [onCredit, one, which]; rfl)
+  obtain ⟨c0, is, lanes⟩ := port q one
+  obtain rfl : c0 = c := by rw [is] at which; exact Option.some.inj which
+  refine funded_ported ⟨fun q' one' => ?_, fun q' one' => ?_⟩ <;> obtain rfl := List.singleton_inj.mp one'
+  · exact ⟨c', by rw [is]; rfl, fun egress l link look m mem => lanes egress l link look m (same ▸ mem)⟩
+  · exact adm q one
+
+/-! ## The effect -/
+
+variable {course : Course} {fits : SwitchArm.Facts → Prop} {hosts : Rust → List (Row H)}
+  {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {x y : Rust}
+  {node : RustTime.image.NodeDescriptor} {a : event.Event} {before out : alloc.vec.Vec event.Event} {R : Row Kept}
+  {e : StoreSpec.Entry RustTime.image.PacketDescriptor}
+
+theorem _root_.DispatchProof.SwitchReady.Touched.to {good good' : Kept → Prop} {m : NodeDescriptor} {N : Row Kept} {l : Landing Kept} {seq : U64}
+    (T : Touched image course fits fix.sent hosts good x y m a R N e l seq before out) (fine : good' l.rest) :
+    Touched image course fits fix.sent hosts good' x y m a R N e l seq before out :=
+  { T with good := fine }
+
+/-- A packet that joins a queue is data or feedback. -/
+theorem queueing_travels {kind : RustTime.image.PacketKind} (pfc : ∀ h, kind ≠ .Pfc h)
+    (credit : ∀ h, kind ≠ .CreditReturn h) (notice : kindOf kind ≠ .stageNotify) (token : kindOf kind ≠ .rocePacingTimer) :
+    (kindOf kind).deliveryLane = some .service := by
+  cases kind <;> first | rfl | exact absurd rfl (pfc _) | exact absurd rfl (credit _) | exact absurd rfl notice | exact absurd rfl token
+
+/-- **The effect of the shipped function** at each switch port of a run without HPCC and
+    without spraying. -/
+theorem remote_took (controls : Controls image x.image course fits) (classes : Classed x.image)
+    (real : Real (storage fix.sent hosts) x) (empty : before.val = []) (owner : node.id = a.target)
+    (member : (⟨a.target.val, .switch, node.state_slot.val⟩ : NodeDescriptor) ∈ image.nodes)
+    (F : Facing hosts (Ported image x.image) fix x a node.state_slot.val R e)
+    (home : Homed x.image a.target R.rest)
+    (notice : kindOf e.descriptor.kind ≠ .stageNotify) (token : kindOf e.descriptor.kind ≠ .rocePacingTimer)
+    (run : scalar.switch.TransitionState.switch_remote_arrival false false x node a before = ok (.Ok (), y, out)) :
+    ∃ N l seq, Touched image course fits fix.sent hosts (Ported image x.image) x y
+        ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq before out ∧
+      landings fix.content .switch (decode (R := Role H) (k := .switch) ((storage fix.sent hosts).table x) R) a seq
+        = some l := by
+  unfold scalar.switch.TransitionState.switch_remote_arrival at run
+  obtain ⟨r, read, run⟩ := bound run
+  cases r with
+  | Err _ => simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok d =>
+  obtain ⟨e', stored, rfl⟩ := HostArm.packet_read real.store read
+  obtain rfl : e' = e := Option.some.inj (stored.symm.trans F.stored)
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  have idle : R.busy.toList.isEmpty = R.busy.isNone := by cases R.busy <;> rfl
+  -- A packet that joins the queue.
+  have joins (pfc : ∀ h, e'.descriptor.kind ≠ .Pfc h) (credit : ∀ h, e'.descriptor.kind ≠ .CreditReturn h)
+      (run : scalar.switch.TransitionState.queued_arrival false false x node a e'.descriptor before = ok (.Ok (), y, out)) :
+      ∃ N l seq, Touched image course fits fix.sent hosts (Ported image x.image) x y
+          ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e' l seq before out ∧
+        landings fix.content .switch (decode (R := Role H) (k := .switch) ((storage fix.sent hosts).table x) R) a seq
+          = some l := by
+    have goes : (factsOf e'.descriptor).travels := queueing_travels pfc credit notice token
+    have shows : ∀ seq, landings fix.content .switch
+        (decode (R := Role H) (k := .switch) ((storage fix.sent hosts).table x) R) a seq =
+          queueing R.rest R.wake R.busy.isNone (seenIn x R.queue) (some (e'.sourceTime, e'.descriptor)) a seq := by
+      intro seq
+      simp only [landings, F.sent, Option.map_some]
+      cases is : e'.descriptor.kind <;>
+        first | exact absurd is (pfc _) | exact absurd is (credit _) | (rw [← idle]; rfl)
+    unfold queueing at shows
+    cases onC : onCredit R.rest with
+    | true =>
+      obtain ⟨N, l, seq, T, does⟩ := credited_touched (course := course) (fits := fits) real owner F
+        (ported_funded F.good onC) goes run
+      exact ⟨N, l, seq, T.to (funded_ported T.good), by rw [shows, onC]; exact does⟩
+    | false =>
+    cases onP : SwitchReady.paused R.rest with
+    | true =>
+      obtain ⟨N, l, seq, T, does⟩ := metered_touched controls classes real empty owner member F
+        (ported_metered F.good onP) home goes run
+      exact ⟨N, l, seq, T.to (metered_ported T.good), by rw [shows, onC, onP]; exact does⟩
+    | false =>
+      obtain ⟨bare, steady⟩ := ported_bare F.good onC onP
+      obtain ⟨N, l, seq, T, does⟩ := bare_touched (image := image) (course := course) (fits := fits) real empty owner F
+        bare steady goes run
+      exact ⟨N, l, seq, T.to (bare_ported T.good), by rw [shows, onC, onP]; exact does⟩
+  cases is : e'.descriptor.kind with
+  | Pfc header =>
+    rw [is] at run
+    obtain ⟨N, l, seq, T, does⟩ := paused_took (image := image) (course := course) (fits := fits) ported_paused real F is run
+    exact ⟨N, l, seq, T, by simp only [landings, F.sent, Option.map_some, is]; exact does⟩
+  | CreditReturn header =>
+    rw [is] at run
+    obtain ⟨N, l, seq, T, does⟩ := repaid_took (image := image) (course := course) (fits := fits) ported_repaid real owner F is run
+    exact ⟨N, l, seq, T, by simp only [landings, F.sent, Option.map_some, is]; exact does⟩
+  | _ =>
+    rw [is] at run joins
+    exact joins (fun _ no => by cases no) (fun _ no => by cases no) run
+
+/-! ## The arm -/
+
+/-- **The arm `switch_remote_arrival` in every run without HPCC and without spraying**: FIFO,
+    static priority, WFQ, DRR and WRR, each without link control, with PFC and with credits,
+    and every packet kind that visits a switch. `rooted` says of the image that the
+    link out of a port with link control starts at its LP. -/
+theorem remote_arm {A Y : Type} {d : Driver A Rust Y} {payloads : RoleState (family (Role H)) .host → Nat}
+    {reached : Reached H}
+    (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
+      x.image = y.image → hosts x = hosts y)
+    (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image)
+    (distinct : ∀ p, (course p).Nodup)
+    (routes : Routes d .SwitchRemoteArrival (scalar.switch.TransitionState.switch_remote_arrival false false))
+    (listed : Listed image fix.identity) (controls : Controls image net course fits) (classes : Classed net)
+    (roads : ∀ m ∈ image.nodes, m.kind = .switch → ∀ p, m.id ∈ course p →
+      (image.packetIdentity p).kind ≠ .stageNotify ∧ (image.packetIdentity p).kind ≠ .rocePacingTimer)
+    (rooted : Rooted image net)
+    (run : InRun d image (reads false net fits payloads) course fix .SwitchRemoteArrival
+      (Lands image (landings fix.content)) reached)
+    (filled : ∀ {x s}, reached x s → ∀ k, ((storage fix.sent hosts).rows x k).length = (image.stateArena k).length)
+    (buf : TimerBuffer d (view (storage fix.sent hosts) image
+      (Inv fix.sent image hosts (Ported image net) course payloads reached)))
+    (held : buf.held = (storage fix.sent hosts).timers)
+    (rest' : buf.rest = Rest (storage fix.sent hosts) image
+      (Inv fix.sent image hosts (Ported image net) course payloads reached)) :
+    Arm buf image (Lands image (landings fix.content)) fix.marks .SwitchRemoteArrival := by
+  refine ⟨Lands.protocol ids oracle, lands_handles agree owned ids distinct routes ?_ filled listed ?_ run buf held rest'⟩
+  · rintro x y node a before out R e empty real ⟨s, there⟩ same owner member visits F ran
+    have road := roads _ member rfl _ visits
+    rw [show (image.packetIdentity a.payload.val).kind = kindOf e.descriptor.kind by rw [listed.packet F.known]; rfl] at road
+    have home := rooted.homed (run.still there) member F.old
+    subst same
+    exact remote_took controls classes real empty owner member F home road.1 road.2 ran
+  · intro x s _ b _ _ e stored _ none'
+    unfold chosenPath at none'
+    rw [stored] at none'
+    have none' : some none = none := none'
+    cases none'
+
+end DispatchProof.SwitchArrive

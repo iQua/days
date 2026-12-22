@@ -41,14 +41,36 @@ def trip (via : Option spray.DecodedPath) (f : image.FlowDescriptor) (data : Boo
 def chosen (via : Choices) (p : Nat) : Option spray.DecodedPath :=
   if h : p < 2 ^ UScalarTy.U64.numBits then via (UScalar.ofNatCore p h) else none
 
-/-- **The course of a payload**: the LPs of its flow's route, or of its path. -/
+/-- **The course of a payload.** Data and feedback visit the LPs of their flow's route, or
+    of the sprayed path, and without a path they stay where they start. A stage notice goes
+    from the source of its flow to the target. A PFC or credit frame goes from the LP that
+    made it, which its ID names, to the LP that sends on the controlled link. A timer
+    token goes nowhere. -/
 def courseOf {S : StateFamily} (image : SimulationImage S) (net : RustTime.image.SimulationImage)
     (via : Choices) : Course := fun p =>
-  match net.flows.deref.val.find? (·.id.val == (image.packetIdentity p).flow) with
-  | none => []
-  | some f =>
-    let t := trip (chosen via p) f (decide ((image.packetIdentity p).kind = .data))
-    (lps net.links.deref t.1 t.2).map (·.val)
+  let kind := (image.packetIdentity p).kind
+  match kind, net.flows.deref.val.find? (·.id.val == (image.packetIdentity p).flow) with
+  | .rocePacingTimer, _ => []
+  | .pfc h, _ => [p % image.nodes.length, ((net.links.deref.val[h.controlledLink]?.map (·.source)).getD 0#u64).val].dedup
+  | _, none => []
+  | .stageNotify, some f => [f.source.val, f.target.val].dedup
+  | _, some f =>
+    let t := trip (chosen via p) f (decide (kind = .data))
+    if t.1 = [] then [(if kind = .data then f.source else f.target).val]
+    else (lps net.links.deref t.1 t.2).map (·.val)
+
+/-- The course of data or feedback of a known flow. -/
+theorem course_travels {S : StateFamily} {image : SimulationImage S} {net : RustTime.image.SimulationImage}
+    {via : Choices} {p : Nat} {f : RustTime.image.FlowDescriptor}
+    (lane : (image.packetIdentity p).kind.deliveryLane = some .service)
+    (pick : net.flows.deref.val.find? (·.id.val == (image.packetIdentity p).flow) = some f) :
+    courseOf image net via p =
+      let t := trip (chosen via p) f (decide ((image.packetIdentity p).kind = .data))
+      if t.1 = [] then [(if (image.packetIdentity p).kind = .data then f.source else f.target).val]
+      else (lps net.links.deref t.1 t.2).map (·.val) := by
+  unfold courseOf
+  rw [pick]
+  cases kind : (image.packetIdentity p).kind <;> simp_all [PacketKind.deliveryLane]
 
 /-- **Where a packet goes.** A packet that leaves over the link `egress` of its
     route, or of its sprayed path, reaches a declared LP, the next one on its
@@ -59,6 +81,7 @@ structure Wired {S : StateFamily} (image : SimulationImage S) (net : RustTime.im
   onward : ∀ {d : RustTime.image.PacketDescriptor} {egress : event.LinkId}
     {l : RustTime.image.LinkDescriptor} {t : U64}, Tells image d →
     pathVia net (via d.id) egress d = some (l, t) →
+    (image.packetIdentity d.id.val).kind.deliveryLane = some .service →
     (∃ peer ∈ image.nodes, t.val = peer.id) ∧ Next course d.id.val l.source.val t.val
   distinct : ∀ p, (course p).Nodup
 
@@ -221,7 +244,8 @@ structure Decoded {S : StateFamily} (image : SimulationImage S) (net : RustTime.
       spray.decode_path_links fabric source target rank = ok (some path) ∧
       (∀ id ∈ SprayProof.decodedLinks path,
         (ep id).1 = place (sourceOf net.links.deref id).val) ∧
-      place f.target.val = .host target.val
+      place f.target.val = .host target.val ∧
+      ∀ id, (SprayProof.decodedLinks path).head? = some id → sourceOf net.links.deref id = f.source
 
 /-- A run without spraying decodes no path. -/
 theorem Decoded.off {S : StateFamily} (image : SimulationImage S)
@@ -262,10 +286,13 @@ theorem wired {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {image : Simul
     have at' : (net.links.deref.val[j]'h).id.val = j := dense j h
     simp only [sourceOf, at']
     simp [List.getElem?_eq_getElem h]
-  refine ⟨fun id l found => ?_, fun {p egress l u} tells path => ?_, fun p => ?_⟩
+  refine ⟨fun id l found => ?_, fun {p egress l u} tells path lane => ?_, fun p => ?_⟩
   · rw [← t.linked, tabled.links]
     exact List.mem_map_of_mem (link_known found).1
   · obtain ⟨here, f, found, inside, next⟩ := path_trip path
+    have travels : (trip (via p.id) f (forward p.kind)).1 ≠ [] := by
+      intro none'
+      simp [none'] at inside
     obtain ⟨memL, rfl⟩ := link_known here
     obtain ⟨memF, idF⟩ := flow_known found
     have direction : decide ((image.packetIdentity p.id.val).kind = .data) = forward p.kind := by
@@ -285,7 +312,8 @@ theorem wired {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {image : Simul
           have same' : g.id.val = f.id.val := by
             rw [idF]; simpa using List.find?_some hit
           exact congrArg some (List.inj_on_of_nodup_map flowIds (List.mem_of_find?_eq_some hit) memF same')
-      simp only [courseOf, pick, chosen_eq, direction]
+      rw [course_travels lane pick]
+      simp only [chosen_eq, direction, ite_eq_right travels]
     refine ⟨?_, ?_⟩
     · split at next
       · obtain ⟨n, look, rfl⟩ := Option.map_eq_some_iff.mp next
@@ -304,9 +332,16 @@ theorem wired {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {image : Simul
         exact placed look
       · exact Option.some.inj next
   · unfold courseOf
+    dsimp only
     split
     · exact List.nodup_nil
-    · rename_i f pick
+    · exact List.nodup_dedup _
+    · exact List.nodup_nil
+    · exact List.nodup_dedup _
+    · rename_i f _ _ _ _
+      have pick : net.flows.deref.val.find? (·.id.val == (image.packetIdentity p).flow) = some f := by assumption
+      split
+      · exact List.nodup_singleton _
       have memF := List.mem_of_find?_eq_some pick
       have idF : f.id.val = (image.packetIdentity p).flow := by simpa using List.find?_some pick
       cases way : chosen via p with
@@ -328,7 +363,7 @@ theorem wired {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {image : Simul
         · simpa [trip, data] using accepted f.route f.source f.target (by simp)
         · simpa [trip, data] using accepted f.reverse_route f.target f.source (by simp)
       | some path =>
-        obtain ⟨data, fabric, ep, place, source, target, rank, wiring, a, b, apart, run, starts, last⟩ :=
+        obtain ⟨data, fabric, ep, place, source, target, rank, wiring, a, b, apart, run, starts, last, _⟩ :=
           decoded.paths p path way f memF idF
         have nodup := SprayRoute.decoded_distinct fabric ep wiring a b apart run
         refine List.Nodup.of_map place ?_
@@ -341,5 +376,111 @@ theorem wired {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {image : Simul
         change (((lps net.links.deref (SprayProof.decodedLinks path) f.target).map (·.val)).map place).Nodup
         rw [this]
         exact nodup
+
+/-- The flow of a payload is the one with its ID. -/
+theorem found_at {fs : List RustTime.image.FlowDescriptor} {id : Nat} {f : RustTime.image.FlowDescriptor}
+    (ids : (fs.map (·.id.val)).Nodup) (mem : f ∈ fs) (flow : id = f.id.val) :
+    fs.find? (·.id.val == id) = some f := by
+  cases hit : fs.find? (·.id.val == id) with
+  | none => exact absurd (List.find?_eq_none.mp hit f mem) (by simp [flow])
+  | some g =>
+    have same : g.id.val = f.id.val := by simpa [flow] using List.find?_some hit
+    exact congrArg some (List.inj_on_of_nodup_map ids (List.mem_of_find?_eq_some hit) mem same)
+
+/-- **Where a packet starts.** Data starts at the source of its flow, on its route or on
+    its sprayed path, and feedback at the target. -/
+theorem origin {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {image : SimulationImage S}
+    {net : RustTime.image.SimulationImage} {t : Tables d image} {via : Choices}
+    (tabled : Tabled d image net t) (decoded : Decoded image net via) {p : Nat} {f : RustTime.image.FlowDescriptor}
+    (mem : f ∈ net.flows.deref.val) (flow : (image.packetIdentity p).flow = f.id.val)
+    (lane : (image.packetIdentity p).kind.deliveryLane = some .service) :
+    (courseOf image net via p).head? =
+      some (if (image.packetIdentity p).kind = .data then f.source else f.target).val := by
+  have ids := flow_ids_unique t.channels.notifies.ids
+  rw [tabled.flows] at ids
+  have pick := found_at ids mem flow
+  rw [course_travels lane pick]
+  dsimp only
+  split
+  · rfl
+  rename_i travels
+  rw [List.head?_map]
+  cases way : chosen via p with
+  | none =>
+    simp only [way, trip] at travels ⊢
+    have accepted : ∀ route start terminal,
+        (route, start, terminal) ∈
+          [(f.route, f.source, f.target), (f.reverse_route, f.target, f.source)] → route.val ≠ [] →
+        (lps net.links.deref route.val terminal).head? = some start := by
+      intro route start terminal mem' some'
+      rcases tabled.routes f mem route start terminal mem' with empty | run
+      · exact absurd empty some'
+      · have view : route.deref.val = route.val := by
+          simp only [alloc.vec.Vec.deref, Slice.from_val]
+        rw [← view] at some' ⊢
+        exact (distinct some' run).1
+    by_cases data : (image.packetIdentity p).kind = .data
+    · simp only [data, decide_true, ite_true] at travels ⊢
+      rw [accepted f.route f.source f.target (by simp) travels]; rfl
+    · simp only [data, decide_false, ite_false, Bool.false_eq_true] at travels ⊢
+      rw [accepted f.reverse_route f.target f.source (by simp) travels]; rfl
+  | some path =>
+    obtain ⟨data, _, _, _, _, _, _, _, _, _, _, _, _, _, first⟩ := decoded.paths p path way f mem flow.symm
+    simp only [way, trip, data, decide_true, ite_true] at travels ⊢
+    obtain ⟨id, rest, eq⟩ := List.exists_cons_of_ne_nil travels
+    have start : sourceOf net.links.deref id = f.source := first id (by
+      rw [show SprayProof.decodedLinks path = id :: rest from eq]; rfl)
+    simp [eq, lps, start]
+
+/-- **The course of a stage notice** leads from the source of its flow to the target. -/
+theorem notice {S : StateFamily} {image : SimulationImage S} {net : RustTime.image.SimulationImage}
+    {via : Choices} {p : Nat} {f : RustTime.image.FlowDescriptor} (ids : (net.flows.deref.val.map (·.id.val)).Nodup)
+    (mem : f ∈ net.flows.deref.val) (flow : (image.packetIdentity p).flow = f.id.val)
+    (kind : (image.packetIdentity p).kind = .stageNotify) (apart : f.source ≠ f.target) :
+    Next (courseOf image net via) p f.source.val f.target.val := by
+  have pick := found_at ids mem flow
+  have apart : f.source.val ≠ f.target.val := fun same => apart (UScalar.eq_of_val_eq same)
+  have course : courseOf image net via p = [f.source.val, f.target.val] := by
+    simp only [courseOf, pick, kind]
+    exact List.Nodup.dedup (by simp [apart])
+  unfold Next
+  rw [course]
+  exact ⟨[], [], rfl⟩
+
+/-- **The course of a PFC or credit frame** contains the LP that sends on the controlled link. -/
+theorem frame {S : StateFamily} {image : SimulationImage S} {net : RustTime.image.SimulationImage}
+    {via : Choices} {p : Nat} {h : PfcHeader} {egress : event.LinkId} {l : RustTime.image.LinkDescriptor}
+    (dense : ∀ j (h : j < net.links.deref.val.length), (net.links.deref.val[j]).id.val = j)
+    (kind : (image.packetIdentity p).kind = .pfc h) (same : egress.val = h.controlledLink)
+    (found : linkOf net egress = some l) : l.source.val ∈ courseOf image net via p := by
+  obtain ⟨mem, rfl⟩ := link_known found
+  obtain ⟨j, inside, rfl⟩ := List.getElem_of_mem mem
+  have at' : h.controlledLink = j := same.symm.trans (dense j inside)
+  simp [courseOf, kind, at', List.getElem?_eq_getElem inside]
+
+/-- **Only packets of the network, and frames, visit a switch.** -/
+theorem roads {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {image : SimulationImage S}
+    {net : RustTime.image.SimulationImage} {t : Tables d image} {via : Choices}
+    (tabled : Tabled d image net t) (ids : UniqueNodeIds image) {m : NodeDescriptor} (mem : m ∈ image.nodes)
+    (switch : m.kind = .switch) {p : Nat} (visits : m.id ∈ courseOf image net via p) :
+    (image.packetIdentity p).kind ≠ .stageNotify ∧ (image.packetIdentity p).kind ≠ .rocePacingTimer := by
+  refine ⟨fun notice => ?_, fun token => by simp [courseOf, token] at visits⟩
+  unfold courseOf at visits
+  rw [notice] at visits
+  cases pick : net.flows.deref.val.find? (·.id.val == (image.packetIdentity p).flow) with
+  | none => simp [pick] at visits
+  | some f =>
+    simp only [pick, List.mem_dedup, List.mem_cons, List.not_mem_nil, or_false] at visits
+    obtain ⟨⟨a, memA, idA, hostA⟩, b, memB, idB, hostB⟩ :=
+      flow_ends (t.channels.notifies.ends f (by rw [tabled.flows]; exact List.mem_of_find?_eq_some pick))
+    have host {n : RustTime.image.NodeDescriptor} (there : n ∈ d.nodes.val) (kind : n.kind = .Host)
+        (same : m.id = n.id.val) : False := by
+      have twin : m = descriptor n := List.inj_on_of_nodup_map ids mem (tabled.nodes ▸ List.mem_map_of_mem there) same
+      rw [twin] at switch
+      simp only [descriptor, kind] at switch
+      cases switch
+    rcases visits with same | same
+    · exact host memA hostA (same.trans (congrArg UScalar.val idA).symm)
+    · exact host memB hostB (same.trans (congrArg UScalar.val idB).symm)
 
 end DispatchProof.Wiring

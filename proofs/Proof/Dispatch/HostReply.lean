@@ -137,7 +137,6 @@ theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
     {reply : image.PacketDescriptor} {echoed : Option U32} {ready : Bool} {before out : Children}
     {t : scalar.HostTables} (whole : x.local_node = none) (table : x.hosts = .Table t)
     (inv : Inv x.packets)
-    (room : StoreProof.storeView x.packets reply.id.val = none → StoreProof.storeRoom x.packets)
     (run : scalar.host.TransitionState.send_reply SPRAY x node parent reply echoed ready before =
       ok (.Ok (), y, out)) :
     ∃ h q seq w, t.states.val[node.state_slot.val]? = some h ∧
@@ -156,7 +155,7 @@ theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
   | Err e => simp at run
   | Ok u =>
   simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  obtain ⟨absent, ⟨ps, rfl⟩, inv', table'⟩ := entered inv room enter
+  obtain ⟨absent, ⟨ps, rfl⟩, inv', table'⟩ := entered inv enter
   obtain ⟨⟨w, reply'⟩, choose, run⟩ := bound run
   have chosen : reply' = reply ∧ ∃ choices, w = { x with packets := ps, spray := choices } := by
     split at choose

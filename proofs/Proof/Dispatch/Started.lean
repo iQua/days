@@ -747,53 +747,206 @@ theorem switch_copy {a b : image.SwitchState}
   cases same run
   exact ⟨rfl, copied_vec (fun _ _ => queue_copy) clone⟩
 
-theorem index_loop {states : alloc.vec.Vec image.HostState} {joins : Slice event.FlowId} :
-    ∀ (n : Nat) {i : Usize} {a b : alloc.vec.Vec stage_index.HostStageSlot} {swift swift' : Bool},
-      states.val.length - i.val = n → i.val ≤ states.val.length → a.val.length = i.val →
-      scalar.HostStore.tables_loop0 states joins a swift i = ok (b, swift') →
-      b.val.length = states.val.length := by
+theorem swift_loop {v : alloc.vec.Vec image.FlowGeneratorState} (none : ∀ g ∈ v.val, ∀ w, g.kind ≠ .Swift w) :
+    ∀ (n : Nat) {i : Usize} {b : Bool}, v.val.length - i.val = n →
+      scalar.swift.host_has_swift_loop v i = ok b → b = false := by
   intro n
   induction n using Nat.strongRecOn with
   | _ n ih =>
-    intro i a b swift swift' left within size run
+    intro i b left run
+    rw [scalar.swift.host_has_swift_loop] at run
+    by_cases more : i < alloc.vec.Vec.len v
+    · have inside : i.val < v.val.length := by simpa using more
+      simp only [more, ite_true] at run
+      obtain ⟨g, get, run⟩ := bound run
+      have other := none g (List.mem_of_getElem? (vec_at get))
+      obtain ⟨c, which, run⟩ := bound run
+      obtain rfl : c = false := by
+        cases kind : g.kind <;> rw [kind] at which <;> first | exact (same which).symm | exact absurd kind (other _)
+      simp only [Bool.false_eq_true, ite_false] at run
+      obtain ⟨j, step, run⟩ := bound run
+      have at' := next step
+      exact ih _ (by omega) rfl run
+    · simp only [more, ite_false] at run
+      exact (same run).symm
+
+/-- **The shipped test for Swift at a host.** -/
+theorem no_swift {s : image.HostState} {b : Bool} (receivers : s.swift_receivers = none)
+    (senders : ∀ g ∈ s.generators.val, ∀ w, g.kind ≠ .Swift w) (run : scalar.swift.host_has_swift s = ok b) :
+    b = false := by
+  unfold scalar.swift.host_has_swift at run
+  rw [receivers] at run
+  exact swift_loop senders _ rfl run
+
+theorem index_loop {states : alloc.vec.Vec image.HostState} {joins : Slice event.FlowId} :
+    ∀ (n : Nat) {i : Usize} {a b : alloc.vec.Vec stage_index.HostStageSlot} {swift swift' : Bool},
+      states.val.length - i.val = n → i.val ≤ states.val.length → a.val.length = i.val →
+      (∀ (slot : Nat) k s, a.val[slot]? = some k → states.val[slot]? = some s →
+        stage_index.HostStageSlot.build s joins = ok k) →
+      scalar.HostStore.tables_loop0 states joins a swift i = ok (b, swift') →
+      b.val.length = states.val.length ∧
+      (∀ (slot : Nat) k s, b.val[slot]? = some k → states.val[slot]? = some s →
+        stage_index.HostStageSlot.build s joins = ok k) ∧
+      (swift = false → (∀ s ∈ states.val, s.swift_receivers = none ∧
+        ∀ g ∈ s.generators.val, ∀ w, g.kind ≠ .Swift w) → swift' = false) := by
+  intro n
+  induction n using Nat.strongRecOn with
+  | _ n ih =>
+    intro i a b swift swift' left within size done run
     rw [scalar.HostStore.tables_loop0] at run
     by_cases more : i < alloc.vec.Vec.len states
     · have inside : i.val < states.val.length := by simpa using more
       simp only [more, ite_true] at run
-      obtain ⟨state, _, run⟩ := bound run
-      obtain ⟨slot, _, run⟩ := bound run
+      obtain ⟨state, read, run⟩ := bound run
+      obtain ⟨slot, build, run⟩ := bound run
       obtain ⟨c, push, run⟩ := bound run
-      obtain ⟨_, _, run⟩ := bound run
+      obtain ⟨more', test, run⟩ := bound run
       obtain ⟨j, step, run⟩ := bound run
       have at' := next step
-      have grown : c.val.length = a.val.length + 1 := by
+      have grown : c.val = a.val ++ [slot] := by
         unfold alloc.vec.Vec.push at push
         dsimp only at push
         split at push
         · cases same push; simp
         · simp at push
-      exact ih _ (by omega) rfl (by omega) (by omega) run
+      have done' : ∀ (k : Nat) entry s, c.val[k]? = some entry → states.val[k]? = some s →
+          stage_index.HostStageSlot.build s joins = ok entry := by
+        intro k entry s here there
+        rw [grown, List.getElem?_append] at here
+        split at here
+        · exact done k entry s here there
+        · obtain rfl : k = i.val := by
+            have := (List.getElem?_eq_some_iff.mp here).1; simp at this; omega
+          obtain rfl : slot = entry := by simpa [size] using here
+          cases Option.some.inj ((vec_at read).symm.trans there); exact build
+      obtain ⟨count, built, form⟩ := ih _ (by omega) rfl (by omega) (by simp [grown]; omega) done' run
+      refine ⟨count, built, fun off without => form ?_ without⟩
+      obtain ⟨receivers, senders⟩ := without state (List.mem_of_getElem? (vec_at read))
+      rw [off] at test
+      exact no_swift receivers senders test
     · have past : states.val.length ≤ i.val := by simpa using more
       simp only [more, ite_false] at run
-      cases same run; omega
+      cases same run; exact ⟨by omega, done, fun off _ => off⟩
+
+theorem swiftless_copy {a b : List image.HostState} (copies : List.Forall₂ HostCopy a b)
+    (without : ∀ s ∈ a, s.swift_receivers = none ∧ ∀ g ∈ s.generators.val, ∀ w, g.kind ≠ .Swift w) :
+    ∀ s ∈ b, s.swift_receivers = none ∧ ∀ g ∈ s.generators.val, ∀ w, g.kind ≠ .Swift w := by
+  intro s mem
+  obtain ⟨i, inside, rfl⟩ := List.getElem_of_mem mem
+  have fits : i < a.length := by rw [copies.length_eq]; exact inside
+  have copy := (List.forall₂_iff_get.mp copies).2 i fits inside
+  obtain ⟨receivers, senders⟩ := without _ (List.getElem_mem fits)
+  simp only [List.get_eq_getElem] at copy
+  rw [copy.1]
+  exact ⟨receivers, senders⟩
 
 theorem tables {states : alloc.vec.Vec image.HostState} {joins : Slice event.FlowId}
     {h : scalar.HostStore} (run : scalar.HostStore.tables states joins = ok h) :
-    HostArm.states h = states.val ∧ (HostArm.indices h).length = states.val.length := by
+    HostArm.states h = states.val ∧ (HostArm.indices h).length = states.val.length ∧
+      (∀ (slot : Nat) i s, (HostArm.indices h)[slot]? = some i → (HostArm.states h)[slot]? = some s →
+        stage_index.HostStageSlot.build s joins = ok i) ∧
+      ((∀ s ∈ states.val, s.swift_receivers = none ∧ ∀ g ∈ s.generators.val, ∀ w, g.kind ≠ .Swift w) →
+        HostArm.tabled h = true) := by
   unfold scalar.HostStore.tables at run
   obtain ⟨⟨indices, swift⟩, build, run⟩ := bound run
-  have count := index_loop _ rfl (by simp) (by simp [alloc.vec.Vec.with_capacity]) build
+  obtain ⟨count, built, form⟩ := index_loop _ rfl (by simp) (by simp [alloc.vec.Vec.with_capacity])
+    (by simp [alloc.vec.Vec.with_capacity]) build
   cases swift with
   | true =>
     simp only [ite_true] at run
     obtain ⟨⟨a, b⟩, _, run⟩ := bound run
     cases same run
-    exact ⟨rfl, count⟩
-  | false => cases same run; exact ⟨rfl, count⟩
+    exact ⟨rfl, count, built, fun without => absurd (form rfl without) (by simp)⟩
+  | false => cases same run; exact ⟨rfl, count, built, fun _ => rfl⟩
+
+/-- The flag says whether a host has a selective record. -/
+theorem flag_loop {hosts : Slice image.HostState} (n : Nat) : ∀ {i : Usize} {b : Bool}, hosts.val.length - i.val = n →
+    scalar.owns_selective_roce_loop hosts i = ok b →
+      b = (hosts.val.drop i.val).any (·.roce_selective.isSome) := by
+  induction n using Nat.strongRecOn with
+  | _ n ih =>
+    intro i b left run
+    rw [scalar.owns_selective_roce_loop] at run
+    split at run
+    · next more =>
+      obtain ⟨host, read, run⟩ := bound run
+      obtain ⟨here, test, run⟩ := bound run
+      have at' := slice_at read
+      obtain ⟨inside, is⟩ := List.getElem?_eq_some_iff.mp at'
+      have is' : here = host.roce_selective.isSome := by
+        unfold image.HostState.has_selective_roce at test
+        cases kept : host.roce_selective <;> simp_all [core.option.Option.is_some]
+      rw [List.drop_eq_getElem_cons inside, is, List.any_cons, ← is']
+      cases b' : here with
+      | true => rw [b'] at run; simpa using (same run).symm
+      | false =>
+        rw [b'] at run
+        simp only [Bool.false_eq_true, ite_false] at run
+        obtain ⟨j, step, run⟩ := bound run
+        have step := next step
+        rw [ih _ (by omega) rfl run, step]
+        rfl
+    · next past =>
+      simp only [UScalar.lt_equiv, Slice.len_val, Slice.length] at past
+      rw [List.drop_eq_nil_of_le (by omega)]
+      exact (same run).symm
+
+/-- The table of path choices holds the choices of the plan. -/
+theorem choices_loop {plan : spray.SprayImage} (few : plan.packet_choices.val.length ≤ 2 ^ 30) (n : Nat) :
+    ∀ {i : Usize} {t : packet_store.PacketStore scalar.SprayPacketEntry} {r},
+      plan.packet_choices.val.length - i.val = n → StoreInv Completion.choiceOf t → storeSize t ≤ i.val →
+      storeMap Completion.choiceOf t = choices (plan.packet_choices.val.take i.val) →
+      scalar.SprayRuntime.for_scalar_loop plan t i = ok r →
+      StoreInv Completion.choiceOf r.2 ∧ storeMap Completion.choiceOf r.2 = choices plan.packet_choices.val := by
+  induction n using Nat.strongRecOn with
+  | _ n ih =>
+    intro i t r left inv size view run
+    rw [scalar.SprayRuntime.for_scalar_loop] at run
+    by_cases more : i < alloc.vec.Vec.len plan.packet_choices
+    · have inside : i.val < plan.packet_choices.val.length := by simpa using more
+      simp only [more, ite_true] at run
+      obtain ⟨c, read, run⟩ := bound run
+      obtain ⟨e, made, run⟩ := bound run
+      cases same made
+      obtain ⟨⟨old, t'⟩, put, run⟩ := bound run
+      obtain ⟨j, add, run⟩ := bound run
+      have add := next add
+      obtain ⟨t2, put', inv', view', size'⟩ := store_insert Completion.choiceInst Completion.choiceCopy
+        Completion.choiceOf Completion.choice_reads t inv ⟨c.payload, c.value⟩ (fun _ => by
+          cases t with
+          | Small => trivial
+          | Large s => simp only [storeSize] at size; simp only [Room]; omega)
+      obtain rfl : t' = t2 := congrArg Prod.snd (same (put.symm.trans put'))
+      refine ih _ (by omega) rfl inv' (by omega) ?_ run
+      rw [view', view, add, List.take_add_one, vec_at read]
+      simp [choices, Completion.choiceOf]
+    · have all : plan.packet_choices.val.length ≤ i.val := by simpa using more
+      simp only [more, ite_false] at run
+      cases same run
+      exact ⟨inv, by rw [view, List.take_of_length_le all]⟩
+
+theorem for_scalar {plan : spray.SprayImage} {runtime : scalar.SprayRuntime}
+    (few : plan.packet_choices.val.length ≤ 2 ^ 30) (run : scalar.SprayRuntime.for_scalar plan = ok runtime) :
+    StoreInv Completion.choiceOf runtime.packets ∧
+      storeMap Completion.choiceOf runtime.packets = choices plan.packet_choices.val := by
+  unfold scalar.SprayRuntime.for_scalar at run
+  obtain ⟨t, start, run⟩ := bound run
+  obtain ⟨⟨flows, t'⟩, load, run⟩ := bound run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨_, _, run⟩ := bound run
+  cases same run
+  have empty : t = .Small (alloc.vec.Vec.new _) := by
+    unfold packet_store.PacketStore.new at start; exact (same start).symm
+  subst empty
+  refine choices_loop few _ rfl (by simp [StoreInv, Distinct]) (by simp [storeSize]) ?_ load
+  rw [show (0#usize : Usize).val = 0 from rfl, List.take_zero]
+  rfl
 
 /-- Deriving the byte counts and class orders changes nothing else. -/
 theorem derived {x y : State} (run : scalar.TransitionState.derive_switch_queues x = ok (.Ok (), y)) :
-    ∃ bytes orders, y = { x with switch_queue_bytes := bytes, switch_pfc_orders := orders } := by
+    ∃ bytes orders, y = { x with switch_queue_bytes := bytes, switch_pfc_orders := orders } ∧
+      (x.switch_pfc_orders = none → Derived y) := by
   unfold scalar.TransitionState.derive_switch_queues at run
   obtain ⟨⟨o, im, owners⟩, pick, run⟩ := bound run
   obtain ⟨rfl, rfl⟩ : o = x.local_node ∧ im = x.image := by
@@ -806,26 +959,26 @@ theorem derived {x y : State} (run : scalar.TransitionState.derive_switch_queues
       simp only [node] at pick
       obtain ⟨_, _, pick⟩ := bound pick
       cases same pick; exact ⟨node ▸ rfl, rfl⟩
-  obtain ⟨⟨r, paused⟩, _, run⟩ := bound run
+  obtain ⟨⟨r, paused⟩, count, run⟩ := bound run
   obtain ⟨c, branch, run⟩ := bound run
   rcases carried branch with ⟨bytes, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
-  · obtain ⟨boxed, _, run⟩ := bound run
+  · obtain ⟨boxed, box, run⟩ := bound run
     obtain ⟨b, _, run⟩ := bound run
     cases b with
-    | true => simp only [ite_true] at run; cases same run; exact ⟨_, x.switch_pfc_orders, rfl⟩
+    | true => simp only [ite_true] at run; cases same run; exact ⟨_, x.switch_pfc_orders, rfl, fun none => ⟨_, _, _, count, box, .inl none⟩⟩
     | false =>
       simp only [Bool.false_eq_true, ite_false] at run
-      obtain ⟨r, _, run⟩ := bound run
+      obtain ⟨r, order, run⟩ := bound run
       obtain ⟨c, branch, run⟩ := bound run
       rcases carried branch with ⟨orders, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
-      · cases same run; exact ⟨_, _, rfl⟩
+      · cases same run; exact ⟨_, _, rfl, fun _ => ⟨_, _, _, count, box, .inr ⟨_, rfl, order⟩⟩⟩
       · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
   · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
 
 theorem blank {im : Image} {node : Option image.NodeDescriptor} {mode : scalar.ObservationMode}
     {x : State} (run : scalar.TransitionState.blank im node mode = ok x) :
     x.image = im ∧ x.observation_mode = mode ∧ x.local_node = node ∧ x.hosts = .Empty ∧
-      x.switch_states.val = [] ∧ x.packets = .Small (alloc.vec.Vec.new _) ∧ Unused x := by
+      x.switch_states.val = [] ∧ x.packets = .Small (alloc.vec.Vec.new _) ∧ x.spray = none ∧ Unused x ∧ x.switch_pfc_orders = none := by
   unfold scalar.TransitionState.blank at run
   obtain ⟨_, _, run⟩ := bound run
   obtain ⟨p, store, run⟩ := bound run
@@ -836,7 +989,7 @@ theorem blank {im : Image} {node : Option image.NodeDescriptor} {mode : scalar.O
   obtain ⟨_, _, run⟩ := bound run
   cases same (store.symm.trans new_store.1)
   cases same run
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
 
 /-- **`TransitionState::new` returns the state of `Starts`.** -/
 theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
@@ -844,9 +997,9 @@ theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
     (run : scalar.TransitionState.new im mode = ok (.Ok x)) : Starts im mode x := by
   unfold scalar.TransitionState.new at run
   obtain ⟨s, start, run⟩ := bound run
-  obtain ⟨im', mode', node, _, _, empty, unused⟩ := blank start
-  obtain ⟨_, _, run⟩ := bound run
-  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨im', mode', node, _, _, empty, noSpray, unused, unordered⟩ := blank start
+  obtain ⟨seeds, seed, run⟩ := bound run
+  obtain ⟨_, wrap, run⟩ := bound run
   obtain ⟨c, branch, run⟩ := bound run
   rcases carried branch with ⟨ledger, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
   swap; · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
@@ -862,11 +1015,11 @@ theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
   obtain ⟨c, branch, run⟩ := bound run
   rcases carried branch with ⟨⟨⟩, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
   swap; · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨flag, ask, run⟩ := bound run
   obtain ⟨hostTable, cloneHosts, run⟩ := bound run
   obtain ⟨store, index, run⟩ := bound run
   obtain ⟨switchTable, cloneSwitches, run⟩ := bound run
-  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨sprays, choose, run⟩ := bound run
   obtain ⟨⟨r, y⟩, derive, run⟩ := bound run
   obtain ⟨c, branch, run⟩ := bound run
   rcases carried branch with ⟨⟨⟩, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
@@ -878,8 +1031,9 @@ theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
   have three := switches_loop _ rfl two switches
   simp only [List.nil_append, UScalar.ofNatCore_val_eq, List.drop_zero, alloc.vec.Vec.deref,
     Slice.from_val] at two three
-  obtain ⟨kept, count⟩ := tables index
-  obtain ⟨_, _, rfl⟩ := derived derive
+  obtain ⟨kept, count, built, form⟩ := tables index
+  have copies : List.Forall₂ HostCopy im.host_states.val hostTable.val := copied_vec (fun _ _ => host_copy) cloneHosts
+  obtain ⟨_, _, rfl, tables⟩ := derived derive
   exact
     { image := im', mode := mode', store := three.inv, table := three.view
       distinct := three.distinct, resident := three.resident
@@ -888,7 +1042,29 @@ theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
       whole := node
       hosts := kept ▸ copied_vec (fun _ _ => host_copy) cloneHosts
       indexed := count.trans (congrArg List.length kept).symm
-      switches := copied_vec (fun _ _ => switch_copy) cloneSwitches }
+      form := fun without => form (swiftless_copy copies without)
+      switches := copied_vec (fun _ _ => switch_copy) cloneSwitches
+      flagged := by
+        have is := flag_loop _ rfl ask
+        simpa [alloc.vec.Vec.deref, Slice.from_val] using is
+      ledger := by
+        cases seeds with
+        | Ok l => cases same wrap; exact seed
+        | Err e =>
+          unfold scalar.seeded at wrap
+          obtain ⟨_, _, wrap⟩ := bound wrap
+          cases same wrap
+      built
+      sprayed := fun few => by
+        unfold Sprayed
+        cases plan : im.spray with
+        | none => rw [plan] at choose; cases same choose; exact noSpray
+        | some plan' =>
+          rw [plan] at choose
+          obtain ⟨runtime, build, choose⟩ := bound choose
+          cases same choose
+          exact ⟨runtime, rfl, for_scalar (few _ plan) build⟩
+      derived := tables unordered }
 
 /-! ## One CPU LP -/
 
@@ -959,7 +1135,7 @@ theorem new_local_starts {T : Type} {src : TcpProof.Bank.Next T Packet} {it : T}
   have slotted : slot.val = node.state_slot.val := by
     cases same place; exact StoreProof.cast_u32 node.state_slot
   obtain ⟨s, start, run⟩ := bound run
-  obtain ⟨im', mode', owner, noHosts, noSwitches, empty, unused⟩ := blank start
+  obtain ⟨im', mode', owner, noHosts, noSwitches, empty, _, unused, _⟩ := blank start
   cases role : node.kind with
   | Host =>
     simp only [role] at run
@@ -996,7 +1172,7 @@ theorem new_local_starts {T : Type} {src : TcpProof.Bank.Next T Packet} {it : T}
     have two := hosts_loop _ rfl one sends
     simp only [List.nil_append, UScalar.ofNatCore_val_eq, List.drop_zero,
       lone_host (vec_at read) step cut] at two
-    obtain ⟨_, _, rfl⟩ := derived derive
+    obtain ⟨_, _, rfl, _⟩ := derived derive
     unfold scalar.HostStore.local at build
     obtain ⟨index, _, build⟩ := bound build
     obtain ⟨swift, _, build⟩ := bound build
@@ -1045,7 +1221,7 @@ theorem new_local_starts {T : Type} {src : TcpProof.Bank.Next T Packet} {it : T}
     simp only [List.nil_append, UScalar.ofNatCore_val_eq, List.drop_zero, alloc.vec.Vec.deref,
       alloc.slice.Slice.into_vec, Array.to_slice, Slice.from_val, alloc.vec.Vec.val, Array.make_val,
       copied.sends] at two
-    obtain ⟨_, _, rfl⟩ := derived derive
+    obtain ⟨_, _, rfl, _⟩ := derived derive
     refine ⟨owner, ?_⟩
     rw [role]
     exact ⟨h, here, noHosts,

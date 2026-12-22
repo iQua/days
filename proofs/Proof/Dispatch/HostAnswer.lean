@@ -17,7 +17,7 @@ variable {sentBits : SentBits} {x y : Rust} {R N : Row Kept} {seq : U64}
 
 /-- **From `Seats` to D1g's interface**, for the body `Answers`. The proof follows
     `Seats.shown`. New here are an echo, which may carry the event's bit, and the
-    released timer `req`. `timed` comes from the run (`InRun.released`). No packet of the call arrives here later. -/
+    released timer `req`. `timed` comes from the run (`InRun.released`). No row is the arrival of a new packet at its source: a later packet comes with a timer. -/
 theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Role Kept)}
     {good : SwitchArm.Kept → Prop} {marks : Mark} {course : Course} {reached : Reached Kept}
     {h : model.TransitionHandler} {a : Raw} {children blank : Children} {last : U64} {rows : List Recorded}
@@ -35,7 +35,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     (live : IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) before.pending)
     (mem : (⟨id, .host, place⟩ : NodeDescriptor) ∈ image.nodes) (owner : id = a.target.val)
     (role : handler h = (.host, kind a.kind)) (event : EventMarkValid image (wire a (marks a)))
-    (remote : a.kind = .RemoteArrival) (stays : plan.join.stays = false) (soon : plan.join.later = [])
+    (remote : a.kind = .RemoteArrival) (stays : plan.join.stays = false) (soon : ∀ r ∈ rows, r.event.kind ≠ .PacketArrival)
     (order : plan.join.queue.Perm (R.queue ++ plan.join.own a ++ plan.join.fresh))
     (grows : R.rest.payloads ≤ N.rest.payloads) (new : (plan.join.fresh ++ plan.join.later).Nodup)
     (counted : ∀ p ∈ plan.join.fresh ++ plan.join.later, p % image.nodes.length = id ∧
@@ -44,16 +44,17 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
       (image.packetIdentity a.payload.val).kind = .data ∧ (image.packetIdentity p).kind = .feedback ∧
       (image.packetIdentity p).flow = (image.packetIdentity a.payload.val).flow)
     (brought : rows.filterMap plan.join.brings = plan.join.later)
-    (own : ∀ r ∈ rows, plan.join.Own image a r)
+    (own : ∀ r ∈ rows, plan.join.Here image a r)
     (again : ∀ r ∈ rows, ∀ r' ∈ rows, Books image r.wire → Books image r'.wire →
       r.event.payload.val = a.payload.val → r'.event.payload.val = a.payload.val → r = r')
     (starts : ∀ p ∈ plan.join.fresh ++ plan.join.later, id ∈ course p)
     (booked : Booked image (counters payloads) before)
+    (carried : ∀ b ∈ before.pending, Books image b → ∃ u, content x b.payload = some u ∧ ForLater u)
     (empty : blank.val = []) (batch : Batch a seq blank rows last children)
     (wires : rows.map Recorded.wire = emits a seq.val plan.ops)
     (does : replies .host (before.localState ⟨id, .host, place⟩) a plan timer)
     (request : Request req (wire a (marks a)) timer)
-    (timed : ∀ {seq rows req r}, r.supersededTimer = timer → Answers image replies h ⟨id, .host, place⟩ a (marks a)
+    (timed : ∀ {seq rows req r}, r.supersededTimer = timer → Replied image replies h ⟨id, .host, place⟩ a (marks a)
       (before.localState ⟨id, .host, place⟩) seq rows req r → TimerUpdateValid image ⟨id, .host, place⟩
         (project marks a) (before.localState ⟨id, .host, place⟩) r before.pending)
     (wake : N.wake = plan.wake) (rest : N.rest = plan.rest)
@@ -61,10 +62,15 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     (timers : y.superseded_timers.val = x.superseded_timers.val ++ req.toList)
     (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : KeepsPaths x y)
     (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
-    (ledger : y.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val))
+    (form : tabled y.hosts = tabled x.hosts)
+    (segments : Segments net y.tcp_sent_segments)
     (shows : ∀ p, p ∉ plan.join.fresh ++ plan.join.later → content y p = content x p ∨ p ∈ R.queue ∨
-      Arrives (wire a (marks a)) ∧ a.payload.val = p ∨ Unused image before p)
+      Arrives (wire a (marks a)) ∧ a.payload.val = p ∨ ¬Below image (counters payloads) before p ∨
+      (plan.join.stays = true ∨ Books image (wire a false) ∧
+        ∀ r ∈ rows, r.event.kind = .RemoteArrival ∨ Books image r.wire → r.event.payload.val ≠ p) ∧ a.payload.val = p)
     (fit : ∀ p ∈ plan.join.fresh ++ plan.join.later, ∀ e, packets y p = some e → fits (factsOf e.descriptor))
+    (laters : ∀ r ∈ rows, r.event.kind = .PacingTimer → r.event.payload.val ∈ plan.join.later →
+      ∀ e, packets y r.event.payload.val = some e → e.descriptor.kind = .Data ∨ e.descriptor.kind = .StageNotify)
     (queued' : ∀ p ∈ plan.join.own a ++ plan.join.fresh,
       (∃ e, packets y p = some e ∧ (factsOf e.descriptor).travels) ∧ chosenPath SPRAY y p ≠ none)
     (records : ∀ m ∈ image.nodes, ∀ p, HostArm.held y m p = HostArm.held x m p ∨
@@ -114,17 +120,23 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     change kind _ = kind row.event.kind at two
     rw [← one, two]
   have settled := E.settles (SPRAY := SPRAY) (net := net) (fits := fits) (r := result) (course := course)
-    (rows := rows) (image := image) apart real filled owned ids distinct wf.1 read sound on issued booked mem owner
+    (rows := rows) (image := image) apart real filled owned ids distinct wf.1 read sound on issued booked carried mem owner
     live.1 event (by simp [remote]) (by simp [stays]) (by simp [stays]) order grows new counted
-    (fun p there => ⟨(echo p there).1, remote, (echo p there).2⟩) brought own again phases starts (by simp [stays]) after
-    wires.symm still paths renewed flag ledger shows fit queued' records
+    (fun p there => ⟨(echo p there).1, remote, (echo p there).2⟩) brought (fun r there => .inl (own r there)) again phases
+    (fun r inside is => by
+      obtain ⟨_, _, k | ⟨k, _⟩ | k | ⟨_, later⟩⟩ := own r inside
+      · rw [is] at k; cases k
+      · rw [is] at k; cases k
+      · rw [is] at k; cases k
+      · exact absurd is (soon r inside)) starts (by simp [stays]) (.none own) after
+    wires.symm still paths renewed flag form segments shows fit laters queued' records
   have start : seq.val = cursorAt (hostStorage sentBits) image x id := by
     refine Eq.trans ?_ (cursorAt_declared (S := hostStorage sentBits) ids range mem).symm
     have at3 := E.old
     rw [List.getElem?_eq_getElem (range _ mem)] at at3
     rw [Option.some.inj at3, E.start]
   have first : seq.val = before.nextOriginSeq id := start.trans (congrFun sync.cursor id)
-  have body : Answers image replies h mid a (marks a) (before.localState mid) seq rows req result :=
+  have replied : Replied image replies h mid a (marks a) (before.localState mid) seq rows req result :=
     ⟨(before.localState mid).privateState, R.queue, R.busy, (before.localState mid).marked, _, _, plan, timer,
       { member := mem, owner := owner, host := rfl, branch := role, remote := remote
         request := request, event := event, read := by rw [here]; rfl
@@ -133,6 +145,8 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
           rw [here] at this; exact this
         valid := sound.marks mid mem, does := does, joins := settled.joins
         sent := ⟨last, children, batch⟩, wires := wires, result := rfl }⟩
+  have body : Answers image replies h mid a (marks a) (before.localState mid) seq rows req result :=
+    ⟨replied, (timed rfl replied).1⟩
   have later : ∀ row ∈ rows, a.key.time_ns.val ≤ row.event.key.time_ns.val ∧
       row.event.key.origin_node.val = id ∧ seq.val ≤ row.event.key.origin_seq.val := by
     intro row inside
@@ -149,7 +163,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     · exact quiet _ (by simp [k]) (by simp [k]) (by simp [k])
     · exact quiet _ (by simp [k]) (by simp [k]) (by simp [k])
     · exact quiet _ (by simp [k]) (by simp [k]) (by simp [k])
-    · rw [soon] at brings; cases brings
+    · exact absurd k (soon row inside)
   refine ⟨seq, rows, req, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_⟩⟩
   · rw [held]
     exact timers
@@ -164,7 +178,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
           have idle : x.superseded_timers.val = [] := sync.valid.1
           rw [idle, List.nil_append])) settled.stores settled.moves⟩
     · intro r inside; exact fine r (E.switches ▸ inside)
-    · exact sound.step wf.1 ids mem live.1 owner (body.effects before (timed rfl body)).wire settled.keeps
+    · exact sound.step wf.1 ids mem live.1 owner (body.effects before (timed rfl replied)).wire settled.keeps
     · refine ticking.step wf.1 mem live.1 (least_first live) ⟨trivial, trivial, fun c inside => ?_⟩
       rw [show result.children = rows.map Recorded.wire from wires.symm] at inside
       obtain ⟨row, there, rfl⟩ := List.mem_map.mp inside

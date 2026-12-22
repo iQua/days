@@ -52,7 +52,7 @@ def blocked (g : Gen) (packets bytes : U64) : Gen :=
 theorem initial_send (node : Node) (now : U64) (p : Packet) (h : Header) (g : Gen)
     (s : Sender) (sourced : U64) (kind : g.kind = .Tcp s) (v : Valid s)
     (reserved : reservation g s p h now) (emitted : g.bytes_emitted = s.next_sequence)
-    (endPos : s.next_sequence.val + p.size_bytes.val ≤ s.total_bytes.val)
+    (whole : p.size_bytes.val = min s.mss_bytes.val (s.total_bytes.val - s.next_sequence.val))
     (count : g.packets_emitted.val < word) (source : sourced.val < word) :
     ∃ a b n f, scalar.tcp.initial node now p h g sourced =
       ok (.Ok (), stored (blocked g a n) (advance s n f p.id), b) ∧
@@ -60,6 +60,9 @@ theorem initial_send (node : Node) (now : U64) (p : Packet) (h : Header) (g : Ge
       n.val = s.next_sequence.val + p.size_bytes.val ∧
       f.val = s.bytes_in_flight.val + p.size_bytes.val ∧ Valid (advance s n f p.id) := by
   obtain ⟨hs, hp, ht, hn, hm, hr⟩ := reserved
+  have endPos : s.next_sequence.val + p.size_bytes.val ≤ s.total_bytes.val := by
+    have := v.sent
+    omega
   have sched := (is_scheduled g.next_emission).mp hs
   have id : g.next_emission.payload = p.id := UScalar.eq_of_val_eq hp.symm
   have dep : g.next_emission.departure_time_ns = now := UScalar.eq_of_val_eq ht.symm
@@ -71,7 +74,7 @@ theorem initial_send (node : Node) (now : U64) (p : Packet) (h : Header) (g : Ge
   refine ⟨a, b, n, f, ?_, av, bv, nv, fv, advanced_valid v _ _ _ _ endPos nv fv⟩
   simp only [scalar.tcp.initial, kind, SourceProof.ne_status, SourceProof.ne_payload, sched, id,
     dep, seq, sent, hr, emitted, ne_eq, not_true_eq_false, decide_false, bne_self_eq_false,
-    Bool.false_eq_true, ↓reduceIte, pk, up, fly, store, src, bind_ok,
+    Bool.false_eq_true, ↓reduceIte, SourceProof.next_packet_checks, whole, pk, up, fly, store, src, bind_ok,
     core.result.Result.Insts.CoreOpsTry.branch, advance, blocked]
 
 theorem initial_mismatch (node : Node) (now : U64) (p : Packet) (h : Header)

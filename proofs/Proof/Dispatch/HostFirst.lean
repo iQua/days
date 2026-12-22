@@ -1,17 +1,17 @@
 import Proof.Dispatch.HostInjected
+import Proof.Dispatch.TcpInside
 
 /-! # A TCP sender's first segment, in rows
 
 `first_left` proves `Left` for `host_tcp_initial_send`: the arriving segment waits,
 the sender fills its window, the ledger records every segment, and the timer and
-the wake go out. All of it follows from the success of the call and a store with
-room. -/
+the wake go out. All of it follows from the success of the call. -/
 
 namespace DispatchProof.HostArm
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm
-open SourceTick hiding Children Sent
+open SourceTick hiding Children
 open TcpTimeout (sends)
 
 /-- `tcp::initial` on the host's own sender. -/
@@ -60,8 +60,6 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     {h : image.HostState} (hostAt : t.states.val[node.state_slot.val]? = some h)
     (away : a.payload ∉ h.queue.contents) (older : Older x a h)
     {e : StoreSpec.Entry image.PacketDescriptor} (stored : packets x a.payload.val = some e)
-    (room : ∀ b, Sources (hostOf (fun _ _ _ => false) x node.state_slot.val h) a e.descriptor b →
-      TcpSend.size x + b.fresh.length ≤ 2 ^ 30)
     (indexed : ∀ {q g}, SourceTick.Finds t node.state_slot.val e.descriptor.flow q → h.generators.val[q.val]? = some g →
       g.flow = e.descriptor.flow)
     {position : Usize} {header : image.TcpDataHeader}
@@ -162,6 +160,24 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
   obtain ⟨asideS, sortedS⟩ := TcpLedger.seeded sorted seed
   obtain ⟨asideR, sortedR⟩ := TcpLedger.recorded_attempts (ps := plan.packets.deref) (flow := e.descriptor.flow) sortedS
     (fun p mem => (fromFlow p (by simpa [alloc.vec.Vec.deref] using mem)).1) noted
+  have logs : (∀ header, e.descriptor.kind = .TcpData header → ∀ g ∈ h.generators.val, g.flow = e.descriptor.flow →
+        ∀ t, g.kind = .Tcp t → 1 ≤ e.descriptor.size_bytes.val) →
+      (∀ g ∈ h.generators.val, Counted h.roce_selective g) →
+      TcpLedger.Logs h x.tcp_sent_segments sent plan.packets.val := by
+    intro full counted within
+    have mem := List.mem_of_getElem? generatorAt
+    obtain ⟨t0, kind0, starts, size⟩ := TcpCounts.started initial
+    have within0 := ((TcpCounts.counted_tcp kind0).mp (counted g mem)).1.within
+    obtain ⟨counted1, fixed1⟩ := TcpCounts.initial (counted g mem) initial
+    obtain ⟨t1, kind1, total1⟩ := TcpCounts.same_total fixed1 kind0
+    have fresh := TcpCounts.planned (retry := none) kind1 ((TcpCounts.counted_tcp kind1).mp counted1).1.within
+      (fun _ _ is => by cases is) step
+    rw [total1] at fresh
+    exact .inr ⟨_, g, t0, generatorAt, kind0, flowG ▸ asideS.trans asideR, sortedR,
+      TcpLedger.recorded_within (TcpLedger.seeded_within (within _ g t0 generatorAt kind0)
+        ⟨full header kind g mem flowG t0 kind0, header, kind, by rw [starts]; omega⟩ seed) (fun p mem => fresh p (by simpa [alloc.vec.Vec.deref] using mem)) noted,
+      fun p mem => ⟨(fromFlow p mem).1.trans flowG.symm, fresh p mem, fun idle => by
+        rw [TcpCounts.scheduled initial] at idle; cases idle⟩⟩
   -- The source's part, for any wake that names the head of the queue.
   let L := line a.key.time_ns (h.queue.contents.map (·.val), (h.queue.contents.map (·.val)).map (seesIn (packets x)))
     (e.descriptor :: plan.packets.val)
@@ -194,22 +210,18 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
           exact ⟨some p.id, congrArg some eq⟩
     · exact ⟨none, rfl⟩
   obtain ⟨ready0, head0⟩ := some'
-  have small : TcpSend.size x + plan.packets.val.length ≤ 2 ^ 30 := room _ (source _ ready0 head0)
   -- The segments join, and the timer and the wake go out.
   let z : Rust := { x with
     packets := ps, hosts := .Table { t with states := states3 }, tcp_sent_segments := sent, summary := summary
     observed_packets := observed, departures := departures, mechanism_transitions := mechanism }
-  have sizeZ : TcpSend.size z + plan.packets.val.length ≤ 2 ^ 30 := by
-    change StoreProof.storeSize ps + _ ≤ _
-    rw [show StoreProof.storeSize ps = StoreProof.storeSize x.packets from count']; exact small
   obtain ⟨q, ready, pending, seq, rows, moved, invY, table', _, distinct, absent, wake, batch, wires, all⟩ :=
-    TcpSend.installs (x := z) (t := { t with states := states3 }) whole rfl at3 owner inv' sizeZ install
+    TcpSend.installs (x := z) (t := { t with states := states3 }) whole rfl at3 owner inv' install
   have absentX : ∀ p ∈ plan.packets.val, packets x p.id.val = none ∧ p.id.val ≠ a.payload.val := by
     intro p mem
     have gone : packets { x with packets := ps } p.id.val = none := absent p mem
     have ne : p.id.val ≠ a.payload.val := by intro eq; rw [eq, here] at gone; cases gone
     exact ⟨(others _ ne).symm.trans gone, ne⟩
-  obtain ⟨s', h', tableY, atY, order⟩ := installs_line (x := z) (t := { t with states := states3 }) whole rfl at3 inv' sizeZ
+  obtain ⟨s', h', tableY, atY, order⟩ := installs_line (x := z) (t := { t with states := states3 }) whole rfl at3 inv'
     (fun r mem p inside eq => by
       have mem : r ∈ q1.contents := mem
       rw [order1] at mem
@@ -301,7 +313,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
       generators := gens3, next_payload_seq := cursor, sourced_packets := v2, queue := q
       tx_ready_pending := pending, next_origin_seq := seq }, ⟨{ erase h with generators := gens3, next_payload_seq := cursor, sourced_packets := v2 },
       sent.entries.filter fun s => sends h s.1, plan.packets.val, [], TcpSend.issues a plan.timer ready⟩,
-    { other := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, flag := rfl, sorted := fun _ => sortedR
+    { other := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, flag := rfl, logs := logs
       rows := ⟨states', rfl, ?_⟩
       old := hostAt, erased := rfl, flows := flows, ledger := rfl, aside := .inr ⟨on, asideS.trans asideR⟩
       sources := fun sb => source sb ready head.1

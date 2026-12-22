@@ -16,7 +16,7 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm ServiceProof
 open HostArm (linkOf flowOf Paths)
 open PfcControl PfcControl.Switch PfcControl.Switch.Storage
-open ControlFrame (result nodes pfcPacket pfcFrame frameOf arrivalOf)
+open ControlFrame (result nodes pfcPacket pfcFrame sentOver frameOf arrivalOf)
 
 /-! ## Lists -/
 
@@ -286,14 +286,20 @@ theorem settle_keeps {p p' : image.PfcQueueState} {parent : event.Event} {packet
 
 variable {image : SimulationImage (family (Role H))} {net : RustTime.image.SimulationImage}
 
+/-- **The channel `index` leads to the LP that sends on link `controlled`**: the image
+    declares it for the control frames of LP `source`. -/
+def Reaches (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (source : Nat)
+    (index : U32) (controlled : event.LinkId) : Prop :=
+  ∃ c l, net.channels.val[index.val]? = some c ∧ linkOf net controlled = some l ∧
+    l.source = c.target ∧ c.source.val = source ∧ c.target.val ≠ source ∧
+    (∃ peer ∈ image.nodes, c.target.val = peer.id) ∧ c.event_kind = .RemoteArrival ∧
+    { TimeProof.serviceChannel c with lane := .pfc controlled.val } ∈ image.channels
+
 /-- **The channel of a monitor**, at the port whose link starts at `source`: the
     declared lane to the LP that sends on the monitored link. -/
 def Claimed (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (source : Nat)
     (m : RustTime.image.PfcIngressState) : Prop :=
-  ∃ c l, net.channels.val[m.control_channel_index.val]? = some c ∧ linkOf net m.controlled_link = some l ∧
-    l.source = c.target ∧ c.source.val = source ∧ c.target.val ≠ source ∧
-    (∃ peer ∈ image.nodes, c.target.val = peer.id) ∧ c.event_kind = .RemoteArrival ∧
-    { TimeProof.serviceChannel c with lane := .pfc m.controlled_link.val } ∈ image.channels
+  Reaches image net source m.control_channel_index m.controlled_link
 
 /-- Every monitor of a PFC port has its channel. -/
 def Monitored (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) :
@@ -301,8 +307,8 @@ def Monitored (image : SimulationImage (family (Role H))) (net : RustTime.image.
   ∀ q p egress l, kept.queues = [q] → pfcOf q.pfc = some p → q.egress_link = some egress →
     linkOf net egress = some l → ∀ m ∈ p.ingresses.val, Claimed image net l.source.val m
 
-/-- **What the image says of all control frames.** A pause or resume frame ends at
-    the LP that sends on the controlled link. -/
+/-- **What the image says of all control frames.** A pause frame, a resume frame and a
+    credit frame end at the LP that sends on the controlled link. -/
 structure Controls (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage)
     (course : Course) (fits : SwitchArm.Facts → Prop) : Prop where
   count : net.nodes.val.length = image.nodes.length
@@ -320,6 +326,49 @@ theorem nodes_val {count : U64} (run : nodes net = some count) : count.val = net
   cases same run
   exact (slot_back _).trans (by simp)
 
+/-- **A control frame over such a channel is allowed.** -/
+theorem sent_allowed {course : Course} {fits : SwitchArm.Facts → Prop} (controls : Controls image net course fits)
+    {n : NodeDescriptor} {a : Raw} {seq : U64} {index : U32} {controlled : event.LinkId} {f : Recorded}
+    {d : RustTime.image.PacketDescriptor} {h : PfcHeader} (mem : n ∈ image.nodes) (owner : n.id = a.target.val)
+    (reach : Reaches image net n.id index controlled) (bit : d.ecn_marked = false) (size : d.size_bytes = 64#u64)
+    (kind : HostArm.kindOf d.kind = .pfc h) (link : h.controlledLink = controlled.val) (named : f.event.payload = d.id)
+    (made : sentOver net index a seq = some f) : Allowed image course fits n a seq f d := by
+  obtain ⟨c, l, at', monitored, ends, source, away, peer, kind', declared⟩ := reach
+  unfold sentOver at made
+  rw [at'] at made
+  obtain ⟨_, one, made⟩ := Option.bind_eq_some_iff.mp made
+  cases one
+  obtain ⟨count, counted, made⟩ := Option.bind_eq_some_iff.mp made
+  obtain ⟨id, issue, made⟩ := Option.bind_eq_some_iff.mp made
+  obtain ⟨due, add, made⟩ := Option.bind_eq_some_iff.mp made
+  obtain rfl := Option.some.inj made
+  have named : id = d.id := named
+  have issue := of_result (Option.join_eq_some_iff.mp issue)
+  have value := DispatchProof.made issue
+  rw [nodes_val counted, controls.count, ← owner] at value
+  have small := controls.small n mem
+  have edge : SwitchArm.edgeOf d = none := by
+    revert kind
+    unfold SwitchArm.edgeOf
+    cases d.kind <;> simp [HostArm.kindOf]
+  refine { kind := rfl, packet := named, plain := rfl, bit := bit, id := ?_
+           fits := by unfold SwitchArm.factsOf; rw [size, kind, edge]; exact controls.fits _ _
+           lane := (by rw [kind]; simp [PacketKind.deliveryLane])
+           away := away, peer := peer, onward := fun known => ?_ }
+  · rw [← named, value]; exact ⟨idOf_mod small, idOf_div small⟩
+  · rw [kind] at known
+    refine ⟨?_, _, declared, ⟨source, rfl, ?_, ?_⟩, ?_⟩
+    · change c.target.val ∈ _
+      rw [← ends]
+      exact controls.course (h := h) (by rw [known]) link.symm monitored
+    · simp only [TimeProof.serviceChannel, kind']; rfl
+    · change some (DeliveryLane.pfc controlled.val) = (image.packetIdentity id.val).kind.deliveryLane
+      rw [named, known, ← link]; rfl
+    · change due.val = a.key.time_ns.val + c.min_delay_ns.val
+      have := U64.checked_add_bv_spec a.key.time_ns c.min_delay_ns
+      rw [add] at this
+      exact this.2.1
+
 /-- **A frame of one of the monitors is allowed.** -/
 theorem frame_allowed {course : Course} {fits : SwitchArm.Facts → Prop} (controls : Controls image net course fits)
     {n : NodeDescriptor} {a : Raw} {seq : U64} {plan : Option scalar.PfcFramePlan} {f : Recorded}
@@ -330,38 +379,10 @@ theorem frame_allowed {course : Course} {fits : SwitchArm.Facts → Prop} (contr
   obtain ⟨p, rfl, sent⟩ := Option.bind_eq_some_iff.mp sent
   obtain ⟨f', made, eq⟩ := Option.map_eq_some_iff.mp sent
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq
-  obtain ⟨m, ⟨c, l, at', monitored, ends, source, away, peer, kind', declared⟩, index, link⟩ := claimed p rfl
-  unfold pfcFrame at made
-  rw [index, at'] at made
-  obtain ⟨_, one, made⟩ := Option.bind_eq_some_iff.mp made
-  cases one
-  obtain ⟨count, counted, made⟩ := Option.bind_eq_some_iff.mp made
-  obtain ⟨id, issue, made⟩ := Option.bind_eq_some_iff.mp made
-  obtain ⟨due, add, made⟩ := Option.bind_eq_some_iff.mp made
-  obtain rfl := Option.some.inj made
-  have issue := of_result (Option.join_eq_some_iff.mp issue)
-  have value := DispatchProof.made issue
-  rw [nodes_val counted, controls.count, ← owner] at value
-  have small := controls.small n mem
-  refine { kind := rfl, packet := rfl, plain := rfl, bit := rfl, id := ?_, fits := controls.fits _ _
-           lane := (by simp [pfcPacket, HostArm.kindOf, PacketKind.deliveryLane])
-           away := away, peer := peer, onward := fun known => ?_ }
-  · change id.val % _ = _ ∧ id.val / _ = _
-    rw [value]; exact ⟨idOf_mod small, idOf_div small⟩
-  · have known : image.packetIdentity id.val = ⟨id.val, p.flow.val, (64#u64).val,
-      .pfc ⟨p.header.controlled_link.val, p.header.priority.val, p.header.pause⟩⟩ := known
-    refine ⟨?_, _, declared, ⟨source, rfl, ?_, ?_⟩, ?_⟩
-    · change c.target.val ∈ _
-      rw [← ends]
-      exact controls.course (h := ⟨p.header.controlled_link.val, p.header.priority.val, p.header.pause⟩)
-        (by change (image.packetIdentity id.val).kind = _; rw [known]) (by rw [link]) monitored
-    · simp only [TimeProof.serviceChannel, kind']; rfl
-    · change some (DeliveryLane.pfc m.controlled_link.val) = (image.packetIdentity id.val).kind.deliveryLane
-      rw [known, ← link]; rfl
-    · change due.val = a.key.time_ns.val + c.min_delay_ns.val
-      have := U64.checked_add_bv_spec a.key.time_ns c.min_delay_ns
-      rw [add] at this
-      exact this.2.1
+  obtain ⟨m, reach, index, link⟩ := claimed p rfl
+  rw [pfcFrame, index] at made
+  exact sent_allowed controls (h := ⟨p.header.controlled_link.val, p.header.priority.val, p.header.pause⟩) mem owner
+    reach rfl rfl rfl (by rw [link]) rfl made
 
 /-- The queue of a PFC port after a start. -/
 theorem draining_eq (via : Paths) (kept : Kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
@@ -469,10 +490,18 @@ theorem Starts.by {test : Kept → Bool} {yes no : Policy} {good goodY goodN : K
     cases is : test kept with
     | true => rw [(Policy.by_yes is).2.1]; exact left.clock (toY fine is)
     | false => rw [(Policy.by_no is).2.1]; exact right.clock (toN fine is)
-  lines {kept _ _ _ _ _ _} fine := by
+  order {kept _ _ _} fine := by
     cases is : test kept with
-    | true => rw [(Policy.by_yes is).2.1, (Policy.by_yes is).1]; exact left.lines (toY fine is)
-    | false => rw [(Policy.by_no is).2.1, (Policy.by_no is).1]; exact right.lines (toN fine is)
+    | true => rw [(Policy.by_yes is).2.1]; exact left.order (toY fine is)
+    | false => rw [(Policy.by_no is).2.1]; exact right.order (toN fine is)
+  wires {kept _ _ _} fine := by
+    cases is : test kept with
+    | true => rw [(Policy.by_yes is).2.1]; exact left.wires (toY fine is)
+    | false => rw [(Policy.by_no is).2.1]; exact right.wires (toN fine is)
+  classes {kept _ _ _ _ _ _} fine := by
+    cases is : test kept with
+    | true => rw [(Policy.by_yes is).2.1, (Policy.by_yes is).1]; exact left.classes (toY fine is)
+    | false => rw [(Policy.by_no is).2.1, (Policy.by_no is).1]; exact right.classes (toN fine is)
 
 theorem Frames.by {course : Course} {fits : SwitchArm.Facts → Prop} {test : Kept → Bool} {yes no : Policy}
     {good goodY goodN : Kept → Prop} (left : Frames image net course fits yes goodY)
@@ -489,6 +518,16 @@ theorem Frames.by {course : Course} {fits : SwitchArm.Facts → Prop} {test : Ke
 /-- A PFC port without credits that serves its head. -/
 def Opens (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) : Prop :=
   (∀ q, kept.queues = [q] → (∃ p, q.pfc = some (.Pfc p)) ∧ servesHead q = true) ∧ Monitored image net kept
+
+/-- Link control keeps the link and stays at the port. -/
+theorem draining_wires (via : Paths) (kept : Kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
+    HostArm.wiresOf (draining via kept seen i parent).queues = HostArm.wiresOf kept.queues := by
+  rcases draining_eq via kept seen i parent with ⟨_, eq⟩ |
+    ⟨q, p, d, s, egress, lane, incoming, u, p', one, which, _, _, _, _, _, eq⟩ <;> rw [eq]
+  · rfl
+  · rw [one]
+    rcases h : q.pfc with _ | (_ | _ | _ | _ | _) <;> simp only [h, pfcOf] at which <;>
+      first | (simp only [HostArm.wiresOf, List.map_cons, List.map_nil, h]; rfl) | cases which
 
 theorem openHeads_starts (via : Paths) : Starts (openHeads via) (Opens image net) where
   keeps {kept seen i parent} good := by
@@ -508,18 +547,26 @@ theorem openHeads_starts (via : Paths) : Starts (openHeads via) (Opens image net
       rw [show (openHeads via).start kept seen i parent = _ from eq]
     · rfl
     · simp only [wfqOf, one]
-  lines {kept queue seen i parent cursor later} good lines unique named picks short spent := by
+  order {kept seen i parent} _ := by
+    refine .of ?_
+    rcases draining_eq via kept seen i parent with ⟨_, eq⟩ |
+      ⟨q, p, d, s, egress, lane, incoming, u, p', one, _, _, _, _, _, _, eq⟩ <;>
+      rw [show (openHeads via).start kept seen i parent = _ from eq]
+    · rfl
+    · rw [one]; rfl
+  wires _ := draining_wires ..
+  classes {kept queue seen i parent cursor later} good lines unique named picks short spent := by
     intro q0 p0 one0 which0
     rcases draining_eq via kept seen i parent with ⟨_, eq⟩ |
       ⟨q, p, d, s, egress, lane, incoming, u, p', one, which, here, _, class', _, _, eq⟩
     · rw [show (openHeads via).start kept seen i parent = _ from eq] at one0 ⊢
       refine ⟨fun d mem => ?_, fun _ no => by cases no⟩
       obtain ⟨_, _, rest⟩ := descriptors_named named
-      exact (lines q0 p0 one0 which0).flows d (List.mem_of_mem_eraseIdx (rest i ▸ mem))
+      exact (lines.classes q0 p0 one0 which0).flows d (List.mem_of_mem_eraseIdx (rest i ▸ mem))
     · rw [show (openHeads via).start kept seen i parent = _ from eq]
       have picks : (firstOpen kept.net p.paused_by_controller seen).map queue.idxOf = some i := by
         simpa only [openHeads, one, which, Option.bind_some] using picks
-      refine lined_start (lines q p one which) unique named picks short spent fun d' is => ?_
+      refine lined_start (lines.classes q p one which) unique named picks short spent fun d' is => ?_
       rw [here] at is
       obtain rfl := Option.some.inj is
       exact lane_class class'
@@ -539,13 +586,13 @@ theorem open_took {SPRAY : Bool} {via : Paths} {x y : Rust} {node : RustTime.ima
       r.queue.Nodup ∧ Named x r.queue)
     (lined : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
       Lines r.rest r.cursor (seenIn x r.queue) ∧ Chosen SPRAY via x r.queue)
-    (roomy : ControlFrame.Roomy x) (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
+    (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
     ∃ R N, Took sentBits SPRAY hosts (openHeads via) x y node parent before out node.state_slot.val R N := by
   refine serve_took real single (fun r here q queues => by
     obtain ⟨⟨p, is⟩, _⟩ := (opens r here).1 _ queues
     rw [← creditOf_unrecorded]
     change creditOf (erase q).pfc = none
-    rw [is]; rfl) ?_ roomy run
+    rw [is]; rfl) ?_ run
   intro port s q served y at' lone home zero egress held run
   have old := home ▸ row_at (sentBits := sentBits) (hosts := hosts) at'
   have queues : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).rest.queues =
@@ -562,7 +609,7 @@ theorem open_took {SPRAY : Bool} {via : Paths} {x y : Rust} {node : RustTime.ima
   obtain ⟨lines, chose⟩ := lined _ old
   have seenEq : seenIn x (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).queue =
       seenOf x q.queue.contents := by rw [queueR]; simp only [seenIn, seenOf, List.map_map]; rfl
-  have lined' := lines _ p queues (by rw [is]; rfl)
+  have lined' := lines.classes _ p queues (by rw [is]; rfl)
   rw [← home, seenEq] at lined'
   unfold scalar.switch.TransitionState.serve at run
   obtain ⟨s0, readS, run⟩ := bound run

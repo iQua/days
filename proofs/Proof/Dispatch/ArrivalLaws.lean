@@ -23,20 +23,20 @@ theorem Model.Answers.lawful {R : NodeKind → Type} {image : SimulationImage (f
     Lawful image choice (Answers image replies) where
   determinate := Answers.determinate (replies := replies) once
   keys := by
-    rintro h n a mark input seq rows req r ⟨_, _, _, _, _, _, _, _, call⟩
+    rintro h n a mark input seq rows req r ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩
     rw [call.result]
     simp [ObservationRecordsUseEventKey, answered, queued]
   channels := by
-    rintro h n a mark input seq rows req r ⟨_, _, _, _, _, _, plan, _, call⟩ c mem away
+    rintro h n a mark input seq rows req r ⟨⟨_, _, _, _, _, _, plan, _, call⟩, _⟩ c mem away
     rw [call.result] at mem
     replace mem : c ∈ emits a seq.val plan.ops := mem
     rw [← call.wires] at mem
     obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
     refine absurd ?_ away
     change row.event.target.val = n.id
-    rw [(call.joins.children row inside).1, call.owner]
+    rw [((call.joins.children row inside).here (by simp [call.remote])).1, call.owner]
   starts := by
-    rintro h n a mark input seq rows req r ⟨_, _, _, _, _, _, _, _, call⟩
+    rintro h n a mark input seq rows req r ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩
     refine ⟨fun h => absurd (call.remote.symm.trans h) (by simp),
       fun h => absurd (call.remote.symm.trans h) (by simp), fun _ _ => ?_⟩
     rw [call.result, call.read]; rfl
@@ -101,9 +101,9 @@ theorem once {sent : Sent}
   exact ⟨rfl, rfl⟩
 
 /-- **The state and the event fix the step of plain data.** -/
-theorem plain_once {sent : Sent}
-    {k input a plan plan' timer timer'} (one : plainReplies sent k input a plan timer)
-    (two : plainReplies sent k input a plan' timer') : plan = plan' ∧ timer = timer' := by
+theorem plain_once {HPCC : Bool} {sent : Sent}
+    {k input a plan plan' timer timer'} (one : plainReplies HPCC sent k input a plan timer)
+    (two : plainReplies HPCC sent k input a plan' timer') : plan = plan' ∧ timer = timer' := by
   cases k with
   | switch => exact one.elim
   | host =>

@@ -72,7 +72,7 @@ theorem entered_line {look : Look} {packet : image.PacketDescriptor} {time : U64
 theorem lined {node : image.NodeDescriptor} {now : U64} : ∀ (ps : List image.PacketDescriptor) {x y : Rust}
     {t : scalar.HostTables} {h : image.HostState},
     x.local_node = none → x.hosts = .Table t → t.states.val[node.state_slot.val]? = some h →
-    Inv x.packets → size x + ps.length ≤ 2 ^ 30 → Leave node now x ps y →
+    Inv x.packets → Leave node now x ps y →
     (∀ q ∈ h.queue.contents, ∀ p ∈ ps, q.val ≠ p.id.val) →
     ∃ s h', y.hosts = .Table s ∧ s.states.val[node.state_slot.val]? = some h' ∧
       (h'.queue.contents.map (·.val), (h'.queue.contents.map (·.val)).map (seesIn (entries y))) =
@@ -80,17 +80,15 @@ theorem lined {node : image.NodeDescriptor} {now : U64} : ∀ (ps : List image.P
   intro ps
   induction ps with
   | nil =>
-    intro x y t h whole table hostAt inv _ run _
+    intro x y t h whole table hostAt inv run _
     subst run
     exact ⟨t, h, table, hostAt, rfl⟩
   | cons p ps more =>
-    intro x y t h whole table hostAt inv small run apart
-    obtain ⟨_, _, _, _, distinct, _, _⟩ := TcpSend.left (p :: ps) whole table hostAt inv small run
-    rw [List.length_cons] at small
+    intro x y t h whole table hostAt inv run apart
+    obtain ⟨_, _, _, _, distinct, _, _⟩ := TcpSend.left (p :: ps) whole table hostAt inv run
     obtain ⟨z, send, rest⟩ := run
     obtain ⟨v, w, enter, wait, kept⟩ := TcpSend.segment send
-    have more_room := grown inv (by omega) enter
-    obtain ⟨absent, ⟨packets, rfl⟩, inv', after⟩ := SourceTick.entered inv (fun _ => room_of (by omega)) enter
+    obtain ⟨absent, ⟨packets, rfl⟩, inv', after⟩ := SourceTick.entered inv enter
     obtain ⟨h0, q, at0, order, states, moved, set⟩ :=
       enqueued (x := { x with packets := packets }) whole table (reads_of inv') wait
     subst moved
@@ -119,7 +117,7 @@ theorem lined {node : image.NodeDescriptor} {now : U64} : ∀ (ps : List image.P
       more (x := { x with
           packets := packets, hosts := .Table { t with states := states }, summary := summary
           observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
-        whole rfl hostAt' inv' (by change size { x with packets := packets } + _ ≤ _; omega) rest
+        whole rfl hostAt' inv' rest
         (fun r mem s inside eq => by
           have mem : r ∈ q.contents := mem
           rw [order] at mem
@@ -134,7 +132,7 @@ theorem installs_line {x y : Rust} {node : image.NodeDescriptor} {parent : event
     {plan : scalar.TcpSendPlan} {before out : Children} {t : scalar.HostTables} {h : image.HostState}
     (whole : x.local_node = none) (table : x.hosts = .Table t)
     (hostAt : t.states.val[node.state_slot.val]? = some h)
-    (inv : Inv x.packets) (small : size x + plan.packets.val.length ≤ 2 ^ 30)
+    (inv : Inv x.packets)
     (apart : ∀ q ∈ h.queue.contents, ∀ p ∈ plan.packets.val, q.val ≠ p.id.val)
     (run : scalar.host.TransitionState.install_tcp_attempts false x node parent plan before =
       ok (.Ok (), y, out)) :
@@ -143,8 +141,8 @@ theorem installs_line {x y : Rust} {node : image.NodeDescriptor} {parent : event
         line parent.key.time_ns
           (h.queue.contents.map (·.val), (h.queue.contents.map (·.val)).map (seesIn (entries x))) plan.packets.val := by
   obtain ⟨w, leave, last⟩ := TcpSend.installed run
-  obtain ⟨s, h1, table1, at1, eq⟩ := lined _ whole table hostAt inv small leave apart
-  obtain ⟨q, sent, _⟩ := TcpSend.left _ whole table hostAt inv small leave
+  obtain ⟨s, h1, table1, at1, eq⟩ := lined _ whole table hostAt inv leave apart
+  obtain ⟨q, sent, _⟩ := TcpSend.left _ whole table hostAt inv leave
   obtain ⟨h', ready, pending, seq, at', wake, send, states', rfl, set'⟩ := TcpSend.issued (sent.whole.1.trans whole) table1 last
   obtain rfl := Option.some.inj (at'.symm.trans at1)
   refine ⟨{ s with states := states' }, { h' with tx_ready_pending := pending, next_origin_seq := seq }, rfl, ?_, eq⟩
