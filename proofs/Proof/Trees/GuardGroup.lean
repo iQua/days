@@ -13,7 +13,8 @@ chains, rebuilds both trees and compares every edge with the log.
 `group_sound` states what acceptance means. There is a valid profile of the specification such that
 the group's flow IDs are the positions of its sorted edges, every logged row is one of its edges, the
 row waits for exactly the flows of `Edge.waits` within the group, and an edge without a row is a
-reduction that waits for nothing.
+reduction that waits for nothing. `group_iff` adds the converse: such a run is accepted if no earlier
+group used its flows.
 -/
 
 namespace TreeGuard
