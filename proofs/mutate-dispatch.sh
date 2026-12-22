@@ -186,7 +186,7 @@ mutate hpcc-timer executor/src/scalar/host.rs HpccFeedback.hpcc_fed \
         if !settled.completed {' \
   'Tactic `rewrite` failed'
 # The timer that a selective ACK replaces is withdrawn.
-mutate selective-timer executor/src/scalar/host.rs SelectiveArrival.unmarked \
+mutate selective-timer executor/src/scalar/host.rs SelectiveArrival.echo_settled \
   '        self.supersede(node.id, token, outcome.timers.superseded_ns);' \
   '        self.supersede(node.id, token, None);' \
   'Tactic `rewrite` failed'
@@ -268,3 +268,21 @@ mutate dcqcn-next executor/src/scalar/host.rs SourceHost.dcqcn_hosted \
             return Ok(None);
         };
         let next = pacing_tick(node.id, None);' 'Application type mismatch'
+# A stage counts the new bytes of a segment, not its length: a repeated segment has none.
+mutate roce-stage-bytes executor/src/scalar/host.rs RoceData.roce_data_does \
+  '                    advance: arrival.advance,' \
+  '                    advance: packet.size_bytes,' \
+  'Application type mismatch'
+mutate hpcc-stage-bytes executor/src/scalar/host.rs HpccData.hpcc_data_does \
+  '                    advance: step.advance,' \
+  '                    advance: u64::from(header.payload_bytes),' \
+  'Application type mismatch'
+mutate selective-stage-bytes executor/src/scalar/host.rs SelectiveData.selective_data_does \
+  '                    advance: arrival.outcome.frontier_advance,' \
+  '                    advance: packet.size_bytes,' \
+  'Application type mismatch'
+# The round trip of an ended pair has the ACK on its way back, not a second data packet.
+mutate pair-stage-size executor/src/scalar/host.rs StagePair.pair_ended \
+  'unloaded_round_trip_ns(network, ack.flow, data_bytes, ack.size_bytes)' \
+  'unloaded_round_trip_ns(network, ack.flow, data_bytes, data_bytes)' \
+  'Application type mismatch'
