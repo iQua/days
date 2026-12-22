@@ -50,13 +50,48 @@ def Join.brings (j : Join) (r : Recorded) : Option Nat :=
 
 /-- A child that stays at this LP: a wake, a timer, or a later packet of `j`. A timer
     that carries data carries a later packet, or the packet of the event once more. -/
-def Join.Own (j : Join) (image : SimulationImage (family R)) (a : Raw) (r : Recorded) : Prop :=
+def Join.Here (j : Join) (image : SimulationImage (family R)) (a : Raw) (r : Recorded) : Prop :=
   r.event.target = a.target ∧ r.marked = false ∧
     (r.event.kind = .TxReady ∨
       r.event.kind = .PacingTimer ∧ (Books image r.wire → r.event.payload.val ∈ j.later ∨
         j.stays = false ∧ Books image (wire a false) ∧ r.event.payload.val = a.payload.val) ∨
       r.event.kind = .RetransmissionTimeout ∨
       r.event.kind = .PacketArrival ∧ r.event.payload.val ∈ j.later)
+
+/-- **The packet that a timer carried leaves this LP at once.** A stage message does this at
+    the end of its lead. It joins no queue, and it has a channel of its own. -/
+structure Join.Leaves (j : Join) (image : SimulationImage (family R)) (a : Raw) (r : Recorded) : Prop where
+  kind : r.event.kind = .RemoteArrival
+  plain : r.marked = false
+  gone : j.stays = false
+  books : Books image (wire a false)
+  carries : r.event.payload.val = a.payload.val
+  away : r.event.target.val ≠ a.target.val
+  peer : ∃ m ∈ image.nodes, r.event.target.val = m.id
+  channel : ∃ c ∈ image.channels, ChannelCarries image a.target.val r.wire c ∧ ChannelAdvance image (wire a false) r.wire c
+
+/-- What a call that joins `j` may send. -/
+def Join.Own (j : Join) (image : SimulationImage (family R)) (a : Raw) (r : Recorded) : Prop :=
+  j.Here image a r ∨ j.Leaves image a r
+
+/-- Only a timer's packet leaves. -/
+theorem Join.Own.here {j : Join} {image : SimulationImage (family R)} {a : Raw} {r : Recorded} (own : j.Own image a r)
+    (other : a.kind ≠ .PacingTimer) : j.Here image a r :=
+  own.resolve_right fun leaves => other (by
+    have := leaves.books.1
+    cases k : a.kind <;> simp [EventProof.wire, k, EventProof.kind] at this ⊢)
+
+/-- **Where the packet that leaves goes.** `row` sends it to an LP of its course, and no other
+    child has this packet. -/
+def Onward (image : SimulationImage (family R)) (course : Course) (a : Raw) (rows : List Recorded) : Prop :=
+  ∀ row ∈ rows, row.event.kind = .RemoteArrival → row.event.target.val ∈ course a.payload.val ∧
+    ∀ r ∈ rows, r.event.kind = .RemoteArrival ∨ Books image r.wire → r.event.payload.val = a.payload.val → r = row
+
+/-- A call whose children all stay here sends no packet on. -/
+theorem Onward.none {image : SimulationImage (family R)} {course : Course} {a : Raw} {rows : List Recorded} {j : Join}
+    (own : ∀ r ∈ rows, j.Here image a r) : Onward image course a rows := by
+  intro row mem is
+  obtain ⟨_, _, k | ⟨k, _⟩ | k | ⟨k, _⟩⟩ := own row mem <;> rw [is] at k <;> cases k
 
 /-- **Packets join the queue of host `n`.** `from'` and `to'` are the LP's
     counter of packet ids before and after the call. -/
@@ -65,8 +100,8 @@ structure Joins (image : SimulationImage (family R)) (n : NodeDescriptor) (a : R
     (rows : List Recorded) : Prop where
   /-- Only an arrival at the source and a source's tick leave their packet here. -/
   stays : j.stays = true → a.kind = .PacketArrival ∨ Books image (wire a false)
-  /-- A packet that comes to wait, or that carries a mark, was not here. -/
-  absent : j.stays = true ∨ mark = true → a.payload.val ∉ q ++ busy.toList
+  /-- A packet that comes to wait, that carries a mark or that a timer carried was not here. -/
+  absent : j.stays = true ∨ mark = true ∨ Books image (wire a false) → a.payload.val ∉ q ++ busy.toList
   /-- The packets that waited still wait, and `j`'s packets join at any place. -/
   order : j.queue.Perm (q ++ j.own a ++ j.fresh)
   /-- Every new packet has its own id, and the LP's counter makes it. -/
@@ -74,10 +109,10 @@ structure Joins (image : SimulationImage (family R)) (n : NodeDescriptor) (a : R
   distinct : (j.fresh ++ j.later).Nodup
   counted : ∀ p ∈ j.fresh ++ j.later, p % image.nodes.length = n.id ∧
     from' ≤ p / image.nodes.length ∧ p / image.nodes.length < to'
-  /-- No packet of the LP has a new packet's id, and neither has an arriving packet
-      that waits here or carries a mark. -/
+  /-- No packet of the LP has a new packet's id, and neither has the packet of the event if
+      it waits here, carries a mark or came with a timer. -/
   unused : ∀ p ∈ j.fresh ++ j.later, p ∉ q ++ busy.toList ∧
-    (j.stays = true ∨ mark = true → p ≠ a.payload.val)
+    (j.stays = true ∨ mark = true ∨ Books image (wire a false) → p ≠ a.payload.val)
   /-- An echo is new feedback of the flow whose marked data packet arrives. -/
   echo : ∀ p ∈ j.echo, p ∈ j.fresh ∧ a.kind = .RemoteArrival ∧
     (image.packetIdentity a.payload.val).kind = .data ∧ (image.packetIdentity p).kind = .feedback ∧
@@ -113,7 +148,7 @@ theorem Joins.unique (joins : Joins image n a mark from' to' q busy marks j rows
   have own : ∀ p ∈ j.own a, p ∉ q ++ busy.toList := fun p mem => by
     obtain ⟨stays, rfl⟩ := Join.of_own mem; exact joins.absent (.inl stays)
   have new : ∀ p ∈ j.fresh, p ∉ q ++ busy.toList ∧
-      (j.stays = true ∨ mark = true → p ≠ a.payload.val) := fun p mem =>
+      (j.stays = true ∨ mark = true ∨ Books image (wire a false) → p ≠ a.payload.val) := fun p mem =>
     joins.unused p (List.mem_append_left _ mem)
   have queue : j.queue.Nodup := by
     rw [joins.order.nodup_iff]
@@ -149,20 +184,13 @@ private theorem wire_owner {p r : Nat} :
     ownedInServiceReference image n.id p = ownedInServiceReference image n.id r → p = r := fun eq => by
   cases congrArg OwnedPacketReference.owner eq; rfl
 
-/-- No child names a packet on the wire. -/
-theorem Joins.plain (joins : Joins image n a mark from' to' q busy marks j rows) :
-    ∀ r ∈ rows, r.event.kind ≠ .RemoteArrival ∧ r.event.kind ≠ .TxComplete := by
-  intro r mem
-  obtain ⟨_, _, kind | ⟨kind, _⟩ | kind | ⟨kind, _⟩⟩ := joins.children r mem <;> simp [kind]
-
 /-- No child completes a transmission. -/
 theorem Joins.incomplete (joins : Joins image n a mark from' to' q busy marks j rows) :
     ∀ r ∈ rows, r.wire.kind ≠ .txComplete := by
   intro r mem
-  have other := (joins.plain r mem).2
   change kind r.event.kind ≠ _
-  revert other
-  cases r.event.kind <;> simp [kind]
+  rcases joins.children r mem with ⟨_, _, k | ⟨k, _⟩ | k | ⟨k, _⟩⟩ | leaves
+  all_goals first | (rw [k]; simp [kind]; done) | (rw [leaves.kind]; simp [kind])
 
 /-- **The machine effects of a call that puts packets into its queue.** `r` may
     carry any observations of the arm. `timers` is trivial except for the
@@ -251,12 +279,12 @@ theorem Joins.effects (joins : Joins image n a mark from' to' q busy marks j row
         rcases bit with old' | ⟨rfl, on⟩
         · exact .inl old'
         · rcases joins.mem.mp held with waits | own | new
-          · exact absurd (List.mem_append_left _ waits) (joins.absent (.inr on))
+          · exact absurd (List.mem_append_left _ waits) (joins.absent (.inr (.inl on)))
           · exact .inr ⟨on, .inl own⟩
-          · exact absurd rfl ((joins.unused _ (List.mem_append_left _ new)).2 (.inr on))
+          · exact absurd rfl ((joins.unused _ (List.mem_append_left _ new)).2 (.inr (.inl on)))
       · rcases bit with old' | ⟨rfl, on⟩
         · exact .inr ⟨held, old'⟩
-        · exact absurd (List.mem_append_right _ held) (joins.absent (.inr on))
+        · exact absurd (List.mem_append_right _ held) (joins.absent (.inr (.inl on)))
     · rw [state]
       intro p mem
       have incoming : p ∈ marks ∨ a.payload.val = p ∧ mark = true →
@@ -274,19 +302,29 @@ theorem Joins.effects (joins : Joins image n a mark from' to' q busy marks j row
     · intro c mem
       rw [sent] at mem
       obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
-      obtain ⟨_, unmarked, _⟩ := joins.children row inside
-      obtain ⟨remote, done⟩ := joins.plain row inside
-      have : (kind row.event.kind == .remoteArrival || kind row.event.kind == .txComplete) = false := by
-        cases k : row.event.kind <;> simp_all [kind]
-      change row.marked = ((kind row.event.kind == .remoteArrival || kind row.event.kind == .txComplete) && _)
-      rw [this, unmarked, Bool.false_and]
+      change row.marked = ((kind row.event.kind == .remoteArrival || kind row.event.kind == .txComplete) &&
+        marks.contains row.event.payload.val)
+      rcases joins.children row inside with ⟨_, unmarked, how⟩ | leaves
+      · have : (kind row.event.kind == .remoteArrival || kind row.event.kind == .txComplete) = false := by
+          rcases how with k | ⟨k, _⟩ | k | ⟨k, _⟩ <;> rw [k] <;> rfl
+        rw [this, unmarked, Bool.false_and]
+      · have silent : marks.contains row.event.payload.val = false := by
+          rw [Bool.eq_false_iff]
+          intro old'
+          have held := (valid.2 _ (List.contains_iff_mem.mp old')).1
+          rw [leaves.carries] at held
+          exact joins.absent (.inr (.inr leaves.books)) held
+        rw [leaves.plain, silent, Bool.and_false]
   · intro c mem away
     dsimp only at mem
     rw [sent] at mem
     obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
-    refine absurd ?_ away
-    change row.event.target.val = n.id
-    rw [(joins.children row inside).1, owner]
+    rcases joins.children row inside with here | leaves
+    · refine absurd ?_ away
+      change row.event.target.val = n.id
+      rw [here.1, owner]
+    · obtain ⟨c, declared, carries, advance⟩ := leaves.channel
+      exact ⟨c, declared, owner ▸ carries, advance⟩
 
 end Effects
 
@@ -306,13 +344,16 @@ structure Join.Around (j : Join) (n : NodeDescriptor) (a : Raw) (mark : Bool) (q
   after : r.nextState = ⟨new, j.queue, busy.toList, j.marks a mark busy marks⟩
   sent : r.children = rows.map Recorded.wire
 
-/-- A child that brings a packet brings a later packet of `j`, to this LP. -/
+/-- A child that brings a packet brings a later packet of `j` to this LP, or it is the packet
+    of the timer, which leaves. -/
 theorem Joins.arrives (joins : Joins image n a mark from' to' q busy marks j rows)
     {row : Recorded} (mem : row ∈ rows) (came : Arrives row.wire) :
-    row.event.kind = .PacketArrival ∧ row.event.payload.val ∈ j.later := by
-  obtain ⟨_, _, k | ⟨k, _⟩ | k | arrival⟩ := joins.children row mem
+    row.event.target = a.target ∧ row.event.kind = .PacketArrival ∧ row.event.payload.val ∈ j.later ∨
+      j.Leaves image a row := by
+  rcases joins.children row mem with ⟨aim, _, k | ⟨k, _⟩ | k | arrival⟩ | leaves
   all_goals first
-    | exact arrival
+    | exact .inr leaves
+    | exact .inl ⟨aim, arrival⟩
     | (rcases came with c | c <;> simp [Recorded.wire, EventProof.wire, k, kind] at c)
 
 /-- The later packets are not here after the call. -/
@@ -337,11 +378,20 @@ theorem Joins.once (joins : Joins image n a mark from' to' q busy marks j rows)
   exact @List.Pairwise.forall _ _ _ ⟨fun x y h b mb c mc eq => h c mc b mb eq.symm⟩ distinct
     _ here _ there differ p first p second rfl
 
-theorem Joins.single (joins : Joins image n a mark from' to' q busy marks j rows)
+/-- A later packet is not the one that the timer carried. -/
+theorem Joins.other (joins : Joins image n a mark from' to' q busy marks j rows) (books : Books image (wire a false))
+    {p : Nat} (mem : p ∈ j.later) : p ≠ a.payload.val :=
+  (joins.unused p (List.mem_append_right _ mem)).2 (.inr (.inr books))
+
+theorem Joins.single {course : Course} (joins : Joins image n a mark from' to' q busy marks j rows)
+    (onward : Onward image course a rows)
     {one two : Recorded} (here : one ∈ rows) (there : two ∈ rows) (first : Arrives one.wire)
-    (second : Arrives two.wire) (same : one.event.payload.val = two.event.payload.val) : one = two :=
-  joins.once here there (p := one.event.payload.val) (by simp [Join.brings, (joins.arrives here first).1])
-    (by simp [Join.brings, (joins.arrives there second).1, same])
+    (second : Arrives two.wire) (same : one.event.payload.val = two.event.payload.val) : one = two := by
+  rcases joins.arrives here first with ⟨_, k, new⟩ | leaves <;> rcases joins.arrives there second with ⟨_, k', new'⟩ | leaves'
+  · exact joins.once here there (p := one.event.payload.val) (by simp [Join.brings, k]) (by simp [Join.brings, k', same])
+  · exact absurd (same.trans leaves'.carries) (joins.other leaves'.books new)
+  · exact absurd (same.symm.trans leaves.carries) (joins.other leaves.books new')
+  · exact (onward two there leaves'.kind).2 one here (.inl leaves.kind) leaves.carries
 
 /-- The new ids are unused, because the LP's counter makes them. -/
 theorem Joins.unissued {next : Counter (family R)} (issued : Issued image next s)
@@ -386,14 +436,16 @@ theorem Joins.of {course : Course} {next : Counter (family R)} (issued : Issued 
     (again : ∀ r ∈ rows, ∀ r' ∈ rows, Books image r.wire → Books image r'.wire →
       r.event.payload.val = a.payload.val → r'.event.payload.val = a.payload.val → r = r') :
     Joins image n a mark from' to' q busy marks j rows := by
-  have arrives : j.stays = true ∨ mark = true → Arrives (wire a mark) ∨ Books image (wire a mark) := by
-    rintro (own | marked)
+  have arrives : j.stays = true ∨ mark = true ∨ Books image (wire a false) →
+      Arrives (wire a mark) ∨ Books image (wire a mark) := by
+    rintro (own | marked | is)
     · exact (stays own).imp (fun k => .inr (show kind a.kind = _ by rw [k]; rfl)) fun is => is
     · rcases (event marked).2 with ⟨came, _⟩ | came | done
       · exact .inl (.inr came)
       · exact .inl (.inl came)
       · change kind a.kind = _ at done
         cases k : a.kind <;> simp_all [kind]
+    · exact .inr is
   have fresh : ∀ p ∈ j.fresh ++ j.later, ¬Below image next s p := fun p mem below => by
     obtain ⟨home, low, _⟩ := counted p mem
     have less : p / image.nodes.length < next (s.localState n) := below n member home.symm
@@ -412,7 +464,8 @@ theorem Joins.travels {course : Course} (joins : Joins image n a mark from' to' 
     (unused : ∀ p ∈ j.fresh ++ j.later, Unused image s p)
     (starts : ∀ p ∈ j.fresh ++ j.later, n.id ∈ course p)
     (timer : Books image (wire a mark) → Unused image s a.payload.val)
-    (home : j.stays = true → Books image (wire a mark) → n.id ∈ course a.payload.val) :
+    (home : j.stays = true → Books image (wire a mark) → n.id ∈ course a.payload.val)
+    (onward : Onward image course a rows) :
     Travels image course s n (wire a mark) r := by
   obtain ⟨before, after, sent⟩ := around
   refine ⟨fun p mem => ?_, fun p mem => ?_, fun c mem came => ?_, fun c mem d mem' came came' same => ?_⟩
@@ -429,18 +482,32 @@ theorem Joins.travels {course : Course} (joins : Joins image n a mark from' to' 
     rw [before]; exact List.mem_append_right _ mem
   · rw [sent] at mem
     obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
-    have later := (joins.arrives inside came).2
-    have gone := joins.away later
-    have mem := List.mem_append_right j.fresh later
-    have aim : row.wire.target = n.id := by
-      change row.event.target.val = _; rw [(joins.children row inside).1, owner]
     rw [after]
-    exact ⟨fun held => gone (List.mem_append_left _ held),
-      .inr ⟨unused _ mem, aim ▸ starts _ mem, gone⟩⟩
+    rcases joins.arrives inside came with ⟨aim, _, later⟩ | leaves
+    · have gone := joins.away later
+      have mem := List.mem_append_right j.fresh later
+      have aim : row.wire.target = n.id := by
+        change row.event.target.val = _; rw [aim, owner]
+      exact ⟨fun held => gone (List.mem_append_left _ held),
+        .inr ⟨unused _ mem, aim ▸ starts _ mem, gone⟩⟩
+    · have gone : row.event.payload.val ∉ j.queue ++ busy.toList := by
+        rw [leaves.carries]
+        have absent := joins.absent (.inr (.inr leaves.books))
+        intro held
+        rcases List.mem_append.mp held with held | held
+        · rcases joins.mem.mp held with left | left | left
+          · exact absent (List.mem_append_left _ left)
+          · have on := (Join.of_own left).1; rw [leaves.gone] at on; cases on
+          · exact (joins.unused _ (List.mem_append_left _ left)).2 (.inr (.inr leaves.books)) rfl
+        · exact absent (List.mem_append_right _ held)
+      have aim := (onward row inside leaves.kind).1
+      rw [← leaves.carries] at aim
+      exact ⟨fun held => gone (List.mem_append_left _ held),
+        .inr ⟨show Unused image s row.event.payload.val from leaves.carries ▸ timer leaves.books, aim, gone⟩⟩
   · rw [sent] at mem mem'
     obtain ⟨one, here, rfl⟩ := List.mem_map.mp mem
     obtain ⟨two, there, rfl⟩ := List.mem_map.mp mem'
-    rw [joins.single here there came came' same]
+    rw [joins.single onward here there came came' same]
 
 /-- **The arm keeps `Sound`.** -/
 theorem Joins.keeps {course : Course} (joins : Joins image n a mark from' to' q busy marks j rows)
@@ -506,7 +573,9 @@ theorem Joins.issues {next : Counter (family R)} (issued : Issued image next s) 
     · exact .inl (held p (List.mem_append_right _ serves))
   · rw [sent] at mem
     obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
-    exact .inr (made _ (List.mem_append_right _ (joins.arrives inside came).2))
+    rcases joins.arrives inside came with ⟨_, _, later⟩ | leaves
+    · exact .inr (made _ (List.mem_append_right _ later))
+    · exact .inl (show Below image next s row.event.payload.val from leaves.carries ▸ booked.issued _ live leaves.books)
 
 /-- **What `InRun.next` asks for.** -/
 theorem Joins.moves {course : Course} {next : Counter (family R)} (issued : Issued image next s)
@@ -520,13 +589,14 @@ theorem Joins.moves {course : Course} {next : Counter (family R)} (issued : Issu
     (start : from' = next (s.localState n)) (stop : to' = next r.nextState)
     (starts : ∀ p ∈ j.fresh ++ j.later, n.id ∈ course p)
     (home : j.stays = true → Books image (wire a mark) → n.id ∈ course a.payload.val)
+    (onward : Onward image course a rows)
     (heads : ∀ row ∈ rows, row.event.kind = .PacketArrival →
       (image.packetIdentity row.event.payload.val).kind = .data ∧ (course row.event.payload.val).head? = some n.id)
     (phases : ∀ row ∈ rows, row.event.key.phase.val = eventPhase (kind row.event.kind)) :
     Moves image next course s n (wire a mark) r := by
   have unissued := joins.unissued issued member start
   have timer := booked.unused _ live
-  have travels := joins.travels around owner (fun p mem => (unissued p mem).2) starts timer home
+  have travels := joins.travels around owner (fun p mem => (unissued p mem).2) starts timer home onward
   have keeps := joins.keeps around on distinct member once (fun p mem => (unissued p mem).2) timer phases travels
   have issues := joins.issues issued booked member live around start stop
   have begins : ∀ c ∈ r.children, Begins image course c := by
@@ -539,15 +609,17 @@ theorem Joins.moves {course : Course} {next : Counter (family R)} (issued : Issu
     obtain ⟨data, head⟩ := heads row inside begin'
     refine ⟨data, head.trans (congrArg some ?_)⟩
     change n.id = row.event.target.val
-    rw [(joins.children row inside).1, owner]
+    rcases joins.children row inside with here | leaves
+    · rw [here.1, owner]
+    · rw [leaves.kind] at begin'; cases begin'
   obtain ⟨before, after, sent⟩ := around
-  have later : ∀ c ∈ r.children, Arrives c → c.payload ∈ j.later := by
+  have later : ∀ c ∈ r.children, Arrives c → c.payload ∈ j.later ∨ Books image (wire a mark) ∧ c.payload = a.payload.val := by
     intro c mem came
     rw [sent] at mem
     obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
-    exact (joins.arrives inside came).2
+    exact (joins.arrives inside came).imp (·.2.2) fun leaves => ⟨leaves.books, leaves.carries⟩
   refine ⟨travels, fun p mem unused => ?_, fun c mem came _ =>
-      .inl (unissued _ (List.mem_append_right _ (later c mem came))).1, fun c mem is => ?_,
+      (later c mem came).imp (fun new => (unissued _ (List.mem_append_right _ new)).1) id, fun c mem is => ?_,
     keeps.starts, begins, issues.grows, keeps.copies, on, issued,
     on.step distinct canonical ids member live owner travels, issued.step canonical ids member issues⟩
   · rw [after] at mem
@@ -563,7 +635,7 @@ theorem Joins.moves {course : Course} {next : Counter (family R)} (issued : Issu
       have k := is.1
       change kind row.event.kind = _ at k
       cases k' : row.event.kind <;> simp [k', kind] at k ⊢
-    obtain ⟨_, _, k | ⟨_, how⟩ | k | ⟨k, _⟩⟩ := joins.children row inside
+    rcases joins.children row inside with ⟨_, _, k | ⟨_, how⟩ | k | ⟨k, _⟩⟩ | leaves
     · rw [tick] at k; cases k
     · rcases how is with new | ⟨off, books, same⟩
       · have fresh := (unissued _ (List.mem_append_right j.fresh new)).1
@@ -579,10 +651,11 @@ theorem Joins.moves {course : Course} {next : Counter (family R)} (issued : Issu
           rw [this]; exact Nat.lt_of_lt_of_eq high stop
         · rw [sent] at there
           obtain ⟨two, inside', rfl⟩ := List.mem_map.mp there
-          have arrival := (joins.arrives inside' came).1
-          have eq := joins.once inside' inside
-            (by simp only [Join.brings, arrival]; exact congrArg some same) here
-          rw [← eq, arrival] at tick; cases tick
+          rcases joins.arrives inside' came with ⟨_, arrival, _⟩ | leaves
+          · have eq := joins.once inside' inside
+              (by simp only [Join.brings, arrival]; exact congrArg some same) here
+            rw [← eq, arrival] at tick; cases tick
+          · exact joins.other leaves.books new (same.symm.trans leaves.carries)
         · rw [sent] at there
           obtain ⟨two, inside', rfl⟩ := List.mem_map.mp there
           have tick' : two.event.kind = .PacingTimer := by
@@ -597,8 +670,7 @@ theorem Joins.moves {course : Course} {next : Counter (family R)} (issued : Issu
           (unissued p mem).1 (eq ▸ below)
         replace same : row.wire.payload = a.payload.val := same
         rw [same]
-        refine ⟨.inr ⟨books, rfl⟩, fun held => ?_, fun b there came eq =>
-          old _ (List.mem_append_right _ (later b there came)) eq, fun b there books' eq => ?_⟩
+        refine ⟨.inr ⟨books, rfl⟩, fun held => ?_, fun b there came eq => ?_, fun b there books' eq => ?_⟩
         · rw [after] at held
           rcases List.mem_append.mp held with waits | serves
           · rcases joins.mem.mp waits with waits | own | new
@@ -608,9 +680,16 @@ theorem Joins.moves {course : Course} {next : Counter (family R)} (issued : Issu
           · exact unused.1 n member (by rw [before]; exact List.mem_append_right _ serves)
         · rw [sent] at there
           obtain ⟨two, inside', rfl⟩ := List.mem_map.mp there
+          rcases joins.arrives inside' came with ⟨_, _, new⟩ | leaves
+          · exact joins.other books new eq
+          · have := (onward two inside' leaves.kind).2 row inside (.inr is) same
+            rw [this, leaves.kind] at tick; cases tick
+        · rw [sent] at there
+          obtain ⟨two, inside', rfl⟩ := List.mem_map.mp there
           rw [joins.again two inside' row inside books' is eq same]
     · rw [tick] at k; cases k
     · rw [tick] at k; cases k
+    · have k := leaves.kind; rw [tick] at k; cases k
 
 end Machine
 

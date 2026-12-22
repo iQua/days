@@ -289,7 +289,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     (routes : Routes d .SwitchTxReady call')
     (took : ∀ {x y : Rust} {node : RustTime.image.NodeDescriptor} {parent : event.Event}
       {before out : alloc.vec.Vec event.Event}, Real (storage fix.sent hosts) x → Good fix.sent hosts good x →
-      (∃ s, reached x s) → (∀ r, ((storage fix.sent hosts).rows x .switch)[node.state_slot.val]? = some r →
+      (∃ s, reached x s) → node.id = parent.target → (∀ r, ((storage fix.sent hosts).rows x .switch)[node.state_slot.val]? = some r →
         (r.queue.Nodup ∧ Named x r.queue ∧ Chosen SPRAY (pathsOf fix.chosen) x r.queue) ∧
           Lines r.rest r.cursor (seenIn x r.queue)) →
       call' x node parent before = ok (.Ok (), y, out) →
@@ -381,7 +381,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       exact this
     rw [← id] at at4 stored
     exact (known at3 at4 stored rfl).2.2 decoded
-  obtain ⟨R, N, T⟩ := took real fine ⟨_, trace⟩ paths arm
+  obtain ⟨R, N, T⟩ := took real fine ⟨_, trace⟩ (UScalar.eq_of_val_eq owner') paths arm
   have M := T.moved
   have input : before.localState mid =
       decode (R := Role H) (k := .switch) ((storage fix.sent hosts).table x) R := SwitchArm.input read M.old

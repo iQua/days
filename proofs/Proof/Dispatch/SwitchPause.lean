@@ -620,7 +620,7 @@ theorem served_first {SPRAY : Bool} {via : Paths} {x y : Rust} {node : image.Nod
               by rw [writeByte, zero], writeBytes _⟩
             frame := ⟨_, _, _, _, _, rfl⟩
             orders := others
-            stored := stored, named := named', store := inv, table := table
+            stored := stored, named := named', store := inv, table := table, size := by exact (begun_size store start' :)
             step := fun t l link aim => step_found step link aim }
 
 end DispatchProof.SwitchReady

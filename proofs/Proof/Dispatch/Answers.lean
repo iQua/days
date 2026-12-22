@@ -122,7 +122,7 @@ theorem Answers.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellF
     replace mem : c ∈ emits a seq.val plan.ops := mem
     rw [← call.wires] at mem
     obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
-    obtain ⟨aim, _, _⟩ := call.joins.children row inside
+    obtain ⟨aim, _, _⟩ := (call.joins.children row inside).here (by simp [call.remote])
     refine ⟨n, call.member, ?_, ?_⟩
     · change row.event.target.val = n.id; rw [aim, call.owner]
     · rw [call.host]

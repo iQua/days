@@ -1,0 +1,386 @@
+import Proof.Dispatch.Turn
+import Proof.Dispatch.Posted
+import Proof.Dispatch.SelectiveKeeps
+import Proof.Dispatch.PairKeeps
+import Proof.Dispatch.PairQuiet
+
+/-! # The tick of a queue pair, as a turn
+
+`PairTicks` is the plan: the shipped step `pair.tick` on the pair of the flow, for
+Go-back-N or for selective repeat. It reads the host alone: the step on a link without
+records and without trace rows is the same step (`PairQuiet`). `pair_turn` shows that the
+shipped handler is a `Turn` with this plan. -/
+
+namespace DispatchProof.HostArm
+
+open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
+open Model Completion SwitchArm PairTick
+open SourceTick hiding Children
+open TcpTimeout (sends)
+
+variable {sentBits : SentBits}
+
+/-- Go-back-N, or selective repeat if the host has a record for the flow. -/
+def protocolOf (selective : Bool) : U8 := if selective then scalar.host.pair.SELECTIVE else scalar.host.pair.GO_BACK_N
+
+/-- **What the tick of a queue pair does to its host**, on the flow of the timer. `free`
+    says that the transmitter is idle. -/
+def PairTicks (flow : event.FlowId) (k : Kept) (free : Bool) (a : Raw) (b : Born) : Prop :=
+  ∃ found position g count step g' seq sourced pfc sel,
+    k.finds flow (some position) ∧ k.state.generators.val[position.val]? = some g ∧
+    scalar.selective.find_sender k.state.roce_selective flow = ok found ∧ count.val = k.net.nodes.val.length ∧
+    scalar.host.pair.tick (protocolOf found.isSome) false
+      { network := k.net, full := false, node := a.target, node_count := count, parent := a, flow := flow, position := position }
+      g k.state.next_payload_seq k.state.sourced_packets k.state.pfc k.state.roce_selective ⟨none, none⟩ =
+        ok (.Ok step, g', seq, sourced, pfc, sel, ⟨none, none⟩) ∧
+    b = ⟨{ k.state with
+             generators := k.state.generators.set position g', next_payload_seq := seq
+             sourced_packets := sourced, pfc := pfc, roce_selective := sel },
+          k.segments, step.data.toList, [], timerOps a step.tick_ns step.timer_ns ++ readyOps a free step.data⟩
+
+theorem PairTicks.once {flow : event.FlowId} {k : Kept} {free : Bool} {a : Raw} {b b' : Born}
+    (one : PairTicks flow k free a b) (two : PairTicks flow k free a b') : b = b' := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, ⟨i, index, first⟩, at', found, count, step, rfl⟩ := one
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, ⟨i', index', first'⟩, at'', found', count', step', rfl⟩ := two
+  obtain rfl := Option.some.inj (index.symm.trans index')
+  have := same (first.symm.trans first')
+  simp only [Prod.mk.injEq, Option.some.injEq, and_true] at this
+  subst this
+  obtain rfl := Option.some.inj (at'.symm.trans at'')
+  obtain rfl := same (found.symm.trans found')
+  obtain rfl := UScalar.eq_of_val_eq (count.trans count'.symm)
+  have := same (step.symm.trans step')
+  simp only [Prod.mk.injEq, core.result.Result.Ok.injEq, and_true] at this
+  obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := this
+  rfl
+
+/-- The step does not read the trace flag, the trace rows or the records. -/
+theorem tick_quiet {found : Bool} {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState}
+    {next seq v sourced : U64} {link pfc : Option image.HostPfcState} {sel sel' : Option roce_selective.HostSelectiveRoceState}
+    {rows rows' : scalar.host.RoceRows} {step : scalar.host.pair.Tick}
+    (run : scalar.host.pair.tick (protocolOf found) false c g next v link sel rows =
+      ok (.Ok step, g', seq, sourced, pfc, sel', rows')) :
+    scalar.host.pair.tick (protocolOf found) false { c with full := false } g next v (unrecorded link) sel ⟨none, none⟩ =
+      ok (.Ok step, g', seq, sourced, unrecorded pfc, sel', ⟨none, none⟩) ∧ recordsOf pfc = recordsOf link := by
+  unfold scalar.host.pair.tick at run ⊢
+  cases found with
+  | false =>
+    rw [show protocolOf false = scalar.host.pair.GO_BACK_N from rfl, ite_eq_left rfl] at *
+    obtain ⟨⟨r, a, b, d, e, f⟩, one, run⟩ := bound run
+    cases same run
+    obtain ⟨quiet, records⟩ := go_back_n_quiet one
+    rw [quiet, bind_ok]
+    exact ⟨rfl, records⟩
+  | true =>
+    have ne : scalar.host.pair.SELECTIVE ≠ scalar.host.pair.GO_BACK_N := fun eq => by
+      have := congrArg UScalar.val eq; simp [scalar.host.pair.SELECTIVE, scalar.host.pair.GO_BACK_N] at this
+    rw [show protocolOf true = scalar.host.pair.SELECTIVE from rfl, ite_eq_right ne, ite_eq_left rfl] at *
+    exact selective_repeat_quiet run
+
+/-- **The shipped tick of a queue pair is a turn.** The timer's packet is a token and stays. -/
+theorem pair_turn {found : Option roce_selective.RoceSelectiveSenderState} {x y : Rust} {node : image.NodeDescriptor}
+    {a : Raw} {packet : image.PacketDescriptor} {before out : Children} {h : image.HostState}
+    {e : StoreSpec.Entry image.PacketDescriptor} (real : Real (hostStorage sentBits) x) (owner : node.id = a.target)
+    (low : a.target.val < x.image.nodes.val.length) (stateAt : (states x.hosts)[node.state_slot.val]? = some h)
+    (older : Older x a h) (stored : packets x a.payload.val = some e)
+    (look : scalar.selective.find_sender h.roce_selective packet.flow = ok found)
+    (finds : ∀ {i : stage_index.HostStageSlot} {position : Usize} {g}, (indices x.hosts)[node.state_slot.val]? = some i →
+      stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) →
+      h.generators.val[position.val]? = some g → g.flow = packet.flow)
+    (run : scalar.host.pair.TransitionState.host_pair_timer (protocolOf found.isSome) false false x node a packet before =
+      ok (.Ok (), y, out)) :
+    ∃ h' b, Turn false x y node.state_slot.val a h h' none b before out ∧
+      PairTicks packet.flow (rowOf sentBits x node.state_slot.val h).rest (idle (hostOf sentBits x node.state_slot.val h)) a b := by
+  obtain ⟨w, rows, sent, tick, enters⟩ := pair_stored run
+  have reads := TcpSend.reads_of real.store
+  obtain ⟨s, i, position, g, back, full, count, step, g', seq, sourced, pfc, sel, port, L, size, ticked', rfl, went, rfl⟩ :=
+    pair_ticked real.whole owner reads tick
+  obtain rfl : h = s := Option.some.inj (stateAt.symm.trans L.state)
+  obtain ⟨hs, eq, indexed, put⟩ := L.back { generator := g', next_payload_seq := seq, sourced_packets := sourced
+                                            pfc := pfc, selective := sel, port := port }
+  rw [eq] at enters
+  obtain ⟨⟨ps, summary, observed, departures, mechanism, rfl⟩, inv, table⟩ := enters real.store
+  obtain ⟨quiet, records⟩ := tick_quiet ticked'
+  have made := ticked ticked'
+  have issued := made.issued
+  have looks : ∀ p : event.PayloadId, ((StoreProof.storeView x.packets p.val).map TcpTimeout.shows) = seesIn (packets x) p.val := by
+    intro p
+    unfold seesIn
+    rw [← show (StoreProof.storeView x.packets p.val).map StoreProof.entryOf = packets x p.val from rfl, Option.map_map]
+    rfl
+  let y : Rust := { x with
+    hosts := hs, packets := ps, summary := summary, observed_packets := observed, departures := departures
+    mechanism_transitions := mechanism }
+  -- The new packet, if there is one.
+  have fresh : ∀ d, step.data = some d → packets x d.id.val = none ∧
+      packets y = (packets x).put d.id.val ⟨d, some a.key.time_ns.val, ⟨0, false⟩⟩ ∧
+      d.id.val % x.image.nodes.val.length = a.target.val ∧ d.id.val / x.image.nodes.val.length = h.next_payload_seq.val ∧
+      seq.val = h.next_payload_seq.val + 1 := by
+    intro d is
+    rw [is] at table issued
+    obtain ⟨named, more⟩ := issued
+    obtain ⟨l, r⟩ := cursor_refines _ _ _ _ named (by rw [size, owner]; exact low)
+    rw [size] at l r
+    exact ⟨table.1, table.2, l.trans (congrArg _ owner), r, more⟩
+  obtain ⟨events, last, batch, wires, cursor, plain⟩ := sent_rows went
+  let ops := timerOps a step.tick_ns step.timer_ns ++ readyOps a (SourceTick.idle (SourceTick.view h g x.packets).port) step.data
+  have named := rows_named wires
+  have each : ∀ o ∈ ops, o.target = a.target ∧ (o.kind = .TxReady ∨ o.kind = .RetransmissionTimeout ∨
+      o.kind = .PacingTimer ∧ o.payload = a.payload) := by
+    intro o mem
+    rcases List.mem_append.mp mem with mem | mem
+    · obtain ⟨op, inside, rfl⟩ := List.mem_map.mp mem
+      refine ⟨rfl, ?_⟩
+      simp only [Alarm.timers, List.mem_append, Option.mem_toList, Option.map_eq_some_iff] at inside
+      rcases inside with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩
+      · exact .inr (.inr ⟨rfl, rfl⟩)
+      · exact .inr (.inl rfl)
+    · unfold readyOps at mem
+      split at mem
+      · simp only [Option.mem_toList, Option.map_eq_some_iff] at mem
+        obtain ⟨_, _, rfl⟩ := mem
+        exact ⟨rfl, .inl rfl⟩
+      · cases mem
+  have kinds : (ops.map fun o => kind o.kind).count .pacingTimer ≤ 1 := by
+    simp only [ops, timerOps, readyOps, Alarm.timers]
+    cases step.tick_ns <;> cases step.timer_ns <;> cases step.data <;>
+      cases SourceTick.idle (SourceTick.view h g x.packets).port <;> simp [ready, kind]
+  have wake : SourceTick.idle (SourceTick.view h g x.packets).port = idle (hostOf sentBits x node.state_slot.val h) :=
+    (idle_host sentBits x _ h).symm
+  let hN := written h position
+    { generator := g', next_payload_seq := seq, sourced_packets := sourced, pfc := pfc, selective := sel, port := port }
+  refine ⟨hN, ⟨erase hN, (rowOf sentBits x node.state_slot.val h).rest.segments, step.data.toList, [], ops⟩, ?_, ?_⟩
+  rotate_left
+  · refine ⟨found, position, g, count, step, g', seq, sourced, unrecorded pfc, sel, ⟨i, L.index, L.first⟩, L.generator, look, size, ?_, ?_⟩
+    · rw [← owner]; exact quiet
+    · simp only [ops, wake]; rfl
+  have port' : port.queue.contents = (match step.data with
+      | none => h.queue.contents
+      | some d => placed (fun p => StoreProof.storeView x.packets p.val) d a.key.time_ns h.queue.contents) ∧
+      port.tx_ready_pending = (h.tx_ready_pending || (step.data.isSome && (h.in_service.isNone && !h.tx_ready_pending))) := by
+    obtain ⟨_, _, _, rest⟩ := went
+    cases data : step.data with
+    | none => rw [data] at rest; obtain ⟨rfl, _⟩ := rest; exact ⟨rfl, by simp [SourceTick.view]⟩
+    | some d => rw [data] at rest; exact ⟨rest.queue, rest.pending⟩
+  have away : ∀ p : event.PayloadId, p ∈ h.queue.contents → ∀ d, step.data = some d → p.val ≠ d.id.val := by
+    intro p waits d is same
+    obtain ⟨_, _, l, r, _⟩ := fresh d is
+    have := older p waits (by rw [same]; exact l)
+    rw [same, r] at this
+    exact Nat.lt_irrefl _ this
+  have kept : ∀ p, p ∉ step.data.toList.map (·.id.val) → packets y p = packets x p := by
+    intro p old
+    cases data : step.data with
+    | none => rw [data] at table; exact congrFun table p
+    | some d =>
+      rw [(fresh d data).2.1, StoreSpec.Map.put, ite_eq_right]
+      rintro rfl; exact old (by simp [data])
+  refine
+    { old := stateAt, states := put, index := indexed, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, calm := ⟨rfl, rfl, congrArg Prod.snd indexed⟩
+      erased := rfl, flows := ?flows, line := ?line, wake := ?wake, busy := rfl, departed := rfl, records := records
+      sends := ⟨events, last, batch, wires, cursor, ?brings, ?own, ?one, .same (kept _ ?token)⟩
+      mine := fun d is => by cases is
+      inv := inv, distinct := ?distinct, absent := ?absent, enters := ?enters, kept := fun p old _ => kept p (by simpa [Born.ids] using old)
+      grows := ?grows, numbered := ?numbered, paths := .of rfl rfl, chosen := ?chosen }
+  case flows =>
+    change (h.generators.set position g').val.map (·.flow) = _
+    rw [alloc.vec.Vec.set_val_eq, List.map_set, made.flow]
+    apply List.ext_getElem?
+    intro j
+    rw [List.getElem?_set]
+    split
+    · rename_i here; subst here
+      obtain ⟨fits, at'⟩ := List.getElem?_eq_some_iff.mp L.generator
+      simp [fits, at']
+    · rfl
+  case line =>
+    change (port.queue.contents.map (·.val), (port.queue.contents.map (·.val)).map (seesIn (packets y))) = _
+    have stay : ∀ p : event.PayloadId, p ∈ h.queue.contents → seesIn (packets y) p.val = seesIn (packets x) p.val := by
+      intro p waits
+      unfold seesIn
+      rw [kept p.val fun inside => ?_]
+      obtain ⟨d, is, same⟩ := List.mem_map.mp inside
+      exact away p waits d (by simpa using is) same.symm
+    cases data : step.data with
+    | none =>
+      rw [data] at port'
+      rw [port'.1]
+      simp only [joining, Option.toList_none, List.append_nil, line, List.foldl_nil]
+      congr 1
+      rw [List.map_map, List.map_map]
+      exact List.map_congr_left stay
+    | some d =>
+      rw [data] at port'
+      refine entered_line port'.1 (fun p _ => looks p) stay ?_
+      unfold seesIn
+      rw [(fresh d data).2.1, StoreSpec.Map.put, ite_eq_left rfl]
+      rfl
+  case wake =>
+    refine port'.2.trans ?_
+    cases step.data <;> simp [joining]
+  case brings =>
+    intro j later
+    rw [List.filterMap_eq_nil_iff]
+    intro r mem
+    obtain ⟨o, inside, _, k, _⟩ := row_of named mem
+    unfold Join.brings
+    rcases (each o inside).2 with is | is | ⟨is, _⟩ <;> rw [k, is]
+    simp [later]
+  case own =>
+    intro r mem
+    obtain ⟨o, inside, target, k, payload⟩ := row_of named mem
+    refine .inl ⟨target.trans (each o inside).1, plain r mem, ?_⟩
+    rw [k, payload]
+    rcases (each o inside).2 with is | is | ⟨is, same⟩
+    · exact .inl is
+    · exact .inr (.inl is)
+    · exact .inr (.inr ⟨is, .inr (.inl ⟨rfl, congrArg _ same⟩)⟩)
+  case one =>
+    intro r mem r' mem' is is' _ _
+    refine only_one (f := fun r : EventProof.Recorded => kind r.event.kind) (v := .pacingTimer) ?_ mem mem' (by rw [is]; rfl) (by rw [is']; rfl)
+    have := congrArg (List.map fun t : event.NodeId × event.EventKind × event.PayloadId => kind t.2.1) named
+    simp only [List.map_map] at this
+    exact (congrArg (List.count _) this).trans_le kinds
+  case token =>
+    intro inside
+    obtain ⟨d, is, same⟩ := List.mem_map.mp inside
+    have := (fresh d (by simpa using is)).1
+    rw [same, stored] at this; cases this
+  case distinct => cases data : step.data <;> simp [Born.ids]
+  case absent =>
+    intro p inside
+    obtain ⟨d, is, rfl⟩ : ∃ d, step.data = some d ∧ d.id.val = p := by simpa [Born.ids] using inside
+    have none' := (fresh d is).1
+    exact ⟨none', fun same => by rw [same, stored] at none'; cases none'⟩
+  case enters =>
+    intro p inside
+    obtain ⟨d, is, rfl⟩ : ∃ d, step.data = some d ∧ d.id.val = p := by simpa [Born.ids] using inside
+    obtain ⟨flow, data, unmarked⟩ := made.packet d is
+    refine ⟨d, some a.key.time_ns.val, by rw [(fresh d is).2.1, StoreSpec.Map.put, ite_eq_left rfl], ?_, .inl data, fun _ => data, unmarked⟩
+    unfold TcpTimeout.sends
+    rw [flow, List.any_eq_true]
+    exact ⟨g, List.mem_of_getElem? L.generator, by simpa using finds L.index L.first L.generator⟩
+  case grows =>
+    change h.next_payload_seq.val ≤ seq.val
+    cases data : step.data with
+    | none => rw [data] at issued; rw [show seq = h.next_payload_seq from issued]
+    | some d => have := (fresh d data).2.2.2.2; omega
+  case numbered =>
+    intro p inside
+    obtain ⟨d, is, rfl⟩ : ∃ d, step.data = some d ∧ d.id.val = p := by simpa [Born.ids] using inside
+    obtain ⟨_, _, l, r, more⟩ := fresh d is
+    exact ⟨l, r.ge, by change _ < seq.val; omega⟩
+  case chosen =>
+    intro p inside
+    obtain ⟨d, is, rfl⟩ := List.mem_map.mp inside
+    have is : step.data = some d := by simpa [joining] using is
+    unfold chosenPath decodes
+    rw [(fresh d is).2.1, StoreSpec.Map.put, ite_eq_left rfl]
+    simp [Result.match.ok]
+
+/-! ## What the tick keeps of the senders -/
+
+/-- Both searches agree. -/
+theorem mut_found {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId} {found}
+    (look : scalar.selective.find_sender sel flow = ok found) :
+    ∃ back, scalar.selective.find_sender_mut sel flow = ok (found, back) := by
+  cases sel with
+  | none => cases same look; exact ⟨_, rfl⟩
+  | some state =>
+    unfold scalar.selective.find_sender at look
+    unfold scalar.selective.find_sender_mut
+    dsimp only at look ⊢
+    obtain ⟨o, search, look⟩ := bound look
+    rw [search, bind_ok]
+    cases o with
+    | none => cases same look; exact ⟨_, rfl⟩
+    | some i =>
+      obtain ⟨t, read, look⟩ := bound look
+      cases same look
+      unfold Slice.index_usize at read
+      unfold Slice.index_mut_usize Slice.index_usize
+      dsimp only at read ⊢
+      split at read
+      · simp at read
+      · rename_i at'
+        cases same read
+        exact ⟨fun o => some { state with senders := state.senders.set i (o.getD t) }, by
+          simp only [bind_tc_ok]
+          rw [bind_ok]
+          refine congrArg ok (congrArg (Prod.mk _) (funext fun o => ?_))
+          cases o <;> rfl⟩
+
+/-- The state of the step's transport is what the run needs. -/
+theorem tick_keeps {found : Option roce_selective.RoceSelectiveSenderState} {c : scalar.host.pair.Context}
+    {g g' : image.FlowGeneratorState}
+    {next seq v sourced : U64} {link pfc : Option image.HostPfcState} {sel sel' : Option roce_selective.HostSelectiveRoceState}
+    {rows rows' : scalar.host.RoceRows} {step : scalar.host.pair.Tick} (own : g.flow = c.flow)
+    (look : scalar.selective.find_sender sel c.flow = ok found)
+    (run : scalar.host.pair.tick (protocolOf found.isSome) false c g next v link sel rows =
+      ok (.Ok step, g', seq, sourced, pfc, sel', rows')) :
+    fixedOf g' = fixedOf g ∧ recorded sel' = recorded sel ∧
+      (Counted sel g → (Idle g → Idle g') ∧ Counted sel' g') ∧
+      (∀ other, other.flow ≠ g.flow → Counted sel other → Counted sel' other) ∧ ∃ r, g.kind = .Roce r := by
+  have flow := (ticked run).flow
+  obtain ⟨back, find⟩ := mut_found look
+  unfold scalar.host.pair.tick at run
+  cases found with
+  | none =>
+    rw [show protocolOf (none : Option roce_selective.RoceSelectiveSenderState).isSome = scalar.host.pair.GO_BACK_N from rfl, ite_eq_left rfl] at run
+    obtain ⟨⟨r, a, b, d, e, f⟩, one, run⟩ := bound run
+    cases same run
+    obtain ⟨r, r', K⟩ := go_back_n_keeps one
+    obtain ⟨fixed, idle, counted⟩ := K.renews flow ⟨back, own ▸ find⟩
+    exact ⟨fixed, rfl, fun c => ⟨fun i => idle i c, counted c⟩, fun _ _ c => c, r, K.before⟩
+  | some s =>
+    have ne : scalar.host.pair.SELECTIVE ≠ scalar.host.pair.GO_BACK_N := fun eq => by
+      have := congrArg UScalar.val eq; simp [scalar.host.pair.SELECTIVE, scalar.host.pair.GO_BACK_N] at this
+    rw [show protocolOf (some s).isSome = scalar.host.pair.SELECTIVE from rfl, ite_eq_right ne, ite_eq_left rfl] at run
+    obtain ⟨r, r', s1, s2, back1, kind, find1, rfl, K⟩ := selective_repeat_keeps run
+    obtain ⟨fixed, records, mine, others⟩ := K.renews kind flow (own ▸ find1)
+    exact ⟨fixed, records, mine, others, r, kind⟩
+
+/-- **The tick keeps what the run says of the host's senders.** -/
+theorem PairTicks.renewed {flow : event.FlowId} {k : Kept} {free : Bool} {a : Raw} {b : Born} (does : PairTicks flow k free a b)
+    (alone : ∀ {i : stage_index.HostStageSlot} {position : Usize}, k.index = some i →
+      stage_index.HostStageIndex.first_generator i.index flow = ok (some position, i.index) →
+      ∀ {j g}, k.state.generators.val[j]? = some g → (g.flow = flow ↔ j = position.val))
+    (counted : ∀ g ∈ k.state.generators.val, Counted k.state.roce_selective g) : Renewed k { k with state := b.state } := by
+  obtain ⟨found, position, g, count, step, g', seq, sourced, pfc, sel, ⟨i, index, first⟩, at', look, _, run, rfl⟩ := does
+  have own : g.flow = flow := (alone index first at').mpr rfl
+  obtain ⟨fixed, records, mine, others, r, roce⟩ := tick_keeps own look run
+  obtain ⟨idle, counted'⟩ := mine (counted g (List.mem_of_getElem? at'))
+  have flow' := (ticked run).flow
+  have away : ∀ {j other}, j ≠ position.val → k.state.generators.val[j]? = some other → other.flow ≠ g.flow :=
+    fun ne there same => ne ((alone index first there).mp (same.trans own))
+  refine .sends (fun j g0 there rests => ?_) (fun all g0 mem => ?_) ?_ records rfl rfl (fun j g0 g1 there now tcp unsent => ?_)
+  · by_cases here : j = position.val
+    · subst here
+      obtain rfl := Option.some.inj (at'.symm.trans there)
+      refine ⟨g', ?_, flow', idle rests⟩
+      simp only [alloc.vec.Vec.set_val_eq]
+      exact List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1
+    · refine ⟨g0, ?_, rfl, rests⟩
+      simp only [alloc.vec.Vec.set_val_eq, List.getElem?_set_ne (Ne.symm here)]
+      exact there
+  · simp only [alloc.vec.Vec.set_val_eq] at mem
+    obtain ⟨j, there⟩ := List.mem_iff_getElem?.mp mem
+    by_cases here : j = position.val
+    · subst here
+      rw [List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1] at there
+      obtain rfl := Option.some.inj there
+      exact counted'
+    · rw [List.getElem?_set_ne (Ne.symm here)] at there
+      exact others g0 (away here there) (all g0 (List.mem_of_getElem? there))
+  · simp only [alloc.vec.Vec.set_val_eq]
+    exact set_view at' _ fixed
+  · simp only [alloc.vec.Vec.set_val_eq] at now
+    by_cases here : j = position.val
+    · subst here
+      obtain rfl := Option.some.inj (at'.symm.trans there)
+      obtain ⟨t, is⟩ := tcp
+      cases roce.symm.trans is
+    · rw [List.getElem?_set_ne (Ne.symm here)] at now
+      exact Option.some.inj (there.symm.trans now) ▸ unsent
+
+end DispatchProof.HostArm
