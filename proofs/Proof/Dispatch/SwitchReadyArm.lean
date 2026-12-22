@@ -285,7 +285,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     obtain ⟨w, now, fixed⟩ := path (by
       change (packets x payload.val).map _ ≠ none
       rw [stored]; simp)
-    refine ⟨listed.agrees (by rw [named]; exact identity), listed.lane identity travels, fun decoded => ?_⟩
+    refine ⟨listed.agrees (by rw [named]; exact identity), by rw [listed.packet identity]; exact travels, fun decoded => ?_⟩
     rw [chosen_decodes stored now decoded, named]
     simp only [pathsOf, fixed, Option.join_some]
   have counter : cursorAt (storage fix.sent hosts) image x id = before.nextOriginSeq id := congrFun sync.cursor id
@@ -350,14 +350,18 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       have issued' := issued.step (e := project fix.marks a) wf.1 ids mem (body.issues issued mem grows)
       have keeps := body.keeps on distinct mem owner travels
       have moves : Moves image (counters payloads) course before mid (project fix.marks a) r := by
-        refine ⟨travels, fun p used unused => ?_, keeps.starts, grows, keeps.copies, on, on', issued'⟩
-        exact absurd (List.mem_append_left _ (body.old p (used.imp (List.mem_append_left _) fun sent => sent)))
-          (unused.1 mid mem)
+        have old : ∀ p, (p ∈ r.nextState.serviceQueue ∨ ∃ c ∈ r.children, Arrives c ∧ c.payload = p) →
+            ¬Unused image before p := fun p used unused =>
+          unused.1 mid mem (List.mem_append_left _ (body.old p (used.imp (List.mem_append_left _) fun sent => sent)))
+        exact ⟨travels, fun p waits unused => absurd unused (old p (.inl waits)),
+          fun c inside came unused => absurd unused (old _ (.inr ⟨c, inside, came, rfl⟩)),
+          fun c inside timer => absurd timer.1 (body.untimed c inside), keeps.starts, grows, keeps.copies, on, issued,
+          on', issued'⟩
       rw [rest']
       refine ⟨stateN.range range, real', ?_, ?_, on', ?_, issued', lining.step lined',
         stays body (started.trans counter) batch marked
           ((congrArg (fun t => t.val) M.timers).trans timeless)
-          (stores (run.still trace) M.net (.of M.net M.spray) real'.store T.same grows
+          (stores (run.still trace) M.net (by unfold HostArm.senders; rw [M.hosts]) (.of M.net M.spray) real'.store T.same grows
             (fun p waits => body.old p (.inl (List.mem_append_left _ waits)))
             fun m _ p => .inl (M.records m p)) moves⟩
       · intro r inside

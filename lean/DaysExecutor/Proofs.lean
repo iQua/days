@@ -134,10 +134,15 @@ theorem potentiallyReachable_seed_time_le
       exact ⟨seed, hseed,
         Nat.le_trans hle (emissionEdge_time_mono hadvance edge)⟩
 
-theorem constantGlobalBoundsValid
+/-- **The horizon bounds every unseen remote event.** The proof needs three
+facts about the handlers: an event runs at its target, no child precedes its parent
+and each remote child has a channel that covers it. Progress is not needed. -/
+theorem constantGlobalBoundsValid_of_channels
     (image : SimulationImage State)
     (transition : TransitionRelation State)
-    (haccepted : AcceptedModel image transition)
+    (hroleCorrectAxiom : TransitionRoleCorrect transition)
+    (hadvance : ChildrenAdvanceParent transition)
+    (hsoundness : CertifiedBoundSoundness image transition)
     (start : RoundState State)
     (hstart : PostExchangeStart image start) :
     ConstantGlobalBoundsValid image transition start.machine := by
@@ -145,9 +150,6 @@ theorem constantGlobalBoundsValid
   rcases hunseen with ⟨htarget, parent, hparentReachable, hedge, hremote⟩
   subst target
   obtain ⟨node, state, result, htransition, hchild⟩ := hedge
-  rcases haccepted.2.2.1 with
-    ⟨_, hroleCorrectAxiom, _, hadvance, _, _, _, _,
-      hsoundness, _, _⟩
   have hroleCorrect :=
     hroleCorrectAxiom node parent state result htransition
   have hnodeTarget : parent.target = node.id := hroleCorrect.1
@@ -182,6 +184,16 @@ theorem constantGlobalBoundsValid
       child.key.timeNs < globalHorizon image start.machine :=
     (belowConstantTimeBound_iff (globalHorizon image start.machine) child).mp hbelow
   omega
+
+theorem constantGlobalBoundsValid
+    (image : SimulationImage State)
+    (transition : TransitionRelation State)
+    (haccepted : AcceptedModel image transition)
+    (start : RoundState State)
+    (hstart : PostExchangeStart image start) :
+    ConstantGlobalBoundsValid image transition start.machine :=
+  have ⟨_, hroles, _, hadvance, _, _, _, _, hsoundness, _, _⟩ := haccepted.2.2.1
+  constantGlobalBoundsValid_of_channels image transition hroles hadvance hsoundness start hstart
 
 private theorem mem_insertEvent
     (candidate inserted : Event)
@@ -400,29 +412,43 @@ theorem sequentialRoundDrain_buffered_unseen
   exact flattenedOutboxes_unseen image transition
     start.machine.pending afterDrain hinvariant hmem
 
+/-- Valid bounds hold for every unseen remote event, and no buffered event is below
+them. This needs no fact about the handlers. -/
+theorem sequentialRoundDrain_bounds
+    (image : SimulationImage State)
+    (transition : TransitionRelation State)
+    (bounds : BoundFamily)
+    (start : RoundState State)
+    (drainedEvents : List Event)
+    (afterDrain : RoundState State)
+    (hstart : PostExchangeStart image start)
+    (hbounds : BoundFamilyValid transition start.machine bounds)
+    (hdrain : SequentialRoundDrain image transition bounds start drainedEvents afterDrain) :
+    (∀ target event,
+      UnseenRemoteAt transition start.machine.pending target event →
+      bounds target ≤ event.key.timeNs) ∧
+    (∀ envelope ∈ flattenedOutboxes image afterDrain,
+      ¬ belowBound bounds envelope.event) := by
+  constructor
+  · intro target event hunseen
+    have htarget := hunseen.1
+    subst target
+    have hnotBelow := hbounds event.target event hunseen
+    unfold belowBound at hnotBelow
+    rw [EventKey.lt_timeBoundary_iff] at hnotBelow
+    omega
+  · intro envelope henvelope
+    exact hbounds envelope.event.target envelope.event
+      (sequentialRoundDrain_buffered_unseen
+        image transition bounds
+        start afterDrain drainedEvents hstart hdrain
+        envelope henvelope)
+
 theorem remoteLowerBound_proved
     (image : SimulationImage State)
     (transition : TransitionRelation State) :
-    RemoteLowerBound image transition := by
-  constructor
-  · intro haccepted start hstart
-    exact constantGlobalBoundsValid image transition haccepted start hstart
-  · intro haccepted bounds start drainedEvents afterDrain
-      hstart hbounds hdrain
-    constructor
-    · intro target event hunseen
-      have htarget := hunseen.1
-      subst target
-      have hnotBelow := hbounds event.target event hunseen
-      unfold belowBound at hnotBelow
-      rw [EventKey.lt_timeBoundary_iff] at hnotBelow
-      omega
-    · intro envelope henvelope
-      exact hbounds envelope.event.target envelope.event
-        (sequentialRoundDrain_buffered_unseen
-          image transition bounds
-          start afterDrain drainedEvents hstart hdrain
-          envelope henvelope)
+    RemoteLowerBound image transition :=
+  ⟨constantGlobalBoundsValid image transition, fun _ => sequentialRoundDrain_bounds image transition⟩
 
 theorem globalTimePrefixCorollary_proved :
     GlobalTimePrefixCorollary :=

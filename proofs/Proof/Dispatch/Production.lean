@@ -50,6 +50,25 @@ theorem publication_space {a : Raw} {b : Reply} {f : Frame S} {cut : Option Nat}
   rw [residue.perm.length_eq] at bound
   exact bound
 
+/-- **The machine effects of a call in a run.** A released timer is pending because
+    the driver removed it. -/
+theorem Called.effects {a : Raw} {b : Reply} {f : Frame S} {cut : Option Nat}
+    (call : Called image body c.marks before a b f) (protocol : Protocol image body)
+    (initial : Represents c image q before) (guard : Check c q image.stopTimeNs cut true)
+    (setup : Configured c q) (pop : Pop c q a popped) (removed : Retire c popped b.request mid) :
+    Effects image before f := by
+  obtain ⟨head, live, _, view, good, _⟩ := selected c setup initial.model initial.size guard pop
+  rw [← call.parent] at head live
+  have tr : graph body f.node f.parent f.input f.result := call.input ▸ call.transition
+  have update := protocol.timers tr
+  have request := call.returned.request
+  change Request b.request (project c.marks a) f.result.supersededTimer at request
+  rw [← call.parent] at request
+  have pending := released c ⟨_, view, good⟩ (head ▸ initial.machine.1) request
+    (feedback_only update) removed
+  rw [← head] at pending
+  exact protocol.effects tr before initial.machine live.1 call.input ⟨update, pending⟩
+
 /-- The image and handler facts needed independently of the queue
     implementation or the number of invocations. -/
 structure Binding (c : Containers H M A) (d : Driver A X Y)
@@ -76,10 +95,11 @@ theorem assemble (binding : Binding c d image body v)
     have storage := memory _ List.mem_cons_self
     have setup : Configured c q := storage.pull
     obtain ⟨_, live, _⟩ := selected c setup start.model start.size guard pop
-    obtain ⟨b, f, call, effects, output, timers, valid⟩ :=
+    obtain ⟨b, f, call, output, timers, valid⟩ :=
       bind_handler binding.protocol binding.slots binding.nodes binding.handlers sync start.machine
         live select invoke take
     have removed := retire.one timers
+    have effects := call.effects binding.protocol start guard setup pop removed
     have tick : Dispatch c image body d.cut q before a popped b f :=
       ⟨guard, setup, pop, call, effects,
         publication_space start guard setup pop call effects removed (by rw [output]; exact storage.fits)⟩

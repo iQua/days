@@ -53,9 +53,12 @@ theorem Protocol.dispatched (each : ∀ h, Protocol image (arms h)) :
     obtain ⟨blank, last, out, ret⟩ := (each h).emit call
     exact ⟨blank, last, out,
       ⟨ret.target, ret.selected, ret.called, ret.empty, ret.batch, ret.children, ret.request⟩⟩
-  effects := fun tr s wf mem input => by
+  timers := fun tr => by
     obtain ⟨h, arm⟩ := Dispatched.arm tr
-    exact (each h).effects arm s wf mem input
+    exact (each h).timers arm
+  effects := fun tr s wf mem input pending => by
+    obtain ⟨h, arm⟩ := Dispatched.arm tr
+    exact (each h).effects arm s wf mem input pending
 
 theorem Functional.dispatched {cursor : ∀ {k : NodeKind}, RoleState S k → Nat}
     (each : ∀ h, Functional (arms h) cursor) : Functional (Dispatched arms) cursor where

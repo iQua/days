@@ -32,6 +32,21 @@ theorem accepted (static : StaticImageWellFormed image) (initial : InitialEvents
   exact ⟨static, initial, ⟨det, EventProof.role_correct (realized body), targets,
     advance, origin, phase, distinct, oob, bounds, desc, obs⟩, progress⟩
 
+/-- **F1 from certified channels alone.** The body supplies the other facts. Neither
+    progress nor the out-of-band children matter. -/
+theorem lower_bound_of (certified : CertifiedBoundSoundness image (graph body)) {bounds : BoundFamily}
+    {start finish : RoundState S} {events : List Event}
+    (post : PostExchangeStart image start)
+    (valid : BoundFamilyValid (graph body) start.machine bounds)
+    (drain : SequentialRoundDrain image (graph body) bounds start events finish) :
+    ConstantGlobalBoundsValid image (graph body) start.machine ∧
+    (∀ target e, UnseenRemoteAt (graph body) start.machine.pending target e →
+      bounds target ≤ e.key.timeNs) ∧
+    ∀ env ∈ flattenedOutboxes image finish, ¬ belowBound bounds env.event :=
+  ⟨constantGlobalBoundsValid_of_channels image (graph body) (EventProof.role_correct (realized body))
+    (EventProof.child_obligations (realized body)).1 certified start post,
+    sequentialRoundDrain_bounds image (graph body) _ _ _ _ post valid drain⟩
+
 /-- F1 at a successful post-exchange start, including the runtime
     outbox inequality for the transition graph. -/
 theorem lower_bound (ok : AcceptedModel image (graph body)) {bounds : BoundFamily}
@@ -42,9 +57,8 @@ theorem lower_bound (ok : AcceptedModel image (graph body)) {bounds : BoundFamil
     ConstantGlobalBoundsValid image (graph body) start.machine ∧
     (∀ target e, UnseenRemoteAt (graph body) start.machine.pending target e →
       bounds target ≤ e.key.timeNs) ∧
-    ∀ env ∈ flattenedOutboxes image finish, ¬ belowBound bounds env.event := by
-  have lower := remoteLowerBound_proved image (graph body)
-  exact ⟨lower.1 ok start post, lower.2 ok _ _ _ _ post valid drain⟩
+    ∀ env ∈ flattenedOutboxes image finish, ¬ belowBound bounds env.event :=
+  lower_bound_of ok.2.2.1.2.2.2.2.2.2.2.2.1 post valid drain
 
 variable {H M A : Type} {c : Containers H M A} {s last : Queue H M}
          {cut : Option Nat} {start finish : RoundState S}
@@ -88,6 +102,20 @@ theorem run_result (laws : Laws image body)
   exact ⟨actual, (canonical_result safety (withinInclusiveStop image.stopTimeNs)
     initial.machine actual execution finish.machine eq).2⟩
 
+/-- **F4 from what each call decides.** A port may choose by its private state. -/
+theorem service_of (laws : Laws image body) {before : MachineState S}
+    (initial : Represents c image s before)
+    (loop : Loop c image body cut s before frames last after)
+    (once : ActualServiceStartDiscipline (graph body)) (complete : ServiceDecisionTraceComplete (graph body))
+    (carried : ServiceDecisionEmissionsMatch image (graph body)) :
+    ∀ f ∈ frames, ∀ packet, SelectionIntroduced f.input f.result.nextState packet →
+      f.parent.kind = .txReady ∧
+      f.result.decisions.map ServiceDecision.packet = [packet] ∧
+      ServiceDecisionChildrenMatch image f.result := by
+  intro f mem
+  exact serviceDecision_of_trace image (graph body) once complete carried _ _ _ _
+    ((run laws initial loop).1.2.2.1 f mem).2.2.2.1
+
 /-- F4 applies to each logged role input and result, including service
     decisions. Its non-preemption and privacy discipline is explicit. -/
 theorem service (laws : Laws image body) {before : MachineState S}
@@ -97,10 +125,8 @@ theorem service (laws : Laws image body) {before : MachineState S}
     ∀ f ∈ frames, ∀ packet, SelectionIntroduced f.input f.result.nextState packet →
       f.parent.kind = .txReady ∧
       f.result.decisions.map ServiceDecision.packet = [packet] ∧
-      ServiceDecisionChildrenMatch image f.result := by
-  intro f mem
-  have tr := ((run laws initial loop).1.2.2.1 f mem).2.2.2.1
-  exact ((decisionPointScope_proved image (graph body)).1 discipline).2.2 _ _ _ _ tr
+      ServiceDecisionChildrenMatch image f.result :=
+  service_of laws initial loop discipline.1 discipline.2.1 discipline.2.2.2.1
 
 /-- F5 uses the exact edges exposed by the callback. The required
     ordering and independence conditions still belong to the candidate. -/

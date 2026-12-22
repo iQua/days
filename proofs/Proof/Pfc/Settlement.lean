@@ -2,9 +2,9 @@ import Proof.Pfc.SettlementState
 import Proof.Pfc.SettlementStorage
 import Proof.Pfc.HostRoleObservation
 
-/-! The host's common ACK, NACK and timeout exit. The transport can
-change pacing or report an error. The class write and its effect on
-the whole physical index follow here. -/
+/-! The host's exit from an ACK or NACK. The transport can change pacing.
+The class write and its effect on the whole physical index follow here. A
+transport error returns from the caller before this step. -/
 
 namespace PfcControl.HostRole
 
@@ -35,7 +35,7 @@ structure Reply (parent : Event) (signal : Signal) (p : U8) (full : Bool)
       some (Host.responseRecord (responseAction signal) parent p t r after due before) else none
   published : ∀ advance, Published full advance row
 
-variable {W T : Type} {ops : pfc.reception.Parked W} {entries : W → List Nat}
+variable {W : Type} {ops : pfc.reception.Parked W} {entries : W → List Nat}
   {sets out : Sets W} {initial table : Host.Generators} {stages : Slice (Option CollectiveStage)}
   {classes : FlowId → Option U8} {mask : Pfc.PauseMask} {i : Usize} {flow : FlowDescriptor}
   {parent : Event} {signal : Signal} {withinStop full : Bool}
@@ -67,16 +67,6 @@ private theorem preserved (inv : Inventory entries sets initial stages classes m
     unfold Host.releaseSlot
     split <;> simp [different]
 
-/-- A transport error propagates before any installation, index edit
-or response record. This includes arithmetic failure on a restart. -/
-theorem response_error (ops : pfc.reception.Parked W) (parent : Event) (flow : FlowDescriptor)
-    (signal : Signal) (i : Usize) (table : Host.Generators) (sets : Option (Sets W))
-    (r : RoceGenerator) (before : Option RoceSenderView) (e : ExecutionError) :
-    pfc.host.respond (T := T) ops parent flow signal i table sets r before (.Err e) =
-      ok (.Err e, table, fun t => t, sets) := by
-  simp [pfc.host.respond, core.result.Result.Insts.CoreOpsTry.branch,
-    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
-
 /-- Before settlement, an ACK or NACK can already have incremented the
 arrival counter. That write alone preserves the entire index. -/
 theorem arrival_inventory (inv : Inventory entries sets initial stages classes mask)
@@ -89,8 +79,8 @@ theorem arrival_inventory (inv : Inventory entries sets initial stages classes m
 
 /-- A successful transport response installs the settled sender at its
 actual table position, removes precisely the obsolete pause index and
-returns the optional typed record. Timer and collective metadata pass
-through unchanged. The post-state inventory is a conclusion. -/
+returns the optional typed record. The post-state inventory is a
+conclusion. -/
 theorem respond_refines (laws : SetLaws ops entries)
     (inv : Inventory entries sets initial stages classes mask)
     (source : Located initial classes i g prior flow)
@@ -99,14 +89,13 @@ theorem respond_refines (laws : SetLaws ops entries)
     (transport : Transport g staged prior r (expected parent signal g prior r withinStop))
     (outstanding : r.snd_una.val ≤ staged.bytes_emitted.val)
     (maximum : r.variable_window = true → 0 < r.controller.config.maximum_rate_bps.val)
-    (full : Bool) (output : T) :
+    (full : Bool) :
     ∃ before t out row,
       pfc.host.snapshot full {g with feedback := {g.feedback with arrivals := staged.feedback.arrivals}}
         prior = ok (if full then some before else none) ∧
       Grid.senderView before = Grid.senderState g prior ∧
-      pfc.host.respond ops parent flow signal i table (some sets) r
-        (if full then some before else none) (.Ok output) =
-        ok (.Ok (output, row), ⟨table.items.set i t⟩, fun u => u, some out) ∧
+      pfc.host.respond ops parent flow.priority (responseAction signal) i staged (some sets) r
+        (if full then some before else none) = ok (row, t, some out) ∧
       Reply parent signal flow.priority full before staged t r row ∧
       (∀ c j, Contains entries out c j ↔ Contains entries sets c j ∧
         ¬(flow.priority.val = c ∧ (Host.releaseSlot (some i) (Grid.senderConfig r)
@@ -126,13 +115,9 @@ theorem respond_refines (laws : SetLaws ops entries)
       fun advance => publish_refines full advance row⟩
   refine ⟨before, t, out, row, snapshot, first, ?_, reply, changed,
     preserved inv source slot others transport reply changed⟩
-  obtain ⟨get, _, write⟩ := Host.at_index table.items i staged slot
-  cases table
   unfold start at finish
-  rcases signal with _ | ⟨_ | _, h⟩ <;>
-    simp only [responseAction] at finish <;>
-    simp only [pfc.host.respond, core.result.Result.Insts.CoreOpsTry.branch, bind_ok,
-      get, core.option.Option.is_some, RustTime.core.bool.Bool.then_some, Option.isSome_some,
-      Bool.false_eq_true, ↓reduceIte, finish, uncurry, write, erase] <;> rfl
+  simp only [pfc.host.respond, core.option.Option.is_some, RustTime.core.bool.Bool.then_some,
+    Option.isSome_some, ↓reduceIte, bind_ok, finish, uncurry, erase]
+  rfl
 
 end PfcControl.HostRole

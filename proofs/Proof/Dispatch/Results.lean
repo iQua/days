@@ -42,6 +42,21 @@ theorem Execution.bound (ok : AcceptedModel image (graph body))
   exact lower_bound ok post (constantGlobalBoundsValid image _ ok _ post) drain
 
 include ex in
+/-- F1 from certified channels alone. -/
+theorem Execution.bound_of (certified : CertifiedBoundSoundness image (graph body))
+    (drain : SequentialRoundDrain image (graph body) (constantGlobalBounds image after)
+      (barrier after) drained finish) :
+    ConstantGlobalBoundsValid image (graph body) after ∧
+    (∀ target e, UnseenRemoteAt (graph body) after.pending target e →
+      constantGlobalBounds image after target ≤ e.key.timeNs) ∧
+    ∀ env ∈ flattenedOutboxes image finish,
+      ¬ belowBound (constantGlobalBounds image after) env.event := by
+  have post := barrier_ready ex.pending.machine
+  exact lower_bound_of certified post (constantGlobalBoundsValid_of_channels image _
+    (EventProof.role_correct (realized body)) (EventProof.child_obligations (realized body)).1 certified _ post)
+    drain
+
+include ex in
 /-- F2. Equality is for the actual events passed to the callback and
     includes the scheduling model's role state and counted inventories. -/
 theorem Execution.round (det : TransitionDeterministic (graph body))
@@ -98,26 +113,5 @@ theorem Execution.reorder (ok : AcceptedModel image (graph body))
       SameMachineResult image after result := by
   rw [ex.edges] at commute order
   exact reordering ok ex.start ex.loop steps commute order
-
-include ex in
-/-- The executor supplies commutation when every recorded edge carries
-    its parent's payload. This restriction is checked on this trace,
-    since a wake can select another packet. -/
-theorem Execution.reorder_same_payload (ok : AcceptedModel image (graph body))
-    (steps : SafeHorizonRound image (graph body) bounds (FelSpec.Eligible image.stopTimeNs d.cut)
-      (barrier before) drained finish)
-    {candidate : List Event}
-    (payload : ∀ visit ∈ log, ∀ child ∈ (visit.view c).2,
-      (visit.view c).1.payload = child.payload)
-    (order : PreservesRequiredIntraRoundOrder (log.flatMap (Visit.edges c)) drained candidate) :
-    ∃ result, ExecutionInOrder image (graph body) before candidate result ∧
-      SameMachineResult image after result := by
-  apply ex.reorder ok steps _ order
-  apply acceptedModel_independentStepsCommute _ _ _ ok
-  intro parent child edge
-  obtain ⟨visit, mem, hit⟩ := List.mem_flatMap.mp edge
-  obtain ⟨target, childMem, eq⟩ := List.mem_map.mp hit
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq
-  exact payload visit mem target childMem
 
 end DispatchProof

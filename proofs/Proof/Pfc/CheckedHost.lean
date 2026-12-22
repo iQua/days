@@ -66,7 +66,7 @@ theorem checked_host {P B V T S C : Type} {lookup : PriorityRead P} {gate : Paus
       PairTable read ctx f.now table.items qs ∧
       ∃ actual final out,
         pfc.resume.Port.receive_host qlookup next read port parent header stop (left, right)
-          c table it ctx children = ok (actual, final, out) ∧
+          c table none it ctx children = ok (actual, final, out) ∧
         Output parent p f stop.val qs table port.cursor children actual final out := by
   obtain ⟨qs, order, all, snapshot, enumeration, picked, capacity⟩ :=
     inventory_table f view input noHpcc initial contains empty insert accepted checked

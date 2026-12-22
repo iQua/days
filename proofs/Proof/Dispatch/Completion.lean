@@ -219,6 +219,35 @@ theorem port {SPRAY : Bool} {parent : event.Event} {next busy left token : Optio
         (obtain ⟨rfl, rfl, rfl, rfl⟩ := run; simpa using add.2.1)
   · simp at run
 
+/-- **A call that drops the path choice of a packet that is no longer stored** keeps the
+    paths of the stored packets and writes the choices only. -/
+theorem dropped {z w : Rust} {payload : event.PayloadId} {o : Option scalar.ResidentPacket}
+    (look : packet_store.PacketStore.get scalar.ResidentPacket.Insts.Days_executorPacket_storeResident
+      scalar.ResidentPacket.Insts.CoreMarkerCopy z.packets payload = ok o)
+    (gone : core.option.Option.is_none o = true)
+    (drop : scalar.TransitionState.drop_spray_choice z payload = ok w) :
+    (StoreProof.StoreInv StoreProof.payloadOf z.packets → KeepsPaths z w) ∧
+      ∃ choices, w = { z with spray := choices } := by
+  refine ⟨fun inv => dropped_choice drop ?_, ?_⟩
+  · rw [StoreProof.store_get _ _ _ StoreProof.reads _ inv] at look
+    rw [same look]
+    cases o with
+    | none => rfl
+    | some _ => simp [core.option.Option.is_none] at gone
+  unfold scalar.TransitionState.drop_spray_choice at drop
+  obtain ⟨full, _, drop⟩ := bound drop
+  cases kind : z.spray with
+  | none => simp only [kind] at drop; cases same drop; exact ⟨_, rfl⟩
+  | some runtime =>
+  simp only [kind] at drop
+  obtain ⟨⟨o, ps⟩, _, drop⟩ := bound drop
+  cases o with
+  | none => cases same drop; exact ⟨_, rfl⟩
+  | some entry =>
+  cases full with
+  | true => obtain ⟨v, _, drop⟩ := bound drop; cases same drop; exact ⟨_, rfl⟩
+  | false => cases same drop; exact ⟨_, rfl⟩
+
 /-- Finishing may also drop the packet's path choice, when the run sprays, but only if
     the packet is no longer stored. -/
 theorem finish_mode {SPRAY : Bool} {x y : Rust} {node : event.NodeId} {payload : event.PayloadId}
@@ -247,25 +276,7 @@ theorem finish_mode {SPRAY : Bool} {x y : Rust} {node : event.NodeId} {payload :
   simp only [gone, ite_true] at run
   obtain ⟨w, drop, run⟩ := bound run
   cases same run
-  refine ⟨z, finish, fun inv => dropped_choice drop ?_, ?_⟩
-  · rw [StoreProof.store_get _ _ _ StoreProof.reads _ inv] at look
-    rw [same look]
-    cases o with
-    | none => rfl
-    | some _ => simp [core.option.Option.is_none] at gone
-  unfold scalar.TransitionState.drop_spray_choice at drop
-  obtain ⟨full, _, drop⟩ := bound drop
-  cases kind : z.spray with
-  | none => simp only [kind] at drop; cases same drop; exact ⟨_, rfl⟩
-  | some runtime =>
-  simp only [kind] at drop
-  obtain ⟨⟨o, ps⟩, _, drop⟩ := bound drop
-  cases o with
-  | none => cases same drop; exact ⟨_, rfl⟩
-  | some entry =>
-  cases full with
-  | true => obtain ⟨v, _, drop⟩ := bound drop; cases same drop; exact ⟨_, rfl⟩
-  | false => cases same drop; exact ⟨_, rfl⟩
+  exact ⟨z, finish, dropped look gone drop⟩
 
 /-- What the arm runs after the discipline's own step, on the queue `queue`
     as that step left it. The extracted arm repeats this text per discipline;

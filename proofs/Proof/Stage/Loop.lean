@@ -30,33 +30,34 @@ private theorem decrease {p : Event} {x y : Host} {full : Bool} {n i : Nat} {r :
   obtain ⟨left, right, before, after⟩ := step.spent
   simp [before, after]
 
-variable {S : Type} {ops : stage.Batch S} {host : S → Host} {p : Event} {full : Bool}
+variable {S : Type} {spray : Bool} {ops : stage.Batch S} {host : S → stage.Work → Host}
+  {p : Event} {full : Bool}
 
-private theorem activate_loop (calls : Calls ops host p full) (x y : S) (n m : U64)
-    (ran : stage.activate_loop ops p.target x n = ok (.Ok m, y)) :
-    ∃ is rs, Moves p full (host x) (host y) n.val m.val is rs := by
+private theorem activate_loop (calls : Calls spray ops host p full) (x y : S) (v w : stage.Work)
+    (n m : U64) (ran : stage.activate_loop spray ops x v n = ok (.Ok m, y, w)) :
+    ∃ is rs, Moves p full (host x v) (host y w) n.val m.val is rs := by
   rw [stage.activate_loop.eq_def] at ran
-  obtain ⟨⟨r, a⟩, ready, ran⟩ := unwrap (ops.ready x) ran
+  obtain ⟨⟨r, a, a'⟩, ready, ran⟩ := unwrap (ops.ready x v) ran
   rcases r with (o | err)
   case Err => simp [uncurry] at ran
   cases o with
   | none =>
     simp [uncurry] at ran
-    obtain ⟨rfl, rfl⟩ := ran
-    obtain ⟨empty, same⟩ := calls.stop x a ready
+    obtain ⟨rfl, rfl, rfl⟩ := ran
+    obtain ⟨empty, same⟩ := calls.stop x v a a' ready
     rw [same]
     exact ⟨_, _, .stop empty⟩
   | some c =>
     simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at ran
-    obtain ⟨⟨r, b⟩, prepare, ran⟩ := unwrap (ops.prepare a c.flow) ran
+    obtain ⟨⟨r, b, b'⟩, prepare, ran⟩ := unwrap (ops.prepare a a' c.flow) ran
     rcases r with (plan | err)
     case Err => simp [uncurry] at ran
     simp only [uncurry, bind_ok] at ran
-    obtain ⟨⟨r, d⟩, record, ran⟩ := unwrap (ops.record b c n true) ran
+    obtain ⟨⟨r, d, d'⟩, record, ran⟩ := unwrap (ops.record b b' c n true) ran
     rcases r with (_ | err)
     case Err => simp [uncurry] at ran
     simp only [uncurry, bind_ok] at ran
-    obtain ⟨⟨r, z⟩, publish, ran⟩ := unwrap (ops.publish d plan) ran
+    obtain ⟨⟨r, z, z'⟩, publish, ran⟩ := unwrap (ops.publish spray d d' plan) ran
     rcases r with (_ | err)
     case Err => simp [uncurry] at ran
     have inc := checked_add n 1#u64
@@ -65,30 +66,30 @@ private theorem activate_loop (calls : Calls ops host p full) (x y : S) (n m : U
     obtain ⟨k, add, val⟩ := inc
     simp [uncurry, lift, add] at ran
     obtain ⟨i, head, step⟩ := activation_frame calls ready prepare record publish
-    obtain ⟨is, rs, rest⟩ := activate_loop calls z y k m ran
+    obtain ⟨is, rs, rest⟩ := activate_loop calls z y z' w k m ran
     have next : k.val = n.val + 1 := val
     rw [next] at rest
     exact ⟨_, _, .step step rest⟩
-termination_by (pending (host x).causes).length
+termination_by (pending (host x v).causes).length
 decreasing_by exact decrease step
 
-theorem activation_loop (calls : Calls ops host p full) (x y : S) (n : U64)
-    (ran : stage.activate ops p.target x = ok (.Ok n, y)) :
-    ∃ is rs, Moves p full (host x) (host y) 0 n.val is rs :=
-  activate_loop calls x y 0#u64 n ran
+theorem activation_loop (calls : Calls spray ops host p full) (x y : S) (v w : stage.Work) (n : U64)
+    (ran : stage.activate spray ops x v = ok (.Ok n, y, w)) :
+    ∃ is rs, Moves p full (host x v) (host y w) 0 n.val is rs :=
+  activate_loop calls x y v w 0#u64 n ran
 
 /-- Unspent causes keep their original order. They have no host write
 other than the progress buffer and never contribute a child. -/
-theorem unused_progress {T : Type} (calls : Calls ops host p full)
-    (read : Feed T Cause) (s : T) (xs : List Cause) (x y : S) (n : U64)
+theorem unused_progress {T : Type} (calls : Calls spray ops host p full)
+    (read : Feed T Cause) (s : T) (xs : List Cause) (x y : S) (v w : stage.Work) (n : U64)
     (feed : Reads read s xs)
-    (ran : stage.finish_progress ops read p.target x n s = ok (.Ok (), y)) :
-    logRows (host y).rows = logRows (host x).rows ++
+    (ran : stage.finish_progress ops read x v n s = ok (.Ok (), y, w)) :
+    logRows (host y w).rows = logRows (host x v).rows ++
       (if full then (xs.map (fun c => (c, false))).zipIdx n.val else []) ∧
-    (host y).queue = (host x).queue ∧ (host y).cursor = (host x).cursor ∧
-    (host y).generators = (host x).generators ∧ (host y).stages = (host x).stages := by
+    (host y w).queue = (host x v).queue ∧ (host y w).cursor = (host x v).cursor ∧
+    (host y w).generators = (host x v).generators ∧ (host y w).stages = (host x v).stages := by
   unfold stage.finish_progress at ran
-  induction xs generalizing s x n with
+  induction xs generalizing s x v n with
   | nil =>
     obtain ⟨t, done⟩ := feed
     rw [stage.finish_progress_loop.eq_def] at ran
@@ -98,7 +99,7 @@ theorem unused_progress {T : Type} (calls : Calls ops host p full)
     obtain ⟨t, step, rest⟩ := feed
     rw [stage.finish_progress_loop.eq_def] at ran
     simp only [step, bind_ok, uncurry] at ran
-    obtain ⟨⟨r, z⟩, recd, ran⟩ := unwrap (ops.record x c n false) ran
+    obtain ⟨⟨r, z, z'⟩, recd, ran⟩ := unwrap (ops.record x v c n false) ran
     rcases r with (_ | err)
     case Err => simp [uncurry] at ran
     have inc := checked_add n 1#u64
@@ -106,8 +107,8 @@ theorem unused_progress {T : Type} (calls : Calls ops host p full)
     case isFalse => simp [uncurry, lift, inc] at ran
     obtain ⟨k, add, val⟩ := inc
     simp [uncurry, lift, add] at ran
-    obtain ⟨rows, wrote, hz⟩ := calls.record x z c n false recd
-    have more := ih t z k rest ran
+    obtain ⟨rows, wrote, hz⟩ := calls.record x v z z' c n false recd
+    have more := ih t z z' k rest ran
     have next : k.val = n.val + 1 := val
     rw [hz, next] at more
     have row := logged wrote

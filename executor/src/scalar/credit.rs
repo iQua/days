@@ -43,41 +43,100 @@ pub(super) fn claim(
     candidate
 }
 
+/// Every parked pair with its class.
+pub(super) fn parked(sets: &[std::collections::BTreeSet<usize>; 8]) -> Vec<(usize, usize)> {
+    let mut pairs = Vec::new();
+    let mut class = 0;
+    while class < 8 {
+        list(&sets[class], class, &mut pairs);
+        class += 1;
+    }
+    pairs
+}
+
+fn list(set: &std::collections::BTreeSet<usize>, class: usize, pairs: &mut Vec<(usize, usize)>) {
+    for &position in set.iter() {
+        pairs.push((position, class));
+    }
+}
+
 /// Select independently against the post-return balance. Restart order
 /// is by generator position across all classes, never by packet size.
 #[inline(always)]
-pub(super) fn wakeups<'a>(
+pub(super) fn wakeups(
     node: NodeId,
     credit: CreditEgressState,
-    mut parked: impl FnMut() -> Option<(usize, usize)>,
-    read: impl Fn(usize) -> &'a FlowGeneratorState,
+    parked: &[(usize, usize)],
+    generators: ProbedTable<'_, FlowGeneratorState>,
+    pairs: &Option<Box<crate::HostSelectiveRoceState>>,
 ) -> Result<Vec<(usize, usize)>, ExecutionError> {
     let mut eligible = Vec::new();
-    while let Some((position, class)) = parked() {
-        let needed = match read(position).kind {
-            FlowGeneratorKind::Roce(sender) => {
-                if sender.next_psn < sender.pacer.total_bytes {
-                    credit.packet_units(crate::roce::packet_size(&sender, sender.next_psn))
-                } else {
-                    0
-                }
-            }
-            FlowGeneratorKind::Hpcc(sender) => {
-                if sender.next_psn < sender.pacer.total_bytes {
-                    let wire =
-                        hpcc::packet_wire_bytes(&sender, sender.next_psn).unwrap_or(u64::MAX);
-                    credit.packet_units(wire)
-                } else {
-                    0
-                }
-            }
-            _ => return Err(ExecutionError::InvalidSchedulerState(node)),
-        };
+    let mut i = 0;
+    while i < parked.len() {
+        let (position, class) = parked[i];
+        let needed = next_units(node, credit, &generators[position], pairs)?;
         if credit.available_credits >= needed {
             eligible.push((position, class));
         }
+        i += 1;
     }
     Ok(eligible)
+}
+
+/// The credits that a pair's next packet needs, or zero if it has none to send.
+#[inline(always)]
+fn next_units(
+    node: NodeId,
+    credit: CreditEgressState,
+    generator: &FlowGeneratorState,
+    pairs: &Option<Box<crate::HostSelectiveRoceState>>,
+) -> Result<u64, ExecutionError> {
+    match generator.kind {
+        FlowGeneratorKind::Roce(sender) => Ok(roce_units(credit, &sender, generator.flow, pairs)),
+        FlowGeneratorKind::Hpcc(sender) => {
+            if sender.next_psn < sender.pacer.total_bytes {
+                let wire = hpcc::packet_wire_bytes(&sender, sender.next_psn).unwrap_or(u64::MAX);
+                Ok(credit.packet_units(wire))
+            } else {
+                Ok(0)
+            }
+        }
+        _ => Err(ExecutionError::InvalidSchedulerState(node)),
+    }
+}
+
+fn roce_units(
+    credit: CreditEgressState,
+    sender: &crate::RoceGenerator,
+    flow: FlowId,
+    pairs: &Option<Box<crate::HostSelectiveRoceState>>,
+) -> u64 {
+    match selective::find_sender(pairs, flow) {
+        Some(pair) => selective_units(credit, sender, pair),
+        None => {
+            if sender.next_psn < sender.pacer.total_bytes {
+                credit.packet_units(crate::roce::packet_size(sender, sender.next_psn))
+            } else {
+                0
+            }
+        }
+    }
+}
+
+/// The credits of the packet that a pair with selective recovery sends next.
+fn selective_units(
+    credit: CreditEgressState,
+    sender: &crate::RoceGenerator,
+    pair: &crate::RoceSelectiveSenderState,
+) -> u64 {
+    match crate::roce_selective::next_ordinal(sender, pair) {
+        Some(ordinal) => credit.packet_units(crate::roce_selective::size_of_ord(
+            sender.pacer.mtu_bytes,
+            sender.pacer.total_bytes,
+            ordinal,
+        )),
+        None => 0,
+    }
 }
 
 #[inline(always)]
@@ -87,6 +146,20 @@ pub(super) fn take(
 ) -> usize {
     sets[class].remove(position);
     position
+}
+
+/// Takes the selected pairs out of their parked sets, and returns their positions in order.
+pub(super) fn take_all(
+    selected: &[(usize, usize)],
+    sets: &mut [std::collections::BTreeSet<usize>; 8],
+) -> Vec<usize> {
+    let mut positions = Vec::with_capacity(selected.len());
+    let mut i = 0;
+    while i < selected.len() {
+        positions.push(take(selected[i], sets));
+        i += 1;
+    }
+    positions
 }
 
 /// A switch previews the ordinary discipline with no bypass on shortage.
