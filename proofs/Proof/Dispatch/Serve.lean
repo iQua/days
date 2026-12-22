@@ -292,6 +292,14 @@ theorem Serves.effects (call : Serves image port h n a mark input seq rows req r
     obtain rfl := one.parent
     exact served sent ready owner unique one.at' valid one.marked one.routed machine
 
+/-- A service records no departure and no arrival. -/
+theorem Serves.keys (call : Serves image port h n a mark input seq rows req r) :
+    ObservationRecordsUseEventKey (wire a mark) r := by
+  obtain ⟨p, q, marks, _, _, _, _, _, _, _, _, _, _, call⟩ := call
+  split at call
+  · obtain ⟨_, rfl⟩ := call; simp [ObservationRecordsUseEventKey, idleFrame]
+  · obtain ⟨s, d, arr, next, _, _, rfl⟩ := call; simp [ObservationRecordsUseEventKey, serveFrame]
+
 theorem Serves.returned (call : Serves image port h n a mark input seq rows req r) :
     ∃ blank last out, Returned (Serves image port) n a mark input r
       ⟨h, seq, blank, rows, last, out, req⟩ := by

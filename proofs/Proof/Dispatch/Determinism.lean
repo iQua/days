@@ -115,6 +115,15 @@ theorem graph_observations {body : Body S}
   rintro n e input r ⟨a, m, b, rfl, ret⟩
   exact keys ret.called
 
+/-- F1's premise on channels, per call. The channels of a call do not
+    depend on the machine, so its effects in any one machine suffice. -/
+theorem graph_certified {image : SimulationImage S} {body : Body S} (machine : MachineState S)
+    (effects : ∀ {h n a mark input seq rows req r}, body h n a mark input seq rows req r →
+      Effects image machine ⟨n, wire a mark, input, r⟩) :
+    CertifiedBoundSoundness image (graph body) := by
+  rintro n e input r ⟨a, m, b, rfl, ret⟩
+  exact (effects ret.called).channels
+
 variable {H M A X Y : Type} {c : Containers H M A} {d : Driver A X Y} {v : View S X}
     {image : SimulationImage S} {body : Body S} {before after : MachineState S}
     {q last : Queue H M} {x final : X} {y : Y}

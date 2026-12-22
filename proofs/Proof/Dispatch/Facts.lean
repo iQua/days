@@ -34,7 +34,41 @@ def decodes (SPRAY : Bool) (x : Rust) (packet : image.PacketDescriptor) : Result
 
 /-- Whether a sprayed run chooses a path for this packet. -/
 def sprays (net : image.SimulationImage) (packet : image.PacketDescriptor) : Bool :=
-  forward packet.kind && net.spray.any fun plan => (plan.flows.val[packet.flow.val]?).any (·.routed)
+  forward packet.kind && net.spray.any fun plan =>
+    (plan.flows.val[(UScalar.cast .Usize packet.flow).val]?).any (·.routed)
+
+/-- **The engine decodes a path only for a packet that `sprays` names.** So a packet
+    that needs no path never gets one later. -/
+theorem decoded_sprays {SPRAY : Bool} {x : scalar.TransitionState} {packet : image.PacketDescriptor}
+    {path : spray.DecodedPath} (run : decodes SPRAY x packet = ok (some path)) :
+    (SPRAY && sprays x.image packet) = true := by
+  cases SPRAY with
+  | false => simp [decodes] at run
+  | true =>
+  simp only [decodes, ite_true] at run
+  unfold scalar.TransitionState.spray_decoded_data_path at run
+  obtain ⟨b, data, run⟩ := bound run
+  cases b with
+  | false => simp at run
+  | true =>
+  simp only [ite_true] at run
+  cases plan : x.image.spray with
+  | none => simp [plan] at run
+  | some plan' =>
+  simp only [plan] at run
+  cases runtime : x.spray with
+  | none => simp [runtime] at run
+  | some _ =>
+  simp only [runtime, lift, bind_ok] at run
+  split at run
+  · simp at run
+  obtain ⟨flow, look, run⟩ := bound run
+  have at' := looked look
+  have routed : flow.routed = true := by
+    by_contra off; simp [off] at run
+  unfold sprays forward
+  rw [data, plan]
+  simp only [Result.match.ok, Bool.true_and, Option.any_some, at', routed]
 
 /-! ## The HPCC record of a packet -/
 
