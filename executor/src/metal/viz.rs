@@ -39,14 +39,14 @@ pub(super) fn compile(
         })
 }
 
-fn observed(credit: bool) -> Result<Arc<DirectMetal>, MetalError> {
-    let mut cached = OBSERVED[usize::from(credit)]
+fn observed(credit: bool, selective: bool) -> Result<Arc<DirectMetal>, MetalError> {
+    let mut cached = OBSERVED[usize::from(credit) | (usize::from(selective) << 1)]
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let direct = match cached.as_ref() {
         Some(direct) => direct.clone(),
         None => {
-            let direct = Arc::new(DirectMetal::new(credit, false, true)?);
+            let direct = Arc::new(DirectMetal::new(credit, selective, true)?);
             *cached = Some(direct.clone());
             direct
         }
@@ -54,14 +54,14 @@ fn observed(credit: bool) -> Result<Arc<DirectMetal>, MetalError> {
     Ok(direct)
 }
 
-fn window_direct(credit: bool) -> Result<Arc<DirectMetal>, MetalError> {
-    let mut cached = WINDOW_DIRECT[usize::from(credit)]
+fn window_direct(credit: bool, selective: bool) -> Result<Arc<DirectMetal>, MetalError> {
+    let mut cached = WINDOW_DIRECT[usize::from(credit) | (usize::from(selective) << 1)]
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(direct) = cached.as_ref() {
         return Ok(direct.clone());
     }
-    let ordinary = MetalExecutor::cached(credit, false)?.direct;
+    let ordinary = MetalExecutor::cached(credit, selective)?.direct;
     let library = ordinary
         .device
         .newLibraryWithSource_options_error(&NSString::from_str(include_str!("window.metal")), None)
@@ -451,13 +451,14 @@ impl Driver<'_, '_> {
     ) -> Result<(MetalBuffers, MetalTiming, &DirectMetal), MetalError> {
         let tag = buffers.planes[1].word(PARAM_PFC_OFFSET);
         let credit = crate::device_credit::credit_region_offset(tag).is_some();
+        let selective = image.has_selective_roce();
         let prepared = self.session.as_mut().and_then(|session| {
             let allocation = session.prepare(self.device, &buffers, image, config, planned)?;
             if self.pipelines.is_none() {
                 let direct = if session.tap.windows {
-                    window_direct(credit)
+                    window_direct(credit, selective)
                 } else {
-                    observed(credit)
+                    observed(credit, selective)
                 };
                 self.pipelines = Some(
                     direct
@@ -477,8 +478,8 @@ impl Driver<'_, '_> {
                 session.tap.invalidate(3);
                 self.pipelines = None;
             }
-            if credit || self.pipelines.is_none() {
-                self.pipelines = Some(MetalExecutor::cached(credit, false)?.direct);
+            if credit || selective || self.pipelines.is_none() {
+                self.pipelines = Some(MetalExecutor::cached(credit, selective)?.direct);
             }
             let direct = self.pipelines.as_deref().unwrap();
             let timing = direct.run(&buffers, config, kernel, high_water, progress, ())?;
