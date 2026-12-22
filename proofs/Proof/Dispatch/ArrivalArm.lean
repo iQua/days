@@ -415,7 +415,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
       exact unsent
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner role ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) (fun _ => .inl kindA) ?arrives ?order ?grows E.distinct
-    ?counted rfl (brought _ rfl) ?own ?again ?starts ?heads ?home (run.booked there) (run.carried there) empty batch wires ?does ?wake rest ?waiting
+    ?counted rfl (brought _ rfl) ?own ?again ?starts ?heads ?home ?onward (run.booked there) (run.carried there) empty batch wires ?does ?wake rest ?waiting
     timers still (KeepsPaths.of netY sprayY) renewed E.flag (by obtain ⟨_, hostsY, _⟩ := E.rows; rw [hostsY, table]; rfl) (E.sorted still.ledger) ?shows ?fit ?queued ?records stays
   case apart =>
     refine ⟨fun p old => ?_, fun p f old at' gone => ?_⟩
@@ -453,9 +453,12 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
   case own =>
     intro r inside
     obtain ⟨target, plain, kind | kind | kind⟩ := sent r inside
-    · exact ⟨target, plain, .inl kind⟩
-    · exact ⟨target, plain, .inr (.inr (.inl kind))⟩
-    · exact ⟨target, plain, .inr (.inr (.inr kind))⟩
+    · exact .inl ⟨target, plain, .inl kind⟩
+    · exact .inl ⟨target, plain, .inr (.inr (.inl kind))⟩
+    · exact .inl ⟨target, plain, .inr (.inr (.inr kind))⟩
+  case onward =>
+    intro r inside is
+    obtain ⟨_, _, k | k | ⟨k, _⟩⟩ := sent r inside <;> rw [is] at k <;> cases k
   case again =>
     intro r inside _ _ books
     have := And.left books

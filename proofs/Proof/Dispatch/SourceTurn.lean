@@ -160,7 +160,7 @@ theorem rate_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {d : imag
     exact ⟨z, _, hosted, ⟨ps, .trans ⟨_, _, _, _, rfl⟩ rest⟩, kept, mid, token, enters⟩
 
 /-- What a drop leaves of the packet itself. -/
-private theorem dropped {m m' : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)} {p : Nat} {wait : Bool}
+theorem drop_leaves {m m' : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)} {p : Nat} {wait : Bool}
     (run : StoreSpec.drop m p wait = .ok m') : ∃ e, m p = some e ∧ (∀ q, q ≠ p → m' q = m q) ∧
       ∀ e', m' p = some e' → e'.descriptor = e.descriptor ∧ e'.resident.transmitters = e.resident.transmitters := by
   unfold StoreSpec.drop at run
@@ -220,7 +220,7 @@ private theorem changes {m mid m' : StoreSpec.Map (StoreSpec.Entry image.PacketD
           fun _ e' now => by obtain rfl := Option.some.inj (stored.symm.trans now); exact ⟨rfl, rfl⟩⟩
       | true =>
         simp only [SourceTick.Token, Bool.false_eq_true, ite_false, ite_true] at token
-        obtain ⟨e', at', rest, own⟩ := dropped token
+        obtain ⟨e', at', rest, own⟩ := drop_leaves token
         obtain rfl := Option.some.inj (at'.symm.trans stored)
         exact ⟨fun q other _ => rest q other, nofun, nofun, nofun, fun _ => own⟩
 
@@ -432,16 +432,16 @@ theorem source_turn {source : scalar.TickSource} {x y : Rust} {node : image.Node
   case own =>
     intro r mem
     obtain ⟨o', inside, target, k, payload⟩ := row_of named mem
-    refine ⟨target.trans (each o' inside).1, plain r mem, ?_⟩
+    refine .inl ⟨target.trans (each o' inside).1, plain r mem, ?_⟩
     rw [k, payload]
     rcases (each o' inside).2 with is | ⟨is, time, next'⟩
     · exact .inl is
     · refine .inr (.inr ⟨is, ?_⟩)
       rcases timer _ _ next' with ⟨f, new', same⟩ | ⟨_, off, _, same⟩
       · exact .inl (by simp [new', same])
-      · exact .inr ⟨by simp [own, off], by rw [same]; exact id⟩
+      · exact .inr (.inl ⟨by simp [own, off], by rw [same]; exact id⟩)
   case one =>
-    intro r mem r' mem' is is'
+    intro r mem r' mem' is is' _ _
     refine only_one (f := fun r : EventProof.Recorded => kind r.event.kind) (v := .pacingTimer) ?_ mem mem' (by rw [is]; rfl) (by rw [is']; rfl)
     have := congrArg (List.map fun t : event.NodeId × event.EventKind × event.PayloadId => kind t.2.1) named
     simp only [List.map_map] at this
@@ -457,7 +457,7 @@ theorem source_turn {source : scalar.TickSource} {x y : Rust} {node : image.Node
         rintro ⟨r, mem, k, same⟩
         obtain ⟨o', inside, _, k', payload⟩ := row_of named mem
         rcases (each o' inside).2 with is | ⟨is, time, next'⟩
-        · rw [k', is] at k; cases k
+        · rw [k', is] at k; simp at k
         · rcases timer _ _ next' with ⟨f, new', _⟩ | ⟨_, _, off, _⟩
           · have := (new f new').1; cases this
           · cases off
