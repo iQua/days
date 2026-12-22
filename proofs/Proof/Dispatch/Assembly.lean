@@ -4,6 +4,7 @@ import Proof.Dispatch.Into
 import Proof.Dispatch.HostArm
 import Proof.Dispatch.HostComplete
 import Proof.Dispatch.SwitchArm
+import Proof.Dispatch.Wired
 
 /-! # The nine arms of one run
 
@@ -28,7 +29,7 @@ variable {HeapT M A Y : Type}
 abbrev Rows : StateFamily := family (Role HostArm.Kept)
 
 /-- The values that a run fixes. -/
-abbrev Values := Fixed Facts (Option Hops) (Option spray.DecodedPath)
+abbrev Values := Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)
 
 /-- **One run of the driver**: what it starts from, and its log. `good` is what the
     arms assume of each switch queue. -/
@@ -39,7 +40,7 @@ structure Setting (HeapT M A Y : Type) where
   net : RustTime.image.SimulationImage
   HPCC : Bool
   SPRAY : Bool
-  fits : Facts → Prop
+  fits : SwitchArm.Facts → Prop
   good : SwitchArm.Kept → Prop
   course : Course
   x₀ : Rust
@@ -50,7 +51,7 @@ namespace Setting
 
 variable (r : Setting HeapT M A Y)
 
-abbrev facts : Reads Rows Rust Facts (Option Hops) (Option spray.DecodedPath) :=
+abbrev facts : Reads Rows Rust SwitchArm.Facts (Option Hops) (Option spray.DecodedPath) :=
   reads r.SPRAY r.net r.fits payloads
 
 noncomputable abbrev values : Values := valuesOf r.facts r.image r.x₀ r.events r.log
@@ -186,15 +187,33 @@ noncomputable def bodies (r : Setting HeapT M A Y) (other : Port (Role HostArm.K
   | .HostTxComplete | .SwitchTxComplete => Completes r.image (ports (finishing r.HPCC))
   | h => rest h
 
+/-- **The wiring that a ready arm asks for**, from the accepted tables and routes
+    (`Wiring.wired`) and the channels of the recorded packets (`Wiring.covered`). -/
+theorem wired {image : SimulationImage Rows} {net : RustTime.image.SimulationImage} {via : Paths} {course : Course}
+    {used : Nat → Prop} (nodes : ∀ n ∈ net.nodes.val, descriptor n ∈ image.nodes)
+    (directed : ChannelsReferenceDirectedLinks image) (wiring : Wiring.Wired image net via course)
+    (covered : Wiring.Covered image net via used) : HostArm.Wired image net via course used where
+  nodes := nodes
+  link := wiring.link
+  onward {d egress l t} agrees path here lane := by
+    have tells : Wiring.Tells image d := ⟨agrees.size, agrees.flow, agrees.data⟩
+    obtain ⟨peer, next⟩ := wiring.onward tells path
+    obtain ⟨c, declared, service, link', source, target, delay⟩ := covered here tells path lane
+    obtain ⟨_, _, _, _, event⟩ := directed c declared
+    exact ⟨peer, next, c, declared, event, service, link', source, target, delay⟩
+
 /-- **What the final theorem still needs of the arms.** `ready`, `done` and `served`
-    say which shipped function an arm calls. `wired` and `listed` join the image with
-    the values of the run. `remains` says that a completion keeps `good`. Then there is
+    say which shipped function an arm calls. `declared`, `wiring` and `covered` are the
+    accepted image's nodes, routes and channels, and `listed` joins the model's image with
+    the packets of the run. `remains` says that a completion keeps `good`. Then there is
     one field for each open arm. `other` is the switch part of the port. -/
 structure Open (m : Machine r selected) (other : Port (Role HostArm.Kept)) (rest : model.TransitionHandler → Body Rows) : Prop where
   ready : Routes r.d .HostTxReady (HostArm.step r.HPCC r.SPRAY)
   done : Routes r.d .HostTxComplete (scalar.host.TransitionState.host_tx_complete r.HPCC r.SPRAY)
   served : Routes r.d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete r.SPRAY)
-  wired : Wired r.image r.net (pathsOf r.values.chosen) r.course
+  declared : ∀ n ∈ r.net.nodes.val, descriptor n ∈ r.image.nodes
+  wiring : Wiring.Wired r.image r.net (pathsOf r.values.chosen) r.course
+  covered : Wiring.Covered r.image r.net (pathsOf r.values.chosen) (HostArm.Known r.values.identity)
   listed : Listed r.image r.values.identity
   remains : ∀ {kept seen parent}, r.good kept → r.good (stepped kept seen parent)
   packetArrival : Proves m (portOf r.HPCC r.values other).choice .HostPacketArrival (rest .HostPacketArrival)
@@ -208,7 +227,8 @@ theorem Open.proves {m : Machine r selected} {other : Port (Role HostArm.Kept)} 
     (o : Open m other rest) (s : MachineState Rows) :
     ∀ h, Proves m (portOf r.HPCC r.values other).choice h (bodies r other rest h)
   | .HostTxReady => ⟨Serves.protocol m.ids m.oracle, Serves.lawful s, fun run =>
-      HostArm.ready_handles m.owned m.ids m.distinct o.ready o.wired o.listed run m.buffer rfl rfl⟩
+      HostArm.ready_handles m.owned m.ids m.distinct o.ready
+        (wired o.declared m.static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 o.wiring o.covered) o.listed run m.buffer rfl rfl⟩
   | .HostTxComplete => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun run =>
       finishing_arm m.owned m.ids m.oracle m.distinct o.done run m.buffer rfl rfl
   | .SwitchTxComplete => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun run =>

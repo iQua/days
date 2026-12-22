@@ -626,12 +626,13 @@ handler bodies remains open.
    - `Routes`: the outer dispatcher calls this arm. All arms have it.
    - `Wired`: a packet that leaves over a link of its route, or of the path
      that it was sprayed on, reaches the next LP of its course, and a
-     declared channel covers its size. [Wired.lean](Wired.lean) proves the parts on
+     declared channel covers each packet that the run has recorded.
+     `Assembly.wired` derives it from the two parts that follow.
+     [Wired.lean](Wired.lean) proves the parts on
      links, next LPs and courses (`Wiring.wired`) from the accepted tables.
      Two inputs remain (`Tabled.routes`, `Decoded`): `validate_flows`
      accepted each route, and a sprayed packet has a decoded path. The
-     arm still uses its own older form of `Wired`, which also says that
-     every LP of the Rust image is declared.
+     arm also needs that every LP of the Rust image is declared.
      [Covered.lean](Covered.lean) proves the part on channels
      (`Wiring.covered`) for each packet whose hops the validator noted
      (`Noted`). For an initial packet `noted` gives this from the
