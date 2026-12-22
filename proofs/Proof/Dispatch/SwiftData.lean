@@ -716,7 +716,7 @@ theorem swift_data_arrival
       rw [due] at drain
       obtain ⟨_, _, _, eq, _⟩ := emit_took F.whole own drain
       exact eq.1.symm
-  refine receiving (SPRAY := false) (mark := none) listed returns run owned sync wf live mem owner rfl role ran F
+  refine receiving (SPRAY := false) (mark := none) (ends := none) listed returns run owned sync wf live mem owner rfl role ran F
     (fun _ _ => by simp only [packets, packets1]) sends target (own ▸ here)
     (by rw [row']; exact ⟨hears.1, hears.2, hears.3, hears.4, hears.5⟩) (hops := none)
     (by rw [row']; rfl) (fun q is => by rw [row']; exact ⟨(made q is).1, (made q is).2, (made q is).3, (made q is).4, (made q is).5⟩)
@@ -726,7 +726,7 @@ theorem swift_data_arrival
     rw [token]
     exact tokens there T.host r (by
       simp only [receiversOf, has, Option.map_some, Option.getD_some]; exact List.mem_of_getElem? at')
-  refine answering (SPRAY := false) (later := []) (reply := given'.map (·.1)) (echoes := false) (rows := rows ++ rows')
+  refine answering (SPRAY := false) (ends := none) (later := []) (reply := given'.map (·.1)) (echoes := false) (rows := rows ++ rows')
     (req := none) (timer := none) owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran G rfl
     batch' wires' (fun row inside => ?_) renewed trivial (by rw [timers', timers]; simp) (fun silent _ => data_effect other silent)
     minted sound echo' (fun m declared p => ?_) ?_

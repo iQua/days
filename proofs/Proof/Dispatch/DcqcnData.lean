@@ -289,7 +289,7 @@ theorem dcqcn_data
   | none =>
     obtain ⟨rfl, rfl⟩ := tail
     have shape : next = t.next_payload_seq := shape
-    exact replying (SPRAY := SPRAY) (hops := none) (out := none) owned ids distinct listed returns run given buf held rest' sync wf
+    exact replying (SPRAY := SPRAY) (ends := some .Delivered) (hops := none) (out := none) owned ids distinct listed returns run given buf held rest' sync wf
       live mem owner rfl role ran' (T.silent real.whole named (by rw [shape]) ⟨rfl, rfl, rfl, rfl⟩) empty rfl other target
       (own ▸ here) ⟨hears.1, hears.2, hears.3, hears.4, hears.5⟩ rfl T.timers (by simp) (by simp) (does s₁ rfl)
       (logged := fun _ => ⟨e, stored, booked⟩)
@@ -299,7 +299,7 @@ theorem dcqcn_data
     obtain ⟨id, counter, mark, kind', flow⟩ := shape
     have M : Made x a e.descriptor t s₁ cnp :=
       ⟨by rw [id, nodes, own], counter, mark, by rw [kind']; rfl, flow⟩
-    refine answered (SPRAY := SPRAY) (hops := none) owned ids distinct listed returns run given buf held rest' sync wf live mem owner rfl
+    refine answered (SPRAY := SPRAY) (ends := some .Delivered) (hops := none) owned ids distinct listed returns run given buf held rest' sync wf live mem owner rfl
       role ran' own call real.whole T sent empty other target here named M ⟨rfl, rfl, rfl, rfl⟩ hears rfl ?_ does
       (logged := fun _ => ⟨e, stored, booked.trans (HostReply.replied_wrote (T.whole.trans real.whole) T.store sent)⟩)
     obtain ⟨r0, there', called⟩ := position_flow found

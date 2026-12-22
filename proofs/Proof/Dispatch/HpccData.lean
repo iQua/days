@@ -364,10 +364,10 @@ theorem hpcc_data
       rw [set_view at' (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size])]
   have pfc' : Moves t.pfc pfc a.payload.val ((step.feedback.map (·, step.ready)).map (·.1.id.val)) (some hops) := by
     cases answer : step.feedback <;> (rw [answer] at moves; exact moves)
-  refine received (SPRAY := false) (t₀ := s₁) (hops := some hops) (echoes := false) owned ids distinct listed returns begin'
+  refine received (SPRAY := false) (ends := some .Delivered) (t₀ := s₁) (hops := some hops) (echoes := false) owned ids distinct listed returns begin'
     (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T sent act empty other target here named
     ?_ ?_ ⟨rfl, rfl, rfl, rfl⟩ hears pfc' ?_
-    (ends := some .Delivered) (logged := fun _ => ⟨e, stored, booked.trans (sent.wrote (T.whole.trans real.whole) T.store)⟩)
+    (logged := fun _ => ⟨e, stored, booked.trans (sent.wrote (T.whole.trans real.whole) T.store)⟩)
   · cases answer : step.feedback with
     | none => rw [answer] at shape; exact shape
     | some reply =>

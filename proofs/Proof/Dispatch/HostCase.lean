@@ -128,14 +128,14 @@ theorem Logged.books {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
     (E : Seats sentBits x y slot R N plan.join echoes seq sends) (own : echoes = fix.marks a) (stays : plan.join.stays = false)
     (ids : ds.map (·.id.val) = plan.join.fresh) (new : ∀ p ∈ plan.join.fresh, p ∉ marked)
     (known : ∀ q ∈ ds, fix.identity q.id.val = some (factsOf q)) (entry : ∀ q ∈ ds, ∃ t r, packets y q.id.val = some ⟨q, t, r⟩)
-    (logged : Logged x y a plan.ends ds) : Booking image x y a (fix.marks a) marked plan := by
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (logged : Logged x y a plan.ends ds) : Booking image x y a (fix.marks a) marked plan := by
   obtain ⟨e, stored, wrote⟩ := logged
   have named : fix.identity a.payload.val = some (factsOf e.descriptor) :=
     run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
   refine ⟨e, ds, fun _ => ⟨stored, ?_⟩, wrote, ?_⟩
   · simp only [recordOf, listed.packet named, Trace.descriptor, PacketIdentity.toDescriptor, factsOf,
       (brought run there pending came stored).2]
-    rw [show e.descriptor.id.val = a.payload.val from (brought run there pending came stored).1.named]
+    rw [show e.descriptor.id.val = a.payload.val from stored_id store stored]
   · refine joined_same listed (by unfold Join.own; rw [stays, ite_eq_right (by simp), List.nil_append, ids]) fun q inside => ⟨known q inside, ?_⟩
     have isNew : q.id.val ∈ plan.join.fresh := ids ▸ List.mem_map_of_mem inside
     obtain ⟨_, _, now⟩ := entry q inside
@@ -627,7 +627,7 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
       (same : r.supersededTimer = timer) => run.released (r := r) there ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
     (req := req) (by change shown.superseded_timers.val = _; rw [released, show x.superseded_timers.val = [] from sync.valid.1]; rfl)
     (same ▸ request)
-  have role' := role
+  have makes := run.made there ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
   rw [shape] at role
   have kindN : (descriptor n).kind = .host := (Prod.mk.inj role).1.symm
   have kindA : a.kind = .RemoteArrival := by
@@ -841,10 +841,10 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
       rw [here] at this
       exact absurd this (Nat.not_lt.mpr low)
     refine Logged.books run listed there live.1 kindA E rfl rfl rfl (fun p isNew old => ?_) (fun r is => ?_)
-      (fun r is => ⟨_, _, entry r (made' r is)⟩) (logged on)
+      (fun r is => ⟨_, _, entry r (made' r is)⟩) real.store (logged on)
     · obtain ⟨r, is, rfl⟩ := mine.mp isNew
       exact unissued r (made' r (by simpa using is)) (issued.held mid mem _ ((sync.valid.2.2.2.2.1.marks _ mem).2 _ old).1)
-    · exact run.made there ⟨wf, sync.valid.1, live, mem, owner, role', ran⟩ _ _
+    · exact makes _ _
         (by change (packets shown r.id.val).map _ = _; rw [entry r (made' r is)]; rfl) (unissued r (made' r is)) (sound r (by simpa using is)).2.2.1
   case soon =>
     intro row inside is

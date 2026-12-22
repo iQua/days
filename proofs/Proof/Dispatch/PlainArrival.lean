@@ -284,7 +284,7 @@ theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
       node1.trans real.whole, image1, ledger1, flag1, store, named ▸ drop, paths.around rfl rfl rfl rfl rfl, rfl, Nat.le_refl _,
       rfl, rfl, rfl, fun tcp net => ⟨(row sentBits (indices x.hosts) tcp net n.state_slot.val { s with received_packets := total }).rest,
         rfl⟩⟩ empty (.nil ..) rfl (by simp) (Reception.renewed (net := x.image) (.same rfl rfl rfl)) trivial (by rw [timers1]; simp) (fun silent _ => ?_) ?_
-    (logged := fun _ => ⟨e, stored, wrote⟩)
+    (ends := some .Delivered) (logged := fun _ => ⟨e, stored, wrote⟩)
   · have other : (image.packetIdentity a.payload.val).kind ≠ .feedback := by
       rw [listed.packet identity]; simp [factsOf, data.data]
     unfold FeedbackTimerEffect
