@@ -203,6 +203,12 @@ handler bodies remains open.
   D1d's `Loose` family gives a one-host image that is `Decoded` and
   `OriginsStored`, and a body that `Advances`.
 
+- **Retransmission timeouts are not bound yet.** [Alarm.lean](Alarm.lean) has
+  the body of an event that only sends timers, for Go-back-N, selective
+  repeat, HPCC and Swift, with everything that it owes the shared invariants.
+  The proofs that the shipped timeout handlers follow this body, and the TCP
+  timeout, are still open.
+
 ## Hypotheses and remaining boundaries
 
 1. The [FEL contracts](../Fel/ASSUMPTIONS.md) include heap, map,
