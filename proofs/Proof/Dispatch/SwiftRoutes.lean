@@ -68,7 +68,8 @@ inductive Common (x : Rust) (n : image.NodeDescriptor) (a : event.Event) : Prop
   | done (due : a.kind = .TxComplete)
   | arrival (due : a.kind = .RemoteArrival) (carries : Carries Foreign x a)
   | timer (due : a.kind = .PacingTimer) (carries : Carries Unclocked x a)
-  | timeout (due : a.kind = .RetransmissionTimeout) (carries : Carries (· ≠ .SwiftPacingTimer) x a)
+  | timeout (due : a.kind = .RetransmissionTimeout) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+      (other : ∀ e, packets x a.payload.val = some e → e.descriptor.kind ≠ .SwiftPacingTimer)
 
 /-- A stored packet is read. -/
 theorem Carries.reads {P : image.PacketKind → Prop} {x : Rust} {a : event.Event} (carries : Carries P x a)
@@ -107,6 +108,31 @@ theorem Carries.clocked {P : image.PacketKind → Prop} {x : Rust} {a : event.Ev
       scalar.TransitionState.dispatch_swift_selected.closure.Insts.CoreOpsFunctionFnOnceTupleShared2ResidentPacketBool.call_once]
       at read
     cases kind : r.descriptor.kind <;> rw [kind] at read <;> cases same read <;> simp
+
+/-- A timer whose packet is gone, as with an acknowledged TCP segment, passes the same test. -/
+theorem unclocked {x : Rust} {a : event.Event} (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (other : ∀ e, packets x a.payload.val = some e → e.descriptor.kind ≠ .SwiftPacingTimer) {b : Bool}
+    (read : (do
+      let o ← packet_store.PacketStore.get scalar.ResidentPacket.Insts.Days_executorPacket_storeResident
+        scalar.ResidentPacket.Insts.CoreMarkerCopy x.packets a.payload
+      core.option.Option.is_some_and
+        scalar.TransitionState.dispatch_swift_selected.closure.Insts.CoreOpsFunctionFnOnceTupleShared2ResidentPacketBool
+        o ()) = ok b) : b = false := by
+  cases stored : packets x a.payload.val with
+  | some e =>
+    obtain ⟨k, is, iff⟩ := Carries.clocked (P := (· ≠ .SwiftPacingTimer)) ⟨store, e, stored, other e stored⟩ read
+    cases b with
+    | true => exact absurd (iff.mp rfl) is
+    | false => rfl
+  | none =>
+    obtain ⟨o, got, read⟩ := bound read
+    have get := StoreProof.store_get StoreProof.residentInst StoreProof.copyInst StoreProof.payloadOf
+      StoreProof.reads x.packets store a.payload
+    have eq := same (get.symm.trans got)
+    simp only [packets, StoreProof.specOf, StoreProof.storeView_eq, eq] at stored
+    cases o with
+    | none => exact (same read).symm
+    | some r => simp at stored
 
 /-- The dispatcher tests the kind of the node. -/
 private theorem hosted (k : model.NodeKind) :
@@ -148,16 +174,14 @@ theorem common {x n h a blank y out} (is : Common x n a) (run : swiftly x n h a 
     · simp at run
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     cases is : p.kind <;> rw [is] at run kind <;> first | exact kind.elim | exact run
-  | timeout due carries =>
+  | timeout due store other =>
     split at run
     case isFalse => exact run
     simp only [due] at run
     obtain ⟨o, got, run⟩ := bound run
     obtain ⟨b, test, run⟩ := bound run
-    obtain ⟨k, other, iff⟩ := carries.clocked (b := b) (by rw [got, bind_ok]; exact test)
-    cases b with
-    | true => exact absurd (iff.mp rfl) other
-    | false => exact run
+    obtain rfl := unclocked store other (b := b) (by rw [got, bind_ok]; exact test)
+    exact run
 
 /-- The driver of a run without Swift. -/
 private def plain (d : Driver A Rust Y) : Driver A Rust Y :=
