@@ -112,3 +112,24 @@ require the affected theorem to fail. There are eleven, covering the hash,
 the address, both port words, the seed, the descending order, the rail
 index, the cable limit, the port ordinal, the routed flag and the hop
 links.
+
+## LeanGuard checker bridge
+
+[Guard.lean](Guard.lean) bridges the SimAI branch of
+`lean/LeanGuard/Days/EcmpEventLog.lean` against `RailSpec`: the Murmur3 hash,
+addresses and ports, `verifyFabric` and `computeFlowRoutes`.
+
+- **Domain of agreement.** Spectrum-X manifests that pass `verifyFabric`, whose
+  GPU, NVSwitch and ASW identities fit in 32 bits, with
+  `checkFlowSets m = .ok ()` and flow IDs `0, 1, ...`. There,
+  `computeFlowRoutes_spectrumX_iff` states that `computeFlowRoutes` succeeds
+  exactly when `Fabric.routes` does. Every stored flow then has the hops of the
+  specification's data and feedback links.
+- **Recorded remainder.** `verifyFabric` does not check the 32-bit bound, which
+  `Config.accept` does. The comparison of each logged row with the stored routes
+  (`checkRoutes`, `checkRows`) is not restated.
+- **Evidence.** [GuardWitness.lean](GuardWitness.lean) holds the manifest of the
+  committed CI certificate `ecmp_rail_multi_compiled_executor_accept` and
+  derives all five flows' hops in both directions through the bridge. A changed
+  PSW and a non-GPU endpoint are refused. `./proofs/mutate-bridges.sh ecmp`
+  reverses the checker's PSW order.

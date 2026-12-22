@@ -89,3 +89,24 @@ if [[ "$suite" == "all" || "$suite" == "endpoints" ]]; then
     '| .switchOffsetHalf => grid[(sw + switches / 3) % switches]![ord]!' \
     'Tactic `rfl` failed'
 fi
+
+if [[ "$suite" == "all" || "$suite" == "ecmp" ]]; then
+  mutate_guard ecmp-shortest-direction \
+    lean/LeanGuard/Days/EcmpEventLog.lean \
+    Proof.Shortest.GuardRoute route_loops \
+    'let forwardHops ← materializeHops fabric f.srcHost f.dstHost rev.reverse' \
+    'let forwardHops ← materializeHops fabric f.srcHost f.dstHost rev' \
+    'Application type mismatch'
+  mutate_guard ecmp-rail-order \
+    lean/LeanGuard/Days/EcmpEventLog.lean \
+    Proof.Rail.Guard routed_step \
+    'let pswCands ← shortestNextSwitches fabric fwdDist srcSw true' \
+    'let pswCands ← shortestNextSwitches fabric fwdDist srcSw false' \
+    'Application type mismatch'
+  mutate_guard ecmp-fattree-core \
+    lean/LeanGuard/Days/EcmpEventLog.lean \
+    Proof.FatTree.Guard computeFlowRoutes_fatTree_agrees \
+    '((h >>> 32) % coreCands.size)' \
+    '((h >>> 31) % coreCands.size)' \
+    'Application type mismatch'
+fi
