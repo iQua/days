@@ -29,9 +29,9 @@ theorem Shown.publication (buf : TimerBuffer d v) {before : MachineState S} {x s
     (taken : d.ops.take_timers_into shown previous = ok (next, timers)) :
     Publication image body marks v before x next n h a children timers seq rows req r ∧
       buf.held next = [] := by
-  obtain ⟨handed, cleared, arena, cursor, rest⟩ := buf.take taken
+  obtain ⟨handed, cleared, arena, cursor, rest, sees⟩ := buf.take taken
   refine ⟨{ op := call.op, start := call.start, batch := call.batch, marked := call.marked,
-            requests := ?_, write := ?_, cursor := ?_, valid := ?_ }, cleared⟩
+            requests := ?_, write := ?_, cursor := ?_, valid := ?_, books := fun on old => (sees _).mpr (call.books on old) }, cleared⟩
   · rw [handed, call.pushed, empty, List.nil_append]
   · rw [arena, call.write]
   · rw [cursor, call.cursor]
@@ -62,7 +62,7 @@ def TimerBuffer.idle (d : Driver A X Y) (v : View S X)
   valid _ _ := by simp
   take {y prev next z} call := by
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (ok_injective (call.symm.trans (take y prev)))
-    exact ⟨rfl, rfl, rfl, rfl, fun _ => Iff.rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl, fun _ => Iff.rfl, fun _ => Iff.rfl⟩
 
 /-- On such a driver `Handles` is no stronger than `Implements`: the
     factorization loses nothing. -/
@@ -77,6 +77,6 @@ theorem handles_of_implements
   exact ⟨seq, rows, req, r,
     { op := pub.op, start := pub.start, batch := pub.batch, marked := pub.marked,
       pushed := by simp only [TimerBuffer.idle]; rw [none]; rfl,
-      write := pub.write, cursor := pub.cursor, rest := pub.valid }⟩
+      write := pub.write, cursor := pub.cursor, rest := pub.valid, books := pub.books }⟩
 
 end DispatchProof

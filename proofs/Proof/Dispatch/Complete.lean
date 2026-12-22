@@ -108,9 +108,10 @@ theorem Approved.arms (p : Approved HPCC im)
 /-- **The run of the shipped driver**, for an accepted image without spraying and Swift.
 
 It is about the events and the state: hosts, switches, queues, packets and new events. It says
-nothing about the engine's summary counters, retained descriptors and arrival, departure and
-scheduler rows: seven bodies record nothing, and no arm compares its record with the one that Rust
-wrote ([ASSUMPTIONS.md](ASSUMPTIONS.md)). For these fields, "the run's result" in F2, F3 and F5 is
+nothing about the engine's summary counters, retained packets, arrivals and departures: no handler
+is yet proved to record what its event records in the model (`recording`,
+[ASSUMPTIONS.md](ASSUMPTIONS.md)). The model has no rows of the schedulers, the ECN queues and the
+transports. For these fields, "the run's result" in F2, F3 and F5 is
 the result of the model. -/
 theorem first_run (p : Approved HPCC im)
     (start : Starts im mode x) {t : Tables d (first HPCC c d sides im x log).setting.image}

@@ -41,6 +41,26 @@ def Join.bit (j : Join) (a : Raw) (mark : Bool) (marks : List Nat) (p : Nat) : B
 def Join.marks (j : Join) (a : Raw) (mark : Bool) (busy : Option Nat) (marks : List Nat) : List Nat :=
   j.queue.filter (j.bit a mark marks) ++ busy.toList.filter marks.contains
 
+/-- The record of the packet `p` with the CE bit `bit`. -/
+def recordOf (image : SimulationImage (family R)) (p : Nat) (bit : Bool) : PacketDescriptor :=
+  { (image.packetIdentity p).toDescriptor bit with id := p }
+
+theorem recordOf_identity {image : SimulationImage (family R)} (oracle : DescriptorOracleWellFormed image)
+    (p : Nat) (bit : Bool) : (recordOf image p bit).identity = image.packetIdentity p := by
+  have := (oracle p).1
+  cases k : image.packetIdentity p
+  rw [k] at this; subst this
+  simp [recordOf, k, PacketDescriptor.identity, PacketIdentity.toDescriptor]
+
+/-- **What the call records**: each packet that joins the queue is injected here, with its CE bit. -/
+def Join.sourced (j : Join) (image : SimulationImage (family R)) (a : Raw) (mark : Bool) (marks : List Nat) :
+    List PacketDescriptor :=
+  (j.own a ++ j.fresh).map fun p => recordOf image p (j.bit a mark marks p)
+
+/-- The counters of these packets. -/
+def injected (ps : List PacketDescriptor) : RunSummary :=
+  ps.foldr (fun p s => (Trace.sourced p.sizeBytes).add s) RunSummary.zero
+
 /-- The later packet that a child brings. -/
 def Join.brings (j : Join) (r : Recorded) : Option Nat :=
   match r.event.kind with
@@ -177,6 +197,30 @@ theorem Join.mem_marks {j : Join} {p : Nat} : p ∈ j.marks a mark busy marks �
 theorem Join.bit_iff {j : Join} {p : Nat} : j.bit a mark marks p = true ↔
     p ∈ marks ∨ mark = true ∧ (p ∈ j.own a ∨ p ∈ j.echo) := by
   simp [Join.bit]
+
+/-- **The records show the CE bit of the wire.** -/
+theorem Joins.sourced (joins : Joins image n a mark from' to' q busy marks j rows)
+    {old new : Private (R n.kind)}
+    (valid : LocalMarksValid image (⟨old, q, busy.toList, marks⟩ : RoleState (family R) n.kind)) :
+    ∀ packet ∈ j.sourced image a mark marks, packet.ecnMarked =
+      observedMark (wire a mark) (⟨old, q, busy.toList, marks⟩ : RoleState (family R) n.kind)
+        (⟨new, j.queue, busy.toList, j.marks a mark busy marks⟩ : RoleState (family R) n.kind) packet.id := by
+  intro packet mem
+  obtain ⟨p, inside, rfl⟩ := List.mem_map.mp mem
+  have held : p ∈ j.queue := joins.mem.mpr (.inr (List.mem_append.mp inside))
+  change j.bit a mark marks p = observedMark _ _ _ p
+  simp only [observedMark]
+  rw [Bool.eq_iff_iff]
+  simp only [Bool.or_eq_true, List.contains_iff_mem, Join.mem_marks, incomingMark, wire, beq_iff_eq, Bool.and_eq_true]
+  constructor
+  · exact fun bit => .inr (.inl ⟨held, bit⟩)
+  · rintro ((old' | ⟨rfl, on⟩) | (⟨_, bit⟩ | ⟨_, old'⟩))
+    · exact Join.bit_iff.mpr (.inl old')
+    · rcases List.mem_append.mp inside with own | new
+      · exact Join.bit_iff.mpr (.inr ⟨on, .inl own⟩)
+      · exact absurd rfl ((joins.unused _ (List.mem_append_left _ new)).2 (.inr (.inl on)))
+    · exact bit
+    · exact Join.bit_iff.mpr (.inl old')
 
 private theorem queue_owner {p r : Nat} :
     ownedQueueReference image n.id p = ownedQueueReference image n.id r → p = r := fun eq => by

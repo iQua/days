@@ -101,9 +101,9 @@ theorem Arm.split {buf : TimerBuffer d v} {marks : Mark} (one : Arm (buf.only p)
   intro x shown before n h a old children slot eq sync wf live mem owner role call read ran
   by_cases on : p a
   · obtain ⟨seq, rows, req, r, S⟩ := one.handles eq sync wf live mem owner role call read (Driver.only_runs on ran)
-    exact ⟨seq, rows, req, r, .inl ⟨on, S.op⟩, S.start, S.batch, S.marked, S.pushed, S.write, S.cursor, S.rest⟩
+    exact ⟨seq, rows, req, r, .inl ⟨on, S.op⟩, S.start, S.batch, S.marked, S.pushed, S.write, S.cursor, S.rest, S.books⟩
   · obtain ⟨seq, rows, req, r, S⟩ := two.handles eq sync wf live mem owner role call read
       (Driver.only_runs (p := fun a => ¬p a) on ran)
-    exact ⟨seq, rows, req, r, .inr ⟨on, S.op⟩, S.start, S.batch, S.marked, S.pushed, S.write, S.cursor, S.rest⟩
+    exact ⟨seq, rows, req, r, .inr ⟨on, S.op⟩, S.start, S.batch, S.marked, S.pushed, S.write, S.cursor, S.rest, S.books⟩
 
 end DispatchProof
