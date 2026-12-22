@@ -17,17 +17,12 @@ open HostArm (kindOf Known)
 
 variable {HeapT M A Y : Type} {im : Image} {l : Launch HeapT M A Y}
 
-/-- **The flow has a stage of a collective.** Only such a stage makes a notice. -/
-def Noticed (im : Image) (flow : event.FlowId) : Prop :=
-  ∃ h ∈ im.host_states.val, ∃ (k : Nat) (g : image.FlowGeneratorState) (r : image.CollectiveStage) (w : _),
-    h.generators.val[k]? = some g ∧ h.stages.val[k]? = some (some r) ∧ r.role = .Collective w ∧ g.flow = flow
-
 /-- **What the validator checks of a stage with a constant source** (`validate_compute_stage`,
     `validate_notify_timer`, `validate_packets_and_derive_delays`). `marked` is
     `is_notify_flow`: `notify_lanes` found the channel of these flows. -/
 structure Staging (im : Image) (marked : image.FlowDescriptor → Bool) : Prop where
-  constant : ∀ h ∈ im.host_states.val, ∀ {k : Nat} {g : image.FlowGeneratorState} {r w}, h.generators.val[k]? = some g →
-    h.stages.val[k]? = some (some r) → r.role = .Compute w → ∃ c, g.kind = .Constant c
+  computes : ∀ h ∈ im.host_states.val, ∀ {k : Nat} {g : image.FlowGeneratorState} {r w}, h.generators.val[k]? = some g →
+    h.stages.val[k]? = some (some r) → r.role = .Compute w → validate.senders.compute_timer g w.duration_ns = ok true
   marks : ∀ h ∈ im.host_states.val, ∀ {k : Nat} {g : image.FlowGeneratorState} {r w c}, h.generators.val[k]? = some g →
     h.stages.val[k]? = some (some r) → r.role = .Collective w → g.kind = .Constant c →
       ∀ f ∈ im.flows.val, f.id = g.flow → marked f = true
@@ -36,24 +31,31 @@ structure Staging (im : Image) (marked : image.FlowDescriptor → Bool) : Prop w
     h.stages.val[k]? = some (some r) → r.role = .Collective w → g.kind = .Constant c →
       ∀ f ∈ im.flows.val, f.id = g.flow → ∃ i d, Joins im.links.val im.channels.val (f.source, f.target) i ∧
         im.channels.val[i]? = some d ∧ d.min_delay_ns = c.first_departure_ns
-  notices : ∀ q ∈ im.initial_packets.val, q.kind = .StageNotify → Noticed im q.flow
+  notices : ∀ q ∈ im.initial_packets.val, q.kind = .StageNotify → Edges.Noticed im q.flow
 
 /-- **Who runs a stage.** `tcpless` says that no stage of the image has a TCP sender. The
     validator accepts such stages, so this limits the runs. -/
 theorem Staging.staffed {marked : image.FlowDescriptor → Bool} (staging : Staging im marked)
     (tcpless : ∀ h ∈ im.host_states.val, ∀ {k : Nat} {g : image.FlowGeneratorState} {r t}, h.generators.val[k]? = some g →
-      h.stages.val[k]? = some (some r) → g.kind ≠ .Tcp t) : HostArm.Staffed im := ⟨tcpless, staging.constant⟩
+      h.stages.val[k]? = some (some r) → g.kind ≠ .Tcp t) : HostArm.Staffed im :=
+  ⟨tcpless, fun h mem _ _ _ _ sender stage role => (Check.compute (staging.computes h mem sender stage role)).imp fun _ is => is.1⟩
+
+/-- **The timer of a compute stage has 0 bytes.** -/
+theorem Staging.timers {marked : image.FlowDescriptor → Bool} (staging : Staging im marked) : HostArm.EmptyTimers im := by
+  intro h mem i g r w sender stage role
+  obtain ⟨c, is, empty⟩ := Check.compute (staging.computes h mem sender stage role)
+  simp [HostArm.fixedOf, is, HostArm.Transport.least, empty]
 
 /-- **The way of each notice of the run.** `made` says it of the packets that the handlers make. -/
 theorem Launch.ways [Ord M] {via : Wiring.Choices} (p : Passed l.im via) {t : Tables l.setting.d l.setting.image}
     (tabled : Wiring.Tabled l.setting.d l.setting.image l.setting.net t) (channels : t.channels.channels = l.im.channels.deref)
     (ids : UniqueNodeIds l.setting.image) (facts : Facts l.setting.image t.links.val t.channels.channels.val t.channels.control t.channels.notify)
     (staging : Staging l.im t.channels.notifies.marked) {mode : scalar.ObservationMode} (start : Starts l.im mode l.x)
-    (made : ∀ u, l.fits u → u.kind = .stageNotify → Noticed l.im u.flow) :
+    (made : ∀ u, l.fits u → u.kind = .stageNotify → Edges.Noticed l.im u.flow) :
     HostArm.Ways l.setting.image l.setting.course l.im := by
   intro m mem host h here g inside c constant q kind flow f found
   -- The flow of the notice has a stage of a collective, and its source is `g`.
-  have noticed : Noticed l.im g.flow := by
+  have noticed : Edges.Noticed l.im g.flow := by
     change (packetOf l.setting.values.identity q).kind = _ at kind
     change (packetOf l.setting.values.identity q).flow = _ at flow
     unfold packetOf at kind flow

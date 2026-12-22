@@ -50,7 +50,7 @@ theorem StatusCheck.no_flight (h : StatusCheck g s a held) (v : Valid s)
   | scheduled eq => exact Or.inr (Or.inr (by rw [eq]; rfl))
   | stage eq call =>
     have pristine := (StatusCheck.stage eq call).before_start (by rw [eq]; decide)
-    exact Or.inl (by rw [pristine.1.2.2.1]; rfl)
+    exact Or.inl (by rw [pristine.1.2.2.2.1]; rfl)
   | live _ flight => have := v.flight; omega
   | finished _ acked => exact Or.inr (Or.inl ((UScalar.eq_of_val_eq empty.symm).trans acked))
 

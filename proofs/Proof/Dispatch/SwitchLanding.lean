@@ -14,13 +14,14 @@ namespace DispatchProof.SwitchReady
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm ServiceProof
 open HostArm (linkOf Paths Wired Listed pathsOf kindOf)
+open scoped HostArm
 
 /-- **What the run says before an arrival.** The switch at `slot` has row `R`, and the
     event `a` brings the packet with the entry `e`. -/
-structure Facing (hosts : Rust → List (Row H)) (good : Kept → Prop)
+structure Facing (good : Kept → Prop)
     (fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)) (x : Rust) (a : Raw) (slot : Nat) (R : Row Kept)
     (e : StoreSpec.Entry RustTime.image.PacketDescriptor) : Prop where
-  old : ((storage fix.sent hosts).rows x .switch)[slot]? = some R
+  old : ((hostStorage fix.sent).rows x .switch)[slot]? = some R
   good : good R.rest
   unique : R.wire.Nodup
   absent : a.payload.val ∉ R.wire
@@ -42,11 +43,11 @@ structure Facing (hosts : Rust → List (Row H)) (good : Kept → Prop)
     queue with one bit more at most, or it ends. Nothing else of the table changes,
     except that the packet of a control frame enters it. -/
 structure Touched (image : SimulationImage (family (Role H))) (course : Course) (fits : Facts → Prop)
-    (sentBits : SentBits) (hosts : Rust → List (Row H)) (good : Kept → Prop) (x y : Rust) (m : NodeDescriptor) (a : Raw)
+    (sentBits : SentBits) (good : Kept → Prop) (x y : Rust) (m : NodeDescriptor) (a : Raw)
     (R N : Row Kept) (e : StoreSpec.Entry RustTime.image.PacketDescriptor) (l : Landing Kept) (seq : U64)
     (blank out : Children) : Prop where
-  old : ((storage sentBits hosts).rows x .switch)[m.stateSlot]? = some R
-  own : (storage sentBits hosts).rows y .switch = ((storage sentBits hosts).rows x .switch).set m.stateSlot N
+  old : ((hostStorage sentBits).rows x .switch)[m.stateSlot]? = some R
+  own : (hostStorage sentBits).rows y .switch = ((hostStorage sentBits).rows x .switch).set m.stateSlot N
   single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
   hosts : y.hosts = x.hosts
   segments : y.tcp_sent_segments = x.tcp_sent_segments
@@ -88,40 +89,38 @@ structure Touched (image : SimulationImage (family (Role H))) (course : Course) 
     `arrived` says that an arriving packet of the service lane still has the path that the
     run chose for it. -/
 theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.SimulationImage}
-    {hosts : Rust → List (Row H)} {SPRAY : Bool}
+    {SPRAY : Bool}
     {image : SimulationImage (family (Role H))} {landing : Landings (Role H)}
     {good : Kept → Prop} {course : Course}
     {payloads : RoleState (family (Role H)) .host → Nat} {reached : Reached H}
     {fits : Facts → Prop} {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
     {call' : Rust → RustTime.image.NodeDescriptor → event.Event → alloc.vec.Vec event.Event →
       Result (core.result.Result Unit scalar.ExecutionError × Rust × alloc.vec.Vec event.Event)}
-    (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
-      x.image = y.image → hosts x = hosts y)
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .SwitchRemoteArrival call')
     (took : ∀ {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : event.Event}
       {before out : alloc.vec.Vec event.Event} {R : Row Kept} {e : StoreSpec.Entry RustTime.image.PacketDescriptor},
-      before.val = [] → Real (storage fix.sent hosts) x → (∃ s, reached x s) → x.image = net → node.id = a.target →
+      before.val = [] → Real (hostStorage fix.sent) x → (∃ s, reached x s) → x.image = net → node.id = a.target →
       (⟨a.target.val, .switch, node.state_slot.val⟩ : NodeDescriptor) ∈ image.nodes →
-      a.target.val ∈ course a.payload.val → Facing hosts good fix x a node.state_slot.val R e →
+      a.target.val ∈ course a.payload.val → Facing good fix x a node.state_slot.val R e →
       call' x node a before = ok (.Ok (), y, out) →
-      ∃ N l seq, Touched image course fits fix.sent hosts good x y ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq
-        before out ∧ landing .switch (decode (R := Role H) (k := .switch) ((storage fix.sent hosts).table x) R) a seq = some l)
-    (filled : ∀ {x s}, reached x s → ∀ k, ((storage fix.sent hosts).rows x k).length = (image.stateArena k).length)
+      ∃ N l seq, Touched image course fits fix.sent good x y ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq
+        before out ∧ landing .switch (decode (R := Role H) (k := .switch) ((hostStorage fix.sent).table x) R) a seq = some l)
+    (filled : ∀ {x s}, reached x s → ∀ k, ((hostStorage fix.sent).rows x k).length = (image.stateArena k).length)
     (listed : Listed image fix.identity)
     (arrived : ∀ {x s}, reached x s → ∀ b ∈ s.pending, b.kind = .remoteArrival → ∀ e, packets x b.payload = some e →
       (factsOf e.descriptor).travels → chosenPath SPRAY x b.payload ≠ none)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchRemoteArrival (Lands image landing) reached)
-    (buf : TimerBuffer d (view (storage fix.sent hosts) image (Inv fix.sent image hosts good course payloads reached)))
-    (held : buf.held = (storage fix.sent hosts).timers)
-    (rest' : buf.rest = Rest (storage fix.sent hosts) image (Inv fix.sent image hosts good course payloads reached)) :
+    (buf : TimerBuffer d (view (hostStorage fix.sent) image (Inv fix.sent image (HostArm.hosts fix.sent) good course payloads reached)))
+    (held : buf.held = (hostStorage fix.sent).timers)
+    (rest' : buf.rest = Rest (hostStorage fix.sent) image (Inv fix.sent image (HostArm.hosts fix.sent) good course payloads reached)) :
     HandlesAt buf image (Lands image landing) fix.marks .SwitchRemoteArrival := by
   intro x shown before n h a old children slot this sync wf live mem owner role call read ran
   subst this
   obtain ⟨blank, empty, arm⟩ := routes ran
   have here := sync.valid.2.2.2.2.2.2.2.2.2
-  have call' : Call d image fix.marks (storage fix.sent hosts).timers x shown before n .SwitchRemoteArrival a old children :=
+  have call' : Call d image fix.marks (hostStorage fix.sent).timers x shown before n .SwitchRemoteArrival a old children :=
     ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
   have told := run.marked here call'
   have made := run.made here call'
@@ -146,14 +145,14 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
   rw [slotted] at read
   have came : Arrives (project fix.marks a) := .inl (by change kind a.kind = _; rw [kindA]; rfl)
   -- The row of this LP, and the packet that arrives.
-  obtain ⟨R, old, inputR⟩ : ∃ R : Row Kept, ((storage fix.sent hosts).rows x .switch)[n.state_slot.val]? = some R ∧
-      before.localState mid = decode (R := Role H) (k := .switch) ((storage fix.sent hosts).table x) R := by
+  obtain ⟨R, old, inputR⟩ : ∃ R : Row Kept, ((hostStorage fix.sent).rows x .switch)[n.state_slot.val]? = some R ∧
+      before.localState mid = decode (R := Role H) (k := .switch) ((hostStorage fix.sent).table x) R := by
     have read' := read
-    change (((storage fix.sent hosts).rows x .switch).map _)[n.state_slot.val]? = _ at read'
+    change (((hostStorage fix.sent).rows x .switch).map _)[n.state_slot.val]? = _ at read'
     rw [List.getElem?_map] at read'
     obtain ⟨R, at3, _⟩ := Option.map_eq_some_iff.mp read'
     exact ⟨R, at3, SwitchArm.input read at3⟩
-  have oldRow : R ∈ (storage fix.sent hosts).rows x .switch := List.mem_of_getElem? old
+  have oldRow : R ∈ (hostStorage fix.sent).rows x .switch := List.mem_of_getElem? old
   obtain ⟨c, shows, fixed, bit⟩ := run.comes trace _ live.1 came
   obtain ⟨e, stored, alive, rfl⟩ : ∃ e, packets x a.payload.val = some e ∧ e.resident.terminal = false ∧
       c = (e.sourceTime, e.descriptor) := by
@@ -168,7 +167,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     run.known trace _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
   have split : seenIn x R.wire = seenIn x R.queue ++ seenIn x R.busy.toList := List.map_append
   have copies : R.wire.Nodup := wires ▸ sound.copies _ mem
-  have faces : Facing hosts good fix x a n.state_slot.val R e :=
+  have faces : Facing good fix x a n.state_slot.val R e :=
     { old := old, good := fine _ oldRow, unique := copies, absent := absent
       named := by
         have := (ticking.clocks _ mem).named
@@ -213,7 +212,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     obtain ⟨_, _, none, _⟩ := control c inside goes
     rw [eq, stored] at none; cases none
   -- Every row belongs to an LP.
-  have lp : ∀ (k : NodeKind) (r : Row (Role H k)), r ∈ (storage fix.sent hosts).rows x k → ∃ m ∈ image.nodes,
+  have lp : ∀ (k : NodeKind) (r : Row (Role H k)), r ∈ (hostStorage fix.sent).rows x k → ∃ m ∈ image.nodes,
       (∀ p, p ∈ r.wire → p ∈ (before.localState m).wireCopies) ∧
         ∀ p, p ∈ r.queue → p ∈ (before.localState m).serviceQueue := by
     intro k r inside
@@ -222,26 +221,26 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     rw [filled trace k] at fits'
     obtain ⟨m, declared', rfl, rfl, _⟩ := (owned.2 _ _).mp fits'
     have at4 := sync.arena m declared'
-    change (((storage fix.sent hosts).rows x m.kind).map _)[m.stateSlot]? = _ at at4
+    change (((hostStorage fix.sent).rows x m.kind).map _)[m.stateSlot]? = _ at at4
     rw [List.getElem?_map, at3] at at4
     have at4 := Option.some.inj at4
     exact ⟨m, declared', fun p held' => by rw [← at4]; exact held', fun p held' => by rw [← at4]; exact held'⟩
   have apart : ∀ c ∈ l.rows, Arrives c.wire → ∀ (k : NodeKind) (r : Row (Role H k)),
-      r ∈ (storage fix.sent hosts).rows x k → c.wire.payload ∉ r.wire := by
+      r ∈ (hostStorage fix.sent).rows x k → c.wire.payload ∉ r.wire := by
     intro c there goes k r inside held'
     obtain ⟨m, declared', wire', _⟩ := lp k r inside
     exact (issued.fresh (unissued c there goes)).1 m declared' (wire' _ held')
-  have away : ∀ (k : NodeKind) (r : Row (Role H k)), r ∈ (storage fix.sent hosts).rows x k → a.payload.val ∉ r.queue := by
+  have away : ∀ (k : NodeKind) (r : Row (Role H k)), r ∈ (hostStorage fix.sent).rows x k → a.payload.val ∉ r.queue := by
     intro k r inside held'
     obtain ⟨m, declared', _, queue'⟩ := lp k r inside
     exact (on.queued m declared' _ (queue' _ held')).2 _ live.1 came rfl
   -- The table, for the packets that an LP holds.
-  have tableO : ∀ (k : NodeKind) (r : Row (Role H k)), r ∈ (storage fix.sent hosts).rows x k → ∀ p ∈ r.wire,
+  have tableO : ∀ (k : NodeKind) (r : Row (Role H k)), r ∈ (hostStorage fix.sent).rows x k → ∀ p ∈ r.wire,
       p ≠ a.payload.val → packets shown p = packets x p :=
     fun k r inside p held' ne => T.other p ne fun c there goes eq => apart c there goes k r inside (eq ▸ held')
-  have seenA : (∃ (k : NodeKind) (r : Row (Role H k)), r ∈ (storage fix.sent hosts).rows x k ∧ a.payload.val ∈ r.wire) →
-      ((storage fix.sent hosts).table shown a.payload.val).map Resident.seen =
-        ((storage fix.sent hosts).table x a.payload.val).map Resident.seen := by
+  have seenA : (∃ (k : NodeKind) (r : Row (Role H k)), r ∈ (hostStorage fix.sent).rows x k ∧ a.payload.val ∈ r.wire) →
+      ((hostStorage fix.sent).table shown a.payload.val).map Resident.seen =
+        ((hostStorage fix.sent).table x a.payload.val).map Resident.seen := by
     rintro ⟨k, r, inside, held'⟩
     change ((packets shown a.payload.val).map resident).map _ = ((packets x a.payload.val).map resident).map _
     cases where' : l.place with
@@ -249,18 +248,18 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       rw [T.joins (by rw [where']; rfl), stored]; rfl
     | none =>
       obtain ⟨t, step, now⟩ := T.ends where'
-      have ended := PacketEnd.ended (S := storage fix.sent hosts) (image := image) (before := before) (course := course)
+      have ended := PacketEnd.ended (S := hostStorage fix.sent) (image := image) (before := before) (course := course)
         (e := project fix.marks a) real (fun m declared' => by
           have at4 := sync.arena m declared'
-          change (((storage fix.sent hosts).rows x m.kind).map _)[m.stateSlot]? = _ at at4
+          change (((hostStorage fix.sent).rows x m.kind).map _)[m.stateSlot]? = _ at at4
           rwa [List.getElem?_map] at at4) on live.1 came step
       rw [now]
       rcases ended.moved a.payload.val with same | gone
       · rw [same]
       · obtain ⟨m, declared', wire', _⟩ := lp k r inside
         exact absurd (wire' _ held') (gone m declared')
-  have same' : ∀ (k : NodeKind) (r : Row (Role H k)), r ∈ (storage fix.sent hosts).rows x k →
-      Same ((storage fix.sent hosts).table shown) ((storage fix.sent hosts).table x) r := by
+  have same' : ∀ (k : NodeKind) (r : Row (Role H k)), r ∈ (hostStorage fix.sent).rows x k →
+      Same ((hostStorage fix.sent).table shown) ((hostStorage fix.sent).table x) r := by
     intro k r inside
     refine ⟨fun p waits => congrArg (Option.map resident) (tableO k r inside p (List.mem_append_left _ waits) fun eq =>
       away k r inside (eq ▸ waits)), fun p serves => ?_⟩
@@ -268,17 +267,17 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     · subst eq; exact seenA ⟨k, r, inside, List.mem_append_right _ serves⟩
     · exact congrArg (Option.map Resident.seen) (congrArg (Option.map resident)
         (tableO k r inside p (List.mem_append_right _ serves) eq))
-  have wrote : Wrote (storage fix.sent hosts) x shown mid N :=
+  have wrote : Wrote (hostStorage fix.sent) x shown mid N :=
     { own := T.own
       kinds := by
         intro k ne
         cases k with
-        | host => exact agree _ _ T.hosts T.segments T.net
+        | host => exact HostArm.hosts_agree _ _ T.hosts T.segments T.net
         | switch => exact absurd rfl ne
       others := fun k i r at3 _ => same' k r (List.mem_of_getElem? at3) }
   -- The call, as the model sees it.
-  let p := (decode (R := Role H) (k := .switch) ((storage fix.sent hosts).table x) R).privateState
-  let bits := (decode (R := Role H) (k := .switch) ((storage fix.sent hosts).table x) R).marked
+  let p := (decode (R := Role H) (k := .switch) ((hostStorage fix.sent).table x) R).privateState
+  let bits := (decode (R := Role H) (k := .switch) ((hostStorage fix.sent).table x) R).marked
   have inputEq : before.localState mid = ⟨p, R.queue, R.busy.toList, bits⟩ := by rw [inputR]; rfl
   have kindP : (image.packetIdentity a.payload.val).kind = kindOf e.descriptor.kind := by rw [listed.packet identity]; rfl
   have novelD : ∀ c ∈ l.rows, Arrives c.wire → ∀ d, Allowed image course fits mid a seq c d →
@@ -289,7 +288,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     have fixed' := made _ _ (show (packets shown c.wire.payload).map _ = _ by rw [now]; rfl) (unissued c inside goes) ok.fits
     rw [eq] at fixed'
     exact listed.packet fixed'
-  have bitsQ : bits = R.queue.filter (fun p => ((storage fix.sent hosts).table x p).any Resident.marked) ++
+  have bitsQ : bits = R.queue.filter (fun p => ((hostStorage fix.sent).table x p).any Resident.marked) ++
       R.busy.toList.filter fun _ => R.sent := rfl
   have first' : ∀ c ∈ l.rows, Woken a c ∨ SentFirst image mid a bits c := by
     intro c inside
@@ -325,9 +324,9 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
   have cursorN : N.cursor = seq.val + l.rows.length := by rw [T.row]
   have restN : N.rest = l.rest := by rw [T.row]
   have sameR := same' .switch R oldRow
-  have waitingN : (N.queue.map fun p => ((storage fix.sent hosts).table shown p).map Resident.seen) =
+  have waitingN : (N.queue.map fun p => ((hostStorage fix.sent).table shown p).map Resident.seen) =
       l.waiting (seenIn x R.queue) := by
-    have front : (R.queue.map fun p => ((storage fix.sent hosts).table shown p).map Resident.seen) = seenIn x R.queue :=
+    have front : (R.queue.map fun p => ((hostStorage fix.sent).table shown p).map Resident.seen) = seenIn x R.queue :=
       List.map_congr_left fun p waits => by rw [sameR.waits p waits]; rfl
     rw [queueN]
     unfold Landing.queue Landing.waiting
@@ -339,13 +338,13 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       congr 1
       change ((packets shown a.payload.val).map resident).map _ = _
       rw [T.joins (by rw [where']; rfl), (T.waits (by rw [where']; rfl)).2]; rfl
-  have servingN : (N.busy.toList.map fun p => ((storage fix.sent hosts).table shown p).map Resident.seen) =
+  have servingN : (N.busy.toList.map fun p => ((hostStorage fix.sent).table shown p).map Resident.seen) =
       seenIn x R.busy.toList := by
     rw [busyN]; exact List.map_congr_left sameR.serves
-  have markedN : ∀ u ∈ l.queue a R.queue, ((storage fix.sent hosts).table shown u).any Resident.marked =
+  have markedN : ∀ u ∈ l.queue a R.queue, ((hostStorage fix.sent).table shown u).any Resident.marked =
       l.bit a (fix.marks a) bits u := by
     intro u inside
-    have inBits : ∀ {v}, v ∈ R.queue → (v ∈ bits ↔ ((storage fix.sent hosts).table x v).any Resident.marked = true) := by
+    have inBits : ∀ {v}, v ∈ R.queue → (v ∈ bits ↔ ((hostStorage fix.sent).table x v).any Resident.marked = true) := by
       intro v waits
       rw [bitsQ, List.mem_append, List.mem_filter, List.mem_filter]
       constructor
@@ -366,7 +365,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     · have ne : u ≠ a.payload.val := fun eq => absent (List.mem_append_left _ (eq ▸ waits))
       rw [sameR.waits u waits, inBits waits]
       simp [ne]
-  have written : decode (R := Role H) (k := .switch) ((storage fix.sent hosts).table shown) N = result.nextState := by
+  have written : decode (R := Role H) (k := .switch) ((hostStorage fix.sent).table shown) N = result.nextState := by
     refine RoleState.mk.injEq .. |>.mpr ⟨?_, queueN, by change N.busy.toList = _; rw [busyN], ?_⟩
     · have departed : N.departed = R.departed := by rw [T.row]
       have wake : N.wake = l.wake := by rw [T.row]
@@ -413,29 +412,31 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         exact ⟨e, stored, ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl, .inl⟩
       | none =>
         obtain ⟨t, step, now'⟩ := T.ends where'
-        have ended := PacketEnd.ended (S := storage fix.sent hosts) (image := image) (before := before) (course := course)
+        have ended := PacketEnd.ended (S := hostStorage fix.sent) (image := image) (before := before) (course := course)
           (e := project fix.marks a) real (fun m declared' => by
             have at4 := sync.arena m declared'
-            change (((storage fix.sent hosts).rows x m.kind).map _)[m.stateSlot]? = _ at at4
+            change (((hostStorage fix.sent).rows x m.kind).map _)[m.stateSlot]? = _ at at4
             rwa [List.getElem?_map] at at4) on live.1 came step
         obtain ⟨e0, was, desc, _, count, _⟩ := ended.kept _ e' (now' ▸ now)
         exact ⟨e0, was, desc ▸ .refl _, count, fun _ => .inr ⟨rfl, rfl⟩⟩
     · rw [T.other p eq fun c there goes eq' => new ⟨c, there, goes, eq'⟩] at now
       exact ⟨e', now, .refl _, rfl, .inl⟩
-  have hostRows : (storage fix.sent hosts).rows shown .host = (storage fix.sent hosts).rows x .host :=
-    agree _ _ T.hosts T.segments T.net
-  have real' : Real (storage fix.sent hosts) shown := by
-    have count : ∀ p, serving (storage fix.sent hosts) shown p = serving (storage fix.sent hosts) x p := by
+  have hostRows : (hostStorage fix.sent).rows shown .host = (hostStorage fix.sent).rows x .host :=
+    HostArm.hosts_agree _ _ T.hosts T.segments T.net
+  have real' : Real (hostStorage fix.sent) shown := by
+    have count : ∀ p, serving (hostStorage fix.sent) shown p = serving (hostStorage fix.sent) x p := by
       intro p
       have count := countP_replaced (P := fun r : Row (Role H .switch) => decide (r.busy = some p)) (i := n.state_slot.val) (b := N) T.old
-      simp only [serving, T.own, hostRows]
       rw [busyN] at count
-      omega
+      have same := (congrArg (List.countP fun r : Row (Role H .switch) => decide (r.busy = some p)) T.own).trans
+        (Nat.add_right_cancel count)
+      simp only [serving, hostRows]
+      exact congrArg (_ + ·) same
     refine ⟨T.whole.trans real.whole, T.single, T.store, fun p e' now => ?_, fun p e' now gone k r inside => ?_⟩
     · rw [count]
       rcases entry p e' now with ⟨c, there, goes, rfl⟩ | ⟨e0, was, _, same2, _⟩
-      · have none' : serving (storage fix.sent hosts) x c.wire.payload = 0 := by
-          have zero : ∀ k, ((storage fix.sent hosts).rows x k).countP (fun r => decide (r.busy = some c.wire.payload)) = 0 := by
+      · have none' : serving (hostStorage fix.sent) x c.wire.payload = 0 := by
+          have zero : ∀ k, ((hostStorage fix.sent).rows x k).countP (fun r => decide (r.busy = some c.wire.payload)) = 0 := by
             intro k
             rw [List.countP_eq_zero]
             intro r inside busy
@@ -449,7 +450,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         rw [now'] at now
         obtain rfl := Option.some.inj now
         cases gone
-      · have rowsX : ∀ r' ∈ (storage fix.sent hosts).rows x k, p ∉ r'.queue := by
+      · have rowsX : ∀ r' ∈ (hostStorage fix.sent).rows x k, p ∉ r'.queue := by
           rcases how gone with dead | ⟨rfl, _⟩
           · exact real.idle p e0 was dead k
           · exact away k
@@ -468,13 +469,13 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
                 rw [alive] at dead; cases dead
               · rw [none'] at placed; cases placed
             · exact rowsX R oldRow waits
-  have declared := cursorAt_declared (S := storage fix.sent hosts) ids range mem
-  have start : seq.val = cursorAt (storage fix.sent hosts) image x a.target.val := by
+  have declared := cursorAt_declared (S := hostStorage fix.sent) ids range mem
+  have start : seq.val = cursorAt (hostStorage fix.sent) image x a.target.val := by
     refine Eq.trans ?_ declared.symm
     have at3 := T.old
     rw [List.getElem?_eq_getElem (range _ mem)] at at3
     rw [Option.some.inj at3]; exact T.start.symm
-  have counter : cursorAt (storage fix.sent hosts) image x a.target.val = before.nextOriginSeq a.target.val :=
+  have counter : cursorAt (hostStorage fix.sent) image x a.target.val = before.nextOriginSeq a.target.val :=
     congrFun sync.cursor a.target.val
   have marked' : ∀ row ∈ l.rows, fix.marks row.event = row.marked := by
     have own := HostArm.keyed l.rows seq.val keys
@@ -561,7 +562,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
   · rw [held]
     change shown.superseded_timers.val = x.superseded_timers.val ++ []
     rw [T.timers, List.append_nil]
-  · change Model.arena (storage fix.sent hosts) shown = _
+  · change Model.arena (hostStorage fix.sent) shown = _
     rw [wrote.arena, written]; rfl
   · exact wrote.cursor owned ids range mem cursorN
   · rw [rest']

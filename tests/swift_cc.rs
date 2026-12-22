@@ -1607,3 +1607,25 @@ coalesce_units = 1
     let credit_full = assert_scalar_cpu_identical(&credit_img, ObservationMode::Full);
     assert_eq!(credit_sum.host_states, credit_full.host_states);
 }
+
+/// The compiler refuses a Swift collective. The validator refuses its image too.
+#[test]
+fn a_swift_sender_is_no_collective_stage() {
+    let compile = |path: &str| compile_config(repo_path(path)).expect("the config lowers");
+    let stage = compile("configs/roce/roce_ring_lossy.toml")
+        .host_states
+        .iter()
+        .find_map(|host| host.stage(0))
+        .expect("a collective has stages");
+    let mut image = compile("configs/roce/swift_example.toml");
+    let host = &mut image.host_states[0];
+    host.stages = vec![None; host.generators.len()];
+    host.stages[0] = Some(stage);
+    let refusal = validate(&image, Backend::Scalar).expect_err("a Swift stage must be refused");
+    assert!(
+        refusal
+            .to_string()
+            .contains("collective stage record requires a TCP, RoCE or stage-notify generator"),
+        "{refusal}"
+    );
+}

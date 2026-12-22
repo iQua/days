@@ -42,7 +42,7 @@ cannot establish that it came from a particular simulation.
   | `VecDeque` | its contents, and a wrap point of which nothing is known | `push_back`, `pop_front`, `front`, `remove`, `insert`, `len`, `as_slices`, `clone`, `default` |
   | `BTreeMap` | its entries in ascending key order | `new`, `default`, `get`, `get_mut`, `insert`, `remove`, `split_off`, `pop_last`, `is_empty`, `clone`, `entry` with `or_default`, `range` from a key |
   | `BTreeSet`, its iterator | its elements in ascending order | `new`, `default`, `insert`, `remove`, `contains`, `len`, `iter`, `next`, `clone` |
-  | `Box<[T]>`, `Vec`, slices | Aeneas's slices and vectors | `Box` `default` and `clone`, `Vec::default`, `Vec::append`, `into_boxed_slice`, `sort_unstable` |
+  | `Box<[T]>`, `Vec`, slices | Aeneas's slices and vectors | `Box` `default` and `clone`, `Vec::default`, `Vec::append`, `Vec::clear`, `into_boxed_slice`, `sort_unstable` |
   | `num_bigint::BigUint` | a natural number | `+`, `*`, `-`, `/`, `%`, comparison, `clone`, conversion from words, zero, one, `gcd`, `lcm`, `num-integer` division |
 
   From core, they define equality and `Debug` of `Option`, comparison

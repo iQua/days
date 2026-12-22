@@ -14,6 +14,7 @@ namespace DispatchProof.SwitchReady
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm ServiceProof
+open scoped HostArm
 open ControlFrame (result)
 
 
@@ -102,7 +103,7 @@ theorem slot_found {queues : Slice image.SwitchQueueState} {q : image.SwitchQueu
     exact test
 
 /-- The credits of a port, lent and given back. -/
-theorem credit_lent {q : image.SwitchQueueState} {o back} (run : image.SwitchQueueState.credit_state_mut q = ok (o, back)) :
+theorem credit_borrowed {q : image.SwitchQueueState} {o back} (run : image.SwitchQueueState.credit_state_mut q = ok (o, back)) :
     o = creditOf q.pfc ∧ ∀ c, o.isSome → back (some c) = { q with pfc := withCredit q.pfc c } := by
   unfold image.SwitchQueueState.credit_state_mut image.SwitchLinkControl.credit_in_mut at run
   rcases h : q.pfc with _ | (_ | _ | _ | _ | _) <;> simp only [h, bind_ok, uncurry, ite_true] at run <;> cases same run <;>
@@ -111,16 +112,16 @@ theorem credit_lent {q : image.SwitchQueueState} {o back} (run : image.SwitchQue
 /-- **A credit return at a switch**, on the shipped handler. `stays` says that the facts
     about a port do not read its number of credits. -/
 theorem repaid_took {image : SimulationImage (family (Role H))} {course : Course} {fits : SwitchArm.Facts → Prop}
-    {hosts : Rust → List (Row H)} {good : Kept → Prop} {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
+    {good : Kept → Prop} {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
     (stays : ∀ (rest : Kept) q (c c' : RustTime.image.CreditQueueState), good rest → rest.queues = [q] →
       creditOf q.pfc = some c → c'.ingresses = c.ingresses → good { rest with queues := [{ q with pfc := withCredit q.pfc c' }] })
     {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : Raw} {R : Row Kept}
     {e : StoreSpec.Entry RustTime.image.PacketDescriptor} {header : RustTime.image.CreditReturnHeader}
-    {blank out : Children} (real : Real (storage fix.sent hosts) x) (owner : node.id = a.target)
-    (faces : Facing hosts good fix x a node.state_slot.val R e) (is : e.descriptor.kind = .CreditReturn header)
+    {blank out : Children} (real : Real (hostStorage fix.sent) x) (owner : node.id = a.target)
+    (faces : Facing good fix x a node.state_slot.val R e) (is : e.descriptor.kind = .CreditReturn header)
     (run : scalar.switch.TransitionState.switch_credit_return_arrival x node a header blank = ok (.Ok (), y, out)) :
-    ∃ N l seq, Touched image course fits fix.sent hosts good x y ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq
-      blank out ∧ repays fix.content .switch (decode (R := Role H) (k := .switch) ((storage fix.sent hosts).table x) R) a seq
+    ∃ N l seq, Touched image course fits fix.sent good x y ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq
+      blank out ∧ repays fix.content .switch (decode (R := Role H) (k := .switch) ((hostStorage fix.sent).table x) R) a seq
         = some l := by
   by_contra no
   unfold scalar.switch.TransitionState.switch_credit_return_arrival at run
@@ -148,7 +149,7 @@ theorem repaid_took {image : SimulationImage (family (Role H))} {course : Course
   obtain ⟨atQueue, writeQueue⟩ := taken readQueue
   obtain rfl : q0 = q := by rw [one, zero] at atQueue; simpa using atQueue.symm
   obtain ⟨⟨o, back⟩, lend, run⟩ := bound run
-  obtain ⟨which, gives⟩ := credit_lent lend
+  obtain ⟨which, gives⟩ := credit_borrowed lend
   cases o with
   | none => cases same run
   | some c =>
@@ -184,7 +185,7 @@ theorem repaid_took {image : SimulationImage (family (Role H))} {course : Course
   -- The wake-up.
   let x1 : Rust := { x with switch_states := states1, packets := ps }
   have R1 : R = row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image node.state_slot.val s :=
-    Option.some.inj (faces.old.symm.trans (row_at (sentBits := fix.sent) (hosts := hosts) atState))
+    Option.some.inj (faces.old.symm.trans (row_at (sentBits := fix.sent) (hosts := HostArm.hosts fix.sent) atState))
   have queueR : R.queue = q0.queue.contents.map (·.val) := by rw [R1]; simp only [row, one]; rfl
   have busyR : R.busy = q0.in_service.map (·.val) := by rw [R1]; simp only [row, one]; rfl
   have wakeR : R.wake = q0.tx_ready_pending := by rw [R1]; simp only [row, one, List.head?_cons, Option.any_some]
@@ -210,9 +211,9 @@ theorem repaid_took {image : SimulationImage (family (Role H))} {course : Course
       y.switch_states.val = x.switch_states.val.set node.state_slot.val s' →
       s' = { s with queues := s'.queues, next_origin_seq := last } →
       s'.queues.val = [{ q1 with tx_ready_pending := q0.tx_ready_pending || next.isSome }] →
-      y = { x1 with switch_states := y.switch_states } → ∃ N l seq, Touched image course fits fix.sent hosts good x y
+      y = { x1 with switch_states := y.switch_states } → ∃ N l seq, Touched image course fits fix.sent good x y
         ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq blank out ∧
-        repays fix.content .switch (decode (R := Role H) (k := .switch) ((storage fix.sent hosts).table x) R) a seq = some l := by
+        repays fix.content .switch (decode (R := Role H) (k := .switch) ((hostStorage fix.sent).table x) R) a seq = some l := by
     intro next last s' chosen sends states shape one' whole
     have orderR : R.rest.order = orderAt x.switch_pfc_orders node.state_slot.val := by rw [R1]; rfl
     have queuesR : R.rest.queues = [erase q0] := by rw [R1]; simp only [row, one]; rfl
@@ -252,7 +253,7 @@ theorem repaid_took {image : SimulationImage (family (Role H))} {course : Course
       rw [busyR]; cases q0.in_service <;> simp
     simp only [← idle] at token
     simp only [repays, content, decode, queuesR, is, pays]
-    have waiting : R.queue.map (fun p => ((storage fix.sent hosts).table x p).map Resident.seen) = seenIn x R.queue := rfl
+    have waiting : R.queue.map (fun p => ((hostStorage fix.sent).table x p).map Resident.seen) = seenIn x R.queue := rfl
     simp only [waiting, erase, wakeR, order', rung]
     rw [show unrecorded q1.pfc = _ from control]
     refine congrArg some ?_

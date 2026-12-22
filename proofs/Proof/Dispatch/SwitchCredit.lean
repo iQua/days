@@ -13,6 +13,7 @@ namespace DispatchProof.SwitchReady
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm ServiceProof
 open HostArm (linkOf flowOf Paths decodes kindOf)
+open scoped HostArm
 open ControlFrame (result nodes sentOver arrivalOf returnOf creditPacket)
 
 /-! ## The credits -/
@@ -60,11 +61,6 @@ def affords (kept : Kept) (seen : List Seen) (i : Nat) : Bool :=
   | [q], some (_, d) => (creditOf q.pfc).any fun c => (pays c.egress d.size_bytes).isSome
   | _, _ => false
 
-/-- A link control with a new credit state. -/
-def withCredit : Option image.SwitchLinkControl → image.CreditQueueState → Option image.SwitchLinkControl
-  | some (.CreditInt both), c => some (.CreditInt { both with credit := c })
-  | _, c => some (.Credit c)
-
 /-- **A credited port**, under its own discipline. The packet that the discipline picks
     waits until the credits pay for it, and no other packet passes it. -/
 noncomputable def credited (via : Paths) : Policy where
@@ -75,10 +71,6 @@ noncomputable def credited (via : Paths) : Policy where
     | _, _ => bare.start kept seen i parent
   sends kept seen i parent first :=
     (credits via kept seen i parent).bind fun out => returnOf kept.net out.1 parent first
-
-theorem creditOf_with (control : Option image.SwitchLinkControl) (c : image.CreditQueueState) :
-    creditOf (withCredit control c) = some c := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> rfl
 
 /-! ## The shipped start -/
 
@@ -321,12 +313,12 @@ theorem credits_eq {via : Paths} {kept : Kept} {seen : List Seen} {i : Nat} {par
   obtain ⟨keeps, plans⟩ := returned_keeps freed
   exact ⟨q, c, one, which, keeps, plans⟩
 
-variable {image : SimulationImage (family (Role H))} {net : RustTime.image.SimulationImage}
+variable {HPCC : Bool} {image : SimulationImage (family (Role H))} {net : RustTime.image.SimulationImage}
 
-/-- **A port with credits**, and without PFC or HPCC. Each monitor has its declared channel. -/
-def Credited (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) :
+/-- **A port with credits.** Each monitor has its declared channel. -/
+def Credited (HPCC : Bool) (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) :
     Prop :=
-  ∀ q, kept.queues = [q] → ∃ c, q.pfc = some (.Credit c) ∧
+  ∀ q, kept.queues = [q] → ∃ c, creditOf q.pfc = some c ∧ Telemetric HPCC q.pfc ∧
     ∀ egress l, q.egress_link = some egress → linkOf net egress = some l →
       ∀ m ∈ c.ingresses.val, Reaches image net l.source.val m.control_channel_index m.controlled_link
 
@@ -360,7 +352,7 @@ theorem bare_clock (kept : Kept) (seen : List Seen) (i : Nat) (parent : event.Ev
     simp only [servesHead] at old new
     cases h : q.scheduler <;> cases h' : scheduler <;> simp_all
 
-theorem credited_starts (via : Paths) : Starts (credited via) (Credited image net) where
+theorem credited_starts (via : Paths) : Starts (credited via) (Credited HPCC image net) where
   keeps {kept seen i parent} good := by
     rcases credited_start via kept seen i parent with eq | ⟨q, plan, c, one, run, eq⟩ <;> rw [eq] <;> intro q' one'
     · obtain ⟨q0, one0, pfc, link⟩ := bare_port one'
@@ -369,9 +361,9 @@ theorem credited_starts (via : Paths) : Starts (credited via) (Credited image ne
       obtain ⟨q0, one0, pfc, link⟩ := bare_port one
       obtain ⟨q1, c1, one1, which, keeps, _⟩ := credits_eq run
       obtain rfl := List.singleton_inj.mp (one0.symm.trans one1)
-      obtain ⟨c0, is, claims⟩ := good q0 one0
-      obtain rfl : c0 = c1 := by rw [is] at which; exact Option.some.inj which
-      refine ⟨c, by dsimp only; rw [pfc, is]; rfl, fun egress l link' look m mem => ?_⟩
+      obtain ⟨c0, is, known, claims⟩ := good q0 one0
+      obtain rfl : c0 = c1 := Option.some.inj (is.symm.trans which)
+      refine ⟨c, creditOf_with _ _, fun off => by dsimp only; rw [pfc, (withCredit_int is c).1]; exact known off, fun egress l link' look m mem => ?_⟩
       obtain ⟨m0, mem0, same, index⟩ := keeps m mem
       rw [same, index]
       exact claims egress l (link ▸ link') look m0 mem0
@@ -391,24 +383,24 @@ theorem credited_starts (via : Paths) : Starts (credited via) (Credited image ne
     · rw [← bare_wires kept seen i parent, one]
       obtain ⟨q0, one0, pfc, _⟩ := bare_port one
       obtain ⟨c0, is, _⟩ := good q0 one0
-      simp only [HostArm.wiresOf, List.map_cons, List.map_nil, pfc, is]; rfl
+      rw [pfc]
+      rcases h : q0.pfc with _ | (_ | _ | _ | _ | _) <;> simp only [h, creditOf] at is <;>
+        first | (simp only [HostArm.wiresOf, List.map_cons, List.map_nil, pfc, h]; rfl) | cases is
   classes {kept queue seen i parent cursor later} good _ _ _ _ _ _ := by
     intro q' control one' which
     exfalso
     rcases credited_start via kept seen i parent with eq | ⟨q, plan, c, one, run, eq⟩ <;> rw [eq] at one'
     · obtain ⟨q0, one0, pfc, _⟩ := bare_port one'
       obtain ⟨c0, is, _⟩ := good q0 one0
-      rw [pfc, is] at which; cases which
+      rw [pfc] at which; cases (watched_free which).symm.trans is
     · obtain rfl := List.singleton_inj.mp one'
       obtain ⟨q0, one0, pfc, _⟩ := bare_port one
-      obtain ⟨c0, is, _⟩ := good q0 one0
-      dsimp only at which
-      rw [pfc, is] at which; cases which
+      cases (watched_free which).symm.trans (creditOf_with q.pfc c)
 
 /-- **Each credit frame is allowed.** -/
 theorem credited_frames {via : Paths} {course : Course} {fits : SwitchArm.Facts → Prop}
     (controls : Controls image net course fits) :
-    Frames image net course fits (credited via) (Credited image net) := by
+    Frames image net course fits (credited via) (Credited HPCC image net) := by
   intro n kept seen i a seq f d packet way link target mem owner good onNet path source sent
   obtain ⟨⟨plan, c'⟩, run, sent⟩ := Option.bind_eq_some_iff.mp sent
   obtain ⟨q, c, one, which, _, plans⟩ := credits_eq run
@@ -416,8 +408,8 @@ theorem credited_frames {via : Paths} {course : Course} {fits : SwitchArm.Facts 
   obtain ⟨f', made, eq⟩ := Option.map_eq_some_iff.mp sent
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq
   obtain ⟨m, mem', index, controlled⟩ := plans p rfl
-  obtain ⟨c0, is, claims⟩ := good q one
-  obtain rfl : c0 = c := by rw [is] at which; exact Option.some.inj which
+  obtain ⟨c0, is, _, claims⟩ := good q one
+  obtain rfl : c0 = c := Option.some.inj (is.symm.trans which)
   obtain ⟨egress, look, _⟩ := way_link path
   have linked : q.egress_link = some egress := by
     simp only [wayOut, one] at path

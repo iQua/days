@@ -7,7 +7,7 @@ imports = [
   "Proof.Tcp.Enqueue",
   "Proof.Tcp.Trace", "Proof.Tcp.ReplayWitness",
   "Proof.Tcp.Deadline", "Proof.Tcp.Prefix",
-  "Proof.Tcp.Holding",
+  "Proof.Tcp.Holding", "Proof.Tcp.ControllerCheck",
 ]
 checks = [
   { test = "dctcp_witness", expect = ["PASS 18 DCTCP transitions"] },
@@ -268,4 +268,5 @@ results = [
   "TcpProof.Host.Holding.hit",
   "TcpProof.Host.Holding.release",
   "TcpProof.Host.Holding.planned",
+  "TcpProof.controller_valid",
 ]

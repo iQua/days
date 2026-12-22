@@ -18,3 +18,15 @@ validate::senders::timer_token
 validate::packet_route
 validate::packet_terminal
 validate::hpcc::packet
+validate::swift::validate_receiver_state
+validate::senders::compute_timer
+validate::senders::input
+validate::wfq::classes
+validate::wfq::count
+validate::wfq::follows
+validate::senders::notice
+validate::senders::compute_token
+validate::senders::stage_notice
+validate::tcp::control_mss
+validate::tcp::controller
+validate::senders::allocated

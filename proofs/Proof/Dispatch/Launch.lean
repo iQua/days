@@ -100,7 +100,7 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
   obtain ⟨_, _, segment, siblings, s0, s1, places, _⟩ := p.places
   have single : Placed.Single siblings s1 im.initial_events.val := by simpa only [slice_val] using Placed.positions places
   have named : ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer → ∃ q ∈ im.initial_packets.val, q.id.val = e.payload.val :=
-    fun e me kind => (p.claims e me kind).imp fun _ found => ⟨found.1, congrArg UScalar.val found.2.1⟩
+    fun e me kind => (p.claims.packet e me kind).imp fun _ found => ⟨found.1, congrArg UScalar.val found.2.1⟩
   have packet : ∀ {p' t}, (SwitchArm.packets x p').map (fun e => factsOf e.descriptor) = some t →
       ∃ q ∈ im.initial_packets.val, q.id.val = p' ∧ factsOf q = t := fun held => by
     obtain ⟨q, mem, id, facts⟩ := start.identity held

@@ -12,8 +12,9 @@ use days::scenario::compile_config;
 use days_executor::{
     ArrivalDisposition, Backend, CollectiveActivationCause, CollectiveProgressRecord, CpuConfig,
     FlowGeneratorKind, FlowId, GeneratorStatus, HostState, MechanismTransitionRecord,
-    ObservationMode, PacketKind, RunResult, SimulationImage, StageRole, TcpTransitionInput,
-    collective_transitions_csv, run_cpu_with_observations, run_scalar_with_observations, validate,
+    ObservationMode, PacketKind, PayloadId, RunResult, SimulationImage, StageRole,
+    TcpTransitionInput, collective_transitions_csv, run_cpu_with_observations,
+    run_scalar_with_observations, validate,
 };
 
 pub fn tcp_collective_config(algorithm: &str, ranks: u64, size: u64, capacity: u64) -> String {
@@ -591,4 +592,35 @@ fn validator_rejects_an_ack_at_tcp_stage_release() {
             format!("flow {:?} unreleased TCP stage has a pending ACK", flow.id)
         );
     }
+}
+
+/// A stage that waits for its prerequisites sends nothing, so its sender has no scheduled segment.
+#[test]
+fn validator_rejects_an_unreleased_tcp_stage_with_a_scheduled_segment() {
+    let mut image = compile_text(
+        "tcp-unreleased-scheduled",
+        &tcp_collective_config("RingAllReduce", 2, 1_000, 100),
+    );
+    let host = &image.host_states[0];
+    assert!(!host.stage(1).unwrap().activated);
+    let payload = PayloadId(image.nodes.len() as u64);
+    let (flow, sent) = (host.generators[1].flow, host.generators[0].next_emission);
+    let mut segment = image.initial_packets[0];
+    (segment.id, segment.flow) = (payload, flow);
+    let mut arrival = image.initial_events[0];
+    arrival.key.origin_seq = 1;
+    arrival.payload = payload;
+    image.initial_packets.push(segment);
+    image.initial_events.insert(1, arrival);
+    let host = &mut image.host_states[0];
+    host.generators[1].next_emission = sent;
+    host.generators[1].next_emission.payload = payload;
+    (host.next_origin_seq, host.next_payload_seq) = (2, 2);
+    let refusal = validate(&image, Backend::Scalar).expect_err("an unreleased stage must not send");
+    assert_eq!(
+        refusal.to_string(),
+        format!(
+            "flow {flow:?} TCP collective stage is dependency-blocked after sending state changed"
+        )
+    );
 }

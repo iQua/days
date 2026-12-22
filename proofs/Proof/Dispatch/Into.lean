@@ -8,10 +8,9 @@ notes the dispatch and calls the arm of the handler. `take_timers_into` clears
 its buffer and moves the superseded timers into it. The arms take these facts
 as `Routes` and `Reuses`. This file proves them.
 
-The two methods belong to one `impl`, which extracts only when all nine arms do.
-Until then `Enters` and `Takes` state their bodies, and `through` and `pass` are
-what their proofs need. `ASSUMPTIONS.md` lists both. A run with Swift calls
-`dispatch_swift_selected` instead, so it has another `Enters`. -/
+`Enters` and `Takes` state the bodies of the two methods. `Routed.lean` proves
+both for the shipped dispatcher. A run with Swift calls `dispatch_swift_selected`
+instead, so it has another `Enters`, which is not proved. -/
 
 namespace DispatchProof.Into
 

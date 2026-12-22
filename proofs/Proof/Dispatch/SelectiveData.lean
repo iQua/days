@@ -6,8 +6,9 @@ import Proof.Dispatch.Quiet
 
 The receiver keeps the packets that arrive out of order (`receive_selective`), and the host
 counts each packet. The packet ends. If the receiver answers, the answer carries its bitmap,
-takes its place in the source order of the queue, and wakes an idle transmitter. The flow is
-no stage of a collective (`Fits.unstaged`). Per-packet spraying may be on or off. -/
+takes its place in the source order of the queue, and wakes an idle transmitter. The stages
+that wait for the bytes of the flow count those that became contiguous, and the stages that
+are ready start (`Arrived`). Per-packet spraying may be on or off. -/
 
 namespace DispatchProof.HostArm
 
@@ -41,7 +42,8 @@ def selectiveDataReplies (sent : Sent) : Replies (Role Kept)
       (sel : RustTime.roce_selective.HostSelectiveRoceState) (position : Usize)
       (receiver r' : RustTime.roce_selective.RoceSelectiveReceiverState) (count : U64) (busy : Option event.PayloadId)
       (arrival : scalar.selective.SelectiveArrival) (answer : Option scalar.selective.SelectiveFeedback) (ready : Bool)
-      (total next sourced : U64) (wake : Bool) (out : Option (RustTime.image.PacketDescriptor × Bool)),
+      (total next sourced : U64) (wake : Bool) (out : Option (RustTime.image.PacketDescriptor × Bool))
+      (i : stage_index.HostStageSlot) (ms : List Begun) (c : Board),
       Brings sent a packet ∧ packet.kind = .RoceData header ∧ st.roce_selective = some sel ∧
       Selects sel packet.flow position receiver ∧ count.val = input.privateState.rest.net.nodes.val.length ∧
       (busy.map (·.val)).toList = input.committedService ∧
@@ -49,10 +51,14 @@ def selectiveDataReplies (sent : Sent) : Replies (Role Kept)
       scalar.selective.answer a.target count a.key packet header r' arrival st.received_packets st.next_payload_seq
         st.sourced_packets busy.isNone input.privateState.wake false =
           ok (.Ok (answer, ready, none), total, next, sourced, wake) ∧
-      Returned packet ready answer out ∧
-      plan = settles input a { st with
+      Returned packet ready answer out ∧ input.privateState.rest.index = some i ∧
+      Arrived input.privateState.rest.net a.target a.key.time_ns
+        (some { sel with receivers := sel.receivers.set position r' }) packet.flow
+        (.Segment header.psn packet.size_bytes arrival.outcome.frontier_advance)
+        (boardOf { st with next_payload_seq := next } i noCauses) ms c ∧
+      plan = withStarts (settles input a { st with
         roce_selective := some { sel with receivers := sel.receivers.set position r' }, received_packets := total
-        next_payload_seq := next, sourced_packets := sourced } wake out ∧ timer = none
+        next_payload_seq := next, sourced_packets := sourced } wake out) i c ms ∧ timer = none
 
 /-- The packet of the event is RoCE data for a selective receiver. -/
 def SelectiveData (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
@@ -197,10 +203,10 @@ theorem answer_quiet {node : event.NodeId} {count received next sourced received
 theorem selective_data_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
     {packet : image.PacketDescriptor} {header : image.RoceDataHeader} {blank children : Children}
     (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (unstaged : ∀ s, (states x.hosts)[node.state_slot.val]? = some s → Unstaged s)
     (run : scalar.host.TransitionState.host_roce_selective_data_arrival SPRAY x node a packet header blank =
       ok (.Ok (), y, children)) :
-    ∃ s sel position receiver r' count arrival answer ready record full total next sourced wake out w,
+    ∃ s i sel position receiver r' count arrival answer ready record full total next sourced wake out stages index causes w x1 mid,
+      (indices x.hosts)[node.state_slot.val]? = some i ∧
       s.roce_selective = some sel ∧ Selects sel packet.flow position receiver ∧
       count.val = x.image.nodes.val.length ∧
       scalar.selective.arrive receiver packet header = ok (.Ok arrival, r') ∧
@@ -208,13 +214,15 @@ theorem selective_data_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescri
         s.sourced_packets s.in_service.isNone s.tx_ready_pending full =
           ok (.Ok (answer, ready, record), total, next, sourced, wake) ∧
       Returned packet ready answer out ∧
+      scalar.record_inbound_progress (lentSenders s.generators) (lentStages s.stages) i.index packet.flow
+        (.Segment header.psn packet.size_bytes arrival.outcome.frontier_advance) node.id noCauses =
+          ok (.Ok (), lentSenders s.generators, stages, index, causes) ∧
       Taken x w node.state_slot.val packet s { s with
         tx_ready_pending := wake, next_payload_seq := next, sourced_packets := sourced, received_packets := total
-        roce_selective := some { sel with receivers := sel.receivers.set position r' } } ∧
-      match out with
-      | none => y = w ∧ children = blank
-      | some (reply, ready) => ∃ echoed,
-          scalar.host.TransitionState.send_reply SPRAY w node a reply echoed ready blank = ok (.Ok (), y, children) := by
+        roce_selective := some { sel with receivers := sel.receivers.set position r' }, stages := keptStages stages }
+          (some { i with index := index }) ∧
+      AnswerSent SPRAY w x1 node a blank mid out ∧
+      scalar.host.TransitionState.activate_causes SPRAY x1 node a causes mid = ok (.Ok (), y, children) := by
   unfold scalar.host.TransitionState.host_roce_selective_data_arrival at run
   obtain ⟨echoed, _, run⟩ := bound run
   obtain ⟨r, convert, run⟩ := bound run
@@ -226,8 +234,9 @@ theorem selective_data_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescri
   cases r1 with
   | Err e => simp at run
   | Ok p =>
-  obtain ⟨v, index⟩ := p
-  obtain ⟨s, host, stages, pfc, receivers, received, seq, sourced0, busy, pending, selective, put⟩ := parts_lent whole lend
+  obtain ⟨v, index0⟩ := p
+  obtain ⟨s, i, host, slot, rfl, gens, plans, pfc, receivers, received, seq, sourced0, busy, pending, selective, put⟩ :=
+    receiver_parts whole lend
   obtain ⟨⟨o, restore⟩, look, run⟩ := bound run
   simp only [uncurry] at run
   cases o with
@@ -246,9 +255,9 @@ theorem selective_data_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescri
   cases r3 with
   | Err e => simp at run
   | Ok _ =>
-  obtain ⟨-, rfl, rfl, eq, eq'⟩ := no_stage (stages ▸ unstaged s host) progress
-  obtain rfl := eq.symm
-  obtain rfl := eq'.symm
+  obtain rfl := no_causes blank'
+  rw [gens, plans] at progress
+  obtain ⟨rfl, -, -, -⟩ := noted (fixed := plannedOf) (fun _ _ => rfl) progress
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
   obtain ⟨⟨r4, total, next, sourced, wake⟩, respond, run⟩ := bound run
   simp only [uncurry] at run
@@ -264,24 +273,24 @@ theorem selective_data_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescri
   | Ok _ =>
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
   rw [received, seq, sourced0, busy, pending] at respond
-  obtain ⟨hs, eq, kept, state⟩ := put wake next sourced total v.pfc v.roce_receivers
+  obtain ⟨hs, eq, kept, state⟩ := put st index' wake next sourced total v.pfc v.roce_receivers
     (some { sel with receivers := sel.receivers.set position r' })
   have ends : scalar.host.TransitionState.deliver SPRAY { x with hosts := hs } node.id a packet .Delivered =
       ok (.Ok (), w) := eq ▸ ends
   rw [pfc, receivers] at state
-  have Q := quiet (mark := none) store (.inl rfl) host ⟨hs, x.spray, x.mechanism_transitions, rfl⟩ kept state (.of rfl rfl) ends
+  have Q := quiet (mark := some { i with index := index' }) store (.inl rfl) host ⟨hs, x.spray, x.mechanism_transitions, rfl⟩ kept state (.of rfl rfl) ends
   obtain ⟨w', traced, run⟩ := bound run
   have T : Taken x w' node.state_slot.val packet s { s with
       tx_ready_pending := wake, next_payload_seq := next, sourced_packets := sourced, received_packets := total
-      roce_selective := some { sel with receivers := sel.receivers.set position r' } } := by
+      roce_selective := some { sel with receivers := sel.receivers.set position r' }, stages := keptStages st }
+        (some { i with index := index' }) := by
     cases record with
     | none => cases same traced; exact Q
     | some t => obtain ⟨trace, _, traced⟩ := bound traced; cases same traced; exact Q.traced trace
   cases answer with
   | none =>
-    obtain ⟨rfl, rfl⟩ := no_cause blank' run
-    exact ⟨s, sel, position, receiver, r', count, arrival, none, ready, record, full, total, next, sourced, wake, none, _,
-      selective ▸ has, chosen, Arrival.node_count convert read, arrive, respond, rfl, T, rfl, rfl⟩
+    exact ⟨s, i, sel, position, receiver, r', count, arrival, none, ready, record, full, total, next, sourced, wake, none, st, index', causes',
+      _, _, _, slot, selective ▸ has, chosen, Arrival.node_count convert read, arrive, respond, rfl, progress, T, ⟨rfl, rfl⟩, run⟩
   | some answer =>
     dsimp only at run
     obtain ⟨reply, made, run⟩ := bound run
@@ -291,10 +300,9 @@ theorem selective_data_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescri
     | Err e => simp at run
     | Ok _ =>
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-    obtain ⟨rfl, rfl⟩ := no_cause blank' run
-    exact ⟨s, sel, position, receiver, r', count, arrival, some answer, ready, record, full, total, next, sourced, wake,
-      some (reply, ready), _, selective ▸ has, chosen, Arrival.node_count convert read, arrive, respond,
-      ⟨reply, made, rfl⟩, T, echoed, send⟩
+    exact ⟨s, i, sel, position, receiver, r', count, arrival, some answer, ready, record, full, total, next, sourced, wake,
+      some (reply, ready), st, index', causes', _, _, _, slot, selective ▸ has, chosen, Arrival.node_count convert read, arrive, respond,
+      ⟨reply, made, rfl⟩, progress, T, ⟨echoed, send⟩, run⟩
 
 /-- **The receiver keeps its flow and the size of its answers.** -/
 theorem selective_fixed {receiver r' : roce_selective.RoceSelectiveReceiverState} {packet : image.PacketDescriptor}
@@ -327,15 +335,13 @@ variable {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
 
 /-- **RoCE data for a selective receiver** is the step `selectiveDataReplies`, on the
-    shipped `host_remote_arrival`, in every run whose flows are no stages. -/
+    shipped `host_remote_arrival`, in every run. Stages may wait for the bytes of the flow. -/
 theorem selective_data
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
-    (sized : ∀ {x y s n a old out}, reached x s →
-      Call d image fix.marks (reads (H := Kept) SPRAY net fits payloads).timers x y s n .HostRemoteArrival a old out →
-      ∀ p t, (reads (H := Kept) SPRAY net fits payloads).identity y p = some t →
-        ¬Below image (reads (H := Kept) SPRAY net fits payloads).counter s p → fits t)
+    (begin' : Starting image net course fix.identity reached)
+    (sized : ∀ t, fits t ↔ Edges.Fits net t)
     (includes : ∀ {input a plan timer}, selectiveDataReplies fix.content .host input a plan timer →
       replies .host input a plan timer)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
@@ -359,9 +365,9 @@ theorem selective_data
     have := (run.still there).plain (by simpa using off) t0 (List.mem_of_getElem? host)
     rw [has0] at this; cases this
   obtain ⟨⟨f, target, here⟩, ran⟩ := selective_data_routed real.whole flag real.store stored data host has0 chosen0 ran
-  obtain ⟨t, sel, position, receiver, r', count, arrival, answer, ready, record, full, total, next, sourced, wake, out, w,
-    has, chosen, nodes, arrive, respond, carries, T, tail⟩ := selective_data_does real.whole real.store
-      (fun t at' => given.unstaged there t (List.mem_of_getElem? at')) ran
+  obtain ⟨t, i, sel, position, receiver, r', count, arrival, answer, ready, record, full, total, next, sourced, wake, out, stages, index,
+    causes, w, x1, mid, slot, has, chosen, nodes, arrive, respond, carries, counts, T, sent, act⟩ :=
+    selective_data_does real.whole real.store ran
   obtain rfl : t = t0 := Option.some.inj (T.host.symm.trans host)
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
@@ -380,34 +386,39 @@ theorem selective_data
     rw [has]
     simp only [senderSide, recorded, Option.map_some, Slice.set_val_eq]
     rw [set_view chosen.2 (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size])]
-  -- The protocol, for any host state that differs from `s₁` in its queue and its event cursor.
-  have does : ∀ s' : RustTime.image.HostState, s' = { s₁ with queue := s'.queue, next_origin_seq := s'.next_origin_seq } →
-      let input := decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
-        (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val t)
-      replies .host input a (settles input a (erase s') s'.tx_ready_pending out) none := by
-    intro s' eq input
+  refine received (SPRAY := SPRAY) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
+    (fun t => (sized t).2) run given
+    buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T sent act empty other target here named ?_ ?_
+    ⟨rfl, rfl, rfl, rfl⟩ hears rfl ?_
+  · cases answer with
+    | none => obtain rfl : out = none := carries; exact shape
+    | some answer =>
+      obtain ⟨reply, made, rfl⟩ := carries
+      obtain ⟨id, counter⟩ := shape
+      cases same made
+      exact ⟨by rw [id, nodes, own], counter, rfl, rfl, rfl⟩
+  · intro q is
+    cases answer with
+    | none => obtain rfl : out = none := carries; cases is
+    | some answer =>
+      obtain ⟨reply, made, rfl⟩ := carries
+      cases is
+      have size := (Sizes.selective_reply made).trans (Sizes.selective_answer respond)
+      cases same made
+      obtain ⟨flow', _⟩ := selective_fixed arrive
+      obtain ⟨r0, there', called⟩ := position_flow chosen.1
+      obtain rfl : r0 = receiver := Option.some.inj (there'.symm.trans chosen.2)
+      have called : r0.flow = e.descriptor.flow := Result.ok_injective called
+      refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) rfl rfl ?_ (by simp [edgeOf])
+      refine List.mem_append_right _ ?_
+      simp only [s₁, recorded, Option.map_some, Option.getD_some, Slice.set_val_eq]
+      refine List.mem_map.mpr ⟨r', List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp chosen.2).1), ?_⟩
+      exact Prod.ext (flow'.trans called) size.symm
+  · intro s' ms c eq arrived input
     refine includes ⟨e.descriptor, header, sel, position, receiver, r', count, t.in_service, arrival, answer, ready,
-      total, next, sourced, wake, out, (brought run there live.1 call stored).1, data, has, chosen, nodes, rfl, arrive,
-      respond, carries, ?_, rfl⟩
+      total, next, sourced, wake, out, i, ms, c, (brought run there live.1 call stored).1, data, has, chosen, nodes, rfl, arrive,
+      respond, carries, slot, arrived, ?_, rfl⟩
     rw [eq]; rfl
-  cases answer with
-  | none =>
-    obtain rfl : out = none := carries
-    obtain ⟨rfl, rfl⟩ := tail
-    have shape : next = t.next_payload_seq := shape
-    exact replying (SPRAY := SPRAY) (hops := none) (out := none) owned ids distinct listed returns sized run given buf held rest' sync wf
-      live mem owner rfl role ran' (T.silent real.whole named (by rw [shape]) ⟨rfl, rfl, rfl, rfl⟩) empty rfl other target
-      (own ▸ here) ⟨hears.1, hears.2, hears.3, hears.4, hears.5⟩ rfl T.timers (by simp) (does s₁ rfl)
-  | some answer =>
-    obtain ⟨reply, made, rfl⟩ := carries
-    obtain ⟨id, counter⟩ := shape
-    obtain ⟨echoed, tail⟩ := tail
-    cases same made
-    have M : Made x a e.descriptor t s₁ { e.descriptor with
-        id := answer.payload, size_bytes := answer.bytes, ecn_marked := false, kind := .RoceSelectiveAck answer.header } :=
-      ⟨by rw [id, nodes, own], counter, rfl, rfl, rfl⟩
-    exact answered (SPRAY := SPRAY) (hops := none) owned ids distinct listed returns sized run given buf held rest' sync wf live mem owner rfl
-      role ran' own call real.whole T tail empty other target here named M ⟨rfl, rfl, rfl, rfl⟩ hears rfl does
 
 end
 

@@ -83,4 +83,6 @@ if [[ $selected == all || $selected == host ]]; then
     '.saturating_add(timer.rto_ns)' '.saturating_add(sender.rto_ns)' 'unsolved goals'
   mutate pending-ack "$admit" Admission.unreleased \
     'if acks.total != 0 {' 'if acks.total != 1 {' 'unsolved goals'
+  mutate cubic-domain "$admit" ControllerCheck.controller_valid \
+    '|| c.w_est_scaled > MAX' '|| c.w_est_scaled < SCALE' ''
 fi

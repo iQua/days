@@ -13,6 +13,7 @@ namespace DispatchProof.SwitchArrive
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm ServiceProof SwitchReady
 open HostArm (Calm kindOf linkOf flowOf)
+open scoped HostArm
 open ControlFrame (frameOf)
 
 /-! ## The protocol -/
@@ -78,15 +79,15 @@ def Rooted (image : SimulationImage (family (Role H))) (net : RustTime.image.Sim
       ∃ egress l, q.egress_link = some egress ∧ linkOf net egress = some l ∧ l.source = id
 
 /-- **It does so in each state of the run**, because no call changes a link. -/
-theorem Rooted.homed (rooted : Rooted image net) {bits : SentBits} {hosts : Rust → List (Row H)} {x : Rust}
+theorem Rooted.homed (rooted : Rooted image net) {bits : SentBits} {x : Rust}
     (still : HostArm.Still net x) {id : event.NodeId} {slot : Nat} {R : Row Kept}
     (mem : (⟨id.val, .switch, slot⟩ : NodeDescriptor) ∈ image.nodes)
-    (old : ((storage bits hosts).rows x .switch)[slot]? = some R) : Homed net id R.rest := by
+    (old : ((hostStorage bits).rows x .switch)[slot]? = some R) : Homed net id R.rest := by
   intro q one control
   have here : (HostArm.wires x.switch_states.val)[slot]? = (HostArm.wires net.switch_states.val)[slot]? := by
     rw [still.switches]
   have row : (HostArm.wires x.switch_states.val)[slot]? = some (HostArm.wiresOf R.rest.queues) := by
-    rw [HostArm.wires_rows bits hosts, List.getElem?_map]
+    rw [HostArm.wires_rows bits (HostArm.hosts bits), List.getElem?_map]
     exact congrArg (Option.map fun R : Row Kept => HostArm.wiresOf R.rest.queues) old
   rw [row, HostArm.wires, List.getElem?_map] at here
   obtain ⟨s, at', same⟩ := Option.map_eq_some_iff.mp here.symm

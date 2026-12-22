@@ -1,5 +1,7 @@
 import Proof.Dispatch.RoceTimer
 import Proof.Dispatch.Edges
+import Proof.Dispatch.StagePair
+import Proof.Words
 
 /-! # The arrival of RoCE feedback, as a case of `host_remote_arrival`
 
@@ -23,23 +25,27 @@ def Says (kind : image.PacketKind) (header : image.RoceAckHeader) (nack : Bool) 
 
 /-- **What RoCE feedback does to its host.** The run fixes the packet
     with its header (`sent`). The first pair of the packet's flow reacts, and no
-    packet joins the queue. -/
+    packet joins the queue. If this ends the pair, the stages that were waiting for it start. -/
 def roceReplies (sent : Sent) : Replies (Role Kept)
   | .switch, _, _, _, _ => False
   | .host, input, a, plan, timer =>
-    ∃ packet header nack cls position i g out, Brings sent a packet ∧ Says packet.kind header nack ∧
+    ∃ packet header nack cls position i g out c ms, Brings sent a packet ∧ Says packet.kind header nack ∧
       input.privateState.rest.index = some i ∧
       stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) ∧
       input.privateState.rest.state.generators.val[position.val]? = some g ∧
       scalar.image_flow_priority input.privateState.rest.net packet.flow = ok (.Ok cls) ∧
       Reacts a.target input.privateState.rest.net.stop_time_ns cls packet header nack
         input.privateState.rest.state.pfc position g a out ∧
-      plan = { rest := { input.privateState.rest with state := { input.privateState.rest.state with
+      PairFollows input.privateState.rest.net a.target a.key.time_ns input.privateState.rest.state.roce_selective out.ended packet
+        ⟨input.privateState.rest.state.generators.set position out.generator, input.privateState.rest.state.stages,
+          input.privateState.rest.state.next_payload_seq, i.index, noCauses⟩ ms c ∧
+      plan = withStarts
+             { rest := { input.privateState.rest with state := { input.privateState.rest.state with
                   generators := input.privateState.rest.state.generators.set position out.generator
                   pfc := out.pfc } }
                wake := input.privateState.wake, waiting := input.privateState.waiting
                join := ⟨false, [], [], [], input.serviceQueue⟩
-               ops := asks a.target out.sender.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns } ∧
+               ops := asks a.target out.sender.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns } i c ms ∧
       timer = out.timers.superseded_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩
 
 /-! ## The shipped dispatch -/
@@ -85,6 +91,64 @@ theorem roce_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescripto
       simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, spoken] at run
       exact run
 
+/-- The search in a table of records always ends. -/
+private theorem searched {items : Slice roce_selective.RoceSelectiveSenderState} {flow : event.FlowId} : ∀ (n : Nat) (low high : Usize),
+    high.val - low.val ≤ n → high.val ≤ items.val.length → scalar.flow_position_loop
+      roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow items flow low high ⦃ res => res.1 = flow ⦄ := by
+  intro n
+  induction n with
+  | zero =>
+    intro low high far _
+    rw [scalar.flow_position_loop]
+    rw [ite_eq_right (by scalar_tac)]
+    simp
+  | succ n ih =>
+    intro low high far room
+    rw [scalar.flow_position_loop]
+    split
+    · step as ⟨i, hi⟩
+      step as ⟨half, hh⟩
+      step as ⟨middle, hm⟩
+      step as ⟨t, ht⟩
+      simp only [roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow.flow, bind_ok]
+      split
+      · step as ⟨next, hn⟩
+        exact ih next high (by scalar_tac) room
+      · exact ih low middle (by scalar_tac) (by scalar_tac)
+    · simp
+
+/-- **A flow without a record**, for the engine's own search. -/
+theorem unrecorded_bare {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId}
+    (none' : Edges.Unrecorded sel flow) : Bare sel flow := by
+  cases sel with
+  | none => exact ⟨_, rfl⟩
+  | some state =>
+    unfold Bare scalar.selective.find_sender_mut
+    dsimp only
+    have ends : ∃ o, scalar.flow_position roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow
+        state.senders flow = ok o := by
+      obtain ⟨⟨f, low⟩, loop, _⟩ := Protocols.success (searched (items := state.senders) (flow := flow) _ 0#usize
+        (Slice.len state.senders) (Nat.le_refl _) (by simp))
+      unfold scalar.flow_position
+      dsimp only
+      rw [loop, bind_ok]
+      simp only [uncurry]
+      split
+      · rename_i inside
+        obtain ⟨t, read, _⟩ := Protocols.success (Slice.index_usize_spec state.senders low (by simpa [UScalar.lt_equiv] using inside))
+        rw [read, bind_ok]
+        simp only [roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow.flow, bind_ok,
+          event.FlowId.Insts.CoreCmpPartialEqFlowId.eq]
+        split <;> exact ⟨_, rfl⟩
+      · exact ⟨_, rfl⟩
+    obtain ⟨o, search⟩ := ends
+    rw [search, bind_ok]
+    cases o with
+    | none => exact ⟨_, rfl⟩
+    | some position =>
+      obtain ⟨t, at', named⟩ := position_flow search
+      exact absurd (same named ▸ List.mem_map_of_mem (List.mem_of_getElem? at')) (none' _ rfl)
+
 /-- **The counters after the reaction.** Without a selective record they are those of the pair. -/
 theorem Reacted.renews {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
     {sel : Option roce_selective.HostSelectiveRoceState} {ack : Nat} (P : Reacted g g' r r' ack) (bare : Bare sel g.flow)
@@ -127,10 +191,10 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     (listed : Listed image fix.identity) (armed : image.armedTimers = armedTimers)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
       (Answers image replies) reached)
-    (given : Fits image net reached) (bounded : Bounded net fits)
-    (bare : ∀ {x s}, reached x s → ∀ b ∈ s.pending, Arrives b → ∀ {e header nack}, packets x b.payload = some e →
-      Says e.descriptor.kind header nack → ∀ m ∈ image.nodes, m.id = b.target →
-        ∀ {h}, (states x.hosts)[m.stateSlot]? = some h → Bare h.roce_selective e.descriptor.flow)
+    (given : Fits image net reached)
+    (separate : Edges.Separate net)
+    (begin' : Starting image net course fix.identity reached)
+    (sized : ∀ t, fits t ↔ Edges.Fits net t)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
@@ -144,8 +208,8 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   have ran' := ran
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, header, nack, stored, spoken⟩ := case
-  obtain ⟨s, s', i, g, position, cls, cursor, out, F⟩ := fed real.whole real.store
-    (fun t at' => given.unstaged there t (List.mem_of_getElem? at')) (roce_routed real.store stored spoken ran)
+  obtain ⟨x1, mid, s, s', i, g, position, cls, cursor, out, F, follow⟩ := fed real.whole real.store
+    (roce_routed real.store stored spoken ran)
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have sent := F.sent
   rw [own] at sent
@@ -164,14 +228,30 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   have flows : g.flow = e.descriptor.flow := found_flow still F.host F.index F.first F.generator
   have single : Bare s.roce_selective g.flow := by
     rw [flows]
-    exact bare there _ live.1 (.inl (by change kind a.kind = _; rw [call]; rfl)) stored spoken _ mem owner F.host
+    refine unrecorded_bare (Edges.Cumulative.unrecorded (Edges.cumulative_feedback separate (factsOf e.descriptor) ((run.fits there a.payload.val _
+      (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)).imp_right (sized _).1) ?_ header.acknowledgment.val ?_) still
+      (by unfold others; rw [List.getElem?_mapIdx, F.host]; rfl)) <;>
+    · unfold Says at spoken
+      cases nack <;> simp only [Bool.false_eq_true, ite_false, ite_true] at spoken <;> simp [factsOf, edgeOf, kindOf, spoken]
   have edge := edge_here still inside sender (n := header.acknowledgment.val) (by
     rw [flows]
-    exact edged_here run bounded there stored (by
+    exact edged_here run (fun t is => Edges.bounded t ((sized t).1 is)) there stored (by
       unfold Says at spoken
       cases nack <;> simp only [Bool.false_eq_true, ite_false, ite_true] at spoken <;> simp [factsOf, edgeOf, spoken]))
     (by unfold grid; rw [P.before])
   obtain ⟨fixed, over, counted⟩ := P.renews single edge (at_host still.counted F.host g sender)
+  -- The stages that start after the reaction.
+  have host1 : (states x1.hosts)[n.state_slot.val]? = some s' := by
+    rw [F.hosts, List.getElem?_set_self (List.getElem?_eq_some_iff.mp F.host).1]
+  have index1 : (indices x1.hosts)[n.state_slot.val]? = some i := by
+    rw [show indices x1.hosts = indices x.hosts from congrArg Prod.fst F.indices]; exact F.index
+  have senders : s'.generators.val.map fixedOf = s.generators.val.map fixedOf := by
+    rw [F.row, show (s.generators.set position out.generator).val = s.generators.val.set position.val out.generator by simp]
+    exact set_view F.generator fixedOf fixed
+  obtain ⟨c, ms, last, step, T⟩ := followed (F.whole.trans real.whole) F.store own host1 index1
+    (begin'.sound still F.host F.index senders (by rw [F.row]) rfl) follow
+  have step := step
+  rw [F.net, own, F.row] at step
   have rest := rest_of (sentBits := sentBits) (indices := indices x.hosts) (ledger := x.tcp_sent_segments)
     (net := x.image) (slot := n.state_slot.val) (s := s) (s' := s') (by rw [F.row]) (by rw [F.row]; exact F.records)
     (flows_of F.generator (by rw [F.row]) P.flow)
@@ -181,37 +261,39 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     unfold Says at spoken
     cases nack <;> simp only [Bool.false_eq_true, ite_false, ite_true] at spoken <;> rw [spoken] <;> rfl
   have does : replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
-      (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)) a _ _ :=
-    includes ⟨e.descriptor, header, nack, cls, position, i, g, { out with pfc := unrecorded out.pfc },
+      (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)) a (withStarts _ i c ms) _ :=
+    includes ⟨e.descriptor, header, nack, cls, position, i, g, { out with pfc := unrecorded out.pfc }, c, ms,
       (brought run there live.1 call stored).1, spoken, F.index, F.first, F.generator, F.priority,
-      own ▸ F.reacts, rfl, rfl⟩
+      own ▸ F.reacts, step, rfl, rfl⟩
   obtain ⟨others, old, new⟩ := one_timer (sel := s.roce_selective) (given.distinct still inside) F.generator P.flow
-  refine alone (SPRAY := SPRAY) (mark := none) (ops := ops) (rows := rows)
+  have keeps := T.keeps.timers
+  simp only [boardOf, F.row] at keeps
+  refine staging (SPRAY := SPRAY) (reply := none) (echoes := false) (mark := none) (ops := ops) (rows := rows)
     (req := out.timers.superseded_ns.map fun t => ⟨n.id, out.sender.pacing_timer_payload, t⟩)
     (timer := out.timers.superseded_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩)
-    owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
-    (s := s) (s' := s') ⟨F.host, F.hosts, F.indices, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
-      named ▸ F.ends, F.paths, by rw [F.row]; exact F.records, by rw [F.row],
-      by rw [F.row], by rw [F.row], by rw [F.row],
-      fun tcp net => ⟨(row sentBits (indices x.hosts) tcp net n.state_slot.val s').rest, ?_⟩⟩ empty batch wires ?_
-      (renewed_one F.generator (by rw [F.row]) (by rw [F.row]) fixed over (fun _ => counted) (by rw [F.row]; rfl)
-        (fun _ kind => nomatch P.before.symm.trans kind) (by rw [F.row]) rfl
-        (.still (congrArg (·.stages.val) F.row) rfl)) ?_
-      F.released (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val)
-        (by rw [listed.packet identity]; exact back) (by rw [listed.packet identity, flows]; rfl)
-        (host_state mem (Prod.mk.inj role).1.symm sync F.host) does others fun seq => ?_) ?_
-  · simp only [row, F.row, count]
+    owned ids distinct listed begin' (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' (s := s) (s1 := s')
+    ⟨F.host, F.hosts, F.indices, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
+      ⟨_, named ▸ F.ends, by simp, rfl⟩, by rw [F.row]; rfl, F.paths, by rw [F.row], by rw [F.row], by rw [F.row],
+      by rw [F.row]; exact count⟩ T index1 senders empty (by rw [F.row]; exact batch) wires ?_
+    (renewed_one F.generator (by rw [F.row]) (by rw [F.row]) fixed over (fun _ => counted) (by rw [F.row]; rfl)
+      (fun _ kind => nomatch P.before.symm.trans kind) (by rw [F.row]) (indexed := .still (by rw [F.row]; rfl) rfl)) ?_
+    F.released (fun _ => feedback_starts once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val)
+      (by rw [listed.packet identity]; exact back) (by rw [listed.packet identity, flows]; rfl)
+      (host_state mem (Prod.mk.inj role).1.symm sync F.host) does keeps T.begins others fun seq => ?_)
+    (by simp) (by simp) (by simp)
+    (fun m _ p => .inl (held_host F.host F.hosts F.switches.1 fun _ _ => by rw [F.row]; exact congrFun (congrArg recordIn F.records) p)) ?_
   · intro row inside
     obtain ⟨target, plain, timer, token⟩ := rings row inside
-    exact ⟨target, plain, timer.imp_left fun is => ⟨is, token ▸ other⟩⟩
+    exact ⟨target, plain, .inr (timer.imp_left fun is => ⟨is, token ▸ other⟩)⟩
   · cases out.timers.superseded_ns with
     | none => trivial
     | some t => exact ⟨congrArg UScalar.val own.symm, rfl, rfl⟩
   · rw [armed_row]
     refine Eq.mpr (congrArg₂ (Swap _ _ · · _ _) old new) ?_
     exact F.reacts.swap P single
-  · intro R
-    rw [rest, F.row]
+  · intro R N l new'
+    have wake : N.wake = R.wake := by change s'.tx_ready_pending = s.tx_ready_pending; rw [F.row]
+    rw [wake, show N.rest = { R.rest with state := erase s' } from rest, F.row]
     exact does
 
 end DispatchProof.HostArm

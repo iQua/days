@@ -388,10 +388,10 @@ abbrev Timeout (image : SimulationImage (family (Role Kept))) : Body (family (Ro
   Split (Ticks image) (Alarms image (Renews (tokenFlow image) anyQp)) (Queues image timeouts)
 
 /-- **The arm of `HostRetransmissionTimeout` for RoCE and TCP together**, on the
-    shipped dispatcher: Go-back-N, selective repeat and TCP, in any mix. Runs with
-    HPCC, Swift or spraying are in `token_timeouts` and `swift_timeouts`, without
-    TCP. -/
-theorem host_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
+    shipped dispatcher: Go-back-N, selective repeat, HPCC and TCP, in any mix that the
+    validator accepts (`apart`). Runs with Swift or spraying are in `token_timeouts` and
+    `swift_timeouts`, without TCP. -/
+theorem host_timeouts {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A Y : Type} {d : Driver A Rust Y}
     {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
     {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
@@ -399,9 +399,10 @@ theorem host_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
     (nodes : net.nodes.val.length = image.nodes.length)
     (routes : Routes d .HostRetransmissionTimeout
-      (scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout false false))
+      (scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout HPCC false))
     (tokens : ∀ {x s} {a : Raw}, reached x s → project fix.marks a ∈ s.pending → a.kind = .RetransmissionTimeout →
-      Ticks image a → ∃ e, packets x a.payload.val = some e ∧ e.descriptor.kind = .RocePacingTimer)
+      Ticks image a → ∃ e, packets x a.payload.val = some e ∧ Token HPCC e.descriptor.kind)
+    (apart : HPCC = true → net.host_states.val.any (·.roce_selective.isSome) = false)
     (listed : Listed image fix.identity)
     (spares : ∀ {net flow pfc sel position g a new}, anyQp net flow pfc sel position g a (some new) →
       g.flow = flow → Counted sel g → Spares sel g new)
@@ -422,19 +423,17 @@ theorem host_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type
       (run.only fun on call => .inl ⟨on, call⟩) (buf.only _) held rest'
     obtain ⟨on, ran⟩ := Driver.only_ran ran
     obtain ⟨blank, empty, ran⟩ := routes ran
-    obtain ⟨e, stored, kind⟩ := tokens there live.1 due on
-    obtain ⟨z, same, ran⟩ := dispatched real stored (.inl kind) (run.still there).plain (by simp) ran
-    exact ⟨blank, z, empty, ⟨e, stored, by simp [kind, kindOf, Deferred]⟩, same, ran⟩
+    obtain ⟨e, stored, token⟩ := tokens there live.1 due on
+    obtain ⟨z, same, ran⟩ := dispatched real stored token (run.still there).plain (fun hpcc => (run.still there).flag.trans (apart hpcc)) ran
+    exact ⟨blank, z, empty, ⟨e, stored, by rcases token with kind | ⟨_, kind⟩ <;> simp [kind, kindOf, Deferred]⟩, same, ran⟩
   · refine tcp_timeouts owned ids oracle distinct nodes (fun {x _ _ _ a _ _} there _ _ real ran => ?_) tabled one small filled
       starts sized (run.only fun off call => .inr ⟨off, call⟩) (buf.only _) held rest'
     obtain ⟨off, ran⟩ := Driver.only_ran ran
     obtain ⟨blank, empty, ran⟩ := routes ran
-    refine ⟨blank, empty, dispatched_tcp real (HPCC := false) (fun e stored token => off ?_) ran⟩
+    refine ⟨blank, empty, dispatched_tcp real (HPCC := HPCC) (fun e stored token => off ?_) ran⟩
     unfold Ticks
     rw [listed.packet (run.known there _ _ (by simp only [reads, stored, Option.map_some]; rfl))]
-    rcases token with kind | ⟨on, _⟩
-    · simp [factsOf, kind, kindOf]
-    · cases on
+    rcases token with kind | ⟨_, kind⟩ <;> simp [factsOf, kind, kindOf]
 
 /-- What the scheduling results need of a host timeout. -/
 theorem host_timeouts_lawful {image : SimulationImage (family (Role Kept))} {choice : Choice (family (Role Kept))}

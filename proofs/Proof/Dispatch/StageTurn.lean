@@ -1,5 +1,6 @@
 import Proof.Dispatch.StageDone
 import Proof.Dispatch.SourceTurn
+import Proof.Dispatch.StageFits
 
 /-! # The tick of a stage, as a turn
 
@@ -168,6 +169,12 @@ theorem stage_followed {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
     exact ⟨c, ms, last, .inr ⟨some', opens⟩, K, begins, R.trans R', ⟨by rw [same']; exact H.store,
       fun p mem => by rw [eq]; exact H.fresh p mem, fun id other => by rw [eq]; exact H.kept id other, H.distinct⟩, W⟩
 
+/-- The packets of the starts, as those of stages of an earlier state `b0` of the host's tables. -/
+private theorem Ensues.begets_from {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b0 b c : Board}
+    {ms : List Begun} (all : Ensues net node now sel b ms c) (sound : Sound b) (K : Keeps' sel b0 b) :
+    ∀ p ∈ ms.filterMap Begun.packet, Begets b0.senders.val b0.stages.val p.kind p.flow :=
+  fun p inside => (all.begets sound p inside).earlier K.rests K.fixed K.planned
+
 /-- **What a successful tick of a stage did.** `z` is the store after the end of the timer's packet. -/
 structure StageTicked (message : Bool) (x y z : Rust) (node : image.NodeDescriptor) (a : Raw) (flow : event.FlowId)
     (s : image.HostState) (i : stage_index.HostStageSlot) (op : Option scalar.ChildEmission) (c : Board) (ms : List Begun)
@@ -185,6 +192,8 @@ structure StageTicked (message : Bool) (x y z : Rust) (node : image.NodeDescript
   row : Rewritten x y node.state_slot.val (c.host s last) { i with index := c.index }
   packet : if message then packets z = packets x else StoreSpec.drop (packets x) a.payload.val false = .ok (packets z)
   stored : Holds' z y a (ms.filterMap Begun.packet)
+  /-- Each new packet is of a stage of the host whose sender is not done. -/
+  begets : ∀ p ∈ ms.filterMap Begun.packet, Begets s.generators.val s.stages.val p.kind p.flow
   writes : Writes a s.next_origin_seq last before out (op.toList ++ ms.filterMap Begun.op)
 
 /-- The two handlers of a stage's timer. -/
@@ -224,7 +233,7 @@ theorem stage_ticked {SPRAY message : Bool} {x y : Rust} {node : image.NodeDescr
     obtain ⟨c, ms, last, follows, K2, begins, R2, H, W⟩ := stage_followed (x := z) (s := s1) (i := { i with index := index })
       (R1.whole whole) store1 owner host1 slot1 sound1 rest
     refine ⟨z, none, c, ms, last, ⟨host, slot, ?_, ⟨0#u64, g, rfl, List.mem_of_getElem? E.at', own E.first E.at', nofun⟩, K.trans K2,
-      begins.earlier K.fixed, R1.trans R2, ends, H, W⟩⟩
+      begins.earlier K.fixed, R1.trans R2, ends, H, follows.begets_from sound1 K, W⟩⟩
     intro k one net gens stages' seq sel
     refine ⟨i, position, g, g', signal, 0#u64, stages, index, causes, none, c, ms, one, E.first, by rw [gens]; exact E.at',
       by rw [stages', ← owner]; exact E.ends, by rw [gens, stages']; exact E.counts, rfl, ?_, rfl, rfl⟩
@@ -249,7 +258,7 @@ theorem stage_ticked {SPRAY message : Bool} {x y : Rust} {node : image.NodeDescr
     refine ⟨x2, some child, c, ms, last, ⟨host, slot, ?_,
       ⟨d.first_departure_ns, g, ⟨f, child, flow_found look, deliver, rfl⟩, List.mem_of_getElem? E.at',
         own E.first E.at', fun _ => ⟨d, kind, rfl⟩⟩, K.trans K2,
-      begins.earlier K.fixed, (R.trans R2).trans R3, ?_, H, W1.trans W2⟩⟩
+      begins.earlier K.fixed, (R.trans R2).trans R3, ?_, H, follows.begets_from sound1 K, W1.trans W2⟩⟩
     · intro k one net gens stages' seq sel
       refine ⟨i, position, g, g', signal, d.first_departure_ns, stages, index, causes, some child, c, ms, one, E.first,
         by rw [gens]; exact E.at', by rw [stages', ← owner]; exact E.ends, by rw [gens, stages']; exact E.counts,
