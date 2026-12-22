@@ -584,7 +584,13 @@ theorem stage_turn (T : StageTicked SPRAY message x y z node a flow s i op c ms 
             entered.kept _ foreign
           have := T.packet
           cases message with
-          | true => exact .same (here.trans (congrFun (show packets z = packets x from this) _))
+          | true =>
+            refine .same (here.trans (congrFun (show packets z = packets x from this) _)) fun _ _ _ => ?_
+            obtain ⟨f, _, _, run, eq⟩ := departs
+            obtain ⟨_, kind', payload, _⟩ := message_leaves run
+            obtain ⟨r, eq', is⟩ := List.map_eq_singleton_iff.mp (headParts.trans (by rw [eq]; rfl))
+            simp only [proposed, Prod.mk.injEq] at is
+            exact ⟨r, List.mem_append_left _ (eq' ▸ List.mem_singleton_self r), .inl (is.2.1.trans kind'), congrArg _ (is.2.2.1.trans payload)⟩
           | false =>
             obtain ⟨e', at', _, own⟩ := drop_leaves this
             obtain rfl := Option.some.inj (at'.symm.trans stored)
@@ -592,6 +598,8 @@ theorem stage_turn (T : StageTicked SPRAY message x y z node a flow s i op c ms 
             rintro ⟨r, mem, sort, same'⟩
             obtain ⟨o, is, _⟩ := ofHeads r (carrier r mem sort same')
             cases (goer o is).2.2
+      due := fun o mem is => (List.mem_append.mp mem).elim (fun mem => by
+        rw [(goer o (Option.mem_toList.mp mem)).1] at is; cases is) fun mem => T.begins.due o mem is
       mine := nofun, inv := T.stored.store, distinct := by unfold Born.ids; rw [← ids]; exact entered.distinct
       absent := fun p mem => by
         obtain ⟨q, inside, rfl⟩ := List.mem_map.mp (born p mem)

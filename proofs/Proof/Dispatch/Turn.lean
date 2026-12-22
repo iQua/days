@@ -53,15 +53,24 @@ def takes (st : Source) (a : Raw) (own : Option image.PacketDescriptor) (b : Bor
     ops := b.ops }
 
 /-- What becomes of the timer's packet: nothing, it joins the queue with this instant as
-    its source time, or it ends. Only the packet that a timer carries for later changes. -/
+    its source time, or it ends. Only the packet that a timer carries for later changes. If
+    nothing becomes of such a packet, then a new event has it (`again`). -/
 inductive Fate (x y : Rust) (a : Raw) (again : Prop) : Option image.PacketDescriptor → Prop
-  | same (kept : packets y a.payload.val = packets x a.payload.val) : Fate x y a again none
+  | same (kept : packets y a.payload.val = packets x a.payload.val)
+      (held : ∀ e, packets x a.payload.val = some e → Deferred (kindOf e.descriptor.kind) → again) : Fate x y a again none
   | queued {e} (stored : packets x a.payload.val = some e) (data : kindOf e.descriptor.kind = .data)
       (now : packets y a.payload.val = some { e with sourceTime := some a.key.time_ns.val }) :
       Fate x y a again (some e.descriptor)
   | ended {e} (stored : packets x a.payload.val = some e) (carried : Deferred (kindOf e.descriptor.kind))
       (now : ∀ e', packets y a.payload.val = some e' → e'.descriptor = e.descriptor ∧
-        e'.resident.transmitters = e.resident.transmitters ∧ 0 < e'.resident.transmitters) (free : ¬again) : Fate x y a again none
+        e'.resident.transmitters = e.resident.transmitters ∧ 0 < e'.resident.transmitters ∧ e'.resident.terminal = true) (free : ¬again) : Fate x y a again none
+
+/-- A packet that ended has no content. -/
+theorem ended_content {y : Rust} {p : Nat} (gone : ∀ e, packets y p = some e → e.resident.terminal = true) : content y p = none := by
+  unfold content
+  cases now : packets y p with
+  | none => rfl
+  | some e => simp [gone e now]
 
 /-- **What a tick may send** if `own` joins the queue: a wake, a retransmission timer, or a
     pacing timer. That timer carries a new packet, the event's packet once more, or the `token`
@@ -118,6 +127,8 @@ structure Turn (SPRAY : Bool) (x y : Rust) (slot : Nat) (a : Raw) (h h' : image.
       r.event.payload.val = a.payload.val → r'.event.payload.val = a.payload.val → r = r') ∧
     Fate x y a (∃ r ∈ rows, (r.event.kind = .RemoteArrival ∨ r.event.kind = .PacingTimer) ∧
       r.event.payload.val = a.payload.val) own
+  /-- A wake is due now. -/
+  due : ∀ o ∈ b.ops, o.kind = .TxReady → o.time_ns = a.key.time_ns
   /-- The packet of the timer belongs to a sender of this host. -/
   mine : ∀ d, own = some d → TcpTimeout.sends h d.flow = true
   inv : Inv y.packets
@@ -433,10 +444,10 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
     distinct run.quiet told buf held rest' sync wf live mem owner (by rw [shape, kindA]; rfl) ?event (by simp [kindA])
     (by simp [kindA]) (by simp [kindA]) (fun on => .inr (books_own on)) ?arrives ?order ?grows E.distinct ?counted rfl
     (brought _ rfl) ?own ?again ?starts ?heads ?home ?onward booked (run.carried there) empty batch wires (by rw [here]; exact does) ?wake rest ?waiting
-    timers still E.paths (fun p now => (E.noted p now).imp_right fun joins => perm.mem_iff.mpr (List.mem_append_right _ joins)) (rest ▸ renewed) E.calm.flag (congrArg Prod.snd E.index) (E.calm.notes.segments still solo.single stateAt) ?shows ?fit ?laters ?joined ?records stays
+    timers still E.paths (fun p now => (E.noted p now).imp_right fun joins => perm.mem_iff.mpr (List.mem_append_right _ joins)) (rest ▸ renewed) E.calm.flag (congrArg Prod.snd E.index) (E.calm.notes.segments still solo.single stateAt) ?shows ?fit ?laters ?joined ?records E.due ?holds (seats.logs unissued E.calm.notes.adds ?stored) stays
     ⟨joining own b, E.booked, ?books⟩
   case apart =>
-    refine ⟨fun p old => ?_, fun p f old at' gone => ?_⟩
+    refine ⟨fun p old => ?_, fun p f old at' gone => ?_, fun p old gone => ?_⟩
     · by_cases eq : p = a.payload.val
       · subst eq
         cases fate with
@@ -453,7 +464,7 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
           exact .inl ⟨_, stored, gone⟩
         | ended stored carried now =>
           have away := nowhere (books_of stored carried)
-          refine .inr ⟨fun waits => ?_, fun m declared waits => away m declared (List.mem_append_left _ waits), (now f at').2.2⟩
+          refine .inr ⟨fun waits => ?_, fun m declared waits => away m declared (List.mem_append_left _ waits), (now f at').2.2.1⟩
           rcases List.mem_append.mp (perm.mem_iff.mp waits) with waits | new
           · have := away _ mem
             rw [here] at this
@@ -462,6 +473,36 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
             · cases is
             · exact old' (List.mem_append_left _ new)
       · exact .inl ⟨f, (E.kept p old eq).symm.trans at', gone⟩
+    · by_cases eq : p = a.payload.val
+      · subst eq
+        cases fate with
+        | same same => unfold content; rw [same]; exact gone
+        | queued stored _ now => simpa [content, stored, now] using gone
+        | ended _ _ now => exact ended_content fun e' at' => (now e' at').2.2.2
+      · unfold content; rw [E.kept p old eq]; exact gone
+  case holds =>
+    intro off comes alive
+    have books : Books image (wire a false) := by
+      rcases comes with comes | books
+      · exact absurd comes (by simp [Arrives, EventProof.wire, kindA, kind])
+      · rwa [silent] at books
+    cases fate with
+    | same same held =>
+      obtain ⟨u, now⟩ := Option.ne_none_iff_exists'.mp alive
+      obtain ⟨e, stored, _⟩ := Option.bind_eq_some_iff.mp now
+      rw [same] at stored
+      have deferred := books.2
+      change Deferred (image.packetIdentity a.payload.val).kind at deferred
+      obtain ⟨r, inside, how, carries⟩ := held e stored (by rw [listed.packet (identity _ e stored)] at deferred; exact deferred)
+      refine ⟨r, inside, how.imp_right fun ticks => ⟨by simp [Recorded.wire, EventProof.wire, ticks, kind], ?_⟩, carries⟩
+      change Deferred (image.packetIdentity r.event.payload.val).kind
+      rw [carries]; exact deferred
+    | queued => simp [takes] at off
+    | ended _ _ now => exact absurd (ended_content fun e' at' => (now e' at').2.2.2) alive
+  case stored =>
+    intro p inside
+    obtain ⟨_, now⟩ := E.fresh p inside
+    exact ⟨⟨_, now, rfl⟩, perm.mem_iff.mpr (List.mem_append_right _ (List.mem_map_of_mem (List.mem_append_right _ inside)))⟩
   case event => rw [silent]; intro on; cases on
   case arrives =>
     intro on
@@ -562,8 +603,10 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
     intro p inside f at'
     exact sized _ (meets p inside f at')
   case laters =>
-    intro r _ _ later e at'
-    obtain ⟨d, _, now, _, _, _, which, _⟩ := E.enters _ (List.mem_append_right _ later)
+    intro r _ _ later
+    have isNew := List.mem_append_right (b.fresh.map (·.id.val)) later
+    obtain ⟨d, _, now, _, deferred, _, which, _⟩ := E.enters _ isNew
+    refine ⟨by rw [listed.packet (fixed _ isNew _ now)]; exact deferred, fun e at' => ?_⟩
     obtain rfl := Option.some.inj (now.symm.trans at')
     exact which later
   case joined =>

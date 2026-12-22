@@ -531,6 +531,13 @@ theorem swift_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pa
 def drainOps (node : event.NodeId) (token : event.PayloadId) (due : Option U64) : List scalar.ChildEmission :=
   (due.map fun t => ⟨node, .PacingTimer, token, t⟩).toList
 
+/-- The drain timer is no wake. -/
+theorem drainOps_due {node : event.NodeId} {token : event.PayloadId} {due : Option U64} {now : U64} :
+    ∀ o ∈ drainOps node token due, o.kind = .TxReady → o.time_ns = now := by
+  intro o mem is
+  obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp mem)
+  cases is
+
 /-- **What Swift data does to a host.** -/
 def swiftDataReplies (sent : Sent) : Replies (Role Kept)
   | .switch, _, _, _, _ => False
@@ -770,6 +777,7 @@ theorem swift_data_arrival
     batch' wires' (fun row inside => ?_) renewed trivial (by rw [timers', timers]; simp) (fun silent _ => data_effect other silent)
     minted sound echo' (fun m declared p => ?_) ?_ (ends := some .Delivered)
     (logged := ⟨e, stored, (wrote.trans joins).frame rfl (drain.silent F.whole)⟩)
+    (now := fun o mem is => (List.mem_append.mp mem).elim (fun mem => wakes_due o mem is) fun mem => drainOps_due o mem is)
   · rcases List.mem_append.mp inside with one | two
     · exact ⟨(rings row one).1, (rings row one).2.1, .inl (rings row one).2.2⟩
     · obtain ⟨at2, plain, kind', payload⟩ := rings' row two

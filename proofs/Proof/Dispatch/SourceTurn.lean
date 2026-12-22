@@ -248,7 +248,7 @@ theorem rate_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a :
 theorem drop_leaves {m m' : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)} {p : Nat} {wait : Bool}
     (run : StoreSpec.drop m p wait = .ok m') : ∃ e, m p = some e ∧ (∀ q, q ≠ p → m' q = m q) ∧
       ∀ e', m' p = some e' → e'.descriptor = e.descriptor ∧ e'.resident.transmitters = e.resident.transmitters ∧
-        0 < e'.resident.transmitters := by
+        0 < e'.resident.transmitters ∧ e'.resident.terminal = true := by
   unfold StoreSpec.drop at run
   split at run
   · cases run
@@ -264,7 +264,7 @@ theorem drop_leaves {m m' : StoreSpec.Map (StoreSpec.Entry image.PacketDescripto
       · rename_i kept
         simp only [StoreSpec.Map.put, ite_true, Option.some.injEq] at now
         subst now
-        refine ⟨rfl, rfl, Nat.pos_of_ne_zero fun free => kept ?_⟩
+        refine ⟨rfl, rfl, Nat.pos_of_ne_zero fun free => kept ?_, rfl⟩
         have free : e.resident.transmitters = 0 := free
         simp [QueueSpec.Resident.released, QueueSpec.Resident.drop, free]
 
@@ -278,7 +278,8 @@ private theorem changes {m mid m' : StoreSpec.Map (StoreSpec.Entry image.PacketD
     (emitted = true → m' p = some { e with sourceTime := some time.val }) ∧
     (emitted = false → terminal = false → m' p = m p) ∧
     (emitted = false → terminal = true → ∀ e', m' p = some e' → e'.descriptor = e.descriptor ∧
-      e'.resident.transmitters = e.resident.transmitters ∧ 0 < e'.resident.transmitters) := by
+      e'.resident.transmitters = e.resident.transmitters ∧ 0 < e'.resident.transmitters ∧
+      e'.resident.terminal = true) := by
   cases emitted with
   | true =>
     simp only [SourceTick.Token, ite_true] at token
@@ -323,21 +324,22 @@ private theorem decided {node : event.NodeId} {count next seq sourced total : U6
     ((settled o).2.2.1 = none → seq = next) ∧
     (∀ id time, (settled o).2.1 = some (id, time) → (∃ f, (settled o).2.2.1 = some f ∧ f.id = id) ∨
       (settled o).2.2.1 = none ∧ (settled o).1 = false ∧ (settled o).2.2.2 = false ∧ id = d.id) ∧
-    (∀ f, (settled o).2.2.1 = some f → ∃ time, (settled o).2.1 = some (f.id, time)) := by
+    (∀ f, (settled o).2.2.1 = some f → ∃ time, (settled o).2.1 = some (f.id, time)) ∧
+    (o ≠ none → (settled o).1 = false → (settled o).2.2.2 = false → ∃ time, (settled o).2.1 = some (d.id, time)) := by
   cases stepped with
-  | stale _ none' _ => exact ⟨nofun, fun _ => none', nofun, nofun⟩
+  | stale _ none' _ => exact ⟨nofun, fun _ => none', nofun, nofun, fun is => absurd rfl is⟩
   | step follows =>
     cases follows with
     | sent is named more flow data plain =>
       subst is
-      refine ⟨fun f is => ?_, nofun, fun id time is => ?_, fun f is => ?_⟩
+      refine ⟨fun f is => ?_, nofun, fun id time is => ?_, fun f is => ?_, nofun⟩
       · cases is; exact ⟨rfl, named, more, flow, data, plain⟩
       · cases is; exact .inl ⟨_, rfl, rfl⟩
       · cases is; exact ⟨_, rfl⟩
     | waits same =>
-      refine ⟨nofun, fun _ => same, fun id time is => ?_, nofun⟩
+      refine ⟨nofun, fun _ => same, fun id time is => ?_, nofun, fun _ _ _ => ⟨_, rfl⟩⟩
       cases is; exact .inr ⟨rfl, rfl, rfl, rfl⟩
-    | ends same => exact ⟨nofun, fun _ => same, nofun, nofun⟩
+    | ends same => exact ⟨nofun, fun _ => same, nofun, nofun, fun _ off on => by rw [show _ = false from off] at on; cases on⟩
 
 /-- **The shipped tick of a source is a turn.** -/
 theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {position : Usize}
@@ -358,13 +360,15 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
     ⟨ps, sprayer, summary, observed, departures, mechanism, rfl⟩, books, inv, settles, mid, token, enters⟩ := left
   obtain rfl := Option.some.inj (state0.symm.trans stateAt)
   obtain ⟨count, size, stepped⟩ := steps.stepped
-  obtain ⟨new, old, timer, again⟩ := decided stepped
+  obtain ⟨new, old, timer, again, waits⟩ := decided stepped
+  have fresh' : o ≠ none := sorry
   have id := stored_id real.store stored
   rw [id] at token
   obtain ⟨others, made, sent, stays, ended⟩ := changes stored (fun f is => (new f is).1) token enters
   generalize eqT : settled o = tick at *
   obtain ⟨emitted, after, fresh, terminal⟩ := tick
-  dsimp only at new old timer again others made sent stays ended went settles books
+  replace waits := waits fresh'
+  dsimp only at new old timer again waits others made sent stays ended went settles books
   let y : Rust := { x with
     hosts := retable x.hosts { t with states := states' }, packets := ps, summary := summary, observed_packets := observed
     departures := departures, mechanism_transitions := mechanism, spray := sprayer }
@@ -463,6 +467,9 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
       states := by rw [states_retable, table_states table]; exact set', index := layout_retable table, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, calm := Calm.wrote ⟨rfl, rfl, tabled_retable table⟩ rfl
       erased := rfl, flows := ?flows, line := ?line, wake := ?wake, busy := by rw [eqN], departed := by rw [eqN], records := by rw [eqN]
       sends := ⟨rows1 ++ rows2, _, batch_append batch1 batch2, wires, ?cursor, ?brings, ?own, ?one, ?fate⟩
+      due := fun o mem is => (List.mem_append.mp mem).elim (fun mem => by
+        obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp mem)
+        cases is) fun mem => readyOps_due o mem
       mine := ?mine
       inv := inv, distinct := ?distinct, absent := ?absent, enters := ?enters, kept := ?kept
       grows := ?grows, numbered := ?numbered, paths := ?paths, noted := ?noted, chosen := ?chosen
@@ -558,7 +565,14 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
     | true => exact .queued stored (by rw [data]; rfl) (sent rfl)
     | false =>
       cases terminal with
-      | false => exact .same (stays rfl rfl)
+      | false =>
+        refine .same (stays rfl rfl) fun _ _ _ => ?_
+        obtain ⟨time, is⟩ := waits rfl rfl
+        have inside : (⟨a.target, .PacingTimer, e.descriptor.id, time⟩ : scalar.ChildEmission) ∈ ops :=
+          List.mem_append_left _ (by simp [next, is])
+        obtain ⟨r, mem, eq⟩ := List.mem_map.mp (named ▸ List.mem_map_of_mem (f := fun o => (o.target, o.kind, o.payload)) inside)
+        simp only [Prod.mk.injEq] at eq
+        exact ⟨r, mem, .inr eq.2.1, (congrArg _ eq.2.2).trans id⟩
       | true =>
         refine .ended stored (.inl (by rw [data]; rfl)) (ended rfl rfl) ?_
         rintro ⟨r, mem, k, same⟩
@@ -668,7 +682,8 @@ theorem SourceTicks.renewed {d : image.PacketDescriptor} {k : Kept} {free : Bool
 
 /-- **A timer whose flow has no sender here** leaves everything as it was. -/
 theorem quiet_turn {SPRAY : Bool} {x : Rust} {slot : Nat} {a : Raw} {before : Children} {h : image.HostState}
-    (real : Real (hostStorage sentBits) x) (stateAt : (states x.hosts)[slot]? = some h) :
+    (real : Real (hostStorage sentBits) x) (stateAt : (states x.hosts)[slot]? = some h)
+    (token : ∀ e, packets x a.payload.val = some e → ¬Deferred (kindOf e.descriptor.kind)) :
     Turn SPRAY x x slot a h h none ⟨erase h, (rowOf sentBits x slot h).rest.segments, [], [], []⟩ before before where
   old := stateAt
   states := by
@@ -685,7 +700,8 @@ theorem quiet_turn {SPRAY : Bool} {x : Rust} {slot : Nat} {a : Raw} {before : Ch
   busy := rfl
   departed := rfl
   records := rfl
-  sends := ⟨[], _, .nil _ _, rfl, rfl, fun _ _ => rfl, nofun, nofun, .same rfl⟩
+  sends := ⟨[], _, .nil _ _, rfl, rfl, fun _ _ => rfl, nofun, nofun, .same rfl fun e at' deferred => absurd deferred (token e at')⟩
+  due := nofun
   mine := nofun
   inv := real.store
   distinct := .nil

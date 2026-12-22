@@ -195,7 +195,7 @@ theorem pair_turn {PAIR : U8} {HPCC S SPRAY : Bool} {found : Option roce_selecti
     {a : Raw} {packet : image.PacketDescriptor} {before out : Children} {h : image.HostState}
     {e : StoreSpec.Entry image.PacketDescriptor} (real : Real (hostStorage sentBits) x) (owner : node.id = a.target)
     (low : a.target.val < x.image.nodes.val.length) (stateAt : (states x.hosts)[node.state_slot.val]? = some h)
-    (older : Older x a h) (stored : packets x a.payload.val = some e)
+    (older : Older x a h) (stored : packets x a.payload.val = some e) (token : ¬Deferred (kindOf e.descriptor.kind))
     (look : scalar.selective.find_sender h.roce_selective packet.flow = ok found)
     (names : PAIR = hpccPair ∨ PAIR = swiftPair ∨ PAIR = protocolOf found.isSome)
     (finds : ∀ {i : stage_index.HostStageSlot} {position : Usize} {g}, (indices x.hosts)[node.state_slot.val]? = some i →
@@ -320,12 +320,20 @@ theorem pair_turn {PAIR : U8} {HPCC S SPRAY : Bool} {found : Option roce_selecti
   refine
     { old := stateAt, states := put, index := indexed, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, calm := Calm.wrote ⟨rfl, rfl, congrArg Prod.snd indexed⟩ rfl
       erased := rfl, flows := ?flows, line := ?line, wake := ?wake, busy := rfl, departed := rfl, records := records
-      sends := ⟨events, last, batch, wires, cursor, ?brings, ?own, ?one, .same (kept _ ?token)⟩
+      sends := ⟨events, last, batch, wires, cursor, ?brings, ?own, ?one, .same (kept _ ?token) ?carried⟩
+      due := fun o mem is => (List.mem_append.mp mem).elim (fun mem => by
+        obtain ⟨op, inside, rfl⟩ := List.mem_map.mp mem
+        simp only [Alarm.timers, List.mem_append, Option.mem_toList, Option.map_eq_some_iff] at inside
+        rcases inside with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ <;> cases is) fun mem => readyOps_due o mem
       mine := fun d is => by cases is
       inv := inv, distinct := ?distinct, absent := ?absent, enters := ?enters, kept := fun p old _ => kept p (by simpa [Born.ids] using old)
       grows := ?grows, numbered := ?numbered, paths := ?paths, noted := ?noted, chosen := ?chosen
       booked := books.frame rfl rfl
       fresh := fun d is => ⟨some a.key.time_ns.val, by rw [(fresh d (by simpa using is)).2.1, StoreSpec.Map.put, ite_eq_left rfl]⟩ }
+  case carried =>
+    intro e' at' deferred
+    obtain rfl := Option.some.inj (at'.symm.trans stored)
+    exact absurd deferred token
   case flows =>
     change (h.generators.set position g').val.map (·.flow) = _
     rw [alloc.vec.Vec.set_val_eq, List.map_set, made.flow]

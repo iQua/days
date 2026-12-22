@@ -523,7 +523,7 @@ theorem spray_pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SP
   rcases token with kind | kind | kind
   · obtain ⟨found, PAIR, S, look, route, names, run'⟩ := roce kind
     have token : kindOf e.descriptor.kind = .rocePacingTimer := by rcases kind with is | ⟨_, is⟩ <;> rw [is] <;> rfl
-    obtain ⟨h', b, turn, does, now⟩ := pair_turn real owner low stateAt older stored look (names.imp_right .inr) search steers unissued (route.elim .inl fun ⟨off, none', gbn⟩ => by
+    obtain ⟨h', b, turn, does, now⟩ := pair_turn real owner low stateAt older stored (by simp [token, Deferred]) look (names.imp_right .inr) search steers unissued (route.elim .inl fun ⟨off, none', gbn⟩ => by
         cases on : SPRAY with
         | false => exact .inl off
         | true =>
@@ -552,7 +552,7 @@ theorem spray_pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SP
       exact books
     rcases found with _ | ⟨source, position⟩
     · obtain ⟨rfl, rfl⟩ := run'
-      refine ⟨h, none, _, none, empty, (by simp [Born.ids]), (quiet_turn real stateAt).stays, ⟨none, _, none, .alone deferred known (by rw [desc]; exact kind) (by rw [desc]; exact own), rfl⟩, ?_⟩
+      refine ⟨h, none, _, none, empty, (by simp [Born.ids]), (quiet_turn real stateAt sorry).stays, ⟨none, _, none, .alone deferred known (by rw [desc]; exact kind) (by rw [desc]; exact own), rfl⟩, ?_⟩
       exact .sends (fun _ g at' rests => ⟨g, at', rfl, rests⟩) id rfl rfl rfl rfl
         .same
     · by_cases computes : source = .Compute

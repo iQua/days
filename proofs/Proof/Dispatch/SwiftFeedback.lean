@@ -726,7 +726,9 @@ theorem swift_feedback_arrival {image : SimulationImage (family (Role Kept))} {A
       (by rw [listed.packet identity]; exact back) (by rw [listed.packet identity, flows]; rfl)
       (host_state mem kindN sync F.host) does others fun seq => ?_) (by simp) (by simp) (by simp)
     (fun m _ p => .inl (held_host F.host F.hosts F.switches.1 fun _ _ => by rw [F.row])) ?_
-    (logged := ⟨e, stored, F.books⟩)
+    (logged := ⟨e, stored, F.books⟩) (now := no_wakes wires fun row inside is => by
+      obtain ⟨_, _, timer, _⟩ := rings row inside
+      rcases timer with k | k <;> rw [is] at k <;> cases k)
   · intro row inside
     obtain ⟨target, plain, timer, token⟩ := rings row inside
     exact ⟨target, plain, .inr (timer.imp_left fun is => ⟨is, .inl (token ▸ other)⟩)⟩

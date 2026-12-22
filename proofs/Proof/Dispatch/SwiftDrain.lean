@@ -209,10 +209,11 @@ theorem drain_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet 
 theorem drain_turn {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor} {before out : Children}
     {h : image.HostState} (real : Real (hostStorage sentBits) x) (owner : node.id = a.target)
     (stateAt : (states x.hosts)[node.state_slot.val]? = some h)
+    (token : ∀ e, packets x a.payload.val = some e → ¬Deferred (kindOf e.descriptor.kind))
     (run : scalar.host.TransitionState.host_swift_drain_timer x node a packet before = ok (.Ok (), y, out)) :
     ∃ h' b, Turn false x y node.state_slot.val a h h' none b before out ∧ b.ids = [] ∧ h'.generators = h.generators ∧
       DrainTicks packet.flow (rowOf sentBits x node.state_slot.val h).rest a b := by
-  obtain ⟨s, rs, position, r, r', due, last, z, trace, host, has, found, at', token, step, ⟨hs, rfl, kept, put⟩, rfl, sent⟩ :=
+  obtain ⟨s, rs, position, r, r', due, last, z, trace, host, has, found, at', named, step, ⟨hs, rfl, kept, put⟩, rfl, sent⟩ :=
     drain_does real.whole run
   obtain rfl : h = s := Option.some.inj (stateAt.symm.trans host)
   obtain ⟨rows, batch, wires, cursor, plain, few⟩ : ∃ rows, Batch a h.next_origin_seq before rows last out ∧
@@ -233,7 +234,7 @@ theorem drain_turn {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet 
   let hN : image.HostState := { h with
     next_origin_seq := last, swift_receivers := some { receivers := rs.receivers.set position r' } }
   refine ⟨hN, ⟨erase hN, (rowOf sentBits x node.state_slot.val h).rest.segments, [], [], drainOps a.target a.payload due⟩, ?_, rfl, rfl,
-    rs, position, r, r', due, has, found, at', token, step, rfl⟩
+    rs, position, r, r', due, has, found, at', named, step, rfl⟩
   exact
     { old := stateAt, states := put, index := kept, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩
       calm := Calm.wrote ⟨rfl, rfl, congrArg Prod.snd kept⟩ rfl, erased := rfl, flows := rfl, line := rfl, wake := by cases due <;> simp [drainOps, waking, hN]
@@ -246,7 +247,8 @@ theorem drain_turn {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet 
           simp [later],
         fun r mem => .inl ⟨(plain r mem).1, (plain r mem).2.1, .inr (.inr ⟨(plain r mem).2.2.1,
           .inr (.inl ⟨rfl, congrArg _ (plain r mem).2.2.2⟩)⟩)⟩,
-        fun r mem r' mem' _ _ _ _ => few r mem r' mem', .same rfl⟩
+        fun r mem r' mem' _ _ _ _ => few r mem r' mem', .same rfl fun e stored deferred => absurd deferred (token e stored)⟩
+      due := drainOps_due
       mine := nofun, inv := real.store, distinct := .nil, absent := nofun, enters := nofun, kept := fun _ _ _ => rfl
       grows := Nat.le_refl _, numbered := nofun, paths := .of rfl rfl, noted := fun _ now => .inl now, chosen := nofun
       booked := .silent rfl, fresh := nofun }
