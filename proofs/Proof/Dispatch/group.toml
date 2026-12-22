@@ -229,6 +229,9 @@ imports = [
   "Proof.Dispatch.SwitchFirm",
   "Proof.Dispatch.SwitchRemote",
   "Proof.Dispatch.SwitchSelect",
+  "Proof.Dispatch.Pins",
+  "Proof.Dispatch.Resumed",
+  "Proof.Dispatch.Listing",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -734,6 +737,11 @@ results = [
   "DispatchProof.Start.Decoding.mapped",
   "DispatchProof.Start.Passed.ported",
   "DispatchProof.Start.Passed.whole",
+  "DispatchProof.Start.Passed.pins",
+  "DispatchProof.Start.Starts.residing",
+  "DispatchProof.Residing.step",
+  "DispatchProof.Resumed.resumable",
+  "DispatchProof.Listing.mem_canonical",
   "DispatchProof.Start.Passed.nonempty",
   "DispatchProof.Start.Bound.controlled",
   "DispatchProof.Start.Launch.covered",
