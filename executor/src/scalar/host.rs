@@ -1555,14 +1555,13 @@ impl TransitionState<'_> {
             return self.host_notify_timer::<SPRAY>(node, parent, packet.flow, children);
         }
         match self.tick_owner(node, packet.flow)? {
-            None => Ok(()),
-            Some((TickSource::Compute, _)) => {
+            (TickSource::Compute, _) => {
                 self.host_compute_timer::<SPRAY>(node, parent, packet.flow, children)
             }
-            Some((TickSource::Dcqcn, position)) => {
+            (TickSource::Dcqcn, position) => {
                 self.host_dcqcn_pacing_timer::<SPRAY>(node, parent, packet, position, children)
             }
-            Some((TickSource::Rate, position)) => {
+            (TickSource::Rate, position) => {
                 self.host_rate_pacing_timer::<SPRAY>(node, parent, packet, position, children)
             }
         }
@@ -1576,9 +1575,7 @@ impl TransitionState<'_> {
         position: usize,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let Some(tick) = self.rate_tick(node, parent, packet, position, children)? else {
-            return Ok(());
-        };
+        let tick = self.rate_tick(node, parent, packet, position, children)?;
         if self.observation_mode == ObservationMode::Full {
             self.mechanism_transitions
                 .push(crate::MechanismTransitionRecord::Rate(tick.record));
@@ -1602,14 +1599,14 @@ impl TransitionState<'_> {
         packet: PacketDescriptor,
         position: usize,
         children: &mut Vec<Event>,
-    ) -> Result<Option<source::Tick>, ExecutionError> {
+    ) -> Result<source::Tick, ExecutionError> {
         let stop_time_ns = self.image.stop_time_ns;
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
         let state = match self.source_mut(node, position) {
             Ok(state) => state,
             Err(error) => return Err(error),
         };
-        let Some(tick) = source::rate(
+        let tick = source::rate(
             node.id,
             node_count,
             stop_time_ns,
@@ -1618,10 +1615,7 @@ impl TransitionState<'_> {
             state.generator,
             state.next_payload_seq,
             state.sourced_packets,
-        )?
-        else {
-            return Ok(None);
-        };
+        )?;
         let next = pacing_tick(node.id, tick.next);
         depart(
             state.port,
@@ -1632,7 +1626,7 @@ impl TransitionState<'_> {
             next,
             children,
         )?;
-        Ok(Some(tick))
+        Ok(tick)
     }
 
     fn host_dcqcn_pacing_timer<const SPRAY: bool>(
@@ -1645,9 +1639,6 @@ impl TransitionState<'_> {
     ) -> Result<(), ExecutionError> {
         let mut record = None;
         let tick = self.dcqcn_tick(node, parent, packet, position, &mut record, children)?;
-        let Some(tick) = tick else {
-            return Ok(());
-        };
         if let Some(record) = record {
             self.mechanism_transitions
                 .push(crate::MechanismTransitionRecord::Dcqcn(record));
@@ -1672,7 +1663,7 @@ impl TransitionState<'_> {
         position: usize,
         record: &mut Option<crate::DcqcnTransitionRecord>,
         children: &mut Vec<Event>,
-    ) -> Result<Option<dcqcn::Tick>, ExecutionError> {
+    ) -> Result<dcqcn::Tick, ExecutionError> {
         let stop_time_ns = self.image.stop_time_ns;
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
         let full = self.observation_mode == ObservationMode::Full;
@@ -1680,7 +1671,7 @@ impl TransitionState<'_> {
             Ok(state) => state,
             Err(error) => return Err(error),
         };
-        let Some(tick) = dcqcn::tick(
+        let tick = dcqcn::tick(
             node.id,
             node_count,
             stop_time_ns,
@@ -1691,10 +1682,7 @@ impl TransitionState<'_> {
             state.next_payload_seq,
             state.sourced_packets,
             record,
-        )?
-        else {
-            return Ok(None);
-        };
+        )?;
         let next = pacing_tick(node.id, tick.next);
         depart(
             state.port,
@@ -1705,7 +1693,7 @@ impl TransitionState<'_> {
             next,
             children,
         )?;
-        Ok(Some(tick))
+        Ok(tick)
     }
 
     /// What a rate or DCQCN source's tick writes outside its host: the token packet's source time

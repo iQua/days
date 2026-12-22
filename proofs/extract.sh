@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Generate the Lean extraction outputs in place.
+# Generate the Lean extraction outputs in place, of every group or of the named one.
 set -euo pipefail
 cd "$(dirname "$0")"
-case "$#:${1-}" in
-  0:|1:--write) ;;
-  *) echo "usage: $0 [--write]" >&2; exit 2 ;;
-esac
+[[ ${1-} != --write ]] || shift
+only=${1-}
+# Endpoints is generated together with the groups whose declarations it shares.
+if (( $# > 1 )) || [[ $only == -* || $only == Endpoints ]]; then
+  echo "usage: $0 [--write] [GROUP]" >&2
+  exit 2
+fi
 
 source ./pins.sh
 export PATH="$PWD/target/bin:$PATH"
@@ -78,33 +81,38 @@ aeneas_group() {
   fi
 }
 
-python3 -I groups.py extract > "$scratch/groups"
+python3 -I groups.py extract | awk -v only="$only" 'only == "" || $1 == only' > "$scratch/groups"
+test -s "$scratch/groups"
 # Aeneas takes longer for Time than all other groups need together, so it runs beside them. It has
 # its own process group, which the trap above stops: nothing outlives this script.
 crate=$(awk '$1 == "Time" { print $2 }' "$scratch/groups")
-charon_group Time "$crate" < /dev/null
-set -m
-aeneas_group Time < /dev/null > "$scratch/Time.log" 2>&1 &
-background=$!
-set +m
+if [[ -n $crate ]]; then
+  charon_group Time "$crate" < /dev/null
+  set -m
+  aeneas_group Time < /dev/null > "$scratch/Time.log" 2>&1 &
+  background=$!
+  set +m
+fi
 while read -r group crate types; do
   if [[ $group != Time ]]; then
     charon_group "$group" "$crate" < /dev/null
     aeneas_group "$group" < /dev/null
   fi
 done < "$scratch/groups"
-status=0
-wait "$background" || status=$?
-background=
-cat "$scratch/Time.log"
-if [[ $status != 0 ]]; then
-  echo "FAIL extraction of Proof/Time (exit $status)" >&2
-  exit 1
+if [[ -n $background ]]; then
+  status=0
+  wait "$background" || status=$?
+  background=
+  cat "$scratch/Time.log"
+  if [[ $status != 0 ]]; then
+    echo "FAIL extraction of Proof/Time (exit $status)" >&2
+    exit 1
+  fi
 fi
 
 # Endpoints needs the fresh executor declarations, regardless of directory order.
-python3 -I ./share-types.py "$scratch/Proof/Time/Types.lean" "$scratch/Proof/Seeded/Types.lean" \
-  "$scratch/Proof/Endpoints/Types.lean"
+[[ -n $only ]] || python3 -I ./share-types.py "$scratch/Proof/Time/Types.lean" \
+  "$scratch/Proof/Seeded/Types.lean" "$scratch/Proof/Endpoints/Types.lean"
 
 while read -r group crate types; do
   dir="Proof/$group"
