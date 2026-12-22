@@ -273,8 +273,14 @@ structure Counts (done : Prop) (sent acked total : Nat) : Prop where
   within : sent ≤ total
   all : done → total ≤ acked
 
+/-- **The timer of a selective pair runs while a packet is in flight**, if the pair has retries
+    left. Its timeout is positive. -/
+def Timed (r : image.RoceGenerator) (s : roce_selective.RoceSelectiveSenderState) : Prop :=
+  0 < r.rto_ns.val ∧
+    (s.exhausted = false → (s.active_timer_generation.val ≠ 0 ↔ s.una_ord.val < s.high_ord.val))
+
 /-- **The counters of one sender.** A RoCE sender with a selective record counts
-    packets there. The others start each packet at a packet boundary. A RoCE or HPCC
+    packets there, and has a timer while one is in flight. The others start each packet at a packet boundary. A RoCE or HPCC
     sender that is done sends nothing, because it never goes below `snd_una`. -/
 def Counted (selective : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) : Prop :=
   match g.kind with
@@ -292,7 +298,7 @@ def Counted (selective : Option roce_selective.HostSelectiveRoceState) (g : imag
           Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val r.next_psn.val ∧ r.snd_una.val ≤ r.next_psn.val) ∧
       ∀ s back, scalar.selective.find_sender_mut selective g.flow = ok (some s, back) →
         ∃ total, roce_selective.total_packets r.pacer.mtu_bytes r.pacer.total_bytes = ok total ∧
-          Counts (Idle g) s.high_ord.val s.una_ord.val total.val
+          Counts (Idle g) s.high_ord.val s.una_ord.val total.val ∧ s.una_ord.val ≤ s.high_ord.val ∧ Timed r s
   | .Hpcc q => Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.pacer.total_bytes.val ∧
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.snd_una.val ∧
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val ∧ q.snd_una.val ≤ q.next_psn.val
