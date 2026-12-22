@@ -24,6 +24,10 @@ mutate local-switch executor/src/scalar.rs Started.new_local_starts \
 mutate waiting-owner executor/src/validate/ownership.rs Owners.check_events_loop \
   '                    if owner.waiting {' \
   '                    if !owner.waiting {' ''
+# A port may have one pending completion, not several.
+mutate two-completions executor/src/validate/placement.rs Placed.port \
+  '        Some(payload) if service.completions == 1 && service.payload == payload => Ok(()),' \
+  '        Some(payload) if service.completions >= 1 && service.payload == payload => Ok(()),' ''
 # A switch wakes for the packet it may serve next, not for the one that completed.
 mutate wake-payload executor/src/scalar/switch.rs Completion.arm_split \
   '        egress::Suffix::Wake(next).emit(' \

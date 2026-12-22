@@ -319,13 +319,18 @@ handler bodies remains open.
    - `Sound`, `OnCourse` and `Issued` for the prepared machine.
      [Positions.lean](Positions.lean) proves them from a successful
      `unique_payloads` and `Positions`, which lists what the validator checks
-     of the initial service slots, events and packet ids.
+     of the initial service slots, events and packet ids. The first three
+     parts of `Positions` follow from a successful `service_events` and
+     `positions` (`completions_match`, `completes_once`). The part on a
+     completion and an arrival of one packet, and those on routes and packet
+     ids, remain premises.
 
    [Imported.lean](Imported.lean) says what else the model image reads from the
    Rust image (`Imports`): the initial events with the CE bits of their packets,
    the packets, the pinned timer tokens, and the owners of each packet. It
    leaves the identity of the packets that the run creates to the run. From
-   `Imports`, `unique_payloads` and the CE rule of the validator (`Marking`)
+   `Imports`, `unique_payloads` and the CE rule of the validator (`Marking`,
+   whose part on packet kinds follows from `may_mark`)
    it proves four of the conditions in `Residual`: `services`, `oracle`,
    `stores` and `marks`.
 

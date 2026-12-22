@@ -1,5 +1,6 @@
 import Proof.Dispatch.Imported
 import Proof.Dispatch.Once
+import Proof.Dispatch.Placed
 
 /-! # Where the packets of an imported image are
 
@@ -42,6 +43,53 @@ structure Positions (im : Image) (course : Course) : Prop where
     (∃ e ∈ im.initial_events.val, Brings e ∧ e.payload.val = p) → ∃ q ∈ im.initial_packets.val, q.id.val = p
   made : ∀ q ∈ im.initial_packets.val, ∀ d ∈ im.nodes.val, d.id.val = q.id.val % im.nodes.val.length →
     q.id.val / im.nodes.val.length < nextId im d
+
+/-! ## The parts that `validate/placement.rs` checks -/
+
+section Placement
+
+variable {im : Image} {T0 T1 : Type} {segment : core.ops.function.Fn T0 event.PayloadId Bool}
+  {siblings : core.ops.function.Fn T1 (Raw × Raw) Bool} {s0 : T0} {s1 : T1}
+
+/-- **A completion is pending exactly for a served packet**, in both directions. -/
+theorem completions_match
+    (run : validate.placement.service_events im.nodes.deref im.host_states.deref im.switch_states.deref
+      im.initial_events.deref = ok (.Ok ()))
+    (dense : ∀ (i : Nat) (d : image.NodeDescriptor), im.nodes.val[i]? = some d → d.id.val = i)
+    (declared : ∀ e ∈ im.initial_events.val, e.target.val < im.nodes.val.length) (one : OneQueue im) :
+    (∀ e ∈ im.initial_events.val, e.kind = .TxComplete → ∀ d ∈ im.nodes.val, d.id.val = e.target.val →
+      (e.payload.val, false) ∈ heldAt im d) ∧
+    ∀ d ∈ im.nodes.val, ∀ p, (p, false) ∈ heldAt im d → ∃ e ∈ im.initial_events.val,
+      e.kind = .TxComplete ∧ e.target.val = d.id.val ∧ e.payload.val = p := by
+  have both {d : image.NodeDescriptor} (own : d ∈ im.nodes.val) (p : Nat) :=
+    Placed.service_events run (by simpa [slice_val] using dense) (by simpa [slice_val] using declared)
+      (by simpa [slice_val] using (show ∀ s ∈ im.switch_states.val, s.queues.val.length = 1 from one)) (d := d) (by simpa [slice_val] using own) p
+  simp only [slice_val] at both
+  exact ⟨fun e mem kind d own id => (both own _).mpr ⟨e, mem, kind, id.symm, rfl⟩, fun d own p => (both own p).mp⟩
+
+/-- **A packet has at most one pending completion and at most one pending arrival.** -/
+theorem completes_once
+    (run : validate.placement.positions segment siblings im.initial_events.deref s0 s1 = ok (.Ok ())) :
+    ∀ a ∈ im.initial_events.val, ∀ b ∈ im.initial_events.val,
+      (a.kind = .TxComplete ∧ b.kind = .TxComplete) ∨ (Brings a ∧ Brings b) → a.payload.val = b.payload.val →
+        a = b := by
+  have single := Placed.positions run
+  simp only [slice_val] at single
+  intro a ma b mb peers same'
+  rcases peers with ⟨ka, kb⟩ | ⟨ka | ka, kb | kb⟩
+  · exact single.once _ (by simp) a ma b mb ka kb same'
+  · exact single.once _ (by simp) a ma b mb ka kb same'
+  · cases ka.symm.trans (single.input b mb a ma kb same'.symm)
+  · cases kb.symm.trans (single.input a ma b mb ka same')
+  · exact single.once _ (by simp) a ma b mb ka kb same'
+
+end Placement
+
+/-- The kinds that the validator lets carry the CE bit are those that the model allows. -/
+theorem may_mark {k : image.PacketKind} {dctcp : Bool} (run : validate.placement.may_mark k dctcp = ok true) :
+    (kindOf k).carriesMark = true := by
+  cases k <;>
+    simp_all [validate.placement.may_mark, image.PacketKind.is_data, kindOf, PacketKind.carriesMark]
 
 variable {bits : SentBits} {im : Image} {c : Caches} {net : SimulationImage (family (Role HostArm.Kept))}
   {course : Course} {fallback : (n : NodeDescriptor) → RoleState (family (Role HostArm.Kept)) n.kind}

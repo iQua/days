@@ -45,11 +45,11 @@ structure Outside (all : List (Nat × Bool)) (e : event.Event) : Prop where
 
 /-! ## The map -/
 
-private theorem compared (a b : Id) :
+theorem compared (a b : Id) :
     event.PayloadId.Insts.CoreCmpOrd.cmp a b = ok (compare a.val b.val) := by
   simp [event.PayloadId.Insts.CoreCmpOrd.cmp, core.cmp.impls.OrdU64.cmp]
 
-private theorem absent {k : Id} : ∀ {es : List (Id × Owner)},
+theorem absent {V : Type} {k : Id} : ∀ {es : List (Id × V)},
     Entries.split ok event.PayloadId.Insts.CoreCmpOrd.cmp k es = ok none →
     ∀ e ∈ es, e.1.val ≠ k.val
   | [], _ => by simp
