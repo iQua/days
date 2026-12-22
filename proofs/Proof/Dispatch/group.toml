@@ -300,6 +300,7 @@ results = [
   "DispatchProof.SwitchArm.chosen",
   "DispatchProof.SwitchArm.paid",
   "DispatchProof.SwitchArm.Lining.step",
+  "DispatchProof.Booked.step",
   "DispatchProof.Ahead.step",
   "DispatchProof.Gone.of",
   "DispatchProof.Gone.not_served",

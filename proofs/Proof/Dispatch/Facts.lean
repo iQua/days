@@ -21,12 +21,24 @@ def forward (kind : image.PacketKind) : Bool :=
   | .ok b => b
   | _ => false
 
-/-- Whether packets of this kind go over links. PFC frames, credit returns and
-    stage notifications have lanes of their own, and a pacing token stays at its
-    LP. -/
-def travels : image.PacketKind → Bool
-  | .Pfc _ | .CreditReturn _ | .StageNotify | .RocePacingTimer => false
-  | _ => true
+/-- The model's kind of a packet. A credit return is a control frame of its link, and
+    each timer token has the pinned kind. Header fields that a transmission may
+    stamp are left out. -/
+def kindOf : image.PacketKind → PacketKind
+  | .Data | .TcpData _ | .RoceData _ | .SwiftData _ | .HpccData _ => .data
+  | .Pfc h => .pfc ⟨h.controlled_link.val, h.priority.val, h.pause⟩
+  | .CreditReturn h => .pfc ⟨h.controlled_link.val, 0, false⟩
+  | .RocePacingTimer | .SwiftPacingTimer | .SwiftDrainTimer | .HpccPacingTimer => .rocePacingTimer
+  | .StageNotify => .stageNotify
+  | .Feedback | .TcpAck _ | .DcqcnCnp _ | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _
+  | .RoceSelectiveNack _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ | .HpccAck _
+  | .HpccNack _ => .feedback
+
+theorem data_kind (k : image.PacketKind) : image.PacketKind.is_data k = ok (decide (kindOf k = .data)) := by
+  cases k <;> simp [kindOf, image.PacketKind.is_data]
+
+theorem forward_kind (k : image.PacketKind) : forward k = decide (kindOf k = .data) := by
+  unfold forward; rw [data_kind]; rfl
 
 /-- The path that the run decodes for a packet. Without spraying there is none. -/
 def decodes (SPRAY : Bool) (x : Rust) (packet : image.PacketDescriptor) : Result (Option spray.DecodedPath) :=
@@ -132,16 +144,20 @@ def counters (payloads : RoleState (family (Role H)) .host → Nat) : Counter (f
   | .host, st => payloads st
   | .switch, st => st.privateState.cursor
 
-/-- What the run fixes of a stored packet. The CE bit is not among it, nor is a
-    header field, because a later transmission may stamp it. -/
+/-- What the run fixes of a stored packet, which is all that the model image says of
+    it. The CE bit is not among it, nor is a header field, because a later
+    transmission may stamp it. -/
 structure Facts where
   size : U64
   flow : event.FlowId
-  data : Bool
-  travels : Bool
+  kind : PacketKind
+
+/-- Whether the packet goes over links. PFC frames, credit returns and stage
+    notifications have lanes of their own, and a timer token stays at its LP. -/
+def Facts.travels (t : Facts) : Prop := t.kind.deliveryLane = some .service
 
 def factsOf (packet : RustTime.image.PacketDescriptor) : Facts :=
-  ⟨packet.size_bytes, packet.flow, forward packet.kind, travels packet.kind⟩
+  ⟨packet.size_bytes, packet.flow, kindOf packet.kind⟩
 
 /-- The path of a stored packet, `some none` if it needs none. A packet of a
     sprayed flow has no choice until it is injected. -/
@@ -170,7 +186,7 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
   still x := x.image = net ∧ Choosing x
   mark y p := (packets y p).any fun e => e.descriptor.ecn_marked
   identity y p := (packets y p).map fun e => factsOf e.descriptor
-  queued t := t.travels = true
+  queued t := t.travels
   fits := fits
   chosen := chosenPath SPRAY
   stored {x p} chosen := by
@@ -186,17 +202,20 @@ structure Alike (d d' : RustTime.image.PacketDescriptor) : Prop where
   id : d.id = d'.id
   size : d.size_bytes = d'.size_bytes
   flow : d.flow = d'.flow
-  data : RustTime.image.PacketKind.is_data d.kind = RustTime.image.PacketKind.is_data d'.kind
-  travels : travels d.kind = HostArm.travels d'.kind
+  kind : kindOf d.kind = kindOf d'.kind
 
-theorem Alike.refl (d : RustTime.image.PacketDescriptor) : Alike d d := ⟨rfl, rfl, rfl, rfl, rfl⟩
+theorem Alike.refl (d : RustTime.image.PacketDescriptor) : Alike d d := ⟨rfl, rfl, rfl, rfl⟩
+
+theorem Alike.data {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') :
+    RustTime.image.PacketKind.is_data d.kind = RustTime.image.PacketKind.is_data d'.kind := by
+  rw [data_kind, data_kind, alike.kind]
 
 theorem Alike.forward {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') :
     forward d.kind = HostArm.forward d'.kind := by
   unfold HostArm.forward; rw [alike.data]
 
 theorem Alike.facts {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') : factsOf d = factsOf d' := by
-  unfold factsOf; rw [alike.size, alike.flow, alike.forward, alike.travels]
+  unfold factsOf; rw [alike.size, alike.flow, alike.kind]
 
 theorem Alike.path {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') (z : Rust) :
     scalar.TransitionState.spray_decoded_data_path z d = scalar.TransitionState.spray_decoded_data_path z d' := by

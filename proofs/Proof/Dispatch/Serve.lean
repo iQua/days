@@ -406,6 +406,18 @@ theorem Serves.later (call : Serves image port h n a mark (s.localState n) seq r
     · obtain rfl := List.mem_singleton.mp mem
       change _ ≤ arr.val; omega
 
+/-- **A service sets no timer.** -/
+theorem Serves.untimed (call : Serves image port h n a mark (s.localState n) seq rows req r) :
+    ∀ c ∈ r.children, c.kind ≠ .pacingTimer := by
+  obtain ⟨_, _, _, ⟨none, _⟩ | ⟨i, v, d, arr, next, rfl, _, _, _, children, _⟩⟩ := call.shape
+  · intro c mem; rw [none] at mem; cases mem
+  · intro c mem
+    rw [children] at mem
+    rcases List.mem_cons.mp mem with rfl | mem
+    · simp [Service.done, Recorded.wire, wire, kind]
+    · obtain rfl := List.mem_singleton.mp mem
+      simp [Service.arrival, Recorded.wire, wire, kind]
+
 /-- **Where the packet goes.** `course` lists the LPs of each packet's route. -/
 theorem Serves.travels (course : Course)
     (forward : ∀ {i : Nat} {v : Service} {d arr next : U64}, v.parent = a →
