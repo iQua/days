@@ -809,7 +809,7 @@ impl HostPfcState {
 
     /// Split borrow for host egress `TxComplete` when PFC or credit flow control is active.
     #[inline(always)]
-    #[allow(clippy::type_complexity)]
+    #[allow(clippy::type_complexity, clippy::question_mark)] // Extract the explicit option branch.
     pub(crate) fn link_control_parts<const HPCC: bool>(
         link: &Option<Box<Self>>,
     ) -> Option<(&[BTreeSet<NodeId>; 8], Option<CreditEgressState>)> {
