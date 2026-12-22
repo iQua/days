@@ -261,7 +261,7 @@ pub(in crate::validate) fn owner(
 pub(in crate::validate) enum PayloadError {
     Consumed,
     Reservation,
-    Collision(u64, PayloadId),
+    Collision(PayloadId),
 }
 
 pub(in crate::validate) fn payload(
@@ -288,7 +288,7 @@ pub(in crate::validate) fn payload(
     while i < owned.len() {
         let (sequence, payload) = owned[i];
         if sequence >= next && sequence < end {
-            return Err(PayloadError::Collision(sequence, payload));
+            return Err(PayloadError::Collision(payload));
         }
         i += 1;
     }

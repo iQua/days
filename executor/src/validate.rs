@@ -8530,6 +8530,18 @@ fn validate_payload_sequences(
                     packet.id, packet.flow, flow.target
                 )),
             })?;
+            // A host allocates IDs in order, so a resident packet has one below its cursor. A
+            // switch's control frames are checked against its origin cursor.
+            let node = &image.nodes[owner as usize];
+            if node.kind == NodeKind::Host {
+                let next = image.host_states[node.state_slot as usize].next_payload_seq;
+                if sequence >= next {
+                    return Err(ValidationError::new(format!(
+                        "packet {:?} has payload sequence {sequence}, but node {:?} has allocated only sequences below {next}",
+                        packet.id, node.id
+                    )));
+                }
+            }
             if let Some(payloads) = payload_sequences_by_owner.get_mut(owner as usize) {
                 payloads.push((sequence, packet.id));
             }
@@ -8704,15 +8716,11 @@ fn validate_payload_sequences(
             )),
             reserve::PayloadError::Reservation =>
                 payload_reservation_error(owner.id, state.next_payload_seq, allocations),
-            reserve::PayloadError::Collision(_, payload) if packet(image, payload).is_none() =>
-                ValidationError::new(format!(
-                    "node {:?} imported timeout overlaps a future payload {payload:?}", owner.id
-                )),
-            reserve::PayloadError::Collision(sequence, payload) =>
-                ValidationError::new(format!(
-                    "node {:?} future payload sequence {sequence} collides with initial packet {:?}",
-                    owner.id, payload
-                )),
+            // Every packet is below the cursor, so only an imported timeout can collide.
+            reserve::PayloadError::Collision(payload) => ValidationError::new(format!(
+                "node {:?} imported timeout overlaps a future payload {payload:?}",
+                owner.id
+            )),
         })?;
     }
     Ok(())

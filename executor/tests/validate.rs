@@ -1780,3 +1780,14 @@ fn event_header_refusals_keep_their_messages_and_precedence() {
         "PacketArrival event 0 origin NodeId(1) must equal its owner node NodeId(0)"
     );
 }
+
+#[test]
+fn a_resident_packet_above_the_payload_cursor_is_refused() {
+    let mut image = valid_image();
+    validate(&image, Backend::Scalar).unwrap();
+    image.host_states[0].next_payload_seq = 0;
+    assert_eq!(
+        rejection(&image, Backend::Scalar),
+        "packet PayloadId(0) has payload sequence 0, but node NodeId(0) has allocated only sequences below 0"
+    );
+}
