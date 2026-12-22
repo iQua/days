@@ -50,24 +50,30 @@ theorem saturating_sub (x y : U64) :
     BitVec.toNat_ofNat, UScalarTy.U64_numBits_eq, Nat.zero_max]
   exact Nat.mod_eq_of_lt (by omega)
 
+/-- `least_packet_bytes` is the short last packet, or a full one. -/
+theorem least_refines (bytes size : U64) :
+    ∃ lo, least_packet_bytes bytes size = ok lo ∧
+      lo.val = if bytes.val % max size.val 1 = 0 then size.val else bytes.val % max size.val 1 := by
+  have vd : (core.cmp.impls.OrdU64.max size 1#u64).val = max size.val 1 := by
+    simp [core.cmp.impls.OrdU64.max_val]
+  obtain ⟨tail, ht, vt⟩ := success (U64.rem_spec bytes
+    (y := core.cmp.impls.OrdU64.max size 1#u64) (by omega))
+  rw [vd] at vt
+  simp only [least_packet_bytes, lift, bind_ok, ht, UScalar.eq_equiv, vt, show (0#u64).val = 0 by rfl]
+  by_cases full : bytes.val % max size.val 1 = 0
+  · simp [full]
+  · simp [full, vt]
+
 private theorem terminal (r : RoceGenerator) :
     ∃ lo, roce_future_data_min_bytes r = ok lo ∧ lo.val = terminalBytes (senderConfig r) := by
-  let divisor := core.cmp.impls.OrdU64.max r.pacer.mtu_bytes 1#u64
-  have vd : divisor.val = max r.pacer.mtu_bytes.val 1 := by
-    simp [divisor, core.cmp.impls.OrdU64.max_val]
-  obtain ⟨tail, ht, vt⟩ := success (U64.rem_spec r.pacer.total_bytes (y := divisor) (by omega))
-  unfold divisor at ht
-  simp only [roce_future_data_min_bytes, lift, bind_ok, ht, UScalar.eq_equiv, vt,
-    show (0#u64).val = 0 by rfl, terminalBytes, senderConfig]
+  obtain ⟨lo, run, value⟩ := least_refines r.pacer.total_bytes r.pacer.mtu_bytes
+  refine ⟨lo, run, value.trans ?_⟩
+  simp only [terminalBytes, senderConfig]
   by_cases hm : r.pacer.mtu_bytes.val = 0
-  · simp [vd, hm, Nat.mod_one]
-  rw [vd, max_eq_left (show 1 ≤ r.pacer.mtu_bytes.val by omega)] at vt
-  simp only [vd, max_eq_left (show 1 ≤ r.pacer.mtu_bytes.val by omega), hm, ite_false]
-  by_cases tail_zero : r.pacer.total_bytes.val % r.pacer.mtu_bytes.val = 0
-  · simp [tail_zero]
-  · simp [tail_zero, vt]
+  · simp [hm, Nat.mod_one]
+  · rw [max_eq_left (show 1 ≤ r.pacer.mtu_bytes.val by omega), ite_eq_right hm]
 
-private theorem tail_le (c : SenderConfig) (psn : Nat)
+theorem tail_le (c : SenderConfig) (psn : Nat)
     (hp : psn < c.totalBytes) (hb : boundary c psn = true) :
     terminalBytes c ≤ packetSize c psn := by
   simp [boundary, Nat.ne_of_lt hp] at hb
