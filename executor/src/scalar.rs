@@ -27,7 +27,7 @@ use crate::fel::{
     FutureEvents, PendingHeap, RadixFutureEvents, RadixStorage, ScalarFutureEvents, TimerMap,
 };
 use crate::packet_store::{PacketStore, Resident};
-use crate::stage_index::{HostStageIndex, HostStageSlot, ProbedTable, StageScanProbe};
+use crate::stage_index::{HostStageIndex, HostStageSlot, ProbedTable, StageScanProbe, stage_at};
 use crate::{
     Event, EventKey, EventKind, FlowGeneratorKind, FlowId, GeneratorFeedbackAction,
     GeneratorStatus, GeneratorTermination, HostState, LinkId, NodeDescriptor, NodeId, NodeKind,
@@ -537,6 +537,33 @@ struct HostView<'a> {
     roce_receivers: &'a mut Option<Box<[crate::RoceReceiverState]>>,
     /// Owner-local selective-recovery RoCE state, read by binary search on the flow.
     roce_selective: &'a mut Option<Box<crate::HostSelectiveRoceState>>,
+}
+
+/// One source of a host and the host state its tick writes, from `source_mut`.
+struct SourceView<'a> {
+    generator: &'a mut crate::FlowGeneratorState,
+    next_payload_seq: &'a mut u64,
+    sourced_packets: &'a mut u64,
+    /// Egress pause state under host-link PFC, or `None`.
+    pfc: &'a mut Option<Box<crate::HostPfcState>>,
+    port: Port<'a>,
+}
+
+/// A host's transmit port: where a sourced packet waits, and the cursor of the events it causes.
+struct Port<'a> {
+    queue: &'a mut std::collections::VecDeque<PayloadId>,
+    packets: &'a PacketStore<ResidentPacket>,
+    in_service: Option<PayloadId>,
+    tx_ready_pending: &'a mut bool,
+    next_origin_seq: &'a mut u64,
+}
+
+/// The source a pacing token belongs to when the token does not name its own transition.
+#[derive(Clone, Copy)]
+enum TickSource {
+    Compute,
+    Dcqcn,
+    Rate,
 }
 
 /// The collective progress one event produced, taken by flow in push order.
@@ -1329,17 +1356,26 @@ impl HostStore {
         }
     }
 
-    /// The host states and their indices, writable, as parallel slices indexed by state slot.
-    fn slices_mut(&mut self) -> (&mut [HostState], &mut [HostStageSlot]) {
+    /// One host's state and index, writable.
+    #[inline(always)]
+    fn entry_mut(&mut self, slot: usize) -> Option<(&mut HostState, &mut HostStageSlot)> {
         match self {
-            Self::Empty => (&mut [], &mut []),
+            Self::Empty => None,
             Self::Local(entry) => {
-                let HostEntry { state, index } = &mut **entry;
-                (std::slice::from_mut(state), std::slice::from_mut(index))
+                if slot == 0 {
+                    let HostEntry { state, index } = &mut **entry;
+                    Some((state, index))
+                } else {
+                    None
+                }
             }
             Self::Table(tables) => {
                 let HostTables { states, indices } = &mut **tables;
-                (states, indices)
+                if slot < states.len() && slot < indices.len() {
+                    Some((&mut states[slot], &mut indices[slot]))
+                } else {
+                    None
+                }
             }
         }
     }
@@ -2658,15 +2694,88 @@ impl<'image> TransitionState<'image> {
 
     fn host_state_mut(&mut self, node: NodeDescriptor) -> Result<&mut HostState, ExecutionError> {
         let state_slot = self.local_state_slot(node)?;
-        self.hosts
-            .slices_mut()
-            .0
-            .get_mut(state_slot)
-            .ok_or(ExecutionError::InvalidStateSlot {
+        match self.hosts.entry_mut(state_slot) {
+            Some((state, _)) => Ok(state),
+            None => Err(ExecutionError::InvalidStateSlot {
                 node: node.id,
                 kind: node.kind,
                 state_slot: node.state_slot,
-            })
+            }),
+        }
+    }
+
+    /// One source of a host and the host state its tick writes. It exposes no table, so a tick can
+    /// scan none.
+    #[inline(always)]
+    fn source_mut(
+        &mut self,
+        node: NodeDescriptor,
+        position: usize,
+    ) -> Result<SourceView<'_>, ExecutionError> {
+        let state_slot = self.local_state_slot(node)?;
+        let packets = &self.packets;
+        let Some((state, _)) = self.hosts.entry_mut(state_slot) else {
+            return Err(ExecutionError::InvalidStateSlot {
+                node: node.id,
+                kind: node.kind,
+                state_slot: node.state_slot,
+            });
+        };
+        Ok(SourceView {
+            generator: &mut state.generators[position],
+            next_payload_seq: &mut state.next_payload_seq,
+            sourced_packets: &mut state.sourced_packets,
+            pfc: &mut state.pfc,
+            port: Port {
+                queue: &mut state.queue,
+                packets,
+                in_service: state.in_service,
+                tx_ready_pending: &mut state.tx_ready_pending,
+                next_origin_seq: &mut state.next_origin_seq,
+            },
+        })
+    }
+
+    /// The position of the first generator of `flow` at this host.
+    #[inline(always)]
+    fn source_position(
+        &mut self,
+        node: NodeDescriptor,
+        flow: FlowId,
+    ) -> Result<Option<usize>, ExecutionError> {
+        let state_slot = self.local_state_slot(node)?;
+        match self.hosts.entry_mut(state_slot) {
+            Some((_, slot)) => Ok(slot.parts_mut().0.first_generator(flow)),
+            None => Err(ExecutionError::InvalidStateSlot {
+                node: node.id,
+                kind: node.kind,
+                state_slot: node.state_slot,
+            }),
+        }
+    }
+
+    /// The source that ticks for `flow` at this host and the position of the flow's first owner,
+    /// which every handler uses.
+    #[inline(always)]
+    fn tick_owner(
+        &mut self,
+        node: NodeDescriptor,
+        flow: FlowId,
+    ) -> Result<Option<(TickSource, usize)>, ExecutionError> {
+        let state_slot = self.local_state_slot(node)?;
+        let Some((state, slot)) = self.hosts.entry_mut(state_slot) else {
+            return Err(ExecutionError::InvalidStateSlot {
+                node: node.id,
+                kind: node.kind,
+                state_slot: node.state_slot,
+            });
+        };
+        let owners = slot.parts_mut().0.generators_of(flow);
+        if owners.is_empty() {
+            return Ok(None);
+        }
+        let source = tick_source(owners, &state.generators, &state.stages);
+        Ok(Some((source, owners[0].1)))
     }
 
     /// The stage view of a host, and the host's stage index, borrowed disjointly.
@@ -2679,15 +2788,14 @@ impl<'image> TransitionState<'image> {
         node: NodeDescriptor,
     ) -> Result<(HostView<'_>, &mut HostStageIndex), ExecutionError> {
         let state_slot = self.local_state_slot(node)?;
-        let invalid = || ExecutionError::InvalidStateSlot {
-            node: node.id,
-            kind: node.kind,
-            state_slot: node.state_slot,
+        let Some((state, slot)) = self.hosts.entry_mut(state_slot) else {
+            return Err(ExecutionError::InvalidStateSlot {
+                node: node.id,
+                kind: node.kind,
+                state_slot: node.state_slot,
+            });
         };
-        let (states, indices) = self.hosts.slices_mut();
-        let state = states.get_mut(state_slot).ok_or_else(invalid)?;
-        let (index, generator_reads, stage_reads, receiver_reads) =
-            indices.get_mut(state_slot).ok_or_else(invalid)?.parts_mut();
+        let (index, generator_reads, stage_reads, receiver_reads) = slot.parts_mut();
         let HostState {
             egress_link,
             queue,
@@ -4186,6 +4294,45 @@ fn departed_choice(choices: &[crate::SprayPacketChoice], payload: PayloadId) -> 
     } else {
         None
     }
+}
+
+/// The source that ticks among the owners of a flow. Even on unchecked duplicate flows, any compute
+/// stage takes precedence, then any DCQCN sender.
+#[inline(always)]
+fn tick_source(
+    owners: &[(FlowId, usize)],
+    generators: &[crate::FlowGeneratorState],
+    stages: &[Option<crate::CollectiveStage>],
+) -> TickSource {
+    let mut compute = false;
+    let mut dcqcn = false;
+    let mut i = 0;
+    while i < owners.len() {
+        let position = owners[i].1;
+        compute = compute || is_compute(stage_at(stages, position));
+        dcqcn = dcqcn || is_dcqcn(&generators[position].kind);
+        i += 1;
+    }
+    if compute {
+        TickSource::Compute
+    } else if dcqcn {
+        TickSource::Dcqcn
+    } else {
+        TickSource::Rate
+    }
+}
+
+#[inline(always)]
+fn is_compute(stage: Option<crate::CollectiveStage>) -> bool {
+    match stage {
+        Some(stage) => matches!(stage.role, crate::StageRole::Compute(_)),
+        None => false,
+    }
+}
+
+#[inline(always)]
+fn is_dcqcn(kind: &FlowGeneratorKind) -> bool {
+    matches!(kind, FlowGeneratorKind::Dcqcn(_))
 }
 
 /// The slot of the queue that feeds `link`, or the number of queues.
