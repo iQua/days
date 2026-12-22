@@ -394,12 +394,14 @@ handler bodies remains open.
      Each arm takes one premise about it, `InRun` ([InRun.lean](InRun.lean)).
      It names five values that the run fixes (`Fixed`): the CE bit of an
      event, the CE bit with which a packet left a queue, the identity of a
-     packet id, the path that a sprayed run chose for it, and the HPCC
+     packet id (also of one that the call makes), the path that a sprayed run chose for it, and the HPCC
      record with which it arrives. The fields of `InRun` say that the Rust
      states have these values, and that the state after the call occurs in
      the run too. For the last fact the arm owes `Stores` and `Moves`.
-     `Moves`: the arm's `Travels`, a part of its `Keeps`, and the invariant
-     after the call. `Stores`: the call changes no stored identity, makes
+     `Moves`: the arm's `Travels`, a part of its `Keeps`, the invariant
+     before and after the call, and where new packets come from. A packet
+     that starts at the LP has a new id, or the event was the pacing timer
+     that carried it. `Stores`: the call changes no stored identity, makes
      new ids with its own counter and with a size that `fits`, and keeps
      the image. It keeps the chosen path of a stored packet. A packet that
      joins a queue may use links and has its path. Records change only at
@@ -413,12 +415,24 @@ handler bodies remains open.
      is proved (`Drive.recover`, `Calls.remark`). A value per packet and
      LP is well defined because a packet is served at an LP, and arrives
      there, at most once. [Once.lean](Once.lean) proves this once for all
-     arms from `Moves` (`Ahead.step`). `Reuses` is a premise of
+     arms from `Moves` (`Ahead.step`). A rate or DCQCN tick makes the data
+     packet of the next tick, and a `PacingTimer` carries its id. Until
+     that tick the packet is in no queue, in no service and on no link
+     (`Booked`), and `Booked.step` proves that every arm keeps this.
+     `Reuses` is a premise of
      `Stage.inRun` about the driver: `dispatch_into` clears its children
      buffer and `take_timers_into` empties the timer buffer. Not yet
      connected: `Reuses` for the shipped driver, and the initial `Stage`.
      The condition `fits` on the size of a new packet is a parameter. No
      proof here uses it yet. It is for the channel check of the validator.
+     That check requires channels only on the routes of senders that can
+     still send. So the run also keeps `Resting`: a sender that was
+     `Finished` at admission stays `Finished`. The validator accepts that
+     status only when all data is acknowledged. `Stopped` does not
+     suffice: an ACK can let a stopped Swift sender send again. The arms
+     that change a sender still owe `Resting.set`, and that a `Finished`
+     sender creates no data. A call that keeps the senders proves it
+     with one equation (`senders_kept`).
 
      `chosen` is a value of its own because a sprayed packet is stored
      before its path is chosen: the injection chooses it. A finished packet
@@ -523,7 +537,8 @@ handler bodies remains open.
    - `InRun`: the facts about the run that all arms take. `Stage.inRun`
      proves them.
    - `Listed`: the packet tables of the model image hold the identities
-     that the run fixed. The model image of a run takes them from the
+     that the run fixed: the flow, the size and the model's kind of each
+     packet id. The model image of a run takes them from the
      run's log, so the final theorem must build it that way. It is not
      built yet.
 

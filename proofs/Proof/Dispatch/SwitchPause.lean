@@ -15,7 +15,7 @@ open Model Completion SwitchArm ServiceProof
 open HostArm (linkOf flowOf forward onward pathOf pathVia decodes Paths without shown_erase link_found flow_found
   forward_of positioned behind_found begun)
 open PfcControl
-open ControlFrame (result)
+open ControlFrame (result frameOf)
 
 /-! ## The class order -/
 
@@ -382,5 +382,249 @@ theorem egress_started {T : Type} {work : core.ops.function.FnOnce T
     obtain ⟨_, _, run⟩ := bound run
     cases same run
     exact ⟨rfl, rfl, rfl, settled, by simp [dequeued, pop], rfl⟩
+
+/-! ## The discipline -/
+
+/-- **What the monitors do when the packet at position `i` leaves**: its class, the
+    frame to send, and the monitors after it. -/
+def drained (via : Paths) (kept : Kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
+    Option (Usize × Signals × image.PfcQueueState) :=
+  match kept.queues with
+  | [q] => do
+    let p ← pfcOf q.pfc
+    let (_, d) ← seen[i]?.join
+    let egress ← q.egress_link
+    let (lane, incoming) ← laneOf kept.net (via d.id) egress d
+    let (u, p') ← settle p parent d lane incoming
+    return (lane, u, p')
+  | _ => none
+
+/-- A link control with a new PFC state. -/
+def withPfc : Option image.SwitchLinkControl → image.PfcQueueState → Option image.SwitchLinkControl
+  | some (.PfcInt both), p => some (.PfcInt { both with pfc := p })
+  | _, p => some (.Pfc p)
+
+/-- What a start changes at a PFC port, besides its own discipline. The second
+    case does not arise in a call that returns. -/
+def draining (via : Paths) (kept : Kept) (seen : List Seen) (i : Nat) (parent : event.Event) : Kept :=
+  match kept.queues, drained via kept seen i parent with
+  | [q], some (lane, _, p) => { leaving kept seen i with
+      queues := [{ q with pfc := withPfc q.pfc p }], order := dequeued kept.order lane }
+  | _, _ => { leaving kept seen i with order := none }
+
+/-- The frame that a start sends at a PFC port. -/
+def resumes (via : Paths) (kept : Kept) (seen : List Seen) (i : Nat) (parent : event.Event) (first : U64) :
+    Option (Recorded × image.PacketDescriptor) :=
+  (drained via kept seen i parent).bind fun d => frameOf kept.net d.2.1.1 parent first
+
+/-- **A PFC port that serves its head**: the first packet whose class is not paused leaves. -/
+def openHeads (via : Paths) : Policy where
+  pick kept queue seen := match kept.queues with
+    | [q] => (pfcOf q.pfc).bind fun p => (firstOpen kept.net p.paused_by_controller seen).map queue.idxOf
+    | _ => none
+  start := draining via
+  sends := resumes via
+
+/-- The run decodes the path `via` for each stored packet of the queue. -/
+def Chosen (SPRAY : Bool) (via : Paths) (x : Rust) (queue : List Nat) : Prop :=
+  ∀ p ∈ queue, ∀ e, packets x p = some e → ∀ way, decodes SPRAY x e.descriptor = ok way → way = via e.descriptor.id
+
+theorem step_way {SPRAY : Bool} {x : Rust} {packet : image.PacketDescriptor} {egress : event.LinkId}
+    {step : scalar.PacketStep} (run : scalar.TransitionState.packet_step SPRAY x packet egress = ok (.Ok step)) :
+    ∃ way, decodes SPRAY x packet = ok way := by
+  cases SPRAY with
+  | false => exact ⟨none, rfl⟩
+  | true =>
+    unfold scalar.TransitionState.packet_step at run
+    obtain ⟨r, look, run⟩ := bound run
+    replace run := passed run
+    rcases run with ⟨f, rfl, run⟩ | ⟨e, rfl, run⟩
+    swap
+    · failed run
+    dsimp only at run
+    simp only [ite_true] at run
+    obtain ⟨way, look', run⟩ := bound run
+    exact ⟨way, by simpa only [decodes, ite_true] using look'⟩
+
+variable {H : Type} {sentBits : SentBits}
+
+/-- **What `serve_first` does**: the call of `serve` at a PFC port that serves its head. -/
+theorem served_first {SPRAY : Bool} {via : Paths} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+    {port : scalar.switch.SwitchPort} {s : image.SwitchState} {q : image.SwitchQueueState}
+    {p : image.PfcQueueState} {served : Option scalar.switch.ServedPacket} {cursor : Nat}
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (read : x.switch_states.val[port.state_slot.val]? = some s) (lone : s.queues.val = [q])
+    (zero : port.queue_slot.val = 0) (egress : q.egress_link = some port.egress_link)
+    (which : q.pfc = some (.Pfc p)) (unique : q.queue.contents.Nodup)
+    (named : (seenOf x q.queue.contents).map (fun x => x.map fun y => y.2.id.val) =
+      (q.queue.contents.map (·.val)).map some)
+    (lined : Lined x.image (orderAt x.switch_pfc_orders port.state_slot.val) cursor (seenOf x q.queue.contents))
+    (chose : Chosen SPRAY via x (q.queue.contents.map (·.val)))
+    (run : scalar.switch.TransitionState.serve_first false SPRAY x node parent port = ok (.Ok served, y)) :
+    let R := row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s
+    q.in_service = none ∧ Serving SPRAY x y port.state_slot.val s q port.egress_link
+      ((openHeads via).pick R.rest R.queue (seenIn x R.queue)) (fun i u q' =>
+        (openHeads via).start R.rest (seenIn x R.queue) i parent =
+          { leaving R.rest (seenIn x R.queue) i with
+            queues := [erase q'], order := orderAt y.switch_pfc_orders port.state_slot.val } ∧
+        ∀ first, (openHeads via).sends R.rest (seenIn x R.queue) i parent first = frameOf x.image u.1 parent first)
+      served := by
+  intro R
+  have queueR : R.queue = q.queue.contents.map (·.val) := by simp [R, row, lone]
+  have queues : R.rest.queues = [erase q] := by simp [R, row, lone]
+  have control : pfcOf (erase q).pfc = some p := by simp only [erase, which]; rfl
+  have seen : seenIn x R.queue = seenOf x q.queue.contents := by
+    rw [queueR]; simp only [seenIn, seenOf, List.map_map]; rfl
+  have choice : (openHeads via).pick R.rest R.queue (seenIn x R.queue) =
+      (firstOpen x.image p.paused_by_controller (seenOf x q.queue.contents)).map R.queue.idxOf := by
+    simp only [openHeads, queues, control, Option.bind_some, seen]; rfl
+  rw [choice]
+  unfold scalar.switch.TransitionState.serve_first at run
+  obtain ⟨s0, readS, run⟩ := bound run
+  obtain ⟨q0, readQ, run⟩ := bound run
+  obtain rfl : s = s0 := Option.some.inj (read.symm.trans (looked readS))
+  obtain rfl : q = q0 := by
+    have := looked readQ; rw [lone, zero] at this; simpa using this
+  rw [which, show image.SwitchLinkControl.pfc_in false (some (.Pfc p)) = ok (some p) from rfl, bind_ok] at run
+  dsimp only at run
+  obtain ⟨r, first, run⟩ := bound run
+  replace run := passed run
+  rcases run with ⟨⟨hit, reads⟩, rfl, run⟩ | ⟨_, rfl, run⟩
+  swap
+  · failed run
+  obtain ⟨eligible, placed⟩ := first_open first zero store named lined
+  obtain ⟨probe, _, run⟩ := bound run
+  obtain ⟨⟨s0, putState⟩, readState, run⟩ := bound run
+  obtain ⟨⟨q0, putQueue⟩, readQueue, run⟩ := bound run
+  obtain ⟨atState, writeState⟩ := taken readState
+  obtain ⟨atQueue, writeQueue⟩ := taken readQueue
+  obtain rfl : s = s0 := Option.some.inj (read.symm.trans atState)
+  obtain rfl : q = q0 := by
+    rw [lone, zero] at atQueue; simpa using atQueue
+  have fresh : ∀ z, (putQueue z).val = [z] := by
+    intro z; rw [writeQueue, lone, zero]; rfl
+  obtain ⟨⟨r, wake⟩, claim, run⟩ := bound run
+  unfold scalar.pfc.egress.claim at claim
+  cases free : q.in_service with
+  | some id =>
+    simp only [free, core.option.Option.is_some, Option.isSome_some, ite_true] at claim
+    cases same claim
+    stopped run
+  | none =>
+  refine ⟨rfl, ?_⟩
+  simp only [free, core.option.Option.is_some, Option.isSome_none, Bool.false_eq_true, ite_false] at claim
+  cases same claim
+  kept run
+  cases hit with
+  | none =>
+    cases same run
+    have eligible : none = firstOpen _ _ _ := eligible
+    exact ⟨by rw [← eligible]; rfl, _, _, by rw [fresh], rfl, rfl, writeState _⟩
+  | some hit =>
+  obtain ⟨position, payload⟩ := hit
+  have at' : q.queue.contents[position.val]? = some payload := placed _ rfl
+  have eligible : some payload.val = firstOpen _ _ _ := eligible
+  dsimp only at run
+  obtain ⟨⟨r, ps⟩, start, run⟩ := bound run
+  cases r with
+  | Err e => stopped run
+  | Ok packet =>
+  have start' : scalar.TransitionState.start_transmission x parent.target payload =
+      ok (.Ok packet, { x with packets := ps }) := by
+    unfold scalar.TransitionState.start_transmission; rw [start, bind_ok]; rfl
+  obtain ⟨e, stored, rfl, named', _, inv, table⟩ := begun store start'
+  kept run
+  obtain ⟨r, step, run⟩ := bound run
+  cases r with
+  | Err e => stopped run
+  | Ok step' =>
+  kept run
+  dsimp only at run
+  obtain ⟨way, decoded⟩ := step_way step
+  have lane := step_lane step decoded
+  obtain ⟨⟨s2, putState2⟩, readState2, run⟩ := bound run
+  obtain ⟨⟨q2, putQueue2⟩, readQueue2, run⟩ := bound run
+  obtain ⟨atState2, writeState2⟩ := taken readState2
+  obtain ⟨atQueue2, writeQueue2⟩ := taken readQueue2
+  have fits := (List.getElem?_eq_some_iff.mp read).1
+  rw [writeState, List.getElem?_set_self fits] at atState2
+  obtain rfl := Option.some.inj atState2
+  rw [fresh, zero] at atQueue2
+  obtain rfl : _ = q2 := by simpa using atQueue2
+  have fresh2 : ∀ z, (putQueue2 z).val = [z] := by
+    intro z; rw [writeQueue2, fresh, zero]; rfl
+  obtain ⟨⟨o1, putPfc⟩, pfcOf', run⟩ := bound run
+  dsimp only at pfcOf'
+  rw [which] at pfcOf'
+  cases same pfcOf'
+  dsimp only at run
+  obtain ⟨slot, cast, run⟩ := bound run
+  obtain ⟨⟨ports, putPorts⟩, open', run⟩ := bound run
+  obtain ⟨⟨o2, putOrder⟩, entry, run⟩ := bound run
+  obtain ⟨⟨v, putBytes⟩, readBytes, run⟩ := bound run
+  obtain ⟨⟨b, putByte⟩, readByte, run⟩ := bound run
+  obtain ⟨atBytes, writeBytes⟩ := slice_taken readBytes
+  obtain ⟨atByte, writeByte⟩ := taken readByte
+  obtain ⟨ordered, put⟩ := lent zero entry
+  subst ordered
+  obtain ⟨⟨r, b1, left, busy⟩, begin', run⟩ := bound run
+  replace run := passed run
+  rcases run with ⟨⟨payload', update⟩, rfl, run⟩ | ⟨_, rfl, run⟩
+  swap
+  · failed run
+  have slot0 : slot = 0#u64 := by
+    cases same cast
+    exact UScalar.eq_of_val_eq (by simp [zero])
+  obtain ⟨again, rest, busy', settled, order', less⟩ := egress_started open' slot0 begin'
+  obtain rfl : payload = payload' := Option.some.inj (at'.symm.trans again)
+  subst busy'
+  cases same run
+  have waits : R.queue[position.val]? = some payload.val := by rw [queueR, List.getElem?_map, at']; rfl
+  have member : payload.val ∈ R.queue := List.mem_of_getElem? waits
+  have way' : way = via e.descriptor.id := chose _ (queueR ▸ member) e stored way decoded
+  have seenAt : (seenIn x R.queue)[position.val]? = some (some (e.sourceTime, { e.descriptor with ecn_marked := false })) := by
+    simp only [seenIn, List.getElem?_map, waits, Option.map_some, stored]; rfl
+  have out : drained via R.rest (seenIn x R.queue) position.val parent =
+      some (step'.class, update, { p with ingresses := putPorts b1.ingresses }) := by
+    have lane' : laneOf x.image (via e.descriptor.id) port.egress_link { e.descriptor with ecn_marked := false } =
+        some (step'.class, step'.incoming) := way' ▸ lane
+    have settled' : settle p parent { e.descriptor with ecn_marked := false } step'.class step'.incoming =
+        some (update, { p with ingresses := putPorts b1.ingresses }) := settled
+    have egress' : (erase q).egress_link = some port.egress_link := egress
+    simp only [drained, queues, control, seenAt, Option.join_some, egress']
+    change (laneOf x.image _ _ _).bind _ = _
+    rw [lane']
+    change (settle _ _ _ _ _).bind _ = _
+    rw [settled']; rfl
+  have kept' : b1.order.isSome = (orderAt x.switch_pfc_orders port.state_slot.val).isSome := by
+    rw [order']; simp [dequeued]
+  obtain ⟨here, others⟩ := put b1.order kept'
+  refine ⟨position.val, { q with
+    pfc := some (.Pfc { p with ingresses := putPorts b1.ingresses }), queue := left
+    in_service := some payload, tx_ready_pending := false }, payload, e, ?_, ⟨?_, fun first => ?_⟩, rfl, ?_⟩
+  · rw [← eligible]
+    have nodup : R.queue.Nodup := by
+      rw [queueR]; exact unique.map fun _ _ => UScalar.eq_of_val_eq
+    obtain ⟨fits', at3⟩ := List.getElem?_eq_some_iff.mp waits
+    simp only [Option.map_some, ← at3, nodup.idxOf_getElem]
+  · change draining via R.rest _ _ _ = _
+    have here' : orderAt (putOrder b1.order) port.state_slot.val = dequeued R.rest.order step'.class :=
+      here.trans order'
+    simp only [draining, queues, out, here']
+    simp only [erase, which, withPfc, unrecorded]
+  · change (drained via R.rest _ _ _).bind _ = _
+    rw [out]; rfl
+  · exact { at' := at'
+            fits := by scalar_tac
+            left := rest
+            busy := rfl, wake := rfl
+            records := by simp [which, recordsOf]
+            states := ⟨_, fresh2 _, rfl, by rw [writeState2, writeState, List.set_set]⟩
+            bytes := ⟨v, b, b1.bytes, putByte b1.bytes, atBytes, by rw [zero] at atByte; exact atByte, less,
+              by rw [writeByte, zero], writeBytes _⟩
+            frame := ⟨_, _, _, _, _, rfl⟩
+            orders := others
+            stored := stored, named := named', store := inv, table := table
+            step := fun t l link aim => step_found step link aim }
 
 end DispatchProof.SwitchReady

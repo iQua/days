@@ -33,21 +33,23 @@ variable {sentBits : SentBits} {SPRAY : Bool} {hosts : Rust → List (Row H)}
 theorem Took.policy {policy policy' : Policy} {x y : Rust} {node : image.NodeDescriptor}
     {parent : event.Event} {before out : alloc.vec.Vec event.Event} {slot : Nat} {R N : Row Kept}
     (T : Took sentBits SPRAY hosts policy x y node parent before out slot R N)
-    (pick : policy.pick R.rest = policy'.pick R.rest) (start : policy.start R.rest = policy'.start R.rest) :
+    (pick : policy.pick R.rest = policy'.pick R.rest) (start : policy.start R.rest = policy'.start R.rest)
+    (sends : policy.sends R.rest = policy'.sends R.rest) :
     Took sentBits SPRAY hosts policy' x y node parent before out slot R N := by
   cases T with
   | idle moved free nothing after packets none =>
     exact .idle moved free (pick ▸ nothing) after packets none
-  | serve moved free picks at' after stored named store table source choice path arrives departs started send =>
-    exact .serve moved free (pick ▸ picks) at' (start ▸ after) stored named store table source choice path
-      arrives departs started send
+  | serve moved free picks at' fits after stored named store frame novel table source choice path arrives departs
+      started prior send =>
+    exact .serve moved free (pick ▸ picks) at' fits (start ▸ after) stored named store (sends ▸ frame) novel table
+      source choice path arrives departs started prior send
 
 /-- **The effect at a port without PFC or credits.** -/
 theorem bare_took {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {before out : alloc.vec.Vec event.Event} (real : Real (storage sentBits hosts) x)
     (good : ∀ r ∈ (storage sentBits hosts).rows x .switch, Bare r.rest)
     (single : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
-      r.queue.Nodup ∧ Named x r.queue)
+      r.queue.Nodup ∧ Named x r.queue) (roomy : ControlFrame.Roomy x)
     (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
     ∃ R N, Took sentBits SPRAY hosts bare x y node parent before out node.state_slot.val R N := by
   by_cases head : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
@@ -56,9 +58,9 @@ theorem bare_took {x y : Rust} {node : image.NodeDescriptor} {parent : event.Eve
       obtain ⟨noPfc, noCredit, _⟩ := good r (List.mem_of_getElem? here) q one
       have := head r here
       simp only [byHead, one] at this
-      exact ⟨noPfc, noCredit, this⟩) single run
+      exact ⟨noPfc, noCredit, this⟩) single roomy run
     have := head R T.moved.old
-    exact ⟨R, N, T.policy (by simp only [bare, this, ite_true]) (by simp only [bare, this, ite_true])⟩
+    exact ⟨R, N, T.policy (by simp only [bare, this, ite_true]) (by simp only [bare, this, ite_true]) rfl⟩
   · simp only [not_forall] at head
     obtain ⟨R', here', round⟩ := head
     have round : byHead R'.rest = false := by simpa using round
@@ -66,10 +68,10 @@ theorem bare_took {x y : Rust} {node : image.NodeDescriptor} {parent : event.Eve
       obtain rfl := Option.some.inj (here'.symm.trans here)
       obtain ⟨noPfc, noCredit, unordered⟩ := good _ (List.mem_of_getElem? here) q one
       simp only [byHead, one] at round
-      exact ⟨noPfc, noCredit, round, unordered⟩) single run
+      exact ⟨noPfc, noCredit, round, unordered⟩) single roomy run
     obtain rfl := Option.some.inj (here'.symm.trans T.moved.old)
     exact ⟨_, N, T.policy (by simp only [bare, round, Bool.false_eq_true, ite_false])
-      (by simp only [bare, round, Bool.false_eq_true, ite_false])⟩
+      (by simp only [bare, round, Bool.false_eq_true, ite_false]) rfl⟩
 
 /-- A start changes the byte counter, the records and, under DRR and WRR, the scheduler. -/
 theorem bare_start (kept : Kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
@@ -112,7 +114,7 @@ theorem bare_starts : Starts bare Bare where
       simp only [servesHead] at old new
       cases h : q.scheduler <;> cases h' : scheduler <;> simp_all
   lines := by
-    intro kept queue seen i parent cursor later good _ _ _ _ q control one which
+    intro kept queue seen i parent cursor later good _ _ _ _ _ _ q control one which
     have same : ∃ q', kept.queues = [q'] ∧ q.pfc = q'.pfc := by
       rcases bare_start kept seen i parent with eq | ⟨q', scheduler, one', _, _, eq⟩ <;> rw [eq] at one
       · exact ⟨q, one, rfl⟩
@@ -138,6 +140,8 @@ theorem bare_arm {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.Simula
     (wired : Wired image net (pathsOf fix.chosen) course) (listed : Listed image fix.identity)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxReady
       (Serves image (switchPort (pathsOf fix.chosen) bare other)) reached)
+    (filled : ∀ {x s}, reached x s → ∀ k, ((storage fix.sent hosts).rows x k).length = (image.stateArena k).length)
+    (roomy : ∀ {x s}, reached x s → ControlFrame.Roomy x)
     (buf : TimerBuffer d (view (storage fix.sent hosts) image
       (Inv fix.sent image hosts Bare course payloads reached)))
     (held : buf.held = (storage fix.sent hosts).timers)
@@ -146,7 +150,7 @@ theorem bare_arm {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.Simula
     Arm buf image (Serves image (switchPort (pathsOf fix.chosen) bare other)) fix.marks .SwitchTxReady :=
   ⟨Serves.protocol ids oracle,
     ready_handles agree owned ids distinct routes
-      (fun real good single run => bare_took real good single run)
-      bare_starts wired listed run buf held rest'⟩
+      (fun real good here single run => bare_took real good single (roomy here.choose_spec) run)
+      bare_starts (fun _ _ _ _ _ _ sent => by cases sent) filled wired listed run buf held rest'⟩
 
 end DispatchProof.SwitchReady

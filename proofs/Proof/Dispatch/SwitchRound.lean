@@ -595,6 +595,7 @@ theorem served_round {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {
     rw [← mapped, List.Nodup.idxOf_getElem unique]
   · rw [profiled, after, waits]
   · exact { at' := waits'
+            fits := by scalar_tac
             left := gone, busy := rfl, wake := rfl, records := rfl
             states := by
               refine ⟨_, ?_, ?_, (writeState' _).trans (by rw [writeState, List.set_set])⟩

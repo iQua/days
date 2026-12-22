@@ -411,7 +411,7 @@ inductive Took (sentBits : SentBits) (SPRAY : Bool) (hosts : Rust → List (Row 
       {frame : Option (Recorded × image.PacketDescriptor)}
       (moved : Moved sentBits hosts x y slot R N) (free : R.busy = none)
       (picks : policy.pick R.rest R.queue (seenIn x R.queue) = some i)
-      (at' : R.queue[i]? = some payload.val)
+      (at' : R.queue[i]? = some payload.val) (fits : i ≤ Usize.max)
       (after : N = { queue := R.queue.eraseIdx i, busy := some payload.val
                      sent := sentBits .switch slot payload.val, wake := false
                      departed := R.departed, cursor := last.val
@@ -577,6 +577,7 @@ structure Started (SPRAY : Bool) (x y : Rust) (slot : Nat) (s : image.SwitchStat
     (e : StoreSpec.Entry image.PacketDescriptor)
     (target : core.result.Result event.NodeId scalar.ExecutionError) : Prop where
   at' : q.queue.contents[i]? = some payload
+  fits : i ≤ Usize.max
   left : q'.queue.contents = q.queue.contents.eraseIdx i
   busy : q'.in_service = some payload
   wake : q'.tx_ready_pending = false
@@ -689,6 +690,7 @@ theorem served_head {SPRAY : Bool} {x y : Rust} {parent : event.Event} {port : s
   refine ⟨0, { q with queue := waiting, in_service := some payload, tx_ready_pending := false }, payload, e,
     by simp [left], ⟨rfl, rfl, rfl, rfl⟩, rfl, ?_⟩
   exact { at' := by simp [left]
+          fits := Nat.zero_le _
           left := by rw [tail, left]; rfl
           busy := rfl, wake := rfl, records := rfl
           states := ⟨_, fresh _, rfl, writeState _⟩
@@ -896,7 +898,7 @@ theorem serve_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {policy : Poli
       (moved_of at' final (fun i ne => by dsimp only; rw [bytesOut, List.getElem?_set_ne (Ne.symm ne)])
         F.orders (by simp [one]) real.single rfl rfl rfl rfl rfl rfl
         fun _ => by simp only [one, lone, List.head?_cons, Option.bind_some, F.records])
-      (by simp [row, lone, free]) picks waits ?_ F.stored F.named kept ((sends _).trans spoke) novel
+      (by simp [row, lone, free]) picks waits F.fits ?_ F.stored F.named kept ((sends _).trans spoke) novel
       (joins.trans (congrArg (fun t => joined parent t frame) F.table)) source choice ?_
       arrives departs rfl prior emit⟩
     · rw [start]
