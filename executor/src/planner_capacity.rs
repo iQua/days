@@ -1050,8 +1050,12 @@ impl PlannerCapacityContext {
         let swift =
             crate::device_sizing::swift_region_words_filtered(image, &owns_source, &owns_target)
                 .map_err(|e| e.to_string())?;
+        // Partitioned runs refuse sprayed images, so the region never needs filtering.
+        let spray = crate::device_spray::spray_region_words(image)
+            .ok_or("TCP state plane overflows usize")?;
         let total_words = roce_words
             .checked_add(swift)
+            .and_then(|n| n.checked_add(spray))
             .and_then(|n| n.checked_add(stages))
             .and_then(|n| n.checked_add(packed_words))
             .ok_or("TCP state plane overflows usize")?;
