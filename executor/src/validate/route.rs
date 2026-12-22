@@ -83,29 +83,42 @@ pub(super) fn direct_target(
 pub(super) enum HopError {
     /// The link cannot carry the packet in a representable time.
     Delay(TimeError),
-    /// `note` refused the hop: the packet's route takes too long.
+    /// The sum of the delays up to this hop is not representable.
     Total,
 }
 
-/// Passes each hop of `path` to `note`: its link, the logical process behind it, and the delay of
-/// `bytes` on the link. A channel for that hop needs a delay no greater than this one.
+/// Passes each hop of `path` to `note`: its link, the logical process behind it, the delay of
+/// `bytes` on the link, and `live`. A channel for that hop needs a delay no greater than this one,
+/// and a `live` hop needs a channel. With `bounded` the sum of the delays must be representable.
 pub(super) fn delays(
     links: &[LinkDescriptor],
     path: &[LinkId],
     terminal: NodeId,
     bytes: u64,
-    note: &mut impl FnMut(LinkId, NodeId, u64) -> bool,
+    live: bool,
+    bounded: bool,
+    note: &mut impl FnMut(LinkId, NodeId, u64, bool),
 ) -> Result<(), (LinkId, HopError)> {
     let mut step = 0;
+    let mut total = 0_u64;
     while step < path.len() {
         let link = link_at(links, path[step]).expect("route links were resolved before validation");
         let delay = match link.delay_ns(bytes) {
             Ok(delay) => delay,
             Err(error) => return Err((link.id, HopError::Delay(error))),
         };
-        if !note(link.id, direct_target(links, path, step, terminal), delay) {
-            return Err((link.id, HopError::Total));
+        if bounded {
+            let Some(sum) = total.checked_add(delay) else {
+                return Err((link.id, HopError::Total));
+            };
+            total = sum;
         }
+        note(
+            link.id,
+            direct_target(links, path, step, terminal),
+            delay,
+            live,
+        );
         step += 1;
     }
     Ok(())
