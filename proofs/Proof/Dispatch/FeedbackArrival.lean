@@ -32,7 +32,7 @@ theorem path_noted {SPRAY : Bool} {x y : Rust} {packet : image.PacketDescriptor}
       obtain rfl := Option.some.inj eq
       exact before rt has
     refine ⟨choosing, fun before d _ _ => path_congr (x := x) (y := { x with spray := some { rt with flows := fs } }) rfl
-      before (choosing before) (by change some _ = Option.map _ x.spray; rw [has]; rfl)⟩
+      before (choosing before) (by change some _ = Option.map _ x.spray; rw [has]; rfl), by simp [has]⟩
   have whole : (∃ sp, x = { x with spray := sp }) ∧ KeepsPaths x x := ⟨⟨x.spray, rfl⟩, .of rfl rfl⟩
   unfold scalar.host.TransitionState.note_marked_choice at run
   split at run
@@ -156,11 +156,13 @@ theorem unlent {x : Rust} {node : image.NodeDescriptor} {flow : event.FlowId}
     obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp E.state
     exact (congrArg _ eq.symm).trans (List.set_getElem_self fits)
 
-/-- **What a quiet arrival leaves**: one host row changes, and the packet ends. -/
-structure Taken (x y : Rust) (slot : Nat) (packet : image.PacketDescriptor) (s s' : image.HostState) : Prop where
+/-- **What a quiet arrival leaves**: one host row changes, and the packet ends. `mark` is the
+    new stage index of the host, if the call changed it. -/
+structure Taken (x y : Rust) (slot : Nat) (packet : image.PacketDescriptor) (s s' : image.HostState)
+    (mark : Option stage_index.HostStageSlot := none) : Prop where
   host : (states x.hosts)[slot]? = some s
   hosts : states y.hosts = (states x.hosts).set slot s'
-  indices : layout y.hosts = layout x.hosts
+  indices : layout y.hosts = relaid x.hosts slot mark
   switches : y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
     y.switch_pfc_orders = x.switch_pfc_orders
   whole : y.local_node = x.local_node
@@ -174,13 +176,13 @@ structure Taken (x y : Rust) (slot : Nat) (packet : image.PacketDescriptor) (s s
 
 /-- The delivery after a call that changed the hosts, the sprayer's table and the trace only. -/
 theorem quiet {SPRAY : Bool} {x w y : Rust} {node : event.NodeId} {a : Raw} {packet : image.PacketDescriptor}
-    {how : scalar.ArrivalDisposition} {slot : Nat} {s s' : image.HostState}
+    {how : scalar.ArrivalDisposition} {slot : Nat} {s s' : image.HostState} {mark : Option stage_index.HostStageSlot}
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (ends : how = .Delivered ∨ how = .Feedback)
     (host : (states x.hosts)[slot]? = some s)
     (middle : ∃ hs sp trace, w = { x with hosts := hs, spray := sp, mechanism_transitions := trace })
-    (kept : layout w.hosts = layout x.hosts) (state : states w.hosts = (states x.hosts).set slot s')
+    (kept : layout w.hosts = relaid x.hosts slot mark) (state : states w.hosts = (states x.hosts).set slot s')
     (keeps : KeepsPaths x w) (run : scalar.host.TransitionState.deliver SPRAY w node a packet how = ok (.Ok (), y)) :
-    Taken x y slot packet s s' := by
+    Taken x y slot packet s s' mark := by
   obtain ⟨hs, sp, trace, rfl⟩ := middle
   obtain ⟨settled, store', drop, paths⟩ :=
     HostReply.delivered (x := { x with hosts := hs, spray := sp, mechanism_transitions := trace }) ends store run
@@ -192,7 +194,8 @@ theorem quiet {SPRAY : Bool} {x w y : Rust} {node : event.NodeId} {a : Raw} {pac
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   exact ⟨host, hosts1 ▸ state, hosts1 ▸ kept, switches1, node1, image1, ledger1, flag1, timers1, store', drop,
     ⟨fun b => paths.choosing (keeps.choosing b), fun b d stored was =>
-      (paths.path (keeps.choosing b) d stored was).trans (keeps.path b d was was)⟩⟩
+      (paths.path (keeps.choosing b) d stored was).trans (keeps.path b d was was),
+      paths.sprays.trans keeps.sprays⟩⟩
 
 /-- Both branches of `host_remote_arrival` take a CNP to its handler. -/
 theorem cnp_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
@@ -371,6 +374,18 @@ private theorem rated_sizes {b : Bool} {r rg : image.RateGenerator} {emitted v :
     cases same run; exact ⟨rfl, rfl⟩
   · cases same run; exact ⟨rfl, rfl⟩
 
+/-- A TCP sender takes no congestion notification. -/
+theorem feedback_waits {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' : image.FlowGeneratorState}
+    {trace : Option dcqcn.DcqcnTransitionRecord}
+    (run : scalar.dcqcn.feedback a node flow g = ok (.Ok trace, g')) : ∀ t, g.kind = .Tcp t → Unsent g → Unsent g' := by
+  intro t kind _
+  unfold scalar.dcqcn.feedback at run
+  obtain ⟨o, _, run⟩ := bound run
+  obtain ⟨r, _, run⟩ := bound run
+  cases r with
+  | Err e => simp at run
+  | Ok count => simp [core.result.Result.Insts.CoreOpsTry.branch, kind] at run
+
 /-- A cut changes the controller and the rate only, and a finished source stays finished. -/
 theorem feedback_cut {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' : image.FlowGeneratorState}
     {trace : Option dcqcn.DcqcnTransitionRecord}
@@ -483,13 +498,13 @@ def Cnp (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
 
 /-- The host's row after a quiet arrival, for `alone`. -/
 theorem Taken.alone {x y : Rust} {slot : Nat} {packet : image.PacketDescriptor} {s s' : image.HostState} {a : Raw}
-    (Q : Taken x y slot packet s s') (whole : x.local_node = none) (named : packet.id = a.payload)
+    {mark : Option stage_index.HostStageSlot} (Q : Taken x y slot packet s s' mark) (whole : x.local_node = none) (named : packet.id = a.payload)
     (records : recordsOf s'.pfc = recordsOf s.pfc) (grows : s.next_payload_seq.val ≤ s'.next_payload_seq.val)
     (port : s'.queue = s.queue ∧ s'.in_service = s.in_service ∧ s'.tx_ready_pending = s.tx_ready_pending ∧
       s'.departed_packets = s.departed_packets ∧ s'.next_origin_seq = s.next_origin_seq) :
-    Alone sentBits x y slot a s s' [] :=
+    Alone sentBits x y slot a s s' [] mark :=
   ⟨Q.host, Q.hosts, Q.indices, Q.switches, Q.whole.trans whole, Q.net, Q.ledger, Q.flag, Q.store, named ▸ Q.ends, Q.paths,
-    records, grows, congrArg _ port.1, port.2.1, port.2.2.2.1, fun tcp net => ⟨(row sentBits (DispatchProof.HostArm.indices x.hosts) tcp net slot s').rest, by
+    records, grows, congrArg _ port.1, port.2.1, port.2.2.2.1, fun tcp net => ⟨(row sentBits (reindexed x.hosts slot mark) tcp net slot s').rest, by
       obtain ⟨queue, busy, wake, departed, cursor⟩ := port
       simp only [row, queue, busy, wake, departed, cursor, List.length_nil, Nat.add_zero]⟩⟩
 
@@ -527,7 +542,7 @@ theorem plain_feedback
   obtain ⟨e, stored, plain⟩ := case
   obtain ⟨rfl, flow, how, w, z, count, ⟨sp, rfl⟩, keeps, ends⟩ := feedback_routed real.store stored plain ran
   obtain ⟨s, i, total, hs, s', which, host, index, rfl, kept, state, does⟩ := feedback_does real.whole plain count
-  have Q := quiet real.store which host ⟨hs, sp, x.mechanism_transitions, rfl⟩ kept state
+  have Q := quiet (mark := none) real.store which host ⟨hs, sp, x.mechanism_transitions, rfl⟩ kept state
     (keeps.around rfl rfl rfl rfl rfl) ends
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have sent := (brought run there live.1 call stored).1
@@ -535,7 +550,7 @@ theorem plain_feedback
   · refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
       owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
       (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
-      (renewed_one generator rfl rfl rfl id id rfl) trivial (by rw [Q.timers]; simp)
+      (renewed_one generator rfl rfl rfl id id rfl (fun _ _ unsent => unsent)) trivial (by rw [Q.timers]; simp)
       (fun _ => releases there live.1 mem owner) ?_
     intro R
     rw [rest_of (s := s) (s' := { s with generators := s.generators.set position { g with
@@ -586,7 +601,7 @@ theorem cnp_arrival
   refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
     owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
     (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
-    (renewed_one generator rfl rfl fixed over (counted _) rfl) trivial (by rw [Q.timers]; simp)
+    (renewed_one generator rfl rfl fixed over (counted _) rfl (feedback_waits react)) trivial (by rw [Q.timers]; simp)
     (fun _ => releases there live.1 mem owner) ?_
   intro R
   rw [rest_of (s := s) (s' := { s with generators := s.generators.set position g' }) rfl rfl

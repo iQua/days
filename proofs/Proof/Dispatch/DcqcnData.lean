@@ -274,7 +274,7 @@ theorem dcqcn_data
     tx_ready_pending := wake, dcqcn_receivers := some (rs0.set position r'), next_payload_seq := next
     sourced_packets := sourced, received_packets := total }
   have hears : Reception net t s₁ := by
-    refine ⟨rfl, rfl, id, ?_⟩
+    refine ⟨rfl, rfl, id, ?_, rfl⟩
     simp only [Receivers.fixed, receiversOf, s₁, has, Option.map_some, Option.getD_some, Slice.set_val_eq]
     rw [set_view at' (fun r => (r.flow, r.cnp_size_bytes)) (by simp only [fixed])]
   -- The protocol, for any host state that differs from `s₁` in its queue and its event cursor.
@@ -292,7 +292,7 @@ theorem dcqcn_data
     have shape : next = t.next_payload_seq := shape
     exact replying (SPRAY := SPRAY) (out := none) owned ids distinct listed returns sized run given buf held rest' sync wf
       live mem owner rfl role ran' (T.silent real.whole named (by rw [shape]) ⟨rfl, rfl, rfl, rfl⟩) empty rfl other target
-      (own ▸ here) ⟨hears.1, hears.2, hears.3, hears.4⟩ rfl T.timers (by simp) (does s₁ rfl)
+      (own ▸ here) ⟨hears.1, hears.2, hears.3, hears.4, hears.5⟩ rfl T.timers (by simp) (does s₁ rfl)
   | some p =>
     obtain ⟨cnp, ready⟩ := p
     obtain ⟨echoed, sent⟩ := tail

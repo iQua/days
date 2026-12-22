@@ -530,19 +530,23 @@ handler bodies remains open.
      of the state are never changed: the image, the flow, the transport,
      the timer packet, the packet size and the total bytes of each sender
      (`fixedOf`), the flows with a selective record, the flow and the reply
-     size of each receiver, the table that finds a sender by its flow, and
+     size of each receiver, the table that finds a sender by its flow, the
+     stage records without their progress and release (`planned`), whether
+     the run has a table of path choices (`sprays`), and
      the lengths of the tables. The senders keep `Resting` and `Counted`: a
      sender that is done has all its data acknowledged, and a sender starts
      each packet at a multiple of its packet size (`Edge`). The next
      packet of a RoCE or HPCC sender is never below the acknowledged
      data, so a sender that is done sends nothing. A TCP sender keeps a
      valid congestion controller (`TcpProof.Host.Valid`), and its kind is
-     in `fixedOf`. The RoCE and
+     in `fixedOf`. A TCP sender whose stage is not released waits and has
+     sent nothing (`Unreleased`). The RoCE and
      HPCC receivers keep the same for the byte that they expect
      (`received`). For a RoCE or HPCC packet, `Facts.edge` is the byte at
-     which it ends or that it acknowledges. For a packet of the image, this
-     is a packet boundary of the flow (`Edged`), and `fits` can ask the
-     same of a new one. The table of sent
+     which it ends or that it acknowledges, and for a TCP segment the byte
+     at which it ends. For a packet of the image, this is a packet boundary
+     of the flow, or for TCP at most the last byte (`Edged`), and `fits`
+     can ask the same of a new one. The table of sent
      TCP segments keeps the order of the flows. A call that writes no sender
      and no receiver proves all of it with one argument (`Quiet`), and a call
      that writes those of one host owes `Renewed`. The final
@@ -654,13 +658,14 @@ handler bodies remains open.
    - `Routes`: the outer dispatcher calls this arm. All arms have it.
    - `Wired`: a packet that leaves over a link of its route, or of the path
      that it was sprayed on, reaches the next LP of its course, and a
-     declared channel covers each packet that the run has recorded.
+     declared channel covers each packet that the run has stored (`Known`).
      `Assembly.wired` ([Open.lean](Open.lean)) derives it from the two parts
      that follow.
      [Wired.lean](Wired.lean) proves the parts on
      links, next LPs and courses (`Wiring.wired`) from the accepted tables.
      Two inputs remain (`Tabled.routes`, `Decoded`): `validate_flows`
-     accepted each route, and a sprayed packet has a decoded path. The
+     accepted each route, and a sprayed packet has a decoded path that
+     starts at the source of its flow. The
      arm also needs that every LP of the Rust image is declared.
      [Covered.lean](Covered.lean) proves the part on channels
      (`Wiring.covered`) for each packet whose hops the validator noted
@@ -668,13 +673,38 @@ handler bodies remains open.
      validator's walk of its route with its size. For a packet that the
      run creates, [Sizes.lean](Sizes.lean) proves the size from the
      function that builds it: constant, rate, DCQCN, TCP, RoCE, selective,
-     HPCC and Swift data, and their replies. An arm
-     still owes three facts about the run: a RoCE, HPCC or Swift packet starts
-     at a packet boundary, a segment that TCP repeats is not empty, and
-     the sender of a new data packet is not `Finished`, because the
-     validator asks for the channels of every other sender. `Sizes`
-     proves the last one for constant, rate and DCQCN sources, which
-     check their status, and `tcp_done` for new TCP segments. The
+     HPCC and Swift data, and their replies.
+     [Edges.lean](Edges.lean) connects this to the run. It defines the
+     condition on a new packet (`Fits`): data comes from a sender that was
+     not `Finished` at the start and has at least the size that the
+     validator used, a reply has the size of its receiver, a RoCE or
+     HPCC packet ends at a packet boundary, and a TCP segment ends within
+     its flow. It also proves that the shipped
+     functions for pacing, acknowledgments, timeouts and received data
+     keep the boundaries of the sender or receiver that they write
+     (`Keeps`, `Awaits`), and that a RoCE or HPCC
+     sender that is done has nothing to send (`Tally.busy`). An arm gets
+     `Fits` for its new packet with `fits_data` or `fits_reply`.
+     [Walks.lean](Walks.lean) proves `Covered` for each packet that the
+     run has stored (`covered_run`), from `Given` or `Fits` and the walks
+     of the validator (`Walks`). `Walks` is a premise, because
+     `validate_packets_and_derive_delays` is not extracted. It also asks
+     that each data or feedback packet of the image is live, and it is
+     for runs without spraying. A sprayed packet owes `Noted` itself
+     (`sprayed`). Still
+     owed: a segment that TCP repeats is not empty, a packet of selective
+     retransmission starts below the end of the transfer (`inside` in
+     `selective_new`), and `Single`: a flow has one sender. The validator
+     refuses a second one (`validate_generators`), but this is not proved
+     yet. The validator asks for the reply channel of a sender that was
+     done at the start only if the image has data of the flow. For TCP
+     and DCQCN it now counts only live data, which is less than `Fits`
+     says. The course of a payload (`courseOf`) follows its kind: data
+     and feedback take the route or the sprayed path (`origin` says where
+     they start), a stage notice goes from the source of its flow to the
+     target (`notice`), a PFC or credit frame goes to the LP that sends on
+     the controlled link (`frame`), and a timer token goes nowhere
+     (`roads`). The
      closures that note a hop, and the last loop of `validate_channels`,
      are stated as contracts (`Notebook.Notes`, `Used`).
    - `InRun`: the facts about the run that all arms take. `Stage.inRun`
@@ -950,19 +980,27 @@ handler bodies remains open.
    takes what each arm proves (`Proves`) and gives the `Execution` of the
    shipped driver and `Lawful` for all arms together. All arms use one
    invariant, one timer buffer and one `choice`. [Open.lean](Open.lean) puts in
-   `host_tx_ready`, `host_tx_complete`, `switch_tx_complete` and
-   `host_packet_arrival` (`bodies`). The last one holds for runs without HPCC
-   and spraying. `Open` has a field for each of the other five arms, and the
-   premises that the four arms still have. What remains besides them:
+   `host_tx_ready`, `host_tx_complete`, `switch_tx_complete`,
+   `host_packet_arrival`, `host_retransmission_timeout` and
+   `host_remote_arrival` (`bodies`). The last three hold for the runs of
+   `First`. `Open` has a field for each of the other three arms, and the
+   premises that the six arms still have. `Remote`
+   ([RemoteOpen.lean](RemoteOpen.lean)) has those of the remote arrival at a
+   host. There `kinds` is the step of the packet kinds without a case, and
+   `left` is their case. What remains besides them:
    - *The driver:* `Enters` and `Takes`, and for each arm the shipped
      function that it calls (`Routes`). They hold by definition once
      `dispatch_selected` is extracted.
    - *The image:* `StaticImageWellFormed`, `DescriptorOracleWellFormed`,
-     `Wired`, that no packet visits an LP twice, and `Accepted`: the
-     lengths of the tables, and that two hosts do not send the same flow.
+     that no packet visits an LP twice, and `Accepted`: the lengths of the
+     tables, and that a flow has one sender. `Mapped` ([Mapped.lean](Mapped.lean))
+     says that the course of each packet is `Wiring.courseOf` of the accepted
+     routes, and that each sender is at the source of its flow
+     (`validate.rs` refuses other images). From it follow the wiring of the
+     links, where data of a flow starts, and where an answer starts.
    - *Arriving packets:* `Arriving` says that a pending arrival at a source
-     is data at the first LP of its course, that data of one flow start at
-     one LP, and that a new packet has a size that `fits`.
+     is data at the first LP of its course, and that a new packet has a size
+     that `fits`.
    - *The model image and the run:* `Listed`, and that the marks of the
      events are those of the log. The marks can be read from the log,
      because the log is the same for any marks (`logged`). The packets of the

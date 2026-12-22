@@ -292,7 +292,8 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
     · have last : ∀ d, (Choosing w) → scalar.TransitionState.spray_decoded_data_path y d =
           scalar.TransitionState.spray_decoded_data_path w d := fun d before =>
         path_congr net before (fun rt eq => before rt (spray ▸ eq)) (by rw [spray])
-      refine ⟨fun b rt eq => T.paths.choosing b rt (spray ▸ eq), fun b d stored was => ?_⟩
+      refine ⟨fun b rt eq => T.paths.choosing b rt (spray ▸ eq), fun b d stored was => ?_,
+        (by rw [spray] : y.spray.isSome = w.spray.isSome).trans T.paths.sprays⟩
       refine (last d (T.paths.choosing b)).trans (T.paths.path b d ?_ was)
       -- A packet that is stored before and after the call is not a new one, so it is stored in `w`.
       intro gone

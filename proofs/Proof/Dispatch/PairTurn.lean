@@ -320,7 +320,7 @@ theorem tick_keeps {found : Option roce_selective.RoceSelectiveSenderState} {c :
       ok (.Ok step, g', seq, sourced, pfc, sel', rows')) :
     fixedOf g' = fixedOf g ∧ recorded sel' = recorded sel ∧
       (Counted sel g → (Idle g → Idle g') ∧ Counted sel' g') ∧
-      ∀ other, other.flow ≠ g.flow → Counted sel other → Counted sel' other := by
+      (∀ other, other.flow ≠ g.flow → Counted sel other → Counted sel' other) ∧ ∃ r, g.kind = .Roce r := by
   have flow := (ticked run).flow
   obtain ⟨back, find⟩ := mut_found look
   unfold scalar.host.pair.tick at run
@@ -331,13 +331,14 @@ theorem tick_keeps {found : Option roce_selective.RoceSelectiveSenderState} {c :
     cases same run
     obtain ⟨r, r', K⟩ := go_back_n_keeps one
     obtain ⟨fixed, idle, counted⟩ := K.renews flow ⟨back, own ▸ find⟩
-    exact ⟨fixed, rfl, fun c => ⟨fun i => idle i c, counted c⟩, fun _ _ c => c⟩
+    exact ⟨fixed, rfl, fun c => ⟨fun i => idle i c, counted c⟩, fun _ _ c => c, r, K.before⟩
   | some s =>
     have ne : scalar.host.pair.SELECTIVE ≠ scalar.host.pair.GO_BACK_N := fun eq => by
       have := congrArg UScalar.val eq; simp [scalar.host.pair.SELECTIVE, scalar.host.pair.GO_BACK_N] at this
     rw [show protocolOf (some s).isSome = scalar.host.pair.SELECTIVE from rfl, ite_eq_right ne, ite_eq_left rfl] at run
     obtain ⟨r, r', s1, s2, back1, kind, find1, rfl, K⟩ := selective_repeat_keeps run
-    exact K.renews kind flow (own ▸ find1)
+    obtain ⟨fixed, records, mine, others⟩ := K.renews kind flow (own ▸ find1)
+    exact ⟨fixed, records, mine, others, r, kind⟩
 
 /-- **The tick keeps what the run says of the host's senders.** -/
 theorem PairTicks.renewed {flow : event.FlowId} {k : Kept} {free : Bool} {a : Raw} {b : Born} (does : PairTicks flow k free a b)
@@ -347,12 +348,12 @@ theorem PairTicks.renewed {flow : event.FlowId} {k : Kept} {free : Bool} {a : Ra
     (counted : ∀ g ∈ k.state.generators.val, Counted k.state.roce_selective g) : Renewed k { k with state := b.state } := by
   obtain ⟨found, position, g, count, step, g', seq, sourced, pfc, sel, ⟨i, index, first⟩, at', look, _, run, rfl⟩ := does
   have own : g.flow = flow := (alone index first at').mpr rfl
-  obtain ⟨fixed, records, mine, others⟩ := tick_keeps own look run
+  obtain ⟨fixed, records, mine, others, r, roce⟩ := tick_keeps own look run
   obtain ⟨idle, counted'⟩ := mine (counted g (List.mem_of_getElem? at'))
   have flow' := (ticked run).flow
   have away : ∀ {j other}, j ≠ position.val → k.state.generators.val[j]? = some other → other.flow ≠ g.flow :=
     fun ne there same => ne ((alone index first there).mp (same.trans own))
-  refine .sends (fun j g0 there rests => ?_) (fun all g0 mem => ?_) ?_ records rfl rfl
+  refine .sends (fun j g0 there rests => ?_) (fun all g0 mem => ?_) ?_ records rfl rfl (fun j g0 g1 there now tcp unsent => ?_)
   · by_cases here : j = position.val
     · subst here
       obtain rfl := Option.some.inj (at'.symm.trans there)
@@ -373,5 +374,13 @@ theorem PairTicks.renewed {flow : event.FlowId} {k : Kept} {free : Bool} {a : Ra
       exact others g0 (away here there) (all g0 (List.mem_of_getElem? there))
   · simp only [alloc.vec.Vec.set_val_eq]
     exact set_view at' _ fixed
+  · simp only [alloc.vec.Vec.set_val_eq] at now
+    by_cases here : j = position.val
+    · subst here
+      obtain rfl := Option.some.inj (at'.symm.trans there)
+      obtain ⟨t, is⟩ := tcp
+      cases roce.symm.trans is
+    · rw [List.getElem?_set_ne (Ne.symm here)] at now
+      exact Option.some.inj (there.symm.trans now) ▸ unsent
 
 end DispatchProof.HostArm

@@ -197,7 +197,7 @@ theorem paced {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : Raw} {bef
 /-- A fact about the senders of each host, at one host. -/
 private theorem at_slot {P} {x : Rust} (each : Each P x) {slot : Nat} {s : RustTime.image.HostState}
     (host : (states x.hosts)[slot]? = some s) : P s.generators.val
-      ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s⟩ :=
+      ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val⟩ :=
   each.at' (slot := slot) (by unfold senders; rw [List.getElem?_map, host]; rfl)
     (by unfold others; rw [List.getElem?_mapIdx, host]; rfl)
 
@@ -285,6 +285,7 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
     · obtain ⟨rfl, rfl⟩ := run'
       refine ⟨h, none, _, empty, quiet_turn real stateAt, ⟨none, _, .alone deferred known (by rw [desc]; exact own), rfl⟩, ?_⟩
       exact .sends (fun _ g at' rests => ⟨g, at', rfl, rests⟩) id rfl rfl rfl rfl
+        fun _ _ _ there now _ unsent => Option.some.inj (there.symm.trans now) ▸ unsent
     · have first : ∃ i, (indices x.hosts)[n.state_slot.val]? = some i ∧
           stage_index.HostStageIndex.first_generator i.index e.descriptor.flow = ok (some position, i.index) := by
         obtain ⟨i, owners, index, read, ⟨f, head⟩, _⟩ := own

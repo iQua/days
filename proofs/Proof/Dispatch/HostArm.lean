@@ -47,8 +47,10 @@ theorem sole {m n : NodeDescriptor} (owned : ExactStateOwnership image) (left : 
   obtain ⟨_, _, _, _, one⟩ := (owned.2 _ _).mp (owned.1 n right)
   exact (one m left same.1 same.2).trans (one n right rfl rfl).symm
 
-/-- The run has recorded the packet `p`. -/
-def Known (identity : Nat → Option Facts) (p : Nat) : Prop := ∃ t, identity p = some t
+/-- **The run has stored the packet `p`**, in a state that it reaches. The premise on
+    channels is only about these packets: what the maker of a packet owes for it
+    (`Reads.fits`) is known once the packet is stored, and not before. -/
+def Known {H : Type} (reached : Reached H) (p : Nat) : Prop := ∃ x s, reached x s ∧ packets x p ≠ none
 
 /-- **What the validator checks of the routes.** A packet that leaves a node
     over a link of its route, or of the path `via` that it was sprayed on, reaches
@@ -260,7 +262,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostTxReady (step HPCC SPRAY))
-    (wired : Wired image net (pathsOf fix.chosen) course (Known fix.identity))
+    (wired : Wired image net (pathsOf fix.chosen) course (Known reached))
     (listed : Listed image fix.identity)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostTxReady
       (Serves image (portOf HPCC fix other)) reached)
@@ -324,10 +326,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
     rw [chosen_decodes stored now decoded, named]
     simp only [via, pathsOf, fixed, Option.join_some]
   have recorded : ∀ {payload : event.PayloadId} {e}, packets x payload.val = some e →
-      Known fix.identity payload.val := fun {payload e} stored =>
-    ⟨_, run.known trace _ _ (by
-      change (packets x payload.val).map _ = _
-      rw [stored]; rfl)⟩
+      Known reached payload.val := fun stored => ⟨x, before, trace, by rw [stored]; simp⟩
   have single : ∀ R, (hosts fix.sent x)[n.state_slot.val]? = some R → R.queue.Nodup := by
     intro R at3
     have := sound.copies _ mem

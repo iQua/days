@@ -120,7 +120,8 @@ inductive Stepped (node : event.NodeId) (count next seq sourced sourced' : U64) 
     Option (Bool × Option (event.PayloadId × U64) × Option image.PacketDescriptor × Bool) → Prop
   | stale (same : g' = g) (none' : seq = next) (kept : sourced' = sourced) : Stepped node count next seq sourced sourced' d g g' none
   | step {emitted after fresh terminal} (follows : Successor node count next seq d emitted after fresh terminal)
-      (fixed : fixedOf g' = fixedOf g) (live : ¬Idle g) (counted : ∀ sel, Counted sel g → Counted sel g') :
+      (fixed : fixedOf g' = fixedOf g) (live : ¬Idle g) (counted : ∀ sel, Counted sel g → Counted sel g')
+      (untcp : ∀ t, g.kind ≠ .Tcp t) :
       Stepped node count next seq sourced sourced' d g g' (some (emitted, after, fresh, terminal))
 
 theorem Stepped.fixed {node : event.NodeId} {count next seq sourced sourced' : U64} {d : image.PacketDescriptor}
@@ -150,13 +151,13 @@ theorem rate_step {node : event.NodeId} {count stop next sourced : U64} {a : eve
        obtain ⟨follows, _, same⟩ := successor_follows _ ‹scalar.source.successor _ _ _ _ _ _ _ _ _ _ _ = _› _ (went ‹_›)
        first
          | (obtain ⟨k, flow, _, bytes⟩ := count_keeps ‹scalar.source.count _ _ _ _ = _› (went ‹_›)
-            refine .step follows ?_ live fun sel counted => ?_
+            refine .step follows ?_ live (fun sel counted => ?_) (by rw [kind]; nofun)
             · simp only [fixedOf, kind, same, flow]
             · unfold Counted at counted ⊢
               rw [kind] at counted
               simp only [same, bytes]
               exact counted.step fits)
-         | (refine .step follows ?_ live fun sel counted => ?_
+         | (refine .step follows ?_ live (fun sel counted => ?_) (by rw [kind]; nofun)
             · simp only [fixedOf, kind, same]
             · unfold Counted at counted ⊢
               rw [kind] at counted
@@ -203,7 +204,7 @@ theorem dcqcn_step {node : event.NodeId} {count stop next sourced : U64} {full :
                  have rate := settles_rate _ ‹(if _ then _ else _) = ok (_, _)›
                  dsimp only at rate
                  cases eq
-                 refine .step follows ?_ live fun sel counted => ?_
+                 refine .step follows ?_ live (fun sel counted => ?_) (by rw [kind]; nofun)
                  · simp only [fixedOf, kind, same, flow, rate]
                  · unfold Counted at counted ⊢
                    rw [kind] at counted
@@ -217,7 +218,7 @@ theorem dcqcn_step {node : event.NodeId} {count stop next sourced : U64} {full :
                  have rate := settles_rate _ ‹(if _ then _ else _) = ok (_, _)›
                  dsimp only at rate
                  cases eq
-                 refine .step follows ?_ live fun sel counted => ?_
+                 refine .step follows ?_ live (fun sel counted => ?_) (by rw [kind]; nofun)
                  · simp only [fixedOf, kind, same, rate]
                  · unfold Counted at counted ⊢
                    rw [kind] at counted

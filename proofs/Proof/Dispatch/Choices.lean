@@ -123,18 +123,20 @@ theorem path_congr {x y : scalar.TransitionState} (net : y.image = x.image) {d :
       · rw [Option.some.inj same]
 
 /-- **What a call does to the path choices**: the table stays well formed, and a
-    packet that was stored and still is keeps its path. A new packet may get a choice. -/
+    packet that was stored and still is keeps its path. A new packet may get a choice.
+    A run has the table from start to end, or never. -/
 structure KeepsPaths (x y : scalar.TransitionState) : Prop where
   choosing : Choosing x → Choosing y
   path : Choosing x → ∀ d : image.PacketDescriptor, storeMap payloadOf y.packets d.id.val ≠ none →
     storeMap payloadOf x.packets d.id.val ≠ none →
     scalar.TransitionState.spray_decoded_data_path y d = scalar.TransitionState.spray_decoded_data_path x d
+  sprays : y.spray.isSome = x.spray.isSome
 
 /-- Most calls touch neither the image nor the choices. -/
 theorem KeepsPaths.of {x y : scalar.TransitionState} (net : y.image = x.image) (same : y.spray = x.spray) :
     KeepsPaths x y :=
   ⟨fun before rt eq => before rt (same ▸ eq), fun before _ _ _ =>
-    path_congr net before (fun rt eq => before rt (same ▸ eq)) (by rw [same])⟩
+    path_congr net before (fun rt eq => before rt (same ▸ eq)) (by rw [same]), by rw [same]⟩
 
 /-- The rest of the call touches neither the image, nor the choices. It changes no packets
     after the inner call, and the inner call or the part before it changes none. -/
@@ -146,7 +148,8 @@ theorem KeepsPaths.around {x z w y : scalar.TransitionState} (keeps : KeepsPaths
     KeepsPaths x y := by
   have first := KeepsPaths.of net spray
   have last := KeepsPaths.of net' spray'
-  refine ⟨fun before => last.choosing (keeps.choosing (first.choosing before)), fun before d stored was => ?_⟩
+  refine ⟨fun before => last.choosing (keeps.choosing (first.choosing before)), fun before d stored was => ?_,
+    last.sprays.trans (keeps.sprays.trans first.sprays)⟩
   have middle := first.choosing before
   have here : scalar.TransitionState.spray_decoded_data_path z d =
       scalar.TransitionState.spray_decoded_data_path x d :=
@@ -165,9 +168,26 @@ theorem dropped_choice {x y : scalar.TransitionState} {payload : event.PayloadId
     | vis e k => cases e; simp at h
     | div => simp at h
   have same : ∀ {α : Type} {a b : α}, ok a = ok b → a = b := fun h => by simpa using h
+  have sprays : y.spray.isSome = x.spray.isSome := by
+    have run := run
+    unfold scalar.TransitionState.drop_spray_choice at run
+    obtain ⟨full, _, run⟩ := split run
+    cases kind : x.spray with
+    | none => simp only [kind] at run; cases same run; rw [kind]
+    | some runtime =>
+      simp only [kind] at run
+      obtain ⟨⟨o, ps⟩, _, run⟩ := split run
+      cases o with
+      | none => cases same run; rfl
+      | some found =>
+        cases full with
+        | false => cases same run; rfl
+        | true =>
+          obtain ⟨list, _, run⟩ := split run
+          cases same run; rfl
   by_cases before : Choosing x
   swap
-  · exact ⟨fun b => absurd b before, fun b => absurd b before⟩
+  · exact ⟨fun b => absurd b before, fun b => absurd b before, sprays⟩
   unfold scalar.TransitionState.drop_spray_choice at run
   obtain ⟨full, _, run⟩ := split run
   cases kind : x.spray with
@@ -192,7 +212,8 @@ theorem dropped_choice {x y : scalar.TransitionState} {payload : event.PayloadId
     have after : Choosing { x with spray := some { runtime with packets := ps, departed := list } } :=
       fun rt eq => by cases eq; exact inv
     refine ⟨fun _ => after, fun _ d stored _ => path_congr (x := x)
-      (y := { x with spray := some { runtime with packets := ps, departed := list } }) rfl before after ?_⟩
+      (y := { x with spray := some { runtime with packets := ps, departed := list } }) rfl before after ?_,
+      by simp [kind]⟩
     have ne := other d stored
     simp only [kind, Option.map_some, choiceAt, mapped d ne, agree d.id ne]
   cases entry : storeMap choiceOf runtime.packets payload.val with
