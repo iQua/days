@@ -198,8 +198,11 @@ theorem separate : Edges.Separate compiled := by
 
 theorem swift : HostArm.Swiftless compiled := by unfold HostArm.Swiftless; look []
 
-theorem ticks : ∀ d ∈ compiled.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.kind = .RocePacingTimer := by
-  look [kindOf]
+theorem apart : compiled.host_states.val.any (·.roce_selective.isSome) = false := by look []
+
+theorem ticks (HPCC : Bool) : ∀ d ∈ compiled.initial_packets.val, kindOf d.kind = .rocePacingTimer →
+    HostArm.Token HPCC d.kind := by
+  look [kindOf, HostArm.Token]
 
 theorem tcpless : ∀ h ∈ compiled.host_states.val, ∀ {k : Nat} {g : image.FlowGeneratorState} {r t}, h.generators.val[k]? = some g →
     h.stages.val[k]? = some (some r) → g.kind ≠ .Tcp t := by look []
@@ -273,7 +276,7 @@ def monitors : List (Nat × Nat × Nat) := [(2, 9, 5), (3, 6, 0), (4, 8, 3), (5,
 theorem linking (HPCC : Bool) : Linking HPCC compiled monitors := by
   constructor
   · look [QueueRole.Admitted]
-  · look [Telemetric, SwitchReady.intOf]
+  · look [SwitchReady.Telemetric, SwitchReady.intOf]
   · intro n mn is s at' q mq
     look [] at mn
     rcases mn with rfl | rfl | rfl | rfl | rfl | rfl <;> look [] at is at' <;> subst at' <;> look [] at mq <;> subst mq
@@ -449,7 +452,7 @@ theorem paced : Paced compiled := by
 
 /-! ## Together -/
 
-theorem approved : Approved compiled where
+theorem approved (HPCC : Bool) : Approved HPCC compiled where
   flows := flow_ids
   packets := packet_ids
   nodes := node_ids
@@ -484,13 +487,14 @@ theorem approved : Approved compiled where
   separate := separate
   swift := swift
   unsprayed := rfl
-  ticks := ticks
+  ticks := ticks _
+  apart := fun _ => apart
   tcpless := tcpless
 
 /-- **The premises of `first_run` about the image hold together** for an image of the compiler. `marked`
-    is the choice of the notified flows; this image has none. -/
-theorem image_premises (marked : image.FlowDescriptor → Bool) : Approved compiled ∧
+    is the choice of the notified flows; this image has none. HPCC is off, because the image has no HPCC state. -/
+theorem image_premises (marked : image.FlowDescriptor → Bool) : Approved false compiled ∧
     Linking false compiled monitors ∧ Staging compiled marked ∧ ∃ (T : Type) (n : Wiring.Notebook T) (notes : T), Wiring.Walks n notes compiled :=
-  ⟨approved, linking _, staging marked, _, notebook, walkedHops, walks⟩
+  ⟨approved _, linking _, staging marked, _, notebook, walkedHops, walks⟩
 
 end DispatchProof.Small
