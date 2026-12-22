@@ -2,7 +2,8 @@
 
 use days_executor::viz::{self, Record, Sample, VizObserver};
 use days_executor::{
-    MetalConfig, MetalError, MetalExecutor, MetalRun, SimulationImage, run_metal, run_scalar,
+    CpuConfig, MetalConfig, MetalError, MetalExecutor, MetalRun, SimulationImage, run_metal,
+    run_scalar,
 };
 
 #[test]
@@ -287,10 +288,26 @@ drop = "TailDrop"
 const CREDIT: &str = "[link]\nmode = \"Credit\"\npropagation_ns = 50\n\
     [link.credit]\ninitial_credits = 4\nunit_bytes = 1000\ncoalesce_units = 2\n";
 
-fn check_selective(name: &str, link: &str) {
-    let image = selective_image(name, link);
+/// Every Metal path and the observed CPU runs end in the Scalar result.
+fn check_every_path(name: &str, image: SimulationImage) {
     let cut = None;
     let expected = run_scalar(&image, cut).unwrap();
+    for (workers, windows) in [(1, false), (4, false), (4, true)] {
+        let (tap, _rx) = VizObserver::channel(vec![], workers);
+        let mut tap = tap.with_host_headroom(16 << 20);
+        if windows {
+            tap = tap.with_windows();
+        }
+        let cpu = CpuConfig {
+            workers,
+            ..CpuConfig::default()
+        };
+        let run = viz::run_cpu(&image, cut, cpu, Some(&mut tap)).unwrap();
+        assert_eq!(
+            run.result, expected,
+            "{name}: observed CPU-{workers}, windows={windows}"
+        );
+    }
     let config = MetalConfig::default();
     let verdict = |result: &Result<MetalRun, MetalError>| match result {
         Ok(run) if run.result == expected => "matches Scalar".to_string(),
@@ -330,10 +347,21 @@ fn check_selective(name: &str, link: &str) {
 
 #[test]
 fn selective_runs_match_scalar_on_every_metal_path() {
-    check_selective("selective", "");
+    check_every_path("selective", selective_image("selective", ""));
 }
 
 #[test]
 fn selective_credit_runs_match_scalar_on_every_metal_path() {
-    check_selective("selective_credit", CREDIT);
+    check_every_path(
+        "selective_credit",
+        selective_image("selective_credit", CREDIT),
+    );
+}
+
+#[test]
+fn swift_and_hpcc_runs_match_scalar_on_every_path() {
+    for config in ["swift_example", "hpcc_int"] {
+        let path = format!("configs/roce/{config}.toml");
+        check_every_path(config, days::scenario::compile_config(&path).unwrap());
+    }
 }
