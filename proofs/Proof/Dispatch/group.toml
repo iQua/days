@@ -32,6 +32,7 @@ imports = [
   "Proof.Dispatch.HostArm",
   "Proof.Dispatch.Covered",
   "Proof.Dispatch.Reserved",
+  "Proof.Dispatch.Positions",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -340,6 +341,12 @@ results = [
   "DispatchProof.Start.Projects.origins",
   "DispatchProof.Start.production_new",
   "DispatchProof.Owners.unique_payloads",
+  "DispatchProof.Start.storeOf_matches",
+  "DispatchProof.Start.storeOf_formed",
+  "DispatchProof.Start.Imports.residual",
+  "DispatchProof.Start.Imports.sound",
+  "DispatchProof.Start.Imports.on_course",
+  "DispatchProof.Start.Imports.issued",
   "DispatchProof.Model.Serves.determinate",
   "DispatchProof.Model.Serves.effects",
   "DispatchProof.Model.Serves.laws",

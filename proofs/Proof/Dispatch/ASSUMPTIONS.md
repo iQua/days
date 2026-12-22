@@ -308,12 +308,20 @@ handler bodies remains open.
      admits a hand-built LP without a queue, which the theorem excludes.
    - At most `2^30` initial packets and `2^30` placed payloads, the size up
      to which the packet store is proved.
-   - `Sound`, `OnCourse`, `Ticking`, `Issued`, `Lining` and `reached` for the
-     prepared machine, and `good` for the switch queues. These are facts of
-     the image.
-   - `HostDecoding`: the host rows read the fields `hostRow` names, and the
-     rest does not depend on a queue's wrap point. `production` proves it for
-     the production host storage.
+   - `Ticking`, `Lining` and `reached` for the prepared machine, and `good`
+     for the switch queues. These are facts of the image.
+   - `Sound`, `OnCourse` and `Issued` for the prepared machine.
+     [Positions.lean](Positions.lean) proves them from a successful
+     `unique_payloads` and `Positions`, which lists what the validator checks
+     of the initial service slots, events and packet ids.
+
+   [Imported.lean](Imported.lean) says what else the model image reads from the
+   Rust image (`Imports`): the initial events with the CE bits of their packets,
+   the packets, the pinned timer tokens, and the owners of each packet. It
+   leaves the identity of the packets that the run creates to the run. From
+   `Imports`, `unique_payloads` and the CE rule of the validator (`Marking`)
+   it proves four of the conditions in `Residual`: `services`, `oracle`,
+   `stores` and `marks`.
 
    The byte counters, class orders, stage indices, spraying state and TCP
    ledger that `new` derives belong to the private state. The theorem carries

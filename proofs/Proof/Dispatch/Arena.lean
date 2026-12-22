@@ -56,7 +56,7 @@ theorem Agrees.store (agree : Agrees image arena s) (owned : ExactStateOwnership
         using before
     · simpa [write, role, commit, materializeScalarResult, same] using before
 
-private theorem list_get {T : Type} (xs : List T) (i : Nat) :
+theorem list_get {T : Type} (xs : List T) (i : Nat) :
     listGet? xs i = xs[i]? := by
   induction xs generalizing i with
   | nil => simp [listGet?]
