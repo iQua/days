@@ -81,6 +81,15 @@ def SelectiveReacts (node : event.NodeId) (net : image.SimulationImage) (packet 
     scalar.host.unpark pfc res.remove_pause_park flow.priority position = ok out.pfc ∧
     out.selective = back (some s') ∧ out.token = r'.pacing_timer_payload ∧ out.timers = res.timers
 
+/-- Only a host with selective records reacts. -/
+theorem SelectiveReacts.has {node : event.NodeId} {net : image.SimulationImage} {packet : image.PacketDescriptor}
+    {said : SelectiveSaid} {sel : Option roce_selective.HostSelectiveRoceState} {pfc : Option image.HostPfcState}
+    {position : Usize} {g : image.FlowGeneratorState} {a : Raw} {out : SelectiveReaction}
+    (run : SelectiveReacts node net packet said sel pfc position g a out) : sel ≠ none := by
+  rintro rfl
+  obtain ⟨_, _, _, _, _, _, _, _, _, find, _⟩ := run
+  simp [scalar.selective.find_sender_mut] at find
+
 /-! ## What the reaction keeps -/
 
 /-- The search finds a record of the flow that it looks for. -/
@@ -749,20 +758,19 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
     exact does
 
 /-- The packet of the event is feedback that this host only counts. -/
-def TalliedFeedback (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
+def TalliedFeedback (HPCC : Bool) (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
   ∃ e s, packets x a.payload.val = some e ∧ (states x.hosts)[n.state_slot.val]? = some s ∧
-    Tallied e.descriptor.kind s.roce_selective
+    Tallied HPCC s.roce_selective.isSome e.descriptor.kind
 
-/-- **Feedback that a host only counts** is the step `feedbackReplies`. This is plain feedback,
-    and a selective ACK or NACK at a host without selective records. If another host of the run
-    has such records, the handler refuses that packet. -/
+/-- **Feedback that a host only counts** is the step `feedbackReplies`. If another host of the run
+    has selective records, the handler refuses a selective ACK or NACK at a host without them. -/
 theorem tallied_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
     {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
-    (includes : ∀ {input a plan timer}, feedbackReplies fix.content .host input a plan timer →
+    (includes : ∀ {input a plan timer}, feedbackReplies HPCC fix.content .host input a plan timer →
       replies .host input a plan timer)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
       (Answers image replies) reached)
@@ -773,29 +781,30 @@ theorem tallied_feedback {image : SimulationImage (family (Role Kept))} {HPCC SP
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
-    HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival TalliedFeedback := by
+    HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival (TalliedFeedback HPCC) := by
   intro x shown before n h a old children slot this case sync wf live mem owner role ready quiet' ran
   have plain := fun case => plain_feedback owned ids distinct routes includes run given once listed armed buf held rest' this
     case sync wf live mem owner role ready quiet' ran
-  obtain ⟨e, s, stored, host, feedback | ⟨selective, none'⟩⟩ := case
-  · exact plain ⟨e, stored, .inl feedback⟩
-  · cases flag : x.has_selective_roce with
-    | false => exact plain ⟨e, stored, .inr ⟨selective, flag⟩⟩
+  obtain ⟨e, s, stored, host, feedback⟩ := case
+  by_cases selective : ∃ said : SelectiveSaid, e.descriptor.kind = said.kind
+  · obtain ⟨said, spoken⟩ := selective
+    have none' : s.roce_selective.isSome = false := by rw [spoken] at feedback; cases said <;> exact feedback
+    cases flag : x.has_selective_roce with
+    | false => exact plain ⟨e, stored, by rw [spoken]; cases said <;> exact flag⟩
     | true =>
       exfalso
       have there := sync.valid.2.2.2.2.2.2.2.2.2
       have real := sync.valid.2.2.1
       subst this
       obtain ⟨blank, _, ran⟩ := routes ran
-      obtain ⟨said, spoken⟩ : ∃ said : SelectiveSaid, e.descriptor.kind = said.kind := by
-        rcases selective with ⟨header, kind⟩ | ⟨header, kind⟩
-        · exact ⟨.ack header, kind⟩
-        · exact ⟨.nack header, kind⟩
       obtain ⟨s1, _, _, _, _, _, _, F⟩ := selective_fed real.whole real.store
         (fun t at' => given.unstaged there t (List.mem_of_getElem? at')) spoken (selective_routed flag real.store stored spoken ran)
       obtain rfl := Option.some.inj (host.symm.trans F.host)
-      obtain ⟨_, _, _, _, _, _, _, _, _, found, _⟩ := F.reacts
-      rw [none'] at found
-      cases same found
+      exact F.reacts.has (Option.isSome_eq_false_iff.mp none' |> Option.isNone_iff_eq_none.mp)
+  · refine plain ⟨e, stored, ?_⟩
+    cases kind : e.descriptor.kind with
+    | RoceSelectiveAck header => exact absurd ⟨.ack header, kind⟩ selective
+    | RoceSelectiveNack header => exact absurd ⟨.nack header, kind⟩ selective
+    | _ => rw [kind] at feedback; exact feedback
 
 end DispatchProof.HostArm
