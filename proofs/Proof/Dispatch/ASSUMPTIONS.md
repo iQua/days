@@ -241,6 +241,10 @@ handler bodies remains open.
   data of a flow starts at its sender's host.
   `Assembly.retransmission` ([TimeoutOpen.lean](TimeoutOpen.lean)) is this arm in the
   form of `Open.timeout`. `Timing` lists what it still needs.
+  It is proved for the runs of `First` ([Accepted.lean](Accepted.lean)): no HPCC,
+  no spraying and no Swift. In such a run the hosts are in one table (`HostStore::Table`).
+  This is a fact of the run (`Still.form`): each write of a host keeps the form of
+  the store together with the stage indices (`layout`).
   **Open:** TCP timers in runs with spraying, HPCC or Swift.
 
 ## Hypotheses and remaining boundaries

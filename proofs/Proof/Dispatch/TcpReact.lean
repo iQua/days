@@ -24,7 +24,7 @@ structure Advanced (x y : Rust) (slot : Nat) (a : Raw) (flow : event.FlowId) (s 
     (ps : List image.PacketDescriptor) (ops : List scalar.ChildEmission) : Prop where
   host : (states x.hosts)[slot]? = some s
   hosts : states y.hosts = (states x.hosts).set slot s'
-  slots : indices y.hosts = indices x.hosts
+  slots : layout y.hosts = layout x.hosts
   switches : y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
     y.switch_pfc_orders = x.switch_pfc_orders
   whole : y.local_node = none
@@ -96,7 +96,7 @@ theorem reacting {image : SimulationImage (family (Role Kept))} {arm : model.Tra
     (request : Request req (wire a (fix.marks a)) timer)
     (released : shown.superseded_timers.val = x.superseded_timers.val ++ req.toList)
     (releases : ∀ {seq rows req r}, r.supersededTimer = timer →
-      Answers image replies arm (descriptor n) a (fix.marks a) (before.localState (descriptor n)) seq rows req r →
+      Replied image replies arm (descriptor n) a (fix.marks a) (before.localState (descriptor n)) seq rows req r →
       FeedbackTimerEffect image (descriptor n) (project fix.marks a) (before.localState (descriptor n)) r)
     (minted : ∀ p ∈ ps, p.id.val % image.nodes.length = a.target.val ∧
       s.next_payload_seq.val ≤ p.id.val / image.nodes.length ∧
@@ -249,7 +249,7 @@ theorem reacting {image : SimulationImage (family (Role Kept))} {arm : model.Tra
     (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl rfl ?order F.grows
     (by simpa [plan] using F.distinct) ?counted (by simp [plan]) ?brought ?own ?again ?starts (run.booked there) empty batch
     wires does request (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there)
-    F.paths renewed F.flag F.sorted ?shows ?fit ?queued ?records next
+    F.paths renewed F.flag (congrArg Prod.snd F.slots) F.sorted ?shows ?fit ?queued ?records next
   case order => simpa [plan, Join.own] using order
   case counted =>
     intro p inside

@@ -293,7 +293,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
         kept := fun p t there => .inl (by
           change (packets y p).map _ = _ at there
           rw [same] at there; exact there)
-        still := still.set E.net paths E.old E.own renewed E.calm.flag (switches_kept (.inl E.switches))
+        still := still.set E.net paths E.old E.own renewed E.calm.flag E.calm.form (switches_kept (.inl E.switches))
           (E.calm.ledger ▸ still.ledger)
         chosen := fun p w chose there => by
           obtain ⟨t, there⟩ := Option.ne_none_iff_exists'.mp there

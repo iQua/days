@@ -122,7 +122,7 @@ theorem unlent {x : Rust} {node : image.NodeDescriptor} {flow : event.FlowId}
     (run : scalar.TransitionState.flow_source_mut x node flow = ok (.Ok none, back)) :
     ∃ s i, (states x.hosts)[node.state_slot.val]? = some s ∧ (indices x.hosts)[node.state_slot.val]? = some i ∧
       stage_index.HostStageIndex.first_generator i.index flow = ok (none, i.index) ∧
-      ∀ r, ∃ hs, back r = { x with hosts := hs } ∧ indices hs = indices x.hosts ∧ states hs = states x.hosts := by
+      ∀ r, ∃ hs, back r = { x with hosts := hs } ∧ layout hs = layout x.hosts ∧ states hs = states x.hosts := by
   unfold scalar.TransitionState.flow_source_mut at run
   obtain ⟨r, slot, run⟩ := bound run
   simp only [scalar.TransitionState.local_state_slot, scalar.state_slot, whole, lift, bind_ok] at slot
@@ -151,9 +151,7 @@ theorem unlent {x : Rust} {node : image.NodeDescriptor} {flow : event.FlowId}
   | none =>
   cases same run
   refine ⟨s, i, at' ▸ E.state, at' ▸ E.index, first, fun _ => ⟨_, rfl, ?_, ?_⟩⟩
-  · rw [E.indexed]
-    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp E.index
-    exact (congrArg _ eq.symm).trans (List.set_getElem_self fits)
+  · exact E.kept _
   · rw [E.stored]
     obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp E.state
     exact (congrArg _ eq.symm).trans (List.set_getElem_self fits)
@@ -162,7 +160,7 @@ theorem unlent {x : Rust} {node : image.NodeDescriptor} {flow : event.FlowId}
 structure Taken (x y : Rust) (slot : Nat) (packet : image.PacketDescriptor) (s s' : image.HostState) : Prop where
   host : (states x.hosts)[slot]? = some s
   hosts : states y.hosts = (states x.hosts).set slot s'
-  indices : indices y.hosts = indices x.hosts
+  indices : layout y.hosts = layout x.hosts
   switches : y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
     y.switch_pfc_orders = x.switch_pfc_orders
   whole : y.local_node = x.local_node
@@ -180,7 +178,7 @@ theorem quiet {SPRAY : Bool} {x w y : Rust} {node : event.NodeId} {a : Raw} {pac
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (ends : how = .Delivered ∨ how = .Feedback)
     (host : (states x.hosts)[slot]? = some s)
     (middle : ∃ hs sp trace, w = { x with hosts := hs, spray := sp, mechanism_transitions := trace })
-    (kept : indices w.hosts = indices x.hosts) (state : states w.hosts = (states x.hosts).set slot s')
+    (kept : layout w.hosts = layout x.hosts) (state : states w.hosts = (states x.hosts).set slot s')
     (keeps : KeepsPaths x w) (run : scalar.host.TransitionState.deliver SPRAY w node a packet how = ok (.Ok (), y)) :
     Taken x y slot packet s s' := by
   obtain ⟨hs, sp, trace, rfl⟩ := middle
@@ -293,7 +291,7 @@ theorem feedback_does {x w : Rust} {node : image.NodeDescriptor} {flow : image.F
     ∃ (s : image.HostState) (i : stage_index.HostStageSlot) (count : U64) (hs : scalar.HostStore)
       (s' : image.HostState), (how = .Delivered ∨ how = .Feedback) ∧
       (states x.hosts)[node.state_slot.val]? = some s ∧ (indices x.hosts)[node.state_slot.val]? = some i ∧
-      w = { x with hosts := hs } ∧ indices hs = indices x.hosts ∧
+      w = { x with hosts := hs } ∧ layout hs = layout x.hosts ∧
       states hs = (states x.hosts).set node.state_slot.val s' ∧
       ((∃ position g, stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) ∧
           s.generators.val[position.val]? = some g ∧ count.val = g.feedback.arrivals.val + 1 ∧

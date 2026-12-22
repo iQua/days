@@ -227,7 +227,7 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
       attempted (by exact T.whole.trans whole) (by exact hostZ) (by exact T.store) own prepare install
     obtain ⟨q, pending, seq, rfl⟩ := A.row
     have index' := A.index
-    obtain rfl : i' = i := Option.some.inj ((index'.symm.trans (congrArg (·[node.state_slot.val]?) slots)).trans index)
+    obtain rfl : i' = i := Option.some.inj ((index'.symm.trans (congrArg (·[node.state_slot.val]?) (layout_indices slots))).trans index)
     obtain rfl : position' = position := by simpa using A.first.symm.trans first
     obtain rfl : g1 = g' := by
       have at' : (s.generators.set position' g').val[position'.val]? = some g1 := A.generator

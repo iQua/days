@@ -287,7 +287,7 @@ structure Alone (sentBits : SentBits) (x y : Rust) (slot : Nat) (a : Raw) (s s' 
     (ops : List scalar.ChildEmission) : Prop where
   host : (states x.hosts)[slot]? = some s
   hosts : states y.hosts = (states x.hosts).set slot s'
-  slots : indices y.hosts = indices x.hosts
+  slots : layout y.hosts = layout x.hosts
   switches : y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
     y.switch_pfc_orders = x.switch_pfc_orders
   whole : y.local_node = none
@@ -326,7 +326,7 @@ structure Answering (x y : Rust) (slot : Nat) (a : Raw) (s s' : image.HostState)
     (reply : Option image.PacketDescriptor) (ops : List scalar.ChildEmission) : Prop where
   host : (states x.hosts)[slot]? = some s
   hosts : states y.hosts = (states x.hosts).set slot s'
-  slots : indices y.hosts = indices x.hosts
+  slots : layout y.hosts = layout x.hosts
   switches : y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
     y.switch_pfc_orders = x.switch_pfc_orders
   whole : y.local_node = none
@@ -515,7 +515,7 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     { old := old
       own := by
         change hosts sentBits shown = (hosts sentBits x).set n.state_slot.val N
-        simp only [hosts, F.hosts, F.slots, F.ledger, F.net]
+        simp only [hosts, F.hosts, layout_indices F.slots, F.ledger, F.net]
         refine List.ext_getElem? fun j => ?_
         simp only [List.getElem?_mapIdx, List.getElem?_set, List.length_mapIdx]
         by_cases at' : n.state_slot.val = j
@@ -576,7 +576,7 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     apart (given.filled (run.still there)) owned ids distinct run.quiet buf held rest' sync wf live mem owner
     (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl rfl ?order F.grows single ?counted
     ?echo ?brought ?own ?again ?starts (run.booked there) empty batch wires does request
-    (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there) F.paths renewed F.flag
+    (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there) F.paths renewed F.flag (congrArg Prod.snd F.slots)
     (F.ledger ▸ (run.still there).ledger) ?shows ?fit ?queued ?records next
   case order => simpa [plan, Join.own] using order
   case counted =>

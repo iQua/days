@@ -231,7 +231,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner (by rw [shape, kindA]; rfl) ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) ?stays ?arrives ?order
     grows (by rw [news]; exact M.distinct) ?counted (by rw [M.join]) ?brought ?own ?again ?starts ?home (run.booked there)
-    empty batch wires (by rw [here]; exact M.does) M.wake M.rest M.waiting timers still (KeepsPaths.of netY sprayY) M.renewed M.flag M.sorted ?shows ?fit
+    empty batch wires (by rw [here]; exact M.does) M.wake M.rest M.waiting timers still (KeepsPaths.of netY sprayY) M.renewed M.flag M.form M.sorted ?shows ?fit
     ?queued ?records stays
   case apart =>
     refine ⟨fun p old => .inl ?_, fun p f old at' gone => .inl ⟨f, ?_, gone⟩⟩

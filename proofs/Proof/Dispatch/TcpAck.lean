@@ -86,7 +86,7 @@ structure Credited (dctcp : Bool) (x w z : Rust) (node : image.NodeDescriptor) (
   state : ∃ hs rs cs l, z = { w with
       hosts := hs, tcp_transitions := rs, tcp_sent_segments := l, superseded_timers := cs } ∧
     states hs = (states x.hosts).set node.state_slot.val { s with generators := s.generators.set position g' } ∧
-    indices hs = indices x.hosts
+    layout hs = layout x.hosts
   cleared : Cleared x.tcp_sent_segments z.tcp_sent_segments packet.flow note.through
   cancels : z.superseded_timers.val = x.superseded_timers.val ++ (note.superseded.map (cancelled node.id)).toList
 
@@ -215,7 +215,7 @@ macro "ack_tail" run:ident mid:ident x:ident store:ident whole:ident unstaged:id
   obtain ⟨hs, eq, slots, state⟩ := L.back { SourceTick.view s g w.packets with generator := g' }
   rw [hosts0] at slots state
   have T := taken host
-  have done : ∀ {hs1 l cs rs}, states hs1 = states hs → indices hs1 = indices hs →
+  have done : ∀ {hs1 l cs rs}, states hs1 = states hs → layout hs1 = layout hs →
       Cleared w.tcp_sent_segments l ($packet).flow note.through →
       cs.val = w.superseded_timers.val ++ (note.superseded.map (cancelled ($node).id)).toList →
       Credited _ $x w { w with hosts := hs1, tcp_transitions := rs, tcp_sent_segments := l, superseded_timers := cs }

@@ -61,7 +61,7 @@ structure Replied (x y : Rust) (slot : Nat) (parent : event.Event) (reply : imag
     (s s' : image.HostState) : Prop where
   host : (states x.hosts)[slot]? = some s
   hosts : states y.hosts = (states x.hosts).set slot s'
-  slots : indices y.hosts = indices x.hosts
+  slots : layout y.hosts = layout x.hosts
   aside : Aside x y
   absent : packets x reply.id.val = none
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets

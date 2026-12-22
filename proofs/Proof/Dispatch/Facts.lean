@@ -272,6 +272,7 @@ structure Still (net : image.SimulationImage) (x : Rust) : Prop where
   switches : x.switch_states.val.length = net.switch_states.val.length
   /-- The table of sent TCP segments is in the order of the flows. -/
   ledger : x.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val)
+  form : Swiftless net → tabled x.hosts = true
 
 /-- **The call changes no sender and no receiver**, and nothing else that `Still` reads. -/
 structure Quiet (x y : Rust) : Prop where
@@ -393,6 +394,7 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
     (still : Still net x) (same : y.image = x.image) (paths : KeepsPaths x y)
     (old : (hosts bits x)[slot]? = some R) (own : hosts bits y = (hosts bits x).set slot N)
     (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
+    (form : tabled y.hosts = tabled x.hosts)
     (switches : y.switch_states.val.length = x.switch_states.val.length)
     (ledger : y.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val)) : Still net y where
   image := same.trans still.image
@@ -422,6 +424,7 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
   flag := flag.trans still.flag
   switches := switches.trans still.switches
   ledger := ledger
+  form none := form.trans (still.form none)
 
 /-- **A call that changes no sender keeps `Still`.** -/
 theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still net x) (same : y.image = x.image)
@@ -438,6 +441,7 @@ theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still ne
   flag := quiet.calm.flag.trans still.flag
   switches := quiet.switches.trans still.switches
   ledger := quiet.calm.ledger ▸ still.ledger
+  form none := quiet.calm.form.trans (still.form none)
 
 /-- Without the flag no host has a selective record. -/
 theorem Still.plain {net : image.SimulationImage} {x : Rust} (still : Still net x)

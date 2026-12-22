@@ -794,7 +794,7 @@ theorem serve_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {policy : Poli
     obtain ⟨nothing, s', states, one, shape, rfl, written⟩ := effect
     cases same run
     refine ⟨_, _, .idle (moved_of at' written (fun _ _ => rfl) (fun _ _ => rfl) (by rw [one]; rfl)
-      real.single rfl rfl rfl rfl rfl rfl ⟨rfl, rfl⟩ fun _ => by rw [one, lone]; rfl) (by simp [row, lone, free]) nothing ?_ rfl rfl⟩
+      real.single rfl rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl⟩ fun _ => by rw [one, lone]; rfl) (by simp [row, lone, free]) nothing ?_ rfl rfl⟩
     rw [shape]
     simp [row, lone, one, erase]
   | some v =>
@@ -835,7 +835,7 @@ theorem serve_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {policy : Poli
         some payload.val := by rw [queueR, List.getElem?_map, F.at']; rfl
     refine ⟨_, _, .serve (i := i) (payload := payload) (e := e) (link := link) (target := t)
       (moved_of at' final (fun i ne => by dsimp only; rw [bytesOut, List.getElem?_set_ne (Ne.symm ne)])
-        (fun _ _ => rfl) (by simp [one]) real.single rfl rfl rfl rfl rfl rfl ⟨rfl, rfl⟩
+        (fun _ _ => rfl) (by simp [one]) real.single rfl rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl⟩
         fun _ => by simp only [one, lone, List.head?_cons, Option.bind_some, F.control])
       (by simp [row, lone, free]) picks waits ?_ F.stored F.named F.store F.table source choice ?_
       arrives departs rfl emit⟩

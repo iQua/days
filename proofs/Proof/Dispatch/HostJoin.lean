@@ -148,6 +148,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
     (sent : r.children = rows.map Recorded.wire)
     (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : KeepsPaths x y)
     (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
+    (form : tabled y.hosts = tabled x.hosts)
     (ledger : y.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val))
     (shows : ∀ p, p ∉ j.fresh ++ j.later → content y p = content x p ∨ p ∈ R.queue ∨
       Arrives (wire a mark) ∧ a.payload.val = p ∨ Unused image before p)
@@ -334,7 +335,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
   refine
     { grows := by rw [low, high]; exact grows
       kept := fun p t now => ?_
-      still := still.set (bits := sentBits) E.net paths E.old E.own renewed flag
+      still := still.set (bits := sentBits) E.net paths E.old E.own renewed flag form
         (switches_kept (bits := sentBits) (hosts := hosts sentBits) (.inl E.switches)) ledger
       chosen := fun p w chose stored => ?_
       queued := fun p inside => ?_
@@ -436,6 +437,7 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
     (timers : y.superseded_timers = x.superseded_timers)
     (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : KeepsPaths x y)
     (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
+    (form : tabled y.hosts = tabled x.hosts)
     (ledger : y.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val))
     (shows : ∀ p, p ∉ plan.join.fresh ++ plan.join.later → content y p = content x p ∨ p ∈ R.queue ∨
       Arrives (wire a (marks a)) ∧ a.payload.val = p ∨ Unused image before p)
@@ -491,7 +493,7 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
   have settled := E.settles (SPRAY := SPRAY) (net := net) (fits := fits) (r := result) (course := course)
     (rows := rows) (image := image) apart real filled owned ids distinct wf.1 read sound on issued booked mem owner
     live.1 event completes stays arrives order grows new counted (by simp [echo]) brought own again phases starts home after
-    wires.symm still paths renewed flag ledger shows fit queued' records
+    wires.symm still paths renewed flag form ledger shows fit queued' records
   have start : seq.val = cursorAt (hostStorage sentBits) image x id := by
     refine Eq.trans ?_ (cursorAt_declared (S := hostStorage sentBits) ids range mem).symm
     have at3 := E.old

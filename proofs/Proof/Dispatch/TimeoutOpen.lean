@@ -1,4 +1,4 @@
-import Proof.Dispatch.Open
+import Proof.Dispatch.Accepted
 import Proof.Dispatch.TcpTimeoutArm
 
 /-! # The host timeout in the assembly
@@ -16,13 +16,9 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {selected : Into.Selecte
 
 /-- **What the host timeout still needs.** `plain` says for which runs the arm is proved. -/
 structure Timing (r : Setting HeapT M A Y) : Prop where
-  plain : r.HPCC = false ∧ r.SPRAY = false
+  plain : First r
   calls : Routes r.d .HostRetransmissionTimeout
     (scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout false false)
-  /-- A flow has one sender in the image. -/
-  one : OneSender r.net
-  /-- The hosts are in a table. Only a Swift host is stored alone. -/
-  tabled : ∀ {x s}, r.During x s → ∃ t, x.hosts = .Table t
   /-- The token of a pending timer of a queue pair is stored. -/
   tokens : ∀ {x s} {a : Raw}, r.During x s → project r.values.marks a ∈ s.pending → a.kind = .RetransmissionTimeout →
     Ticks r.image a → ∃ e, packets x a.payload.val = some e ∧ e.descriptor.kind = .RocePacingTimer
@@ -45,10 +41,11 @@ theorem retransmission {m : Machine r selected} {choice : Choice Rows} (s : Mach
   refine .of_arm ((Alarms.protocol m.ids m.oracle).split (Queues.protocol m.ids m.oracle)) (host_timeouts_lawful s)
     fun run => ?_
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
-  have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.2]
+  have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
   have sized := fun {x y s n a old out} => o.sized (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
   rw [facts] at run sized
-  exact host_timeouts m.owned m.ids m.oracle m.distinct given.count o.calls o.tokens listed o.spares o.tabled o.one
+  exact host_timeouts m.owned m.ids m.oracle m.distinct given.count o.calls o.tokens listed o.spares
+    (fun there => o.plain.tabled (still there)) given.one
     given.small (fun there => given.filled (still there)) o.starts sized run m.buffer rfl rfl
 
 end DispatchProof.Assembly
