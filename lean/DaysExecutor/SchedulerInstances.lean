@@ -1280,17 +1280,15 @@ private theorem orderedQueueRoundEmissions_payload :
 theorem sp_independentStepsCommute :
     IndependentStepsCommute orderedQueueImage spTransition
       orderedQueueRoundEmissions :=
-  acceptedModel_independentStepsCommute orderedQueueImage spTransition
-    orderedQueueRoundEmissions sp_acceptedModel
-    orderedQueueRoundEmissions_payload
+  independentStepsCommute orderedQueueImage spTransition
+    orderedQueueRoundEmissions sp_acceptedModel.replayAssumptions
 
 /-- WFQ discharges the intra-round commutation premise for its actual service emissions. -/
 theorem wfq_independentStepsCommute :
     IndependentStepsCommute orderedQueueImage wfqTransition
       orderedQueueRoundEmissions :=
-  acceptedModel_independentStepsCommute orderedQueueImage wfqTransition
-    orderedQueueRoundEmissions wfq_acceptedModel
-    orderedQueueRoundEmissions_payload
+  independentStepsCommute orderedQueueImage wfqTransition
+    orderedQueueRoundEmissions wfq_acceptedModel.replayAssumptions
 
 /-- License in hand for every conflict-respecting SP permutation of the concrete round. -/
 theorem sp_conflictRespectingReorderings_preserve_results

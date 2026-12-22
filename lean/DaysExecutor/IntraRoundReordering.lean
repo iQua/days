@@ -166,7 +166,7 @@ theorem roundEmissionDelta_required_edges_advance
   · exact recordedCausalBefore_key_lt
       (fun parent child hedge =>
         hadvances parent child hedge)
-      hpacket.2
+      hpacket
   · exact hqueue.2.2
 
 theorem availableEventStep_same_before_strong
@@ -406,22 +406,15 @@ theorem independent_consecutive_targets_ne
     exact hindependent.2
       (Or.inr ⟨htarget.symm, by simp [fifoQueueConflictClass], hgt⟩)
 
-theorem acceptedModel_independentStepsCommute
+/-- **Two steps that the required order does not relate commute.** The second event
+    was pending before the first step, because every recorded cause counts. -/
+theorem independentStepsCommute
     (image : SimulationImage State)
     (transition : TransitionRelation State)
     (emissions : List (Event × Event))
-    (haccepted : AcceptedModel image transition)
-    (hpayload :
-      ∀ parent child,
-        RecordedEmissionEdge emissions parent child →
-          parent.payload = child.payload) :
+    (hsafety : ReplayAssumptions image transition) :
     IndependentStepsCommute image transition emissions := by
-  rcases haccepted with
-    ⟨⟨hunique, _, _, _, _, _, _, _, _, horacle, _, _, _, _, _, _, _⟩,
-      _, haxioms, _⟩
-  rcases haxioms with
-    ⟨hdeterministic, _, hgenerated, hadvance, _, _, _, _, _,
-      hdescriptors, hobservations⟩
+  obtain ⟨hunique, horacle, hdeterministic, hgenerated, hadvance, hdescriptors, hobservations⟩ := hsafety
   constructor
   · intro before left right afterLeft afterLeftRight
       hbefore hleftRecorded _ hindependent hleft hright
@@ -452,8 +445,7 @@ theorem acceptedModel_independentStepsCommute
         hrecorded right hrecordedChild
       exact False.elim
         (hindependent.1
-          (Or.inl ⟨hpayload left right hedge,
-            RecordedCausalBefore.direct hedge⟩))
+          (Or.inl (RecordedCausalBefore.direct hedge)))
     · exact mem_of_mem_dispatchResidue hremaining
   · intro before left right afterLeft afterLeftRight
       hbefore _ hrightPending _ _ hindependent hleft hright
@@ -631,6 +623,51 @@ theorem independentAdjacentSwapTrace_replay
               exact ⟨candidateFinish, hcandExecution,
                 strongMachineReplay_trans image hcloserReplay
                   hsuffixReplay⟩
+
+/-- **Every order that keeps each cause before its effect, and the key order at each
+    LP, can be executed, and it ends in the canonical result.** `canonical` may be
+    a round, a run to a cut, or a whole run. -/
+theorem canonicalSerial_reorder
+    (image : SimulationImage State)
+    (transition : TransitionRelation State)
+    (hsafety : ReplayAssumptions image transition)
+    (eligible : Event → Prop)
+    (before canonicalFinish : MachineState State)
+    (canonical candidate : List Event)
+    (emissions : List (Event × Event))
+    (hbefore : MachineWellFormed image before)
+    (hcanonical :
+      CanonicalSerialExecution image transition eligible
+        before canonical canonicalFinish)
+    (hdelta : RoundEmissionDelta before canonicalFinish emissions)
+    (hpreserves :
+      PreservesRequiredIntraRoundOrder emissions canonical candidate) :
+    ∃ candidateFinish,
+      ExecutionInOrder image transition before candidate candidateFinish ∧
+      SameMachineResult image canonicalFinish candidateFinish := by
+  have hcommute := independentStepsCommute image transition emissions hsafety
+  obtain ⟨hunique, horacle, hdeterministic, hgenerated, hadvance, hdescriptors, hobservations⟩ := hsafety
+  have hexecution := canonicalSerialExecution_to_executionInOrder hcanonical
+  have hordered : KeyOrdered canonical :=
+    canonicalSerialExecution_keyOrdered image transition
+      hunique horacle hgenerated hdescriptors hadvance eligible
+      before canonicalFinish canonical hbefore hcanonical
+  have htrace :=
+    linearExtension_to_keyOrder_by_independent_adjacent_swaps
+      emissions canonical candidate hordered hpreserves
+      fun left _ right _ hrequired =>
+        roundEmissionDelta_required_edges_advance
+          image transition hadvance before canonicalFinish
+          canonical emissions hexecution hdelta left right hrequired
+  obtain ⟨candidateFinish, hcandidate, hreplay⟩ :=
+    independentAdjacentSwapTrace_replay image transition
+      hunique horacle hgenerated hdescriptors hdeterministic
+      hadvance hobservations emissions hcommute
+      before canonicalFinish candidate canonical
+      hbefore htrace hexecution hdelta
+  exact ⟨candidateFinish, hcandidate,
+    strongMachineReplay_implies_result image
+      canonicalFinish candidateFinish hreplay⟩
 
 theorem crossLPSameKindClusteringLicensed_proved :
     CrossLPSameKindClusteringLicensed := by

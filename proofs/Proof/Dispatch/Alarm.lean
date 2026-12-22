@@ -208,7 +208,11 @@ theorem Alarms.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWe
     Protocol image (Alarms image step) where
   laws := Alarms.laws ids oracle
   emit := Alarms.returned
-  effects tr s _ _ _ := by
+  timers tr := by
+    obtain ⟨a, mark, b, rfl, ret⟩ := tr
+    obtain ⟨_, _, ready, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, eq⟩ := ret.called
+    exact (no_timer _ _ _ (by simp [wire, ready, kind]) (by rw [eq]; rfl) []).1
+  effects tr s _ _ _ _ := by
     obtain ⟨a, mark, b, rfl, ret⟩ := tr
     exact Alarms.effects ret.called s
 

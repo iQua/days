@@ -1,4 +1,5 @@
 import Proof.Dispatch.Arrival
+import Proof.PacketStore.Sequence
 
 /-! # A TCP sender's segments leave, on the shipped code
 
@@ -276,5 +277,148 @@ theorem started {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event
   | Ok plan =>
   simp only [uncurry, bind_ok] at run
   exact ⟨a, sent, b, c, d, plan, first, seed, wait, kept, prepare, run⟩
+
+/-! ## All segments of a plan -/
+
+/-- `y` is `x` after host `slot` got the state `h`: only the packet store, that
+    host and the observation fields differ. -/
+def Sent (x y : Rust) (t : scalar.HostTables) (slot : Nat) (h : image.HostState) : Prop :=
+  ∃ packets states, Recorded { x with packets := packets, hosts := .Table { t with states := states } } y ∧
+    states.val = t.states.val.set slot h
+
+theorem Sent.whole {x y : Rust} {t : scalar.HostTables} {slot : Nat} {h : image.HostState}
+    (sent : Sent x y t slot h) : y.local_node = x.local_node ∧ ∃ states,
+      y.hosts = .Table { t with states := states } ∧ states.val = t.states.val.set slot h := by
+  obtain ⟨_, states, ⟨_, _, _, _, rfl⟩, eq⟩ := sent
+  exact ⟨rfl, states, rfl, eq⟩
+
+/-- The packet table after the packets `ps` enter at `now`, one after the other. -/
+def Enter (now : U64) : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor) →
+    List image.PacketDescriptor → StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)
+  | m, [] => m
+  | m, p :: ps => Enter now (m.put p.id.val ⟨p, some now.val, ⟨0, false⟩⟩) ps
+
+/-- The packets that enter are resident afterwards, and nothing else changes. -/
+theorem Enter.other {now : U64} {k : Nat} : ∀ {ps : List image.PacketDescriptor}
+    {m : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)},
+    k ∉ ps.map (·.id.val) → Enter now m ps k = m k
+  | [], _, _ => rfl
+  | p :: ps, m, out => by
+    simp only [List.map_cons, List.mem_cons, not_or] at out
+    rw [Enter, Enter.other out.2, StoreSpec.Map.put, if_neg out.1]
+
+theorem Enter.here {now : U64} {p : image.PacketDescriptor} : ∀ {ps : List image.PacketDescriptor}
+    {m : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)},
+    p ∈ ps → (ps.map (·.id.val)).Nodup → Enter now m ps p.id.val = some ⟨p, some now.val, ⟨0, false⟩⟩
+  | q :: ps, m, mem, distinct => by
+    simp only [List.map_cons, List.nodup_cons] at distinct
+    replace mem := List.mem_cons.mp mem
+    rcases mem with rfl | mem
+    · rw [Enter, Enter.other distinct.1, StoreSpec.Map.put, if_pos rfl]
+    · rw [Enter]; exact Enter.here mem distinct.2
+
+theorem placed_perm (look : Look) (packet : image.PacketDescriptor) (time : U64)
+    (q : List event.PayloadId) : (placed look packet time q).Perm (packet.id :: q) :=
+  List.perm_insertIdx _ _ (place_le look packet time q)
+
+/-- The source order reads the packets that the store holds. -/
+theorem reads_of {packets : packet_store.PacketStore scalar.ResidentPacket} (inv : Inv packets) :
+    SourceProof.Reads packets fun p => StoreProof.storeView packets p.val :=
+  fun p => by
+    rw [StoreProof.storeView_eq]
+    exact StoreProof.store_get _ _ _ StoreProof.reads _ inv p
+
+/-- The number of resident packets. The store has room below `2^30`. -/
+abbrev size (x : Rust) : Nat := StoreProof.storeSize x.packets
+
+theorem room_of {x : Rust} (small : size x < 2 ^ 30) : StoreProof.storeRoom x.packets := by
+  revert small
+  unfold size
+  cases x.packets <;> simp [StoreProof.storeRoom, StoreProof.storeSize]
+
+/-- One packet enters. -/
+theorem grown {x y : Rust} {packet : image.PacketDescriptor} {time : Option U64} (inv : Inv x.packets)
+    (small : size x < 2 ^ 30)
+    (run : scalar.TransitionState.insert_packet x packet time = ok (.Ok (), y)) : size y ≤ size x + 1 := by
+  unfold scalar.TransitionState.insert_packet at run
+  obtain ⟨⟨r, ps⟩, step, run⟩ := bound run
+  cases same run
+  unfold scalar.residency.enter at step
+  obtain ⟨b, _, step⟩ := bound step
+  split at step
+  · cases same step
+  · obtain ⟨⟨o, ps'⟩, put, step⟩ := bound step
+    cases same step
+    exact StoreProof.shipped_sized.insert _ _ inv (fun _ => room_of small) _ _ put
+
+/-- **The segments of a plan leave.** They were not resident and have distinct
+    ids. They wait in the host's queue, and the other packets keep their order
+    of residence. Nothing else of the host changes. -/
+theorem left {node : image.NodeDescriptor} {now : U64} :
+    ∀ (ps : List image.PacketDescriptor) {x y : Rust} {t : scalar.HostTables} {h : image.HostState},
+      x.local_node = none → x.hosts = .Table t → t.states.val[node.state_slot.val]? = some h →
+      Inv x.packets → size x + ps.length ≤ 2 ^ 30 → Leave node now x ps y →
+      ∃ q, Sent x y t node.state_slot.val { h with queue := q } ∧ Inv y.packets ∧
+        q.contents.Perm (h.queue.contents ++ ps.map (·.id)) ∧
+        (ps.map (·.id.val)).Nodup ∧ (∀ p ∈ ps, entries x p.id.val = none) ∧
+        entries y = Enter now (entries x) ps := by
+  intro ps
+  induction ps with
+  | nil =>
+    intro x y t h whole table hostAt inv _ run
+    subst run
+    refine ⟨h.queue, ⟨y.packets, t.states, ?_, ?_⟩, inv, by simp, by simp, by simp, rfl⟩
+    · refine ⟨y.summary, y.observed_packets, y.departures, y.mechanism_transitions, ?_⟩
+      rw [← table]
+    · obtain ⟨lt, eq⟩ := List.getElem?_eq_some_iff.mp hostAt
+      rw [← eq, List.set_getElem_self]
+  | cons p ps more =>
+    intro x y t h whole table hostAt inv small run
+    rw [List.length_cons] at small
+    obtain ⟨z, send, rest⟩ := run
+    obtain ⟨v, w, enter, wait, kept⟩ := segment send
+    have more_room := grown inv (by omega) enter
+    obtain ⟨absent, ⟨packets, rfl⟩, inv', after⟩ := entered inv (fun _ => room_of (by omega)) enter
+    obtain ⟨h0, q, at0, order, states, moved, set⟩ :=
+      enqueued (x := { x with packets := packets }) whole table (reads_of inv') wait
+    subst moved
+    obtain rfl := Option.some.inj (at0.symm.trans hostAt)
+    obtain ⟨summary, observed, departures, mechanism, rfl⟩ := kept
+    have hostAt' : states.val[node.state_slot.val]? = some { h0 with queue := q } := by
+      rw [set, List.getElem?_set_self (List.getElem?_eq_some_iff.mp at0).1]
+    obtain ⟨q', ⟨packets', states', ⟨_, _, _, _, rfl⟩, set'⟩, inv2, order', distinct, absent', after'⟩ :=
+      more (x := { x with
+          packets := packets, hosts := .Table { t with states := states }, summary := summary
+          observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
+        whole rfl hostAt' inv' (by change size { x with packets := packets } + _ ≤ _; omega) rest
+    have mid : ∀ k, StoreSpec.Map.put (entries x) p.id.val ⟨p, some now.val, ⟨0, false⟩⟩ k =
+        if k = p.id.val then some ⟨p, some now.val, ⟨0, false⟩⟩ else entries x k := fun _ => rfl
+    have view : entries { x with packets := packets } =
+        (entries x).put p.id.val ⟨p, some now.val, ⟨0, false⟩⟩ := after
+    have new : ∀ r ∈ ps, r.id.val ≠ p.id.val ∧ entries x r.id.val = none := by
+      intro r mem
+      have gone : entries { x with packets := packets } r.id.val = none := absent' r mem
+      rw [view, mid] at gone
+      split at gone
+      · cases gone
+      · rename_i ne; exact ⟨ne, gone⟩
+    refine ⟨q', ⟨packets', states', ⟨_, _, _, _, rfl⟩, ?_⟩, inv2, ?_, ?_, ?_, ?_⟩
+    · rw [set', set, List.set_set]
+    · refine order'.trans ?_
+      rw [order]
+      refine ((placed_perm _ _ _ _).append_right _).trans ?_
+      rw [List.map_cons, List.cons_append]
+      exact List.perm_middle.symm
+    · rw [List.map_cons, List.nodup_cons]
+      refine ⟨fun mem => ?_, distinct⟩
+      obtain ⟨r, inside, eq⟩ := List.mem_map.mp mem
+      exact (new r inside).1 eq
+    · intro r mem
+      rcases List.mem_cons.mp mem with rfl | mem
+      · exact absent
+      · exact (new r mem).2
+    · rw [after']
+      change Enter now (entries { x with packets := packets }) ps = _
+      rw [view]; rfl
 
 end DispatchProof.TcpSend

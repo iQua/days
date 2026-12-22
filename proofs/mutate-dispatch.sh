@@ -66,3 +66,6 @@ mutate last-packet executor/src/scalar/source.rs Sizes.successor \
 # An ACK has the size that the receiver declares, not that of the data.
 mutate ack-size executor/src/scalar/tcp.rs Sizes.tcp_ack \
   '        size_bytes: receiver.ack_size_bytes,' '        size_bytes: packet.size_bytes,' ''
+# The superseded timers move out of the state, not into it.
+mutate timers-taken executor/src/scalar.rs Into.take \
+  '        sink.append(&mut self.superseded_timers);' '        self.superseded_timers.append(sink);' ''

@@ -345,6 +345,17 @@ theorem Completes.keys {h : model.TransitionHandler} {n : NodeDescriptor} {a : R
   obtain ⟨p, q, marks, next, reserve, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := call
   simp [ObservationRecordsUseEventKey, Egress.finishFrame]
 
+/-- A completion starts no service. -/
+theorem Completes.decided {h : model.TransitionHandler} {n : NodeDescriptor} {a : Raw} {mark : Bool}
+    {input : RoleState (family R) n.kind} {seq : U64} {rows : List Recorded}
+    {req : Option scalar.SupersededTimer} {r : TransitionResult (family R) n.kind}
+    (call : Completes image disc h n a mark input seq rows req r) :
+    Decided image n (wire a mark) input r := by
+  obtain ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩ := call
+  refine ⟨by simp [Egress.finishFrame], fun packet => ?_, ?_⟩
+  · simp [SelectionIntroduced, Egress.finishFrame]
+  · cases reserve <;> simp [ServiceDecisionChildrenMatch, Egress.finishFrame, Host.wake, Recorded.wire, wire, kind]
+
 /-- The ordered batch: at most one same-instant wake. -/
 theorem Completes.returned {h : model.TransitionHandler} {n : NodeDescriptor} {a : Raw} {mark : Bool}
     {input : RoleState (family R) n.kind} {seq : U64} {rows : List Recorded}
@@ -385,7 +396,11 @@ theorem Completes.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracl
     Protocol image (Completes image disc) where
   laws := Completes.laws ids oracle
   emit := Completes.returned
-  effects tr s _ _ _ := by
+  timers tr := by
+    obtain ⟨a, mark, b, rfl, ret⟩ := tr
+    obtain ⟨p, q, marks, next, reserve, _, _, done, _, _, _, _, _, _, _, _, _, _, eq⟩ := ret.called
+    exact (no_timer _ _ _ (by simp [wire, done, kind]) (by rw [eq]; rfl) []).1
+  effects tr s _ _ _ _ := by
     obtain ⟨a, mark, b, rfl, ret⟩ := tr
     exact Completes.effects oracle ret.called s
 

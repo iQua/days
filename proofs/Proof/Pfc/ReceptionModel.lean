@@ -105,4 +105,33 @@ def flow : FlowRead (List FlowDescriptor) :=
     | none => .Err (.UnknownFlow i)
     | some x => .Ok x
 
+/-- The class of a resident packet, from both tables. -/
+def look : Switch.ClassRead (Packets × List FlowDescriptor) :=
+  let label (t : Packets × List FlowDescriptor) (i : PayloadId) :
+      Result (core.result.Result Usize ExecutionError) := do
+    let packet ← read.call t.1 i
+    match packet with
+    | .Err e => ok (.Err e)
+    | .Ok d => do
+      let found ← flow.call t.2 d.flow
+      match found with
+      | .Err e => ok (.Err e)
+      | .Ok f => do
+        let p ← f.packet_priority d.kind
+        ok (.Ok (core.convert.num.FromUsizeU8.from p))
+  ⟨⟨⟨label⟩, fun t i => do let r ← label t i; ok (r, t)⟩, label⟩
+
+def priority : Host.Priority (List FlowDescriptor) :=
+  reader fun xs i => match flows xs i with
+    | none => .Err (.UnknownFlow i)
+    | some x => .Ok x.priority
+
+theorem closures (xs : Packets) (fs : List FlowDescriptor) :
+    Closures look (xs, fs) priority fs read xs flow fs where
+  classes packet found := by
+    simp only [look, packet, found, bind_ok]
+  priority {id f} found := by
+    simp only [flow, reader, priority] at found ⊢
+    cases h : flows fs id <;> simp_all
+
 end PfcControl.Reception.Model

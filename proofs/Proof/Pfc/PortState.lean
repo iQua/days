@@ -67,32 +67,4 @@ abbrev FlowRead (T : Type) :=
 variable {P F : Type} {read : PacketRead P} {flows : FlowRead F}
   {ctx : P} {fctx : F} {id : PayloadId} {d : PacketDescriptor} {f : FlowDescriptor}
 
-theorem class_read (packet : read.call ctx id = ok (.Ok d))
-    (flow : flows.call fctx d.flow = ok (.Ok f)) :
-    pfc.reception.class read flows id ctx fctx = (do
-      let c ← f.packet_priority d.kind
-      ok (.Ok (core.convert.num.FromUsizeU8.from c))) := by
-  simp only [pfc.reception.class, packet, flow, bind_ok,
-    core.result.Result.Insts.CoreOpsTry.branch, lift]
-
-theorem class_refines (packet : read.call ctx id = ok (.Ok d))
-    (flow : flows.call fctx d.flow = ok (.Ok f)) :
-    ∃ c, pfc.reception.class read flows id ctx fctx = ok (.Ok c) ∧
-      c.val = Admission.packetClass f d.kind := by
-  obtain ⟨c, run, eq, _⟩ := Admission.packet_priority_refines f d.kind
-  rw [class_read packet flow, run]
-  exact ⟨core.convert.num.FromUsizeU8.from c, by simp,
-    (core.convert.num.FromUsizeU8.from_val_eq c).trans eq⟩
-
-theorem missing_packet (packet : read.call ctx id = ok (.Err e)) (flows : FlowRead F) (fctx : F) :
-    pfc.reception.class read flows id ctx fctx = ok (.Err e) := by
-  simp [pfc.reception.class, packet, core.result.Result.Insts.CoreOpsTry.branch,
-    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
-
-theorem missing_flow (packet : read.call ctx id = ok (.Ok d))
-    (flow : flows.call fctx d.flow = ok (.Err e)) :
-    pfc.reception.class read flows id ctx fctx = ok (.Err e) := by
-  simp [pfc.reception.class, packet, flow, core.result.Result.Insts.CoreOpsTry.branch,
-    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
-
 end PfcControl.Reception

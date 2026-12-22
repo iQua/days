@@ -203,11 +203,32 @@ handler bodies remains open.
   D1d's `Loose` family gives a one-host image that is `Decoded` and
   `OriginsStored`, and a body that `Advances`.
 
-- **Retransmission timeouts are not bound yet.** [Alarm.lean](Alarm.lean) has
-  the body of an event that only sends timers, for Go-back-N, selective
-  repeat, HPCC and Swift, with everything that it owes the shared invariants.
-  The proofs that the shipped timeout handlers follow this body, and the TCP
-  timeout, are still open.
+- D1n binds `HostRetransmissionTimeout` for Go-back-N, selective repeat,
+  HPCC and Swift. [TimeoutRoute.lean](TimeoutRoute.lean) starts at the
+  shipped `dispatch_host_retransmission_timeout`: `token_timeouts` covers
+  runs without Swift, for both values of `HPCC` and `SPRAY`, and
+  `swift_timeouts` covers runs with Swift. [Alarm.lean](Alarm.lean) is the
+  body of an event that only sends timers. A stale timeout changes nothing.
+  `roceQp_refines`, `selectiveQp_refines`, `hpccQp_refines` and
+  `swiftQp_refines` give a live one its meaning in each protocol's
+  specification. The selective theorem covers the sender's record and its
+  deadline, not the restarted pacer. The Swift row and Time extract
+  `swift::on_timeout` separately, and `on_timeout_shared` proves that both
+  give the same function.
+  The premises about the run are `tokens` (a pending timeout names a stored
+  token), `Listed` (a stored packet has its fixed flow), `flagged` (without
+  `has_selective_roce` no host has a selective record) and `apart` (no run
+  has both HPCC and selective RoCE; admission refuses it). The Swift theorem
+  also assumes how the run loop routes its tokens (`swiftly`, `others`).
+  `Acked` is one more premise about the run: a sender with status `Finished`
+  has no data in flight. The validator checks it for the initial state. That
+  every handler keeps it is not proved yet. With it, the timeout of a finished
+  sender is stale (`anyQp_live`), so finished senders stay finished
+  (`Acked.rests`). `timeouts_lawful` gives what F1 to F5 ask of the four arms.
+  **Open:** the TCP timeout. No run with a pending TCP timer is covered.
+  [TcpTimeout.lean](TcpTimeout.lean) proves its first half on the shipped code:
+  a stale timeout changes nothing, and a due one plans one packet and arms the
+  timer again. The packet joining the queue is not proved.
 
 ## Hypotheses and remaining boundaries
 
@@ -327,6 +348,13 @@ handler bodies remains open.
    `Effects` and `Laws`. These include inventory changes, next
    owners, timers, wire copies, channels, target roles and descriptor
    coherence. `Plain.protocol` supplies these for projected FIFO.
+   An arm that releases a retransmission timer names it
+   (`Protocol.timers`). It does not prove that the timer is pending. A
+   successful run proves this: Rust's removal fails if no pending timer
+   matches (`released` in [Queue.lean](Queue.lean), then
+   `Called.effects` for the loop and `InRun.released` for an arm). So the
+   proofs do not exclude that a run ends with the error
+   `SupersededTimerMissing`.
 
    **The arm `switch_tx_complete`.** [SwitchState.lean](SwitchState.lean)
    gives the production `Storage` over the extracted `TransitionState`.
@@ -421,8 +449,9 @@ handler bodies remains open.
      (`Booked`), and `Booked.step` proves that every arm keeps this.
      `Reuses` is a premise of
      `Stage.inRun` about the driver: `dispatch_into` clears its children
-     buffer and `take_timers_into` empties the timer buffer. Not yet
-     connected: `Reuses` for the shipped driver, and the initial `Stage`.
+     buffer and `take_timers_into` empties the timer buffer.
+     [Into.lean](Into.lean) proves it (`Into.reuses`) from the premises
+     `Enters` and `Takes` below. Not yet connected: the initial `Stage`.
      The condition `fits` on the size of a new packet is a parameter. No
      proof here uses it yet. It is for the channel check of the validator.
      That check requires channels only on the routes of senders that can
@@ -479,9 +508,14 @@ handler bodies remains open.
    The premises are:
 
    - **`Routes`**: `dispatch_into` clears its buffer and calls the arm.
-     It is one premise with one name for all nine arms.
-     `dispatch_selected` calls every arm, so it extracts only when all
-     nine do. The premise goes away then.
+     It is one premise with one name for all nine arms. `Into.routes`
+     proves it for each arm from `Enters`: `dispatch_into` calls the
+     selected arm with a cleared buffer. `Takes` says the same of
+     `take_timers_into`, whose inner function `take_superseded_timers`
+     is extracted and proved (`Into.take`). The two methods share one
+     `impl`, which extracts only when all nine arms do. `Enters` and
+     `Takes` go away then. A run with Swift calls its own dispatcher,
+     which needs an `Enters` of its own.
    - `Inv` in the initial state. One queue per switch LP is an admission
      check. Scalar also runs unvalidated images with several queues per
      switch, which this theorem does not cover.
@@ -533,12 +567,11 @@ handler bodies remains open.
      function that builds it: constant, rate, DCQCN, TCP, RoCE, selective
      and HPCC data, and their replies. Swift is not extracted yet. An arm
      still owes three facts about the run: a RoCE or HPCC packet starts
-     at a packet boundary, a segment that TCP repeats is not empty, and a
-     packet is created only where the validator counted the traffic as
-     live. `Sizes` proves the last one for constant, rate and DCQCN
-     sources, which check their status, and `tcp_done` for new TCP
-     segments. For RoCE and HPCC it needs the invariant that the next
-     pacing time of a `Stopped` sender is after the stop time. The
+     at a packet boundary, a segment that TCP repeats is not empty, and
+     the sender of a new data packet is not `Finished`, because the
+     validator asks for the channels of every other sender. `Sizes`
+     proves the last one for constant, rate and DCQCN sources, which
+     check their status, and `tcp_done` for new TCP segments. The
      closures that note a hop, and the last loop of `validate_channels`,
      are stated as contracts (`Notebook.Notes`, `Used`).
    - `InRun`: the facts about the run that all arms take. `Stage.inRun`
@@ -590,7 +623,33 @@ handler bodies remains open.
    [SwitchReadyArm.lean](SwitchReadyArm.lean) has the part of the proof that
    does not depend on the discipline (`ready_handles`). Another way to serve
    the queue owes only `Took`, `Starts` and `Frames`.
-4. F1 derives empty-outbox readiness and constant global bounds from
+4. **F1 to F5 hold for one successful run**, in [Lawful.lean](Lawful.lean). Each has
+   the same two premises: the `Execution` of the run, which
+   [Production.lean](Production.lean) builds from a call of the driver
+   that returned, and `Lawful` for the body of the arms.
+   - *`Lawful`* is one lemma per body: its result is determined, its
+     observations carry the key of the event, each event for another LP
+     has a declared channel, and service starts as `Starts` says.
+     `Serves` and `Completes` have it. The arrivals, the timers and
+     the timeouts still owe it.
+   - *F1* (`lookahead`): each event that the run sends to another LP
+     arrives at least its channel's delay later.
+   - *F2 and F3* (`serial_round`, `serial_rounds`) are about rounds of the
+     model: every safe-horizon round from a point of the run ends in the
+     run's result. They do not say that the parallel engines perform
+     such rounds.
+   - *F4* (`starts`) names the packet by `choice`, and it says only as much as
+     that choice does. The final theorem must fix it to the
+     specification of each discipline.
+   - *F5* (`reordered`): an order that keeps each cause before its effect,
+     and the key order at each LP, can be executed and ends in the
+     run's result. It has no premise about commutation.
+     `UnsoundReorderingCounterexampleShape` shows that the key order at
+     an LP is needed. [EagerStart.lean](EagerStart.lean) shows that a port
+     which chooses early changes the result.
+
+   The older forms follow. They go away once every arm has `Lawful`.
+   F1 derives empty-outbox readiness and constant global bounds from
    the stopped machine given acceptance and a successful drain.
    F2 requires a matching round. F3 requires successful rounds and
    inclusive stopping. F2 and F3 need deterministic transitions and

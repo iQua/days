@@ -172,7 +172,7 @@ theorem Took.real (T : Took sentBits HPCC SPRAY x y node parent before out seq R
 
 /-! ## The arm -/
 
-/-- One emitted event, from the success of the shipped emitter alone. -/
+/-- One successful emission stamps its proposal and adds it. -/
 theorem emitted_one {parent : event.Event} {op : scalar.ChildEmission} {node : event.NodeId}
     {seq last : U64} {before out : Children} (owner : node = parent.target)
     (run : scalar.switch.ChildEmission.emit op node seq parent before = ok (.Ok (), last, out)) :
