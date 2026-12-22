@@ -23,10 +23,10 @@ open SprayProof (decodedLinks pathHops)
 def Walked {T : Type} (n : Notebook T) (last : T) (net : RustTime.image.SimulationImage) (via : Option spray.DecodedPath)
     (flow : event.FlowId) (data : Bool) (bytes : Nat) : Prop :=
   ∀ f, flowOf net flow = some f →
-    ∃ (path : Slice event.LinkId) (terminal : event.NodeId) (least : U64)
-      (put : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64) Bool) (a b : T),
+    ∃ (path : Slice event.LinkId) (terminal : event.NodeId) (least : U64) (bounded : Bool)
+      (put : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64 × Bool) Unit) (a b : T),
       (path.val, terminal) = trip via f data ∧ least.val ≤ bytes ∧ n.Notes put ∧
-      validate.route.delays put net.links.deref path terminal least a = ok (.Ok (), b) ∧ n.Later b last
+      validate.route.delays put net.links.deref path terminal least true bounded a = ok (.Ok (), b) ∧ n.Later b last
 
 /-- The flow is sprayed: its data packets choose their paths. -/
 def fanned (net : RustTime.image.SimulationImage) (flow : event.FlowId) : Bool :=
@@ -74,8 +74,8 @@ structure Walks {T : Type} (n : Notebook T) (last : T) (net : RustTime.image.Sim
 theorem Walked.more {T : Type} {n : Notebook T} {last : T} {net : RustTime.image.SimulationImage} {via : Option spray.DecodedPath}
     {flow : event.FlowId} {data : Bool} {a b : Nat} (walked : Walked n last net via flow data a) (le : a ≤ b) :
     Walked n last net via flow data b := fun f found => by
-  obtain ⟨path, terminal, least, put, s, t, same', small, rest⟩ := walked f found
-  exact ⟨path, terminal, least, put, s, t, same', small.trans le, rest⟩
+  obtain ⟨path, terminal, least, bounded, put, s, t, same', small, rest⟩ := walked f found
+  exact ⟨path, terminal, least, bounded, put, s, t, same', small.trans le, rest⟩
 
 /-! ## The hops of a sprayed path -/
 

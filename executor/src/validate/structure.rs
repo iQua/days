@@ -7,8 +7,8 @@
 use std::fmt::Debug;
 
 use crate::{
-    Event, FlowDescriptor, LinkDescriptor, NodeDescriptor, NodeId, NodeKind, event_phase,
-    resolve_transition,
+    Event, FlowDescriptor, LinkDescriptor, NodeDescriptor, NodeId, NodeKind, PacketDescriptor,
+    event_phase, resolve_transition,
 };
 
 use super::ValidationError;
@@ -200,6 +200,40 @@ pub(super) fn flow_ids(flows: &[FlowDescriptor]) -> Result<(), IdRefusal> {
         }
         if id != index as u64 {
             return Err(IdRefusal::Mismatch(index));
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+/// The packet at this index does not have a greater ID than the one before it.
+pub(super) struct PacketIdRefusal(usize);
+
+impl PacketIdRefusal {
+    pub(super) fn report(self, packets: &[PacketDescriptor]) -> ValidationError {
+        let index = self.0;
+        let (previous, id) = (packets[index - 1].id, packets[index].id);
+        // The preceding IDs are strictly ascending, so one of them can repeat this one only here.
+        let repeats = previous == id
+            || packets[..index - 1]
+                .binary_search_by_key(&id, |packet| packet.id)
+                .is_ok();
+        ValidationError::new(if repeats {
+            format!("duplicate packet ID {id:?} at descriptor {index}")
+        } else {
+            format!(
+                "packet ID {id:?} at descriptor {index} does not advance previous packet ID {previous:?}"
+            )
+        })
+    }
+}
+
+/// The IDs of the packets ascend strictly.
+pub(super) fn packet_ids(packets: &[PacketDescriptor]) -> Result<(), PacketIdRefusal> {
+    let mut index = 1;
+    while index < packets.len() {
+        if packets[index].id.0 <= packets[index - 1].id.0 {
+            return Err(PacketIdRefusal(index));
         }
         index += 1;
     }

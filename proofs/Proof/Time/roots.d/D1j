@@ -30,3 +30,12 @@ validate::senders::stage_notice
 validate::tcp::control_mss
 validate::tcp::controller
 validate::senders::allocated
+validate::structure::packet_ids
+validate::flows::check
+validate::packets::check
+validate::packets::senders
+validate::ports::check
+validate::monitors::pause
+validate::monitors::grants
+scalar::image_has_hpcc
+--include=core::option::_::as_deref

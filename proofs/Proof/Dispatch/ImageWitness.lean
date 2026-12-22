@@ -300,8 +300,8 @@ def note (t : Hops) (r : Wiring.Crossing) (d : U64) : Hops :=
   | some m => if m.val ≤ d.val then t else (r, d) :: t
   | none => (r, d) :: t
 
-def noting : core.ops.function.FnMut Hops (event.LinkId × event.NodeId × U64) Bool :=
-  ⟨⟨fun _ _ => ok true⟩, fun t x => ok (true, note t (x.1, x.2.1) x.2.2)⟩
+def noting : core.ops.function.FnMut Hops (event.LinkId × event.NodeId × U64 × Bool) Unit :=
+  ⟨⟨fun _ _ => ok ()⟩, fun t x => ok ((), note t (x.1, x.2.1) x.2.2.1)⟩
 
 def notebook : Wiring.Notebook Hops := ⟨leastAt, fun t r => (leastAt t r).isSome = true⟩
 
@@ -321,7 +321,7 @@ theorem note_at (t : Hops) (r s : Wiring.Crossing) (d : U64) : leastAt (note t r
 
 theorem notes : notebook.Notes noting := by
   constructor
-  intro t t' l u delay run
+  intro t t' l u delay live run
   simp only [noting, ok.injEq, Prod.mk.injEq, true_and] at run
   subst run
   refine ⟨⟨fun r m is => ?_, fun r has => ?_⟩, ?_, ?_⟩ <;> dsimp only [notebook] at *
@@ -372,19 +372,19 @@ def walkedHops : Hops := [((4#u64, 1#u64), 1#u64), ((3#u64, 4#u64), 1#u64), ((0#
 def forwardHops (n : U64) : Hops := [((4#u64, 1#u64), n), ((3#u64, 4#u64), n), ((0#u64, 3#u64), n)]
 def reverseHops (n : U64) : Hops := [((2#u64, 0#u64), n), ((5#u64, 2#u64), n), ((1#u64, 5#u64), n)]
 
-theorem forward_walk : validate.route.delays noting compiled.links.deref (lit [0#u64, 3#u64, 4#u64]) 1#u64 1#u64 [] =
+theorem forward_walk : validate.route.delays noting compiled.links.deref (lit [0#u64, 3#u64, 4#u64]) 1#u64 1#u64 true false [] =
     ok (.Ok (), forwardHops 1#u64) := by
   evaluate [noting, note, leastAt, forwardHops]
 
 theorem reverse_walk (n : U64) (is : n = 40#u64 ∨ n = 64#u64) :
-    validate.route.delays noting compiled.links.deref (lit [1#u64, 5#u64, 2#u64]) 0#u64 n [] = ok (.Ok (), reverseHops n) := by
+    validate.route.delays noting compiled.links.deref (lit [1#u64, 5#u64, 2#u64]) 0#u64 n true false [] = ok (.Ok (), reverseHops n) := by
   rcases is with rfl | rfl
   · evaluate [noting, note, leastAt, reverseHops]
   · evaluate [noting, note, leastAt, reverseHops]
 
 theorem forward_walked (flow : event.FlowId) : Wiring.Walked notebook walkedHops compiled none flow true 1 := by
   intro f found
-  refine ⟨lit [0#u64, 3#u64, 4#u64], 1#u64, 1#u64, noting, [], forwardHops 1#u64, ?_,
+  refine ⟨lit [0#u64, 3#u64, 4#u64], 1#u64, 1#u64, false, noting, [], forwardHops 1#u64, ?_,
     le_refl _, notes, forward_walk, later ?_⟩
   · have := (flows_of found).1
     look [] at this
@@ -394,7 +394,7 @@ theorem forward_walked (flow : event.FlowId) : Wiring.Walked notebook walkedHops
 theorem reverse_walked (flow : event.FlowId) (n : U64) (is : n = 40#u64 ∨ n = 64#u64) :
     Wiring.Walked notebook walkedHops compiled none flow false n.val := by
   intro f found
-  refine ⟨lit [1#u64, 5#u64, 2#u64], 0#u64, n, noting, [], reverseHops n, ?_,
+  refine ⟨lit [1#u64, 5#u64, 2#u64], 0#u64, n, false, noting, [], reverseHops n, ?_,
     le_refl _, notes, reverse_walk n is, later ?_⟩
   · have := (flows_of found).1
     look [] at this
