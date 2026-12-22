@@ -6,6 +6,7 @@ mod credit;
 mod dcqcn;
 mod hierarchy;
 mod inventory;
+mod ownership;
 mod pacing;
 mod parked;
 mod partitions;
@@ -7415,57 +7416,13 @@ fn validate_completion_state(
 }
 
 fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), ValidationError> {
-    let mut owners = BTreeMap::new();
-    for node in &image.nodes {
-        match node.kind {
-            NodeKind::Host => {
-                let state = &image.host_states[node.state_slot as usize];
-                record_mutable_payloads(
-                    &mut owners,
-                    node.id,
-                    None,
-                    &state.queue,
-                    state.in_service,
-                )?;
-            }
-            NodeKind::Switch => {
-                let state = &image.switch_states[node.state_slot as usize];
-                for (queue_index, queue) in state.queues.iter().enumerate() {
-                    record_mutable_payloads(
-                        &mut owners,
-                        node.id,
-                        Some(queue_index),
-                        &queue.queue,
-                        queue.in_service,
-                    )?;
-                }
-            }
-        }
-    }
-    // A transmission creates TxComplete and RemoteArrival together, but
-    // a waiting packet cannot already be in flight.
-    for event in &image.initial_events {
-        match event.kind {
-            EventKind::PacketArrival | EventKind::PacingTimer => {
-                if let Some(location) = owners.get(&event.payload) {
-                    return Err(ValidationError::new(format!(
-                        "payload {:?} is both a {:?} input and mutable state at {location}",
-                        event.payload, event.kind
-                    )));
-                }
-            }
-            EventKind::RemoteArrival => {
-                if let Some(location) = owners.get(&event.payload).filter(|owner| owner.waiting) {
-                    return Err(ValidationError::new(format!(
-                        "payload {:?} is both queued and in flight at {location}",
-                        event.payload
-                    )));
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
+    ownership::unique_payloads(
+        &image.nodes,
+        &image.host_states,
+        &image.switch_states,
+        &image.initial_events,
+    )
+    .map_err(|refusal| refusal.report(&image.initial_events))
 }
 
 fn validate_initial_payload_positions(
@@ -7692,44 +7649,6 @@ fn routed_arrival_link(
                 && route_target(image, route, index, terminal) == Some(event.target))
             .then_some(link_id)
         })
-}
-
-#[derive(Clone, Copy)]
-struct MutableLocation {
-    node: NodeId,
-    queue: Option<usize>,
-    waiting: bool,
-}
-
-impl fmt::Display for MutableLocation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.queue {
-            Some(queue) => write!(f, "switch {:?} queue {queue}", self.node),
-            None => write!(f, "host {:?}", self.node),
-        }
-    }
-}
-
-fn record_mutable_payloads(
-    owners: &mut BTreeMap<PayloadId, MutableLocation>,
-    node: NodeId,
-    queue: Option<usize>,
-    waiting: &VecDeque<PayloadId>,
-    in_service: Option<PayloadId>,
-) -> Result<(), ValidationError> {
-    for payload in waiting.iter().copied().chain(in_service) {
-        let location = MutableLocation {
-            node,
-            queue,
-            waiting: in_service != Some(payload),
-        };
-        if let Some(first) = owners.insert(payload, location) {
-            return Err(ValidationError::new(format!(
-                "payload {payload:?} has duplicate mutable ownership at {first} and {location}"
-            )));
-        }
-    }
-    Ok(())
 }
 
 #[derive(Clone, Default, Eq, PartialEq)]

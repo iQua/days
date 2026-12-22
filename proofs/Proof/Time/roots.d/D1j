@@ -1,3 +1,4 @@
 scalar::TransitionState::new
 scalar::TransitionState::new_local
 --include=core::option::_::clone
+validate::ownership::unique_payloads
