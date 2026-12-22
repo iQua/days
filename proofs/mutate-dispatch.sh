@@ -16,10 +16,12 @@ mutate header-order executor/src/validate/structure.rs Admitted.header_facts \
 mutate wire-segments executor/src/scalar.rs Started.import_loop \
   '        if !matches!(packet.kind, PacketKind::TcpData(_)) || live.contains_key(&packet.id) {' \
   '        if !matches!(packet.kind, PacketKind::TcpData(_)) || !live.contains_key(&packet.id) {' ''
-# A later run needs the sent segments that the store does not have.
-mutate stored-segments executor/src/scalar.rs Resumed.flow_loop \
-  '            if !packets.contains_key(&descriptor.id) {' \
-  '            if packets.contains_key(&descriptor.id) {' ''
+# A later run needs every packet that stays, also the one with the smallest id.
+mutate first-resident executor/src/scalar.rs Resumed.resumable \
+  '    let mut descriptors = Vec::with_capacity(packets.len());
+    let mut i = 0;' \
+  '    let mut descriptors = Vec::with_capacity(packets.len());
+    let mut i = 1;' ''
 # A CPU LP must hold the switch state its own descriptor names.
 mutate local-switch executor/src/scalar.rs Started.new_local_starts \
   '                state.switch_states = vec![network.switch_states[slot].clone()];' \

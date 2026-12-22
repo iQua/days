@@ -58,8 +58,9 @@ the residency steps are proved for every state reachable from `PacketStore::new`
 
 ## Not covered
 
-- `into_sorted` (also `sort_unstable_by_key`) and the checkpoint loads that insert resident
-  packets stay reviewed; final state and checkpoint reconstruction belong to D1.
+- `into_sorted_with` is proved (`store_sorted`, [Listed.lean](Listed.lean)) for each sort that
+  returns the same packets in the order of their ids (`Orders`). That `sort_unstable_by_key` is
+  such a sort is a contract. The checkpoint loads that insert resident packets stay reviewed.
 - Which residency step each handler calls is handler wiring (D1).
 - `shippedSink` keeps the records other than the residents as Q1b's model does;
   `TransitionState`'s `Sink` impl reaches them through its fields (reviewed, as in Q1b).

@@ -21,7 +21,7 @@ in every mode and, in Full observation, the recorded packets, the departures and
 - *`whole_run`* ([WholeRun.lean](WholeRun.lean)) joins the two in one statement, for the three flags of the
   driver. It covers what they cover, and no more.
 - *`Screened.residents`* ([Residents.lean](Residents.lean)) is about the end of such a run: the packets
-  that `resumable_packets` returns, which a later run needs, are those that the model lists.
+  that a successful call of `resumable_packets` returns, which a later run needs, are those that the model lists.
 - *Not covered:* a driver that returns an error, whether it returns, the step from the final
   state to the `RunResult`, the rows of the schedulers, the ECN queues and the transports, and the
   CPU, Metal and CUDA backends.
@@ -1632,8 +1632,9 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
      same order, and for each packet the same flow, size, kind (as far as the model has kinds)
      and CE bit. It uses that no pending event is due when the loop returns, and
      the facts of the run about where each stored packet is (`Residing`, [InRun.lean](InRun.lean)).
-     It is a theorem of its own, about the `Execution` that the run theorems conclude, and its
-     one new premise is the contract of the sort.
+     It is a theorem of its own, about the `Execution` that the run theorems conclude, and about a
+     call of `resumable_packets` that returns. Its one new premise about the environment is
+     the contract of the sort (`Orders`). That the call returns is not proved.
    - *What is not proved about the result of a run:*
      - The theorem is about the state at the return of the loop. `TransitionState::finish`
        makes the `RunResult` from it: it sorts the rows by event key and drops the keys. This
