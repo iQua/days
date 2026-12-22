@@ -246,6 +246,7 @@ pub use stage_sizing::stage_widths_for_testing;
 pub use tcp::{CUBIC_WINDOW_SCALE, DCTCP_SCALE, DctcpWindow, TcpCongestionControl, TcpPhase};
 pub use tcp_trace::{TcpTraceError, tcp_transitions_csv};
 pub use time::{TimeError, link_arrival_time_ns, serialization_time_ns};
+pub use validate::spray::observed_route;
 pub use validate::{
     Backend, RateSourceLookahead, RunImage, ValidatedImage, ValidationError, pfc_line_rate_bytes,
     pfc_required_headroom_bytes, rate_source_lookahead, validate,

@@ -8951,8 +8951,19 @@ pub(crate) fn packet_target_after_link(
         Some(decoded) => &decoded.links[..decoded.len as usize],
         None => packet_route(flow, packet.kind),
     };
+    target_after_link_on(image, route, packet, egress)
+}
+
+/// The LP that receives `packet` after it leaves `egress` on `route`.
+pub(crate) fn target_after_link_on(
+    image: &SimulationImage,
+    route: &[LinkId],
+    packet: &crate::PacketDescriptor,
+    egress: LinkId,
+) -> Option<NodeId> {
+    let terminal = packet_terminal(flow(image, packet.flow)?, packet.kind);
     let index = route.iter().position(|link_id| *link_id == egress)?;
-    route_target(image, route, index, packet_terminal(flow, packet.kind))
+    route_target(image, route, index, terminal)
 }
 
 pub(crate) fn packet_incoming_link_at(
@@ -8966,7 +8977,17 @@ pub(crate) fn packet_incoming_link_at(
         Some(decoded) => &decoded.links[..decoded.len as usize],
         None => packet_route(flow, packet.kind),
     };
-    let terminal = packet_terminal(flow, packet.kind);
+    incoming_link_on(image, route, packet, target)
+}
+
+/// The link of `route` that delivers `packet` to `target`.
+pub(crate) fn incoming_link_on(
+    image: &SimulationImage,
+    route: &[LinkId],
+    packet: &crate::PacketDescriptor,
+    target: NodeId,
+) -> Option<LinkId> {
+    let terminal = packet_terminal(flow(image, packet.flow)?, packet.kind);
     route
         .iter()
         .copied()

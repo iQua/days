@@ -5,6 +5,7 @@
 
 #![allow(clippy::manual_is_multiple_of)]
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::spray::{
@@ -466,15 +467,47 @@ pub(super) fn live_sprayed_data_path(
     image: &SimulationImage,
     packet: &crate::PacketDescriptor,
 ) -> Option<crate::spray::DecodedPath> {
+    let spray = image.spray.as_deref()?;
+    sprayed_data_path(image.seed, spray, &spray.packet_choices, packet)
+}
+
+/// The links an observed packet follows. A data packet of a sprayed flow follows the path of its
+/// recorded choice, so its route is empty before its first departure. `spray` is the image's seed
+/// and spray tables.
+pub fn observed_route<'a>(
+    flows: &'a [FlowDescriptor],
+    spray: Option<(u64, &SprayImage)>,
+    result: &crate::RunResult,
+    packet: &crate::PacketDescriptor,
+) -> Cow<'a, [LinkId]> {
+    let slot = packet.flow.0 as usize;
+    if let Some((seed, spray)) = spray.filter(|(_, spray)| spray.flows[slot].routed) {
+        if packet.kind.is_data() {
+            let choices = (result.spray.as_deref()).map_or(&[][..], |run| &run.observed_choices);
+            return sprayed_data_path(seed, spray, choices, packet)
+                .map_or(Cow::Borrowed(&[]), |path| {
+                    Cow::Owned(path.links[..path.len as usize].to_vec())
+                });
+        }
+    }
+    Cow::Borrowed(super::packet_route(&flows[slot], packet.kind))
+}
+
+/// Decodes a data packet's sprayed forward route from its entry in `choices`.
+fn sprayed_data_path(
+    seed: u64,
+    spray: &SprayImage,
+    choices: &[SprayPacketChoice],
+    packet: &crate::PacketDescriptor,
+) -> Option<crate::spray::DecodedPath> {
     if !packet.kind.is_data() {
         return None;
     }
-    let spray = image.spray.as_deref()?;
     let sf = spray.flows.get(packet.flow.0 as usize)?;
     if !sf.routed {
         return None;
     }
-    let choice = lookup_packet_choice(&spray.packet_choices, packet.id)?;
+    let choice = lookup_packet_choice(choices, packet.id)?;
     let src_sw = spray.fabric.host_switch[sf.src_slot as usize];
     let dst_sw = spray.fabric.host_switch[sf.dst_slot as usize];
     let rank = crate::spray::choice_to_rank(
@@ -482,7 +515,7 @@ pub(super) fn live_sprayed_data_path(
         spray.fabric.param_a,
         spray.fabric.param_b,
         spray.config.mode,
-        image.seed,
+        seed,
         sf.flow_key,
         src_sw,
         dst_sw,

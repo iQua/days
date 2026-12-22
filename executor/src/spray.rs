@@ -189,6 +189,26 @@ pub struct SprayImage {
 pub struct SprayRunState {
     pub flows: Vec<SprayFlowState>,
     pub packet_choices: Vec<SprayPacketChoice>,
+    /// Full observation only: the choice of every data packet with a departure or an arrival
+    /// row, by ascending payload. A packet's path follows from its choice, not from
+    /// `FlowDescriptor::route`.
+    pub observed_choices: Vec<SprayPacketChoice>,
+}
+
+/// The `observed_choices` of a run: `choices` limited to the packets that `moved` accepts.
+pub(crate) fn observed_choices(
+    choices: impl IntoIterator<Item = SprayPacketChoice>,
+    moved: impl Fn(PayloadId) -> bool,
+) -> Vec<SprayPacketChoice> {
+    let choices: std::collections::BTreeMap<_, _> = choices
+        .into_iter()
+        .filter(|choice| moved(choice.payload))
+        .map(|choice| (choice.payload, choice.value))
+        .collect();
+    choices
+        .into_iter()
+        .map(|(payload, value)| SprayPacketChoice { payload, value })
+        .collect()
 }
 
 /* =========================================================================

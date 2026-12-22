@@ -5316,6 +5316,7 @@ impl MetalBuffers {
         let mut observed_packets = BTreeMap::new();
         let mut departures = Vec::new();
         let mut arrivals = Vec::new();
+        let mut spray_choices = Vec::new();
         if observation_mode == ObservationMode::Full {
             // The gather already produced what `compact_lp_log` used to produce on the host: the
             // per-LP live prefixes, concatenated in LP order.
@@ -5339,6 +5340,9 @@ impl MetalBuffers {
                     ecn_marked: words[8] & PACKET_ECN_FLAG != 0,
                     kind: decode_packet_kind(words[8], &words[9..12])?,
                 };
+                if has_spray {
+                    spray_choices.extend(crate::device_spray::observed_choice(&packet, words[8]));
+                }
                 observed_packets
                     .entry(packet.id)
                     .and_modify(|existing| existing.ecn_marked |= packet.ecn_marked)
@@ -5360,6 +5364,9 @@ impl MetalBuffers {
                     ecn_marked: words[9] & PACKET_ECN_FLAG != 0,
                     kind: decode_packet_kind(words[9], &words[10..13])?,
                 };
+                if has_spray {
+                    spray_choices.extend(crate::device_spray::observed_choice(&packet, words[9]));
+                }
                 observed_packets
                     .entry(packet.id)
                     .and_modify(|existing| existing.ecn_marked |= packet.ecn_marked)
@@ -5386,7 +5393,13 @@ impl MetalBuffers {
         }
 
         let spray = spray_region.and_then(|(base, region)| {
-            crate::device_spray::decode_spray_region(image, base, &region, live_spray_choices)
+            crate::device_spray::decode_spray_region(
+                image,
+                base,
+                &region,
+                live_spray_choices,
+                crate::spray::observed_choices(spray_choices, |_| true),
+            )
         });
         Ok(MetalRun {
             result: RunResult {

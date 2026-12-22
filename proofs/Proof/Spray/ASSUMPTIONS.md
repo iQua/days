@@ -107,7 +107,10 @@ matching the repository's LeanGuard replay boundary.
   the extracted Lean and fails its named proof.
 - **Multi-backend parity and off-path gate.** Scalar, CPU-1, CPU-16, Metal,
   and CUDA complete-state identity is verified across both existing and
-  sprayed corpora; partitioned execution explicitly rejects sprayed images.
+  sprayed corpora; partitioned execution explicitly rejects sprayed images,
+  and so does the viewer, which draws one route per flow. A Full run records
+  the choice of every data packet that moved (`observed_choices`), and the
+  packet and FIFO exports derive each path from it.
 - **Low-severity boundaries.** 64-bit counter/timestamp overflow (`j + 1`,
   `cursor + step + 1`, `now + hold_ns`) returns explicit `None` / overflow
   errors rather than wrapping. Topologies outside canonical k-ary FatTree and

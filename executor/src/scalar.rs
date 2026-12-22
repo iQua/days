@@ -1414,6 +1414,8 @@ impl SprayFlowStore {
 struct SprayRuntime {
     flows: SprayFlowStore,
     packets: PacketStore<SprayPacketEntry>,
+    /// Full observation only: choices whose packet has left this LP.
+    departed: Vec<crate::SprayPacketChoice>,
 }
 
 impl SprayRuntime {
@@ -1434,6 +1436,7 @@ impl SprayRuntime {
                 caches,
             },
             packets,
+            departed: Vec::new(),
         }
     }
 
@@ -1473,7 +1476,11 @@ impl SprayRuntime {
                 });
             }
         }
-        Self { flows, packets }
+        Self {
+            flows,
+            packets,
+            departed: Vec::new(),
+        }
     }
 }
 
@@ -1638,6 +1645,7 @@ pub(crate) struct LocalTransitionResult {
     pub mechanism_transitions: Vec<crate::MechanismTransitionRecord>,
     pub spray_flows: Vec<(FlowId, crate::SprayFlowState)>,
     pub spray_packets: Vec<crate::SprayPacketChoice>,
+    pub spray_departed: Vec<crate::SprayPacketChoice>,
 }
 
 #[derive(Clone, Copy)]
@@ -2360,7 +2368,11 @@ impl<'image> TransitionState<'image> {
         debug_assert!(self.local_node.is_none());
         let host_states = self.hosts.into_states();
         let spray = self.spray.map(|spray| {
-            let SprayRuntime { flows, packets } = *spray;
+            let SprayRuntime {
+                flows,
+                packets,
+                departed,
+            } = *spray;
             let flows = match flows {
                 SprayFlowStore::Dense { flows, .. } => flows,
                 _ => Vec::new(),
@@ -2385,18 +2397,31 @@ impl<'image> TransitionState<'image> {
                     live_injected.insert(event.payload);
                 }
             }
-            let packet_choices = packets
+            let mut packet_choices: Vec<_> = packets
                 .into_sorted()
                 .into_iter()
-                .filter(|entry| live_injected.contains(&entry.payload))
                 .map(|entry| crate::SprayPacketChoice {
                     payload: entry.payload,
                     value: entry.value,
                 })
                 .collect();
+            let moved: BTreeSet<_> = (self.departures.iter().map(|(_, row)| row.payload))
+                .chain(self.arrivals.iter().map(|(_, row)| row.payload))
+                .filter(|id| {
+                    self.observed_packets
+                        .get(id)
+                        .is_some_and(|p| p.kind.is_data())
+                })
+                .collect();
+            let observed_choices = crate::spray::observed_choices(
+                departed.into_iter().chain(packet_choices.iter().copied()),
+                |id| moved.contains(&id),
+            );
+            packet_choices.retain(|choice| live_injected.contains(&choice.payload));
             Box::new(crate::SprayRunState {
                 flows,
                 packet_choices,
+                observed_choices,
             })
         });
         let resident_packets = resumable_packets(
@@ -2447,10 +2472,14 @@ impl<'image> TransitionState<'image> {
         let node = self
             .local_node
             .expect("finish_local requires node-local transition state");
-        let (spray_flows, spray_packets) = match self.spray {
-            None => (Vec::new(), Vec::new()),
+        let (spray_flows, spray_packets, spray_departed) = match self.spray {
+            None => (Vec::new(), Vec::new(), Vec::new()),
             Some(spray) => {
-                let SprayRuntime { flows, packets } = *spray;
+                let SprayRuntime {
+                    flows,
+                    packets,
+                    departed,
+                } = *spray;
                 let spray_flows = match flows {
                     SprayFlowStore::Local { ids, flows, .. } => {
                         ids.into_iter().zip(flows).collect()
@@ -2465,7 +2494,7 @@ impl<'image> TransitionState<'image> {
                         value: entry.value,
                     })
                     .collect();
-                (spray_flows, spray_packets)
+                (spray_flows, spray_packets, departed)
             }
         };
         self.departures.sort_unstable_by_key(|(key, _)| *key);
@@ -2511,6 +2540,7 @@ impl<'image> TransitionState<'image> {
             mechanism_transitions: self.mechanism_transitions,
             spray_flows,
             spray_packets,
+            spray_departed,
         }
     }
 
@@ -3338,11 +3368,24 @@ impl<'image> TransitionState<'image> {
     ) -> Result<(), ExecutionError> {
         residency::finish(&mut self.packets, node, payload, self.local_node.is_some())?;
         if SPRAY && self.packets.get(&payload).is_none() {
-            if let Some(runtime) = self.spray.as_deref_mut() {
-                runtime.packets.remove(&payload);
-            }
+            self.drop_spray_choice(payload);
         }
         Ok(())
+    }
+
+    fn drop_spray_choice(&mut self, payload: PayloadId) {
+        let full = self.observation_mode == ObservationMode::Full;
+        if let Some(runtime) = self.spray.as_deref_mut() {
+            let choice = runtime.packets.remove(&payload);
+            if full {
+                runtime
+                    .departed
+                    .extend(choice.map(|entry| crate::SprayPacketChoice {
+                        payload,
+                        value: entry.value,
+                    }));
+            }
+        }
     }
 
     #[inline(always)]
@@ -3352,9 +3395,7 @@ impl<'image> TransitionState<'image> {
     ) -> Result<(), ExecutionError> {
         residency::terminal(&mut self.packets, payload)?;
         if SPRAY && self.packets.get(&payload).is_none() {
-            if let Some(runtime) = self.spray.as_deref_mut() {
-                runtime.packets.remove(&payload);
-            }
+            self.drop_spray_choice(payload);
         }
         Ok(())
     }

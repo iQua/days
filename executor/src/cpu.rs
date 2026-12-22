@@ -4550,6 +4550,7 @@ fn gather_lps(image: &SimulationImage, lps: Vec<CpuLp<'_>>) -> Result<GatheredLp
         Vec::new()
     };
     let mut spray_packets_raw: Vec<crate::SprayPacketChoice> = Vec::new();
+    let mut spray_departed: Vec<crate::SprayPacketChoice> = Vec::new();
 
     let partitioned = lps.len() < image.nodes.len();
     let mut ready = crate::scalar::TcpReadyTokens::default();
@@ -4591,6 +4592,7 @@ fn gather_lps(image: &SimulationImage, lps: Vec<CpuLp<'_>>) -> Result<GatheredLp
                 }
             }
             spray_packets_raw.extend(std::mem::take(&mut local.spray_packets));
+            spray_departed.append(&mut local.spray_departed);
         }
         add_state_payloads(&local, &mut referenced);
         install_local_result(
@@ -4631,6 +4633,14 @@ fn gather_lps(image: &SimulationImage, lps: Vec<CpuLp<'_>>) -> Result<GatheredLp
                 live_injected.insert(event.payload);
             }
         }
+        let moved: BTreeSet<_> = (departures.iter().map(|(_, row)| row.payload))
+            .chain(arrivals.iter().map(|(_, row)| row.payload))
+            .filter(|id| observed_packets.get(id).is_some_and(|p| p.kind.is_data()))
+            .collect();
+        let observed_choices = crate::spray::observed_choices(
+            (spray_departed.into_iter()).chain(spray_packets_raw.iter().copied()),
+            |id| moved.contains(&id),
+        );
         let mut live_choices = BTreeMap::new();
         for choice in spray_packets_raw {
             if live_injected.contains(&choice.payload) {
@@ -4653,6 +4663,7 @@ fn gather_lps(image: &SimulationImage, lps: Vec<CpuLp<'_>>) -> Result<GatheredLp
         Some(Box::new(crate::SprayRunState {
             flows,
             packet_choices,
+            observed_choices,
         }))
     } else {
         None

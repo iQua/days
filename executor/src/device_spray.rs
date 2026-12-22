@@ -163,6 +163,18 @@ pub(crate) fn decode_spray_bits(kind_word: u64) -> Option<u32> {
         .then_some(((kind_word >> PK_SPRAY_SHIFT) & 0xFFFF_FFFF) as u32)
 }
 
+/// The choice in a departure or arrival row of a data packet, from its `PK_KIND` word.
+pub(crate) fn observed_choice(
+    packet: &crate::PacketDescriptor,
+    kind_word: u64,
+) -> Option<SprayPacketChoice> {
+    let value = decode_spray_bits(kind_word).filter(|_| packet.kind.is_data())?;
+    Some(SprayPacketChoice {
+        payload: packet.id,
+        value,
+    })
+}
+
 /// Reads back the updated `SprayRunState` from the device spray region slice (starting at
 /// `base_offset` inside `tcp_state`) and the live packet choices collected from live queues,
 /// in-service slots, and pending `RemoteArrival` records.
@@ -171,6 +183,7 @@ pub(crate) fn decode_spray_region(
     base_offset: usize,
     region: &[u64],
     live_choices: BTreeMap<PayloadId, u32>,
+    observed_choices: Vec<SprayPacketChoice>,
 ) -> Option<Box<SprayRunState>> {
     let orig = image.spray.as_deref()?;
     let flow_table_off = (region[16] as usize).checked_sub(base_offset)?;
@@ -223,5 +236,6 @@ pub(crate) fn decode_spray_region(
     Some(Box::new(SprayRunState {
         flows,
         packet_choices,
+        observed_choices,
     }))
 }

@@ -12,9 +12,10 @@ use days_executor::partition::{
 };
 use days_executor::{
     Backend, ChunkGranularity, CpuConfig, Event, FlowDescriptor, FlowGeneratorState, HostState,
-    ObservationMode, PacketDescriptor, PacketKind, PayloadId, RoceAckHeader, RunResult,
-    SimulationImage, SprayImage, SprayPacketChoice, SwitchQueueState, SwitchState,
-    run_cpu_with_observations, run_scalar_with_observations, validate,
+    MechanismTransitionRecord, ObservationMode, PacketDescriptor, PacketKind, PayloadId,
+    RoceAckHeader, RunResult, SimulationImage, SprayImage, SprayPacketChoice, SwitchQueueState,
+    SwitchState, fifo_transitions_csv, observed_route, run_cpu_with_observations,
+    run_scalar_with_observations, validate,
 };
 
 static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -172,8 +173,81 @@ fn run_all_backends(image: &SimulationImage, label: &str) -> RunResult {
         );
     }
 
-    let _ = strip_diagnostics;
+    check_full_observation(image, label);
     scalar
+}
+
+/// A Full run records the choice of every data packet that moved. Every backend agrees, the
+/// recorded path contains each switch queue the packet entered, and the packet and FIFO exports
+/// follow that path instead of `FlowDescriptor::route`.
+fn check_full_observation(image: &SimulationImage, label: &str) {
+    let scalar = run_scalar_with_observations(image, None, ObservationMode::Full)
+        .unwrap_or_else(|e| panic!("{label}: full scalar run: {e}"));
+    for workers in [1, 4] {
+        let config = CpuConfig {
+            workers,
+            ..CpuConfig::default()
+        };
+        let cpu = run_cpu_with_observations(image, None, config, ObservationMode::Full)
+            .unwrap_or_else(|e| panic!("{label}: full cpu-{workers} run: {e}"))
+            .result;
+        assert_eq!(cpu, scalar, "{label}: full cpu-{workers} state mismatch");
+    }
+    let spray = image.spray.as_deref().map(|spray| (image.seed, spray));
+    let route = |payload: PayloadId| {
+        let packet = scalar.observed_packets.iter().find(|p| p.id == payload);
+        observed_route(&image.flows, spray, &scalar, packet.unwrap())
+    };
+    for departure in &scalar.departures {
+        assert!(!route(departure.payload).is_empty(), "{label}: no path");
+    }
+    for record in &scalar.diagnostics.as_ref().unwrap().mechanism_transitions {
+        if let MechanismTransitionRecord::Fifo(record) = record {
+            let path = route(record.packet.payload);
+            assert!(
+                path.iter()
+                    .any(|link| image.links[link.0 as usize].source == record.node),
+                "{label}: {:?} entered {:?} outside its recorded path {path:?}",
+                record.packet.payload,
+                record.node
+            );
+        }
+    }
+    fifo_transitions_csv(&scalar, image).unwrap_or_else(|e| panic!("{label}: FIFO export: {e}"));
+
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    {
+        let metal = days_executor::run_metal_with_observations(
+            image,
+            None,
+            days_executor::MetalConfig::default(),
+            ObservationMode::Full,
+        )
+        .unwrap_or_else(|e| panic!("{label}: full metal run: {e}"))
+        .result;
+        assert_eq!(
+            strip_diagnostics(metal),
+            strip_diagnostics(scalar.clone()),
+            "{label}: full metal state mismatch"
+        );
+    }
+    #[cfg(feature = "cuda")]
+    {
+        let cuda = days_executor::run_cuda_with_observations(
+            image,
+            None,
+            days_executor::CudaConfig::default(),
+            ObservationMode::Full,
+        )
+        .unwrap_or_else(|e| panic!("{label}: full cuda run: {e}"))
+        .result;
+        assert_eq!(
+            strip_diagnostics(cuda),
+            strip_diagnostics(scalar.clone()),
+            "{label}: full cuda state mismatch"
+        );
+    }
+    let _ = strip_diagnostics;
 }
 
 fn fat_tree_k6_spray_toml(routing_block: &str, flow_block: &str) -> String {
