@@ -6000,6 +6000,65 @@ fn route_load_estimator_uses_only_declared_routes_and_generator_rates() {
     assert_eq!(placement.owner_slots, [0, 2, 1, 3, 4]);
 }
 
+/// Two flows between the same two leaf switches share the links between them, but not their
+/// uplinks or downlinks. Node `i` owns link `i`, so each load belongs to one link.
+#[test]
+fn sprayed_flows_of_one_switch_pair_keep_their_own_host_links() {
+    let mut image = target_interleaved_outbox_image();
+    let (node, link) = (image.nodes[0], image.links[0]);
+    image.nodes = (0..16)
+        .map(|id| NodeDescriptor {
+            id: NodeId(id),
+            ..node
+        })
+        .collect();
+    image.links = (0..16)
+        .map(|id| LinkDescriptor {
+            id: LinkId(id),
+            source: NodeId(id),
+            ..link
+        })
+        .collect();
+    let links = |range: std::ops::Range<u64>| range.map(LinkId).collect::<Vec<_>>();
+    let fabric = crate::SprayFabric {
+        kind: crate::SprayFabricKind::Rail,
+        param_a: 2,
+        param_b: 2,
+        host_switch: vec![0, 0, 1, 1],
+        host_uplink: links(0..4),
+        host_downlink: links(4..8),
+        link_a: links(8..12),
+        link_b: links(12..16),
+        link_c: Vec::new(),
+        link_d: Vec::new(),
+    };
+    let flow = |src_slot, dst_slot| crate::SprayFlowState {
+        flow_key: 0,
+        routed: true,
+        src_slot,
+        dst_slot,
+        send_ordinal: 0,
+        feedback: None,
+    };
+    let spray = crate::SprayImage {
+        config: crate::SprayConfig {
+            mode: crate::SprayMode::Random,
+            entropy_count: 0,
+            saturated_pct: 0,
+            hold_ns: 0,
+        },
+        fabric,
+        flows: vec![flow(0, 2), flow(1, 3)],
+        packet_choices: Vec::new(),
+    };
+    let (mut pairs, mut loads) = (BTreeMap::new(), vec![0; 16]);
+    charge_sprayed_flow(&image, &spray, 0, 5, &mut pairs, &mut loads);
+    charge_sprayed_flow(&image, &spray, 1, 9, &mut pairs, &mut loads);
+    charge_sprayed_pairs(&image, &spray.fabric, &pairs, &mut loads);
+    // Two paths: the shares are 3 and 5.
+    assert_eq!(loads, [5, 9, 0, 0, 0, 0, 3, 5, 8, 8, 0, 0, 0, 8, 0, 8]);
+}
+
 /// The coordinator copies a reply on every worker wake, so its size matters on every round.
 #[test]
 fn a_round_reply_fits_its_budget() {
