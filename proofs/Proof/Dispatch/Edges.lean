@@ -265,22 +265,20 @@ structure Awaits (mtu total : Nat) (r r' : image.RoceReceiverState) : Prop where
   size : r'.ack_size_bytes = r.ack_size_bytes
   edge : Edge mtu total r'.expected_psn.val
 
-/-- The receiver keeps its flow and the size of its answers. If it expects an edge and
-    the packet ends at one, it expects an edge again. -/
+/-- The receiver keeps its flow and the size of its answers. It expects the same byte as
+    before, or the one after the packet. -/
 theorem roce_receive {r r' : image.RoceReceiverState} {psn bytes now : U64} {out : roce.RoceReceiverAction}
     (run : roce.receive r psn bytes now = ok (out, r')) :
     (r'.flow = r.flow ∧ r'.ack_size_bytes = r.ack_size_bytes) ∧
-      ∀ mtu total, Edge mtu total r.expected_psn.val → Edge mtu total (psn.val + bytes.val) →
-        Edge mtu total r'.expected_psn.val := by
+      ∀ P : Nat → Prop, P r.expected_psn.val → P (psn.val + bytes.val) → P r'.expected_psn.val := by
   have all : Holds (roce.receive r psn bytes now) fun res =>
       (res.2.flow = r.flow ∧ res.2.ack_size_bytes = r.ack_size_bytes) ∧
-        ∀ mtu total, Edge mtu total r.expected_psn.val → Edge mtu total (psn.val + bytes.val) →
-          Edge mtu total res.2.expected_psn.val := by
+        ∀ P : Nat → Prop, P r.expected_psn.val → P (psn.val + bytes.val) → P res.2.expected_psn.val := by
     unfold roce.receive
-    refine step (Q := fun moved => ∀ mtu total, Edge mtu total r.expected_psn.val →
-      Edge mtu total (psn.val + bytes.val) → Edge mtu total moved.1.val) ?_ fun moved edge => ?_
+    refine step (Q := fun moved => ∀ P : Nat → Prop, P r.expected_psn.val →
+      P (psn.val + bytes.val) → P moved.1.val) ?_ fun moved edge => ?_
     · unwind
-      all_goals intro mtu total whole packet
+      all_goals intro P whole packet
       all_goals first
         | exact whole
         | (have here := ‹psn = r.expected_psn›
@@ -294,7 +292,7 @@ private theorem receive {r : image.RoceReceiverState} {psn bytes now : U64} {mtu
     (whole : Edge mtu total r.expected_psn.val) (packet : Edge mtu total (psn.val + bytes.val)) :
     Holds (roce.receive r psn bytes now) fun res => Awaits mtu total r res.2 := fun _ run =>
   have ⟨⟨flow, size⟩, edge⟩ := roce_receive run
-  ⟨flow, size, edge mtu total whole packet⟩
+  ⟨flow, size, edge (Edge mtu total) whole packet⟩
 
 /-- **RoCE data that ends at an edge keeps the edge of the receiver.** -/
 theorem roce_arrive {r : image.RoceReceiverState} {packet : image.PacketDescriptor}
@@ -718,11 +716,17 @@ theorem grid_fixed (g : image.FlowGeneratorState) : HostArm.grid g = (fixedOf g)
   unfold HostArm.grid fixedOf
   cases g.kind <;> rfl
 
+/-- `n` bytes from the start are whole packets of the transport. For TCP they are only at
+    most all bytes. -/
+def _root_.DispatchProof.HostArm.Transport.Ends (fixed : Transport) (n : Nat) : Prop :=
+  (∀ mtu total, fixed.grid = some (mtu, total) → Edge mtu total n) ∧
+    ∀ dctcp mss total, fixed = .tcp dctcp mss total → n ≤ total.val
+
 /-- **What a new data packet of a sender has.** -/
 structure Made (fixed : Transport) (made : image.PacketDescriptor) : Prop where
   kind : kindOf made.kind = .data
   size : fixed.least ≤ made.size_bytes.val
-  ends : ∀ n, edgeOf made = some n → ∀ mtu total, fixed.grid = some (mtu, total) → Edge mtu total n
+  ends : ∀ n, edgeOf made = some n → fixed.Ends n
 
 theorem constant_new {node : event.NodeId} {nodes stop seq seq' at' : U64} {parent : event.Event}
     {packet made : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
@@ -772,7 +776,7 @@ theorem roce_new {T : Type} {cls : core.ops.function.FnOnce T Unit (core.result.
   obtain ⟨start, inside, size⟩ := Sizes.roce_pace run sent
   cases Completion.same built
   have edge : (roce r).edge e.psn.val := start ▸ whole.next
-  refine ⟨rfl, edge.least inside size, fun n ends mtu total grid => ?_⟩
+  refine ⟨rfl, edge.least inside size, fun n ends => ⟨fun mtu total grid => ?_, fun _ _ _ is => nomatch is⟩⟩
   cases ends; cases grid
   exact edge.next size
 
@@ -794,7 +798,7 @@ theorem selective_new {g g' : image.FlowGeneratorState} {r r' : image.RoceGenera
   have size : e.bytes.val = min r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - e.psn.val) :=
     at' ▸ Sizes.ordinal_size size
   cases Completion.same built
-  refine ⟨rfl, edge.least inside size, fun n ends mtu total grid => ?_⟩
+  refine ⟨rfl, edge.least inside size, fun n ends => ⟨fun mtu total grid => ?_, fun _ _ _ is => nomatch is⟩⟩
   cases ends; cases grid
   exact edge.next size
 
@@ -829,7 +833,7 @@ theorem hpcc_new {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGenerator}
            rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by scalar_tac)])
   obtain ⟨kind, bytes, ends'⟩ := all _ built _ rfl
   have edge : (hpcc q).edge q.next_psn.val := whole.next
-  refine ⟨kind, ?_, fun n ends mtu total grid => ?_⟩
+  refine ⟨kind, ?_, fun n ends => ⟨fun mtu total grid => ?_, fun _ _ _ is => nomatch is⟩⟩
   · rw [bytes, wire]
     exact Nat.add_le_add_right (edge.least inside size) _
   · rw [ends'] at ends
@@ -846,10 +850,14 @@ theorem swift_new {node : event.NodeId} {nodes stop seq seq' sourced sourced' : 
   obtain ⟨inside, size, header, kind⟩ := Sizes.swift_data run fresh
   exact ⟨by rw [kind]; rfl, whole.next.least inside size, by simp [edgeOf, kind]⟩
 
-/-- A segment carries at least one byte (`Sizes.Full`). -/
+/-- A segment carries at least one byte (`Sizes.Full`), and ends within its flow. -/
 theorem tcp_new {dctcp : Bool} {mss total : U64} {made : image.PacketDescriptor} {header : image.TcpDataHeader}
-    (kind : made.kind = .TcpData header) (full : 1 ≤ made.size_bytes.val) : Made (.tcp dctcp mss total) made :=
-  ⟨by rw [kind]; rfl, full, by simp [edgeOf, kind]⟩
+    (kind : made.kind = .TcpData header) (full : 1 ≤ made.size_bytes.val)
+    (within : header.sequence.val + made.size_bytes.val ≤ total.val) : Made (.tcp dctcp mss total) made := by
+  refine ⟨by rw [kind]; rfl, full, fun n ends => ⟨fun _ _ grid => (nomatch grid), fun _ _ _ is => ?_⟩⟩
+  simp only [edgeOf, kind, Option.some.injEq] at ends
+  cases is
+  exact ends ▸ within
 
 /-! ## The condition on a new packet -/
 
@@ -901,8 +909,22 @@ theorem own {net : image.SimulationImage} {x : Completion.Rust} (still : Still n
     (here : l[i]? = some g) {n mtu total : Nat} (edged : Edged net g.flow n)
     (grid : HostArm.grid g = some (mtu, total)) : Edge mtu total n := by
   obtain ⟨s, inS, g₀, inG, eq, _⟩ := source still host here
-  refine edged s inS g₀ inG (congrArg Prod.fst eq) mtu total ?_
+  refine (edged s inS g₀ inG (congrArg Prod.fst eq)).1 mtu total ?_
   rw [grid_fixed, eq, ← grid_fixed, grid]
+
+/-- **A segment ends within the flow of its sender.** -/
+theorem within {net : image.SimulationImage} {x : Completion.Rust} (still : Still net x) {slot i : Nat}
+    {l : List image.FlowGeneratorState} {g : image.FlowGeneratorState} (host : (senders x)[slot]? = some l)
+    (here : l[i]? = some g) {n : Nat} (edged : Edged net g.flow n) {t : image.TcpGenerator}
+    (kind : g.kind = .Tcp t) : n ≤ t.total_bytes.val := by
+  obtain ⟨s, inS, g₀, inG, eq, _⟩ := source still host here
+  have bound := (edged s inS g₀ inG (congrArg Prod.fst eq)).2
+  have eq := congrArg Prod.snd eq
+  simp only [fixedOf, kind] at eq
+  cases old : g₀.kind <;> rw [old] at eq <;> try cases eq
+  rename_i t₀
+  obtain ⟨_, _, total⟩ := Transport.tcp.inj eq
+  exact total ▸ bound t₀ old
 
 /-- **A new data packet fits**, if its sender is not done. -/
 theorem fits_data {net : image.SimulationImage} {x : Completion.Rust} (still : Still net x) (single : Single net)
@@ -913,9 +935,12 @@ theorem fits_data {net : image.SimulationImage} {x : Completion.Rust} (still : S
   obtain ⟨s, inS, g₀, inG, eq, rest⟩ := source still host here
   have own : g₀.flow = made.flow := (congrArg Prod.fst eq).trans flow.symm
   constructor
-  · intro n ends s' inS' g' inG' same mtu total grid
+  · intro n ends s' inS' g' inG' same
     cases single s inS g₀ inG s' inS' g' inG' (own.trans same.symm)
-    exact new.ends n ends mtu total (by rw [← eq, ← grid_fixed, grid])
+    have ends := new.ends n ends
+    rw [← eq] at ends
+    exact ⟨fun mtu total grid => ends.1 mtu total (by rw [← grid_fixed, grid]),
+      fun t kind => ends.2 _ t.mss_bytes _ (by simp only [fixedOf, kind]; rfl)⟩
   · simp only [factsOf, new.kind]
     exact ⟨s, inS, g₀, inG, own, fun idle => busy (rest idle), by rw [eq]; exact new.size⟩
 

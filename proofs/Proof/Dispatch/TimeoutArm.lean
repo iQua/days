@@ -131,6 +131,14 @@ theorem anyQp_unique {net : image.SimulationImage} {flow : event.FlowId}
   · obtain ⟨_, k, _⟩ := left; obtain ⟨_, k', _⟩ := right; cases kinds k k'
   · exact swiftQp_unique left right
 
+/-- None of the four is TCP. -/
+theorem anyQp_pair {net : image.SimulationImage} {flow : event.FlowId} {pfc : Option image.HostPfcState}
+    {sel : Option roce_selective.HostSelectiveRoceState} {position : Usize} {g : image.FlowGeneratorState}
+    {a : Raw} {out : Option Renewal} (step : anyQp net flow pfc sel position g a out) :
+    ∀ t, g.kind ≠ .Tcp t := by
+  intro t is
+  rcases step with ⟨_, _, kind, _⟩ | ⟨_, _, _, kind, _⟩ | ⟨_, kind, _⟩ | ⟨_, kind, _⟩ <;> cases kind.symm.trans is
+
 /-! ## A sender that is done -/
 
 /-- **A live timeout finds data in flight.** All four shipped tests ask for it, so
@@ -193,6 +201,7 @@ theorem renewed_of {net : image.SimulationImage} {x : Rust} (still : Still net x
     obtain ⟨fixed, records, others, mine⟩ := spares step own counted
     rw [result.2]
     refine .sends (fun j g0 there idle => ?_) (fun all g0 mem => ?_) ?_ records rfl rfl
+      (fun j g0 g1 there now ⟨t, kind⟩ unsent => ?_)
     · have away : position.val ≠ j := by
         rintro rfl
         obtain rfl := Option.some.inj (here.symm.trans there)
@@ -206,6 +215,13 @@ theorem renewed_of {net : image.SimulationImage} {x : Rust} (still : Still net x
       · exact mine
     · simp only [alloc.vec.Vec.set_val_eq]
       exact set_view here _ fixed
+    · have away : position.val ≠ j := by
+        rintro rfl
+        obtain rfl := Option.some.inj (here.symm.trans there)
+        exact anyQp_pair step t kind
+      simp only [alloc.vec.Vec.set_val_eq, List.getElem?_set_ne away] at now
+      obtain rfl := Option.some.inj (there.symm.trans now)
+      exact unsent
 
 /-- **Which handler ran.** The dispatcher picks one of the four by the token's
     packet and, for RoCE, by the host's selective records. -/

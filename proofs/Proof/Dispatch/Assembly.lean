@@ -96,8 +96,8 @@ theorem keeps_emptied (m : Machine r selected) (y : Rust) (s : MachineState Rows
     ⟨fun h => ⟨h.whole, h.single, h.store, h.counted, h.idle⟩,
       fun h => ⟨h.whole, h.single, h.store, h.counted, h.idle⟩⟩
   have still : Still r.net (Into.emptied y) ↔ Still r.net y := by
-    constructor <;> rintro ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12⟩ <;>
-      exact ⟨h1, h2, h3, ⟨h4.at'⟩, ⟨h5.at'⟩, h6, h7, h8, ⟨h9.at'⟩, h10, h11, h12⟩
+    constructor <;> rintro ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15⟩ <;>
+      exact ⟨h1, h2, h3, h4, ⟨h5.at'⟩, ⟨h6.at'⟩, h7, h8, h9, h10, ⟨h11.at'⟩, ⟨h12.at'⟩, h13, h14, h15⟩
   have stage := Stage.clear_iff (c := r.c) (d := r.d) (image := r.image) (course := r.course) (x₀ := r.x₀)
     (events := r.events) (log := r.log) (x := y) (s := s) m.reuse (fun _ => rfl) (fun _ => rfl) still
     (fun _ _ => rfl) (fun _ => rfl)

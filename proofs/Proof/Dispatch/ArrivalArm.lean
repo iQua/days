@@ -83,6 +83,7 @@ theorem Sources.renewed {st : Source} {a : Raw} {d : image.PacketDescriptor} {b 
     (counted : ∀ g ∈ st.privateState.rest.state.generators.val, Counted st.privateState.rest.state.roce_selective g) :
     b.state.roce_selective = st.privateState.rest.state.roce_selective ∧
       receiversOf b.state = receiversOf st.privateState.rest.state ∧
+      b.state.stages = st.privateState.rest.state.stages ∧
       b.state.generators.val.map fixedOf = st.privateState.rest.state.generators.val.map fixedOf ∧
       ∀ g ∈ b.state.generators.val, Counted st.privateState.rest.state.roce_selective g := by
   have one : ∀ {position : Usize} {g g' : image.FlowGeneratorState} {generators : alloc.vec.Vec image.FlowGeneratorState},
@@ -98,16 +99,16 @@ theorem Sources.renewed {st : Source} {a : Raw} {d : image.PacketDescriptor} {b 
     · exact counted k old
     · exact now
   cases step with
-  | preloaded => exact ⟨rfl, rfl, rfl, counted⟩
+  | preloaded => exact ⟨rfl, rfl, rfl, rfl, counted⟩
   | constant _ _ generator _ step _ stored =>
     obtain ⟨c, kind, kind'⟩ := constant_kind step
-    exact ⟨rfl, rfl, one generator stored (by unfold fixedOf; rw [kind, kind', (Arrival.minted step).2.1]) (by
+    exact ⟨rfl, rfl, rfl, one generator stored (by unfold fixedOf; rw [kind, kind', (Arrival.minted step).2.1]) (by
       unfold Counted; rw [kind']; trivial)⟩
   | tcp found kind generator first _ _ prepares _ stored _ =>
     have whole := within _ kind _ (List.mem_of_getElem? generator) (named found generator)
     obtain ⟨one', same'⟩ := TcpCounts.initial whole (counted _ (List.mem_of_getElem? generator)) first
     obtain ⟨two, same''⟩ := TcpCounts.prepared one' prepares
-    exact ⟨rfl, rfl, one generator stored (same''.trans same') two⟩
+    exact ⟨rfl, rfl, rfl, one generator stored (same''.trans same') two⟩
 
 section
 
@@ -337,7 +338,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
       g.flow = e.descriptor.flow := by
     rintro q g ⟨i, index, look⟩ at'
     have index' : (indices x.hosts)[slotU.val]? = some i := by rw [table]; exact index
-    refine still.finds.at' sendersAt (o := ⟨h.roce_selective, some i.index.generators_by_flow, receiversOf h⟩) ?_ rfl
+    refine still.finds.at' sendersAt (o := ⟨h.roce_selective, some i.index.generators_by_flow, receiversOf h, h.stages.val⟩) ?_ rfl
       (first_position_of look) at'
     unfold HostArm.others
     rw [List.getElem?_mapIdx, stateAt, index']; rfl
@@ -403,14 +404,15 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     rw [E.kept _ old]; simp [StoreSpec.Map.put, ne]
   -- A source that is finished makes nothing, so it stays.
   have renewed : Renewed R.rest (rowTo sentBits x shown slotU.val hN).rest := by
-    obtain ⟨selective, receivers, fixed', counted⟩ := (E.sources sentBits).renewed
+    obtain ⟨selective, receivers, stages, fixed', counted⟩ := (E.sources sentBits).renewed
       (fun {q g} found at' => by
         obtain ⟨i, index, look⟩ := found
         exact indexed ⟨i, (index_host sentBits table h).symm.trans index, look⟩ at')
       (fun header kind g inside => came.within header kind _ (List.mem_of_getElem? sendersAt) g inside)
       (still.counted.row (bits := sentBits) oldR)
-    rw [← E.erased] at selective receivers fixed' counted
+    rw [← E.erased] at selective receivers stages fixed' counted
     refine .sends (fun i g at' idle => ⟨g, ?_, rfl, idle⟩) (fun _ => ?_) fixed' (congrArg recorded selective) rfl receivers
+      (fun i g g' at' now _ unsent => ?_) stages
     · have status : g.next_emission.status = .Finished := idle
       have made := (E.sources sentBits).rests (i := i) (g := g) at' (by rw [status]; simp)
       rw [← E.erased] at made
@@ -418,6 +420,10 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     · intro g inside
       change Counted (erase hN).roce_selective g
       rw [selective]; exact counted g inside
+    · have made := (E.sources sentBits).rests (i := i) (g := g) at' (by rw [unsent.1]; simp)
+      rw [← E.erased] at made
+      obtain rfl := Option.some.inj (made.symm.trans now)
+      exact unsent
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner role ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) (fun _ => .inl kindA) ?arrives ?order ?grows E.distinct
     ?counted rfl (brought _ rfl) ?own ?again ?starts ?home (run.booked there) empty batch wires ?does ?wake rest ?waiting
