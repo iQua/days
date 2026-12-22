@@ -229,6 +229,7 @@ theorem repaid_took {SPRAY : Bool} {image : SimulationImage (family (Role H))} {
     obtain ⟨N, touched⟩ := ended (y := y) (s' := s') (next := next) rfl faces real.single atState one states shape one' rfl
       records stay (by rw [whole]) (fun i _ => by rw [whole]) (by rw [whole]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)
       (by rw [whole]; exact store1) (by rw [whole]; exact ends) sends
+      ⟨_, by rw [is]; rfl⟩ (by rw [whole]; rfl)
       (by
         have := stays R.rest (erase q0) c c' faces.good queuesR (by simp only [erase, creditOf_unrecorded]; exact which.symm) rfl
         rw [order', control]; exact this)

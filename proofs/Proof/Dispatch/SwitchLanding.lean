@@ -27,6 +27,14 @@ def _root_.DispatchProof.Model.Landing.bring (l : Landing Kept) (p : Nat) (r : O
   | some _ => { l with rest := { l.rest with records := brought l.rest.records p r } }
   | none => l
 
+/-- **What the call records of the arriving packet `d`**: its arrival, with the mark that the
+    switch gave it. A pause frame and a credit return leave no record. -/
+def _root_.DispatchProof.Model.Landing.notes {T : Type} (l : Landing T) (a : Raw) (d : RustTime.image.PacketDescriptor) :
+    List Ledger.Entry :=
+  match kindOf d.kind with
+  | .pfc _ => []
+  | _ => [.arrived { d with ecn_marked := d.ecn_marked || l.mark } a.key l.ends]
+
 /-- **What the run says before an arrival.** The switch at `slot` has row `R`, and the
     event `a` brings the packet with the entry `e`. -/
 structure Facing (SPRAY : Bool) (good : Kept → Prop)
@@ -97,6 +105,7 @@ structure Touched (image : SimulationImage (family (Role H))) (course : Course) 
   behind : ∀ wfq, wfqOf l.rest = some wfq → wfq.last_updated_ns.val ≤ a.key.time_ns.val
   lines : Lines l.rest N.cursor (l.waiting (seenIn x R.queue))
   wires : HostArm.wiresOf l.rest.queues = HostArm.wiresOf R.rest.queues
+  noted : Completion.Wrote (l.notes a e.descriptor) x y
 
 /-! ## The arm -/
 
@@ -583,7 +592,19 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         rcases first' c there with woken | first
         · have := woken.wire.1; rw [is] at this; cases this
         · exact .inr first.lane }
-  refine ⟨seq, l.rows, none, result, ⟨⟨p, R.queue, R.busy, bits, l, body⟩, start, grown, marked', ?_, ?_, ?_, ?_, nofun⟩⟩
+  -- The records of the call are those of the event.
+  have booked : Ledger.notes kindOf (l.notes a e.descriptor) = result.notes := by
+    have packet := listed.packet identity
+    have size : (image.packetIdentity a.payload.val).sizeBytes = e.descriptor.size_bytes.val := by rw [packet]; rfl
+    have record : Trace.descriptor kindOf { e.descriptor with ecn_marked := e.descriptor.ecn_marked || l.mark } =
+        recordOf image a.payload.val (fix.marks a || l.mark) := by
+      simp only [recordOf, packet, faces.bit, Trace.descriptor, PacketIdentity.toDescriptor, faces.id]; rfl
+    simp only [faces.id] at record
+    cases k : kindOf e.descriptor.kind <;>
+      simp [Landing.notes, k, Ledger.notes, Ledger.Entry.note, TransitionResult.notes, result, landed, isPfcPayload,
+        kindP, PacketKind.deliveryLane, size, faces.id] <;> exact ⟨rfl, record, rfl, rfl⟩
+  refine ⟨seq, l.rows, none, result, ⟨⟨p, R.queue, R.busy, bits, l, body⟩, start, grown, marked', ?_, ?_, ?_, ?_,
+    fun _ sees => Ledger.Booked.after (.of booked) T.noted wf sees⟩⟩
   · rw [held]
     change shown.superseded_timers.val = x.superseded_timers.val ++ []
     rw [T.timers, List.append_nil]
