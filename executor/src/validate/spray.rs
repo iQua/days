@@ -102,6 +102,12 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
     let Some(spray) = image.spray.as_deref() else {
         return Ok(());
     };
+    // A run has one handler for its hosts: the Swift one or the sprayed one.
+    if crate::scalar::image_has_swift(image) {
+        return Err(ValidationError::new(
+            "an image cannot combine Swift with per-packet spraying",
+        ));
+    }
     if !config_valid(spray.config) {
         return Err(ValidationError::new(
             "invalid spray routing configuration (domain, hold_ns, or saturated_pct)",
