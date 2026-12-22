@@ -172,7 +172,7 @@ theorem Queues.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWe
 theorem Queues.lawful {choice : Choice (family R)}
     (once : ∀ {k input a plan plan'}, plans k input a plan → plans k input a plan' → plan = plan')
     (machine : MachineState (family R)) : Lawful image choice (Queues image plans) where
-  determinate := Queues.determinate once
+  determinate := Queues.determinate fun one two => once one two
   keys := by
     rintro h n a mark input seq rows req r ⟨p, q, busy, marks, from', to', plan, call⟩
     rw [call.result]
