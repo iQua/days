@@ -18,6 +18,8 @@ in every mode and, in Full observation, the recorded packets, the departures and
   disciplines, PFC and credits, and per-packet spraying without HPCC.
 - *`first_swift_run`* ([SwiftComplete.lean](SwiftComplete.lean)) covers runs with Swift, also together with
   the others, without HPCC and spraying. The validator refuses both with Swift.
+- *`whole_run`* ([WholeRun.lean](WholeRun.lean)) joins the two in one statement, for the three flags of the
+  driver. It covers what they cover, and no more.
 - *Not covered:* a driver that returns an error, whether it returns, the step from the final
   state to the `RunResult`, the rows of the schedulers, the ECN queues and the transports, and the
   CPU, Metal and CUDA backends.
