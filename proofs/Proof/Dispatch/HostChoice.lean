@@ -135,7 +135,7 @@ theorem scanned {left right : Slice event.PayloadId}
     obtain ⟨j, mem, r⟩ := one
     exact ⟨j, List.mem_append_left _ mem, r⟩
   | none =>
-    simp only [core.option.Option.is_some, Option.isSome_none, Bool.false_eq_true, ite_false] at run
+    simp only [core.option.Option.is_some] at run
     have two := scanned_slice right _ _ run
     simp only [show (0#usize).val = 0 from rfl, List.drop_zero] at two
     cases hit with
@@ -199,15 +199,110 @@ theorem masked {sets : Paused} {bits : Aeneas.Std.Array Bool 8#usize}
   obtain rfl := same (run.symm.trans run')
   exact fun i small => by rw [mask i small, eligible i small]
 
+abbrev packetOps (HPCC : Bool) :=
+  host.TransitionState.host_completion.closure.Insts.CoreOpsFunctionFnTuplePayloadIdResultPacketDescriptorExecutionError HPCC
+abbrev classOps (HPCC : Bool) :=
+  host.TransitionState.host_completion.closure_1.Insts.CoreOpsFunctionFnPairFlowIdPacketKindResultUsizeExecutionError HPCC
 abbrev hostQueue :=
   alloc.collections.vec_deque.VecDequePayloadIdGlobal.Insts.Days_executorScalarPfcHostQueue
 
 variable {HPCC : Bool} {q : Contents} {sets : Paused}
 
+theorem first_any (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets) {hit : Option Usize}
+    (run : pfc.host.first hostQueue setOps (packetOps HPCC) (classOps HPCC) q sets x.packets x.image =
+      ok (.Ok hit)) :
+    hit.isSome = (seenOf x q.contents).any (passes x.image sets) := by
+  unfold pfc.host.first at run
+  obtain ⟨⟨left, right⟩, cut, run⟩ := bound run
+  have whole : left.val ++ right.val = q.contents := by
+    change alloc.collections.vec_deque.VecDeque.as_slices q = _ at cut
+    unfold alloc.collections.vec_deque.VecDeque.as_slices at cut
+    split at cut
+    · cases same cut; simp [Slice.from_val]
+    · simp at cut
+  obtain ⟨bits, mask, run⟩ := bound run
+  obtain ⟨r, scan, run⟩ := bound run
+  cases r with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok pair =>
+  obtain ⟨cf, again, run⟩ := bound run
+  cases same again
+  obtain ⟨found, reads⟩ := pair
+  have some' : hit.isSome = found.isSome := by
+    cases found with
+    | none => cases same run; rfl
+    | some p => cases same run; rfl
+  have all := scanned scan
+  rw [whole] at all
+  have open' : ∀ {b id}, Reads (pfc.host.first.closure.Insts.CoreOpsFunctionFnTuplePayloadIdResultUsizeExecutionError
+      hostQueue setOps (packetOps HPCC) (classOps HPCC)) (x.packets, x.image) bits b id →
+      passes x.image sets (((packets x id.val).map resident).map Resident.seen) = !b := by
+    rintro b id ⟨p, call, bit⟩
+    change (do let r ← resident_packet x.packets id; _) = _ at call
+    obtain ⟨r, read, call⟩ := bound call
+    cases r with
+    | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at call
+    | Ok d =>
+    obtain ⟨cf, again, call⟩ := bound call
+    cases same again
+    obtain ⟨e, stored, rfl⟩ := packet_read inv read
+    obtain ⟨f, flow, value⟩ := class_read call
+    have small : p.val < 8 := by
+      have := (List.getElem?_eq_some_iff.mp bit).1
+      simpa using this
+    have gate := masked mask p.val small
+    rw [bit] at gate
+    have gate : b = !openAt sets p.val := Option.some.inj gate
+    simp only [passes, stored, Option.map_some, Option.all_some, Resident.seen, resident, flow,
+      ← value, gate, Bool.not_not]
+  rw [some']
+  cases found with
+  | some _ =>
+    obtain ⟨id, mem, read⟩ := all
+    refine (List.any_eq_true.mpr ⟨_, List.mem_map.mpr ⟨id, mem, rfl⟩, ?_⟩).symm
+    rw [open' read]; rfl
+  | none =>
+    refine (List.any_eq_false.mpr ?_).symm
+    intro s mem
+    obtain ⟨id, inside, rfl⟩ := List.mem_map.mp mem
+    rw [open' (all id inside)]; simp
+
 theorem head_read (q : Contents) : hostQueue.head q = ok q.contents.head? := by
   change (do let o ← alloc.collections.vec_deque.VecDeque.front q; _) = _
   cases h : q.contents.head? <;>
     simp [alloc.collections.vec_deque.VecDeque.front, h, core.option.OptionShared0T.copied]
+
+theorem head_affords (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    {credit : image.CreditEgressState} {hit : Option (event.PayloadId × U64)}
+    (run : pfc.host.credit_head hostQueue (packetOps HPCC) q credit x.packets = ok (.Ok hit)) :
+    hit.isSome = (seenOf x q.contents).head?.any (affords credit) := by
+  unfold pfc.host.credit_head at run
+  rw [head_read, bind_ok] at run
+  rw [seenOf, List.head?_map]
+  cases first : q.contents.head? with
+  | none => rw [first] at run; cases same run; rfl
+  | some id =>
+  rw [first] at run
+  obtain ⟨r, read, run⟩ := bound run
+  cases r with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok d =>
+  obtain ⟨cf, again, run⟩ := bound run
+  cases same again
+  obtain ⟨e, stored, rfl⟩ := packet_read inv read
+  obtain ⟨n, units, run⟩ := bound run
+  obtain ⟨o, fit, run⟩ := bound run
+  have : o = hit := by have := same run; injection this
+  subst this
+  have paid := paid_iff units
+  simp only [Option.map_some, Option.any_some, affords, stored, Option.all_some, Resident.seen,
+    resident, ← paid]
+  simp only [core.bool.Bool.then_some] at fit
+  split at fit <;> rename_i h <;> cases same fit <;>
+    simpa [UScalar.le_equiv] using h
 
 theorem idle_any {sets : Paused} (run : pfc.order.any_paused setOps sets = ok false) (net)
     (seen : List Seen) : seen.any (passes net sets) = !seen.isEmpty := by
@@ -221,5 +316,119 @@ theorem idle_any {sets : Paused} (run : pfc.order.any_paused setOps sets = ok fa
   have : passes net sets = fun _ => true := by
     funext s; simp [passes, opens]
   rw [this]; cases seen <;> rfl
+
+/-! ## The completion -/
+
+theorem gate_read (port : Option image.HostPfcState) :
+    image.HostPfcState.link_control_parts HPCC port = ok (gate HPCC port) := by
+  unfold image.HostPfcState.link_control_parts gate
+  cases port with
+  | none => rfl
+  | some link =>
+    dsimp only
+    cases link.extra with
+    | none => rfl
+    | some extra => cases extra <;> cases HPCC <;> simp <;> (split <;> simp_all)
+
+private theorem reserved_step {pending eligible : Bool} {count : U64} {token : pfc.host.Completion}
+    {left : Option event.PayloadId} {held : Bool} {out : U64}
+    (run : (do
+      let reserve ← if eligible then ok (¬ pending) else ok false
+      if reserve then ok (core.result.Result.Ok (E := ExecutionError) reserve, (none : Option event.PayloadId), true, count)
+      else ok (core.result.Result.Ok reserve, none, pending, count)) = ok (.Ok token, left, held, out)) :
+    left = none ∧ token = (!pending && eligible) ∧ held = (pending || eligible) ∧ out = count := by
+  cases pending <;> cases eligible <;> simp at run <;> simp [run]
+
+/-- **One completion at a host port**, from its success alone. -/
+theorem completed {parent : event.Event} {busy left : Option event.PayloadId} {pending held : Bool}
+    {departed count : U64} {token : pfc.host.Completion} {kept : Kept}
+    (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets) (net : kept.net = x.image)
+    (run : pfc.host.complete hostQueue setOps (packetOps HPCC) (classOps HPCC) parent q busy pending
+      departed (gate HPCC kept.state.pfc) x.packets x.image = ok (.Ok token, left, held, count)) :
+    let may := follows HPCC kept (q.contents.map (·.val)) (seenOf x q.contents)
+    busy = some parent.payload ∧ left = none ∧ token = (!pending && may) ∧ held = (pending || may) ∧
+      count.val = departed.val + 1 := by
+  intro may
+  unfold pfc.host.complete at run
+  obtain ⟨⟨parent', b⟩, test, run⟩ := bound run
+  have mine : parent' = parent ∧ (b = true → busy = some parent.payload) := by
+    cases busy with
+    | none => cases same test; exact ⟨rfl, by simp⟩
+    | some id =>
+      obtain ⟨b1, eq, test⟩ := bound test
+      have eq := same eq
+      cases b1 <;> simp at test <;> obtain ⟨rfl, rfl⟩ := test
+      · exact ⟨rfl, by simp⟩
+      · exact ⟨rfl, fun _ => by simpa using eq⟩
+  obtain ⟨rfl, serve⟩ := mine
+  cases b with
+  | false => simp at run
+  | true =>
+  simp only at run
+  have add := U64.checked_add_bv_spec departed 1#u64
+  obtain ⟨o, sum, run⟩ := bound run
+  have sum := same sum
+  cases o with
+  | none => simp [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | some n =>
+  rw [sum] at add
+  simp only [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  have counted : n.val = departed.val + 1 := by simpa using add.2.1
+  have finish : ∀ {eligible : Bool}, eligible = may →
+      (do
+        let reserve ← if eligible then ok (¬ pending) else ok false
+        if reserve then ok (core.result.Result.Ok (E := ExecutionError) reserve, (none : Option event.PayloadId), true, n)
+        else ok (core.result.Result.Ok reserve, none, pending, n)) = ok (.Ok token, left, held, count) →
+      busy = some parent'.payload ∧ left = none ∧ token = (!pending && may) ∧
+        held = (pending || may) ∧ count.val = departed.val + 1 := by
+    rintro _ rfl step
+    obtain ⟨a, b, c, rfl⟩ := reserved_step step
+    exact ⟨serve rfl, a, b, c, counted⟩
+  have headMay : ∀ b : Bool, b = !(q.contents.map (·.val)).isEmpty → q.contents.head?.isSome = b := by
+    rintro _ rfl; cases q.contents <;> rfl
+  cases control : gate HPCC kept.state.pfc with
+  | none =>
+    rw [control] at run
+    obtain ⟨_, front, run⟩ := bound run
+    cases same ((head_read q).symm.trans front)
+    exact finish (headMay _ (by simp [may, follows, control])) run
+  | some pair =>
+  obtain ⟨sets, credit⟩ := pair
+  rw [control] at run
+  cases credit with
+  | none =>
+    obtain ⟨blocked, any, run⟩ := bound run
+    cases blocked with
+    | false =>
+      simp only [Bool.false_eq_true, ite_false] at run
+      obtain ⟨_, front, run⟩ := bound run
+      cases same ((head_read q).symm.trans front)
+      refine finish (headMay _ ?_) run
+      simp only [may, follows, control, net, idle_any any]
+      cases q.contents <;> rfl
+    | true =>
+      simp only [ite_true] at run
+      obtain ⟨r, first, run⟩ := bound run
+      cases r with
+      | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+      | Ok hit =>
+        obtain ⟨_, again, run⟩ := bound run
+        cases same again
+        refine finish ?_ run
+        change hit.isSome = _
+        rw [first_any inv first]
+        simp only [may, follows, control, net]
+  | some credit =>
+    obtain ⟨r, first, run⟩ := bound run
+    cases r with
+    | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok hit =>
+      obtain ⟨_, again, run⟩ := bound run
+      cases same again
+      refine finish ?_ run
+      change hit.isSome = _
+      rw [head_affords inv first]
+      simp only [may, follows, control]
 
 end DispatchProof.HostArm

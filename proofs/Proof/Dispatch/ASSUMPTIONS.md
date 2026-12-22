@@ -252,9 +252,9 @@ handler bodies remains open.
    RoCE pacing push (`scalar/host.rs` around 1498) alongside the proved
    TCP push (`TcpProof.Host.commit`), stage wiring and the credit-return
    model still require bindings to `Handles`. By `Handles.dispatched`
-   each arm owes only its own `HandlesAt`. One of the nine arms is
-   bound, `switch_tx_complete`, on queues without PFC or credit and under
-   the premises below. The other eight call the extracted row functions from
+   each arm owes only its own `HandlesAt`. Two of the nine arms are
+   bound under the premises below: `switch_tx_complete` and
+   `host_tx_complete`. The other seven call the extracted row functions from
    unextracted `TransitionState` methods. One arm
    serves several rows; the pacing-timer arm, for example, selects RoCE,
    stage notification, compute, DCQCN or rate sources by packet and
@@ -270,8 +270,23 @@ handler bodies remains open.
    extracted arm (`handles`), and `Arm` for every switch queue
    (`ports_arm`): all five disciplines, with PFC, with credits or with
    neither, with and without HPCC's telemetry. Both hold for either value
-   of the arm's `SPRAY` parameter. `Inv` is the invariant that all nine arms share. It
-   has seven parts, and this arm keeps each of them:
+   of the arm's `SPRAY` parameter.
+
+   **The arm `host_tx_complete`.** [HostComplete.lean](HostComplete.lean)
+   proves `Arm` for every host port (`finishing_arm`): with PFC, with
+   credits or with neither, with and without HPCC and spraying. A host's
+   wake carries the completed payload and names no choice, because
+   `host_tx_ready` chooses again. `follows` specifies when the port wakes
+   ([HostChoice.lean](HostChoice.lean)): under PFC if any waiting packet's
+   class is not paused, with credits if they pay for the head, and
+   otherwise if a packet waits. `completed` proves it of the extracted
+   `pfc::host::complete`. The two completion arms share
+   [CompletionArm.lean](CompletionArm.lean): `Released` states what a
+   completion does to one row, and `Released.shown` derives the rest of the
+   obligation once.
+
+   `Inv` is the invariant that all nine arms share. It
+   has eight parts, and both arms keep each of them:
 
    - `Real`: the Rust state (`Effect.real`).
    - `Good`: a condition on the configuration of the switch queues.
@@ -311,6 +326,9 @@ handler bodies remains open.
      debug assertions on. It stops if a paused FIFO queue has no class
      order, where a release build scans the queue, and it compares each
      choice with a scan. The proof does not use that comparison.
+   - `reached`: a fact of the run that a state alone does not determine.
+     Each arm takes `Continues`, that its own successful calls keep it, as
+     a premise. `True` satisfies it.
 
    The premises are:
 
@@ -321,8 +339,9 @@ handler bodies remains open.
    - `Inv` in the initial state. One queue per switch LP is an admission
      check. Scalar also runs unvalidated images with several queues per
      switch, which this theorem does not cover.
-   - `quiet` (a wake carries no mark), `agree` (the host decoding reads
-     only the host store and the TCP ledger) and the static image facts.
+   - `quiet` (a wake carries no mark), `agree` (for a switch arm: the host
+     decoding reads only the host store, the TCP ledger and the image) and
+     the static image facts.
 
    The discipline's completion step in this `Arm` is the shipped WFQ
    step itself (`stepped`). `Clock.meets_spec` proves that in every state
@@ -417,8 +436,11 @@ handler bodies remains open.
 a Scalar run through the model's body. Packet 0 completes while packet 10
 waits, and the wake names packet 10. The executor test
 `a_completion_wakes_for_the_next_packet` asserts the same numbers on the
-run. Every outcome that the body admits is the observed one. The two
-files repeat the numbers by hand.
+run. Every outcome that the body admits is the observed one.
+[HostCompleteWitness.lean](HostCompleteWitness.lean) does the same for two
+completions of a host, of which the second finds nothing waiting and emits
+no wake (`a_host_completion_wakes_with_the_completed_payload`). The files
+repeat the numbers by hand.
 
 [Witness.lean](Witness.lean) uses the executor's projected RoCE ACK
 case. It instantiates a nonempty loop with list-backed container
