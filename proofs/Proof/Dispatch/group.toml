@@ -297,6 +297,7 @@ results = [
   "DispatchProof.SwitchArm.departed_booked",
   "DispatchProof.HostArm.Written.reports",
   "DispatchProof.Start.Starts.reports",
+  "DispatchProof.Start.Passed.recorded",
   "DispatchProof.Completion.sourced_wrote",
   "DispatchProof.Completion.departure_wrote",
   "DispatchProof.Completion.arrival_wrote",
