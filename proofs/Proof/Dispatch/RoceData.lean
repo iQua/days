@@ -139,6 +139,15 @@ theorem roce_data_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDesc
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     exact ⟨⟨flow, at_end look ends⟩, run⟩
 
+/-- **The answer is recorded as injected at this host.** Without an answer nothing is. -/
+theorem AnswerSent.wrote {S : Bool} {w y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank mid : Children}
+    {out : Option (image.PacketDescriptor × Bool)} (sent : AnswerSent S w y node a blank mid out) (whole : w.local_node = none)
+    (store : StoreProof.StoreInv StoreProof.payloadOf w.packets) :
+    Completion.Wrote ((out.map (·.1)).toList.map .sourced) w y := by
+  cases out with
+  | none => obtain ⟨rfl, -⟩ := sent; exact .refl _
+  | some r => obtain ⟨_, sent⟩ := sent; exact HostReply.replied_wrote whole store sent
+
 /-- **What the receiver leaves.** The packet ended in `w`. -/
 theorem roce_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor}
     {header : image.RoceDataHeader} {blank children : Children} (whole : x.local_node = none)
@@ -160,6 +169,7 @@ theorem roce_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
       Taken x w node.state_slot.val packet s { s with
         tx_ready_pending := wake, next_payload_seq := next, sourced_packets := sourced, received_packets := total
         roce_receivers := some (rs.set position r'), stages := keptStages stages } (some { i with index := index }) ∧
+      Completion.Wrote [.arrived packet a.key .Delivered] x w ∧
       AnswerSent false w x1 node a blank mid out ∧
       scalar.host.TransitionState.activate_causes false x1 node a causes mid = ok (.Ok (), y, children) := by
   unfold scalar.host.TransitionState.host_roce_data_arrival at run
@@ -217,11 +227,12 @@ theorem roce_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
       ok (.Ok (), w) := eq ▸ ends
   rw [pfc, selective] at state
   have T := (quiet (mark := some { i with index := index' }) store (.inl rfl) host ⟨hs, x.spray, x.mechanism_transitions, rfl⟩ kept state (.of rfl rfl) ends).traced trace
+  have booked : Completion.Wrote [.arrived packet a.key .Delivered] x _ := (HostReply.delivered_wrote (x := { x with hosts := hs }) store (.inl rfl) ends).frame rfl (y' := { w with mechanism_transitions := trace }) rfl
   have facts := And.intro found (And.intro at' (And.intro (Arrival.node_count convert read) (And.intro arrive respond)))
   cases answer with
   | none =>
     exact ⟨s, i, rs, position, receiver, r', count, arrival, none, ready, record, total, next, sourced, wake, none, st, index', causes',
-      _, _, _, slot, receivers ▸ has, facts.1, facts.2.1, facts.2.2.1, facts.2.2.2.1, facts.2.2.2.2, rfl, progress, T, ⟨rfl, rfl⟩, run⟩
+      _, _, _, slot, receivers ▸ has, facts.1, facts.2.1, facts.2.2.1, facts.2.2.2.1, facts.2.2.2.2, rfl, progress, T, booked, ⟨rfl, rfl⟩, run⟩
   | some answer =>
     dsimp only at run
     obtain ⟨r6, made, run⟩ := bound run
@@ -237,7 +248,7 @@ theorem roce_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     exact ⟨s, i, rs, position, receiver, r', count, arrival, some answer, ready, record, total, next, sourced, wake,
       some (reply, ready), st, index', causes', _, _, _, slot, receivers ▸ has, facts.1, facts.2.1, facts.2.2.1, facts.2.2.2.1,
-      facts.2.2.2.2, ⟨reply, made, rfl⟩, progress, T, ⟨_, send⟩, run⟩
+      facts.2.2.2.2, ⟨reply, made, rfl⟩, progress, T, booked, ⟨_, send⟩, run⟩
 
 /-- **The receiver keeps its flow and the size of its answers**, and it expects a packet
     boundary again. -/
@@ -383,7 +394,7 @@ theorem roce_data
   obtain ⟨e, header, t0, stored, data, host, free⟩ := case
   obtain ⟨⟨f, target, here⟩, ran⟩ := roce_data_routed real.whole real.store stored data host free ran
   obtain ⟨t, i, rs, position, receiver, r', count, arrival, answer, ready, record, total, next, sourced, wake, out, stages, index,
-    causes, w, x1, mid, slot, has, found, at', nodes, arrive, respond, carries, counts, T, sent, act⟩ :=
+    causes, w, x1, mid, slot, has, found, at', nodes, arrive, respond, carries, counts, T, booked, sent, act⟩ :=
     roce_data_does real.whole real.store ran
   obtain rfl : t = t0 := Option.some.inj (T.host.symm.trans host)
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)

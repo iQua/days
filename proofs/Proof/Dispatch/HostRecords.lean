@@ -1,5 +1,6 @@
 import Proof.Dispatch.HostJoin
 import Proof.Dispatch.HostReply
+import Proof.Dispatch.Inbound
 import Proof.Dispatch.SwitchDrop
 
 /-! # What an arrival at a host records
@@ -33,7 +34,7 @@ theorem delivered_wrote {SPRAY : Bool} {x y : Rust} {node : event.NodeId} {paren
 /-- **`send_reply` writes one entry**: the answer is injected at this host. -/
 theorem replied_wrote {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {reply : image.PacketDescriptor} {echoed : Option U32} {ready : Bool} {before out : Children}
-    {t : scalar.HostTables} (whole : x.local_node = none) (table : x.hosts = .Table t) (inv : Inv x.packets)
+    (whole : x.local_node = none) (inv : Inv x.packets)
     (run : scalar.host.TransitionState.send_reply SPRAY x node parent reply echoed ready before = ok (.Ok (), y, out)) :
     Wrote [.sourced reply] x y := by
   unfold scalar.host.TransitionState.send_reply at run
@@ -72,12 +73,11 @@ theorem replied_wrote {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} 
   have one := sourced_wrote log
   simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
   have whole' : l.local_node = none := by obtain ⟨_, _, _, _, rfl⟩ := kept; exact whole
-  have table2 : l.hosts = .Table t := by obtain ⟨_, _, _, _, rfl⟩ := kept; exact table
   obtain ⟨⟨r2, back⟩, port, run⟩ := bound run
   cases r2 with
   | Err e => cases same run
   | Ok p =>
-  obtain ⟨h, _, rfl, put⟩ := port_viewed whole' table2 port
+  obtain ⟨h, _, rfl, put⟩ := HostArm.port_lent whole' port
   obtain ⟨q, _, run⟩ := bound run
   have still : ∀ v, ledger (back (.Ok v)) = ledger l := by
     rintro ⟨v, count⟩; obtain ⟨_, eq, _⟩ := put v count; rw [eq]; rfl

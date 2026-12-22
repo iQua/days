@@ -364,6 +364,8 @@ structure SelectiveFeeds (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (p
   flag : y.has_selective_roce = x.has_selective_roce
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   ends : StoreSpec.drop (packets x) packet.id.val false = .ok (packets y)
+  /-- It records the arrival of the feedback. -/
+  wrote : Completion.Wrote [.arrived packet a.key .Feedback] x y
   paths : KeepsPaths x y
   sent : scalar.qp.timers node.id a out.token out.timers.tick_ns out.timers.timer_ns
     s.next_origin_seq blank = ok (.Ok (), cursor, children)
@@ -511,7 +513,7 @@ private theorem echo_settled {SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDe
     have rest := paths.around (x := { x with spray := sp })
       (y := { x1 with hosts := hs, superseded_timers := ts, mechanism_transitions := rows }) rfl rfl rfl rfl rfl
     exact ⟨host, index, first, generator, reacts, records, rfl, state, kept, switches1, node1, image1, ledger1, flag1,
-      store', drop,
+      store', drop, (HostReply.delivered_wrote (x := { x with spray := sp }) store (.inr rfl) ends).frame rfl rfl,
       (keeps.trans rest fun _ _ was => was).weaken fun _ who => who.elim id id,
       sent, by rw [← timers1]; exact asked⟩
   · rw [over]
