@@ -389,6 +389,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
   have sends := run.sent here call'
   have given := run.hands here call'
   have made := run.made here call'
+  have begun := fun {seq rows req r} => run.begun (seq := seq) (rows := rows) (req := req) (r := r) here call'
   have stays := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) here call'
   obtain ⟨timeless, range, real, fine, sound, on, ticking, issued, lining, trace⟩ := sync.valid
   have shape : handler .SwitchTxReady = (.switch, .txReady) := rfl
@@ -602,7 +603,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       ∃ seq rows req r, Shown buf image (Serves image (portOf HPCC fix policy other)) fix.marks before x shown mid
         .SwitchTxReady a children seq rows req r := by
     intro seq rows r body started batch marked written advanced good' clock' behind' lined' forwards joins joins' alive recorded
-    refine ⟨seq, rows, none, r, ⟨body, started, batch, marked, ?_, ?_, ?_, ?_, fun _ => sees_silent wf T.silent body.silent⟩⟩
+    refine ⟨seq, rows, none, r, ⟨body, started, batch, marked, ?_, ?_, ?_, ?_, fun _ sees => ?_⟩⟩
     · rw [held]
       change shown.superseded_timers.val = x.superseded_timers.val ++ []
       rw [M.timers, List.append_nil]
@@ -688,6 +689,22 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         · exact good'
       · exact sound.step wf.1 ids mem live.1 owner wire.wire keeps
       · exact ticking.step wf.1 mem live.1 (least_first live) ⟨clock', behind', body.later⟩
+    · -- The call records nothing. A control packet is new, and has no CE bit.
+      have none' : r.observedPackets = [] := congrArg Ledger.Notes.packets body.silent
+      refine Reports.step sees wf (.of (es := []) body.silent.symm) (.silent T.silent)
+        (fun p e' now => .inr (.inr ⟨fun _ q mem => (by rw [none'] at mem; cases mem), ?_⟩)) fun c inside done e' now => ?_
+      · rcases T.entry p with new | ⟨same, _⟩ | ⟨_, e, was, now'⟩
+        · obtain ⟨mod, div⟩ := numbered new
+          have free := unissued_free wf sound issued (unissued mod div.ge)
+          obtain ⟨_, _, _, _, _, _, _, _, _, sent, _, _, entered, source, path⟩ := new
+          obtain rfl := Option.some.inj (now.symm.trans entered)
+          exact .inr ⟨(allowed sent source path).bit, free⟩
+        · exact .inl ⟨e', same ▸ now, rfl⟩
+        · obtain rfl := Option.some.inj (now.symm.trans now')
+          exact .inl ⟨e, was, rfl⟩
+      · refine .trans ?_ (begun body (started.trans counter) batch marked c inside done)
+        change _ = (packets shown c.payload).any _
+        rw [now]; rfl
   have T' := T
   cases T with
   | idle _ _ nothing after same none' quietly =>

@@ -82,6 +82,14 @@ theorem _root_.DispatchProof.Model.Completes.travels (course : Course)
 
 end Completion
 
+/-- No completion is pending for an id that no LP has issued. -/
+theorem unissued_free {S : StateFamily} {image : SimulationImage S} {next : Counter S} {s : MachineState S} {p : Nat}
+    (wf : MachineWellFormed image s) (sound : Sound image s) (issued : Issued image next s)
+    (new : ¬Below image next s p) : ∀ b ∈ s.pending, b.kind = .txComplete → b.payload ≠ p := by
+  rintro b mem done rfl
+  obtain ⟨_, n, member, home, _⟩ := wf.2.2.2.1 b mem
+  exact new (issued.held n member _ (List.mem_append_right _ (sound.serving b mem done n member home.symm).1))
+
 /-- The switch LPs satisfy the configuration premise of the queue rows. -/
 def Good (sentBits : SentBits) (hosts : Rust → List (Row H)) (good : Kept → Prop) (x : Rust) : Prop :=
   ∀ r ∈ (storage sentBits hosts).rows x .switch, good r.rest
