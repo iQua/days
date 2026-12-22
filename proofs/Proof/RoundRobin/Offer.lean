@@ -11,10 +11,10 @@ open Aeneas.Std.alloc.vec (Vec)
 open RustTime.event RustTime.scalar RustTime.image
 open PfcControl HostRole SwitchRole
 
-variable {K Q C P F H : Type} {ops : pfc.host.Queue Q}
+variable {K Q C P F : Type} {ops : pfc.host.Queue Q}
   {ctrl : pfc.reception.Controllers C} {sets : Option (Reception.Sets C)}
   {read : Reception.PacketRead P} {flows : Reception.FlowRead F} {store : P} {image : F}
-  {incoming : Switch.Incoming H} {links : H} {ids : Q → List PayloadId} {queue : Q}
+  {classes : Switch.KindRead F} {ids : Q → List PayloadId} {queue : Q}
   {b : pfc.egress.Buffer K} {m : Pfc.PauseMask} {xs : Packets} {hop : Switch.Hop}
   {input : pfc.order.Eligible}
 
@@ -29,26 +29,30 @@ def Offers (indexed : Bool) (m : Pfc.PauseMask) (hop : Switch.Hop)
     (xs : Packets) (input : pfc.order.Eligible) : Prop :=
   input.packets.val = Switch.offered m xs ∧
     ∀ rank : Usize, rank.val < input.packets.val.length →
-      ∃ sel, input.winner rank = ok sel ∧
+      ∃ v ∈ xs, input.packets.val[rank.val]? = some v.2 ∧
+      ∀ incoming, incoming = hop v.1 v.2.kind → ∃ sel, input.winner rank incoming = ok sel ∧
         (contenders m (xs.map (Switch.traffic hop)))[rank.val]? = some (Switch.winner sel) ∧
         Switch.Selected indexed m hop xs sel
 
-theorem candidates_refines (deque : Deque ops ids queue)
+theorem candidates_refines (hop : Switch.Hop) (deque : Deque ops ids queue)
     (ds : Descriptors read flows store image (ids queue) xs)
-    (counts : Gates ctrl sets m) (active : Switch.Active false b.order.isSome m)
-    (routes : ∀ v ∈ xs, incoming.call links (v.1, v.2.kind) = ok (.Ok (hop v.1 v.2.kind))) :
-    ∃ input, pfc.order.candidates ops ctrl read flows incoming queue sets store image links =
+    (labels : Switch.Classified classes image xs)
+    (counts : Gates ctrl sets m) (active : Switch.Active false b.order.isSome m) :
+    ∃ input, pfc.order.candidates ops ctrl read classes queue sets store image =
       ok (.Ok input) ∧ Offers b.order.isSome m hop xs input := by
   cases sets with
-  | some table => exact Switch.round_robin_refines deque ds counts active routes
+  | some table => exact Switch.round_robin_refines hop deque ds labels counts active
   | none =>
     change m = {} at counts
     subst m
-    obtain ⟨input, run, aligned⟩ := Switch.candidates_unmonitored ctrl deque ds routes
+    obtain ⟨input, run, aligned⟩ := Switch.candidates_unmonitored ctrl deque ds labels
     refine ⟨_, run, aligned.input, ?_⟩
     intro rank valid
     rw [aligned.input] at valid
-    obtain ⟨sel, pick, value, fields⟩ := aligned.winner rank valid
+    obtain ⟨v, inside, name, make⟩ := aligned.winner (hop := hop) rank valid
+    refine ⟨v, inside, by rw [aligned.input, List.getElem?_eq_getElem valid, name], ?_⟩
+    intro incoming link
+    obtain ⟨sel, pick, value, fields⟩ := make incoming link
     have off : b.order.isSome = false := by
       cases eq : b.order.isSome
       · rfl
@@ -77,11 +81,15 @@ theorem Offers.packets {indexed : Bool} (aligned : Offers indexed m hop xs input
 
 theorem Offers.winner {indexed : Bool} (aligned : Offers indexed m hop xs input)
     {rank : Usize} {x : PacketDescriptor} (pos : input.packets.deref.val[rank.val]? = some x) :
-    ∃ sel, input.winner rank = ok sel ∧
+    ∃ v ∈ xs, x = v.2 ∧ ∀ incoming, incoming = hop v.1 v.2.kind →
+    ∃ sel, input.winner rank incoming = ok sel ∧
       (contenders m (xs.map (Switch.traffic hop)))[rank.val]? = some (Switch.winner sel) ∧
       Switch.Selected indexed m hop xs sel ∧ packet sel.packet = packet x := by
   have bound := (List.getElem?_eq_some_iff.mp pos).choose
-  obtain ⟨sel, get, win, selected⟩ := aligned.2 rank (by simpa [Vec.deref] using bound)
+  obtain ⟨v, inside, name, make⟩ := aligned.2 rank (by simpa [Vec.deref] using bound)
+  refine ⟨v, inside, Option.some.inj (pos.symm.trans name), ?_⟩
+  intro incoming link
+  obtain ⟨sel, get, win, selected⟩ := make incoming link
   have h := congrArg (fun ys => ys[rank.val]?) aligned.packets
   simp only [RoundSpec.offered, List.getElem?_map, pos, win, Option.map_some, Option.some.injEq] at h
   exact ⟨_, get, win, selected, h.symm⟩

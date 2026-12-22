@@ -24,9 +24,8 @@ def exampleService : Service :=
 private theorem descriptors :
     Descriptors PhysicalQueue.read PhysicalQueue.flows exampleService.packets [flow0, flow1]
       (PhysicalQueue.contents exampleService.queue) physical ∧
-    (∀ v ∈ physical, route.call_once [flow0, flow1] v.2 = ok (.Ok (v.1, incoming v.1 v.2.kind))) ∧
     (∀ v ∈ physical, 0 < v.2.size_bytes.val) := by
-  refine ⟨⟨rfl, ?_, ?_, ?_⟩, ?_, ?_⟩ <;> intro v mem <;>
+  refine ⟨⟨rfl, ?_, ?_, ?_⟩, ?_⟩ <;> intro v mem <;>
     simp only [physical, initialQueue, List.cons_append, List.nil_append,
       List.mem_cons, List.not_mem_nil, or_false] at mem <;>
     rcases mem with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> first | rfl | decide
@@ -131,7 +130,7 @@ def Served : Prop :=
     pfc.order.first Storage.bounded PhysicalQueue.ops OrderedSet.ops PhysicalQueue.read kinds
       ready.target exampleService.queue (sets held) none
       exampleService.packets [flow0, flow1] = ok (.Ok (hit, reads)) ∧
-    pfc.order.selected fetch route hit exampleService.packets [flow0, flow1] = ok (.Ok (some s)) ∧
+    Picks physical incoming hit (some s) ∧
     Winner priorities (mask held) physical history s (inputB 1#u64) ∧ s.position.val = 1 ∧
     pfc.egress.start Storage.bounded PhysicalQueue.ops fifo ready 0#u64 s
       (blocked none) exampleService.queue none () =
@@ -145,12 +144,11 @@ def Served : Prop :=
 theorem served : Served := by
   have rep := inserted.2.2.2
   have pre := loaded 16#u64 (by decide)
-  obtain ⟨ds, routes, positive⟩ := descriptors
+  obtain ⟨ds, positive⟩ := descriptors
   obtain ⟨hit, reads, out, run, choice, empty, _, picked⟩ :=
-    select_refines (hop := incoming) (classes := kinds) (fetch := fetch)
-      (route := route) (ctx := exampleService.packets) (links := [flow0, flow1])
-      rep pre (PhysicalQueue.model _) ds (counts held) Storage.bounded_rings (classified ds) ds.packet
-      routes ready.target
+    select_refines incoming (classes := kinds)
+      rep pre (PhysicalQueue.model _) ds (counts held) Storage.bounded_rings (classified ds)
+      ready.target
   cases out with
   | none =>
     have noHit := (rep.first _).trans (empty.mp rfl)

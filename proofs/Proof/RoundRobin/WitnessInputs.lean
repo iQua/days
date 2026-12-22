@@ -43,8 +43,11 @@ def Case.result (c : Case) : RoundSpec.Service :=
 private def reader {T A B : Type} (get : T → A → B) : core.ops.function.Fn T A B :=
   ⟨⟨⟨fun t id => ok (get t id)⟩, fun t id => ok (get t id, t)⟩, fun t id => ok (get t id)⟩
 
-def route : Switch.Incoming Unit :=
-  reader fun _ v => .Ok (incoming v.1 v.2)
+/-- The incoming link of a packet, by its flow. -/
+def link (d : PacketDescriptor) : Option LinkId :=
+  match [flow0, flow1].find? (·.id == d.flow) with
+  | some f => incoming f d.kind
+  | none => none
 
 def lookup : Lookup (List PacketDescriptor) :=
   reader fun xs id => (xs.find? (·.id == id)).map PacketDescriptor.flow
@@ -68,26 +71,35 @@ def Applied (c : Case) : Prop :=
   let s := c.physical
   let m := mask s.holders
   ∃ eligible, pfc.order.candidates PhysicalQueue.ops OrderedSet.ops PhysicalQueue.read
-      PhysicalQueue.flows route s.queue (some (sets s.holders)) s.packets [flow0, flow1] () =
+      kinds s.queue (some (sets s.holders)) s.packets [flow0, flow1] =
         ok (.Ok eligible) ∧
     eligible.packets.deref.val.map packet = RoundSpec.offered m (trafficOf s.waiting) ∧
     pfc.egress.claim s.e 14#u64 none true = ok (.Ok (), false) ∧
     ServiceView Switch.Storage.bounded Slice.val c.buffer s.cursor PhysicalQueue.contents s.queue
       (trafficOf s.waiting) m s.e true c.kind c.shares c.counters 1#u64
-      (round_robin.serve Switch.Storage.bounded PhysicalQueue.ops lookup s.e 0#u64
-        (wrap Unit c.kind c.shares c.counters 1#u64) eligible c.buffer s.queue none s.packets true)
+      (served Switch.Storage.bounded PhysicalQueue.ops lookup link s.e 0#u64
+        (wrap Unit c.kind c.shares c.counters 1#u64) eligible c.buffer s.queue s.packets true)
 
 theorem applied {c : Case} (w : c = paused ∨ c = exhausted) : Applied c := by
   have which : Example c.physical := by
     rcases w with rfl | rfl
     · exact .inr rfl
     · exact .inl rfl
-  obtain ⟨ds, _, positive⟩ := supplied which
+  obtain ⟨ds, positive⟩ := supplied which
   have pre : Switch.BufferView Slice.val c.buffer (trafficOf c.physical.waiting) c.physical.cursor := by
     rcases w with rfl | rfl
     · exact ⟨rfl, healthy _ 1000#u64 false (by decide) (by decide) rfl rfl,
         by simp [Switch.IndexAt, Indexed, paused, blocked]⟩
     · exact at_resume
+  have linked : ∀ v ∈ c.physical.waiting, link v.2 = incoming v.1 v.2.kind := by
+    intro v mem
+    have found := ds.flow v mem
+    change ok (match [flow0, flow1].find? (·.id == v.2.flow) with
+      | some f => core.result.Result.Ok f
+      | none => .Err (ExecutionError.UnknownFlow v.2.flow)) = ok (.Ok v.1) at found
+    unfold link
+    cases h : [flow0, flow1].find? (·.id == v.2.flow) <;> simp [h] at found
+    subst found; rfl
   have active : Switch.Active false c.buffer.order.isSome (mask c.physical.holders) := by
     rcases w with rfl | rfl <;> exact ⟨fun h => h, fun h => by contradiction⟩
   have shape : Shape c.shares c.counters 1#u64 := by
@@ -101,8 +113,8 @@ theorem applied {c : Case} (w : c = paused ∨ c = exhausted) : Applied c := by
       rcases mem with (rfl | rfl | rfl | rfl | rfl | rfl) | rfl <;> decide
     · cases drr
   exact switch_tx_ready_refines Unit true pre PhysicalQueue.model ds
-    (ctrl := OrderedSet.ops) (sets := some (sets c.physical.holders)) (counts _) active
-    (incoming := route) (links := ()) (fun _ _ => rfl) Switch.Storage.bounded_rings
+    (ctrl := OrderedSet.ops) (sets := some (sets c.physical.holders)) (classified ds) (counts _)
+    active linked Switch.Storage.bounded_rings
     (e := c.physical.e) (by rcases w with rfl | rfl <;> rfl) positive
     (by rcases w with rfl | rfl <;> decide) (reads c.physical which) shape frames 14#u64 none true
 

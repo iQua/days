@@ -35,14 +35,6 @@ def Service.packets (c : Service) := c.waiting.map Prod.snd
 
 /-- The class of a packet of one of the image's flows. -/
 def kinds : KindRead (List FlowDescriptor) := classOf PhysicalQueue.flows
-def fetch : SelectedRead (List PacketDescriptor) :=
-  ⟨fun xs id => PhysicalQueue.read.call xs id⟩
-
-def route : RouteRead (List FlowDescriptor) :=
-  ⟨fun xs d => match xs.find? (·.id == d.flow) with
-    | some f => ok (.Ok (f, incoming f d.kind))
-    | none => ok (.Err (.UnknownFlow d.flow))⟩
-
 def fifo : Discipline Unit Queue := ⟨fun _ _ => ok (.Ok ())⟩
 
 def Example (c : Service) : Prop := c = resume ∨ c = bypass
@@ -52,9 +44,8 @@ variable {c : Service} {b : pfc.egress.Buffer (Slice U64)}
 theorem supplied (which : Example c) :
     Descriptors PhysicalQueue.read PhysicalQueue.flows c.packets [flow0, flow1]
       (PhysicalQueue.contents c.queue) c.waiting ∧
-    (∀ v ∈ c.waiting, route.call_once [flow0, flow1] v.2 = ok (.Ok (v.1, incoming v.1 v.2.kind))) ∧
     (∀ v ∈ c.waiting, 0 < v.2.size_bytes.val) := by
-  refine ⟨⟨by simp [PhysicalQueue.contents, Service.queue], ?_, ?_, ?_⟩, ?_, ?_⟩ <;> intro v mem <;>
+  refine ⟨⟨by simp [PhysicalQueue.contents, Service.queue], ?_, ?_, ?_⟩, ?_⟩ <;> intro v mem <;>
     rcases which with rfl | rfl <;>
     simp only [resume, bypass, drainQueue, secondQueue, bypassQueue, thirdQueue, Fifo.pause,
       List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at mem <;>
@@ -101,7 +92,7 @@ def Started (c : Service) (b b' : pfc.egress.Buffer (Slice U64))
     pfc.order.first Storage.bounded PhysicalQueue.ops OrderedSet.ops PhysicalQueue.read kinds
       c.e.target c.queue (sets c.holders) b.order c.packets [flow0, flow1] =
         ok (.Ok (hit, reads)) ∧
-    pfc.order.selected fetch route hit c.packets [flow0, flow1] = ok (.Ok (some s)) ∧
+    Picks c.waiting incoming hit (some s) ∧
     (b.order.isSome → reads.val = 0) ∧
     pfc.egress.start Storage.bounded PhysicalQueue.ops fifo c.e 0#u64 s b c.queue none () =
       ok (.Ok (s.packet.id, signals), b', rest, some s.packet.id) ∧
@@ -111,12 +102,11 @@ def Started (c : Service) (b b' : pfc.egress.Buffer (Slice U64))
 
 theorem started (which : Example c) (pre : BufferView Slice.val b (trafficOf c.waiting) c.cursor) :
     ∃ b' actual, Started c b b' actual := by
-  obtain ⟨ds, routes, positive⟩ := supplied which
+  obtain ⟨ds, positive⟩ := supplied which
   obtain ⟨i, reads, out, first, choice, best, picked, cost⟩ :=
-    head_refines (hop := incoming) (classes := kinds) (fetch := fetch)
-      (route := route) (ctx := c.packets) (links := [flow0, flow1])
-      pre (PhysicalQueue.model _) ds (counts c.holders) Storage.bounded_rings (classified ds) ds.packet
-      routes c.e.target
+    head_refines incoming (classes := kinds)
+      pre (PhysicalQueue.model _) ds (counts c.holders) Storage.bounded_rings (classified ds)
+      c.e.target
   have best := best.trans (hit which).1
   cases out with
   | none => cases best
