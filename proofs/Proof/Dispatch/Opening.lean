@@ -426,6 +426,16 @@ theorem Starts.still (h : Starts im mode x)
     obtain ⟨s', _, rfl⟩ := Option.map_eq_some_iff.mp other
     obtain ⟨i, index, rfl⟩ := Option.map_eq_some_iff.mp is
     exact h.finds index host found here
+  indexed := by
+    refine ⟨fun {slot l o} at' other v is => ?_⟩
+    unfold HostArm.senders at at'
+    rw [List.getElem?_map] at at'
+    obtain ⟨s, host, rfl⟩ := Option.map_eq_some_iff.mp at'
+    unfold HostArm.others at other
+    rw [List.getElem?_mapIdx, host] at other
+    obtain rfl := Option.some.inj other
+    obtain ⟨i, index, rfl⟩ := Option.map_eq_some_iff.mp is
+    exact HostArm.built_indexed (h.built slot i s index host)
   flag := h.flagged
   switches := h.switches.length_eq.symm
   sent := sent

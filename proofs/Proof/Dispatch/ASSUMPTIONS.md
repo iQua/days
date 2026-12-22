@@ -672,14 +672,16 @@ handler bodies remains open.
    The premises are:
 
    - **`Routes`**: `dispatch_into` clears its buffer and calls the arm.
-     It is one premise with one name for all nine arms. `Into.routes`
-     proves it for each arm from `Enters`: `dispatch_into` calls the
-     selected arm with a cleared buffer. `Takes` says the same of
-     `take_timers_into`, whose inner function `take_superseded_timers`
-     is extracted and proved (`Into.take`). The two methods share one
-     `impl`, which extracts only when all nine arms do. `Enters` and
-     `Takes` go away then. A run with Swift calls its own dispatcher,
-     which needs an `Enters` of its own.
+     It is one premise with one name for all nine arms.
+     [Routed.lean](Routed.lean) proves it for each of the nine arms from
+     the extracted `dispatch_selected` and from `Enters`: `dispatch_into`
+     clears the buffer and calls `dispatch_selected`. `Takes` says the
+     same of `take_timers_into`, whose inner function
+     `take_superseded_timers` is extracted and proved (`Into.take`). The
+     two methods share one `impl`, which also calls the dispatcher of
+     Swift. It extracts only when the handlers of Swift do. `Enters` and
+     `Takes` stay premises until then. A run with Swift needs an `Enters`
+     of its own.
    - `Inv` in the initial state. One queue per switch LP is an admission
      check. Scalar also runs unvalidated images with several queues per
      switch, which this theorem does not cover.
@@ -918,19 +920,17 @@ handler bodies remains open.
        TCP sender. The start of a TCP stage is not in `Openings`.
      - *The index:* the case speaks of the stages that the index names for
        the flow (`waiters`) and of the set of ready stages in the index.
-       [StageIndexed.lean](StageIndexed.lean) proves about each call alone
-       that the index agrees with the stage records (`StageIndexed`): the
-       index that a run starts with does (`built_indexed`), and a delivery,
-       a completion and the starts of an event keep it (`counted_indexed`,
-       `completed_indexed`, `Openings.indexed`). With it a message counts at
-       exactly the stages that list the flow among their inputs
-       (`counted_stage`), a search returns the first stage that can start
-       (`ready_first`), and none is left after the starts
-       (`Openings.exhausted`).
-       *Open:* the facts of a run (`Still`) do not carry the agreement, so
-       the case does not use it yet. `counted_stage` and `Tallies.stage` also
-       take as a premise that no stage lists a flow twice, which the
-       validator checks and no theorem here derives.
+       The index agrees with the stage records in every state of a run
+       (`Still.indexed`): the index that a run starts with does
+       (`built_indexed`), and a delivery, a completion and the starts of an
+       event keep it ([StageIndexed.lean](StageIndexed.lean)). So a message
+       counts at exactly the stages that list the flow among their inputs
+       (`counted_stage`, [StageNamed.lean](StageNamed.lean)), a search
+       returns the first stage that can start (`ready_first`), and none is
+       left after the starts (`Openings.exhausted`).
+       *Open:* `counted_stage` takes as a premise that no stage lists a flow
+       twice. The validator checks it, but the function that does so is not
+       extracted.
      - `nodes`, `small`: the two images have the same number of nodes, and
        each node id is below it. `sized`: a packet that the call makes fits.
      - `starts`: data and stage messages start at the host that sends their
@@ -1136,7 +1136,7 @@ handler bodies remains open.
 
    The invariant's `Good` is `Uncredited`: a port without credits. Each monitor
    of a PFC port has a declared control channel to the LP that sends on its
-   link (`Claimed`), and a port with DRR or WRR has no class order. Ports with credits have their own theorem, `switched_arm`, below. **Not
+   link (`Claimed`), and a port with DRR or WRR has no class order. Ports with credits have their own theorem, `ported_arm`, below. **Not
    proved yet:** runs with HPCC.
    [SwitchReadyArm.lean](SwitchReadyArm.lean) has the part of the proof that
    does not depend on the discipline (`ready_handles`). Another way to serve
@@ -1147,8 +1147,8 @@ handler bodies remains open.
    `SpSpec.select` or `WfqSpec.winner` (`InOrder.served`). **Not yet used:** the
    invariant of the arms does not contain the order.
 
-   **Ports with credits.** `switched_arm`
-   ([SwitchCreditArm.lean](SwitchCreditArm.lean)) is the same theorem for every
+   **Ports with credits.** `ported_arm`
+   ([SwitchFirm.lean](SwitchFirm.lean)) is the same theorem for every
    port in a run without HPCC: the five disciplines, each without link control,
    with PFC and with credits. It contains `paused_arm`. At a port with credits
    (`credited`):
@@ -1167,8 +1167,42 @@ handler bodies remains open.
    The premises are those of `paused_arm` and one more, `moded`: the run has a
    spray table exactly if the arm runs with spraying. The credited handler asks the run
    for it, and the other parts of the arm use their constant. The invariant's
-   `Good` is `Linked`: `Uncredited`, or a port with credits in which each monitor has a declared
-   channel to the LP that sends on its link.
+   `Good` is `Ported`, the same for all arms of a run. It says two things of a port. `Linked`:
+   `Uncredited`, or a port with credits in which each monitor has a declared
+   channel to the LP that sends on its link. `Firm`: the validator accepted the ECN
+   policy, there is no telemetry, and only a FIFO queue with PFC has a class
+   order. The start of the run owes it; the arms and the completion keep it.
+
+   **The arm `switch_remote_arrival`.** `remote_arm`
+   ([SwitchRemote.lean](SwitchRemote.lean)) proves `Arm` at every port, in runs
+   without HPCC and without per-packet spraying, for every packet kind that
+   visits a switch. The body is `landings`:
+
+   - Data or feedback joins the queue or is dropped, as `QueueSpec` decides with
+     tail drop or the ECN ramp. The place is that of the discipline: the end
+     for FIFO, DRR and WRR, `SpSpec.rank` for static priority, and the rank by
+     the stamped tag for WFQ. The byte counter grows by the packet
+     (`bare_touched`, [SwitchArrive.lean](SwitchArrive.lean)).
+   - With PFC the monitor of the incoming link may refuse the packet, and it
+     may send one pause frame before the ready event. At a FIFO port with a class
+     order the packet joins that too (`metered_touched`,
+     [SwitchPfcArrival.lean](SwitchPfcArrival.lean)).
+   - With credits the monitor owes the credits of the packet. An idle port
+     wakes for the packet that goes next, if the credits pay for it
+     (`credited_touched`, [SwitchCreditArrival.lean](SwitchCreditArrival.lean)).
+   - A pause or resume frame changes the paused classes of the port that it names
+     (`paused_took`, [SwitchPaused.lean](SwitchPaused.lean)), and a credit
+     return gives the credits back (`repaid_took`,
+     [SwitchRepaid.lean](SwitchRepaid.lean)). Both frames end here.
+
+   The body uses the shipped functions, evaluated, for the thresholds of PFC and
+   credits and for the stamp of WFQ. Their own rows prove what they do. The arm has four
+   premises of its own. `classes`: both classes of a flow are below 8, which the
+   validator checks. `homed`: the link out of a port with link control starts at
+   the LP of the port. The validator checks it for the image, and no call changes a
+   link, but no fact of the run says so yet. `ordered`: each queue is in the order of its
+   discipline. `roads`: a stage notice and a pacing token do not visit a switch
+   (`Wiring.roads` proves it). **Not proved yet:** HPCC and spraying.
 4. **F1 to F5 hold for one successful run**, in [Lawful.lean](Lawful.lean). Each has
    the same two premises: the `Execution` of the run, which
    [Production.lean](Production.lean) builds from a call of the driver
@@ -1208,9 +1242,8 @@ handler bodies remains open.
    ([RemoteOpen.lean](RemoteOpen.lean)) has those of the remote arrival at a
    host. There `kinds` is the step of the packet kinds without a case, and
    `left` is their case. What remains besides them:
-   - *The driver:* `Enters` and `Takes`, and for each arm the shipped
-     function that it calls (`Routes`). They hold by definition once
-     `dispatch_selected` is extracted.
+   - *The driver:* `Enters` and `Takes`. The shipped function that each
+     arm calls (`Routes`) follows from `Enters` (`Routed.lean`).
    - *The image:* `StaticImageWellFormed`, `DescriptorOracleWellFormed`,
      that no packet visits an LP twice, and `Accepted`: the lengths of the
      tables, and that a flow has one sender. `Mapped` ([Mapped.lean](Mapped.lean))
