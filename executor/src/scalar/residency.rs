@@ -53,8 +53,8 @@ pub(in crate::scalar) fn start(
     Ok(packet.descriptor)
 }
 
-/// A transmission of `payload` completes. A completion without a transmission in progress is an
-/// error. The packet is released when no transmission remains and it is terminal or the owner is
+/// A transmission of `payload` completes: one fewer transmitter, and the descriptor it sent. A
+/// completion without a transmission in progress is an error. The packet is released when no transmission remains and it is terminal or the owner is
 /// `partitioned`.
 #[inline(always)]
 pub(in crate::scalar) fn finish(
@@ -62,7 +62,7 @@ pub(in crate::scalar) fn finish(
     node: NodeId,
     payload: PayloadId,
     partitioned: bool,
-) -> Result<(), ExecutionError> {
+) -> Result<PacketDescriptor, ExecutionError> {
     let Some(packet) = packets.get_mut(payload) else {
         return Err(ExecutionError::UnknownPacket(payload));
     };
@@ -75,10 +75,11 @@ pub(in crate::scalar) fn finish(
                 expected: None,
                 actual: payload,
             })?;
+    let descriptor = packet.descriptor;
     if packet.transmitters == 0 && (packet.terminal || partitioned) {
         packets.remove(payload);
     }
-    Ok(())
+    Ok(descriptor)
 }
 
 /// `payload` becomes terminal (dropped or delivered). It is released at once when no

@@ -3373,7 +3373,7 @@ impl<'image> TransitionState<'image> {
         &mut self,
         node: NodeId,
         payload: PayloadId,
-    ) -> Result<(), ExecutionError> {
+    ) -> Result<PacketDescriptor, ExecutionError> {
         residency::finish(&mut self.packets, node, payload, self.local_node.is_some())
     }
 
@@ -3382,12 +3382,12 @@ impl<'image> TransitionState<'image> {
         &mut self,
         node: NodeId,
         payload: PayloadId,
-    ) -> Result<(), ExecutionError> {
-        self.finish_transmission(node, payload)?;
+    ) -> Result<PacketDescriptor, ExecutionError> {
+        let packet = self.finish_transmission(node, payload)?;
         if SPRAY && self.packets.get(&payload).is_none() {
             self.drop_spray_choice(payload);
         }
-        Ok(())
+        Ok(packet)
     }
 
     fn drop_spray_choice(&mut self, payload: PayloadId) {

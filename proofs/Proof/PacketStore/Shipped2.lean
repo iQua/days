@@ -24,7 +24,7 @@ theorem shipped_finish (t : packet_store.PacketStore scalar.ResidentPacket)
     (it : StoreInv payloadOf t) (node : event.NodeId) (payload : event.PayloadId)
     (partitioned : Bool) :
     Refines storeView (StoreInv payloadOf) node payload t id
-      ((StoreSpec.finish (specOf storeView t) payload.val partitioned).map fun m => ((), m))
+      (StoreSpec.finish (specOf storeView t) payload.val partitioned)
       (scalar.residency.finish shippedStore t node payload partitioned) :=
   finish_refines packet_store_ops t it node payload partitioned
 

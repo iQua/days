@@ -23,7 +23,7 @@ variable {K Q C P F I H R : Type} {ops : pfc.host.Queue Q}
   {ctrl : pfc.reception.Controllers C} {sets : Reception.Sets C}
   {read : Reception.PacketRead P} {flows : Reception.FlowRead F} {packets : P} {image : F}
   {lanes : pfc.order.Lane K} {contents : K → List U64}
-  {lookup : OrderRead I K} {slot : I} {values : Q → List PayloadId} {q : Q}
+  {classes : KindRead F} {values : Q → List PayloadId} {q : Q}
   {b : pfc.egress.Buffer K} {cursor : U64} {m : Pfc.PauseMask}
   {xs history : List Entry} {hop : Hop} {s : PfcSelection} {t : Slice U64}
 
@@ -98,18 +98,18 @@ theorem select_refines {fetch : SelectedRead R} {route : RouteRead H} {ctx : R} 
     (pre : BufferView contents b (xs.map (traffic hop)) cursor)
     (deque : Deque ops values q) (ds : Descriptors read flows packets image (values q) xs)
     (counts : Reception.Counts ctrl sets m) (rings : Storage.Rings lanes contents)
-    (get : lookup.call_once slot () = ok b.order)
+    (labels : Classified classes image xs)
     (data : ∀ v ∈ xs, fetch.call_once ctx v.2.id = ok (.Ok v.2))
     (routes : ∀ v ∈ xs, route.call_once links v.2 = ok (.Ok (v.1, hop v.1 v.2.kind)))
     (node : NodeId) :
     ∃ hit reads out,
-      pfc.order.first lanes ops ctrl lookup read flows node q sets slot packets image =
+      pfc.order.first lanes ops ctrl read classes node q sets b.order packets image =
         ok (.Ok (hit, reads)) ∧ pfc.order.selected fetch route hit ctx links = ok (.Ok out) ∧
       (out = none ↔ SpSpec.select (level t) (allowed m) history = none) ∧
       (out = none ↔ history.filter (allowed m) = []) ∧
       ∀ sel ∈ out, Selected b.order.isSome m hop xs sel ∧ ∃ p, Winner t m xs history sel p := by
   obtain ⟨hit, reads, out, run, choose, eq, picked, _⟩ :=
-    PfcControl.Switch.head_refines pre deque ds counts rings get data routes node
+    PfcControl.Switch.head_refines pre deque ds counts rings labels data routes node
   have idle : out = none ↔ xs.find? (allowed m) = none := by
     unfold contenders at eq
     rw [candidates] at eq

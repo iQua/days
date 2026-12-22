@@ -77,7 +77,7 @@ theorem release (ex : Exact a) (map : Table table get) (live : Live get s ids (s
 variable {D K C P F I : Type} {ops : pfc.host.Queue D} {values : D → List PayloadId} {q : D}
   {ctrl : pfc.reception.Controllers C} {sets : Reception.Sets C}
   {read : Reception.PacketRead P} {flows : Reception.FlowRead F} {packets : P} {image : F}
-  {lanes : pfc.order.Lane K} {contents : K → List U64} {lookup : OrderRead I K} {slot : I}
+  {lanes : pfc.order.Lane K} {contents : K → List U64} {classes : KindRead F}
   {b : pfc.egress.Buffer K} {cursor : U64} {m : Pfc.PauseMask} {xs : Packets} {hop : Hop}
 
 /-- On a monitored port the selector of the next reservation is also
@@ -87,12 +87,12 @@ theorem monitored_release (ex : Exact a) (map : Table table get)
     (pre : BufferView contents b (xs.map (traffic hop)) cursor)
     (deque : Deque ops values q) (ds : Descriptors read flows packets image (values q) xs)
     (counts : Reception.Counts ctrl sets m) (rings : Switch.Storage.Rings lanes contents)
-    (getOrder : lookup.call_once slot () = ok b.order)
+    (labels : Classified classes image xs)
     (e : Event) (rate departed : U64) (pending : Bool)
     (same : e.payload = p.id) (time : s.last_updated_ns.val ≤ e.key.time_ns.val)
     (counted : 0 < count s p) :
     ∃ out hit reads result, Retired a table get s out (values q) p e rate ∧
-      pfc.order.first lanes ops ctrl lookup read flows e.target q sets slot packets image =
+      pfc.order.first lanes ops ctrl read classes e.target q sets b.order packets image =
         ok (.Ok (hit, reads)) ∧
       pfc.egress.complete (BuiltinFnOnce _ _) e (hit.map Prod.snd) (some p.id) pending departed
         (finish a table s p e rate) = ok result ∧
@@ -101,7 +101,7 @@ theorem monitored_release (ex : Exact a) (map : Table table get)
   obtain ⟨out, retired, call⟩ := retire ex map live e rate time counted
   obtain ⟨hit, reads, result, first, run, view⟩ :=
     Switch.release_refines (finish := BuiltinFnOnce _ _) (ctx := finish a table s p e rate)
-      pre deque ds counts rings getOrder e (some p.id) pending departed (.Ok ()) (fun _ => call)
+      pre deque ds counts rings labels e (some p.id) pending departed (.Ok ()) (fun _ => call)
   exact ⟨out, hit, reads, result, retired, first, run, view, congrArg some same.symm⟩
 
 end WfqProof
