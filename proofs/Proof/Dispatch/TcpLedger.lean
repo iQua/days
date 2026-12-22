@@ -561,4 +561,325 @@ theorem acknowledged_slice {keep : event.FlowId → Bool} {l l' : Table} {flow :
       cases same run
       rw [put']
 
+/-! ## Where the recorded segments end
+
+Every operation keeps the segments of a flow within its bytes, if the segments that it
+records are. An acknowledgment may cut the first one, which then ends where it ended. -/
+
+abbrev Queue := alloc.collections.btree.map.BTreeMap U64 image.PacketDescriptor alloc.alloc.Global
+
+/-- A data segment that is not empty and ends within `total` bytes. -/
+def Inside (total : U64) (p : image.PacketDescriptor) : Prop :=
+  1 ≤ p.size_bytes.val ∧ ∃ h, p.kind = .TcpData h ∧ h.sequence.val + p.size_bytes.val ≤ total.val
+
+/-- The same for the recorded segments of one flow, by their sequence numbers in the table. -/
+def Bounded (total : U64) (q : Queue) : Prop :=
+  ∀ s ∈ q.entries, 1 ≤ s.2.size_bytes.val ∧ s.1.val + s.2.size_bytes.val ≤ total.val
+
+/-- **The recorded segments of `flow` are not empty and end within `total` bytes.** -/
+def Within (flow : event.FlowId) (total : U64) (l : Table) : Prop := ∀ e ∈ l.entries, e.1 = flow → Bounded total e.2
+
+private theorem equal {a b : U64} : core.cmp.impls.OrdU64.cmp a b = .eq → a = b := fun same =>
+  UScalar.eq_of_val_eq (Nat.compare_eq_eq.mp (by simpa [core.cmp.impls.OrdU64.cmp] using same))
+
+private theorem split_mem {k : U64} : ∀ {es : List (U64 × V)} {before t w after},
+    Entries.split ok (fun a b => ok (core.cmp.impls.OrdU64.cmp a b)) k es = ok (some (before, t, w, after)) →
+      t = k ∧ es = before ++ (t, w) :: after
+  | [], _, _, _, _, run => by cases same run
+  | (u, v) :: es, before, t, w, after, run => by
+    simp only [Entries.split, bind_ok] at run
+    cases order : core.cmp.impls.OrdU64.cmp k u with
+    | eq => rw [order] at run; cases same run; exact ⟨(equal order).symm, rfl⟩
+    | _ =>
+      rw [order] at run
+      dsimp only at run
+      obtain ⟨found, rest, run⟩ := bound run
+      cases found with
+      | none => cases same run
+      | some p =>
+        obtain ⟨b, t', w', a⟩ := p
+        cases same run
+        obtain ⟨eq, rfl⟩ := split_mem rest
+        exact ⟨eq, rfl⟩
+
+private theorem placed_mem {k : U64} {v : V} : ∀ {es fs : List (U64 × V)},
+    Entries.place (fun a b => ok (core.cmp.impls.OrdU64.cmp a b)) k v es = ok fs → ∀ s ∈ fs, s = (k, v) ∨ s ∈ es
+  | [], _, run, s, mem => by cases same run; exact .inl (List.mem_singleton.mp mem)
+  | e :: es, _, run, s, mem => by
+    simp only [Entries.place, bind_ok] at run
+    split at run
+    · cases same run
+      exact List.mem_cons.mp mem
+    · obtain ⟨tail, rest, run⟩ := bound run
+      cases same run
+      rcases List.mem_cons.mp mem with rfl | mem
+      · exact .inr List.mem_cons_self
+      · exact (placed_mem rest s mem).imp id (List.mem_cons_of_mem _)
+
+/-- `insert` adds one segment. -/
+private theorem inserted {total : U64} {q q' : Queue} {k : U64} {p : image.PacketDescriptor} {o}
+    (old : Bounded total q) (new : 1 ≤ p.size_bytes.val ∧ k.val + p.size_bytes.val ≤ total.val)
+    (run : ledger.SegmentsInst.insert q k p = ok (o, q')) : Bounded total q' := by
+  have run : (do
+      let r ← Entries.insert (fun a b => ok (core.cmp.impls.OrdU64.cmp a b)) k p q.entries
+      ok (r.1, (⟨r.2⟩ : Queue))) = ok (o, q') := run
+  obtain ⟨⟨o', es⟩, put, run⟩ := bound run
+  cases same run
+  unfold Entries.insert at put
+  obtain ⟨found, look, put⟩ := bound put
+  intro s mem
+  change s ∈ es at mem
+  cases found with
+  | none =>
+    obtain ⟨placed, place, put⟩ := bound put
+    cases same put
+    rcases placed_mem place s mem with rfl | mem
+    · exact new
+    · exact old s mem
+  | some f =>
+    obtain ⟨before, t, w, after⟩ := f
+    cases same put
+    obtain ⟨rfl, eq⟩ := split_mem look
+    unfold Bounded at old
+    rw [eq] at old
+    rcases List.mem_append.mp mem with inside | inside
+    · exact old s (List.mem_append_left _ inside)
+    · rcases List.mem_cons.mp inside with rfl | inside
+      · exact new
+      · exact old s (List.mem_append_right _ (List.mem_cons_of_mem _ inside))
+
+private theorem cut_mem {k : U64} : ∀ {es : List (U64 × V)} {r},
+    Entries.cut ok (fun a b => ok (core.cmp.impls.OrdU64.cmp a b)) k es = ok r →
+      (∀ s ∈ r.1, s ∈ es) ∧ ∀ s ∈ r.2, s ∈ es
+  | [], _, run => by cases same run; simp
+  | e :: es, _, run => by
+    simp only [Entries.cut, bind_ok] at run
+    obtain ⟨tail, rest, run⟩ := bound run
+    obtain ⟨low, high⟩ := cut_mem rest
+    split at run <;> cases same run
+    · refine ⟨fun s mem => ?_, fun s mem => List.mem_cons_of_mem _ (high s mem)⟩
+      exact (List.mem_cons.mp mem).elim (fun eq => eq ▸ List.mem_cons_self) fun mem => List.mem_cons_of_mem _ (low s mem)
+    · refine ⟨fun s mem => List.mem_cons_of_mem _ (low s mem), fun s mem => ?_⟩
+      exact (List.mem_cons.mp mem).elim (fun eq => eq ▸ List.mem_cons_self) fun mem => List.mem_cons_of_mem _ (high s mem)
+
+/-- `acknowledge` drops segments, and may cut one. -/
+private theorem acknowledge_bounded {total : U64} {q q' : Queue} {flow : event.FlowId} {ack : U64} {r}
+    (old : Bounded total q) (run : tcp_ledger.acknowledge ledger.SegmentsInst q flow ack = ok (r, q')) :
+    Bounded total q' := by
+  unfold tcp_ledger.acknowledge at run
+  obtain ⟨⟨high, low⟩, split', run⟩ := bound run
+  have split' : (do
+      let parts ← Entries.cut ok (fun a b => ok (core.cmp.impls.OrdU64.cmp a b)) ack q.entries
+      ok ((⟨parts.2⟩ : Queue), (⟨parts.1⟩ : Queue))) = ok (high, low) := split'
+  obtain ⟨parts, cuts, split'⟩ := bound split'
+  cases same split'
+  obtain ⟨inLow, inHigh⟩ := cut_mem cuts
+  have above : Bounded total ⟨parts.2⟩ := fun s mem => old s (inHigh s mem)
+  simp only [uncurry] at run
+  obtain ⟨⟨o, rest⟩, pop, run⟩ := bound run
+  have pop : ok (parts.1.getLast?, (⟨parts.1.dropLast⟩ : Queue)) = ok (o, rest) := pop
+  cases same pop
+  have below : Bounded total ⟨parts.1.dropLast⟩ := fun s mem => old s (inLow s (List.dropLast_subset _ mem))
+  simp only [uncurry] at run
+  cases last : parts.1.getLast? with
+  | none => rw [last] at run; cases same run; exact above
+  | some p =>
+    rw [last] at run
+    dsimp only at run
+    obtain ⟨sequence, packet⟩ := p
+    have was := old _ (inLow _ (List.mem_of_getLast? last))
+    obtain ⟨gone, sub, run⟩ := bound run
+    have sum := UScalar.sub_equiv ack sequence
+    rw [show ack - sequence = ok gone from sub] at sum
+    simp only [Result.match.ok] at sum
+    have was : 1 ≤ packet.size_bytes.val ∧ sequence.val + packet.size_bytes.val ≤ total.val := was
+    split at run
+    · rename_i part
+      have part : gone.val < packet.size_bytes.val := part
+      obtain ⟨left, sub', run⟩ := bound run
+      have sum' := UScalar.sub_equiv packet.size_bytes gone
+      rw [show packet.size_bytes - gone = ok left from sub'] at sum'
+      simp only [Result.match.ok] at sum'
+      split at run
+      case h_3 header kind =>
+        obtain ⟨o1, _, run⟩ := bound run
+        cases o1 with
+        | none =>
+          obtain ⟨⟨_, more⟩, put, run⟩ := bound run
+          cases same run
+          exact inserted above ⟨by dsimp only; omega, by dsimp only; omega⟩ put
+        | some original =>
+          dsimp only at run
+          split at run <;> cases same run
+          · exact below
+          · exact above
+      all_goals exact absurd run (by simp)
+    · cases same run; exact above
+
+/-- **`acknowledge_segments` keeps the segments of a flow within its bytes.** -/
+theorem acknowledged_within {l l' : Table} {flow f : event.FlowId} {total : U64} {ack : U64} {r}
+    (old : Within f total l) (run : tcp_ledger.acknowledge_segments ledger l flow ack = ok (r, l')) :
+    Within f total l' := by
+  unfold tcp_ledger.acknowledge_segments at run
+  rcases borrowed l flow with ⟨none', absent⟩ | ⟨before, w, after, back, lend, eq, put⟩
+  · simp only [none', bind_ok] at run
+    cases same run
+    exact old
+  · simp only [lend, bind_ok] at run
+    obtain ⟨⟨r1, v⟩, step, run⟩ := bound run
+    have swap : Within f total (back (some v)) := by
+      rw [put]
+      have old : ∀ e ∈ before ++ (flow, w) :: after, e.1 = f → Bounded total e.2 := eq ▸ old
+      intro e mem own
+      rcases List.mem_append.mp mem with inside | inside
+      · exact old e (List.mem_append_left _ inside) own
+      · rcases List.mem_cons.mp inside with rfl | inside
+        · exact acknowledge_bounded (old (flow, w) (List.mem_append_right _ List.mem_cons_self) own) step
+        · exact old e (List.mem_append_right _ (List.mem_cons_of_mem _ inside)) own
+    obtain ⟨c, _, run⟩ := bound run
+    cases c with
+    | Break e =>
+      obtain ⟨_, _, run⟩ := bound run
+      cases same run
+      exact swap
+    | Continue u =>
+    obtain ⟨b, _, run⟩ := bound run
+    split at run
+    · simp only [show ∀ l, alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.remove_flow l flow = _ from fun l => removed l flow, bind_ok] at run
+      cases same run
+      exact fun e mem => swap e (List.mem_filter.mp mem).1
+    · cases same run
+      exact swap
+
+/-- `queue_or_default` lends the segments of the flow, or none. -/
+private theorem lent_within {l : Table} {flow f : event.FlowId} {total : U64} {q back} (old : Within f total l)
+    (run : ledger.queue_or_default l flow = ok (q, back)) :
+    (flow = f → Bounded total q) ∧ ∀ q', (flow = f → Bounded total q') → Within f total (back q') := by
+  change alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.queue_or_default
+    l flow = _ at run
+  unfold alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.queue_or_default
+    alloc.collections.btree.map.BTreeMap.entry at run
+  rcases split flow l.entries with ⟨look, absent⟩ | ⟨before, w, after, look, eq⟩
+  · simp only [look, bind_ok, cut, uncurry, alloc.collections.btree.map.entry.Entry.or_default,
+      alloc.collections.btree.map.BTreeMapKVGlobal.Insts.CoreDefaultDefault.default] at run
+    cases same run
+    refine ⟨fun _ s mem => (nomatch mem), fun q' new e mem own => ?_⟩
+    simp only [alloc.collections.btree.map.entry.Entry.close, List.mem_append, List.mem_cons, List.mem_filter] at mem
+    rcases mem with inside | rfl | inside
+    · exact old e inside.1 own
+    · exact new own
+    · exact old e inside.1 own
+  · simp only [look, bind_ok, uncurry, alloc.collections.btree.map.entry.Entry.or_default] at run
+    cases same run
+    have old : ∀ e ∈ before ++ (flow, q) :: after, e.1 = f → Bounded total e.2 := eq ▸ old
+    refine ⟨fun own => old (flow, q) (by simp) own, fun q' new e mem own => ?_⟩
+    simp only [alloc.collections.btree.map.entry.Entry.close, List.mem_append, List.mem_cons] at mem
+    rcases mem with inside | rfl | inside
+    · exact old e (by simp [inside]) own
+    · exact new own
+    · exact old e (by simp [inside]) own
+
+theorem seeded_within {l l' : Table} {f : event.FlowId} {total : U64} {packet : image.PacketDescriptor} {r}
+    (old : Within f total l) (new : Inside total packet)
+    (run : tcp_ledger.seed_segment ledger l packet = ok (r, l')) : Within f total l' := by
+  obtain ⟨full, header, kind, ends⟩ := new
+  unfold tcp_ledger.seed_segment at run
+  simp only [kind] at run
+  obtain ⟨⟨q, back⟩, lend, run⟩ := bound run
+  obtain ⟨mine, put⟩ := lent_within old lend
+  simp only [uncurry] at run
+  obtain ⟨⟨r', q'⟩, record, run⟩ := bound run
+  cases same run
+  refine put q' fun own => ?_
+  unfold tcp_ledger.record at record
+  obtain ⟨⟨o, q1⟩, insert, record⟩ := bound record
+  have now := inserted (mine own) (p := { packet with ecn_marked := false }) ⟨full, ends⟩ insert
+  simp only [uncurry] at record
+  cases o with
+  | none => cases same record; exact now
+  | some original => dsimp only at record; split at record <;> cases same record <;> exact now
+
+private theorem attempted_within {f : event.FlowId} {total : U64} (ps : Slice image.PacketDescriptor)
+    (new : ∀ p ∈ ps.val, Inside total p) {l' : Table} :
+    ∀ (n : Nat) (l : Table) (i : Usize), ps.val.length - i.val = n → Within f total l →
+      scalar.tcp.record_attempts_loop ledger l ps i = ok (.Ok (), l') → Within f total l' := by
+  intro n
+  induction n with
+  | zero =>
+    intro l i size old run
+    rw [scalar.tcp.record_attempts_loop] at run
+    rw [ite_eq_right (by simp only [UScalar.lt_equiv, Slice.len_val, Slice.length]; omega)] at run
+    cases same run
+    exact old
+  | succ n more =>
+    intro l i size old run
+    have lt : i.val < ps.val.length := by omega
+    rw [scalar.tcp.record_attempts_loop] at run
+    rw [ite_eq_left (by simp only [UScalar.lt_equiv, Slice.len_val, Slice.length]; omega)] at run
+    simp only [Slice.index_usize, Slice.getElem?_Usize_eq, List.getElem?_eq_getElem lt, bind_ok] at run
+    obtain ⟨⟨r, m⟩, seed, run⟩ := bound run
+    cases r with
+    | Err e =>
+      simp [core.result.Result.Insts.CoreOpsTry.branch,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok u =>
+    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+    obtain ⟨j, add, run⟩ := bound run
+    obtain ⟨j', add', step⟩ := Protocols.success (Usize.add_spec (x := i) (y := 1#usize) (by scalar_tac))
+    obtain rfl := same (add.symm.trans add')
+    change j.val = i.val + 1 at step
+    exact more m j (by omega) (seeded_within old (new _ (List.getElem_mem lt)) seed) run
+
+/-- **`record_attempts` keeps the segments of a flow within its bytes.** -/
+theorem recorded_within {l l' : Table} {f : event.FlowId} {total : U64} {ps : Slice image.PacketDescriptor}
+    (old : Within f total l) (new : ∀ p ∈ ps.val, Inside total p)
+    (run : scalar.tcp.record_attempts ledger l ps = ok (.Ok (), l')) : Within f total l' :=
+  attempted_within ps new _ l 0#usize rfl old run
+
+/-- **The segment to repeat is within the flow.** -/
+theorem select_within {l : Table} {flow : event.FlowId} {total : U64} {retry : Option U64} {at' size : U64}
+    (old : Within flow total l) (run : scalar.tcp.select ledger l flow retry = ok (.Ok (some (at', size)))) :
+    1 ≤ size.val ∧ at'.val + size.val ≤ total.val := by
+  cases retry with
+  | none => cases same run
+  | some k =>
+    unfold scalar.tcp.select at run
+    obtain ⟨o, look, run⟩ := bound run
+    cases o with
+    | none => cases same run
+    | some q =>
+      obtain ⟨o, look', run⟩ := bound run
+      cases o with
+      | none => cases same run
+      | some p =>
+        cases same run
+        have mem : ∀ {K W : Type} {cmp : K → K → Result Ordering} {k : K} {w : W} {es : List (K × W)},
+            Entries.find ok cmp k es = ok (some w) → ∃ t, (t, w) ∈ es ∧ cmp k t = ok .eq := by
+          intro K W cmp k w es
+          induction es with
+          | nil => intro run; cases same run
+          | cons e es ih =>
+            intro run
+            simp only [Entries.find, bind_ok] at run
+            obtain ⟨order, is, run⟩ := bound run
+            split at run
+            · cases same run; exact ⟨e.1, List.mem_cons_self, is⟩
+            · obtain ⟨t, mem, eq⟩ := ih run; exact ⟨t, List.mem_cons_of_mem _ mem, eq⟩
+        obtain ⟨f, inside, eq⟩ := mem (show Entries.find ok event.FlowId.Insts.CoreCmpOrd.cmp flow l.entries = _ from look)
+        obtain ⟨t, inside', eq'⟩ := mem (show Entries.find ok (fun a b => ok (core.cmp.impls.OrdU64.cmp a b)) at' q.entries = _ from look')
+        rw [compared] at eq
+        obtain rfl := UScalar.eq_of_val_eq (Nat.compare_eq_eq.mp (same eq))
+        obtain rfl := equal (same eq')
+        exact old _ inside rfl _ inside'
+
+
+/-- **What a call at the host `h` leaves in the table**, if the table was within the flows of
+    the host's senders. Either nothing changed, or one TCP sender sent the segments `ps`. -/
+def Logs (h : image.HostState) (l l' : Table) (ps : List image.PacketDescriptor) : Prop :=
+  (∀ (i : Nat) (g : image.FlowGeneratorState) (t : image.TcpGenerator), h.generators.val[i]? = some g →
+      g.kind = .Tcp t → Within g.flow t.total_bytes l) →
+    (l' = l ∧ ps = []) ∨ ∃ (i : Nat) (g : image.FlowGeneratorState) (t : image.TcpGenerator),
+      h.generators.val[i]? = some g ∧ g.kind = .Tcp t ∧ Aside g.flow l.entries l'.entries ∧ Ordered l'.entries ∧
+        Within g.flow t.total_bytes l' ∧ ∀ p ∈ ps, p.flow = g.flow ∧ Inside t.total_bytes p
+
 end DispatchProof.TcpLedger

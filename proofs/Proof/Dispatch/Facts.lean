@@ -310,6 +310,13 @@ def Finds (senders : List image.FlowGeneratorState) (table : Option stage_index.
   ∀ {t flow position g}, table = some t → stage_index.KeyedList.first_position t flow = ok (some position) →
     senders[position.val]? = some g → g.flow = flow
 
+/-- **The table of sent TCP segments.** It is in the order of the flows. A recorded segment
+    has at least one byte and ends within its flow. -/
+structure Segments (net : image.SimulationImage) (table : alloc.collections.btree.map.BTreeMap event.FlowId
+    (alloc.collections.btree.map.BTreeMap U64 image.PacketDescriptor alloc.alloc.Global) alloc.alloc.Global) : Prop where
+  order : table.entries.Pairwise (·.1.val < ·.1.val)
+  within : ∀ e ∈ table.entries, ∀ s ∈ e.2.entries, 1 ≤ s.2.size_bytes.val ∧ Edged net e.1 (s.1.val + s.2.size_bytes.val)
+
 /-- **What a state of the run says besides its rows.** `net` is the run's image. The
     fields `fixed` to `switches` are parts that no call changes. A call that writes a
     sender or a receiver owes `Renewed`. -/
@@ -330,8 +337,7 @@ structure Still (net : image.SimulationImage) (x : Rust) : Prop where
   finds : Each (fun l o => Finds l o.table) x
   flag : x.has_selective_roce = net.host_states.val.any (·.roce_selective.isSome)
   switches : x.switch_states.val.length = net.switch_states.val.length
-  /-- The table of sent TCP segments is in the order of the flows. -/
-  ledger : x.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val)
+  sent : Segments net x.tcp_sent_segments
   form : Swiftless net → tabled x.hosts = true
 
 /-- **The call changes no sender and no receiver**, and nothing else that `Still` reads. -/
@@ -498,7 +504,7 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
     (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
     (form : tabled y.hosts = tabled x.hosts)
     (switches : y.switch_states.val.length = x.switch_states.val.length)
-    (ledger : y.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val)) : Still net y where
+    (sent : Segments net y.tcp_sent_segments) : Still net y where
   image := same.trans still.image
   choosing := paths.choosing still.choosing
   sprays := paths.sprays.trans still.sprays
@@ -530,7 +536,7 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
   finds := still.finds.set own (by rw [renewed.table]; exact Finds.kept (still.finds.row old) renewed.fixed)
   flag := flag.trans still.flag
   switches := switches.trans still.switches
-  ledger := ledger
+  sent := sent
   form none := form.trans (still.form none)
 
 /-- **A call that changes no sender keeps `Still`.** -/
@@ -550,7 +556,7 @@ theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still ne
   finds := ⟨fun at' other => still.finds.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
   flag := quiet.calm.flag.trans still.flag
   switches := quiet.switches.trans still.switches
-  ledger := quiet.calm.ledger ▸ still.ledger
+  sent := quiet.calm.ledger ▸ still.sent
   form none := quiet.calm.form.trans (still.form none)
 
 /-- Without the flag no host has a selective record. -/

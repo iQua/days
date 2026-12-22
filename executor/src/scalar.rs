@@ -2923,38 +2923,38 @@ impl<'image> TransitionState<'image> {
         &mut self,
         node: NodeDescriptor,
         handler: TransitionHandler,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
         hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
         self.stage_probe.note_dispatch();
         match handler {
             TransitionHandler::HostPacketArrival => {
-                self.host_packet_arrival::<SPRAY>(node, event, children)
+                self.host_packet_arrival::<SPRAY>(node, parent, children)
             }
             TransitionHandler::HostTxReady => {
-                self.host_tx_ready::<HPCC, SPRAY>(node, event, children, hpcc_outbound)
+                self.host_tx_ready::<HPCC, SPRAY>(node, parent, children, hpcc_outbound)
             }
             TransitionHandler::HostTxComplete => {
-                self.host_tx_complete::<HPCC, SPRAY>(node, event, children)
+                self.host_tx_complete::<HPCC, SPRAY>(node, parent, children)
             }
             #[rustfmt::skip]
             TransitionHandler::HostRemoteArrival =>
-                self.host_remote_arrival::<HPCC, SPRAY>(node, event, children, #[cfg(feature = "viz")] &mut ()),
+                self.host_remote_arrival::<HPCC, SPRAY>(node, parent, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::SwitchTxReady => {
-                self.switch_tx_ready_with::<HPCC, SPRAY>(node, event, children, hpcc_outbound)
+                self.switch_tx_ready_with::<HPCC, SPRAY>(node, parent, children, hpcc_outbound)
             }
             TransitionHandler::SwitchTxComplete => {
-                self.switch_tx_complete::<SPRAY>(node, event, children)
+                self.switch_tx_complete::<SPRAY>(node, parent, children)
             }
             #[rustfmt::skip]
             TransitionHandler::SwitchRemoteArrival =>
-                self.switch_remote_arrival::<HPCC, SPRAY>(node, event, children, #[cfg(feature = "viz")] &mut ()),
+                self.switch_remote_arrival::<HPCC, SPRAY>(node, parent, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::HostRetransmissionTimeout => {
-                self.dispatch_host_retransmission_timeout::<HPCC, SPRAY>(node, event, children)
+                self.dispatch_host_retransmission_timeout::<HPCC, SPRAY>(node, parent, children)
             }
             TransitionHandler::HostPacingTimer => {
-                self.dispatch_host_pacing_timer::<HPCC, SPRAY>(node, event, children)
+                self.dispatch_host_pacing_timer::<HPCC, SPRAY>(node, parent, children)
             }
         }
     }
