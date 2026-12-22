@@ -20,13 +20,13 @@ variable {g : Gen} {s t : Sender} {held : Bool}
 
 theorem StatusCheck.holding {a : Admit.Acks} (h : StatusCheck g s a held)
     (positive : 0 < s.total_bytes.val) : Holding g s held := by
-  have zero := fun diff => (h.before_start diff).1.2.2.1
+  have zero := fun diff => (h.before_start diff).1.2.2.2.1
   refine ⟨h.entry.reserved,zero,?_,?_⟩
   · cases h with
     | scheduled _ off => exact fun _ => off
     | stage eq call =>
       have p := (StatusCheck.stage eq call).before_start (by rw [eq]; decide)
-      exact fun _ => p.1.2.2.2.2.2.2.2.2.2.1
+      exact fun _ => p.1.2.2.2.2.2.2.2.2.2.2.1
     | live | finished => simp
   · cases h with
     | scheduled _ _ lt => exact fun _ => lt
