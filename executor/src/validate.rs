@@ -9117,6 +9117,7 @@ fn flow(image: &SimulationImage, id: crate::FlowId) -> Option<&FlowDescriptor> {
 
 /// Look up a sender in the completed host table. A partition has no
 /// host state for a sender owned by another slice.
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 pub(crate) fn tcp_sender_mss<'a>(
     image: &SimulationImage,
     id: crate::FlowId,

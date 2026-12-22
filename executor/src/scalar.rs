@@ -2781,11 +2781,9 @@ impl<'image> TransitionState<'image> {
             })
         });
         let resident_packets = resumable_packets(
-            self.image,
-            &host_states,
-            &pending_events,
             self.packets,
-            &self.tcp_sent_segments,
+            self.tcp_sent_segments,
+            crate::packet_store::sort_by_payload,
         );
         let observed_packets = self.observed_packets.into_values().collect();
         self.departures.sort_unstable_by_key(|(key, _)| *key);
@@ -4130,6 +4128,7 @@ pub(crate) fn tcp_segment_conflict_error(
 }
 
 /// A wakeup retains its own descriptor, but only the live wire copy carries CE.
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 pub(crate) fn tcp_ready_token(image: &SimulationImage, id: PayloadId) -> Option<PacketDescriptor> {
     let packet = crate::validate::packet(image, id)?;
     matches!(packet.kind, PacketKind::TcpData(_)).then_some(PacketDescriptor {
@@ -4138,6 +4137,7 @@ pub(crate) fn tcp_ready_token(image: &SimulationImage, id: PayloadId) -> Option<
     })
 }
 
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 #[derive(Default)]
 struct ReadyFlow {
     head: Option<(u64, u64)>,
@@ -4145,6 +4145,7 @@ struct ReadyFlow {
     lengths: BTreeMap<u64, ReadyLength>,
 }
 
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 struct ReadyLength {
     bytes: u64,
     on_wire: bool,
@@ -4152,17 +4153,15 @@ struct ReadyLength {
 
 /// Resolve all surviving TCP wakeups against the same sender ledger at
 /// the cut. Nothing is allocated for runs without a pending TCP wakeup.
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 #[derive(Default)]
 pub(crate) struct TcpReadyTokens {
     tokens: Vec<PacketDescriptor>,
     flows: BTreeMap<FlowId, ReadyFlow>,
 }
 
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 impl TcpReadyTokens {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.tokens.is_empty()
-    }
-
     pub(crate) fn push(&mut self, token: PacketDescriptor) {
         let PacketKind::TcpData(header) = token.kind else {
             unreachable!()
@@ -4178,18 +4177,6 @@ impl TcpReadyTokens {
     pub(crate) fn set_heads(&mut self, head: impl Fn(FlowId) -> Option<(u64, u64)>) {
         for (&id, flow) in &mut self.flows {
             flow.head = head(id);
-        }
-    }
-
-    pub(crate) fn record_segment(&mut self, packet: &PacketDescriptor) {
-        let Some(flow) = self.flows.get_mut(&packet.flow) else {
-            return;
-        };
-        let PacketKind::TcpData(header) = packet.kind else {
-            unreachable!("only TCP data in the sender ledger")
-        };
-        if flow.head.is_none_or(|(seq, _)| header.sequence < seq) {
-            flow.head = Some((header.sequence, packet.size_bytes));
         }
     }
 
@@ -4258,38 +4245,37 @@ impl TcpReadyTokens {
     }
 }
 
+/// The packets a later run needs: those still resident, and each unacknowledged TCP segment that
+/// no wire carries. A resident copy keeps its CE bit. No service wakeup is pending here: each is
+/// due at the instant that issues it, and `validate` refuses one in an image.
 fn resumable_packets(
-    image: &SimulationImage,
-    host_states: &[HostState],
-    pending: &[Event],
-    packets: PacketStore<ResidentPacket>,
-    tcp_sent_segments: &crate::tcp_ledger::TcpSegmentLedger,
+    mut packets: PacketStore<ResidentPacket>,
+    mut segments: crate::tcp_ledger::TcpSegmentLedger,
+    sort: impl FnOnce(Vec<ResidentPacket>) -> Vec<ResidentPacket>,
 ) -> Vec<PacketDescriptor> {
-    let mut descriptors = packets
-        .into_sorted()
-        .into_iter()
-        .map(|packet| (packet.descriptor.id, packet.descriptor))
-        .collect::<BTreeMap<_, _>>();
-    let mut ready = TcpReadyTokens::default();
-    for event in pending
-        .iter()
-        .filter(|event| event.kind == EventKind::TxReady)
-    {
-        if let Some(token) = tcp_ready_token(image, event.payload) {
-            ready.push(token);
+    while let Some((_, mut sent)) = segments.pop_last() {
+        while let Some((_, descriptor)) = sent.pop_last() {
+            if !packets.contains_key(&descriptor.id) {
+                packets.insert(ResidentPacket {
+                    descriptor,
+                    source_time_ns: None,
+                    transmitters: 0,
+                    terminal: false,
+                });
+            }
         }
     }
-    ready.set_heads(|flow| {
-        let (&ack, packet) = tcp_sent_segments.get(&flow)?.first_key_value()?;
-        Some((ack, packet.size_bytes))
-    });
-    for token in ready.finish(image, &descriptors, |slot| host_states.get(slot)) {
-        descriptors.entry(token.id).or_insert(token);
+    descriptors(&packets.into_sorted_with(sort))
+}
+
+fn descriptors(packets: &[ResidentPacket]) -> Vec<PacketDescriptor> {
+    let mut descriptors = Vec::with_capacity(packets.len());
+    let mut i = 0;
+    while i < packets.len() {
+        descriptors.push(packets[i].descriptor);
+        i += 1;
     }
-    for packet in tcp_sent_segments.values().flat_map(BTreeMap::values) {
-        descriptors.entry(packet.id).or_insert(*packet);
-    }
-    descriptors.into_values().collect()
+    descriptors
 }
 
 /// Predict one tick without accruing its credit. DCQCN validation requires denominator one,
