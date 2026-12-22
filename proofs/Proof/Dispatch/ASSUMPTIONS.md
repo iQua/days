@@ -447,8 +447,11 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      `validate_scheduler_state`, which calls them and also checks that each tag
      is a valid fraction and that no clock is ahead of a pending event, is not.
    - `Flowing` ([StartLanes.lean](StartLanes.lean)): each packet has a flow,
-     and each flow has two classes below 8. The text of `validate_flows` and
-     `validate_packets_and_derive_delays` checks this, and it is not extracted.
+     and each flow has two classes below 8. `flows_classed`
+     ([TableChecks.lean](TableChecks.lean)) proves the classes from the return
+     of `flows::check`, and `packets_known` ([PacketWalks.lean](PacketWalks.lean))
+     the flow of each packet from the return of `packets::check`, except for
+     the token of a compute stage.
      Each static-priority queue passed `validate.sp.ordered`, which is extracted.
      With `Flowing` and `Paced`, `Starts.lining` proves that each switch queue
      is in the service order of its discipline, and that its class order
@@ -457,8 +460,15 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      the ECN policy of each switch port is admitted, its link starts at the LP
      of the port, only a run with HPCC has ports with telemetry (the driver
      takes its flag from `image_has_hpcc`), and each PFC or credit monitor is one
-     of those for which the validator ran its lane check (`validate_owned_service_state`,
-     `validate_pfc` and `validate_credit`, which are not extracted). `away`
+     of those for which the validator ran its lane check. `ports_homed` and
+     `flag_telemetric` ([TableChecks.lean](TableChecks.lean)) prove the link
+     and the flag from the returns of `ports::check` and `image_has_hpcc`.
+     `paused` and `credited` ([MonitorLanes.lean](MonitorLanes.lean)) build the
+     control lanes (`Wiring.Control`) from the return of `monitors::pause` or
+     `monitors::grants`, and `pauses_watched` and `grants_watched` say that
+     the check met each monitor of each port. They ask that no port has
+     credits in an image with PFC, and the reverse. The ECN policy is checked in
+     `validate_owned_service_state`, which is not extracted. `away`
      says that no monitor watches the link of its own port. The lane check
      does not say this. The table of
      channels is that of the image. With it `Passed.ported` proves the fact
@@ -471,8 +481,15 @@ of the transports, TCP included. All nine bodies are proved for these runs.
    **What the arms ask of the image.** [StartArms.lean](StartArms.lean) gives
    premises of `Open` for this setting. `Launch.covered` gives the
    declared channels for a run without spraying, from the walks of
-   `validate_packets_and_derive_delays` (`Walks`) and their use in
-   `validate_channels` (`Used`). `Passed.nonempty` and `Bound.controlled` use
+   the validator (`Walks`) and their use in
+   `validate_channels` (`Used`). `walks_of` ([PacketWalks.lean](PacketWalks.lean))
+   proves `Walks` from the returns of `packets::check` and
+   `packets::senders`, which `validate_packets_and_derive_delays` calls one
+   after the other with one table of delays. `Noting` lists what the
+   callbacks of the two loops read, and is a premise: the kind of a packet decides
+   whether the image has data of its flow, a waiting or travelling packet
+   is held, an open-loop sender has sent whole packets, and each receiver has
+   the reply size that the walk of its sender used. `Passed.nonempty` and `Bound.controlled` use
    `Bound`: the data packets of a TCP flow are TCP segments, and both ends of
    the flow agree on DCTCP. `validate_generators` checks this, and
    `validate_hpcc_state` for HPCC data. Only the part `validate.tcp.dctcp` is
@@ -915,9 +932,9 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      `Fits` for its new packet with `fits_data` or `fits_reply`.
      [Walks.lean](Walks.lean) proves `Covered` for each packet that the
      run has stored (`covered_run`), from `Given` or `Fits` and the walks
-     of the validator (`Walks`). `Walks` is a premise, because
-     `validate_packets_and_derive_delays` is not extracted. It also asks
-     that each data or feedback packet of the image is live, and it is
+     of the validator (`Walks`). `walks_of` proves `Walks` from the two
+     loops of the validator. It asks
+     that each data or feedback packet of the image is live (`Noting.live`), and it is
      for runs without spraying. A sprayed packet owes `Noted` itself
      (`sprayed`). Still
      owed: a packet of selective
