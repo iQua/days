@@ -765,7 +765,7 @@ theorem swift_data_arrival
     rw [token]
     exact tokens there T.host r (by
       simp only [receiversOf, has, Option.map_some, Option.getD_some]; exact List.mem_of_getElem? at')
-  refine answering (SPRAY := false) (later := []) (reply := given'.map (·.1)) (echoes := false) (rows := rows ++ rows')
+  refine answering (SPRAY := false) (ends := none) (later := []) (reply := given'.map (·.1)) (echoes := false) (rows := rows ++ rows')
     (req := none) (timer := none) owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran G rfl
     batch' wires' (fun row inside => ?_) renewed trivial (by rw [timers', timers]; simp) (fun silent _ => data_effect other silent)
     minted sound echo' (fun m declared p => ?_) ?_ (ends := some .Delivered)

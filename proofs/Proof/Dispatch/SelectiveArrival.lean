@@ -783,7 +783,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
   have mine : out.generator ∈ s'.generators.val := written_here F.generator (by rw [F.row])
   have quits : ms ≠ [] → Idle out.generator ∧ armedOf out.selective out.generator = none := fun some' =>
     P.quits (at_host still.counted F.host g sender) (step.ended some')
-  refine staging (SPRAY := SPRAY) (reply := none) (echoes := false) (mark := none) (ops := ops) (rows := rows)
+  refine staging (SPRAY := SPRAY) (ends := none) (reply := none) (echoes := false) (mark := none) (ops := ops) (rows := rows)
     (req := out.timers.superseded_ns.map fun t => ⟨n.id, out.token, t⟩)
     (timer := out.timers.superseded_ns.map fun t => ⟨.roce out.token.val, t.val⟩)
     owned ids distinct listed begin' (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' A T index1 senders

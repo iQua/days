@@ -490,7 +490,7 @@ private theorem half_shown (owned : ExactStateOwnership image) (ids : UniqueNode
     have := congrArg List.length H.wires
     simp only [List.length_map, emits, List.length_mapIdx] at this
     rw [(batch_result H.batch).2.1, this]
-  refine answering (SPRAY := false) (mark := none) (reply := none) (later := []) (echoes := false)
+  refine answering (SPRAY := false) (ends := none) (mark := none) (reply := none) (later := []) (echoes := false)
     (ops := restartOps a.target a.key.time_ns ready timers) (rows := rows) (req := none) (timer := none)
     owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran
     (s := s) (s' := s') ⟨H.host, H.hosts, H.slots, H.switches, H.whole.trans real.whole, H.net, H.ledger, H.flag, H.store,

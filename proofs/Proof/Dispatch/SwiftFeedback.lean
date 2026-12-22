@@ -713,7 +713,7 @@ theorem swift_feedback_arrival {image : SimulationImage (family (Role Kept))} {A
     includes ⟨e.descriptor, said, header, position, i, g, out, (brought run there live.1 call stored).1, spoken,
       F.index, F.first, F.generator, F.reacts, rfl, rfl⟩
   obtain ⟨others, old', new⟩ := one_timer (sel := s.roce_selective) (given.distinct still inside) F.generator P.flow
-  refine answering (SPRAY := false) (mark := none) (reply := none) (later := []) (echoes := false) (ops := ops) (rows := rows)
+  refine answering (SPRAY := false) (ends := none) (mark := none) (reply := none) (later := []) (echoes := false) (ops := ops) (rows := rows)
     (req := out.timers.superseded_rto_ns.map fun t => ⟨n.id, out.sender.pacing_timer_payload, t⟩)
     (timer := out.timers.superseded_rto_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩)
     owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran (s := s) (s' := s')

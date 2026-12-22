@@ -26,7 +26,7 @@ theorem delivered_wrote {SPRAY : Bool} {x y : Rust} {node : event.NodeId} {paren
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
   | Ok u =>
   simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  obtain ⟨_, _, rfl, _⟩ := retired_paths ((noted ends log).packets ▸ inv) run
+  obtain ⟨_, _, rfl, _⟩ := SwitchArrive.retired_paths ((noted ends log).packets ▸ inv) run
   exact (arrival_wrote log).frame rfl rfl
 
 /-- **`send_reply` writes one entry**: the answer is injected at this host. -/
