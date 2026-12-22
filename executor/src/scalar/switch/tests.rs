@@ -44,7 +44,11 @@ fn pfc_handlers_resolve_each_egress_queue_once() {
             "<const HPCC: bool, const SPRAY: bool>(",
             1,
         ),
-        ("switch_tx_complete", "<const SPRAY: bool>(", 1),
+        (
+            "switch_tx_complete",
+            "<const HPCC: bool, const SPRAY: bool>(",
+            1,
+        ),
     ] {
         let (_, tail) = source.split_once(&format!("fn {name}{suffix}")).unwrap();
         let (body, _) = tail.split_once("\n    }").unwrap();

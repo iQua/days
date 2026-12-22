@@ -1964,8 +1964,10 @@ fn sp_record(
 /// eligible, and a head-serving discipline (`scheduler_serves_head`) serves the head.
 fn queue_serves_head<const HPCC: bool>(queue: &crate::SwitchQueueState) -> bool {
     if HPCC {
-        queue.pfc_state().is_none()
-            && queue.credit_state().is_none()
+        queue
+            .pfc
+            .as_ref()
+            .is_none_or(|control| matches!(control, crate::SwitchLinkControl::Int(_)))
             && scheduler_serves_head(&queue.scheduler)
     } else {
         queue.pfc.is_none() && scheduler_serves_head(&queue.scheduler)
@@ -2747,7 +2749,7 @@ impl<'image> TransitionState<'image> {
                 self.host_tx_ready::<HPCC, SPRAY>(node, event, children, hpcc_outbound)
             }
             TransitionHandler::HostTxComplete => {
-                self.host_tx_complete::<SPRAY>(node, event, children)
+                self.host_tx_complete::<HPCC, SPRAY>(node, event, children)
             }
             #[rustfmt::skip]
             TransitionHandler::HostRemoteArrival =>
@@ -2756,7 +2758,7 @@ impl<'image> TransitionState<'image> {
                 self.switch_tx_ready_with::<HPCC, SPRAY>(node, event, children, hpcc_outbound)
             }
             TransitionHandler::SwitchTxComplete => {
-                self.switch_tx_complete::<SPRAY>(node, event, children)
+                self.switch_tx_complete::<HPCC, SPRAY>(node, event, children)
             }
             #[rustfmt::skip]
             TransitionHandler::SwitchRemoteArrival =>

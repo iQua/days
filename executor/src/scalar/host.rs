@@ -532,7 +532,7 @@ impl TransitionState<'_> {
         let control = state
             .pfc
             .as_deref_mut()
-            .and_then(crate::HostPfcState::link_control_parts_mut);
+            .and_then(crate::HostPfcState::link_control_parts_mut::<HPCC>);
         let Some((egress_link, payload)) = pfc::host::ready(
             node.id,
             state.egress_link,
@@ -587,7 +587,7 @@ impl TransitionState<'_> {
         )
     }
 
-    pub(super) fn host_tx_complete<const SPRAY: bool>(
+    pub(super) fn host_tx_complete<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -598,7 +598,7 @@ impl TransitionState<'_> {
         let control = state
             .pfc
             .as_deref()
-            .and_then(crate::HostPfcState::link_control_parts);
+            .and_then(crate::HostPfcState::link_control_parts::<HPCC>);
         let completion = pfc::host::complete(
             event,
             state.queue,
@@ -1546,7 +1546,7 @@ impl TransitionState<'_> {
                     node, event, packet, children,
                 )
             } else {
-                self.host_roce_pacing_timer(node, event, packet, children)
+                self.host_roce_pacing_timer::<HPCC>(node, event, packet, children)
             };
         }
         if HPCC && matches!(packet.kind, PacketKind::HpccPacingTimer) {
@@ -1743,7 +1743,7 @@ impl TransitionState<'_> {
     // Out of line: queue-pair transitions must not grow the shared `dispatch` that every
     // event of every image runs through.
     #[inline(never)]
-    fn host_roce_pacing_timer(
+    fn host_roce_pacing_timer<const HPCC: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1772,7 +1772,7 @@ impl TransitionState<'_> {
             let link = state
                 .pfc
                 .as_deref_mut()
-                .and_then(crate::HostPfcState::link_tick_parts_mut)
+                .and_then(crate::HostPfcState::link_tick_parts_mut::<HPCC>)
                 .map(|(controllers, parked, credit)| pfc::host::Link {
                     controllers,
                     parked,
@@ -2676,7 +2676,7 @@ impl TransitionState<'_> {
         {
             return self.host_roce_selective_pacing_timer::<SPRAY>(node, event, packet, children);
         }
-        self.host_roce_pacing_timer(node, event, packet, children)
+        self.host_roce_pacing_timer::<false>(node, event, packet, children)
     }
 
     #[cold]
@@ -2728,7 +2728,7 @@ impl TransitionState<'_> {
             let link = state
                 .pfc
                 .as_deref_mut()
-                .and_then(crate::HostPfcState::link_tick_parts_mut)
+                .and_then(crate::HostPfcState::link_tick_parts_mut::<false>)
                 .map(|(controllers, parked, credit)| pfc::host::Link {
                     controllers,
                     parked,
