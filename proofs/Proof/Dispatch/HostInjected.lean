@@ -1,4 +1,5 @@
 import Proof.Dispatch.HostSource
+import Proof.Dispatch.Injection
 
 /-! # `host_packet_arrival` in rows
 
@@ -53,12 +54,15 @@ theorem rows_bring {rows : List Recorded} {ops : List scalar.ChildEmission}
   cases k : o.kind <;> first | rfl | exact absurd k other
 
 /-- **What `host_packet_arrival` leaves** for the stored packet `e`: the host `h` at
-    `slot` becomes `h'`, and its source makes `b`. -/
-structure Left (x y : Rust) (t : scalar.HostTables) (slot : Nat) (a : Raw)
+    `slot` becomes `h'`, and its source makes `b`. With per-packet spraying `e` gets its path. -/
+structure Left (SPRAY : Bool) (x y : Rust) (t : scalar.HostTables) (slot : Nat) (a : Raw)
     (e : StoreSpec.Entry image.PacketDescriptor) (h h' : image.HostState) (b : Born)
     (before out : Children) : Prop where
-  other : y.local_node = x.local_node ∧ y.image = x.image ∧ y.spray = x.spray ∧
+  other : y.local_node = x.local_node ∧ y.image = x.image ∧
     y.switch_states = x.switch_states ∧ y.superseded_timers = x.superseded_timers
+  draws : Draws SPRAY x y e.descriptor
+  /-- Only a TCP sender sends more, and a sprayed run has none. -/
+  lone : SPRAY = true → b.fresh = []
   tables : y.switch_queue_bytes = x.switch_queue_bytes ∧ y.switch_pfc_orders = x.switch_pfc_orders
   flag : y.has_selective_roce = x.has_selective_roce
   /-- The new segments are recorded, and lie within the flow. -/
@@ -106,6 +110,16 @@ structure Left (x y : Rust) (t : scalar.HostTables) (slot : Nat) (a : Raw)
     h.next_payload_seq.val ≤ p / x.image.nodes.val.length ∧
     p / x.image.nodes.val.length < b.state.next_payload_seq.val
 
+/-- The injection writes only the sprayer, and gives its packet the path. -/
+theorem _root_.DispatchProof.Arrival.Injection.draws {SPRAY : Bool} {w z : Rust} {packet : image.PacketDescriptor} {now : U64}
+    (inject : Arrival.Injection SPRAY w z packet now) : ∃ sprayer, z = { w with spray := sprayer } ∧
+      ∀ {x y : Rust}, y.image = x.image → w.image = x.image → w.spray = x.spray → y.spray = sprayer → Draws SPRAY x y packet := by
+  cases SPRAY with
+  | false => cases inject; exact ⟨w.spray, rfl, fun net _ old new => ⟨net, new.trans old⟩⟩
+  | true =>
+    obtain ⟨sprayer, rfl⟩ := injection_rest inject
+    exact ⟨sprayer, rfl, fun net netW old new => ⟨net, w, _, now, netW, old, inject, new⟩⟩
+
 theorem seesIn_table (sentBits : SentBits) (x : Rust) (p : Nat) :
     ((hostStorage sentBits).table x p).map Resident.seen = seesIn (packets x) p := by
   change ((packets x p).map resident).map _ = _
@@ -128,7 +142,7 @@ theorem index_host (sentBits : SentBits) {x : Rust} {t : scalar.HostTables} (tab
   rw [table]; rfl
 
 /-- **Without a TCP sender.** One new packet at most, and it arrives here later. -/
-theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before out : Children}
+theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before out : Children}
     {t : scalar.HostTables} (inv : Inv x.packets)
     (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = a.target)
     (low : a.target.val < x.image.nodes.val.length)
@@ -136,8 +150,9 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     {e : StoreSpec.Entry image.PacketDescriptor} (stored : packets x a.payload.val = some e)
     (plain : ∀ position header, SourceTick.Finds t node.state_slot.val e.descriptor.flow position →
       e.descriptor.kind ≠ .TcpData header)
-    (run : scalar.host.TransitionState.host_packet_arrival false x node a before = ok (.Ok (), y, out)) :
-    ∃ h h' b, Left x y t node.state_slot.val a e h h' b before out := by
+    (data : kindOf e.descriptor.kind = .data)
+    (run : scalar.host.TransitionState.host_packet_arrival SPRAY x node a before = ok (.Ok (), y, out)) :
+    ∃ h h' b, Left SPRAY x y t node.state_slot.val a e h h' b before out := by
   obtain ⟨e', w, stored', ⟨ps, rfl⟩, inv', count', entries', case⟩ := arrived inv whole table run
   obtain rfl := Option.some.inj (stored.symm.trans stored')
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id inv stored)
@@ -221,9 +236,10 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
   cases case with
   | tcp position found header kind run => exact absurd kind (plain position header found)
   | preloaded none' run =>
-    obtain ⟨w1, leave, kept⟩ := preloaded_stored run
+    obtain ⟨w1, w2, leave, inject, kept⟩ := preloaded_stored (by rw [data_kind, data]; rfl) run
     obtain ⟨h, port, sourced, hostAt, count, went, states, rfl, set⟩ :=
       preloaded_departed (x := { x with packets := ps }) whole table owner reads leave
+    obtain ⟨sprayer, rfl, draws⟩ := inject.draws
     obtain ⟨summary, observed, departures, mechanism, rfl⟩ := kept
     obtain ⟨i, indexAt, looked⟩ := none'
     have ev := events (next := none) went
@@ -239,7 +255,7 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     refine ⟨h, _, ⟨{ erase h with sourced_packets := sourced },
       (hostOf (fun _ _ _ => false) x node.state_slot.val h).privateState.rest.segments, [], [],
       sourceWake (hostOf (fun _ _ _ => false) x node.state_slot.val h) a⟩,
-      { other := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, flag := rfl, logs := fun _ _ _ => .inl ⟨rfl, rfl⟩
+      { other := ⟨rfl, rfl, rfl, rfl⟩, draws := draws rfl rfl rfl rfl, lone := fun _ => rfl, tables := ⟨rfl, rfl⟩, flag := rfl, logs := fun _ _ _ => .inl ⟨rfl, rfl⟩
         rows := ⟨states, rfl, set⟩
         old := hostAt, erased := rfl, flows := rfl, ledger := rfl, aside := .inl rfl
         sources := fun sb => by
@@ -253,10 +269,11 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
         kept := fun p _ => congrFun entries' p
         grows := Nat.le_refl _, numbered := by simp [Born.ids] }⟩
   | constant position found kind run =>
-    obtain ⟨w1, next, leave, enter⟩ := constant_stored run
+    obtain ⟨w1, w2, next, leave, inject, enter⟩ := constant_stored run
+    obtain ⟨sprayer, rfl, draws⟩ := inject.draws
     obtain ⟨h, h', g, g', nodes, seq, sourced, port, hostAt, generatorAt, size, step, count, went, stored', states, rfl,
       set⟩ := constant_departed (x := { x with packets := ps }) whole table owner reads leave
-    obtain ⟨⟨ps', summary, observed, departures, mechanism, rfl⟩, inv2, table'⟩ := enter inv'
+    obtain ⟨⟨ps', summary, observed, departures, mechanism, rfl⟩, inv2, table'⟩ := enter rfl inv'
     obtain ⟨⟨generators, eq⟩, set'⟩ := stored'
     obtain ⟨i, indexAt, looked⟩ := found
     obtain ⟨issue, flow, _⟩ := minted step
@@ -274,7 +291,7 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
         simp [fits, at']
       · rfl
     let z : Rust := { x with
-      hosts := .Table { t with states := states }, packets := ps', summary := summary
+      hosts := .Table { t with states := states }, packets := ps', spray := sprayer, summary := summary
       observed_packets := observed, departures := departures, mechanism_transitions := mechanism }
     have made : ∀ d time, next = some (d, time) → packets z d.id.val = some ⟨d, some time.val, ⟨0, false⟩⟩ ∧
         packets x d.id.val = none ∧ d.id.val ≠ a.payload.val ∧
@@ -325,7 +342,7 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     refine ⟨h, h', ⟨erase h', (hostOf (fun _ _ _ => false) x node.state_slot.val h).privateState.rest.segments, [],
       (next.map (·.1.id.val)).toList, (arriving a.target next).toList ++
         sourceWake (hostOf (fun _ _ _ => false) x node.state_slot.val h) a⟩,
-      { other := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, flag := rfl, logs := fun _ _ _ => .inl ⟨rfl, rfl⟩
+      { other := ⟨rfl, rfl, rfl, rfl⟩, draws := draws rfl rfl rfl rfl, lone := fun _ => rfl, tables := ⟨rfl, rfl⟩, flag := rfl, logs := fun _ _ _ => .inl ⟨rfl, rfl⟩
         rows := ⟨states, rfl, set⟩
         old := hostAt, erased := rfl, flows := flows, ledger := rfl, aside := .inl rfl
         sources := fun sb => ?_

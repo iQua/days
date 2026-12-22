@@ -1156,9 +1156,10 @@ nine handler bodies for a run without HPCC, spraying and Swift
    - `roce_data_spec` needs a valid receiver before the call
      (`validReceiverState`). The run does not supply this yet.
 
-   **The arm `host_packet_arrival`, in runs without spraying and without
-   Swift senders.** [ArrivalArm.lean](ArrivalArm.lean) proves `Arm`
-   (`arrival_arm`) for a packet that arrives at its own source.
+   **The arm `host_packet_arrival`, in runs without Swift senders.**
+   [ArrivalArm.lean](ArrivalArm.lean) proves `Arm` (`spray_arrival_arm`) for a
+   packet that arrives at its own source, with and without per-packet
+   spraying. `arrival_arm` is the case without it.
    The packet joins the queue of its host, the source makes its next
    packets, and an idle transmitter wakes up. `Sources`
    ([HostSource.lean](HostSource.lean)) states what the source does, in terms of the shipped
@@ -1175,10 +1176,9 @@ nine handler bodies for a run without HPCC, spraying and Swift
      [TcpCounts.lean](TcpCounts.lean) proves what this does to the
      sender's counters.
 
-   Two kinds of run are **not covered**. With per-packet spraying the
-   handler also chooses a path for each new packet; the statement is
-   about the handler with `SPRAY = false`. What the choice itself does is
-   proved, for all four modes (`injected` in [Injection.lean](Injection.lean)): the shipped
+   With per-packet spraying the handler also chooses a path for the packet
+   that arrives (`Left.draws`). What the choice does is proved for all four
+   modes (`injected` in [Injection.lean](Injection.lean)): the shipped
    `spray_commit_injection` gives the packet a path that the engine
    decodes, and changes the choice of no other packet. It asks that the
    packet has no choice yet, that the sprayer's table is that of the image
@@ -1187,7 +1187,10 @@ nine handler bodies for a run without HPCC, spraying and Swift
    gives the first two in every state (`Still.choosing`, `InRun.unnoted`):
    a packet of a pending arrival or pacing timer, and a packet with a new
    id, have no choice. Each arm shows for this that only a packet that it
-   puts into the queue of its LP gets a choice (`Stores.noted`). A run with a Swift sender keeps its
+   puts into the queue of its LP gets a choice (`Stores.noted`).
+
+   Two kinds of run are **not covered**. In a run with spraying no host
+   may have a TCP sender (`paced`, about the image). A run with a Swift sender keeps its
    hosts in another store, which `tabled` excludes. The premises that all arms
    take are `Routes`, `InRun` and `Listed`. The others are:
 

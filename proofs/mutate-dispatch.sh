@@ -368,3 +368,25 @@ mutate stage-start-time executor/src/scalar/host.rs StageRelease.prepare_took \
             stop_time_ns,
             stop_time_ns,
             node_count,' ''
+# The number of ways is that between the switches of the source and the destination.
+mutate spray-ways executor/src/scalar.rs Injection.injected \
+  '        let dst_sw = fabric.host_switch[sf.dst_slot as usize];
+        let m = crate::spray::candidate_count(' \
+  '        let dst_sw = fabric.host_switch[sf.src_slot as usize];
+        let m = crate::spray::candidate_count(' ''
+# The choice is stored for the packet that is sent.
+mutate spray-choice-packet executor/src/scalar.rs Injection.injected \
+  '        runtime.packets.insert(SprayPacketEntry {
+            payload,
+            value: choice,' \
+  '        runtime.packets.insert(SprayPacketEntry {
+            payload: PayloadId(0),
+            value: choice,' ''
+# A constant source injects the packet that arrives.
+mutate spray-arrival executor/src/scalar/host.rs Arrival.constant_stored \
+  '        let next = self.constant_departure(node, parent, packet, position, children)?;
+        if SPRAY {
+            self.spray_commit_injection(packet.flow, packet.id, parent.key.time_ns)?;' \
+  '        let next = self.constant_departure(node, parent, packet, position, children)?;
+        if SPRAY {
+            self.spray_commit_injection(packet.flow, crate::PayloadId(0), parent.key.time_ns)?;' ''

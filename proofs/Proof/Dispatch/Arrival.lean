@@ -414,14 +414,18 @@ theorem positioned {x y : Rust} {node : image.NodeDescriptor} {flow : event.Flow
   simp only [indices, states]
   cases x; cases t; simp_all
 
-/-- **The store part of a packet that no source here generates**, on a run
-    without spraying: after the host's part only observation fields change. -/
-theorem preloaded_stored {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
-    {packet : image.PacketDescriptor} {before out : Children}
-    (run : scalar.host.TransitionState.host_preloaded_packet_arrival false x node parent packet
+/-- The injection of the packet `packet`, in a run with spraying. -/
+def Injection (SPRAY : Bool) (w z : Rust) (packet : image.PacketDescriptor) (now : U64) : Prop :=
+  if SPRAY then scalar.TransitionState.spray_commit_injection w packet.flow packet.id now = ok (.Ok (), z) else z = w
+
+/-- **The store part of a packet that no source here generates**: after the host's part,
+    the packet gets its path, and only observation fields change. -/
+theorem preloaded_stored {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+    {packet : image.PacketDescriptor} {before out : Children} (data : image.PacketKind.is_data packet.kind = ok true)
+    (run : scalar.host.TransitionState.host_preloaded_packet_arrival SPRAY x node parent packet
       before = ok (.Ok (), y, out)) :
-    ∃ w, scalar.host.TransitionState.preloaded_departure x node parent packet before =
-        ok (.Ok (), w, out) ∧ Recorded w y := by
+    ∃ w z, scalar.host.TransitionState.preloaded_departure x node parent packet before =
+        ok (.Ok (), w, out) ∧ Injection SPRAY w z packet parent.key.time_ns ∧ Recorded z y := by
   unfold scalar.host.TransitionState.host_preloaded_packet_arrival at run
   obtain ⟨⟨r, w, all⟩, leave, run⟩ := bound run
   cases r with
@@ -429,23 +433,34 @@ theorem preloaded_stored {x y : Rust} {node : image.NodeDescriptor} {parent : ev
     simp [core.result.Result.Insts.CoreOpsTry.branch,
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
   | Ok u =>
-  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true,
-    ite_false] at run
-  obtain ⟨⟨r1, z⟩, log, run⟩ := bound run
-  cases same run
-  exact ⟨w, leave, recorded log⟩
+  cases SPRAY with
+  | false =>
+    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true,
+      ite_false] at run
+    obtain ⟨⟨r1, z⟩, log, run⟩ := bound run
+    cases same run
+    exact ⟨w, w, leave, rfl, recorded log⟩
+  | true =>
+    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, ite_true, data] at run
+    obtain ⟨⟨r0, v⟩, inject, run⟩ := bound run
+    cases r0 with
+    | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok u =>
+    simp only [uncurry, bind_ok] at run
+    obtain ⟨⟨r1, z⟩, log, run⟩ := bound run
+    cases same run
+    exact ⟨w, v, leave, inject, recorded log⟩
 
-/-- **The store part of a constant-rate source's packet**, on a run without
-    spraying: after the host's part the source's next packet, if there is one,
-    enters the store with its departure as its source time. -/
-theorem constant_stored {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+/-- **The store part of a constant-rate source's packet**: after the host's part the packet
+    gets its path, and the source's next packet, if there is one, enters the store with its
+    departure as its source time. -/
+theorem constant_stored {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {packet : image.PacketDescriptor} {position : Usize} {before out : Children}
-    (run : scalar.host.TransitionState.host_constant_arrival false x node parent packet position
+    (run : scalar.host.TransitionState.host_constant_arrival SPRAY x node parent packet position
       before = ok (.Ok (), y, out)) :
-    ∃ w next, scalar.host.TransitionState.constant_departure x node parent packet position before =
-        ok (.Ok next, w, out) ∧
-      (Inv w.packets →
-        (∃ ps, Recorded { w with packets := ps } y) ∧ Inv y.packets ∧
+    ∃ w v next, scalar.host.TransitionState.constant_departure x node parent packet position before =
+        ok (.Ok next, w, out) ∧ Injection SPRAY w v packet parent.key.time_ns ∧ (v.packets = w.packets → Inv w.packets →
+        (∃ ps, Recorded { v with packets := ps } y) ∧ Inv y.packets ∧
         match next with
         | none => entries y = entries w
         | some (d, time) => entries w d.id.val = none ∧
@@ -457,27 +472,53 @@ theorem constant_stored {x y : Rust} {node : image.NodeDescriptor} {parent : eve
     simp [core.result.Result.Insts.CoreOpsTry.branch,
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
   | Ok next =>
-  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true,
-    ite_false] at run
+  obtain ⟨v, inject, run⟩ : ∃ v, Injection SPRAY w v packet parent.key.time_ns ∧ (do
+      let (r1, z) ← scalar.record.sourced scalar.TransitionState.Insts.Days_executorScalarRecordSink v node.id packet
+      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+      match cf1 with
+      | core.ops.control_flow.ControlFlow.Continue _ =>
+        match next with
+        | none => ok (core.result.Result.Ok (), z, all)
+        | some p =>
+          let (next, departure_ns) := p
+          let (r2, z') ← scalar.TransitionState.insert_packet z next (some departure_ns)
+          ok (r2, z', all)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r2 ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame scalar.ExecutionError) residual
+        ok (r2, z, all)) = ok (.Ok (), y, out) := by
+    cases SPRAY with
+    | false =>
+      simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true, ite_false] at run
+      exact ⟨w, rfl, run⟩
+    | true =>
+      simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, ite_true] at run
+      obtain ⟨⟨r0, v⟩, inject, run⟩ := bound run
+      cases r0 with
+      | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+      | Ok u => simp only [uncurry, bind_ok] at run; exact ⟨v, inject, run⟩
   obtain ⟨⟨r1, z⟩, log, run⟩ := bound run
   have kept := recorded log
   cases r1 with
   | Err e =>
-    simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
   | Ok u =>
-  simp only [uncurry, bind_ok] at run
-  have still : z.packets = w.packets := kept.packets
+  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
   cases next with
   | none =>
     cases same run
-    refine ⟨w, none, leave, fun inv => ⟨⟨w.packets, kept⟩, still ▸ inv, ?_⟩⟩
+    refine ⟨w, v, none, leave, inject, fun packets inv => ?_⟩
+    have still : y.packets = w.packets := kept.packets.trans packets
+    refine ⟨⟨v.packets, kept⟩, still ▸ inv, ?_⟩
     simp only [entries, still]
   | some p =>
     obtain ⟨d, time⟩ := p
     dsimp only at run
     obtain ⟨⟨r2, z'⟩, enter, run⟩ := bound run
     cases same run
-    refine ⟨w, some (d, time), leave, fun inv => ?_⟩
+    refine ⟨w, v, some (d, time), leave, inject, fun packets inv => ?_⟩
+    have still : z.packets = w.packets := kept.packets.trans packets
     obtain ⟨absent, ⟨ps, rfl⟩, inv', after⟩ :=
       entered (still ▸ inv) enter
     have same' : entries z = entries w := by simp only [entries, still]

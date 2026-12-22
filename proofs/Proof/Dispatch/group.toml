@@ -946,6 +946,8 @@ results = [
   "DispatchProof.Arm.split",
   "DispatchProof.InRun.only",
   "DispatchProof.Completion.injected",
+  "DispatchProof.Completion.Draws.drawn",
+  "DispatchProof.HostArm.spray_arrival_arm",
   "DispatchProof.Completion.Steered.noted",
   "DispatchProof.Lawful.split",
   "DispatchProof.SwitchArm.InOrder.leave",
