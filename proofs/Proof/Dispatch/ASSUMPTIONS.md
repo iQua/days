@@ -115,7 +115,8 @@ of the transports, TCP included. All nine bodies are proved for these runs.
   `Sees` says that the engine has recorded what the model has: the summary
   counters in every mode and, in Full observation, the packets, the arrivals
   and the departures. If the entries of a call are those of its event in the
-  model (`Booked`), `Sees` holds after the call too (`Booked.sees`). The rows of
+  model (`Booked`), `Sees` holds after the call too (`Booked.sees`). It holds
+  when a run starts, with nothing recorded (`Starts.reports`). The rows of
   the schedulers, of the ECN queues and of the transports are left out, because
   the model has none.
 
@@ -1459,21 +1460,24 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      It does not say that the summary counters, the retained packets, the
      arrivals and the departures of the engine are those of the model.
      `Execution.sees` says it for a run in which each handler records what
-      its event records. The table `recording` ([Binding.lean](Binding.lean)) says for
-      which handlers this is proved. **Seven are done:** `host_packet_arrival`,
-      `host_pacing_timer` and `host_retransmission_timeout` (each packet that
-      joins the queue is injected once, in order, and nothing else is
-      recorded), `host_tx_complete`, `switch_remote_arrival`, `switch_tx_ready` and
-      `switch_tx_complete`. **Two are open:** `host_tx_ready` and
-      `host_remote_arrival`.
-      The arrival at a switch records the packet with the CE bit that the switch gave it,
-      and whether the switch admitted or dropped it (`Landing.notes`,
-      [SwitchLanding.lean](SwitchLanding.lean)).
-      The bodies state what their events record. At an arrival at a host
-      `Plan.ends` says how the packet ends. The record is proved for plain
-      data and feedback, for congestion notifications, for TCP, RoCE (Go-back-N and
-      selective) and HPCC, and for data at a DCQCN receiver. A pause
-      frame, a credit return and a stage message leave no record. Swift is open.
+     its event records. The table `recording` ([Binding.lean](Binding.lean)) has one
+     line for each handler for which this is proved. **Eight are done:**
+     `host_packet_arrival`, `host_pacing_timer` and `host_retransmission_timeout`
+     (each packet that joins the queue is injected once, in order, and
+     nothing else is recorded), `host_tx_ready`, `host_tx_complete`,
+     `switch_remote_arrival`, `switch_tx_ready` and `switch_tx_complete`.
+     **One is open:** `host_remote_arrival`.
+     The arrival at a switch records the packet with the CE bit that the switch gave it,
+     and whether the switch admitted or dropped it (`Landing.notes`,
+     [SwitchLanding.lean](SwitchLanding.lean)).
+     The relation `Reports` ([SwitchState.lean](SwitchState.lean)) also keeps the CE bits: on a link
+     without propagation delay the next switch can set the bit before the completion
+     runs, and Rust then records the packet with it. The record has the bit already.
+     The bodies state what their events record. At an arrival at a host
+     `Plan.ends` says how the packet ends. The record is proved for plain
+     data and feedback, for congestion notifications, for data at a DCQCN
+     receiver, and for TCP, RoCE (Go-back-N and selective) and HPCC. A pause
+     frame, a credit return and a stage message leave no record. Swift is open.
      So `SameMachineResult` in F2, F3 and F5 compares two results of the
      model. For the state and the pending events this is also the engine's
      result; for the summary, the retained packets and the rows in

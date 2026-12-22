@@ -29,6 +29,7 @@ structure View (S : StateFamily) (X : Type) where
     whole run hold for a table that is true everywhere. -/
 def recording : NodeKind × EventKind → Bool
   | (.host, .packetArrival) | (.host, .pacingTimer) | (.host, .retransmissionTimeout) => true
+  | (.host, .txReady) => true
   | (.host, .txComplete) => true
   | (.switch, .remoteArrival) => true
   | (.switch, .txReady) => true
