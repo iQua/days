@@ -188,8 +188,14 @@ theorem Rung.real (E : Rung sentBits x y slot a R N ops seq before out) (real : 
 
 variable {image : SimulationImage (family (Role Kept))}
 
+/-- A sender of the host that is done stays at its place, with its flow, and is done. -/
+def Rests (before after : Kept) : Prop :=
+  ∀ (i : Nat) (g : RustTime.image.FlowGeneratorState), before.state.generators.val[i]? = some g → Idle g →
+    ∃ g' : RustTime.image.FlowGeneratorState, after.state.generators.val[i]? = some g' ∧ g'.flow = g.flow ∧ Idle g'
+
 /-- **From `Rung` to D1g's interface.** A protocol adds only its own step.
-    `quiet` and `stays` come from `InRun`. -/
+    `quiet` and `stays` come from `InRun`. `token` says that the timer carries a
+    token and no data packet, so the renewed pacing timer books nothing. -/
 theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
     {good : SwitchArm.Kept → Prop} {marks : Mark} {course : Course} {reached : Reached Kept}
     {before : MachineState (family (Role Kept))} {h : model.TransitionHandler} {id : Nat} {place : Nat}
@@ -204,11 +210,12 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
     (live : IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) before.pending)
     (mem : (⟨id, .host, place⟩ : NodeDescriptor) ∈ image.nodes) (owner : id = a.target.val)
     (role : handler h = (.host, .retransmissionTimeout)) (due : a.kind = .RetransmissionTimeout)
+    (token : (image.packetIdentity a.payload.val).kind ≠ .data)
     (read : before.localState ⟨id, .host, place⟩ =
       decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R)
     (empty : blank.val = [])
     (E : Rung sentBits x y place a R N ops seq blank children)
-    (does : step .host R.rest a N.rest ops)
+    (does : step .host R.rest a N.rest ops) (rests : Rests R.rest N.rest)
     (still : (reads (H := Kept) SPRAY net fits payloads).still x)
     (stays : ∀ {seq rows req r}, Alarms image step h ⟨id, .host, place⟩ a (marks a)
       (before.localState ⟨id, .host, place⟩) seq rows req r →
@@ -277,19 +284,36 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
     have issued' := issued.step (e := project marks a) wf.1 ids mem (body.issues issued grows)
     have packetless := body.packetless
     have moves : Moves image (counters payloads) course before mid (project marks a) result := by
-      refine ⟨body.travels, ?_, fun c inside done => absurd done (packetless c inside).2, grows,
-        body.keeps.copies, on, on', issued'⟩
-      rintro p (waits | ⟨c, inside, came, _⟩) unused
-      · exact absurd (List.mem_append_left _ (body.still.1 ▸ waits)) (unused.1 _ mem)
-      · exact absurd came (packetless c inside).1
+      refine ⟨body.travels, ?_, fun c inside came => absurd came (packetless c inside).1, ?_,
+        fun c inside done => absurd done (packetless c inside).2, grows, body.keeps.copies, on, issued, on', issued'⟩
+      · exact fun p waits unused => absurd (List.mem_append_left _ (body.still.1 ▸ waits)) (unused.1 _ mem)
+      · intro c inside books
+        obtain ⟨i, _, rfl⟩ := List.mem_mapIdx.mp inside
+        exact absurd books.2 token
+    have same : packets y = packets x := by simp only [packets, E.stored]
+    have paths : KeepsPaths x y := .of E.net E.choices
+    have old : (senders x)[place]? = some R.rest.state.generators.val := by
+      rw [senders_rows sentBits, List.getElem?_map, show (hosts sentBits x)[place]? = some R from E.old]; rfl
+    have now : senders y = (senders x).set place N.rest.state.generators.val := by
+      have own : hosts sentBits y = (hosts sentBits x).set place N := E.own
+      rw [senders_rows sentBits, senders_rows sentBits, own, List.map_set]
+    have stored : Stores image (reads SPRAY net fits payloads) x y before mid (project marks a) result :=
+      { grows := grows
+        kept := fun p t there => .inl (by
+          change (packets y p).map _ = _ at there
+          rw [same] at there; exact there)
+        still := ⟨E.net.trans still.1, paths.choosing still.2.1, now ▸ Resting.set still.2.2 old rests⟩
+        chosen := fun p w chose there => by
+          obtain ⟨t, there⟩ := Option.ne_none_iff_exists'.mp there
+          obtain ⟨e, there, _⟩ := Option.map_eq_some_iff.mp there
+          exact (chosen_kept E.net still.2.1 paths (E.real real).store (same ▸ there) there (.refl _)).trans chose
+        queued := fun p waits => .inl (body.still.1 ▸ waits)
+        records := fun m _ p => .inl (E.records m p) }
     rw [rest']
     refine ⟨stateN.range range, E.real real, ?_, ?_, on', ?_, issued', lining.step trivial,
       stays body (start.trans (congrFun sync.cursor id)) grown marked'
         ((congrArg (fun t => t.val) E.timers).trans sync.valid.1)
-        (stores still E.net (.of E.net E.choices) (E.real real).store
-          (fun p e' now => ⟨e', by rwa [show packets y p = packets x p by simp only [packets, E.stored]] at now,
-            .refl _⟩)
-          grows (fun p waits => body.still.1 ▸ waits) fun m _ p => .inl (E.records m p)) moves⟩
+        stored moves⟩
     · intro r inside; exact fine r (E.switches ▸ inside)
     · exact sound.step wf.1 ids mem live.1 owner (body.effects before).wire body.keeps
     · exact ticking.step wf.1 mem live.1 (least_first live) ⟨trivial, trivial, body.later⟩

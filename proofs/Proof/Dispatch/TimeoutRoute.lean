@@ -1,4 +1,5 @@
 import Proof.Dispatch.TimeoutArm
+import Proof.Dispatch.Lawful
 
 /-! # The timeout dispatcher on the shipped code
 
@@ -143,20 +144,20 @@ theorem token_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRA
     (flagged : ∀ {x s}, reached x s → x.has_selective_roce = false →
       ∀ h ∈ states x.hosts, h.roce_selective = none)
     (apart : HPCC = true → ∀ {x s}, reached x s → x.has_selective_roce = false)
-    (listed : Listed image fix.identity)
+    (listed : Listed image fix.identity) (acked : ∀ {x s}, reached x s → Acked x)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRetransmissionTimeout
       (Alarms image (Renews (tokenFlow image) anyQp)) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Alarms image (Renews (tokenFlow image) anyQp)) fix.marks .HostRetransmissionTimeout := by
-  refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real ran => ?_) listed run
+  refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real ran => ?_) listed acked run
     buf held rest'
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, stored, token⟩ := tokens there live.1 due
   obtain ⟨z, same, ran⟩ := dispatched real stored token (flagged there)
     (fun on => apart on there) ran
-  exact ⟨blank, z, empty, same, ran⟩
+  exact ⟨blank, z, empty, ⟨e, stored, by rcases token with kind | ⟨_, kind⟩ <;> simp [kind, kindOf]⟩, same, ran⟩
 
 /-- **The same arm in a run with Swift**, which may also have RoCE pairs. The
     Swift run loop takes its own tokens out first (`swiftly`), and sends the rest
@@ -186,21 +187,35 @@ theorem swift_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : B
         (e.descriptor.kind = .SwiftPacingTimer ∨ Token false e.descriptor.kind))
     (flagged : ∀ {x s}, reached x s → x.has_selective_roce = false →
       ∀ h ∈ states x.hosts, h.roce_selective = none)
-    (listed : Listed image fix.identity)
+    (listed : Listed image fix.identity) (acked : ∀ {x s}, reached x s → Acked x)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRetransmissionTimeout
       (Alarms image (Renews (tokenFlow image) anyQp)) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Alarms image (Renews (tokenFlow image) anyQp)) fix.marks .HostRetransmissionTimeout := by
-  refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real ran => ?_) listed run
+  refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real ran => ?_) listed acked run
     buf held rest'
   obtain ⟨e, stored, swift | token⟩ := tokens there live.1 due
   · obtain ⟨blank, empty, ran⟩ := swiftly stored swift ran
-    exact ⟨blank, x, empty, .refl x, .swift ran⟩
+    exact ⟨blank, x, empty, ⟨e, stored, by simp [swift, kindOf]⟩, .refl x, .swift ran⟩
   · obtain ⟨blank, empty, ran⟩ := others stored
       (by rcases token with kind | ⟨_, kind⟩ <;> simp [kind]) ran
     obtain ⟨z, same, ran⟩ := dispatched real stored token (flagged there) (by simp) ran
-    exact ⟨blank, z, empty, same, ran⟩
+    exact ⟨blank, z, empty, ⟨e, stored, by rcases token with kind | ⟨_, kind⟩ <;> simp [kind, kindOf]⟩, same, ran⟩
+
+/-- **What the arm owes for F1 to F5.** A timeout keeps the packet in service. -/
+theorem timeouts_lawful {image : SimulationImage (family (Role Kept))} {choice : Choice (family (Role Kept))}
+    {flowOf : Raw → Nat} (machine : MachineState (family (Role Kept))) :
+    Lawful image choice (Alarms image (Renews flowOf anyQp)) where
+  determinate := Alarms.determinate (step := Renews flowOf anyQp) (Renews.once (qp := anyQp) anyQp_unique)
+  keys call := by
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := call
+    simp [ObservationRecordsUseEventKey, rung]
+  channels call := (Alarms.effects call machine).channels
+  starts call := by
+    have due := call.2.2.1
+    exact ⟨fun h => absurd (due.symm.trans h) (by simp), fun h => absurd (due.symm.trans h) (by simp),
+      fun _ _ => (Alarms.still call).2.1⟩
 
 end DispatchProof.HostArm
