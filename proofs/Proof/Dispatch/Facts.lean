@@ -1,4 +1,5 @@
 import Proof.Dispatch.HostState
+import Proof.Dispatch.SwiftStore
 import Proof.Dispatch.InRun
 import Proof.Dispatch.StageIndex
 import Proof.Tcp.HostBase
@@ -153,7 +154,8 @@ theorem senders_rows (bits : SentBits) (x : Rust) :
 /-- The transport of a sender, with the packet of its timers, the size of its packets
     and its bytes in all. `lead` is the time that a stage message of a constant source
     takes to its target. `wire` is what HPCC adds to a packet for its telemetry. `dctcp`
-    is the congestion control that the flow selects. -/
+    is the congestion control that the flow selects. `least`, `most` and `scale` are the
+    numbers from which the delay table of a Swift pair is computed. -/
 inductive Transport where
   | constant (size lead : U64)
   | rate (size total : U64)
@@ -161,7 +163,7 @@ inductive Transport where
   | tcp (dctcp : Bool) (mss total : U64)
   | roce (token : event.PayloadId) (mtu total : U64)
   | hpcc (token : event.PayloadId) (mtu wire total : U64)
-  | swift (token : event.PayloadId) (mtu total : U64)
+  | swift (token : event.PayloadId) (mtu total least most scale : U64)
 
 /-- **What no call changes of a sender.** -/
 def fixedOf (g : image.FlowGeneratorState) : event.FlowId × Transport :=
@@ -172,7 +174,7 @@ def fixedOf (g : image.FlowGeneratorState) : event.FlowId × Transport :=
     | .Tcp t => .tcp (TcpProof.mode t.control) t.mss_bytes t.total_bytes
     | .Roce r => .roce r.pacing_timer_payload r.pacer.mtu_bytes r.pacer.total_bytes
     | .Hpcc q => .hpcc q.pacing_timer_payload q.pacer.mtu_bytes q.int_wire_bytes q.pacer.total_bytes
-    | .Swift q => .swift q.pacing_timer_payload q.mtu_bytes q.total_bytes)
+    | .Swift q => .swift q.pacing_timer_payload q.mtu_bytes q.total_bytes q.min_cwnd_q16 q.max_cwnd_packets q.flow_scale_ns)
 
 /-- What no call changes of the selective records: the flows of the senders, and the
     flow and the ACK size of each receiver. `none` for a host without the table. -/
@@ -194,10 +196,12 @@ def receiversOf (s : image.HostState) : Receivers where
   roce := (s.roce_receivers.map (·.val)).getD []
   swift := (s.swift_receivers.map (·.receivers.val)).getD []
 
-/-- **What no call changes of the receivers**: their flows, and the sizes of their replies. -/
-def Receivers.fixed (r : Receivers) : List (List (event.FlowId × U64)) :=
-  [r.tcp.map fun r => (r.flow, r.ack_size_bytes), r.dcqcn.map fun r => (r.flow, r.cnp_size_bytes),
-    r.roce.map fun r => (r.flow, r.ack_size_bytes), r.swift.map fun r => (r.flow, r.ack_size_bytes)]
+/-- **What no call changes of the receivers**: their flows, the sizes of their replies, and the
+    packets of the drain timers. -/
+def Receivers.fixed (r : Receivers) : List (List (event.FlowId × U64)) × List event.PayloadId :=
+  ([r.tcp.map fun r => (r.flow, r.ack_size_bytes), r.dcqcn.map fun r => (r.flow, r.cnp_size_bytes),
+    r.roce.map fun r => (r.flow, r.ack_size_bytes), r.swift.map fun r => (r.flow, r.ack_size_bytes)],
+    r.swift.map (·.drain_timer_payload))
 
 /-- What a host has besides its senders: the selective records, the table that finds
     a sender by its flow, the receivers and the stage records. -/
@@ -413,7 +417,9 @@ structure Still (net : image.SimulationImage) (x : Rust) : Prop where
   flag : x.has_selective_roce = net.host_states.val.any (·.roce_selective.isSome)
   switches : wires x.switch_states.val = wires net.switch_states.val
   sent : Segments net x.tcp_sent_segments
-  form : Swiftless net → tabled x.hosts = true
+  form : Swiftless net → tabled x.hosts = (true, none)
+  /-- The store answers with the places and the delay tables of the Swift pairs of the image. -/
+  lists : Lists net.host_states.val x.hosts
   /-- Each host issued the ids that its TCP senders hold. -/
   issued : Each (fun l o => ∀ g ∈ l, IdsIssued net.nodes.val.length o.next g) x
 
@@ -702,12 +708,13 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
   unreleased := still.unreleased.set own (renewed.unreleased (still.unreleased.row old))
   finds := still.finds.set own (by rw [renewed.table]; exact Finds.kept (still.finds.row old) renewed.fixed)
   heard := still.heard.set own (by
-    rw [renewed.indexed.2]; exact HeardAt.kept (still.heard.row old) (List.cons.inj renewed.replies).1)
+    rw [renewed.indexed.2]; exact HeardAt.kept (still.heard.row old) (List.cons.inj (Prod.mk.inj renewed.replies).1).1)
   indexed := still.indexed.set own (renewed.indexed.1 (by simpa using congrArg List.length renewed.fixed) _ (still.indexed.row old))
   flag := flag.trans still.flag
   switches := switches.trans still.switches
   sent := sent
   form none := form.trans (still.form none)
+  lists := still.lists.same form
   issued := still.issued.set own (by
     have onNet : R.rest.net = net := by
       rw [hosts, List.getElem?_mapIdx] at old
@@ -738,6 +745,7 @@ theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still ne
   switches := quiet.switches.trans still.switches
   sent := quiet.calm.ledger ▸ still.sent
   form none := quiet.calm.form.trans (still.form none)
+  lists := still.lists.same quiet.calm.form
   issued := ⟨fun at' other => still.issued.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
 
 /-- Without the flag no host has a selective record. -/

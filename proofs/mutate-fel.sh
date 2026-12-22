@@ -2,8 +2,8 @@
 # Each mutation must reach Lean and break the indicated refinement.
 set -euo pipefail
 case "$#:${1-}" in
-  0:|1:heap|1:timer|1:bucket|1:scatter) ;;
-  *) echo "usage: $0 [heap|timer|bucket|scatter]" >&2; exit 2 ;;
+  0:|1:heap|1:timer|1:bucket|1:scatter|1:pull|1:export|1:loader) ;;
+  *) echo "usage: $0 [heap|timer|bucket|scatter|pull|export|loader]" >&2; exit 2 ;;
 esac
 selected=${1-all}
 # shellcheck source=compiler-mutation.sh
@@ -27,4 +27,16 @@ fi
 if [[ $selected == all || $selected == scatter ]]; then
   mutate wrong-destination executor/src/fel.rs Scatter.scatter_item \
     'if dst == keep_dst {' 'if dst != keep_dst {' ''
+fi
+if [[ $selected == all || $selected == pull ]]; then
+  mutate dropped-prefix executor/src/fel.rs Pull.pull_next_bucket \
+    'Self::truncate(&mut drained, write);' 'Self::truncate(&mut drained, 0);' ''
+fi
+if [[ $selected == all || $selected == export ]]; then
+  mutate wrong-sum executor/src/fel.rs Collect.count_buckets \
+    'total += len;' 'total = len;' ''
+fi
+if [[ $selected == all || $selected == loader ]]; then
+  mutate refuses-new-keys executor/src/fel.rs Loader.load_loop \
+    'if !keys.insert(item.key) {' 'if keys.insert(item.key) {' ''
 fi

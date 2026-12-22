@@ -1,6 +1,7 @@
 import Proof.Dispatch.Model
 import Proof.Dispatch.Fresh
 import Proof.Dispatch.Clock
+import Proof.Dispatch.Ledger
 
 /-! # The body of the two `tx_ready` arms
 
@@ -30,6 +31,9 @@ structure Port (R : NodeKind → Type) where
   /-- The control frame that the start sends first, with the cursor as its
       sequence number. A port without PFC and credits sends none. -/
   ahead : (k : NodeKind) → R k → List Seen → Nat → Raw → U64 → Option Recorded := fun _ _ _ _ _ _ => none
+  /-- The packet in service, from the packet that waited. A Swift host writes the time
+      into its header. -/
+  sends : (k : NodeKind) → List Seen → Raw → List Seen := fun _ seen _ => seen
 
 variable {X : Type} {R : NodeKind → Type}
 
@@ -159,8 +163,8 @@ def Serves (image : SimulationImage (family R)) (port : Port R) : Body (family R
       | some i => ∃ s d arr next, let c := port.ahead n.kind p.rest p.waiting i a seq
           Leaves image port a seq p q marks i s d arr next c ∧ (∀ x ∈ c, SentFirst image n a marks x) ∧
           rows = c.toList ++ servicePair s d arr next ∧
-          r = (serveFrame image n p (started p (port.start n.kind p.rest p.waiting i a) i s.seq.val)
-            q marks i s d arr next c).result
+          r = (serveFrame image n p { started p (port.start n.kind p.rest p.waiting i a) i s.seq.val with
+            serving := port.sends n.kind p.waiting[i]?.toList a } q marks i s d arr next c).result
 
 section Effects
 
@@ -361,6 +365,13 @@ theorem ahead_filter {a : Raw} {marks : List Nat} {c : Option Recorded} {rest : 
   cases c with
   | none => rfl
   | some x => simp [passes (control x rfl)]
+
+/-- **The start of a service records nothing.** -/
+theorem Serves.silent (call : Serves image port h n a mark input seq rows req r) : r.notes = {} := by
+  obtain ⟨p, q, marks, _, _, _, _, _, _, _, _, _, _, call⟩ := call
+  split at call
+  · obtain ⟨_, rfl⟩ := call; rfl
+  · obtain ⟨s, d, arr, next, _, _, _, rfl⟩ := call; rfl
 
 /-- A service records no departure and no arrival. -/
 theorem Serves.keys (call : Serves image port h n a mark input seq rows req r) :

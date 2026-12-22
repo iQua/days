@@ -16,7 +16,6 @@ variable {H M A X Y : Type} {S : StateFamily}
 /-- Storage obligations only on the queues reached by this invocation.
     The heap, bins, timers and live vector share an address space. -/
 structure StorageOK (c : Containers H M A) (visit : Visit H M X) : Prop where
-  pull : Configured c visit.queue
   fits : ∀ layout, c.store.view c.marks visit.residual layout →
     layout.contents.length + visit.children.val.length ≤ Usize.max
 
@@ -24,7 +23,7 @@ structure StorageOK (c : Containers H M A) (visit : Visit H M X) : Prop where
     applies to physical entries after removal, not to logical frames. -/
 theorem publication_space {a : Raw} {b : Reply} {f : Frame S} {cut : Option Nat}
     (initial : Represents c image q before) (guard : Check c q image.stopTimeNs cut true)
-    (setup : Configured c q) (pop : Pop c q a popped)
+    (pop : Pop c q a popped)
     (call : Called image body c.marks before a b f) (effects : Effects image before f)
     (removed : Retire c popped b.request mid)
     (space : ∀ layout, c.store.view c.marks mid layout →
@@ -32,7 +31,7 @@ theorem publication_space {a : Raw} {b : Reply} {f : Frame S} {cut : Option Nat}
     (dispatchResidue f.parent f.result.supersededTimer before.pending).length +
       b.output.val.length ≤ Usize.max := by
   obtain ⟨head, _, _, view, good, _⟩ :=
-    selected c setup initial.model initial.size guard pop
+    selected c initial.model initial.size guard pop
   rw [← call.parent] at head
   have request := call.returned.request
   change Request b.request (project c.marks a) f.result.supersededTimer at request
@@ -55,9 +54,9 @@ theorem publication_space {a : Raw} {b : Reply} {f : Frame S} {cut : Option Nat}
 theorem Called.effects {a : Raw} {b : Reply} {f : Frame S} {cut : Option Nat}
     (call : Called image body c.marks before a b f) (protocol : Protocol image body)
     (initial : Represents c image q before) (guard : Check c q image.stopTimeNs cut true)
-    (setup : Configured c q) (pop : Pop c q a popped) (removed : Retire c popped b.request mid) :
+    (pop : Pop c q a popped) (removed : Retire c popped b.request mid) :
     Effects image before f := by
-  obtain ⟨head, live, _, view, good, _⟩ := selected c setup initial.model initial.size guard pop
+  obtain ⟨head, live, _, view, good, _⟩ := selected c initial.model initial.size guard pop
   rw [← call.parent] at head live
   have tr : graph body f.node f.parent f.input f.result := call.input ▸ call.transition
   have update := protocol.timers tr
@@ -94,16 +93,15 @@ theorem assemble (binding : Binding c d image body v)
       guard pop select invoke observe take retire insert tail ih =>
     rw [binding.stop] at guard
     have storage := memory _ List.mem_cons_self
-    have setup : Configured c q := storage.pull
-    obtain ⟨_, live, _⟩ := selected c setup start.model start.size guard pop
+    obtain ⟨_, live, _⟩ := selected c start.model start.size guard pop
     obtain ⟨b, f, call, output, timers, valid, booked⟩ :=
       bind_handler binding.protocol binding.slots binding.nodes binding.handlers sync start.machine
         live select invoke take
     have removed := retire.one timers
-    have effects := call.effects binding.protocol start guard setup pop removed
+    have effects := call.effects binding.protocol start guard pop removed
     have tick : Dispatch c image body d.cut q before a popped b f :=
-      ⟨guard, setup, pop, call, effects,
-        publication_space start guard setup pop call effects removed (by rw [output]; exact storage.fits)⟩
+      ⟨guard, pop, call, effects,
+        publication_space start guard pop call effects removed (by rw [output]; exact storage.fits)⟩
     rw [← output] at insert
     have after := (iteration binding.protocol.laws start tick removed insert).2
     obtain ⟨frames, finish, suffix, callbacks, related, later⟩ :=
@@ -148,34 +146,17 @@ theorem execute_run (binding : Binding c d image body v)
   obtain ⟨serial, pending⟩ := run binding.protocol.laws start loop
   exact ⟨log, frames, after, start, binding.protocol, calls, calls.observed, same, loop, serial, pending, related, sees⟩
 
-/-- Bind the actual loader inputs. The size of the initial event list
-    comes from the source slice, not a separate machine assumption. -/
+/-- The extracted loader returned this queue for the initial events of the image. -/
 structure Startup (c : Containers H M A) (image : SimulationImage S) (q : Queue H M) where
-  I : Type
-  F : Type
-  Q : Type
-  B : Type
-  loader : Loader I F Q B c.store c.marks
-  it : I
-  seen : F
-  emptyQueue : Q
-  loaded : Q
   events : Slice Raw
-  input : loader.source it = events.val
   same : events.val.map (project c.marks) = image.initialEvents
-  view : c.store.view c.marks (loader.queue emptyQueue) (empty (loader.source it).length)
-  blank : loader.seen seen = []
-  load : scalar.load_events loader.next loader.fresh loader.put it seen emptyQueue =
-    ok (.Ok (), loaded)
-  queue : loader.queue loaded = q
+  copy : Aeneas.Std.core.marker.Copy A
+  load : fel.ScalarFutureEvents.load c.store.heap c.store.map copy c.alloc events c.env = ok (.Ok q)
 
 theorem Startup.represents (startup : Startup c image q) (init : InitialMachine image before) :
     Represents c image q before := by
-  obtain ⟨loaded, ok, result⟩ := DispatchProof.load (c := c) startup.loader startup.it startup.seen
-    startup.emptyQueue startup.view startup.blank (by rw [startup.input]; exact startup.events.property)
-    (by rw [startup.input, startup.same]) init
-  cases ok_injective (ok.symm.trans startup.load)
-  rw [← startup.queue]
+  obtain ⟨loaded, run, result⟩ := DispatchProof.load startup.copy startup.events startup.same init
+  cases ok_injective (run.symm.trans startup.load)
   exact result
 
 /-- From an admitted prepared image, the extracted loader and the

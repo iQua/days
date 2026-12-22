@@ -136,6 +136,14 @@ def storage (sentBits : SentBits) (hosts : Rust → List (Row H)) : Storage Rust
   timers x := x.superseded_timers.val
   sees x s := Ledger.Sees HostArm.kindOf (ledger x) (observe s)
 
+/-- A call that records nothing, at an event that records nothing in the model. -/
+theorem sees_silent {sentBits : SentBits} {hosts : Rust → List (Row H)} {image : SimulationImage (family (Role H))}
+    {n : NodeDescriptor} {e : Event} {t : TransitionResult (family (Role H)) n.kind}
+    {before : MachineState (family (Role H))} {x y : Rust} (wf : MachineWellFormed image before)
+    (same : ledger y = ledger x) (none : t.notes = {}) (sees : (storage sentBits hosts).sees x before) :
+    (storage sentBits hosts).sees y (materializeScalarResult image n e t before) :=
+  (Ledger.Booked.of (es := []) none.symm).after (Wrote.silent same) wf sees
+
 /-- How often a packet is in service, over all LPs. -/
 def serving (S : Storage Rust (Role H)) (x : Rust) (p : Nat) : Nat :=
   (S.rows x .host).countP (·.busy = some p) + (S.rows x .switch).countP (·.busy = some p)

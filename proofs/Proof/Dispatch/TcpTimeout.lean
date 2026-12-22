@@ -82,15 +82,15 @@ structure Due (x w : Rust) (node : image.NodeDescriptor) (a : event.Event) (t : 
 
 /-- **`host_tcp_timeout` on the shipped code.** Either no timer is due and nothing
     changes, or one sender shrinks, plans and installs. -/
-theorem split {x y : Rust} {node : image.NodeDescriptor} {a : event.Event} {blank out : Children}
+theorem split {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : event.Event} {blank out : Children}
     {t : scalar.HostTables} (whole : x.local_node = none) (table : x.hosts = .Table t)
     (good : ∀ h, t.states.val[node.state_slot.val]? = some h → ∀ g ∈ h.generators.val, Good g)
-    (run : scalar.host.timeout.TransitionState.host_tcp_timeout false x node a blank =
+    (run : scalar.host.timeout.TransitionState.host_tcp_timeout SPRAY x node a blank =
       ok (.Ok (), y, out)) :
     ∃ h, t.states.val[node.state_slot.val]? = some h ∧
       ((∀ g ∈ h.generators.val, fires a g = false) ∧ y = x ∧ out = blank ∨
         ∃ w position g g' hit plan, Due x w node a t h position g g' hit plan ∧
-          scalar.host.TransitionState.install_tcp_attempts false w node a plan blank =
+          scalar.host.TransitionState.install_tcp_attempts SPRAY w node a plan blank =
             ok (.Ok (), y, out)) := by
   unfold scalar.host.timeout.TransitionState.host_tcp_timeout at run
   obtain ⟨⟨r, back⟩, borrow, run⟩ := bound run

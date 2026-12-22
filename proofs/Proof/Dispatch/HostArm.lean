@@ -4,7 +4,8 @@ import Proof.Dispatch.Telemetry
 /-! # The arm `host_tx_ready` at D1g's interface
 
 `ready_handles` covers every host port: with and without PFC, credits and
-HPCC. Per-packet spraying may be on or off. -/
+HPCC. Per-packet spraying may be on or off. It is the case of `ready_writes` in which the
+dispatcher writes nothing into the packet that leaves. -/
 
 namespace DispatchProof.HostArm
 
@@ -179,6 +180,101 @@ theorem Took.real (T : Took sentBits HPCC SPRAY x y node parent before out seq R
       · exact real.idle p e stored gone .host r old'
       · exact fun waits => real.idle p e stored gone .host _ (List.mem_of_getElem? old) (shorter p waits)
 
+/-! ## A write into the packet that leaves
+
+After the common handler, the dispatcher of a Swift run writes the time into the packet that
+leaves. `write` is this step. The other runs have none. -/
+
+/-- The write changes the header of the packet, and nothing that the run fixes. -/
+structure HeaderWrites (write : U64 → RustTime.image.PacketDescriptor → RustTime.image.PacketDescriptor) : Prop where
+  alike : ∀ t d, Alike (write t d) d
+  bit : ∀ t d, (write t d).ecn_marked = d.ecn_marked
+  plain : ∀ t d b, write t { d with ecn_marked := b } = { write t d with ecn_marked := b }
+
+/-- The packet that leaves is the one of the first child. -/
+def leaver (out : Children) : Option Nat := out.val.head?.map (·.payload.val)
+
+/-- The run `y` is `x` after the write to the packet `p`, if there is one. -/
+structure Written (write : U64 → RustTime.image.PacketDescriptor → RustTime.image.PacketDescriptor) (x y : Rust)
+    (p : Option Nat) (now : U64) : Prop where
+  alone : ∃ ps observed, y = { x with packets := ps, observed_packets := observed }
+  store : StoreProof.StoreInv StoreProof.payloadOf y.packets
+  table : packets y = fun q => (packets x q).map fun e =>
+    if p = some q then { e with descriptor := write now e.descriptor } else e
+
+/-- On a wake at a host, `dispatch_into` clears its buffer, calls the common handler and makes the write. -/
+def ReadyRoutes {A Y : Type} (d : Driver A Rust Y)
+    (step : Rust → RustTime.image.NodeDescriptor → event.Event → Children →
+      Result (core.result.Result Unit scalar.ExecutionError × Rust × Children))
+    (write : U64 → RustTime.image.PacketDescriptor → RustTime.image.PacketDescriptor) : Prop :=
+  ∀ {x n a old y out}, n.kind = .Host → a.kind = .TxReady → d.ops.dispatch_into x n .HostTxReady a old = ok (.Ok (), y, out) →
+    ∃ blank x1, blank.val = [] ∧ step x n a blank = ok (.Ok (), x1, out) ∧
+      (StoreProof.StoreInv StoreProof.payloadOf x1.packets → Written write x1 y (leaver out) a.key.time_ns)
+
+section Written
+
+variable {write : U64 → RustTime.image.PacketDescriptor → RustTime.image.PacketDescriptor} {z : Rust}
+  {left : Option Nat} {now : U64}
+
+theorem Written.shifted (W : Written write x z left now) {w : Rust} {slot : Nat} {N : Row Kept}
+    (F : Shifted sentBits w x slot N) : Shifted sentBits w z slot N := by
+  obtain ⟨⟨_, _, rfl⟩, _, _⟩ := W
+  exact ⟨F.own, F.switches, F.single, F.timers, F.whole, F.net, F.choices, ⟨F.calm.1, F.calm.2, F.calm.3⟩⟩
+
+theorem Written.held (W : Written write x z left now) : HostArm.held z = HostArm.held x := by
+  obtain ⟨⟨_, _, rfl⟩, _, _⟩ := W; rfl
+
+theorem Written.elsewhere (W : Written write x z left now) {p : Nat} (other : left ≠ some p) :
+    packets z p = packets x p := by
+  rw [W.table]; simp [other]
+
+theorem Written.same (W : Written write x z left now) (writes : HeaderWrites write) (p : Nat)
+    (e' : StoreSpec.Entry RustTime.image.PacketDescriptor) (stored : packets z p = some e') :
+    ∃ e, packets x p = some e ∧ e'.resident = e.resident ∧ Alike e'.descriptor e.descriptor := by
+  rw [W.table] at stored
+  obtain ⟨e, old, rfl⟩ := Option.map_eq_some_iff.mp stored
+  refine ⟨e, old, ?_⟩
+  split
+  · exact ⟨rfl, writes.alike _ _⟩
+  · exact ⟨rfl, .refl _⟩
+
+theorem Written.real (W : Written write x z left now) (writes : HeaderWrites write)
+    (real : Real (hostStorage sentBits) x) : Real (hostStorage sentBits) z := by
+  have same := W.same writes
+  have store := W.store
+  obtain ⟨⟨_, _, rfl⟩, _, _⟩ := W
+  refine ⟨real.whole, real.single, store, fun p e' stored => ?_, fun p e' stored gone k r mem => ?_⟩
+  · obtain ⟨e, old, eq, _⟩ := same p e' stored
+    rw [eq]; exact real.counted p e old
+  · obtain ⟨e, old, eq, _⟩ := same p e' stored
+    exact real.idle p e old (eq ▸ gone) k r mem
+
+end Written
+
+/-- The host port when the dispatcher makes this write. -/
+def writing (write : U64 → RustTime.image.PacketDescriptor → RustTime.image.PacketDescriptor)
+    (port : Port (Role Kept)) : Port (Role Kept) :=
+  { port with sends := fun k => match k with
+      | .host => fun seen a => seen.map (·.map fun s => (s.1, write a.key.time_ns s.2))
+      | .switch => port.sends .switch }
+
+theorem writing_none {port : Port (Role Kept)} (plain : port.sends .host = fun seen _ => seen) :
+    writing (fun _ d => d) port = port := by
+  obtain ⟨pick, path, start, hands, ahead, sends⟩ := port
+  simp only [writing, Port.mk.injEq, true_and]
+  funext k seen a
+  cases k with
+  | host => simp only at plain; simp [plain]
+  | switch => rfl
+
+/-- **Where a packet with a write in its header is.** A host is the first LP of the packets
+    that it sends, and each row belongs to a declared LP. So no other LP holds the packet. -/
+structure Lone (image : SimulationImage (family (Role Kept))) (course : Course) (sentBits : SentBits)
+    (reached : Reached Kept) : Prop where
+  first : ∀ {p t : Nat} {m : NodeDescriptor}, m ∈ image.nodes → m.kind = .host → Next course p m.id t →
+    (course p).head? = some m.id
+  filled : ∀ {x s}, reached x s → ∀ k, ((hostStorage sentBits).rows x k).length = (image.stateArena k).length
+
 /-! ## The arm -/
 
 /-- One successful emission stamps its proposal and adds it. -/
@@ -254,37 +350,44 @@ abbrev portOf (HPCC : Bool) (fix : Fixed Facts (Option Hops) (Option spray.Decod
     Port (Role Kept) := hostPort HPCC fix.carried (pathsOf fix.chosen) other
 
 /-- **The arm `host_tx_ready`** at every host port, with and without PFC,
-    credits and HPCC. Per-packet spraying may be on or off. -/
-theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {other : Port (Role Kept)}
+    credits and HPCC, with a write into the packet that leaves. -/
+theorem ready_writes {HPCC SPRAY : Bool}
+    {write : U64 → RustTime.image.PacketDescriptor → RustTime.image.PacketDescriptor} {A Y : Type} {d : Driver A Rust Y} {other : Port (Role Kept)}
     {net : RustTime.image.SimulationImage} {good : SwitchArm.Kept → Prop} {course : Course}
     {reached : Reached Kept} {fits : Facts → Prop}
     {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .HostTxReady (step HPCC SPRAY))
+    (writes : HeaderWrites write)
+    (lone : (∃ t d, write t d ≠ d) → Lone image course fix.sent reached)
+    (routes : ReadyRoutes d (step HPCC SPRAY) write)
     (wired : Wired image net (pathsOf fix.chosen) course (Known reached))
     (listed : Listed image fix.identity)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostTxReady
-      (Serves image (portOf HPCC fix other)) reached)
+      (Serves image (writing write (portOf HPCC fix other))) reached)
     (buf : TimerBuffer d (view (hostStorage fix.sent) image
       (Inv fix.sent image (hosts fix.sent) good course payloads reached)))
     (held : buf.held = (hostStorage fix.sent).timers)
     (rest' : buf.rest = Rest (hostStorage fix.sent) image
       (Inv fix.sent image (hosts fix.sent) good course payloads reached)) :
-    HandlesAt buf image (Serves image (portOf HPCC fix other)) fix.marks .HostTxReady := by
+    HandlesAt buf image (Serves image (writing write (portOf HPCC fix other))) fix.marks .HostTxReady := by
   intro x shown before n h a old children slot this sync wf live mem owner role call read ran
   subst this
   let via := pathsOf fix.chosen
   have call' : Call d image fix.marks (hostStorage fix.sent).timers x shown before n .HostTxReady a old
       children := ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
   have here' := sync.valid.2.2.2.2.2.2.2.2.2
-  obtain ⟨blank, empty, arm⟩ := routes ran
   obtain ⟨_, range, real, fine, sound, on, ticking, issued, lining, trace⟩ := sync.valid
   have shape : handler .HostTxReady = (.host, .txReady) := rfl
   rw [shape] at role
   have kindN : (descriptor n).kind = .host := (Prod.mk.inj role).1.symm
   have kindA : a.kind = .TxReady := by
     have := (Prod.mk.inj role).2; cases k : a.kind <;> simp [k, kind] at this ⊢
+  have isHost : n.kind = .Host := by
+    cases k : n.kind with
+    | Host => rfl
+    | Switch => simp only [descriptor, k] at kindN; cases kindN
+  obtain ⟨blank, x1, empty, arm, wrote⟩ := routes isHost kindA ran
   have slotted : slot.val = n.state_slot.val := by
     simp only [scalar.state_slot, lift, bind_ok] at call
     have eq := core.result.Result.Ok.inj (same call)
@@ -347,7 +450,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
     have next := onward.2.1
     rw [named, source, show n.id.val = id from owner'.trans owner.symm] at next
     exact next
-  obtain ⟨seq0, R, N, oldRow, first, F, T⟩ := took real.whole real.single real.store single (by
+  obtain ⟨seq0, R, N, oldRow, first, F1, T⟩ := took real.whole real.single real.store single (by
     intro R i payload e link via' t at3 waits stored named decoded path source n' declared aim r there holds
     have onward := (ahead at3 waits stored named decoded path source).2.after (distinct _)
     have member := wired.nodes n' (onNet ▸ declared)
@@ -384,6 +487,54 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
     have at3 : ((hostStorage fix.sent).rows x .host)[n.state_slot.val]? = some R := oldRow
     rw [List.getElem?_eq_getElem (range _ mem)] at at3
     rw [Option.some.inj at3]; exact first
+  have real1 := T.real F1 oldRow real
+  have W := wrote real1.store
+  have F := W.shifted F1
+  -- The packet that leaves waited here, and this LP is not the end of its course.
+  have went : ∀ {q : Nat}, leaver children = some q →
+      q ∈ (before.localState mid).serviceQueue ∧ ∃ t, Next course q id t := by
+    intro q is
+    cases T with
+    | idle _ _ _ _ none' => rw [none', leaver, empty] at is; cases is
+    | @serve i payload e link target arrival departure last via' _ pick at'' after stored named store table
+        source choice path arrives departs send handed records =>
+      let v : Service := ⟨a, link, payload, target, e.descriptor.size_bytes, seq0, 0, false⟩
+      obtain ⟨nxt, sent⟩ := service_sent (v := v) arrives departs send
+      obtain ⟨_, _, _, _, grown⟩ := sent_result sent
+      have grown : children.val = _ := grown
+      rw [leaver, grown, empty] at is
+      obtain rfl : payload.val = q := Option.some.inj is
+      rw [input]
+      exact ⟨List.mem_of_getElem? (show R.queue[i]? = _ from at''), _, (ahead oldRow at'' stored named choice path source).2⟩
+  have elsewhere : ∀ {q : Nat}, leaver children ≠ some q →
+      (hostStorage fix.sent).table shown q = (hostStorage fix.sent).table x q := by
+    intro q other
+    refine Eq.trans ?_ (T.table q)
+    change (packets shown q).map _ = (packets x1 q).map _
+    rw [W.elsewhere other]
+  have foreign : ∀ (k : NodeKind) (i : Nat) (r : Row (Role Kept k)), ((hostStorage fix.sent).rows x k)[i]? = some r →
+      ¬(k = mid.kind ∧ i = mid.stateSlot) → ∀ q ∈ r.wire,
+      (hostStorage fix.sent).table shown q = (hostStorage fix.sent).table x q := by
+    intro k i r at3 other q inside
+    by_cases here : leaver children = some q
+    swap; · exact elsewhere here
+    by_cases changes : ∃ t d, write t d ≠ d
+    · obtain ⟨waits, t, next'⟩ := went here
+      obtain ⟨fits', _⟩ := List.getElem?_eq_some_iff.mp at3
+      rw [(lone changes).filled trace k] at fits'
+      obtain ⟨m, declared', rfl, rfl, _⟩ := (owned.2 _ _).mp fits'
+      have copy : q ∈ (before.localState m).wireCopies := by rw [rowAt m declared' r at3]; exact inside
+      have back := (on.queued mid mem _ waits).1 m declared' (fun eq => other (by subst eq; exact ⟨rfl, rfl⟩)) copy
+      have head := (lone changes).first mem rfl next'
+      obtain ⟨rest'', eq⟩ := List.head?_eq_some_iff.mp head
+      have low := back.2.2
+      have zero : (course q).idxOf id = 0 := by rw [eq]; exact List.idxOf_cons_self
+      exact absurd low (by change ¬(course q).idxOf m.id < (course q).idxOf id; rw [zero]; exact Nat.not_lt_zero _)
+    · have same : ∀ t d, write t d = d := fun t d => by_contra fun ne => changes ⟨t, d, ne⟩
+      refine Eq.trans ?_ (T.table q)
+      change (packets shown q).map _ = (packets x1 q).map _
+      rw [W.table]
+      simp only [same, ite_self, Option.map_id']
   have rows' : (hostStorage fix.sent).rows shown .host =
       ((hostStorage fix.sent).rows x .host).set n.state_slot.val N := F.own
   have stateN : Wrote (hostStorage fix.sent) x shown mid N :=
@@ -393,9 +544,8 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
         cases k with
         | host => exact absurd rfl ne
         | switch => exact F.switches
-      others := fun k i r at' other => .of fun i' mem => T.table i' }
-  have tables : (hostStorage fix.sent).table shown = (hostStorage fix.sent).table x := funext T.table
-  have real' := T.real F oldRow real
+      others := fun k i r at' other => .of (foreign k i r at' other) }
+  have real' := W.real writes real1
   have issuedN : N.rest.payloads = R.rest.payloads := by
     cases T with
     | idle _ _ after => rw [after]
@@ -408,7 +558,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
   -- The part of the call that both cases share, once the body is known.
   have finish : ∀ {seq : U64} {rows : List Recorded}
       {r : TransitionResult (family (Role Kept)) mid.kind},
-      Serves image (portOf HPCC fix other) .HostTxReady mid a (fix.marks a) (before.localState mid)
+      Serves image (writing write (portOf HPCC fix other)) .HostTxReady mid a (fix.marks a) (before.localState mid)
         seq rows none r → seq.val = cursorAt (hostStorage fix.sent) image x id →
       children.val = rows.map Recorded.event →
       decode (R := Role Kept) (k := .host) ((hostStorage fix.sent).table shown) N = r.nextState →
@@ -422,7 +572,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
         m = mid ∧ (p ∈ r.nextState.wireCopies ∨ Arrives (project fix.marks a) ∧ a.payload.val = p) ∨
         ∃ c ∈ r.children, Arrives c ∧ c.payload = p ∧ c.target = m.id) →
       (∀ c ∈ r.children, Arrives c → SwitchArm.content shown c.payload ≠ none) →
-      ∃ seq rows req r, Shown buf image (Serves image (portOf HPCC fix other)) fix.marks before x shown
+      ∃ seq rows req r, Shown buf image (Serves image (writing write (portOf HPCC fix other))) fix.marks before x shown
         mid .HostTxReady a children seq rows req r := by
     intro seq rows r body started batch written advanced forwards marked records alive
     refine ⟨seq, rows, none, r, ⟨body, started, batch, marked, ?_, ?_, ?_, ?_, nofun⟩⟩
@@ -453,10 +603,20 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
       refine ⟨stateN.range range, real', ?_, ?_, on', ?_, issued', lining.step trivial,
         next body (started.trans (congrFun sync.cursor id)) batch marked
           ((congrArg (fun t => t.val) F.timers).trans sync.valid.1)
-          (stores (run.still trace) F.net quiet (.of F.net F.choices) real'.store T.same grows
+          (stores (run.still trace) F.net quiet (.of F.net F.choices) real'.store
+            (fun p e' now => by
+              obtain ⟨e1, mid1, _, one⟩ := W.same writes p e' now
+              obtain ⟨e0, old, two⟩ := T.same p e1 mid1
+              exact ⟨e0, old, one.id.trans two.id, one.size.trans two.size, one.flow.trans two.flow,
+                one.kind.trans two.kind, one.edge.trans two.edge⟩) grows
             (fun p waits => body.old p (.inl (List.mem_append_left _ waits))) records
-            (fun p => .inl (congrFun T.content p)) alive (fun c inside timer => body.untimed c inside timer.1)
-            fun c inside kind => body.old _ (.inr ⟨c, inside, .inl kind, rfl⟩)) moves⟩
+            (fun p => by
+              by_cases here : leaver children = some p
+              · exact .inr (.inl (went here).1)
+              · refine .inl (Eq.trans ?_ (congrFun T.content p))
+                unfold SwitchArm.content
+                rw [W.elsewhere here]) alive (fun c inside timer => body.untimed c inside timer.1)
+             fun c inside kind => body.old _ (.inr ⟨c, inside, .inl kind, rfl⟩)) moves⟩
       · intro r inside; exact fine r (F.switches ▸ inside)
       · exact sound.step wf.1 ids mem live.1 owner wire.wire keeps
       · exact ticking.step wf.1 mem live.1 (least_first live) ⟨trivial, trivial, body.later⟩
@@ -464,18 +624,20 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
   | idle _ pick after same none' records =>
     refine finish (seq := seq0) (rows := []) (r := (idleFrame image mid p R.queue bits a).result)
       ⟨p, R.queue, bits, mem, owner, kindA, rfl, phase, silent, inputEq, unique, localMarks, rfl, ?_⟩
-      start ?_ ?_ ?_ ?_ (by simp) (fun _ _ _ => .inl (by rw [records]))
+      start ?_ ?_ ?_ ?_ (by simp) (fun _ _ _ => .inl (by rw [W.held, records]))
       fun c inside => absurd inside List.not_mem_nil
-    · rw [show (portOf HPCC fix other).pick mid.kind p.rest a R.queue p.waiting = none by
+    · rw [show (writing write (portOf HPCC fix other)).pick mid.kind p.rest a R.queue p.waiting = none by
         change serves HPCC R.rest.net R.rest.state.pfc _ = none
         rw [opened, ← onNet]; exact pick]
       exact ⟨rfl, rfl⟩
     · rw [none', empty]; rfl
-    · rw [tables, after]
+    · have tables : (hostStorage fix.sent).table shown = (hostStorage fix.sent).table x :=
+        funext fun q => elsewhere (by rw [none', leaver, empty]; simp)
+      rw [tables, after]
       simp only [decode, idleFrame, spent, p, bits, busyR, Option.toList_none]
     · rw [after, first]; rfl
     · intro i v _ _ _ _ none''
-      simp [idleFrame, servicePair] at none''
+      simp [idleFrame] at none''
   | @serve i payload e link target arrival departure last via' _ pick at'' after stored named store table
       source choice path arrives departs send handed records =>
     let v : Service := ⟨a, link, payload, target, e.descriptor.size_bytes, seq0, 0, bits.contains payload.val⟩
@@ -507,7 +669,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
       change (R.queue.map fun i => ((hostStorage fix.sent).table x i).map Resident.seen)[i]? = _
       rw [List.getElem?_map, atR]; simp [entry]
     -- The record that feedback hands to the next LP is the run's.
-    have hands' : (portOf HPCC fix other).hands .host p.rest p.waiting i v := by
+    have hands' : (writing write (portOf HPCC fix other)).hands .host p.rest p.waiting i v := by
       intro on q is feedback
       rw [waitI, Option.join_some] at is
       obtain rfl := Option.some.inj is
@@ -517,11 +679,35 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
       have aimed : (descriptor n').id = target.val := congrArg UScalar.val aim
       change fix.carried payload.val target.val = R.rest.records payload.val
       rw [mine, ← aimed]
-      exact arrival'.trans theirs
+      exact arrival'.trans ((congrFun (congrFun W.held _) _).trans theirs)
+    have leaves' : leaver children = some payload.val := by
+      have grown : children.val = _ := grown
+      rw [leaver, grown, empty]; rfl
+    -- The packet in service has the write, and it keeps its bit.
+    have stored1 : packets shown payload.val = some { e with
+        resident := { e.resident with transmitters := e.resident.transmitters + 1 }
+        descriptor := write a.key.time_ns e.descriptor } := by
+      rw [W.table, table]
+      change Option.map _ (if payload.val = payload.val then _ else _) = _
+      rw [ite_eq_left rfl, Option.map_some, ite_eq_left leaves']
+    have entry1 : (hostStorage fix.sent).table shown payload.val =
+        some { resident e with packet := write a.key.time_ns (resident e).packet } := by
+      change (packets shown payload.val).map resident = _
+      rw [stored1, Option.map_some]
+      exact congrArg some (congrArg₂ (fun bit packet => (⟨bit, e.sourceTime, packet⟩ : Model.Resident))
+        (writes.bit _ _) (writes.plain _ _ false).symm)
+    have leftover : ∀ q ∈ R.queue.eraseIdx i, (hostStorage fix.sent).table shown q = (hostStorage fix.sent).table x q := by
+      intro q inside
+      refine elsewhere fun is => ?_
+      obtain rfl := Option.some.inj (leaves'.symm.trans is)
+      obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp atR
+      rw [← List.Nodup.erase_getElem unique i fits, eq] at inside
+      exact ((List.Nodup.mem_erase_iff unique).mp inside).1 rfl
     -- The run fixes the bit that the packet keeps until it completes.
     have bitS : ((hostStorage fix.sent).table shown payload.val).any Resident.marked =
         bits.contains payload.val := by
-      rw [tables]
+      rw [show ((hostStorage fix.sent).table shown payload.val).any Resident.marked =
+        ((hostStorage fix.sent).table x payload.val).any Resident.marked by rw [entry1, entry]; rfl]
       have old' : bits = R.queue.filter fun i => ((hostStorage fix.sent).table x i).any Resident.marked := by
         simp only [bits, decode, busyR, Option.toList_none, List.filter_nil, List.append_nil]
       rw [old', Bool.eq_iff_iff, List.contains_iff_mem, List.mem_filter]
@@ -554,7 +740,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
       refine at''.trans ?_
       simp only [servicePair, List.mem_cons, List.not_mem_nil, or_false] at inside
       rcases inside with rfl | rfl <;> exact markS
-    have leaves : Leaves (k := mid.kind) image (portOf HPCC fix other) a seq0 p R.queue bits i v
+    have leaves : Leaves (k := mid.kind) image (writing write (portOf HPCC fix other)) a seq0 p R.queue bits i v
         departure arrival nxt none :=
       { parent := rfl, hop := rfl, at' := atR
         packet := ⟨e.sourceTime, { e.descriptor with ecn_marked := false }, waitI, rfl, by
@@ -563,39 +749,46 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
         marked := rfl, sent := ⟨_, _, _, .nil _ _, wireless ▸ sent⟩, routed := routed, handed := hands' }
     refine finish (seq := seq0) (rows := servicePair v departure arrival nxt)
       (r := (serveFrame image mid p
-        (started p ((portOf HPCC fix other).start .host p.rest p.waiting i a) i seq0.val) R.queue bits i v
+        { started p ((writing write (portOf HPCC fix other)).start .host p.rest p.waiting i a) i seq0.val with
+          serving := (writing write (portOf HPCC fix other)).sends .host p.waiting[i]?.toList a } R.queue bits i v
         departure arrival nxt).result)
       ⟨p, R.queue, bits, mem, owner, kindA, rfl, phase, silent, inputEq, unique, localMarks, rfl, ?_⟩
       start ?_ ?_ ?_ ?_ marked' ?_ ?_
-    · rw [show (portOf HPCC fix other).pick mid.kind p.rest a R.queue p.waiting = some i by
+    · rw [show (writing write (portOf HPCC fix other)).pick mid.kind p.rest a R.queue p.waiting = some i by
         change serves HPCC R.rest.net R.rest.state.pfc _ = some i
         rw [opened, ← onNet]; exact pick]
       exact ⟨v, departure, arrival, nxt, leaves,
         fun _ mem => (nomatch (show _ ∈ (none : Option Recorded) from mem)), rfl, rfl⟩
     · rw [grown, empty]; rfl
-    · rw [tables, after]
+    · rw [after]
       have old' : bits = R.queue.filter fun i => ((hostStorage fix.sent).table x i).any Resident.marked := by
         simp only [bits, decode, busyR, Option.toList_none, List.filter_nil, List.append_nil]
       have marksN : ((R.queue.eraseIdx i).filter
-          fun i => ((hostStorage fix.sent).table x i).any Resident.marked) ++
+          fun i => ((hostStorage fix.sent).table shown i).any Resident.marked) ++
             [payload.val].filter (fun _ => fix.sent .host n.state_slot.val payload.val) = remark bits payload.val := by
-        rw [sentS, old', ← remarked atR unique, List.filter_append]
+        rw [List.filter_congr fun q inside => by rw [leftover q inside], sentS, old', ← remarked atR unique,
+          List.filter_append]
         congr 1
-        rw [← old', ← bitS, tables]
+        rw [← old', ← bitS, entry1]
+        simp only [List.filter_cons, List.filter_nil, entry]
         rfl
-      have servingN : ([payload.val].map fun i => ((hostStorage fix.sent).table x i).map Resident.seen) =
-          p.waiting[i]?.toList := by rw [waitI]; simp [entry]
-      have waitingN : ((R.queue.eraseIdx i).map fun i => ((hostStorage fix.sent).table x i).map Resident.seen) =
-          p.waiting.eraseIdx i := by rw [← List.eraseIdx_map]; rfl
-      have restN : (portOf HPCC fix other).start .host p.rest p.waiting i a =
+      have servingN : ([payload.val].map fun i => ((hostStorage fix.sent).table shown i).map Resident.seen) =
+          (writing write (portOf HPCC fix other)).sends .host p.waiting[i]?.toList a := by
+        rw [waitI]
+        simp only [List.map_cons, List.map_nil, entry1]
+        rfl
+      have waitingN : ((R.queue.eraseIdx i).map fun i => ((hostStorage fix.sent).table shown i).map Resident.seen) =
+          p.waiting.eraseIdx i := by
+        rw [List.map_congr_left fun q inside => by rw [leftover q inside], ← List.eraseIdx_map]; rfl
+      have restN : (writing write (portOf HPCC fix other)).start .host p.rest p.waiting i a =
           spend HPCC R.rest (some (resident e).seen) := by
         change spend HPCC R.rest p.waiting[i]?.join = _
         rw [waitI, Option.join_some]
       simp only [decode, Option.toList_some, marksN, servingN, waitingN, count]
-      have both : started p ((portOf HPCC fix other).start .host p.rest p.waiting i a) i seq0.val =
+      have both : started p ((writing write (portOf HPCC fix other)).start .host p.rest p.waiting i a) i seq0.val =
           started p (spend HPCC R.rest (some (resident e).seen)) i seq0.val := by rw [restN]
-      exact congrArg (fun q => (⟨q, R.queue.eraseIdx i, [payload.val], remark bits payload.val⟩ :
-        RoleState (family (Role Kept)) .host)) both.symm
+      exact congrArg (fun q => (⟨{ q with serving := (writing write (portOf HPCC fix other)).sends .host p.waiting[i]?.toList a },
+        R.queue.eraseIdx i, [payload.val], remark bits payload.val⟩ : RoleState (family (Role Kept)) .host)) both.symm
     · rw [after]; exact count
     · intro _ v' _ _ _ found same'
       have eq : v'.payload = v.payload ∧ v'.target = v.target := by
@@ -608,6 +801,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
       rw [eq.1, eq.2]
       exact forwards
     · intro m declared p
+      rw [W.held]
       refine (records m p).imp_right ?_
       rintro ⟨rfl, ours | ⟨n', declared', aim, there⟩⟩
       · exact .inl ⟨sole owned declared mem ours, .inl (List.mem_append_right _ (List.mem_singleton_self _))⟩
@@ -619,7 +813,41 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
         have inside : c ∈ (servicePair v departure arrival nxt).map Recorded.wire := inside
         simp only [servicePair, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at inside
         rcases inside with rfl | rfl <;> rfl
-      rw [eq, content_kept stored table]
-      exact content_waits real (k := .host) (R := R) (List.mem_of_getElem? oldRow) (List.mem_of_getElem? atR) stored
+      have shows := content_waits real (k := .host) (R := R) (List.mem_of_getElem? oldRow) (List.mem_of_getElem? atR) stored
+      rw [eq]
+      unfold SwitchArm.content at shows ⊢
+      rw [stored1]
+      rw [stored] at shows
+      revert shows
+      cases terminal : e.resident.terminal <;> simp [terminal]
+
+/-- **The arm `host_tx_ready`** at every host port, with and without PFC,
+    credits and HPCC. Per-packet spraying may be on or off. -/
+theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {other : Port (Role Kept)}
+    {net : RustTime.image.SimulationImage} {good : SwitchArm.Kept → Prop} {course : Course}
+    {reached : Reached Kept} {fits : Facts → Prop}
+    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
+    (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
+    (distinct : ∀ p, (course p).Nodup)
+    (routes : Routes d .HostTxReady (step HPCC SPRAY))
+    (wired : Wired image net (pathsOf fix.chosen) course (Known reached))
+    (listed : Listed image fix.identity)
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostTxReady
+      (Serves image (portOf HPCC fix other)) reached)
+    (buf : TimerBuffer d (view (hostStorage fix.sent) image
+      (Inv fix.sent image (hosts fix.sent) good course payloads reached)))
+    (held : buf.held = (hostStorage fix.sent).timers)
+    (rest' : buf.rest = Rest (hostStorage fix.sent) image
+      (Inv fix.sent image (hosts fix.sent) good course payloads reached)) :
+    HandlesAt buf image (Serves image (portOf HPCC fix other)) fix.marks .HostTxReady := by
+  have port : writing (fun _ d => d) (portOf HPCC fix other) = portOf HPCC fix other := writing_none rfl
+  rw [← port] at run ⊢
+  have clears : ReadyRoutes d (step HPCC SPRAY) fun _ d => d := by
+    intro x n a old y out _ _ ran
+    obtain ⟨blank, empty, ran⟩ := routes ran
+    exact ⟨blank, _, empty, ran, fun store => ⟨⟨_, _, rfl⟩, store, by funext q; simp⟩⟩
+  intro x shown before n h a old children slot
+  exact ready_writes owned ids distinct ⟨fun _ _ => .refl _, fun _ _ => rfl, fun _ _ _ => rfl⟩
+    (fun ⟨_, _, ne⟩ => absurd rfl ne) clears wired listed run buf held rest'
 
 end DispatchProof.HostArm
