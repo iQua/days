@@ -139,15 +139,6 @@ theorem roce_data_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDesc
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     exact ⟨⟨flow, at_end look ends⟩, run⟩
 
-/-- **The answer is recorded as injected at this host.** Without an answer nothing is. -/
-theorem AnswerSent.wrote {S : Bool} {w y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank mid : Children}
-    {out : Option (image.PacketDescriptor × Bool)} (sent : AnswerSent S w y node a blank mid out) (whole : w.local_node = none)
-    (store : StoreProof.StoreInv StoreProof.payloadOf w.packets) :
-    Completion.Wrote ((out.map (·.1)).toList.map .sourced) w y := by
-  cases out with
-  | none => obtain ⟨rfl, -⟩ := sent; exact .refl _
-  | some r => obtain ⟨_, sent⟩ := sent; exact HostReply.replied_wrote whole store sent
-
 /-- **What the receiver leaves.** The packet ended in `w`. -/
 theorem roce_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor}
     {header : image.RoceDataHeader} {blank children : Children} (whole : x.local_node = none)
@@ -436,7 +427,7 @@ theorem roce_data
     (fun t => (sized t).2) run given
     buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T sent act empty other target here named ?_ ?_
     ⟨rfl, rfl, rfl, rfl⟩ hears rfl ?_
-    (logged := by exact fun _ => ⟨e, stored, booked.trans (sent.wrote (T.whole.trans real.whole) T.store)⟩)
+    (logged := by exact fun _ => ⟨e, stored, booked⟩)
   · cases answer with
     | none => obtain rfl : out = none := carries; exact shape
     | some answer =>
