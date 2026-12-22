@@ -327,6 +327,8 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
         obtain ⟨d, inside, rfl⟩ := ids p mem
         obtain ⟨flow, ⟨header, kind⟩, plain⟩ := fromFlow d inside
         exact ⟨d, _, (congrFun table' _).trans (TcpSend.Enter.here inside distinct), flow, by rw [kind]; rfl, plain⟩
+      fresh := fun d inside => congrArg (Option.map _) ((congrFun table' _).trans (TcpSend.Enter.here inside distinct))
+      later := fun _ mem => absurd mem List.not_mem_nil
       kept := fun p old => by
         refine ((congrFun table' p).trans (TcpSend.Enter.other fun mem => old ?_)).trans (congrFun entries' p)
         simpa [Born.ids] using mem
