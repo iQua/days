@@ -285,6 +285,7 @@ results = [
   "DispatchProof.Route.distinct",
   "DispatchProof.Route.course_distinct",
   "DispatchProof.SprayRoute.decoded_distinct",
+  "DispatchProof.made",
   "DispatchProof.Issued.unused",
   "DispatchProof.Issued.step",
   "DispatchProof.Model.Completes.keeps",

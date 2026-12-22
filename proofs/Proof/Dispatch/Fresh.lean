@@ -1,4 +1,5 @@
 import Proof.Dispatch.Course
+import Proof.Time.Key
 
 /-! # A new packet's id is not in use
 
@@ -20,6 +21,19 @@ abbrev Counter (S : StateFamily) := ∀ {k : NodeKind}, RoleState S k → Nat
 
 /-- The id that a node makes from a sequence. -/
 def idOf (nodes node sequence : Nat) : Nat := sequence * nodes + node
+
+/-- The shipped `PayloadId::from_node_sequence` returns `idOf`. -/
+theorem made {node nodes sequence id : Aeneas.Std.U64}
+    (run : RustTime.event.PayloadId.from_node_sequence node nodes sequence = .ok (some id)) :
+    id.val = idOf nodes.val node.val sequence.val := by
+  have spec := EventProof.from_node_sequence_refines node nodes sequence
+  rw [run] at spec
+  dsimp only at spec
+  split at spec
+  · obtain ⟨p, eq, value⟩ := spec
+    cases Option.some.inj (Aeneas.Std.Result.ok.injEq.mp eq)
+    rw [value, idOf, Nat.mul_comm, Nat.add_comm]
+  · simp at spec
 
 /-- The id was made by its node, before that node's counter. -/
 def Below (image : SimulationImage S) (next : Counter S) (s : MachineState S) (p : Nat) : Prop :=
