@@ -390,3 +390,15 @@ mutate spray-arrival executor/src/scalar/host.rs Arrival.constant_stored \
   '        let next = self.constant_departure(node, parent, packet, position, children)?;
         if SPRAY {
             self.spray_commit_injection(packet.flow, crate::PayloadId(0), parent.key.time_ns)?;' ''
+# An HPCC pair that waits for a paused link is blocked, not finished.
+mutate hpcc-gate-status executor/src/scalar/hpcc.rs HpccTick.hpcc_gate_keeps \
+  '    settle_sender(generator, sender, GeneratorStatus::Blocked);
+    generator.kind = FlowGeneratorKind::Hpcc(*sender);
+    Ok(true)' \
+  '    settle_sender(generator, sender, GeneratorStatus::Finished);
+    generator.kind = FlowGeneratorKind::Hpcc(*sender);
+    Ok(true)' 'Tactic `assumption` failed'
+# An HPCC token runs the HPCC step.
+mutate hpcc-token-step executor/src/scalar/host.rs Paces.paced \
+  'self.host_pair_timer::<{ pair::HPCC }, true, false>(node, parent, packet, children)' \
+  'self.host_pair_timer::<{ pair::GO_BACK_N }, true, false>(node, parent, packet, children)' 'Type mismatch'

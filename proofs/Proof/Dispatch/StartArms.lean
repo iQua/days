@@ -1,3 +1,4 @@
+import Proof.Dispatch.Flat
 import Proof.Dispatch.Open
 import Proof.Dispatch.Restart
 import Proof.Dispatch.Setup
@@ -9,7 +10,7 @@ import Proof.Dispatch.Walks
 the part of it that is a fact about the image: the channels cover each packet
 (`Launch.covered`), no data packet of a TCP flow is empty (`Passed.nonempty`), each TCP
 sender runs the congestion control of its flow (`Bound.controlled`), and the run starts with
-the timer token of each queue pair (`Launch.tokens`). -/
+the timer token of each queue pair (`Launch.loaded`). -/
 
 namespace DispatchProof.Start
 
@@ -89,7 +90,7 @@ theorem Launch.declared : ∀ n ∈ l.setting.net.nodes.val, descriptor n ∈ l.
   fun _ mem => List.mem_map_of_mem mem
 
 /-- **The link out of each switch port starts at the LP of the port**, for `Receiving.rooted`. -/
-theorem Launch.rooted {claimed : List (Nat × Nat × Nat)} (linking : Linking l.im claimed) :
+theorem Launch.rooted {HPCC : Bool} {claimed : List (Nat × Nat × Nat)} (linking : Linking HPCC l.im claimed) :
     SwitchArrive.Rooted l.setting.image l.im := by
   intro id slot s mem found q inside _
   obtain ⟨n, own, is⟩ := List.mem_map.mp (show _ ∈ l.im.nodes.val.map descriptor from mem)
@@ -105,11 +106,15 @@ theorem Launch.rooted {claimed : List (Nat × Nat × Nat)} (linking : Linking l.
 theorem frame_fits (im : Image) (flow : event.FlowId) (h : DaysExecutor.PfcHeader) : Edges.Fits im ⟨64#u64, flow, .pfc h, none⟩ :=
   ⟨fun _ is => by simp at is, trivial⟩
 
-/-- **The run starts with the token of each queue pair**, for `Setting.Tokens`. -/
-theorem Launch.tokens {mode : scalar.ObservationMode} (start : Starts l.im mode l.x) (fits : l.fits = Edges.Fits l.im)
-    (plain : ∀ d ∈ l.im.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.kind = .RocePacingTimer) (p : Nat)
-    (token : (l.setting.image.packetIdentity p).kind = .rocePacingTimer) :
-    ∃ u, l.setting.values.loaded p = some u ∧ u.2.kind = .RocePacingTimer :=
-  start.tokens (fun t made is => by have := (show Edges.Fits l.im t from fits ▸ made).2; simp only [is] at this) plain p token
+/-- No arm makes a timer token. -/
+theorem Launch.unmade (fits : l.fits = Edges.Fits l.im) (t : SwitchArm.Facts) (made : l.fits t) : t.kind ≠ .rocePacingTimer := fun is => by
+  have := (show Edges.Fits l.im t from fits ▸ made).2; simp only [is] at this
+
+/-- **The run starts with the token of each queue pair**, one of RoCE or HPCC, for `Loaded`. `plain` says that
+    only an image of a run with HPCC has tokens of HPCC, and no image has those of Swift. -/
+theorem Launch.loaded {mode : scalar.ObservationMode} (start : Starts l.im mode l.x) (fits : l.fits = Edges.Fits l.im)
+    (plain : ∀ d ∈ l.im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token l.HPCC d.kind) :
+    Assembly.Loaded l.setting :=
+  fun p token => start.tokens (Token := HostArm.Token l.HPCC) (Launch.unmade fits) plain p token
 
 end DispatchProof.Start
