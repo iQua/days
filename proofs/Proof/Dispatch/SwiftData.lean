@@ -304,7 +304,7 @@ theorem swift_queued {w u v y : Rust} {node : image.NodeDescriptor} {a : Raw} {r
   rw [eq] at log
   obtain ⟨summary, observed, departures, mechanism, rfl⟩ := SourceTick.recorded log
   exact ⟨s, { s with queue := q }, ⟨host, state, slots, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, absent, inv', stock, order,
-    (KeepsPaths.of rfl rfl : KeepsPaths w { w with packets := ps }).around rfl rfl rfl rfl rfl, rfl⟩, rfl⟩
+    ((KeepsPaths.of rfl rfl : KeepsPaths w { w with packets := ps }).weaken fun _ => False.elim).around rfl rfl rfl rfl rfl, rfl⟩, rfl⟩
 
 /-- The wake after the answer. -/
 theorem swift_woken {w v y : Rust} {node : image.NodeDescriptor} {a : Raw} {reply : image.PacketDescriptor}

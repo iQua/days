@@ -528,7 +528,7 @@ private theorem half_shown (owned : ExactStateOwnership image) (ids : UniqueNode
     (ops := restartOps a.target a.key.time_ns ready timers) (rows := rows) (req := none) (timer := none)
     owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran
     (s := s) (s' := s') ⟨H.host, H.hosts, H.slots, H.switches, H.whole.trans real.whole, H.net, H.ledger, H.flag, H.store,
-      ⟨_, H.ends, by simp, rfl⟩, by rw [H.row]; rfl, .of H.net H.spray, by rw [H.row], by rw [H.row], by rw [H.row], count⟩
+      ⟨_, H.ends, by simp, rfl⟩, by rw [H.row]; rfl, (KeepsPaths.of H.net H.spray).weaken fun _ => False.elim, by rw [H.row], by rw [H.row], by rw [H.row], count⟩
     empty H.batch H.wires ?_
     (H.restarts.renewed (by rw [H.row]) (by rw [H.row]; rfl) (by rw [H.row])) trivial (by rw [H.timers']; simp)
     (fun silent _ => data_effect other silent) (by simp) (by simp) (by simp)

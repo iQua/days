@@ -720,7 +720,7 @@ theorem swift_feedback_arrival {image : SimulationImage (family (Role Kept))} {A
     (timer := out.timers.superseded_rto_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩)
     owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran (s := s) (s' := s')
     ⟨F.host, F.hosts, F.slots, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
-      ⟨_, named ▸ F.ends, by simp, rfl⟩, by rw [F.row]; rfl, F.paths, by rw [F.row], by rw [F.row], by rw [F.row],
+      ⟨_, named ▸ F.ends, by simp, rfl⟩, by rw [F.row]; rfl, F.paths.weaken fun _ => False.elim, by rw [F.row], by rw [F.row], by rw [F.row],
       count⟩ rfl batch wires ?_
     (renewed_one F.generator (by rw [F.row]) (by rw [F.row]) P.fixed P.over (fun _ => P.counted) (by rw [F.row]; rfl)
       (fun _ kind => nomatch P.before.symm.trans kind) (by rw [F.row]) (indexed := .still (by rw [F.row]; rfl) rfl)) ?_
