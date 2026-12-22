@@ -97,12 +97,12 @@ theorem Took.names {sentBits : SentBits} {policy policy' : Policy}
     Took sentBits HPCC SPRAY policy' x y node parent before out slot R N := by
   have counts : (counting HPCC policy).start = (counting HPCC policy').start := by simp only [counting, start]
   cases T with
-  | idle moved free nothing after packets none records =>
-    exact .idle moved free (pick ▸ nothing) after packets none records
+  | idle moved free nothing after packets none records silent =>
+    exact .idle moved free (pick ▸ nothing) after packets none records silent
   | serve moved free picks at' fits after stored named store frame novel table source choice path arrives departs
-      started prior send records handed =>
+      started prior send records handed silent =>
     exact .serve moved free (pick ▸ picks) at' fits (counts ▸ after) stored named store (sends ▸ frame) novel table
-      source choice path arrives departs started prior send records handed
+      source choice path arrives departs started prior send records handed silent
 
 theorem disciplined_starts (via : Paths) : Starts (disciplined via) (Ported HPCC image net) where
   keeps := (ported_starts via).keeps

@@ -163,7 +163,7 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
     rw [← home]
     refine ⟨_, _, .idle (moved_of at' written (fun _ _ => rfl) (fun _ _ => rfl) (by rw [one]; rfl)
       real.single rfl rfl rfl rfl (.of rfl rfl) ⟨rfl, rfl, rfl⟩) (by simp [row, lone, free]) nothing ?_ rfl quiet
-      fun m p => HostArm.held_switch at' written rfl fun _ _ => by rw [one, lone]; rfl⟩
+      (fun m p => HostArm.held_switch at' written rfl fun _ _ => by rw [one, lone]; rfl) rfl⟩
     rw [shape]
     simp [row, lone, one, erase]
   unfold scalar.switch.TransitionState.switch_credit_tx_ready at run
@@ -437,7 +437,7 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
       obtain ⟨record, _, run⟩ := bound run
       obtain ⟨_, _, run⟩ := bound run
       obtain ⟨⟨r, x2⟩, note, run⟩ := bound run
-      obtain ⟨summary, observations, departures, mechanism, rfl⟩ := observed note
+      obtain ⟨mechanism, rfl⟩ := observed note
       replace run := passed run
       rcases run with ⟨_, rfl, run⟩ | ⟨_, rfl, run⟩
       swap

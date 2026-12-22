@@ -55,6 +55,10 @@ theorem Took.free (T : Took sentBits HPCC SPRAY policy x y node parent before ou
   | idle _ free => exact free
   | serve _ free => exact free
 
+/-- The start of a service records nothing. -/
+theorem Took.silent (T : Took sentBits HPCC SPRAY policy x y node parent before out slot R N) : ledger y = ledger x := by
+  cases T <;> assumption
+
 /-- A switch row is decoded from the state of its slot. -/
 theorem row_of (at' : ((hostStorage sentBits).rows x .switch)[slot]? = some R) :
     ∃ s, R = row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s := by
@@ -598,7 +602,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       ∃ seq rows req r, Shown buf image (Serves image (portOf HPCC fix policy other)) fix.marks before x shown mid
         .SwitchTxReady a children seq rows req r := by
     intro seq rows r body started batch marked written advanced good' clock' behind' lined' forwards joins joins' alive recorded
-    refine ⟨seq, rows, none, r, ⟨body, started, batch, marked, ?_, ?_, ?_, ?_, nofun⟩⟩
+    refine ⟨seq, rows, none, r, ⟨body, started, batch, marked, ?_, ?_, ?_, ?_, fun _ => sees_silent wf T.silent body.silent⟩⟩
     · rw [held]
       change shown.superseded_timers.val = x.superseded_timers.val ++ []
       rw [M.timers, List.append_nil]

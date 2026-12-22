@@ -57,14 +57,14 @@ theorem leads_bind {α β : Type} {m : Result α} {f : α → Result β} {P : β
 
 /-! ## Records -/
 
-/-- The row of a service changes only the observations. -/
+/-- The row of a service changes only the rows of the mechanisms. -/
 theorem noted (x : Rust) (node : image.NodeDescriptor) (slot : Usize) (key : event.EventKey)
     (packet : image.PacketDescriptor) :
     Leads (scalar.TransitionState.observe_service_start x node slot key packet)
-      fun out => Recorded x out.2 := by
+      fun out => Rowed x out.2 := by
   unfold scalar.TransitionState.observe_service_start
   repeat' first
-    | exact leads_ok ⟨_, _, _, _, rfl⟩
+    | exact leads_ok ⟨_, rfl⟩
     | refine leads_bind fun _ => ?_
     | split
 
@@ -74,10 +74,10 @@ theorem observed {x y : Rust} {node : image.NodeDescriptor} {parent : event.Even
     {row : Option mechanism_trace.MechanismTransitionRecord}
     {status : core.result.Result Unit scalar.ExecutionError}
     (run : scalar.switch.TransitionState.observe_service x node parent slot packet threshold row =
-      ok (status, y)) : Recorded x y := by
+      ok (status, y)) : Rowed x y := by
   unfold scalar.switch.TransitionState.observe_service at run
   obtain ⟨⟨full, z⟩, record, run⟩ := bound run
-  have first : Recorded x z := by
+  have first : Rowed x z := by
     unfold scalar.pfc.egress.record at record
     obtain ⟨m, _, record⟩ := bound record
     cases m with
@@ -93,18 +93,18 @@ theorem observed {x y : Rust} {node : image.NodeDescriptor} {parent : event.Even
       obtain ⟨_, _, push⟩ := bound push
       cases same push
       cases same record
-      exact ⟨_, _, _, _, rfl⟩
+      exact ⟨_, rfl⟩
   refine first.trans ?_
   change (if full = true then _ else _) = _ at run
   split at run
   · obtain ⟨w, push, run⟩ := bound run
-    have second : Recorded z w := by
+    have second : Rowed z w := by
       split at push
       · cases same push; exact .refl _
-      · obtain ⟨_, _, push⟩ := bound push; cases same push; exact ⟨_, _, _, _, rfl⟩
+      · obtain ⟨_, _, push⟩ := bound push; cases same push; exact ⟨_, rfl⟩
     refine second.trans ?_
     obtain ⟨⟨r, v⟩, start, run⟩ := bound run
-    have third : Recorded w v := noted _ _ _ _ _ _ start
+    have third : Rowed w v := noted _ _ _ _ _ _ start
     obtain ⟨cf, _, run⟩ := bound run
     cases cf with
     | Continue _ => cases same run; exact third
