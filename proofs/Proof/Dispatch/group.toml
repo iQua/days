@@ -55,6 +55,7 @@ imports = [
   "Proof.Dispatch.DcqcnData",
   "Proof.Dispatch.RoceData",
   "Proof.Dispatch.TcpPlan",
+  "Proof.Dispatch.Unreleased",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -563,4 +564,9 @@ results = [
   "DispatchProof.TcpTimeout.Resends.unique",
   "DispatchProof.TcpTimeout.Due.resends",
   "DispatchProof.TcpTimeout.Repeats.rest",
+  "DispatchProof.HostArm.Unreleased.kept",
+  "DispatchProof.HostArm.Unreleased.set",
+  "DispatchProof.HostArm.Unreleased.set_tcp",
+  "DispatchProof.HostArm.Unreleased.released",
+  "DispatchProof.HostArm.Unreleased.unarmed",
 ]
