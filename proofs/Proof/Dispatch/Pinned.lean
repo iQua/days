@@ -96,6 +96,30 @@ theorem Execution.decisions_pinned (policy : CompleteActualServiceStartDisciplin
   have tr := ((run ex.protocol.laws ex.start ex.loop).1.2.2.1 f mem).2.2.2.1
   exact ((decisionPointScope_proved image (graph body)).1 policy).2.2 _ _ _ _ (pinned_graph tr)
 
+include ex in
+/-- F4 for a pinned run, from what each call decides. -/
+theorem Execution.decisions_of (decided : ∀ {h n a mark input seq rows req r},
+      body h n a mark input seq rows req r → Decided image n (wire a mark) input r) :
+    ∀ f ∈ frames, ∀ packet, SelectionIntroduced f.input f.result.nextState packet →
+      f.parent.kind = .txReady ∧ f.result.decisions.map ServiceDecision.packet = [packet] ∧
+      ServiceDecisionChildrenMatch image f.result :=
+  have ⟨once, complete, carried⟩ := graph_decided (body := pinned body cursor) fun call => decided call.1
+  service_of ex.protocol.laws ex.start ex.loop once complete carried
+
+include ex in
+/-- F1 for a pinned run, from the effects of each call in some machine. -/
+theorem Execution.bound_pinned (machine : MachineState S)
+    (effects : ∀ {h n a mark input seq rows req r}, body h n a mark input seq rows req r →
+      Effects image machine ⟨n, wire a mark, input, r⟩)
+    (drain : SequentialRoundDrain image (graph (pinned body cursor)) (constantGlobalBounds image after)
+      (barrier after) drained finish) :
+    ConstantGlobalBoundsValid image (graph (pinned body cursor)) after ∧
+    (∀ target e, UnseenRemoteAt (graph (pinned body cursor)) after.pending target e →
+      constantGlobalBounds image after target ≤ e.key.timeNs) ∧
+    ∀ env ∈ flattenedOutboxes image finish,
+      ¬ belowBound (constantGlobalBounds image after) env.event :=
+  ex.bound_of (graph_certified machine fun call => effects call.1) drain
+
 /-- F1 and F5 consume `AcceptedModel`. For the pinned body it reduces
     to the static image checks, a determinate cursor-free body, its
     protocol laws, out-of-band and channel certification, observation

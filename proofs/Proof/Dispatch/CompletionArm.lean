@@ -130,6 +130,7 @@ structure Released {k : NodeKind} (S : Storage Rust (Role H)) (x y : Rust) (slot
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   whole : y.local_node = x.local_node
   net : y.image = x.image
+  quiet : HostArm.senders y = HostArm.senders x
   paths : KeepsPaths x y
   records : HostArm.held y = HostArm.held x
   single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
@@ -397,18 +398,18 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
         · have idle := (body.shape.2.2.2.2.2 c inside).1
           rcases came with came | came <;> rw [idle] at came <;> cases came
     have moves : Moves image (counters payloads) course before mid (project marks a) result := by
-      refine ⟨body.travels course, ?_, ?_, by rw [read, ← written]; exact counts, body.keeps.copies, on, on',
-        issued'⟩
-      · rintro p (waits | ⟨c, inside, came, _⟩) unused
-        · exact absurd (List.mem_append_left _ (body.shape.2.1 ▸ waits)) (unused.1 _ mem)
-        · have idle := (body.shape.2.2.2.2.2 c inside).1
-          rcases came with came | came <;> rw [idle] at came <;> cases came
+      refine ⟨body.travels course, fun p waits unused => ?_, fun c inside came => ?_, fun c inside timer => ?_, ?_,
+        by rw [read, ← written]; exact counts, body.keeps.copies, on, issued, on', issued'⟩
+      · exact absurd (List.mem_append_left _ (body.shape.2.1 ▸ waits)) (unused.1 _ mem)
+      · have idle := (body.shape.2.2.2.2.2 c inside).1
+        rcases came with came | came <;> rw [idle] at came <;> cases came
+      · have := timer.1; rw [(body.shape.2.2.2.2.2 c inside).1] at this; cases this
       · intro c inside kind'
         rw [(body.shape.2.2.2.2.2 c inside).1] at kind'; cases kind'
     rw [rest']
     refine ⟨stateN.range range, E.real real, fine, ?_, on', ?_, issued', lining.step (written ▸ lined),
       stays body cursor batch marked' (E.timers.trans sync.valid.1)
-        (stores still E.net E.paths E.store E.same (by rw [read, ← written]; exact counts)
+        (stores still E.net E.quiet E.paths E.store E.same (by rw [read, ← written]; exact counts)
           (fun p waits => body.shape.2.1 ▸ waits) fun _ _ _ => .inl (by rw [E.records])) moves⟩
     · exact sound.step wf.1 ids mem live.1 owner
         (Completes.effects oracle body before).wire body.keeps
