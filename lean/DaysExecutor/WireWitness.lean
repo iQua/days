@@ -184,13 +184,10 @@ private def snapshot (pending : List Event) : MachineState Ports :=
 
 private def tcpImage (segments : List TcpSegment) : SimulationImage Ports :=
   { image with
-    tcpAttempt := fun id => some ⟨if id = 52 then 200 else if id = 53 then 1000 else 0, true⟩
-    tcpMss := fun _ => some 1000
+    tcpAttempt := fun _ => some 0
     tcpSegments := fun n _ => if n.id = 4 then segments else [] }
 
 private def token := { wakeup with payload := 50 }
-private def twin := { nextReady with payload := 51 }
-private def retired := { data with sizeBytes := 1 }
 
 private local instance (k : NodeKind) (e : EventKind) : Decidable (roleSupports k e) := by
   cases k <;> cases e <;> unfold roleSupports <;> infer_instance
@@ -269,57 +266,14 @@ theorem independent_packet_holds :
       (projectRunResult image (snapshot [tick])).residentPackets = [data] := by
   decide
 
-/-- The delayed wakeup wins over a clipped seed matching its suffix.
-After the last wire copy and the ledger have gone it is a one-byte
-control. A live copy takes priority (`TcpReadyTokens::finish` and `resumable_packets` in
-`executor/src/scalar.rs`). -/
-theorem delayed_ready_after_ack :
+/-- A pending wakeup does not list its packet. Only a live copy or an unacknowledged segment
+does (`resumable_packets` in `executor/src/scalar.rs`). -/
+theorem wakeup_lists_nothing :
     let suffix := { packet 50 with sizeBytes := 600 }
     let matching := tcpImage [⟨400, suffix⟩]
-    (projectRunResult matching (snapshot [token])).residentPackets = [data] ∧
-      (projectRunResult (tcpImage []) (snapshot [token])).residentPackets = [retired] ∧
-      (projectRunResult (tcpImage []) (snapshot [token, forwarded])).residentPackets =
-        [data.markEcn] ∧
-      (projectRunResult matching (snapshot [])).residentPackets = [suffix.toDescriptor false] := by
-  decide
-
-/-- Two controls for one segment agree in length. A surviving wire copy can
-supply the length to both but only its own ID retains CE. Once delivered,
-the old length cannot be recovered from the original image or observation
-history (`TcpReadyTokens::finish` in `executor/src/scalar.rs`). A saved image cannot contain
-such controls: validation refuses a pending `TxReady` (the test
-`partitioned_tcp_wakeups_preserve_only_the_live_wire_mark` in
-`executor/tests/tcp_semantics.rs`). -/
-theorem twin_ready_at_cut :
-    let copy := { forwarded with payload := 51 }
-    let both := snapshot [token, twin]
-    (projectRunResult (tcpImage []) (snapshot [token, copy, twin])).residentPackets =
-      [data, { data.markEcn with id := 51 }] ∧
-    (projectRunResult (tcpImage []) { both with observedPackets := [data.markEcn] }).residentPackets =
-      [retired, { retired with id := 51 }] := by
-  decide
-
-/-- Scalar exports the delayed control only when the original descriptor
-is available. A generated retry can still have a real wire placement
-(`tcp_ready_token` and `TcpReadyTokens::finish` in `executor/src/scalar.rs`). -/
-theorem ready_needs_sender_and_import :
-    let foreign := { tcpImage [] with tcpMss := fun _ => none }
-    let generated := { tcpImage [] with tcpAttempt := fun _ => some ⟨0, false⟩ }
-    (projectRunResult foreign (snapshot [token])).residentPackets = [] ∧
-      (projectRunResult generated (snapshot [token])).residentPackets = [] ∧
-      (projectRunResult generated (snapshot [token, forwarded])).residentPackets =
-        [data.markEcn] := by
-  decide
-
-/-- Only a later wire predecessor inside the segment can take over a
-nonmatching trim. Crossing the next MSS or advancing the ACK cannot bring
-back the retired bytes (`TcpReadyTokens::finish` in `executor/src/scalar.rs`). -/
-theorem retired_ready_length :
-    let bytes := fun (ack size : Nat) (live : List PayloadId) =>
-      tcpReadyBytes (tcpImage []) [packet 50] live [⟨ack, { packet 52 with sizeBytes := size }⟩] 1 0
-    bytes 0 1000 [] = 1000 ∧ bytes 400 600 [] = 1000 ∧
-      bytes 400 800 [52] = 1000 ∧ bytes 400 800 [] = 1 ∧
-      bytes 400 800 [53] = 1 ∧ bytes 600 600 [] = 1 ∧ bytes 1200 800 [53] = 1 := by
+    (projectRunResult matching (snapshot [token])).residentPackets = [suffix.toDescriptor false] ∧
+      (projectRunResult (tcpImage []) (snapshot [token])).residentPackets = [] ∧
+      (projectRunResult matching (snapshot [token, forwarded])).residentPackets = [data.markEcn] := by
   decide
 
 /-- An imported orphan is still resident with its initial CE, even with

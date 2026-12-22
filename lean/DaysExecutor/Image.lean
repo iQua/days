@@ -102,14 +102,6 @@ def PacketDescriptor.markEcn (packet : PacketDescriptor) : PacketDescriptor :=
 @[simp] theorem PacketDescriptor.identity_markEcn (packet : PacketDescriptor) :
     packet.markEcn.identity = packet.identity := rfl
 
-/-- The original sequence of a TCP wire attempt and whether its ID is
-in the initial packet table. A generated retry can be on the wire even
-when its ID is unavailable for delayed wakeup readback (`tcp_ready_token` in
-`executor/src/scalar.rs`). -/
-structure TcpAttempt where
-  sequence : Nat
-  imported : Bool
-
 /-- A partial ACK can move a ledger entry's sequence and size without
 changing the packet on the wire (`acknowledge` in `executor/src/tcp_ledger.rs`). -/
 structure TcpSegment where
@@ -302,18 +294,15 @@ structure SimulationImage (State : StateFamily) where
   both projections for duplicate flows and attempts, independently of the event queue. -/
   armedTimers : (node : NodeDescriptor) → RoleState State node.kind →
     List (FlowId × ArmedTimer) := fun _ _ => []
-  /-- `tcpSegments`, `tcpAttempt` and `tcpMss` determine which TCP packets a result lists at a cut
+  /-- `tcpSegments` and `tcpAttempt` determine which TCP packets a result lists at a cut
   (`gatherResidents`); `WireWitness.lean` fills them in, and the proofs about the shipped Rust
   leave them at their defaults. This field has the host's normalized unacknowledged segments. Their
   size may reflect a partial ACK, unlike the wire attempt (`record` and `acknowledge` in
   `executor/src/tcp_ledger.rs`). -/
   tcpSegments : (node : NodeDescriptor) → RoleState State node.kind →
     List TcpSegment := fun _ _ => []
-  /-- Per-wire TCP metadata, absent for other payloads. -/
-  tcpAttempt : PayloadId → Option TcpAttempt := fun _ => none
-  /-- Sender's fixed MSS if its state is present (`tcp_sender_mss` in
-  `executor/src/validate.rs`). -/
-  tcpMss : FlowId → Option Nat := fun _ => none
+  /-- The original sequence of a TCP wire attempt, absent for other payloads. -/
+  tcpAttempt : PayloadId → Option Nat := fun _ => none
 
 def SimulationImage.armedTimer (image : SimulationImage State) (node : NodeDescriptor)
     (state : RoleState State node.kind) (flow : FlowId) : Option ArmedTimer :=

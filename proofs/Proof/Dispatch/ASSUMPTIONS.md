@@ -459,7 +459,7 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
    compute or notify timer of the image names (`Loose`). `Passed.pins`
    ([Pins.lean](Pins.lean)) proves that these are the packets that `Residing` keeps
    apart (`Spare`). `tcpSegments` is the table of sent segments of the host, in the order
-   in which `resumable_packets` reads it. `tcpAttempt` and `tcpMss` stay empty: the theorems do
+   in which `resumable_packets` reads it. `tcpAttempt` stays empty: the theorems do
    not cover the timer ownership of TCP attempts.
    [RunStart.lean](RunStart.lean) proves for the state that `new` returns that
    this image satisfies `Imports` (`Starts.imports`), that its origin counters

@@ -14,8 +14,7 @@ only the nodes of a model image (`values_of_nodes`).
 * `runImage_tokens`: each timer token of the model is loaded at the start.
 
 A host pins its timer tokens and the packets that go nowhere (`Loose`): the store has them for the whole
-run. `tcpAttempt` and `tcpMss` stay empty. The model reads them only for a TCP packet that waits for a
-wakeup at a cut, and at the end of a run of the engine no wakeup is pending. -/
+run. `tcpAttempt` stays empty. So the model lists each stored packet that a timer has, as the engine does. -/
 
 namespace DispatchProof.Start
 

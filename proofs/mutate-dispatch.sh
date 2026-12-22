@@ -323,16 +323,10 @@ mutate message-target executor/src/scalar/host.rs StageDone.notify_ticked \
 # A DCQCN source that has more to send arms its next tick.
 mutate dcqcn-next executor/src/scalar/host.rs SourceHost.dcqcn_hosted \
   '            record,
-        )?
-        else {
-            return Ok(None);
-        };
+        )?;
         let next = pacing_tick(node.id, tick.next);' \
   '            record,
-        )?
-        else {
-            return Ok(None);
-        };
+        )?;
         let next = pacing_tick(node.id, None);' 'Application type mismatch'
 # An HPCC pair that waits for a paused link is blocked, not finished.
 mutate hpcc-gate-status executor/src/scalar/hpcc.rs HpccTick.hpcc_gate_keeps \
@@ -469,7 +463,7 @@ mutate spray-tcp-timeout executor/src/scalar/host/timeout.rs TcpTimeout.split \
   'self.install_tcp_attempts::<SPRAY>(node, parent, plan, children)' \
   'self.install_tcp_attempts::<false>(node, parent, plan, children)' ''
 # The first window of a TCP stage keeps it too.
-mutate spray-tcp-stage executor/src/scalar/host.rs StageBurst.burst_took \
+mutate spray-tcp-stage executor/src/scalar/host.rs StageBurst.burst \
   'self.install_tcp_attempts::<SPRAY>(work.node, work.parent, plan, &mut work.children)' \
   'self.install_tcp_attempts::<false>(work.node, work.parent, plan, &mut work.children)' ''
 # A queue pair records the packet that it sends, not the one that the timer names.
@@ -659,3 +653,63 @@ mutate silent-replies executor/src/validate/packets.rs PacketWalks.sent_of \
 # The LP after a link inside a route is a switch.
 mutate inner-host executor/src/validate/route.rs Returned.hop_relays \
   '    if !last && !forwards(nodes, target) {' '    if !last && !forwards(nodes, link.source) {' ''
+# A sender of Swift that PFC did not park is not resumed.
+mutate swift-resume-all executor/src/scalar/swift.rs SwiftResume.loop_revives \
+  'sender.pause_parked && released(generator.flow, &sender)?' 'released(generator.flow, &sender)?' ''
+# Feedback of Swift arms the timer with the token of the sender.
+mutate swift-feedback-token executor/src/scalar/host.rs SwiftFeedback.swift_fed \
+  '            token,
+            out.pace_timer_ns,
+            out.new_rto_ns,' \
+  '            packet.id,
+            out.pace_timer_ns,
+            out.new_rto_ns,' ''
+# The drain timer of a receiver names its token and is a pacing timer.
+mutate swift-drain-token executor/src/scalar/host.rs SwiftData.swift_data_does \
+  'payload: out.drain_token,' 'payload: packet.id,' ''
+mutate swift-drain-kind executor/src/scalar/host.rs SwiftDrain.drain_does \
+  '        let tick = ChildEmission {
+            target: node.id,
+            kind: EventKind::PacingTimer,' \
+  '        let tick = ChildEmission {
+            target: node.id,
+            kind: EventKind::TxReady,' ''
+# A drain timer goes to the receiver and not to a sender.
+mutate swift-drain-route executor/src/scalar.rs SwiftRoutes.swift_drain \
+  'return self.host_swift_drain_timer(node, parent, packet, children);' \
+  'return self.host_swift_pacing_timer(node, parent, packet, children);' ''
+# The time stamp goes into the packet that starts service.
+mutate swift-stamp-packet executor/src/scalar.rs SwiftRoutes.swift_ready \
+  'self.stamp_swift_tx_ready(node.id, first.payload' 'self.stamp_swift_tx_ready(node.id, parent.payload' ''
+# The end of a pause resumes the senders, and only after a pause.
+mutate swift-pause-kept executor/src/scalar.rs SwiftRoutes.swift_pause \
+  'if was_paused && !self.host_pfc_class_paused(node, header.priority)? {
+                                self.host_swift_resume_pfc(' \
+  'if !was_paused && !self.host_pfc_class_paused(node, header.priority)? {
+                                self.host_swift_resume_pfc(' ''
+# A released TCP stage fills its first window.
+mutate tcp-stage-window executor/src/scalar/host.rs StageBurst.burst \
+  '                match self.prepare_tcp_attempts(node, flow, now, tcp::Request::START) {' \
+  '                match self.prepare_tcp_attempts(node, flow, now, tcp::Request { fill: false, ..tcp::Request::START }) {' \
+  'Application type mismatch'
+# The acknowledgment of the last byte ends the pair with the bytes of the acknowledged segment.
+mutate tcp-stage-end executor/src/scalar/host.rs TcpAck.credited \
+  '                acknowledgment,
+                header.echoed_sent_time_ns,
+                header.acknowledged_bytes,
+                &mut stage_causes,' \
+  '                acknowledgment,
+                header.echoed_sent_time_ns,
+                acknowledgment,
+                &mut stage_causes,' 'Type mismatch'
+# The stages that an acknowledgment made ready start in the same call.
+mutate tcp-stage-start executor/src/scalar/host.rs TcpAck.credited \
+  '            self.install_tcp_attempts::<SPRAY>(node, parent, plan, children)?;
+        }
+        self.activate_causes::<SPRAY>(node, parent, stage_causes, children)' \
+  '            self.install_tcp_attempts::<SPRAY>(node, parent, plan, children)?;
+        }
+        self.activate_causes::<SPRAY>(node, parent, PendingCauses::default(), children)' ''
+# The stages at a TCP receiver count the bytes that the frontier passed.
+mutate tcp-stage-bytes executor/src/scalar/host.rs TcpData.tcp_received \
+  '                    advance: advanced,' '                    advance: packet.size_bytes,' ''
