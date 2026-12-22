@@ -119,7 +119,9 @@ fn slice(random: &mut Random) -> Value {
         let words = (0..len).map(|_| random.below(16)).collect::<Vec<_>>();
         let mut sorted = words.clone().into_boxed_slice();
         sorted.sort_unstable();
-        json!([words, sorted])
+        let (mut joined, mut rest) = (words.clone(), sorted.to_vec());
+        joined.append(&mut rest);
+        json!([words, sorted, joined, rest])
     });
     steps.collect()
 }
