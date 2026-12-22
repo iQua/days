@@ -60,7 +60,7 @@ variable {node : event.NodeId} {key : Key} {flow : event.FlowId} {h : scalar.tcp
   {note : Note} {s t : Sender} {a : Action} {n : U64}
 
 /-- The acknowledged bytes never shrink. If they stay, so does the timer, or it is released. -/
-private theorem Heeded.grows (H : Heeded node key flow h stage g g' note s t a n) : s.highest_ack.val ≤ t.highest_ack.val := by
+theorem Heeded.grows (H : Heeded node key flow h stage g g' note s t a n) : s.highest_ack.val ≤ t.highest_ack.val := by
   have detail := H.step.detail
   generalize it : onAck s h key.time_ns = i at detail
   cases i with

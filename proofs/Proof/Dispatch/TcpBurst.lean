@@ -1,5 +1,5 @@
 import Proof.Dispatch.Attempts
-import Proof.Dispatch.TcpAckCounts
+import Proof.Dispatch.TcpIssued
 import Proof.Dispatch.TcpInside
 
 /-! # The first window of a TCP sender
@@ -143,6 +143,15 @@ theorem Bursts.timed {sel} (B : Bursts node count flow now busy g g' next next' 
       ∃ e, timer = some e ∧ t.active_timer = none ∧ t'.active_timer = some e ∧ now.val < e.deadline_ns.val) := by
   obtain ⟨_, _, _, prepares, _, rfl, _⟩ := B.plans
   exact TcpCounts.timed kind ((TcpCounts.counted_tcp kind).mp counted).1.rto prepares
+
+/-- **The host issued the attempts of the sender.** The timer of a sender that had nothing in flight carries
+    the id of a new segment. -/
+theorem Bursts.names (B : Bursts node count flow now busy g g' next next' p p' ps timer ready) (low : node.val < count)
+    {t : image.TcpGenerator} (kind : g.kind = .Tcp t) (old : TcpIssued.Drawn count next.val t) :
+    ∃ t', g'.kind = .Tcp t' ∧ TcpIssued.Drawn count next'.val t' ∧
+      (t.bytes_in_flight.val = 0 → ∀ e, timer = some e → ∃ q ∈ ps, q.id = e.attempt) := by
+  obtain ⟨_, _, rfl, prepares, rfl, rfl, _⟩ := B.plans
+  exact TcpIssued.prepared low kind old prepares
 
 /-- The new segments join the queue. -/
 theorem Bursts.joins (B : Bursts node count flow now busy g g' next next' p p' ps timer ready)
