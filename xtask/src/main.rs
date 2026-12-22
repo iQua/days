@@ -52,7 +52,7 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "scalar/switch.rs",
         predicate: r#"feature = "viz""#,
-        count: 4,
+        count: 6,
         purpose: "Observe PFC frames and ECN marks at a switch egress",
     },
     AllowedFeatureGate {
