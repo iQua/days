@@ -641,7 +641,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
       ∃ seq rows req r, Shown buf image (Serves image (writing write (portOf HPCC fix other))) fix.marks before x shown
         mid .HostTxReady a children seq rows req r := by
     intro seq rows r body started batch written advanced forwards marked records alive
-    refine ⟨seq, rows, none, r, ⟨body, started, batch, marked, ?_, ?_, ?_, ?_, fun _ sees => ?_⟩⟩
+    refine ⟨seq, rows, none, r, ⟨body, started, batch, marked, ?_, ?_, ?_, ?_, fun sees => ?_⟩⟩
     · rw [held]
       change shown.superseded_timers.val = x.superseded_timers.val ++ []
       rw [F.timers, List.append_nil]

@@ -43,9 +43,8 @@ variable {H M A Y : Type} [Ord M] {ct : Containers H M A} {d : Driver A State Y}
 state that `new` returns. -/
 theorem Passed.recorded {l : Launch H M A Y} {mode : scalar.ObservationMode} (p : Passed l.im via) (start : Starts l.im mode l.x)
     {before : MachineState Assembly.Rows} (init : InitialMachine l.setting.image before)
-    (run : Execution l.c l.d l.setting.image body l.setting.shape q before l.x y last final l.log frames after)
-    (all : ∀ h, recording (handler h) = true) :
+    (run : Execution l.c l.d l.setting.image body l.setting.shape q before l.x y last final l.log frames after) :
     Ledger.Sees HostArm.kindOf (Completion.ledger final) (observe after) :=
-  (run.sees all (start.reports (p.imports start) init)).same
+  (run.sees (start.reports (p.imports start) init)).same
 
 end DispatchProof.Start

@@ -1455,36 +1455,43 @@ of the transports, TCP included. All nine bodies are proved for these runs.
    the same two premises: the `Execution` of the run, which
    [Production.lean](Production.lean) builds from a call of the driver
    that returned, and `Lawful` for the body of the arms.
-   - *What a whole run says about the records: nothing yet.* The theorem is about
-     the events and the state: hosts, switches, queues, packets and new events.
-     It does not say that the summary counters, the retained packets, the
-     arrivals and the departures of the engine are those of the model.
-     `Execution.sees` says it for a run in which each handler records what
-     its event records. The table `recording` ([Binding.lean](Binding.lean)) has one
-     line for each handler for which this is proved. **Eight are done:**
-     `host_packet_arrival`, `host_pacing_timer` and `host_retransmission_timeout`
-     (each packet that joins the queue is injected once, in order, and
-     nothing else is recorded), `host_tx_ready`, `host_tx_complete`,
-     `switch_remote_arrival`, `switch_tx_ready` and `switch_tx_complete`.
-     **One is open:** `host_remote_arrival`.
-     The arrival at a switch records the packet with the CE bit that the switch gave it,
-     and whether the switch admitted or dropped it (`Landing.notes`,
-     [SwitchLanding.lean](SwitchLanding.lean)).
-     The relation `Reports` ([SwitchState.lean](SwitchState.lean)) also keeps the CE bits: on a link
-     without propagation delay the next switch can set the bit before the completion
-     runs, and Rust then records the packet with it. The record has the bit already.
-     The bodies state what their events record. At an arrival at a host
-     `Plan.ends` says how the packet ends. The record is proved for plain
-     data and feedback, for congestion notifications, for data at a DCQCN
-     receiver, and for TCP, RoCE (Go-back-N and selective) and HPCC. A pause
-     frame, a credit return and a stage message leave no record. Swift is open.
-     So `SameMachineResult` in F2, F3 and F5 compares two results of the
-     model. For the state and the pending events this is also the engine's
-     result; for the summary, the retained packets and the rows in
-     `projectRunResult` it is not. D1 is complete only when each arm proves its
-     records.
-   - *The rows of the mechanisms stay outside:* the scheduler, AQM and transport rows
-     of the engine have no counterpart in the model.
+   - *What a whole run says about the records.* When the driver's loop returns, the
+     engine has recorded what the model has (`Ledger.Sees`, the last conclusion of the
+     run theorems). In every mode the twelve summary counters are equal. In
+     Full observation three things more are equal: for each payload id the recorded packet
+     (its id, flow, size and CE bit, and its kind as far as the model has kinds), the
+     departures and the arrivals. The engine appends its departures and arrivals in the
+     order of the calls and the model keeps them sorted by event key, so the theorem
+     compares the engine's rows after sorting. No premise is about the records:
+     each of the nine handlers proves what it records (`Shown.books`), and a run
+     starts with nothing recorded (`Starts.reports`).
+     An arrival at a source, a pacing timer and a timeout inject each packet that joins
+     the queue once, in order, and record nothing else. A start of a transmission records
+     nothing, and a completion records the departure. An arrival at a switch
+     records the packet with the CE bit that the switch gave it, and whether it was
+     admitted or dropped (`Landing.notes`, [SwitchLanding.lean](SwitchLanding.lean)). An
+     arrival at a host records how the packet ends (`Plan.ends`), then each packet that it
+     injects. A pause frame, a credit return and a stage message leave no record.
+     The relation that the run keeps is `Reports` ([SwitchState.lean](SwitchState.lean)).
+     Beside `Sees` it has two facts about the CE bits. On a link without propagation
+     delay the next switch can set the bit before the completion runs, and Rust then
+     records the packet with it. By then the record of the packet has the bit already.
+   - *What is not proved about the records:*
+     - The theorem is about the state at the return of the loop. `TransitionState::finish`
+       makes the `RunResult` from it: it sorts the rows by event key and drops the keys. This
+       step is reviewed, not proved. The sort has one possible result, because the keys
+       of the rows are distinct: no two events have the same key, and an event writes
+       at most one departure and one arrival. This last fact is read from the handlers; there is no
+       lemma for it.
+     - The resident packets of a result, that is the packets that a later run needs, are not
+       part of `Sees`.
+     - The rows of the schedulers, of the ECN queues and of the transports have no
+       counterpart in the model.
+     - The fields of a packet's header (sequence numbers, time stamps, path) are in the
+       records of the engine and not in those of the model.
+     So in F2, F3 and F5, where `SameMachineResult` compares two results of the model, the
+     summary, the recorded packets, the departures and the arrivals are also those that
+     the engine holds when its loop returns, like the state and the pending events.
    - *`Lawful`* is one lemma per body: its result is determined, its
      observations carry the key of the event, each event for another LP
      has a declared channel, and service starts as `Starts` says.

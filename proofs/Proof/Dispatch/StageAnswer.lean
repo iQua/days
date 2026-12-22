@@ -470,7 +470,7 @@ theorem arrival_starts {image : SimulationImage (family (Role Kept))} {arm : mod
       replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a
         (withStarts { rest := N.rest, wake := N.wake, waiting := l.2
                       join := ⟨false, ps.map (·.id.val), [], if echoes then rs.map (·.id.val) else [], l.1⟩, ops := ops, ends := ends } i c ms) timer)
-    (logged : recording (.host, .remoteArrival) = true → Logged x x1 a ends ps := by nofun) :
+    (logged : Logged x x1 a ends ps) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   have there := sync.valid.2.2.2.2.2.2.2.2.2
@@ -595,7 +595,7 @@ theorem arrival_starts {image : SimulationImage (family (Role Kept))} {arm : mod
     (ops := ops ++ ms.flatMap Begun.ops) (last := last) (ends := ends)
     owned ids distinct listed begin'.starts fit run (fun there => given.filled (run.still there)) buf held rest' sync wf live mem owner shape role ran
     L drawn empty (first.trans T.writes) rfl ?rings ?brought ?lone (renewed.starts T.keeps F.slot slot2 F.grows (by have := T.issued; rw [F.moved.others.2.1] at this; exact this)) ?segments request
-    (by rw [released']; exact released) (releases ?news) ?minted sound echo (.inr ?records) ?does fun on => (logged on).then T.row.books
+    (by rw [released']; exact released) (releases ?news) ?minted sound echo (.inr ?records) ?does (logged.then T.row.books)
   case rings =>
     intro o inside
     rcases List.mem_append.mp inside with inside | inside
@@ -743,7 +743,7 @@ theorem staging {image : SimulationImage (family (Role Kept))} {arm : model.Tran
       replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a
         (withStarts { rest := N.rest, wake := N.wake, waiting := l.2
                       join := ⟨false, new, [], if echoes then new else [], l.1⟩, ops := ops, ends := ends } i c ms) timer)
-    (logged : recording (.host, .remoteArrival) = true → Logged x x1 a ends reply.toList := by nofun) :
+    (logged : Logged x x1 a ends reply.toList) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   have real := sync.valid.2.2.1

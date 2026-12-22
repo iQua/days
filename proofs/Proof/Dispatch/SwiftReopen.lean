@@ -499,7 +499,7 @@ private theorem half_shown (owned : ExactStateOwnership image) (ids : UniqueNode
     (H.restarts.renewed (by rw [H.row]) (by rw [H.row]; rfl) (by rw [H.row])) trivial (by rw [H.timers']; simp)
     (fun silent _ => data_effect other silent) (by simp) (by simp) (by simp)
     (fun m _ p => .inl (held_host H.host H.hosts H.switches.1 fun _ _ => by rw [H.records])) does
-    (logged := fun _ => ⟨e, stored, .silent H.silent⟩)
+    (logged := ⟨e, stored, .silent H.silent⟩)
   intro row inside
   obtain ⟨target, plain, kind'⟩ := H.rings row inside
   refine ⟨target, plain, kind'.imp id fun ⟨timer, t, mem', payload⟩ => .inl ⟨timer, .inl ?_⟩⟩

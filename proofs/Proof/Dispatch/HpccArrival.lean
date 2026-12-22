@@ -240,7 +240,7 @@ theorem hpcc_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
   have quits : ms ≠ [] → Idle out.generator ∧ armedOf s.roce_selective out.generator = none := fun some' =>
     F.reacts.quits P (sel ▸ counted1 _ mine) (step.ended some')
   refine staging (SPRAY := false) (ends := some .Feedback) (reply := none) (echoes := false) (mark := none) (ops := ops) (rows := rows)
-    (logged := by exact fun _ => ⟨e, stored, F.wrote⟩)
+    (logged := by exact ⟨e, stored, F.wrote⟩)
     (req := out.timers.superseded_ns.map fun t => ⟨n.id, out.sender.pacing_timer_payload, t⟩)
     (timer := out.timers.superseded_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩)
     owned ids distinct listed begin' (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' A T index1 senders

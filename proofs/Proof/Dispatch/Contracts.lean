@@ -77,7 +77,7 @@ structure Shown (buf : TimerBuffer d v) (image : SimulationImage S) (body : Body
     if id = n.id then seq.val + rows.length else v.cursor x id
   rest : buf.rest shown (materializeScalarResult image n (project marks a) r before)
   /-- The call records what its event records in the model. -/
-  books : recording (handler h) = true → v.sees x before →
+  books : v.sees x before →
     v.sees shown (materializeScalarResult image n (project marks a) r before)
 
 /-- `Implements` with the timer adapter factored out: the obligation

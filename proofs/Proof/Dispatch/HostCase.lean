@@ -617,7 +617,7 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
       (r.kind = .Data ∨ r.kind = .StageNotify) ∧ a.target.val ∈ course r.id.val := by simp)
     (once : (later.map (·.id.val)).Nodup ∧ ∀ r ∈ reply, r.id.val ∉ later.map (·.id.val) := by simp)
     (brings : rows.filterMap (bringsOf (later.map (·.id.val))) = later.map (·.id.val) := by simp [bringsOf_nil])
-    (logged : recording (.host, .remoteArrival) = true → Logged x shown a ends reply.toList := by nofun) :
+    (logged : Logged x shown a ends reply.toList) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   obtain ⟨_, range, real, fine, sound', on, ticking, issued, lining, there⟩ := sync.valid
@@ -833,7 +833,6 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
       order.mem_iff.mpr (List.mem_append_right _ (mine.mpr ⟨r, is, who ▸ eq⟩))) renewed F.flag (congrArg Prod.snd F.slots)
     (F.ledger ▸ (run.still there).sent) ?shows ?fit ?laters ?queued ?records next ?books
   case books =>
-    intro on
     have made' : ∀ r ∈ reply.toList, r ∈ made := fun r is => List.mem_append_left _ is
     have unissued : ∀ r ∈ made, ¬Below image (counters payloads) before r.id.val := fun r is below => by
       obtain ⟨home, low, _⟩ := issue r is
@@ -841,7 +840,7 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
       rw [here] at this
       exact absurd this (Nat.not_lt.mpr low)
     refine Logged.books run listed there live.1 kindA E rfl rfl rfl (fun p isNew old => ?_) (fun r is => ?_)
-      (fun r is => ⟨_, _, entry r (made' r is)⟩) real.store (logged on)
+      (fun r is => ⟨_, _, entry r (made' r is)⟩) real.store logged
     · obtain ⟨r, is, rfl⟩ := mine.mp isNew
       exact unissued r (made' r (by simpa using is)) (issued.held mid mem _ ((sync.valid.2.2.2.2.1.marks _ mem).2 _ old).1)
     · exact makes _ _
@@ -975,7 +974,7 @@ theorem alone {image : SimulationImage (family (Role Kept))} {arm : model.Transi
         { rest := (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s').rest
           wake := R.wake, waiting := R.queue.map fun p => ((hostStorage sentBits).table x p).map Resident.seen
           join := ⟨false, [], [], [], R.queue⟩, ops := ops, ends := ends } timer)
-    (logged : recording (.host, .remoteArrival) = true → Logged x shown a ends [] := by nofun) :
+    (logged : Logged x shown a ends []) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   have port : row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s' =

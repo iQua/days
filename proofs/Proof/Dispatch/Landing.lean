@@ -180,7 +180,7 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
       (s'.pfc = s.pfc → N.rest.records = R.rest.records) → replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a
         { rest := N.rest, wake := N.wake, waiting := l.2
           join := ⟨false, ps.map (·.id.val), qs.map (·.id.val), if echoes then rs.map (·.id.val) else [], l.1⟩, ops := ops, ends := ends } timer)
-    (logged : recording (.host, .remoteArrival) = true → Logged x shown a ends ps := by nofun) :
+    (logged : Logged x shown a ends ps) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   obtain ⟨_, range, real, fine, sound', on, ticking, issued, lining, there⟩ := sync.valid
@@ -387,9 +387,8 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     wires does request (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there)
     drawn.adds (fun p now => (drawn.noted p now).imp_right fun is => order.mem_iff.mpr (List.mem_append_right _ is)) renewed F.flag (congrArg Prod.snd F.slots) segments ?shows ?fit ?laters ?queued ?records next ?books
   case books =>
-    intro on
     refine Logged.books run listed there live.1 kindA E rfl rfl rfl (fun p isNew old => ?_)
-      (fun q is => identity q (List.mem_append_left _ is)) (fun q is => ⟨_, _, entry q (List.mem_append_left _ is)⟩) sync.valid.2.2.1.store (logged on)
+      (fun q is => identity q (List.mem_append_left _ is)) (fun q is => ⟨_, _, entry q (List.mem_append_left _ is)⟩) sync.valid.2.2.1.store logged
     obtain ⟨q, is, rfl⟩ := List.mem_map.mp isNew
     exact unissued q (List.mem_append_left _ is) (issued.held mid mem _ ((sync.valid.2.2.2.2.1.marks _ mem).2 _ old).1)
   case soon =>

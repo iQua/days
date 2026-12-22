@@ -733,7 +733,7 @@ theorem replying
     (finds : tableAt (reindexed x.hosts n.state_slot.val mark) n.state_slot.val = tableAt (indices x.hosts) n.state_slot.val := by rfl)
     (views : Agreeing (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest
       (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s').rest := by exact .still rfl rfl)
-    (logged : recording (.host, .remoteArrival) = true → Logged x shown a ends (out.map (·.1)).toList := by nofun) :
+    (logged : Logged x shown a ends (out.map (·.1)).toList) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   refine receiving (SPRAY := SPRAY) (ends := ends) listed returns run owned sync wf live mem owner shape role ran F (fun _ _ => rfl) sends
@@ -827,7 +827,7 @@ theorem answered {S : Bool}
     (finds : tableAt (reindexed x.hosts n.state_slot.val mark) n.state_slot.val = tableAt (indices x.hosts) n.state_slot.val := by rfl)
     (views : Agreeing (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest
       (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s₁).rest := by exact .still rfl rfl)
-    (logged : recording (.host, .remoteArrival) = true → Logged x shown a ends [reply] := by nofun) :
+    (logged : Logged x shown a ends [reply]) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   have there := sync.valid.2.2.2.2.2.2.2.2.2

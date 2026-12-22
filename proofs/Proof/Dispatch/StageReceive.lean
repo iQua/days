@@ -166,7 +166,7 @@ theorem received {S : Bool}
       replies .host input a (withStarts first i c ms) none)
     (echo : echoes = true → fix.marks a = packet.ecn_marked ∧ (image.packetIdentity a.payload.val).kind = .data ∧
       (image.packetIdentity a.payload.val).flow = packet.flow.val := by simp)
-    (logged : recording (.host, .remoteArrival) = true → Logged x w a ends [] := by nofun) :
+    (logged : Logged x w a ends []) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   have there := sync.valid.2.2.2.2.2.2.2.2.2
@@ -284,7 +284,7 @@ theorem received {S : Bool}
     (Eq.mpr (congrArg (fun plan => replies .host _ a (withStarts plan i' c ms) none) plan)
       (show replies .host _ a (withStarts (settles _ a (erase s') s'.tx_ready_pending out echoes hops (some i') ends) i' c ms) none from
         does s' ms c (by rw [row']) arrived))
-    fun on => sent.logged (T.whole.trans whole) T.store (logged on)
+    (sent.logged (T.whole.trans whole) T.store logged)
 
 end
 

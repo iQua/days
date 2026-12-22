@@ -292,7 +292,7 @@ theorem dcqcn_data
     exact replying (SPRAY := SPRAY) (ends := some .Delivered) (hops := none) (out := none) owned ids distinct listed returns run given buf held rest' sync wf
       live mem owner rfl role ran' (T.silent real.whole named (by rw [shape]) ⟨rfl, rfl, rfl, rfl⟩) empty rfl other target
       (own ▸ here) ⟨hears.1, hears.2, hears.3, hears.4, hears.5⟩ rfl T.timers (by simp) (by simp) (does s₁ rfl)
-      (logged := by exact fun _ => ⟨e, stored, booked⟩)
+      (logged := by exact ⟨e, stored, booked⟩)
   | some p =>
     obtain ⟨cnp, ready⟩ := p
     obtain ⟨echoed, sent⟩ := tail
@@ -301,7 +301,7 @@ theorem dcqcn_data
       ⟨by rw [id, nodes, own], counter, mark, by rw [kind']; rfl, flow⟩
     refine answered (SPRAY := SPRAY) (ends := some .Delivered) (hops := none) owned ids distinct listed returns run given buf held rest' sync wf live mem owner rfl
       role ran' own call real.whole T sent empty other target here named M ⟨rfl, rfl, rfl, rfl⟩ hears rfl ?_ does
-      (logged := by exact fun _ => ⟨e, stored, booked.trans (HostReply.replied_wrote (T.whole.trans real.whole) T.store sent)⟩)
+      (logged := by exact ⟨e, stored, booked.trans (HostReply.replied_wrote (T.whole.trans real.whole) T.store sent)⟩)
     obtain ⟨r0, there', called⟩ := position_flow found
     obtain rfl : r0 = receiver := Option.some.inj (there'.symm.trans at')
     have called : r0.flow = e.descriptor.flow := Result.ok_injective called

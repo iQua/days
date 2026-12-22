@@ -367,7 +367,7 @@ theorem hpcc_data
   refine received (SPRAY := false) (ends := some .Delivered) (t₀ := s₁) (hops := some hops) (echoes := false) owned ids distinct listed returns begin'
     (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T sent act empty other target here named
     ?_ ?_ ⟨rfl, rfl, rfl, rfl⟩ hears pfc' ?_
-    (logged := by exact fun _ => ⟨e, stored, booked⟩)
+    (logged := by exact ⟨e, stored, booked⟩)
   · cases answer : step.feedback with
     | none => rw [answer] at shape; exact shape
     | some reply =>

@@ -118,7 +118,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
       Stores image (reads SPRAY net fits payloads) x y before ⟨id, .host, place⟩ (project marks a) r →
       Moves image (counters payloads) course before ⟨id, .host, place⟩ (project marks a) r →
       reached y (materializeScalarResult image ⟨id, .host, place⟩ (project marks a) r before))
-    (books : recording (.host, .remoteArrival) = true → Booking image x y a (marks a)
+    (books : Booking image x y a (marks a)
       ((before.localState ⟨id, .host, place⟩).marked) plan) :
     ∃ seq rows req r, Shown buf image (Answers image replies) marks before x y ⟨id, .host, place⟩ h a children
       seq rows req r := by
@@ -205,9 +205,9 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     · exact quiet _ (by simp [k]) (by simp [k]) (by simp [k])
     · exact quiet _ (by simp [k]) (by simp [k]) (by simp [k])
     · exact absurd k (soon row inside)
-  refine ⟨seq, rows, req, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun on sees => ?_⟩⟩
+  refine ⟨seq, rows, req, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun sees => ?_⟩⟩
   rotate_right
-  · obtain ⟨e, ds, arrives, wrote, same⟩ := books (by rw [role, remote] at on; exact on)
+  · obtain ⟨e, ds, arrives, wrote, same⟩ := books
     refine E.reports (e := project marks a) sees wf (.of (answered_notes (fun ends => (arrives ends).2) same)) wrote (fun p inside => ?_)
       (fun c inside is => ?_) (fun on p inside => ?_) fun q inside old e' now on => ?_
     · refine unissued_free wf sound issued fun below => ?_

@@ -84,11 +84,11 @@ theorem assemble (binding : Binding c d image body v)
     (start : Represents c image q before) (sync : Synced image v x before) :
     ∃ frames after, Loop c image body d.cut q before frames last after ∧
       log.map (Visit.view c) = frames.map Frame.observation ∧ Synced image v final after ∧
-      ((∀ h, recording (handler h) = true) → v.sees x before → v.sees final after) := by
+      (v.sees x before → v.sees final after) := by
   induction calls generalizing before with
   | done guard =>
     rw [binding.stop] at guard
-    exact ⟨[], before, .stop guard, rfl, sync, fun _ sees => sees⟩
+    exact ⟨[], before, .stop guard, rfl, sync, fun sees => sees⟩
   | @step q x y old ts a popped n h shown children y' next requests mid out rest last final
       guard pop select invoke observe take retire insert tail ih =>
     rw [binding.stop] at guard
@@ -106,7 +106,7 @@ theorem assemble (binding : Binding c d image body v)
     have after := (iteration binding.protocol.laws start tick removed insert).2
     obtain ⟨frames, finish, suffix, callbacks, related, later⟩ :=
       ih (fun visit mem => memory visit (List.mem_cons_of_mem _ mem)) after valid
-    refine ⟨f :: frames, finish, .next tick removed insert suffix, ?_, related, fun all sees => later all (booked (all h) sees)⟩
+    refine ⟨f :: frames, finish, .next tick removed insert suffix, ?_, related, fun sees => later (booked sees)⟩
     rw [List.map_cons, List.map_cons, callbacks]
     simp only [Visit.view, Frame.observation, call.parent, ← output, call.output.1]
 
@@ -126,9 +126,8 @@ structure Execution (c : Containers H M A) (d : Driver A X Y) (image : Simulatio
   serial : Run image (graph body) d.cut before frames after
   pending : Represents c image last after
   synced : Synced image v final after
-  /-- If each handler is known to record what its event records, the run has recorded what the
-      model has. -/
-  sees : (∀ h, recording (handler h) = true) → v.sees x before → v.sees final after
+  /-- The run has recorded what the model has. -/
+  sees : v.sees x before → v.sees final after
 
 def LiveStorage (c : Containers H M A) (d : Driver A X Y) (q : Queue H M)
     (x : X) (y : Y) (last : Queue H M) (final : X) : Prop :=

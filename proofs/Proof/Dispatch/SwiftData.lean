@@ -769,7 +769,7 @@ theorem swift_data_arrival
     (req := none) (timer := none) owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran G rfl
     batch' wires' (fun row inside => ?_) renewed trivial (by rw [timers', timers]; simp) (fun silent _ => data_effect other silent)
     minted sound echo' (fun m declared p => ?_) ?_ (ends := some .Delivered)
-    (logged := fun _ => ⟨e, stored, (wrote.trans joins).frame rfl (drain.silent F.whole)⟩)
+    (logged := ⟨e, stored, (wrote.trans joins).frame rfl (drain.silent F.whole)⟩)
   · rcases List.mem_append.mp inside with one | two
     · exact ⟨(rings row one).1, (rings row one).2.1, .inl (rings row one).2.2⟩
     · obtain ⟨at2, plain, kind', payload⟩ := rings' row two

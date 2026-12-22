@@ -31,7 +31,7 @@ theorem Shown.publication (buf : TimerBuffer d v) {before : MachineState S} {x s
       buf.held next = [] := by
   obtain ⟨handed, cleared, arena, cursor, rest, sees⟩ := buf.take taken
   refine ⟨{ op := call.op, start := call.start, batch := call.batch, marked := call.marked,
-            requests := ?_, write := ?_, cursor := ?_, valid := ?_, books := fun on old => (sees _).mpr (call.books on old) }, cleared⟩
+            requests := ?_, write := ?_, cursor := ?_, valid := ?_, books := fun old => (sees _).mpr (call.books old) }, cleared⟩
   · rw [handed, call.pushed, empty, List.nil_append]
   · rw [arena, call.write]
   · rw [cursor, call.cursor]

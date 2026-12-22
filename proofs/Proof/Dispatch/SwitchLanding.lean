@@ -659,7 +659,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       rw [T.other p eq fun c there goes eq' => new ⟨c, there, goes, eq'⟩] at now
       exact .inr (.inr ⟨fun _ q inside is => eq (is.symm.trans (reported q inside).1), .inl ⟨e', now, rfl⟩⟩)
   refine ⟨seq, l.rows, none, result, ⟨⟨p, R.queue, R.busy, bits, l, body⟩, start, grown, marked', ?_, ?_, ?_, ?_,
-    fun _ sees => Reports.step sees wf (.of booked) T.noted keepsMarks fun c inside done => ?_⟩⟩
+    fun sees => Reports.step sees wf (.of booked) T.noted keepsMarks fun c inside done => ?_⟩⟩
   · rw [held]
     change shown.superseded_timers.val = x.superseded_timers.val ++ []
     rw [T.timers, List.append_nil]

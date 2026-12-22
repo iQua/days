@@ -2,6 +2,7 @@ import Proof.Dispatch.StartArms
 import Proof.Dispatch.StartStages
 import Proof.Dispatch.StartLanes
 import Proof.Dispatch.StartPorts
+import Proof.Dispatch.StartRecords
 
 /-! # A run of the shipped Scalar engine without spraying and Swift
 
@@ -107,12 +108,11 @@ theorem Approved.arms (p : Approved HPCC im)
 
 /-- **The run of the shipped driver**, for an accepted image without spraying and Swift.
 
-It is about the events and the state: hosts, switches, queues, packets and new events. It says
-nothing about the engine's summary counters, retained packets, arrivals and departures: not every
-handler is proved to record what its event records in the model (`recording`,
-[ASSUMPTIONS.md](ASSUMPTIONS.md)). The model has no rows of the schedulers, the ECN queues and the
-transports. For these fields, "the run's result" in F2, F3 and F5 is
-the result of the model. -/
+It is about the events, the state (hosts, switches, queues, packets) and the records: when the loop
+returns, the engine has recorded what the model has (`Ledger.Sees`). These are the summary
+counters in every mode and, in Full observation, the recorded packets, the departures and the arrivals.
+The step from the final state to the `RunResult` is not part of the theorem, and the
+model has no rows of the schedulers, the ECN queues and the transports ([ASSUMPTIONS.md](ASSUMPTIONS.md)). -/
 theorem first_run (p : Approved HPCC im)
     (start : Starts im mode x) {t : Tables d (first HPCC c d sides im x log).setting.image}
     (o : Driven (first HPCC c d sides im x log).setting t) {T : Type} {n : Wiring.Notebook T} {notes : T}
@@ -126,10 +126,12 @@ theorem first_run (p : Approved HPCC im)
     let r := (first HPCC c d sides im x log).setting
     ∃ before, InitialMachine r.image before ∧ Lawful r.image r.port.choice (Dispatched (bodies r)) ∧
       ∃ frames after, Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log
-        frames after := by
+        frames after ∧
+      Ledger.Sees HostArm.kindOf (Completion.ledger final) (observe after) := by
   intro r
   obtain ⟨init, whole⟩ := Passed.whole (l := first HPCC c d sides im x log) p.passed start o p.paced p.flowing
     (Passed.ported (l := first HPCC c d sides im x log) p.passed start o linking channels) fallback startup calls memory
-  exact ⟨_, init, (p.arms start o ledger walks linking channels staging).assembled whole⟩
+  obtain ⟨lawful, frames, after, run⟩ := (p.arms start o ledger walks linking channels staging).assembled whole
+  exact ⟨_, init, lawful, frames, after, run, p.passed.recorded start init run⟩
 
 end DispatchProof.Start

@@ -632,7 +632,7 @@ theorem plain_feedback
       (renewed_one generator rfl rfl rfl id id rfl (fun _ _ => .alike rfl rfl)) trivial (by rw [Q.timers]; simp)
       (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val) back named'
         (host_state mem (Prod.mk.inj role).1.symm sync host) does others fun seq => ?_) ?_
-      (ends := some .Feedback) (logged := fun _ => ⟨e, stored, wrote⟩)
+      (ends := some .Feedback) (logged := ⟨e, stored, wrote⟩)
     · rw [armed_row]
       refine Eq.mpr (congrArg₂ (Swap _ _ · · _ _) old new) ?_
       exact .keep
@@ -648,7 +648,7 @@ theorem plain_feedback
       (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
       (Reception.renewed (net := x.image) (.same rfl rfl rfl)) trivial (by rw [Q.timers]; simp)
       (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call back rfl (host_state mem (Prod.mk.inj role).1.symm sync host) does rfl
-        fun seq => .keep) ?_ (ends := some .Delivered) (logged := fun _ => ⟨e, stored, wrote⟩)
+        fun seq => .keep) ?_ (ends := some .Delivered) (logged := ⟨e, stored, wrote⟩)
     intro R
     rw [rest_of (s := s) (s' := { s with received_packets := total }) rfl rfl (fun _ => rfl)]
     exact does
@@ -701,7 +701,7 @@ theorem cnp_arrival
       (by rw [listed.packet identity]; simp [factsOf, kind', kindOf])
       (by rw [listed.packet identity, found_flow (run.still there) Q.host index first generator]; rfl)
       (host_state mem (Prod.mk.inj role).1.symm sync Q.host) does others fun seq => ?_) ?_
-    (ends := some .Feedback) (logged := fun _ => ⟨e, stored, wrote⟩)
+    (ends := some .Feedback) (logged := ⟨e, stored, wrote⟩)
   · rw [armed_row]
     refine Eq.mpr (congrArg₂ (Swap _ _ · · _ _) (old.trans before') (new.trans after')) ?_
     exact .keep

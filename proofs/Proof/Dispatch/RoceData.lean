@@ -427,7 +427,7 @@ theorem roce_data
     (fun t => (sized t).2) run given
     buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T sent act empty other target here named ?_ ?_
     ⟨rfl, rfl, rfl, rfl⟩ hears rfl ?_
-    (logged := by exact fun _ => ⟨e, stored, booked⟩)
+    (logged := by exact ⟨e, stored, booked⟩)
   · cases answer with
     | none => obtain rfl : out = none := carries; exact shape
     | some answer =>

@@ -294,7 +294,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
   refine landing (SPRAY := SPRAY) (sentBits := sentBits) owned ids distinct listed starts
     (fun p inside => sized _ (fitting p inside)) run filled buf held rest' sync wf live mem owner rfl role ran
     (req := none) (timer := none) T.landed drawn empty T.writes rfl rings brought ?_ ?_ ?_ trivial (by simp [T.timers]) (fun same' _ => data_effect silent same')
-    minted (echoes := false) (by simp) (by simp) (.inl rfl) ?_ (ends := none) (logged := fun _ => ⟨e, here, T.books⟩)
+    minted (echoes := false) (by simp) (by simp) (.inl rfl) ?_ (ends := none) (logged := ⟨e, here, T.books⟩)
   · intro j h other host g inside g' inside' flow
     obtain ⟨p, atP⟩ := List.mem_iff_getElem?.mp inside
     obtain ⟨q, atQ⟩ := List.mem_iff_getElem?.mp inside'

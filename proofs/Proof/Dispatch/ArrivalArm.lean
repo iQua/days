@@ -491,7 +491,7 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
     (fun p now => (drawn.noted p now).imp_right fun is => by
       exact (List.Perm.of_eq (E.queue (sentBits := sentBits) (fix.carried a.payload.val a.target.val)).symm).mem_iff.mpr
         (E.order.mem_iff.mpr (List.mem_append_right _ is))) renewed E.flag (by obtain ⟨_, hostsY, _⟩ := E.rows; rw [hostsY]; exact tabled_retable table) segments ?shows ?fit ?laters ?queued ?records stays
-    fun _ => ⟨e.descriptor :: b.fresh, E.books, ?books⟩
+    ⟨e.descriptor :: b.fresh, E.books, ?books⟩
   case books =>
     have marked : ∀ {p}, p ∈ (before.localState ⟨id, .host, slotU.val⟩).marked → p ∈ (before.localState ⟨id, .host, slotU.val⟩).wireCopies :=
       fun inside => ((sync.valid.2.2.2.2.1.marks _ mem).2 _ inside).1
