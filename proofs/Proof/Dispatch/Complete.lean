@@ -132,6 +132,6 @@ theorem first_run (p : Approved HPCC im)
   obtain ⟨init, whole⟩ := Passed.whole (l := first HPCC c d sides im x log) p.passed start o p.paced p.flowing
     (Passed.ported (l := first HPCC c d sides im x log) p.passed start o linking channels) fallback startup calls memory
   obtain ⟨lawful, frames, after, run⟩ := (p.arms start o ledger walks linking channels staging).assembled whole
-  exact ⟨_, init, lawful, frames, after, run, p.passed.recorded start init run⟩
+  exact ⟨_, init, lawful, frames, after, run, Passed.recorded (l := first HPCC c d sides im x log) p.toPassed start init run⟩
 
 end DispatchProof.Start
