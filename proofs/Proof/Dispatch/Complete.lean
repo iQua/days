@@ -9,7 +9,7 @@ import Proof.Dispatch.StartPorts
 returned the state `x`, and the driver returned from its loop. Then the run is an execution of
 the model with the bodies of the nine arms, and these bodies are lawful, so F1 to F5
 ([Lawful.lean](Lawful.lean)) hold for it. `HPCC` is the flag of the driver
-(`image_has_hpcc`), on or off, but `Owed.switchPlain` still asks that it is off.
+(`image_has_hpcc`), on or off.
 
 The premises are in four groups. `Approved` has the checks of the validator, `Driven` the
 driver and its tables, `Owed` what the arms do not prove yet, and the rest is the contract of the event
@@ -58,14 +58,11 @@ section
 
 open HostArm
 
-/-- **What the arms do not prove yet.** Each field is a premise of one arm in
+/-- **What the arms do not prove yet.** The field is a premise of one arm in
     [Open.lean](Open.lean), and goes away with the proof that it names. -/
 structure Owed (r : Setting HeapT M A Y) : Prop where
   /-- `Remote`: no host that a TCP packet reaches has a stage. -/
   unstaged : TcpUnstaged r.image r.During
-  /-- `Receiving.plain`: `switch_remote_arrival` is not proved yet for runs with HPCC (lane D1k).
-      No other premise asks for a run without HPCC. -/
-  switchPlain : r.HPCC = false
 
 end
 
@@ -113,7 +110,7 @@ theorem Approved.arms (p : Approved HPCC im)
     remoteArrival := ⟨plain, runImage_armed, p.bound.controlled, owed.unstaged, p.separate, staging.timers,
       fun _ => Iff.rfl⟩
     switchReady := ⟨by change im.spray.isSome = false; rw [p.unsprayed]; rfl, rfl, frame_fits im⟩
-    switchArrival := ⟨owed.switchPlain, rfl, p.flowing.classed, Launch.rooted (l := first HPCC c d sides im x log) linking⟩
+    switchArrival := ⟨p.flowing.classed, Launch.rooted (l := first HPCC c d sides im x log) linking⟩
     timeout := ⟨plain, fun _ fits => fits⟩
     pacing := ⟨plain, Launch.ways (l := first HPCC c d sides im x log) passed o.tabled channels
       (Passed.formed (l := first HPCC c d sides im x log) passed start o).1.1

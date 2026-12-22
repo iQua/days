@@ -30,10 +30,10 @@ def Aside (x y : Rust) : Prop :=
 theorem install_apart {x y : Rust} {payload : event.PayloadId} {choice : U32}
     (absent : StoreProof.storeMap StoreProof.payloadOf x.packets payload.val = none)
     (run : scalar.TransitionState.install_spray_choice x payload choice = ok y) :
-    KeepsPaths x y ∧ ∃ choices, y = { x with spray := choices } := by
+    KeepsPaths x y (· = payload) ∧ ∃ choices, y = { x with spray := choices } := by
   unfold scalar.TransitionState.install_spray_choice at run
   cases has : x.spray with
-  | none => simp only [has] at run; cases same run; exact ⟨.of rfl rfl, _, rfl⟩
+  | none => simp only [has] at run; cases same run; exact ⟨(KeepsPaths.of rfl rfl).weaken fun _ => False.elim, _, rfl⟩
   | some rt =>
   simp only [has] at run
   obtain ⟨⟨o, ps⟩, insert, run⟩ := bound run
@@ -41,19 +41,25 @@ theorem install_apart {x y : Rust} {payload : event.PayloadId} {choice : U32}
   refine ⟨?_, _, rfl⟩
   by_cases before : Choosing x
   swap
-  · exact ⟨fun b => absurd b before, fun b => absurd b before, by simp [has]⟩
+  · exact ⟨fun b => absurd b before, fun b => absurd b before, by simp [has], fun b => absurd b before⟩
   obtain ⟨t, step, inv, view, _⟩ := StoreProof.store_insert choiceInst choiceCopy choiceOf choice_reads rt.packets
-    (before rt has) ⟨payload, choice⟩
-    (StoreProof.store_insert_room choiceInst choiceCopy choiceOf choice_reads rt.packets (before rt has)
+    (before.table rt has) ⟨payload, choice⟩
+    (StoreProof.store_insert_room choiceInst choiceCopy choiceOf choice_reads rt.packets (before.table rt has)
       ⟨payload, choice⟩ insert)
   obtain ⟨-, rfl⟩ := Prod.mk.inj (same (insert.symm.trans step))
-  have after : Choosing { x with spray := some { rt with packets := ps } } := fun _ eq => by cases eq; exact inv
+  have after : Choosing { x with spray := some { rt with packets := ps } } :=
+    ⟨fun _ eq => by cases eq; exact inv, .kept (x := x) rfl (by rw [has]; rfl) before.steered⟩
   refine ⟨fun _ => after, fun _ d _ was => path_congr (x := x)
-    (y := { x with spray := some { rt with packets := ps } }) rfl before after ?_, by simp [has]⟩
-  have other : d.id.val ≠ payload.val := fun eq => was (eq ▸ absent)
-  have map : StoreProof.storeMap choiceOf ps d.id.val = StoreProof.storeMap choiceOf rt.packets d.id.val := by
-    rw [view]; simp [StoreSpec.Map.put, choiceOf, other]
-  simp only [has, Option.map_some, choiceAt, map]
+    (y := { x with spray := some { rt with packets := ps } }) rfl before after ?_, by simp [has], fun _ p drawn => ?_⟩
+  · have other : d.id.val ≠ payload.val := fun eq => was (eq ▸ absent)
+    have map : StoreProof.storeMap choiceOf ps d.id.val = StoreProof.storeMap choiceOf rt.packets d.id.val := by
+      rw [view]; simp [StoreSpec.Map.put, choiceOf, other]
+    simp only [has, Option.map_some, choiceAt, map]
+  · refine or_iff_not_imp_right.mpr fun other => ?_
+    have other : p.val ≠ payload.val := fun eq => other (UScalar.eq_of_val_eq eq)
+    have map : StoreProof.storeMap choiceOf ps p.val = StoreProof.storeMap choiceOf rt.packets p.val := by
+      rw [view]; simp [StoreSpec.Map.put, choiceOf, other]
+    simpa only [drawnFor, has, Option.bind_some, choiceAt, map] using drawn
 
 /-- **What `send_reply` does**: the answer is stored with this instant as its source time
     and takes its place in the source order of the queue. -/
@@ -68,7 +74,7 @@ structure Replied (x y : Rust) (slot : Nat) (parent : event.Event) (reply : imag
   stock : packets y = (packets x).put reply.id.val ⟨reply, some parent.key.time_ns.val, ⟨0, false⟩⟩
   queue : s'.queue.contents = SourceTick.placed (fun p => StoreProof.storeView y.packets p.val) reply
     parent.key.time_ns s.queue.contents
-  paths : KeepsPaths x y
+  paths : KeepsPaths x y (· = reply.id)
   row : s' = { s with queue := s'.queue, next_origin_seq := s'.next_origin_seq }
 
 theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
@@ -89,8 +95,9 @@ theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
   have none' : StoreProof.storeMap StoreProof.payloadOf x.packets reply.id.val = none := by
     rw [← StoreProof.storeView_eq]; exact Option.map_eq_none_iff.mp absent
   obtain ⟨⟨w, reply'⟩, choose, run⟩ := bound run
-  have chosen : reply = reply' ∧ KeepsPaths x w ∧ ∃ sp, w = { x with packets := ps, spray := sp } := by
-    have plain : KeepsPaths x { x with packets := ps } := .of rfl rfl
+  have chosen : reply = reply' ∧ KeepsPaths x w (· = reply.id) ∧ ∃ sp, w = { x with packets := ps, spray := sp } := by
+    have plain : KeepsPaths x { x with packets := ps } (· = reply.id) :=
+      (KeepsPaths.of (x := x) (y := { x with packets := ps }) rfl rfl).weaken fun _ => False.elim
     split at choose
     · cases echoed with
       | none => cases same choose; exact ⟨rfl, plain, _, rfl⟩
@@ -124,7 +131,7 @@ theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
         rw [eq] at keeps
         have shape : w = { x with packets := ps, spray := sp } := packets ▸ shape
         subst shape
-        exact ⟨rfl, ⟨keeps.choosing, fun b d _ was => keeps.path b d was was, keeps.sprays⟩, sp, rfl⟩
+        exact ⟨rfl, ⟨fun b => ⟨(keeps.choosing b).table, (keeps.choosing b).steered⟩, fun b d _ was => keeps.path b d was was, keeps.sprays, keeps.noted⟩, sp, rfl⟩
     · cases same choose; exact ⟨rfl, plain, _, rfl⟩
   obtain ⟨rfl, keeps, sp, rfl⟩ := chosen
   obtain ⟨⟨r1, l⟩, log, run⟩ := bound run
@@ -286,7 +293,7 @@ theorem Taken.silent {x y : Rust} {slot : Nat} {packet : image.PacketDescriptor}
       s'.next_origin_seq = s.next_origin_seq) :
     Answering x y slot a s s' none [] mark :=
   ⟨T.host, T.hosts, T.indices, T.switches, T.whole.trans whole, T.net, T.ledger, T.flag, T.store, ⟨_, named ▸ T.ends, by simp, rfl⟩,
-    (show s'.queue.contents = s.queue.contents by rw [port.1]), T.paths, grows, port.2.1, port.2.2.1, by rw [port.2.2.2]; rfl⟩
+    (show s'.queue.contents = s.queue.contents by rw [port.1]), T.paths.weaken fun _ => False.elim, grows, port.2.1, port.2.2.1, by rw [port.2.2.2]; rfl⟩
 
 /-- A row of the trace changes nothing that the run reads. -/
 theorem Taken.traced {x w : Rust} {slot : Nat} {packet : image.PacketDescriptor} {s s' : image.HostState}
@@ -320,25 +327,22 @@ theorem Taken.answers {x w y : Rust} {slot : Nat} {packet reply : image.PacketDe
     rw [T.hosts, List.set_set]
   · have := R.queue
     rw [port.1] at this; exact this
-  · refine ⟨fun b => R.paths.choosing (T.paths.choosing b), fun b d stored was => ?_,
-      R.paths.sprays.trans T.paths.sprays⟩
+  · refine (T.paths.trans R.paths fun p stored was => ?_).weaken fun p who => ⟨reply, rfl, who.resolve_left id⟩
     -- A stored packet that was stored before the call was stored between the two steps.
-    have between : StoreProof.storeMap StoreProof.payloadOf w.packets d.id.val ≠ none := by
-      intro gone
-      have now : packets w d.id.val = none := by
-        change (StoreProof.storeView w.packets d.id.val).map _ = _
-        rw [StoreProof.storeView_eq, gone]; rfl
-      by_cases new : d.id.val = reply.id.val
-      · -- The answer's id is new, so nothing with it was stored before the call.
-        refine was ?_
-        have other : packets w d.id.val = packets x d.id.val := drop_other T.ends (by rw [new]; exact differs)
-        rw [← StoreProof.storeView_eq]; exact Option.map_eq_none_iff.mp (other.symm.trans now)
-      · refine stored ?_
-        have := congrFun R.stock d.id.val
-        rw [StoreSpec.Map.put, ite_eq_right new] at this
-        have this : packets y d.id.val = none := this.trans now
-        rw [← StoreProof.storeView_eq]; exact Option.map_eq_none_iff.mp this
-    exact (R.paths.path (T.paths.choosing b) d stored between).trans (T.paths.path b d between was)
+    intro gone
+    have now : packets w p = none := by
+      change (StoreProof.storeView w.packets p).map _ = _
+      rw [StoreProof.storeView_eq, gone]; rfl
+    by_cases new : p = reply.id.val
+    · -- The answer's id is new, so nothing with it was stored before the call.
+      refine was ?_
+      have other : packets w p = packets x p := drop_other T.ends (by rw [new]; exact differs)
+      rw [← StoreProof.storeView_eq]; exact Option.map_eq_none_iff.mp (other.symm.trans now)
+    · refine stored ?_
+      have := congrFun R.stock p
+      rw [StoreSpec.Map.put, ite_eq_right new] at this
+      have this : packets y p = none := this.trans now
+      rw [← StoreProof.storeView_eq]; exact Option.map_eq_none_iff.mp this
   · rw [row]; exact grows
   · rw [row]; exact port.2.1
   · rw [row]; exact port.2.2.1

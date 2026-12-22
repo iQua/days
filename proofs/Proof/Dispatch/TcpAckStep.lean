@@ -316,26 +316,21 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
       rw [state, List.set_set]
     · obtain ⟨own', ⟨header, data⟩, unmarked⟩ := fromFlow p mem
       exact ⟨unmarked, by rw [data]; rfl, own' ▸ on⟩
-    · have last : ∀ d, (Choosing w) → scalar.TransitionState.spray_decoded_data_path y d =
-          scalar.TransitionState.spray_decoded_data_path w d := fun d before =>
-        path_congr net before (fun rt eq => before rt (spray ▸ eq)) (by rw [spray])
-      refine ⟨fun b rt eq => T.paths.choosing b rt (spray ▸ eq), fun b d stored was => ?_,
-        (by rw [spray] : y.spray.isSome = w.spray.isSome).trans T.paths.sprays⟩
-      refine (last d (T.paths.choosing b)).trans (T.paths.path b d ?_ was)
+    · refine (T.paths.trans (KeepsPaths.of net spray) fun p stored was => ?_).weaken fun _ who => (who.elim id id).elim
       -- A packet that is stored before and after the call is not a new one, so it is stored in `w`.
       intro gone
-      have now : packets w d.id.val = none := by
-        change (StoreProof.storeView w.packets d.id.val).map _ = _
+      have now : packets w p = none := by
+        change (StoreProof.storeView w.packets p).map _ = _
         rw [StoreProof.storeView_eq, gone]; rfl
-      by_cases new : d.id.val ∈ plan.packets.val.map (·.id.val)
-      · obtain ⟨p, inside, eq⟩ := List.mem_map.mp new
-        obtain ⟨home, low', _⟩ := minted p inside
-        have other : packets w d.id.val = packets x d.id.val :=
+      by_cases new : p ∈ plan.packets.val.map (·.id.val)
+      · obtain ⟨q, inside, eq⟩ := List.mem_map.mp new
+        obtain ⟨home, low', _⟩ := minted q inside
+        have other : packets w p = packets x p :=
           drop_other T.ends (by rw [← eq, named]; exact differs _ home low')
         refine was ?_
         rw [← StoreProof.storeView_eq]; exact Option.map_eq_none_iff.mp (other.symm.trans now)
       · refine stored ?_
-        have this : packets y d.id.val = none := by rw [enters, TcpSend.Enter.other new]; exact now
+        have this : packets y p = none := by rw [enters, TcpSend.Enter.other new]; exact now
         rw [← StoreProof.storeView_eq]; exact Option.map_eq_none_iff.mp this
     · have := congrArg List.length wires
       simp only [List.length_map, emits, List.length_mapIdx] at this
