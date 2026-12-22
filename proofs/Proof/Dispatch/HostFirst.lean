@@ -301,7 +301,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
       generators := gens3, next_payload_seq := cursor, sourced_packets := v2, queue := q
       tx_ready_pending := pending, next_origin_seq := seq }, ⟨{ erase h with generators := gens3, next_payload_seq := cursor, sourced_packets := v2 },
       sent.entries.filter fun s => sends h s.1, plan.packets.val, [], TcpSend.issues a plan.timer ready⟩,
-    { other := ⟨rfl, rfl, rfl, rfl, rfl⟩
+    { other := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩
       rows := ⟨states', rfl, ?_⟩
       old := hostAt, erased := rfl, flows := flows, ledger := rfl, aside := .inr ⟨on, asideS.trans asideR⟩
       sources := fun sb => source sb ready head.1
