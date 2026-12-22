@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Sourced by each mutation script. Work only in a private copy.
+# MUTANTS="label ..." runs only these. EXTRACTED=DIR keeps the extraction of the unchanged tree
+# in DIR, by the hash of its inputs, for the next run.
 set -euo pipefail
 group=${1:?expected an extraction group}
 proof_dir=${2:-$group}
@@ -7,11 +9,34 @@ proof_dir=${2:-$group}
 source "$(dirname "${BASH_SOURCE[0]}")/snapshot.sh"
 echo "snapshot base $(git -C "$root" rev-parse HEAD), group $group"
 generated=proofs/Proof/$group/Funs.lean
-./proofs/extract.sh
+only=$group
+[[ $group != Endpoints ]] || only=
+key=$(git -C "$root" ls-files -z --cached --others --exclude-standard -- ':!lean' ':!legacy' ':!docs' \
+  ':!tests' ':!proofs/*.md' ':!proofs/*.lean' ':!proofs/mutate-*.sh' ':!proofs/compiler-mutation.sh' |
+  python3 -c 'import hashlib, sys
+h = hashlib.sha256()
+for name in sorted(filter(None, sys.stdin.buffer.read().split(b"\0"))):
+    h.update(name + b"\0" + hashlib.sha256(open(name, "rb").read()).digest())
+print(h.hexdigest())')
+kept=${EXTRACTED:+$EXTRACTED/$key.tar}
+if [[ -n $kept && -f $kept ]]; then
+  tar -xf "$kept"
+else
+  ./proofs/extract.sh
+  if [[ -n $kept ]]; then
+    mkdir -p "$EXTRACTED"
+    (cd proofs && python3 -I groups.py extract) | while read -r name _ types; do
+      printf 'proofs/Proof/%s/%s.lean\n' "$name" "$types" "$name" Funs
+    done | tar -cf "$kept.$$" -T -
+    mv "$kept.$$" "$kept"
+  fi
+fi
+echo "unchanged extraction $key $(git hash-object "$generated")"
 cp "$generated" "$work/original.lean"
 
 mutate() {
   local label=$1 file=$2 proof=$3 old=$4 new=$5 reason=$6 log="$work/check.log"
+  [[ -z ${MUTANTS:-} || " $MUTANTS " == *" $label "* ]] || return 0
   echo "MUTATE $label in $file: $old -> $new"
   test -f "$file" && test ! -L "$file" || exit 1
   cp "$file" "$work/original.rs"
@@ -28,7 +53,7 @@ if text.count(old) != 1 or old == new:
 p.write_text(text.replace(old, new))
 PY
   echo "mutated  $(git hash-object "$file")"
-  if ! ./proofs/extract.sh --write > "$work/extract.log" 2>&1; then
+  if ! ./proofs/extract.sh --write "$only" > "$work/extract.log" 2>&1; then
     tail -60 "$work/extract.log" >&2
     exit 1
   fi
@@ -37,8 +62,9 @@ PY
     exit 1
   fi
   echo "extracted $(git hash-object "$generated")"
-  rm -rf "$work/tree/proofs/.lake/build" "$work/tree/lean/.lake/build"
-  if ./proofs/check.sh > "$log" 2>&1; then
+  # Only the module of the named theorem and its imports: another module may break as well.
+  cp "$work/extract.log" "$log"
+  if (cd proofs && CI=true lake --no-cache build "+Proof.$proof_dir.${proof%.*}") >> "$log" 2>&1; then
     echo "Mutation survived: $label" >&2
     exit 1
   fi
