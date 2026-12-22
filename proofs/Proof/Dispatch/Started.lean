@@ -828,6 +828,13 @@ theorem index_loop {states : alloc.vec.Vec image.HostState} {joins : Slice event
       simp only [more, ite_false] at run
       cases same run; exact ⟨by omega, done, fun off _ => off⟩
 
+/-- The copied hosts have the same senders. -/
+theorem senders_copy {a b : List image.HostState} (copies : List.Forall₂ HostCopy a b) :
+    a.map (·.generators) = b.map (·.generators) := by
+  induction copies with
+  | nil => rfl
+  | cons one _ ih => rw [List.map_cons, List.map_cons, ih, one.1]
+
 theorem swiftless_copy {a b : List image.HostState} (copies : List.Forall₂ HostCopy a b)
     (without : ∀ s ∈ a, s.swift_receivers = none ∧ ∀ g ∈ s.generators.val, ∀ w, g.kind ≠ .Swift w) :
     ∀ s ∈ b, s.swift_receivers = none ∧ ∀ g ∈ s.generators.val, ∀ w, g.kind ≠ .Swift w := by
@@ -846,7 +853,7 @@ theorem tables {states : alloc.vec.Vec image.HostState} {joins : Slice event.Flo
       (∀ (slot : Nat) i s, (HostArm.indices h)[slot]? = some i → (HostArm.states h)[slot]? = some s →
         stage_index.HostStageSlot.build s joins = ok i) ∧
       ((∀ s ∈ states.val, s.swift_receivers = none ∧ ∀ g ∈ s.generators.val, ∀ w, g.kind ≠ .Swift w) →
-        HostArm.tabled h = true) := by
+        HostArm.tabled h = (true, none)) := by
   unfold scalar.HostStore.tables at run
   obtain ⟨⟨indices, swift⟩, build, run⟩ := bound run
   obtain ⟨count, built, form⟩ := index_loop _ rfl (by simp) (by simp [alloc.vec.Vec.with_capacity])
@@ -1067,6 +1074,7 @@ theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
       hosts := kept ▸ copied_vec (fun _ _ => host_copy) cloneHosts
       indexed := count.trans (congrArg List.length kept).symm
       form := fun without => form (swiftless_copy copies without)
+      lists := (HostArm.built_lists index).copied (senders_copy copies)
       switches := copied_vec (fun _ _ => switch_copy) cloneSwitches
       flagged := by
         have is := flag_loop _ rfl ask
