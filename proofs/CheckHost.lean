@@ -95,6 +95,16 @@ def plan (e : event.Event) (g : Gen) (l : Model.Table) (r : Request)
   unless actual = expect do throw s!"host output differs: {repr actual}"
   return l'
 
+/-- A host table whose one host owns `g`. The import reads only the generators. -/
+def ownerOf (g : Gen) : Slice image.HostState :=
+  Slice.from [{
+    egress_link := 0#u64, queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := false
+    generators := alloc.vec.Vec.from [g] (by scalar_tac), stages := alloc.vec.Vec.new _
+    tcp_receivers := alloc.vec.Vec.new _, dcqcn_receivers := none, roce_receivers := none
+    roce_selective := none, pfc := none, next_origin_seq := 0#u64, next_payload_seq := 0#u64
+    sourced_packets := 0#u64, departed_packets := 0#u64, received_packets := 0#u64 }]
+    (by scalar_tac)
+
 def check (cc : Bool) (c : Capture) : Except String Unit := do
   let g := gen cc
   let s := sender cc
@@ -103,8 +113,8 @@ def check (cc : Bool) (c : Capture) : Except String Unit := do
       c.reserved == dataWords packet && c.arrival == eventWords (arrival cc) &&
       c.header == [wireAck.acknowledgment.val,wireAck.acknowledged_bytes.val,
         wireAck.echoed_sent_time_ns.val] do throw "host input differs"
-  let .Ok l ← get "seed" (tcp_ledger.seed Model.ops (Model.iterator Packet)
-    (Model.iterator Gen) [packet] [g]) | throw "seed refused"
+  let .Ok l ← get "seed" (tcp_ledger.seed Model.ops (Slice.from [packet] (by scalar_tac))
+    (ownerOf g)) | throw "seed refused"
   let .Ok () ← get "sequences" (validate.tcp.sequences (Model.iterator Packet)
     s g.next_emission [packet]) | throw "bad sequences"
   let .Ok () ← get "cover" (validate.tcp.cover Model.ops l g.flow s) | throw "bad coverage"
