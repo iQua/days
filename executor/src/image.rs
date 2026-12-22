@@ -258,7 +258,7 @@ impl HostState {
     /// Mutable host-owned HPCC sender history and live INT prefixes.
     #[inline(always)]
     pub fn hpcc_state_mut(&mut self) -> Option<&mut HostHpccState> {
-        match self.pfc.as_deref_mut() {
+        match &mut self.pfc {
             Some(link) => link.hpcc_state_mut(),
             None => None,
         }
@@ -766,9 +766,12 @@ impl HostPfcState {
 
     #[inline(always)]
     pub fn hpcc_state_mut(&mut self) -> Option<&mut HostHpccState> {
-        match self.extra.as_deref_mut() {
-            Some(HostLinkExtra::Hpcc(hpcc) | HostLinkExtra::CreditHpcc { hpcc, .. }) => Some(hpcc),
-            _ => None,
+        match &mut self.extra {
+            Some(extra) => match &mut **extra {
+                HostLinkExtra::Hpcc(hpcc) | HostLinkExtra::CreditHpcc { hpcc, .. } => Some(hpcc),
+                HostLinkExtra::Credit(_) => None,
+            },
+            None => None,
         }
     }
 
