@@ -42,7 +42,7 @@ private def feedback {kind : NodeKind} (previous next : Option ArmedTimer)
     summaryDelta := RunSummary.zero, observedPackets := [], arrivals := [], departures := []
     decisions := [] }
 
-/- Record the ACK before retiring the timeout (scalar.rs:4982–4983,7323–7387). -/
+/- Record the ACK before retiring the timeout (`arrival` in `executor/src/scalar/record.rs`). -/
 private def response {kind : NodeKind} : TransitionResult Sender kind :=
   { feedback (some old) (some newArm) [replacement] with
     summaryDelta := { RunSummary.zero with feedbackPackets := 1, feedbackBytes := 64 }
@@ -245,7 +245,8 @@ theorem roce_ack_replay :
   decide
 
 /-- TCP permits several carriers of the same executable identity. The earliest
-alone is retired (executor/src/validate.rs:4892–4903, scalar.rs:1245–1268). -/
+alone is retired (`validate_blocked_tcp_timer` in `executor/src/validate.rs`,
+`remove_superseded_timer` in `executor/src/scalar.rs`). -/
 theorem imported_residue :
     let tcp : ArmedTimer := ⟨.tcp 0, old.deadlineNs⟩
     let duplicate := timeout old.deadlineNs 3
@@ -258,7 +259,8 @@ theorem imported_residue :
   decide
 
 /-- A RoCE pacing tick can share the token and deadline with its unique timeout
-(executor/src/validate.rs:2115–2136, scalar.rs:5305–5334). -/
+(`validate_roce_generator` in `executor/src/validate.rs`, `timers` in
+`executor/src/scalar/qp.rs`). -/
 theorem pacing_tick_survives :
     let tick := { timeout old.deadlineNs 0 with kind := .pacingTimer }
     dispatchResidue ack (some old) [ack, tick, stale] = [tick] := by
@@ -284,8 +286,8 @@ private def stageImage : SimulationImage Senders :=
     armedTimers := fun _ s => s.privateState }
 
 /-- The final ACK releases two gated TCP stages. Each arms its first timeout.
-Only the first claims the idle egress (executor/src/scalar.rs:2204–2238,
-2316–2318,5171–5199,7233–7275). Neither timer can replace the parent's own arm. -/
+Only the first claims the idle egress (`activate_ready_collectives` and `issue_tcp` in
+`executor/src/scalar/host.rs`). Neither timer can replace the parent's own arm. -/
 theorem completing_ack_releases_tcp_stages :
     let first := timeout newArm.deadlineNs 2 4
     let ready : Event := ⟨⟨ack.key.timeNs, 2, host.id, 3⟩, host.id, .txReady, 4, false⟩
@@ -336,7 +338,8 @@ theorem completing_ack_releases_tcp_stages :
   decide
 
 /-- A TCP arm can move to a fresh attempt or be discharged entirely. A RoCE
-re-arm with the same deadline still retires the old key (scalar.rs:5040–5052). -/
+re-arm with the same deadline still retires the old key (`acknowledge` in
+`executor/src/scalar/qp.rs`). -/
 theorem feedback_cases :
     let tcp : ArmedTimer := ⟨.tcp 0, old.deadlineNs⟩
     let retry : ArmedTimer := ⟨.tcp 4, newArm.deadlineNs⟩

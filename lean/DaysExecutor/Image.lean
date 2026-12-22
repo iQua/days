@@ -3,7 +3,7 @@ import DaysExecutor.Timers
 namespace DaysExecutor
 
 /--
-Closed semantic LP role mirroring `executor/src/model.rs:5-11` (`NodeKind`).
+Closed semantic LP role mirroring `NodeKind` in `executor/src/model.rs`.
 -/
 inductive NodeKind where
   | host
@@ -13,7 +13,8 @@ inductive NodeKind where
 /-- Stable flow identifier used by immutable packet descriptors. -/
 abbrev FlowId := Nat
 
-/-- PFC control data carried by a reverse-channel `RemoteArrival` (scalar.rs:6812–6855). -/
+/-- PFC control data carried by a reverse-channel `RemoteArrival` (`PfcHeader` in
+`executor/src/image.rs`, sent by `deliver` in `executor/src/scalar/pfc/threshold.rs`). -/
 structure PfcHeader where
   controlledLink : LinkId
   priority : Nat
@@ -22,21 +23,24 @@ structure PfcHeader where
 
 /--
 PFC and StageNotify are packet payloads on the existing `RemoteArrival` event kind
-(`executor/src/scalar.rs:2943–2947,3545–3554`). A StageNotify also names the sender's
-`PacingTimer` before it crosses the lane (`scalar.rs:2249–2269,2402–2423,4194–4197`).
+(`switch_remote_arrival` in `executor/src/scalar/switch.rs`, `host_remote_arrival` in
+`executor/src/scalar/host.rs`). A StageNotify also names the sender's `PacingTimer` before it
+crosses the lane (`host_notify_timer` in `executor/src/scalar/host.rs`).
 -/
 inductive PacketKind where
   | data
   | feedback
   | pfc (header : PfcHeader)
-  /-- Permanent source-local, zero-byte token (executor/src/image.rs:1062–1063). -/
+  /-- Permanent source-local, zero-byte token (`PacketKind::RocePacingTimer` in
+  `executor/src/image.rs`). -/
   | rocePacingTimer
   | stageNotify
   deriving DecidableEq, Repr, Ord
 
 /--
 Semantic classification of Rust's channel indices. The validator separates PFC monitors and
-notify lanes from routed service (`executor/src/validate.rs:809–813,6238–6280`).
+notify lanes from routed service (`validate_pfc`, `validate_notify_lanes` and
+`validate_channels` in `executor/src/validate.rs`).
 The PFC link below is the *controlled* link, distinct from the channel's reverse link.
 A credit lane obeys the same endpoint and latency rules, so the Dispatch proof decodes it as
 `pfc` for those conditions only (`proofs/Proof/Dispatch/ChannelTable.lean`).
@@ -55,7 +59,7 @@ def PacketKind.deliveryLane : PacketKind → Option DeliveryLane
   | .rocePacingTimer => none
 
 /-- Per-attempt identity shared by all holders. Projecting the Rust descriptor
-(`executor/src/image.rs:956–963,1004–1044`) leaves the mutable CE bit on the wire.
+(`PacketDescriptor` in `executor/src/image.rs`) leaves the mutable CE bit on the wire.
 A retry has a fresh payload ID, even when it repeats the same sequence number. -/
 structure PacketIdentity where
   id : PayloadId
@@ -91,7 +95,7 @@ def PacketIdentity.toDescriptor (p : PacketIdentity) (ce : Bool) : PacketDescrip
 @[simp] theorem PacketDescriptor.toDescriptor_identity (p : PacketDescriptor) :
     p.identity.toDescriptor p.ecnMarked = p := rfl
 
-/-- A successful ECN decision only sets CE (executor/src/scalar.rs:3176–3205,6883–6889). -/
+/-- A successful ECN decision only sets CE (`marked` in `executor/src/scalar/record.rs`). -/
 def PacketDescriptor.markEcn (packet : PacketDescriptor) : PacketDescriptor :=
   { packet with ecnMarked := true }
 
@@ -100,24 +104,25 @@ def PacketDescriptor.markEcn (packet : PacketDescriptor) : PacketDescriptor :=
 
 /-- The original sequence of a TCP wire attempt and whether its ID is
 in the initial packet table. A generated retry can be on the wire even
-when its ID is unavailable for delayed wakeup readback (`7598e7e9:executor/src/scalar.rs:7473–7479`). -/
+when its ID is unavailable for delayed wakeup readback (`tcp_ready_token` in
+`executor/src/scalar.rs`). -/
 structure TcpAttempt where
   sequence : Nat
   imported : Bool
 
 /-- A partial ACK can move a ledger entry's sequence and size without
-changing the packet on the wire (executor/src/tcp_ledger.rs:154–189). -/
+changing the packet on the wire (`acknowledge` in `executor/src/tcp_ledger.rs`). -/
 structure TcpSegment where
   sequence : Nat
   packet : PacketIdentity
 
 /--
 The structural holder of one descriptor reference. Rust's pending futures are keyed by
-`EventKey` (`executor/src/cpu.rs:563-569,619-625`), queue and in-service residency are explicit
-state slots (`executor/src/image.rs:25-54`) transferred by the host/switch paths at
-`executor/src/scalar.rs:869-956,999-1015,1105-1218`, and a remote child is owned by its exact
-envelope until exchange
-(`executor/src/cpu.rs:649-698,4453-4500`).
+`EventKey` (`CpuLp` in `executor/src/cpu.rs`). Queue and in-service residency are explicit state
+slots (`HostState` and `SwitchQueueState` in `executor/src/image.rs`), which the handlers
+transfer (`executor/src/scalar/host.rs` and `executor/src/scalar/switch.rs`). A remote child is
+owned by its exact envelope until exchange (`RemoteEnvelope` and `merge_envelopes` in
+`executor/src/cpu.rs`).
 
 Only the in-service case corresponds literally to `ResidentPacket.transmitters`; the other tags
 make Rust's container ownership proof-relevant without pretending those containers share one
@@ -138,7 +143,7 @@ structure OwnedPacketReference where
 
 /--
 One resident descriptor together with the multiset of its live owners. The derived owner-list
-length has the same aggregate meaning as the former reference count, while exact owner membership
+length is the reference count of the packet, while exact owner membership
 prevents a transition from consuming another event's hold.
 -/
 structure PacketStoreEntry where
@@ -151,8 +156,8 @@ def PacketStoreEntry.references (entry : PacketStoreEntry) : Nat :=
   entry.owners.length
 
 /--
-Kind-indexed mutable-state family formalizing Rust's separate host and switch arenas at
-`executor/src/image.rs:247-260`.
+Kind-indexed mutable-state family formalizing Rust's separate host and switch arenas
+(`SimulationImage` in `executor/src/image.rs`).
 -/
 abbrev StateFamily := NodeKind → Type
 
@@ -160,20 +165,21 @@ abbrev StateFamily := NodeKind → Type
 Role state with the queue and committed non-preemptive service slots exposed as first-class
 semantic fields. `serviceQueue` is the ordered packet view consulted at service start, while
 `committedService` represents the host/switch `in_service` slots. Both are semantic projections of
-the role-specific state at `executor/src/image.rs:25-69`; `privateState` contains only data that
-cannot influence service selection except by an explicit `serviceQueue` mutation.
+the role-specific state (`HostState` and `SwitchState` in `executor/src/image.rs`);
+`privateState` contains only data that cannot influence service selection except by an explicit
+`serviceQueue` mutation.
 -/
 structure RoleState (State : StateFamily) (kind : NodeKind) where
   privateState : State kind
   serviceQueue : List PayloadId
   committedService : List PayloadId
   /-- Wire copies marked while queued or in service at this LP. A sender ledger
-  seed or wakeup by itself has no place here (tcp_ledger.rs:130–150). -/
+  seed or wakeup by itself has no place here (`record` in `executor/src/tcp_ledger.rs`). -/
   marked : List PayloadId := []
 
 /--
-Semantic LP identity and role-specific state slot mirroring
-`executor/src/image.rs:15-23` (`NodeDescriptor`).
+Semantic LP identity and role-specific state slot mirroring `NodeDescriptor` in
+`executor/src/image.rs`.
 -/
 structure NodeDescriptor where
   id : NodeId
@@ -182,14 +188,13 @@ structure NodeDescriptor where
   deriving DecidableEq, Repr
 
 /--
-Kind-indexed state arenas mirroring `SimulationImage.host_states` and `switch_states` at
-`executor/src/image.rs:252-254`.
+Kind-indexed state arenas mirroring `host_states` and `switch_states` of `SimulationImage` in
+`executor/src/image.rs`.
 -/
 abbrev StateArena (State : StateFamily) := (kind : NodeKind) → List (RoleState State kind)
 
 /--
-One constant-rate directed link mirroring `executor/src/image.rs:183-195`
-(`LinkDescriptor`).
+One constant-rate directed link mirroring `LinkDescriptor` in `executor/src/image.rs`.
 -/
 structure LinkDescriptor where
   id : LinkId
@@ -200,22 +205,23 @@ structure LinkDescriptor where
   deriving DecidableEq, Repr
 
 /--
-Exact ceiling division used on Rust's successful checked-arithmetic path at
-`executor/src/time.rs:36-51`.
+Exact ceiling division used on Rust's successful checked-arithmetic path
+(`serialization_time_ns` in `executor/src/time.rs`).
 -/
 def ceilDiv (numerator denominator : Nat) : Nat :=
   numerator / denominator + if numerator % denominator = 0 then 0 else 1
 
 /--
 Exact integer serialization delay `ceil(8 * bytes * 10^9 / rate)` mirroring
-`executor/src/time.rs:36-51`; image validity separately excludes a zero rate.
+`serialization_time_ns` in `executor/src/time.rs`; image validity separately excludes a zero
+rate.
 -/
 def serializationTimeNs (bytes rateBps : Nat) : Nat :=
   ceilDiv (8 * bytes * 1_000_000_000) rateBps
 
 /--
-Successful-path serialization-plus-propagation delay mirroring
-`executor/src/image.rs:197-205` and `executor/src/time.rs:54-66`.
+Successful-path serialization-plus-propagation delay mirroring `LinkDescriptor::delay_ns` in
+`executor/src/image.rs`.
 
 Lean's unbounded `Nat` deliberately models only executions for which Rust's checked `u64`
 arithmetic succeeds.
@@ -224,14 +230,14 @@ def linkDelayNs (link : LinkDescriptor) (bytes : Nat) : Nat :=
   serializationTimeNs bytes link.rateBps + link.propagationNs
 
 /--
-Successful-path directed-link arrival time mirroring `executor/src/time.rs:54-66`
-(`link_arrival_time_ns`).
+Successful-path directed-link arrival time mirroring `link_arrival_time_ns` in
+`executor/src/time.rs`.
 -/
 def linkArrivalTimeNs (link : LinkDescriptor) (startTimeNs bytes : Nat) : Nat :=
   startTimeNs + linkDelayNs link bytes
 
 /--
-Declared cross-LP event channel (`executor/src/image.rs:1171–1182`) with its semantic
+Declared cross-LP event channel (`RemoteChannel` in `executor/src/image.rs`) with its semantic
 lane derived during validation, not an extra field in the Rust event.
 -/
 structure RemoteChannel where
@@ -243,7 +249,8 @@ structure RemoteChannel where
   lane : DeliveryLane := .service
   deriving DecidableEq, Repr
 
-/-- Host pair and whole-chunk size of a delay-only flow (validate.rs:1167–1178,4331–4383). -/
+/-- Host pair and whole-chunk size of a delay-only flow (`off_fabric` in
+`executor/src/validate/channel.rs`, `validate_notify_timer` in `executor/src/validate.rs`). -/
 structure NotifyFlow where
   flow : FlowId
   source : NodeId
@@ -252,8 +259,8 @@ structure NotifyFlow where
   deriving DecidableEq, Repr
 
 /--
-One heterogeneous accepted-image candidate mirroring
-`executor/src/image.rs:247-262` (`SimulationImage`).
+One heterogeneous accepted-image candidate mirroring `SimulationImage` in
+`executor/src/image.rs`.
 -/
 structure SimulationImage (State : StateFamily) where
   stopTimeNs : Nat
@@ -268,38 +275,44 @@ structure SimulationImage (State : StateFamily) where
   -/
   packetIdentity : PayloadId → PacketIdentity
   /-- Initial packet-table CE, consulted only for imports and permanent pins
-  (executor/src/scalar.rs:1607–1619, validate.rs:7469–7506). -/
+  (`import_packets` in `executor/src/scalar.rs`, `build_owned_lps` in `executor/src/cpu.rs`). -/
   initialCE : PayloadId → Bool := fun _ => false
   /-- Permanent LP holds from image preparation, separate from dispatch
   reference counts. These include the RoCE pacer and imported orphan packets
-  (executor/src/cpu.rs:3896–3907,3927–3947). -/
+  (`build_owned_lps` in `executor/src/cpu.rs`). -/
   pinnedPayloads : NodeId → List PayloadId := fun _ => []
   /--
-  Per-LP initial descriptor owners derived from futures, queues, and in-service state by the CPU
-  constructor at `executor/src/cpu.rs:3053-3166`; this is semantic prepared-image data, not an
+  Per-LP initial descriptor owners derived from futures, queues, and in-service state by
+  `build_owned_lps` in `executor/src/cpu.rs`; this is semantic prepared-image data, not an
   added Rust field.
   -/
   initialPacketStore : NodeId → List PacketStoreEntry
   /-- Initial per-origin allocation cursor derived from role state during image preparation. -/
   initialNextOriginSeq : NodeId → Nat
   payloadBytes : PayloadId → Nat
-  /-- Physical switch identifier of a switch LP (`executor/src/validate.rs:1274–1288`). -/
+  /-- Physical switch identifier of a switch LP (`location` in
+  `executor/src/validate/route.rs`). -/
   physicalSwitch : NodeId → Nat := id
-  /-- Packet ingress link and priority at a monitor (`scalar.rs:2973–2986,6750–6774`). -/
+  /-- Packet ingress link and priority at a monitor (`packet_ingress` and `packet_step` in
+  `executor/src/scalar.rs`). -/
   pfcIngress : NodeId → PayloadId → Option (LinkId × Nat) := fun _ _ => none
   notifyFlows : List NotifyFlow := []
   /-- All active TCP timers and outstanding RoCE deadlines of this LP's finite
-  sender table (scalar.rs:3994–3997,5027–5052,7183–7203). Feedback checks both
-  projections for duplicate flows and attempts, independently of the event queue. -/
+  sender table (`TcpGenerator` and `RoceGenerator` in `executor/src/image.rs`). Feedback checks
+  both projections for duplicate flows and attempts, independently of the event queue. -/
   armedTimers : (node : NodeDescriptor) → RoleState State node.kind →
     List (FlowId × ArmedTimer) := fun _ _ => []
-  /-- The host's normalized unacknowledged segments. Their size may reflect a
-  partial ACK, unlike the wire attempt (tcp_ledger.rs:130–150,154–189). -/
+  /-- `tcpSegments`, `tcpAttempt` and `tcpMss` determine which TCP packets a result lists at a cut
+  (`gatherResidents`); `WireWitness.lean` fills them in, and the proofs about the shipped Rust
+  leave them at their defaults. This field has the host's normalized unacknowledged segments. Their
+  size may reflect a partial ACK, unlike the wire attempt (`record` and `acknowledge` in
+  `executor/src/tcp_ledger.rs`). -/
   tcpSegments : (node : NodeDescriptor) → RoleState State node.kind →
     List TcpSegment := fun _ _ => []
   /-- Per-wire TCP metadata, absent for other payloads. -/
   tcpAttempt : PayloadId → Option TcpAttempt := fun _ => none
-  /-- Sender's fixed MSS if its state is present (`7598e7e9:executor/src/validate.rs:9092–9106`). -/
+  /-- Sender's fixed MSS if its state is present (`tcp_sender_mss` in
+  `executor/src/validate.rs`). -/
   tcpMss : FlowId → Option Nat := fun _ => none
 
 def SimulationImage.armedTimer (image : SimulationImage State) (node : NodeDescriptor)
@@ -367,8 +380,8 @@ theorem InitialMarksValid.siblings {image : SimulationImage State} (h : InitialM
   rw [(h.1 first hf).2 hfw, (h.1 second hs).2 hsw, hid]
 
 /--
-Small total list lookup used for Rust's checked state-slot indexing at
-`executor/src/scalar.rs:1321-1362`.
+Small total list lookup used for Rust's checked state-slot indexing (`state_slot` in
+`executor/src/scalar.rs`).
 -/
 def listGet? (items : List α) (index : Nat) : Option α :=
   match items, index with
@@ -377,8 +390,7 @@ def listGet? (items : List α) (index : Nat) : Option α :=
   | _ :: tail, index + 1 => listGet? tail index
 
 /--
-Role-selected state lookup corresponding to `state_slot` indexing at
-`executor/src/scalar.rs:1321-1362`.
+Role-selected state lookup corresponding to `state_slot` indexing in `executor/src/scalar.rs`.
 -/
 def stateAt?
     (image : SimulationImage State)
@@ -386,22 +398,23 @@ def stateAt?
   listGet? (image.stateArena node.kind) node.stateSlot
 
 /--
-Unique semantic LP identities required by the validator and indexed lookup at
-`executor/src/validate.rs:196-230` and `executor/src/scalar.rs:1315-1319`.
+Unique semantic LP identities required by the validator (`node_ids` in
+`executor/src/validate/structure.rs`) and by indexed lookup (`node_descriptor` in
+`executor/src/scalar.rs`).
 -/
 def UniqueNodeIds (image : SimulationImage State) : Prop :=
   (image.nodes.map NodeDescriptor.id).Nodup
 
 /--
 Every descriptor indexes an existing state slot in its selected role arena, mirroring
-`executor/src/validate.rs:200-210`.
+`state_slots` in `executor/src/validate/structure.rs`.
 -/
 def DescriptorSlotsValid (image : SimulationImage State) : Prop :=
   ∀ node ∈ image.nodes, node.stateSlot < (image.stateArena node.kind).length
 
 /--
-Every mutable role-state slot has exactly one LP owner, mirroring
-`executor/src/validate.rs:196-230`.
+Every mutable role-state slot has exactly one LP owner, mirroring `state_slots` in
+`executor/src/validate/structure.rs`.
 -/
 def ExactStateOwnership (image : SimulationImage State) : Prop :=
   DescriptorSlotsValid image ∧
@@ -419,35 +432,37 @@ def ExactStateOwnership (image : SimulationImage State) : Prop :=
 
 /--
 Every prepared initial role state has a duplicate-free committed-service projection. Rust stores
-each host or switch-queue service slot as an `Option` at `executor/src/image.rs:25-69`, while
-`executor/src/validate.rs:1379-1511` rejects duplicate mutable payload ownership.
+each host or switch-queue service slot as an `Option` (`HostState` and `SwitchQueueState` in
+`executor/src/image.rs`), while `unique_payloads` in `executor/src/validate/ownership.rs`
+rejects duplicate mutable payload ownership.
 -/
 def InitialCommittedServicesNodup (image : SimulationImage State) : Prop :=
   ∀ kind, ∀ state ∈ image.stateArena kind, state.committedService.Nodup
 
 /--
-Unique initial persistent event keys, matching validation at
-`executor/src/validate.rs:1097-1115`.
+Unique initial persistent event keys, matching the strict key order that `header` in
+`executor/src/validate/structure.rs` checks.
 -/
 def UniqueEventKeys (events : List Event) : Prop :=
   (events.map Event.key).Nodup
 
 /--
 Initial events are stored in strict canonical-key order before executor construction, mirroring
-validation at `executor/src/validate.rs:1097-1115`.
+`header` in `executor/src/validate/structure.rs`.
 -/
 def InitialEventsOrdered (image : SimulationImage State) : Prop :=
   image.initialEvents.Pairwise (fun left right => left.key < right.key)
 
 /--
-Unique directed-link identifiers required by checked Rust lookup at
-`executor/src/scalar.rs:1365-1368`.
+Unique directed-link identifiers required by checked Rust lookup (`TransitionState::link` in
+`executor/src/scalar.rs`).
 -/
 def UniqueLinkIds (image : SimulationImage State) : Prop :=
   (image.links.map LinkDescriptor.id).Nodup
 
 /-- Rust counts direct channels before classifying them as notify lanes. A service channel
-on a second direct link is another candidate (`executor/src/validate.rs:6329–6354`). -/
+on a second direct link is another candidate (`search` in
+`executor/src/validate/channel.rs`). -/
 def notifyLaneCandidates (image : SimulationImage State) (flow : NotifyFlow) : List RemoteChannel :=
   image.channels.filter fun channel =>
     channel.source = flow.source ∧ channel.target = flow.target ∧
@@ -455,10 +470,11 @@ def notifyLaneCandidates (image : SimulationImage State) (flow : NotifyFlow) : L
         link.source = flow.source ∧ link.physicalTarget = flow.target
 
 /--
-Routed service keys by link and target (`executor/src/validate.rs:6270–6278`).
-PFC keys by controller and controlled link, whose source fixes the target (1422–1429,
-1473–1481). Sibling controllers can therefore share a reverse link and target.
-Each ordered host pair with notify flows has exactly one dedicated lane (6338–6367).
+Routed service keys by link and target (`channel` in `executor/src/validate/channel.rs`).
+PFC keys by controller and controlled link, whose source fixes the target (`lane` in
+`executor/src/validate/pfc.rs`). Sibling controllers can therefore share a reverse link and
+target. Each ordered host pair with notify flows has exactly one dedicated lane (`accept` in
+`executor/src/validate/channel.rs`).
 -/
 def UniqueChannelRoutes (image : SimulationImage State) : Prop :=
   (image.notifyFlows.map NotifyFlow.flow).Nodup ∧
@@ -469,15 +485,15 @@ def UniqueChannelRoutes (image : SimulationImage State) : Prop :=
       (notifyLaneCandidates image flow).map RemoteChannel.lane = [.stageNotify]
 
 /--
-Every initial event targets a declared LP, matching validation at
-`executor/src/validate.rs:1123-1140`.
+Every initial event targets a declared LP, matching `header` in
+`executor/src/validate/structure.rs`.
 -/
 def InitialTargetsDeclared (image : SimulationImage State) : Prop :=
   ∀ event ∈ image.initialEvents, ∃ node ∈ image.nodes, node.id = event.target
 
 /--
-Initial event phases and origin LPs are canonical, mirroring validation at
-`executor/src/validate.rs:1117-1140`.
+Initial event phases and origin LPs are canonical, mirroring `header` in
+`executor/src/validate/structure.rs`.
 -/
 def InitialKeysCanonical (image : SimulationImage State) : Prop :=
   ∀ event ∈ image.initialEvents,
@@ -486,8 +502,9 @@ def InitialKeysCanonical (image : SimulationImage State) : Prop :=
 
 /--
 The immutable descriptor oracle is keyed by payload and agrees with the byte-size function used by
-link timing. This represents the descriptors created at `executor/src/scalar.rs:760-767` and
-transported at `executor/src/cpu.rs:664-667`.
+link timing. This represents the descriptors that enter the packet store (`enter` in
+`executor/src/scalar/residency.rs`) and travel in envelopes (`RemoteEnvelope` in
+`executor/src/cpu.rs`).
 -/
 def DescriptorOracleWellFormed (image : SimulationImage State) : Prop :=
   ∀ payload,
@@ -495,8 +512,8 @@ def DescriptorOracleWellFormed (image : SimulationImage State) : Prop :=
       (image.packetIdentity payload).sizeBytes = image.payloadBytes payload
 
 /--
-An owned descriptor store is in the strict payload-key order exposed by Rust's
-`BTreeMap<PayloadId, ResidentPacket>` at `executor/src/scalar.rs:367`. Consequently its list
+An owned descriptor store is in the strict payload-key order in which Rust reads out its
+packet store (`PacketStore::into_sorted` in `executor/src/packet_store.rs`). Consequently its list
 projection is independent of descriptor insertion order.
 -/
 def DescriptorStoreSorted (store : List PacketStoreEntry) : Prop :=
@@ -533,7 +550,8 @@ def ownedEventReference
 /--
 A retransmission timeout contributes no packet owner in the model. An imported
 timeout can name a payload even without an active arm or a live descriptor
-(`a4ca3b34:executor/src/scalar.rs:163–169`, `validate.rs:2380–2406,6673–6680`).
+(`retire_stale_timeout` in `executor/src/scalar/host/timeout.rs`, `validate_timeout_owners` in
+`executor/src/validate.rs`).
 `TxReady` holds its own wakeup token independently of the selected packet.
 The Scalar export rule for a shared ID is specified in `gatherResidents`.
 -/
@@ -573,8 +591,9 @@ def ownedInServiceReference
 
 /--
 Owned queue and in-service holds derived from the public mutable-state projection. Rust validation
-rejects duplicate mutable payload residency at `executor/src/validate.rs:1475-1573`, so the
-`(node,payload)` tags identify the corresponding queue entry or service slot.
+rejects duplicate mutable payload residency (`unique_payloads` in
+`executor/src/validate/ownership.rs`), so the `(node,payload)` tags identify the corresponding
+queue entry or service slot.
 -/
 def ownedRoleStateReferences
     (image : SimulationImage State)
@@ -630,8 +649,8 @@ instance
 /--
 Prepared initial descriptor stores are strictly payload-sorted, contain nonempty duplicate-free
 owner multisets and unique oracle values, and contain every future, queue, and in-service owner
-derived during CPU preparation (`executor/src/cpu.rs:3053-3166`). Aggregate per-payload counts are
-therefore derived from the owner multiset rather than supplied independently.
+derived during CPU preparation (`build_owned_lps` in `executor/src/cpu.rs`). Aggregate per-payload
+counts are therefore derived from the owner multiset rather than supplied independently.
 -/
 def InitialPacketStoresWellFormed (image : SimulationImage State) : Prop :=
   (∀ node ∈ image.nodes,
@@ -648,20 +667,9 @@ def InitialPacketStoresWellFormed (image : SimulationImage State) : Prop :=
         (initialOwnedReferencesFor image node state)
         (image.initialPacketStore node.id)
 
-/--
-Validated prepared arenas expose a strictly payload-sorted owned store at every LP, corresponding
-to `BTreeMap<PayloadId, ResidentPacket>` at `executor/src/scalar.rs:367-381`.
--/
-theorem initialPacketStore_sorted_of_wellFormed
-    (image : SimulationImage State)
-    (hwellFormed : InitialPacketStoresWellFormed image)
-    (node : NodeDescriptor)
-    (hnode : node ∈ image.nodes) :
-    DescriptorStoreSorted (image.initialPacketStore node.id) :=
-  (hwellFormed.1 node hnode).1
-
 /-- Imported packet IDs across all LPs, including pins and sender-only segments.
-An unowned timeout has no packet to reserve (executor/src/validate.rs:643–659,6673–6688).
+An unowned timeout has no packet to reserve (`owned` in
+`executor/src/validate/pfc/reserve.rs` reads only the packet table).
 Repeated holds do not change the reservation. -/
 def initialPayloadIds (image : SimulationImage State) : List PayloadId :=
   (image.initialEvents.filter fun e => e.kind != .retransmissionTimeout).map Event.payload ++
@@ -673,7 +681,7 @@ def initialPayloadIds (image : SimulationImage State) : List PayloadId :=
 
 /-- A switch shares its origin cursor with PFC payload allocation. Reservation uses
 the ID's residue, independent of the packet kind, its holder or the key of an imported
-event (executor/src/validate.rs:643–659,8659–8681). -/
+event (`owned` and `origin` in `executor/src/validate/pfc/reserve.rs`). -/
 def SwitchPayloadsReserved (image : SimulationImage State) (cursor : NodeId → Nat)
     (ids : List PayloadId) : Prop :=
   ∀ node ∈ image.nodes, node.kind = .switch →
@@ -685,7 +693,7 @@ instance (image : SimulationImage State) (cursor : NodeId → Nat) (ids : List P
   infer_instance
 
 /-- Every event origin advances its sequence. In addition the switch cursor
-reserves imported payloads (executor/src/validate.rs:8659–8681). -/
+reserves imported payloads (`origin` in `executor/src/validate/pfc/reserve.rs`). -/
 def InitialOriginSequencesReserved (image : SimulationImage State) : Prop :=
   (∀ node ∈ image.nodes, ∀ event ∈ image.initialEvents,
     event.key.originNode = node.id →
@@ -693,15 +701,15 @@ def InitialOriginSequencesReserved (image : SimulationImage State) : Prop :=
   SwitchPayloadsReserved image image.initialNextOriginSeq (initialPayloadIds image)
 
 /--
-Every directed link has a positive serialization rate, mirroring the checked error at
-`executor/src/time.rs:41-44`.
+Every directed link has a positive serialization rate, mirroring the checked error of
+`serialization_time_ns` in `executor/src/time.rs`.
 -/
 def PositiveLinkRates (image : SimulationImage State) : Prop :=
   ∀ link ∈ image.links, 0 < link.rateBps
 
 /--
-Every directed link endpoint names a declared LP, mirroring link validation at
-`executor/src/validate.rs:240-260`.
+Every directed link endpoint names a declared LP, mirroring `links` in
+`executor/src/validate/structure.rs`.
 -/
 def DeclaredLinkEndpoints (image : SimulationImage State) : Prop :=
   ∀ link ∈ image.links,
@@ -709,18 +717,19 @@ def DeclaredLinkEndpoints (image : SimulationImage State) : Prop :=
     (∃ target ∈ image.nodes, target.id = link.physicalTarget)
 
 /--
-Every channel has positive certified lookahead. Load-time validation rejects zero on every backend
-(`executor/src/validate.rs`, `validate_channels`); the single-threaded safe-horizon constructor
-independently rejects it at
-`executor/src/safe_horizon.rs:200-207` (the CPU constructors do likewise at
-`executor/src/cpu.rs:247-255,366-374,462-470`).
+Every channel has positive certified lookahead. Load-time validation rejects a zero routed channel
+or notify lane on every backend (`channel` and `accept` in `executor/src/validate/channel.rs`),
+and requires the 64-byte link delay on a PFC lane (`lane` in `executor/src/validate/pfc.rs`). The
+single-threaded safe-horizon constructor independently rejects zero (`RoundExecutor::new` in
+`executor/src/safe_horizon.rs`), and so do the CPU runs (`run_cpu_collecting_metrics` in
+`executor/src/cpu.rs`).
 -/
 def PositiveChannelBounds (image : SimulationImage State) : Prop :=
   ∀ channel ∈ image.channels, 0 < channel.minDelayNs
 
 /--
-Every channel endpoint names a declared LP, mirroring target/source validation at
-`executor/src/validate.rs:1023-1039`.
+Every channel endpoint names a declared LP, mirroring `channel` in
+`executor/src/validate/channel.rs`.
 -/
 def DeclaredChannelEndpoints (image : SimulationImage State) : Prop :=
   ∀ channel ∈ image.channels,
@@ -733,7 +742,8 @@ def HasRole (image : SimulationImage State) (id : NodeId) (kind : NodeKind) : Pr
 
 /--
 Host identity is the LP itself. Only switch ports can have distinct LP IDs at one physical
-location (`executor/src/event.rs:3–7`, `executor/src/validate.rs:1274–1288`).
+location (`NodeId` in `executor/src/event.rs`, `location` in
+`executor/src/validate/route.rs`).
 -/
 def SamePhysicalLocation (image : SimulationImage State) (a b : NodeId) : Prop :=
   a = b ∨ (HasRole image a .switch ∧ HasRole image b .switch ∧
@@ -742,9 +752,10 @@ def SamePhysicalLocation (image : SimulationImage State) (a b : NodeId) : Prop :
 /--
 Ordinary transmitters own their egress link. A PFC controller owns the event, but a sibling
 port on the same switch may own the reverse link. The recipient owns the controlled link,
-including host-link PFC (`executor/src/validate.rs:1398–1505`, `src/scenario/compile.rs:5168–5199`).
-Notify uses a dedicated positive-latency host pair, independent of link serialization
-(`executor/src/validate.rs:6316–6369`, `src/scenario/compile.rs:5088–5101`).
+including host-link PFC (`lane` in `executor/src/validate/pfc.rs`, `emit` in
+`src/scenario/compile.rs`). Notify uses a dedicated positive-latency host pair, independent of
+link serialization (`notify_lanes` in `executor/src/validate/channel.rs`, `emit` in
+`src/scenario/compile.rs`).
 -/
 def ChannelLinkValid (image : SimulationImage State) (channel : RemoteChannel)
     (link : LinkDescriptor) : Prop :=
@@ -773,7 +784,8 @@ instance (image : SimulationImage State) (channel : RemoteChannel) (link : LinkD
 
 /--
 Routed arrivals may target a different egress LP at the physical receiving switch
-(`executor/src/image.rs:1145–1157`). All three lanes deliver the same event kind.
+(`RemoteChannel::for_packet_link_to` in `executor/src/image.rs`). All three lanes deliver the
+same event kind.
 -/
 def ChannelsReferenceDirectedLinks (image : SimulationImage State) : Prop :=
   ∀ channel ∈ image.channels,
@@ -784,8 +796,8 @@ def ChannelsReferenceDirectedLinks (image : SimulationImage State) : Prop :=
 
 /--
 Static accepted-image assumptions checked independently of transition bodies: the load-time checks
-around `executor/src/validate.rs:196-245,1010-1080,1379-1511`, including the duplicate-free semantic
-projection of Rust's initial `in_service` slots at `executor/src/image.rs:25-69`.
+that `validate_passes` in `executor/src/validate.rs` runs, including the duplicate-free semantic
+projection of Rust's initial `in_service` slots.
 -/
 def StaticImageWellFormed (image : SimulationImage State) : Prop :=
   UniqueNodeIds image ∧

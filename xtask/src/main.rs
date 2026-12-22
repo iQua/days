@@ -322,7 +322,7 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "validate.rs",
         predicate: r#"feature = "planner-test-hooks""#,
-        count: 9,
+        count: 10,
         purpose: "Planner test hooks compare flow and generator indexes against reference scans, check stage lookups and count generator passes per thread",
     },
     AllowedFeatureGate {

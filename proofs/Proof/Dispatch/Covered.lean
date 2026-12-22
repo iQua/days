@@ -33,13 +33,13 @@ def Notebook.Later {T : Type} (n : Notebook T) (a b : T) : Prop :=
   (∀ (r : Crossing) (m : U64), n.limit a r = some m → ∃ m' : U64, n.limit b r = some m' ∧ m'.val ≤ m.val) ∧
     ∀ r, n.needed a r → n.needed b r
 
-/-- The closure of `delays` notes a live hop: `BTreeMap::entry` with the minimum,
-    and a set insert. -/
+/-- What the closure `note` does with a hop: `BTreeMap::entry` with the minimum, and for a live
+    hop also a set insert. -/
 structure Notebook.Notes {T : Type} (n : Notebook T)
-    (put : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64) Bool) : Prop where
-  put : ∀ {t t' : T} {l : event.LinkId} {u : event.NodeId} {delay : U64},
-    put.call_mut t (l, u, delay) = ok (true, t') →
-    n.Later t t' ∧ n.needed t' (l, u) ∧ ∃ m : U64, n.limit t' (l, u) = some m ∧ m.val ≤ delay.val
+    (put : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64 × Bool) Unit) : Prop where
+  put : ∀ {t t' : T} {l : event.LinkId} {u : event.NodeId} {delay : U64} {live : Bool},
+    put.call_mut t (l, u, delay, live) = ok ((), t') →
+    n.Later t t' ∧ (live = true → n.needed t' (l, u)) ∧ ∃ m : U64, n.limit t' (l, u) = some m ∧ m.val ≤ delay.val
 
 theorem Notebook.Later.refl {T : Type} (n : Notebook T) (a : T) : n.Later a a :=
   ⟨fun _ m eq => ⟨m, eq, Nat.le_refl _⟩, fun _ h => h⟩
@@ -52,26 +52,26 @@ theorem Notebook.Later.trans {T : Type} {n : Notebook T} {a b c : T} (one : n.La
   exact ⟨m'', eq'', le'.trans le⟩
 
 /-- **What one walk leaves behind.** Each hop of the path is noted, with at most
-    the delay of `bytes` on its link. -/
+    the delay of `bytes` on its link. A live walk asks for a channel at each hop. -/
 theorem walk_notes {T : Type} {n : Notebook T}
-    {put : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64) Bool} (notes : n.Notes put)
+    {put : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64 × Bool) Unit} (notes : n.Notes put)
     {links : Slice image.LinkDescriptor} {path : Slice event.LinkId} {terminal : event.NodeId}
-    {bytes : U64} (left : Nat) : ∀ {a b : T} {i : Usize}, path.val.length - i.val = left →
-    validate.route.delays_loop put links path terminal bytes a i = ok (.Ok (), b) →
+    {bytes : U64} {live bounded : Bool} (left : Nat) : ∀ {a b : T} {i : Usize} {sum : U64}, path.val.length - i.val = left →
+    validate.route.delays_loop put links path terminal bytes live bounded a i sum = ok (.Ok (), b) →
     n.Later a b ∧ ∀ step : Usize, i.val ≤ step.val → step.val < path.val.length →
       ∃ (l : image.LinkDescriptor) (u : event.NodeId) (m : U64), path.val[step.val]? = some l.id ∧ links.val[l.id.val]? = some l ∧
-        validate.route.direct_target links path step terminal = ok u ∧ n.needed b (l.id, u) ∧
+        validate.route.direct_target links path step terminal = ok u ∧ (live = true → n.needed b (l.id, u)) ∧
         n.limit b (l.id, u) = some m ∧ m.val ≤ linkDelayNs (TimeProof.link l) bytes.val := by
   induction left with
   | zero =>
-    intro a b i gap run
+    intro a b i sum gap run
     rw [validate.route.delays_loop] at run
     have stop : ¬ i < path.len := by simp only [UScalar.lt_equiv, Slice.len_val, Slice.length]; omega
     simp only [stop, ↓reduceIte] at run
     cases same run
     exact ⟨.refl n _, fun step le less => by omega⟩
   | succ left ih =>
-    intro a b i gap run
+    intro a b i sum gap run
     rw [validate.route.delays_loop] at run
     have here : i < path.len := by simp only [UScalar.lt_equiv, Slice.len_val, Slice.length]; omega
     simp only [here, ↓reduceIte] at run
@@ -85,11 +85,20 @@ theorem walk_notes {T : Type} {n : Notebook T}
     | Err => simp at run
     | Ok delay =>
     dsimp only at run
+    -- With and without the sum of the delays, the walk goes on in the same way.
+    obtain ⟨sum', run⟩ : ∃ sum', (do
+        let ni ← validate.route.direct_target links path i terminal
+        let (_, note1) ← put.call_mut a (l.id, ni, delay, live)
+        let step1 ← i + 1#usize
+        validate.route.delays_loop put links path terminal bytes live bounded note1 step1 sum') = ok (.Ok (), b) := by
+      split at run
+      · obtain ⟨o, _, run⟩ := bound run
+        cases o with
+        | none => simp at run
+        | some sum' => exact ⟨sum', run⟩
+      · exact ⟨sum, run⟩
     obtain ⟨u, leads, run⟩ := bound run
-    obtain ⟨⟨keep, mid⟩, noted, run⟩ := bound run
-    cases keep with
-    | false => simp at run
-    | true =>
+    obtain ⟨⟨⟨⟩, mid⟩, noted, run⟩ := bound run
     obtain ⟨next, add, run⟩ := bound run
     have value := next_step add
     obtain ⟨before, need, m, limit, le⟩ := notes.put noted
@@ -110,7 +119,7 @@ theorem walk_notes {T : Type} {n : Notebook T}
           rw [eq] at took
           cases same took
           exact val
-      exact ⟨l, u, m', by rw [slice_at read, named], by rw [named]; exact at', leads, after.2 _ need, limit',
+      exact ⟨l, u, m', by rw [slice_at read, named], by rw [named]; exact at', leads, fun lives => after.2 _ (need lives), limit',
         (le'.trans le).trans exact'.le⟩
 
 /-! ## The channel of a noted hop -/
@@ -268,19 +277,19 @@ theorem noted {net : RustTime.image.SimulationImage} {via : Choices} {T : Type} 
     {last : T} {d : RustTime.image.PacketDescriptor}
     (rates : ∀ l ∈ net.links.deref.val, 0 < l.rate_bps.val)
     (walked : ∀ f, flowOf net d.flow = some f →
-      ∃ (path : Slice event.LinkId) (terminal : event.NodeId) (bytes : U64)
-        (put : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64) Bool) (a b : T),
+      ∃ (path : Slice event.LinkId) (terminal : event.NodeId) (bytes : U64) (bounded : Bool)
+        (put : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64 × Bool) Unit) (a b : T),
         (path.val, terminal) = trip (via d.id) f (forward d.kind) ∧ bytes.val ≤ d.size_bytes.val ∧
-        n.Notes put ∧ validate.route.delays put net.links.deref path terminal bytes a = ok (.Ok (), b) ∧
+        n.Notes put ∧ validate.route.delays put net.links.deref path terminal bytes true bounded a = ok (.Ok (), b) ∧
         n.Later b last) :
     Noted net via (n.limit last) (n.needed last) d := by
   intro f found
-  obtain ⟨path, terminal, bytes, put, a, b, same', small, notes, run, after⟩ := walked f found
+  obtain ⟨path, terminal, bytes, _, put, a, b, same', small, notes, run, after⟩ := walked f found
   obtain ⟨_, facts⟩ := walk_notes notes _ rfl run
   refine ⟨path, terminal, same', fun step inside => ?_⟩
   obtain ⟨l, u, m, atStep, atLink, leads, need, limit, le⟩ := facts step (by simp) inside
   obtain ⟨m', limit', le'⟩ := after.1 _ m limit
-  exact ⟨l, u, m', atStep, atLink, leads, after.2 _ need, limit',
+  exact ⟨l, u, m', atStep, atLink, leads, after.2 _ (need rfl), limit',
     (le'.trans le).trans (delay_mono l (rates l (List.mem_of_getElem? atLink)) small)⟩
 
 /-- The accepted links have positive rates. -/

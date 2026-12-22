@@ -1120,7 +1120,8 @@ fn run_scalar_event_loop_inner<
     mut after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
 ) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
     let mut run = ScalarRun::<HPCC, SPRAY, SWIFT>(TransitionState::new(image, observation_mode)?);
-    let mut events = initial_event_queue(image)?;
+    let mut events =
+        ScalarFutureEvents::load(&image.initial_events, ScalarFutureEvents::promotion_buffers)?;
     drive::<HOT_POP, _, _, _>(
         &mut events,
         &image.nodes,
@@ -1253,14 +1254,40 @@ fn insert_children<H: PendingHeap, M: TimerMap>(
 /// Whether `image` carries any HPCC sender, receiver, or participating INT switch egress.
 /// Decided once per image before the event loop so non-HPCC runs pay zero HPCC overhead.
 pub(crate) fn image_has_hpcc(image: &SimulationImage) -> bool {
-    image.host_states.iter().any(|host| {
-        host.pfc
-            .as_deref()
-            .is_some_and(|p| p.hpcc_state().is_some())
-    }) || image
-        .switch_states
-        .iter()
-        .any(|switch| switch.queues.iter().any(|q| q.int_state().is_some()))
+    hosts_have_hpcc(&image.host_states) || switches_have_int(&image.switch_states)
+}
+
+fn hosts_have_hpcc(hosts: &[HostState]) -> bool {
+    let mut host = 0;
+    while host < hosts.len() {
+        if hosts[host].hpcc_state().is_some() {
+            return true;
+        }
+        host += 1;
+    }
+    false
+}
+
+fn switches_have_int(switches: &[SwitchState]) -> bool {
+    let mut switch = 0;
+    while switch < switches.len() {
+        if queues_have_int(&switches[switch].queues) {
+            return true;
+        }
+        switch += 1;
+    }
+    false
+}
+
+fn queues_have_int(queues: &[crate::SwitchQueueState]) -> bool {
+    let mut queue = 0;
+    while queue < queues.len() {
+        if queues[queue].int_state().is_some() {
+            return true;
+        }
+        queue += 1;
+    }
+    false
 }
 
 /// Test hook: a Scalar run with the number of events it dispatched and the number of
@@ -4596,33 +4623,6 @@ fn indexed_lookup<T>(table: &[T], id: u64, matches_id: impl Fn(&T) -> bool) -> O
         i += 1;
     }
     table.get(i)
-}
-
-/// The image's initial events as the run's future-event list. A duplicate key is refused here, at
-/// the first event in image order that repeats an earlier key, as the ordered map refused it.
-fn initial_event_queue(image: &SimulationImage) -> Result<ScalarFutureEvents, ExecutionError> {
-    let mut keys = BTreeSet::new();
-    let mut events = ScalarFutureEvents::with_capacity(image.initial_events.len());
-    let mut source = image.initial_events.iter().copied();
-    load_events(|| source.next(), |key| keys.insert(key), &mut |event| {
-        events.insert(event)
-    })?;
-    Ok(events)
-}
-
-#[inline]
-fn load_events(
-    mut next: impl FnMut() -> Option<Event>,
-    mut fresh: impl FnMut(EventKey) -> bool,
-    insert: &mut impl FnMut(Event) -> Result<(), ExecutionError>,
-) -> Result<(), ExecutionError> {
-    while let Some(event) = next() {
-        if !fresh(event.key) {
-            return Err(ExecutionError::DuplicateEventKey(event.key));
-        }
-        insert(event)?;
-    }
-    Ok(())
 }
 
 fn allocate_payload_id(source: NodeId, node_count: u64, sequence: u64) -> Option<PayloadId> {

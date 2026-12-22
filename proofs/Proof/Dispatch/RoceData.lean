@@ -1,5 +1,5 @@
 import Proof.Dispatch.StageReceive
-import Proof.Dispatch.Edges
+import Proof.Dispatch.Selecting
 import Proof.Dispatch.RoceFeedback
 
 /-! # RoCE data, as a case of `host_remote_arrival`
@@ -359,7 +359,7 @@ variable {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y
 theorem roce_data
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
-    (separate : Edges.Separate net)
+    (separate : Edges.Separate net) (selecting : SPRAY = true → Selecting net)
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
     (begin' : Starting SPRAY image net course fix.identity reached)
     (sized : ∀ t, fits t ↔ Edges.Fits net t)
@@ -413,7 +413,15 @@ theorem roce_data
         exact edges _ (called ▸ before) packet
     · simp only [Receivers.fixed, receiversOf, s₁, has, Option.map_some, Option.getD_some, Slice.set_val_eq]
       rw [set_view at' (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size])]
-  refine received (SPRAY := SPRAY) (by simp) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
+  -- A sprayed image has no such receiver.
+  obtain rfl : SPRAY = false := by
+    cases on : SPRAY with
+    | false => rfl
+    | true =>
+      have none' := (selecting on).unheard (run.still there) T.host
+      simp only [receiversOf, has, Option.map_some, Option.getD_some] at none'
+      rw [none'] at at'; cases at'
+  refine received (SPRAY := false) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
     (fun t => (sized t).2) run given
     buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T sent act empty other target here named ?_ ?_
     ⟨rfl, rfl, rfl, rfl⟩ hears rfl ?_

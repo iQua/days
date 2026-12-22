@@ -5,7 +5,7 @@ Executable selective-recovery RoCE queue-pair semantics (R25, UE 1.0.2 RUD)
 used by `LeanGuard.Days.RoceSelectiveEventLog`.
 
 `Proof.Selective.Guard` proves exact step-for-step equality between these
-replay definitions and the independently committed Tier-1 specification
+replay definitions and the separate specification
 `Proof.Selective.Spec` (`SelectiveSpec`).
 -/
 

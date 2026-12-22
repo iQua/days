@@ -5,9 +5,8 @@ import Proof.Dispatch.Export
 Statements only. The proofs are in `Sorted.lean`, `Space.lean`,
 `Local.lean` and `Adapter.lean`.
 
-* `SortContract` is the library contract of `into_sorted_vec`
-  (`executor/src/fel.rs`, both variants) before its duplicate check.
-  `Sorted.export_of_sort` derives D1c's `Export` from it.
+* `Gathered` is what the extracted export returns. `Sorted.into_sorted`
+  proves it, and `Sorted.export_of_sort` derives D1c's `Export` from it.
 * `Resident` is `StorageOK.fits` restated on physical containers.
 * `LocalAgrees` is the one-slot arena of `TransitionState::new_local`.
 * `TimerBuffer` is the reviewed adapter `take_timers_into`
@@ -27,17 +26,15 @@ variable {H M A X Y : Type} {S : StateFamily}
 def occupied (r : Radix H M) : List Nat :=
   (List.range 64).filter fun i => r.non_empty.bv.getLsbD i
 
-/-- What the collect, the `extend` calls and the reused largest bucket
-    hand to the sort, in projected form. Order is irrelevant. -/
+/-- What the export hands to the sort, in projected form. Order is irrelevant. -/
 def drained (c : Containers H M A) : Queue H M → List Event
   | .Small s => (c.store.hs s.heap).map (project c.marks) ++
       (c.store.ts s.timers).map (project c.marks)
   | .Radix r => (c.store.hs r.current).map (project c.marks) ++
       (occupied r).flatMap (buffer c.marks r) ++ (c.store.ts r.timers).map (project c.marks)
 
-/-- The library contract of `into_sorted_vec` before its duplicate check:
-    a permutation of the drained containers with nondecreasing keys. -/
-structure SortContract (c : Containers H M A) (q : Queue H M) (out : List Raw) : Prop where
+/-- A permutation of the drained containers with nondecreasing keys. -/
+structure Gathered (c : Containers H M A) (q : Queue H M) (out : List Raw) : Prop where
   perm : (out.map (project c.marks)).Perm (drained c q)
   sorted : out.Pairwise fun a b => key a.key ≤ key b.key
 

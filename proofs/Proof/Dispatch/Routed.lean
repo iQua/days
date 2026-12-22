@@ -33,6 +33,13 @@ local macro "direct" enters:term : term => `(routes $enters fun _ _ _ _ => arm (
   simp only [scalar.TransitionState.dispatch_selected, stage_index.StageScanProbe.note_dispatch]
   exact bind_ok _ _))
 
+/-- **The driver runs the common handlers**: each handler that a driver of `dispatch_selected` runs.
+    It may fail on some calls. -/
+def Routed {A Y : Type} (d : Driver A Rust Y) (HPCC SPRAY : Bool) : Prop :=
+  ∀ {arm : model.TransitionHandler} {step : Rust → image.NodeDescriptor → event.Event → alloc.vec.Vec event.Event →
+      Result (core.result.Result Unit scalar.ExecutionError × Rust × alloc.vec.Vec event.Event)},
+    (∀ {d : Driver A Rust Y}, Enters d (shipped HPCC SPRAY) → Routes d arm step) → Routes d arm step
+
 theorem host_ready (enters : Enters d (shipped HPCC SPRAY)) : Routes d .HostTxReady (HostArm.step HPCC SPRAY) :=
   routes enters fun _ _ _ _ => by
     simp [shipped, scalar.TransitionState.dispatch_selected, stage_index.StageScanProbe.note_dispatch, HostArm.step]

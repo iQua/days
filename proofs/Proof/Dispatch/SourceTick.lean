@@ -1,4 +1,5 @@
 import Proof.Dispatch.SwitchArm
+import Proof.Dispatch.HostTable
 import Proof.Source.Inject
 import Proof.Dcqcn.TickSpec
 
@@ -253,12 +254,12 @@ structure Stored (h h' : image.HostState) (position : Usize) (v : scalar.SourceV
 
 /-- `y` is `x` with one host replaced. -/
 def Rehosted (x y : Rust) (t : scalar.HostTables) (slot : Nat) (h' : image.HostState) : Prop :=
-  ∃ states, y = { x with hosts := .Table { t with states := states } } ∧
+  ∃ states, y = { x with hosts := retable x.hosts { t with states := states } } ∧
     states.val = t.states.val.set slot h'
 
 theorem viewed {x : Rust} {node : image.NodeDescriptor} {position : Usize} {v : scalar.SourceView}
     {t : scalar.HostTables} {back : core.result.Result scalar.SourceView scalar.ExecutionError → Rust}
-    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (run : scalar.TransitionState.source_mut x node position = ok (.Ok v, back)) :
     ∃ h g, t.states.val[node.state_slot.val]? = some h ∧
       h.generators.val[position.val]? = some g ∧ v = view h g x.packets ∧
@@ -269,34 +270,22 @@ theorem viewed {x : Rust} {node : image.NodeDescriptor} {position : Usize} {v : 
   obtain rfl := same slot
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
   obtain ⟨⟨o, entry⟩, read, run⟩ := bound run
-  unfold scalar.HostStore.entry_mut at read
-  rw [table] at read
-  dsimp only at read
-  split at read
-  case isFalse => cases same read; simp at run
-  split at read
-  case isFalse => cases same read; simp at run
-  obtain ⟨⟨h, putHost⟩, host, read⟩ := bound read
-  obtain ⟨⟨i, putIndex⟩, index, read⟩ := bound read
-  cases same read
+  cases o with
+  | none => simp at run
+  | some p =>
+  obtain ⟨h, i⟩ := p
+  obtain ⟨hostAt, indexAt, _, put⟩ := table_entry table read
   obtain ⟨⟨sv, putView⟩, source, run⟩ := bound run
   cases same run
   unfold scalar.source_view at source
   obtain ⟨⟨g, putGenerator⟩, generator, source⟩ := bound source
   cases same source
-  obtain ⟨hostAt, hostPut⟩ := SwitchArm.taken host
-  obtain ⟨indexAt, indexPut⟩ := SwitchArm.taken index
   obtain ⟨generatorAt, generatorPut⟩ := SwitchArm.taken generator
   have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
-  rw [at'] at hostAt hostPut
+  simp only [at'] at hostAt indexAt put
   refine ⟨h, g, hostAt, generatorAt, rfl, fun w => ?_⟩
-  have indices : putIndex i = t.indices := by
-    apply alloc.vec.Vec.ext
-    rw [indexPut]
-    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp indexAt
-    rw [← eq, List.set_getElem_self]
-  refine ⟨_, ⟨⟨_, rfl⟩, generatorPut w.generator⟩, putHost _, ?_, hostPut _⟩
-  simp only [indices]
+  obtain ⟨states, eq, set⟩ := put _
+  exact ⟨_, ⟨⟨_, rfl⟩, generatorPut w.generator⟩, states, by rw [← eq], set⟩
 
 /-! ## The host part of the DCQCN tick -/
 
@@ -357,7 +346,7 @@ def Finds (t : scalar.HostTables) (slot : Nat) (flow : event.FlowId) (position :
 theorem flow_viewed {x : Rust} {node : image.NodeDescriptor} {flow : event.FlowId}
     {position : Usize} {v : scalar.SourceView} {t : scalar.HostTables}
     {back : core.result.Result (Option (Usize × scalar.SourceView)) scalar.ExecutionError → Rust}
-    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (run : scalar.TransitionState.flow_source_mut x node flow = ok (.Ok (some (position, v)), back)) :
     ∃ h g, t.states.val[node.state_slot.val]? = some h ∧ Finds t node.state_slot.val flow position ∧
       h.generators.val[position.val]? = some g ∧ v = view h g x.packets ∧
@@ -369,16 +358,11 @@ theorem flow_viewed {x : Rust} {node : image.NodeDescriptor} {flow : event.FlowI
   obtain rfl := same slot
   dsimp only at run
   obtain ⟨⟨o, entry⟩, read, run⟩ := bound run
-  unfold scalar.HostStore.entry_mut at read
-  rw [table] at read
-  dsimp only at read
-  split at read
-  case isFalse => cases same read; simp at run
-  split at read
-  case isFalse => cases same read; simp at run
-  obtain ⟨⟨h, putHost⟩, host, read⟩ := bound read
-  obtain ⟨⟨i, putIndex⟩, index, read⟩ := bound read
-  cases same read
+  cases o with
+  | none => simp at run
+  | some p =>
+  obtain ⟨h, i⟩ := p
+  obtain ⟨hostAt, indexAt, _, put⟩ := table_entry table read
   simp only [stage_index.HostStageSlot.parts_mut, bind_ok, uncurry] at run
   obtain ⟨⟨o1, index'⟩, first, run⟩ := bound run
   have still : index' = i.index := by
@@ -396,18 +380,11 @@ theorem flow_viewed {x : Rust} {node : image.NodeDescriptor} {flow : event.FlowI
   unfold scalar.source_view at source
   obtain ⟨⟨g, putGenerator⟩, generator, source⟩ := bound source
   cases same source
-  obtain ⟨hostAt, hostPut⟩ := SwitchArm.taken host
-  obtain ⟨indexAt, indexPut⟩ := SwitchArm.taken index
   obtain ⟨generatorAt, generatorPut⟩ := SwitchArm.taken generator
   have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
-  rw [at'] at hostAt hostPut indexAt indexPut
+  simp only [at'] at hostAt indexAt put
   refine ⟨h, g, hostAt, ⟨i, indexAt, first⟩, generatorAt, rfl, fun w => ?_⟩
-  have indices : putIndex i = t.indices := by
-    apply alloc.vec.Vec.ext
-    rw [indexPut]
-    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp indexAt
-    rw [← eq, List.set_getElem_self]
-  refine ⟨_, ⟨⟨_, rfl⟩, generatorPut w.generator⟩, putHost _, ?_, hostPut _⟩
-  simp only [indices]
+  obtain ⟨states, eq, set⟩ := put _
+  exact ⟨_, ⟨⟨_, rfl⟩, generatorPut w.generator⟩, states, by rw [← eq], set⟩
 
 end DispatchProof.SourceTick

@@ -66,9 +66,9 @@ end Setting
 variable {r : Setting HeapT M A Y}
 
 /-- **What the driver and the image owe**, apart from the arms and the start.
-    `Into.shipped` is `dispatch_selected` with the two flags of the run. -/
+    `Open` says which dispatcher the driver enters. -/
 structure Machine (r : Setting HeapT M A Y) : Prop where
-  enters : Into.Enters r.d (Into.shipped r.HPCC r.SPRAY)
+  enters : ∃ selected, Into.Enters r.d selected
   takes : Into.Takes r.d
   nodes : r.d.nodes.val.map descriptor = r.image.nodes
   stop : r.d.stop.val = r.image.stopTimeNs
@@ -85,7 +85,7 @@ theorem ids (m : Machine r) : UniqueNodeIds r.image := m.static.1
 
 theorem owned (m : Machine r) : ExactStateOwnership r.image := m.static.2.1
 
-theorem reuse (m : Machine r) : Reuses r.d r.facts.timers Into.emptied := Into.reuses m.enters m.takes
+theorem reuse (m : Machine r) : Reuses r.d r.facts.timers Into.emptied := have ⟨_, enters⟩ := m.enters; Into.reuses enters m.takes
 
 /-- Taking the timers out changes nothing that the invariant reads. -/
 theorem keeps_emptied (m : Machine r) (y : Rust) (s : MachineState Rows) :
@@ -94,8 +94,8 @@ theorem keeps_emptied (m : Machine r) (y : Rust) (s : MachineState Rows) :
     ⟨fun h => ⟨h.whole, h.single, h.store, h.counted, h.idle⟩,
       fun h => ⟨h.whole, h.single, h.store, h.counted, h.idle⟩⟩
   have still : Still r.net (Into.emptied y) ↔ Still r.net y := by
-    constructor <;> rintro ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19⟩ <;>
-      exact ⟨h1, ⟨h2.table, h2.steered⟩, h3, h4, ⟨h5.at'⟩, ⟨h6.at'⟩, h7, h8, h9, h10, ⟨h11.at'⟩, ⟨h12.at'⟩, ⟨h13.at'⟩, ⟨h14.at'⟩, h15, h16, h17, h18, ⟨h19.at'⟩⟩
+    constructor <;> rintro ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20⟩ <;>
+      exact ⟨h1, ⟨h2.table, h2.steered⟩, h3, h4, ⟨h5.at'⟩, ⟨h6.at'⟩, h7, h8, h9, h10, ⟨h11.at'⟩, ⟨h12.at'⟩, ⟨h13.at'⟩, ⟨h14.at'⟩, h15, h16, h17, h18, h19, ⟨h20.at'⟩⟩
   have stage := Stage.clear_iff (c := r.c) (d := r.d) (image := r.image) (course := r.course) (x₀ := r.x₀)
     (events := r.events) (log := r.log) (x := y) (s := s) m.reuse (fun _ => rfl) (fun _ => rfl) still
     (fun _ _ => rfl) (fun _ => rfl) (fun _ => Iff.rfl)
@@ -128,6 +128,36 @@ theorem Proves.of_arm {m : Machine r} {choice : Choice Rows} {arm : model.Transi
     (arm' : InRun r.d r.image r.facts r.course r.values arm body r.During →
       Arm m.buffer r.image body r.values.marks arm) : Proves m choice arm body :=
   ⟨protocol, lawful, fun run => (arm' run).handles⟩
+
+/-- **A driver that runs the common handlers of this run**, with the timer buffer of the run. The
+    driver of a run without Swift is one, and so is the driver of a run with Swift on the calls that
+    Swift leaves alone. -/
+structure Worker (r : Setting HeapT M A Y) where
+  d : Driver A Rust Y
+  routed : Into.Routed d r.HPCC r.SPRAY
+  buffer : TimerBuffer d r.shape
+  held : buffer.held = (hostStorage r.values.sent).timers
+  rest : buffer.rest = Rest (hostStorage r.values.sent) r.image r.Keeps
+
+/-- **What an arm of the common dispatcher supplies**, for each `Worker`. -/
+structure Shares (r : Setting HeapT M A Y) (choice : Choice Rows) (arm : model.TransitionHandler) (body : Body Rows) :
+    Prop where
+  protocol : Protocol r.image body
+  lawful : Lawful r.image choice body
+  handles : ∀ w : Worker r, InRun w.d r.image r.facts r.course r.values arm body r.During →
+    HandlesAt w.buffer r.image body r.values.marks arm
+
+/-- An arm that is stated with `Arm`. -/
+theorem Shares.of_arm {choice : Choice Rows} {arm : model.TransitionHandler} {body : Body Rows}
+    (protocol : Protocol r.image body) (lawful : Lawful r.image choice body)
+    (arm' : ∀ w : Worker r, InRun w.d r.image r.facts r.course r.values arm body r.During →
+      Arm w.buffer r.image body r.values.marks arm) : Shares r choice arm body :=
+  ⟨protocol, lawful, fun w run => (arm' w run).handles⟩
+
+/-- **In a run without Swift** the driver itself is the worker. -/
+theorem Shares.proves {m : Machine r} {choice : Choice Rows} {arm : model.TransitionHandler} {body : Body Rows}
+    (one : Shares r choice arm body) (enters : Into.Enters r.d (Into.shipped r.HPCC r.SPRAY)) : Proves m choice arm body :=
+  ⟨one.protocol, one.lawful, one.handles ⟨r.d, fun without => without enters, m.buffer, rfl, rfl⟩⟩
 
 /-- What holds at the start, and for the containers of the queue. -/
 structure Whole (r : Setting HeapT M A Y) (q last : Queue HeapT M) (y : Y) (final : Rust)

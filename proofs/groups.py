@@ -36,7 +36,36 @@ def registrations():
         yield directory.name, group
 
 
+TOKEN = re.compile(
+    r"^[ \t]*(?:@\[[^\]\n]*\]\s*)?(?:(?:protected|noncomputable|private|partial|unsafe|nonrec)\s+)*(?:"
+    r"(?P<open>namespace|section|mutual)\b[ \t]*(?P<scope>[\w'.]*)|(?P<end>end)\b|"
+    r"(?:theorem|lemma|def|abbrev|instance|structure|inductive|class|opaque)\s+(?P<name>[\w'?!.]+))", re.M)
+
+
+def declared():
+    """The full names that the sources under Proof/ declare."""
+    names = set()
+    for path in Path("Proof").rglob("*.lean"):
+        scopes = []
+        for token in TOKEN.finditer(re.sub(r"/-.*?-/", "", path.read_text(), flags=re.S)):
+            if token["open"]:
+                scopes.append(token["scope"] if token["open"] == "namespace" else "")
+            elif token["end"]:
+                scopes[-1:] = []
+            else:
+                name = token["name"]
+                root = name.startswith("_root_.")
+                names.add(name.removeprefix("_root_.") if root else ".".join([*filter(None, scopes), name]))
+    return names
+
+
 def generate(groups):
+    # The build and the audit find a stale name too, but only after an hour.
+    names = declared()
+    for name, group in groups:
+        for result in group["results"]:
+            if result not in names:
+                sys.exit(f"Proof/{name}/group.toml: no source declares {result}")
     imports = [f"import {name}\n" for _, group in groups for name in group["imports"]]
     results = [f"  ``{name}" for _, group in groups for name in group["results"]]
     template = Path("Audit.lean.in").read_text()

@@ -90,15 +90,30 @@ the global-horizon corollary `globalTimePrefixCorollary_proved`. The remaining p
 | Run composition | Under the same conditions, successful rounds from an initial machine through the inclusive stop time have the same result as the canonical serial run to that stop. |
 | Reordering | Under the same conditions, take a canonical serial run and any order of its events that keeps each event after its cause, and keeps the key order at each LP. That order can be executed and has the same result. No premise about commuting steps is needed. A counterexample shows that the key order at an LP is necessary. |
 
-These theorems concern the transition relation of the model. `proofs/Proof/Dispatch/Lawful.lean` applies
-them to Scalar's own code: to one successful run of the event loop, extracted from Rust. It
-adds that a packet enters service only at a `TxReady` event, that it is the packet which the port's
-discipline names, and that it stays in service until its completion. Each result assumes the
-lemma `Lawful` for the bodies of all event handlers. So far it is proved for the bodies that start
-and complete a service and for the Go-back-N, selective repeat, HPCC and Swift retransmission
-timeouts, not yet for arrivals, the other timers and the TCP timeout.
-`proofs/Proof/Dispatch/EagerStart.lean` gives a strict-priority port whose result changes if it chooses its
-next packet before the service starts.
+These theorems concern the transition relation of the model. The proofs in `proofs/` connect it to
+the shipped Rust code, which is extracted to Lean and proved there. Two theorems in
+`proofs/Proof/Dispatch/` are about a whole run: `first_run` (`Complete.lean`) for runs without
+Swift, and `first_swift_run` (`SwiftComplete.lean`) for runs with Swift. Take an image that passes
+the validator's checks and a run of Scalar's event loop that returned without an error. The run is
+then an execution of the model with the proved bodies of all nine event handlers.
+`Lawful.lean` in the same directory applies the four theorems to such a run. It adds that a packet
+enters service only at a `TxReady` event, that it is the packet which the port's discipline names,
+and that it stays in service until its completion. `EagerStart.lean` gives a strict-priority port
+whose result changes if it chooses its next packet before the service starts.
+
+Together they cover TCP, RoCE, HPCC and Swift, the collectives that use them, per-packet spraying,
+all five queue disciplines, PFC and credit flow control. They do not cover:
+
+- per-packet spraying together with HPCC or Swift, which the scenario compiler refuses;
+- the output records of a run: the summary counters, the retained packets, and the arrival,
+  departure and scheduler records. For these, the results about a run speak of the model's
+  records, not of the ones that Rust writes;
+- a run that returns an error;
+- termination: the theorems start from a run that has returned.
+
+They are about Scalar only. They assume the contracts of the event queue's containers and of
+memory, and some validator checks that are not extracted;
+`proofs/Proof/Dispatch/ASSUMPTIONS.md` lists them.
 
 The model includes the transitions the Rust executor takes that change pending events and packet
 state outside ordinary service:
@@ -115,15 +130,14 @@ state outside ordinary service:
 
 What the proof establishes, and what it does not:
 
-- **It is conditional on the modelled handlers.** The round and run proofs assume seven replay conditions: unique LP identifiers, a well-formed descriptor oracle,
-  deterministic transitions, children with valid roles and targets, children whose keys follow
-  their parent's, coherent descriptor effects, and observations keyed by their event. The theorems
-  prove that two schedules of the modelled transition relation agree. They do not prove that the
-  Rust handlers implement that relation. The correspondence is recorded transition by
-  transition as Rust source citations in the Lean comments, and it is proved only for the Scalar
-  handlers that `proofs/Proof/Dispatch` covers. The byte-identity
-  tests compare each backend with Scalar, and the LeanGuard certificates check Scalar traces
-  against separate protocol semantics; neither compares the Rust handlers with this model.
+- **It is about modelled handlers.** The round and run proofs assume seven replay conditions:
+  unique LP identifiers, a well-formed descriptor oracle, deterministic transitions, children with
+  valid roles and targets, children whose keys follow their parent's, coherent descriptor effects,
+  and observations keyed by their event. The theorems prove that two schedules of the modelled
+  transition relation agree. That the Rust handlers implement this relation is a separate result,
+  `first_run` and `first_swift_run`, with the limits above. No proof connects the CPU, Metal or
+  CUDA backend to the model. The byte-identity tests compare each backend with Scalar, and the
+  LeanGuard certificates check Scalar traces against separate protocol semantics.
 - **The compared result is a projection.** It covers each LP's modelled state, its descriptor
   store, and six fields of `RunResult`: the summary, resident packets, observed packets, departures,
   arrivals and pending events. It does not cover the diagnostic planes (the TCP, AQM and mechanism
@@ -152,10 +166,10 @@ ROOT_COUNT root=DaysExecutor.roundSerializability_proved declarations=862
 ROOT_COUNT root=DaysExecutor.runComposition_proved declarations=890
 ROOT_COUNT root=DaysExecutor.canonicalSerial_reorder declarations=785
 ROOT_UNION declarations=1022
-KIND_COUNTS theorem=980 def=1301 inductive=62 constructor=107 recursor=62 axiom=0 opaque=0 quotient=0 missing=0
-THEOREM_ROOT_COUNT roots=890
+KIND_COUNTS theorem=904 def=1292 inductive=60 constructor=103 recursor=60 axiom=0 opaque=0 quotient=0 missing=0
+THEOREM_ROOT_COUNT roots=819
 AXIOM_UNION [propext, Classical.choice, Quot.sound]
-PASS audited_declarations=2512
+PASS audited_declarations=2419
 ```
 
 This proof surface and trace replay answer different questions: the former reasons about the

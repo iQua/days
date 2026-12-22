@@ -166,7 +166,7 @@ theorem move_of_buffers {ops : Storage H M} (placed : Placed m r xs)
     (valid : Shape (c.radix m r xs))
     (move : ∀ (b : Usize) (t : U64), c.hs r.current = [] → lowest xs = some (b.val,t.val) →
       (c.radix m r xs).timers.head?.any (fun a => a.key.timeNs < t.val) ≠ true →
-      ∃ out, ops.pull_next_bucket r b t = ok out ∧ Buffers c m r out b.val t.val) :
+      ∃ out, fel.RadixFutureEvents.pull_next_bucket c.heap c.map ops r b t = ok out ∧ Buffers c m r out b.val t.val) :
     Move c m ops r xs := by
   intro b t empty low go
   obtain ⟨out, call, obs⟩ := move b t empty low go

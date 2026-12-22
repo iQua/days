@@ -1,7 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::{link, node, physical_location, route_target, validate_route};
+use super::super::{link, node, route_target};
 use super::*;
+
+fn physical_location(image: &SimulationImage, id: NodeId) -> PhysicalLocation {
+    location(&image.nodes, &image.switch_states, id)
+}
 
 /// The rule as it was written before `check`. It fixes every message and the order of the errors.
 fn reference(
@@ -146,7 +150,9 @@ fn every_refusal_matches_the_reference() {
         }
         let flow = &image.flows[0];
         let expected = reference(&image, flow, &path, start, terminal, "route");
-        let actual = validate_route(&image, flow, &path, start, terminal, "route");
+        let (links, nodes, switches) = (&image.links, &image.nodes, &image.switch_states);
+        let actual = check(links, nodes, switches, &path, start, terminal)
+            .map_err(|refusal| refusal.report(&image, flow, &path, start, terminal, "route"));
         let text =
             |result: Result<(), ValidationError>| result.err().map(|error| error.to_string());
         let (expected, actual) = (text(expected), text(actual));

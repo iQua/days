@@ -1,11 +1,11 @@
 //! Admission of a directed credit pool. The caller enumerates the image's
 //! physical tables. A pool spans every downstream queue fed by its link.
 
-use super::{CountError, PacketPosition, PhysicalLocation, add_packet_count, pfc};
+use super::{CountError, PacketPosition, PhysicalLocation, ValidationError, add_packet_count, pfc};
 use crate::{
     CREDIT_RETURN_FRAME_BYTES, CreditEgressState, CreditIngressState, CreditReturnHeader,
     DropMarkPolicy, EventKind, FlowDescriptor, LinkDescriptor, LinkId, NodeId, PacketDescriptor,
-    RemoteChannel, TimeError,
+    RemoteChannel, SwitchQueueState, TimeError,
 };
 
 /// The host control slot is shared by both protocols, but a credited
@@ -170,7 +170,6 @@ pub(super) fn occupancy(
     Ok(())
 }
 
-#[derive(Default)]
 pub(super) struct Reservation {
     pub packets: u128,
     pub bytes: u128,
@@ -194,6 +193,29 @@ impl Reservation {
             }
             DropMarkPolicy::EcnRamp(ramp) => self.bytes <= u128::from(ramp.capacity_bytes),
         }
+    }
+
+    /// The queue does not fit the reservation.
+    pub(super) fn report(
+        &self,
+        owner: NodeId,
+        index: usize,
+        queue: &SwitchQueueState,
+    ) -> ValidationError {
+        ValidationError::new(match queue.drop_mark {
+            DropMarkPolicy::TailDrop if self.bytes > u128::from(u64::MAX) => format!(
+                "switch node {owner:?} queue {index} credited TailDrop byte reservation exceeds u64::MAX ({} bytes)",
+                self.bytes
+            ),
+            DropMarkPolicy::TailDrop => format!(
+                "switch node {owner:?} queue {index} capacity {} packets is below sum of credited input pools ({} units); credited switch queues must be lossless",
+                queue.queue_capacity_packets, self.packets
+            ),
+            DropMarkPolicy::EcnRamp(policy) => format!(
+                "switch node {owner:?} queue {index} ECN byte capacity {} is below sum of credited input pools ({} bytes); credited switch queues must be lossless",
+                policy.capacity_bytes, self.bytes
+            ),
+        })
     }
 }
 

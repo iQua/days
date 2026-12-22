@@ -6,13 +6,15 @@ description: The proof surfaces, trace certificates, and evaluation narrative be
 This section is the research-oriented documentation. If you want to *use*
 the verification tooling, start with [/docs/verification](/docs/verification).
 
-Two distinct verification surfaces coexist in this repository, and it
+Three distinct verification surfaces coexist in this repository, and it
 helps to know which one a page is about:
 
 1. **Execution-model proofs** (`lean/DaysExecutor*`): four Lean theorems
    about the Days machinery: the safe-horizon bound family, round and
    run serializability, and the reordering license. These govern the executor itself.
-2. **Days certificates**: trace-level conformance for the Days
+2. **Proofs of the shipped Rust** (`proofs/`): the protocol code and the
+   Scalar event loop, extracted to Lean and proved there.
+3. **Days certificates**: trace-level conformance for the Days
    protocols (`days_*_check`), keyed by the full `EventKey` order.
 
 <Cards>

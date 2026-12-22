@@ -5,40 +5,44 @@ import Proof.Dispatch.ArmSpec
 /-! # One arm from two
 
 A handler that serves two kinds of event has one arm for each. `p` says which events
-the first arm takes. `Driver.only` is the driver restricted to these events, so each
-arm keeps its own theorem, and `Arm.split` puts the two together. -/
+the first arm takes. `Driver.only` is the driver restricted to some calls, so each
+arm keeps its own theorem, and `Arm.split` puts the two together.
+
+`HandlesAt.part` (`HostCase.lean`) goes the other way: an arm of the restricted driver is one case of
+the arm of the driver itself. -/
 
 namespace DispatchProof
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 
 variable {S : StateFamily} {A X Y T V W : Type} {d : Driver A X Y} {v : View S X}
-  {image : SimulationImage S} {p : Raw → Prop} {yes no : Body S} {arm : model.TransitionHandler}
+  {image : SimulationImage S} {on : X → RustTime.image.NodeDescriptor → Raw → Prop} {p : Raw → Prop} {yes no : Body S}
+  {arm : model.TransitionHandler}
 
 open Classical in
-/-- The driver for the events that `p` selects. It fails on any other event. -/
-noncomputable def Driver.only (d : Driver A X Y) (p : Raw → Prop) : Driver A X Y :=
+/-- The driver for the calls that `on` selects. It fails on any other call. -/
+noncomputable def Driver.only (d : Driver A X Y) (on : X → RustTime.image.NodeDescriptor → Raw → Prop) : Driver A X Y :=
   { d with ops := { d.ops with
-      dispatch_into := fun x n h a old => if p a then d.ops.dispatch_into x n h a old else fail .panic } }
+      dispatch_into := fun x n h a old => if on x n a then d.ops.dispatch_into x n h a old else fail .panic } }
 
-theorem Driver.only_ran {x y : X} {n h a old out} (run : (d.only p).ops.dispatch_into x n h a old = ok (.Ok (), y, out)) :
-    p a ∧ d.ops.dispatch_into x n h a old = ok (.Ok (), y, out) := by
+theorem Driver.only_ran {x y : X} {n h a old out} (run : (d.only on).ops.dispatch_into x n h a old = ok (.Ok (), y, out)) :
+    on x n a ∧ d.ops.dispatch_into x n h a old = ok (.Ok (), y, out) := by
   simp only [Driver.only] at run
   split at run
   · exact ⟨‹_›, run⟩
   · simp at run
 
-theorem Driver.only_runs {x y : X} {n h a old out} (on : p a)
+theorem Driver.only_runs {x y : X} {n h a old out} (is : on x n a)
     (run : d.ops.dispatch_into x n h a old = ok (.Ok (), y, out)) :
-    (d.only p).ops.dispatch_into x n h a old = ok (.Ok (), y, out) := by
-  simp only [Driver.only, if_pos on]; exact run
+    (d.only on).ops.dispatch_into x n h a old = ok (.Ok (), y, out) := by
+  simp only [Driver.only, if_pos is]; exact run
 
 /-- The first body for the events of `p`, the second for the others. -/
 def Split (p : Raw → Prop) (yes no : Body S) : Body S := fun h n a mark input seq rows req r =>
   p a ∧ yes h n a mark input seq rows req r ∨ ¬p a ∧ no h n a mark input seq rows req r
 
 /-- The same timer buffer, for the restricted driver. -/
-def TimerBuffer.only (buf : TimerBuffer d v) (p : Raw → Prop) : TimerBuffer (d.only p) v :=
+def TimerBuffer.only (buf : TimerBuffer d v) (on : X → RustTime.image.NodeDescriptor → Raw → Prop) : TimerBuffer (d.only on) v :=
   ⟨buf.held, buf.rest, buf.valid, buf.take⟩
 
 theorem Split.graph {n e input r} (tr : graph (Split p yes no) n e input r) :
@@ -76,14 +80,16 @@ theorem Lawful.split {choice : Choice S} (one : Lawful image choice yes) (two : 
   starts call := call.elim (fun c => one.starts c.2) fun c => two.starts c.2
 
 theorem Call.whole {marks : Mark} {held : X → List scalar.SupersededTimer} {x y : X} {s : MachineState S} {n h a old out}
-    (c : Call (d.only p) image marks held x y s n h a old out) : p a ∧ Call d image marks held x y s n h a old out :=
+    (c : Call (d.only on) image marks held x y s n h a old out) : on x n a ∧ Call d image marks held x y s n h a old out :=
   ⟨(Driver.only_ran c.ran).1, { c with ran := (Driver.only_ran c.ran).2, least := c.least }⟩
 
-/-- The facts of the run, for one of the two arms. -/
+/-- The facts of the run, for one of the two arms. `into` puts its body into the body of the whole arm, for a call
+    of the run that meets the restriction. -/
 theorem InRun.only {reads : Reads S X T V W} {course : Course} {fix : Fixed T V W} {body part : Body S}
     {reached : X → MachineState S → Prop} (run : InRun d image reads course fix arm body reached)
-    (into : ∀ {h n a mark input seq rows req r}, p a → part h n a mark input seq rows req r →
-      body h n a mark input seq rows req r) : InRun (d.only p) image reads course fix arm part reached :=
+    (into : ∀ {x y s m a old out h n mark input seq rows req r}, reached x s →
+      Call d image fix.marks reads.timers x y s m arm a old out → on x m a → part h n a mark input seq rows req r →
+      body h n a mark input seq rows req r) : InRun (d.only on) image reads course fix arm part reached :=
     { known := run.known, made := fun r c => run.made r c.whole.2, released := fun r c => run.released r c.whole.2
       still := run.still, opening := run.opening, booked := run.booked, fits := run.fits, waits := run.waits, chosen := run.chosen, flying := run.flying
       marked := fun r c => run.marked r c.whole.2, quiet := run.quiet, sent := fun r c => run.sent r c.whole.2
@@ -92,18 +98,26 @@ theorem InRun.only {reads : Reads S X T V W} {course : Course} {fix : Fixed T V 
       tokens := run.tokens, blank := run.blank, bare := run.bare, valid := run.valid, arrived := run.arrived
       unnoted := run.unnoted
       brings := fun r c => run.brings r c.whole.2
-      next := fun r c call => run.next r c.whole.2 (into c.whole.1 call) }
+      next := fun r c call => run.next r c.whole.2 (into r c.whole.2 c.whole.1 call) }
+
+/-- What a call of the restricted driver leaves is what the call of the driver leaves. The body may be a larger one. -/
+theorem Shown.whole {buf : TimerBuffer d v} {part body : Body S} {marks : Mark} {before : MachineState S} {x shown : X}
+    {n h a children seq rows req r} (one : Shown (buf.only on) image part marks before x shown n h a children seq rows req r)
+    (op : body h n a (marks a) (before.localState n) seq rows req r) :
+    Shown buf image body marks before x shown n h a children seq rows req r :=
+  { one with op := op, start := one.start, rest := one.rest }
 
 /-- **Two arms make one.** -/
-theorem Arm.split {buf : TimerBuffer d v} {marks : Mark} (one : Arm (buf.only p) image yes marks arm)
-    (two : Arm (buf.only fun a => ¬p a) image no marks arm) : Arm buf image (Split p yes no) marks arm := by
+theorem Arm.split {buf : TimerBuffer d v} {marks : Mark} (one : Arm (buf.only fun _ _ => p) image yes marks arm)
+    (two : Arm (buf.only fun _ _ a => ¬p a) image no marks arm) : Arm buf image (Split p yes no) marks arm := by
   refine ⟨one.protocol.split two.protocol, ?_⟩
   intro x shown before n h a old children slot eq sync wf live mem owner role call read ran
   by_cases on : p a
-  · obtain ⟨seq, rows, req, r, S⟩ := one.handles eq sync wf live mem owner role call read (Driver.only_runs on ran)
-    exact ⟨seq, rows, req, r, .inl ⟨on, S.op⟩, S.start, S.batch, S.marked, S.pushed, S.write, S.cursor, S.rest⟩
+  · obtain ⟨seq, rows, req, r, S⟩ := one.handles eq sync wf live mem owner role call read
+      (Driver.only_runs (on := fun _ _ => p) on ran)
+    exact ⟨seq, rows, req, r, S.whole (.inl ⟨on, S.op⟩)⟩
   · obtain ⟨seq, rows, req, r, S⟩ := two.handles eq sync wf live mem owner role call read
-      (Driver.only_runs (p := fun a => ¬p a) on ran)
-    exact ⟨seq, rows, req, r, .inr ⟨on, S.op⟩, S.start, S.batch, S.marked, S.pushed, S.write, S.cursor, S.rest⟩
+      (Driver.only_runs (on := fun _ _ a => ¬p a) on ran)
+    exact ⟨seq, rows, req, r, S.whole (.inr ⟨on, S.op⟩)⟩
 
 end DispatchProof

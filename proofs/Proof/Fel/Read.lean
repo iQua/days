@@ -17,14 +17,12 @@ def BitScan (ops : Storage H M) : Prop :=
   ∀ word : U64, word ≠ 0#u64 → ∃ n, ops.trailing_zeros word = ok n ∧
     n.val = word.bv.ctz.toNat
 
-/-- Only the buffer movement is external. The read of the occupancy
-    word, the selected index and timestamp and the decision to call this
-    operation are all proved separately. This contract is local to the
-    actual state and is needed only when that state requires a pull. -/
+/-- What a pull must do, on the actual state and only when that state
+    requires one. `Live.moves` proves it for the extracted `pull_next_bucket`. -/
 def Move (ops : Storage H M) (r : Radix H M) (xs : Entries) : Prop :=
   ∀ (b : Usize) (t : U64), (c.hs r.current) = [] → lowest xs = some (b.val, t.val) →
     ((c.radix m r xs).timers.head?.any (fun a => a.key.timeNs < t.val)) ≠ true →
-    ∃ out ys, ops.pull_next_bucket r b t = ok out ∧ Placed m out ys ∧
+    ∃ out ys, fel.RadixFutureEvents.pull_next_bucket c.heap c.map ops r b t = ok out ∧ Placed m out ys ∧
       Observes (c.radix m out ys) (pull (c.radix m r xs) b.val t.val)
 
 def indexTime (x : Usize × U64) := (x.1.val, x.2.val)

@@ -45,9 +45,9 @@ theorem Reception.answer_fits {image : SimulationImage (family (Role Kept))} {SP
   · obtain ⟨separate, r, mem, own, _⟩ := ends n is
     have rows := hears.replies
     unfold Receivers.fixed at rows
-    simp only [List.cons.injEq, and_true] at rows
+    simp only [Prod.mk.injEq, List.cons.injEq, and_true] at rows
     have row : (r.flow, r.ack_size_bytes) ∈ (receiversOf s).roce.map fun r => (r.flow, r.ack_size_bytes) :=
-      rows.2.2.1 ▸ List.mem_map_of_mem mem
+      rows.1.2.2.1 ▸ List.mem_map_of_mem mem
     obtain ⟨r0, mem0, eq⟩ := List.mem_map.mp row
     rw [← own, ← (Prod.mk.inj eq).1]
     exact separate.receiver still others' mem0
