@@ -819,6 +819,30 @@ handler bodies remains open.
      those of the specification, from the same premise about the parked
      pairs as `restart_spec`.
 
+   - *Stage messages* (`stage_notice`, [StageArrival.lean](StageArrival.lean)):
+     the stages of the host that wait for the flow count the bytes, each
+     stage that is then ready starts, and the message ends. A start is a
+     compute timer, a stage message with its lead time, or a queue pair of
+     Go-back-N, selective RoCE or HPCC. A new packet waits for its timer, and
+     nothing joins the queue. The number of starts has no bound
+     (`Openings`, `launched`, [Releases.lean](Releases.lean)).
+     [StageLaws.lean](StageLaws.lean) relates the step to the stage
+     specification: the counters take one `StageSpec.advance` at each
+     stage that waits (`counted_spec`), a stage starts only with all its
+     inputs (`Opens.spec`), and a timer starts as `StageSpec.start`
+     says (`opened_spec`).
+     - *Limit:* the case (`Notifies`) covers hosts whose stages have no
+       TCP sender. The start of a TCP stage is not in `Openings`.
+     - *The index:* the theorem speaks of the stages that the index names
+       for the flow (`waiters`) and of the set of ready stages in the
+       index. That the index agrees with the stage records at the start
+       and stays so is not proved here. `Tallies.stage` takes as a premise
+       that the index names no stage twice.
+     - `starts`: data and stage messages start at the host that sends their
+       flow. `Mapped.opener` ([StageCourse.lean](StageCourse.lean)) gives it.
+     - `Tokens` and `OneSender`: facts about the image, as below. The case
+       does not take `Fits`, whose `unstaged` excludes all stages.
+
    Runs with Swift are outside `Routes` for pause frames and credit
    returns: their dispatcher calls `host_swift_resume_pfc` or
    `host_swift_resume_credit` after this handler.
@@ -835,9 +859,9 @@ handler bodies remains open.
      a stage of a collective. What an arriving packet holds, that a finished
      pair has everything acknowledged, and that a pending event is marked
      only if it may be, all come from the run.
-   - `Tokens` ([Restart.lean](Restart.lean)), for credit returns and pause
-     frames: the token of a RoCE or HPCC pair of the image is not a data
-     packet. A fact about
+   - `Tokens` ([Restart.lean](Restart.lean)), for credit returns, pause
+     frames and stage messages: the token of a RoCE or HPCC pair of the image is not a data
+     packet or a stage message. A fact about
      the image, which the final theorem's start must supply. `Fits` has it
      for RoCE pairs only.
    - `bare`, for RoCE feedback: the pair that a Go-back-N ACK or NACK reaches

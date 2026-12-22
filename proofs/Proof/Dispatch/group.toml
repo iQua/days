@@ -96,6 +96,9 @@ imports = [
   "Proof.Dispatch.StageCauses",
   "Proof.Dispatch.StageRelease",
   "Proof.Dispatch.Releases",
+  "Proof.Dispatch.StageArrival",
+  "Proof.Dispatch.StageLaws",
+  "Proof.Dispatch.StageCourse",
   "Proof.Dispatch.RemoteOpen",
 ]
 checks = [
@@ -742,4 +745,17 @@ results = [
   "DispatchProof.HostArm.Openings.once",
   "DispatchProof.HostArm.launched",
   "DispatchProof.HostArm.Openings.kept",
+  "DispatchProof.HostArm.AllBegin.minted",
+  "DispatchProof.HostArm.AllBegin.events",
+  "DispatchProof.HostArm.Opens.spec",
+  "DispatchProof.HostArm.opened_spec",
+  "DispatchProof.HostArm.told",
+  "DispatchProof.HostArm.launching",
+  "DispatchProof.HostArm.stage_notice",
+  "DispatchProof.HostArm.notice_once",
+  "DispatchProof.HostArm.counted_spec",
+  "DispatchProof.HostArm.Tallies.stage",
+  "DispatchProof.HostArm.Tallies.other",
+  "DispatchProof.HostArm.notice_spec",
+  "DispatchProof.Assembly.Mapped.opener",
 ]
