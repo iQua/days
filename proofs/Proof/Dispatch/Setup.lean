@@ -84,7 +84,7 @@ theorem Passed.formed : StaticImageWellFormed l.setting.image ∧ InitialEventsR
   obtain ⟨next, ⟨checked⟩, counts⟩ := p.reserved
   exact h.static o.nodes o.valid.some t p.one owned p.marks p.owners
     (runImage_reserved h owned p.one (p.positions h (Wiring.wired o.tabled o.decoded).distinct) p.ids p.tokens
-      p.named checked counts)
+      p.named (fun e me s ms => (start.listed e me s ms).imp fun _ h => ⟨h.1, h.2.1⟩) checked counts)
 
 include p start o in
 /-- **`Machine` of the run.** -/
@@ -130,7 +130,7 @@ theorem Passed.pinned {via : Wiring.Choices} (p : Passed l.im via) : HostArm.Pin
     unfold pinsOf
     rw [nodeOf_mem p.ids declared]
     simp only [at', Option.elim_some]
-    exact List.mem_map_of_mem (List.mem_filterMap.mpr ⟨g, mem, own⟩)
+    exact List.mem_append_left _ (List.mem_map_of_mem (List.mem_filterMap.mpr ⟨g, mem, own⟩))
 
 /-- **`Accepted` of the run**, from the image. `one` is the validator's check that no
     two senders have one flow. -/

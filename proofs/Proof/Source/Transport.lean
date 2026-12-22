@@ -53,16 +53,14 @@ theorem rate_guarded (node : NodeId) (nc stop : U64) (parent : Event) (packet : 
     ∃ res g' seq' sourced',
       source.rate node nc stop parent packet g seq sourced = ok (res, g', seq', sourced') ∧
       match res with
-      | .Ok (some t) => Guarded stop parent packet g r t g'
-      | .Ok none => False
+      | .Ok t => Guarded stop parent packet g r t g'
       | .Err e => e = .GeneratorTimeOverflow packet.flow ∨ e = .PayloadSequenceOverflow node ∨
           e = .CounterOverflow node ∨
           ¬ Next packet r g ∧ e = .InconsistentSourcePacket packet.flow packet.id := by
   obtain ⟨res, g', seq', sourced', hrun, hres⟩ :=
     rate_composes node nc stop parent packet g r seq sourced due
   refine ⟨res, g', seq', sourced', hrun, ?_⟩
-  rcases res with (_ | t) | e
-  · exact hres
+  rcases res with t | e
   · obtain ⟨token, scale, tick, hsv, htv, c', hroom, hem, hc', g1, g2, hcount, hsucc, hg', -⟩ := hres
     obtain ⟨-, -, -, ht⟩ := due
     subst hg'

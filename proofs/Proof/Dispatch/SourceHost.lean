@@ -4,9 +4,8 @@ import Proof.Dispatch.Arrival
 
 /-! # A tick of a rate or DCQCN source, on its host
 
-`Hosted` says what the host part of the two ticks leaves, for a stale token as well: a
-stale token sends nothing and sets no timer. `Kept` says what the whole call leaves of the
-packets. -/
+`Hosted` says what the host part of the two ticks leaves. `Kept` says what the whole call
+leaves of the packets. -/
 
 namespace DispatchProof.SourceTick
 
@@ -16,9 +15,6 @@ open Completion Arrival
 /-- What a tick decides: it sends its packet, the next tick, the packet of the next tick,
     and whether the packet of this tick ends unsent. -/
 abbrev Decision := Bool × Option (event.PayloadId × U64) × Option image.PacketDescriptor × Bool
-
-/-- A stale token decides nothing. -/
-def settled (o : Option Decision) : Decision := o.getD (false, none, none, false)
 
 /-- **What the host part of a tick leaves.** `made` is the source's own step. -/
 def Hosted (x y : Rust) (t : scalar.HostTables) (node : image.NodeDescriptor) (a : event.Event)
@@ -38,7 +34,7 @@ def dcqcnTick (t : scalar.dcqcn.Tick) : Decision := (t.emitted, t.next, t.fresh,
 
 theorem dcqcn_hosted {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {packet : image.PacketDescriptor} {position : Usize} {before out : Children}
-    {record record' : Option dcqcn.DcqcnTransitionRecord} {tick : Option scalar.dcqcn.Tick}
+    {record record' : Option dcqcn.DcqcnTransitionRecord} {tick : scalar.dcqcn.Tick}
     {t : scalar.HostTables} {look : Look}
     (whole : x.local_node = none) (table : tableOf x.hosts = some t) (owner : node.id = parent.target)
     (reads : SourceProof.Reads x.packets look)
@@ -47,7 +43,7 @@ theorem dcqcn_hosted {x y : Rust} {node : image.NodeDescriptor} {parent : event.
     Hosted x y t node parent packet position look before out
       (fun count h g g' seq sourced => ∃ full, scalar.dcqcn.tick node.id count x.image.stop_time_ns full parent packet g
         h.next_payload_seq h.sourced_packets record = ok (.Ok tick, g', seq, sourced, record'))
-      (settled (tick.map dcqcnTick)) := by
+      (dcqcnTick tick) := by
   unfold scalar.host.TransitionState.dcqcn_tick at run
   obtain ⟨r0, convert, run⟩ := bound run
   obtain ⟨count, read, run⟩ := bound run
@@ -63,16 +59,8 @@ theorem dcqcn_hosted {x y : Rust} {node : image.NodeDescriptor} {parent : event.
   | Err e =>
     simp [core.result.Result.Insts.CoreOpsTry.branch,
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-  | Ok val =>
-  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  cases val with
-  | none =>
-    cases same run
-    obtain ⟨h', stored, moved⟩ := put { view h g x.packets with generator := g', next_payload_seq := seq, sourced_packets := sourced }
-    exact ⟨h, h', g, g', count, seq, sourced, _, hostAt, generatorAt, node_count convert read, ⟨full, ticked⟩,
-      ⟨by simp [settled], by simp [settled], rfl, rfl, _, _, ⟨rfl, rfl⟩, by simp [settled, Offers]⟩, stored, moved⟩
-  | some step =>
-  simp only [pacing, bind_ok] at run
+  | Ok step =>
+  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, pacing, bind_ok] at run
   obtain ⟨⟨r3, port, all⟩, leave, run⟩ := bound run
   cases r3 with
   | Err e =>
@@ -93,7 +81,7 @@ theorem dcqcn_hosted {x y : Rust} {node : image.NodeDescriptor} {parent : event.
 
 theorem rate_hosted {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {packet : image.PacketDescriptor} {position : Usize} {before out : Children}
-    {tick : Option scalar.source.Tick} {t : scalar.HostTables} {look : Look}
+    {tick : scalar.source.Tick} {t : scalar.HostTables} {look : Look}
     (whole : x.local_node = none) (table : tableOf x.hosts = some t) (owner : node.id = parent.target)
     (reads : SourceProof.Reads x.packets look)
     (run : scalar.host.TransitionState.rate_tick x node parent packet position before =
@@ -101,7 +89,7 @@ theorem rate_hosted {x y : Rust} {node : image.NodeDescriptor} {parent : event.E
     Hosted x y t node parent packet position look before out
       (fun count h g g' seq sourced => scalar.source.rate node.id count x.image.stop_time_ns parent packet g
         h.next_payload_seq h.sourced_packets = ok (.Ok tick, g', seq, sourced))
-      (settled (tick.map rateTick)) := by
+      (rateTick tick) := by
   unfold scalar.host.TransitionState.rate_tick at run
   obtain ⟨r0, convert, run⟩ := bound run
   obtain ⟨count, read, run⟩ := bound run
@@ -116,16 +104,8 @@ theorem rate_hosted {x y : Rust} {node : image.NodeDescriptor} {parent : event.E
   | Err e =>
     simp [core.result.Result.Insts.CoreOpsTry.branch,
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-  | Ok val =>
-  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  cases val with
-  | none =>
-    cases same run
-    obtain ⟨h', stored, moved⟩ := put { view h g x.packets with generator := g', next_payload_seq := seq, sourced_packets := sourced }
-    exact ⟨h, h', g, g', count, seq, sourced, _, hostAt, generatorAt, node_count convert read, ticked,
-      ⟨by simp [settled], by simp [settled], rfl, rfl, _, _, ⟨rfl, rfl⟩, by simp [settled, Offers]⟩, stored, moved⟩
-  | some step =>
-  simp only [pacing, bind_ok] at run
+  | Ok step =>
+  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, pacing, bind_ok] at run
   obtain ⟨⟨r3, port, all⟩, leave, run⟩ := bound run
   cases r3 with
   | Err e =>
@@ -157,7 +137,7 @@ theorem dcqcn_refines {x y : Rust} {node : image.NodeDescriptor} {parent : event
     (generatorAt : h.generators.val[position.val]? = some g)
     (due : DcqcnProof.TickDue g d parent) (admitted : DcqcnProof.Admitted g d x.image.stop_time_ns)
     (run : scalar.host.TransitionState.dcqcn_tick x node parent packet position record before =
-      ok (.Ok (some tick), y, record', out)) :
+      ok (.Ok tick, y, record', out)) :
     ∃ h' g' count full seq sourced port,
       DcqcnProof.Refined node.id count x.image.stop_time_ns full parent packet g d
         h.next_payload_seq h.sourced_packets record tick g' seq sourced record' ∧
@@ -177,13 +157,10 @@ theorem dcqcn_refines {x y : Rust} {node : image.NodeDescriptor} {parent : event
   obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := ran
   exact ⟨h', g', count, full, seq, sourced, port, result, went, stored, moved⟩
 
-/-- What the whole call leaves of the packets and of their paths. A stale token leaves them
-    as they were. -/
+/-- What the whole call leaves of the packets and of their paths, and what it records. -/
 def Kept (SPRAY : Bool) (x y : Rust) (a : event.Event) (d : image.PacketDescriptor) (tick : Decision) : Prop :=
-  (∃ ps sprayer, Recorded { x with packets := ps, spray := sprayer } y) ∧ Inv y.packets ∧ Settles SPRAY x y d tick.1 ∧
+  (∃ ps sprayer, Recorded { x with packets := ps, spray := sprayer } y) ∧
+    Wrote (if tick.1 then [.sourced d] else []) x y ∧ Inv y.packets ∧ Settles SPRAY x y d tick.1 ∧
     ∃ mid, Token (entries x) mid d.id.val a.key.time_ns tick.1 tick.2.2.2 ∧ Enters mid (entries y) tick.2.2.1
-
-theorem Kept.stale {SPRAY : Bool} {x : Rust} (inv : Inv x.packets) {a d} : Kept SPRAY x x a d (settled none) :=
-  ⟨⟨x.packets, x.spray, .refl x⟩, inv, ⟨.of rfl rfl, fun _ => rfl⟩, _, rfl, rfl⟩
 
 end DispatchProof.SourceTick

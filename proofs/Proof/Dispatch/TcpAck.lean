@@ -1,5 +1,6 @@
 import Proof.Dispatch.Attempts
 import Proof.Dispatch.FeedbackArrival
+import Proof.Dispatch.HostRecords
 import Proof.Dispatch.RoceFeedback
 import Proof.Dispatch.StagePair
 
@@ -128,6 +129,8 @@ structure Credited (dctcp : Bool) (x w z : Rust) (node : image.NodeDescriptor) (
   keeps : Keeps' s.roce_selective { boardOf x s i noCauses with senders := s.generators.set position g' } b
   cleared : Cleared x.tcp_sent_segments z.tcp_sent_segments packet.flow note.through
   cancels : z.superseded_timers.val = x.superseded_timers.val ++ (note.superseded.map (cancelled node.id)).toList
+  /-- So far only the arrival of the packet is recorded. -/
+  books : Completion.Wrote [.arrived packet a.key .Feedback] x w
 
 /-- What the sender's answer to the acknowledgment sends, up to the state `y`. -/
 def Refills (SPRAY : Bool) (z y : Rust) (node : image.NodeDescriptor) (a : Raw) (flow : event.FlowId)
@@ -218,12 +221,13 @@ theorem ended {SPRAY : Bool} {x x0 w : Rust} {node : event.NodeId} {a : Raw} {pa
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (sees : ∃ sp, x0 = { x with spray := sp })
     (keeps : KeepsPaths x x0)
     (run : scalar.host.TransitionState.deliver SPRAY x0 node a packet .Feedback = ok (.Ok (), w)) :
-    w.hosts = x.hosts ∧ w.local_node = x.local_node ∧
+    w.hosts = x.hosts ∧ w.local_node = x.local_node ∧ Completion.Wrote [.arrived packet a.key .Feedback] x w ∧
       ∀ {slot s}, (states x.hosts)[slot]? = some s → Taken x w slot packet s s := by
   obtain ⟨sp, rfl⟩ := sees
+  have log := HostReply.delivered_wrote (x := { x with spray := sp }) store (.inr rfl) run
   obtain ⟨settled, _⟩ := HostReply.delivered (x := { x with spray := sp }) (.inr rfl) store run
   obtain ⟨_, ⟨_, _, _, _, _, rfl⟩, _, _, rfl⟩ := settled
-  refine ⟨rfl, rfl, fun {slot s} host => quiet (x := x) (w := { x with spray := sp }) store (.inr rfl) host
+  refine ⟨rfl, rfl, log.frame rfl rfl, fun {slot s} host => quiet (x := x) (w := { x with spray := sp }) store (.inr rfl) host
     ⟨x.hosts, sp, x.mechanism_transitions, rfl⟩ rfl ?_ keeps run⟩
   obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp host
   exact (eq ▸ List.set_getElem_self fits).symm
@@ -245,7 +249,7 @@ macro "ack_tail" run:ident mid:ident x:ident store:ident whole:ident node:ident 
   | none => cases same $run
   | some p =>
   obtain ⟨position, view⟩ := p
-  obtain ⟨hosts0, node0, taken⟩ := ended $store sees keeps ends'
+  obtain ⟨hosts0, node0, logged, taken⟩ := ended $store sees keeps ends'
   obtain ⟨s, i, g, L, viewed⟩ := lent (node0.trans $whole) borrow
   subst viewed
   have host := L.state
@@ -282,7 +286,8 @@ macro "ack_tail" run:ident mid:ident x:ident store:ident whole:ident node:ident 
       keyed := keyed
       keeps := keeps
       cleared := T.ledger ▸ cleared
-      cancels := T.timers ▸ cancels }
+      cancels := T.timers ▸ cancels
+      books := logged }
   have form : tabled hs = tabled ($x).hosts := congrArg Prod.snd slots
   have slots : indices hs = (indices ($x).hosts).set ($node).state_slot.val { i with index := i.index } := by
     rw [layout_indices slots]

@@ -34,7 +34,7 @@ structure Seats (sentBits : SentBits) (x y : Rust) (slot : Nat) (R N : Row Kept)
       bit of the event. -/
   absent : ∀ p ∈ j.fresh ++ j.later, packets x p = none
   enter : ∀ p ∈ j.fresh ++ j.later, ∃ e, packets y p = some e ∧
-    e.descriptor.ecn_marked = (echoes && j.echo.contains p) ∧ e.resident.terminal = false
+    e.descriptor.ecn_marked = (echoes && j.echo.contains p) ∧ e.resident.terminal = false ∧ e.resident.transmitters = 0
   /-- An older packet keeps what the run fixed, its CE bit and its transmissions. -/
   kept : ∀ p, p ∉ j.fresh ++ j.later → ∀ e', packets y p = some e' → ∃ e, packets x p = some e ∧
     Alike e'.descriptor e.descriptor ∧ e'.descriptor.ecn_marked = e.descriptor.ecn_marked ∧
@@ -49,7 +49,9 @@ structure Apart (sentBits : SentBits) (image : SimulationImage (family (Role Kep
     ∀ m ∈ image.nodes, p ∉ (before.localState m).wireCopies
   ended : ∀ p e', p ∉ j.fresh ++ j.later → packets y p = some e' → e'.resident.terminal = true →
     (∃ e, packets x p = some e ∧ e.resident.terminal = true) ∨
-    p ∉ j.queue ∧ ∀ m ∈ image.nodes, p ∉ (before.localState m).serviceQueue
+    p ∉ j.queue ∧ (∀ m ∈ image.nodes, p ∉ (before.localState m).serviceQueue) ∧ 0 < e'.resident.transmitters
+  /-- An older packet that ended stays ended. -/
+  over : ∀ p, p ∉ j.fresh ++ j.later → content x p = none → content y p = none
 
 /-- Every row of the tables is the row of a declared LP. -/
 def Filled (sentBits : SentBits) (image : SimulationImage (family (Role Kept))) (x : Rust) : Prop :=
@@ -90,13 +92,40 @@ theorem Seats.bit (E : Seats sentBits x y place R N j echoes seq sends) {p : Nat
   change ((packets y p).map resident).any _ = ((packets x p).map resident).any _
   rw [now, was]; exact bit
 
+/-- **The records of a call that queues packets** are those of its event `t`, and keep the CE bits.
+    `echoed` and `parent` say that the event records the bit of an echo and of its own packet. -/
+theorem Seats.reports (E : Seats sentBits x y place R N j echoes seq sends) {n : NodeDescriptor} {e : DaysExecutor.Event}
+    {t : TransitionResult (family (Role Kept)) n.kind} {es : List Ledger.Entry} (reports : Reports x before)
+    (wf : MachineWellFormed image before) (booked : Ledger.Booked kindOf before.observedPackets es t.notes)
+    (wrote : Completion.Wrote es x y)
+    (unused : ∀ p ∈ j.fresh ++ j.later, ∀ b ∈ before.pending, b.kind = .txComplete → b.payload ≠ p)
+    (calm : ∀ c ∈ t.children, c.kind ≠ .txComplete)
+    (echoed : echoes = true → ∀ p ∈ j.echo, ∃ q ∈ t.observedPackets, q.id = p ∧ q.ecnMarked = true)
+    (parent : ∀ q ∈ t.observedPackets, q.id ∉ j.fresh ++ j.later → ∀ e, packets y q.id = some e →
+      e.descriptor.ecn_marked = true → ∃ r ∈ t.observedPackets, r.id = q.id ∧ r.ecnMarked = true) :
+    Reports y (materializeScalarResult image n e t before) := by
+  refine reports.step wf booked wrote (fun p e' now => ?_) fun c mem is => absurd is (calm c mem)
+  by_cases new : p ∈ j.fresh ++ j.later
+  · obtain ⟨e, stored, bit, _⟩ := E.enter p new
+    obtain rfl := Option.some.inj (stored.symm.trans now)
+    by_cases on : e.descriptor.ecn_marked = true
+    · rw [on] at bit
+      have both := Bool.and_eq_true_iff.mp bit.symm
+      exact .inr (.inl (echoed both.1 p (by simpa using both.2)))
+    · exact .inr (.inr ⟨fun h => absurd h on, .inr ⟨by simpa using on, unused p new⟩⟩)
+  · obtain ⟨e, was, _, bit, _⟩ := E.kept p new e' now
+    by_cases on : e'.descriptor.ecn_marked = true ∧ ∃ q ∈ t.observedPackets, q.id = p
+    · obtain ⟨on, q, mem, rfl⟩ := on
+      exact .inr (.inl (parent q mem new e' now on))
+    · exact .inr (.inr ⟨fun h q mem is => on ⟨h, q, mem, is⟩, .inl ⟨e, was, bit.symm⟩⟩)
+
 /-- **What follows from `Seats` for the run**, whatever the body of the arm reports. -/
 structure Settled (sentBits : SentBits) (image : SimulationImage (family (Role Kept))) (course : Course)
-    (reads' : DispatchProof.Reads (family (Role Kept)) Rust Facts (Option Hops) (Option spray.DecodedPath))
+    (reads' : DispatchProof.Reads (family (Role Kept)) Rust SwitchArm.Facts (Option Hops) (Option spray.DecodedPath))
     (x y : Rust) (before : MachineState (family (Role Kept))) (n : NodeDescriptor) (a : Raw) (mark : Bool)
     (R : Row Kept) (N : Row (Role Kept n.kind)) (j : Join) (rows : List Recorded)
     (r : TransitionResult (family (Role Kept)) n.kind) : Prop where
-  joins : Joins image n a mark (counters payloads (before.localState n)) (counters payloads r.nextState)
+  joins : Model.Joins image n a mark (counters payloads (before.localState n)) (counters payloads r.nextState)
     R.queue R.busy ((before.localState n).marked) j rows
   wrote : Model.Wrote (hostStorage sentBits) x y n N
   written : decode (R := Role Kept) ((hostStorage sentBits).table y) N = r.nextState
@@ -114,10 +143,101 @@ def seated (old : RoleState (family (Role Kept)) .host) (t : Nat → Option Mode
       wake := N.wake, cursor := N.cursor, waiting := j.queue.map fun p => (t p).map Resident.seen, rest := N.rest },
     j.queue, R.busy.toList, j.marks a mark R.busy old.marked⟩
 
+/-- A stored packet that has not ended shows its content. -/
+theorem content_alive {z : Rust} {p : Nat} {e : StoreSpec.Entry RustTime.image.PacketDescriptor} (stored : packets z p = some e)
+    (alive : e.resident.terminal = false) : content z p ≠ none := by
+  simp [content, stored, alive]
+
+/-- A host sends no completion. -/
+theorem own_calm {j : Join} {a : Raw} {r : Recorded} (own : j.Own image a r) : r.wire.kind ≠ .txComplete := by
+  intro is
+  change kind r.event.kind = _ at is
+  rcases own with ⟨_, _, k | ⟨k, _⟩ | k | ⟨k, _⟩⟩ | leaves
+  all_goals first | (rw [k] at is; cases is) | (rw [leaves.kind] at is; cases is)
+
+/-- **What a call that queues packets leaves for a later run.** `now` says that a wake is due at once, `holds`
+    that the packet of the event is over unless it waits here or an event of the call has it, and `logs`
+    what the table of sent segments takes (`Seats.logs`). -/
+theorem Seats.resides {a : Raw} {mark : Bool} {rows : List Recorded} {marks : List Nat} {SPRAY : Bool}
+    {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop} {r : TransitionResult (family (Role Kept)) .host}
+    (E : Seats sentBits x y place R N j mark seq sends) (apart : Apart sentBits image x y before j)
+    (joins : Model.Joins image ⟨id, .host, place⟩ a mark R.rest.payloads N.rest.payloads R.queue R.busy marks j rows)
+    (here : (before.localState ⟨id, .host, place⟩).serviceQueue = R.queue ∧
+      (before.localState ⟨id, .host, place⟩).committedService = R.busy.toList)
+    (after : r.nextState.serviceQueue = j.queue ∧ r.nextState.committedService = R.busy.toList)
+    (sent : r.children = rows.map Recorded.wire) (kind' : a.kind ≠ .TxComplete)
+    (tables : ∀ p ∈ R.queue, (hostStorage sentBits).table y p = (hostStorage sentBits).table x p)
+    (arrives : j.stays = true → ∃ e, packets y a.payload.val = some e ∧ e.resident.terminal = false)
+    (laters : ∀ r ∈ rows, r.event.kind = .PacingTimer → r.event.payload.val ∈ j.later →
+      Deferred (image.packetIdentity r.event.payload.val).kind)
+    (now : ∀ r ∈ rows, r.event.kind = .TxReady → r.event.key.time_ns = a.key.time_ns)
+    (holds : j.stays = false → Arrives (wire a mark) ∨ Books image (wire a mark) → content y a.payload.val ≠ none →
+      ∃ r ∈ rows, (r.event.kind = .RemoteArrival ∨ Books image r.wire) ∧ r.event.payload.val = a.payload.val)
+    (logs : HostArm.SentOnce x → (∀ p, HostArm.SentHas x p → Below image (counters payloads) before p) →
+      HostArm.SentOnce y ∧ ∀ p, HostArm.SentHas y p → HostArm.SentHas x p ∨ p ∈ j.queue) :
+    Resides image (reads (H := Kept) SPRAY net fits payloads) x y before ⟨id, .host, place⟩ (wire a mark) r := by
+  have old : ∀ p ∈ R.queue, p ∉ j.fresh ++ j.later := fun p waits new =>
+    (joins.unused p new).1 (List.mem_append_left _ waits)
+  have child : ∀ c ∈ r.children, ∃ row ∈ rows, row.wire = c := fun c mem => List.mem_map.mp (sent ▸ mem)
+  refine
+    { waits := fun all p waits => ?_, ends := fun p came now' => ?_, serves := fun p serves => .inl ⟨?_, fun done => ?_⟩
+      pairs := fun c mem done => ?_, wakes := fun c mem wake => ?_, logs := by rw [after.1]; exact logs }
+  · rw [after.1] at waits
+    change content y p ≠ none
+    rcases joins.mem.mp waits with waiting | own | fresh
+    · have was : content x p ≠ none := all p (here.1 ▸ waiting)
+      obtain ⟨u, was⟩ := Option.ne_none_iff_exists'.mp was
+      obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp was
+      have same : (packets y p).map resident = (packets x p).map resident := tables p waiting
+      rw [stored] at same
+      obtain ⟨e', stored', _⟩ := Option.map_eq_some_iff.mp same
+      refine content_alive stored' (Bool.eq_false_iff.mpr fun gone => ?_)
+      rcases apart.ended p e' (old p waiting) stored' gone with ⟨e0, was0, gone0⟩ | ⟨off, _⟩
+      · obtain rfl := Option.some.inj (stored.symm.trans was0)
+        rw [gone0] at is; cases is
+      · exact off waits
+    · obtain ⟨on, rfl⟩ := Join.of_own own
+      obtain ⟨e, stored, alive⟩ := arrives on
+      exact content_alive stored alive
+    · obtain ⟨e, stored, _, alive, _⟩ := E.enter p (List.mem_append_left _ fresh)
+      exact content_alive stored alive
+  · rw [after.1]
+    rcases came with waiting | ⟨comes, rfl⟩ | gone
+    · exact .inl (joins.mem.mpr (.inl (here.1 ▸ waiting)))
+    · cases on : j.stays with
+      | true => exact .inl (joins.mem.mpr (.inr (.inl (by simp [Join.own, on, wire]))))
+      | false =>
+        obtain ⟨row, there, how, same⟩ := holds on comes now'
+        exact .inr ⟨row.wire, sent ▸ List.mem_map_of_mem there, how.imp_left fun k => .inl (by change kind row.event.kind = _; rw [k]; rfl), same⟩
+    · by_cases new : p ∈ j.fresh ++ j.later
+      · rcases List.mem_append.mp new with fresh | later
+        · exact .inl (joins.mem.mpr (.inr (.inr fresh)))
+        · obtain ⟨row, there, brings⟩ := List.mem_filterMap.mp (joins.brought.symm ▸ later)
+          unfold Join.brings at brings
+          split at brings
+          · rename_i k
+            exact .inr ⟨row.wire, sent ▸ List.mem_map_of_mem there, .inl (.inr (by change kind row.event.kind = _; rw [k]; rfl)), Option.some.inj brings⟩
+          · rename_i k
+            split at brings
+            · rename_i inside
+              exact .inr ⟨row.wire, sent ▸ List.mem_map_of_mem there, .inr ⟨by change kind row.event.kind = _; rw [k]; rfl, laters row there k inside⟩,
+                Option.some.inj brings⟩
+            · cases brings
+          · cases brings
+      · exact absurd (apart.over p new gone) now'
+  · rw [after.2] at serves; exact here.2.symm ▸ serves
+  · have : kind a.kind = .txComplete := done.1
+    cases k : a.kind <;> rw [k] at this <;> first | exact kind' k | cases this
+  · obtain ⟨row, there, rfl⟩ := child c mem
+    exact absurd done (own_calm (joins.children row there))
+  · obtain ⟨row, there, rfl⟩ := child c mem
+    have wake : kind row.event.kind = .txReady := wake
+    exact congrArg (·.val) (now row there (by cases k : row.event.kind <;> rw [k] at wake <;> first | rfl | cases wake))
+
 /-- **From rows to the machine.** `arrives` says that a packet that comes to wait is
     alive and that the event has the bit that the store has for it. -/
 theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Recorded}
-    {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
+    {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
     {r : TransitionResult (family (Role Kept)) .host}
     (E : Seats sentBits x y place R N j mark seq sends) (apart : Apart sentBits image x y before j)
     (real : Real (hostStorage sentBits) x) (filled : Filled sentBits image x)
@@ -163,11 +283,17 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
         ∀ r ∈ rows, r.event.kind = .RemoteArrival ∨ Books image r.wire → r.event.payload.val ≠ p) ∧ a.payload.val = p)
     (fit : ∀ p ∈ j.fresh ++ j.later, ∀ e, packets y p = some e → fits (factsOf e.descriptor))
     (laters : ∀ r ∈ rows, r.event.kind = .PacingTimer → r.event.payload.val ∈ j.later →
-      ∀ e, packets y r.event.payload.val = some e → e.descriptor.kind = .Data ∨ e.descriptor.kind = .StageNotify)
+      Deferred (image.packetIdentity r.event.payload.val).kind ∧
+        ∀ e, packets y r.event.payload.val = some e → e.descriptor.kind = .Data ∨ e.descriptor.kind = .StageNotify)
     (queued : ∀ p ∈ j.own a ++ j.fresh, (∃ e, packets y p = some e ∧ (factsOf e.descriptor).travels) ∧
       chosenPath SPRAY y p ≠ none)
     (records : ∀ m ∈ image.nodes, ∀ p, HostArm.held y m p = HostArm.held x m p ∨
-      m = ⟨id, .host, place⟩ ∧ (p ∈ j.queue ++ R.busy.toList ∨ Arrives (wire a mark) ∧ a.payload.val = p)) :
+      m = ⟨id, .host, place⟩ ∧ (p ∈ j.queue ++ R.busy.toList ∨ Arrives (wire a mark) ∧ a.payload.val = p))
+    (now : ∀ r ∈ rows, r.event.kind = .TxReady → r.event.key.time_ns = a.key.time_ns)
+    (holds : j.stays = false → Arrives (wire a mark) ∨ Books image (wire a mark) → content y a.payload.val ≠ none →
+      ∃ r ∈ rows, (r.event.kind = .RemoteArrival ∨ Books image r.wire) ∧ r.event.payload.val = a.payload.val)
+    (logs : HostArm.SentOnce x → (∀ p, HostArm.SentHas x p → Below image (counters payloads) before p) →
+      HostArm.SentOnce y ∧ ∀ p, HostArm.SentHas y p → HostArm.SentHas x p ∨ p ∈ j.queue) :
     Settled sentBits image course (reads SPRAY net fits payloads) x y before ⟨id, .host, place⟩ a mark R N j rows r := by
   let mid : NodeDescriptor := ⟨id, .host, place⟩
   have here : before.localState mid = decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R := by
@@ -180,7 +306,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
   have once : (R.queue ++ R.busy.toList).Nodup := held ▸ sound.copies mid mem
   have start' : R.rest.payloads = counters payloads (before.localState mid) := by rw [here]; rfl
   have stop : N.rest.payloads = counters payloads r.nextState := by rw [after]; rfl
-  have joins : Joins image mid a mark R.rest.payloads N.rest.payloads R.queue R.busy
+  have joins : Model.Joins image mid a mark R.rest.payloads N.rest.payloads R.queue R.busy
       ((before.localState mid).marked) j rows :=
     .of issued booked on mem live owner held start' event kind' stays order grows new counted echo brought children again
   have around : j.Around mid a mark R.queue ((before.localState mid).marked) R.busy rows before
@@ -291,7 +417,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
       simp only [serving, E.own, E.switches]
       rw [busyN] at count
       omega
-    refine ⟨E.whole.trans real.whole, E.single, E.store, ?_, ?_⟩
+    refine ⟨E.whole.trans real.whole, E.single, E.store, ?_, ?_, ?_⟩
     · intro p e' stored
       rw [countN]
       by_cases fresh : p ∈ j.fresh ++ j.later
@@ -305,18 +431,21 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
             simpa using busy
           simp only [serving]
           exact Nat.add_eq_zero_iff.mpr ⟨away .host, away .switch⟩
-        rw [none]; exact Nat.zero_le _
+        obtain ⟨e, now, _, _, idle⟩ := E.enter p fresh
+        rw [stored] at now
+        obtain rfl := Option.some.inj now
+        rw [none, idle]
       · obtain ⟨e, was, _, _, same⟩ := E.kept p fresh e' stored
         rw [same]; exact real.counted p e was
     · intro p e' stored gone k r inside
       by_cases fresh : p ∈ j.fresh ++ j.later
-      · obtain ⟨e, now, _, alive⟩ := E.enter p fresh
+      · obtain ⟨e, now, _, alive, _⟩ := E.enter p fresh
         rw [stored] at now
         obtain rfl := Option.some.inj now
         rw [alive] at gone; cases gone
       · have rowsX : ∀ r', r' ∈ (hostStorage sentBits).rows x k → p ∉ r'.queue := by
           intro r' old'
-          rcases apart.ended p e' fresh stored gone with ⟨e, was, dead⟩ | ⟨_, off⟩
+          rcases apart.ended p e' fresh stored gone with ⟨e, was, dead⟩ | ⟨_, off, _⟩
           · exact real.idle p e was dead k r' old'
           · obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp old'
             obtain ⟨m, declared, _, _, queues, _⟩ := filled.at_node owned read at'
@@ -339,6 +468,17 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
                 rw [alive] at gone; cases gone
               · exact fresh (List.mem_append_left _ new')
             · exact off
+    · intro p e' stored gone
+      by_cases fresh : p ∈ j.fresh ++ j.later
+      · obtain ⟨e, now, _, alive, _⟩ := E.enter p fresh
+        rw [stored] at now
+        obtain rfl := Option.some.inj now
+        rw [alive] at gone; cases gone
+      · rcases apart.ended p e' fresh stored gone with ⟨e, was, dead⟩ | ⟨_, _, stays⟩
+        · obtain ⟨e2, was2, _, _, same⟩ := E.kept p fresh e' stored
+          obtain rfl := Option.some.inj (was.symm.trans was2)
+          rw [same]; exact real.leaves p e was dead
+        · exact stays
   have low : (reads (H := Kept) SPRAY net fits payloads).counter (before.localState mid) = R.rest.payloads :=
     start'.symm
   have high : (reads (H := Kept) SPRAY net fits payloads).counter r.nextState = N.rest.payloads := stop.symm
@@ -372,7 +512,10 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
       content := fun p => ?_
       sends := fun c inside came => ?_
       carries := fun c inside books => ?_
-      flies := fun c inside is => ?_ }
+      flies := fun c inside is => ?_
+      resides := E.resides apart joins (by rw [here]; exact ⟨rfl, rfl⟩) (by rw [after]; exact ⟨rfl, rfl⟩) sent kind'
+        (fun p waits => tableAt .host place R E.old p (List.mem_append_left _ waits))
+        (fun on => (arrives on).1) (fun r there tick later => (laters r there tick later).1) now holds logs }
   · obtain ⟨e', stored, rfl⟩ := Option.map_eq_some_iff.mp now
     by_cases fresh : p ∈ j.fresh ++ j.later
     · obtain ⟨home, above, below⟩ := counted p fresh
@@ -412,7 +555,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
     · simp [Arrives, Recorded.wire, wire, kind, k] at came
     · simp [Arrives, Recorded.wire, wire, kind, k] at came
     · simp [Arrives, Recorded.wire, wire, kind, k] at came
-    · obtain ⟨e, stored, _, alive⟩ := E.enter _ (List.mem_append_right j.fresh later)
+    · obtain ⟨e, stored, _, alive, _⟩ := E.enter _ (List.mem_append_right j.fresh later)
       change content y row.event.payload.val ≠ none
       simp [content, stored, alive]
     · change content y row.event.payload.val ≠ none
@@ -426,13 +569,13 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
     have unmarked : row.event.kind = .PacingTimer → row.event.payload.val ∈ j.later →
         ∃ u, content y row.event.payload.val = some u ∧ ForLater u := by
       intro tick later
-      obtain ⟨e, stored, bit, alive⟩ := E.enter _ (List.mem_append_right _ later)
+      obtain ⟨e, stored, bit, alive, _⟩ := E.enter _ (List.mem_append_right _ later)
       have silent : j.echo.contains row.event.payload.val = false := by
         rw [Bool.eq_false_iff]
         intro is
         exact (List.nodup_append.mp new).2.2 _ (echo _ (List.contains_iff_mem.mp is)).1 _ later rfl
       exact ⟨(e.sourceTime, e.descriptor), by simp [content, stored, alive], by simp only [bit, silent, Bool.and_false],
-        laters row there tick later e stored⟩
+        (laters row there tick later).2 e stored⟩
     -- A new packet is not the one of the event.
     have away : ∀ p ∈ j.later, Books image (wire a mark) → p = a.payload.val → content x a.payload.val = content y p :=
       fun p later tick eq => absurd (eq ▸ booked.issued _ live tick) (unissued p (List.mem_append_right _ later)).1
@@ -475,12 +618,79 @@ theorem keyed {a : Raw} : ∀ (rows : List Recorded) (start : Nat), Keys a start
     · obtain ⟨node, low, less⟩ := keyed rs _ keys.2 row mem
       exact ⟨node, by omega, less⟩
 
+/-- The records of packets that a host injects, in the model. -/
+theorem notes_sourced {classify : Trace.Classify} : ∀ ds : List RustTime.image.PacketDescriptor,
+    Ledger.notes classify (ds.map .sourced) =
+      { summary := injected (ds.map (Trace.descriptor classify)), packets := ds.map (Trace.descriptor classify) }
+  | [] => rfl
+  | d :: ds => by
+    have := notes_sourced (classify := classify) ds
+    unfold Ledger.notes at this ⊢
+    rw [List.map_cons, List.foldr_cons, this]; rfl
+
+/-- **The descriptors that a call records are those of the model.** `ds` are the packets that join, the run fixed
+    their identities, and each has the CE bit that the model gives it. -/
+theorem joined_same {image : SimulationImage (family (Role Kept))} {identity : Nat → Option SwitchArm.Facts}
+    (listed : Listed image identity) {j : Join} {a : Raw} {mark : Bool} {marks : List Nat} {ds : List RustTime.image.PacketDescriptor}
+    (ids : ds.map (·.id.val) = j.own a ++ j.fresh)
+    (each : ∀ d ∈ ds, identity d.id.val = some (factsOf d) ∧ d.ecn_marked = j.bit a mark marks d.id.val) :
+    ds.map (Trace.descriptor kindOf) = j.sourced image a mark marks := by
+  unfold Join.sourced
+  rw [← ids, List.map_map]
+  refine List.map_congr_left fun d inside => ?_
+  obtain ⟨known, bit⟩ := each d inside
+  simp only [Function.comp, recordOf, ← bit, listed.packet known, Trace.descriptor, PacketIdentity.toDescriptor, factsOf]
+
+/-- **The descriptors that the call records are those of the model.** `ds` are the packets that
+    join, and the run fixed their identities. An event without a CE bit gives none to them. -/
+theorem sourced_same {image : SimulationImage (family (Role Kept))} {identity : Nat → Option SwitchArm.Facts}
+    (listed : Listed image identity) {j : Join} {a : Raw} {marks : List Nat} {ds : List RustTime.image.PacketDescriptor}
+    (ids : ds.map (·.id.val) = j.own a ++ j.fresh)
+    (each : ∀ d ∈ ds, identity d.id.val = some (factsOf d) ∧ d.ecn_marked = false ∧ d.id.val ∉ marks) :
+    ds.map (Trace.descriptor kindOf) = j.sourced image a false marks := by
+  refine joined_same listed ids fun d inside => ?_
+  obtain ⟨known, plain, away⟩ := each d inside
+  exact ⟨known, by simp [Join.bit, away, plain]⟩
+
+/-- The wakes of the plan are due at once, and so are those among the records. -/
+theorem wakes_now {a : Raw} {seq : Nat} {rows : List Recorded} {ops : List scalar.ChildEmission}
+    (wires : rows.map Recorded.wire = emits a seq ops) (now : ∀ o ∈ ops, o.kind = .TxReady → o.time_ns = a.key.time_ns) :
+    ∀ r ∈ rows, r.event.kind = .TxReady → r.event.key.time_ns = a.key.time_ns := by
+  intro row inside is
+  have there : row.wire ∈ emits a seq ops := wires ▸ List.mem_map_of_mem inside
+  obtain ⟨i, _, eq⟩ := List.mem_mapIdx.mp there
+  have time := congrArg (fun e : DaysExecutor.Event => e.key.timeNs) eq
+  have same := congrArg (fun e : DaysExecutor.Event => e.kind) eq
+  change _ = row.event.key.time_ns.val at time
+  change kind _ = kind row.event.kind at same
+  rw [is] at same
+  refine (UScalar.eq_of_val_eq (time.symm.trans (congrArg (·.val) (now _ (List.getElem_mem _) ?_))))
+  generalize (ops[i]).kind = k at same
+  cases k <;> first | rfl | cases same
+
+/-- A plan without a wake, if no record is one. -/
+theorem no_wakes {a : Raw} {seq : Nat} {rows : List Recorded} {ops : List scalar.ChildEmission}
+    (wires : rows.map Recorded.wire = emits a seq ops) (none' : ∀ r ∈ rows, r.event.kind ≠ .TxReady) {now : U64} :
+    ∀ o ∈ ops, o.kind = .TxReady → o.time_ns = now := by
+  intro o inside is
+  obtain ⟨i, fits, rfl⟩ := List.mem_iff_getElem.mp inside
+  have there : _ ∈ emits a seq ops := List.mem_mapIdx.mpr ⟨i, fits, rfl⟩
+  rw [← wires] at there
+  obtain ⟨row, mem, eq⟩ := List.mem_map.mp there
+  have same := congrArg (fun e : DaysExecutor.Event => e.kind) eq
+  change kind row.event.kind = kind (ops[i]).kind at same
+  rw [is] at same
+  refine absurd ?_ (none' row mem)
+  generalize row.event.kind = k at same
+  cases k <;> first | rfl | cases same
+
 /-- **From `Seats` to D1g's interface**, for the body `Queues`. A protocol adds its own
-    step `does`, what its packets are, and what it adds to the run's record. -/
+    step `does`, what its packets are, and what it adds to the run's record. `books` says that
+    the call records the packets that join, with their CE bits. -/
 theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept)}
     {good : SwitchArm.Kept → Prop} {marks : Mark} {course : Course} {reached : Reached Kept}
     {h : model.TransitionHandler} {a : Raw} {children blank : Children} {last : U64} {rows : List Recorded}
-    {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop} {plan : Plan Kept}
+    {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop} {plan : Plan Kept}
     (E : Seats sentBits x y place R N plan.join (marks a) seq plan.ops.length)
     (apart : Apart sentBits image x y before plan.join) (filled : Filled sentBits image x)
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
@@ -532,19 +742,27 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
         ∀ r ∈ rows, r.event.kind = .RemoteArrival ∨ Books image r.wire → r.event.payload.val ≠ p) ∧ a.payload.val = p)
     (fit : ∀ p ∈ plan.join.fresh ++ plan.join.later, ∀ e, packets y p = some e → fits (factsOf e.descriptor))
     (laters : ∀ r ∈ rows, r.event.kind = .PacingTimer → r.event.payload.val ∈ plan.join.later →
-      ∀ e, packets y r.event.payload.val = some e → e.descriptor.kind = .Data ∨ e.descriptor.kind = .StageNotify)
+      Deferred (image.packetIdentity r.event.payload.val).kind ∧
+        ∀ e, packets y r.event.payload.val = some e → e.descriptor.kind = .Data ∨ e.descriptor.kind = .StageNotify)
     (queued' : ∀ p ∈ plan.join.own a ++ plan.join.fresh,
       (∃ e, packets y p = some e ∧ (factsOf e.descriptor).travels) ∧ chosenPath SPRAY y p ≠ none)
     (records : ∀ m ∈ image.nodes, ∀ p, HostArm.held y m p = HostArm.held x m p ∨
       m = ⟨id, .host, place⟩ ∧
         (p ∈ plan.join.queue ++ R.busy.toList ∨ Arrives (wire a (marks a)) ∧ a.payload.val = p))
+    (now : ∀ o ∈ plan.ops, o.kind = .TxReady → o.time_ns = a.key.time_ns)
+    (holds : plan.join.stays = false → Arrives (wire a (marks a)) ∨ Books image (wire a (marks a)) → content y a.payload.val ≠ none →
+      ∃ r ∈ rows, (r.event.kind = .RemoteArrival ∨ Books image r.wire) ∧ r.event.payload.val = a.payload.val)
+    (logs : HostArm.SentOnce x → (∀ p, HostArm.SentHas x p → Below image (counters payloads) before p) →
+      HostArm.SentOnce y ∧ ∀ p, HostArm.SentHas y p → HostArm.SentHas x p ∨ p ∈ plan.join.queue)
     (stays' : ∀ {seq rows req r}, Queues image plans h ⟨id, .host, place⟩ a (marks a)
       (before.localState ⟨id, .host, place⟩) seq rows req r →
       seq.val = before.nextOriginSeq id → children.val = rows.map Recorded.event →
       (∀ row ∈ rows, marks row.event = row.marked) → (hostStorage sentBits).timers y = req.toList →
       Stores image (reads SPRAY net fits payloads) x y before ⟨id, .host, place⟩ (project marks a) r →
       Moves image (counters payloads) course before ⟨id, .host, place⟩ (project marks a) r →
-      reached y (materializeScalarResult image ⟨id, .host, place⟩ (project marks a) r before)) :
+      reached y (materializeScalarResult image ⟨id, .host, place⟩ (project marks a) r before))
+    (books : ∃ ds : List RustTime.image.PacketDescriptor, Completion.Wrote (ds.map .sourced) x y ∧
+      ds.map (Trace.descriptor kindOf) = plan.join.sourced image a (marks a) ((before.localState ⟨id, .host, place⟩).marked)) :
     ∃ seq rows req r, Shown buf image (Queues image plans) marks before x y ⟨id, .host, place⟩ h a children
       seq rows req r := by
   obtain ⟨_, range, real, fine, sound, on, ticking, issued, lining, _⟩ := sync.valid
@@ -584,7 +802,7 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
   have settled := E.settles (SPRAY := SPRAY) (net := net) (fits := fits) (r := result) (course := course)
     (rows := rows) (image := image) apart real filled owned ids distinct wf.1 read sound on issued booked carried mem owner
     live.1 event completes stays arrives order grows new counted (by simp [echo]) brought own again phases heads starts home onward after
-    wires.symm still paths noted renewed flag form segments shows fit laters queued' records
+    wires.symm still paths noted renewed flag form segments shows fit laters queued' records (wakes_now wires now) holds logs
   have start : seq.val = cursorAt (hostStorage sentBits) image x id := by
     refine Eq.trans ?_ (cursorAt_declared (S := hostStorage sentBits) ids range mem).symm
     have at3 := E.old
@@ -634,7 +852,29 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
       simp only [Reads.bit, k]
       change (packets y row.event.payload.val).any _ = false
       rw [stored, Option.any_some, bit, echo]; simp
-  refine ⟨seq, rows, none, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_⟩⟩
+  refine ⟨seq, rows, none, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun sees => ?_⟩⟩
+  rotate_right
+  · obtain ⟨ds, wrote, same⟩ := books
+    refine E.reports (e := project marks a) sees wf (.of ?_) wrote (fun p inside => ?_) (fun c inside is => ?_) (by simp [echo])
+      fun q inside old e' now on => ?_
+    · rw [notes_sourced, same]; rfl
+    · refine unissued_free wf sound issued fun below => ?_
+      have := below mid mem (counted p inside).1.symm
+      rw [here] at this
+      exact absurd this (Nat.not_lt.mpr (counted p inside).2.1)
+    · rw [show result.children = rows.map Recorded.wire from wires.symm] at inside
+      obtain ⟨row, there, rfl⟩ := List.mem_map.mp inside
+      exact own_calm (own row there) is
+    · obtain ⟨p, which, rfl⟩ := List.mem_map.mp inside
+      have mine : p ∈ plan.join.own a := (List.mem_append.mp which).resolve_right fun new => old (List.mem_append_left _ new)
+      obtain ⟨stays', rfl⟩ : plan.join.stays = true ∧ p = a.payload.val := by
+        unfold Join.own at mine; split at mine <;> simp_all
+      have bit := (arrives stays').2
+      obtain ⟨e0, was, _, stays'', _⟩ := E.kept _ old e' now
+      change ((packets x a.payload.val).map resident).any Resident.marked = marks a at bit
+      rw [show packets x a.payload.val = some e0 from was] at bit
+      have bit : marks a = true := bit.symm.trans (stays''.symm.trans on)
+      exact ⟨_, inside, rfl, by simp [recordOf, PacketIdentity.toDescriptor, Join.bit, bit, mine]⟩
   · rw [held]
     change y.superseded_timers.val = x.superseded_timers.val ++ []
     rw [timers, List.append_nil]

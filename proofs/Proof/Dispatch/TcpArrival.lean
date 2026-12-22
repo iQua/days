@@ -88,6 +88,7 @@ theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bo
     ⟨by rw [← own, ← many]; exact DispatchProof.made minted, by rw [row]; exact does.counts.2.2, rfl, rfl, rfl⟩ (fun q is => ?fits)
     (by rw [row]; exact ⟨rfl, rfl, rfl, rfl⟩) (((show { s₁ with stages := s.stages } = s₁ by rw [row]) ▸ does.hears net)) (by change _ = _; rw [row])
     (fun s' ms c after => ?step) (fun _ => ⟨mark, data, by rw [packet]; rfl⟩)
+    (ends := some .Delivered) (logged := ⟨e, stored, does.wrote⟩)
   case step =>
     intro input first arrived
     have took := tcp_acknowledges (sentBits := sentBits) (s' := { s' with stages := s.stages }) does own brought' kind' route

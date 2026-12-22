@@ -9115,21 +9115,6 @@ fn flow(image: &SimulationImage, id: crate::FlowId) -> Option<&FlowDescriptor> {
         .filter(|flow| flow.id == id)
 }
 
-/// Look up a sender in the completed host table. A partition has no
-/// host state for a sender owned by another slice.
-pub(crate) fn tcp_sender_mss<'a>(
-    image: &SimulationImage,
-    id: crate::FlowId,
-    host: impl Fn(usize) -> Option<&'a crate::HostState>,
-) -> Option<u64> {
-    let source = node(image, flow(image, id)?.source)?;
-    let state = host(source.state_slot as usize)?;
-    match ascending_generator(state, id)?.kind {
-        FlowGeneratorKind::Tcp(tcp) => Some(tcp.mss_bytes),
-        _ => None,
-    }
-}
-
 pub(crate) fn packet(image: &SimulationImage, id: PayloadId) -> Option<&crate::PacketDescriptor> {
     image
         .initial_packets

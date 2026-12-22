@@ -182,14 +182,22 @@ theorem Segments.logs {net : image.SimulationImage} {x : Completion.Rust} {l' : 
   rcases logs fun i g t here kind => still.sent.mine still row here kind with ⟨rfl, _⟩ |
     ⟨i, g, t, here, kind, aside, order, within, _⟩
   · exact still.sent
-  · refine ⟨order, fun e mem s inside => ?_⟩
+  · have old : ∀ e ∈ l'.entries, e.1 ≠ g.flow → e ∈ x.tcp_sent_segments.entries := by
+      intro e mem own
+      have was : e ∈ x.tcp_sent_segments.entries.filter fun e => decide (e.1 ≠ g.flow) := by
+        rw [← aside (fun f => decide (f ≠ g.flow)) (by simp)]
+        exact List.mem_filter.mpr ⟨mem, by simpa using own⟩
+      exact (List.mem_filter.mp was).1
+    refine ⟨order, fun e mem s inside => ?_, fun e mem some' => ?_⟩
+    swap
+    · by_cases own : e.1 = g.flow
+      · obtain ⟨s, inS, g₀, inG, same, _⟩ := Edges.source still row here
+        exact ⟨s, inS, g₀, inG, (congrArg Prod.fst same).trans own.symm⟩
+      · exact still.sent.sender e (old e mem own) some'
     by_cases own : e.1 = g.flow
     · obtain ⟨full, ends⟩ := within e mem own s inside
       exact ⟨full, own ▸ Edges.reaches still single row here kind ends⟩
-    · have was : e ∈ x.tcp_sent_segments.entries.filter fun e => decide (e.1 ≠ g.flow) := by
-        rw [← aside (fun f => decide (f ≠ g.flow)) (by simp)]
-        exact List.mem_filter.mpr ⟨mem, by simpa using own⟩
-      exact still.sent.within e (List.mem_filter.mp was).1 s inside
+    · exact still.sent.within e (old e mem own) s inside
 
 /-- **A new segment passes the validator's channel check**: it comes from a sender that is
     not done, has at least one byte and ends within the flow. -/

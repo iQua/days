@@ -1,3 +1,4 @@
+import Proof.Dispatch.HostLogs
 import Proof.Dispatch.HostFirst
 import Proof.Dispatch.TcpInside
 import Proof.Dispatch.TcpIssued
@@ -254,7 +255,7 @@ theorem Left.seats (E : Left SPRAY x y t slot.val a e h h' b before out)
     dsimp only
     rw [← queue, ← cursor, ← busy, ← sent, ← departed]
   · obtain ⟨d, time, at', _, _, plain⟩ := E.enters p mem
-    exact ⟨_, at', by rw [plain]; simp [planOf, inject], rfl⟩
+    exact ⟨_, at', by rw [plain]; simp [planOf, inject], rfl, rfl⟩
   · rw [E.kept p old, StoreSpec.Map.put] at now
     split at now
     · rename_i eq; subst eq
@@ -490,9 +491,43 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
     timers still drawn.adds
     (fun p now => (drawn.noted p now).imp_right fun is => by
       exact (List.Perm.of_eq (E.queue (sentBits := sentBits) (fix.carried a.payload.val a.target.val)).symm).mem_iff.mpr
-        (E.order.mem_iff.mpr (List.mem_append_right _ is))) renewed E.flag (by obtain ⟨_, hostsY, _⟩ := E.rows; rw [hostsY]; exact tabled_retable table) segments ?shows ?fit ?laters ?queued ?records stays
+        (E.order.mem_iff.mpr (List.mem_append_right _ is))) renewed E.flag (by obtain ⟨_, hostsY, _⟩ := E.rows; rw [hostsY]; exact tabled_retable table) segments ?shows ?fit ?laters ?queued ?records
+    (E.sources sentBits).due (fun off => nomatch off) ?logs stays
+    ⟨e.descriptor :: b.fresh, E.books, ?books⟩
+  case books =>
+    have marked : ∀ {p}, p ∈ (before.localState ⟨id, .host, slotU.val⟩).marked → p ∈ (before.localState ⟨id, .host, slotU.val⟩).wireCopies :=
+      fun inside => ((sync.valid.2.2.2.2.1.marks _ mem).2 _ inside).1
+    refine joined_same listed (by rw [List.map_cons, named]; rfl) fun d inside => ?_
+    rcases List.mem_cons.mp inside with rfl | isNew
+    · refine ⟨by rw [named]; exact identity _ e came.stored, ?_⟩
+      have gone : a.payload.val ∉ (before.localState ⟨id, .host, slotU.val⟩).marked := fun is => nowhere _ mem (marked is)
+      rw [named, came.marked]
+      simp [Join.bit, Join.own, plan, planOf, inject, gone]
+    · have isId : d.id.val ∈ b.ids := List.mem_append_left _ (List.mem_map_of_mem isNew)
+      obtain ⟨f, at', eq⟩ := Option.map_eq_some_iff.mp (E.fresh d isNew)
+      obtain ⟨d', _, at2, _, _, plain⟩ := E.enters _ isId
+      obtain rfl := Option.some.inj (at'.symm.trans at2)
+      obtain rfl : d' = d := eq
+      have gone : d'.id.val ∉ (before.localState ⟨id, .host, slotU.val⟩).marked := fun is =>
+        unissued _ isId (issued.held _ mem _ (marked is))
+      have other : ¬d'.id.val = a.payload.val := fun eq => old (eq ▸ isId)
+      refine ⟨fixed _ isId _ at', plain.trans ?_⟩
+      simp [Join.bit, Join.own, plan, planOf, inject, gone, other]
+  case logs =>
+    refine seats.logs unissued E.adds fun d inside => ⟨?_, ?_⟩
+    · rcases List.mem_cons.mp inside with rfl | isNew
+      · exact ⟨_, (congrArg (packets shown) named).trans entryA, rfl⟩
+      · obtain ⟨f, at', eq⟩ := Option.map_eq_some_iff.mp (E.fresh d isNew)
+        exact ⟨f, at', congrArg (·.flow) eq⟩
+    · exact (List.Perm.of_eq (E.queue (sentBits := sentBits) (fix.carried a.payload.val a.target.val)).symm).mem_iff.mpr
+        (E.order.mem_iff.mpr (List.mem_append_right _ (List.mem_map_of_mem (f := fun (q : RustTime.image.PacketDescriptor) => q.id.val) inside)))
   case apart =>
-    refine ⟨fun p old => ?_, fun p f old at' gone => ?_⟩
+    refine ⟨fun p old => ?_, fun p f old at' gone => ?_, fun p old gone => ?_⟩
+    rotate_right
+    · by_cases eq : p = a.payload.val
+      · exact absurd (eq ▸ gone) (content_alive came.stored came.alive)
+      · unfold content at gone ⊢
+        rw [entryO p old eq]; exact gone
     · by_cases eq : p = a.payload.val
       · exact .inr (eq ▸ nowhere)
       · exact .inl (congrArg (Option.map resident) (entryO p old eq))

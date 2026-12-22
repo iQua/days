@@ -79,9 +79,10 @@ def resend (k : Kept) (position : Usize) (g : RustTime.image.FlowGeneratorState)
   { k with state := { k.state with generators := k.state.generators.set position g } }
 
 /-- The plan of a call that changes only the private state. -/
-def quietly (input : RoleState (family (Role Kept)) .host) (rest : Kept) : Plan Kept :=
+def quietly (input : RoleState (family (Role Kept)) .host) (rest : Kept)
+    (how : scalar.ArrivalDisposition := .Feedback) : Plan Kept :=
   { rest := rest, wake := input.privateState.wake, waiting := input.privateState.waiting
-    join := ⟨false, [], [], [], input.serviceQueue⟩, ops := [] }
+    join := ⟨false, [], [], [], input.serviceQueue⟩, ops := [], ends := some how }
 
 /-- **The feedback that a host only counts**, because no call handles it: feedback without a
     transport, Swift feedback, HPCC feedback in a run without HPCC, and selective feedback at a
@@ -102,18 +103,20 @@ theorem Tallied.feedback {HPCC selective : Bool} {kind : RustTime.image.PacketKi
 def feedbackReplies (HPCC : Bool) (sent : Sent) : Replies (Role Kept)
   | .switch, _, _, _, _ => False
   | .host, input, a, plan, timer =>
-    ∃ (packet : RustTime.image.PacketDescriptor) (i : stage_index.HostStageSlot) (count : U64) (rest : Kept),
+    ∃ (packet : RustTime.image.PacketDescriptor) (i : stage_index.HostStageSlot) (count : U64) (rest : Kept)
+      (how : scalar.ArrivalDisposition),
       Brings sent a packet ∧ Tallied HPCC input.privateState.rest.state.roce_selective.isSome packet.kind ∧
       input.privateState.rest.index = some i ∧
       ((∃ position g, stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) ∧
           input.privateState.rest.state.generators.val[position.val]? = some g ∧
           count.val = g.feedback.arrivals.val + 1 ∧
-          rest = resend input.privateState.rest position { g with feedback := { g.feedback with arrivals := count } }) ∨
+          rest = resend input.privateState.rest position { g with feedback := { g.feedback with arrivals := count } } ∧
+          how = .Feedback) ∨
         (stage_index.HostStageIndex.first_generator i.index packet.flow = ok (none, i.index) ∧
           count.val = input.privateState.rest.state.received_packets.val + 1 ∧
           rest = { input.privateState.rest with
-            state := { input.privateState.rest.state with received_packets := count } })) ∧
-      plan = quietly input rest ∧ timer = none
+            state := { input.privateState.rest.state with received_packets := count } } ∧ how = .Delivered)) ∧
+      plan = quietly input rest how ∧ timer = none
 
 /-- **What a CNP does to its host**: the flow's DCQCN source reacts (`dcqcn::feedback`). -/
 def cnpReplies (sent : Sent) : Replies (Role Kept)
@@ -209,6 +212,16 @@ theorem quiet {SPRAY : Bool} {x w y : Rust} {node : event.NodeId} {a : Raw} {pac
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   exact ⟨host, hosts1 ▸ state, hosts1 ▸ kept, switches1, node1, image1, ledger1, flag1, timers1, store', drop,
     (keeps.trans paths fun _ _ was => was).weaken fun _ who => who.elim id id⟩
+
+/-- The delivery records the arrival, whatever the call before it wrote elsewhere. -/
+theorem quiet_wrote {SPRAY : Bool} {x w y : Rust} {node : event.NodeId} {a : Raw} {packet : image.PacketDescriptor}
+    {how : scalar.ArrivalDisposition} (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (ends : how = .Delivered ∨ how = .Feedback)
+    (middle : ∃ hs sp trace, w = { x with hosts := hs, spray := sp, mechanism_transitions := trace })
+    (run : scalar.host.TransitionState.deliver SPRAY w node a packet how = ok (.Ok (), y)) :
+    Completion.Wrote [.arrived packet a.key how] x y := by
+  obtain ⟨hs, sp, trace, rfl⟩ := middle
+  exact (HostReply.delivered_wrote (by exact store) ends run).frame rfl rfl
 
 /-- Both branches of `host_remote_arrival` take a CNP to its handler. -/
 theorem cnp_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
@@ -327,9 +340,9 @@ theorem feedback_does {HPCC selective : Bool} {x w : Rust} {node : image.NodeDes
       ((∃ position g, stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) ∧
           s.generators.val[position.val]? = some g ∧ count.val = g.feedback.arrivals.val + 1 ∧
           s' = { s with generators := s.generators.set position { g with
-            feedback := { g.feedback with arrivals := count } } }) ∨
+            feedback := { g.feedback with arrivals := count } } } ∧ how = .Feedback) ∨
         (stage_index.HostStageIndex.first_generator i.index packet.flow = ok (none, i.index) ∧
-          count.val = s.received_packets.val + 1 ∧ s' = { s with received_packets := count })) := by
+          count.val = s.received_packets.val + 1 ∧ s' = { s with received_packets := count } ∧ how = .Delivered)) := by
   unfold scalar.host.TransitionState.note_plain_packet at run
   obtain ⟨_, back, data⟩ := plain.feedback
   simp only [back, data, bind_ok, Bool.false_eq_true, ite_false, ite_true] at run
@@ -356,7 +369,7 @@ theorem feedback_does {HPCC selective : Bool} {x w : Rust} {node : image.NodeDes
     rw [state] at host'
     obtain rfl := Option.some.inj (host.symm.trans host')
     exact ⟨s, i, count, hs', _, .inl rfl, host, index, rfl, kept'.trans kept, state'.trans (by rw [← state]),
-      .inr ⟨first, more, rfl⟩⟩
+      .inr ⟨first, more, rfl, rfl⟩⟩
   | some p =>
     obtain ⟨position, v⟩ := p
     obtain ⟨s, i, g, L, rfl⟩ := lent whole lend
@@ -380,7 +393,7 @@ theorem feedback_does {HPCC selective : Bool} {x w : Rust} {node : image.NodeDes
     obtain ⟨hs, eq, kept, state⟩ := L.back { SourceTick.view s g x.packets with
       generator := { g with feedback := { g.feedback with arrivals := count } } }
     refine ⟨s, i, count, hs, _, .inr rfl, L.state, L.index, eq, kept, state,
-      .inl ⟨position, g, L.first, L.generator, ?_, rfl⟩⟩
+      .inl ⟨position, g, L.first, L.generator, ?_, rfl, rfl⟩⟩
     have := U64.checked_add_bv_spec g.feedback.arrivals 1#u64
     rw [show U64.checked_add g.feedback.arrivals 1#u64 = some count from sum] at this
     exact this.2.1
@@ -483,7 +496,8 @@ theorem cnp_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : 
       (indices x.hosts)[node.state_slot.val]? = some i ∧
       stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) ∧
       s.generators.val[position.val]? = some g ∧
-      scalar.dcqcn.feedback a node.id packet.flow g = ok (.Ok trace, g') := by
+      scalar.dcqcn.feedback a node.id packet.flow g = ok (.Ok trace, g') ∧
+      Completion.Wrote [.arrived packet a.key .Feedback] x y := by
   unfold scalar.host.TransitionState.host_dcqcn_cnp_arrival at run
   obtain ⟨⟨r, x1⟩, note, run⟩ := bound run
   cases r with
@@ -511,7 +525,8 @@ theorem cnp_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : 
   obtain ⟨hs, eq, kept, state⟩ := L.back { SourceTick.view s g x.packets with generator := g' }
   rw [show back (.Ok (some (position, { SourceTick.view s g x.packets with generator := g' }))) = _ from eq] at run
   exact ⟨s, i, position, g, g', trace, quiet store (.inr rfl) L.state ⟨hs, sp, rows, rfl⟩ kept state
-    (keeps.around rfl rfl rfl rfl rfl) run, L.index, L.first, L.generator, react⟩
+    (keeps.around rfl rfl rfl rfl rfl) run, L.index, L.first, L.generator, react,
+    quiet_wrote store (.inr rfl) ⟨hs, sp, rows, rfl⟩ run⟩
 
 /-- A DCQCN source has no retransmission timer, before the cut and after it. -/
 theorem cut_unarmed {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' : image.FlowGeneratorState}
@@ -594,28 +609,30 @@ theorem plain_feedback
          rw [(run.still there).plain plain s (List.mem_of_getElem? host)]; rfl)
   have Q := quiet (mark := none) real.store which host ⟨hs, sp, x.mechanism_transitions, rfl⟩ kept state
     (keeps.around rfl rfl rfl rfl rfl) ends
+  have wrote := quiet_wrote real.store which ⟨hs, sp, x.mechanism_transitions, rfl⟩ ends
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have sent := (brought run there live.1 call stored).1
   have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
     run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
   have back : (image.packetIdentity a.payload.val).kind = .feedback := by
     rw [listed.packet identity]; exact back
-  rcases does with ⟨position, g, first, generator, more, rfl⟩ | ⟨first, more, rfl⟩
+  rcases does with ⟨position, g, first, generator, more, rfl, rfl⟩ | ⟨first, more, rfl, rfl⟩
   · have named' : (image.packetIdentity a.payload.val).flow = g.flow.val := by
       rw [listed.packet identity, found_flow (run.still there) host index first generator]; rfl
     have does : replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
         (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)) a _ _ :=
-      includes ⟨e.descriptor, i, total, _, sent, plain, index,
-        .inl ⟨position, g, first, generator, more, rfl⟩, rfl, rfl⟩
+      includes ⟨e.descriptor, i, total, _, _, sent, plain, index,
+        .inl ⟨position, g, first, generator, more, rfl, rfl⟩, rfl, rfl⟩
     obtain ⟨others, old, new⟩ := one_timer (sel := s.roce_selective)
       (g' := { g with feedback := { g.feedback with arrivals := total } })
       (given.distinct (run.still there) (List.mem_of_getElem? host)) generator rfl
     refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
-      owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
+      owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
       (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
       (renewed_one generator rfl rfl rfl id id rfl (fun _ _ => .alike rfl rfl)) trivial (by rw [Q.timers]; simp)
       (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val) back named'
         (host_state mem (Prod.mk.inj role).1.symm sync host) does others fun seq => ?_) ?_
+      (ends := some .Feedback) (logged := ⟨e, stored, wrote⟩)
     · rw [armed_row]
       refine Eq.mpr (congrArg₂ (Swap _ _ · · _ _) old new) ?_
       exact .keep
@@ -625,13 +642,13 @@ theorem plain_feedback
       exact does
   · have does : replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
         (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)) a _ _ :=
-      includes ⟨e.descriptor, i, total, _, sent, plain, index, .inr ⟨first, more, rfl⟩, rfl, rfl⟩
+      includes ⟨e.descriptor, i, total, _, _, sent, plain, index, .inr ⟨first, more, rfl, rfl⟩, rfl, rfl⟩
     refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
-      owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
+      owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
       (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
       (Reception.renewed (net := x.image) (.same rfl rfl rfl)) trivial (by rw [Q.timers]; simp)
       (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call back rfl (host_state mem (Prod.mk.inj role).1.symm sync host) does rfl
-        fun seq => .keep) ?_
+        fun seq => .keep) ?_ (ends := some .Delivered) (logged := ⟨e, stored, wrote⟩)
     intro R
     rw [rest_of (s := s) (s' := { s with received_packets := total }) rfl rfl (fun _ => rfl)]
     exact does
@@ -663,7 +680,7 @@ theorem cnp_arrival
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, header, stored, kind'⟩ := case
   obtain ⟨rfl, handle⟩ := cnp_routed real.store stored kind' ran
-  obtain ⟨s, i, position, g, g', trace, Q, index, first, generator, react⟩ := cnp_does real.whole real.store handle
+  obtain ⟨s, i, position, g, g', trace, Q, index, first, generator, react, wrote⟩ := cnp_does real.whole real.store handle
   obtain ⟨⟨fixed, counted⟩, over⟩ := feedback_cut react
   have flow : g'.flow = g.flow := congrArg Prod.fst fixed
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
@@ -677,13 +694,14 @@ theorem cnp_arrival
     (given.distinct (run.still there) (List.mem_of_getElem? Q.host)) generator flow
   obtain ⟨before', after'⟩ := cut_unarmed s.roce_selective react
   refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
-    owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
+    owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
     (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
     (renewed_one generator rfl rfl fixed over (counted _) rfl (feedback_waits react)) trivial (by rw [Q.timers]; simp)
     (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val)
       (by rw [listed.packet identity]; simp [factsOf, kind', kindOf])
       (by rw [listed.packet identity, found_flow (run.still there) Q.host index first generator]; rfl)
       (host_state mem (Prod.mk.inj role).1.symm sync Q.host) does others fun seq => ?_) ?_
+    (ends := some .Feedback) (logged := ⟨e, stored, wrote⟩)
   · rw [armed_row]
     refine Eq.mpr (congrArg₂ (Swap _ _ · · _ _) (old.trans before') (new.trans after')) ?_
     exact .keep

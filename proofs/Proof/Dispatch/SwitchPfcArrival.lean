@@ -98,7 +98,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
   obtain ⟨z2, ramp, run⟩ := bound run
   have log2 := log1.trans (maybe_ramped ramp)
   clear log1 crossed ramp
-  obtain ⟨_, _, _, _, _, _, rfl⟩ := log2
+  obtain ⟨⟨_, _, _, _, _, _, rfl⟩, still⟩ := log2
   obtain ⟨⟨r, z3⟩, record, run⟩ := bound run
   replace run := passed run
   rcases run with ⟨_, rfl, run⟩ | ⟨_, rfl, run⟩
@@ -270,6 +270,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
         clock := ?_
         behind := fun wfq which => ?_
         lines := ⟨fun r control eq which => ?_, ?_⟩
+        noted := noted goes record still (by rw [yEq]; rfl) (by rw [hold]; rfl) T.mark
         wires := by simp [HostArm.wiresOf, rest1, queues, erase, egressQ, isSomeQ] }, ?_⟩
     · rw [pends] at wakeQ
       simp only [Landing.queue, queueR, contentsN, wakeQ, bytesN, drops, rest1, order1]
@@ -295,7 +296,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
           simp [ControlFrame.joined, StoreSpec.Map.put, eq]
       · left
         split at behind'
-        · obtain rfl := List.mem_singleton.mp behind'; exact ⟨rfl, rfl, rfl⟩
+        · obtain rfl := List.mem_singleton.mp behind'; exact ⟨rfl, rfl, rfl, rfl⟩
         · cases behind'
     · have joins' : ∀ c ∈ (frame.map (·.1)).toList ++ (if w then [Host.wake a cursor1] else []), Arrives c.wire →
           c ∈ (frame.map (·.1)).toList := by
@@ -451,6 +452,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
         clock := ?_
         behind := fun wfq is => F.behind wfq ((wfqOf_one queues).mpr (schedQ ▸ (wfqOf_one (kept := rest1) (q := q') rfl).mp is))
         lines := ⟨fun r control' eq is => ?_, F.lines.order.leave (.refl _) (.of ?_ _)⟩
+        noted := noted goes record still (by rw [yEq]; rfl) (by rw [hold]; rfl) bit
         wires := by simp [HostArm.wiresOf, rest1, queues, erase, egressQ, isSomeQ] }, ?_⟩
     · simp only [Landing.queue, queueR, pends, bytesN, vEq, List.length_nil, Nat.add_zero, rest1, order1]
       rw [count']

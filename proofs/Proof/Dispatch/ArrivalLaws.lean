@@ -120,12 +120,12 @@ theorem feedback_once {HPCC : Bool} {sent : Sent}
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨p, i, count, rest, came, _, index, does, rfl, rfl⟩ := one
-  obtain ⟨p', i', count', rest', came', _, index', does', rfl, rfl⟩ := two
+  obtain ⟨p, i, count, rest, how, came, _, index, does, rfl, rfl⟩ := one
+  obtain ⟨p', i', count', rest', how', came', _, index', does', rfl, rfl⟩ := two
   obtain rfl := came.once came'
   obtain rfl := Option.some.inj (index.symm.trans index')
-  rcases does with ⟨position, g, first, gen, more, rfl⟩ | ⟨first, more, rfl⟩ <;>
-    rcases does' with ⟨position', g', first', gen', more', rfl⟩ | ⟨first', more', rfl⟩
+  rcases does with ⟨position, g, first, gen, more, rfl, rfl⟩ | ⟨first, more, rfl, rfl⟩ <;>
+    rcases does' with ⟨position', g', first', gen', more', rfl, rfl⟩ | ⟨first', more', rfl, rfl⟩
   · obtain rfl : position = position' := by simpa using first.symm.trans first'
     obtain rfl := Option.some.inj (gen.symm.trans gen')
     obtain rfl : count = count' := UScalar.eq_of_val_eq (more.trans more'.symm)

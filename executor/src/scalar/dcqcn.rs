@@ -22,10 +22,11 @@ pub(in crate::scalar) struct Tick {
 /// One pacing tick of an unreliable DCQCN flow at the parent's time, a phase-1 transition. The
 /// controller instants at or before the parent's time apply first; the rate source then ticks at
 /// the controller's current rate. When no tick follows (every byte sent, or the next tick lies
-/// beyond the stop time) the controller freezes at this tick. `None` when the token is stale: the
-/// generator is not DCQCN, is not pending, or is due at another payload or time. A full trace's
-/// controller record is written to `record`, which the caller owns, so the returned decision
-/// stays small. The sender advances in place; its state is copied only for a full trace.
+/// beyond the stop time) the controller freezes at this tick. An error if the event is not the
+/// source's next tick: the generator is not DCQCN, is not pending, or is due at another payload or
+/// time. A full trace's controller record is written to `record`, which the caller owns, so the
+/// returned decision stays small. The sender advances in place; its state is copied only for a
+/// full trace.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 pub(in crate::scalar) fn tick(
@@ -39,17 +40,22 @@ pub(in crate::scalar) fn tick(
     next_payload_seq: &mut u64,
     sourced: &mut u64,
     record: &mut Option<crate::DcqcnTransitionRecord>,
-) -> Result<Option<Tick>, ExecutionError> {
+) -> Result<Tick, ExecutionError> {
+    let unexpected = ExecutionError::UnexpectedGeneratorEmission {
+        node,
+        flow: packet.flow,
+        payload: parent.payload,
+    };
     let status = generator.next_emission.status;
     if status != GeneratorStatus::Scheduled && status != GeneratorStatus::Blocked
         || generator.next_emission.payload != parent.payload
         || generator.next_emission.departure_time_ns != parent.key.time_ns
     {
-        return Ok(None);
+        return Err(unexpected);
     }
 
     let FlowGeneratorKind::Dcqcn(sender) = &mut generator.kind else {
-        return Ok(None);
+        return Err(unexpected);
     };
     source::next_packet(
         packet,
@@ -99,7 +105,7 @@ pub(in crate::scalar) fn tick(
         next_payload_seq,
     )?;
     let FlowGeneratorKind::Dcqcn(sender) = &mut generator.kind else {
-        return Ok(None);
+        return Err(unexpected);
     };
     let frozen = next.is_none();
     if frozen {
@@ -124,12 +130,12 @@ pub(in crate::scalar) fn tick(
             sender.controller,
         ));
     }
-    Ok(Some(Tick {
+    Ok(Tick {
         emitted,
         next,
         fresh,
         terminal,
-    }))
+    })
 }
 
 /// A CNP at its flow's source, a phase-0 transition at the parent's time. Every CNP counts as a

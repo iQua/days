@@ -91,14 +91,15 @@ theorem reuse (m : Machine r) : Reuses r.d r.facts.timers Into.emptied := have �
 theorem keeps_emptied (m : Machine r) (y : Rust) (s : MachineState Rows) :
     r.Keeps (Into.emptied y) s ↔ r.Keeps y s := by
   have real : Real (hostStorage r.values.sent) (Into.emptied y) ↔ Real (hostStorage r.values.sent) y :=
-    ⟨fun h => ⟨h.whole, h.single, h.store, h.counted, h.idle⟩,
-      fun h => ⟨h.whole, h.single, h.store, h.counted, h.idle⟩⟩
+    ⟨fun h => ⟨h.whole, h.single, h.store, h.counted, h.idle, h.leaves⟩,
+      fun h => ⟨h.whole, h.single, h.store, h.counted, h.idle, h.leaves⟩⟩
   have still : Still r.net (Into.emptied y) ↔ Still r.net y := by
     constructor <;> rintro ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20⟩ <;>
       exact ⟨h1, ⟨h2.table, h2.steered⟩, h3, h4, ⟨h5.at'⟩, ⟨h6.at'⟩, h7, h8, h9, h10, ⟨h11.at'⟩, ⟨h12.at'⟩, ⟨h13.at'⟩, ⟨h14.at'⟩, h15, h16, h17, h18, h19, ⟨h20.at'⟩⟩
   have stage := Stage.clear_iff (c := r.c) (d := r.d) (image := r.image) (course := r.course) (x₀ := r.x₀)
     (events := r.events) (log := r.log) (x := y) (s := s) m.reuse (fun _ => rfl) (fun _ => rfl) still
     (fun _ _ => rfl) (fun _ => rfl) (fun _ => Iff.rfl)
+    ⟨fun h => ⟨h.own, h.one, h.stored⟩, fun h => ⟨h.own, h.one, h.stored⟩⟩ (fun _ => Iff.rfl)
   exact and_congr real (and_congr Iff.rfl (and_congr Iff.rfl (and_congr Iff.rfl (and_congr Iff.rfl
     (and_congr Iff.rfl (and_congr Iff.rfl stage))))))
 
@@ -107,7 +108,8 @@ noncomputable def buffer (m : Machine r) : TimerBuffer r.d r.shape :=
   Model.buffer r.d fun {y prev out z} run => by
     rw [m.takes] at run
     obtain ⟨rfl, handed⟩ := Into.take run
-    exact ⟨handed, rfl, rfl, rfl, m.keeps_emptied y⟩
+    exact ⟨handed, rfl, rfl, rfl, m.keeps_emptied y,
+      fun _ => ⟨fun h => ⟨h.same, h.marks, h.serves⟩, fun h => ⟨h.same, h.marks, h.serves⟩⟩⟩
 
 end Machine
 
@@ -181,9 +183,9 @@ theorem assembled (m : Machine r) {choice : Choice Rows} {arms : model.Transitio
     exact ⟨(each h).protocol, (each h).handles (Stage.inRun m.reuse m.nodes m.stop (each h).protocol m.owned
       m.distinct m.marks h)⟩
   have binding := Arms.binding_decoded m.buffer arm m.nodes m.stop m.static (valid_decoded m.ids)
-  obtain ⟨frames, after, loop, same, related⟩ := assemble binding w.calls w.memory w.start w.sync
+  obtain ⟨frames, after, loop, same, related, sees⟩ := assemble binding w.calls w.memory w.start w.sync
   obtain ⟨serial, pending⟩ := run binding.protocol.laws w.start loop
-  exact ⟨frames, after, w.start, binding.protocol, w.calls, w.calls.observed, same, loop, serial, pending, related⟩
+  exact ⟨frames, after, w.start, binding.protocol, w.calls, w.calls.observed, same, loop, serial, pending, related, sees⟩
 
 /-- **The log of a run comes first.** It is the same for any marks, so `Machine.marks`
     can be met: the marks are read from this log. -/

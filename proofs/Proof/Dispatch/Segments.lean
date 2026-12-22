@@ -3,7 +3,8 @@ import Proof.Dispatch.Fitting
 /-! # The recorded TCP segments at the start of a run
 
 `new` records the TCP segments of the image and drops what the receivers have
-acknowledged. Each segment that stays has at least one byte and ends within its flow. -/
+acknowledged. Each segment that stays has at least one byte and ends within its flow, and its flow has a
+sender. -/
 
 namespace DispatchProof.Start
 
@@ -18,6 +19,27 @@ theorem Starts.segments (h : Starts im mode x) (sequenced : Sequenced im)
     (full : ∀ q ∈ im.initial_packets.val, ∀ d, q.kind = .TcpData d → 1 ≤ q.size_bytes.val) :
     HostArm.Segments im x.tcp_sent_segments where
   order := h.sorted
+  sender := by
+    intro e mem some'
+    obtain ⟨s, inside⟩ := List.exists_mem_of_ne_nil _ some'
+    obtain ⟨q, inQ, ⟨d, kind⟩, flow⟩ := h.segmented (P := fun l => ∀ e ∈ l.entries, ∀ s ∈ e.2.entries, ∃ q ∈ im.initial_packets.val,
+      (∃ d, q.kind = .TcpData d) ∧ q.flow = e.1) (fun {l l' flow ack r} old run e mem s inside => by
+        rcases TcpLedger.acknowledged_adds run e mem s inside with ⟨f, mf, same, t, it, _⟩ | ⟨p, none', _⟩
+        · obtain ⟨q, mq, tcp, at'⟩ := old f mf t it
+          exact ⟨q, mq, tcp, at'.trans same⟩
+        · cases none') (fun l none' e mem => by rw [none'] at mem; cases mem) (fun q mq l l' r old run e mem s inside => by
+        by_cases tcp : ∃ d, q.kind = .TcpData d
+        · rcases TcpLedger.seeded_adds run e mem s inside with ⟨f, mf, same, t, it, _⟩ | ⟨q', mq', _, flow, _⟩
+          · obtain ⟨p, mp, tcp', at'⟩ := old f mf t it
+            exact ⟨p, mp, tcp', at'.trans same⟩
+          · obtain rfl := List.mem_singleton.mp mq'
+            exact ⟨q', mq, tcp, flow⟩
+        · unfold tcp_ledger.seed_segment at run
+          split at run
+          case h_3 d kind => exact absurd ⟨d, kind⟩ tcp
+          all_goals cases same run; exact old e mem s inside) e mem s inside
+    obtain ⟨host, inH, g, sends, own⟩ := sequenced.2 q inQ d kind
+    exact ⟨host, inH, g, sends, own.trans flow⟩
   within := by
     have ends : ∀ q ∈ im.initial_packets.val, ∀ d, q.kind = .TcpData d → ∀ s ∈ im.host_states.val,
         ∀ g ∈ s.generators.val, g.flow = q.flow → ∃ t, g.kind = .Tcp t ∧

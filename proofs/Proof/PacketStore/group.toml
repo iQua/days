@@ -18,6 +18,8 @@ results = [
   "StoreProof.terminal_refines",
   "StoreProof.enter_refines",
   "StoreProof.assoc_ops",
+  "StoreProof.slab_packets",
+  "StoreProof.store_sorted",
   "StoreProof.new_store",
   "StoreProof.shipped_refines",
   "StoreProof.bucket_of_spec",

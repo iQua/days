@@ -40,6 +40,11 @@ theorem services : validate.placement.service_events compiled.nodes.deref compil
     compiled.initial_events.deref = ok (.Ok ()) := by
   evaluate
 
+/-- The callbacks of the extracted loops that this image does not reach, or whose one answer it needs. -/
+def answers (T A : Type) (a : A) : core.ops.function.Fn Unit T A :=
+  ⟨⟨⟨fun _ _ => ok a⟩, fun s _ => ok (a, s)⟩, fun _ _ => ok a⟩
+def answers' (T A : Type) (a : A) : core.ops.function.FnMut Unit T A := ⟨⟨fun _ _ => ok a⟩, fun s _ => ok (a, s)⟩
+
 /-- No two events name one packet, so the check asks neither closure. -/
 def never (T : Type) : core.ops.function.Fn Unit T Bool :=
   ⟨⟨⟨fun _ _ => ok false⟩, fun s _ => ok (false, s)⟩, fun _ _ => ok false⟩
@@ -151,18 +156,34 @@ theorem sequenced : Sequenced compiled := by
 
 /-! ## Lists and tokens -/
 
-theorem flow_ids : (compiled.flows.val.map (·.id.val)).Nodup := by look []
+theorem flow_ids : validate.structure.flow_ids compiled.flows.deref = ok (.Ok ()) := by evaluate
+theorem packet_ids : validate.structure.packet_ids compiled.initial_packets.deref = ok (.Ok ()) := by evaluate
+theorem node_ids : validate.structure.node_ids compiled.nodes.deref = ok (.Ok ()) := by evaluate
+theorem link_ids : validate.structure.link_ids compiled.links.deref = ok (.Ok ()) := by evaluate
 
-theorem packet_ids : (compiled.initial_packets.val.map (·.id.val)).Nodup := by look []
+theorem scanned : Nonempty (Scanned compiled.nodes.deref compiled.initial_events.deref) :=
+  ⟨⟨Unit, Unit, answers' _ _ (.Ok ()), (), (), by
+    evaluate [answers', core.cmp.PartialOrd.le.trait_default, core.cmp.PartialOrd.le.default, core.cmp.PartialOrd.le_body,
+      core.cmp.impls.OrdU16.cmp]⟩⟩
 
-theorem node_ids : ∀ (i : Nat) (d : image.NodeDescriptor), compiled.nodes.val[i]? = some d → d.id.val = i := by
-  intro i d; look []; rcases i with _|_|_|_|_|_|i <;> simp <;> rintro rfl <;> rfl
+theorem no_places (n : Usize) : alloc.vec.Vec.with_capacity validate.PhysicalLocation n = ⟨lit []⟩ := by rw [← from_lit [] (by simp)]; rfl
 
-theorem link_ids : ∀ j (h : j < compiled.links.val.length), (compiled.links.val[j]).id.val = j := by
-  have : ∀ j (h : j < links.length), (links[j]).id.val = j := by decide
-  intro j h; look [] at h ⊢; exact this j h
+set_option maxHeartbeats 4000000 in
+theorem routed : Routed compiled :=
+  ⟨Unit, Unit, Unit, answers' _ _ (.Ok ()), answers _ _ .Routes, (), (), (), by
+    evaluate [answers', answers, no_places, validate.PhysicalLocation.read_discriminant]⟩
 
-theorem targets : ∀ e ∈ compiled.initial_events.val, e.target.val < compiled.nodes.val.length := by look []
+theorem homed : Homed compiled :=
+  ⟨Unit, Unit, Unit, Unit, answers _ _ (.Ok ()), answers' _ _ (.Ok ()), answers _ _ (.Ok ()), (), (), (), (), by
+    evaluate [answers', answers]⟩
+
+theorem carried : Carried compiled :=
+  ⟨Unit, Unit, Unit, Unit, Unit, Unit, Unit, answers _ _ false, answers _ _ true, answers _ _ (.Ok ()), answers _ _ none, answers _ _ true,
+    answers' _ _ (), (), (), (), (), (), (), (), by evaluate [answers', answers], fun _ _ no => by simp [answers] at no⟩
+
+theorem ranked : Ranked compiled := by look [Ranked]
+
+theorem flag : scalar.image_has_hpcc compiled = ok false := by evaluate [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]
 
 theorem one_queue : OneQueue compiled := by unfold OneQueue; look []
 
@@ -187,13 +208,9 @@ theorem issued : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val,
 
 theorem marking : Marking compiled := by constructor <;> look [kindOf]
 
-theorem full : ∀ q ∈ compiled.initial_packets.val, ∀ d, q.kind = .TcpData d → 1 ≤ q.size_bytes.val := by look []
-
 theorem few : ∀ plan, compiled.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30 := by look []
 
 theorem tokens : Start.Tokens compiled := by unfold Start.Tokens; look [Start.tokenOf, kindOf]
-
-theorem zero : ∀ d ∈ compiled.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.size_bytes.val = 0 := by look [kindOf]
 
 theorem named : ∀ e ∈ compiled.initial_events.val, e.kind ≠ .RetransmissionTimeout →
     ∃ q ∈ compiled.initial_packets.val, q.id = e.payload := by look []
@@ -234,25 +251,6 @@ theorem flows_of {id : event.FlowId} {f : image.FlowDescriptor} (found : HostArm
   look [alloc.vec.Vec.deref] at this ⊢
   exact this
 
-theorem flowing : Flowing compiled := by
-  constructor
-  · intro id f found
-    have := (flows_of found).1
-    look [] at this
-    rcases this with rfl | rfl <;> simp
-  · intro q mq
-    look [] at mq
-    rcases mq with rfl | rfl
-    · refine ⟨flows[0], ?_⟩
-      change HostArm.flowOf compiled 0#u64 = _
-      unfold HostArm.flowOf
-      evaluate
-    · refine ⟨flows[1], ?_⟩
-      change HostArm.flowOf compiled 1#u64 = _
-      unfold HostArm.flowOf
-      evaluate
-  · look []
-
 theorem bound : Bound compiled := by
   constructor
   · look [kindOf]
@@ -268,19 +266,12 @@ theorem bound : Bound compiled := by
 
 /-! ## Switches -/
 
-theorem link_of (id : event.LinkId) (l : image.LinkDescriptor) (at' : links[id.val]? = some l) (named : l.id = id) :
-    HostArm.linkOf compiled id = some l := link_found (by look [] ; look [] at at'; exact at') named
 /-- The node, the control channel and the watched link of each PFC monitor. -/
 def monitors : List (Nat × Nat × Nat) := [(2, 9, 5), (3, 6, 0), (4, 8, 3), (5, 7, 1)]
 
-theorem linking (HPCC : Bool) : Linking HPCC compiled monitors := by
+theorem watching : Watching compiled monitors := by
   constructor
   · look [QueueRole.Admitted]
-  · look [SwitchReady.Telemetric, SwitchReady.intOf]
-  · intro n mn is s at' q mq
-    look [] at mn
-    rcases mn with rfl | rfl | rfl | rfl | rfl | rfl <;> look [] at is at' <;> subst at' <;> look [] at mq <;> subst mq
-    all_goals exact ⟨_, _, rfl, link_of _ _ rfl rfl, rfl⟩
   · look [watches, pfcOf, creditOf, monitors]
   · look [watches, pfcOf, creditOf]
 
@@ -456,12 +447,15 @@ theorem paced : Paced compiled := by
 
 /-! ## Together -/
 
-theorem approved (HPCC : Bool) : Approved HPCC false compiled where
-  flows := flow_ids
-  packets := packet_ids
-  nodes := node_ids
-  links := link_ids
-  targets := targets
+theorem approved : Approved false false compiled where
+  flowIds := flow_ids
+  packetIds := packet_ids
+  nodeIds := node_ids
+  linkIds := link_ids
+  scan := scanned
+  routed := routed
+  homed := homed
+  carried := carried
   one := one_queue
   owners := owners
   services := services
@@ -479,16 +473,15 @@ theorem approved (HPCC : Bool) : Approved HPCC false compiled where
   unreleased := unreleased
   issued := issued
   marks := marking
-  full := full
   few := few
   slots := slots
   tokens := tokens
-  zero := zero
   named := named
   reserved := reserved
   bound := bound
   paced := paced
-  flowing := flowing
+  ranked := ranked
+  flag := flag
   separate := separate
   moded := rfl
   spraying := .off rfl
@@ -500,7 +493,7 @@ theorem approved (HPCC : Bool) : Approved HPCC false compiled where
     is the choice of the notified flows; this image has none. HPCC and spraying are off, because the image has no HPCC state and
     no spray plan. -/
 theorem image_premises (marked : image.FlowDescriptor → Bool) : Approved false false compiled ∧
-    Linking false compiled monitors ∧ Staging compiled marked ∧ ∃ (T : Type) (n : Wiring.Notebook T) (notes : T), Wiring.Walks n notes compiled :=
-  ⟨approved _, linking _, staging marked, _, notebook, walkedHops, walks⟩
+    Watching compiled monitors ∧ Staging compiled marked ∧ ∃ (T : Type) (n : Wiring.Notebook T) (notes : T), Wiring.Walks n notes compiled :=
+  ⟨approved, watching, staging marked, _, notebook, walkedHops, walks⟩
 
 end DispatchProof.Small

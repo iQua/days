@@ -29,79 +29,30 @@ theorem Logged.trans {x y z : Rust} (a : Logged x y) (b : Logged y z) : Logged x
   obtain ⟨_, _, _, _, _, _, rfl⟩ := b
   exact ⟨_, _, _, _, _, _, rfl⟩
 
-theorem enqueued {x y : Rust} {node : event.NodeId} {key : event.EventKey}
-    {packet : image.PacketDescriptor} {status : core.result.Result Unit scalar.ExecutionError}
-    (run : scalar.TransitionState.observe_scheduler_enqueue x node key packet = ok (status, y)) :
-    Recorded x y := by
-  unfold scalar.TransitionState.observe_scheduler_enqueue at run
-  obtain ⟨_, _, run⟩ := bound run
-  obtain ⟨cf, _, run⟩ := bound run
-  cases cf with
-  | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-  | Continue val =>
-  cases val with
-  | none => cases same run; exact .refl x
-  | some t =>
-  obtain ⟨at', slot, link⟩ := t
-  dsimp only at run
-  obtain ⟨_, _, run⟩ := bound run
-  obtain ⟨cf, _, run⟩ := bound run
-  cases cf with
-  | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-  | Continue state =>
-  dsimp only at run
-  obtain ⟨queue, _, run⟩ := bound run
-  generalize queue.scheduler = kind at run
-  cases kind with
-  | Fifo =>
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨cf, _, run⟩ := bound run
-    cases cf with
-    | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-    | Continue _ => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, _, _, _, rfl⟩
-  | StaticPriority priorities =>
-    dsimp only at run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨cf, _, run⟩ := bound run
-    cases cf with
-    | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-    | Continue _ => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, _, _, _, rfl⟩
-  | WeightedFairQueue wfq =>
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨cf, _, run⟩ := bound run
-    cases cf with
-    | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-    | Continue _ => 
-    obtain ⟨_, _, run⟩ := bound run
-    split at run
-    · obtain ⟨_, _, run⟩ := bound run
-      obtain ⟨cf, _, run⟩ := bound run
-      cases cf with
-      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-      | Continue _ => 
-      obtain ⟨_, _, run⟩ := bound run
-      obtain ⟨_, _, run⟩ := bound run
-      obtain ⟨cf, _, run⟩ := bound run
-      cases cf with
-      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-      | Continue _ => 
-      obtain ⟨_, _, run⟩ := bound run
-      obtain ⟨cf, _, run⟩ := bound run
-      cases cf with
-      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-      | Continue _ => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, _, _, _, rfl⟩
-    · obtain ⟨_, _, run⟩ := bound run
-      obtain ⟨cf, _, run⟩ := bound run
-      cases cf with
-      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-      | Continue _ => 
-      obtain ⟨_, _, run⟩ := bound run
-      obtain ⟨cf, _, run⟩ := bound run
-      cases cf with
-      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-      | Continue _ => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, _, _, _, rfl⟩
-  | DeficitRoundRobin state => cases same run; exact .refl x
-  | WeightedRoundRobin state => cases same run; exact .refl x
+/-- A trace row of a queue or of a PFC threshold: the records of the packets stay. -/
+def Traced (x y : Rust) : Prop := Logged x y ∧ ledger y = ledger x
+
+theorem Traced.refl (x : Rust) : Traced x x := ⟨.refl x, rfl⟩
+
+theorem Traced.trans {x y z : Rust} (a : Traced x y) (b : Traced y z) : Traced x z :=
+  ⟨a.1.trans b.1, b.2.trans a.2⟩
+
+/-- **The record of a decision** is what `Touched` asks for. The steps before and after it leave
+    the records. -/
+theorem noted {x x' y y' : Rust} {node : event.NodeId} {a : event.Event} {packet : image.PacketDescriptor}
+    {kept mark : Bool} {l : Landing Kept} (goes : (factsOf packet).travels)
+    (run : scalar.record.decided sink x' node a packet kept mark = ok (.Ok (), y')) (before : ledger x' = ledger x)
+    (after : ledger y = ledger y') (joins : kept = l.place.isSome) (bit : mark = l.mark) :
+    Completion.Wrote (l.notes a packet) x y := by
+  have one := (decided_wrote run).frame before after
+  have shape : l.notes a packet = [.arrived { packet with ecn_marked := packet.ecn_marked || l.mark } a.key l.ends] := by
+    change (HostArm.kindOf packet.kind).deliveryLane = some .service at goes
+    unfold Landing.notes
+    cases k : HostArm.kindOf packet.kind <;> rw [k] at goes <;> first | rfl | cases goes
+  rw [shape, Landing.ends, ← joins, ← bit]
+  cases mark
+  · simpa [QueueRecord.dispOfKept] using one
+  · simpa [QueueRecord.dispOfKept] using one
 
 private theorem arrived {x y : Rust} {node : event.NodeId} {packet : image.PacketDescriptor}
     {key : event.EventKey} {disposition : scalar.ArrivalDisposition}
@@ -116,7 +67,7 @@ private theorem arrived {x y : Rust} {node : event.NodeId} {packet : image.Packe
   cases disposition with
   | Admitted =>
     obtain ⟨⟨r, w⟩, log, run⟩ := bound run
-    have log := enqueued log
+    have log := (enqueued log).recorded
     obtain ⟨cf, _, run⟩ := bound run
     cases cf with
     | Continue _ => cases same run; exact first.trans (.of log)
@@ -211,7 +162,7 @@ theorem decided {x y : Rust} {node : event.NodeId} {parent : event.Event} {packe
 
 theorem ramped {x y : Rust} {parent : event.Event} {a b : Usize} {bytes : U64} {packet : image.PacketDescriptor}
     {choice : Option scalar.QueueAdmissionAction}
-    (run : scalar.switch.TransitionState.observe_ramp x parent a b bytes packet choice = ok y) : Logged x y := by
+    (run : scalar.switch.TransitionState.observe_ramp x parent a b bytes packet choice = ok y) : Traced x y := by
   unfold scalar.switch.TransitionState.observe_ramp at run
   obtain ⟨_, _, run⟩ := bound run
   obtain ⟨_, _, run⟩ := bound run
@@ -223,7 +174,7 @@ theorem ramped {x y : Rust} {parent : event.Event} {a b : Usize} {bytes : U64} {
       obtain ⟨_, _, run⟩ := bound run
       obtain ⟨rows, _, run⟩ := bound run
       cases same run
-      exact ⟨x.arrivals, rows, .refl _⟩
+      exact ⟨⟨x.arrivals, rows, .refl _⟩, rfl⟩
 
 /-! ## The waiting line -/
 

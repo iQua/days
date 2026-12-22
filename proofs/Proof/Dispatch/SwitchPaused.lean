@@ -533,6 +533,7 @@ theorem paused_took {SPRAY : Bool} {image : SimulationImage (family (Role H))} {
       (by rw [eqY, whole]) (fun i ne => by rw [eqY]; exact (orders i).trans (ite_eq_right ne))
       (by rw [eqY, whole]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)
       (by rw [eqY]; exact store1) (by rw [← packetsW, ← terminal]; exact ends) sends
+      ⟨_, by rw [is]; rfl⟩ (by rw [eqY, whole]; rfl)
       (by
         have := stays R.rest (erase q) control sets1 (orderAt y.switch_pfc_orders node.state_slot.val) faces.good queuesR
           (by simp only [erase, pfcOf_unrecorded]; exact pfc) (by

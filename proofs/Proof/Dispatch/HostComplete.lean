@@ -119,6 +119,7 @@ theorem effect {HPCC SPRAY : Bool} {node : image.NodeDescriptor} {parent : event
   obtain ⟨x4, ended, chosenKept, choices, rfl⟩ := finish_mode finish
   obtain ⟨e, stored, rfl, sending, ⟨ps, rfl⟩, inv, view⟩ :=
     finished (by exact real.whole) (by exact real.store) ended
+  have wrote := departure_wrote record
   obtain ⟨a, b, d, m, rfl⟩ := departure record
   have E2 := entered reenter
   have old := E2.state
@@ -178,7 +179,8 @@ theorem effect {HPCC SPRAY : Bool} {node : image.NodeDescriptor} {parent : event
     net := rfl, quiet := senders_kept (row_at (sentBits := sentBits) E.state)
       (hosts_set finalStates finalIndices rfl rfl) ⟨rfl, rfl⟩ rfl ⟨rfl, rfl, congrArg Prod.snd finalIndices⟩
     paths := (chosenKept inv).around rfl rfl rfl rfl rfl
-    records := funext fun m => funext fun p => held_host E.state finalStates rfl fun _ _ => rfl }
+    records := funext fun m => funext fun p => held_host E.state finalStates rfl fun _ _ => rfl
+    wrote := wrote }
 
 variable {image : SimulationImage (family (Role Kept))}
 
@@ -191,6 +193,7 @@ theorem finishing_arm {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
+    (packet : ∀ {p t}, fix.identity p = some t → image.packetIdentity p = ⟨p, t.flow.val, t.size.val, t.kind⟩)
     (routes : Routes d .HostTxComplete (scalar.host.TransitionState.host_tx_complete HPCC SPRAY))
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostTxComplete
       (Completes image (ports (finishing HPCC))) reached)
@@ -230,7 +233,7 @@ theorem finishing_arm {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
   have input := input read E.old
   refine E.shown (disc := ports (finishing HPCC)) owned ids oracle distinct buf held rest' sync wf live
     mem owner rfl kindA input ?_ keeps ?_ ?_ trivial trivial trivial (run.still here) told
-    stays
+    (packet (run.known here _ _ (by change (packets x _).map _ = _; rw [E.stored]; rfl))) stays
   · change _ = if _ then _ else _
     split <;> rfl
   · intro r inside

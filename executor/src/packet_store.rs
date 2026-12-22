@@ -163,6 +163,21 @@ impl<V: Resident + Copy> Assoc<V> {
     }
 }
 
+impl<V: Copy> Slab<V> {
+    /// The stored packets in slot order.
+    fn packets(&self) -> Vec<V> {
+        let mut packets = Vec::with_capacity(self.len);
+        let mut slot = 0;
+        while slot < self.slots.len() {
+            if let Slot::Full(packet) = self.slots[slot] {
+                packets.push(packet);
+            }
+            slot += 1;
+        }
+        packets
+    }
+}
+
 impl<V> Slab<V> {
     /// An empty slab behind `FIRST_BUCKETS` empty buckets.
     fn new() -> Self {
@@ -401,20 +416,21 @@ impl<V: Resident + Copy> PacketStore<V> {
 
     /// Every resident packet in ascending payload order: the one way out of the store.
     pub(crate) fn into_sorted(self) -> Vec<V> {
-        let mut packets = match self.0 {
-            Repr::Small(list) => list.0,
-            Repr::Large(slab) => slab
-                .slots
-                .into_iter()
-                .filter_map(|slot| match slot {
-                    Slot::Full(packet) => Some(packet),
-                    Slot::Vacant(_) => None,
-                })
-                .collect(),
-        };
-        packets.sort_unstable_by_key(Resident::payload);
-        packets
+        self.into_sorted_with(sort_by_payload)
     }
+
+    pub(crate) fn into_sorted_with(self, sort: impl FnOnce(Vec<V>) -> Vec<V>) -> Vec<V> {
+        sort(match self.0 {
+            Repr::Small(list) => list.0,
+            Repr::Large(slab) => slab.packets(),
+        })
+    }
+}
+
+/// No two stored packets have equal payloads.
+pub(crate) fn sort_by_payload<V: Resident>(mut packets: Vec<V>) -> Vec<V> {
+    packets.sort_unstable_by_key(Resident::payload);
+    packets
 }
 
 #[cfg(test)]

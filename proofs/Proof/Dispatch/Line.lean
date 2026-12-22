@@ -87,7 +87,7 @@ theorem lined {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} : ∀ (ps
     intro x y t h whole table hostAt inv run apart
     obtain ⟨_, _, _, _, distinct, _, _, _⟩ := TcpSend.left (p :: ps) whole table hostAt inv run
     obtain ⟨z, send, rest⟩ := run
-    obtain ⟨v, sprayer, w, enter, _, wait, kept⟩ := TcpSend.segment send
+    obtain ⟨v, sprayer, w, enter, _, wait, kept, _⟩ := TcpSend.segment send
     obtain ⟨absent, ⟨packets, rfl⟩, inv', after⟩ := SourceTick.entered inv enter
     obtain ⟨h0, q, at0, order, states, moved, set⟩ :=
       enqueued (x := { x with packets := packets, spray := sprayer }) whole table (reads_of inv') wait

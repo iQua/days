@@ -758,7 +758,7 @@ private theorem next_new {r : image.RateGenerator} {sent size : Nat} {made : ima
 theorem rate_new {node : event.NodeId} {nodes stop seq seq' sourced sourced' : U64} {parent : event.Event}
     {packet made : image.PacketDescriptor} {g g' : image.FlowGeneratorState} {out : scalar.source.Tick}
     (run : scalar.source.rate node nodes stop parent packet g seq sourced =
-      ok (.Ok (some out), g', seq', sourced')) (fresh : out.fresh = some made)
+      ok (.Ok out, g', seq', sourced')) (fresh : out.fresh = some made)
     (counted : ∀ r, g.kind = .Rate r → Edge r.packet_size_bytes.val r.total_bytes.val g.bytes_emitted.val ∧
       packet.size_bytes.val = min r.packet_size_bytes.val (r.total_bytes.val - g.bytes_emitted.val)) :
     Made (fixedOf g).2 made := by
@@ -769,7 +769,7 @@ theorem dcqcn_new {node : event.NodeId} {nodes stop seq seq' sourced sourced' : 
     {parent : event.Event} {packet made : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
     {out : scalar.dcqcn.Tick} {record record' : Option dcqcn.DcqcnTransitionRecord}
     (run : scalar.dcqcn.tick node nodes stop full parent packet g seq sourced record =
-      ok (.Ok (some out), g', seq', sourced', record')) (fresh : out.fresh = some made)
+      ok (.Ok out, g', seq', sourced', record')) (fresh : out.fresh = some made)
     (counted : ∀ d, g.kind = .Dcqcn d →
       Edge d.rate.packet_size_bytes.val d.rate.total_bytes.val g.bytes_emitted.val ∧
         packet.size_bytes.val = min d.rate.packet_size_bytes.val (d.rate.total_bytes.val - g.bytes_emitted.val)) :

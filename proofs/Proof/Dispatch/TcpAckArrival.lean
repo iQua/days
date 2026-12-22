@@ -15,7 +15,7 @@ namespace DispatchProof.HostArm
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm
-open TcpSend (issues)
+open TcpSend (issues issues_due)
 open TcpTimeout (sends)
 
 variable {sentBits : SentBits}
@@ -334,10 +334,10 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
   have before' : armedOf s.roce_selective g = t0.active_timer.map shown' := by unfold armedOf; rw [kind0]; rfl
   have after' : armedOf s.roce_selective g2 = t2.active_timer.map shown' := by unfold armedOf; rw [kind2]; rfl
   have logs := O.logs g t0 C.generator mine kind0 counted1 fixed1 fun idle => (H.idle counts idle).2
-  have notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y1.tcp_sent_segments :=
+  have notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y1.tcp_sent_segments ps :=
     logs.notes still.sent.order (fun j g t at' kind => still.sent.mine still
       (show (senders x)[n.state_slot.val]? = some s.generators.val by unfold senders; rw [List.getElem?_map, hostX]; rfl) at' kind)
-      fun at' at'' flow => (OneSender.still begin'.lone still hostX hostX at' at'' flow).2
+      (fun at' at'' flow => (OneSender.still begin'.lone still hostX hostX at' at'' flow).2) O.adds
   have F : FirstPart SPRAY x y1 n.state_slot.val a s s' i' ps [] :=
     { host := hostX, moved := O.moved, slot := index1, calm := by rw [shape]; exact ⟨rfl, rfl⟩, grows := O.grows
       stock := ⟨_, O.ends, O.holds.entered, O.joined⟩, answers := by simp
@@ -421,6 +421,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
       (host_state mem hostKind sync hostX) does (own ▸ T.begins) T.timers (by rw [T.port]; exact news) (T.sole distinct1)
       (fun entry inside => flow3 ▸ T.begun distinct1 own2 kind2 over entry inside) ?_ (fun seq => ?_) fun some' => now.trans (by rw [(over some').2]; rfl))
     minted (fun p is => sized _ (Segments.fits still single hostX logs p is)) (by simp) (by simp) (fun m _ p => .inl ?_) ?_
+    (ends := some .Feedback) (logged := ⟨e, stored, O.books⟩) (now := issues_due)
   · unfold issues at is
     rcases List.mem_append.mp is with is | is
     · obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp is)
@@ -444,7 +445,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
   · intro R N l
     have rest : N.rest.after i' c = first.rest.after i c := by
       rw [show N.rest = _ from rests]; rfl
-    have plan : withStarts { rest := N.rest, wake := N.wake, waiting := l.2, join := ⟨false, ps.map (·.id.val), [], [], l.1⟩, ops := issues a tm ready } i' c ms =
+    have plan : withStarts { rest := N.rest, wake := N.wake, waiting := l.2, join := ⟨false, ps.map (·.id.val), [], [], l.1⟩, ops := issues a tm ready, ends := some .Feedback } i' c ms =
         withStarts first i c ms := by
       unfold withStarts
       dsimp only

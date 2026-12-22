@@ -1731,8 +1731,6 @@ struct WorkerShard<'image> {
 }
 
 struct StaticPlacement {
-    // Only for a wakeup owned outside its TCP sender's partition.
-    remote_tcp_ready: Vec<(usize, usize, u64, PayloadId)>,
     workers: usize,
     owner_workers: Vec<usize>,
     owner_slots: Vec<usize>,
@@ -2708,21 +2706,13 @@ fn owned_worker_loop<'image, const HPCC: bool, const SPRAY: bool>(
                 #[cfg(feature = "viz")]
                 shard.capture(&mut tap);
                 let worker = shard.worker;
-                let mut lps = match shard.into_lps() {
+                let lps = match shard.into_lps() {
                     Ok(lps) => lps,
                     Err(error) => {
                         let _ = replies.send(OwnedWorkerReply::Failed { error });
                         return;
                     }
                 };
-                // Imported wakeups cannot be cancelled. Every worker passed
-                // the same final horizon, including those with no local event.
-                let horizon = completed_round.map_or(0, |(_, end)| end);
-                for &(owner, slot, time, token) in &placement.remote_tcp_ready {
-                    if owner == worker && u128::from(time) >= horizon {
-                        lps[slot].pinned_packets.insert(token);
-                    }
-                }
                 let _ = replies.send(OwnedWorkerReply::Finished {
                     worker,
                     lps,
@@ -4249,12 +4239,8 @@ fn build_owned_lps<'image>(
         let (descriptor, holder) = descriptors
             .get_mut(&event.payload)
             .ok_or(ExecutionError::UnknownPacket(event.payload))?;
-        if event.kind != crate::EventKind::TxReady
-            || !matches!(descriptor.kind, crate::PacketKind::TcpData(_))
-        {
-            packets[lp_slot].insert(descriptor.id, **descriptor);
-            *holder = Some(holder.map_or(lp_slot, |slot| slot.min(lp_slot)));
-        }
+        packets[lp_slot].insert(descriptor.id, **descriptor);
+        *holder = Some(holder.map_or(lp_slot, |slot| slot.min(lp_slot)));
     }
     for (lp_slot, node) in image.nodes.iter().copied().enumerate() {
         let (queue, in_service) = match node.kind {
@@ -4496,28 +4482,6 @@ fn place_static_ownership<'image>(
     if owner_workers.contains(&usize::MAX) || owner_slots.contains(&usize::MAX) {
         return Err(ExecutionError::UnknownNode(NodeId(0)));
     }
-    let mut remote_tcp_ready = Vec::new();
-    if foreign_owner {
-        for event in &image.initial_events {
-            if event.kind != crate::EventKind::TxReady
-                || owner_workers[event.target.0 as usize] != workers
-            {
-                continue;
-            }
-            if let Some(token) = crate::scalar::tcp_ready_token(image, event.payload) {
-                let source = image.flows[token.flow.0 as usize].source.0 as usize;
-                let worker = owner_workers[source];
-                if worker != workers {
-                    remote_tcp_ready.push((
-                        worker,
-                        owner_slots[source],
-                        event.key.time_ns,
-                        token.id,
-                    ));
-                }
-            }
-        }
-    }
     let shards = owned
         .into_iter()
         .enumerate()
@@ -4526,7 +4490,6 @@ fn place_static_ownership<'image>(
     Ok((
         shards,
         StaticPlacement {
-            remote_tcp_ready,
             workers: workers + usize::from(foreign_owner),
             owner_workers,
             owner_slots,
@@ -4800,32 +4763,10 @@ fn gather_lps(image: &SimulationImage, lps: Vec<CpuLp<'_>>) -> Result<GatheredLp
     let mut spray_packets_raw: Vec<crate::SprayPacketChoice> = Vec::new();
     let mut spray_departed: Vec<crate::SprayPacketChoice> = Vec::new();
 
-    let partitioned = lps.len() < image.nodes.len();
-    let mut ready = crate::scalar::TcpReadyTokens::default();
     for lp in lps {
         let mut referenced = lp.pinned_packets;
-        if partitioned {
-            // Imported TCP pins belong to readback only. Do not count
-            // them as live packets when resolving surviving copies.
-            referenced.retain(|&id| {
-                if let Some(token) = crate::scalar::tcp_ready_token(image, id) {
-                    ready.push(token);
-                    false
-                } else {
-                    true
-                }
-            });
-        }
         let lp_pending = lp.futures.into_sorted_vec()?;
-        for event in &lp_pending {
-            if event.kind == crate::EventKind::TxReady {
-                if let Some(token) = crate::scalar::tcp_ready_token(image, event.payload) {
-                    ready.push(token);
-                }
-            } else {
-                referenced.insert(event.payload);
-            }
-        }
+        referenced.extend(lp_pending.iter().map(|event| event.payload));
         pending_events.extend(lp_pending);
         let mut local = lp.transitions.finish_local();
         if has_spray {
@@ -4916,16 +4857,6 @@ fn gather_lps(image: &SimulationImage, lps: Vec<CpuLp<'_>>) -> Result<GatheredLp
     } else {
         None
     };
-    if !ready.is_empty() {
-        for segment in tcp_segment_ledger.values() {
-            ready.record_segment(segment);
-        }
-        // The sender alone exports the ledger and all associated
-        // controls. An actual wire copy in any slice wins by payload ID.
-        for token in ready.finish(image, &resident_packets, |slot| host_states[slot].as_ref()) {
-            tcp_segment_ledger.insert(token.id, token);
-        }
-    }
     departures.sort_unstable_by_key(|(key, _)| *key);
     arrivals.sort_unstable_by_key(|(key, _)| *key);
     tcp_transitions.sort_unstable_by_key(|record| record.key);

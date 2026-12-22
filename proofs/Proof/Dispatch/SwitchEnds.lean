@@ -66,6 +66,7 @@ theorem ended {SPRAY : Bool} {image : SimulationImage (family (Role H))} {course
     (store : StoreProof.StoreInv StoreProof.payloadOf y.packets)
     (drops : StoreSpec.drop (packets x) a.payload.val false = .ok (packets y))
     (sends : scalar.pfc.egress.Suffix.emit (.Wake next) a s.next_origin_seq blank = ok (.Ok (), last, out))
+    (control' : ∃ h, HostArm.kindOf e.descriptor.kind = .pfc h) (silent : ledger y = ledger x)
     (stays : good { R.rest with
       queues := [{ erase q with pfc := unrecorded control }], order := orderAt y.switch_pfc_orders slot })
     (lines : Classes { R.rest with
@@ -98,14 +99,17 @@ theorem ended {SPRAY : Bool} {image : SimulationImage (family (Role H))} {course
                within := by simp [rung], marking := by simp [rung], waits := by simp [rung], joins := by simp [rung]
                ends := fun _ => ⟨_, drops, rfl⟩
                other := fun p other _ => HostArm.drop_other drops other
-               sends := ?_, alone := ?_, good := stays, clock := ?_, behind := ?_, lines := ?_, wires := ?_ }⟩
+               sends := ?_, alone := ?_, good := stays, clock := ?_, behind := ?_, lines := ?_, wires := ?_
+               noted := by
+                 obtain ⟨h, k⟩ := control'
+                 simp only [Landing.notes, k]; exact .silent silent }⟩
   · rw [← kept]
     rw [shape]
     simp only [row, one, one', port, rung, Landing.queue, List.head?_cons, Option.map_some, Option.bind_some,
       Option.getD_some, Option.any_some, List.length_map, counts]
   · intro c inside
     obtain ⟨id, _, rfl⟩ := List.mem_map.mp inside
-    exact .inl ⟨rfl, rfl, rfl⟩
+    exact .inl ⟨rfl, rfl, rfl, rfl⟩
   · intro c inside d _ arrives
     obtain ⟨id, _, rfl⟩ := List.mem_map.mp inside
     rcases arrives with k | k <;> cases k

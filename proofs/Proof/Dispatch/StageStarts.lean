@@ -141,10 +141,11 @@ structure StageStarts (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) 
     t.next_sequence.val ≠ 0 → c.senders.val[p]? = some g
   /-- With spraying each segment gets its path. -/
   row : Rewritten x y node.state_slot.val (c.host s q last) { i with index := c.index } (drawing SPRAY (ms.flatMap Begun.burst))
+    (ms.flatMap Begun.burst)
   port : c.port = TcpBurst.portOf (sends s) y (c.host s q last)
   holds : Holds' x y a (ms.flatMap Begun.made)
   writes : Writes a s.next_origin_seq last before out (ms.flatMap Begun.ops)
-  notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments
+  notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments (ms.flatMap Begun.burst)
   issued : (boardOf x s i causes).Ids x.image.nodes.val.length → c.Ids x.image.nodes.val.length
 
 /-- **The end of an event that has counted for its stages**, on the shipped code. -/
@@ -159,7 +160,7 @@ theorem stages_started {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
       { follows := .inl ⟨none', rfl, rfl⟩, keeps := .refl _, begins := .nil, begets := by simp, timers := by simp [boardOf], stays := fun at' _ _ => at'
         row := by rw [List.flatMap_nil, drawing_nil]; exact .refl host index
         port := rfl, holds := ⟨supplied.store, by simp, fun _ _ => rfl, by simp⟩
-        writes := ⟨[], .nil _ _, by simp [emits], rfl⟩, notes := .refl _ _, issued := id }⟩
+        writes := ⟨[], .nil _ _, by simp [emits], rfl⟩, notes := .refl _ _ _, issued := id }⟩
   · obtain ⟨c, ms, q, last, opens, _, R, port, H, W, N⟩ :=
       launched (work := workFrom node a causes before) supplied owner host index act
     obtain ⟨K, _, begins, timers⟩ := opens.kept supplied.sound supplied.low supplied.counted supplied.unreleased
@@ -168,7 +169,8 @@ theorem stages_started {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
     have eq : packets y = packets z := by rw [packets, packets, same'.1]
     refine ⟨c, ms, q, last,
       { follows := .inr ⟨some', opens⟩, keeps := K, begins, timers, begets := opens.begets supplied.sound supplied.low supplied.counted supplied.unreleased
-        row := List.append_nil (drawing SPRAY _) ▸ R.trans R', port := port.trans (same'.port rfl rfl rfl rfl).symm
+        row := by have := R.trans R'; rwa [List.append_nil, List.append_nil] at this
+        port := port.trans (same'.port rfl rfl rfl rfl).symm
         stays := fun at' kind begun => opens.stays supplied.sound supplied.low supplied.counted supplied.unreleased at' kind begun
         holds := ⟨by rw [same'.1]; exact H.store, fun p mem => by rw [eq]; exact H.fresh p mem,
           fun id other => by rw [eq]; exact H.kept id other, H.distinct⟩
@@ -197,7 +199,7 @@ def withStarts (first : Plan Kept) (slot : stage_index.HostStageSlot) (c : Board
     join := { first.join with
       fresh := first.join.fresh ++ (ms.flatMap Begun.burst).map (·.id.val)
       later := (ms.filterMap Begun.packet).map (·.id.val), queue := c.port.queue.1 }
-    ops := first.ops ++ ms.flatMap Begun.ops }
+    ops := first.ops ++ ms.flatMap Begun.ops, ends := first.ends }
 
 /-! ## What the run says of the host after both -/
 
@@ -305,11 +307,12 @@ theorem Keeps'.renewed {x : Rust} {ledger ledger' : Ledger} {slot : Nat} {s s' :
 theorem _root_.DispatchProof.TcpLedger.Logs.notes {s : image.HostState} {l l' : TcpLedger.Table} {ps : List image.PacketDescriptor}
     (logs : TcpLedger.Logs s l l' ps) (sorted : TcpLedger.Ordered l.entries) (within : ∀ (i : Nat) (g : image.FlowGeneratorState) (t : image.TcpGenerator),
       s.generators.val[i]? = some g → g.kind = .Tcp t → TcpLedger.Within g.flow t.total_bytes l)
-    (sole : ∀ {i j : Nat} {g g'}, s.generators.val[i]? = some g → s.generators.val[j]? = some g' → g.flow = g'.flow → i = j) :
-    TcpBurst.Notes s.generators.val l l' := by
+    (sole : ∀ {i j : Nat} {g g'}, s.generators.val[i]? = some g → s.generators.val[j]? = some g' → g.flow = g'.flow → i = j)
+    (adds : TcpLedger.Adds l l' ps) :
+    TcpBurst.Notes s.generators.val l l' ps := by
   rcases logs within with ⟨rfl, _⟩ | ⟨i, g, t, here, kind, aside, order, inside, _⟩
-  · exact .refl _ _
-  · refine ⟨fun _ => order, fun old g1 mem t1 kind1 => ?_, fun keep off => aside keep (off g (List.mem_of_getElem? here) t kind)⟩
+  · exact .refl _ _ _
+  · refine ⟨fun _ => order, fun old g1 mem t1 kind1 => ?_, fun keep off => aside keep (off g (List.mem_of_getElem? here) t kind), adds⟩
     obtain ⟨j, there⟩ := List.mem_iff_getElem?.mp mem
     by_cases same' : g1.flow = g.flow
     · obtain rfl := sole there here same'

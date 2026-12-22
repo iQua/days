@@ -776,6 +776,30 @@ theorem AllBegin.wakes {net : image.SimulationImage} {node : event.NodeId} {now 
       rw [List.flatMap_cons, Begun.ops, List.filterMap_append, List.filterMap_append, none', same' f silent, List.append_nil,
         show (m :: ms).filterMap Begun.op = m.op.toList ++ ms.filterMap Begun.op by cases eq : m.op <;> simp [eq], List.filterMap_append]
 
+/-- **The wake of a first window is due at once.** -/
+theorem AllBegin.due {net : image.SimulationImage} {node : event.NodeId} {now : U64} {l : List image.FlowGeneratorState}
+    {seq last : U64} {ms : List Begun} (h : AllBegin net node now l seq ms last) :
+    ∀ o ∈ ms.flatMap Begun.ops, o.kind = .TxReady → o.time_ns = now := by
+  induction h with
+  | nil => intro o inside; cases inside
+  | @cons g seq m ms last flow own live one rest ih =>
+    intro o inside is
+    rw [List.flatMap_cons] at inside
+    refine (List.mem_append.mp inside).elim (fun inside => ?_) fun inside => ih o inside is
+    unfold Begun.ops Begun.op at inside
+    cases one with
+    | nothing child _ bare => rw [child, bare.2.1] at inside; cases inside
+    | packet child _ _ _ _ _ _ bare => rw [child, bare.2.1] at inside; simp at inside; subst inside; cases is
+    | pace child _ _ bare => rw [child, bare.2.1] at inside; simp at inside; subst inside; cases is
+    | @window t timer ready _ made _ _ _ _ =>
+      rw [made] at inside
+      cases timer <;> cases ready <;> simp [windowOf, ringing] at inside
+      · subst inside; rfl
+      · subst inside; cases is
+      · rcases inside with rfl | rfl
+        · cases is
+        · rfl
+
 /-- The packets of the starts: those of first windows, and those of timers. -/
 theorem made_perm (ms : List Begun) :
     (ms.flatMap Begun.made).Perm (ms.flatMap Begun.burst ++ ms.filterMap Begun.packet) := by
@@ -936,17 +960,17 @@ theorem Traced.rewritten {x y : Rust} (T : Traced x y) {slot : Nat} {s i} (host 
     (index : (indices x.hosts)[slot]? = some i) : Rewritten x y slot s i ∧ Restocked x y := by
   obtain ⟨hs, trace, rfl, hosts, lay⟩ := T
   have R := Rewritten.refl host index
-  exact ⟨⟨hosts.trans R.hosts, (congrArg Prod.fst lay).trans R.slots, congrArg Prod.snd lay, ⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+  exact ⟨⟨hosts.trans R.hosts, (congrArg Prod.fst lay).trans R.slots, congrArg Prod.snd lay, ⟨rfl, rfl⟩, .silent rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
     rfl, rfl⟩
 
 theorem Rewritten.here {x y : Rust} {slot : Nat} {s s' : image.HostState} {i i' : stage_index.HostStageSlot}
-    {lot} (R : Rewritten x y slot s' i' lot) (host : (states x.hosts)[slot]? = some s) (index : (indices x.hosts)[slot]? = some i) :
+    {lot joins} (R : Rewritten x y slot s' i' lot joins) (host : (states x.hosts)[slot]? = some s) (index : (indices x.hosts)[slot]? = some i) :
     (states y.hosts)[slot]? = some s' ∧ (indices y.hosts)[slot]? = some i' := by
   obtain ⟨inside, _⟩ := List.getElem?_eq_some_iff.mp host
   obtain ⟨inside', _⟩ := List.getElem?_eq_some_iff.mp index
   exact ⟨by rw [R.hosts, List.getElem?_set_self inside], by rw [R.slots, List.getElem?_set_self inside']⟩
 
-theorem Rewritten.image {x y : Rust} {slot : Nat} {s i lot} (R : Rewritten x y slot s i lot) : y.image = x.image := R.others.2.1
+theorem Rewritten.image {x y : Rust} {slot : Nat} {s i lot joins} (R : Rewritten x y slot s i lot joins) : y.image = x.image := R.others.2.1
 
 /-- New packets that do not wait yet leave the sending side of the host. -/
 theorem Holds'.port {x y : Rust} {a : Raw} {made : List image.PacketDescriptor} (H : Holds' x y a made)
@@ -981,11 +1005,12 @@ structure Supplied (x : Rust) (node : event.NodeId) (s : image.HostState) (i : s
 def Released (SPRAY : Bool) (x y : Rust) (work work' : scalar.stage.Work) (s : image.HostState) (i : stage_index.HostStageSlot) : Prop :=
   ∃ c ms q last, Openings x.image work.node.id work.parent.key.time_ns s.roce_selective (boardOf x s i work.causes) ms c ∧
     work' = { work with causes := c.causes, children := work'.children } ∧
-    Rewritten x y work.node.state_slot.val (c.host s q last) { i with index := c.index } (drawing SPRAY (ms.flatMap Begun.burst)) ∧
+    Rewritten x y work.node.state_slot.val (c.host s q last) { i with index := c.index } (drawing SPRAY (ms.flatMap Begun.burst))
+      (ms.flatMap Begun.burst) ∧
     c.port = TcpBurst.portOf (TcpTimeout.sends s) y (c.host s q last) ∧
     Holds' x y work.parent (ms.flatMap Begun.made) ∧
     Writes work.parent s.next_origin_seq last work.children work'.children (ms.flatMap Begun.ops) ∧
-    TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments
+    TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments (ms.flatMap Begun.burst)
 
 /-- **One round of the loop** is one release. -/
 theorem round {SPRAY : Bool} {x x1 x2 x3 x4 : Rust} {work work1 work2 work3 work4 : scalar.stage.Work}
@@ -999,11 +1024,11 @@ theorem round {SPRAY : Bool} {x x1 x2 x3 x4 : Rust} {work work1 work2 work3 work
     (publish : scalar.TransitionState.Insts.Days_executorScalarStageBatch.publish SPRAY x3 work3 plan = ok (.Ok (), x4, work4)) :
     ∃ c m q last, Opens x.image work.node.id work.parent.key.time_ns s.roce_selective (boardOf x s i work.causes) c m ∧
       work4 = { work with causes := c.causes, children := work4.children } ∧
-      Rewritten x x4 work.node.state_slot.val (c.host s q last) { i with index := c.index } (drawing SPRAY m.burst) ∧
+      Rewritten x x4 work.node.state_slot.val (c.host s q last) { i with index := c.index } (drawing SPRAY m.burst) m.burst ∧
       c.port = TcpBurst.portOf (TcpTimeout.sends s) x4 (c.host s q last) ∧
       Holds' x x4 work.parent m.made ∧
       Writes work.parent s.next_origin_seq last work.children work4.children m.ops ∧
-      TcpBurst.Notes s.generators.val x.tcp_sent_segments x4.tcp_sent_segments := by
+      TcpBurst.Notes s.generators.val x.tcp_sent_segments x4.tcp_sent_segments m.burst := by
   have whole := supplied.whole
   have sound := supplied.sound
   obtain ⟨s0, i0, position, stage, waiting, index1, causes1, host0, slot0, first', at', wait, refresh, take, rfl, same1, R1⟩ :=
@@ -1100,7 +1125,7 @@ theorem round {SPRAY : Bool} {x x1 x2 x3 x4 : Rust} {work work1 work2 work3 work
       TcpBurst.portOf (TcpTimeout.sends s0) x s0⟩, m, s0.queue, last1,
       ⟨position, place, stage, waiting, g, cause, first', at', wait, refresh, take, found, sender, rfl, .plain start rfl, rfl, rfl⟩,
       rfl, by rw [bare1, drawing_nil]; exact R, ?_, by rw [Begun.made, bare1, List.append_nil]; exact H0, by rw [Begun.ops, bare2, List.append_nil]; exact W1,
-      by rw [ledger, S.2]; exact .refl _ _⟩
+      by rw [ledger, S.2]; exact .refl _ _ _⟩
     exact (H0.port (ledger.trans S.2) apart).symm
 
 
@@ -1119,9 +1144,9 @@ theorem Supplied.next {x y : Rust} {node : event.NodeId} {a : Raw} {s : image.Ho
     {causes : scalar.PendingCauses} (supplied : Supplied x node s i causes) {c : Board} {m : Begun} {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global}
     {cursor now : U64} {slot : Nat}
     (one : Opens x.image node now s.roce_selective (boardOf x s i causes) c m)
-    {lot} (R : Rewritten x y slot (c.host s q cursor) { i with index := c.index } lot)
+    {lot joins} (R : Rewritten x y slot (c.host s q cursor) { i with index := c.index } lot joins)
     (port : c.port = TcpBurst.portOf (TcpTimeout.sends s) y (c.host s q cursor)) (H : Holds' x y a m.made)
-    (N : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments) :
+    (N : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments m.burst) :
     Supplied y node (c.host s q cursor) { i with index := c.index } c.causes := by
   obtain ⟨K, sound1, _⟩ := one.kept supplied.sound supplied.low supplied.counted supplied.unreleased
   have net := R.image
@@ -1194,7 +1219,7 @@ theorem launched {SPRAY : Bool} {x y : Rust} {work work' : scalar.stage.Work} {f
     obtain ⟨R, same'⟩ := traced.rewritten host index
     exact ⟨_, [], s.queue, s.next_origin_seq, .done none', rfl, by rw [List.flatMap_nil, drawing_nil]; exact R, (same'.port rfl rfl rfl rfl).symm,
       ⟨by rw [same'.1]; exact supplied.store, by simp, fun _ _ => by rw [packets, same'.1], by simp⟩,
-      ⟨[], .nil _ _, by simp [emits], rfl⟩, by rw [same'.2]; exact .refl _ _⟩
+      ⟨[], .nil _ _, by simp [emits], rfl⟩, by rw [same'.2]; exact .refl _ _ _⟩
   | some cause =>
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run1
   obtain ⟨⟨r1, x2, work2⟩, prepare, run2⟩ := bound run1
@@ -1237,7 +1262,7 @@ theorem launched {SPRAY : Bool} {x y : Rust} {work work' : scalar.stage.Work} {f
   dsimp only at rest work6 R5 H2 W2
   rw [board] at rest
   refine ⟨c, m :: ms, q, last, .more one (by rw [← R.image]; exact rest), work6,
-    by rw [List.flatMap_cons, drawing_append]; exact R.trans R5, ?_, ?_, ?_, N1.trans (.fixed K.fixed N2)⟩
+    by rw [List.flatMap_cons, drawing_append]; exact R.trans R5, ?_, ?_, ?_, by rw [List.flatMap_cons]; exact N1.trans (.fixed K.fixed N2)⟩
   · have sends : TcpTimeout.sends (b1.host s q1 last1) = TcpTimeout.sends s := sends_same K.fixed
     rw [← sends]; exact port5
   · rw [List.flatMap_cons]; exact H1.trans H2

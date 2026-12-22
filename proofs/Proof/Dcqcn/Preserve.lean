@@ -158,7 +158,7 @@ theorem tick_preserves (node : NodeId) (nc stop : U64) (full : Bool) (parent : E
     (rec : Option dcqcn.DcqcnTransitionRecord) (due : TickDue g d parent) (h : Admitted g d stop)
     (t : scalar.dcqcn.Tick) (seq' sourced' : U64) (rec' : Option dcqcn.DcqcnTransitionRecord)
     (run : scalar.dcqcn.tick node nc stop full parent packet g seq sourced rec =
-        ok (.Ok (some t), g', seq', sourced', rec')) :
+        ok (.Ok t, g', seq', sourced', rec')) :
     ∃ d', Admitted g' d' stop := by
   obtain ⟨res, post, s, n, r, e, result⟩ :=
     tick_refines node nc stop full parent packet g d seq sourced rec due h

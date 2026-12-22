@@ -4,12 +4,69 @@
 return of the extracted Scalar driver has a canonical execution through
 the requested cut, under the contracts below. The public statement
 [ExecutionSpec.lean](ExecutionSpec.lean) covers the callback batches
-and the ordered pending suffix. [Complete.lean](Complete.lean) binds all
-nine handler bodies for a run without Swift
-(`first_run`). HPCC may be on or off, and the stages of a collective may use any
-of the transports, TCP included. A run may spray its packets if its image has no
-HPCC and no Go-back-N pair. [SwiftComplete.lean](SwiftComplete.lean) does the same for a
-run with Swift, without HPCC and spraying (`first_swift_run`).
+and the ordered pending suffix. Two theorems bind all nine handler bodies for a whole run.
+
+## The two theorems about a whole run
+
+A run is one run of the shipped Scalar driver, from the state that `new` returned to the return
+of the loop. Both theorems say that it is an execution of the model with lawful bodies, so F1 to F5
+hold for it, and that the engine has recorded what the model has (`Ledger.Sees`): the summary counters
+in every mode and, in Full observation, the recorded packets, the departures and the arrivals.
+
+- *`first_run`* ([Complete.lean](Complete.lean)) covers runs without Swift: rate sources, RoCE
+  (Go-back-N and selective repeat), DCQCN, HPCC and TCP, collectives over any of them, the five
+  disciplines, PFC and credits, and per-packet spraying without HPCC.
+- *`first_swift_run`* ([SwiftComplete.lean](SwiftComplete.lean)) covers runs with Swift, also together with
+  the others, without HPCC and spraying. The validator refuses both with Swift.
+- *`whole_run`* ([WholeRun.lean](WholeRun.lean)) joins the two in one statement, for the three flags of the
+  driver. It covers what they cover, and no more.
+- *`Screened.residents`* ([Residents.lean](Residents.lean)) is about the end of such a run: the packets
+  that `resumable_packets` returns, which a later run needs, are those that the model lists.
+- *Not covered:* a driver that returns an error, whether it returns, the step from the final
+  state to the `RunResult`, the rows of the schedulers, the ECN queues and the transports, and the
+  CPU, Metal and CUDA backends.
+
+**Their premises.** *Validator, extracted* means that the premise is about the shipped check in Lean.
+*Validator* means that the shipped code checks it, but only review joins the two. *Compiler* means that the
+validator accepts more, and that the scenario compiler makes no image that breaks the premise, as far as
+we know. *Contract* is an assumption about a library container or the memory.
+
+| Premise | Guaranteed by | Checked on |
+|---|---|---|
+| `Passed`: `owners`, `services`, `slots`, `places` (each packet has one place) | Validator, extracted | - |
+| `Passed`: `flowIds`, `packetIds`, `nodeIds`, `linkIds`, `scan` (the ids of each table, the targets of the events) | Validator, extracted | A, only the ids |
+| `Passed`: `routed`, `homed` (two valid classes and only switches as relays for each flow; the link of each switch port) | Validator, extracted | A, the facts that follow |
+| `Passed`: `carried` (no bytes in a timer token, some in a TCP segment; each packet has a flow) | Validator, extracted, except for the flow of a compute token | A, the facts that follow |
+| `Passed`: `one` (each switch has one queue) | Compiler; the validator asks for at most one | A |
+| `Passed`: `few` (at most 2^30 stored path choices) | Nobody: a size limit of the proof | - |
+| `Passed`, the rest: tables, ids, senders, receivers, tokens | Validator | A, not `tables` |
+| `bound`, `separate`: TCP segments and DCTCP; the pairs with selective records | Validator | A |
+| `ranked`: the order of static-priority queues | Validator, extracted | A |
+| `flag`: `HPCC` is the result of `image_has_hpcc` (so without HPCC no port has telemetry) | The driver takes its flag from this extracted function; for Swift the validator, which refuses HPCC with it | - |
+| `paced`: WFQ clocks and tags | Validator | A |
+| `apart`: HPCC without selective records | Validator | A |
+| `spraying`: the spray plan, its fabric, hosts and stored choices | Validator | B |
+| `alone`: no HPCC state in a sprayed image | Validator, which refuses HPCC with spraying | A |
+| `Walks`: the validator notes each hop that a packet can still take | Validator; compiler for data that no queue, port or event holds | A, B |
+| `Fanned.room`, in `Walks`: the hops of all paths fit into memory | Contract | - |
+| `Used`: each noted hop has a channel, with the right delay | Validator | - |
+| `Watching`: `watched` (the lane check met each monitor) | Validator | - |
+| `Watching`: `policy` (drop and mark policy of a switch port) | Validator | A |
+| `Watching`: `away` (no monitor watches a link of its own switch) | Compiler | A |
+| `Staging`: compute stages and stage messages | Validator | A |
+| `Starts`: the state is the one that `new` returned | Proved (`new_starts`), up to 2^30 packets | - |
+| `Driven`, `ops`, `moded`, `channels`: the shipped dispatcher and tables, with the flags of the image | Review of the driver | - |
+| `Startup`: the shipped loader returned the event queue with the initial events | Contract: it fits into memory | - |
+| `Calls`: the calls of the loop | Proved (`recover`) for a driver that returns without an error | - |
+| `Orders`, only in `Screened.residents`: the sort returns the same packets in the order of their ids | Contract | - |
+| `Containers`, `StorageOK`: map, heap and bins work; the event queue fits into memory | Contract | - |
+| *Only `first_run`*: `ticks` (each timer token is one of RoCE, or of HPCC in a run with HPCC) | Limit of the theorem for Swift; validator for HPCC | A |
+| *Only `first_swift_run`*: `unpaced` (no timer token of HPCC) | Validator, which refuses HPCC with Swift | - |
+| *Only `first_swift_run`*: `sided`, `drained` (no host sends the flow of its own Swift receiver; each drain timer has its packet) | Validator | A, C |
+
+*A* is 122 compiled configurations and 854 checkpoints of their runs. *B* is nine sprayed
+configurations and 460 checkpoints. *C* is three configurations with Swift. The check
+evaluated the premise on each image, and none broke it. "-" means that this check did not cover the premise.
 
 ## What the proof constructs
 
@@ -110,20 +167,26 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
   event-key premise from such calls on every branch. Sorting and
   normalized agreement are conclusions.
 
-  **Open: the CE bit of a completion's record.** On a link without
-  propagation delay, the next switch can mark a packet before the
-  sender's completion runs, at the same instant. The completion then
-  observes the packet from the one packet table, with the new bit
-  (`executor/src/scalar/record.rs:101`, `observe(sink, packet);` in
-  `departure`). The model's completion observes the bit with which the
-  packet left the queue (`observedMark` in
-  `lean/DaysExecutor/WireEffects.lean`). So the two calls do not observe
-  the same packet, and the correspondence of raw calls to returned
-  records, which `observed` requires, is false there. The retained packet
-  should be the same at the end, because the observations of one packet
-  are merged by OR (`record.rs:66`,
-  `observed.ecn_marked |= packet.ecn_marked;`) and the next switch
-  observed the new bit too. Nothing here proves that.
+  **The records of one call** ([Ledger.lean](Ledger.lean),
+  [Recording.lean](Recording.lean)). Each of the four shipped functions
+  `sourced`, `departure`, `arrival` and `decided` writes exactly one `Entry`
+  (`sourced_wrote`, `departure_wrote`, `arrival_wrote`, `decided_wrote`).
+  `Sees` says that the engine has recorded what the model has: the summary
+  counters in every mode and, in Full observation, the packets, the arrivals
+  and the departures. If the entries of a call are those of its event in the
+  model (`Booked`), `Sees` holds after the call too (`Booked.sees`). It holds
+  when a run starts, with nothing recorded (`Starts.reports`). The rows of
+  the schedulers, of the ECN queues and of the transports are left out, because
+  the model has none.
+
+  A packet in `Booked` may have a newer CE bit than in the model
+  ([RecordedMark.lean](RecordedMark.lean)). On a link without propagation
+  delay, the next switch can mark a packet before the sender's completion
+  runs, at the same instant. The completion then records the packet from
+  the one packet table, with the new bit. The model's completion records
+  the bit with which the packet left the queue (`observedMark` in
+  `lean/DaysExecutor/WireEffects.lean`). If an earlier event has recorded the
+  bit, both give the same records (`Later.same`).
 - [Agreement.lean](Agreement.lean) proves uniqueness for completed
   canonical executions on the declared nodes. This identifies the
   scheduler's existential serial witness with this very loop, even
@@ -377,7 +440,7 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
 
    [Imported.lean](Imported.lean) says what else the model image reads from the
    Rust image (`Imports`): the initial events with the CE bits of their packets,
-   the packets that `new` stores, the pinned timer tokens, and the owners of
+   the packets that `new` stores, the packets that a host pins, and the owners of
    each packet. It leaves the identity of the packets that the run creates to
    the run. From
    `Imports`, `unique_payloads` and the CE rule of the validator (`Marking`,
@@ -391,9 +454,13 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
    at the start or fits (`identified`, [InRun.lean](InRun.lean)). No timer
    token fits, so each timer token of the model is loaded, and this needs no
    proof about a handler. `Sides` holds what the channel table and the
-   monitors choose. The image says nothing about the TCP segments of a sender
-   (`tcpSegments`, `tcpAttempt`, `tcpMss`), because no proof here reads them:
-   the theorems do not cover the timer ownership of TCP attempts.
+   monitors choose. The hosts of the image pin the packets that stay in the store for
+   the whole run: the timer tokens, and each packet that no queue, no arrival and no
+   compute or notify timer of the image names (`Loose`). `Passed.pins`
+   ([Pins.lean](Pins.lean)) proves that these are the packets that `Residing` keeps
+   apart (`Spare`). `tcpSegments` is the table of sent segments of the host, in the order
+   in which `resumable_packets` reads it. `tcpAttempt` and `tcpMss` stay empty: the theorems do
+   not cover the timer ownership of TCP attempts.
    [RunStart.lean](RunStart.lean) proves for the state that `new` returns that
    this image satisfies `Imports` (`Starts.imports`), that its origin counters
    are reserved (`runImage_reserved`) and that it is well formed
@@ -406,9 +473,27 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
    the tables of routes and links. All its premises about the image are the
    fields of `Passed`. Some fields are extracted checks that did not refuse;
    the others are facts that the text of `validate.rs` checks and that is not
-   extracted. Of the second kind, and not in the list below, are:
+   extracted.
+   Nine checks are named with their returns, in `Passed` or in `Screened`, and
+   [Returned.lean](Returned.lean) and [Launch.lean](Launch.lean) prove the facts from them:
 
-   - `zero`: a timer token has no bytes.
+   - `flowIds`, `packetIds`, `nodeIds` and `linkIds` (`structure::flow_ids`
+     and so on): the ids of each table are different, and the id of a node or a link is its place.
+   - `scan` (`structure::initial_events`): the target of each event is a node.
+   - `routed` (`flows::check`): each flow has two classes below 8, and only
+     switches relay packets on its routes.
+   - `homed` (`ports::check`): the link of each switch port starts at its LP.
+   - `carried` (`packets::check`): only a timer token has no bytes, and each packet has
+     a flow. The second fact needs one thing of a callback that is not extracted: a packet that it takes
+     for the token of a compute stage belongs to a flow with a sender.
+   - `flag` (`image_has_hpcc`): a run without HPCC has no port with telemetry. It says as well that
+     no host has HPCC state. The theorem with Swift leaves out no image for this:
+     `validate_hpcc_state` refuses HPCC state on a host together with Swift.
+
+   The run with a driver already had the premises `nodeIds` and `scan` (`Driven.valid`); here they
+   replace a second statement of the same facts. The other callbacks of these checks may be any
+   functions. Of the second kind, and not in the list below, are:
+
    - `named`: each event other than a retransmission timeout names a packet of
      the image (`validate_events`).
    - `lanes`: a `PacketArrival` is data at the source of its flow, a stage
@@ -452,12 +537,8 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
      `validate_scheduler_state`, which calls them and also checks that each tag
      is a valid fraction and that no clock is ahead of a pending event, is not.
    - `Flowing` ([StartLanes.lean](StartLanes.lean)): each packet has a flow,
-     and each flow has two classes below 8. `flows_classed`
-     ([TableChecks.lean](TableChecks.lean)) proves the classes from the return
-     of `flows::check`, and `packets_known` ([PacketWalks.lean](PacketWalks.lean))
-     the flow of each packet from the return of `packets::check`, except for
-     the token of a compute stage.
-     Each static-priority queue passed `validate.sp.ordered`, which is extracted.
+     and each flow has two classes below 8. `Screened.flowing` proves both from `routed` and `carried`.
+     The premise that is left is `Ranked`: each static-priority queue passed `validate.sp.ordered`, which is extracted.
      With `Flowing` and `Paced`, `Starts.lining` proves that each switch queue
      is in the service order of its discipline, and that its class order
      agrees with it.
@@ -465,9 +546,10 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
      the ECN policy of each switch port is admitted, its link starts at the LP
      of the port, only a run with HPCC has ports with telemetry (the driver
      takes its flag from `image_has_hpcc`), and each PFC or credit monitor is one
-     of those for which the validator ran its lane check. `ports_homed` and
-     `flag_telemetric` ([TableChecks.lean](TableChecks.lean)) prove the link
-     and the flag from the returns of `ports::check` and `image_has_hpcc`.
+     of those for which the validator ran its lane check. `Screened.linking` proves the link
+     and the telemetry from `homed` and `flag`. The premise that is left is
+     `Watching`: `policy`, `watched` and `away`. `watched` is about the
+     channel table of the driver, which the theorem takes as given.
      `paused` and `credited` ([MonitorLanes.lean](MonitorLanes.lean)) build the
      control lanes (`Wiring.Control`) from the return of `monitors::pause` or
      `monitors::grants`, and `pauses_watched` and `grants_watched` say that
@@ -494,7 +576,9 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
    callbacks of the two loops read, and is a premise: the kind of a packet decides
    whether the image has data of its flow, a waiting or travelling packet
    is held, an open-loop sender has sent whole packets, and each receiver has
-   the reply size that the walk of its sender used. `Passed.nonempty` and `Bound.controlled` use
+   the reply size that the walk of its sender used. The two run theorems keep `Walks` as
+   their premise: `Noting` has six conditions where `Walks` has five, `Noting.live` leaves out as many images
+   as `Walks.given`, and a sprayed image needs `Walks` in any case. `Passed.nonempty` and `Bound.controlled` use
    `Bound`: the data packets of a TCP flow are TCP segments, and both ends of
    the flow agree on DCTCP. `validate_generators` checks this, and
    `validate_hpcc_state` for HPCC data. Only the part `validate.tcp.dctcp` is
@@ -561,10 +645,10 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
      which stamps a Swift packet; the arrival at a host (`swift_arrivals`), with Swift data and
      feedback and with the restart of waiting Swift senders after a pause frame or a
      credit return; the timeout and the pacing timer.
-   - *The premises about the image* are those of `first_run` without `ticks`, for an image without a spray plan, and four more:
+   - *The premises about the image* are those of `first_run` without `ticks`, for an image without a spray plan, and three more:
      `unpaced` (no HPCC token), `sided` (no host sends the flow of its own Swift
-     receiver), `relays` (each LP inside a route is a switch) and `drained` (see above). The
-     validator checks them. They are not extracted, so they are premises.
+     receiver) and `drained` (see above). The validator checks them. They are not extracted, so they are premises.
+     That each LP inside a route is a switch (`relays`) follows from `routed`.
 
    **The stages of a collective.** [StartStages.lean](StartStages.lean) uses
    `Staging`, what the validator checks of a stage with a constant source:
@@ -1258,7 +1342,7 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
    - `roce_data_spec` needs a valid receiver before the call
      (`validReceiverState`). The run does not supply this yet.
 
-   **The arm `host_packet_arrival`, in runs without Swift senders.**
+   **The arm `host_packet_arrival`.**
    [ArrivalArm.lean](ArrivalArm.lean) proves `Arm` (`spray_arrival_arm`) for a
    packet that arrives at its own source, with and without per-packet
    spraying. `arrival_arm` is the case without it.
@@ -1296,12 +1380,11 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
    id, have no choice. Each arm shows for this that only a packet that it
    puts into the queue of its LP gets a choice (`Stores.noted`).
 
-   One kind of run is **not covered**: a run with a Swift sender keeps its
-   hosts in another store, which `tabled` excludes. The premises that all arms
-   take are `Routes`, `InRun` and `Listed`. The others are:
+   In a run with Swift the arm holds for its calls to the common dispatcher
+   (`Shares`). The premises that all arms take are `Routes`, `InRun` and `Listed`.
+   The others are:
 
-   - `tabled`: the hosts are in the table store. A new version of the arm
-     will use `attempted`, which holds for every form of the host store.
+   - `tabled`: the hosts are in a table. Every run has one, also with Swift (`has_table`).
    - `lone`: one host has the generators of a flow. The validator checks that
      each sender is on the host that is the source of its flow. The
      final theorem takes it from the accepted image.
@@ -1345,7 +1428,11 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
      flow (`tick_owned`, [TickOwner.lean](TickOwner.lean)). The packet joins the queue of
      the host, and the source makes its next packet if it has one
      (`source_turn`, [SourceTurn.lean](SourceTurn.lean)).
-   - A data packet of a flow without a sender at this host changes nothing.
+   - *A timer always has a sender that waits for it.* A data packet of a flow without
+     a sender at this host is an error (`UnknownGenerator`), and so is a timer that is not
+     the next tick of its source (`UnexpectedGeneratorEmission`). The validator refuses an image
+     with such a timer. That no run reaches the error is read from the Rust and not
+     proved: only the tick of a source writes its next tick.
    - *A data packet of a compute stage* is the end of the compute interval.
      The packet ends, the stages of the host that wait for this flow count it,
      and each stage that is then ready starts (`compute_ended`,
@@ -1366,9 +1453,8 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
    (`gbn_roce_flows` and `validate_flow_spray_state`), and `Recovers.here` proves
    it for each reached state ([Recovers.lean](Recovers.lean)). *More premises for
    a run with spraying:* the image has a sprayer, its choices lead to paths
-   (`Charted`), and no run has both HPCC and spraying. The compiler and the
-   validator refuse that pair only through the Go-back-N rule, because each HPCC
-   pair recovers by Go-back-N and has a RoCE receiver.
+   (`Charted`), and no run has both HPCC and spraying. The validator
+   refuses an image with both.
 
    `turn_arm` ([Turn.lean](Turn.lean)) is the part that all ticks share: it takes the
    effect of a tick on one host (`Turn`) to `Arm`. Each new packet meets
@@ -1517,19 +1603,54 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
    the same two premises: the `Execution` of the run, which
    [Production.lean](Production.lean) builds from a call of the driver
    that returned, and `Lawful` for the body of the arms.
-   - *What the run says about the records: nothing yet.* The theorem is about
-     the events and the state: hosts, switches, queues, packets and new events.
-     It does not say that the summary counters, the retained descriptors and the
-     arrival, departure and scheduler rows of the engine are those of the model.
-     Seven of the nine bodies say that their event records nothing, although
-     Rust records arrivals and new packets there. The two completion bodies
-     state a departure, but no arm compares its record with the one that Rust
-     wrote (`Recorded` in [Completion.lean](Completion.lean) leaves those fields
-     open). So `SameMachineResult` in F2, F3 and F5 compares two results of the
-     model. For the state and the pending events this is also the engine's
-     result; for the summary, the retained packets and the rows in
-     `projectRunResult` it is not. D1 is complete only when each arm proves its
-     records.
+   - *What a whole run says about the records.* When the driver's loop returns, the
+     engine has recorded what the model has (`Ledger.Sees`, the last conclusion of the
+     run theorems). In every mode the twelve summary counters are equal. In
+     Full observation three things more are equal: for each payload id the recorded packet
+     (its id, flow, size and CE bit, and its kind as far as the model has kinds), the
+     departures and the arrivals. The engine appends its departures and arrivals in the
+     order of the calls and the model keeps them sorted by event key, so the theorem
+     compares the engine's rows after sorting. No premise is about the records:
+     each of the nine handlers proves what it records (`Shown.books`), and a run
+     starts with nothing recorded (`Starts.reports`).
+     An arrival at a source, a pacing timer and a timeout inject each packet that joins
+     the queue once, in order, and record nothing else. A start of a transmission records
+     nothing, and a completion records the departure. An arrival at a switch
+     records the packet with the CE bit that the switch gave it, and whether it was
+     admitted or dropped (`Landing.notes`, [SwitchLanding.lean](SwitchLanding.lean)). An
+     arrival at a host records how the packet ends (`Plan.ends`), then each packet that it
+     injects. A pause frame, a credit return and a stage message leave no record.
+     The relation that the run keeps is `Reports` ([SwitchState.lean](SwitchState.lean)).
+     Beside `Sees` it has two facts about the CE bits. On a link without propagation
+     delay the next switch can set the bit before the completion runs, and Rust then
+     records the packet with it. By then the record of the packet has the bit already.
+   - *What the end of a run says about the packets that stay.* `resumable_packets` returns
+     the packets of the store and each sent TCP segment that the store does not have. The model
+     lists the packets that wait, are in service, or come with an arrival or a pacing timer,
+     those that the image pins, and the sent segments. `Passed.residents`
+     ([Residents.lean](Residents.lean)) proves that the two lists are equal: the same ids in the
+     same order, and for each packet the same flow, size, kind (as far as the model has kinds)
+     and CE bit. It uses that no pending event is due when the loop returns, and
+     the facts of the run about where each stored packet is (`Residing`, [InRun.lean](InRun.lean)).
+     It is a theorem of its own, about the `Execution` that the run theorems conclude, and its
+     one new premise is the contract of the sort.
+   - *What is not proved about the result of a run:*
+     - The theorem is about the state at the return of the loop. `TransitionState::finish`
+       makes the `RunResult` from it: it sorts the rows by event key and drops the keys. This
+       step is reviewed, not proved. The sort has one possible result, because the keys
+       of the rows are distinct: no two events have the same key, and an event writes
+       at most one departure and one arrival. This last fact is read from the handlers; there is no
+       lemma for it.
+     - The theorem about the packets that stay does not compare the other fields of a packet's
+       header. The model has only the id, flow, size, kind and CE bit. It is about the
+       store at the return of the loop. That `finish` hands over this store unchanged is read, not proved.
+     - The rows of the schedulers, of the ECN queues and of the transports have no
+       counterpart in the model.
+     - The fields of a packet's header (sequence numbers, time stamps, path) are in the
+       records of the engine and not in those of the model.
+     So in F2, F3 and F5, where `SameMachineResult` compares two results of the model, the
+     summary, the recorded packets, the departures and the arrivals are also those that
+     the engine holds when its loop returns, like the state and the pending events.
    - *`Lawful`* is one lemma per body: its result is determined, its
      observations carry the key of the event, each event for another LP
      has a declared channel, and service starts as `Starts` says.
@@ -1555,49 +1676,15 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
      an LP is needed. [EagerStart.lean](EagerStart.lean) shows that a port
      which chooses early changes the result.
 
-   **What the two theorems about a whole run cover.**
-   - *`first_run`* ([Complete.lean](Complete.lean)): every accepted image without Swift. So it covers
-     rate sources, RoCE (Go-back-N and selective repeat), DCQCN, HPCC and TCP, the stages of
-     collectives over any of them, the five disciplines, PFC and credits. With
-     per-packet spraying it covers the images without HPCC. *Not covered:* Swift, and HPCC
-     with spraying.
-   - *`first_swift_run`* ([SwiftComplete.lean](SwiftComplete.lean)): the same for an image with
-     Swift, also together with the other transports. *Not covered:* HPCC (the validator
-     refuses it with Swift) and spraying.
-   - *Not covered by either:* a driver that returns an error, whether the driver
-     returns, the engine's summary counters and its recorded rows, and the CPU, Metal and
-     CUDA backends. The checks of the validator that are not extracted are premises
-     about the image.
-
-   **The first complete theorem.** `first_run` ([Complete.lean](Complete.lean)) is
-   about one run of the shipped driver for an accepted image, from the state that
-   `new` returned to the return of the loop. It gives the initial state of the
-   model, the `Execution` with the bodies of the nine arms, and `Lawful` for them, so
-   F1 to F5 hold for this run. Each of the flags `HPCC` and `SPRAY` of the driver may be on or off, but not both on
-   (`alone`): the pacing timer and the HPCC arrivals do not cover such a run. This is a limit of
-   the theorem. The compiler sprays no HPCC flow, and no configuration in the repository has both.
-   The validator has no check of its own for it. So the
-   theorem covers all transports except Swift, the five disciplines, PFC and
-   credits. The stages of a collective may use any of these transports. Its premises are:
-   - *The validator:* `Approved` (with `Passed`), `Linking`, `Staging`, the walks of the
-     routes (`Walks`) and their use (`Used`). Some parts of the validator
-     are extracted, and the entries above name the parts that are not.
-     Two fields of `Approved` are about HPCC. `apart`: an image with HPCC has no
-     selective records. `ticks`: each timer token is one of RoCE, or of HPCC in a
-     run with HPCC. `validate_hpcc_state` checks both, and is not extracted.
-     Three are about spraying. `moded`: the driver sprays exactly the images with a
-     spray plan. `spraying`: `Sprayable`, see above. `alone`: no image
-     has HPCC and a spray plan. That a sprayed image has no Go-back-N pair is no premise of its own
-     (`Selecting`, `Recovers`): `Woven.selective` proves it from the shipped check.
-   - *The limits:* no Swift (`ticks`; see `first_swift_run`), and no HPCC with spraying (`alone`). The theorem says nothing about a driver
-     that returns an error, and it does not say that the driver returns.
-   - *The driver and the contracts:* `Driven`, `Startup`, the calls of the loop, and `StorageOK`.
-     `ops` says that the driver uses the shipped dispatcher, with the flags of
-     the run. That the driver takes the flags from `image_has_hpcc` and `image_has_swift` is
-     reviewed, not proved.
+   **The run theorems.** The first section of this file says what `first_run` and
+   `first_swift_run` cover and lists their premises. Each gives the initial state of the
+   model, the `Execution` with the bodies of the nine arms, and `Lawful` for them. That
+   a sprayed image has no Go-back-N pair is no premise (`Selecting`, `Recovers`):
+   `Woven.selective` proves it from the shipped check.
 
    [ImageWitness.lean](ImageWitness.lean) proves the premises about the image
-   together for one image. No theorem says yet that a concrete run meets all premises.
+   together for one image, and [SwiftImageWitness.lean](SwiftImageWitness.lean) does
+   it for `first_swift_run`. No theorem says yet that a concrete run meets all premises.
 
    **The nine arms of one run**, in [Assembly.lean](Assembly.lean). `assembled`
    takes what each arm proves (`Proves`) and gives the `Execution` of the
@@ -1674,7 +1761,7 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
 
 [ImageWitness.lean](ImageWitness.lean) proves that the premises of `first_run`
 about the image hold together for one image that the compiler made:
-`Approved`, `Linking`, `Staging` and `Walks` (`image_premises`). The image
+`Approved`, `Watching`, `Staging` and `Walks` (`image_premises`). The image
 has two hosts, a WFQ port with PFC at each switch, a TCP Reno flow and a
 RoCE flow with DCQCN. Where a premise names a function of the validator,
 the proof runs the extracted function on the image. The test
@@ -1683,6 +1770,11 @@ configuration and compares the result with the term in
 [SmallImage.lean](SmallImage.lean), field for field. The image has no
 stage, so `Staging` holds there without a case. The witness does not cover
 `Used`, `Driven`, `Startup`, the calls of the loop and `StorageOK`.
+[SwiftImageWitness.lean](SwiftImageWitness.lean) proves the same for
+`first_swift_run`, with `SwiftApproved`, for an image with one Swift pair
+([SmallSwiftImage.lean](SmallSwiftImage.lean), the same test). Its ports are FIFO without
+PFC, so the facts about PFC and weighted fair queues hold there without a
+case.
 
 [SwitchArmWitness.lean](SwitchArmWitness.lean) replays one completion of
 a Scalar run through the model's body. Packet 0 completes while packet 10

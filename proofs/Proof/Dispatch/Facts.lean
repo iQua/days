@@ -24,19 +24,6 @@ def forward (kind : image.PacketKind) : Bool :=
   | .ok b => b
   | _ => false
 
-/-- The model's kind of a packet. A credit return is a control frame of its link, and
-    each timer token has the pinned kind. Header fields that a transmission may
-    stamp are left out. -/
-def kindOf : image.PacketKind → PacketKind
-  | .Data | .TcpData _ | .RoceData _ | .SwiftData _ | .HpccData _ => .data
-  | .Pfc h => .pfc ⟨h.controlled_link.val, h.priority.val, h.pause⟩
-  | .CreditReturn h => .pfc ⟨h.controlled_link.val, 0, false⟩
-  | .RocePacingTimer | .SwiftPacingTimer | .SwiftDrainTimer | .HpccPacingTimer => .rocePacingTimer
-  | .StageNotify => .stageNotify
-  | .Feedback | .TcpAck _ | .DcqcnCnp _ | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _
-  | .RoceSelectiveNack _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ | .HpccAck _
-  | .HpccNack _ => .feedback
-
 theorem data_kind (k : image.PacketKind) : image.PacketKind.is_data k = ok (decide (kindOf k = .data)) := by
   cases k <;> simp [kindOf, image.PacketKind.is_data]
 
@@ -374,11 +361,23 @@ def Finds (senders : List image.FlowGeneratorState) (table : Option stage_index.
     senders[position.val]? = some g → g.flow = flow
 
 /-- **The table of sent TCP segments.** It is in the order of the flows. A recorded segment
-    has at least one byte and ends within its flow. -/
+    has at least one byte and ends within its flow. A flow with a segment has a sender. -/
 structure Segments (net : image.SimulationImage) (table : alloc.collections.btree.map.BTreeMap event.FlowId
     (alloc.collections.btree.map.BTreeMap U64 image.PacketDescriptor alloc.alloc.Global) alloc.alloc.Global) : Prop where
   order : table.entries.Pairwise (·.1.val < ·.1.val)
   within : ∀ e ∈ table.entries, ∀ s ∈ e.2.entries, 1 ≤ s.2.size_bytes.val ∧ Edged net e.1 (s.1.val + s.2.size_bytes.val)
+  sender : ∀ e ∈ table.entries, e.2.entries ≠ [] → ∃ h ∈ net.host_states.val, ∃ g ∈ h.generators.val, g.flow = e.1
+
+/-- The table of sent segments has the packet `p`. -/
+def SentHas (x : Rust) (p : Nat) : Prop := ∃ e ∈ x.tcp_sent_segments.entries, ∃ s ∈ e.2.entries, s.2.id.val = p
+
+/-- **Each packet of the table is among the segments of one flow, its own**, and has no CE bit. The
+    store agrees on the flow. A flow may have a packet twice. -/
+structure SentOnce (x : Rust) : Prop where
+  own : ∀ e ∈ x.tcp_sent_segments.entries, ∀ s ∈ e.2.entries, s.2.flow = e.1 ∧ s.2.ecn_marked = false
+  one : ∀ e ∈ x.tcp_sent_segments.entries, ∀ f ∈ x.tcp_sent_segments.entries, ∀ s ∈ e.2.entries, ∀ t ∈ f.2.entries,
+    s.2.id = t.2.id → e.1 = f.1
+  stored : ∀ e ∈ x.tcp_sent_segments.entries, ∀ s ∈ e.2.entries, ∀ r, packets x s.2.id.val = some r → r.descriptor.flow = e.1
 
 /-- The table finds a TCP receiver of the flow that it is asked for. -/
 def HeardAt (receivers : List image.TcpReceiverState) (table : Option stage_index.KeyedList) : Prop :=
@@ -988,6 +987,8 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
     split at is <;> cases is
     simp [stored]
   counter := counters payloads
+  once := HostArm.SentOnce
+  listed := HostArm.SentHas
 
 /-- The descriptors of one packet at two times. A call may set the CE bit or stamp
     a header field, but it keeps what the run fixes. -/
@@ -1082,6 +1083,30 @@ theorem chosen_stays {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosi
 variable {image : SimulationImage (family (Role H))} {s : MachineState (family (Role H))} {n : NodeDescriptor}
   {e : Event} {r : TransitionResult (family (Role H)) n.kind}
 
+/-- **`Resides.logs` for a call that leaves the table of sent segments alone.** `kept` is the field of `Stores`. -/
+theorem logs_kept {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
+    {payloads : RoleState (family (Role H)) .host → Nat} (mem : n ∈ image.nodes)
+    (ledger : y.tcp_sent_segments = x.tcp_sent_segments) {queue : List Nat}
+    (kept : ∀ p t, (reads (H := H) SPRAY net fits payloads).identity y p = some t →
+      (reads (H := H) SPRAY net fits payloads).identity x p = some t ∨
+      p % image.nodes.length = n.id ∧ counters payloads (s.localState n) ≤ p / image.nodes.length ∧
+        p / image.nodes.length < counters payloads r.nextState ∧ fits t)
+    (once : HostArm.SentOnce x) (issued : ∀ p, HostArm.SentHas x p → Below image (counters payloads) s p) :
+    HostArm.SentOnce y ∧ ∀ p, HostArm.SentHas y p → HostArm.SentHas x p ∨ p ∈ queue := by
+  refine ⟨⟨?_, ?_, ?_⟩, ?_⟩
+  · rw [ledger]; exact once.own
+  · rw [ledger]; exact once.one
+  · rw [ledger]
+    intro e there q inside r now
+    rcases kept q.2.id.val (factsOf r.descriptor) (by change (packets y _).map _ = _; rw [now]; rfl) with old | ⟨home, low, _⟩
+    · obtain ⟨r0, was, eq⟩ := Option.map_eq_some_iff.mp old
+      exact (congrArg Facts.flow eq).symm.trans (once.stored e there q inside r0 was)
+    · exact absurd (issued _ ⟨e, there, q, inside, rfl⟩ n mem home.symm) (Nat.not_lt.mpr low)
+  · intro p has
+    unfold HostArm.SentHas at has ⊢
+    rw [ledger] at has
+    exact .inl has
+
 /-- **`Stores` for a call that creates no packet and queues none.** It keeps the
     image, the senders, the paths and the descriptors of the stored packets. `records` is the
     field of `Stores`. A call that writes no record proves it with `fun _ _ _ => .inl rfl`. -/
@@ -1100,7 +1125,11 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
       Arrives e ∧ e.payload = p ∨ ¬Below image (counters payloads) s p ∨ Books image e ∧ e.payload = p)
     (sends : ∀ c ∈ r.children, Arrives c → content y c.payload ≠ none)
     (untimed : ∀ c ∈ r.children, ¬Books image c)
-    (flies : ∀ c ∈ r.children, c.kind = .remoteArrival → c.payload ∈ (s.localState n).serviceQueue) :
+    (flies : ∀ c ∈ r.children, c.kind = .remoteArrival → c.payload ∈ (s.localState n).serviceQueue)
+    (mem : n ∈ image.nodes)
+    (resides : ((HostArm.SentOnce x → (∀ p, HostArm.SentHas x p → Below image (counters payloads) s p) →
+      HostArm.SentOnce y ∧ ∀ p, HostArm.SentHas y p → HostArm.SentHas x p ∨ p ∈ r.nextState.serviceQueue)) →
+      Resides image (reads SPRAY net fits payloads) x y s n e r) :
     Stores image (reads SPRAY net fits payloads) x y s n e r where
   grows := grows
   kept p t now := by
@@ -1120,5 +1149,9 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
   sends := sends
   carries c inside books := absurd books (untimed c inside)
   flies c inside kind := .inl (flies c inside kind)
+  resides := resides (logs_kept (r := r) (SPRAY := SPRAY) (net := net) (fits := fits) mem quiet.calm.ledger fun p t now => by
+    obtain ⟨e', stored, rfl⟩ := Option.map_eq_some_iff.mp now
+    obtain ⟨e, before, alike⟩ := old p e' stored
+    exact .inl (Option.map_eq_some_iff.mpr ⟨e, before, alike.facts.symm⟩))
 
 end DispatchProof.SwitchArm

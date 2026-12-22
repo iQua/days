@@ -1,4 +1,5 @@
 import Proof.Dispatch.SourceStore
+import Proof.Dispatch.Recording
 import Proof.PacketStore.Sequence
 
 /-! # A packet leaves its source, on the shipped code
@@ -394,7 +395,8 @@ theorem preloaded_stored {SPRAY : Bool} {x y : Rust} {node : image.NodeDescripto
     (run : scalar.host.TransitionState.host_preloaded_packet_arrival SPRAY x node parent packet
       before = ok (.Ok (), y, out)) :
     ∃ w z, scalar.host.TransitionState.preloaded_departure x node parent packet before =
-        ok (.Ok (), w, out) ∧ Injection SPRAY w z packet parent.key.time_ns ∧ Recorded z y := by
+        ok (.Ok (), w, out) ∧ Injection SPRAY w z packet parent.key.time_ns ∧ Recorded z y ∧
+        Completion.Wrote [.sourced packet] z y := by
   unfold scalar.host.TransitionState.host_preloaded_packet_arrival at run
   obtain ⟨⟨r, w, all⟩, leave, run⟩ := bound run
   cases r with
@@ -408,7 +410,7 @@ theorem preloaded_stored {SPRAY : Bool} {x y : Rust} {node : image.NodeDescripto
       ite_false] at run
     obtain ⟨⟨r1, z⟩, log, run⟩ := bound run
     cases same run
-    exact ⟨w, w, leave, rfl, recorded log⟩
+    exact ⟨w, w, leave, rfl, recorded log, Completion.sourced_wrote log⟩
   | true =>
     simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, ite_true, data] at run
     obtain ⟨⟨r0, v⟩, inject, run⟩ := bound run
@@ -418,7 +420,7 @@ theorem preloaded_stored {SPRAY : Bool} {x y : Rust} {node : image.NodeDescripto
     simp only [uncurry, bind_ok] at run
     obtain ⟨⟨r1, z⟩, log, run⟩ := bound run
     cases same run
-    exact ⟨w, v, leave, inject, recorded log⟩
+    exact ⟨w, v, leave, inject, recorded log, Completion.sourced_wrote log⟩
 
 /-- **The store part of a constant-rate source's packet**: after the host's part the packet
     gets its path, and the source's next packet, if there is one, enters the store with its
@@ -429,7 +431,7 @@ theorem constant_stored {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor
       before = ok (.Ok (), y, out)) :
     ∃ w v next, scalar.host.TransitionState.constant_departure x node parent packet position before =
         ok (.Ok next, w, out) ∧ Injection SPRAY w v packet parent.key.time_ns ∧ (v.packets = w.packets → Inv w.packets →
-        (∃ ps, Recorded { v with packets := ps } y) ∧ Inv y.packets ∧
+        (∃ ps, Recorded { v with packets := ps } y) ∧ Completion.Wrote [.sourced packet] v y ∧ Inv y.packets ∧
         match next with
         | none => entries y = entries w
         | some (d, time) => entries w d.id.val = none ∧
@@ -479,7 +481,7 @@ theorem constant_stored {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor
     cases same run
     refine ⟨w, v, none, leave, inject, fun packets inv => ?_⟩
     have still : y.packets = w.packets := kept.packets.trans packets
-    refine ⟨⟨v.packets, kept⟩, still ▸ inv, ?_⟩
+    refine ⟨⟨v.packets, kept⟩, Completion.sourced_wrote log, still ▸ inv, ?_⟩
     simp only [entries, still]
   | some p =>
     obtain ⟨d, time⟩ := p
@@ -492,7 +494,7 @@ theorem constant_stored {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor
       entered (still ▸ inv) enter
     have same' : entries z = entries w := by simp only [entries, still]
     rw [same'] at absent after
-    refine ⟨⟨ps, ?_⟩, inv', absent, after⟩
+    refine ⟨⟨ps, ?_⟩, (Completion.sourced_wrote log).frame rfl rfl, inv', absent, after⟩
     obtain ⟨a, b, c, e, rfl⟩ := kept
     exact ⟨a, b, c, e, rfl⟩
 

@@ -80,6 +80,17 @@ def issues (parent : event.Event) (timer : Option image.TcpTimerState)
   (timer.map fun t => ⟨parent.target, .RetransmissionTimeout, t.attempt, t.deadline_ns⟩).toList ++
     (ready.map fun p => ⟨parent.target, .TxReady, p, parent.key.time_ns⟩).toList
 
+/-- The wake is due at once. -/
+theorem issues_due {parent : event.Event} {timer : Option image.TcpTimerState} {ready : Option event.PayloadId} :
+    ∀ o ∈ issues parent timer ready, o.kind = .TxReady → o.time_ns = parent.key.time_ns := by
+  intro o inside is
+  unfold issues at inside
+  rcases List.mem_append.mp inside with inside | inside
+  · cases timer <;> simp at inside
+    subst inside; cases is
+  · cases ready <;> simp at inside
+    subst inside; rfl
+
 /-- **The rows of `tcp::issue`**, from its success alone. -/
 theorem issued_rows {parent : event.Event} {node : event.NodeId} {timer : Option image.TcpTimerState}
     {ready : Option event.PayloadId} {seq last : U64} {before out : Children}
@@ -173,14 +184,14 @@ theorem installs {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {pare
       q.contents.Perm (h.queue.contents ++ plan.packets.val.map (·.id)) ∧
       (plan.packets.val.map (·.id.val)).Nodup ∧
       (∀ p ∈ plan.packets.val, entries x p.id.val = none) ∧
-      DrawsAll x y (drawing SPRAY plan.packets.val) ∧
+      DrawsAll x y (drawing SPRAY plan.packets.val) ∧ Completion.Wrote (plan.packets.val.map .sourced) x y ∧
       scalar.tcp.wake fifo q h.in_service h.tx_ready_pending = ok (ready, pending) ∧
       Batch parent h.next_origin_seq before rows seq out ∧
       rows.map Recorded.wire = emits parent h.next_origin_seq.val (issues parent plan.timer ready) ∧
       ∀ row ∈ rows, row.event.target = parent.target ∧ row.marked = false ∧
         (row.event.kind = .TxReady ∨ row.event.kind = .RetransmissionTimeout) := by
   obtain ⟨w, leave, last⟩ := installed run
-  obtain ⟨q, sent, inv', order, distinct, absent, after, injects⟩ := left _ whole table hostAt inv leave
+  obtain ⟨q, sent, inv', order, distinct, absent, after, injects, books⟩ := left _ whole table hostAt inv leave
   obtain ⟨packets, states, sprayer, kept, set⟩ := sent
   obtain ⟨summary, observed, departures, mechanism, rfl⟩ := kept
   obtain ⟨h', ready, pending, seq, at', wake, send, states', rfl, set'⟩ :=
@@ -193,7 +204,7 @@ theorem installs {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {pare
   obtain rfl := Option.some.inj (at'.symm.trans hostAt')
   obtain ⟨rows, batch, wires, all⟩ := issued_rows owner send
   refine ⟨q, ready, pending, seq, rows, ⟨packets, states', sprayer, ⟨summary, observed, departures, mechanism, by simp only [retable_retable]⟩, ?_⟩,
-    inv', after, order, distinct, absent, (injects.after rfl rfl), wake, batch, wires, all⟩
+    inv', after, order, distinct, absent, (injects.after rfl rfl), books.frame rfl rfl, wake, batch, wires, all⟩
   rw [set', set, List.set_set]
 
 end DispatchProof.TcpSend

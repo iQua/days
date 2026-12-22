@@ -1,4 +1,6 @@
 import Proof.Dispatch.Lanes
+import Proof.Dispatch.Returned
+import Proof.Dispatch.Resting
 import Proof.Dispatch.RunStart
 import Proof.Dispatch.Segments
 import Proof.Dispatch.Senders
@@ -19,11 +21,15 @@ open HostArm (kindOf payloads)
 /-- **The checks of the validator that the first state needs**, for the paths `via` of the
     sprayed packets. The callers in `validate.rs` are reviewed and not extracted. -/
 structure Passed (im : Image) (via : Wiring.Choices) : Prop where
-  flows : (im.flows.val.map (·.id.val)).Nodup
-  packets : (im.initial_packets.val.map (·.id.val)).Nodup
-  nodes : ∀ (i : Nat) (d : image.NodeDescriptor), im.nodes.val[i]? = some d → d.id.val = i
-  links : ∀ j (h : j < im.links.val.length), (im.links.val[j]).id.val = j
-  targets : ∀ e ∈ im.initial_events.val, e.target.val < im.nodes.val.length
+  flowIds : validate.structure.flow_ids im.flows.deref = ok (.Ok ())
+  packetIds : validate.structure.packet_ids im.initial_packets.deref = ok (.Ok ())
+  nodeIds : validate.structure.node_ids im.nodes.deref = ok (.Ok ())
+  linkIds : validate.structure.link_ids im.links.deref = ok (.Ok ())
+  /-- `structure::initial_events` accepted the events. -/
+  scan : Nonempty (Scanned im.nodes.deref im.initial_events.deref)
+  routed : Routed im
+  homed : Homed im
+  carried : Carried im
   one : OneQueue im
   owners : validate.ownership.unique_payloads im.nodes.deref im.host_states.deref im.switch_states.deref
     im.initial_events.deref = ok (.Ok ())
@@ -51,13 +57,9 @@ structure Passed (im : Image) (via : Wiring.Choices) : Prop where
   issued : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val,
     HostArm.IdsIssued im.nodes.val.length s.next_payload_seq.val g
   marks : Marking im
-  /-- No TCP segment is empty. -/
-  full : ∀ q ∈ im.initial_packets.val, ∀ d, q.kind = .TcpData d → 1 ≤ q.size_bytes.val
   few : ∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30
   slots : validate.structure.state_slots im.nodes.deref im.host_states.len im.switch_states.len = ok (.Ok ())
   tokens : Tokens im
-  /-- A timer token has no bytes. -/
-  zero : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.size_bytes.val = 0
   named : ∀ e ∈ im.initial_events.val, e.kind ≠ .RetransmissionTimeout → ∃ q ∈ im.initial_packets.val, q.id = e.payload
   reserved : ∃ next : event.NodeId → U64,
     Nonempty (Reserved im.nodes.deref im.initial_events.deref im.initial_packets.deref next) ∧
@@ -67,6 +69,32 @@ variable {im : Image} {via : Wiring.Choices} {bits : SentBits} {c' : Caches}
   {net : SimulationImage (family (Role HostArm.Kept))}
   {fallback : (n : NodeDescriptor) → RoleState (family (Role HostArm.Kept)) n.kind}
   {mode : scalar.ObservationMode} {x : State} {SPRAY : Bool}
+
+/-! ## Facts from the returns -/
+
+theorem Passed.flows (p : Passed im via) : (im.flows.val.map (·.id.val)).Nodup := by
+  simpa [slice_val] using flow_ids_unique p.flowIds
+
+theorem Passed.packets (p : Passed im via) : (im.initial_packets.val.map (·.id.val)).Nodup := packet_ids_nodup p.packetIds
+
+theorem Passed.nodes (p : Passed im via) : ∀ (i : Nat) (d : image.NodeDescriptor), im.nodes.val[i]? = some d → d.id.val = i := by
+  intro i d at'
+  rw [← slice_val] at at'
+  obtain ⟨low, rfl⟩ := List.getElem?_eq_some_iff.mp at'
+  exact node_ids_dense p.nodeIds i low
+
+theorem Passed.links (p : Passed im via) : ∀ j (h : j < im.links.val.length), (im.links.val[j]).id.val = j := by
+  simpa only [slice_val] using link_ids_dense p.linkIds
+
+theorem Passed.targets (p : Passed im via) : ∀ e ∈ im.initial_events.val, e.target.val < im.nodes.val.length :=
+  scanned_targets p.scan p.nodeIds
+
+/-- No TCP segment is empty. -/
+theorem Passed.full (p : Passed im via) : ∀ q ∈ im.initial_packets.val, ∀ d, q.kind = .TcpData d → 1 ≤ q.size_bytes.val := p.carried.full
+
+/-- A timer token has no bytes. -/
+theorem Passed.zero (p : Passed im via) :
+    ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.size_bytes.val = 0 := p.carried.zero
 
 theorem Passed.claimed (p : Passed im via) :
     ((Owners.allHeld im.nodes.val im.host_states.val im.switch_states.val).map Prod.fst).Nodup ∧
@@ -102,7 +130,7 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
   obtain ⟨claims, outside⟩ := p.claimed
   have distinct := (Wiring.wired tabled decoded).distinct
   have positions := p.positions h distinct
-  obtain ⟨_, _, segment, siblings, s0, s1, places, _⟩ := p.places
+  obtain ⟨_, _, segment, siblings, s0, s1, places, siblings'⟩ := p.places
   have single : Placed.Single siblings s1 im.initial_events.val := by simpa only [slice_val] using Placed.positions places
   have named : ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer → ∃ q ∈ im.initial_packets.val, q.id.val = e.payload.val :=
     fun e me kind => (p.claims.packet e me kind).imp fun _ found => ⟨found.1, congrArg UScalar.val found.2.1⟩
@@ -119,6 +147,8 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
     (fun e me comes => start.live positions me (comes.elim .inl .inr)) (start.carries h p.claims)
     (fun b mem => ⟨p.lanes.begins h tabled decoded b mem, h.paces p.claims b mem⟩) (fun m declared p' some' => ?_) (fun e me => (residual.marks.1 e me).1)
     (fun b mem is => ?_) (fun p' has => ?_)
+    (start.residing h owned p.one positions claims outside single siblings' p.packets fun e me =>
+      ⟨_, List.getElem_mem (p.targets e me), p.nodes _ _ (List.getElem?_eq_getElem (p.targets e me))⟩)
   · rw [h.events]
     exact List.map_congr_left fun e me => by simp [project, bit e me]
   · intro p' held
@@ -188,10 +218,11 @@ theorem Passed.run (p : Passed im via) (start : Starts im mode x) (choices : Dec
   have owned := DispatchProof.Projects.owned h.toProjects p.exact.1 p.exact.2
   obtain ⟨next, ⟨checked⟩, counts⟩ := p.reserved
   have reserved := runImage_reserved h owned p.one (p.positions h (Wiring.wired tabled decoded).distinct) p.ids p.tokens
-    p.named checked counts
+    p.named (fun e me s ms => (start.listed e me s ms).imp fun _ h => ⟨h.1, h.2.1⟩) checked counts
   have static := h.static nodes valid t p.one owned p.marks p.owners reserved
   refine ⟨static, p.stage start choices h owned static.1.1 static.1.2.2.2.1
-    (fun _ mem => runImage_named h owned p.one (p.positions h (Wiring.wired tabled decoded).distinct) p.tokens p.named mem) reserved tabled decoded reuse calls
+    (fun _ mem => runImage_named h owned p.one (p.positions h (Wiring.wired tabled decoded).distinct) p.tokens p.named
+      (fun e me s ms => (start.listed e me s ms).imp fun _ h => ⟨h.1, h.2.1⟩) mem) reserved tabled decoded reuse calls
     memory init rep rfl (fun e me => ?_) marks⟩
   rw [marks]
   exact start.bits me

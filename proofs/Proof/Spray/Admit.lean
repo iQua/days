@@ -294,7 +294,9 @@ theorem validate_flow_spray_state_refuses_gbn
     (config : spray.SprayConfig) (fabric : spray.SprayFabric)
     (sf : spray.SprayFlowState) (route_is_empty : Bool) (min_pending_time_ns : Option U64) :
     validate.spray.validate_flow_spray_state config fabric sf route_is_empty true min_pending_time_ns =
-      ok false := rfl
+      ok false := by
+  unfold validate.spray.validate_flow_spray_state
+  simp only [↓reduceIte]
 
 /-- Soundness of `validate::spray::validate_flow_spray_state`: accepted flows satisfy the
 transport boundary, host leaf bounds, non-zero candidate path count, and mode-matched
