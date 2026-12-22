@@ -920,16 +920,20 @@ handler bodies remains open.
    takes what each arm proves (`Proves`) and gives the `Execution` of the
    shipped driver and `Lawful` for all arms together. All arms use one
    invariant, one timer buffer and one `choice`. [Open.lean](Open.lean) puts in
-   `host_tx_ready`, `host_tx_complete`, `switch_tx_complete` and
-   `host_packet_arrival` (`bodies`). The last one holds for runs without HPCC
-   and spraying. `Open` has a field for each of the other five arms, and the
-   premises that the four arms still have. What remains besides them:
+   `host_tx_ready`, `host_tx_complete`, `switch_tx_complete`,
+   `host_packet_arrival`, `host_retransmission_timeout` and
+   `host_remote_arrival` (`bodies`). The last three hold for the runs of
+   `First`. `Open` has a field for each of the other three arms, and the
+   premises that the six arms still have. `Remote`
+   ([RemoteOpen.lean](RemoteOpen.lean)) has those of the remote arrival at a
+   host. There `kinds` is the step of the packet kinds without a case, and
+   `left` is their case. What remains besides them:
    - *The driver:* `Enters` and `Takes`, and for each arm the shipped
      function that it calls (`Routes`). They hold by definition once
      `dispatch_selected` is extracted.
    - *The image:* `StaticImageWellFormed`, `DescriptorOracleWellFormed`,
      `Wired`, that no packet visits an LP twice, and `Accepted`: the
-     lengths of the tables, and that two hosts do not send the same flow.
+     lengths of the tables, and that a flow has one sender.
    - *Arriving packets:* `Arriving` says that a pending arrival at a source
      is data at the first LP of its course, that data of one flow start at
      one LP, and that a new packet has a size that `fits`.

@@ -82,6 +82,7 @@ imports = [
   "Proof.Dispatch.TcpAckArrival",
   "Proof.Dispatch.Open",
   "Proof.Dispatch.TimeoutOpen",
+  "Proof.Dispatch.RemoteOpen",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -606,6 +607,7 @@ results = [
   "DispatchProof.HostArm.host_timeouts",
   "DispatchProof.HostArm.host_timeouts_lawful",
   "DispatchProof.Assembly.retransmission",
+  "DispatchProof.Assembly.remote_arrival",
   "DispatchProof.HostArm.armed_others",
   "DispatchProof.HostArm.armed_lookup",
   "DispatchProof.HostArm.none_released",
