@@ -23,10 +23,14 @@ def controlOf : RoceControlKey → Control
   | .LineRate p => .lineRate p.val
   | .Hpcc h => .hpcc (hpccOf h)
 
+def recoveryOf : RoceRecoveryKey → Recovery
+  | .GoBackN => .goBackN
+  | .Selective reorder retry => .selective reorder.val retry.val
+
 def roceOf (r : RoceTrafficKey) : Roce :=
   ⟨controlOf r.control, r.retransmit_timeout_ns.val, r.ack_every_packets.val,
     r.nack_interval_ns.val, r.duplicate_ack, r.ack_size_bytes.val, r.window_bytes.val,
-    r.variable_window⟩
+    r.variable_window, recoveryOf r.recovery⟩
 
 def terminationOf : RustEndpoints.scenario.compile.Termination → FatTreeSpec.Termination
   | .Bytes b => .bytes b.val

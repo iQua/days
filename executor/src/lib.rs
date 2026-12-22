@@ -67,6 +67,7 @@ pub mod phase_marks;
 mod planner_capacity;
 pub mod recursive;
 mod roce;
+pub mod roce_selective;
 pub mod safe_horizon;
 pub mod scalar;
 mod seeded_matrix;
@@ -178,6 +179,7 @@ pub use mechanism_trace::{
     WfqReplayState, WfqTransitionKind, WfqTransitionRecord, WrrTransitionRecord,
     collective_transitions_csv, dcqcn_cnp_arrivals_csv, dcqcn_transitions_csv, drr_transitions_csv,
     fifo_transitions_csv, pfc_transitions_csv, rate_transitions_csv, roce_receiver_transitions_csv,
+    roce_selective_receiver_transitions_csv, roce_selective_sender_transitions_csv,
     roce_sender_transitions_csv, sp_transitions_csv, wfq_transitions_csv, wrr_transitions_csv,
 };
 #[cfg(any(
@@ -217,6 +219,13 @@ pub use model::{
 pub use roce::{
     RoceEmission, RocePacerState, RoceReceiverAction, RoceReceiverRecord, RoceReceiverView,
     RoceSenderKind, RoceSenderRecord, RoceSenderView, RoceTransitionRecord,
+};
+pub use roce_selective::{
+    HostSelectiveRoceState, MAX_REORDER_PACKETS, MIN_SELECTIVE_ACK_SIZE_BYTES,
+    RoceSelectiveAckHeader, RoceSelectiveReceiverAction, RoceSelectiveReceiverRecord,
+    RoceSelectiveReceiverState, RoceSelectiveReceiverView, RoceSelectiveSenderKind,
+    RoceSelectiveSenderRecord, RoceSelectiveSenderState, RoceSelectiveSenderView,
+    RoceSelectiveTransitionRecord,
 };
 pub use safe_horizon::{
     LpRoundWork, RoundMetrics, ScalarRoundRun, run_scalar_rounds,

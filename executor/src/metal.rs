@@ -102,12 +102,13 @@ const DEFAULT_ROUNDS_PER_COMMAND_BUFFER: usize = MAX_ENCODED_PAIRS_PER_COMMAND_B
 const MAX_COMMAND_BUFFERS: usize = 64;
 
 static METAL_DEVICE_EXECUTION: Mutex<()> = Mutex::new(());
-// Index by `(credit, hpcc)` so ordinary runs never compile credit or HPCC libraries.
-const fn pipeline_cache_index(credit: bool, hpcc: bool) -> usize {
-    (credit as usize) | ((hpcc as usize) << 1)
+// Index by `(credit, selective, hpcc)`, so an ordinary run never compiles the credit, selective or
+// HPCC libraries. Validation refuses an image with both selective recovery and HPCC.
+const fn pipeline_cache_index(credit: bool, selective: bool, hpcc: bool) -> usize {
+    (credit as usize) | ((selective as usize) << 1) | ((hpcc as usize) << 2)
 }
-type PipelineCache = [Mutex<Option<Arc<DirectMetal>>>; 4];
-static METAL_DIRECT: PipelineCache = [const { Mutex::new(None) }; 4];
+type PipelineCache = [Mutex<Option<Arc<DirectMetal>>>; 8];
+static METAL_DIRECT: PipelineCache = [const { Mutex::new(None) }; 8];
 
 #[cfg(feature = "metal-test-hooks")]
 std::thread_local! {
@@ -970,9 +971,11 @@ pub fn run_metal_with_observations<'image>(
     observation_mode: ObservationMode,
 ) -> Result<MetalRun, MetalError> {
     let run_image = image.into();
-    let credit = crate::device_credit::credit_region_words(run_image.image()) != 0;
-    let hpcc = crate::device_hpcc::image_has_hpcc(run_image.image());
-    MetalExecutor::cached(credit, hpcc)?.run_with_observations(
+    let img = run_image.image();
+    let credit = crate::device_pfc::image_has_credit(img);
+    let selective = img.has_selective_roce();
+    let hpcc = crate::device_hpcc::image_has_hpcc(img);
+    MetalExecutor::cached(credit, selective, hpcc)?.run_with_observations(
         run_image,
         exclusive_horizon_ns,
         config,
@@ -1002,19 +1005,21 @@ impl MetalExecutor {
     /// Only the first successful call pays for initialization.
     /// Cache hits report zero initialization times.
     pub fn new() -> Result<Self, MetalError> {
-        Self::cached(false, false)
+        Self::cached(false, false, false)
     }
 
-    /// Selects the cached library matching `image`'s link-control and HPCC features so CLI runs
-    /// do not compile unused Metal libraries up front.
+    /// Selects the cached library matching `image`'s link-control, recovery and HPCC features so
+    /// CLI runs do not compile unused Metal libraries up front.
     pub fn for_image(image: &SimulationImage) -> Result<Self, MetalError> {
-        let credit = crate::device_credit::credit_region_words(image) != 0;
-        let hpcc = crate::device_hpcc::image_has_hpcc(image);
-        Self::cached(credit, hpcc)
+        Self::cached(
+            crate::device_pfc::image_has_credit(image),
+            image.has_selective_roce(),
+            crate::device_hpcc::image_has_hpcc(image),
+        )
     }
 
-    fn cached(credit: bool, hpcc: bool) -> Result<Self, MetalError> {
-        let mut cached = METAL_DIRECT[pipeline_cache_index(credit, hpcc)]
+    fn cached(credit: bool, selective: bool, hpcc: bool) -> Result<Self, MetalError> {
+        let mut cached = METAL_DIRECT[pipeline_cache_index(credit, selective, hpcc)]
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(direct) = cached.as_ref() {
@@ -1029,6 +1034,7 @@ impl MetalExecutor {
         }
         let direct = Arc::new(DirectMetal::new(
             credit,
+            selective,
             hpcc,
             #[cfg(feature = "viz")]
             false,
@@ -1343,9 +1349,10 @@ impl MetalExecutor {
                 let (buffers, active) = {
                     let tag = plan.params[PARAM_PFC_OFFSET];
                     let credit = crate::device_credit::credit_region_offset(tag).is_some();
+                    let selective = image.has_selective_roce();
                     let hpcc = plan.hpcc_offset.is_some();
-                    let active = if credit || hpcc {
-                        Self::cached(credit, hpcc)?.direct
+                    let active = if credit || selective || hpcc {
+                        Self::cached(credit, selective, hpcc)?.direct
                     } else {
                         Arc::clone(&self.direct)
                     };
@@ -1616,6 +1623,7 @@ pub fn mechanism_plane_words_metal_for_testing(
         },
         roce_receiver_rows: receiver_markers(|marker| {
             marker == crate::device_mechanism::ROCE_RECEIVER_MARKER
+                || marker == crate::device_mechanism::ROCE_SELECTIVE_RECEIVER_MARKER
         }),
         pfc_class_words: pfc_offset.map_or_else(Vec::new, |offset| {
             let start = offset + image.nodes.len();
@@ -2953,6 +2961,8 @@ fn add_flow_route_capacities(
         PacketKind::RoceData(_) | PacketKind::HpccData(_) => (flow.route.as_slice(), flow.target),
         PacketKind::RoceAck(_)
         | PacketKind::RoceNack(_)
+        | PacketKind::RoceSelectiveAck(_)
+        | PacketKind::RoceSelectiveNack(_)
         | PacketKind::HpccAck(_)
         | PacketKind::HpccNack(_) => (flow.reverse_route.as_slice(), flow.source),
         PacketKind::RocePacingTimer | PacketKind::HpccPacingTimer => {
@@ -3772,7 +3782,7 @@ fn prepare_tcp_state(
     for receiver in image
         .host_states
         .iter()
-        .flat_map(|host| &host.dcqcn_receivers)
+        .flat_map(|host| host.dcqcn_receivers_slice())
     {
         let base = receiver_offset + receiver.flow.0 as usize * TCP_RECEIVER_WORDS;
         crate::device_mechanism::encode_dcqcn_receiver(
@@ -3918,11 +3928,17 @@ fn encode_packet_metadata(kind: PacketKind, words: &mut [u64]) {
         }
         PacketKind::RoceAck(header)
         | PacketKind::RoceNack(header)
+        | PacketKind::RoceSelectiveNack(header)
         | PacketKind::HpccAck(header)
         | PacketKind::HpccNack(header) => {
             words[0] = header.acknowledgment;
             words[1] = header.echoed_sent_time_ns;
             words[2] = crate::device_mechanism::roce_ack_size_echo_word(header);
+        }
+        PacketKind::RoceSelectiveAck(header) => {
+            words[0] = header.acknowledgment;
+            words[1] = header.sack_bitmap;
+            words[2] = crate::device_mechanism::roce_selective_ack_meta2(header);
         }
     }
 }
@@ -4782,6 +4798,16 @@ impl MetalBuffers {
                     node: None,
                 })?,
         };
+        // Decode RoCE receivers and selective state before restoring generators and rebuilding
+        // the parked sets so selective senders see their restored state and off-grid anchors.
+        if let Some(region) = &roce_region {
+            crate::device_mechanism::decode_roce_receivers(region, &mut host_states).map_err(
+                |_| MetalError::DeviceExecution {
+                    code: 96,
+                    node: None,
+                },
+            )?;
+        }
         let mut resident = BTreeMap::new();
         let mut ready = crate::scalar::TcpReadyTokens::default();
         for &packet in &self.orphan_packets {
@@ -4882,6 +4908,12 @@ impl MetalBuffers {
                                 })?;
                             }
                             crate::device_mechanism::GENERATOR_KIND_ROCE => {
+                                let is_selective =
+                                    state.roce_selective.as_deref().is_some_and(|sel| {
+                                        sel.senders
+                                            .binary_search_by_key(&generator.flow, |s| s.flow)
+                                            .is_ok()
+                                    });
                                 let FlowGeneratorKind::Roce(roce) = &mut generator.kind else {
                                     return Err(MetalError::DeviceExecution {
                                         code: 96,
@@ -4892,10 +4924,11 @@ impl MetalBuffers {
                                 crate::device_mechanism::decode_roce_generator(
                                     &generators[offset..offset + GENERATOR_WORDS],
                                     roce,
-                                    released
-                                        .get(generator.flow.0 as usize)
-                                        .copied()
-                                        .unwrap_or(false),
+                                    is_selective
+                                        || released
+                                            .get(generator.flow.0 as usize)
+                                            .copied()
+                                            .unwrap_or(false),
                                 )
                                 .map_err(|_| {
                                     MetalError::DeviceExecution {
@@ -4957,7 +4990,7 @@ impl MetalBuffers {
                             })
                             .collect();
                     }
-                    for receiver in &mut state.dcqcn_receivers {
+                    for receiver in state.dcqcn_receivers_slice_mut() {
                         let base = receiver.flow.0 as usize * TCP_RECEIVER_WORDS;
                         crate::device_mechanism::decode_dcqcn_receiver(
                             &receiver_state[base..base + TCP_RECEIVER_WORDS],
@@ -5028,14 +5061,6 @@ impl MetalBuffers {
                     state.departed_packets = node_state[base + 9];
                 }
             }
-        }
-        if let Some(region) = &roce_region {
-            crate::device_mechanism::decode_roce_receivers(region, &mut host_states).map_err(
-                |_| MetalError::DeviceExecution {
-                    code: 96,
-                    node: None,
-                },
-            )?;
         }
         if let Some((offset, region)) = &hpcc_region {
             crate::device_hpcc::decode_hpcc_region(
@@ -5574,25 +5599,37 @@ fn decode_packet_kind(value: u64, metadata: &[u64]) -> Result<PacketKind, MetalE
                 credits: metadata[1],
             }))
         }
-        13 => crate::device_hpcc::hpcc_data_header_of_words(metadata)
-            .map(PacketKind::HpccData)
+        13 => crate::device_mechanism::roce_selective_ack_header_of_words(metadata)
+            .map(PacketKind::RoceSelectiveAck)
             .ok_or(MetalError::DeviceExecution {
                 code: 93,
                 node: None,
             }),
         14 => crate::device_mechanism::roce_ack_header_of_words(metadata)
+            .map(PacketKind::RoceSelectiveNack)
+            .ok_or(MetalError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        15 => crate::device_hpcc::hpcc_data_header_of_words(metadata)
+            .map(PacketKind::HpccData)
+            .ok_or(MetalError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        16 => crate::device_mechanism::roce_ack_header_of_words(metadata)
             .map(PacketKind::HpccAck)
             .ok_or(MetalError::DeviceExecution {
                 code: 93,
                 node: None,
             }),
-        15 => crate::device_mechanism::roce_ack_header_of_words(metadata)
+        17 => crate::device_mechanism::roce_ack_header_of_words(metadata)
             .map(PacketKind::HpccNack)
             .ok_or(MetalError::DeviceExecution {
                 code: 93,
                 node: None,
             }),
-        16 if metadata == [0, 0, 0] => Ok(PacketKind::HpccPacingTimer),
+        18 if metadata == [0, 0, 0] => Ok(PacketKind::HpccPacingTimer),
         _ => Err(MetalError::DeviceExecution {
             code: 93,
             node: None,
@@ -5742,6 +5779,7 @@ impl DirectMetal {
 
     fn new(
         credit: bool,
+        selective: bool,
         hpcc: bool,
         #[cfg(feature = "viz")] observed: bool,
     ) -> Result<Self, MetalError> {
@@ -5756,9 +5794,9 @@ impl DirectMetal {
             .ok_or_else(|| MetalError::Unavailable("command queue creation failed".into()))?;
         let pipeline_started = Instant::now();
         #[cfg(feature = "viz")]
-        let library = viz::compile(&device, observed, credit, hpcc)?;
+        let library = viz::compile(&device, observed, credit, selective, hpcc)?;
         #[cfg(not(feature = "viz"))]
-        let library = compile_library(&device, false, credit, hpcc)?;
+        let library = compile_library(&device, false, credit, selective, hpcc)?;
         let (hpcc_plain_arms, hpcc_mech_arms) = if hpcc {
             let (plain, mech) = std::thread::scope(|scope| {
                 let p = scope.spawn(|| compile_hpcc_arm_functions(&library, false));
@@ -5974,8 +6012,13 @@ impl DirectMetal {
             let active = match high_water_pipeline {
                 Some(pipeline) => pipeline,
                 None => {
-                    let library =
-                        compile_library(&self.device, true, false, buffers.hpcc_offset.is_some())?;
+                    let library = compile_library(
+                        &self.device,
+                        true,
+                        false,
+                        false,
+                        buffers.hpcc_offset.is_some(),
+                    )?;
                     high_water_pipeline.insert(create_pipeline(
                         &self.device,
                         &library,
@@ -6278,6 +6321,7 @@ fn compile_library(
     device: &ProtocolObject<dyn MTLDevice>,
     channel_high_water: bool,
     credit: bool,
+    selective: bool,
     hpcc: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, MetalError> {
     #[cfg(feature = "metal-test-hooks")]
@@ -6296,6 +6340,9 @@ fn compile_library(
     }
     if credit {
         prefix.push_str("#define DAYS_CREDIT 1\n");
+    }
+    if selective {
+        prefix.push_str("#define DAYS_SELECTIVE 1\n");
     }
     if hpcc {
         prefix.push_str("#define DAYS_HPCC 1\n");

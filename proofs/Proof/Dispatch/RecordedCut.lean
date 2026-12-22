@@ -14,12 +14,25 @@ namespace DispatchProof.Tcp
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec QueueRecord
 open QueueRecord.Witness (Model model_ops)
 
-def startLog : Model :=
-  ⟨true, ⟨0#u128, 0#u128, 0#u128, 0#u128, 0#u128, 0#u128, 0#u128, 0#u128,
-    0#u128, 0#u128, 0#u128, 0#u128⟩, fun _ => none, fun _ => none, [], [], [], ()⟩
+def startLog : Model where
+  full := true
+  totals :=
+    { sourced_packets := 0#u128, sourced_bytes := 0#u128,
+      departed_packets := 0#u128, departed_bytes := 0#u128,
+      admitted_packets := 0#u128, admitted_bytes := 0#u128,
+      received_packets := 0#u128, received_bytes := 0#u128,
+      dropped_packets := 0#u128, dropped_bytes := 0#u128,
+      feedback_packets := 0#u128, feedback_bytes := 0#u128 }
+  residents := fun _ => none
+  retained := fun _ => none
+  arrivals := []
+  departures := []
+  scheduled := []
+  rest := ()
 
 def data (header : image.TcpDataHeader) : image.PacketDescriptor :=
-  ⟨0#u64, 0#u64, 1460#u64, false, .TcpData header⟩
+  { id := 0#u64, flow := 0#u64, size_bytes := 1460#u64,
+    ecn_marked := false, kind := .TcpData header }
 
 theorem recorded_cut (header : image.TcpDataHeader)
     (classify : Trace.Classify) (classOf : classify (.TcpData header) = .data) :

@@ -9,14 +9,16 @@
 // `executor/build.rs` compiles the shared kernels and one round kernel per DAYS_ROUND_MODULE.
 // Module 0 runs `days_round`. Modules 1 (mechanisms), 2 (partitioned) and 3 (credit) run
 // `days_round_mechanisms`. Module 2 adds partition kernels and a thirtieth buffer argument.
-// Module 3 substitutes credit returns for PFC. Validation excludes mixed images.
+// Module 3 substitutes credit returns for PFC. Modules 4 and 5 add selective recovery, and
+// modules 6 and 7 add HPCC, each without and with credit. Validation excludes mixed images.
 // Strip credit code before nvcc sees it. Even dead branches in dispatch_event
 // can change the generated plain and mechanisms kernels.
-#if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 5
-#error "DAYS_ROUND_MODULE must be 0 (plain), 1 (mechanisms), 2 (partitioned), 3 (credit), 4 (hpcc) or 5 (hpcc+credit)"
+#if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 7
+#error "DAYS_ROUND_MODULE must be 0 (plain), 1 (mechanisms), 2 (partitioned), 3 (credit), 4 (selective), 5 (selective credit), 6 (hpcc) or 7 (hpcc credit)"
 #endif
-#define DAYS_CREDIT (DAYS_ROUND_MODULE == 3 || DAYS_ROUND_MODULE == 5)
-#define DAYS_HPCC (DAYS_ROUND_MODULE == 4 || DAYS_ROUND_MODULE == 5)
+#define DAYS_CREDIT (DAYS_ROUND_MODULE == 3 || DAYS_ROUND_MODULE == 5 || DAYS_ROUND_MODULE == 7)
+#define DAYS_SELECTIVE (DAYS_ROUND_MODULE == 4 || DAYS_ROUND_MODULE == 5)
+#define DAYS_HPCC (DAYS_ROUND_MODULE == 6 || DAYS_ROUND_MODULE == 7)
 
 using uint = uint32_t;
 using ulong = uint64_t;
@@ -219,10 +221,10 @@ constexpr uint P_HPCC_OFFSET = 36;
 constexpr uint P_HPCC_OFFSET = 34;
 #endif
 constexpr ulong GENERATOR_KIND_HPCC = 5;
-constexpr ulong HPCC_DATA_PACKET = 13;
-constexpr ulong HPCC_ACK_PACKET = 14;
-constexpr ulong HPCC_NACK_PACKET = 15;
-constexpr ulong HPCC_PACING_TIMER_PACKET = 16;
+constexpr ulong HPCC_DATA_PACKET = 15;
+constexpr ulong HPCC_ACK_PACKET = 16;
+constexpr ulong HPCC_NACK_PACKET = 17;
+constexpr ulong HPCC_PACING_TIMER_PACKET = 18;
 constexpr uint G_HPCC_BASE_RTT = 20;
 constexpr uint G_HPCC_AI_BYTES = 21;
 constexpr uint G_HPCC_MIN_RATE = 22;
@@ -392,6 +394,10 @@ constexpr ulong ROCE_PACING_TIMER_PACKET = 10;
 // A same-server stage notification (delay-only NVLink) uses the sender's timer token, then
 // an out-of-band frame on its host pair's lane carrying the whole chunk.
 constexpr ulong STAGE_NOTIFY_PACKET = 11;
+#if DAYS_SELECTIVE
+constexpr ulong ROCE_SELECTIVE_ACK_PACKET = 13;
+constexpr ulong ROCE_SELECTIVE_NACK_PACKET = 14;
+#endif
 constexpr ulong SCHED_FIFO = 0;
 constexpr ulong SCHED_SP = 1;
 constexpr ulong SCHED_DRR = 3;
@@ -526,6 +532,35 @@ constexpr ulong ROCE_ACTION_DUPLICATE_ACK = 1;
 constexpr ulong ROCE_ACTION_NACK = 2;
 constexpr ulong ROCE_ACTION_NACK_SUPPRESSED = 3;
 constexpr ulong ROCE_ACTION_NONE = 4;
+#if DAYS_SELECTIVE
+constexpr ulong ROCE_SELECTIVE_RECEIVER_MARKER = 6;
+constexpr uint SRX_TOTAL = 0;
+constexpr uint SRX_MTU = 1;
+constexpr uint SRX_ACK_SIZE = 2;
+constexpr uint SRX_REORDER = 3;
+constexpr uint SRX_WORDS = 4;
+// Matches RR_EXPECTED (5) so stage_after_event reads selective frontiers directly.
+constexpr uint SRX_EXPECTED_PSN = 5;
+constexpr uint SRX_EXPECTED_ORD = 6;
+constexpr uint SRX_HIGH_ORD = 7;
+constexpr uint SRX_BITMAP = 8;
+
+constexpr uint STX_REORDER = 0;
+constexpr uint STX_RETRY_LIMIT = 1;
+constexpr uint STX_WORDS = 2;
+constexpr uint STX_UNA_ORD = 3;
+constexpr uint STX_HIGH_ORD = 4;
+constexpr uint STX_REPAIR_COUNT = 5;
+constexpr uint STX_REPAIR_CURSOR = 6;
+constexpr uint STX_TIMER_GEN = 7;
+constexpr uint STX_ACTIVE_GEN = 8;
+constexpr uint STX_RETRY_COUNT = 9;
+constexpr uint STX_FLAGS = 10;
+constexpr uint STX_FIRST_SEND_NS = 11;
+constexpr uint STX_ACKED = 12;
+constexpr ulong STX_FLAG_EXHAUSTED = 1;
+constexpr ulong STX_FLAG_FIRST_SEND = 2;
+#endif
 
 constexpr uint CTL_KIND = 0;
 constexpr uint CTL_MSS = 1;
@@ -1715,11 +1750,16 @@ __device__ __forceinline__ bool queue_push(
 // and DCQCN CNPs use the feedback class.
 __device__ __forceinline__ bool roce_control_kind(ulong kind_word) {
     ulong kind = kind_word & PK_KIND_MASK;
+#if DAYS_SELECTIVE
+    return kind == DCQCN_CNP_PACKET || kind == ROCE_ACK_PACKET || kind == ROCE_NACK_PACKET ||
+        kind == ROCE_SELECTIVE_ACK_PACKET || kind == ROCE_SELECTIVE_NACK_PACKET;
+#else
 #if DAYS_HPCC
     return kind == DCQCN_CNP_PACKET || kind == ROCE_ACK_PACKET || kind == ROCE_NACK_PACKET ||
         kind == HPCC_ACK_PACKET || kind == HPCC_NACK_PACKET;
 #else
     return kind == DCQCN_CNP_PACKET || kind == ROCE_ACK_PACKET || kind == ROCE_NACK_PACKET;
+#endif
 #endif
 }
 
@@ -2849,6 +2889,12 @@ __device__ __forceinline__ ulong pfc_packet_priority(
 ) {
     ulong word = scheduler_state[params[P_PFC_OFFSET] + params[P_NODE_COUNT] + packet[PK_FLOW]];
     ulong kind = packet[PK_KIND] & PK_KIND_MASK;
+#if DAYS_SELECTIVE
+    if (kind == DCQCN_CNP_PACKET || kind == ROCE_ACK_PACKET || kind == ROCE_NACK_PACKET ||
+        kind == ROCE_SELECTIVE_ACK_PACKET || kind == ROCE_SELECTIVE_NACK_PACKET) {
+        word ^= word >> 8;
+    }
+#else
 #if DAYS_HPCC
     if (kind == DCQCN_CNP_PACKET || kind == ROCE_ACK_PACKET || kind == ROCE_NACK_PACKET ||
         kind == HPCC_ACK_PACKET || kind == HPCC_NACK_PACKET) {
@@ -2858,6 +2904,7 @@ __device__ __forceinline__ ulong pfc_packet_priority(
     if (kind == DCQCN_CNP_PACKET || kind == ROCE_ACK_PACKET || kind == ROCE_NACK_PACKET) {
         word ^= word >> 8;
     }
+#endif
 #endif
     return word & 0xfful;
 }
@@ -5585,6 +5632,383 @@ __device__ __forceinline__ bool roce_emit_timers(
         tcp_state);
 }
 
+#if DAYS_SELECTIVE
+// Selective-recovery RoCE helpers and transitions (R25, UE 1.0.2 RUD).
+__device__ __forceinline__ ulong sel_total_packets(ulong mtu, ulong total) {
+    return (total - 1ull) / mtu + 1ull;
+}
+
+__device__ __forceinline__ ulong sel_size_of_ord(ulong mtu, ulong total, ulong ord) {
+    ulong rem = total - ord * mtu;
+    return mtu < rem ? mtu : rem;
+}
+
+__device__ __forceinline__ ulong sel_frontier_bytes(ulong mtu, ulong total, ulong ord) {
+    ulong total_pkts = sel_total_packets(mtu, total);
+    return ord >= total_pkts ? total : ord * mtu;
+}
+
+__device__ __forceinline__ ulong sel_ord_of_frontier(ulong mtu, ulong total, ulong psn) {
+    return psn == total ? sel_total_packets(mtu, total) : psn / mtu;
+}
+
+__device__ __forceinline__ ulong sel_sack_anchor(ulong cack_ord, ulong trigger_ord) {
+    ulong floor_ord = trigger_ord > 63ull ? trigger_ord - 63ull : 0ull;
+    return cack_ord > floor_ord ? cack_ord : floor_ord;
+}
+
+__device__ __forceinline__ ulong sel_ctz64(ulong x) {
+    return x == 0ull ? 64ull : (ulong)(__ffsll((long long)x) - 1);
+}
+
+__device__ __forceinline__ ulong sel_cto64(ulong x) {
+    return sel_ctz64(~x);
+}
+
+__device__ __forceinline__ ulong sel_popcount64(ulong x) {
+    return (ulong)__popcll((unsigned long long)x);
+}
+
+__device__ __forceinline__ bool sel_ring_test(const ulong *words, ulong count, ulong ord) {
+    ulong w = (ord >> 6) % count;
+    ulong b = ord & 63ull;
+    return ((words[w] >> b) & 1ull) != 0ull;
+}
+
+__device__ __forceinline__ void sel_ring_set(ulong *words, ulong count, ulong ord) {
+    ulong w = (ord >> 6) % count;
+    ulong b = ord & 63ull;
+    words[w] |= (1ull << b);
+}
+
+__device__ __forceinline__ bool sel_ring_clear(ulong *words, ulong count, ulong ord) {
+    ulong w = (ord >> 6) % count;
+    ulong b = ord & 63ull;
+    ulong mask = 1ull << b;
+    bool was_set = (words[w] & mask) != 0ull;
+    words[w] &= ~mask;
+    return was_set;
+}
+
+__device__ __noinline__ ulong sel_ring_clear_range(
+    ulong *words, ulong count, ulong from_ord, ulong to_ord
+) {
+    if (to_ord <= from_ord || count == 0ull) {
+        return 0ull;
+    }
+    ulong ring_bits = count * 64ull;
+    ulong span = to_ord - from_ord;
+    if (span >= ring_bits) {
+        ulong cleared = 0ull;
+        for (ulong i = 0ull; i < count; ++i) {
+            cleared += sel_popcount64(words[i]);
+            words[i] = 0ull;
+        }
+        return cleared;
+    }
+    ulong cleared = 0ull;
+    ulong cur = from_ord;
+    while (cur < to_ord) {
+        ulong bit = cur & 63ull;
+        ulong rem = to_ord - cur;
+        ulong in_word = 64ull - bit;
+        ulong take = in_word < rem ? in_word : rem;
+        ulong mask = take == 64ull ? ~0ull : (((1ull << take) - 1ull) << bit);
+        ulong w = (cur >> 6) % count;
+        cleared += sel_popcount64(words[w] & mask);
+        words[w] &= ~mask;
+        cur += take;
+    }
+    return cleared;
+}
+
+__device__ __noinline__ ulong sel_ring_close_prefix(
+    ulong *words, ulong count, ulong base_ord, ulong limit_ord
+) {
+    if (count == 0ull) {
+        return base_ord;
+    }
+    ulong cur = base_ord;
+    while (cur < limit_ord) {
+        ulong bit = cur & 63ull;
+        ulong w = (cur >> 6) % count;
+        ulong shifted = words[w] >> bit;
+        ulong avail = limit_ord - cur;
+        ulong in_word = 64ull - bit;
+        ulong cap = avail < in_word ? avail : in_word;
+        ulong run = sel_cto64(shifted);
+        ulong adv = run < cap ? run : cap;
+        if (adv == 0ull) {
+            break;
+        }
+        ulong mask = adv == 64ull ? ~0ull : (((1ull << adv) - 1ull) << bit);
+        words[w] &= ~mask;
+        cur += adv;
+        if (adv < in_word) {
+            break;
+        }
+    }
+    return cur;
+}
+
+__device__ __noinline__ ulong sel_ring_extract_sack(
+    const ulong *words, ulong count, ulong sack_base_ord, ulong limit_ord
+) {
+    if (count == 0ull || sack_base_ord >= limit_ord) {
+        return 0ull;
+    }
+    ulong avail = limit_ord - sack_base_ord;
+    ulong take = avail < 64ull ? avail : 64ull;
+    ulong bit = sack_base_ord & 63ull;
+    ulong w0 = (sack_base_ord >> 6) % count;
+    ulong lo = words[w0] >> bit;
+    ulong in_first = 64ull - bit;
+    ulong hi = 0ull;
+    if (bit != 0ull && take > in_first) {
+        ulong w1 = (w0 + 1ull == count) ? 0ull : w0 + 1ull;
+        hi = words[w1] << (64ull - bit);
+    }
+    ulong combined = lo | hi;
+    return take == 64ull ? combined : (combined & ((1ull << take) - 1ull));
+}
+
+__device__ __noinline__ void sel_ring_or_sack(
+    ulong *acked,
+    ulong *repairs,
+    ulong count,
+    ulong &repair_count,
+    ulong sack_base_ord,
+    ulong sack_bitmap,
+    ulong una_ord,
+    ulong high_ord
+) {
+    if (count == 0ull || sack_bitmap == 0ull || high_ord <= una_ord || sack_base_ord >= high_ord) {
+        return;
+    }
+    ulong skip_lo = sack_base_ord < una_ord ? una_ord - sack_base_ord : 0ull;
+    if (skip_lo >= 64ull) {
+        return;
+    }
+    ulong start = sack_base_ord + skip_lo;
+    ulong shifted = sack_bitmap >> skip_lo;
+    ulong avail = high_ord - start;
+    ulong clipped = avail >= 64ull ? shifted : (shifted & ((1ull << avail) - 1ull));
+    if (clipped == 0ull) {
+        return;
+    }
+    ulong bit = start & 63ull;
+    ulong w0 = (start >> 6) % count;
+    ulong lo_mask = clipped << bit;
+    acked[w0] |= lo_mask;
+    ulong c0 = sel_popcount64(repairs[w0] & lo_mask);
+    repairs[w0] &= ~lo_mask;
+    repair_count -= c0;
+    if (bit > 0ull) {
+        ulong hi_mask = clipped >> (64ull - bit);
+        if (hi_mask != 0ull) {
+            ulong w1 = (w0 + 1ull == count) ? 0ull : w0 + 1ull;
+            acked[w1] |= hi_mask;
+            ulong c1 = sel_popcount64(repairs[w1] & hi_mask);
+            repairs[w1] &= ~hi_mask;
+            repair_count -= c1;
+        }
+    }
+}
+
+__device__ __noinline__ ulong sel_ring_find_first_set(
+    const ulong *words, ulong count, ulong start_ord, ulong limit_ord
+) {
+    if (count == 0ull || start_ord >= limit_ord) {
+        return NONE;
+    }
+    ulong cur = start_ord;
+    while (cur < limit_ord) {
+        ulong bit = cur & 63ull;
+        ulong rem = limit_ord - cur;
+        ulong in_word = 64ull - bit;
+        ulong take = in_word < rem ? in_word : rem;
+        ulong w = (cur >> 6) % count;
+        ulong shifted = words[w] >> bit;
+        ulong masked = take == 64ull ? shifted : (shifted & ((1ull << take) - 1ull));
+        if (masked != 0ull) {
+            return cur + sel_ctz64(masked);
+        }
+        cur += take;
+    }
+    return NONE;
+}
+
+__device__ __noinline__ ulong sel_ring_fill_unacked(
+    const ulong *acked, ulong *repairs, ulong count, ulong una_ord, ulong high_ord
+) {
+    for (ulong i = 0ull; i < count; ++i) {
+        repairs[i] = 0ull;
+    }
+    if (count == 0ull || high_ord <= una_ord) {
+        return 0ull;
+    }
+    ulong total = 0ull;
+    ulong cur = una_ord;
+    while (cur < high_ord) {
+        ulong bit = cur & 63ull;
+        ulong rem = high_ord - cur;
+        ulong in_word = 64ull - bit;
+        ulong take = in_word < rem ? in_word : rem;
+        ulong mask = take == 64ull ? ~0ull : (((1ull << take) - 1ull) << bit);
+        ulong w = (cur >> 6) % count;
+        ulong bits = mask & ~acked[w];
+        repairs[w] |= bits;
+        total += sel_popcount64(bits);
+        cur += take;
+    }
+    return total;
+}
+
+__device__ __forceinline__ ulong roce_selective_tx_offset(
+    ulong flow, const ulong *params, const ulong *tcp_state
+) {
+    if (params[P_TCP_RECEIVER_OFFSET] == NONE || flow >= params[P_FLOW_COUNT]) {
+        return NONE;
+    }
+    const ulong *r =
+        tcp_state + params[P_TCP_RECEIVER_OFFSET] + TARGET_FLOW_ROW(flow, params) * TCP_RECEIVER_WORDS;
+    return r[0] == ROCE_SELECTIVE_RECEIVER_MARKER ? r[2] : NONE;
+}
+
+__device__ __forceinline__ bool roce_selective_is_complete(const ulong *row, const ulong *tx) {
+    return tx[STX_UNA_ORD] >= sel_total_packets(row[G_RATE_PACKET_SIZE], row[G_RATE_TOTAL]);
+}
+
+__device__ __forceinline__ bool roce_selective_has_work(const ulong *row, const ulong *tx) {
+    return (tx[STX_FLAGS] & STX_FLAG_EXHAUSTED) == 0ull &&
+        !roce_selective_is_complete(row, tx) &&
+        (tx[STX_REPAIR_COUNT] > 0ull ||
+            tx[STX_HIGH_ORD] < sel_total_packets(row[G_RATE_PACKET_SIZE], row[G_RATE_TOTAL]));
+}
+
+__device__ __forceinline__ ulong roce_selective_next_ordinal(const ulong *row, const ulong *tx) {
+    if ((tx[STX_FLAGS] & STX_FLAG_EXHAUSTED) != 0ull || roce_selective_is_complete(row, tx)) {
+        return NONE;
+    }
+    if (tx[STX_REPAIR_COUNT] > 0ull) {
+        ulong words = tx[STX_WORDS];
+        const ulong *repairs = tx + STX_ACKED + words;
+        ulong start = tx[STX_REPAIR_CURSOR] < tx[STX_UNA_ORD]
+            ? tx[STX_UNA_ORD] : tx[STX_REPAIR_CURSOR];
+        ulong found = sel_ring_find_first_set(repairs, words, start, tx[STX_HIGH_ORD]);
+        if (found != NONE) {
+            return found;
+        }
+        return sel_ring_find_first_set(repairs, words, tx[STX_UNA_ORD], tx[STX_HIGH_ORD]);
+    }
+    ulong total_pkts = sel_total_packets(row[G_RATE_PACKET_SIZE], row[G_RATE_TOTAL]);
+    return tx[STX_HIGH_ORD] < total_pkts ? tx[STX_HIGH_ORD] : NONE;
+}
+
+__device__ __forceinline__ bool roce_selective_window_bound(const ulong *row, const ulong *tx) {
+    ulong total_pkts = sel_total_packets(row[G_RATE_PACKET_SIZE], row[G_RATE_TOTAL]);
+    if (tx[STX_REPAIR_COUNT] != 0ull || tx[STX_HIGH_ORD] >= total_pkts) {
+        return false;
+    }
+    if (tx[STX_HIGH_ORD] - tx[STX_UNA_ORD] >= tx[STX_REORDER]) {
+        return true;
+    }
+    return row[G_ROCE_WINDOW] != 0ull && roce_window_bound(row);
+}
+
+__device__ __noinline__ void roce_selective_settle(
+    ulong *row, const ulong *tx, ulong parked_status
+) {
+    ulong status = parked_status;
+    if (roce_selective_is_complete(row, tx)) {
+        status = 2ull;
+    } else if (row[G_ROCE_PACER_ARMED] != 0ull) {
+        status = 1ull;
+        ulong ord = roce_selective_next_ordinal(row, tx);
+        if (ord != NONE && !roce_selective_window_bound(row, tx)) {
+            ulong tick_low;
+            ulong tick_high;
+            u128_from_mul_u64(
+                row[G_DCQCN_CURRENT_RATE], row[G_RATE_INTERVAL], tick_low, tick_high);
+            ulong credit_low;
+            ulong credit_high;
+            ulong size = sel_size_of_ord(row[G_RATE_PACKET_SIZE], row[G_RATE_TOTAL], ord);
+            ulong cost_low;
+            ulong cost_high;
+            u128_mul(size << 3, size >> 61, DCQCN_SCALE, 0ull, cost_low, cost_high);
+            if (u128_add(row[G_RATE_CREDIT_LOW], row[G_RATE_CREDIT_HIGH], tick_low, tick_high,
+                    credit_low, credit_high) &&
+                u128_at_least(credit_low, credit_high, cost_low, cost_high)) {
+                status = 0ull;
+            }
+        }
+    } else if ((tx[STX_FLAGS] & STX_FLAG_EXHAUSTED) != 0ull) {
+        status = 3ull;
+    }
+    row[G_STATUS] = status;
+    ulong outstanding = row[G_BYTES] - row[G_ROCE_SND_UNA];
+    row[G_OUTSTANDING] = outstanding;
+    row[G_UNACKNOWLEDGED] = outstanding;
+}
+
+__device__ __noinline__ bool roce_selective_restart(
+    ulong *row,
+    const ulong *tx,
+    ulong now,
+    ulong stop,
+    bool feedback,
+    bool &emit_tick
+) {
+    emit_tick = false;
+    bool window_parked = row[G_ROCE_WINDOW_PARKED] != 0ull;
+    row[G_ROCE_WINDOW_PARKED] = 0ull;
+    if (row[G_ROCE_PACER_ARMED] != 0ull || !roce_selective_has_work(row, tx)) {
+        return true;
+    }
+    if (feedback && window_parked) {
+        ulong park_floor = row[G_DEPARTURE];
+        if (now <= park_floor) {
+            if (roce_selective_window_bound(row, tx) &&
+                !(row[G_ROCE_VARIABLE_WINDOW] != 0ull && dcqcn_due(row) <= park_floor)) {
+                row[G_ROCE_WINDOW_PARKED] = 1ull;
+                return true;
+            }
+            if (park_floor <= stop) {
+                row[G_ROCE_PACER_ARMED] = 1ull;
+                emit_tick = true;
+            } else {
+                row[G_STATUS] = 3ull;
+            }
+            return true;
+        }
+    }
+    ulong first = row[G_RATE_FIRST];
+    ulong interval = row[G_RATE_INTERVAL];
+    ulong time = first;
+    if (feedback && window_parked) {
+        row[G_RATE_FIRST] = now;
+        time = now;
+    } else if (now >= first) {
+        ulong ticks = (now - first) / interval;
+        ulong product_low;
+        ulong product_high;
+        u128_from_mul_u64(ticks + 1ull, interval, product_low, product_high);
+        if (ticks == NONE || product_high != 0ull || !checked_add(product_low, first, time)) {
+            return false;
+        }
+    }
+    row[G_DEPARTURE] = time;
+    if (time <= stop) {
+        row[G_ROCE_PACER_ARMED] = 1ull;
+        emit_tick = true;
+    } else {
+        row[G_STATUS] = 3ull;
+    }
+    return true;
+}
+
+#endif
+
 // `host_roce_pacing_timer`: one tick of credit at the controller's current rate, the packet at the
 // next PSN when the credit covers it, and the next tick on the grid. A tick that finds its data
 // class paused at its host (host-link PFC, tested first) sends nothing, adds no credit and parks.
@@ -5629,6 +6053,20 @@ __device__ __forceinline__ bool roce_pacing_tick(
     ulong now = event[E_TIME];
     ulong total = row[G_RATE_TOTAL];
     row[G_ROCE_PACER_ARMED] = 0;
+#if DAYS_SELECTIVE
+    ulong sel_tx_off = roce_selective_tx_offset(flow, params, tcp_state);
+    bool is_sel = sel_tx_off != NONE;
+    ulong *sel_tx = is_sel ? (tcp_state + sel_tx_off) : tcp_state;
+    bool sel_exhausted = is_sel && (sel_tx[STX_FLAGS] & STX_FLAG_EXHAUSTED) != 0ull;
+    bool frozen_now = is_sel
+        ? (roce_selective_is_complete(row, sel_tx) || sel_exhausted)
+        : (row[G_ROCE_SND_UNA] >= total);
+    dcqcn_materialize_if_due(row, frozen_now, saturating_add_u64(now, 1));
+    bool has_work_now = is_sel
+        ? roce_selective_has_work(row, sel_tx)
+        : (row[G_ROCE_NEXT_PSN] < total && row[G_ROCE_SND_UNA] < total);
+    ulong sel_ord = is_sel ? roce_selective_next_ordinal(row, sel_tx) : NONE;
+#else
     // Apply changes due through this tick before reading the controller rate.
 #if DAYS_HPCC
     if (!is_hpcc) {
@@ -5637,19 +6075,51 @@ __device__ __forceinline__ bool roce_pacing_tick(
 #else
     dcqcn_materialize_if_due(row, row[G_ROCE_SND_UNA] >= total, saturating_add_u64(now, 1));
 #endif
+#endif
     ulong pfc_row = pfc_queue_row(node, params, scheduler_state);
     if (pfc_row != NONE &&
         pfc_priority_paused(
             pfc_row, pfc_flow_data_class(flow, params, scheduler_state), scheduler_state)) {
         // Mark pairs with data left for RESUME. Readback reconstructs the parked set.
+#if DAYS_SELECTIVE
+        if (has_work_now) {
+            pfc_mark_parked(pfc_row, flow, params, scheduler_state);
+        }
+        if (is_sel) {
+            roce_selective_settle(row, sel_tx, sel_exhausted ? 3ull : 1ull);
+        } else {
+            roce_settle(row, 1);
+        }
+#else
         if (row[G_ROCE_NEXT_PSN] < total && row[G_ROCE_SND_UNA] < total) {
             pfc_mark_parked(pfc_row, flow, params, scheduler_state);
         }
         roce_settle(row, 1);
+#endif
         return true;
     }
 #if DAYS_CREDIT
     ulong credit_row = credit_queue_row(node, params, scheduler_state);
+#if DAYS_SELECTIVE
+    bool credit_check = is_sel ? (sel_ord != NONE) : (row[G_ROCE_NEXT_PSN] < total);
+    if (credit_row != NONE && credit_check) {
+        ulong cand_size = is_sel
+            ? sel_size_of_ord(row[G_RATE_PACKET_SIZE], total, sel_ord)
+            : roce_packet_size(row, row[G_ROCE_NEXT_PSN]);
+        ulong needed = credit_packet_units(cand_size, scheduler_state[credit_row + CR_UNIT_BYTES]);
+        if (scheduler_state[credit_row + CR_AVAILABLE_CREDITS] < needed) {
+            if (has_work_now) {
+                credit_mark_parked(credit_row, flow, params, scheduler_state);
+            }
+            if (is_sel) {
+                roce_selective_settle(row, sel_tx, sel_exhausted ? 3ull : 1ull);
+            } else {
+                roce_settle(row, 1);
+            }
+            return true;
+        }
+    }
+#else
     if (credit_row != NONE && row[G_ROCE_NEXT_PSN] < total) {
         ulong next_wire = roce_packet_size(row, row[G_ROCE_NEXT_PSN]);
 #if DAYS_HPCC
@@ -5668,6 +6138,26 @@ __device__ __forceinline__ bool roce_pacing_tick(
         }
     }
 #endif
+#endif
+#if DAYS_SELECTIVE
+    if (is_sel && frozen_now) {
+        row[G_ROCE_WINDOW_PARKED] = 0ull;
+        roce_selective_settle(row, sel_tx, sel_exhausted ? 3ull : 1ull);
+        return true;
+    }
+    bool win_bound_now = is_sel
+        ? roce_selective_window_bound(row, sel_tx)
+        : (row[G_ROCE_WINDOW] != 0 && row[G_ROCE_NEXT_PSN] < total && roce_window_bound(row));
+    if (win_bound_now) {
+        row[G_ROCE_WINDOW_PARKED] = 1;
+        if (is_sel) {
+            roce_selective_settle(row, sel_tx, 1ull);
+        } else {
+            roce_settle(row, 1);
+        }
+        return true;
+    }
+#else
     // A closed window parks the pacer without adding pacing credit. Feedback or a
     // timeout can restart it.
 #if DAYS_HPCC
@@ -5680,14 +6170,21 @@ __device__ __forceinline__ bool roce_pacing_tick(
         roce_settle(row, 1);
         return true;
     }
+#endif
     bool emitted = false;
     ulong psn = row[G_ROCE_NEXT_PSN];
     ulong size = 0;
+#if DAYS_HPCC
     ulong wire_bytes = 0;
+#endif
     ulong payload = 0;
     bool retransmission = false;
     bool emit_timeout = false;
+#if DAYS_SELECTIVE
+    if (is_sel || psn < total) {
+#else
     if (psn < total) {
+#endif
         ulong tick_low;
         ulong tick_high;
 #if DAYS_HPCC
@@ -5703,60 +6200,152 @@ __device__ __forceinline__ bool roce_pacing_tick(
             set_semantic_error(error, 81, node);
             return false;
         }
-        size = roce_packet_size(row, psn);
-        wire_bytes = size;
-#if DAYS_HPCC
-        if (is_hpcc && !checked_add(size, row[G_HPCC_INT_WIRE], wire_bytes)) {
-            set_semantic_error(error, 81, node);
-            return false;
-        }
-#endif
-        ulong cost_low;
-        ulong cost_high;
-#if DAYS_HPCC
-        u128_from_mul_u64(wire_bytes, HPCC_BITS_PER_BYTE_NS, cost_low, cost_high);
+#if DAYS_SELECTIVE
+        bool have_cand = is_sel ? (sel_ord != NONE) : true;
+        if (have_cand) {
+            size = is_sel
+                ? sel_size_of_ord(row[G_RATE_PACKET_SIZE], total, sel_ord)
+                : roce_packet_size(row, psn);
 #else
-        u128_mul(size << 3, size >> 61, DCQCN_SCALE, 0, cost_low, cost_high);
+        {
+            size = roce_packet_size(row, psn);
 #endif
-        if (u128_at_least(credit_low, credit_high, cost_low, cost_high)) {
-            u128_sub(credit_low, credit_high, cost_low, cost_high, credit_low, credit_high);
-            retransmission = psn < row[G_BYTES];
-            bool outstanding_before = row[G_ROCE_SND_UNA] < row[G_BYTES];
-            if (!allocate_tcp_payload(node, node_state, params, payload) ||
-                node_state[node_base + N_COUNTER_0] == NONE
+            ulong cost_low;
+            ulong cost_high;
 #if DAYS_HPCC
-                || (is_hpcc && size > 0xfffffffful)
-#endif
-            ) {
+            wire_bytes = size;
+            if (is_hpcc && !checked_add(size, row[G_HPCC_INT_WIRE], wire_bytes)) {
                 set_semantic_error(error, 81, node);
                 return false;
             }
-            node_state[node_base + N_COUNTER_0] += 1;
-            row[G_ROCE_NEXT_PSN] = psn + size;
-            if (!retransmission) {
-                if (row[G_PACKETS] == NONE) {
+            u128_from_mul_u64(wire_bytes, HPCC_BITS_PER_BYTE_NS, cost_low, cost_high);
+#else
+            u128_mul(size << 3, size >> 61, DCQCN_SCALE, 0, cost_low, cost_high);
+#endif
+            if (u128_at_least(credit_low, credit_high, cost_low, cost_high)) {
+                u128_sub(credit_low, credit_high, cost_low, cost_high, credit_low, credit_high);
+                if (!allocate_tcp_payload(node, node_state, params, payload) ||
+                    node_state[node_base + N_COUNTER_0] == NONE
+#if DAYS_HPCC
+                    || (is_hpcc && size > 0xfffffffful)
+#endif
+                ) {
                     set_semantic_error(error, 81, node);
                     return false;
                 }
-                row[G_BYTES] = psn + size;
-                row[G_PACKETS] += 1;
-            }
-            if (row[G_ROCE_RTO] != 0 && !outstanding_before) {
-                ulong timeout;
-                if (!checked_add(now, row[G_ROCE_RTO], timeout)) {
-                    set_semantic_error(error, 81, node);
-                    return false;
+                node_state[node_base + N_COUNTER_0] += 1;
+#if DAYS_SELECTIVE
+                if (is_sel) {
+                    ulong mtu = row[G_RATE_PACKET_SIZE];
+                    psn = sel_ord * mtu;
+                    retransmission = sel_tx[STX_REPAIR_COUNT] > 0ull;
+                    if (retransmission) {
+                        ulong words = sel_tx[STX_WORDS];
+                        ulong *repairs = sel_tx + STX_ACKED + words;
+                        sel_ring_clear(repairs, words, sel_ord);
+                        sel_tx[STX_REPAIR_COUNT] -= 1ull;
+                        sel_tx[STX_REPAIR_CURSOR] = sel_tx[STX_REPAIR_COUNT] == 0ull
+                            ? sel_tx[STX_UNA_ORD] : sel_ord + 1ull;
+                    } else {
+                        bool had_outstanding = sel_tx[STX_UNA_ORD] < sel_tx[STX_HIGH_ORD];
+                        sel_tx[STX_HIGH_ORD] += 1ull;
+                        ulong new_bytes = sel_frontier_bytes(mtu, total, sel_tx[STX_HIGH_ORD]);
+                        if (row[G_PACKETS] == NONE) {
+                            set_semantic_error(error, 81, node);
+                            return false;
+                        }
+                        row[G_ROCE_NEXT_PSN] = new_bytes;
+                        row[G_BYTES] = new_bytes;
+                        row[G_PACKETS] += 1ull;
+                        if ((sel_tx[STX_FLAGS] & STX_FLAG_FIRST_SEND) == 0ull) {
+                            sel_tx[STX_FLAGS] |= STX_FLAG_FIRST_SEND;
+                            sel_tx[STX_FIRST_SEND_NS] = now;
+                        }
+                        if (!had_outstanding) {
+                            ulong next_gen;
+                            ulong timeout;
+                            if (!checked_add(sel_tx[STX_TIMER_GEN], 1ull, next_gen) ||
+                                !checked_add(now, row[G_ROCE_RTO], timeout)) {
+                                set_semantic_error(error, 81, node);
+                                return false;
+                            }
+                            sel_tx[STX_TIMER_GEN] = next_gen;
+                            sel_tx[STX_ACTIVE_GEN] = next_gen;
+                            row[G_ROCE_RTO_DEADLINE] = timeout;
+                            emit_timeout = true;
+                        }
+                    }
+                } else
+#endif
+                {
+                    retransmission = psn < row[G_BYTES];
+                    bool outstanding_before = row[G_ROCE_SND_UNA] < row[G_BYTES];
+                    row[G_ROCE_NEXT_PSN] = psn + size;
+                    if (!retransmission) {
+                        if (row[G_PACKETS] == NONE) {
+                            set_semantic_error(error, 81, node);
+                            return false;
+                        }
+                        row[G_BYTES] = psn + size;
+                        row[G_PACKETS] += 1;
+                    }
+                    if (row[G_ROCE_RTO] != 0 && !outstanding_before) {
+                        ulong timeout;
+                        if (!checked_add(now, row[G_ROCE_RTO], timeout)) {
+                            set_semantic_error(error, 81, node);
+                            return false;
+                        }
+                        row[G_ROCE_RTO_DEADLINE] = timeout;
+                        emit_timeout = true;
+                    }
                 }
-                row[G_ROCE_RTO_DEADLINE] = timeout;
-                emit_timeout = true;
+                emitted = true;
             }
-            emitted = true;
         }
         row[G_RATE_CREDIT_LOW] = credit_low;
         row[G_RATE_CREDIT_HIGH] = credit_high;
     }
     ulong parked = 1;
     bool emit_tick = false;
+#if DAYS_SELECTIVE
+    bool work_after = is_sel ? roce_selective_has_work(row, sel_tx) : (row[G_ROCE_NEXT_PSN] < total);
+    if (!work_after) {
+        if (is_sel) {
+            row[G_ROCE_WINDOW_PARKED] = 0ull;
+        }
+    } else {
+        ulong next;
+        if (!checked_add(now, row[G_RATE_INTERVAL], next)) {
+            set_semantic_error(error, 81, node);
+            return false;
+        }
+        row[G_DEPARTURE] = next;
+        if (next <= params[P_STOP_TIME]) {
+            bool close_park = is_sel
+                ? (emitted && roce_selective_window_bound(row, sel_tx) &&
+                    !(row[G_ROCE_VARIABLE_WINDOW] != 0ull && dcqcn_due(row) <= next) &&
+                    !(sel_tx[STX_ACTIVE_GEN] != 0ull && row[G_ROCE_RTO_DEADLINE] == next))
+                : (emitted && row[G_ROCE_WINDOW] != 0 && roce_closing_park(row, next));
+            if (close_park) {
+                row[G_ROCE_WINDOW_PARKED] = 1;
+            } else {
+                row[G_ROCE_WINDOW_PARKED] = 0;
+                row[G_ROCE_PACER_ARMED] = 1;
+                emit_tick = true;
+            }
+        } else {
+            if (is_sel) {
+                row[G_ROCE_WINDOW_PARKED] = 0ull;
+            }
+            parked = 3;
+        }
+    }
+    if (is_sel) {
+        roce_selective_settle(row, sel_tx, parked);
+    } else {
+        roce_settle(row, parked);
+    }
+#else
     if (row[G_ROCE_NEXT_PSN] < total) {
         ulong next;
         if (!checked_add(now, row[G_RATE_INTERVAL], next)) {
@@ -5776,6 +6365,7 @@ __device__ __forceinline__ bool roce_pacing_tick(
         }
     }
     roce_settle(row, parked);
+#endif
     if (!roce_emit_timers(
             node, event, row, flow, emit_tick, emit_timeout, error, params, node_state, fel_meta,
             fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state)) {
@@ -5790,8 +6380,8 @@ __device__ __forceinline__ bool roce_pacing_tick(
     data[E_PHASE] = 1;
     data[PK_ID] = payload;
     data[PK_FLOW] = flow;
-    data[PK_SIZE] = wire_bytes;
 #if DAYS_HPCC
+    data[PK_SIZE] = wire_bytes;
     data[PK_KIND] = is_hpcc ? HPCC_DATA_PACKET : ROCE_DATA_PACKET;
     data[PK_META_0] = psn;
     data[PK_META_1] = now;
@@ -5799,6 +6389,7 @@ __device__ __forceinline__ bool roce_pacing_tick(
         ? (size | (retransmission ? (1ul << 32) : 0ul))
         : (retransmission ? 1 : 0);
 #else
+    data[PK_SIZE] = size;
     data[PK_KIND] = ROCE_DATA_PACKET;
     data[PK_META_0] = psn;
     data[PK_META_1] = now;
@@ -5825,7 +6416,11 @@ __device__ __forceinline__ bool roce_pacing_tick(
 __device__ __forceinline__ bool roce_feedback_arrival(
     ulong node,
     const ulong *event,
+#if DAYS_SELECTIVE
+    ulong packet_kind,
+#else
     bool nack,
+#endif
 #if DAYS_HPCC
     bool is_hpcc,
     const ulong *routes,
@@ -5850,6 +6445,15 @@ __device__ __forceinline__ bool roce_feedback_arrival(
 ) {
     ulong flow = event[PK_FLOW];
     ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
+#if DAYS_SELECTIVE
+    ulong sel_tx_off = roce_selective_tx_offset(flow, params, tcp_state);
+    bool is_sel_pkt =
+        packet_kind == ROCE_SELECTIVE_ACK_PACKET || packet_kind == ROCE_SELECTIVE_NACK_PACKET;
+    if (flow >= params[P_FLOW_COUNT] || flows[flow * FLOW_WORDS] != node ||
+        is_sel_pkt != (sel_tx_off != NONE) ||
+        row[G_VALID] == 0 || row[G_OWNER] != node || row[G_KIND] != GENERATOR_KIND_ROCE ||
+        row[G_FEEDBACK] == NONE) {
+#else
 #if DAYS_HPCC
     ulong expected_kind = is_hpcc ? GENERATOR_KIND_HPCC : GENERATOR_KIND_ROCE;
 #else
@@ -5858,6 +6462,7 @@ __device__ __forceinline__ bool roce_feedback_arrival(
     if (flow >= params[P_FLOW_COUNT] || flows[flow * FLOW_WORDS] != node ||
         row[G_VALID] == 0 || row[G_OWNER] != node || row[G_KIND] != expected_kind ||
         row[G_FEEDBACK] == NONE) {
+#endif
         set_semantic_error(error, 83, node);
         return false;
     }
@@ -5878,23 +6483,269 @@ __device__ __forceinline__ bool roce_feedback_arrival(
 #endif
     ulong now = event[E_TIME];
     ulong total = row[G_RATE_TOTAL];
-#if DAYS_HPCC
-    if (!is_hpcc) {
-        dcqcn_materialize_if_due(row, row[G_ROCE_SND_UNA] >= total, now);
+    ulong snd_una_before = row[G_ROCE_SND_UNA];
+    ulong old_deadline = row[G_ROCE_RTO_DEADLINE];
+    bool emit_tick = false;
+    bool emit_timeout = false;
+    bool remove_timer = false;
+#if DAYS_SELECTIVE
+    ulong *sel_tx = is_sel_pkt ? (tcp_state + sel_tx_off) : tcp_state;
+    bool exhausted = is_sel_pkt && (sel_tx[STX_FLAGS] & STX_FLAG_EXHAUSTED) != 0ull;
+    bool exhausted_now = false;
+    bool ce_echo = packet_kind == ROCE_SELECTIVE_ACK_PACKET
+        ? (((event[PK_META_2] >> 48) & 1ull) != 0ull)
+        : ((event[PK_META_2] >> 32) != 0ull);
+    dcqcn_materialize_if_due(
+        row,
+        is_sel_pkt ? (roce_selective_is_complete(row, sel_tx) || exhausted) : (snd_una_before >= total),
+        now);
+    if (!is_sel_pkt) {
+        bool nack = packet_kind == ROCE_NACK_PACKET;
+        ulong acknowledgment = event[PK_META_0];
+        if (acknowledgment > row[G_BYTES]) {
+            set_semantic_error(error, 84, node);
+            return false;
+        }
+        ulong snd_una = snd_una_before;
+        bool stale = nack ? acknowledgment < snd_una : acknowledgment <= snd_una;
+        if (!stale) {
+            bool outstanding_before = snd_una < row[G_BYTES];
+            snd_una = max(snd_una, acknowledgment);
+            row[G_ROCE_SND_UNA] = snd_una;
+            row[G_ROCE_NEXT_PSN] = nack ? snd_una : max(row[G_ROCE_NEXT_PSN], snd_una);
+            if (row[G_ROCE_RTO] != 0) {
+                remove_timer = outstanding_before;
+                if (snd_una < row[G_BYTES]) {
+                    ulong timeout;
+                    if (!checked_add(now, row[G_ROCE_RTO], timeout)) {
+                        set_semantic_error(error, 84, node);
+                        return false;
+                    }
+                    row[G_ROCE_RTO_DEADLINE] = timeout;
+                    emit_timeout = true;
+                } else {
+                    row[G_ROCE_RTO_DEADLINE] = 0;
+                }
+            }
+            uint2 restarted = roce_restart_feedback(row, now, params[P_STOP_TIME]);
+            if (restarted.x == 0) {
+                set_semantic_error(error, 84, node);
+                return false;
+            }
+            emit_tick = restarted.y != 0;
+        }
+    } else if (packet_kind == ROCE_SELECTIVE_ACK_PACKET) {
+        ulong mtu = row[G_RATE_PACKET_SIZE];
+        ulong cack_psn = event[PK_META_0];
+        ulong sack_bitmap = event[PK_META_1];
+        ulong meta2 = event[PK_META_2];
+        if ((meta2 >> 49) != 0ull || cack_psn > total ||
+            (cack_psn != total && (cack_psn % mtu) != 0ull)) {
+            set_semantic_error(error, 84, node);
+            return false;
+        }
+        ulong cack_ord = sel_ord_of_frontier(mtu, total, cack_psn);
+        ulong w = sel_tx[STX_REORDER];
+        int trigger_offset = (int)(unsigned int)(meta2 & 0xffffffffull);
+        ulong trigger_ord = 0ull;
+        if (trigger_offset >= 0) {
+            ulong delta = (ulong)trigger_offset;
+            if (delta >= w || !checked_add(cack_ord, delta, trigger_ord)) {
+                set_semantic_error(error, 84, node);
+                return false;
+            }
+        } else {
+            ulong neg = (ulong)(-(long long)trigger_offset);
+            if (neg > w || neg > cack_ord) {
+                set_semantic_error(error, 84, node);
+                return false;
+            }
+            trigger_ord = cack_ord - neg;
+        }
+        ulong sack_offset = (meta2 >> 32) & 0xffffull;
+        ulong sack_base_ord = 0ull;
+        if (!checked_add(cack_ord, sack_offset, sack_base_ord)) {
+            set_semantic_error(error, 84, node);
+            return false;
+        }
+        ulong high_ord = sel_tx[STX_HIGH_ORD];
+        if (cack_ord > high_ord || trigger_ord >= high_ord || sack_base_ord < cack_ord ||
+            sack_base_ord - cack_ord >= w ||
+            (trigger_ord >= cack_ord ? (trigger_ord - cack_ord >= w) : (cack_ord - trigger_ord > w))) {
+            set_semantic_error(error, 84, node);
+            return false;
+        }
+        if (!exhausted) {
+            ulong old_una_ord = sel_tx[STX_UNA_ORD];
+            bool outstanding_before = old_una_ord < high_ord;
+            ulong words = sel_tx[STX_WORDS];
+            ulong *acked = sel_tx + STX_ACKED;
+            ulong *repairs = acked + words;
+            ulong repair_count = sel_tx[STX_REPAIR_COUNT];
+            ulong una_ord = old_una_ord;
+            if (cack_ord > una_ord) {
+                sel_ring_clear_range(acked, words, una_ord, cack_ord);
+                repair_count -= sel_ring_clear_range(repairs, words, una_ord, cack_ord);
+                una_ord = cack_ord;
+            }
+            if (trigger_ord >= una_ord && trigger_ord < high_ord) {
+                sel_ring_set(acked, words, trigger_ord);
+                if (sel_ring_clear(repairs, words, trigger_ord)) {
+                    repair_count -= 1ull;
+                }
+            }
+            sel_ring_or_sack(
+                acked, repairs, words, repair_count, sack_base_ord, sack_bitmap, una_ord, high_ord);
+            ulong new_una_ord = sel_ring_close_prefix(acked, words, una_ord, high_ord);
+            if (new_una_ord > una_ord) {
+                repair_count -= sel_ring_clear_range(repairs, words, una_ord, new_una_ord);
+                una_ord = new_una_ord;
+            }
+            sel_tx[STX_UNA_ORD] = una_ord;
+            sel_tx[STX_REPAIR_COUNT] = repair_count;
+            if (repair_count == 0ull || sel_tx[STX_REPAIR_CURSOR] < una_ord) {
+                sel_tx[STX_REPAIR_CURSOR] = una_ord;
+            }
+            row[G_ROCE_SND_UNA] = sel_frontier_bytes(mtu, total, una_ord);
+            if (una_ord > old_una_ord) {
+                sel_tx[STX_RETRY_COUNT] = 0ull;
+                remove_timer = outstanding_before;
+                ulong next_gen;
+                if (!checked_add(sel_tx[STX_TIMER_GEN], 1ull, next_gen)) {
+                    set_semantic_error(error, 84, node);
+                    return false;
+                }
+                sel_tx[STX_TIMER_GEN] = next_gen;
+                if (una_ord < high_ord) {
+                    ulong timeout;
+                    if (!checked_add(now, row[G_ROCE_RTO], timeout)) {
+                        set_semantic_error(error, 84, node);
+                        return false;
+                    }
+                    row[G_ROCE_RTO_DEADLINE] = timeout;
+                    sel_tx[STX_ACTIVE_GEN] = next_gen;
+                    emit_timeout = true;
+                } else {
+                    row[G_ROCE_RTO_DEADLINE] = 0ull;
+                    sel_tx[STX_ACTIVE_GEN] = 0ull;
+                }
+                if (row[G_ROCE_PACER_ARMED] == 0ull) {
+                    if (roce_selective_has_work(row, sel_tx)) {
+                        if (!roce_selective_restart(
+                                row, sel_tx, now, params[P_STOP_TIME], true, emit_tick)) {
+                            set_semantic_error(error, 84, node);
+                            return false;
+                        }
+                    } else {
+                        row[G_ROCE_WINDOW_PARKED] = 0ull;
+                    }
+                }
+            }
+        }
+    } else {
+        ulong mtu = row[G_RATE_PACKET_SIZE];
+        ulong target_psn = event[PK_META_0];
+        if (target_psn >= total || (target_psn % mtu) != 0ull) {
+            set_semantic_error(error, 84, node);
+            return false;
+        }
+        ulong target_ord = target_psn / mtu;
+        if (target_ord >= sel_tx[STX_HIGH_ORD]) {
+            set_semantic_error(error, 84, node);
+            return false;
+        }
+        if (!exhausted && !roce_selective_is_complete(row, sel_tx)) {
+            ulong words = sel_tx[STX_WORDS];
+            ulong *acked = sel_tx + STX_ACKED;
+            ulong *repairs = acked + words;
+            if (target_ord >= sel_tx[STX_UNA_ORD] &&
+                !sel_ring_test(acked, words, target_ord) &&
+                !sel_ring_test(repairs, words, target_ord)) {
+                remove_timer = sel_tx[STX_ACTIVE_GEN] != 0ull;
+                ulong next_gen;
+                if (!checked_add(sel_tx[STX_TIMER_GEN], 1ull, next_gen)) {
+                    set_semantic_error(error, 84, node);
+                    return false;
+                }
+                sel_tx[STX_TIMER_GEN] = next_gen;
+                if (target_ord == sel_tx[STX_UNA_ORD] &&
+                    sel_tx[STX_RETRY_COUNT] >= sel_tx[STX_RETRY_LIMIT]) {
+                    for (ulong i = 0ull; i < words; ++i) {
+                        repairs[i] = 0ull;
+                    }
+                    sel_tx[STX_REPAIR_COUNT] = 0ull;
+                    sel_tx[STX_REPAIR_CURSOR] = sel_tx[STX_UNA_ORD];
+                    sel_tx[STX_ACTIVE_GEN] = 0ull;
+                    row[G_ROCE_RTO_DEADLINE] = 0ull;
+                    row[G_ROCE_WINDOW_PARKED] = 0ull;
+                    sel_tx[STX_FLAGS] |= STX_FLAG_EXHAUSTED;
+                    exhausted = true;
+                    exhausted_now = true;
+                } else {
+                    if (target_ord == sel_tx[STX_UNA_ORD]) {
+                        sel_tx[STX_RETRY_COUNT] += 1ull;
+                    }
+                    sel_ring_set(repairs, words, target_ord);
+                    sel_tx[STX_REPAIR_COUNT] += 1ull;
+                    if (sel_tx[STX_REPAIR_COUNT] == 1ull ||
+                        target_ord < sel_tx[STX_REPAIR_CURSOR]) {
+                        sel_tx[STX_REPAIR_CURSOR] = target_ord;
+                    }
+                    ulong timeout;
+                    if (!checked_add(now, row[G_ROCE_RTO], timeout)) {
+                        set_semantic_error(error, 84, node);
+                        return false;
+                    }
+                    sel_tx[STX_ACTIVE_GEN] = next_gen;
+                    row[G_ROCE_RTO_DEADLINE] = timeout;
+                    emit_timeout = true;
+                    if (row[G_ROCE_PACER_ARMED] == 0ull &&
+                        !roce_selective_restart(
+                            row, sel_tx, now, params[P_STOP_TIME], true, emit_tick)) {
+                        set_semantic_error(error, 84, node);
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    if (remove_timer && !heap_remove_timer(
+            node, flow, row[G_PAYLOAD], old_deadline, error, params,
+            fel_meta, fel_records, stream_state, tcp_state)) {
+        return false;
+    }
+    if ((snd_una_before < total && row[G_ROCE_SND_UNA] >= total &&
+            (!is_sel_pkt || row[G_ROCE_CONGESTION_CONTROL] == 0ull)) ||
+        (exhausted_now && row[G_ROCE_CONGESTION_CONTROL] == 0ull)) {
+        dcqcn_settle(row, now);
+    }
+    if (ce_echo && row[G_ROCE_SND_UNA] < total && !exhausted &&
+        row[G_ROCE_CONGESTION_CONTROL] == 0) {
+        dcqcn_on_feedback(row, now);
+        if (!emit_tick && row[G_ROCE_WINDOW_PARKED] != 0 && row[G_ROCE_VARIABLE_WINDOW] != 0) {
+            emit_tick = roce_feedback_recheck_due(row, now, params[P_STOP_TIME], emit_tick);
+        }
+    }
+    if (is_sel_pkt) {
+        roce_selective_settle(row, sel_tx, exhausted ? 3ull : row[G_STATUS]);
+    } else {
+        roce_settle(row, row[G_STATUS]);
     }
 #else
-    dcqcn_materialize_if_due(row, row[G_ROCE_SND_UNA] >= total, now);
+#if DAYS_HPCC
+    if (!is_hpcc) {
+        dcqcn_materialize_if_due(row, snd_una_before >= total, now);
+    }
+#else
+    dcqcn_materialize_if_due(row, snd_una_before >= total, now);
 #endif
     ulong acknowledgment = event[PK_META_0];
     if (acknowledgment > row[G_BYTES]) {
         set_semantic_error(error, 84, node);
         return false;
     }
-    ulong snd_una = row[G_ROCE_SND_UNA];
-    ulong snd_una_before = snd_una;
+    ulong snd_una = snd_una_before;
     bool stale = nack ? acknowledgment < snd_una : acknowledgment <= snd_una;
-    bool emit_tick = false;
-    bool emit_timeout = false;
     if (!stale) {
         bool outstanding_before = snd_una < row[G_BYTES];
         snd_una = max(snd_una, acknowledgment);
@@ -5902,7 +6753,7 @@ __device__ __forceinline__ bool roce_feedback_arrival(
         row[G_ROCE_NEXT_PSN] = nack ? snd_una : max(row[G_ROCE_NEXT_PSN], snd_una);
         if (row[G_ROCE_RTO] != 0) {
             if (outstanding_before && !heap_remove_timer(
-                    node, flow, row[G_PAYLOAD], row[G_ROCE_RTO_DEADLINE], error, params,
+                    node, flow, row[G_PAYLOAD], old_deadline, error, params,
                     fel_meta, fel_records, stream_state, tcp_state)) {
                 return false;
             }
@@ -5984,6 +6835,7 @@ __device__ __forceinline__ bool roce_feedback_arrival(
     }
 #endif
     roce_settle(row, row[G_STATUS]);
+#endif
     return roce_emit_timers(
         node, event, row, flow, emit_tick, emit_timeout, error, params, node_state, fel_meta, fel_records,
         remote_meta, remote_staging, stream_state, stream_records, tcp_state);
@@ -6011,9 +6863,26 @@ __device__ __forceinline__ bool roce_timeout(
     ulong flow = event[PK_FLOW];
     ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
     ulong now = event[E_TIME];
+#if DAYS_SELECTIVE
+    ulong sel_tx_off = roce_selective_tx_offset(flow, params, tcp_state);
+    bool is_sel = sel_tx_off != NONE;
+    ulong *sel_tx = is_sel ? (tcp_state + sel_tx_off) : tcp_state;
+    bool armed = is_sel
+        ? (row[G_OWNER] == node &&
+            (sel_tx[STX_FLAGS] & STX_FLAG_EXHAUSTED) == 0ull &&
+            sel_tx[STX_UNA_ORD] < sel_tx[STX_HIGH_ORD] &&
+            sel_tx[STX_ACTIVE_GEN] != 0ull &&
+            sel_tx[STX_ACTIVE_GEN] == sel_tx[STX_TIMER_GEN] &&
+            row[G_ROCE_RTO_DEADLINE] == now &&
+            row[G_PAYLOAD] == event[E_PAYLOAD])
+        : (row[G_OWNER] == node && row[G_ROCE_RTO] != 0 &&
+            row[G_ROCE_SND_UNA] < row[G_BYTES] && row[G_ROCE_RTO_DEADLINE] == now &&
+            row[G_PAYLOAD] == event[E_PAYLOAD]);
+#else
     bool armed = row[G_OWNER] == node && row[G_ROCE_RTO] != 0 &&
         row[G_ROCE_SND_UNA] < row[G_BYTES] && row[G_ROCE_RTO_DEADLINE] == now &&
         row[G_PAYLOAD] == event[E_PAYLOAD];
+#endif
     bool owned = popped_timer_owner != NONE && popped_timer_owner == flow;
     if (armed != owned) {
         set_semantic_error(error, 61, node);
@@ -6030,18 +6899,69 @@ __device__ __forceinline__ bool roce_timeout(
 #else
     dcqcn_materialize_if_due(row, false, saturating_add_u64(now, 1));
 #endif
-    row[G_ROCE_NEXT_PSN] = row[G_ROCE_SND_UNA];
-    ulong timeout;
-    bool emit_tick;
-    if (!checked_add(now, row[G_ROCE_RTO], timeout) ||
-        !roce_restart(row, now, params[P_STOP_TIME], emit_tick)) {
-        set_semantic_error(error, 85, node);
-        return false;
+    bool emit_tick = false;
+    bool emit_timeout = true;
+#if DAYS_SELECTIVE
+    if (is_sel) {
+        ulong words = sel_tx[STX_WORDS];
+        ulong *acked = sel_tx + STX_ACKED;
+        ulong *repairs = acked + words;
+        bool exhausted = false;
+        emit_timeout = false;
+        if (sel_tx[STX_RETRY_COUNT] >= sel_tx[STX_RETRY_LIMIT]) {
+            for (ulong i = 0ull; i < words; ++i) {
+                repairs[i] = 0ull;
+            }
+            sel_tx[STX_REPAIR_COUNT] = 0ull;
+            sel_tx[STX_REPAIR_CURSOR] = sel_tx[STX_UNA_ORD];
+            ulong next_gen;
+            if (!checked_add(sel_tx[STX_TIMER_GEN], 1ull, next_gen)) {
+                set_semantic_error(error, 85, node);
+                return false;
+            }
+            sel_tx[STX_TIMER_GEN] = next_gen;
+            sel_tx[STX_ACTIVE_GEN] = 0ull;
+            row[G_ROCE_RTO_DEADLINE] = 0ull;
+            row[G_ROCE_WINDOW_PARKED] = 0ull;
+            sel_tx[STX_FLAGS] |= STX_FLAG_EXHAUSTED;
+            exhausted = true;
+            if (row[G_ROCE_CONGESTION_CONTROL] == 0ull) {
+                dcqcn_settle(row, now);
+            }
+        } else {
+            sel_tx[STX_RETRY_COUNT] += 1ull;
+            sel_tx[STX_REPAIR_COUNT] = sel_ring_fill_unacked(
+                acked, repairs, words, sel_tx[STX_UNA_ORD], sel_tx[STX_HIGH_ORD]);
+            sel_tx[STX_REPAIR_CURSOR] = sel_tx[STX_UNA_ORD];
+            ulong next_gen;
+            ulong timeout;
+            if (!checked_add(sel_tx[STX_TIMER_GEN], 1ull, next_gen) ||
+                !checked_add(now, row[G_ROCE_RTO], timeout) ||
+                !roce_selective_restart(row, sel_tx, now, params[P_STOP_TIME], false, emit_tick)) {
+                set_semantic_error(error, 85, node);
+                return false;
+            }
+            sel_tx[STX_TIMER_GEN] = next_gen;
+            sel_tx[STX_ACTIVE_GEN] = next_gen;
+            row[G_ROCE_RTO_DEADLINE] = timeout;
+            emit_timeout = true;
+        }
+        roce_selective_settle(row, sel_tx, exhausted ? 3ull : row[G_STATUS]);
+    } else
+#endif
+    {
+        row[G_ROCE_NEXT_PSN] = row[G_ROCE_SND_UNA];
+        ulong timeout;
+        if (!checked_add(now, row[G_ROCE_RTO], timeout) ||
+            !roce_restart(row, now, params[P_STOP_TIME], emit_tick)) {
+            set_semantic_error(error, 85, node);
+            return false;
+        }
+        row[G_ROCE_RTO_DEADLINE] = timeout;
+        roce_settle(row, row[G_STATUS]);
     }
-    row[G_ROCE_RTO_DEADLINE] = timeout;
-    roce_settle(row, row[G_STATUS]);
     return roce_emit_timers(
-        node, event, row, flow, emit_tick, true, error, params, node_state, fel_meta, fel_records,
+        node, event, row, flow, emit_tick, emit_timeout, error, params, node_state, fel_meta, fel_records,
         remote_meta, remote_staging, stream_state, stream_records, tcp_state);
 }
 
@@ -6138,43 +7058,123 @@ __device__ __forceinline__ bool roce_data_arrival(
     ulong flow = event[PK_FLOW];
     const ulong *receiver_row =
         tcp_state + params[P_TCP_RECEIVER_OFFSET] + TARGET_FLOW_ROW(flow, params) * TCP_RECEIVER_WORDS;
-    if (flow >= params[P_FLOW_COUNT] || flows[flow * FLOW_WORDS + 1] != node ||
-        receiver_row[0] != ROCE_RECEIVER_MARKER ||
-        node_state[node_base + N_COUNTER_2] == NONE) {
-        set_semantic_error(error, 86, node);
-        return false;
-    }
+    ulong now = event[E_TIME];
+    bool feedback = false;
+    ulong reply_size = 0;
+    ulong reply_kind = ROCE_ACK_PACKET;
+    ulong reply_m0 = 0;
+    ulong reply_m1 = 0;
+    ulong reply_m2 = 0;
 #if DAYS_HPCC
     ulong int_slot = NONE;
-    if (is_hpcc) {
-        int_slot = hpcc_live_int_find(node, event[PK_ID], params, tcp_state);
-        if (int_slot == NONE) {
+#endif
+#if DAYS_SELECTIVE
+    bool is_sel = flow < params[P_FLOW_COUNT] && flows[flow * FLOW_WORDS + 1] == node &&
+        receiver_row[0] == ROCE_SELECTIVE_RECEIVER_MARKER;
+    if (is_sel) {
+        if (node_state[node_base + N_COUNTER_2] == NONE) {
             set_semantic_error(error, 86, node);
             return false;
         }
-    }
+        ulong *rx = tcp_state + receiver_row[1];
+        ulong total = rx[SRX_TOTAL];
+        ulong mtu = rx[SRX_MTU];
+        ulong psn = event[PK_META_0];
+        ulong size = event[PK_SIZE];
+        if (mtu == 0ull || psn >= total || (psn % mtu) != 0ull ||
+            size != sel_size_of_ord(mtu, total, psn / mtu)) {
+            set_semantic_error(error, 86, node);
+            return false;
+        }
+        ulong ord = psn / mtu;
+        ulong w = rx[SRX_REORDER];
+        ulong words = rx[SRX_WORDS];
+        ulong *bitmap = rx + SRX_BITMAP;
+        ulong total_pkts = sel_total_packets(mtu, total);
+        ulong expected = rx[SRX_EXPECTED_ORD];
+        feedback = true;
+        if ((ord >= expected && ord - expected >= w) ||
+            (ord < expected && expected - ord > w)) {
+            feedback = false;
+        } else if (ord >= expected && !sel_ring_test(bitmap, words, ord)) {
+            sel_ring_set(bitmap, words, ord);
+            ulong next_ord = ord + 1ull;
+            if (next_ord > rx[SRX_HIGH_ORD]) {
+                rx[SRX_HIGH_ORD] = next_ord;
+            }
+            if (ord == expected) {
+                ulong new_expected =
+                    sel_ring_close_prefix(bitmap, words, expected, rx[SRX_HIGH_ORD]);
+                rx[SRX_EXPECTED_ORD] = new_expected;
+                rx[SRX_EXPECTED_PSN] = sel_frontier_bytes(mtu, total, new_expected);
+            }
+        }
+        if (feedback) {
+            ulong new_expected = rx[SRX_EXPECTED_ORD];
+            ulong win_end = min(saturating_add_u64(new_expected, w), total_pkts);
+            ulong sack_base = sel_sack_anchor(new_expected, ord);
+            ulong sack_bitmap = sel_ring_extract_sack(bitmap, words, sack_base, win_end);
+            int trig_off =
+                ord >= new_expected ? (int)(ord - new_expected) : -(int)(new_expected - ord);
+            ulong ce = (event[PK_KIND] & PK_ECN_FLAG) != 0ull ? (1ull << 48) : 0ull;
+            reply_size = rx[SRX_ACK_SIZE];
+            reply_kind = ROCE_SELECTIVE_ACK_PACKET;
+            reply_m0 = rx[SRX_EXPECTED_PSN];
+            reply_m1 = sack_bitmap;
+            reply_m2 = ((ulong)(unsigned int)trig_off) | ((sack_base - new_expected) << 32) | ce;
+        }
+    } else
 #endif
-    ulong *record = tcp_state + receiver_row[1];
-    ulong now = event[E_TIME];
-    ulong end;
+    {
+        if (flow >= params[P_FLOW_COUNT] || flows[flow * FLOW_WORDS + 1] != node ||
+            receiver_row[0] != ROCE_RECEIVER_MARKER ||
+            node_state[node_base + N_COUNTER_2] == NONE) {
+            set_semantic_error(error, 86, node);
+            return false;
+        }
 #if DAYS_HPCC
-    ulong payload_bytes = is_hpcc ? (event[PK_META_2] & 0xfffffffful) : event[PK_SIZE];
-    if ((is_hpcc && (payload_bytes == 0 || event[PK_SIZE] < payload_bytes)) ||
-        (!is_hpcc && event[PK_SIZE] > 0xfffffffful) ||
-        !checked_add(event[PK_META_0], payload_bytes, end) || end > record[RR_TOTAL]) {
-        set_semantic_error(error, 86, node);
-        return false;
-    }
-#else
-    ulong payload_bytes = event[PK_SIZE];
-    if (!checked_add(event[PK_META_0], payload_bytes, end) || end > record[RR_TOTAL] ||
-        payload_bytes > 0xfffffffful) {
-        set_semantic_error(error, 86, node);
-        return false;
-    }
+        if (is_hpcc) {
+            int_slot = hpcc_live_int_find(node, event[PK_ID], params, tcp_state);
+            if (int_slot == NONE) {
+                set_semantic_error(error, 86, node);
+                return false;
+            }
+        }
 #endif
-    ulong action = roce_receive(record, event[PK_META_0], payload_bytes, now);
-    bool feedback = action <= ROCE_ACTION_NACK;
+        ulong *record = tcp_state + receiver_row[1];
+        ulong end;
+#if DAYS_HPCC
+        ulong payload_bytes = is_hpcc ? (event[PK_META_2] & 0xfffffffful) : event[PK_SIZE];
+        if ((is_hpcc && (payload_bytes == 0 || event[PK_SIZE] < payload_bytes)) ||
+            (!is_hpcc && event[PK_SIZE] > 0xfffffffful) ||
+            !checked_add(event[PK_META_0], payload_bytes, end) || end > record[RR_TOTAL]) {
+            set_semantic_error(error, 86, node);
+            return false;
+        }
+#else
+        ulong payload_bytes = event[PK_SIZE];
+        if (!checked_add(event[PK_META_0], payload_bytes, end) || end > record[RR_TOTAL] ||
+            payload_bytes > 0xfffffffful) {
+            set_semantic_error(error, 86, node);
+            return false;
+        }
+#endif
+        ulong action = roce_receive(record, event[PK_META_0], payload_bytes, now);
+        feedback = action <= ROCE_ACTION_NACK;
+        if (feedback) {
+            ulong echo = (event[PK_KIND] & PK_ECN_FLAG) != 0 ? 1ul << 32 : 0ul;
+            reply_size = record[RR_ACK_SIZE];
+            reply_kind = action == ROCE_ACTION_NACK ? ROCE_NACK_PACKET : ROCE_ACK_PACKET;
+#if DAYS_HPCC
+            if (is_hpcc) {
+                reply_kind = action == ROCE_ACTION_NACK ? HPCC_NACK_PACKET : HPCC_ACK_PACKET;
+            }
+#endif
+            reply_m0 = record[RR_EXPECTED];
+            reply_m1 = event[PK_META_1];
+            reply_m2 = payload_bytes | echo;
+        }
+    }
     node_state[node_base + N_COUNTER_2] += 1;
     ulong feedback_payload = 0;
     if (feedback && (!allocate_tcp_payload(node, node_state, params, feedback_payload) ||
@@ -6217,18 +7217,9 @@ __device__ __forceinline__ bool roce_data_arrival(
     if (!feedback) {
         return true;
     }
-    ulong echo = (event[PK_KIND] & PK_ECN_FLAG) != 0 ? 1ul << 32 : 0ul;
     ulong packet[EVENT_WORDS];
-#if DAYS_HPCC
-    ulong reply_kind = is_hpcc
-        ? (action == ROCE_ACTION_NACK ? HPCC_NACK_PACKET : HPCC_ACK_PACKET)
-        : (action == ROCE_ACTION_NACK ? ROCE_NACK_PACKET : ROCE_ACK_PACKET);
-#else
-    ulong reply_kind = action == ROCE_ACTION_NACK ? ROCE_NACK_PACKET : ROCE_ACK_PACKET;
-#endif
     roce_receiver_packet(
-        packet, now, feedback_payload, flow, record[RR_ACK_SIZE],
-        reply_kind, record[RR_EXPECTED], event[PK_META_1], payload_bytes | echo);
+        packet, now, feedback_payload, flow, reply_size, reply_kind, reply_m0, reply_m1, reply_m2);
     if (!source_queue_insert<true>(node, packet, error, queue_meta, queue_records) ||
         !record_sourced(node, packet, error, params, summary, observation_meta, observed)) {
         return false;
@@ -6322,6 +7313,54 @@ __device__ __forceinline__ bool roce_resume_parked(
             ulong flow = scheduler_state[list + 1 + slot];
             ulong *generator = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
             ulong total = generator[G_RATE_TOTAL];
+#if DAYS_SELECTIVE
+            ulong sel_tx_off = roce_selective_tx_offset(flow, params, tcp_state);
+            bool is_sel = sel_tx_off != NONE;
+            const ulong *sel_tx = is_sel ? (tcp_state + sel_tx_off) : tcp_state;
+            bool skip = is_sel
+                ? (generator[G_ROCE_PACER_ARMED] != 0 || generator[G_ROCE_WINDOW_PARKED] != 0 ||
+                    generator[G_STATUS] == 3 || !roce_selective_has_work(generator, sel_tx) ||
+                    stage_unreleased(flow, params, tcp_state))
+                : (generator[G_ROCE_PACER_ARMED] != 0 || generator[G_ROCE_WINDOW_PARKED] != 0 ||
+                    generator[G_STATUS] == 3 || generator[G_ROCE_NEXT_PSN] >= total ||
+                    generator[G_ROCE_SND_UNA] >= total ||
+                    stage_unreleased(flow, params, tcp_state));
+            if (skip) {
+                continue;
+            }
+#if DAYS_CREDIT
+            ulong needed = 0ull;
+            if (is_sel) {
+                ulong cand = roce_selective_next_ordinal(generator, sel_tx);
+                if (cand != NONE) {
+                    needed = credit_packet_units(
+                        sel_size_of_ord(generator[G_RATE_PACKET_SIZE], total, cand), unit_bytes);
+                }
+            } else {
+                needed = credit_packet_units(
+                    roce_packet_size(generator, generator[G_ROCE_NEXT_PSN]), unit_bytes);
+            }
+            if (available < needed) {
+                keep_bits |= 1ull << (slot % 64);
+                continue;
+            }
+#endif
+            dcqcn_materialize_if_due(generator, false, event[E_TIME]);
+            bool emit_tick;
+            bool ok = is_sel
+                ? roce_selective_restart(
+                    generator, sel_tx, event[E_TIME], params[P_STOP_TIME], false, emit_tick)
+                : roce_restart(generator, event[E_TIME], params[P_STOP_TIME], emit_tick);
+            if (!ok) {
+                set_semantic_error(error, 88, node);
+                return false;
+            }
+            if (is_sel) {
+                roce_selective_settle(generator, sel_tx, generator[G_STATUS]);
+            } else {
+                roce_settle(generator, generator[G_STATUS]);
+            }
+#else
             if (generator[G_ROCE_PACER_ARMED] != 0 || generator[G_ROCE_WINDOW_PARKED] != 0 ||
                 generator[G_STATUS] == 3 || generator[G_ROCE_NEXT_PSN] >= total ||
                 generator[G_ROCE_SND_UNA] >= total || stage_unreleased(flow, params, tcp_state)) {
@@ -6356,6 +7395,7 @@ __device__ __forceinline__ bool roce_resume_parked(
                 return false;
             }
             roce_settle(generator, generator[G_STATUS]);
+#endif
             if (!roce_emit_timers(
                     node, event, generator, flow, emit_tick, false, error, params, node_state, fel_meta,
                     fel_records, remote_meta, remote_staging, stream_state, stream_records,
@@ -6668,7 +7708,11 @@ __device__ __forceinline__ bool stage_after_event(
             packet == STAGE_NOTIFY_PACKET);
     bool local = (kind == REMOTE_ARRIVAL &&
             (packet == TCP_ACK_PACKET || packet == ROCE_ACK_PACKET ||
-                packet == ROCE_NACK_PACKET)) ||
+                packet == ROCE_NACK_PACKET
+#if DAYS_SELECTIVE
+                || packet == ROCE_SELECTIVE_ACK_PACKET
+#endif
+            )) ||
         (kind == PACING_TIMER && (packet == DATA_PACKET || packet == STAGE_NOTIFY_PACKET));
 #endif
     if (!inbound && !local) {
@@ -8065,6 +9109,17 @@ __device__ __forceinline__ bool dispatch_event(
                 queue_meta, queue_records, remote_meta, remote_staging, stream_state,
                 stream_records, summary, observation_meta, observed, arrivals, tcp_state);
         }
+#if DAYS_SELECTIVE
+        if (MECHANISMS &&
+            (packet_kind == ROCE_ACK_PACKET || packet_kind == ROCE_NACK_PACKET ||
+                packet_kind == ROCE_SELECTIVE_ACK_PACKET ||
+                packet_kind == ROCE_SELECTIVE_NACK_PACKET)) {
+            return roce_feedback_arrival(
+                node, event, packet_kind, error, params, node_state, generators, flows, fel_meta,
+                fel_records, remote_meta, remote_staging, stream_state, stream_records, summary,
+                observation_meta, observed, arrivals, tcp_state);
+        }
+#else
         if (MECHANISMS && (packet_kind == ROCE_ACK_PACKET || packet_kind == ROCE_NACK_PACKET)) {
             return roce_feedback_arrival(
                 node, event, packet_kind == ROCE_NACK_PACKET, error, params, node_state,
@@ -8072,6 +9127,7 @@ __device__ __forceinline__ bool dispatch_event(
                 stream_state, stream_records, summary, observation_meta, observed, arrivals,
                 tcp_state);
         }
+#endif
 #endif
         // The stage pass credits the chunk to inbound successors after this arrival.
         if (MECHANISMS && packet_kind == STAGE_NOTIFY_PACKET) {

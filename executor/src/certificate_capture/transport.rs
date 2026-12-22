@@ -88,7 +88,7 @@ impl TransportWitnesses {
             for r in &host.tcp_receivers {
                 self.tcp_receiver(label, id, r, true);
             }
-            for r in &host.dcqcn_receivers {
+            for r in host.dcqcn_receivers_slice() {
                 self.dcqcn_receiver(label, id, r);
             }
             for r in host.roce_receivers.as_deref().unwrap_or_default() {
@@ -119,10 +119,11 @@ impl TransportWitnesses {
             self.sender(step, node.0, &host.generators[i]);
         }
         let roce = host.roce_receivers.as_deref().unwrap_or_default();
+        let dcqcn = host.dcqcn_receivers_slice();
         if let Ok(i) = host.tcp_receivers.binary_search_by_key(&flow, |r| r.flow) {
             self.tcp_receiver(step, node.0, &host.tcp_receivers[i], false);
-        } else if let Ok(i) = host.dcqcn_receivers.binary_search_by_key(&flow, |r| r.flow) {
-            self.dcqcn_receiver(step, node.0, &host.dcqcn_receivers[i]);
+        } else if let Ok(i) = dcqcn.binary_search_by_key(&flow, |r| r.flow) {
+            self.dcqcn_receiver(step, node.0, &dcqcn[i]);
         } else if let Ok(i) = roce.binary_search_by_key(&flow, |r| r.flow) {
             self.roce_receiver(step, node.0, &roce[i]);
         }

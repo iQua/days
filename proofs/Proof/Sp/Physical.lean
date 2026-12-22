@@ -48,7 +48,8 @@ def TrafficAt (f : FlowDescriptor) (slots : Slots) (starts : List Nat) (d : Pack
     (link : LinkId) : Prop :=
   match d.kind with
   | .Data | .RoceData _ | .TcpData _ | .HpccData _ => link ∈ f.route.val
-  | .DcqcnCnp _ | .RoceAck _ | .RoceNack _ | .HpccAck _ | .HpccNack _ => link ∈ f.reverse_route.val
+  | .DcqcnCnp _ | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _ | .RoceSelectiveNack _
+  | .HpccAck _ | .HpccNack _ => link ∈ f.reverse_route.val
   | .TcpAck _ => f.feedback_priority = f.priority
   | .Feedback =>
     (∃ j, 1 ≤ j ∧ f.reverse_route.val[j]? = some link ∧ ∃ k ∈ starts, k ≤ j) ∨

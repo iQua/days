@@ -547,7 +547,7 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
             });
         }
         if host
-            .dcqcn_receivers
+            .dcqcn_receivers_slice()
             .iter()
             .any(|rx| rx.last_cnp_time_ns.is_some())
         {
@@ -561,6 +561,35 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
             }) {
                 return Err(CertificateCaptureError::ResumedImageUnsupported {
                     reason: "RoCE receiver state is non-zero",
+                });
+            }
+        }
+        if let Some(selective) = &host.roce_selective {
+            if selective.senders.iter().any(|s| {
+                s.una_ord != 0
+                    || s.high_ord != 0
+                    || s.pending_repair_count != 0
+                    || s.repair_cursor != 0
+                    || s.timer_generation != 0
+                    || s.active_timer_generation != 0
+                    || s.retry_count != 0
+                    || s.exhausted
+                    || s.first_send_time_ns.is_some()
+                    || s.acked.iter().any(|&w| w != 0)
+                    || s.pending_repairs.iter().any(|&w| w != 0)
+            }) {
+                return Err(CertificateCaptureError::ResumedImageUnsupported {
+                    reason: "selective RoCE sender state is non-zero",
+                });
+            }
+            if selective.receivers.iter().any(|rx| {
+                rx.expected_ord != 0
+                    || rx.expected_psn != 0
+                    || rx.high_ord != 0
+                    || rx.received.iter().any(|&w| w != 0)
+            }) {
+                return Err(CertificateCaptureError::ResumedImageUnsupported {
+                    reason: "selective RoCE receiver state is non-zero",
                 });
             }
         }
@@ -1245,6 +1274,8 @@ const fn packet_kind_name(kind: PacketKind) -> &'static str {
         PacketKind::RoceData(_) => "roce_data",
         PacketKind::RoceAck(_) => "roce_ack",
         PacketKind::RoceNack(_) => "roce_nack",
+        PacketKind::RoceSelectiveAck(_) => "roce_selective_ack",
+        PacketKind::RoceSelectiveNack(_) => "roce_selective_nack",
         PacketKind::RocePacingTimer => "roce_pacing_timer",
         PacketKind::StageNotify => "stage_notify",
         PacketKind::CreditReturn(_) => "credit_return",

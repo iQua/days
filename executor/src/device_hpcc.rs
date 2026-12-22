@@ -38,10 +38,10 @@ pub(crate) const NONE: u64 = u64::MAX;
 pub(crate) const GENERATOR_KIND_HPCC: u64 = 5;
 
 /// Device packet kind codes for HPCC (matching `partition/codec.rs`).
-pub(crate) const HPCC_DATA_PACKET: u64 = 13;
-pub(crate) const HPCC_ACK_PACKET: u64 = 14;
-pub(crate) const HPCC_NACK_PACKET: u64 = 15;
-pub(crate) const HPCC_PACING_TIMER_PACKET: u64 = 16;
+pub(crate) const HPCC_DATA_PACKET: u64 = 15;
+pub(crate) const HPCC_ACK_PACKET: u64 = 16;
+pub(crate) const HPCC_NACK_PACKET: u64 = 17;
+pub(crate) const HPCC_PACING_TIMER_PACKET: u64 = 18;
 
 // Common pacer slots shared with Rate / DCQCN / RoCE (`device_mechanism.rs`).
 const G_RATE_FIRST: usize = 12;

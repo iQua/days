@@ -106,6 +106,8 @@ pub const fn packet_kind(kind: PacketKind) -> &'static str {
         PacketKind::RoceData(_) => "roce_data",
         PacketKind::RoceAck(_) => "roce_ack",
         PacketKind::RoceNack(_) => "roce_nack",
+        PacketKind::RoceSelectiveAck(_) => "roce_selective_ack",
+        PacketKind::RoceSelectiveNack(_) => "roce_selective_nack",
         PacketKind::RocePacingTimer => "roce_pacing_timer",
         PacketKind::StageNotify => "stage_notify",
         PacketKind::CreditReturn(_) => "credit_return",

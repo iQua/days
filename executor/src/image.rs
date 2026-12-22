@@ -43,8 +43,12 @@ pub struct HostState {
     pub stages: Vec<Option<CollectiveStage>>,
     /// Target-owned TCP cumulative-ACK state in canonical `FlowId` order.
     pub tcp_receivers: Vec<TcpReceiverState>,
-    /// Target-owned DCQCN CNP interval state in canonical `FlowId` order.
-    pub dcqcn_receivers: Vec<DcqcnReceiverState>,
+    /// Target-owned DCQCN CNP interval state in canonical `FlowId` order, or `None` on a host
+    /// that receives no DCQCN flow.
+    ///
+    /// Stored as an optional boxed slice matching `roce_receivers`: a host without any pays the
+    /// 16-B pointer and no allocation. `validate` refuses `Some` of an empty slice.
+    pub dcqcn_receivers: Option<Box<[DcqcnReceiverState]>>,
     /// Target-owned RoCE queue-pair receivers in canonical `FlowId` order, or `None` on a host
     /// that receives no queue pair.
     ///
@@ -52,6 +56,9 @@ pub struct HostState {
     /// 16-B pointer and no allocation, and a host with any pays one allocation. `validate` refuses
     /// `Some` of an empty slice, so `None` is the only empty shape.
     pub roce_receivers: Option<Box<[RoceReceiverState]>>,
+    /// Owner-local selective-recovery state (R25) for a host that owns at least one selective
+    /// RoCE sender or receiver, or `None` otherwise (8 B, zero allocation when unused).
+    pub roce_selective: Option<Box<crate::HostSelectiveRoceState>>,
     /// Host egress flow control for PFC (`[link.pfc] host_links`) or hop-by-hop credits.
     /// A host with neither pays for the 8-byte pointer and makes no allocation.
     pub pfc: Option<Box<HostPfcState>>,
@@ -159,6 +166,40 @@ impl HostState {
             .as_deref_mut()
             .and_then(HostPfcState::hpcc_state_mut)
     }
+
+    /// Target-owned DCQCN receiver slice (empty when absent).
+    #[inline(always)]
+    pub fn dcqcn_receivers_slice(&self) -> &[DcqcnReceiverState] {
+        self.dcqcn_receivers.as_deref().unwrap_or(&[])
+    }
+
+    /// Mutable target-owned DCQCN receiver slice (empty when absent).
+    #[inline(always)]
+    pub fn dcqcn_receivers_slice_mut(&mut self) -> &mut [DcqcnReceiverState] {
+        self.dcqcn_receivers.as_deref_mut().unwrap_or(&mut [])
+    }
+
+    /// Whether this host owns any selective-recovery RoCE sender or receiver.
+    #[inline(always)]
+    pub fn has_selective_roce(&self) -> bool {
+        self.roce_selective.is_some()
+    }
+
+    /// Looks up a selective-recovery RoCE sender by `flow`.
+    #[inline(always)]
+    pub fn selective_sender(&self, flow: FlowId) -> Option<&crate::RoceSelectiveSenderState> {
+        let senders = &self.roce_selective.as_deref()?.senders;
+        let idx = senders.binary_search_by_key(&flow, |s| s.flow).ok()?;
+        Some(&senders[idx])
+    }
+
+    /// Looks up a selective-recovery RoCE receiver by `flow`.
+    #[inline(always)]
+    pub fn selective_receiver(&self, flow: FlowId) -> Option<&crate::RoceSelectiveReceiverState> {
+        let receivers = &self.roce_selective.as_deref()?.receivers;
+        let idx = receivers.binary_search_by_key(&flow, |r| r.flow).ok()?;
+        Some(&receivers[idx])
+    }
 }
 
 /// A host's generator table as `Debug` renders it: each generator with its stage record inline.
@@ -224,12 +265,18 @@ impl fmt::Debug for HostState {
             .field("generators", &GeneratorsWithStages(self))
             .field("tcp_receivers", &self.tcp_receivers);
         // Omit empty DCQCN receiver lists to preserve the frozen image bytes.
-        if !self.dcqcn_receivers.is_empty() {
-            debug.field("dcqcn_receivers", &self.dcqcn_receivers);
+        if let Some(receivers) = &self.dcqcn_receivers {
+            if !receivers.is_empty() {
+                debug.field("dcqcn_receivers", receivers);
+            }
         }
         // Omit absent RoCE receivers to preserve the frozen image bytes.
         if let Some(receivers) = &self.roce_receivers {
             debug.field("roce_receivers", receivers);
+        }
+        // Omit absent selective RoCE state to preserve the frozen image bytes.
+        if let Some(selective) = &self.roce_selective {
+            debug.field("roce_selective", selective);
         }
         // Omitting the absent host-link PFC state preserves every image byte without it.
         if let Some(pfc) = &self.pfc {
@@ -805,6 +852,8 @@ impl FlowDescriptor {
             PacketKind::DcqcnCnp(_)
             | PacketKind::RoceAck(_)
             | PacketKind::RoceNack(_)
+            | PacketKind::RoceSelectiveAck(_)
+            | PacketKind::RoceSelectiveNack(_)
             | PacketKind::HpccAck(_)
             | PacketKind::HpccNack(_) => self.feedback_priority,
             _ => self.priority,
@@ -1538,14 +1587,20 @@ pub enum PacketKind {
     /// On dequeue, the downstream switch egress LP returns credits to the upstream link
     /// owner over the reverse control channel.
     CreditReturn(CreditReturnHeader) = 12,
+    /// Selective ACK carrying cumulative byte frontier, trigger identity, and trigger-relative
+    /// 64-bit SACK bitmap (UE 1.0.2 §§3.5.10.6, 3.5.11.4.5–7, 3.5.11.14).
+    RoceSelectiveAck(crate::RoceSelectiveAckHeader) = 13,
+    /// Targeted selective NACK naming the specific missing byte PSN in `acknowledgment`
+    /// (UE 1.0.2 §§3.5.12.7, 3.5.15.2).
+    RoceSelectiveNack(RoceAckHeader) = 14,
     /// HPCC RoCE data packet carrying application payload plus configured INT wire overhead.
-    HpccData(HpccDataHeader) = 13,
+    HpccData(HpccDataHeader) = 15,
     /// HPCC cumulative ACK echoing the triggering data packet's INT prefix.
-    HpccAck(RoceAckHeader) = 14,
+    HpccAck(RoceAckHeader) = 16,
     /// HPCC cumulative NACK echoing the triggering data packet's INT prefix.
-    HpccNack(RoceAckHeader) = 15,
+    HpccNack(RoceAckHeader) = 17,
     /// A source-local zero-byte token of an HPCC pacer. Never enqueued or transmitted.
-    HpccPacingTimer = 16,
+    HpccPacingTimer = 18,
 }
 
 impl PartialEq for PacketKind {
@@ -1564,8 +1619,10 @@ impl PartialEq for PacketKind {
             (Self::RoceData(a), Self::RoceData(b)) => a == b,
             (Self::RoceAck(a), Self::RoceAck(b))
             | (Self::RoceNack(a), Self::RoceNack(b))
+            | (Self::RoceSelectiveNack(a), Self::RoceSelectiveNack(b))
             | (Self::HpccAck(a), Self::HpccAck(b))
             | (Self::HpccNack(a), Self::HpccNack(b)) => a == b,
+            (Self::RoceSelectiveAck(a), Self::RoceSelectiveAck(b)) => a == b,
             (Self::CreditReturn(a), Self::CreditReturn(b)) => a == b,
             (Self::HpccData(a), Self::HpccData(b)) => a == b,
             _ => false,
@@ -1600,6 +1657,8 @@ impl PacketKind {
                 | Self::DcqcnCnp(_)
                 | Self::RoceAck(_)
                 | Self::RoceNack(_)
+                | Self::RoceSelectiveAck(_)
+                | Self::RoceSelectiveNack(_)
                 | Self::HpccAck(_)
                 | Self::HpccNack(_)
         )
@@ -1615,6 +1674,8 @@ impl PacketKind {
             self,
             Self::RoceAck(_)
                 | Self::RoceNack(_)
+                | Self::RoceSelectiveAck(_)
+                | Self::RoceSelectiveNack(_)
                 | Self::HpccAck(_)
                 | Self::HpccNack(_)
                 | Self::DcqcnCnp(_)
@@ -1641,10 +1702,12 @@ impl PacketKind {
             Self::RocePacingTimer => 10,
             Self::StageNotify => 11,
             Self::CreditReturn(_) => 12,
-            Self::HpccData(_) => 13,
-            Self::HpccAck(_) => 14,
-            Self::HpccNack(_) => 15,
-            Self::HpccPacingTimer => 16,
+            Self::RoceSelectiveAck(_) => 13,
+            Self::RoceSelectiveNack(_) => 14,
+            Self::HpccData(_) => 15,
+            Self::HpccAck(_) => 16,
+            Self::HpccNack(_) => 17,
+            Self::HpccPacingTimer => 18,
         }
     }
 }
@@ -1811,6 +1874,13 @@ impl fmt::Debug for SimulationImage {
             debug.field("stage_streams", &self.stage_streams);
         }
         debug.finish()
+    }
+}
+
+impl SimulationImage {
+    /// Whether any host in this image owns selective-recovery RoCE state.
+    pub fn has_selective_roce(&self) -> bool {
+        self.host_states.iter().any(HostState::has_selective_roce)
     }
 }
 
@@ -1997,8 +2067,9 @@ mod tests {
             generators: Vec::new(),
             stages: Vec::new(),
             tcp_receivers: Vec::new(),
-            dcqcn_receivers: Vec::new(),
+            dcqcn_receivers: None,
             roce_receivers: None,
+            roce_selective: None,
             pfc: None,
             next_origin_seq: 0,
             next_payload_seq: 0,

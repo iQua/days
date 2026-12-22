@@ -135,7 +135,7 @@ fn replay_checks_rational_pacing_through_a_silent_tick_and_short_tail() {
         ..d.rate
     });
     g.next_emission.status = days_executor::GeneratorStatus::Blocked;
-    image.host_states[1].dcqcn_receivers.clear();
+    image.host_states[1].dcqcn_receivers = None;
     image
         .channels
         .retain(|c| image.flows[0].route.contains(&c.link));

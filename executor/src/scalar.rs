@@ -10,6 +10,7 @@ mod queue;
 mod record;
 mod residency;
 mod round_robin;
+mod selective;
 mod source;
 mod sp;
 mod stage;
@@ -23,7 +24,9 @@ use std::fmt;
 
 use pfc::order::PfcClassOrder;
 
-use crate::fel::ScalarFutureEvents;
+use crate::fel::{
+    FutureEvents, PendingHeap, RadixFutureEvents, RadixStorage, ScalarFutureEvents, TimerMap,
+};
 use crate::packet_store::{PacketStore, Resident};
 use crate::stage_index::{HostStageIndex, HostStageSlot, ProbedTable, StageScanProbe};
 use crate::{
@@ -510,6 +513,8 @@ struct HostView<'a> {
     pfc: &'a mut Option<Box<crate::HostPfcState>>,
     /// Target-owned RoCE queue-pair receivers, read by binary search on the flow (never scanned).
     roce_receivers: &'a mut Option<Box<[crate::RoceReceiverState]>>,
+    /// Owner-local selective-recovery RoCE state, read by binary search on the flow.
+    roce_selective: &'a mut Option<Box<crate::HostSelectiveRoceState>>,
 }
 
 /// The collective progress one event produced, taken by flow in push order.
@@ -980,13 +985,83 @@ fn run_scalar_event_loop_inner<'image, const HOT_POP: bool, const HPCC: bool>(
     observation_mode: ObservationMode,
     mut after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
 ) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
-    let mut transitions = TransitionState::new(image, observation_mode)?;
+    let mut run = ScalarRun::<HPCC>(TransitionState::new(image, observation_mode)?);
     let mut events = initial_event_queue(image)?;
+    drive::<HOT_POP, _, _, _>(
+        &mut events,
+        &image.nodes,
+        image.stop_time_ns,
+        exclusive_horizon_ns,
+        &mut run,
+        |run, event, children| after_dispatch(&run.0, event, children),
+        ScalarFutureEvents::promotion_buffers,
+    )?;
+
+    // The drain reuses the heap's buffer; the result keeps exactly its events, not the run's
+    // largest event list as spare capacity.
+    let mut pending_events = events.into_sorted_vec()?;
+    pending_events.shrink_to_fit();
+    Ok((run.0, pending_events))
+}
+
+/// The two outputs of a Scalar transition are written into reusable buffers.
+/// Each call replaces the previous batch. The observer sees the children before
+/// the timer requests leave the transition state.
+trait ScalarDispatch {
+    fn dispatch_into(
+        &mut self,
+        node: NodeDescriptor,
+        handler: TransitionHandler,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError>;
+    fn take_timers_into(&mut self, timers: &mut Vec<SupersededTimer>);
+}
+
+/// A Scalar run's transition state with HPCC handling fixed for the whole run, so `drive`
+/// dispatches an image without HPCC through handlers that contain none.
+#[repr(transparent)]
+struct ScalarRun<'image, const HPCC: bool>(TransitionState<'image>);
+
+impl<const HPCC: bool> ScalarDispatch for ScalarRun<'_, HPCC> {
+    #[inline]
+    fn dispatch_into(
+        &mut self,
+        node: NodeDescriptor,
+        handler: TransitionHandler,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        children.clear();
+        self.0
+            .dispatch_selected::<HPCC>(node, handler, event, children, None)
+    }
+
+    #[inline]
+    fn take_timers_into(&mut self, timers: &mut Vec<SupersededTimer>) {
+        timers.clear();
+        self.0.take_superseded_timers(timers);
+    }
+}
+
+#[inline]
+fn drive<const HOT_POP: bool, H: PendingHeap, M: TimerMap + TimerSearch, S: ScalarDispatch>(
+    events: &mut ScalarFutureEvents<H, M>,
+    nodes: &[NodeDescriptor],
+    stop_time_ns: u64,
+    exclusive_horizon_ns: Option<u64>,
+    transitions: &mut S,
+    mut after_dispatch: impl FnMut(&S, Event, &[Event]),
+    allocate: impl Copy + FnOnce() -> (FutureEvents<H, M>, Box<RadixFutureEvents<H, M>>),
+) -> Result<(), ExecutionError>
+where
+    RadixFutureEvents<H, M>: RadixStorage,
+{
     let mut children = Vec::new();
     let mut superseded = Vec::new();
 
     while events.peek_min_time_ns().is_some_and(|time_ns| {
-        time_ns <= image.stop_time_ns
+        time_ns <= stop_time_ns
             && exclusive_horizon_ns.is_none_or(|horizon_ns| time_ns < horizon_ns)
     }) {
         let event = if HOT_POP {
@@ -995,22 +1070,41 @@ fn run_scalar_event_loop_inner<'image, const HOT_POP: bool, const HPCC: bool>(
             events.pop()
         }?
         .expect("peek_min_time_ns established a pending event");
-        transitions.dispatch_inner::<HPCC>(event, &mut children, None)?;
-        after_dispatch(&transitions, event, &children);
-        transitions.take_superseded_timers(&mut superseded);
-        for timer in superseded.drain(..) {
-            events.remove_superseded_timer(timer)?;
-        }
-        for child in children.drain(..) {
-            events.insert(child)?;
-        }
+        let (node, handler) = dispatch_target(nodes, event)?;
+        transitions.dispatch_into(node, handler, event, &mut children)?;
+        after_dispatch(transitions, event, &children);
+        transitions.take_timers_into(&mut superseded);
+        retire_timers(events, &superseded)?;
+        insert_children(events, &children, allocate)?;
     }
+    Ok(())
+}
 
-    // The drain reuses the heap's buffer; the result keeps exactly its events, not the run's
-    // largest event list as spare capacity.
-    let mut pending_events = events.into_sorted_vec()?;
-    pending_events.shrink_to_fit();
-    Ok((transitions, pending_events))
+#[inline]
+fn retire_timers<H, M: TimerSearch>(
+    events: &mut ScalarFutureEvents<H, M>,
+    timers: &[SupersededTimer],
+) -> Result<(), ExecutionError> {
+    let mut i = 0;
+    while i < timers.len() {
+        events.remove_superseded_timer(timers[i])?;
+        i += 1;
+    }
+    Ok(())
+}
+
+#[inline]
+fn insert_children<H: PendingHeap, M: TimerMap>(
+    events: &mut ScalarFutureEvents<H, M>,
+    children: &[Event],
+    allocate: impl Copy + FnOnce() -> (FutureEvents<H, M>, Box<RadixFutureEvents<H, M>>),
+) -> Result<(), ExecutionError> {
+    let mut i = 0;
+    while i < children.len() {
+        events.insert_with(children[i], allocate)?;
+        i += 1;
+    }
+    Ok(())
 }
 
 /// Whether `image` carries any HPCC sender, receiver, or participating INT switch egress.
@@ -1240,6 +1334,7 @@ pub(crate) struct TransitionState<'image> {
     local_node: Option<NodeDescriptor>,
     packets: PacketStore<ResidentPacket>,
     observation_mode: ObservationMode,
+    has_selective_roce: bool,
     summary: RunSummary,
     observed_packets: BTreeMap<PayloadId, PacketDescriptor>,
     departures: Vec<(EventKey, PacketDeparture)>,
@@ -1683,6 +1778,7 @@ impl<'image> TransitionState<'image> {
             paused_fifo_queues,
         } = derive_switch_queue_bytes(image, &switch_states, None, &packets)?;
 
+        let has_selective_roce = hosts.slices().0.iter().any(HostState::has_selective_roce);
         let mut state = Self {
             image,
             hosts,
@@ -1692,6 +1788,7 @@ impl<'image> TransitionState<'image> {
             local_node: None,
             packets,
             observation_mode,
+            has_selective_roce,
             summary: RunSummary::default(),
             observed_packets: BTreeMap::new(),
             departures: Vec::new(),
@@ -1786,6 +1883,7 @@ impl<'image> TransitionState<'image> {
             paused_fifo_queues,
         } = derive_switch_queue_bytes(image, &switch_states, Some(node), &resident)?;
 
+        let has_selective_roce = hosts.slices().0.iter().any(HostState::has_selective_roce);
         let mut state = Self {
             image,
             hosts,
@@ -1795,6 +1893,7 @@ impl<'image> TransitionState<'image> {
             local_node: Some(node),
             packets: resident,
             observation_mode,
+            has_selective_roce,
             summary: RunSummary::default(),
             observed_packets: BTreeMap::new(),
             departures: Vec::new(),
@@ -2041,14 +2140,18 @@ impl<'image> TransitionState<'image> {
         children: &mut Vec<Event>,
         hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
-        let node = self.node(event.target)?;
-        let handler = resolve_transition(node.kind, event.kind).ok_or(
-            ExecutionError::UnsupportedTransition {
-                node: node.id,
-                kind: node.kind,
-                event_kind: event.kind,
-            },
-        )?;
+        let (node, handler) = dispatch_target(&self.image.nodes, event)?;
+        self.dispatch_selected::<HPCC>(node, handler, event, children, hpcc_outbound)
+    }
+
+    fn dispatch_selected<const HPCC: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        handler: TransitionHandler,
+        event: Event,
+        children: &mut Vec<Event>,
+        hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
+    ) -> Result<(), ExecutionError> {
         self.stage_probe.note_dispatch();
         match handler {
             TransitionHandler::HostPacketArrival => self.host_packet_arrival(node, event, children),
@@ -2067,10 +2170,10 @@ impl<'image> TransitionState<'image> {
             TransitionHandler::SwitchRemoteArrival =>
                 self.switch_remote_arrival::<HPCC>(node, event, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::HostRetransmissionTimeout => {
-                self.host_retransmission_timeout::<HPCC>(node, event, children)
+                self.dispatch_host_retransmission_timeout::<HPCC>(node, event, children)
             }
             TransitionHandler::HostPacingTimer => {
-                self.host_pacing_timer::<HPCC>(node, event, children)
+                self.dispatch_host_pacing_timer::<HPCC>(node, event, children)
             }
         }
     }
@@ -2091,9 +2194,7 @@ impl<'image> TransitionState<'image> {
     }
 
     fn node(&self, id: NodeId) -> Result<NodeDescriptor, ExecutionError> {
-        indexed_lookup(&self.image.nodes, id.0, |node| node.id == id)
-            .copied()
-            .ok_or(ExecutionError::UnknownNode(id))
+        node_descriptor(&self.image.nodes, id)
     }
 
     fn host_state_mut(&mut self, node: NodeDescriptor) -> Result<&mut HostState, ExecutionError> {
@@ -2143,6 +2244,7 @@ impl<'image> TransitionState<'image> {
             received_packets,
             pfc,
             roce_receivers,
+            roce_selective,
             ..
         } = state;
         let view = HostView {
@@ -2161,6 +2263,7 @@ impl<'image> TransitionState<'image> {
             egress_link: *egress_link,
             pfc,
             roce_receivers,
+            roce_selective,
         };
         Ok((view, index))
     }
@@ -2480,11 +2583,7 @@ impl<'image> TransitionState<'image> {
     }
 
     fn local_state_slot(&self, node: NodeDescriptor) -> Result<usize, ExecutionError> {
-        match self.local_node {
-            Some(local) if local == node => Ok(0),
-            Some(_) => Err(ExecutionError::UnknownNode(node.id)),
-            None => Ok(node.state_slot as usize),
-        }
+        state_slot(self.local_node, node)
     }
 
     #[cfg(debug_assertions)]
@@ -3225,15 +3324,55 @@ fn tcp_receive_range(receiver: &mut crate::TcpReceiverState, start: u64, end: u6
     receiver.out_of_order = kept;
 }
 
+#[inline]
+fn dispatch_target(
+    nodes: &[NodeDescriptor],
+    event: Event,
+) -> Result<(NodeDescriptor, TransitionHandler), ExecutionError> {
+    let node = node_descriptor(nodes, event.target)?;
+    let handler =
+        resolve_transition(node.kind, event.kind).ok_or(ExecutionError::UnsupportedTransition {
+            node: node.id,
+            kind: node.kind,
+            event_kind: event.kind,
+        })?;
+    Ok((node, handler))
+}
+
+#[inline]
+fn state_slot(
+    local_node: Option<NodeDescriptor>,
+    node: NodeDescriptor,
+) -> Result<usize, ExecutionError> {
+    match local_node {
+        Some(local) if local == node => Ok(0),
+        Some(_) => Err(ExecutionError::UnknownNode(node.id)),
+        None => Ok(node.state_slot as usize),
+    }
+}
+
+#[inline]
+fn node_descriptor(nodes: &[NodeDescriptor], id: NodeId) -> Result<NodeDescriptor, ExecutionError> {
+    match indexed_lookup(nodes, id.0, |node| node.id == id) {
+        Some(node) => Ok(*node),
+        None => Err(ExecutionError::UnknownNode(id)),
+    }
+}
+
 fn indexed_lookup<T>(table: &[T], id: u64, matches_id: impl Fn(&T) -> bool) -> Option<&T> {
-    let indexed = usize::try_from(id)
-        .ok()
-        .and_then(|index| table.get(index))
-        .filter(|descriptor| matches_id(descriptor));
+    if let Ok(index) = usize::try_from(id) {
+        if index < table.len() && matches_id(&table[index]) {
+            return Some(&table[index]);
+        }
+    }
 
     // Validated images always return above. The fallback preserves `run_scalar` behavior and
     // checked `Unknown*` errors for legacy hand-built callers that intentionally skip validation.
-    indexed.or_else(|| table.iter().find(|descriptor| matches_id(descriptor)))
+    let mut i = 0;
+    while i < table.len() && !matches_id(&table[i]) {
+        i += 1;
+    }
+    table.get(i)
 }
 
 /// The image's initial events as the run's future-event list. A duplicate key is refused here, at
@@ -3903,8 +4042,9 @@ mod tests {
                         }],
                         stages: Vec::new(),
                         tcp_receivers: Vec::new(),
-                        dcqcn_receivers: Vec::new(),
+                        dcqcn_receivers: None,
                         roce_receivers: None,
+                        roce_selective: None,
                         pfc: None,
                         next_origin_seq: 1,
                         next_payload_seq: 1,
@@ -3920,7 +4060,7 @@ mod tests {
                         generators: Vec::new(),
                         stages: Vec::new(),
                         tcp_receivers: Vec::new(),
-                        dcqcn_receivers: Vec::new(),
+                        dcqcn_receivers: None,
                         roce_receivers: Some(Box::new([crate::RoceReceiverState {
                             flow,
                             total_bytes,
@@ -3932,6 +4072,7 @@ mod tests {
                             last_nack: None,
                             duplicate_ack: false,
                         }])),
+                        roce_selective: None,
                         pfc: None,
                         next_origin_seq: 0,
                         next_payload_seq: 0,

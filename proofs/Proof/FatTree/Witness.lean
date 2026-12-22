@@ -298,6 +298,7 @@ def captured : Capture where
 
 deriving instance DecidableEq for FatTreeSpec.Dcqcn
 deriving instance DecidableEq for FatTreeSpec.Control
+deriving instance DecidableEq for FatTreeSpec.Recovery
 deriving instance DecidableEq for FatTreeSpec.Roce
 deriving instance DecidableEq for FatTreeSpec.Termination
 deriving instance DecidableEq for FatTreeSpec.Kind
@@ -332,9 +333,9 @@ def trafficOf (t : List Nat) : Option Traffic :=
       | 6 => some .dctcp
       | 3 => some (.dcqcn (dcqcnOf rest))
       | 4 => some (.roce ⟨.dcqcn (dcqcnOf rest), rest[14]!, rest[15]!, rest[16]!, rest[17]! = 1,
-          rest[18]!, rest[19]!, rest[20]! = 1⟩)
+          rest[18]!, rest[19]!, rest[20]! = 1, .goBackN⟩)
       | 5 => some (.roce ⟨.lineRate rest[0]!, rest[1]!, rest[2]!, rest[3]!, rest[4]! = 1, rest[5]!,
-          rest[6]!, rest[7]! = 1⟩)
+          rest[6]!, rest[7]! = 1, .goBackN⟩)
       | _ => none
     k.map fun k => ⟨d, i, s, termination, k⟩
   | _ => none
@@ -388,10 +389,10 @@ open RustEndpoints.scenario.compile in
 def rRoce (t : List Nat) : RoceTrafficKey :=
   match t.drop 5 with
   | 4 :: rest => ⟨.Dcqcn (rDcqcn rest), w64 rest[14]!, w64 rest[15]!, w64 rest[16]!, rest[17]! = 1,
-      w64 rest[18]!, w64 rest[19]!, rest[20]! = 1⟩
+      w64 rest[18]!, w64 rest[19]!, rest[20]! = 1, .GoBackN⟩
   | 5 :: rest => ⟨.LineRate (w8 rest[0]!), w64 rest[1]!, w64 rest[2]!, w64 rest[3]!, rest[4]! = 1,
-      w64 rest[5]!, w64 rest[6]!, rest[7]! = 1⟩
-  | _ => ⟨.LineRate 0#u8, 0#u64, 0#u64, 0#u64, false, 0#u64, 0#u64, false⟩
+      w64 rest[5]!, w64 rest[6]!, rest[7]! = 1, .GoBackN⟩
+  | _ => ⟨.LineRate 0#u8, 0#u64, 0#u64, 0#u64, false, 0#u64, 0#u64, false, .GoBackN⟩
 
 open RustEndpoints.scenario.compile in
 /-- Flow `i`'s traffic key; a RoCE kind names entry `i` of the RoCE table. -/
