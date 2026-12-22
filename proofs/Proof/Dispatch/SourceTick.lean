@@ -774,13 +774,13 @@ theorem roce_ticked {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor} {pa
           Sent look parent packet.flow step sent (view h g x.packets).port port before out ∧
           Stored h h' position { generator := g2, next_payload_seq := seq
                                  sourced_packets := sourced, pfc := pfc
-                                   selective := h.roce_selective, port := port } :=
+                                 selective := h.roce_selective, port := port } :=
       fun run => tailed owner reads put run
     have done : ∃ h', Rehosted x y t node.state_slot.val h' ∧ ∃ port,
         Sent look parent packet.flow step sent (view h g x.packets).port port before out ∧
         Stored h h' position { generator := g2, next_payload_seq := seq
                                sourced_packets := sourced, pfc := pfc
-                                   selective := h.roce_selective, port := port } := by
+                               selective := h.roce_selective, port := port } := by
       cases snap with
       | none => exact tail run
       | some old =>
