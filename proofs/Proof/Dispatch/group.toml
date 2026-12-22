@@ -472,6 +472,7 @@ results = [
   "DispatchProof.TcpCounts.prepared",
   "DispatchProof.TcpCounts.plans",
   "DispatchProof.HostArm.Segments.logs",
+  "DispatchProof.HostArm.Segments.fits",
   "DispatchProof.Edges.nonempty",
   "DispatchProof.HostArm.installs_line",
   "DispatchProof.HostArm.Injects.once",

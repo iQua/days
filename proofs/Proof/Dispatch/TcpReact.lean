@@ -66,10 +66,7 @@ theorem reacting {image : SimulationImage (family (Role Kept))} {arm : model.Tra
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
       (states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → f.kind = .data →
       sends h f.flow = true → m.id ∈ course p)
-    (sized : ∀ {x y s n a old out}, reached x s →
-      Call d image fix.marks (reads (H := Kept) false net fits payloads).timers x y s n arm a old out →
-      ∀ p t, (reads (H := Kept) false net fits payloads).identity y p = some t →
-        ¬Below image (reads (H := Kept) false net fits payloads).counter s p → fits t)
+    {ps : List RustTime.image.PacketDescriptor} (sized : ∀ q ∈ ps, fits (factsOf q))
     (run : InRun d image (reads false net fits payloads) course fix arm (Answers image replies) reached)
     (given : Fits image net reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
@@ -77,7 +74,7 @@ theorem reacting {image : SimulationImage (family (Role Kept))} {arm : model.Tra
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
     {x shown : Rust} {before : MachineState (family (Role Kept))} {n : RustTime.image.NodeDescriptor} {a : Raw}
     {old children blank : Children} {s s' : RustTime.image.HostState} {ops : List scalar.ChildEmission} {flow : event.FlowId}
-    {ps : List RustTime.image.PacketDescriptor} {mark : Option stage_index.HostStageSlot}
+    {mark : Option stage_index.HostStageSlot}
     {rows : List Recorded} {cursor : U64} {req : Option scalar.SupersededTimer} {timer : Option ArmedTimer}
     (sync : Synced image (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
       x before) (wf : MachineWellFormed image before)
@@ -280,7 +277,9 @@ theorem reacting {image : SimulationImage (family (Role Kept))} {arm : model.Tra
   case fit =>
     intro p inside e at'
     obtain ⟨q, is, rfl⟩ := mine.mp ((onlyFresh p).mp inside)
-    exact sized there called _ _ (by simp [reads, at']) (unissued q is)
+    rw [entry q is] at at'
+    cases at'
+    exact sized q is
   case shows =>
     intro p old
     by_cases eq : p = a.payload.val

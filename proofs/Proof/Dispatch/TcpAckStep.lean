@@ -153,7 +153,8 @@ structure Outcome (brings : Raw → image.PacketDescriptor → Prop) (sentBits :
       scalar.tcp.prepare source g' c v choice fill reserved = ok (.Ok plan, g2, c', v')
   /-- The segments are recorded, and lie within the flow. -/
   logs : ∀ g t, s.generators.val[position.val]? = some g → g.flow = packet.flow → g.kind = .Tcp t →
-    Counted s.roce_selective g' → fixedOf g' = fixedOf g → TcpLedger.Logs s x.tcp_sent_segments y.tcp_sent_segments ps
+    Counted s.roce_selective g' → fixedOf g' = fixedOf g → (Idle g → note.request = none) →
+    TcpLedger.Logs s x.tcp_sent_segments y.tcp_sent_segments ps
   minted : ∀ p ∈ ps, p.id.val % x.image.nodes.val.length = a.target.val ∧
     s.next_payload_seq.val ≤ p.id.val / x.image.nodes.val.length ∧
     p.id.val / x.image.nodes.val.length < s'.next_payload_seq.val
@@ -230,7 +231,7 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
         rows := ⟨[], .nil .., rfl, by simp⟩
         timers := cancels
         plans := .inl ⟨asks, rfl, rfl⟩
-        logs := fun g t at' flow kind _ _ within => .inr ⟨_, g, t, at', kind, flow ▸ aside, sorted',
+        logs := fun g t at' flow kind _ _ _ within => .inr ⟨_, g, t, at', kind, flow ▸ aside, sorted',
           cleared.within (within _ g t at' kind), by simp⟩
         minted := by simp
         step := .rests hears asks }
@@ -298,7 +299,7 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
         rows := ⟨rows, batch, wires, rings⟩
         timers := by rw [timers]; exact cancels
         plans := .inr ⟨_, _, _, _, _, _, _, _, plan, by rw [asks]; simp, rfl, rfl, prepares⟩
-        logs := fun g t at' flow kind counted fixed within => by
+        logs := fun g t at' flow kind counted fixed silent within => by
           obtain ⟨t1, kind1, total1⟩ := TcpCounts.same_total fixed kind
           have old := cleared.within (within _ g t at' kind)
           have new := TcpCounts.plans (l := l) (flow := g.flow) counted kind1 (total1 ▸ old) (flow ▸ A.chooses) prepares
@@ -306,7 +307,8 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
           rw [segments]
           exact .inr ⟨_, g, t, at', kind, flow ▸ aside.trans aside2, sorted2,
             TcpLedger.recorded_within old (fun p mem => new p (by simpa [alloc.vec.Vec.deref] using mem)) records,
-            fun p mem => ⟨(fromFlow p mem).1.trans flow.symm, new p mem⟩⟩
+            fun p mem => ⟨(fromFlow p mem).1.trans flow.symm, new p mem,
+              fun idle => by have := silent idle; rw [asks] at this; cases this⟩⟩
         minted := minted
         step := ?_ }
     · refine A.hosts.trans ?_

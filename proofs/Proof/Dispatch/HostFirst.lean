@@ -176,7 +176,8 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     exact .inr ⟨_, g, t0, generatorAt, kind0, flowG ▸ asideS.trans asideR, sortedR,
       TcpLedger.recorded_within (TcpLedger.seeded_within (within _ g t0 generatorAt kind0)
         ⟨full header kind g mem flowG t0 kind0, header, kind, by rw [starts]; omega⟩ seed) (fun p mem => fresh p (by simpa [alloc.vec.Vec.deref] using mem)) noted,
-      fun p mem => ⟨(fromFlow p mem).1.trans flowG.symm, fresh p mem⟩⟩
+      fun p mem => ⟨(fromFlow p mem).1.trans flowG.symm, fresh p mem, fun idle => by
+        rw [TcpCounts.scheduled initial] at idle; cases idle⟩⟩
   -- The source's part, for any wake that names the head of the queue.
   let L := line a.key.time_ns (h.queue.contents.map (·.val), (h.queue.contents.map (·.val)).map (seesIn (packets x)))
     (e.descriptor :: plan.packets.val)

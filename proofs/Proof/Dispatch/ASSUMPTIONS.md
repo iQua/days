@@ -857,7 +857,10 @@ handler bodies remains open.
    - `Returns`, for the kinds with an answer and for TCP acknowledgments: three facts about the image. The node
      tables have the same length, each node id is a position in the table,
      and a feedback packet starts at the declared target of its flow.
-   - `sized`, for the same kinds: a packet with a new id `fits`.
+   - `sized`, for the kinds with an answer: a packet with a new id `fits`.
+     For TCP acknowledgments, and for the TCP timeout, `sized` is only about
+     the image: what meets `Edges.Fits` also `fits`. `Segments.fits` in
+     [TcpInside.lean](TcpInside.lean) gives `Edges.Fits` for each new segment.
    - `roce_data_spec` needs a valid receiver before the call
      (`validReceiverState`). The run does not supply this yet.
 
