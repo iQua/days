@@ -47,6 +47,18 @@ mutate pfc-head executor/src/scalar/switch.rs Completion.decided \
   '                (first.and(queue.queue.front().copied()), reads)
             }
             Some(crate::SwitchLinkControl::PfcInt(both)) => {' ''
+# A host port wakes only if PFC or the credits let a packet follow.
+mutate host-control executor/src/scalar/host.rs HostComplete.effect \
+  '            crate::HostPfcState::link_control_parts::<HPCC>(&state.pfc),
+            move |id| resident_packet(packets, id),' \
+  '            crate::HostPfcState::link_control_parts::<HPCC>(&None),
+            move |id| resident_packet(packets, id),' ''
+# A packet keeps its sprayed path while the packet table holds it.
+mutate spray-drop executor/src/scalar.rs Completion.finish_mode \
+  '        let packet = self.finish_transmission(node, payload)?;
+        if SPRAY && self.packets.get(&payload).is_none() {' \
+  '        let packet = self.finish_transmission(node, payload)?;
+        if SPRAY {' ''
 # Both ends of a link must be declared.
 mutate link-source executor/src/validate/structure.rs LinkTable.links_loop_facts \
   '        if node_at(nodes, link.source).is_none() {' \

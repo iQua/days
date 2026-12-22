@@ -217,15 +217,16 @@ handler bodies remains open.
   `swift::on_timeout` separately, and `on_timeout_shared` proves that both
   give the same function.
   The premises about the run are `tokens` (a pending timeout names a stored
-  token), `Listed` (a stored packet has its fixed flow), `flagged` (without
-  `has_selective_roce` no host has a selective record) and `apart` (no run
+  token), `Listed` (a stored packet has its fixed flow) and `apart` (no image
   has both HPCC and selective RoCE; admission refuses it). The Swift theorem
   also assumes how the run loop routes its tokens (`swiftly`, `others`).
-  `Acked` is one more premise about the run: a sender with status `Finished`
-  has no data in flight. The validator checks it for the initial state. That
-  every handler keeps it is not proved yet. With it, the timeout of a finished
-  sender is stale (`anyQp_live`), so finished senders stay finished
-  (`Acked.rests`). `timeouts_lawful` gives what F1 to F5 ask of the four arms.
+  `Still` says that the flag `has_selective_roce` tells whether the image has a
+  selective record, and that a sender with status `Finished` has all its data
+  acknowledged (`Counted`). So the timeout of a finished sender is stale
+  (`anyQp_live`), and finished senders stay finished. `spares` is one more
+  premise, about the four handlers only: a live timeout keeps the fixed parts
+  of the sender and the counters of every sender of the host. It is not proved
+  yet. `timeouts_lawful` gives what F1 to F5 ask of the four arms.
   **Open:** the TCP timeout. No run with a pending TCP timer is covered.
   [TcpTimeout.lean](TcpTimeout.lean) proves its first half on the shipped code:
   a stale timeout changes nothing, and a due one plans one packet and arms the
@@ -502,10 +503,39 @@ handler bodies remains open.
      still send. So the run also keeps `Resting`: a sender that was
      `Finished` at admission stays `Finished`. The validator accepts that
      status only when all data is acknowledged. `Stopped` does not
-     suffice: an ACK can let a stopped Swift sender send again. The arms
-     that change a sender still owe `Resting.set`, and that a `Finished`
-     sender creates no data. A call that keeps the senders proves it
-     with one equation (`senders_kept`).
+     suffice: an ACK can let a stopped Swift sender send again.
+
+     `Still` ([Facts.lean](Facts.lean)) holds every fact about one state of
+     the run that is not in a row. It has three kinds of field. Some parts
+     of the state are never changed: the image, the flow, the transport,
+     the timer packet, the packet size and the total bytes of each sender
+     (`fixedOf`), the flows with a selective record, the flow and the reply
+     size of each receiver, the table that finds a sender by its flow, and
+     the lengths of the tables. The senders keep `Resting` and `Counted`: a
+     sender that is done has all its data acknowledged, and a sender starts
+     each packet at a multiple of its packet size (`Edge`). The RoCE and
+     HPCC receivers keep the same for the byte that they expect
+     (`received`). For a RoCE or HPCC packet, `Facts.edge` is the byte at
+     which it ends or that it acknowledges. The condition `fits` can ask
+     that this is a packet boundary of the flow (`Edged`). The table of sent
+     TCP segments keeps the order of the flows. A call that writes no sender
+     and no receiver proves all of it with one argument (`Quiet`), and a call
+     that writes those of one host owes `Renewed`. The final
+     theorem must supply `Still` for the initial state. The timeouts of
+     the queue pairs still take their part of `Renewed` as a premise
+     (`Spares`).
+
+     The run also fixes what a packet holds when it arrives (`content`: its
+     source time and its descriptor). `InRun.comes` says that every pending
+     arrival finds its packet in the store, not ended, with this content
+     and with the CE bit of the event. For it each arm owes one line of
+     `Stores`: it changes only a packet that waits at its LP, arrives
+     there, or is new. Two more fields cost the arms nothing: a packet id
+     that was not yet given out has no HPCC record (`blank`), and a pending
+     event has a valid mark (`valid`).
+
+     Open, lane store-room: a call that stores a new packet needs a free
+     place in the packet store.
 
      `chosen` is a value of its own because a sprayed packet is stored
      before its path is chosen: the injection chooses it. A finished packet
