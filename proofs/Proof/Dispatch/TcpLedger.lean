@@ -92,7 +92,7 @@ private theorem parts {k : event.FlowId} {es : List (event.FlowId × V)} (sorted
 
 private theorem swapped {flow : event.FlowId} {before after : List (event.FlowId × V)} (v w : V) :
     Aside flow (before ++ (flow, v) :: after) (before ++ (flow, w) :: after) := fun keep off => by
-  simp [List.filter_cons, off]
+  simp [off]
 
 private theorem ordered_swap {flow : event.FlowId} {before after : List (event.FlowId × V)} {v : V} (w : V)
     (sorted : Ordered (before ++ (flow, v) :: after)) : Ordered (before ++ (flow, w) :: after) := by
@@ -120,7 +120,6 @@ theorem lends {l : Table} {flow : event.FlowId} {q back} (sorted : Ordered l.ent
     alloc.collections.btree.map.BTreeMap.entry at run
   rcases split flow l.entries with ⟨look, absent⟩ | ⟨before, w, after, look, eq⟩
   · simp only [look, bind_ok, cut, uncurry, alloc.collections.btree.map.entry.Entry.or_default,
-      alloc.collections.btree.map.BTreeMapKVGlobal.Insts.CoreDefaultDefault,
       alloc.collections.btree.map.BTreeMapKVGlobal.Insts.CoreDefaultDefault.default] at run
     cases same run
     intro q'
@@ -128,7 +127,7 @@ theorem lends {l : Table} {flow : event.FlowId} {q back} (sorted : Ordered l.ent
     have whole := parts (k := flow) sorted
     refine ⟨fun keep off => ?_, ?_⟩
     · conv_rhs => rw [← whole]
-      simp [List.filter_cons, off]
+      simp [off]
     · unfold Ordered
       simp only [List.pairwise_append, List.pairwise_cons, List.mem_filter, List.mem_cons,
         decide_eq_true_eq]
