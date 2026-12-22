@@ -153,6 +153,7 @@ checkpoints and image-API generators.
   `SourceSpec.Constant.start` with no emissions.
 - `proofs/mutate-source.sh` changes the exclusive duration end, the
   inclusive scenario stop of the step (`next <= stop_time_ns`), the credit
-  comparison, the data injection rule and the stopped-admission bound;
-  each must fail in the named theorem (`constant_refines` for the first
-  two, `spend_spec`, `data_before_eq`, `emission_ok`).
+  comparison, the timer of a source that waits for credit, the data injection
+  rule and the stopped-admission bound; each must fail in the named theorem
+  (`constant_refines` for the first two, `spend_spec`, `successor_spec`,
+  `data_before_eq`, `emission_ok`).

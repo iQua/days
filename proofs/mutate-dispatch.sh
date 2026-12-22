@@ -83,10 +83,6 @@ mutate next-lp executor/src/scalar.rs HostReady.behind_found \
 mutate origin-latest executor/src/validate/pfc/reserve.rs Reserved.latest_from \
   '            if seen.is_none_or(|seen| seen < sequence) {' \
   '            if seen.is_none_or(|seen| seen > sequence) {' ''
-# A source that waits for credit keeps its packet and sets a timer for it.
-mutate wait-forgets executor/src/scalar/source.rs SourceMade.successor_follows \
-  '                next: Some((payload, next_time)),' \
-  '                next: if emitted { Some((payload, next_time)) } else { None },' ''
 # A packet belongs to the node that its ID names.
 mutate packet-owner executor/src/validate/pfc/reserve.rs Reserved.owned_from \
   '        owned[(id % nodes as u64) as usize].push(id / nodes as u64);' \
