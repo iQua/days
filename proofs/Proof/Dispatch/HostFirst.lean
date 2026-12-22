@@ -53,7 +53,7 @@ private theorem first_waiting (q : alloc.collections.vec_deque.VecDeque event.Pa
   cases q.contents.head? <;> rfl
 
 /-- **A TCP sender's first segment.** -/
-theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before out : Children}
+theorem first_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before out : Children}
     {t : scalar.HostTables} (inv : Inv x.packets)
     (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = a.target)
     (low : a.target.val < x.image.nodes.val.length) (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries)
@@ -64,8 +64,8 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
       g.flow = e.descriptor.flow)
     {position : Usize} {header : image.TcpDataHeader}
     (found : SourceTick.Finds t node.state_slot.val e.descriptor.flow position) (kind : e.descriptor.kind = .TcpData header)
-    (run : scalar.host.TransitionState.host_packet_arrival false x node a before = ok (.Ok (), y, out)) :
-    ∃ h' b, Left false x y t node.state_slot.val a e h h' b before out := by
+    (run : scalar.host.TransitionState.host_packet_arrival SPRAY x node a before = ok (.Ok (), y, out)) :
+    ∃ h' b, Left SPRAY x y t node.state_slot.val a e h h' b before out := by
   obtain ⟨e', w, stored', ⟨ps, rfl⟩, inv', count', entries', case⟩ := Arrival.arrived inv whole table run
   obtain rfl := Option.some.inj (stored.symm.trans stored')
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id inv stored)
@@ -94,7 +94,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
   | tcp q found' header' kind' run =>
   obtain rfl := position' found'
   obtain rfl := image.PacketKind.TcpData.inj (kind.symm.trans kind')
-  obtain ⟨s1, seeded, b1, c, w, plan, first, seed, wait, log, prepare, install⟩ := TcpSend.started run
+  obtain ⟨s1, seeded, sprayer1, b1, c, w, plan, first, seed, injects1, wait, log, prepare, install⟩ := TcpSend.started run
   -- The sender charges the segment.
   obtain ⟨h0, h1, g, g1, v1, at0, generatorAt, initial, ⟨⟨gens1, rfl⟩, set1⟩, states1, rfl, put1⟩ :=
     charged (x := { x with packets := ps }) whole table first
@@ -102,7 +102,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
   have at1 := wrote put1 fits
   -- The segment waits in the queue.
   obtain ⟨h1', q1, at1', order1, states2, rfl, put2⟩ := TcpSend.enqueued
-    (x := { x with packets := ps, hosts := .Table { t with states := states1 }, tcp_sent_segments := seeded })
+    (x := { x with packets := ps, hosts := .Table { t with states := states1 }, tcp_sent_segments := seeded, spray := sprayer1 })
     (t := { t with states := states1 }) whole rfl (TcpSend.reads_of inv') wait
   obtain rfl := Option.some.inj (at1'.symm.trans at1)
   obtain ⟨summary, observed, departures, mechanism, rfl⟩ := log
@@ -114,7 +114,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
   obtain ⟨h2, h3, g1', g2, q', nodes, cursor, v2, size, at2, found2, generatorAt2, step, ⟨⟨gens3, rfl⟩, set3⟩,
     states3, rfl, put3⟩ := TcpTimeout.planned_by
       (x := { x with
-        packets := ps, hosts := .Table { t with states := states2 }, tcp_sent_segments := seeded, summary := summary
+        packets := ps, hosts := .Table { t with states := states2 }, tcp_sent_segments := seeded, spray := sprayer1, summary := summary
         observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
       (t := { t with states := states2 }) whole rfl planned
   have at2' := wrote put2 (List.getElem?_eq_some_iff.mp at1).1
@@ -212,9 +212,9 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
   obtain ⟨ready0, head0⟩ := some'
   -- The segments join, and the timer and the wake go out.
   let z : Rust := { x with
-    packets := ps, hosts := .Table { t with states := states3 }, tcp_sent_segments := sent, summary := summary
+    packets := ps, hosts := .Table { t with states := states3 }, tcp_sent_segments := sent, spray := sprayer1, summary := summary
     observed_packets := observed, departures := departures, mechanism_transitions := mechanism }
-  obtain ⟨q, ready, pending, seq, rows, moved, invY, table', _, distinct, absent, wake, batch, wires, all⟩ :=
+  obtain ⟨q, ready, pending, seq, rows, moved, invY, table', _, distinct, absent, injects2, wake, batch, wires, all⟩ :=
     TcpSend.installs (x := z) (t := { t with states := states3 }) whole rfl at3 owner inv' install
   have absentX : ∀ p ∈ plan.packets.val, packets x p.id.val = none ∧ p.id.val ≠ a.payload.val := by
     intro p mem
@@ -231,12 +231,12 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
         have := older r old (by rw [eq]; exact l)
         rw [eq] at this
         omega) install
-  obtain ⟨packets', states', ⟨summary', observed', departures', mechanism', rfl⟩, put4⟩ := moved
+  obtain ⟨packets', states', sprayer2, ⟨summary', observed', departures', mechanism', rfl⟩, put4⟩ := moved
   obtain rfl : s' = { t with states := states' } := (scalar.HostStore.Table.inj tableY).symm
   have at4 := wrote put4 (List.getElem?_eq_some_iff.mp at3).1
   obtain rfl := Option.some.inj (at4.symm.trans atY)
   let y : Rust := { z with
-    packets := packets', hosts := .Table { t with states := states' }, summary := summary'
+    packets := packets', hosts := .Table { t with states := states' }, spray := sprayer2, summary := summary'
     observed_packets := observed', departures := departures', mechanism_transitions := mechanism' }
   have entry : (q1.contents.map (·.val), (q1.contents.map (·.val)).map (seesIn (packets { x with packets := ps }))) =
       enter a.key.time_ns (h.queue.contents.map (·.val), (h.queue.contents.map (·.val)).map (seesIn (packets x)))
@@ -313,7 +313,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
       generators := gens3, next_payload_seq := cursor, sourced_packets := v2, queue := q
       tx_ready_pending := pending, next_origin_seq := seq }, ⟨{ erase h with generators := gens3, next_payload_seq := cursor, sourced_packets := v2 },
       sent.entries.filter fun s => sends h s.1, plan.packets.val, [], TcpSend.issues a plan.timer ready⟩,
-    { other := ⟨rfl, rfl, rfl, rfl⟩, draws := ⟨rfl, rfl⟩, lone := fun is => Bool.noConfusion is, tables := ⟨rfl, rfl⟩, flag := rfl, logs := logs
+    { other := ⟨rfl, rfl, rfl, rfl⟩, draws := injects1.join (ps := [e.descriptor]) (qs := plan.packets.val) injects2 rfl rfl rfl rfl, tables := ⟨rfl, rfl⟩, flag := rfl, logs := logs
       rows := ⟨states', rfl, ?_⟩
       old := hostAt, erased := rfl, flows := flows, ledger := rfl, aside := .inr ⟨on, asideS.trans asideR⟩
       sources := fun sb => source sb ready head.1
