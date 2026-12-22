@@ -39,10 +39,10 @@ Four theorems in `lean/DaysExecutor*` describe the execution model.
 - Under the same conditions, the events of a run may be executed in any order that keeps each event after its cause and keeps each target's event order.
 
 The proofs in `proofs/` connect the model to the shipped Rust code. For an image that passes the
-validator's checks, `first_run` in `proofs/Proof/Dispatch/Complete.lean` proves that a run of
-Scalar's event loop which returned without an error is an execution of the model, so the four
-theorems hold for it. It does not cover Swift, per-packet spraying, the output records of a run, a
-run that returns an error, or termination.
+validator's checks, `first_run` and `first_swift_run` in `proofs/Proof/Dispatch/` prove that a run
+of Scalar's event loop which returned without an error is an execution of the model, so the four
+theorems hold for it. They do not cover per-packet spraying together with HPCC or Swift, the output
+records of a run, a run that returns an error, or termination.
 
 An audit driver checks that every declaration these theorems
 reach rests only on Lean's three standard axioms. The Lean comments name the
