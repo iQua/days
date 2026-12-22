@@ -1,0 +1,425 @@
+import Proof.Dispatch.SourceStore
+
+/-! # A packet leaves its source, on the shipped code
+
+`TransitionState::host_packet_arrival` (`executor/src/scalar/host.rs`) has
+three cases (`arrived`): a packet no source here generates, a TCP sender's first
+segment, and a constant-rate source. This file covers the first and the last on
+runs without spraying, and the first step of the TCP case. -/
+
+namespace DispatchProof.Arrival
+
+open Aeneas Aeneas.Std Result RustTime
+open Completion SourceTick
+
+/-- The next arrival of a constant-rate source, for its next packet. -/
+def arriving (node : event.NodeId) (n : Option (image.PacketDescriptor × U64)) :
+    Option scalar.ChildEmission :=
+  n.map fun p => { target := node, kind := .PacketArrival, payload := p.1.id, time_ns := p.2 }
+
+theorem mapped (node : event.NodeId) (n : Option (image.PacketDescriptor × U64)) :
+    core.option.Option.map
+      scalar.host.TransitionState.constant_departure.closure.Insts.CoreOpsFunctionFnOnceTuplePairPacketDescriptorU64ChildEmission
+      n node = ok (arriving node n) := by
+  rcases n with _ | ⟨packet, time⟩ <;> simp [arriving, core.option.Option.map,
+    scalar.host.TransitionState.constant_departure.closure.Insts.CoreOpsFunctionFnOnceTuplePairPacketDescriptorU64ChildEmission,
+    scalar.host.TransitionState.constant_departure.closure.Insts.CoreOpsFunctionFnOnceTuplePairPacketDescriptorU64ChildEmission.call_once]
+
+/-- One more sourced packet, when the counter has room. -/
+theorem counted {s v : U64} {e : scalar.ExecutionError}
+    (run : core.option.Option.ok_or (U64.checked_add s 1#u64) e = ok (.Ok v)) :
+    v.val = s.val + 1 := by
+  have spec := U64.checked_add_bv_spec s 1#u64
+  cases sum : U64.checked_add s 1#u64 with
+  | none => rw [sum] at run; simp [core.option.Option.ok_or] at run
+  | some w =>
+    rw [sum] at run spec
+    simp only [core.option.Option.ok_or, ok.injEq, core.result.Result.Ok.injEq] at run
+    subst run
+    exact spec.2.1
+
+/-- **A constant-rate source's packet leaves its host.** One host changes: its
+    generator as `source::constant` says, its port as `Departs` says, and its
+    count of sourced packets by one. The next packet's arrival is sent before
+    the transmitter's `TxReady`. -/
+theorem constant_departed {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+    {packet : image.PacketDescriptor} {position : Usize} {before out : Children}
+    {next : Option (image.PacketDescriptor × U64)} {t : scalar.HostTables} {look : Look}
+    (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = parent.target)
+    (reads : SourceProof.Reads x.packets look)
+    (run : scalar.host.TransitionState.constant_departure x node parent packet position before =
+      ok (.Ok next, y, out)) :
+    ∃ h h' g g' count seq sourced port,
+      t.states.val[node.state_slot.val]? = some h ∧ h.generators.val[position.val]? = some g ∧
+      scalar.source.constant node.id count x.image.stop_time_ns parent packet g
+        h.next_payload_seq = ok (.Ok next, g', seq) ∧
+      sourced.val = h.sourced_packets.val + 1 ∧
+      Departs look parent packet true (arriving node.id next) (view h g x.packets).port port
+        before out ∧
+      Stored h h' position { generator := g', next_payload_seq := seq, sourced_packets := sourced
+                             pfc := h.pfc, port := port } ∧
+      Rehosted x y t node.state_slot.val h' := by
+  unfold scalar.host.TransitionState.constant_departure at run
+  obtain ⟨r0, _, run⟩ := bound run
+  obtain ⟨count, _, run⟩ := bound run
+  obtain ⟨⟨r1, back⟩, source, run⟩ := bound run
+  dsimp only at run
+  cases r1 with
+  | Err e => cases same run
+  | Ok v =>
+  obtain ⟨h, g, hostAt, generatorAt, rfl, put⟩ := viewed whole table source
+  obtain ⟨⟨r2, g', seq⟩, ticked, run⟩ := bound run
+  cases r2 with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok val =>
+  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, lift] at run
+  obtain ⟨r3, count', run⟩ := bound run
+  cases r3 with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok sourced =>
+  simp only [mapped, bind_ok] at run
+  obtain ⟨⟨r4, port, all⟩, leave, run⟩ := bound run
+  cases r4 with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok u =>
+  simp only [uncurry, bind_ok] at run
+  have went := departs (look := look) owner reads leave
+  have joined : { port with packets := (view h g x.packets).port.packets
+                            in_service := (view h g x.packets).port.in_service } = port := by
+    rw [← went.packets, ← went.busy]
+  rw [joined] at run
+  cases same run
+  obtain ⟨h', stored, moved⟩ := put
+    { generator := g', next_payload_seq := seq, sourced_packets := sourced, pfc := h.pfc, port := port }
+  exact ⟨h, h', g, g', count, seq, sourced, port, hostAt, generatorAt, ticked, counted count', went,
+    stored, moved⟩
+
+/-- A host's transmit port. -/
+def portOf (h : image.HostState) (packets : packet_store.PacketStore scalar.ResidentPacket) :
+    scalar.HostPort :=
+  { queue := h.queue, packets := packets, in_service := h.in_service
+    tx_ready_pending := h.tx_ready_pending, next_origin_seq := h.next_origin_seq }
+
+/-- The host after a port and a count of sourced packets are written back. -/
+def Ported (h : image.HostState) (port : scalar.HostPort) (sourced : U64) : image.HostState :=
+  { h with queue := port.queue, tx_ready_pending := port.tx_ready_pending
+           next_origin_seq := port.next_origin_seq, sourced_packets := sourced }
+
+/-- `port_mut` reads one host's port and count, and the write-back changes that host only. -/
+theorem port_viewed {x : Rust} {node : image.NodeDescriptor} {p : scalar.HostPort × U64}
+    {t : scalar.HostTables}
+    {back : core.result.Result (scalar.HostPort × U64) scalar.ExecutionError → Rust}
+    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (run : scalar.TransitionState.port_mut x node = ok (.Ok p, back)) :
+    ∃ h, t.states.val[node.state_slot.val]? = some h ∧
+      p = (portOf h x.packets, h.sourced_packets) ∧
+      ∀ port sourced, Rehosted x (back (.Ok (port, sourced))) t node.state_slot.val
+        (Ported h port sourced) := by
+  unfold scalar.TransitionState.port_mut at run
+  obtain ⟨r, slot, run⟩ := bound run
+  simp only [scalar.TransitionState.local_state_slot, scalar.state_slot, whole, lift, bind_ok] at slot
+  obtain rfl := same slot
+  dsimp only at run
+  obtain ⟨⟨o, entry⟩, read, run⟩ := bound run
+  unfold scalar.HostStore.entry_mut at read
+  rw [table] at read
+  dsimp only at read
+  split at read
+  case isFalse => cases same read; simp at run
+  split at read
+  case isFalse => cases same read; simp at run
+  obtain ⟨⟨h, putHost⟩, host, read⟩ := bound read
+  obtain ⟨⟨i, putIndex⟩, index, read⟩ := bound read
+  cases same read
+  cases same run
+  obtain ⟨hostAt, hostPut⟩ := SwitchArm.taken host
+  obtain ⟨indexAt, indexPut⟩ := SwitchArm.taken index
+  have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
+  rw [at'] at hostAt hostPut
+  refine ⟨h, hostAt, rfl, fun port sourced => ?_⟩
+  have indices : putIndex i = t.indices := by
+    apply alloc.vec.Vec.ext
+    rw [indexPut]
+    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp indexAt
+    rw [← eq, List.set_getElem_self]
+  refine ⟨putHost _, ?_, hostPut _⟩
+  simp only [indices, Ported]
+
+/-- **A packet that no source here generates leaves its host.** The host counts
+    it, and the port is as `Departs` says, with no further arrival. -/
+theorem preloaded_departed {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+    {packet : image.PacketDescriptor} {before out : Children} {t : scalar.HostTables} {look : Look}
+    (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = parent.target)
+    (reads : SourceProof.Reads x.packets look)
+    (run : scalar.host.TransitionState.preloaded_departure x node parent packet before =
+      ok (.Ok (), y, out)) :
+    ∃ h port sourced, t.states.val[node.state_slot.val]? = some h ∧
+      sourced.val = h.sourced_packets.val + 1 ∧
+      Departs look parent packet true none (portOf h x.packets) port before out ∧
+      Rehosted x y t node.state_slot.val (Ported h port sourced) := by
+  unfold scalar.host.TransitionState.preloaded_departure at run
+  obtain ⟨⟨r1, back⟩, source, run⟩ := bound run
+  dsimp only at run
+  cases r1 with
+  | Err e => cases same run
+  | Ok p =>
+  obtain ⟨h, hostAt, rfl, put⟩ := port_viewed whole table source
+  simp only [uncurry, bind_ok, lift] at run
+  obtain ⟨r2, count', run⟩ := bound run
+  cases r2 with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok sourced =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  obtain ⟨⟨r3, port, all⟩, leave, run⟩ := bound run
+  cases same run
+  have went := departs (look := look) owner reads leave
+  have joined : { port with packets := (portOf h x.packets).packets
+                            in_service := (portOf h x.packets).in_service } = port := by
+    rw [← went.packets, ← went.busy]
+  rw [joined]
+  exact ⟨h, port, sourced, hostAt, counted count', went, put port sourced⟩
+
+/-- A packet's descriptor is read, and the packet takes its source time. -/
+theorem stamped {x y : Rust} {payload : event.PayloadId} {time : U64} {packet : image.PacketDescriptor}
+    (inv : Inv x.packets)
+    (run : scalar.TransitionState.source_packet x payload time = ok (.Ok packet, y)) :
+    ∃ e, entries x payload.val = some e ∧ e.descriptor = packet ∧ Restored x y ∧ Inv y.packets ∧
+      entries y = (entries x).put payload.val { e with sourceTime := some time.val } := by
+  unfold scalar.TransitionState.source_packet at run
+  obtain ⟨⟨o, back⟩, read, run⟩ := bound run
+  have set : scalar.TransitionState.set_source_time x payload time = ok (.Ok (), y) := by
+    unfold scalar.TransitionState.set_source_time
+    rw [read, bind_ok]
+    cases o with
+    | none => cases same run
+    | some r => cases same run; rfl
+  obtain ⟨e, at', moved, inv', after⟩ := dated inv set
+  refine ⟨e, at', ?_, moved, inv', after⟩
+  obtain ⟨back', read', _, _⟩ := StoreProof.packet_store_ops.get_mut x.packets payload inv
+  change packet_store.PacketStore.get_mut _ _ x.packets payload = _ at read'
+  rw [read] at read'
+  obtain ⟨found, _⟩ := Prod.mk.inj (same read')
+  cases o with
+  | none => cases same run
+  | some r =>
+    cases same run
+    have here : StoreProof.storeView x.packets payload.val = some r := found.symm
+    have view : entries x payload.val = some (StoreProof.entryOf r) := by
+      show (StoreProof.storeView x.packets payload.val).map StoreProof.entryOf = _
+      rw [here]; rfl
+    rw [view] at at'
+    cases at'; rfl
+
+/-- `source_position` finds the flow's first generator on this host and changes nothing. -/
+theorem positioned {x y : Rust} {node : image.NodeDescriptor} {flow : event.FlowId}
+    {found : Option Usize} {t : scalar.HostTables}
+    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (run : scalar.TransitionState.source_position x node flow = ok (.Ok found, y)) :
+    y = x ∧ ∀ position, found = some position → Finds t node.state_slot.val flow position := by
+  unfold scalar.TransitionState.source_position at run
+  obtain ⟨r, slot, run⟩ := bound run
+  simp only [scalar.TransitionState.local_state_slot, scalar.state_slot, whole, lift, bind_ok] at slot
+  obtain rfl := same slot
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  obtain ⟨⟨o, entry⟩, read, run⟩ := bound run
+  unfold scalar.HostStore.entry_mut at read
+  rw [table] at read
+  dsimp only at read
+  split at read
+  case isFalse => cases same read; simp at run
+  split at read
+  case isFalse => cases same read; simp at run
+  obtain ⟨⟨h, putHost⟩, host, read⟩ := bound read
+  obtain ⟨⟨i, putIndex⟩, index, read⟩ := bound read
+  cases same read
+  simp only [stage_index.HostStageSlot.parts_mut, bind_ok, uncurry] at run
+  obtain ⟨⟨o1, index'⟩, first, run⟩ := bound run
+  have still : index' = i.index := by
+    unfold stage_index.HostStageIndex.first_generator at first
+    obtain ⟨_, _, first⟩ := bound first
+    obtain ⟨_, note, first⟩ := bound first
+    cases same note
+    cases same first; rfl
+  subst still
+  cases same run
+  obtain ⟨hostAt, hostPut⟩ := SwitchArm.taken host
+  obtain ⟨indexAt, indexPut⟩ := SwitchArm.taken index
+  have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
+  rw [at'] at hostAt hostPut indexAt indexPut
+  refine ⟨?_, fun position is => ⟨i, indexAt, by rw [← is]; exact first⟩⟩
+  have indices : putIndex i = t.indices := by
+    apply alloc.vec.Vec.ext
+    rw [indexPut]
+    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp indexAt
+    rw [← eq, List.set_getElem_self]
+  have states : putHost h = t.states := by
+    apply alloc.vec.Vec.ext
+    rw [hostPut]
+    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp hostAt
+    rw [← eq, List.set_getElem_self]
+  simp only [indices, states]
+  cases x; cases t; simp_all
+
+/-- **The store part of a packet that no source here generates**, on a run
+    without spraying: after the host's part only observation fields change. -/
+theorem preloaded_stored {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+    {packet : image.PacketDescriptor} {before out : Children}
+    (run : scalar.host.TransitionState.host_preloaded_packet_arrival false x node parent packet
+      before = ok (.Ok (), y, out)) :
+    ∃ w, scalar.host.TransitionState.preloaded_departure x node parent packet before =
+        ok (.Ok (), w, out) ∧ Recorded w y := by
+  unfold scalar.host.TransitionState.host_preloaded_packet_arrival at run
+  obtain ⟨⟨r, w, all⟩, leave, run⟩ := bound run
+  cases r with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok u =>
+  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true,
+    ite_false] at run
+  obtain ⟨⟨r1, z⟩, log, run⟩ := bound run
+  cases same run
+  exact ⟨w, leave, recorded log⟩
+
+/-- **The store part of a constant-rate source's packet**, on a run without
+    spraying: after the host's part the source's next packet, if there is one,
+    enters the store with its departure as its source time. -/
+theorem constant_stored {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+    {packet : image.PacketDescriptor} {position : Usize} {before out : Children}
+    (run : scalar.host.TransitionState.host_constant_arrival false x node parent packet position
+      before = ok (.Ok (), y, out)) :
+    ∃ w next, scalar.host.TransitionState.constant_departure x node parent packet position before =
+        ok (.Ok next, w, out) ∧
+      (Inv w.packets →
+        (∀ p, next = some p → StoreProof.storeView w.packets p.1.id.val = none →
+          StoreProof.storeRoom w.packets) →
+        (∃ ps, Recorded { w with packets := ps } y) ∧ Inv y.packets ∧
+        match next with
+        | none => entries y = entries w
+        | some (d, time) => entries w d.id.val = none ∧
+            entries y = (entries w).put d.id.val ⟨d, some time.val, ⟨0, false⟩⟩) := by
+  unfold scalar.host.TransitionState.host_constant_arrival at run
+  obtain ⟨⟨r, w, all⟩, leave, run⟩ := bound run
+  cases r with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok next =>
+  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true,
+    ite_false] at run
+  obtain ⟨⟨r1, z⟩, log, run⟩ := bound run
+  have kept := recorded log
+  cases r1 with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok u =>
+  simp only [uncurry, bind_ok] at run
+  have still : z.packets = w.packets := kept.packets
+  cases next with
+  | none =>
+    cases same run
+    refine ⟨w, none, leave, fun inv _ => ⟨⟨w.packets, kept⟩, still ▸ inv, ?_⟩⟩
+    simp only [entries, still]
+  | some p =>
+    obtain ⟨d, time⟩ := p
+    dsimp only at run
+    obtain ⟨⟨r2, z'⟩, enter, run⟩ := bound run
+    cases same run
+    refine ⟨w, some (d, time), leave, fun inv room => ?_⟩
+    obtain ⟨absent, ⟨ps, rfl⟩, inv', after⟩ :=
+      entered (still ▸ inv) (still ▸ room _ rfl) enter
+    have same' : entries z = entries w := by simp only [entries, still]
+    rw [same'] at absent after
+    refine ⟨⟨ps, ?_⟩, inv', absent, after⟩
+    obtain ⟨a, b, c, e, rfl⟩ := kept
+    exact ⟨a, b, c, e, rfl⟩
+
+/-- **A TCP sender's first segment, in its host.** `tcp::initial` works on the
+    flow's generator and the host's count, and nothing else of the host changes. -/
+theorem tcp_started {x y : Rust} {node : image.NodeDescriptor} {now : U64}
+    {packet : image.PacketDescriptor} {header : image.TcpDataHeader} {position : Usize}
+    {t : scalar.HostTables} (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (run : scalar.host.TransitionState.tcp_initial x node now packet header position =
+      ok (.Ok (), y)) :
+    ∃ h h' g g' sourced,
+      t.states.val[node.state_slot.val]? = some h ∧ h.generators.val[position.val]? = some g ∧
+      scalar.tcp.initial node.id now packet header g h.sourced_packets =
+        ok (.Ok (), g', sourced) ∧
+      Stored h h' position { view h g x.packets with generator := g', sourced_packets := sourced } ∧
+      Rehosted x y t node.state_slot.val h' := by
+  unfold scalar.host.TransitionState.tcp_initial at run
+  obtain ⟨⟨r1, back⟩, source, run⟩ := bound run
+  dsimp only at run
+  cases r1 with
+  | Err e => cases same run
+  | Ok v =>
+  obtain ⟨h, g, hostAt, generatorAt, rfl, put⟩ := viewed whole table source
+  obtain ⟨⟨r2, g', sourced⟩, first, run⟩ := bound run
+  cases same run
+  obtain ⟨h', stored, moved⟩ := put
+    { view h g x.packets with generator := g', sourced_packets := sourced }
+  exact ⟨h, h', g, g', sourced, hostAt, generatorAt, first, stored, moved⟩
+
+/-- What a packet's arrival at its source runs after the packet took its source time. -/
+inductive Case (SPRAY : Bool) (x : Rust) (t : scalar.HostTables) (node : image.NodeDescriptor)
+    (parent : event.Event) (packet : image.PacketDescriptor) (before : Children) (y : Rust)
+    (out : Children) : Prop
+  /-- No source on this host generates the packet's flow. -/
+  | preloaded (run : scalar.host.TransitionState.host_preloaded_packet_arrival SPRAY x node parent
+      packet before = ok (.Ok (), y, out))
+  /-- The flow's source is not a TCP sender. -/
+  | constant (position : Usize) (found : Finds t node.state_slot.val packet.flow position)
+      (kind : ∀ header, packet.kind ≠ .TcpData header)
+      (run : scalar.host.TransitionState.host_constant_arrival SPRAY x node parent packet position
+        before = ok (.Ok (), y, out))
+  /-- The flow's source is a TCP sender, and this is a data segment. -/
+  | tcp (position : Usize) (found : Finds t node.state_slot.val packet.flow position)
+      (header : image.TcpDataHeader) (kind : packet.kind = .TcpData header)
+      (run : scalar.host.TransitionState.host_tcp_initial_send SPRAY x node parent packet header
+        position before = ok (.Ok (), y, out))
+
+/-- **`host_packet_arrival` on the shipped code.** The packet takes this instant
+    as its source time, the lookup of its source changes nothing, and one of the
+    three cases does the rest. -/
+theorem arrived {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+    {before out : Children} {t : scalar.HostTables} (inv : Inv x.packets)
+    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (run : scalar.host.TransitionState.host_packet_arrival SPRAY x node parent before =
+      ok (.Ok (), y, out)) :
+    ∃ e w, entries x parent.payload.val = some e ∧ Restored x w ∧ Inv w.packets ∧
+      entries w = (entries x).put parent.payload.val
+        { e with sourceTime := some parent.key.time_ns.val } ∧
+      Case SPRAY w t node parent e.descriptor before y out := by
+  unfold scalar.host.TransitionState.host_packet_arrival at run
+  obtain ⟨⟨r, w⟩, stamp, run⟩ := bound run
+  cases r with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok packet =>
+  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  obtain ⟨e, at', rfl, moved, inv', after⟩ := stamped inv stamp
+  obtain ⟨⟨r1, w'⟩, lookup, run⟩ := bound run
+  cases r1 with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok found =>
+  simp only [uncurry, bind_ok] at run
+  obtain ⟨ps, rfl⟩ := moved
+  obtain ⟨rfl, finds⟩ := positioned (t := t) (by exact whole) (by exact table) lookup
+  refine ⟨e, _, at', ⟨ps, rfl⟩, inv', after, ?_⟩
+  cases found with
+  | none => exact .preloaded run
+  | some position =>
+    have here := finds position rfl
+    cases kind : e.descriptor.kind with
+    | TcpData header => rw [kind] at run; exact .tcp position here header kind run
+    | _ => rw [kind] at run; exact .constant position here (by simp [kind]) run
+
+end DispatchProof.Arrival

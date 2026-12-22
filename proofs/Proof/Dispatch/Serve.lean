@@ -453,28 +453,31 @@ theorem Serves.keeps {course : Course} (on : OnCourse image course s)
       · rcases peers with ⟨kind, _⟩ | ⟨_, kind | kind⟩ <;> cases kind
       · rfl
 
+/-- Every packet that the LP holds or sends after the call waited here. -/
+theorem Serves.old (call : Serves image port h n a mark (s.localState n) seq rows req r) (p : Nat)
+    (used : p ∈ r.nextState.wireCopies ∨ ∃ c ∈ r.children, Arrives c ∧ c.payload = p) :
+    p ∈ (s.localState n).serviceQueue := by
+  obtain ⟨_, _, _, ⟨none, queue, wire'⟩ |
+    ⟨i, v, d, arr, nxt, _, at', queue, wire', children, _⟩⟩ := call.shape
+  · rcases used with held | ⟨c, mem, _⟩
+    · rwa [RoleState.wireCopies, queue, wire', List.append_nil] at held
+    · rw [none] at mem; cases mem
+  · have here := List.mem_of_getElem? at'
+    rcases used with held | ⟨c, mem, _, rfl⟩
+    · rw [RoleState.wireCopies, queue, wire'] at held
+      rcases List.mem_append.mp held with rest | same
+      · exact List.mem_of_mem_eraseIdx rest
+      · rw [List.mem_singleton.mp same]; exact here
+    · rw [children] at mem
+      rcases List.mem_cons.mp mem with rfl | mem
+      · exact here
+      · obtain rfl := List.mem_singleton.mp mem; exact here
+
 /-- **The arm issues no packet id.** -/
 theorem Serves.issues {next : Counter (family R)} (issued : Issued image next s)
     (member : n ∈ image.nodes) (grows : next (s.localState n) ≤ next r.nextState)
     (call : Serves image port h n a mark (s.localState n) seq rows req r) :
-    Issues image next s n r := by
-  refine ⟨grows, fun p used => .inl (issued.held n member p ?_)⟩
-  obtain ⟨_, idle, unique, ⟨none, queue, wire'⟩ |
-    ⟨i, v, d, arr, nxt, parent, at', queue, wire', children, _⟩⟩ := call.shape
-  · rcases used with held | ⟨c, mem, _⟩
-    · rw [RoleState.wireCopies, queue, wire', List.append_nil] at held
-      exact List.mem_append_left _ held
-    · rw [none] at mem; cases mem
-  · refine List.mem_append_left _ ?_
-    rcases used with held | ⟨c, mem, _, rfl⟩
-    · rw [RoleState.wireCopies, queue, wire'] at held
-      rcases List.mem_append.mp held with rest | here
-      · exact List.mem_of_mem_eraseIdx rest
-      · rw [List.mem_singleton.mp here]; exact List.mem_of_getElem? at'
-    · have here := List.mem_of_getElem? at'
-      rw [children] at mem
-      rcases List.mem_cons.mp mem with rfl | mem
-      · exact here
-      · obtain rfl := List.mem_singleton.mp mem; exact here
+    Issues image next s n r :=
+  ⟨grows, fun p used => .inl (issued.held n member p (List.mem_append_left _ (call.old p used)))⟩
 
 end DispatchProof.Model
