@@ -470,117 +470,176 @@ theorem linked {x : Rust} {id : event.LinkId} {found : image.LinkDescriptor}
     cases same run
     simp only [rateOf, look, Result.match.ok]
 
+/-- The decision on a queue with a pause monitor. -/
+def paused (x : Rust) (node : image.NodeDescriptor) (state_slot queue_slot : Usize)
+    (queue : image.SwitchQueueState) (rate : U64) (pfc : image.PfcQueueState) :
+    Result (core.result.Result scalar.switch.SwitchCompletion scalar.ExecutionError) := do
+  let r1 ←
+    scalar.switch.TransitionState.pfc_first_eligible x node
+      state_slot queue_slot queue pfc
+  let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+  match cf1 with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let (first, reads) := val
+    let next ←
+      core.option.Option.map
+        scalar.switch.TransitionState.switch_completion.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizePayloadIdPayloadId
+        first ()
+    ok (core.result.Result.Ok
+      { state_slot, queue_slot, rate_bps := rate, next, reads })
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      scalar.switch.SwitchCompletion (core.convert.FromSame
+      scalar.ExecutionError) residual
+
+/-- The decision on a queue that needs credits. -/
+def credited (x : Rust) (node : image.NodeDescriptor) (state_slot queue_slot : Usize)
+    (queue : image.SwitchQueueState) (rate : U64) (credit : image.CreditQueueState) :
+    Result (core.result.Result scalar.switch.SwitchCompletion scalar.ExecutionError) := do
+  let r1 ←
+    scalar.switch.TransitionState.switch_credit_next_eligible x
+      node queue credit
+  let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+  match cf1 with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    ok (core.result.Result.Ok
+      { state_slot, queue_slot, rate_bps := rate, next := val, reads := 0#usize })
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      scalar.switch.SwitchCompletion (core.convert.FromSame
+      scalar.ExecutionError) residual
+
+/-- The decision on a queue without a pause monitor or credits. -/
+def head (state_slot queue_slot : Usize) (queue : image.SwitchQueueState) (rate : U64) :
+    Result (core.result.Result scalar.switch.SwitchCompletion scalar.ExecutionError) := do
+  let o ← alloc.collections.vec_deque.VecDeque.front queue.queue
+  let next ←
+    core.option.OptionShared0T.copied
+      event.PayloadId.Insts.CoreMarkerCopy o
+  ok (core.result.Result.Ok
+    { state_slot, queue_slot, rate_bps := rate, next, reads := 0#usize })
+
 /-- The control part of `switch_completion`. The extracted function repeats
     this text per discipline; `decided` checks each copy against it. -/
 def choice (x : Rust) (node : image.NodeDescriptor) (state_slot queue_slot : Usize)
     (queue : image.SwitchQueueState) (rate : U64) :
-    Result (core.result.Result scalar.switch.SwitchCompletion scalar.ExecutionError) := do
+    Result (core.result.Result scalar.switch.SwitchCompletion scalar.ExecutionError) :=
   match queue.pfc with
-  | none =>
-    let o ← alloc.collections.vec_deque.VecDeque.front queue.queue
-    let next ←
-      core.option.OptionShared0T.copied
-        event.PayloadId.Insts.CoreMarkerCopy o
-    ok (core.result.Result.Ok
-      { state_slot, queue_slot, rate_bps := rate, next, reads := 0#usize
-      })
+  | none => head state_slot queue_slot queue rate
   | some slc =>
     match slc with
-    | image.SwitchLinkControl.Pfc pfc =>
-      let r1 ←
-        scalar.switch.TransitionState.pfc_first_eligible x node
-          state_slot queue_slot queue pfc
-      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
-      match cf1 with
-      | core.ops.control_flow.ControlFlow.Continue val =>
-        let (first, reads) := val
-        let next ←
-          core.option.Option.map
-            scalar.switch.TransitionState.switch_completion.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizePayloadIdPayloadId
-            first ()
-        ok (core.result.Result.Ok
-          { state_slot, queue_slot, rate_bps := rate, next, reads })
-      | core.ops.control_flow.ControlFlow.Break residual =>
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-          scalar.switch.SwitchCompletion (core.convert.FromSame
-          scalar.ExecutionError) residual
-    | image.SwitchLinkControl.Credit credit =>
-      let r1 ←
-        scalar.switch.TransitionState.switch_credit_next_eligible x
-          node queue credit
-      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
-      match cf1 with
-      | core.ops.control_flow.ControlFlow.Continue val =>
-        ok (core.result.Result.Ok
-          {
-            state_slot,
-            queue_slot,
-            rate_bps := rate,
-            next := val,
-            reads := 0#usize
-          })
-      | core.ops.control_flow.ControlFlow.Break residual =>
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-          scalar.switch.SwitchCompletion (core.convert.FromSame
-          scalar.ExecutionError) residual
+    | image.SwitchLinkControl.Pfc pfc => paused x node state_slot queue_slot queue rate pfc
+    | image.SwitchLinkControl.Credit credit => credited x node state_slot queue_slot queue rate credit
+    | image.SwitchLinkControl.Int _ => head state_slot queue_slot queue rate
+    | image.SwitchLinkControl.PfcInt both => paused x node state_slot queue_slot queue rate both.pfc
+    | image.SwitchLinkControl.CreditInt both =>
+      credited x node state_slot queue_slot queue rate both.credit
+
+/-- The pause monitor of a queue. HPCC's telemetry may stand beside it. -/
+def pfcOf : Option image.SwitchLinkControl → Option image.PfcQueueState
+  | some (.Pfc pfc) => some pfc
+  | some (.PfcInt both) => some both.pfc
+  | _ => none
+
+/-- The credits of a queue. HPCC's telemetry may stand beside them. -/
+def creditOf : Option image.SwitchLinkControl → Option image.CreditQueueState
+  | some (.Credit credit) => some credit
+  | some (.CreditInt both) => some both.credit
+  | _ => none
 
 /-- What a decision at queue `q` answers under each control. -/
 structure Answer (x : Rust) (node : image.NodeDescriptor) (q : image.SwitchQueueState)
     (c : scalar.switch.SwitchCompletion) : Prop where
-  open_ : q.pfc = none → c.next = q.queue.contents.head?
-  pfc : ∀ ctl, q.pfc = some (.Pfc ctl) → ∃ first reads,
+  open_ : pfcOf q.pfc = none → creditOf q.pfc = none → c.next = q.queue.contents.head?
+  pfc : ∀ ctl, pfcOf q.pfc = some ctl → ∃ first reads,
     scalar.switch.TransitionState.pfc_first_eligible x node c.state_slot c.queue_slot q ctl =
       ok (.Ok (first, reads)) ∧ c.next = first.map Prod.snd
-  credit : ∀ ctl, q.pfc = some (.Credit ctl) →
+  credit : ∀ ctl, creditOf q.pfc = some ctl →
     scalar.switch.TransitionState.switch_credit_next_eligible x node q ctl = ok (.Ok c.next)
 
-theorem choice_answer {x : Rust} {node : image.NodeDescriptor} {at' slot : Usize}
-    {q : image.SwitchQueueState} {rate : U64} {c : scalar.switch.SwitchCompletion}
-    (run : choice x node at' slot q rate = ok (.Ok c)) :
+section
+variable {x : Rust} {node : image.NodeDescriptor} {at' slot : Usize}
+  {q : image.SwitchQueueState} {rate : U64} {c : scalar.switch.SwitchCompletion}
+
+theorem head_answer (run : head at' slot q rate = ok (.Ok c)) :
+    c = ⟨at', slot, rate, q.queue.contents.head?, 0#usize⟩ := by
+  simp only [head, alloc.collections.vec_deque.VecDeque.front, bind_ok] at run
+  cases first : q.queue.contents.head? <;>
+    simp only [first, core.option.OptionShared0T.copied, bind_ok] at run <;>
+    cases same run <;> rfl
+
+theorem paused_answer {pfc : image.PfcQueueState} (run : paused x node at' slot q rate pfc = ok (.Ok c)) :
+    c.state_slot = at' ∧ c.queue_slot = slot ∧ c.rate_bps = rate ∧ ∃ first reads,
+      scalar.switch.TransitionState.pfc_first_eligible x node at' slot q pfc =
+        ok (.Ok (first, reads)) ∧ c.next = first.map Prod.snd := by
+  obtain ⟨r, read, run⟩ := bound run
+  cases r with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok pair =>
+  obtain ⟨cf, again, run⟩ := bound run
+  cases same again
+  obtain ⟨first, reads⟩ := pair
+  obtain ⟨next, mapped, run⟩ := bound run
+  have named : next = first.map Prod.snd := by
+    rcases first with _ | ⟨i, id⟩ <;> simp [core.option.Option.map,
+      scalar.switch.TransitionState.switch_completion.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizePayloadIdPayloadId.call_once]
+      at mapped <;> simp [mapped]
+  cases same run
+  exact ⟨rfl, rfl, rfl, first, reads, read, named⟩
+
+theorem credited_answer {credit : image.CreditQueueState}
+    (run : credited x node at' slot q rate credit = ok (.Ok c)) :
+    c.state_slot = at' ∧ c.queue_slot = slot ∧ c.rate_bps = rate ∧
+      scalar.switch.TransitionState.switch_credit_next_eligible x node q credit = ok (.Ok c.next) := by
+  obtain ⟨r, read, run⟩ := bound run
+  cases r with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok next =>
+  obtain ⟨cf, again, run⟩ := bound run
+  cases same again
+  cases same run
+  exact ⟨rfl, rfl, rfl, read⟩
+
+theorem choice_answer (run : choice x node at' slot q rate = ok (.Ok c)) :
     c.state_slot = at' ∧ c.queue_slot = slot ∧ c.rate_bps = rate ∧ Answer x node q c := by
+  have byHead : pfcOf q.pfc = none → creditOf q.pfc = none → head at' slot q rate = ok (.Ok c) →
+      c.state_slot = at' ∧ c.queue_slot = slot ∧ c.rate_bps = rate ∧ Answer x node q c := by
+    intro a b run
+    rw [head_answer run]
+    exact ⟨rfl, rfl, rfl, fun _ _ => rfl, by simp [a], by simp [b]⟩
+  have byPfc : ∀ pfc, pfcOf q.pfc = some pfc → creditOf q.pfc = none →
+      paused x node at' slot q rate pfc = ok (.Ok c) →
+      c.state_slot = at' ∧ c.queue_slot = slot ∧ c.rate_bps = rate ∧ Answer x node q c := by
+    intro pfc a b run
+    obtain ⟨one, two, three, first, reads, read, next⟩ := paused_answer run
+    refine ⟨one, two, three, by simp [a], ?_, by simp [b]⟩
+    intro ctl eq
+    cases a.symm.trans eq
+    exact ⟨first, reads, by rw [one, two]; exact read, next⟩
+  have byCredit : ∀ credit, creditOf q.pfc = some credit → pfcOf q.pfc = none →
+      credited x node at' slot q rate credit = ok (.Ok c) →
+      c.state_slot = at' ∧ c.queue_slot = slot ∧ c.rate_bps = rate ∧ Answer x node q c := by
+    intro credit b a run
+    obtain ⟨one, two, three, read⟩ := credited_answer run
+    refine ⟨one, two, three, by simp [b], by simp [a], ?_⟩
+    intro ctl eq
+    cases b.symm.trans eq
+    exact read
   unfold choice at run
   cases control : q.pfc with
-  | none =>
-    simp only [control, alloc.collections.vec_deque.VecDeque.front, bind_ok] at run
-    cases first : q.queue.contents.head? <;>
-      simp only [first, core.option.OptionShared0T.copied, bind_ok] at run <;>
-      cases same run <;> exact ⟨rfl, rfl, rfl, by simp [first], by simp [control], by simp [control]⟩
+  | none => rw [control] at run; exact byHead (by rw [control]; rfl) (by rw [control]; rfl) run
   | some ctl =>
-  cases ctl with
-  | Pfc pfc =>
-    simp only [control] at run
-    obtain ⟨r, read, run⟩ := bound run
-    cases r with
-    | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-    | Ok pair =>
-    obtain ⟨cf, again, run⟩ := bound run
-    cases same again
-    obtain ⟨first, reads⟩ := pair
-    obtain ⟨next, mapped, run⟩ := bound run
-    have named : next = first.map Prod.snd := by
-      rcases first with _ | ⟨i, id⟩ <;> simp [core.option.Option.map,
-        scalar.switch.TransitionState.switch_completion.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizePayloadIdPayloadId.call_once]
-        at mapped <;> simp [mapped]
-    cases same run
-    refine ⟨rfl, rfl, rfl, by simp [control], ?_, by simp [control]⟩
-    intro ctl eq
-    cases control.symm.trans eq
-    exact ⟨first, reads, read, named⟩
-  | Credit credit =>
-    simp only [control] at run
-    obtain ⟨r, read, run⟩ := bound run
-    cases r with
-    | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-    | Ok next =>
-    obtain ⟨cf, again, run⟩ := bound run
-    cases same again
-    cases same run
-    refine ⟨rfl, rfl, rfl, by simp [control], by simp [control], ?_⟩
-    intro ctl eq
-    cases control.symm.trans eq
-    exact read
+    rw [control] at run
+    cases ctl with
+    | Pfc pfc => exact byPfc pfc (by rw [control]; rfl) (by rw [control]; rfl) run
+    | Credit credit => exact byCredit credit (by rw [control]; rfl) (by rw [control]; rfl) run
+    | Int int => exact byHead (by rw [control]; rfl) (by rw [control]; rfl) run
+    | PfcInt both => exact byPfc both.pfc (by rw [control]; rfl) (by rw [control]; rfl) run
+    | CreditInt both => exact byCredit both.credit (by rw [control]; rfl) (by rw [control]; rfl) run
+
+end
 
 /-- **The shipped decision, taken apart**, for every discipline and control. -/
 theorem decided {x : Rust} {node : image.NodeDescriptor} {payload : event.PayloadId}
