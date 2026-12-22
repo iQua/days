@@ -1503,7 +1503,6 @@ fn metal_global_outbox_capacity_faults_only_the_legacy_staged_exchange() {
         for state in image.host_states.iter_mut().step_by(2) {
             state.queue.truncate(count);
             state.sourced_packets = count as u64;
-            state.next_payload_seq = count as u64;
         }
         image
     };
