@@ -67,12 +67,12 @@ theorem Reacts.once {node : event.NodeId} {stop : U64} {cls : U8} {packet packet
     (id : packet.id = packet'.id)
     (one : Reacts node stop cls packet header nack pfc position g a out)
     (two : Reacts node stop cls packet' header nack pfc position g a out') : out = out' := by
-  obtain ⟨r, g1, g2, una, answer, kind, count, react, respond, link⟩ := one
-  obtain ⟨r', g1', g2', una', answer', kind', count', react', respond', link'⟩ := two
+  obtain ⟨r, g1, g2, una, answer, kind, count, react, respond, link, over⟩ := one
+  obtain ⟨r', g1', g2', una', answer', kind', count', react', respond', link', over'⟩ := two
   obtain rfl : r = r' := by simpa using kind.symm.trans kind'
   obtain rfl : g1 = g1' := by simpa using count.symm.trans count'
   rw [feedback_same flow id] at react
-  obtain ⟨⟨timers, -⟩, rfl, sender⟩ : (out.timers = out'.timers ∧ una = una') ∧ g2 = g2' ∧ out.sender = out'.sender := by
+  obtain ⟨⟨timers, rfl⟩, rfl, sender⟩ : (out.timers = out'.timers ∧ una = una') ∧ g2 = g2' ∧ out.sender = out'.sender := by
     simpa using react.symm.trans react'
   obtain rfl : answer = answer' := by simpa using respond.symm.trans respond'
   rw [sender] at link
@@ -86,9 +86,9 @@ theorem once {sent : Sent}
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨p, header, nack, cls, position, i, g, out, came, kind, index, first, gen, priority, reacts, rfl, rfl⟩ := one
-  obtain ⟨p', header', nack', cls', position', i', g', out', came', kind', index', first', gen', priority',
-    reacts', rfl, rfl⟩ := two
+  obtain ⟨p, header, nack, cls, position, i, g, out, c, ms, came, kind, index, first, gen, priority, reacts, step, rfl, rfl⟩ := one
+  obtain ⟨p', header', nack', cls', position', i', g', out', c', ms', came', kind', index', first', gen', priority',
+    reacts', step', rfl, rfl⟩ := two
   obtain rfl := came.once came'
   have kinds := kind.symm.trans kind'
   obtain ⟨rfl, rfl⟩ : header = header' ∧ nack = nack' := by
@@ -98,6 +98,7 @@ theorem once {sent : Sent}
   obtain rfl := Option.some.inj (gen.symm.trans gen')
   obtain rfl : cls = cls' := by simpa using priority.symm.trans priority'
   obtain rfl := reacts.once rfl rfl reacts'
+  obtain ⟨rfl, rfl⟩ := step.once step'
   exact ⟨rfl, rfl⟩
 
 /-- **The state and the event fix the step of plain data.** -/
@@ -180,7 +181,7 @@ theorem Reacts.spec {node : event.NodeId} {stop : U64} {cls : U8} {packet : imag
         (RoceProof.clockAnswer g r header nack a.key.time_ns stop) ∧
       ∃ answer, scalar.host.response nack header = ok answer ∧
         scalar.host.link_respond pfc a cls answer position j out.sender none = ok (none, out.pfc, out.generator) := by
-  obtain ⟨r', g1, g2, una, answer, kind, count, react, respond, link⟩ := run
+  obtain ⟨r', g1, g2, una, answer, kind, count, react, respond, link, _⟩ := run
   obtain rfl : r = r' := by simpa using roce.symm.trans kind
   obtain ⟨n, before, x, c, d, y, j, s, t, count', inc, _, _, react', acted, reacted, arrivals, response⟩ :=
     RoceProof.host_feedback_refines g r packet header nack a stop false ready floor maximum order bound room fits

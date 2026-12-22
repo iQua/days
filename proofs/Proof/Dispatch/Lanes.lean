@@ -20,13 +20,14 @@ variable {im : Image} {via : Wiring.Choices} {bits : SentBits} {c : Caches}
   {net : SimulationImage (family (Role HostArm.Kept))}
 
 /-- **The arrivals outside the network.** `inputs` is about a `PacketArrival`, `notices`
-    about a stage notice, and `frames` about a PFC or credit frame, whose controlled link
-    leaves the target. -/
+    about a stage notice, whose flow joins two hosts (`validate::channel::off_fabric`), and
+    `frames` about a PFC or credit frame, whose controlled link leaves the target. -/
 structure Lanes (im : Image) : Prop where
   inputs : ∀ e ∈ im.initial_events.val, e.kind = .PacketArrival → ∃ q ∈ im.initial_packets.val, q.id = e.payload ∧
     ∃ f ∈ im.flows.val, f.id = q.flow ∧ kindOf q.kind = .data ∧ e.target = f.source
   notices : ∀ e ∈ im.initial_events.val, Brings e → ∀ q ∈ im.initial_packets.val, q.id = e.payload →
-    q.kind = .StageNotify → ∃ f ∈ im.flows.val, f.id = q.flow ∧ e.target = f.target
+    q.kind = .StageNotify → ∃ f ∈ im.flows.val, f.id = q.flow ∧ e.target = f.target ∧
+      validate.channel.off_fabric f = ok true
   frames : ∀ e ∈ im.initial_events.val, Brings e → ∀ q ∈ im.initial_packets.val, q.id = e.payload →
     ∀ h, kindOf q.kind = .pfc h → ∃ (egress : event.LinkId) (l : image.LinkDescriptor),
       egress.val = h.controlledLink ∧ linkOf im egress = some l ∧ l.source = e.target
@@ -44,8 +45,7 @@ variable (h : Imports bits im c net)
 include h in
 /-- **An arrival outside the network is on its course.** -/
 theorem Lanes.course (lanes : Lanes im) (ids : (im.flows.val.map (·.id.val)).Nodup)
-    (dense : ∀ j (h : j < im.links.val.length), (im.links.val[j]).id.val = j)
-    (apart : ∀ f ∈ im.flows.val, f.source ≠ f.target) :
+    (dense : ∀ j (h : j < im.links.val.length), (im.links.val[j]).id.val = j) :
     ∀ e ∈ im.initial_events.val, Brings e → ∀ q ∈ im.initial_packets.val, q.id = e.payload →
       (kindOf q.kind).deliveryLane ≠ some .service → e.target.val ∈ Wiring.courseOf net im via q.id.val := by
   intro e me comes q mem id lane
@@ -60,10 +60,10 @@ theorem Lanes.course (lanes : Lanes im) (ids : (im.flows.val.map (·.id.val)).No
     rw [← source]
     exact Wiring.frame (by simpa [slice_val] using dense) (kind.trans k) link found
   | stageNotify =>
-    obtain ⟨f, mf, flow, ends⟩ := lanes.notices e me comes q mem id (by
+    obtain ⟨f, mf, flow, ends, apart⟩ := lanes.notices e me comes q mem id (by
       cases raw : q.kind <;> simp_all [kindOf])
     have next := Wiring.notice (via := via) (by simpa [slice_val] using ids) (by simpa [slice_val] using mf)
-      (by rw [h.packets q inside]; exact (congrArg UScalar.val flow).symm) (kind.trans k) (apart f mf)
+      (by rw [h.packets q inside]; exact (congrArg UScalar.val flow).symm) (kind.trans k) (flow_apart apart)
     rw [ends]
     obtain ⟨before, after, eq⟩ := next
     rw [← show _ = Wiring.courseOf net im via q.id.val from eq.symm]; simp

@@ -310,6 +310,34 @@ theorem Starts.finds (h : Starts im mode x) {slot : Nat} {i : stage_index.HostSt
   cases Option.some.inj ((vec_at read).symm.trans here)
   exact same call
 
+/-- **The index of a host finds a TCP receiver of the flow that it is asked for.** -/
+theorem Starts.hears (h : Starts im mode x) {slot : Nat} {i : stage_index.HostStageSlot} {s : image.HostState}
+    (index : (HostArm.indices x.hosts)[slot]? = some i) (host : (HostArm.states x.hosts)[slot]? = some s)
+    {flow : event.FlowId} {position : Usize} {r : image.TcpReceiverState}
+    (found : stage_index.KeyedList.first_position i.index.receivers_by_flow flow = ok (some position))
+    (here : s.tcp_receivers.val[position.val]? = some r) : r.flow = flow := by
+  have build := h.built slot i s index host
+  unfold stage_index.HostStageSlot.build stage_index.HostStageIndex.build at build
+  obtain ⟨index', build', build⟩ := bound build
+  obtain ⟨_, _, build⟩ := bound build
+  cases same build
+  obtain ⟨_, _, build'⟩ := bound build'
+  obtain ⟨_, _, build'⟩ := bound build'
+  obtain ⟨table, one, build'⟩ := bound build'
+  obtain ⟨_, _, build'⟩ := bound build'
+  obtain ⟨_, _, build'⟩ := bound build'
+  obtain ⟨_, _, build'⟩ := bound build'
+  cases same build'
+  have call := finds_flow one found
+  change stage_index.HostStageIndex.build.closure_1.Insts.CoreOpsFunctionFnTupleUsizeFlowId.call s position = _ at call
+  unfold stage_index.HostStageIndex.build.closure_1.Insts.CoreOpsFunctionFnTupleUsizeFlowId.call
+    image.TcpReceivers.Insts.CoreOpsDerefDerefSliceTcpReceiverState.deref at call
+  obtain ⟨l, view, call⟩ := bound call
+  cases same view
+  obtain ⟨r', read, call⟩ := bound call
+  cases Option.some.inj ((slice_at read).symm.trans here)
+  exact same call
+
 end Finds
 
 /-! ## The packets -/
@@ -426,6 +454,23 @@ theorem Starts.still (h : Starts im mode x)
     obtain ⟨s', _, rfl⟩ := Option.map_eq_some_iff.mp other
     obtain ⟨i, index, rfl⟩ := Option.map_eq_some_iff.mp is
     exact h.finds index host found here
+  indexed := by
+    refine ⟨fun {slot l o} at' other v is => ?_⟩
+    unfold HostArm.senders at at'
+    rw [List.getElem?_map] at at'
+    obtain ⟨s, host, rfl⟩ := Option.map_eq_some_iff.mp at'
+    unfold HostArm.others at other
+    rw [List.getElem?_mapIdx, host] at other
+    obtain rfl := Option.some.inj other
+    obtain ⟨i, index, rfl⟩ := Option.map_eq_some_iff.mp is
+    exact HostArm.built_indexed (h.built slot i s index host)
+  heard := by
+    refine ⟨fun {slot l o} _ other t flow position r is found here => ?_⟩
+    unfold HostArm.others at other
+    rw [List.getElem?_mapIdx] at other
+    obtain ⟨s, host, rfl⟩ := Option.map_eq_some_iff.mp other
+    obtain ⟨i, index, rfl⟩ := Option.map_eq_some_iff.mp is
+    exact h.hears index host found here
   flag := h.flagged
   switches := by
     have copied := h.switches

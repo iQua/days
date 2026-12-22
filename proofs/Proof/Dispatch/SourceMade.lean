@@ -103,7 +103,8 @@ private theorem pending {s t : image.GeneratorStatus} {b : Bool}
   rintro rfl
   cases t <;> simp [SourceProof.status] at off live
 
-private theorem whole_next {d : image.PacketDescriptor} {size total sent : U64} {v : Unit}
+/-- The size that the tick checks of the packet of its timer. -/
+theorem whole_next {d : image.PacketDescriptor} {size total sent : U64} {v : Unit}
     {r : core.result.Result Unit scalar.ExecutionError}
     (run : scalar.source.next_packet d size total sent = ok r)
     (went' : core.result.Result.Insts.CoreOpsTry.branch r = ok (.Continue v)) :

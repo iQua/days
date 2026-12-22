@@ -471,6 +471,16 @@ theorem hpcc_receive {node : event.NodeId} {count now received next sourced : U6
            | (cases eq; simp at has; done)
            | (cases eq; cases has; exact ⟨rfl, rfl⟩))
 
+/-- **An HPCC reply acknowledges what the receiver expects**, for any packet. -/
+theorem hpcc_reply {node : event.NodeId} {count now received next sourced received' next' sourced' : U64}
+    {r r' : image.RoceReceiverState} {packet made : image.PacketDescriptor} {header : hpcc.HpccDataHeader}
+    {idle pending pending' : Bool} {s : scalar.hpcc.ReceiverStep} (kind : packet.kind = .HpccData header)
+    (run : scalar.hpcc.receive_data node count r packet header now received next sourced idle pending =
+      ok (.Ok s, r', received', next', sourced', pending')) (has : s.feedback = some made) :
+    edgeOf made = some r'.expected_psn.val :=
+  -- With packets of one byte every place is an edge.
+  ((hpcc_receive (mtu := 1) (total := 0) (.inr (Nat.mod_one _)) kind fun _ _ => .inr (Nat.mod_one _)) _ run |>.2 s made rfl has).2
+
 /-! ## Swift
 
 A Swift sender refuses an acknowledgment that is not at an edge, so its feedback
@@ -871,10 +881,25 @@ def replies (receivers : Receivers) (selective : Option roce_selective.HostSelec
     List (event.FlowId × U64) :=
   receivers.fixed.flatten ++ ((recorded selective).map (·.2)).getD []
 
+/-- The host has no selective record for a sender of the flow. -/
+def Unrecorded (selective : Option roce_selective.HostSelectiveRoceState) (flow : event.FlowId) : Prop :=
+  ∀ r, recorded selective = some r → flow ∉ r.1
+
+/-- The feedback of the flow is cumulative: no host has a selective record for its sender. -/
+def Cumulative (net : image.SimulationImage) (flow : event.FlowId) : Prop :=
+  ∀ s ∈ net.host_states.val, Unrecorded s.roce_selective flow
+
+/-- The flow is that of a stage of a collective. -/
+def Noticed (net : image.SimulationImage) (flow : event.FlowId) : Prop :=
+  ∃ h ∈ net.host_states.val, ∃ (k : Nat) (g : image.FlowGeneratorState) (r : image.CollectiveStage) (w : image.CollectiveStageIdentity),
+    h.generators.val[k]? = some g ∧ h.stages.val[k]? = some (some r) ∧ r.role = .Collective w ∧ g.flow = flow
+
 /-- **What the maker of a new packet owes**, for the validator's channel check. Data
     comes from a sender that was not done when the run began, and has at least the
     size of its least packet. A reply has the size of its receiver, and answers data
-    of such a sender or data of the image. No handler makes a timer token. -/
+    of such a sender or data of the image. A reply with an edge is one of Go-back-N or
+    HPCC, and its flow has no selective records. A stage message is for a stage of a
+    collective. No handler makes a timer token. -/
 def Fits (net : image.SimulationImage) (t : SwitchArm.Facts) : Prop :=
   (∀ n, t.edge = some n → Edged net t.flow n) ∧
   let sends (P : image.FlowGeneratorState → Prop) := ∃ s ∈ net.host_states.val, ∃ g ∈ s.generators.val,
@@ -882,9 +907,18 @@ def Fits (net : image.SimulationImage) (t : SwitchArm.Facts) : Prop :=
   match t.kind with
   | .data => sends fun g => (fixedOf g).2.least ≤ t.size.val
   | .feedback => (sends (fun _ => True) ∨ ∃ q ∈ net.initial_packets.val, q.flow = t.flow ∧ kindOf q.kind = .data) ∧
-      ∃ s ∈ net.host_states.val, (t.flow, t.size) ∈ replies (receiversOf s) s.roce_selective
+      (∃ s ∈ net.host_states.val, (t.flow, t.size) ∈ replies (receiversOf s) s.roce_selective) ∧
+      ∀ n, t.edge = some n → Cumulative net t.flow
+  | .stageNotify => Noticed net t.flow
   | .rocePacingTimer => False
   | _ => True
+
+/-- A new stage message is for a stage of a collective. -/
+theorem Fits.noticed {net : image.SimulationImage} {t : SwitchArm.Facts} (fits : Fits net t)
+    (kind : t.kind = .stageNotify) : Noticed net t.flow := by
+  have own := fits.2
+  simp only [kind] at own
+  exact own
 
 /-- The sender of the image at the place of a sender. -/
 theorem source {net : image.SimulationImage} {x : Completion.Rust} (still : Still net x) {slot i : Nat}
@@ -1007,10 +1041,11 @@ theorem fits_reply {net : image.SimulationImage} {x : Completion.Rust} (still : 
     (cause : SwitchArm.Given net (factsOf data) ∨ Fits net (factsOf data))
     (kind : kindOf data.kind = .data) (reply : kindOf made.kind = .feedback) (flow : made.flow = data.flow)
     (size : (made.flow, made.size_bytes) ∈ replies o.receivers o.selective)
-    (ends : ∀ n, edgeOf made = some n → Edged net made.flow n) : Fits net (factsOf made) := by
+    (ends : ∀ n, edgeOf made = some n → Edged net made.flow n)
+    (plain : ∀ n, edgeOf made = some n → Cumulative net made.flow) : Fits net (factsOf made) := by
   refine ⟨ends, ?_⟩
   simp only [factsOf, reply]
-  refine ⟨?_, receiver still host size⟩
+  refine ⟨?_, receiver still host size, plain⟩
   rcases cause with ⟨⟨q, mem, same⟩, _⟩ | fits
   · right
     exact ⟨q, mem, (congrArg SwitchArm.Facts.flow same).trans flow.symm,
@@ -1020,5 +1055,45 @@ theorem fits_reply {net : image.SimulationImage} {x : Completion.Rust} (still : 
     simp only [factsOf, kind] at this
     obtain ⟨s, inS, g, inG, own, busy, _⟩ := this
     exact ⟨s, inS, g, inG, own.trans flow.symm, busy, trivial⟩
+
+/-! ## Feedback with a cumulative acknowledgment -/
+
+/-- **What the image has for the two kinds of RoCE feedback.** The validator checks both parts:
+    a selective pair has no Go-back-N feedback in the image, and no Go-back-N receiver. -/
+structure Separate (net : image.SimulationImage) : Prop where
+  sent : ∀ q ∈ net.initial_packets.val, kindOf q.kind = .feedback → ∀ n, edgeOf q = some n → Cumulative net q.flow
+  apart : ∀ s ∈ net.host_states.val, ∀ row ∈ (receiversOf s).roce.map fun r => (r.flow, r.ack_size_bytes), Cumulative net row.1
+
+/-- The flow of a Go-back-N or HPCC receiver has no selective records. For `fits_reply`. -/
+theorem Separate.receiver {net : image.SimulationImage} (separate : Separate net) {x : Completion.Rust} (still : Still net x)
+    {slot : Nat} {o : Others} (host : (others x)[slot]? = some o) {r : image.RoceReceiverState} (mem : r ∈ o.receivers.roce) :
+    Cumulative net r.flow := by
+  have same := congrArg (·[slot]?) still.replies
+  simp only [List.getElem?_map, host, Option.map_some] at same
+  obtain ⟨s, at', eq⟩ := Option.map_eq_some_iff.mp same.symm
+  unfold Receivers.fixed at eq
+  simp only [List.cons.injEq, and_true] at eq
+  exact separate.apart s (List.mem_of_getElem? at') (r.flow, r.ack_size_bytes) (eq.2.2.1 ▸ List.mem_map_of_mem mem)
+
+/-- **Feedback with an edge is of a flow without selective records**, for a packet of the image and
+    for a new one. -/
+theorem cumulative_feedback {net : image.SimulationImage} (separate : Separate net) (t : SwitchArm.Facts)
+    (fits : SwitchArm.Given net t ∨ Fits net t) (kind : t.kind = .feedback) (n : Nat) (ends : t.edge = some n) :
+    Cumulative net t.flow := by
+  rcases fits with ⟨⟨q, mem, rfl⟩, _⟩ | fits
+  · exact separate.sent q mem kind n ends
+  · have := fits.2
+    simp only [kind] at this
+    exact this.2.2 n ends
+
+/-- **Feedback with an edge reaches no selective pair**, in any reached state. -/
+theorem Cumulative.unrecorded {net : image.SimulationImage} {flow : event.FlowId} (plain : Cumulative net flow)
+    {x : Completion.Rust} (still : Still net x) {slot : Nat} {o : Others} (host : (others x)[slot]? = some o) :
+    Unrecorded o.selective flow := by
+  have same := congrArg (·[slot]?) still.records
+  simp only [List.getElem?_map, host, Option.map_some] at same
+  obtain ⟨s, at', eq⟩ := Option.map_eq_some_iff.mp same.symm
+  intro r is
+  exact plain s (List.mem_of_getElem? at') r (eq.trans is)
 
 end DispatchProof.Edges

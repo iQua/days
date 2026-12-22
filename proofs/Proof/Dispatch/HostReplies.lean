@@ -127,19 +127,19 @@ theorem Kind.brings {sent : Sent} {carried : Carried} {i : Kind} {input : RoleSt
     | rests hears => exact ⟨_, hears.brought, _, hears.kind⟩
     | sends hears => exact ⟨_, hears.brought, _, hears.kind⟩
   | roceData =>
-    obtain ⟨p, header, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, free, _⟩ := does
+    obtain ⟨p, header, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, free, _⟩ := does
     exact ⟨p, came, ⟨header, kind⟩, free⟩
   | plainFeedback => obtain ⟨p, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, kind⟩
   | cnp => obtain ⟨header, p, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, header, kind⟩
-  | roceFeedback => obtain ⟨p, header, nack, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, header, nack, kind⟩
+  | roceFeedback => obtain ⟨p, header, nack, _, _, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, header, nack, kind⟩
   | selectiveData =>
-    obtain ⟨p, header, sel, position, r, _, _, _, _, _, _, _, _, _, _, _, came, kind, has, chosen, _⟩ := does
+    obtain ⟨p, header, sel, position, r, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, has, chosen, _⟩ := does
     exact ⟨p, came, ⟨header, kind⟩, sel, position, r, has, chosen⟩
   | selectiveFeedback =>
-    obtain ⟨p, said, position, i, g, out, came, kind, _, _, _, reacts, _⟩ := does
+    obtain ⟨p, said, position, i, g, out, _, _, came, kind, _, _, _, reacts, _⟩ := does
     exact ⟨p, came, ⟨said, kind⟩, reacts.has⟩
-  | hpccData => obtain ⟨on, p, header, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, on, header, kind⟩
-  | hpccFeedback => obtain ⟨on, p, header, nack, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, on, header, nack, kind⟩
+  | hpccData => obtain ⟨on, p, header, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, on, header, kind⟩
+  | hpccFeedback => obtain ⟨on, p, header, nack, _, _, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, on, header, nack, kind⟩
   | pause => obtain ⟨p, header, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, header, kind⟩
   | credit => obtain ⟨p, header, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, header, kind⟩
   | notice => obtain ⟨p, _, _, _, _, _, _, came, kind, plain, _⟩ := does; exact ⟨p, came, kind, plain⟩

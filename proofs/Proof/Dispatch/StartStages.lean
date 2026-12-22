@@ -27,7 +27,7 @@ def Noticed (im : Image) (flow : event.FlowId) : Prop :=
     `is_notify_flow`: `notify_lanes` found the channel of these flows. -/
 structure Staging (im : Image) (marked : image.FlowDescriptor → Bool) : Prop where
   constant : ∀ h ∈ im.host_states.val, ∀ {k : Nat} {g : image.FlowGeneratorState} {r w}, h.generators.val[k]? = some g →
-    h.stages.val[k]? = some (some r) → r.role = .Compute w → ∃ c, g.kind = .Constant c
+    h.stages.val[k]? = some (some r) → r.role = .Compute w → ∃ c, g.kind = .Constant c ∧ c.packet_size_bytes = 0#u64
   marks : ∀ h ∈ im.host_states.val, ∀ {k : Nat} {g : image.FlowGeneratorState} {r w c}, h.generators.val[k]? = some g →
     h.stages.val[k]? = some (some r) → r.role = .Collective w → g.kind = .Constant c →
       ∀ f ∈ im.flows.val, f.id = g.flow → marked f = true
@@ -42,7 +42,14 @@ structure Staging (im : Image) (marked : image.FlowDescriptor → Bool) : Prop w
     validator accepts such stages, so this limits the runs. -/
 theorem Staging.staffed {marked : image.FlowDescriptor → Bool} (staging : Staging im marked)
     (tcpless : ∀ h ∈ im.host_states.val, ∀ {k : Nat} {g : image.FlowGeneratorState} {r t}, h.generators.val[k]? = some g →
-      h.stages.val[k]? = some (some r) → g.kind ≠ .Tcp t) : HostArm.Staffed im := ⟨tcpless, staging.constant⟩
+      h.stages.val[k]? = some (some r) → g.kind ≠ .Tcp t) : HostArm.Staffed im :=
+  ⟨tcpless, fun h mem _ _ _ _ sender stage role => (staging.constant h mem sender stage role).imp fun _ is => is.1⟩
+
+/-- **The timer of a compute stage has 0 bytes.** -/
+theorem Staging.timers {marked : image.FlowDescriptor → Bool} (staging : Staging im marked) : HostArm.EmptyTimers im := by
+  intro h mem i g r w sender stage role
+  obtain ⟨c, is, empty⟩ := staging.constant h mem sender stage role
+  simp [HostArm.fixedOf, is, HostArm.Transport.least, empty]
 
 /-- **The way of each notice of the run.** `made` says it of the packets that the handlers make. -/
 theorem Launch.ways [Ord M] {via : Wiring.Choices} (p : Passed l.im via) {t : Tables l.setting.d l.setting.image}
@@ -91,7 +98,7 @@ theorem Launch.ways [Ord M] {via : Wiring.Choices} (p : Passed l.im via) {t : Ta
     exact List.mem_map_of_mem (f := fun f : image.FlowDescriptor => (f.id.val, f.source.val, f.target.val))
       (List.mem_filter.mpr ⟨by rw [slice_val]; exact mf, marked⟩)
   simp only [Prod.mk.injEq] at eq
-  obtain ⟨_, ⟨peer, declared, label, _⟩, _, ⟨a, b⟩, first, second, i', lane, _, lone⟩ := facts.notifies.2 nf mn
+  obtain ⟨_, ⟨peer, declared, label, _⟩, ends, ⟨a, b⟩, first, second, i', lane, _, lone⟩ := facts.notifies.2 nf mn
   obtain rfl : a = f'.source := UScalar.eq_of_val_eq (first.trans eq.2.1)
   obtain rfl : b = f'.target := UScalar.eq_of_val_eq (second.trans eq.2.2)
   have links : t.links.val = l.im.links.val := by
@@ -101,7 +108,7 @@ theorem Launch.ways [Ord M] {via : Wiring.Choices} (p : Passed l.im via) {t : Ta
   obtain ⟨d', _, atd, _, _, from', to', pair⟩ := joins
   obtain rfl := Option.some.inj (atd.symm.trans at₂)
   simp only [Prod.mk.injEq] at pair
-  have apart := p.apart f' mf
+  have apart : f'.source ≠ f'.target := fun same => ends (eq.2.1.trans ((congrArg UScalar.val same).trans eq.2.2.symm))
   have next := Wiring.notice (image := l.setting.image) (net := l.im) (via := HostArm.pathsOf l.setting.values.chosen)
     (by simpa [slice_val] using p.flows) (by simpa [slice_val] using mf) (flow.trans (congrArg UScalar.val id.symm)) kind apart
   refine ⟨fun same => apart (UScalar.eq_of_val_eq ((congrArg UScalar.val source).trans same.symm)), ⟨peer, declared, (label.trans eq.2.2).symm⟩, ?_,
