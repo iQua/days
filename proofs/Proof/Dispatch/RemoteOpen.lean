@@ -41,6 +41,8 @@ structure Remote (m : Machine r selected) (rest : Replies (Role HostArm.Kept)) :
   sized : ∀ {x y s n a old out}, r.During x s →
     Call r.d r.image r.values.marks r.facts.timers x y s n .HostRemoteArrival a old out →
     ∀ p t, r.facts.identity y p = some t → ¬Below r.image r.facts.counter s p → r.fits t
+  /-- The same for the segments of a TCP sender. -/
+  segments : ∀ t, Edges.Fits r.net t → r.fits t
   others : Remaining r.HPCC r.values.content rest
   /-- The packets of a kind without a case. -/
   left : InRun r.d r.image r.facts r.course r.values .HostRemoteArrival (Answers r.image (r.replies rest)) r.During →
@@ -79,11 +81,10 @@ theorem remote_arrival {m : Machine r selected} {choice : Choice Rows} {rest : R
     | tcpAck =>
       have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
       have calls : Routes r.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := o.calls
-      have sized := fun {x y s n a old out} => o.sized (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
       rw [o.plain.spray] at calls
-      rw [facts] at run sized
+      rw [facts] at run
       exact tcp_ack m.owned m.ids m.distinct calls listed returns o.armed given.one o.controlled
-        (fun there => mapped.sender listed (still there)) sized
+        (fun there => mapped.sender listed (still there)) o.segments
         (includes .tcpAck) once run fits m.buffer rfl rfl
     | roceData =>
       exact roce_data m.owned m.ids m.distinct o.calls o.bounded listed returns o.sized (includes .roceData) run fits
