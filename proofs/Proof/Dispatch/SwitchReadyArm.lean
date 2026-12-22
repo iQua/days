@@ -230,6 +230,7 @@ structure Allowed (image : SimulationImage (family (Role H))) (course : Course) 
   bit : d.ecn_marked = false
   id : d.id.val % image.nodes.length = n.id ∧ d.id.val / image.nodes.length = seq.val
   fits : fits (factsOf d)
+  lane : (kindOf d.kind).deliveryLane ≠ some .service
   away : f.event.target.val ≠ n.id
   peer : ∃ peer ∈ image.nodes, f.event.target.val = peer.id
   onward : image.packetIdentity d.id.val = ⟨d.id.val, d.flow.val, d.size_bytes.val, kindOf d.kind⟩ →
@@ -642,21 +643,24 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         rw [table]; exact ite_eq_left rfl
       exact ⟨⟨i, first, f, d, _, _, link, target, started', sent', rfl, novel _ rfl, entered, source, path⟩,
         entered, allowed sent' source path⟩
-    have onward' : ∀ f d, frame = some (f, d) → f.event.target.val ∈ course f.event.payload.val ∧
-        ∃ k ∈ image.channels, ChannelCarries image id f.wire k ∧ ChannelAdvance image (wire a false) f.wire k := by
+    have onward' : ∀ f d, frame = some (f, d) → (f.event.target.val ∈ course f.event.payload.val ∧
+        ∃ k ∈ image.channels, ChannelCarries image id f.wire k ∧ ChannelAdvance image (wire a false) f.wire k) ∧
+        (image.packetIdentity f.wire.payload).kind.deliveryLane ≠ some .service := by
       intro f d is
       obtain ⟨new, entered, ok⟩ := control f d is
       obtain ⟨mod, div⟩ := numbered new
       have identity := made _ _ (show (packets shown f.event.payload.val).map _ = _ by rw [entered]; rfl)
         (unissued mod div.ge)
       have known := listed.packet identity
+      refine ⟨?_, by change (image.packetIdentity f.event.payload.val).kind.deliveryLane ≠ _; rw [known]; exact ok.lane⟩
       rw [ok.packet] at known ⊢
       exact ok.onward known
     have first' : ∀ f ∈ frame.map (·.1), SentFirst image mid a bits f := by
       intro f mem'
       obtain ⟨⟨f, d⟩, is, rfl⟩ := Option.map_eq_some_iff.mp mem'
       obtain ⟨new, entered, ok⟩ := control f d is
-      refine ⟨by change EventProof.kind f.event.kind = _; rw [ok.kind]; rfl, ok.plain, fun held' => ?_, ok.away, ok.peer, (onward' f d is).2⟩
+      refine ⟨by change EventProof.kind f.event.kind = _; rw [ok.kind]; rfl, ok.plain, fun held' => ?_, ok.away, ok.peer,
+        (onward' f d is).2, (onward' f d is).1.2⟩
       rw [bitsR] at held'
       exact apart _ new .switch R oldRow (List.mem_append_left _ (List.mem_filter.mp held').1)
     have leaves : Leaves (k := mid.kind) image (switchPort (pathsOf fix.chosen) policy other) a first p R.queue bits i v
@@ -780,7 +784,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       rw [framed'] at is
       obtain ⟨⟨f, d⟩, one, rfl⟩ := Option.map_eq_some_iff.mp is
       obtain ⟨new, _, _⟩ := control f d one
-      exact ⟨new, (onward' f d one).1, by
+      exact ⟨new, (onward' f d one).1.1, by
         change f.event.payload.val / _ < _
         rw [(numbered new).2, started']; exact low⟩
     · intro q new

@@ -59,3 +59,10 @@ mutate packet-owner executor/src/validate/pfc/reserve.rs Reserved.owned_from \
 mutate hop-walk executor/src/validate/route.rs Covered.walk_notes \
   '        let link = link_at(links, path[step]).expect("route links were resolved before validation");' \
   '        let link = link_at(links, path[0]).expect("route links were resolved before validation");' ''
+# The last packet of a flow carries the bytes that are left.
+mutate last-packet executor/src/scalar/source.rs Sizes.successor \
+  '                (payload, rate.packet_size_bytes.min(remaining))' \
+  '                (payload, rate.packet_size_bytes)' ''
+# An ACK has the size that the receiver declares, not that of the data.
+mutate ack-size executor/src/scalar/tcp.rs Sizes.tcp_ack \
+  '        size_bytes: receiver.ack_size_bytes,' '        size_bytes: packet.size_bytes,' ''

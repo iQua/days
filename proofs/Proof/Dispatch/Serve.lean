@@ -95,6 +95,7 @@ structure SentFirst (image : SimulationImage (family R)) (n : NodeDescriptor) (a
   fresh : c.wire.payload ∉ marks
   away : c.wire.target ≠ n.id
   peer : ∃ peer ∈ image.nodes, c.wire.target = peer.id
+  lane : (image.packetIdentity c.wire.payload).kind.deliveryLane ≠ some .service
   channel : ∃ k ∈ image.channels, ChannelCarries image n.id c.wire k ∧ ChannelAdvance image (wire a false) c.wire k
 
 /-- The service `s` is the one that the port starts for position `i`. -/

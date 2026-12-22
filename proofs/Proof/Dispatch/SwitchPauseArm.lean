@@ -344,6 +344,7 @@ theorem frame_allowed {course : Course} {fits : SwitchArm.Facts → Prop} (contr
   rw [nodes_val counted, controls.count, ← owner] at value
   have small := controls.small n mem
   refine { kind := rfl, packet := rfl, plain := rfl, bit := rfl, id := ?_, fits := controls.fits _ _
+           lane := (by simp [pfcPacket, HostArm.kindOf, PacketKind.deliveryLane])
            away := away, peer := peer, onward := fun known => ?_ }
   · change id.val % _ = _ ∧ id.val / _ = _
     rw [value]; exact ⟨idOf_mod small, idOf_div small⟩
