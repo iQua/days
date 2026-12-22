@@ -70,7 +70,7 @@ theorem receive_host_refines {C S T : Type} {lookup : Switch.ClassRead C}
     (space : children.val.length + (proposal p f stop.val pairs).children.length ≤ Usize.max) :
     ∃ actual final out,
       pfc.resume.Port.receive_host lookup next read port parent header stop (left, right)
-        c table it ctx children = ok (actual, final, out) ∧
+        c table none it ctx children = ok (actual, final, out) ∧
       Output parent p f stop.val pairs table port.cursor children actual final out := by
   obtain ⟨edit, runEdit, record, release, gates⟩ := Switch.apply_refines inp
   have consumed : parent.payload.val = f.payload := congrArg DaysExecutor.Event.payload inp.frame

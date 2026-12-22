@@ -27,6 +27,7 @@ impl Port {
         queue: (&[PayloadId], &[PayloadId]),
         class: impl Fn(PayloadId) -> Result<usize, ExecutionError>,
         generators: ProbedTable<'_, FlowGeneratorState>,
+        pairs: &Option<Box<crate::HostSelectiveRoceState>>,
         next: impl FnMut() -> Option<usize>,
         priority: impl Fn(FlowId) -> Result<u8, ExecutionError>,
         children: &mut Vec<Event>,
@@ -65,6 +66,7 @@ impl Port {
             parent,
             stop,
             generators,
+            pairs,
             next,
             priority,
             &mut records,
@@ -80,10 +82,31 @@ impl Port {
     }
 }
 
+/// The parked pairs of one class, in flow order.
+pub(in crate::scalar) fn members(set: &std::collections::BTreeSet<usize>) -> Vec<usize> {
+    let mut positions = Vec::with_capacity(set.len());
+    for &position in set.iter() {
+        positions.push(position);
+    }
+    positions
+}
+
+pub(in crate::scalar) fn next(positions: &[usize], at: &mut usize) -> Option<usize> {
+    let i = *at;
+    if i < positions.len() {
+        *at = i + 1;
+        Some(positions[i])
+    } else {
+        None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(in crate::scalar) fn restart_all(
     parent: Event,
     stop: u64,
     mut generators: ProbedTable<'_, FlowGeneratorState>,
+    pairs: &Option<Box<crate::HostSelectiveRoceState>>,
     mut next: impl FnMut() -> Option<usize>,
     priority: impl Fn(FlowId) -> Result<u8, ExecutionError>,
     records: &mut Vec<MechanismTransitionRecord>,
@@ -91,7 +114,7 @@ pub(in crate::scalar) fn restart_all(
 ) -> Result<(), ExecutionError> {
     while let Some(position) = next() {
         let mut generator = generators[position];
-        let result = restart_one(parent, stop, &mut generator, &priority, records);
+        let result = restart_one(parent, stop, &mut generator, pairs, &priority, records);
         generators.set(position, generator);
         if let Some(timer) = result? {
             timers.push(timer);
@@ -127,13 +150,17 @@ fn advance_before_resume(
 }
 
 /// Restart one pair released by a PFC RESUME or by returned link credits.
-pub(in crate::scalar) fn restart_one(
+fn restart_one(
     parent: Event,
     stop: u64,
     generator: &mut FlowGeneratorState,
+    pairs: &Option<Box<crate::HostSelectiveRoceState>>,
     priority: &impl Fn(FlowId) -> Result<u8, ExecutionError>,
     records: &mut Vec<MechanismTransitionRecord>,
 ) -> Result<Option<(PayloadId, u64)>, ExecutionError> {
+    if let Some(pair) = selective::find_sender(pairs, generator.flow) {
+        return selective::resume_one(parent, stop, generator, pair, priority, records);
+    }
     match generator.kind {
         FlowGeneratorKind::Roce(mut sender) => {
             let before = crate::roce::RoceSenderView::of(generator, &sender);

@@ -9,11 +9,7 @@ payload, which may be a short last packet. Nothing is spent at restart. -/
 namespace CreditProof
 
 open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.scalar CreditSpec
-open PfcControl.Validated (Enumerates)
 open LeanGuard.Days (Roce.packetSize)
-
-abbrev Parked (S : Type) := core.ops.function.FnMut S Unit (Option (Usize × Usize))
-abbrev Generators (T : Type) := core.ops.function.Fn T Usize FlowGeneratorState
 
 /-- The spec's `wakes` for the sender row at a table position. -/
 def restartable (c : CreditEgressState) (r : RoceGenerator) : Bool :=
@@ -21,61 +17,69 @@ def restartable (c : CreditEgressState) (r : RoceGenerator) : Bool :=
     c.available_credits.val * c.unit_bytes.val)
 
 /-- Every parked position holds a RoCE sender. -/
-def Senders {T : Type} (read : Generators T) (ctx : T) (rs : Nat → RoceGenerator)
+def Senders (table : Slice FlowGeneratorState) (rs : Nat → RoceGenerator)
     (entries : List (Usize × Usize)) : Prop :=
-  ∀ e ∈ entries, ∃ g, read.call ctx e.1 = ok g ∧ g.kind = .Roce (rs e.1.val)
-
-variable {S T : Type} {parked : Parked S} {read : Generators T} {ctx : T}
+  ∀ e ∈ entries, ∃ g, table.val[e.1.val]? = some g ∧ g.kind = .Roce (rs e.1.val)
 
 private theorem loop (node : NodeId) (c : CreditEgressState) (hq : 0 < c.unit_bytes.val)
-    (rs : Nat → RoceGenerator) (entries : List (Usize × Usize)) (it : S)
-    (acc : alloc.vec.Vec (Usize × Usize))
-    (enum : Enumerates parked it entries) (senders : Senders read ctx rs entries)
-    (room : acc.val.length + entries.length ≤ Usize.max) :
-    ∃ out, credit.wakeups_loop parked read node c it ctx acc = ok (.Ok out) ∧
-      out.val = acc.val ++ entries.filter fun e => restartable c (rs e.1.val) := by
-  induction entries generalizing it acc with
-  | nil =>
-    obtain ⟨done, last⟩ := enum
-    exact ⟨acc, by rw [credit.wakeups_loop.eq_def]; simp [last], by simp⟩
-  | cons e rest ih =>
-    obtain ⟨pos, cls⟩ := e
-    obtain ⟨next, call, more⟩ := enum
-    obtain ⟨g, get, roce⟩ := senders (pos, cls) (by simp)
+    (rs : Nat → RoceGenerator) (parked : Slice (Usize × Usize)) (table : Slice FlowGeneratorState)
+    (senders : Senders table rs parked.val) (i : Usize) (acc : alloc.vec.Vec (Usize × Usize))
+    (room : acc.val.length ≤ i.val) :
+    ∃ out, credit.wakeups_loop node c parked table none acc i = ok (.Ok out) ∧
+      out.val = acc.val ++ (parked.val.drop i.val).filter fun e => restartable c (rs e.1.val) := by
+  rw [credit.wakeups_loop.eq_def]
+  by_cases more : i.val < parked.val.length
+  · obtain ⟨⟨pos, cls⟩, slot⟩ : ∃ e, parked.val[i.val]? = some e := ⟨_, List.getElem?_eq_getElem more⟩
+    have rest : parked.val.drop i.val = (pos, cls) :: parked.val.drop (i.val + 1) := by
+      rw [List.drop_eq_getElem_cons more]
+      simp [List.getElem?_eq_getElem more] at slot
+      rw [slot]
+    obtain ⟨g, get, roce⟩ := senders (pos, cls) (List.mem_of_getElem? slot)
     dsimp only at get roce
-    have tail : Senders read ctx rs rest := fun x h => senders x (by simp [h])
+    have index : stage_index.ProbedTable.Insts.CoreOpsIndexIndexUsizeT.index
+        (stage_index.ProbedTable.mk table) pos = ok g := PfcControl.Validated.at_index get
     obtain ⟨n, units, iff⟩ := PfcControl.Park.needed c (rs pos.val) hq
-    simp only [UScalar.lt_equiv] at units
-    simp only [List.length_cons] at room
-    rw [credit.wakeups_loop.eq_def]
-    simp only [call, bind_ok]
+    have next : credit.next_units node c g none = ok (.Ok n) := by
+      simp only [credit.next_units, roce, credit.roce_units, selective.find_sender, bind_ok]
+      rw [units]
+      simp
+    have bound : parked.val.length ≤ Usize.max := parked.property
+    obtain ⟨j, step, jv⟩ := Protocols.success (Usize.add_spec (x := i) (y := 1#usize) (by scalar_tac))
+    have jv : j.val = i.val + 1 := by simpa using jv
+    have here : i < parked.len := by simpa [UScalar.lt_equiv, Slice.len_val] using more
+    simp only [here, ↓reduceIte, PfcControl.Validated.at_index slot, bind_ok,
+      core.result.Result.Insts.CoreOpsTry.branch]
     by_cases h : c.available_credits ≥ n
     · have pass : restartable c (rs pos.val) = true := by
         simp only [restartable, decide_eq_true_eq]; rw [Nat.mul_comm]; exact iff.mp h
       obtain ⟨acc', push, value⟩ := Protocols.success
         (alloc.vec.Vec.push_spec acc (pos, cls) (by omega))
-      obtain ⟨out, run, eq⟩ := ih next acc' more tail (by rw [value]; simp; omega)
-      have h' : n.val ≤ c.available_credits.val := h
-      refine ⟨out, by simp [h', push, run, get, roce, units], ?_⟩
-      simp [eq, value, pass]
-    · have fail : restartable c (rs pos.val) = false := by
-        simp only [restartable, decide_eq_false_iff_not]; rw [Nat.mul_comm]; exact mt iff.mpr h
-      obtain ⟨out, run, eq⟩ := ih next acc more tail (by omega)
-      have h' : ¬ n.val ≤ c.available_credits.val := h
-      refine ⟨out, by simp [h', run, get, roce, units], ?_⟩
-      simp [eq, fail]
+      obtain ⟨out, run, eq⟩ := loop node c hq rs parked table senders j acc'
+        (by rw [value, jv]; simp; omega)
+      refine ⟨out, by simp [index, next, show n.val ≤ c.available_credits.val from h, push, step, run], ?_⟩
+      rw [eq, value, jv, rest, List.filter_cons_of_pos (by simpa using pass)]
+      simp
+    · have fail : ¬ restartable c (rs pos.val) = true := by
+        simp only [restartable, decide_eq_true_eq]; rw [Nat.mul_comm]; exact mt iff.mpr h
+      obtain ⟨out, run, eq⟩ := loop node c hq rs parked table senders j acc (by omega)
+      refine ⟨out, by simp [index, next, show ¬n.val ≤ c.available_credits.val from h, step, run], ?_⟩
+      rw [eq, jv, rest, List.filter_cons_of_neg (by simpa using fail)]
+  · have done : ¬ i < parked.len := by simpa [UScalar.lt_equiv, Slice.len_val] using more
+    exact ⟨acc, by simp [done], by simp [List.drop_eq_nil_of_le (Nat.le_of_not_lt more)]⟩
+termination_by parked.val.length - i.val
+decreasing_by all_goals omega
 
 /-- The restart set is exactly the parked pairs whose next payload fits,
 in enumeration order. The caller sorts it by generator position. -/
 theorem wakeups_refines (node : NodeId) (c : CreditEgressState) (hq : 0 < c.unit_bytes.val)
-    (rs : Nat → RoceGenerator) (entries : List (Usize × Usize)) (it : S)
-    (enum : Enumerates parked it entries) (senders : Senders read ctx rs entries)
-    (room : entries.length ≤ Usize.max) :
-    ∃ out, credit.wakeups parked read node c it ctx = ok (.Ok out) ∧
-      out.val = entries.filter fun e => restartable c (rs e.1.val) := by
-  obtain ⟨out, run, eq⟩ := loop node c hq rs entries it (alloc.vec.Vec.new _) enum senders
-    (by simpa using room)
-  exact ⟨out, by simpa [credit.wakeups] using run, by simpa using eq⟩
+    (rs : Nat → RoceGenerator) (parked : Slice (Usize × Usize))
+    (table : stage_index.ProbedTable FlowGeneratorState)
+    (senders : Senders table.items rs parked.val) :
+    ∃ out, credit.wakeups node c parked table none = ok (.Ok out, table) ∧
+      out.val = parked.val.filter fun e => restartable c (rs e.1.val) := by
+  obtain ⟨out, run, eq⟩ := loop node c hq rs parked table.items senders 0#usize
+    (alloc.vec.Vec.new _) (by simp)
+  exact ⟨out, by simp [credit.wakeups, run], by simpa using eq⟩
 
 /-- `restartable` is the specification's `wakes` for the pair built from that row. -/
 theorem fits_wakes (c : CreditEgressState) (r : RoceGenerator) (q : PfcControl.Host.Pair)
