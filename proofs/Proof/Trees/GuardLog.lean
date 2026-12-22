@@ -15,7 +15,7 @@ open LeanGuard.Days.Collective LeanGuard.Days.CollectiveEventLog TreeSpec
 open private checkTreeGroup ExchangeExits ExchangeExits.mk ExchangeExits.roles ExchangeExits.counts
   from LeanGuard.Days.CollectiveEventLog
 open private Tells asks then_ loop flow_at flow_lt from Proof.Trees.GuardGroup
-open private RecursiveGuard.require_then from Proof.Recursive.GuardReplay
+open private RecursiveGuard.require_then RecursiveGuard.next from Proof.Recursive.GuardReplay
 
 /-- The collectives that `checkExchanges` rebuilds. -/
 def rebuiltHere (r : Row) : Bool :=
@@ -408,8 +408,7 @@ structure ExitWaits (p : Profile) (base : Nat) (host : Nat → Nat) (y : Row) : 
     ∃ e ∈ edges p, id = flow p base e ∧ host (e.source p) = y.nodeId
   deliveries : ∀ id ∈ y.inboundPredecessors, inside p base id = true →
     ∃ e ∈ edges p, e.down = true ∧ id = flow p base e ∧ host (e.target p) = y.nodeId
-  all : y.localPredecessors.Nodup → y.inboundPredecessors.Nodup →
-    (∃ id ∈ y.localPredecessors ++ y.inboundPredecessors, inside p base id = true) →
+  all : (∃ id ∈ y.localPredecessors ++ y.inboundPredecessors, inside p base id = true) →
     ∃ r < p.ranks, host r = y.nodeId ∧ (∀ e ∈ sent p r, flow p base e ∈ y.localPredecessors) ∧
       ∀ e ∈ received p r, flow p base e ∈ y.inboundPredecessors
 
@@ -447,7 +446,7 @@ private theorem Held.waits {index : LookupIndex} {sample : Row} {members : List 
     {c : Nat} {p : Profile} {base : Nat} {host : Nat → Nat} {transport : StageKind}
     {enter : Nat → Recursive.Waits Nat} (h : Held exits c p base host)
     (R : Runs index sample members p base host transport enter) {y : Row} (out : Exited exits y)
-    (far : foreign y c) : ExitWaits p base host y := by
+    (far : foreign y c) (n1 : y.localPredecessors.Nodup) (n2 : y.inboundPredecessors.Nodup) : ExitWaits p base host y := by
   have acks : ∀ id ∈ y.localPredecessors, inside p base id = true →
       ∃ e ∈ edges p, id = flow p base e ∧ host (e.source p) = y.nodeId := by
     intro id hid hi
@@ -463,7 +462,7 @@ private theorem Held.waits {index : LookupIndex} {sample : Row} {members : List 
     cases hd : e.down with
     | false => simp [hd] at this
     | true => exact ⟨e, he, hd, rfl, by simpa [hd] using this⟩
-  refine ⟨acks, deliveries, fun n1 n2 some_ => ?_⟩
+  refine ⟨acks, deliveries, fun some_ => ?_⟩
   obtain ⟨r, hr, at_⟩ : ∃ r < p.ranks, host r = y.nodeId := by
     obtain ⟨id, hid, hi⟩ := some_
     rcases List.mem_append.mp hid with hid | hid
@@ -914,6 +913,49 @@ private theorem transport {r : Row} (ok : checkRow r = .ok ()) (h : r.algorithm.
   · exact asks fun _ => last
   · exact asks fun _ => last
 
+private theorem ascending : ∀ {xs : List Nat}, strictlyAscending xs = true → xs.Pairwise (· < ·)
+  | [], _ => .nil
+  | [_], _ => List.pairwise_singleton _ _
+  | a :: b :: xs, h => by
+    simp only [strictlyAscending, Bool.and_eq_true, decide_eq_true_eq] at h
+    have rest := ascending h.2
+    refine List.pairwise_cons.mpr ⟨fun c hc => ?_, rest⟩
+    rcases List.mem_cons.mp hc with rfl | hc
+    · exact h.1
+    · exact Nat.lt_trans h.1 ((List.pairwise_cons.mp rest).1 c hc)
+
+/-- An accepted row names each predecessor once. -/
+private theorem distinct {r : Row} (ok : checkRow r = .ok ()) :
+    r.localPredecessors.Nodup ∧ r.inboundPredecessors.Nodup := by
+  have fields : checkProgress r = .ok () →
+      r.localPredecessors.Nodup ∧ r.inboundPredecessors.Nodup := by
+    intro h
+    rw [checkProgress, RecursiveGuard.require_then, Bool.and_eq_true] at h
+    exact ⟨(ascending h.1.1).imp Nat.ne_of_lt, (ascending h.1.2).imp Nat.ne_of_lt⟩
+  have moved : ∀ a ph, checkTransportRow r a ph = .ok () → checkProgress r = .ok () := by
+    intro a ph h
+    have h : checkTransportFields r a ph = .ok () := by
+      unfold checkTransportRow at h
+      repeat' split at h
+      all_goals exact (RecursiveGuard.require_then.mp h).2
+    simp only [checkTransportFields, RecursiveGuard.next] at h
+    exact h.2.2.2.1
+  have timed : checkComputeRow r = .ok () → checkProgress r = .ok () := by
+    intro h
+    simp only [checkComputeRow, RecursiveGuard.next] at h
+    exact h.2.2.2.2.2.2.2.2.1
+  rw [checkRow, RecursiveGuard.require_then, RecursiveGuard.require_then] at ok
+  have ok := ok.2.2
+  apply fields
+  split at ok
+  all_goals
+    dsimp only at ok
+    split at ok <;> have last := (RecursiveGuard.require_then.mp ok).2
+  all_goals first
+    | exact moved _ _ last
+    | exact timed last
+    | cases last
+
 /-- The premises of `group_sound` hold in an accepted log. -/
 private theorem tree_group {rows rs : List Row} (h : checkRows rows = .ok ()) (hc : canonicalize rows = .ok rs)
     {c : Nat} {sample : Row} {tail : List Row} (tree : sample.algorithm = some .treeAllReduce)
@@ -1048,7 +1090,7 @@ theorem log_exits {rows rs : List Row} (h : checkRows rows = .ok ()) (hc : canon
       ∀ id y, (lookupIndex rs).byFlow.get? id = some y → foreign y x.collectiveId →
         ExitWaits p base host y := by
   obtain ⟨z, hz, zFlow, zStage, zId, zTree, _⟩ := first_of h hc xIn tree
-  obtain ⟨_, rs', hc', _, _, _, _, _, exch, _⟩ := (replay_iff rows).mp h
+  obtain ⟨_, rs', hc', _, _, each, _, _, exch, _⟩ := (replay_iff rows).mp h
   cases hc.symm.trans hc'
   have firsts := first_rows rs
   obtain ⟨groups, exits, grouped, chain, waits⟩ := exchanged _ exch
@@ -1076,6 +1118,8 @@ theorem log_exits {rows rs : List Row} (h : checkRows rows = .ok ()) (hc : canon
   rw [zId] at H
   exact ⟨_, _, p, base, host, tr, enter, R,
     ⟨z, (members z).mpr ⟨⟨_, hz⟩, by simp [rebuiltHere, zTree], rfl⟩, zFlow, zStage⟩,
-    fun id y hy far => H.waits R (waits id y hy) far⟩
+    fun id y hy far =>
+      have ⟨n1, n2⟩ := distinct ((replayRow_iff y).mpr (each y (firsts.1 id y hy).1))
+      H.waits R (waits id y hy) far n1 n2⟩
 
 end TreeGuard

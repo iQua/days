@@ -6,8 +6,8 @@ import Proof.Trees.GuardWitness
 
 The rows and declarations come from `tests/fixtures/tree_witness.toml`, whose log CI replays with
 this checker. `reduction` is rank 2's reduction on channel 0 of the five-rank tree, which waits for
-two children, and `relay` is a broadcast between them. `derived` runs the declaration reader on that
-tree through `derive`.
+two children. `derived` runs the declaration reader on that tree through `derive`, with a made-up
+lookup of the entry waits.
 -/
 
 namespace TreeGuardWitness
@@ -93,7 +93,7 @@ def declared5 : GroupDecl :=
     (seeded := none) (pairBytes := #[]) (tree := (Tree.ofServers #[0, 1, 2, 3, 4] 2).getD {})
     (hierarchy := default) (broadcast := default) (nvls := default)
 
-/-- The reader derives 16 stages for the declaration. The fourth is rank 2's reduction above. -/
+/-- The reader derives 16 stages for the declaration. One of them is rank 2's reduction above. -/
 theorem derived : ∃ stages, treeStages declared5 (fun _ _ => "tcp")
       (fun src => .ok ([StagePos.compute 1 src], [], 0)) #[] = .ok stages ∧ stages.size = 16 ∧
     StagePos.collective 0 .reduce 0 2 2 ∈ stages.toList.map DerivedStage.pos := by
