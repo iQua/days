@@ -104,6 +104,7 @@ imports = [
   "Proof.Dispatch.Mapped",
   "Proof.Dispatch.TimeoutOpen",
   "Proof.Dispatch.RemoteOpen",
+  "Proof.Dispatch.SwitchOpen",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -774,4 +775,7 @@ results = [
   "DispatchProof.SwitchReady.ordered_lined",
   "DispatchProof.SwitchReady.port_ensured",
   "DispatchProof.SwitchReady.paused_took",
+  "DispatchProof.Assembly.Switching.controls",
+  "DispatchProof.Assembly.linked_stepped",
+  "DispatchProof.Assembly.switch_ready",
 ]
