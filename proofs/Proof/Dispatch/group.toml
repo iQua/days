@@ -541,6 +541,8 @@ results = [
   "DispatchProof.Sizes.hpcc_pace",
   "DispatchProof.Sizes.hpcc_data",
   "DispatchProof.Sizes.hpcc_answer",
+  "DispatchProof.Sizes.swift_data",
+  "DispatchProof.Sizes.swift_answer",
   "DispatchProof.Sizes.least_refines",
   "DispatchProof.Sizes.rate_least",
   "DispatchProof.Sizes.roce_least",
