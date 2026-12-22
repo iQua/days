@@ -98,10 +98,6 @@ theorem drained_head {HPCC SPRAY : Bool} {kind next : Kind} {left : Library.Ids}
   cases kind <;> cases same serves <;>
     (simp only [scalar.round_robin.drain] at run; exact (same run).symm)
 
-theorem withCredit_same {control : Option image.SwitchLinkControl} {c : image.CreditQueueState}
-    (which : creditOf control = some c) : withCredit control c = control := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> cases which <;> rfl
-
 /-! ## The whole call -/
 
 variable {sentBits : SentBits} {HPCC SPRAY : Bool}

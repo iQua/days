@@ -11,7 +11,7 @@ open scoped HostArm
 open ControlFrame (frameOf)
 
 variable {image : SimulationImage (family (Role H))} {course : Course} {fits : SwitchArm.Facts → Prop}
-  {good : Kept → Prop}
+  {good : Kept → Prop} {HPCC : Bool}
   {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {x y : Rust}
   {node : RustTime.image.NodeDescriptor} {a : event.Event} {before out : alloc.vec.Vec event.Event} {R : Row Kept}
   {e : StoreSpec.Entry RustTime.image.PacketDescriptor}
@@ -22,13 +22,14 @@ set_option maxHeartbeats 1600000 in
 theorem metered_touched (controls : Controls image x.image course fits) (classes : Classed x.image)
     (real : Real (hostStorage fix.sent) x) (empty : before.val = []) (owner : node.id = a.target)
     (member : (⟨a.target.val, .switch, node.state_slot.val⟩ : NodeDescriptor) ∈ image.nodes)
-    (F : Facing good fix x a node.state_slot.val R e) (port : Metered image x.image R.rest)
+    (F : Facing good fix x a node.state_slot.val R e) (port : Metered HPCC image x.image R.rest)
     (home : Homed x.image a.target R.rest)
     (goes : (factsOf e.descriptor).travels)
-    (run : scalar.switch.TransitionState.queued_arrival false false x node a e.descriptor before = ok (.Ok (), y, out)) :
-    ∃ N l seq, Touched image course fits fix.sent (Metered image x.image) x y
+    (run : scalar.switch.TransitionState.queued_arrival HPCC false x node a e.descriptor before = ok (.Ok (), y, out)) :
+    ∃ N l seq, Touched image course fits fix.sent (Metered HPCC image x.image) x y
         ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq before out ∧
-      meteredArrival R.rest R.wake R.busy.isNone (seenIn x R.queue) (some (e.sourceTime, e.descriptor)) a seq = some l := by
+      (meteredArrival R.rest R.wake R.busy.isNone (seenIn x R.queue) (some (e.sourceTime, e.descriptor)) a seq).map
+        (·.bring a.payload.val (fix.carried a.payload.val a.target.val)) = some l := by
   unfold scalar.switch.TransitionState.queued_arrival at run
   obtain ⟨r, portRun, run⟩ := bound run
   replace run := passed run
@@ -53,17 +54,16 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
       q.tx_ready_pending := by simp [row, lone]
   have queues : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest.queues =
       [erase q] := by simp [row, lone]
-  obtain ⟨adm, ⟨p, which⟩, fifo⟩ := port.1 _ queues
+  obtain ⟨adm, ⟨p, which⟩, known, fifo⟩ := port.1 _ queues
   have adm : QueueRole.Admitted q.drop_mark := adm
-  replace which : q.pfc = some (.Pfc p) := by
-    have which : unrecorded q.pfc = some (.Pfc p) := which
-    rcases h : q.pfc with _ | (_ | _ | _ | _ | _) <;> simp [h, unrecorded] at which ⊢ <;> exact which
-  have control : pfcOf (erase q).pfc = some p := by simp only [erase, which]; rfl
+  have control : pfcOf (erase q).pfc = some p := which
+  replace which : pfcOf q.pfc = some p := (pfcOf_unrecorded _).symm.trans which
+  replace known : Telemetric HPCC q.pfc := telemetric_unrecorded.mp known
   have named : Named x (q.queue.contents.map (·.val)) := queueR ▸ named_left F.named
   have order' : InOrder (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest
       (seenIn x (q.queue.contents.map (·.val))) := queueR ▸ F.lines.order
   obtain ⟨_, look, run⟩ := bound run
-  rw [which] at look
+  rw [credit_read known, watched_free which] at look
   cases same look
   simp only [core.option.Option.is_some, Option.isSome_none, Bool.false_eq_true, ite_false] at run
   obtain ⟨_, _, run⟩ := bound run
@@ -73,7 +73,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
   rcases run with ⟨o, rfl, run⟩ | ⟨_, rfl, run⟩
   swap
   · failed run
-  obtain ⟨s', mid, q', p', f, lane, place, rate, b, b', count, v, v', T⟩ := weighed_at read lone first which adm decide'
+  obtain ⟨s', mid, q', p', f, lane, place, rate, b, b', count, v, v', T⟩ := weighed_at read lone first which known adm decide'
   obtain ⟨_, _, run⟩ := bound run
   have clock := F.clock
   rw [Row.wire, seenIn_append, queueR, busyR] at clock
@@ -158,8 +158,11 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
     obtain ⟨busyQ, policyQ, pfcQ, wakeQ, egressQ⟩ := fields
     replace busyQ : q'.in_service = q.in_service := by rw [busyQ, shapeM]
     replace policyQ : q'.drop_mark = q.drop_mark := by rw [policyQ, shapeM]
-    replace pfcQ : q'.pfc = some (.Pfc p') := by rw [pfcQ, shapeM]
+    replace pfcQ : q'.pfc = withPfc q.pfc p' := by rw [pfcQ, shapeM]
     replace egressQ : q'.egress_link = q.egress_link := by rw [egressQ, shapeM]
+    have recordsQ : recordsOf q'.pfc = recordsOf q.pfc := by rw [pfcQ]; exact (withPfc_int which p').2
+    have isSomeQ : q'.pfc.isSome = q.pfc.isSome := by
+      rw [pfcQ]; rcases k : q.pfc with _ | (_ | _ | _ | _ | _) <;> first | rfl | (rw [k] at which; cases which)
     -- The frame.
     have frameE : frameOf x.image plan a s'.next_origin_seq = frameOf x.image plan a s.next_origin_seq := by rw [cursor]
     change Batch a s'.next_origin_seq before ((frameOf x.image plan a s'.next_origin_seq).map (·.1)).toList cursor1 mid1 at batch1
@@ -200,17 +203,20 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
       (by rw [ordersY]; exact orders1) (by rw [T.queues]; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
       (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
     have heldY : ∀ m k, HostArm.held y m k = HostArm.held x m k := fun m k =>
-      HostArm.held_switch read statesY (by rw [yEq]) fun _ _ => by simp only [T.queues, lone, List.head?_cons, Option.bind_some, pfcQ, which, recordsOf]
-    have rowN := row_metered (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (bytes' := bytes)
+      HostArm.held_switch read statesY (by rw [yEq]) fun _ _ => by simp only [T.queues, lone, List.head?_cons, Option.bind_some, recordsQ]
+    have contentsN : q'.queue.contents.map (·.val) = (q.queue.contents.map (·.val)).insertIdx i a.payload.val := by
+      rw [waits, List.map_insertIdx, F.id]
+    have rowN := row_after (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (bytes' := bytes)
       (orders := x.switch_pfc_orders) (orders' := orders) (net := x.image) (slot := slot.val)
-      (t := { s' with next_origin_seq := last })
-      lone T.queues busyQ (by rw [which]; rfl) (by rw [pfcQ]; rfl) physical departed
+      (t := { s' with next_origin_seq := last }) (control := q'.pfc) lone T.queues rfl busyQ physical departed
+    have recordsN := records_join (i := i) (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (orders := x.switch_pfc_orders)
+      (net := x.image) read lone F.record (by rw [List.length_map]; exact within) recordsQ
+    rw [← contentsN] at recordsN
+    rw [recordsN] at rowN
     have new := M.new
     rw [bytesY, ordersY, netY, rowN] at new
     have order1 : orderAt orders slot.val = queued (orderAt x.switch_pfc_orders slot.val) lane := order1
     have vEq : v.set 0#usize b' = v' := alloc.vec.Vec.ext _ _ (by simp [T.byte'])
-    have contentsN : q'.queue.contents.map (·.val) = (q.queue.contents.map (·.val)).insertIdx i a.payload.val := by
-      rw [waits, List.map_insertIdx, F.id]
     have bitE : marks o.choice = true → kindOf e.descriptor.kind = .data := fun is => marks_data (marked_by is agrees)
     have own : ∀ g d, frame = some (g, d) → g.event.payload.val ≠ a.payload.val := by
       intro g d sent eq
@@ -226,7 +232,9 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
         simp [ControlFrame.joined, StoreSpec.Map.put, marking, F.stored, Ne.symm ne]
     let rest1 : Kept := { (SwitchArm.row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest with
       queues := [erase q'], arrived := s'.arrived_packets, bytes := some v'
-      order := queued (orderAt x.switch_pfc_orders slot.val) lane }
+      order := queued (orderAt x.switch_pfc_orders slot.val) lane
+      records := brought (SwitchArm.row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest.records
+        a.payload.val (fix.carried a.payload.val a.target.val) }
     have length : i ≤ (q.queue.contents.map (·.val)).length := by rw [List.length_map]; exact within
     have ends : (orderAt x.switch_pfc_orders slot.val).isSome = true →
         i = (seenIn x (q.queue.contents.map (·.val))).length ∧ q'.scheduler = .Fifo := by
@@ -262,7 +270,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
         clock := ?_
         behind := fun wfq which => ?_
         lines := ⟨fun r control eq which => ?_, ?_⟩
-        wires := by simp [HostArm.wiresOf, rest1, queues, erase, pfcQ, egressQ, which] }, ?_⟩
+        wires := by simp [HostArm.wiresOf, rest1, queues, erase, egressQ, isSomeQ] }, ?_⟩
     · rw [pends] at wakeQ
       simp only [Landing.queue, queueR, contentsN, wakeQ, bytesN, drops, rest1, order1]
       rw [cursorE]
@@ -334,7 +342,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
       exact after _ _ _ _ rfl rfl rfl rfl
     · rw [owner] at places
       have queueE : { erase { q' with pfc := q.pfc } with pfc := withPfc (erase q).pfc p' } = erase q' := by
-        simp only [erase, which, unrecorded, withPfc, pfcQ]
+        simp only [erase, pfcQ, unrecorded_withPfc]
       have staysE : stays o.choice = true := T.kept.symm.trans hold
       have gauged' : gauge p a e.descriptor lane (enteredOver x.image a.target (erase q).egress_link f e.descriptor.kind)
           (decides (SwitchArm.row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest (erase q) b
@@ -364,29 +372,41 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
     rcases run with ⟨_, rfl, run⟩ | ⟨_, rfl, run⟩
     swap
     · failed run
-    unfold scalar.switch.TransitionState.drop_arrival at drop
-    simp only [Bool.false_eq_true, ite_false] at drop
-    obtain ⟨⟨ps', rfl⟩, inv', step⟩ := _root_.DispatchProof.SourceTick.retired (by exact inv) drop
-    obtain ⟨last, states2, emit, yEq, wrote⟩ := published_wake (by exact read') run
+    obtain ⟨linked, states3, queues3, ps', rfl, wrote3, one3, same3, others3, inv', step⟩ :=
+      drop_emptied (by exact inv) (by exact read') T.queues first drop
+    replace wrote3 : states3.val = states.val.set slot.val { s' with queues := queues3 } := wrote3
+    have read3 : states3.val[slot.val]? = some { s' with queues := queues3 } := by
+      rw [wrote3]; exact List.getElem?_set_self (List.getElem?_eq_some_iff.mp read').1
+    obtain ⟨last, states2, emit, yEq, wrote⟩ := published_wake (by exact read3) run
+    replace emit : scalar.pfc.egress.Suffix.emit (.Wake none) a s'.next_origin_seq before = ok (.Ok (), last, out) := emit
     have busyQ : q'.in_service = q.in_service := by rw [shapeM]
-    have pfcQ : q'.pfc = some (.Pfc p') := by rw [shapeM]
+    have pfcQ : q'.pfc = withPfc q.pfc p' := by rw [shapeM]
     have policyQ : q'.drop_mark = q.drop_mark := by rw [shapeM]
     have egressQ : q'.egress_link = q.egress_link := by rw [shapeM]
     have schedQ : q'.scheduler = q.scheduler := by rw [shapeM]
-    have statesY : y.switch_states.val = x.switch_states.val.set slot.val { s' with next_origin_seq := last } := by
-      rw [yEq]; change states2.val = _; rw [wrote]; change states.val.set _ _ = _; rw [statesT, List.set_set]
+    have recordsQ : recordsOf q'.pfc = recordsOf q.pfc := by rw [pfcQ]; exact (withPfc_int which p').2
+    have isSomeQ : q'.pfc.isSome = q.pfc.isSome := by
+      rw [pfcQ]; rcases k : q.pfc with _ | (_ | _ | _ | _ | _) <;> first | rfl | (rw [k] at which; cases which)
+    have statesY : y.switch_states.val =
+        x.switch_states.val.set slot.val { s' with queues := queues3, next_origin_seq := last } := by
+      rw [yEq]; change states2.val = _; rw [wrote]; change states3.val.set _ _ = _
+      rw [wrote3, List.set_set, statesT, List.set_set]
     have bytesY : y.switch_queue_bytes = bytes := by rw [yEq]
     have ordersY : y.switch_pfc_orders = orders := by rw [yEq]
     have netY : y.image = x.image := by rw [yEq]
     have M := moved_of (sentBits := fix.sent) read statesY (by rw [bytesY]; exact bytesO)
-      (by rw [ordersY]; exact orders1) (by rw [T.queues]; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
+      (by rw [ordersY]; exact orders1) (by change queues3.val.length = 1; rw [one3]; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
       (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
-    have heldY : ∀ m k, HostArm.held y m k = HostArm.held x m k := fun m k =>
-      HostArm.held_switch read statesY (by rw [yEq]) fun _ _ => by simp only [T.queues, lone, List.head?_cons, Option.bind_some, pfcQ, which, recordsOf]
-    have rowN := row_metered (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (bytes' := bytes)
+    rw [recordsQ] at others3
+    have heldY := held_drop (node := ⟨a.target.val, .switch, slot.val⟩) rfl rfl read lone statesY (by rw [yEq]) one3 others3
+    have rowN := row_after (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (bytes' := bytes)
       (orders := x.switch_pfc_orders) (orders' := orders) (net := x.image) (slot := slot.val)
-      (t := { s' with next_origin_seq := last })
-      lone T.queues busyQ (by rw [which]; rfl) (by rw [pfcQ]; rfl) physical departed
+      (t := { s' with queues := queues3, next_origin_seq := last }) (control := linked) lone one3 same3 busyQ physical departed
+    have recordsN := records_drop (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (orders := x.switch_pfc_orders)
+      (net := x.image) (slot := slot.val) lone
+      (by rw [F.id, ← queueR]; exact fun mem => F.absent (List.mem_append_left _ mem)) others3
+    have contentsN : q'.queue.contents = q.queue.contents := congrArg _ contents
+    rw [contentsN, recordsN] at rowN
     have new := M.new
     rw [bytesY, ordersY, netY, rowN] at new
     have order1 : orderAt orders slot.val = orderAt x.switch_pfc_orders slot.val := order1
@@ -414,7 +434,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
     refine ⟨_, {
         rest := rest1, wake := q.tx_ready_pending, place := none, seen := none, mark := false, rows := [] }, s.next_origin_seq,
       { old := M.old, own := new, single := M.single, hosts := by rw [yEq], segments := by rw [yEq], timers := M.timers
-        whole := M.whole, net := M.net, spray := M.spray, calm := M.calm, records := fun n p => .inl (heldY n p)
+        whole := M.whole, net := M.net, spray := M.spray, calm := M.calm, records := fun n p => F.id ▸ heldY n p
         store := by rw [yEq]; exact inv'
         start := rfl
         row := ?_, batch := ⟨last, batch⟩
@@ -430,8 +450,8 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
         clock := ?_
         behind := fun wfq is => F.behind wfq ((wfqOf_one queues).mpr (schedQ ▸ (wfqOf_one (kept := rest1) (q := q') rfl).mp is))
         lines := ⟨fun r control' eq is => ?_, F.lines.order.leave (.refl _) (.of ?_ _)⟩
-        wires := by simp [HostArm.wiresOf, rest1, queues, erase, pfcQ, egressQ, which] }, ?_⟩
-    · simp only [Landing.queue, queueR, contents, pends, bytesN, vEq, List.length_nil, Nat.add_zero, rest1, order1]
+        wires := by simp [HostArm.wiresOf, rest1, queues, erase, egressQ, isSomeQ] }, ?_⟩
+    · simp only [Landing.queue, queueR, pends, bytesN, vEq, List.length_nil, Nat.add_zero, rest1, order1]
       rw [count']
       rw [byteR]
       rfl
@@ -447,7 +467,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
       rw [this]; exact lined
     · simp [rest1, queues, erase, schedQ]
     · have queueE : { erase q with pfc := withPfc (erase q).pfc p' } = erase q' := by
-        rw [shapeM]; simp only [erase, which, unrecorded, withPfc]
+        rw [shapeM]; simp only [erase, unrecorded_withPfc]
       have staysE : stays o.choice = false := T.kept.symm.trans hold
       have gauged' : gauge p a e.descriptor lane (enteredOver x.image a.target (erase q).egress_link f e.descriptor.kind)
           (decides (SwitchArm.row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest (erase q) b'
@@ -458,6 +478,6 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
         show (SwitchArm.row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest.net = x.image from rfl,
         flowT, T.classed, gauged', staysE, Bool.false_eq_true, ite_false,
         show (SwitchArm.row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest.dropped =
-          s.dropped_packets from rfl, drops, Option.map_some, queueE, rest1]
+          s.dropped_packets from rfl, drops, Option.map_some, queueE, rest1, Landing.bring]
 
 end DispatchProof.SwitchArrive

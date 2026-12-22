@@ -5,8 +5,8 @@ import Proof.Dispatch.SwitchRepaid
 
 The policy of the queue decides first. A packet that stays joins the queue, and the monitor of
 the incoming link counts its units. `Lent` says what one successful call of `admit_credit`
-does to the state, and `claimed` what the wake-up by the discipline's choice does. HPCC and
-spraying are off. -/
+does to the state, and `claimed` what the wake-up by the discipline's choice does. Spraying
+is off. -/
 
 namespace DispatchProof.SwitchArrive
 
@@ -196,11 +196,15 @@ theorem billed_keeps {monitors after : alloc.vec.Vec image.CreditIngressState} {
 
 /-! ## The wake-up by the discipline's choice -/
 
+theorem credit_shown (q : image.SwitchQueueState) : image.SwitchQueueState.credit_state q = ok (creditOf q.pfc) := by
+  unfold image.SwitchQueueState.credit_state image.SwitchLinkControl.credit_in
+  rcases q.pfc with _ | (_ | _ | _ | _ | _) <;> rfl
+
 /-- **An idle port wakes for the packet that its discipline picks**, if the credits pay for it. -/
 theorem claimed {x y : Rust} {node : image.NodeDescriptor} {a : event.Event} {slot zero : Usize}
     {before out : alloc.vec.Vec event.Event} {s : image.SwitchState} {q : image.SwitchQueueState}
     {c : image.CreditQueueState} (read : x.switch_states.val[slot.val]? = some s) (lone : s.queues.val = [q])
-    (first : zero.val = 0) (which : q.pfc = some (.Credit c)) (idle : q.in_service = none)
+    (first : zero.val = 0) (which : creditOf q.pfc = some c) (idle : q.in_service = none)
     (free : q.tx_ready_pending = false) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (named : (seenOf x q.queue.contents).map (fun x => x.map fun y => y.2.id.val) =
       (q.queue.contents.map (·.val)).map some)
@@ -220,7 +224,7 @@ theorem claimed {x y : Rust} {node : image.NodeDescriptor} {a : event.Event} {sl
   simp only [idle, free, core.option.Option.is_some, Option.isSome_none, Bool.false_eq_true, ite_false] at run
   obtain ⟨o, lend, run⟩ := bound run
   have grants : o = some c := by
-    simp only [image.SwitchQueueState.credit_state, image.SwitchLinkControl.credit_in, which] at lend
+    rw [credit_shown, which] at lend
     exact (same lend).symm
   subst grants
   dsimp only at run
@@ -313,7 +317,7 @@ structure Lent (x y : Rust) (node : image.NodeDescriptor) (parent : event.Event)
   byte' : v'.val = v.val.set 0 b'
   states : y.switch_states.val = x.switch_states.val.set slot s'
   frame : ∃ states bytes, y = { x with switch_states := states, switch_queue_bytes := bytes }
-  queues : s'.queues.val = [{ j with pfc := some (.Credit c'), tx_ready_pending := pending }]
+  queues : s'.queues.val = [{ j with pfc := withCredit q.pfc c', tx_ready_pending := pending }]
   counted : U64.checked_add s.arrived_packets 1#u64 = some s'.arrived_packets
   state : ∃ queues arrived dropped, s' =
     { s with queues := queues, arrived_packets := arrived, dropped_packets := dropped }
@@ -334,13 +338,13 @@ structure Lent (x y : Rust) (node : image.NodeDescriptor) (parent : event.Event)
     else b' = b ∧ U64.checked_add s.dropped_packets 1#u64 = some s'.dropped_packets ∧ ad.wake = .None ∧
       pending = q.tx_ready_pending ∧ j = q ∧ c' = c
 
-theorem lent_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+theorem lent_at {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {packet : image.PacketDescriptor} {slot zero : Usize} {s : image.SwitchState} {q : image.SwitchQueueState}
     {c : image.CreditQueueState} {action : scalar.QueueAdmissionAction} {ad : scalar.credit.Admission}
     (read : x.switch_states.val[slot.val]? = some s)
-    (lone : s.queues.val = [q]) (first : zero.val = 0) (which : q.pfc = some (.Credit c))
+    (lone : s.queues.val = [q]) (first : zero.val = 0) (which : creditOf q.pfc = some c) (known : Telemetric HPCC q.pfc)
     (adm : QueueRole.Admitted q.drop_mark)
-    (run : scalar.switch.TransitionState.admit_credit false false x node parent packet slot zero = ok (.Ok (action, ad), y)) :
+    (run : scalar.switch.TransitionState.admit_credit HPCC false x node parent packet slot zero = ok (.Ok (action, ad), y)) :
     ∃ s' j c' f act place rate b b' count v v' pending,
       Lent x y node parent packet slot.val s s' q j c c' f act ad place rate b b' count v v' pending := by
   unfold scalar.switch.TransitionState.admit_credit at run
@@ -407,8 +411,7 @@ theorem lent_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event
   | drop =>
     simp only [QueueProof.answer] at run
     obtain ⟨⟨o, back⟩, lend, run⟩ := bound run
-    simp only [image.SwitchLinkControl.credit_in_mut, which] at lend
-    cases same lend
+    obtain ⟨rfl, back'⟩ := credit_lent known which lend
     obtain ⟨⟨ports, putPorts⟩, open', run⟩ := bound run
     obtain ⟨⟨v1, putBytes⟩, readBytes, run⟩ := bound run
     obtain ⟨atBytes, writeBytes⟩ := slice_taken readBytes
@@ -417,7 +420,6 @@ theorem lent_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event
     obtain ⟨atByte, writeByte⟩ := taken readByte
     obtain rfl : b = b1 := by rw [first] at atByte; exact Option.some.inj (atB.symm.trans atByte)
     obtain ⟨⟨r, ports', pending, drops, total⟩, arrive, run⟩ := bound run
-    dsimp only at run
     replace run := passed run
     rcases run with ⟨ad', rfl, run⟩ | ⟨_, rfl, run⟩
     swap
@@ -431,7 +433,7 @@ theorem lent_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event
       { flow := HostArm.flow_found flowRun, placed := placeRun, bytes := atV, byte := atB
         bytes' := writeBytes _, byte' := by rw [writeByte, first], states := writeState _
         frame := ⟨_, _, rfl⟩
-        queues := by rw [queue1, same']
+        queues := by rw [queue1, same', back']
         counted := counted, state := ⟨_, _, _, rfl⟩, size := size, short := short, credits := rfl
         decision := spec, kept := rfl, mark := rfl
         arrived := by rw [ite_eq_right (by simp [QueueSpec.kept])]; exact ⟨rfl, more, rfl, rfl, rfl, rfl⟩ }⟩
@@ -444,14 +446,14 @@ theorem lent_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event
     · failed run
     obtain ⟨queue, contents, ranks⟩ := join_ranks placeRun join
     obtain ⟨scheduler, queue', shape⟩ := rank_rest ranks
-    have controlJ : j.pfc = some (.Credit c) := by rw [shape]; exact which
+    have controlJ : j.pfc = q.pfc := by rw [shape]
     have restJ : j.egress_link = q.egress_link ∧ j.in_service = q.in_service ∧ j.tx_ready_pending = q.tx_ready_pending := by
       rw [shape]; exact ⟨rfl, rfl, rfl⟩
     obtain ⟨i2, waits2, run⟩ := bound run
     obtain ⟨_, size2⟩ := counts waits2
     obtain ⟨⟨o, back⟩, lend, run⟩ := bound run
-    simp only [image.SwitchLinkControl.credit_in_mut, controlJ] at lend
-    cases same lend
+    rw [controlJ] at lend
+    obtain ⟨rfl, back'⟩ := credit_lent known which lend
     obtain ⟨⟨ports, putPorts⟩, open', run⟩ := bound run
     obtain ⟨⟨v1, putBytes⟩, readBytes, run⟩ := bound run
     obtain ⟨atBytes, writeBytes⟩ := slice_taken readBytes
@@ -460,7 +462,6 @@ theorem lent_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event
     obtain ⟨atByte, writeByte⟩ := taken readByte
     obtain rfl : b = b1 := by rw [first] at atByte; exact Option.some.inj (atB.symm.trans atByte)
     obtain ⟨⟨r, ports', pending, drops, total⟩, arrive, run⟩ := bound run
-    dsimp only at run
     replace run := passed run
     rcases run with ⟨ad', rfl, run⟩ | ⟨_, rfl, run⟩
     swap
@@ -475,11 +476,11 @@ theorem lent_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event
       exact decide_eq_decide.mpr ⟨fun h => by rw [h]; rfl, fun h => UScalar.eq_of_val_eq (by simpa using h)⟩
     rw [one] at wake
     cases same run
-    exact ⟨_, j, _, flow, _, place, rate, b, total, count, v, putByte total, pending,
+    exact ⟨_, j, { c with ingresses := putPorts ports' }, flow, _, place, rate, b, total, count, v, putByte total, pending,
       { flow := HostArm.flow_found flowRun, placed := placeRun, bytes := atV, byte := atB
         bytes' := writeBytes _, byte' := by rw [writeByte, first], states := writeState _
         frame := ⟨_, _, rfl⟩
-        queues := queue1 _
+        queues := by rw [queue1, back']
         counted := counted, state := ⟨_, _, _, rfl⟩, size := size, short := short, credits := rfl
         decision := spec, kept := keeps, mark := bit
         arrived := by

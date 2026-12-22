@@ -16,6 +16,17 @@ open Model Completion SwitchArm ServiceProof
 open HostArm (linkOf Paths Wired Listed pathsOf kindOf)
 open scoped HostArm
 
+/-- The records of a port after the packet `p` joined with the record `r`. -/
+def brought (records : Nat → Option Hops) (p : Nat) (r : Option Hops) : Nat → Option Hops :=
+  fun k => if k = p then r else records k
+
+/-- **A packet that joins a queue brings its record with it.** The LP before this one has
+    left the record in the telemetry of the port. -/
+def _root_.DispatchProof.Model.Landing.bring (l : Landing Kept) (p : Nat) (r : Option Hops) : Landing Kept :=
+  match l.place with
+  | some _ => { l with rest := { l.rest with records := brought l.rest.records p r } }
+  | none => l
+
 /-- **What the run says before an arrival.** The switch at `slot` has row `R`, and the
     event `a` brings the packet with the entry `e`. -/
 structure Facing (good : Kept → Prop)
@@ -38,6 +49,8 @@ structure Facing (good : Kept → Prop)
   sent : fix.content a.payload.val a.target.val = some (e.sourceTime, e.descriptor)
   bit : fix.marks a = e.descriptor.ecn_marked
   known : fix.identity a.payload.val = some (factsOf e.descriptor)
+  /-- The record of the packet is here already. -/
+  record : HostArm.held x ⟨a.target.val, .switch, slot⟩ a.payload.val = fix.carried a.payload.val a.target.val
 
 /-- **What one arrival does to the run.** Row `R` becomes `N`. The packet joins the
     queue with one bit more at most, or it ends. Nothing else of the table changes,
@@ -56,7 +69,7 @@ structure Touched (image : SimulationImage (family (Role H))) (course : Course) 
   net : y.image = x.image
   spray : y.spray = x.spray
   calm : HostArm.Calm x y
-  records : ∀ n p, HostArm.held y n p = HostArm.held x n p ∨ n = m ∧ p = a.payload.val
+  records : ∀ n p, HostArm.held y n p = HostArm.held x n p ∨ HostArm.At n m.kind m.stateSlot ∧ p = a.payload.val
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   start : R.cursor = seq.val
   row : N = { R with queue := l.queue a R.queue, wake := l.wake, cursor := seq.val + l.rows.length, rest := l.rest }
@@ -183,7 +196,8 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       phase := (sound.phases _ live.1).trans (by change eventPhase (kind a.kind) = 0; rw [kindA]; rfl)
       stored := stored
       id := UScalar.eq_of_val_eq (SwitchArm.stored_id real.store stored)
-      alive := alive, sent := fixed, bit := bit, known := identity }
+      alive := alive, sent := fixed, bit := bit, known := identity
+      record := run.flying trace _ live.1 came mid mem rfl }
   obtain ⟨N, l, seq, T, does⟩ := took empty real ⟨_, trace⟩ (run.still trace).1 (UScalar.eq_of_val_eq owner') mem
     (on.flying _ live.1 came).1 faces arm
   -- The control frame, if there is one.
@@ -532,7 +546,8 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
           rw [chosen_kept T.net still.choosing (.of T.net T.spray) T.store stored now ⟨rfl, rfl, rfl, rfl, rfl⟩]
           exact arrived trace _ live.1 (by change kind a.kind = _; rw [kindA]; rfl) e stored goes
         · exact .inl (by rw [inputEq]; exact waits)
-      records := fun m _ p => (T.records m p).imp_right fun ⟨eq, eq'⟩ => .inl ⟨eq, .inr ⟨came, eq'.symm⟩⟩
+      records := fun m declared' p => (T.records m p).imp_right fun ⟨ours, eq'⟩ =>
+        .inl ⟨HostArm.sole owned declared' mem ours, .inr ⟨came, eq'.symm⟩⟩
       content := by
         intro p
         by_cases new : ∃ c ∈ l.rows, Arrives c.wire ∧ c.wire.payload = p

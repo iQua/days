@@ -8,7 +8,7 @@ import Proof.Sp.Rank
 `queued_arrival` (`executor/src/scalar/switch.rs`) finds the port, takes the queue's
 decision, records it, and either publishes the ready event or ends the packet. `Admitted`
 states what one successful call does at a port without PFC and credits, in a run without
-HPCC and without spraying. -/
+spraying. -/
 
 namespace DispatchProof.SwitchArrive
 
@@ -305,10 +305,10 @@ theorem arrival_plain {q q' : Library.Ids} {e : event.Event} {id seed : U64} {pa
 
 /-! ## The decision -/
 
-theorem pfc_none {control : Option image.SwitchLinkControl} (bare : pfcOf control = none) :
-    image.SwitchLinkControl.pfc_in false control = ok none ∧
-      ∃ back, image.SwitchLinkControl.pfc_in_mut false control = ok (none, back) ∧ back none = control := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> simp [pfcOf, image.SwitchLinkControl.pfc_in,
+theorem pfc_none (HPCC : Bool) {control : Option image.SwitchLinkControl} (bare : pfcOf control = none) :
+    image.SwitchLinkControl.pfc_in HPCC control = ok none ∧
+      ∃ back, image.SwitchLinkControl.pfc_in_mut HPCC control = ok (none, back) ∧ back none = control := by
+  cases HPCC <;> rcases control with _ | (_ | _ | _ | _ | _) <;> simp [pfcOf, image.SwitchLinkControl.pfc_in,
     image.SwitchLinkControl.pfc_in_mut] at bare ⊢
 
 /-- **What `decide_arrival` does at a port without PFC.** Queue `q` of the LP in state `s`
@@ -337,16 +337,16 @@ structure Taken (x y : Rust) (node : image.NodeDescriptor) (parent : event.Event
     (.Ok o, b', mid.tx_ready_pending, s'.dropped_packets, mid.queue.contents)
   ranks : if o.kept then scalar.switch.rank mid packet parent.key.time_ns rate node.id = ok (.Ok (), q') else q' = mid
 
-theorem taken_at {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+theorem taken_at {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {packet : image.PacketDescriptor} {slot zero : Usize} {s : image.SwitchState} {q : image.SwitchQueueState}
     {o : scalar.pfc.egress.Admission} (read : x.switch_states.val[slot.val]? = some s) (lone : s.queues.val = [q])
     (first : zero.val = 0) (bare : pfcOf q.pfc = none) (adm : QueueRole.Admitted q.drop_mark)
     (fits : ∀ (_ : image.FlowDescriptor) place rate, scalar.switch.TransitionState.arrival_place x node q packet.flow = ok (.Ok (place, rate)) →
       QueueRole.Place.fits place q.queue.contents.length)
-    (run : scalar.switch.TransitionState.decide_arrival false SPRAY x node parent packet slot zero = ok (.Ok o, y)) :
+    (run : scalar.switch.TransitionState.decide_arrival HPCC SPRAY x node parent packet slot zero = ok (.Ok o, y)) :
     ∃ s' mid q' place rate b b' count v v',
       Taken x y node parent packet slot.val s s' q mid q' o place rate b b' count v v' := by
-  obtain ⟨noPfc, back0, noPfc', back0'⟩ := pfc_none bare
+  obtain ⟨noPfc, back0, noPfc', back0'⟩ := pfc_none HPCC bare
   unfold scalar.switch.TransitionState.decide_arrival at run
   obtain ⟨s0, readState, run⟩ := bound run
   obtain rfl : s = s0 := Option.some.inj (read.symm.trans (looked readState))

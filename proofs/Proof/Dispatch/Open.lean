@@ -34,7 +34,7 @@ noncomputable def bodies (r : Setting HeapT M A Y) (kinds : Replies (Role HostAr
   | .HostPacketArrival => Queues r.image (Injects r.brings r.values.marks r.values.carried)
   | .HostRetransmissionTimeout => Timeout r.image
   | .HostRemoteArrival => Answers r.image (r.replies kinds)
-  | .SwitchRemoteArrival => Lands r.image (SwitchArrive.landings r.values.content)
+  | .SwitchRemoteArrival => Lands r.image (SwitchArrive.landings r.values.content r.values.carried)
   | h => rest h
 
 /-- **The wiring that a ready arm asks for**, from the accepted tables and routes

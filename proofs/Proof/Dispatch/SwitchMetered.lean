@@ -6,7 +6,7 @@ import Proof.Dispatch.SwitchArrive
 `meteredArrival` is the protocol: the monitor of the incoming link counts the packet, the
 policy of the queue decides, and the port sends a pause frame when the class of the packet
 reaches its threshold. `metered_touched` proves that the shipped call does this at all five
-disciplines, in a run without HPCC and without spraying. -/
+disciplines, in a run without spraying. -/
 
 namespace DispatchProof.SwitchArrive
 
@@ -61,10 +61,10 @@ def meteredArrival (kept : Kept) (wake idle : Bool) (waiting : List Seen) (conte
 
 variable {image : SimulationImage (family (Role H))} {net : RustTime.image.SimulationImage}
 
-/-- **A PFC port without HPCC.** The validator accepted its ECN policy, only a FIFO queue has a
-    class order, and each monitor has its declared channel. -/
-def Metered (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) : Prop :=
-  (∀ q, kept.queues = [q] → QueueRole.Admitted q.drop_mark ∧ (∃ p, q.pfc = some (.Pfc p)) ∧
+/-- **A PFC port.** The validator accepted its ECN policy, only a FIFO queue has a class order,
+    only a run with HPCC has telemetry, and each monitor has its declared channel. -/
+def Metered (HPCC : Bool) (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) : Prop :=
+  (∀ q, kept.queues = [q] → QueueRole.Admitted q.drop_mark ∧ (∃ p, pfcOf q.pfc = some p) ∧ Telemetric HPCC q.pfc ∧
     (kept.order.isSome = true → q.scheduler = .Fifo)) ∧ Monitored image net kept
 
 /-- The link out of a port with link control starts at the port's LP. -/
@@ -102,27 +102,29 @@ theorem Rooted.homed (rooted : Rooted image net) {bits : SentBits} {x : Rust}
 def Classed (net : RustTime.image.SimulationImage) : Prop :=
   ∀ id f, flowOf net id = some f → f.priority.val < 8 ∧ f.feedback_priority.val < 8
 
-theorem Metered.after {kept kept' : Kept} {q q' : RustTime.image.SwitchQueueState} {p p' : RustTime.image.PfcQueueState}
-    (good : Metered image net kept) (one : kept.queues = [erase q]) (one' : kept'.queues = [erase q'])
-    (which : q.pfc = some (.Pfc p)) (which' : q'.pfc = some (.Pfc p')) (policy : q'.drop_mark = q.drop_mark)
+theorem Metered.after {HPCC : Bool} {kept kept' : Kept} {q q' : RustTime.image.SwitchQueueState} {p p' : RustTime.image.PfcQueueState}
+    (good : Metered HPCC image net kept) (one : kept.queues = [erase q]) (one' : kept'.queues = [erase q'])
+    (which : pfcOf q.pfc = some p) (which' : q'.pfc = withPfc q.pfc p') (policy : q'.drop_mark = q.drop_mark)
     (egress : q'.egress_link = q.egress_link)
     (order : kept'.order.isSome = true → kept.order.isSome = true ∧ (q.scheduler = .Fifo → q'.scheduler = .Fifo))
-    (alike : ∀ m' ∈ p'.ingresses.val, ∃ m ∈ p.ingresses.val, Alike m m') : Metered image net kept' := by
+    (alike : ∀ m' ∈ p'.ingresses.val, ∃ m ∈ p.ingresses.val, Alike m m') : Metered HPCC image net kept' := by
   obtain ⟨port, watched⟩ := good
-  obtain ⟨adm, _, fifo⟩ := port _ one
+  obtain ⟨adm, _, known, fifo⟩ := port _ one
   constructor
   · intro r eq
     obtain rfl := List.singleton_inj.mp (one'.symm.trans eq)
-    refine ⟨by simpa only [erase, policy] using adm, ⟨p', by simp only [erase, which', unrecorded]⟩, fun is => ?_⟩
+    refine ⟨by simpa only [erase, policy] using adm, ⟨p', by rw [show (erase q').pfc = unrecorded q'.pfc from rfl, pfcOf_unrecorded, which', pfcOf_with]⟩, ?_, fun is => ?_⟩
+    · rw [show (erase q').pfc = unrecorded q'.pfc from rfl, telemetric_unrecorded, which']
+      exact fun off => (withPfc_int which p').1.trans (telemetric_unrecorded.mp known off)
     obtain ⟨was, keeps⟩ := order is
     exact keeps (fifo was)
   · intro r p0 e l eq has link look m' mem
     obtain rfl := List.singleton_inj.mp (one'.symm.trans eq)
     have has : pfcOf (unrecorded q'.pfc) = some p0 := has
-    rw [which'] at has
+    rw [pfcOf_unrecorded, which', pfcOf_with] at has
     obtain rfl : p' = p0 := Option.some.inj has
     obtain ⟨m, mem, same, index⟩ := alike m' mem
-    have := watched _ p e l one (by rw [show (erase q).pfc = unrecorded q.pfc from rfl, which]; rfl) (egress ▸ link) look m mem
+    have := watched _ p e l one (by rw [show (erase q).pfc = unrecorded q.pfc from rfl, pfcOf_unrecorded]; exact which) (egress ▸ link) look m mem
     unfold Claimed at this ⊢
     rw [same, index]; exact this
 
@@ -204,20 +206,6 @@ theorem recorded_row {x y : Rust} {full : Bool} {row : Option mechanism_trace.Pf
       obtain ⟨rows, _, push⟩ := bound push
       cases same push
       exact .of ⟨_, _, _, _, rfl⟩
-
-/-- The row after an arrival at a PFC port. -/
-theorem row_metered {sentBits : SentBits} {bytes bytes' : Slice (alloc.vec.Vec U64)}
-    {orders orders' : Option scalar.PfcClassOrders} {net : RustTime.image.SimulationImage} {slot : Nat}
-    {s t : RustTime.image.SwitchState} {q q' : RustTime.image.SwitchQueueState}
-    (lone : s.queues.val = [q]) (lone' : t.queues.val = [q']) (busy : q'.in_service = q.in_service)
-    (none1 : recordsOf q.pfc = []) (none2 : recordsOf q'.pfc = []) (physical : t.physical_switch = s.physical_switch)
-    (departed : t.departed_packets = s.departed_packets) :
-    row sentBits bytes' orders' net slot t = { row sentBits bytes orders net slot s with
-      queue := q'.queue.contents.map (·.val), wake := q'.tx_ready_pending, cursor := t.next_origin_seq.val
-      rest := { (row sentBits bytes orders net slot s).rest with
-        queues := [erase q'], arrived := t.arrived_packets, dropped := t.dropped_packets, bytes := bytes'.val[slot]?
-        order := orderAt orders' slot } } := by
-  simp [row, lone, lone', busy, physical, departed, none1, none2, shown_nil]
 
 theorem marking_free {table : StoreSpec.Map (StoreSpec.Entry RustTime.image.PacketDescriptor)} {p q : Nat} {mark : Bool}
     (free : marking table p mark q = none) : table q = none := by
