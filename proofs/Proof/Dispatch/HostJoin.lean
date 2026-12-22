@@ -391,7 +391,7 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
     (live : IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) before.pending)
     (mem : (⟨id, .host, place⟩ : NodeDescriptor) ∈ image.nodes) (owner : id = a.target.val)
     (role : handler h = (.host, kind a.kind)) (event : EventMarkValid image (wire a (marks a)))
-    (completes : a.kind ≠ .TxComplete) (remote : a.kind ≠ .RemoteArrival)
+    (ready : a.kind ≠ .TxReady) (completes : a.kind ≠ .TxComplete) (remote : a.kind ≠ .RemoteArrival)
     (stays : plan.join.stays = true → a.kind = .PacketArrival ∨ Books image (wire a false))
     (arrives : plan.join.stays = true → (∃ e, packets y a.payload.val = some e ∧ e.resident.terminal = false) ∧
       ((hostStorage sentBits).table x a.payload.val).any Resident.marked = marks a)
@@ -475,7 +475,7 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
   have first : seq.val = before.nextOriginSeq id := start.trans (congrFun sync.cursor id)
   have body : Queues image plans h mid a (marks a) (before.localState mid) seq rows none result :=
     ⟨(before.localState mid).privateState, R.queue, R.busy, (before.localState mid).marked, _, _, plan,
-      { member := mem, owner := owner, host := rfl, branch := role, completes := completes, remote := remote
+      { member := mem, owner := owner, host := rfl, branch := role, ready := ready, completes := completes, remote := remote
         timer := rfl, event := event, read := by rw [here]; rfl
         once := by
           have := sound.copies mid mem
