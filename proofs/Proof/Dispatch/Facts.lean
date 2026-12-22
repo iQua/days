@@ -131,10 +131,11 @@ theorem senders_rows (bits : SentBits) (x : Rust) :
 /-! ### What a call keeps of the senders -/
 
 /-- The transport of a sender, with the packet of its timers, the size of its packets
-    and its bytes in all. `wire` is what HPCC adds to a packet for its telemetry. `dctcp`
+    and its bytes in all. `lead` is the time that a stage message of a constant source
+    takes to its target. `wire` is what HPCC adds to a packet for its telemetry. `dctcp`
     is the congestion control that the flow selects. -/
 inductive Transport where
-  | constant (size : U64)
+  | constant (size lead : U64)
   | rate (size total : U64)
   | dcqcn (size total : U64)
   | tcp (dctcp : Bool) (mss total : U64)
@@ -145,7 +146,7 @@ inductive Transport where
 /-- **What no call changes of a sender.** -/
 def fixedOf (g : image.FlowGeneratorState) : event.FlowId × Transport :=
   (g.flow, match g.kind with
-    | .Constant c => .constant c.packet_size_bytes
+    | .Constant c => .constant c.packet_size_bytes c.first_departure_ns
     | .Rate r => .rate r.packet_size_bytes r.total_bytes
     | .Dcqcn d => .dcqcn d.rate.packet_size_bytes d.rate.total_bytes
     | .Tcp t => .tcp (TcpProof.mode t.control) t.mss_bytes t.total_bytes
@@ -277,8 +278,14 @@ structure Counts (done : Prop) (sent acked total : Nat) : Prop where
   within : sent ≤ total
   all : done → total ≤ acked
 
+/-- **The timer of a selective pair runs while a packet is in flight**, if the pair has retries
+    left. Its timeout is positive. -/
+def Timed (r : image.RoceGenerator) (s : roce_selective.RoceSelectiveSenderState) : Prop :=
+  0 < r.rto_ns.val ∧
+    (s.exhausted = false → (s.active_timer_generation.val ≠ 0 ↔ s.una_ord.val < s.high_ord.val))
+
 /-- **The counters of one sender.** A RoCE sender with a selective record counts
-    packets there. The others start each packet at a packet boundary. A RoCE or HPCC
+    packets there, and has a timer while one is in flight. The others start each packet at a packet boundary. A RoCE or HPCC
     sender that is done sends nothing, because it never goes below `snd_una`. -/
 def Counted (selective : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) : Prop :=
   match g.kind with
@@ -296,7 +303,7 @@ def Counted (selective : Option roce_selective.HostSelectiveRoceState) (g : imag
           Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val r.next_psn.val ∧ r.snd_una.val ≤ r.next_psn.val) ∧
       ∀ s back, scalar.selective.find_sender_mut selective g.flow = ok (some s, back) →
         ∃ total, roce_selective.total_packets r.pacer.mtu_bytes r.pacer.total_bytes = ok total ∧
-          Counts (Idle g) s.high_ord.val s.una_ord.val total.val
+          Counts (Idle g) s.high_ord.val s.una_ord.val total.val ∧ s.una_ord.val ≤ s.high_ord.val ∧ Timed r s
   | .Hpcc q => Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.pacer.total_bytes.val ∧
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.snd_una.val ∧
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val ∧ q.snd_una.val ≤ q.next_psn.val
@@ -319,6 +326,13 @@ structure Segments (net : image.SimulationImage) (table : alloc.collections.btre
 def Viewing (joins : Slice event.FlowId) (senders : List image.FlowGeneratorState) (o : Others) : Prop :=
   ∀ v, o.views = some v → Viewed joins senders.length o.stages v
 
+/-- The links out of a switch, and which of its ports have link control. -/
+def wiresOf (queues : List image.SwitchQueueState) : List (Option event.LinkId × Bool) :=
+  queues.map fun q => (q.egress_link, q.pfc.isSome)
+
+def wires (states : List image.SwitchState) : List (List (Option event.LinkId × Bool)) :=
+  states.map fun s => wiresOf s.queues.val
+
 /-- **What a state of the run says besides its rows.** `net` is the run's image. The
     fields `fixed` to `switches` are parts that no call changes. A call that writes a
     sender or a receiver owes `Renewed`. -/
@@ -340,7 +354,7 @@ structure Still (net : image.SimulationImage) (x : Rust) : Prop where
   /-- The stage index of each host agrees with its stage records. -/
   indexed : Each (Viewing net.stage_joins.deref) x
   flag : x.has_selective_roce = net.host_states.val.any (·.roce_selective.isSome)
-  switches : x.switch_states.val.length = net.switch_states.val.length
+  switches : wires x.switch_states.val = wires net.switch_states.val
   sent : Segments net x.tcp_sent_segments
   form : Swiftless net → tabled x.hosts = true
 
@@ -348,23 +362,46 @@ structure Still (net : image.SimulationImage) (x : Rust) : Prop where
 structure Quiet (x y : Rust) : Prop where
   senders : senders y = senders x
   others : others y = others x
-  switches : y.switch_states.val.length = x.switch_states.val.length
+  switches : wires y.switch_states.val = wires x.switch_states.val
   calm : Calm x y
 
 theorem Quiet.of_hosts {x y : Rust} (same : y.hosts = x.hosts)
-    (switches : y.switch_states.val.length = x.switch_states.val.length) (calm : Calm x y) : Quiet x y :=
+    (switches : wires y.switch_states.val = wires x.switch_states.val) (calm : Calm x y) : Quiet x y :=
   ⟨by unfold HostArm.senders; rw [same], by unfold HostArm.others; rw [same], switches, calm⟩
 
-/-- Every switch keeps its row, or one row changes. -/
+/-- The rows of the switches show their links. -/
+theorem wires_rows (bits : SentBits) (hosts : Rust → List (Row H)) (x : Rust) :
+    wires x.switch_states.val = ((storage bits hosts).rows x .switch).map fun R => wiresOf (SwitchArm.Kept.queues R.rest) := by
+  refine List.ext_getElem? fun j => ?_
+  have at' : ((storage bits hosts).rows x .switch)[j]? = x.switch_states.val[j]?.map
+      (SwitchArm.row bits x.switch_queue_bytes x.switch_pfc_orders x.image j) := List.getElem?_mapIdx
+  rw [List.getElem?_map, at', wires, List.getElem?_map]
+  refine Eq.trans ?_ (Option.map_map (g := SwitchArm.row bits x.switch_queue_bytes x.switch_pfc_orders x.image j)
+    (h := fun R : Row SwitchArm.Kept => wiresOf R.rest.queues) (x := x.switch_states.val[j]?)).symm
+  refine congrFun (congrArg Option.map (funext fun s => ?_)) _
+  simp only [Function.comp, SwitchArm.row, wiresOf, List.map_map]
+  refine List.map_congr_left fun q _ => ?_
+  simp only [Function.comp, SwitchArm.erase]
+  rcases q.pfc with _ | (_ | _ | _ | _ | _) <;> rfl
+
+/-- Every switch keeps its row, or one row changes and keeps its links. -/
 theorem switches_kept {bits : SentBits} {hosts : Rust → List (Row H)} {x y : Rust}
     (rows : (storage bits hosts).rows y .switch = (storage bits hosts).rows x .switch ∨
-      ∃ slot N, (storage bits hosts).rows y .switch = ((storage bits hosts).rows x .switch).set slot N) :
-    y.switch_states.val.length = x.switch_states.val.length := by
-  have count : ∀ z : Rust, ((storage bits hosts).rows z .switch).length = z.switch_states.val.length :=
-    fun z => List.length_mapIdx
-  rw [← count, ← count]
-  rcases rows with same | ⟨slot, N, same⟩ <;> rw [same]
-  exact List.length_set
+      ∃ slot R N, (storage bits hosts).rows y .switch = ((storage bits hosts).rows x .switch).set slot N ∧
+        ((storage bits hosts).rows x .switch)[slot]? = some R ∧
+        wiresOf (SwitchArm.Kept.queues N.rest) = wiresOf (SwitchArm.Kept.queues R.rest)) :
+    wires y.switch_states.val = wires x.switch_states.val := by
+  rw [wires_rows bits hosts, wires_rows bits hosts]
+  rcases rows with same | ⟨slot, R, N, same, old, keeps⟩ <;> rw [same]
+  refine List.ext_getElem? fun j => ?_
+  rw [List.getElem?_map, List.getElem?_map, List.getElem?_set]
+  split
+  · next hit =>
+    subst hit
+    split
+    · rw [old]; exact congrArg some keeps
+    · next out => exact absurd (List.getElem?_eq_some_iff.mp old).1 out
+  · rfl
 
 theorem others_rows (bits : SentBits) (x : Rust) : others x = (hosts bits x).map fun R => othersOf R.rest := by
   unfold others hosts
@@ -524,7 +561,7 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
     (old : (hosts bits x)[slot]? = some R) (own : hosts bits y = (hosts bits x).set slot N)
     (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
     (form : tabled y.hosts = tabled x.hosts)
-    (switches : y.switch_states.val.length = x.switch_states.val.length)
+    (switches : wires y.switch_states.val = wires x.switch_states.val)
     (sent : Segments net y.tcp_sent_segments) : Still net y where
   image := same.trans still.image
   choosing := paths.choosing still.choosing
@@ -601,7 +638,7 @@ theorem Still.plain {net : image.SimulationImage} {x : Rust} (still : Still net 
 theorem Still.lengths {net : image.SimulationImage} {x : Rust} (still : Still net x) :
     (states x.hosts).length = net.host_states.val.length ∧
       x.switch_states.val.length = net.switch_states.val.length := by
-  refine ⟨?_, still.switches⟩
+  refine ⟨?_, by simpa [wires] using congrArg List.length still.switches⟩
   have := congrArg List.length still.fixed
   simpa [senders] using this
 
@@ -619,7 +656,7 @@ theorem first_position_of {i next : stage_index.HostStageIndex} {flow : event.Fl
 theorem senders_kept {bits : SentBits} {x y : Rust} {slot : Nat} {R N : Row Kept}
     (old : (hosts bits x)[slot]? = some R) (own : hosts bits y = (hosts bits x).set slot N)
     (same : N.rest.state.generators = R.rest.state.generators ∧ othersOf N.rest = othersOf R.rest)
-    (switches : y.switch_states.val.length = x.switch_states.val.length) (calm : Calm x y) : Quiet x y where
+    (switches : wires y.switch_states.val = wires x.switch_states.val) (calm : Calm x y) : Quiet x y where
   senders := by rw [senders_rows bits, senders_rows bits, own]; exact set_view old _ (by rw [same.1])
   others := by rw [others_rows bits, others_rows bits, own]; exact set_view old _ same.2
   switches := switches
@@ -761,6 +798,10 @@ theorem content_waits {S : Storage Rust (Role H)} (real : Real S x) {k : NodeKin
 def Given (net : RustTime.image.SimulationImage) (t : Facts) : Prop :=
   (∃ q ∈ net.initial_packets.val, factsOf q = t) ∧ ∀ n, t.edge = some n → Edged net t.flow n
 
+/-- What a pacing timer carries for later: data or a stage message, with a clear CE bit. -/
+def ForLater (u : Content) : Prop :=
+  u.2.ecn_marked = false ∧ (u.2.kind = .Data ∨ u.2.kind = .StageNotify)
+
 /-- **What the facts of a run read from a Rust state.** `net` is the run's image.
     Each packet of the image ends at a packet boundary. `fits` is the condition on
     a new packet. Its size is for the validator's channel check, which takes the
@@ -783,7 +824,7 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
   record := held
   blank := none
   content := content
-  bare u := u.2.ecn_marked = false
+  bare := ForLater
   present {x p c} at' := by
     obtain ⟨e, stored, _⟩ := Option.bind_eq_some_iff.mp at'
     simp [stored]

@@ -116,11 +116,11 @@ structure Fits (image : SimulationImage (family (Role Kept))) (net : RustTime.im
   arenas : ∀ k, (image.stateArena k).length = match k with
     | .host => net.host_states.val.length
     | .switch => net.switch_states.val.length
-  /-- The token of a queue pair is no packet for later, for RoCE and for HPCC. -/
+  /-- The timer of a queue pair carries its token, for RoCE and for HPCC. -/
   tokens : ∀ h ∈ net.host_states.val, ∀ g ∈ h.generators.val, ∀ r, g.kind = .Roce r →
-    ¬Deferred (image.packetIdentity r.pacing_timer_payload.val).kind
+    (image.packetIdentity r.pacing_timer_payload.val).kind = .rocePacingTimer
   hpcc_tokens : ∀ h ∈ net.host_states.val, ∀ g ∈ h.generators.val, ∀ q, g.kind = .Hpcc q →
-    ¬Deferred (image.packetIdentity q.pacing_timer_payload.val).kind
+    (image.packetIdentity q.pacing_timer_payload.val).kind = .rocePacingTimer
   /-- No two senders of a host have the same flow. -/
   lone : ∀ h ∈ net.host_states.val, (h.generators.val.map (·.flow)).Nodup
   /-- No flow of the run is a stage of a collective. -/
@@ -148,12 +148,12 @@ theorem Fits.distinct {image : SimulationImage (family (Role Kept))} {net : Rust
   rw [flows, ← same, ← flows]
   exact given.lone h0 first
 
-/-- A pair keeps its token, so the token of a reached state is none either. -/
+/-- A pair keeps its token, so this holds in a reached state too. -/
 theorem Fits.token {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage}
     {reached : Reached Kept} {x : Rust} (given : Fits image net reached) (still : Still net x)
     {h : RustTime.image.HostState} (host : h ∈ states x.hosts) {g : RustTime.image.FlowGeneratorState}
     (sender : g ∈ h.generators.val) {r : RustTime.image.RoceGenerator} (roce : g.kind = .Roce r) :
-    ¬Deferred (image.packetIdentity r.pacing_timer_payload.val).kind := by
+    (image.packetIdentity r.pacing_timer_payload.val).kind = .rocePacingTimer := by
   have here : h.generators.val.map fixedOf ∈ (senders x).map (·.map fixedOf) :=
     List.mem_map_of_mem (List.mem_map_of_mem (f := fun h : RustTime.image.HostState => h.generators.val) host)
   rw [still.fixed] at here
@@ -171,7 +171,7 @@ theorem Fits.hpcc_token {image : SimulationImage (family (Role Kept))} {net : Ru
     {reached : Reached Kept} {x : Rust} (given : Fits image net reached) (still : Still net x)
     {h : RustTime.image.HostState} (host : h ∈ states x.hosts) {g : RustTime.image.FlowGeneratorState}
     (sender : g ∈ h.generators.val) {q : hpcc.HpccGenerator} (hpcc : g.kind = .Hpcc q) :
-    ¬Deferred (image.packetIdentity q.pacing_timer_payload.val).kind := by
+    (image.packetIdentity q.pacing_timer_payload.val).kind = .rocePacingTimer := by
   have here : h.generators.val.map fixedOf ∈ (senders x).map (·.map fixedOf) :=
     List.mem_map_of_mem (List.mem_map_of_mem (f := fun h : RustTime.image.HostState => h.generators.val) host)
   rw [still.fixed] at here
@@ -492,7 +492,8 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     (batch : Batch a s.next_origin_seq blank rows cursor children)
     (wires : rows.map Recorded.wire = emits a s.next_origin_seq.val ops)
     (rings : ∀ row ∈ rows, row.event.target = a.target ∧ row.marked = false ∧ (row.event.kind = .TxReady ∨
-      (row.event.kind = .PacingTimer ∨ row.event.kind = .RetransmissionTimeout) ∧ ¬Books image row.wire))
+      row.event.kind = .PacingTimer ∧ (image.packetIdentity row.event.payload.val).kind = .rocePacingTimer ∨
+        row.event.kind = .RetransmissionTimeout))
     (renewed : Renewed (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest
       (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s').rest)
     (request : Request req (wire a (fix.marks a)) timer)
@@ -687,10 +688,10 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl ?soon ?order F.grows single ?counted
     ?echo ?brought ?own ?again ?starts (run.booked there) (run.carried there) empty batch wires does request
     (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there) F.paths renewed F.flag (congrArg Prod.snd F.slots)
-    (F.ledger ▸ (run.still there).sent) ?shows ?fit ?queued ?records next
+    (F.ledger ▸ (run.still there).sent) ?shows ?fit (by simp [plan]) ?queued ?records next
   case soon =>
     intro row inside is
-    obtain ⟨_, _, wake | ⟨timer | timer, _⟩⟩ := rings row inside
+    obtain ⟨_, _, wake | ⟨timer, _⟩ | timer⟩ := rings row inside
     · rw [wake] at is; cases is
     · rw [timer] at is; cases is
     · rw [timer] at is; cases is
@@ -710,22 +711,24 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
   case brought =>
     change rows.filterMap plan.join.brings = []
     refine List.filterMap_eq_nil_iff.mpr fun row inside => ?_
-    obtain ⟨_, _, wake | ⟨timer | timer, _⟩⟩ := rings row inside
+    obtain ⟨_, _, wake | ⟨timer, _⟩ | timer⟩ := rings row inside
     · simp [Join.brings, wake]
     · simp [Join.brings, timer, plan]
     · simp [Join.brings, timer]
   case own =>
     intro row inside
-    obtain ⟨target, plain, wake | ⟨timer | timer, free⟩⟩ := rings row inside
+    obtain ⟨target, plain, wake | ⟨timer, token⟩ | timer⟩ := rings row inside
     · exact ⟨target, plain, .inl wake⟩
-    · exact ⟨target, plain, .inr (.inl ⟨timer, fun booked => absurd booked free⟩)⟩
+    · exact ⟨target, plain, .inr (.inl ⟨timer, .inl token⟩)⟩
     · exact ⟨target, plain, .inr (.inr (.inl timer))⟩
   case again =>
     intro row inside _ _ booked
-    obtain ⟨_, _, wake | ⟨_, free⟩⟩ := rings row inside
+    obtain ⟨_, _, wake | ⟨_, token⟩ | timer⟩ := rings row inside
     · have := booked.1
       simp [Recorded.wire, EventProof.wire, wake, kind] at this
-    · exact absurd booked free
+    · exact absurd booked.2 (not_deferred token)
+    · have := booked.1
+      simp [Recorded.wire, EventProof.wire, timer, kind] at this
   case starts =>
     intro p inside
     obtain ⟨r, is, rfl⟩ := mine.mp ((onlyFresh p).mp inside)
@@ -790,7 +793,8 @@ theorem alone {image : SimulationImage (family (Role Kept))} {arm : model.Transi
     (batch : Batch a s.next_origin_seq blank rows cursor children)
     (wires : rows.map Recorded.wire = emits a s.next_origin_seq.val ops)
     (rings : ∀ row ∈ rows, row.event.target = a.target ∧ row.marked = false ∧
-      (row.event.kind = .PacingTimer ∨ row.event.kind = .RetransmissionTimeout) ∧ ¬Books image row.wire)
+      (row.event.kind = .PacingTimer ∧ (image.packetIdentity row.event.payload.val).kind = .rocePacingTimer ∨
+        row.event.kind = .RetransmissionTimeout))
     (renewed : Renewed (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest
       (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s').rest)
     (request : Request req (wire a (fix.marks a)) timer)

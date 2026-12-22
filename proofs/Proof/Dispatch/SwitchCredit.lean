@@ -379,7 +379,20 @@ theorem credited_starts (via : Paths) : Starts (credited via) (Credited image ne
     rcases credited_start via kept seen i parent with eq | ⟨q, plan, c, one, run, eq⟩ <;> rw [eq]
     · exact bare_clock kept seen i parent
     · rw [← bare_clock kept seen i parent]; simp only [wfqOf, one]
-  lines {kept queue seen i parent cursor later} good _ _ _ _ _ _ := by
+  order {kept seen i parent} _ := .turn fun q' one' => by
+    rcases credited_start via kept seen i parent with eq | ⟨q, plan, c, one, run, eq⟩ <;> rw [eq] at one'
+    · exact bare_order one'
+    · obtain rfl := List.singleton_inj.mp one'
+      obtain ⟨q0, one0, same⟩ := bare_order one
+      exact ⟨q0, one0, same⟩
+  wires {kept seen i parent} good := by
+    rcases credited_start via kept seen i parent with eq | ⟨q, plan, c, one, run, eq⟩ <;> rw [eq]
+    · exact bare_wires ..
+    · rw [← bare_wires kept seen i parent, one]
+      obtain ⟨q0, one0, pfc, _⟩ := bare_port one
+      obtain ⟨c0, is, _⟩ := good q0 one0
+      simp only [HostArm.wiresOf, List.map_cons, List.map_nil, pfc, is]; rfl
+  classes {kept queue seen i parent cursor later} good _ _ _ _ _ _ := by
     intro q' control one' which
     exfalso
     rcases credited_start via kept seen i parent with eq | ⟨q, plan, c, one, run, eq⟩ <;> rw [eq] at one'

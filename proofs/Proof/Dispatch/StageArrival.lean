@@ -402,7 +402,9 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     exact (gone.moved p).resolve_right fun away => away mid mem wired
   -- The identity that the run fixed for a new packet.
   have identity : ∀ p ∈ ps, fix.identity p.id.val = some (factsOf p) := fun p inside =>
-    run.made there called _ _ (by change (packets y p.id.val).map _ = _; rw [entry p inside]; rfl) (unissued p inside)
+    have now : (reads (H := Kept) SPRAY net fits payloads).identity y p.id.val = some (factsOf p) := by
+      change (packets y p.id.val).map _ = _; rw [entry p inside]; rfl
+    run.made there called _ _ now (unissued p inside) (sized there called _ _ now (unissued p inside))
   have deferred : ∀ p ∈ ps, Deferred (kindOf p.kind) := by
     intro p inside
     obtain ⟨_, _, _, _, _, _, which, _⟩ := issue.2 p inside
@@ -411,7 +413,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     · exact .inr rfl
   have timed : ∀ p ∈ ps, Deferred (image.packetIdentity p.id.val).kind := fun p inside => by
     rw [listed.packet (identity p inside)]; exact deferred p inside
-  have bare : ∀ t, TokenIn s.generators.val t → ¬Deferred (image.packetIdentity t.val).kind := by
+  have bare : ∀ t, TokenIn s.generators.val t → (image.packetIdentity t.val).kind = .rocePacingTimer := by
     rintro t ⟨g, inside, is⟩
     exact tokens.here still (List.mem_of_getElem? T.host) inside is
   -- The rows.
@@ -419,9 +421,9 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
   obtain ⟨brings, each⟩ := T.begins.events (fun t => t.val ∈ new) (fun p inside => mine.mpr ⟨p, inside, rfl⟩)
     fun t own inside => by
       obtain ⟨p, isNew, eq⟩ := mine.mp inside
-      exact bare t own (eq ▸ timed p isNew)
+      exact not_deferred (bare t own) (eq ▸ timed p isNew)
   have shape : ∀ row ∈ rows, row.event.target = a.target ∧ row.marked = false ∧ row.event.kind = .PacingTimer ∧
-      (row.event.payload.val ∈ new ∨ ¬Books image row.wire) := by
+      (row.event.payload.val ∈ new ∨ (image.packetIdentity row.event.payload.val).kind = .rocePacingTimer) := by
     intro row inside
     have there' : proposed row ∈ (ms.filterMap Begun.op).map fun o => (o.target, o.kind, o.payload, o.time_ns, false) :=
       parts ▸ List.mem_map_of_mem inside
@@ -432,8 +434,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     refine ⟨by rw [← target, one, own], unmarked.symm, by rw [← kind', two], ?_⟩
     rcases three with ⟨p, isNew, eq⟩ | token
     · exact .inl (mine.mpr ⟨p, isNew, by rw [eq, payload]⟩)
-    · refine .inr fun booked => bare _ token ?_
-      rw [payload]; exact booked.2
+    · exact .inr (payload ▸ bare _ token)
   have count : last.val = s.next_origin_seq.val + (ms.filterMap Begun.op).length := by
     have one := (EventProof.batch_result batch).2.1
     have two := congrArg List.length parts
@@ -516,7 +517,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     (by simpa [plan] using T.stored.distinct) ?counted (by simp [plan]) ?brought ?own ?again ?starts (run.booked there)
     (run.carried there) empty batch wires ?does trivial
     (fun same' call => pending same' (data_effect silent same')) rfl rfl ?waiting (by simp [noTimer]) still (.of sameNet spray)
-    renewed flag T.row.form (ledger ▸ still.sent) ?shows ?fit (by simp [plan, Join.own])
+    renewed flag T.row.form (ledger ▸ still.sent) ?shows ?fit ?laters (by simp [plan, Join.own])
     (fun m _ p => .inl (held_host T.host T.row.hosts sw1 fun _ _ => rfl)) next
   case soon => intro row inside is; rw [(shape row inside).2.2.1] at is; cases is
   case grows => exact issue.1
@@ -537,14 +538,15 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
   case own =>
     intro row inside
     obtain ⟨target, plain, timer, which⟩ := shape row inside
-    refine ⟨target, plain, .inr (.inl ⟨timer, fun booked => .inl ?_⟩)⟩
-    exact which.resolve_right fun free => free booked
+    refine ⟨target, plain, .inr (.inl ⟨timer, which.symm.imp_right fun isNew => ⟨?_, .inl isNew⟩⟩)⟩
+    obtain ⟨q, is, eq⟩ := mine.mp isNew
+    exact eq ▸ timed q is
   case again =>
     intro row inside _ _ booked _ same' _
     rcases (shape row inside).2.2.2 with isNew | free
     · obtain ⟨q, is, eq⟩ := mine.mp isNew
       exact absurd (eq.trans same') (foreign q is)
-    · exact absurd booked free
+    · exact absurd booked.2 (not_deferred free)
   case starts =>
     intro p inside
     obtain ⟨q, is, rfl⟩ := mine.mp ((onlyLater p).mp inside)
@@ -564,6 +566,13 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     · refine .inl ?_
       unfold content
       rw [stay p fun inside => other ((onlyLater p).mpr inside), drop_other T.ends eq]
+  case laters =>
+    intro r _ _ inside e' stored'
+    obtain ⟨q, is, eq⟩ := mine.mp (show r.event.payload.val ∈ new from inside)
+    obtain ⟨_, _, _, _, _, _, which, _⟩ := issue.2 q is
+    rw [← eq] at stored'
+    obtain rfl := Option.some.inj ((T.stored.fresh q is).2.symm.trans stored')
+    exact which
   case fit =>
     intro p inside e at'
     obtain ⟨q, is, rfl⟩ := mine.mp ((onlyLater p).mp inside)

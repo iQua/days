@@ -55,7 +55,7 @@ error = re.search(r"^error: (.+\.lean):(\d+):\d+: (.+)", log, re.M)
 package = Path("proofs", "Proof", group, "roots").read_text().split()[0]
 if (f"PASS extraction of Proof/{group} from {package}\n" not in log or failure not in log
     or not error or error[1] != source
-    or not error[3].startswith(reason)):
+    or not error[3].startswith(reason) or "(deterministic) timeout" in error[3]):
     sys.exit(f"Expected proof failure in {source}\n" + log[-5000:])
 prefix = Path("proofs", source).read_text().splitlines()[:int(error[2])]
 names = re.findall(r"^(?:private )?theorem (\w+)", "\n".join(prefix), re.M)

@@ -107,6 +107,28 @@ theorem sender_flow {flows : Slice image.FlowDescriptor} {owner : event.NodeId}
     have : ¬ 0 < i.val := by simpa using first
     omega
 
+/-- A sender of a declared host: its flow starts at that host. -/
+theorem placed_at {im : Image} (sends : Sends im) {d : image.NodeDescriptor} (declared : d ∈ im.nodes.val) (kind : d.kind = .Host)
+    {a : image.HostState} (here : im.host_states.val[d.state_slot.val]? = some a) {m : Nat}
+    {g : image.FlowGeneratorState} (mem : a.generators.val[m]? = some g) :
+    ∃ f, f.source = d.id ∧ f.id = g.flow ∧ im.flows.val[(UScalar.cast .Usize g.flow : Usize).val]? = some f ∧
+      ∀ k, k + 1 = m → ∀ b, a.generators.val[k]? = some b → b.flow.val < g.flow.val := by
+  have low := (List.getElem?_eq_some_iff.mp mem).1
+  have fits : m < 2 ^ System.Platform.numBits := by
+    have := a.generators.property
+    have : Usize.max = 2 ^ System.Platform.numBits - 1 := by simp [Usize.max, Usize.numBits, UScalarTy.numBits]
+    have := Nat.two_pow_pos System.Platform.numBits
+    omega
+  obtain ⟨f, run⟩ := sends d declared kind a here ⟨BitVec.ofNat _ m⟩
+    (by simpa [UScalar.val, Nat.mod_eq_of_lt fits] using low)
+  have val : (⟨BitVec.ofNat _ m⟩ : Usize).val = m := by
+    simp [UScalar.val, Nat.mod_eq_of_lt fits]
+  obtain ⟨g', read, source, label, place, order⟩ := sender_flow run
+  rw [val] at read order
+  simp only [slice_val] at read place order
+  cases Option.some.inj (read.symm.trans mem)
+  exact ⟨f, source, label, place, order⟩
+
 /-- **Each sender of an accepted image sits at the host that is the source of its flow**,
     after the sender of the flow before it. -/
 theorem placed {im : Image} (hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length) (sends : Sends im)
@@ -122,21 +144,9 @@ theorem placed {im : Image} (hosts : Slots.Exact .Host im.nodes.val im.host_stat
   have kind : d.kind = .Host := by cases k : d.kind with
     | Host => rfl
     | Switch => rw [k] at kind; exact nomatch kind
-  have low := (List.getElem?_eq_some_iff.mp mem).1
-  have fits : m < 2 ^ System.Platform.numBits := by
-    have := a.generators.property
-    have : Usize.max = 2 ^ System.Platform.numBits - 1 := by simp [Usize.max, Usize.numBits, UScalarTy.numBits]
-    have := Nat.two_pow_pos System.Platform.numBits
-    omega
-  obtain ⟨f, run⟩ := sends d declared kind a (slot ▸ here) ⟨BitVec.ofNat _ m⟩
-    (by simpa [UScalar.val, Nat.mod_eq_of_lt fits] using low)
-  have val : (⟨BitVec.ofNat _ m⟩ : Usize).val = m := by
-    simp [UScalar.val, Nat.mod_eq_of_lt fits]
-  obtain ⟨g', read, source, label, place, order⟩ := sender_flow run
-  rw [val] at read order
-  simp only [slice_val] at read place order
-  cases Option.some.inj (read.symm.trans mem)
-  exact ⟨d, declared, kind, slot, f, source, label, place, order⟩
+  subst slot
+  obtain ⟨f, facts⟩ := placed_at sends declared kind here mem
+  exact ⟨d, declared, kind, rfl, f, facts⟩
 
 /-- **No two senders of an accepted image have one flow.** -/
 theorem lone {im : Image} (ids : (im.nodes.val.map (·.id.val)).Nodup)
@@ -212,13 +222,19 @@ theorem tokens {im : Image} (found : Tokened im) : Tokens im := by
   | Swift q => simp only [kind] at check; exact timer_token check
   | _ => simp [tokenOf, kind] at token
 
+/-- `new` stores each token, because it is no TCP segment. -/
+theorem token_imported {im : Image} {d : image.PacketDescriptor} (declared : d ∈ im.initial_packets.val)
+    (kind : kindOf d.kind = .rocePacingTimer) : d ∈ imported im := by
+  refine List.mem_filter.mpr ⟨declared, ?_⟩
+  cases k : d.kind <;> simp [k, isTcpData, kindOf] at kind ⊢
+
 /-- The model knows each token as the timer of its flow. -/
 theorem token_known {bits : SentBits} {im : Image} {c : Caches} {net : SimulationImage (family (SwitchArm.Role HostArm.Kept))}
     (h : Imports bits im c net) (tokens : Tokens im) {s : image.HostState} (host : s ∈ im.host_states.val)
     {g : image.FlowGeneratorState} (mem : g ∈ s.generators.val) {p : event.PayloadId} (token : tokenOf g = some p) :
     (net.packetIdentity p.val).kind = .rocePacingTimer ∧ (net.packetIdentity p.val).flow = g.flow.val := by
   obtain ⟨d, declared, id, flow, kind⟩ := tokens s host g mem p token
-  rw [← id, h.packets d declared, ← flow]
+  rw [← id, h.packets d (token_imported declared kind), ← flow]
   exact ⟨kind, rfl⟩
 
 end Senders

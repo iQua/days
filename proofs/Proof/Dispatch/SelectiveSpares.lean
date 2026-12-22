@@ -44,15 +44,15 @@ private theorem cleared (s : Record) (i : Std.Usize) :
 theorem selective_expiry {r : image.RoceGenerator} {s : Record} {now : U64} :
     Holds (roce_selective.apply_selective_timeout r s now) fun res =>
       ∀ u, res.1 = .Ok u → Kin s res.2.2 ∧ res.2.1.pacer = r.pacer ∧
-        res.2.1.pacing_timer_payload = r.pacing_timer_payload ∧
+        (res.2.1.pacing_timer_payload = r.pacing_timer_payload ∧ res.2.1.rto_ns = r.rto_ns) ∧
         (res.2.2.exhausted = false → res.2.2.active_timer_generation.val ≠ 0) := by
   unfold roce_selective.apply_selective_timeout
   split
   · refine Holds.bind fun out ran => Holds.pair (Holds.pair ?_)
     have spent : ∀ v, out.1 = .Ok v → Kin s out.2.2 ∧ out.2.1.pacer = r.pacer ∧
-        out.2.1.pacing_timer_payload = r.pacing_timer_payload ∧ out.2.2.exhausted = true := by
+        (out.2.1.pacing_timer_payload = r.pacing_timer_payload ∧ out.2.1.rto_ns = r.rto_ns) ∧ out.2.2.exhausted = true := by
       refine (?_ : Holds (roce_selective.exhaust_selective_sender r s false) fun out => ∀ v, out.1 = .Ok v →
-        Kin s out.2.2 ∧ out.2.1.pacer = r.pacer ∧ out.2.1.pacing_timer_payload = r.pacing_timer_payload ∧
+        Kin s out.2.2 ∧ out.2.1.pacer = r.pacer ∧ (out.2.1.pacing_timer_payload = r.pacing_timer_payload ∧ out.2.1.rto_ns = r.rto_ns) ∧
           out.2.2.exhausted = true) out ran
       unfold roce_selective.exhaust_selective_sender
       refine Holds.bind fun fields loop => ?_
@@ -61,7 +61,7 @@ theorem selective_expiry {r : image.RoceGenerator} {s : Record} {now : U64} :
       unwind
       all_goals intro v is
       all_goals first
-        | exact ⟨⟨flow, una, high⟩, rfl, rfl, rfl⟩
+        | exact ⟨⟨flow, una, high⟩, rfl, ⟨rfl, rfl⟩, rfl⟩
         | cases is
     cases ok' : out.1 with
     | Err e => simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok]; unwind; intro v is; cases is
@@ -82,7 +82,7 @@ theorem selective_expiry {r : image.RoceGenerator} {s : Record} {now : U64} :
       unwind
       all_goals intro v is
       all_goals first
-        | exact ⟨⟨rfl, rfl, rfl⟩, rfl, rfl, fun _ => by change g.val ≠ 0; simp at positive; omega⟩
+        | exact ⟨⟨rfl, rfl, rfl⟩, rfl, ⟨rfl, rfl⟩, fun _ => by change g.val ≠ 0; simp at positive; omega⟩
         | cases is
 
 /-- A pair that is `Finished` after the timeout has all its packets acknowledged, or it was
@@ -120,14 +120,14 @@ theorem restarted {g : image.FlowGeneratorState} {r : image.RoceGenerator} {s : 
     Holds (scalar.selective.restart_selective_pacer g r s now stop false) fun res =>
       res.2.1.flow = g.flow ∧ (Idle res.2.1 → Idle g) ∧
         (res.2.2.pacer.mtu_bytes = r.pacer.mtu_bytes ∧ res.2.2.pacer.total_bytes = r.pacer.total_bytes) ∧
-        res.2.2.pacing_timer_payload = r.pacing_timer_payload := by
+        res.2.2.pacing_timer_payload = r.pacing_timer_payload ∧ res.2.2.rto_ns = r.rto_ns := by
   intro res run
   unfold scalar.selective.restart_selective_pacer at run
   simp only [Bool.false_eq_true, ite_false] at run
   repeat' first
     | (cases same run; done)
-    | (cases same run; exact ⟨rfl, id, ⟨rfl, rfl⟩, rfl⟩)
-    | (cases same run; exact ⟨rfl, (fun idle => by cases idle), ⟨rfl, rfl⟩, rfl⟩)
+    | (cases same run; exact ⟨rfl, id, ⟨rfl, rfl⟩, rfl, rfl⟩)
+    | (cases same run; exact ⟨rfl, (fun idle => by cases idle), ⟨rfl, rfl⟩, rfl, rfl⟩)
     | split at run
     | (obtain ⟨_, _, run⟩ := bound run)
 
@@ -138,7 +138,7 @@ theorem selective_timeout {g : image.FlowGeneratorState} {r : image.RoceGenerato
     Holds (scalar.selective.timeout g r s node a flow cls stop full) fun res =>
       ∀ out, res.1 = .Ok (some out) → res.2.1.flow = g.flow ∧ res.2.1.kind = .Roce res.2.2.1 ∧ Kin s res.2.2.2 ∧
         (res.2.2.1.pacer.mtu_bytes = r.pacer.mtu_bytes ∧ res.2.2.1.pacer.total_bytes = r.pacer.total_bytes) ∧
-        res.2.2.1.pacing_timer_payload = r.pacing_timer_payload ∧
+        (res.2.2.1.pacing_timer_payload = r.pacing_timer_payload ∧ res.2.2.1.rto_ns = r.rto_ns) ∧
         (res.2.2.2.exhausted = false → res.2.2.2.active_timer_generation.val ≠ 0) ∧
         (Idle res.2.1 → ∃ total, roce_selective.total_packets r.pacer.mtu_bytes r.pacer.total_bytes = ok total ∧
           total.val ≤ s.una_ord.val) := by
@@ -211,8 +211,8 @@ theorem selective_timeout {g : image.FlowGeneratorState} {r : image.RoceGenerato
       · exact ⟨rfl, fun idle => busy (idle1 (by rw [← stays.1]; exact idle))⟩
     have size2 : traced.2.1.pacer.mtu_bytes = r.pacer.mtu_bytes ∧ traced.2.1.pacer.total_bytes = r.pacer.total_bytes := by
       rw [stays.2]; exact ⟨size1.1.trans size.1, size1.2.trans size.2⟩
-    have token2 : traced.2.1.pacing_timer_payload = r.pacing_timer_payload := by
-      rw [stays.2]; exact token1.trans token
+    have token2 : traced.2.1.pacing_timer_payload = r.pacing_timer_payload ∧ traced.2.1.rto_ns = r.rto_ns := by
+      rw [stays.2]; exact ⟨token1.1.trans token.1, token1.2.trans token.2⟩
     obtain ⟨flow', done⟩ := close (by rw [calm.1, stays.1, flow1]) size2 kin calm.2 settle
     cases before with
     | none => exact Holds.pure fun _ _ => ⟨flow', rfl, kin, size2, token2, timed, done⟩
@@ -388,10 +388,16 @@ theorem selective_spares {net : image.SimulationImage} {flow : event.FlowId} {pf
     {new : Renewal} (step : selectiveQp net flow pfc sel position g a (some new)) (own : g.flow = flow)
     (counted : Counted sel g) : Spares sel g new := by
   have busy : ¬Idle g := anyQp_live (.inr (.inl step)) own counted
-  obtain ⟨r, s, back, kind, found, _, cls, res, r1, s1, _, late, _, stored, _, _⟩ := step
+  obtain ⟨r, s, back, kind, found, live, cls, res, r1, s1, _, late, _, stored, _, _⟩ := step
+  have flight : s.una_ord.val < s.high_ord.val := by
+    unfold roce_selective.live_selective_timeout at live
+    split at live <;> [simp at live; skip]
+    split at live <;> [scalar_tac; simp at live]
   subst own
   obtain ⟨flow', kind', kin, size, token, timed, done⟩ := selective_timeout busy _ late _ rfl
   dsimp only at flow' kind' kin size token timed done
+  have runs : s1.exhausted = false → (s1.active_timer_generation.val ≠ 0 ↔ s1.una_ord.val < s1.high_ord.val) := fun left => by
+    rw [kin.una, kin.high]; exact iff_of_true (timed left) flight
   obtain ⟨records, before, now⟩ := found_before found kin.flow
   rw [← stored] at records before now
   have others : ∀ other, Counted sel other → Counted new.selective other := by
@@ -405,15 +411,15 @@ theorem selective_spares {net : image.SimulationImage} {flow : event.FlowId} {pf
     · obtain ⟨_, back0, was, rel⟩ := before some'
       cases rel with
       | some rel =>
-      obtain ⟨total, count, C⟩ := old.2 _ back0 was
+      obtain ⟨total, count, C, order, clock⟩ := old.2 _ back0 was
       rcases rel with rfl | ⟨rfl, rfl⟩
-      · exact ⟨total, count, C⟩
-      · exact ⟨total, count, by rw [kin.una, kin.high]; exact C⟩
+      · exact ⟨total, count, C, order, clock⟩
+      · exact ⟨total, count, by rw [kin.una, kin.high]; exact C, by rw [kin.una, kin.high]; exact order, clock.1, runs⟩
   refine ⟨?_, records, others, ?_⟩
   · unfold fixedOf
     rw [kind, kind', flow']
     dsimp only
-    rw [token, size.1, size.2]
+    rw [token.1, size.1, size.2]
   · obtain ⟨back', now⟩ := now
     unfold Counted at counted ⊢
     rw [kind] at counted
@@ -424,8 +430,9 @@ theorem selective_spares {net : image.SimulationImage} {flow : event.FlowId} {pf
     · have e := same (now.symm.trans some')
       simp only [Prod.mk.injEq, Option.some.injEq] at e
       obtain ⟨rfl, _⟩ := e
-      obtain ⟨total, count, C⟩ := counted.2 _ _ found
-      refine ⟨total, by rw [size.1, size.2]; exact count, by rw [kin.high]; exact C.within, fun idle => ?_⟩
+      obtain ⟨total, count, C, order, clock⟩ := counted.2 _ _ found
+      refine ⟨total, by rw [size.1, size.2]; exact count, ⟨by rw [kin.high]; exact C.within, fun idle => ?_⟩,
+        by rw [kin.una, kin.high]; exact order, by rw [token.2]; exact clock.1, runs⟩
       obtain ⟨total', count', all⟩ := done idle
       obtain rfl := same (count.symm.trans count')
       rw [kin.una]; exact all

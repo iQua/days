@@ -224,15 +224,21 @@ structure Counters (r r' : image.RoceGenerator) (s s' : roce_selective.RoceSelec
   /-- One more packet was sent, and the flow has it. -/
   high : s'.high_ord = s.high_ord ∨ s'.high_ord.val = s.high_ord.val + 1 ∧
     ∃ n, roce_selective.total_packets r.pacer.mtu_bytes r.pacer.total_bytes = ok n ∧ s.high_ord.val < n.val
+  rto : r'.rto_ns = r.rto_ns
+  exhausted : s'.exhausted = s.exhausted
+  /-- A new packet starts the timer if none was in flight. Else the timer stays. -/
+  timer : (s'.active_timer_generation = s.active_timer_generation ∧
+      (s'.high_ord = s.high_ord ∨ s.una_ord.val < s.high_ord.val)) ∨
+    s'.active_timer_generation.val ≠ 0 ∧ s'.high_ord.val = s.high_ord.val + 1
 
 theorem Counters.same {r r1 r2 : image.RoceGenerator} {s s1 : roce_selective.RoceSelectiveSenderState}
     (c : Counters r r1 s s1) (mtu : r2.pacer.mtu_bytes = r1.pacer.mtu_bytes)
     (total : r2.pacer.total_bytes = r1.pacer.total_bytes)
-    (token : r2.pacing_timer_payload = r1.pacing_timer_payload) : Counters r r2 s s1 :=
-  ⟨mtu.trans c.mtu, total.trans c.total, token.trans c.token, c.flow, c.una, c.high⟩
+    (token : r2.pacing_timer_payload = r1.pacing_timer_payload) (rto : r2.rto_ns = r1.rto_ns) : Counters r r2 s s1 :=
+  ⟨mtu.trans c.mtu, total.trans c.total, token.trans c.token, c.flow, c.una, c.high, rto.trans c.rto, c.exhausted, c.timer⟩
 
 theorem Counters.refl {r : image.RoceGenerator} {s : roce_selective.RoceSelectiveSenderState} : Counters r r s s :=
-  ⟨rfl, rfl, rfl, rfl, rfl, .inl rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, .inl rfl, rfl, rfl, .inl ⟨rfl, .inl rfl⟩⟩
 
 /-- Without a packet that is due again, the next packet is the first new one. -/
 theorem newest {r : image.RoceGenerator} {s : roce_selective.RoceSelectiveSenderState} {ord : U64}
@@ -250,6 +256,14 @@ theorem newest {r : image.RoceGenerator} {s : roce_selective.RoceSelectiveSender
       · rename_i less; exact ⟨n, total, UScalar.lt_equiv .. |>.mp less⟩
       · cases Completion.same run
 
+/-- A new timer has a generation that is not 0. -/
+private theorem generation {E : Type} {x v : U64} {o : Option U64} {e : E} {r : core.result.Result U64 E}
+    (go : core.result.Result.Insts.CoreOpsTry.branch r = ok (.Continue v)) (some' : core.option.Option.ok_or o e = ok r)
+    (more : lift (U64.checked_add x 1#u64) = ok o) : v.val ≠ 0 := by
+  have := Sizes.plus ((Completion.same more).trans (Sizes.present go some'))
+  have one : (1#u64 : U64).val = 1 := rfl
+  omega
+
 theorem selective_counts {g : image.FlowGeneratorState} {r : image.RoceGenerator}
     {s : roce_selective.RoceSelectiveSenderState} {next sourced count now : U64} {node : event.NodeId}
     {flow : event.FlowId} :
@@ -260,10 +274,15 @@ theorem selective_counts {g : image.FlowGeneratorState} {r : image.RoceGenerator
   all_goals intro v eq
   all_goals first
     | (simp at eq; done)
-    | exact ⟨Counters.refl.same rfl rfl rfl, rfl⟩
-    | exact ⟨⟨rfl, rfl, rfl, rfl, rfl, .inl rfl⟩, rfl⟩
-    | exact ⟨⟨rfl, rfl, rfl, rfl, rfl, .inr ⟨grows ‹s.high_ord + 1#u64 = ok _›,
-        newest ‹roce_selective.next_ordinal _ _ = _› ‹¬s.pending_repair_count > 0#u32›⟩⟩, rfl⟩
+    | exact ⟨Counters.refl.same rfl rfl rfl rfl, rfl⟩
+    | exact ⟨⟨rfl, rfl, rfl, rfl, rfl, .inl rfl, rfl, rfl, .inl ⟨rfl, .inl rfl⟩⟩, rfl⟩
+    | (have up := grows ‹s.high_ord + 1#u64 = ok _›
+       have more := newest ‹roce_selective.next_ordinal _ _ = _› ‹¬s.pending_repair_count > 0#u32›
+       first
+         | exact ⟨⟨rfl, rfl, rfl, rfl, rfl, .inr ⟨up, more⟩, rfl, rfl, .inl ⟨rfl, .inr ‹s.una_ord < s.high_ord›⟩⟩, rfl⟩
+         | (refine ⟨⟨rfl, rfl, rfl, rfl, rfl, .inr ⟨up, more⟩, rfl, rfl, .inr ⟨?_, up⟩⟩, rfl⟩
+            dsimp only
+            apply generation <;> with_reducible assumption))
 
 /-- `settle` writes the status and the feedback only. The status is `Finished` exactly if
     all packets are acknowledged. -/
@@ -331,14 +350,14 @@ theorem selective_keeps {T : Type} {cls : core.ops.function.FnOnce T Unit (core.
   all_goals first
     | (simp at eq; done)
     | (have settled := fun live => selective_settles live _ ‹scalar.selective.settle_selective_sender _ _ _ _ = _›
-       refine .of (Counters.refl.same rfl rfl rfl) (settled ?_).2 rfl rfl
+       refine .of (Counters.refl.same rfl rfl rfl rfl) (settled ?_).2 rfl rfl
        first
          | (simp; done)
          | (cases Completion.same ‹ok image.GeneratorStatus.Stopped = ok _›; simp)
          | (refine waits (P := (· ≠ .Finished)) ‹(if s.exhausted = true then ok _ else ok _) = ok _› ?_ ?_ <;> simp))
     | (have settled := fun live => selective_settles live _ ‹scalar.selective.settle_selective_sender _ _ _ _ = _›
        have sent := (selective_counts _ ‹scalar.selective.send _ _ _ _ _ _ _ _ _ = _› _ (went ‹_›)).1
-       refine .of (sent.same rfl rfl rfl) (settled ?_).2 rfl rfl
+       refine .of (sent.same rfl rfl rfl rfl) (settled ?_).2 rfl rfl
        first
          | (simp; done)
          | (rename_i run _ _
@@ -424,7 +443,8 @@ theorem selective_repeat_keeps {c : scalar.host.pair.Context} {g g' : image.Flow
       have parked := selective_parks _ gate _ rfl
       have start : ∀ {r2 : image.RoceGenerator} {s2}, Repeats g' { r with controller := dc, pacer_armed := false } r2 s s2 →
           Repeats g' r r2 s s2 := fun k =>
-        ⟨k.after, ⟨k.counters.mtu, k.counters.total, k.counters.token, k.counters.flow, k.counters.una, k.counters.high⟩, k.idle⟩
+        ⟨k.after, ⟨k.counters.mtu, k.counters.total, k.counters.token, k.counters.flow, k.counters.una, k.counters.high,
+          k.counters.rto, k.counters.exhausted, k.counters.timer⟩, k.idle⟩
       cases o3 with
       | some t =>
         cases Completion.same tick
@@ -438,6 +458,21 @@ theorem selective_repeat_keeps {c : scalar.host.pair.Context} {g g' : image.Flow
         · exact start (selective_keeps _ pace _ rfl)
         · exact absurd rfl off
   all_goals (obtain ⟨_, _, run⟩ := Completion.bound run; cases Completion.same run)
+
+/-- **The timer after the tick** runs while a packet is in flight. -/
+theorem Counters.keeps_timer {r r' : image.RoceGenerator} {s s' : roce_selective.RoceSelectiveSenderState}
+    (c : Counters r r' s s') (order : s.una_ord.val ≤ s.high_ord.val) (old : HostArm.Timed r s) : HostArm.Timed r' s' := by
+  refine ⟨by rw [c.rto]; exact old.1, fun more => ?_⟩
+  have was := old.2 (c.exhausted.symm.trans more)
+  rw [c.una]
+  rcases c.timer with ⟨same, high | flight⟩ | ⟨on, high⟩
+  · rw [same, high]; exact was
+  · rw [same]
+    refine iff_of_true (was.mpr flight) ?_
+    rcases c.high with high | ⟨high, _⟩
+    · rw [high]; exact flight
+    · omega
+  · exact iff_of_true on (by omega)
 
 /-- **The counters after the tick.** -/
 theorem Repeats.renews {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
@@ -454,7 +489,7 @@ theorem Repeats.renews {g g' : image.FlowGeneratorState} {r r' : image.RoceGener
   · simp only [fixedOf, kind, K.after, flow, m.token, m.mtu, m.total]
   · unfold Counted at counted
     rw [kind] at counted
-    obtain ⟨n', total', counts⟩ := counted.2 s back find
+    obtain ⟨n', total', counts, order, clock⟩ := counted.2 s back find
     obtain rfl : n' = n := Completion.same (total'.symm.trans total)
     refine ⟨fun done => idle.mpr (counts.all done), ?_⟩
     unfold Counted
@@ -463,11 +498,15 @@ theorem Repeats.renews {g g' : image.FlowGeneratorState} {r r' : image.RoceGener
     · rw [flow, mine] at none'; cases Completion.same none'
     · rw [flow, mine] at some'
       cases Completion.same some'
-      refine ⟨n', by rw [m.mtu, m.total]; exact total, ?_, fun done => m.una ▸ idle.mp done⟩
-      rcases m.high with same | ⟨value, n2, total2, less⟩
-      · rw [same]; exact counts.within
-      · obtain rfl : n2 = n' := Completion.same (total2.symm.trans total)
-        omega
+      refine ⟨n', by rw [m.mtu, m.total]; exact total, ⟨?_, fun done => m.una ▸ idle.mp done⟩, ?_, m.keeps_timer order clock⟩
+      · rcases m.high with same | ⟨value, n2, total2, less⟩
+        · rw [same]; exact counts.within
+        · obtain rfl : n2 = n' := Completion.same (total2.symm.trans total)
+          omega
+      · rw [m.una]
+        rcases m.high with same | ⟨value, _⟩
+        · rw [same]; exact order
+        · omega
   · unfold Counted at counted ⊢
     cases k : other.kind <;> rw [k] at counted <;> try exact counted
     refine ⟨fun back' none' => ?_, fun s2 back' some' => ?_⟩

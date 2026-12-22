@@ -159,7 +159,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   have still := run.still there
   have inside := List.mem_of_getElem? F.host
   have sender := List.mem_of_getElem? F.generator
-  have other : ¬Deferred (image.packetIdentity out.sender.pacing_timer_payload.val).kind := by
+  have other : (image.packetIdentity out.sender.pacing_timer_payload.val).kind = .rocePacingTimer := by
     rw [P.keeps.token]; exact given.token still inside sender P.before
   have flows : g.flow = e.descriptor.flow := found_flow still F.host F.index F.first F.generator
   have single : Bare s.roce_selective g.flow := by
@@ -203,7 +203,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   · simp only [row, F.row, count]
   · intro row inside
     obtain ⟨target, plain, timer, token⟩ := rings row inside
-    exact ⟨target, plain, timer, fun ⟨_, data⟩ => other (token ▸ data)⟩
+    exact ⟨target, plain, timer.imp_left fun is => ⟨is, token ▸ other⟩⟩
   · cases out.timers.superseded_ns with
     | none => trivial
     | some t => exact ⟨congrArg UScalar.val own.symm, rfl, rfl⟩

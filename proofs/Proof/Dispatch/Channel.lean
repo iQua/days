@@ -382,6 +382,16 @@ theorem Granted.separate {L P Q D C : Type} {reads : PfcControl.Validated.LinkRe
 private theorem lane_index (l : U32) : (UScalar.cast .Usize l).val = l.val :=
   PfcControl.Validated.lane_width l
 
+/-- The monitors that claimed the control lanes: the switch, the channel and the
+    controlled link of each. -/
+def Control.owners {image : SimulationImage S} {links : Slice RustTime.image.LinkDescriptor}
+    {channels : Slice RustTime.image.RemoteChannel} {control : List (Nat × Nat)} :
+    Control image links channels control → List (Nat × Nat × Nat)
+  | .pause (monitors := monitors) .. =>
+    monitors.map fun m => (m.1.val, m.2.control_channel_index.val, m.2.controlled_link.val)
+  | .credit (monitors := monitors) .. =>
+    monitors.map fun m => (m.1.val, m.2.control_channel_index.val, m.2.controlled_link.val)
+
 /-- Each monitor returns frames over its own channel, and no two monitors of one
     switch port control the same link. -/
 theorem Control.monitors {image : SimulationImage S} {links : Slice RustTime.image.LinkDescriptor}
@@ -389,9 +399,9 @@ theorem Control.monitors {image : SimulationImage S} {links : Slice RustTime.ima
     (nodes : ∀ l ∈ links.val, (∃ n ∈ image.nodes, n.id = l.source.val) ∧
       ∃ n ∈ image.nodes, n.id = l.target.val)
     (ran : Control image links channels control) :
-    ∃ owners : List (Nat × Nat × Nat), owners.map Prod.snd = control ∧
-      owners.Pairwise (fun a b => a.1 ≠ b.1 ∨ a.2.2 ≠ b.2.2) ∧
-      ∀ o ∈ owners, Returns image links.val channels.val o.1 o.2 := by
+    ran.owners.map Prod.snd = control ∧
+      ran.owners.Pairwise (fun a b => a.1 ≠ b.1 ∨ a.2.2 ≠ b.2.2) ∧
+      ∀ o ∈ ran.owners, Returns image links.val channels.val o.1 o.2 := by
   -- The two walks differ only in the record of the monitor.
   have place {hs : Nat → Nat} (placed : ∀ n ∈ image.nodes, hs n.id = placeOf image n) {a b : Nat}
       (ha : ∃ n ∈ image.nodes, n.id = a) (hb : ∃ n ∈ image.nodes, n.id = b) (same : hs a = hs b) :
@@ -405,9 +415,8 @@ theorem Control.monitors {image : SimulationImage S} {links : Slice RustTime.ima
     let ⟨n, hn, id, _⟩ := h; ⟨n, hn, id⟩
   cases ran with
   | @pause _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ monitors hw table placed owners claims switches run =>
-    refine ⟨monitors.map fun m => (m.1.val, m.2.control_channel_index.val, m.2.controlled_link.val),
-      by simp [Function.comp_def], ?_, ?_⟩
-    · rw [List.pairwise_map]
+    refine ⟨by simp [Control.owners, Function.comp_def], ?_, ?_⟩
+    · rw [Control.owners, List.pairwise_map]
       refine (PfcControl.Validated.unique_lanes hw owners claims run).1.imp fun {a b} apart => ?_
       exact apart.1.imp (fun h same => h (UScalar.eq_of_val_eq same))
         (fun h same => h (UScalar.eq_of_val_eq same))
@@ -430,9 +439,8 @@ theorem Control.monitors {image : SimulationImage S} {links : Slice RustTime.ima
         rw [show c.target = _ from UScalar.eq_of_val_eq target]
         exact place placed (found behind).2 (found ahead).1 lands
   | @credit _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ monitors hw table placed owners claims switches run =>
-    refine ⟨monitors.map fun m => (m.1.val, m.2.control_channel_index.val, m.2.controlled_link.val),
-      by simp [Function.comp_def], ?_, ?_⟩
-    · rw [List.pairwise_map]
+    refine ⟨by simp [Control.owners, Function.comp_def], ?_, ?_⟩
+    · rw [Control.owners, List.pairwise_map]
       refine (run.separate hw owners).1.imp fun {a b} apart => ?_
       exact apart.imp (fun h same => h (UScalar.eq_of_val_eq same))
         (fun h same => h (UScalar.eq_of_val_eq same))
@@ -1203,7 +1211,7 @@ theorem ChannelTable.facts {d : Driver A X Y} {image : SimulationImage S}
     exact ⟨r, held, mark, eq.2.1, eq.2.2⟩
   refine ⟨linked, t.decoded, fun i c at' => ?_, fun i c l at' lane found => ?_,
     fun i j c e less ati atj lanei lanej => apart i j c e (by simp) less ati atj (service lanei) (service lanej),
-    t.controls.monitors fun l mem => ⟨declared (ends l mem).source, declared (ends l mem).target⟩,
+    ⟨_, t.controls.monitors fun l mem => ⟨declared (ends l mem).source, declared (ends l mem).target⟩⟩,
     ⟨?_, fun f hf => ?_⟩, fun i hi => ?_⟩
   · obtain ⟨⟨kind, ⟨l, found, id, source⟩, target, _⟩, _⟩ := passed i c (by simp) at'
     exact ⟨kind, ⟨l, found, id, fun lane => source (service lane)⟩, declared target⟩

@@ -490,10 +490,18 @@ theorem Starts.by {test : Kept → Bool} {yes no : Policy} {good goodY goodN : K
     cases is : test kept with
     | true => rw [(Policy.by_yes is).2.1]; exact left.clock (toY fine is)
     | false => rw [(Policy.by_no is).2.1]; exact right.clock (toN fine is)
-  lines {kept _ _ _ _ _ _} fine := by
+  order {kept _ _ _} fine := by
     cases is : test kept with
-    | true => rw [(Policy.by_yes is).2.1, (Policy.by_yes is).1]; exact left.lines (toY fine is)
-    | false => rw [(Policy.by_no is).2.1, (Policy.by_no is).1]; exact right.lines (toN fine is)
+    | true => rw [(Policy.by_yes is).2.1]; exact left.order (toY fine is)
+    | false => rw [(Policy.by_no is).2.1]; exact right.order (toN fine is)
+  wires {kept _ _ _} fine := by
+    cases is : test kept with
+    | true => rw [(Policy.by_yes is).2.1]; exact left.wires (toY fine is)
+    | false => rw [(Policy.by_no is).2.1]; exact right.wires (toN fine is)
+  classes {kept _ _ _ _ _ _} fine := by
+    cases is : test kept with
+    | true => rw [(Policy.by_yes is).2.1, (Policy.by_yes is).1]; exact left.classes (toY fine is)
+    | false => rw [(Policy.by_no is).2.1, (Policy.by_no is).1]; exact right.classes (toN fine is)
 
 theorem Frames.by {course : Course} {fits : SwitchArm.Facts → Prop} {test : Kept → Bool} {yes no : Policy}
     {good goodY goodN : Kept → Prop} (left : Frames image net course fits yes goodY)
@@ -510,6 +518,16 @@ theorem Frames.by {course : Course} {fits : SwitchArm.Facts → Prop} {test : Ke
 /-- A PFC port without credits that serves its head. -/
 def Opens (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) : Prop :=
   (∀ q, kept.queues = [q] → (∃ p, q.pfc = some (.Pfc p)) ∧ servesHead q = true) ∧ Monitored image net kept
+
+/-- Link control keeps the link and stays at the port. -/
+theorem draining_wires (via : Paths) (kept : Kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
+    HostArm.wiresOf (draining via kept seen i parent).queues = HostArm.wiresOf kept.queues := by
+  rcases draining_eq via kept seen i parent with ⟨_, eq⟩ |
+    ⟨q, p, d, s, egress, lane, incoming, u, p', one, which, _, _, _, _, _, eq⟩ <;> rw [eq]
+  · rfl
+  · rw [one]
+    rcases h : q.pfc with _ | (_ | _ | _ | _ | _) <;> simp only [h, pfcOf] at which <;>
+      first | (simp only [HostArm.wiresOf, List.map_cons, List.map_nil, h]; rfl) | cases which
 
 theorem openHeads_starts (via : Paths) : Starts (openHeads via) (Opens image net) where
   keeps {kept seen i parent} good := by
@@ -529,18 +547,26 @@ theorem openHeads_starts (via : Paths) : Starts (openHeads via) (Opens image net
       rw [show (openHeads via).start kept seen i parent = _ from eq]
     · rfl
     · simp only [wfqOf, one]
-  lines {kept queue seen i parent cursor later} good lines unique named picks short spent := by
+  order {kept seen i parent} _ := by
+    refine .of ?_
+    rcases draining_eq via kept seen i parent with ⟨_, eq⟩ |
+      ⟨q, p, d, s, egress, lane, incoming, u, p', one, _, _, _, _, _, _, eq⟩ <;>
+      rw [show (openHeads via).start kept seen i parent = _ from eq]
+    · rfl
+    · rw [one]; rfl
+  wires _ := draining_wires ..
+  classes {kept queue seen i parent cursor later} good lines unique named picks short spent := by
     intro q0 p0 one0 which0
     rcases draining_eq via kept seen i parent with ⟨_, eq⟩ |
       ⟨q, p, d, s, egress, lane, incoming, u, p', one, which, here, _, class', _, _, eq⟩
     · rw [show (openHeads via).start kept seen i parent = _ from eq] at one0 ⊢
       refine ⟨fun d mem => ?_, fun _ no => by cases no⟩
       obtain ⟨_, _, rest⟩ := descriptors_named named
-      exact (lines q0 p0 one0 which0).flows d (List.mem_of_mem_eraseIdx (rest i ▸ mem))
+      exact (lines.classes q0 p0 one0 which0).flows d (List.mem_of_mem_eraseIdx (rest i ▸ mem))
     · rw [show (openHeads via).start kept seen i parent = _ from eq]
       have picks : (firstOpen kept.net p.paused_by_controller seen).map queue.idxOf = some i := by
         simpa only [openHeads, one, which, Option.bind_some] using picks
-      refine lined_start (lines q p one which) unique named picks short spent fun d' is => ?_
+      refine lined_start (lines.classes q p one which) unique named picks short spent fun d' is => ?_
       rw [here] at is
       obtain rfl := Option.some.inj is
       exact lane_class class'
@@ -583,7 +609,7 @@ theorem open_took {SPRAY : Bool} {via : Paths} {x y : Rust} {node : RustTime.ima
   obtain ⟨lines, chose⟩ := lined _ old
   have seenEq : seenIn x (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).queue =
       seenOf x q.queue.contents := by rw [queueR]; simp only [seenIn, seenOf, List.map_map]; rfl
-  have lined' := lines _ p queues (by rw [is]; rfl)
+  have lined' := lines.classes _ p queues (by rw [is]; rfl)
   rw [← home, seenEq] at lined'
   unfold scalar.switch.TransitionState.serve at run
   obtain ⟨s0, readS, run⟩ := bound run

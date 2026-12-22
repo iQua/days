@@ -109,38 +109,8 @@ variable {image : SimulationImage (family (Role H))} {net : RustTime.image.Simul
 theorem ported_starts (via : Paths) : Starts (switched via) (Ported image net) where
   keeps {_ seen i parent} good := ⟨(switched_starts via).keeps good.1, Firm.started good seen i parent⟩
   clock good := (switched_starts (image := image) (net := net) via).clock good.1
-  lines good := (switched_starts (image := image) (net := net) via).lines good.1
-
-/-- **The arm `switch_tx_ready` in every run without HPCC**: FIFO, static priority,
-    WFQ, DRR and WRR, each without link control, with PFC and with credits.
-    Per-packet spraying may be on or off. -/
-theorem ported_arm {A Y : Type} {d : Driver A Rust Y}
-    {course : Course} {payloads : RoleState (family (Role H)) .host → Nat} {reached : Reached H}
-    {fits : SwitchArm.Facts → Prop} {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
-    (other : Port (Role H))
-    (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
-      x.image = y.image → hosts x = hosts y)
-    (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
-    (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .SwitchTxReady (step false SPRAY))
-    (wired : Wired image net (pathsOf fix.chosen) course (Known reached)) (listed : Listed image fix.identity)
-    (controls : Controls image net course fits)
-    (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxReady
-      (Serves image (switchPort (pathsOf fix.chosen) (switched (pathsOf fix.chosen)) other)) reached)
-    (filled : ∀ {x s}, reached x s → ∀ k, ((storage fix.sent hosts).rows x k).length = (image.stateArena k).length)
-    (moded : ∀ {x s}, reached x s → x.spray.isSome = SPRAY)
-    (buf : TimerBuffer d (view (storage fix.sent hosts) image
-      (Inv fix.sent image hosts (Ported image net) course payloads reached)))
-    (held : buf.held = (storage fix.sent hosts).timers)
-    (rest' : buf.rest = Rest (storage fix.sent hosts) image
-      (Inv fix.sent image hosts (Ported image net) course payloads reached)) :
-    Arm buf image (Serves image (switchPort (pathsOf fix.chosen) (switched (pathsOf fix.chosen)) other)) fix.marks
-      .SwitchTxReady :=
-  ⟨Serves.protocol ids oracle,
-    ready_handles agree owned ids distinct routes
-      (fun real good here owner single run => switched_took real (fun r at' => (good r at').1) (fun r at' => (single r at').1)
-        (fun r at' => (single r at').2) (moded here.choose_spec) owner run)
-      (ported_starts _)
-      (fun mem owner good => switched_frames controls mem owner good.1) filled wired listed run buf held rest'⟩
+  order good := (switched_starts (image := image) (net := net) via).order good.1
+  wires good := (switched_starts (image := image) (net := net) via).wires good.1
+  classes good := (switched_starts (image := image) (net := net) via).classes good.1
 
 end DispatchProof.SwitchReady

@@ -652,8 +652,9 @@ theorem replying
     have M := made q isOut
     have now : (reads (H := Kept) SPRAY net fits payloads).identity shown q.1.id.val = some (factsOf q.1) := by
       change (packets shown q.1.id.val).map _ = _; rw [entry q.1 is]; rfl
-    have identity := run.made there called _ _ now (unissued q.1 is)
-    refine ⟨?_, M.kind, sized there called _ _ now (unissued q.1 is), ?_⟩
+    have fit := sized there called _ _ now (unissued q.1 is)
+    have identity := run.made there called _ _ now (unissued q.1 is) fit
+    refine ⟨?_, M.kind, fit, ?_⟩
     · rw [M.mark]
       cases echoes with
       | false => simp
@@ -667,7 +668,8 @@ theorem replying
     have M := made q isOut
     have now : (reads (H := Kept) SPRAY net fits payloads).identity shown q.1.id.val = some (factsOf q.1) := by
       change (packets shown q.1.id.val).map _ = _; rw [entry q.1 is]; rfl
-    have identity := listed.packet (run.made there called _ _ now (unissued q.1 is))
+    have identity := listed.packet (run.made there called _ _ now (unissued q.1 is)
+      (sized there called _ _ now (unissued q.1 is)))
     obtain ⟨_, data, flow⟩ := echo on
     refine ⟨data, ?_, ?_⟩
     · rw [identity]; exact M.kind

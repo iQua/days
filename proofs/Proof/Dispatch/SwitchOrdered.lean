@@ -212,6 +212,35 @@ theorem InOrder.finish {kept : Kept} {waiting : List Seen} {stamp : Option Nat} 
     unfold WfqProof.tags
     rw [tags, ite_eq_right (gone d mem)]
 
+/-- The completion step at the interface of the arm: `last` was in service, and `Clock` gives
+    what `finish` asks. -/
+theorem InOrder.completed {kept : Kept} {ids : List Nat} {payload : Nat} {waiting : List Seen} {last : Seen}
+    {parent : event.Event} (order : InOrder kept waiting) (clock : Clock kept (ids ++ [payload]) (waiting ++ [last]))
+    (absent : payload ∉ ids)
+    (time : ∀ wfq, wfqOf kept = some wfq → wfq.last_updated_ns.val ≤ parent.key.time_ns.val) :
+    InOrder (stepped kept [last] parent) waiting := by
+  have size : waiting.length = ids.length := by
+    have := congrArg List.length clock.named; simpa using this
+  have both := clock.named
+  rw [List.map_append, List.map_append] at both
+  obtain ⟨names, lastName⟩ := List.append_inj both (by simpa using size)
+  obtain ⟨⟨stamp, packet⟩, rfl⟩ : ∃ y, last = some y := by
+    cases last with
+    | none => simp at lastName
+    | some y => exact ⟨y, rfl⟩
+  have ident : packet.id.val = payload := by simpa using lastName
+  have mine : packet ∈ descriptors (waiting ++ [some (stamp, packet)]) := by simp [descriptors]
+  refine order.finish clock.valid time (fun _ is => clock.positive is mine) (fun wfq is => clock.tagged wfq is packet mine)
+    fun d mem same => absent ?_
+  obtain ⟨x, inside, eq⟩ := List.mem_filterMap.mp mem
+  have : some d.id.val ∈ waiting.map fun x => x.map fun y => y.2.id.val := by
+    refine List.mem_map.mpr ⟨x, inside, ?_⟩
+    cases x with
+    | none => cases eq
+    | some y => cases eq; rfl
+  rw [names] at this
+  simpa [same, ident] using this
+
 /-! ## The choice -/
 
 /-- The packet that the specification of the discipline selects among the packets that may

@@ -455,7 +455,7 @@ theorem stage_turn (T : StageTicked message x y z node a flow s i op c ms last b
       enters := fun p mem => by
         obtain ⟨q, inside, rfl⟩ := List.mem_map.mp mem
         obtain ⟨_, _, _, which, plain, g, sender, eq⟩ := numbered q inside
-        refine ⟨q, _, (T.stored.fresh q inside).2, List.any_eq_true.mpr ⟨g, sender, by simp [eq]⟩, ?_, nofun, plain⟩
+        refine ⟨q, _, (T.stored.fresh q inside).2, List.any_eq_true.mpr ⟨g, sender, by simp [eq]⟩, ?_, nofun, fun _ => which, plain⟩
         rcases which with k | k <;> rw [k]
         · exact .inl rfl
         · exact .inr rfl

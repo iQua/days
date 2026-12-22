@@ -1,0 +1,199 @@
+import Proof.Dispatch.Armed
+import Proof.Dispatch.Assembly
+import Proof.Dispatch.Senders
+import Proof.Dispatch.Ways
+
+/-! # The one model image of a run
+
+`runImage` builds the image of the model machine from the Rust image, the state that
+`new` returns and the values that the run fixes. There is no circle: the values read
+only the nodes of a model image (`values_of_nodes`).
+
+* `runImage_listed`: the image lists each packet of the run.
+* `runImage_imports`: it is the Rust image in the sense of `Imports`.
+* `runImage_tokens`: each timer token of the model is loaded at the start.
+
+The image does not say anything about the TCP segments of a sender (`tcpSegments`,
+`tcpAttempt`, `tcpMss`): no proof here reads them. -/
+
+namespace DispatchProof.Start
+
+open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
+open Model SwitchArm Assembly
+open HostArm (kindOf payloads)
+
+/-! ## The definition -/
+
+/-- **What the channel table and the handlers choose**: the lanes of `ChannelTable`, the
+    flows of its notices, and the link and class of a packet at a monitor. -/
+structure Sides where
+  control : List (Nat × Nat)
+  notify : List Nat
+  marked : image.FlowDescriptor → Bool
+  ingress : Nat → Nat → Option (Nat × Nat)
+
+/-- A packet as the run stores it first. An id that the run never stores has no bytes. -/
+def packetOf (identity : Nat → Option SwitchArm.Facts) (p : Nat) : PacketIdentity :=
+  match identity p with
+  | some t => ⟨p, t.flow.val, t.size.val, t.kind⟩
+  | none => ⟨p, 0, 0, .data⟩
+
+/-- The chunk that the stage of the flow announces. -/
+def chunkOf (im : Image) (f : image.FlowDescriptor) : Nat :=
+  ((im.host_states.val.flatMap fun s => s.generators.val.zip s.stages.val).findSome? fun (g, stage) =>
+    match stage with
+    | some { role := .Collective id, .. } => if g.flow = f.id then some id.chunk_bytes.val else none
+    | _ => none).getD 0
+
+/-- The LP with the id. -/
+def nodeOf (im : Image) (id : Nat) : Option NodeDescriptor :=
+  (im.nodes.val.map descriptor).find? fun n => n.id = id
+
+/-- The tokens of the queue pairs at a host. They stay for the whole run. -/
+def pinsOf (im : Image) (id : Nat) : List Nat :=
+  match nodeOf im id with
+  | some ⟨_, .host, slot⟩ => (im.host_states.val[slot]?).elim [] fun s =>
+      (s.generators.val.filterMap tokenOf).map (·.val)
+  | _ => []
+
+/-- The image with the nodes of `im` and nothing else. -/
+def nodesOnly (im : Image) : SimulationImage Rows where
+  stopTimeNs := 0
+  nodes := im.nodes.val.map descriptor
+  stateArena _ := []
+  links := []
+  channels := []
+  initialEvents := []
+  packetIdentity := packetOf fun _ => none
+  initialPacketStore _ := []
+  initialNextOriginSeq _ := 0
+  payloadBytes _ := 0
+
+/-- The image with the packet stores that its owners need. -/
+def withStores (net : SimulationImage Rows) : SimulationImage Rows :=
+  { net with
+    initialPacketStore := fun id => match net.nodes.find? fun n => n.id = id with
+      | none => []
+      | some n => match stateAt? net n with
+        | none => []
+        | some s => storeOf net.packetIdentity (initialOwnedReferencesFor net n s) }
+
+/-- **The model image of the run** that starts in `x₀` with the image `im`. -/
+noncomputable def runImage (sides : Sides) (values : Values) (im : Image) (x₀ : State) : SimulationImage Rows :=
+  let rows := imageRows values.sent im (caches x₀)
+  withStores
+    { stopTimeNs := im.stop_time_ns.val
+      nodes := im.nodes.val.map descriptor
+      stateArena := fun k => (rows k).map (decode (imageTable im))
+      links := im.links.val.map TimeProof.link
+      channels := im.channels.val.mapIdx (channelAt sides.control sides.notify)
+      initialEvents := im.initial_events.val.map (project (bitOf im))
+      packetIdentity := packetOf values.identity
+      payloadBytes := fun p => (packetOf values.identity p).sizeBytes
+      initialCE := fun p => (imageTable im p).any Resident.marked
+      pinnedPayloads := pinsOf im
+      initialPacketStore := fun _ => []
+      initialNextOriginSeq := fun id =>
+        (nodeOf im id).elim 0 fun n => ((rows n.kind)[n.stateSlot]?).elim 0 Row.cursor
+      physicalSwitch := fun id => (nodeOf im id).elim 0 fun n =>
+        (im.switch_states.val[n.stateSlot]?).elim 0 (·.physical_switch.val)
+      pfcIngress := sides.ingress
+      notifyFlows := (im.flows.val.filter sides.marked).map fun f =>
+        ⟨f.id.val, f.source.val, f.target.val, chunkOf im f⟩
+      armedTimers := HostArm.armedTimers }
+
+/-! ## What holds by definition -/
+
+variable {sides : Sides} {values : Values} {im : Image} {x₀ : State}
+
+/-- **The values of a run read only the nodes of the model image.** -/
+theorem values_of_nodes {HeapT M : Type} (facts : Reads Rows State SwitchArm.Facts (Option Hops) (Option spray.DecodedPath))
+    (events : List Raw) (log : List (Visit HeapT M State)) :
+    valuesOf facts (runImage sides values im x₀) x₀ events log = valuesOf facts (nodesOnly im) x₀ events log := rfl
+
+/-- **`Open.listed`.** -/
+theorem runImage_listed : HostArm.Listed (runImage sides values im x₀) values.identity where
+  bytes known := by simp [runImage, withStores, packetOf, known]
+  packet known := by simp [runImage, withStores, packetOf, known]
+
+/-- `Remote.armed`. -/
+theorem runImage_armed : (runImage sides values im x₀).armedTimers = HostArm.armedTimers := rfl
+
+/-- `Machine.oracle`. -/
+theorem runImage_oracle : DescriptorOracleWellFormed (runImage sides values im x₀) := fun p =>
+  ⟨by simp only [runImage, withStores, packetOf]; split <;> rfl, rfl⟩
+
+/-- **Each timer token of the model is loaded at the start**, because no maker of a new
+    packet may give it this kind (`unmade`). -/
+theorem runImage_tokens {HeapT M : Type} {facts : Reads Rows State SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
+    {events : List Raw} {log : List (Visit HeapT M State)} {p : Nat}
+    (unmade : ∀ t : SwitchArm.Facts, facts.fits t → t.kind ≠ .rocePacingTimer)
+    (token : ((runImage sides (valuesOf facts (nodesOnly im) x₀ events log) im x₀).packetIdentity p).kind =
+      .rocePacingTimer) : ∃ t, facts.identity x₀ p = some t ∧ t.kind = .rocePacingTimer := by
+  change (packetOf (identified facts x₀ log) p).kind = _ at token
+  unfold packetOf at token
+  split at token
+  · rename_i t known
+    exact ((identified_iff.mp known).2).elim (⟨t, ·, token⟩) fun fits => absurd token (unmade t fits)
+  · cases token
+
+/-! ## The Rust image -/
+
+theorem nodeOf_mem (ids : (im.nodes.val.map (·.id.val)).Nodup) {n : NodeDescriptor}
+    (mem : n ∈ im.nodes.val.map descriptor) : nodeOf im n.id = some n := by
+  obtain ⟨m, hit⟩ : ∃ m, nodeOf im n.id = some m :=
+    Option.isSome_iff_exists.mp (List.find?_isSome.mpr ⟨n, mem, by simp⟩)
+  rw [hit]
+  have once : ((im.nodes.val.map descriptor).map (·.id)).Nodup := by simpa [Function.comp_def, descriptor] using ids
+  exact congrArg some (List.inj_on_of_nodup_map once (List.mem_of_find?_eq_some hit) mem
+    (by simpa using List.find?_some hit))
+
+/-- **The model image of the run is the Rust image.** `loaded` and `sent` are about the
+    values of the run at its start. `zero` is the validator's check of a timer token. -/
+theorem runImage_imports (ids : (im.nodes.val.map (·.id.val)).Nodup)
+    (loaded : ∀ d ∈ imported im, values.identity d.id.val = some (factsOf d))
+    (sent : ∀ k, ∀ r ∈ imageRows values.sent im (caches x₀) k, ∀ p, r.busy = some p →
+      r.sent = (imageTable im p).any Resident.marked)
+    (tokens : Tokens im)
+    (zero : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.size_bytes.val = 0) :
+    Imports values.sent im (caches x₀) (runImage sides values im x₀) where
+  nodes := rfl
+  arena _ := rfl
+  cursors n mem r here := by
+    change (nodeOf im n.id).elim 0 _ = _
+    rw [nodeOf_mem ids mem]
+    simp [here]
+  events := rfl
+  ids p := (runImage_oracle p).1
+  packets d mem := by
+    change packetOf values.identity d.id.val = _
+    simp only [packetOf, loaded d mem]; rfl
+  bytes _ := rfl
+  marked _ := rfl
+  sent := sent
+  pinned n mem p pin := by
+    change p ∈ pinsOf im n.id at pin
+    unfold pinsOf at pin
+    rw [nodeOf_mem ids mem] at pin
+    obtain ⟨id, kind, slot⟩ := n
+    cases kind with
+    | switch => cases pin
+    | host =>
+      refine ⟨rfl, ?_⟩
+      cases here : im.host_states.val[slot]? with
+      | none => simp [here] at pin
+      | some s =>
+        simp only [here, Option.elim_some, List.mem_map, List.mem_filterMap] at pin
+        obtain ⟨q, ⟨g, mg, token⟩, rfl⟩ := pin
+        obtain ⟨d, own, rfl, _, kind⟩ := tokens s (List.mem_of_getElem? here) g mg q token
+        change (packetOf values.identity d.id.val).sizeBytes = 0
+        simp only [packetOf, loaded d (Senders.token_imported own kind)]
+        exact zero d own kind
+  stores n mem s here := by
+    change (match (im.nodes.val.map descriptor).find? fun m => m.id = n.id with
+      | none => [] | some n => _) = _
+    rw [show (im.nodes.val.map descriptor).find? (fun m => m.id = n.id) = some n from nodeOf_mem ids mem]
+    change (match stateAt? (runImage sides values im x₀) n with | none => [] | some s => _) = _
+    rw [here]; rfl
+
+end DispatchProof.Start
