@@ -1,4 +1,4 @@
-import Proof.Dispatch.RoceArrival
+import Proof.Dispatch.HostCase
 
 /-! # The arrival of plain data, as a case of `host_remote_arrival`
 
@@ -76,18 +76,45 @@ private theorem state_read {x : Rust} {node : image.NodeDescriptor} {s : image.H
     · simp at read
   | TableSwift t => rw [store] at read; exact slice_read read
 
-/-- **The count of a delivered packet on the shipped code.** -/
-private theorem counted {x y : Rust} {node : image.NodeDescriptor} {flow : image.FlowDescriptor}
-    {packet : image.PacketDescriptor} {how : scalar.ArrivalDisposition} (whole : x.local_node = none)
-    (data : packet.kind = .Data)
-    (run : scalar.host.TransitionState.note_plain_packet x node flow packet = ok (.Ok how, y)) :
+/-- The end of `note_plain_packet`: the host counts a packet for which it is an endpoint. -/
+def tally (x : Rust) (node : image.NodeDescriptor) (expected : event.NodeId) (flow : event.FlowId) :
+    Result (core.result.Result scalar.ArrivalDisposition scalar.ExecutionError × Rust) := do
+  let r1 ← scalar.host.endpoint node.id expected flow
+  let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+  match cf1 with
+  | .Continue _ =>
+    let (r2, back) ← scalar.TransitionState.host_state_mut x node
+    match r2 with
+    | .Ok state =>
+      let o ← lift (U64.checked_add state.received_packets 1#u64)
+      let r3 ← core.option.Option.ok_or o (scalar.ExecutionError.CounterOverflow node.id)
+      let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r3
+      match cf2 with
+      | .Continue val1 =>
+        let self2 := back (.Ok { state with received_packets := val1 })
+        ok (.Ok scalar.ArrivalDisposition.Delivered, self2)
+      | .Break residual =>
+        let r4 ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          scalar.ArrivalDisposition (core.convert.FromSame scalar.ExecutionError) residual
+        let self2 := back r2
+        ok (r4, self2)
+    | .Err error =>
+      let self2 := back r2
+      ok (.Err error, self2)
+  | .Break residual =>
+    let r2 ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      scalar.ArrivalDisposition (core.convert.FromSame scalar.ExecutionError) residual
+    ok (r2, x)
+
+/-- **The count of a received packet on the shipped code.** -/
+theorem tallied {x y : Rust} {node : image.NodeDescriptor} {expected : event.NodeId} {flow : event.FlowId}
+    {how : scalar.ArrivalDisposition} (whole : x.local_node = none)
+    (run : tally x node expected flow = ok (.Ok how, y)) :
     how = .Delivered ∧ ∃ (s : image.HostState) (count : U64) (hs : scalar.HostStore),
       (states x.hosts)[node.state_slot.val]? = some s ∧ count.val = s.received_packets.val + 1 ∧
       y = { x with hosts := hs } ∧ indices hs = indices x.hosts ∧
       states hs = (states x.hosts).set node.state_slot.val { s with received_packets := count } := by
-  unfold scalar.host.TransitionState.note_plain_packet at run
-  rw [data] at run
-  simp only [image.PacketKind.is_feedback, image.PacketKind.is_data, bind_ok, Bool.false_eq_true, ite_false, ite_true] at run
+  unfold tally at run
   obtain ⟨r, _, run⟩ := bound run
   cases r with
   | Err e => simp at run
@@ -121,6 +148,15 @@ private theorem counted {x y : Rust} {node : image.NodeDescriptor} {flow : image
     obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp E.index
     rw [← eq, List.set_getElem_self]
   · rw [E.stored, at']
+
+private theorem counted {x y : Rust} {node : image.NodeDescriptor} {flow : image.FlowDescriptor}
+    {packet : image.PacketDescriptor} (data : packet.kind = .Data) {how : scalar.ArrivalDisposition}
+    (run : scalar.host.TransitionState.note_plain_packet x node flow packet = ok (.Ok how, y)) :
+    tally x node flow.target flow.id = ok (.Ok how, y) := by
+  unfold scalar.host.TransitionState.note_plain_packet at run
+  rw [data] at run
+  simp only [image.PacketKind.is_feedback, image.PacketKind.is_data, bind_ok, Bool.false_eq_true, ite_false, ite_true] at run
+  exact run
 
 /-- **`host_remote_arrival` counts plain data and delivers it.** -/
 private theorem plain_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
@@ -227,7 +263,7 @@ theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, s, stored, data, host, free⟩ := case
   obtain ⟨rfl, flow, how, w, count, ends⟩ := plain_routed real.whole real.store stored data host free ran
-  obtain ⟨rfl, s0, total, hs, host', more, rfl, kept, state⟩ := counted real.whole data count
+  obtain ⟨rfl, s0, total, hs, host', more, rfl, kept, state⟩ := tallied real.whole (counted data count)
   obtain rfl := Option.some.inj (host.symm.trans host')
   obtain ⟨settled, store, drop, paths⟩ := HostReply.delivered (x := { x with hosts := hs }) (.inl rfl) real.store ends
   obtain ⟨hosts1, image1, node1, ledger1, timers1, switches1⟩ : shown.hosts = hs ∧
@@ -239,19 +275,8 @@ theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
     run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
-  -- The senders are the same.
-  have calm : senders shown = senders x := by
-    unfold senders
-    rw [hosts1, state, List.map_set]
-    refine List.ext_getElem? fun j => ?_
-    rw [List.getElem?_set]
-    split
-    · rename_i eq; subst eq
-      split
-      · rw [List.getElem?_map, host]; rfl
-      · rename_i out
-        rw [List.getElem?_eq_none (Nat.le_of_not_lt out)]
-    · rfl
+  have calm : senders shown = senders x := senders_same host (hosts1.symm ▸ state :
+    states shown.hosts = (states x.hosts).set n.state_slot.val { s with received_packets := total }) rfl
   refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
     owned ids distinct run given.filled given.marked buf held rest' sync wf live mem owner rfl role ran'
     (s := s) (s' := { s with received_packets := total }) ⟨host, hosts1 ▸ state, hosts1 ▸ kept, switches1,

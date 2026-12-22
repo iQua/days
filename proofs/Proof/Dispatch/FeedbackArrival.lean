@@ -1,0 +1,605 @@
+import Proof.Dispatch.PlainArrival
+import Proof.Dispatch.HostBorrow
+
+/-! # Plain feedback and CNPs, as cases of `host_remote_arrival`
+
+Feedback for a source without a transport is counted: at the source, if this host has it,
+and else as a received packet. A CNP cuts the rate of its DCQCN source. A sprayed run also
+notes which path was congested. That changes only the sprayer's own table, which no host
+row shows. -/
+
+namespace DispatchProof.HostArm
+
+open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
+open Model Completion SwitchArm
+
+variable {sentBits : SentBits}
+
+attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
+  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+
+/-! ## The congested path -/
+
+/-- **A congestion note keeps every path choice.** It changes only the sprayer's table. -/
+theorem path_noted {SPRAY : Bool} {x y : Rust} {packet : image.PacketDescriptor} {a : Raw}
+    (run : scalar.host.TransitionState.note_marked_choice SPRAY x packet a = ok (.Ok (), y)) :
+    (∃ sp, y = { x with spray := sp }) ∧ KeepsPaths x y := by
+  have table : ∀ {rt : scalar.SprayRuntime} {fs : scalar.SprayFlowStore}, x.spray = some rt →
+      KeepsPaths x { x with spray := some { rt with flows := fs } } := by
+    intro rt fs has
+    have choosing : Choosing x → Choosing { x with spray := some { rt with flows := fs } } := by
+      intro before rt' eq
+      obtain rfl := Option.some.inj eq
+      exact before rt has
+    refine ⟨choosing, fun before d _ => path_congr (x := x) (y := { x with spray := some { rt with flows := fs } }) rfl
+      before (choosing before) (by change some _ = Option.map _ x.spray; rw [has]; rfl)⟩
+  have whole : (∃ sp, x = { x with spray := sp }) ∧ KeepsPaths x x := ⟨⟨x.spray, rfl⟩, .of rfl rfl⟩
+  unfold scalar.host.TransitionState.note_marked_choice at run
+  split at run
+  case isFalse => cases same run; exact whole
+  obtain ⟨o, _, run⟩ := bound run
+  cases o with
+  | none => cases same run; exact whole
+  | some choice =>
+  dsimp only at run
+  unfold scalar.TransitionState.spray_record_marked_feedback at run
+  split at run
+  case h_1 => cases same run; exact whole
+  obtain ⟨b, _, run⟩ := bound run
+  split at run
+  case isTrue => cases same run; exact whole
+  split at run
+  case h_1 => cases same run; exact whole
+  rename_i rt has
+  obtain ⟨⟨o, back⟩, _, run⟩ := bound run
+  cases o with
+  | none => cases same run; exact ⟨⟨_, rfl⟩, table has⟩
+  | some p =>
+  obtain ⟨sf, sec⟩ := p
+  dsimp only [uncurry] at run
+  split at run
+  case isFalse => cases same run; exact ⟨⟨_, rfl⟩, table has⟩
+  obtain ⟨⟨o1, back1⟩, _, run⟩ := bound run
+  cases o1 with
+  | none => cases same run
+  | some fb =>
+  dsimp only [uncurry] at run
+  obtain ⟨⟨b1, fb1⟩, _, run⟩ := bound run
+  dsimp only [uncurry] at run
+  split at run
+  · cases same run; exact ⟨⟨_, rfl⟩, table has⟩
+  · cases same run
+
+/-! ## The steps of the protocol -/
+
+/-- One sender of the host is rewritten. -/
+def resend (k : Kept) (position : Usize) (g : RustTime.image.FlowGeneratorState) : Kept :=
+  { k with state := { k.state with generators := k.state.generators.set position g } }
+
+/-- The plan of a call that changes only the private state. -/
+def quietly (input : RoleState (family (Role Kept)) .host) (rest : Kept) : Plan Kept :=
+  { rest := rest, wake := input.privateState.wake, waiting := input.privateState.waiting
+    join := ⟨false, [], [], [], input.serviceQueue⟩, ops := [] }
+
+/-- **What plain feedback does to its host.** `count` is one more than the feedback of the
+    flow's first source, or than the packets that the host received if it has no source of
+    the flow. -/
+def feedbackReplies (image : SimulationImage (family (Role Kept)))
+    (said : Nat → Option RustTime.image.PacketKind) : Replies (Role Kept)
+  | .switch, _, _, _, _ => False
+  | .host, input, a, plan, timer =>
+    ∃ (flow : event.FlowId) (i : stage_index.HostStageSlot) (count : U64) (rest : Kept),
+      said a.payload.val = some .Feedback ∧ flow.val = (image.packetIdentity a.payload.val).flow ∧
+      input.privateState.rest.index = some i ∧
+      ((∃ position g, stage_index.HostStageIndex.first_generator i.index flow = ok (some position, i.index) ∧
+          input.privateState.rest.state.generators.val[position.val]? = some g ∧
+          count.val = g.feedback.arrivals.val + 1 ∧
+          rest = resend input.privateState.rest position { g with feedback := { g.feedback with arrivals := count } }) ∨
+        (stage_index.HostStageIndex.first_generator i.index flow = ok (none, i.index) ∧
+          count.val = input.privateState.rest.state.received_packets.val + 1 ∧
+          rest = { input.privateState.rest with
+            state := { input.privateState.rest.state with received_packets := count } })) ∧
+      plan = quietly input rest ∧ timer = none
+
+/-- **What a CNP does to its host**: the flow's DCQCN source reacts (`dcqcn::feedback`). -/
+def cnpReplies (image : SimulationImage (family (Role Kept)))
+    (said : Nat → Option RustTime.image.PacketKind) : Replies (Role Kept)
+  | .switch, _, _, _, _ => False
+  | .host, input, a, plan, timer =>
+    ∃ (header : RustTime.image.DcqcnCnpHeader) (flow : event.FlowId) (i : stage_index.HostStageSlot) (position : Usize)
+      (g g' : RustTime.image.FlowGeneratorState) (trace : Option dcqcn.DcqcnTransitionRecord),
+      said a.payload.val = some (.DcqcnCnp header) ∧ flow.val = (image.packetIdentity a.payload.val).flow ∧
+      input.privateState.rest.index = some i ∧
+      stage_index.HostStageIndex.first_generator i.index flow = ok (some position, i.index) ∧
+      input.privateState.rest.state.generators.val[position.val]? = some g ∧
+      scalar.dcqcn.feedback a a.target flow g = ok (.Ok trace, g') ∧
+      plan = quietly input (resend input.privateState.rest position g') ∧ timer = none
+
+/-! ## The shipped handlers -/
+
+/-- `flow_source_mut` finds no source of the flow. Its write-back changes nothing. -/
+theorem unlent {x : Rust} {node : image.NodeDescriptor} {flow : event.FlowId}
+    {back : core.result.Result (Option (Usize × scalar.SourceView)) scalar.ExecutionError → Rust}
+    (whole : x.local_node = none)
+    (run : scalar.TransitionState.flow_source_mut x node flow = ok (.Ok none, back)) :
+    ∃ s i, (states x.hosts)[node.state_slot.val]? = some s ∧ (indices x.hosts)[node.state_slot.val]? = some i ∧
+      stage_index.HostStageIndex.first_generator i.index flow = ok (none, i.index) ∧
+      ∀ r, ∃ hs, back r = { x with hosts := hs } ∧ indices hs = indices x.hosts ∧ states hs = states x.hosts := by
+  unfold scalar.TransitionState.flow_source_mut at run
+  obtain ⟨r, slot, run⟩ := bound run
+  simp only [scalar.TransitionState.local_state_slot, scalar.state_slot, whole, lift, bind_ok] at slot
+  obtain rfl := same slot
+  dsimp only at run
+  obtain ⟨⟨o, entry⟩, read, run⟩ := bound run
+  cases o with
+  | none => cases same run
+  | some p =>
+  obtain ⟨s, i⟩ := p
+  have E := entered read
+  have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
+  simp only [stage_index.HostStageSlot.parts_mut, bind_ok, uncurry] at run
+  obtain ⟨⟨o1, index'⟩, first, run⟩ := bound run
+  have still : index' = i.index := by
+    unfold stage_index.HostStageIndex.first_generator at first
+    obtain ⟨_, _, first⟩ := bound first
+    obtain ⟨_, note, first⟩ := bound first
+    cases same note
+    cases same first; rfl
+  subst still
+  cases o1 with
+  | some found =>
+    obtain ⟨⟨sv, putView⟩, source, run⟩ := bound run
+    cases same run
+  | none =>
+  cases same run
+  refine ⟨s, i, at' ▸ E.state, at' ▸ E.index, first, fun _ => ⟨_, rfl, ?_, ?_⟩⟩
+  · rw [E.indexed]
+    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp E.index
+    exact (congrArg _ eq.symm).trans (List.set_getElem_self fits)
+  · rw [E.stored]
+    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp E.state
+    exact (congrArg _ eq.symm).trans (List.set_getElem_self fits)
+
+/-- **What a quiet arrival leaves**: one host row changes, and the packet ends. -/
+structure Taken (x y : Rust) (slot : Nat) (packet : image.PacketDescriptor) (s s' : image.HostState) : Prop where
+  host : (states x.hosts)[slot]? = some s
+  hosts : states y.hosts = (states x.hosts).set slot s'
+  indices : indices y.hosts = indices x.hosts
+  switches : y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
+    y.switch_pfc_orders = x.switch_pfc_orders
+  whole : y.local_node = x.local_node
+  net : y.image = x.image
+  ledger : y.tcp_sent_segments = x.tcp_sent_segments
+  timers : y.superseded_timers = x.superseded_timers
+  store : StoreProof.StoreInv StoreProof.payloadOf y.packets
+  ends : StoreSpec.drop (packets x) packet.id.val false = .ok (packets y)
+  paths : KeepsPaths x y
+
+/-- The delivery after a call that changed the hosts, the sprayer's table and the trace only. -/
+theorem quiet {SPRAY : Bool} {x w y : Rust} {node : event.NodeId} {a : Raw} {packet : image.PacketDescriptor}
+    {how : scalar.ArrivalDisposition} {slot : Nat} {s s' : image.HostState}
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (ends : how = .Delivered ∨ how = .Feedback)
+    (host : (states x.hosts)[slot]? = some s)
+    (middle : ∃ hs sp trace, w = { x with hosts := hs, spray := sp, mechanism_transitions := trace })
+    (kept : indices w.hosts = indices x.hosts) (state : states w.hosts = (states x.hosts).set slot s')
+    (keeps : KeepsPaths x w) (run : scalar.host.TransitionState.deliver SPRAY w node a packet how = ok (.Ok (), y)) :
+    Taken x y slot packet s s' := by
+  obtain ⟨hs, sp, trace, rfl⟩ := middle
+  obtain ⟨settled, store', drop, paths⟩ :=
+    HostReply.delivered (x := { x with hosts := hs, spray := sp, mechanism_transitions := trace }) ends store run
+  obtain ⟨hosts1, image1, node1, ledger1, timers1, switches1⟩ : y.hosts = hs ∧
+      y.image = x.image ∧ y.local_node = x.local_node ∧ y.tcp_sent_segments = x.tcp_sent_segments ∧
+      y.superseded_timers = x.superseded_timers ∧ (y.switch_states = x.switch_states ∧
+        y.switch_queue_bytes = x.switch_queue_bytes ∧ y.switch_pfc_orders = x.switch_pfc_orders) := by
+    obtain ⟨_, ⟨_, _, _, _, _, rfl⟩, _, _, rfl⟩ := settled
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  refine ⟨host, hosts1 ▸ state, hosts1 ▸ kept, switches1, node1, image1, ledger1, timers1, store', drop,
+    ⟨fun b => paths.choosing (keeps.choosing b), fun b d stored =>
+      (paths.path (keeps.choosing b) d stored).trans (keeps.path b d fun none => ?_)⟩⟩
+  -- A packet that was not stored is not stored now.
+  have views : ∀ {store} {p : Nat}, StoreProof.storeMap StoreProof.payloadOf store p = StoreProof.storeView store p := by
+    intro store p; cases store <;> rfl
+  replace none : StoreProof.storeMap StoreProof.payloadOf x.packets d.id.val = Option.none := none
+  have absent : packets x d.id.val = Option.none := by
+    cases eq : packets x d.id.val with
+    | none => rfl
+    | some e =>
+      obtain ⟨r, look, _⟩ := Option.map_eq_some_iff.mp eq
+      rw [← views, none] at look; cases look
+  have still : packets y d.id.val ≠ Option.none := fun gone => stored (by
+    rw [views]; exact Option.map_eq_none_iff.mp gone)
+  refine still ?_
+  replace drop : StoreSpec.drop (packets x) packet.id.val false = .ok (packets y) := drop
+  unfold StoreSpec.drop at drop
+  cases old : packets x packet.id.val with
+  | none => rw [old] at drop; cases drop
+  | some e =>
+  rw [old] at drop
+  have eq := (Except.ok.inj drop).symm
+  have other : d.id.val ≠ packet.id.val := fun same => by rw [same, old] at absent; cases absent
+  rw [eq]
+  unfold StoreSpec.settle StoreSpec.Map.erase StoreSpec.Map.put
+  split <;> simp [other, absent]
+
+/-- Both branches of `host_remote_arrival` take a CNP to its handler. -/
+theorem cnp_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
+    {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor} {header : image.DcqcnCnpHeader}
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (stored : packets x a.payload.val = some e)
+    (cnp : e.descriptor.kind = .DcqcnCnp header)
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
+    out = blank ∧ scalar.host.TransitionState.host_dcqcn_cnp_arrival SPRAY x node a e.descriptor = ok (.Ok (), y) := by
+  unfold scalar.host.TransitionState.host_remote_arrival at run
+  obtain ⟨r, read, run⟩ := bound run
+  cases r with
+  | Err e => simp at run
+  | Ok packet =>
+  obtain ⟨e', stored', rfl⟩ := packet_read store read
+  obtain rfl : e' = e := Option.some.inj (stored'.symm.trans stored)
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  split at run
+  case' isTrue =>
+    obtain ⟨⟨r1, x1, out1⟩, selective, run⟩ := bound run
+    unfold scalar.host.TransitionState.host_remote_arrival_maybe_selective at selective
+    rw [cnp] at selective
+    cases same selective
+    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true, ite_false] at run
+  all_goals
+    obtain ⟨r2, _, run⟩ := bound run
+    cases r2 with
+    | Err e => simp at run
+    | Ok flow =>
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, cnp] at run
+    obtain ⟨r3, _, run⟩ := bound run
+    cases r3 with
+    | Err e => simp at run
+    | Ok _ =>
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+    obtain ⟨⟨r4, z⟩, handle, run⟩ := bound run
+    cases same run
+    exact ⟨rfl, handle⟩
+
+/-- `host_remote_arrival` counts plain feedback, notes a congested path, and delivers. -/
+theorem feedback_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
+    {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor}
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (stored : packets x a.payload.val = some e)
+    (plain : e.descriptor.kind = .Feedback)
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
+    out = blank ∧ ∃ flow how w z,
+      scalar.host.TransitionState.note_plain_packet x node flow e.descriptor = ok (.Ok how, w) ∧
+      (∃ sp, z = { w with spray := sp }) ∧ KeepsPaths w z ∧
+      scalar.host.TransitionState.deliver SPRAY z node.id a e.descriptor how = ok (.Ok (), y) := by
+  unfold scalar.host.TransitionState.host_remote_arrival at run
+  obtain ⟨r, read, run⟩ := bound run
+  cases r with
+  | Err e => simp at run
+  | Ok packet =>
+  obtain ⟨e', stored', rfl⟩ := packet_read store read
+  obtain rfl : e' = e := Option.some.inj (stored'.symm.trans stored)
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  split at run
+  case' isTrue =>
+    obtain ⟨⟨r1, x1, out1⟩, selective, run⟩ := bound run
+    unfold scalar.host.TransitionState.host_remote_arrival_maybe_selective at selective
+    rw [plain] at selective
+    cases same selective
+    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true, ite_false] at run
+  all_goals
+    obtain ⟨r2, _, run⟩ := bound run
+    cases r2 with
+    | Err e => simp at run
+    | Ok flow =>
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, plain] at run
+    obtain ⟨⟨r3, w⟩, count, run⟩ := bound run
+    cases r3 with
+    | Err e => simp at run
+    | Ok how =>
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry,
+      image.PacketKind.Insts.CoreCmpPartialEqPacketKind.eq, ite_true] at run
+    split at run
+    · obtain ⟨⟨r4, z⟩, note, run⟩ := bound run
+      cases r4 with
+      | Err e => simp at run
+      | Ok _ =>
+      obtain ⟨cf, again, run⟩ := bound run
+      cases same again
+      dsimp only at run
+      obtain ⟨⟨r5, last⟩, ends, run⟩ := bound run
+      cases same run
+      exact ⟨rfl, flow, how, w, z, count, (path_noted note).1, (path_noted note).2, ends⟩
+    · obtain ⟨⟨r5, last⟩, ends, run⟩ := bound run
+      cases same run
+      exact ⟨rfl, flow, how, w, w, count, ⟨w.spray, rfl⟩, .of rfl rfl, ends⟩
+
+/-- **What plain feedback leaves.** -/
+theorem feedback_does {x w : Rust} {node : image.NodeDescriptor} {flow : image.FlowDescriptor}
+    {packet : image.PacketDescriptor} {how : scalar.ArrivalDisposition} (whole : x.local_node = none)
+    (plain : packet.kind = .Feedback)
+    (run : scalar.host.TransitionState.note_plain_packet x node flow packet = ok (.Ok how, w)) :
+    ∃ (s : image.HostState) (i : stage_index.HostStageSlot) (count : U64) (hs : scalar.HostStore)
+      (s' : image.HostState), (how = .Delivered ∨ how = .Feedback) ∧
+      (states x.hosts)[node.state_slot.val]? = some s ∧ (indices x.hosts)[node.state_slot.val]? = some i ∧
+      w = { x with hosts := hs } ∧ indices hs = indices x.hosts ∧
+      states hs = (states x.hosts).set node.state_slot.val s' ∧
+      ((∃ position g, stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) ∧
+          s.generators.val[position.val]? = some g ∧ count.val = g.feedback.arrivals.val + 1 ∧
+          s' = { s with generators := s.generators.set position { g with
+            feedback := { g.feedback with arrivals := count } } }) ∨
+        (stage_index.HostStageIndex.first_generator i.index packet.flow = ok (none, i.index) ∧
+          count.val = s.received_packets.val + 1 ∧ s' = { s with received_packets := count })) := by
+  unfold scalar.host.TransitionState.note_plain_packet at run
+  rw [plain] at run
+  simp only [image.PacketKind.is_feedback, image.PacketKind.is_data, bind_ok, Bool.false_eq_true, ite_false,
+    ite_true] at run
+  obtain ⟨⟨r, x1⟩, note, run⟩ := bound run
+  cases r with
+  | Err e => simp at run
+  | Ok here =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
+  unfold scalar.host.TransitionState.note_source_feedback at note
+  obtain ⟨⟨r, back⟩, lend, note⟩ := bound note
+  cases r with
+  | Err e => simp at note
+  | Ok o =>
+  cases o with
+  | none =>
+    cases same note
+    obtain ⟨s, i, host, index, first, write⟩ := unlent whole lend
+    obtain ⟨hs, eq, kept, state⟩ := write (.Ok none)
+    simp only [Bool.false_eq_true, ite_false] at run
+    replace run : tally (back (.Ok none)) node flow.source flow.id = ok (.Ok how, w) := run
+    rw [eq] at run
+    obtain ⟨rfl, s0, count, hs', host', more, rfl, kept', state'⟩ := tallied (by exact whole) run
+    have host' : (states hs)[node.state_slot.val]? = some s0 := host'
+    rw [state] at host'
+    obtain rfl := Option.some.inj (host.symm.trans host')
+    exact ⟨s, i, count, hs', _, .inl rfl, host, index, rfl, kept'.trans kept, state'.trans (by rw [← state]),
+      .inr ⟨first, more, rfl⟩⟩
+  | some p =>
+    obtain ⟨position, v⟩ := p
+    obtain ⟨s, i, g, L, rfl⟩ := lent whole lend
+    simp only [uncurry] at note
+    obtain ⟨⟨r1, g'⟩, credit, note⟩ := bound note
+    cases r1 with
+    | Err e => simp at note
+    | Ok _ =>
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at note
+    cases same note
+    simp only [ite_true] at run
+    cases same run
+    unfold scalar.apply_generator_feedback at credit
+    simp only [lift, bind_ok] at credit
+    cases sum : U64.checked_add (SourceTick.view s g x.packets).generator.feedback.arrivals 1#u64 with
+    | none => rw [sum] at credit; simp [core.option.Option.ok_or] at credit
+    | some count =>
+    rw [sum] at credit
+    simp only [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at credit
+    cases same credit
+    obtain ⟨hs, eq, kept, state⟩ := L.back { SourceTick.view s g x.packets with
+      generator := { g with feedback := { g.feedback with arrivals := count } } }
+    refine ⟨s, i, count, hs, _, .inr rfl, L.state, L.index, eq, kept, state,
+      .inl ⟨position, g, L.first, L.generator, ?_, rfl⟩⟩
+    have := U64.checked_add_bv_spec g.feedback.arrivals 1#u64
+    rw [show U64.checked_add g.feedback.arrivals 1#u64 = some count from sum] at this
+    exact this.2.1
+
+/-- A cut keeps the flow, and a finished source stays finished. -/
+theorem feedback_cut {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' : image.FlowGeneratorState}
+    {trace : Option dcqcn.DcqcnTransitionRecord}
+    (run : scalar.dcqcn.feedback a node flow g = ok (.Ok trace, g')) : g'.flow = g.flow ∧ (Idle g → Idle g') := by
+  unfold scalar.dcqcn.feedback at run
+  obtain ⟨o, _, run⟩ := bound run
+  obtain ⟨r, _, run⟩ := bound run
+  cases r with
+  | Err e => simp at run
+  | Ok count =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  cases kind : g.kind with
+  | Dcqcn sender =>
+    rw [kind] at run
+    simp only at run
+    refine ⟨?_, fun idle => ?_⟩
+    · obtain ⟨b, _, run⟩ := bound run
+      split at run
+      · obtain ⟨b1, _, run⟩ := bound run
+        split at run
+        · simp only [ok.injEq, Prod.mk.injEq] at run; obtain ⟨_, rfl⟩ := run; rfl
+        · obtain ⟨⟨_, _⟩, _, run⟩ := bound run
+          obtain ⟨⟨_, _⟩, _, run⟩ := bound run
+          obtain ⟨_, _, run⟩ := bound run
+          simp only [ok.injEq, Prod.mk.injEq] at run; obtain ⟨_, rfl⟩ := run; rfl
+      · obtain ⟨⟨_, _⟩, _, run⟩ := bound run
+        obtain ⟨⟨_, _⟩, _, run⟩ := bound run
+        obtain ⟨_, _, run⟩ := bound run
+        simp only [ok.injEq, Prod.mk.injEq] at run; obtain ⟨_, rfl⟩ := run; rfl
+    · have done : g.next_emission.status = .Finished := idle
+      have differs : ∀ {status : image.GeneratorStatus} {b}, status ≠ .Finished →
+          core.cmp.PartialEq.ne.trait_default image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus
+            g.next_emission.status status = ok b → b = true := by
+        clear run
+        intro status b other eq
+        rw [done] at eq
+        cases status <;> simp_all [image.GeneratorStatus.read_discriminant, core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
+          image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus,
+          image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq]
+      obtain ⟨b, one, run⟩ := bound run
+      obtain rfl := differs (by simp) one
+      simp only [ite_true] at run
+      obtain ⟨b, two, run⟩ := bound run
+      obtain rfl := differs (by simp) two
+      simp only [ite_true, ok.injEq, Prod.mk.injEq] at run
+      obtain ⟨_, rfl⟩ := run
+      exact done
+  | _ => rw [kind] at run; simp at run
+
+/-- **What a CNP leaves.** -/
+theorem cnp_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor}
+    (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (run : scalar.host.TransitionState.host_dcqcn_cnp_arrival SPRAY x node a packet = ok (.Ok (), y)) :
+    ∃ s i position g g' trace, Taken x y node.state_slot.val packet s
+        { s with generators := s.generators.set position g' } ∧
+      (indices x.hosts)[node.state_slot.val]? = some i ∧
+      stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) ∧
+      s.generators.val[position.val]? = some g ∧
+      scalar.dcqcn.feedback a node.id packet.flow g = ok (.Ok trace, g') := by
+  unfold scalar.host.TransitionState.host_dcqcn_cnp_arrival at run
+  obtain ⟨⟨r, x1⟩, note, run⟩ := bound run
+  cases r with
+  | Err e => simp at run
+  | Ok _ =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
+  obtain ⟨⟨sp, rfl⟩, keeps⟩ := path_noted note
+  obtain ⟨⟨r1, back⟩, lend, run⟩ := bound run
+  cases r1 with
+  | Err e => simp at run
+  | Ok o =>
+  cases o with
+  | none => simp at run
+  | some p =>
+  obtain ⟨position, v⟩ := p
+  obtain ⟨s, i, g, L, rfl⟩ := lent (x := { x with spray := sp }) whole lend
+  simp only [uncurry] at run
+  obtain ⟨⟨r2, g'⟩, react, run⟩ := bound run
+  cases r2 with
+  | Err e => simp at run
+  | Ok trace =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
+  obtain ⟨b, _, run⟩ := bound run
+  obtain ⟨rows, _, run⟩ := bound run
+  obtain ⟨hs, eq, kept, state⟩ := L.back { SourceTick.view s g x.packets with generator := g' }
+  rw [show back (.Ok (some (position, { SourceTick.view s g x.packets with generator := g' }))) = _ from eq] at run
+  exact ⟨s, i, position, g, g', trace, quiet store (.inr rfl) L.state ⟨hs, sp, rows, rfl⟩ kept state
+    (keeps.around rfl rfl rfl rfl rfl) run, L.index, L.first, L.generator, react⟩
+
+/-! ## The two cases -/
+
+/-- The packet is feedback for a source without a transport. -/
+def PlainFeedback (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
+  ∃ e, packets x a.payload.val = some e ∧ e.descriptor.kind = .Feedback
+
+/-- The packet is a CNP. -/
+def Cnp (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
+  ∃ e header, packets x a.payload.val = some e ∧ e.descriptor.kind = .DcqcnCnp header
+
+/-- The host's row after a quiet arrival, for `alone`. -/
+theorem Taken.alone {x y : Rust} {slot : Nat} {packet : image.PacketDescriptor} {s s' : image.HostState} {a : Raw}
+    (Q : Taken x y slot packet s s') (whole : x.local_node = none) (named : packet.id = a.payload)
+    (records : recordsOf s'.pfc = recordsOf s.pfc) (grows : s.next_payload_seq.val ≤ s'.next_payload_seq.val)
+    (port : s'.queue = s.queue ∧ s'.in_service = s.in_service ∧ s'.tx_ready_pending = s.tx_ready_pending ∧
+      s'.departed_packets = s.departed_packets ∧ s'.next_origin_seq = s.next_origin_seq) :
+    Alone sentBits x y slot a s s' [] :=
+  ⟨Q.host, Q.hosts, Q.indices, Q.switches, Q.whole.trans whole, Q.net, Q.ledger, Q.store, named ▸ Q.ends, Q.paths,
+    records, grows, fun tcp net => ⟨(row sentBits (DispatchProof.HostArm.indices x.hosts) tcp net slot s').rest, by
+      obtain ⟨queue, busy, wake, departed, cursor⟩ := port
+      simp only [row, queue, busy, wake, departed, cursor, List.length_nil, Nat.add_zero]⟩⟩
+
+section
+variable {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
+    {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
+    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
+    {said : Nat → Option RustTime.image.PacketKind}
+
+/-- **Plain feedback at a host** is the step `feedbackReplies`, on the shipped
+    `host_remote_arrival`, in every run. -/
+theorem plain_feedback
+    (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
+    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
+    (listed : Listed image fix.identity)
+    (includes : ∀ {input a plan timer}, feedbackReplies image said .host input a plan timer →
+      replies .host input a plan timer)
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
+      (Answers image replies) reached)
+    (given : Fits image fix.marks sentBits said reached)
+    (releases : ∀ {x s h n a seq rows req r}, reached x s → project fix.marks a ∈ s.pending →
+      n ∈ image.nodes → n.id = a.target.val →
+      Answers image replies h n a (fix.marks a) (s.localState n) seq rows req r →
+      FeedbackTimerEffect image n (project fix.marks a) (s.localState n) r)
+    (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
+    (held : buf.held = (hostStorage sentBits).timers)
+    (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
+    HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival PlainFeedback := by
+  intro x shown before n h a old children slot this case sync wf live mem owner role call read ran
+  subst this
+  have there := sync.valid.2.2.2.2.2.2.2.2.2
+  have real := sync.valid.2.2.1
+  have ran' := ran
+  obtain ⟨blank, empty, ran⟩ := routes ran
+  obtain ⟨e, stored, plain⟩ := case
+  obtain ⟨rfl, flow, how, w, z, count, ⟨sp, rfl⟩, keeps, ends⟩ := feedback_routed real.store stored plain ran
+  obtain ⟨s, i, total, hs, s', which, host, index, rfl, kept, state, does⟩ := feedback_does real.whole plain count
+  have Q := quiet real.store which host ⟨hs, sp, x.mechanism_transitions, rfl⟩ kept state
+    (keeps.around rfl rfl rfl rfl rfl) ends
+  have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
+  have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
+    run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
+  have flowId : e.descriptor.flow.val = (image.packetIdentity a.payload.val).flow := by
+    rw [listed.packet identity]; rfl
+  have saidIt := plain ▸ given.said there _ _ stored (.inr (by rw [plain]; rfl))
+  rcases does with ⟨position, g, first, generator, more, rfl⟩ | ⟨first, more, rfl⟩
+  · refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
+      owned ids distinct run given.filled given.marked buf held rest' sync wf live mem owner rfl role ran'
+      (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
+      (calm_of host Q.hosts generator rfl rfl id) trivial (by rw [Q.timers]; simp)
+      (fun _ => releases there live.1 mem owner) ?_
+    intro R
+    rw [rest_of (s := s) (s' := { s with generators := s.generators.set position { g with
+      feedback := { g.feedback with arrivals := total } } }) rfl rfl (flows_of generator rfl rfl)]
+    exact includes ⟨e.descriptor.flow, i, total, _, saidIt, flowId, index,
+      .inl ⟨position, g, first, generator, more, rfl⟩, rfl, rfl⟩
+  · refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
+      owned ids distinct run given.filled given.marked buf held rest' sync wf live mem owner rfl role ran'
+      (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
+      ((senders_same host Q.hosts rfl) ▸ id) trivial (by rw [Q.timers]; simp)
+      (fun _ => releases there live.1 mem owner) ?_
+    intro R
+    rw [rest_of (s := s) (s' := { s with received_packets := total }) rfl rfl (fun _ => rfl)]
+    exact includes ⟨e.descriptor.flow, i, total, _, saidIt, flowId, index, .inr ⟨first, more, rfl⟩, rfl, rfl⟩
+
+/-- **A CNP at its source** is the step `cnpReplies`, on the shipped
+    `host_remote_arrival`, in every run. -/
+theorem cnp_arrival
+    (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
+    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
+    (listed : Listed image fix.identity)
+    (includes : ∀ {input a plan timer}, cnpReplies image said .host input a plan timer →
+      replies .host input a plan timer)
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
+      (Answers image replies) reached)
+    (given : Fits image fix.marks sentBits said reached)
+    (releases : ∀ {x s h n a seq rows req r}, reached x s → project fix.marks a ∈ s.pending →
+      n ∈ image.nodes → n.id = a.target.val →
+      Answers image replies h n a (fix.marks a) (s.localState n) seq rows req r →
+      FeedbackTimerEffect image n (project fix.marks a) (s.localState n) r)
+    (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
+    (held : buf.held = (hostStorage sentBits).timers)
+    (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
+    HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival Cnp := by
+  intro x shown before n h a old children slot this case sync wf live mem owner role call read ran
+  subst this
+  have there := sync.valid.2.2.2.2.2.2.2.2.2
+  have real := sync.valid.2.2.1
+  have own : n.id = a.target := UScalar.eq_of_val_eq owner
+  have ran' := ran
+  obtain ⟨blank, empty, ran⟩ := routes ran
+  obtain ⟨e, header, stored, kind'⟩ := case
+  obtain ⟨rfl, handle⟩ := cnp_routed real.store stored kind' ran
+  obtain ⟨s, i, position, g, g', trace, Q, index, first, generator, react⟩ := cnp_does real.whole real.store handle
+  obtain ⟨flow, over⟩ := feedback_cut react
+  have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
+  have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
+    run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
+  refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
+    owned ids distinct run given.filled given.marked buf held rest' sync wf live mem owner rfl role ran'
+    (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
+    (calm_of Q.host Q.hosts generator rfl flow over) trivial (by rw [Q.timers]; simp)
+    (fun _ => releases there live.1 mem owner) ?_
+  intro R
+  rw [rest_of (s := s) (s' := { s with generators := s.generators.set position g' }) rfl rfl
+    (flows_of generator rfl flow)]
+  exact includes ⟨header, e.descriptor.flow, i, position, g, g', trace,
+    kind' ▸ given.said there _ _ stored (.inr (by rw [kind']; rfl)), by rw [listed.packet identity]; rfl, index, first,
+    generator, own ▸ react, rfl, rfl⟩
+
+end
+
+end DispatchProof.HostArm

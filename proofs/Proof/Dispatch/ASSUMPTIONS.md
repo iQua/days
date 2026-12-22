@@ -570,22 +570,28 @@ handler bodies remains open.
      run's log, so the final theorem must build it that way. It is not
      built yet.
 
-   **The arm `host_remote_arrival`, two kinds of packet.** `HandlesCase`
+   **The arm `host_remote_arrival`, four kinds of packet.** `HandlesCase`
    is `HandlesAt` for one kind of packet, and `HandlesAt.of_cases` puts
-   the kinds together. Two are proved, on the shipped arm, for every host
+   the kinds together. Four are proved, on the shipped arm, for every host
    and for runs with and without HPCC and spraying:
 
    - *RoCE feedback* (`roce_feedback`, [RoceArrival.lean](RoceArrival.lean)):
      a Go-back-N ACK or NACK, with and without PFC.
      [ArrivalLaws.lean](ArrivalLaws.lean) shows that the state and the event
-     fix this step (`once`), and that its reaction is the one of the RoCE
+     fix this step (`once`, and one such theorem for each kind below), and that its reaction is the one of the RoCE
      specification (`Reacts.spec`).
    - *Plain data* (`plain_data`, [PlainArrival.lean](PlainArrival.lean)):
      data of a source without a transport, at a host that keeps no DCQCN
      receiver for its flow. The host counts the packet.
+   - *Plain feedback* (`plain_feedback`,
+     [FeedbackArrival.lean](FeedbackArrival.lean)): the source of the flow
+     counts it. If the host has no source of the flow, the host counts it.
+   - *CNPs* (`cnp_arrival`, same file): the DCQCN source of the flow reacts with
+     `dcqcn::feedback`. `cnp_spec` in `ArrivalLaws.lean` says that this is
+     the reaction of the DCQCN specification, for an admitted source.
 
-   **Not proved yet:** all other packets: plain feedback, data with a
-   DCQCN receiver, CNPs, data of TCP, RoCE and HPCC, feedback of TCP and
+   **Not proved yet:** all other packets: data with a DCQCN
+   receiver, data of TCP, RoCE and HPCC, feedback of TCP and
    HPCC, selective RoCE, pause frames, credits and stage messages. So
    `HandlesAt` does not hold yet for the arm. The premises are `Routes`,
    `InRun`, `Listed`, and:
@@ -596,7 +602,7 @@ handler bodies remains open.
      of a queue pair is not a data packet. A finished pair has everything
      acknowledged. The state tables have the image's lengths. A pending
      event is marked only if it may be.
-   - `releases`, for RoCE feedback only: the call satisfies
+   - `releases`, for RoCE feedback, plain feedback and CNPs: the call satisfies
      `FeedbackTimerEffect`. This contains that the armed timers of the
      LP are valid before the call (`senderTimersValid`), which no arm
      proves yet. That the released timer is pending comes from

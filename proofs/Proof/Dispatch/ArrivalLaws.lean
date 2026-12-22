@@ -1,12 +1,15 @@
 import Proof.Dispatch.Lawful
 import Proof.Dispatch.RoceArrival
+import Proof.Dispatch.FeedbackArrival
 import Proof.Roce.HostFeedback
+import Proof.Dcqcn.Feedback
 
 /-! # What the scheduling theorems and the specification take from an arrival
 
-`Answers.lawful` is the part of the results that this body owes. `once` says that the
-state and the event fix the step of RoCE feedback. `Reacts.spec` says that its reaction
-is the one of the RoCE specification. -/
+`Answers.lawful` is the part of the results that this body owes. The state and the event
+fix the step of each kind: `once` for RoCE feedback, `plain_once`, `feedback_once` and
+`cnp_once`. `Reacts.spec` and `cnp_spec` say that the reactions are those of the RoCE
+and the DCQCN specification. -/
 
 namespace DispatchProof
 
@@ -99,6 +102,65 @@ theorem once {image : SimulationImage (family (Role Kept))} {said : Nat → Opti
   obtain rfl : cls = cls' := by simpa using priority.symm.trans priority'
   obtain rfl := reacts.once same (id.trans id'.symm) reacts'
   exact ⟨rfl, rfl⟩
+
+/-- **The state and the event fix the step of plain data.** -/
+theorem plain_once {image : SimulationImage (family (Role Kept))} {said : Nat → Option RustTime.image.PacketKind}
+    {k input a plan plan' timer timer'} (one : plainReplies image said k input a plan timer)
+    (two : plainReplies image said k input a plan' timer') : plan = plan' ∧ timer = timer' := by
+  cases k with
+  | switch => exact one.elim
+  | host =>
+  obtain ⟨flow, count, _, _, _, more, rfl, rfl⟩ := one
+  obtain ⟨flow', count', _, _, _, more', rfl, rfl⟩ := two
+  obtain rfl : count = count' := UScalar.eq_of_val_eq (more.trans more'.symm)
+  exact ⟨rfl, rfl⟩
+
+/-- **The state and the event fix the step of plain feedback.** -/
+theorem feedback_once {image : SimulationImage (family (Role Kept))} {said : Nat → Option RustTime.image.PacketKind}
+    {k input a plan plan' timer timer'} (one : feedbackReplies image said k input a plan timer)
+    (two : feedbackReplies image said k input a plan' timer') : plan = plan' ∧ timer = timer' := by
+  cases k with
+  | switch => exact one.elim
+  | host =>
+  obtain ⟨flow, i, count, rest, _, named, index, does, rfl, rfl⟩ := one
+  obtain ⟨flow', i', count', rest', _, named', index', does', rfl, rfl⟩ := two
+  obtain rfl : flow = flow' := UScalar.eq_of_val_eq (named.trans named'.symm)
+  obtain rfl := Option.some.inj (index.symm.trans index')
+  rcases does with ⟨position, g, first, gen, more, rfl⟩ | ⟨first, more, rfl⟩ <;>
+    rcases does' with ⟨position', g', first', gen', more', rfl⟩ | ⟨first', more', rfl⟩
+  · obtain rfl : position = position' := by simpa using first.symm.trans first'
+    obtain rfl := Option.some.inj (gen.symm.trans gen')
+    obtain rfl : count = count' := UScalar.eq_of_val_eq (more.trans more'.symm)
+    exact ⟨rfl, rfl⟩
+  · exact absurd (first.symm.trans first') (by simp)
+  · exact absurd (first.symm.trans first') (by simp)
+  · obtain rfl : count = count' := UScalar.eq_of_val_eq (more.trans more'.symm)
+    exact ⟨rfl, rfl⟩
+
+/-- **The state and the event fix the step of a CNP.** -/
+theorem cnp_once {image : SimulationImage (family (Role Kept))} {said : Nat → Option RustTime.image.PacketKind}
+    {k input a plan plan' timer timer'} (one : cnpReplies image said k input a plan timer)
+    (two : cnpReplies image said k input a plan' timer') : plan = plan' ∧ timer = timer' := by
+  cases k with
+  | switch => exact one.elim
+  | host =>
+  obtain ⟨_, flow, i, position, g, out, _, _, named, index, first, gen, react, rfl, rfl⟩ := one
+  obtain ⟨_, flow', i', position', g', out', _, _, named', index', first', gen', react', rfl, rfl⟩ := two
+  obtain rfl : flow = flow' := UScalar.eq_of_val_eq (named.trans named'.symm)
+  obtain rfl := Option.some.inj (index.symm.trans index')
+  obtain rfl : position = position' := by simpa using first.symm.trans first'
+  obtain rfl := Option.some.inj (gen.symm.trans gen')
+  obtain ⟨-, rfl⟩ : _ ∧ out = out' := by simpa using react.symm.trans react'
+  exact ⟨rfl, rfl⟩
+
+/-- **The reaction to a CNP is the one of the DCQCN specification**, for an admitted source. -/
+theorem cnp_spec {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' : image.FlowGeneratorState}
+    {d : image.DcqcnGenerator} {stop : U64} {trace : Option dcqcn.DcqcnTransitionRecord}
+    (admitted : DcqcnProof.Admitted g d stop) (react : scalar.dcqcn.feedback a node flow g = ok (.Ok trace, g')) :
+    DcqcnProof.FeedbackRefines a node flow g d (.Ok trace) g' := by
+  obtain ⟨_, _, run, refines⟩ := DcqcnProof.feedback_refines a node flow g d admitted
+  obtain ⟨rfl, rfl⟩ : _ ∧ _ := by simpa using react.symm.trans run
+  exact refines
 
 /-- **The reaction is the one of the RoCE specification.** `Reacted` is the change of the
     pair, `Acted` the change of its controller, and `Response` the input of the PFC machine.
