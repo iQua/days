@@ -36,14 +36,14 @@ def served {Fair : Type} (lanes : pfc.order.Lane K) (ops : pfc.host.Queue Q) (fi
     (b : pfc.egress.Buffer K) (queue : Q) (ctx : T) (full : Bool) : ServiceRun Fair K Q := do
   let (choice, kind) ← round_robin.choose kind input.packets.deref e.target full
   match choice with
-  | .Err e => ok (.Err e, kind, b, queue, none)
+  | .Err fault => ok (.Err fault, kind, b, queue, none)
   | .Ok none => ok (.Ok none, kind, b, queue, none)
   | .Ok (some choice) => do
     let d ← Vec.index (core.slice.index.SliceIndexUsizeSlice PacketDescriptor) input.packets choice.rank
     let (r, rest) ← round_robin.serve lanes ops find e id kind input choice (link d) b queue none ctx
     ok (match r with
       | .Ok s => .Ok (some s)
-      | .Err e => .Err e, rest)
+      | .Err fault => .Err fault, rest)
 
 /-- All mutable outputs of the extracted step. In particular the
 post-service PFC buffer and the debit of the physical queue belong
@@ -124,12 +124,13 @@ theorem serve_refines (Fair : Type) (full : Bool)
   obtain ⟨rank, steps, x, paid, u', choose, pos, live, model⟩ :=
     scheduler_select_position_refines Fair kind q d u e.target eligible empty wf
       (aligned.capacity bounds d u)
-  obtain ⟨v, inside, name, make⟩ := aligned.winner pos
-  subst name
+  obtain ⟨v, inside, named, make⟩ := aligned.winner pos
+  subst named
   obtain ⟨s, win, rankEq, sel, fields⟩ := make (link v.2) (links v inside)
+  have pos' : input.packets.val[rank.val]? = some v.2 := by simpa [eligible, Vec.deref] using pos
   obtain ⟨d0, dget, dval⟩ := Protocols.success (Vec.index_usize_spec input.packets rank
-    (List.getElem?_eq_some_iff.mp pos).choose)
-  have same : d0 = v.2 := dval.trans (List.getElem?_eq_some_iff.mp pos).choose_spec
+    (List.getElem?_eq_some_iff.mp pos').choose)
+  have same : d0 = v.2 := dval.trans (List.getElem?_eq_some_iff.mp pos').choose_spec
   subst same
   obtain ⟨b', rest, update, started, erase, view⟩ :=
     start Fair find sel pre (deque queue) ds rings phase positive

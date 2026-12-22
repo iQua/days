@@ -13,7 +13,7 @@ open LeanGuard.Days.Semantics
 open PfcControl PfcControl.Switch PfcControl.SwitchRole
 open PfcControl.HostRole (Descriptors)
 open PfcControl.Switch.Witness (inputA inputB held incoming sets mask counts trafficOf
-  Service kinds fetch route fifo blocked finish empty silent)
+  Service kinds fifo blocked finish empty silent)
 open PfcControl.Reception (OrderedSet)
 open PfcControl.Reception.Witness.Fifo (flow0 flow1)
 

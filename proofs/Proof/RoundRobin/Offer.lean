@@ -49,8 +49,8 @@ theorem candidates_refines (hop : Switch.Hop) (deque : Deque ops ids queue)
     refine ⟨_, run, aligned.input, ?_⟩
     intro rank valid
     rw [aligned.input] at valid
-    obtain ⟨v, inside, name, make⟩ := aligned.winner (hop := hop) rank valid
-    refine ⟨v, inside, by rw [aligned.input, List.getElem?_eq_getElem valid, name], ?_⟩
+    obtain ⟨v, inside, named, make⟩ := aligned.winner (hop := hop) rank valid
+    refine ⟨v, inside, by rw [aligned.input, List.getElem?_eq_getElem valid, named], ?_⟩
     intro incoming link
     obtain ⟨sel, pick, value, fields⟩ := make incoming link
     have off : b.order.isSome = false := by
@@ -85,9 +85,9 @@ theorem Offers.winner {indexed : Bool} (aligned : Offers indexed m hop xs input)
     ∃ sel, input.winner rank incoming = ok sel ∧
       (contenders m (xs.map (Switch.traffic hop)))[rank.val]? = some (Switch.winner sel) ∧
       Switch.Selected indexed m hop xs sel ∧ packet sel.packet = packet x := by
-  have bound := (List.getElem?_eq_some_iff.mp pos).choose
-  obtain ⟨v, inside, name, make⟩ := aligned.2 rank (by simpa [Vec.deref] using bound)
-  refine ⟨v, inside, Option.some.inj (pos.symm.trans name), ?_⟩
+  have pos' : input.packets.val[rank.val]? = some x := by simpa [Vec.deref] using pos
+  obtain ⟨v, inside, named, make⟩ := aligned.2 rank (List.getElem?_eq_some_iff.mp pos').choose
+  refine ⟨v, inside, Option.some.inj (pos'.symm.trans named), ?_⟩
   intro incoming link
   obtain ⟨sel, get, win, selected⟩ := make incoming link
   have h := congrArg (fun ys => ys[rank.val]?) aligned.packets

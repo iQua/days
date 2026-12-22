@@ -113,7 +113,7 @@ theorem applied {c : Case} (w : c = paused ∨ c = exhausted) : Applied c := by
       rcases mem with (rfl | rfl | rfl | rfl | rfl | rfl) | rfl <;> decide
     · cases drr
   exact switch_tx_ready_refines Unit true pre PhysicalQueue.model ds
-    (ctrl := OrderedSet.ops) (sets := some (sets c.physical.holders)) (classified ds) (counts _)
+    (ctrl := OrderedSet.ops) (sets := some (sets c.physical.holders)) (Switch.classified ds) (counts _)
     active linked Switch.Storage.bounded_rings
     (e := c.physical.e) (by rcases w with rfl | rfl <;> rfl) positive
     (by rcases w with rfl | rfl <;> decide) (reads c.physical which) shape frames 14#u64 none true
