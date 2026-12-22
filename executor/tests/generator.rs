@@ -175,6 +175,7 @@ fn feedback_image() -> SimulationImage {
         .channels
         .push(RemoteChannel::for_packet_link(image.links[1], 1).expect("reverse delay must fit"));
     image.host_states[1].next_origin_seq = 1;
+    image.host_states[1].next_payload_seq = 1;
     image
 }
 
