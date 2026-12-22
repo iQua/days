@@ -82,6 +82,45 @@ def Pair.Insts.CoreCmpPartialEqPair.ne (left : core.cmp.PartialEq U U)
   let same ← Pair.Insts.CoreCmpPartialEqPair.eq left right a b
   ok (!same)
 
+def core.option.OptionOption.flatten (o : Option (Option T)) : Result (Option T) := ok o.join
+
+/-- Insert before the first strictly greater element. -/
+def Sorted.insert (cmp : T → T → Result Ordering) (x : T) : List T → Result (List T)
+  | [] => ok [x]
+  | y :: rest => do
+    let order ← cmp x y
+    match order with
+    | Ordering.lt => ok (x :: y :: rest)
+    | _ =>
+      let tail ← Sorted.insert cmp x rest
+      ok (y :: tail)
+
+def Sorted.of (cmp : T → T → Result Ordering) : List T → List T → Result (List T)
+  | done, [] => ok done
+  | done, x :: rest => do
+    let next ← Sorted.insert cmp x done
+    Sorted.of cmp next rest
+
+/-- A slice holds at most `usize::MAX` elements. A longer one cannot exist. -/
+def sliceOf (l : List T) : Result (Slice T) :=
+  if fits : l.length ≤ Usize.max then ok (Slice.from l fits) else fail .panic
+
+/-- The model keeps equal elements in order, which the library does not
+    promise. Use it only where equal elements are identical, as for words. -/
+def core.slice.Slice.sort_unstable (ord : core.cmp.Ord T) (s : Slice T) : Result (Slice T) := do
+  let sorted ← Sorted.of ord.cmp [] s.val
+  sliceOf sorted
+
+/-! ## Boxed slices and vectors -/
+
+def BoxSlice.Insts.CoreDefaultDefault.default (T : Type v) : Result (Slice T) := ok (Slice.new T)
+def BoxSlice.Insts.CoreCloneClone.clone {A : Type u} (value : core.clone.Clone T)
+    (_ : core.clone.Clone A) (s : Slice T) : Result (Slice T) := Slice.clone value.clone s
+def alloc.vec.Vec.into_boxed_slice (A : Type u) (v : alloc.vec.Vec T) : Result (Slice T) :=
+  ok v.deref
+def alloc.vec.Vec.Insts.CoreDefaultDefault.default (T : Type v) : Result (alloc.vec.Vec T) :=
+  ok (alloc.vec.Vec.new T)
+
 end Core
 
 variable {T : Type}
@@ -126,7 +165,15 @@ def as_slices (q : VecDeque T A) : Result (Slice T × Slice T) :=
         Slice.from (q.contents.drop q.ring) ((List.length_drop.trans_le (Nat.sub_le _ _)).trans fits))
   else fail .panic
 
+def Insts.CoreCloneClone.clone (value : core.clone.Clone T) (_ : core.clone.Clone A)
+    (q : VecDeque T A) : Result (VecDeque T A) := do
+  let contents ← q.contents.mapM value.clone
+  ok ⟨contents, moved 2 q.ring q.contents.length⟩
+
 end alloc.collections.vec_deque.VecDeque
+
+def alloc.collections.vec_deque.VecDequeTGlobal.Insts.CoreDefaultDefault.default (T : Type) :
+    Result (alloc.collections.vec_deque.VecDeque T Aeneas.Std.alloc.alloc.Global) := ok ⟨[], 0⟩
 
 /-! ## Ordered entries -/
 
@@ -197,7 +244,22 @@ def Entries.remove {K V Q : Type} (key : K → Result Q) (cmp : Q → Q → Resu
   let kept ← Entries.others key cmp k entries
   ok (old, kept)
 
+/-- The entries with a key below `k`, and the others. -/
+def Entries.cut {K V Q : Type} (key : K → Result Q) (cmp : Q → Q → Result Ordering) (k : Q) :
+    List (K × V) → Result (List (K × V) × List (K × V))
+  | [] => ok ([], [])
+  | e :: rest => do
+    let stored ← key e.1
+    let order ← cmp k stored
+    let tail ← Entries.cut key cmp k rest
+    match order with
+    | Ordering.gt => ok (e :: tail.1, tail.2)
+    | _ => ok (tail.1, e :: tail.2)
+
 /-! ## `BTreeMap` -/
+
+def alloc.collections.btree.map.BTreeMapKVGlobal.Insts.CoreDefaultDefault.default (K V : Type) :
+    Result (alloc.collections.btree.map.BTreeMap K V Aeneas.Std.alloc.alloc.Global) := ok ⟨[]⟩
 
 namespace alloc.collections.btree.map
 
@@ -233,6 +295,20 @@ def remove (_ : core.alloc.AllocatorClone A) (key : core.borrow.Borrow K Q) (_ :
   let (old, entries) ← Entries.remove key.borrow ord.cmp k m.entries
   ok (old, ⟨entries⟩)
 
+def is_empty (_ : core.alloc.AllocatorClone A) (m : BTreeMap K V A) : Result Bool :=
+  ok m.entries.isEmpty
+
+def pop_last (_ : core.alloc.AllocatorClone A) (_ : core.cmp.Ord K) (m : BTreeMap K V A) :
+    Result (Option (K × V) × BTreeMap K V A) :=
+  ok (m.entries.getLast?, ⟨m.entries.dropLast⟩)
+
+/-- `split_off` returns the entries from `k` on. The map keeps the others. -/
+def split_off (_ : core.alloc.AllocatorClone A) (ord : core.cmp.Ord Q) (key : core.borrow.Borrow K Q)
+    (_ : core.cmp.Ord K) (_ : core.clone.Clone A) (m : BTreeMap K V A) (k : Q) :
+    Result (BTreeMap K V A × BTreeMap K V A) := do
+  let parts ← Entries.cut key.borrow ord.cmp k m.entries
+  ok (⟨parts.2⟩, ⟨parts.1⟩)
+
 def Insts.CoreCloneClone.clone (key : core.clone.Clone K) (value : core.clone.Clone V)
     (_ : core.alloc.AllocatorClone A) (m : BTreeMap K V A) : Result (BTreeMap K V A) := do
   let entries ← m.entries.mapM fun (e : K × V) => do
@@ -266,6 +342,20 @@ def BTreeSet.remove (_ : core.alloc.AllocatorClone A) (key : core.borrow.Borrow 
   ok (old.isSome, ⟨entries.map Prod.fst⟩)
 
 /-- A set larger than the address space cannot exist. -/
+def BTreeSetTGlobal.new (T : Type) : Result (BTreeSet T Aeneas.Std.alloc.alloc.Global) := ok ⟨[]⟩
+def BTreeSetTGlobal.Insts.CoreDefaultDefault.default (T : Type) :
+    Result (BTreeSet T Aeneas.Std.alloc.alloc.Global) := ok ⟨[]⟩
+
+def BTreeSet.contains (_ : core.alloc.AllocatorClone A) (key : core.borrow.Borrow T Q)
+    (_ : core.cmp.Ord T) (ord : core.cmp.Ord Q) (s : BTreeSet T A) (x : Q) : Result Bool := do
+  let found ← Entries.find key.borrow ord.cmp x s.units
+  ok found.isSome
+
+def BTreeSet.Insts.CoreCloneClone.clone (value : core.clone.Clone T)
+    (_ : core.alloc.AllocatorClone A) (s : BTreeSet T A) : Result (BTreeSet T A) := do
+  let entries ← s.entries.mapM value.clone
+  ok ⟨entries⟩
+
 def BTreeSet.len (_ : core.alloc.AllocatorClone A) (s : BTreeSet T A) : Result Usize :=
   if s.entries.length ≤ Usize.max then ok ⟨BitVec.ofNat _ s.entries.length⟩ else fail .panic
 
