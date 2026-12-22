@@ -118,8 +118,9 @@ inputs to each statement.
   that same event and descriptor.
 
 Ordinary protocol decisions, collection contracts, complete enumeration
-and the execution history are inputs. Dispatch and end-to-end replay
-remain open. There is no global losslessness or progress theorem.
+and the execution history are inputs. The theorems about whole runs of the
+Scalar engine, with PFC, are in [Dispatch](Proof/Dispatch/ASSUMPTIONS.md).
+There is no global losslessness or progress theorem.
 
 The kernel, Charon, Aeneas and their library models, rustc and the cited
 specifications form the trust boundary. The shared trace type contains

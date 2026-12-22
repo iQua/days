@@ -22,41 +22,43 @@ hold for it.
 
 **Their premises.** *Validator, extracted* means that the premise is about the shipped check in Lean.
 *Validator* means that the shipped code checks it, but only review joins the two. *Compiler* means that the
-validator accepts more, and every image that the scenario compiler makes meets the premise. *Contract* is an
-assumption about a library container or the memory.
+validator accepts more, and that the scenario compiler makes no image that breaks the premise, as far as
+we know. *Contract* is an assumption about a library container or the memory.
 
 | Premise | Guaranteed by | Checked on |
 |---|---|---|
-| `Passed`: `owners`, `services`, `slots`, `places` (each packet has one place) | Validator, extracted | every accepted image |
+| `Passed`: `owners`, `services`, `slots`, `places` (each packet has one place) | Validator, extracted | - |
+| `Passed`: `packets`, `zero`, `full` (packet ids; no bytes in a timer token, some in a TCP segment) | Validator | A |
 | `Passed`: `one` (each switch has one queue) | Compiler; the validator asks for at most one | A |
-| `Passed`: `few` (at most 2^30 stored path choices) | Compiler, which stores none | by reading |
-| `Passed`, the rest: tables, ids, senders, receivers, tokens, packets | Validator | A |
+| `Passed`: `few` (at most 2^30 stored path choices) | Nobody: a size limit of the proof | - |
+| `Passed`, the rest: tables, ids, senders, receivers, tokens | Validator | A, not `tables` |
 | `bound`, `separate`: TCP segments and DCTCP; the pairs with selective records | Validator | A |
-| `paced`, `flowing`: WFQ clocks and tags; classes and the order of priority queues | Validator | A |
-| `spraying`: the spray plan, its fabric, hosts and stored choices | Validator | B |
+| `flowing`: `classed`, `known` (each packet has a flow, each flow two valid classes) | Validator | A |
+| `flowing`: `ranked` (the order of static-priority queues) | Validator, extracted | A |
+| `paced`: WFQ clocks and tags | Validator | A |
 | `apart`: HPCC without selective records | Validator | A |
+| `spraying`: the spray plan, its fabric, hosts and stored choices | Validator | B |
 | `alone`: no HPCC state in a sprayed image | Compiler; the validator refuses only an HPCC sender | A |
 | `Walks`: the validator notes each hop that a packet can still take | Validator; compiler for data that no queue, port or event holds | A, B |
-| `Used`: each noted hop has a channel, with the right delay | Validator | by reading |
 | `Fanned.room`, in `Walks`: the hops of all paths fit into memory | Contract | - |
-| `Linking`: drop policy, telemetry, monitors of a switch port | Validator; compiler for `away` (no monitor watches a link of its own switch) | A |
+| `Used`: each noted hop has a channel, with the right delay | Validator | - |
+| `Linking`: `homed`, `watched`, `plain` (each switch port, its monitors and its telemetry) | Validator | A, only `homed` |
+| `Linking`: `policy` (drop and mark policy of a switch port) | Validator | A |
+| `Linking`: `away` (no monitor watches a link of its own switch) | Compiler | A |
 | `Staging`: compute stages and stage messages | Validator | A |
 | `Starts`: the state is the one that `new` returned | Proved (`new_starts`), up to 2^30 packets | - |
 | `Driven`, `ops`, `moded`, `channels`: the shipped dispatcher and tables, with the flags of the image | Review of the driver | - |
 | `Startup`: the shipped loader returned the event queue with the initial events | Contract: it fits into memory | - |
 | `Calls`: the calls of the loop | Proved (`recover`) for a driver that returns without an error | - |
 | `Containers`, `StorageOK`: map, heap and bins work; the event queue fits into memory | Contract | - |
-| *Only `first_run`*: `ticks` (no timer token of Swift, and none of HPCC without HPCC) | Validator | A |
-| *Only `first_swift_run`*: `unpaced` (no timer token of HPCC) | Validator, which refuses HPCC with Swift | by reading |
+| *Only `first_run`*: `ticks` (each timer token is one of RoCE, or of HPCC in a run with HPCC) | Limit of the theorem for Swift; validator for HPCC | A |
+| *Only `first_swift_run`*: `unpaced` (no timer token of HPCC) | Validator, which refuses HPCC with Swift | - |
 | *Only `first_swift_run`*: `sided`, `drained` (no host sends the flow of its own Swift receiver; each drain timer has its packet) | Validator | A, C |
 | *Only `first_swift_run`*: `relays` (only switches relay) | Validator | A, C |
 
-*A* is 122 compiled configurations and 854 checkpoints of their runs, *B* 20 sprayed
-configurations and 1,032 checkpoints. *C* is three configurations with Swift and, for `relays`,
-169 others. No image broke a premise. Then each premise was broken in a valid image, and the validator
-had to refuse it. It did so except for `one`, `alone` and `Walks`, in the cases that the table gives to
-the compiler. There was no broken image for `Siblings` (in `places`), `tables`, `fit`, `asked` without
-TCP, `watched` and `plain` in `Linking`, and `marks` and `notices` in `Staging`.
+*A* is 122 compiled configurations and 854 checkpoints of their runs. *B* is nine sprayed
+configurations and 460 checkpoints. *C* is three configurations with Swift and, for `relays`, 169 others. The check
+evaluated the premise on each image, and none broke it. "-" means that this check did not cover the premise.
 
 ## What the proof constructs
 
