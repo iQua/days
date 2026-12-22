@@ -471,6 +471,25 @@ nine handler bodies for a run without spraying and Swift
    give the timer tokens of the queue pairs. `Launch.rooted` gives the link
    of each switch port from `Linking`.
 
+   **The start of a run with Swift.** [StartSwift.lean](StartSwift.lean) proves
+   what the Swift arms of a host ask of the first state.
+   - *The tables of the store.* `HostStore::tables` lists the Swift pairs of each
+     host and computes their delay tables. `new_store`
+     ([SwiftStore.lean](SwiftStore.lean)) proves it from the call of
+     `TransitionState::new`, and `Starts.lists` says it with the hosts of the
+     image (`Lists`). `Lists.placed` and `Lists.scaled` give `Placed` and `Scaled`
+     in a later state. **Open:** that no call changes the two tables, and for
+     `Lists.scaled` that no call changes the window limits and the flow scale of a pair.
+   - *Tokens.* `Passed.swift_tokens` follows from `Tokens`. `Passed.drain_tokens` has
+     the premise `Drained`: the packet of each drain timer is in the image and is a
+     `SwiftDrainTimer` (`validate_receiver_drain`). **Open:** that no
+     call changes the packet that a receiver names (`fixed`).
+   - *Timer packets.* `Launch.swift_loaded`: each is loaded, and is one of RoCE or
+     Swift. `plain` says that the image has no HPCC token; `validate_hpcc_state`
+     refuses an image with HPCC and Swift.
+
+   No run with Swift is joined to `first_run` yet.
+
    **The stages of a collective.** [StartStages.lean](StartStages.lean) uses
    `Staging`, what the validator checks of a stage with a constant source:
    `validate.senders.compute_timer` accepted the timer of each compute stage,

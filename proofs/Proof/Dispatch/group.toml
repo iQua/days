@@ -87,6 +87,7 @@ imports = [
   "Proof.Dispatch.Setup",
   "Proof.Dispatch.StartArms",
   "Proof.Dispatch.StartStages",
+  "Proof.Dispatch.StartSwift",
   "Proof.Dispatch.Complete",
   "Proof.Dispatch.SwitchReadyWitness",
   "Proof.Dispatch.SwitchPauseWitness",
@@ -1150,4 +1151,10 @@ results = [
   "DispatchProof.Start.new_store",
   "DispatchProof.Start.placed_of",
   "DispatchProof.Start.scaled_of",
+  "DispatchProof.Start.Starts.lists",
+  "DispatchProof.HostArm.Lists.placed",
+  "DispatchProof.HostArm.Lists.scaled",
+  "DispatchProof.Start.Passed.swift_tokens",
+  "DispatchProof.Start.Passed.drain_tokens",
+  "DispatchProof.Start.Launch.swift_loaded",
 ]
