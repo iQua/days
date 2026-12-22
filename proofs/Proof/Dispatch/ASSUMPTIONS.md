@@ -537,9 +537,16 @@ handler bodies remains open.
      (`Wiring.covered`) for each packet whose hops the validator noted
      (`Noted`). For an initial packet `noted` gives this from the
      validator's walk of its route with its size. For a packet that the
-     run creates, each transport owes that the packet is at least as
-     large as the size that the validator used, and that it creates
-     packets only where the validator counted the traffic as live. The
+     run creates, [Sizes.lean](Sizes.lean) proves the size from the
+     function that builds it: constant, rate, DCQCN, TCP, RoCE, selective
+     and HPCC data, and their replies. Swift is not extracted yet. An arm
+     still owes three facts about the run: a RoCE or HPCC packet starts
+     at a packet boundary, a segment that TCP repeats is not empty, and a
+     packet is created only where the validator counted the traffic as
+     live. `Sizes` proves the last one for constant, rate and DCQCN
+     sources, which check their status, and `tcp_done` for new TCP
+     segments. For RoCE and HPCC it needs the invariant that the next
+     pacing time of a `Stopped` sender is after the stop time. The
      closures that note a hop, and the last loop of `validate_channels`,
      are stated as contracts (`Notebook.Notes`, `Used`).
    - `InRun`: the facts about the run that all arms take. `Stage.inRun`

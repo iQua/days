@@ -1,4 +1,4 @@
-import Proof.Dispatch.Holds
+import Proof.Dispatch.Sizes
 import Proof.Collective.Admission
 import Proof.Dispatch.Arrival
 
