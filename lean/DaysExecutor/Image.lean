@@ -290,8 +290,8 @@ structure SimulationImage (State : StateFamily) where
   /-- Initial per-origin allocation cursor derived from role state during image preparation. -/
   initialNextOriginSeq : NodeId → Nat
   payloadBytes : PayloadId → Nat
-  /-- Physical switch identifier of a switch LP (`physical_location` in
-  `executor/src/validate.rs`). -/
+  /-- Physical switch identifier of a switch LP (`location` in
+  `executor/src/validate/route.rs`). -/
   physicalSwitch : NodeId → Nat := id
   /-- Packet ingress link and priority at a monitor (`packet_ingress` and `packet_step` in
   `executor/src/scalar.rs`). -/
@@ -742,8 +742,8 @@ def HasRole (image : SimulationImage State) (id : NodeId) (kind : NodeKind) : Pr
 
 /--
 Host identity is the LP itself. Only switch ports can have distinct LP IDs at one physical
-location (`NodeId` in `executor/src/event.rs`, `physical_location` in
-`executor/src/validate.rs`).
+location (`NodeId` in `executor/src/event.rs`, `location` in
+`executor/src/validate/route.rs`).
 -/
 def SamePhysicalLocation (image : SimulationImage State) (a b : NodeId) : Prop :=
   a = b ∨ (HasRole image a .switch ∧ HasRole image b .switch ∧

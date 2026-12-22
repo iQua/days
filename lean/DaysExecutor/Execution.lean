@@ -42,8 +42,8 @@ def insertEvents (children pending : List Event) : List Event :=
 
 /--
 Canonical pending-event normalization used for initial images and comparison, corresponding to
-the scalar queue built by `initial_event_queue` in `executor/src/scalar.rs` and read out by
-`ScalarFutureEvents::into_sorted_vec` in `executor/src/fel.rs`.
+the order in which Scalar's queue of pending events is read out
+(`ScalarFutureEvents::into_sorted_vec` in `executor/src/fel.rs`).
 -/
 def canonicalizeEvents (events : List Event) : List Event :=
   insertEvents events []
