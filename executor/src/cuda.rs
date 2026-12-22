@@ -2975,18 +2975,6 @@ impl CudaPlan {
             let target = event.target.0 as usize;
             legacy_fel_caps[target] = legacy_fel_caps[target].saturating_add(1);
             initial_fel_counts[target] = initial_fel_counts[target].saturating_add(1);
-            // An imported ready cannot be cancelled. Retain its unmarked
-            // descriptor on the source through exactly the cuts it survives.
-            if event.kind == EventKind::TxReady && u128::from(event.key.time_ns) >= run_end {
-                if let Some(token) = crate::scalar::tcp_ready_token(image, event.payload) {
-                    if plan_owns(
-                        ownership,
-                        image.flows[token.flow.0 as usize].source.0 as usize,
-                    ) {
-                        orphan_packets.push(token);
-                    }
-                }
-            }
             earliest_event_ns = earliest_event_ns.min(event.key.time_ns);
         }
         let first_event_ns = (!image.initial_events.is_empty()).then_some(earliest_event_ns);
@@ -6299,15 +6287,12 @@ impl CudaBuffers {
         let mut resident = BTreeMap::new();
         let mut live_spray_choices = BTreeMap::new();
         let has_spray = spray_region.is_some();
-        let mut ready = crate::scalar::TcpReadyTokens::default();
         let mut ledger = BTreeMap::new();
-        for &packet in &self.orphan_packets {
-            if matches!(packet.kind, PacketKind::TcpData(_)) {
-                ready.push(packet);
-            } else {
-                resident.insert(packet.id, packet);
-            }
-        }
+        resident.extend(
+            self.orphan_packets
+                .iter()
+                .map(|&packet| (packet.id, packet)),
+        );
         for node in &image.nodes {
             let lp = node.id.0 as usize;
             if !owned(lp) {
@@ -6611,10 +6596,7 @@ impl CudaBuffers {
                         live_spray_choices.insert(packet.id, val);
                     }
                 }
-                if event.kind != EventKind::RetransmissionTimeout
-                    && (event.kind != EventKind::TxReady
-                        || !matches!(packet.kind, PacketKind::TcpData(_)))
-                {
+                if event.kind != EventKind::RetransmissionTimeout {
                     resident.insert(packet.id, packet);
                 }
                 pending_events.push(event);
@@ -6709,16 +6691,6 @@ impl CudaBuffers {
             }
         }
         pending_events.sort_unstable_by_key(|event| event.key);
-        ready.set_heads(|flow| {
-            let row = flow_rows.source(flow.0 as usize)?;
-            (ledger_plan.count(row) != 0).then(|| {
-                let base = ledger_plan.destination(row) * TCP_LEDGER_RECORD_WORDS;
-                (ledger_records[base + 2], ledger_records[base + 1])
-            })
-        });
-        for token in ready.finish(image, &resident, |slot| host_states.get(slot)) {
-            ledger.insert(token.id, token);
-        }
         for flow in 0..flow_count {
             let Some(local) = flow_rows.source(flow) else {
                 continue;
