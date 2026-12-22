@@ -54,6 +54,18 @@ def AnswerSent (S : Bool) (w y : Rust) (node : image.NodeDescriptor) (a : Raw) (
   | some (reply, ready) => ∃ echoed, scalar.host.TransitionState.send_reply S w node a reply echoed ready blank =
       ok (.Ok (), y, mid)
 
+/-- The answer is recorded after the arrival. -/
+theorem AnswerSent.logged {S : Bool} {x w y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank mid : Children}
+    {out : Option (image.PacketDescriptor × Bool)} {ends : Option scalar.ArrivalDisposition}
+    (whole : w.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf w.packets)
+    (sent : AnswerSent S w y node a blank mid out) (logged : Logged x w a ends []) :
+    Logged x y a ends (out.map (·.1)).toList := by
+  cases out with
+  | none => obtain ⟨rfl, _⟩ := sent; exact logged
+  | some q =>
+    obtain ⟨_, sent⟩ := sent
+    exact logged.then (qs := [q.1]) (HostReply.replied_wrote whole store sent)
+
 /-- What the code tells of the answer (`Made`). Without an answer the counter of the ids stays. -/
 def AnswerMade (x : Rust) (a : Raw) (packet : image.PacketDescriptor) (t t₀ : image.HostState) (echoes : Bool) :
     Option (image.PacketDescriptor × Bool) → Prop
@@ -154,7 +166,7 @@ theorem received {S : Bool}
       replies .host input a (withStarts first i c ms) none)
     (echo : echoes = true → fix.marks a = packet.ecn_marked ∧ (image.packetIdentity a.payload.val).kind = .data ∧
       (image.packetIdentity a.payload.val).flow = packet.flow.val := by simp)
-    (logged : recording (.host, .remoteArrival) = true → Logged x x1 a ends (out.map (·.1)).toList := by nofun) :
+    (logged : recording (.host, .remoteArrival) = true → Logged x w a ends [] := by nofun) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   have there := sync.valid.2.2.2.2.2.2.2.2.2
@@ -271,7 +283,8 @@ theorem received {S : Bool}
     renewed trivial (by rw [timers]; simp) (fun _ _ _ _ _ silent _ => data_effect other silent) minted sound echo' records
     (Eq.mpr (congrArg (fun plan => replies .host _ a (withStarts plan i' c ms) none) plan)
       (show replies .host _ a (withStarts (settles _ a (erase s') s'.tx_ready_pending out echoes hops (some i') ends) i' c ms) none from
-        does s' ms c (by rw [row']) arrived)) logged
+        does s' ms c (by rw [row']) arrived))
+    fun on => sent.logged (T.whole.trans whole) T.store (logged on)
 
 end
 

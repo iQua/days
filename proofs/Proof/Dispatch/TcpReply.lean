@@ -42,7 +42,7 @@ inductive Acknowledges (brings : Raw → image.PacketDescriptor → Prop) (input
             received_packets := count, sourced_packets := total, next_payload_seq := cursor }
           (input.privateState.wake || input.committedService.isEmpty)
           (some (acknowledgment flow.dctcp packet header.sent_time_ns r' id,
-            input.committedService.isEmpty && !input.privateState.wake)) flow.dctcp) none
+            input.committedService.isEmpty && !input.privateState.wake)) flow.dctcp (ends := some .Delivered)) none
 
 /-- **The step is the shipped handler's**, in the form that `answered` asks for. -/
 theorem tcp_acknowledges {SPRAY : Bool} {x w x1 y : Rust} {node : image.NodeDescriptor} {a : Raw}
@@ -59,7 +59,7 @@ theorem tcp_acknowledges {SPRAY : Bool} {x w x1 y : Rust} {node : image.NodeDesc
       (row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s)
     Acknowledges brings input a packet header i advance (settles input a (erase s') s'.tx_ready_pending
       (some (acknowledgment flow.dctcp packet header.sent_time_ns r' id, s.in_service.isNone && !s.tx_ready_pending))
-      flow.dctcp) none := by
+      flow.dctcp (ends := some .Delivered)) none := by
   intro input
   obtain ⟨nodes, many, minted⟩ := does.minted
   have step := Acknowledges.takes (brings := brings) (input := input) (a := a)
