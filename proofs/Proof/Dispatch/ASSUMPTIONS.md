@@ -458,6 +458,17 @@ handler bodies remains open.
    give the timer tokens of the queue pairs. `Launch.rooted` gives the link
    of each switch port from `Linking`.
 
+   **The stages of a collective.** [StartStages.lean](StartStages.lean) uses
+   `Staging`, what the validator checks of a stage with a constant source:
+   a compute stage has one, and the source of a stage without a transport keeps
+   the delay of the channel between its two hosts. The text of
+   `validate_compute_stage`, `validate_notify_timer` and
+   `FlowIndex::notify_lane` is not extracted. `validate.channel.notify_lanes`
+   is, and with it `Launch.ways` proves the way of each notice. `made`, an
+   argument, says that a notice made in the run belongs to a stage of a
+   collective. `Staging.staffed` has the premise `tcpless`: no stage has a TCP
+   sender. The validator accepts such stages, so this limits the runs.
+
    `Starts.tokens` has the premise `plain`: in a run without HPCC and Swift
    each timer token of the image is a RoCE one, because its sender owns it.
 
