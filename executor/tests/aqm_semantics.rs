@@ -96,7 +96,7 @@ fn aqm_image(policy: DropMarkPolicy, packet_sizes: &[u64]) -> SimulationImage {
                 swift_receivers: None,
                 pfc: None,
                 next_origin_seq: packet_sizes.len() as u64,
-                next_payload_seq: 0,
+                next_payload_seq: packet_sizes.len() as u64,
                 sourced_packets: 0,
                 departed_packets: 0,
                 received_packets: 0,

@@ -84,7 +84,8 @@ theorem timeout_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
 
 /-- The host holds no selective record for the flow. -/
 def plain (sel : Option roce_selective.HostSelectiveRoceState) (flow : event.FlowId) : Prop :=
-  ∀ state, sel = some state → scalar.selective.sender_position state.senders flow = ok none
+  ∀ state, sel = some state → scalar.flow_position
+    roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow state.senders flow = ok none
 
 /-- **The timeout of a pair of any of the four transports.** -/
 def anyQp : Qp := fun net flow pfc sel position g a out =>
@@ -134,7 +135,7 @@ theorem anyQp_unique {net : image.SimulationImage} {flow : event.FlowId}
 
 /-- All data of the pair that takes the flow's timeout is acknowledged. A pair with
     a selective record counts packets there. -/
-def Settled (sel : Option roce_selective.HostSelectiveRoceState) (flow : event.FlowId)
+def AllAcked (sel : Option roce_selective.HostSelectiveRoceState) (flow : event.FlowId)
     (g : image.FlowGeneratorState) : Prop :=
   match g.kind with
   | .Roce r => (plain sel flow → g.bytes_emitted.val ≤ r.snd_una.val) ∧
@@ -148,14 +149,14 @@ def Acked (x : Rust) : Prop :=
   ∀ {slot : Nat} {s : image.HostState} {i : stage_index.HostStageSlot} {flow : event.FlowId} {position : Usize}
     {g : image.FlowGeneratorState}, (states x.hosts)[slot]? = some s → (indices x.hosts)[slot]? = some i →
     stage_index.HostStageIndex.first_generator i.index flow = ok (some position, i.index) →
-    s.generators.val[position.val]? = some g → Idle g → Settled s.roce_selective flow g
+    s.generators.val[position.val]? = some g → Idle g → AllAcked s.roce_selective flow g
 
 /-- **A live timeout finds data in flight.** All four shipped tests ask for it. -/
 theorem anyQp_live {net : image.SimulationImage} {flow : event.FlowId} {pfc : Option image.HostPfcState}
     {sel : Option roce_selective.HostSelectiveRoceState} {position : Usize} {g : image.FlowGeneratorState}
-    {a : Raw} {new : Renewal} (step : anyQp net flow pfc sel position g a (some new)) : ¬Settled sel flow g := by
+    {a : Raw} {new : Renewal} (step : anyQp net flow pfc sel position g a (some new)) : ¬AllAcked sel flow g := by
   intro settled
-  unfold Settled at settled
+  unfold AllAcked at settled
   rcases step with ⟨p, r, kind, live, _⟩ | ⟨r, s, back, kind, found, live, _⟩ | ⟨q, kind, live, _⟩ |
     ⟨q, kind, ⟨live, _⟩, _⟩ <;> rw [kind] at settled <;> dsimp only at settled
   · have none := settled.1 p

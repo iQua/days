@@ -341,10 +341,22 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
   have entryO : ∀ p, p ∉ b.ids → p ≠ a.payload.val → packets shown p = packets x p := by
     intro p old ne
     rw [E.kept _ old]; simp [StoreSpec.Map.put, ne]
+  -- A source that is finished makes nothing, so it stays.
+  have rested : ∀ {start}, Resting start (senders x) → Resting start (senders shown) := by
+    intro start rest
+    have now : senders shown = (senders x).set slotU.val hN.generators.val := by
+      unfold senders; rw [own', List.map_set]
+    rw [now]
+    refine Resting.set rest (old := h.generators.val) (by unfold senders; rw [List.getElem?_map, stateAt]; rfl)
+      fun i g at' idle => ⟨g, ?_, rfl, idle⟩
+    have status : g.next_emission.status = .Finished := idle
+    have made := (E.sources sentBits).rests (i := i) (g := g) at' (by rw [status]; simp)
+    rw [← E.erased] at made
+    exact made
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner role ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) (fun _ => .inl kindA) ?arrives ?order ?grows E.distinct
     ?counted rfl (brought _ rfl) ?own ?again ?starts ?home (run.booked there) empty batch wires ?does ?wake rest ?waiting
-    timers still (KeepsPaths.of netY sprayY) ?fit ?queued ?records stays
+    timers still (KeepsPaths.of netY sprayY) rested ?fit ?queued ?records stays
   case apart =>
     refine ⟨fun p old => ?_, fun p f old at' gone => ?_⟩
     · by_cases eq : p = a.payload.val
