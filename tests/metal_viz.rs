@@ -1,7 +1,9 @@
 #![cfg(all(feature = "viz", feature = "metal", target_vendor = "apple"))]
 
 use days_executor::viz::{self, Record, Sample, VizObserver};
-use days_executor::{MetalConfig, run_metal, run_scalar};
+use days_executor::{
+    MetalConfig, MetalError, MetalExecutor, MetalRun, SimulationImage, run_metal, run_scalar,
+};
 
 #[test]
 fn pulse_matches_the_scalar_full_witnesses_on_both_exchange_paths() {
@@ -235,4 +237,103 @@ fn rail_and_abilene_windows_match_exact_bytes_and_scalar_summary() {
 )]
 fn sustained_metal_windows_match_exact_bytes_and_scalar_summary() {
     check_fixture_windows("configs/workloads/inkling-inference-ep32.toml");
+}
+
+/// Two-to-one selective RoCE through a queue of eight packets, so the run drops and repairs data.
+fn selective_image(name: &str, link: &str) -> SimulationImage {
+    let flow = |source: u32| {
+        format!(
+            r#"
+[[flow]]
+flow_type = "RoCE"
+priority = 0
+graph = [[{source}, 0]]
+[flow.traffic]
+initial_delay = 0.0
+size = 16500
+arr_dist = {{ type = "Uniform", low = 1, high = 1 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
+[flow.traffic.roce]
+congestion_control = "none"
+recovery = "selective"
+reorder_packets = 16
+retry_limit = 8
+retransmit_timeout_ns = 200000
+"#
+        )
+    };
+    let toml = format!(
+        r#"seed = 23
+edges = [[0, 1], [1, 2]]
+hosts = [0, 1, 2]
+duration = 0.02
+[switch]
+port_rate = 1000000000
+capacity = 8
+discipline = "FIFO"
+drop = "TailDrop"
+{link}{}{}"#,
+        flow(1),
+        flow(2)
+    );
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("metal_viz_{name}_{}.toml", std::process::id()));
+    std::fs::write(&path, toml).unwrap();
+    let image = days::scenario::compile_config(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    image
+}
+
+const CREDIT: &str = "[link]\nmode = \"Credit\"\npropagation_ns = 50\n\
+    [link.credit]\ninitial_credits = 4\nunit_bytes = 1000\ncoalesce_units = 2\n";
+
+fn check_selective(name: &str, link: &str) {
+    let image = selective_image(name, link);
+    let cut = None;
+    let expected = run_scalar(&image, cut).unwrap();
+    let config = MetalConfig::default();
+    let verdict = |result: &Result<MetalRun, MetalError>| match result {
+        Ok(run) if run.result == expected => "matches Scalar".to_string(),
+        Ok(_) => "differs from Scalar".to_string(),
+        Err(error) => format!("{error:?}"),
+    };
+    // `days --engine metal` supplies the ordinary executor and lets the run pick its library.
+    let executor = MetalExecutor::new().unwrap().run(&image, cut, config);
+    let mut verdicts = vec![
+        ("executor", verdict(&executor), true),
+        ("run_metal", verdict(&run_metal(&image, cut, config)), true),
+    ];
+    for path in ["exact", "windows"] {
+        let (tap, mut rx) = VizObserver::channel(vec![], 4);
+        let mut tap = tap.with_host_headroom(16 << 20);
+        if path == "windows" {
+            tap = tap.with_windows();
+        }
+        let run = viz::run_metal(&image, cut, config, Some(&mut tap));
+        if let Ok(run) = &run {
+            tap.confirm(&run.result);
+        }
+        drop(tap);
+        let mut confirmed = false;
+        while let Some(record) = rx.try_recv() {
+            confirmed |= matches!(record, Record::End { .. });
+        }
+        verdicts.push((path, verdict(&run), confirmed));
+    }
+    assert!(
+        verdicts
+            .iter()
+            .all(|(_, verdict, confirmed)| verdict == "matches Scalar" && *confirmed),
+        "{name} (path, verdict, confirmed): {verdicts:#?}"
+    );
+}
+
+#[test]
+fn selective_runs_match_scalar_on_every_metal_path() {
+    check_selective("selective", "");
+}
+
+#[test]
+fn selective_credit_runs_match_scalar_on_every_metal_path() {
+    check_selective("selective_credit", CREDIT);
 }

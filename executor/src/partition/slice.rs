@@ -141,6 +141,7 @@ pub fn concatenate(
         arrivals: arrivals.into_iter().map(|(_, arrival)| arrival).collect(),
         diagnostics,
         pending_events,
+        spray: None,
     })
 }
 

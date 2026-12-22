@@ -100,9 +100,9 @@ const DEFAULT_ROUNDS_PER_COMMAND_BUFFER: usize = MAX_ENCODED_PAIRS_PER_COMMAND_B
 const MAX_COMMAND_BUFFERS: usize = 64;
 
 static METAL_DEVICE_EXECUTION: Mutex<()> = Mutex::new(());
-// Index by `credit | (selective << 1)`. Ordinary runs never compile credit or selective libraries.
-type PipelineCache = [Mutex<Option<Arc<DirectMetal>>>; 4];
-static METAL_DIRECT: PipelineCache = [const { Mutex::new(None) }; 4];
+// Index by `credit | (selective << 1) | (spray << 2)`. Ordinary runs never compile optional libraries.
+type PipelineCache = [Mutex<Option<Arc<DirectMetal>>>; 8];
+static METAL_DIRECT: PipelineCache = [const { Mutex::new(None) }; 8];
 
 #[cfg(feature = "metal-test-hooks")]
 std::thread_local! {
@@ -476,7 +476,8 @@ struct PipelineLimits {
 }
 const NONE: u64 = u64::MAX;
 const PACKET_ECN_FLAG: u64 = 1_u64 << 63;
-const PACKET_KIND_MASK: u64 = !PACKET_ECN_FLAG;
+const PACKET_KIND_MASK: u64 =
+    !(PACKET_ECN_FLAG | crate::device_spray::PK_SPRAY_VALID | crate::device_spray::PK_SPRAY_MASK);
 /// Params word holding the absolute word offset of the per-flow receiver state in `tcp_state`.
 const PARAM_RECEIVER_OFFSET: usize = 28;
 /// Params word holding the absolute word offset of the per-flow ledger metadata in `tcp_state`.
@@ -488,6 +489,7 @@ const PARAM_ROCE_OFFSET: usize = 33;
 /// Offset of the stage region in `tcp_state`, or `NONE` without stages.
 /// The test-hook high-water words follow it.
 const PARAM_STAGE_OFFSET: usize = 34;
+const PARAM_SPRAY_OFFSET: usize = 40;
 const PARAM_ROUND_THREADS: usize = 30;
 
 const CONTROL_ERROR: usize = 0;
@@ -968,7 +970,8 @@ pub fn run_metal_with_observations<'image>(
     let img = run_image.image();
     let credit = crate::device_pfc::image_has_credit(img);
     let selective = img.has_selective_roce();
-    MetalExecutor::cached(credit, selective)?.run_with_observations(
+    let spray = img.has_spray();
+    MetalExecutor::cached(credit, selective, spray)?.run_with_observations(
         run_image,
         exclusive_horizon_ns,
         config,
@@ -998,11 +1001,12 @@ impl MetalExecutor {
     /// Only the first successful call pays for initialization.
     /// Cache hits report zero initialization times.
     pub fn new() -> Result<Self, MetalError> {
-        Self::cached(false, false)
+        Self::cached(false, false, false)
     }
 
-    fn cached(credit: bool, selective: bool) -> Result<Self, MetalError> {
-        let slot = usize::from(credit) | (usize::from(selective) << 1);
+    fn cached(credit: bool, selective: bool, spray: bool) -> Result<Self, MetalError> {
+        let selective = selective || spray;
+        let slot = usize::from(credit) | (usize::from(selective) << 1) | (usize::from(spray) << 2);
         let mut cached = METAL_DIRECT[slot]
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1019,6 +1023,7 @@ impl MetalExecutor {
         let direct = Arc::new(DirectMetal::new(
             credit,
             selective,
+            spray,
             #[cfg(feature = "viz")]
             false,
         )?);
@@ -1333,8 +1338,9 @@ impl MetalExecutor {
                     let tag = plan.params[PARAM_PFC_OFFSET];
                     let credit = crate::device_credit::credit_region_offset(tag).is_some();
                     let selective = image.has_selective_roce();
-                    let active = if credit || selective {
-                        Self::cached(credit, selective)?.direct
+                    let spray = image.has_spray();
+                    let active = if credit || selective || spray {
+                        Self::cached(credit, selective, spray)?.direct
                     } else {
                         Arc::clone(&self.direct)
                     };
@@ -1725,6 +1731,7 @@ impl MetalPlan {
             pfc_offset: self.params[PARAM_PFC_OFFSET],
             roce_offset: self.params[PARAM_ROCE_OFFSET],
             stage_offset: self.params[PARAM_STAGE_OFFSET],
+            spray_offset: self.params.get(PARAM_SPRAY_OFFSET).copied().unwrap_or(NONE),
             receiver_offset: self.params[PARAM_RECEIVER_OFFSET],
             // `P_NODE_COUNT` and `P_FLOW_COUNT`.
             node_count: self.params[0] as usize,
@@ -1817,6 +1824,8 @@ struct TcpStateLayout {
     roce_offset: Option<usize>,
     /// Stage region before the RoCE region, or `None` without stages.
     stage_offset: Option<usize>,
+    /// Per-packet spraying region at the tail of `tcp_state`, or `None` on static images.
+    spray_offset: Option<usize>,
 }
 
 struct PreparedTcpState {
@@ -2335,7 +2344,11 @@ impl MetalPlan {
         // Admit the entire upload before allocating any capacity-sized plane.
         let dimensions = crate::device_sizing::PlanDimensions {
             control: CONTROL_STORAGE_WORDS,
-            params: PARAM_STAGE_OFFSET + 1,
+            params: if image.has_spray() {
+                PARAM_SPRAY_OFFSET + 1
+            } else {
+                PARAM_STAGE_OFFSET + 1
+            },
             generator_rows: image.flows.len().max(1),
             routes: route_bound,
             fel_slots: streams.memory_layout.fallback_heap_event_slots,
@@ -2393,17 +2406,15 @@ impl MetalPlan {
                     node_state[base + 9] = state.received_packets;
                     for payload in &state.queue {
                         let packet = packet_for(&initial_by_payload, *payload)?;
-                        queue_push_host(
-                            slot,
-                            packet_record(packet),
-                            false,
-                            &mut queue_meta,
-                            &mut queue_records,
-                        )?;
+                        let mut record = packet_record(packet);
+                        record[10] |= crate::device_spray::encode_spray_bits(image, packet.id);
+                        queue_push_host(slot, record, false, &mut queue_meta, &mut queue_records)?;
                     }
                     if let Some(payload) = state.in_service {
                         let packet = packet_for(&initial_by_payload, payload)?;
-                        write_record(&mut in_service, slot, packet_record(packet));
+                        let mut record = packet_record(packet);
+                        record[10] |= crate::device_spray::encode_spray_bits(image, packet.id);
+                        write_record(&mut in_service, slot, record);
                     }
                     for generator in &state.generators {
                         let index = generator.flow.0 as usize;
@@ -2484,9 +2495,11 @@ impl MetalPlan {
                     if let Some(queue) = queue {
                         for payload in &queue.queue {
                             let packet = packet_for(&initial_by_payload, *payload)?;
+                            let mut record = packet_record(packet);
+                            record[10] |= crate::device_spray::encode_spray_bits(image, packet.id);
                             queue_push_host(
                                 slot,
-                                packet_record(packet),
+                                record,
                                 true,
                                 &mut queue_meta,
                                 &mut queue_records,
@@ -2494,7 +2507,9 @@ impl MetalPlan {
                         }
                         if let Some(payload) = queue.in_service {
                             let packet = packet_for(&initial_by_payload, payload)?;
-                            write_record(&mut in_service, slot, packet_record(packet));
+                            let mut record = packet_record(packet);
+                            record[10] |= crate::device_spray::encode_spray_bits(image, packet.id);
+                            write_record(&mut in_service, slot, record);
                         }
                     }
                 }
@@ -2537,6 +2552,9 @@ impl MetalPlan {
                 Some(packet_for(&initial_by_payload, event.payload)?)
             };
             let mut record = event_record(*event, packet);
+            if let Some(packet) = packet {
+                record[10] |= crate::device_spray::encode_spray_bits(image, packet.id);
+            }
             if event.kind == EventKind::RetransmissionTimeout && queue_pair_token.is_none() {
                 let node = &image.nodes[event.target.0 as usize];
                 let timer_flow = image.host_states[node.state_slot as usize]
@@ -2630,7 +2648,7 @@ impl MetalPlan {
         let mut control = vec![0_u64; CONTROL_STORAGE_WORDS];
         control[CONTROL_RUN_END_LO] = run_end as u64;
         control[CONTROL_RUN_END_HI] = (run_end >> 64) as u64;
-        let params = vec![
+        let mut params = vec![
             node_count as u64,
             image.flows.len() as u64,
             image.links.len() as u64,
@@ -2673,6 +2691,10 @@ impl MetalPlan {
                 .stage_offset
                 .map_or(NONE, |offset| offset as u64),
         ];
+        if let Some(spray_offset) = tcp_state.layout.spray_offset {
+            params.resize(PARAM_SPRAY_OFFSET + 1, 0);
+            params[PARAM_SPRAY_OFFSET] = spray_offset as u64;
+        }
 
         if node_count.div_ceil(config.round_threads_per_threadgroup) > u32::MAX as usize {
             return Err(MetalError::Validation(
@@ -2891,6 +2913,67 @@ fn add_flow_route_capacities(
         return;
     }
     let flow = &image.flows[flow_index];
+    if image.spray.is_some() && packet_kind.is_data() {
+        let spray = image.spray.as_deref().unwrap();
+        let sf = &spray.flows[flow_index];
+        let mut hops = Vec::new();
+        if sf.routed {
+            crate::spray::collect_pair_forward_hops(
+                &spray.fabric,
+                sf.src_slot as usize,
+                sf.dst_slot as usize,
+                &mut hops,
+            );
+        }
+        for &(link_id, next_link) in &hops {
+            let target = next_link.map_or(flow.target, |next| image.links[next.0 as usize].source);
+            let target_slot = target.0 as usize;
+            let burst = flow_link_fel_bound(
+                image,
+                capacity_context,
+                flow_index,
+                packet_count,
+                packet_kind,
+                link_id,
+                capacities.lookahead,
+            );
+            crate::stage_sizing::charge(
+                capacities.fel,
+                capacities.fel_charges,
+                capacities.group,
+                target_slot,
+                crate::stage_sizing::charge_class(packet_kind),
+                burst,
+            );
+            if image.nodes[target_slot].kind == NodeKind::Switch {
+                capacities.aggregate_queue_packets[target_slot] =
+                    capacities.aggregate_queue_packets[target_slot].saturating_add(packet_count);
+                capacities.minimum_queue_packet_bytes[target_slot] = capacities
+                    .minimum_queue_packet_bytes[target_slot]
+                    .min(capacity_context.minimum_packet_size(image, flow_index, packet_kind));
+                let queue = image.switch_states[image.nodes[target_slot].state_slot as usize]
+                    .queues
+                    .first();
+                let contribution = if queue.is_some_and(|queue| {
+                    matches!(queue.drop_mark, crate::DropMarkPolicy::EcnRamp(_))
+                }) {
+                    capacity_context.horizon_queue_packet_bound(
+                        image,
+                        flow_index,
+                        packet_count,
+                        packet_kind,
+                        image.links[link_id.0 as usize],
+                        capacities.lookahead,
+                    )
+                } else {
+                    packet_count
+                };
+                capacities.queue[target_slot] =
+                    capacities.queue[target_slot].saturating_add(contribution);
+            }
+        }
+        return;
+    }
     let (route, terminal) = match packet_kind {
         PacketKind::Data | PacketKind::TcpData(_) => (flow.route.as_slice(), flow.target),
         PacketKind::Feedback | PacketKind::TcpAck(_) => {
@@ -3092,6 +3175,63 @@ fn derived_remote_capacities(
         // For pairs without a retransmission timer, the window estimate can reduce the
         // per-link charge for both data and feedback.
         let window = concurrency.and_then(|concurrency| concurrency.window_packets(index));
+        if let Some(spray) = image.spray.as_deref() {
+            let sf = &spray.flows[index];
+            if sf.routed && data_count != 0 {
+                let mut hops = Vec::new();
+                let mut seen = std::collections::BTreeSet::new();
+                crate::spray::collect_pair_forward_hops(
+                    &spray.fabric,
+                    sf.src_slot as usize,
+                    sf.dst_slot as usize,
+                    &mut hops,
+                );
+                for &(link_id, _) in &hops {
+                    if !seen.insert(link_id) {
+                        continue;
+                    }
+                    let producer = image.links[link_id.0 as usize].source.0 as usize;
+                    let bound = flow_link_round_bound(
+                        image,
+                        capacity_context,
+                        index,
+                        data_count,
+                        PacketKind::Data,
+                        link_id,
+                        lookahead,
+                    );
+                    crate::stage_sizing::charge(
+                        &mut capacities,
+                        &mut charges,
+                        group,
+                        producer,
+                        crate::stage_sizing::charge_class(PacketKind::Data),
+                        window.map_or(bound, |window| bound.min(window)),
+                    );
+                }
+            }
+            for link_id in &flow.reverse_route {
+                let producer = image.links[link_id.0 as usize].source.0 as usize;
+                let bound = flow_link_round_bound(
+                    image,
+                    capacity_context,
+                    index,
+                    feedback_count,
+                    PacketKind::Feedback,
+                    *link_id,
+                    lookahead,
+                );
+                crate::stage_sizing::charge(
+                    &mut capacities,
+                    &mut charges,
+                    group,
+                    producer,
+                    crate::stage_sizing::charge_class(PacketKind::Feedback),
+                    window.map_or(bound, |window| bound.min(window)),
+                );
+            }
+            continue;
+        }
         for (route, packet_count, packet_kind) in [
             (flow.route.as_slice(), data_count, PacketKind::Data),
             (
@@ -3391,9 +3531,69 @@ fn derived_channel_stream_capacities(
     let channels = crate::device_sizing::packet_channel_indices(image);
     let mut packet_counts = vec![0_usize; image.channels.len()];
     let mut minimum_serialization = vec![None::<u64>; image.channels.len()];
+    let mut spray_hops = Vec::new();
     for (flow_index, flow) in image.flows.iter().enumerate() {
         let feedback_count = feedback_counts[flow_index];
         let data_count = counts[flow_index].saturating_sub(feedback_count);
+        if let Some(spray) = image.spray.as_deref() {
+            if data_count != 0 && spray.flows[flow_index].routed {
+                let sf = &spray.flows[flow_index];
+                spray_hops.clear();
+                crate::spray::collect_pair_forward_hops(
+                    &spray.fabric,
+                    sf.src_slot as usize,
+                    sf.dst_slot as usize,
+                    &mut spray_hops,
+                );
+                for &(link_id, next_link) in &spray_hops {
+                    let target =
+                        next_link.map_or(flow.target, |next| image.links[next.0 as usize].source);
+                    let channel = channels.get(&(link_id, target)).copied().ok_or_else(|| {
+                        MetalError::Validation(format!(
+                            "no stream classification for link {link_id:?} to node {target:?}"
+                        ))
+                    })?;
+                    packet_counts[channel] = packet_counts[channel].saturating_add(data_count);
+                    let serialization = flow_link_serialization_ns(
+                        image,
+                        capacity_context,
+                        flow_index,
+                        PacketKind::Data,
+                        image.links[link_id.0 as usize],
+                    );
+                    minimum_serialization[channel] = Some(
+                        minimum_serialization[channel]
+                            .map_or(serialization, |current| current.min(serialization)),
+                    );
+                }
+            }
+            if feedback_count != 0 {
+                for (step, link_id) in flow.reverse_route.iter().enumerate() {
+                    let target = flow
+                        .reverse_route
+                        .get(step + 1)
+                        .map_or(flow.source, |next| image.links[next.0 as usize].source);
+                    let channel = channels.get(&(*link_id, target)).copied().ok_or_else(|| {
+                        MetalError::Validation(format!(
+                            "no stream classification for link {link_id:?} to node {target:?}"
+                        ))
+                    })?;
+                    packet_counts[channel] = packet_counts[channel].saturating_add(feedback_count);
+                    let serialization = flow_link_serialization_ns(
+                        image,
+                        capacity_context,
+                        flow_index,
+                        PacketKind::Feedback,
+                        image.links[link_id.0 as usize],
+                    );
+                    minimum_serialization[channel] = Some(
+                        minimum_serialization[channel]
+                            .map_or(serialization, |current| current.min(serialization)),
+                    );
+                }
+            }
+            continue;
+        }
         for (route, terminal, packet_count, packet_kind) in [
             (
                 flow.route.as_slice(),
@@ -3760,6 +3960,7 @@ fn prepare_tcp_state(
         .map_err(|error| MetalError::Validation(error.into()))?;
     let roce_offset =
         crate::device_mechanism::append_roce_region(image, receiver_offset, &mut words);
+    let spray_offset = crate::device_spray::append_spray_region(image, &mut words);
     Ok(PreparedTcpState {
         words,
         layout: TcpStateLayout {
@@ -3767,6 +3968,7 @@ fn prepare_tcp_state(
             ledger_meta_offset,
             roce_offset,
             stage_offset,
+            spray_offset,
         },
     })
 }
@@ -4200,11 +4402,12 @@ impl MetalBuffers {
             plan.remote_meta.extend(initial_remote_high_water);
             let queue_high_water_offset = plan.queue_meta.len();
             plan.queue_meta.extend(initial_queue_high_water);
-            plan.params.extend([
-                stream_high_water_offset as u64,
-                remote_high_water_offset as u64,
-                queue_high_water_offset as u64,
-            ]);
+            if plan.params.len() < 40 {
+                plan.params.resize(40, 0);
+            }
+            plan.params[35] = stream_high_water_offset as u64;
+            plan.params[36] = remote_high_water_offset as u64;
+            plan.params[37] = queue_high_water_offset as u64;
             // Append a zeroed RESUME counter row per LP. Parameter word 38 holds the offset.
             let resume_scan_offset = plan.scheduler_state.len();
             plan.scheduler_state.resize(
@@ -4213,12 +4416,7 @@ impl MetalBuffers {
                         .saturating_mul(crate::device_pfc::RESUME_SCAN_COUNT_WORDS),
                 0,
             );
-            assert_eq!(
-                plan.params.len(),
-                38,
-                "the RESUME-scan counters take params word 38"
-            );
-            plan.params.push(resume_scan_offset as u64);
+            plan.params[38] = resume_scan_offset as u64;
             // Parameter word 39 locates the merge audit and its flow-source table.
             let merge_audit_offset = plan.stream_state.len();
             let region = crate::merge_audit::hook_region(
@@ -4229,12 +4427,7 @@ impl MetalBuffers {
                 plan.stream_layout.channel_count,
             );
             plan.stream_state.extend(region);
-            assert_eq!(
-                plan.params.len(),
-                39,
-                "the merge-audit region takes params word 39"
-            );
-            plan.params.push(merge_audit_offset as u64);
+            plan.params[39] = merge_audit_offset as u64;
             DominantArenaDiagnosticLayout {
                 stream_high_water_offset,
                 stream_count: plan.stream_layout.stream_count,
@@ -4531,6 +4724,18 @@ impl MetalBuffers {
         } else {
             None
         };
+        let spray_region =
+            if params.len() > PARAM_SPRAY_OFFSET && params[PARAM_SPRAY_OFFSET] != NONE {
+                let base = params[PARAM_SPRAY_OFFSET] as usize;
+                let words = crate::device_spray::spray_region_words(image).ok_or_else(|| {
+                    MetalError::Validation("spray region size overflows usize".into())
+                })?;
+                let range = metadata_region(tcp_state.words, base, words, "spray region")
+                    .map_err(compaction_error)?;
+                Some((base, tcp_state.read_range(range.start, range.len())))
+            } else {
+                None
+            };
 
         let fel_plan = arena_compaction_plan(
             "FEL record",
@@ -4710,6 +4915,8 @@ impl MetalBuffers {
             )?;
         }
         let mut resident = BTreeMap::new();
+        let mut live_spray_choices = BTreeMap::new();
+        let has_spray = spray_region.is_some();
         let mut ready = crate::scalar::TcpReadyTokens::default();
         for &packet in &self.orphan_packets {
             if matches!(packet.kind, PacketKind::TcpData(_)) {
@@ -4722,6 +4929,15 @@ impl MetalBuffers {
             let lp = node.id.0 as usize;
             let base = lp * NODE_WORDS;
             let queue = read_queue(&queue_plan, lp, &queue_records);
+            if has_spray {
+                let qbase = queue_plan.destination(lp);
+                for index in 0..queue_plan.count(lp) {
+                    let rec = read_record(&queue_records, qbase + index);
+                    if let Some(val) = crate::device_spray::decode_spray_bits(rec[10]) {
+                        live_spray_choices.insert(PayloadId(rec[7]), val);
+                    }
+                }
+            }
             #[cfg(debug_assertions)]
             if node.kind == NodeKind::Switch {
                 let derived_bytes = queue
@@ -4737,7 +4953,15 @@ impl MetalBuffers {
             for packet in &queue {
                 resident.insert(packet.id, *packet);
             }
-            let service = (node_state[base + 4] != 0).then(|| read_packet(&in_service, lp));
+            let service = (node_state[base + 4] != 0).then(|| {
+                if has_spray {
+                    let rec = read_record(&in_service, lp);
+                    if let Some(val) = crate::device_spray::decode_spray_bits(rec[10]) {
+                        live_spray_choices.insert(PayloadId(rec[7]), val);
+                    }
+                }
+                read_packet(&in_service, lp)
+            });
             if let Some(packet) = service {
                 resident.insert(packet.id, packet);
             }
@@ -4952,6 +5176,11 @@ impl MetalBuffers {
                 let record = read_record(&fel_records, base + index);
                 let (event, packet) = decode_event(record)?;
                 if let Some(packet) = packet {
+                    if has_spray && event.kind == EventKind::RemoteArrival {
+                        if let Some(val) = crate::device_spray::decode_spray_bits(record[10]) {
+                            live_spray_choices.insert(packet.id, val);
+                        }
+                    }
                     if event.kind != EventKind::TxReady
                         || !matches!(packet.kind, PacketKind::TcpData(_))
                     {
@@ -4979,6 +5208,11 @@ impl MetalBuffers {
                 );
                 let (event, packet) = decode_event(&record)?;
                 if let Some(packet) = packet {
+                    if has_spray && event.kind == EventKind::RemoteArrival {
+                        if let Some(val) = crate::device_spray::decode_spray_bits(record[10]) {
+                            live_spray_choices.insert(packet.id, val);
+                        }
+                    }
                     resident.insert(packet.id, packet);
                 }
                 pending_events.push(event);
@@ -5035,6 +5269,11 @@ impl MetalBuffers {
                 );
                 let (event, packet) = decode_event(&record)?;
                 if let Some(packet) = packet {
+                    if has_spray && event.kind == EventKind::RemoteArrival {
+                        if let Some(val) = crate::device_spray::decode_spray_bits(record[10]) {
+                            live_spray_choices.insert(packet.id, val);
+                        }
+                    }
                     resident.insert(packet.id, packet);
                 }
                 pending_events.push(event);
@@ -5077,6 +5316,7 @@ impl MetalBuffers {
         let mut observed_packets = BTreeMap::new();
         let mut departures = Vec::new();
         let mut arrivals = Vec::new();
+        let mut spray_choices = Vec::new();
         if observation_mode == ObservationMode::Full {
             // The gather already produced what `compact_lp_log` used to produce on the host: the
             // per-LP live prefixes, concatenated in LP order.
@@ -5100,6 +5340,9 @@ impl MetalBuffers {
                     ecn_marked: words[8] & PACKET_ECN_FLAG != 0,
                     kind: decode_packet_kind(words[8], &words[9..12])?,
                 };
+                if has_spray {
+                    spray_choices.extend(crate::device_spray::observed_choice(&packet, words[8]));
+                }
                 observed_packets
                     .entry(packet.id)
                     .and_modify(|existing| existing.ecn_marked |= packet.ecn_marked)
@@ -5121,6 +5364,9 @@ impl MetalBuffers {
                     ecn_marked: words[9] & PACKET_ECN_FLAG != 0,
                     kind: decode_packet_kind(words[9], &words[10..13])?,
                 };
+                if has_spray {
+                    spray_choices.extend(crate::device_spray::observed_choice(&packet, words[9]));
+                }
                 observed_packets
                     .entry(packet.id)
                     .and_modify(|existing| existing.ecn_marked |= packet.ecn_marked)
@@ -5146,6 +5392,15 @@ impl MetalBuffers {
                 .collect();
         }
 
+        let spray = spray_region.and_then(|(base, region)| {
+            crate::device_spray::decode_spray_region(
+                image,
+                base,
+                &region,
+                live_spray_choices,
+                crate::spray::observed_choices(spray_choices, |_| true),
+            )
+        });
         Ok(MetalRun {
             result: RunResult {
                 host_states,
@@ -5157,6 +5412,7 @@ impl MetalBuffers {
                 arrivals,
                 diagnostics: None,
                 pending_events,
+                spray,
             },
             capacity_retry_trace: Vec::new(),
             capacity_warm_start: CapacityWarmStart {
@@ -5615,6 +5871,7 @@ impl DirectMetal {
     fn new(
         credit: bool,
         selective: bool,
+        spray: bool,
         #[cfg(feature = "viz")] observed: bool,
     ) -> Result<Self, MetalError> {
         let initialization_started = Instant::now();
@@ -5628,14 +5885,22 @@ impl DirectMetal {
             .ok_or_else(|| MetalError::Unavailable("command queue creation failed".into()))?;
         let pipeline_started = Instant::now();
         #[cfg(feature = "viz")]
-        let library = viz::compile(&device, observed, credit, selective)?;
+        let library = viz::compile(&device, observed, credit, selective, spray)?;
         #[cfg(not(feature = "viz"))]
-        let library = compile_library(&device, false, credit, selective)?;
+        let library = compile_library(&device, false, credit, selective, spray)?;
         // Compile in parallel and collect results in MetalKernel::ALL order.
+        // Spray libraries always dispatch `RoundMechanisms` (`refuse_plain_round_kernel` rejects
+        // `Round`), so skip compiling the unused `Round` specialization when `spray` is set.
         let pipelines = std::thread::scope(|scope| {
             let compiling = MetalKernel::ALL.map(|kernel| {
                 let (device, library) = (&device, &library);
-                scope.spawn(move || create_pipeline(device, library, kernel))
+                scope.spawn(move || {
+                    if spray && kernel == MetalKernel::Round {
+                        Ok(None)
+                    } else {
+                        create_pipeline(device, library, kernel).map(Some)
+                    }
+                })
             });
             compiling.map(|thread| {
                 thread
@@ -5645,6 +5910,14 @@ impl DirectMetal {
         })
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
+        let mechanisms_fallback = pipelines[MetalKernel::RoundMechanisms as usize]
+            .as_ref()
+            .expect("RoundMechanisms pipeline is always compiled")
+            .clone();
+        let pipelines: Vec<MetalPipeline> = pipelines
+            .into_iter()
+            .map(|p| p.unwrap_or_else(|| mechanisms_fallback.clone()))
+            .collect();
         let Ok(pipelines) = <[MetalPipeline; MetalKernel::ALL.len()]>::try_from(pipelines) else {
             unreachable!("one pipeline is created per kernel");
         };
@@ -5795,7 +6068,7 @@ impl DirectMetal {
             let active = match high_water_pipeline {
                 Some(pipeline) => pipeline,
                 None => {
-                    let library = compile_library(&self.device, true, false, false)?;
+                    let library = compile_library(&self.device, true, false, false, false)?;
                     high_water_pipeline.insert(create_pipeline(
                         &self.device,
                         &library,
@@ -6091,6 +6364,7 @@ fn compile_library(
     channel_high_water: bool,
     credit: bool,
     selective: bool,
+    spray: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, MetalError> {
     #[cfg(feature = "metal-test-hooks")]
     let instrumented_source = format!(
@@ -6111,6 +6385,9 @@ fn compile_library(
     }
     if selective {
         prefix.push_str("#define DAYS_SELECTIVE 1\n");
+    }
+    if spray {
+        prefix.push_str("#define DAYS_SPRAY 1\n");
     }
     let active_source;
     let source = if prefix.is_empty() {

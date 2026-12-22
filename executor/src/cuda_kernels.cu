@@ -12,11 +12,12 @@
 // Module 3 substitutes credit returns for PFC. Validation excludes mixed images.
 // Strip credit code before nvcc sees it. Even dead branches in dispatch_event
 // can change the generated plain and mechanisms kernels.
-#if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 5
-#error "DAYS_ROUND_MODULE must be 0 (plain), 1 (mechanisms), 2 (partitioned), 3 (credit), 4 (selective) or 5 (selective credit)"
+#if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 7
+#error "DAYS_ROUND_MODULE must be 0..=7"
 #endif
-#define DAYS_CREDIT (DAYS_ROUND_MODULE == 3 || DAYS_ROUND_MODULE == 5)
-#define DAYS_SELECTIVE (DAYS_ROUND_MODULE == 4 || DAYS_ROUND_MODULE == 5)
+#define DAYS_CREDIT (DAYS_ROUND_MODULE == 3 || DAYS_ROUND_MODULE == 5 || DAYS_ROUND_MODULE == 7)
+#define DAYS_SELECTIVE (DAYS_ROUND_MODULE == 4 || DAYS_ROUND_MODULE == 5 || DAYS_ROUND_MODULE == 6 || DAYS_ROUND_MODULE == 7)
+#define DAYS_SPRAY (DAYS_ROUND_MODULE == 6 || DAYS_ROUND_MODULE == 7)
 
 using uint = uint32_t;
 using ulong = uint64_t;
@@ -318,7 +319,53 @@ constexpr uint PK_META_0 = 11;
 constexpr uint PK_META_1 = 12;
 constexpr uint PK_META_2 = 13;
 constexpr ulong PK_ECN_FLAG = 1ul << 63;
+#if DAYS_SPRAY
+constexpr ulong PK_KIND_MASK = 0xFFull;
+constexpr ulong PK_SPRAY_VALID = 1ull << 15;
+constexpr uint PK_SPRAY_SHIFT = 16;
+constexpr ulong PK_SPRAY_MASK = 0xFFFFFFFFull << PK_SPRAY_SHIFT;
+constexpr uint P_SPRAY_OFFSET = 36;
+constexpr uint SP_SEED = 0;
+constexpr uint SP_MODE = 1;
+constexpr uint SP_ENTROPY_COUNT = 2;
+constexpr uint SP_SATURATED_PCT = 3;
+constexpr uint SP_HOLD_NS = 4;
+constexpr uint SP_FABRIC_KIND = 5;
+constexpr uint SP_PARAM_A = 6;
+constexpr uint SP_PARAM_B = 7;
+constexpr uint SP_HOST_COUNT = 8;
+constexpr uint SP_HOST_SWITCH_OFF = 9;
+constexpr uint SP_HOST_UPLINK_OFF = 10;
+constexpr uint SP_HOST_DOWNLINK_OFF = 11;
+constexpr uint SP_LINK_A_OFF = 12;
+constexpr uint SP_LINK_B_OFF = 13;
+constexpr uint SP_LINK_C_OFF = 14;
+constexpr uint SP_LINK_D_OFF = 15;
+constexpr uint SP_FLOW_TABLE_OFF = 16;
+constexpr uint SPRAY_FLOW_WORDS = 8;
+constexpr uint SF_KEY = 0;
+constexpr uint SF_ORDINAL = 1;
+constexpr uint SF_SRC_SLOT = 2;
+constexpr uint SF_DST_SLOT = 3;
+constexpr uint SF_ROUTED = 4;
+constexpr uint SF_FB_OFF = 5;
+constexpr uint SF_CACHE_EPOCH = 6;
+constexpr uint SF_CACHE_PACKED = 7;
+constexpr uint SFB_CURSOR = 0;
+constexpr uint SFB_HEAD = 1;
+constexpr uint SFB_TAIL = 2;
+constexpr uint SFB_COUNT = 3;
+constexpr uint SFB_HEADER_WORDS = 4;
+constexpr uint SPRAY_NONE_EV = 0xFFFFFFFFu;
+constexpr ulong SPRAY_TAG_RANDOM = 0x53505241595f524eull;
+constexpr ulong SPRAY_TAG_OFFSET = 0x53505241595f4f46ull;
+constexpr ulong SPRAY_TAG_STRIDE = 0x53505241595f5354ull;
+constexpr ulong SPRAY_TAG_HOP = 0x53505241595f4850ull;
+constexpr ulong SPRAY_NOT_SPRAYED = NONE - 1ull;
+constexpr ulong SPRAY_INVALID = NONE - 2ull;
+#else
 constexpr ulong PK_KIND_MASK = ~PK_ECN_FLAG;
+#endif
 
 constexpr ulong HOST = 0;
 constexpr ulong SWITCH = 1;
@@ -3305,6 +3352,449 @@ __device__ __forceinline__ bool packet_remote_target(
     return false;
 }
 
+#if DAYS_SPRAY
+__device__ __forceinline__ bool pk_has_spray(ulong kind_word) {
+    return (kind_word & PK_SPRAY_VALID) != 0ull;
+}
+
+__device__ __forceinline__ uint pk_spray_val(ulong kind_word) {
+    return (uint)((kind_word >> PK_SPRAY_SHIFT) & 0xFFFFFFFFull);
+}
+
+__device__ __forceinline__ ulong pk_with_spray(ulong kind_word, uint value) {
+    return (kind_word & ~(PK_SPRAY_VALID | PK_SPRAY_MASK))
+        | PK_SPRAY_VALID
+        | ((ulong)value << PK_SPRAY_SHIFT);
+}
+
+__device__ __forceinline__ ulong spray_mix(ulong z) {
+    z += 0x9e3779b97f4a7c15ull;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    return z ^ (z >> 31);
+}
+
+__device__ __forceinline__ ulong spray_hash2(ulong seed, ulong tag, ulong w0, ulong w1) {
+    ulong x = spray_mix(seed ^ tag);
+    x = spray_mix(x ^ w0);
+    return spray_mix(x ^ w1);
+}
+
+__device__ __forceinline__ ulong spray_hash4(
+    ulong seed, ulong tag, ulong w0, ulong w1, ulong w2, ulong w3
+) {
+    ulong x = spray_mix(seed ^ tag);
+    x = spray_mix(x ^ w0);
+    x = spray_mix(x ^ w1);
+    x = spray_mix(x ^ w2);
+    return spray_mix(x ^ w3);
+}
+
+__device__ __forceinline__ uint spray_candidate_count(
+    ulong fabric_kind,
+    uint param_a,
+    uint param_b,
+    uint src_sw,
+    uint dst_sw
+) {
+    if (src_sw >= param_a || dst_sw >= param_a || param_b == 0u) {
+        return 0u;
+    }
+    if (src_sw == dst_sw) {
+        return 1u;
+    }
+    if (fabric_kind == 0ull) {
+        if ((src_sw / param_b) == (dst_sw / param_b)) {
+            return param_b;
+        }
+        return param_b * param_b;
+    }
+    return param_b;
+}
+
+__device__ __forceinline__ ulong spray_cached_epoch_packed(
+    ulong seed,
+    ulong key,
+    uint domain,
+    ulong epoch,
+    ulong *row
+) {
+    ulong packed = row[SF_CACHE_PACKED];
+    if ((packed >> 63) != 0ull && row[SF_CACHE_EPOCH] == epoch) {
+        return packed;
+    }
+    uint offset = 0u;
+    bool desc = false;
+    if (domain > 1u) {
+        offset = (uint)(spray_hash2(seed, SPRAY_TAG_OFFSET, key, epoch) % (ulong)domain);
+        desc = (spray_hash2(seed, SPRAY_TAG_STRIDE, key, epoch) & 1ull) != 0ull;
+    }
+    packed = (1ull << 63) | ((ulong)(desc ? 1u : 0u) << 62) | (ulong)offset;
+    row[SF_CACHE_EPOCH] = epoch;
+    row[SF_CACHE_PACKED] = packed;
+    return packed;
+}
+
+__device__ __forceinline__ uint spray_permute_in_epoch(uint domain, uint i, uint offset, bool desc) {
+    if (domain <= 1u) {
+        return 0u;
+    }
+    if (!desc) {
+        ulong sum = (ulong)offset + (ulong)i;
+        return (uint)(sum >= (ulong)domain ? sum - (ulong)domain : sum);
+    }
+    return offset >= i ? (offset - i) : (domain - (i - offset));
+}
+
+__device__ __noinline__ void spray_feedback_expire(ulong *fb, uint e, ulong now) {
+    ulong *until = fb + SFB_HEADER_WORDS;
+    ulong *prev = until + e;
+    ulong *next = prev + e;
+    uint cur = (uint)fb[SFB_HEAD];
+    while (cur != SPRAY_NONE_EV && until[cur] <= now) {
+        uint nxt = (uint)next[cur];
+        until[cur] = 0ull;
+        prev[cur] = (ulong)SPRAY_NONE_EV;
+        next[cur] = (ulong)SPRAY_NONE_EV;
+        fb[SFB_COUNT] -= 1ull;
+        cur = nxt;
+    }
+    fb[SFB_HEAD] = (ulong)cur;
+    if (cur == SPRAY_NONE_EV) {
+        fb[SFB_TAIL] = (ulong)SPRAY_NONE_EV;
+    } else {
+        prev[cur] = (ulong)SPRAY_NONE_EV;
+    }
+}
+
+__device__ __noinline__ bool spray_record_marked_feedback(
+    ulong flow,
+    ulong now,
+    uint ev,
+    const ulong *params,
+    ulong *tcp_state
+) {
+    ulong base = params[P_SPRAY_OFFSET];
+    if (base == NONE || tcp_state[base + SP_MODE] != 3ull) {
+        return true;
+    }
+    ulong *row = tcp_state + tcp_state[base + SP_FLOW_TABLE_OFF] + flow * SPRAY_FLOW_WORDS;
+    if (row[SF_ROUTED] == 0ull || row[SF_FB_OFF] == NONE) {
+        return true;
+    }
+    uint e = (uint)tcp_state[base + SP_ENTROPY_COUNT];
+    ulong hold_ns = tcp_state[base + SP_HOLD_NS];
+    if (ev >= e || hold_ns == 0ull) {
+        return false;
+    }
+    ulong expiry;
+    if (!checked_add(now, hold_ns, expiry)) {
+        return false;
+    }
+    ulong *fb = tcp_state + row[SF_FB_OFF];
+    spray_feedback_expire(fb, e, now);
+    ulong *until = fb + SFB_HEADER_WORDS;
+    ulong *prev = until + e;
+    ulong *next = prev + e;
+    ulong old = until[ev];
+    if (old != 0ull) {
+        if (old >= expiry) {
+            return true;
+        }
+        uint p = (uint)prev[ev];
+        uint n = (uint)next[ev];
+        if (p == SPRAY_NONE_EV) {
+            fb[SFB_HEAD] = (ulong)n;
+        } else {
+            next[p] = (ulong)n;
+        }
+        if (n == SPRAY_NONE_EV) {
+            fb[SFB_TAIL] = (ulong)p;
+        } else {
+            prev[n] = (ulong)p;
+        }
+        prev[ev] = (ulong)SPRAY_NONE_EV;
+        next[ev] = (ulong)SPRAY_NONE_EV;
+        fb[SFB_COUNT] -= 1ull;
+    }
+    until[ev] = expiry;
+    uint tail = (uint)fb[SFB_TAIL];
+    prev[ev] = (ulong)tail;
+    next[ev] = (ulong)SPRAY_NONE_EV;
+    if (tail == SPRAY_NONE_EV) {
+        fb[SFB_HEAD] = (ulong)ev;
+    } else {
+        next[tail] = (ulong)ev;
+    }
+    fb[SFB_TAIL] = (ulong)ev;
+    fb[SFB_COUNT] += 1ull;
+    return true;
+}
+
+__device__ __noinline__ ulong spray_commit_kind(
+    ulong flow,
+    ulong kind_word,
+    ulong now,
+    const ulong *params,
+    ulong *tcp_state
+) {
+    ulong base = params[P_SPRAY_OFFSET];
+    if (base == NONE || pk_has_spray(kind_word)) {
+        return kind_word;
+    }
+    ulong pk = kind_word & PK_KIND_MASK;
+    if (pk != DATA_PACKET && pk != TCP_DATA_PACKET && pk != ROCE_DATA_PACKET) {
+        return kind_word;
+    }
+    ulong *row = tcp_state + tcp_state[base + SP_FLOW_TABLE_OFF] + flow * SPRAY_FLOW_WORDS;
+    if (row[SF_ROUTED] == 0ull) {
+        return kind_word;
+    }
+    ulong j = row[SF_ORDINAL];
+    ulong next_j;
+    if (!checked_add(j, 1ull, next_j)) {
+        return NONE;
+    }
+    ulong seed = tcp_state[base + SP_SEED];
+    ulong mode = tcp_state[base + SP_MODE];
+    ulong key = row[SF_KEY];
+    uint src_slot = (uint)row[SF_SRC_SLOT];
+    uint dst_slot = (uint)row[SF_DST_SLOT];
+    uint src_sw = (uint)tcp_state[tcp_state[base + SP_HOST_SWITCH_OFF] + src_slot];
+    uint dst_sw = (uint)tcp_state[tcp_state[base + SP_HOST_SWITCH_OFF] + dst_slot];
+    uint m = spray_candidate_count(
+        tcp_state[base + SP_FABRIC_KIND],
+        (uint)tcp_state[base + SP_PARAM_A],
+        (uint)tcp_state[base + SP_PARAM_B],
+        src_sw,
+        dst_sw
+    );
+    if (m == 0u) {
+        return NONE;
+    }
+    uint choice = 0u;
+    if (mode == 0ull) {
+        choice = (uint)(spray_hash2(seed, SPRAY_TAG_RANDOM, key, j) % (ulong)m);
+    } else if (mode == 1ull) {
+        ulong epoch = j / (ulong)m;
+        uint idx = (uint)(j % (ulong)m);
+        ulong packed = spray_cached_epoch_packed(seed, key, m, epoch, row);
+        choice = spray_permute_in_epoch(
+            m, idx, (uint)(packed & 0xFFFFFFFFull), ((packed >> 62) & 1ull) != 0ull);
+    } else if (mode == 2ull) {
+        uint e = (uint)tcp_state[base + SP_ENTROPY_COUNT];
+        ulong epoch = j / (ulong)e;
+        uint idx = (uint)(j % (ulong)e);
+        ulong packed = spray_cached_epoch_packed(seed, key, e, epoch, row);
+        choice = spray_permute_in_epoch(
+            e, idx, (uint)(packed & 0xFFFFFFFFull), ((packed >> 62) & 1ull) != 0ull);
+    } else {
+        uint e = (uint)tcp_state[base + SP_ENTROPY_COUNT];
+        ulong sat_pct = tcp_state[base + SP_SATURATED_PCT];
+        if (row[SF_FB_OFF] == NONE || e == 0u) {
+            return NONE;
+        }
+        ulong *fb = tcp_state + row[SF_FB_OFF];
+        spray_feedback_expire(fb, e, now);
+        ulong cursor = fb[SFB_CURSOR];
+        ulong epoch = cursor / (ulong)e;
+        uint start_i = (uint)(cursor % (ulong)e);
+        ulong packed = spray_cached_epoch_packed(seed, key, e, epoch, row);
+        uint offset = (uint)(packed & 0xFFFFFFFFull);
+        bool desc = ((packed >> 62) & 1ull) != 0ull;
+        bool saturated = fb[SFB_COUNT] * 100ull >= (ulong)e * sat_pct;
+        if (saturated) {
+            ulong next_cursor;
+            if (!checked_add(cursor, 1ull, next_cursor)) {
+                return NONE;
+            }
+            choice = spray_permute_in_epoch(e, start_i, offset, desc);
+            fb[SFB_CURSOR] = next_cursor;
+        } else {
+            ulong *until = fb + SFB_HEADER_WORDS;
+            bool found = false;
+            for (uint step = 0u; step < e; ++step) {
+                uint idx = start_i + step;
+                if (idx >= e) {
+                    idx -= e;
+                }
+                uint ev = spray_permute_in_epoch(e, idx, offset, desc);
+                if (until[ev] == 0ull) {
+                    ulong next_cursor;
+                    if (!checked_add(cursor, (ulong)step + 1ull, next_cursor)) {
+                        return NONE;
+                    }
+                    choice = ev;
+                    fb[SFB_CURSOR] = next_cursor;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                return NONE;
+            }
+        }
+    }
+    row[SF_ORDINAL] = next_j;
+    return pk_with_spray(kind_word, choice);
+}
+
+__device__ __noinline__ ulong spray_query_hop(
+    uint query_kind,
+    ulong arg,
+    ulong flow,
+    ulong kind_word,
+    const ulong *flows,
+    const ulong *links,
+    const ulong *params,
+    const ulong *tcp_state
+) {
+    ulong base = params[P_SPRAY_OFFSET];
+    if (base == NONE || !pk_has_spray(kind_word)) {
+        return SPRAY_NOT_SPRAYED;
+    }
+    ulong pk = kind_word & PK_KIND_MASK;
+    if (pk != DATA_PACKET && pk != TCP_DATA_PACKET && pk != ROCE_DATA_PACKET) {
+        return SPRAY_NOT_SPRAYED;
+    }
+    const ulong *row =
+        tcp_state + tcp_state[base + SP_FLOW_TABLE_OFF] + flow * SPRAY_FLOW_WORDS;
+    if (row[SF_ROUTED] == 0ull) {
+        return SPRAY_NOT_SPRAYED;
+    }
+    uint src_slot = (uint)row[SF_SRC_SLOT];
+    uint dst_slot = (uint)row[SF_DST_SLOT];
+    ulong fabric_kind = tcp_state[base + SP_FABRIC_KIND];
+    uint param_a = (uint)tcp_state[base + SP_PARAM_A];
+    uint param_b = (uint)tcp_state[base + SP_PARAM_B];
+    uint src_sw = (uint)tcp_state[tcp_state[base + SP_HOST_SWITCH_OFF] + src_slot];
+    uint dst_sw = (uint)tcp_state[tcp_state[base + SP_HOST_SWITCH_OFF] + dst_slot];
+    uint m = spray_candidate_count(fabric_kind, param_a, param_b, src_sw, dst_sw);
+    if (m == 0u) {
+        return SPRAY_INVALID;
+    }
+    uint choice = pk_spray_val(kind_word);
+    ulong mode = tcp_state[base + SP_MODE];
+    uint rank = 0u;
+    if (mode == 0ull || mode == 1ull) {
+        if (choice >= m) {
+            return SPRAY_INVALID;
+        }
+        rank = choice;
+    } else {
+        ulong seed = tcp_state[base + SP_SEED];
+        ulong key = row[SF_KEY];
+        if (src_sw == dst_sw) {
+            rank = 0u;
+        } else if (fabric_kind == 0ull) {
+            uint w = param_b;
+            if ((src_sw / w) == (dst_sw / w)) {
+                rank = (uint)(spray_hash4(
+                    seed, SPRAY_TAG_HOP, key, (ulong)choice, (ulong)src_sw, 0ull) % (ulong)w);
+            } else {
+                uint g = (uint)(spray_hash4(
+                    seed, SPRAY_TAG_HOP, key, (ulong)choice, (ulong)src_sw, 0ull) % (ulong)w);
+                uint pod_s = src_sw / w;
+                uint a_src = param_a + pod_s * w + g;
+                uint c = (uint)(spray_hash4(
+                    seed, SPRAY_TAG_HOP, key, (ulong)choice, (ulong)a_src, 1ull) % (ulong)w);
+                rank = g * w + c;
+            }
+        } else {
+            rank = (uint)(spray_hash4(
+                seed, SPRAY_TAG_HOP, key, (ulong)choice, (ulong)src_sw, 0ull) % (ulong)param_b);
+        }
+    }
+    ulong l0 = tcp_state[tcp_state[base + SP_HOST_UPLINK_OFF] + src_slot];
+    ulong down = tcp_state[tcp_state[base + SP_HOST_DOWNLINK_OFF] + dst_slot];
+    ulong l1 = down;
+    ulong l2 = 0ull;
+    ulong l3 = 0ull;
+    ulong l4 = 0ull;
+    ulong l5 = 0ull;
+    uint sp_len = 2u;
+    if (src_sw != dst_sw) {
+        if (fabric_kind == 0ull) {
+            ulong w = (ulong)param_b;
+            ulong k = w * 2ull;
+            ulong s = (ulong)src_sw;
+            ulong d = (ulong)dst_sw;
+            ulong pod_s = s / w;
+            ulong pod_d = d / w;
+            ulong d_idx = d % w;
+            ulong la = tcp_state[base + SP_LINK_A_OFF];
+            ulong lb = tcp_state[base + SP_LINK_B_OFF];
+            if (pod_s == pod_d) {
+                ulong g = (ulong)rank;
+                l1 = tcp_state[la + s * w + g];
+                l2 = tcp_state[lb + (pod_s * w + g) * w + d_idx];
+                l3 = down;
+                sp_len = 4u;
+            } else {
+                ulong lc = tcp_state[base + SP_LINK_C_OFF];
+                ulong ld = tcp_state[base + SP_LINK_D_OFF];
+                ulong g = (ulong)rank / w;
+                ulong c = (ulong)rank % w;
+                l1 = tcp_state[la + s * w + g];
+                l2 = tcp_state[lc + (pod_s * w + g) * w + c];
+                l3 = tcp_state[ld + (g * w + c) * k + pod_d];
+                l4 = tcp_state[lb + (pod_d * w + g) * w + d_idx];
+                l5 = down;
+                sp_len = 6u;
+            }
+        } else {
+            ulong asws = (ulong)param_a;
+            ulong psws = (ulong)param_b;
+            ulong p = (ulong)rank;
+            l1 = tcp_state[tcp_state[base + SP_LINK_A_OFF] + (ulong)src_sw * psws + p];
+            l2 = tcp_state[tcp_state[base + SP_LINK_B_OFF] + p * asws + (ulong)dst_sw];
+            l3 = down;
+            sp_len = 4u;
+        }
+    }
+    ulong terminal = flows[flow * FLOW_WORDS + 1];
+    if (query_kind == 0u) {
+        if (links[l0 * LINK_WORDS] == arg) return l0;
+        if (links[l1 * LINK_WORDS] == arg) return l1;
+        if (sp_len >= 4u) {
+            if (links[l2 * LINK_WORDS] == arg) return l2;
+            if (links[l3 * LINK_WORDS] == arg) return l3;
+        }
+        if (sp_len == 6u) {
+            if (links[l4 * LINK_WORDS] == arg) return l4;
+            if (links[l5 * LINK_WORDS] == arg) return l5;
+        }
+        return terminal == arg ? NONE : SPRAY_INVALID;
+    }
+    if (query_kind == 1u) {
+        if (l0 == arg) return links[l1 * LINK_WORDS];
+        if (sp_len == 2u) {
+            return l1 == arg ? terminal : SPRAY_INVALID;
+        }
+        if (l1 == arg) return links[l2 * LINK_WORDS];
+        if (l2 == arg) return links[l3 * LINK_WORDS];
+        if (sp_len == 4u) {
+            return l3 == arg ? terminal : SPRAY_INVALID;
+        }
+        if (l3 == arg) return links[l4 * LINK_WORDS];
+        if (l4 == arg) return links[l5 * LINK_WORDS];
+        return l5 == arg ? terminal : SPRAY_INVALID;
+    }
+    if (links[l1 * LINK_WORDS] == arg) return l0;
+    if (sp_len == 2u) {
+        return terminal == arg ? l1 : NONE;
+    }
+    if (links[l2 * LINK_WORDS] == arg) return l1;
+    if (links[l3 * LINK_WORDS] == arg) return l2;
+    if (sp_len == 4u) {
+        return terminal == arg ? l3 : NONE;
+    }
+    if (links[l4 * LINK_WORDS] == arg) return l3;
+    if (links[l5 * LINK_WORDS] == arg) return l4;
+    return terminal == arg ? l5 : NONE;
+}
+#endif
+
 // The mechanisms kernel also routes RoCE data (kind 7) on the forward path.
 __device__ __forceinline__ bool flow_route_mechanisms(
     const ulong *packet,
@@ -3333,8 +3823,23 @@ __device__ __forceinline__ bool packet_egress_mechanisms(
     const ulong *flows,
     const ulong *routes,
     const ulong *links,
+#if DAYS_SPRAY
+    const ulong *params,
+    const ulong *tcp_state,
+#endif
     ulong &egress
 ) {
+#if DAYS_SPRAY
+    ulong sp = spray_query_hop(
+        0u, node, packet[PK_FLOW], packet[PK_KIND], flows, links, params, tcp_state);
+    if (sp != SPRAY_NOT_SPRAYED) {
+        if (sp == SPRAY_INVALID) {
+            return false;
+        }
+        egress = sp;
+        return true;
+    }
+#endif
     ulong offset;
     ulong length;
     ulong terminal;
@@ -3359,8 +3864,23 @@ __device__ __forceinline__ bool packet_remote_target_mechanisms(
     const ulong *flows,
     const ulong *routes,
     const ulong *links,
+#if DAYS_SPRAY
+    const ulong *params,
+    const ulong *tcp_state,
+#endif
     ulong &target
 ) {
+#if DAYS_SPRAY
+    ulong sp = spray_query_hop(
+        1u, egress, packet[PK_FLOW], packet[PK_KIND], flows, links, params, tcp_state);
+    if (sp != SPRAY_NOT_SPRAYED) {
+        if (sp == SPRAY_INVALID) {
+            return false;
+        }
+        target = sp;
+        return true;
+    }
+#endif
     ulong offset;
     ulong length;
     ulong terminal;
@@ -3692,6 +4212,16 @@ __device__ __forceinline__ bool tcp_enqueue_attempt(
     packet[PK_META_0] = sequence;
     packet[PK_META_1] = now_ns;
     packet[PK_META_2] = ulong(retransmission);
+#if DAYS_SPRAY
+    if (MECHANISMS) {
+        ulong sk = spray_commit_kind(packet[PK_FLOW], packet[PK_KIND], parent[E_TIME], params, tcp_state);
+        if (sk == NONE) {
+            set_semantic_error(error, 44, node);
+            return false;
+        }
+        packet[PK_KIND] = sk;
+    }
+#endif
     if (!tcp_ledger_insert(flow, packet, error, params, tcp_state) ||
         !source_queue_insert<MECHANISMS>(node, packet, error, queue_meta, queue_records) ||
         !record_sourced(node, packet, error, params, summary, observation_meta, observed)) {
@@ -4139,6 +4669,16 @@ __device__ __forceinline__ bool dcqcn_pacing_timer(
         sourced_packet[word] = event[word];
     }
     sourced_packet[E_PHASE] = 1;
+#if DAYS_SPRAY
+    {
+        ulong sk = spray_commit_kind(sourced_packet[PK_FLOW], sourced_packet[PK_KIND], event[E_TIME], params, tcp_state);
+        if (sk == NONE) {
+            set_semantic_error(error, 62, node);
+            return false;
+        }
+        sourced_packet[PK_KIND] = sk;
+    }
+#endif
     if (!source_queue_insert<true>(node, sourced_packet, error, queue_meta, queue_records) ||
         !record_sourced(node, event, error, params, summary, observation_meta, observed)) {
         return false;
@@ -4255,6 +4795,9 @@ __device__ __forceinline__ bool dcqcn_data_arrival(
     cnp[PK_FLOW] = event[PK_FLOW];
     cnp[PK_SIZE] = receiver[DR_CNP_SIZE];
     cnp[PK_KIND] = DCQCN_CNP_PACKET;
+#if DAYS_SPRAY
+    cnp[PK_KIND] |= event[PK_KIND] & (PK_SPRAY_VALID | PK_SPRAY_MASK);
+#endif
     cnp[PK_META_0] = event[PK_ID];
     if (!source_queue_insert<true>(node, cnp, error, queue_meta, queue_records) ||
         !record_sourced(node, cnp, error, params, summary, observation_meta, observed)) {
@@ -4517,7 +5060,19 @@ __device__ __noinline__ ulong packet_incoming_link(
     const ulong *flows,
     const ulong *routes,
     const ulong *links
+#if DAYS_SPRAY
+    ,
+    const ulong *params,
+    const ulong *tcp_state
+#endif
 ) {
+#if DAYS_SPRAY
+    ulong sp = spray_query_hop(
+        2u, node, packet[PK_FLOW], packet[PK_KIND], flows, links, params, tcp_state);
+    if (sp != SPRAY_NOT_SPRAYED) {
+        return sp == SPRAY_INVALID ? NONE : sp;
+    }
+#endif
     ulong offset;
     ulong length;
     ulong terminal;
@@ -5548,6 +6103,16 @@ __device__ __forceinline__ bool roce_pacing_tick(
     data[PK_META_0] = psn;
     data[PK_META_1] = now;
     data[PK_META_2] = retransmission ? 1 : 0;
+#if DAYS_SPRAY
+    {
+        ulong sk = spray_commit_kind(data[PK_FLOW], data[PK_KIND], now, params, tcp_state);
+        if (sk == NONE) {
+            set_semantic_error(error, 81, node);
+            return false;
+        }
+        data[PK_KIND] = sk;
+    }
+#endif
     if (!source_queue_insert<true>(node, data, error, queue_meta, queue_records) ||
         !record_sourced(node, data, error, params, summary, observation_meta, observed)) {
         return false;
@@ -5628,6 +6193,15 @@ __device__ __forceinline__ bool roce_feedback_arrival(
     bool ce_echo = packet_kind == ROCE_SELECTIVE_ACK_PACKET
         ? (((event[PK_META_2] >> 48) & 1ull) != 0ull)
         : ((event[PK_META_2] >> 32) != 0ull);
+#if DAYS_SPRAY
+    if (is_sel_pkt && ce_echo && pk_has_spray(event[PK_KIND])) {
+        if (!spray_record_marked_feedback(
+                flow, now, pk_spray_val(event[PK_KIND]), params, tcp_state)) {
+            set_semantic_error(error, 84, node);
+            return false;
+        }
+    }
+#endif
     dcqcn_materialize_if_due(
         row,
         is_sel_pkt ? (roce_selective_is_complete(row, sel_tx) || exhausted) : (snd_una_before >= total),
@@ -6245,6 +6819,9 @@ __device__ __forceinline__ bool roce_data_arrival(
     ulong packet[EVENT_WORDS];
     roce_receiver_packet(
         packet, now, feedback_payload, flow, reply_size, reply_kind, reply_m0, reply_m1, reply_m2);
+#if DAYS_SPRAY
+    packet[PK_KIND] |= event[PK_KIND] & (PK_SPRAY_VALID | PK_SPRAY_MASK);
+#endif
     if (!source_queue_insert<true>(node, packet, error, queue_meta, queue_records) ||
         !record_sourced(node, packet, error, params, summary, observation_meta, observed)) {
         return false;
@@ -7003,6 +7580,16 @@ __device__ __forceinline__ bool dispatch_event(
             sourced_packet[word] = event[word];
         }
         sourced_packet[E_PHASE] = 1;
+#if DAYS_SPRAY
+        if (MECHANISMS) {
+            ulong sk = spray_commit_kind(sourced_packet[PK_FLOW], sourced_packet[PK_KIND], event[E_TIME], params, tcp_state);
+            if (sk == NONE) {
+                set_semantic_error(error, 59, node);
+                return false;
+            }
+            sourced_packet[PK_KIND] = sk;
+        }
+#endif
         if (!source_queue_insert<MECHANISMS>(
                 node, sourced_packet, error, queue_meta, queue_records) ||
             !record_sourced(
@@ -7065,6 +7652,16 @@ __device__ __forceinline__ bool dispatch_event(
                 sourced_packet[word] = event[word];
             }
             sourced_packet[E_PHASE] = 1;
+#if DAYS_SPRAY
+            if (MECHANISMS) {
+                ulong sk = spray_commit_kind(sourced_packet[PK_FLOW], sourced_packet[PK_KIND], event[E_TIME], params, tcp_state);
+                if (sk == NONE) {
+                    set_semantic_error(error, 53, node);
+                    return false;
+                }
+                sourced_packet[PK_KIND] = sk;
+            }
+#endif
             if (!tcp_ledger_insert(event[PK_FLOW], event, error, params, tcp_state) ||
                 !source_queue_insert<MECHANISMS>(
                     node, sourced_packet, error, queue_meta, queue_records) ||
@@ -7185,6 +7782,16 @@ __device__ __forceinline__ bool dispatch_event(
             sourced_packet[word] = event[word];
         }
         sourced_packet[E_PHASE] = 1;
+#if DAYS_SPRAY
+        if (MECHANISMS) {
+            ulong sk = spray_commit_kind(sourced_packet[PK_FLOW], sourced_packet[PK_KIND], event[E_TIME], params, tcp_state);
+            if (sk == NONE) {
+                set_semantic_error(error, 8, node);
+                return false;
+            }
+            sourced_packet[PK_KIND] = sk;
+        }
+#endif
         if (!source_queue_insert<MECHANISMS>(
             node,
             sourced_packet,
@@ -7355,7 +7962,11 @@ __device__ __forceinline__ bool dispatch_event(
         ulong resume_priority = 0;
         if (MECHANISMS && role == SWITCH && pfc_row != NONE) {
             resume_priority = pfc_packet_priority(selected, params, scheduler_state);
+#if DAYS_SPRAY
+            ulong incoming = packet_incoming_link(node, selected, flows, routes, links, params, tcp_state);
+#else
             ulong incoming = packet_incoming_link(node, selected, flows, routes, links);
+#endif
             ulong ingress = incoming == NONE
                 ? NONE : pfc_enabled_ingress(pfc_row, incoming, resume_priority, scheduler_state);
             if (ingress != NONE) {
@@ -7377,7 +7988,11 @@ __device__ __forceinline__ bool dispatch_event(
         // Remove the packet's units from ingress occupancy and collect them for return.
         // Send a credit return when the batch reaches its threshold or occupancy falls to zero.
         if (MECHANISMS && role == SWITCH && credit_row != NONE) {
+#if DAYS_SPRAY
+            ulong incoming = packet_incoming_link(node, selected, flows, routes, links, params, tcp_state);
+#else
             ulong incoming = packet_incoming_link(node, selected, flows, routes, links);
+#endif
             ulong ingress = incoming == NONE
                 ? NONE : credit_ingress_for_link(credit_row, incoming, scheduler_state);
             if (ingress != NONE) {
@@ -7429,9 +8044,15 @@ __device__ __forceinline__ bool dispatch_event(
             return false;
         }
         ulong target;
+#if DAYS_SPRAY
+        if (!(MECHANISMS
+                ? packet_remote_target_mechanisms(selected, egress, flows, routes, links, params, tcp_state, target)
+                : packet_remote_target(selected, egress, flows, routes, links, target))) {
+#else
         if (!(MECHANISMS
                 ? packet_remote_target_mechanisms(selected, egress, flows, routes, links, target)
                 : packet_remote_target(selected, egress, flows, routes, links, target))) {
+#endif
             set_semantic_error(error, 14, node);
             return false;
         }
@@ -7602,9 +8223,15 @@ __device__ __forceinline__ bool dispatch_event(
         }
         node_state[node_base + N_COUNTER_0] += 1;
         ulong egress;
+#if DAYS_SPRAY
+        if (!(MECHANISMS
+                ? packet_egress_mechanisms(node, event, flows, routes, links, params, tcp_state, egress)
+                : packet_egress(node, event, flows, routes, links, egress))) {
+#else
         if (!(MECHANISMS
                 ? packet_egress_mechanisms(node, event, flows, routes, links, egress)
                 : packet_egress(node, event, flows, routes, links, egress))) {
+#endif
             set_semantic_error(error, 19, node);
             return false;
         }
@@ -7622,7 +8249,11 @@ __device__ __forceinline__ bool dispatch_event(
         ulong pfc_ingress = NONE;
         if (MECHANISMS && pfc_row != NONE) {
             pfc_priority = pfc_packet_priority(event, params, scheduler_state);
+#if DAYS_SPRAY
+            ulong incoming = packet_incoming_link(node, event, flows, routes, links, params, tcp_state);
+#else
             ulong incoming = packet_incoming_link(node, event, flows, routes, links);
+#endif
             pfc_ingress = incoming == NONE
                 ? NONE : pfc_enabled_ingress(pfc_row, incoming, pfc_priority, scheduler_state);
         }
@@ -7730,7 +8361,11 @@ __device__ __forceinline__ bool dispatch_event(
         ulong credit_row =
             MECHANISMS ? credit_queue_row(node, params, scheduler_state) : NONE;
         if (MECHANISMS && credit_row != NONE) {
+#if DAYS_SPRAY
+            ulong incoming = packet_incoming_link(node, event, flows, routes, links, params, tcp_state);
+#else
             ulong incoming = packet_incoming_link(node, event, flows, routes, links);
+#endif
             ulong credit_ingress = incoming == NONE
                 ? NONE : credit_ingress_for_link(credit_row, incoming, scheduler_state);
             if (credit_ingress != NONE) {
@@ -7837,6 +8472,9 @@ __device__ __forceinline__ bool dispatch_event(
         if (MECHANISMS && tcp_state[receiver] == DCTCP_RECEIVER_MARKER) {
             ack[PK_KIND] |= event[PK_KIND] & PK_ECN_FLAG;
         }
+#if DAYS_SPRAY
+        ack[PK_KIND] |= event[PK_KIND] & (PK_SPRAY_VALID | PK_SPRAY_MASK);
+#endif
         ack[PK_META_0] = tcp_state[receiver + 3];
         ack[PK_META_1] = event[PK_SIZE];
         ack[PK_META_2] = event[PK_META_1];
@@ -7866,6 +8504,19 @@ __device__ __forceinline__ bool dispatch_event(
             set_semantic_error(error, 56, node);
             return false;
         }
+#if DAYS_SPRAY
+        if (MECHANISMS &&
+            generators[generator + G_CONTROL + CTL_KIND] == 0 &&
+            generators[generator + G_CONTROL + CTL_DCTCP_ALPHA] != 0 &&
+            (event[PK_KIND] & PK_ECN_FLAG) != 0 &&
+            pk_has_spray(event[PK_KIND])) {
+            if (!spray_record_marked_feedback(
+                    flow, event[E_TIME], pk_spray_val(event[PK_KIND]), params, tcp_state)) {
+                set_semantic_error(error, 56, node);
+                return false;
+            }
+        }
+#endif
         if (!record_arrival(
             node, event, 3, error, params, summary, observation_meta, observed, arrivals
         ) || generators[generator + G_FEEDBACK] == NONE) {
@@ -8084,6 +8735,18 @@ __device__ __forceinline__ bool dispatch_event(
                 remote_staging, stream_state, stream_records, tcp_state);
         }
         if (MECHANISMS && packet_kind == DCQCN_CNP_PACKET) {
+#if DAYS_SPRAY
+            if (event[PK_FLOW] < params[P_FLOW_COUNT] &&
+                flows[flow_base] == node &&
+                pk_has_spray(event[PK_KIND])) {
+                if (!spray_record_marked_feedback(
+                        event[PK_FLOW], event[E_TIME], pk_spray_val(event[PK_KIND]),
+                        params, tcp_state)) {
+                    set_semantic_error(error, 66, node);
+                    return false;
+                }
+            }
+#endif
             return dcqcn_cnp_arrival(
                 node, event, error, params, generators, flows, summary, observation_meta,
                 observed, arrivals);
@@ -8107,6 +8770,17 @@ __device__ __forceinline__ bool dispatch_event(
             generators[SOURCE_FLOW_ROW(event[PK_FLOW], params) * GENERATOR_WORDS] != 0 &&
             generators[SOURCE_FLOW_ROW(event[PK_FLOW], params) * GENERATOR_WORDS + 1] == node
         ) {
+#if DAYS_SPRAY
+            if (MECHANISMS && (event[PK_KIND] & PK_ECN_FLAG) != 0 &&
+                pk_has_spray(event[PK_KIND])) {
+                if (!spray_record_marked_feedback(
+                        event[PK_FLOW], event[E_TIME], pk_spray_val(event[PK_KIND]),
+                        params, tcp_state)) {
+                    set_semantic_error(error, 22, node);
+                    return false;
+                }
+            }
+#endif
             ulong generator_base = SOURCE_FLOW_ROW(event[PK_FLOW], params) * GENERATOR_WORDS;
             if (generators[generator_base + 8] == NONE) {
                 set_semantic_error(error, 22, node);

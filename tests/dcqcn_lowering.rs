@@ -481,6 +481,7 @@ fn terminal_dcqcn_checkpoint_revalidates() {
         stage_joins: image.stage_joins.clone(),
         seeded_all_to_alls: image.seeded_all_to_alls.clone(),
         stage_streams: image.stage_streams.clone(),
+        spray: None,
     };
     validate(&checkpoint, Backend::Scalar).unwrap();
     validate(&checkpoint, Backend::Cpu { workers: 4 }).unwrap();

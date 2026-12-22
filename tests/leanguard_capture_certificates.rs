@@ -509,7 +509,8 @@ fn pfc_ingress_overflow_image() -> SimulationImage {
         seed: 1,
         stage_joins: vec![],
         seeded_all_to_alls: vec![],
-        stage_streams: vec![],
+        stage_streams: Box::default(),
+        spray: None,
     };
     // Exercising `pfc_overflow` in `switch_remote_arrival` needs a hand-built image.
     // It satisfies `xon < xoff <= capacity` but leaves less headroom than `validate()`
@@ -753,7 +754,8 @@ fn u64_byte_overflow_from_zero_image() -> SimulationImage {
         seed: 1,
         stage_joins: vec![],
         seeded_all_to_alls: vec![],
-        stage_streams: vec![],
+        stage_streams: Box::default(),
+        spray: None,
     };
     validate(&image, Backend::Scalar).expect("u64 byte overflow from-zero image validates");
     image
@@ -913,7 +915,8 @@ fn unlimited_capacity_image() -> SimulationImage {
         seed: 1,
         stage_joins: vec![],
         seeded_all_to_alls: vec![],
-        stage_streams: vec![],
+        stage_streams: Box::default(),
+        spray: None,
     };
     validate(&image, Backend::Scalar).expect("unlimited capacity image validates");
     image

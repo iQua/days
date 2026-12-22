@@ -54,6 +54,7 @@ fn checkpoint(image: &SimulationImage, horizon_ns: u64) -> SimulationImage {
         stage_joins: image.stage_joins.clone(),
         seeded_all_to_alls: image.seeded_all_to_alls.clone(),
         stage_streams: image.stage_streams.clone(),
+        spray: None,
     }
 }
 
