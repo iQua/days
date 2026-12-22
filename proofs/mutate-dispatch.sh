@@ -518,3 +518,9 @@ mutate record-answer executor/src/scalar/host.rs HostRecords.replied_wrote \
   '        record::sourced(self, node.id, *reply)?;
         let port' \
   '        let port' ''
+# A Swift receiver records the answer that it sends, not the data again.
+mutate record-swift-answer executor/src/scalar/host.rs SwiftData.swift_data_does \
+  '            record::sourced(self, node.id, reply)?;
+            if out.schedule_ready {' \
+  '            record::sourced(self, node.id, packet)?;
+            if out.schedule_ready {' ''
