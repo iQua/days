@@ -16,7 +16,9 @@ mod recursive;
 mod selective;
 mod source;
 mod sp;
+pub(crate) mod spray;
 mod stages;
+mod structure;
 mod tcp;
 mod trees;
 mod wfq;
@@ -33,7 +35,7 @@ use num_bigint::BigUint;
 use crate::{
     EventKind, FlowDescriptor, FlowGeneratorKind, GeneratorStatus, GeneratorTermination,
     LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind, PacketKind, PayloadId, SchedulerKind,
-    SimulationImage, event_phase, resolve_transition,
+    SimulationImage, resolve_transition,
 };
 
 /// Execution target whose representational limits are checked before running.
@@ -885,6 +887,7 @@ fn validate_passes(
         validate_timeout_owners(image, &flow_index)?;
     }
     let has_preloaded_arrivals = validate_generators(image, &flow_index)?;
+    spray::validate_spray_image(image)?;
     validate_backend_capabilities(image, backend)?;
     // The image is immutable. Derive the executable residents once, in packet
     // order, and reuse the slice through the last capacity check that needs it.
@@ -1009,31 +1012,7 @@ fn validate_stage_tables(image: &SimulationImage) -> Result<(), ValidationError>
 }
 
 fn validate_node_ids(image: &SimulationImage) -> Result<(), ValidationError> {
-    let count = image.nodes.len() as u64;
-    for (index, node) in image.nodes.iter().enumerate() {
-        // Every earlier descriptor passed all three checks, so its ID equals its position: the IDs
-        // seen so far are exactly 0..index, and this one repeats one of them iff it is below
-        // `index`.
-        if node.id.0 < index as u64 {
-            return Err(ValidationError::new(format!(
-                "duplicate node ID {:?} at descriptor {index}",
-                node.id
-            )));
-        }
-        if node.id.0 >= count {
-            return Err(ValidationError::new(format!(
-                "node ID {:?} at descriptor {index} is outside dense range 0..{count}",
-                node.id
-            )));
-        }
-        if node.id.0 != index as u64 {
-            return Err(ValidationError::new(format!(
-                "node ID {:?} at descriptor {index} does not match dense table index {index}",
-                node.id
-            )));
-        }
-    }
-    Ok(())
+    structure::node_ids(&image.nodes).map_err(|refusal| refusal.report(&image.nodes))
 }
 
 fn validate_link_ids(image: &SimulationImage) -> Result<(), ValidationError> {
@@ -1465,6 +1444,25 @@ fn derived_pfc_max_frame_bytes(
         || residents.next(),
         || sources.next(),
     )?;
+    if image.spray.is_some() {
+        for flow in &image.flows {
+            let mut max_data = 0_u64;
+            for &link_id in &flow.route {
+                if let Some(entry) = maxima.get(&link_id) {
+                    max_data = max_data.max(entry[usize::from(flow.priority)]);
+                }
+            }
+            if max_data == 0 {
+                continue;
+            }
+            let prio = usize::from(flow.priority);
+            spray::for_each_forward_link(image, flow, |link_id| {
+                if let Some(entry) = maxima.get_mut(&link_id) {
+                    entry[prio] = entry[prio].max(max_data);
+                }
+            });
+        }
+    }
     Ok(maxima)
 }
 
@@ -1675,14 +1673,14 @@ fn validate_pfc<'image>(
             // Generic feedback uses the data priority on the reverse path. CNPs
             // and RoCE replies can use a separate feedback priority there.
             let data = 1u8 << flow.priority;
-            for (route, priorities) in [
-                (&flow.route, data),
-                (&flow.reverse_route, data | (1 << flow.feedback_priority)),
-            ] {
-                for link in route {
-                    if let Some(masks) = missing_tags.get_mut(link) {
-                        wfq::route(masks, flow.id, priorities);
-                    }
+            spray::for_each_forward_link(image, flow, |link| {
+                if let Some(masks) = missing_tags.get_mut(&link) {
+                    wfq::route(masks, flow.id, data);
+                }
+            });
+            for link in &flow.reverse_route {
+                if let Some(masks) = missing_tags.get_mut(link) {
+                    wfq::route(masks, flow.id, data | (1 << flow.feedback_priority));
                 }
             }
         }
@@ -2026,6 +2024,26 @@ fn validate_credit<'image>(
             Ok(())
         };
         check_route(&flow.route)?;
+        if image.spray.is_some() {
+            let mut missing_hop = None;
+            spray::for_each_forward_hop(image, flow, |link_id, target| {
+                if missing_hop.is_some() {
+                    return;
+                }
+                if (egresses.contains_key(&link_id) || credited_downstream_nodes.contains(&target))
+                    && node(image, target).is_some_and(|n| n.kind == NodeKind::Switch)
+                    && !controller_monitors.contains(&(link_id, target))
+                {
+                    missing_hop = Some((link_id, target));
+                }
+            });
+            if let Some((link, downstream)) = missing_hop {
+                return Err(ValidationError::new(format!(
+                    "flow {:?} crosses link {link:?} into switch LP {downstream:?} without a matching credit ingress tracker",
+                    flow.id
+                )));
+            }
+        }
         if reverse_route_flows.contains(&flow.id) {
             check_route(&flow.reverse_route)?;
         }
@@ -2474,7 +2492,13 @@ fn validate_sp_pfc_priorities(
         }
         // One byte per link, reused across flows. Do not rescan a route per hop.
         forward.resize(image.links.len(), false);
-        sp::mark(&mut forward, &flow.route, true);
+        if image.spray.is_some() {
+            spray::for_each_forward_link(image, flow, |link| {
+                forward[link.0 as usize] = true;
+            });
+        } else {
+            sp::mark(&mut forward, &flow.route, true);
+        }
         let generic_from = first_generic_selection(image, flow_index, flow.id);
         if let Some(link) = sp::ambiguous(flow, &forward, generic_from, |link| {
             let source = image.links[link.0 as usize].source;
@@ -2493,7 +2517,13 @@ fn validate_sp_pfc_priorities(
                 flow.id, flow.priority, flow.feedback_priority
             )));
         }
-        sp::mark(&mut forward, &flow.route, false);
+        if image.spray.is_some() {
+            spray::for_each_forward_link(image, flow, |link| {
+                forward[link.0 as usize] = false;
+            });
+        } else {
+            sp::mark(&mut forward, &flow.route, false);
+        }
     }
     Ok(())
 }
@@ -2516,6 +2546,30 @@ fn validate_pfc_deadlock_scope(
         pfc::scope::declare(&mut edges, &mut indegree, flow, || {
             first_generic_selection(image, flow_index, flow.id)
         });
+        if let Some(spray) = image.spray.as_deref() {
+            if let Some(sf) = spray.flows.get(flow.id.0 as usize).filter(|sf| sf.routed) {
+                let mut hops = Vec::new();
+                if crate::spray::collect_pair_forward_hops(
+                    &spray.fabric,
+                    sf.src_slot as usize,
+                    sf.dst_slot as usize,
+                    &mut hops,
+                ) {
+                    for (prev, next_opt) in hops {
+                        if let Some(next) = next_opt {
+                            let a = (prev, flow.priority);
+                            let b = (next, flow.priority);
+                            if edges.contains_key(&a)
+                                && edges.contains_key(&b)
+                                && edges.get_mut(&a).expect("controlled source").insert(b)
+                            {
+                                *indegree.get_mut(&b).expect("controlled target") += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     if !pfc::scope::solve(&edges, &mut indegree) {
         let cycle = indegree
@@ -5105,7 +5159,11 @@ fn validate_packets_and_derive_delays(
             )));
         }
         let mut cumulative_delay = 0_u64;
-        let route = packet_route(flow, packet.kind);
+        let sprayed_path = spray::live_sprayed_data_path(image, packet);
+        let route: &[LinkId] = match &sprayed_path {
+            Some(decoded) => &decoded.links[..decoded.len as usize],
+            None => packet_route(flow, packet.kind),
+        };
         // Liveness belongs to the packet. Every hop requires the same answer.
         let live = !route.is_empty() && flow_index.live_payloads(image).contains(&packet.id);
         let terminal = packet_terminal(flow, packet.kind);
@@ -5254,23 +5312,52 @@ fn validate_packets_and_derive_delays(
                     )
                 }
             };
-            for (index, link_id) in route.iter().enumerate() {
-                let link =
-                    link(image, *link_id).expect("validated flow route names an existing link");
-                let delay = link.delay_ns(packet_size_bytes).map_err(|error| {
-                    ValidationError::new(format!(
-                        "link {:?} delay overflows for flow {:?} generator: {error}",
-                        link.id, flow.id
-                    ))
-                })?;
-                let route = (
-                    link.id,
-                    route_target(image, route, index, terminal)
-                        .expect("validated route has a direct target"),
-                );
-                insert_derived_delay(&mut possible, route, delay);
-                if generator_can_emit {
-                    required.insert(route);
+            if image.spray.is_some() {
+                let mut hop_err = None;
+                spray::for_each_forward_hop(image, flow, |link_id, target| {
+                    if hop_err.is_some() {
+                        return;
+                    }
+                    let link =
+                        link(image, link_id).expect("validated spray route names an existing link");
+                    match link.delay_ns(packet_size_bytes) {
+                        Ok(delay) => {
+                            let route = (link.id, target);
+                            insert_derived_delay(&mut possible, route, delay);
+                            if generator_can_emit {
+                                required.insert(route);
+                            }
+                        }
+                        Err(error) => {
+                            hop_err = Some(ValidationError::new(format!(
+                                "link {:?} delay overflows for flow {:?} generator: {error}",
+                                link.id, flow.id
+                            )));
+                        }
+                    }
+                });
+                if let Some(error) = hop_err {
+                    return Err(error);
+                }
+            } else {
+                for (index, link_id) in route.iter().enumerate() {
+                    let link =
+                        link(image, *link_id).expect("validated flow route names an existing link");
+                    let delay = link.delay_ns(packet_size_bytes).map_err(|error| {
+                        ValidationError::new(format!(
+                            "link {:?} delay overflows for flow {:?} generator: {error}",
+                            link.id, flow.id
+                        ))
+                    })?;
+                    let route = (
+                        link.id,
+                        route_target(image, route, index, terminal)
+                            .expect("validated route has a direct target"),
+                    );
+                    insert_derived_delay(&mut possible, route, delay);
+                    if generator_can_emit {
+                        required.insert(route);
+                    }
                 }
             }
         }
@@ -5699,7 +5786,11 @@ fn packet_positions(image: &SimulationImage) -> HashMap<PayloadId, PacketPositio
         let Some(flow) = flow(image, packet.flow) else {
             return;
         };
-        let route = packet_route(flow, packet.kind);
+        let decoded = spray::live_sprayed_data_path(image, packet);
+        let route = match &decoded {
+            Some(path) => &path.links[..path.len as usize],
+            None => packet_route(flow, packet.kind),
+        };
         let outgoing = route_outgoing_index(image, route, owner);
         let crossing = match placement {
             // PFC still counts the incoming transmission; scheduler selection is at the target.
@@ -5925,6 +6016,21 @@ fn index_drr_residents(image: &SimulationImage, bounds: &mut DrrFrameBounds) {
             return;
         }
         let flow = flow(image, packet.flow).expect("validated packet flow");
+        if let Some(decoded) = spray::live_sprayed_data_path(image, packet) {
+            let links = &decoded.links[..decoded.len as usize];
+            if let Some(hop) = links
+                .iter()
+                .position(|id| image.links[id.0 as usize].source == owner)
+            {
+                let first = hop + usize::from(matches!(placement, Placement::InService));
+                for &link_id in &links[first..] {
+                    if let Some(class) = bounds.class_mut(link_id, flow.id) {
+                        class.resident_max = class.resident_max.max(packet.size_bytes);
+                    }
+                }
+            }
+            return;
+        }
         let links = packet_route(flow, packet.kind);
         if links.is_empty() {
             return;
@@ -6006,15 +6112,22 @@ fn drr_frame_bounds(image: &SimulationImage) -> DrrFrameBounds {
             };
             let generator_index = bounds.generators.len();
             let mut contributes = false;
-            for (route, feedback) in [(flow.route.as_slice(), false), (reverse, true)] {
-                for &egress in route {
-                    if let Some(class) = bounds.class_mut(egress, flow.id) {
-                        class.generators.push(DrrContribution {
-                            generator_index,
-                            feedback,
-                        });
-                        contributes = true;
-                    }
+            spray::for_each_forward_link(image, flow, |egress| {
+                if let Some(class) = bounds.class_mut(egress, flow.id) {
+                    class.generators.push(DrrContribution {
+                        generator_index,
+                        feedback: false,
+                    });
+                    contributes = true;
+                }
+            });
+            for &egress in reverse {
+                if let Some(class) = bounds.class_mut(egress, flow.id) {
+                    class.generators.push(DrrContribution {
+                        generator_index,
+                        feedback: true,
+                    });
+                    contributes = true;
                 }
             }
             if contributes {
@@ -6409,7 +6522,7 @@ fn validate_payload_egress(
             ))
         })?;
         let flow = flow(image, packet.flow).expect("packet validation established the flow");
-        let actual_egress = flow_egress_at(image, flow, packet.kind, owner);
+        let actual_egress = packet_egress_at(image, flow, packet, owner);
         if actual_egress != Some(expected_egress) {
             return Err(ValidationError::new(format!(
                 "node {owner:?} {location} contains packet {payload:?} for egress {actual_egress:?}, expected {expected_egress:?}"
@@ -6425,15 +6538,13 @@ fn validate_payload_egress(
 fn declared_channel_routes(image: &SimulationImage) -> BTreeSet<(LinkId, NodeId)> {
     let mut routes = BTreeSet::new();
     for flow in &image.flows {
-        for (route, terminal) in [
-            (&flow.route, flow.target),
-            (&flow.reverse_route, flow.source),
-        ] {
-            for (index, &link) in route.iter().enumerate() {
-                let target = route_target(image, route, index, terminal)
-                    .expect("validated route has a direct target");
-                routes.insert((link, target));
-            }
+        spray::for_each_forward_hop(image, flow, |link, target| {
+            routes.insert((link, target));
+        });
+        for (index, &link) in flow.reverse_route.iter().enumerate() {
+            let target = route_target(image, &flow.reverse_route, index, flow.source)
+                .expect("validated route has a direct target");
+            routes.insert((link, target));
         }
     }
     routes
@@ -6626,205 +6737,46 @@ fn validate_events(
         })
         .collect::<BTreeSet<_>>();
     let mut semantic_events = BTreeSet::new();
-    let mut previous = None;
-    for (index, event) in image.initial_events.iter().enumerate() {
-        if let Some(previous) = previous {
-            if event.key <= previous {
-                // The accepted prefix is strictly increasing. Only an out-of-order key can
-                // duplicate a previous one, and duplicates take diagnostic precedence.
-                if image.initial_events[..index]
-                    .binary_search_by_key(&event.key, |prior| prior.key)
-                    .is_ok()
-                {
+    structure::initial_events(
+        &image.nodes,
+        &image.initial_events,
+        &mut |index, event, origin, target| -> Result<(), ValidationError> {
+            if event.kind == EventKind::RetransmissionTimeout {
+                if origin.id != target.id || target.kind != NodeKind::Host {
                     return Err(ValidationError::new(format!(
-                        "duplicate event key {:?} at initial event {index}",
-                        event.key
+                        "RetransmissionTimeout event {index} must be owned by one host node"
                     )));
                 }
+                return Ok(());
+            }
+
+            let packet = packet(image, event.payload).ok_or_else(|| {
+                ValidationError::new(format!(
+                    "initial event {index} references unknown packet {:?}",
+                    event.payload
+                ))
+            })?;
+            let flow = flow(image, packet.flow).expect("packet validation established the flow");
+            if !semantic_events.insert((event.payload, event.kind, event.target)) {
                 return Err(ValidationError::new(format!(
-                    "initial event {index} key {:?} does not advance previous key {previous:?}",
-                    event.key
+                    "initial event {index} duplicates {:?} for payload {:?} at node {:?}",
+                    event.kind, event.payload, event.target
                 )));
             }
-        }
-        previous = Some(event.key);
 
-        let origin = node(image, event.key.origin_node).ok_or_else(|| {
-            ValidationError::new(format!(
-                "initial event {index} has unknown origin node {:?}",
-                event.key.origin_node
-            ))
-        })?;
-        let target = node(image, event.target).ok_or_else(|| {
-            ValidationError::new(format!(
-                "initial event {index} targets unknown node {:?}",
-                event.target
-            ))
-        })?;
-        let expected_phase = event_phase(event.kind);
-        if event.key.phase != expected_phase {
-            return Err(ValidationError::new(format!(
-                "initial event {index} has noncanonical phase {} for {:?}; expected {expected_phase}",
-                event.key.phase, event.kind
-            )));
-        }
-        if resolve_transition(target.kind, event.kind).is_none() {
-            return Err(ValidationError::new(format!(
-                "initial event {index} targets {:?} node {:?}, which does not support {:?}",
-                target.kind, target.id, event.kind
-            )));
-        }
-        if event.kind == EventKind::RetransmissionTimeout {
-            if origin.id != target.id || target.kind != NodeKind::Host {
-                return Err(ValidationError::new(format!(
-                    "RetransmissionTimeout event {index} must be owned by one host node"
-                )));
-            }
-            continue;
-        }
-
-        let packet = packet(image, event.payload).ok_or_else(|| {
-            ValidationError::new(format!(
-                "initial event {index} references unknown packet {:?}",
-                event.payload
-            ))
-        })?;
-        let flow = flow(image, packet.flow).expect("packet validation established the flow");
-        if !semantic_events.insert((event.payload, event.kind, event.target)) {
-            return Err(ValidationError::new(format!(
-                "initial event {index} duplicates {:?} for payload {:?} at node {:?}",
-                event.kind, event.payload, event.target
-            )));
-        }
-
-        match event.kind {
-            EventKind::PacketArrival => {
-                if !packet.kind.is_data() || event.target != flow.source {
-                    return Err(ValidationError::new(format!(
-                        "PacketArrival event {index} for payload {:?} targets node {:?}, but flow {:?} is sourced by node {:?}",
-                        event.payload, event.target, flow.id, flow.source
-                    )));
-                }
-                if origin.id != event.target {
-                    return Err(ValidationError::new(format!(
-                        "PacketArrival event {index} origin {:?} must equal its owner node {:?}",
-                        origin.id, event.target
-                    )));
-                }
-                validate_remaining_route_time(
-                    image,
-                    flow,
-                    packet,
-                    event.key.time_ns,
-                    event.target,
-                    index,
-                )?;
-            }
-            EventKind::TxReady | EventKind::TxComplete => {
-                // A reverse control lane delivers a single RemoteArrival.
-                // The tagged flow's reverse route cannot reserve port time.
-                if packet.kind.is_control_frame() {
-                    return Err(ValidationError::new(format!(
-                        "{:?} event {index} cannot serve a control frame {:?}",
-                        event.kind, event.payload
-                    )));
-                }
-                if origin.id != event.target {
-                    return Err(ValidationError::new(format!(
-                        "{:?} event {index} origin {:?} must equal target owner {:?}",
-                        event.kind, origin.id, event.target
-                    )));
-                }
-                if !flow_route_contains_source(image, flow, packet.kind, event.target) {
-                    return Err(ValidationError::new(format!(
-                        "{:?} event {index} targets node {:?}, which does not own service for payload {:?}",
-                        event.kind, event.target, event.payload
-                    )));
-                }
-            }
-            EventKind::RemoteArrival => {
-                if packet.kind == PacketKind::StageNotify {
-                    // A stage notify crosses its host pair's lane, source to target.
-                    let on_lane = lane_channels.iter().any(|channel_index| {
-                        let channel = &image.channels[*channel_index];
-                        channel.source == origin.id && channel.target == event.target
-                    });
-                    if !on_lane || origin.id != flow.source || event.target != flow.target {
+            match event.kind {
+                EventKind::PacketArrival => {
+                    if !packet.kind.is_data() || event.target != flow.source {
                         return Err(ValidationError::new(format!(
-                            "stage notify RemoteArrival event {index} from {:?} to {:?} is not on its flow's lane",
+                            "PacketArrival event {index} for payload {:?} targets node {:?}, but flow {:?} is sourced by node {:?}",
+                            event.payload, event.target, flow.id, flow.source
+                        )));
+                    }
+                    if origin.id != event.target {
+                        return Err(ValidationError::new(format!(
+                            "PacketArrival event {index} origin {:?} must equal its owner node {:?}",
                             origin.id, event.target
                         )));
-                    }
-                } else if let PacketKind::Pfc(header) = packet.kind {
-                    control::record(
-                        *event,
-                        header,
-                        |owner, target, link| pfc_ingresses.get(&(owner, target, link)).copied(),
-                        &mut actions,
-                    ).map_err(|error| match error {
-                        control::ImportError::Undeclared => ValidationError::new(format!(
-                            "PFC RemoteArrival event {index} from {:?} to {:?} has no declared control lane for link {:?}",
-                            origin.id, event.target, header.controlled_link
-                        )),
-                        control::ImportError::Disabled(channel_index) => ValidationError::new(format!(
-                            "PFC RemoteArrival event {index} uses disabled priority {} on control lane {channel_index}",
-                            header.priority
-                        )),
-                    })?;
-                } else if let PacketKind::CreditReturn(header) = packet.kind {
-                    if !credit::returned(
-                        origin.id,
-                        event.target,
-                        header,
-                        |from, to, link| {
-                            credit
-                                .ingresses
-                                .get(&(from, to, link))
-                                .map(|i| i.control_channel_index)
-                        },
-                        credit_inflight
-                            .return_units_by_link
-                            .entry(header.controlled_link)
-                            .or_default(),
-                        &mut |index| {
-                            *credit_inflight
-                                .imported_returns_by_channel
-                                .entry(index)
-                                .or_default() += 1
-                        },
-                    ) {
-                        return Err(ValidationError::new(format!(
-                            "credit-return RemoteArrival event {index} from {:?} to {:?} has no declared control lane for link {:?}",
-                            origin.id, event.target, header.controlled_link
-                        )));
-                    }
-                } else {
-                    if !packet_route(flow, packet.kind).iter().any(|link_id| {
-                        declared_route_channels.contains(&(
-                            origin.id,
-                            event.target,
-                            EventKind::RemoteArrival,
-                            *link_id,
-                        ))
-                    }) {
-                        return Err(ValidationError::new(format!(
-                            "RemoteArrival event {index} from {:?} to {:?} has no declared route channel for payload {:?}",
-                            origin.id, event.target, event.payload
-                        )));
-                    }
-                    if !credit.egresses.is_empty() && target.kind == NodeKind::Switch {
-                        if let Some(incoming) = routed_arrival_link(image, *event, packet) {
-                            if let Some(&egress) = credit.egresses.get(&incoming) {
-                                credit::sent(
-                                    egress,
-                                    packet.size_bytes,
-                                    credit_inflight
-                                        .data_units_by_link
-                                        .entry(incoming)
-                                        .or_default(),
-                                );
-                            }
-                        }
                     }
                     validate_remaining_route_time(
                         image,
@@ -6835,27 +6787,155 @@ fn validate_events(
                         index,
                     )?;
                 }
-            }
-            EventKind::PacingTimer => {
-                if origin.id != event.target || event.target != flow.source {
-                    return Err(ValidationError::new(format!(
-                        "PacingTimer event {index} for payload {:?} must be owned by source host {:?}",
-                        event.payload, flow.source
-                    )));
+                EventKind::TxReady | EventKind::TxComplete => {
+                    // A reverse control lane delivers a single RemoteArrival.
+                    // The tagged flow's reverse route cannot reserve port time.
+                    if packet.kind.is_control_frame() {
+                        return Err(ValidationError::new(format!(
+                            "{:?} event {index} cannot serve a control frame {:?}",
+                            event.kind, event.payload
+                        )));
+                    }
+                    if origin.id != event.target {
+                        return Err(ValidationError::new(format!(
+                            "{:?} event {index} origin {:?} must equal target owner {:?}",
+                            event.kind, origin.id, event.target
+                        )));
+                    }
+                    if packet_egress_at(image, flow, packet, event.target).is_none() {
+                        return Err(ValidationError::new(format!(
+                            "{:?} event {index} targets node {:?}, which does not own service for payload {:?}",
+                            event.kind, event.target, event.payload
+                        )));
+                    }
                 }
-                if !packet.kind.is_data()
-                    && !packet.kind.is_timer_token()
-                    && packet.kind != PacketKind::StageNotify
-                {
-                    return Err(ValidationError::new(format!(
-                        "PacingTimer event {index} references non-data payload {:?}",
-                        event.payload
-                    )));
+                EventKind::RemoteArrival => {
+                    if packet.kind == PacketKind::StageNotify {
+                        // A stage notify crosses its host pair's lane, source to target.
+                        let on_lane = lane_channels.iter().any(|channel_index| {
+                            let channel = &image.channels[*channel_index];
+                            channel.source == origin.id && channel.target == event.target
+                        });
+                        if !on_lane || origin.id != flow.source || event.target != flow.target {
+                            return Err(ValidationError::new(format!(
+                                "stage notify RemoteArrival event {index} from {:?} to {:?} is not on its flow's lane",
+                                origin.id, event.target
+                            )));
+                        }
+                    } else if let PacketKind::Pfc(header) = packet.kind {
+                        control::record(
+                            *event,
+                            header,
+                            |owner, target, link| pfc_ingresses.get(&(owner, target, link)).copied(),
+                            &mut actions,
+                        ).map_err(|error| match error {
+                            control::ImportError::Undeclared => ValidationError::new(format!(
+                                "PFC RemoteArrival event {index} from {:?} to {:?} has no declared control lane for link {:?}",
+                                origin.id, event.target, header.controlled_link
+                            )),
+                            control::ImportError::Disabled(channel_index) => ValidationError::new(format!(
+                                "PFC RemoteArrival event {index} uses disabled priority {} on control lane {channel_index}",
+                                header.priority
+                            )),
+                        })?;
+                    } else if let PacketKind::CreditReturn(header) = packet.kind {
+                        if !credit::returned(
+                            origin.id,
+                            event.target,
+                            header,
+                            |from, to, link| {
+                                credit
+                                    .ingresses
+                                    .get(&(from, to, link))
+                                    .map(|i| i.control_channel_index)
+                            },
+                            credit_inflight
+                                .return_units_by_link
+                                .entry(header.controlled_link)
+                                .or_default(),
+                            &mut |index| {
+                                *credit_inflight
+                                    .imported_returns_by_channel
+                                    .entry(index)
+                                    .or_default() += 1
+                            },
+                        ) {
+                            return Err(ValidationError::new(format!(
+                                "credit-return RemoteArrival event {index} from {:?} to {:?} has no declared control lane for link {:?}",
+                                origin.id, event.target, header.controlled_link
+                            )));
+                        }
+                    } else {
+                        let decoded = spray::live_sprayed_data_path(image, packet);
+                        let route = match &decoded {
+                            Some(path) => &path.links[..path.len as usize],
+                            None => packet_route(flow, packet.kind),
+                        };
+                        if !route.iter().any(|link_id| {
+                            declared_route_channels.contains(&(
+                                origin.id,
+                                event.target,
+                                EventKind::RemoteArrival,
+                                *link_id,
+                            ))
+                        }) {
+                            return Err(ValidationError::new(format!(
+                                "RemoteArrival event {index} from {:?} to {:?} has no declared route channel for payload {:?}",
+                                origin.id, event.target, event.payload
+                            )));
+                        }
+                        if !credit.egresses.is_empty() && target.kind == NodeKind::Switch {
+                            if let Some(incoming) = routed_arrival_link(image, *event, packet) {
+                                if let Some(&egress) = credit.egresses.get(&incoming) {
+                                    credit::sent(
+                                        egress,
+                                        packet.size_bytes,
+                                        credit_inflight
+                                            .data_units_by_link
+                                            .entry(incoming)
+                                            .or_default(),
+                                    );
+                                }
+                            }
+                        }
+                        validate_remaining_route_time(
+                            image,
+                            flow,
+                            packet,
+                            event.key.time_ns,
+                            event.target,
+                            index,
+                        )?;
+                    }
                 }
+                EventKind::PacingTimer => {
+                    if origin.id != event.target || event.target != flow.source {
+                        return Err(ValidationError::new(format!(
+                            "PacingTimer event {index} for payload {:?} must be owned by source host {:?}",
+                            event.payload, flow.source
+                        )));
+                    }
+                    if !packet.kind.is_data()
+                        && !packet.kind.is_timer_token()
+                        && packet.kind != PacketKind::StageNotify
+                    {
+                        return Err(ValidationError::new(format!(
+                            "PacingTimer event {index} references non-data payload {:?}",
+                            event.payload
+                        )));
+                    }
+                }
+                EventKind::RetransmissionTimeout => unreachable!("handled before packet lookup"),
             }
-            EventKind::RetransmissionTimeout => unreachable!("handled before packet lookup"),
+            Ok(())
+        },
+    )
+    .map_err(|refusal| match refusal {
+        structure::EventRefusal::Header(refusal) => {
+            refusal.report(&image.nodes, &image.initial_events)
         }
-    }
+        structure::EventRefusal::Body(error) => error,
+    })?;
     Ok((actions, credit_inflight))
 }
 
@@ -6871,9 +6951,14 @@ fn validate_remaining_route_time(
     if start_node == terminal {
         return Ok(());
     }
+    let decoded = spray::live_sprayed_data_path(image, packet);
+    let route = match &decoded {
+        Some(path) => &path.links[..path.len as usize],
+        None => packet_route(flow, packet.kind),
+    };
     let mut remaining_delay = 0_u64;
     let mut started = false;
-    for link_id in packet_route(flow, packet.kind) {
+    for link_id in route {
         let link = link(image, *link_id).expect("flow validation established the route link");
         if link.source == start_node {
             started = true;
@@ -7146,7 +7231,12 @@ fn validate_global_time_capacity(
         if position.first_crossing != usize::MAX && position.first_selection == usize::MAX {
             continue;
         }
-        for link_id in packet_route(flow, packet.kind) {
+        let decoded = spray::live_sprayed_data_path(image, packet);
+        let route = match &decoded {
+            Some(path) => &path.links[..path.len as usize],
+            None => packet_route(flow, packet.kind),
+        };
+        for link_id in route {
             let link = link(image, *link_id).expect("flow validation established the route link");
             let delay = link
                 .delay_ns(packet.size_bytes)
@@ -7204,28 +7294,40 @@ fn validate_global_time_capacity(
                 .min(dcqcn.rate.total_bytes - generator.bytes_emitted),
             FlowGeneratorKind::Roce(roce) => roce_future_data_max_bytes(roce),
         };
-        for link_id in &flow.route {
-            let link = link(image, *link_id).expect("flow validation established the route link");
-            let delay = link
-                .delay_ns(maximum_packet_size_bytes)
-                .map_err(|error| {
-                    ValidationError::new(format!(
+        let mut link_err = None;
+        spray::for_each_forward_link(image, flow, |link_id| {
+            if link_err.is_some() {
+                return;
+            }
+            let link = link(image, link_id).expect("flow validation established the route link");
+            let delay = match link.delay_ns(maximum_packet_size_bytes) {
+                Ok(delay) => delay,
+                Err(error) => {
+                    link_err = Some(ValidationError::new(format!(
                         "link {:?} delay overflows for flow {:?} generator packet size {maximum_packet_size_bytes}: {error}",
                         link.id, flow.id
-                    ))
-                })?;
-            let flow_delay = delay.checked_mul(remaining).ok_or_else(|| {
-                ValidationError::new(format!(
+                    )));
+                    return;
+                }
+            };
+            let Some(flow_delay) = delay.checked_mul(remaining) else {
+                link_err = Some(ValidationError::new(format!(
                     "conservative service-time bound overflows for flow {:?} generator on link {:?}",
                     flow.id, link.id
-                ))
-            })?;
-            service_bound = service_bound.checked_add(flow_delay).ok_or_else(|| {
-                ValidationError::new(format!(
+                )));
+                return;
+            };
+            let Some(next_bound) = service_bound.checked_add(flow_delay) else {
+                link_err = Some(ValidationError::new(format!(
                     "conservative service-time bound overflows for flow {:?} generator on link {:?}",
                     flow.id, link.id
-                ))
-            })?;
+                )));
+                return;
+            };
+            service_bound = next_bound;
+        });
+        if let Some(error) = link_err {
+            return Err(error);
         }
     }
     let work = future_work(image, flow_index, resident_packets)?;
@@ -7648,7 +7750,11 @@ fn routed_arrival_link(
     packet: &crate::PacketDescriptor,
 ) -> Option<LinkId> {
     let flow = flow(image, packet.flow)?;
-    let route = packet_route(flow, packet.kind);
+    let decoded = spray::live_sprayed_data_path(image, packet);
+    let route = match &decoded {
+        Some(path) => &path.links[..path.len as usize],
+        None => packet_route(flow, packet.kind),
+    };
     let terminal = packet_terminal(flow, packet.kind);
     route
         .iter()
@@ -7747,17 +7853,21 @@ fn pfc_entering_flows(
         }
     }
     for (index, flow) in image.flows.iter().enumerate() {
-        for (route, data) in [(&flow.route, true), (&flow.reverse_route, false)] {
-            for pair in route.windows(2) {
-                let Some(lists) =
-                    link(image, pair[1]).and_then(|next| entering.get_mut(&(pair[0], next.source)))
-                else {
-                    continue;
-                };
-                let list = if data { &mut lists.0 } else { &mut lists.1 };
-                if list.last() != Some(&index) {
-                    list.push(index);
+        spray::for_each_forward_hop(image, flow, |link_id, target| {
+            if let Some(lists) = entering.get_mut(&(link_id, target)) {
+                if lists.0.last() != Some(&index) {
+                    lists.0.push(index);
                 }
+            }
+        });
+        for pair in flow.reverse_route.windows(2) {
+            let Some(lists) =
+                link(image, pair[1]).and_then(|next| entering.get_mut(&(pair[0], next.source)))
+            else {
+                continue;
+            };
+            if lists.1.last() != Some(&index) {
+                lists.1.push(index);
             }
         }
     }
@@ -7833,24 +7943,57 @@ fn future_work(
                 .map_or((&[][..], &[][..]), |(data, feedback)| {
                     (data.as_slice(), feedback.as_slice())
                 });
-            pfc::forecast::work(
-                ingress,
-                &mut pfc_by_node[owner.id.0 as usize],
-                &mut pfc_by_channel[ingress.control_channel_index as usize],
-                (data_flows, feedback_flows),
-                |index| {
-                    (
-                        &image.flows[index],
-                        data_by_flow[index],
-                        feedback_by_flow[index],
-                    )
-                },
-                |id| {
-                    let mut group = resident_groups.group(image, resident_packets, id);
-                    move || group.next()
-                },
-                |id| flow_index.position(image, id),
-            )?;
+            if image.spray.is_some() {
+                let lane = &mut pfc_by_channel[ingress.control_channel_index as usize];
+                pfc::forecast::work(
+                    ingress,
+                    &mut pfc_by_node[owner.id.0 as usize],
+                    lane,
+                    (&[], feedback_flows),
+                    |index| {
+                        (
+                            &image.flows[index],
+                            data_by_flow[index],
+                            feedback_by_flow[index],
+                        )
+                    },
+                    |id| {
+                        let mut group = resident_groups.group(image, resident_packets, id);
+                        move || group.next()
+                    },
+                    |id| flow_index.position(image, id),
+                )?;
+                for &index in data_flows {
+                    let class = usize::from(image.flows[index].priority);
+                    if ingress.xoff_threshold_bytes[class] != 0 && data_by_flow[index] != 0 {
+                        lane.active[class] = true;
+                        let extra = data_by_flow[index]
+                            .checked_mul(2)
+                            .ok_or(CountError::Frames)?;
+                        add_packet_count(&mut pfc_by_node[owner.id.0 as usize], extra)?;
+                        add_packet_count(&mut lane.frames, extra)?;
+                    }
+                }
+            } else {
+                pfc::forecast::work(
+                    ingress,
+                    &mut pfc_by_node[owner.id.0 as usize],
+                    &mut pfc_by_channel[ingress.control_channel_index as usize],
+                    (data_flows, feedback_flows),
+                    |index| {
+                        (
+                            &image.flows[index],
+                            data_by_flow[index],
+                            feedback_by_flow[index],
+                        )
+                    },
+                    |id| {
+                        let mut group = resident_groups.group(image, resident_packets, id);
+                        move || group.next()
+                    },
+                    |id| flow_index.position(image, id),
+                )?;
+            }
         }
         for ingress in image.switch_states[owner.state_slot as usize]
             .queues
@@ -7868,22 +8011,46 @@ fn future_work(
                 .map_or((&[][..], &[][..]), |(data, feedback)| {
                     (data.as_slice(), feedback.as_slice())
                 });
-            let controller_frames = credit::work(
-                ingress,
-                (data_flows, feedback_flows),
-                |index| {
-                    (
-                        &image.flows[index],
-                        data_by_flow[index],
-                        feedback_by_flow[index],
-                    )
-                },
-                |id| {
-                    let mut group = resident_groups.group(image, resident_packets, id);
-                    move || group.next()
-                },
-                |id| flow_index.position(image, id),
-            )?;
+            let mut controller_frames = if image.spray.is_some() {
+                let mut frames = credit::work(
+                    ingress,
+                    (&[], feedback_flows),
+                    |index| {
+                        (
+                            &image.flows[index],
+                            data_by_flow[index],
+                            feedback_by_flow[index],
+                        )
+                    },
+                    |id| {
+                        let mut group = resident_groups.group(image, resident_packets, id);
+                        move || group.next()
+                    },
+                    |id| flow_index.position(image, id),
+                )?;
+                for &index in data_flows {
+                    add_packet_count(&mut frames, data_by_flow[index])?;
+                }
+                frames
+            } else {
+                credit::work(
+                    ingress,
+                    (data_flows, feedback_flows),
+                    |index| {
+                        (
+                            &image.flows[index],
+                            data_by_flow[index],
+                            feedback_by_flow[index],
+                        )
+                    },
+                    |id| {
+                        let mut group = resident_groups.group(image, resident_packets, id);
+                        move || group.next()
+                    },
+                    |id| flow_index.position(image, id),
+                )?
+            };
+            let _ = &mut controller_frames;
             add_packet_count(&mut pfc_by_node[owner.id.0 as usize], controller_frames)?;
             add_packet_count(
                 &mut pfc_by_channel[ingress.control_channel_index as usize].frames,
@@ -7919,16 +8086,28 @@ fn validate_counters(image: &SimulationImage, work: &FutureWork) -> Result<(), V
             &mut received_by_node[flow.source.0 as usize],
             *feedback_count,
         )?;
-        for link_id in packet_route(flow, PacketKind::Data) {
-            let route_link = link(image, *link_id).expect("flow validation established the link");
-            add_packet_count(
+        let mut charge_data_err = None;
+        spray::for_each_forward_link(image, flow, |link_id| {
+            if charge_data_err.is_some() {
+                return;
+            }
+            let route_link = link(image, link_id).expect("flow validation established the link");
+            if let Err(err) = add_packet_count(
                 &mut departed_by_node[route_link.source.0 as usize],
                 *data_count,
-            )?;
-            add_packet_count(
+            ) {
+                charge_data_err = Some(err);
+                return;
+            }
+            if let Err(err) = add_packet_count(
                 &mut traversing_by_node[route_link.source.0 as usize],
                 *data_count,
-            )?;
+            ) {
+                charge_data_err = Some(err);
+            }
+        });
+        if let Some(err) = charge_data_err {
+            return Err(err.into());
         }
         for link_id in packet_route(flow, PacketKind::Feedback) {
             let route_link = link(image, *link_id).expect("flow validation established the link");
@@ -8230,10 +8409,10 @@ fn validate_origin_sequences(
         .iter()
         .zip(work.data_by_flow.iter().zip(work.feedback_by_flow.iter()))
     {
-        for link_id in packet_route(flow, PacketKind::Data) {
-            let route_link = link(image, *link_id).expect("flow validation established the link");
+        spray::for_each_forward_link(image, flow, |link_id| {
+            let route_link = link(image, link_id).expect("flow validation established the link");
             transmissions_by_node[route_link.source.0 as usize] += u128::from(*data_count);
-        }
+        });
         for link_id in packet_route(flow, PacketKind::Feedback) {
             let route_link = link(image, *link_id).expect("flow validation established the link");
             transmissions_by_node[route_link.source.0 as usize] += u128::from(*feedback_count);
@@ -8705,37 +8884,34 @@ fn payload_reservation_error(
 }
 
 fn possible_emission_links(image: &SimulationImage) -> BTreeSet<LinkId> {
-    let mut links = image
+    let mut links = BTreeSet::new();
+    for packet in image
         .initial_packets
         .iter()
         .filter(|packet| !packet.kind.is_control_frame())
-        .flat_map(|packet| {
-            flow(image, packet.flow)
-                .into_iter()
-                .flat_map(|flow| packet_route(flow, packet.kind).iter().copied())
-        })
-        .collect::<BTreeSet<_>>();
-    links.extend(
-        image
-            .host_states
-            .iter()
-            .flat_map(staged_generators)
-            .filter(|generator| {
-                remaining_generator_packets(*generator).is_ok_and(|count| count > 0)
-            })
-            .filter_map(|generator| flow(image, generator.flow))
-            .flat_map(|flow| flow.route.iter().copied()),
-    );
+    {
+        if let Some(flow) = flow(image, packet.flow) {
+            if let Some(decoded) = spray::live_sprayed_data_path(image, packet) {
+                links.extend(decoded.links[..decoded.len as usize].iter().copied());
+            } else if image.spray.is_some() && packet.kind.is_data() {
+                spray::for_each_forward_link(image, flow, |link_id| {
+                    links.insert(link_id);
+                });
+            } else {
+                links.extend(packet_route(flow, packet.kind).iter().copied());
+            }
+        }
+    }
+    for generator in image.host_states.iter().flat_map(staged_generators) {
+        if remaining_generator_packets(generator).is_ok_and(|count| count > 0) {
+            if let Some(flow) = flow(image, generator.flow) {
+                spray::for_each_forward_link(image, flow, |link_id| {
+                    links.insert(link_id);
+                });
+            }
+        }
+    }
     links
-}
-
-fn flow_route_contains_source(
-    image: &SimulationImage,
-    flow: &FlowDescriptor,
-    packet_kind: PacketKind,
-    source: NodeId,
-) -> bool {
-    flow_egress_at(image, flow, packet_kind, source).is_some()
 }
 
 fn flow_egress_at(
@@ -8750,10 +8926,25 @@ fn flow_egress_at(
         .find(|link_id| link(image, *link_id).is_some_and(|link| link.source == source))
 }
 
+fn packet_egress_at(
+    image: &SimulationImage,
+    flow: &FlowDescriptor,
+    packet: &crate::PacketDescriptor,
+    source: NodeId,
+) -> Option<LinkId> {
+    if let Some(decoded) = spray::live_sprayed_data_path(image, packet) {
+        return decoded.links[..decoded.len as usize]
+            .iter()
+            .copied()
+            .find(|link_id| link(image, *link_id).is_some_and(|link| link.source == source));
+    }
+    flow_egress_at(image, flow, packet.kind, source)
+}
+
 pub(crate) fn event_egress(image: &SimulationImage, event: &crate::Event) -> Option<LinkId> {
     let packet = packet(image, event.payload)?;
     let flow = flow(image, packet.flow)?;
-    flow_egress_at(image, flow, packet.kind, event.target)
+    packet_egress_at(image, flow, packet, event.target)
 }
 
 fn packet_remote_target_after_link(
@@ -8770,9 +8961,24 @@ pub(crate) fn packet_target_after_link(
     egress: LinkId,
 ) -> Option<NodeId> {
     let flow = flow(image, packet.flow)?;
-    let route = packet_route(flow, packet.kind);
+    let sprayed = spray::live_sprayed_data_path(image, packet);
+    let route: &[LinkId] = match &sprayed {
+        Some(decoded) => &decoded.links[..decoded.len as usize],
+        None => packet_route(flow, packet.kind),
+    };
+    target_after_link_on(image, route, packet, egress)
+}
+
+/// The LP that receives `packet` after it leaves `egress` on `route`.
+pub(crate) fn target_after_link_on(
+    image: &SimulationImage,
+    route: &[LinkId],
+    packet: &crate::PacketDescriptor,
+    egress: LinkId,
+) -> Option<NodeId> {
+    let terminal = packet_terminal(flow(image, packet.flow)?, packet.kind);
     let index = route.iter().position(|link_id| *link_id == egress)?;
-    route_target(image, route, index, packet_terminal(flow, packet.kind))
+    route_target(image, route, index, terminal)
 }
 
 pub(crate) fn packet_incoming_link_at(
@@ -8781,8 +8987,22 @@ pub(crate) fn packet_incoming_link_at(
     target: NodeId,
 ) -> Option<LinkId> {
     let flow = flow(image, packet.flow)?;
-    let route = packet_route(flow, packet.kind);
-    let terminal = packet_terminal(flow, packet.kind);
+    let sprayed = spray::live_sprayed_data_path(image, packet);
+    let route: &[LinkId] = match &sprayed {
+        Some(decoded) => &decoded.links[..decoded.len as usize],
+        None => packet_route(flow, packet.kind),
+    };
+    incoming_link_on(image, route, packet, target)
+}
+
+/// The link of `route` that delivers `packet` to `target`.
+pub(crate) fn incoming_link_on(
+    image: &SimulationImage,
+    route: &[LinkId],
+    packet: &crate::PacketDescriptor,
+    target: NodeId,
+) -> Option<LinkId> {
+    let terminal = packet_terminal(flow(image, packet.flow)?, packet.kind);
     route
         .iter()
         .copied()
@@ -9519,7 +9739,8 @@ mod tests {
             seed: 0,
             stage_joins: Vec::new(),
             seeded_all_to_alls: Vec::new(),
-            stage_streams: Vec::new(),
+            stage_streams: Box::default(),
+            spray: None,
         };
         assert!(
             super::possible_emission_links(&image).is_empty(),

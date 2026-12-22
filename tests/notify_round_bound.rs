@@ -333,7 +333,8 @@ fn no_channel_compute_chain_image(blocked_count: usize) -> SimulationImage {
         seed: 11,
         stage_joins: Vec::new(),
         seeded_all_to_alls: Vec::new(),
-        stage_streams: Vec::new(),
+        stage_streams: Box::default(),
+        spray: None,
     }
 }
 
@@ -670,7 +671,8 @@ fn periodic_generator_u64_max_stop_image() -> SimulationImage {
         seed: 1,
         stage_joins: Vec::new(),
         seeded_all_to_alls: Vec::new(),
-        stage_streams: Vec::new(),
+        stage_streams: Box::default(),
+        spray: None,
     }
 }
 

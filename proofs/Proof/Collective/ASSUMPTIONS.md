@@ -366,3 +366,40 @@ CI does not evaluate `FlowSpec`, `WorkloadSpec` or `PartitionSpec` on
 captured data. Lean checks their theorems, and the identity corpus exercises
 the compiler and validator. Run `./proofs/mutate-collective.sh` and
 `./proofs/mutate-partition.sh` separately to test proof sensitivity.
+
+## LeanGuard checker bridge
+
+[Guard.lean](Guard.lean) and [GuardReplay.lean](GuardReplay.lean) bridge
+LeanGuard's two collective checkers against `CollectiveSpec` for the standard
+algorithms: AllGather, ReduceScatter, all-reduce, all-to-all and send/recv.
+
+- **Declaration reader** (`CollectiveWitness.lean`). For a declaration that
+  `Reads` as an admitted collective, `ring_stage` states that the target, block
+  and predecessors which the reader computes for a ring stage are the fields of
+  `ringStage`. It covers implicit and explicit rings and both chunk policies.
+- **Log checker** (`CollectiveEventLog.lean`). A `Standard` row is on one ring
+  in rank order, a uniform all-to-all or a send/recv. `transport_matches` states
+  that such a row passes `checkTransportRow` exactly when its position is legal,
+  it `Matches` the specification's stage there and the shared transport checks
+  pass. `stage_mem` places that stage in `stages`. `replay_matches` lifts this
+  to every accepted trace, and `activation_count` equates the release count of a
+  gated ring with the number of stages.
+- **Recorded remainder.** `policy_iff` lists the two other row shapes that the
+  log checker admits. On explicit channels `checkCoverage` derives the block
+  size from the log and `checkChannelRings` reads the ring order off it. On
+  seeded pairs the bytes come from the reconstructed matrix. Neither is restated.
+  `Reads` takes each channel's inverse as given, because `parseGroups` builds it
+  in its permutation check. The reader's loops, its external dependency lookup
+  and its NVLink delays are not restated. A row names its external predecessors,
+  and only their shape and byte count are related to `Waits.entry` here.
+- **Other algorithms.** The recursive, hierarchical and broadcast rows have
+  their own bridges, including `derive` and `replay_iff`. The double-tree row
+  bridges the decoded schedule and broadcast progress. It has no theorem for the
+  tree arms of `deriveStages`, `checkPartition` or `checkExchanges`.
+- **Evidence.** [GuardWitness.lean](GuardWitness.lean) runs the reader's ring
+  geometry on every captured ring of the [kernel instance](Witness.lean) and
+  obtains the lowered stages. It also takes one released row of each shape from
+  the committed CI certificates, shows that the checker accepts and matches it,
+  and refuses the row after moving its block by one byte.
+  `./proofs/mutate-bridges.sh collectives` changes the all-reduce owner offset,
+  the reader's predecessor and the log checker's `UniformFloor` block offset.

@@ -195,7 +195,8 @@ fn late_duplicate_requires_reverse_channels_after_roce_completion() {
     }
     let duplicate = run
         .observed_packets
-        .into_iter()
+        .iter()
+        .copied()
         .find(|packet| packet.flow == flow.id && matches!(packet.kind, PacketKind::RoceData(_)))
         .unwrap();
     image.initial_packets = run.resident_packets;

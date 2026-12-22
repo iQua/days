@@ -802,6 +802,51 @@ tested end-to-end across backends in `tests/roce_selective.rs`, and mutated
 in `./proofs/mutate-selective.sh`. The [ledger](Proof/Selective/ASSUMPTIONS.md)
 lists caller bindings and boundaries.
 
+## Per-packet spraying
+
+[The specification](Proof/Spray/Spec.lean) follows Ultra Ethernet 1.0.2
+§§3.5.10.1, 3.6.16.1, and 3.6.16.3–3.6.16.4 for `[routing] policy = "Spray"`
+across canonical k-ary FatTree and SpectrumX Rail fabrics (`random`, `permute`,
+`ecmp`, and `feedback` modes). It lists the differences from UET (seeded
+SplitMix64 hashing, deterministic affine per-epoch permutation, structured
+fabric paths underneath, constant-hold feedback FIFO, and R25 selective
+recovery requirement for reliable RoCE queue pairs).
+
+- [SpecLaws](Proof/Spray/SpecLaws.lean) proves affine permutation bijectivity
+  and epoch uniqueness, feedback-mode penalized-EV skipping, saturation
+  bypass, bounded termination in at most `E` probes, FIFO-to-abstract-set
+  equivalence, path rank legality, and union-channel completeness.
+- [Hash](Proof/Spray/Hash.lean) proves `hash_words`, `hash2`, `hash4`, and
+  `flow_key` refine `SpraySpec.hashWords` and `SpraySpec.flowKey`.
+- [Permute](Proof/Spray/Permute.lean) proves `epoch_params`,
+  `permute_in_epoch`, `permute`, `cached_epoch_params`, `cached_permute`,
+  `select_random`, `select_permute`, and `select_ecmp` refine `SpraySpec`,
+  including exact equivalence of the runtime epoch cache.
+- [Feedback](Proof/Spray/Feedback.lean) proves `is_saturated`,
+  `feedback_expire`, `feedback_penalize`, `feedback_select`, and
+  `feedback_fifo_valid` refine `SpraySpec`'s abstract penalty queue.
+- [Path](Proof/Spray/Path.lean) and [Channels](Proof/Spray/Channels.lean)
+  prove `candidate_count`, `ecmp_rank`, `choice_to_rank`, `decode_path_links`,
+  and `collect_pair_forward_hops` cover every canonical equal-cost path and
+  union channel.
+- [Admit](Proof/Spray/Admit.lean) covers config validation, fabric shape
+  checks, Go-Back-N RoCE refusal, checkpoint cut consistency, strictly sorted
+  live packet choices, and binary-search lookup.
+- [Premises](Proof/Spray/Premises.lean) derives the wiring and penalty-queue
+  assumptions of these theorems from finite checks, which the witness applies
+  to the tables and the checkpoint of real runs.
+- [Guard](Proof/Spray/Guard.lean) proves step-for-step agreement between
+  LeanGuard's `LeanGuard.Days.Spray` checker (`days_mechanisms_check spray`)
+  and `SpraySpec`.
+
+CI checks real Scalar runs through [the witness](Proof/Spray/Witness.lean)
+and `tests/spray_witness.rs`, covering non-power-of-two fanout (`k=6` FatTree
+`m=9` over 2 full epochs and Rail `psws=3`), all-paths-penalized feedback
+saturation bypass, Selective RoCE retry across an unedited checkpoint cut,
+negative corrupted captures, and LeanGuard CLI checks. Run
+`./proofs/mutate-spray.sh` for the semantic mutations. The
+[ledger](Proof/Spray/ASSUMPTIONS.md) lists caller bindings and boundaries.
+
 ## Register a proof group
 
 Create `proofs/Proof/<Group>/` with the Lean modules, assumption ledger

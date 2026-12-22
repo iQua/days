@@ -17,6 +17,7 @@ mod roce_keys;
 mod routes;
 #[cfg(feature = "serving")]
 pub(crate) mod serving;
+mod spray;
 mod stages;
 mod trees;
 mod witnesses;
@@ -207,6 +208,10 @@ struct SourceEcnRow {
 #[serde(deny_unknown_fields)]
 struct SourceRouting {
     policy: String,
+    spray: Option<String>,
+    entropy_count: Option<u64>,
+    hold_ns: Option<u64>,
+    saturated_pct: Option<u64>,
 }
 
 /// How a flow chooses among equal-cost fabric paths. The default `ShortestPath` uses a single path
@@ -218,6 +223,8 @@ enum RoutingPolicy {
     FatTreeEcmp,
     /// On a rail fabric, the source leaf chooses a spine using SimAI's per-flow Murmur3 hash.
     SimAiEcmp,
+    /// Per-packet spraying across canonical equal-cost fabric paths (R26).
+    Spray(days_executor::SprayConfig),
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -2044,20 +2051,29 @@ impl SupportedModel {
             &mut collectives,
         );
 
-        let routing = match source
-            .routing
-            .as_ref()
-            .map(|routing| routing.policy.as_str())
-        {
-            None | Some("ShortestPath") => RoutingPolicy::ShortestPath,
-            Some("FatTreeEcmp") => RoutingPolicy::FatTreeEcmp,
-            Some("SimAiEcmp") => RoutingPolicy::SimAiEcmp,
-            Some(unsupported) => {
-                return Err(CompileError::Unsupported(format!(
-                    "unsupported `routing.policy` `{unsupported}`; Days lowering supports \
-                     ShortestPath, FatTreeEcmp and SimAiEcmp"
-                )));
-            }
+        let routing = match source.routing.as_ref() {
+            None => RoutingPolicy::ShortestPath,
+            Some(routing) => match routing.policy.as_str() {
+                "ShortestPath" => {
+                    spray::reject_spray_options(routing)?;
+                    RoutingPolicy::ShortestPath
+                }
+                "FatTreeEcmp" => {
+                    spray::reject_spray_options(routing)?;
+                    RoutingPolicy::FatTreeEcmp
+                }
+                "SimAiEcmp" => {
+                    spray::reject_spray_options(routing)?;
+                    RoutingPolicy::SimAiEcmp
+                }
+                "Spray" => RoutingPolicy::Spray(spray::parse_spray_config(routing)?),
+                unsupported => {
+                    return Err(CompileError::Unsupported(format!(
+                        "unsupported `routing.policy` `{unsupported}`; Days lowering supports \
+                         ShortestPath, FatTreeEcmp, SimAiEcmp and Spray"
+                    )));
+                }
+            },
         };
 
         let propagation = match (link.propagation_ns, link.propagation_tiers) {
@@ -4949,6 +4965,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         ),
         routes::Refusal::Unreachable(index) => unreachable_flow(&flows[index]),
     };
+    let mut spray_image = None;
     match model.routing {
         RoutingPolicy::ShortestPath => {}
         RoutingPolicy::SimAiEcmp => {
@@ -4988,6 +5005,28 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             flow_descriptors.as_mut_slice(),
         )
         .map_err(refused)?,
+        RoutingPolicy::Spray(spray_config) => {
+            #[cfg(feature = "serving")]
+            if serving.is_some() {
+                return Err(CompileError::Unsupported(
+                    "serving grafts do not support `routing.policy = \"Spray\"`".to_owned(),
+                ));
+            }
+            spray_image = Some(spray::build_spray_image(
+                spray_config,
+                model.seed,
+                profile,
+                graph,
+                host_topology_ids,
+                host_attachment_switches,
+                ids,
+                &flows,
+                &collective_table,
+                &compute_table,
+                &roce_keys,
+                flow_descriptors.as_mut_slice(),
+            )?);
+        }
     }
     validate_input_bounds(&flows)?;
 
@@ -5663,9 +5702,12 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
     };
     #[cfg(not(feature = "serving"))]
     let (mut switch_states, links) = fabric.ports(model, graph)?;
+    let mut pair_hops = spray_image
+        .as_ref()
+        .map(|spray| spray::PairHopCache::new(&spray.fabric));
     let mut channel_keys = BTreeSet::<(LinkId, NodeId)>::new();
     let mut min_packet_size_by_link = BTreeMap::<LinkId, u64>::new();
-    for (flow, input) in flow_descriptors.iter().zip(&flows) {
+    for (flow_idx, (flow, input)) in flow_descriptors.iter().zip(&flows).enumerate() {
         if packet_count(&input.traffic) == 0 || input.notify_delay_ns().is_some() {
             continue;
         }
@@ -5686,6 +5728,58 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             }
             TrafficKind::Constant => input.traffic.packet_size_bytes,
         };
+        if let (Some(spray), Some(cache)) = (spray_image.as_ref(), pair_hops.as_mut()) {
+            let sf = &spray.flows[flow_idx];
+            if sf.routed {
+                for &(link_id, next_link) in cache.edges(sf.src_slot, sf.dst_slot) {
+                    let link = links.get(link_id.0 as usize).ok_or_else(|| {
+                        CompileError::Invalid(format!(
+                            "flow {:?} references missing link {link_id:?}",
+                            flow.id
+                        ))
+                    })?;
+                    link.delay_ns(data_min_size).map_err(|error| {
+                        CompileError::Invalid(format!(
+                            "link {link_id:?} delay overflows for flow {:?} data packet: {error}",
+                            flow.id
+                        ))
+                    })?;
+                    let target =
+                        next_link.map_or(flow.target, |next| links[next.0 as usize].source);
+                    channel_keys.insert((link_id, target));
+                    min_packet_size_by_link
+                        .entry(link_id)
+                        .and_modify(|size| *size = (*size).min(data_min_size))
+                        .or_insert(data_min_size);
+                }
+            }
+            if let Some((size, kind)) = input.traffic.feedback_frame(&roce_keys) {
+                for (index, link_id) in flow.reverse_route.iter().enumerate() {
+                    let link = links.get(link_id.0 as usize).ok_or_else(|| {
+                        CompileError::Invalid(format!(
+                            "flow {:?} references missing link {link_id:?}",
+                            flow.id
+                        ))
+                    })?;
+                    link.delay_ns(size).map_err(|error| {
+                        CompileError::Invalid(format!(
+                            "link {link_id:?} delay overflows for flow {:?} {kind} packet: {error}",
+                            flow.id
+                        ))
+                    })?;
+                    let target = flow
+                        .reverse_route
+                        .get(index + 1)
+                        .map_or(flow.source, |next| links[next.0 as usize].source);
+                    channel_keys.insert((*link_id, target));
+                    min_packet_size_by_link
+                        .entry(*link_id)
+                        .and_modify(|s| *s = (*s).min(size))
+                        .or_insert(size);
+                }
+            }
+            continue;
+        }
         let mut routed_packets = vec![(flow.route.as_slice(), flow.target, data_min_size, "data")];
         if let Some((size, kind)) = input.traffic.feedback_frame(&roce_keys) {
             routed_packets.push((flow.reverse_route.as_slice(), flow.source, size, kind));
@@ -5770,7 +5864,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
     if let Some(pfc) = pfc {
         let mut monitored_paths = BTreeSet::<(LinkId, NodeId)>::new();
         let mut max_frame_by_link_priority = BTreeMap::<(LinkId, usize), u64>::new();
-        for (descriptor, input) in flow_descriptors.iter().zip(&flows) {
+        for (flow_idx, (descriptor, input)) in flow_descriptors.iter().zip(&flows).enumerate() {
             // Data uses the flow's class along the forward path. Receiver feedback uses the
             // feedback class on the reverse path.
             let priority = usize::from(descriptor.priority);
@@ -5781,11 +5875,23 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     (TrafficKind::Roce(_), Termination::Bytes(total)) => mtu.min(*total),
                     _ => mtu,
                 };
-                for link_id in &descriptor.route {
-                    max_frame_by_link_priority
-                        .entry((*link_id, priority))
-                        .and_modify(|maximum| *maximum = (*maximum).max(data_size))
-                        .or_insert(data_size);
+                if let (Some(spray), Some(cache)) = (spray_image.as_ref(), pair_hops.as_mut()) {
+                    let sf = &spray.flows[flow_idx];
+                    if sf.routed {
+                        for &(link_id, _) in cache.edges(sf.src_slot, sf.dst_slot) {
+                            max_frame_by_link_priority
+                                .entry((link_id, priority))
+                                .and_modify(|maximum| *maximum = (*maximum).max(data_size))
+                                .or_insert(data_size);
+                        }
+                    }
+                } else {
+                    for link_id in &descriptor.route {
+                        max_frame_by_link_priority
+                            .entry((*link_id, priority))
+                            .and_modify(|maximum| *maximum = (*maximum).max(data_size))
+                            .or_insert(data_size);
+                    }
                 }
             }
             let feedback_priority = usize::from(descriptor.feedback_priority);
@@ -5808,11 +5914,27 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                         NodeKind::Host => pfc.host_links,
                     }
             };
-            for pair in descriptor.route.windows(2) {
-                let controlled = links[pair[0].0 as usize];
-                let downstream = links[pair[1].0 as usize].source;
-                if monitored(controlled, downstream) {
-                    monitored_paths.insert((controlled.id, downstream));
+            if let (Some(spray), Some(cache)) = (spray_image.as_ref(), pair_hops.as_mut()) {
+                let sf = &spray.flows[flow_idx];
+                if sf.routed {
+                    for &(from, to) in cache.edges(sf.src_slot, sf.dst_slot) {
+                        let Some(to) = to else {
+                            continue;
+                        };
+                        let controlled = links[from.0 as usize];
+                        let downstream = links[to.0 as usize].source;
+                        if monitored(controlled, downstream) {
+                            monitored_paths.insert((controlled.id, downstream));
+                        }
+                    }
+                }
+            } else {
+                for pair in descriptor.route.windows(2) {
+                    let controlled = links[pair[0].0 as usize];
+                    let downstream = links[pair[1].0 as usize].source;
+                    if monitored(controlled, downstream) {
+                        monitored_paths.insert((controlled.id, downstream));
+                    }
                 }
             }
             if feedback.is_some() {
@@ -5916,7 +6038,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
 
     if let Some(credit) = model.credit {
         let mut monitored_paths = BTreeSet::<(LinkId, NodeId)>::new();
-        for (descriptor, input) in flow_descriptors.iter().zip(&flows) {
+        for (flow_idx, (descriptor, input)) in flow_descriptors.iter().zip(&flows).enumerate() {
             if graph.node_count() > 1 {
                 validate_credit_route_up_down(
                     profile,
@@ -5935,18 +6057,47 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     &switch_states,
                 )?;
             }
-            credit::monitors(
-                &descriptor.route,
-                &descriptor.reverse_route,
-                input.traffic.feedback_frame(&roce_keys).is_some(),
-                |link| {
-                    let owner = links[link.0 as usize].source;
-                    (owner, nodes[owner.0 as usize].kind == NodeKind::Switch)
-                },
-                &mut |link, owner| {
-                    monitored_paths.insert((link, owner));
-                },
-            );
+            if let (Some(spray), Some(cache)) = (spray_image.as_ref(), pair_hops.as_mut()) {
+                let sf = &spray.flows[flow_idx];
+                if sf.routed {
+                    for &(from, to) in cache.edges(sf.src_slot, sf.dst_slot) {
+                        let Some(to) = to else {
+                            continue;
+                        };
+                        let owner = links[to.0 as usize].source;
+                        if nodes[owner.0 as usize].kind == NodeKind::Switch {
+                            monitored_paths.insert((from, owner));
+                        }
+                    }
+                }
+                if input.traffic.feedback_frame(&roce_keys).is_some() {
+                    credit::monitors(
+                        &[],
+                        &descriptor.reverse_route,
+                        true,
+                        |link| {
+                            let owner = links[link.0 as usize].source;
+                            (owner, nodes[owner.0 as usize].kind == NodeKind::Switch)
+                        },
+                        &mut |link, owner| {
+                            monitored_paths.insert((link, owner));
+                        },
+                    );
+                }
+            } else {
+                credit::monitors(
+                    &descriptor.route,
+                    &descriptor.reverse_route,
+                    input.traffic.feedback_frame(&roce_keys).is_some(),
+                    |link| {
+                        let owner = links[link.0 as usize].source;
+                        (owner, nodes[owner.0 as usize].kind == NodeKind::Switch)
+                    },
+                    &mut |link, owner| {
+                        monitored_paths.insert((link, owner));
+                    },
+                );
+            }
         }
         let egress_state = CreditEgressState::new(credit.initial_credits, credit.unit_bytes);
         for (controlled_id, downstream) in monitored_paths {
@@ -6030,6 +6181,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         plan.controls = channels.len();
         channels.extend(packet_channels);
     }
+    drop(pair_hops);
     let image = SimulationImage {
         stop_time_ns: model.stop_time_ns,
         nodes,
@@ -6043,7 +6195,8 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         seed: model.seed,
         stage_joins,
         seeded_all_to_alls,
-        stage_streams,
+        stage_streams: stage_streams.into_boxed_slice(),
+        spray: spray_image.map(Box::new),
     };
     Ok(image)
 }

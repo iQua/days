@@ -1601,7 +1601,10 @@ pub struct SimulationImage {
     /// Nonzero issue streams by stage group, in ascending operation order. At each host,
     /// sizing counts the widest operation on each stream once. The table stays empty without
     /// allocation when every group uses stream 0.
-    pub stage_streams: Vec<StageStream>,
+    pub stage_streams: Box<[StageStream]>,
+    /// Per-packet spraying tables and initial ordinals/choices (R26); `None` on static images
+    /// (zero allocation, omitted from `Debug` when absent).
+    pub spray: Option<Box<crate::SprayImage>>,
 }
 
 /// A stage group: a collective by its id, or a compute group by its id.
@@ -1649,6 +1652,9 @@ impl fmt::Debug for SimulationImage {
         if !self.stage_streams.is_empty() {
             debug.field("stage_streams", &self.stage_streams);
         }
+        if let Some(spray) = &self.spray {
+            debug.field("spray", spray);
+        }
         debug.finish()
     }
 }
@@ -1657,6 +1663,12 @@ impl SimulationImage {
     /// Whether any host in this image owns selective-recovery RoCE state.
     pub fn has_selective_roce(&self) -> bool {
         self.host_states.iter().any(HostState::has_selective_roce)
+    }
+
+    /// Whether per-packet spraying (`[routing] policy = "Spray"`) is enabled on this image.
+    #[inline(always)]
+    pub fn has_spray(&self) -> bool {
+        self.spray.is_some()
     }
 }
 

@@ -616,3 +616,133 @@ fn days_engine_refuses_non_empty_log_path_and_invalid_cross_engine_flags() {
         );
     }
 }
+
+#[test]
+fn days_mechanisms_spray_accepts_real_trace_and_rejects_mutation() {
+    use days_executor::spray::{
+        SprayEpochCache, SprayFeedbackState, feedback_penalize, feedback_select, flow_key,
+        select_permute,
+    };
+
+    let seed = 42_u64;
+    let key = flow_key(seed, 7, 0, 0, 3);
+    let mut cache = SprayEpochCache::default();
+    let mut csv = String::from(
+        "kind,seed,mode,entropy_count,hold_ns,saturated_pct,fabric,param_a,param_b,flow_id,flow_key,src_sw,dst_sw,transport,time_ns,ev,ordinal,choice,rank,cursor_after,switch_path\n",
+    );
+    csv.push_str(&format!(
+        "config,{seed},permute,0,0,0,fat_tree,6,0,,,,,,,,,,,,\n"
+    ));
+    csv.push_str(&format!("flow,,,,,,,,,0,{key},0,3,constant,,,,,,,\n"));
+    for j in 0_u64..18 {
+        let (rank, _) = select_permute(seed, key, 9, j, &mut cache).unwrap();
+        let g = rank / 3;
+        let c = rank % 3;
+        let path = format!("0;{};{};{};3", 18 + g, 36 + g * 3 + c, 21 + g);
+        csv.push_str(&format!(
+            "send,,,,,,,,,0,,,,,{},0,{j},{rank},{rank},0,{path}\n",
+            (j + 1) * 1000
+        ));
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let good = tmp.path().join("spray_accept.csv");
+    fs::write(&good, &csv).unwrap();
+    let checker = checker_dir().join("days_mechanisms_check");
+    let ok = std::process::Command::new(&checker)
+        .args(["spray", good.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        ok.status.success() && String::from_utf8_lossy(&ok.stdout).trim() == "ACCEPT",
+        "spray checker rejected valid permute trace:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&ok.stdout),
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    // Feedback mode trace exercising penalty, skip, and all-paths-penalized saturation bypass.
+    let mut fb_csv = String::from(
+        "kind,seed,mode,entropy_count,hold_ns,saturated_pct,fabric,param_a,param_b,flow_id,flow_key,src_sw,dst_sw,transport,time_ns,ev,ordinal,choice,rank,cursor_after,switch_path\n",
+    );
+    fb_csv.push_str(&format!(
+        "config,{seed},feedback,3,5000,100,rail,4,3,,,,,,,,,,,,\n"
+    ));
+    let fb_key = flow_key(seed, 99, 0, 0, 4);
+    fb_csv.push_str(&format!(
+        "flow,,,,,,,,,0,{fb_key},0,2,roce_selective,,,,,,,\n"
+    ));
+    let mut fb = SprayFeedbackState::new(3);
+    let mut fb_cache = SprayEpochCache::default();
+    let mut ord = 0_u64;
+    for t in [100_u64, 200, 300, 400, 500] {
+        if t == 200 {
+            assert!(feedback_penalize(&mut fb, 5000, t, 0));
+            fb_csv.push_str(&format!("feedback,,,,,,,,,0,,,,,{t},0,,,,,\n"));
+        } else if t == 300 {
+            assert!(feedback_penalize(&mut fb, 5000, t, 1));
+            assert!(feedback_penalize(&mut fb, 5000, t, 2));
+            fb_csv.push_str(&format!("feedback,,,,,,,,,0,,,,,{t},1,,,,,\n"));
+            fb_csv.push_str(&format!("feedback,,,,,,,,,0,,,,,{t},2,,,,,\n"));
+        }
+        let (ev, next_ord) =
+            feedback_select(seed, fb_key, 3, 100, t, ord, &mut fb, &mut fb_cache).unwrap();
+        let rank = days_executor::spray::ecmp_rank(
+            days_executor::spray::SprayFabricKind::Rail,
+            4,
+            3,
+            seed,
+            fb_key,
+            0,
+            2,
+            ev,
+        )
+        .unwrap();
+        let path = format!("0;{};2", 4 + rank);
+        fb_csv.push_str(&format!(
+            "send,,,,,,,,,0,,,,,{t},0,{ord},{ev},{rank},{},{path}\n",
+            fb.cursor
+        ));
+        ord = next_ord;
+    }
+    let good_fb = tmp.path().join("spray_feedback_accept.csv");
+    fs::write(&good_fb, &fb_csv).unwrap();
+    let ok_fb = std::process::Command::new(&checker)
+        .args(["spray", good_fb.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        ok_fb.status.success() && String::from_utf8_lossy(&ok_fb.stdout).trim() == "ACCEPT",
+        "spray checker rejected valid feedback trace:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&ok_fb.stdout),
+        String::from_utf8_lossy(&ok_fb.stderr)
+    );
+
+    // Mutate one choice and confirm REJECT.
+    mutate_csv_field(
+        &good,
+        "choice",
+        |cells, col| cells[col("kind")] == "send",
+        |v| ((v.parse::<u64>().unwrap() + 1) % 9).to_string(),
+    );
+    let bad = std::process::Command::new(&checker)
+        .args(["spray", good.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        bad.status.code() == Some(1) && String::from_utf8_lossy(&bad.stderr).contains("REJECT:"),
+        "spray checker must reject tampered choice"
+    );
+
+    // GBN RoCE must be rejected by LeanGuard spray checker.
+    let gbn_path = tmp.path().join("spray_gbn_reject.csv");
+    fs::write(&gbn_path, fb_csv.replace("roce_selective", "roce_gbn")).unwrap();
+    let bad_gbn = std::process::Command::new(&checker)
+        .args(["spray", gbn_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        bad_gbn.status.code() == Some(1)
+            && String::from_utf8_lossy(&bad_gbn.stderr).contains("REJECT:"),
+        "spray checker must reject Go-Back-N RoCE"
+    );
+}

@@ -21,7 +21,8 @@ fn main() {
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"));
     // Each CUDA module includes the shared kernels and one round kernel. The runtime selects the
-    // plain, mechanisms, partitioned, credit, selective or selective+credit variant.
+    // plain, mechanisms, partitioned, credit, selective, selective+credit, spray, or spray+credit
+    // variant. Modules 0..=5 compile with `DAYS_SPRAY == 0` (zero spray instructions or registers).
     let modules = [
         ("0", out_dir.join("days_cuda_kernels.fatbin")),
         ("1", out_dir.join("days_cuda_kernels_mechanisms.fatbin")),
@@ -32,6 +33,8 @@ fn main() {
             "5",
             out_dir.join("days_cuda_kernels_selective_credit.fatbin"),
         ),
+        ("6", out_dir.join("days_cuda_kernels_spray.fatbin")),
+        ("7", out_dir.join("days_cuda_kernels_spray_credit.fatbin")),
     ];
     if env::var_os("CARGO_FEATURE_CUDA_PLANNER_TEST").is_some()
         && env::var_os("CARGO_FEATURE_CUDA_TEST_HOOKS").is_none()
@@ -137,7 +140,10 @@ fn assemble_observed_metal() {
     let viz = read("src/metal/viz.metal");
     let reduce = read("src/metal/reduce.metal");
     for (site, addition) in [
-        ("inline bool source_queue_insert(", viz.as_str()),
+        (
+            "[[gnu::noinline]]\ninline bool source_queue_insert(",
+            viz.as_str(),
+        ),
         (
             "bool control = DAYS_MECHANISMS && roce_control_kind(record[PK_KIND]);",
             "viz_enqueue(viz_owner(error, node, params), record[PK_SIZE]);",

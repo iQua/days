@@ -1,9 +1,24 @@
-imports = ["Proof.FatTree.Witness"]
+imports = [
+  "Proof.FatTree.Witness",
+  "Proof.FatTree.GuardWitness",
+]
 checks = [
   { test = "fat_tree_witness", expect = ["PASS 72 fat-tree flows"] },
 ]
 
 results = [
+  "FatTreeGuardWitness.fatTree_short_trace_witness",
+  "FatTreeGuardWitness.fatTree_short_bridge_instantiated",
+  "FatTreeGuardWitness.fatTree_dcqcn_roce_hash_witness",
+  "FatTreeGuardWitness.fatTree_short_perturbed_core_rejected",
+  "FatTreeGuardWitness.fatTree_offEdge_remainder_witness",
+  "FatTreeGuard.computeFlowRoutes_fatTree_agrees",
+  "FatTreeGuard.ft_single_flow_agrees",
+  "FatTreeGuard.verifyFabric_fatTree_sound",
+  "FatTreeGuard.verifyFabric_fatTree_complete",
+  "FatTreeGuard.fatTreeFlowHash_iff",
+  "FatTreeGuard.fatTreeEdge_switch_iff_cables",
+  "FatTreeGuard.offEdge_unrouted_remainder",
   "FatTreeWitness.applies",
   "FatTreeWitness.seeds_match",
   "FatTreeWitness.spec_routes",
