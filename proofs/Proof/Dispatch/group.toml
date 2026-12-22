@@ -466,6 +466,8 @@ results = [
   "DispatchProof.HostArm.StageTicks.once",
   "DispatchProof.HostArm.stage_turn",
   "DispatchProof.HostArm.paced",
+  "DispatchProof.HostArm.Staffed.plain_here",
+  "DispatchProof.HostArm.Staffed.constant_here",
   "DispatchProof.HostArm.Paces.once",
   "DispatchProof.HostArm.pacing_arm",
   "DispatchProof.HostArm.pacing_lawful",

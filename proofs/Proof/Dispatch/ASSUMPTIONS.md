@@ -1087,9 +1087,10 @@ handler bodies remains open.
      token, data or a stage message.
    - `steady`: the token of a queue pair is no data packet and no stage
      message (`Tokens`). `Start.tokens` proves it from the validator's check.
-   - `plain`: no stage has a TCP sender. This is the limit above.
-   - `constant`: the sender of a compute stage is a constant source. The
-     validator refuses any other, and no call changes the kind of a sender.
+   - `staffed` (`Staffed`), a fact about the image: no stage has a TCP
+     sender, which is the limit above, and the sender of a compute stage is a
+     constant source. The validator refuses any other. No call changes the
+     kind of a sender or the role of a stage.
    - `ways`: the target of a stage message is another LP on its course, the
      image declares a channel to it for stage messages, and the delay of the
      channel is the lead time that the sender of the message has. The

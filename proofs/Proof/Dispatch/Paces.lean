@@ -249,6 +249,57 @@ private theorem at_slot {P} {x : Rust} (each : Each P x) {slot : Nat} {s : RustT
   each.at' (slot := slot) (by unfold senders; rw [List.getElem?_map, host]; rfl)
     (by unfold others; rw [List.getElem?_mapIdx, host]; rfl)
 
+/-- **Who runs a stage**, as the validator checks it in the image: no TCP sender, and a constant
+    source for a compute stage. -/
+structure Staffed (net : RustTime.image.SimulationImage) : Prop where
+  plain : ∀ h ∈ net.host_states.val, ∀ {p : Nat} {g : RustTime.image.FlowGeneratorState} {r t}, h.generators.val[p]? = some g →
+    h.stages.val[p]? = some (some r) → g.kind ≠ .Tcp t
+  constant : ∀ h ∈ net.host_states.val, ∀ {p : Nat} {g : RustTime.image.FlowGeneratorState} {r w}, h.generators.val[p]? = some g →
+    h.stages.val[p]? = some (some r) → r.role = .Compute w → ∃ c, g.kind = .Constant c
+
+/-- A stage of a reached state and its sender are at the same place in the image, with the same fixed parts. -/
+theorem Still.staged {net : RustTime.image.SimulationImage} {x : Rust} (still : Still net x) {h : RustTime.image.HostState}
+    (host : h ∈ states x.hosts) {p : Nat} {g : RustTime.image.FlowGeneratorState} {r : RustTime.image.CollectiveStage}
+    (sender : h.generators.val[p]? = some g) (stage : h.stages.val[p]? = some (some r)) :
+    ∃ h0 ∈ net.host_states.val, ∃ g0 r0, h0.generators.val[p]? = some g0 ∧ h0.stages.val[p]? = some (some r0) ∧
+      fixedOf g0 = fixedOf g ∧ plannedOf r0 = plannedOf r := by
+  obtain ⟨slot, at'⟩ := List.mem_iff_getElem?.mp host
+  have gens := congrArg (·[slot]?) still.fixed
+  have stages := congrArg (·[slot]?) still.planned
+  simp only [senders, others, List.getElem?_map, List.getElem?_mapIdx, at', Option.map_some] at gens stages
+  cases first : net.host_states.val[slot]? with
+  | none => rw [first] at gens; cases gens
+  | some h0 =>
+  rw [first] at gens stages
+  have gens := congrArg (·[p]?) (Option.some.inj gens)
+  have stages := congrArg (·[p]?) (Option.some.inj stages)
+  simp only [HostArm.planned, List.getElem?_map, sender, stage, Option.map_some] at gens stages
+  obtain ⟨g0, there, one⟩ := Option.map_eq_some_iff.mp gens.symm
+  obtain ⟨o, there', two⟩ := Option.map_eq_some_iff.mp stages.symm
+  obtain ⟨r0, rfl, two⟩ := Option.map_eq_some_iff.mp two
+  exact ⟨h0, List.mem_of_getElem? first, g0, r0, there, there', one, Option.some.inj two⟩
+
+/-- No call changes the kind of a sender or the role of a stage. -/
+theorem Staffed.plain_here {net : RustTime.image.SimulationImage} {x : Rust} (staffed : Staffed net) (still : Still net x)
+    {h : RustTime.image.HostState} (host : h ∈ states x.hosts) {p : Nat} {g : RustTime.image.FlowGeneratorState}
+    {r : RustTime.image.CollectiveStage} {t} (sender : h.generators.val[p]? = some g) (stage : h.stages.val[p]? = some (some r)) :
+    g.kind ≠ .Tcp t := by
+  intro kind
+  obtain ⟨h0, first, g0, r0, at', stage', fixed, _⟩ := still.staged host sender stage
+  have fixed := congrArg Prod.snd fixed
+  simp only [fixedOf, kind] at fixed
+  split at fixed <;> first | cases fixed | rename_i kind'; exact staffed.plain h0 first at' stage' kind'
+
+theorem Staffed.constant_here {net : RustTime.image.SimulationImage} {x : Rust} (staffed : Staffed net) (still : Still net x)
+    {h : RustTime.image.HostState} (host : h ∈ states x.hosts) {p : Nat} {g : RustTime.image.FlowGeneratorState}
+    {r : RustTime.image.CollectiveStage} {w} (sender : h.generators.val[p]? = some g) (stage : h.stages.val[p]? = some (some r))
+    (role : r.role = .Compute w) : ∃ c, g.kind = .Constant c := by
+  obtain ⟨h0, first, g0, r0, at', stage', fixed, same'⟩ := still.staged host sender stage
+  obtain ⟨c, kind⟩ := staffed.constant h0 first at' stage' ((congrArg (·.role) same').trans role)
+  have fixed := congrArg Prod.snd fixed
+  simp only [fixedOf, kind] at fixed
+  split at fixed <;> first | cases fixed | exact ⟨_, ‹_›⟩
+
 /-- **The way of a stage message** `p` from the host `m`: its target is another LP of its course, over a
     channel of its own with this delay. -/
 structure MessageWay (image : SimulationImage (family (Role Kept))) (course : Course) (m : NodeDescriptor) (p target delay : Nat) :
@@ -264,8 +315,7 @@ structure MessageWay (image : SimulationImage (family (Role Kept))) (course : Co
     stage messages, in any mix. The premises about the states are: which packets the timers carry
     (`tokens`), that a host has one sender for a flow (`alone`), that a packet starts at the host
     with the flow's sender (`starts`), that the packet of a queue pair's timer is no packet for
-    later (`steady`), that the sender of a stage is no TCP sender (`plain`), and a constant one
-    if the stage computes (`constant`), and the ways of the stage messages (`ways`). -/
+    later (`steady`), who runs the stages (`staffed`), and the ways of the stage messages (`ways`). -/
 theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
     {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
     {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
@@ -283,11 +333,7 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
       (states x.hosts)[slot]? = some h → h.generators.val[p]? = some g → h.generators.val[q]? = some g' →
       g.flow = g'.flow → p = q)
     (steady : Tokens image net)
-    (plain : ∀ {x s} {h : RustTime.image.HostState} {p : Nat} {g : RustTime.image.FlowGeneratorState} {r t}, reached x s →
-      h ∈ states x.hosts → h.generators.val[p]? = some g → h.stages.val[p]? = some (some r) → g.kind ≠ .Tcp t)
-    (constant : ∀ {x s} {h : RustTime.image.HostState} {p : Nat} {g : RustTime.image.FlowGeneratorState} {r w}, reached x s →
-      h ∈ states x.hosts → h.generators.val[p]? = some g → h.stages.val[p]? = some (some r) → r.role = .Compute w →
-        ∃ c, g.kind = .Constant c)
+    (staffed : Staffed net)
     (ways : ∀ {x s h} {m : NodeDescriptor} {p : Nat} {g : RustTime.image.FlowGeneratorState} {c f}, reached x s →
       m ∈ image.nodes → m.kind = .host → (states x.hosts)[m.stateSlot]? = some h → g ∈ h.generators.val →
       g.kind = .Constant c → (image.packetIdentity p).kind = .stageNotify → (image.packetIdentity p).flow = g.flow.val →
@@ -356,9 +402,9 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
       { keyed := keyed_none
         finds := fun is => at_slot still.finds stateAt (by rw [index]; exact is)
         sole := fun one two flow => alone there stateAt one two flow
-        plain := fun one two => plain there inside one two }
+        plain := fun one two => staffed.plain_here still inside one two }
     obtain ⟨z, op, c, ms, last, T⟩ := stage_ticked real.whole real.store owner stateAt index sound
-      (fun one two role => constant there inside one two role) handled
+      (fun one two role => staffed.constant_here still inside one two role) handled
     have numbered := T.numbered owner low
     obtain ⟨apart', booked⟩ := apart books
     refine ⟨_, _, _, stage_turn (SPRAY := false) (sentBits := sentBits) T owner low older apart' booked stored deferred ?_ ?_,
