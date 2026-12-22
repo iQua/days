@@ -163,16 +163,24 @@ theorem flying_of {sel : Option roce_selective.HostSelectiveRoceState} {a : even
   | none => unfold fires at due; rw [kind] at due; simp [armed] at due
   | some timer => exact (T.timer timer armed).1
 
+/-- A timeout keeps the kind of the controller. -/
+theorem mode_timeout {c c' : tcp.TcpCongestionControl} {flight high : Nat}
+    (same : TcpProof.controlOf c' = (TcpProof.controlOf c).timeout flight high) :
+    TcpProof.mode c' = TcpProof.mode c := by
+  cases c <;> cases c' <;> first | rfl | cases same
+
 /-- A sender that lost its timer keeps what the run says of it. -/
 theorem expired_counted {sel : Option roce_selective.HostSelectiveRoceState} {g : image.FlowGeneratorState}
     {s : image.TcpGenerator} {c : tcp.TcpCongestionControl} {rto : U64} {e : image.TcpTimerState}
     (counted : HostArm.Counted sel g) (kind : g.kind = .Tcp s) (armed : s.active_timer = some e)
-    (back : rto.val = TcpSpec.backoff e.rto_ns.val) :
+    (back : rto.val = TcpSpec.backoff e.rto_ns.val) (valid : TcpProof.Host.Valid (expired s c rto))
+    (mode : TcpProof.mode c = TcpProof.mode s.control) :
     HostArm.Counted sel { g with kind := .Tcp (expired s c rto) } ∧
       HostArm.fixedOf { g with kind := .Tcp (expired s c rto) } = HostArm.fixedOf g := by
   obtain ⟨T, done⟩ := (TcpCounts.counted_tcp kind).mp counted
   refine ⟨(TcpCounts.counted_tcp (g := { g with kind := .Tcp (expired s c rto) }) (t := expired s c rto) rfl).mpr
-    ⟨⟨T.within, T.sent, T.flight, ?_, fun timer at' => by simp [expired] at at'⟩, done⟩, by unfold HostArm.fixedOf; rw [kind]; rfl⟩
+    ⟨⟨T.within, T.sent, T.flight, ?_, fun timer at' => by simp [expired] at at', valid⟩, done⟩,
+    by unfold HostArm.fixedOf; simp only [kind, expired, mode]⟩
   have some' := (T.timer e armed).2
   change 0 < rto.val
   rw [back]; unfold TcpSpec.backoff TcpSpec.maxRto; omega
@@ -352,8 +360,8 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
     unfold wakes TcpProof.Host.ready
     cases h.in_service <;> cases h.tx_ready_pending <;> simp [List.head?_map]
   · -- The sender keeps its counters, its size and its MSS. No sender that is done has a timer.
-    obtain ⟨s0, e, c0, rto0, kind0, armed, _, _, _, eqG, back, _⟩ := D.shrinks.effect
-    obtain ⟨one', same'⟩ := expired_counted (c := c0) (counted g member) kind0 armed back
+    obtain ⟨s0, e, c0, rto0, kind0, armed, _, _, _, eqG, back, control, valid⟩ := D.shrinks.effect
+    obtain ⟨one', same'⟩ := expired_counted (c := c0) (counted g member) kind0 armed back valid (mode_timeout control)
     rw [← eqG] at one' same'
     obtain ⟨two, same''⟩ := TcpCounts.prepared one' S.prepares
     have wrote : h'.generators.val = h.generators.val.set position.val g2 := by rw [S.stores, List.set_set]

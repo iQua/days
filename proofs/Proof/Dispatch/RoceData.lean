@@ -415,8 +415,7 @@ theorem roce_data
         have called : r0.flow = e.descriptor.flow := Result.ok_injective called
         have before := all r0 (List.mem_of_getElem? at')
         have packet : Edged net e.descriptor.flow (header.psn.val + e.descriptor.size_bytes.val) :=
-          bounded _ (run.fits there a.payload.val (factsOf e.descriptor)
-            (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)) _ (by simp [factsOf, edgeOf, data])
+          edged_here run bounded there stored (by simp [factsOf, edgeOf, data])
         intro h host' g sender same size' total' here'
         rw [flow] at same
         exact edges _ _ (before h host' g sender same _ _ here') (packet h host' g sender (same.trans called) _ _ here')

@@ -171,7 +171,7 @@ def Bare (selective : Option roce_selective.HostSelectiveRoceState) (flow : even
   ∃ back, scalar.selective.find_sender_mut selective flow = ok (none, back)
 
 /-- **An ACK or NACK at a packet boundary keeps the sequence numbers of its pair at packet
-    boundaries.** Lane D1m proves this for the shipped function (`Edges.lean`). Until that is
+    boundaries, and in their order.** Lane D1m proves this for the shipped function (`Edges.lean`). Until that is
     merged, `roce_feedback` takes it as a premise. -/
 def AcksAtEdges : Prop :=
   ∀ {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator} {node : event.NodeId} {a : Raw}
@@ -179,7 +179,8 @@ def AcksAtEdges : Prop :=
     scalar.qp.feedback g r node a packet header nack stop false = ok (.Ok v, g', r') →
       let at' := Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val
       at' r.snd_una.val → at' r.next_psn.val → at' header.acknowledgment.val →
-        at' r'.snd_una.val ∧ at' r'.next_psn.val
+        at' r'.snd_una.val ∧ at' r'.next_psn.val ∧
+          (r.snd_una.val ≤ r.next_psn.val → r'.snd_una.val ≤ r'.next_psn.val)
 
 /-- **The counters after the reaction.** Without a selective record they are those of the pair. -/
 theorem Reacted.renews {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
@@ -190,15 +191,16 @@ theorem Reacted.renews {g g' : image.FlowGeneratorState} {r r' : image.RoceGener
   rw [P.before] at counted
   rw [P.after]
   dsimp only at counted ⊢
-  obtain ⟨counts, una, next⟩ := counted.1 back none'
+  obtain ⟨counts, una, next, order⟩ := counted.1 back none'
   obtain ⟨_, _, _, _, _, header, _, _, _, rfl, react⟩ := P.moved
-  have edges := acks react una next edge
+  obtain ⟨una', next', order'⟩ := acks react una next edge
   have ends : Idle g → r'.pacer.total_bytes.val ≤ r'.snd_una.val := fun idle => by
     rw [P.keeps.total]; exact (counts.all idle).trans P.keeps.una
-  refine ⟨?_, fun idle => P.done (ends idle), fun _ _ => ⟨⟨?_, fun idle => (P.just idle).elim id ends⟩, ?_⟩, fun s back' some' => ?_⟩
+  refine ⟨?_, fun idle => P.done (ends idle), fun _ _ => ⟨⟨?_, fun idle => (P.just idle).elim id ends⟩, ?_, ?_, order' order⟩, fun s back' some' => ?_⟩
   · simp only [fixedOf, P.before, P.after, P.flow, P.keeps.token, P.keeps.mtu, P.keeps.total]
   · rw [P.bytes, P.keeps.total]; exact counts.within
-  · rw [P.keeps.mtu, P.keeps.total]; exact edges
+  · rw [P.keeps.mtu, P.keeps.total]; exact una'
+  · rw [P.keeps.mtu, P.keeps.total]; exact next'
   · rw [P.flow, none'] at some'
     cases same some'
 
@@ -264,10 +266,9 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     exact bare there _ live.1 (.inl (by change kind a.kind = _; rw [call]; rfl)) stored spoken _ mem owner F.host
   have edge := edge_here still inside sender (n := header.acknowledgment.val) (by
     rw [flows]
-    exact bounded _ (run.fits there a.payload.val (factsOf e.descriptor)
-      (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)) _ (by
-        unfold Says at spoken
-        cases nack <;> simp only [Bool.false_eq_true, ite_false, ite_true] at spoken <;> simp [factsOf, edgeOf, spoken]))
+    exact edged_here run bounded there stored (by
+      unfold Says at spoken
+      cases nack <;> simp only [Bool.false_eq_true, ite_false, ite_true] at spoken <;> simp [factsOf, edgeOf, spoken]))
     (by unfold grid; rw [P.before])
   obtain ⟨fixed, over, counted⟩ := P.renews single acks edge (at_host still.counted F.host g sender)
   have rest := rest_of (sentBits := sentBits) (indices := indices x.hosts) (ledger := x.tcp_sent_segments)
