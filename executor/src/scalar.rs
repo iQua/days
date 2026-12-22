@@ -529,7 +529,6 @@ struct HostView<'a> {
     next_origin_seq: &'a mut u64,
     packets: &'a PacketStore<ResidentPacket>,
     sourced_packets: &'a mut u64,
-    departed_packets: &'a mut u64,
     received_packets: &'a mut u64,
     /// Egress link owned by this host.
     egress_link: LinkId,
@@ -3070,7 +3069,6 @@ impl<'image> TransitionState<'image> {
             next_payload_seq,
             next_origin_seq,
             sourced_packets,
-            departed_packets,
             received_packets,
             pfc,
             roce_receivers,
@@ -3089,7 +3087,6 @@ impl<'image> TransitionState<'image> {
             next_payload_seq,
             next_origin_seq,
             sourced_packets,
-            departed_packets,
             received_packets,
             egress_link: *egress_link,
             pfc,

@@ -714,38 +714,51 @@ impl TransitionState<'_> {
     pub(super) fn host_tx_complete<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let image = self.image;
-        let (state, _) = self.host_parts_mut(node)?;
-        let control = match state.pfc.as_deref() {
-            Some(link) => link.link_control_parts::<HPCC>(),
-            None => None,
+        let slot = self.local_state_slot(node)?;
+        let completion = self.host_completion::<HPCC>(node, slot, parent)?;
+        let departure = self.host_departure::<SPRAY>(node.id, parent);
+        let Some((state, _)) = self.hosts.entry_mut(slot) else {
+            return Err(invalid_slot(node));
         };
-        let completion = pfc::host::complete(
-            event,
-            state.queue,
-            state.in_service,
-            state.tx_ready_pending,
-            state.departed_packets,
-            control,
-            |id| resident_packet(state.packets, id),
-            |flow, kind| flow_class(image, flow, kind),
-        )?;
-        let departure = self.host_departure::<SPRAY>(node.id, event);
-        let cursor = &mut self.host_state_mut(node)?.next_origin_seq;
-        completion.issue(event, departure, cursor, children)
+        completion.issue(parent, departure, &mut state.next_origin_seq, children)
+    }
+
+    /// Takes the completed packet off the wire and reserves a ready token if a packet may follow.
+    #[inline(always)]
+    fn host_completion<const HPCC: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        slot: usize,
+        parent: Event,
+    ) -> Result<pfc::host::Completion, ExecutionError> {
+        let image = self.image;
+        let packets = &self.packets;
+        let Some((state, _)) = self.hosts.entry_mut(slot) else {
+            return Err(invalid_slot(node));
+        };
+        pfc::host::complete(
+            parent,
+            &state.queue,
+            &mut state.in_service,
+            &mut state.tx_ready_pending,
+            &mut state.departed_packets,
+            crate::HostPfcState::link_control_parts::<HPCC>(&state.pfc),
+            move |id| resident_packet(packets, id),
+            move |flow, kind| flow_class(image, flow, kind),
+        )
     }
 
     #[inline(always)]
     fn host_departure<const SPRAY: bool>(
         &mut self,
         node: NodeId,
-        event: Event,
+        parent: Event,
     ) -> Result<(), ExecutionError> {
-        let packet = self.finish_transmission_mode::<SPRAY>(node, event.payload)?;
-        record::departure(self, node, packet, event.key)
+        let packet = self.finish_transmission_mode::<SPRAY>(node, parent.payload)?;
+        record::departure(self, node, packet, parent.key)
     }
 
     /// A PFC PAUSE or RESUME at a host's egress (host-link PFC, `hostpfc-design.md` §3.2).
@@ -3791,3 +3804,6 @@ impl TransitionState<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
