@@ -5,8 +5,8 @@ set -euo pipefail
 
 suite=${1:-all}
 case "$suite" in
-  all|endpoints|ecmp|collectives|seeded) ;;
-  *) echo "usage: $0 [all|endpoints|ecmp|collectives|seeded]" >&2; exit 2 ;;
+  all|endpoints|ecmp|collectives|seeded|trees) ;;
+  *) echo "usage: $0 [all|endpoints|ecmp|collectives|seeded|trees]" >&2; exit 2 ;;
 esac
 
 # shellcheck source=snapshot.sh
@@ -142,6 +142,12 @@ if [[ "$suite" == "all" || "$suite" == "collectives" ]]; then
     '(row.chunkBytes = bytes && row.chunkOffsetBytes = owner * bytes)' \
     '(row.chunkBytes = bytes && row.chunkOffsetBytes = row.rank * bytes)' \
     '`grind` failed'
+  mutate_guard collectives-derive \
+    lean/LeanGuard/Days/CollectiveWitness.lean \
+    Proof.Collective.GuardDerive ring_derive \
+    '[StagePos.collective g.id phase ch prev (s - 1)], sz)' \
+    '[StagePos.collective g.id phase ch r (s - 1)], sz)' \
+    'Tactic `rfl` failed'
 fi
 
 if [[ "$suite" == "all" || "$suite" == "seeded" ]]; then
@@ -151,4 +157,31 @@ if [[ "$suite" == "all" || "$suite" == "seeded" ]]; then
     'restoreDraw (draw + weight) tail' \
     'restoreDraw draw tail' \
     'Type mismatch'
+fi
+
+if [[ "$suite" == "all" || "$suite" == "trees" ]]; then
+  mutate_guard trees-derive \
+    lean/LeanGuard/Days/CollectiveWitness.lean \
+    Proof.Trees.GuardWitness derive \
+    'let (loc, inb, b) := if atEntry then entry else ([], [], 0)' \
+    'let (loc, inb, b) := entry' \
+    'Tactic `rewrite` failed'
+  mutate_guard trees-stripe \
+    lean/LeanGuard/Days/CollectiveEventLog.lean \
+    Proof.Trees.GuardReplay partition_iff \
+    'Collective.Tree.fits row.groupSize c row.declaredTotalBytes && row.channel < c &&' \
+    'Collective.Tree.fits row.groupSize c row.declaredTotalBytes &&' \
+    'unsolved goals'
+  mutate_guard trees-group \
+    lean/LeanGuard/Days/CollectiveEventLog.lean \
+    Proof.Trees.GuardGroup checkTreeGroup_steps \
+    'let need := bytes * waits.length' \
+    'let need := bytes' \
+    'Application type mismatch'
+  mutate_guard trees-exit \
+    lean/LeanGuard/Days/CollectiveEventLog.lean \
+    Proof.Trees.GuardLog exchanged \
+    '(if inbound then dst else src) == some row.nodeId' \
+    '(if inbound then src else src) == some row.nodeId' \
+    'Application type mismatch'
 fi
