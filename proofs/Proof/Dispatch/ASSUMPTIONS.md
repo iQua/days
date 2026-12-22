@@ -410,6 +410,25 @@ handler bodies remains open.
      that is plain data or a stage notice (`validate_events`,
      `validate_generators`).
 
+   **One run, ready for its arms.** `Launch.setting` ([Setup.lean](Setup.lean))
+   is the `Setting` of a real run, and `Passed.whole` proves `Whole` for it:
+   the state that `new` returns has every fact that the arms keep. With
+   `Passed.machine`, `Passed.accepted`, `Driven.mapped` and `Launch.listed`,
+   the theorem `assembled` needs no other fact about the start. Beside `Passed`
+   the premises are:
+
+   - `Driven`: the driver runs this image, its queue has the marks of the run,
+     and the tables of routes, links and sprayed paths are those that the
+     validator accepted.
+   - `Paced` ([Ticked.lean](Ticked.lean)): the clock of each WFQ port is valid
+     and not ahead of a pending event, each packet of the port has a finish
+     tag, and the clock counts each once in its class. The text of
+     `validate_wfq_state` checks this, and it is not extracted.
+   - `ported` and `lining`: the facts about the link control and the class
+     order of each switch port. They are not proved here yet.
+   - `one` and `placed`: no two senders have one flow, and each sender is at the
+     source of its flow (`validate_generators`).
+
    `Starts.tokens` has the premise `plain`: in a run without HPCC and Swift
    each timer token of the image is a RoCE one, because its sender owns it.
 
@@ -417,9 +436,11 @@ handler bodies remains open.
    ledger that `new` derives belong to the private state. `Starts` says that
    the ledger is the return of `seed_image`, that each host's index is the
    return of `HostStageSlot::build` for that host, and, for at most `2^30`
-   path choices, that the spraying state holds the image's choices. The
-   theorem says nothing about the contents of the byte counters and the class
-   orders. For `new_local`, the packets that `build_owned_lps` (`cpu.rs`)
+   path choices, that the spraying state holds the image's choices.
+   [Restored.lean](Restored.lean) proves that each byte counter is the count of
+   its queue by `restore_queue`, and that each class order is the one that
+   `class_order` builds from its queue, which then starts with a paused class.
+   For `new_local`, the packets that `build_owned_lps` (`cpu.rs`)
    hands each LP are an input.
 
    **The facts of a run at its start.** [Opening.lean](Opening.lean) proves
