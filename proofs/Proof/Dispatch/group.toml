@@ -431,6 +431,8 @@ results = [
   "DispatchProof.TcpLedger.lends",
   "DispatchProof.TcpLedger.recorded_attempts",
   "DispatchProof.TcpLedger.row_kept",
+  "DispatchProof.TcpLedger.select_slice",
+  "DispatchProof.TcpLedger.recorded_slice",
   "DispatchProof.TcpTimeout.split",
   "DispatchProof.TcpTimeout.Due.repeats",
   "DispatchProof.TcpTimeout.Repeats.aside",

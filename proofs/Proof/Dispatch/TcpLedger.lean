@@ -254,4 +254,156 @@ theorem row_kept {sentBits : Model.SentBits} {l l' : Table} {flow : event.FlowId
   simp only [HostArm.row]
   rw [same]
 
+/-! ## One host's part of the ledger
+
+A host's row has the entries of its own flows. The shipped operations give the
+same answer on this part as on the whole table, and what they leave in it is the
+same. So a host's step is a function of its row. -/
+
+/-- The entries of the flows that `keep` accepts. -/
+def slice (keep : event.FlowId → Bool) (l : Table) : Table := ⟨l.entries.filter (keep ·.1)⟩
+
+private theorem find_slice {keep : event.FlowId → Bool} {k : event.FlowId} (on : keep k = true)
+    (es : List (event.FlowId × V)) :
+    Entries.find ok event.FlowId.Insts.CoreCmpOrd.cmp k (es.filter (keep ·.1)) =
+      Entries.find ok event.FlowId.Insts.CoreCmpOrd.cmp k es := by
+  induction es with
+  | nil => rfl
+  | cons e es ih =>
+    obtain ⟨t, w⟩ := e
+    by_cases eq : k.val = t.val
+    · obtain rfl : k = t := UScalar.eq_of_val_eq eq
+      simp only [List.filter_cons, on, ite_true, Entries.find, bind_ok, compared, Nat.compare_eq_eq.mpr]
+    · have other : compare k.val t.val ≠ .eq := fun h => eq (Nat.compare_eq_eq.mp h)
+      by_cases kept : keep t = true
+      · simp only [List.filter_cons, kept, ite_true, Entries.find, bind_ok, compared, ih]
+      · simp only [List.filter_cons, kept, Bool.false_eq_true, ite_false, Entries.find, bind_ok, compared, ih]
+
+/-- **The segment to repeat is in the host's part.** -/
+theorem select_slice {keep : event.FlowId → Bool} {flow : event.FlowId} (on : keep flow = true) (l : Table)
+    (retry : Option U64) :
+    scalar.tcp.select ledger (slice keep l) flow retry = scalar.tcp.select ledger l flow retry := by
+  have get : ledger.queue (slice keep l) flow = ledger.queue l flow := find_slice on l.entries
+  cases retry with
+  | none => rfl
+  | some k =>
+    unfold scalar.tcp.select
+    exact congrArg (fun o => Bind.bind o _) get
+
+private theorem split_at {k : event.FlowId} {w : V} {after : List (event.FlowId × V)} :
+    ∀ before : List (event.FlowId × V), (∀ e ∈ before, e.1.val < k.val) →
+      Entries.split ok event.FlowId.Insts.CoreCmpOrd.cmp k (before ++ (k, w) :: after) =
+        ok (some (before, k, w, after))
+  | [], _ => by simp only [List.nil_append, Entries.split, bind_ok, compared, Nat.compare_eq_eq.mpr]
+  | (t, v) :: before, below => by
+    have less : t.val < k.val := below (t, v) List.mem_cons_self
+    simp only [List.cons_append, Entries.split, bind_ok, compared, Nat.compare_eq_gt.mpr less,
+      split_at before fun e mem => below e (List.mem_cons_of_mem _ mem)]
+
+/-- `queue_or_default` lends the same segments from the host's part. -/
+theorem lends_slice {keep : event.FlowId → Bool} {l : Table} {flow : event.FlowId} {q back}
+    (on : keep flow = true) (sorted : Ordered l.entries)
+    (run : ledger.queue_or_default l flow = ok (q, back)) :
+    ∃ back', ledger.queue_or_default (slice keep l) flow = ok (q, back') ∧
+      ∀ v, back' v = slice keep (back v) := by
+  change alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.queue_or_default
+    l flow = _ at run
+  change ∃ back', alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.queue_or_default
+    (slice keep l) flow = _ ∧ _
+  unfold alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.queue_or_default
+    alloc.collections.btree.map.BTreeMap.entry at run ⊢
+  rcases split flow l.entries with ⟨look, absent⟩ | ⟨before, w, after, look, eq⟩
+  · have look' : Entries.split ok event.FlowId.Insts.CoreCmpOrd.cmp flow (slice keep l).entries = ok none := by
+      rcases split flow (slice keep l).entries with ⟨look', _⟩ | ⟨b, w, a, _, eq⟩
+      · exact look'
+      · have mem : (flow, w) ∈ (slice keep l).entries := by rw [eq]; simp
+        exact absurd rfl (absent _ (List.mem_filter.mp mem).1)
+    simp only [look, look', bind_ok, cut, uncurry, alloc.collections.btree.map.entry.Entry.or_default,
+      alloc.collections.btree.map.BTreeMapKVGlobal.Insts.CoreDefaultDefault.default] at run ⊢
+    cases same run
+    refine ⟨_, rfl, fun v => ?_⟩
+    simp only [alloc.collections.btree.map.entry.Entry.close, slice, List.filter_append, List.filter_cons, on,
+      ite_true, List.filter_filter, Bool.and_comm]
+  · have below : ∀ e ∈ before, e.1.val < flow.val := by
+      intro e mem
+      rw [eq] at sorted
+      exact (List.pairwise_append.mp sorted).2.2 e mem (flow, w) List.mem_cons_self
+    have parts : (slice keep l).entries = before.filter (keep ·.1) ++ (flow, w) :: after.filter (keep ·.1) := by
+      simp only [slice, eq, List.filter_append, List.filter_cons, on, ite_true]
+    have look' := split_at (w := w) (after := after.filter (keep ·.1)) (before.filter (keep ·.1))
+      fun e mem => below e (List.mem_filter.mp mem).1
+    rw [← parts] at look'
+    simp only [look, look', bind_ok, uncurry, alloc.collections.btree.map.entry.Entry.or_default] at run ⊢
+    cases same run
+    refine ⟨_, rfl, fun v => ?_⟩
+    simp only [alloc.collections.btree.map.entry.Entry.close, slice, List.filter_append, List.filter_cons, on,
+      ite_true]
+
+theorem seeded_slice {keep : event.FlowId → Bool} {l l' : Table} {packet : image.PacketDescriptor} {r}
+    (on : keep packet.flow = true) (sorted : Ordered l.entries)
+    (run : tcp_ledger.seed_segment ledger l packet = ok (r, l')) :
+    tcp_ledger.seed_segment ledger (slice keep l) packet = ok (r, slice keep l') := by
+  unfold tcp_ledger.seed_segment at run ⊢
+  split at run
+  case h_3 header kind =>
+    obtain ⟨⟨q, back⟩, lend, run⟩ := bound run
+    simp only [uncurry] at run
+    obtain ⟨⟨r', q'⟩, record, run⟩ := bound run
+    cases same run
+    obtain ⟨back', lend', eq⟩ := lends_slice on sorted lend
+    have step : (do
+        let p ← ledger.queue_or_default (slice keep l) packet.flow
+        let t ← tcp_ledger.record ledger.SegmentsInst p.1 packet header.sequence
+        ok (t.1, p.2 t.2)) = ok (r, slice keep (back q')) := by
+      rw [lend', bind_ok]
+      refine (congrArg (fun o => Bind.bind o fun t => ok (t.1, back' t.2)) record).trans ?_
+      simp only [bind_tc_ok, eq]
+    exact step
+  all_goals
+    cases same run
+    rfl
+
+private theorem attempted_slice {keep : event.FlowId → Bool} {flow : event.FlowId}
+    (ps : Slice image.PacketDescriptor) (own : ∀ p ∈ ps.val, p.flow = flow) (on : keep flow = true) {l' : Table} :
+    ∀ (n : Nat) (l : Table) (i : Usize), ps.val.length - i.val = n → i.val ≤ ps.val.length →
+      Ordered l.entries → scalar.tcp.record_attempts_loop ledger l ps i = ok (.Ok (), l') →
+      scalar.tcp.record_attempts_loop ledger (slice keep l) ps i = ok (.Ok (), slice keep l') := by
+  intro n
+  induction n with
+  | zero =>
+    intro l i size le sorted run
+    rw [scalar.tcp.record_attempts_loop] at run ⊢
+    rw [ite_eq_right (by simp only [UScalar.lt_equiv, Slice.len_val, Slice.length]; omega)] at run ⊢
+    cases same run
+    rfl
+  | succ n more =>
+    intro l i size le sorted run
+    have lt : i.val < ps.val.length := by omega
+    rw [scalar.tcp.record_attempts_loop] at run ⊢
+    rw [ite_eq_left (by simp only [UScalar.lt_equiv, Slice.len_val, Slice.length]; omega)] at run ⊢
+    simp only [Slice.index_usize, Slice.getElem?_Usize_eq, List.getElem?_eq_getElem lt, bind_ok] at run ⊢
+    obtain ⟨⟨r, m⟩, seed, run⟩ := bound run
+    have mine := own _ (List.getElem_mem lt)
+    rw [seeded_slice (by rw [mine]; exact on) sorted seed]
+    cases r with
+    | Err e =>
+      simp [core.result.Result.Insts.CoreOpsTry.branch,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok u =>
+    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run ⊢
+    obtain ⟨j, add, run⟩ := bound run
+    obtain ⟨j', add', step⟩ := Protocols.success
+      (Usize.add_spec (x := i) (y := 1#usize) (by scalar_tac))
+    obtain rfl := same (add.symm.trans add')
+    change j.val = i.val + 1 at step
+    rw [add, bind_ok]
+    exact more m j (by omega) (by omega) (seeded sorted seed).2 run
+
+/-- **The ledger after a send is the same function of the host's part.** -/
+theorem recorded_slice {keep : event.FlowId → Bool} {l l' : Table} {flow : event.FlowId}
+    {ps : Slice image.PacketDescriptor} (sorted : Ordered l.entries) (own : ∀ p ∈ ps.val, p.flow = flow)
+    (on : keep flow = true) (run : scalar.tcp.record_attempts ledger l ps = ok (.Ok (), l')) :
+    scalar.tcp.record_attempts ledger (slice keep l) ps = ok (.Ok (), slice keep l') :=
+  attempted_slice ps own on _ l 0#usize rfl (by simp) sorted run
+
 end DispatchProof.TcpLedger
