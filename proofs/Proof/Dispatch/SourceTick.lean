@@ -460,4 +460,41 @@ theorem rate_ticked {x y : Rust} {node : image.NodeDescriptor} {parent : event.E
   exact ⟨h, h', g, g', count, seq, sourced, port, hostAt, generatorAt, ticked, went, stored,
     moved⟩
 
+/-- **The DCQCN handler is its host tick, then its store part.** A stale token
+    ends after the host tick and sends nothing. Otherwise a full trace adds one
+    row, and `store_tick` writes the packet store and the run's records. What
+    `store_tick` does is not proved here. -/
+theorem dcqcn_handled {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
+    {parent : event.Event} {packet : image.PacketDescriptor} {position : Usize}
+    {before out : Children}
+    (run : scalar.host.TransitionState.host_dcqcn_pacing_timer SPRAY x node parent packet position
+      before = ok (.Ok (), y, out)) :
+    ∃ z record, (scalar.host.TransitionState.dcqcn_tick x node parent packet position none before =
+        ok (.Ok none, y, record, out)) ∨
+      ∃ tick w, scalar.host.TransitionState.dcqcn_tick x node parent packet position none before =
+          ok (.Ok (some tick), z, record, out) ∧ Recorded z w ∧
+        scalar.host.TransitionState.store_tick SPRAY w node.id parent packet tick.emitted
+          tick.terminal tick.fresh = ok (.Ok (), y) := by
+  unfold scalar.host.TransitionState.host_dcqcn_pacing_timer at run
+  obtain ⟨⟨r, z, record, all⟩, ticked, run⟩ := bound run
+  cases r with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok val =>
+  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  cases val with
+  | none => cases same run; exact ⟨x, record, .inl ticked⟩
+  | some tick =>
+  obtain ⟨w, traced, run⟩ := bound run
+  have kept : Recorded z w := by
+    cases record with
+    | none => cases same traced; exact .refl z
+    | some row =>
+      obtain ⟨_, _, traced⟩ := bound traced
+      cases same traced; exact ⟨_, _, _, _, rfl⟩
+  obtain ⟨⟨r1, v⟩, stored, run⟩ := bound run
+  cases same run
+  exact ⟨z, record, .inr ⟨tick, w, ticked, kept, stored⟩⟩
+
 end DispatchProof.SourceTick
