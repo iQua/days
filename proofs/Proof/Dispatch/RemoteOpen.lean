@@ -27,9 +27,9 @@ structure Remote (m : Machine r selected) (rest : Replies (Role HostArm.Kept)) :
   controlled : Controlled r.net
   /-- The token of a queue pair is no packet for later, for RoCE and for HPCC. -/
   tokens : ∀ h ∈ r.net.host_states.val, ∀ g ∈ h.generators.val, ∀ q, g.kind = .Roce q →
-    ¬Deferred (r.image.packetIdentity q.pacing_timer_payload.val).kind
+    (r.image.packetIdentity q.pacing_timer_payload.val).kind = .rocePacingTimer
   hpcc_tokens : ∀ h ∈ r.net.host_states.val, ∀ g ∈ h.generators.val, ∀ q, g.kind = .Hpcc q →
-    ¬Deferred (r.image.packetIdentity q.pacing_timer_payload.val).kind
+    (r.image.packetIdentity q.pacing_timer_payload.val).kind = .rocePacingTimer
   /-- No flow of the run is a stage of a collective. -/
   unstaged : ∀ {x s}, r.During x s → ∀ h ∈ states x.hosts, ∀ o ∈ h.stages.val, o = none
   bounded : Bounded r.net r.fits

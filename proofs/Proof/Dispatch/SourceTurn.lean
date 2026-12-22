@@ -476,7 +476,7 @@ theorem source_turn {source : scalar.TickSource} {x y : Rust} {node : image.Node
     intro p inside
     obtain ⟨f, is, rfl⟩ := ids p inside
     obtain ⟨_, _, _, flow, data', plain'⟩ := new f is
-    refine ⟨f, none, (issued f is).2.2.1, ?_, .inl (by rw [data']; rfl), fun _ => by rw [data']; rfl, plain'⟩
+    refine ⟨f, none, (issued f is).2.2.1, ?_, .inl (by rw [data']; rfl), fun _ => by rw [data']; rfl, fun _ => .inl data', plain'⟩
     unfold TcpTimeout.sends
     rw [flow, List.any_eq_true]
     exact ⟨g, List.mem_of_getElem? generatorAt, by simpa using finds generatorAt⟩
