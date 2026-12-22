@@ -963,14 +963,16 @@ theorem blank {im : Image} {node : Option image.NodeDescriptor} {mode : scalar.O
   unfold scalar.TransitionState.blank at run
   obtain ⟨_, _, run⟩ := bound run
   obtain ⟨p, store, run⟩ := bound run
+  obtain ⟨_, counted, run⟩ := bound run
+  obtain ⟨_, retained, run⟩ := bound run
   obtain ⟨_, _, run⟩ := bound run
   obtain ⟨_, _, run⟩ := bound run
   obtain ⟨_, _, run⟩ := bound run
-  obtain ⟨_, _, run⟩ := bound run
-  obtain ⟨_, _, run⟩ := bound run
+  cases same counted
+  cases same retained
   cases same (store.symm.trans new_store.1)
   cases same run
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
 
 /-- **`TransitionState::new` returns the state of `Starts`.** -/
 theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
@@ -1019,7 +1021,7 @@ theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
     { image := im', mode := mode', store := three.inv, table := three.view
       distinct := three.distinct, resident := three.resident
       unused := ⟨unused.timers, unused.departures, unused.arrivals, unused.tcp, unused.aqm,
-        unused.mechanisms⟩
+        unused.mechanisms, unused.observed, unused.summary⟩
       whole := node
       hosts := kept ▸ copied_vec (fun _ _ => host_copy) cloneHosts
       indexed := count.trans (congrArg List.length kept).symm
@@ -1172,7 +1174,7 @@ theorem new_local_starts {T : Type} {src : TcpProof.Bank.Next T Packet} {it : T}
       { image := im', mode := mode', store := two.inv, table := two.view
         distinct := two.distinct, resident := two.resident
         unused := ⟨unused.timers, unused.departures, unused.arrivals, unused.tcp, unused.aqm,
-          unused.mechanisms⟩ }⟩
+          unused.mechanisms, unused.observed, unused.summary⟩ }⟩
   | Switch =>
     simp only [role] at run
     split at run
@@ -1211,6 +1213,6 @@ theorem new_local_starts {T : Type} {src : TcpProof.Bank.Next T Packet} {it : T}
       { image := im', mode := mode', store := two.inv, table := two.view
         distinct := two.distinct, resident := two.resident
         unused := ⟨unused.timers, unused.departures, unused.arrivals, unused.tcp, unused.aqm,
-          unused.mechanisms⟩ }⟩
+          unused.mechanisms, unused.observed, unused.summary⟩ }⟩
 
 end DispatchProof.Start

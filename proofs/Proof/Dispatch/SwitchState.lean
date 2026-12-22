@@ -1,10 +1,31 @@
-import Proof.Dispatch.Completion
+import Proof.Dispatch.Recording
+import Proof.Dispatch.RecordedMark
+import Proof.Dispatch.Sound
 
 /-! # The production storage of the switches
 
 `storage` decodes the extracted `TransitionState`. `Real` is the invariant of
 the Rust state, and `Effect` is what one completion does to it. The names stay
 in the namespace of the arm, `SwitchArm.lean`. -/
+
+namespace DispatchProof.HostArm
+
+open RustTime DaysExecutor
+
+/-- The model's kind of a packet. A credit return is a control frame of its link, and
+    each timer token has the pinned kind. Header fields that a transmission may
+    stamp are left out. -/
+def kindOf : image.PacketKind → PacketKind
+  | .Data | .TcpData _ | .RoceData _ | .SwiftData _ | .HpccData _ => .data
+  | .Pfc h => .pfc ⟨h.controlled_link.val, h.priority.val, h.pause⟩
+  | .CreditReturn h => .pfc ⟨h.controlled_link.val, 0, false⟩
+  | .RocePacingTimer | .SwiftPacingTimer | .SwiftDrainTimer | .HpccPacingTimer => .rocePacingTimer
+  | .StageNotify => .stageNotify
+  | .Feedback | .TcpAck _ | .DcqcnCnp _ | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _
+  | .RoceSelectiveNack _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ | .HpccAck _
+  | .HpccNack _ => .feedback
+
+end DispatchProof.HostArm
 
 namespace DispatchProof.SwitchArm
 
@@ -108,6 +129,59 @@ def resident (e : StoreSpec.Entry image.PacketDescriptor) : Model.Resident :=
 
 abbrev packets (x : Rust) := StoreProof.specOf StoreProof.storeView x.packets
 
+/-- **The state `x` has recorded what the model has.** Rust copies the CE bit of a packet from its
+    one packet table into each record. The model records the bit with which the packet left
+    its queue. The two differ when the next switch marks the packet before its completion
+    runs; that switch has then recorded the bit. -/
+structure Reports {S : StateFamily} (x : Rust) (s : MachineState S) : Prop where
+  same : Ledger.Sees HostArm.kindOf (ledger x) (observe s)
+  /-- A packet with the CE bit that was recorded has the bit in its record. -/
+  marks : ∀ p e, packets x p = some e → e.descriptor.ecn_marked = true →
+    Trace.lookup p s.observedPackets ≠ none → Trace.Marked s.observedPackets p
+  /-- A packet in service has the CE bit with which it left the queue, or its record has the bit. -/
+  serves : ∀ b ∈ s.pending, b.kind = .txComplete → ∀ e, packets x b.payload = some e →
+    e.descriptor.ecn_marked = b.ecnMarked ∨ Trace.Marked s.observedPackets b.payload
+
+/-- **What a call does to the CE bits**, with the packets `new` that its event records. A stored
+    packet has its bit in the old records or in the new ones, or keeps the bit that it had, or it
+    is new and has none. -/
+def KeepsMarks {S : StateFamily} (x y : Rust) (s : MachineState S) (new : List PacketDescriptor) : Prop :=
+  ∀ p e, packets y p = some e → Trace.Marked s.observedPackets p ∨ (∃ q ∈ new, q.id = p ∧ q.ecnMarked = true) ∨
+    (e.descriptor.ecn_marked = true → ∀ q ∈ new, q.id ≠ p) ∧
+      ((∃ old, packets x p = some old ∧ old.descriptor.ecn_marked = e.descriptor.ecn_marked) ∨
+        e.descriptor.ecn_marked = false ∧ ∀ b ∈ s.pending, b.kind = .txComplete → b.payload ≠ p)
+
+/-- **What an arm proves of its records.** `starts`: a completion that the call plans has the CE
+    bit of its packet (`InRun.begun`). -/
+theorem Reports.step {S : StateFamily} {image : SimulationImage S} {n : NodeDescriptor} {e : Event}
+    {t : TransitionResult S n.kind} {before : MachineState S} {x y : Rust} {es : List Ledger.Entry}
+    (reports : Reports x before) (wf : MachineWellFormed image before)
+    (booked : Ledger.Booked HostArm.kindOf before.observedPackets es t.notes) (wrote : Wrote es x y)
+    (marks : KeepsMarks x y before t.observedPackets)
+    (starts : ∀ c ∈ t.children, c.kind = .txComplete → ∀ e, packets y c.payload = some e →
+      e.descriptor.ecn_marked = c.ecnMarked) :
+    Reports y (materializeScalarResult image n e t before) := by
+  have sorted : Trace.Sorted before.observedPackets := wf.2.2.2.2.2.2.1
+  have keeps : ∀ {p}, Trace.Marked before.observedPackets p →
+      Trace.Marked (materializeScalarResult image n e t before).observedPackets p := fun h => h.fold _ sorted
+  have joins : ∀ {p}, (∃ q ∈ t.observedPackets, q.id = p ∧ q.ecnMarked = true) →
+      Trace.Marked (materializeScalarResult image n e t before).observedPackets p := fun h => .among _ sorted h
+  refine ⟨booked.after wrote wf reports.same, fun p e' stored mark known => ?_, fun b mem done e' stored => ?_⟩
+  · rcases marks p e' stored with old | new | ⟨apart, ⟨old, was, bit⟩ | ⟨bare, _⟩⟩
+    · exact keeps old
+    · exact joins new
+    · rcases Trace.recorded_fold _ sorted known with known | ⟨q, mem, is⟩
+      · exact keeps (reports.marks p old was (bit.trans mark) known)
+      · exact absurd is (apart mark q mem)
+    · rw [mark] at bare; cases bare
+  · rcases pending_after wf.1 b mem with new | ⟨old, _⟩
+    · exact .inl (starts b new done e' stored)
+    · rcases marks _ e' stored with marked | new | ⟨_, ⟨before', was, bit⟩ | ⟨_, unused⟩⟩
+      · exact .inr (keeps marked)
+      · exact .inr (joins new)
+      · exact (reports.serves b old done before' was).imp (bit.symm.trans ·) keeps
+      · exact absurd rfl (unused b old done)
+
 /-- The production storage. `hosts` decodes the host table. -/
 def storage (sentBits : SentBits) (hosts : Rust → List (Row H)) : Storage Rust (Role H) where
   rows x k := match k with
@@ -115,6 +189,7 @@ def storage (sentBits : SentBits) (hosts : Rust → List (Row H)) : Storage Rust
     | .switch => x.switch_states.val.mapIdx (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image)
   table x p := (packets x p).map resident
   timers x := x.superseded_timers.val
+  sees := Reports
 
 /-- How often a packet is in service, over all LPs. -/
 def serving (S : Storage Rust (Role H)) (x : Rust) (p : Nat) : Nat :=
@@ -240,6 +315,7 @@ structure Effect (x y : Rust) (node : image.NodeDescriptor) (parent : event.Even
   orders : y.switch_pfc_orders = x.switch_pfc_orders
   net : y.image = x.image
   paths : KeepsPaths x y
+  wrote : Completion.Wrote [.departed e.descriptor parent.key] x y
 
 theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Event}
     {before out : alloc.vec.Vec event.Event} (real : Real (storage sentBits hosts) x)
@@ -254,8 +330,9 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
   obtain ⟨e, stored, rfl, left, ⟨ps, rfl⟩, inv, view⟩ := finished real.whole real.store ended
   obtain ⟨atState, writeState⟩ := taken readState
   obtain ⟨atQueue, writeQueue⟩ := taken readQueue
-  obtain ⟨busy, count, last, z, held, put, counted, ⟨a, b, d, m, rfl⟩, reread, send, rfl⟩ :=
-    rest_effect tail
+  obtain ⟨busy, count, last, z, held, put, counted, record, reread, send, rfl⟩ := rest_effect tail
+  have wrote := departure_wrote record
+  obtain ⟨a, b, d, m, rfl⟩ := departure record
   obtain ⟨atHeld, writeHeld⟩ := taken reread
   obtain ⟨zero, lone⟩ := lone (real.single state (List.mem_of_getElem? atState)) atQueue
   have fits := (List.getElem?_eq_some_iff.mp atState).1
@@ -274,7 +351,7 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
       departed := counted, states := by simp [writeHeld, writeState], send := send
       stored := stored, sending := left, table := view, store := inv, whole := rfl, hosts := rfl
       segments := rfl, flag := rfl, timers := rfl, bytes := rfl, orders := rfl, net := rfl
-      paths := (chosen inv).around rfl rfl rfl rfl rfl }⟩
+      paths := (chosen inv).around rfl rfl rfl rfl rfl, wrote := wrote }⟩
 
 section Counting
 

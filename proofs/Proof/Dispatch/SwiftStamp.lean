@@ -56,7 +56,8 @@ structure StampLeft (x y : Rust) (p : Nat) (now : U64) : Prop where
   alone : ∃ ps observed, y = { x with packets := ps, observed_packets := observed }
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   entry : ∃ e, packets x p = some e ∧
-    packets y = fun q => if q = p then some { e with descriptor := stamped now e.descriptor } else packets x q
+    packets y = (fun q => if q = p then some { e with descriptor := stamped now e.descriptor } else packets x q) ∧
+    Restamped x.observed_packets y.observed_packets p (stamped now e.descriptor)
 
 theorem stamp_left {x y : Rust} {node : event.NodeId} {payload : event.PayloadId} {now : U64}
     (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
@@ -74,12 +75,12 @@ theorem stamp_left {x y : Rust} {node : event.NodeId} {payload : event.PayloadId
   have here : StoreProof.storeView x.packets payload.val = some r := found.symm
   have key := StoreProof.packet_store_ops.keys _ inv _ _ here
   -- The write of a descriptor with the id of the old one.
-  have wrote : ∀ observed, StampLeft x { x with
+  have wrote : ∀ observed, Restamped x.observed_packets observed payload.val (stamped now r.descriptor) → StampLeft x { x with
       packets := back (some { r with descriptor := stamped now r.descriptor }), observed_packets := observed } payload.val now := by
-    intro observed
+    intro observed kept'
     obtain ⟨kept, view⟩ := write { r with descriptor := stamped now r.descriptor }
       (UScalar.eq_of_val_eq key) (by rw [here]; simp)
-    refine ⟨⟨_, _, rfl⟩, kept, StoreProof.entryOf r, by simp [packets, StoreProof.specOf, here], ?_⟩
+    refine ⟨⟨_, _, rfl⟩, kept, StoreProof.entryOf r, by simp [packets, StoreProof.specOf, here], ?_, kept'⟩
     funext k
     simp only [packets, StoreProof.specOf, view, StoreSpec.Map.put]
     split <;> rfl
@@ -91,7 +92,7 @@ theorem stamp_left {x y : Rust} {node : event.NodeId} {payload : event.PayloadId
   cases b with
   | false =>
     cases same run
-    have := wrote x.observed_packets
+    have := wrote x.observed_packets fun _ => .inl rfl
     rwa [show stamped now r.descriptor = r.descriptor by simp only [stamped, plain rfl]] at this
   | true =>
     obtain ⟨⟨res, d⟩, stamp, run⟩ := bound run
@@ -103,10 +104,21 @@ theorem stamp_left {x y : Rust} {node : event.NodeId} {payload : event.PayloadId
     cases same again
     obtain ⟨full, _, run⟩ := bound run
     cases full with
-    | false => cases same run; exact wrote _
+    | false => cases same run; exact wrote _ fun _ => .inl rfl
     | true =>
       simp only [ite_true] at run
-      obtain ⟨⟨o, back1⟩, _, run⟩ := bound run
-      cases o <;> cases same run <;> exact wrote _
+      obtain ⟨⟨o, back1⟩, read1, run⟩ := bound run
+      obtain ⟨found', absent, put⟩ := retained_mut read1
+      cases o with
+      | none => cases same run; exact wrote _ fun i => .inl (congrFun (absent rfl) i)
+      | some observed =>
+        cases same run
+        refine wrote _ fun i => ?_
+        rw [put _ (by simp) i]
+        split
+        · next here =>
+          obtain rfl : i = payload := UScalar.eq_of_val_eq here
+          exact .inr ⟨rfl, observed, found'.symm, rfl⟩
+        · exact .inl rfl
 
 end DispatchProof.HostArm

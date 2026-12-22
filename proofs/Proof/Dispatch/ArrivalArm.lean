@@ -491,6 +491,26 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
     (fun p now => (drawn.noted p now).imp_right fun is => by
       exact (List.Perm.of_eq (E.queue (sentBits := sentBits) (fix.carried a.payload.val a.target.val)).symm).mem_iff.mpr
         (E.order.mem_iff.mpr (List.mem_append_right _ is))) renewed E.flag (by obtain ⟨_, hostsY, _⟩ := E.rows; rw [hostsY]; exact tabled_retable table) segments ?shows ?fit ?laters ?queued ?records stays
+    ⟨e.descriptor :: b.fresh, E.books, ?books⟩
+  case books =>
+    have marked : ∀ {p}, p ∈ (before.localState ⟨id, .host, slotU.val⟩).marked → p ∈ (before.localState ⟨id, .host, slotU.val⟩).wireCopies :=
+      fun inside => ((sync.valid.2.2.2.2.1.marks _ mem).2 _ inside).1
+    refine joined_same listed (by rw [List.map_cons, named]; rfl) fun d inside => ?_
+    rcases List.mem_cons.mp inside with rfl | isNew
+    · refine ⟨by rw [named]; exact identity _ e came.stored, ?_⟩
+      have gone : a.payload.val ∉ (before.localState ⟨id, .host, slotU.val⟩).marked := fun is => nowhere _ mem (marked is)
+      rw [named, came.marked]
+      simp [Join.bit, Join.own, plan, planOf, inject, gone]
+    · have isId : d.id.val ∈ b.ids := List.mem_append_left _ (List.mem_map_of_mem isNew)
+      obtain ⟨f, at', eq⟩ := Option.map_eq_some_iff.mp (E.fresh d isNew)
+      obtain ⟨d', _, at2, _, _, plain⟩ := E.enters _ isId
+      obtain rfl := Option.some.inj (at'.symm.trans at2)
+      obtain rfl : d' = d := eq
+      have gone : d'.id.val ∉ (before.localState ⟨id, .host, slotU.val⟩).marked := fun is =>
+        unissued _ isId (issued.held _ mem _ (marked is))
+      have other : ¬d'.id.val = a.payload.val := fun eq => old (eq ▸ isId)
+      refine ⟨fixed _ isId _ at', plain.trans ?_⟩
+      simp [Join.bit, Join.own, plan, planOf, inject, gone, other]
   case apart =>
     refine ⟨fun p old => ?_, fun p f old at' gone => ?_⟩
     · by_cases eq : p = a.payload.val

@@ -257,6 +257,8 @@ structure Half (x y : Rust) (slot : Nat) (a : Raw) (s s' : image.HostState) (rea
   batch : Batch a s.next_origin_seq blank rows s'.next_origin_seq out
   wires : rows.map Recorded.wire = emits a s.next_origin_seq.val (restartOps a.target a.key.time_ns ready timers)
   rings : ∀ row ∈ rows, Resumes a timers row
+  /-- The call records nothing. -/
+  silent : Completion.ledger y = Completion.ledger x
 
 /-- The lists of Swift pairs in the store are still right. -/
 theorem Half.placed {net : RustTime.image.SimulationImage} {x z : Rust} {slot : Nat} {a : Raw} {s m : image.HostState}
@@ -301,7 +303,7 @@ theorem reopened_half {test : Test} {x z y : Rust} {slot : Nat} {a : Raw} {s m s
     simp only [List.length_map, emits, List.length_mapIdx] at this
     rw [(batch_result H.batch).2.1, this]
   refine ⟨H.host, ?_, slots.trans H.slots, H.switches, H.whole, H.net, H.ledger, H.timers', H.flag, H.spray, H.store, H.ends,
-    ?_, ?_, H.restarts.trans more, ?_, batch_append H.batch R.batch, ?_, ?_⟩
+    ?_, ?_, H.restarts.trans more, ?_, batch_append H.batch R.batch, ?_, ?_, H.silent⟩
   · change states hs = _
     rw [own, H.hosts, List.set_set]
   · rw [R.row, H.row]
@@ -394,7 +396,7 @@ theorem Heard.half {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {header 
   obtain ⟨_, _, _, _, _, link'⟩ := link_bare F.pfc
   exact ⟨F.host, F.hosts, F.slots, F.switches, F.whole, F.net, F.ledger, F.timers', F.flag, F.spray, F.store, F.ends,
     by rw [F.row], by rw [F.row, F.port]; exact (link' sets left).2, ⟨R.length, R.each, by simp⟩,
-    fun t mem => (R.tokens t mem).imp fun _ h => ⟨h.1, .inl h.2⟩, F.batch, F.wires, F.rings⟩
+    fun t mem => (R.tokens t mem).imp fun _ h => ⟨h.1, .inl h.2⟩, F.batch, F.wires, F.rings, F.silent⟩
 
 theorem Heard.pauses {sent : Sent} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {header : image.PfcHeader}
     {s s' : image.HostState} {link change sets ready wake left after timers rows} {blank out : Children}
@@ -437,7 +439,7 @@ theorem Repaid.half {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {header
   have R : Restarts s.roce_selective s.generators.val s'.generators.val timers.val := by rw [F.row]; exact R
   exact ⟨rows, F.host, F.hosts, F.slots, F.switches, F.whole, F.net, F.ledger, F.timers', F.flag, F.spray, F.store, F.ends,
     by rw [F.row], by rw [F.row, F.port]; exact (sets left).2, ⟨R.length, R.each, by simp⟩,
-    fun t mem => (R.tokens t mem).imp fun _ h => ⟨h.1, .inl h.2⟩, by rw [F.row]; exact batch, wires, rings⟩
+    fun t mem => (R.tokens t mem).imp fun _ h => ⟨h.1, .inl h.2⟩, by rw [F.row]; exact batch, wires, rings, F.silent⟩
 
 theorem Repaid.pays {sent : Sent} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {header : image.CreditReturnHeader}
     {s s' : image.HostState} {link link1 credit candidate ready wake positions left after records timers cursor}
@@ -509,15 +511,16 @@ private theorem half_shown (owned : ExactStateOwnership image) (ids : UniqueNode
     have := congrArg List.length H.wires
     simp only [List.length_map, emits, List.length_mapIdx] at this
     rw [(batch_result H.batch).2.1, this]
-  refine answering (SPRAY := false) (mark := none) (reply := none) (later := []) (echoes := false)
+  refine answering (SPRAY := false) (ends := none) (mark := none) (reply := none) (later := []) (echoes := false)
     (ops := restartOps a.target a.key.time_ns ready timers) (rows := rows) (req := none) (timer := none)
-    owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran
+    owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran
     (s := s) (s' := s') ⟨H.host, H.hosts, H.slots, H.switches, H.whole.trans real.whole, H.net, H.ledger, H.flag, H.store,
       ⟨_, H.ends, by simp, rfl⟩, by rw [H.row]; rfl, (KeepsPaths.of H.net H.spray).weaken fun _ => False.elim, by rw [H.row], by rw [H.row], by rw [H.row], count⟩
     empty H.batch H.wires ?_
     (H.restarts.renewed (by rw [H.row]) (by rw [H.row]; rfl) (by rw [H.row])) trivial (by rw [H.timers']; simp)
     (fun silent _ => data_effect other silent) (by simp) (by simp) (by simp)
     (fun m _ p => .inl (held_host H.host H.hosts H.switches.1 fun _ _ => by rw [H.records])) does
+    (logged := ⟨e, stored, .silent H.silent⟩)
   intro row inside
   obtain ⟨target, plain, kind'⟩ := H.rings row inside
   refine ⟨target, plain, kind'.imp id fun ⟨timer, t, mem', payload⟩ => .inl ⟨timer, .inl ?_⟩⟩

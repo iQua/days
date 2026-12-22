@@ -93,7 +93,7 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
   obtain ⟨full, _, run⟩ := bound run
   obtain ⟨⟨r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15, r16, r17, r18, r19, r20, r21⟩, ramp, run⟩ :=
     bound run
-  have log1 : Logged { x with switch_states := states, switch_queue_bytes := bytes }
+  have log1 : Traced { x with switch_states := states, switch_queue_bytes := bytes }
       (⟨r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15, r16, r17, r18, r19, r20, r21⟩ : Rust) := by
     split at ramp
     · obtain ⟨z, observe, ramp⟩ := bound ramp
@@ -108,8 +108,8 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
   swap
   · failed run
   clear ramp
-  obtain ⟨_, _, _, _, _, _, shape1⟩ := log1
-  rw [shape1] at record
+  obtain ⟨⟨_, _, _, _, _, _, shape1⟩, still⟩ := log1
+  rw [shape1] at record still
   obtain ⟨ps, log2, inv, table⟩ := decided (by exact real.store) record
   obtain ⟨_, _, _, _, _, _, rfl⟩ := log2
   have fits' : slot.val < x.switch_states.val.length := (List.getElem?_eq_some_iff.mp read).1
@@ -275,6 +275,7 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
           have is : pfcOf (unrecorded (withCredit q.pfc c')) = some control := is
           rw [pfcOf_unrecorded, credit_alone (creditOf_with _ _)] at is; cases is), by
             simp only [Landing.waiting, queueR]; exact after _ _ _ _ rfl rfl rfl rfl⟩
+        noted := noted goes record still (by rw [yEq]; rfl) (by rw [T.kept, hold]; rfl) T.mark
         wires := by simp [HostArm.wiresOf, rest1, q', queues, erase, egressJ, isSomeJ] }, ?_⟩
     · have last2 : s2.next_origin_seq = last := by rw [shape2]
       have arrived2 : s2.arrived_packets = s'.arrived_packets := by rw [shape2]
@@ -388,6 +389,7 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
         clock := ?_
         behind := F.behind
         lines := ⟨fun r control' eq is => ?_, F.lines.order⟩
+        noted := noted goes record still (by rw [yEq]; rfl) (by rw [T.kept, hold]; rfl) (T.mark.trans bit')
         wires := rfl }, ?_⟩
     · simp only [Landing.queue, queueR, bytesN, vEq, List.length_nil, Nat.add_zero, rest1, cursor, queues, byteR]
       rfl

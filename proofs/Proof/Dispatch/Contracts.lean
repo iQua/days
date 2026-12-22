@@ -56,7 +56,7 @@ structure TimerBuffer (d : Driver A X Y) (v : View S X) where
   valid : ∀ y s, v.valid y s ↔ held y = [] ∧ rest y s
   take : ∀ {y : X} {prev next : Timers} {z : X}, d.ops.take_timers_into y prev = ok (z, next) →
     next.val = held y ∧ held z = [] ∧ v.arena z = v.arena y ∧ v.cursor z = v.cursor y ∧
-      ∀ s, rest z s ↔ rest y s
+      (∀ s, rest z s ↔ rest y s) ∧ ∀ s, v.sees z s ↔ v.sees y s
 
 variable {d : Driver A X Y} {v : View S X}
 
@@ -76,6 +76,9 @@ structure Shown (buf : TimerBuffer d v) (image : SimulationImage S) (body : Body
   cursor : v.cursor shown = fun id =>
     if id = n.id then seq.val + rows.length else v.cursor x id
   rest : buf.rest shown (materializeScalarResult image n (project marks a) r before)
+  /-- The call records what its event records in the model. -/
+  books : v.sees x before →
+    v.sees shown (materializeScalarResult image n (project marks a) r before)
 
 /-- `Implements` with the timer adapter factored out: the obligation
     ends at the handler's return, before `take_timers_into`. -/

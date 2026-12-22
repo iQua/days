@@ -111,7 +111,7 @@ def counted (classify : Classify) (o : Observations) (p : image.PacketDescriptor
     summary := o.summary.add delta
     packets := installDescriptor (descriptor classify p) o.packets }
 
-private theorem count {s : Records B} (mirror : Mirrors classify s o)
+theorem Mirrors.count {s : Records B} (mirror : Mirrors classify s o)
     (sorted : o.packets.Pairwise fun x y => x.id < y.id)
     (p : image.PacketDescriptor) (new : scalar.RunSummary) (delta : RunSummary)
     (step : summary (totalsOf new) = o.summary.add delta) :
@@ -142,7 +142,7 @@ def arrive (classify : Classify) (o : Observations) (p : image.PacketDescriptor)
   { counted classify o p (received d p.size_bytes.val) with
     arrivals := insertArrival ⟨EventProof.key k, p.id.val, k.time_ns.val, disposition d⟩ o.arrivals }
 
-private theorem receive_summary (d : scalar.ArrivalDisposition) {x y : QueueSpec.Totals}
+theorem receive_summary (d : scalar.ArrivalDisposition) {x y : QueueSpec.Totals}
     {size : Nat} (step : x.receive (dispOf d) size = some y) :
     summary y = (summary x).add (received d size) := by
   cases d <;> simp only [dispOf, QueueSpec.Totals.receive, QueueSpec.count] at step
@@ -170,7 +170,7 @@ theorem source (call : scalar.record.sourced ops t n p = ok (.Ok (), u)) :
   obtain ⟨s, v, totals, run, same⟩ := spec
   cases ok_injective (call.symm.trans run)
   rw [same]
-  apply count mirror sorted
+  apply Mirrors.count mirror sorted
   rw [totals, ← mirror.counts]
   split at h
   · contradiction
@@ -190,7 +190,7 @@ theorem departure (call : scalar.record.departure ops t n p k = ok (.Ok (), u)) 
   obtain ⟨s, v, status, totals, run, shape⟩ := spec
   cases ok_injective (call.symm.trans run)
   rw [ite_eq_left mirror.full] at shape
-  have mid := count mirror sorted p s (departed p.size_bytes.val)
+  have mid := Mirrors.count mirror sorted p s (departed p.size_bytes.val)
     (by
       rw [totals, ← mirror.counts]
       split at h
@@ -220,7 +220,7 @@ theorem arrival {d : scalar.ArrivalDisposition}
     obtain ⟨s, v, status, totals, run, shape⟩ := spec
     cases ok_injective (call.symm.trans run)
     rw [ite_eq_left mirror.full] at shape
-    have mid := count mirror sorted p s (received d p.size_bytes.val)
+    have mid := Mirrors.count mirror sorted p s (received d p.size_bytes.val)
       (by rw [totals, ← mirror.counts]; exact receive_summary d step)
     cases d
     all_goals

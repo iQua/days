@@ -15,6 +15,40 @@ variable {sentBits : SentBits} {x y : Rust} {R N : Row Kept} {seq : U64}
   {image : SimulationImage (family (Role Kept))} {before : MachineState (family (Role Kept))}
   {id place : Nat}
 
+/-- **What a call records at an arrival.** If the packet of the event ends here, it is recorded first, with
+    its CE bit. Then come the packets `ds` that join the queue. -/
+def Booking (image : SimulationImage (family (Role Kept))) (x y : Rust) (a : Raw) (mark : Bool) (marked : List Nat)
+    (plan : Plan Kept) : Prop :=
+  ∃ (e : StoreSpec.Entry RustTime.image.PacketDescriptor) (ds : List RustTime.image.PacketDescriptor),
+    (plan.ends ≠ none → packets x a.payload.val = some e ∧
+      Trace.descriptor kindOf e.descriptor = recordOf image a.payload.val mark) ∧
+    Completion.Wrote (plan.ends.toList.map (.arrived e.descriptor a.key) ++ ds.map .sourced) x y ∧
+    ds.map (Trace.descriptor kindOf) = plan.join.sourced image a mark marked
+
+/-- These are the records of the event in the model. -/
+theorem answered_notes {n : NodeDescriptor} {a : Raw} {mark : Bool} {start : Nat} {p : Private (Role Kept n.kind)}
+    {busy : Option Nat} {marked : List Nat} {plan : Plan (Role Kept n.kind)} {timer : Option ArmedTimer}
+    {d : RustTime.image.PacketDescriptor} {ds : List RustTime.image.PacketDescriptor}
+    (ends : plan.ends ≠ none → Trace.descriptor kindOf d = recordOf image a.payload.val mark)
+    (same : ds.map (Trace.descriptor kindOf) = plan.join.sourced image a mark marked) :
+    Ledger.notes kindOf (plan.ends.toList.map (.arrived d a.key) ++ ds.map .sourced) =
+      (answered image a mark start p busy marked plan timer).notes := by
+  unfold TransitionResult.notes answered
+  cases which : plan.ends with
+  | none =>
+    simp only [Option.toList_none, List.map_nil, List.nil_append]
+    rw [notes_sourced, same]; rfl
+  | some e =>
+    have eq := ends (by rw [which]; nofun)
+    have size : d.size_bytes.val = (image.packetIdentity a.payload.val).sizeBytes := congrArg PacketDescriptor.sizeBytes eq
+    have id' : d.id.val = a.payload.val := congrArg PacketDescriptor.id eq
+    have rest := notes_sourced (classify := kindOf) ds
+    unfold Ledger.notes at rest ⊢
+    simp only [Option.toList_some, List.map_cons, List.map_nil, List.cons_append, List.nil_append, List.foldr_cons]
+    rw [rest]
+    simp only [Ledger.Entry.note, eq, size, id', same]
+    rfl
+
 /-- **From `Seats` to D1g's interface**, for the body `Answers`. The proof follows
     `Seats.shown`. New here are an echo, which may carry the event's bit, and the
     released timer `req`. `timed` comes from the run (`InRun.released`). No row is the arrival of a new packet at its source: a later packet comes with a timer. -/
@@ -83,7 +117,9 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
       (∀ row ∈ rows, marks row.event = row.marked) → (hostStorage sentBits).timers y = req.toList →
       Stores image (reads SPRAY net fits payloads) x y before ⟨id, .host, place⟩ (project marks a) r →
       Moves image (counters payloads) course before ⟨id, .host, place⟩ (project marks a) r →
-      reached y (materializeScalarResult image ⟨id, .host, place⟩ (project marks a) r before)) :
+      reached y (materializeScalarResult image ⟨id, .host, place⟩ (project marks a) r before))
+    (books : Booking image x y a (marks a)
+      ((before.localState ⟨id, .host, place⟩).marked) plan) :
     ∃ seq rows req r, Shown buf image (Answers image replies) marks before x y ⟨id, .host, place⟩ h a children
       seq rows req r := by
   obtain ⟨_, range, real, fine, sound, on, ticking, issued, lining, _⟩ := sync.valid
@@ -144,7 +180,11 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
         once := by
           have := sound.copies mid mem
           rw [here] at this; exact this
-        valid := sound.marks mid mem, does := does, joins := settled.joins
+        valid := sound.marks mid mem
+        absent := by
+          have := sound.coming _ live.1 (.inl (by change kind a.kind = _; rw [remote]; rfl)) mid mem owner
+          rw [here] at this; exact this
+        does := does, joins := settled.joins
         sent := ⟨last, children, batch⟩, wires := wires, result := rfl }⟩
   have body : Answers image replies h mid a (marks a) (before.localState mid) seq rows req result :=
     ⟨replied, (timed rfl replied).1⟩
@@ -165,7 +205,31 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     · exact quiet _ (by simp [k]) (by simp [k]) (by simp [k])
     · exact quiet _ (by simp [k]) (by simp [k]) (by simp [k])
     · exact absurd k (soon row inside)
-  refine ⟨seq, rows, req, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_⟩⟩
+  refine ⟨seq, rows, req, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun sees => ?_⟩⟩
+  rotate_right
+  · obtain ⟨e, ds, arrives, wrote, same⟩ := books
+    refine E.reports (e := project marks a) sees wf (.of (answered_notes (fun ends => (arrives ends).2) same)) wrote (fun p inside => ?_)
+      (fun c inside is => ?_) (fun on p inside => ?_) fun q inside old e' now on => ?_
+    · refine unissued_free wf sound issued fun below => ?_
+      have := below mid mem (counted p inside).1.symm
+      rw [here] at this
+      exact absurd this (Nat.not_lt.mpr (counted p inside).2.1)
+    · rw [show result.children = rows.map Recorded.wire from wires.symm] at inside
+      obtain ⟨row, there, rfl⟩ := List.mem_map.mp inside
+      exact own_calm (.inl (own row there)) is
+    · refine ⟨_, List.mem_append_right _ (List.mem_map_of_mem (List.mem_append_right _ (echo p inside).1)), rfl, ?_⟩
+      simp [recordOf, PacketIdentity.toDescriptor, Join.bit, on, inside]
+    · rcases List.mem_append.mp inside with parent | new
+      · obtain ⟨_, _, rfl⟩ := List.mem_map.mp parent
+        have ends : plan.ends ≠ none := by intro none'; rw [none'] at parent; cases parent
+        obtain ⟨stored, is⟩ := arrives ends
+        obtain ⟨e0, was, _, bit, _⟩ := E.kept _ old e' now
+        obtain rfl := Option.some.inj (was.symm.trans stored)
+        have mark : e0.descriptor.ecn_marked = marks a := congrArg PacketDescriptor.ecnMarked is
+        exact ⟨_, inside, rfl, mark.symm.trans (bit.symm.trans on)⟩
+      · obtain ⟨p, which, rfl⟩ := List.mem_map.mp new
+        rw [Join.own, stays] at which
+        exact absurd (List.mem_append_left _ which) old
   · rw [held]
     exact timers
   · change Model.arena (hostStorage sentBits) y = _

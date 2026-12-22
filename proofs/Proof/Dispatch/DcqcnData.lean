@@ -34,7 +34,7 @@ def dcqcnReplies (sent : Sent) : Replies (Role Kept)
         busy input.privateState.wake = ok (.Ok out, r', total, next, sourced, wake) ∧
       plan = settles input a { st with
         dcqcn_receivers := some (rs.set position r'), received_packets := total, next_payload_seq := next
-        sourced_packets := sourced } wake out ∧ timer = none
+        sourced_packets := sourced } wake out (ends := some .Delivered) ∧ timer = none
 
 /-- The packet is data, and this host has a DCQCN receiver for its flow. -/
 def DcqcnData (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
@@ -148,6 +148,7 @@ theorem dcqcn_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
       Taken x w node.state_slot.val packet s { s with
         tx_ready_pending := wake, dcqcn_receivers := some (rs.set position r'), next_payload_seq := next
         sourced_packets := sourced, received_packets := total } ∧
+      Completion.Wrote [.arrived packet a.key .Delivered] x w ∧
       match out with
       | none => y = w ∧ children = blank
       | some (cnp, ready) => ∃ echoed,
@@ -191,7 +192,8 @@ theorem dcqcn_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
     sourced_packets := sourced, received_packets := total }
   rw [eq] at ends
   refine ⟨s, rs, receiver, r', count, total, next, sourced, wake, out, w, has, at', Arrival.node_count convert read, note,
-    quiet store (.inl rfl) host ⟨hs, x.spray, x.mechanism_transitions, rfl⟩ kept state (.of rfl rfl) ends, ?_⟩
+    quiet store (.inl rfl) host ⟨hs, x.spray, x.mechanism_transitions, rfl⟩ kept state (.of rfl rfl) ends,
+    quiet_wrote store (.inl rfl) ⟨hs, x.spray, x.mechanism_transitions, rfl⟩ ends, ?_⟩
   cases out with
   | none => cases same run; exact ⟨rfl, rfl⟩
   | some p => exact ⟨echoed, run⟩
@@ -256,7 +258,7 @@ theorem dcqcn_data
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, s, rs, position, stored, data, host, has, found⟩ := case
   obtain ⟨⟨f, target, here⟩, ran⟩ := dcqcn_routed real.whole real.store stored data host has found ran
-  obtain ⟨t, rs0, receiver, r', count, total, next, sourced, wake, out, w, has0, at', nodes, note, T, tail⟩ :=
+  obtain ⟨t, rs0, receiver, r', count, total, next, sourced, wake, out, w, has0, at', nodes, note, T, booked, tail⟩ :=
     dcqcn_does real.whole real.store ran
   obtain rfl : t = s := Option.some.inj (T.host.symm.trans host)
   obtain rfl : rs0 = rs := Option.some.inj (has0.symm.trans has)
@@ -278,7 +280,7 @@ theorem dcqcn_data
   have does : ∀ s' : RustTime.image.HostState, s' = { s₁ with queue := s'.queue, next_origin_seq := s'.next_origin_seq } →
       let input := decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
         (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val t)
-      replies .host input a (settles input a (erase s') s'.tx_ready_pending out) none := by
+      replies .host input a (settles input a (erase s') s'.tx_ready_pending out (ends := some .Delivered)) none := by
     intro s' eq input
     refine includes ⟨e.descriptor, rs0, position, receiver, r', count, t.in_service, total, next, sourced, wake, out,
       (brought run there live.1 call stored).1, data, has, found, at', nodes, rfl, note, ?_, rfl⟩
@@ -287,17 +289,19 @@ theorem dcqcn_data
   | none =>
     obtain ⟨rfl, rfl⟩ := tail
     have shape : next = t.next_payload_seq := shape
-    exact replying (SPRAY := SPRAY) (hops := none) (out := none) owned ids distinct listed returns run given buf held rest' sync wf
+    exact replying (SPRAY := SPRAY) (ends := some .Delivered) (hops := none) (out := none) owned ids distinct listed returns run given buf held rest' sync wf
       live mem owner rfl role ran' (T.silent real.whole named (by rw [shape]) ⟨rfl, rfl, rfl, rfl⟩) empty rfl other target
       (own ▸ here) ⟨hears.1, hears.2, hears.3, hears.4, hears.5⟩ rfl T.timers (by simp) (by simp) (does s₁ rfl)
+      (logged := by exact ⟨e, stored, booked⟩)
   | some p =>
     obtain ⟨cnp, ready⟩ := p
     obtain ⟨echoed, sent⟩ := tail
     obtain ⟨id, counter, mark, kind', flow⟩ := shape
     have M : Made x a e.descriptor t s₁ cnp :=
       ⟨by rw [id, nodes, own], counter, mark, by rw [kind']; rfl, flow⟩
-    refine answered (SPRAY := SPRAY) (hops := none) owned ids distinct listed returns run given buf held rest' sync wf live mem owner rfl
+    refine answered (SPRAY := SPRAY) (ends := some .Delivered) (hops := none) owned ids distinct listed returns run given buf held rest' sync wf live mem owner rfl
       role ran' own call real.whole T sent empty other target here named M ⟨rfl, rfl, rfl, rfl⟩ hears rfl ?_ does
+      (logged := by exact ⟨e, stored, booked.trans (HostReply.replied_wrote (T.whole.trans real.whole) T.store sent)⟩)
     obtain ⟨r0, there', called⟩ := position_flow found
     obtain rfl : r0 = receiver := Option.some.inj (there'.symm.trans at')
     have called : r0.flow = e.descriptor.flow := Result.ok_injective called

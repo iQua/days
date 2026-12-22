@@ -131,7 +131,7 @@ theorem pair_ended {x y : Rust} {node : image.NodeDescriptor} {ack : image.Packe
     refine ⟨hs, eq', ?_⟩
     rw [eq']
     rw [gens, vstages, payload, seq] at own
-    exact ⟨own, slots, form, ⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨own, slots, form, ⟨rfl, rfl⟩, .silent rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   cases o with
   | none =>
     cases same run2
@@ -171,7 +171,7 @@ theorem pair_ended {x y : Rust} {node : image.NodeDescriptor} {ack : image.Packe
   · simp only [Option.bind_some, boardOf, here]
     exact ⟨delay, stages, index2, causes', way, counts, rfl⟩
   · rw [eq']
-    exact ⟨own, slots, form, ⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨own, slots, form, ⟨rfl, rfl⟩, .silent rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- **The last part of a feedback arrival whose pair has ended**, on the shipped code. -/
 private theorem paired {SPRAY : Bool} {x x1 y : Rust} {node : image.NodeDescriptor} {a : Raw} {ack : image.PacketDescriptor}

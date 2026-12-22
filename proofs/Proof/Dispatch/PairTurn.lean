@@ -218,7 +218,7 @@ theorem pair_turn {PAIR : U8} {HPCC S SPRAY : Bool} {found : Option roce_selecti
   obtain ⟨hs, eq, indexed, put⟩ := L.back { generator := g', next_payload_seq := seq, sourced_packets := sourced
                                             pfc := pfc, selective := sel, port := port }
   rw [eq] at enters
-  obtain ⟨⟨ps, sprayer, summary, observed, departures, mechanism, rfl⟩, inv, table⟩ := enters real.store
+  obtain ⟨⟨ps, sprayer, summary, observed, departures, mechanism, rfl⟩, books, inv, table⟩ := enters real.store
   have routes : ∀ d, d.flow = packet.flow → ∀ {w}, Drawn S x w d → Drawn SPRAY x w d := by
     intro d flow w drawn
     rcases route with rfl | ⟨_, rfl, unrouted⟩
@@ -323,7 +323,9 @@ theorem pair_turn {PAIR : U8} {HPCC S SPRAY : Bool} {found : Option roce_selecti
       sends := ⟨events, last, batch, wires, cursor, ?brings, ?own, ?one, .same (kept _ ?token)⟩
       mine := fun d is => by cases is
       inv := inv, distinct := ?distinct, absent := ?absent, enters := ?enters, kept := fun p old _ => kept p (by simpa [Born.ids] using old)
-      grows := ?grows, numbered := ?numbered, paths := ?paths, noted := ?noted, chosen := ?chosen }
+      grows := ?grows, numbered := ?numbered, paths := ?paths, noted := ?noted, chosen := ?chosen
+      booked := books.frame rfl rfl
+      fresh := fun d is => ⟨some a.key.time_ns.val, by rw [(fresh d (by simpa using is)).2.1, StoreSpec.Map.put, ite_eq_left rfl]⟩ }
   case flows =>
     change (h.generators.set position g').val.map (·.flow) = _
     rw [alloc.vec.Vec.set_val_eq, List.map_set, made.flow]

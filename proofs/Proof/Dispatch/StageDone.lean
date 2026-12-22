@@ -299,7 +299,7 @@ private theorem ending {message : Bool} {way : U64} {x : Rust} {node : image.Nod
     fun fixed blind => (locally_completed (fixed := fixed) blind counts).2.1, table, keys, hs, eq, ?_⟩
   rw [show back _ = _ from eq]
   rw [payload, seq] at own
-  exact ⟨own, slots, form, ⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  exact ⟨own, slots, form, ⟨rfl, rfl⟩, .silent rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- What a lent table of stages reads, with `none` behind its end. -/
 theorem stage_looked {l : Slice (Option image.CollectiveStage)} {position : Usize} {o : Option image.CollectiveStage}

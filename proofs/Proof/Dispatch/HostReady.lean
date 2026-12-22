@@ -356,6 +356,7 @@ structure Framed (x y : Rust) (slot : Usize) (s s' : image.HostState) : Prop whe
   net : y.image = x.image
   choices : y.spray = x.spray
   calm : Calm x y
+  silent : ledger y = ledger x
 
 /-- What a call at a host does to the rows and to the fields that no arm of
     this file writes. `N` is the host's row after it. -/
@@ -392,7 +393,7 @@ inductive Took (sentBits : SentBits) (HPCC SPRAY : Bool) (x y : Rust) (node : im
     (parent : event.Event) (before out : alloc.vec.Vec event.Event) (seq : U64) (R N : Row Kept) : Prop
   | idle (free : R.busy = none) (pick : serves HPCC x.image R.rest.state.pfc (Row.seen x R) = none)
       (after : N = { R with wake := false }) (packets : y.packets = x.packets) (none : out = before)
-      (records : HostArm.held y = HostArm.held x)
+      (records : HostArm.held y = HostArm.held x) (silent : ledger y = ledger x)
   | serve {i : Nat} {payload : event.PayloadId}
       {e : StoreSpec.Entry image.PacketDescriptor} {link : image.LinkDescriptor}
       {target : event.NodeId} {arrival departure last : U64} {via : Option spray.DecodedPath}
@@ -420,6 +421,7 @@ inductive Took (sentBits : SentBits) (HPCC SPRAY : Bool) (x y : Rust) (node : im
       (records : ∀ m p, HostArm.held y m p = HostArm.held x m p ∨ p = payload.val ∧
         (At m .host node.state_slot.val ∨
           ∃ n ∈ x.image.nodes.val, n.id = target ∧ At m (descriptor n).kind (descriptor n).stateSlot))
+      (silent : ledger y = ledger x)
 
 /-- A successful suffix had a target. -/
 private theorem targeted {payload : event.PayloadId} {d a cursor last : U64} {parent : event.Event}
@@ -462,7 +464,7 @@ theorem service {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor} {slot :
     exact { read := E.state, states := E.stored _ _
             indices := E.kept _
             segments := rfl, switches := rfl, bytes := rfl, orders := rfl, timers := rfl
-            whole := rfl, net := rfl, choices := rfl, calm := ⟨rfl, rfl, E.formed _ _⟩ }
+            whole := rfl, net := rfl, choices := rfl, calm := ⟨rfl, rfl, E.formed _ _⟩, silent := rfl }
   -- With the state in constructor form, the match on its control reduces.
   cases s with
   | mk link waiting serving wake f1 f2 f3 f4 f5 f6 f7 pfc f8 f9 f10 f11 f12 =>
@@ -714,7 +716,7 @@ theorem took {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {par
     refine ⟨s.next_origin_seq, R, _, old, rfl,
       ⟨own, others, by rw [F.switches]; exact single, F.timers, F.whole, F.net, F.choices, ⟨F.calm.1, F.calm.2, F.calm.3⟩⟩,
       .idle free (picks.trans pick) ?_ kept rfl
-        (funext fun m => funext fun p => held_host F.read F.states F.switches fun _ _ => rfl)⟩
+        (funext fun m => funext fun p => held_host F.read F.states F.switches fun _ _ => rfl) F.silent⟩
     simp only [R, row, tail, idle]; rfl
   | some i =>
   rw [pick] at S
@@ -845,7 +847,7 @@ theorem took {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {par
   refine ⟨s4.next_origin_seq, R, _, old, (congrArg Row.cursor at4).symm,
     ⟨written, switches.trans others, single', F.timers, F.whole, F.net, F.choices,
       ⟨F.calm.1, F.calm.2, (E.formed _ _).trans (form.trans F.calm.3)⟩⟩,
-    .serve free (picks.trans pick) waits ?_ stored named inv table source choice path arrives departs send ?_ ?_⟩
+    .serve free (picks.trans pick) waits ?_ stored named inv table source choice path arrives departs send ?_ ?_ F.silent⟩
   · have stamped : row sentBits (indices hs) x1.tcp_sent_segments x1.image node.state_slot.val
         { s4 with next_origin_seq := last } =
         { row sentBits (indices hs) x1.tcp_sent_segments x1.image node.state_slot.val s4 with

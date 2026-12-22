@@ -356,7 +356,7 @@ theorem bare_after {HPCC : Bool} {kept kept' : Kept} {q q' : image.SwitchQueueSt
 theorem maybe_ramped {full : Bool} {x y : Rust} {parent : event.Event} {a b : Usize} {bytes : U64}
     {packet : image.PacketDescriptor} {choice : Option scalar.QueueAdmissionAction}
     (run : (if full = true then scalar.switch.TransitionState.observe_ramp x parent a b bytes packet choice else ok x) =
-      ok y) : Logged x y := by
+      ok y) : Traced x y := by
   split at run
   · exact ramped run
   · cases same run; exact .refl _
@@ -460,7 +460,7 @@ theorem bare_touched (real : Real (hostStorage fix.sent) x) (empty : before.val 
   obtain ⟨⟨full, z1⟩, row, run⟩ := bound run
   obtain rfl := unrecorded_row row
   obtain ⟨z2, ramp, run⟩ := bound run
-  obtain ⟨_, _, _, _, _, _, rfl⟩ := maybe_ramped ramp
+  obtain ⟨⟨_, _, _, _, _, _, rfl⟩, still⟩ := maybe_ramped ramp
   obtain ⟨⟨r, z3⟩, record, run⟩ := bound run
   replace run := passed run
   rcases run with ⟨_, rfl, run⟩ | ⟨_, rfl, run⟩
@@ -576,6 +576,7 @@ theorem bare_touched (real : Real (hostStorage fix.sent) x) (empty : before.val 
           have free : pfcOf (unrecorded q'.pfc) = none := by rw [pfcOf_unrecorded, pfcQ]; exact noPfc
           exact absurd (free.symm.trans which) (by simp), by
             simp only [Landing.waiting, queueR]; exact after _ _ _ _ rfl rfl rfl rfl⟩
+        noted := noted goes record still (by rw [yEq]; rfl) rfl rfl
         wires := by simp [HostArm.wiresOf, rest1, queues, erase, pfcQ, shapeQ, shapeM] }, ?_⟩
     · rw [pends] at wakeQ
       simp only [Landing.queue, queueR, contentsN, wakeQ, bytesN, drops, w, rest1]
@@ -698,6 +699,7 @@ theorem bare_touched (real : Real (hostStorage fix.sent) x) (empty : before.val 
         lines := ⟨fun r control eq which => (by
           obtain ⟨free, _⟩ := one.1 _ eq
           rw [free] at which; cases which), F.lines.order.leave (.refl _) (.of (by simp [queues, erase, schedQ]) _)⟩
+        noted := noted goes record still (by rw [yEq]; rfl) rfl rfl
         wires := by simp [HostArm.wiresOf, queues, erase, pfcQ, shapeM] }, ?_⟩
     · simp only [Landing.queue, queueR, pends, bytesN, vEq, List.length_nil, Nat.add_zero]
       rw [count']

@@ -38,10 +38,23 @@ theorem Recorded.trans {x y z : Rust} (a : Recorded x y) (b : Recorded y z) : Re
 
 abbrev sink := scalar.TransitionState.Insts.Days_executorScalarRecordSink
 
+/-- The scheduler's row, of which this says nothing. All else stays. -/
+def Rowed (x y : Rust) : Prop := ∃ mechanism, y = { x with mechanism_transitions := mechanism }
+
+theorem Rowed.refl (x : Rust) : Rowed x x := ⟨_, rfl⟩
+
+theorem Rowed.trans {x y z : Rust} (a : Rowed x y) (b : Rowed y z) : Rowed x z := by
+  obtain ⟨_, rfl⟩ := a
+  obtain ⟨_, rfl⟩ := b
+  exact ⟨_, rfl⟩
+
+theorem Rowed.recorded {x y : Rust} (h : Rowed x y) : Recorded x y := by
+  obtain ⟨_, rfl⟩ := h; exact ⟨_, _, _, _, rfl⟩
+
 theorem completed {x y : Rust} {node : event.NodeId} {key : event.EventKey}
     {packet : image.PacketDescriptor} {status : core.result.Result Unit scalar.ExecutionError}
     (run : scalar.TransitionState.observe_scheduler_completion x node key packet = ok (status, y)) :
-    Recorded x y := by
+    Rowed x y := by
   unfold scalar.TransitionState.observe_scheduler_completion at run
   obtain ⟨_, _, run⟩ := bound run
   obtain ⟨cf, _, run⟩ := bound run
@@ -67,14 +80,14 @@ theorem completed {x y : Rust} {node : event.NodeId} {key : event.EventKey}
     obtain ⟨cf, _, run⟩ := bound run
     cases cf with
     | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-    | Continue row => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, _, _, _, rfl⟩
+    | Continue row => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
   | StaticPriority priorities =>
     dsimp only at run
     obtain ⟨_, _, run⟩ := bound run
     obtain ⟨cf, _, run⟩ := bound run
     cases cf with
     | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-    | Continue row => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, _, _, _, rfl⟩
+    | Continue row => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
   | WeightedFairQueue wfq =>
     obtain ⟨_, _, run⟩ := bound run
     obtain ⟨cf, _, run⟩ := bound run
@@ -85,7 +98,81 @@ theorem completed {x y : Rust} {node : event.NodeId} {key : event.EventKey}
     obtain ⟨cf, _, run⟩ := bound run
     cases cf with
     | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-    | Continue row => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, _, _, _, rfl⟩
+    | Continue row => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
+  | DeficitRoundRobin state => cases same run; exact .refl x
+  | WeightedRoundRobin state => cases same run; exact .refl x
+
+theorem enqueued {x y : Rust} {node : event.NodeId} {key : event.EventKey}
+    {packet : image.PacketDescriptor} {status : core.result.Result Unit scalar.ExecutionError}
+    (run : scalar.TransitionState.observe_scheduler_enqueue x node key packet = ok (status, y)) :
+    Rowed x y := by
+  unfold scalar.TransitionState.observe_scheduler_enqueue at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨cf, _, run⟩ := bound run
+  cases cf with
+  | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+  | Continue val =>
+  cases val with
+  | none => cases same run; exact .refl x
+  | some t =>
+  obtain ⟨at', slot, link⟩ := t
+  dsimp only at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨cf, _, run⟩ := bound run
+  cases cf with
+  | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+  | Continue state =>
+  dsimp only at run
+  obtain ⟨queue, _, run⟩ := bound run
+  generalize queue.scheduler = kind at run
+  cases kind with
+  | Fifo =>
+    obtain ⟨_, _, run⟩ := bound run
+    obtain ⟨cf, _, run⟩ := bound run
+    cases cf with
+    | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+    | Continue _ => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
+  | StaticPriority priorities =>
+    dsimp only at run
+    obtain ⟨_, _, run⟩ := bound run
+    obtain ⟨cf, _, run⟩ := bound run
+    cases cf with
+    | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+    | Continue _ => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
+  | WeightedFairQueue wfq =>
+    obtain ⟨_, _, run⟩ := bound run
+    obtain ⟨cf, _, run⟩ := bound run
+    cases cf with
+    | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+    | Continue _ => 
+    obtain ⟨_, _, run⟩ := bound run
+    split at run
+    · obtain ⟨_, _, run⟩ := bound run
+      obtain ⟨cf, _, run⟩ := bound run
+      cases cf with
+      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+      | Continue _ => 
+      obtain ⟨_, _, run⟩ := bound run
+      obtain ⟨_, _, run⟩ := bound run
+      obtain ⟨cf, _, run⟩ := bound run
+      cases cf with
+      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+      | Continue _ => 
+      obtain ⟨_, _, run⟩ := bound run
+      obtain ⟨cf, _, run⟩ := bound run
+      cases cf with
+      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+      | Continue _ => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
+    · obtain ⟨_, _, run⟩ := bound run
+      obtain ⟨cf, _, run⟩ := bound run
+      cases cf with
+      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+      | Continue _ => 
+      obtain ⟨_, _, run⟩ := bound run
+      obtain ⟨cf, _, run⟩ := bound run
+      cases cf with
+      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+      | Continue _ => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
   | DeficitRoundRobin state => cases same run; exact .refl x
   | WeightedRoundRobin state => cases same run; exact .refl x
 
@@ -137,7 +224,7 @@ theorem departure {x y : Rust} {node : event.NodeId} {packet : image.PacketDescr
       have tail : Recorded (back { totals with departed_packets := i, departed_bytes := j }) w := by
         unfold scalar.record.departed at last
         obtain ⟨u, push, last⟩ := bound last
-        refine Recorded.trans ?_ (completed last)
+        refine Recorded.trans ?_ (completed last).recorded
         simp only [
           scalar.TransitionState.Insts.Days_executorScalarRecordSink.departed] at push
         obtain ⟨_, _, push⟩ := bound push
@@ -351,10 +438,10 @@ theorem rest_effect {SPRAY : Bool} {x y : Rust} {probe : scalar.PfcServiceProbe}
     ∃ (count last : U64) (z : Rust) (stored : image.SwitchState)
       (put : image.SwitchState → alloc.vec.Vec image.SwitchState),
       count.val = state.departed_packets.val + 1 ∧
-      Recorded { x with
+      scalar.record.departure sink { x with
         switch_states := putState { state with
           queues := putQueue (freed queue next), departed_packets := count }
-        pfc_service_probe := probe } z ∧
+        pfc_service_probe := probe } node packet parent.key = ok (.Ok (), z) ∧
       alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice image.SwitchState)
         z.switch_states slot = ok (stored, put) ∧
       scalar.pfc.egress.Suffix.emit (.Wake (if queue.tx_ready_pending then none else next)) parent
@@ -381,7 +468,7 @@ theorem rest_effect {SPRAY : Bool} {x y : Rust} {probe : scalar.PfcServiceProbe}
   obtain ⟨⟨stored, put⟩, look, run⟩ := bound run
   obtain ⟨⟨r, last, ch⟩, send, run⟩ := bound run
   cases same run
-  exact ⟨busy, count, last, z, stored, put, counted, departure record, look, shape ▸ send, rfl⟩
+  exact ⟨busy, count, last, z, stored, put, counted, record, look, shape ▸ send, rfl⟩
 
 /-- The scheduler after the discipline's completion step. Only WFQ has one. -/
 def Advanced (queue : image.SwitchQueueState) (packet : image.PacketDescriptor) (now rate : U64)

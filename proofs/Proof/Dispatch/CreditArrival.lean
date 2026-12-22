@@ -240,6 +240,8 @@ structure Repaid (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (header : 
   spray : y.spray = x.spray
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   ends : StoreSpec.drop (packets x) a.payload.val false = .ok (packets y)
+  /-- The call records nothing. -/
+  silent : Completion.ledger y = Completion.ledger x
 
 theorem repaid {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {header : image.CreditReturnHeader}
     {blank out : Children} (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
@@ -348,7 +350,7 @@ theorem repaid {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {header : im
     · cases same run; exact ⟨_, rfl⟩
   cases eq
   refine ⟨s, _, link, link1, credit, candidate, ready, wake, positions, left, after, records, timers, cursor,
-    host, vpfc.symm.trans port, vlink ▸ refund, ?_, ?_, ?_, ?_, ?_, rfl, ?_, ?_, ⟨rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl, store1, ends⟩
+    host, vpfc.symm.trans port, vlink ▸ refund, ?_, ?_, ?_, ?_, ?_, rfl, ?_, ?_, ⟨rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl, store1, ends, rfl⟩
   · rw [← vqueue]; rw [vpackets] at head; exact head_paid store1 ends head named
   · rw [← vbusy, ← vwake]; exact claim
   · rw [← vgens, ← vsel]; exact ⟨waits, selected, sorted, parked, able, sort, take⟩
@@ -416,7 +418,7 @@ theorem credit_return {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     rw [listed.packet identity]; simp [factsOf, credits, kindOf]
   refine answering (SPRAY := SPRAY) (mark := none) (reply := none) (echoes := false) (later := [])
     (ops := restartOps a.target a.key.time_ns ready timers.val) (rows := rows) (req := none) (timer := none)
-    owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
+    owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
     (s := s) (s' := s') ⟨F.host, F.hosts, F.slots, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
       ⟨_, F.ends, by simp, rfl⟩, by rw [F.row]; rfl,
       (KeepsPaths.of F.net F.spray).weaken fun _ => False.elim, by rw [F.row], by rw [F.row], by rw [F.row],
@@ -424,6 +426,7 @@ theorem credit_return {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     (rests.renewed (by rw [F.row]) (by rw [F.row]; rfl) (by rw [F.row])) trivial (by rw [F.timers']; simp)
     (fun silent _ => data_effect other silent) (by simp) (by simp) (by simp)
     (fun m _ p => .inl (held_host F.host F.hosts F.switches.1 fun _ _ => by rw [records'])) ?_
+    (ends := none) (logged := ⟨e, stored', .silent F.silent⟩)
   · intro row inside
     obtain ⟨target, plain, kind'⟩ := rings row inside
     refine ⟨target, plain, kind'.imp id fun ⟨timer, t, mem', payload⟩ => .inl ⟨timer, .inl ?_⟩⟩

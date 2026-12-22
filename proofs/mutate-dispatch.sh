@@ -466,6 +466,171 @@ mutate spray-tcp-timeout executor/src/scalar/host/timeout.rs TcpTimeout.split \
 mutate spray-tcp-stage executor/src/scalar/host.rs StageBurst.burst_took \
   'self.install_tcp_attempts::<SPRAY>(work.node, work.parent, plan, &mut work.children)' \
   'self.install_tcp_attempts::<false>(work.node, work.parent, plan, &mut work.children)' ''
+# A queue pair records the packet that it sends, not the one that the timer names.
+mutate record-pair executor/src/scalar/host/pair.rs SprayTick.pair_stored \
+  '        record::sourced(self, node.id, data)' \
+  '        record::sourced(self, node.id, packet)' ''
+# A packet that arrives at its source is recorded once. A first segment is recorded too.
+mutate record-source executor/src/scalar/host.rs Arrival.constant_stored \
+  '        record::sourced(self, node.id, packet)?;
+        match next {' \
+  '        match next {' ''
+mutate record-segment executor/src/scalar/host.rs TcpSend.segment \
+  '        self.enqueue_source_packet(node, &packet, now_ns)?;
+        record::sourced(self, node.id, packet)' \
+  '        self.enqueue_source_packet(node, &packet, now_ns)' ''
+# A pause frame, a credit return and a stage message are not recorded.
+mutate record-pause executor/src/scalar/host.rs PauseArrival.pause_heard \
+  '        self.receive_pause(node, parent, header, children)?' \
+  '        let frame = self.packet(parent.payload)?;
+        record::arrival(self, node.id, frame, parent.key, ArrivalDisposition::Feedback)?;
+        self.receive_pause(node, parent, header, children)?' ''
+mutate record-credit executor/src/scalar/host.rs CreditArrival.repaid \
+  '        self.mark_terminal(parent.payload)?;
+        let mut records = Vec::new();' \
+  '        let frame = self.packet(parent.payload)?;
+        record::arrival(self, node.id, frame, parent.key, ArrivalDisposition::Feedback)?;
+        self.mark_terminal(parent.payload)?;
+        let mut records = Vec::new();' ''
+mutate record-notice executor/src/scalar/host.rs StageArrival.told \
+  '            )?;
+        }
+        self.mark_terminal(parent.payload)?;
+        self.activate_causes::<SPRAY>(node, parent, causes, children)' \
+  '            )?;
+        }
+        record::arrival(self, node.id, *packet, parent.key, ArrivalDisposition::Delivered)?;
+        self.mark_terminal(parent.payload)?;
+        self.activate_causes::<SPRAY>(node, parent, causes, children)' ''
+# Data is recorded as delivered, and what answers it as feedback.
+mutate record-tcp-data executor/src/scalar/host.rs TcpData.tcp_received \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        self.send_reply::<SPRAY>(node, parent, &ack, echoed, ready, children)?;' \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        self.send_reply::<SPRAY>(node, parent, &ack, echoed, ready, children)?;' ''
+mutate record-tcp-ack executor/src/scalar/host.rs TcpAck.credited \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        let unknown = ExecutionError::UnknownGenerator {' \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        let unknown = ExecutionError::UnknownGenerator {' ''
+mutate record-cnp executor/src/scalar/host.rs FeedbackArrival.cnp_does \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)
+' \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)
+' ''
+mutate record-plain executor/src/scalar/host.rs FeedbackArrival.feedback_does \
+  '            return Ok(ArrivalDisposition::Feedback);' \
+  '            return Ok(ArrivalDisposition::Delivered);' ''
+# An answer is recorded when it is sent.
+mutate record-answer executor/src/scalar/host.rs HostRecords.replied_wrote \
+  '        record::sourced(self, node.id, *reply)?;
+        let port' \
+  '        let port' ''
+# Data of RoCE, HPCC and DCQCN is recorded as delivered, and their feedback as feedback.
+mutate record-roce-data executor/src/scalar/host.rs RoceData.roce_data_does \
+  '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        if self.observation_mode' \
+  '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        if self.observation_mode' ''
+mutate record-roce-ack executor/src/scalar/host.rs RoceFeedback.fed \
+  '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        let mut rows = RoceRows {' \
+  '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        let mut rows = RoceRows {' ''
+mutate record-hpcc-data executor/src/scalar/host.rs HpccData.hpcc_data_does \
+  '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        if let Some(reply) = step.feedback {' \
+  '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        if let Some(reply) = step.feedback {' ''
+mutate record-hpcc-ack executor/src/scalar/host.rs HpccFeedback.hpcc_fed \
+  '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        let (settled, int_wire_bytes) =' \
+  '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        let (settled, int_wire_bytes) =' ''
+mutate record-selective-data executor/src/scalar/host.rs SelectiveData.selective_data_does \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        if let Some(record) = record {' \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        if let Some(record) = record {' ''
+mutate record-selective-ack executor/src/scalar/host.rs SelectiveArrival.echo_settled \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        let (outcome, token) =' \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        let (outcome, token) =' ''
+mutate record-dcqcn-data executor/src/scalar/host.rs DcqcnData.dcqcn_does \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        match cnp {' \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        match cnp {' ''
+# A packet that a switch drops is recorded as dropped.
+mutate record-drop executor/src/scalar/switch.rs SwitchArrive.bare_touched \
+  '                admission.choice,
+            );
+        }
+        record::decided(
+            self,
+            node.id,
+            parent,
+            packet,
+            admission.kept,' \
+  '                admission.choice,
+            );
+        }
+        record::decided(
+            self,
+            node.id,
+            parent,
+            packet,
+            true,' ''
+mutate record-drop-credit executor/src/scalar/switch.rs SwitchCreditArrival.credited_touched \
+  '                Some(action),
+            );
+        }
+        record::decided(
+            self,
+            node.id,
+            parent,
+            packet,
+            admission.kept,' \
+  '                Some(action),
+            );
+        }
+        record::decided(
+            self,
+            node.id,
+            parent,
+            packet,
+            true,' ''
+# The records of a completion have the CE bit of the packet.
+mutate host-departure-mark executor/src/scalar/host.rs HostComplete.effect \
+  '        record::departure(self, node, packet, parent.key)' \
+  '        record::departure(self, node, PacketDescriptor { ecn_marked: false, ..packet }, parent.key)' ''
+mutate switch-departure-mark executor/src/scalar/switch.rs Completion.arm_split \
+  '        record::departure(self, node.id, packet, parent.key)?;' \
+  '        record::departure(self, node.id, PacketDescriptor { ecn_marked: false, ..packet }, parent.key)?;' ''
+# The time stamp of Swift adds the CE bit of the packet table to the record.
+mutate swift-stamp-mark executor/src/scalar/host.rs SwiftStamp.stamp_left \
+  '                observed.ecn_marked |= ecn;' \
+  '                observed.ecn_marked = ecn;' ''
+# The start of a service records nothing.
+mutate host-ready-record executor/src/scalar/host.rs HostReady.took \
+  '        // Service has the same completion-before-delivery order at both roles.
+        let target' \
+  '        // Service has the same completion-before-delivery order at both roles.
+        record::departure(self, node.id, packet, parent.key)?;
+        let target' ''
+mutate switch-ready-record executor/src/scalar/switch.rs SwitchTook.serve_took \
+  '        self.observe_service(node, parent, queue_slot, &packet, pfc_transition, row)?;
+        let suffix' \
+  '        self.observe_service(node, parent, queue_slot, &packet, pfc_transition, row)?;
+        record::departure(self, node.id, packet, parent.key)?;
+        let suffix' ''
+# A Swift receiver records the answer that it sends, not the data again.
+mutate record-swift-answer executor/src/scalar/host.rs SwiftData.swift_data_does \
+  '            record::sourced(self, node.id, reply)?;
+            if out.schedule_ready {' \
+  '            record::sourced(self, node.id, packet)?;
+            if out.schedule_ready {' ''
 # The class of a flow's replies is below 8.
 mutate reply-class executor/src/validate/flows.rs TableChecks.flows_classed \
   '    if flow.feedback_priority > 7 {' '    if flow.feedback_priority > 8 {' ''

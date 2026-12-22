@@ -421,6 +421,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
       (host_state mem hostKind sync hostX) does (own ▸ T.begins) T.timers (by rw [T.port]; exact news) (T.sole distinct1)
       (fun entry inside => flow3 ▸ T.begun distinct1 own2 kind2 over entry inside) ?_ (fun seq => ?_) fun some' => now.trans (by rw [(over some').2]; rfl))
     minted (fun p is => sized _ (Segments.fits still single hostX logs p is)) (by simp) (by simp) (fun m _ p => .inl ?_) ?_
+    (ends := some .Feedback) (logged := ⟨e, stored, O.books⟩)
   · unfold issues at is
     rcases List.mem_append.mp is with is | is
     · obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp is)
@@ -444,7 +445,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
   · intro R N l
     have rest : N.rest.after i' c = first.rest.after i c := by
       rw [show N.rest = _ from rests]; rfl
-    have plan : withStarts { rest := N.rest, wake := N.wake, waiting := l.2, join := ⟨false, ps.map (·.id.val), [], [], l.1⟩, ops := issues a tm ready } i' c ms =
+    have plan : withStarts { rest := N.rest, wake := N.wake, waiting := l.2, join := ⟨false, ps.map (·.id.val), [], [], l.1⟩, ops := issues a tm ready, ends := some .Feedback } i' c ms =
         withStarts first i c ms := by
       unfold withStarts
       dsimp only

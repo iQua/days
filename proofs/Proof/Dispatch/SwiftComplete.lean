@@ -94,7 +94,8 @@ theorem first_swift_run (p : SwiftApproved im) (start : Starts im mode x)
     let r := (first false false c d sides im x log).setting
     ∃ before, InitialMachine r.image before ∧ Lawful r.image r.port.choice (Dispatched (swiftBodies r)) ∧
       ∃ frames after, Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log
-        frames after := by
+        frames after ∧
+      Ledger.Sees HostArm.kindOf (Completion.ledger final) (observe after) := by
   intro r
   have linking := p.toScreened.linking watching
   have passed := p.passed start o
@@ -102,6 +103,7 @@ theorem first_swift_run (p : SwiftApproved im) (start : Starts im mode x)
   have machine := Passed.machine (l := first false false c d sides im x log) passed start inner
   obtain ⟨init, whole⟩ := Passed.whole (l := first false false c d sides im x log) passed start inner p.paced p.flowing
     (Passed.ported (l := first false false c d sides im x log) passed start inner linking channels) fallback startup calls memory
-  exact ⟨_, init, (p.arms start o ops ledger walks linking channels staging machine).assembled whole⟩
+  obtain ⟨lawful, frames, after, run⟩ := (p.arms start o ops ledger walks linking channels staging machine).assembled whole
+  exact ⟨_, init, lawful, frames, after, run, Passed.recorded (l := first false false c d sides im x log) p.toPassed start init run⟩
 
 end DispatchProof.Start

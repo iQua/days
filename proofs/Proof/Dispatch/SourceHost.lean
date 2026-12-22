@@ -177,13 +177,14 @@ theorem dcqcn_refines {x y : Rust} {node : image.NodeDescriptor} {parent : event
   obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := ran
   exact ⟨h', g', count, full, seq, sourced, port, result, went, stored, moved⟩
 
-/-- What the whole call leaves of the packets and of their paths. A stale token leaves them
-    as they were. -/
+/-- What the whole call leaves of the packets and of their paths, and what it records. A stale
+    token leaves them as they were. -/
 def Kept (SPRAY : Bool) (x y : Rust) (a : event.Event) (d : image.PacketDescriptor) (tick : Decision) : Prop :=
-  (∃ ps sprayer, Recorded { x with packets := ps, spray := sprayer } y) ∧ Inv y.packets ∧ Settles SPRAY x y d tick.1 ∧
+  (∃ ps sprayer, Recorded { x with packets := ps, spray := sprayer } y) ∧
+    Wrote (if tick.1 then [.sourced d] else []) x y ∧ Inv y.packets ∧ Settles SPRAY x y d tick.1 ∧
     ∃ mid, Token (entries x) mid d.id.val a.key.time_ns tick.1 tick.2.2.2 ∧ Enters mid (entries y) tick.2.2.1
 
 theorem Kept.stale {SPRAY : Bool} {x : Rust} (inv : Inv x.packets) {a d} : Kept SPRAY x x a d (settled none) :=
-  ⟨⟨x.packets, x.spray, .refl x⟩, inv, ⟨.of rfl rfl, fun _ => rfl⟩, _, rfl, rfl⟩
+  ⟨⟨x.packets, x.spray, .refl x⟩, .refl x, inv, ⟨.of rfl rfl, fun _ => rfl⟩, _, rfl, rfl⟩
 
 end DispatchProof.SourceTick

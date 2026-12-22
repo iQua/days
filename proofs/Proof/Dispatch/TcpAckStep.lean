@@ -25,7 +25,8 @@ def advances (input : RoleState (family (Role Kept)) .host) (a : Raw) (state' : 
   let p := input.privateState
   let l := line a.key.time_ns (input.serviceQueue, p.waiting) ps
   { rest := { p.rest with state := state', segments := segments.entries }, wake := p.wake || ready.isSome
-    waiting := l.2, join := ⟨false, ps.map (·.id.val), [], [], l.1⟩, ops := issues a timer ready }
+    waiting := l.2, join := ⟨false, ps.map (·.id.val), [], [], l.1⟩, ops := issues a timer ready
+    ends := some .Feedback }
 
 /-- The timer that an acknowledgment releases. -/
 def freed (note : scalar.tcp.Feedback) : Option ArmedTimer :=
@@ -157,6 +158,8 @@ structure Outcome (SPRAY : Bool) (brings : Raw → image.PacketDescriptor → Pr
   /-- The end of the packet keeps the paths, and with spraying each segment then gets its path. -/
   paths : KeepsPaths x w
   injects : DrawsAll w y (drawing SPRAY ps)
+  /-- The packet is recorded as feedback, and then each new segment. -/
+  books : Completion.Wrote (.arrived packet a.key .Feedback :: ps.map .sourced) x y
   /-- A packet that is stored before and after the call is no new one. -/
   stays : ∀ p, packets y p ≠ none → packets x p ≠ none → packets w p ≠ none
   grows : s.next_payload_seq.val ≤ s'.next_payload_seq.val
@@ -219,7 +222,7 @@ theorem advanced {SPRAY : Bool} {brings : Raw → image.PacketDescriptor → Pro
     (brought : brings a packet) (kind : packet.kind = .TcpAck header)
     (route : scalar.image_flow x.image packet.flow = ok (.Ok flow)) :
     ∃ s' g2 ps timer ready, Outcome SPRAY brings sentBits x w y node a packet header s s' i b position g' g2 note ps timer ready blank out := by
-  obtain ⟨T, index, first, generator, step, ⟨hs, rs, cs, l, rfl, state, slots, form⟩, _, _, tables, cleared, cancels⟩ := C
+  obtain ⟨T, index, first, generator, step, ⟨hs, rs, cs, l, rfl, state, slots, form⟩, _, _, tables, cleared, cancels, logged⟩ := C
   have on : sends s packet.flow = true :=
     List.any_eq_true.mpr ⟨g, List.mem_of_getElem? generator, by simp [mine]⟩
   obtain ⟨aside, sorted', sliced⟩ := cleared.kept sorted
@@ -237,7 +240,7 @@ theorem advanced {SPRAY : Bool} {brings : Raw → image.PacketDescriptor → Pro
     exact
       { moved := ⟨state, slots, form, T.whole, T.net, T.switches.1, T.switches.2.1, T.switches.2.2, T.flag⟩
         ends := named ▸ T.ends, holds := ⟨T.store, by simp, fun _ _ => rfl, by simp⟩, joined := fun _ => rfl, own := by simp
-        aside := aside, sorted := sorted', paths := T.paths, injects := by rw [drawing_nil]; exact ⟨rfl, rfl⟩, stays := fun _ now _ => now, grows := Nat.le_refl _
+        aside := aside, sorted := sorted', paths := T.paths, injects := by rw [drawing_nil]; exact ⟨rfl, rfl⟩, books := logged.frame rfl rfl, stays := fun _ now _ => now, grows := Nat.le_refl _
         shape := ⟨_, _, _, _, _, _, rfl⟩, sender := rfl, wake := by simp
         writes := ⟨[], .nil .., rfl, rfl⟩
         timers := cancels
@@ -308,7 +311,7 @@ theorem advanced {SPRAY : Bool} {brings : Raw → image.PacketDescriptor → Pro
         ends := named ▸ T.ends, holds := ⟨A.holds.store, A.holds.fresh, A.holds.kept, A.holds.distinct⟩, joined := waits
         own := fun p mem => ?_
         aside := segments ▸ aside.trans aside2, sorted := segments ▸ sorted2
-        paths := T.paths, injects := A.injects.before rfl rfl, stays := fun p stored was => ?_, grows := grows
+        paths := T.paths, injects := A.injects.before rfl rfl, books := .trans (es := [.arrived packet a.key .Feedback]) logged (A.books.frame rfl rfl), stays := fun p stored was => ?_, grows := grows
         shape := ⟨_, _, _, _, _, _, rfl⟩, sender := writes, wake := A.wake.2
         writes := A.writes
         timers := by rw [timers]; exact cancels

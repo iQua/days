@@ -2,6 +2,7 @@ import Proof.Dispatch.StartArms
 import Proof.Dispatch.StartStages
 import Proof.Dispatch.StartLanes
 import Proof.Dispatch.StartPorts
+import Proof.Dispatch.StartRecords
 
 /-! # A run of the shipped Scalar engine without Swift
 
@@ -153,11 +154,11 @@ theorem Approved.arms (p : Approved HPCC SPRAY im)
 
 /-- **The run of the shipped driver**, for an accepted image without Swift.
 
-It is about the events and the state: hosts, switches, queues, packets and new events. It says
-nothing about the engine's summary counters, retained descriptors and arrival, departure and
-scheduler rows: seven bodies record nothing, and no arm compares its record with the one that Rust
-wrote ([ASSUMPTIONS.md](ASSUMPTIONS.md)). For these fields, "the run's result" in F2, F3 and F5 is
-the result of the model. -/
+It is about the events, the state (hosts, switches, queues, packets) and the records: when the loop
+returns, the engine has recorded what the model has (`Ledger.Sees`). These are the summary
+counters in every mode and, in Full observation, the recorded packets, the departures and the arrivals.
+The step from the final state to the `RunResult` is not part of the theorem, and the
+model has no rows of the schedulers, the ECN queues and the transports ([ASSUMPTIONS.md](ASSUMPTIONS.md)). -/
 theorem first_run (p : Approved HPCC SPRAY im)
     (start : Starts im mode x) {t : Tables d (first HPCC SPRAY c d sides im x log).setting.image}
     (o : Driven (first HPCC SPRAY c d sides im x log).setting t)
@@ -172,7 +173,8 @@ theorem first_run (p : Approved HPCC SPRAY im)
     let r := (first HPCC SPRAY c d sides im x log).setting
     ∃ before, InitialMachine r.image before ∧ Lawful r.image r.port.choice (Dispatched (bodies r)) ∧
       ∃ frames after, Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log
-        frames after := by
+        frames after ∧
+      Ledger.Sees HostArm.kindOf (Completion.ledger final) (observe after) := by
   intro r
   have linking := p.toScreened.linking watching
   have passed := p.passed start o
@@ -180,6 +182,7 @@ theorem first_run (p : Approved HPCC SPRAY im)
   have machine := Passed.machine (l := first HPCC SPRAY c d sides im x log) passed start inner
   obtain ⟨init, whole⟩ := Passed.whole (l := first HPCC SPRAY c d sides im x log) passed start inner p.paced p.flowing
     (Passed.ported (l := first HPCC SPRAY c d sides im x log) passed start inner linking channels) fallback startup calls memory
-  exact ⟨_, init, (p.arms start o ops ledger walks linking channels staging machine).assembled whole⟩
+  obtain ⟨lawful, frames, after, run⟩ := (p.arms start o ops ledger walks linking channels staging machine).assembled whole
+  exact ⟨_, init, lawful, frames, after, run, Passed.recorded (l := first HPCC SPRAY c d sides im x log) p.toPassed start init run⟩
 
 end DispatchProof.Start

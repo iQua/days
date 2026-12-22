@@ -107,7 +107,8 @@ noncomputable def buffer (m : Machine r) : TimerBuffer r.d r.shape :=
   Model.buffer r.d fun {y prev out z} run => by
     rw [m.takes] at run
     obtain ⟨rfl, handed⟩ := Into.take run
-    exact ⟨handed, rfl, rfl, rfl, m.keeps_emptied y⟩
+    exact ⟨handed, rfl, rfl, rfl, m.keeps_emptied y,
+      fun _ => ⟨fun h => ⟨h.same, h.marks, h.serves⟩, fun h => ⟨h.same, h.marks, h.serves⟩⟩⟩
 
 end Machine
 
@@ -181,9 +182,9 @@ theorem assembled (m : Machine r) {choice : Choice Rows} {arms : model.Transitio
     exact ⟨(each h).protocol, (each h).handles (Stage.inRun m.reuse m.nodes m.stop (each h).protocol m.owned
       m.distinct m.marks h)⟩
   have binding := Arms.binding_decoded m.buffer arm m.nodes m.stop m.static (valid_decoded m.ids)
-  obtain ⟨frames, after, loop, same, related⟩ := assemble binding w.calls w.memory w.start w.sync
+  obtain ⟨frames, after, loop, same, related, sees⟩ := assemble binding w.calls w.memory w.start w.sync
   obtain ⟨serial, pending⟩ := run binding.protocol.laws w.start loop
-  exact ⟨frames, after, w.start, binding.protocol, w.calls, w.calls.observed, same, loop, serial, pending, related⟩
+  exact ⟨frames, after, w.start, binding.protocol, w.calls, w.calls.observed, same, loop, serial, pending, related, sees⟩
 
 /-- **The log of a run comes first.** It is the same for any marks, so `Machine.marks`
     can be met: the marks are read from this log. -/

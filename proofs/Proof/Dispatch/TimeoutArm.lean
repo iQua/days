@@ -266,7 +266,7 @@ theorem SameRun.does {flowOf : Raw → Nat} {qp : Qp} {x z y : Rust} {node : ima
   have rows' : (hostStorage sentBits).rows { x with hosts := store } .host = (hostStorage sentBits).rows x .host := rows
   exact ⟨R, N, ops, seq, ⟨rows' ▸ E.old, rows' ▸ E.own, E.switches, E.same, E.ids, E.start, E.sent,
     E.stored, E.whole, E.single, E.timers, E.net, E.choices, ⟨E.calm.1, E.calm.2, E.calm.3.trans form⟩,
-    fun n p => (E.records n p).trans (by simp only [HostArm.held, stored])⟩, step⟩
+    fun n p => (E.records n p).trans (by simp only [HostArm.held, stored]), E.silent⟩, step⟩
 
 /-- A step of one protocol is a step of the four. -/
 private theorem widen {flowOf : Raw → Nat} {qp : Qp} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}

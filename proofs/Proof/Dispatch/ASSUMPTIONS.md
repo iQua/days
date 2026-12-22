@@ -10,15 +10,17 @@ and the ordered pending suffix. Two theorems bind all nine handler bodies for a 
 
 A run is one run of the shipped Scalar driver, from the state that `new` returned to the return
 of the loop. Both theorems say that it is an execution of the model with lawful bodies, so F1 to F5
-hold for it.
+hold for it, and that the engine has recorded what the model has (`Ledger.Sees`): the summary counters
+in every mode and, in Full observation, the recorded packets, the departures and the arrivals.
 
 - *`first_run`* ([Complete.lean](Complete.lean)) covers runs without Swift: rate sources, RoCE
   (Go-back-N and selective repeat), DCQCN, HPCC and TCP, collectives over any of them, the five
   disciplines, PFC and credits, and per-packet spraying without HPCC.
 - *`first_swift_run`* ([SwiftComplete.lean](SwiftComplete.lean)) covers runs with Swift, also together with
   the others, without HPCC and spraying. The validator refuses both with Swift.
-- *Not covered:* a driver that returns an error, whether it returns, the
-  counters and recorded rows of the result, and the CPU, Metal and CUDA backends.
+- *Not covered:* a driver that returns an error, whether it returns, the step from the final
+  state to the `RunResult`, the rows of the schedulers, the ECN queues and the transports, and the
+  CPU, Metal and CUDA backends.
 
 **Their premises.** *Validator, extracted* means that the premise is about the shipped check in Lean.
 *Validator* means that the shipped code checks it, but only review joins the two. *Compiler* means that the
@@ -160,20 +162,26 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
   event-key premise from such calls on every branch. Sorting and
   normalized agreement are conclusions.
 
-  **Open: the CE bit of a completion's record.** On a link without
-  propagation delay, the next switch can mark a packet before the
-  sender's completion runs, at the same instant. The completion then
-  observes the packet from the one packet table, with the new bit
-  (`executor/src/scalar/record.rs:101`, `observe(sink, packet);` in
-  `departure`). The model's completion observes the bit with which the
-  packet left the queue (`observedMark` in
-  `lean/DaysExecutor/WireEffects.lean`). So the two calls do not observe
-  the same packet, and the correspondence of raw calls to returned
-  records, which `observed` requires, is false there. The retained packet
-  should be the same at the end, because the observations of one packet
-  are merged by OR (`record.rs:66`,
-  `observed.ecn_marked |= packet.ecn_marked;`) and the next switch
-  observed the new bit too. Nothing here proves that.
+  **The records of one call** ([Ledger.lean](Ledger.lean),
+  [Recording.lean](Recording.lean)). Each of the four shipped functions
+  `sourced`, `departure`, `arrival` and `decided` writes exactly one `Entry`
+  (`sourced_wrote`, `departure_wrote`, `arrival_wrote`, `decided_wrote`).
+  `Sees` says that the engine has recorded what the model has: the summary
+  counters in every mode and, in Full observation, the packets, the arrivals
+  and the departures. If the entries of a call are those of its event in the
+  model (`Booked`), `Sees` holds after the call too (`Booked.sees`). It holds
+  when a run starts, with nothing recorded (`Starts.reports`). The rows of
+  the schedulers, of the ECN queues and of the transports are left out, because
+  the model has none.
+
+  A packet in `Booked` may have a newer CE bit than in the model
+  ([RecordedMark.lean](RecordedMark.lean)). On a link without propagation
+  delay, the next switch can mark a packet before the sender's completion
+  runs, at the same instant. The completion then records the packet from
+  the one packet table, with the new bit. The model's completion records
+  the bit with which the packet left the queue (`observedMark` in
+  `lean/DaysExecutor/WireEffects.lean`). If an earlier event has recorded the
+  bit, both give the same records (`Later.same`).
 - [Agreement.lean](Agreement.lean) proves uniqueness for completed
   canonical executions on the declared nodes. This identifies the
   scheduler's existential serial witness with this very loop, even
@@ -1583,19 +1591,43 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
    the same two premises: the `Execution` of the run, which
    [Production.lean](Production.lean) builds from a call of the driver
    that returned, and `Lawful` for the body of the arms.
-   - *What the run says about the records: nothing yet.* The theorem is about
-     the events and the state: hosts, switches, queues, packets and new events.
-     It does not say that the summary counters, the retained descriptors and the
-     arrival, departure and scheduler rows of the engine are those of the model.
-     Seven of the nine bodies say that their event records nothing, although
-     Rust records arrivals and new packets there. The two completion bodies
-     state a departure, but no arm compares its record with the one that Rust
-     wrote (`Recorded` in [Completion.lean](Completion.lean) leaves those fields
-     open). So `SameMachineResult` in F2, F3 and F5 compares two results of the
-     model. For the state and the pending events this is also the engine's
-     result; for the summary, the retained packets and the rows in
-     `projectRunResult` it is not. D1 is complete only when each arm proves its
-     records.
+   - *What a whole run says about the records.* When the driver's loop returns, the
+     engine has recorded what the model has (`Ledger.Sees`, the last conclusion of the
+     run theorems). In every mode the twelve summary counters are equal. In
+     Full observation three things more are equal: for each payload id the recorded packet
+     (its id, flow, size and CE bit, and its kind as far as the model has kinds), the
+     departures and the arrivals. The engine appends its departures and arrivals in the
+     order of the calls and the model keeps them sorted by event key, so the theorem
+     compares the engine's rows after sorting. No premise is about the records:
+     each of the nine handlers proves what it records (`Shown.books`), and a run
+     starts with nothing recorded (`Starts.reports`).
+     An arrival at a source, a pacing timer and a timeout inject each packet that joins
+     the queue once, in order, and record nothing else. A start of a transmission records
+     nothing, and a completion records the departure. An arrival at a switch
+     records the packet with the CE bit that the switch gave it, and whether it was
+     admitted or dropped (`Landing.notes`, [SwitchLanding.lean](SwitchLanding.lean)). An
+     arrival at a host records how the packet ends (`Plan.ends`), then each packet that it
+     injects. A pause frame, a credit return and a stage message leave no record.
+     The relation that the run keeps is `Reports` ([SwitchState.lean](SwitchState.lean)).
+     Beside `Sees` it has two facts about the CE bits. On a link without propagation
+     delay the next switch can set the bit before the completion runs, and Rust then
+     records the packet with it. By then the record of the packet has the bit already.
+   - *What is not proved about the records:*
+     - The theorem is about the state at the return of the loop. `TransitionState::finish`
+       makes the `RunResult` from it: it sorts the rows by event key and drops the keys. This
+       step is reviewed, not proved. The sort has one possible result, because the keys
+       of the rows are distinct: no two events have the same key, and an event writes
+       at most one departure and one arrival. This last fact is read from the handlers; there is no
+       lemma for it.
+     - The resident packets of a result, that is the packets that a later run needs, are not
+       part of `Sees`.
+     - The rows of the schedulers, of the ECN queues and of the transports have no
+       counterpart in the model.
+     - The fields of a packet's header (sequence numbers, time stamps, path) are in the
+       records of the engine and not in those of the model.
+     So in F2, F3 and F5, where `SameMachineResult` compares two results of the model, the
+     summary, the recorded packets, the departures and the arrivals are also those that
+     the engine holds when its loop returns, like the state and the pending events.
    - *`Lawful`* is one lemma per body: its result is determined, its
      observations carry the key of the event, each event for another LP
      has a declared channel, and service starts as `Starts` says.

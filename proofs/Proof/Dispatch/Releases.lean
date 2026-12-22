@@ -936,17 +936,17 @@ theorem Traced.rewritten {x y : Rust} (T : Traced x y) {slot : Nat} {s i} (host 
     (index : (indices x.hosts)[slot]? = some i) : Rewritten x y slot s i ∧ Restocked x y := by
   obtain ⟨hs, trace, rfl, hosts, lay⟩ := T
   have R := Rewritten.refl host index
-  exact ⟨⟨hosts.trans R.hosts, (congrArg Prod.fst lay).trans R.slots, congrArg Prod.snd lay, ⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+  exact ⟨⟨hosts.trans R.hosts, (congrArg Prod.fst lay).trans R.slots, congrArg Prod.snd lay, ⟨rfl, rfl⟩, .silent rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
     rfl, rfl⟩
 
 theorem Rewritten.here {x y : Rust} {slot : Nat} {s s' : image.HostState} {i i' : stage_index.HostStageSlot}
-    {lot} (R : Rewritten x y slot s' i' lot) (host : (states x.hosts)[slot]? = some s) (index : (indices x.hosts)[slot]? = some i) :
+    {lot joins} (R : Rewritten x y slot s' i' lot joins) (host : (states x.hosts)[slot]? = some s) (index : (indices x.hosts)[slot]? = some i) :
     (states y.hosts)[slot]? = some s' ∧ (indices y.hosts)[slot]? = some i' := by
   obtain ⟨inside, _⟩ := List.getElem?_eq_some_iff.mp host
   obtain ⟨inside', _⟩ := List.getElem?_eq_some_iff.mp index
   exact ⟨by rw [R.hosts, List.getElem?_set_self inside], by rw [R.slots, List.getElem?_set_self inside']⟩
 
-theorem Rewritten.image {x y : Rust} {slot : Nat} {s i lot} (R : Rewritten x y slot s i lot) : y.image = x.image := R.others.2.1
+theorem Rewritten.image {x y : Rust} {slot : Nat} {s i lot joins} (R : Rewritten x y slot s i lot joins) : y.image = x.image := R.others.2.1
 
 /-- New packets that do not wait yet leave the sending side of the host. -/
 theorem Holds'.port {x y : Rust} {a : Raw} {made : List image.PacketDescriptor} (H : Holds' x y a made)
@@ -981,7 +981,8 @@ structure Supplied (x : Rust) (node : event.NodeId) (s : image.HostState) (i : s
 def Released (SPRAY : Bool) (x y : Rust) (work work' : scalar.stage.Work) (s : image.HostState) (i : stage_index.HostStageSlot) : Prop :=
   ∃ c ms q last, Openings x.image work.node.id work.parent.key.time_ns s.roce_selective (boardOf x s i work.causes) ms c ∧
     work' = { work with causes := c.causes, children := work'.children } ∧
-    Rewritten x y work.node.state_slot.val (c.host s q last) { i with index := c.index } (drawing SPRAY (ms.flatMap Begun.burst)) ∧
+    Rewritten x y work.node.state_slot.val (c.host s q last) { i with index := c.index } (drawing SPRAY (ms.flatMap Begun.burst))
+      (ms.flatMap Begun.burst) ∧
     c.port = TcpBurst.portOf (TcpTimeout.sends s) y (c.host s q last) ∧
     Holds' x y work.parent (ms.flatMap Begun.made) ∧
     Writes work.parent s.next_origin_seq last work.children work'.children (ms.flatMap Begun.ops) ∧
@@ -999,7 +1000,7 @@ theorem round {SPRAY : Bool} {x x1 x2 x3 x4 : Rust} {work work1 work2 work3 work
     (publish : scalar.TransitionState.Insts.Days_executorScalarStageBatch.publish SPRAY x3 work3 plan = ok (.Ok (), x4, work4)) :
     ∃ c m q last, Opens x.image work.node.id work.parent.key.time_ns s.roce_selective (boardOf x s i work.causes) c m ∧
       work4 = { work with causes := c.causes, children := work4.children } ∧
-      Rewritten x x4 work.node.state_slot.val (c.host s q last) { i with index := c.index } (drawing SPRAY m.burst) ∧
+      Rewritten x x4 work.node.state_slot.val (c.host s q last) { i with index := c.index } (drawing SPRAY m.burst) m.burst ∧
       c.port = TcpBurst.portOf (TcpTimeout.sends s) x4 (c.host s q last) ∧
       Holds' x x4 work.parent m.made ∧
       Writes work.parent s.next_origin_seq last work.children work4.children m.ops ∧
@@ -1119,7 +1120,7 @@ theorem Supplied.next {x y : Rust} {node : event.NodeId} {a : Raw} {s : image.Ho
     {causes : scalar.PendingCauses} (supplied : Supplied x node s i causes) {c : Board} {m : Begun} {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global}
     {cursor now : U64} {slot : Nat}
     (one : Opens x.image node now s.roce_selective (boardOf x s i causes) c m)
-    {lot} (R : Rewritten x y slot (c.host s q cursor) { i with index := c.index } lot)
+    {lot joins} (R : Rewritten x y slot (c.host s q cursor) { i with index := c.index } lot joins)
     (port : c.port = TcpBurst.portOf (TcpTimeout.sends s) y (c.host s q cursor)) (H : Holds' x y a m.made)
     (N : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments) :
     Supplied y node (c.host s q cursor) { i with index := c.index } c.causes := by
