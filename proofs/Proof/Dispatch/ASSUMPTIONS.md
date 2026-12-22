@@ -549,8 +549,7 @@ handler bodies remains open.
    specification's next state (`round_took`, [SwitchRound.lean](SwitchRound.lean)).
    A start takes the packet's own bytes off the port's counter (`charged`)
    and changes no class order. The premises are those of `host_tx_ready`:
-   `Routes`, `Wired`, `InRun` and `Described`, which here speaks of the
-   packets that wait at switches. The invariant's `Good` is `Bare`: no PFC, no
+   `Routes`, `Wired`, `InRun` and `Listed`. The invariant's `Good` is `Bare`: no PFC, no
    credits and no class order. **Not proved yet:** ports with PFC or
    credits, and runs with HPCC. [SwitchReadyArm.lean](SwitchReadyArm.lean)
    has the part of the proof that does not depend on the discipline
