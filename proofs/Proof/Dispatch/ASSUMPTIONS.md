@@ -210,10 +210,20 @@ handler bodies remains open.
    `InitialKeysCanonical`) and all of `InitialEventsRoleCorrect` from
    successful returns of the extracted `validate::structure::node_ids`
    on the driver's node slice and `validate::structure::initial_events`
-   on the loader's event slice (`Validated`). `production_validated`,
+   on the loader's event slice (`Validated`). It derives seven more from
+   the successful checks of the link and channel tables that the image
+   decodes (`Tables`). `UniqueLinkIds`, `PositiveLinkRates` and
+   `DeclaredLinkEndpoints` follow from `validate::structure::link_ids`
+   and `validate::structure::links`. `UniqueChannelRoutes`,
+   `PositiveChannelBounds`, `DeclaredChannelEndpoints` and
+   `ChannelsReferenceDirectedLinks` follow from `ChannelTable`, described
+   below. `production_validated`,
    `production_pinned_validated` and `accepted_validated` take
-   `Validated` in place of those premises. Two facts are reviewed
-   glue, not extracted: `validate_passes` calls `validate_node_ids` and
+   `Validated` and `Tables` in place of those premises. Two facts are
+   reviewed glue, not extracted: `validate_passes` calls
+   `validate_node_ids`, `validate_link_ids`, `validate_links`,
+   `validate_flow_ids`, `validate_flows`, `validate_pfc`,
+   `validate_notify_lanes`, `validate_channels` and
    `validate_events`, which return these helpers' refusals with `?`
    (`executor/src/validate.rs`); the CLI lowers through
    `compile_config_with_source` with `Backend::Scalar`
@@ -223,12 +233,36 @@ handler bodies remains open.
    same image, whose
    `image.nodes` `run_scalar_event_loop` passes to `drive` and whose
    `image.initial_events` the loader reads. `ExactStateOwnership` stays
-   in `Binding.slots`. The other twelve conjuncts are named in
-   `Residual` and remain premises: committed-service uniqueness, link
-   IDs, channel routes, the descriptor oracle, packet stores, origin
-   reservations, link rates and endpoints, channel bounds, endpoints
-   and links, and initial marks. Their validators take the whole
+   in `Binding.slots`. The other five conjuncts are named in
+   `Residual` and remain premises: committed-service uniqueness, the
+   descriptor oracle, packet stores, origin reservations and initial
+   marks. Their validators take the whole
    `SimulationImage` or need the production state family.
+
+   [ChannelTable.lean](ChannelTable.lean) lists what the channel
+   conditions take from the validators, and
+   [Channel.lean](Channel.lean) derives them. The channel scan
+   (`validate::channel::check`), the lane search
+   (`validate::channel::notify_lanes`), the check of a flow's ends and
+   each monitor's `pfc::lane` or `credit::lane` are extracted. Their
+   callers are not, so these are premises. The scan's `out_of_band` set
+   holds the channels that the monitors and the lane search claimed. Its
+   `claim` and the monitors' two sets are set inserts (`SetWrite`), and
+   `slot` finds a pair in the sorted list of notify pairs. The monitors
+   of all switches ran in turn on the same sets, and every flow passed
+   `ends`. A key of the derived delays or declared routes is a hop
+   (`Hop`): a step of a route that `route::check` accepted, or a sprayed
+   hop, which `validate_fabric_links` lets enter only a switch or its
+   target host.
+
+   The model has no credit lane. `ChannelTable` decodes a channel that a
+   credit monitor claimed as `.pfc` of its controlled link, because both
+   lanes obey the same rules: a switch claims the channel, which returns
+   over the reverse link to the source of the controlled link after the
+   delay of a 64-byte frame. Only the endpoint and latency conditions
+   above use this reading. No statement about credit frames follows from
+   it.
+
    Mapping the rest of Rust validation to those inputs remains open.
 
    **The initial engine state.** [Start.lean](Start.lean) states what the
@@ -251,10 +285,12 @@ handler bodies remains open.
      admits a hand-built LP without a queue, which the theorem excludes.
    - At most `2^30` initial packets and `2^30` placed payloads, the size up
      to which the packet store is proved.
-   - `Sound`, `OnCourse` and `Ticking` for the prepared machine, and `good`
-     for the switch queues. These are facts of the image.
+   - `Sound`, `OnCourse`, `Ticking`, `Issued`, `Lining` and `reached` for the
+     prepared machine, and `good` for the switch queues. These are facts of
+     the image.
    - `HostDecoding`: the host rows read the fields `hostRow` names, and the
-     rest does not depend on a queue's wrap point.
+     rest does not depend on a queue's wrap point. `production` proves it for
+     the production host storage.
 
    The byte counters, class orders, stage indices, spraying state and TCP
    ledger that `new` derives belong to the private state. The theorem carries

@@ -1,6 +1,7 @@
 //! Load-time validation for backend-neutral simulation images.
 
 mod broadcast;
+mod channel;
 mod control;
 mod credit;
 mod dcqcn;
@@ -39,7 +40,7 @@ use num_bigint::BigUint;
 use crate::{
     EventKind, FlowDescriptor, FlowGeneratorKind, GeneratorStatus, GeneratorTermination,
     LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind, PacketKind, PayloadId, SchedulerKind,
-    SimulationImage, resolve_transition,
+    SimulationImage,
 };
 
 /// Execution target whose representational limits are checked before running.
@@ -84,10 +85,6 @@ pub fn rate_source_lookahead(image: &SimulationImage) -> Vec<RateSourceLookahead
 }
 
 impl Backend {
-    const fn is_parallel(self) -> bool {
-        !matches!(self, Self::Scalar)
-    }
-
     const fn capacity_limit(self) -> Option<u64> {
         match self {
             Self::Scalar | Self::Cpu { .. } => None,
@@ -758,9 +755,9 @@ pub(crate) fn validate_node_layout(image: &SimulationImage) -> Result<(), Valida
 ///
 /// What it accepts is exactly what the two validations together accepted. For a device backend
 /// [`ValidatedImage::new`] runs the Scalar validation and then the device's own refusals, reusing
-/// the Scalar passes' products: the device's capability checks, its queue capacity limit
-/// (`validate_owned_service_state`) and the parallel backends' zero-delay channel check, in
-/// [`validate`]'s order, so the first device error is the one the device validation reports.
+/// the Scalar passes' products: the device's capability checks and its queue capacity limit
+/// (`validate_owned_service_state`), in [`validate`]'s order, so the first device error is the one
+/// the device validation reports.
 /// Time capacity is a property of the image and is identical on every backend.
 #[derive(Clone, Debug)]
 pub struct ValidatedImage {
@@ -903,7 +900,7 @@ fn validate_passes(
         validate_pfc(image, &flow_index, &resident_packets)?;
     let lane_channels = validate_notify_lanes(image, &flow_index, &derived_delays)?;
     out_of_band_channels.extend(lane_channels.iter().copied());
-    validate_channels(image, backend, &derived_delays, &out_of_band_channels)?;
+    validate_channels(image, &derived_delays, &out_of_band_channels)?;
     let (actions, credit_inflight) = validate_events(
         image,
         &out_of_band_channels,
@@ -931,7 +928,6 @@ fn validate_passes(
     if let Some(device) = device {
         validate_backend_capabilities(image, device)?;
         validate_owned_service_state(image, &flow_index, device)?;
-        validate_channels(image, device, &derived_delays, &out_of_band_channels)?;
     }
     Ok(())
 }
@@ -1017,59 +1013,18 @@ fn validate_stage_tables(image: &SimulationImage) -> Result<(), ValidationError>
 }
 
 fn validate_node_ids(image: &SimulationImage) -> Result<(), ValidationError> {
-    structure::node_ids(&image.nodes).map_err(|refusal| refusal.report(&image.nodes))
+    structure::node_ids(&image.nodes)
+        .map_err(|refusal| refusal.report("node", image.nodes.len(), |index| image.nodes[index].id))
 }
 
 fn validate_link_ids(image: &SimulationImage) -> Result<(), ValidationError> {
-    let mut seen = BTreeSet::new();
-    let count = image.links.len() as u64;
-    for (index, link) in image.links.iter().enumerate() {
-        if !seen.insert(link.id) {
-            return Err(ValidationError::new(format!(
-                "duplicate link ID {:?} at descriptor {index}",
-                link.id
-            )));
-        }
-        if link.id.0 >= count {
-            return Err(ValidationError::new(format!(
-                "link ID {:?} at descriptor {index} is outside dense range 0..{count}",
-                link.id
-            )));
-        }
-        if link.id.0 != index as u64 {
-            return Err(ValidationError::new(format!(
-                "link ID {:?} at descriptor {index} does not match dense table index {index}",
-                link.id
-            )));
-        }
-    }
-    Ok(())
+    structure::link_ids(&image.links)
+        .map_err(|refusal| refusal.report("link", image.links.len(), |index| image.links[index].id))
 }
 
 fn validate_flow_ids(image: &SimulationImage) -> Result<(), ValidationError> {
-    let mut seen = BTreeSet::new();
-    let count = image.flows.len() as u64;
-    for (index, flow) in image.flows.iter().enumerate() {
-        if !seen.insert(flow.id) {
-            return Err(ValidationError::new(format!(
-                "duplicate flow ID {:?} at descriptor {index}",
-                flow.id
-            )));
-        }
-        if flow.id.0 >= count {
-            return Err(ValidationError::new(format!(
-                "flow ID {:?} at descriptor {index} is outside dense range 0..{count}",
-                flow.id
-            )));
-        }
-        if flow.id.0 != index as u64 {
-            return Err(ValidationError::new(format!(
-                "flow ID {:?} at descriptor {index} does not match dense table index {index}",
-                flow.id
-            )));
-        }
-    }
-    Ok(())
+    structure::flow_ids(&image.flows)
+        .map_err(|refusal| refusal.report("flow", image.flows.len(), |index| image.flows[index].id))
 }
 
 fn validate_packet_ids(image: &SimulationImage) -> Result<(), ValidationError> {
@@ -1142,27 +1097,7 @@ fn invalid_state_slot(node: &NodeDescriptor, arena_len: usize) -> ValidationErro
 }
 
 fn validate_links(image: &SimulationImage) -> Result<(), ValidationError> {
-    for link in &image.links {
-        if node(image, link.source).is_none() {
-            return Err(ValidationError::new(format!(
-                "link {:?} names unknown source node {:?}",
-                link.id, link.source
-            )));
-        }
-        if node(image, link.target).is_none() {
-            return Err(ValidationError::new(format!(
-                "link {:?} names unknown target node {:?}",
-                link.id, link.target
-            )));
-        }
-        if link.rate_bps == 0 {
-            return Err(ValidationError::new(format!(
-                "link {:?} rate_bps must be positive",
-                link.id
-            )));
-        }
-    }
-    Ok(())
+    structure::links(&image.nodes, &image.links).map_err(|refusal| refusal.report(&image.links))
 }
 
 fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(), ValidationError> {
@@ -1231,24 +1166,7 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
                 flow.id, flow.feedback_priority, flow.priority
             )));
         }
-        let source = node(image, flow.source).ok_or_else(|| {
-            ValidationError::new(format!(
-                "flow {:?} names unknown source node {:?}",
-                flow.id, flow.source
-            ))
-        })?;
-        let target = node(image, flow.target).ok_or_else(|| {
-            ValidationError::new(format!(
-                "flow {:?} names unknown target node {:?}",
-                flow.id, flow.target
-            ))
-        })?;
-        if source.kind != NodeKind::Host || target.kind != NodeKind::Host {
-            return Err(ValidationError::new(format!(
-                "flow {:?} endpoints must both be Host nodes, got {:?} and {:?}",
-                flow.id, source.kind, target.kind
-            )));
-        }
+        channel::ends(&image.nodes, flow).map_err(|refusal| refusal.report(flow))?;
         if flow_index.is_compute_flow(image, flow.id) {
             // A compute stage is a timer on its own host: it sends nothing and has no route.
             if flow.source != flow.target
@@ -1263,11 +1181,7 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
             continue;
         }
         if flow_index.is_notify_flow(image, flow.id) {
-            // A stage notify crosses its host pair's lane out of band: no fabric route.
-            if flow.source == flow.target
-                || !flow.route.is_empty()
-                || !flow.reverse_route.is_empty()
-            {
+            if !channel::off_fabric(flow) {
                 return Err(ValidationError::new(format!(
                     "stage notify flow {:?} must join two hosts with empty routes",
                     flow.id
@@ -6825,81 +6739,33 @@ fn declared_channel_routes(image: &SimulationImage) -> BTreeSet<(LinkId, NodeId)
 
 fn validate_channels(
     image: &SimulationImage,
-    backend: Backend,
     derived_delays: &DerivedChannelDelays,
-    pfc_channels: &BTreeSet<usize>,
+    out_of_band_channels: &BTreeSet<usize>,
 ) -> Result<(), ValidationError> {
-    let mut channels_by_route = BTreeMap::<(LinkId, NodeId), usize>::new();
+    let mut served = BTreeSet::<(LinkId, NodeId)>::new();
     let mut declared_routes = None;
-    for (index, channel) in image.channels.iter().enumerate() {
-        let link = link(image, channel.link).ok_or_else(|| {
-            ValidationError::new(format!(
-                "channel {index} references unknown link {:?}",
-                channel.link
-            ))
-        })?;
-        if !pfc_channels.contains(&index) && channel.source != link.source {
-            return Err(ValidationError::new(format!(
-                "channel {index} source {:?} does not match physical link {:?} source {:?}",
-                channel.source, link.id, link.source,
-            )));
-        }
-        let target = node(image, channel.target).ok_or_else(|| {
-            ValidationError::new(format!(
-                "channel {index} names unknown target node {:?}",
-                channel.target
-            ))
-        })?;
-        if resolve_transition(target.kind, EventKind::RemoteArrival).is_none() {
-            return Err(ValidationError::new(format!(
-                "channel {index} targets {:?} node {:?}, which cannot receive RemoteArrival",
-                target.kind, target.id
-            )));
-        }
-        if channel.event_kind != EventKind::RemoteArrival {
-            return Err(ValidationError::new(format!(
-                "channel {index} declares unsupported {:?}; packet links emit RemoteArrival",
-                channel.event_kind
-            )));
-        }
-        if pfc_channels.contains(&index) {
-            continue;
-        }
-        if let Some(first) = channels_by_route.insert((channel.link, channel.target), index) {
-            return Err(ValidationError::new(format!(
-                "channel {index} duplicates channel {first} for link {:?} to node {:?}",
-                channel.link, channel.target,
-            )));
-        }
-        let route = (channel.link, channel.target);
-        let derived = derived_delays.possible.get(&route).copied();
-        if derived.is_none()
-            && !declared_routes
+    let (nodes, links, channels) = (&image.nodes, &image.links, &image.channels);
+    let out_of_band = |index: usize| out_of_band_channels.contains(&index);
+    channel::check(
+        nodes,
+        links,
+        channels,
+        &out_of_band,
+        &mut |link, target| served.insert((link, target)),
+        // Only routes with a resident packet or a generator have a serialization bound. Never
+        // relax that bound on a shared route.
+        &mut |link, target| match derived_delays.possible.get(&(link, target)) {
+            Some(&bound) => Some(Some(bound)),
+            None => declared_routes
                 .get_or_insert_with(|| declared_channel_routes(image))
-                .contains(&route)
-        {
-            return Err(ValidationError::new(format!(
-                "channel {index} references link {:?} to node {:?}, which has no possible route-selected packet emission",
-                channel.link, channel.target,
-            )));
-        };
-        if backend.is_parallel() && channel.min_delay_ns == 0 {
-            return Err(ValidationError::new(format!(
-                "parallel backend {backend} channel {index} has zero min_delay_ns"
-            )));
-        }
-        // Only routes with a resident packet or a generator have a
-        // serialization bound. Never relax that bound on a shared route.
-        if let Some(derived) = derived.filter(|&bound| channel.min_delay_ns > bound) {
-            return Err(ValidationError::new(format!(
-                "channel {index} declares min_delay_ns {}, exceeding derived bound {derived} for link {:?}",
-                channel.min_delay_ns, channel.link
-            )));
-        }
-    }
+                .contains(&(link, target))
+                .then_some(None),
+        },
+    )
+    .map_err(|refusal| refusal.report(nodes, links, channels, &out_of_band))?;
 
     for &(link_id, target) in &derived_delays.required {
-        if !channels_by_route.contains_key(&(link_id, target)) {
+        if !served.contains(&(link_id, target)) {
             let link = link(image, link_id).expect("derived delay names a validated link");
             return Err(ValidationError::new(format!(
                 "link {:?} can emit RemoteArrival from node {:?} to node {:?}, but no channel is declared",
@@ -6921,51 +6787,24 @@ fn validate_notify_lanes(
     flow_index: &FlowIndex,
     derived_delays: &DerivedChannelDelays,
 ) -> Result<BTreeSet<usize>, ValidationError> {
-    let mut lanes = BTreeSet::new();
-    if !flow_index.has_stage_generators() {
-        return Ok(lanes);
-    }
-    let mut candidates = BTreeMap::<(NodeId, NodeId), Vec<usize>>::new();
-    for flow in &image.flows {
-        if flow_index.is_notify_flow(image, flow.id) {
-            candidates.entry((flow.source, flow.target)).or_default();
-        }
-    }
-    if candidates.is_empty() {
-        return Ok(lanes);
-    }
-    for (index, channel) in image.channels.iter().enumerate() {
-        let Some(link) = link(image, channel.link) else {
-            continue;
-        };
-        if let Some(found) = candidates.get_mut(&(link.source, link.target)) {
-            if channel.source == link.source && channel.target == link.target {
-                found.push(index);
+    let mut pairs = BTreeSet::<(NodeId, NodeId)>::new();
+    if flow_index.has_stage_generators() {
+        for flow in &image.flows {
+            if flow_index.is_notify_flow(image, flow.id) {
+                pairs.insert((flow.source, flow.target));
             }
         }
     }
-    for ((source, target), found) in candidates {
-        let [index] = found[..] else {
-            return Err(ValidationError::new(format!(
-                "stage notifies from {source:?} to {target:?} need exactly one lane, found {}",
-                found.len()
-            )));
-        };
-        let channel = image.channels[index];
-        if channel.event_kind != EventKind::RemoteArrival
-            || channel.min_delay_ns == 0
-            || derived_delays
-                .possible
-                .contains_key(&(channel.link, channel.target))
-        {
-            return Err(ValidationError::new(format!(
-                "channel {index} is not a stage-notify lane: it must deliver RemoteArrival after a \
-                 positive latency on a link no routed packet crosses"
-            )));
-        }
-        lanes.insert(index);
-    }
-    Ok(lanes)
+    let pairs = pairs.into_iter().collect::<Vec<_>>();
+    let lanes = channel::notify_lanes(
+        &image.links,
+        &image.channels,
+        &pairs,
+        &|source, target| pairs.binary_search(&(source, target)).ok(),
+        &|link, target| derived_delays.possible.contains_key(&(link, target)),
+    )
+    .map_err(|refusal| refusal.report(&pairs))?;
+    Ok(lanes.iter().map(|lane| lane.index).collect())
 }
 
 fn foreign_timeout_token(

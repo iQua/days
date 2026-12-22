@@ -48,7 +48,7 @@ pub(super) fn location(
     }
 }
 
-fn link_at(links: &[LinkDescriptor], id: LinkId) -> Option<&LinkDescriptor> {
+pub(super) fn link_at(links: &[LinkDescriptor], id: LinkId) -> Option<&LinkDescriptor> {
     let index = id.0 as usize;
     if index as u64 == id.0 && index < links.len() && links[index].id == id {
         Some(&links[index])

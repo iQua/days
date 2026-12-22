@@ -1237,11 +1237,9 @@ fn channels_must_match_emissions_and_certified_bounds() {
 
     let mut zero = valid_image();
     zero.channels[0].min_delay_ns = 0;
-    validate(&zero, Backend::Scalar).expect("scalar execution permits a zero declared bound");
-    assert_eq!(
-        rejection(&zero, Backend::Cpu { workers: 1 }),
-        "parallel backend Cpu channel 0 has zero min_delay_ns"
-    );
+    for backend in [Backend::Scalar, Backend::Cpu { workers: 1 }, Backend::Cuda] {
+        assert_eq!(rejection(&zero, backend), "channel 0 has zero min_delay_ns");
+    }
 
     let mut overstated = valid_image();
     overstated.channels[0].min_delay_ns = 3;

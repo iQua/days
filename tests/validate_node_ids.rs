@@ -1,4 +1,4 @@
-//! Check node-ID validation messages and the order in which errors take precedence.
+//! Check node-ID and link validation messages and the order in which errors take precedence.
 //!
 //! `validate_node_ids` is the first check `validate` runs, so for a crafted node table the first
 //! error `validate` returns is that check's, if it rejects the table. Its rule, descriptor by
@@ -17,6 +17,10 @@
 //! IDs seen are exactly the positions before the current one
 //! (`node_id_check_allocates_nothing_per_node`).
 //!
+//! `validate_link_ids` applies the same rule to the link table. Its rows that must pass corrupt the
+//! first flow's ID instead, which the next check, `validate_flow_ids`, reports. `validate_links`
+//! then checks each link's source, target and rate, in that order.
+//!
 //! Run: `cargo test -p days --test validate_node_ids` (default matrix, any profile).
 #![allow(unsafe_code)]
 
@@ -24,7 +28,10 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use days::scenario::compile_config;
-use days_executor::{Backend, LinkId, NodeDescriptor, NodeId, NodeKind, SimulationImage, validate};
+use days_executor::{
+    Backend, FlowId, LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind, SimulationImage,
+    validate,
+};
 
 const FIXTURE: &str = "configs/ci/executor_smoke.toml";
 
@@ -140,6 +147,103 @@ fn node_id_rejections_keep_their_messages_and_precedence() {
     }
 }
 
+/// The image with `ids` as its link table and its first flow's ID moved out of range, so a table
+/// the link-ID check accepts fails at the flow check instead.
+fn crafted_links(ids: &[u64]) -> SimulationImage {
+    let mut image = image();
+    image.links = ids
+        .iter()
+        .map(|&id| LinkDescriptor {
+            id: LinkId(id),
+            source: NodeId(0),
+            target: NodeId(1),
+            rate_bps: 1,
+            propagation_ns: 0,
+        })
+        .collect();
+    image.flows[0].id = FlowId(image.flows.len() as u64);
+    image
+}
+
+fn flow_rejection(image: &SimulationImage) -> String {
+    let flows = image.flows.len();
+    format!("flow ID FlowId({flows}) at descriptor 0 is outside dense range 0..{flows}")
+}
+
+/// Every malformed link-ID column gets the same first error, with the same message.
+#[test]
+fn link_id_rejections_keep_their_messages_and_precedence() {
+    let cases: &[(&[u64], Option<&str>)] = &[
+        (&[], None),
+        (&[0, 1, 2], None),
+        (
+            &[0, 1, 0],
+            Some("duplicate link ID LinkId(0) at descriptor 2"),
+        ),
+        (
+            &[0, u64::MAX],
+            Some(
+                "link ID LinkId(18446744073709551615) at descriptor 1 is outside dense range 0..2",
+            ),
+        ),
+        (
+            &[0, 2, 1],
+            Some("link ID LinkId(2) at descriptor 1 does not match dense table index 1"),
+        ),
+        // The first failing descriptor decides, whatever a later one breaks.
+        (
+            &[5, 5],
+            Some("link ID LinkId(5) at descriptor 0 is outside dense range 0..2"),
+        ),
+        (
+            &[0, 0, 9],
+            Some("duplicate link ID LinkId(0) at descriptor 1"),
+        ),
+    ];
+    for &(ids, expected) in cases {
+        let image = crafted_links(ids);
+        let error = validate(&image, Backend::Scalar)
+            .expect_err("the crafted image is rejected")
+            .to_string();
+        let expected = expected.map_or_else(|| flow_rejection(&image), str::to_owned);
+        assert_eq!(error, expected, "link IDs {ids:?}");
+    }
+}
+
+/// A link's source is checked before its target and its rate, and an earlier link before a later.
+#[test]
+fn link_rejections_keep_their_precedence() {
+    let first_error = |edit: fn(&mut [LinkDescriptor])| {
+        let mut image = image();
+        edit(&mut image.links);
+        validate(&image, Backend::Scalar)
+            .expect_err("the crafted image is rejected")
+            .to_string()
+    };
+    assert_eq!(
+        first_error(|links| {
+            links[0].source = NodeId(u64::MAX);
+            links[0].target = NodeId(u64::MAX);
+            links[0].rate_bps = 0;
+        }),
+        "link LinkId(0) names unknown source node NodeId(18446744073709551615)"
+    );
+    assert_eq!(
+        first_error(|links| {
+            links[0].target = NodeId(u64::MAX);
+            links[0].rate_bps = 0;
+        }),
+        "link LinkId(0) names unknown target node NodeId(18446744073709551615)"
+    );
+    assert_eq!(
+        first_error(|links| {
+            links[0].rate_bps = 0;
+            links[1].source = NodeId(u64::MAX);
+        }),
+        "link LinkId(0) rate_bps must be positive"
+    );
+}
+
 /// The unmodified image validates.
 #[test]
 fn the_lowered_image_validates() {
@@ -248,5 +352,33 @@ fn node_id_check_allocates_nothing_per_node() {
         "{} more nodes made validate allocate {marginal} more times: check each node ID against \
          its position instead of a set of the IDs seen",
         LARGE_NODES - SMALL_NODES
+    );
+}
+
+/// Allocations this thread makes while `validate` checks a dense link table of `count` IDs and then
+/// stops at the first flow, whose ID is out of range.
+fn link_check_allocations(count: u64) -> u64 {
+    let image = crafted_links(&(0..count).collect::<Vec<_>>());
+    let expected = flow_rejection(&image);
+    let before = allocations();
+    let result = validate(&image, Backend::Scalar);
+    let after = allocations();
+    assert_eq!(
+        result
+            .expect_err("the crafted image is rejected")
+            .to_string(),
+        expected,
+        "the dense link table passes the link-ID check"
+    );
+    after - before
+}
+
+/// The link-ID check allocates nothing per link, like the node-ID check above.
+#[test]
+fn link_id_check_allocates_nothing_per_link() {
+    assert_eq!(
+        link_check_allocations(LARGE_NODES),
+        link_check_allocations(SMALL_NODES),
+        "check each link ID against its position instead of a set of the IDs seen"
     );
 }
