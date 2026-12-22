@@ -1,3 +1,4 @@
+import Proof.Collective.GuardLoop
 import Proof.Trees.Guard
 import LeanGuard.Days.CollectiveWitness
 import Batteries.Tactic.OpenPrivate
@@ -11,53 +12,12 @@ join that exceeds 64 bits.
 namespace TreeGuard
 
 open LeanGuard.Days.Collective TreeSpec
+open CollectiveGuard (gather gather_range mapM_flatMap mapM_flatten)
 open private GroupDecl StagePos DerivedStage treeStages treePos
   GroupDecl.hosts GroupDecl.id GroupDecl.totalBytes GroupDecl.startNs GroupDecl.mtu GroupDecl.line
   GroupDecl.tree StagePos.collective DerivedStage.mk from LeanGuard.Days.CollectiveWitness
 
 variable {p : Profile} {t : Tree.Layout} {k r : Nat}
-
-/-- A loop whose body appends the records that `out` returns. -/
-theorem gather {α γ : Type} (xs : List α) (step : α → Array γ → Except String (ForInStep (Array γ)))
-    (out : α → Except String (List γ))
-    (agrees : ∀ x ∈ xs, ∀ a, step x a = (fun v => .yield (a ++ v.toArray)) <$> out x)
-    (prior : Array γ) :
-    forIn xs prior step = (fun ys => prior ++ ys.flatten.toArray) <$> xs.mapM out := by
-  induction xs generalizing prior with
-  | nil => simp
-  | cons x xs ih =>
-    rw [List.forIn_cons, List.mapM_cons, agrees x (by simp)]
-    have rest := fun a => ih (fun y hy => agrees y (List.mem_cons_of_mem x hy)) a
-    cases hv : out x with
-    | error _ => rfl
-    | ok v =>
-      change forIn xs (prior ++ v.toArray) step = _
-      rw [rest]
-      cases hm : xs.mapM out with
-      | error _ => rfl
-      | ok ys =>
-        change Except.ok (ε := String) (prior ++ v.toArray ++ ys.flatten.toArray) =
-          .ok (prior ++ (v :: ys).flatten.toArray)
-        simp
-
-theorem gather_range {γ : Type} (n : Nat) (step : Nat → Array γ → Except String (ForInStep (Array γ)))
-    (out : Nat → Except String (List γ))
-    (agrees : ∀ x < n, ∀ a, step x a = (fun v => .yield (a ++ v.toArray)) <$> out x)
-    (prior : Array γ) :
-    forIn [0:n] prior step = (fun ys => prior ++ ys.flatten.toArray) <$> (List.range n).mapM out := by
-  rw [Std.Legacy.Range.forIn_eq_forIn_range']
-  simp only [Std.Legacy.Range.size, Nat.sub_zero, Nat.add_sub_cancel, Nat.div_one, ← List.range_eq_range']
-  exact gather _ step out (fun x hx => agrees x (List.mem_range.mp hx)) prior
-
-theorem mapM_flatMap {α β γ : Type} (xs : List α) (f : α → List β) (g : β → Except String γ) :
-    (xs.flatMap f).mapM g = List.flatten <$> xs.mapM fun x => (f x).mapM g := by
-  induction xs with
-  | nil => rfl
-  | cons x xs ih =>
-    rw [List.flatMap_cons, List.mapM_append, List.mapM_cons, ih]
-    cases (f x).mapM g with
-    | error _ => rfl
-    | ok _ => cases xs.mapM fun x => (f x).mapM g <;> rfl
 
 def position (g : GroupDecl) (p : Profile) (e : Edge) : StagePos :=
   StagePos.collective (GroupDecl.id g) (if e.down then .broadcast else .reduce) e.channel (e.source p)
@@ -101,18 +61,7 @@ theorem derive (a : Agrees p t) (h : p.Valid) (g : GroupDecl) (ht : GroupDecl.tr
         (expectedStage p g carrier entry)) >>= fun s => pure s.flatten)
     rw [mapM_flatMap, gather_range p.channels _
       (fun k => List.flatten <$> (outgoing p k r).mapM (expectedStage p g carrier entry)) ?_ before]
-    · have : ((List.range p.channels).mapM fun k =>
-            List.flatten <$> (outgoing p k r).mapM (expectedStage p g carrier entry)) =
-          (fun xs => xs.map List.flatten) <$> (List.range p.channels).mapM fun k =>
-            (outgoing p k r).mapM (expectedStage p g carrier entry) := by
-        induction List.range p.channels with
-        | nil => rfl
-        | cons k ks ih =>
-          rw [List.mapM_cons, List.mapM_cons, ih]
-          cases (outgoing p k r).mapM (expectedStage p g carrier entry) with
-          | error _ => rfl
-          | ok _ => cases ks.mapM fun k => (outgoing p k r).mapM (expectedStage p g carrier entry) <;> rfl
-      rw [this]
+    · rw [mapM_flatten]
       cases (List.range p.channels).mapM fun k =>
           (outgoing p k r).mapM (expectedStage p g carrier entry) with
       | error _ => rfl
