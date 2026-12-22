@@ -393,6 +393,17 @@ theorem Stage.hands (stage : Stage c d image clear reads course x₀ events log 
     (v := ⟨q, mid, y, a, out⟩) (fun e' old => never e' (.inl old))
     (fun u inside e' old => never e' (.inr ⟨u, inside, old⟩)) mem ⟨kind, home.symm, rfl⟩
 
+/-- **The identity of a packet that this call makes** is the one that the run fixes. -/
+theorem Stage.made (stage : Stage c d image clear reads course x₀ events log x s)
+    (reuse : Reuses d reads.timers clear) (nodes : d.nodes.val.map descriptor = image.nodes)
+    (stop : d.stop.val = image.stopTimeNs) (ids : UniqueNodeIds image)
+    (call : Call d image c.marks reads.timers x y s n h a old out) {p : Nat} {t : T}
+    (held : reads.identity y p = some t) (new : ¬Below image reads.counter s p) :
+    first reads.identity x₀ log p = some t := by
+  obtain ⟨done, rest, q, popped, mid, after', y', last, final, rfl, _, _, _, _, _, _, _, _, past, _⟩ :=
+    stage.found reuse nodes stop ids call
+  exact first_new (v := ⟨q, mid, y, a, out⟩) (fun z inside => by_contra fun used => new (past z inside p used)) held
+
 /-- **The state after the call occurs in the run.** The premises are the fields
     of `Shown` without `rest`. -/
 theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x₀ events log x s)
@@ -626,6 +637,9 @@ structure InRun (d : Driver A X Y) (image : SimulationImage S) (reads : Reads S 
     (reached : X → MachineState S → Prop) : Prop where
   /-- A stored packet has the identity that the run fixed for its id. -/
   known : ∀ {x s}, reached x s → ∀ p t, reads.identity x p = some t → fix.identity p = some t
+  /-- So has a packet that this call makes. -/
+  made : ∀ {x y s n a old out}, reached x s → Call d image fix.marks reads.timers x y s n arm a old out →
+    ∀ p t, reads.identity y p = some t → ¬Below image reads.counter s p → fix.identity p = some t
   still : ∀ {x s}, reached x s → reads.still x
   /-- The data packet of a pending pacing timer is unused. -/
   booked : ∀ {x s}, reached x s → Booked image reads.counter s
@@ -675,6 +689,8 @@ theorem Stage.inRun {body : Body S} (reuse : Reuses d reads.timers clear)
     InRun d image reads course (valuesOf reads image x₀ events log) arm body
       (Stage c d image clear reads course x₀ events log) where
   known stage := stage.known
+  made stage call p t held new :=
+    stage.made reuse nodes stop protocol.laws.ids (marks ▸ call) held new
   still stage := stage.still
   booked stage := stage.booked
   fits stage := stage.fits
