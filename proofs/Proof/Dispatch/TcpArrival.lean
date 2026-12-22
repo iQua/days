@@ -81,7 +81,7 @@ theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bo
   have data : (image.packetIdentity a.payload.val).kind = .data := by rw [packet]; simp [factsOf, kind', kindOf]
   obtain ⟨nodes, many, minted⟩ := does.minted
   have row := does.row
-  refine received (SPRAY := SPRAY) (fun on => on) owned ids distinct listed returns begin' (fun t => (sized t).2) run given buf held
+  refine received (SPRAY := SPRAY) owned ids distinct listed returns begin' (fun t => (sized t).2) run given buf held
     rest' sync wf live mem owner rfl role ran' own call real.whole does.slot does.tallies (t₀ := s₁) (hops := none) (echoes := flow.dctcp)
     (out := some (acknowledgment flow.dctcp e.descriptor header.sent_time_ns r' id, s.in_service.isNone && !s.tx_ready_pending))
     does.taken ⟨_, does.sent⟩ does.act empty (by rw [data]; simp) (by unfold flowOf; rw [route]; rfl) here named

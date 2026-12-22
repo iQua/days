@@ -59,8 +59,9 @@ theorem remote_arrival {m : Machine r} {choice : Choice Rows}
     fun h host g sender q kind => given.steady h host g sender _ (by simp only [tokenOf, fixedOf, kind]),
     fun h host g sender q kind => given.steady h host g sender _ (by simp only [tokenOf, fixedOf, kind]),
     OneSender.lone given.one⟩
+  have sprayer : Sprayer r.SPRAY r.net := by rw [o.plain.spray]; exact .off
   have begin' : Starting r.SPRAY r.image r.net r.course r.values.identity r.During :=
-    { nodes := given.count, small := given.small, tokens := given.steady, lone := given.one, lane := .inl o.plain.spray, timers := o.timers
+    { nodes := given.count, small := given.small, tokens := given.steady, lone := given.one, sprayer := sprayer, timers := o.timers
       starts := fun there => mapped.opener listed (still there), pinned := o.pinned
       opening := run.opening }
   have includes : ∀ (i : Kind) {input a plan timer}, i.replies r.HPCC r.values.content r.values.carried .host input a plan timer →
@@ -73,20 +74,16 @@ theorem remote_arrival {m : Machine r} {choice : Choice Rows}
     | dcqcn => exact dcqcn_data m.owned m.ids m.distinct routed listed returns o.sized (includes .dcqcn) run fits m.buffer rfl rfl
     | tcpData => exact tcp_data m.owned m.ids m.distinct routed listed returns begin' o.sized (includes .tcpData) run fits m.buffer rfl rfl
     | tcpAck =>
-      have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
-      have calls : Routes r.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := routed
-      rw [o.plain.spray] at calls
-      rw [facts] at run
-      rw [o.plain.spray] at begin'
-      exact tcp_ack m.owned m.ids m.distinct calls listed o.armed o.controlled (fun t => (o.sized t).2)
+      exact tcp_ack m.owned m.ids m.distinct routed listed o.armed o.controlled (fun t => (o.sized t).2)
         (includes .tcpAck) once run fits begin' m.buffer rfl rfl
     | roceData =>
-      exact roce_data m.owned m.ids m.distinct routed o.separate listed returns begin' o.sized (includes .roceData) run fits
+      exact roce_data m.owned m.ids m.distinct routed o.separate (fun on => by rw [o.plain.spray] at on; cases on) listed returns begin' o.sized (includes .roceData) run fits
         m.buffer rfl rfl
     | plainFeedback => exact tallied_feedback m.owned m.ids m.distinct routed (includes .plainFeedback) run fits once listed o.armed m.buffer rfl rfl
     | cnp => exact cnp_arrival m.owned m.ids m.distinct routed (includes .cnp) run fits once listed o.armed m.buffer rfl rfl
     | roceFeedback =>
-      exact roce_feedback m.owned m.ids m.distinct routed (includes .roceFeedback) once listed o.armed run fits o.separate begin' o.sized
+      exact roce_feedback m.owned m.ids m.distinct routed (includes .roceFeedback) once listed o.armed run fits o.separate
+        (fun on => by rw [o.plain.spray] at on; cases on) begin' o.sized
         m.buffer rfl rfl
     | selectiveData =>
       exact selective_data m.owned m.ids m.distinct routed listed returns begin' o.sized (includes .selectiveData) run fits m.buffer rfl rfl
@@ -97,22 +94,20 @@ theorem remote_arrival {m : Machine r} {choice : Choice Rows}
       intro this ⟨on, case⟩
       have calls : Routes r.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := routed
       rw [on] at calls
-      exact hpcc_data m.owned m.ids m.distinct calls o.separate listed returns begin' o.sized
+      exact hpcc_data m.owned m.ids m.distinct calls o.plain.spray o.separate listed returns begin' o.sized
         (fun does => includes .hpccData ⟨on, does⟩) run fits m.buffer rfl rfl this case
     | hpccFeedback =>
       intro this ⟨on, case⟩
       have calls : Routes r.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := routed
       rw [on] at calls
-      exact hpcc_feedback m.owned m.ids m.distinct calls (fun does => includes .hpccFeedback ⟨on, does⟩) once listed o.armed
+      exact hpcc_feedback m.owned m.ids m.distinct calls o.plain.spray (fun does => includes .hpccFeedback ⟨on, does⟩) once listed o.armed
         run fits begin' o.sized m.buffer rfl rfl this case
     | pause => exact pause_frame m.owned m.ids m.distinct routed listed (includes .pause) run fits given.steady m.buffer rfl rfl
     | credit => exact credit_return m.owned m.ids m.distinct routed listed (includes .credit) run fits given.steady m.buffer rfl rfl
     | notice =>
       exact stage_notice m.owned m.ids m.distinct routed given.count given.small listed given.steady given.one
-        (fun there => mapped.opener listed (still there)) o.timers (fun t => (o.sized t).2)
-        (fun there h mem => begin'.lane.imp_right fun plain => by
-          obtain ⟨slot, at'⟩ := List.mem_iff_getElem?.mp mem
-          exact still_plain (still there) plain at') (includes .notice) run
+        sprayer (fun there => mapped.opener listed (still there)) o.timers (fun t => (o.sized t).2)
+        (includes .notice) run
         (fun there => given.filled (still there)) m.buffer rfl rfl
   intro x shown before n h a old children slot
   exact arrivals routed m.buffer each (fun there stored => mapped.still listed run there stored)

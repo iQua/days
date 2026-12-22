@@ -108,7 +108,7 @@ variable {image : SimulationImage (family (Role Kept))} {arm : model.TransitionH
 /-- **The run-level half of a receiver whose data may start stages.** The host is `t` before the
     call, and `t₀` with the new counters of the stages after the receiver. The packet ended in
     `w`, the answer is `out`, and `act` are the starts. -/
-theorem received {S S' : Bool} (flag : S' = true → SPRAY = true)
+theorem received {S : Bool}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
     (begin' : Starting SPRAY image net course fix.identity reached)
@@ -137,7 +137,7 @@ theorem received {S S' : Bool} (flag : S' = true → SPRAY = true)
       noCauses = ok (.Ok (), lentSenders t.generators, stages, index, causes))
     (T : Taken x w n.state_slot.val packet t { t₀ with stages := keptStages stages } (some { i with index := index }))
     (sent : AnswerSent S w x1 n a blank mid out)
-    (act : scalar.host.TransitionState.activate_causes S' x1 n a causes mid = ok (.Ok (), shown, children))
+    (act : scalar.host.TransitionState.activate_causes SPRAY x1 n a causes mid = ok (.Ok (), shown, children))
     (empty : blank.val = []) (other : (image.packetIdentity a.payload.val).kind ≠ .feedback)
     (target : flowOf x.image packet.flow = some f) (here : n.id = f.target) (named : packet.id = a.payload)
     (made : AnswerMade x a packet t t₀ echoes out) (fitting : ∀ r ∈ out, fits (factsOf r.1))
@@ -218,9 +218,7 @@ theorem received {S S' : Bool} (flag : S' = true → SPRAY = true)
     (K.unreleased old.unreleased) (keys keyed_none) fun r is _ => by
       rw [show x.image.nodes.val.length = image.nodes.length from (congrArg (fun m : RustTime.image.SimulationImage => m.nodes.val.length) still.image).trans begin'.nodes]
       exact (shown1 r is).2.2
-  have lane : S' = false ∨ (boardOf x1 s' i' causes).Plain := begin'.lane.imp (fun no => by simpa [no] using flag) fun plain =>
-    Board.Plain.kept (b := boardOf x t i noCauses) (fun _ _ _ _ one two => still_plain still plain F.host one two) K
-  obtain ⟨c, ms, q, last, S⟩ := stages_started supplied own host1 slot1 lane (stage_releases act)
+  obtain ⟨c, ms, q, last, S⟩ := stages_started supplied own host1 slot1 (stage_releases act)
   have starts := S.ends host1 slot1
   have stays : ∀ r ∈ out.map (·.1), packets shown r.id.val = packets x1 r.id.val := by
     intro r is

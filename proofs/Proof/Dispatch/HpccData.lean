@@ -304,7 +304,7 @@ variable {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Ty
     `host_remote_arrival`, in every run with HPCC. Stages may wait for the bytes of the flow. -/
 theorem hpcc_data
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival true SPRAY))
+    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival true SPRAY)) (plain : SPRAY = false)
     (separate : Edges.Separate net)
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
     (begin' : Starting SPRAY image net course fix.identity reached)
@@ -319,7 +319,7 @@ theorem hpcc_data
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival HpccData := by
   intro x shown before n h a old children slot this case sync wf live mem owner role _ _ ran
-  subst this
+  subst this plain
   have call := arrives role
   have there := sync.valid.2.2.2.2.2.2.2.2.2
   have real := sync.valid.2.2.1
@@ -361,7 +361,7 @@ theorem hpcc_data
       rw [set_view at' (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size])]
   have pfc' : Moves t.pfc pfc a.payload.val ((step.feedback.map (·, step.ready)).map (·.1.id.val)) (some hops) := by
     cases answer : step.feedback <;> (rw [answer] at moves; exact moves)
-  refine received (SPRAY := SPRAY) (by simp) (t₀ := s₁) (hops := some hops) (echoes := false) owned ids distinct listed returns begin'
+  refine received (SPRAY := false) (t₀ := s₁) (hops := some hops) (echoes := false) owned ids distinct listed returns begin'
     (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T sent act empty other target here named
     ?_ ?_ ⟨rfl, rfl, rfl, rfl⟩ hears pfc' ?_
   · cases answer : step.feedback with

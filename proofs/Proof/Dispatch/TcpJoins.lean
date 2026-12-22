@@ -159,12 +159,12 @@ theorem issued_rows {parent : event.Event} {node : event.NodeId} {timer : Option
 /-! ## The whole installation -/
 
 /-- **What one successful `install_tcp_attempts` does.** -/
-theorem installs {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+theorem installs {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {plan : scalar.TcpSendPlan} {before out : Children} {t : scalar.HostTables} {h : image.HostState}
     (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (hostAt : t.states.val[node.state_slot.val]? = some h) (owner : node.id = parent.target)
     (inv : Inv x.packets)
-    (run : scalar.host.TransitionState.install_tcp_attempts false x node parent plan before =
+    (run : scalar.host.TransitionState.install_tcp_attempts SPRAY x node parent plan before =
       ok (.Ok (), y, out)) :
     ∃ q ready pending seq rows,
       Sent x y t node.state_slot.val
@@ -173,26 +173,27 @@ theorem installs {x y : Rust} {node : image.NodeDescriptor} {parent : event.Even
       q.contents.Perm (h.queue.contents ++ plan.packets.val.map (·.id)) ∧
       (plan.packets.val.map (·.id.val)).Nodup ∧
       (∀ p ∈ plan.packets.val, entries x p.id.val = none) ∧
+      DrawsAll x y (drawing SPRAY plan.packets.val) ∧
       scalar.tcp.wake fifo q h.in_service h.tx_ready_pending = ok (ready, pending) ∧
       Batch parent h.next_origin_seq before rows seq out ∧
       rows.map Recorded.wire = emits parent h.next_origin_seq.val (issues parent plan.timer ready) ∧
       ∀ row ∈ rows, row.event.target = parent.target ∧ row.marked = false ∧
         (row.event.kind = .TxReady ∨ row.event.kind = .RetransmissionTimeout) := by
   obtain ⟨w, leave, last⟩ := installed run
-  obtain ⟨q, sent, inv', order, distinct, absent, after⟩ := left _ whole table hostAt inv leave
-  obtain ⟨packets, states, kept, set⟩ := sent
+  obtain ⟨q, sent, inv', order, distinct, absent, after, injects⟩ := left _ whole table hostAt inv leave
+  obtain ⟨packets, states, sprayer, kept, set⟩ := sent
   obtain ⟨summary, observed, departures, mechanism, rfl⟩ := kept
   obtain ⟨h', ready, pending, seq, at', wake, send, states', rfl, set'⟩ :=
     issued (x := { x with
-        packets := packets, hosts := retable x.hosts { t with states := states }, summary := summary
+        packets := packets, hosts := retable x.hosts { t with states := states }, spray := sprayer, summary := summary
         observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
       (t := { t with states := states }) whole (tableOf_retable _ _) last
   have hostAt' : states.val[node.state_slot.val]? = some { h with queue := q } := by
     rw [set, List.getElem?_set_self (List.getElem?_eq_some_iff.mp hostAt).1]
   obtain rfl := Option.some.inj (at'.symm.trans hostAt')
   obtain ⟨rows, batch, wires, all⟩ := issued_rows owner send
-  refine ⟨q, ready, pending, seq, rows, ⟨packets, states', ⟨summary, observed, departures, mechanism, by simp only [retable_retable]⟩, ?_⟩,
-    inv', after, order, distinct, absent, wake, batch, wires, all⟩
+  refine ⟨q, ready, pending, seq, rows, ⟨packets, states', sprayer, ⟨summary, observed, departures, mechanism, by simp only [retable_retable]⟩, ?_⟩,
+    inv', after, order, distinct, absent, (injects.after rfl rfl), wake, batch, wires, all⟩
   rw [set', set, List.set_set]
 
 end DispatchProof.TcpSend

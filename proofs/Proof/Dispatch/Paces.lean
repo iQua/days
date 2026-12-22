@@ -11,7 +11,7 @@ import Proof.Dispatch.CompletionArm
 queue pair, for Go-back-N, selective repeat or HPCC. A data packet is the tick of the rate or
 DCQCN source that owns its flow, or the end of a compute interval. A stage message is at the
 end of its lead. `Paces` is the plan of these ticks, and `pacing_arm` is the arm of
-`HostPacingTimer`, in runs without Swift and spraying. In a run with HPCC the token of a
+`HostPacingTimer`, in runs without Swift. In a run with HPCC the token of a
 pair can also be one of HPCC, and no host has selective records. -/
 
 namespace DispatchProof.HostArm
@@ -349,8 +349,7 @@ theorem Ways.here {image : SimulationImage (family (Role Kept))} {course : Cours
     stage messages, in any mix. About the image it takes that the timer of a
     queue pair carries its token (`steady`), who runs the stages (`staffed`), and the ways of the
     stage messages (`ways`). With spraying it also takes the choices of the image (`charted`), and that a
-    Go-back-N sender has no sprayed flow (`recovers`). No run has HPCC and spraying (`separate`), and
-    with spraying no TCP sender is a stage (`lane`).
+    Go-back-N sender has no sprayed flow (`recovers`). No run has HPCC and spraying (`separate`).
     About the states it takes that a pending token is stored (`tokens`),
     that a host has one sender for a flow (`alone`), and that a packet starts at the host with the
     flow's sender (`starts`). -/
@@ -373,7 +372,6 @@ theorem spray_pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SP
       (states x.hosts)[slot]? = some h → h.generators.val[p]? = some g → h.generators.val[q]? = some g' →
       g.flow = g'.flow → p = q)
     (separate : HPCC = true → SPRAY = false) (recovers : SPRAY = true → Recovers net)
-    (lane : SPRAY = false ∨ ∀ s ∈ net.host_states.val, NoTcpStage s)
     (moded : SPRAY = true → net.spray.isSome = true)
     (charted : SPRAY = true → ∀ plan, net.spray = some plan → Charted plan)
     (steady : Tokens image net)
@@ -440,7 +438,6 @@ theorem spray_pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SP
         StageTicks message e.descriptor.flow (rowOf sentBits x n.state_slot.val h).rest (portIn (hostOf sentBits x n.state_slot.val h)) a b mark ∧
         Renewed (rowOf sentBits x n.state_slot.val h).rest (takes (hostOf sentBits x n.state_slot.val h) a none b mark).rest := by
     intro message leads' deferred handled
-    have still_lane : SPRAY = false ∨ NoTcpStage h := lane.imp_right fun plain => still_plain still plain stateAt
     have inside := List.mem_of_getElem? stateAt
     have books : Books image (EventProof.wire a false) := ⟨by simp [EventProof.wire, kindA, EventProof.kind], by
       change Deferred (image.packetIdentity a.payload.val).kind; rw [named]; exact deferred⟩
@@ -455,13 +452,21 @@ theorem spray_pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SP
         finds := fun is => at_slot still.finds stateAt (by rw [index]; exact is)
         sole := fun one two flow => alone there stateAt one two flow } }
     obtain ⟨apart', booked⟩ := apart books
-    obtain ⟨z, op, c, ms, q, last, T⟩ := stage_ticked supplied owner apart' stateAt index still_lane
+    obtain ⟨z, op, c, ms, q, last, T⟩ := stage_ticked supplied owner apart' stateAt index
       (fun one two role => staffed.constant_here still inside one two role) handled
     have numbered := T.numbered owner low
     have entered := T.stored.entered.perm (made_perm ms)
+    -- With spraying each segment of the starts gets its path.
+    have drawn : DrawnAll SPRAY x y (ms.flatMap Begun.burst) :=
+      steers.injected T.row.injects (fun q new => by
+        obtain ⟨⟨home, above, _⟩, _⟩ := T.fresh owner low q (List.mem_append_left _ new)
+        exact unissued home above) (by
+        have := entered.distinct
+        rw [List.map_append, List.nodup_append] at this
+        exact this.1)
     have meets : ∀ q ∈ ms.filterMap Begun.packet, Edges.Fits net (factsOf q) := fun q new =>
       start_fits timers still stateAt (T.begets q new)
-    refine ⟨_, _, _, fun p inside f now => ?_, stage_turn (SPRAY := SPRAY) (sentBits := sentBits) T owner low older apart' booked stored deferred ?_ (still_lane.imp_right T.quiet) ?_,
+    refine ⟨_, _, _, fun p inside f now => ?_, stage_turn (SPRAY := SPRAY) (sentBits := sentBits) T owner low older apart' booked stored deferred ?_ drawn ?_,
       by rw [show portIn (hostOf sentBits x n.state_slot.val h) = _ from port_in]; exact T.does index rfl rfl rfl rfl rfl, T.renewed rfl⟩
     · obtain ⟨q, new, rfl⟩ := List.mem_map.mp (show p ∈ (ms.flatMap Begun.burst ++ ms.filterMap Begun.packet).map (·.id.val) by
         rw [List.map_append]; exact inside)
@@ -607,7 +612,7 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC : Bool} 
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (SwitchArm.Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Queues image (Paces HPCC image fix.timed)) fix.marks .HostPacingTimer :=
-  spray_pacing_arm (SPRAY := false) owned ids oracle distinct listed nodes small routes unmixed tabled tokens alone (fun _ => rfl) nofun (.inl rfl) nofun nofun
+  spray_pacing_arm (SPRAY := false) owned ids oracle distinct listed nodes small routes unmixed tabled tokens alone (fun _ => rfl) nofun nofun nofun
     steady staffed ways starts filled lone timers sized run buf held rest'
 
 /-- What the scheduling results need of this arm. -/
