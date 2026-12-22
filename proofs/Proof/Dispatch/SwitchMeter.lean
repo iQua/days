@@ -268,13 +268,13 @@ theorem gauge_keeps {p p' : image.PfcQueueState} {parent : event.Event} {packet 
   simp only [lift, alloc.vec.Vec.deref_mut, bind_ok, uncurry] at run
   obtain ⟨⟨watch, write⟩, look, run⟩ := bound run
   obtain ⟨t, _, run⟩ := bound run
-  obtain ⟨⟨r, watch'⟩, admit, run⟩ := bound run
+  obtain ⟨⟨r, watch'⟩, granted, run⟩ := bound run
   cases r with
   | Err e => cases same run
   | Ok u' =>
   obtain ⟨c', u'⟩ := u'
   cases same run
-  obtain ⟨keeps, plans, answers⟩ := admission_keeps admit
+  obtain ⟨keeps, plans, answers⟩ := admission_keeps granted
   refine ⟨?_, ?_, answers⟩
   all_goals
     unfold scalar.pfc.egress.monitor at look
@@ -389,7 +389,7 @@ theorem arrival_metered {q q' : Library.Ids} {e : event.Event} {packet : image.P
     simp only [laneIn, prio, bind_ok, cast, ControlFrame.result_ok]
   obtain ⟨⟨watch, write⟩, look, arrive⟩ := bound arrive
   obtain ⟨t, trig, arrive⟩ := bound arrive
-  obtain ⟨⟨r, watch'⟩, admit, arrive⟩ := bound arrive
+  obtain ⟨⟨r, watch'⟩, granted, arrive⟩ := bound arrive
   replace arrive := passed arrive
   rcases arrive with ⟨⟨choice, update⟩, rfl, arrive⟩ | ⟨_, rfl, arrive⟩
   swap
@@ -397,10 +397,10 @@ theorem arrival_metered {q q' : Library.Ids} {e : event.Event} {packet : image.P
   have call := QueueRole.decide_spec pol adm cap count bytes packet seed e 0#u64
   have gauged : gauge p e packet lane incoming (QueueRole.decision pol cap count bytes packet seed e 0#u64) =
       some (choice, update, { p with ingresses := back (write watch') }) := by
-    have admit : scalar.pfc.threshold.arrive (answering e.target) watch t
+    have granted : scalar.pfc.threshold.arrive (answering e.target) watch t
         (QueueRole.decision pol cap count bytes packet seed e 0#u64) = ok (.Ok (choice, update), watch') :=
-      (answered (by exact call) watch t).symm.trans admit
-    simp only [gauge, open', bind_ok, uncurry, look, trig, admit, ControlFrame.result_ok, Option.join_some]
+      (answered (by exact call) watch t).symm.trans granted
+    simp only [gauge, open', bind_ok, uncurry, look, trig, granted, ControlFrame.result_ok, Option.join_some]
   refine ⟨count, lane, size, short, lanes, ?_⟩
   dsimp only at arrive
   obtain ⟨⟨choice1, keep, mark⟩, sorts, arrive⟩ := bound arrive
