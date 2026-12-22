@@ -3313,7 +3313,7 @@ impl<'image> TransitionState<'image> {
         };
         let read = self.packets.indexed_reader();
         let (left, right) = queue.queue.as_slices();
-        // A call per waiter makes the linear scan expensive on long queues.
+        // Inline the lookup: the search makes one for each waiter it reads.
         let position = sp::rank(
             node.id,
             priorities,
