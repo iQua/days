@@ -36,6 +36,22 @@ def arrives (o : scalar.ChildEmission) : Option Nat :=
   | .PacketArrival => some o.payload.val
   | _ => none
 
+/-- The rows bring what the events say, unless a timer is among them. -/
+theorem brought {rows : List Recorded} {ops : List scalar.ChildEmission}
+    (kinds : rows.map (fun r => (r.event.kind, r.event.payload)) = ops.map (fun o => (o.kind, o.payload)))
+    (plain : ∀ o ∈ ops, o.kind ≠ .PacingTimer) (j : Join) : rows.filterMap j.brings = ops.filterMap arrives := by
+  let g : event.EventKind × event.PayloadId → Option Nat := fun r => match r.1 with
+    | .PacketArrival => some r.2.val
+    | .PacingTimer => if r.2.val ∈ j.later then some r.2.val else none
+    | _ => none
+  have through : rows.filterMap j.brings = (rows.map fun r => (r.event.kind, r.event.payload)).filterMap g := by
+    rw [List.filterMap_map]; rfl
+  rw [through, kinds, List.filterMap_map]
+  refine List.filterMap_congr fun o mem => ?_
+  have other := plain o mem
+  simp only [Function.comp, g, arrives]
+  cases k : o.kind <;> first | rfl | exact absurd k other
+
 /-- **What `host_packet_arrival` leaves** for the stored packet `e`: the host `h` at
     `slot` becomes `h'`, and its source makes `b`. -/
 structure Left (x y : Rust) (t : scalar.HostTables) (slot : Nat) (a : Raw)
@@ -61,12 +77,9 @@ structure Left (x y : Rust) (t : scalar.HostTables) (slot : Nat) (a : Raw)
   sends : ∃ rows last, Batch a h.next_origin_seq before rows last out ∧
     rows.map Recorded.wire = emits a h.next_origin_seq.val b.ops ∧
     h'.next_origin_seq.val = h.next_origin_seq.val + b.ops.length ∧
-    (rows.map fun r => (r.event.kind, r.event.payload)) = b.ops.map (fun o => (o.kind, o.payload)) ∧
+    (∀ j : Join, j.later = b.later → rows.filterMap j.brings = b.later) ∧
     ∀ r ∈ rows, r.event.target = a.target ∧ r.marked = false ∧ (r.event.kind = .TxReady ∨
       r.event.kind = .RetransmissionTimeout ∨ r.event.kind = .PacketArrival ∧ r.event.payload.val ∈ b.later)
-  /-- The arrivals among the events are those of the later packets, in order. -/
-  brings : b.ops.filterMap arrives = b.later ∧
-    ∀ o ∈ b.ops, o.kind ≠ .PacingTimer
   inv : Inv y.packets
   distinct : b.ids.Nodup
   absent : ∀ p ∈ b.ids, packets x p = none ∧ p ≠ a.payload.val
@@ -141,6 +154,12 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
       (fun p mem => ?_) ?_
     · unfold seesIn; rw [others p mem fun eq => gone (eq ▸ mem)]
     · unfold seesIn; rw [congrArg UScalar.val named, here]; rfl
+  have carried : ∀ {next : Option (image.PacketDescriptor × U64)} {st : Source},
+      ((arriving a.target next).toList ++ wakes st a).filterMap arrives = (next.map (·.1.id.val)).toList ∧
+      ∀ o ∈ (arriving a.target next).toList ++ wakes st a, o.kind ≠ .PacingTimer := by
+    intro next st
+    unfold wakes
+    cases next <;> cases idle st <;> simp [arriving, arrives]
   have events : ∀ {h : image.HostState} {next : Option (image.PacketDescriptor × U64)} {port : scalar.HostPort},
       Departs (fun p => StoreProof.storeView ps p.val) a e.descriptor true (arriving a.target next) (Arrival.portOf h ps) port before out →
       ∃ rows last, Batch a h.next_origin_seq before rows last out ∧
@@ -148,8 +167,7 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
           wakes (hostOf (fun _ _ _ => false) x node.state_slot.val h) a) ∧
         port.next_origin_seq.val = h.next_origin_seq.val + ((arriving a.target next).toList ++
           wakes (hostOf (fun _ _ _ => false) x node.state_slot.val h) a).length ∧
-        (rows.map fun r => (r.event.kind, r.event.payload)) = ((arriving a.target next).toList ++
-          wakes (hostOf (fun _ _ _ => false) x node.state_slot.val h) a).map (fun o => (o.kind, o.payload)) ∧
+        (∀ j : Join, j.later = (next.map (·.1.id.val)).toList → rows.filterMap j.brings = (next.map (·.1.id.val)).toList) ∧
         ∀ r ∈ rows, r.event.target = a.target ∧ r.marked = false ∧ (r.event.kind = .TxReady ∨
           r.event.kind = .RetransmissionTimeout ∨
           r.event.kind = .PacketArrival ∧ r.event.payload.val ∈ (next.map (·.1.id.val)).toList) := by
@@ -169,7 +187,11 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     refine ⟨rows ++ rows', _, batch_append batch batch', ?_, ?_, ?_, fun r mem => ?_⟩
     · rw [List.map_append, wires, wires', emits_append, count]
     · rw [List.length_append, count', count, Nat.add_assoc]
-    · rw [List.map_append, List.map_append, kinds, kinds']
+    · intro j _
+      have all : (rows ++ rows').map (fun r => (r.event.kind, r.event.payload)) = ((arriving a.target next).toList ++
+          wakes (hostOf (fun _ _ _ => false) x node.state_slot.val h) a).map (fun o => (o.kind, o.payload)) := by
+        rw [List.map_append, List.map_append, kinds, kinds']
+      exact (brought all (carried (st := hostOf (fun _ _ _ => false) x node.state_slot.val h)).2 j).trans carried.1
     · rcases List.mem_append.mp mem with mem | mem
       · obtain ⟨o, is, target, kind, payload, plain⟩ := all r mem
         cases next with
@@ -182,12 +204,6 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
         · obtain rfl := Option.some.inj is
           exact ⟨target, plain, .inl kind⟩
         · cases is
-  have carried : ∀ {next : Option (image.PacketDescriptor × U64)} {st : Source},
-      ((arriving a.target next).toList ++ wakes st a).filterMap arrives = (next.map (·.1.id.val)).toList ∧
-      ∀ o ∈ (arriving a.target next).toList ++ wakes st a, o.kind ≠ .PacingTimer := by
-    intro next st
-    unfold wakes
-    cases next <;> cases idle st <;> simp [arriving, arrives]
   have sameWake : ∀ sb h, wakes (hostOf sb x node.state_slot.val h) a =
       wakes (hostOf (fun _ _ _ => false) x node.state_slot.val h) a := by
     intro sb h; unfold wakes; rw [idle_host, idle_host]
@@ -222,7 +238,6 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
           (fun p mem ne => others _ fun eq => ne (UScalar.eq_of_val_eq eq)) here
         wake := pending, busy := rfl, departed := rfl, pfc := rfl
         sends := ev
-        brings := carried (next := none)
         inv := inv', distinct := List.nodup_nil, absent := by simp [Born.ids], enters := by simp [Born.ids]
         kept := fun p _ => congrFun entries' p
         grows := Nat.le_refl _, numbered := by simp [Born.ids] }⟩
@@ -309,7 +324,6 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
         sends := by
           obtain ⟨rows, last, batch, wires, cursor, more⟩ := ev
           exact ⟨rows, last, batch, wires, by rw [eq]; exact cursor, more⟩
-        brings := carried
         inv := inv2
         distinct := by change (([] : List Nat) ++ (next.map (·.1.id.val)).toList).Nodup; cases next <;> simp
         absent := fun p mem => by
