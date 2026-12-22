@@ -198,19 +198,14 @@ fn direct(links: &[LinkDescriptor], channel: &RemoteChannel) -> bool {
     channel.source == link.source && channel.target == link.target
 }
 
-/// Finds the one lane of each host pair, checked in the order of `pairs`. `slot` returns a pair's
-/// position, and `routed` returns whether a packet can take a link to a node.
-pub(super) fn notify_lanes(
+/// The direct channels of each host pair. `slot` returns a pair's position in `pairs`.
+fn search(
     links: &[LinkDescriptor],
     channels: &[RemoteChannel],
     pairs: &[(NodeId, NodeId)],
     slot: &impl Fn(NodeId, NodeId) -> Option<usize>,
-    routed: &impl Fn(LinkId, NodeId) -> bool,
-) -> Result<Vec<Found>, LaneRefusal> {
+) -> Vec<Found> {
     let mut found = vec![Found { count: 0, index: 0 }; pairs.len()];
-    if pairs.is_empty() {
-        return Ok(found);
-    }
     let mut index = 0;
     while index < channels.len() {
         let channel = &channels[index];
@@ -222,6 +217,15 @@ pub(super) fn notify_lanes(
         }
         index += 1;
     }
+    found
+}
+
+/// Every pair has one direct channel, with the shape of a lane.
+fn accept(
+    channels: &[RemoteChannel],
+    found: &[Found],
+    routed: &impl Fn(LinkId, NodeId) -> bool,
+) -> Result<(), LaneRefusal> {
     let mut pair = 0;
     while pair < found.len() {
         let Found { count, index } = found[pair];
@@ -237,6 +241,23 @@ pub(super) fn notify_lanes(
         }
         pair += 1;
     }
+    Ok(())
+}
+
+/// Finds the one lane of each host pair, checked in the order of `pairs`. `slot` returns a pair's
+/// position, and `routed` returns whether a packet can take a link to a node.
+pub(super) fn notify_lanes(
+    links: &[LinkDescriptor],
+    channels: &[RemoteChannel],
+    pairs: &[(NodeId, NodeId)],
+    slot: &impl Fn(NodeId, NodeId) -> Option<usize>,
+    routed: &impl Fn(LinkId, NodeId) -> bool,
+) -> Result<Vec<Found>, LaneRefusal> {
+    if pairs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let found = search(links, channels, pairs, slot);
+    accept(channels, &found, routed)?;
     Ok(found)
 }
 

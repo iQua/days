@@ -1,2 +1,7 @@
 validate::structure::link_ids
 validate::structure::links
+validate::structure::flow_ids
+validate::channel::check
+validate::channel::notify_lanes
+validate::channel::ends
+validate::channel::off_fabric
