@@ -1182,10 +1182,18 @@ handler bodies remains open.
 
    `turn_arm` ([Turn.lean](Turn.lean)) is the part that all ticks share: it takes the
    effect of a tick on one host (`Turn`) to `Arm`. *Limit:* no stage has a TCP
-   sender, as for an arriving stage message. Besides `Routes`,
-   `InRun`, `Listed` and the premises that the arrival has (`tabled`,
-   `filled`, `sized`, `nodes`, `small`), the arm takes:
+   sender, as for an arriving stage message. Each new packet meets
+   `Edges.Fits`, the size condition of the validator's channel check: the
+   packet of a queue pair (`pair_new`, [TickFits.lean](TickFits.lean)), that of a source
+   (`SourceSteps.new`), and those of the stages that start (`start_fits`,
+   [StageFits.lean](StageFits.lean)). Its sender has more to send, so it was not done when the
+   run began. Besides `Routes`, `InRun`, `Listed` and the premises that the
+   arrival has (`tabled`, `filled`, `nodes`, `small`), the arm takes:
 
+   - `sized`: `fits` holds where `Edges.Fits` does.
+   - `single` (`Edges.Single`): no two senders of the image have the same flow.
+   - `timers` (`EmptyTimers`): the sender of a compute stage of the image has
+     packets of 0 bytes. `validate_compute_stage` checks it.
    - `tokens`: if a pending pacing timer carries the token of a queue pair,
      the token is stored. For data and stage messages the run gives this
      (`InRun.begins` and `InRun.carries`).

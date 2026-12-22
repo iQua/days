@@ -18,6 +18,7 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm
 open SourceTick hiding Children Kept
 open TcpTimeout (sends)
+open Sizes (Holds)
 
 variable {sentBits : SentBits}
 
@@ -65,6 +66,69 @@ theorem SourceSteps.stepped {net : image.SimulationImage} {a : Raw} {d : image.P
   | Rate =>
     obtain ⟨count, t, size, run, rfl⟩ := steps
     exact ⟨count, size, rate_step _ run _ rfl⟩
+
+theorem rate_whole {node : event.NodeId} {count stop next sourced : U64} {a : event.Event} {d : image.PacketDescriptor}
+    {g : image.FlowGeneratorState} {r : image.RateGenerator} (kind : g.kind = .Rate r) :
+    Holds (scalar.source.rate node count stop a d g next sourced) fun res => ∀ o, res.1 = .Ok (some o) →
+      d.size_bytes.val = min r.packet_size_bytes.val (r.total_bytes.val - g.bytes_emitted.val) := by
+  unfold scalar.source.rate
+  rw [kind]
+  unwind
+  all_goals intro o eq
+  all_goals first
+    | (simp at eq; done)
+    | exact whole_next ‹scalar.source.next_packet _ _ _ _ = _› ‹_›
+
+theorem dcqcn_whole {node : event.NodeId} {count stop next sourced : U64} {full : Bool} {a : event.Event}
+    {d : image.PacketDescriptor} {g : image.FlowGeneratorState} {record : Option dcqcn.DcqcnTransitionRecord}
+    {s : image.DcqcnGenerator} (kind : g.kind = .Dcqcn s) :
+    Holds (scalar.dcqcn.tick node count stop full a d g next sourced record) fun res => ∀ o, res.1 = .Ok (some o) →
+      d.size_bytes.val = min s.rate.packet_size_bytes.val (s.rate.total_bytes.val - g.bytes_emitted.val) := by
+  unfold scalar.dcqcn.tick
+  rw [kind]
+  unwind
+  all_goals intro o eq
+  all_goals first
+    | (simp at eq; done)
+    | exact whole_next ‹scalar.source.next_packet _ _ _ _ = _› ‹_›
+
+/-- **The new packet of a source's tick** is of a sender that is not done, and has the size of its place. -/
+theorem SourceSteps.new {net : image.SimulationImage} {a : Raw} {d f : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
+    {next sourced seq total : U64} {o : Option Decision} {source : scalar.TickSource} {sel}
+    (steps : SourceSteps net a d g next sourced o g' seq total source) (counted : Counted sel g)
+    (fresh : (settled o).2.2.1 = some f) : ¬Idle g ∧ Edges.Made (fixedOf g).2 f := by
+  obtain ⟨_, _, stepped⟩ := steps.stepped
+  cases stepped with
+  | stale => cases fresh
+  | step _ _ live =>
+  refine ⟨live, ?_⟩
+  cases source with
+  | Compute => exact steps.elim
+  | Rate =>
+    obtain ⟨count, t, _, run, is⟩ := steps
+    cases t with
+    | none => cases is
+    | some t =>
+    cases is
+    refine Edges.rate_new run fresh fun r kind => ⟨?_, rate_whole kind _ run _ rfl⟩
+    unfold Counted at counted
+    rw [kind] at counted
+    exact counted
+  | Dcqcn =>
+    obtain ⟨count, t, _, run, is⟩ := steps
+    cases t with
+    | none => cases is
+    | some t =>
+    cases is
+    refine Edges.dcqcn_new run fresh fun s kind => ⟨?_, dcqcn_whole kind _ run _ rfl⟩
+    unfold Counted at counted
+    rw [kind] at counted
+    exact counted
+
+/-- **Each new packet is of a sender of the host `h` that is not done**, and has the size of its place. -/
+def New (y : Rust) (h : image.HostState) (b : Born) : Prop :=
+  ∀ p ∈ b.ids, ∀ e, packets y p = some e → ∃ (i : Nat) (g : image.FlowGeneratorState), h.generators.val[i]? = some g ∧ ¬Idle g ∧
+    e.descriptor.flow = g.flow ∧ Edges.Made (fixedOf g).2 e.descriptor
 
 /-- **What the tick of a source does to its host.** `d` is the packet of the timer, and
     `free` says that the transmitter is idle. -/
@@ -258,9 +322,11 @@ theorem source_turn {source : scalar.TickSource} {x y : Rust} {node : image.Node
     (data : e.descriptor.kind = .Data)
     (owned : (rowOf sentBits x node.state_slot.val h).rest.owned e.descriptor.flow (some (source, position)))
     (finds : ∀ {g}, h.generators.val[position.val]? = some g → g.flow = e.descriptor.flow)
+    (counted : ∀ g ∈ h.generators.val, Counted h.roce_selective g)
     (left : Handled x y t node a e.descriptor source position (fun p => StoreProof.storeView x.packets p.val) before out) :
     ∃ h' own b, Turn false x y node.state_slot.val a h h' own b before out ∧
-      SourceTicks e.descriptor (rowOf sentBits x node.state_slot.val h).rest (idle (hostOf sentBits x node.state_slot.val h)) a own b := by
+      SourceTicks e.descriptor (rowOf sentBits x node.state_slot.val h).rest (idle (hostOf sentBits x node.state_slot.val h)) a own b ∧
+      New y h b := by
   obtain ⟨z, o, ⟨h0, hN, g, g', _, seq, total, port, state0, generatorAt, _, steps, went, ⟨⟨gens, eqN⟩, put⟩, states', rfl, set'⟩,
     ⟨ps, summary, observed, departures, mechanism, rfl⟩, inv, mid, token, enters⟩ := left
   obtain rfl := Option.some.inj (state0.symm.trans stateAt)
@@ -332,12 +398,17 @@ theorem source_turn {source : scalar.TickSource} {x y : Rust} {node : image.Node
     cases emitted with
     | true => exact ⟨rfl, (Option.some.inj is).symm⟩
     | false => cases is
-  refine ⟨hN, own, ⟨erase hN, (rowOf sentBits x node.state_slot.val h0).rest.segments, [], fresh.toList.map (·.id.val), ops⟩, ?_, ?_⟩
+  refine ⟨hN, own, ⟨erase hN, (rowOf sentBits x node.state_slot.val h0).rest.segments, [], fresh.toList.map (·.id.val), ops⟩, ?_, ?_, ?_⟩
   rotate_left
   · refine ⟨source, position, g, o, g', seq, total, owned, generatorAt, steps, by rw [eqT], ?_⟩
     rw [eqT]
     simp only [ops, wake, eqN, gensEq]
     rfl
+  · intro p inside e' now
+    obtain ⟨f, is, rfl⟩ : ∃ f, fresh = some f ∧ f.id.val = p := by simpa [Born.ids] using inside
+    obtain rfl := Option.some.inj ((issued f is).2.2.1.symm.trans now)
+    obtain ⟨busy, made⟩ := steps.new (counted g (List.mem_of_getElem? generatorAt)) (by rw [eqT]; exact is)
+    exact ⟨position.val, g, generatorAt, busy, (new f is).2.2.2.1.trans (finds generatorAt).symm, made⟩
   have looks : ∀ p : event.PayloadId, ((StoreProof.storeView x.packets p.val).map TcpTimeout.shows) = seesIn (packets x) p.val := by
     intro p
     unfold seesIn
