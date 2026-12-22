@@ -433,3 +433,27 @@ mutate spray-pair executor/src/scalar/host/pair.rs SprayTick.pair_stored \
 mutate spray-selective executor/src/scalar/host.rs Paces.paced \
   'self.host_pair_timer::<{ pair::SELECTIVE }, false, SPRAY>(node, parent, packet, children)' \
   'self.host_pair_timer::<{ pair::SELECTIVE }, false, false>(node, parent, packet, children)' ''
+# The records of a completion have the CE bit of the packet.
+mutate host-departure-mark executor/src/scalar/host.rs HostComplete.effect \
+  '        record::departure(self, node, packet, parent.key)' \
+  '        record::departure(self, node, PacketDescriptor { ecn_marked: false, ..packet }, parent.key)' ''
+mutate switch-departure-mark executor/src/scalar/switch.rs Completion.arm_split \
+  '        record::departure(self, node.id, packet, parent.key)?;' \
+  '        record::departure(self, node.id, PacketDescriptor { ecn_marked: false, ..packet }, parent.key)?;' ''
+# The time stamp of Swift adds the CE bit of the packet table to the record.
+mutate swift-stamp-mark executor/src/scalar/host.rs SwiftStamp.stamp_left \
+  '                observed.ecn_marked |= ecn;' \
+  '                observed.ecn_marked = ecn;' ''
+# The start of a service records nothing.
+mutate host-ready-record executor/src/scalar/host.rs HostReady.took \
+  '        // Service has the same completion-before-delivery order at both roles.
+        let target' \
+  '        // Service has the same completion-before-delivery order at both roles.
+        record::departure(self, node.id, packet, parent.key)?;
+        let target' ''
+mutate switch-ready-record executor/src/scalar/switch.rs SwitchTook.took \
+  '        self.observe_service(node, parent, queue_slot, &packet, pfc_transition, row)?;
+        let suffix' \
+  '        self.observe_service(node, parent, queue_slot, &packet, pfc_transition, row)?;
+        record::departure(self, node.id, packet, parent.key)?;
+        let suffix' ''
