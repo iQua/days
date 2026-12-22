@@ -581,7 +581,7 @@ impl<'image> Runner<'_, 'image> {
                     }
                     received += 1;
                 }
-                OwnerMessage::Batch(_) => {
+                OwnerMessage::SprayChoices(_) | OwnerMessage::Batch(_) => {
                     return Err(self.fail(ExecutionError::WorkerChannelDisconnected));
                 }
             }
@@ -723,7 +723,6 @@ impl<'image> Runner<'_, 'image> {
                     round,
                     source: self.workers,
                     envelopes,
-                    spray_choices: None,
                 }))
                 .map_err(|_| self.fail(ExecutionError::WorkerChannelDisconnected))?;
             expected[worker] += 1;

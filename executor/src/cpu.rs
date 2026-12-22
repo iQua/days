@@ -1394,6 +1394,11 @@ enum OwnerMessage {
         owner: usize,
         buffer: Vec<RemoteEnvelope>,
     },
+    /// Sprayed images only: the choices of the packets in the sender's next batch. A channel
+    /// keeps one sender's order, so the owner has them before it merges that batch. A separate
+    /// message keeps the batch as small as on static images.
+    #[allow(clippy::box_collection)]
+    SprayChoices(Box<Vec<(NodeId, crate::SprayPacketChoice)>>),
 }
 
 struct StaticOwnerBatch {
@@ -1401,9 +1406,6 @@ struct StaticOwnerBatch {
     /// The sending worker, to which the owner hands the emptied buffer back.
     source: usize,
     envelopes: Vec<RemoteEnvelope>,
-    /// Sprayed packet choices for remote children in this batch (`None` on static images).
-    #[allow(clippy::box_collection)]
-    spray_choices: Option<Box<Vec<(NodeId, crate::SprayPacketChoice)>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -2489,14 +2491,13 @@ fn owned_worker_loop<'image>(
                         }
                     };
                     let envelopes = std::mem::replace(&mut shard.outboxes[owner], next);
-                    let spray_choices = if shard.has_spray
-                        && !shard.spray_outboxes.is_empty()
-                        && !shard.spray_outboxes[owner].is_empty()
-                    {
-                        Some(Box::new(std::mem::take(&mut shard.spray_outboxes[owner])))
-                    } else {
-                        None
-                    };
+                    if shard.has_spray && !shard.spray_outboxes[owner].is_empty() {
+                        let choices = std::mem::take(&mut shard.spray_outboxes[owner]);
+                        // A closed channel also fails the send of the batch below.
+                        let _ = route
+                            .remote
+                            .send(OwnerMessage::SprayChoices(Box::new(choices)));
+                    }
                     outbound_owners.insert(owner);
                     next_minimum_ns = envelopes
                         .iter()
@@ -2509,7 +2510,6 @@ fn owned_worker_loop<'image>(
                             round,
                             source: shard.worker,
                             envelopes,
-                            spray_choices,
                         }))
                         .is_err()
                     {
@@ -2741,6 +2741,9 @@ impl OwnerInbox<'_> {
                 shard.keep_returned(owner, buffer);
                 Ok(())
             }
+            OwnerMessage::SprayChoices(choices) => {
+                shard.merge_spray_choices(&choices, |slot| self.placement.locate(slot))
+            }
             OwnerMessage::Batch(batch) if batch.round == self.completed_round => {
                 merge_static_owner_batch(
                     shard,
@@ -2786,16 +2789,12 @@ fn merge_static_owner_batch(
     let StaticOwnerBatch {
         source,
         mut envelopes,
-        spray_choices,
         ..
     } = batch;
     // The merge leaves the batch empty; its buffer is sized by the batch it carried.
     let carried = envelopes.len();
     let (frontier_updates, heap_pops, physical_lp_probes) =
         shard.merge_static_remote(&mut envelopes, remote_floor_ns, placement)?;
-    if let Some(spray_choices) = spray_choices {
-        shard.merge_spray_choices(&spray_choices, |global_slot| placement.locate(global_slot))?;
-    }
     shard.give_back(source, envelopes, carried, routes);
     debug_assert_eq!(heap_pops, 0, "a merge pops no frontier entry");
     metrics.frontier_updates = metrics.frontier_updates.saturating_add(frontier_updates);
@@ -5571,7 +5570,6 @@ fn a_returned_batch_buffer_keeps_its_capacity_unless_far_larger_than_its_batch()
             round: 0,
             source: 0,
             envelopes,
-            spray_choices: None,
         };
         let mut metrics = InboundMergeMetrics::default();
         merge_static_owner_batch(&mut shard, batch, 0, &placement, true, &mut metrics, &[])
@@ -6218,4 +6216,11 @@ impl WorkerShard<'_> {
                 .map(|lp| (lp.node, &lp.transitions)),
         );
     }
+}
+/// Sprayed choices travel in their own boxed message, so they widen no static batch.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn spray_choices_do_not_widen_the_owner_message() {
+    assert_eq!(size_of::<StaticOwnerBatch>(), 40);
+    assert_eq!(size_of::<OwnerMessage>(), 40);
 }
