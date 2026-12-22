@@ -491,33 +491,47 @@ pub enum SwitchLinkControl {
 }
 
 impl SwitchLinkControl {
-    /// PFC state as a run's handlers read it. A run without HPCC has no INT variant, so with
-    /// `HPCC` false the test for one compiles away.
+    /// A queue's PFC state as a run's handlers read it. A run without HPCC has no INT variant, so
+    /// with `HPCC` false the test for one compiles away.
     #[inline(always)]
-    pub(crate) fn pfc_in<const HPCC: bool>(&self) -> Option<&PfcQueueState> {
-        match self {
-            Self::Pfc(pfc) => Some(pfc),
-            Self::PfcInt(both) if HPCC => Some(&both.pfc),
+    pub(crate) fn pfc_in<const HPCC: bool>(control: &Option<Self>) -> Option<&PfcQueueState> {
+        match control {
+            Some(Self::Pfc(pfc)) => Some(pfc),
+            Some(Self::PfcInt(both)) if HPCC => Some(&both.pfc),
             _ => None,
         }
     }
 
     /// Mutable [`Self::pfc_in`].
     #[inline(always)]
-    pub(crate) fn pfc_in_mut<const HPCC: bool>(&mut self) -> Option<&mut PfcQueueState> {
-        match self {
-            Self::Pfc(pfc) => Some(pfc),
-            Self::PfcInt(both) if HPCC => Some(&mut both.pfc),
+    pub(crate) fn pfc_in_mut<const HPCC: bool>(
+        control: &mut Option<Self>,
+    ) -> Option<&mut PfcQueueState> {
+        match control {
+            Some(Self::Pfc(pfc)) => Some(pfc),
+            Some(Self::PfcInt(both)) if HPCC => Some(&mut both.pfc),
             _ => None,
         }
     }
 
-    /// Credit state as a run's handlers read it; see [`Self::pfc_in`].
+    /// A queue's credit state as a run's handlers read it; see [`Self::pfc_in`].
     #[inline(always)]
-    pub(crate) fn credit_in<const HPCC: bool>(&self) -> Option<&CreditQueueState> {
-        match self {
-            Self::Credit(credit) => Some(credit),
-            Self::CreditInt(both) if HPCC => Some(&both.credit),
+    pub(crate) fn credit_in<const HPCC: bool>(control: &Option<Self>) -> Option<&CreditQueueState> {
+        match control {
+            Some(Self::Credit(credit)) => Some(credit),
+            Some(Self::CreditInt(both)) if HPCC => Some(&both.credit),
+            _ => None,
+        }
+    }
+
+    /// Mutable [`Self::credit_in`].
+    #[inline(always)]
+    pub(crate) fn credit_in_mut<const HPCC: bool>(
+        control: &mut Option<Self>,
+    ) -> Option<&mut CreditQueueState> {
+        match control {
+            Some(Self::Credit(credit)) => Some(credit),
+            Some(Self::CreditInt(both)) if HPCC => Some(&mut both.credit),
             _ => None,
         }
     }

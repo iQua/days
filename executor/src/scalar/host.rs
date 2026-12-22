@@ -618,10 +618,10 @@ impl TransitionState<'_> {
     ) -> Result<(), ExecutionError> {
         let image = self.image;
         let (state, _) = self.host_parts_mut(node)?;
-        let control = state
-            .pfc
-            .as_deref_mut()
-            .and_then(crate::HostPfcState::link_control_parts_mut::<HPCC>);
+        let control = match state.pfc.as_deref_mut() {
+            Some(link) => link.link_control_parts_mut::<HPCC>(),
+            None => None,
+        };
         let Some((egress_link, payload)) = pfc::host::ready(
             node.id,
             state.egress_link,
@@ -684,10 +684,10 @@ impl TransitionState<'_> {
     ) -> Result<(), ExecutionError> {
         let image = self.image;
         let (state, _) = self.host_parts_mut(node)?;
-        let control = state
-            .pfc
-            .as_deref()
-            .and_then(crate::HostPfcState::link_control_parts::<HPCC>);
+        let control = match state.pfc.as_deref() {
+            Some(link) => link.link_control_parts::<HPCC>(),
+            None => None,
+        };
         let completion = pfc::host::complete(
             event,
             state.queue,
@@ -733,7 +733,10 @@ impl TransitionState<'_> {
         let (state, _) = self.host_parts_mut(node)?;
         let pause = pfc::reception::controlled(
             node.id,
-            state.pfc.as_deref_mut().filter(|port| port.is_pfc()),
+            match state.pfc.as_deref_mut() {
+                Some(port) if port.is_pfc() => Some(port),
+                _ => None,
+            },
         )?;
         let step = pfc::reception::host(
             event,
@@ -898,11 +901,11 @@ impl TransitionState<'_> {
         let image = self.image;
         let credit = {
             let (state, _) = self.host_parts_mut(node)?;
-            let credit = state
-                .pfc
-                .as_deref_mut()
-                .and_then(crate::HostPfcState::credit_state_mut)
-                .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
+            let credit = match state.pfc.as_deref_mut() {
+                Some(link) => link.credit_state_mut(),
+                None => None,
+            }
+            .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
             credit::refund(node.id, state.egress_link, credit, header)?;
             *credit
         };
@@ -969,11 +972,11 @@ impl TransitionState<'_> {
         }
         let credit = {
             let (state, _) = self.host_parts_mut(node)?;
-            let credit = state
-                .pfc
-                .as_deref_mut()
-                .and_then(crate::HostPfcState::credit_state_mut)
-                .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
+            let credit = match state.pfc.as_deref_mut() {
+                Some(link) => link.credit_state_mut(),
+                None => None,
+            }
+            .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
             credit::refund(node.id, state.egress_link, credit, header)?;
             *credit
         };
@@ -2835,15 +2838,15 @@ impl TransitionState<'_> {
             let frozen = crate::roce_selective::is_complete(&roce, sel) || sel.exhausted;
             let dcqcn_transition =
                 pfc::host::phase_one(parent, packet.flow, full, frozen, &mut roce.controller);
-            let link = state
-                .pfc
-                .as_deref_mut()
-                .and_then(crate::HostPfcState::link_tick_parts_mut::<false>)
-                .map(|(controllers, parked, credit)| pfc::host::Link {
-                    controllers,
-                    parked,
-                    credit,
-                });
+            let parts = match state.pfc.as_deref_mut() {
+                Some(link) => link.link_tick_parts_mut::<false>(),
+                None => None,
+            };
+            let link = parts.map(|(controllers, parked, credit)| pfc::host::Link {
+                controllers,
+                parked,
+                credit,
+            });
             if let Some(record) = selective::gate_tick(
                 parent,
                 packet.flow,

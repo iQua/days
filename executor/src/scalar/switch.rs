@@ -42,25 +42,24 @@ impl TransitionState<'_> {
                 })?;
             let sp_position = self.switch_sp_insertion_position(node, queue, packet.flow)?;
             let queue_bytes = self.switch_queue_bytes[state_slot][queue_slot];
-            let queue_has_pfc = match &queue.pfc {
-                None => false,
-                Some(control) if control.credit_in::<HPCC>().is_some() => {
-                    let marked = self.switch_credit_remote_arrival::<HPCC, SPRAY>(
-                        node,
-                        event,
-                        queue_slot,
-                        sp_position,
-                        rate_bps,
-                        children,
-                    )?;
-                    #[cfg(feature = "viz")]
-                    if marked {
-                        tap.mark();
-                    }
-                    let _ = marked;
-                    return Ok(());
+            let queue_has_pfc = if crate::SwitchLinkControl::credit_in::<HPCC>(&queue.pfc).is_some()
+            {
+                let marked = self.switch_credit_remote_arrival::<HPCC, SPRAY>(
+                    node,
+                    event,
+                    queue_slot,
+                    sp_position,
+                    rate_bps,
+                    children,
+                )?;
+                #[cfg(feature = "viz")]
+                if marked {
+                    tap.mark();
                 }
-                Some(control) => control.pfc_in::<HPCC>().is_some(),
+                let _ = marked;
+                return Ok(());
+            } else {
+                crate::SwitchLinkControl::pfc_in::<HPCC>(&queue.pfc).is_some()
             };
             (
                 u64::try_from(queue_slot).unwrap_or(u64::MAX),
@@ -98,13 +97,14 @@ impl TransitionState<'_> {
                 ),
                 SchedulerKind::WeightedFairQueue(_) => queue::Place::Ranked,
             };
-            let (sets, ingresses) = match queue.pfc.as_mut().and_then(|c| c.pfc_in_mut::<HPCC>()) {
-                Some(pfc) => (
-                    Some(&pfc.paused_by_controller),
-                    pfc.ingresses.as_mut_slice(),
-                ),
-                None => (None, &mut [][..]),
-            };
+            let (sets, ingresses) =
+                match crate::SwitchLinkControl::pfc_in_mut::<HPCC>(&mut queue.pfc) {
+                    Some(pfc) => (
+                        Some(&pfc.paused_by_controller),
+                        pfc.ingresses.as_mut_slice(),
+                    ),
+                    None => (None, &mut [][..]),
+                };
             let order = if queue_has_pfc {
                 PfcClassOrders::entry_mut(&mut self.switch_pfc_orders, state_slot, queue_slot)
             } else {
@@ -251,7 +251,8 @@ impl TransitionState<'_> {
                 crate::DropMarkPolicy::EcnRamp(policy) => Some((*policy, action)),
                 crate::DropMarkPolicy::TailDrop => None,
             };
-            let Some(control) = queue.pfc.as_mut().and_then(|c| c.as_credit_mut()) else {
+            let Some(control) = crate::SwitchLinkControl::credit_in_mut::<HPCC>(&mut queue.pfc)
+            else {
                 return Err(ExecutionError::InvalidSchedulerState(node.id));
             };
             let admission = credit::arrive(
@@ -537,8 +538,7 @@ impl TransitionState<'_> {
                 Some(packet) if payload == event.payload => Ok(packet.descriptor),
                 _ => self.packet(payload),
             };
-            let control = queue.pfc.as_ref();
-            let pfc_state = control.and_then(|c| c.pfc_in::<HPCC>());
+            let pfc_state = crate::SwitchLinkControl::pfc_in::<HPCC>(&queue.pfc);
             let plan = if queue_serves_head::<HPCC>(queue) {
                 SwitchServicePlan::Head(queue.queue.front().copied().map(selected).transpose()?)
             } else if let Some(pfc) = pfc_state.filter(|_| scheduler_serves_head(&queue.scheduler))
@@ -566,7 +566,7 @@ impl TransitionState<'_> {
                     selection.map(|selection| selection.position),
                 ));
                 SwitchServicePlan::PfcFirst(selection)
-            } else if control.is_some_and(|c| c.credit_in::<HPCC>().is_some()) {
+            } else if crate::SwitchLinkControl::credit_in::<HPCC>(&queue.pfc).is_some() {
                 return self.switch_credit_tx_ready::<HPCC, SPRAY>(
                     node,
                     event,
@@ -619,7 +619,7 @@ impl TransitionState<'_> {
                 #[inline(always)]
                 move |bytes| {
                     let (control, orders) = monitor;
-                    let ingresses = match control.as_mut().and_then(|c| c.pfc_in_mut::<HPCC>()) {
+                    let ingresses = match crate::SwitchLinkControl::pfc_in_mut::<HPCC>(control) {
                         Some(pfc) => pfc.ingresses.as_mut_slice(),
                         None => &mut [][..],
                     };
@@ -986,7 +986,8 @@ impl TransitionState<'_> {
         let (position, selected_packet) = candidate;
         let (payload, return_plan, scheduler_transition) = {
             let queue = &mut self.switch_states[state_slot].queues[queue_slot];
-            let Some(control) = queue.pfc.as_mut().and_then(|c| c.as_credit_mut()) else {
+            let Some(control) = crate::SwitchLinkControl::credit_in_mut::<HPCC>(&mut queue.pfc)
+            else {
                 return Err(ExecutionError::InvalidSchedulerState(node.id));
             };
             let Some((payload, return_plan)) = credit::start(
