@@ -1428,7 +1428,8 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
    - *A timer always has a sender that waits for it.* A data packet of a flow without
      a sender at this host is an error (`UnknownGenerator`), and so is a timer that is not
      the next tick of its source (`UnexpectedGeneratorEmission`). The validator refuses an image
-     with such a timer, and a run makes none: the source alone writes its next tick.
+     with such a timer. That no run reaches the error is read from the Rust and not
+     proved: only the tick of a source writes its next tick.
    - *A data packet of a compute stage* is the end of the compute interval.
      The packet ends, the stages of the host that wait for this flow count it,
      and each stage that is then ready starts (`compute_ended`,
