@@ -221,6 +221,9 @@ handler bodies remains open.
   has both HPCC and selective RoCE; admission refuses it). The Swift theorem
   also assumes how the run loop routes its tokens (`swiftly`, `others`).
   **Open:** the TCP timeout. No run with a pending TCP timer is covered.
+  [TcpTimeout.lean](TcpTimeout.lean) proves its first half on the shipped code:
+  a stale timeout changes nothing, and a due one plans one packet and arms the
+  timer again. The packet joining the queue is not proved.
 
 ## Hypotheses and remaining boundaries
 
