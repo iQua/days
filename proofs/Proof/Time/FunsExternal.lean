@@ -1,0 +1,330 @@
+module
+public import Aeneas
+public import Proof.Time.Types
+@[expose] public section
+
+/-! # Lean models of the library functions the Scalar arms call
+
+Reviewed, part of the trusted base. See `TypesExternal.lean` for the types
+and `proofs/THREAT_MODEL.md` for the list. `tests/library_models.rs` runs
+each container model against the real type on random operation sequences.
+
+Functions take their comparison from the Rust `Ord` instance they are
+given, as the library does. -/
+
+namespace RustTime
+
+open Aeneas Aeneas.Std Result
+
+/-! ## Core -/
+
+def core.cmp.Ordering.Insts.CoreCmpPartialEqOrdering.eq (a b : Ordering) : Result Bool :=
+  ok (decide (a = b))
+
+def core.cmp.Ordering.reverse (o : Ordering) : Result Ordering := ok o.swap
+
+section Core
+
+universe u v
+variable {U : Type u} {T : Type v}
+
+def core.option.Option.Insts.CoreCmpPartialEqOption.eq (inst : core.cmp.PartialEq T T)
+    (a b : Option T) : Result Bool :=
+  match a, b with
+  | some x, some y => inst.eq x y
+  | none, none => ok true
+  | _, _ => ok false
+
+/-- Debug output is not modelled, as in Aeneas's own `Debug` for `bool` and `()`. No extracted
+function uses this instance or the next. -/
+def core.option.Option.Insts.CoreFmtDebug.fmt (_ : core.fmt.Debug T) (_ : Option T)
+    (f : core.fmt.Formatter) :
+    Result (core.result.Result Unit core.fmt.Error × core.fmt.Formatter) :=
+  ok (.Ok (), f)
+
+def Pair.Insts.CoreFmtDebug.fmt (_ : core.fmt.Debug U) (_ : core.fmt.Debug T) (_ : U × T)
+    (f : core.fmt.Formatter) :
+    Result (core.result.Result Unit core.fmt.Error × core.fmt.Formatter) :=
+  ok (.Ok (), f)
+
+/-- Tuples compare lexicographically. -/
+def Pair.Insts.CoreCmpPartialOrdPair.partial_cmp (left : core.cmp.PartialOrd U U)
+    (right : core.cmp.PartialOrd T T) (a b : U × T) : Result (Option Ordering) := do
+  let first ← left.partial_cmp a.1 b.1
+  match first with
+  | some Ordering.eq => right.partial_cmp a.2 b.2
+  | other => ok other
+
+def Pair.Insts.CoreCmpPartialOrdPair.lt (left : core.cmp.PartialOrd U U)
+    (right : core.cmp.PartialOrd T T) (a b : U × T) : Result Bool := do
+  let o ← Pair.Insts.CoreCmpPartialOrdPair.partial_cmp left right a b
+  ok (o == some Ordering.lt)
+
+def Pair.Insts.CoreCmpPartialOrdPair.le (left : core.cmp.PartialOrd U U)
+    (right : core.cmp.PartialOrd T T) (a b : U × T) : Result Bool := do
+  let o ← Pair.Insts.CoreCmpPartialOrdPair.partial_cmp left right a b
+  ok (o == some Ordering.lt || o == some Ordering.eq)
+
+def Pair.Insts.CoreCmpOrd.cmp (left : core.cmp.Ord U) (right : core.cmp.Ord T)
+    (a b : U × T) : Result Ordering := do
+  let first ← left.cmp a.1 b.1
+  match first with
+  | Ordering.eq => right.cmp a.2 b.2
+  | other => ok other
+
+def Pair.Insts.CoreCmpPartialEqPair.eq (left : core.cmp.PartialEq U U)
+    (right : core.cmp.PartialEq T T) (a b : U × T) : Result Bool := do
+  let first ← left.eq a.1 b.1
+  if first then right.eq a.2 b.2 else ok false
+
+def Pair.Insts.CoreCmpPartialEqPair.ne (left : core.cmp.PartialEq U U)
+    (right : core.cmp.PartialEq T T) (a b : U × T) : Result Bool := do
+  let same ← Pair.Insts.CoreCmpPartialEqPair.eq left right a b
+  ok (!same)
+
+end Core
+
+variable {T : Type}
+
+/-! ## `VecDeque` -/
+
+namespace alloc.collections.vec_deque.VecDeque
+
+variable {A : Type}
+
+/-- How an operation moves the wrap point. Nothing is known about it. -/
+opaque moved (operation ring length : Nat) : Nat := 0
+
+def push_back (q : VecDeque T A) (x : T) : Result (VecDeque T A) :=
+  ok ⟨q.contents ++ [x], moved 0 q.ring q.contents.length⟩
+
+def pop_front (q : VecDeque T A) : Result (Option T × VecDeque T A) :=
+  ok (q.contents.head?, ⟨q.contents.tail, moved 1 q.ring q.contents.length⟩)
+
+def front (q : VecDeque T A) : Result (Option T) := ok q.contents.head?
+
+/-- `remove` past the end returns `None` and leaves the queue unchanged. -/
+def remove (q : VecDeque T A) (i : Usize) : Result (Option T × VecDeque T A) :=
+  match q.contents[i.val]? with
+  | none => ok (none, q)
+  | some x => ok (some x, ⟨q.contents.eraseIdx i.val, moved (2 + i.val) q.ring q.contents.length⟩)
+
+/-- The contents, cut at the wrap point. A slice cannot exceed the address
+    space, so a longer queue, which cannot exist, has no slices. -/
+def as_slices (q : VecDeque T A) : Result (Slice T × Slice T) :=
+  if fits : q.contents.length ≤ Usize.max then
+    ok (Slice.from (q.contents.take q.ring) ((List.length_take_le' _ _).trans fits),
+        Slice.from (q.contents.drop q.ring) ((List.length_drop.trans_le (Nat.sub_le _ _)).trans fits))
+  else fail .panic
+
+end alloc.collections.vec_deque.VecDeque
+
+/-! ## Ordered entries -/
+
+/-- The value stored under `k`, by the instance's comparison. -/
+def Entries.find {K V Q : Type} (key : K → Result Q) (cmp : Q → Q → Result Ordering) (k : Q) :
+    List (K × V) → Result (Option V)
+  | [] => ok none
+  | (t, v) :: rest => do
+    let stored ← key t
+    let order ← cmp k stored
+    match order with
+    | Ordering.eq => ok (some v)
+    | _ => Entries.find key cmp k rest
+
+/-- The entries before and after `k`'s, with its key and value. -/
+def Entries.split {K V Q : Type} (key : K → Result Q) (cmp : Q → Q → Result Ordering) (k : Q) :
+    List (K × V) → Result (Option (List (K × V) × K × V × List (K × V)))
+  | [] => ok none
+  | (t, w) :: rest => do
+    let stored ← key t
+    let order ← cmp k stored
+    match order with
+    | Ordering.eq => ok (some ([], t, w, rest))
+    | _ =>
+      let found ← Entries.split key cmp k rest
+      match found with
+      | none => ok none
+      | some (before, u, x, after) => ok (some ((t, w) :: before, u, x, after))
+
+/-- Place a new key before the first greater one. -/
+def Entries.place {K V : Type} (cmp : K → K → Result Ordering) (k : K) (v : V) :
+    List (K × V) → Result (List (K × V))
+  | [] => ok [(k, v)]
+  | (t, w) :: rest => do
+    let order ← cmp k t
+    match order with
+    | Ordering.lt => ok ((k, v) :: (t, w) :: rest)
+    | _ =>
+      let tail ← Entries.place cmp k v rest
+      ok ((t, w) :: tail)
+
+/-- Store `v` under `k`. An existing key is kept and its value replaced, as
+    the library does. A new key goes to its place in ascending order. -/
+def Entries.insert {K V : Type} (cmp : K → K → Result Ordering) (k : K) (v : V)
+    (entries : List (K × V)) : Result (Option V × List (K × V)) := do
+  let found ← Entries.split (Q := K) ok cmp k entries
+  match found with
+  | some (before, t, w, after) => ok (some w, before ++ (t, v) :: after)
+  | none =>
+    let placed ← Entries.place cmp k v entries
+    ok (none, placed)
+
+/-- Every entry but `k`'s. A map has at most one entry for a key. -/
+def Entries.others {K V Q : Type} (key : K → Result Q) (cmp : Q → Q → Result Ordering) (k : Q) :
+    List (K × V) → Result (List (K × V))
+  | [] => ok []
+  | (t, w) :: rest => do
+    let stored ← key t
+    let order ← cmp k stored
+    let tail ← Entries.others key cmp k rest
+    match order with
+    | Ordering.eq => ok tail
+    | _ => ok ((t, w) :: tail)
+
+def Entries.remove {K V Q : Type} (key : K → Result Q) (cmp : Q → Q → Result Ordering) (k : Q)
+    (entries : List (K × V)) : Result (Option V × List (K × V)) := do
+  let old ← Entries.find key cmp k entries
+  let kept ← Entries.others key cmp k entries
+  ok (old, kept)
+
+/-! ## `BTreeMap` -/
+
+namespace alloc.collections.btree.map
+
+variable {K V A Q : Type}
+
+def BTreeMapKVGlobal.new (K V : Type) : Result (BTreeMap K V Aeneas.Std.alloc.alloc.Global) := ok ⟨[]⟩
+
+namespace BTreeMap
+
+def get (_ : core.alloc.AllocatorClone A) (key : core.borrow.Borrow K Q) (_ : core.cmp.Ord K)
+    (ord : core.cmp.Ord Q) (m : BTreeMap K V A) (k : Q) : Result (Option V) :=
+  Entries.find key.borrow ord.cmp k m.entries
+
+/-- The write-back stores a new value under the key that was found. -/
+def get_mut (_ : core.alloc.AllocatorClone A) (key : core.borrow.Borrow K Q)
+    (_ : core.cmp.Ord K) (ord : core.cmp.Ord Q) (m : BTreeMap K V A) (k : Q) :
+    Result (Option V × (Option V → BTreeMap K V A)) := do
+  let found ← Entries.split key.borrow ord.cmp k m.entries
+  match found with
+  | none => ok (none, fun _ => m)
+  | some (before, t, w, after) =>
+    ok (some w, fun
+      | none => m
+      | some v => ⟨before ++ (t, v) :: after⟩)
+
+def insert (_ : core.alloc.AllocatorClone A) (ord : core.cmp.Ord K) (m : BTreeMap K V A)
+    (k : K) (v : V) : Result (Option V × BTreeMap K V A) := do
+  let (old, entries) ← Entries.insert ord.cmp k v m.entries
+  ok (old, ⟨entries⟩)
+
+def remove (_ : core.alloc.AllocatorClone A) (key : core.borrow.Borrow K Q) (_ : core.cmp.Ord K)
+    (ord : core.cmp.Ord Q) (m : BTreeMap K V A) (k : Q) : Result (Option V × BTreeMap K V A) := do
+  let (old, entries) ← Entries.remove key.borrow ord.cmp k m.entries
+  ok (old, ⟨entries⟩)
+
+def Insts.CoreCloneClone.clone (key : core.clone.Clone K) (value : core.clone.Clone V)
+    (_ : core.alloc.AllocatorClone A) (m : BTreeMap K V A) : Result (BTreeMap K V A) := do
+  let entries ← m.entries.mapM fun (e : K × V) => do
+    let k ← key.clone e.1
+    let v ← value.clone e.2
+    ok (k, v)
+  ok ⟨entries⟩
+
+end BTreeMap
+
+end alloc.collections.btree.map
+
+/-! ## `BTreeSet` -/
+
+namespace alloc.collections.btree.set
+
+variable {A Q : Type}
+
+/-- A set's entries as map entries without values. -/
+def BTreeSet.units (s : BTreeSet T A) : List (T × Unit) := s.entries.map fun x => (x, ())
+
+def BTreeSet.insert (_ : core.alloc.AllocatorClone A) (ord : core.cmp.Ord T) (s : BTreeSet T A)
+    (x : T) : Result (Bool × BTreeSet T A) := do
+  let (old, entries) ← Entries.insert ord.cmp x () s.units
+  ok (old.isNone, ⟨entries.map Prod.fst⟩)
+
+def BTreeSet.remove (_ : core.alloc.AllocatorClone A) (key : core.borrow.Borrow T Q)
+    (_ : core.cmp.Ord T) (ord : core.cmp.Ord Q) (s : BTreeSet T A) (x : Q) :
+    Result (Bool × BTreeSet T A) := do
+  let (old, entries) ← Entries.remove key.borrow ord.cmp x s.units
+  ok (old.isSome, ⟨entries.map Prod.fst⟩)
+
+/-- A set larger than the address space cannot exist. -/
+def BTreeSet.len (_ : core.alloc.AllocatorClone A) (s : BTreeSet T A) : Result Usize :=
+  if s.entries.length ≤ Usize.max then ok ⟨BitVec.ofNat _ s.entries.length⟩ else fail .panic
+
+def BTreeSet.iter (_ : core.alloc.AllocatorClone A) (s : BTreeSet T A) : Result (Iter T) :=
+  ok ⟨s.entries⟩
+
+def Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.next (it : Iter T) :
+    Result (Option T × Iter T) :=
+  ok (it.rest.head?, ⟨it.rest.tail⟩)
+
+end alloc.collections.btree.set
+
+/-! ## `BigUint` -/
+
+namespace num_bigint.biguint.BigUint.Insts
+
+abbrev Big := num_bigint.biguint.BigUint
+
+def CoreOpsArithAddBigUintBigUint.add (a b : Big) : Result Big := ok (Nat.add a b)
+def CoreOpsArithAddAssignU64.add_assign (a : Big) (b : U64) : Result Big := ok (Nat.add a b.val)
+def CoreOpsArithMulBigUintBigUint.mul (a b : Big) : Result Big := ok (Nat.mul a b)
+
+/-- Subtraction panics when the result would be negative. -/
+def CoreOpsArithSubBigUintBigUint.sub (a b : Big) : Result Big :=
+  if Nat.ble b a then ok (Nat.sub a b) else fail .panic
+
+/-- Division and remainder panic on a zero divisor. -/
+def CoreOpsArithDivBigUintBigUint.div (a b : Big) : Result Big :=
+  if Nat.beq b 0 then fail .panic else ok (Nat.div a b)
+def CoreOpsArithRemBigUintBigUint.rem (a b : Big) : Result Big :=
+  if Nat.beq b 0 then fail .panic else ok (Nat.mod a b)
+
+def Num_traitsIdentitiesOne.one : Result Big := ok (1 : Nat)
+def Num_traitsIdentitiesOne.set_one (_ : Big) : Result Big := ok (1 : Nat)
+def Num_traitsIdentitiesOne.is_one (a : Big) : Result Bool := ok (Nat.beq a 1)
+def Num_traitsIdentitiesZero.zero : Result Big := ok (0 : Nat)
+def Num_traitsIdentitiesZero.is_zero (a : Big) : Result Bool := ok (Nat.beq a 0)
+
+def CoreCmpPartialEqBigUint.eq (a b : Big) : Result Bool := ok (Nat.beq a b)
+def CoreCmpOrd.cmp (a b : Big) : Result Ordering := ok (compareOfLessAndEq (α := Nat) a b)
+def CoreCmpPartialOrdBigUint.partial_cmp (a b : Big) : Result (Option Ordering) :=
+  ok (some (compareOfLessAndEq (α := Nat) a b))
+def CoreCloneClone.clone (a : Big) : Result Big := ok a
+def CoreConvertFromU8.from (a : U8) : Result Big := ok a.val
+def CoreConvertFromU64.from (a : U64) : Result Big := ok a.val
+
+/-- Parsing is not modelled. The arms never call it; the `Num` instance
+    only names it. Every call fails here, so no theorem can use a result. -/
+def Num_traitsNumParseBigIntError.from_str_radix (_ : Str) (_ : U32) :
+    Result (core.result.Result Big num_bigint.ParseBigIntError) := fail .panic
+
+namespace Num_integerIntegerParseBigIntError
+
+def div_floor (a b : Big) : Result Big := CoreOpsArithDivBigUintBigUint.div a b
+def mod_floor (a b : Big) : Result Big := CoreOpsArithRemBigUintBigUint.rem a b
+def div_rem (a b : Big) : Result (Big × Big) :=
+  if Nat.beq b 0 then fail .panic else ok (Nat.div a b, Nat.mod a b)
+def div_mod_floor (a b : Big) : Result (Big × Big) := div_rem a b
+def gcd (a b : Big) : Result Big := ok (Nat.gcd a b)
+def lcm (a b : Big) : Result Big := ok (Nat.lcm a b)
+/-- `num-integer`: only zero is a multiple of zero. -/
+def is_multiple_of (a b : Big) : Result Bool :=
+  ok (if Nat.beq b 0 then Nat.beq a 0 else Nat.beq (Nat.mod a b) 0)
+def is_even (a : Big) : Result Bool := ok (Nat.beq (Nat.mod a 2) 0)
+def is_odd (a : Big) : Result Bool := ok (Nat.beq (Nat.mod a 2) 1)
+
+end Num_integerIntegerParseBigIntError
+
+end num_bigint.biguint.BigUint.Insts
+
+end RustTime

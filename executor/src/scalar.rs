@@ -1485,7 +1485,6 @@ impl SprayRuntime {
 }
 
 pub(crate) struct TransitionState<'image> {
-    image: &'image SimulationImage,
     hosts: HostStore,
     switch_states: Vec<SwitchState>,
     /// Executor-local redundant state, derived on construction and never serialized.
@@ -1519,6 +1518,9 @@ pub(crate) struct TransitionState<'image> {
     stage_probe: StageScanProbe,
     /// Test-only PFC service-decision counts; empty in production builds.
     pfc_service_probe: PfcServiceProbe,
+    /// Declared last: in the extracted Lean a field named `image` hides the module of that name
+    /// from the fields after it.
+    image: &'image SimulationImage,
 }
 
 /// Identity of a retransmission-timeout event that stopped being a flow's armed timer.
@@ -2316,29 +2318,27 @@ impl<'image> TransitionState<'image> {
         if !packet.kind.is_data() {
             return None;
         }
-        let image_spray = self.image.spray.as_deref()?;
-        let sf = image_spray.flows.get(packet.flow.0 as usize)?;
-        if !sf.routed {
+        let (Some(plan), Some(runtime)) = (&self.image.spray, &self.spray) else {
+            return None;
+        };
+        let flow = packet.flow.0 as usize;
+        if flow >= plan.flows.len() || !plan.flows[flow].routed {
             return None;
         }
-        let runtime = self.spray.as_deref()?;
+        let sf = &plan.flows[flow];
         let choice = match runtime.packets.get(&packet.id) {
             Some(entry) => entry.value,
-            // An observer can ask for the hop at which a Full run just dropped the packet.
-            None => {
-                (runtime.departed.iter().rev())
-                    .find(|choice| choice.payload == packet.id)?
-                    .value
-            }
+            // A Full run records a packet after its transmission has finished.
+            None => departed_choice(&runtime.departed, packet.id)?,
         };
-        let fabric = &image_spray.fabric;
+        let fabric = &plan.fabric;
         let src_sw = fabric.host_switch[sf.src_slot as usize];
         let dst_sw = fabric.host_switch[sf.dst_slot as usize];
         let rank = crate::spray::choice_to_rank(
             fabric.kind,
             fabric.param_a,
             fabric.param_b,
-            image_spray.config.mode,
+            plan.config.mode,
             self.image.seed,
             sf.flow_key,
             src_sw,
@@ -2353,13 +2353,24 @@ impl<'image> TransitionState<'image> {
         packet: PacketDescriptor,
         node: NodeId,
     ) -> Result<Option<LinkId>, ExecutionError> {
-        if self.has_spray() {
-            return Ok(self
-                .packet_hop_at_mode::<true>(packet, node)?
-                .egress
-                .map(|link| link.id));
+        let flow = self.flow(packet.flow)?;
+        let sprayed = self.spray_decoded_data_path(packet);
+        let (route, terminal) = match &sprayed {
+            Some(path) => (&path.links[..path.len as usize], flow.target),
+            None if packet.kind.is_data() => (&flow.route[..], flow.target),
+            None => (&flow.reverse_route[..], flow.source),
+        };
+        let position = route_position(&self.image.links, route, node)?;
+        if position < route.len() {
+            Ok(Some(route[position]))
+        } else if terminal == node {
+            Ok(None)
+        } else {
+            Err(ExecutionError::FlowRouteMiss {
+                flow: flow.id,
+                node,
+            })
         }
-        Ok(self.packet_hop_at(packet, node)?.egress.map(|link| link.id))
     }
 
     pub(crate) fn packet_incoming_link(
@@ -2744,7 +2755,8 @@ impl<'image> TransitionState<'image> {
     }
 
     fn switch_state(&self, node: NodeDescriptor) -> Result<&SwitchState, ExecutionError> {
-        self.switch_slot_and_state(node).map(|(_, state)| state)
+        let (_, state) = self.switch_slot_and_state(node)?;
+        Ok(state)
     }
 
     fn switch_slot_and_state(
@@ -2752,14 +2764,15 @@ impl<'image> TransitionState<'image> {
         node: NodeDescriptor,
     ) -> Result<(usize, &SwitchState), ExecutionError> {
         let state_slot = self.local_state_slot(node)?;
-        self.switch_states
-            .get(state_slot)
-            .map(|state| (state_slot, state))
-            .ok_or(ExecutionError::InvalidStateSlot {
+        if state_slot < self.switch_states.len() {
+            Ok((state_slot, &self.switch_states[state_slot]))
+        } else {
+            Err(ExecutionError::InvalidStateSlot {
                 node: node.id,
                 kind: node.kind,
                 state_slot: node.state_slot,
             })
+        }
     }
 
     /// The switch, queue slot and egress link of the queue `packet` uses at `node`, when `node`
@@ -2776,15 +2789,14 @@ impl<'image> TransitionState<'image> {
         let Some(egress_link) = self.packet_egress_link(packet, node.id)? else {
             return Ok(None);
         };
-        let queue_slot = self
-            .switch_state(node)?
-            .queues
-            .iter()
-            .position(|queue| queue.egress_link == Some(egress_link))
-            .ok_or(ExecutionError::MissingSwitchQueue {
+        let queues = &self.switch_state(node)?.queues;
+        let queue_slot = egress_slot(queues, egress_link);
+        if queue_slot >= queues.len() {
+            return Err(ExecutionError::MissingSwitchQueue {
                 node: node.id,
                 egress_link: Some(egress_link),
-            })?;
+            });
+        }
         Ok(Some((node, queue_slot, egress_link)))
     }
 
@@ -3104,10 +3116,10 @@ impl<'image> TransitionState<'image> {
 
     /// The class order of a FIFO PFC queue that has had a class paused.
     fn pfc_order(&self, state_slot: usize, queue_slot: usize) -> Option<&PfcClassOrder> {
-        self.switch_pfc_orders
-            .as_deref()?
-            .0
-            .get(&(state_slot, queue_slot))
+        match &self.switch_pfc_orders {
+            Some(orders) => orders.0.get(&(state_slot, queue_slot)),
+            None => None,
+        }
     }
 
     /// Gives a FIFO PFC queue its class order if it has none; returns the queued entries read.
@@ -3392,15 +3404,13 @@ impl<'image> TransitionState<'image> {
 
     fn drop_spray_choice(&mut self, payload: PayloadId) {
         let full = self.observation_mode == ObservationMode::Full;
-        if let Some(runtime) = self.spray.as_deref_mut() {
-            let choice = runtime.packets.remove(&payload);
-            if full {
-                runtime
-                    .departed
-                    .extend(choice.map(|entry| crate::SprayPacketChoice {
-                        payload,
-                        value: entry.value,
-                    }));
+        if let Some(runtime) = &mut self.spray {
+            if let Some(SprayPacketEntry { value, .. }) = runtime.packets.remove(&payload) {
+                if full {
+                    runtime
+                        .departed
+                        .push(crate::SprayPacketChoice { payload, value });
+                }
             }
         }
     }
@@ -4132,16 +4142,76 @@ fn resident_packet(
 }
 
 fn image_flow(
-    image: &SimulationImage,
+    network: &SimulationImage,
     flow: FlowId,
 ) -> Result<&crate::FlowDescriptor, ExecutionError> {
-    indexed_lookup(&image.flows, flow.0, |descriptor| descriptor.id == flow)
+    indexed_lookup(&network.flows, flow.0, |descriptor| descriptor.id == flow)
         .ok_or(ExecutionError::UnknownFlow(flow))
 }
 
+/// The position of the route's link that leaves `node`, or the route's length. The link's source
+/// names the logical port, even when a physical switch has several egress processes.
+fn route_position(
+    links: &[crate::LinkDescriptor],
+    route: &[LinkId],
+    node: NodeId,
+) -> Result<usize, ExecutionError> {
+    let mut unknown = None;
+    let mut position = 0;
+    while position < route.len() {
+        let id = route[position];
+        match indexed_lookup(links, id.0, |link| link.id == id) {
+            Some(link) if link.source != node => position += 1,
+            Some(_) => break,
+            None => {
+                unknown = Some(id);
+                break;
+            }
+        }
+    }
+    match unknown {
+        Some(id) => Err(ExecutionError::UnknownLink(id)),
+        None => Ok(position),
+    }
+}
+
+/// The newest path choice recorded for `payload` among the packets that left.
+fn departed_choice(choices: &[crate::SprayPacketChoice], payload: PayloadId) -> Option<u32> {
+    let mut end = choices.len();
+    while end > 0 && choices[end - 1].payload != payload {
+        end -= 1;
+    }
+    if end > 0 {
+        Some(choices[end - 1].value)
+    } else {
+        None
+    }
+}
+
+/// The slot of the queue that feeds `link`, or the number of queues.
+fn egress_slot(queues: &[crate::SwitchQueueState], link: LinkId) -> usize {
+    let mut slot = 0;
+    while slot < queues.len() && queues[slot].egress_link != Some(link) {
+        slot += 1;
+    }
+    slot
+}
+
+/// The PFC class of a packet of `flow` (`FlowDescriptor::packet_priority`).
+#[inline]
+fn flow_class(
+    network: &SimulationImage,
+    flow: FlowId,
+    kind: PacketKind,
+) -> Result<usize, ExecutionError> {
+    Ok(usize::from(
+        image_flow(network, flow)?.packet_priority(kind),
+    ))
+}
+
 /// A flow's data priority, read from the image (no executor borrow).
-fn image_flow_priority(image: &SimulationImage, flow: FlowId) -> Result<u8, ExecutionError> {
-    Ok(image_flow(image, flow)?.priority)
+fn image_flow_priority(network: &SimulationImage, flow: FlowId) -> Result<u8, ExecutionError> {
+    Ok(image_flow(network, flow)?.priority)
 }
 
 /// A queue-pair sender record of the pinned schema.

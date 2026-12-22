@@ -1,7 +1,14 @@
 crate = "days-executor"
 types = "RawTypes"
 imports = ["Proof.Time.Certificate"]
-checks = []
+checks = [
+  { test = "library_models", expect = [
+    "PASS VecDeque matches the library on 64 sequences, 12800 steps",
+    "PASS BTreeMap matches the library on 64 sequences, 12800 steps",
+    "PASS BTreeSet matches the library on 64 sequences, 12800 steps",
+    "PASS BigUint matches the library on 64 sequences, 12800 steps",
+  ] },
+]
 
 results = [
   "TimeProof.serialization_time_ns_refines",
