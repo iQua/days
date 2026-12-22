@@ -102,12 +102,15 @@ and that it stays in service until its completion. `EagerStart.lean` gives a str
 whose result changes if it chooses its next packet before the service starts.
 
 Together they cover TCP, RoCE, HPCC and Swift, the collectives that use them, per-packet spraying,
-all five queue disciplines, PFC and credit flow control. They do not cover:
+all five queue disciplines, PFC and credit flow control. When the event loop returns, Scalar has
+recorded what the model has recorded: the summary counters and, in Full observation, the
+packets, the arrivals and the departures. The theorems do not cover:
 
 - per-packet spraying together with HPCC or Swift, which the scenario compiler refuses;
-- the output records of a run: the summary counters, the retained packets, and the arrival,
-  departure and scheduler records. For these, the results about a run speak of the model's
-  records, not of the ones that Rust writes;
+- the step that makes the run's result from the final state: it sorts the records and selects the
+  packets that a later run needs;
+- the diagnostic records of the schedulers, the ECN queues and the transports, which the model does
+  not have;
 - a run that returns an error;
 - termination: the theorems start from a run that has returned.
 

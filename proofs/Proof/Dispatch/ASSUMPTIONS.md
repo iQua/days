@@ -1595,8 +1595,8 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
      Swift, also together with the other transports. *Not covered:* HPCC (the validator
      refuses it with Swift) and spraying.
    - *Not covered by either:* a driver that returns an error, whether the driver
-     returns, the engine's summary counters and its recorded rows, and the CPU, Metal and
-     CUDA backends. The checks of the validator that are not extracted are premises
+     returns, the step from the final state to the `RunResult`, the rows of the schedulers, the ECN
+     queues and the transports, and the CPU, Metal and CUDA backends. The checks of the validator that are not extracted are premises
      about the image.
 
    **The first complete theorem.** `first_run` ([Complete.lean](Complete.lean)) is
