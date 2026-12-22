@@ -45,6 +45,62 @@ theorem shipped_enter (t : packet_store.PacketStore scalar.ResidentPacket)
       (scalar.residency.enter shippedStore t packet time) :=
   enter_refines packet_store_ops t it packet time node fits
 
+/-- **A returned insertion had room**: the premise `room` of `packet_store_ops.insert`. -/
+theorem shipped_insert_room (t : packet_store.PacketStore scalar.ResidentPacket)
+    (it : StoreInv payloadOf t) (r : scalar.ResidentPacket)
+    {out : Option scalar.ResidentPacket × packet_store.PacketStore scalar.ResidentPacket}
+    (ran : shippedStore.insert t r = ok out) :
+    storeView t r.descriptor.id.val = none → storeRoom t := by
+  rw [storeView_eq, storeRoom_eq]
+  exact store_insert_room residentInst copyInst payloadOf reads t it r ran
+
+/-- **A shipped insertion that returned is the map's**, with no premise on the number of
+packets: it answers the packet it replaces, keeps the invariant and stores the packet. -/
+theorem shipped_insert_returned (t : packet_store.PacketStore scalar.ResidentPacket)
+    (it : StoreInv payloadOf t) (r : scalar.ResidentPacket) {o : Option scalar.ResidentPacket}
+    {t' : packet_store.PacketStore scalar.ResidentPacket}
+    (ran : shippedStore.insert t r = ok (o, t')) :
+    o = storeView t r.descriptor.id.val ∧ StoreInv payloadOf t' ∧
+      storeView t' = (storeView t).put r.descriptor.id.val r := by
+  obtain ⟨t'', run, keeps, view⟩ :=
+    packet_store_ops.insert t r it (shipped_insert_room t it r ran)
+  have same := ran.symm.trans run
+  simp only [ok.injEq, Prod.mk.injEq] at same
+  obtain ⟨rfl, rfl⟩ := same
+  exact ⟨rfl, keeps, view⟩
+
+/-- The same for `enter`: a call that returned had the room that `shipped_enter` asks for. -/
+theorem shipped_enter_room (t : packet_store.PacketStore scalar.ResidentPacket)
+    (it : StoreInv payloadOf t) (packet : image.PacketDescriptor) (time : Option U64)
+    {out : core.result.Result Unit scalar.ExecutionError ×
+      packet_store.PacketStore scalar.ResidentPacket}
+    (ran : scalar.residency.enter shippedStore t packet time = ok out) :
+    storeView t packet.id.val = none → storeRoom t := by
+  intro absent
+  unfold scalar.residency.enter at ran
+  obtain ⟨held, has, ran⟩ := returned ran
+  have free : held = false := by
+    have := has.symm.trans (packet_store_ops.contains t packet.id it)
+    rw [absent] at this
+    simpa using this
+  subst free
+  simp only [Bool.false_eq_true, ite_false] at ran
+  obtain ⟨_, call, -⟩ := returned ran
+  exact shipped_insert_room t it _ call absent
+
+/-- An `enter` that returned refines its specification, with no premise on the number of
+packets. -/
+theorem shipped_enter_returned (t : packet_store.PacketStore scalar.ResidentPacket)
+    (it : StoreInv payloadOf t) (packet : image.PacketDescriptor) (time : Option U64)
+    (node : event.NodeId) {out : core.result.Result Unit scalar.ExecutionError ×
+      packet_store.PacketStore scalar.ResidentPacket}
+    (ran : scalar.residency.enter shippedStore t packet time = ok out) :
+    Refines storeView (StoreInv payloadOf) node packet.id t id
+      ((StoreSpec.enter (specOf storeView t) packet.id.val packet (time.map (·.val))).map
+        fun m => ((), m))
+      (scalar.residency.enter shippedStore t packet time) :=
+  shipped_enter t it packet time node (shipped_enter_room t it packet time ran)
+
 namespace Witness
 
 /-- A 64-bit word. -/
