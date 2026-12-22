@@ -1504,6 +1504,18 @@ nine handler bodies for a run without spraying and Swift
 
 ## Executable checks
 
+[ImageWitness.lean](ImageWitness.lean) proves that the premises of `first_run`
+about the image hold together for one image that the compiler made:
+`Approved`, `Linking`, `Staging` and `Walks` (`image_premises`). The image
+has two hosts, a WFQ port with PFC at each switch, a TCP Reno flow and a
+RoCE flow with DCQCN. Where a premise names a function of the validator,
+the proof runs the extracted function on the image. The test
+[image_witness.rs](../../../tests/image_witness.rs) compiles the
+configuration and compares the result with the term in
+[SmallImage.lean](SmallImage.lean), field for field. The image has no
+stage, so `Staging` holds there without a case. The witness does not cover
+`Used`, `Driven`, `Startup`, the calls of the loop and `StorageOK`.
+
 [SwitchArmWitness.lean](SwitchArmWitness.lean) replays one completion of
 a Scalar run through the model's body. Packet 0 completes while packet 10
 waits, and the wake names packet 10. The executor test
