@@ -66,6 +66,47 @@ fn checkpoint_from(original: &SimulationImage, cut: &RunResult) -> SimulationIma
     }
 }
 
+/// The lowered spray link table and the endpoints of every image link, by link ID. Switches are
+/// named by physical switch ID and hosts by host slot, as in the proof.
+fn fabric_capture(image: &SimulationImage) -> Value {
+    let fabric = &image.spray.as_deref().unwrap().fabric;
+    let endpoint = |id: days_executor::NodeId| -> [u64; 2] {
+        let node = &image.nodes[id.0 as usize];
+        assert_eq!(node.id, id);
+        match node.kind {
+            days_executor::NodeKind::Host => [0, u64::from(node.state_slot)],
+            days_executor::NodeKind::Switch => [
+                1,
+                image.switch_states[node.state_slot as usize].physical_switch,
+            ],
+        }
+    };
+    let ids = |links: &[days_executor::LinkId]| links.iter().map(|l| l.0).collect::<Vec<u64>>();
+    let endpoints: Vec<[u64; 4]> = image
+        .links
+        .iter()
+        .enumerate()
+        .map(|(index, link)| {
+            assert_eq!(link.id.0, index as u64);
+            let ([a, i], [b, j]) = (endpoint(link.source), endpoint(link.target));
+            [a, i, b, j]
+        })
+        .collect();
+    json!({
+        "rail": fabric.kind == days_executor::SprayFabricKind::Rail,
+        "paramA": fabric.param_a,
+        "paramB": fabric.param_b,
+        "hostSwitch": fabric.host_switch,
+        "hostUplink": ids(&fabric.host_uplink),
+        "hostDownlink": ids(&fabric.host_downlink),
+        "linkA": ids(&fabric.link_a),
+        "linkB": ids(&fabric.link_b),
+        "linkC": ids(&fabric.link_c),
+        "linkD": ids(&fabric.link_d),
+        "endpoints": endpoints,
+    })
+}
+
 fn run_checker(capture: &Value) -> std::process::Output {
     let input = tempfile::NamedTempFile::new().unwrap();
     serde_json::to_writer(input.as_file(), capture).unwrap();
@@ -466,6 +507,8 @@ ack_size_bytes = 64
         .collect();
 
     let capture = json!({
+        "fatTree": fabric_capture(&img_k6),
+        "rail": fabric_capture(&img_rail),
         "permuteRun": {
             "seed": img_k6.seed,
             "flowKey": sf_k6.flow_key,
@@ -493,6 +536,10 @@ ack_size_bytes = 64
             "cutCursor": sat_fb.cursor,
             "cutFifoCount": u64::from(sat_fb.fifo_count),
             "cutBlockedUntil": sat_fb.blocked_until,
+            "cutPrev": sat_fb.fifo_prev,
+            "cutNext": sat_fb.fifo_next,
+            "cutHead": sat_fb.fifo_head,
+            "cutTail": sat_fb.fifo_tail,
             "finalOrdinal": sat_final_ord,
             "finalReceivedPackets": full_fb.summary.received_packets as u64,
         },
@@ -543,5 +590,14 @@ ack_size_bytes = 64
         !r3.status.success(),
         "corrupted post-cut retry ordinal must be rejected"
     );
-    println!("PASS spray negative corruption checks: 3 of 3 rejected");
+
+    let mut bad_link = capture.clone();
+    let link = &mut bad_link["rail"]["linkA"][4];
+    *link = json!(link.as_u64().unwrap() + 1);
+    let r4 = run_checker(&bad_link);
+    assert!(
+        !r4.status.success(),
+        "a corrupted link table entry must be rejected"
+    );
+    println!("PASS spray negative corruption checks: 4 of 4 rejected");
 }

@@ -3,6 +3,7 @@ import Proof.Spray.Witness
 
 open Lean SprayWitness
 
+deriving instance FromJson for SprayProof.FabricCapture
 deriving instance FromJson for PermuteRunCapture
 deriving instance FromJson for FeedbackCutCapture
 deriving instance FromJson for RetryCutCapture

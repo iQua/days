@@ -7,12 +7,13 @@ imports = [
   "Proof.Spray.Channels",
   "Proof.Spray.Feedback",
   "Proof.Spray.Admit",
+  "Proof.Spray.Premises",
   "Proof.Spray.Witness",
 ]
 checks = [
   { test = "spray_witness", expect = [
     "PASS spray witness: non-power-of-two fanout, all-paths-penalized saturation bypass, and retry across cut",
-    "PASS spray negative corruption checks: 3 of 3 rejected",
+    "PASS spray negative corruption checks: 4 of 4 rejected",
   ] },
 ]
 results = [
@@ -86,7 +87,10 @@ results = [
   "SprayProof.valid_packet_choice_iff",
   "SprayProof.packet_choices_sorted_sound",
   "SprayProof.lookup_packet_choice_spec",
+  "SprayProof.FabricCapture.wired",
+  "SprayProof.fifo_linked",
   "SprayWitness.sound",
   "SprayWitness.applies",
+  "SprayWitness.premises",
   "SprayWitness.witnessed",
 ]

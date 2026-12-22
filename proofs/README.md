@@ -810,6 +810,9 @@ recovery requirement for reliable RoCE queue pairs).
 - [Admit](Proof/Spray/Admit.lean) covers config validation, fabric shape
   checks, Go-Back-N RoCE refusal, checkpoint cut consistency, strictly sorted
   live packet choices, and binary-search lookup.
+- [Premises](Proof/Spray/Premises.lean) derives the wiring and penalty-queue
+  assumptions of these theorems from finite checks, which the witness applies
+  to the tables and the checkpoint of real runs.
 - [Guard](Proof/Spray/Guard.lean) proves step-for-step agreement between
   LeanGuard's `LeanGuard.Days.Spray` checker (`days_mechanisms_check spray`)
   and `SpraySpec`.

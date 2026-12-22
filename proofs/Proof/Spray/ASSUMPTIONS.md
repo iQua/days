@@ -90,8 +90,17 @@ matching the repository's LeanGuard replay boundary.
   non-power-of-two fanout (`k=6` FatTree `m=9` over 2 full epochs and Rail
   `psws=3`), all-paths-penalized feedback saturation bypass (`fifo_count = 3`
   of `E = 3`), and Selective RoCE retry across an unedited checkpoint cut with
-  live in-flight choices, plus 3 negative corrupted captures rejected by
+  live in-flight choices, plus 4 negative corrupted captures rejected by
   `CheckSpray.lean` and positive/negative `days_mechanisms_check spray` runs.
+- **Premises met by real runs (`Premises.lean`, `SprayWitness.premises`).** The
+  path and channel theorems assume `FabricWired`: every link table entry joins
+  the two nodes its index names. The feedback theorems assume
+  `ConcreteFifoInv`. The witness captures the lowered tables of a `k=6` FatTree
+  and a `psws=3` Rail run, the endpoints of every image link, and the penalty
+  queue with all three values blocked. The kernel checks these values, and
+  `FabricCapture.wired` and `fifo_linked` derive the two assumptions from the
+  checks. For other images, `validate_fabric_links` makes the same wiring check
+  at admission; that Rust function is tested, not extracted.
 - **Mutation suite (`proofs/mutate-spray.sh`).** Mutating the permutation
   epoch, omitting one candidate channel hop, bypassing penalized EV checks,
   altering the saturation boundary, and admitting Go-Back-N RoCE each changes
