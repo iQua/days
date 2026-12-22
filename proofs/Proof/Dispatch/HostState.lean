@@ -100,9 +100,6 @@ def tabled (store : scalar.HostStore) : Form :=
 def Swiftless (net : image.SimulationImage) : Prop :=
   ∀ s ∈ net.host_states.val, s.swift_receivers = none ∧ ∀ g ∈ s.generators.val, ∀ w, g.kind ≠ .Swift w
 
-theorem of_tabled {store : scalar.HostStore} (is : tabled store = (true, none)) : ∃ t, store = .Table t := by
-  cases store <;> first | exact ⟨_, rfl⟩ | cases is
-
 /-- What no call changes in the store: the stage indices and its form. -/
 def layout (store : scalar.HostStore) : List stage_index.HostStageSlot × Form := (indices store, tabled store)
 

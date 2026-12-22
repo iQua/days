@@ -117,7 +117,7 @@ theorem lined {node : image.NodeDescriptor} {now : U64} : ∀ (ps : List image.P
       more (x := { x with
           packets := packets, hosts := retable x.hosts { t with states := states }, summary := summary
           observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
-        whole rfl hostAt' inv' rest
+        whole (tableOf_retable _ _) hostAt' inv' rest
         (fun r mem s inside eq => by
           have mem : r ∈ q.contents := mem
           rw [order] at mem
@@ -145,7 +145,7 @@ theorem installs_line {x y : Rust} {node : image.NodeDescriptor} {parent : event
   obtain ⟨q, sent, _⟩ := TcpSend.left _ whole table hostAt inv leave
   obtain ⟨h', ready, pending, seq, at', wake, send, states', rfl, set'⟩ := TcpSend.issued (sent.whole.1.trans whole) table1 last
   obtain rfl := Option.some.inj (at'.symm.trans at1)
-  refine ⟨{ s with states := states' }, { h' with tx_ready_pending := pending, next_origin_seq := seq }, rfl, ?_, eq⟩
+  refine ⟨{ s with states := states' }, { h' with tx_ready_pending := pending, next_origin_seq := seq }, tableOf_retable _ _, ?_, eq⟩
   change states'.val[_]? = _
   rw [set', List.getElem?_set_self (List.getElem?_eq_some_iff.mp at1).1]
 

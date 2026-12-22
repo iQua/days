@@ -91,7 +91,7 @@ theorem packet_arrival {m : Machine r} {choice : Choice Rows} (s : MachineState 
   have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
   rw [facts] at run
   exact arrival_arm m.owned m.ids m.oracle m.distinct listed (OneSender.single given.one) o.full given.count given.small
-    (mapped.together listed) calls (fun there => o.plain.tabled (still there))
+    (mapped.together listed) calls (fun there => has_table (still there).form)
     (fun there => given.lone (still there)) (fun there => given.filled (still there)) comes o.sized run m.buffer rfl rfl
 
 /-- A stored packet has its facts, and it is one of the image or its maker kept `fits`. -/

@@ -186,12 +186,12 @@ theorem installs {x y : Rust} {node : image.NodeDescriptor} {parent : event.Even
     issued (x := { x with
         packets := packets, hosts := retable x.hosts { t with states := states }, summary := summary
         observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
-      (t := { t with states := states }) whole rfl last
+      (t := { t with states := states }) whole (tableOf_retable _ _) last
   have hostAt' : states.val[node.state_slot.val]? = some { h with queue := q } := by
     rw [set, List.getElem?_set_self (List.getElem?_eq_some_iff.mp hostAt).1]
   obtain rfl := Option.some.inj (at'.symm.trans hostAt')
   obtain ⟨rows, batch, wires, all⟩ := issued_rows owner send
-  refine ⟨q, ready, pending, seq, rows, ⟨packets, states', ⟨summary, observed, departures, mechanism, rfl⟩, ?_⟩,
+  refine ⟨q, ready, pending, seq, rows, ⟨packets, states', ⟨summary, observed, departures, mechanism, by simp only [retable_retable]⟩, ?_⟩,
     inv', after, order, distinct, absent, wake, batch, wires, all⟩
   rw [set', set, List.set_set]
 

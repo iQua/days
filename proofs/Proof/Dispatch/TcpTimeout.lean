@@ -35,29 +35,17 @@ theorem host_viewed {x : Rust} {node : image.NodeDescriptor} {h : image.HostStat
   obtain rfl := same slot
   dsimp only at run
   obtain ⟨⟨o, entry⟩, read, run⟩ := bound run
-  unfold scalar.HostStore.entry_mut at read
-  rw [table] at read
-  dsimp only at read
-  split at read
-  case isFalse => cases same read; simp at run
-  split at read
-  case isFalse => cases same read; simp at run
-  obtain ⟨⟨h', putHost⟩, host, read⟩ := bound read
-  obtain ⟨⟨i, putIndex⟩, index, read⟩ := bound read
-  cases same read
+  cases o with
+  | none => simp at run
+  | some p =>
+  obtain ⟨h', i⟩ := p
+  obtain ⟨hostAt, _, _, put⟩ := table_entry table read
   cases same run
-  obtain ⟨hostAt, hostPut⟩ := SwitchArm.taken host
-  obtain ⟨indexAt, indexPut⟩ := SwitchArm.taken index
   have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
-  rw [at'] at hostAt hostPut
+  simp only [at'] at hostAt put
   refine ⟨hostAt, fun h' => ?_⟩
-  have indices : putIndex i = t.indices := by
-    apply alloc.vec.Vec.ext
-    rw [indexPut]
-    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp indexAt
-    rw [← eq, List.set_getElem_self]
-  refine ⟨putHost _, ?_, hostPut _⟩
-  simp only [indices]
+  obtain ⟨states, eq, set⟩ := put h'
+  exact ⟨states, by rw [← eq], set⟩
 
 /-- The request of a timeout: repeat one segment and open no new window. -/
 def again (sequence : U64) : scalar.tcp.Request :=
@@ -124,7 +112,7 @@ theorem split {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : eve
         apply alloc.vec.Vec.ext
         obtain ⟨fits, at'⟩ := List.getElem?_eq_some_iff.mp hostAt
         rw [set, ← at', List.set_getElem_self]
-      rw [this, ← table]
+      rw [this, retable_self table]
   | some hit =>
     obtain ⟨position, g, g', skipped, sender, due, shrinks, rfl⟩ := first
     obtain ⟨flow, sequence, transition⟩ := hit
@@ -274,7 +262,7 @@ theorem Due.repeats {x w : Rust} {node : image.NodeDescriptor} {a : event.Event}
   obtain ⟨h1, h', g1, g2, position', nodes, cursor, sourced, count, at', finds, generatorAt, step, stored,
     states', rfl, set'⟩ := planned_by (x := { x with
       hosts := retable x.hosts { t with states := states }, tcp_transitions := transitions })
-      (t := { t with states := states }) whole rfl planned
+      (t := { t with states := states }) whole (tableOf_retable _ _) planned
   have eq1 : h1 = { h with generators := generators } := by
     have : (states.val)[node.state_slot.val]? = some h1 := at'
     rw [set, List.getElem?_set_self fits] at this
@@ -336,7 +324,7 @@ theorem Due.repeats {x w : Rust} {node : image.NodeDescriptor} {a : event.Event}
   · rw [write]
     change generators.val.set _ _ = _
     rw [gens, List.set_set]
-  · refine ⟨states', transitions, sent, rfl, ?_⟩
+  · refine ⟨states', transitions, sent, by simp only [retable_retable], ?_⟩
     rw [set', set, List.set_set]
     rfl
   · rw [write]

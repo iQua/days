@@ -256,29 +256,17 @@ theorem port_viewed {x : Rust} {node : image.NodeDescriptor} {p : scalar.HostPor
   obtain rfl := same slot
   dsimp only at run
   obtain ⟨⟨o, entry⟩, read, run⟩ := bound run
-  unfold scalar.HostStore.entry_mut at read
-  rw [table] at read
-  dsimp only at read
-  split at read
-  case isFalse => cases same read; simp at run
-  split at read
-  case isFalse => cases same read; simp at run
-  obtain ⟨⟨h, putHost⟩, host, read⟩ := bound read
-  obtain ⟨⟨i, putIndex⟩, index, read⟩ := bound read
-  cases same read
+  cases o with
+  | none => simp at run
+  | some p =>
+  obtain ⟨h, i⟩ := p
+  obtain ⟨hostAt, indexAt, back, put⟩ := table_entry table read
   cases same run
-  obtain ⟨hostAt, hostPut⟩ := SwitchArm.taken host
-  obtain ⟨indexAt, indexPut⟩ := SwitchArm.taken index
   have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
-  rw [at'] at hostAt hostPut
+  simp only [at'] at hostAt indexAt put
   refine ⟨h, hostAt, rfl, fun port sourced => ?_⟩
-  have indices : putIndex i = t.indices := by
-    apply alloc.vec.Vec.ext
-    rw [indexPut]
-    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp indexAt
-    rw [← eq, List.set_getElem_self]
-  refine ⟨putHost _, ?_, hostPut _⟩
-  simp only [indices, Ported]
+  obtain ⟨states, eq, set⟩ := put (Ported h port sourced)
+  exact ⟨states, by rw [← eq]; rfl, set⟩
 
 /-- **A packet that no source here generates leaves its host.** The host counts
     it, and the port is as `Departs` says, with no further arrival. -/
@@ -376,16 +364,11 @@ theorem positioned {x y : Rust} {node : image.NodeDescriptor} {flow : event.Flow
   obtain rfl := same slot
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
   obtain ⟨⟨o, entry⟩, read, run⟩ := bound run
-  unfold scalar.HostStore.entry_mut at read
-  rw [table] at read
-  dsimp only at read
-  split at read
-  case isFalse => cases same read; simp at run
-  split at read
-  case isFalse => cases same read; simp at run
-  obtain ⟨⟨h, putHost⟩, host, read⟩ := bound read
-  obtain ⟨⟨i, putIndex⟩, index, read⟩ := bound read
-  cases same read
+  cases o with
+  | none => simp at run
+  | some p =>
+  obtain ⟨h, i⟩ := p
+  obtain ⟨hostAt, indexAt, back, put⟩ := table_entry table read
   simp only [stage_index.HostStageSlot.parts_mut, bind_ok, uncurry] at run
   obtain ⟨⟨o1, index'⟩, first, run⟩ := bound run
   have still : index' = i.index := by
@@ -396,23 +379,9 @@ theorem positioned {x y : Rust} {node : image.NodeDescriptor} {flow : event.Flow
     cases same first; rfl
   subst still
   cases same run
-  obtain ⟨hostAt, hostPut⟩ := SwitchArm.taken host
-  obtain ⟨indexAt, indexPut⟩ := SwitchArm.taken index
   have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
-  rw [at'] at hostAt hostPut indexAt indexPut
-  refine ⟨?_, i, indexAt, first⟩
-  have indices : putIndex i = t.indices := by
-    apply alloc.vec.Vec.ext
-    rw [indexPut]
-    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp indexAt
-    rw [← eq, List.set_getElem_self]
-  have states : putHost h = t.states := by
-    apply alloc.vec.Vec.ext
-    rw [hostPut]
-    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp hostAt
-    rw [← eq, List.set_getElem_self]
-  simp only [indices, states]
-  cases x; cases t; simp_all
+  simp only [at'] at hostAt indexAt put
+  exact ⟨by rw [back], i, indexAt, first⟩
 
 /-- The injection of the packet `packet`, in a run with spraying. -/
 def Injection (SPRAY : Bool) (w z : Rust) (packet : image.PacketDescriptor) (now : U64) : Prop :=

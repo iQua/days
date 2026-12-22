@@ -103,7 +103,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
   -- The segment waits in the queue.
   obtain ⟨h1', q1, at1', order1, states2, rfl, put2⟩ := TcpSend.enqueued
     (x := { x with packets := ps, hosts := retable x.hosts { t with states := states1 }, tcp_sent_segments := seeded })
-    (t := { t with states := states1 }) whole rfl (TcpSend.reads_of inv') wait
+    (t := { t with states := states1 }) whole (tableOf_retable _ _) (TcpSend.reads_of inv') wait
   obtain rfl := Option.some.inj (at1'.symm.trans at1)
   obtain ⟨summary, observed, departures, mechanism, rfl⟩ := log
   -- The sender fills its window.
@@ -111,12 +111,13 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
   obtain rfl : choice = none := by
     unfold scalar.tcp.select scalar.tcp.Request.START at select
     simpa [eq_comm] using select
+  simp only [retable_retable] at planned
   obtain ⟨h2, h3, g1', g2, q', nodes, cursor, v2, size, at2, found2, generatorAt2, step, ⟨⟨gens3, rfl⟩, set3⟩,
     states3, rfl, put3⟩ := TcpTimeout.planned_by
       (x := { x with
         packets := ps, hosts := retable x.hosts { t with states := states2 }, tcp_sent_segments := seeded, summary := summary
         observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
-      (t := { t with states := states2 }) whole rfl planned
+      (t := { t with states := states2 }) whole (tableOf_retable _ _) planned
   have at2' := wrote put2 (List.getElem?_eq_some_iff.mp at1).1
   obtain rfl := Option.some.inj (at2.symm.trans at2')
   obtain rfl := position' (q := q') found2
@@ -214,14 +215,15 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
   let z : Rust := { x with
     packets := ps, hosts := retable x.hosts { t with states := states3 }, tcp_sent_segments := sent, summary := summary
     observed_packets := observed, departures := departures, mechanism_transitions := mechanism }
+  simp only [retable_retable] at install
   obtain ⟨q, ready, pending, seq, rows, moved, invY, table', _, distinct, absent, wake, batch, wires, all⟩ :=
-    TcpSend.installs (x := z) (t := { t with states := states3 }) whole rfl at3 owner inv' install
+    TcpSend.installs (x := z) (t := { t with states := states3 }) whole (tableOf_retable _ _) at3 owner inv' install
   have absentX : ∀ p ∈ plan.packets.val, packets x p.id.val = none ∧ p.id.val ≠ a.payload.val := by
     intro p mem
     have gone : packets { x with packets := ps } p.id.val = none := absent p mem
     have ne : p.id.val ≠ a.payload.val := by intro eq; rw [eq, here] at gone; cases gone
     exact ⟨(others _ ne).symm.trans gone, ne⟩
-  obtain ⟨s', h', tableY, atY, order⟩ := installs_line (x := z) (t := { t with states := states3 }) whole rfl at3 inv'
+  obtain ⟨s', h', tableY, atY, order⟩ := installs_line (x := z) (t := { t with states := states3 }) whole (tableOf_retable _ _) at3 inv'
     (fun r mem p inside eq => by
       have mem : r ∈ q1.contents := mem
       rw [order1] at mem
@@ -232,7 +234,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
         rw [eq] at this
         omega) install
   obtain ⟨packets', states', ⟨summary', observed', departures', mechanism', rfl⟩, put4⟩ := moved
-  obtain rfl : s' = { t with states := states' } := (scalar.HostStore.Table.inj tableY).symm
+  obtain rfl : s' = { t with states := states' } := Option.some.inj (tableY.symm.trans (tableOf_retable _ _))
   have at4 := wrote put4 (List.getElem?_eq_some_iff.mp at3).1
   obtain rfl := Option.some.inj (at4.symm.trans atY)
   let y : Rust := { z with
@@ -314,7 +316,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
       tx_ready_pending := pending, next_origin_seq := seq }, ⟨{ erase h with generators := gens3, next_payload_seq := cursor, sourced_packets := v2 },
       sent.entries.filter fun s => sends h s.1, plan.packets.val, [], TcpSend.issues a plan.timer ready⟩,
     { other := ⟨rfl, rfl, rfl, rfl⟩, draws := ⟨rfl, rfl⟩, lone := fun is => Bool.noConfusion is, tables := ⟨rfl, rfl⟩, flag := rfl, logs := logs
-      rows := ⟨states', rfl, ?_⟩
+      rows := ⟨states', by simp only [z, retable_retable], ?_⟩
       old := hostAt, erased := rfl, flows := flows, ledger := rfl, aside := .inr ⟨on, asideS.trans asideR⟩
       sources := fun sb => source sb ready head.1
       line := joined

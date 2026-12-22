@@ -137,36 +137,18 @@ theorem tick_owned {sentBits : SentBits} {x y : Rust} {node : image.NodeDescript
   obtain rfl := same slot
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
   obtain ⟨⟨o, entry⟩, read, run⟩ := bound run
-  unfold scalar.HostStore.entry_mut at read
-  rw [table] at read
-  dsimp only at read
-  split at read
-  case isFalse => cases same read; simp at run
-  split at read
-  case isFalse => cases same read; simp at run
-  obtain ⟨⟨s, putHost⟩, host, read⟩ := bound read
-  obtain ⟨⟨i, putIndex⟩, index, read⟩ := bound read
-  cases same read
-  obtain ⟨hostAt, hostPut⟩ := SwitchArm.taken host
-  obtain ⟨indexAt, indexPut⟩ := SwitchArm.taken index
+  cases o with
+  | none => simp at run
+  | some p =>
+  obtain ⟨s, i⟩ := p
+  obtain ⟨hostAt, indexAt, unwritten, _⟩ := table_entry table read
   have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
-  rw [at'] at hostAt hostPut indexAt indexPut
+  rw [at'] at hostAt indexAt
   obtain rfl := Option.some.inj (hostAt.symm.trans stateAt)
-  have back : ({ x with hosts := retable x.hosts { states := putHost s, indices := putIndex i } } : Rust) = x := by
-    have one : putHost s = t.states := by
-      apply alloc.vec.Vec.ext
-      rw [hostPut]
-      obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp hostAt
-      conv_lhs => rw [← eq, List.set_getElem_self]
-    have two : putIndex i = t.indices := by
-      apply alloc.vec.Vec.ext
-      rw [indexPut]
-      obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp indexAt
-      rw [← eq, List.set_getElem_self]
-    rw [one, two, ← table]
+  have back : ({ x with hosts := entry (some (s, i)) } : Rust) = x := by rw [unwritten]
   have indexed' : (rowOf sentBits x node.state_slot.val s).rest.index = some i := by
     change (indices x.hosts)[node.state_slot.val]? = _
-    rw [table]; exact indexAt
+    rw [table_indices table]; exact indexAt
   simp only [stage_index.HostStageSlot.parts_mut, bind_ok, uncurry] at run
   obtain ⟨⟨owners, i'⟩, search, run⟩ := bound run
   have still : i' = i.index := by

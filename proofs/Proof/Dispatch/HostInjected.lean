@@ -139,7 +139,7 @@ theorem index_host (sentBits : SentBits) {x : Rust} {t : scalar.HostTables} (tab
     {slot : Nat} (h : image.HostState) :
     (hostOf sentBits x slot h).privateState.rest.index = t.indices.val[slot]? := by
   change (indices x.hosts)[slot]? = _
-  rw [table]; rfl
+  rw [table_indices table]
 
 /-- **Without a TCP sender.** One new packet at most, and it arrives here later. -/
 theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before out : Children}

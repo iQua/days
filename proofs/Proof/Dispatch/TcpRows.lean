@@ -59,12 +59,12 @@ theorem installs_one {x y : Rust} {node : image.NodeDescriptor} {parent : event.
     issued (x := { x with
         packets := packets, hosts := retable x.hosts { t with states := states }, summary := summary
         observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
-      (t := { t with states := states }) whole rfl last
+      (t := { t with states := states }) whole (tableOf_retable _ _) last
   have hostAt' : states.val[node.state_slot.val]? = some { h0 with queue := q } := by
     rw [set, List.getElem?_set_self (List.getElem?_eq_some_iff.mp at0).1]
   obtain rfl := Option.some.inj (at'.symm.trans hostAt')
   obtain ⟨rows, batch, wires, all⟩ := issued_rows owner send'
-  refine ⟨q, ready, pending, seq, rows, ⟨packets, states', ⟨summary, observed, departures, mechanism, rfl⟩, ?_⟩,
+  refine ⟨q, ready, pending, seq, rows, ⟨packets, states', ⟨summary, observed, departures, mechanism, by simp only [retable_retable]⟩, ?_⟩,
     inv', after, absent, order, wake, batch, wires, all⟩
   rw [set', set, List.set_set]
 
@@ -269,11 +269,11 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
     hosts := retable x.hosts { t with states := states }, tcp_transitions := transitions, tcp_sent_segments := sent }
   obtain ⟨q, ready, pending, seq, rows, ⟨packets, states', ⟨summary, observed, departures, mechanism, eqY⟩, set'⟩,
       inv', after, absent, order, wake, batch, wires, all⟩ :=
-    installs_one (x := mid) (t := { t with states := states }) (h := h') whole rfl
+    installs_one (x := mid) (t := { t with states := states }) (h := h') whole (tableOf_retable _ _)
       (by change states.val[_]? = _; rw [set, List.getElem?_set_self fits]) owner inv one run
   have after : entries y = (entries x).put p.id.val ⟨p, some a.key.time_ns.val, ⟨0, false⟩⟩ := after
   have absent : entries x p.id.val = none := absent
-  have hostsY : y.hosts = retable x.hosts { t with states := states' } := by rw [eqY]
+  have hostsY : y.hosts = retable x.hosts { t with states := states' } := by rw [eqY]; exact retable_retable ..
   have tablesY : y.switch_queue_bytes = x.switch_queue_bytes ∧ y.switch_pfc_orders = x.switch_pfc_orders := by
     rw [eqY]; exact ⟨rfl, rfl⟩
   have sameY : y.local_node = x.local_node ∧ y.image = x.image ∧ y.switch_states = x.switch_states ∧
@@ -366,7 +366,7 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
   have tableY : states'.val = t.states.val.set node.state_slot.val h2 := by
     rw [set']; change states.val.set _ _ = _; rw [set, List.set_set]
   refine ⟨h2, p, _,
-    { hosts := ?_, states := by rw [hostsY, table]; exact tableY, same := sameY, tables := tablesY
+    { hosts := ?_, states := by rw [hostsY, states_retable, table_states table]; exact tableY, same := sameY, tables := tablesY
       port := ⟨busy, gone, link⟩, store := inv', distinct := by simp
       absent := by simpa using absent
       enters := by rw [after]; simp [StoreSpec.Map.put]
@@ -378,12 +378,12 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
       numbered := by simpa using named, grows := by change _ ≤ h'.next_payload_seq.val; omega, join := ?_, order := ?_
       does := .due (o := ⟨h'.generators, h'.next_payload_seq, h'.sourced_packets, TcpLedger.slice (sends h) sent, p,
         plan.timer⟩) (ready := ready) (owner ▸ resends) ?_
-      renewed := ?_, flag := flagY, form := by rw [hostsY, table]; rfl, logs := by rw [ledgerY, ← one]; exact logs
+      renewed := ?_, flag := flagY, form := by rw [hostsY]; exact tabled_retable table, logs := by rw [ledgerY, ← one]; exact logs
       wake := ?_, rest := ?_, waiting := ?_, sent := ⟨rows, batch, wires, all⟩ }⟩
   · -- The other hosts do not send the flow, so they keep their rows.
     unfold HostArm.hosts
-    rw [hostsY, table, ledgerY, sameY.2.1]
-    simp only [HostArm.states, HostArm.indices, tableY]
+    rw [hostsY, states_retable, indices_retable, table_states table, table_indices table, ledgerY, sameY.2.1]
+    simp only [tableY]
     refine List.ext_getElem? fun j => ?_
     simp only [List.getElem?_mapIdx, List.getElem?_set, List.length_mapIdx]
     by_cases at' : node.state_slot.val = j
@@ -486,7 +486,7 @@ theorem moved {sentBits : Model.SentBits} {SPRAY : Bool} {x y : Rust} {node : im
     have fits := (List.getElem?_eq_some_iff.mp hostAt)
     have here : (HostArm.hosts sentBits y)[node.state_slot.val]? =
         some (HostArm.row sentBits t.indices.val y.tcp_sent_segments y.image node.state_slot.val h) := by
-      simp only [HostArm.hosts, List.getElem?_mapIdx, table, HostArm.states, HostArm.indices, hostAt, Option.map_some]
+      simp only [HostArm.hosts, List.getElem?_mapIdx, table_states table, table_indices table, hostAt, Option.map_some]
     obtain ⟨r, gs', ran, first⟩ := TcpProof.Host.expire h.generators.deref_mut.1 a.target a (fun g mem => R.good g mem)
     cases r with
     | some hit =>
@@ -501,7 +501,7 @@ theorem moved {sentBits : Model.SentBits} {SPRAY : Bool} {x y : Rust} {node : im
         sent := ⟨[], .nil .., rfl, by simp⟩ }, .inr rfl⟩⟩
     · obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp here
       exact ((congrArg _ eq.symm).trans (List.set_getElem_self inside)).symm
-    · rw [table]
+    · rw [table_states table]
       exact ((congrArg _ fits.2.symm).trans (List.set_getElem_self fits.1)).symm
   · obtain rfl := Option.some.inj (hostAt.symm.trans at')
     rcases plain with rfl | none

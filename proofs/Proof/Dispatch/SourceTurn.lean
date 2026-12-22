@@ -454,8 +454,8 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
   have ids : ∀ p, p ∈ ([] : List image.PacketDescriptor).map (·.id.val) ++ fresh.toList.map (·.id.val) → ∃ f, fresh = some f ∧ f.id.val = p := by
     intro p inside; simpa using inside
   refine
-    { old := by rw [table]; exact stateAt
-      states := by rw [table]; exact set', index := by rw [table]; rfl, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, calm := Calm.wrote ⟨rfl, rfl, by rw [table]; rfl⟩ rfl
+    { old := by rw [table_states table]; exact stateAt
+      states := by rw [states_retable, table_states table]; exact set', index := layout_retable table, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, calm := Calm.wrote ⟨rfl, rfl, tabled_retable table⟩ rfl
       erased := rfl, flows := ?flows, line := ?line, wake := ?wake, busy := by rw [eqN], departed := by rw [eqN], records := by rw [eqN]
       sends := ⟨rows1 ++ rows2, _, batch_append batch1 batch2, wires, ?cursor, ?brings, ?own, ?one, ?fate⟩
       mine := ?mine

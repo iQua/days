@@ -109,6 +109,7 @@ imports = [
   "Proof.Dispatch.SwiftPaces",
   "Proof.Dispatch.SwiftStamp",
   "Proof.Dispatch.SwiftReady",
+  "Proof.Dispatch.HostTable",
   "Proof.Dispatch.SwiftStore",
   "Proof.Dispatch.NoTcp",
   "Proof.Dispatch.TcpPlan",
@@ -1206,4 +1207,6 @@ results = [
   "DispatchProof.Start.Launch.swift_loaded",
   "DispatchProof.HostArm.built_lists",
   "DispatchProof.HostArm.Lists.same",
+  "DispatchProof.table_entry",
+  "DispatchProof.has_table",
 ]

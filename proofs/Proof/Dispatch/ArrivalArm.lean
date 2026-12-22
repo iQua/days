@@ -176,8 +176,8 @@ theorem Left.frame (E : Left SPRAY x y t slot.val a e h h' b before out) (table 
     (hostStorage sentBits).rows y .switch = (hostStorage sentBits).rows x .switch := by
   obtain ⟨sts, hostsY, set⟩ := E.rows
   obtain ⟨_, net, switches, _⟩ := E.other
-  have own : states y.hosts = (states x.hosts).set slot.val h' := by rw [hostsY, table]; exact set
-  have index : layout y.hosts = layout x.hosts := by rw [hostsY, table]; rfl
+  have own : states y.hosts = (states x.hosts).set slot.val h' := by rw [hostsY, states_retable, table_states table]; exact set
+  have index : layout y.hosts = layout x.hosts := by rw [hostsY]; exact layout_retable table
   have switchRows : (hostStorage sentBits).rows y .switch = (hostStorage sentBits).rows x .switch := by
     change y.switch_states.val.mapIdx _ = x.switch_states.val.mapIdx _
     rw [switches, E.tables.1, E.tables.2, net]
@@ -185,7 +185,7 @@ theorem Left.frame (E : Left SPRAY x y t slot.val a e h h' b before out) (table 
   rcases E.aside with same | ⟨on, aside⟩
   · refine (hosts_set own index same net).trans ?_
     rw [← same]
-  · exact hosts_ledger (mark := none) own index net aside fun i s ne at' => lone i s ne (by rw [table] at at'; exact at') on
+  · exact hosts_ledger (mark := none) own index net aside fun i s ne at' => lone i s ne (by rw [table_states table] at at'; exact at') on
 
 /-- The private rest of the new row is what the plan says. -/
 theorem Left.rest (E : Left SPRAY x y t slot.val a e h h' b before out)
@@ -234,7 +234,7 @@ theorem Left.seats (E : Left SPRAY x y t slot.val a e h h' b before out)
   obtain ⟨whole, net, switches, _⟩ := E.other
   obtain ⟨_, _, _, _, count, _⟩ := E.sends
   refine
-    { old := row_at (by rw [table]; exact E.old), own := own, switches := switchRows
+    { old := row_at (by rw [table_states table]; exact E.old), own := own, switches := switchRows
       same := ?_, start := rfl, whole := whole, single := fun s mem => real.single s (switches ▸ mem)
       store := E.inv, net := net, absent := fun p mem => (E.absent p mem).1, enter := fun p mem => ?_
       kept := fun p old e' now => ?_ }
@@ -358,10 +358,9 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
   obtain ⟨h, hostAt⟩ : ∃ h, t.states.val[slotU.val]? = some h := by
     have fits := sync.valid.2.1 _ mem
     have size : ((hostStorage sentBits).rows x .host).length = t.states.val.length := by
-      refine List.length_mapIdx.trans ?_
-      rw [table]; rfl
+      exact List.length_mapIdx.trans (congrArg List.length (table_states table))
     exact ⟨_, List.getElem?_eq_getElem (size ▸ fits)⟩
-  have stateAt : (states x.hosts)[slotU.val]? = some h := by rw [table]; exact hostAt
+  have stateAt : (states x.hosts)[slotU.val]? = some h := by rw [table_states table]; exact hostAt
   let R := rowOf sentBits x slotU.val h
   have oldR : ((hostStorage sentBits).rows x .host)[slotU.val]? = some R := row_at stateAt
   have here : before.localState ⟨id, .host, slotU.val⟩ = hostOf sentBits x slotU.val h := input read oldR
@@ -377,7 +376,7 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
   have indexed : ∀ {q g}, SourceTick.Finds t slotU.val e.descriptor.flow q → h.generators.val[q.val]? = some g →
       g.flow = e.descriptor.flow := by
     rintro q g ⟨i, index, look⟩ at'
-    have index' : (indices x.hosts)[slotU.val]? = some i := by rw [table]; exact index
+    have index' : (indices x.hosts)[slotU.val]? = some i := by rw [table_indices table]; exact index
     refine still.finds.at' sendersAt (o := ⟨h.roce_selective, some i.index.generators_by_flow, receiversOf h, h.stages.val,
       some i.index.stage_views, some i.index.receivers_by_flow, h.next_payload_seq.val⟩) ?_ rfl
       (first_position_of look) at'
@@ -440,7 +439,7 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
     rw [← at', ← owner]; exact this
   have others : ∀ i s, i ≠ slotU.val → t.states.val[i]? = some s → TcpTimeout.sends h e.descriptor.flow = true →
       ∀ g ∈ s.generators.val, g.flow ≠ e.descriptor.flow := fun i s ne at' on =>
-    lone there stateAt (by rw [table]; exact at') on ne
+    lone there stateAt (by rw [table_states table]; exact at') on ne
   obtain ⟨own', _, _⟩ := E.frame (sentBits := sentBits) table others
   obtain ⟨_, netY, switches, timers⟩ := E.other
   obtain ⟨rows, last, batch, wires, _, brought, sent⟩ := E.sends
@@ -528,7 +527,7 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
     (fun p now => (drawn.noted p now).imp_right fun is => by
       rw [is]
       exact (List.Perm.of_eq (E.queue (sentBits := sentBits) (fix.carried a.payload.val a.target.val)).symm).mem_iff.mpr
-        (E.order.mem_iff.mpr (List.mem_append_right _ List.mem_cons_self))) renewed E.flag (by obtain ⟨_, hostsY, _⟩ := E.rows; rw [hostsY, table]; rfl) segments ?shows ?fit ?laters ?queued ?records stays
+        (E.order.mem_iff.mpr (List.mem_append_right _ List.mem_cons_self))) renewed E.flag (by obtain ⟨_, hostsY, _⟩ := E.rows; rw [hostsY]; exact tabled_retable table) segments ?shows ?fit ?laters ?queued ?records stays
   case apart =>
     refine ⟨fun p old => ?_, fun p f old at' gone => ?_⟩
     · by_cases eq : p = a.payload.val

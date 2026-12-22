@@ -127,25 +127,6 @@ theorem Paces.once {HPCC : Bool} {image : SimulationImage (family (Role Kept))} 
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
 
-/-- The host of a node, as `TransitionState::host_state` reads it. -/
-private theorem host_read {x : Rust} {node : RustTime.image.NodeDescriptor} {t : scalar.HostTables} {h : RustTime.image.HostState}
-    {r : core.result.Result RustTime.image.HostState scalar.ExecutionError}
-    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (stateAt : t.states.val[node.state_slot.val]? = some h)
-    (run : scalar.TransitionState.host_state x node = ok r) : r = .Ok h := by
-  unfold scalar.TransitionState.host_state at run
-  obtain ⟨r0, slot, run⟩ := bound run
-  simp only [scalar.TransitionState.local_state_slot, scalar.state_slot, whole, lift, bind_ok] at slot
-  obtain rfl := same slot
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, scalar.HostStore.state, table] at run
-  obtain ⟨o, read, run⟩ := bound run
-  have eq : o = some h := by
-    have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
-    simp only [core.slice.Slice.get, core.slice.index.Usize.get] at read
-    rw [← same read, ← stateAt, ← at']
-    simp
-  subst eq
-  exact (same run).symm
-
 /-- What the shipped dispatcher runs for the owner of a data packet's flow. -/
 def OwnerRuns (SPRAY : Bool) (z y : Rust) (node : RustTime.image.NodeDescriptor) (a : Raw) (d : RustTime.image.PacketDescriptor)
     (before out : Children) : Option (scalar.TickSource × Usize) → Prop
@@ -203,7 +184,7 @@ theorem paced {HPCC SPRAY : Bool} {x y : Rust} {node : RustTime.image.NodeDescri
           | false => rfl
           | true => cases alone rfl
         subst off
-        have none' := flagged rfl h (List.mem_of_getElem? (by rw [table]; exact stateAt))
+        have none' := flagged rfl h (List.mem_of_getElem? (by rw [table_states table]; exact stateAt))
         refine ⟨none, hpccPair, false, by rw [none']; rfl, .inl (single rfl).symm, .inl rfl, ?_⟩
         simp only [kind, bind_ok, Bool.false_eq_true, ite_false, ite_true, uncurry,
           scalar.host.TransitionState.host_hpcc_pacing_timer] at run
@@ -213,7 +194,7 @@ theorem paced {HPCC SPRAY : Bool} {x y : Rust} {node : RustTime.image.NodeDescri
       cases SELECTIVE with
       | false =>
         simp only [Bool.false_eq_true, ite_false] at run
-        have none' := flagged rfl h (List.mem_of_getElem? (by rw [table]; exact stateAt))
+        have none' := flagged rfl h (List.mem_of_getElem? (by rw [table_states table]; exact stateAt))
         refine ⟨none, _, false, by rw [none']; rfl, .inr ⟨rfl, rfl, rfl⟩, .inr rfl, ?_⟩
         rw [← kind] at run
         dsimp only [uncurry] at run
@@ -230,7 +211,7 @@ theorem paced {HPCC SPRAY : Bool} {x y : Rust} {node : RustTime.image.NodeDescri
         obtain ⟨r, look, run⟩ := bound run
         unfold scalar.host.TransitionState.has_selective_sender at look
         obtain ⟨s, read', look⟩ := bound look
-        obtain rfl := host_read real.whole table stateAt read'
+        obtain rfl := host_seen real.whole (by rw [table_states table]; exact stateAt) read'
         simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at look
         obtain ⟨found, search, eq⟩ := bound look
         cases same eq
@@ -423,7 +404,7 @@ theorem spray_pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SP
       obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp now
       split at is <;> cases is
       exact ⟨e, stored, .inr kind⟩
-  have stateT : t.states.val[n.state_slot.val]? = some h := by rw [table] at stateAt; exact stateAt
+  have stateT : t.states.val[n.state_slot.val]? = some h := by rw [table_states table] at stateAt; exact stateAt
   have low : a.target.val < x.image.nodes.val.length := by
     rw [still.image, nodes, ← owner]; exact small _ called.node
   have named : image.packetIdentity a.payload.val =
