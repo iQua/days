@@ -387,7 +387,9 @@ algorithms: AllGather, ReduceScatter, all-reduce, all-to-all and send/recv.
 - **Recorded remainder.** `policy_iff` lists the two other row shapes that the
   log checker admits. On explicit channels `checkCoverage` derives the block
   size from the log and `checkChannelRings` reads the ring order off it. On
-  seeded pairs the bytes come from the reconstructed matrix. Neither is restated.
+  seeded pairs the bytes come from the reconstructed matrix. Neither comparison
+  is restated. The [Seeded row](../Seeded/ASSUMPTIONS.md) proves that this matrix
+  is the specification's.
   `Reads` takes each channel's inverse as given, because `parseGroups` builds it
   in its permutation check. The reader's loops, its external dependency lookup
   and its NVLink delays are not restated. A row names its external predecessors,

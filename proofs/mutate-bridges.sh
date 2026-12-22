@@ -5,8 +5,8 @@ set -euo pipefail
 
 suite=${1:-all}
 case "$suite" in
-  all|endpoints|ecmp|collectives) ;;
-  *) echo "usage: $0 [all|endpoints|ecmp|collectives]" >&2; exit 2 ;;
+  all|endpoints|ecmp|collectives|seeded) ;;
+  *) echo "usage: $0 [all|endpoints|ecmp|collectives|seeded]" >&2; exit 2 ;;
 esac
 
 # shellcheck source=snapshot.sh
@@ -142,4 +142,13 @@ if [[ "$suite" == "all" || "$suite" == "collectives" ]]; then
     '(row.chunkBytes = bytes && row.chunkOffsetBytes = owner * bytes)' \
     '(row.chunkBytes = bytes && row.chunkOffsetBytes = row.rank * bytes)' \
     '`grind` failed'
+fi
+
+if [[ "$suite" == "all" || "$suite" == "seeded" ]]; then
+  mutate_guard seeded-restore \
+    lean/LeanGuard/Days/Collective/SeededMatrix.lean \
+    Proof.Seeded.Guard restore_eq \
+    'restoreDraw (draw + weight) tail' \
+    'restoreDraw draw tail' \
+    'Type mismatch'
 fi

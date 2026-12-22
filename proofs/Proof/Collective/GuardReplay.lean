@@ -12,8 +12,8 @@ event phase fits its cause. `stage_mem` places that stage in `CollectiveSpec.sta
 
 Outside this statement: explicit channels, whose sizes `checkCoverage` derives from the logged
 channel count and whose order `checkChannelRings` reads off the log, and seeded pairs, whose bytes
-come from the reconstructed matrix. `CollectiveGuard.ring_stage` covers explicit channels in the
-declaration reader.
+come from the reconstructed matrix (`SeededGuard.bytes_eq`). `CollectiveGuard.ring_stage` covers
+explicit channels in the declaration reader.
 -/
 
 namespace CollectiveGuard
