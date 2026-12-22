@@ -80,16 +80,6 @@ pub(in crate::scalar) fn mask(sets: &[impl Controllers; 8]) -> [bool; 8] {
     paused
 }
 
-#[inline(always)]
-pub(in crate::scalar) fn class<'a>(
-    payload: PayloadId,
-    packet: &impl Fn(PayloadId) -> Result<PacketDescriptor, ExecutionError>,
-    flow: &impl Fn(FlowId) -> Result<&'a crate::FlowDescriptor, ExecutionError>,
-) -> Result<usize, ExecutionError> {
-    let d = packet(payload)?;
-    Ok(usize::from(flow(d.flow)?.packet_priority(d.kind)))
-}
-
 pub(in crate::scalar) fn controlled<T>(
     node: NodeId,
     state: Option<T>,
@@ -116,35 +106,26 @@ fn snapshot(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::scalar) fn host<'a, 'b, C: Controllers, P: 'b, It: FnMut() -> Option<usize>>(
+pub(in crate::scalar) fn host(
     parent: Event,
     header: PfcHeader,
     stop: u64,
-    sets: &[C; 8],
-    parked: &'b [P; 8],
-    positions: impl FnOnce(&'b P) -> It,
+    sets: &[impl Controllers; 8],
     in_service: Option<PayloadId>,
     pending: bool,
     cursor: u64,
     queue: (&[PayloadId], &[PayloadId]),
+    class: impl Fn(PayloadId) -> Result<usize, ExecutionError>,
     generators: ProbedTable<'_, crate::FlowGeneratorState>,
-    packet: impl Fn(PayloadId) -> Result<PacketDescriptor, ExecutionError>,
-    flow: impl Fn(FlowId) -> Result<&'a crate::FlowDescriptor, ExecutionError>,
+    pairs: &Option<Box<crate::HostSelectiveRoceState>>,
+    next: impl FnMut() -> Option<usize>,
+    priority: impl Fn(FlowId) -> Result<u8, ExecutionError>,
     children: &mut Vec<Event>,
 ) -> resume::HostStep {
     let p = usize::from(header.priority);
     let port = snapshot(0, sets, p, in_service, pending, cursor);
-    let next = positions(&parked[p]);
     port.receive_host(
-        parent,
-        header,
-        stop,
-        queue,
-        |id| class(id, &packet, &flow),
-        generators,
-        next,
-        |id| Ok(flow(id)?.priority),
-        children,
+        parent, header, stop, queue, class, generators, pairs, next, priority, children,
     )
 }
 

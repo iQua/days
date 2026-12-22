@@ -48,10 +48,11 @@ theorem log_space {log rows : List Row} (before : log.length ≤ Isize.max.toNat
       simp [Isize.max, Isize.numBits, Usize.max, Usize.numBits, h]
   omega
 
-variable {S W T I D F A B V O : Type}
+variable {S W I C Q D F A B V O : Type}
   {ops : pfc.reception.Controllers S} {ids : S → List NodeId}
-  {park : pfc.reception.Parked W} {entries : W → List Nat} {start : Start T W I}
-  {ctx : T} {next : Host.Positions I}
+  {park : pfc.reception.Parked W} {entries : W → List Nat}
+  {next : Host.Positions I} {it : I} {look : Switch.ClassRead C} {c : C}
+  {prio : Host.Priority Q} {q : Q}
   {sets : Sets S} {holds : Sets W} {parked : Nat → List Nat} {service : Option PayloadId}
   {ready : Bool} {cursor : U64} {parent : Event} {header : PfcHeader} {p : Port} {f : Frame}
   {read : PacketRead D} {flows : FlowRead F} {d : D} {fc : F}
@@ -65,7 +66,7 @@ variable {S W T I D F A B V O : Type}
 /-- The three live calls of the host handler on a controlled egress.
 The owner projection returns a mutable slice of unchanged length. It
 cannot select a priority, a parked position or an observation. -/
-theorem host_refines (lib : Ordered ops ids) (inventory : ParkedOps park entries start ctx next)
+theorem host_refines (lib : Ordered ops ids) (inventory : ParkedOps park entries)
     (frame : Control parent header f) (state : State ids sets service ready cursor p)
     (original : Positions entries holds parked)
     (room : (p.mask.getD f.header.priority []).length < Usize.max)
@@ -73,6 +74,8 @@ theorem host_refines (lib : Ordered ops ids) (inventory : ParkedOps park entries
     (image : Senders flows fc f.now table.items stages classes p.mask)
     (check : Checked lookup gate visit arg b put initial contains table.items stages classes
       p.mask parked)
+    (closures : Closures look c prio q read d flows fc)
+    (iter : ∀ w, holds.val[f.header.priority]? = some w → Host.GetPositions next it (entries w))
     (stop : U64) (children : Children) (allocated : children.val.length ≤ Isize.max.toNat)
     (effects : SinkOps sink view) (owner : O)
     (fields : (view owner).owner = ⟨sets, holds, ready, cursor, table⟩)
@@ -86,14 +89,14 @@ theorem host_refines (lib : Ordered ops ids) (inventory : ParkedOps park entries
       let plan := Host.proposal p f stop.val qs
       let changed : HostSlots S W := ⟨controllers, positions, actual.ready, actual.cursor, final⟩
       let done := (Host.effects p f stop.val qs).takeWhile fun e => decide (e.restart.tick ≤ maxWord)
-      pfc.reception.host ops next start read flows parent header stop old.controllers old.positions
-        ctx service old.ready old.cursor (left, right) old.generators d fc children = ok (actual, final, out) ∧
+      pfc.reception.host ops look next prio parent header stop old.controllers service old.ready
+        old.cursor (left, right) c old.generators none it q children = ok (actual, final, out) ∧
       pfc.reception.HostStep.store ops park actual old.controllers old.positions old.ready old.cursor =
         ok (hostReceipt actual, controllers, positions, actual.ready, actual.cursor) ∧
       pfc.reception.Receipt.finish sink (hostReceipt actual) (write changed) = ok (status, endState) ∧
-      qs.Pairwise (fun q r : Host.Pair => q.parked.flow < r.parked.flow) ∧
-      Host.PairTable (hostData ops next start read flows) fc f.now table.items qs ∧
-      (∀ c i, (∃ q ∈ qs, q.parked.priority = c ∧ q.position = i) ↔
+      qs.Pairwise (fun a b : Host.Pair => a.parked.flow < b.parked.flow) ∧
+      Host.PairTable prio q f.now table.items qs ∧
+      (∀ c i, (∃ a ∈ qs, a.parked.priority = c ∧ a.position = i) ↔
         Host.Selected table.items stages classes p.mask c i) ∧
       Host.Applied parent table.items.val done written final.items.val ∧
       State ids controllers service actual.ready actual.cursor (committed p plan) ∧
@@ -105,7 +108,8 @@ theorem host_refines (lib : Ordered ops ids) (inventory : ParkedOps park entries
       (∀ x ∈ packets, ∃ packet, (view owner).packets x.2.id = some packet ∧ packet.descriptor = x.2) := by
   rw [fields]
   obtain ⟨qs, actual, final, out, run, order, all, pairs, result⟩ :=
-    host_read lib inventory frame state original room queue image check stop children allocated
+    host_read lib inventory frame state original room queue image check closures iter
+      stop children allocated
   obtain ⟨controllers, positions, stored, installed, leftOver⟩ :=
     store_refines lib inventory frame state original room result
   obtain ⟨written, applied, prepared, numbered, size⟩ :=

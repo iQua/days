@@ -220,6 +220,7 @@ fn feedback_image() -> SimulationImage {
     image.host_states[0].next_origin_seq = 0;
     image.host_states[0].next_payload_seq = 0;
     image.host_states[1].next_origin_seq = 1;
+    image.host_states[1].next_payload_seq = 1;
     let feedback = PacketDescriptor {
         id: PayloadId(1),
         flow: GENERATOR_FLOW,
@@ -484,7 +485,7 @@ fn reverse_switch_feedback_image() -> SimulationImage {
                 swift_receivers: None,
                 pfc: None,
                 next_origin_seq: 2,
-                next_payload_seq: 0,
+                next_payload_seq: 2,
                 sourced_packets: 0,
                 departed_packets: 0,
                 received_packets: 0,
@@ -630,7 +631,7 @@ fn fifo_taildrop_image() -> SimulationImage {
                 swift_receivers: None,
                 pfc: None,
                 next_origin_seq: 5,
-                next_payload_seq: 0,
+                next_payload_seq: 5,
                 sourced_packets: 0,
                 departed_packets: 0,
                 received_packets: 0,
@@ -1232,6 +1233,7 @@ fn rich_mid_state_image() -> SimulationImage {
     image.host_states[1].queue.push_back(feedback.id);
     image.host_states[1].tx_ready_pending = true;
     image.host_states[1].next_origin_seq = 1;
+    image.host_states[1].next_payload_seq = 1;
     image.channels.push(
         RemoteChannel::for_packet_link(image.links[1], feedback.size_bytes)
             .expect("feedback channel delay must fit"),
@@ -1501,7 +1503,6 @@ fn metal_global_outbox_capacity_faults_only_the_legacy_staged_exchange() {
         for state in image.host_states.iter_mut().step_by(2) {
             state.queue.truncate(count);
             state.sourced_packets = count as u64;
-            state.next_payload_seq = count as u64;
         }
         image
     };
@@ -1824,6 +1825,7 @@ fn metal_channel_retry_grows_only_the_faulting_stream() {
         ecn_marked: false,
         kind: PacketKind::Data,
     });
+    image.host_states[1].next_payload_seq = 1;
     image.channels.push(
         RemoteChannel::for_packet_link(reverse, 2).expect("unused reverse channel delay must fit"),
     );
@@ -1970,7 +1972,6 @@ fn metal_preserves_accepted_orphan_packet_snapshots() {
     let mut image = generator_image(GeneratorTermination::Bytes(2));
     image.host_states[0].generators.clear();
     image.host_states[0].next_origin_seq = 0;
-    image.host_states[0].next_payload_seq = 0;
     image.initial_events.clear();
 
     assert_full_parity(&image, None);
@@ -2268,7 +2269,6 @@ fn metal_full_domain_stop_uses_the_one_past_u64_sentinel() {
     let mut image = generator_image(GeneratorTermination::Bytes(2));
     image.stop_time_ns = u64::MAX;
     image.host_states[0].generators.clear();
-    image.host_states[0].next_payload_seq = 0;
     image.initial_events[0] = Event {
         key: EventKey {
             time_ns: u64::MAX - 2,
@@ -2288,7 +2288,6 @@ fn terminal_arrival_at_max(stop_time_ns: u64) -> SimulationImage {
     let mut image = generator_image(GeneratorTermination::Bytes(2));
     image.stop_time_ns = stop_time_ns;
     image.host_states[0].generators.clear();
-    image.host_states[0].next_payload_seq = 0;
     image.initial_events[0] = Event {
         key: EventKey {
             time_ns: u64::MAX,

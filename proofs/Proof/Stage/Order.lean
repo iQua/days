@@ -1,7 +1,7 @@
 import Proof.Stage.Index
 
 /-! Repeated calls of the extracted search during a single host event. The
-driver supplies its iterator and the frame of each successful activation.
+driver supplies the frame of each successful activation.
 A generator can change status as it opens, including remaining blocked. -/
 namespace StageProof
 
@@ -16,19 +16,17 @@ def Eligible (table : Table) (stages : Stages) (i : Nat) : Prop :=
 /-- One actual scan, on a current ordered view. Its result is observed,
 without a hypothesis about which position should win. -/
 def Scanned (table : Table) (stages : Stages) (answer : Option Nat) : Prop :=
-  ∃ (S : Type) (read : Reader S) (state : S) (positions : List Nat)
-    (out : Option Usize) (n : Usize),
-    Enumerates read state positions ∧
+  ∃ (positions : Positions) (out : Option Usize) (n : Usize),
     (∀ i, table.val.length ≤ i → stages i = none) ∧
-    indexed (· ∈ positions) stages ∧ positions.Pairwise (· < ·) ∧
-    stage_index.first_blocked read table state = ok (out, n) ∧
+    indexed (· ∈ positions.list) stages ∧ positions.list.Pairwise (· < ·) ∧
+    stage_index.first_blocked table positions = ok (out, n) ∧
     out.map UScalar.val = answer
 
 private theorem Scanned.first {table : Table} {stages : Stages} {out : Option Nat}
     (scan : Scanned table stages out) : StageSpec.First (Eligible table stages) out := by
-  obtain ⟨S, read, state, positions, x, n, feed, aligned, view, order, ran, rfl⟩ := scan
+  obtain ⟨positions, x, n, aligned, view, order, ran, rfl⟩ := scan
   obtain ⟨y, _, call, least, _⟩ :=
-    first_ready read table state positions feed stages aligned view order
+    first_ready table positions stages aligned view order
   rw [ran, ok.injEq, Prod.mk.injEq] at call
   rw [call.1]
   exact least

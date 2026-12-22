@@ -45,15 +45,15 @@ variable {image : SimulationImage (family (Role H))}
 theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
     {disc : Discipline (Role H)} {good : Kept → Prop}
     {course : Course} {payloads : RoleState (family (Role H)) .host → Nat} {reached : Reached H}
-    {T V : Type} {describe : RustTime.image.PacketDescriptor → T}
-    {record : Rust → NodeDescriptor → Nat → V} {fix : Fixed T V}
+    {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
+    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
       x.image = y.image → hosts x = hosts y)
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
-    (run : InRun d image (reads describe record payloads) course fix .SwitchTxComplete (Completes image disc) reached)
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxComplete (Completes image disc) reached)
     (supplied : Supplied sentBits hosts disc good)
     (buf : TimerBuffer d (view (storage sentBits hosts) image (Inv sentBits image hosts good course payloads reached)))
     (held : buf.held = (storage sentBits hosts).timers)
@@ -177,7 +177,13 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
         rw [sent, empty, wakes]
         simp only [List.nil_append, reserved, stored]
         cases q'.tx_ready_pending <;> cases c.next <;> simp
-      stored := E.stored, table := E.table, store := E.store, whole := E.whole
+      stored := E.stored, table := E.table, store := E.store, whole := E.whole, net := E.net
+      quiet := by unfold HostArm.senders; rw [E.hosts]
+      paths := E.paths
+      records := funext fun m => funext fun p => HostArm.held_switch E.read E.states E.hosts fun _ _ => by
+        have same := advanced_control E.step
+        have same := congrArg (fun c => recordIn (recordsOf c) p) same
+        rw [E.queues, E.lone]; exact same
       single := by
         intro t mem
         rw [E.states] at mem
@@ -192,7 +198,7 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
     exact supplied.ticks clock absent behind
   rw [show disc.finish .switch p.rest _ a = N.rest from restN.symm] at ticks
   refine released.shown (disc := disc) owned ids oracle distinct buf held rest' sync wf live mem owner rfl
-    kindA input chosen restN ?_ ?_ ?_ ticks.2 ?_ told stays
+    kindA input chosen restN ?_ ?_ ?_ ticks.2 ?_ (run.still here) told stays
   · intro r inside
     rw [rows'] at inside
     rcases List.mem_or_eq_of_mem_set inside with old | rfl
@@ -301,15 +307,15 @@ theorem ports_supplied (hosts : Rust → List (Row H)) (host : Discipline (Role 
 theorem ports_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
     (host : Discipline (Role H)) {course : Course}
     {payloads : RoleState (family (Role H)) .host → Nat} {reached : Reached H}
-    {T V : Type} {describe : RustTime.image.PacketDescriptor → T}
-    {record : Rust → NodeDescriptor → Nat → V} {fix : Fixed T V}
+    {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
+    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
       x.image = y.image → hosts x = hosts y)
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
-    (run : InRun d image (reads describe record payloads) course fix .SwitchTxComplete
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxComplete
       (Completes image (ports host)) reached)
     (buf : TimerBuffer d (view (storage sentBits hosts) image
       (Inv sentBits image hosts (fun _ => True) course payloads reached)))

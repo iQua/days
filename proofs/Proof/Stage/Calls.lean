@@ -28,27 +28,28 @@ def Took (x y : Pending) (flow : U64) (c : Cause) : Prop :=
 /-- The host supplies only its scan, actual accesses and write-backs.
 No clause specifies the order of the calls, the chosen position, or
 how the buffers or the other slots should look after a call. -/
-structure Calls {S : Type} (ops : stage.Batch S) (host : S → Host) (p : Event)
-    (full : Bool) : Prop where
-  stop : ∀ x y, ops.ready x = ok (.Ok none, y) →
-    Scanned (host x).generators (view (host x).stages) none ∧ host y = host x
-  ready : ∀ x y c, ops.ready x = ok (.Ok (some c), y) →
+structure Calls {S : Type} (spray : Bool) (ops : stage.Batch S) (host : S → stage.Work → Host)
+    (p : Event) (full : Bool) : Prop where
+  stop : ∀ x v y w, ops.ready x v = ok (.Ok none, y, w) →
+    Scanned (host x v).generators (view (host x v).stages) none ∧ host y w = host x v
+  ready : ∀ x v y w c, ops.ready x v = ok (.Ok (some c), y, w) →
     ∃ i : Usize, ∃ g stageBefore stageAfter slots causes,
-      Scanned (host x).generators (view (host x).stages) (some i.val) ∧
-      (host x).generators.val[i.val]? = some g ∧
-      view (host x).stages i.val = some stageBefore ∧
-      stage_index.mark_active (host x).stages i = ok (some stageAfter, slots) ∧
-      Took (host x).causes causes g.flow c ∧
-      host y = { host x with stages := slots, causes := causes }
-  prepare : ∀ x y flow plan (i : Usize) g, ops.prepare x flow = ok (.Ok plan, y) →
-    (host x).generators.val[i.val]? = some g → g.flow = flow →
-    ∃ put updated, stage_index.slot_mut (host x).generators i = ok (g, put) ∧
-      host y = { host x with generators := put updated }
-  record : ∀ x y c n active, ops.record x c n active = ok (.Ok (), y) →
-    ∃ rows, RecordedAt full (host x).rows rows c n active ∧ host y = { host x with rows := rows }
-  publish : ∀ x y plan, ops.publish x plan = ok (.Ok (), y) →
-    ∃ head next out, Submitted p (host x).cursor next (host x).queue out head plan ∧
-      host y = { host x with cursor := next, queue := out }
+      Scanned (host x v).generators (view (host x v).stages) (some i.val) ∧
+      (host x v).generators.val[i.val]? = some g ∧
+      view (host x v).stages i.val = some stageBefore ∧
+      stage_index.mark_active (host x v).stages i = ok (some stageAfter, slots) ∧
+      Took (host x v).causes causes g.flow c ∧
+      host y w = { host x v with stages := slots, causes := causes }
+  prepare : ∀ x v y w flow plan (i : Usize) g, ops.prepare x v flow = ok (.Ok plan, y, w) →
+    (host x v).generators.val[i.val]? = some g → g.flow = flow →
+    ∃ put updated, stage_index.slot_mut (host x v).generators i = ok (g, put) ∧
+      host y w = { host x v with generators := put updated }
+  record : ∀ x v y w c n active, ops.record x v c n active = ok (.Ok (), y, w) →
+    ∃ rows, RecordedAt full (host x v).rows rows c n active ∧
+      host y w = { host x v with rows := rows }
+  publish : ∀ x v y w plan, ops.publish spray x v plan = ok (.Ok (), y, w) →
+    ∃ head next out, Submitted p (host x v).cursor next (host x v).queue out head plan ∧
+      host y w = { host x v with cursor := next, queue := out }
 
 structure Move (p : Event) (x y : Host) (full : Bool) (n i : Nat) (r : Release) : Prop where
   scan : Scanned x.generators (view x.stages) (some i)
@@ -73,29 +74,29 @@ theorem Took.spent {x y : Pending} {flow : U64} {c : Cause} (step : Took x y flo
 
 /-- Derive one whole frame. In particular the other generator slots are
 independent of which sender implementation was selected. -/
-theorem activation_frame {S : Type} {ops : stage.Batch S} {host : S → Host}
-    {p : Event} {full : Bool} (calls : Calls ops host p full)
-    {x a b d y : S} {c : Cause} {plan : stage.Publication} {n : U64}
-    (ready : ops.ready x = ok (.Ok (some c), a))
-    (prepare : ops.prepare a c.flow = ok (.Ok plan, b))
-    (record : ops.record b c n true = ok (.Ok (), d))
-    (publish : ops.publish d plan = ok (.Ok (), y)) :
-    ∃ i head, Move p (host x) (host y) full n.val i
-      ⟨c, children p (host x).cursor head plan⟩ := by
+theorem activation_frame {S : Type} {spray : Bool} {ops : stage.Batch S}
+    {host : S → stage.Work → Host} {p : Event} {full : Bool} (calls : Calls spray ops host p full)
+    {x a b d y : S} {x' a' b' d' y' : stage.Work} {c : Cause} {plan : stage.Publication} {n : U64}
+    (ready : ops.ready x x' = ok (.Ok (some c), a, a'))
+    (prepare : ops.prepare a a' c.flow = ok (.Ok plan, b, b'))
+    (record : ops.record b b' c n true = ok (.Ok (), d, d'))
+    (publish : ops.publish spray d d' plan = ok (.Ok (), y, y')) :
+    ∃ i head, Move p (host x x') (host y y') full n.val i
+      ⟨c, children p (host x x').cursor head plan⟩ := by
   obtain ⟨i, g, s, t, slots, causes, scan, get, atSlot, marked, took, ha⟩ :=
-    calls.ready x a c ready
+    calls.ready x x' a a' c ready
   obtain ⟨flow, spent⟩ := took.spent
   obtain ⟨m, flag, retired, other⟩ := mark_active _ _ _ atSlot
   rw [marked, ok.injEq, Prod.mk.injEq] at flag
   obtain ⟨_, rfl⟩ := flag
-  have getA : (host a).generators.val[i.val]? = some g := by rw [ha]; exact get
-  obtain ⟨put, update, borrow, hb⟩ := calls.prepare a b c.flow plan i g prepare getA flow.symm
+  have getA : (host a a').generators.val[i.val]? = some g := by rw [ha]; exact get
+  obtain ⟨put, update, borrow, hb⟩ := calls.prepare a a' b b' c.flow plan i g prepare getA flow.symm
   obtain ⟨_, back, read, _, frame⟩ :=
-    generator_frame (host a).generators i (List.getElem?_eq_some_iff.mp getA).1
+    generator_frame (host a a').generators i (List.getElem?_eq_some_iff.mp getA).1
   rw [borrow, ok.injEq, Prod.mk.injEq] at read
   obtain ⟨_, rfl⟩ := read
-  obtain ⟨rows, wrote, hd⟩ := calls.record b d c n true record
-  obtain ⟨head, next, out, issued, hy⟩ := calls.publish d y plan publish
+  obtain ⟨rows, wrote, hd⟩ := calls.record b b' d d' c n true record
+  obtain ⟨head, next, out, issued, hy⟩ := calls.publish d d' y y' plan publish
   obtain ⟨append, inc⟩ := publication _ _ _ _ _ _ _ issued
   have row := logged wrote
   refine ⟨i.val, head, ?_⟩

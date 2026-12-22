@@ -15,17 +15,12 @@ def Positions {W : Type} (entries : W → List Nat) (sets : Sets W)
     (parked : Nat → List Nat) : Prop :=
   ∀ i : Nat, i < 8 → ∃ w, sets.val[i]? = some w ∧ entries w = parked i
 
-abbrev Start (T W I : Type) := core.ops.function.FnOnce T W I
-
-structure ParkedOps {W T I : Type} (ops : pfc.reception.Parked W)
-    (entries : W → List Nat) (start : Start T W I) (ctx : T) (next : Host.Positions I) : Prop where
+structure ParkedOps {W : Type} (ops : pfc.reception.Parked W) (entries : W → List Nat) : Prop where
   order : ∀ w, (entries w).Pairwise (· < ·)
-  iterate : ∀ w, ∃ it, start.call_once ctx w = ok it ∧ Host.GetPositions next it (entries w)
   clear : ∀ w, ∃ empty, ops.clear w = ok empty ∧ entries empty = []
 
-variable {S W T I : Type} {ops : pfc.reception.Controllers S} {ids : S → List NodeId}
-  {park : pfc.reception.Parked W} {entries : W → List Nat} {start : Start T W I}
-  {ctx : T} {next : Host.Positions I}
+variable {S W : Type} {ops : pfc.reception.Controllers S} {ids : S → List NodeId}
+  {park : pfc.reception.Parked W} {entries : W → List Nat}
   {sets : Sets S} {holds : Sets W} {parked : Nat → List Nat} {service : Option PayloadId}
   {ready : Bool} {cursor : U64} {parent : Event} {header : PfcHeader} {p : Port} {f : Frame}
   {stop : Nat} {qs : List Host.Pair} {children out : Children}
@@ -51,7 +46,7 @@ private theorem discharge (original : Positions entries holds parked) (i : Usize
 
 /-- The store uses the control row's priority for both writes. Even
 partial restarts and sequence exhaustion retain the committed port. -/
-theorem store_refines (lib : Ordered ops ids) (inventory : ParkedOps park entries start ctx next)
+theorem store_refines (lib : Ordered ops ids) (inventory : ParkedOps park entries)
     (frame : Control parent header f) (state : State ids sets service ready cursor p)
     (original : Positions entries holds parked)
     (room : (p.mask.getD f.header.priority []).length < Usize.max)

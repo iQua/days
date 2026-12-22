@@ -1,5 +1,6 @@
 import Proof.Dispatch.Model
 import Proof.Dispatch.Library
+import Proof.Dispatch.Choices
 import Proof.PacketStore.Shipped2
 
 /-! # What the switch completion's callees do to the real `TransitionState`
@@ -218,33 +219,21 @@ theorem port {SPRAY : Bool} {parent : event.Event} {next busy left token : Optio
         (obtain ⟨rfl, rfl, rfl, rfl⟩ := run; simpa using add.2.1)
   · simp at run
 
-/-- Finishing may also drop the packet's path choice, when the run sprays. -/
-theorem finish_mode {SPRAY : Bool} {x y : Rust} {node : event.NodeId} {payload : event.PayloadId}
-    {packet : image.PacketDescriptor}
-    (run : scalar.TransitionState.finish_transmission_mode SPRAY x node payload =
-      ok (.Ok packet, y)) :
-    ∃ z, scalar.TransitionState.finish_transmission x node payload = ok (.Ok packet, z) ∧
-      ∃ choices, y = { z with spray := choices } := by
-  unfold scalar.TransitionState.finish_transmission_mode at run
-  obtain ⟨⟨r, z⟩, finish, run⟩ := bound run
-  cases r with
-  | Err e =>
-    simp [core.result.Result.Insts.CoreOpsTry.branch,
-      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-  | Ok packet' =>
-  obtain ⟨cf, again, run⟩ := bound run
-  cases same again
-  cases SPRAY with
-  | false => cases same run; exact ⟨_, finish, _, rfl⟩
-  | true =>
-  obtain ⟨o, _, run⟩ := bound (m := packet_store.PacketStore.get _ _ _ _) run
-  cases gone : core.option.Option.is_none o with
-  | false => simp only [gone] at run; cases same run; exact ⟨_, finish, _, rfl⟩
-  | true =>
-  simp only [gone, ite_true] at run
-  obtain ⟨w, drop, run⟩ := bound run
-  cases same run
-  refine ⟨z, finish, ?_⟩
+/-- **A call that drops the path choice of a packet that is no longer stored** keeps the
+    paths of the stored packets and writes the choices only. -/
+theorem dropped {z w : Rust} {payload : event.PayloadId} {o : Option scalar.ResidentPacket}
+    (look : packet_store.PacketStore.get scalar.ResidentPacket.Insts.Days_executorPacket_storeResident
+      scalar.ResidentPacket.Insts.CoreMarkerCopy z.packets payload = ok o)
+    (gone : core.option.Option.is_none o = true)
+    (drop : scalar.TransitionState.drop_spray_choice z payload = ok w) :
+    (StoreProof.StoreInv StoreProof.payloadOf z.packets → KeepsPaths z w) ∧
+      ∃ choices, w = { z with spray := choices } := by
+  refine ⟨fun inv => dropped_choice drop ?_, ?_⟩
+  · rw [StoreProof.store_get _ _ _ StoreProof.reads _ inv] at look
+    rw [same look]
+    cases o with
+    | none => rfl
+    | some _ => simp [core.option.Option.is_none] at gone
   unfold scalar.TransitionState.drop_spray_choice at drop
   obtain ⟨full, _, drop⟩ := bound drop
   cases kind : z.spray with
@@ -258,6 +247,36 @@ theorem finish_mode {SPRAY : Bool} {x y : Rust} {node : event.NodeId} {payload :
   cases full with
   | true => obtain ⟨v, _, drop⟩ := bound drop; cases same drop; exact ⟨_, rfl⟩
   | false => cases same drop; exact ⟨_, rfl⟩
+
+/-- Finishing may also drop the packet's path choice, when the run sprays, but only if
+    the packet is no longer stored. -/
+theorem finish_mode {SPRAY : Bool} {x y : Rust} {node : event.NodeId} {payload : event.PayloadId}
+    {packet : image.PacketDescriptor}
+    (run : scalar.TransitionState.finish_transmission_mode SPRAY x node payload =
+      ok (.Ok packet, y)) :
+    ∃ z, scalar.TransitionState.finish_transmission x node payload = ok (.Ok packet, z) ∧
+      (StoreProof.StoreInv StoreProof.payloadOf z.packets → KeepsPaths z y) ∧
+      ∃ choices, y = { z with spray := choices } := by
+  unfold scalar.TransitionState.finish_transmission_mode at run
+  obtain ⟨⟨r, z⟩, finish, run⟩ := bound run
+  cases r with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok packet' =>
+  obtain ⟨cf, again, run⟩ := bound run
+  cases same again
+  cases SPRAY with
+  | false => cases same run; exact ⟨_, finish, fun _ => .of rfl rfl, _, rfl⟩
+  | true =>
+  obtain ⟨o, look, run⟩ := bound (m := packet_store.PacketStore.get _ _ _ _) run
+  cases gone : core.option.Option.is_none o with
+  | false => simp only [gone] at run; cases same run; exact ⟨_, finish, fun _ => .of rfl rfl, _, rfl⟩
+  | true =>
+  simp only [gone, ite_true] at run
+  obtain ⟨w, drop, run⟩ := bound run
+  cases same run
+  exact ⟨z, finish, dropped look gone drop⟩
 
 /-- What the arm runs after the discipline's own step, on the queue `queue`
     as that step left it. The extracted arm repeats this text per discipline;
@@ -373,6 +392,14 @@ def Advanced (queue : image.SwitchQueueState) (packet : image.PacketDescriptor) 
       Library.tagOps wfq packet now rate node = ok (.Ok (), wfq') ∧
       after = { queue with scheduler := .WeightedFairQueue wfq' }
   | _ => after = queue
+
+/-- The discipline's completion step writes the scheduler only. -/
+theorem advanced_control {q q' : image.SwitchQueueState} {packet : image.PacketDescriptor} {now rate : U64}
+    {node : event.NodeId} (step : Advanced q packet now rate node q') : q'.pfc = q.pfc := by
+  unfold Advanced at step
+  split at step
+  · obtain ⟨_, _, rfl⟩ := step; rfl
+  · rw [step]
 
 /-- **The shipped arm, taken apart.** A successful `switch_tx_complete`
     finishes the transmission, reads its decision, advances the discipline

@@ -36,7 +36,7 @@ private theorem traverse (s : Table) (stop : U64) (records : Records) (timers : 
     (nr : records.val.length + 2 * qs.length ≤ Usize.max)
     (nt : timers.val.length + qs.length ≤ Usize.max) :
     ∃ status out ts final,
-      restart_all_loop next read (fun t => t) parent stop s it ctx records timers =
+      restart_all_loop next read (fun t => t) parent stop s none it ctx records timers =
         ok (status, out, ts, final) ∧
       Batch parent s records timers (qs.map fun q => q.resume parent.key.time_ns.val stop.val)
         status final out ts := by
@@ -97,7 +97,7 @@ theorem restart_all_refines (table : ProbedTable FlowGeneratorState) (stop : U64
     (positions : Enumerates next it qs)
     (view : PairTable read ctx parent.key.time_ns.val table.items qs)
     (room : 2 * qs.length ≤ Usize.max) :
-    ∃ status final out timers, restart_all next read parent stop table it ctx
+    ∃ status final out timers, restart_all next read parent stop table none it ctx
       (alloc.vec.Vec.new _) (alloc.vec.Vec.new _) = ok (status, final, out, timers) ∧
       Batch parent table.items (alloc.vec.Vec.new _) (alloc.vec.Vec.new _)
         (qs.map fun q => q.resume parent.key.time_ns.val stop.val) status final.items out timers := by

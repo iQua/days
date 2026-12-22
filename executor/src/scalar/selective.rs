@@ -50,7 +50,7 @@ pub(super) fn find_sender_mut(
     let Some(state) = selective else {
         return None;
     };
-    match sender_position(&state.senders, flow) {
+    match flow_position(&state.senders, flow) {
         Some(position) => Some(&mut state.senders[position]),
         None => None,
     }
@@ -64,29 +64,9 @@ pub(super) fn find_sender(
     let Some(state) = selective else {
         return None;
     };
-    match sender_position(&state.senders, flow) {
+    match flow_position(&state.senders, flow) {
         Some(position) => Some(&state.senders[position]),
         None => None,
-    }
-}
-
-/// The position of `flow` among a host's selective senders, which are sorted by flow.
-#[inline(always)]
-fn sender_position(senders: &[RoceSelectiveSenderState], flow: FlowId) -> Option<usize> {
-    let mut low = 0;
-    let mut high = senders.len();
-    while low < high {
-        let middle = low + (high - low) / 2;
-        if senders[middle].flow.0 < flow.0 {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
-    }
-    if low < senders.len() && senders[low].flow == flow {
-        Some(low)
-    } else {
-        None
     }
 }
 
@@ -95,9 +75,13 @@ pub(super) fn find_receiver_mut(
     selective: &mut Option<Box<crate::HostSelectiveRoceState>>,
     flow: FlowId,
 ) -> Option<&mut RoceSelectiveReceiverState> {
-    let receivers = &mut selective.as_deref_mut()?.receivers;
-    let idx = receivers.binary_search_by_key(&flow, |r| r.flow).ok()?;
-    Some(&mut receivers[idx])
+    let Some(state) = selective else {
+        return None;
+    };
+    match flow_position(&state.receivers, flow) {
+        Some(position) => Some(&mut state.receivers[position]),
+        None => None,
+    }
 }
 
 /// Settle status and mirror outstanding bytes into generator feedback counters.

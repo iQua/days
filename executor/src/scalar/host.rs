@@ -1,70 +1,77 @@
 //! Host event handlers shared by Scalar and CPU.
 
+// The library model of `?` drops the borrow that a function returns, so calls such as
+// `host_parts_mut` are taken apart with `match`.
+// It has `mem::replace` but not `mem::take`.
+#![allow(clippy::question_mark, clippy::mem_replace_with_default)]
+
 use super::*;
 
 mod timeout;
 
-struct Activation<'a, 'image, const SPRAY: bool> {
-    host: &'a mut TransitionState<'image>,
-    node: NodeDescriptor,
-    parent: Event,
-    causes: PendingCauses,
-    children: &'a mut Vec<Event>,
-}
-
-impl<const SPRAY: bool> stage::Batch for Activation<'_, '_, SPRAY> {
-    fn ready(&mut self) -> Result<Option<PendingCollectiveProgress>, ExecutionError> {
-        let (mut state, index) = self.host.host_parts_mut(self.node)?;
-        let Some(position) = index.first_ready(&state.generators, &state.stages) else {
-            return Ok(None);
+impl stage::Batch for TransitionState<'_> {
+    fn ready(
+        &mut self,
+        work: &mut stage::Work,
+    ) -> Result<Option<PendingCollectiveProgress>, ExecutionError> {
+        let flow = match self.host_parts_mut(work.node) {
+            Ok((mut state, index)) => {
+                let Some(position) = index.first_ready(&state.generators, &state.stages) else {
+                    return Ok(None);
+                };
+                let stage = state
+                    .stages
+                    .activate(position)
+                    .expect("a ready stage carries its record");
+                index.refresh_releasable(position, Some(stage));
+                state.generators[position].flow
+            }
+            Err(error) => return Err(error),
         };
-        let stage = state
-            .stages
-            .activate(position)
-            .expect("a ready stage carries its record");
-        index.refresh_releasable(position, Some(stage));
-        let flow = state.generators[position].flow;
-        let cause = self.causes.take(flow, &mut self.host.stage_probe).ok_or(
-            ExecutionError::UnexpectedGeneratorEmission {
-                node: self.node.id,
+        match work.causes.take(flow, &mut self.stage_probe) {
+            Some(cause) => Ok(Some(cause)),
+            None => Err(ExecutionError::UnexpectedGeneratorEmission {
+                node: work.node.id,
                 flow,
-                payload: self.parent.payload,
-            },
-        )?;
-        Ok(Some(cause))
+                payload: work.parent.payload,
+            }),
+        }
     }
 
-    fn prepare(&mut self, flow: FlowId) -> Result<stage::Publication, ExecutionError> {
-        self.host
-            .activate_wrapped_stage(self.node, self.parent, flow)
+    fn prepare(
+        &mut self,
+        work: &mut stage::Work,
+        flow: FlowId,
+    ) -> Result<stage::Publication, ExecutionError> {
+        self.activate_wrapped_stage(work.node, work.parent, flow)
     }
 
     fn record(
         &mut self,
+        work: &mut stage::Work,
         cause: PendingCollectiveProgress,
         ordinal: u64,
         activated: bool,
     ) -> Result<(), ExecutionError> {
-        self.host
-            .push_stage_progress(self.node, self.parent, cause, ordinal, activated)
+        self.push_stage_progress(work.node, work.parent, cause, ordinal, activated)
     }
 
-    fn publish(&mut self, plan: stage::Publication) -> Result<(), ExecutionError> {
+    fn publish<const SPRAY: bool>(
+        &mut self,
+        work: &mut stage::Work,
+        plan: stage::Publication,
+    ) -> Result<(), ExecutionError> {
         match plan {
             stage::Publication::Tcp(plan) => {
-                self.host
-                    .install_tcp_attempts::<SPRAY>(self.node, self.parent, plan, self.children)
+                self.install_tcp_attempts::<SPRAY>(work.node, work.parent, plan, &mut work.children)
             }
             stage::Publication::Timer(None) => Ok(()),
             stage::Publication::Timer(Some((packet, child))) => {
-                self.host
-                    .insert_packet(packet, Some(self.parent.key.time_ns))?;
-                self.host
-                    .emit_from_host(self.node, self.parent, child, self.children)
+                self.insert_packet(packet, Some(work.parent.key.time_ns))?;
+                self.emit_from_host(work.node, work.parent, child, &mut work.children)
             }
             stage::Publication::Pace(child) => {
-                self.host
-                    .emit_from_host(self.node, self.parent, child, self.children)
+                self.emit_from_host(work.node, work.parent, child, &mut work.children)
             }
         }
     }
@@ -75,6 +82,131 @@ impl<const SPRAY: bool> stage::Batch for Activation<'_, '_, SPRAY> {
 struct RoceRows {
     controller: Option<crate::DcqcnTransitionRecord>,
     sender: Option<crate::MechanismTransitionRecord>,
+}
+
+/// Stores a trace row if there is one. A summary run has none, and does not move an empty row.
+#[inline(always)]
+fn keep<T>(slot: &mut Option<T>, row: Option<T>) {
+    if row.is_some() {
+        *slot = row;
+    }
+}
+
+/// Checks that a packet of `flow` arrived at the end of its flow.
+#[inline(always)]
+fn endpoint(node: NodeId, expected: NodeId, flow: FlowId) -> Result<(), ExecutionError> {
+    if node == expected {
+        Ok(())
+    } else {
+        Err(ExecutionError::FlowRouteMiss { flow, node })
+    }
+}
+
+/// A queue pair that need not wait for its paused link leaves the class's parked set.
+#[inline(always)]
+fn unpark(link: &mut Option<Box<crate::HostPfcState>>, leaves: bool, class: u8, position: usize) {
+    if leaves {
+        if let Some(link) = link {
+            link.pause_parked[usize::from(class)].remove(&position);
+        }
+    }
+}
+
+/// Adds returned credits to a host's link and reads its new balance.
+fn refund(
+    link: &mut crate::HostPfcState,
+    node: NodeId,
+    egress: LinkId,
+    header: crate::CreditReturnHeader,
+) -> Result<crate::CreditEgressState, ExecutionError> {
+    match link.credit_state_mut() {
+        Some(credit) => {
+            credit::refund(node, egress, credit, header)?;
+            Ok(*credit)
+        }
+        None => Err(ExecutionError::InvalidSchedulerState(node)),
+    }
+}
+
+/// Takes the INT that a packet brought to this host.
+fn take_int(
+    link: &mut Option<Box<crate::HostPfcState>>,
+    payload: PayloadId,
+) -> Option<crate::HpccPacketInt> {
+    let Some(link) = link else {
+        return None;
+    };
+    match link.hpcc_state_mut() {
+        Some(state) => crate::hpcc::live_int_remove(&mut state.live_int, payload),
+        None => None,
+    }
+}
+
+/// Gives the INT of a data packet to the ACK or NACK that echoes it.
+fn put_int(
+    link: &mut Option<Box<crate::HostPfcState>>,
+    flow: FlowId,
+    record: crate::HpccPacketInt,
+) -> Result<(), ExecutionError> {
+    let payload = record.payload;
+    let missing = ExecutionError::InconsistentRocePacket { flow, payload };
+    let Some(link) = link else {
+        return Err(missing);
+    };
+    match link.hpcc_state_mut() {
+        Some(state) => {
+            if crate::hpcc::live_int_insert(&mut state.live_int, record) {
+                Ok(())
+            } else {
+                Err(ExecutionError::DuplicatePayload(payload))
+            }
+        }
+        None => Err(missing),
+    }
+}
+
+/// The INT history of an HPCC sender.
+fn hpcc_history(
+    link: &mut Option<Box<crate::HostPfcState>>,
+    flow: FlowId,
+) -> Option<&mut Vec<crate::hpcc::HpccHistoryEntry>> {
+    let Some(link) = link else {
+        return None;
+    };
+    match link.hpcc_state_mut() {
+        Some(state) => match crate::hpcc::history_index(&state.histories, flow) {
+            Some(position) => Some(&mut state.histories[position].entries),
+            None => None,
+        },
+        None => None,
+    }
+}
+
+/// The links after a flow's first hop, whose switches add INT, with their rates.
+fn switch_links(
+    image: &SimulationImage,
+    route: &[LinkId],
+) -> Result<Vec<(LinkId, u64)>, ExecutionError> {
+    let mut links = Vec::with_capacity(route.len().saturating_sub(1));
+    let mut hop = 1;
+    while hop < route.len() {
+        let id = route[hop];
+        let Some(link) = indexed_lookup(&image.links, id.0, |link| link.id == id) else {
+            return Err(ExecutionError::UnknownLink(id));
+        };
+        links.push((link.id, link.rate_bps));
+        hop += 1;
+    }
+    Ok(links)
+}
+
+/// What an ACK or NACK leaves for the caller to do outside the sender's host state.
+struct Settled {
+    token: PayloadId,
+    /// The deadline of a retransmission timer that the acknowledgment replaced.
+    superseded_ns: Option<u64>,
+    /// The acknowledgment covers the pair's last byte for the first time.
+    completed: bool,
 }
 
 /// Parks a queue pair whose host link is paused for its class or out of credit.
@@ -98,6 +230,43 @@ fn link_gate<const HPCC: bool>(
         credit,
     };
     pfc::host::tick(position, generator, sender, Some(link), class)
+}
+
+fn response(nack: bool, header: crate::RoceAckHeader) -> pfc::Response {
+    if nack {
+        pfc::Response::Nack(header)
+    } else {
+        pfc::Response::Ack(header)
+    }
+}
+
+/// Installs a queue pair's sender after an ACK or NACK and leaves any pause park it no longer needs.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn link_respond(
+    link: &mut Option<Box<crate::HostPfcState>>,
+    parent: Event,
+    class: u8,
+    action: pfc::Response,
+    position: usize,
+    generator: &mut crate::FlowGeneratorState,
+    sender: &crate::RoceGenerator,
+    before: Option<crate::RoceSenderView>,
+) -> Option<crate::MechanismTransitionRecord> {
+    match link {
+        Some(link) => {
+            let parked = Some(&mut link.pause_parked);
+            pfc::host::respond(
+                parent, class, action, position, generator, parked, sender, before,
+            )
+        }
+        None => {
+            let parked = None::<&mut [std::collections::BTreeSet<usize>; 8]>;
+            pfc::host::respond(
+                parent, class, action, position, generator, parked, sender, before,
+            )
+        }
+    }
 }
 
 /// Puts a packet sourced at `time_ns` in its place in a host's queue.
@@ -268,18 +437,29 @@ impl TransitionState<'_> {
         causes: PendingCauses,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let mut batch = Activation::<SPRAY> {
-            host: self,
+        let mut work = stage::Work {
             node,
             parent,
             causes,
-            children,
+            children: std::mem::replace(children, Vec::new()),
         };
-        let ordinal = stage::activate(node.id, &mut batch)?;
+        let done = self.publish_progress::<SPRAY>(&mut work);
+        *children = work.children;
+        done
+    }
+
+    fn publish_progress<const SPRAY: bool>(
+        &mut self,
+        work: &mut stage::Work,
+    ) -> Result<(), ExecutionError> {
+        let ordinal = stage::activate::<_, SPRAY>(self, work)?;
         // Unused causes follow every release of this event in push order.
-        let mut remaining =
-            std::mem::take(&mut batch.causes).into_remaining(&mut batch.host.stage_probe);
-        stage::finish_progress(node.id, &mut batch, ordinal, || remaining.next())
+        let mut remaining = std::mem::replace(&mut work.causes, PendingCauses::default());
+        self.stage_probe.note(remaining.causes.len());
+        let mut cursor = 0;
+        stage::finish_progress(self, work, ordinal, move || {
+            remaining.next_remaining(&mut cursor)
+        })
     }
 
     /// Releases a dependency-gated stage carried by an ordinary transport generator.
@@ -294,27 +474,33 @@ impl TransitionState<'_> {
         parent: Event,
         flow: FlowId,
     ) -> Result<stage::Publication, ExecutionError> {
-        let opening = {
-            let (state, index) = self.host_parts_mut(node)?;
-            let position = index
-                .first_generator(flow)
-                .ok_or(ExecutionError::UnknownGenerator {
-                    node: node.id,
-                    flow,
-                })?;
-            stage::opening(
-                &state.generators[position].kind,
-                state.stages.stage(position),
-            )
+        let opening = match self.host_parts_mut(node) {
+            Ok((state, index)) => match index.first_generator(flow) {
+                Some(position) => stage::opening(
+                    &state.generators[position].kind,
+                    state.stages.stage(position),
+                ),
+                None => {
+                    return Err(ExecutionError::UnknownGenerator {
+                        node: node.id,
+                        flow,
+                    });
+                }
+            },
+            Err(error) => return Err(error),
         };
         match opening {
             Some(stage::Opening::Timer(timer)) => {
                 self.start_compute_stage(node, parent, flow, timer)
             }
             Some(stage::Opening::Roce) => self.start_roce_stage(node, parent, flow),
-            Some(stage::Opening::Tcp) => self
-                .prepare_tcp_attempts(node, flow, parent.key.time_ns, tcp::Request::START)
-                .map(stage::Publication::Tcp),
+            Some(stage::Opening::Tcp) => {
+                let now = parent.key.time_ns;
+                match self.prepare_tcp_attempts(node, flow, now, tcp::Request::START) {
+                    Ok(plan) => Ok(stage::Publication::Tcp(plan)),
+                    Err(error) => Err(error),
+                }
+            }
             None => Err(ExecutionError::UnexpectedGeneratorEmission {
                 node: node.id,
                 flow,
@@ -335,42 +521,31 @@ impl TransitionState<'_> {
         parent: Event,
         flow: FlowId,
     ) -> Result<stage::Publication, ExecutionError> {
-        let (mut state, index) = self.host_parts_mut(node)?;
-        let position = index
-            .first_generator(flow)
-            .ok_or(ExecutionError::UnknownGenerator {
-                node: node.id,
-                flow,
-            })?;
-        let child = stage::start_roce(&mut state.generators[position], node.id, parent.key.time_ns)
-            .ok_or(ExecutionError::UnexpectedGeneratorEmission {
+        let source = match self.flow_source_mut(node, flow) {
+            Ok(Some((_, source))) => source,
+            Ok(None) => {
+                return Err(ExecutionError::UnknownGenerator {
+                    node: node.id,
+                    flow,
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        let Some(child) = stage::start_roce(source.generator, node.id, parent.key.time_ns) else {
+            return Err(ExecutionError::UnexpectedGeneratorEmission {
                 node: node.id,
                 flow,
                 payload: parent.payload,
-            })?;
-        if self.has_selective_roce {
-            self.arm_selective_roce_stage(node, flow, position)?;
+            });
+        };
+        if let (Some(selective), FlowGeneratorKind::Roce(roce)) = (
+            selective::find_sender(source.selective, flow),
+            source.generator.kind,
+        ) {
+            source.generator.next_emission.status =
+                crate::roce_selective::selective_armed_status(&roce, selective);
         }
         Ok(stage::Publication::Pace(child))
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn arm_selective_roce_stage(
-        &mut self,
-        node: NodeDescriptor,
-        flow: FlowId,
-        position: usize,
-    ) -> Result<(), ExecutionError> {
-        let (mut state, _) = self.host_parts_mut(node)?;
-        if let (Some(sel), FlowGeneratorKind::Roce(roce)) = (
-            selective::find_sender(state.roce_selective, flow),
-            state.generators[position].kind,
-        ) {
-            state.generators[position].next_emission.status =
-                crate::roce_selective::selective_armed_status(&roce, sel);
-        }
-        Ok(())
     }
 
     /// Starts a released compute interval, or a stage notify's lead: a source-local timer fires
@@ -384,26 +559,26 @@ impl TransitionState<'_> {
     ) -> Result<stage::Publication, ExecutionError> {
         let stop_time_ns = self.image.stop_time_ns;
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-        let request = {
-            let (mut state, index) = self.host_parts_mut(node)?;
-            let start = timer.start(
-                node.id,
-                flow,
-                parent.key.time_ns,
-                stop_time_ns,
-                node_count,
-                state.next_payload_seq,
-            )?;
-            let position = index
-                .first_generator(flow)
-                .ok_or(ExecutionError::UnknownGenerator {
+        let source = match self.flow_source_mut(node, flow) {
+            Ok(Some((_, source))) => source,
+            Ok(None) => {
+                return Err(ExecutionError::UnknownGenerator {
                     node: node.id,
                     flow,
-                })?;
-            state.generators[position].next_emission = start.next;
-            start.request
+                });
+            }
+            Err(error) => return Err(error),
         };
-        Ok(stage::Publication::Timer(request))
+        let start = timer.start(
+            node.id,
+            flow,
+            parent.key.time_ns,
+            stop_time_ns,
+            node_count,
+            source.next_payload_seq,
+        )?;
+        source.generator.next_emission = start.next;
+        Ok(stage::Publication::Timer(start.request))
     }
 
     fn host_compute_timer<const SPRAY: bool>(
@@ -430,8 +605,8 @@ impl TransitionState<'_> {
                 &mut state.generators[position].next_emission,
             )?;
             complete_local_successors(
-                &state.generators,
-                &mut state.stages,
+                state.generators,
+                state.stages,
                 index,
                 flow,
                 completion,
@@ -469,8 +644,8 @@ impl TransitionState<'_> {
             let (completion, lane_ns) =
                 stage::notify(node.id, flow, parent, &mut state.generators[position])?;
             complete_local_successors(
-                &state.generators,
-                &mut state.stages,
+                state.generators,
+                state.stages,
                 index,
                 flow,
                 completion,
@@ -492,16 +667,19 @@ impl TransitionState<'_> {
     fn host_notify_arrival<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
-        packet: PacketDescriptor,
+        parent: Event,
+        packet: &PacketDescriptor,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         let mut causes = PendingCauses::default();
         {
-            let (mut state, index) = self.host_parts_mut(node)?;
+            let (state, index) = match self.host_parts_mut(node) {
+                Ok(parts) => parts,
+                Err(error) => return Err(error),
+            };
             record_inbound_progress(
-                &state.generators,
-                &mut state.stages,
+                state.generators,
+                state.stages,
                 index,
                 packet.flow,
                 stage::arrival(packet.size_bytes),
@@ -509,11 +687,8 @@ impl TransitionState<'_> {
                 &mut causes,
             )?;
         }
-        self.mark_terminal(event.payload)?;
-        if !causes.is_empty() {
-            self.activate_ready_collectives::<SPRAY>(node, event, causes, children)?;
-        }
-        Ok(())
+        self.mark_terminal(parent.payload)?;
+        self.activate_causes::<SPRAY>(node, parent, causes, children)
     }
 
     /// Records one prerequisite transition of a wrapped stage under full observation.
@@ -530,32 +705,37 @@ impl TransitionState<'_> {
         }
         let stop_time_ns = self.image.stop_time_ns;
         let flow = cause.flow;
-        let (state, index) = self.host_parts_mut(node)?;
-        let position = index
-            .first_generator(flow)
-            .ok_or(ExecutionError::UnknownGenerator {
-                node: node.id,
-                flow,
-            })?;
         let invalid = ExecutionError::UnexpectedGeneratorEmission {
             node: node.id,
             flow,
             payload: parent.payload,
         };
-        let stage = state.stages.stage(position).ok_or(invalid)?;
-        let record = collective_progress_record(
-            CollectiveProgressContext {
-                key: parent.key,
-                ordinal,
-                node: node.id,
-                stop_time_ns,
-                activated,
-            },
-            cause,
-            &state.generators[position],
-            stage,
-        );
-        stage::append_progress(&mut self.mechanism_transitions, record).ok_or(invalid)
+        let context = CollectiveProgressContext {
+            key: parent.key,
+            ordinal,
+            node: node.id,
+            stop_time_ns,
+            activated,
+        };
+        let record = match self.host_parts_mut(node) {
+            Ok((state, index)) => {
+                let Some(position) = index.first_generator(flow) else {
+                    return Err(ExecutionError::UnknownGenerator {
+                        node: node.id,
+                        flow,
+                    });
+                };
+                let Some(stage) = state.stages.stage(position) else {
+                    return Err(invalid);
+                };
+                collective_progress_record(context, cause, &state.generators[position], stage)
+            }
+            Err(error) => return Err(error),
+        };
+        match stage::append_progress(&mut self.mechanism_transitions, record) {
+            Some(()) => Ok(()),
+            None => Err(invalid),
+        }
     }
 
     fn host_tcp_initial_send<const SPRAY: bool>(
@@ -805,165 +985,58 @@ impl TransitionState<'_> {
     fn host_pfc_remote_arrival(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         header: crate::PfcHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let image = self.image;
-        let (state, _) = self.host_parts_mut(node)?;
-        let pause = pfc::reception::controlled(
-            node.id,
-            match state.pfc.as_deref_mut() {
-                Some(port) if port.is_pfc() => Some(port),
-                _ => None,
-            },
-        )?;
+        self.receive_pause(node, parent, header, children)?
+            .finish(self)
+    }
+
+    /// The PAUSE or RESUME in its host's own state.
+    fn receive_pause(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        header: crate::PfcHeader,
+        children: &mut Vec<Event>,
+    ) -> Result<pfc::reception::Receipt, ExecutionError> {
+        let network = self.image;
+        let (state, _) = match self.host_parts_mut(node) {
+            Ok(parts) => parts,
+            Err(error) => return Err(error),
+        };
+        let Some(link) = state.pfc else {
+            return Err(ExecutionError::InvalidSchedulerState(node.id));
+        };
+        if !link.is_pfc() {
+            return Err(ExecutionError::InvalidSchedulerState(node.id));
+        }
+        let packets = state.packets;
+        let positions = pfc::resume::members(&link.pause_parked[usize::from(header.priority)]);
+        let mut at = 0;
         let step = pfc::reception::host(
-            event,
+            parent,
             header,
-            image.stop_time_ns,
-            &pause.paused_by_controller,
-            &pause.pause_parked,
-            |set| {
-                let mut positions = set.iter().copied();
-                move || positions.next()
-            },
+            network.stop_time_ns,
+            &link.paused_by_controller,
             *state.in_service,
             *state.tx_ready_pending,
             *state.next_origin_seq,
             state.queue.as_slices(),
+            move |id| resident_class(network, packets, id),
             state.generators,
-            |id| resident_packet(state.packets, id),
-            |id| image_flow(image, id),
+            state.roce_selective,
+            move || pfc::resume::next(&positions, &mut at),
+            move |flow| image_flow_priority(network, flow),
             children,
         );
-        step.store(
-            &mut pause.paused_by_controller,
-            &mut pause.pause_parked,
+        Ok(step.store(
+            &mut link.paused_by_controller,
+            &mut link.pause_parked,
             state.tx_ready_pending,
             state.next_origin_seq,
-        )
-        .finish(self)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn host_pfc_remote_arrival_selective(
-        &mut self,
-        node: NodeDescriptor,
-        event: Event,
-        header: crate::PfcHeader,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        let image = self.image;
-        let (mut state, _) = self.host_parts_mut(node)?;
-        let pause = pfc::reception::controlled(node.id, state.pfc.as_deref_mut())?;
-        let p = usize::from(header.priority);
-        let before_controllers: Vec<NodeId> =
-            pause.paused_by_controller[p].iter().copied().collect();
-        let mut paused_mask = pfc::reception::mask(&pause.paused_by_controller);
-        let controller = event.key.origin_node;
-        let action = if header.pause {
-            pause.paused_by_controller[p].insert(controller);
-            crate::PfcControlAction::Pause
-        } else {
-            pause.paused_by_controller[p].remove(&controller);
-            crate::PfcControlAction::Resume
-        };
-        let after_controllers: Vec<NodeId> =
-            pause.paused_by_controller[p].iter().copied().collect();
-        let released = !before_controllers.is_empty() && after_controllers.is_empty();
-        paused_mask[p] = !after_controllers.is_empty();
-        let control_record = crate::PfcControlTransitionRecord {
-            key: event.key,
-            node: event.target,
-            queue_id: 0,
-            controlled_link: header.controlled_link,
-            controller,
-            priority: header.priority,
-            action,
-            before_controllers,
-            after_controllers,
-        };
-        let mut records = Vec::new();
-        let mut timers = Vec::new();
-        let mut ready = None;
-        let mut result = Ok(());
-        if released {
-            let (left, right) = state.queue.as_slices();
-            let mut first = None;
-            let mut scan_err = None;
-            for &payload in left.iter().chain(right.iter()) {
-                match pfc::reception::class(
-                    payload,
-                    &|pid| resident_packet(state.packets, pid),
-                    &|fid| image_flow(image, fid),
-                ) {
-                    Ok(class) => {
-                        if !paused_mask[class] {
-                            first = Some(payload);
-                            break;
-                        }
-                    }
-                    Err(err) => {
-                        scan_err = Some(err);
-                        break;
-                    }
-                }
-            }
-            if let Some(err) = scan_err {
-                result = Err(err);
-            } else {
-                if state.in_service.is_none() && !*state.tx_ready_pending {
-                    if let Some(payload) = first {
-                        *state.tx_ready_pending = true;
-                        ready = Some(payload);
-                    }
-                }
-                let positions: Vec<usize> = pause.pause_parked[p].iter().copied().collect();
-                pause.pause_parked[p].clear();
-                for position in positions {
-                    let mut generator = state.generators[position];
-                    let r = match selective::find_sender(state.roce_selective, generator.flow) {
-                        Some(sel) => selective::resume_one(
-                            event,
-                            image.stop_time_ns,
-                            &mut generator,
-                            sel,
-                            &|fid| image_flow_priority(image, fid),
-                            &mut records,
-                        ),
-                        None => pfc::resume::restart_one(
-                            event,
-                            image.stop_time_ns,
-                            &mut generator,
-                            &|fid| image_flow_priority(image, fid),
-                            &mut records,
-                        ),
-                    };
-                    state.generators.set(position, generator);
-                    match r {
-                        Ok(Some(timer)) => timers.push(timer),
-                        Ok(None) => {}
-                        Err(err) => {
-                            result = Err(err);
-                            break;
-                        }
-                    }
-                }
-                if result.is_ok() {
-                    result =
-                        pfc::resume::issue(event, state.next_origin_seq, ready, &timers, children);
-                }
-            }
-        }
-        if self.observation_mode == ObservationMode::Full {
-            self.mechanism_transitions
-                .push(crate::MechanismTransitionRecord::PfcControl(control_record));
-            self.mechanism_transitions.extend(records);
-        }
-        self.mark_terminal(event.payload)?;
-        result
+        ))
     }
 
     /// Hop-by-hop credit return arriving at a host's egress. Reuses the host-link PFC
@@ -974,362 +1047,276 @@ impl TransitionState<'_> {
     fn host_credit_return_arrival(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         header: crate::CreditReturnHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let image = self.image;
-        let credit = {
-            let (state, _) = self.host_parts_mut(node)?;
-            let credit = match state.pfc.as_deref_mut() {
-                Some(link) => link.credit_state_mut(),
-                None => None,
-            }
-            .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-            credit::refund(node.id, state.egress_link, credit, header)?;
-            *credit
+        self.mark_terminal(parent.payload)?;
+        let mut records = Vec::new();
+        let (ready, positions) = self.receive_credit(node, header)?;
+        self.restart_parked(node, parent, ready, positions, &mut records, children)?;
+        if self.observation_mode == ObservationMode::Full {
+            self.mechanism_transitions.append(&mut records);
+        }
+        Ok(())
+    }
+
+    /// Adds the returned credits to the host's link. Claims a ready token if the head packet may
+    /// leave now, and takes the queue pairs that may restart out of the parked sets.
+    fn receive_credit(
+        &mut self,
+        node: NodeDescriptor,
+        header: crate::CreditReturnHeader,
+    ) -> Result<(Option<PayloadId>, Vec<usize>), ExecutionError> {
+        let (state, _) = match self.host_parts_mut(node) {
+            Ok(parts) => parts,
+            Err(error) => return Err(error),
         };
-        self.mark_terminal(event.payload)?;
-        let (state, _) = self.host_parts_mut(node)?;
+        let Some(link) = state.pfc else {
+            return Err(ExecutionError::InvalidSchedulerState(node.id));
+        };
+        let credit = refund(link, node.id, state.egress_link, header)?;
+        let packets = state.packets;
         let head =
-            pfc::host::credit_head(state.queue, credit, |id| resident_packet(state.packets, id))?;
-        let ready_payload = credit::claim(
+            pfc::host::credit_head(state.queue, credit, move |id| resident_packet(packets, id))?;
+        let ready = credit::claim(
             head.map(|(id, _)| id),
             *state.in_service,
             state.tx_ready_pending,
         );
-
         // Select against the same balance across all classes. Only the selected
         // positions are unparked, in canonical generator order.
-        let sets = &mut state
-            .pfc
-            .as_deref_mut()
-            .ok_or(ExecutionError::InvalidSchedulerState(node.id))?
-            .pause_parked;
-        let mut parked = sets
-            .iter()
-            .enumerate()
-            .flat_map(|(class, set)| set.iter().map(move |&position| (position, class)));
-        let mut eligible =
-            credit::wakeups(node.id, credit, || parked.next(), |i| &state.generators[i])?;
-        eligible.sort_unstable_by_key(|&(position, _)| position);
-        let mut selected = eligible.into_iter();
-        let mut restarts = Vec::new();
-        let mut records = Vec::new();
-        pfc::resume::restart_all(
-            event,
-            image.stop_time_ns,
+        let parked = credit::parked(&link.pause_parked);
+        let mut eligible = credit::wakeups(
+            node.id,
+            credit,
+            &parked,
             state.generators,
-            || selected.next().map(|entry| credit::take(entry, sets)),
-            |flow| image_flow_priority(image, flow),
-            &mut records,
+            state.roce_selective,
+        )?;
+        eligible.sort_unstable();
+        Ok((ready, credit::take_all(&eligible, &mut link.pause_parked)))
+    }
+
+    /// Restarts queue pairs that returned credits released, after the ready token.
+    #[allow(clippy::too_many_arguments)]
+    fn restart_parked(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        ready: Option<PayloadId>,
+        positions: Vec<usize>,
+        records: &mut Vec<crate::MechanismTransitionRecord>,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let network = self.image;
+        let (state, _) = match self.host_parts_mut(node) {
+            Ok(parts) => parts,
+            Err(error) => return Err(error),
+        };
+        let mut at = 0;
+        let mut restarts = Vec::new();
+        pfc::resume::restart_all(
+            parent,
+            network.stop_time_ns,
+            state.generators,
+            state.roce_selective,
+            move || pfc::resume::next(&positions, &mut at),
+            move |flow| image_flow_priority(network, flow),
+            records,
             &mut restarts,
         )?;
-        if self.observation_mode == ObservationMode::Full {
-            self.mechanism_transitions.extend(records);
-        }
-        let (state, _) = self.host_parts_mut(node)?;
-        pfc::resume::issue(
-            event,
-            state.next_origin_seq,
-            ready_payload,
-            &restarts,
-            children,
-        )
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn host_credit_return_arrival_dispatch_selective(
-        &mut self,
-        node: NodeDescriptor,
-        event: Event,
-        header: crate::CreditReturnHeader,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        if self.host_state(node)?.roce_selective.is_none() {
-            return self.host_credit_return_arrival(node, event, header, children);
-        }
-        let credit = {
-            let (state, _) = self.host_parts_mut(node)?;
-            let credit = match state.pfc.as_deref_mut() {
-                Some(link) => link.credit_state_mut(),
-                None => None,
-            }
-            .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-            credit::refund(node.id, state.egress_link, credit, header)?;
-            *credit
-        };
-        self.mark_terminal(event.payload)?;
-        self.host_credit_return_arrival_selective(node, event, credit, children)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn host_credit_return_arrival_selective(
-        &mut self,
-        node: NodeDescriptor,
-        event: Event,
-        credit: crate::CreditEgressState,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        let image = self.image;
-        let (mut state, _) = self.host_parts_mut(node)?;
-        let head =
-            pfc::host::credit_head(state.queue, credit, |id| resident_packet(state.packets, id))?;
-        let ready_payload = credit::claim(
-            head.map(|(id, _)| id),
-            *state.in_service,
-            state.tx_ready_pending,
-        );
-        let sets = &mut state
-            .pfc
-            .as_deref_mut()
-            .ok_or(ExecutionError::InvalidSchedulerState(node.id))?
-            .pause_parked;
-        let mut eligible = Vec::new();
-        for (class, set) in sets.iter().enumerate() {
-            for &position in set {
-                let generator = &state.generators[position];
-                let FlowGeneratorKind::Roce(sender) = generator.kind else {
-                    return Err(ExecutionError::InvalidSchedulerState(node.id));
-                };
-                let needed = match selective::find_sender(state.roce_selective, generator.flow) {
-                    Some(sel) => {
-                        crate::roce_selective::next_ordinal(&sender, sel).map_or(0, |ord| {
-                            credit.packet_units(crate::roce_selective::size_of_ord(
-                                sender.pacer.mtu_bytes,
-                                sender.pacer.total_bytes,
-                                ord,
-                            ))
-                        })
-                    }
-                    None => {
-                        if sender.next_psn < sender.pacer.total_bytes {
-                            credit.packet_units(crate::roce::packet_size(&sender, sender.next_psn))
-                        } else {
-                            0
-                        }
-                    }
-                };
-                if credit.available_credits >= needed {
-                    eligible.push((position, class));
-                }
-            }
-        }
-        eligible.sort_unstable_by_key(|&(position, _)| position);
-        let mut restarts = Vec::new();
-        let mut records = Vec::new();
-        for (position, class) in eligible {
-            sets[class].remove(&position);
-            let mut generator = state.generators[position];
-            let timer = match selective::find_sender(state.roce_selective, generator.flow) {
-                Some(sel) => selective::resume_one(
-                    event,
-                    image.stop_time_ns,
-                    &mut generator,
-                    sel,
-                    &|flow| image_flow_priority(image, flow),
-                    &mut records,
-                )?,
-                None => pfc::resume::restart_one(
-                    event,
-                    image.stop_time_ns,
-                    &mut generator,
-                    &|flow| image_flow_priority(image, flow),
-                    &mut records,
-                )?,
-            };
-            state.generators.set(position, generator);
-            if let Some(timer) = timer {
-                restarts.push(timer);
-            }
-        }
-        if self.observation_mode == ObservationMode::Full {
-            self.mechanism_transitions.extend(records);
-        }
-        let (state, _) = self.host_parts_mut(node)?;
-        pfc::resume::issue(
-            event,
-            state.next_origin_seq,
-            ready_payload,
-            &restarts,
-            children,
-        )
+        pfc::resume::issue(parent, state.next_origin_seq, ready, &restarts, children)
     }
 
     pub(super) fn host_remote_arrival<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
         #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<(), ExecutionError> {
-        let packet = self.packet(event.payload)?;
+        let packet = self.packet(parent.payload)?;
         #[cfg(feature = "viz")]
         if matches!(packet.kind, PacketKind::Pfc(_)) {
             tap.pfc_received();
         }
         if self.has_selective_roce
-            && self.host_remote_arrival_maybe_selective::<SPRAY>(node, &event, &packet, children)?
+            && self
+                .host_remote_arrival_maybe_selective::<SPRAY>(node, &parent, &packet, children)?
         {
             return Ok(());
         }
         let flow = self.flow(packet.flow)?;
-        let (flow_id, flow_source, flow_target) = (flow.id, flow.source, flow.target);
         // Select the TCP handler as part of the existing endpoint check.
         // Both directions reuse this flow lookup, including on mixed hosts.
         match packet.kind {
             PacketKind::TcpData(header) => {
-                return if tcp::arrival_profile(node.id, flow_target, flow_id, flow.dctcp)? {
-                    self.host_tcp_data_arrival::<SPRAY, true>(node, event, packet, header, children)
+                return if tcp::arrival_profile(node.id, flow.target, flow.id, flow.dctcp)? {
+                    self.host_tcp_data_arrival::<SPRAY, true>(
+                        node, parent, &packet, header, children,
+                    )
                 } else {
                     self.host_tcp_data_arrival::<SPRAY, false>(
-                        node, event, packet, header, children,
+                        node, parent, &packet, header, children,
                     )
                 };
             }
             PacketKind::TcpAck(header) => {
-                return if tcp::arrival_profile(node.id, flow_source, flow_id, flow.dctcp)? {
-                    self.host_tcp_ack_arrival::<SPRAY, true>(node, event, packet, header, children)
+                return if tcp::arrival_profile(node.id, flow.source, flow.id, flow.dctcp)? {
+                    self.host_tcp_ack_arrival::<SPRAY, true>(
+                        node, parent, &packet, header, children,
+                    )
                 } else {
-                    self.host_tcp_ack_arrival::<SPRAY, false>(node, event, packet, header, children)
+                    self.host_tcp_ack_arrival::<SPRAY, false>(
+                        node, parent, &packet, header, children,
+                    )
                 };
             }
-            PacketKind::DcqcnCnp(header) => {
-                return self.host_dcqcn_cnp_arrival::<SPRAY>(node, event, packet, header);
+            PacketKind::DcqcnCnp(_) => {
+                endpoint(node.id, flow.source, flow.id)?;
+                return self.host_dcqcn_cnp_arrival::<SPRAY>(node, parent, &packet);
             }
             PacketKind::RoceData(header) => {
-                return self.host_roce_data_arrival(node, event, packet, header, children);
+                endpoint(node.id, flow.target, flow.id)?;
+                return self.host_roce_data_arrival(node, parent, &packet, header, children);
             }
             PacketKind::RoceAck(header) => {
                 return self
-                    .host_roce_feedback_arrival(node, event, packet, header, false, children);
+                    .host_roce_feedback_arrival(node, parent, &packet, header, false, children);
             }
             PacketKind::RoceNack(header) => {
                 return self
-                    .host_roce_feedback_arrival(node, event, packet, header, true, children);
+                    .host_roce_feedback_arrival(node, parent, &packet, header, true, children);
             }
             PacketKind::HpccData(header) if HPCC => {
-                return self.host_hpcc_data_arrival(node, event, packet, header, children);
+                endpoint(node.id, flow.target, flow.id)?;
+                return self.host_hpcc_data_arrival(node, parent, &packet, header, children);
             }
             PacketKind::HpccAck(header) if HPCC => {
+                endpoint(node.id, flow.source, flow.id)?;
                 return self
-                    .host_hpcc_feedback_arrival(node, event, packet, header, false, children);
+                    .host_hpcc_feedback_arrival(node, parent, &packet, header, false, children);
             }
             PacketKind::HpccNack(header) if HPCC => {
+                endpoint(node.id, flow.source, flow.id)?;
                 return self
-                    .host_hpcc_feedback_arrival(node, event, packet, header, true, children);
+                    .host_hpcc_feedback_arrival(node, parent, &packet, header, true, children);
             }
             // Keep PFC after the triggering flow lookup to preserve TCP/CNP inlining
             // in `dispatch` (see `hostpfc-impl/tooling/inline-probe/`).
             PacketKind::Pfc(header) => {
-                return self.host_pfc_remote_arrival(node, event, header, children);
+                return self.host_pfc_remote_arrival(node, parent, header, children);
             }
             PacketKind::CreditReturn(header) => {
-                return self.host_credit_return_arrival(node, event, header, children);
+                return self.host_credit_return_arrival(node, parent, header, children);
             }
             PacketKind::StageNotify => {
-                return self.host_notify_arrival::<SPRAY>(node, event, packet, children);
+                return self.host_notify_arrival::<SPRAY>(node, parent, &packet, children);
+            }
+            PacketKind::Data => {
+                if let Some(position) = self.dcqcn_receiver(node, packet.flow)? {
+                    endpoint(node.id, flow.target, flow.id)?;
+                    return self.host_dcqcn_data_arrival::<SPRAY>(
+                        node, parent, &packet, position, children,
+                    );
+                }
             }
             _ => {}
         }
-        if matches!(packet.kind, PacketKind::Data)
-            && self
-                .host_state(node)?
-                .dcqcn_receivers_slice()
-                .iter()
-                .any(|receiver| receiver.flow == packet.flow)
-        {
-            return self.host_dcqcn_data_arrival::<SPRAY>(node, event, packet, children);
+        let disposition = self.note_plain_packet(node, flow, &packet)?;
+        if packet.kind == PacketKind::Feedback && packet.ecn_marked {
+            self.note_marked_choice::<SPRAY>(&packet, parent)?;
         }
-        let expected_target = if packet.kind.is_data() {
-            flow_target
+        self.deliver::<SPRAY>(node.id, parent, &packet, disposition)
+    }
+
+    /// Counts a packet without a transport: at its source if it is feedback for a source of this
+    /// host, and else at the end of its way.
+    #[inline(always)]
+    fn note_plain_packet(
+        &mut self,
+        node: NodeDescriptor,
+        flow: &crate::FlowDescriptor,
+        packet: &PacketDescriptor,
+    ) -> Result<ArrivalDisposition, ExecutionError> {
+        if packet.kind.is_feedback() && self.note_source_feedback(node, packet)? {
+            return Ok(ArrivalDisposition::Feedback);
+        }
+        let expected = if packet.kind.is_data() {
+            flow.target
         } else {
-            flow_source
+            flow.source
         };
-        let (disposition, feedback_action) = {
-            let state = self.host_state_mut(node)?;
-            let feedback_generator = packet
-                .kind
-                .is_feedback()
-                .then(|| {
-                    state
-                        .generators
-                        .iter_mut()
-                        .find(|generator| generator.flow == packet.flow)
-                })
-                .flatten();
-            if let Some(generator) = feedback_generator {
-                (
-                    ArrivalDisposition::Feedback,
-                    apply_generator_feedback(generator, node.id)?,
-                )
-            } else {
-                if expected_target != node.id {
-                    return Err(ExecutionError::FlowRouteMiss {
-                        flow: flow_id,
-                        node: node.id,
-                    });
-                }
-                state.received_packets = state
-                    .received_packets
-                    .checked_add(1)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                (ArrivalDisposition::Delivered, GeneratorFeedbackAction::None)
-            }
+        endpoint(node.id, expected, flow.id)?;
+        let state = match self.host_state_mut(node) {
+            Ok(state) => state,
+            Err(error) => return Err(error),
         };
-        if SPRAY && packet.kind == PacketKind::Feedback && packet.ecn_marked {
-            if let Some(ev) = self.spray_packet_choice(packet.id) {
-                self.spray_record_marked_feedback(packet.flow, event.key.time_ns, ev)?;
+        state.received_packets = state
+            .received_packets
+            .checked_add(1)
+            .ok_or(ExecutionError::CounterOverflow(node.id))?;
+        Ok(ArrivalDisposition::Delivered)
+    }
+
+    /// Counts plain feedback at the source of its flow. `false` if the host has no such source.
+    #[inline(always)]
+    fn note_source_feedback(
+        &mut self,
+        node: NodeDescriptor,
+        packet: &PacketDescriptor,
+    ) -> Result<bool, ExecutionError> {
+        match self.flow_source_mut(node, packet.flow) {
+            Ok(Some((_, state))) => {
+                apply_generator_feedback(state.generator, node.id)?;
+                Ok(true)
             }
+            Ok(None) => Ok(false),
+            Err(error) => Err(error),
         }
-        record::arrival(self, node.id, packet, event.key, disposition)?;
-        self.mark_terminal_mode::<SPRAY>(event.payload)?;
-        if let GeneratorFeedbackAction::Emit { flow, size_bytes } = feedback_action {
-            self.emit_feedback_driven_packet::<SPRAY>(node, event, flow, size_bytes, children)?;
+    }
+
+    /// The position of the flow's DCQCN receiver at this host, or `None` for a plain flow.
+    #[inline(always)]
+    fn dcqcn_receiver(
+        &self,
+        node: NodeDescriptor,
+        flow: FlowId,
+    ) -> Result<Option<usize>, ExecutionError> {
+        match &self.host_state(node)?.dcqcn_receivers {
+            Some(receivers) => Ok(flow_position(receivers, flow)),
+            None => Ok(None),
         }
-        Ok(())
     }
 
     fn host_dcqcn_data_arrival<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
-        packet: PacketDescriptor,
+        parent: Event,
+        packet: &PacketDescriptor,
+        position: usize,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let flow = self.flow(packet.flow)?;
-        if flow.target != node.id {
-            return Err(ExecutionError::FlowRouteMiss {
-                flow: flow.id,
-                node: node.id,
-            });
-        }
-        let echoed = if SPRAY {
-            self.spray_packet_choice(packet.id)
-        } else {
-            None
-        };
+        let echoed = self.echoed_choice::<SPRAY>(packet.id);
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
         let cnp = {
-            let state = self.host_state_mut(node)?;
-            let receiver = state
-                .dcqcn_receivers
-                .as_deref_mut()
-                .unwrap_or(&mut [])
-                .iter_mut()
-                .find(|receiver| receiver.flow == packet.flow)
-                .ok_or(ExecutionError::UnknownGenerator {
+            let state = match self.host_state_mut(node) {
+                Ok(state) => state,
+                Err(error) => return Err(error),
+            };
+            let Some(receivers) = &mut state.dcqcn_receivers else {
+                return Err(ExecutionError::UnknownGenerator {
                     node: node.id,
                     flow: packet.flow,
-                })?;
+                });
+            };
             dcqcn::notify(
                 node.id,
                 node_count,
-                event,
-                packet,
-                receiver,
+                parent,
+                *packet,
+                &mut receivers[position],
                 &mut state.received_packets,
                 &mut state.next_payload_seq,
                 &mut state.sourced_packets,
@@ -1337,116 +1324,71 @@ impl TransitionState<'_> {
                 &mut state.tx_ready_pending,
             )?
         };
-        record::arrival(
-            self,
-            node.id,
-            packet,
-            event.key,
-            ArrivalDisposition::Delivered,
-        )?;
-        self.mark_terminal_mode::<SPRAY>(packet.id)?;
-        if let Some((cnp, schedule_ready)) = cnp {
-            self.insert_packet(cnp, Some(event.key.time_ns))?;
-            if SPRAY {
-                if let Some(val) = echoed {
-                    self.install_spray_choice(cnp.id, val);
-                }
+        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        match cnp {
+            Some((cnp, ready)) => {
+                self.send_reply::<SPRAY>(node, parent, &cnp, echoed, ready, children)
             }
-            self.enqueue_source_packet(node, &cnp, event.key.time_ns)?;
-            record::sourced(self, node.id, cnp)?;
-            if schedule_ready {
-                self.emit_from_host(
-                    node,
-                    event,
-                    ChildEmission {
-                        target: node.id,
-                        kind: EventKind::TxReady,
-                        payload: cnp.id,
-                        time_ns: event.key.time_ns,
-                    },
-                    children,
-                )?;
-            }
+            None => Ok(()),
         }
-        Ok(())
     }
 
     fn host_dcqcn_cnp_arrival<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
-        packet: PacketDescriptor,
-        _header: crate::DcqcnCnpHeader,
+        parent: Event,
+        packet: &PacketDescriptor,
     ) -> Result<(), ExecutionError> {
-        let flow = self.flow(packet.flow)?;
-        if flow.source != node.id {
-            return Err(ExecutionError::FlowRouteMiss {
-                flow: flow.id,
-                node: node.id,
-            });
-        }
-        if SPRAY {
-            if let Some(ev) = self.spray_packet_choice(packet.id) {
-                self.spray_record_marked_feedback(packet.flow, event.key.time_ns, ev)?;
+        self.note_marked_choice::<SPRAY>(packet, parent)?;
+        let unknown = ExecutionError::UnknownGenerator {
+            node: node.id,
+            flow: packet.flow,
+        };
+        let generator = match self.flow_source_mut(node, packet.flow) {
+            Ok(Some((_, state))) => state.generator,
+            Ok(None) => return Err(unknown),
+            Err(error) => return Err(error),
+        };
+        let transition = dcqcn::feedback(parent, node.id, packet.flow, generator)?;
+        if self.observation_mode == ObservationMode::Full {
+            if let Some(row) = transition {
+                self.mechanism_transitions
+                    .push(crate::MechanismTransitionRecord::Dcqcn(row));
             }
         }
-        let transition = {
-            // Keyed: a host can hold many queue pairs (the first generator of the flow is the
-            // one the retired linear find returned).
-            let (mut state, index) = self.host_parts_mut(node)?;
-            let position =
-                index
-                    .first_generator(packet.flow)
-                    .ok_or(ExecutionError::UnknownGenerator {
-                        node: node.id,
-                        flow: packet.flow,
-                    })?;
-            dcqcn::feedback(event, node.id, packet.flow, &mut state.generators[position])?
-        };
-        if self.observation_mode == ObservationMode::Full {
-            self.mechanism_transitions
-                .extend(transition.map(crate::MechanismTransitionRecord::Dcqcn));
-        }
-        record::arrival(
-            self,
-            node.id,
-            packet,
-            event.key,
-            ArrivalDisposition::Feedback,
-        )?;
-        self.mark_terminal_mode::<SPRAY>(packet.id)
+        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)
     }
 
     fn host_tcp_data_arrival<const SPRAY: bool, const DCTCP: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
-        packet: PacketDescriptor,
+        parent: Event,
+        packet: &PacketDescriptor,
         header: TcpDataHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let echoed = if SPRAY {
-            self.spray_packet_choice(packet.id)
-        } else {
-            None
-        };
+        let echoed = self.echoed_choice::<SPRAY>(packet.id);
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-        let (ack, stage_causes) = {
-            let (mut state, index) = self.host_parts_mut(node)?;
-            let receiver = &mut state.tcp_receivers[index.first_receiver(packet.flow).ok_or(
-                ExecutionError::UnknownGenerator {
+        let mut stage_causes = PendingCauses::default();
+        let (ack, ready) = {
+            let (state, index) = match self.host_parts_mut(node) {
+                Ok(parts) => parts,
+                Err(error) => return Err(error),
+            };
+            let Some(position) = index.first_receiver(packet.flow) else {
+                return Err(ExecutionError::UnknownGenerator {
                     node: node.id,
                     flow: packet.flow,
-                },
-            )?];
+                });
+            };
+            let receiver = state.tcp_receivers.into_item(position);
             let advanced = tcp::receive(node.id, receiver, header.sequence, packet.size_bytes)?;
             // Every segment of a pending inbound predecessor is certified, including duplicate and
             // out-of-order ones that do not advance the frontier, so the certificate can replay
             // the receiver exactly.
-            let mut stage_causes = PendingCauses::default();
             record_inbound_progress(
-                &state.generators,
-                &mut state.stages,
+                state.generators,
+                state.stages,
                 index,
                 packet.flow,
                 InboundProgress::Segment {
@@ -1460,7 +1402,7 @@ impl TransitionState<'_> {
             let ack = tcp::reply(
                 node.id,
                 node_count,
-                packet,
+                *packet,
                 header.sent_time_ns,
                 DCTCP,
                 receiver,
@@ -1468,120 +1410,62 @@ impl TransitionState<'_> {
                 state.received_packets,
                 state.sourced_packets,
             )?;
-            (ack, stage_causes)
+            (
+                ack,
+                source::claim(*state.in_service, state.tx_ready_pending),
+            )
         };
-        record::arrival(
-            self,
-            node.id,
-            packet,
-            event.key,
-            ArrivalDisposition::Delivered,
-        )?;
-        self.mark_terminal_mode::<SPRAY>(packet.id)?;
-        self.insert_packet(ack, Some(event.key.time_ns))?;
-        if SPRAY {
-            if let Some(val) = echoed {
-                self.install_spray_choice(ack.id, val);
-            }
-        }
-        self.enqueue_source_packet(node, &ack, event.key.time_ns)?;
-        record::sourced(self, node.id, ack)?;
-        let (state, _) = self.host_parts_mut(node)?;
-        let ready = source::claim(*state.in_service, state.tx_ready_pending).then_some(ack.id);
-        tcp::issue(node.id, event, None, ready, state.next_origin_seq, children)?;
-        if !stage_causes.is_empty() {
-            self.activate_ready_collectives::<SPRAY>(node, event, stage_causes, children)?;
-        }
-        Ok(())
+        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        self.send_reply::<SPRAY>(node, parent, &ack, echoed, ready, children)?;
+        self.activate_causes::<SPRAY>(node, parent, stage_causes, children)
     }
 
     fn host_tcp_ack_arrival<const SPRAY: bool, const DCTCP: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
-        packet: PacketDescriptor,
+        parent: Event,
+        packet: &PacketDescriptor,
         header: TcpAckHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        if SPRAY && DCTCP && packet.ecn_marked {
-            if let Some(ev) = self.spray_packet_choice(packet.id) {
-                self.spray_record_marked_feedback(packet.flow, event.key.time_ns, ev)?;
-            }
+        if DCTCP && packet.ecn_marked {
+            self.note_marked_choice::<SPRAY>(packet, parent)?;
         }
-        record::arrival(
-            self,
-            node.id,
-            packet,
-            event.key,
-            ArrivalDisposition::Feedback,
-        )?;
-        self.mark_terminal_mode::<SPRAY>(packet.id)?;
-
-        let feedback = {
-            let (mut state, index) = self.host_parts_mut(node)?;
-            let position =
-                index
-                    .first_generator(packet.flow)
-                    .ok_or(ExecutionError::UnknownGenerator {
-                        node: node.id,
-                        flow: packet.flow,
-                    })?;
-            let is_stage = state.stages.stage(position).is_some();
-            tcp::feedback::<DCTCP>(
-                node.id,
-                event.key,
-                packet.flow,
-                tcp::Ack {
-                    acknowledgment: header.acknowledgment,
-                    echoed_sent_time_ns: header.echoed_sent_time_ns,
-                    ece: DCTCP & packet.ecn_marked,
-                },
-                is_stage,
-                &mut state.generators[position],
-            )?
+        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        let unknown = ExecutionError::UnknownGenerator {
+            node: node.id,
+            flow: packet.flow,
         };
+        let generator = match self.flow_source_mut(node, packet.flow) {
+            Ok(Some((_, state))) => state.generator,
+            Ok(None) => return Err(unknown),
+            Err(error) => return Err(error),
+        };
+        // `complete_pair` finds out whether the flow is a stage, once per completed flow.
+        let feedback = tcp::feedback::<DCTCP>(
+            node.id,
+            parent.key,
+            packet.flow,
+            tcp::Ack {
+                acknowledgment: header.acknowledgment,
+                echoed_sent_time_ns: header.echoed_sent_time_ns,
+                ece: DCTCP & packet.ecn_marked,
+            },
+            true,
+            generator,
+        )?;
         let mut stage_causes = PendingCauses::default();
-        if feedback.stage_completed {
-            // The ACK echoes when its triggering segment was sent and how large it was, so the
-            // sender can certify the unloaded round trip that segment and this ACK needed: every
-            // link of both routes serializes and propagates them at least once.
-            let (route, reverse_route) = {
-                let descriptor = self.flow(packet.flow)?;
-                (descriptor.route.clone(), descriptor.reverse_route.clone())
-            };
-            let mut unloaded_round_trip_ns = 0_u64;
-            for (links, bytes) in [
-                (&route, header.acknowledged_bytes),
-                (&reverse_route, packet.size_bytes),
-            ] {
-                for link in links {
-                    let delay = self
-                        .link(*link)?
-                        .delay_ns(bytes)
-                        .map_err(|_| ExecutionError::GeneratorTimeOverflow(packet.flow))?;
-                    unloaded_round_trip_ns = unloaded_round_trip_ns
-                        .checked_add(delay)
-                        .ok_or(ExecutionError::GeneratorTimeOverflow(packet.flow))?;
-                }
-            }
-            let completion = CompletionSignal {
-                ack_number: feedback
-                    .through
-                    .expect("a completing ACK advances the sender"),
-                origin_ns: header.echoed_sent_time_ns,
-                delay_ns: unloaded_round_trip_ns,
-            };
-            let (mut state, index) = self.host_parts_mut(node)?;
-            complete_local_successors(
-                &state.generators,
-                &mut state.stages,
-                index,
-                packet.flow,
-                completion,
+        if let (true, Some(acknowledgment)) = (feedback.stage_completed, feedback.through) {
+            self.complete_pair(
+                node,
+                packet,
+                acknowledgment,
+                header.echoed_sent_time_ns,
+                header.acknowledged_bytes,
                 &mut stage_causes,
-            );
+            )?;
         }
-        tcp::commit(
+        match tcp::commit(
             &mut self.tcp_sent_segments,
             &mut self.superseded_timers,
             &mut self.tcp_transitions,
@@ -1589,16 +1473,15 @@ impl TransitionState<'_> {
             packet.flow,
             self.observation_mode == ObservationMode::Full,
             &feedback,
-        )
-        .map_err(tcp_segment_conflict_error)?;
+        ) {
+            Ok(()) => {}
+            Err(conflict) => return Err(tcp_segment_conflict_error(conflict)),
+        }
         if let Some(request) = feedback.request {
-            let plan = self.prepare_tcp_attempts(node, packet.flow, event.key.time_ns, request)?;
-            self.install_tcp_attempts::<SPRAY>(node, event, plan, children)?;
+            let plan = self.prepare_tcp_attempts(node, packet.flow, parent.key.time_ns, request)?;
+            self.install_tcp_attempts::<SPRAY>(node, parent, plan, children)?;
         }
-        if !stage_causes.is_empty() {
-            self.activate_ready_collectives::<SPRAY>(node, event, stage_causes, children)?;
-        }
-        Ok(())
+        self.activate_causes::<SPRAY>(node, parent, stage_causes, children)
     }
 
     #[inline(always)]
@@ -1690,8 +1573,6 @@ impl TransitionState<'_> {
     }
 
     /// A rate source's tick in its host's own state.
-    // The library model of `?` drops the borrow that the view holds.
-    #[allow(clippy::question_mark)]
     #[inline(always)]
     fn rate_tick(
         &mut self,
@@ -1761,8 +1642,6 @@ impl TransitionState<'_> {
     }
 
     /// A DCQCN source's tick in its host's own state.
-    // The library model of `?` drops the borrow that the view holds.
-    #[allow(clippy::question_mark)]
     #[inline(always)]
     fn dcqcn_tick(
         &mut self,
@@ -1963,12 +1842,54 @@ impl TransitionState<'_> {
     fn host_roce_feedback_arrival(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
-        packet: PacketDescriptor,
+        parent: Event,
+        packet: &PacketDescriptor,
         header: crate::RoceAckHeader,
         nack: bool,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
+        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        let mut rows = RoceRows {
+            controller: None,
+            sender: None,
+        };
+        let settled =
+            self.roce_feedback(node, parent, packet, header, nack, &mut rows, children)?;
+        self.supersede(node.id, settled.token, settled.superseded_ns);
+        pfc::host::publish(
+            self.observation_mode == ObservationMode::Full,
+            rows.controller,
+            rows.sender,
+            &mut self.mechanism_transitions,
+        );
+        if !settled.completed {
+            return Ok(());
+        }
+        let mut causes = PendingCauses::default();
+        self.complete_pair(
+            node,
+            packet,
+            header.acknowledgment,
+            header.echoed_sent_time_ns,
+            u64::from(header.acknowledged_bytes),
+            &mut causes,
+        )?;
+        self.activate_causes::<false>(node, parent, causes, children)
+    }
+
+    /// The ACK or NACK in its host's own state.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn roce_feedback(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        packet: &PacketDescriptor,
+        header: crate::RoceAckHeader,
+        nack: bool,
+        rows: &mut RoceRows,
+        children: &mut Vec<Event>,
+    ) -> Result<Settled, ExecutionError> {
         let flow = self.flow(packet.flow)?;
         if flow.source != node.id {
             return Err(ExecutionError::FlowRouteMiss {
@@ -1976,116 +1897,209 @@ impl TransitionState<'_> {
                 node: node.id,
             });
         }
-        let full = self.observation_mode == ObservationMode::Full;
-        record::arrival(
-            self,
-            node.id,
-            packet,
-            event.key,
-            ArrivalDisposition::Feedback,
-        )?;
-        self.mark_terminal(packet.id)?;
         let stop_time_ns = self.image.stop_time_ns;
-        let (mut state, index) = self.host_parts_mut(node)?;
-        let position =
-            index
-                .first_generator(packet.flow)
-                .ok_or(ExecutionError::UnknownGenerator {
-                    node: node.id,
-                    flow: packet.flow,
-                })?;
-        let generator = &mut state.generators[position];
-        let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
-            return Err(ExecutionError::UnknownGenerator {
-                node: node.id,
-                flow: packet.flow,
-            });
+        let full = self.observation_mode == ObservationMode::Full;
+        let unknown = ExecutionError::UnknownGenerator {
+            node: node.id,
+            flow: packet.flow,
+        };
+        let (position, state) = match self.flow_source_mut(node, packet.flow) {
+            Ok(Some(source)) => source,
+            Ok(None) => return Err(unknown),
+            Err(error) => return Err(error),
+        };
+        let generator = state.generator;
+        let FlowGeneratorKind::Roce(mut sender) = generator.kind else {
+            return Err(unknown);
         };
         qp::note_feedback(generator, node.id)?;
-        let before = pfc::host::snapshot(full, generator, &roce);
-        let update = qp::feedback(
+        let before = pfc::host::snapshot(full, generator, &sender);
+        let (timers, controller, snd_una_before) = qp::feedback(
             generator,
-            &mut roce,
+            &mut sender,
             node.id,
-            event,
-            packet,
+            parent,
+            *packet,
             header,
             nack,
             stop_time_ns,
             full,
-        );
-        let ((timers, dcqcn_transition, snd_una_before), record) = pfc::host::respond(
-            event,
-            flow,
-            Some((nack, header)),
-            position,
-            &mut state.generators,
-            state.pfc.as_deref_mut().map(|port| &mut port.pause_parked),
-            &roce,
-            before,
-            update,
         )?;
-        // A collective stage completes on the ACK that brings the cumulative acknowledgment
-        // to its total; a NACK carries the receiver's frontier, which stays
-        // below the total, and later ACKs at the total are stale, so exactly one ACK does.
-        // The stage record is read only then, once per pair.
-        let total = roce.pacer.total_bytes;
-        let completed_stage = (snd_una_before < total
-            && roce.snd_una >= total
-            && state.stages.stage(position).is_some())
-        .then_some(header.acknowledgment);
-        let token = roce.pacing_timer_payload;
-        if let Some(deadline_ns) = timers.superseded_ns {
+        keep(&mut rows.controller, controller);
+        let class = flow.priority;
+        let row = link_respond(
+            state.pfc,
+            parent,
+            class,
+            response(nack, header),
+            position,
+            generator,
+            &sender,
+            before,
+        );
+        keep(&mut rows.sender, row);
+        let token = sender.pacing_timer_payload;
+        qp::timers(
+            node.id,
+            parent,
+            token,
+            timers.tick_ns,
+            timers.timer_ns,
+            state.port.next_origin_seq,
+            children,
+        )?;
+        let total = sender.pacer.total_bytes;
+        Ok(Settled {
+            token,
+            superseded_ns: timers.superseded_ns,
+            completed: snd_una_before < total && sender.snd_una >= total,
+        })
+    }
+
+    /// The stages that waited for the flow of an ACK that covers its last byte, or none if the
+    /// flow is not a stage. A NACK carries the receiver's frontier, which stays below the total,
+    /// and later ACKs at the total are stale, so exactly one ACK completes a flow.
+    #[cold]
+    #[inline(never)]
+    fn complete_pair(
+        &mut self,
+        node: NodeDescriptor,
+        ack: &PacketDescriptor,
+        ack_number: u64,
+        origin_ns: u64,
+        data_bytes: u64,
+        causes: &mut PendingCauses,
+    ) -> Result<(), ExecutionError> {
+        let network = self.image;
+        let (state, index) = match self.host_parts_mut(node) {
+            Ok(parts) => parts,
+            Err(error) => return Err(error),
+        };
+        let Some(position) = index.first_generator(ack.flow) else {
+            return Ok(());
+        };
+        if state.stages.stage(position).is_none() {
+            return Ok(());
+        }
+        // The ACK echoes when the data packet it answers was sent and how large it was, so the
+        // sender can certify the unloaded round trip that packet and this ACK needed: every link
+        // of both routes serializes and propagates them at least once.
+        let completion = CompletionSignal {
+            ack_number,
+            origin_ns,
+            delay_ns: unloaded_round_trip_ns(network, ack.flow, data_bytes, ack.size_bytes)?,
+        };
+        complete_local_successors(
+            state.generators,
+            state.stages,
+            index,
+            ack.flow,
+            completion,
+            causes,
+        );
+        Ok(())
+    }
+
+    /// Releases the stages that this event's progress may have made ready.
+    #[inline(always)]
+    fn activate_causes<const SPRAY: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        causes: PendingCauses,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        if causes.is_empty() {
+            return Ok(());
+        }
+        self.activate_ready_collectives::<SPRAY>(node, parent, causes, children)
+    }
+
+    /// Withdraws a retransmission timer that an acknowledgment replaced.
+    #[inline(always)]
+    fn supersede(&mut self, node: NodeId, token: PayloadId, deadline_ns: Option<u64>) {
+        if let Some(deadline_ns) = deadline_ns {
             self.superseded_timers.push(SupersededTimer {
-                target: node.id,
+                target: node,
                 payload: token,
                 deadline_ns,
             });
         }
-        pfc::host::publish(
-            full,
-            dcqcn_transition,
-            record,
-            &mut self.mechanism_transitions,
-        );
-        self.emit_roce_timers(
-            node,
-            event,
-            token,
-            timers.tick_ns,
-            timers.timer_ns,
-            children,
-        )?;
-        if let Some(acknowledgment) = completed_stage {
-            // The ACK echoes the send time and size of the data packet it answers, so the stage
-            // certifies the unloaded round trip they needed, as a TCP stage does.
-            let completion = CompletionSignal {
-                ack_number: acknowledgment,
-                origin_ns: header.echoed_sent_time_ns,
-                delay_ns: unloaded_round_trip_ns(
-                    self.image,
-                    packet.flow,
-                    u64::from(header.acknowledged_bytes),
-                    packet.size_bytes,
-                )?,
-            };
-            let mut stage_causes = PendingCauses::default();
-            {
-                let (mut state, index) = self.host_parts_mut(node)?;
-                complete_local_successors(
-                    &state.generators,
-                    &mut state.stages,
-                    index,
-                    packet.flow,
-                    completion,
-                    &mut stage_causes,
-                );
-            }
-            if !stage_causes.is_empty() {
-                self.activate_ready_collectives::<false>(node, event, stage_causes, children)?;
+    }
+
+    /// Records a packet that ends its way at this host and consumes its descriptor.
+    #[inline(always)]
+    fn deliver<const SPRAY: bool>(
+        &mut self,
+        node: NodeId,
+        parent: Event,
+        packet: &PacketDescriptor,
+        disposition: ArrivalDisposition,
+    ) -> Result<(), ExecutionError> {
+        record::arrival(self, node, *packet, parent.key, disposition)?;
+        self.mark_terminal_mode::<SPRAY>(packet.id)
+    }
+
+    /// The path choice that a sprayed packet carries, for the reply that echoes it.
+    #[inline(always)]
+    fn echoed_choice<const SPRAY: bool>(&self, payload: PayloadId) -> Option<u32> {
+        if SPRAY {
+            self.spray_packet_choice(payload)
+        } else {
+            None
+        }
+    }
+
+    /// Feedback for a marked packet tells the sender's sprayer which path was congested.
+    #[inline(always)]
+    fn note_marked_choice<const SPRAY: bool>(
+        &mut self,
+        packet: &PacketDescriptor,
+        parent: Event,
+    ) -> Result<(), ExecutionError> {
+        if SPRAY {
+            if let Some(choice) = self.spray_packet_choice(packet.id) {
+                return self.spray_record_marked_feedback(packet.flow, parent.key.time_ns, choice);
             }
         }
         Ok(())
+    }
+
+    /// Sends the packet that answers an arrival: it joins the host's queue now, and the
+    /// transmitter starts if `ready`.
+    #[inline(always)]
+    fn send_reply<const SPRAY: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        reply: &PacketDescriptor,
+        echoed: Option<u32>,
+        ready: bool,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let now = parent.key.time_ns;
+        self.insert_packet(*reply, Some(now))?;
+        if SPRAY {
+            if let Some(choice) = echoed {
+                self.install_spray_choice(reply.id, choice);
+            }
+        }
+        record::sourced(self, node.id, *reply)?;
+        let port = match self.port_mut(node) {
+            Ok((port, _)) => port,
+            Err(error) => return Err(error),
+        };
+        enqueue(port.queue, port.packets, reply, now);
+        if !ready {
+            return Ok(());
+        }
+        ChildEmission {
+            target: node.id,
+            kind: EventKind::TxReady,
+            payload: reply.id,
+            time_ns: now,
+        }
+        .emit(node.id, port.next_origin_seq, parent, children)
     }
 
     /// Emits a queue pair's restarted pacing tick, then its re-armed timeout.
@@ -2217,49 +2231,40 @@ impl TransitionState<'_> {
     fn host_hpcc_data_arrival(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
-        packet: PacketDescriptor,
+        parent: Event,
+        packet: &PacketDescriptor,
         header: crate::HpccDataHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let flow = self.flow(packet.flow)?;
-        if flow.target != node.id {
-            return Err(ExecutionError::FlowRouteMiss {
-                flow: flow.id,
-                node: node.id,
-            });
-        }
-        let now = event.key.time_ns;
+        let now = parent.key.time_ns;
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-        let (step, stage_causes) = {
-            let (mut state, index) = self.host_parts_mut(node)?;
-            let hpcc_state = state
-                .pfc
-                .as_deref_mut()
-                .and_then(crate::HostPfcState::hpcc_state_mut)
-                .ok_or(ExecutionError::InconsistentRocePacket {
-                    flow: packet.flow,
-                    payload: packet.id,
-                })?;
-            let mut int_record = crate::hpcc::live_int_remove(&mut hpcc_state.live_int, packet.id)
-                .ok_or(ExecutionError::InconsistentRocePacket {
-                    flow: packet.flow,
-                    payload: packet.id,
-                })?;
-            let unknown = ExecutionError::UnknownGenerator {
-                node: node.id,
-                flow: packet.flow,
+        let missing = ExecutionError::InconsistentRocePacket {
+            flow: packet.flow,
+            payload: packet.id,
+        };
+        let mut stage_causes = PendingCauses::default();
+        let step = {
+            let (state, index) = match self.host_parts_mut(node) {
+                Ok(parts) => parts,
+                Err(error) => return Err(error),
             };
-            let receivers = state.roce_receivers.as_deref_mut().ok_or(unknown)?;
-            let position = receivers
-                .binary_search_by_key(&packet.flow, |receiver| receiver.flow)
-                .map_err(|_| unknown)?;
-            let receiver = &mut receivers[position];
+            let Some(mut int_record) = take_int(state.pfc, packet.id) else {
+                return Err(missing);
+            };
+            let receiver = match qp::receiver_mut(state.roce_receivers, packet.flow) {
+                Some(receiver) => receiver,
+                None => {
+                    return Err(ExecutionError::UnknownGenerator {
+                        node: node.id,
+                        flow: packet.flow,
+                    });
+                }
+            };
             let step = hpcc::receive_data(
                 node.id,
                 node_count,
                 receiver,
-                packet,
+                *packet,
                 header,
                 now,
                 state.received_packets,
@@ -2268,10 +2273,9 @@ impl TransitionState<'_> {
                 state.in_service.is_none(),
                 state.tx_ready_pending,
             )?;
-            let mut stage_causes = PendingCauses::default();
             record_inbound_progress(
-                &state.generators,
-                &mut state.stages,
+                state.generators,
+                state.stages,
                 index,
                 packet.flow,
                 InboundProgress::Segment {
@@ -2284,50 +2288,15 @@ impl TransitionState<'_> {
             )?;
             if let Some(reply) = step.feedback {
                 int_record.payload = reply.id;
-                let hpcc_state = state
-                    .pfc
-                    .as_deref_mut()
-                    .and_then(crate::HostPfcState::hpcc_state_mut)
-                    .ok_or(ExecutionError::InconsistentRocePacket {
-                        flow: packet.flow,
-                        payload: reply.id,
-                    })?;
-                if !crate::hpcc::live_int_insert(&mut hpcc_state.live_int, int_record) {
-                    return Err(ExecutionError::DuplicatePayload(reply.id));
-                }
+                put_int(state.pfc, reply.flow, int_record)?;
             }
-            (step, stage_causes)
+            step
         };
-        record::arrival(
-            self,
-            node.id,
-            packet,
-            event.key,
-            ArrivalDisposition::Delivered,
-        )?;
-        self.mark_terminal(packet.id)?;
+        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
         if let Some(reply) = step.feedback {
-            self.insert_packet(reply, Some(now))?;
-            self.enqueue_source_packet(node, &reply, now)?;
-            record::sourced(self, node.id, reply)?;
-            if step.ready {
-                self.emit_from_host(
-                    node,
-                    event,
-                    ChildEmission {
-                        target: node.id,
-                        kind: EventKind::TxReady,
-                        payload: reply.id,
-                        time_ns: now,
-                    },
-                    children,
-                )?;
-            }
+            self.send_reply::<false>(node, parent, &reply, None, step.ready, children)?;
         }
-        if !stage_causes.is_empty() {
-            self.activate_ready_collectives::<false>(node, event, stage_causes, children)?;
-        }
-        Ok(())
+        self.activate_causes::<false>(node, parent, stage_causes, children)
     }
 
     /// An HPCC ACK or NACK arriving at its sender host: consumes the echoed INT vector,
@@ -2337,152 +2306,108 @@ impl TransitionState<'_> {
     fn host_hpcc_feedback_arrival(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
-        packet: PacketDescriptor,
+        parent: Event,
+        packet: &PacketDescriptor,
         header: crate::RoceAckHeader,
         nack: bool,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let flow = self.flow(packet.flow)?;
-        if flow.source != node.id {
-            return Err(ExecutionError::FlowRouteMiss {
-                flow: flow.id,
-                node: node.id,
-            });
+        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        let (settled, int_wire_bytes) =
+            self.hpcc_feedback(node, parent, packet, header, nack, children)?;
+        self.supersede(node.id, settled.token, settled.superseded_ns);
+        if !settled.completed {
+            return Ok(());
         }
-        let flow_priority = flow.priority;
-        let mut switch_links = Vec::with_capacity(flow.route.len().saturating_sub(1));
-        for &link_id in flow.route.iter().skip(1) {
-            let link = self.link(link_id)?;
-            switch_links.push((link.id, link.rate_bps));
-        }
-        record::arrival(
-            self,
-            node.id,
-            packet,
-            event.key,
-            ArrivalDisposition::Feedback,
-        )?;
-        self.mark_terminal(packet.id)?;
-        let now = event.key.time_ns;
-        let stop_time_ns = self.image.stop_time_ns;
-        let (timers, token, int_wire_bytes, completed_stage) = {
-            let (mut state, index) = self.host_parts_mut(node)?;
-            let position =
-                index
-                    .first_generator(packet.flow)
-                    .ok_or(ExecutionError::UnknownGenerator {
-                        node: node.id,
-                        flow: packet.flow,
-                    })?;
-            let generator = &mut state.generators[position];
-            let FlowGeneratorKind::Hpcc(mut hpcc_gen) = generator.kind else {
-                return Err(ExecutionError::UnknownGenerator {
-                    node: node.id,
-                    flow: packet.flow,
-                });
-            };
-            qp::note_feedback(generator, node.id)?;
-            let hpcc_state = state
-                .pfc
-                .as_deref_mut()
-                .and_then(crate::HostPfcState::hpcc_state_mut)
-                .ok_or(ExecutionError::InconsistentRocePacket {
-                    flow: packet.flow,
-                    payload: packet.id,
-                })?;
-            let int_record = crate::hpcc::live_int_remove(&mut hpcc_state.live_int, packet.id)
-                .ok_or(ExecutionError::InconsistentRocePacket {
-                    flow: packet.flow,
-                    payload: packet.id,
-                })?;
-            let hist_idx = crate::hpcc::history_index(&hpcc_state.histories, packet.flow).ok_or(
-                ExecutionError::UnknownGenerator {
-                    node: node.id,
-                    flow: packet.flow,
-                },
-            )?;
-            let history = &mut hpcc_state.histories[hist_idx].entries;
-            let timers = hpcc::feedback(
-                generator,
-                &mut hpcc_gen,
-                history,
-                &switch_links,
-                &int_record.hops,
-                packet,
-                header,
-                nack,
-                now,
-                stop_time_ns,
-            )?;
-            // Discard any obsolete pause_parked entry if the pair restarted, stopped, or drained.
-            let keep_parked = !hpcc_gen.pacer_armed
-                && !matches!(generator.next_emission.status, GeneratorStatus::Stopped)
-                && hpcc_gen.next_psn < hpcc_gen.pacer.total_bytes
-                && hpcc_gen.snd_una < hpcc_gen.pacer.total_bytes;
-            if !keep_parked {
-                if let Some(pfc) = state.pfc.as_deref_mut() {
-                    pfc.pause_parked[usize::from(flow_priority)].remove(&position);
-                }
-            }
-            let total = hpcc_gen.pacer.total_bytes;
-            let completed_stage = (timers.snd_una_before < total
-                && hpcc_gen.snd_una >= total
-                && state.stages.stage(position).is_some())
-            .then_some(header.acknowledgment);
-            (
-                timers,
-                hpcc_gen.pacing_timer_payload,
-                hpcc_gen.int_wire_bytes,
-                completed_stage,
-            )
+        let Some(data_bytes) = u64::from(header.acknowledged_bytes).checked_add(int_wire_bytes)
+        else {
+            return Err(ExecutionError::CounterOverflow(node.id));
         };
-        if let Some(deadline_ns) = timers.superseded_ns {
-            self.superseded_timers.push(SupersededTimer {
-                target: node.id,
-                payload: token,
-                deadline_ns,
-            });
-        }
-        self.emit_roce_timers(
+        let mut causes = PendingCauses::default();
+        self.complete_pair(
             node,
-            event,
+            packet,
+            header.acknowledgment,
+            header.echoed_sent_time_ns,
+            data_bytes,
+            &mut causes,
+        )?;
+        self.activate_causes::<false>(node, parent, causes, children)
+    }
+
+    /// The HPCC ACK or NACK in its host's own state, and the wire bytes of a packet's INT.
+    fn hpcc_feedback(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        packet: &PacketDescriptor,
+        header: crate::RoceAckHeader,
+        nack: bool,
+        children: &mut Vec<Event>,
+    ) -> Result<(Settled, u64), ExecutionError> {
+        let network = self.image;
+        let flow = image_flow(network, packet.flow)?;
+        let switch_links = switch_links(network, &flow.route)?;
+        let unknown = ExecutionError::UnknownGenerator {
+            node: node.id,
+            flow: packet.flow,
+        };
+        let missing = ExecutionError::InconsistentRocePacket {
+            flow: packet.flow,
+            payload: packet.id,
+        };
+        let (position, state) = match self.flow_source_mut(node, packet.flow) {
+            Ok(Some(source)) => source,
+            Ok(None) => return Err(unknown),
+            Err(error) => return Err(error),
+        };
+        let generator = state.generator;
+        let FlowGeneratorKind::Hpcc(mut sender) = generator.kind else {
+            return Err(unknown);
+        };
+        qp::note_feedback(generator, node.id)?;
+        let Some(int_record) = take_int(state.pfc, packet.id) else {
+            return Err(missing);
+        };
+        let history = match hpcc_history(state.pfc, packet.flow) {
+            Some(history) => history,
+            None => return Err(unknown),
+        };
+        let timers = hpcc::feedback(
+            generator,
+            &mut sender,
+            history,
+            &switch_links,
+            &int_record.hops,
+            *packet,
+            header,
+            nack,
+            parent.key.time_ns,
+            network.stop_time_ns,
+        )?;
+        let total = sender.pacer.total_bytes;
+        // The pair stays parked only while it waits for the link with bytes left to send.
+        let keep_parked = !sender.pacer_armed
+            && generator.next_emission.status != GeneratorStatus::Stopped
+            && sender.next_psn < total
+            && sender.snd_una < total;
+        unpark(state.pfc, !keep_parked, flow.priority, position);
+        let token = sender.pacing_timer_payload;
+        qp::timers(
+            node.id,
+            parent,
             token,
             timers.tick_ns,
             timers.timer_ns,
+            state.port.next_origin_seq,
             children,
         )?;
-        if let Some(acknowledgment) = completed_stage {
-            let forward_bytes = u64::from(header.acknowledged_bytes)
-                .checked_add(int_wire_bytes)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            let completion = CompletionSignal {
-                ack_number: acknowledgment,
-                origin_ns: header.echoed_sent_time_ns,
-                delay_ns: unloaded_round_trip_ns(
-                    self.image,
-                    packet.flow,
-                    forward_bytes,
-                    packet.size_bytes,
-                )?,
-            };
-            let mut stage_causes = PendingCauses::default();
-            {
-                let (mut state, index) = self.host_parts_mut(node)?;
-                complete_local_successors(
-                    &state.generators,
-                    &mut state.stages,
-                    index,
-                    packet.flow,
-                    completion,
-                    &mut stage_causes,
-                );
-            }
-            if !stage_causes.is_empty() {
-                self.activate_ready_collectives::<false>(node, event, stage_causes, children)?;
-            }
-        }
-        Ok(())
+        let settled = Settled {
+            token,
+            superseded_ns: timers.superseded_ns,
+            completed: timers.snd_una_before < total && sender.snd_una >= total,
+        };
+        Ok((settled, sender.int_wire_bytes))
     }
 
     /// A RoCE data packet at its queue pair's receiver.
@@ -2495,41 +2420,36 @@ impl TransitionState<'_> {
     fn host_roce_data_arrival(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
-        packet: PacketDescriptor,
+        parent: Event,
+        packet: &PacketDescriptor,
         header: crate::RoceDataHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let flow = self.flow(packet.flow)?;
-        if flow.target != node.id {
-            return Err(ExecutionError::FlowRouteMiss {
-                flow: flow.id,
-                node: node.id,
-            });
-        }
-        let now = event.key.time_ns;
+        let now = parent.key.time_ns;
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-        let (feedback, schedule_ready, record, stage_causes) = {
-            let (mut state, index) = self.host_parts_mut(node)?;
-            let unknown = ExecutionError::UnknownGenerator {
-                node: node.id,
-                flow: packet.flow,
+        let mut stage_causes = PendingCauses::default();
+        let (feedback, ready, record) = {
+            let (state, index) = match self.host_parts_mut(node) {
+                Ok(parts) => parts,
+                Err(error) => return Err(error),
             };
-            let receivers = state.roce_receivers.as_deref_mut().ok_or(unknown)?;
-            let position = receivers
-                .binary_search_by_key(&packet.flow, |receiver| receiver.flow)
-                .map_err(|_| unknown)?;
-            let receiver = &mut receivers[position];
-            let arrival = qp::arrive(receiver, packet, header, now)?;
-            let receiver = *receiver;
+            let receiver = match qp::receiver_mut(state.roce_receivers, packet.flow) {
+                Some(receiver) => receiver,
+                None => {
+                    return Err(ExecutionError::UnknownGenerator {
+                        node: node.id,
+                        flow: packet.flow,
+                    });
+                }
+            };
+            let arrival = qp::arrive(receiver, *packet, header, now)?;
             // A collective stage waiting on this queue pair counts the receiver's Go-back-N
             // frontier: the packet size for the PSN at the frontier, else 0.
             // Every packet of a pending inbound predecessor is certified. A host without stages
             // returns at the index's one `None` test.
-            let mut stage_causes = PendingCauses::default();
             record_inbound_progress(
-                &state.generators,
-                &mut state.stages,
+                state.generators,
+                state.stages,
                 index,
                 packet.flow,
                 InboundProgress::Segment {
@@ -2540,56 +2460,30 @@ impl TransitionState<'_> {
                 node.id,
                 &mut stage_causes,
             )?;
-            let (feedback, ready, record) = qp::answer(
+            qp::answer(
                 node.id,
                 node_count,
-                event.key,
-                packet,
+                parent.key,
+                *packet,
                 header,
-                &receiver,
+                receiver,
                 arrival,
                 state.received_packets,
                 state.next_payload_seq,
                 state.sourced_packets,
                 state.in_service.is_none(),
                 state.tx_ready_pending,
-            )?;
-            (feedback, ready, record, stage_causes)
+            )?
         };
-        record::arrival(
-            self,
-            node.id,
-            packet,
-            event.key,
-            ArrivalDisposition::Delivered,
-        )?;
-        self.mark_terminal(packet.id)?;
+        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
         if self.observation_mode == ObservationMode::Full {
             self.mechanism_transitions.push(record);
         }
         if let Some(feedback) = feedback {
-            let reply = qp::reply(packet, header, feedback)?;
-            self.insert_packet(reply, Some(now))?;
-            self.enqueue_source_packet(node, &reply, now)?;
-            record::sourced(self, node.id, reply)?;
-            if schedule_ready {
-                self.emit_from_host(
-                    node,
-                    event,
-                    ChildEmission {
-                        target: node.id,
-                        kind: EventKind::TxReady,
-                        payload: reply.id,
-                        time_ns: now,
-                    },
-                    children,
-                )?;
-            }
+            let reply = qp::reply(*packet, header, feedback)?;
+            self.send_reply::<false>(node, parent, &reply, None, ready, children)?;
         }
-        if !stage_causes.is_empty() {
-            self.activate_ready_collectives::<false>(node, event, stage_causes, children)?;
-        }
-        Ok(())
+        self.activate_causes::<false>(node, parent, stage_causes, children)
     }
 
     #[cold]
@@ -2597,20 +2491,28 @@ impl TransitionState<'_> {
     fn host_remote_arrival_maybe_selective<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: &Event,
+        parent: &Event,
         packet: &PacketDescriptor,
         children: &mut Vec<Event>,
     ) -> Result<bool, ExecutionError> {
         match packet.kind {
             PacketKind::RoceSelectiveAck(header) => {
-                self.host_roce_selective_ack_arrival::<SPRAY>(
-                    node, *event, *packet, header, children,
+                self.host_roce_selective_feedback_arrival::<SPRAY>(
+                    node,
+                    *parent,
+                    packet,
+                    header.ce_echo,
+                    children,
                 )?;
                 Ok(true)
             }
             PacketKind::RoceSelectiveNack(header) => {
-                self.host_roce_selective_nack_arrival::<SPRAY>(
-                    node, *event, *packet, header, children,
+                self.host_roce_selective_feedback_arrival::<SPRAY>(
+                    node,
+                    *parent,
+                    packet,
+                    header.ce_echo,
+                    children,
                 )?;
                 Ok(true)
             }
@@ -2622,35 +2524,26 @@ impl TransitionState<'_> {
                         node: node.id,
                     });
                 }
-                if self
-                    .host_state(node)?
-                    .selective_receiver(packet.flow)
-                    .is_some()
-                {
+                if self.has_selective_receiver(node, packet.flow)? {
                     self.host_roce_selective_data_arrival::<SPRAY>(
-                        node, *event, *packet, header, children,
-                    )?;
-                    return Ok(true);
-                }
-                Ok(false)
-            }
-            PacketKind::Pfc(header) => {
-                if self.host_state(node)?.roce_selective.is_some() {
-                    self.host_pfc_remote_arrival_selective(node, *event, header, children)?;
-                    return Ok(true);
-                }
-                Ok(false)
-            }
-            PacketKind::CreditReturn(header) => {
-                if self.host_state(node)?.roce_selective.is_some() {
-                    self.host_credit_return_arrival_dispatch_selective(
-                        node, *event, header, children,
+                        node, *parent, packet, header, children,
                     )?;
                     return Ok(true);
                 }
                 Ok(false)
             }
             _ => Ok(false),
+        }
+    }
+
+    fn has_selective_receiver(
+        &self,
+        node: NodeDescriptor,
+        flow: FlowId,
+    ) -> Result<bool, ExecutionError> {
+        match &self.host_state(node)?.roce_selective {
+            Some(selective) => Ok(flow_position(&selective.receivers, flow).is_some()),
+            None => Ok(false),
         }
     }
 
@@ -2778,135 +2671,52 @@ impl TransitionState<'_> {
         Ok(())
     }
 
+    /// An ACK or NACK of a queue pair with selective recovery (R25).
     #[cold]
     #[inline(never)]
-    fn host_roce_selective_ack_arrival<const SPRAY: bool>(
+    fn host_roce_selective_feedback_arrival<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
-        packet: PacketDescriptor,
-        header: crate::RoceSelectiveAckHeader,
+        parent: Event,
+        packet: &PacketDescriptor,
+        ce_echo: bool,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let flow = self.flow(packet.flow)?;
-        if flow.source != node.id {
-            return Err(ExecutionError::FlowRouteMiss {
-                flow: flow.id,
-                node: node.id,
-            });
+        if ce_echo {
+            self.note_marked_choice::<SPRAY>(packet, parent)?;
         }
-        if SPRAY && header.ce_echo {
-            if let Some(ev) = self.spray_packet_choice(packet.id) {
-                self.spray_record_marked_feedback(packet.flow, event.key.time_ns, ev)?;
-            }
-        }
-        let data_class = flow.priority;
-        let full = self.observation_mode == ObservationMode::Full;
-        record::arrival(
-            self,
-            node.id,
-            packet,
-            event.key,
-            ArrivalDisposition::Feedback,
-        )?;
-        self.mark_terminal_mode::<SPRAY>(packet.id)?;
-        let stop_time_ns = self.image.stop_time_ns;
-        let (outcome, token) = {
-            let (mut state, index) = self.host_parts_mut(node)?;
-            let unknown = ExecutionError::UnknownGenerator {
-                node: node.id,
-                flow: packet.flow,
-            };
-            let position = index.first_generator(packet.flow).ok_or(unknown)?;
-            let is_stage = state.stages.stage(position).is_some();
-            let generator = &mut state.generators[position];
-            let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
-                return Err(unknown);
-            };
-            let sel =
-                selective::find_sender_mut(state.roce_selective, packet.flow).ok_or(unknown)?;
-            let token = roce.pacing_timer_payload;
-            let outcome = selective::feedback_ack(
-                generator,
-                &mut roce,
-                sel,
-                node.id,
-                event,
-                packet,
-                header,
-                data_class,
-                stop_time_ns,
-                is_stage,
-                full,
-            )?;
-            if outcome.remove_pause_park {
-                if let Some(pfc) = state.pfc.as_deref_mut() {
-                    pfc.pause_parked[usize::from(data_class)].remove(&position);
-                }
-            }
-            (outcome, token)
-        };
-        if let Some(deadline_ns) = outcome.timers.superseded_ns {
-            self.superseded_timers.push(SupersededTimer {
-                target: node.id,
-                payload: token,
-                deadline_ns,
-            });
-        }
+        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        let (outcome, token) = self.selective_feedback(node, parent, packet, children)?;
+        self.supersede(node.id, token, outcome.timers.superseded_ns);
         pfc::host::publish(
-            full,
+            self.observation_mode == ObservationMode::Full,
             outcome.dcqcn,
             outcome.record,
             &mut self.mechanism_transitions,
         );
-        self.emit_roce_timers(
+        let Some((acknowledgment, origin_ns, data_bytes)) = outcome.completed_stage else {
+            return Ok(());
+        };
+        let mut causes = PendingCauses::default();
+        self.complete_pair(
             node,
-            event,
-            token,
-            outcome.timers.tick_ns,
-            outcome.timers.timer_ns,
-            children,
+            packet,
+            acknowledgment,
+            origin_ns,
+            data_bytes,
+            &mut causes,
         )?;
-        if let Some((acknowledgment, origin_ns, trigger_bytes)) = outcome.completed_stage {
-            let completion = CompletionSignal {
-                ack_number: acknowledgment,
-                origin_ns,
-                delay_ns: unloaded_round_trip_ns(
-                    self.image,
-                    packet.flow,
-                    trigger_bytes,
-                    packet.size_bytes,
-                )?,
-            };
-            let mut stage_causes = PendingCauses::default();
-            {
-                let (mut state, index) = self.host_parts_mut(node)?;
-                complete_local_successors(
-                    &state.generators,
-                    &mut state.stages,
-                    index,
-                    packet.flow,
-                    completion,
-                    &mut stage_causes,
-                );
-            }
-            if !stage_causes.is_empty() {
-                self.activate_ready_collectives::<SPRAY>(node, event, stage_causes, children)?;
-            }
-        }
-        Ok(())
+        self.activate_causes::<SPRAY>(node, parent, causes, children)
     }
 
-    #[cold]
-    #[inline(never)]
-    fn host_roce_selective_nack_arrival<const SPRAY: bool>(
+    /// The selective ACK or NACK in its host's own state, and the pair's pacing token.
+    fn selective_feedback(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
-        packet: PacketDescriptor,
-        header: crate::RoceAckHeader,
+        parent: Event,
+        packet: &PacketDescriptor,
         children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
+    ) -> Result<(selective::SelectiveFeedbackResult, PayloadId), ExecutionError> {
         let flow = self.flow(packet.flow)?;
         if flow.source != node.id {
             return Err(ExecutionError::FlowRouteMiss {
@@ -2914,76 +2724,71 @@ impl TransitionState<'_> {
                 node: node.id,
             });
         }
-        if SPRAY && header.ce_echo {
-            if let Some(ev) = self.spray_packet_choice(packet.id) {
-                self.spray_record_marked_feedback(packet.flow, event.key.time_ns, ev)?;
-            }
-        }
-        let data_class = flow.priority;
         let full = self.observation_mode == ObservationMode::Full;
-        record::arrival(
-            self,
-            node.id,
-            packet,
-            event.key,
-            ArrivalDisposition::Feedback,
-        )?;
-        self.mark_terminal_mode::<SPRAY>(packet.id)?;
         let stop_time_ns = self.image.stop_time_ns;
-        let (outcome, token) = {
-            let (mut state, index) = self.host_parts_mut(node)?;
-            let unknown = ExecutionError::UnknownGenerator {
-                node: node.id,
-                flow: packet.flow,
-            };
-            let position = index.first_generator(packet.flow).ok_or(unknown)?;
-            let generator = &mut state.generators[position];
-            let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
-                return Err(unknown);
-            };
-            let sel =
-                selective::find_sender_mut(state.roce_selective, packet.flow).ok_or(unknown)?;
-            let token = roce.pacing_timer_payload;
-            let outcome = selective::feedback_nack(
+        let unknown = ExecutionError::UnknownGenerator {
+            node: node.id,
+            flow: packet.flow,
+        };
+        let (position, state) = match self.flow_source_mut(node, packet.flow) {
+            Ok(Some(source)) => source,
+            Ok(None) => return Err(unknown),
+            Err(error) => return Err(error),
+        };
+        let generator = state.generator;
+        let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
+            return Err(unknown);
+        };
+        let sender = match selective::find_sender_mut(state.selective, packet.flow) {
+            Some(sender) => sender,
+            None => return Err(unknown),
+        };
+        // `complete_pair` finds out whether the flow is a stage.
+        let outcome = match packet.kind {
+            PacketKind::RoceSelectiveAck(header) => selective::feedback_ack(
                 generator,
                 &mut roce,
-                sel,
+                sender,
                 node.id,
-                event,
-                packet,
+                parent,
+                *packet,
                 header,
-                data_class,
+                flow.priority,
+                stop_time_ns,
+                true,
+                full,
+            )?,
+            PacketKind::RoceSelectiveNack(header) => selective::feedback_nack(
+                generator,
+                &mut roce,
+                sender,
+                node.id,
+                parent,
+                *packet,
+                header,
+                flow.priority,
                 stop_time_ns,
                 full,
-            )?;
-            if outcome.remove_pause_park {
-                if let Some(pfc) = state.pfc.as_deref_mut() {
-                    pfc.pause_parked[usize::from(data_class)].remove(&position);
-                }
-            }
-            (outcome, token)
+            )?,
+            _ => return Err(unknown),
         };
-        if let Some(deadline_ns) = outcome.timers.superseded_ns {
-            self.superseded_timers.push(SupersededTimer {
-                target: node.id,
-                payload: token,
-                deadline_ns,
-            });
-        }
-        pfc::host::publish(
-            full,
-            outcome.dcqcn,
-            outcome.record,
-            &mut self.mechanism_transitions,
+        unpark(
+            state.pfc,
+            outcome.remove_pause_park,
+            flow.priority,
+            position,
         );
-        self.emit_roce_timers(
-            node,
-            event,
+        let token = roce.pacing_timer_payload;
+        qp::timers(
+            node.id,
+            parent,
             token,
             outcome.timers.tick_ns,
             outcome.timers.timer_ns,
+            state.port.next_origin_seq,
             children,
-        )
+        )?;
+        Ok((outcome, token))
     }
 
     #[cold]
@@ -2991,32 +2796,33 @@ impl TransitionState<'_> {
     fn host_roce_selective_data_arrival<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
-        packet: PacketDescriptor,
+        parent: Event,
+        packet: &PacketDescriptor,
         header: crate::RoceDataHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let now = event.key.time_ns;
-        let echoed = if SPRAY {
-            self.spray_packet_choice(packet.id)
-        } else {
-            None
-        };
+        let echoed = self.echoed_choice::<SPRAY>(packet.id);
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
         let full = self.observation_mode == ObservationMode::Full;
-        let (feedback, schedule_ready, record, stage_causes) = {
-            let (mut state, index) = self.host_parts_mut(node)?;
-            let unknown = ExecutionError::UnknownGenerator {
-                node: node.id,
-                flow: packet.flow,
+        let mut stage_causes = PendingCauses::default();
+        let (feedback, ready, record) = {
+            let (state, index) = match self.host_parts_mut(node) {
+                Ok(parts) => parts,
+                Err(error) => return Err(error),
             };
-            let receiver =
-                selective::find_receiver_mut(state.roce_selective, packet.flow).ok_or(unknown)?;
-            let arrival = selective::arrive(receiver, packet, header)?;
-            let mut stage_causes = PendingCauses::default();
+            let receiver = match selective::find_receiver_mut(state.roce_selective, packet.flow) {
+                Some(receiver) => receiver,
+                None => {
+                    return Err(ExecutionError::UnknownGenerator {
+                        node: node.id,
+                        flow: packet.flow,
+                    });
+                }
+            };
+            let arrival = selective::arrive(receiver, *packet, header)?;
             record_inbound_progress(
-                &state.generators,
-                &mut state.stages,
+                state.generators,
+                state.stages,
                 index,
                 packet.flow,
                 InboundProgress::Segment {
@@ -3027,11 +2833,11 @@ impl TransitionState<'_> {
                 node.id,
                 &mut stage_causes,
             )?;
-            let (feedback, ready, record) = selective::answer(
+            selective::answer(
                 node.id,
                 node_count,
-                event.key,
-                packet,
+                parent.key,
+                *packet,
                 header,
                 receiver,
                 arrival,
@@ -3041,48 +2847,17 @@ impl TransitionState<'_> {
                 state.in_service.is_none(),
                 state.tx_ready_pending,
                 full,
-            )?;
-            (feedback, ready, record, stage_causes)
+            )?
         };
-        record::arrival(
-            self,
-            node.id,
-            packet,
-            event.key,
-            ArrivalDisposition::Delivered,
-        )?;
-        self.mark_terminal_mode::<SPRAY>(packet.id)?;
+        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
         if let Some(record) = record {
             self.mechanism_transitions.push(record);
         }
         if let Some(feedback) = feedback {
-            let reply = selective::reply(packet, feedback);
-            self.insert_packet(reply, Some(now))?;
-            if SPRAY {
-                if let Some(val) = echoed {
-                    self.install_spray_choice(reply.id, val);
-                }
-            }
-            self.enqueue_source_packet(node, &reply, now)?;
-            record::sourced(self, node.id, reply)?;
-            if schedule_ready {
-                self.emit_from_host(
-                    node,
-                    event,
-                    ChildEmission {
-                        target: node.id,
-                        kind: EventKind::TxReady,
-                        payload: reply.id,
-                        time_ns: now,
-                    },
-                    children,
-                )?;
-            }
+            let reply = selective::reply(*packet, feedback);
+            self.send_reply::<SPRAY>(node, parent, &reply, echoed, ready, children)?;
         }
-        if !stage_causes.is_empty() {
-            self.activate_ready_collectives::<SPRAY>(node, event, stage_causes, children)?;
-        }
-        Ok(())
+        self.activate_causes::<SPRAY>(node, parent, stage_causes, children)
     }
 
     /// Owns a same-instant `TxReady` for `payload` when the host's egress is idle.
@@ -3118,8 +2893,6 @@ impl TransitionState<'_> {
     }
 
     /// Enqueue the packet just inserted or timestamped at this source.
-    // The library model of `?` drops the borrow that the port holds.
-    #[allow(clippy::question_mark)]
     fn enqueue_source_packet(
         &mut self,
         node: NodeDescriptor,
@@ -3131,62 +2904,6 @@ impl TransitionState<'_> {
             Err(error) => return Err(error),
         };
         enqueue(port.queue, port.packets, packet, source_time_ns);
-        Ok(())
-    }
-
-    fn emit_feedback_driven_packet<const SPRAY: bool>(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        flow: FlowId,
-        size_bytes: u64,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-        let (payload, schedule_ready) = {
-            let state = self.host_state_mut(node)?;
-            let payload = allocate_payload_id(node.id, node_count, state.next_payload_seq)
-                .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-            state.next_payload_seq = state
-                .next_payload_seq
-                .checked_add(1)
-                .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-            state.sourced_packets = state
-                .sourced_packets
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            let schedule_ready = state.in_service.is_none() && !state.tx_ready_pending;
-            if schedule_ready {
-                state.tx_ready_pending = true;
-            }
-            (payload, schedule_ready)
-        };
-        let packet = PacketDescriptor {
-            id: payload,
-            flow,
-            size_bytes,
-            ecn_marked: false,
-            kind: PacketKind::Data,
-        };
-        self.insert_packet(packet, Some(parent.key.time_ns))?;
-        if SPRAY {
-            self.spray_commit_injection(flow, payload, parent.key.time_ns)?;
-        }
-        self.enqueue_source_packet(node, &packet, parent.key.time_ns)?;
-        record::sourced(self, node.id, packet)?;
-        if schedule_ready {
-            self.emit_from_host(
-                node,
-                parent,
-                ChildEmission {
-                    target: node.id,
-                    kind: EventKind::TxReady,
-                    payload,
-                    time_ns: parent.key.time_ns,
-                },
-                children,
-            )?;
-        }
         Ok(())
     }
 
@@ -3206,8 +2923,6 @@ impl TransitionState<'_> {
     }
 
     /// The sender's own part of `prepare_tcp_attempts`.
-    // The library model of `?` drops the borrow that the view holds.
-    #[allow(clippy::question_mark)]
     #[inline(always)]
     fn plan_tcp_attempts(
         &mut self,
@@ -3256,8 +2971,6 @@ impl TransitionState<'_> {
     }
 
     /// Arms the planned timer and wakes an idle transmitter for the head of the queue.
-    // The library model of `?` drops the borrow that the port holds.
-    #[allow(clippy::question_mark)]
     #[inline(always)]
     fn issue_tcp(
         &mut self,
@@ -3288,8 +3001,11 @@ impl TransitionState<'_> {
         emission: ChildEmission,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let cursor = &mut self.host_state_mut(origin)?.next_origin_seq;
-        emission.emit(origin.id, cursor, parent, children)
+        let state = match self.host_state_mut(origin) {
+            Ok(state) => state,
+            Err(error) => return Err(error),
+        };
+        emission.emit(origin.id, &mut state.next_origin_seq, parent, children)
     }
 
     /// Stamps `T1` (data) or `T3` (feedback) on a Swift packet at host `TxReady` and mirrors

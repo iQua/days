@@ -341,6 +341,7 @@ structure Delivered (sentBits : SentBits) (x y : Rust) (n : NodeDescriptor) (p :
   switches : (hostStorage sentBits).rows y .switch = (hostStorage sentBits).rows x .switch
   single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
   held : held y n p = some hops
+  others : ∀ m q, HostArm.held y m q = HostArm.held x m q ∨ q = p ∧ m.kind = n.kind ∧ m.stateSlot = n.stateSlot
 
 /-- Replacing an entry that maps to the same row changes no row. -/
 theorem set_same {α β : Type} {f : Nat → α → β} {l : List α} {i : Nat} {a b : α}
@@ -403,7 +404,7 @@ theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.Packet
       obtain ⟨fits, at'⟩ := List.getElem?_eq_some_iff.mp E.index
       rw [← at']; exact List.set_getElem_self fits
     rw [slotted, eq] at written
-    refine { fields := ⟨_, _, rfl⟩, rows := ?_, switches := rfl, single := single, held := ?_ }
+    refine { fields := ⟨_, _, rfl⟩, rows := ?_, switches := rfl, single := single, held := ?_, others := ?_ }
     · simp only [HostArm.hosts]
       rw [eq] at kept ⊢
       rw [written, kept]
@@ -412,6 +413,11 @@ theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.Packet
       rw [eq, written, List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1]
       change recordIn (recordsOf port) _ = _
       rw [now]; exact mine
+    · refine fun m q => or_iff_not_imp_right.mpr fun away => ?_
+      rw [eq]
+      refine held_host here written rfl fun kind at' => ?_
+      change recordIn (recordsOf port) q = _
+      rw [now, old]; exact others q fun same => away ⟨same, kind, at'⟩
   | Switch =>
     dsimp only at run
     obtain ⟨r, route, run⟩ := bound run
@@ -451,7 +457,7 @@ theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.Packet
     have records := shown_congr (queue := q.queue.contents.map (·.val))
       (before := SwitchArm.recordsOf q.pfc) (after := SwitchArm.recordsOf control)
       fun p mem => by rw [now, old]; exact others p fun eq => away (eq ▸ mem)
-    refine { fields := ⟨_, _, rfl⟩, rows := rfl, switches := ?_, single := ?_, held := ?_ }
+    refine { fields := ⟨_, _, rfl⟩, rows := rfl, switches := ?_, single := ?_, held := ?_, others := ?_ }
     · change List.mapIdx (SwitchArm.row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image) _ = _
       rw [wrote, slotted]
       refine set_same here ?_
@@ -467,6 +473,10 @@ theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.Packet
       rw [wrote, slotted, List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1]
       simp only [Option.bind_some, after, List.head?_cons, now]
       exact mine
+    · refine fun m q => or_iff_not_imp_right.mpr fun away => ?_
+      refine held_switch here ((wrote _).trans (by rw [slotted])) rfl fun kind at' => ?_
+      simp only [after, lone, List.head?_cons, Option.bind_some, now, old]
+      exact others q fun same => away ⟨same, kind, at'⟩
 
 /-- **`deliver_hpcc_int` reaches a declared LP with the target's id.** -/
 theorem delivered {x y : Rust} {target : event.NodeId} {packet : image.PacketDescriptor}
