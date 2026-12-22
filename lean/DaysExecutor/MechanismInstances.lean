@@ -4,12 +4,16 @@ import DaysExecutor.TimerWitness
 namespace DaysExecutor
 
 /-!
-Supported-abstraction obligations for the Days mechanism vocabulary.
+Facts of the model about the mechanisms of Days: where their events stand in the canonical order,
+which role handles them, how a packet carries a mark or a control frame, and which events share a
+queue conflict class.
 
-These statements intentionally cover only facts represented by the frozen executor model: canonical
-event placement, role support, packet mark/control typing, and conservative conflict coverage. The
-concrete DRR/WRR counters, RED average/counter, rate credit, and PFC pause-eligibility state are not
-modelled here; no concrete transition-refinement claim is made here.
+The state of a mechanism is private to its handler, so this library does not define the DRR and WRR
+counters, the ECN ramp, the credit of a rate source or the paused priorities of PFC. The shipped
+Rust handlers are proved in `proofs/Proof/`: `RoundRobin` (DRR and WRR), `Queue` (tail drop and
+the ECN ramp), `Source` (rate sources) and `Pfc`. `first_run` in
+`proofs/Proof/Dispatch/Complete.lean` proves that a run of the shipped Scalar engine is an
+execution of this model with these handlers, if the run has no per-packet spraying and no Swift.
 -/
 
 @[simp] theorem markEcn_is_marked (packet : PacketDescriptor) :

@@ -500,7 +500,7 @@ theorem strongMachineReplay_implies_provenance
     hreplay.2.2.2.2.2.1,
     hreplay.2.2.2.2.2.2.1]
 
-/-- Strong internal replay equality implies the frozen public result comparison. -/
+/-- Strong internal replay equality implies the public result comparison. -/
 theorem strongMachineReplay_implies_result
     (image : SimulationImage State)
     (left right : MachineState State)

@@ -143,7 +143,7 @@ structure OwnedPacketReference where
 
 /--
 One resident descriptor together with the multiset of its live owners. The derived owner-list
-length has the same aggregate meaning as the former reference count, while exact owner membership
+length is the reference count of the packet, while exact owner membership
 prevents a transition from consuming another event's hold.
 -/
 structure PacketStoreEntry where

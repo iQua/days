@@ -162,8 +162,7 @@ theorem ownedStoresEquivalent_refl (store : List PacketStoreEntry) :
       exact .cons ⟨rfl, List.Perm.refl _⟩ ih
 
 /--
-Two acquisitions for the same immutable descriptor commute modulo owner-list permutation. This is
-the owned lift of the round-9 increment commutation lemma.
+Two acquisitions for the same immutable descriptor commute modulo owner-list permutation.
 -/
 theorem acquireOwnedReference_commutes
     (left right : OwnedPacketReference)

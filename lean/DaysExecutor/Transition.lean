@@ -628,8 +628,9 @@ def InitialEventsRoleCorrect
 /--
 Conservative queue-conflict class for all accepted queueing handlers.
 
-Rust's FIFO, SP, and WFQ arrival, readiness, and completion handlers mutate one discipline-owned
-queue (`executor/src/scalar.rs`), so formal "same-type" ordering must mean a shared queue-conflict
+In Rust, arrival, readiness and completion at a switch port mutate one queue, whatever its
+discipline (`queued_arrival`, `switch_tx_ready_with` and `switch_tx_complete` in
+`executor/src/scalar/switch.rs`), so formal "same-type" ordering must mean a shared queue-conflict
 class rather than literal equality of `EventKind`. This intentionally restricts same-node
 reordering while still permitting same-stage batching across LPs.
 -/

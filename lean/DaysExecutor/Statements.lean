@@ -179,8 +179,8 @@ def IntraRoundIndependent
     ¬ RequiredIntraRoundBefore emissions right left
 
 /--
-The conservative one-conflict-class ruling still licenses same-kind clustering across distinct
-LPs when there is no packet-causal edge. Within one LP it deliberately retains canonical order.
+Events of the same kind at distinct LPs may be clustered when there is no packet-causal edge.
+Within one LP all events share one conflict class and keep the canonical order.
 -/
 def CrossLPSameKindClusteringLicensed : Prop :=
   ∀ emissions left right,
@@ -210,9 +210,8 @@ Two steps that the required order does not relate commute. `independentStepsComm
 from `ReplayAssumptions`; the sorting proof in `IntraRoundReordering.lean` uses it.
 
 The first clause is dependency completeness: an independent consecutive pair whose actual child
-suffix is recorded must have been co-pending before the first step. The second clause is the
-unchanged commutation conclusion, now restricted to well-formed, co-pending steps tied to that
-actual emission trace.
+suffix is recorded must have been co-pending before the first step. The second clause says that
+well-formed, co-pending steps with that emission trace commute.
 
 The scope is necessary. Without well-formed co-pendingness, arbitrary machines permit equal-key,
 different-payload arrivals that no concrete executor can contain, and a proposed reversal may put

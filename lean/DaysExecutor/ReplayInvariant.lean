@@ -7,8 +7,8 @@ namespace DaysExecutor
 Preservation of the structural machine invariant by one scalar-style available event step.
 
 The proof is intentionally independent of reachability.  `AvailableEventStep` already contains the
-successful transition result and its structural reference validation; the global transition axioms
-supply only role, child-key, and descriptor coherence.
+successful transition result and its structural reference validation; the premises on
+the transition relation supply only role, child-key, and descriptor coherence.
 -/
 
 theorem canonicalPending_erase

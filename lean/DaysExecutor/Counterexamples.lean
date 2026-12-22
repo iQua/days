@@ -326,7 +326,7 @@ def tinyQueueStep (state : TinyQueueState) : TinyQueueEvent → TinyQueueState
       | _, _ => state
 
 /--
-Executable tiny-queue run used only for permanent counterexample data, corresponding to one call
+Executable tiny-queue run used only for counterexample data, corresponding to one call
 each of `queued_arrival` and `switch_tx_ready_with` in `executor/src/scalar/switch.rs`.
 -/
 def runTinyQueue
@@ -635,10 +635,11 @@ private def applyReferenceCountBpacEvent
         stores node
 
 /--
-Executable owned equality regression for the former countermodel. Before `p`, B holds `b`; S holds
-the `p` future and queue residency. CPU emission transfers queue residency to in-service and leaves
-three holds at S (in-service, local `c`, outbound-envelope `a`); exchange moves the envelope owner
-to A's exact pending-event owner, yielding the same stores as scalar immediate target installation.
+Executable check that packet holds agree in two orders of the same events. Before `p`, B holds
+`b`; S holds the `p` future and queue residency. CPU emission transfers queue residency to
+in-service and leaves three holds at S (in-service, local `c`, outbound-envelope `a`); exchange
+moves the envelope owner to A's exact pending-event owner, yielding the same stores as scalar
+immediate target installation.
 Canonical `[b,p,a,c]` and round order `[p,a,c,b]` then consume exactly the same references and
 finish with identical empty per-LP stores. Round one retains bounds B↦1/S↦3/A↦3 and LP order S/B/A;
 round two retains bound 5 and order A/S/B.
@@ -802,7 +803,7 @@ def tinyQueueDecisions
 The FIFO fixture's successful service start emits completion first and remote arrival second, with
 both children carrying the selected packet as in `Suffix::emit` in
 `executor/src/scalar/pfc/egress.rs`. The concrete switch sends remotely to terminal host 2;
-the unused host cases remain local so the total contract sketch stays role-correct.
+the unused host cases remain local, so every child has a valid role.
 -/
 def tinyQueueServiceChildren
     (node : NodeDescriptor)
@@ -886,9 +887,9 @@ def tinyQueueTransitionResult
     decisions := tinyQueueDecisions node event selected }
 
 /--
-Executable owned-form regression for the former packet-lifetime removal race. A pending-event
-release commutes with acquisition of the distinct envelope owner, both exact holds are available,
-and a duplicated event-owner release is rejected.
+Executable check of the owners of one packet. A pending-event release commutes with acquisition
+of the distinct envelope owner, both exact holds are available, and a duplicated event-owner
+release is rejected.
 -/
 def packetLifetimeRemovalRaceRejectedCheck : Bool :=
   let payload : PayloadId := 12
@@ -932,8 +933,7 @@ def packetLifetimeRemovalRaceRejectedCheck : Bool :=
       queueCounterexampleImage node event state underConsumption held)
 
 /--
-The former removal race commutes, while duplicate release of one structural owner remains
-impossible.
+A release and an acquisition by different owners commute, and one owner cannot release twice.
 -/
 def PacketLifetimeRemovalRaceRejectedShape : Prop :=
   packetLifetimeRemovalRaceRejectedCheck = true
@@ -1007,7 +1007,7 @@ theorem referenceProvenanceLaundererRejected :
   decide
 
 /--
-Executable regression for the former cross-LP observation-key countermodel. Two independent LPs
+Executable check that an observation carries the key of its own event. Two independent LPs
 process distinct completion events but are given departure records with the first event's key.
 The first transition is coherent, while the aliased second transition violates the
 processed-event key binding.
