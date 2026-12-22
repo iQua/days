@@ -400,7 +400,7 @@ results = [
   "DispatchProof.SwitchReady.head_took",
   "DispatchProof.SwitchReady.round_took",
   "DispatchProof.SwitchReady.bare_took",
-  "DispatchProof.SwitchReady.Took.keeps",
+  "DispatchProof.SwitchReady.Took.same",
   "DispatchProof.SwitchReady.Took.real",
   "DispatchProof.SwitchReady.ready_handles",
   "DispatchProof.SwitchReady.bare_starts",
