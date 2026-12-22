@@ -32,7 +32,7 @@ theorem path_noted {SPRAY : Bool} {x y : Rust} {packet : image.PacketDescriptor}
       obtain rfl := Option.some.inj eq
       exact before rt has
     refine ⟨choosing, fun before d _ _ => path_congr (x := x) (y := { x with spray := some { rt with flows := fs } }) rfl
-      before (choosing before) (by change some _ = Option.map _ x.spray; rw [has]; rfl)⟩
+      before (choosing before) (by change some _ = Option.map _ x.spray; rw [has]; rfl), by simp [has]⟩
   have whole : (∃ sp, x = { x with spray := sp }) ∧ KeepsPaths x x := ⟨⟨x.spray, rfl⟩, .of rfl rfl⟩
   unfold scalar.host.TransitionState.note_marked_choice at run
   split at run
@@ -192,7 +192,8 @@ theorem quiet {SPRAY : Bool} {x w y : Rust} {node : event.NodeId} {a : Raw} {pac
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   exact ⟨host, hosts1 ▸ state, hosts1 ▸ kept, switches1, node1, image1, ledger1, flag1, timers1, store', drop,
     ⟨fun b => paths.choosing (keeps.choosing b), fun b d stored was =>
-      (paths.path (keeps.choosing b) d stored was).trans (keeps.path b d was was)⟩⟩
+      (paths.path (keeps.choosing b) d stored was).trans (keeps.path b d was was),
+      paths.sprays.trans keeps.sprays⟩⟩
 
 /-- Both branches of `host_remote_arrival` take a CNP to its handler. -/
 theorem cnp_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
@@ -371,6 +372,18 @@ private theorem rated_sizes {b : Bool} {r rg : image.RateGenerator} {emitted v :
     cases same run; exact ⟨rfl, rfl⟩
   · cases same run; exact ⟨rfl, rfl⟩
 
+/-- A TCP sender takes no congestion notification. -/
+theorem feedback_waits {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' : image.FlowGeneratorState}
+    {trace : Option dcqcn.DcqcnTransitionRecord}
+    (run : scalar.dcqcn.feedback a node flow g = ok (.Ok trace, g')) : ∀ t, g.kind = .Tcp t → Unsent g → Unsent g' := by
+  intro t kind _
+  unfold scalar.dcqcn.feedback at run
+  obtain ⟨o, _, run⟩ := bound run
+  obtain ⟨r, _, run⟩ := bound run
+  cases r with
+  | Err e => simp at run
+  | Ok count => simp [core.result.Result.Insts.CoreOpsTry.branch, kind] at run
+
 /-- A cut changes the controller and the rate only, and a finished source stays finished. -/
 theorem feedback_cut {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' : image.FlowGeneratorState}
     {trace : Option dcqcn.DcqcnTransitionRecord}
@@ -535,7 +548,7 @@ theorem plain_feedback
   · refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
       owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
       (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
-      (renewed_one generator rfl rfl rfl id id rfl) trivial (by rw [Q.timers]; simp)
+      (renewed_one generator rfl rfl rfl id id rfl (fun _ _ unsent => unsent)) trivial (by rw [Q.timers]; simp)
       (fun _ => releases there live.1 mem owner) ?_
     intro R
     rw [rest_of (s := s) (s' := { s with generators := s.generators.set position { g with
@@ -586,7 +599,7 @@ theorem cnp_arrival
   refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
     owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
     (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
-    (renewed_one generator rfl rfl fixed over (counted _) rfl) trivial (by rw [Q.timers]; simp)
+    (renewed_one generator rfl rfl fixed over (counted _) rfl (feedback_waits react)) trivial (by rw [Q.timers]; simp)
     (fun _ => releases there live.1 mem owner) ?_
   intro R
   rw [rest_of (s := s) (s' := { s with generators := s.generators.set position g' }) rfl rfl
