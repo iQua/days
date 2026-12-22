@@ -1,4 +1,5 @@
 import Proof.Dispatch.SwitchTook
+import Proof.Dispatch.ServeResides
 import Proof.Dispatch.HostArm
 import Proof.Dispatch.CreditChoice
 
@@ -651,19 +652,23 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
           rw [← eq]; exact .inl (unissued mod div.ge)
       have quiet : HostArm.Quiet x shown := quiet_rows M.hosts (HostArm.switches_kept (.inr ⟨_, _, _, M.new, M.old, wired'⟩)) M.calm
       have still := run.still trace
+      have kept : ∀ p t, (reads (H := H) SPRAY net fits payloads).identity shown p = some t →
+          (reads (H := H) SPRAY net fits payloads).identity x p = some t ∨
+            p % image.nodes.length = mid.id ∧ counters payloads (before.localState mid) ≤ p / image.nodes.length ∧
+              p / image.nodes.length < counters payloads r.nextState ∧ fits t := by
+        intro p t now
+        obtain ⟨e', stored, rfl⟩ := Option.map_eq_some_iff.mp now
+        by_cases new : Added policy x shown n a R p
+        · obtain ⟨mod, div⟩ := numbered new
+          obtain ⟨_, _, _, low⟩ := joins' p new
+          obtain ⟨i, first, f, d, packet, way, link, target, _, sent, _, _, entered, source, path⟩ := new
+          obtain rfl := Option.some.inj (stored.symm.trans entered)
+          exact .inr ⟨mod, by rw [counts, div], by rw [cursorR]; exact low, (allowed sent source path).fits⟩
+        · obtain ⟨e, before', alike⟩ := T.same new e' stored
+          exact .inl (Option.map_eq_some_iff.mpr ⟨e, before', alike.facts.symm⟩)
       have stores : Stores image (reads SPRAY net fits payloads) x shown before mid (project fix.marks a) r :=
         { grows := grows
-          kept := by
-            intro p t now
-            obtain ⟨e', stored, rfl⟩ := Option.map_eq_some_iff.mp now
-            by_cases new : Added policy x shown n a R p
-            · obtain ⟨mod, div⟩ := numbered new
-              obtain ⟨_, _, _, low⟩ := joins' p new
-              obtain ⟨i, first, f, d, packet, way, link, target, _, sent, _, _, entered, source, path⟩ := new
-              obtain rfl := Option.some.inj (stored.symm.trans entered)
-              exact .inr ⟨mod, by change counters payloads (before.localState mid) ≤ _; rw [counts, div], by change _ < counters payloads r.nextState; rw [cursorR]; exact low, (allowed sent source path).fits⟩
-            · obtain ⟨e, before', alike⟩ := T.same new e' stored
-              exact .inl (Option.map_eq_some_iff.mpr ⟨e, before', alike.facts.symm⟩)
+          kept := kept
           still := still.quiet M.net M.paths quiet
           chosen := by
             intro p w chose stored
@@ -687,7 +692,10 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
           sends := alive
           carries := fun c inside timer => absurd timer.1 (body.untimed c inside)
           flies := body.flies
-          resides := nofun }
+          resides := fun _ => body.resides (fun p other => T.content fun new => by
+              obtain ⟨f, is, eq, _⟩ := joins' p new
+              exact other f.wire (body.frames is) eq.symm) alive
+            (logs_kept (r := r) (SPRAY := SPRAY) (net := net) (fits := fits) mem quiet.calm.ledger kept) }
       rw [rest']
       refine ⟨stateN.range range, real', ?_, ?_, on', ?_, issued', lining.step lined',
         stays body (started.trans counter) batch marked

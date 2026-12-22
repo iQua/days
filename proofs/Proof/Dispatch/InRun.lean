@@ -460,6 +460,167 @@ theorem Residing.step {image : SimulationImage S} {reads : Reads S X T V W} {cut
         change p ∈ (s'.localState n).wireCopies
         rw [here]; exact List.mem_append_left _ waits)
 
+/-! ## The packets that stay in the store -/
+
+/-- **A packet of the image that goes nowhere**: `new` stored it, it waits in no queue, and no arrival
+    and no timer brings it. A timer token is one, and so is a TCP segment that was lost before a cut. -/
+def Spare (image : SimulationImage S) (reads : Reads S X T V W) (x₀ : X) (p : Nat) : Prop :=
+  reads.content x₀ p ≠ none ∧ (∀ m ∈ image.nodes, ∀ v, stateAt? image m = some v → p ∉ v.serviceQueue) ∧
+    ∀ b ∈ image.initialEvents, Arrives b ∨ Books image b → b.payload ≠ p
+
+/-- **What the run says about the packets that a later run needs.** `left` are the packets of the image
+    that wait nowhere and come nowhere at the start. They stay as they are. Each other packet that the
+    store has, and that has not ended, waits in a queue or comes with a pending event. -/
+structure Residing (image : SimulationImage S) (reads : Reads S X T V W) (cut : Option Nat) (left : Nat → Prop) (x₀ x : X)
+    (s : MachineState S) : Prop where
+  waits : ∀ m ∈ image.nodes, ∀ p ∈ (s.localState m).serviceQueue, reads.content x p ≠ none
+  ends : ∀ p, reads.content x p ≠ none → (∃ m ∈ image.nodes, p ∈ (s.localState m).serviceQueue) ∨
+    (∃ b ∈ s.pending, (Arrives b ∨ Books image b) ∧ b.payload = p) ∨ left p
+  idle : ∀ p, left p → reads.content x p = reads.content x₀ p ∧ Below image reads.counter s p ∧
+    (∀ m ∈ image.nodes, p ∉ (s.localState m).serviceQueue) ∧ ∀ b ∈ s.pending, Arrives b ∨ Books image b → b.payload ≠ p
+  serves : ∀ m ∈ image.nodes, ∀ p ∈ (s.localState m).committedService,
+    ∃ b ∈ s.pending, b.kind = .txComplete ∧ b.target = m.id ∧ b.payload = p
+  /-- The packet of a completion that is not due arrives later. -/
+  pairs : ∀ b ∈ s.pending, b.kind = .txComplete → ¬FelSpec.Eligible image.stopTimeNs cut b →
+    left b.payload ∨ ∃ c ∈ s.pending, c.kind = .remoteArrival ∧ c.payload = b.payload ∧ b.key.timeNs ≤ c.key.timeNs
+  /-- Each wake is due before the run ends. -/
+  wakes : ∀ b ∈ s.pending, b.kind = .txReady → FelSpec.Eligible image.stopTimeNs cut b
+  logs : reads.once x ∧ ∀ p, reads.listed x p → Below image reads.counter s p
+
+/-- An event that is not later than a due event is due. -/
+theorem due_before {stop : Nat} {cut : Option Nat} {a b : Event} (due : FelSpec.Eligible stop cut b)
+    (le : a.key.timeNs ≤ b.key.timeNs) : FelSpec.Eligible stop cut a := by
+  obtain ⟨within, below⟩ := due
+  refine ⟨Nat.le_trans le within, ?_⟩
+  cases cut with
+  | none => trivial
+  | some h => exact (EventKey.lt_timeBoundary_iff ..).mpr (Nat.lt_of_le_of_lt le ((EventKey.lt_timeBoundary_iff ..).mp below))
+
+/-- **Every arm keeps `Residing`.** -/
+theorem Residing.step {image : SimulationImage S} {reads : Reads S X T V W} {cut : Option Nat} {left : Nat → Prop} {x₀ x y : X}
+    {s : MachineState S} {n : NodeDescriptor} {e : Event} {r : TransitionResult S n.kind} {course : Course}
+    (held : Residing image reads cut left x₀ x s) (ids : UniqueNodeIds image) (canonical : CanonicalPending s.pending)
+    (member : n ∈ image.nodes) (home : n.id = e.target) (live : IsLeastEligible (FelSpec.Eligible image.stopTimeNs cut) e s.pending)
+    (booked : Booked image reads.counter s) (stored : ∀ p, reads.identity x p ≠ none → Below image reads.counter s p)
+    (stores : Stores image reads x y s n e r) (resides : Resides image reads x y s n e r)
+    (moves : Moves image reads.counter course s n e r) :
+    Residing image reads cut left x₀ y (materializeScalarResult image n e r s) := by
+  let s' := materializeScalarResult image n e r s
+  have here : s'.localState n = r.nextState := by simp [s', materializeScalarResult]
+  have away : ∀ m, m ≠ n → s'.localState m = s.localState m := fun m ne => by simp [s', materializeScalarResult, ne]
+  have after := @pending_after _ image s n e r canonical
+  have sent : ∀ c ∈ r.children, c ∈ s'.pending := fun c mem => (mem_insertEvents_iff ..).mpr (.inl mem)
+  -- A call cancels no event but a timeout.
+  have stays : ∀ b ∈ s.pending, b ≠ e → b.kind ≠ .retransmissionTimeout → b ∈ s'.pending := by
+    intro b mem ne other
+    refine (mem_insertEvents_iff ..).mpr (.inr ?_)
+    have there := (List.mem_erase_of_ne ne).mpr mem
+    unfold dispatchResidue eraseDispatched
+    cases gone : cancelledTimer e r.supersededTimer s.pending with
+    | none => exact there
+    | some stale =>
+      obtain ⟨_, timer, _, carries⟩ := cancelledTimer_spec gone
+      exact (List.mem_erase_of_ne fun eq => other ((congrArg Event.kind eq).trans carries.2.2.1)).mpr there
+  have lasting : ∀ {b : Event}, Arrives b ∨ Books image b → b.kind ≠ .retransmissionTimeout := by
+    rintro b ((kind | kind) | is) eq
+    · rw [kind] at eq; cases eq
+    · rw [kind] at eq; cases eq
+    · rw [is.1] at eq; cases eq
+  have copy : ∀ {m p}, p ∈ (s.localState m).serviceQueue → p ∈ (s.localState m).wireCopies := List.mem_append_left _
+  -- A packet of the image that goes nowhere is not touched.
+  have calm : ∀ p, left p → p ∉ r.nextState.serviceQueue ∧ ∀ c ∈ r.children, Arrives c ∨ Books image c → c.payload ≠ p := by
+    intro p is
+    obtain ⟨_, below, off, still⟩ := held.idle p is
+    have quiet : ∀ q, Arrives e ∨ Books image e → q = e.payload → q ≠ p := fun q comes eq same =>
+      still e live.1 comes (eq.symm.trans same)
+    refine ⟨fun waits => ?_, fun c mem comes same => ?_⟩
+    · rcases moves.travels.joins p waits with old | ⟨came, eq⟩ | ⟨unused, _⟩
+      · exact off n member old
+      · exact quiet p (.inl came) eq rfl
+      · rcases moves.joins p waits unused with new | ⟨tick, eq⟩
+        · exact new below
+        · exact quiet p (.inr tick) eq rfl
+    · rcases comes with came | is
+      · rcases (moves.travels.leaves c mem came).2 with ⟨old, _⟩ | ⟨unused, _⟩
+        · exact off n member (same ▸ old)
+        · rcases moves.sends c mem came unused with new | ⟨tick, eq⟩
+          · exact new (same ▸ below)
+          · exact quiet _ (.inr tick) eq same
+      · rcases (moves.books c mem is).1 with ⟨new, _⟩ | ⟨tick, eq⟩
+        · exact new (same ▸ below)
+        · exact quiet _ (.inr tick) eq same
+  refine ⟨fun m declared p waits => ?_, fun p now => ?_, fun p is => ?_, fun m declared p serves => ?_,
+    fun b mem done late => ?_, fun b mem wake => ?_, ?_⟩
+  · by_cases eq : m = n
+    · subst eq
+      exact resides.waits (held.waits m member) p (here ▸ waits)
+    · rw [away m eq] at waits
+      have was := held.waits m declared p waits
+      rcases stores.content p with same | there | ⟨came, same⟩ | new | ⟨tick, same⟩
+      · rw [same]; exact was
+      · -- No packet waits at two LPs.
+        have one := (moves.before.queued m declared p waits).1 n member (Ne.symm eq) (copy there)
+        have two := (moves.before.queued n member p there).1 m declared eq (copy waits)
+        exact absurd one.2.2 (Nat.lt_asymm two.2.2)
+      · exact absurd same ((moves.before.queued m declared p waits).2 e live.1 came)
+      · exact absurd (moves.known.held m declared p (copy waits)) new
+      · exact absurd (copy waits) (same ▸ (booked.unused e live.1 tick).1 m declared)
+  · -- Where the packet goes, if the call may have moved it.
+    have goes : (p ∈ (s.localState n).serviceQueue ∨ (Arrives e ∨ Books image e) ∧ e.payload = p ∨ reads.content x p = none) →
+        (∃ m ∈ image.nodes, p ∈ (s'.localState m).serviceQueue) ∨
+          (∃ b ∈ s'.pending, (Arrives b ∨ Books image b) ∧ b.payload = p) ∨ left p := fun came =>
+      (resides.ends p came now).elim (fun waits => .inl ⟨n, member, here.symm ▸ waits⟩)
+        fun ⟨c, mem, is⟩ => .inr (.inl ⟨c, sent c mem, is⟩)
+    by_cases was : reads.content x p = none
+    · exact goes (.inr (.inr was))
+    · rcases held.ends p was with ⟨m, declared, waits⟩ | ⟨b, mem, comes, same⟩ | is
+      · by_cases eq : m = n
+        · subst eq; exact goes (.inl waits)
+        · exact .inl ⟨m, declared, by rw [away m eq]; exact waits⟩
+      · by_cases eq : b = e
+        · subst eq; exact goes (.inr (.inl ⟨comes, same⟩))
+        · exact .inr (.inl ⟨b, stays b mem eq (lasting comes), comes, same⟩)
+      · exact .inr (.inr is)
+  · obtain ⟨same, below, off, still⟩ := held.idle p is
+    obtain ⟨out, silent⟩ := calm p is
+    refine ⟨?_, below.step moves.grows, fun m declared waits => ?_, fun b mem comes => ?_⟩
+    · rcases stores.content p with eq | there | ⟨came, eq⟩ | new | ⟨tick, eq⟩
+      · exact eq.trans same
+      · exact absurd there (off n member)
+      · exact absurd eq (still e live.1 (.inl came))
+      · exact absurd below new
+      · exact absurd eq (still e live.1 (.inr tick))
+    · by_cases eq : m = n
+      · subst eq; exact out (here ▸ waits)
+      · exact off m declared (away m eq ▸ waits)
+    · rcases after b mem with new | ⟨old, _⟩
+      · exact silent b new comes
+      · exact still b old comes
+  · by_cases eq : m = n
+    · subst eq
+      rcases resides.serves p (here ▸ serves) with ⟨old, other⟩ | ⟨c, mem, is⟩
+      · obtain ⟨b, inside, done, target, same⟩ := held.serves m member p old
+        exact ⟨b, stays b inside (fun eq => other ⟨eq ▸ done, eq ▸ same⟩) (by rw [done]; decide), done, target, same⟩
+      · exact ⟨c, sent c mem, is⟩
+    · obtain ⟨b, inside, done, target, same⟩ := held.serves m declared p (away m eq ▸ serves)
+      refine ⟨b, stays b inside (fun eq' => eq ?_) (by rw [done]; decide), done, target, same⟩
+      exact List.inj_on_of_nodup_map ids declared member (target.symm.trans ((congrArg Event.target eq').trans home.symm))
+  · rcases after b mem with new | ⟨old, _⟩
+    · obtain ⟨c, inside, is⟩ := resides.pairs b new done
+      exact .inr ⟨c, sent c inside, is⟩
+    · refine (held.pairs b old done late).imp_right fun ⟨c, inside, kind, same, le⟩ => ⟨c, stays c inside (fun eq => ?_) (by rw [kind]; decide), kind, same, le⟩
+      exact late (due_before live.2.1 (eq ▸ le))
+  · rcases after b mem with new | ⟨old, _⟩
+    · exact due_before live.2.1 (resides.wakes b new wake).le
+    · exact held.wakes b old wake
+  · obtain ⟨once, from'⟩ := resides.logs held.logs.1 held.logs.2
+    refine ⟨once, fun p lists => ?_⟩
+    rcases from' p lists with old | waits
+    · exact (held.logs.2 p old).step moves.grows
+    · exact moves.issued.held n member p (by
+        change p ∈ (s'.localState n).wireCopies
+        rw [here]; exact List.mem_append_left _ waits)
+
 /-- **The values of one run**, read from its log. -/
 noncomputable def valuesOf (reads : Reads S X T V W) (image : SimulationImage S) (x : X) (events : List Raw)
     (log : List (Visit H M X)) : Fixed T V W where

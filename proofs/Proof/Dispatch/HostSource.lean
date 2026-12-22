@@ -82,6 +82,25 @@ inductive Sources (st : Source) (a : Raw) (d : image.PacketDescriptor) : Born �
         generators := generators, next_payload_seq := cursor, sourced_packets := v2 }, sent.entries,
         plan.packets.val, [], TcpSend.issues a plan.timer ready⟩
 
+/-- The wake of a source is due at once. -/
+theorem Sources.due {st : Source} {a : Raw} {d : image.PacketDescriptor} {b : Born} (S : Sources st a d b) :
+    ∀ o ∈ b.ops, o.kind = .TxReady → o.time_ns = a.key.time_ns := by
+  have wake : ∀ o ∈ sourceWake st a, o.kind = .TxReady → o.time_ns = a.key.time_ns := by
+    intro o inside _
+    unfold sourceWake at inside
+    split at inside
+    · obtain rfl := List.mem_singleton.mp inside; rfl
+    · cases inside
+  cases S with
+  | preloaded => exact wake
+  | constant =>
+    intro o inside is
+    rcases List.mem_append.mp inside with inside | inside
+    · obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp inside)
+      cases is
+    · exact wake o inside is
+  | tcp => exact TcpSend.issues_due
+
 /-- One result per input. -/
 theorem Sources.once {st : Source} {a : Raw} {d : image.PacketDescriptor} {b b' : Born}
     (one : Sources st a d b) (two : Sources st a d b') : b = b' := by

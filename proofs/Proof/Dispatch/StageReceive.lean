@@ -284,7 +284,7 @@ theorem received {S : Bool}
     (Eq.mpr (congrArg (fun plan => replies .host _ a (withStarts plan i' c ms) none) plan)
       (show replies .host _ a (withStarts (settles _ a (erase s') s'.tx_ready_pending out echoes hops (some i') ends) i' c ms) none from
         does s' ms c (by rw [row']) arrived))
-    (sent.logged (T.whole.trans whole) T.store logged)
+    (sent.logged (T.whole.trans whole) T.store logged) (now := wakes_due)
 
 end
 

@@ -55,7 +55,7 @@ theorem answered_notes {n : NodeDescriptor} {a : Raw} {mark : Bool} {start : Nat
 theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Role Kept)}
     {good : SwitchArm.Kept → Prop} {marks : Mark} {course : Course} {reached : Reached Kept}
     {h : model.TransitionHandler} {a : Raw} {children blank : Children} {last : U64} {rows : List Recorded}
-    {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop} {plan : Plan Kept}
+    {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop} {plan : Plan Kept}
     {req : Option scalar.SupersededTimer} {timer : Option ArmedTimer}
     (E : Seats sentBits x y place R N plan.join (marks a) seq plan.ops.length)
     (apart : Apart sentBits image x y before plan.join) (filled : Filled sentBits image x)
@@ -105,12 +105,16 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
         ∀ r ∈ rows, r.event.kind = .RemoteArrival ∨ Books image r.wire → r.event.payload.val ≠ p) ∧ a.payload.val = p)
     (fit : ∀ p ∈ plan.join.fresh ++ plan.join.later, ∀ e, packets y p = some e → fits (factsOf e.descriptor))
     (laters : ∀ r ∈ rows, r.event.kind = .PacingTimer → r.event.payload.val ∈ plan.join.later →
-      ∀ e, packets y r.event.payload.val = some e → e.descriptor.kind = .Data ∨ e.descriptor.kind = .StageNotify)
+      Deferred (image.packetIdentity r.event.payload.val).kind ∧
+        ∀ e, packets y r.event.payload.val = some e → e.descriptor.kind = .Data ∨ e.descriptor.kind = .StageNotify)
     (queued' : ∀ p ∈ plan.join.own a ++ plan.join.fresh,
       (∃ e, packets y p = some e ∧ (factsOf e.descriptor).travels) ∧ chosenPath SPRAY y p ≠ none)
     (records : ∀ m ∈ image.nodes, ∀ p, HostArm.held y m p = HostArm.held x m p ∨
       m = ⟨id, .host, place⟩ ∧
         (p ∈ plan.join.queue ++ R.busy.toList ∨ Arrives (wire a (marks a)) ∧ a.payload.val = p))
+    (now : ∀ o ∈ plan.ops, o.kind = .TxReady → o.time_ns = a.key.time_ns) (over : content y a.payload.val = none)
+    (logs : HostArm.SentOnce x → (∀ p, HostArm.SentHas x p → Below image (counters payloads) before p) →
+      HostArm.SentOnce y ∧ ∀ p, HostArm.SentHas y p → HostArm.SentHas x p ∨ p ∈ plan.join.queue)
     (stays' : ∀ {seq rows req r}, Answers image replies h ⟨id, .host, place⟩ a (marks a)
       (before.localState ⟨id, .host, place⟩) seq rows req r →
       seq.val = before.nextOriginSeq id → children.val = rows.map Recorded.event →
@@ -166,7 +170,8 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
       · rw [is] at k; cases k
       · rw [is] at k; cases k
       · exact absurd is (soon r inside)) starts (by simp [stays]) (.none own) after
-    wires.symm still paths noted renewed flag form segments shows fit laters queued' records
+    wires.symm still paths noted renewed flag form segments shows fit laters queued' records (wakes_now wires now)
+    (fun _ _ alive => absurd over alive) logs
   have start : seq.val = cursorAt (hostStorage sentBits) image x id := by
     refine Eq.trans ?_ (cursorAt_declared (S := hostStorage sentBits) ids range mem).symm
     have at3 := E.old

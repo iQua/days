@@ -95,6 +95,13 @@ inductive Timeouts (input : DaysExecutor.RoleState (Model.family (SwitchArm.Role
             input.serviceQueue.insertIdx (spot o.packet a.key.time_ns input.privateState.waiting) o.packet.id.val⟩
           ops := issues a o.timer ready }
 
+/-- The wake of a timeout is due at once. -/
+theorem Timeouts.due_now {input : DaysExecutor.RoleState (Model.family (SwitchArm.Role Kept)) .host} {a : event.Event} {plan : Plan Kept}
+    (T : Timeouts input a plan) : ∀ o ∈ plan.ops, o.kind = .TxReady → o.time_ns = a.key.time_ns := by
+  cases T with
+  | stale => intro o inside; cases inside
+  | due => exact issues_due
+
 def timeouts : Plans (SwitchArm.Role Kept)
   | .host, input, a, plan => Timeouts input a plan
   | .switch, _, _, _ => False

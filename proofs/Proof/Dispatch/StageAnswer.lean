@@ -470,7 +470,7 @@ theorem arrival_starts {image : SimulationImage (family (Role Kept))} {arm : mod
       replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a
         (withStarts { rest := N.rest, wake := N.wake, waiting := l.2
                       join := ⟨false, ps.map (·.id.val), [], if echoes then rs.map (·.id.val) else [], l.1⟩, ops := ops, ends := ends } i c ms) timer)
-    (logged : Logged x x1 a ends ps) :
+    (logged : Logged x x1 a ends ps) (now : ∀ o ∈ ops, o.kind = .TxReady → o.time_ns = a.key.time_ns) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   have there := sync.valid.2.2.2.2.2.2.2.2.2
@@ -596,6 +596,8 @@ theorem arrival_starts {image : SimulationImage (family (Role Kept))} {arm : mod
     owned ids distinct listed begin'.starts fit run (fun there => given.filled (run.still there)) buf held rest' sync wf live mem owner shape role ran
     L drawn empty (first.trans T.writes) rfl ?rings ?brought ?lone (renewed.starts T.keeps F.slot slot2 F.grows (by have := T.issued; rw [F.moved.others.2.1] at this; exact this)) ?segments request
     (by rw [released']; exact released) (releases ?news) ?minted sound echo (.inr ?records) ?does (logged.then T.row.books)
+    (fun o inside is => (List.mem_append.mp inside).elim (fun inside => now o inside is) fun inside => T.begins.due o inside is)
+    (F.notes.adds.trans T.notes.adds)
   case rings =>
     intro o inside
     rcases List.mem_append.mp inside with inside | inside
@@ -743,7 +745,7 @@ theorem staging {image : SimulationImage (family (Role Kept))} {arm : model.Tran
       replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a
         (withStarts { rest := N.rest, wake := N.wake, waiting := l.2
                       join := ⟨false, new, [], if echoes then new else [], l.1⟩, ops := ops, ends := ends } i c ms) timer)
-    (logged : Logged x x1 a ends reply.toList) :
+    (logged : Logged x x1 a ends reply.toList) (now : ∀ o ∈ ops, o.kind = .TxReady → o.time_ns = a.key.time_ns) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   have real := sync.valid.2.2.1
@@ -754,7 +756,7 @@ theorem staging {image : SimulationImage (family (Role Kept))} {arm : model.Tran
   refine arrival_starts owned ids distinct listed begin' sized run given buf held rest' sync wf live mem owner shape role ran
     (F.first real.whole (run.still sync.valid.2.2.2.2.2.2.2.2.2).choosing slot) T senders empty ⟨rows, batch, wires, parts⟩ (fun o isOp => ?_) (by rw [eq, F.ledger]; exact renewed)
     request released releases (fun r is => minted r (by simpa using is)) (fun r is => (sound r (by simpa using is)).2.2.1)
-    (fun r is => ?_) (fun on r is => echo on r (by simpa using is)) records (by rw [eq, F.ledger]; exact does) logged
+    (fun r is => ?_) (fun on r is => echo on r (by simpa using is)) records (by rw [eq, F.ledger]; exact does) logged now
   · have there' : (o.target, o.kind, o.payload, o.time_ns, false) ∈ rows.map proposed := parts ▸ List.mem_map_of_mem isOp
     obtain ⟨row, inside, eq⟩ := List.mem_map.mp there'
     simp only [proposed, Prod.mk.injEq] at eq

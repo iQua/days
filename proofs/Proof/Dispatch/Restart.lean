@@ -563,6 +563,16 @@ def restartOps (node : event.NodeId) (now : U64) (ready : Option event.PayloadId
   (ready.map fun id => (⟨node, .TxReady, id, now⟩ : scalar.ChildEmission)).toList ++
     timers.map fun t => ⟨node, .PacingTimer, t.1, t.2⟩
 
+/-- The wake is due at once. -/
+theorem restartOps_due {node : event.NodeId} {now : U64} {ready : Option event.PayloadId} {timers : List (event.PayloadId × U64)} :
+    ∀ o ∈ restartOps node now ready timers, o.kind = .TxReady → o.time_ns = now := by
+  intro o inside is
+  rcases List.mem_append.mp inside with inside | inside
+  · cases ready <;> simp at inside
+    subst inside; rfl
+  · obtain ⟨t, _, rfl⟩ := List.mem_map.mp inside
+    cases is
+
 /-- A row of these. -/
 def Resumes (a : Raw) (timers : List (event.PayloadId × U64)) (row : Recorded) : Prop :=
   row.event.target = a.target ∧ row.marked = false ∧
