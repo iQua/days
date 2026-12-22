@@ -225,10 +225,20 @@ handler bodies remains open.
    `InitialKeysCanonical`) and all of `InitialEventsRoleCorrect` from
    successful returns of the extracted `validate::structure::node_ids`
    on the driver's node slice and `validate::structure::initial_events`
-   on the loader's event slice (`Validated`). `production_validated`,
+   on the loader's event slice (`Validated`). It derives seven more from
+   the successful checks of the link and channel tables that the image
+   decodes (`Tables`). `UniqueLinkIds`, `PositiveLinkRates` and
+   `DeclaredLinkEndpoints` follow from `validate::structure::link_ids`
+   and `validate::structure::links`. `UniqueChannelRoutes`,
+   `PositiveChannelBounds`, `DeclaredChannelEndpoints` and
+   `ChannelsReferenceDirectedLinks` follow from `ChannelTable`, described
+   below. `production_validated`,
    `production_pinned_validated` and `accepted_validated` take
-   `Validated` in place of those premises. Two facts are reviewed
-   glue, not extracted: `validate_passes` calls `validate_node_ids` and
+   `Validated` and `Tables` in place of those premises. Two facts are
+   reviewed glue, not extracted: `validate_passes` calls
+   `validate_node_ids`, `validate_link_ids`, `validate_links`,
+   `validate_flow_ids`, `validate_flows`, `validate_pfc`,
+   `validate_notify_lanes`, `validate_channels` and
    `validate_events`, which return these helpers' refusals with `?`
    (`executor/src/validate.rs`); the CLI lowers through
    `compile_config_with_source` with `Backend::Scalar`
@@ -238,12 +248,44 @@ handler bodies remains open.
    same image, whose
    `image.nodes` `run_scalar_event_loop` passes to `drive` and whose
    `image.initial_events` the loader reads. `ExactStateOwnership` stays
-   in `Binding.slots`. The other twelve conjuncts are named in
-   `Residual` and remain premises: committed-service uniqueness, link
-   IDs, channel routes, the descriptor oracle, packet stores, origin
-   reservations, link rates and endpoints, channel bounds, endpoints
-   and links, and initial marks. Their validators take the whole
+   in `Binding.slots`. The other five conjuncts are named in
+   `Residual` and remain premises: committed-service uniqueness, the
+   descriptor oracle, packet stores, origin reservations and initial
+   marks. Their validators take the whole
    `SimulationImage` or need the production state family.
+
+   [ChannelTable.lean](ChannelTable.lean) lists what the channel
+   conditions take from the validators, and
+   [Channel.lean](Channel.lean) derives them. The channel scan
+   (`validate::channel::check`), the lane search
+   (`validate::channel::notify_lanes`), the check of a flow's ends and
+   each monitor's `pfc::lane` or `credit::lane` are extracted. Their
+   callers are not, so these are premises. The scan's `out_of_band` set
+   holds the channels that the monitors and the lane search claimed. Its
+   `claim` and the monitors' two sets are set inserts (`SetWrite`), and
+   `slot` finds a pair in the sorted list of notify pairs. The monitors
+   of all switches ran in turn on the same sets, and every flow passed
+   `ends`. A key of the derived delays or declared routes is a hop
+   (`Hop`): a step of a route that `route::check` accepted, or a sprayed
+   hop, which `validate_fabric_links` lets enter only a switch or its
+   target host.
+
+   The model has no credit lane. `ChannelTable` decodes a channel that a
+   credit monitor claimed as `.pfc` of its controlled link, because both
+   lanes obey the same rules: a switch claims the channel, which returns
+   over the reverse link to the source of the controlled link after the
+   delay of a 64-byte frame. Only the endpoint and latency conditions
+   above use this reading. No statement about credit frames follows from
+   it.
+
+   [Reserved.lean](Reserved.lean) proves the two facts behind
+   `InitialOriginSequencesReserved` and `SwitchPayloadsReserved` in terms
+   of the Rust tables: each initial event lies below the cursor of its
+   origin node (`events_below`), and each initial packet that a switch
+   owns lies below that switch's cursor (`payloads_below`). Its input
+   `Reserved` records that `validate::pfc::reserve::origin` accepted each
+   node with the outputs of `reserve::latest` and `reserve::owned`.
+
    Mapping the rest of Rust validation, and the arena and cursors of
    `TransitionState::new` (Scalar, `local_node = None`, cloned host and
    switch tables), to those inputs remains open: `TransitionState` has
@@ -450,9 +492,21 @@ handler bodies remains open.
    - `Routes`: the outer dispatcher calls this arm. All arms have it.
    - `Wired`: a packet that leaves over a link of its route, or of the path
      that it was sprayed on, reaches the next LP of its course, and a
-     declared channel covers its size. Every LP of the Rust image is
-     declared. The validator checks the routes and the channels. The proof
-     does not yet connect those checks to this premise.
+     declared channel covers its size. [Wired.lean](Wired.lean) proves the parts on
+     links, next LPs and courses (`Wiring.wired`) from the accepted tables.
+     Two inputs remain (`Tabled.routes`, `Decoded`): `validate_flows`
+     accepted each route, and a sprayed packet has a decoded path. The
+     arm still uses its own older form of `Wired`, which also says that
+     every LP of the Rust image is declared.
+     [Covered.lean](Covered.lean) proves the part on channels
+     (`Wiring.covered`) for each packet whose hops the validator noted
+     (`Noted`). For an initial packet `noted` gives this from the
+     validator's walk of its route with its size. For a packet that the
+     run creates, each transport owes that the packet is at least as
+     large as the size that the validator used, and that it creates
+     packets only where the validator counted the traffic as live. The
+     closures that note a hop, and the last loop of `validate_channels`,
+     are stated as contracts (`Notebook.Notes`, `Used`).
    - `InRun`: the facts about the run that all arms take. `Stage.inRun`
      proves them.
    - `Described`: the run keeps its image, and the stored packets agree

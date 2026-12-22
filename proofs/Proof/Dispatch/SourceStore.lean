@@ -64,16 +64,16 @@ theorem recorded {x y : Rust} {node : event.NodeId} {packet : image.PacketDescri
   cases same read
   exact ⟨_, _, _, _, rfl⟩
 
-/-- The next tick's fresh token becomes resident, with no source time yet. -/
-theorem entered {x y : Rust} {packet : image.PacketDescriptor} (inv : Inv x.packets)
+/-- A new packet becomes resident with the given source time. -/
+theorem entered {x y : Rust} {packet : image.PacketDescriptor} {time : Option U64} (inv : Inv x.packets)
     (room : StoreProof.storeView x.packets packet.id.val = none → StoreProof.storeRoom x.packets)
-    (run : scalar.TransitionState.insert_packet x packet none = ok (.Ok (), y)) :
+    (run : scalar.TransitionState.insert_packet x packet time = ok (.Ok (), y)) :
     entries x packet.id.val = none ∧ Restored x y ∧ Inv y.packets ∧
-      entries y = (entries x).put packet.id.val ⟨packet, none, ⟨0, false⟩⟩ := by
+      entries y = (entries x).put packet.id.val ⟨packet, time.map (·.val), ⟨0, false⟩⟩ := by
   unfold scalar.TransitionState.insert_packet at run
   obtain ⟨⟨r, ps⟩, step, run⟩ := bound run
   cases same run
-  have spec := StoreProof.shipped_enter x.packets inv packet none packet.flow room
+  have spec := StoreProof.shipped_enter x.packets inv packet time packet.flow room
   unfold StoreSpec.enter at spec
   cases at' : entries x packet.id.val with
   | some e =>
@@ -228,5 +228,64 @@ theorem stored_tick {w y : Rust} {node : event.NodeId} {parent : event.Event}
         split <;> simp [StoreSpec.Map.erase, StoreSpec.Map.put, other, none']) run
     exact ⟨rest, kept', _, by simp only [Token, Bool.false_eq_true, ite_false, ite_true]; exact view,
       enters⟩
+
+/-- **What a Go-back-N pacing timer does after `roce_tick`.** The tick's trace
+    rows are recorded, and the packet it sends becomes resident with this
+    instant as its source time. Nothing else changes. -/
+theorem roce_stored {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor}
+    {parent : event.Event} {packet : image.PacketDescriptor}
+    {before out : alloc.vec.Vec event.Event}
+    (run : scalar.host.TransitionState.host_roce_pacing_timer HPCC x node parent packet before =
+      ok (.Ok (), y, out)) :
+    ∃ w rows sent,
+      scalar.host.TransitionState.roce_tick HPCC x node parent packet
+        { controller := none, sender := none } before = ok (.Ok sent, w, rows, out) ∧
+      (Inv w.packets →
+        (∀ d, sent = some d → StoreProof.storeView w.packets d.id.val = none →
+          StoreProof.storeRoom w.packets) →
+        (∃ ps, Recorded { w with packets := ps } y) ∧ Inv y.packets ∧
+        match sent with
+        | none => entries y = entries w
+        | some d => entries w d.id.val = none ∧
+          entries y = (entries w).put d.id.val ⟨d, some parent.key.time_ns.val, ⟨0, false⟩⟩) := by
+  unfold scalar.host.TransitionState.host_roce_pacing_timer at run
+  obtain ⟨⟨r, w, rows, mid⟩, tick, run⟩ := bound run
+  cases r with
+  | Err e =>
+    simp [uncurry, core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok sent =>
+  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  obtain ⟨full, _, run⟩ := bound run
+  obtain ⟨v, _, run⟩ := bound run
+  cases sent with
+  | none =>
+    cases same run
+    exact ⟨w, rows, none, tick, fun inv _ => ⟨⟨w.packets, _, _, _, _, rfl⟩, inv, rfl⟩⟩
+  | some d =>
+    dsimp only at run
+    obtain ⟨⟨r1, z⟩, enter, run⟩ := bound run
+    cases r1 with
+    | Err e =>
+      simp [core.result.Result.Insts.CoreOpsTry.branch,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok u =>
+    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+    obtain ⟨⟨r2, u'⟩, log, run⟩ := bound run
+    cases r2 with
+    | Err e =>
+      simp [core.result.Result.Insts.CoreOpsTry.branch,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok u =>
+    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+    cases same run
+    refine ⟨w, rows, some d, tick, fun inv room => ?_⟩
+    obtain ⟨absent, ⟨ps, rfl⟩, kept, view⟩ :=
+      entered (x := { w with mechanism_transitions := v }) inv (room d rfl) enter
+    have noted := recorded log
+    have store := noted.packets
+    refine ⟨⟨ps, .trans ⟨_, _, _, _, rfl⟩ noted⟩, by rw [store]; exact kept, absent, ?_⟩
+    simp only [entries, store]
+    exact view
 
 end DispatchProof.SourceTick

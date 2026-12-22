@@ -2935,8 +2935,13 @@ impl<'image> TransitionState<'image> {
         node_descriptor(&self.image.nodes, id)
     }
 
+    // The library model of `?` drops the borrow that this function returns.
+    #[allow(clippy::question_mark)]
     fn host_state_mut(&mut self, node: NodeDescriptor) -> Result<&mut HostState, ExecutionError> {
-        let state_slot = self.local_state_slot(node)?;
+        let state_slot = match self.local_state_slot(node) {
+            Ok(slot) => slot,
+            Err(error) => return Err(error),
+        };
         match self.hosts.entry_mut(state_slot) {
             Some((state, _)) => Ok(state),
             None => Err(ExecutionError::InvalidStateSlot {
@@ -2997,6 +3002,24 @@ impl<'image> TransitionState<'image> {
             Some(position) => Ok(Some((position, source_view(state, packets, position)))),
             None => Ok(None),
         }
+    }
+
+    /// The position of the first source of `flow` at this host, or `None`.
+    #[inline(always)]
+    fn source_position(
+        &mut self,
+        node: NodeDescriptor,
+        flow: FlowId,
+    ) -> Result<Option<usize>, ExecutionError> {
+        let state_slot = self.local_state_slot(node)?;
+        let Some((_, slot)) = self.hosts.entry_mut(state_slot) else {
+            return Err(ExecutionError::InvalidStateSlot {
+                node: node.id,
+                kind: node.kind,
+                state_slot: node.state_slot,
+            });
+        };
+        Ok(slot.parts_mut().0.first_generator(flow))
     }
 
     /// A host's transmit port and its count of sourced packets.
@@ -3828,6 +3851,20 @@ impl<'image> TransitionState<'image> {
         source_time_ns: Option<u64>,
     ) -> Result<(), ExecutionError> {
         residency::enter(&mut self.packets, packet, source_time_ns)
+    }
+
+    /// The resident packet `payload` leaves its source at `time_ns`: records the time and reads the
+    /// descriptor in one lookup.
+    fn source_packet(
+        &mut self,
+        payload: PayloadId,
+        time_ns: u64,
+    ) -> Result<PacketDescriptor, ExecutionError> {
+        let Some(packet) = self.packets.get_mut(&payload) else {
+            return Err(ExecutionError::UnknownPacket(payload));
+        };
+        packet.source_time_ns = Some(time_ns);
+        Ok(packet.descriptor)
     }
 
     fn set_source_time(&mut self, payload: PayloadId, time_ns: u64) -> Result<(), ExecutionError> {
