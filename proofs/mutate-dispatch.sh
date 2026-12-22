@@ -288,6 +288,19 @@ mutate switch-pause-held executor/src/scalar/switch.rs SwitchWeighed.weighed_at 
 mutate switch-rank-rate executor/src/scalar/switch.rs SwitchArrive.place_joins \
   'Some(link) => Ok((queue::Place::Ranked, self.link(link)?.rate_bps)),' \
   'Some(link) => Ok((queue::Place::Ranked, self.link(link)?.propagation_ns)),' ''
+# A port with PFC finds the incoming link of a sprayed packet on the path of that packet.
+mutate switch-spray-ingress executor/src/scalar/switch.rs SwitchWeighed.weighed_at \
+  'pfc_in::<HPCC>(&queue.pfc).is_some() {
+            self.packet_ingress::<SPRAY>(' \
+  'pfc_in::<HPCC>(&queue.pfc).is_some() {
+            self.packet_ingress::<false>(' 'Application type mismatch'
+# The INT record has the queue length and the time, each in its own field.
+mutate hpcc-stamp-swap executor/src/scalar/switch.rs SwitchTelemetry.dequeued_int \
+  '                waiting_after_dequeue,
+                now_ns,
+' '                now_ns,
+                waiting_after_dequeue,
+' 'Application type mismatch'
 # The round robin state moves on when a packet leaves a port with credits.
 mutate switch-credit-round executor/src/scalar/switch.rs SwitchCreditArm.credited_took \
   '                queue.scheduler = updated;' '                let _ = updated;' ''
