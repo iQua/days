@@ -89,6 +89,18 @@ private theorem same_mark (wire : WireEffectsValid image n e (s.localState n) r)
   · intro mem
     exact keep p here (by simp [incomingMark, mem])
 
+/-- A pending event after the call is a child, or it was pending and is not `e`. -/
+theorem pending_after (canonical : CanonicalPending s.pending) :
+    ∀ b ∈ (materializeScalarResult image n e r s).pending,
+      b ∈ r.children ∨ (b ∈ s.pending ∧ b ≠ e) := by
+  have distinct : s.pending.Nodup :=
+    canonical.imp fun less eq => by subst eq; exact EventKey.lt_irrefl _ less
+  intro b mem
+  rcases (mem_insertEvents_iff ..).mp mem with child | old
+  · exact .inl child
+  · have old := mem_erase_of_mem_dispatchResidue old
+    exact .inr ⟨List.mem_of_mem_erase old, (List.Nodup.mem_erase_iff distinct).mp old |>.1⟩
+
 /-- **Every arm keeps `Sound`** once it has its `Effects` and its `Keeps`. -/
 theorem Sound.step (sound : Sound image s) (canonical : CanonicalPending s.pending)
     (ids : UniqueNodeIds image) (member : n ∈ image.nodes) (live : e ∈ s.pending)
@@ -98,15 +110,7 @@ theorem Sound.step (sound : Sound image s) (canonical : CanonicalPending s.pendi
     simp [materializeScalarResult]
   have away : ∀ m, m ≠ n → (materializeScalarResult image n e r s).localState m = s.localState m :=
     fun m ne => by simp [materializeScalarResult, ne]
-  have distinct : s.pending.Nodup :=
-    canonical.imp fun less eq => by subst eq; exact EventKey.lt_irrefl _ less
-  have pending : ∀ b ∈ (materializeScalarResult image n e r s).pending,
-      b ∈ r.children ∨ (b ∈ s.pending ∧ b ≠ e) := by
-    intro b mem
-    rcases (mem_insertEvents_iff ..).mp mem with child | old
-    · exact .inl child
-    · have old := mem_erase_of_mem_dispatchResidue old
-      exact .inr ⟨List.mem_of_mem_erase old, (List.Nodup.mem_erase_iff distinct).mp old |>.1⟩
+  have pending := @pending_after _ image s n e r canonical
   have unique : ∀ m ∈ image.nodes, m.id = n.id → m = n := fun m mem eq =>
     List.inj_on_of_nodup_map ids mem member eq
   have apart : ∀ {p : Nat}, p ∈ (s.localState n).serviceQueue →
