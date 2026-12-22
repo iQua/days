@@ -235,7 +235,7 @@ handler bodies remains open.
   [Split.lean](Split.lean) makes one arm from two that serve different events.
   The TCP half has more premises about reached states, collected in `Ready`:
   each controller is valid, the index finds each sender, no other host sends the
-  flow, no HPCC runs, and the store has room for one packet. The run says the
+  flow, and no HPCC runs. The run says the
   rest (`Still`): the ledger is sorted, and a sender whose timer is due has data
   in flight (`flying_of`). The counters and the clock need no premise, because the
   handler returns an error if one overflows (`roomy`). `starts` says that the data of a flow starts at its sender's host.
@@ -551,8 +551,10 @@ handler bodies remains open.
      that was not yet given out has no HPCC record (`blank`), and a pending
      event has a valid mark (`valid`).
 
-     Open, lane store-room: a call that stores a new packet needs a free
-     place in the packet store.
+     No arm needs a premise on the number of packets. An insertion into the
+     packet store that returned had room for the packet
+     (`StoreProof.shipped_enter_returned`), and an insertion into the
+     sprayer's choices too (`StoreProof.store_insert_room`).
 
      `chosen` is a value of its own because a sprayed packet is stored
      before its path is chosen: the injection chooses it. A finished packet
@@ -744,10 +746,7 @@ handler bodies remains open.
    - `AcksAtEdges` and `ReceivesAtEdges`: the shipped `qp::feedback` and
      `roce::receive` keep packet boundaries. They are statements about these two
      functions alone, and will be replaced by their proofs.
-   - `Rooms`, for the two kinds with an answer: an insertion into the packet
-     store, or into the sprayer's choices, that returned had room. The limit
-     of packets in the store proves it when it is merged.
-   - `Returns`, for the same two: three facts about the image. The node
+   - `Returns`, for the two kinds with an answer: three facts about the image. The node
      tables have the same length, each node id is a position in the table,
      and a feedback packet starts at the declared target of its flow.
    - `sized`, for the same two: a packet with a new id `fits`.

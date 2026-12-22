@@ -118,7 +118,7 @@ theorem index_host (sentBits : SentBits) {x : Rust} {t : scalar.HostTables} (tab
 
 /-- **Without a TCP sender.** One new packet at most, and it arrives here later. -/
 theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before out : Children}
-    {t : scalar.HostTables} (inv : Inv x.packets) (room : TcpSend.size x < 2 ^ 30)
+    {t : scalar.HostTables} (inv : Inv x.packets)
     (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = a.target)
     (low : a.target.val < x.image.nodes.val.length)
     (away : ∀ h, t.states.val[node.state_slot.val]? = some h → a.payload ∉ h.queue.contents ∧ Older x a h)
@@ -129,9 +129,6 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     ∃ h h' b, Left x y t node.state_slot.val a e h h' b before out := by
   obtain ⟨e', w, stored', ⟨ps, rfl⟩, inv', count', entries', case⟩ := arrived inv whole table run
   obtain rfl := Option.some.inj (stored.symm.trans stored')
-  have roomW : StoreProof.storeRoom ps := by
-    refine TcpSend.room_of (x := { x with packets := ps }) ?_
-    exact lt_of_eq_of_lt count' room
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id inv stored)
   have reads := TcpSend.reads_of inv'
   have looks : ∀ p : event.PayloadId, p.val ≠ a.payload.val →
@@ -248,7 +245,7 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     obtain ⟨w1, next, leave, enter⟩ := constant_stored run
     obtain ⟨h, h', g, g', nodes, seq, sourced, port, hostAt, generatorAt, size, step, count, went, stored', states, rfl,
       set⟩ := constant_departed (x := { x with packets := ps }) whole table owner reads leave
-    obtain ⟨⟨ps', summary, observed, departures, mechanism, rfl⟩, inv2, table'⟩ := enter inv' fun _ _ _ => roomW
+    obtain ⟨⟨ps', summary, observed, departures, mechanism, rfl⟩, inv2, table'⟩ := enter inv'
     obtain ⟨⟨generators, eq⟩, set'⟩ := stored'
     obtain ⟨i, indexAt, looked⟩ := found
     obtain ⟨issue, flow, _⟩ := minted step

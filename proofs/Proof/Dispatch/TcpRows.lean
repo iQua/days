@@ -28,7 +28,7 @@ theorem installs_one {x y : Rust} {node : image.NodeDescriptor} {parent : event.
     {plan : scalar.TcpSendPlan} {before out : Children} {t : scalar.HostTables} {h : image.HostState}
     {p : image.PacketDescriptor} (whole : x.local_node = none) (table : x.hosts = .Table t)
     (hostAt : t.states.val[node.state_slot.val]? = some h) (owner : node.id = parent.target)
-    (inv : Inv x.packets) (small : size x + 1 ≤ 2 ^ 30) (one : plan.packets.val = [p])
+    (inv : Inv x.packets) (one : plan.packets.val = [p])
     (run : scalar.host.TransitionState.install_tcp_attempts false x node parent plan before =
       ok (.Ok (), y, out)) :
     ∃ q ready pending seq rows,
@@ -47,7 +47,7 @@ theorem installs_one {x y : Rust} {node : image.NodeDescriptor} {parent : event.
   rw [one] at leave
   obtain ⟨z, send, rfl⟩ := leave
   obtain ⟨v, w', enter, wait, kept⟩ := segment send
-  obtain ⟨absent, ⟨packets, rfl⟩, inv', after⟩ := entered inv (fun _ => room_of (by omega)) enter
+  obtain ⟨absent, ⟨packets, rfl⟩, inv', after⟩ := entered inv enter
   obtain ⟨h0, q, at0, order, states, moved, set⟩ :=
     enqueued (x := { x with packets := packets }) whole table (reads_of inv') wait
   subst moved
@@ -151,7 +151,6 @@ structure Ready (x : Rust) (node : image.NodeDescriptor) (a : event.Event) (t : 
     ∀ g' ∈ h'.generators.val, g'.flow ≠ g.flow
   /-- No HPCC runs here. -/
   apart : HostArm.recordsOf h.pfc = []
-  small : size x + 1 ≤ 2 ^ 30
 
 /-- A sender whose timer is due has data in flight, by what the run says of it. -/
 theorem flying_of {sel : Option roce_selective.HostSelectiveRoceState} {a : event.Event} {g : image.FlowGeneratorState}
@@ -256,7 +255,7 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
   obtain ⟨q, ready, pending, seq, rows, ⟨packets, states', ⟨summary, observed, departures, mechanism, eqY⟩, set'⟩,
       inv', after, absent, order, wake, batch, wires, all⟩ :=
     installs_one (x := mid) (t := { t with states := states }) (h := h') whole rfl
-      (by change states.val[_]? = _; rw [set, List.getElem?_set_self fits]) owner inv R.small one run
+      (by change states.val[_]? = _; rw [set, List.getElem?_set_self fits]) owner inv one run
   have after : entries y = (entries x).put p.id.val ⟨p, some a.key.time_ns.val, ⟨0, false⟩⟩ := after
   have absent : entries x p.id.val = none := absent
   have hostsY : y.hosts = .Table { t with states := states' } := by rw [eqY]
