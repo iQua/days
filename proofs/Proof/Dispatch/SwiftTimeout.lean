@@ -1,11 +1,13 @@
 import Proof.Dispatch.HostTimeout
+import Proof.Swift.Sender
 
 /-! # The Swift timeout on the shipped code
 
 `swiftQp` is Swift's part of the arm: the shipped `swift::on_timeout`, run on
-the pair when the token and the deadline match. `SwiftProof.on_timeout_refines`
-proves that function against the specification of Falcon §10.3.2, on the Swift
-row's own extraction of the same source. -/
+the pair when the token and the deadline match. `swiftQp_refines` gives its
+meaning in the specification of Falcon §10.3.2. The Swift row proves that
+function on its own extraction, and `on_timeout_shared` says that both
+extractions give the same function. -/
 
 namespace DispatchProof.HostArm
 
@@ -194,5 +196,48 @@ theorem swift_rung {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescrip
         refine ⟨_, N, _, _, E, step (out := some _) ⟨q, kind, ⟨due, token⟩, done, q', departs, status,
           inner, rfl⟩ ⟨by rw [tick, deadline], rest⟩⟩
   all_goals cases same expire
+
+/-! ## The specification of the step -/
+
+/-- The Swift row and the dispatcher extract the same function. -/
+theorem live_timeout_shared : RustSwift.swift.live_timeout = swift.live_timeout := rfl
+theorem on_timeout_shared : RustSwift.swift.on_timeout = swift.on_timeout := by
+  -- Three constants of the module are irreducible.
+  with_unfolding_all rfl
+
+/-- **A live Swift timeout is the specification's.** The pair's state becomes the
+    state of `SwiftSpec.onTimeout`, and the deadline and the pacing tick are the
+    specification's. -/
+theorem swiftQp_refines {net : image.SimulationImage} {flow : event.FlowId}
+    {pfc : Option image.HostPfcState} {sel : Option roce_selective.HostSelectiveRoceState}
+    {position : Usize} {g : image.FlowGeneratorState} {q : image.SwiftGenerator} {a : Raw} {new : Renewal}
+    (step : swiftQp net flow pfc sel position g a (some new)) (kind : g.kind = .Swift q)
+    (valid : SwiftProof.SenderInv q) :
+    ∃ q' result deadline, new.generator.kind = .Swift q' ∧ new.deadline = some deadline ∧
+      SwiftSpec.onTimeout (SwiftProof.senderConfigOf q)
+        (SwiftProof.senderStateOf q g.bytes_emitted g.packets_emitted g.next_emission.departure_time_ns
+          g.next_emission.status) net.stop_time_ns.val a.key.time_ns.val = .ok result ∧
+      SwiftProof.senderConfigOf q' = SwiftProof.senderConfigOf q ∧
+      SwiftProof.senderStateOf q' new.generator.bytes_emitted new.generator.packets_emitted
+        new.generator.next_emission.departure_time_ns new.generator.next_emission.status = result.state ∧
+      deadline.val = result.newRtoNs ∧ new.tick.map (·.val) = result.paceTimerNs ∧
+      SwiftProof.SenderInv q' := by
+  obtain ⟨q0, kind', _, out, q', departs, status, late, rfl⟩ := step
+  obtain rfl : q = q0 := by simpa using kind.symm.trans kind'
+  obtain ⟨res, s', nt', st', late', spec⟩ := SwiftProof.on_timeout_refines q g.bytes_emitted
+    g.packets_emitted g.next_emission.departure_time_ns g.next_emission.status net.stop_time_ns
+    a.key.time_ns valid
+  rw [on_timeout_shared] at late'
+  have e := same (late.symm.trans late')
+  simp only [Prod.mk.injEq] at e
+  obtain ⟨rfl, rfl, rfl, rfl⟩ := e
+  cases meaning : SwiftSpec.onTimeout (SwiftProof.senderConfigOf q)
+      (SwiftProof.senderStateOf q g.bytes_emitted g.packets_emitted g.next_emission.departure_time_ns
+        g.next_emission.status) net.stop_time_ns.val a.key.time_ns.val with
+  | error e => rw [meaning] at spec; exact spec.elim
+  | ok result =>
+    rw [meaning] at spec
+    obtain ⟨config, state, deadline, tick, valid'⟩ := spec
+    exact ⟨q', result, out.new_rto_ns, rfl, rfl, rfl, config, state, deadline, tick, valid'⟩
 
 end DispatchProof.HostArm
