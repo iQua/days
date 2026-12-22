@@ -181,8 +181,8 @@ end
     is sorted, the stage index finds a generator of the flow, one host has the
     generators of a flow, and an absent packet has no HPCC record. -/
 theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
-    {net : RustTime.image.SimulationImage} {fits : Facts → Prop} {brings : Raw → Seen}
-    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
+    {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop} {brings : Raw → Seen}
+    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
@@ -347,8 +347,9 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     have now : senders shown = (senders x).set slotU.val hN.generators.val := by
       unfold senders; rw [own', List.map_set]
     rw [now]
-    refine Resting.set rest (old := h.generators.val) (by unfold senders; rw [List.getElem?_map, stateAt]; rfl)
-      fun i g at' idle => ⟨g, ?_, rfl, idle⟩
+    have was : (senders x)[slotU.val]? = some h.generators.val := by
+      unfold senders; rw [List.getElem?_map, stateAt]; rfl
+    refine @Resting.set _ _ @rest _ _ hN.generators.val was fun i g at' idle => ⟨g, ?_, rfl, idle⟩
     have status : g.next_emission.status = .Finished := idle
     have made := (E.sources sentBits).rests (i := i) (g := g) at' (by rw [status]; simp)
     rw [← E.erased] at made
@@ -441,7 +442,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
       · obtain ⟨d, _, at', _, kind, _⟩ := E.enters p (List.mem_append_left _ new)
         exact ⟨_, at', kind⟩
     refine ⟨⟨f, at', ?_⟩, ?_⟩
-    · simp [Facts.travels, factsOf, data, PacketKind.deliveryLane]
+    · simp [SwitchArm.Facts.travels, factsOf, data, PacketKind.deliveryLane]
     · unfold chosenPath decodes
       rw [at']
       simp [Result.match.ok]
