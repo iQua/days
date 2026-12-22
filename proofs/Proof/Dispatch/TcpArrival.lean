@@ -31,13 +31,6 @@ theorem tcp_data_once {sent : Sent} {k input a plan plan' timer timer'} (one : t
   | switch => exact one.elim
   | host => exact Acknowledges.once (fun _ _ _ a b => a.once b) one two
 
-/-- **The table of the receivers finds a TCP receiver by its flow**, in each reached state. -/
-def TcpHeard (reached : Reached Kept) : Prop :=
-  ∀ {x m}, reached x m → ∀ {slot : Nat} {s : RustTime.image.HostState} {i : stage_index.HostStageSlot} {flow : event.FlowId}
-    {position : Usize} {r : RustTime.image.TcpReceiverState}, (states x.hosts)[slot]? = some s →
-    (indices x.hosts)[slot]? = some i → stage_index.HostStageIndex.first_receiver i.index flow = ok (some position, i.index) →
-    s.tcp_receivers.val[position.val]? = some r → r.flow = flow
-
 /-- **The arm for a TCP segment.** -/
 theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
@@ -51,7 +44,7 @@ theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bo
       replies .host input a plan timer)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
       (Answers image replies) reached)
-    (given : Fits image net reached) (unstaged : TcpUnstaged image reached) (heard : TcpHeard reached)
+    (given : Fits image net reached) (unstaged : TcpUnstaged image reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
@@ -90,7 +83,7 @@ theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bo
     (fun _ => ⟨mark, data, by rw [packet]; rfl⟩)
   case size =>
     obtain ⟨i, slot, first⟩ := does.first
-    have called := heard there does.taken.host slot first does.receiver
+    have called := receiver_named (run.still there) does.taken.host slot first does.receiver
     refine List.mem_append_left _ (List.mem_flatten.mpr ⟨_, .head _, List.mem_map.mpr ⟨r', ?_, ?_⟩⟩)
     · rw [row]
       have table : (Slice.set s.tcp_receivers position r').val = s.tcp_receivers.val.set position.val r' := by simp

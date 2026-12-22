@@ -115,7 +115,8 @@ theorem StageEnded.keeps {message : Bool} {way : U64} {x x1 : Rust} {node : imag
       have count : (lentSenders (s.generators.set position g')).items.val.length = s.generators.val.length := by
         change (s.generators.set position g').val.length = _; rw [list, List.length_set]
       rw [count]; exact old)).1,
-    by dsimp only [boardOf]; rw [list]; exact armed_set E.at' E.closed.flow (by simp only [armedOf, is, is'])⟩
+    by dsimp only [boardOf]; rw [list]; exact armed_set E.at' E.closed.flow (by simp only [armedOf, is, is']),
+    completed_heard E.counts⟩
   · dsimp only [boardOf] at there ⊢
     rw [list]
     by_cases eq : position.val = j
@@ -492,6 +493,13 @@ theorem StageTicked.renewed (T : StageTicked message x y z node a flow s i op c 
     rw [index]
     exact congrArg some T.keeps.table
   case indexed =>
+    refine ⟨?_, ?heard⟩
+    case heard =>
+      change (reindex (rowOf sentBits x node.state_slot.val s).rest.index (some { i with index := c.index })).map
+        (fun i => i.index.receivers_by_flow) = (rowOf sentBits x node.state_slot.val s).rest.index.map
+        (fun i => i.index.receivers_by_flow)
+      rw [index]
+      exact congrArg some T.keeps.heard
     intro _ joins old v is
     change (reindex (rowOf sentBits x node.state_slot.val s).rest.index (some { i with index := c.index })).map
       (fun i => i.index.stage_views) = some v at is

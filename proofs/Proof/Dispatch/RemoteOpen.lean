@@ -25,9 +25,8 @@ structure Remote (r : Setting HeapT M A Y) : Prop where
   armed : r.image.armedTimers = armedTimers
   /-- A TCP sender runs the congestion control that its flow asks for. -/
   controlled : Controlled r.net
-  /-- No stage is at a host that a TCP packet reaches, and TCP data reaches its receiver. -/
+  /-- No stage is at a host that a TCP packet reaches. -/
   unstaged : TcpUnstaged r.image r.During
-  heard : TcpHeard r.During
   /-- A selective pair has no Go-back-N feedback and no Go-back-N receiver in the image. -/
   separate : Edges.Separate r.net
   /-- The sender of a compute stage has packets of 0 bytes. -/
@@ -71,7 +70,7 @@ theorem remote_arrival {m : Machine r} {choice : Choice Rows}
     cases i with
     | plain => exact plain_data m.owned m.ids m.distinct routed listed (includes .plain) run fits m.buffer rfl rfl
     | dcqcn => exact dcqcn_data m.owned m.ids m.distinct routed listed returns o.sized (includes .dcqcn) run fits m.buffer rfl rfl
-    | tcpData => exact tcp_data m.owned m.ids m.distinct routed listed returns o.sized (includes .tcpData) run fits o.unstaged o.heard m.buffer rfl rfl
+    | tcpData => exact tcp_data m.owned m.ids m.distinct routed listed returns o.sized (includes .tcpData) run fits o.unstaged m.buffer rfl rfl
     | tcpAck =>
       have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
       have calls : Routes r.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := routed

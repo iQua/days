@@ -40,7 +40,7 @@ noncomputable def first (c : Containers HeapT M A) (d : Driver A State Y) (sides
 /-- **What the validator checked**, beside `Passed`. `separate` is about the pairs with selective
     records. The last four fields are the limits of the
     first theorem: no Swift, no spraying, no HPCC token, and no stage with a TCP sender. -/
-structure Approved (im : Image) (via : Wiring.Choices) : Prop extends Passed im via where
+structure Approved (im : Image) : Prop extends Passed im fun _ => none where
   bound : Bound im
   paced : Paced im
   flowing : Flowing im
@@ -60,8 +60,6 @@ open HostArm
 structure Owed (r : Setting HeapT M A Y) : Prop where
   /-- `Remote`: no host that a TCP packet reaches has a stage. -/
   unstaged : TcpUnstaged r.image r.During
-  /-- `Remote`: the flow table of a host finds the receiver of a TCP packet. -/
-  heard : TcpHeard r.During
 
 end
 
@@ -82,15 +80,22 @@ theorem Passed.facts {l : Launch HeapT M A Y} {t : Tables l.setting.d l.setting.
   obtain ⟨j, low, rfl⟩ := List.getElem_of_mem mem
   exact links_loop_facts l.d.nodes _ _ 0#usize rfl ends j low (by simp)
 
+/-- The checks of the validator, for the paths of a run without spraying. -/
+theorem Approved.passed (p : Approved im) : Passed im (pathsOf (first c d sides im x log).setting.values.chosen) := by
+  rw [show pathsOf (first c d sides im x log).setting.values.chosen = fun _ => none from
+    funext (Launch.unsprayed (l := first c d sides im x log) rfl)]
+  exact p.toPassed
+
 /-- **The premises of the nine arms**, for the run of the first theorem. -/
-theorem Approved.arms (p : Approved im (pathsOf (first c d sides im x log).setting.values.chosen))
+theorem Approved.arms (p : Approved im)
     (start : Starts im mode x) {t : Tables d (first c d sides im x log).setting.image}
     (o : Driven (first c d sides im x log).setting t) {T : Type} {n : Wiring.Notebook T} {last : T}
     (ledger : Wiring.Used t.channels (n.limit last) (n.needed last)) (walks : Wiring.Walks n last im)
     (linking : Linking im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
     (staging : Staging im t.channels.notifies.marked) (owed : Owed (first c d sides im x log).setting) :
-    Open (Passed.machine (l := first c d sides im x log) p.toPassed start o) t :=
+    Open (Passed.machine (l := first c d sides im x log) p.passed start o) t :=
   have plain : First (first c d sides im x log).setting := ⟨rfl, rfl, p.swift⟩
+  have passed := p.passed (c := c) (d := d) (sides := sides) (x := x) (log := log)
   { declared := Launch.declared
     mapped := Driven.mapped (l := first c d sides im x log) o p.toPassed.placed
     covered := Launch.covered (l := first c d sides im x log) rfl rfl o.tabled ledger walks
@@ -99,17 +104,17 @@ theorem Approved.arms (p : Approved im (pathsOf (first c d sides im x log).setti
     tokens := fun q token => Launch.tokens (l := first c d sides im x log) start rfl p.ticks q token
     staffed := staging.staffed p.tcpless
     packetArrival := ⟨plain, p.toPassed.nonempty p.toPassed.single p.bound, fun _ fits => fits⟩
-    remoteArrival := ⟨plain, runImage_armed, p.bound.controlled, owed.unstaged, owed.heard, p.separate, staging.timers,
+    remoteArrival := ⟨plain, runImage_armed, p.bound.controlled, owed.unstaged, p.separate, staging.timers,
       fun _ => Iff.rfl⟩
     switchReady := ⟨rfl, by change im.spray.isSome = false; rw [p.unsprayed]; rfl, rfl, frame_fits im⟩
     switchArrival := ⟨rfl, p.flowing.classed, Launch.rooted (l := first c d sides im x log) linking⟩
     timeout := ⟨plain, fun _ fits => fits⟩
-    pacing := ⟨plain, Launch.ways (l := first c d sides im x log) p.toPassed o.tabled channels
-      (Passed.formed (l := first c d sides im x log) p.toPassed start o).1.1
-      (Passed.facts (l := first c d sides im x log) p.toPassed start o) staging start (fun _ fits => fits.noticed), staging.timers, fun _ fits => fits⟩ }
+    pacing := ⟨plain, Launch.ways (l := first c d sides im x log) passed o.tabled channels
+      (Passed.formed (l := first c d sides im x log) passed start o).1.1
+      (Passed.facts (l := first c d sides im x log) passed start o) staging start (fun _ fits => fits.noticed), staging.timers, fun _ fits => fits⟩ }
 
 /-- **The run of the shipped driver**, for an accepted image without HPCC, spraying and Swift. -/
-theorem first_run (p : Approved im (pathsOf (first c d sides im x log).setting.values.chosen))
+theorem first_run (p : Approved im)
     (start : Starts im mode x) {t : Tables d (first c d sides im x log).setting.image}
     (o : Driven (first c d sides im x log).setting t) {T : Type} {n : Wiring.Notebook T} {notes : T}
     (ledger : Wiring.Used t.channels (n.limit notes) (n.needed notes)) (walks : Wiring.Walks n notes im)
@@ -124,8 +129,8 @@ theorem first_run (p : Approved im (pathsOf (first c d sides im x log).setting.v
       ∃ frames after, Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log
         frames after := by
   intro r
-  obtain ⟨init, whole⟩ := Passed.whole (l := first c d sides im x log) p.toPassed start o p.paced p.flowing
-    (Passed.ported (l := first c d sides im x log) p.toPassed start o linking channels) fallback startup calls memory
+  obtain ⟨init, whole⟩ := Passed.whole (l := first c d sides im x log) p.passed start o p.paced p.flowing
+    (Passed.ported (l := first c d sides im x log) p.passed start o linking channels) fallback startup calls memory
   exact ⟨_, init, (p.arms start o ledger walks linking channels staging owed).assembled whole⟩
 
 end DispatchProof.Start

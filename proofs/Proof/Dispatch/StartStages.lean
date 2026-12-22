@@ -98,7 +98,7 @@ theorem Launch.ways [Ord M] {via : Wiring.Choices} (p : Passed l.im via) {t : Ta
     exact List.mem_map_of_mem (f := fun f : image.FlowDescriptor => (f.id.val, f.source.val, f.target.val))
       (List.mem_filter.mpr ⟨by rw [slice_val]; exact mf, marked⟩)
   simp only [Prod.mk.injEq] at eq
-  obtain ⟨_, ⟨peer, declared, label, _⟩, _, ⟨a, b⟩, first, second, i', lane, _, lone⟩ := facts.notifies.2 nf mn
+  obtain ⟨_, ⟨peer, declared, label, _⟩, ends, ⟨a, b⟩, first, second, i', lane, _, lone⟩ := facts.notifies.2 nf mn
   obtain rfl : a = f'.source := UScalar.eq_of_val_eq (first.trans eq.2.1)
   obtain rfl : b = f'.target := UScalar.eq_of_val_eq (second.trans eq.2.2)
   have links : t.links.val = l.im.links.val := by
@@ -108,7 +108,7 @@ theorem Launch.ways [Ord M] {via : Wiring.Choices} (p : Passed l.im via) {t : Ta
   obtain ⟨d', _, atd, _, _, from', to', pair⟩ := joins
   obtain rfl := Option.some.inj (atd.symm.trans at₂)
   simp only [Prod.mk.injEq] at pair
-  have apart := p.apart f' mf
+  have apart : f'.source ≠ f'.target := fun same => ends (eq.2.1.trans ((congrArg UScalar.val same).trans eq.2.2.symm))
   have next := Wiring.notice (image := l.setting.image) (net := l.im) (via := HostArm.pathsOf l.setting.values.chosen)
     (by simpa [slice_val] using p.flows) (by simpa [slice_val] using mf) (flow.trans (congrArg UScalar.val id.symm)) kind apart
   refine ⟨fun same => apart (UScalar.eq_of_val_eq ((congrArg UScalar.val source).trans same.symm)), ⟨peer, declared, (label.trans eq.2.2).symm⟩, ?_,
