@@ -44,7 +44,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
       (image.packetIdentity a.payload.val).kind = .data ∧ (image.packetIdentity p).kind = .feedback ∧
       (image.packetIdentity p).flow = (image.packetIdentity a.payload.val).flow)
     (brought : rows.filterMap plan.join.brings = plan.join.later)
-    (own : ∀ r ∈ rows, plan.join.Own image a r)
+    (own : ∀ r ∈ rows, plan.join.Here image a r)
     (again : ∀ r ∈ rows, ∀ r' ∈ rows, Books image r.wire → Books image r'.wire →
       r.event.payload.val = a.payload.val → r'.event.payload.val = a.payload.val → r = r')
     (starts : ∀ p ∈ plan.join.fresh ++ plan.join.later, id ∈ course p)
@@ -67,7 +67,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     (shows : ∀ p, p ∉ plan.join.fresh ++ plan.join.later → content y p = content x p ∨ p ∈ R.queue ∨
       Arrives (wire a (marks a)) ∧ a.payload.val = p ∨ ¬Below image (counters payloads) before p ∨
       (plan.join.stays = true ∨ Books image (wire a false) ∧
-        ∀ r ∈ rows, Books image r.wire → r.event.payload.val ≠ p) ∧ a.payload.val = p)
+        ∀ r ∈ rows, r.event.kind = .RemoteArrival ∨ Books image r.wire → r.event.payload.val ≠ p) ∧ a.payload.val = p)
     (fit : ∀ p ∈ plan.join.fresh ++ plan.join.later, ∀ e, packets y p = some e → fits (factsOf e.descriptor))
     (queued' : ∀ p ∈ plan.join.own a ++ plan.join.fresh,
       (∃ e, packets y p = some e ∧ (factsOf e.descriptor).travels) ∧ chosenPath SPRAY y p ≠ none)
@@ -120,13 +120,13 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
   have settled := E.settles (SPRAY := SPRAY) (net := net) (fits := fits) (r := result) (course := course)
     (rows := rows) (image := image) apart real filled owned ids distinct wf.1 read sound on issued booked carried mem owner
     live.1 event (by simp [remote]) (by simp [stays]) (by simp [stays]) order grows new counted
-    (fun p there => ⟨(echo p there).1, remote, (echo p there).2⟩) brought own again phases
+    (fun p there => ⟨(echo p there).1, remote, (echo p there).2⟩) brought (fun r there => .inl (own r there)) again phases
     (fun r inside is => by
       obtain ⟨_, _, k | ⟨k, _⟩ | k | ⟨_, later⟩⟩ := own r inside
       · rw [is] at k; cases k
       · rw [is] at k; cases k
       · rw [is] at k; cases k
-      · rw [soon] at later; cases later) starts (by simp [stays]) after
+      · rw [soon] at later; cases later) starts (by simp [stays]) (.none own) after
     wires.symm still paths renewed flag form segments shows fit queued' records
   have start : seq.val = cursorAt (hostStorage sentBits) image x id := by
     refine Eq.trans ?_ (cursorAt_declared (S := hostStorage sentBits) ids range mem).symm
