@@ -33,8 +33,6 @@ structure Remote (m : Machine r selected) (rest : Replies (Role HostArm.Kept)) :
   /-- No flow of the run is a stage of a collective. -/
   unstaged : ∀ {x s}, r.During x s → ∀ h ∈ states x.hosts, ∀ o ∈ h.stages.val, o = none
   bounded : Bounded r.net r.fits
-  receives : ReceivesAtEdges
-  acks : AcksAtEdges
   /-- Go-back-N feedback reaches a pair without a selective record. -/
   bare : ∀ {x s}, r.During x s → ∀ b ∈ s.pending, Arrives b → ∀ {e header nack}, packets x b.payload = some e →
     Says e.descriptor.kind header nack → ∀ n ∈ r.image.nodes, n.id = b.target →
@@ -88,12 +86,12 @@ theorem remote_arrival {m : Machine r selected} {choice : Choice Rows} {rest : R
         (fun there => mapped.sender listed (still there)) sized
         (includes .tcpAck) once run fits m.buffer rfl rfl
     | roceData =>
-      exact roce_data m.owned m.ids m.distinct o.calls o.bounded o.receives listed returns o.sized (includes .roceData) run fits
+      exact roce_data m.owned m.ids m.distinct o.calls o.bounded listed returns o.sized (includes .roceData) run fits
         m.buffer rfl rfl
     | plainFeedback => exact plain_feedback m.owned m.ids m.distinct o.calls (includes .plainFeedback) run fits once listed o.armed m.buffer rfl rfl
     | cnp => exact cnp_arrival m.owned m.ids m.distinct o.calls (includes .cnp) run fits once listed o.armed m.buffer rfl rfl
     | roceFeedback =>
-      exact roce_feedback m.owned m.ids m.distinct o.calls (includes .roceFeedback) once listed o.armed run fits o.bounded o.acks o.bare
+      exact roce_feedback m.owned m.ids m.distinct o.calls (includes .roceFeedback) once listed o.armed run fits o.bounded o.bare
         m.buffer rfl rfl
   intro x shown before n h a old children slot
   exact arrivals o.calls m.buffer each (o.left run)

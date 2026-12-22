@@ -851,9 +851,6 @@ handler bodies remains open.
    - `Bounded`, for RoCE feedback and RoCE data: a packet that `fits` starts
      and ends at packet boundaries of its flow. It becomes a part of the
      definition of `fits`.
-   - `AcksAtEdges` and `ReceivesAtEdges`: the shipped `qp::feedback` and
-     `roce::receive` keep packet boundaries. They are statements about these two
-     functions alone, and will be replaced by their proofs.
    - `Returns`, for the kinds with an answer and for TCP acknowledgments: three facts about the image. The node
      tables have the same length, each node id is a position in the table,
      and a feedback packet starts at the declared target of its flow.

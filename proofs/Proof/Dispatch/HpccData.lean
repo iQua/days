@@ -300,7 +300,7 @@ variable {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Ty
 theorem hpcc_data
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival true SPRAY))
-    (bounded : Bounded net fits) (receives : ReceivesAtEdges)
+    (bounded : Bounded net fits)
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
     (sized : ∀ {x y s n a old out}, reached x s →
       Call d image fix.marks (reads (H := Kept) SPRAY net fits payloads).timers x y s n .HostRemoteArrival a old out →
@@ -341,7 +341,7 @@ theorem hpcc_data
     tx_ready_pending := wake, next_payload_seq := next, sourced_packets := sourced, received_packets := total
     pfc := pfc, roce_receivers := some (rs.set position r') }
   have hears : Reception net t s₁ := by
-    obtain ⟨⟨flow, size⟩, edges⟩ := receives gone
+    obtain ⟨⟨flow, size⟩, edges⟩ := Edges.roce_receive gone
     refine ⟨rfl, rfl, fun all r mem => ?_, ?_, rfl⟩
     · simp only [receiversOf, s₁, Option.map_some, Option.getD_some, Slice.set_val_eq] at mem
       simp only [receiversOf, has, Option.map_some, Option.getD_some] at all
