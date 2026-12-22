@@ -17,8 +17,9 @@ variable {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {v : View S X}
 
 /-- `HandlesAt` for the calls that meet `case`. -/
 def HandlesCase (buf : TimerBuffer d v) (image : SimulationImage S) (body : Body S)
-    (marks : Mark) (arm : model.TransitionHandler) (case : X → Raw → Prop) : Prop :=
-  ∀ {x shown before n h a old children slot}, h = arm → case x a →
+    (marks : Mark) (arm : model.TransitionHandler)
+    (case : X → RustTime.image.NodeDescriptor → Raw → Prop) : Prop :=
+  ∀ {x shown before n h a old children slot}, h = arm → case x n a →
     Synced image v x before → MachineWellFormed image before →
     IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) before.pending →
     descriptor n ∈ image.nodes → (descriptor n).id = a.target.val →
@@ -31,10 +32,10 @@ def HandlesCase (buf : TimerBuffer d v) (image : SimulationImage S) (body : Body
 
 /-- Cases that cover every call of the arm give the arm. -/
 theorem HandlesAt.of_cases {buf : TimerBuffer d v} {image : SimulationImage S} {body : Body S}
-    {marks : Mark} {arm : model.TransitionHandler} {ι : Type} {case : ι → X → Raw → Prop}
+    {marks : Mark} {arm : model.TransitionHandler} {ι : Type} {case : ι → X → RustTime.image.NodeDescriptor → Raw → Prop}
     (each : ∀ i, HandlesCase buf image body marks arm (case i))
     (all : ∀ {x n a old y out}, d.ops.dispatch_into x n arm a old = Aeneas.Std.Result.ok (.Ok (), y, out) →
-      ∃ i, case i x a) : HandlesAt buf image body marks arm := by
+      ∃ i, case i x n a) : HandlesAt buf image body marks arm := by
   intro x shown before n h a old children slot this sync wf live mem owner role call read ran
   subst this
   obtain ⟨i, here⟩ := all ran
@@ -246,7 +247,7 @@ structure Fits (image : SimulationImage (family (Role Kept))) (marks : Mark) (se
   marked : ∀ {x s}, reached x s → ∀ e ∈ s.pending, EventMarkValid image e
 
 /-- The packet of the event is Go-back-N feedback. -/
-def Feedback (x : Rust) (a : Raw) : Prop :=
+def Feedback (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
   ∃ e header nack, packets x a.payload.val = some e ∧ Says e.descriptor.kind header nack
 
 /-- **What a call did that took a packet and queued none.** `s` becomes `s'` at one host.
