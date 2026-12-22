@@ -68,7 +68,7 @@ theorem Holds'.perm {x y : Rust} {a : Raw} {l m : List image.PacketDescriptor} (
 
 /-- **What the starts did to the state before the call.** `z` is the store after the end of the packet, and `x1` the
     state before the starts. Before them the arrival queued the segments `ps`. -/
-theorem landed {x z x1 y : Rust} {slot : Nat} {a : Raw} {node : event.NodeId} {sel} {s s1 : image.HostState}
+theorem landed {x z x1 y : Rust} {slot : Nat} {a : Raw} {node : event.NodeId} {s s1 : image.HostState}
     {i1 : stage_index.HostStageSlot} {b c : Board} {ms : List Begun} {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global}
     {last : U64} {ps : List image.PacketDescriptor}
     (host : (states x.hosts)[slot]? = some s) (whole : x.local_node = none)
@@ -81,7 +81,7 @@ theorem landed {x z x1 y : Rust} {slot : Nat} {a : Raw} {node : event.NodeId} {s
     (aside1 : ∀ keep : event.FlowId → Bool, (∀ g ∈ s.generators.val, keep g.flow = false) →
       x1.tcp_sent_segments.entries.filter (keep ·.1) = x.tcp_sent_segments.entries.filter (keep ·.1))
     (senders : b.senders = s1.generators) (port : b.port = TcpBurst.portOf (sends s1) x1 s1)
-    (all : Openings x.image node a.key.time_ns sel b ms c) (begins : AllBegin x.image node a.key.time_ns b.senders.val s1.next_payload_seq ms c.next)
+    (all : c.port.queue = line a.key.time_ns b.port.queue (ms.flatMap Begun.burst)) (begins : AllBegin x.image node a.key.time_ns b.senders.val s1.next_payload_seq ms c.next)
     (R2 : Rewritten x1 y slot (c.host s1 q last) { i1 with index := c.index })
     (port2 : c.port = TcpBurst.portOf (sends s1) y (c.host s1 q last))
     (H2 : Holds' x1 y a (ms.flatMap Begun.made)) (N : TcpBurst.Notes s1.generators.val x1.tcp_sent_segments y.tcp_sent_segments) :
@@ -103,7 +103,7 @@ theorem landed {x z x1 y : Rust} {slot : Nat} {a : Raw} {node : event.NodeId} {s
     obtain ⟨g0, mem0, same'⟩ := List.any_eq_true.mp this
     rw [← of_decide_eq_true same']; exact off g0 mem0
   · have one := line1 fun o waits p mem => apart o waits p (List.mem_append_left _ mem)
-    have two := all.queued.1
+    have two := all
     rw [port2, port, one] at two
     refine Eq.trans two ?_
     unfold line

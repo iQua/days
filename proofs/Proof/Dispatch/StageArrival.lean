@@ -1,4 +1,4 @@
-import Proof.Dispatch.StageLanding
+import Proof.Dispatch.StageStarts
 import Proof.Dispatch.HostAnswer
 import Proof.Dispatch.TcpTimeoutArm
 import Proof.Dispatch.SwitchPauseArm
@@ -21,20 +21,6 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
 
 /-! ## The step of the protocol -/
-
-/-- **The releases after the counters.** Without a cause no stage has moved, and none starts. -/
-def Ensues (net : image.SimulationImage) (node : event.NodeId) (now : U64)
-    (sel : Option roce_selective.HostSelectiveRoceState) (b : Board) (ms : List Begun) (c : Board) : Prop :=
-  b.causes.causes.val = [] ∧ ms = [] ∧ c = b ∨ b.causes.causes.val ≠ [] ∧ Openings net node now sel b ms c
-
-theorem Ensues.once {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c c' : Board}
-    {ms ms' : List Begun} (one : Ensues net node now sel b ms c) (two : Ensues net node now sel b ms' c') :
-    c' = c ∧ ms' = ms := by
-  rcases one with ⟨_, rfl, rfl⟩ | ⟨some', one⟩ <;> rcases two with ⟨none', rfl, rfl⟩ | ⟨some2, two⟩
-  · exact ⟨rfl, rfl⟩
-  · exact absurd ‹_› some2
-  · exact absurd none' some'
-  · exact one.once two
 
 /-- What a stage message of `size` bytes does to the counters of its host. -/
 abbrev counted (rest : Kept) (slot : stage_index.HostStageSlot) (flow : event.FlowId) (size : U64) (node : event.NodeId) :=
@@ -77,10 +63,6 @@ theorem notice_once {sent : Sent} {k input a plan plan' timer timer'} (one : not
   exact ⟨rfl, rfl⟩
 
 /-! ## The shipped code -/
-
-/-- The work of a stage message after its counters: the stages that it may start. -/
-abbrev workOf (node : image.NodeDescriptor) (a : Raw) (causes : scalar.PendingCauses) (blank : Children) :
-    scalar.stage.Work := { node := node, parent := a, causes := causes, children := blank }
 
 /-- **What a successful `host_notify_arrival` did.** `c` is the host after the releases, `ms` are the
     starts, and `q` is the new queue. -/

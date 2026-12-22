@@ -417,58 +417,6 @@ theorem notify_ended {x x1 : Rust} {node : image.NodeDescriptor} {a : Raw} {flow
     exact ⟨s, i, position, g, _, stages, index2, _, c, all, kind, rfl⟩
   | _ => rw [kind] at ends; cases same ends
 
-/-- The work of an event after its counters: the stages that it may start. -/
-abbrev workFrom (node : image.NodeDescriptor) (a : Raw) (causes : scalar.PendingCauses) (before : Children) :
-    scalar.stage.Work := { node := node, parent := a, causes := causes, children := before }
-
-/-- **What is left of an event after its counters**: nothing if no stage counted, and otherwise
-    the release of the stages, followed only by rows of the trace. -/
-def StageReleases (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (causes : scalar.PendingCauses)
-    (before out : Children) : Prop :=
-  (causes.causes.val = [] ∧ y = x ∧ out = before) ∨
-    causes.causes.val ≠ [] ∧ ∃ ordinal z work, scalar.stage.activate SPRAY
-      scalar.TransitionState.Insts.Days_executorScalarStageBatch x (workFrom node a causes before) = ok (.Ok ordinal, z, work) ∧
-      (z.local_node = none → Traced z y) ∧ out = work.children
-
-theorem stage_releases {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {causes : scalar.PendingCauses}
-    {before out : Children}
-    (run : scalar.host.TransitionState.activate_causes SPRAY x node a causes before = ok (.Ok (), y, out)) :
-    StageReleases SPRAY x y node a causes before out := by
-  unfold scalar.host.TransitionState.activate_causes at run
-  obtain ⟨b, empty, run1⟩ := bound run
-  clear run
-  unfold scalar.PendingCauses.is_empty alloc.vec.Vec.is_empty at empty
-  have test := same empty
-  split at run1
-  · cases same run1
-    exact .inl ⟨by simp_all, rfl, rfl⟩
-  · refine .inr ⟨fun nil => by simp_all, ?_⟩
-    unfold scalar.host.TransitionState.activate_ready_collectives at run1
-    simp only [core.mem.replace, uncurry] at run1
-    obtain ⟨⟨r, y1, work1⟩, publish, run2⟩ := bound run1
-    clear run1
-    cases same run2
-    unfold scalar.host.TransitionState.publish_progress at publish
-    obtain ⟨⟨r1, z, work2⟩, act, publish1⟩ := bound publish
-    clear publish
-    cases r1 with
-    | Err e => simp at publish1
-    | Ok ordinal =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry, core.mem.replace] at publish1
-    obtain ⟨pc, _, publish2⟩ := bound publish1
-    obtain ⟨probe, note, publish3⟩ := bound publish2
-    clear publish1 publish2
-    obtain ⟨traced, rfl⟩ := finish_traced (x := { z with stage_probe := probe }) publish3
-    exact ⟨ordinal, z, work2, act, traced, rfl⟩
-
-/-- An event starts with no cause. -/
-theorem no_causes {causes : scalar.PendingCauses}
-    (run : scalar.PendingCauses.Insts.CoreDefaultDefault.default = ok causes) : causes = noCauses := by
-  have made : scalar.PendingCauses.Insts.CoreDefaultDefault.default = ok noCauses := by
-    simp [scalar.PendingCauses.Insts.CoreDefaultDefault.default, alloc.vec.Vec.Insts.CoreDefaultDefault.default,
-      core.default.DefaultBool.default, noCauses]
-  exact (same (made.symm.trans run)).symm
-
 /-- **The tick of a compute stage**: its sender is done, the stages that wait for its flow
     count it, its token ends, and the stages that have all their inputs start. -/
 theorem compute_ticked {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}

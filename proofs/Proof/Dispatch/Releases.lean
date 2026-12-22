@@ -413,7 +413,7 @@ theorem Starts.kept {net : image.SimulationImage} {node : event.NodeId} {flow : 
         exact ⟨later, names flight _ is⟩
 
 /-- A stage that can start has all its inputs and has not started. -/
-private theorem releasable {stage : image.CollectiveStage} (full : stage_index.releasable (some stage) = ok true) :
+theorem releasable {stage : image.CollectiveStage} (full : stage_index.releasable (some stage) = ok true) :
     stage.activated = false ∧
       StageSpec.ready (StageProof.required stage.dependencies) (StageProof.current stage.dependencies) = true := by
   rw [StageProof.releasable_refines] at full
