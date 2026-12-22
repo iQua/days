@@ -164,7 +164,13 @@ theorem pair_new {HPCC : Bool} {found : Option roce_selective.RoceSelectiveSende
     obtain ⟨⟨r, a, b, d', e⟩, one, run⟩ := bound run
     cases same run
     exact hpcc_tick_new counted one data
-  rw [transport_other hpcc] at run
+  by_cases swift : ∃ q, g.kind = .Swift q
+  · obtain ⟨q, kind⟩ := swift
+    rw [transport_swift kind, tick_swift] at run
+    obtain ⟨⟨r, a, b, d', e, f⟩, one, run⟩ := bound run
+    cases same run
+    exact swift_tick_new counted one data
+  rw [transport_other hpcc swift] at run
   obtain ⟨back, find⟩ := mut_found look
   unfold scalar.host.pair.tick at run
   cases found with

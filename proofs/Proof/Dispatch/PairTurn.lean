@@ -4,11 +4,12 @@ import Proof.Dispatch.SelectiveKeeps
 import Proof.Dispatch.PairKeeps
 import Proof.Dispatch.PairQuiet
 import Proof.Dispatch.HpccTick
+import Proof.Dispatch.SwiftTick
 
 /-! # The tick of a queue pair, as a turn
 
 `PairTicks` is the plan: the shipped step `pair.tick` on the pair of the flow, for
-Go-back-N, selective repeat or HPCC. It reads the host alone: the step on a link without
+Go-back-N, selective repeat, HPCC or Swift. It reads the host alone: the step on a link without
 records and without trace rows is the same step (`PairQuiet`). `pair_turn` shows that the
 shipped handler is a `Turn` with this plan. -/
 
@@ -27,10 +28,14 @@ def protocolOf (selective : Bool) : U8 := if selective then scalar.host.pair.SEL
 /-- `pair::HPCC`. The extraction has the number itself. -/
 def hpccPair : U8 := 2#u8
 
-/-- The protocol of a pair: HPCC for an HPCC sender. -/
+/-- `pair::SWIFT`. -/
+def swiftPair : U8 := 3#u8
+
+/-- The protocol of a pair: HPCC for an HPCC sender, and Swift for a Swift sender. -/
 def transportOf (kind : image.FlowGeneratorKind) (selective : Bool) : U8 :=
   match kind with
   | .Hpcc _ => hpccPair
+  | .Swift _ => swiftPair
   | _ => protocolOf selective
 
 /-- **What the tick of a queue pair does to its host**, on the flow of the timer. `free`
@@ -67,9 +72,12 @@ theorem PairTicks.once {HPCC : Bool} {flow : event.FlowId} {k : Kept} {free : Bo
 theorem transport_hpcc {kind : image.FlowGeneratorKind} {q : hpcc.HpccGenerator} {selective : Bool} (is : kind = .Hpcc q) :
     transportOf kind selective = hpccPair := by subst is; rfl
 
-theorem transport_other {kind : image.FlowGeneratorKind} {selective : Bool} (other : ¬∃ q, kind = .Hpcc q) :
-    transportOf kind selective = protocolOf selective := by
-  cases kind <;> first | rfl | exact absurd ⟨_, rfl⟩ other
+theorem transport_swift {kind : image.FlowGeneratorKind} {q : image.SwiftGenerator} {selective : Bool} (is : kind = .Swift q) :
+    transportOf kind selective = swiftPair := by subst is; rfl
+
+theorem transport_other {kind : image.FlowGeneratorKind} {selective : Bool} (other : ¬∃ q, kind = .Hpcc q)
+    (other' : ¬∃ q, kind = .Swift q) : transportOf kind selective = protocolOf selective := by
+  cases kind <;> first | rfl | exact absurd ⟨_, rfl⟩ other | exact absurd ⟨_, rfl⟩ other'
 
 theorem tick_hpcc {HPCC : Bool} {c : scalar.host.pair.Context} {g : image.FlowGeneratorState} {next v : U64}
     {link : Option image.HostPfcState} {sel : Option roce_selective.HostSelectiveRoceState} {rows : scalar.host.RoceRows} :
@@ -81,21 +89,37 @@ theorem tick_hpcc {HPCC : Bool} {c : scalar.host.pair.Context} {g : image.FlowGe
     ite_eq_right (by simp [hpccPair, scalar.host.pair.SELECTIVE]),
     ite_eq_right (by simp [hpccPair, scalar.host.pair.SWIFT])]
 
+theorem tick_swift {HPCC : Bool} {c : scalar.host.pair.Context} {g : image.FlowGeneratorState} {next v : U64}
+    {link : Option image.HostPfcState} {sel : Option roce_selective.HostSelectiveRoceState} {rows : scalar.host.RoceRows} :
+    scalar.host.pair.tick swiftPair HPCC c g next v link sel rows = (do
+      let (r, g1, next1, sourced1, link1, rows1) ← scalar.host.pair.swift c g next v link rows
+      ok (r, g1, next1, sourced1, link1, sel, rows1)) := by
+  unfold scalar.host.pair.tick
+  rw [ite_eq_right (by simp [swiftPair, scalar.host.pair.GO_BACK_N]),
+    ite_eq_right (by simp [swiftPair, scalar.host.pair.SELECTIVE]),
+    ite_eq_left (by simp [swiftPair, scalar.host.pair.SWIFT])]
+
 /-- **The handler that ran is that of the pair's protocol**, because the step of another protocol fails. -/
 theorem spoken {PAIR : U8} {HPCC selective : Bool} {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState}
     {next seq v sourced : U64} {link pfc : Option image.HostPfcState} {sel sel' : Option roce_selective.HostSelectiveRoceState}
     {rows rows' : scalar.host.RoceRows} {step : scalar.host.pair.Tick}
-    (names : PAIR = hpccPair ∨ PAIR = protocolOf selective)
+    (names : PAIR = hpccPair ∨ PAIR = swiftPair ∨ PAIR = protocolOf selective)
     (run : scalar.host.pair.tick PAIR HPCC c g next v link sel rows = ok (.Ok step, g', seq, sourced, pfc, sel', rows')) :
     PAIR = transportOf g.kind selective := by
-  rcases names with rfl | rfl
+  rcases names with rfl | rfl | rfl
   · rw [tick_hpcc] at run
     obtain ⟨⟨r, a, b, d, e⟩, one, run⟩ := bound run
     cases same run
     obtain ⟨q, _, kind, _⟩ := hpcc_ticked one
     exact (transport_hpcc kind).symm
-  · refine (transport_other ?_).symm
-    rintro ⟨q, kind⟩
+  · rw [tick_swift] at run
+    obtain ⟨⟨r, a, b, d, e, f⟩, one, run⟩ := bound run
+    cases same run
+    obtain ⟨q, _, _, _, kind, _⟩ := swift_ticked one
+    exact (transport_swift kind).symm
+  · suffices ∃ r, g.kind = .Roce r by
+      obtain ⟨r, kind⟩ := this
+      exact (transport_other (fun ⟨_, is⟩ => nomatch kind.symm.trans is) (fun ⟨_, is⟩ => nomatch kind.symm.trans is)).symm
     unfold scalar.host.pair.tick at run
     cases selective with
     | false =>
@@ -103,13 +127,13 @@ theorem spoken {PAIR : U8} {HPCC selective : Bool} {c : scalar.host.pair.Context
       obtain ⟨⟨r, a, b, d, e, f⟩, one, run⟩ := bound run
       cases same run
       obtain ⟨roce, _, _, _, is, _⟩ := go_back_n_ticked one
-      cases kind.symm.trans is
+      exact ⟨_, is⟩
     | true =>
       have ne : scalar.host.pair.SELECTIVE ≠ scalar.host.pair.GO_BACK_N := fun eq => by
         have := congrArg UScalar.val eq; simp [scalar.host.pair.SELECTIVE, scalar.host.pair.GO_BACK_N] at this
       rw [show protocolOf true = scalar.host.pair.SELECTIVE from rfl, ite_eq_right ne, ite_eq_left rfl] at run
       obtain ⟨r, r', _, _, _, is, _⟩ := selective_repeat_keeps run
-      cases kind.symm.trans is
+      exact ⟨_, is⟩
 
 /-- The step does not read the trace flag, the trace rows or the records. -/
 theorem tick_quiet {HPCC found : Bool} {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState}
@@ -127,7 +151,15 @@ theorem tick_quiet {HPCC found : Bool} {c : scalar.host.pair.Context} {g g' : im
     obtain ⟨quiet, records⟩ := hpcc_quiet one
     rw [quiet, bind_ok]
     exact ⟨rfl, records⟩
-  rw [transport_other hpcc] at *
+  by_cases swift : ∃ q, g.kind = .Swift q
+  · obtain ⟨q, kind⟩ := swift
+    rw [transport_swift kind, tick_swift] at *
+    obtain ⟨⟨r, a, b, d, e, f⟩, one, run⟩ := bound run
+    cases same run
+    obtain ⟨quiet, records⟩ := swift_quiet one
+    rw [quiet, bind_ok]
+    exact ⟨rfl, records⟩
+  rw [transport_other hpcc swift] at *
   unfold scalar.host.pair.tick at run ⊢
   cases found with
   | false =>
@@ -144,13 +176,13 @@ theorem tick_quiet {HPCC found : Bool} {c : scalar.host.pair.Context} {g g' : im
     exact selective_repeat_quiet run
 
 /-- **The shipped tick of a queue pair is a turn.** The timer's packet is a token and stays. -/
-theorem pair_turn {PAIR : U8} {HPCC : Bool} {found : Option roce_selective.RoceSelectiveSenderState} {x y : Rust} {node : image.NodeDescriptor}
+theorem any_pair_turn {PAIR : U8} {HPCC : Bool} {found : Option roce_selective.RoceSelectiveSenderState} {x y : Rust} {node : image.NodeDescriptor}
     {a : Raw} {packet : image.PacketDescriptor} {before out : Children} {h : image.HostState}
     {e : StoreSpec.Entry image.PacketDescriptor} (real : Real (hostStorage sentBits) x) (owner : node.id = a.target)
     (low : a.target.val < x.image.nodes.val.length) (stateAt : (states x.hosts)[node.state_slot.val]? = some h)
     (older : Older x a h) (stored : packets x a.payload.val = some e)
     (look : scalar.selective.find_sender h.roce_selective packet.flow = ok found)
-    (names : PAIR = hpccPair ∨ PAIR = protocolOf found.isSome)
+    (names : PAIR = hpccPair ∨ PAIR = swiftPair ∨ PAIR = protocolOf found.isSome)
     (finds : ∀ {i : stage_index.HostStageSlot} {position : Usize} {g}, (indices x.hosts)[node.state_slot.val]? = some i →
       stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) →
       h.generators.val[position.val]? = some g → g.flow = packet.flow)
@@ -349,6 +381,24 @@ theorem pair_turn {PAIR : U8} {HPCC : Bool} {found : Option roce_selective.RoceS
     rw [(fresh d is).2.1, StoreSpec.Map.put, ite_eq_left rfl]
     simp [Result.match.ok]
 
+/-- The same for the pairs of a run without Swift. -/
+theorem pair_turn {PAIR : U8} {HPCC : Bool} {found : Option roce_selective.RoceSelectiveSenderState} {x y : Rust} {node : image.NodeDescriptor}
+    {a : Raw} {packet : image.PacketDescriptor} {before out : Children} {h : image.HostState}
+    {e : StoreSpec.Entry image.PacketDescriptor} (real : Real (hostStorage sentBits) x) (owner : node.id = a.target)
+    (low : a.target.val < x.image.nodes.val.length) (stateAt : (states x.hosts)[node.state_slot.val]? = some h)
+    (older : Older x a h) (stored : packets x a.payload.val = some e)
+    (look : scalar.selective.find_sender h.roce_selective packet.flow = ok found)
+    (names : PAIR = hpccPair ∨ PAIR = protocolOf found.isSome)
+    (finds : ∀ {i : stage_index.HostStageSlot} {position : Usize} {g}, (indices x.hosts)[node.state_slot.val]? = some i →
+      stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) →
+      h.generators.val[position.val]? = some g → g.flow = packet.flow)
+    (run : scalar.host.pair.TransitionState.host_pair_timer PAIR HPCC false x node a packet before =
+      ok (.Ok (), y, out)) :
+    ∃ h' b, Turn false x y node.state_slot.val a h h' none b before out ∧
+      PairTicks HPCC packet.flow (rowOf sentBits x node.state_slot.val h).rest (idle (hostOf sentBits x node.state_slot.val h)) a b ∧
+      ∀ d ∈ b.fresh, ∃ time resident, packets y d.id.val = some ⟨d, time, resident⟩ := by
+  exact any_pair_turn real owner low stateAt older stored look (names.imp_right .inr) finds run
+
 /-! ## What the tick keeps of the senders -/
 
 /-- Both searches agree. -/
@@ -400,7 +450,14 @@ theorem tick_keeps {HPCC : Bool} {found : Option roce_selective.RoceSelectiveSen
     cases same run
     obtain ⟨_, fixed, idle, counted⟩ := hpcc_keeps start one
     exact ⟨fixed, rfl, fun _ => ⟨idle, counted⟩, fun _ _ c => c, fun ⟨t, is⟩ => by cases kind.symm.trans is⟩
-  rw [transport_other hpcc] at run
+  by_cases swift : ∃ q, g.kind = .Swift q
+  · obtain ⟨q, kind⟩ := swift
+    rw [transport_swift kind, tick_swift] at run
+    obtain ⟨⟨r, a, b, d, e, f⟩, one, run⟩ := bound run
+    cases same run
+    obtain ⟨fixed, idle, counted⟩ := swift_keeps start one
+    exact ⟨fixed, rfl, fun _ => ⟨idle, counted⟩, fun _ _ c => c, fun ⟨t, is⟩ => by cases kind.symm.trans is⟩
+  rw [transport_other hpcc swift] at run
   obtain ⟨back, find⟩ := mut_found look
   unfold scalar.host.pair.tick at run
   cases found with
