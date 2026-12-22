@@ -17,7 +17,6 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {t : Tables r.d r.image}
 /-- **Runs without spraying and Swift.** With HPCC no host has selective records. -/
 structure Flat (r : Setting HeapT M A Y) : Prop where
   spray : r.SPRAY = false
-  swift : Swiftless r.net
   apart : r.HPCC = true → r.net.host_states.val.any (·.roce_selective.isSome) = false
 
 /-- **Each timer token is loaded at the start**, and is one of RoCE, or of HPCC in a run with HPCC. -/
@@ -26,7 +25,7 @@ def Loaded (r : Setting HeapT M A Y) : Prop :=
 
 /-- A token stays as it was loaded. -/
 theorem Loaded.token (start : Loaded r) (o : Mapped r t) {arm : model.TransitionHandler} {body : Body Rows}
-    (run : InRun r.d r.image r.facts r.course r.values arm body r.During) {x : Rust} {s : MachineState Rows}
+    {d : Driver A Rust Y} (run : InRun d r.image r.facts r.course r.values arm body r.During) {x : Rust} {s : MachineState Rows}
     (there : r.During x s) {p : Nat} (ticks : (r.image.packetIdentity p).kind = .rocePacingTimer) :
     ∃ e, packets x p = some e ∧ Token r.HPCC e.descriptor.kind := by
   obtain ⟨u, loaded, kind⟩ := start _ ticks

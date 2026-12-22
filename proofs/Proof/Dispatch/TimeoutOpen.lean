@@ -21,19 +21,19 @@ structure Timing (r : Setting HeapT M A Y) : Prop where
   sized : ∀ t, Edges.Fits r.net t → r.fits t
 
 /-- **The arm of the host timeout**, for `Open.timeout`. -/
-theorem retransmission {m : Machine r} {choice : Choice Rows} (s : MachineState Rows)
+theorem retransmission (m : Machine r) {choice : Choice Rows} (s : MachineState Rows)
     (given : Accepted r) (listed : Listed r.image r.values.identity) {t : Tables r.d r.image}
     (mapped : Mapped r t) (start : Loaded r) (o : Timing r) :
-    Proves m choice .HostRetransmissionTimeout (Timeout r.image) := by
+    Shares r choice .HostRetransmissionTimeout (Timeout r.image) := by
   refine .of_arm ((Alarms.protocol m.ids m.oracle).split (Queues.protocol m.ids m.oracle)) (host_timeouts_lawful s)
-    fun run => ?_
+    fun w run => ?_
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
   have tokens := fun {x s p} (there : r.During x s) => start.token mapped run there (p := p)
-  have calls : Routes r.d .HostRetransmissionTimeout
-      (scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout r.HPCC r.SPRAY) := Into.timeout m.enters
+  have calls : Routes w.d .HostRetransmissionTimeout
+      (scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout r.HPCC r.SPRAY) := w.routed Into.timeout
   exact host_timeouts m.owned m.ids m.oracle m.distinct given.count calls (fun there _ _ => tokens there) o.plain.apart listed any_spares
     (by rw [o.plain.spray]; exact .off) (fun there => has_table (still there).form) given.one
     given.small (fun there => given.filled (still there))
-    (fun there => mapped.sender listed (still there)) o.sized run m.buffer rfl rfl
+    (fun there => mapped.sender listed (still there)) o.sized run w.buffer w.held w.rest
 
 end DispatchProof.Assembly

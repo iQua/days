@@ -116,15 +116,15 @@ structure Receiving (r : Setting HeapT M A Y) : Prop where
 /-- **`switch_tx_ready` is an arm of every run**: FIFO, static priority, WFQ, DRR and WRR,
     each without link control, with PFC and with credits. HPCC and per-packet spraying may
     be on or off. -/
-theorem switch_ready {m : Machine r} (s : MachineState Rows) (given : Accepted r)
+theorem switch_ready (m : Machine r) (s : MachineState Rows) (given : Accepted r)
     (listed : HostArm.Listed r.image r.values.identity) {t : Tables r.d r.image} (mapped : Mapped r t) (o : Switching r)
-    (wired : InRun r.d r.image r.facts r.course r.values .SwitchTxReady (Serves r.image r.port) r.During →
+    (wired : ∀ {d : Driver A Rust Y}, InRun d r.image r.facts r.course r.values .SwitchTxReady (Serves r.image r.port) r.During →
       HostArm.Wired r.image r.net (pathsOf r.values.chosen) r.course (Known r.During)) :
-    Proves m r.port.choice .SwitchTxReady (Serves r.image r.port) := by
-  refine .of_arm (Serves.protocol m.ids m.oracle) (Serves.lawful s) fun run => ?_
+    Shares r r.port.choice .SwitchTxReady (Serves r.image r.port) := by
+  refine .of_arm (Serves.protocol m.ids m.oracle) (Serves.lawful s) fun w run => ?_
   have still : ∀ {x s}, r.During x s → HostArm.Still r.net x := fun there => run.still there
   have moded : ∀ {x s}, r.During x s → x.spray.isSome = r.SPRAY := fun there => (still there).sprays.trans o.sprayed
-  have calls : Routes r.d .SwitchTxReady (SwitchReady.step r.HPCC r.SPRAY) := Into.switch_ready m.enters
+  have calls : Routes w.d .SwitchTxReady (SwitchReady.step r.HPCC r.SPRAY) := w.routed Into.switch_ready
   have wired := wired run
   have controls := o.controls given mapped
   have filled := fun {x s} (there : r.During x s) => given.filled (bits := r.values.sent) (still there)
@@ -134,19 +134,19 @@ theorem switch_ready {m : Machine r} (s : MachineState Rows) (given : Accepted r
   change good = Ported HPCC image net at ported
   subst ported
   exact ported_arm (HostArm.portOf HPCC _ closed) m.owned m.ids m.oracle m.distinct calls wired listed
-    controls run filled moded m.buffer rfl rfl
+    controls run filled moded w.buffer w.held w.rest
 
 /-- **`switch_remote_arrival` is an arm of every run**: the five disciplines,
     each without link control, with PFC and with credits. HPCC and per-packet spraying may
     be on or off. -/
-theorem switch_arrival {m : Machine r} {choice : Choice Rows} (s : MachineState Rows) (given : Accepted r)
+theorem switch_arrival (m : Machine r) {choice : Choice Rows} (s : MachineState Rows) (given : Accepted r)
     (listed : HostArm.Listed r.image r.values.identity) {t : Tables r.d r.image} (mapped : Mapped r t) (o : Switching r)
     (p : Receiving r) :
-    Proves m choice .SwitchRemoteArrival (Lands r.image (SwitchArrive.landings (pathsOf r.values.chosen) r.values.content r.values.carried)) := by
-  refine .of_arm (Lands.protocol m.ids m.oracle) (Lands.lawful s) fun run => ?_
+    Shares r choice .SwitchRemoteArrival (Lands r.image (SwitchArrive.landings (pathsOf r.values.chosen) r.values.content r.values.carried)) := by
+  refine .of_arm (Lands.protocol m.ids m.oracle) (Lands.lawful s) fun w run => ?_
   have still : ∀ {x s}, r.During x s → HostArm.Still r.net x := fun there => run.still there
-  have calls : Routes r.d .SwitchRemoteArrival (scalar.switch.TransitionState.switch_remote_arrival r.HPCC r.SPRAY) :=
-    Into.switch_arrival m.enters
+  have calls : Routes w.d .SwitchRemoteArrival (scalar.switch.TransitionState.switch_remote_arrival r.HPCC r.SPRAY) :=
+    w.routed Into.switch_arrival
   have controls := o.controls given mapped
   have filled := fun {x s} (there : r.During x s) => given.filled (bits := r.values.sent) (still there)
   have roads : ∀ m ∈ r.image.nodes, m.kind = .switch → ∀ p, m.id ∈ r.course p →
@@ -159,6 +159,6 @@ theorem switch_arrival {m : Machine r} {choice : Choice Rows} (s : MachineState 
   change good = Ported HPCC image net at ported
   subst ported
   exact SwitchArrive.remote_arm m.owned m.ids m.oracle m.distinct calls listed controls classes roads
-    rooted run filled m.buffer rfl rfl
+    rooted run filled w.buffer w.held w.rest
 
 end DispatchProof.Assembly

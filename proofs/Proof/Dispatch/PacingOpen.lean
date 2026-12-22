@@ -26,14 +26,14 @@ structure Clocking (r : Setting HeapT M A Y) : Prop where
   sized : ∀ t, Edges.Fits r.net t → r.fits t
 
 /-- **The arm of the pacing timer**, for `Open.pacing`. -/
-theorem pacing_timer {m : Machine r} {choice : Choice Rows} (s : MachineState Rows) (given : Accepted r)
+theorem pacing_timer (m : Machine r) {choice : Choice Rows} (s : MachineState Rows) (given : Accepted r)
     (listed : Listed r.image r.values.identity) {t : Tables r.d r.image} (mapped : Mapped r t) (start : Loaded r)
     (staffed : Staffed r.net) (o : Clocking r) :
-    Proves m choice .HostPacingTimer (Queues r.image (Paces r.HPCC r.image r.values.timed)) := by
-  refine .of_arm (Queues.protocol m.ids m.oracle) (pacing_lawful s) fun run => ?_
+    Shares r choice .HostPacingTimer (Queues r.image (Paces r.HPCC r.image r.values.timed)) := by
+  refine .of_arm (Queues.protocol m.ids m.oracle) (pacing_lawful s) fun w run => ?_
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
   have tokens := fun {x s p} (there : r.During x s) => start.token mapped run there (p := p)
-  have calls : Routes r.d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer r.HPCC r.SPRAY) := Into.pacing m.enters
+  have calls : Routes w.d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer r.HPCC r.SPRAY) := w.routed Into.pacing
   rw [o.plain.spray] at calls
   have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
   rw [facts] at run
@@ -41,6 +41,6 @@ theorem pacing_timer {m : Machine r} {choice : Choice Rows} (s : MachineState Ro
     (fun there => has_table (still there).form) (fun there _ _ _ _ => tokens there)
     (fun there at' one two same => (OneSender.still given.one (still there) at' at' one two same).2) given.steady
     staffed o.ways
-    (fun there => mapped.opener listed (still there)) (fun there => given.filled (still there)) given.one o.timers o.sized run m.buffer rfl rfl
+    (fun there => mapped.opener listed (still there)) (fun there => given.filled (still there)) given.one o.timers o.sized run w.buffer w.held w.rest
 
 end DispatchProof.Assembly

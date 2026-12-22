@@ -1,6 +1,7 @@
 import Proof.Dispatch.Launch
 import Proof.Dispatch.Mapped
 import Proof.Dispatch.Routed
+import Proof.Dispatch.SwiftRoutes
 import Proof.Dispatch.StartPorts
 
 /-! # One run of the shipped driver, ready for its arms
@@ -62,8 +63,8 @@ structure Driven (r : Setting HeapT M A Y) (t : Tables r.d r.image) : Prop where
   nodes : r.d.nodes = r.net.nodes.deref
   stop : r.d.stop = r.net.stop_time_ns
   valid : Nonempty (Validated r.d r.net.initial_events.deref)
-  /-- The driver uses the shipped dispatcher, with the flags of the run and without Swift. -/
-  ops : r.d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch r.HPCC r.SPRAY false
+  /-- The driver uses the shipped dispatcher, with the flags of the run, and with Swift on or off. -/
+  ops : ∃ SWIFT, r.d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch r.HPCC r.SPRAY SWIFT
   tabled : Wiring.Tabled r.d r.image r.net t
   decoded : Wiring.Decoded r.image r.net (pathsOf r.values.chosen)
   choices : Decodes r.SPRAY r.net r.x₀
@@ -85,8 +86,12 @@ theorem Passed.formed : StaticImageWellFormed l.setting.image ∧ InitialEventsR
 include p start o in
 /-- **`Machine` of the run.** -/
 theorem Passed.machine : Machine l.setting where
-  enters := Into.enters o.ops
-  takes := Into.takes o.ops
+  enters := by
+    obtain ⟨SWIFT, ops⟩ := o.ops
+    cases SWIFT with
+    | false => exact ⟨_, Into.enters ops⟩
+    | true => exact ⟨_, Into.enters_swift ops⟩
+  takes := o.ops.elim fun _ ops => Into.takes ops
   nodes := o.tabled.nodes
   stop := congrArg UScalar.val o.stop
   static := (p.formed start o).1

@@ -201,7 +201,6 @@ theorem named : ∀ e ∈ compiled.initial_events.val, e.kind ≠ .Retransmissio
 theorem separate : Edges.Separate compiled := by
   constructor <;> look [kindOf, edgeOf, HostArm.receiversOf, Edges.Cumulative, Edges.Unrecorded, HostArm.recorded]
 
-theorem swift : HostArm.Swiftless compiled := by unfold HostArm.Swiftless; look []
 
 theorem apart : compiled.host_states.val.any (·.roce_selective.isSome) = false := by look []
 
@@ -488,7 +487,6 @@ theorem approved (HPCC : Bool) : Approved HPCC compiled where
   paced := paced
   flowing := flowing
   separate := separate
-  swift := swift
   unsprayed := rfl
   ticks := ticks _
   apart := fun _ => apart
