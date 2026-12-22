@@ -441,27 +441,26 @@ impl TransitionState<'_> {
         queue: &crate::SwitchQueueState,
         pfc: &crate::PfcQueueState,
     ) -> Result<(Option<(usize, PayloadId)>, usize), ExecutionError> {
-        let indexed = self.packets.indexed_reader();
+        // Only a paused queue consults its class order.
+        let order = if pfc::order::any_paused(&pfc.paused_by_controller) {
+            let order = self.pfc_order(state_slot, queue_slot);
+            debug_assert!(
+                order.is_some() || !matches!(queue.scheduler, SchedulerKind::Fifo),
+                "switch {:?}: a paused FIFO queue needs its class order",
+                node.id,
+            );
+            order
+        } else {
+            None
+        };
+        let (image, packets) = (self.image, &self.packets);
         let result = pfc::order::first(
             node.id,
             &queue.queue,
             &pfc.paused_by_controller,
-            || {
-                let order = self.pfc_order(state_slot, queue_slot);
-                debug_assert!(
-                    order.is_some() || !matches!(queue.scheduler, SchedulerKind::Fifo),
-                    "switch {:?}: a paused FIFO queue needs its class order",
-                    node.id,
-                );
-                order
-            },
-            |id| match &indexed {
-                Some(read) => read(id)
-                    .map(|entry| entry.descriptor)
-                    .ok_or(ExecutionError::UnknownPacket(id)),
-                None => self.packet(id),
-            },
-            |flow| self.flow(flow),
+            order,
+            |id| resident_packet(packets, id),
+            |flow, kind| Ok(usize::from(image_flow(image, flow)?.packet_priority(kind))),
         );
         #[cfg(debug_assertions)]
         if let Ok((selected, _)) = &result {

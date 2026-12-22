@@ -162,13 +162,13 @@ pub(in crate::scalar) fn any_paused(sets: &[impl reception::Controllers; 8]) -> 
 
 /// A wake reserves a new choice. Consult the current queue and controller sets.
 #[inline]
-pub(in crate::scalar) fn first<'a, K: Lane + 'a>(
+pub(in crate::scalar) fn first<K: Lane>(
     node: NodeId,
     queue: &impl host::Queue,
     sets: &[impl reception::Controllers; 8],
-    order: impl FnOnce() -> Option<&'a PfcClassOrder<K>>,
+    order: Option<&PfcClassOrder<K>>,
     packet: impl Fn(PayloadId) -> Result<PacketDescriptor, ExecutionError>,
-    flow: impl Fn(FlowId) -> Result<&'a crate::FlowDescriptor, ExecutionError>,
+    class: impl Fn(FlowId, PacketKind) -> Result<usize, ExecutionError>,
 ) -> Result<(Option<(usize, PayloadId)>, usize), ExecutionError> {
     let Some(head) = queue.head() else {
         return Ok((None, 0));
@@ -176,22 +176,23 @@ pub(in crate::scalar) fn first<'a, K: Lane + 'a>(
     if !any_paused(sets) {
         return Ok((Some((0, head)), 0));
     }
-    paused(node, queue, sets, order(), packet, flow)
+    paused(node, queue, sets, order, packet, class)
 }
 
 // Keep the eight split class views out of the common, unpaused service path.
 #[inline(never)]
-fn paused<'a, K: Lane>(
+fn paused<K: Lane>(
     node: NodeId,
     queue: &impl host::Queue,
     sets: &[impl reception::Controllers; 8],
     order: Option<&PfcClassOrder<K>>,
     packet: impl Fn(PayloadId) -> Result<PacketDescriptor, ExecutionError>,
-    flow: impl Fn(FlowId) -> Result<&'a crate::FlowDescriptor, ExecutionError>,
+    class: impl Fn(FlowId, PacketKind) -> Result<usize, ExecutionError>,
 ) -> Result<(Option<(usize, PayloadId)>, usize), ExecutionError> {
     let waiting = Waiting::from_slices(queue.slices(), order);
     waiting.first(node, &reception::mask(sets), |id| {
-        reception::class(id, &packet, &flow)
+        let d = packet(id)?;
+        class(d.flow, d.kind)
     })
 }
 

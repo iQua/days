@@ -26,8 +26,8 @@ private theorem token : completion before = some 91 := by
 
 def Reserved (ks : Keys) : Prop :=
   ∃ hit reads after,
-    pfc.order.first Storage.bounded PhysicalQueue.ops OrderedSet.ops keys PhysicalQueue.read
-      PhysicalQueue.flows completionEvent.target bypass.queue (sets held) ks bypass.packets
+    pfc.order.first Storage.bounded PhysicalQueue.ops OrderedSet.ops PhysicalQueue.read kinds
+      completionEvent.target bypass.queue (sets held) ks bypass.packets
       [flow0, flow1] = ok (.Ok (hit, reads)) ∧
     pfc.egress.complete finish completionEvent (hit.map Prod.snd) (some 73#u64) false 9#u64 () =
       ok (.Ok (some 91#u64), none, true, 10#u64) ∧
@@ -39,9 +39,9 @@ theorem reserved : ∃ ks : Keys, ks.isSome ∧ Reserved ks ∧
     BufferView Slice.val (blocked ks) (trafficOf bypassQueue) 33#u64 := by
   obtain ⟨ks, present, pre⟩ := at_bypass
   obtain ⟨i, reads, ⟨status, busy, ready, n⟩, found, run, view⟩ :=
-    release_refines (hop := incoming) (lookup := keys) (slot := ks) (finish := finish) (ctx := ())
+    release_refines (hop := incoming) (classes := kinds) (finish := finish) (ctx := ())
       pre (PhysicalQueue.model bypass.queue) (supplied (c := bypass) (.inr rfl)).1 (counts held)
-      Storage.bounded_rings rfl completionEvent (some 73#u64) false 9#u64 (.Ok ()) (fun _ => rfl)
+      Storage.bounded_rings (classified (supplied (c := bypass) (.inr rfl)).1) completionEvent (some 73#u64) false 9#u64 (.Ok ()) (fun _ => rfl)
   change CompletionView completionEvent before (some 73#u64) 9#u64 (.Ok ())
     (status, busy, ready, n) at view
   have actual := view
