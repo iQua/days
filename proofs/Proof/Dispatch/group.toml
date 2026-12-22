@@ -55,6 +55,7 @@ imports = [
   "Proof.Dispatch.DcqcnData",
   "Proof.Dispatch.RoceData",
   "Proof.Dispatch.ReceiverLaws",
+  "Proof.Dispatch.HpccLaws",
   "Proof.Dispatch.TcpPlan",
 ]
 checks = [
@@ -394,6 +395,15 @@ results = [
   "DispatchProof.HostArm.roce_data_once",
   "DispatchProof.HostArm.roce_data_spec",
   "DispatchProof.HostArm.once",
+  "DispatchProof.HostArm.rearmed",
+  "DispatchProof.HostArm.feedback_effect",
+  "DispatchProof.HostArm.brought_record",
+  "DispatchProof.HostArm.hpcc_data",
+  "DispatchProof.HostArm.hpcc_data_once",
+  "DispatchProof.HostArm.hpcc_data_spec",
+  "DispatchProof.HostArm.hpcc_feedback",
+  "DispatchProof.HostArm.hpcc_feedback_once",
+  "DispatchProof.HostArm.HpccReacts.spec",
   "DispatchProof.HostArm.Reacts.spec",
   "DispatchProof.Model.Joins.effects",
   "DispatchProof.Model.Joins.of",

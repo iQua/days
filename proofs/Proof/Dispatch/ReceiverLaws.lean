@@ -14,7 +14,7 @@ namespace DispatchProof.HostArm
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live Model
 
 /-- The packet in service is fixed by the word that the model has of it. -/
-private theorem busy_once {b b' : Option event.PayloadId} {l : List Nat} (one : (b.map (·.val)).toList = l)
+theorem busy_once {b b' : Option event.PayloadId} {l : List Nat} (one : (b.map (·.val)).toList = l)
     (two : (b'.map (·.val)).toList = l) : b = b' := by
   subst one
   cases b <;> cases b' <;> simp at two

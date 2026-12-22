@@ -664,10 +664,10 @@ handler bodies remains open.
      run's log, so the final theorem must build it that way. It is not
      built yet.
 
-   **The arm `host_remote_arrival`, six kinds of packet.** `HandlesCase`
+   **The arm `host_remote_arrival`, eight kinds of packet.** `HandlesCase`
    is `HandlesAt` for one kind of packet, and `HandlesAt.of_cases` puts
-   the kinds together. Six are proved, on the shipped arm, for every host
-   and for runs with and without HPCC and spraying:
+   the kinds together. Eight are proved, on the shipped arm, for every host
+   and for runs with and without spraying. The first six hold with and without HPCC:
 
    - *RoCE feedback* (`roce_feedback`, [RoceArrival.lean](RoceArrival.lean)):
      a Go-back-N ACK or NACK, with and without PFC.
@@ -696,16 +696,27 @@ handler bodies remains open.
      [ReceiverLaws.lean](ReceiverLaws.lean) shows that the state and the
      event fix both steps, and that they are those of the DCQCN and of the
      RoCE specification (`dcqcn_data_spec`, `roce_data_spec`).
+   - *HPCC data* (`hpcc_data`, [HpccData.lean](HpccData.lean)): the receiver
+     runs the shipped `receive_data`. An answer takes the hops of the data
+     packet with it.
+   - *HPCC feedback* (`hpcc_feedback`, [HpccArrival.lean](HpccArrival.lean)):
+     the pair reacts with `scalar::hpcc::feedback` to the hops that the
+     packet brought. `brought_record` shows that these are the hops that
+     the run fixed for the packet.
+     [HpccLaws.lean](HpccLaws.lean) shows that the state and the event fix
+     both steps. `HpccReacts.spec` says that a pair with unacknowledged data
+     applies the controller of the HPCC specification. `hpcc_data_spec`
+     covers data that arrives in order.
 
-   **Not proved yet:** all other packets: data of TCP and HPCC, feedback
-   of TCP and HPCC, selective RoCE, pause frames, credits and stage
-   messages. So `HandlesAt` does not hold yet for the arm. The premises are
+   **Not proved yet:** all other packets: data and feedback of TCP,
+   selective RoCE, pause frames, credits and stage messages. So `HandlesAt` does not hold yet for the arm. The premises are
    `Routes`, `InRun`, `Listed`, and:
 
-   - `Fits` ([HostCase.lean](HostCase.lean)): three facts that `InRun` does
-     not give. Two are about the image: the state tables have the lengths of
-     the model image's, and the token of a queue pair is not a data packet.
-     The third (`unstaged`) is a limit of these proofs: no flow of the run is
+   - `Fits` ([HostCase.lean](HostCase.lean)): facts that `InRun` does
+     not give. Four are about the image: the state tables have the lengths of
+     the model image's, the token of a queue pair is not a data packet, for
+     RoCE and for HPCC, and no two senders of a host have the same flow.
+     The last one (`unstaged`) is a limit of these proofs: no flow of the run is
      a stage of a collective. What an arriving packet holds, that a finished
      pair has everything acknowledged, and that a pending event is marked
      only if it may be, all come from the run.
@@ -714,11 +725,15 @@ handler bodies remains open.
      no run of the engine is outside this, but the handler does not check it.
      `Counted` needs it: for a pair with a selective record that fact is
      about the record, which this handler does not write.
-   - `releases`, for RoCE feedback, plain feedback and CNPs: the call satisfies
-     `FeedbackTimerEffect`. This contains that the armed timers of the
-     LP are valid before the call (`senderTimersValid`), which no arm
-     proves yet. That the released timer is pending comes from
-     `InRun.released`.
+   - `once` and `armed`, for the four kinds of feedback. `once` says that the
+     state and the event fix the step of the whole arm. Each kind has this
+     theorem already; the join of the kinds gives it for the arm. `armed`
+     says that the model image reads the armed timers of a host with
+     `armedTimers` ([Armed.lean](Armed.lean)). With both, the cases prove
+     `FeedbackTimerEffect` themselves (`feedback_effect`,
+     [TimerEffect.lean](TimerEffect.lean)): the reaction releases the timer
+     of its own flow or keeps it, it arms at most one new one, and it leaves
+     the timers of the other flows as they were.
    - `Reacts.spec` has the premises of `host_feedback_refines`, about the
      pair before the call. The run does not supply them yet.
    - `Bounded`, for RoCE feedback and RoCE data: a packet that `fits` starts
@@ -727,13 +742,13 @@ handler bodies remains open.
    - `AcksAtEdges` and `ReceivesAtEdges`: the shipped `qp::feedback` and
      `roce::receive` keep packet boundaries. They are statements about these two
      functions alone, and will be replaced by their proofs.
-   - `Rooms`, for the two kinds with an answer: an insertion into the packet
+   - `Rooms`, for the three kinds with an answer: an insertion into the packet
      store, or into the sprayer's choices, that returned had room. The limit
      of packets in the store proves it when it is merged.
-   - `Returns`, for the same two: three facts about the image. The node
+   - `Returns`, for the same three: three facts about the image. The node
      tables have the same length, each node id is a position in the table,
      and a feedback packet starts at the declared target of its flow.
-   - `sized`, for the same two: a packet with a new id `fits`.
+   - `sized`, for the same three: a packet with a new id `fits`.
    - `roce_data_spec` needs a valid receiver before the call
      (`validReceiverState`). The run does not supply this yet.
 
