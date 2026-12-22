@@ -19,6 +19,7 @@
 //! * `device_validation`: `validate` for the CUDA backend, which every device run repeats at
 //!   executor entry (the Metal plan construction validates for Metal the same way);
 //! * `default_sizing`: `size_default_device_plan`;
+//! * `cpu_startup` (topology case only): `run_cpu` with one worker to the 1 ns horizon;
 //! * `metal_plan`: the full Metal plan construction (`size_metal_plan_for_testing`) under the
 //!   frontier workload's capacity caps. The hook needs the `metal` feature on Apple
 //!   hardware and builds the plan without creating a device. Both the 1-to-8 and
@@ -64,7 +65,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use days::scenario::compile_config;
-use days_executor::{Backend, SimulationImage, size_default_device_plan, validate};
+use days_executor::{
+    Backend, CpuConfig, SimulationImage, run_cpu, size_default_device_plan, validate,
+};
 
 const FRONTIER_FIXTURE: &str = "configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml";
 const FLOW_SET_HEADER: &str = "[[flow_set]]";
@@ -162,11 +165,12 @@ const CI_TOPOLOGY: Case = Case {
 /// Flows per host in the topology case, at both fabric sizes.
 const TOPOLOGY_FLOWS_PER_HOST: usize = 16;
 
-/// Apply the same topology scaling bound to all three host phases.
-const TOPOLOGY_PHASES: [(Phase, bool); 3] = [
+/// Apply the same topology scaling bound to all four host phases.
+const TOPOLOGY_PHASES: [(Phase, bool); 4] = [
     (Phase::Lowering, true),
     (Phase::DeviceValidation, true),
     (Phase::DefaultSizing, true),
+    (Phase::CpuStartup, true),
 ];
 
 /// The AICB PFC case: the reduced MoE trace at 32 and 256 GPUs (see
@@ -268,6 +272,7 @@ enum Phase {
     DeviceValidation,
     ScalarValidation,
     DefaultSizing,
+    CpuStartup,
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
     MetalPlan,
 }
@@ -279,6 +284,7 @@ impl Phase {
             Self::DeviceValidation => "device_validation",
             Self::ScalarValidation => "scalar_validation",
             Self::DefaultSizing => "default_sizing",
+            Self::CpuStartup => "cpu_startup",
             #[cfg(all(feature = "metal", target_vendor = "apple"))]
             Self::MetalPlan => "metal_plan",
         }
@@ -298,6 +304,13 @@ impl Phase {
             }),
             Self::DefaultSizing => sample(repetitions, || {
                 size_default_device_plan(&scenario.image).expect("default device plan")
+            }),
+            Self::CpuStartup => sample(repetitions, || {
+                let config = CpuConfig {
+                    workers: 1,
+                    ..CpuConfig::default()
+                };
+                run_cpu(&scenario.image, Some(1), config).expect("CPU run to 1 ns")
             }),
             #[cfg(all(feature = "metal", target_vendor = "apple"))]
             Self::MetalPlan => metal_plan_time(&scenario.image, repetitions),
@@ -594,6 +607,8 @@ fn full_frontier_host_phases() {
 /// * `default_sizing`: per-flow packet counts and per-node, per-link and per-channel capacities,
 ///   the same 8x against 64x, so the same bound. (Switches grow only 4x, as `5 k^2 / 4`; a flows x
 ///   switches term gives 32x, still above the bound.)
+/// * `cpu_startup`: a one-worker CPU run to 1 ns, nearly all of it building the logical processes.
+///   Searching every LP for each initial packet, or every generator for each LP, grows 64x.
 ///
 /// Validation and sizing measured 11–14x. Cache effects and map lookups can push
 /// these ratios above 8x. For a baseline ratio `R`, a term growing 64x must cost
