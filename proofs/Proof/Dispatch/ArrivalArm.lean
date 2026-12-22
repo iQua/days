@@ -342,7 +342,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     intro p old ne
     rw [E.kept _ old]; simp [StoreSpec.Map.put, ne]
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
-    mem owner role ?event (by simp [kindA]) (by simp [kindA]) (fun _ => .inl kindA) ?arrives ?order ?grows E.distinct
+    mem owner role ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) (fun _ => .inl kindA) ?arrives ?order ?grows E.distinct
     ?counted rfl (brought _ rfl) ?own ?again ?starts ?home (run.booked there) empty batch wires ?does ?wake rest ?waiting
     timers still (KeepsPaths.of netY sprayY) ?fit ?queued ?records stays
   case apart =>
@@ -438,5 +438,11 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     left
     refine held_host (slot := slotU.val) (t := h) (t' := hN) stateAt own' switches fun _ _ => ?_
     rw [E.pfc]
+
+/-- What the scheduling results need of this arm. -/
+theorem arrival_lawful {image : SimulationImage (family (Role Kept))} {choice : Choice (family (Role Kept))}
+    {brings : Raw → Seen} {marks : Mark} {carried : Nat → Nat → Option Hops} (machine : MachineState (family (Role Kept))) :
+    Lawful image choice (Queues image (Injects brings marks carried)) :=
+  Queues.lawful Injects.once machine
 
 end DispatchProof.HostArm

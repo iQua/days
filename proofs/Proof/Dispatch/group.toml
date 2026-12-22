@@ -402,6 +402,8 @@ results = [
   "DispatchProof.HostArm.Left.seats",
   "DispatchProof.HostArm.Left.rest",
   "DispatchProof.HostArm.arrival_arm",
+  "DispatchProof.HostArm.arrival_lawful",
+  "DispatchProof.Model.Queues.lawful",
   "DispatchProof.TcpSend.installs",
   "DispatchProof.Model.Completes.travels",
   "DispatchProof.Model.Serves.determinate",

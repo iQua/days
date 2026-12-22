@@ -1,4 +1,5 @@
 import Proof.Dispatch.Joins
+import Proof.Dispatch.Lawful
 
 /-! # A host arm that puts packets into its queue
 
@@ -58,6 +59,7 @@ structure Queued (image : SimulationImage (family R)) (plans : Plans R) (h : mod
   owner : n.id = a.target.val
   host : n.kind = .host
   branch : handler h = (n.kind, kind a.kind)
+  ready : a.kind ≠ .TxReady
   completes : a.kind ≠ .TxComplete
   remote : a.kind ≠ .RemoteArrival
   timer : req = none
@@ -91,7 +93,7 @@ theorem Queued.around {s : MachineState (family R)} {p q busy marks from' to' pl
 theorem Queues.effects (call : Queues image plans h n a mark input seq rows req r)
     (machine : MachineState (family R)) : Effects image machine ⟨n, wire a mark, input, r⟩ := by
   obtain ⟨p, q, busy, marks, from', to', plan, call⟩ := call
-  obtain ⟨_, owner, host, _, completes, remote, _, event, rfl, once, valid, _, joins, _, wires, rfl⟩ := call
+  obtain ⟨_, owner, host, _, _, completes, remote, _, event, rfl, once, valid, _, joins, _, wires, rfl⟩ := call
   have other : (wire a mark).kind ≠ .remoteArrival := by
     change kind a.kind ≠ _
     revert remote
@@ -154,8 +156,31 @@ theorem Queues.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWe
     Protocol image (Queues image plans) where
   laws := Queues.laws ids oracle
   emit := Queues.returned
-  effects tr s _ _ _ := by
+  timers tr := by
+    obtain ⟨a, mark, b, rfl, ret⟩ := tr
+    obtain ⟨p, q, busy, marks, from', to', plan, call⟩ := ret.called
+    refine (no_timer _ _ _ ?_ (by rw [call.result]; rfl) []).1
+    have remote := call.remote
+    change kind a.kind ≠ _
+    revert remote
+    cases a.kind <;> simp [kind]
+  effects tr s _ _ _ _ := by
     obtain ⟨a, mark, b, rfl, ret⟩ := tr
     exact Queues.effects ret.called s
+
+/-- **What the scheduling results need of these arms.** They start no service. -/
+theorem Queues.lawful {choice : Choice (family R)}
+    (once : ∀ {k input a plan plan'}, plans k input a plan → plans k input a plan' → plan = plan')
+    (machine : MachineState (family R)) : Lawful image choice (Queues image plans) where
+  determinate := Queues.determinate once
+  keys := by
+    rintro h n a mark input seq rows req r ⟨p, q, busy, marks, from', to', plan, call⟩
+    rw [call.result]
+    simp [ObservationRecordsUseEventKey, queued]
+  channels call := (Queues.effects call machine).channels
+  starts := by
+    rintro h n a mark input seq rows req r ⟨p, q, busy, marks, from', to', plan, call⟩
+    exact ⟨fun ready => absurd ready call.ready, fun done => absurd done call.completes,
+      fun _ _ => by rw [call.result, call.read]; rfl⟩
 
 end DispatchProof.Model
