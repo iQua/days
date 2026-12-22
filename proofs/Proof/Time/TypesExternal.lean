@@ -5,9 +5,9 @@ public import Aeneas
 /-! # Lean models of the library types inside the Scalar state
 
 Reviewed, not extracted: these definitions are part of the trusted base
-(`proofs/THREAT_MODEL.md`). They are ordinary definitions, so they add no
-axiom. Only library types belong here. A `days_executor` item must be
-extracted, never modelled.
+(`proofs/THREAT_MODEL.md`). As ordinary definitions they add nothing to
+Lean's axioms. Only library types belong here. A `days_executor` item must
+be extracted, never modelled.
 
 * A `VecDeque` is its contents in order. Where the ring wraps depends on
   its capacity and history, so `ring` stands for that hidden state and
