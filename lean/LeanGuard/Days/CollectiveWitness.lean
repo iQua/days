@@ -640,6 +640,61 @@ private def nvlsStages (g : GroupDecl) (rate : Nat)
         g.startNs, g.totalBytes, g.mtu, acks, incoming, need⟩
   return stages
 
+/-- A rank looks up the group's entry once for all its stripes. Its reductions and
+the root's broadcasts wait for that entry. -/
+private def treeStages (g : GroupDecl) (carrierFor : Nat → Nat → String)
+    (lookup : Nat → Except String (Recursive.Waits StagePos)) (prior : Array DerivedStage) :
+    Except String (Array DerivedStage) := do
+  let n := g.hosts.size
+  let mut stages := prior
+  for r in [0:n] do
+    let src := g.hosts[r]!
+    let entry ← lookup src
+    for ch in [0:g.tree.channels] do
+      let (off, sz) := chunkBounds g.totalBytes g.tree.channels ch
+      for edge in g.tree.sends ch r do
+        let dst := g.hosts[edge.target]!
+        let (atEntry, waits) := g.tree.waits edge
+        let (loc, inb, b) := if atEntry then entry else ([], [], 0)
+        let bytes := b + waits.length * sz
+        require g.line (bytes ≤ Collective.maxU64) "tree inbound join exceeds u64"
+        stages := stages.push ⟨treePos g edge, src, dst, carrierFor src dst,
+          off, sz, 0, 0, g.startNs, g.totalBytes, g.mtu,
+          loc, waits.map (treePos g) ++ inb, bytes⟩
+  return stages
+
+/-- Every channel's first step of the first phase looks up the group's entry. Each
+later step waits for the step before it on the same ring. -/
+private def ringStages (g : GroupDecl) (alg : Algorithm) (carrierFor : Nat → Nat → String)
+    (lookup : Nat → Except String (Recursive.Waits StagePos)) (prior : Array DerivedStage) :
+    Except String (Array DerivedStage) := do
+  let n := g.hosts.size
+  let mut stages := prior
+  let phases := ringPhases alg
+  let mut prevPhase : Option Phase := none
+  for phase in phases do
+    for ch in [0:g.numChannels] do
+      for r in [0:n] do
+        let src := g.hosts[r]!
+        let prev := g.prevRank ch r
+        let dst := g.hosts[g.nextRank ch r]!
+        let car := carrierFor src dst
+        for s in [1:n] do
+          let (off, sz) := g.ringChunk alg phase ch r s
+          let (loc, inb, b) ←
+            if s > 1 then
+              pure ([StagePos.collective g.id phase ch r (s - 1)],
+                [StagePos.collective g.id phase ch prev (s - 1)], sz)
+            else if let some first := prevPhase then
+              pure ([StagePos.collective g.id first ch r (n - 1)],
+                [StagePos.collective g.id first ch prev (n - 1)], sz)
+            else
+              lookup src
+          stages := stages.push ⟨StagePos.collective g.id phase ch r s, src, dst, car,
+            off, sz, 0, 0, g.startNs, g.totalBytes, g.mtu, loc, inb, b⟩
+    prevPhase := some phase
+  return stages
+
 private def deriveStages (groups : Array GroupDecl) (named : Std.HashMap String Nat)
     (rail : Option Rail) :
     Except String (Std.HashMap StagePos DerivedStage × Std.HashMap (Nat × Nat) Nat) := do
@@ -678,20 +733,8 @@ private def deriveStages (groups : Array GroupDecl) (named : Std.HashMap String 
         stages ← recursiveStages g alg carrierFor
           (fun src => collectDeps groups named g.after src fuel) stages
       | .treeAllReduce =>
-        for r in [0:n] do
-          let src := g.hosts[r]!
-          let entry ← collectDeps groups named g.after src fuel
-          for ch in [0:g.tree.channels] do
-            let (off, sz) := chunkBounds g.totalBytes g.tree.channels ch
-            for edge in g.tree.sends ch r do
-              let dst := g.hosts[edge.target]!
-              let (atEntry, waits) := g.tree.waits edge
-              let (loc, inb, b) := if atEntry then entry else ([], [], 0)
-              let bytes := b + waits.length * sz
-              require g.line (bytes ≤ Collective.maxU64) "tree inbound join exceeds u64"
-              stages := stages.push ⟨treePos g edge, src, dst, carrierFor src dst,
-                off, sz, 0, 0, g.startNs, g.totalBytes, g.mtu,
-                loc, waits.map (treePos g) ++ inb, bytes⟩
+        stages ← treeStages g carrierFor
+          (fun src => collectDeps groups named g.after src fuel) stages
       | .allToAll =>
         for r in [0:n] do
           let src := g.hosts[r]!
@@ -716,29 +759,8 @@ private def deriveStages (groups : Array GroupDecl) (named : Std.HashMap String 
         stages := stages.push ⟨StagePos.collective g.id .sendRecv 0 0 1, src, dst,
           carrierFor src dst, 0, g.totalBytes, 0, 0, g.startNs, g.totalBytes, g.mtu, loc, inb, b⟩
       | _ =>
-        let phases := ringPhases alg
-        let mut prevPhase : Option Phase := none
-        for phase in phases do
-          for ch in [0:g.numChannels] do
-            for r in [0:n] do
-              let src := g.hosts[r]!
-              let prev := g.prevRank ch r
-              let dst := g.hosts[g.nextRank ch r]!
-              let car := carrierFor src dst
-              for s in [1:n] do
-                let (off, sz) := g.ringChunk alg phase ch r s
-                let (loc, inb, b) ←
-                  if s > 1 then
-                    pure ([StagePos.collective g.id phase ch r (s - 1)],
-                      [StagePos.collective g.id phase ch prev (s - 1)], sz)
-                  else if let some first := prevPhase then
-                    pure ([StagePos.collective g.id first ch r (n - 1)],
-                      [StagePos.collective g.id first ch prev (n - 1)], sz)
-                  else
-                    collectDeps groups named g.after src fuel
-                stages := stages.push ⟨StagePos.collective g.id phase ch r s, src, dst, car,
-                  off, sz, 0, 0, g.startNs, g.totalBytes, g.mtu, loc, inb, b⟩
-          prevPhase := some phase
+        stages ← ringStages g alg carrierFor
+          (fun src => collectDeps groups named g.after src fuel) stages
   -- Derive NVLink notify delays, per-pair minimum lanes, and sender leads.
   let mut lanes : Std.HashMap (Nat × Nat) Nat := ∅
   let mut delays : Array Nat := Array.replicate stages.size 0

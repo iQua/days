@@ -68,8 +68,37 @@ floating-point arithmetic or the time a GPU spends computing.
   same node boundaries and group offset from the broadcasts alone. It
   assumes logged edges come from this schedule, every broadcast is present
   with its assigned ID, and the carrier marks the actual local links. The
-  declarations imply this last property for the prescribed carrier. Neither
-  the CSV parser nor the shared replay loop is part of this argument.
+  declarations imply this last property for the prescribed carrier.
+- [GuardWitness](GuardWitness.lean) covers the declaration reader's tree arm.
+  `derive` states that `treeStages` returns one stage per edge, rank by rank and
+  channel by channel, with the specification's endpoints, stripe, waits and byte
+  demand. The first failed lookup or the first join above 64 bits ends it.
+- [GuardReplay](GuardReplay.lean) covers each logged row. `partition_iff` and
+  `event_iff` say when `checkPartition` and `checkRow` accept a tree row.
+  `replay_iff` puts this into the check of a whole log.
+- [GuardGroup](GuardGroup.lean) covers the group check inside `checkExchanges`.
+  `group_iff` states that `checkTreeGroup` accepts a group exactly when its rows
+  are a run (`Runs`) of some double tree of the specification and no earlier
+  group used its flows. Its premises are that the declared stage count and sizes
+  fit a double tree, that ranks are in range, and that the members are the
+  group's distinct indexed rows. `group_sound`, the forward direction, needs
+  fewer of them, and `log_trees` derives those from the accepted log.
+- [GuardLog](GuardLog.lean) puts the pieces together. `log_trees`: in a log that
+  `checkRows` accepts, every tree row belongs to such a run. `log_exits`: if the
+  log's rebuilt collectives are all double trees, a stage that waits for any flow
+  of a run waits for every send of its rank and every result delivered to it.
+- [GuardCapture](GuardCapture.lean) instantiates them on the CI scenario
+  `tests/fixtures/tree_witness.toml`. `./proofs/mutate-bridges.sh trees` changes
+  the entry waits, the channel bound, the byte demand and the host of a delivery.
+
+LeanGuard remainder: the log carries no server labels, so a run's node heads come
+from its notifications and only the declaration reader binds them to servers.
+Entry waits are those that `checkEntryPredecessors` accepts, which is not
+restated. `log_exits` excludes logs that also contain a recursive, hierarchical,
+broadcast or NVLS collective, because the exits recorded for those are not
+restated. The CSV parsers, the reader's external dependency lookup and its NVLink
+delays, and the event, causality and transport checks in `Global` keep the
+checker's own definition.
 
 ## Interfaces and bounds
 

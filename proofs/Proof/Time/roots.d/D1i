@@ -1,0 +1,6 @@
+scalar::TransitionState::host_dcqcn_pacing_timer
+scalar::TransitionState::host_rate_pacing_timer
+scalar::TransitionState::host_roce_pacing_timer
+scalar::TransitionState::tick_owner
+scalar::TransitionState::install_tcp_attempts
+scalar::TransitionState::prepare_tcp_attempts

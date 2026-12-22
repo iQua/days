@@ -252,9 +252,9 @@ handler bodies remains open.
    RoCE pacing push (`scalar/host.rs` around 1498) alongside the proved
    TCP push (`TcpProof.Host.commit`), stage wiring and the credit-return
    model still require bindings to `Handles`. By `Handles.dispatched`
-   each arm owes only its own `HandlesAt`. One of the nine arms is
-   bound, `switch_tx_complete`, on queues without PFC or credit and under
-   the premises below. The other eight call the extracted row functions from
+   each arm owes only its own `HandlesAt`. Two of the nine arms are
+   bound under the premises below: `switch_tx_complete` and
+   `host_tx_complete`. The other seven call the extracted row functions from
    unextracted `TransitionState` methods. One arm
    serves several rows; the pacing-timer arm, for example, selects RoCE,
    stage notification, compute, DCQCN or rate sources by packet and
@@ -270,8 +270,23 @@ handler bodies remains open.
    extracted arm (`handles`), and `Arm` for every switch queue
    (`ports_arm`): all five disciplines, with PFC, with credits or with
    neither, with and without HPCC's telemetry. Both hold for either value
-   of the arm's `SPRAY` parameter. `Inv` is the invariant that all nine arms share. It
-   has seven parts, and this arm keeps each of them:
+   of the arm's `SPRAY` parameter.
+
+   **The arm `host_tx_complete`.** [HostComplete.lean](HostComplete.lean)
+   proves `Arm` for every host port (`finishing_arm`): with PFC, with
+   credits or with neither, with and without HPCC and spraying. A host's
+   wake carries the completed payload and names no choice, because
+   `host_tx_ready` chooses again. `follows` specifies when the port wakes
+   ([HostChoice.lean](HostChoice.lean)): under PFC if any waiting packet's
+   class is not paused, with credits if they pay for the head, and
+   otherwise if a packet waits. `completed` proves it of the extracted
+   `pfc::host::complete`. The two completion arms share
+   [CompletionArm.lean](CompletionArm.lean): `Released` states what a
+   completion does to one row, and `Released.shown` derives the rest of the
+   obligation once.
+
+   `Inv` is the invariant that all nine arms share. It
+   has eight parts, and both arms keep each of them:
 
    - `Real`: the Rust state (`Effect.real`).
    - `Good`: a condition on the configuration of the switch queues.
@@ -311,6 +326,37 @@ handler bodies remains open.
      debug assertions on. It stops if a paused FIFO queue has no class
      order, where a release build scans the queue, and it compares each
      choice with a scan. The proof does not use that comparison.
+   - `reached`: a fact of the run that a state alone does not determine.
+     Each arm takes `Continues`, that its own successful calls keep it, as
+     a premise. `True` satisfies it.
+
+   **HPCC's telemetry records.** Scalar writes the record of a departing
+   packet into the next LP's `live_int` table during the sender's call.
+   The CPU engine sends it as a message. The view treats a record as
+   carried by its packet: a row shows the records of the packets in its
+   own queue only (`Kept.records`), so no call changes another LP's row.
+   [Telemetry.lean](Telemetry.lean) states the rest: `Flying` says that
+   every arriving packet finds its record at its target, and `Hands` says
+   that a call leaves there the record that the run carries on. Two
+   limits follow from this view:
+
+   - The record of a packet in flight is in no row. At the end of a run
+     the theorem therefore does not state the record of a packet that is
+     still in flight. The engine comparison does compare it: its
+     fingerprint covers the whole `RunResult`, with every `live_int`
+     table.
+   - An arm that fails to remove a record, for example of a dropped
+     packet, still satisfies its theorem, because no row shows that
+     record. The HPCC row proves that `live_int_remove` takes out exactly
+     this packet's record (`live_int_remove_spec`), and that
+     `switch_int_drop` leaves one record less for such a packet
+     (`switch_int_drop_refines`). No theorem here says that every arm calls
+     them. The engine comparison finds such an error only where the
+     engines differ.
+
+   Whoever constructs `reached` for a real run must prove `Continues` for
+   every arm, `Marked`, `Described`, `Flying` and `Hands`. They are open
+   obligations, not permanent assumptions.
 
    The premises are:
 
@@ -321,8 +367,9 @@ handler bodies remains open.
    - `Inv` in the initial state. One queue per switch LP is an admission
      check. Scalar also runs unvalidated images with several queues per
      switch, which this theorem does not cover.
-   - `quiet` (a wake carries no mark), `agree` (the host decoding reads
-     only the host store and the TCP ledger) and the static image facts.
+   - `quiet` (a wake carries no mark), `agree` (for a switch arm: the host
+     decoding reads only the host store, the TCP ledger and the image) and
+     the static image facts.
 
    The discipline's completion step in this `Arm` is the shipped WFQ
    step itself (`stepped`). `Clock.meets_spec` proves that in every state
@@ -337,6 +384,35 @@ handler bodies remains open.
    scheduler. One difference from the credit row's `CreditSpec.next`: a
    port whose credits are used up does not wake for a packet of zero
    bytes, which would cost nothing.
+
+   **The arm `host_tx_ready`.** [HostReady.lean](HostReady.lean) proves
+   what every successful call of the extracted arm does to the Rust state
+   (`took`). [HostArm.lean](HostArm.lean) proves `HandlesAt`
+   (`ready_handles`). Both cover every host port: with and without PFC,
+   credits and HPCC. Per-packet spraying may be on or off. With HPCC, an
+   ACK or NACK takes its record to the next LP ([Handover.lean](Handover.lean)).
+   [HostPick.lean](HostPick.lean) states which packet the port serves
+   (`serves`): under PFC the first one whose class is not paused, with
+   credits the head if they pay for all of it. `readied` reads that off a
+   successful call, so no premise on classes or credits is needed.
+   [Serve.lean](Serve.lean) has the body `Serves`, which both `tx_ready`
+   arms share, with its laws, effects and the obligations `Keeps`,
+   `Travels` and `Issues`. The premises that remain are:
+
+   - `Routes`: the outer dispatcher calls this arm. All arms have it.
+   - `Wired`: a packet that leaves over a link of its route, or of the path
+     that it was sprayed on, reaches the next LP of its course, and a
+     declared channel covers its size. Every LP of the Rust image is
+     declared. The validator checks the routes and the channels. The proof
+     does not yet connect those checks to this premise.
+   - `Marked`: the CE bit that the run records for each new event is the
+     one that the arm gives it.
+   - `Described`: the run keeps its image, and the stored packets agree
+     with the image's packet table. In a sprayed run it also says that a
+     packet that waits at a host keeps the path chosen at its injection
+     (`Described.sprayed`).
+   - `Hands`: the record that the call leaves at the next LP is the one
+     that `carried` names. Without HPCC both are `none`.
 4. F1 derives empty-outbox readiness and constant global bounds from
    the stopped machine given acceptance and a successful drain.
    F2 requires a matching round. F3 requires successful rounds and
@@ -386,8 +462,11 @@ handler bodies remains open.
 a Scalar run through the model's body. Packet 0 completes while packet 10
 waits, and the wake names packet 10. The executor test
 `a_completion_wakes_for_the_next_packet` asserts the same numbers on the
-run. Every outcome that the body admits is the observed one. The two
-files repeat the numbers by hand.
+run. Every outcome that the body admits is the observed one.
+[HostCompleteWitness.lean](HostCompleteWitness.lean) does the same for two
+completions of a host, of which the second finds nothing waiting and emits
+no wake (`a_host_completion_wakes_with_the_completed_payload`). The files
+repeat the numbers by hand.
 
 [Witness.lean](Witness.lean) uses the executor's projected RoCE ACK
 case. It instantiates a nonempty loop with list-backed container
