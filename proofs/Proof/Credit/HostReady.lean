@@ -12,7 +12,7 @@ open QueueRole (Pops)
 variable {Q C P F : Type} {ops : pfc.host.Queue Q} {values : Q → List PayloadId}
   {ctrl : pfc.reception.Controllers C}
   {read : core.ops.function.Fn P PayloadId (core.result.Result PacketDescriptor ExecutionError)}
-  {flows : core.ops.function.Fn F FlowId (core.result.Result FlowDescriptor ExecutionError)}
+  {classes : PfcControl.Switch.KindRead F}
 
 /-- The return arrival and the ready event read the same head decision. -/
 theorem credit_head_refines (q : Q) (c : CreditEgressState) (packets : P)
@@ -47,11 +47,11 @@ theorem credit_ready_refines (q : Q) (pops : Pops ops values q)
     (id : PayloadId) (w : PacketDescriptor) (first : (values q).head? = some id)
     (get : read.call packets id = ok (.Ok w)) :
     let s := (port (values q) none pending (some c) ()).start (some (0, w.size_bytes.val, ()))
-    ∃ q' c', pfc.host.ready ops ctrl read flows node link q none pending (some (sets, some c))
+    ∃ q' c', pfc.host.ready ops ctrl read classes node link q none pending (some sets) (some c)
         packets image =
       ok (if w.size_bytes.val ≤ c.available_credits.val * c.unit_bytes.val then
-          (.Ok (some (link, id)), q', some id, false, some (sets, some c'))
-        else (.Ok none, q, none, false, some (sets, some c))) ∧
+          (.Ok (some (link, id)), q', some id, false, some c')
+        else (.Ok none, q, none, false, some c)) ∧
       grant c' = grant c ∧
       s = some (if w.size_bytes.val ≤ c.available_credits.val * c.unit_bytes.val then
           port (values q') (some id) false (some c') ()
@@ -82,16 +82,16 @@ theorem credit_ready_refines (q : Q) (pops : Pops ops values q)
 /-- A busy host spends the token on an error and keeps its credit. -/
 theorem credit_ready_busy (q : Q) (sets : Array C 8#usize) (c : CreditEgressState)
     (node : NodeId) (link : LinkId) (current : PayloadId) (pending : Bool) (packets : P) (image : F) :
-    pfc.host.ready ops ctrl read flows node link q (some current) pending (some (sets, some c))
+    pfc.host.ready ops ctrl read classes node link q (some current) pending (some sets) (some c)
         packets image =
-      ok (.Err (.HostAlreadyTransmitting node), q, some current, false, some (sets, some c)) := by
+      ok (.Err (.HostAlreadyTransmitting node), q, some current, false, some c) := by
   simp [pfc.host.ready, core.option.Option.is_some]
 
 theorem credit_ready_empty (q : Q) (head : ops.head q = ok (values q).head?)
     (empty : (values q).head? = none) (sets : Array C 8#usize) (c : CreditEgressState)
     (node : NodeId) (link : LinkId) (pending : Bool) (packets : P) (image : F) :
-    pfc.host.ready ops ctrl read flows node link q none pending (some (sets, some c))
-        packets image = ok (.Ok none, q, none, false, some (sets, some c)) := by
+    pfc.host.ready ops ctrl read classes node link q none pending (some sets) (some c)
+        packets image = ok (.Ok none, q, none, false, some c) := by
   simp [pfc.host.ready, core.option.Option.is_some, credit_head_empty q c packets head empty,
     core.result.Result.Insts.CoreOpsTry.branch]
 

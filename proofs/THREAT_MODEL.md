@@ -42,14 +42,14 @@ cannot establish that it came from a particular simulation.
   | `VecDeque` | its contents, and a wrap point of which nothing is known | `push_back`, `pop_front`, `front`, `remove`, `insert`, `len`, `as_slices`, `clone`, `default` |
   | `BTreeMap` | its entries in ascending key order | `new`, `default`, `get`, `get_mut`, `insert`, `remove`, `split_off`, `pop_last`, `is_empty`, `clone` |
   | `BTreeSet`, its iterator | its elements in ascending order | `new`, `default`, `insert`, `remove`, `contains`, `len`, `iter`, `next`, `clone` |
-  | `Box<[T]>`, `Vec`, slices | Aeneas's slices and vectors | `Box` `default` and `clone`, `Vec::default`, `into_boxed_slice`, `sort_unstable` |
+  | `Box<[T]>`, `Vec`, slices | Aeneas's slices and vectors | `Box` `default` and `clone`, `Vec::default`, `Vec::append`, `into_boxed_slice`, `sort_unstable` |
   | `num_bigint::BigUint` | a natural number | `+`, `*`, `-`, `/`, `%`, comparison, `clone`, conversion from words, zero, one, `gcd`, `lcm`, `num-integer` division |
 
   From core, they define equality and `Debug` of `Option`, comparison
-  and `Debug` of pairs, equality and `reverse` of `Ordering`, and
-  `Option::flatten`. `sort_unstable` keeps equal elements in order here,
-  which the library does not promise. It is sound only where equal
-  elements are identical, as for words.
+  and `Debug` of pairs, equality and `reverse` of `Ordering`,
+  `Option::flatten` and `Option::as_mut`. `sort_unstable` keeps equal
+  elements in order here, which the library does not promise. It is
+  sound only where equal elements are identical, as for words.
   `Debug` output and the parsing of a `BigUint` are not modelled. No
   extracted function uses either result. The random test does not call
   `BigUint`'s identities, parity, `lcm` or `div_rem`, the pairs' `<=`,
@@ -146,7 +146,9 @@ CPU-1 and CPU-16 exercise the same backend.
   lookup, role selection and ordered timer and child loops are covered.
   The F1–F5 results have explicit protocol and scheduling premises.
   One handler, `switch_tx_complete`, is bound over the extracted
-  transition state on queues without PFC or credit, under named premises.
+  transition state for every switch queue (all disciplines, PFC, credits
+  and HPCC's telemetry), under named premises. The extraction has debug
+  assertions on, so a release build that would fail one is not covered.
   The other eight handlers, route lookup, checkpoint reconstruction and
   diagnostic projections remain open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero

@@ -50,47 +50,43 @@ pub(in crate::scalar) fn credit_head(
 
 /// The host may bypass paused priorities without reordering other packets.
 #[inline(never)]
-fn first<'a>(
+fn first(
     queue: &impl Queue,
     sets: &[impl Controllers; 8],
     packet: impl Fn(PayloadId) -> Result<PacketDescriptor, ExecutionError>,
-    flow: impl Fn(FlowId) -> Result<&'a FlowDescriptor, ExecutionError>,
+    class: impl Fn(FlowId, PacketKind) -> Result<usize, ExecutionError>,
 ) -> Result<Option<usize>, ExecutionError> {
-    if queue.head().is_none() {
-        return Ok(None);
-    }
     let (left, right) = queue.slices();
     let (hit, _) = scan(left, right, &reception::mask(sets), |id| {
-        reception::class(id, &packet, &flow)
+        let d = packet(id)?;
+        class(d.flow, d.kind)
     })?;
-    Ok(hit.map(|(position, _)| position))
+    match hit {
+        Some((position, _)) => Ok(Some(position)),
+        None => Ok(None),
+    }
 }
 
 /// Spend this ready token. The port may have been paused since it was issued.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-pub(in crate::scalar) fn ready<'a>(
+pub(in crate::scalar) fn ready(
     node: NodeId,
     link: LinkId,
     queue: &mut impl Queue,
     busy: &mut Option<PayloadId>,
     pending: &mut bool,
-    control: Option<(&[impl Controllers; 8], Option<&mut CreditEgressState>)>,
+    sets: Option<&[impl Controllers; 8]>,
+    credit: Option<&mut CreditEgressState>,
     packet: impl Fn(PayloadId) -> Result<PacketDescriptor, ExecutionError>,
-    flow: impl Fn(FlowId) -> Result<&'a FlowDescriptor, ExecutionError>,
+    class: impl Fn(FlowId, PacketKind) -> Result<usize, ExecutionError>,
 ) -> Result<Option<(LinkId, PayloadId)>, ExecutionError> {
     *pending = false;
     if busy.is_some() {
         return Err(ExecutionError::HostAlreadyTransmitting(node));
     }
-    let payload = match control {
-        None => {
-            let Some(id) = queue.pop() else {
-                return Ok(None);
-            };
-            id
-        }
-        Some((_, Some(credit))) => {
+    let payload = match (credit, sets) {
+        (Some(credit), _) => {
             let Some((_, units)) = credit_head(queue, *credit, packet)? else {
                 return Ok(None);
             };
@@ -102,13 +98,20 @@ pub(in crate::scalar) fn ready<'a>(
                 .pop()
                 .ok_or(ExecutionError::InvalidSchedulerState(node))?
         }
-        Some((sets, None)) => {
-            let Some(position) = first(queue, sets, packet, flow)? else {
+        (None, Some(sets)) if order::any_paused(sets) => {
+            let Some(position) = first(queue, sets, packet, class)? else {
                 return Ok(None);
             };
             queue
                 .remove(position)
                 .ok_or(ExecutionError::InvalidSchedulerState(node))?
+        }
+        // No class is paused, so the head may leave.
+        _ => {
+            let Some(id) = queue.pop() else {
+                return Ok(None);
+            };
+            id
         }
     };
     *busy = Some(payload);
@@ -120,7 +123,7 @@ pub(in crate::scalar) struct Completion(bool);
 
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-pub(in crate::scalar) fn complete<'a>(
+pub(in crate::scalar) fn complete(
     parent: Event,
     queue: &impl Queue,
     busy: &mut Option<PayloadId>,
@@ -128,7 +131,7 @@ pub(in crate::scalar) fn complete<'a>(
     departed: &mut u64,
     control: Option<(&[impl Controllers; 8], Option<CreditEgressState>)>,
     packet: impl Fn(PayloadId) -> Result<PacketDescriptor, ExecutionError>,
-    flow: impl Fn(FlowId) -> Result<&'a FlowDescriptor, ExecutionError>,
+    class: impl Fn(FlowId, PacketKind) -> Result<usize, ExecutionError>,
 ) -> Result<Completion, ExecutionError> {
     if !matches!(*busy, Some(id) if id == parent.payload) {
         return Err(ExecutionError::UnexpectedTxComplete {
@@ -143,8 +146,10 @@ pub(in crate::scalar) fn complete<'a>(
         .ok_or(ExecutionError::CounterOverflow(parent.target))?;
     let eligible = match control {
         Some((_, Some(credit))) => credit_head(queue, credit, packet)?.is_some(),
-        Some((sets, None)) => first(queue, sets, packet, flow)?.is_some(),
-        None => queue.head().is_some(),
+        Some((sets, None)) if order::any_paused(sets) => {
+            first(queue, sets, packet, class)?.is_some()
+        }
+        _ => queue.head().is_some(),
     };
     let reserve = eligible && !*pending;
     if reserve {

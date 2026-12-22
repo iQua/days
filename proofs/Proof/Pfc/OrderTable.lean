@@ -19,7 +19,7 @@ structure Rings {K : Type} (ops : Lane K) (contents : K → List U64) : Prop whe
     ∃ k', ops.append k key = ok k' ∧ contents k' = contents k ++ [key]
   pop : ∀ k, ∃ k', ops.take_front k = ok ((contents k).head?, k') ∧
     contents k' = (contents k).tail
-  slices : ∀ k, ∃ left right, ops.slices k = ok (left, right) ∧
+  slices : ∀ k, (contents k).length ≤ Usize.max → ∃ left right, ops.slices k = ok (left, right) ∧
     left.val ++ right.val = contents k
 
 /-- The stored class rings are precisely the stable partition of the
