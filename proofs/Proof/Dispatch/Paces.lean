@@ -38,11 +38,11 @@ inductive Paced (image : SimulationImage (family (Role Kept))) (timed : Nat → 
   | compute {u b mark position} (carries : Deferred (image.packetIdentity a.payload.val).kind)
       (known : timed a.payload.val = some u) (data : u.2.kind = .Data)
       (mine : st.privateState.rest.owned u.2.flow (some (.Compute, position)))
-      (does : StageTicks false u.2.flow st.privateState.rest a b mark) : Paced image timed st a none b mark
+      (does : StageTicks false u.2.flow st.privateState.rest (portIn st) a b mark) : Paced image timed st a none b mark
   /-- The end of the lead of a stage message. -/
   | message {u b mark} (carries : Deferred (image.packetIdentity a.payload.val).kind)
       (known : timed a.payload.val = some u) (notice : u.2.kind = .StageNotify)
-      (does : StageTicks true u.2.flow st.privateState.rest a b mark) : Paced image timed st a none b mark
+      (does : StageTicks true u.2.flow st.privateState.rest (portIn st) a b mark) : Paced image timed st a none b mark
 
 /-- A source's tick is no compute interval. -/
 theorem SourceTicks.steady {d : RustTime.image.PacketDescriptor} {k : Kept} {free : Bool} {a : Raw}
@@ -343,7 +343,7 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
       StageHandler false message x n a e.descriptor.flow blank y out →
       ∃ h' b mark, Turn false x y n.state_slot.val a h h' none b blank out mark
           (fun p => ¬Deferred (image.packetIdentity p).kind) (TickLeaves image course a) ∧
-        StageTicks message e.descriptor.flow (rowOf sentBits x n.state_slot.val h).rest a b mark ∧
+        StageTicks message e.descriptor.flow (rowOf sentBits x n.state_slot.val h).rest (portIn (hostOf sentBits x n.state_slot.val h)) a b mark ∧
         Renewed (rowOf sentBits x n.state_slot.val h).rest (takes (hostOf sentBits x n.state_slot.val h) a none b mark).rest := by
     intro message leads' deferred handled
     have inside := List.mem_of_getElem? stateAt
@@ -353,17 +353,18 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
       cases message with
       | false => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, E, _⟩ := compute_ticked real.whole real.store handled; exact ⟨_, E.slot⟩
       | true => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, E, _⟩ := notify_ticked real.whole handled; exact ⟨_, E.slot⟩
-    have sound : Sound (boardOf h i noCauses) :=
-      { keyed := keyed_none
+    have supplied : Supplied x n.id h i noCauses :=
+      { whole := real.whole, store := real.store, low := owner ▸ low, sorted := still.sent.order, older := owner ▸ older
+        counted := counted, unreleased := at_slot still.unreleased stateAt, sound := {
+        keyed := keyed_none
         finds := fun is => at_slot still.finds stateAt (by rw [index]; exact is)
-        sole := fun one two flow => alone there stateAt one two flow
-        plain := fun one two => plain there inside one two }
-    obtain ⟨z, op, c, ms, last, T⟩ := stage_ticked real.whole real.store owner stateAt index sound
+        sole := fun one two flow => alone there stateAt one two flow } }
+    obtain ⟨apart', booked⟩ := apart books
+    obtain ⟨z, op, c, ms, last, T⟩ := stage_ticked supplied owner apart' stateAt index (fun one two => plain there inside one two)
       (fun one two role => constant there inside one two role) handled
     have numbered := T.numbered owner low
-    obtain ⟨apart', booked⟩ := apart books
     refine ⟨_, _, _, stage_turn (SPRAY := false) (sentBits := sentBits) T owner low older apart' booked stored deferred ?_ ?_,
-      T.does index rfl rfl rfl rfl rfl, T.renewed rfl⟩
+      by rw [show portIn (hostOf sentBits x n.state_slot.val h) = _ from port_in]; exact T.does index rfl rfl rfl rfl rfl, T.renewed rfl⟩
     · rintro t ⟨g, sender, is⟩
       have bare := steady.here still inside sender is
       refine ⟨bare, fun eq => bare (by rw [eq, named]; exact deferred), fun isNew => ?_⟩

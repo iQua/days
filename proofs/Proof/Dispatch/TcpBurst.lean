@@ -16,9 +16,10 @@ open Model Completion SwitchArm HostArm
 open TcpSend (ledger)
 
 /-- **The sending side of a host.** `queue` holds the waiting packets with what a policy sees of
-    them. `sent` holds the segments of the flows that start here. -/
+    them, and `busy` the packet in service. `sent` holds the segments of the flows that start here. -/
 structure Port where
   queue : List Nat × List Seen
+  busy : List Nat
   wake : Bool
   sourced : U64
   sent : TcpLedger.Table
@@ -26,13 +27,13 @@ structure Port where
 /-- The sending side of the host `h`. `keep` accepts the flows of its senders. -/
 def portOf (keep : event.FlowId → Bool) (x : Rust) (h : image.HostState) : Port where
   queue := (h.queue.contents.map (·.val), (h.queue.contents.map (·.val)).map (seesIn (packets x)))
+  busy := (h.in_service.map (·.val)).toList
   wake := h.tx_ready_pending
   sourced := h.sourced_packets
   sent := TcpLedger.slice keep x.tcp_sent_segments
 
-/-- **The first window of a sender.** `count` is the number of LPs, and `busy` the packet in
-    service. The segments `ps` leave, `timer` is armed, and `ready` wakes the transmitter. -/
-structure Bursts (node : event.NodeId) (count : Nat) (flow : event.FlowId) (now : U64) (busy : List Nat)
+/-- **The first window of a sender.** `count` is the number of LPs. The segments `ps` leave, `timer` is armed, and `ready` wakes the transmitter. -/
+structure Bursts (node : event.NodeId) (count : Nat) (flow : event.FlowId) (now : U64)
     (g g' : image.FlowGeneratorState) (next next' : U64) (p p' : Port) (ps : List image.PacketDescriptor)
     (timer : Option image.TcpTimerState) (ready : Option event.PayloadId) : Prop where
   plans : ∃ (nodes : U64) (plan : scalar.TcpSendPlan), nodes.val = count ∧
@@ -41,15 +42,16 @@ structure Bursts (node : event.NodeId) (count : Nat) (flow : event.FlowId) (now 
     plan.packets.val = ps ∧ plan.timer = timer ∧
     scalar.tcp.record_attempts ledger p.sent plan.packets.deref = ok (.Ok (), p'.sent)
   queue : p'.queue = line now p.queue ps
-  wakes : ready.map (·.val) = TcpTimeout.wakes busy p.wake p'.queue.1
+  busy : p'.busy = p.busy
+  wakes : ready.map (·.val) = TcpTimeout.wakes p.busy p.wake p'.queue.1
   wake : p'.wake = (p.wake || ready.isSome)
 
 /-- **State and time fix the first window.** -/
-theorem Bursts.once {node : event.NodeId} {count : Nat} {flow : event.FlowId} {now : U64} {busy : List Nat}
+theorem Bursts.once {node : event.NodeId} {count : Nat} {flow : event.FlowId} {now : U64}
     {g g1 g2 : image.FlowGeneratorState} {next next1 next2 : U64} {p p1 p2 : Port} {ps1 ps2 : List image.PacketDescriptor}
     {timer1 timer2 : Option image.TcpTimerState} {ready1 ready2 : Option event.PayloadId}
-    (one : Bursts node count flow now busy g g1 next next1 p p1 ps1 timer1 ready1)
-    (two : Bursts node count flow now busy g g2 next next2 p p2 ps2 timer2 ready2) :
+    (one : Bursts node count flow now g g1 next next1 p p1 ps1 timer1 ready1)
+    (two : Bursts node count flow now g g2 next next2 p p2 ps2 timer2 ready2) :
     g2 = g1 ∧ next2 = next1 ∧ p2 = p1 ∧ ps2 = ps1 ∧ timer2 = timer1 ∧ ready2 = ready1 := by
   obtain ⟨n, plan, many, prepares, rfl, rfl, records⟩ := one.plans
   obtain ⟨n', plan', many', prepares', rfl, rfl, records'⟩ := two.plans
@@ -68,6 +70,7 @@ theorem Bursts.once {node : event.NodeId} {count : Nat} {flow : event.FlowId} {n
   subst ready
   refine ⟨rfl, rfl, ?_, rfl, rfl, rfl⟩
   have wake := two.wake.trans one.wake.symm
+  have busy := two.busy.trans one.busy.symm
   cases p1; cases p2
   simp_all
 
@@ -81,7 +84,7 @@ theorem _root_.DispatchProof.HostArm.Attempted.bursts {x y : Rust} {node : image
       blank out) {keep : event.FlowId → Bool} (on : keep flow = true)
     (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries)
     (apart : ∀ o ∈ h.queue.contents, ∀ p ∈ plan.packets.val, o.val ≠ p.id.val) :
-    Bursts node.id x.image.nodes.val.length flow a.key.time_ns (h.in_service.map (·.val)).toList g g' h.next_payload_seq
+    Bursts node.id x.image.nodes.val.length flow a.key.time_ns g g' h.next_payload_seq
       h'.next_payload_seq (portOf keep x h) (portOf keep y h') plan.packets.val plan.timer ready := by
   obtain rfl : choice = none := by
     have := A.chooses
@@ -93,7 +96,7 @@ theorem _root_.DispatchProof.HostArm.Attempted.bursts {x y : Rust} {node : image
     exact ((TcpMade.prepared prepares).1.each i _ (List.getElem?_eq_getElem inside)).2.1
   have line := A.line apart
   obtain ⟨q, pending, seq, shape⟩ := A.row
-  refine ⟨⟨nodes, plan, A.size, ?_, rfl, rfl, ?_⟩, line, ?_, A.wake.2⟩
+  refine ⟨⟨nodes, plan, A.size, ?_, rfl, rfl, ?_⟩, line, by rw [shape]; rfl, ?_, A.wake.2⟩
   · simp only [scalar.tcp.Request.START] at prepares
     rw [shape]; exact prepares
   · change _ = ok (_, TcpLedger.slice keep y.tcp_sent_segments)
@@ -104,18 +107,18 @@ theorem _root_.DispatchProof.HostArm.Attempted.bursts {x y : Rust} {node : image
 /-! ## What the step keeps -/
 
 section
-variable {node : event.NodeId} {count : Nat} {flow : event.FlowId} {now : U64} {busy : List Nat}
+variable {node : event.NodeId} {count : Nat} {flow : event.FlowId} {now : U64}
   {g g' : image.FlowGeneratorState} {next next' : U64} {p p' : Port} {ps : List image.PacketDescriptor}
   {timer : Option image.TcpTimerState} {ready : Option event.PayloadId}
 
 /-- **The sender keeps its counters and its fixed part.** -/
-theorem Bursts.kept {sel} (B : Bursts node count flow now busy g g' next next' p p' ps timer ready) (counted : Counted sel g) :
+theorem Bursts.kept {sel} (B : Bursts node count flow now g g' next next' p p' ps timer ready) (counted : Counted sel g) :
     Counted sel g' ∧ fixedOf g' = fixedOf g := by
   obtain ⟨_, _, _, prepares, _⟩ := B.plans
   exact TcpCounts.prepared counted prepares
 
 /-- **Each new segment has its own number**, belongs to the flow and is data without a mark. -/
-theorem Bursts.minted (B : Bursts node count flow now busy g g' next next' p p' ps timer ready) (low : node.val < count) :
+theorem Bursts.minted (B : Bursts node count flow now g g' next next' p p' ps timer ready) (low : node.val < count) :
     next'.val = next.val + ps.length ∧ ∀ q ∈ ps, q.id.val % count = node.val ∧ next.val ≤ q.id.val / count ∧
       q.id.val / count < next'.val ∧ q.flow = flow ∧ (∃ h, q.kind = .TcpData h) ∧ q.ecn_marked = false := by
   obtain ⟨n, plan, rfl, prepares, rfl, _, _⟩ := B.plans
@@ -131,13 +134,13 @@ theorem Bursts.minted (B : Bursts node count flow now busy g g' next next' p p' 
   exact ⟨rfl, by omega, by omega, rest⟩
 
 /-- **Each new segment lies within the flow.** -/
-theorem Bursts.inside {sel} (B : Bursts node count flow now busy g g' next next' p p' ps timer ready) (counted : Counted sel g)
+theorem Bursts.inside {sel} (B : Bursts node count flow now g g' next next' p p' ps timer ready) (counted : Counted sel g)
     {t : image.TcpGenerator} (kind : g.kind = .Tcp t) : ∀ q ∈ ps, TcpLedger.Inside t.total_bytes q := by
   obtain ⟨_, _, _, prepares, rfl, _⟩ := B.plans
   exact TcpCounts.planned kind ((TcpCounts.counted_tcp kind).mp counted).1.within (fun _ _ is => by cases is) prepares
 
 /-- **The sender's timer**: it stays, or a sender without a timer arms one in the future. -/
-theorem Bursts.timed {sel} (B : Bursts node count flow now busy g g' next next' p p' ps timer ready) (counted : Counted sel g)
+theorem Bursts.timed {sel} (B : Bursts node count flow now g g' next next' p p' ps timer ready) (counted : Counted sel g)
     {t : image.TcpGenerator} (kind : g.kind = .Tcp t) :
     ∃ t', g'.kind = .Tcp t' ∧ ((timer = none ∧ t'.active_timer = t.active_timer) ∨
       ∃ e, timer = some e ∧ t.active_timer = none ∧ t'.active_timer = some e ∧ now.val < e.deadline_ns.val) := by
@@ -146,7 +149,7 @@ theorem Bursts.timed {sel} (B : Bursts node count flow now busy g g' next next' 
 
 /-- **The host issued the attempts of the sender.** The timer of a sender that had nothing in flight carries
     the id of a new segment. -/
-theorem Bursts.names (B : Bursts node count flow now busy g g' next next' p p' ps timer ready) (low : node.val < count)
+theorem Bursts.names (B : Bursts node count flow now g g' next next' p p' ps timer ready) (low : node.val < count)
     {t : image.TcpGenerator} (kind : g.kind = .Tcp t) (old : TcpIssued.Drawn count next.val t) :
     ∃ t', g'.kind = .Tcp t' ∧ TcpIssued.Drawn count next'.val t' ∧
       (t.bytes_in_flight.val = 0 → ∀ e, timer = some e → ∃ q ∈ ps, q.id = e.attempt) := by
@@ -154,7 +157,7 @@ theorem Bursts.names (B : Bursts node count flow now busy g g' next next' p p' p
   exact TcpIssued.prepared low kind old prepares
 
 /-- The new segments join the queue. -/
-theorem Bursts.joins (B : Bursts node count flow now busy g g' next next' p p' ps timer ready)
+theorem Bursts.joins (B : Bursts node count flow now g g' next next' p p' ps timer ready)
     (even : p.queue.1.length = p.queue.2.length) : p'.queue.1.Perm (p.queue.1 ++ ps.map (·.id.val)) := by
   rw [B.queue]; exact line_perm even
 

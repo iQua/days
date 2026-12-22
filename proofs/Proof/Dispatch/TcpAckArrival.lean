@@ -1,6 +1,7 @@
 import Proof.Dispatch.TcpAckStep
 import Proof.Dispatch.Armed
 import Proof.Dispatch.TcpArrival
+import Proof.Dispatch.Landing
 
 /-! # The TCP case of an acknowledgment
 
@@ -158,24 +159,6 @@ theorem rest_after {indices : List stage_index.HostStageSlot} {ledger ledger' : 
         state := erase s', segments := (TcpLedger.slice (sends s) ledger').entries } := by
   simp only [row, queue, flows]
   rfl
-
-/-- The host of the model holds the packets that wait at the shipped host. -/
-theorem held_queue {image : SimulationImage (family (Role Kept))} {good : SwitchArm.Kept → Prop} {course : Course}
-    {reached : Reached Kept} {x : Rust} {before : MachineState (family (Role Kept))} {m : NodeDescriptor}
-    {s : RustTime.image.HostState} {o : event.PayloadId} (declared : m ∈ image.nodes) (kindM : m.kind = .host)
-    (sync : Synced image (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
-      x before) (host : (states x.hosts)[m.stateSlot]? = some s) (waits : o ∈ s.queue.contents) :
-    o.val ∈ (before.localState m).wireCopies := by
-  obtain ⟨id, k, slot⟩ := m
-  cases kindM
-  have arena := sync.arena _ declared
-  change ((hosts sentBits x).map (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)))[slot]? = _ at arena
-  have here : (hosts sentBits x)[slot]? =
-      some (row sentBits (indices x.hosts) x.tcp_sent_segments x.image slot s) := by
-    rw [hosts, List.getElem?_mapIdx, host]; rfl
-  have arena := (congrArg (Option.map _) here).symm.trans ((List.getElem?_map ..).symm.trans arena)
-  rw [← Option.some.inj arena]
-  exact List.mem_append_left _ (List.mem_map_of_mem waits)
 
 /-- **The congestion control of each TCP sender is the one of its flow.** The validator checks
     it (`validate.tcp.dctcp`). -/

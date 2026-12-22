@@ -242,8 +242,8 @@ theorem notice_spec {sent : Sent} {input a plan timer} (does : noticeReplies sen
       Tallies packet.size_bytes.val (waiters slot.index packet.flow) input.privateState.rest.state.stages.val b.stages.val ∧
       b.senders = input.privateState.rest.state.generators ∧ b.next = input.privateState.rest.state.next_payload_seq ∧
       Ensues input.privateState.rest.net a.target a.key.time_ns input.privateState.rest.state.roce_selective b ms c ∧
-      plan.rest = input.privateState.rest.after slot c ∧ plan.ops = ms.filterMap Begun.op ∧ timer = none := by
-  obtain ⟨packet, slot, stages, index, causes, c, ms, brings, kind, _, has, counts, ensues, rfl, rfl⟩ := does
+      plan.rest = input.privateState.rest.after slot c ∧ plan.ops = ms.flatMap Begun.ops ∧ timer = none := by
+  obtain ⟨packet, slot, stages, index, causes, c, ms, brings, kind, has, counts, ensues, rfl, rfl⟩ := does
   exact ⟨packet, slot, _, c, ms, brings, kind, has, rfl, by have := counted_spec counts; exact this, rfl, rfl, ensues, rfl, rfl, rfl⟩
 
 end DispatchProof.HostArm
