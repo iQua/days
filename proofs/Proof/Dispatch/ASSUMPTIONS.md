@@ -650,8 +650,9 @@ handler bodies remains open.
    - *`Lawful`* is one lemma per body: its result is determined, its
      observations carry the key of the event, each event for another LP
      has a declared channel, and service starts as `Starts` says.
-     `Serves` and `Completes` have it. The arrivals, the timers and
-     the timeouts still owe it.
+     `Serves` and `Completes` have it, and so does `Alarms` with the
+     retransmission timeouts of a queue pair (`timeouts_lawful`). The
+     arrivals, the other timers and the TCP timeout still owe it.
    - *F1* (`lookahead`): each event that the run sends to another LP
      arrives at least its channel's delay later.
    - *F2 and F3* (`serial_round`, `serial_rounds`) are about rounds of the

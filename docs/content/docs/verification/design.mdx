@@ -95,7 +95,8 @@ them to Scalar's own code: to one successful run of the event loop, extracted fr
 adds that a packet enters service only at a `TxReady` event, that it is the packet which the port's
 discipline names, and that it stays in service until its completion. Each result assumes the
 lemma `Lawful` for the bodies of all event handlers. So far it is proved for the bodies that start
-and complete a service, not yet for arrivals, timers and timeouts.
+and complete a service and for the Go-back-N, selective repeat, HPCC and Swift retransmission
+timeouts, not yet for arrivals, the other timers and the TCP timeout.
 `proofs/Proof/Dispatch/EagerStart.lean` gives a strict-priority port whose result changes if it chooses its
 next packet before the service starts.
 
