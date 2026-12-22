@@ -30,7 +30,7 @@ structure Accepted (r : Setting HeapT M A Y) : Prop where
     | .switch => r.net.switch_states.val.length
   /-- A flow has one sender in the image. -/
   one : OneSender r.net
-  /-- The token of a queue pair is no packet for later. -/
+  /-- The timer of a queue pair carries its token. -/
   steady : HostArm.Tokens r.image r.net
 
 /-- A sender of a state is the image's sender at the same host. -/
@@ -44,12 +44,6 @@ theorem source_of {net : RustTime.image.SimulationImage} {x : Rust} (still : Sti
   have inside : fixedOf g ∈ s.generators.val.map fixedOf := eq ▸ List.mem_map_of_mem mem
   obtain ⟨g₀, mem₀, one⟩ := List.mem_map.mp inside
   exact ⟨s, here, g₀, mem₀, congrArg Prod.fst one⟩
-
-/-- **No stage of a collective has a TCP sender**, in any state of the run. A limit of the
-    present arms. -/
-def Setting.Tcpless (r : Setting HeapT M A Y) : Prop :=
-  ∀ {x s h}, r.During x s → h ∈ states x.hosts → ∀ {p : Nat} {g : RustTime.image.FlowGeneratorState} {c t},
-    h.generators.val[p]? = some g → h.stages.val[p]? = some (some c) → g.kind ≠ .Tcp t
 
 theorem Accepted.lone (given : Accepted r) {x : Rust} (still : Still r.net x) {i j : Nat}
     {h k : RustTime.image.HostState} {flow : event.FlowId} (one : (states x.hosts)[i]? = some h)

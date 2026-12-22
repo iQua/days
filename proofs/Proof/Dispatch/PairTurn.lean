@@ -256,7 +256,7 @@ theorem pair_turn {found : Option roce_selective.RoceSelectiveSenderState} {x y 
     intro p inside
     obtain ⟨d, is, rfl⟩ : ∃ d, step.data = some d ∧ d.id.val = p := by simpa [Born.ids] using inside
     obtain ⟨flow, data, unmarked⟩ := made.packet d is
-    refine ⟨d, some a.key.time_ns.val, by rw [(fresh d is).2.1, StoreSpec.Map.put, ite_eq_left rfl], ?_, .inl data, fun _ => data, unmarked⟩
+    refine ⟨d, some a.key.time_ns.val, by rw [(fresh d is).2.1, StoreSpec.Map.put, ite_eq_left rfl], ?_, .inl data, fun _ => data, nofun, unmarked⟩
     unfold TcpTimeout.sends
     rw [flow, List.any_eq_true]
     exact ⟨g, List.mem_of_getElem? L.generator, by simpa using finds L.index L.first L.generator⟩

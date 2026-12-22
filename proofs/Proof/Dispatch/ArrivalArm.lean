@@ -248,10 +248,6 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)
     (comes : ∀ {x s} {a : Raw}, reached x s → project fix.marks a ∈ s.pending → a.kind = .PacketArrival →
       ∃ e, Comes x brings fix.marks course a e)
-    (made : ∀ {x y s n a old out}, reached x s →
-      Call d image fix.marks (reads false net fits payloads).timers x y s n .HostPacketArrival a old out →
-      ∀ p t, (reads (H := Kept) false net fits payloads).identity y p = some t →
-        ¬Below image (reads (H := Kept) false net fits payloads).counter s p → fix.identity p = some t)
     (sized : ∀ t, Edges.Fits net t → fits t)
     (run : InRun d image (reads false net fits payloads) course fix .HostPacketArrival
       (Queues image (Injects brings fix.marks fix.carried)) reached)
@@ -384,14 +380,6 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     have none' : HostArm.held x ⟨id, .host, slotU.val⟩ p = none := run.blank there p (unissued p inside) _ mem
     simpa only [HostArm.held, stateAt, Option.bind_some] using none'
   have rest := E.rest (sentBits := sentBits) real.store came.stored record blankAt
-  have fixed : ∀ p ∈ b.ids, ∀ f, packets shown p = some f → fix.identity p = some (factsOf f.descriptor) :=
-    fun p inside f at' => made there called p _ (by simp [reads, at']) (unissued p inside)
-  have old : a.payload.val ∉ b.ids := fun inside => (E.absent _ inside).2 rfl
-  have entryA : packets shown a.payload.val = some { e with sourceTime := some a.key.time_ns.val } := by
-    rw [E.kept _ old]; simp [StoreSpec.Map.put]
-  have entryO : ∀ p, p ∉ b.ids → p ≠ a.payload.val → packets shown p = packets x p := by
-    intro p old ne
-    rw [E.kept _ old]; simp [StoreSpec.Map.put, ne]
   have logs := E.logs
     (fun _ _ g inside flow u tcp => by
       obtain ⟨i, here⟩ := List.mem_iff_getElem?.mp inside
@@ -400,6 +388,30 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
       exact full _ (run.fits there a.payload.val (factsOf e.descriptor) (by simp [reads, came.stored])) came.data s inS g₀ inG
         ((congrArg Prod.fst eq).trans flow) ⟨u₀, tcp₀⟩)
     (still.counted.row (bits := sentBits) oldR)
+  -- Each new packet meets the channel check of the validator.
+  have met : ∀ p ∈ b.ids, ∀ f, packets shown p = some f → Edges.Fits net (factsOf f.descriptor) := by
+    intro p inside f at'
+    rcases List.mem_append.mp inside with new | new
+    · obtain ⟨q, drawn, rfl⟩ := List.mem_map.mp new
+      have is := E.fresh q drawn
+      rw [at'] at is
+      obtain rfl := Option.some.inj is
+      exact Segments.fits still single stateAt logs _ drawn
+    · obtain ⟨_, g, _, _, _, _, _, _, _, _, found, generator, step, flow, is⟩ := E.later p new
+      rw [at'] at is
+      obtain rfl := Option.some.inj is
+      refine Edges.fits_data still single sendersAt generator ?_ (flow.trans (indexed found generator).symm) (Edges.constant_new step)
+      unfold Idle
+      rw [(Arrival.minted step).2.2]
+      simp
+  have fixed : ∀ p ∈ b.ids, ∀ f, packets shown p = some f → fix.identity p = some (factsOf f.descriptor) :=
+    fun p inside f at' => run.made there called p _ (by simp [reads, at']) (unissued p inside) (sized _ (met p inside f at'))
+  have old : a.payload.val ∉ b.ids := fun inside => (E.absent _ inside).2 rfl
+  have entryA : packets shown a.payload.val = some { e with sourceTime := some a.key.time_ns.val } := by
+    rw [E.kept _ old]; simp [StoreSpec.Map.put]
+  have entryO : ∀ p, p ∉ b.ids → p ≠ a.payload.val → packets shown p = packets x p := by
+    intro p old ne
+    rw [E.kept _ old]; simp [StoreSpec.Map.put, ne]
   have segments : Segments net shown.tcp_sent_segments := .logs still single stateAt logs
   -- A source that is finished makes nothing, so it stays.
   have renewed : Renewed R.rest (rowTo sentBits x shown slotU.val hN).rest := by
@@ -422,7 +434,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner role ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) (fun _ => .inl kindA) ?arrives ?order ?grows E.distinct
     ?counted rfl (brought _ rfl) ?own ?again ?starts ?heads ?home ?onward (run.booked there) (run.carried there) empty batch wires ?does ?wake rest ?waiting
-    timers still (KeepsPaths.of netY sprayY) renewed E.flag (by obtain ⟨_, hostsY, _⟩ := E.rows; rw [hostsY, table]; rfl) segments ?shows ?fit ?queued ?records stays
+    timers still (KeepsPaths.of netY sprayY) renewed E.flag (by obtain ⟨_, hostsY, _⟩ := E.rows; rw [hostsY, table]; rfl) segments ?shows ?fit ?laters ?queued ?records stays
   case apart =>
     refine ⟨fun p old => ?_, fun p f old at' gone => ?_⟩
     · by_cases eq : p = a.payload.val
@@ -514,20 +526,10 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     · exact .inl (by unfold content; rw [entryO p old eq])
   case fit =>
     intro p inside f at'
-    refine sized _ ?_
-    rcases List.mem_append.mp inside with new | new
-    · obtain ⟨q, drawn, rfl⟩ := List.mem_map.mp new
-      have is := E.fresh q drawn
-      rw [at'] at is
-      obtain rfl := Option.some.inj is
-      exact Segments.fits still single stateAt logs _ drawn
-    · obtain ⟨_, g, _, _, _, _, _, _, _, _, found, generator, step, flow, is⟩ := E.later p new
-      rw [at'] at is
-      obtain rfl := Option.some.inj is
-      refine Edges.fits_data still single sendersAt generator ?_ (flow.trans (indexed found generator).symm) (Edges.constant_new step)
-      unfold Idle
-      rw [(Arrival.minted step).2.2]
-      simp
+    exact sized _ (met p inside f at')
+  case laters =>
+    intro r inside is
+    obtain ⟨_, _, k | k | ⟨k, _⟩⟩ := sent r inside <;> rw [is] at k <;> cases k
   case queued =>
     intro p inside
     obtain ⟨f, at', data⟩ : ∃ f, packets shown p = some f ∧ kindOf f.descriptor.kind = .data := by

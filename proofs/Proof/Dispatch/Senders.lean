@@ -212,13 +212,19 @@ theorem tokens {im : Image} (found : Tokened im) : Tokens im := by
   | Swift q => simp only [kind] at check; exact timer_token check
   | _ => simp [tokenOf, kind] at token
 
+/-- `new` stores each token, because it is no TCP segment. -/
+theorem token_imported {im : Image} {d : image.PacketDescriptor} (declared : d ∈ im.initial_packets.val)
+    (kind : kindOf d.kind = .rocePacingTimer) : d ∈ imported im := by
+  refine List.mem_filter.mpr ⟨declared, ?_⟩
+  cases k : d.kind <;> simp [k, isTcpData, kindOf] at kind ⊢
+
 /-- The model knows each token as the timer of its flow. -/
 theorem token_known {bits : SentBits} {im : Image} {c : Caches} {net : SimulationImage (family (SwitchArm.Role HostArm.Kept))}
     (h : Imports bits im c net) (tokens : Tokens im) {s : image.HostState} (host : s ∈ im.host_states.val)
     {g : image.FlowGeneratorState} (mem : g ∈ s.generators.val) {p : event.PayloadId} (token : tokenOf g = some p) :
     (net.packetIdentity p.val).kind = .rocePacingTimer ∧ (net.packetIdentity p.val).flow = g.flow.val := by
   obtain ⟨d, declared, id, flow, kind⟩ := tokens s host g mem p token
-  rw [← id, h.packets d declared, ← flow]
+  rw [← id, h.packets d (token_imported declared kind), ← flow]
   exact ⟨kind, rfl⟩
 
 end Senders

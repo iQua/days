@@ -891,7 +891,7 @@ theorem flag_loop {hosts : Slice image.HostState} (n : Nat) : ∀ {i : Usize} {b
       rw [List.drop_eq_nil_of_le (by omega)]
       exact (same run).symm
 
-/-- Deriving the byte counts and class orders changes nothing else. -/
+/-- The table of path choices holds the choices of the plan. -/
 theorem choices_loop {plan : spray.SprayImage} (few : plan.packet_choices.val.length ≤ 2 ^ 30) (n : Nat) :
     ∀ {i : Usize} {t : packet_store.PacketStore scalar.SprayPacketEntry} {r},
       plan.packet_choices.val.length - i.val = n → StoreInv Completion.choiceOf t → storeSize t ≤ i.val →
@@ -943,8 +943,10 @@ theorem for_scalar {plan : spray.SprayImage} {runtime : scalar.SprayRuntime}
   rw [show (0#usize : Usize).val = 0 from rfl, List.take_zero]
   rfl
 
+/-- Deriving the byte counts and class orders changes nothing else. -/
 theorem derived {x y : State} (run : scalar.TransitionState.derive_switch_queues x = ok (.Ok (), y)) :
-    ∃ bytes orders, y = { x with switch_queue_bytes := bytes, switch_pfc_orders := orders } := by
+    ∃ bytes orders, y = { x with switch_queue_bytes := bytes, switch_pfc_orders := orders } ∧
+      (x.switch_pfc_orders = none → Derived y) := by
   unfold scalar.TransitionState.derive_switch_queues at run
   obtain ⟨⟨o, im, owners⟩, pick, run⟩ := bound run
   obtain ⟨rfl, rfl⟩ : o = x.local_node ∧ im = x.image := by
@@ -957,26 +959,26 @@ theorem derived {x y : State} (run : scalar.TransitionState.derive_switch_queues
       simp only [node] at pick
       obtain ⟨_, _, pick⟩ := bound pick
       cases same pick; exact ⟨node ▸ rfl, rfl⟩
-  obtain ⟨⟨r, paused⟩, _, run⟩ := bound run
+  obtain ⟨⟨r, paused⟩, count, run⟩ := bound run
   obtain ⟨c, branch, run⟩ := bound run
   rcases carried branch with ⟨bytes, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
-  · obtain ⟨boxed, _, run⟩ := bound run
+  · obtain ⟨boxed, box, run⟩ := bound run
     obtain ⟨b, _, run⟩ := bound run
     cases b with
-    | true => simp only [ite_true] at run; cases same run; exact ⟨_, x.switch_pfc_orders, rfl⟩
+    | true => simp only [ite_true] at run; cases same run; exact ⟨_, x.switch_pfc_orders, rfl, fun none => ⟨_, _, _, count, box, .inl none⟩⟩
     | false =>
       simp only [Bool.false_eq_true, ite_false] at run
-      obtain ⟨r, _, run⟩ := bound run
+      obtain ⟨r, order, run⟩ := bound run
       obtain ⟨c, branch, run⟩ := bound run
       rcases carried branch with ⟨orders, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
-      · cases same run; exact ⟨_, _, rfl⟩
+      · cases same run; exact ⟨_, _, rfl, fun _ => ⟨_, _, _, count, box, .inr ⟨_, rfl, order⟩⟩⟩
       · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
   · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
 
 theorem blank {im : Image} {node : Option image.NodeDescriptor} {mode : scalar.ObservationMode}
     {x : State} (run : scalar.TransitionState.blank im node mode = ok x) :
     x.image = im ∧ x.observation_mode = mode ∧ x.local_node = node ∧ x.hosts = .Empty ∧
-      x.switch_states.val = [] ∧ x.packets = .Small (alloc.vec.Vec.new _) ∧ x.spray = none ∧ Unused x := by
+      x.switch_states.val = [] ∧ x.packets = .Small (alloc.vec.Vec.new _) ∧ x.spray = none ∧ Unused x ∧ x.switch_pfc_orders = none := by
   unfold scalar.TransitionState.blank at run
   obtain ⟨_, _, run⟩ := bound run
   obtain ⟨p, store, run⟩ := bound run
@@ -987,7 +989,7 @@ theorem blank {im : Image} {node : Option image.NodeDescriptor} {mode : scalar.O
   obtain ⟨_, _, run⟩ := bound run
   cases same (store.symm.trans new_store.1)
   cases same run
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
 
 /-- **`TransitionState::new` returns the state of `Starts`.** -/
 theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
@@ -995,7 +997,7 @@ theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
     (run : scalar.TransitionState.new im mode = ok (.Ok x)) : Starts im mode x := by
   unfold scalar.TransitionState.new at run
   obtain ⟨s, start, run⟩ := bound run
-  obtain ⟨im', mode', node, _, _, empty, noSpray, unused⟩ := blank start
+  obtain ⟨im', mode', node, _, _, empty, noSpray, unused, unordered⟩ := blank start
   obtain ⟨seeds, seed, run⟩ := bound run
   obtain ⟨_, wrap, run⟩ := bound run
   obtain ⟨c, branch, run⟩ := bound run
@@ -1031,7 +1033,7 @@ theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
     Slice.from_val] at two three
   obtain ⟨kept, count, built, form⟩ := tables index
   have copies : List.Forall₂ HostCopy im.host_states.val hostTable.val := copied_vec (fun _ _ => host_copy) cloneHosts
-  obtain ⟨_, _, rfl⟩ := derived derive
+  obtain ⟨_, _, rfl, tables⟩ := derived derive
   exact
     { image := im', mode := mode', store := three.inv, table := three.view
       distinct := three.distinct, resident := three.resident
@@ -1061,7 +1063,8 @@ theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
           rw [plan] at choose
           obtain ⟨runtime, build, choose⟩ := bound choose
           cases same choose
-          exact ⟨runtime, rfl, for_scalar (few _ plan) build⟩ }
+          exact ⟨runtime, rfl, for_scalar (few _ plan) build⟩
+      derived := tables unordered }
 
 /-! ## One CPU LP -/
 
@@ -1132,7 +1135,7 @@ theorem new_local_starts {T : Type} {src : TcpProof.Bank.Next T Packet} {it : T}
   have slotted : slot.val = node.state_slot.val := by
     cases same place; exact StoreProof.cast_u32 node.state_slot
   obtain ⟨s, start, run⟩ := bound run
-  obtain ⟨im', mode', owner, noHosts, noSwitches, empty, _, unused⟩ := blank start
+  obtain ⟨im', mode', owner, noHosts, noSwitches, empty, _, unused, _⟩ := blank start
   cases role : node.kind with
   | Host =>
     simp only [role] at run
@@ -1169,7 +1172,7 @@ theorem new_local_starts {T : Type} {src : TcpProof.Bank.Next T Packet} {it : T}
     have two := hosts_loop _ rfl one sends
     simp only [List.nil_append, UScalar.ofNatCore_val_eq, List.drop_zero,
       lone_host (vec_at read) step cut] at two
-    obtain ⟨_, _, rfl⟩ := derived derive
+    obtain ⟨_, _, rfl, _⟩ := derived derive
     unfold scalar.HostStore.local at build
     obtain ⟨index, _, build⟩ := bound build
     obtain ⟨swift, _, build⟩ := bound build
@@ -1218,7 +1221,7 @@ theorem new_local_starts {T : Type} {src : TcpProof.Bank.Next T Packet} {it : T}
     simp only [List.nil_append, UScalar.ofNatCore_val_eq, List.drop_zero, alloc.vec.Vec.deref,
       alloc.slice.Slice.into_vec, Array.to_slice, Slice.from_val, alloc.vec.Vec.val, Array.make_val,
       copied.sends] at two
-    obtain ⟨_, _, rfl⟩ := derived derive
+    obtain ⟨_, _, rfl, _⟩ := derived derive
     refine ⟨owner, ?_⟩
     rw [role]
     exact ⟨h, here, noHosts,

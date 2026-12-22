@@ -447,7 +447,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
         exact ⟨travels, fun p waits unused => absurd unused (old p (.inl waits)),
           fun c inside came unused => absurd unused (old _ (.inr ⟨c, inside, came, rfl⟩)),
           fun c inside timer => absurd timer.1 (body.untimed c inside), keeps.starts,
-          fun c inside came => absurd came (body.sourceless c inside), grows, keeps.copies, on, issued,
+          fun c inside => ⟨fun came => absurd came (body.sourceless c inside), fun came => absurd came (body.untimed c inside)⟩, grows, keeps.copies, on, issued,
           on', issued'⟩
       rw [rest']
       refine ⟨stateN.range range, real', ?_, ?_, on', ?_, issued', lining.step trivial,

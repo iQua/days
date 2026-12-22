@@ -49,7 +49,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
       r.event.payload.val = a.payload.val → r'.event.payload.val = a.payload.val → r = r')
     (starts : ∀ p ∈ plan.join.fresh ++ plan.join.later, id ∈ course p)
     (booked : Booked image (counters payloads) before)
-    (carried : ∀ b ∈ before.pending, Books image b → ∃ u, content x b.payload = some u ∧ u.2.ecn_marked = false)
+    (carried : ∀ b ∈ before.pending, Books image b → ∃ u, content x b.payload = some u ∧ ForLater u)
     (empty : blank.val = []) (batch : Batch a seq blank rows last children)
     (wires : rows.map Recorded.wire = emits a seq.val plan.ops)
     (does : replies .host (before.localState ⟨id, .host, place⟩) a plan timer)
@@ -69,6 +69,8 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
       (plan.join.stays = true ∨ Books image (wire a false) ∧
         ∀ r ∈ rows, r.event.kind = .RemoteArrival ∨ Books image r.wire → r.event.payload.val ≠ p) ∧ a.payload.val = p)
     (fit : ∀ p ∈ plan.join.fresh ++ plan.join.later, ∀ e, packets y p = some e → fits (factsOf e.descriptor))
+    (laters : ∀ r ∈ rows, r.event.kind = .PacingTimer → r.event.payload.val ∈ plan.join.later →
+      ∀ e, packets y r.event.payload.val = some e → e.descriptor.kind = .Data ∨ e.descriptor.kind = .StageNotify)
     (queued' : ∀ p ∈ plan.join.own a ++ plan.join.fresh,
       (∃ e, packets y p = some e ∧ (factsOf e.descriptor).travels) ∧ chosenPath SPRAY y p ≠ none)
     (records : ∀ m ∈ image.nodes, ∀ p, HostArm.held y m p = HostArm.held x m p ∨
@@ -127,7 +129,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
       · rw [is] at k; cases k
       · rw [is] at k; cases k
       · exact absurd is (soon r inside)) starts (by simp [stays]) (.none own) after
-    wires.symm still paths renewed flag form segments shows fit queued' records
+    wires.symm still paths renewed flag form segments shows fit laters queued' records
   have start : seq.val = cursorAt (hostStorage sentBits) image x id := by
     refine Eq.trans ?_ (cursorAt_declared (S := hostStorage sentBits) ids range mem).symm
     have at3 := E.old

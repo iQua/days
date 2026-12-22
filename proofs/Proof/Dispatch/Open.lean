@@ -71,7 +71,7 @@ theorem comes (listed : Listed r.image r.values.identity) {arm : model.Transitio
   · cases is
   · rename_i alive
     cases is
-    obtain ⟨data, first⟩ := run.begins there _ pending (congrArg kind kindA)
+    obtain ⟨data, first⟩ := (run.begins there _ pending).source (congrArg kind kindA)
     replace data : (r.image.packetIdentity a.payload.val).kind = .data := data
     rw [listed.packet (run.known there a.payload.val _ (by change (packets x _).map _ = _; rw [stored]; rfl))] at data
     refine ⟨e, stored, ?_, by simpa using alive, data, bit.symm, first⟩
@@ -89,11 +89,10 @@ theorem packet_arrival {m : Machine r} {choice : Choice Rows} (s : MachineState 
   have calls : Routes r.d .HostPacketArrival (scalar.host.TransitionState.host_packet_arrival r.SPRAY) := Into.packet_arrival m.enters
   rw [o.plain.spray] at calls
   have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
-  have made := fun {x y s n a old out} => run.made (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
-  rw [facts] at run made
+  rw [facts] at run
   exact arrival_arm m.owned m.ids m.oracle m.distinct listed (OneSender.single given.one) o.full given.count given.small
     (mapped.together listed) calls (fun there => o.plain.tabled (still there))
-    (fun there => given.lone (still there)) (fun there => given.filled (still there)) comes made o.sized run m.buffer rfl rfl
+    (fun there => given.lone (still there)) (fun there => given.filled (still there)) comes o.sized run m.buffer rfl rfl
 
 /-- A stored packet has its facts, and it is one of the image or its maker kept `fits`. -/
 theorem stored {arm : model.TransitionHandler} {body : Body Rows}
@@ -117,7 +116,8 @@ structure Open (m : Machine r) (t : Tables r.d r.image) : Prop where
   listed : Listed r.image r.values.identity
   accepted : Accepted r
   tokens : r.Tokens
-  tcpless : r.Tcpless
+  /-- No stage has a TCP sender, a limit of the present arms. A compute stage has a constant source. -/
+  staffed : Staffed r.net
   packetArrival : Arriving r
   remoteArrival : Remote r
   switchReady : Switching r
@@ -135,12 +135,12 @@ theorem Open.proves {m : Machine r} {t : Tables r.d r.image} (o : Open m t) (s :
   | .SwitchTxComplete => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun run =>
       ports_arm (finishing r.HPCC) hosts_agree m.owned m.ids m.oracle m.distinct o.switchReady.remains (Into.switch_done m.enters) run m.buffer rfl rfl
   | .HostPacketArrival => packet_arrival s o.accepted o.listed o.mapped o.packetArrival
-  | .HostRemoteArrival => remote_arrival o.accepted o.listed o.mapped o.tcpless o.remoteArrival
+  | .HostRemoteArrival => remote_arrival o.accepted o.listed o.mapped o.staffed o.remoteArrival
   | .SwitchTxReady => switch_ready s o.accepted o.listed o.mapped o.switchReady fun run =>
       wired o.declared m.static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 o.mapped.wiring (o.covered (stored run))
   | .SwitchRemoteArrival => switch_arrival s o.accepted o.listed o.mapped o.switchReady o.switchArrival
   | .HostRetransmissionTimeout => retransmission s o.accepted o.listed o.mapped o.tokens o.timeout
-  | .HostPacingTimer => pacing_timer s o.accepted o.listed o.mapped o.tokens o.tcpless o.pacing
+  | .HostPacingTimer => pacing_timer s o.accepted o.listed o.mapped o.tokens o.staffed o.pacing
 
 /-- **The run of the shipped driver, from its nine arms.** -/
 theorem Open.assembled {m : Machine r} {t : Tables r.d r.image} (o : Open m t) {q last : Queue HeapT M} {y : Y}

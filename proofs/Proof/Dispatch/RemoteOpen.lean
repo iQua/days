@@ -1,5 +1,6 @@
 import Proof.Dispatch.Mapped
 import Proof.Dispatch.HostReplies
+import Proof.Dispatch.Paces
 import Proof.Dispatch.StageCourse
 
 /-! # The remote arrival at a host in the assembly
@@ -31,9 +32,6 @@ structure Remote (r : Setting HeapT M A Y) : Prop where
   bare : ∀ {x s}, r.During x s → ∀ b ∈ s.pending, Arrives b → ∀ {e header nack}, packets x b.payload = some e →
     Says e.descriptor.kind header nack → ∀ n ∈ r.image.nodes, n.id = b.target →
       ∀ {h}, (states x.hosts)[n.stateSlot]? = some h → Bare h.roce_selective e.descriptor.flow
-  /-- The timer of a selective pair runs while data is in flight. -/
-  timed : ∀ {x s}, r.During x s → ∀ h ∈ states x.hosts, ∀ g ∈ h.generators.val, ∀ q w back, g.kind = .Roce q →
-    scalar.selective.find_sender_mut h.roce_selective g.flow = ok (some w, back) → Timed q w
   /-- A new packet has a size that the validator's channel check covers. -/
   sized : ∀ {x y s n a old out}, r.During x s →
     Call r.d r.image r.values.marks r.facts.timers x y s n .HostRemoteArrival a old out →
@@ -54,7 +52,7 @@ theorem _root_.DispatchProof.HostArm.OneSender.lone {net : RustTime.image.Simula
 /-- **The arm of a remote arrival at a host**, for `Open.remoteArrival`. -/
 theorem remote_arrival {m : Machine r} {choice : Choice Rows}
     (given : Accepted r) (listed : Listed r.image r.values.identity)
-    {t : Tables r.d r.image} (mapped : Mapped r t) (tcpless : r.Tcpless) (o : Remote r) :
+    {t : Tables r.d r.image} (mapped : Mapped r t) (staffed : Staffed r.net) (o : Remote r) :
     Proves m choice .HostRemoteArrival (Answers r.image (r.replies)) := by
   have once : ∀ {k input a plan plan' timer timer'}, r.replies k input a plan timer →
       r.replies k input a plan' timer' → plan = plan' ∧ timer = timer' := hostReplies_once
@@ -94,7 +92,7 @@ theorem remote_arrival {m : Machine r} {choice : Choice Rows}
     | selectiveData =>
       exact selective_data m.owned m.ids m.distinct routed listed returns o.sized (includes .selectiveData) run fits m.buffer rfl rfl
     | selectiveFeedback =>
-      exact selective_feedback m.owned m.ids m.distinct routed (includes .selectiveFeedback) once listed o.armed o.timed run fits
+      exact selective_feedback m.owned m.ids m.distinct routed (includes .selectiveFeedback) once listed o.armed run fits
         m.buffer rfl rfl
     | hpccData =>
       intro this ⟨on, case⟩
@@ -115,6 +113,8 @@ theorem remote_arrival {m : Machine r} {choice : Choice Rows}
         (fun there => mapped.opener listed (still there)) o.sized (includes .notice) run
         (fun there => given.filled (still there)) m.buffer rfl rfl
   intro x shown before n h a old children slot
-  exact arrivals routed m.buffer each (fun there stored => mapped.still listed run there stored) (fun there mem => tcpless there mem)
+  exact arrivals routed m.buffer each (fun there stored => mapped.still listed run there stored) fun there mem => by
+    intro _ _ _ _ sender stage
+    exact staffed.plain_here (still there) mem sender stage
 
 end DispatchProof.Assembly
