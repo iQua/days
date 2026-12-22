@@ -489,7 +489,8 @@ private theorem unmarked {SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDescri
   exact ⟨s, _, i, g, position, cursor, out, host, index, first, generator, reacts, records, rfl,
     states'.trans state, indices'.trans kept, switches1, node1, image1, ledger1, flag1, store', drop,
     ⟨fun before => rest.choosing (keeps.choosing before), fun before d stored was =>
-      (rest.path (keeps.choosing before) d stored was).trans (keeps.path before d was was)⟩,
+      (rest.path (keeps.choosing before) d stored was).trans (keeps.path before d was was),
+      rest.sprays.trans keeps.sprays⟩,
     sent, by rw [← timers1]; exact asked⟩
 
 /-- **`host_roce_selective_feedback_arrival` on the shipped code.** -/
@@ -580,11 +581,12 @@ theorem renewed_pair {indices : List stage_index.HostStageSlot} {ledger ledger' 
     {g : RustTime.image.FlowGeneratorState} {a : Raw} {out : SelectiveReaction} (at' : s.generators.val[position.val]? = some g)
     (write : s'.generators = s.generators.set position out.generator) (sel : s'.roce_selective = out.selective)
     (P : SelectiveReacted s.roce_selective g a out) (counted : Counted s.roce_selective g)
-    (receivers : receiversOf s' = receiversOf s) :
+    (receivers : receiversOf s' = receiversOf s) (stages : s'.stages = s.stages := by rfl) :
     Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices ledger' net' slot s').rest := by
   have list : s'.generators.val = s.generators.val.set position.val out.generator := by rw [write]; simp
   obtain ⟨inside, here⟩ := List.getElem?_eq_some_iff.mp at'
   refine .sends (fun i g0 old done => ?_) (fun all g0 mem => ?_) ?_ ((congrArg recorded sel).trans P.records) rfl receivers
+    (fun i g0 g1 old now tcp unsent => ?_) stages
   · change s.generators.val[i]? = some g0 at old
     change ∃ g1 : RustTime.image.FlowGeneratorState, s'.generators.val[i]? = some g1 ∧ _
     rw [list]
@@ -606,6 +608,18 @@ theorem renewed_pair {indices : List stage_index.HostStageSlot} {ledger ledger' 
     by_cases eq : position.val = j
     · subst eq; simp [inside, here]
     · simp [eq]
+  · change s.generators.val[i]? = some g0 at old
+    change s'.generators.val[i]? = some g1 at now
+    rw [list] at now
+    by_cases eq : position.val = i
+    · subst eq
+      obtain rfl := Option.some.inj (at'.symm.trans old)
+      obtain ⟨_, roce, _⟩ := P.token
+      obtain ⟨_, kind⟩ := tcp
+      exact nomatch roce.symm.trans kind
+    · rw [List.getElem?_set_ne eq] at now
+      obtain rfl := Option.some.inj (old.symm.trans now)
+      exact unsent
 
 /-- The packet of the event is selective feedback, at a host with selective records. -/
 def SelectiveFeedback (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
@@ -701,7 +715,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
     ⟨F.host, F.hosts, F.indices, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
       ⟨_, named ▸ F.ends, rfl⟩, by rw [F.row]; rfl, F.paths, by rw [F.row], by rw [F.row], by rw [F.row],
       by rw [F.row]; exact count⟩ empty batch wires ?_
-    (renewed_pair F.generator (by rw [F.row]) (by rw [F.row]) P (at_host still.counted F.host g sender) (by rw [F.row]; rfl)) ?_
+    (renewed_pair F.generator (by rw [F.row]) (by rw [F.row]) P (at_host still.counted F.host g sender) (by rw [F.row]; rfl) (by rw [F.row])) ?_
     F.released (fun _ => feedback_effect once armed kindN owner call (flow := g.flow.val)
       (by rw [listed.packet identity]; exact back) (by rw [listed.packet identity, flows]; rfl)
       (host_state mem kindN sync F.host) does others fun seq => ?_) (by simp) (by simp) (by simp) (fun m declared p => ?_) ?_

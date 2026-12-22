@@ -41,7 +41,7 @@ theorem install_apart {x y : Rust} {payload : event.PayloadId} {choice : U32}
   refine ⟨?_, _, rfl⟩
   by_cases before : Choosing x
   swap
-  · exact ⟨fun b => absurd b before, fun b => absurd b before⟩
+  · exact ⟨fun b => absurd b before, fun b => absurd b before, by simp [has]⟩
   obtain ⟨t, step, inv, view, _⟩ := StoreProof.store_insert choiceInst choiceCopy choiceOf choice_reads rt.packets
     (before rt has) ⟨payload, choice⟩
     (StoreProof.store_insert_room choiceInst choiceCopy choiceOf choice_reads rt.packets (before rt has)
@@ -49,7 +49,7 @@ theorem install_apart {x y : Rust} {payload : event.PayloadId} {choice : U32}
   obtain ⟨-, rfl⟩ := Prod.mk.inj (same (insert.symm.trans step))
   have after : Choosing { x with spray := some { rt with packets := ps } } := fun _ eq => by cases eq; exact inv
   refine ⟨fun _ => after, fun _ d _ was => path_congr (x := x)
-    (y := { x with spray := some { rt with packets := ps } }) rfl before after ?_⟩
+    (y := { x with spray := some { rt with packets := ps } }) rfl before after ?_, by simp [has]⟩
   have other : d.id.val ≠ payload.val := fun eq => was (eq ▸ absent)
   have map : StoreProof.storeMap choiceOf ps d.id.val = StoreProof.storeMap choiceOf rt.packets d.id.val := by
     rw [view]; simp [StoreSpec.Map.put, choiceOf, other]
@@ -124,7 +124,7 @@ theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
         rw [eq] at keeps
         have shape : w = { x with packets := ps, spray := sp } := packets ▸ shape
         subst shape
-        exact ⟨rfl, ⟨keeps.choosing, fun b d _ was => keeps.path b d was was⟩, sp, rfl⟩
+        exact ⟨rfl, ⟨keeps.choosing, fun b d _ was => keeps.path b d was was, keeps.sprays⟩, sp, rfl⟩
     · cases same choose; exact ⟨rfl, plain, _, rfl⟩
   obtain ⟨rfl, keeps, sp, rfl⟩ := chosen
   obtain ⟨⟨r1, l⟩, log, run⟩ := bound run
@@ -318,7 +318,8 @@ theorem Taken.answers {x w y : Rust} {slot : Nat} {packet reply : image.PacketDe
     rw [T.hosts, List.set_set]
   · have := R.queue
     rw [port.1] at this; exact this
-  · refine ⟨fun b => R.paths.choosing (T.paths.choosing b), fun b d stored was => ?_⟩
+  · refine ⟨fun b => R.paths.choosing (T.paths.choosing b), fun b d stored was => ?_,
+      R.paths.sprays.trans T.paths.sprays⟩
     -- A stored packet that was stored before the call was stored between the two steps.
     have between : StoreProof.storeMap StoreProof.payloadOf w.packets d.id.val ≠ none := by
       intro gone
@@ -740,7 +741,7 @@ theorem answered {S : Bool}
   obtain ⟨rfl, F⟩ := T.answers R whole named differs (Nat.le_of_lt (by rw [M.counter]; exact Nat.lt_succ_self _)) port cursor
   have row := R.row
   refine replying (SPRAY := SPRAY) (out := some (reply, ready)) (s' := s') owned ids distinct listed returns sized run given buf
-    held rest' sync wf live mem owner shape role ran F empty ?_ other target (own ▸ here) (by rw [row]; exact ⟨hears.1, hears.2, hears.3, hears.4⟩)
+    held rest' sync wf live mem owner shape role ran F empty ?_ other target (own ▸ here) (by rw [row]; exact ⟨hears.1, hears.2, hears.3, hears.4, hears.5⟩)
     (by rw [row]; exact pfc) (R.aside.2.2.2.2.2.2.1.trans T.timers)
     (fun r is => by cases is; exact ⟨M.id, by rw [row]; exact M.counter, M.mark, M.kind, M.flow⟩) (does s' row) echo
   cases ready with

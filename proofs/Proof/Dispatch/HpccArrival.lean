@@ -180,7 +180,8 @@ theorem hpcc_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
     ⟨F.host, F.hosts, F.indices, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
       ⟨_, named ▸ F.ends, rfl⟩, by rw [F.row]; rfl, F.paths, by rw [F.row], by rw [F.row], by rw [F.row],
       by rw [F.row]; exact count⟩ empty batch wires ?_
-    (renewed_one F.generator (by rw [F.row]) (by rw [F.row]) fixed over (fun _ => counted) (by rw [F.row]; rfl)) ?_
+    (renewed_one F.generator (by rw [F.row]) (by rw [F.row]) fixed over (fun _ => counted) (by rw [F.row]; rfl)
+        (fun _ kind => nomatch P.before.symm.trans kind) (by rw [F.row])) ?_
     F.released (fun _ => feedback_effect once armed kindN owner call (flow := g.flow.val)
       (by rw [listed.packet identity]; exact back) (by rw [listed.packet identity, flows]; rfl)
       (host_state mem kindN sync F.host) does others fun seq => ?_) (by simp) (by simp) (by simp) (fun m declared p => ?_) ?_

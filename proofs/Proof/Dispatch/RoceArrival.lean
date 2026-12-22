@@ -1,4 +1,5 @@
 import Proof.Dispatch.RoceTimer
+import Proof.Dispatch.Edges
 
 /-! # The arrival of RoCE feedback, as a case of `host_remote_arrival`
 
@@ -84,22 +85,10 @@ theorem roce_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescripto
       simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, spoken] at run
       exact run
 
-/-- **An ACK or NACK at a packet boundary keeps the sequence numbers of its pair at packet
-    boundaries, and in their order.** Lane D1m proves this for the shipped function (`Edges.lean`). Until that is
-    merged, `roce_feedback` takes it as a premise. -/
-def AcksAtEdges : Prop :=
-  ∀ {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator} {node : event.NodeId} {a : Raw}
-    {packet : image.PacketDescriptor} {header : image.RoceAckHeader} {nack : Bool} {stop : U64} {v},
-    scalar.qp.feedback g r node a packet header nack stop false = ok (.Ok v, g', r') →
-      let at' := Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val
-      at' r.snd_una.val → at' r.next_psn.val → at' header.acknowledgment.val →
-        at' r'.snd_una.val ∧ at' r'.next_psn.val ∧
-          (r.snd_una.val ≤ r.next_psn.val → r'.snd_una.val ≤ r'.next_psn.val)
-
 /-- **The counters after the reaction.** Without a selective record they are those of the pair. -/
 theorem Reacted.renews {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
     {sel : Option roce_selective.HostSelectiveRoceState} {ack : Nat} (P : Reacted g g' r r' ack) (bare : Bare sel g.flow)
-    (acks : AcksAtEdges) (edge : Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val ack) (counted : Counted sel g) : fixedOf g' = fixedOf g ∧ (Idle g → Idle g') ∧ Counted sel g' := by
+    (edge : Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val ack) (counted : Counted sel g) : fixedOf g' = fixedOf g ∧ (Idle g → Idle g') ∧ Counted sel g' := by
   obtain ⟨back, none'⟩ := bare
   unfold Counted at counted ⊢
   rw [P.before] at counted
@@ -107,7 +96,7 @@ theorem Reacted.renews {g g' : image.FlowGeneratorState} {r r' : image.RoceGener
   dsimp only at counted ⊢
   obtain ⟨counts, una, next, order⟩ := counted.1 back none'
   obtain ⟨_, _, _, _, _, header, _, _, _, rfl, react⟩ := P.moved
-  obtain ⟨una', next', order'⟩ := acks react una next edge
+  obtain ⟨una', next', order'⟩ := Edges.acks_at_edges react una next edge
   have ends : Idle g → r'.pacer.total_bytes.val ≤ r'.snd_una.val := fun idle => by
     rw [P.keeps.total]; exact (counts.all idle).trans P.keeps.una
   refine ⟨?_, fun idle => P.done (ends idle), fun _ _ => ⟨⟨?_, fun idle => (P.just idle).elim id ends⟩, ?_, ?_, order' order⟩, fun s back' some' => ?_⟩
@@ -138,7 +127,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     (listed : Listed image fix.identity) (armed : image.armedTimers = armedTimers)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
       (Answers image replies) reached)
-    (given : Fits image net reached) (bounded : Bounded net fits) (acks : AcksAtEdges)
+    (given : Fits image net reached) (bounded : Bounded net fits)
     (bare : ∀ {x s}, reached x s → ∀ b ∈ s.pending, Arrives b → ∀ {e header nack}, packets x b.payload = some e →
       Says e.descriptor.kind header nack → ∀ m ∈ image.nodes, m.id = b.target →
         ∀ {h}, (states x.hosts)[m.stateSlot]? = some h → Bare h.roce_selective e.descriptor.flow)
@@ -182,7 +171,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
       unfold Says at spoken
       cases nack <;> simp only [Bool.false_eq_true, ite_false, ite_true] at spoken <;> simp [factsOf, edgeOf, spoken]))
     (by unfold grid; rw [P.before])
-  obtain ⟨fixed, over, counted⟩ := P.renews single acks edge (at_host still.counted F.host g sender)
+  obtain ⟨fixed, over, counted⟩ := P.renews single edge (at_host still.counted F.host g sender)
   have rest := rest_of (sentBits := sentBits) (indices := indices x.hosts) (ledger := x.tcp_sent_segments)
     (net := x.image) (slot := n.state_slot.val) (s := s) (s' := s') (by rw [F.row]) (by rw [F.row]; exact F.records)
     (flows_of F.generator (by rw [F.row]) P.flow)
@@ -205,7 +194,8 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
       named ▸ F.ends, F.paths, by rw [F.row]; exact F.records, by rw [F.row],
       by rw [F.row], by rw [F.row], by rw [F.row],
       fun tcp net => ⟨(row sentBits (indices x.hosts) tcp net n.state_slot.val s').rest, ?_⟩⟩ empty batch wires ?_
-      (renewed_one F.generator (by rw [F.row]) (by rw [F.row]) fixed over (fun _ => counted) (by rw [F.row]; rfl)) ?_
+      (renewed_one F.generator (by rw [F.row]) (by rw [F.row]) fixed over (fun _ => counted) (by rw [F.row]; rfl)
+        (fun _ kind => nomatch P.before.symm.trans kind) (by rw [F.row])) ?_
       F.released (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val)
         (by rw [listed.packet identity]; exact back) (by rw [listed.packet identity, flows]; rfl)
         (host_state mem (Prod.mk.inj role).1.symm sync F.host) does others fun seq => ?_) ?_

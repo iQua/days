@@ -375,7 +375,7 @@ theorem selective_data
     roce_selective := some { sel with receivers := sel.receivers.set position r' } }
   have hears : Reception net t s₁ := by
     obtain ⟨flow, size⟩ := selective_fixed arrive
-    refine ⟨rfl, ?_, fun all => all, rfl⟩
+    refine ⟨rfl, ?_, fun all => all, rfl, rfl⟩
     change senderSide (some _) = senderSide t.roce_selective
     rw [has]
     simp only [senderSide, recorded, Option.map_some, Slice.set_val_eq]
@@ -397,7 +397,7 @@ theorem selective_data
     have shape : next = t.next_payload_seq := shape
     exact replying (SPRAY := SPRAY) (hops := none) (out := none) owned ids distinct listed returns sized run given buf held rest' sync wf
       live mem owner rfl role ran' (T.silent real.whole named (by rw [shape]) ⟨rfl, rfl, rfl, rfl⟩) empty rfl other target
-      (own ▸ here) ⟨hears.1, hears.2, hears.3, hears.4⟩ rfl T.timers (by simp) (does s₁ rfl)
+      (own ▸ here) ⟨hears.1, hears.2, hears.3, hears.4, hears.5⟩ rfl T.timers (by simp) (does s₁ rfl)
   | some answer =>
     obtain ⟨reply, made, rfl⟩ := carries
     obtain ⟨id, counter⟩ := shape

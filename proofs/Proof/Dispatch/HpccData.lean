@@ -300,7 +300,7 @@ variable {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Ty
 theorem hpcc_data
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival true SPRAY))
-    (bounded : Bounded net fits) (receives : ReceivesAtEdges)
+    (bounded : Bounded net fits)
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
     (sized : ∀ {x y s n a old out}, reached x s →
       Call d image fix.marks (reads (H := Kept) SPRAY net fits payloads).timers x y s n .HostRemoteArrival a old out →
@@ -341,8 +341,8 @@ theorem hpcc_data
     tx_ready_pending := wake, next_payload_seq := next, sourced_packets := sourced, received_packets := total
     pfc := pfc, roce_receivers := some (rs.set position r') }
   have hears : Reception net t s₁ := by
-    obtain ⟨⟨flow, size⟩, edges⟩ := receives gone
-    refine ⟨rfl, rfl, fun all r mem => ?_, ?_⟩
+    obtain ⟨⟨flow, size⟩, edges⟩ := Edges.roce_receive gone
+    refine ⟨rfl, rfl, fun all r mem => ?_, ?_, rfl⟩
     · simp only [receiversOf, s₁, Option.map_some, Option.getD_some, Slice.set_val_eq] at mem
       simp only [receiversOf, has, Option.map_some, Option.getD_some] at all
       rcases List.mem_or_eq_of_mem_set mem with old | rfl
@@ -353,11 +353,8 @@ theorem hpcc_data
         have before := all r0 (List.mem_of_getElem? at')
         have packet : Edged net e.descriptor.flow (header.psn.val + header.payload_bytes.val) :=
           edged_here run bounded there stored (by simp [factsOf, edgeOf, data])
-        intro h host' g sender same size' total' here'
-        rw [flow] at same
-        exact edges _ _ (before h host' g sender same _ _ here') (by
-          rw [core.convert.num.FromU64U32.from_val_eq]
-          exact packet h host' g sender (same.trans called) _ _ here')
+        rw [flow, called]
+        exact edges _ (called ▸ before) (by rw [core.convert.num.FromU64U32.from_val_eq]; exact packet)
     · simp only [Receivers.fixed, receiversOf, s₁, has, Option.map_some, Option.getD_some, Slice.set_val_eq]
       rw [set_view at' (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size])]
   -- The protocol, for any host state that differs from `s₁` in its queue and its event cursor.
@@ -381,7 +378,7 @@ theorem hpcc_data
     simp only [answer, Option.map_none] at does moves
     exact replying (SPRAY := SPRAY) (out := none) (hops := some hops) owned ids distinct listed returns sized run given buf held rest'
       sync wf live mem owner rfl role ran' (T.silent real.whole named (by rw [shape]) ⟨rfl, rfl, rfl, rfl⟩) empty rfl other target
-      (own ▸ here) ⟨hears.1, hears.2, hears.3, hears.4⟩ moves T.timers (by simp) (does s₁ rfl)
+      (own ▸ here) ⟨hears.1, hears.2, hears.3, hears.4, hears.5⟩ moves T.timers (by simp) (does s₁ rfl)
   | some reply =>
     simp only [answer] at tail shape
     simp only [answer, Option.map_some] at does moves
