@@ -31,15 +31,15 @@ def Older (x : Rust) (a : Raw) (h : image.HostState) : Prop :=
     p.val / x.image.nodes.val.length < h.next_payload_seq.val
 
 /-- The packet that an event brings here later. -/
-def arrives (o : scalar.ChildEmission) : Option Nat :=
+def laterOf (o : scalar.ChildEmission) : Option Nat :=
   match o.kind with
   | .PacketArrival => some o.payload.val
   | _ => none
 
 /-- The rows bring what the events say, unless a timer is among them. -/
-theorem brought {rows : List Recorded} {ops : List scalar.ChildEmission}
+theorem rows_bring {rows : List Recorded} {ops : List scalar.ChildEmission}
     (kinds : rows.map (fun r => (r.event.kind, r.event.payload)) = ops.map (fun o => (o.kind, o.payload)))
-    (plain : ∀ o ∈ ops, o.kind ≠ .PacingTimer) (j : Join) : rows.filterMap j.brings = ops.filterMap arrives := by
+    (plain : ∀ o ∈ ops, o.kind ≠ .PacingTimer) (j : Join) : rows.filterMap j.brings = ops.filterMap laterOf := by
   let g : event.EventKind × event.PayloadId → Option Nat := fun r => match r.1 with
     | .PacketArrival => some r.2.val
     | .PacingTimer => if r.2.val ∈ j.later then some r.2.val else none
@@ -49,7 +49,7 @@ theorem brought {rows : List Recorded} {ops : List scalar.ChildEmission}
   rw [through, kinds, List.filterMap_map]
   refine List.filterMap_congr fun o mem => ?_
   have other := plain o mem
-  simp only [Function.comp, g, arrives]
+  simp only [Function.comp, g, laterOf]
   cases k : o.kind <;> first | rfl | exact absurd k other
 
 /-- **What `host_packet_arrival` leaves** for the stored packet `e`: the host `h` at
@@ -158,18 +158,18 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     · unfold seesIn; rw [others p mem fun eq => gone (eq ▸ mem)]
     · unfold seesIn; rw [congrArg UScalar.val named, here]; rfl
   have carried : ∀ {next : Option (image.PacketDescriptor × U64)} {st : Source},
-      ((arriving a.target next).toList ++ wakes st a).filterMap arrives = (next.map (·.1.id.val)).toList ∧
-      ∀ o ∈ (arriving a.target next).toList ++ wakes st a, o.kind ≠ .PacingTimer := by
+      ((arriving a.target next).toList ++ sourceWake st a).filterMap laterOf = (next.map (·.1.id.val)).toList ∧
+      ∀ o ∈ (arriving a.target next).toList ++ sourceWake st a, o.kind ≠ .PacingTimer := by
     intro next st
-    unfold wakes
-    cases next <;> cases idle st <;> simp [arriving, arrives]
+    unfold sourceWake
+    cases next <;> cases idle st <;> simp [arriving, laterOf]
   have events : ∀ {h : image.HostState} {next : Option (image.PacketDescriptor × U64)} {port : scalar.HostPort},
       Departs (fun p => StoreProof.storeView ps p.val) a e.descriptor true (arriving a.target next) (Arrival.portOf h ps) port before out →
       ∃ rows last, Batch a h.next_origin_seq before rows last out ∧
         rows.map Recorded.wire = emits a h.next_origin_seq.val ((arriving a.target next).toList ++
-          wakes (hostOf (fun _ _ _ => false) x node.state_slot.val h) a) ∧
+          sourceWake (hostOf (fun _ _ _ => false) x node.state_slot.val h) a) ∧
         port.next_origin_seq.val = h.next_origin_seq.val + ((arriving a.target next).toList ++
-          wakes (hostOf (fun _ _ _ => false) x node.state_slot.val h) a).length ∧
+          sourceWake (hostOf (fun _ _ _ => false) x node.state_slot.val h) a).length ∧
         (∀ j : Join, j.later = (next.map (·.1.id.val)).toList → rows.filterMap j.brings = (next.map (·.1.id.val)).toList) ∧
         ∀ r ∈ rows, r.event.target = a.target ∧ r.marked = false ∧ (r.event.kind = .TxReady ∨
           r.event.kind = .RetransmissionTimeout ∨
@@ -179,8 +179,8 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     obtain ⟨rows, batch, wires, kinds, count, all⟩ := offered first
     obtain ⟨rows', batch', wires', kinds', count', all'⟩ := offered second
     have wake : (if true && SourceTick.idle (Arrival.portOf h ps) then some (ready a.target a e.descriptor) else none).toList =
-        wakes (hostOf (fun _ _ _ => false) x node.state_slot.val h) a := by
-      unfold wakes
+        sourceWake (hostOf (fun _ _ _ => false) x node.state_slot.val h) a := by
+      unfold sourceWake
       rw [idle_host]
       simp only [Bool.true_and, SourceTick.idle, Arrival.portOf, ready, named]
       cases h.in_service.isNone && !h.tx_ready_pending <;> rfl
@@ -192,9 +192,9 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     · rw [List.length_append, count', count, Nat.add_assoc]
     · intro j _
       have all : (rows ++ rows').map (fun r => (r.event.kind, r.event.payload)) = ((arriving a.target next).toList ++
-          wakes (hostOf (fun _ _ _ => false) x node.state_slot.val h) a).map (fun o => (o.kind, o.payload)) := by
+          sourceWake (hostOf (fun _ _ _ => false) x node.state_slot.val h) a).map (fun o => (o.kind, o.payload)) := by
         rw [List.map_append, List.map_append, kinds, kinds']
-      exact (brought all (carried (st := hostOf (fun _ _ _ => false) x node.state_slot.val h)).2 j).trans carried.1
+      exact (rows_bring all (carried (st := hostOf (fun _ _ _ => false) x node.state_slot.val h)).2 j).trans carried.1
     · rcases List.mem_append.mp mem with mem | mem
       · obtain ⟨o, is, target, kind, payload, plain⟩ := all r mem
         cases next with
@@ -207,9 +207,9 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
         · obtain rfl := Option.some.inj is
           exact ⟨target, plain, .inl kind⟩
         · cases is
-  have sameWake : ∀ sb h, wakes (hostOf sb x node.state_slot.val h) a =
-      wakes (hostOf (fun _ _ _ => false) x node.state_slot.val h) a := by
-    intro sb h; unfold wakes; rw [idle_host, idle_host]
+  have sameWake : ∀ sb h, sourceWake (hostOf sb x node.state_slot.val h) a =
+      sourceWake (hostOf (fun _ _ _ => false) x node.state_slot.val h) a := by
+    intro sb h; unfold sourceWake; rw [idle_host, idle_host]
   cases case with
   | tcp position found header kind run => exact absurd kind (plain position header found)
   | preloaded none' run =>
@@ -230,7 +230,7 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
       rwa [StoreSpec.Map.put, if_pos rfl] at this
     refine ⟨h, _, ⟨{ erase h with sourced_packets := sourced },
       (hostOf (fun _ _ _ => false) x node.state_slot.val h).privateState.rest.segments, [], [],
-      wakes (hostOf (fun _ _ _ => false) x node.state_slot.val h) a⟩,
+      sourceWake (hostOf (fun _ _ _ => false) x node.state_slot.val h) a⟩,
       { other := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, flag := rfl, sorted := id
         rows := ⟨states, rfl, set⟩
         old := hostAt, erased := rfl, flows := rfl, ledger := rfl, aside := .inl rfl
@@ -308,7 +308,7 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     have counter : h'.next_payload_seq = seq := by rw [eq]
     have ids : ∀ p, p ∈ Born.ids ⟨erase h', (hostOf (fun _ _ _ => false) x node.state_slot.val h).privateState.rest.segments, [],
         (next.map (·.1.id.val)).toList, (arriving a.target next).toList ++
-          wakes (hostOf (fun _ _ _ => false) x node.state_slot.val h) a⟩ → p ∈ (next.map (·.1.id.val)).toList :=
+          sourceWake (hostOf (fun _ _ _ => false) x node.state_slot.val h) a⟩ → p ∈ (next.map (·.1.id.val)).toList :=
       fun p mem => mem
     have old : a.payload.val ∉ (next.map (·.1.id.val)).toList := by
       intro mem
@@ -316,7 +316,7 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
       exact (made d time is).2.2.1 same
     refine ⟨h, h', ⟨erase h', (hostOf (fun _ _ _ => false) x node.state_slot.val h).privateState.rest.segments, [],
       (next.map (·.1.id.val)).toList, (arriving a.target next).toList ++
-        wakes (hostOf (fun _ _ _ => false) x node.state_slot.val h) a⟩,
+        sourceWake (hostOf (fun _ _ _ => false) x node.state_slot.val h) a⟩,
       { other := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, flag := rfl, sorted := id
         rows := ⟨states, rfl, set⟩
         old := hostAt, erased := rfl, flows := flows, ledger := rfl, aside := .inl rfl
