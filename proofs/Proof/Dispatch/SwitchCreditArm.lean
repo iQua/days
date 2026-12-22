@@ -592,35 +592,4 @@ theorem switched_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
     obtain ⟨pick, start, sends⟩ := Policy.by_no (yes := credited via) (no := controlled via) (none' R T.moved.old)
     exact ⟨R, N, T.policy pick.symm start.symm sends.symm⟩
 
-/-- **The arm `switch_tx_ready` in every run without HPCC**: FIFO, static priority,
-    WFQ, DRR and WRR, each without link control, with PFC and with credits.
-    Per-packet spraying may be on or off. -/
-theorem switched_arm {A Y : Type} {d : Driver A Rust Y}
-    {course : Course} {payloads : RoleState (family (Role H)) .host → Nat} {reached : Reached H}
-    {fits : SwitchArm.Facts → Prop} {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
-    (other : Port (Role H))
-    (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
-      x.image = y.image → hosts x = hosts y)
-    (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
-    (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .SwitchTxReady (step false SPRAY))
-    (wired : Wired image net (pathsOf fix.chosen) course (Known reached)) (listed : Listed image fix.identity)
-    (controls : Controls image net course fits)
-    (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxReady
-      (Serves image (switchPort (pathsOf fix.chosen) (switched (pathsOf fix.chosen)) other)) reached)
-    (filled : ∀ {x s}, reached x s → ∀ k, ((storage fix.sent hosts).rows x k).length = (image.stateArena k).length)
-    (moded : ∀ {x s}, reached x s → x.spray.isSome = SPRAY)
-    (buf : TimerBuffer d (view (storage fix.sent hosts) image
-      (Inv fix.sent image hosts (Linked image net) course payloads reached)))
-    (held : buf.held = (storage fix.sent hosts).timers)
-    (rest' : buf.rest = Rest (storage fix.sent hosts) image
-      (Inv fix.sent image hosts (Linked image net) course payloads reached)) :
-    Arm buf image (Serves image (switchPort (pathsOf fix.chosen) (switched (pathsOf fix.chosen)) other)) fix.marks
-      .SwitchTxReady :=
-  ⟨Serves.protocol ids oracle,
-    ready_handles agree owned ids distinct routes
-      (fun real good here owner single run => switched_took real good (fun r at' => (single r at').1)
-        (fun r at' => (single r at').2) (moded here.choose_spec) owner run)
-      (switched_starts _) (switched_frames controls) filled wired listed run buf held rest'⟩
-
 end DispatchProof.SwitchReady
