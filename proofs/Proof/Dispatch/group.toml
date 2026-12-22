@@ -77,6 +77,7 @@ imports = [
   "Proof.Dispatch.Pausing",
   "Proof.Dispatch.PauseArrival",
   "Proof.Dispatch.PauseLaws",
+  "Proof.Dispatch.StageProgress",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -629,4 +630,8 @@ results = [
   "DispatchProof.HostArm.ring_spec",
   "DispatchProof.HostArm.positions_all",
   "DispatchProof.HostArm.resume_spec",
+  "DispatchProof.HostArm.stages_lent",
+  "DispatchProof.HostArm.pushed",
+  "DispatchProof.HostArm.finish_traced",
+  "DispatchProof.HostArm.noted",
 ]
