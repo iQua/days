@@ -90,16 +90,17 @@ theorem completes_once
     the links that the packet takes. -/
 theorem arrives_ahead {course : Course}
     (run : validate.placement.positions segment siblings im.initial_events.deref s0 s1 = ok (.Ok ()))
-    (route : ∀ a b : Raw, siblings.call s1 (a, b) = ok true → ∃ (path : Slice event.LinkId) (terminal : event.NodeId),
-      validate.placement.one_transmission im.links.deref path terminal a b = ok true ∧
-        course a.payload.val = (Route.lps im.links.deref path.val terminal).map (·.val))
+    (route : ∀ a ∈ im.initial_events.val, a.kind = .TxComplete → ∀ b, siblings.call s1 (a, b) = ok true →
+      ∃ (path : Slice event.LinkId) (terminal : event.NodeId),
+        validate.placement.one_transmission im.links.deref path terminal a b = ok true ∧
+          course a.payload.val = (Route.lps im.links.deref path.val terminal).map (·.val))
     (distinct : ∀ p, (course p).Nodup) :
     ∀ a ∈ im.initial_events.val, ∀ b ∈ im.initial_events.val, a.kind = .TxComplete → b.kind = .RemoteArrival →
       a.payload.val = b.payload.val → After course b.payload.val a.target.val b.target.val := by
   have single := Placed.positions run
   simp only [slice_val] at single
   intro a ma b mb ka kb same'
-  obtain ⟨path, terminal, sent, here⟩ := route a b (single.siblings a ma b mb ka kb same')
+  obtain ⟨path, terminal, sent, here⟩ := route a ma ka b (single.siblings a ma b mb ka kb same')
   exact same' ▸ (Placed.one_transmission sent).after here (distinct _)
 
 end Placement
