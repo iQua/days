@@ -34,7 +34,7 @@ structure Gone (image : SimulationImage S) (counter : Counter S) (course : Cours
 
 /-- **What an arm has proved about its finished call** at LP `n`, for event `e`:
     its `Travels`, the field `starts` of its `Keeps`, and the invariant of the
-    state after the call. `new` is the one further fact: an id that was unused
+    states before and after the call. `new` is the one further fact: an id that was unused
     was never issued. -/
 structure Moves (image : SimulationImage S) (counter : Counter S) (course : Course) (s : MachineState S)
     (n : NodeDescriptor) (e : Event) (r : TransitionResult S n.kind) : Prop where
@@ -45,6 +45,7 @@ structure Moves (image : SimulationImage S) (counter : Counter S) (course : Cour
     c.payload ∈ r.nextState.committedService ∧ c.payload ∈ (s.localState n).serviceQueue
   grows : counter (s.localState n) ≤ counter r.nextState
   copies : r.nextState.wireCopies.Nodup
+  before : OnCourse image course s
   course : OnCourse image course (materializeScalarResult image n e r s)
   issued : Issued image counter (materializeScalarResult image n e r s)
 

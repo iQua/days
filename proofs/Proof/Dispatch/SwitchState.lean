@@ -16,8 +16,8 @@ open Model Completion
 Scalar writes the record of a departing packet into the `live_int` table of
 the next LP during the sender's call. The CPU engine sends it as a message. A
 row shows only the records of the packets in its own queue, so no call changes
-another row. While a packet is in flight its record is in no row; `Carried`
-in `Telemetry.lean` states it. -/
+another row. While a packet is in flight its record is in no row;
+`InRun.flying` says where it is. -/
 
 abbrev Hops := alloc.vec.Vec hpcc.HpccIntHop
 
@@ -234,6 +234,7 @@ structure Effect (x y : Rust) (node : image.NodeDescriptor) (parent : event.Even
   bytes : y.switch_queue_bytes = x.switch_queue_bytes
   orders : y.switch_pfc_orders = x.switch_pfc_orders
   net : y.image = x.image
+  paths : KeepsPaths x y
 
 theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Event}
     {before out : alloc.vec.Vec event.Event} (real : Real (storage sentBits hosts) x)
@@ -244,7 +245,7 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
         Effect x y node parent before out c.state_slot.val s s' q q' c.next e c.rate_bps := by
   obtain ⟨packet, x', c, state, putState, queue, putQueue, queue', finish, decide, readState,
     readQueue, step, tail⟩ := arm_split run
-  obtain ⟨x1, ended, choices, rfl⟩ := finish_mode finish
+  obtain ⟨x1, ended, chosen, choices, rfl⟩ := finish_mode finish
   obtain ⟨e, stored, rfl, left, ⟨ps, rfl⟩, inv, view⟩ := finished real.whole real.store ended
   obtain ⟨atState, writeState⟩ := taken readState
   obtain ⟨atQueue, writeQueue⟩ := taken readQueue
@@ -267,7 +268,8 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
       queues := by simp [writeQueue, lone, zero], physical := rfl, arrived := rfl, dropped := rfl
       departed := counted, states := by simp [writeHeld, writeState], send := send
       stored := stored, sending := left, table := view, store := inv, whole := rfl, hosts := rfl
-      segments := rfl, timers := rfl, bytes := rfl, orders := rfl, net := rfl }⟩
+      segments := rfl, timers := rfl, bytes := rfl, orders := rfl, net := rfl
+      paths := (chosen inv).around rfl rfl rfl rfl rfl }⟩
 
 section Counting
 
