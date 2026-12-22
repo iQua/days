@@ -374,6 +374,8 @@ results = [
   "DispatchProof.HostArm.Seats.shown",
   "DispatchProof.Arrival.minted",
   "DispatchProof.TcpSend.left",
+  "DispatchProof.TcpSend.numbered",
+  "DispatchProof.TcpSend.installs",
   "DispatchProof.Model.Completes.travels",
   "DispatchProof.Model.Serves.determinate",
   "DispatchProof.Model.Serves.effects",
