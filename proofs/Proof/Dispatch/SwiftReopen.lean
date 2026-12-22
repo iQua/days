@@ -524,18 +524,18 @@ private theorem half_shown (owned : ExactStateOwnership image) (ids : UniqueNode
     have := congrArg List.length H.wires
     simp only [List.length_map, emits, List.length_mapIdx] at this
     rw [(batch_result H.batch).2.1, this]
-  refine answering (SPRAY := false) (mark := none) (reply := none) (echoes := false)
+  refine answering (SPRAY := false) (mark := none) (reply := none) (later := []) (echoes := false)
     (ops := restartOps a.target a.key.time_ns ready timers) (rows := rows) (req := none) (timer := none)
     owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran
     (s := s) (s' := s') ⟨H.host, H.hosts, H.slots, H.switches, H.whole.trans real.whole, H.net, H.ledger, H.flag, H.store,
-      ⟨_, H.ends, rfl⟩, by rw [H.row]; rfl, .of H.net H.spray, by rw [H.row], by rw [H.row], by rw [H.row], count⟩
+      ⟨_, H.ends, by simp, rfl⟩, by rw [H.row]; rfl, .of H.net H.spray, by rw [H.row], by rw [H.row], by rw [H.row], count⟩
     empty H.batch H.wires ?_
     (H.restarts.renewed (by rw [H.row]) (by rw [H.row]; rfl) (by rw [H.row])) trivial (by rw [H.timers']; simp)
     (fun silent _ => data_effect other silent) (by simp) (by simp) (by simp)
     (fun m _ p => .inl (held_host H.host H.hosts H.switches.1 fun _ _ => by rw [H.records])) does
   intro row inside
   obtain ⟨target, plain, kind'⟩ := H.rings row inside
-  refine ⟨target, plain, kind'.imp id fun ⟨timer, t, mem', payload⟩ => .inl ⟨timer, ?_⟩⟩
+  refine ⟨target, plain, kind'.imp id fun ⟨timer, t, mem', payload⟩ => .inl ⟨timer, .inl ?_⟩⟩
   obtain ⟨g, sender, token⟩ := H.tokens t mem'
   rcases token with token | token
   · exact payload ▸ tokens.here still (List.mem_of_getElem? H.host) sender token

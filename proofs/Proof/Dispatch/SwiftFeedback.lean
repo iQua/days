@@ -715,22 +715,22 @@ theorem swift_feedback_arrival {image : SimulationImage (family (Role Kept))} {A
     includes ⟨e.descriptor, said, header, position, i, g, out, (brought run there live.1 call stored).1, spoken,
       F.index, F.first, F.generator, F.reacts, rfl, rfl⟩
   obtain ⟨others, old', new⟩ := one_timer (sel := s.roce_selective) (given.distinct still inside) F.generator P.flow
-  refine answering (SPRAY := false) (mark := none) (reply := none) (echoes := false) (ops := ops) (rows := rows)
+  refine answering (SPRAY := false) (mark := none) (reply := none) (later := []) (echoes := false) (ops := ops) (rows := rows)
     (req := out.timers.superseded_rto_ns.map fun t => ⟨n.id, out.sender.pacing_timer_payload, t⟩)
     (timer := out.timers.superseded_rto_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩)
     owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran (s := s) (s' := s')
     ⟨F.host, F.hosts, F.slots, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
-      ⟨_, named ▸ F.ends, rfl⟩, by rw [F.row]; rfl, F.paths, by rw [F.row], by rw [F.row], by rw [F.row],
+      ⟨_, named ▸ F.ends, by simp, rfl⟩, by rw [F.row]; rfl, F.paths, by rw [F.row], by rw [F.row], by rw [F.row],
       count⟩ rfl batch wires ?_
     (renewed_one F.generator (by rw [F.row]) (by rw [F.row]) P.fixed P.over (fun _ => P.counted) (by rw [F.row]; rfl)
-      (fun _ kind => nomatch P.before.symm.trans kind) (by rw [F.row])) ?_
+      (fun _ kind => nomatch P.before.symm.trans kind) (by rw [F.row]) (indexed := .still (by rw [F.row]; rfl) rfl)) ?_
     F.released (fun _ => feedback_effect once armed kindN owner call (flow := g.flow.val)
       (by rw [listed.packet identity]; exact back) (by rw [listed.packet identity, flows]; rfl)
       (host_state mem kindN sync F.host) does others fun seq => ?_) (by simp) (by simp) (by simp)
     (fun m _ p => .inl (held_host F.host F.hosts F.switches.1 fun _ _ => by rw [F.row])) ?_
   · intro row inside
     obtain ⟨target, plain, timer, token⟩ := rings row inside
-    exact ⟨target, plain, .inr (timer.imp_left fun is => ⟨is, token ▸ other⟩)⟩
+    exact ⟨target, plain, .inr (timer.imp_left fun is => ⟨is, .inl (token ▸ other)⟩)⟩
   · cases out.timers.superseded_rto_ns with
     | none => trivial
     | some t => exact ⟨congrArg UScalar.val own.symm, rfl, rfl⟩
