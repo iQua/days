@@ -58,6 +58,10 @@ def Landing.marks (l : Landing T) (a : Raw) (mark : Bool) (q : List Nat) (busy :
     List Nat :=
   (l.queue a q).filter (l.bit a mark marks) ++ busy.toList.filter marks.contains
 
+theorem Landing.bit_iff {l : Landing T} {a : Raw} {mark : Bool} {marks : List Nat} {u : Nat} :
+    l.bit a mark marks u = true ↔ u ∈ marks ∨ u = a.payload.val ∧ (mark = true ∨ l.mark = true) := by
+  simp [Landing.bit]
+
 /-- The packet joins the queue. -/
 def Landing.own (l : Landing T) (a : Raw) : List Nat := if l.place.isSome then [a.payload.val] else []
 
@@ -147,10 +151,6 @@ theorem unique (call : Call image landing h n a mark input seq rows req r p q bu
   · exact List.nodup_cons.mpr ⟨call.absent, call.once⟩
   · exact call.once
 
-theorem bit_iff {u : Nat} : l.bit a mark marks u = true ↔
-    u ∈ marks ∨ u = a.payload.val ∧ (mark = true ∨ l.mark = true) := by
-  simp [Landing.bit]
-
 theorem mem_marks {u : Nat} : u ∈ l.marks a mark q busy marks ↔
     (u ∈ l.queue a q ∧ l.bit a mark marks u = true) ∨ (u ∈ busy.toList ∧ u ∈ marks) := by
   simp [Landing.marks]
@@ -223,7 +223,7 @@ theorem effects (call : Call image landing h n a mark input seq rows req r p q b
           two u (List.mem_filter.mp left).1 v (List.mem_filter.mp right).1⟩
       · rcases mem_marks.mp inside with ⟨held, bit⟩ | ⟨held, was⟩
         · refine ⟨List.mem_append_left _ held, ?_⟩
-          rcases bit_iff.mp bit with was | ⟨rfl, brought | new⟩
+          rcases Landing.bit_iff.mp bit with was | ⟨rfl, brought | new⟩
           · exact (call.valid.2 u was).2
           · exact (call.event brought).1
           · rw [(call.marking new).2]; trivial
@@ -232,7 +232,7 @@ theorem effects (call : Call image landing h n a mark input seq rows req r p q b
       have bit : u ∈ marks ∨ a.payload.val = u ∧ mark = true := by simpa [incomingMark, wire] using bit
       refine mem_marks.mpr ?_
       rcases List.mem_append.mp held with held | held
-      · exact .inl ⟨held, bit_iff.mpr (bit.imp_right fun x => ⟨x.1.symm, .inl x.2⟩)⟩
+      · exact .inl ⟨held, Landing.bit_iff.mpr (bit.imp_right fun x => ⟨x.1.symm, .inl x.2⟩)⟩
       · rcases bit with was | ⟨rfl, _⟩
         · exact .inr ⟨held, was⟩
         · exact absurd (List.mem_append_right _ held) call.absent
@@ -241,7 +241,7 @@ theorem effects (call : Call image landing h n a mark input seq rows req r p q b
           incomingMark (wire a mark) (⟨p, q, busy.toList, marks⟩ : RoleState (family R) n.kind) u = true :=
         fun h => by simpa [incomingMark, wire] using h
       rcases mem_marks.mp inside with ⟨held, bit⟩ | ⟨_, was⟩
-      · rcases bit_iff.mp bit with was | ⟨rfl, brought | new⟩
+      · rcases Landing.bit_iff.mp bit with was | ⟨rfl, brought | new⟩
         · exact .inl (incoming (.inl was))
         · exact .inl (incoming (.inr ⟨rfl, brought⟩))
         · exact .inr (.inl ⟨call.switch, kindA, rfl, (call.marking new).2, held, fun _ none => by cases none⟩)
