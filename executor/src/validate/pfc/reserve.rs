@@ -157,6 +157,40 @@ pub(in crate::validate) fn host(
     }
 }
 
+/// The largest sequence among the events of each origin node.
+pub(in crate::validate) fn latest(events: &[Event], nodes: usize) -> Vec<Option<u64>> {
+    let mut latest = vec![None; nodes];
+    let mut i = 0;
+    while i < events.len() {
+        let origin = events[i].key.origin_node.0 as usize;
+        let sequence = events[i].key.origin_seq;
+        if origin < latest.len() {
+            latest[origin] = match latest[origin] {
+                Some(seen) if sequence < seen => Some(seen),
+                _ => Some(sequence),
+            };
+        }
+        i += 1;
+    }
+    latest
+}
+
+/// The sequences of the packets that each node owns, in packet order. Packet `id` belongs to node
+/// `id % nodes` and has sequence `id / nodes`.
+pub(in crate::validate) fn owned(packets: &[PacketDescriptor], nodes: usize) -> Vec<Vec<u64>> {
+    let mut owned = vec![Vec::new(); nodes];
+    if nodes == 0 {
+        return owned;
+    }
+    let mut i = 0;
+    while i < packets.len() {
+        let id = packets[i].id.0;
+        owned[(id % nodes as u64) as usize].push(id / nodes as u64);
+        i += 1;
+    }
+    owned
+}
+
 pub(in crate::validate) enum OriginError {
     Existing(u64),
     Occupied(u64),

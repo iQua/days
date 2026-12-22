@@ -5,3 +5,6 @@ validate::channel::check
 validate::channel::notify_lanes
 validate::channel::ends
 validate::channel::off_fabric
+validate::pfc::reserve::latest
+validate::pfc::reserve::owned
+validate::route::delays
