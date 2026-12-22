@@ -1,0 +1,407 @@
+import Proof.Dispatch.Steered
+import Proof.Spray.SpecLaws
+
+/-! # The injection gives a packet its path
+
+`spray_commit_injection` runs when the source of a sprayed flow sends a packet for the
+first time. It draws a choice and stores it for the packet's id. `injected` says what
+follows for the run: the packet has a path that the engine decodes, no other packet's
+choice changes, and the sprayer's table stays as `Steered` says. -/
+
+namespace DispatchProof.Completion
+
+open Aeneas Aeneas.Std Result RustTime SprayProof SpraySpec
+open HostArm
+
+attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
+  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+
+/-! ## Every number below the count is a path -/
+
+theorem switchPath_some {f : Fabric} {src dst rank : Nat} (less : rank < f.candidateCount src dst) :
+    ∃ p, f.switchPath src dst rank = some p := by
+  cases f with
+  | fatTree t =>
+    simp only [Fabric.candidateCount] at less
+    simp only [Fabric.switchPath]
+    split at less
+    · rename_i leaves
+      rw [if_pos leaves]
+      split at less
+      · rename_i eq; rw [if_pos eq, if_pos (by omega)]; exact ⟨_, rfl⟩
+      · rename_i ne
+        rw [if_neg ne]
+        split at less
+        · rename_i pod; rw [if_pos pod, if_pos less]; exact ⟨_, rfl⟩
+        · rename_i pods; rw [if_neg pods, if_pos less]; exact ⟨_, rfl⟩
+    · exact absurd less (Nat.not_lt_zero _)
+  | rail a p =>
+    simp only [Fabric.candidateCount] at less
+    simp only [Fabric.switchPath]
+    split at less
+    · rename_i leaves
+      rw [if_pos leaves]
+      split at less
+      · rename_i eq; rw [if_pos eq, if_pos (by omega)]; exact ⟨_, rfl⟩
+      · rename_i ne; rw [if_neg ne, if_pos less]; exact ⟨_, rfl⟩
+    · exact absurd less (Nat.not_lt_zero _)
+
+/-- The hash of a switch names a path for every value, if there is one. -/
+theorem ecmpRank_some {f : Fabric} {src dst : Nat} (some' : 1 ≤ f.candidateCount src dst) (seed key ev : Nat) :
+    ∃ r, f.ecmpRank seed key src dst ev = some r := by
+  cases f with
+  | fatTree t =>
+    simp only [Fabric.candidateCount] at some'
+    simp only [Fabric.ecmpRank]
+    split at some'
+    · rename_i leaves
+      rw [if_pos leaves]
+      split at some'
+      · rename_i eq; rw [if_pos eq]; exact ⟨_, rfl⟩
+      · rename_i ne
+        rw [if_neg ne]
+        split at some'
+        · rename_i pod; rw [if_pos pod, if_neg (by omega)]; exact ⟨_, rfl⟩
+        · rename_i pods
+          rw [if_neg pods, if_neg (fun zero => by rw [zero] at some'; simp at some')]; exact ⟨_, rfl⟩
+    · omega
+  | rail a p =>
+    simp only [Fabric.candidateCount] at some'
+    simp only [Fabric.ecmpRank]
+    split at some'
+    · rename_i leaves
+      rw [if_pos leaves]
+      split at some'
+      · rename_i eq; rw [if_pos eq]; exact ⟨_, rfl⟩
+      · rename_i ne; rw [if_neg ne, if_neg (by omega)]; exact ⟨_, rfl⟩
+    · omega
+
+/-- Two leaves of a wired fabric have a path. -/
+theorem wired_ways {fabric : spray.SprayFabric} (match' : ParamsMatch fabric.kind fabric.param_a fabric.param_b) {src dst : Nat}
+    (one : src < fabric.param_a.val) (two : dst < fabric.param_a.val) :
+    1 ≤ (fabricOf fabric.kind fabric.param_a.val fabric.param_b.val).candidateCount src dst := by
+  cases kind : fabric.kind with
+  | FatTree =>
+    simp only [ParamsMatch, kind] at match'
+    have leaves : ({ k := 2 * fabric.param_b.val } : FatTreeSpec.Tree).leaves = fabric.param_a.val := by
+      rw [ft_tree_leaves]; omega
+    simp only [fabricOf, Fabric.candidateCount, leaves, ft_tree_width, one, two, and_self, ite_true]
+    split
+    · omega
+    · split
+      · exact match'.1
+      · exact Nat.mul_pos match'.1 match'.1
+  | Rail =>
+    simp only [ParamsMatch, kind] at match'
+    simp only [fabricOf, Fabric.candidateCount, one, two, and_self, ite_true]
+    split <;> omega
+
+/-- **What the validator checks of the fabric and of each sprayed flow**: the link tables join
+    the switches in this shape, and both hosts of the flow are in the table of hosts. -/
+structure Charted (plan : spray.SprayImage) : Prop where
+  wired : ∃ ep, FabricWired plan.fabric ep
+  slots : ∀ f ∈ plan.flows.val, f.routed = true →
+    f.src_slot.val < plan.fabric.host_switch.val.length ∧ f.dst_slot.val < plan.fabric.host_switch.val.length
+
+/-- The two hosts of a sprayed flow have a path. -/
+theorem Charted.some_way {plan : spray.SprayImage} (drawn : Charted plan) {f : spray.SprayFlowState} (mem : f ∈ plan.flows.val)
+    (routed : f.routed = true) {m : U32} (count : ways plan f = ok m) : 1 ≤ m.val := by
+  obtain ⟨ep, wired⟩ := drawn.wired
+  obtain ⟨srcIn, dstIn⟩ := drawn.slots f mem routed
+  have srcVal : (UScalar.cast .Usize f.src_slot).val = f.src_slot.val := u32_to_usize_val _
+  have dstVal : (UScalar.cast .Usize f.dst_slot).val = f.dst_slot.val := u32_to_usize_val _
+  have srcIn' : (UScalar.cast .Usize f.src_slot).val < plan.fabric.host_switch.val.length := srcVal ▸ srcIn
+  have dstIn' : (UScalar.cast .Usize f.dst_slot).val < plan.fabric.host_switch.val.length := dstVal ▸ dstIn
+  obtain ⟨m', counted, value⟩ := candidate_count_refines plan.fabric.kind plan.fabric.param_a plan.fabric.param_b
+    (plan.fabric.host_switch.val[(UScalar.cast .Usize f.src_slot).val]) (plan.fabric.host_switch.val[(UScalar.cast .Usize f.dst_slot).val])
+    wired.params_match
+  unfold ways at count
+  rw [StoreProof.vindex _ _ srcIn', StoreProof.vindex _ _ dstIn', bind_ok, bind_ok, counted] at count
+  rw [← same count, value]
+  exact wired_ways wired.params_match (wired.host_leaves _ srcIn') (wired.host_leaves _ dstIn')
+
+/-- The choice `value` of a packet of the flow `f` names a path, and the engine decodes it. -/
+def Decodable (plan : spray.SprayImage) (seed : U64) (f : spray.SprayFlowState) (value : U32) : Prop :=
+  ∃ src dst rank path,
+    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice U32) plan.fabric.host_switch (UScalar.cast .Usize f.src_slot) = ok src ∧
+    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice U32) plan.fabric.host_switch (UScalar.cast .Usize f.dst_slot) = ok dst ∧
+    spray.choice_to_rank plan.fabric.kind plan.fabric.param_a plan.fabric.param_b plan.config.mode seed f.flow_key src dst value =
+      ok (some rank) ∧
+    spray.decode_path_links plan.fabric (UScalar.cast .Usize f.src_slot) (UScalar.cast .Usize f.dst_slot) rank = ok (some path)
+
+theorem Charted.leads {plan : spray.SprayImage} (drawn : Charted plan) {f : spray.SprayFlowState} (mem : f ∈ plan.flows.val)
+    (routed : f.routed = true) (seed : U64) {value m : U32} (count : ways plan f = ok m)
+    (low : plan.config.mode = .Random ∨ plan.config.mode = .Permute → value.val < m.val) : Decodable plan seed f value := by
+  obtain ⟨ep, wired⟩ := drawn.wired
+  obtain ⟨srcIn, dstIn⟩ := drawn.slots f mem routed
+  have some' := drawn.some_way mem routed count
+  have srcVal : (UScalar.cast .Usize f.src_slot).val = f.src_slot.val := u32_to_usize_val _
+  have dstVal : (UScalar.cast .Usize f.dst_slot).val = f.dst_slot.val := u32_to_usize_val _
+  have srcIn' : (UScalar.cast .Usize f.src_slot).val < plan.fabric.host_switch.val.length := srcVal ▸ srcIn
+  have dstIn' : (UScalar.cast .Usize f.dst_slot).val < plan.fabric.host_switch.val.length := dstVal ▸ dstIn
+  have one := StoreProof.vindex plan.fabric.host_switch _ srcIn'
+  have two := StoreProof.vindex plan.fabric.host_switch _ dstIn'
+  obtain ⟨m', counted, value'⟩ := candidate_count_refines plan.fabric.kind plan.fabric.param_a plan.fabric.param_b
+    (plan.fabric.host_switch.val[(UScalar.cast .Usize f.src_slot).val]) (plan.fabric.host_switch.val[(UScalar.cast .Usize f.dst_slot).val])
+    wired.params_match
+  have : m' = m := by
+    unfold ways at count
+    rw [one, two, bind_ok, bind_ok, counted] at count
+    exact same count
+  subst this
+  obtain ⟨r, ranked, spec⟩ := choice_to_rank_refines plan.fabric.kind plan.fabric.param_a plan.fabric.param_b plan.config.mode seed
+    f.flow_key (plan.fabric.host_switch.val[(UScalar.cast .Usize f.src_slot).val])
+    (plan.fabric.host_switch.val[(UScalar.cast .Usize f.dst_slot).val]) value wired.params_match
+  have named : ∃ k, (fabricOf plan.fabric.kind plan.fabric.param_a.val plan.fabric.param_b.val).choiceToRank
+      (modeToSpec plan.config.mode) seed.val f.flow_key.val (plan.fabric.host_switch.val[(UScalar.cast .Usize f.src_slot).val]).val
+      (plan.fabric.host_switch.val[(UScalar.cast .Usize f.dst_slot).val]).val value.val = some k := by
+    cases mode : plan.config.mode with
+    | Random => exact ⟨_, if_pos (value' ▸ low (.inl mode))⟩
+    | Permute => exact ⟨_, if_pos (value' ▸ low (.inr mode))⟩
+    | Ecmp => exact ecmpRank_some (value' ▸ some') _ _ _
+    | Feedback => exact ecmpRank_some (value' ▸ some') _ _ _
+  obtain ⟨k, named⟩ := named
+  rw [named] at spec
+  obtain ⟨rank, rfl, eq⟩ := Option.map_eq_some_iff.mp spec
+  have less := choiceToRank_lt_candidateCount named
+  obtain ⟨res, decoded, links⟩ := decode_path_links_refines plan.fabric ep wired (UScalar.cast .Usize f.src_slot)
+    (UScalar.cast .Usize f.dst_slot) rank srcIn' dstIn'
+  obtain ⟨p, path⟩ := switchPath_some (eq ▸ less)
+  rw [Fabric.routeLinks, path] at links
+  obtain ⟨dp, rfl, _⟩ := Option.map_eq_some_iff.mp links
+  exact ⟨_, _, rank, dp, one, two, ranked, decoded⟩
+
+/-! ## The injection -/
+
+/-- The choice that a state holds for a packet, if the run sprays. -/
+def drawnFor (x : scalar.TransitionState) (p : U64) : Option U32 := x.spray.bind (choiceAt · p)
+
+/-- A flow of the sprayer's table is a flow of the image. -/
+theorem aimed {plan : spray.SprayImage} {l : List spray.SprayFlowState} (same : l.map aim = plan.flows.val.map aim) (i : Nat) :
+    (l[i]? = none → plan.flows.val[i]? = none) ∧
+    ∀ f, l[i]? = some f → ∃ g, plan.flows.val[i]? = some g ∧ aim g = aim f := by
+  have here := congrArg (·[i]?) same
+  simp only [List.getElem?_map] at here
+  constructor
+  · intro none'
+    rw [none'] at here
+    exact Option.map_eq_none_iff.mp here.symm
+  · intro f is
+    rw [is] at here
+    exact Option.map_eq_some_iff.mp here.symm
+
+/-- **The engine decodes the path of a packet whose choice names one.** -/
+theorem decoded_path {x : scalar.TransitionState} (choosing : Choosing x) {plan : spray.SprayImage} {runtime : scalar.SprayRuntime}
+    (is : x.image.spray = some plan) (has : x.spray = some runtime) {d : image.PacketDescriptor} {g : spray.SprayFlowState}
+    (data : forward d.kind = true) (at' : plan.flows.val[(UScalar.cast .Usize d.flow).val]? = some g) (routed : g.routed = true)
+    {value : U32} (chosen : choiceAt runtime d.id = some value) (leads : Decodable plan x.image.seed g value) :
+    ∃ path, scalar.TransitionState.spray_decoded_data_path x d = ok (some path) := by
+  obtain ⟨src, dst, rank, path, one, two, ranked, links⟩ := leads
+  refine ⟨path, ?_⟩
+  have data' : image.PacketKind.is_data d.kind = ok true := by
+    rw [← data]; cases d.kind <;> rfl
+  have inside := (List.getElem?_eq_some_iff.mp at').1
+  have less : ¬UScalar.cast .Usize d.flow >= alloc.vec.Vec.len plan.flows := by
+    simpa [UScalar.le_equiv] using inside
+  have read : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice spray.SprayFlowState) plan.flows (UScalar.cast .Usize d.flow) = ok g := by
+    rw [StoreProof.vindex _ _ inside, (List.getElem?_eq_some_iff.mp at').2]
+  unfold scalar.TransitionState.spray_decoded_data_path
+  simp only [data', bind_ok, ite_true, is, has, lift, less, ite_false, read, routed,
+    StoreProof.store_get choiceInst choiceCopy choiceOf choice_reads _ (choosing runtime has)]
+  unfold choiceAt at chosen
+  cases entry : StoreProof.storeMap choiceOf runtime.packets d.id.val with
+  | some e =>
+    rw [entry] at chosen
+    cases chosen
+    simp only [one, two, ranked, links, bind_ok]
+  | none =>
+    rw [entry] at chosen
+    have past : scalar.departed_choice (alloc.vec.Vec.deref runtime.departed) d.id = ok (some value) := by
+      rw [departed_read]; simpa [alloc.vec.Vec.deref] using chosen
+    simp only [past, one, two, ranked, links, bind_ok]
+
+/-- What the injection of `payload` leaves. -/
+structure Injected (x y : scalar.TransitionState) (flow : event.FlowId) (payload : event.PayloadId) : Prop where
+  rest : ∃ choices, y = { x with spray := choices }
+  still : y.spray.isSome = x.spray.isSome
+  choosing : Choosing y
+  steered : Steered y
+  /-- No other packet's choice changes. -/
+  others : ∀ p, p ≠ payload → drawnFor y p = drawnFor x p
+  /-- **The packet has a path**, if its flow is sprayed. -/
+  path : x.spray.isSome = true → ∀ d : image.PacketDescriptor, d.id = payload → d.flow = flow → sprays x.image d = true →
+    ∃ path, scalar.TransitionState.spray_decoded_data_path y d = ok (some path)
+
+/-- **The shipped injection**, for a packet that has no choice yet. -/
+theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload : event.PayloadId} {now : U64}
+    (choosing : Choosing x) (steered : Steered x) (drawn : ∀ plan, x.image.spray = some plan → Charted plan)
+    (fresh : drawnFor x payload = none)
+    (run : scalar.TransitionState.spray_commit_injection x flow payload now = ok (.Ok (), y)) : Injected x y flow payload := by
+  have idle : (x.spray.isSome = true → ∀ d : image.PacketDescriptor, d.flow = flow → sprays x.image d = false) → y = x →
+      Injected x y flow payload := by
+    rintro off rfl
+    exact ⟨⟨_, rfl⟩, rfl, choosing, steered, fun _ _ => rfl, fun on d _ same is => by rw [off on d same] at is; cases is⟩
+  unfold scalar.TransitionState.spray_commit_injection at run
+  cases is : x.image.spray with
+  | none =>
+    simp only [is] at run
+    exact idle (fun _ d _ => by simp [sprays, is]) (by cases same run; rfl)
+  | some plan =>
+  cases has : x.spray with
+  | none =>
+    simp only [is, has] at run
+    exact idle (fun on => by rw [has] at on; cases on) (by cases same run; rfl)
+  | some runtime =>
+  have none' : choiceAt runtime payload = none := by simpa [drawnFor, has] using fresh
+  have empty : StoreProof.storeMap choiceOf runtime.packets payload.val = none := by
+    unfold choiceAt at none'
+    cases entry : StoreProof.storeMap choiceOf runtime.packets payload.val with
+    | none => rfl
+    | some _ => rw [entry] at none'; cases none'
+  simp only [is, has, StoreProof.store_get choiceInst choiceCopy choiceOf choice_reads _ (choosing runtime has), empty, bind_ok,
+    core.option.Option.is_some, Bool.false_eq_true, ite_false] at run
+  obtain ⟨⟨o, back⟩, lent, run⟩ := bound run
+  obtain ⟨flows, caches, dense, size, aims, cached⟩ := steered plan runtime is has
+  rw [dense] at lent
+  obtain ⟨rfl, missing, back'⟩ | ⟨f, c, rfl, atF, atC, put⟩ := flow_borrowed size lent
+  · -- The image has no such flow.
+    simp only [uncurry] at run
+    cases same run
+    refine ⟨⟨_, rfl⟩, by simp [has], fun _ eq => by cases eq; exact choosing runtime has,
+      Steered.kept (x := x) rfl (by change some (back none) = Option.map _ x.spray; rw [has, back', ← dense]; rfl) steered, fun p _ => by simp only [drawnFor, has, Option.bind_some]; rfl,
+      fun _ d _ onFlow sprayed => ?_⟩
+    subst onFlow
+    have gone := (aimed aims _).1 missing
+    simp only [sprays, is, Option.any_some, gone, Option.any_none, Bool.and_false, Bool.false_eq_true] at sprayed
+  obtain ⟨g, atG, aimG⟩ := (aimed aims _).2 f atF
+  obtain ⟨routed', key, src, dst⟩ : g.routed = f.routed ∧ g.flow_key = f.flow_key ∧ g.src_slot = f.src_slot ∧ g.dst_slot = f.dst_slot := by
+    simpa [aim] using aimG
+  -- The table of flows and choices after the call.
+  have finish : ∀ {f' : spray.SprayFlowState} {c' : spray.SprayEpochCache} {value m : U32} {o' ps},
+      f.routed = true → ways plan f = ok m → aim f' = aim f →
+      (plan.config.mode = .Permute → CacheValid x.image.seed.val f.flow_key.val m.val c') →
+      (plan.config.mode = .Random ∨ plan.config.mode = .Permute → value.val < m.val) →
+      packet_store.PacketStore.insert choiceInst choiceCopy runtime.packets ⟨payload, value⟩ = ok (o', ps) →
+      y = { x with spray := some { runtime with flows := back (some (f', c')), packets := ps } } → Injected x y flow payload := by
+    intro f' c' value m o' ps routed count aim' valid low insert eq
+    obtain ⟨t, step, inv, view, _⟩ := StoreProof.store_insert choiceInst choiceCopy choiceOf choice_reads runtime.packets
+      (choosing runtime has) ⟨payload, value⟩
+      (StoreProof.store_insert_room choiceInst choiceCopy choiceOf choice_reads runtime.packets (choosing runtime has)
+        ⟨payload, value⟩ insert)
+    obtain ⟨-, rfl⟩ := Prod.mk.inj (same (insert.symm.trans step))
+    subst eq
+    have after : Choosing { x with spray := some { runtime with flows := back (some (f', c')), packets := ps } } :=
+      fun _ eq => by cases eq; exact inv
+    refine ⟨⟨_, rfl⟩, by simp [has], after, ?_, fun p other => ?_, fun _ d id onFlow sprayed => ?_⟩
+    · exact steered.wrote is has dense rfl rfl (put f' c') atF atC aim'
+        (fun permute m1 count1 => by rw [← same (count.symm.trans count1)]; exact valid permute)
+    · simp only [drawnFor, has, Option.bind_some, choiceAt]
+      have ne : p.val ≠ payload.val := fun eq => other (UScalar.eq_of_val_eq eq)
+      rw [view]
+      simp [StoreSpec.Map.put, choiceOf, ne]
+    · have data : forward d.kind = true := by
+        simp only [sprays, Bool.and_eq_true] at sprayed; exact sprayed.1
+      have count' : ways plan g = ok m := by
+        have : ways plan g = ways plan f := by unfold ways; rw [src, dst]
+        rw [this, count]
+      refine decoded_path after (g := g) (value := value) is rfl data (onFlow ▸ atG) (routed'.trans routed) ?_
+        ((drawn plan is).leads (List.mem_of_getElem? atG) (routed'.trans routed) _ count' low)
+      unfold choiceAt
+      rw [view, id]
+      simp [StoreSpec.Map.put, choiceOf]
+  dsimp only [uncurry] at run
+  split at run
+  case isFalse off =>
+    -- This flow is not sprayed.
+    cases same run
+    refine ⟨⟨_, rfl⟩, by simp [has], fun _ eq => by cases eq; exact choosing runtime has,
+      steered.wrote is has dense rfl rfl (put f c) atF atC rfl (fun permute m count => cached permute _ f c m atF atC count),
+      fun p _ => by simp only [drawnFor, has, Option.bind_some]; rfl, fun _ d _ onFlow sprayed => ?_⟩
+    subst onFlow
+    simp only [sprays, is, Option.any_some, atG, routed', off, Bool.and_false, Bool.false_eq_true] at sprayed
+  rename_i routed
+  simp only [lift, bind_ok] at run
+  obtain ⟨sw1, one, run⟩ := bound run
+  obtain ⟨sw2, two, run⟩ := bound run
+  obtain ⟨m, counted, run⟩ := bound run
+  have count : ways plan f = ok m := by unfold ways; rw [one, two, bind_ok, bind_ok, counted]
+  have some' : 1 ≤ m.val :=
+    (drawn plan is).some_way (List.mem_of_getElem? atG) (routed'.trans routed)
+      (by have : ways plan g = ways plan f := by unfold ways; rw [src, dst]
+          rw [this, count])
+  cases mode : plan.config.mode with
+  | Random =>
+    simp only [mode] at run
+    obtain ⟨o2, drew, run⟩ := bound run
+    obtain ⟨r, picked, spec⟩ := select_random_refines x.image.seed f.flow_key m f.send_ordinal
+    obtain rfl := same (picked.symm.trans drew)
+    cases r with
+    | none => simp [core.option.Option.ok_or] at run
+    | some p =>
+    obtain ⟨value, next'⟩ := p
+    dsimp only [uncurry, core.option.Option.ok_or] at run
+    simp only [bind_ok, core.result.Result.Insts.CoreOpsTry.branch] at run
+    obtain ⟨⟨o', ps⟩, insert, run⟩ := bound run
+    refine finish (f' := { f with send_ordinal := next' }) (c' := c) routed count rfl (fun p => by rw [mode] at p; cases p)
+      (fun _ => ?_) insert (by cases same run; rfl)
+    unfold selectRandom at spec
+    split at spec
+    · cases spec
+    · obtain ⟨low, -⟩ := Prod.mk.inj (Option.some.inj spec)
+      dsimp only at low
+      rw [low]
+      split
+      · omega
+      · exact Nat.mod_lt _ (by omega)
+  | Permute =>
+    simp only [mode] at run
+    obtain ⟨⟨o2, c'⟩, drew, run⟩ := bound run
+    obtain ⟨r, c2, picked, spec, valid⟩ := select_permute_refines x.image.seed f.flow_key m f.send_ordinal c (cached mode _ f c m atF atC count)
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (same (picked.symm.trans drew))
+    cases r with
+    | none => simp [core.option.Option.ok_or] at run
+    | some p =>
+    obtain ⟨value, next'⟩ := p
+    dsimp only [uncurry, core.option.Option.ok_or] at run
+    simp only [bind_ok, core.result.Result.Insts.CoreOpsTry.branch] at run
+    obtain ⟨⟨o', ps⟩, insert, run⟩ := bound run
+    refine finish (f' := { f with send_ordinal := next' }) (c' := c2) routed count rfl (fun _ => valid) (fun _ => ?_) insert
+      (by cases same run; rfl)
+    unfold selectPermute at spec
+    split at spec
+    · cases spec
+    · obtain ⟨low, -⟩ := Prod.mk.inj (Option.some.inj spec)
+      dsimp only at low
+      rw [low]
+      exact permute_lt some'
+  | Ecmp =>
+    simp only [mode] at run
+    obtain ⟨⟨o2, c'⟩, drew, run⟩ := bound run
+    cases o2 with
+    | none => simp [core.option.Option.ok_or] at run
+    | some p =>
+    obtain ⟨value, next'⟩ := p
+    dsimp only [uncurry, core.option.Option.ok_or] at run
+    simp only [bind_ok, core.result.Result.Insts.CoreOpsTry.branch] at run
+    obtain ⟨⟨o', ps⟩, insert, run⟩ := bound run
+    exact finish (f' := { f with send_ordinal := next' }) (c' := c') routed count rfl (fun p => by rw [mode] at p; cases p)
+      (fun p => by rw [mode] at p; rcases p with p | p <;> cases p) insert (by cases same run; rfl)
+  | Feedback =>
+    simp only [mode] at run
+    cases fb : f.feedback with
+    | none => simp [fb] at run
+    | some state =>
+    simp only [fb] at run
+    obtain ⟨⟨o2, fb', c'⟩, drew, run⟩ := bound run
+    cases o2 with
+    | none => simp [core.option.Option.ok_or] at run
+    | some p =>
+    obtain ⟨value, next'⟩ := p
+    dsimp only [uncurry, core.option.Option.ok_or] at run
+    simp only [bind_ok, core.result.Result.Insts.CoreOpsTry.branch] at run
+    obtain ⟨⟨o', ps⟩, insert, run⟩ := bound run
+    exact finish (f' := { f with send_ordinal := next', feedback := some fb' }) (c' := c') routed count rfl
+      (fun p => by rw [mode] at p; cases p)
+      (fun p => by rw [mode] at p; rcases p with p | p <;> cases p) insert (by cases same run; rfl)
+
+end DispatchProof.Completion

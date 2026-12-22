@@ -1144,7 +1144,13 @@ nine handler bodies for a run without HPCC, spraying and Swift
 
    Two kinds of run are **not covered**. With per-packet spraying the
    handler also chooses a path for each new packet; the statement is
-   about the handler with `SPRAY = false`. A run with a Swift sender keeps its
+   about the handler with `SPRAY = false`. What the choice itself does is
+   proved, for all four modes (`injected` in [Injection.lean](Injection.lean)): the shipped
+   `spray_commit_injection` gives the packet a path that the engine
+   decodes, and changes the choice of no other packet. It asks that the
+   packet has no choice yet, that the sprayer's table is that of the image
+   (`Steered`), and, about the image, that its link tables join the
+   switches and hold both hosts of each sprayed flow (`Charted`). A run with a Swift sender keeps its
    hosts in another store, which `tabled` excludes. The premises that all arms
    take are `Routes`, `InRun` and `Listed`. The others are:
 
