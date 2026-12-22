@@ -404,7 +404,8 @@ nine handler bodies for a run without HPCC, spraying and Swift
    - `named`: each event other than a retransmission timeout names a packet of
      the image (`validate_events`).
    - `lanes`: a `PacketArrival` is data at the source of its flow, a stage
-     notice arrives at the target of its flow, a PFC or credit frame arrives at
+     notice arrives at the target of its flow, which `validate.channel.off_fabric`
+     accepted, a PFC or credit frame arrives at
      the LP that sends on the controlled link, and no token arrives
      (`validate_events`; [Lanes.lean](Lanes.lean)).
    - `claims`: a pending pacing timer carries a token, or an unmarked packet
