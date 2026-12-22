@@ -69,7 +69,8 @@ def ValidTrafficBits (t : TrafficInputs) : Prop :=
   | .dcqcn d => ValidDcqcnBits d
   | .roceDcqcn d _ _ _ dupAck _ winBytes varWin _ =>
     ValidDcqcnBits d ∧ (dupAck = 0 ∨ dupAck = 1) ∧ (winBytes ≠ 0 → varWin = 0 ∨ varWin = 1)
-  | .roceLineRate _ _ _ _ dupAck _ winBytes varWin _ =>
+  | .roceLineRate _ _ _ _ dupAck _ winBytes varWin _
+  | .roceHpcc _ _ _ _ dupAck _ winBytes varWin _ =>
     (dupAck = 0 ∨ dupAck = 1) ∧ (winBytes ≠ 0 → varWin = 0 ∨ varWin = 1)
   | _ => True
 
@@ -88,6 +89,16 @@ def specDcqcnOf (d : DcqcnInputs) : FatTreeSpec.Dcqcn :=
     cnpInterval := d.cnpIntervalNs
     pacingInterval := d.pacingIntervalNs
     cnpPriority := d.cnpPriority }
+
+def specHpccOf (h : HpccInputs) : FatTreeSpec.Hpcc :=
+  { baseRttNs := h.baseRttNs
+    targetPpm := h.targetPpm
+    aiBytes := h.aiBytes
+    maxStage := h.maxStage
+    minRateBps := h.minRateBps
+    maxRateBps := h.maxRateBps
+    intBytesPerHop := h.intBytesPerHop
+    feedbackPriority := h.feedbackPriority }
 
 def specRecoveryOf : RoceRecoveryInputs → FatTreeSpec.Recovery
   | .goBackN => .goBackN
@@ -112,6 +123,10 @@ def specTrafficOf (t : TrafficInputs) : FatTreeSpec.Traffic :=
                 variableWindow := varWin != 0, recovery := specRecoveryOf rec }
       | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
         .roce { control := .lineRate fbPrio, retransmitTimeout := rto, ackEvery,
+                nackInterval := nackInt, duplicateAck := dupAck != 0, ackSize, window := winBytes,
+                variableWindow := varWin != 0, recovery := specRecoveryOf rec }
+      | .roceHpcc h rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
+        .roce { control := .hpcc (specHpccOf h), retransmitTimeout := rto, ackEvery,
                 nackInterval := nackInt, duplicateAck := dupAck != 0, ackSize, window := winBytes,
                 variableWindow := varWin != 0, recovery := specRecoveryOf rec } }
 
@@ -165,13 +180,18 @@ private def kindWords (k : TrafficKindInputs) : List Nat :=
     ({ control := .lineRate fbPrio, retransmitTimeout := rto, ackEvery,
        nackInterval := nackInt, duplicateAck := dupAck != 0, ackSize, window := winBytes,
        variableWindow := varWin != 0, recovery := specRecoveryOf rec } : FatTreeSpec.Roce).words
+  | .roceHpcc h rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
+    ({ control := .hpcc (specHpccOf h), retransmitTimeout := rto, ackEvery,
+       nackInterval := nackInt, duplicateAck := dupAck != 0, ackSize, window := winBytes,
+       variableWindow := varWin != 0, recovery := specRecoveryOf rec } : FatTreeSpec.Roce).words
 
 private theorem mixTrafficKind_eq (s1 : Nat) (k : TrafficKindInputs)
     (hBits : match k with
       | .dcqcn d => ValidDcqcnBits d
       | .roceDcqcn d _ _ _ dup _ win varWin _ =>
         ValidDcqcnBits d ∧ (dup = 0 ∨ dup = 1) ∧ (win ≠ 0 → varWin = 0 ∨ varWin = 1)
-      | .roceLineRate _ _ _ _ dup _ win varWin _ =>
+      | .roceLineRate _ _ _ _ dup _ win varWin _
+      | .roceHpcc _ _ _ _ dup _ win varWin _ =>
         (dup = 0 ∨ dup = 1) ∧ (win ≠ 0 → varWin = 0 ∨ varWin = 1)
       | _ => True) :
     (match (generalizing := false) k with
@@ -195,6 +215,15 @@ private theorem mixTrafficKind_eq (s1 : Nat) (k : TrafficKindInputs)
         match (generalizing := false) recovery with
         | .goBackN => s
         | .selective reorderPackets retryLimit =>
+          foldWords s [0x53454c4543544956, reorderPackets, retryLimit]
+      | .roceHpcc hpcc rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
+        let s := foldWords (mixWord (mixWord s1 0x524f43455f515000) 0x48504343494e5400)
+          hpcc.seedWords
+        let s := foldWords s [rto, ackEvery, nackInt, dupAck, ackSize]
+        let s := if winBytes != 0 then foldWords s [winBytes, varWin] else s
+        match (generalizing := false) recovery with
+        | .goBackN => s
+        | .selective reorderPackets retryLimit =>
           foldWords s [0x53454c4543544956, reorderPackets, retryLimit]) =
     FatTreeSpec.absorb s1 (kindWords k) := by
   have hReno : FatTreeSpec.tag "TPC_RENO" = 0x5450435f52454e4f := by decide
@@ -203,6 +232,7 @@ private theorem mixTrafficKind_eq (s1 : Nat) (k : TrafficKindInputs)
   have hDcqcn : FatTreeSpec.tag "DCQCN" = 0x444351434e000000 := by decide
   have hRoce : FatTreeSpec.tag "ROCE_QP" = 0x524f43455f515000 := by decide
   have hNoCC : FatTreeSpec.tag "NOCCLINE" = 0x4e4f43434c494e45 := by decide
+  have hInt : FatTreeSpec.tag "HPCCINT" = 0x48504343494e5400 := by decide
   have hSel : FatTreeSpec.tag "SELECTIV" = 0x53454c4543544956 := by decide
   cases k with
   | constant => rfl
@@ -245,6 +275,23 @@ private theorem mixTrafficKind_eq (s1 : Nat) (k : TrafficKindInputs)
         simp only [foldWords_eq, mixWord_eq_absorb, ← absorb_append, hW, ↓reduceIte] <;>
         refine congrArg (FatTreeSpec.absorb s1) ?_ <;>
         simp [kindWords, FatTreeSpec.Roce.words, specRecoveryOf, hB, hRoce, hNoCC, hSel, hWin, hV]
+  | roceHpcc h rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
+    obtain ⟨hDup, hVar⟩ := hBits
+    have hS : h.seedWords = (specHpccOf h).words := rfl
+    have hB := bit_bne_zero dupAck hDup
+    by_cases hWin : winBytes = 0
+    · subst hWin
+      cases rec <;>
+        simp only [foldWords_eq, mixWord_eq_absorb, ← absorb_append, bne_self_eq_false,
+          Bool.false_eq_true, ↓reduceIte] <;>
+        refine congrArg (FatTreeSpec.absorb s1) ?_ <;>
+        simp [kindWords, FatTreeSpec.Roce.words, specRecoveryOf, hB, hS, hRoce, hInt, hSel]
+    · have hW : (winBytes != 0) = true := by simp [hWin]
+      have hV := bit_bne_zero varWin (hVar hWin)
+      cases rec <;>
+        simp only [foldWords_eq, mixWord_eq_absorb, ← absorb_append, hW, ↓reduceIte] <;>
+        refine congrArg (FatTreeSpec.absorb s1) ?_ <;>
+        simp [kindWords, FatTreeSpec.Roce.words, specRecoveryOf, hB, hS, hRoce, hInt, hSel, hWin, hV]
 
 private def termWords : TerminationInputs → List Nat
   | .bytes b => [FatTreeSpec.tag "BYTES", b]
