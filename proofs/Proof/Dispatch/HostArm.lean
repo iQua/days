@@ -33,16 +33,13 @@ def pathsOf (chosen : Nat → Option (Option spray.DecodedPath)) : Paths := fun 
 /-- **The packet tables of the image hold what the run fixed for each packet.**
     The model image of a run takes these tables from the run's log. -/
 structure Listed (image : SimulationImage (family (Role Kept))) (identity : Nat → Option Facts) : Prop where
-  size : ∀ {p t}, identity p = some t → image.payloadBytes p = t.size.val
-  flow : ∀ {p t}, identity p = some t → (image.packetIdentity p).flow = t.flow.val
-  data : ∀ {p t}, identity p = some t → ((image.packetIdentity p).kind = .data ↔ t.data = true)
-  lane : ∀ {p t}, identity p = some t → t.travels = true →
-    (image.packetIdentity p).kind.deliveryLane = some .service
+  bytes : ∀ {p t}, identity p = some t → image.payloadBytes p = t.size.val
+  packet : ∀ {p t}, identity p = some t → image.packetIdentity p = ⟨p, t.flow.val, t.size.val, t.kind⟩
 
 /-- The image's tables describe a stored packet. -/
 theorem Listed.agrees {identity : Nat → Option Facts} (listed : Listed image identity)
     {d : RustTime.image.PacketDescriptor} (known : identity d.id.val = some (factsOf d)) : Agrees image d :=
-  ⟨listed.size known, listed.flow known, listed.data known⟩
+  ⟨listed.bytes known, by rw [listed.packet known]; rfl, by rw [listed.packet known, forward_kind]; simp [factsOf]⟩
 
 /-- Two LPs of the image do not share a place in the state tables. -/
 theorem sole {m n : NodeDescriptor} (owned : ExactStateOwnership image) (left : m ∈ image.nodes)
@@ -313,7 +310,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
     obtain ⟨w, now, fixed⟩ := path (by
       change (packets x payload.val).map _ ≠ none
       rw [stored]; simp)
-    refine ⟨listed.agrees (by rw [named]; exact identity), listed.lane identity travels, fun decoded => ?_⟩
+    refine ⟨listed.agrees (by rw [named]; exact identity), by rw [listed.packet identity]; exact travels, fun decoded => ?_⟩
     rw [chosen_decodes stored now decoded, named]
     simp only [via, pathsOf, fixed, Option.join_some]
   have single : ∀ R, (hosts fix.sent x)[n.state_slot.val]? = some R → R.queue.Nodup := by
@@ -424,9 +421,13 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
       have issued' := issued.step (e := project fix.marks a) wf.1 ids mem (body.issues issued mem grows)
       have keeps := body.keeps on distinct mem owner travels
       have moves : Moves image (counters payloads) course before mid (project fix.marks a) r := by
-        refine ⟨travels, fun p used unused => ?_, keeps.starts, grows, keeps.copies, on, on', issued'⟩
-        exact absurd (List.mem_append_left _ (body.old p (used.imp (List.mem_append_left _) fun sent => sent)))
-          (unused.1 mid mem)
+        have old : ∀ p, (p ∈ r.nextState.serviceQueue ∨ ∃ c ∈ r.children, Arrives c ∧ c.payload = p) →
+            ¬Unused image before p := fun p used unused =>
+          unused.1 mid mem (List.mem_append_left _ (body.old p (used.imp (List.mem_append_left _) fun sent => sent)))
+        exact ⟨travels, fun p waits unused => absurd unused (old p (.inl waits)),
+          fun c inside came unused => absurd unused (old _ (.inr ⟨c, inside, came, rfl⟩)),
+          fun c inside timer => absurd timer.1 (body.untimed c inside), keeps.starts, grows, keeps.copies, on, issued,
+          on', issued'⟩
       rw [rest']
       refine ⟨stateN.range range, real', ?_, ?_, on', ?_, issued', lining.step trivial,
         next body (started.trans (congrFun sync.cursor id)) batch marked

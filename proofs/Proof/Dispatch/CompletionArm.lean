@@ -397,12 +397,12 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
         · have idle := (body.shape.2.2.2.2.2 c inside).1
           rcases came with came | came <;> rw [idle] at came <;> cases came
     have moves : Moves image (counters payloads) course before mid (project marks a) result := by
-      refine ⟨body.travels course, ?_, ?_, by rw [read, ← written]; exact counts, body.keeps.copies, on, on',
-        issued'⟩
-      · rintro p (waits | ⟨c, inside, came, _⟩) unused
-        · exact absurd (List.mem_append_left _ (body.shape.2.1 ▸ waits)) (unused.1 _ mem)
-        · have idle := (body.shape.2.2.2.2.2 c inside).1
-          rcases came with came | came <;> rw [idle] at came <;> cases came
+      refine ⟨body.travels course, fun p waits unused => ?_, fun c inside came => ?_, fun c inside timer => ?_, ?_,
+        by rw [read, ← written]; exact counts, body.keeps.copies, on, issued, on', issued'⟩
+      · exact absurd (List.mem_append_left _ (body.shape.2.1 ▸ waits)) (unused.1 _ mem)
+      · have idle := (body.shape.2.2.2.2.2 c inside).1
+        rcases came with came | came <;> rw [idle] at came <;> cases came
+      · have := timer.1; rw [(body.shape.2.2.2.2.2 c inside).1] at this; cases this
       · intro c inside kind'
         rw [(body.shape.2.2.2.2.2 c inside).1] at kind'; cases kind'
     rw [rest']
