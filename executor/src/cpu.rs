@@ -2604,7 +2604,8 @@ struct OwnedRoundDrain {
     physical_lp_probes: u64,
     minimum_ns: Option<u64>,
 }
-#[cfg_attr(feature = "viz", inline(always))]
+// The static and the sprayed worker loop both call this once per round.
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn receive_owned_command_and_merge(
     shard: &mut WorkerShard<'_>,
