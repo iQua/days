@@ -1,0 +1,391 @@
+import Proof.Dispatch.ArmSpec
+import Proof.Dispatch.Fresh
+import Proof.Dispatch.PfcChoice
+
+/-! # The invariant of all arms, and what the two completion arms share
+
+`host_tx_complete` and `switch_tx_complete` take the parent's packet off the
+wire of one LP, count it, and wake the port if a packet may follow. `Released`
+states that in rows, for either role. `Released.shown` is the rest of the
+argument at D1g's interface, once for both arms. -/
+
+namespace DispatchProof.SwitchArm
+
+open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
+open Model Completion
+
+variable {H : Type} {hosts : Rust → List (Row H)} {x y : Rust}
+
+/-- `dispatch_into` clears its buffer and calls the arm. `dispatch_selected`
+    extracts only when all nine arms do, so until then this is a premise,
+    the same for each arm. -/
+def Routes {A Y : Type} (d : Driver A Rust Y) (arm : model.TransitionHandler)
+    (step : Rust → image.NodeDescriptor → event.Event → alloc.vec.Vec event.Event →
+      Result (core.result.Result Unit scalar.ExecutionError × Rust × alloc.vec.Vec event.Event)) : Prop :=
+  ∀ {x n a old y out}, d.ops.dispatch_into x n arm a old = ok (.Ok (), y, out) →
+    ∃ blank, blank.val = [] ∧ step x n a blank = ok (.Ok (), y, out)
+
+variable {image : SimulationImage (family (Role H))}
+
+section Completion
+
+variable {R : NodeKind → Type} {image : SimulationImage (family R)} {disc : Model.Discipline R}
+  {h : model.TransitionHandler} {n : NodeDescriptor} {a : Raw} {mark : Bool} {seq : U64}
+  {rows : List Recorded} {req : Option scalar.SupersededTimer} {s : MachineState (family R)}
+  {r : TransitionResult (family R) n.kind}
+
+/-- A completion keeps the queue, frees the wire of its own packet, and emits
+    at most one wake. -/
+theorem _root_.DispatchProof.Model.Completes.shape
+    (call : Completes image disc h n a mark (s.localState n) seq rows req r) :
+    a.kind = .TxComplete ∧ r.nextState.serviceQueue = (s.localState n).serviceQueue ∧
+      (s.localState n).serviceQueue.Nodup ∧ r.nextState.committedService = [] ∧
+      (s.localState n).committedService = [a.payload.val] ∧
+      ∀ c ∈ r.children, c.kind = .txReady ∧ c.key.phase = 2 ∧ c.key.timeNs = a.key.time_ns.val := by
+  obtain ⟨p, q, marks, next, reserve, _, _, done, _, _, _, shape, _, holds, _, _, _, _, rfl⟩ := call
+  refine ⟨done, by rw [shape]; rfl, holds.unique, rfl, by rw [shape], ?_⟩
+  intro c mem
+  simp only [Egress.finishFrame] at mem
+  split at mem
+  · obtain rfl := List.mem_singleton.mp mem; exact ⟨rfl, rfl, rfl⟩
+  · contradiction
+
+/-- **A completion keeps `Sound`.** It sends nothing, starts no service and
+    releases only its own packet. -/
+theorem _root_.DispatchProof.Model.Completes.keeps
+    (call : Completes image disc h n a mark (s.localState n) seq rows req r) :
+    Keeps image s n (wire a mark) r := by
+  obtain ⟨done, queue, unique, free, held, child⟩ := call.shape
+  have copies : r.nextState.wireCopies = (s.localState n).serviceQueue := by
+    rw [RoleState.wireCopies, queue, free, List.append_nil]
+  refine ⟨copies ▸ unique, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro i mem other
+    rw [held, List.mem_singleton] at mem
+    exact absurd ⟨congrArg kind done, mem.symm⟩ other
+  · intro i mem
+    rw [copies] at mem
+    exact .inl (List.mem_append_left _ mem)
+  · intro c mem; rw [(child c mem).1, (child c mem).2.1]; rfl
+  · intro c mem kind; rw [(child c mem).1] at kind; cases kind
+  · intro c mem came
+    rcases came with kind | kind <;> rw [(child c mem).1] at kind <;> cases kind
+  · rintro c mem _ _ (⟨kind, _⟩ | ⟨kind | kind, _⟩) <;> rw [(child c mem).1] at kind <;> cases kind
+
+/-- **A completion keeps `OnCourse`.** -/
+theorem _root_.DispatchProof.Model.Completes.travels (course : Course)
+    (call : Completes image disc h n a mark (s.localState n) seq rows req r) :
+    Travels image course s n (wire a mark) r := by
+  obtain ⟨_, queue, _, free, _, child⟩ := call.shape
+  refine ⟨fun p mem => .inl (queue ▸ mem), fun p mem => ?_, fun c mem came => ?_, fun c mem _ _ came => ?_⟩
+  · rw [free] at mem; cases mem
+  all_goals rcases came with kind | kind <;> rw [(child c mem).1] at kind <;> cases kind
+
+end Completion
+
+/-- The counters of packet ids: `next_origin_seq` at a switch. `payloads` reads
+    a host's `next_payload_seq`. -/
+def counters (payloads : RoleState (family (Role H)) .host → Nat) : Counter (family (Role H))
+  | .host, st => payloads st
+  | .switch, st => st.privateState.cursor
+
+/-- The switch LPs satisfy the configuration premise of the queue rows. -/
+def Good (hosts : Rust → List (Row H)) (good : Kept → Prop) (x : Rust) : Prop :=
+  ∀ r ∈ (storage hosts).rows x .switch, good r.rest
+
+/-- A fact of one run. A state alone does not determine, for example, the CE
+    bit of an event that is still to come. -/
+abbrev Reached (H : Type) := Rust → MachineState (family (Role H)) → Prop
+
+/-- **The one invariant of all nine arms**: the Rust state, its configuration
+    and the machine, in a state that the run has reached. -/
+def Inv (image : SimulationImage (family (Role H))) (hosts : Rust → List (Row H))
+    (good : Kept → Prop) (course : Course) (payloads : RoleState (family (Role H)) .host → Nat)
+    (reached : Reached H) (x : Rust) (s : MachineState (family (Role H))) : Prop :=
+  Real (storage hosts) x ∧ Good hosts good x ∧ Sound image s ∧ OnCourse image course s ∧
+    Ticking image s ∧ Issued image (counters payloads) s ∧ Lining image s ∧ reached x s
+
+/-- **Each arm takes this as a premise**: its successful calls stay in the run. -/
+def Continues {A Y : Type} (d : Driver A Rust Y) (image : SimulationImage (family (Role H)))
+    (marks : Mark) (arm : model.TransitionHandler) (body : Body (family (Role H)))
+    (reached : Reached H) : Prop :=
+  ∀ {x y : Rust} {s : MachineState (family (Role H))} {n a old out seq rows req r}, reached x s →
+    IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) s.pending →
+    d.ops.dispatch_into x n arm a old = ok (.Ok (), y, out) →
+    body arm (descriptor n) a (marks a) (s.localState (descriptor n)) seq rows req r →
+    out.val = rows.map Recorded.event →
+    reached y (materializeScalarResult image (descriptor n) (project marks a) r s)
+
+/-! ## One completion, in rows -/
+
+/-- Whether this completion reserves a wake. -/
+abbrev reserved {T : Type} (R : Row T) (next : Option U64) : Bool := !R.wake && next.isSome
+
+/-- **What a completion arm does to the run.** The LP at `slot` had the
+    parent's packet in service: row `R` before, row `N` after. -/
+structure Released {k : NodeKind} (S : Storage Rust (Role H)) (x y : Rust) (slot : Nat) (a : Raw)
+    (R N : Row (Role H k)) (next : Option U64) (e : StoreSpec.Entry RustTime.image.PacketDescriptor)
+    (seq : U64) (out : Children) : Prop where
+  old : (S.rows x k)[slot]? = some R
+  own : S.rows y k = (S.rows x k).set slot N
+  kinds : ∀ j, j ≠ k → S.rows y j = S.rows x j
+  busy : R.busy = some a.payload.val
+  free : N.busy = none
+  queue : N.queue = R.queue
+  wake : N.wake = (R.wake || next.isSome)
+  departed : N.departed = R.departed + 1
+  before : R.cursor = seq.val
+  after : N.cursor = seq.val + if reserved R next then 1 else 0
+  room : reserved R next = true → seq.val < U64.max
+  sent : out.val = if reserved R next then
+    [(Host.wake { a with payload := next.getD a.payload } seq).event] else []
+  stored : packets x a.payload.val = some e
+  table : packets y = fun p => if p = a.payload.val then
+    (if e.resident.transmitters = 1 ∧ e.resident.terminal = true then none
+      else some { e with resident := { e.resident with
+        transmitters := e.resident.transmitters - 1 } }) else packets x p
+  store : StoreProof.StoreInv StoreProof.payloadOf y.packets
+  whole : y.local_node = x.local_node
+  single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
+  timers : S.timers y = S.timers x
+
+section Rows
+
+variable {k : NodeKind} {slot : Nat} {a : Raw} {R N : Row (Role H k)}
+  {next : Option U64} {e : StoreSpec.Entry RustTime.image.PacketDescriptor} {seq : U64} {out : Children}
+  (E : Released (storage hosts) x y slot a R N next e seq out)
+include E
+
+/-- **The shared packet table.** No other LP decodes a packet this one drops. -/
+theorem Released.others (real : Real (storage hosts) x) (j : NodeKind) (i : Nat)
+    (r : Row (Role H j)) (at' : ((storage hosts).rows x j)[i]? = some r)
+    (other : ¬(j = k ∧ i = slot)) (p : Nat) (mem : p ∈ r.wire) :
+    (storage hosts).table y p = (storage hosts).table x p := by
+  change (packets y p).map resident = (packets x p).map resident
+  rw [E.table]
+  by_cases here : p = a.payload.val
+  · subst here
+    simp only [ite_true, E.stored]
+    split
+    · rename_i gone
+      exfalso
+      rcases List.mem_append.mp mem with waits | sends
+      · exact real.idle _ e E.stored gone.2 j r (List.mem_of_getElem? at') waits
+      · have sends : r.busy = some a.payload.val := by simpa using sends
+        have most := real.counted _ e E.stored
+        have one := countP_one (P := fun r => decide (r.busy = some a.payload.val)) at'
+          (by simpa using sends)
+        have mine := countP_one (P := fun r => decide (r.busy = some a.payload.val)) E.old
+          (by simpa using E.busy)
+        simp only [serving, gone.1] at most
+        by_cases kinds : j = k
+        · subst kinds
+          have two := countP_two (P := fun r => decide (r.busy = some a.payload.val)) at' E.old
+            (fun eq => other ⟨rfl, eq⟩) (by simpa using sends) (by simpa using E.busy)
+          cases j <;> omega
+        · cases j <;> cases k <;> first | exact kinds rfl | omega
+    · rfl
+  · simp [here]
+
+/-- **`Real` survives a completion.** -/
+theorem Released.real (real : Real (storage hosts) x) : Real (storage hosts) y := by
+  refine ⟨E.whole.trans real.whole, E.single, E.store, ?_, ?_⟩
+  · intro p e' stored
+    have count := countP_replaced (P := fun r : Row (Role H k) => decide (r.busy = some p))
+      (b := N) E.old
+    simp only [E.busy, E.free, Option.some.injEq, decide_eq_true_eq, reduceCtorEq, decide_false,
+      Bool.false_eq_true, ite_false, Nat.add_zero] at count
+    have total : serving (storage hosts) y p + (if a.payload.val = p then 1 else 0) =
+        serving (storage hosts) x p := by
+      cases k
+      · simp only [serving, E.own, E.kinds .switch (by decide)]; omega
+      · simp only [serving, E.own, E.kinds .host (by decide)]; omega
+    rw [E.table] at stored
+    by_cases here : p = a.payload.val
+    · subst here
+      simp only [ite_true] at stored total
+      split at stored
+      · cases stored
+      · obtain rfl := Option.some.inj stored
+        have := real.counted _ e E.stored
+        simp only; omega
+    · simp only [here, ite_false] at stored
+      have := real.counted _ e' stored
+      omega
+  · intro p e' stored gone j r mem
+    rw [E.table] at stored
+    obtain ⟨e0, stored0, gone0⟩ : ∃ e0, packets x p = some e0 ∧ e0.resident.terminal = true := by
+      by_cases here : p = a.payload.val
+      · subst here
+        simp only [ite_true] at stored
+        split at stored
+        · cases stored
+        · obtain rfl := Option.some.inj stored; exact ⟨e, E.stored, gone⟩
+      · simp only [here, ite_false] at stored; exact ⟨e', stored, gone⟩
+    by_cases kinds : j = k
+    · subst kinds
+      rw [E.own] at mem
+      rcases List.mem_or_eq_of_mem_set mem with old | rfl
+      · exact real.idle p e0 stored0 gone0 j r old
+      · rw [E.queue]
+        exact real.idle p e0 stored0 gone0 j _ (List.mem_of_getElem? E.old)
+    · exact real.idle p e0 stored0 gone0 j r (E.kinds j kinds ▸ mem)
+
+end Rows
+
+/-- The decoded input of an arm is the row at its slot. -/
+theorem input {before : MachineState (family (Role H))} {m : NodeDescriptor} {R : Row (Role H m.kind)}
+    {t : Nat → Option Model.Resident} {rows : List (Row (Role H m.kind))}
+    (read : (rows.map (decode (R := Role H) t))[m.stateSlot]? = some (before.localState m))
+    (old : rows[m.stateSlot]? = some R) : before.localState m = decode t R := by
+  rw [List.getElem?_map, old] at read
+  exact (Option.some.inj read).symm
+
+/-- **From `Released` to D1g's interface.** An arm adds only what its port
+    decides: the wake, the discipline's step, and the parts of `Inv` that read
+    its private state. -/
+theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Role H)}
+    {good : Kept → Prop} {marks : Mark} {course : Course}
+    {payloads : RoleState (family (Role H)) .host → Nat} {reached : Reached H}
+    {before : MachineState (family (Role H))}
+    {h : model.TransitionHandler} {m : NodeDescriptor} {a : Raw} {children : Children}
+    {R N : Row (Role H m.kind)} {next : Option U64} {e : StoreSpec.Entry RustTime.image.PacketDescriptor}
+    {seq : U64}
+    (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
+    (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
+    (quiet : ∀ e : Raw, e.kind = .TxReady → marks e = false)
+    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts good course payloads reached)))
+    (held : buf.held = (storage hosts).timers)
+    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts good course payloads reached))
+    (sync : Synced image (view (storage hosts) image (Inv image hosts good course payloads reached)) x before)
+    (wf : MachineWellFormed image before)
+    (live : IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) before.pending)
+    (mem : m ∈ image.nodes) (owner : m.id = a.target.val) (role : handler h = (m.kind, .txComplete))
+    (done : a.kind = .TxComplete)
+    (read : before.localState m = decode ((storage hosts).table x) R)
+    (E : Released (storage hosts) x y m.stateSlot a R N next e seq children)
+    (token : next.map (·.val) = disc.token m.kind R.rest a R.queue
+      (R.queue.map fun p => ((storage hosts).table x p).map Resident.seen))
+    (finish : N.rest = disc.finish m.kind R.rest [some (resident e).seen] a)
+    (fine : Good hosts good y)
+    (counts : counters payloads (decode (R := Role H) ((storage hosts).table x) R) ≤
+      counters payloads (decode (R := Role H) ((storage hosts).table y) N))
+    (clock : ClockAt (decode (R := Role H) ((storage hosts).table y) N))
+    (behind : BehindAt a.key.time_ns.val (decode (R := Role H) ((storage hosts).table y) N))
+    (lined : LinedAt (decode (R := Role H) ((storage hosts).table y) N))
+    (stays : ∀ {seq rows req r}, Completes image disc h m a (marks a) (before.localState m) seq rows req r →
+      children.val = rows.map Recorded.event →
+      reached y (materializeScalarResult image m (project marks a) r before)) :
+    ∃ seq rows req r, Shown buf image (Completes image disc) marks before x y m h a children
+      seq rows req r := by
+  obtain ⟨_, range, real, _, sound, on, ticking, issued, lining, _⟩ := sync.valid
+  obtain ⟨id, k, place⟩ := m
+  have doneW : (project marks a).kind = .txComplete := congrArg kind done
+  have phase : a.key.phase.val = 1 := by
+    have := sound.phases _ live.1; rw [doneW] at this; exact this
+  obtain ⟨inService, bit⟩ := sound.serving _ live.1 doneW _ mem owner
+  have snapshot : (before.localState ⟨id, k, place⟩).marked.contains a.payload.val = marks a := bit.symm
+  have holds : Holds image (before.localState ⟨id, k, place⟩) a.payload.val :=
+    { unique := (List.nodup_append.mp (sound.copies _ mem)).1
+      absent := fun waits => List.disjoint_of_nodup_append (sound.copies _ mem) waits inService
+      marks := sound.marks _ mem }
+  let p := (decode (R := Role H) ((storage hosts).table x) R).privateState
+  let marked := (decode (R := Role H) ((storage hosts).table x) R).marked
+  let reserve := reserved R next
+  let mid : NodeDescriptor := ⟨id, k, place⟩
+  let final : Private (Role H k) :=
+    { completed p (disc.finish k p.rest p.serving a) reserve with
+      cursor := seq.val + (if reserve then 1 else 0) }
+  let result := (Egress.finishFrame image mid p final R.queue marked a seq reserve (marks a)
+    (next.getD a.payload)).result
+  rw [read] at snapshot holds
+  have busyR : R.busy = some a.payload.val := E.busy
+  have absent : a.payload.val ∉ R.queue := holds.absent
+  have tableAt : ∀ i ∈ R.queue, (storage hosts).table y i = (storage hosts).table x i := by
+    intro i mem
+    change (packets y i).map resident = (packets x i).map resident
+    rw [E.table]; simp [show i ≠ a.payload.val from fun eq => absent (eq ▸ mem)]
+  have sending : p.serving = [some (resident e).seen] := by
+    have entry : (storage hosts).table x a.payload.val = some (resident e) :=
+      congrArg (Option.map resident) E.stored
+    change (R.busy.toList.map fun i => ((storage hosts).table x i).map Resident.seen) = _
+    rw [busyR]; simp [entry]
+  have written : decode (R := Role H) ((storage hosts).table y) N = result.nextState := by
+    have waitingN : (R.queue.map fun i => ((storage hosts).table y i).map Resident.seen) =
+        R.queue.map fun i => ((storage hosts).table x i).map Resident.seen :=
+      List.map_congr_left fun i mem => by rw [tableAt i mem]
+    have marksN : (N.wire.filter fun i => ((storage hosts).table y i).any Resident.marked) =
+        marked.filter (· != a.payload.val) := by
+      have old : marked = (R.queue ++ [a.payload.val]).filter
+          fun i => ((storage hosts).table x i).any Resident.marked := by
+        simp only [marked, decode, Row.wire, busyR, Option.toList_some]
+      rw [old, List.filter_filter, List.filter_append]
+      have tail : ([a.payload.val].filter fun i => (i != a.payload.val) &&
+          ((storage hosts).table x i).any Resident.marked) = [] := by simp
+      rw [tail, List.append_nil]
+      simp only [Row.wire, E.free, E.queue, Option.toList_none, List.append_nil]
+      refine List.filter_congr fun i mem => ?_
+      have ne : (i != a.payload.val) = true := bne_iff_ne.mpr fun eq => absent (eq ▸ mem)
+      rw [tableAt i mem, ne, Bool.true_and]
+    have wakeN : N.wake = (R.wake || reserve) := by
+      rw [E.wake]; simp only [reserve, reserved]; cases R.wake <;> simp
+    have restN : N.rest = disc.finish k p.rest p.serving a := by rw [sending]; exact finish
+    have privateN : (decode (R := Role H) ((storage hosts).table y) N).privateState = final := by
+      simp only [decode, E.queue, waitingN, E.free, restN, wakeN, E.departed, E.after,
+        Option.toList_none, List.map_nil]
+      rfl
+    refine Eq.trans (b := ⟨final, R.queue, [], marked.filter (· != a.payload.val)⟩) ?_ rfl
+    rw [← privateN, ← marksN]
+    simp only [decode, E.queue, E.free, Option.toList_none]
+  have body : Completes image disc h mid a (marks a) (before.localState mid) seq
+      (if reserve then [Host.wake { a with payload := next.getD a.payload } seq] else []) none
+      result := by
+    refine ⟨p, R.queue, marked, next, reserve, mem, owner, done, role, phase, E.room, ?_, snapshot, ?_,
+      token, rfl, rfl, rfl, rfl⟩
+    · rw [read]; simp only [decode, busyR, p, marked, Option.toList_some]
+    · rw [read]; exact holds
+  have stateN : Wrote (storage hosts) x y mid N :=
+    { own := E.own
+      kinds := E.kinds
+      others := fun j i r at' other i' mem => E.others real j i r at' other i' mem }
+  have declared := cursorAt_declared (S := storage hosts) ids range mem
+  have size : (if reserve then [Host.wake { a with payload := next.getD a.payload } seq]
+      else []).length = if reserve then 1 else 0 := by cases reserve <;> rfl
+  have batch : children.val = (if reserve then
+      [Host.wake { a with payload := next.getD a.payload } seq] else []).map Recorded.event := by
+    rw [E.sent]
+    change (if reserve then _ else _) = _
+    cases reserve <;> simp
+  refine ⟨seq, _, none, result, ⟨body, ?_, batch, ?_, ?_, ?_, ?_, ?_⟩⟩
+  · change seq.val = cursorAt (storage hosts) image x id
+    refine Eq.trans ?_ declared.symm
+    have at3 := E.old
+    rw [List.getElem?_eq_getElem (range _ mem)] at at3
+    rw [Option.some.inj at3, E.before]
+  · intro row' inside
+    cases on : reserve <;> simp only [on, ite_true, Bool.false_eq_true, ite_false, List.mem_singleton,
+      List.not_mem_nil] at inside
+    subst inside; exact quiet _ rfl
+  · rw [held, E.timers]; exact (List.append_nil _).symm
+  · change Model.arena (storage hosts) y = _
+    rw [stateN.arena, written]; rfl
+  · rw [size]
+    exact stateN.cursor owned ids range mem E.after
+  · rw [rest']
+    refine ⟨stateN.range range, E.real real, fine, ?_, ?_, ?_, ?_, lining.step (written ▸ lined),
+      stays body batch⟩
+    · exact sound.step wf.1 ids mem live.1 owner
+        (Completes.effects oracle body before).wire body.keeps
+    · exact on.step distinct wf.1 ids mem live.1 owner (body.travels course)
+    · exact ticking.step wf.1 mem live.1 (least_first live)
+        ⟨written ▸ clock, written ▸ behind, fun c inside => (body.shape.2.2.2.2.2 c inside).2.2.ge⟩
+    · refine issued.step wf.1 ids mem ⟨?_, ?_⟩
+      · rw [read, ← written]; exact counts
+      · rintro i (kept | ⟨c, inside, came, _⟩)
+        · refine .inl (issued.held _ mem i ?_)
+          have kept : i ∈ R.queue ++ [] := kept
+          rw [List.append_nil] at kept
+          rw [read]; exact List.mem_append_left _ kept
+        · have idle := (body.shape.2.2.2.2.2 c inside).1
+          rcases came with came | came <;> rw [idle] at came <;> cases came
+
+end DispatchProof.SwitchArm

@@ -145,11 +145,12 @@ CPU-1 and CPU-16 exercise the same backend.
   the handler, storage and library contracts. Both pop paths, node
   lookup, role selection and ordered timer and child loops are covered.
   The F1–F5 results have explicit protocol and scheduling premises.
-  One handler, `switch_tx_complete`, is bound over the extracted
-  transition state for every switch queue (all disciplines, PFC, credits
-  and HPCC's telemetry), under named premises. The extraction has debug
+  Two handlers are bound over the extracted transition state, under named
+  premises: `switch_tx_complete` for every switch queue (all disciplines,
+  PFC, credits and HPCC's telemetry) and `host_tx_complete` for every host
+  port (PFC, credits and HPCC). The extraction has debug
   assertions on, so a release build that would fail one is not covered.
-  The other eight handlers, route lookup, checkpoint reconstruction and
+  The other seven handlers, route lookup, checkpoint reconstruction and
   diagnostic projections remain open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
   known counterexamples for the shipped packet store (association list,

@@ -48,6 +48,24 @@ def afforded (control : image.CreditQueueState)
 
 /-! ## The shipped reads -/
 
+/-- The credits cover the packet's units exactly when they cover its bytes. -/
+theorem paid_iff {credit : image.CreditEgressState} {size n : U64}
+    (units : credit.packet_units size = ok n) : n.val ≤ credit.available_credits.val ↔
+      size.val ≤ credit.available_credits.val * credit.unit_bytes.val := by
+  rcases Nat.eq_zero_or_pos size.val with zero | some'
+  · have : size = 0#u64 := UScalar.eq_of_val_eq (by simpa using zero)
+    simp only [image.CreditEgressState.packet_units, this, ↓reduceIte] at units
+    cases same units
+    simp [zero]
+  · rcases Nat.eq_zero_or_pos credit.unit_bytes.val with none' | unit
+    · exfalso
+      have a : ¬size = 0#u64 := by intro eq; simp [eq] at some'
+      have b : credit.unit_bytes = 0#u64 := UScalar.eq_of_val_eq (by simpa using none')
+      simp [image.CreditEgressState.packet_units, a, b, core.num.U64.div_ceil, UScalar.div_ceil] at units
+    · obtain ⟨m, run, value⟩ := egress_units credit size unit
+      cases same (units.symm.trans run)
+      rw [value]; exact CreditSpec.cost_le unit _ _
+
 /-- The test of the credits on one packet. -/
 theorem tested {credit : image.CreditEgressState} {p : image.PacketDescriptor} {n : U64} {r}
     (units : credit.packet_units p.size_bytes = ok n)
@@ -56,21 +74,7 @@ theorem tested {credit : image.CreditEgressState} {p : image.PacketDescriptor} {
   have answer : r = if credit.available_credits >= n then some p.id else none := by
     simp only [core.bool.Bool.then_some] at fit
     split at fit <;> simp_all
-  have paid : n.val ≤ credit.available_credits.val ↔
-      p.size_bytes.val ≤ credit.available_credits.val * credit.unit_bytes.val := by
-    rcases Nat.eq_zero_or_pos p.size_bytes.val with zero | some'
-    · have : p.size_bytes = 0#u64 := UScalar.eq_of_val_eq (by simpa using zero)
-      simp only [image.CreditEgressState.packet_units, this, ↓reduceIte] at units
-      cases same units
-      simp [zero]
-    · rcases Nat.eq_zero_or_pos credit.unit_bytes.val with none' | unit
-      · exfalso
-        have a : ¬p.size_bytes = 0#u64 := by intro eq; simp [eq] at some'
-        have b : credit.unit_bytes = 0#u64 := UScalar.eq_of_val_eq (by simpa using none')
-        simp [image.CreditEgressState.packet_units, a, b, core.num.U64.div_ceil, UScalar.div_ceil] at units
-      · obtain ⟨m, run, value⟩ := egress_units credit p.size_bytes unit
-        cases same (units.symm.trans run)
-        rw [value]; exact CreditSpec.cost_le unit _ _
+  have paid := paid_iff units
   rw [answer]
   simp only [ge_iff_le, UScalar.le_equiv, CreditSpec.eligible, balance, Option.bind_some, ← paid]
   split_ifs <;> simp

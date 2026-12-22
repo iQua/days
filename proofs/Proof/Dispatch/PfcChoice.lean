@@ -154,7 +154,7 @@ theorem sizes {sets : Paused}
     obtain ⟨s, n, at', _⟩ := read i small
     simp [LeanGuard.Days.Semantics.Pfc.eligible, look i small, at', openAt]
 
-private theorem mask_reads {sets : Paused} {bits out : Aeneas.Std.Array Bool 8#usize} (p : Usize)
+theorem mask_reads {sets : Paused} {bits out : Aeneas.Std.Array Bool 8#usize} (p : Usize)
     (run : pfc.reception.mask_loop setOps sets bits p = ok out) :
     ∀ i : Nat, p.val ≤ i → i < 8 → ∃ s n, sets.val[i]? = some s ∧ setOps.len s = ok n := by
   rw [pfc.reception.mask_loop.eq_def] at run
@@ -183,7 +183,7 @@ private theorem mask_reads {sets : Paused} {bits out : Aeneas.Std.Array Bool 8#u
 termination_by 8 - p.val
 decreasing_by omega
 
-private theorem idle_reads {sets : Paused} (p : Usize)
+theorem idle_reads {sets : Paused} (p : Usize)
     (run : pfc.order.any_paused_loop setOps sets p = ok false) :
     ∀ i : Nat, p.val ≤ i → i < 8 → openAt sets i = true := by
   rw [pfc.order.any_paused_loop.eq_def] at run
