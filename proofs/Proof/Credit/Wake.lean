@@ -36,7 +36,7 @@ private theorem loop (node : NodeId) (c : CreditEgressState) (hq : 0 < c.unit_by
       rw [slot]
     obtain ⟨g, get, roce⟩ := senders (pos, cls) (List.mem_of_getElem? slot)
     dsimp only at get roce
-    obtain ⟨index, _, _⟩ := PfcControl.Host.at_index table pos g get
+    have index := PfcControl.Validated.at_index get
     obtain ⟨n, units, iff⟩ := PfcControl.Park.needed c (rs pos.val) hq
     have next : credit.next_units node c g none = ok (.Ok n) := by
       simp only [credit.next_units, roce, credit.roce_units, selective.find_sender, bind_ok]

@@ -67,14 +67,4 @@ abbrev FlowRead (T : Type) :=
 variable {P F : Type} {read : PacketRead P} {flows : FlowRead F}
   {ctx : P} {fctx : F} {id : PayloadId} {d : PacketDescriptor} {f : FlowDescriptor}
 
-/-- The two closures that the host passes read one packet table and one
-flow table: the class of a resident packet, and a flow's data priority. -/
-structure Closures {C Q : Type} (look : Switch.ClassRead C) (c : C) (prio : Host.Priority Q) (q : Q)
-    (read : PacketRead P) (ctx : P) (flows : FlowRead F) (fctx : F) : Prop where
-  classes : ∀ {id d f}, read.call ctx id = ok (.Ok d) → flows.call fctx d.flow = ok (.Ok f) →
-    look.call c id = (do
-      let p ← f.packet_priority d.kind
-      ok (.Ok (core.convert.num.FromUsizeU8.from p)))
-  priority : ∀ {id f}, flows.call fctx id = ok (.Ok f) → prio.call q id = ok (.Ok f.priority)
-
 end PfcControl.Reception

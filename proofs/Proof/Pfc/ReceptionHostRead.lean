@@ -66,6 +66,16 @@ variable {S W I C Q D F A B V : Type}
   {lookup : Host.PriorityRead A} {gate : Host.PauseRead B} {visit : Host.Visit V}
   {arg : A} {b : B} {put : V → Nat × Nat → V} {initial : V} {contains : V → Nat × Nat → Prop}
 
+/-- The two closures that the host passes read one packet table and one
+flow table: the class of a resident packet, and a flow's data priority. -/
+structure Closures {C Q : Type} (look : Switch.ClassRead C) (c : C) (prio : Host.Priority Q) (q : Q)
+    (read : PacketRead P) (ctx : P) (flows : FlowRead F) (fctx : F) : Prop where
+  classes : ∀ {id d f}, read.call ctx id = ok (.Ok d) → flows.call fctx d.flow = ok (.Ok f) →
+    look.call c id = (do
+      let p ← f.packet_priority d.kind
+      ok (.Ok (core.convert.num.FromUsizeU8.from p)))
+  priority : ∀ {id f}, flows.call fctx id = ok (.Ok f) → prio.call q id = ok (.Ok f.priority)
+
 theorem Ring.host (queue : Ring read d flows fc left right p.waiting packets)
     (closures : Closures look c prio q read d flows fc) :
     Switch.Resident look c left right packets := by
