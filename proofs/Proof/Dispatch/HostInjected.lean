@@ -92,6 +92,13 @@ structure Left (x y : Rust) (t : scalar.HostTables) (slot : Nat) (a : Raw)
   absent : ∀ p ∈ b.ids, packets x p = none ∧ p ≠ a.payload.val
   enters : ∀ p ∈ b.ids, ∃ (d : image.PacketDescriptor) (time : Option Nat), packets y p = some ⟨d, time, ⟨0, false⟩⟩ ∧
     d.flow = e.descriptor.flow ∧ kindOf d.kind = .data ∧ d.ecn_marked = false
+  fresh : ∀ q ∈ b.fresh, (packets y q.id.val).map (·.descriptor) = some q
+  /-- The packet that comes here later is the next one of a constant source. -/
+  later : ∀ p ∈ b.later, ∃ (position : Usize) (g g' : image.FlowGeneratorState) (nodes stop seq seq' at' : U64)
+    (node : event.NodeId) (made : image.PacketDescriptor), SourceTick.Finds t slot e.descriptor.flow position ∧
+      h.generators.val[position.val]? = some g ∧
+      scalar.source.constant node nodes stop a e.descriptor g seq = ok (.Ok (some (made, at')), g', seq') ∧
+      made.flow = e.descriptor.flow ∧ (packets y p).map (·.descriptor) = some made
   kept : ∀ p, p ∉ b.ids → packets y p =
     StoreSpec.Map.put (packets x) a.payload.val { e with sourceTime := some a.key.time_ns.val } p
   grows : h.next_payload_seq.val ≤ b.state.next_payload_seq.val
@@ -242,7 +249,7 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
           (fun p mem ne => others _ fun eq => ne (UScalar.eq_of_val_eq eq)) here
         wake := pending, busy := rfl, departed := rfl, pfc := rfl
         sends := ev
-        inv := inv', distinct := List.nodup_nil, absent := by simp [Born.ids], enters := by simp [Born.ids]
+        inv := inv', distinct := List.nodup_nil, absent := by simp [Born.ids], enters := by simp [Born.ids], fresh := by simp, later := by simp
         kept := fun p _ => congrFun entries' p
         grows := Nat.le_refl _, numbered := by simp [Born.ids] }⟩
   | constant position found kind run =>
@@ -337,6 +344,12 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
           obtain ⟨d, time, rfl, rfl⟩ := fresh p (ids p mem)
           obtain ⟨_, _, same, kind, plain⟩ := issue
           exact ⟨d, _, (made d time rfl).1, same, by rw [kind]; rfl, plain⟩
+        fresh := fun _ mem => absurd mem List.not_mem_nil
+        later := fun p mem => by
+          obtain ⟨d, time, rfl, rfl⟩ := fresh p mem
+          obtain ⟨_, _, same, _⟩ := issue
+          exact ⟨position, g, g', _, _, _, _, _, _, d, ⟨i, indexAt, looked⟩, generatorAt, step, same,
+            congrArg (Option.map _) (made d time rfl).1⟩
         kept := kept
         grows := by
           change _ ≤ h'.next_payload_seq.val
