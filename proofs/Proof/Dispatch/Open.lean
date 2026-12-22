@@ -63,10 +63,12 @@ structure Arriving (r : Setting HeapT M A Y) : Prop where
   /-- Data of one flow start at one LP. -/
   starts : ∀ {p q t u}, r.values.identity p = some t → r.values.identity q = some u → t.flow = u.flow →
     t.kind = .data → u.kind = .data → (r.course q).head? = (r.course p).head?
-  /-- The packet is data at the first LP of its course. A first TCP segment is within its flow. -/
+  /-- The packet is data at the first LP of its course. A TCP segment is not empty, and a first one
+      is within its flow. -/
   begins : ∀ {x s} {a : Raw} {e}, r.During x s → project r.values.marks a ∈ s.pending → a.kind = .PacketArrival →
     packets x a.payload.val = some e → kindOf e.descriptor.kind = .data ∧
       (r.course a.payload.val).head? = some a.target.val ∧
+      (∀ header, e.descriptor.kind = .TcpData header → 1 ≤ e.descriptor.size_bytes.val) ∧
       ∀ header, e.descriptor.kind = .TcpData header → ∀ l ∈ senders x, ∀ g ∈ l, g.flow = e.descriptor.flow →
         ∀ t, g.kind = .Tcp t → header.sequence = t.next_sequence →
           t.next_sequence.val + e.descriptor.size_bytes.val ≤ t.total_bytes.val
@@ -87,8 +89,8 @@ theorem Arriving.comes (o : Arriving r) {arm : model.TransitionHandler} {body : 
   · cases is
   · rename_i alive
     cases is
-    obtain ⟨data, first, within⟩ := o.begins there pending kindA stored
-    refine ⟨e, stored, ?_, by simpa using alive, data, bit.symm, first, within⟩
+    obtain ⟨data, first, full, within⟩ := o.begins there pending kindA stored
+    refine ⟨e, stored, full, ?_, by simpa using alive, data, bit.symm, first, within⟩
     change (r.values.content a.payload.val a.target.val).map _ = _
     rw [show r.values.content a.payload.val a.target.val = _ from fixed]
     rfl
@@ -103,7 +105,7 @@ theorem packet_arrival {m : Machine r selected} {choice : Choice Rows} (s : Mach
   have made := fun {x y s n a old out} => run.made (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
   have sized := fun {x y s n a old out} => o.sized (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
   rw [facts] at run made sized
-  exact arrival_arm m.owned m.ids m.oracle m.distinct listed given.count given.small o.starts o.calls (fun there => o.plain.tabled (still there))
+  exact arrival_arm m.owned m.ids m.oracle m.distinct listed (OneSender.single given.one) given.count given.small o.starts o.calls (fun there => o.plain.tabled (still there))
     (fun there => given.lone (still there)) (fun there => given.filled (still there)) comes made sized run m.buffer rfl rfl
 
 /-- **What the final theorem still needs of the arms.** `ready`, `done` and `served`

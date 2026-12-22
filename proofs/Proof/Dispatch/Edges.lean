@@ -926,6 +926,23 @@ theorem within {net : image.SimulationImage} {x : Completion.Rust} (still : Stil
   obtain ⟨_, _, total⟩ := Transport.tcp.inj eq
   exact total ▸ bound t₀ old
 
+/-- **Every place within a TCP flow is an edge of it**, because the flow has one sender. -/
+theorem reaches {net : image.SimulationImage} {x : Completion.Rust} (still : Still net x) (single : Single net)
+    {slot i : Nat} {l : List image.FlowGeneratorState} {g : image.FlowGeneratorState}
+    (host : (senders x)[slot]? = some l) (here : l[i]? = some g) {t : image.TcpGenerator} (kind : g.kind = .Tcp t)
+    {n : Nat} (inside : n ≤ t.total_bytes.val) : Edged net g.flow n := by
+  obtain ⟨s, inS, g₀, inG, eq, _⟩ := source still host here
+  intro s' inS' g' inG' same
+  cases single s inS g₀ inG s' inS' g' inG' ((congrArg Prod.fst eq).trans same.symm)
+  have eq := congrArg Prod.snd eq
+  refine ⟨fun mtu total grid => ?_, fun t' kind' => ?_⟩
+  · rw [grid_fixed, eq] at grid
+    simp only [fixedOf, kind] at grid
+    cases grid
+  · simp only [fixedOf, kind, kind'] at eq
+    obtain ⟨_, _, total⟩ := Transport.tcp.inj eq
+    exact total ▸ inside
+
 /-- **A new data packet fits**, if its sender is not done. -/
 theorem fits_data {net : image.SimulationImage} {x : Completion.Rust} (still : Still net x) (single : Single net)
     {slot i : Nat} {l : List image.FlowGeneratorState} {g : image.FlowGeneratorState}
@@ -966,6 +983,25 @@ theorem bounded {net : image.SimulationImage} : ∀ t, Fits net t → ∀ n, t.e
 theorem edged {net : image.SimulationImage} {t : SwitchArm.Facts} (fits : SwitchArm.Given net t ∨ Fits net t)
     {n : Nat} (ends : t.edge = some n) : Edged net t.flow n :=
   fits.elim (·.2 n ends) (·.1 n ends)
+
+/-- **A stored TCP segment is not empty.** The validator checks the packets of the image. -/
+theorem full {net : image.SimulationImage} {x : Completion.Rust} (still : Still net x) (single : Single net)
+    (given : ∀ q ∈ net.initial_packets.val, kindOf q.kind = .data → 1 ≤ q.size_bytes.val)
+    {slot i : Nat} {l : List image.FlowGeneratorState} {g : image.FlowGeneratorState}
+    (host : (senders x)[slot]? = some l) (here : l[i]? = some g) {t : image.TcpGenerator} (tcp : g.kind = .Tcp t)
+    {p : image.PacketDescriptor} (kind : kindOf p.kind = .data) (flow : g.flow = p.flow)
+    (stored : SwitchArm.Given net (factsOf p) ∨ Fits net (factsOf p)) : 1 ≤ p.size_bytes.val := by
+  rcases stored with ⟨⟨q, mem, same⟩, _⟩ | fits
+  · have size : q.size_bytes = p.size_bytes := congrArg SwitchArm.Facts.size same
+    have kind' : kindOf q.kind = kindOf p.kind := congrArg SwitchArm.Facts.kind same
+    exact size ▸ given q mem (kind'.trans kind)
+  · have := fits.2
+    simp only [factsOf, kind] at this
+    obtain ⟨s, inS, g₀, inG, own, _, least⟩ := this
+    obtain ⟨s', inS', g', inG', eq, _⟩ := source still host here
+    cases single s inS g₀ inG s' inS' g' inG' (own.trans (flow.symm.trans (congrArg Prod.fst eq).symm))
+    rw [congrArg Prod.snd eq] at least
+    simpa only [fixedOf, tcp, Transport.least] using least
 
 /-- **A reply fits**, if the data that it answers fits or is a packet of the image. -/
 theorem fits_reply {net : image.SimulationImage} {x : Completion.Rust} (still : Still net x) {slot : Nat} {o : Others}

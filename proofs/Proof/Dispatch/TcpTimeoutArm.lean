@@ -66,6 +66,16 @@ def OneSender (net : RustTime.image.SimulationImage) : Prop :=
     net.host_states.val[i]? = some h → net.host_states.val[j]? = some k → h.generators.val[p]? = some g →
     k.generators.val[q]? = some g' → g.flow = g'.flow → i = j ∧ p = q
 
+theorem OneSender.single {net : RustTime.image.SimulationImage} (one : OneSender net) : Edges.Single net := by
+  intro s inS g inG s' inS' g' inG' flow
+  obtain ⟨i, hostI⟩ := List.mem_iff_getElem?.mp inS
+  obtain ⟨j, hostJ⟩ := List.mem_iff_getElem?.mp inS'
+  obtain ⟨p, atP⟩ := List.mem_iff_getElem?.mp inG
+  obtain ⟨q, atQ⟩ := List.mem_iff_getElem?.mp inG'
+  obtain ⟨rfl, rfl⟩ := one hostI hostJ atP atQ flow
+  obtain rfl := Option.some.inj (hostI.symm.trans hostJ)
+  exact Option.some.inj (atP.symm.trans atQ)
+
 /-- No call changes the flows of the senders, so a state of the run has one sender too. -/
 theorem OneSender.still {net : RustTime.image.SimulationImage} {x : Rust} (one : OneSender net) (still : Still net x)
     {i j : Nat} {h k : RustTime.image.HostState} {p q : Nat} {g g' : RustTime.image.FlowGeneratorState}
@@ -190,7 +200,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
       ((owner.trans (congrArg (·.val) own).symm).trans mine.symm)
     rw [here] at this
     exact this
-  have sorted : TcpLedger.Ordered x.tcp_sent_segments.entries := still.ledger
+  have sorted : TcpLedger.Ordered x.tcp_sent_segments.entries := still.sent.order
   have rowHere : (hosts sentBits x)[n.state_slot.val]? = _ := rowAt
   have unused : ∀ id, id % x.image.nodes.val.length = n.id.val → h.next_payload_seq.val ≤ id / x.image.nodes.val.length →
       recordIn (HostArm.recordsOf h.pfc) id = none := by
@@ -231,7 +241,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner (by rw [shape, kindA]; rfl) ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) ?stays ?arrives ?order
     grows (by rw [news]; exact M.distinct) ?counted (by rw [M.join]) ?brought ?own ?again ?starts ?heads ?home (run.booked there) (run.carried there)
-    empty batch wires (by rw [here]; exact M.does) M.wake M.rest M.waiting timers still (KeepsPaths.of netY sprayY) M.renewed M.flag M.form M.sorted ?shows ?fit
+    empty batch wires (by rw [here]; exact M.does) M.wake M.rest M.waiting timers still (KeepsPaths.of netY sprayY) M.renewed M.flag M.form (.logs still one.single stateAt M.logs) ?shows ?fit
     ?queued ?records stays
   case apart =>
     refine ⟨fun p old => .inl ?_, fun p f old at' gone => .inl ⟨f, ?_, gone⟩⟩

@@ -63,7 +63,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : KeepsPaths x y)
     (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
     (form : tabled y.hosts = tabled x.hosts)
-    (ledger : y.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val))
+    (segments : Segments net y.tcp_sent_segments)
     (shows : ∀ p, p ∉ plan.join.fresh ++ plan.join.later → content y p = content x p ∨ p ∈ R.queue ∨
       Arrives (wire a (marks a)) ∧ a.payload.val = p ∨ ¬Below image (counters payloads) before p ∨
       (plan.join.stays = true ∨ Books image (wire a false) ∧
@@ -127,7 +127,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
       · rw [is] at k; cases k
       · rw [is] at k; cases k
       · rw [soon] at later; cases later) starts (by simp [stays]) after
-    wires.symm still paths renewed flag form ledger shows fit queued' records
+    wires.symm still paths renewed flag form segments shows fit queued' records
   have start : seq.val = cursorAt (hostStorage sentBits) image x id := by
     refine Eq.trans ?_ (cursorAt_declared (S := hostStorage sentBits) ids range mem).symm
     have at3 := E.old

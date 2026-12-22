@@ -547,7 +547,10 @@ handler bodies remains open.
      at which it ends. For a packet of the image, this is a packet boundary
      of the flow, or for TCP at most the last byte (`Edged`), and `fits`
      can ask the same of a new one. The table of sent
-     TCP segments keeps the order of the flows. A call that writes no sender
+     TCP segments is in the order of the flows, and each recorded segment
+     has at least one byte and ends within its flow (`Segments`). The
+     calls that write the table prove this with `Segments.logs`; every
+     other call keeps the table. A call that writes no sender
      and no receiver proves all of it with one argument (`Quiet`), and a call
      that writes those of one host owes `Renewed`. The final
      theorem must supply `Still` for the initial state. The timeouts of
@@ -685,7 +688,7 @@ handler bodies remains open.
      (`Keeps`, `Awaits`), and that a RoCE or HPCC
      sender that is done has nothing to send (`Tally.busy`). An arm gets
      `Fits` for its new packet with `fits_data` or `fits_reply`. Still
-     owed: a segment that TCP repeats is not empty, a packet of selective
+     owed: a packet of selective
      retransmission starts below the end of the transfer (`inside` in
      `selective_new`), and `Single`: a flow has one sender. The validator
      refuses a second one (`validate_generators`), but this is not proved
@@ -856,6 +859,8 @@ handler bodies remains open.
      ended, it is data, its descriptor and CE bit are those that the run fixed,
      and its course starts at this host. The final theorem takes most of it
      from `InRun`.
+   - `Comes.full`, a part of `comes`: an arriving TCP segment has at least one
+     byte. It is `Edges.full`, from the validator's check of the image's packets.
    - `Comes.within`, a part of `comes`: a first TCP segment ends within the
      bytes of its flow. It becomes a part of `Given`, which the validator's
      check of the image proves.

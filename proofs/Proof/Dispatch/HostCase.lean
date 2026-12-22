@@ -593,7 +593,7 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl rfl ?order F.grows single ?counted
     ?echo ?brought ?own ?again ?starts (run.booked there) (run.carried there) empty batch wires does request
     (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there) F.paths renewed F.flag (congrArg Prod.snd F.slots)
-    (F.ledger ▸ (run.still there).ledger) ?shows ?fit ?queued ?records next
+    (F.ledger ▸ (run.still there).sent) ?shows ?fit ?queued ?records next
   case order => simpa [plan, Join.own] using order
   case counted =>
     intro p inside
