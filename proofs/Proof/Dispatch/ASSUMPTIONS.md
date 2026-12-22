@@ -267,14 +267,15 @@ handler bodies remains open.
    **The arm `switch_tx_complete`.** [SwitchState.lean](SwitchState.lean)
    gives the production `Storage` over the extracted `TransitionState`.
    [SwitchArm.lean](SwitchArm.lean) proves `HandlesAt` for the whole
-   extracted arm (`handles`), and `Arm` where no queue has PFC or credit,
-   for all five disciplines (`uncontrolled_arm`). Both hold for either
-   value of the arm's `SPRAY` parameter. `Inv` is the invariant that all
-   nine arms share. It has six parts, and this arm keeps each of them:
+   extracted arm (`handles`), and `Arm` where no queue needs credits, with
+   and without PFC, for all five disciplines (`creditless_arm`). HPCC's
+   telemetry may be present. Both hold for either value of the arm's
+   `SPRAY` parameter. `Inv` is the invariant that all nine arms share. It
+   has seven parts, and this arm keeps each of them:
 
    - `Real`: the Rust state (`Effect.real`).
    - `Good`: the configuration of the switch queues. In
-     `uncontrolled_arm` no switch queue of the image has PFC or credit.
+     `creditless_arm` no switch queue of the image needs credits.
    - `Sound`: facts of the whole machine ([Sound.lean](Sound.lean)). A
      pending completion names a packet in service here, with its CE bit.
      An LP holds a packet at most once. An arriving packet is not there
@@ -302,6 +303,14 @@ handler bodies remains open.
      once for all arms from the per-arm obligation `Issues`. Node ids must
      be below the number of nodes, which `validate::structure::node_ids`
      checks.
+   - `Lining`: at a switch queue with PFC, the class order in
+     `switch_pfc_orders` lists the queued packets with their classes in
+     queue order, and every queued packet has a flow with valid classes
+     ([PfcChoice.lean](PfcChoice.lean)). `Lining.step` proves this once for
+     all arms from the per-arm obligation `LinedAt`. The extracted code has
+     debug assertions on. It stops if a paused FIFO queue has no class
+     order, where a release build scans the queue, and it compares each
+     choice with a scan. The proof does not use that comparison.
 
    The premises are:
 
@@ -320,8 +329,9 @@ handler bodies remains open.
    of `Inv` it is the specification's clock, over the proved arithmetic
    and tag table.
 
-   `Supplied` is open for PFC and credit queues. `decided` already
-   reduces their decision to `pfc_first_eligible` and
+   Under PFC the port wakes for the first packet whose class is not
+   paused (`firstOpen`, proved by `chosen`). `Supplied` is open for credit
+   queues. `decided` already reduces their decision to
    `switch_credit_next_eligible`.
 4. F1 derives empty-outbox readiness and constant global bounds from
    the stopped machine given acceptance and a successful drain.

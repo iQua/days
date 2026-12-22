@@ -92,7 +92,7 @@ theorem prepare_refines (lib : SwitchOps ops view slot flows contents)
     · simpa [order, action] using old
     · simp [Indexed, order, action]
   obtain ⟨q, load, used, viewQueue⟩ := Switch.Storage.queue_view lib.rings order (queue.rows lib)
-    (fun o h => by
+    queue.fits (fun o h => by
       obtain ⟨es, table, same⟩ := stored o h
       exact ⟨es, _, table, same⟩)
   obtain ⟨actual, out, receive, done⟩ := Switch.receive_refines input viewQueue children space
