@@ -65,7 +65,7 @@ impl Parked for BTreeSet<usize> {
     }
 
     fn clear(&mut self) {
-        self.clear();
+        *self = BTreeSet::new();
     }
 }
 

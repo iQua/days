@@ -244,7 +244,7 @@ pub(in crate::scalar) fn armed(
     parent: Event,
     id: FlowId,
     generator: &crate::FlowGeneratorState,
-) -> Result<crate::RoceGenerator, ExecutionError> {
+) -> Result<(), ExecutionError> {
     let unexpected = ExecutionError::UnexpectedGeneratorEmission {
         node: parent.target,
         flow: id,
@@ -259,7 +259,7 @@ pub(in crate::scalar) fn armed(
     {
         return Err(unexpected);
     }
-    Ok(*sender)
+    Ok(())
 }
 
 /// Consume the pacing token and advance the controller before testing the link.

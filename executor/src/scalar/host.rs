@@ -70,7 +70,6 @@ impl<const SPRAY: bool> stage::Batch for Activation<'_, '_, SPRAY> {
 
 /// A full trace's rows of one Go-back-N tick. The caller owns them, so the tick returns only the
 /// packet it sends.
-#[derive(Default)]
 struct RoceRows {
     controller: Option<crate::DcqcnTransitionRecord>,
     sender: Option<crate::MechanismTransitionRecord>,
@@ -88,7 +87,7 @@ fn link_gate(
     let Some(link) = link else {
         return Ok(None);
     };
-    let credit = link.credit.as_deref().copied();
+    let credit = link.credit.as_ref().map(|credit| **credit);
     let link = pfc::host::Link {
         controllers: &link.paused_by_controller,
         parked: &mut link.pause_parked,
@@ -1647,6 +1646,8 @@ impl TransitionState<'_> {
     }
 
     /// A rate source's tick in its host's own state.
+    // The library model of `?` drops the borrow that the view holds.
+    #[allow(clippy::question_mark)]
     #[inline(always)]
     fn rate_tick(
         &mut self,
@@ -1658,7 +1659,10 @@ impl TransitionState<'_> {
     ) -> Result<Option<source::Tick>, ExecutionError> {
         let stop_time_ns = self.image.stop_time_ns;
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-        let state = self.source_mut(node, position)?;
+        let state = match self.source_mut(node, position) {
+            Ok(state) => state,
+            Err(error) => return Err(error),
+        };
         let Some(tick) = source::rate(
             node.id,
             node_count,
@@ -1713,6 +1717,8 @@ impl TransitionState<'_> {
     }
 
     /// A DCQCN source's tick in its host's own state.
+    // The library model of `?` drops the borrow that the view holds.
+    #[allow(clippy::question_mark)]
     #[inline(always)]
     fn dcqcn_tick(
         &mut self,
@@ -1726,7 +1732,10 @@ impl TransitionState<'_> {
         let stop_time_ns = self.image.stop_time_ns;
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
         let full = self.observation_mode == ObservationMode::Full;
-        let state = self.source_mut(node, position)?;
+        let state = match self.source_mut(node, position) {
+            Ok(state) => state,
+            Err(error) => return Err(error),
+        };
         let Some(tick) = dcqcn::tick(
             node.id,
             node_count,
@@ -1796,7 +1805,10 @@ impl TransitionState<'_> {
         packet: PacketDescriptor,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let mut rows = RoceRows::default();
+        let mut rows = RoceRows {
+            controller: None,
+            sender: None,
+        };
         let data = self.roce_tick(node, parent, packet, &mut rows, children)?;
         if self.observation_mode == ObservationMode::Full {
             let transitions = &mut self.mechanism_transitions;
@@ -1831,10 +1843,16 @@ impl TransitionState<'_> {
             flow: packet.flow,
             payload: parent.payload,
         };
-        let position = self.source_position(node, packet.flow)?.ok_or(unexpected)?;
-        let state = self.source_mut(node, position)?;
+        let (position, state) = match self.flow_source_mut(node, packet.flow) {
+            Ok(Some(source)) => source,
+            Ok(None) => return Err(unexpected),
+            Err(error) => return Err(error),
+        };
         let generator = state.generator;
-        let mut roce = pfc::host::armed(parent, packet.flow, generator)?;
+        pfc::host::armed(parent, packet.flow, generator)?;
+        let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
+            return Err(unexpected);
+        };
         let before = pfc::host::snapshot(full, generator, &roce);
         let controller = pfc::host::activate(parent, packet.flow, full, &mut roce);
         let class = || image_flow_priority(network, packet.flow);
@@ -1872,10 +1890,12 @@ impl TransitionState<'_> {
         }
         qp::timers(
             node.id,
+            parent,
             parent.payload,
             step.tick_ns,
             step.timer_ns,
-            |child| child.emit(node.id, state.port.next_origin_seq, parent, children),
+            state.port.next_origin_seq,
+            children,
         )?;
         let Some(emission) = step.emission else {
             return Ok(None);
@@ -2106,9 +2126,8 @@ impl TransitionState<'_> {
         timer_ns: Option<u64>,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        qp::timers(node.id, token, tick_ns, timer_ns, |child| {
-            self.emit_from_host(node, parent, child, children)
-        })
+        let cursor = &mut self.host_state_mut(node)?.next_origin_seq;
+        qp::timers(node.id, parent, token, tick_ns, timer_ns, cursor, children)
     }
 
     /// A RoCE data packet at its queue pair's receiver.
@@ -2337,7 +2356,10 @@ impl TransitionState<'_> {
             let (mut state, index) = self.host_parts_mut(node)?;
             let position = index.first_generator(packet.flow).ok_or(unexpected)?;
             let generator = &mut state.generators[position];
-            let mut roce = pfc::host::armed(parent, packet.flow, generator)?;
+            pfc::host::armed(parent, packet.flow, generator)?;
+            let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
+                return Err(unexpected);
+            };
             let sel =
                 selective::find_sender_mut(state.roce_selective, packet.flow).ok_or(unexpected)?;
             let before = selective::snapshot(full, generator, &roce, sel);

@@ -448,7 +448,7 @@ const SCALAR_TABLE_SCANNERS: &[AllowedTableScanner] = &[
 /// Neither scans one.
 const SOURCE_ACCESSORS: &[AllowedTableScanner] = &[
     AllowedTableScanner {
-        scope: "source_mut",
+        scope: "source_view",
         reason: "borrows the one generator at a position the stage index gave; the view it returns holds no table",
     },
     AllowedTableScanner {

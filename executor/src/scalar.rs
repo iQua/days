@@ -1436,11 +1436,19 @@ impl SprayFlowStore {
             Self::Empty => None,
             Self::Dense { flows, caches } => {
                 let idx = flow.0 as usize;
-                Some((flows.get_mut(idx)?, caches.get_mut(idx)?))
+                if idx < flows.len() && idx < caches.len() {
+                    Some((&mut flows[idx], &mut caches[idx]))
+                } else {
+                    None
+                }
             }
             Self::Local { ids, flows, caches } => {
-                let idx = ids.binary_search(&flow).ok()?;
-                Some((&mut flows[idx], &mut caches[idx]))
+                let idx = sorted_position(ids, flow);
+                if idx < ids.len() && ids[idx] == flow {
+                    Some((&mut flows[idx], &mut caches[idx]))
+                } else {
+                    None
+                }
             }
         }
     }
@@ -2246,10 +2254,7 @@ impl<'image> TransitionState<'image> {
         payload: PayloadId,
         now: u64,
     ) -> Result<(), ExecutionError> {
-        let Some(image_spray) = self.image.spray.as_deref() else {
-            return Ok(());
-        };
-        let Some(runtime) = self.spray.as_deref_mut() else {
+        let (Some(image_spray), Some(runtime)) = (&self.image.spray, &mut self.spray) else {
             return Ok(());
         };
         // Avoid double-assigning if a checkpointed preloaded packet already had a choice.
@@ -2292,7 +2297,7 @@ impl<'image> TransitionState<'image> {
                 cache,
             ),
             crate::SprayMode::Feedback => {
-                let Some(fb) = sf.feedback.as_mut() else {
+                let Some(fb) = &mut sf.feedback else {
                     return Err(ExecutionError::InvalidSchedulerState(NodeId(0)));
                 };
                 crate::spray::feedback_select(
@@ -2713,13 +2718,18 @@ impl<'image> TransitionState<'image> {
 
     /// One source of a host and the host state its tick writes. It exposes no table, so a tick can
     /// scan none.
+    // The library model of `?` drops the borrow that this function returns.
+    #[allow(clippy::question_mark)]
     #[inline(always)]
     fn source_mut(
         &mut self,
         node: NodeDescriptor,
         position: usize,
     ) -> Result<SourceView<'_>, ExecutionError> {
-        let state_slot = self.local_state_slot(node)?;
+        let state_slot = match self.local_state_slot(node) {
+            Ok(slot) => slot,
+            Err(error) => return Err(error),
+        };
         let packets = &self.packets;
         let Some((state, _)) = self.hosts.entry_mut(state_slot) else {
             return Err(ExecutionError::InvalidStateSlot {
@@ -2728,36 +2738,33 @@ impl<'image> TransitionState<'image> {
                 state_slot: node.state_slot,
             });
         };
-        Ok(SourceView {
-            generator: &mut state.generators[position],
-            next_payload_seq: &mut state.next_payload_seq,
-            sourced_packets: &mut state.sourced_packets,
-            pfc: &mut state.pfc,
-            port: Port {
-                queue: &mut state.queue,
-                packets,
-                in_service: state.in_service,
-                tx_ready_pending: &mut state.tx_ready_pending,
-                next_origin_seq: &mut state.next_origin_seq,
-            },
-        })
+        Ok(source_view(state, packets, position))
     }
 
-    /// The position of the first generator of `flow` at this host.
+    /// The first source of `flow` at this host and its position, or `None`.
+    // The library model of `?` drops the borrow that this function returns.
+    #[allow(clippy::question_mark)]
     #[inline(always)]
-    fn source_position(
+    fn flow_source_mut(
         &mut self,
         node: NodeDescriptor,
         flow: FlowId,
-    ) -> Result<Option<usize>, ExecutionError> {
-        let state_slot = self.local_state_slot(node)?;
-        match self.hosts.entry_mut(state_slot) {
-            Some((_, slot)) => Ok(slot.parts_mut().0.first_generator(flow)),
-            None => Err(ExecutionError::InvalidStateSlot {
+    ) -> Result<Option<(usize, SourceView<'_>)>, ExecutionError> {
+        let state_slot = match self.local_state_slot(node) {
+            Ok(slot) => slot,
+            Err(error) => return Err(error),
+        };
+        let packets = &self.packets;
+        let Some((state, slot)) = self.hosts.entry_mut(state_slot) else {
+            return Err(ExecutionError::InvalidStateSlot {
                 node: node.id,
                 kind: node.kind,
                 state_slot: node.state_slot,
-            }),
+            });
+        };
+        match slot.parts_mut().0.first_generator(flow) {
+            Some(position) => Ok(Some((position, source_view(state, packets, position)))),
+            None => Ok(None),
         }
     }
 
@@ -3480,10 +3487,9 @@ impl<'image> TransitionState<'image> {
     }
 
     fn set_source_time(&mut self, payload: PayloadId, time_ns: u64) -> Result<(), ExecutionError> {
-        let packet = self
-            .packets
-            .get_mut(&payload)
-            .ok_or(ExecutionError::UnknownPacket(payload))?;
+        let Some(packet) = self.packets.get_mut(&payload) else {
+            return Err(ExecutionError::UnknownPacket(payload));
+        };
         packet.source_time_ns = Some(time_ns);
         Ok(())
     }
@@ -4290,6 +4296,21 @@ fn route_position(
     }
 }
 
+/// The first position of a sorted list whose flow is at least `flow`, or the list's length.
+fn sorted_position(ids: &[FlowId], flow: FlowId) -> usize {
+    let mut low = 0;
+    let mut high = ids.len();
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if ids[middle].0 < flow.0 {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
 /// The newest path choice recorded for `payload` among the packets that left.
 fn departed_choice(choices: &[crate::SprayPacketChoice], payload: PayloadId) -> Option<u32> {
     let mut end = choices.len();
@@ -4300,6 +4321,28 @@ fn departed_choice(choices: &[crate::SprayPacketChoice], payload: PayloadId) -> 
         Some(choices[end - 1].value)
     } else {
         None
+    }
+}
+
+/// The generator at `position` and the host fields its tick writes.
+#[inline(always)]
+fn source_view<'a>(
+    state: &'a mut HostState,
+    packets: &'a PacketStore<ResidentPacket>,
+    position: usize,
+) -> SourceView<'a> {
+    SourceView {
+        generator: &mut state.generators[position],
+        next_payload_seq: &mut state.next_payload_seq,
+        sourced_packets: &mut state.sourced_packets,
+        pfc: &mut state.pfc,
+        port: Port {
+            queue: &mut state.queue,
+            packets,
+            in_service: state.in_service,
+            tx_ready_pending: &mut state.tx_ready_pending,
+            next_origin_seq: &mut state.next_origin_seq,
+        },
     }
 }
 
