@@ -39,17 +39,18 @@ def startsPlan (rest : Kept) (slot : stage_index.HostStageSlot) (ps : List image
   join := ⟨false, (ps ++ ms.flatMap Begun.burst).map (·.id.val), (ms.filterMap Begun.packet).map (·.id.val), [], c.port.queue.1⟩
   ops := ops ++ ms.flatMap Begun.ops
 
-/-- `y` is `x` with one host changed. The store, the segments, the observations and the released timers may change. -/
+/-- `y` is `x` with one host changed. The store, the segments, the path choices, the observations and the released timers
+    may change. -/
 structure HostMoved (x y : Rust) (slot : Nat) (s' : image.HostState) (i' : stage_index.HostStageSlot) : Prop where
   hosts : states y.hosts = (states x.hosts).set slot s'
   slots : indices y.hosts = (indices x.hosts).set slot i'
   form : tabled y.hosts = tabled x.hosts
   others : y.local_node = x.local_node ∧ y.image = x.image ∧ y.switch_states = x.switch_states ∧
     y.switch_queue_bytes = x.switch_queue_bytes ∧ y.switch_pfc_orders = x.switch_pfc_orders ∧
-    y.spray = x.spray ∧ y.has_selective_roce = x.has_selective_roce
+    y.has_selective_roce = x.has_selective_roce
 
 theorem Rewritten.moved {x y : Rust} {slot : Nat} {s' i'} (R : Rewritten x y slot s' i') : HostMoved x y slot s' i' :=
-  ⟨R.hosts, R.slots, R.form, by obtain ⟨a, b, c, d, e, _, f, g⟩ := R.others; exact ⟨a, b, c, d, e, f, g⟩⟩
+  ⟨R.hosts, R.slots, R.form, by obtain ⟨a, b, c, d, e, _, _, g⟩ := R.others; exact ⟨a, b, c, d, e, g⟩⟩
 
 theorem HostMoved.trans {x y z : Rust} {slot : Nat} {s s' : image.HostState} {i i' : stage_index.HostStageSlot}
     (one : HostMoved x y slot s i) (two : HostMoved y z slot s' i') : HostMoved x z slot s' i' where
@@ -57,9 +58,22 @@ theorem HostMoved.trans {x y z : Rust} {slot : Nat} {s s' : image.HostState} {i 
   slots := by rw [two.slots, one.slots, List.set_set]
   form := two.form.trans one.form
   others := by
-    obtain ⟨a, b, c, d, e, f, g⟩ := one.others
-    obtain ⟨a', b', c', d', e', f', g'⟩ := two.others
-    exact ⟨a'.trans a, b'.trans b, c'.trans c, d'.trans d, e'.trans e, f'.trans f, g'.trans g⟩
+    obtain ⟨a, b, c, d, e, g⟩ := one.others
+    obtain ⟨a', b', c', d', e', g'⟩ := two.others
+    exact ⟨a'.trans a, b'.trans b, c'.trans c, d'.trans d, e'.trans e, g'.trans g⟩
+
+/-- The last part of a call changes no path choice, and stores only new packets. -/
+theorem KeepsPaths.later {x x1 y : Rust} (one : KeepsPaths x x1) (net : y.image = x1.image) (spray : y.spray = x1.spray)
+    (older : ∀ p, packets y p ≠ none → packets x p ≠ none → packets x1 p ≠ none) : KeepsPaths x y := by
+  have two := KeepsPaths.of net spray
+  have seen : ∀ (z : Rust) p, StoreProof.storeMap StoreProof.payloadOf z.packets p ≠ none ↔ packets z p ≠ none := by
+    intro z p
+    change _ ↔ (StoreProof.storeView z.packets p).map _ ≠ none
+    rw [StoreProof.storeView_eq, ne_eq, ne_eq, Option.map_eq_none_iff]
+  refine ⟨fun before => two.choosing (one.choosing before), fun before d stored was => ?_, two.sprays.trans one.sprays⟩
+  have was' : StoreProof.storeMap StoreProof.payloadOf x1.packets d.id.val ≠ none :=
+    (seen _ _).mpr (older _ ((seen _ _).mp stored) ((seen _ _).mp was))
+  exact (two.path (one.choosing before) d stored was').trans (one.path before d was' was)
 
 theorem Holds'.perm {x y : Rust} {a : Raw} {l m : List image.PacketDescriptor} (H : Holds' x y a l) (same : l.Perm m) :
     Holds' x y a m :=
@@ -84,10 +98,11 @@ theorem landed {x z x1 y : Rust} {slot : Nat} {a : Raw} {node : event.NodeId} {s
     (all : c.port.queue = line a.key.time_ns b.port.queue (ms.flatMap Begun.burst)) (begins : AllBegin x.image node a.key.time_ns b.senders.val s1.next_payload_seq ms c.next)
     (R2 : Rewritten x1 y slot (c.host s1 q last) { i1 with index := c.index })
     (port2 : c.port = TcpBurst.portOf (sends s1) y (c.host s1 q last))
-    (H2 : Holds' x1 y a (ms.flatMap Begun.made)) (N : TcpBurst.Notes s1.generators.val x1.tcp_sent_segments y.tcp_sent_segments) :
+    (H2 : Holds' x1 y a (ms.flatMap Begun.made)) (N : TcpBurst.Notes s1.generators.val x1.tcp_sent_segments y.tcp_sent_segments)
+    (paths : KeepsPaths x y) :
     Landed x y slot a s (c.host s1 q last) (ps ++ ms.flatMap Begun.burst) (ms.filterMap Begun.packet) (some { i1 with index := c.index }) := by
   have R := R1.trans R2.moved
-  obtain ⟨o1, o2, o3, o4, o5, o6, o7⟩ := R.others
+  obtain ⟨o1, o2, o3, o4, o5, o7⟩ := R.others
   have H := (H1.trans H2).perm (m := (ps ++ ms.flatMap Begun.burst) ++ ms.filterMap Begun.packet)
     (by rw [List.append_assoc]; exact (made_perm ms).append_left _)
   have sender : ∀ {f}, SendsIn b.senders.val f → sends s f = true := by
@@ -96,7 +111,7 @@ theorem landed {x z x1 y : Rust} {slot : Nat} {a : Raw} {node : event.NodeId} {s
     exact List.any_eq_true.mpr ⟨g, by rw [← senders]; exact inside, by simp [eq]⟩
   have windows := begins.windows
   refine ⟨host, R.hosts, Prod.ext R.slots R.form, ⟨o3, o4, o5⟩, o1.trans whole, o2, ?_, o7, H.store,
-    ⟨packets z, ends, H.fresh, H.kept, fun apart => ?_⟩, H.distinct, ?_, ?_, .of o2 o6, ?_, calm.1, calm.2.1, calm.2.2⟩
+    ⟨packets z, ends, H.fresh, H.kept, fun apart => ?_⟩, H.distinct, ?_, ?_, fun p mem => (begins.minted.2 p mem).elim fun _ ⟨_, _, _, _, _, which, _⟩ => which, paths, ?_, calm.1, calm.2.1, calm.2.2⟩
   · intro keep off
     refine (N.aside keep fun g mem _ _ => ?_).trans (aside1 keep off)
     have : sends s g.flow = true := by rw [← flows]; exact List.any_eq_true.mpr ⟨g, mem, by simp⟩
@@ -130,7 +145,7 @@ theorem landed {x z x1 y : Rust} {slot : Nat} {a : Raw} {node : event.NodeId} {s
 /-- **The events of the starts**, for the run. `tokens` says that the token of a sender's pacer is no packet. -/
 theorem starts_ring {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage} {node : event.NodeId} {now : U64}
     {l : List RustTime.image.FlowGeneratorState} {seq last : U64} {ms : List Begun} (begins : AllBegin net node now l seq ms last)
-    (tokens : ∀ t, TokenIn l t → ¬Deferred (image.packetIdentity t.val).kind)
+    (tokens : ∀ t, TokenIn l t → (image.packetIdentity t.val).kind = .rocePacingTimer)
     (timed : ∀ p ∈ ms.filterMap Begun.packet, Deferred (image.packetIdentity p.id.val).kind) :
     (∀ o ∈ ms.flatMap Begun.ops, OpAt image node ((ms.filterMap Begun.packet).map (·.id.val)) o) ∧
       landedRung ((ms.filterMap Begun.packet).map (·.id.val)) (ms.flatMap Begun.ops) = (ms.filterMap Begun.packet).map (·.id.val) := by
@@ -138,7 +153,7 @@ theorem starts_ring {image : SimulationImage (family (Role Kept))} {net : RustTi
   obtain ⟨brings, each⟩ := begins.events (fun t => t.val ∈ new) (fun p inside => List.mem_map_of_mem inside)
     fun t own inside => by
       obtain ⟨p, isNew, eq⟩ := List.mem_map.mp inside
-      exact tokens t own (eq ▸ timed p isNew)
+      exact not_deferred (tokens t own) (eq ▸ timed p isNew)
   obtain ⟨others, same'⟩ := begins.wakes
   refine ⟨fun o mem => ?_, ?_⟩
   · rcases others o mem with mem | ⟨target, wake | timer⟩

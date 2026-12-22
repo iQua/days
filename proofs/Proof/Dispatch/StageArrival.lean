@@ -167,89 +167,20 @@ theorem told {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
   have R1 : Rewritten x z node.state_slot.val s1 i1 :=
     ⟨by rw [gens, payload, seq] at own; exact own, slots, form, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   have supplied1 : Supplied z node.id s1 i1 causes := start.moved R1.moved store1 rfl K (keys keyed_none) start.sorted start.older
-  -- What the message and the starts did together.
-  have together : ∀ {y c ms q last}, Openings x.image node.id a.key.time_ns s.roce_selective (boardOf z s1 i1 causes) ms c →
-      Rewritten z y node.state_slot.val (c.host s1 q last) { i1 with index := c.index } →
-      c.port = TcpBurst.portOf (TcpTimeout.sends s1) y (c.host s1 q last) → Holds' z y a (ms.flatMap Begun.made) →
-      TcpBurst.Notes s1.generators.val z.tcp_sent_segments y.tcp_sent_segments →
-      Keeps' s.roce_selective (boardOf x s i noCauses) c ∧
-        AllBegin x.image node.id a.key.time_ns s.generators.val s.next_payload_seq ms c.next ∧
-        Landed x y node.state_slot.val a s (c.host s q last) (ms.flatMap Begun.burst) (ms.filterMap Begun.packet)
-          (some { i with index := c.index }) ∧ (NoTcpStage s → ms.flatMap Begun.burst = []) := by
-    intro y c ms q last opens R2 port2 H N
-    obtain ⟨K2, _, begins, _⟩ := opens.kept supplied1.sound start.low supplied1.counted supplied1.unreleased
-    refine ⟨K.trans K2, begins, ?_, fun plain => (opens.bare (Board.Plain.kept (b := boardOf x s i noCauses)
-      (fun _ _ _ _ one two => plain one two) K) supplied1.sound start.low supplied1.counted supplied1.unreleased).2.1⟩
-    have := landed (z := z) (ps := []) host whole R1.moved ⟨rfl, rfl, rfl⟩ (Nat.le_refl _) rfl ends ⟨store1, by simp, fun _ _ => rfl, by simp⟩
-      (fun _ => rfl) (by simp) (fun _ _ => rfl) rfl rfl opens begins R2 port2 H N
-    simp only [List.nil_append] at this
-    exact this
   obtain ⟨host1, slot1⟩ := R1.here host slot
-  unfold scalar.host.TransitionState.activate_causes at run5
-  obtain ⟨b, empty, run6⟩ := bound run5
-  clear run5
-  split at run6
-  · rename_i yes
-    cases same run6
-    have none' : causes.causes.val = [] := by
-      unfold scalar.PendingCauses.is_empty alloc.vec.Vec.is_empty at empty
-      have := same empty
-      simp_all
-    -- Without a cause nothing starts.
-    have whole1 := R1.whole whole
-    obtain ⟨host1, slot1⟩ := R1.here host slot
-    have L : Landed x z node.state_slot.val a s s1 [] [] (some i1) :=
-      { host := host, hosts := R1.hosts, slots := Prod.ext R1.slots R1.form, switches := ⟨rfl, rfl, rfl⟩, whole := whole1, net := rfl
-        aside := fun _ _ => rfl, flag := rfl, store := store1
-        stock := ⟨_, ends, by simp, fun _ _ => rfl, fun _ => rfl⟩
-        distinct := by simp, own := by simp, data := by simp, paths := .of rfl rfl, grows := Nat.le_refl _
-        busy := rfl, departed := rfl, records := rfl }
-    exact ⟨s, i, stages, index, causes, boardOf z s1 i1 causes, [], s.queue, s.next_origin_seq,
-      { host, slot, counts := counts', follows := .inl ⟨none', rfl, by unfold boardOf; rw [show TcpTimeout.sends s1 = TcpTimeout.sends s from rfl, port1]⟩
-        keeps := K, begins := .nil, landed := L, port := rfl, notes := .refl _ _, quiet := fun _ => rfl
-        writes := ⟨[], .nil _ _, by simp [emits], rfl⟩, timers := rfl }⟩
-  · rename_i no
-    have some' : causes.causes.val ≠ [] := by
-      unfold scalar.PendingCauses.is_empty alloc.vec.Vec.is_empty at empty
-      have := same empty
-      intro nil
-      simp_all
-    unfold scalar.host.TransitionState.activate_ready_collectives at run6
-    simp only [core.mem.replace, uncurry] at run6
-    obtain ⟨⟨r3, y1, work1⟩, publish, run7⟩ := bound run6
-    clear run6
-    cases same run7
-    unfold scalar.host.TransitionState.publish_progress at publish
-    obtain ⟨⟨r4, x2, work2⟩, act, publish1⟩ := bound publish
-    clear publish
-    cases r4 with
-    | Err e => simp at publish1
-    | Ok ordinal =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry, core.mem.replace] at publish1
-    obtain ⟨pc, _, publish2⟩ := bound publish1
-    obtain ⟨probe, note, publish3⟩ := bound publish2
-    clear publish1 publish2
-    obtain ⟨traced, rfl⟩ := finish_traced (x := { x2 with stage_probe := probe }) publish3
-    have lane1 : SPRAY = false ∨ (boardOf z s1 i1 causes).Plain := lane.imp id fun plain =>
-      Board.Plain.kept (b := boardOf x s i noCauses) (fun _ _ _ _ one two => plain one two) K
-    obtain ⟨c, ms, q, last, opens, _, R2, port2, H, W, N, _⟩ :=
-      launched (work := workOf node a causes blank) supplied1 owner host1 slot1 lane1 act
-    obtain ⟨host2, slot2⟩ := R2.here host1 slot1
-    obtain ⟨R3, same3⟩ := (traced (R2.whole (R1.whole whole))).rewritten host2 slot2
-    have R := R2.trans R3
-    have port3 : c.port = TcpBurst.portOf (TcpTimeout.sends s1) y (c.host s1 q last) := port2.trans (same3.port rfl rfl rfl rfl).symm
-    have eq : packets y = packets x2 := by rw [packets, packets, same3.1]
-    have H3 : Holds' z y a (ms.flatMap Begun.made) :=
-      ⟨by rw [same3.1]; exact H.store, fun p mem => by rw [eq]; exact H.fresh p mem,
-        fun id other => by rw [eq]; exact H.kept id other, H.distinct⟩
-    have N3 : TcpBurst.Notes s1.generators.val z.tcp_sent_segments y.tcp_sent_segments := by rw [same3.2]; exact N
-    obtain ⟨keeps, begins, L, quiet⟩ := together opens R port3 H3 N3
-    refine ⟨s, i, stages, index, causes, c, ms, q, last,
-      { host, slot, counts := counts', follows := .inr ⟨some', ?_⟩, keeps, begins, landed := L, port := port3, notes := N3, quiet
-        writes := W, timers := (R1.trans R).others.2.2.2.2.2.1 }⟩
-    have := opens
-    unfold boardOf at this
-    rwa [show TcpTimeout.sends s1 = TcpTimeout.sends s from rfl, port1] at this
+  have lane1 : SPRAY = false ∨ (boardOf z s1 i1 causes).Plain := lane.imp id fun plain =>
+    Board.Plain.kept (b := boardOf x s i noCauses) (fun _ _ _ _ one two => plain one two) K
+  obtain ⟨c, ms, q, last, S⟩ := stages_started supplied1 owner host1 slot1 lane1 (stage_releases run5)
+  have L := landed (z := z) (ps := []) host whole R1.moved ⟨rfl, rfl, rfl⟩ (Nat.le_refl _) rfl ends ⟨store1, by simp, fun _ _ => rfl, by simp⟩
+    (fun _ => rfl) (by simp) (fun _ _ => rfl) rfl rfl S.follows.queued.1 S.begins S.row S.port S.holds S.notes
+    (.of (R1.trans S.row).others.2.1 (R1.trans S.row).others.2.2.2.2.2.2.1)
+  refine ⟨s, i, stages, index, causes, c, ms, q, last,
+    { host, slot, counts := counts', keeps := K.trans S.keeps, begins := S.begins, landed := by simpa using L, port := S.port
+      notes := S.notes, writes := S.writes, timers := (R1.trans S.row).others.2.2.2.2.2.1, follows := ?_
+      quiet := fun plain => (S.quiet (Board.Plain.kept (b := boardOf x s i noCauses) (fun _ _ _ _ one two => plain one two) K)).2.2.2.1 }⟩
+  have := S.follows
+  unfold boardOf at this
+  rwa [show TcpTimeout.sends s1 = TcpTimeout.sends s from rfl, port1] at this
 
 /-- **`host_remote_arrival` sends a stage message to its handler.** -/
 theorem notify_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
@@ -360,13 +291,14 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     change (packets y p.id.val).map _ = _; rw [(enters p inside).2]; rfl
   have timed : ∀ p ∈ ms.filterMap Begun.packet, Deferred (image.packetIdentity p.id.val).kind := fun p inside => by
     have inside := List.mem_append_right (ms.flatMap Begun.burst) inside
-    rw [listed.packet (run.made there called _ _ (stored p inside) (unissued p inside))]
+    rw [listed.packet (run.made there called _ _ (stored p inside) (unissued p inside)
+      (sized there called _ _ (stored p inside) (unissued p inside)))]
     exact (T.landed.own p inside).2.2
   obtain ⟨rings, brought⟩ := starts_ring (image := image) T.begins
     (fun t ⟨g, inside, is⟩ => tokens.here still (List.mem_of_getElem? T.host) inside is) timed
   have mark : (reindexed x.hosts n.state_slot.val (some { i with index := c.index }))[n.state_slot.val]? = some { i with index := c.index } := by
     rw [reindexed_at, T.slot]; rfl
-  refine landing (SPRAY := SPRAY) (sentBits := sentBits) owned ids distinct starts
+  refine landing (SPRAY := SPRAY) (sentBits := sentBits) owned ids distinct listed starts
     (fun p inside => sized there called _ _ (stored p inside) (unissued p inside)) lane run filled buf held rest' sync wf live mem owner rfl role ran
     (req := none) (timer := none) T.landed empty T.writes rfl rings brought ?_ ?_ ?_ trivial (by simp [T.timers]) (fun same' _ => data_effect silent same')
     minted ?_
@@ -374,22 +306,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     obtain ⟨p, atP⟩ := List.mem_iff_getElem?.mp inside
     obtain ⟨q, atQ⟩ := List.mem_iff_getElem?.mp inside'
     exact other (lone.still still host T.host atP atQ flow).1
-  · exact
-      { rests := T.keeps.rests
-        counted := T.keeps.counted
-        fixed := T.keeps.fixed
-        records := rfl
-        planned := T.keeps.planned
-        unreleased := T.keeps.unreleased
-        table := by
-          simp only [othersOf, row, mark, T.slot, Option.map_some]
-          exact congrArg some T.keeps.table
-        indexed := fun v joins old v' is => by
-          have now : some c.index.stage_views = some v' := by rw [← is]; simp only [othersOf, row, mark, Option.map_some]
-          obtain rfl := Option.some.inj now
-          exact T.keeps.indexed joins (old i.index.stage_views (by simp only [othersOf, row, T.slot, Option.map_some]))
-        received := fun all => all
-        replies := rfl }
+  · exact T.keeps.renewed (sentBits := sentBits) (port := (boardOf x s i noCauses).port) T.slot mark rfl rfl rfl rfl
   · exact T.notes.segments still lone.single T.host
   · intro R N l records
     have rests : N.rest = R.rest.after i c := after_starts mark T.keeps.fixed T.port records

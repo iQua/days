@@ -410,7 +410,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
       (still.counted.row (bits := sentBits) oldR)
     rw [← E.erased] at selective receivers stages fixed' counted
     refine .sends (fun i g at' idle => ⟨g, ?_, rfl, idle⟩) (fun _ => ?_) fixed' (congrArg recorded selective) rfl receivers
-      (fun i g g' at' now _ unsent => ?_) (.of stages)
+      (fun i g g' at' now _ unsent => ?_) (.of stages) (.still (congrArg (·.val) stages) rfl)
     · have status : g.next_emission.status = .Finished := idle
       have made := (E.sources sentBits).rests (i := i) (g := g) at' (by rw [status]; simp)
       rw [← E.erased] at made
@@ -425,7 +425,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner role ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) (fun _ => .inl kindA) ?arrives ?order ?grows E.distinct
     ?counted rfl (brought _ rfl) ?own ?again ?starts ?heads ?home ?onward (run.booked there) (run.carried there) empty batch wires ?does ?wake rest ?waiting
-    timers still (KeepsPaths.of netY sprayY) renewed E.flag (by obtain ⟨_, hostsY, _⟩ := E.rows; rw [hostsY, table]; rfl) segments ?shows ?fit ?queued ?records stays
+    timers still (KeepsPaths.of netY sprayY) renewed E.flag (by obtain ⟨_, hostsY, _⟩ := E.rows; rw [hostsY, table]; rfl) segments ?shows ?fit ?laters ?queued ?records stays
   case apart =>
     refine ⟨fun p old => ?_, fun p f old at' gone => ?_⟩
     · by_cases eq : p = a.payload.val
@@ -518,6 +518,9 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
   case fit =>
     intro p inside f at'
     exact sized there called p _ (by simp [reads, at']) (unissued p inside)
+  case laters =>
+    intro r inside is
+    obtain ⟨_, _, k | k | ⟨k, _⟩⟩ := sent r inside <;> rw [is] at k <;> cases k
   case queued =>
     intro p inside
     obtain ⟨f, at', data⟩ : ∃ f, packets shown p = some f ∧ kindOf f.descriptor.kind = .data := by

@@ -701,7 +701,7 @@ A packet that starts at an edge has at least this size. -/
 
 /-- The least data packet of a sender. TCP may send one byte. -/
 def _root_.DispatchProof.HostArm.Transport.least : Transport → Nat
-  | .constant size => size.val
+  | .constant size _ => size.val
   | .rate size total | .dcqcn size total => Sizes.least total.val size.val
   | .tcp .. => 1
   | .roce _ mtu total | .swift _ mtu total => Sizes.least total.val mtu.val
@@ -874,7 +874,7 @@ def replies (receivers : Receivers) (selective : Option roce_selective.HostSelec
 /-- **What the maker of a new packet owes**, for the validator's channel check. Data
     comes from a sender that was not done when the run began, and has at least the
     size of its least packet. A reply has the size of its receiver, and answers data
-    of such a sender or data of the image. -/
+    of such a sender or data of the image. No handler makes a timer token. -/
 def Fits (net : image.SimulationImage) (t : SwitchArm.Facts) : Prop :=
   (∀ n, t.edge = some n → Edged net t.flow n) ∧
   let sends (P : image.FlowGeneratorState → Prop) := ∃ s ∈ net.host_states.val, ∃ g ∈ s.generators.val,
@@ -883,6 +883,7 @@ def Fits (net : image.SimulationImage) (t : SwitchArm.Facts) : Prop :=
   | .data => sends fun g => (fixedOf g).2.least ≤ t.size.val
   | .feedback => (sends (fun _ => True) ∨ ∃ q ∈ net.initial_packets.val, q.flow = t.flow ∧ kindOf q.kind = .data) ∧
       ∃ s ∈ net.host_states.val, (t.flow, t.size) ∈ replies (receiversOf s) s.roce_selective
+  | .rocePacingTimer => False
   | _ => True
 
 /-- The sender of the image at the place of a sender. -/

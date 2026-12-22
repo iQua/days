@@ -137,7 +137,7 @@ theorem hpcc_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
   have still := run.still there
   have inside := List.mem_of_getElem? F.host
   have sender := List.mem_of_getElem? F.generator
-  have other : ¬Deferred (image.packetIdentity out.sender.pacing_timer_payload.val).kind := by
+  have other : (image.packetIdentity out.sender.pacing_timer_payload.val).kind = .rocePacingTimer := by
     rw [P.token]; exact given.hpcc_token still inside sender P.before
   have flows : g.flow = e.descriptor.flow := found_flow still F.host F.index F.first F.generator
   have edge := edge_here still inside sender (n := header.acknowledgment.val) (by
@@ -181,13 +181,14 @@ theorem hpcc_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
       ⟨_, named ▸ F.ends, rfl⟩, by rw [F.row]; rfl, F.paths, by rw [F.row], by rw [F.row], by rw [F.row],
       by rw [F.row]; exact count⟩ empty batch wires ?_
     (renewed_one F.generator (by rw [F.row]) (by rw [F.row]) fixed over (fun _ => counted) (by rw [F.row]; rfl)
-      (fun _ kind => nomatch P.before.symm.trans kind) (by rw [F.row])) ?_
+      (fun _ kind => nomatch P.before.symm.trans kind) (by rw [F.row]) rfl
+      (.still (congrArg (·.stages.val) F.row) rfl)) ?_
     F.released (fun _ => feedback_effect once armed kindN owner call (flow := g.flow.val)
       (by rw [listed.packet identity]; exact back) (by rw [listed.packet identity, flows]; rfl)
       (host_state mem kindN sync F.host) does others fun seq => ?_) (by simp) (by simp) (by simp) (fun m declared p => ?_) ?_
   · intro row inside
     obtain ⟨target, plain, timer, token⟩ := rings row inside
-    exact ⟨target, plain, .inr ⟨timer, fun ⟨_, data⟩ => other (token ▸ data)⟩⟩
+    exact ⟨target, plain, .inr (timer.imp_left fun is => ⟨is, token ▸ other⟩)⟩
   · cases out.timers.superseded_ns with
     | none => trivial
     | some t => exact ⟨congrArg UScalar.val own.symm, rfl, rfl⟩

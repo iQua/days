@@ -17,7 +17,7 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 theorem waiters_named {joins : Slice event.FlowId} {count : Nat} {stages : Records} {index : stage_index.HostStageIndex}
     {flow : event.FlowId} {r} (old : StageIndexed joins count stages index)
     (run : stage_index.HostStageIndex.inbound_successors_of index flow = ok r) :
-    waiters index flow = named joins (·.inbound) stages count flow := by
+    waiters index flow = awaiting joins (·.inbound) stages count flow := by
   unfold waiters
   rw [run]
   unfold stage_index.HostStageIndex.inbound_successors_of at run
@@ -42,10 +42,10 @@ theorem waiters_named {joins : Slice event.FlowId} {count : Nat} {stages : Recor
       obtain ⟨_, _, run⟩ := bound run
       cases same run; rfl
 
-/-- A stage is named exactly if it lists the flow among the flows that it waits for. -/
+/-- A stage awaits the flow exactly if it lists it among the flows that it waits for. -/
 theorem named_mem {joins : Slice event.FlowId} {side : image.StageDependencies → image.StagePredecessors} {stages : Records} {count : Nat} {flow : event.FlowId} {p : Nat} :
-    p ∈ named joins side stages count flow ↔ p < count ∧ ∃ s, stages[p]? = some (some s) ∧ flow ∈ parents joins (side s.dependencies) := by
-  simp only [named, List.mem_flatMap, List.mem_range, List.mem_replicate, ne_eq, List.count_eq_zero, not_not]
+    p ∈ awaiting joins side stages count flow ↔ p < count ∧ ∃ s, stages[p]? = some (some s) ∧ flow ∈ parents joins (side s.dependencies) := by
+  simp only [awaiting, List.mem_flatMap, List.mem_range, List.mem_replicate, ne_eq, List.count_eq_zero, not_not]
   constructor
   · rintro ⟨q, less, inside, rfl⟩
     refine ⟨less, ?_⟩
@@ -55,10 +55,10 @@ theorem named_mem {joins : Slice event.FlowId} {side : image.StageDependencies �
   · rintro ⟨less, s, look, inside⟩
     exact ⟨p, less, by rw [look]; exact inside, rfl⟩
 
-/-- **No stage is named twice**, if no stage lists a flow twice. The validator checks that the flows of a join ascend. -/
+/-- **No stage awaits a flow twice**, if no stage lists a flow twice. The validator checks that the flows of a join ascend. -/
 theorem named_once {joins : Slice event.FlowId} {side : image.StageDependencies → image.StagePredecessors} {stages : Records} {count : Nat} {flow : event.FlowId}
     (once : ∀ (p : Nat) (s : image.CollectiveStage), stages[p]? = some (some s) → (parents joins (side s.dependencies)).Nodup) :
-    (named joins side stages count flow).Nodup := by
+    (awaiting joins side stages count flow).Nodup := by
   refine List.nodup_flatMap.mpr ⟨fun p _ => ?_, List.nodup_range.imp fun ne => ?_⟩
   · refine List.nodup_replicate.mpr ?_
     cases look : stages[p]?.join with
@@ -94,7 +94,7 @@ theorem counted_stage {joins : Slice event.FlowId} {gens gens' : stage_index.Pro
   rw [waiters_named old look] at tallies
   obtain ⟨s', now, live, same', counts⟩ := tallies.stage (named_once once) at'
   refine ⟨s', now, live, same', counts.trans ?_⟩
-  have here : p ∈ named joins (·.inbound) stages.items.val gens.items.val.length inbound ↔
+  have here : p ∈ awaiting joins (·.inbound) stages.items.val gens.items.val.length inbound ↔
       p < gens.items.val.length ∧ inbound ∈ parents joins s.dependencies.inbound := by
     rw [named_mem]
     refine and_congr_right fun _ => ⟨?_, fun mem => ⟨s, at', mem⟩⟩

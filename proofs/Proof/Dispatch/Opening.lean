@@ -437,7 +437,22 @@ theorem Starts.still (h : Starts im mode x)
     obtain ⟨i, index, rfl⟩ := Option.map_eq_some_iff.mp is
     exact HostArm.built_indexed (h.built slot i s index host)
   flag := h.flagged
-  switches := h.switches.length_eq.symm
+  switches := by
+    have copied := h.switches
+    generalize x.switch_states.val = l at copied ⊢
+    generalize im.switch_states.val = k at copied ⊢
+    induction copied with
+    | nil => rfl
+    | @cons a b _ _ one _ ih =>
+      have same : HostArm.wiresOf b.queues.val = HostArm.wiresOf a.queues.val := by
+        have queues := one.2
+        clear one ih
+        generalize a.queues.val = l at queues ⊢
+        generalize b.queues.val = k at queues ⊢
+        induction queues with
+        | nil => rfl
+        | cons one _ ih => exact congrArg₂ List.cons (by rw [one.1]) ih
+      exact congrArg₂ List.cons same ih
   sent := sent
 
 

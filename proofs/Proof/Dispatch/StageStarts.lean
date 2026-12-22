@@ -165,4 +165,131 @@ theorem stages_started {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
     obtain ⟨one, two⟩ := quiet plain
     exact ⟨one, same'.2.trans two, opens.bare plain supplied.sound supplied.low supplied.counted supplied.unreleased⟩
 
+/-! ## Stages after the answer of a sender or a receiver -/
+
+/-- The sending side of the host after the plan `first`. -/
+def portAfter (input : RoleState (family (Role Kept)) .host) (first : Plan Kept) : TcpBurst.Port where
+  queue := (first.join.queue, first.waiting)
+  busy := input.committedService
+  wake := first.wake
+  sourced := first.rest.state.sourced_packets
+  sent := ⟨first.rest.segments⟩
+
+/-- **The plan `first` goes on with the stages that are ready.** `b` has the tables of the stages and the causes after
+    the event has counted, and `slot` is the place of the host. -/
+def Continues (input : RoleState (family (Role Kept)) .host) (a : Raw) (slot : stage_index.HostStageSlot) (b : Board)
+    (first plan : Plan Kept) : Prop :=
+  ∃ ms c, Ensues input.privateState.rest.net a.target a.key.time_ns input.privateState.rest.state.roce_selective
+      ⟨first.rest.state.generators, b.stages, first.rest.state.next_payload_seq, b.index, b.causes, portAfter input first⟩ ms c ∧
+    plan = { rest := first.rest.after slot c, wake := c.port.wake, waiting := c.port.queue.2
+             join := ⟨false, first.join.fresh ++ (ms.flatMap Begun.burst).map (·.id.val), (ms.filterMap Begun.packet).map (·.id.val), [],
+               c.port.queue.1⟩
+             ops := first.ops ++ ms.flatMap Begun.ops }
+
+theorem Continues.once {input : RoleState (family (Role Kept)) .host} {a : Raw} {slot : stage_index.HostStageSlot} {b : Board}
+    {first plan plan' : Plan Kept} (one : Continues input a slot b first plan) (two : Continues input a slot b first plan') :
+    plan = plan' := by
+  obtain ⟨ms, c, follows, rfl⟩ := one
+  obtain ⟨ms', c', follows', rfl⟩ := two
+  obtain ⟨rfl, rfl⟩ := follows.once follows'
+  rfl
+
+/-! ## What the run says of the host after both -/
+
+/-- **A call that writes one sender** keeps what the run says of the host. -/
+theorem Keeps'.sender {sel} {b : Board} {position : Usize} {g g' : image.FlowGeneratorState}
+    (at' : b.senders.val[position.val]? = some g) (fixed : fixedOf g' = fixedOf g) (idle : Idle g → Idle g')
+    (counted : Counted sel g → Counted sel g') (waits : ∀ t, g.kind = .Tcp t → Unsent g → Unsent g') :
+    Keeps' sel b { b with senders := b.senders.set position g' } := by
+  obtain ⟨inside, here⟩ := List.getElem?_eq_some_iff.mp at'
+  have list : (b.senders.set position g').val = b.senders.val.set position.val g' := by simp
+  have same' : (b.senders.set position g').val.map fixedOf = b.senders.val.map fixedOf := by
+    rw [list, List.map_set, fixed, ← here]
+    have := List.set_getElem_self («as» := b.senders.val.map fixedOf) (i := position.val) (by simpa using inside)
+    simpa using this
+  refine ⟨fun i g0 there done => ?_, fun all g0 mem => ?_, same', rfl, fun old => ?_, rfl, fun joins old => ?_⟩
+  · dsimp only
+    rw [list]
+    by_cases eq : position.val = i
+    · subst eq
+      obtain rfl := Option.some.inj (at'.symm.trans there)
+      exact ⟨g', List.getElem?_set_self inside, congrArg Prod.fst fixed, idle done⟩
+    · exact ⟨g0, by rw [List.getElem?_set_ne eq]; exact there, rfl, done⟩
+  · dsimp only at mem
+    rw [list] at mem
+    rcases List.mem_or_eq_of_mem_set mem with old | rfl
+    · exact all g0 old
+    · exact counted (all g (List.mem_of_getElem? at'))
+  · refine old.waits same' fun i g0 g1 there now tcp unsent => ?_
+    rw [list] at now
+    by_cases eq : position.val = i
+    · subst eq
+      obtain rfl := Option.some.inj (at'.symm.trans there)
+      rw [List.getElem?_set_self inside] at now
+      obtain rfl := Option.some.inj now
+      obtain ⟨t, is⟩ := tcp
+      exact waits t is unsent
+    · rw [List.getElem?_set_ne eq] at now
+      obtain rfl := Option.some.inj (there.symm.trans now)
+      exact unsent
+  · have : (b.senders.set position g').val.length = b.senders.val.length := by rw [list, List.length_set]
+    dsimp only
+    rw [this]; exact old
+
+/-- **The facts of the run, from those of the tables.** The call writes no receiver. -/
+theorem Keeps'.renewed {x : Rust} {ledger ledger' : Ledger} {slot : Nat} {s s' : image.HostState} {i : stage_index.HostStageSlot} {c : Board}
+    {marks : List stage_index.HostStageSlot} {port : TcpBurst.Port}
+    (K : Keeps' s.roce_selective { boardOf x s i noCauses with port := port } c)
+    (index : (indices x.hosts)[slot]? = some i) (mark : marks[slot]? = some { i with index := c.index })
+    (senders : s'.generators = c.senders) (stages : s'.stages = c.stages) (sel : s'.roce_selective = s.roce_selective)
+    (receivers : receiversOf s' = receiversOf s) :
+    Renewed (row sentBits (indices x.hosts) ledger x.image slot s).rest (row sentBits marks ledger' x.image slot s').rest where
+  rests := by
+    intro j g there idle
+    obtain ⟨g', at', facts⟩ := K.rests j g there idle
+    exact ⟨g', (congrArg (·.val[j]?) senders).trans at', facts⟩
+  counted all := by
+    change ∀ g ∈ s'.generators.val, Counted s'.roce_selective g
+    rw [senders, sel]; exact K.counted all
+  fixed := (congrArg (·.val.map fixedOf) senders).trans K.fixed
+  records := congrArg recorded sel
+  planned := (congrArg (HostArm.planned ·.val) stages).trans K.planned
+  unreleased old := by
+    change Unreleased s'.generators.val s'.stages.val
+    rw [senders, stages]; exact K.unreleased old
+  table := by
+    simp only [othersOf, row, mark, index, Option.map_some]
+    exact congrArg some K.table
+  indexed := fun _ joins old v is => by
+    have now : some c.index.stage_views = some v := by rw [← is]; simp only [othersOf, row, mark, Option.map_some]
+    obtain rfl := Option.some.inj now
+    have := K.indexed joins (old i.index.stage_views (by simp only [othersOf, row, index, Option.map_some]))
+    change Viewed joins s'.generators.val.length s'.stages.val _
+    rw [senders, stages]; exact this
+  received := fun all => by
+    change ∀ r ∈ (receiversOf s').roce, _
+    rw [receivers]; exact all
+  replies := congrArg (·.fixed) receivers
+
+/-- The starts keep the table of segments within the flows of the run. -/
+theorem _root_.DispatchProof.TcpLedger.Logs.notes {s : image.HostState} {l l' : TcpLedger.Table} {ps : List image.PacketDescriptor}
+    (logs : TcpLedger.Logs s l l' ps) (sorted : TcpLedger.Ordered l.entries) (within : ∀ (i : Nat) (g : image.FlowGeneratorState) (t : image.TcpGenerator),
+      s.generators.val[i]? = some g → g.kind = .Tcp t → TcpLedger.Within g.flow t.total_bytes l)
+    (sole : ∀ {i j : Nat} {g g'}, s.generators.val[i]? = some g → s.generators.val[j]? = some g' → g.flow = g'.flow → i = j) :
+    TcpBurst.Notes s.generators.val l l' := by
+  rcases logs within with ⟨rfl, _⟩ | ⟨i, g, t, here, kind, aside, order, inside, _⟩
+  · exact .refl _ _
+  · refine ⟨fun _ => order, fun old g1 mem t1 kind1 => ?_, fun keep off => aside keep (off g (List.mem_of_getElem? here) t kind)⟩
+    obtain ⟨j, there⟩ := List.mem_iff_getElem?.mp mem
+    by_cases same' : g1.flow = g.flow
+    · obtain rfl := sole there here same'
+      obtain rfl := Option.some.inj (there.symm.trans here)
+      cases kind.symm.trans kind1
+      exact inside
+    · intro e mem' eq q is
+      have was : e ∈ l.entries.filter fun e => decide (e.1 ≠ g.flow) := by
+        rw [← aside (fun f => decide (f ≠ g.flow)) (by simp)]
+        exact List.mem_filter.mpr ⟨mem', by simpa [eq] using same'⟩
+      exact old g1 mem t1 kind1 e (List.mem_filter.mp was).1 eq q is
+
 end DispatchProof.HostArm

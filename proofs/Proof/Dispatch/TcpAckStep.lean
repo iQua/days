@@ -1,6 +1,5 @@
 import Proof.Dispatch.TcpAck
 import Proof.Dispatch.TcpAckCounts
-import Proof.Dispatch.TcpReact
 
 /-! # The protocol step of a TCP sender that receives an acknowledgment
 
@@ -128,23 +127,33 @@ theorem Credits.once {brings : Raw → image.PacketDescriptor → Prop} (single 
       obtain rfl := Option.map_injective (fun a b h => UScalar.eq_of_val_eq h) (wakes.trans wakes'.symm)
       exact ⟨rfl, rfl⟩
 
-/-- **What the call leaves of the sender's host.** `s'` is the host after the call, `g2` its
+/-- **What the acknowledgment and the sender's answer leave of its host.** `w` is the state after the end of the packet,
+    and `y` the one before any stage starts. `s'` is the host in `y`, `g2` its
     sender, `ps` the segments, `timer` the armed timer and `ready` the packet that wakes the
-    transmitter. -/
-structure Outcome (brings : Raw → image.PacketDescriptor → Prop) (sentBits : SentBits) (x y : Rust)
+    transmitter. `b` has the tables of the stages. -/
+structure Outcome (brings : Raw → image.PacketDescriptor → Prop) (sentBits : SentBits) (x w y : Rust)
     (node : image.NodeDescriptor) (a : Raw) (packet : image.PacketDescriptor) (s s' : image.HostState)
+    (i : stage_index.HostStageSlot) (b : Board)
     (position : Usize) (g' g2 : image.FlowGeneratorState) (note : scalar.tcp.Feedback)
     (ps : List image.PacketDescriptor) (timer : Option image.TcpTimerState) (ready : Option event.PayloadId)
     (blank out : Children) : Prop where
-  leaves : Advanced x y node.state_slot.val a packet.flow s s' ps (issues a timer ready)
+  moved : HostMoved x y node.state_slot.val s' { i with index := b.index }
   shape : ∃ gs c v q pending seq, s' = { s with
-    generators := gs, next_payload_seq := c, sourced_packets := v, queue := q, tx_ready_pending := pending, next_origin_seq := seq }
+    generators := gs, stages := b.stages, next_payload_seq := c, sourced_packets := v, queue := q, tx_ready_pending := pending
+    next_origin_seq := seq }
   sender : s'.generators = s.generators.set position g2
   wake : s'.tx_ready_pending = (s.tx_ready_pending || ready.isSome)
-  rows : ∃ rows, Batch a s.next_origin_seq blank rows s'.next_origin_seq out ∧
-    rows.map Recorded.wire = emits a s.next_origin_seq.val (issues a timer ready) ∧
-    ∀ row ∈ rows, row.event.target = a.target ∧ row.marked = false ∧
-      (row.event.kind = .TxReady ∨ row.event.kind = .RetransmissionTimeout)
+  ends : StoreSpec.drop (packets x) a.payload.val false = .ok (packets w)
+  holds : Holds' w y a ps
+  joined : (∀ o ∈ s.queue.contents, ∀ p ∈ ps, o.val ≠ p.id.val) →
+    (s'.queue.contents.map (·.val), (s'.queue.contents.map (·.val)).map (seesIn (packets y))) =
+      line a.key.time_ns (s.queue.contents.map (·.val), (s.queue.contents.map (·.val)).map (seesIn (packets w))) ps
+  own : ∀ p ∈ ps, p.ecn_marked = false ∧ sends s p.flow = true ∧ kindOf p.kind = .data
+  aside : TcpLedger.Aside packet.flow x.tcp_sent_segments.entries y.tcp_sent_segments.entries
+  sorted : TcpLedger.Ordered y.tcp_sent_segments.entries
+  paths : KeepsPaths x y
+  grows : s.next_payload_seq.val ≤ s'.next_payload_seq.val
+  writes : Writes a s.next_origin_seq s'.next_origin_seq blank out (issues a timer ready)
   timers : y.superseded_timers.val = x.superseded_timers.val ++ (note.superseded.map (cancelled node.id)).toList
   /-- Either the acknowledgment asks for nothing, or `prepare` made the plan. -/
   plans : (note.request = none ∧ g2 = g' ∧ timer = none) ∨
@@ -158,10 +167,12 @@ structure Outcome (brings : Raw → image.PacketDescriptor → Prop) (sentBits :
   minted : ∀ p ∈ ps, p.id.val % x.image.nodes.val.length = a.target.val ∧
     s.next_payload_seq.val ≤ p.id.val / x.image.nodes.val.length ∧
     p.id.val / x.image.nodes.val.length < s'.next_payload_seq.val
+  /-- The step of the sender. It does not read the stages. -/
   step :
     let input := decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
       (row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s)
-    Credits brings input a (advances input a (erase s') (TcpLedger.slice (sends s) y.tcp_sent_segments) ps timer ready) (freed note)
+    Credits brings input a (advances input a (erase { s' with stages := s.stages }) (TcpLedger.slice (sends s) y.tcp_sent_segments)
+      ps timer ready) (freed note)
 
 /-- The part of a host in a ledger, after an acknowledgment. -/
 theorem Cleared.kept {l l' : TcpLedger.Table} {flow : event.FlowId} {k : Option U64} (cleared : Cleared l l' flow k)
@@ -185,9 +196,9 @@ theorem Cleared.within {l l' : TcpLedger.Table} {flow f : event.FlowId} {k : Opt
     (`stays`), and the waiting packets are older than the host's counter (`older`). -/
 theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : Rust}
     {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor} {header : image.TcpAckHeader}
-    {flow : image.FlowDescriptor} {s : image.HostState} {i : stage_index.HostStageSlot} {position : Usize}
+    {flow : image.FlowDescriptor} {s : image.HostState} {i : stage_index.HostStageSlot} {b : Board} {position : Usize}
     {g g' : image.FlowGeneratorState} {note : scalar.tcp.Feedback} {blank out : Children}
-    (C : Credited flow.dctcp x w z node a packet header s i s.stages i.index position g g' note)
+    (C : Credited flow.dctcp x w z node a packet header s i b position g g' note)
     (after : Refills false z y node a packet.flow note blank out) (whole : x.local_node = none)
     (own : node.id = a.target) (named : packet.id = a.payload) (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries)
     (mine : g.flow = packet.flow) (kept : g'.flow = g.flow) (low : a.target.val < x.image.nodes.val.length)
@@ -199,13 +210,8 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
       o.val / x.image.nodes.val.length < s.next_payload_seq.val)
     (brought : brings a packet) (kind : packet.kind = .TcpAck header)
     (route : scalar.image_flow x.image packet.flow = ok (.Ok flow)) :
-    ∃ s' g2 ps timer ready, Outcome brings sentBits x y node a packet s s' position g' g2 note ps timer ready blank out := by
-  obtain ⟨T, index, first, generator, step, ⟨hs, rs, cs, l, rfl, state, written, form⟩, _, _, cleared, cancels⟩ := C
-  have slots : layout hs = layout x.hosts := by
-    refine Prod.ext (Eq.trans written ?_) form
-    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp index
-    exact (congrArg _ eq.symm).trans (List.set_getElem_self fits)
-  clear written
+    ∃ s' g2 ps timer ready, Outcome brings sentBits x w y node a packet s s' i b position g' g2 note ps timer ready blank out := by
+  obtain ⟨T, index, first, generator, step, ⟨hs, rs, cs, l, rfl, state, slots, form⟩, _, _, tables, cleared, cancels⟩ := C
   have on : sends s packet.flow = true :=
     List.any_eq_true.mpr ⟨g, List.mem_of_getElem? generator, by simp [mine]⟩
   obtain ⟨aside, sorted', sliced⟩ := cleared.kept sorted
@@ -219,16 +225,13 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
   | none =>
     rw [asks] at after
     obtain ⟨rfl, rfl⟩ := after
-    refine ⟨{ s with generators := s.generators.set position g' }, g', [], none, none, ?_⟩
+    refine ⟨{ s with generators := s.generators.set position g', stages := b.stages }, g', [], none, none, ?_⟩
     exact
-      { leaves :=
-          { host := T.host, hosts := state, slots := slots, switches := T.switches, whole := T.whole.trans whole
-            net := T.net, aside := aside, flag := T.flag, store := T.store
-            stock := ⟨packets w, named ▸ T.ends, by simp, rfl, fun _ => rfl⟩
-            distinct := by simp, data := by simp, paths := T.paths.around rfl rfl rfl rfl rfl
-            grows := Nat.le_refl _, busy := rfl, departed := rfl, records := rfl, cursor := rfl }
+      { moved := ⟨state, slots, form, T.whole, T.net, T.switches.1, T.switches.2.1, T.switches.2.2, T.flag⟩
+        ends := named ▸ T.ends, holds := ⟨T.store, by simp, fun _ _ => rfl, by simp⟩, joined := fun _ => rfl, own := by simp
+        aside := aside, sorted := sorted', paths := T.paths.around rfl rfl rfl rfl rfl, grows := Nat.le_refl _
         shape := ⟨_, _, _, _, _, _, rfl⟩, sender := rfl, wake := by simp
-        rows := ⟨[], .nil .., rfl, by simp⟩
+        writes := ⟨[], .nil .., rfl, rfl⟩
         timers := cancels
         plans := .inl ⟨asks, rfl, rfl⟩
         logs := fun g t at' flow kind _ _ _ within => .inr ⟨_, g, t, at', kind, flow ▸ aside, sorted',
@@ -238,14 +241,20 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
   | some r =>
     rw [asks] at after
     obtain ⟨plan, v, prepare, install⟩ := after
-    let h : image.HostState := { s with generators := s.generators.set position g' }
+    let h : image.HostState := { s with generators := s.generators.set position g', stages := b.stages }
     have hostZ : (states hs)[node.state_slot.val]? = some h := by rw [state, List.getElem?_set_self there]
     obtain ⟨h', i', position', g1, g2, choice, nodes, cursor, sourced, sent, ready, A⟩ :=
       attempted (by exact T.whole.trans whole) (by exact hostZ) (by exact T.store) own prepare install
     obtain ⟨q, pending, seq, rfl⟩ := A.row
-    have index' := A.index
-    obtain rfl : i' = i := Option.some.inj ((index'.symm.trans (congrArg (·[node.state_slot.val]?) (layout_indices slots))).trans index)
-    obtain rfl : position' = position := by simpa using A.first.symm.trans first
+    have there' := (List.getElem?_eq_some_iff.mp index).1
+    obtain rfl : i' = { i with index := b.index } := by
+      have at' : (indices hs)[node.state_slot.val]? = some i' := A.index
+      rw [slots, List.getElem?_set_self there'] at at'
+      exact (Option.some.inj at').symm
+    obtain rfl : position' = position := by
+      have one := first_position_of A.first
+      rw [show b.index.generators_by_flow = i.index.generators_by_flow from tables.table] at one
+      simpa using one.symm.trans (first_position_of first)
     obtain rfl : g1 = g' := by
       have at' : (s.generators.set position' g').val[position'.val]? = some g1 := A.generator
       rw [alloc.vec.Vec.set_val_eq, List.getElem?_set_self (List.getElem?_eq_some_iff.mp generator).1] at at'
@@ -274,7 +283,6 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
       fun p mem => (fromFlow p (by simpa [alloc.vec.Vec.deref] using mem)).1
     obtain ⟨aside2, sorted2⟩ := TcpLedger.recorded_attempts sorted' planned records
     obtain ⟨_, net, switches, bytes, orders, timers, spray, flag⟩ := A.other
-    obtain ⟨rows, batch, wires, rings⟩ := A.sends
     have grows : s.next_payload_seq.val ≤ cursor.val := by have := made.used; dsimp only [h] at this; omega
     have segments : y.tcp_sent_segments = sent := A.segments
     have enters : packets y = TcpSend.Enter a.key.time_ns (packets w) plan.packets.val := A.enters
@@ -286,17 +294,15 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
       generators := h.generators.set position' g2, next_payload_seq := cursor, sourced_packets := sourced
       queue := q, tx_ready_pending := pending, next_origin_seq := seq }, g2, plan.packets.val, plan.timer, ready, ?_⟩
     refine
-      { leaves :=
-          { host := T.host, hosts := ?_, slots := A.slots.trans slots
-            switches := ⟨switches.trans T.switches.1, bytes.trans T.switches.2.1, orders.trans T.switches.2.2⟩
-            whole := A.other.1.trans (T.whole.trans whole), net := net.trans T.net
-            aside := segments ▸ aside.trans aside2, flag := flag.trans T.flag, store := A.store
-            stock := ⟨packets w, named ▸ T.ends, absent, enters, waits⟩
-            distinct := A.distinct
-            data := fun p mem => ?_
-            paths := ?_, grows := grows, busy := rfl, departed := rfl, records := rfl, cursor := ?_ }
+      { moved := ⟨?_, (congrArg Prod.fst A.slots).trans slots, (congrArg Prod.snd A.slots).trans form,
+          A.other.1.trans T.whole, net.trans T.net, switches.trans T.switches.1, bytes.trans T.switches.2.1,
+          orders.trans T.switches.2.2, flag.trans T.flag⟩
+        ends := named ▸ T.ends, holds := A.holds, joined := waits
+        own := fun p mem => ?_
+        aside := segments ▸ aside.trans aside2, sorted := segments ▸ sorted2
+        paths := T.paths.later net spray fun p stored was => ?_, grows := grows
         shape := ⟨_, _, _, _, _, _, rfl⟩, sender := writes, wake := A.wake.2
-        rows := ⟨rows, batch, wires, rings⟩
+        writes := A.writes
         timers := by rw [timers]; exact cancels
         plans := .inr ⟨_, _, _, _, _, _, _, _, plan, by rw [asks]; simp, rfl, rfl, prepares⟩
         logs := fun g t at' flow kind counted fixed silent within => by
@@ -316,30 +322,14 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
       rw [state, List.set_set]
     · obtain ⟨own', ⟨header, data⟩, unmarked⟩ := fromFlow p mem
       exact ⟨unmarked, by rw [data]; rfl, own' ▸ on⟩
-    · have last : ∀ d, (Choosing w) → scalar.TransitionState.spray_decoded_data_path y d =
-          scalar.TransitionState.spray_decoded_data_path w d := fun d before =>
-        path_congr net before (fun rt eq => before rt (spray ▸ eq)) (by rw [spray])
-      refine ⟨fun b rt eq => T.paths.choosing b rt (spray ▸ eq), fun b d stored was => ?_,
-        (by rw [spray] : y.spray.isSome = w.spray.isSome).trans T.paths.sprays⟩
-      refine (last d (T.paths.choosing b)).trans (T.paths.path b d ?_ was)
-      -- A packet that is stored before and after the call is not a new one, so it is stored in `w`.
-      intro gone
-      have now : packets w d.id.val = none := by
-        change (StoreProof.storeView w.packets d.id.val).map _ = _
-        rw [StoreProof.storeView_eq, gone]; rfl
-      by_cases new : d.id.val ∈ plan.packets.val.map (·.id.val)
-      · obtain ⟨p, inside, eq⟩ := List.mem_map.mp new
-        obtain ⟨home, low', _⟩ := minted p inside
-        have other : packets w d.id.val = packets x d.id.val :=
-          drop_other T.ends (by rw [← eq, named]; exact differs _ home low')
-        refine was ?_
-        rw [← StoreProof.storeView_eq]; exact Option.map_eq_none_iff.mp (other.symm.trans now)
-      · refine stored ?_
-        have this : packets y d.id.val = none := by rw [enters, TcpSend.Enter.other new]; exact now
-        rw [← StoreProof.storeView_eq]; exact Option.map_eq_none_iff.mp this
-    · have := congrArg List.length wires
-      simp only [List.length_map, emits, List.length_mapIdx] at this
-      rw [(batch_result batch).2.1, this]
+    · -- A packet that is stored before and after the call is not a new one, so it is stored in `w`.
+      by_cases new : p ∈ plan.packets.val.map (·.id.val)
+      · obtain ⟨q, inside, rfl⟩ := List.mem_map.mp new
+        obtain ⟨home, low', _⟩ := minted q inside
+        have other : packets w q.id.val = packets x q.id.val :=
+          drop_other T.ends (by rw [named]; exact differs _ home low')
+        exact other ▸ was
+      · rwa [enters, TcpSend.Enter.other new] at stored
     · rw [segments]
       refine .sends hears asks ((TcpLedger.select_slice on l _).trans A.chooses) size prepares
         (TcpLedger.recorded_slice sorted' planned on records) (A.wake.1.trans ?_)

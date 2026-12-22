@@ -67,7 +67,8 @@ theorem Walks.of {T : Type} {n : Notebook T} {last : T} {net : RustTime.image.Si
       have walked := walks.answers s inS _ row (cause.imp_left fun ⟨h, inH, g, inG, own, busy, _⟩ =>
         ⟨h, inH, g, inG, own, busy⟩)
       simpa [kind] using walked
-    · rename_i data feedback
+    · exact fits.elim
+    · rename_i data feedback _
       unfold SwitchArm.Facts.travels at travels
       cases kind : t.kind <;> simp_all [PacketKind.deliveryLane]
 

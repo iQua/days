@@ -64,6 +64,7 @@ structure Landed (x y : Rust) (slot : Nat) (a : Raw) (s s' : image.HostState) (p
   distinct : ((ps ++ qs).map (·.id.val)).Nodup
   own : ∀ p ∈ ps ++ qs, p.ecn_marked = false ∧ sends s p.flow = true ∧ Deferred (kindOf p.kind)
   data : ∀ p ∈ ps, kindOf p.kind = .data
+  later : ∀ p ∈ qs, p.kind = .Data ∨ p.kind = .StageNotify
   paths : KeepsPaths x y
   grows : s.next_payload_seq.val ≤ s'.next_payload_seq.val
   busy : s'.in_service = s.in_service
@@ -87,7 +88,7 @@ private def bringsProposed (later : List Nat) (q : event.NodeId × event.EventKi
     pacer. `later` are the packets of the pacing timers. -/
 def OpAt (image : SimulationImage (family (Role Kept))) (node : event.NodeId) (later : List Nat) (o : scalar.ChildEmission) : Prop :=
   o.target = node ∧ (o.kind = .TxReady ∨ o.kind = .RetransmissionTimeout ∨
-    o.kind = .PacingTimer ∧ (o.payload.val ∈ later ∨ ¬Deferred (image.packetIdentity o.payload.val).kind))
+    o.kind = .PacingTimer ∧ (o.payload.val ∈ later ∨ (image.packetIdentity o.payload.val).kind = .rocePacingTimer))
 
 /-- The later packets that the events `ops` bring, in order. -/
 def landedRung (later : List Nat) (ops : List scalar.ChildEmission) : List Nat :=
@@ -130,7 +131,7 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
     {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
-    (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
+    (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup) (listed : Listed image fix.identity)
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
       (states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → Deferred f.kind →
       sends h f.flow = true → m.id ∈ course p)
@@ -264,7 +265,7 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
   obtain ⟨rows, batch, wires, parts⟩ := writes
   have kinds : ∀ row ∈ rows, row.event.target = a.target ∧ row.marked = false ∧ (row.event.kind = .TxReady ∨
       row.event.kind = .RetransmissionTimeout ∨ row.event.kind = .PacingTimer ∧
-        (row.event.payload.val ∈ plan.join.later ∨ ¬Books image row.wire)) := by
+        (row.event.payload.val ∈ plan.join.later ∨ (image.packetIdentity row.event.payload.val).kind = .rocePacingTimer)) := by
     intro row inside
     have there' : proposed row ∈ ops.map fun o => (o.target, o.kind, o.payload, o.time_ns, false) :=
       parts ▸ List.mem_map_of_mem inside
@@ -273,8 +274,7 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     obtain ⟨target, kind', payload, _, unmarked⟩ := eq
     obtain ⟨one, three⟩ := rings o isOp
     rw [kind', payload] at three
-    exact ⟨by rw [← target, one, own], unmarked.symm, three.imp_right (.imp_right fun ⟨k, which⟩ =>
-      ⟨k, which.imp_right fun token booked => token booked.2⟩)⟩
+    exact ⟨by rw [← target, one, own], unmarked.symm, three⟩
   have count : s'.next_origin_seq.val = s.next_origin_seq.val + ops.length := by
     have one := (EventProof.batch_result batch).2.1
     have two := congrArg List.length parts
@@ -352,13 +352,13 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
   have does : replies .host (before.localState mid) a plan timer := by rw [here]; exact does records
   -- The identity that the run fixed for a new packet.
   have identity : ∀ p ∈ both, fix.identity p.id.val = some (factsOf p) := fun p inside =>
-    run.made there called _ _ (by change (packets shown p.id.val).map _ = _; rw [entry p inside]; rfl) (unissued p inside)
+    run.made there called _ _ (by change (packets shown p.id.val).map _ = _; rw [entry p inside]; rfl) (unissued p inside) (sized p inside)
   refine E.answers (SPRAY := SPRAY) (net := net) (fits := fits) (rows := rows) (blank := blank) (req := req)
     apart (filled there) owned ids distinct run.quiet buf held rest' sync wf live mem owner
     (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl ?soon ?order F.grows
     (by rw [exact_new]; exact F.distinct) ?counted (by simp [plan]) ?brought ?own ?again ?starts (run.booked there) (run.carried there) empty batch
     wires does request (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there)
-    F.paths renewed F.flag (congrArg Prod.snd F.slots) segments ?shows ?fit ?queued ?records next
+    F.paths renewed F.flag (congrArg Prod.snd F.slots) segments ?shows ?fit ?laters ?queued ?records next
   case soon =>
     intro row inside is
     rcases (kinds row inside).2.2 with k | k | ⟨k, _⟩ <;> rw [k] at is <;> cases is
@@ -383,7 +383,10 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     obtain ⟨target, plain, wake | timer | ⟨pace, which⟩⟩ := kinds row inside
     · exact ⟨target, plain, .inl wake⟩
     · exact ⟨target, plain, .inr (.inr (.inl timer))⟩
-    · exact ⟨target, plain, .inr (.inl ⟨pace, fun booked => .inl (which.resolve_right fun free => free booked)⟩)⟩
+    · refine ⟨target, plain, .inr (.inl ⟨pace, which.symm.imp_right ?_⟩)⟩
+      intro isNew
+      obtain ⟨q, is, eq⟩ := mine.mp ((onlyNew _).mp (List.mem_append_right _ isNew))
+      exact ⟨by rw [← eq, listed.packet (identity q is)]; exact (F.own q is).2.2, .inl isNew⟩
   case again =>
     intro row inside _ _ booked _ same' _
     rcases (kinds row inside).2.2 with k | k | ⟨_, isNew | free⟩
@@ -391,7 +394,7 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     · have := booked.1; simp [Recorded.wire, EventProof.wire, k, kind] at this
     · obtain ⟨q, is, eq⟩ := mine.mp ((onlyNew _).mp (List.mem_append_right _ isNew))
       exact absurd (eq.trans same') (foreign q is)
-    · exact absurd booked free
+    · exact absurd booked.2 (not_deferred free)
   case starts =>
     intro p inside
     obtain ⟨q, is, rfl⟩ := mine.mp ((onlyNew p).mp inside)
@@ -403,6 +406,12 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     rw [entry q is] at at'
     cases at'
     exact sized q is
+  case laters =>
+    intro r _ _ inside e' stored'
+    obtain ⟨q, is, eq⟩ := List.mem_map.mp (show r.event.payload.val ∈ qs.map (·.id.val) from inside)
+    rw [← eq, entry q (List.mem_append_right _ is)] at stored'
+    obtain rfl := Option.some.inj stored'
+    exact F.later q is
   case shows =>
     intro p old
     by_cases eq : p = a.payload.val

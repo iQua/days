@@ -23,7 +23,7 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 /-- The fixed part of the records gives the stages that wait. -/
 theorem named_planned {joins : Slice event.FlowId} {side : image.StageDependencies → image.StagePredecessors} {stages stages' : Records} (blind : ∀ s, side (plannedOf s).dependencies = side s.dependencies)
     (same' : planned stages' = planned stages) (count : Nat) (flow : event.FlowId) :
-    named joins side stages' count flow = named joins side stages count flow := by
+    awaiting joins side stages' count flow = awaiting joins side stages count flow := by
   have parts : ∀ (l : Records) (p : Nat), (l[p]?.join).elim [] (fun s => parents joins (side s.dependencies)) =
       ((planned l)[p]?.join).elim [] fun s => parents joins (side s.dependencies) := by
     intro l p
@@ -166,7 +166,7 @@ theorem counted_indexed {joins : Slice event.FlowId} {gens gens' : stage_index.P
 /-! ## A completion -/
 
 /-- What `complete_stage` writes. -/
-theorem completed_stage {stage : Option image.CollectiveStage} {flow completed : event.FlowId}
+theorem completed_record {stage : Option image.CollectiveStage} {flow completed : event.FlowId}
     {completion : scalar.CompletionSignal} {cause : scalar.PendingCollectiveProgress} {next : image.CollectiveStage}
     (run : scalar.complete_stage stage flow completed completion = ok (some (cause, next))) :
     ∃ s n, stage = some s ∧ next = { s with dependencies := { s.dependencies with local_completed := n } } := by
@@ -235,7 +235,7 @@ theorem completed_indexed {joins : Slice event.FlowId} {gens gens' : stage_index
         obtain ⟨_, refresh, write⟩ := bound write
         cases same write
         obtain ⟨items, rfl⟩ := stage_set set
-        obtain ⟨s, n, rfl, rfl⟩ := completed_stage complete
+        obtain ⟨s, n, rfl, rfl⟩ := completed_record complete
         have was := stage_read look
         simp only [uncurry] at run5
         obtain ⟨_, _, run6⟩ := bound run5

@@ -80,6 +80,7 @@ structure Touched (image : SimulationImage (family (Role H))) (course : Course) 
   clock : Clock l.rest N.wire (l.waiting (seenIn x R.queue) ++ seenIn x R.busy.toList)
   behind : ∀ wfq, wfqOf l.rest = some wfq → wfq.last_updated_ns.val ≤ a.key.time_ns.val
   lines : Lines l.rest N.cursor (l.waiting (seenIn x R.queue))
+  wires : HostArm.wiresOf l.rest.queues = HostArm.wiresOf R.rest.queues
 
 /-! ## The arm -/
 
@@ -285,7 +286,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       image.packetIdentity d.id.val = ⟨d.id.val, d.flow.val, d.size_bytes.val, kindOf d.kind⟩ := by
     intro c inside goes d ok now
     have eq : c.wire.payload = d.id.val := congrArg UScalar.val ok.packet
-    have fixed' := made _ _ (show (packets shown c.wire.payload).map _ = _ by rw [now]; rfl) (unissued c inside goes)
+    have fixed' := made _ _ (show (packets shown c.wire.payload).map _ = _ by rw [now]; rfl) (unissued c inside goes) ok.fits
     rw [eq] at fixed'
     exact listed.packet fixed'
   have bitsQ : bits = R.queue.filter (fun p => ((storage fix.sent hosts).table x p).any Resident.marked) ++
@@ -494,7 +495,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         simp only [Reads.bit, ok.kind]; rfl
       rw [arrive, show packets shown c.event.payload.val = _ from now, ok.plain]
       exact ok.bit
-  have quiet : HostArm.Quiet x shown := .of_hosts T.hosts (HostArm.switches_kept (.inr ⟨_, _, T.own⟩)) T.calm
+  have quiet : HostArm.Quiet x shown := .of_hosts T.hosts (HostArm.switches_kept (.inr ⟨_, _, _, T.own, T.old, by rw [T.row]; exact T.wires⟩)) T.calm
   have still := run.still trace
   have stores : Stores image (reads SPRAY net fits payloads) x shown before mid (project fix.marks a) result :=
     { grows := grows

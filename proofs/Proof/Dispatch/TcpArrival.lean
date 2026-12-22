@@ -81,6 +81,6 @@ theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bo
       flow := rfl }
     (by rw [row]; exact ⟨rfl, rfl, rfl, rfl⟩) (does.hears net) (by change _ = _; rw [row])
     (fun s' after => includes (tcp_acknowledges does own brought' kind' route after))
-    (fun _ => ⟨mark, data, by rw [packet]; rfl⟩)
+    (fun _ => ⟨mark, data, by rw [packet]; rfl⟩) (views := .still (congrArg (·.stages.val) row) rfl)
 
 end DispatchProof.HostArm

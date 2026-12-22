@@ -206,7 +206,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
     (live : IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) before.pending)
     (mem : (⟨id, .host, place⟩ : NodeDescriptor) ∈ image.nodes) (owner : id = a.target.val)
     (role : handler h = (.host, .retransmissionTimeout)) (due : a.kind = .RetransmissionTimeout)
-    (token : ¬Deferred (image.packetIdentity a.payload.val).kind)
+    (token : (image.packetIdentity a.payload.val).kind = .rocePacingTimer)
     (read : before.localState ⟨id, .host, place⟩ =
       decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R)
     (empty : blank.val = [])
@@ -282,11 +282,13 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
     have moves : Moves image (counters payloads) course before mid (project marks a) result := by
       refine ⟨body.travels, ?_, fun c inside came => absurd came (packetless c inside).1, ?_,
         fun c inside done => absurd done (packetless c inside).2,
-        fun c inside came => absurd (.inr came) (packetless c inside).1, grows, body.keeps.copies, on, issued, on', issued'⟩
+        fun c inside => ⟨fun came => absurd (.inr came) (packetless c inside).1, fun _ => ?_⟩, grows, body.keeps.copies, on, issued, on', issued'⟩
       · exact fun p waits unused => absurd (List.mem_append_left _ (body.still.1 ▸ waits)) (unused.1 _ mem)
       · intro c inside books
         obtain ⟨i, _, rfl⟩ := List.mem_mapIdx.mp inside
-        exact absurd books.2 token
+        exact absurd books.2 (not_deferred token)
+      · obtain ⟨i, _, rfl⟩ := List.mem_mapIdx.mp inside
+        exact .inl token
     have same : packets y = packets x := by simp only [packets, E.stored]
     have paths : KeepsPaths x y := .of E.net E.choices
     have stored : Stores image (reads SPRAY net fits payloads) x y before mid (project marks a) result :=
@@ -306,7 +308,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
         sends := fun c inside came => absurd came (packetless c inside).1
         carries := fun c inside books => by
           obtain ⟨i, _, rfl⟩ := List.mem_mapIdx.mp inside
-          exact absurd books.2 token }
+          exact absurd books.2 (not_deferred token) }
     rw [rest']
     refine ⟨stateN.range range, E.real real, ?_, ?_, on', ?_, issued', lining.step trivial,
       stays body (start.trans (congrFun sync.cursor id)) grown marked'

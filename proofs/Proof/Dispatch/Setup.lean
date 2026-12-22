@@ -1,0 +1,197 @@
+import Proof.Dispatch.Launch
+import Proof.Dispatch.Mapped
+import Proof.Dispatch.StartPorts
+
+/-! # One run of the shipped driver, ready for its arms
+
+`Assembly.assembled` proves the run of the driver from the nine arms, for a `Setting`.
+`Launch.setting` is the setting of a real run: its model image is `runImage`, and its first state
+is the one that `new` returns. This file proves for it what the start owes: `Machine`,
+`Accepted`, `Mapped`, `Listed` and `Whole`. -/
+
+namespace DispatchProof.Start
+
+open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
+open Model Completion SwitchArm Assembly
+open HostArm (kindOf payloads pathsOf)
+
+variable {HeapT M A Y : Type} [Ord M]
+
+/-- **One run of the driver** `d` from the state `x` that `new` returns for the image `im`:
+    the queue's containers, the two flags, the condition `fits` on new packets, the fact
+    `good` about switch ports, and the log. -/
+structure Launch (HeapT M A Y : Type) where
+  c : Containers HeapT M A
+  d : Driver A State Y
+  sides : Sides
+  HPCC : Bool
+  SPRAY : Bool
+  fits : SwitchArm.Facts → Prop
+  good : Kept → Prop
+  im : Image
+  x : State
+  log : List (Visit HeapT M State)
+
+/-- **The setting of the run**, with its model image. -/
+noncomputable def Launch.setting (l : Launch HeapT M A Y) : Setting HeapT M A Y where
+  c := l.c
+  d := l.d
+  image := imageAt l.sides l.SPRAY l.fits l.im l.x l.log
+  net := l.im
+  HPCC := l.HPCC
+  SPRAY := l.SPRAY
+  fits := l.fits
+  good := l.good
+  course := Wiring.courseOf (imageAt l.sides l.SPRAY l.fits l.im l.x l.log) l.im
+    (pathsOf (valuesAt l.SPRAY l.fits l.im l.x l.log).chosen)
+  x₀ := l.x
+  events := l.im.initial_events.val
+  log := l.log
+
+variable {l : Launch HeapT M A Y} {mode : scalar.ObservationMode}
+
+/-- The values of the setting are those that its model image is made from. -/
+theorem Launch.values : l.setting.values = valuesAt l.SPRAY l.fits l.im l.x l.log := rfl
+
+theorem Launch.listed : HostArm.Listed l.setting.image l.setting.values.identity := runImage_listed
+
+/-- What this theorem needs of the driver, of the tables of routes and links, and of the
+    paths of sprayed packets. -/
+structure Driven (r : Setting HeapT M A Y) (selected : Into.Selected) (t : Tables r.d r.image) : Prop where
+  nodes : r.d.nodes = r.net.nodes.deref
+  stop : r.d.stop = r.net.stop_time_ns
+  valid : Nonempty (Validated r.d r.net.initial_events.deref)
+  enters : Into.Enters r.d selected
+  takes : Into.Takes r.d
+  tabled : Wiring.Tabled r.d r.image r.net t
+  decoded : Wiring.Decoded r.image r.net (pathsOf r.values.chosen)
+  choices : Decodes r.SPRAY r.net r.x₀
+  marks : r.c.marks = r.values.marks
+
+variable {selected : Into.Selected} {t : Tables l.setting.d l.setting.image}
+  (p : Passed l.im (pathsOf l.setting.values.chosen)) (start : Starts l.im mode l.x) (o : Driven l.setting selected t)
+
+include p start o in
+/-- The image of the run is well formed. -/
+theorem Passed.formed : StaticImageWellFormed l.setting.image ∧ InitialEventsRoleCorrect l.setting.image := by
+  have h := p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log)
+  have owned := DispatchProof.Projects.owned h.toProjects p.exact.1 p.exact.2
+  obtain ⟨next, ⟨checked⟩, counts⟩ := p.reserved
+  exact h.static o.nodes o.valid.some t p.one owned p.marks p.owners
+    (runImage_reserved h owned p.one (p.positions h (Wiring.wired o.tabled o.decoded).distinct) p.ids p.tokens
+      p.named checked counts)
+
+include p start o in
+/-- **`Machine` of the run.** -/
+theorem Passed.machine : Machine l.setting selected where
+  enters := o.enters
+  takes := o.takes
+  nodes := o.tabled.nodes
+  stop := congrArg UScalar.val o.stop
+  static := (p.formed start o).1
+  oracle := (p.formed start o).1.2.2.2.2.2.2.2.2.2.1
+  distinct := (Wiring.wired o.tabled o.decoded).distinct
+  marks := o.marks
+
+/-- **`Accepted` of the run**, from the image alone. `one` is the validator's check that no
+    two senders have one flow. -/
+theorem Passed.accepted {via : Wiring.Choices} (p : Passed l.im via) (one : HostArm.OneSender l.im) : Accepted l.setting where
+  count := by simp [Launch.setting, runImage, withStores, nodesOnly]
+  small := by
+    intro m mem
+    obtain ⟨e, own, rfl⟩ := List.mem_map.mp (show m ∈ l.im.nodes.val.map descriptor from mem)
+    obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp own
+    have low := (List.getElem?_eq_some_iff.mp at').1
+    change e.id.val < (l.im.nodes.val.map descriptor).length
+    rw [p.nodes i e at', List.length_map]; exact low
+  arenas k := by
+    change ((imageRows _ l.im (caches l.x) k).map _).length = _
+    rw [List.length_map]
+    cases k <;> exact List.length_mapIdx
+  one := one
+
+/-- **`Mapped` of the run.** `placed` is the validator's check that each sender is at the
+    source of its flow. -/
+theorem Driven.mapped (o : Driven l.setting selected t)
+    (placed : ∀ n ∈ l.im.nodes.val, n.kind = .Host → ∀ h, l.im.host_states.val[n.state_slot.val]? = some h →
+      ∀ g ∈ h.generators.val, ∃ f ∈ l.im.flows.val, f.id = g.flow ∧ f.source = n.id) : Mapped l.setting t where
+  tabled := o.tabled
+  decoded := o.decoded
+  course := rfl
+  placed := by
+    intro m mem host h here g own
+    obtain ⟨n, inside, rfl⟩ := List.mem_map.mp (show m ∈ l.im.nodes.val.map descriptor from mem)
+    have kind : n.kind = .Host := by
+      cases is : n.kind with
+      | Host => rfl
+      | Switch => simp [descriptor, role, is] at host
+    obtain ⟨f, mf, id, source⟩ := placed n inside kind h here g own
+    exact ⟨f, by change f ∈ l.im.flows.deref.val; rw [slice_val]; exact mf, id, congrArg UScalar.val source⟩
+
+include p start o in
+/-- **Each switch port of the run satisfies `Ported`**, in a run without HPCC. The control
+    channels are those that the validator's lane checks claimed. -/
+theorem Passed.ported (linking : Linking l.im t.channels.controls.owners)
+    (channels : t.channels.channels = l.im.channels.deref) :
+    ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, SwitchReady.Ported l.setting.image l.im r.rest := by
+  have h := p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log)
+  have owned := DispatchProof.Projects.owned h.toProjects p.exact.1 p.exact.2
+  have nodes := o.tabled.nodes
+  have same := o.tabled.links
+  obtain ⟨links, linked, ids, ends, table⟩ := t
+  dsimp only at same linking channels
+  subst same
+  have joined : ∀ k ∈ l.im.links.deref.val, LinkFacts l.d.nodes.val k := by
+    intro k mem
+    obtain ⟨j, low, rfl⟩ := List.getElem_of_mem mem
+    exact links_loop_facts l.d.nodes _ _ 0#usize rfl ends j low (by simp)
+  have declared {id : event.NodeId} (found : ∃ n ∈ l.d.nodes.val, n.id = id) : ∃ n ∈ l.setting.image.nodes, n.id = id.val := by
+    obtain ⟨n, mem, rfl⟩ := found
+    exact ⟨descriptor n, nodes ▸ List.mem_map_of_mem mem, rfl⟩
+  refine start.ported linking (table.facts nodes (p.formed start o).1.1 linked joined)
+    (fun k mem => ⟨declared (joined k mem).source, declared (joined k mem).target⟩) channels p.one fun i low => ?_
+  have inside : i < ((imageAt l.sides l.SPRAY l.fits l.im l.x l.log).stateArena .switch).length := by
+    rw [h.toProjects.arena, List.length_map]; exact lt_of_lt_of_eq low List.length_mapIdx.symm
+  obtain ⟨m, declared', kind, rfl, _⟩ := (owned.2 _ _).mp inside
+  obtain ⟨n, own, rfl⟩ := List.mem_map.mp (show m ∈ l.im.nodes.val.map descriptor from declared')
+  refine ⟨n, own, ?_, rfl⟩
+  cases is : n.kind with
+  | Switch => rfl
+  | Host => simp [descriptor, role, is] at kind
+
+include p start o in
+/-- **`Whole` of the run**: the state that `new` returns has all facts that the arms keep.
+    `ported` is the fact about the link control of the switch ports: `Passed.ported` gives it for
+    a run without HPCC. -/
+theorem Passed.whole (paced : Paced l.im) (flowing : Flowing l.im)
+    (ported : ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, l.good r.rest)
+    (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y : Y} {final : State}
+    (startup : Startup l.c l.setting.image q)
+    (calls : Calls l.c l.d q l.x y (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) l.log last final)
+    (memory : ∀ visit ∈ l.log, StorageOK l.c visit) :
+    InitialMachine l.setting.image (prepared l.setting.image fallback) ∧
+      Whole l.setting q last y final (prepared l.setting.image fallback) := by
+  have h := p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log)
+  have owned := DispatchProof.Projects.owned h.toProjects p.exact.1 p.exact.2
+  have machine := p.machine start o
+  obtain ⟨static, roles⟩ := p.formed start o
+  obtain ⟨init, agree⟩ := prepare static roles fallback
+  have positions := p.positions h machine.distinct
+  obtain ⟨claims, outside⟩ := p.claimed
+  have rep := startup.represents init
+  have stage := (p.run start o.choices o.nodes o.valid.some o.tabled o.decoded machine.reuse calls memory init rep o.marks).2
+  have arena := start.arena h.toProjects
+  have valid : l.setting.shape.valid l.x (prepared l.setting.image fallback) := by
+    refine ⟨start.unused.timers, start.range h.toProjects owned, start.real p.one, ?_,
+      h.sound owned p.one positions claims outside static.2.2.2.2.2.2.2.2.1 static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2,
+      h.on_course owned p.one positions claims outside static.1, h.ticking owned p.one p.stands paced,
+      h.issued owned p.one positions, start.lining h owned p.one p.stands flowing paced, stage⟩
+    intro r mem
+    rw [start.rows] at mem
+    exact ported r mem
+  exact ⟨init, calls, memory, rep, by
+    change Agrees l.setting.image (Model.arena (store (valuesAt l.SPRAY l.fits l.im l.x l.log).sent) l.x) _
+    rw [arena]; exact agree,
+    (valid_decoded static.1 l.x _ valid).initial arena (h.toProjects.origins owned), valid⟩
+
+end DispatchProof.Start

@@ -1,7 +1,7 @@
 import Proof.Dispatch.Attempts
 import Proof.Dispatch.FeedbackArrival
 import Proof.Dispatch.RoceFeedback
-import Proof.Dispatch.StageComplete
+import Proof.Dispatch.StagePair
 
 /-! # A TCP acknowledgment at its sender, on the shipped code
 
@@ -9,8 +9,7 @@ import Proof.Dispatch.StageComplete
 the ledger and the superseded timer, and sends what the pair asks for. `credited` reads one
 successful call, for every form of the host store, with or without DCTCP and per-packet
 spraying, at a host with or without stage records. The last byte of a stage ends it; the
-release of the stages that waited for it stays the last call of the result. `credited_bare` is
-the same for a host without stage records, where nothing is released. -/
+release of the stages that waited for it stays the last call of the result. -/
 
 namespace DispatchProof.HostArm
 
@@ -75,13 +74,41 @@ def heard (dctcp : Bool) (packet : image.PacketDescriptor) (header : image.TcpAc
   { acknowledgment := header.acknowledgment, echoed_sent_time_ns := header.echoed_sent_time_ns
     ece := dctcp && packet.ecn_marked }
 
+/-- The end of a pair, if the acknowledgment covers the last byte of the flow. -/
+def lastAck (note : scalar.tcp.Feedback) (header : image.TcpAckHeader) : Option (U64 × U64 × U64) :=
+  if note.stage_completed then note.through.map (·, header.echoed_sent_time_ns, header.acknowledged_bytes) else none
+
+/-- The tables of a host after its feedback: those of `PairEnds` if a pair has `ended`. -/
+def PairStep (net : image.SimulationImage) (ack : image.PacketDescriptor) (ended : Option (U64 × U64 × U64)) (b c : Board) : Prop :=
+  match ended with
+  | none => c = b
+  | some (number, origin, bytes) => PairEnds net ack number origin bytes b c
+
+theorem PairStep.once {net : image.SimulationImage} {ack : image.PacketDescriptor} {ended : Option (U64 × U64 × U64)} {b c c' : Board}
+    (one : PairStep net ack ended b c) (two : PairStep net ack ended b c') : c' = c := by
+  cases ended with
+  | none => exact Eq.trans two (Eq.symm one)
+  | some t => exact PairEnds.once one two
+
+theorem PairStep.port {net : image.SimulationImage} {ack : image.PacketDescriptor} {ended : Option (U64 × U64 × U64)} {b c : Board}
+    (one : PairStep net ack ended b c) (p : TcpBurst.Port) : PairStep net ack ended { b with port := p } { c with port := p } := by
+  cases ended with
+  | none => obtain rfl : c = b := one; rfl
+  | some t => exact PairEnds.port one p
+
+theorem PairStep.senders {net : image.SimulationImage} {ack : image.PacketDescriptor} {ended : Option (U64 × U64 × U64)} {b c : Board}
+    (one : PairStep net ack ended b c) : c.senders = b.senders := by
+  cases ended with
+  | none => rw [show c = b from one]
+  | some t => exact (PairEnds.senders one).1
+
 /-- **The sender has read the acknowledgment.** The packet has ended in `w`. In `z` the pair is
     `g'`, the ledger is cleared, and the superseded timer is recorded. If the pair was a stage and
-    has now finished, the stages that wait for it have counted this: `stages` and `index`. -/
+    has now finished, the stages that wait for it have counted this: `b` has their records, the stage
+    index and the causes. -/
 structure Credited (dctcp : Bool) (x w z : Rust) (node : image.NodeDescriptor) (a : Raw)
     (packet : image.PacketDescriptor) (header : image.TcpAckHeader) (s : image.HostState)
-    (i : stage_index.HostStageSlot) (stages : alloc.vec.Vec (Option image.CollectiveStage))
-    (index : stage_index.HostStageIndex) (position : Usize) (g g' : image.FlowGeneratorState)
+    (i : stage_index.HostStageSlot) (b : Board) (position : Usize) (g g' : image.FlowGeneratorState)
     (note : scalar.tcp.Feedback) : Prop where
   taken : Taken x w node.state_slot.val packet s s
   slot : (indices x.hosts)[node.state_slot.val]? = some i
@@ -91,11 +118,14 @@ structure Credited (dctcp : Bool) (x w z : Rust) (node : image.NodeDescriptor) (
   state : ∃ hs rs cs l, z = { w with
       hosts := hs, tcp_transitions := rs, tcp_sent_segments := l, superseded_timers := cs } ∧
     states hs = (states x.hosts).set node.state_slot.val
-      { s with generators := s.generators.set position g', stages := stages } ∧
-    indices hs = (indices x.hosts).set node.state_slot.val { i with index := index } ∧
+      { s with generators := s.generators.set position g', stages := b.stages } ∧
+    indices hs = (indices x.hosts).set node.state_slot.val { i with index := b.index } ∧
     tabled hs = tabled x.hosts
-  counts : StageFinishes s.stages.val stages.val
-  table : index.generators_by_flow = i.index.generators_by_flow
+  /-- The end of the pair, on the tables of the host. -/
+  ended : PairStep x.image packet (lastAck note header)
+    { boardOf x s i noCauses with senders := s.generators.set position g' } b
+  keyed : Keyed b.causes
+  keeps : Keeps' s.roce_selective { boardOf x s i noCauses with senders := s.generators.set position g' } b
   cleared : Cleared x.tcp_sent_segments z.tcp_sent_segments packet.flow note.through
   cancels : z.superseded_timers.val = x.superseded_timers.val ++ (note.superseded.map (cancelled node.id)).toList
 
@@ -230,24 +260,27 @@ macro "ack_tail" run:ident mid:ident x:ident store:ident whole:ident node:ident 
   rw [hosts0] at slots state
   have T := taken host
   have rowed := hosts0 ▸ L.index
-  have done : ∀ stages index {hs1 l cs rs},
+  have net : w.image = ($x).image := T.net
+  let b0 : Board := { boardOf $x s i noCauses with senders := s.generators.set position g' }
+  have done : ∀ (b : Board) {hs1 l cs rs},
       states hs1 = (states ($x).hosts).set ($node).state_slot.val
-        { s with generators := s.generators.set position g', stages := stages } →
-      indices hs1 = (indices ($x).hosts).set ($node).state_slot.val { i with index := index } →
+        { s with generators := s.generators.set position g', stages := b.stages } →
+      indices hs1 = (indices ($x).hosts).set ($node).state_slot.val { i with index := b.index } →
       tabled hs1 = tabled ($x).hosts →
-      StageFinishes s.stages.val stages.val → index.generators_by_flow = i.index.generators_by_flow →
+      PairStep ($x).image $packet (lastAck note _) b0 b → Keyed b.causes → Keeps' s.roce_selective b0 b →
       Cleared w.tcp_sent_segments l ($packet).flow note.through →
       cs.val = w.superseded_timers.val ++ (note.superseded.map (cancelled ($node).id)).toList →
       Credited _ $x w { w with hosts := hs1, tcp_transitions := rs, tcp_sent_segments := l, superseded_timers := cs }
-        $node _ $packet _ s i stages index position g g' note := fun stages index _ _ _ _ state slots form counts table cleared cancels =>
+        $node _ $packet _ s i b position g g' note := fun b _ _ _ _ state slots form step' keyed keeps cleared cancels =>
     { taken := T
       slot := rowed
       first := L.first
       generator := L.generator
       step := step
       state := ⟨_, _, _, _, rfl, state, slots, form⟩
-      counts := counts
-      table := table
+      ended := step'
+      keyed := keyed
+      keeps := keeps
       cleared := T.ledger ▸ cleared
       cancels := T.timers ▸ cancels }
   have form : tabled hs = tabled ($x).hosts := congrArg Prod.snd slots
@@ -256,50 +289,43 @@ macro "ack_tail" run:ident mid:ident x:ident store:ident whole:ident node:ident 
     obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp rowed
     exact (List.set_getElem_self fits).symm.trans (congrArg _ eq)
   rw [eq] at $run:ident
+  obtain rfl := no_causes fresh
   split at $run:ident
-  · split at $run:ident
-    · obtain ⟨l, cs, rs, cleared, cancels, after⟩ := ends $run
-      exact ⟨w, _, s, i, _, _, causes, position, g, g', note,
-        done s.stages i.index state slots form (.refl _) rfl cleared cancels, after, fun _ => ⟨rfl, rfl, fresh⟩⟩
-    · obtain ⟨⟨r4, z1, causes'⟩, complete, $run⟩ := bound $run
+  · rename_i completed
+    split at $run:ident
+    · rename_i none'
+      obtain ⟨l, cs, rs, cleared, cancels, after⟩ := ends $run
+      exact ⟨w, _, s, i, b0, position, g, g', note,
+        done b0 state slots form (by simp [lastAck, none', PairStep]) keyed_none (.refl _) cleared cancels, after⟩
+    · rename_i number some'
+      obtain ⟨⟨r4, z1, causes'⟩, complete, $run⟩ := bound $run
       cases r4 with
       | Err e => simp at $run:ident
       | Ok _ =>
       simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at $run:ident
-      obtain ⟨s1, i1, stages, index, hs1, at1, slot1, stay1, counts, table, state1, slots1, form1⟩ :=
-        complete_counted StageFinishes.counting (x := { w with hosts := hs }) (node0.trans $whole) complete
-      subst stay1
+      obtain ⟨s1, i1, b, at1, slot1, step', rfl, keys, K, _, _, R, hs1, rfl⟩ :=
+        pair_ended (x := { w with hosts := hs }) (node0.trans $whole) complete
       have at1 : (states hs)[($node).state_slot.val]? = some s1 := at1
       have slot1 : (indices hs)[($node).state_slot.val]? = some i1 := slot1
       rw [state, List.getElem?_set_self (List.getElem?_eq_some_iff.mp host).1] at at1
       rw [slots, List.getElem?_set_self (List.getElem?_eq_some_iff.mp rowed).1] at slot1
       cases at1
       cases slot1
-      have state1 : states hs1 = (states hs).set ($node).state_slot.val _ := state1
-      have slots1 : indices hs1 = (indices hs).set ($node).state_slot.val _ := slots1
+      have state1 : states hs1 = (states hs).set ($node).state_slot.val _ := R.hosts
+      have slots1 : indices hs1 = (indices hs).set ($node).state_slot.val _ := R.slots
       rw [state, List.set_set] at state1
       rw [slots, List.set_set] at slots1
       obtain ⟨l, cs, rs, cleared, cancels, after⟩ := ends $run
-      refine ⟨w, _, s, i, stages, index, causes', position, g, g', note,
-        done stages index state1 slots1 (Eq.trans form1 form) counts table cleared cancels, after, fun bare => ?_⟩
-      obtain ⟨same0, hs2, stay, same1, same2⟩ := complete_unstaged (x := { w with hosts := hs }) (node0.trans $whole)
-        (fun s1 at1 => by
-          have at1 : (states hs)[($node).state_slot.val]? = some s1 := at1
-          rw [state, List.getElem?_set_self (List.getElem?_eq_some_iff.mp host).1] at at1
-          cases at1; exact bare) complete
-      have one := congrArg (fun z : Rust => (states z.hosts)[($node).state_slot.val]?) stay
-      have two := congrArg (fun z : Rust => (indices z.hosts)[($node).state_slot.val]?) stay
-      dsimp only at one two same1 same2
-      rw [state1, same1, state, List.getElem?_set_self (List.getElem?_eq_some_iff.mp host).1,
-        List.getElem?_set_self (List.getElem?_eq_some_iff.mp host).1] at one
-      rw [slots1, layout_indices same2, slots, List.getElem?_set_self (List.getElem?_eq_some_iff.mp rowed).1,
-        List.getElem?_set_self (List.getElem?_eq_some_iff.mp rowed).1] at two
-      exact ⟨congrArg image.HostState.stages (Option.some.inj one),
-        congrArg stage_index.HostStageSlot.index (Option.some.inj two), by rw [same0]; exact fresh⟩
-  · obtain ⟨l, cs, rs, cleared, cancels, after⟩ := ends $run
-    exact ⟨w, _, s, i, _, _, causes, position, g, g', note,
-        done s.stages i.index state slots form (.refl _) rfl cleared cancels, after, fun _ => ⟨rfl, rfl, fresh⟩⟩))
-
+      refine ⟨w, _, s, i, { b with port := b0.port }, position, g, g', note,
+        done { b with port := b0.port } state1 slots1 (Eq.trans R.form form) ?_ (keys keyed_none) (K.port _ _) cleared cancels, after⟩
+      have ended := PairEnds.port step' b0.port
+      simp only [lastAck, completed, some', if_true, Option.map_some, PairStep]
+      rw [← net]
+      exact ended
+  · rename_i open'
+    obtain ⟨l, cs, rs, cleared, cancels, after⟩ := ends $run
+    exact ⟨w, _, s, i, b0, position, g, g', note,
+        done b0 state slots form (by simp [lastAck, open', PairStep]) keyed_none (.refl _) cleared cancels, after⟩))
 
 -- A wrong argument of the sender's step is then a mismatch, and not a long search.
 attribute [local irreducible] scalar.tcp.feedback in
@@ -309,11 +335,8 @@ theorem credited {SPRAY DCTCP : Bool} {x y : Rust} {node : image.NodeDescriptor}
     (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (run : scalar.host.TransitionState.host_tcp_ack_arrival SPRAY DCTCP x node a packet header blank =
       ok (.Ok (), y, out)) :
-    ∃ w z s i stages index causes position g g' note,
-      Credited DCTCP x w z node a packet header s i stages index position g g' note ∧
-      Follows SPRAY z y node a packet.flow note causes blank out ∧
-      (Unstaged s → stages = s.stages ∧ index = i.index ∧
-        scalar.PendingCauses.Insts.CoreDefaultDefault.default = ok causes) := by
+    ∃ w z s i b position g g' note, Credited DCTCP x w z node a packet header s i b position g g' note ∧
+      Follows SPRAY z y node a packet.flow note b.causes blank out := by
   unfold scalar.host.TransitionState.host_tcp_ack_arrival at run
   -- The three forms of the body differ only in the marked choice.
   split at run
@@ -329,20 +352,5 @@ theorem credited {SPRAY DCTCP : Bool} {x y : Rust} {node : image.NodeDescriptor}
       ack_tail run mid x store whole node packet
   · have mid : (∃ sp, x = { x with spray := sp }) ∧ KeepsPaths x x := ⟨⟨x.spray, rfl⟩, .of rfl rfl⟩
     ack_tail run mid x store whole node packet
-
-/-- **The same for a host without stage records**: nothing is released. -/
-theorem credited_bare {SPRAY DCTCP : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
-    {packet : image.PacketDescriptor} {header : image.TcpAckHeader} {blank out : Children}
-    (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (unstaged : ∀ s, (states x.hosts)[node.state_slot.val]? = some s → Unstaged s)
-    (run : scalar.host.TransitionState.host_tcp_ack_arrival SPRAY DCTCP x node a packet header blank =
-      ok (.Ok (), y, out)) :
-    ∃ w z s i position g g' note, Credited DCTCP x w z node a packet header s i s.stages i.index position g g' note ∧
-      Refills SPRAY z y node a packet.flow note blank out := by
-  obtain ⟨w, z, s, i, stages, index, causes, position, g, g', note, C, ⟨y1, out1, sent, freed⟩, bare⟩ :=
-    credited whole store run
-  obtain ⟨rfl, rfl, fresh⟩ := bare (unstaged s C.taken.host)
-  obtain ⟨rfl, rfl⟩ := no_cause fresh freed
-  exact ⟨w, z, s, i, position, g, g', note, C, sent⟩
 
 end DispatchProof.HostArm

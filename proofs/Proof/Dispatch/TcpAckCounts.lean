@@ -98,6 +98,34 @@ theorem Heeded.timer (H : Heeded node key flow h stage g g' note s t a n) :
       | duplicate => exact detail.1
       | expiry => exact detail.elim
 
+/-- **An acknowledgment that ends the flow** acknowledges its last byte, and releases the timer. -/
+theorem Heeded.finished (H : Heeded node key flow h stage g g' note s t a n) (done : note.stage_completed = true) :
+    t.total_bytes.val ≤ t.highest_ack.val ∧ 0 < t.highest_ack.val ∧ t.active_timer = none ∧ note.superseded = s.active_timer := by
+  rw [H.told] at done
+  simp only [report, Bool.and_eq_true, Option.any_eq_true, decide_eq_true_eq] at done
+  obtain ⟨_, k, through', all⟩ := done
+  have all : t.total_bytes.val ≤ k.val := all
+  have detail := H.step.detail
+  have timer := H.step.timer
+  have cancel := H.step.cancel
+  have row := H.step.row
+  have told : note.superseded = a.superseded := by rw [H.told]; rfl
+  obtain ⟨before, sample, flight, ece, is⟩ : ∃ before sample flight ece, onAck s h key.time_ns = some (.progress before sample flight k.val ece) := by
+    rw [← row]
+    unfold TcpProof.Host.through at through'
+    split at through' <;> cases through' <;> rename_i eq <;> rw [eq] <;> exact ⟨_, _, _, _, rfl⟩
+  have above : s.highest_ack.val < k.val := by
+    unfold onAck TcpHost.feedback at is
+    dsimp only at is
+    split at is
+    · rename_i less
+      simp only [Option.some.injEq, TcpHost.Input.progress.injEq] at is
+      omega
+    · split at is <;> cases is
+  rw [is] at detail timer cancel
+  have acked : t.highest_ack.val = k.val := detail.1
+  exact ⟨by omega, by omega, timer.trans rfl, told.trans (cancel.trans rfl)⟩
+
 /-- An acknowledgment keeps the kind of the controller. -/
 theorem mode_kept {s t : Sender} {now : ℕ} {i : Option TcpHost.Input}
     (ctrl : TcpProof.controlOf t.control = (TcpProof.Host.update s now i).1) :

@@ -60,6 +60,19 @@ theorem Keeps'.trans {sel} {b c d : Board} (one : Keeps' sel b c) (two : Keeps' 
   table := two.table.trans one.table
   indexed joins := two.indexed joins ∘ one.indexed joins
 
+/-- The counter, the causes and the sending side of the host are no part of this. -/
+theorem Keeps'.alike {sel} {b c b' c' : Board} (one : Keeps' sel b c) (old : b'.senders = b.senders ∧ b'.stages = b.stages ∧ b'.index = b.index)
+    (new : c'.senders = c.senders ∧ c'.stages = c.stages ∧ c'.index = c.index) : Keeps' sel b' c' := by
+  obtain ⟨rests, counted, fixed, planned, unreleased, table, indexed⟩ := one
+  obtain ⟨a1, a2, a3⟩ := old
+  obtain ⟨b1, b2, b3⟩ := new
+  exact ⟨by rw [a1, b1]; exact rests, by rw [a1, b1]; exact counted, by rw [a1, b1]; exact fixed, by rw [a2, b2]; exact planned,
+    by rw [a1, b1, a2, b2]; exact unreleased, by rw [a3, b3]; exact table, by rw [a1, b1, a2, b2, a3, b3]; exact indexed⟩
+
+theorem Keeps'.port {sel} {b c : Board} (one : Keeps' sel b c) (p q : TcpBurst.Port) :
+    Keeps' sel { b with port := p } { c with port := q } :=
+  one.alike ⟨rfl, rfl, rfl⟩ ⟨rfl, rfl, rfl⟩
+
 /-- A sender with the same armed timer, at its place. -/
 theorem armed_set {sel} {l : List image.FlowGeneratorState} {i : Nat} {g g' : image.FlowGeneratorState} (at' : l[i]? = some g)
     (flow : g'.flow = g.flow) (timer : armedOf sel g' = armedOf sel g) : armedIn sel (l.set i g') = armedIn sel l := by
@@ -203,13 +216,13 @@ theorem refresh_table {i i' : stage_index.HostStageIndex} {position : Usize} {st
     pacing tick of a queue pair, or the first window of a TCP sender. The timer of a window is due later and
     carries the id of a segment of the window. -/
 inductive Begins (net : image.SimulationImage) (node : event.NodeId) (flow : event.FlowId) (now : U64) (g : image.FlowGeneratorState) (seq : U64) (m : Begun) : Prop
-  | nothing (child : m.child = none) (next : m.next = seq) (bare : m.burst = [] ∧ m.rings = [] := by exact ⟨rfl, rfl⟩)
+  | nothing (child : m.child = none) (next : m.next = seq) (bare : m.burst = [] ∧ m.rings = [] ∧ m.armed = [] := by exact ⟨rfl, rfl, rfl⟩)
   | packet {p : image.PacketDescriptor} {count : U64} (child : m.child = some (some p, ⟨node, .PacingTimer, p.id, m.sender.next_emission.departure_time_ns⟩))
     (nodes : ControlFrame.nodes net = some count) (id : event.PayloadId.from_node_sequence node count seq = ok (some p.id))
     (next : m.next.val = seq.val + 1) (kind : p.kind = .Data ∨ p.kind = .StageNotify) (unmarked : p.ecn_marked = false) (own : p.flow = flow)
-    (bare : m.burst = [] ∧ m.rings = [] := by exact ⟨rfl, rfl⟩)
+    (bare : m.burst = [] ∧ m.rings = [] ∧ m.armed = [] := by exact ⟨rfl, rfl, rfl⟩)
   | pace {token time : U64} (child : m.child = some (none, ⟨node, .PacingTimer, token, time⟩)) (own : tokenOf g = some token)
-    (next : m.next = seq) (bare : m.burst = [] ∧ m.rings = [] := by exact ⟨rfl, rfl⟩)
+    (next : m.next = seq) (bare : m.burst = [] ∧ m.rings = [] ∧ m.armed = [] := by exact ⟨rfl, rfl, rfl⟩)
   | window {t : image.TcpGenerator} {timer : Option image.TcpTimerState} {ready : Option event.PayloadId} (kind : g.kind = .Tcp t)
     (made : m = windowOf node flow now m.sender m.next m.burst timer ready) (next : m.next.val = seq.val + m.burst.length)
     (numbered : ∀ q ∈ m.burst, q.id.val % net.nodes.val.length = node.val ∧ seq.val ≤ q.id.val / net.nodes.val.length ∧
@@ -261,7 +274,7 @@ private theorem paced_kept {sel} {g g' : image.FlowGeneratorState}
     simp only [Counted, is, is', flow, bytes] at old ⊢
     exact ⟨fun back none' => (old.1 back none').imp (busy on) id, fun s back some' => by
       obtain ⟨total, count, counts⟩ := old.2 s back some'
-      exact ⟨total, count, busy on counts⟩⟩
+      exact ⟨total, count, busy on counts.1, counts.2⟩⟩
   · refine ⟨by simp only [fixedOf, is, is', flow], by simp only [armedOf, is, is', bytes], fun old => ?_⟩
     simp only [Counted, is, is', bytes] at old ⊢
     exact old.imp (busy on) id
@@ -713,9 +726,9 @@ theorem AllBegin.wakes {net : image.SimulationImage} {node : event.NodeId} {now 
     obtain ⟨each, same'⟩ := ih
     have rings : ∀ o ∈ m.rings, o.target = node ∧ (o.kind = .TxReady ∨ o.kind = .RetransmissionTimeout) := by
       cases one with
-      | nothing _ _ bare => rw [bare.2]; simp
-      | packet _ _ _ _ _ _ _ bare => rw [bare.2]; simp
-      | pace _ _ _ bare => rw [bare.2]; simp
+      | nothing _ _ bare => rw [bare.2.1]; simp
+      | packet _ _ _ _ _ _ _ bare => rw [bare.2.1]; simp
+      | pace _ _ _ bare => rw [bare.2.1]; simp
       | @window t timer ready _ made _ _ _ _ =>
         rw [made]
         intro o mem
@@ -796,6 +809,63 @@ theorem AllBegin.windows {net : image.SimulationImage} {node : event.NodeId} {no
           by rw [total]; exact inside q mem⟩
     · obtain ⟨⟨home, above, below⟩, others⟩ := ih q mem
       exact ⟨⟨home, by omega, below⟩, others⟩
+
+/-- The event is a retransmission timer. -/
+def alarming (o : scalar.ChildEmission) : Bool :=
+  match o.kind with
+  | .RetransmissionTimeout => true
+  | _ => false
+
+/-- A retransmission timer among events, as the host arms it. `flow` is the flow of its packet. -/
+def armedBy (flow : Nat → Nat) (o : scalar.ChildEmission) : Nat × ArmedTimer :=
+  (flow o.payload.val, ⟨.tcp o.payload.val, o.time_ns.val⟩)
+
+/-- **The timers of the starts.** Their events are the timers that the senders arm. Each is due later, and carries the
+    id of a segment of the same start. `flow` is the flow of a packet. -/
+theorem AllBegin.alarms {net : image.SimulationImage} {node : event.NodeId} {now : U64} {l : List image.FlowGeneratorState}
+    {seq last : U64} {ms : List Begun} (h : AllBegin net node now l seq ms last) {flow : Nat → Nat}
+    (flows : ∀ q ∈ ms.flatMap Begun.burst, flow q.id.val = q.flow.val) :
+    ((ms.flatMap Begun.ops).filter alarming).map (armedBy flow) = ms.flatMap Begun.armed ∧
+      ∀ o ∈ ms.flatMap Begun.ops, o.kind = .RetransmissionTimeout →
+        now.val < o.time_ns.val ∧ ∃ q ∈ ms.flatMap Begun.burst, q.id = o.payload := by
+  induction h with
+  | nil => simp
+  | @cons g seq m ms last _ own live one rest ih =>
+    obtain ⟨same', each⟩ := ih fun q mem => flows q (by rw [List.flatMap_cons]; exact List.mem_append_right _ mem)
+    have here : (m.ops.filter alarming).map (armedBy flow) = m.armed ∧
+        ∀ o ∈ m.ops, o.kind = .RetransmissionTimeout → now.val < o.time_ns.val ∧ ∃ q ∈ m.burst, q.id = o.payload := by
+      cases one with
+      | nothing child _ bare => simp [Begun.ops, Begun.op, child, bare, alarming]
+      | packet child _ _ _ _ _ _ bare => simp [Begun.ops, Begun.op, child, bare, alarming]
+      | pace child _ _ bare => simp [Begun.ops, Begun.op, child, bare, alarming]
+      | @window t timer ready _ made _ numbered _ due =>
+        have none' : m.op = none := by rw [made]; rfl
+        have rings : m.rings = ringing node now timer ready := by rw [made]; rfl
+        have armed : m.armed = (timer.map fun e => (g.flow.val, (⟨.tcp e.attempt.val, e.deadline_ns.val⟩ : ArmedTimer))).toList := by rw [made]; rfl
+        rw [Begun.ops, none', rings, armed]
+        cases timer with
+        | none => cases ready <;> simp [ringing, alarming]
+        | some e =>
+          obtain ⟨later, q, inside, eq⟩ := due e rfl
+          have mine := (numbered q inside).2.2.2.1
+          have named := flows q (by rw [List.flatMap_cons]; exact List.mem_append_left _ inside)
+          rw [eq, mine] at named
+          refine ⟨by cases ready <;> simp [ringing, armedBy, named, alarming, List.filter_cons], fun o mem timer => ?_⟩
+          have : o = ⟨node, .RetransmissionTimeout, e.attempt, e.deadline_ns⟩ := by
+            cases ready <;> simp [ringing] at mem
+            · exact mem
+            · rcases mem with rfl | rfl
+              · rfl
+              · cases timer
+          subst this
+          exact ⟨later, q, inside, eq⟩
+    refine ⟨by rw [List.flatMap_cons, List.filter_append, List.map_append, here.1, same', List.flatMap_cons], fun o mem timer => ?_⟩
+    rw [List.flatMap_cons] at mem ⊢
+    rcases List.mem_append.mp mem with mem | mem
+    · obtain ⟨later, q, inside, eq⟩ := here.2 o mem timer
+      exact ⟨later, q, List.mem_append_left _ inside, eq⟩
+    · obtain ⟨later, q, inside, eq⟩ := each o mem timer
+      exact ⟨later, q, List.mem_append_right _ inside, eq⟩
 
 /-! ## The shipped loop -/
 

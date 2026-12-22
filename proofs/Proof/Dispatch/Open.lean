@@ -99,7 +99,9 @@ theorem packet_arrival {m : Machine r selected} {choice : Choice Rows} (s : Mach
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
   have comes := fun {x s} {a : Raw} => o.comes run (x := x) (s := s) (a := a)
   have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
-  have made := fun {x y s n a old out} => run.made (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
+  have made := fun {x y s n a old out} there call p t held new =>
+    run.made (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out) there call p t held new
+      (o.sized there call p t held new)
   have sized := fun {x y s n a old out} => o.sized (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
   rw [facts] at run made sized
   exact arrival_arm m.owned m.ids m.oracle m.distinct listed (OneSender.single given.one) o.full given.count given.small (mapped.together listed) o.calls (fun there => o.plain.tabled (still there))
