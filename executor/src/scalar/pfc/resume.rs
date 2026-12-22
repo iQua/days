@@ -85,7 +85,7 @@ impl Port {
 /// The parked pairs of one class, in flow order.
 pub(in crate::scalar) fn members(set: &std::collections::BTreeSet<usize>) -> Vec<usize> {
     let mut positions = Vec::with_capacity(set.len());
-    for &position in set {
+    for &position in set.iter() {
         positions.push(position);
     }
     positions

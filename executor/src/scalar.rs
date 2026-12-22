@@ -1488,6 +1488,19 @@ impl HostStore {
         }
     }
 
+    /// One host's state.
+    #[inline(always)]
+    fn state(&self, slot: usize) -> Option<&HostState> {
+        let state = match self {
+            Self::Local(entry) => &entry.state,
+            Self::LocalSwift(swift) => &swift.entry.state,
+            Self::Table(tables) => return tables.states.get(slot),
+            Self::TableSwift(swift) => return swift.tables.states.get(slot),
+            Self::Empty => return None,
+        };
+        if slot == 0 { Some(state) } else { None }
+    }
+
     /// One host's state and index, writable.
     #[inline(always)]
     fn entry_mut(&mut self, slot: usize) -> Option<(&mut HostState, &mut HostStageSlot)> {
@@ -2400,15 +2413,14 @@ impl<'image> TransitionState<'image> {
 
     #[inline(always)]
     pub(crate) fn spray_packet_choice(&self, payload: PayloadId) -> Option<u32> {
-        self.spray
-            .as_deref()?
-            .packets
-            .get(&payload)
-            .map(|entry| entry.value)
+        match &self.spray {
+            Some(spray) => spray.packets.get(&payload).map(|entry| entry.value),
+            None => None,
+        }
     }
 
     pub(crate) fn install_spray_choice(&mut self, payload: PayloadId, value: u32) {
-        if let Some(spray) = self.spray.as_deref_mut() {
+        if let Some(spray) = &mut self.spray {
             spray.packets.insert(SprayPacketEntry { payload, value });
         }
     }
@@ -2496,13 +2508,13 @@ impl<'image> TransitionState<'image> {
         now: u64,
         ev: u32,
     ) -> Result<(), ExecutionError> {
-        let Some(image_spray) = self.image.spray.as_deref() else {
+        let Some(image_spray) = &self.image.spray else {
             return Ok(());
         };
         if image_spray.config.mode != crate::SprayMode::Feedback {
             return Ok(());
         }
-        let Some(runtime) = self.spray.as_deref_mut() else {
+        let Some(runtime) = &mut self.spray else {
             return Ok(());
         };
         let Some((sf, _)) = runtime.flows.flow_mut(flow) else {
@@ -3198,9 +3210,7 @@ impl<'image> TransitionState<'image> {
     fn host_state(&self, node: NodeDescriptor) -> Result<&HostState, ExecutionError> {
         let state_slot = self.local_state_slot(node)?;
         self.hosts
-            .slices()
-            .0
-            .get(state_slot)
+            .state(state_slot)
             .ok_or(ExecutionError::InvalidStateSlot {
                 node: node.id,
                 kind: node.kind,

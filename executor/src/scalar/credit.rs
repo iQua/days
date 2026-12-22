@@ -55,7 +55,7 @@ pub(super) fn parked(sets: &[std::collections::BTreeSet<usize>; 8]) -> Vec<(usiz
 }
 
 fn list(set: &std::collections::BTreeSet<usize>, class: usize, pairs: &mut Vec<(usize, usize)>) {
-    for &position in set {
+    for &position in set.iter() {
         pairs.push((position, class));
     }
 }
