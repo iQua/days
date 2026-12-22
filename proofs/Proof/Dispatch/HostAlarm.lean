@@ -152,6 +152,8 @@ structure Rung (sentBits : SentBits) (x y : Rust) (slot : Nat) (a : Raw) (R N : 
   choices : y.spray = x.spray
   calm : Calm x y
   records : ∀ n p, HostArm.held y n p = HostArm.held x n p
+  /-- A timeout moves no packet, so it records none. -/
+  silent : ledger y = ledger x
 
 variable {x y : Rust} {slot : Nat} {a : Raw} {R N : Row Kept} {ops : List (event.EventKind × U64)}
   {seq : U64} {before out : Children}
@@ -268,7 +270,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
   have grows : payloads (before.localState mid) ≤ payloads result.nextState := by
     rw [← written, read]
     exact Nat.le_of_eq E.ids.symm
-  refine ⟨seq, rows, none, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun on => by rw [role] at on; cases on⟩⟩
+  refine ⟨seq, rows, none, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun _ sees => Ledger.Booked.after (es := []) (.of rfl) (.silent E.silent) wf sees⟩⟩
   · rw [held]
     change y.superseded_timers.val = x.superseded_timers.val ++ []
     rw [E.timers, List.append_nil]

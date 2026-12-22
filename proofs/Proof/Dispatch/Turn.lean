@@ -135,6 +135,9 @@ structure Turn (SPRAY : Bool) (x y : Rust) (slot : Nat) (a : Raw) (h h' : image.
   /-- Only a packet that joins the queue gets a recorded path. -/
   noted : ∀ p, Noted y p → Noted x p ∨ p ∈ (joining own b).map (·.id.val)
   chosen : ∀ p ∈ (joining own b).map (·.id.val), chosenPath SPRAY y p ≠ none
+  /-- The call records each packet that joins the queue, and nothing else. -/
+  booked : Completion.Wrote ((joining own b).map .sourced) x y
+  fresh : ∀ d ∈ b.fresh, ∃ time, packets y d.id.val = some ⟨d, time, ⟨0, false⟩⟩
 
 variable {SPRAY : Bool} {x y : Rust} {slot : Nat} {a : Raw} {h h' : image.HostState}
   {own : Option image.PacketDescriptor} {b : Born} {before out : Children} {mark : Option stage_index.HostStageSlot}
@@ -419,11 +422,19 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
       (h.queue.contents.map (·.val) ++ (joining own b).map (·.id.val)) := by
     rw [← E.queue (sentBits := sentBits)]
     exact (List.Perm.of_eq (congrArg Prod.fst E.line)).trans (line_perm (by simp))
+  have ids' : (joining own b).map (·.id.val) = (takes (hostOf sentBits x n.state_slot.val h) a own b mark).join.own a ++ b.fresh.map (·.id.val) := by
+    unfold joining
+    rw [List.map_append]
+    congr 1
+    cases d : own with
+    | none => simp [takes, Join.own]
+    | some d' => simp [takes, Join.own, (named d' d).1]
   refine Seats.shown (plan := takes (hostOf sentBits x n.state_slot.val h) a own b mark) seats ?apart (filled there) owned ids
     distinct run.quiet told buf held rest' sync wf live mem owner (by rw [shape, kindA]; rfl) ?event (by simp [kindA])
     (by simp [kindA]) (by simp [kindA]) (fun on => .inr (books_own on)) ?arrives ?order ?grows E.distinct ?counted rfl
     (brought _ rfl) ?own ?again ?starts ?heads ?home ?onward booked (run.carried there) empty batch wires (by rw [here]; exact does) ?wake rest ?waiting
     timers still E.paths (fun p now => (E.noted p now).imp_right fun joins => perm.mem_iff.mpr (List.mem_append_right _ joins)) (rest ▸ renewed) E.calm.flag (congrArg Prod.snd E.index) (E.calm.notes.segments still solo.single stateAt) ?shows ?fit ?laters ?joined ?records stays
+    fun _ => ⟨joining own b, E.booked, ?books⟩
   case apart =>
     refine ⟨fun p old => ?_, fun p f old at' gone => ?_⟩
     · by_cases eq : p = a.payload.val
@@ -471,14 +482,7 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
   case order =>
     refine perm.trans (List.Perm.of_eq ?_)
     change _ = h.queue.contents.map (·.val) ++ Join.own _ a ++ b.fresh.map (·.id.val)
-    rw [List.append_assoc]
-    congr 1
-    unfold joining
-    rw [List.map_append]
-    congr 1
-    cases d : own with
-    | none => simp [takes, Join.own]
-    | some d' => simp [takes, Join.own, (named d' d).1]
+    rw [List.append_assoc, ids']
   case grows => rw [rest]; exact E.grows
   case counted =>
     intro p inside
@@ -579,6 +583,49 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
       · obtain ⟨d, _, at', _, _, data, _⟩ := E.enters p (List.mem_append_left _ new)
         exact ⟨_, at', data new⟩
     exact ⟨f, at', by simp [SwitchArm.Facts.travels, factsOf, data, PacketKind.deliveryLane]⟩
+  case books =>
+    -- A packet that joins was nowhere, so it has no CE bit in the model.
+    have unmarked : ∀ p, p ∉ (before.localState ⟨id, .host, n.state_slot.val⟩).wireCopies →
+        (takes (hostOf sentBits x n.state_slot.val h) a own b mark).join.bit a (fix.marks a)
+          (before.localState ⟨id, .host, n.state_slot.val⟩).marked p = false := by
+      intro p away
+      rw [silent, Bool.eq_false_iff]
+      intro on
+      rcases Join.bit_iff.mp on with old | ⟨no, _⟩
+      · exact away ((sync.valid.2.2.2.2.1.marks _ mem).2 p old).1
+      · cases no
+    have each : ∀ d ∈ joining own b, Trace.descriptor kindOf d = recordOf image d.id.val
+        ((takes (hostOf sentBits x n.state_slot.val h) a own b mark).join.bit a (fix.marks a)
+          (before.localState ⟨id, .host, n.state_slot.val⟩).marked d.id.val) := by
+      intro d inside
+      obtain ⟨known, plain, away⟩ : fix.identity d.id.val = some (factsOf d) ∧ d.ecn_marked = false ∧
+          d.id.val ∉ (before.localState ⟨id, .host, n.state_slot.val⟩).wireCopies := by
+        rcases List.mem_append.mp inside with is | is
+        · have is : own = some d := by simpa using is
+          obtain ⟨eq, e, stored, rfl, _⟩ := named d is
+          have books := books_own (by rw [is]; rfl)
+          obtain ⟨u, before', plain⟩ := run.carried there _ live.1 (toA books)
+          change content x a.payload.val = some u at before'
+          obtain ⟨e', stored', found⟩ := Option.bind_eq_some_iff.mp before'
+          obtain rfl := Option.some.inj (stored.symm.trans stored')
+          split at found <;> cases found
+          exact ⟨eq ▸ identity _ e stored, plain.1, eq ▸ nowhere books _ mem⟩
+        · have isNew : d.id.val ∈ b.ids := List.mem_append_left _ (List.mem_map_of_mem is)
+          obtain ⟨time, now⟩ := E.fresh d is
+          obtain ⟨d', _, at', _, _, _, _, plain⟩ := E.enters _ isNew
+          obtain rfl : d = d' := congrArg (·.descriptor) (Option.some.inj (now.symm.trans at'))
+          refine ⟨fixed _ isNew _ now, plain, fun held => ?_⟩
+          obtain ⟨l, r, _⟩ := E.numbered _ isNew
+          rw [lengths] at l r
+          have := issued.held _ mem _ held _ mem (owner.trans l.symm)
+          rw [here] at this
+          exact absurd this (Nat.not_lt.mpr r)
+      rw [unmarked _ away]
+      simp only [recordOf, listed.packet known, Trace.descriptor, PacketIdentity.toDescriptor, plain, factsOf]
+    rw [List.map_congr_left each]
+    unfold Join.sourced
+    rw [← show _ = (takes (hostOf sentBits x n.state_slot.val h) a own b mark).join.own a ++ (takes (hostOf sentBits x n.state_slot.val h) a own b mark).join.fresh from ids', List.map_map]
+    rfl
   case records =>
     intro m _ p
     left

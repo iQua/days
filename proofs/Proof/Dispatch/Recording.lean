@@ -39,6 +39,11 @@ theorem Wrote.refl (x : Rust) : Wrote [] x x := .silent rfl
 theorem Wrote.trans {es fs : List Entry} {x y z : Rust} (a : Wrote es x y) (b : Wrote fs y z) :
     Wrote (es ++ fs) x z := Entries.trans a b
 
+/-- The same records, seen from states with the same ledger. -/
+theorem Wrote.frame {es : List Entry} {x x' y y' : Rust} (wrote : Wrote es x y) (before : ledger x = ledger x')
+    (after : ledger y' = ledger y) : Wrote es x' y' := by
+  unfold Wrote; rw [← before, after]; exact wrote
+
 theorem Rowed.ledger {x y : Rust} (h : Rowed x y) : ledger y = Completion.ledger x := by
   obtain ⟨_, rfl⟩ := h; rfl
 

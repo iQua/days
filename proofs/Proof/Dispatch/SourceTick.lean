@@ -322,7 +322,7 @@ theorem dcqcn_handled {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
     ∃ z record, (scalar.host.TransitionState.dcqcn_tick x node parent packet position none before =
         ok (.Ok none, y, record, out)) ∨
       ∃ tick w, scalar.host.TransitionState.dcqcn_tick x node parent packet position none before =
-          ok (.Ok (some tick), z, record, out) ∧ Recorded z w ∧
+          ok (.Ok (some tick), z, record, out) ∧ Rowed z w ∧
         scalar.host.TransitionState.store_tick SPRAY w node.id parent packet tick.emitted
           tick.terminal tick.fresh = ok (.Ok (), y) := by
   unfold scalar.host.TransitionState.host_dcqcn_pacing_timer at run
@@ -337,12 +337,12 @@ theorem dcqcn_handled {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
   | none => cases same run; exact ⟨x, record, .inl ticked⟩
   | some tick =>
   obtain ⟨w, traced, run⟩ := bound run
-  have kept : Recorded z w := by
+  have kept : Rowed z w := by
     cases record with
-    | none => cases same traced; exact .refl z
+    | none => cases same traced; exact ⟨_, rfl⟩
     | some row =>
       obtain ⟨_, _, traced⟩ := bound traced
-      cases same traced; exact ⟨_, _, _, _, rfl⟩
+      cases same traced; exact ⟨_, rfl⟩
   obtain ⟨⟨r1, v⟩, stored, run⟩ := bound run
   cases same run
   exact ⟨z, record, .inr ⟨tick, w, ticked, kept, stored⟩⟩
