@@ -4533,63 +4533,90 @@ fn place_static_ownership<'image>(
     ))
 }
 
-/// Charge one sprayed flow to every hop it may take. The source sends the full rate; each
-/// later hop carries an equal share of it.
-#[allow(clippy::too_many_arguments)]
+/// The share each link between two leaf switches carries, summed over the sprayed flows of the
+/// pair. Those links do not depend on the hosts, so one flow's host slots stand for the pair.
+struct SprayedPair {
+    hosts: (usize, usize),
+    share: u128,
+}
+
+/// Charge one sprayed flow: the full rate to its uplink and an equal share to its downlink. Add
+/// the same share to its switch pair, for the links between.
 fn charge_sprayed_flow(
     image: &SimulationImage,
     spray: &crate::SprayImage,
     flow_slot: usize,
-    flow: &crate::FlowDescriptor,
     rate: u128,
-    hops: &mut Vec<(crate::LinkId, Option<crate::LinkId>)>,
-    seen: &mut BTreeSet<crate::LinkId>,
+    pairs: &mut BTreeMap<(u32, u32), SprayedPair>,
     offered_load: &mut [u128],
 ) {
     let Some(sf) = spray.flows.get(flow_slot).filter(|sf| sf.routed) else {
         return;
     };
-    let Some(&src_sw) = spray.fabric.host_switch.get(sf.src_slot as usize) else {
+    let hosts = (sf.src_slot as usize, sf.dst_slot as usize);
+    let fabric = &spray.fabric;
+    let (Some(&src_sw), Some(&dst_sw), Some(&uplink), Some(&downlink)) = (
+        fabric.host_switch.get(hosts.0),
+        fabric.host_switch.get(hosts.1),
+        fabric.host_uplink.get(hosts.0),
+        fabric.host_downlink.get(hosts.1),
+    ) else {
         return;
     };
-    let Some(&dst_sw) = spray.fabric.host_switch.get(sf.dst_slot as usize) else {
+    let paths =
+        crate::spray::candidate_count(fabric.kind, fabric.param_a, fabric.param_b, src_sw, dst_sw);
+    if paths == 0 {
         return;
-    };
-    let m = crate::spray::candidate_count(
-        spray.fabric.kind,
-        spray.fabric.param_a,
-        spray.fabric.param_b,
-        src_sw,
-        dst_sw,
-    )
-    .max(1);
-    let share = rate.div_ceil(u128::from(m));
-    hops.clear();
-    seen.clear();
-    crate::spray::collect_pair_forward_hops(
-        &spray.fabric,
-        sf.src_slot as usize,
-        sf.dst_slot as usize,
-        hops,
-    );
-    for &(link_id, _) in hops.iter() {
-        if !seen.insert(link_id) {
-            continue;
+    }
+    let share = rate.div_ceil(u128::from(paths));
+    charge_link(image, uplink, rate, offered_load);
+    charge_link(image, downlink, share, offered_load);
+    let pair = pairs
+        .entry((src_sw, dst_sw))
+        .or_insert(SprayedPair { hosts, share: 0 });
+    pair.share = pair.share.saturating_add(share);
+}
+
+/// Charge each switch pair's summed share once to every link between its switches.
+fn charge_sprayed_pairs(
+    image: &SimulationImage,
+    fabric: &crate::SprayFabric,
+    pairs: &BTreeMap<(u32, u32), SprayedPair>,
+    offered_load: &mut [u128],
+) {
+    let (mut hops, mut links) = (Vec::new(), Vec::new());
+    for pair in pairs.values() {
+        hops.clear();
+        crate::spray::collect_pair_forward_hops(fabric, pair.hosts.0, pair.hosts.1, &mut hops);
+        links.clear();
+        links.extend(hops.iter().map(|&(link, _)| link));
+        links.sort_unstable();
+        links.dedup();
+        let ends = [
+            fabric.host_uplink[pair.hosts.0],
+            fabric.host_downlink[pair.hosts.1],
+        ];
+        for &link in links.iter().filter(|link| !ends.contains(link)) {
+            charge_link(image, link, pair.share, offered_load);
         }
-        let Ok(link_slot) = usize::try_from(link_id.0) else {
-            continue;
-        };
-        let Some(link) = image.links.get(link_slot).filter(|link| link.id == link_id) else {
-            continue;
-        };
-        let Some(lp_slot) = node_slot(image, link.source) else {
-            continue;
-        };
-        let weight = if link.source == flow.source {
-            rate
-        } else {
-            share
-        };
+    }
+}
+
+/// Add `weight` to the LP that owns `link`.
+fn charge_link(
+    image: &SimulationImage,
+    link: crate::LinkId,
+    weight: u128,
+    offered_load: &mut [u128],
+) {
+    let Some(link) = usize::try_from(link.0)
+        .ok()
+        .and_then(|slot| image.links.get(slot))
+        .filter(|candidate| candidate.id == link)
+    else {
+        return;
+    };
+    if let Some(lp_slot) = node_slot(image, link.source) {
         offered_load[lp_slot] = offered_load[lp_slot].saturating_add(weight);
     }
 }
@@ -4600,10 +4627,7 @@ pub(crate) fn route_offered_load(image: &SimulationImage) -> Vec<u128> {
     // Validation gives each flow at most one generator. Charge its route
     // directly and skip timer-only flows with no egress link.
     let mut offered_load = vec![0_u128; image.nodes.len()];
-    let mut sprayed = image
-        .spray
-        .as_deref()
-        .map(|spray| (spray, Vec::new(), BTreeSet::new()));
+    let mut sprayed = image.spray.as_deref().map(|spray| (spray, BTreeMap::new()));
     for generator in image.host_states.iter().flat_map(|state| &state.generators) {
         let Ok(flow_slot) = usize::try_from(generator.flow.0) else {
             continue;
@@ -4635,35 +4659,16 @@ pub(crate) fn route_offered_load(image: &SimulationImage) -> Vec<u128> {
         // ceil(2^64 / d) = floor((2^64 - 1) / d) + 1. Widen before
         // adding one so that the 1 ns rate is representable.
         let rate = u128::from(u64::MAX / interval_ns) + 1;
-        if let Some((spray, hops, seen)) = &mut sprayed {
-            charge_sprayed_flow(
-                image,
-                spray,
-                flow_slot,
-                flow,
-                rate,
-                hops,
-                seen,
-                &mut offered_load,
-            );
+        if let Some((spray, pairs)) = &mut sprayed {
+            charge_sprayed_flow(image, spray, flow_slot, rate, pairs, &mut offered_load);
             continue;
         }
-        for link_id in &flow.route {
-            let Ok(link_slot) = usize::try_from(link_id.0) else {
-                continue;
-            };
-            let Some(link) = image
-                .links
-                .get(link_slot)
-                .filter(|link| link.id == *link_id)
-            else {
-                continue;
-            };
-            let Some(lp_slot) = node_slot(image, link.source) else {
-                continue;
-            };
-            offered_load[lp_slot] = offered_load[lp_slot].saturating_add(rate);
+        for &link in &flow.route {
+            charge_link(image, link, rate, &mut offered_load);
         }
+    }
+    if let Some((spray, pairs)) = &sprayed {
+        charge_sprayed_pairs(image, &spray.fabric, pairs, &mut offered_load);
     }
     offered_load
 }
