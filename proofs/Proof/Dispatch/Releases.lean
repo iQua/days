@@ -842,13 +842,13 @@ theorem AllBegin.alarms {net : image.SimulationImage} {node : event.NodeId} {now
     (flows : ∀ q ∈ ms.flatMap Begun.burst, flow q.id.val = q.flow.val) :
     ((ms.flatMap Begun.ops).filter alarming).map (armedBy flow) = ms.flatMap Begun.armed ∧
       ∀ o ∈ ms.flatMap Begun.ops, o.kind = .RetransmissionTimeout →
-        now.val < o.time_ns.val ∧ ∃ q ∈ ms.flatMap Begun.burst, q.id = o.payload := by
+        o.target = node ∧ now.val < o.time_ns.val ∧ ∃ q ∈ ms.flatMap Begun.burst, q.id = o.payload := by
   induction h with
   | nil => simp
   | @cons g seq m ms last _ own live one rest ih =>
     obtain ⟨same', each⟩ := ih fun q mem => flows q (by rw [List.flatMap_cons]; exact List.mem_append_right _ mem)
     have here : (m.ops.filter alarming).map (armedBy flow) = m.armed ∧
-        ∀ o ∈ m.ops, o.kind = .RetransmissionTimeout → now.val < o.time_ns.val ∧ ∃ q ∈ m.burst, q.id = o.payload := by
+        ∀ o ∈ m.ops, o.kind = .RetransmissionTimeout → o.target = node ∧ now.val < o.time_ns.val ∧ ∃ q ∈ m.burst, q.id = o.payload := by
       cases one with
       | nothing child _ bare => simp [Begun.ops, Begun.op, child, bare, alarming]
       | packet child _ _ _ _ _ _ bare => simp [Begun.ops, Begun.op, child, bare, alarming]
@@ -873,14 +873,14 @@ theorem AllBegin.alarms {net : image.SimulationImage} {node : event.NodeId} {now
               · rfl
               · cases timer
           subst this
-          exact ⟨later, q, inside, eq⟩
+          exact ⟨rfl, later, q, inside, eq⟩
     refine ⟨by rw [List.flatMap_cons, List.filter_append, List.map_append, here.1, same', List.flatMap_cons], fun o mem timer => ?_⟩
     rw [List.flatMap_cons] at mem ⊢
     rcases List.mem_append.mp mem with mem | mem
-    · obtain ⟨later, q, inside, eq⟩ := here.2 o mem timer
-      exact ⟨later, q, List.mem_append_left _ inside, eq⟩
-    · obtain ⟨later, q, inside, eq⟩ := each o mem timer
-      exact ⟨later, q, List.mem_append_right _ inside, eq⟩
+    · obtain ⟨target, later, q, inside, eq⟩ := here.2 o mem timer
+      exact ⟨target, later, q, List.mem_append_left _ inside, eq⟩
+    · obtain ⟨target, later, q, inside, eq⟩ := each o mem timer
+      exact ⟨target, later, q, List.mem_append_right _ inside, eq⟩
 
 /-! ## The shipped loop -/
 

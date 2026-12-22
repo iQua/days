@@ -42,10 +42,10 @@ theorem selective_data_once {sent : Sent}
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨p, h, sel, i, r, q, count, busy, arrival, answer, ready, total, next, sourced, wake, out, j, ms, c, came, kind, has,
-    chosen, nodes, port, arrive, respond, carries, slot, starts, rfl, rfl⟩ := one
+  obtain ⟨p, h, sel, i, r, q, count, busy, arrival, answer, ready, total, next, sourced, wake, out, j, ms, c, _, came, kind, has,
+    chosen, nodes, port, arrive, respond, carries, slot, rfl, starts, rfl, rfl⟩ := one
   obtain ⟨p', h', sel', i', r', q', count', busy', arrival', answer', ready', total', next', sourced', wake', out', j',
-    ms', c', came', kind', has', chosen', nodes', port', arrive', respond', carries', slot', starts', rfl, rfl⟩ := two
+    ms', c', _, came', kind', has', chosen', nodes', port', arrive', respond', carries', slot', rfl, starts', rfl, rfl⟩ := two
   obtain rfl := came.once came'
   obtain rfl : h = h' := by simpa using kind.symm.trans kind'
   obtain rfl := Option.some.inj (has.symm.trans has')

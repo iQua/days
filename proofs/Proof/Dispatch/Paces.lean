@@ -443,9 +443,11 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
         finds := fun is => at_slot still.finds stateAt (by rw [index]; exact is)
         sole := fun one two flow => alone there stateAt one two flow } }
     obtain ⟨apart', booked⟩ := apart books
-    obtain ⟨z, op, c, ms, last, T⟩ := stage_ticked supplied owner apart' stateAt index (fun one two => staffed.plain_here still inside one two)
+    obtain ⟨z, op, c, ms, last, T⟩ := stage_ticked supplied owner apart' stateAt index (fun _ _ _ _ one two => staffed.plain_here still inside one two)
       (fun one two role => staffed.constant_here still inside one two role) handled
     have numbered := T.numbered owner low
+    have meets : ∀ q ∈ ms.filterMap Begun.packet, Edges.Fits net (factsOf q) := fun q new =>
+      start_fits timers still stateAt (T.begets q new)
     refine ⟨_, _, _, fun p inside f now => ?_, stage_turn (SPRAY := false) (sentBits := sentBits) T owner low older apart' booked stored deferred ?_ ?_,
       by rw [show portIn (hostOf sentBits x n.state_slot.val h) = _ from port_in]; exact T.does index rfl rfl rfl rfl rfl, T.renewed rfl⟩
     · obtain ⟨q, new, rfl⟩ := List.mem_map.mp (show p ∈ (ms.filterMap Begun.packet).map (·.id.val) by simpa [Born.ids] using inside)

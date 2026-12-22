@@ -1,4 +1,6 @@
-import Proof.Dispatch.StageStarts
+import Proof.Dispatch.StageAnswer
+import Proof.Dispatch.StageDone
+import Proof.Dispatch.RoceFeedback
 
 /-! # The end of a queue pair, for the stages that wait for it
 
@@ -61,6 +63,27 @@ theorem PairEnds.senders {net : image.SimulationImage} {ack : image.PacketDescri
   · rw [one]; exact ⟨rfl, rfl⟩
   · obtain ⟨delay, stages, index, causes, way, counts, rfl⟩ := one
     exact ⟨rfl, rfl⟩
+
+/-- **The step after the reaction of a pair**: if the pair has `ended`, the stages that wait for
+    it count it, and those that are ready start. -/
+def PairFollows (net : image.SimulationImage) (node : event.NodeId) (now : U64)
+    (sel : Option roce_selective.HostSelectiveRoceState) (ended : Option (U64 × U64 × U64)) (ack : image.PacketDescriptor)
+    (b : Board) (ms : List Begun) (c : Board) : Prop :=
+  match ended with
+  | none => ms = [] ∧ c = b
+  | some (number, origin, bytes) => ∃ b1, PairEnds net ack number origin bytes b b1 ∧ Ensues net node now sel b1 ms c
+
+theorem PairFollows.once {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {ended : Option (U64 × U64 × U64)}
+    {ack : image.PacketDescriptor} {b c c' : Board} {ms ms' : List Begun}
+    (one : PairFollows net node now sel ended ack b ms c)
+    (two : PairFollows net node now sel ended ack b ms' c') : c' = c ∧ ms' = ms := by
+  cases ended with
+  | none => obtain ⟨rfl, rfl⟩ := one; obtain ⟨rfl, rfl⟩ := two; exact ⟨rfl, rfl⟩
+  | some t =>
+    obtain ⟨b1, ends, follows⟩ := one
+    obtain ⟨b2, ends', follows'⟩ := two
+    obtain rfl := ends.once ends'
+    exact follows.once follows'
 
 /-- A finished predecessor keeps what the run says of the host. -/
 theorem counted_keeps {sel : Option roce_selective.HostSelectiveRoceState} {b : Board}
@@ -149,5 +172,148 @@ theorem pair_ended {x y : Rust} {node : image.NodeDescriptor} {ack : image.Packe
     exact ⟨delay, stages, index2, causes', way, counts, rfl⟩
   · rw [eq']
     exact ⟨own, slots, form, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- **The last part of a feedback arrival whose pair has ended**, on the shipped code. -/
+private theorem paired {SPRAY : Bool} {x x1 y : Rust} {node : image.NodeDescriptor} {a : Raw} {ack : image.PacketDescriptor}
+    {number origin bytes : U64} {causes : scalar.PendingCauses} {mid out : Children} {s : image.HostState}
+    {i : stage_index.HostStageSlot} (supplied : Supplied x node.id s i noCauses) (owner : node.id = a.target)
+    (host : (states x.hosts)[node.state_slot.val]? = some s) (index : (indices x.hosts)[node.state_slot.val]? = some i)
+    (lane : SPRAY = false ∨ (boardOf x s i noCauses).Plain)
+    (ends : scalar.host.TransitionState.complete_pair x node ack number origin bytes noCauses = ok (.Ok (), x1, causes))
+    (act : scalar.host.TransitionState.activate_causes SPRAY x1 node a causes mid = ok (.Ok (), y, out)) :
+    ∃ c ms q last, PairFollows x.image node.id a.key.time_ns s.roce_selective (some (number, origin, bytes)) ack (boardOf x s i noCauses) ms c ∧
+      EndStarts x y node a s i c ms q last mid out := by
+  obtain ⟨s', i', b, host', index', step, rfl, keys, K, senders, _, R, hs, rfl⟩ := pair_ended supplied.whole ends
+  obtain rfl := Option.some.inj (host.symm.trans host')
+  obtain rfl := Option.some.inj (index.symm.trans index')
+  let x1 : Rust := { x with hosts := hs }
+  let s1 : image.HostState := { s with stages := b.stages }
+  obtain ⟨host1, slot1⟩ := R.here host index
+  have board : boardOf x1 s1 { i with index := b.index } b.causes = b := by
+    obtain ⟨_, _, step⟩ := step
+    have port : TcpBurst.portOf (TcpTimeout.sends s1) x1 s1 = TcpBurst.portOf (TcpTimeout.sends s) x s := rfl
+    unfold boardOf
+    rw [port]
+    split at step
+    · subst step; exact rfl
+    · obtain ⟨_, _, _, _, _, _, rfl⟩ := step; exact rfl
+  have K1 : Keeps' s.roce_selective (boardOf x s i noCauses) (boardOf x1 s1 { i with index := b.index } b.causes) := by rw [board]; exact K
+  obtain ⟨c, ms, q, last, S⟩ := stages_started (supplied.moved R.moved supplied.store rfl K1 (keys keyed_none) supplied.sorted supplied.older)
+    owner host1 slot1 (lane.imp_right fun plain => Board.Plain.kept plain K1) (stage_releases act)
+  have follows := S.follows
+  rw [board] at follows
+  exact ⟨c, ms, q, last, ⟨b, step, follows⟩, S.after rfl rfl R ⟨_, rfl⟩ K1⟩
+
+/-- **The last part of the shipped feedback arrivals.** -/
+theorem followed {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {ack : image.PacketDescriptor}
+    {ended : Option (U64 × U64 × U64)} {mid out : Children} {s : image.HostState} {i : stage_index.HostStageSlot}
+    (supplied : Supplied x node.id s i noCauses) (owner : node.id = a.target)
+    (host : (states x.hosts)[node.state_slot.val]? = some s) (index : (indices x.hosts)[node.state_slot.val]? = some i)
+    (lane : SPRAY = false ∨ (boardOf x s i noCauses).Plain) (run : AfterPair SPRAY x y node a ack ended mid out) :
+    ∃ c ms q last, PairFollows x.image node.id a.key.time_ns s.roce_selective ended ack (boardOf x s i noCauses) ms c ∧
+      EndStarts x y node a s i c ms q last mid out := by
+  cases ended with
+  | none =>
+    obtain ⟨rfl, rfl⟩ := run
+    obtain ⟨c, ms, q, last, S⟩ := stages_started supplied owner host index lane (.inl ⟨rfl, rfl, rfl⟩)
+    obtain ⟨_, eq, eq'⟩ | ⟨no, _⟩ := S.follows
+    · exact ⟨c, ms, q, last, ⟨eq, eq'⟩, S.ends host index⟩
+    · exact absurd rfl no
+  | some t =>
+    obtain ⟨number, origin, bytes⟩ := t
+    obtain ⟨causes0, x1, causes, blank, ends, act⟩ := run
+    obtain rfl := no_causes blank
+    exact paired supplied owner host index lane ends act
+
+/-- **The effect of feedback on the timers of its host, with the starts** `ms` after the plan `first`. The feedback
+    does `own` to the timer of its flow. A sender that starts has another flow, and it starts only if the
+    feedback leaves its own flow without a timer (`done`). -/
+theorem feedback_starts {image : SimulationImage (family (Role Kept))} {replies : Replies (Role Kept)}
+    (once : ∀ {k input a plan plan' timer timer'}, replies k input a plan timer → replies k input a plan' timer' →
+      plan = plan' ∧ timer = timer')
+    (armed : image.armedTimers = armedTimers) {m : NodeDescriptor} {h : model.TransitionHandler} {a : Raw} {mark : Bool}
+    {input : RoleState (family (Role Kept)) m.kind} (host : m.kind = .host) (owner : m.id = a.target.val)
+    (came : a.kind = .RemoteArrival) {flow : Nat}
+    (feedback : (image.packetIdentity a.payload.val).kind = .feedback)
+    (named : (image.packetIdentity a.payload.val).flow = flow)
+    {R : RoleState (family (Role Kept)) .host} (here : HEq input R) {first : Plan Kept} {timer : Option ArmedTimer}
+    {i : stage_index.HostStageSlot} {c : Board} {ms : List Begun} (does : replies .host R a (withStarts first i c ms) timer)
+    {net : RustTime.image.SimulationImage} {l : List RustTime.image.FlowGeneratorState} {seq0 last : U64}
+    (begins : AllBegin net a.target a.key.time_ns l seq0 ms last)
+    (timers : (armedIn first.rest.state.roce_selective c.senders.val).Perm
+      (armedIn first.rest.state.roce_selective first.rest.state.generators.val ++ ms.flatMap Begun.armed))
+    (news : NewSegments image R c.port.queue.1 (ms.flatMap Begun.burst))
+    (sole : ((armedIn first.rest.state.roce_selective c.senders.val).map (·.1)).Nodup)
+    (apart : ∀ q ∈ ms.flatMap Begun.burst, q.flow.val ≠ flow)
+    (others : besides flow (armedIn first.rest.state.roce_selective first.rest.state.generators.val) = besides flow (armedAt R))
+    (own : ∀ seq, Swap a.target.val a.key.time_ns.val ((armedAt R).lookup flow)
+      ((armedIn first.rest.state.roce_selective first.rest.state.generators.val).lookup flow) timer
+      ((emits a seq first.ops).filter fun child => child.kind == .retransmissionTimeout))
+    (done : ms ≠ [] → (armedIn first.rest.state.roce_selective first.rest.state.generators.val).lookup flow = none)
+    {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer} {r : TransitionResult (family (Role Kept)) m.kind}
+    (called : DispatchProof.Model.Replied image replies h m a mark input seq rows req r) : FeedbackTimerEffect image m (wire a mark) input r := by
+  subst named
+  obtain ⟨id, k, slot⟩ := m
+  cases host
+  cases here
+  obtain ⟨p, q, busy, marks, _, _, plan', timer', call⟩ := called
+  obtain ⟨rfl, rfl⟩ := once does call.does
+  obtain rfl := call.result
+  obtain ⟨tells, each⟩ := begins.alarms (flow := fun p => (image.packetIdentity p).flow) fun q inside => (news.data q inside).2
+  refine starting_effect armed (a := a) (seq := seq.val) (ops1 := first.ops) (ops2 := ms.flatMap Begun.ops) rfl owner rfl
+    (by change kind a.kind = _; rw [came]; rfl) feedback others timers sole (fun entry inside eq => ?_) rfl tells
+    (fun o inside alarm => ?_) (by change Swap id _ _ _ _ _; rw [show id = a.target.val from owner]; exact own seq.val)
+    fun some' => done fun none' => some' (by rw [none']; rfl)
+  · rw [← tells] at inside
+    obtain ⟨o, listed, rfl⟩ := List.mem_map.mp inside
+    obtain ⟨op, alarm⟩ := List.mem_filter.mp listed
+    obtain ⟨_, _, q, new, is⟩ := each o op (by unfold alarming at alarm; split at alarm <;> simp_all)
+    refine apart q new ?_
+    rw [← (news.data q new).2, is]; exact eq
+  · obtain ⟨target, later, q, new, is⟩ := each o inside alarm
+    obtain ⟨wired, start, timed⟩ := news.new q new
+    rw [← is]
+    exact ⟨target, later, (news.data q new).1, wired, news.waits q new, start, timed⟩
+
+/-- Stages start only after feedback that ends its pair. -/
+theorem PairFollows.ended {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {ended : Option (U64 × U64 × U64)}
+    {ack : image.PacketDescriptor} {b c : Board} {ms : List Begun} (one : PairFollows net node now sel ended ack b ms c) (some' : ms ≠ []) :
+    ended ≠ none := by
+  rintro rfl
+  exact some' one.1
+
+/-- A sender that starts is not done, so it is not the sender that has just ended. -/
+theorem EndStarts.apart {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {s : image.HostState} {i : stage_index.HostStageSlot}
+    {c : Board} {ms : List Begun} {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global} {last : U64}
+    {mid out : Children} (T : EndStarts x y node a s i c ms q last mid out) (distinct : (s.generators.val.map (·.flow)).Nodup)
+    {g : image.FlowGeneratorState} (sender : g ∈ s.generators.val) (idle : ms ≠ [] → Idle g) :
+    ∀ p ∈ ms.flatMap Begun.burst, p.flow.val ≠ g.flow.val := by
+  intro p inside eq
+  obtain ⟨_, _, g1, other, _, _, busy, flow, _⟩ := T.begins.windows p inside
+  obtain rfl := List.inj_on_of_nodup_map distinct other sender (flow.symm.trans (UScalar.eq_of_val_eq eq))
+  exact busy (idle fun none' => by rw [none'] at inside; cases inside)
+
+/-- After the starts each flow has at most one timer. -/
+theorem EndStarts.sole {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {s : image.HostState} {i : stage_index.HostStageSlot}
+    {c : Board} {ms : List Begun} {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global} {last : U64}
+    {mid out : Children} (T : EndStarts x y node a s i c ms q last mid out) (distinct : (s.generators.val.map (·.flow)).Nodup) :
+    ((armedIn s.roce_selective c.senders.val).map (·.1)).Nodup := by
+  have flows : c.senders.val.map (·.flow) = s.generators.val.map (·.flow) := by
+    have := congrArg (List.map Prod.fst) T.keeps.fixed
+    rw [List.map_map, List.map_map] at this; exact this
+  rw [← flows] at distinct
+  have distinct : (c.senders.val.map (·.flow.val)).Nodup := by
+    have := distinct.map (f := fun f : event.FlowId => f.val) fun _ _ eq => UScalar.eq_of_val_eq eq
+    rwa [List.map_map] at this
+  refine distinct.sublist ?_
+  unfold armedIn
+  generalize c.senders.val = l
+  induction l with
+  | nil => exact .slnil
+  | cons g l ih =>
+    rw [List.filterMap_cons]
+    cases armedOf s.roce_selective g with
+    | none => exact .cons _ ih
+    | some _ => exact ih.cons_cons _
 
 end DispatchProof.HostArm

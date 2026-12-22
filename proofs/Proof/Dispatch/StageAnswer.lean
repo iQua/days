@@ -178,26 +178,45 @@ theorem Answering.moved {x x1 : Rust} {slot : Nat} {a : Raw} {s s1 : image.HostS
   form := congrArg Prod.snd F.slots
   others := ⟨F.whole.trans whole.symm, F.net, F.switches.1, F.switches.2.1, F.switches.2.2, F.flag⟩
 
-/-- **What the starts need, after the first part of a call.** `minted` says that an answer has a new id. -/
+/-- **What the starts need after the first part of a call**: the senders keep their flows and their counters, and
+    the packet that joined the queue is new. -/
 theorem Answering.supplied {x x1 : Rust} {node : event.NodeId} {slot : Nat} {a : Raw} {s s1 : image.HostState} {reply : Option image.PacketDescriptor}
     {ops : List scalar.ChildEmission} {mark : Option stage_index.HostStageSlot} {i i1 : stage_index.HostStageSlot} {causes : scalar.PendingCauses}
     (F : Answering x x1 slot a s s1 reply ops mark) (old : Supplied x node s i noCauses) (index : (indices x1.hosts)[slot]? = some i1)
-    (sel : s1.roce_selective = s.roce_selective) (K : Keeps' s.roce_selective (boardOf x s i noCauses) (boardOf x1 s1 i1 causes))
-    (keyed : Keyed causes)
+    (fixed : s1.generators.val.map fixedOf = s.generators.val.map fixedOf) (table : i1.index.generators_by_flow = i.index.generators_by_flow)
+    (counted : ∀ g ∈ s1.generators.val, Counted s1.roce_selective g) (unreleased : Unreleased s1.generators.val s1.stages.val) (keyed : Keyed causes)
     (minted : ∀ r ∈ reply, r.id.val % x.image.nodes.val.length = node.val → r.id.val / x.image.nodes.val.length < s1.next_payload_seq.val) :
-    Supplied x1 node s1 i1 causes := by
-  refine old.moved (F.moved old.whole index) F.store sel K keyed (by rw [F.ledger]; exact old.sorted) fun o waits home => ?_
-  have older := fun waits : o ∈ s.queue.contents => (old.older o waits home).trans_le F.grows
-  have lined := F.queue
-  cases reply with
-  | none => exact older (by rw [← show s1.queue.contents = s.queue.contents from lined]; exact waits)
-  | some r =>
-    have lined : s1.queue.contents = SourceTick.placed _ r a.key.time_ns s.queue.contents := lined
-    rw [lined] at waits
-    unfold SourceTick.placed at waits
-    rcases List.eq_or_mem_of_mem_insertIdx waits with rfl | waits
-    · exact minted r rfl home
-    · exact older waits
+    Supplied x1 node s1 i1 causes where
+  whole := F.whole
+  store := F.store
+  low := by rw [F.net]; exact old.low
+  sorted := by rw [F.ledger]; exact old.sorted
+  older := fun o waits home => by
+    rw [F.net] at home ⊢
+    have older := fun waits : o ∈ s.queue.contents => (old.older o waits home).trans_le F.grows
+    have lined := F.queue
+    cases reply with
+    | none => exact older (by rw [← show s1.queue.contents = s.queue.contents from lined]; exact waits)
+    | some r =>
+      have lined : s1.queue.contents = SourceTick.placed _ r a.key.time_ns s.queue.contents := lined
+      rw [lined] at waits
+      unfold SourceTick.placed at waits
+      rcases List.eq_or_mem_of_mem_insertIdx waits with rfl | waits
+      · exact minted r rfl home
+      · exact older waits
+  counted := counted
+  unreleased := unreleased
+  sound :=
+    { keyed
+      finds := by
+        intro t flow position g is first at'
+        obtain ⟨g', there, same'⟩ := same_at fixed at'
+        exact (congrArg Prod.fst same').trans (old.sound.finds ((congrArg some table).symm.trans is) first there)
+      sole := by
+        intro p q g g' one two flow
+        obtain ⟨h, there, same1⟩ := same_at fixed one
+        obtain ⟨h', there', same2⟩ := same_at fixed two
+        exact old.sound.sole there there' (((congrArg Prod.fst same1).symm.trans flow).trans (congrArg Prod.fst same2)) }
 
 /-- The rows of a call fix its events. -/
 theorem wires_proposed {a : Raw} {seq : Nat} {rows : List Recorded} {ops : List scalar.ChildEmission}
@@ -222,6 +241,87 @@ theorem wires_proposed {a : Raw} {seq : Nat} {rows : List Recorded} {ops : List 
       refine ⟨UScalar.eq_of_val_eq target, ?_, UScalar.eq_of_val_eq payload, UScalar.eq_of_val_eq time, plain row (List.mem_of_getElem? at')⟩
       cases one : row.event.kind <;> cases two : o.kind <;> rw [one, two] at kind' <;> first | rfl | cases kind'
 
+/-- What an arrival with at most one answer does to the store: its packet ends in `m`, and the answer enters. -/
+theorem Answering.entered {x x1 : Rust} {slot : Nat} {a : Raw} {s s1 : image.HostState} {reply : Option image.PacketDescriptor}
+    {ops : List scalar.ChildEmission} {mark : Option stage_index.HostStageSlot} (F : Answering x x1 slot a s s1 reply ops mark) :
+    ∃ m, StoreSpec.drop (packets x) a.payload.val false = .ok m ∧ Entered' m (packets x1) a reply.toList := by
+  obtain ⟨m, drops, _, enters⟩ := F.stock
+  refine ⟨m, drops, ?_⟩
+  cases reply with
+  | none => rw [show packets x1 = m from enters]; exact .refl _ a
+  | some r =>
+    obtain ⟨blank', enters⟩ := enters
+    have enters : packets x1 = m.put r.id.val ⟨r, some a.key.time_ns.val, ⟨0, false⟩⟩ := enters
+    refine ⟨fun p is => ?_, fun id other => ?_, by simp⟩
+    · obtain rfl : p = r := by simpa using is
+      exact ⟨blank', by rw [enters]; simp [StoreSpec.Map.put]⟩
+    · rw [enters]
+      simp [StoreSpec.Map.put, Ne.symm (other r (by simp))]
+
+/-- The answer joins the line of the host. -/
+theorem Answering.lined {x x1 : Rust} {slot : Nat} {a : Raw} {s s1 : image.HostState} {reply : Option image.PacketDescriptor}
+    {ops : List scalar.ChildEmission} {mark : Option stage_index.HostStageSlot} (F : Answering x x1 slot a s s1 reply ops mark)
+    {m : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)} (entered : Entered' m (packets x1) a reply.toList)
+    (apart : ∀ o ∈ s.queue.contents, ∀ p ∈ reply.toList, o.val ≠ p.id.val) :
+    (TcpBurst.portOf (sends s1) x1 s1).queue =
+      line a.key.time_ns (s.queue.contents.map (·.val), (s.queue.contents.map (·.val)).map (seesIn m)) reply.toList := by
+  have same' : ∀ o ∈ s.queue.contents, seesIn (packets x1) o.val = seesIn m o.val := fun o waits => by
+    unfold seesIn; rw [entered.kept _ fun p is eq => apart o waits p is eq.symm]
+  have queue := F.queue
+  cases reply with
+  | none =>
+    have queue : s1.queue.contents = s.queue.contents := queue
+    change (_, _) = (_, _)
+    rw [queue]
+    refine Prod.ext rfl (List.map_congr_left fun p inside => ?_)
+    obtain ⟨o, waits, rfl⟩ := List.mem_map.mp inside
+    exact same' o waits
+  | some r =>
+    exact entered_line (m := m) (m' := packets x1) queue
+      (fun p inside => by
+        rw [← same' p inside]
+        unfold seesIn
+        change _ = ((StoreProof.storeView x1.packets p.val).map StoreProof.entryOf).map _
+        rw [Option.map_map]; rfl) same' (by unfold seesIn; rw [(entered.fresh r (by simp)).2]; rfl)
+
+/-- **The line of the host after the answer**, from what the model's host shows before the call. -/
+theorem answered_line {image : SimulationImage (family (Role Kept))} {good : SwitchArm.Kept → Prop} {course : Course} {reached : Reached Kept}
+    {x x1 : Rust} {before : MachineState (family (Role Kept))} {m : NodeDescriptor} {a : Raw} {marks : Mark} {s s1 : RustTime.image.HostState}
+    {reply : Option RustTime.image.PacketDescriptor} {ops : List scalar.ChildEmission} {mark : Option stage_index.HostStageSlot}
+    (F : Answering x x1 m.stateSlot a s s1 reply ops mark) (declared : m ∈ image.nodes) (kindM : m.kind = .host) (owner : m.id = a.target.val)
+    (sync : Synced image (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
+      x before) (pending : project marks a ∈ before.pending) (came : a.kind = .RemoteArrival)
+    (minted : ∀ r ∈ reply, r.id.val % image.nodes.length = a.target.val ∧ s.next_payload_seq.val ≤ r.id.val / image.nodes.length) :
+    (TcpBurst.portOf (sends s1) x1 s1).queue = queueAfter (sentBits := sentBits) x m.stateSlot a s reply := by
+  obtain ⟨m', drops, entered⟩ := F.entered
+  have issued := sync.valid.2.2.2.2.2.2.2.1
+  have waits := waits_seen declared kindM sync F.host pending came drops
+  rw [F.lined entered fun o waiting p is eq => ?_]
+  · change _ = HostArm.line _ (_, (s.queue.contents.map (·.val)).map fun p => ((hostStorage sentBits).table x p).map Resident.seen) _
+    refine congrArg (fun w => HostArm.line a.key.time_ns (s.queue.contents.map (·.val), w) reply.toList) (List.map_congr_left fun p inside => ?_)
+    obtain ⟨o, waiting, rfl⟩ := List.mem_map.mp inside
+    rw [waits o waiting, seesIn_table]
+  · obtain ⟨home, above⟩ := minted p (by simpa using is)
+    exact new_id declared kindM sync F.host (home.trans owner.symm) above (eq ▸ issued.held _ declared _ (held_queue declared kindM sync F.host waiting))
+
+/-- **The board after the plan of an answer** is the one of the host after it. -/
+theorem Answering.board {x x1 : Rust} {slot : Nat} {a : Raw} {s s1 : image.HostState}
+    {reply : Option image.PacketDescriptor} {ops : List scalar.ChildEmission} {mark : Option stage_index.HostStageSlot}
+    {marks : List stage_index.HostStageSlot} (F : Answering x x1 slot a s s1 reply ops mark)
+    {first : Plan Kept} {i : stage_index.HostStageSlot} {causes : scalar.PendingCauses}
+    (line : (TcpBurst.portOf (sends s1) x1 s1).queue = queueAfter (sentBits := sentBits) x slot a s reply)
+    (senders : s1.generators.val.map fixedOf = s.generators.val.map fixedOf)
+    (queue : (first.join.queue, first.waiting) = queueAfter (sentBits := sentBits) x slot a s reply) (wake : first.wake = s1.tx_ready_pending)
+    (state : first.rest.state = erase s1)
+    (segments : first.rest.segments = (row sentBits (indices x.hosts) x.tcp_sent_segments x.image slot s).rest.segments) :
+    boardAfter (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) (row sentBits marks x.tcp_sent_segments x.image slot s))
+      first i causes = boardOf x1 s1 i causes := by
+  unfold boardAfter boardOf portAfter
+  rw [state, queue, ← line, wake, segments]
+  unfold TcpBurst.portOf
+  rw [F.busy, F.ledger, sends_same senders]
+  rfl
+
 /-- The packet in service at a host is one of its packets in the model. -/
 theorem held_busy {image : SimulationImage (family (Role Kept))} {good : SwitchArm.Kept → Prop} {course : Course}
     {reached : Reached Kept} {x : Rust} {before : MachineState (family (Role Kept))} {m : NodeDescriptor}
@@ -237,14 +337,14 @@ theorem held_busy {image : SimulationImage (family (Role Kept))} {good : SwitchA
 
 /-- **The segments `ps` that a call puts into the queue of a host**, for the timers of the host. `st` is the state
     of the model before the call. -/
-structure Joining (image : SimulationImage (family (Role Kept))) (st : RoleState (family (Role Kept)) .host) (queue : List Nat)
+structure NewSegments (image : SimulationImage (family (Role Kept))) (st : RoleState (family (Role Kept)) .host) (queue : List Nat)
     (ps : List RustTime.image.PacketDescriptor) : Prop where
   data : ∀ q ∈ ps, (image.packetIdentity q.id.val).kind = .data ∧ (image.packetIdentity q.id.val).flow = q.flow.val
   new : ∀ q ∈ ps, q.id.val ∉ st.wireCopies ∧ q.id.val ∉ initialPayloadIds image ∧ q.id.val ∉ (armedAt st).map fun entry => entry.2.token.payload
   waits : ∀ q ∈ ps, q.id.val ∈ queue
 
 /-- The id of a new segment is none that the host uses for a timer or holds. -/
-theorem joining {SPRAY : Bool} {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage} {course : Course}
+theorem new_segments {SPRAY : Bool} {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage} {course : Course}
     {identity : Nat → Option SwitchArm.Facts} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (begin' : Starting SPRAY image net course identity reached) (listed : Listed image identity) {x : Rust} {before : MachineState (family (Role Kept))}
     {m : NodeDescriptor} {s : RustTime.image.HostState} (declared : m ∈ image.nodes) (kindM : m.kind = .host)
@@ -253,7 +353,7 @@ theorem joining {SPRAY : Bool} {image : SimulationImage (family (Role Kept))} {n
     (segments : ∀ q ∈ ps, kindOf q.kind = .data ∧ identity q.id.val = some (factsOf q))
     (minted : ∀ q ∈ ps, q.id.val % image.nodes.length = m.id ∧ s.next_payload_seq.val ≤ q.id.val / image.nodes.length)
     (waits : ∀ q ∈ ps, q.id.val ∈ queue) :
-    Joining image (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
+    NewSegments image (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
       (row sentBits (indices x.hosts) x.tcp_sent_segments x.image m.stateSlot s)) queue ps := by
   have data : ∀ q ∈ ps, (image.packetIdentity q.id.val).kind = .data ∧ (image.packetIdentity q.id.val).flow = q.flow.val := by
     intro q is
@@ -314,7 +414,9 @@ theorem staging {image : SimulationImage (family (Role Kept))} {arm : model.Tran
       (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s1).rest)
     (request : Request req (wire a (fix.marks a)) timer)
     (released : x1.superseded_timers.val = x.superseded_timers.val ++ req.toList)
-    (releases : ∀ {seq rows req r}, r.supersededTimer = timer →
+    (releases : NewSegments image (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
+        (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)) (q.contents.map (·.val)) (ms.flatMap Begun.burst) →
+      ∀ {seq rows req r}, r.supersededTimer = timer →
       DispatchProof.Model.Replied image replies arm (descriptor n) a (fix.marks a) (before.localState (descriptor n)) seq rows req r →
       FeedbackTimerEffect image (descriptor n) (project fix.marks a) (before.localState (descriptor n)) r)
     (minted : ∀ r ∈ reply, r.id.val % image.nodes.length = a.target.val ∧
@@ -376,40 +478,8 @@ theorem staging {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     unissued p inside (eq ▸ issued.flying _ live.1 came)
   have madeIn : ∀ {p}, p ∈ ms.flatMap Begun.made ↔ p ∈ ms.flatMap Begun.burst ++ ms.filterMap Begun.packet := (made_perm ms).mem_iff
   -- The answer.
-  obtain ⟨m, drops, _, enters⟩ := F.stock
-  have entered : Entered' m (packets x1) a reply.toList := by
-    cases reply with
-    | none => rw [show packets x1 = m from enters]; exact .refl _ a
-    | some r =>
-      obtain ⟨blank', enters⟩ := enters
-      have enters : packets x1 = m.put r.id.val ⟨r, some a.key.time_ns.val, ⟨0, false⟩⟩ := enters
-      refine ⟨fun p is => ?_, fun id other => ?_, by simp⟩
-      · obtain rfl : p = r := by simpa using is
-        exact ⟨blank', by rw [enters]; simp [StoreSpec.Map.put]⟩
-      · rw [enters]
-        simp [StoreSpec.Map.put, Ne.symm (other r (by simp))]
-  have lined : (∀ o ∈ s.queue.contents, ∀ p ∈ reply.toList, o.val ≠ p.id.val) →
-      (TcpBurst.portOf (sends s1) x1 s1).queue =
-        line a.key.time_ns (s.queue.contents.map (·.val), (s.queue.contents.map (·.val)).map (seesIn m)) reply.toList := by
-    intro apart
-    have same' : ∀ o ∈ s.queue.contents, seesIn (packets x1) o.val = seesIn m o.val := fun o waits => by
-      unfold seesIn; rw [entered.kept _ fun p is eq => apart o waits p is eq.symm]
-    have queue := F.queue
-    cases reply with
-    | none =>
-      have queue : s1.queue.contents = s.queue.contents := queue
-      change (_, _) = (_, _)
-      rw [queue]
-      refine Prod.ext rfl (List.map_congr_left fun p inside => ?_)
-      obtain ⟨o, waits, rfl⟩ := List.mem_map.mp inside
-      exact same' o waits
-    | some r =>
-      exact entered_line (m := m) (m' := packets x1) queue
-        (fun p inside => by
-          rw [← same' p inside]
-          unfold seesIn
-          change _ = ((StoreProof.storeView x1.packets p.val).map StoreProof.entryOf).map _
-          rw [Option.map_map]; rfl) same' (by unfold seesIn; rw [(entered.fresh r (by simp)).2]; rfl)
+  obtain ⟨m, drops, entered⟩ := F.entered
+  have lined := F.lined entered
   -- A new packet of the starts was not stored before the call.
   have older : ∀ p, packets shown p ≠ none → packets x p ≠ none → packets x1 p ≠ none := by
     intro p now was
@@ -449,6 +519,12 @@ theorem staging {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     · exact .inl rfl
     · exact .inr rfl
   obtain ⟨rung, brought⟩ := starts_ring (image := image) T.begins token timed
+  have segments : ∀ p ∈ ms.flatMap Begun.burst, kindOf p.kind = .data ∧ fix.identity p.id.val = some (factsOf p) := fun p inside => by
+    have every := List.mem_append_left (ms.filterMap Begun.packet) (List.mem_append_right reply.toList inside)
+    have now : (reads (H := Kept) SPRAY net fits payloads).identity shown p.id.val = some (factsOf p) := by
+      change (packets shown p.id.val).map _ = _; rw [(newer p every).2]; rfl
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, data, _⟩ := windows p inside
+    exact ⟨by rw [data]; rfl, run.made there called _ _ now (unissued p (List.mem_append_left _ inside)) (fit p every)⟩
   -- The events of the first part.
   have parts := wires_proposed wires fun row inside => (rings row inside).2.1
   have first : Writes a s.next_origin_seq s1.next_origin_seq blank mid ops := ⟨rows, batch, wires, parts⟩
@@ -470,17 +546,8 @@ theorem staging {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     obtain ⟨p, is, eq⟩ := List.mem_map.mp isNew
     rw [← eq]; exact timed p is
   -- The queue.
-  have waits := waits_seen mem kindN sync F.host live.1 kindA drops
-  have apart : ∀ o ∈ s.queue.contents, ∀ p ∈ reply.toList, o.val ≠ p.id.val := by
-    intro o waiting p is eq
-    obtain ⟨home, above, _⟩ := minted p (by simpa using is)
-    exact new_id mem kindN sync F.host (home.trans owner.symm) above (eq ▸ issued.held _ mem _ (held_queue mem kindN sync F.host waiting))
-  have line1 : (TcpBurst.portOf (sends s1) x1 s1).queue = queueAfter (sentBits := sentBits) x n.state_slot.val a s reply := by
-    rw [lined apart]
-    change _ = line _ (_, (s.queue.contents.map (·.val)).map fun p => ((hostStorage sentBits).table x p).map Resident.seen) _
-    refine congrArg (fun w => line a.key.time_ns (s.queue.contents.map (·.val), w) reply.toList) (List.map_congr_left fun p inside => ?_)
-    obtain ⟨o, waiting, rfl⟩ := List.mem_map.mp inside
-    rw [waits o waiting, seesIn_table]
+  have line1 : (TcpBurst.portOf (sends s1) x1 s1).queue = queueAfter (sentBits := sentBits) x n.state_slot.val a s reply :=
+    answered_line F mem kindN owner sync live.1 kindA fun r is => ⟨(minted r is).1, (minted r is).2.1⟩
   have line2 : landedLine (sentBits := sentBits) x n.state_slot.val a s (reply.toList ++ ms.flatMap Begun.burst) = c.port.queue := by
     rw [T.queue, line1]
     unfold landedLine queueAfter line
@@ -511,7 +578,7 @@ theorem staging {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     (ops := ops ++ ms.flatMap Begun.ops) (last := last)
     owned ids distinct listed begin'.starts fit lane run (fun there => given.filled (run.still there)) buf held rest' sync wf live mem owner shape role ran
     L empty (first.trans T.writes) rfl ?rings ?brought ?lone (renewed.starts T.keeps slot1 slot2) ?segments request
-    (by rw [released']; exact released) releases ?minted (fun r is => ?sound) (fun on r is => echo on r (by simpa using is)) (.inr ?records) ?does
+    (by rw [released']; exact released) (releases ?news) ?minted (fun r is => ?sound) (fun on r is => echo on r (by simpa using is)) (.inr ?records) ?does
   case rings =>
     intro o inside
     rcases List.mem_append.mp inside with inside | inside
@@ -528,6 +595,11 @@ theorem staging {image : SimulationImage (family (Role Kept))} {arm : model.Tran
   case segments =>
     refine TcpBurst.Notes.segments still (OneSender.single begin'.lone) F.host (TcpBurst.Notes.fixed senders ?_)
     rw [← F.ledger]; exact T.notes
+  case news =>
+    refine new_segments begin' listed mem kindN sync still F.host segments (fun p inside => ?_) fun p inside =>
+      joined.mem_iff.mpr (List.mem_append_right _ (List.mem_map_of_mem inside))
+    obtain ⟨home, above, _⟩ := numbered p (List.mem_append_left _ inside)
+    exact ⟨home.trans owner.symm, F.grows.trans above⟩
   case minted =>
     intro p inside
     rw [List.append_assoc] at inside

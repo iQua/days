@@ -49,10 +49,10 @@ theorem roce_data_once {sent : Sent}
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨p, h, rs, i, r, q, count, busy, arrival, answer, ready, record, total, next, sourced, wake, out, j, ms, c, came, kind, _,
-    has, found, at', nodes, port, arrive, respond, carries, slot, starts, rfl, rfl⟩ := one
+  obtain ⟨p, h, rs, i, r, q, count, busy, arrival, answer, ready, record, total, next, sourced, wake, out, j, ms, c, _, came, kind, _,
+    has, found, at', nodes, port, arrive, respond, carries, slot, rfl, starts, rfl, rfl⟩ := one
   obtain ⟨p', h', rs', i', r', q', count', busy', arrival', answer', ready', record', total', next', sourced', wake', out',
-    j', ms', c', came', kind', _, has', found', at'', nodes', port', arrive', respond', carries', slot', starts', rfl, rfl⟩ := two
+    j', ms', c', _, came', kind', _, has', found', at'', nodes', port', arrive', respond', carries', slot', rfl, starts', rfl, rfl⟩ := two
   obtain rfl := came.once came'
   obtain rfl : h = h' := by simpa using kind.symm.trans kind'
   obtain rfl := Option.some.inj (has.symm.trans has')

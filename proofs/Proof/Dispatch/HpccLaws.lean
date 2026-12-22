@@ -27,10 +27,10 @@ theorem hpcc_data_once {sent : Sent} {carried : Carried}
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨p, h, rs, i, r, q, count, busy, step, total, next, sourced, wake, hops, j, ms, c, came, kind, has, found, at', nodes,
-    port, run, brings, slot, starts, rfl, rfl⟩ := one
-  obtain ⟨p', h', rs', i', r', q', count', busy', step', total', next', sourced', wake', hops', j', ms', c', came', kind', has',
-    found', at'', nodes', port', run', brings', slot', starts', rfl, rfl⟩ := two
+  obtain ⟨p, h, rs, i, r, q, count, busy, step, total, next, sourced, wake, hops, j, ms, c, _, came, kind, has, found, at', nodes,
+    port, run, brings, slot, rfl, starts, rfl, rfl⟩ := one
+  obtain ⟨p', h', rs', i', r', q', count', busy', step', total', next', sourced', wake', hops', j', ms', c', _, came', kind', has',
+    found', at'', nodes', port', run', brings', slot', rfl, starts', rfl, rfl⟩ := two
   obtain rfl := came.once came'
   obtain rfl : h = h' := by simpa using kind.symm.trans kind'
   obtain rfl := Option.some.inj (has.symm.trans has')

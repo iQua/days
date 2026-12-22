@@ -118,7 +118,7 @@ theorem told {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
   | Err e => simp at run4
   | Ok _ =>
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run4
-  obtain ⟨rfl, moved, table, keys⟩ := noted (fixed := plannedOf) (fun _ _ => rfl) counts
+  obtain ⟨rfl, _, _, keys⟩ := noted (fixed := plannedOf) (fun _ _ => rfl) counts
   obtain ⟨hs, eq, own, slots, form⟩ := put v.generators stages v.next_payload_seq v.next_origin_seq index
   have eq' : back (.Ok ({ v with generators := v.generators, stages := stages }, index)) = { x with hosts := hs } := eq
   rw [eq'] at run4
@@ -155,17 +155,7 @@ theorem told {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
     rw [look]
   -- The counters keep what the run says of the host.
   have K : Keeps' s.roce_selective (boardOf x s i noCauses) (boardOf z s1 i1 causes) :=
-    { rests := fun _ g at' idle => ⟨g, at', rfl, idle⟩
-      counted := id
-      fixed := rfl
-      planned := by have := moved.same; rw [vstages] at this; exact this
-      unreleased := fun old j g t k at' stage off is => by
-        obtain ⟨t0, was, eq⟩ := moved.live j t stage
-        rw [vstages] at was
-        exact old j g t0 k at' was (eq.trans off) is
-      table := table
-      indexed := fun _ => counted_indexed counts'
-      heard := counted_heard counts' }
+    (inbound_keeps (b := boardOf x s i noCauses) counts').2.2.port _ _
   have R1 : Rewritten x z node.state_slot.val s1 i1 :=
     ⟨by rw [gens, payload, seq] at own; exact own, slots, form, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   have supplied1 : Supplied z node.id s1 i1 causes := start.moved R1.moved store1 rfl K (keys keyed_none) start.sorted start.older

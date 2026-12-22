@@ -243,6 +243,26 @@ theorem Keeps'.sender {sel} {b : Board} {position : Usize} {g g' : image.FlowGen
     dsimp only
     rw [this]; exact old
 
+/-- **Bytes that the stages of the host count** keep what the run says of the host. -/
+theorem inbound_keeps {sel} {b : Board} {stages : stage_index.ProbedTable (Option image.CollectiveStage)} {index : stage_index.HostStageIndex}
+    {causes : scalar.PendingCauses} {flow : event.FlowId} {progress : scalar.InboundProgress} {node : event.NodeId} {gens}
+    (run : scalar.record_inbound_progress (lentSenders b.senders) (lentStages b.stages) b.index flow progress node b.causes =
+      ok (.Ok (), gens, stages, index, causes)) :
+    gens = lentSenders b.senders ∧ (Keyed b.causes → Keyed causes) ∧
+      Keeps' sel b { b with stages := keptStages stages, index := index, causes := causes } := by
+  obtain ⟨rfl, moved, table, keys⟩ := noted (fixed := plannedOf) (fun _ _ => rfl) run
+  exact ⟨rfl, keys,
+    { rests := fun _ g at' idle => ⟨g, at', rfl, idle⟩
+      counted := id
+      fixed := rfl
+      planned := moved.same
+      unreleased := fun old j g t k at' stage off is => by
+        obtain ⟨t0, was, eq⟩ := moved.live j t stage
+        exact old j g t0 k at' was (eq.trans off) is
+      table := table
+      indexed := fun _ => counted_indexed run
+      heard := counted_heard run }⟩
+
 /-- **The facts of the run, from those of the tables.** The call writes no receiver. -/
 theorem Keeps'.renewed {x : Rust} {ledger ledger' : Ledger} {slot : Nat} {s s' : image.HostState} {i : stage_index.HostStageSlot} {c : Board}
     {marks : List stage_index.HostStageSlot} {port : TcpBurst.Port}
