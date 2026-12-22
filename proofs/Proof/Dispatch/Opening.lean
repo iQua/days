@@ -408,6 +408,7 @@ theorem Starts.still (h : Starts im mode x)
     rw [show s.stages = H.stages from congrArg (·.stages) copy.1]
     exact unreleased H (List.mem_of_getElem? here)
   form := h.form
+  lists := h.lists
   choosing := h.choosing few
   resting := h.senders ▸ HostArm.Resting.refl _
   counted := by

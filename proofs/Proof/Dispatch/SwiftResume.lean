@@ -24,12 +24,6 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 /-- The test that a parked pair must pass, as the call passes it to the loop. -/
 abbrev Test := event.FlowId → image.SwiftGenerator → Result (core.result.Result Bool scalar.ExecutionError)
 
-/-- The places of the Swift pairs among the senders of a host. -/
-def swiftPlaces (l : List image.FlowGeneratorState) : List Nat :=
-  (List.range l.length).filter fun i => (l[i]?).any fun g => match g.kind with
-    | .Swift _ => true
-    | _ => false
-
 /-- **What the restarts do to the senders `l` of a host.** The pairs at these places take their
     turn in this order. `now` is the time of the event. The last list holds the ticks that they
     ask for: each has the token of its pair and a time. -/
@@ -124,7 +118,7 @@ theorem revived_spec {q q' : image.SwiftGenerator} {tick : Option U64} {stop now
 /-- The packet of the timers of a Swift pair. -/
 def swiftToken (g : image.FlowGeneratorState) : Option event.PayloadId :=
   match (fixedOf g).2 with
-  | .swift token _ _ => some token
+  | .swift token .. => some token
   | _ => none
 
 /-- One restart keeps what the run says of the sender. -/

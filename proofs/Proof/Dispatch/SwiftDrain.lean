@@ -78,13 +78,9 @@ theorem DrainTicks.renewed {flow : event.FlowId} {k : Kept} {a : Raw} {b : Born}
   have flow : r'.flow = r.flow := congrArg (·.1) fixed
   have size : r'.ack_size_bytes = r.ack_size_bytes := congrArg (·.2.1) fixed
   refine .receives rfl rfl rfl id ?_
-  have same' : (rs.receivers.val.set position.val r').map (fun r => (r.flow, r.ack_size_bytes)) =
-      rs.receivers.val.map fun r => (r.flow, r.ack_size_bytes) := by
-    obtain ⟨inside, here⟩ := List.getElem?_eq_some_iff.mp at'
-    rw [List.map_set, show (r'.flow, r'.ack_size_bytes) = (r.flow, r.ack_size_bytes) from
-      Prod.ext flow size, ← here]
-    apply List.ext_getElem <;> simp +contextual [List.getElem_set]
-  simp only [Receivers.fixed, receiversOf, has, Option.map_some, Option.getD_some, Slice.set_val_eq, same']
+  have drains : r'.drain_timer_payload = r.drain_timer_payload := congrArg (·.2.2) fixed
+  simp only [Receivers.fixed, receiversOf, has, Option.map_some, Option.getD_some, Slice.set_val_eq]
+  rw [set_view at' (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size]), set_view at' (·.drain_timer_payload) drains]
 
 /-- The parts of a host, lent to a drain timer. -/
 theorem drain_parts {x : Rust} {node : image.NodeDescriptor} {v : scalar.HostView} {index : stage_index.HostStageIndex}

@@ -1,24 +1,83 @@
-import Proof.Dispatch.SwiftFeedback
-import Proof.Dispatch.Started
+import Proof.Dispatch.HostState
 
 /-! # The two Swift tables of the host store
 
 `HostStore::tables` computes two tables once, before the run, if a host uses Swift: the places of
-the Swift pairs of each host, and the delay table of each pair. `swift_tables` says what they
-hold. No call writes them, so `Placed` and `Scaled` hold in each state in which the store still has
-these tables and each Swift pair has its window bounds and its scale (`placed_of`, `scaled_of`). -/
+the Swift pairs of each host, and the delay table of each pair. `Lists` says what the store then
+answers (`built_lists`). No call writes the tables, so it holds in each state (`Lists.same`). -/
 
-namespace DispatchProof.Start
+namespace DispatchProof.HostArm
 
 open Aeneas Aeneas.Std Result RustTime
-open Completion HostArm
+open Completion
 
-/-- The two Swift tables of a store, with one entry for each host. -/
-def swiftTables : scalar.HostStore →
-    Option (List (alloc.vec.Vec (Option swift.SwiftScaleTable)) × List (alloc.vec.Vec Usize))
-  | .TableSwift s => some (s.swift_tables.val, s.swift_positions.val)
-  | .LocalSwift s => some ([s.tables], [s.positions])
-  | _ => none
+/-- The places of the Swift pairs among the senders of a host. -/
+def swiftPlaces (l : List image.FlowGeneratorState) : List Nat :=
+  (List.range l.length).filter fun i => (l[i]?).any fun g => match g.kind with
+    | .Swift _ => true
+    | _ => false
+
+/-- The table of the delay targets of a pair, for each window. It is a function of three
+    numbers of the pair that no call changes. -/
+def scaleOf (q : image.SwiftGenerator) : Result swift.SwiftScaleTable := do
+  let most ← q.max_cwnd_packets * swift.SWIFT_Q16
+  swift.build_scale_table q.min_cwnd_q16 most q.flow_scale_ns
+
+/-- **What a store answers about the Swift pairs of these hosts.** -/
+structure Lists (hosts : List image.HostState) (store : scalar.HostStore) : Prop where
+  /-- The list of a host has the places of its Swift pairs, in order. -/
+  places : ∀ {slot : Usize} {h : image.HostState} {l : Slice Usize}, hosts[slot.val]? = some h →
+    scalar.HostStore.swift_positions store slot = ok l → l.val.map UScalar.val = swiftPlaces h.generators.val
+  /-- The delay table of a pair is computed from the configuration of the pair. -/
+  scales : ∀ {slot p : Usize} {h : image.HostState} {g : image.FlowGeneratorState} {q : image.SwiftGenerator}
+    {t : swift.SwiftScaleTable}, hosts[slot.val]? = some h → h.generators.val[p.val]? = some g →
+      g.kind = .Swift q → scalar.HostStore.swift_table store slot p = ok (some t) → scaleOf q = ok t
+
+private theorem same_answers {a b : scalar.HostStore} (form : tabled a = tabled b) (slot : Usize) :
+    scalar.HostStore.swift_positions a slot = scalar.HostStore.swift_positions b slot ∧
+      ∀ p, scalar.HostStore.swift_table a slot p = scalar.HostStore.swift_table b slot p := by
+  have eq {T : Type} {v w : alloc.vec.Vec T} (same : v.val = w.val) : v = w := by apply alloc.vec.Vec.ext; exact same
+  cases a <;> cases b <;>
+    simp only [tabled, swiftTables, Prod.mk.injEq, Option.some.injEq, List.cons.injEq, and_true, reduceCtorEq, and_false, false_and] at form <;>
+    first
+    | exact ⟨rfl, fun _ => rfl⟩
+    | (simp only [scalar.HostStore.swift_positions, scalar.HostStore.swift_table, form.2.1, form.2.2]
+       exact ⟨trivial, fun _ => trivial⟩)
+    | (simp only [scalar.HostStore.swift_positions, scalar.HostStore.swift_table, eq form.2.1, eq form.2.2]
+       exact ⟨trivial, fun _ => trivial⟩)
+
+/-- **No call writes the tables**, so the answers stay. -/
+theorem Lists.same {hosts : List image.HostState} {a b : scalar.HostStore} (lists : Lists hosts a) (form : tabled b = tabled a) :
+    Lists hosts b where
+  places host read := lists.places host ((same_answers form _).1 ▸ read)
+  scales host at' kind read := lists.scales host at' kind ((same_answers form _).2 _ ▸ read)
+
+/-- The answers depend on the senders of the hosts alone. -/
+theorem Lists.copied {hosts copies : List image.HostState} {store : scalar.HostStore} (lists : Lists copies store)
+    (senders : hosts.map (·.generators) = copies.map (·.generators)) : Lists hosts store := by
+  have here {slot : Nat} {h : image.HostState} (at' : hosts[slot]? = some h) : ∃ c, copies[slot]? = some c ∧ c.generators = h.generators := by
+    have eq := congrArg (·[slot]?) senders
+    simp only [List.getElem?_map, at', Option.map_some] at eq
+    exact Option.map_eq_some_iff.mp eq.symm
+  constructor
+  · intro slot h l host read
+    obtain ⟨c, there, eq⟩ := here host
+    exact eq ▸ lists.places there read
+  · intro slot p h g q t host at' kind read
+    obtain ⟨c, there, eq⟩ := here host
+    exact lists.scales there (eq ▸ at') kind read
+
+/-! ## The tables at the start -/
+
+private theorem vec_at {α : Type} {v : alloc.vec.Vec α} {i : Usize} {a : α}
+    (run : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice α) v i = ok a) : v.val[i.val]? = some a := by
+  by_cases h : i.val < v.val.length
+  · rw [StoreProof.vindex v i h] at run; cases same run; exact List.getElem?_eq_getElem h
+  · simp [alloc.vec.Vec.index_slice_index, alloc.vec.Vec.index_usize, alloc.vec.Vec.getElem?_Nat_eq,
+      List.getElem?_eq_none (Nat.not_lt.mp h)] at run
+
+private theorem next {i j : Usize} (run : i + 1#usize = ok j) : j.val = i.val + 1 := by
+  have := UScalar.add_equiv i 1#usize; rw [run] at this; simpa using this.2.1
 
 private theorem pushed {T : Type} {v w : alloc.vec.Vec T} {a : T} (run : alloc.vec.Vec.push v a = ok w) :
     w.val = v.val ++ [a] := by
@@ -278,178 +337,52 @@ theorem plain_tables {states : alloc.vec.Vec image.HostState} {joins : Slice eve
     · cases same test
     · exact without_loop _ rfl test k g (by simp) there w
 
-/-- The numbers of a pair from which `build_scale_table` computes its table. -/
-def scaling (g : image.FlowGeneratorState) : Option (U64 × U64 × U64) := match g.kind with
-  | .Swift q => some (q.min_cwnd_q16, q.max_cwnd_packets, q.flow_scale_ns)
-  | _ => none
-
-private theorem scaled_same {g g' : image.FlowGeneratorState} {q q' : image.SwiftGenerator} (one : g.kind = .Swift q)
-    (two : g'.kind = .Swift q') (eq : scaling g = scaling g') : scaleOf q = scaleOf q' := by
-  simp only [scaling, one, two, Option.some.injEq, Prod.mk.injEq] at eq
-  obtain ⟨a, b, c⟩ := eq
-  simp only [scaleOf, a, b, c]
-
-private theorem places_same {l l' : List image.FlowGeneratorState} (eq : l'.map scaling = l.map scaling) :
-    swiftPlaces l' = swiftPlaces l := by
-  have size : l'.length = l.length := by simpa using congrArg List.length eq
-  unfold swiftPlaces
-  rw [size]
-  refine List.filter_congr fun i _ => ?_
-  have here := congrArg (·[i]?) eq
-  simp only [List.getElem?_map] at here
-  cases one : l[i]? <;> cases two : l'[i]? <;> rw [one, two] at here <;> simp only [Option.map_some, Option.map_none] at here
-  · cases here
-  · cases here
-  · rename_i g g'
-    have here := Option.some.inj here
-    simp only [Option.any_some]
-    unfold scaling at here
-    cases kind : g.kind <;> cases kind' : g'.kind <;> rw [kind, kind'] at here <;> cases here
-
-variable {x : scalar.TransitionState} {states0 : List image.HostState}
-
-/-- **What the store of a run has for Swift.** `states` are the hosts of its first state. -/
-structure SwiftStore (store : scalar.HostStore) (states : List image.HostState) : Prop where
-  built : ∀ tables positions, swiftTables store = some (tables, positions) →
-    Tabling states tables positions ∧ positions.length = states.length
-  plain : swiftTables store = none → ∀ s ∈ states, ∀ g ∈ s.generators.val, ∀ w, g.kind ≠ .Swift w
-
-/-- **The store that `TransitionState::new` returns.** -/
-theorem new_store {im : image.SimulationImage} {mode : scalar.ObservationMode} {x : scalar.TransitionState}
-    (run : scalar.TransitionState.new im mode = ok (.Ok x)) : SwiftStore x.hosts (states x.hosts) := by
-  obtain ⟨copies, joins, index⟩ : ∃ copies joins, scalar.HostStore.tables copies joins = ok x.hosts := by
-    unfold scalar.TransitionState.new at run
-    obtain ⟨s, _, run⟩ := bound run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨c, branch, run⟩ := bound run
-    rcases carried branch with ⟨ledger, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
-    swap; · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-    obtain ⟨⟨r, a⟩, _, run⟩ := bound run
-    obtain ⟨c, branch, run⟩ := bound run
-    rcases carried branch with ⟨⟨⟩, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
-    swap; · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-    obtain ⟨⟨r, b⟩, _, run⟩ := bound run
-    obtain ⟨c, branch, run⟩ := bound run
-    rcases carried branch with ⟨⟨⟩, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
-    swap; · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-    obtain ⟨⟨r, d⟩, _, run⟩ := bound run
-    obtain ⟨c, branch, run⟩ := bound run
-    rcases carried branch with ⟨⟨⟩, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
-    swap; · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨hostTable, _, run⟩ := bound run
-    obtain ⟨store, index, run⟩ := bound run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨⟨r, y⟩, derive, run⟩ := bound run
-    obtain ⟨c, branch, run⟩ := bound run
-    rcases carried branch with ⟨⟨⟩, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
-    swap; · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-    cases same run
-    obtain ⟨_, _, rfl, _⟩ := derived derive
-    exact ⟨_, _, index⟩
-  rw [(tables index).1]
-  exact ⟨fun _ _ is => swift_tables index is, plain_tables index⟩
-
-/-- **The lists of Swift pairs hold in each state** in which the store has the tables of the start and no
-    sender changed `scaling`. -/
-theorem placed_of {store : scalar.HostStore} (start : SwiftStore store states0)
-    (kept : swiftTables x.hosts = swiftTables store)
-    (fixed : (states x.hosts).map (·.generators.val.map scaling) = states0.map (·.generators.val.map scaling)) : Placed x := by
-  intro slot s l host read
-  have here := congrArg (·[slot.val]?) fixed
-  simp only [List.getElem?_map, host, Option.map_some] at here
-  obtain ⟨s0, there, eq⟩ := Option.map_eq_some_iff.mp here.symm
-  rw [places_same eq.symm]
-  have empty : swiftTables x.hosts = none → ([] : List Nat) = swiftPlaces s0.generators.val := by
-    intro off
+/-- **The tables that `HostStore::tables` computes are right.** -/
+theorem built_lists {states : alloc.vec.Vec image.HostState} {joins : Slice event.FlowId} {store : scalar.HostStore}
+    (run : scalar.HostStore.tables states joins = ok store) : Lists states.val store := by
+  have form : (∃ t, store = .Table t) ∨ ∃ t, store = .TableSwift t := by
+    unfold scalar.HostStore.tables at run
+    obtain ⟨⟨_, swift⟩, _, run⟩ := bound run
+    cases swift with
+    | true => obtain ⟨⟨_, _⟩, _, run⟩ := bound run; cases same run; exact .inr ⟨_, rfl⟩
+    | false => cases same run; exact .inl ⟨_, rfl⟩
+  rcases form with ⟨t, rfl⟩ | ⟨t, rfl⟩
+  · refine ⟨fun {slot h l} host read => ?_, fun _ _ _ read => by cases same read⟩
+    cases same read
     refine (List.filter_eq_nil_iff.mpr fun i _ => ?_).symm
-    cases at' : s0.generators.val[i]? with
+    cases at' : h.generators.val[i]? with
     | none => simp
     | some g =>
-      have := start.plain (kept ▸ off) s0 (List.mem_of_getElem? there) g (List.mem_of_getElem? at')
+      have := plain_tables run rfl h (List.mem_of_getElem? host) g (List.mem_of_getElem? at')
       cases kind : g.kind <;> simp [kind] at this ⊢
-  cases store' : x.hosts with
-  | TableSwift t =>
-    rw [store'] at kept read
-    obtain ⟨built, whole⟩ := start.built _ _ kept.symm
-    simp only [scalar.HostStore.swift_positions] at read
-    split at read
-    · obtain ⟨v, get, read⟩ := bound read
-      cases same read
-      rw [← places_built ((built _ _ there).2 v (vec_at get))]
-      simp [alloc.vec.Vec.deref]
-    · rename_i past
-      have inside := (List.getElem?_eq_some_iff.mp there).1
-      rw [← whole] at inside
-      exact absurd (by simpa using inside) past
-  | LocalSwift t =>
-    rw [store'] at kept read
-    obtain ⟨built, whole⟩ := start.built _ _ kept.symm
-    have inside := (List.getElem?_eq_some_iff.mp there).1
-    have first : slot.val = 0 := by rw [← whole] at inside; simpa using inside
-    simp only [scalar.HostStore.swift_positions, show slot = 0#usize from UScalar.eq_of_val_eq first, ite_true] at read
-    cases same read
-    rw [← places_built ((built _ _ there).2 t.positions (by simp [first]))]
-    simp [alloc.vec.Vec.deref]
-  | Empty | Local _ | Table _ =>
-    rw [store'] at read empty
-    cases same read
-    exact empty rfl
-
-/-- **The delay tables hold in each such state.** -/
-theorem scaled_of {store : scalar.HostStore} (start : SwiftStore store states0)
-    (kept : swiftTables x.hosts = swiftTables store)
-    (fixed : (states x.hosts).map (·.generators.val.map scaling) = states0.map (·.generators.val.map scaling)) : Scaled x := by
-  intro slot p s g q t host at' kind read
-  have here := congrArg (·[slot.val]?) fixed
-  simp only [List.getElem?_map, host, Option.map_some] at here
-  obtain ⟨s0, there, eq⟩ := Option.map_eq_some_iff.mp here.symm
-  have here := congrArg (·[p.val]?) eq
-  simp only [List.getElem?_map, at', Option.map_some] at here
-  obtain ⟨g0, there', eq'⟩ := Option.map_eq_some_iff.mp here
-  obtain ⟨q0, kind0⟩ : ∃ q0, g0.kind = .Swift q0 := by
-    cases k : g0.kind <;> simp [scaling, k, kind] at eq' ⊢
-  -- The entry of the pair, in the table of its host.
-  have entry : ∀ {v : alloc.vec.Vec (Option swift.SwiftScaleTable)}, scalar.swift.build_host_swift_tables s0 = ok v →
-      (do
-        let o ← core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice (Option swift.SwiftScaleTable))
-          (alloc.vec.Vec.deref v) p
-        match o with
-        | none => ok none
-        | some o1 => match o1 with
-          | none => ok none
-          | some _ => ok o1) = ok (some t) → scaleOf q = ok t := by
-    intro v built read
-    obtain ⟨o, look, read⟩ := bound read
-    have look : v.val[p.val]? = o := by
-      simp only [core.slice.Slice.get, core.slice.index.Usize.get] at look
-      rw [← same look]; simp [alloc.vec.Vec.deref]
-    cases o with
-    | none => cases same read
-    | some o => cases o with
-      | none => cases same read
-      | some table =>
+  · obtain ⟨built, whole⟩ := swift_tables run rfl
+    constructor
+    · intro slot h l host read
+      simp only [scalar.HostStore.swift_positions] at read
+      split at read
+      · obtain ⟨v, get, read⟩ := bound read
         cases same read
-        rw [scaled_same kind kind0 eq'.symm]
-        exact scales_built built there' kind0 look
-  cases store' : x.hosts with
-  | TableSwift w =>
-    rw [store'] at kept read
-    obtain ⟨built, _⟩ := start.built _ _ kept.symm
-    simp only [scalar.HostStore.swift_table] at read
-    split at read
-    · obtain ⟨v, get, read⟩ := bound read
-      exact entry ((built _ _ there).1 v (vec_at get)) read
-    · cases same read
-  | LocalSwift w =>
-    rw [store'] at kept read
-    obtain ⟨built, whole⟩ := start.built _ _ kept.symm
-    have inside := (List.getElem?_eq_some_iff.mp there).1
-    have first : slot.val = 0 := by rw [← whole] at inside; simpa using inside
-    simp only [scalar.HostStore.swift_table, show slot = 0#usize from UScalar.eq_of_val_eq first, ite_true] at read
-    exact entry ((built _ _ there).1 w.tables (by simp [first])) read
-  | Empty | Local _ | Table _ => rw [store'] at read; cases same read
+        rw [← places_built ((built _ _ host).2 v (vec_at get))]
+        simp [alloc.vec.Vec.deref]
+      · rename_i past
+        have inside := (List.getElem?_eq_some_iff.mp host).1
+        rw [← whole] at inside
+        exact absurd (by simpa using inside) past
+    · intro slot p h g q t' host at' kind read
+      simp only [scalar.HostStore.swift_table] at read
+      split at read
+      · obtain ⟨v, get, read⟩ := bound read
+        obtain ⟨o, look, read⟩ := bound read
+        have look : v.val[p.val]? = o := by
+          simp only [core.slice.Slice.get, core.slice.index.Usize.get] at look
+          rw [← same look]; simp [alloc.vec.Vec.deref]
+        cases o with
+        | none => cases same read
+        | some o => cases o with
+          | none => cases same read
+          | some table =>
+            cases same read
+            exact scales_built ((built _ _ host).1 v (vec_at get)) at' kind look
+      · cases same read
 
-end DispatchProof.Start
+end DispatchProof.HostArm

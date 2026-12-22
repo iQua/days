@@ -648,7 +648,7 @@ theorem swift_data_arrival
   have hears : Reception net t s₁ := by
     refine ⟨rfl, rfl, id, ?_, rfl⟩
     simp only [Receivers.fixed, receiversOf, s₁, has, Option.map_some, Option.getD_some, Slice.set_val_eq]
-    rw [set_view at' (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size])]
+    rw [set_view at' (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size]), set_view at' (·.drain_timer_payload) (congrArg (·.2.2) fixed)]
   let given' := out.reply.map (·, out.schedule_ready)
   have made : ∀ q ∈ given', Made x a e.descriptor t s₁ q.1 false := by
     intro q is

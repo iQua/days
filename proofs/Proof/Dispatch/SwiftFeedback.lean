@@ -21,12 +21,6 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 
 /-! ## The delay table -/
 
-/-- The table of the delay targets of a pair, for each window. It is a function of three
-    numbers of the pair that no call changes. -/
-def scaleOf (q : image.SwiftGenerator) : Result swift.SwiftScaleTable := do
-  let most ← q.max_cwnd_packets * swift.SWIFT_Q16
-  swift.build_scale_table q.min_cwnd_q16 most q.flow_scale_ns
-
 /-- **The host store has the right table for each Swift pair.** The store computes the tables
     at the start, and no call changes them. -/
 def Scaled (x : Rust) : Prop :=
