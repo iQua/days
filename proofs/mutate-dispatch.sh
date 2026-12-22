@@ -53,3 +53,9 @@ mutate channel-zero executor/src/validate/channel.rs Channel.channel_passed \
 # A host pair with stage notifies has one direct channel, not several.
 mutate lane-count executor/src/validate/channel.rs Channel.accept_found \
   '        if count != 1 {' '        if count == 0 {' ''
+# The arrival follows the completion by the propagation delay of the host's link.
+mutate host-departure executor/src/scalar/host.rs HostReady.took \
+  '            departure: departure_time_ns,' '            departure: arrival_time_ns,' ''
+# A packet goes to the source of the link after the egress on its route.
+mutate next-lp executor/src/scalar.rs HostReady.next_found \
+  '            Some(route[index + 1])' '            Some(route[index])' ''
