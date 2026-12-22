@@ -20,6 +20,7 @@ imports = [
   "Proof.Dispatch.Rational",
   "Proof.Dispatch.SwitchArmWitness",
   "Proof.Dispatch.Sound",
+  "Proof.Dispatch.SourceTick",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -273,4 +274,9 @@ results = [
   "DispatchProof.SwitchArm.Witness.observed",
   "DispatchProof.Sound.step",
   "DispatchProof.Model.Completes.keeps",
+  "DispatchProof.SourceTick.sends",
+  "DispatchProof.SourceTick.enqueued",
+  "DispatchProof.SourceTick.departs",
+  "DispatchProof.SourceTick.viewed",
+  "DispatchProof.SourceTick.dcqcn_ticked",
 ]
