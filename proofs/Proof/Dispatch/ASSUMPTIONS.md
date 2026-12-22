@@ -1,10 +1,10 @@
 # Scalar dispatch and the scheduling model
 
-**Partial.** [Production.lean](Production.lean) proves that a successful
-return of the extracted Scalar driver has a canonical execution through
-the requested cut, under the contracts below. The public statement
-[ExecutionSpec.lean](ExecutionSpec.lean) covers the callback batches
-and the ordered pending suffix. Two theorems bind all nine handler bodies for a whole run.
+**Proved** for a run that returns without an error, under the premises below: two theorems
+bind all nine handler bodies for a whole run. They build on [Production.lean](Production.lean),
+which proves that a successful return of the extracted Scalar driver has a canonical execution
+through the requested cut. The public statement [ExecutionSpec.lean](ExecutionSpec.lean) covers
+the callback batches and the ordered pending suffix.
 
 ## The two theorems about a whole run
 

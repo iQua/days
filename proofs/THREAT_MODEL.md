@@ -64,11 +64,11 @@ and serialization (including TOML, serde, JSON and CSV), the CLI, file
 handling and diagnostics lie outside the claim. The sampler still has
 to satisfy its endpoint contract on every permitted draw stream.
 
-Complete-state comparisons test Scalar dispatch, CPU channels
-(`crossbeam`), device interfaces and the Metal and CUDA kernels. The
-F1–F5 scheduling theorems assume a transition relation. The Scalar
-composition below uses a handler graph with explicit role and storage
-obligations. Full production dispatcher refinement remains open.
+Complete-state comparisons with Scalar test CPU rounds and channels
+(`crossbeam`), device interfaces and the Metal and CUDA kernels; none of
+these is proved. The F1–F5 scheduling theorems hold for a run of the shipped
+Scalar driver that returns without an error, with its nine handlers, under
+the premises of [Scalar dispatch](Proof/Dispatch/ASSUMPTIONS.md).
 CPU-1 and CPU-16 exercise the same backend.
 
 ## Rows and assumptions
@@ -111,8 +111,8 @@ CPU-1 and CPU-16 exercise the same backend.
   total grantable bytes exceed `u64::MAX` (LOW, one admission refusal).
   The step results need positive sizes and units, distinct payloads,
   representable cursors, times and tracker sums, and the reviewed handler
-  bindings of the extracted callbacks. Composition into a run and
-  progress remain with dispatch (D1).
+  bindings of the extracted callbacks. Scalar dispatch, below, covers
+  the composition into a run. Progress is not proved.
 - [DRR and WRR](Proof/RoundRobin/ASSUMPTIONS.md) have zero known
   counterexamples to the local schedule, selection, physical removal,
   drain and observation results. The inputs include admitted imported
@@ -138,22 +138,21 @@ CPU-1 and CPU-16 exercise the same backend.
   The extracted radix pull establishes the partition and cache
   equations, and the extracted export returns every pending event in key order,
   under contracts of single library calls (reservation, truncate, heapify, sort).
-  The caller wiring remains outside the live proof. D1 remains open.
+  Scalar dispatch, below, covers the caller.
 - [Scalar dispatch](Proof/Dispatch/ASSUMPTIONS.md) recovers the actual
   callback sequence from a successful return of the extracted driver.
-  It proves the canonical run from an admitted prepared image under
-  the handler, storage and library contracts. Both pop paths, node
-  lookup, role selection and ordered timer and child loops are covered.
-  The F1–F5 results have explicit protocol and scheduling premises.
-  Three handlers are bound over the extracted transition state, under named
-  premises: `switch_tx_complete` for every switch queue (all disciplines,
-  PFC, credits and HPCC's telemetry) and `host_tx_complete` for every host
-  port (PFC, credits and HPCC). The extraction has debug
-  assertions on, so a release build that would fail one is not covered.
-  `host_tx_ready` is bound the same way at every host port, with and
-  without PFC, credits, HPCC and per-packet spraying.
-  The other six handlers, route lookup, checkpoint reconstruction and
-  diagnostic projections remain open.
+  For a run that returns without an error, `whole_run` proves that it is
+  an execution of the scheduling model with the nine shipped handlers, for
+  every protocol of Scalar, and that the summary counters, the recorded
+  packets, the departures and the arrivals are those of the model.
+  `Screened.residents` proves the same for the packets that a later run
+  needs. The first page of that file lists every premise and what
+  guarantees it: an extracted validator check, a check that review joins to
+  the premise, the scenario compiler, a contract of a library container or
+  the memory, or a size limit of the proof. Not covered are a run that returns an error, whether a run
+  returns, the step from the final state to the `RunResult`, and the rows of
+  the schedulers, the ECN queues and the transports. The extraction has
+  debug assertions on, so a release build that would fail one is not covered.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
   known counterexamples for the shipped packet store (association list,
   open-addressing slab with backward-shift deletion, promotion and release)
