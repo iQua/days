@@ -283,6 +283,7 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
   have woken : h'.tx_ready_pending = h.tx_ready_pending := by rw [eq]
   have selective : h'.roce_selective = h.roce_selective := by rw [eq]
   have receivers : HostArm.receiversOf h' = HostArm.receiversOf h := by rw [eq]; rfl
+  have stages : h'.stages = h.stages := by rw [eq]
   have cursor : h'.next_origin_seq = h.next_origin_seq := by rw [eq]
   have link : h'.pfc = h.pfc := by rw [eq]
   have gone : h'.departed_packets = h.departed_packets := by rw [eq]
@@ -384,6 +385,7 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
     obtain ⟨two, same''⟩ := TcpCounts.prepared one' S.prepares
     have wrote : h'.generators.val = h.generators.val.set position.val g2 := by rw [S.stores, List.set_set]
     refine .sends (fun i g0 at' idle => ?_) (fun _ k inside => ?_) ?_ ?_ rfl ?_
+      (fun i g0 g1 at' now ⟨t, kind⟩ unsent => ?_) stages
     · have ne : position.val ≠ i := by
         rintro rfl
         obtain rfl := Option.some.inj (D.sender.symm.trans at')
@@ -403,6 +405,17 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
       rw [wrote]; exact HostArm.set_view D.sender _ (same''.trans same')
     · exact congrArg HostArm.recorded selective
     · exact receivers
+    · have ne : position.val ≠ i := by
+        rintro rfl
+        obtain rfl := Option.some.inj (D.sender.symm.trans at')
+        obtain ⟨T, _⟩ := (TcpCounts.counted_tcp kind0).mp (counted _ member)
+        have := (T.timer e armed).1
+        have := unsent.2 _ kind0
+        omega
+      change h'.generators.val[i]? = _ at now
+      rw [wrote, List.getElem?_set_ne ne] at now
+      obtain rfl := Option.some.inj (at'.symm.trans now)
+      exact unsent
   · exact pendingIs.trans (by rw [readyIs]; rfl)
   · rw [ledgerY, sameY.2.1]; exact rest
   · change List.insertIdx ((h.queue.contents.map (·.val)).map fun o =>
@@ -445,7 +458,7 @@ theorem moved {sentBits : Model.SentBits} {x y : Rust} {node : image.NodeDescrip
       { hosts := ?_, states := ?_, same := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, port := ⟨rfl, rfl, rfl⟩
         store := inv, distinct := by simp, absent := by simp, enters := by simp, kept := fun _ _ => rfl
         data := by simp, numbered := by simp, grows := Nat.le_refl _, join := rfl, order := by simp
-        does := .stale ran, renewed := .sends (fun _ g at' idle => ⟨g, at', rfl, idle⟩) id rfl rfl rfl rfl, flag := rfl, form := rfl, sorted := sorted, wake := rfl, rest := rfl, waiting := rfl
+        does := .stale ran, renewed := .sends (fun _ g at' idle => ⟨g, at', rfl, idle⟩) id rfl rfl rfl rfl (fun _ _ _ at' now _ unsent => Option.some.inj (at'.symm.trans now) ▸ unsent), flag := rfl, form := rfl, sorted := sorted, wake := rfl, rest := rfl, waiting := rfl
         sent := ⟨[], .nil .., rfl, by simp⟩ }⟩
     · obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp here
       exact ((congrArg _ eq.symm).trans (List.set_getElem_self inside)).symm

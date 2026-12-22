@@ -282,7 +282,8 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
       named ▸ F.ends, F.paths, by rw [F.row]; exact F.records, by rw [F.row],
       by rw [F.row], by rw [F.row], by rw [F.row],
       fun tcp net => ⟨(row sentBits (indices x.hosts) tcp net n.state_slot.val s').rest, ?_⟩⟩ empty batch wires ?_
-      (renewed_one F.generator (by rw [F.row]) (by rw [F.row]) fixed over (fun _ => counted) (by rw [F.row]; rfl)) ?_
+      (renewed_one F.generator (by rw [F.row]) (by rw [F.row]) fixed over (fun _ => counted) (by rw [F.row]; rfl)
+        (fun _ kind => nomatch P.before.symm.trans kind) (by rw [F.row])) ?_
       F.released (fun _ => releases there live.1 mem owner) ?_
   · simp only [row, F.row, count]
   · intro row inside

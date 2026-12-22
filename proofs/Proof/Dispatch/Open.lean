@@ -48,7 +48,7 @@ theorem wired {image : SimulationImage Rows} {net : RustTime.image.SimulationIma
   link := wiring.link
   onward {d egress l t} agrees path here lane := by
     have tells : Wiring.Tells image d := ⟨agrees.size, agrees.flow, agrees.data⟩
-    obtain ⟨peer, next⟩ := wiring.onward tells path
+    obtain ⟨peer, next⟩ := wiring.onward tells path lane
     obtain ⟨c, declared, service, link', source, target, delay⟩ := covered here tells path lane
     obtain ⟨_, _, _, _, event⟩ := directed c declared
     exact ⟨peer, next, c, declared, event, service, link', source, target, delay⟩

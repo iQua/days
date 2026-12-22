@@ -303,17 +303,17 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
     exact new_id mem hostKind sync hostX (home.trans owner.symm) (Nat.not_lt.mp not) (issued.held m mem _ (waiting o waits))
   obtain ⟨s', g2, ps, tm, ready, O⟩ := advanced (sentBits := sentBits) C after real.whole own named still.ledger
     mine kept low differs stays older brought' kind' route
-  have flow2 : g2.flow = g'.flow ∧ (Idle g' → note.request = none → Idle g2) ∧
+  have flow2 : g2.flow = g'.flow ∧ (note.request = none → g2 = g') ∧
       Counted s.roce_selective g2 ∧ fixedOf g2 = fixedOf g' ∧
       ∃ t2, g2.kind = .Tcp t2 ∧ ((tm = none ∧ t2.active_timer = t1.active_timer) ∨
         ∃ e, tm = some e ∧ t1.active_timer = none ∧ t2.active_timer = some e ∧ a.key.time_ns.val < e.deadline_ns.val) := by
     rcases O.plans with ⟨_, rfl, rfl⟩ | ⟨source, choice, fill, reserved, c, v, c', v', plan, asks, now, rfl, prepares⟩
-    · exact ⟨rfl, fun idle _ => idle, counted1, rfl, t1, kind1, .inl ⟨rfl, rfl⟩⟩
+    · exact ⟨rfl, fun _ => rfl, counted1, rfl, t1, kind1, .inl ⟨rfl, rfl⟩⟩
     · obtain ⟨counted2, fixed2⟩ := TcpCounts.prepared counted1 prepares
       have rto := ((TcpCounts.counted_tcp kind1).mp counted1).1.rto
       have times := TcpCounts.timed kind1 rto prepares
       rw [now] at times
-      exact ⟨(TcpMade.prepared prepares).2, fun _ none' => absurd none' asks, counted2, fixed2, times⟩
+      exact ⟨(TcpMade.prepared prepares).2, fun none' => absurd none' asks, counted2, fixed2, times⟩
   obtain ⟨flow2, idle2, counted2, fixed2, t2, kind2, times⟩ := flow2
   obtain ⟨gs, c, v, q, pending, seq, shape⟩ := O.shape
   obtain ⟨rows, batch, wires, rings⟩ := O.rows
@@ -381,10 +381,13 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
   refine reacting (sentBits := sentBits) (ops := issues a tm ready) (rows := rows) (cursor := s'.next_origin_seq)
     (req := note.superseded.map (cancelled n.id)) (timer := freed note) owned ids distinct starts sized run given buf held
     rest' sync wf live mem owner rfl role ran' O.leaves empty batch wires rings lone
-    (renewed_one C.generator O.sender sel (fixed2.trans fixed1) (fun idle => ?_) (fun _ => counted2) (by rw [shape]; rfl))
+    (renewed_one C.generator O.sender sel (fixed2.trans fixed1) (fun idle => ?_) (fun _ => counted2) (by rw [shape]; rfl)
+      (fun _ _ unsent => ?_) (by rw [shape]))
     ?_ ?_ (fun {seq rows req r} _ answers => ?_) minted ?_
   · obtain ⟨idle1, silent⟩ := H.idle counts idle
-    exact idle2 idle1 silent
+    exact idle2 silent ▸ idle1
+  · obtain ⟨unsent1, silent⟩ := H.unsent counts unsent
+    exact idle2 silent ▸ unsent1
   · cases sup : note.superseded with
     | none => simp [freed, sup, Request]
     | some t => simp [freed, sup, Request, MatchesRequest, cancelled, own, TimerToken.payload]; rfl

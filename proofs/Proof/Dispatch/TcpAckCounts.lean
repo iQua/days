@@ -157,6 +157,27 @@ theorem Heeded.idle {sel : Option roce_selective.HostSelectiveRoceState} (H : He
   rw [H.told]
   simp [report, TcpProof.Host.request, Option.map_eq_none_iff.mp row]
 
+/-- **A sender that has sent nothing takes no acknowledgment**: it still waits and sends
+    nothing. -/
+theorem Heeded.unsent {sel : Option roce_selective.HostSelectiveRoceState} (H : Heeded node key flow h stage g g' note s t a n)
+    (counted : Counted sel g) (unsent : Unsent g) : Unsent g' ∧ note.request = none := by
+  obtain ⟨T, _⟩ := (counted_tcp H.kind).mp counted
+  have zero := unsent.2 _ H.kind
+  have flight := T.flight
+  refine ⟨?_, ?_⟩
+  · rw [H.after]
+    refine ⟨unsent.1, fun u is => ?_⟩
+    obtain rfl := image.FlowGeneratorKind.Tcp.inj is
+    rw [H.step.frame.next]; exact zero
+  have none' : onAck s h key.time_ns = none := by
+    unfold onAck TcpHost.feedback
+    dsimp only
+    rw [ite_eq_right (by omega), ite_eq_right (by omega)]
+  have row := H.step.row
+  rw [none'] at row
+  rw [H.told]
+  simp [report, TcpProof.Host.request, Option.map_eq_none_iff.mp row]
+
 /-- The sender of the flow after an acknowledgment. -/
 theorem Heeded.sender (H : Heeded node key flow h stage g g' note s t a n) : g'.kind = .Tcp t ∧ g'.flow = g.flow := by
   rw [H.after]; exact ⟨rfl, rfl⟩
