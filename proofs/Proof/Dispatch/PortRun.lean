@@ -147,7 +147,7 @@ theorem port_cut (hot : Bool) :
       after.nextOriginSeq source.id = capture.after.cursor ∧
       (after.localState source).committedService = capture.after.busy.toList ∧
       (after.localState source).serviceQueue = capture.after.queue := by
-  obtain ⟨last, log, frames, after, ran, init, ex, same, pending, cursor, busy, fifo, _⟩ :=
+  obtain ⟨last, log, frames, after, ran, init, ex, same, pending, cursor, busy, fifo⟩ :=
     port_run hot
   have exactList : saved.map (project api.marks) = after.pending := pending.symm
   have exported : Export api last saved := by
