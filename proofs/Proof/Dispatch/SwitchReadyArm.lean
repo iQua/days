@@ -213,17 +213,21 @@ theorem Took.real (T : Took sentBits SPRAY hosts policy x y node parent before o
 /-! ## The arm -/
 
 /-- What a discipline owes for the packet it starts, on the LPs that satisfy
-    `good`. A start pays for no virtual time and keeps the class order. -/
+    `good`. A start pays for no virtual time and keeps both orders of the queue. -/
 structure Starts (policy : Policy) (good : Kept → Prop) : Prop where
   keeps : ∀ {kept : Kept} {seen : List Seen} {i : Nat} {parent : event.Event},
     good kept → good (policy.start kept seen i parent)
   clock : ∀ {kept : Kept} {seen : List Seen} {i : Nat} {parent : event.Event},
     good kept → wfqOf (policy.start kept seen i parent) = wfqOf kept
-  lines : ∀ {kept : Kept} {queue : List Nat} {seen : List Seen} {i : Nat} {parent : event.Event}
+  order : ∀ {kept : Kept} {seen : List Seen} {i : Nat} {parent : event.Event},
+    good kept → ∀ rest, SameOrder kept (policy.start kept seen i parent) rest
+  wires : ∀ {kept : Kept} {seen : List Seen} {i : Nat} {parent : event.Event},
+    good kept → HostArm.wiresOf (policy.start kept seen i parent).queues = HostArm.wiresOf kept.queues
+  classes : ∀ {kept : Kept} {queue : List Nat} {seen : List Seen} {i : Nat} {parent : event.Event}
     {cursor : Nat} {later : U64}, good kept → Lines kept cursor seen → queue.Nodup →
     seen.map (fun x => x.map fun y => y.2.id.val) = queue.map some →
     policy.pick kept queue seen = some i → i ≤ Usize.max → cursor + 2 ≤ later.val →
-    Lines (policy.start kept seen i parent) later.val (seen.eraseIdx i)
+    Classes (policy.start kept seen i parent) later.val (seen.eraseIdx i)
 
 variable {image : SimulationImage (family (Role H))}
 
@@ -466,6 +470,10 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
   have lined : Lines p.rest R.cursor p.waiting := by
     have := lining _ mem
     rwa [inputEq] at this
+  have wired' : HostArm.wiresOf N.rest.queues = HostArm.wiresOf R.rest.queues := by
+    cases T with
+    | idle _ _ _ after => rw [after]
+    | serve _ _ _ _ _ after => rw [after]; exact starts.wires suits
   -- The part of the call that both cases share, once the body is known.
   have finish : ∀ {seq : U64} {rows : List Recorded}
       {r : TransitionResult (family (Role H)) mid.kind},
@@ -520,12 +528,12 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         refine ⟨travels, fun p waits unused => absurd (List.mem_append_left _ (old p waits)) (unused.1 mid mem),
           fun c inside came unused => ?_, fun c inside timer => absurd timer.1 (body.untimed c inside),
           keeps.starts,
-          fun c inside came => absurd came (body.sourceless c inside), grows, keeps.copies, on, issued, on', issued'⟩
+          fun c inside => ⟨fun came => absurd came (body.sourceless c inside), fun came => absurd came (body.untimed c inside)⟩, grows, keeps.copies, on, issued, on', issued'⟩
         rcases body.origins c.payload (.inr ⟨c, inside, came, rfl⟩) with here | ⟨f, is, _, eq⟩
         · exact absurd (List.mem_append_left _ here) (unused.1 mid mem)
         · obtain ⟨mod, div⟩ := numbered (joins f is).1
           rw [← eq]; exact .inl (unissued mod div.ge)
-      have quiet : HostArm.Quiet x shown := .of_hosts M.hosts (HostArm.switches_kept (.inr ⟨_, _, M.new⟩)) M.calm
+      have quiet : HostArm.Quiet x shown := .of_hosts M.hosts (HostArm.switches_kept (.inr ⟨_, _, _, M.new, M.old, wired'⟩)) M.calm
       have still := run.still trace
       have stores : Stores image (reads SPRAY net fits payloads) x shown before mid (project fix.marks a) r :=
         { grows := grows
@@ -779,7 +787,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       exact fun wfq which => behind wfq ((starts.clock suits).symm.trans which)
     · change Lines (policy.start p.rest p.waiting i a) (cursor.val + 2) (p.waiting.eraseIdx i)
       rw [← (sent_result sent).2.2.2.1]
-      refine starts.lines suits lined unique clock.named picks short ?_
+      refine ⟨starts.classes suits lined unique clock.named picks short ?_, lined.order.serve i (starts.order suits)⟩
       rw [started', count]; simp [servicePair]
     · intro i v' arr' nxt' _ found same'
       have eq : v'.payload = v.payload ∧ v'.target = v.target := by

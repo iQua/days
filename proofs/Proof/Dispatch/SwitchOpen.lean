@@ -2,12 +2,15 @@ import Proof.Dispatch.Accepted
 import Proof.Dispatch.Assembly
 import Proof.Dispatch.Mapped
 import Proof.Dispatch.SwitchRemote
+import Proof.Dispatch.SwitchSelect
 
 /-! # The two switch handlers in one run
 
-[SwitchFirm.lean](SwitchFirm.lean) proves `switch_tx_ready` for any storage, and
-[SwitchRemote.lean](SwitchRemote.lean) `switch_remote_arrival`. Here they are arms of a run. `Setting.port` is the transmit port of the run: `hostPort` at a host and
-`gated` at a switch, so both ready arms have one `choice`. -/
+[SwitchSelect.lean](SwitchSelect.lean) proves `switch_tx_ready` for any storage, and
+[SwitchRemote.lean](SwitchRemote.lean) `switch_remote_arrival`. Here they are arms of a run.
+`Setting.port` is the transmit port of the run: `hostPort` at a host and `gated` at a switch,
+so both ready arms have one `choice`. At a switch it names the packet by the specification of
+the discipline (`disciplined`), and F4 says that this packet leaves. -/
 
 namespace DispatchProof.Assembly
 
@@ -25,7 +28,7 @@ def closed : Port (Role HostArm.Kept) where
 
 /-- The switch ports of a run without HPCC. `host` is the host part of the port. -/
 noncomputable abbrev gated (values : Values) (host : Port (Role HostArm.Kept)) : Port (Role HostArm.Kept) :=
-  switchPort (pathsOf values.chosen) (switched (pathsOf values.chosen)) host
+  switchPort (pathsOf values.chosen) (disciplined (pathsOf values.chosen)) host
 
 /-- **The transmit port of a run**, at its hosts and its switches. -/
 noncomputable def Setting.port (r : Setting HeapT M A Y) : Port (Role HostArm.Kept) :=
@@ -113,13 +116,8 @@ structure Receiving (r : Setting HeapT M A Y) : Prop where
   calls : Routes r.d .SwitchRemoteArrival (scalar.switch.TransitionState.switch_remote_arrival r.HPCC r.SPRAY)
   /-- The validator checks both classes of a flow. -/
   classes : SwitchArrive.Classed r.net
-  /-- The link out of a port with link control starts at the LP of the port. -/
-  homed : ∀ {x s}, r.During x s → ∀ (id : event.NodeId) (slot : Nat) (R : Row Kept),
-    (⟨id.val, .switch, slot⟩ : NodeDescriptor) ∈ r.image.nodes →
-    ((storage r.values.sent (HostArm.hosts r.values.sent)).rows x .switch)[slot]? = some R → SwitchArrive.Homed r.net id R.rest
-  /-- Each queue is in the order of its discipline. -/
-  ordered : ∀ {x s}, r.During x s → ∀ R ∈ (storage r.values.sent (HostArm.hosts r.values.sent)).rows x .switch,
-    InOrder R.rest (seenIn x R.queue)
+  /-- The validator refuses a port with link control whose link starts at another LP. -/
+  rooted : SwitchArrive.Rooted r.image r.net
 
 /-- **`switch_tx_ready` is an arm of every run without HPCC**: FIFO, static priority, WFQ, DRR
     and WRR, each without link control, with PFC and with credits. Per-packet spraying may
@@ -163,14 +161,13 @@ theorem switch_arrival {m : Machine r selected} {choice : Choice Rows} (s : Mach
     fun _ mem switch p visits => Wiring.roads mapped.tabled m.ids mem switch (mapped.course ▸ visits)
   have ported := o.ported
   have spray := p.spray
-  have homed := fun {x s} => p.homed (x := x) (s := s)
-  have ordered := fun {x s} => p.ordered (x := x) (s := s)
+  have rooted := p.rooted
   have classes := p.classes
   obtain ⟨c, d, image, net, HPCC, SPRAY, fits, good, course, x₀, events, log⟩ := r
   change good = Ported image net at ported
   change SPRAY = false at spray
   subst ported spray
   exact SwitchArrive.remote_arm HostArm.hosts_agree m.owned m.ids m.oracle m.distinct calls listed controls classes roads
-    homed ordered run filled m.buffer rfl rfl
+    rooted run filled m.buffer rfl rfl
 
 end DispatchProof.Assembly

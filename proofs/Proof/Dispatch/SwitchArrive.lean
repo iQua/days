@@ -128,7 +128,12 @@ theorem place_joins {x : Rust} {node : image.NodeDescriptor} {q mid q' : image.S
       i ≤ q.queue.contents.length ∧ q'.queue.contents = q.queue.contents.insertIdx i packet.id ∧
       (∃ scheduler queue, q' = { mid with scheduler := scheduler, queue := queue }) ∧
       ((∀ wfq, q'.scheduler ≠ .WeightedFairQueue wfq) ∨ ∃ wfq out, q.scheduler = .WeightedFairQueue wfq ∧
-        q'.scheduler = .WeightedFairQueue out ∧ Stamped wfq out packet now) := by
+        q'.scheduler = .WeightedFairQueue out ∧ Stamped wfq out packet now) ∧
+      ∀ (kept' : Kept) (r : image.SwitchQueueState) (stamp : Option Nat) (d : image.PacketDescriptor),
+        kept'.queues = [r] → r.scheduler = q'.scheduler → d.id = packet.id → d.flow = packet.flow →
+        InOrder kept' ((seenIn x (q.queue.contents.map (·.val))).insertIdx i (some (stamp, d))) := by
+  have sorted := order
+  have whole := Whole.of named
   have order := order _ one
   obtain ⟨queue, pending, rfl⟩ := waiting
   cases kind : q.scheduler with
@@ -139,8 +144,13 @@ theorem place_joins {x : Rust} {node : image.NodeDescriptor} {q mid q' : image.S
     rw [descriptors_length named, List.length_map] at le
     simp only [scalar.switch.rank, kind] at ranks
     cases same ranks
-    refine ⟨_, by simp only [joined, erase, kind], le, ?_, ⟨_, _, rfl⟩, .inl (by simp [kind])⟩
-    rw [contents, ← value]; rfl
+    refine ⟨_, by simp only [joined, erase, kind], le, ?_, ⟨_, _, rfl⟩, .inl (by simp [kind]), ?_⟩
+    · rw [contents, ← value]; rfl
+    · intro kept' r stamp d one' same id flow
+      have ranks := sorted.join_priority whole one kind one' same stamp d
+      rwa [show SpSpec.rank (levelOf table) (descriptors (seenIn x (q.queue.contents.map (·.val)))) d =
+        SpSpec.rank (levelOf table) (descriptors (seenIn x (q.queue.contents.map (·.val)))) packet by
+          simp only [SpSpec.rank, levelOf, flow]; rfl] at ranks
   | WeightedFairQueue wfq =>
     simp only [erase, kind] at order
     obtain ⟨fine, all⟩ := valid wfq kind
@@ -169,7 +179,7 @@ theorem place_joins {x : Rust} {node : image.NodeDescriptor} {q mid q' : image.S
     obtain ⟨S, joins⟩ := stamp_joins fine (contents ▸ short) (contents ▸ all) (contents ▸ order) stamps
     obtain ⟨_, _, _, q0, empty⟩ := stamped fine stamps
     refine ⟨tagRank wfq out (q.queue.contents.map (·.val)) packet.id.val, ?_, ?_, ?_, ⟨_, _, rfl⟩,
-      .inr ⟨wfq, out, rfl, rfl, S⟩⟩
+      .inr ⟨wfq, out, rfl, rfl, S⟩, ?_⟩
     · simp only [joined, erase, kind, egress, speed]
       rw [show stamp wfq ⟨[], 0⟩ packet now l.rate_bps node.id = _ from empty]
       simp only [ControlFrame.result_ok, ids]
@@ -177,6 +187,27 @@ theorem place_joins {x : Rust} {node : image.NodeDescriptor} {q mid q' : image.S
       exact List.findIdx_le_length.trans (by simp)
     · change left.contents = _
       rw [joins, contents]
+    · intro kept' r stamp d one' same id _
+      obtain ⟨fresh, _⟩ := stamped fine stamps
+      obtain ⟨finish, tag⟩ : ∃ finish, WfqProof.tags Library.tag out.packet_finish_times packet.id.val = some finish := by
+        obtain ⟨v, tag, _⟩ := S.bound
+        exact ⟨_, by unfold WfqProof.tags; rw [tag]; rfl⟩
+      have ranks := sorted.join_tag whole one kind one' same stamp d finish (by
+          rw [ids, id]
+          intro mem
+          obtain ⟨k, inside, eq⟩ := List.mem_map.mp mem
+          obtain ⟨_, has, _⟩ := all k inside
+          rw [eq, fresh] at has; cases has) (by
+          funext k
+          unfold WfqSpec.put
+          rw [id]
+          by_cases at' : k = packet.id.val
+          · rw [ite_eq_left at', at', tag]
+          · rw [ite_eq_right at']; unfold WfqProof.tags; rw [S.other k at'])
+      unfold tagRank
+      rw [ids] at ranks
+      rw [tag]
+      exact ranks
   | Fifo | DeficitRoundRobin _ | WeightedRoundRobin _ =>
     unfold scalar.switch.TransitionState.arrival_place at run
     simp only [kind] at run
@@ -184,9 +215,12 @@ theorem place_joins {x : Rust} {node : image.NodeDescriptor} {q mid q' : image.S
     simp only [scalar.switch.rank, kind] at ranks
     cases same ranks
     refine ⟨q.queue.contents.length, by simp only [joined, erase, kind, seenIn_length, List.length_map], le_rfl, ?_,
-      ⟨_, _, rfl⟩, .inl (by simp [kind])⟩
-    rw [contents]
-    simp [QueueRole.placed]
+      ⟨_, _, rfl⟩, .inl (by simp [kind]), ?_⟩
+    · rw [contents]
+      simp [QueueRole.placed]
+    · intro kept' r stamp d one' same _ _ r' eq
+      obtain rfl := List.singleton_inj.mp (one'.symm.trans eq)
+      rw [same]; simp only [kind]
 
 /-! ## The steps after the decision -/
 
@@ -354,11 +388,10 @@ variable {image : SimulationImage (family (Role H))} {course : Course} {fits : F
   {e : StoreSpec.Entry RustTime.image.PacketDescriptor}
 
 /-- **An arrival at a port without link control does what `arrival` says**: at FIFO, strict
-    priority, WFQ, DRR and WRR, with tail drop and with the ECN ramp. `order` is used at strict
-    priority and WFQ only. -/
+    priority, WFQ, DRR and WRR, with tail drop and with the ECN ramp. -/
 theorem bare_touched (real : Real (storage fix.sent hosts) x) (empty : before.val = []) (owner : node.id = a.target)
     (F : Facing hosts good fix x a node.state_slot.val R e) (bare : Bare R.rest) (steady : Steady R.rest)
-    (order : InOrder R.rest (seenIn x R.queue)) (goes : (factsOf e.descriptor).travels)
+    (goes : (factsOf e.descriptor).travels)
     (run : scalar.switch.TransitionState.queued_arrival false false x node a e.descriptor before = ok (.Ok (), y, out)) :
     ∃ N l seq, Touched image course fits fix.sent hosts (fun kept => Bare kept ∧ Steady kept) x y
         ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq before out ∧
@@ -399,7 +432,7 @@ theorem bare_touched (real : Real (storage fix.sent hosts) x) (empty : before.va
   have adm : QueueRole.Admitted q.drop_mark := adm
   have named : Named x (q.queue.contents.map (·.val)) := queueR ▸ named_left F.named
   have order' : InOrder (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest
-      (seenIn x (q.queue.contents.map (·.val))) := queueR ▸ order
+      (seenIn x (q.queue.contents.map (·.val))) := queueR ▸ F.lines.order
   obtain ⟨_, look, run⟩ := bound run
   cases same ((credit_none noCredit).symm.trans look)
   simp only [core.option.Option.is_some, Option.isSome_none, Bool.false_eq_true, ite_false] at run
@@ -477,7 +510,7 @@ theorem bare_touched (real : Real (storage fix.sent hosts) x) (empty : before.va
     simp only [ite_true] at ranks
     obtain ⟨last, states2, emit, yEq, wrote⟩ := published_wake (by exact read') run
     obtain ⟨flow⟩ := T.flow
-    obtain ⟨i, places, within, waits, ⟨scheduler, queue, shapeQ⟩, clocks⟩ := place_joins real.store queues named order' flow
+    obtain ⟨i, places, within, waits, ⟨scheduler, queue, shapeQ⟩, clocks, after⟩ := place_joins real.store queues named order' flow
       (fun wfq kind => by
         have which : wfqOf (SwitchArm.row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest =
             some wfq := by simp only [wfqOf, queues, erase, kind]
@@ -551,10 +584,12 @@ theorem bare_touched (real : Real (storage fix.sent hosts) x) (empty : before.va
         good := one _ rfl rfl
         clock := ?_
         behind := fun wfq which => ?_
-        lines := fun r control eq which => by
+        lines := ⟨fun r control eq which => by
           obtain rfl := List.singleton_inj.mp eq
           have free : pfcOf (unrecorded q'.pfc) = none := by rw [pfcOf_unrecorded, pfcQ]; exact noPfc
-          exact absurd (free.symm.trans which) (by simp) }, ?_⟩
+          exact absurd (free.symm.trans which) (by simp), by
+            simp only [Landing.waiting, queueR]; exact after _ _ _ _ rfl rfl rfl rfl⟩
+        wires := by simp [HostArm.wiresOf, queues, erase, pfcQ, shapeQ, shapeM] }, ?_⟩
     · rw [pends] at wakeQ
       simp only [Landing.queue, queueR, contentsN, wakeQ, bytesN, drops, w]
       rw [count']
@@ -663,9 +698,10 @@ theorem bare_touched (real : Real (storage fix.sent hosts) x) (empty : before.va
         good := one
         clock := ?_
         behind := fun wfq which => F.behind wfq ((wfqOf_one queues).mpr (schedQ ▸ (wfqOf_one (q := q') rfl).mp which))
-        lines := fun r control eq which => by
+        lines := ⟨fun r control eq which => (by
           obtain ⟨free, _⟩ := one.1 _ eq
-          rw [free] at which; cases which }, ?_⟩
+          rw [free] at which; cases which), F.lines.order.leave (.refl _) (.of (by simp [queues, erase, schedQ]) _)⟩
+        wires := by simp [HostArm.wiresOf, queues, erase, pfcQ, shapeM] }, ?_⟩
     · simp only [Landing.queue, queueR, contents, pends, bytesN, vEq, List.length_nil, Nat.add_zero]
       rw [count']
       rw [byteR]

@@ -17,7 +17,7 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm Assembly
 open HostArm (kindOf pathsOf Known)
 
-variable {HeapT M A Y : Type} [Ord M] {im : Image} {l : Launch HeapT M A Y}
+variable {HeapT M A Y : Type} {im : Image} {l : Launch HeapT M A Y}
 
 /-- **What the validator checks of the packets and the sender of a TCP flow**
     (`validate_generators`): its data are TCP segments, and both ends agree on DCTCP. -/
@@ -30,6 +30,19 @@ structure Bound (im : Image) : Prop where
 /-- **Each TCP sender runs the congestion control of its flow.** -/
 theorem Bound.controlled (bound : Bound im) : HostArm.Controlled im := fun s inS g inG t f kind flow =>
   TcpProof.mode_of_admission t f.dctcp (bound.echoes s inS g inG t kind f flow)
+
+/-- **No two senders of an accepted image have one flow.** This is `one` in `Accepted`. -/
+theorem Passed.single {via : Wiring.Choices} (p : Passed im via) : HostArm.OneSender im :=
+  fun hi hj hp hq same => Senders.lone p.ids p.exact.1 p.sends hi hj hp hq same
+
+/-- **Each sender of an accepted image is at the source of its flow.** This is `placed` in `Driven.mapped`. -/
+theorem Passed.placed {via : Wiring.Choices} (p : Passed im via) : ∀ n ∈ im.nodes.val, n.kind = .Host →
+    ∀ h, im.host_states.val[n.state_slot.val]? = some h →
+      ∀ g ∈ h.generators.val, ∃ f ∈ im.flows.val, f.id = g.flow ∧ f.source = n.id := by
+  intro n declared kind h here g mem
+  obtain ⟨m, at'⟩ := List.mem_iff_getElem?.mp mem
+  obtain ⟨f, source, label, place, _⟩ := Senders.placed_at p.sends declared kind here at'
+  exact ⟨f, List.mem_of_getElem? place, label, source⟩
 
 /-- **No data packet of a TCP flow is empty.** -/
 theorem Passed.nonempty {via : Wiring.Choices} (p : Passed im via) (one : HostArm.OneSender im) (bound : Bound im) :
@@ -61,7 +74,7 @@ theorem Launch.unsprayed (off : l.SPRAY = false) (id : event.PayloadId) : pathsO
 /-- **`Open.covered` of a run without spraying**: a declared channel covers each packet
     that the run stores. `walks` and `ledger` are the walks of
     `validate_packets_and_derive_delays` and the use of their notes in `validate_channels`. -/
-theorem Launch.covered (off : l.SPRAY = false) (fits : l.fits = Edges.Fits l.im) {t : Tables l.setting.d l.setting.image}
+theorem Launch.covered [Ord M] (off : l.SPRAY = false) (fits : l.fits = Edges.Fits l.im) {t : Tables l.setting.d l.setting.image}
     (tabled : Wiring.Tabled l.setting.d l.setting.image l.setting.net t) {T : Type} {n : Wiring.Notebook T} {last : T}
     (ledger : Wiring.Used t.channels (n.limit last) (n.needed last)) (walks : Wiring.Walks n last l.im)
     (stored : ∀ p, Known l.setting.During p → ∃ t, l.setting.values.identity p = some t ∧
@@ -75,6 +88,19 @@ theorem Launch.covered (off : l.SPRAY = false) (fits : l.fits = Edges.Fits l.im)
 theorem Launch.declared : ∀ n ∈ l.setting.net.nodes.val, descriptor n ∈ l.setting.image.nodes :=
   fun _ mem => List.mem_map_of_mem mem
 
+/-- **The link out of each switch port starts at the LP of the port**, for `Receiving.rooted`. -/
+theorem Launch.rooted {claimed : List (Nat × Nat × Nat)} (linking : Linking l.im claimed) :
+    SwitchArrive.Rooted l.setting.image l.im := by
+  intro id slot s mem found q inside _
+  obtain ⟨n, own, is⟩ := List.mem_map.mp (show _ ∈ l.im.nodes.val.map descriptor from mem)
+  obtain ⟨n, kind, place⟩ := n
+  simp only [descriptor, NodeDescriptor.mk.injEq] at is
+  obtain ⟨label, side, rfl⟩ := is
+  obtain rfl : n = id := UScalar.eq_of_val_eq label
+  cases kind with
+  | Host => cases side
+  | Switch => exact linking.homed _ own rfl s found q inside
+
 /-- `Switching.frames`: a control frame meets the validator's channel check. -/
 theorem frame_fits (im : Image) (flow : event.FlowId) (h : DaysExecutor.PfcHeader) : Edges.Fits im ⟨64#u64, flow, .pfc h, none⟩ :=
   ⟨fun _ is => by simp at is, trivial⟩
@@ -86,15 +112,14 @@ theorem Launch.tokens {mode : scalar.ObservationMode} (start : Starts l.im mode 
     ∃ u, l.setting.values.loaded p = some u ∧ u.2.kind = .RocePacingTimer :=
   start.tokens (fun t made is => by have := (show Edges.Fits l.im t from fits ▸ made).2; simp only [is] at this) plain p token
 
-/-- **The token of a queue pair is no packet for later**, for `Accepted.steady`. -/
-theorem Passed.steady {via : Wiring.Choices} {mode : scalar.ObservationMode} (p : Passed l.im via)
+/-- **The timer of a queue pair carries its token**, for `Accepted.steady`. -/
+theorem Passed.steady [Ord M] {via : Wiring.Choices} {mode : scalar.ObservationMode} (p : Passed l.im via)
     (start : Starts l.im mode l.x) : HostArm.Tokens l.setting.image l.im := by
   intro h host g mem token is
   have own : tokenOf g = some token := by
-    cases kind : g.kind <;> simpa [HostArm.tokenOf, HostArm.fixedOf, tokenOf, kind] using is
-  have kind := (Senders.token_known (p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log))
+    cases kind : g.kind <;> simp only [HostArm.tokenOf, HostArm.fixedOf, kind, reduceCtorEq] at is <;>
+      simpa [tokenOf, kind] using is
+  exact (Senders.token_known (p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log))
     p.tokens host mem own).1
-  change ((imageAt l.sides l.SPRAY l.fits l.im l.x l.log).packetIdentity token.val).kind = _ at kind
-  rintro (is | is) <;> exact nomatch kind.symm.trans is
 
 end DispatchProof.Start

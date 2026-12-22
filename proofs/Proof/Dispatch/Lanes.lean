@@ -69,10 +69,11 @@ theorem Lanes.course (lanes : Lanes im) (ids : (im.flows.val.map (·.id.val)).No
     rw [← show _ = Wiring.courseOf net im via q.id.val from eq.symm]; simp
 
 include h in
-/-- **A pending input starts the course of its packet.** -/
+/-- **A pending input starts the course of its packet.** This is the first part of `Begins`. -/
 theorem Lanes.begins (lanes : Lanes im) {A X Y : Type} {d : Driver A X Y} {t : Tables d net}
     (tabled : Wiring.Tabled d net im t) (decoded : Wiring.Decoded net im via) :
-    ∀ b ∈ net.initialEvents, Begins net (Wiring.courseOf net im via) b := by
+    ∀ b ∈ net.initialEvents, b.kind = .packetArrival → (net.packetIdentity b.payload).kind = .data ∧
+      (Wiring.courseOf net im via b.payload).head? = some b.target := by
   intro b mem kind
   rw [h.events] at mem
   obtain ⟨e, me, rfl⟩ := List.mem_map.mp mem
@@ -124,7 +125,7 @@ theorem booked_packet {b : Event} (mem : b ∈ net.initialEvents) (books : Books
   · exact ⟨q, mq, congrArg UScalar.val id, clean, plain⟩
 
 include h claims in
-/-- **A pending pacing timer carries a token, or a packet for later.** -/
+/-- **A pending pacing timer carries a token, or a packet for later.** This is the second part of `Begins`. -/
 theorem Imports.paces : ∀ b ∈ net.initialEvents, b.kind = .pacingTimer →
     (net.packetIdentity b.payload).kind = .rocePacingTimer ∨ Deferred (net.packetIdentity b.payload).kind := by
   intro b mem kind
@@ -140,9 +141,9 @@ theorem Imports.paces : ∀ b ∈ net.initialEvents, b.kind = .pacingTimer →
 variable {mode : scalar.ObservationMode} {x : State}
 
 include h claims in
-/-- **`Stage.start`'s `carries`**: a booked packet is stored and unmarked. -/
+/-- **`Stage.start`'s `carries`**: a booked packet is stored, unmarked, and data or a stage message. -/
 theorem Starts.carries (start : Starts im mode x) : ∀ b ∈ net.initialEvents, Books net b →
-    ∃ u, content x b.payload = some u ∧ u.2.ecn_marked = false := by
+    ∃ u, content x b.payload = some u ∧ ForLater u := by
   intro b mem books
   obtain ⟨q, mq, id, clean, plain⟩ := booked_packet h claims mem books
   have entered : q ∈ imported im := by
@@ -150,7 +151,7 @@ theorem Starts.carries (start : Starts im mode x) : ∀ b ∈ net.initialEvents,
     rcases plain with kind | kind <;> simp [isTcpData, kind]
   obtain ⟨e, stored, same'⟩ := start.stored entered
   rw [← id]
-  refine ⟨(e.sourceTime, e.descriptor), ?_, by rw [same']; exact clean⟩
+  refine ⟨(e.sourceTime, e.descriptor), ?_, by rw [same']; exact ⟨clean, plain⟩⟩
   simp [content, stored, (start.entry stored).2.2]
 
 include h claims in
