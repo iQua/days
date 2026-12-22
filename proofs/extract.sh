@@ -60,9 +60,9 @@ extract() {
       printf 'Unexpected external definitions in %s:\n%s\n%s\n' "$dir" "$models" "$templates" >&2
       exit 1
     fi
-    # Our own code is extracted, never modelled.
-    if grep -E '^axiom +(scalar|image|event|packet_store|model|tcp|days_executor)[.]' "$scratch/$dir"/*External_Template.lean >&2; then
-      echo "A days_executor item is external in $dir" >&2
+    # Our own code is extracted, never modelled. Only workspace items have a relative source path.
+    if grep -h "^ *Source: '[^/]" "$scratch/$dir"/*External_Template.lean >&2; then
+      echo "Workspace items are external in $dir" >&2
       exit 1
     fi
   elif [[ -n $models$templates ]]; then
