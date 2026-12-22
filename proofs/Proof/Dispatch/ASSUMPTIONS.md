@@ -1,10 +1,10 @@
 # Scalar dispatch and the scheduling model
 
-**Partial.** [Production.lean](Production.lean) proves that a successful
-return of the extracted Scalar driver has a canonical execution through
-the requested cut, under the contracts below. The public statement
-[ExecutionSpec.lean](ExecutionSpec.lean) covers the callback batches
-and the ordered pending suffix. Two theorems bind all nine handler bodies for a whole run.
+**Proved** for a run that returns without an error, under the premises below: two theorems
+bind all nine handler bodies for a whole run. They build on [Production.lean](Production.lean),
+which proves that a successful return of the extracted Scalar driver has a canonical execution
+through the requested cut. The public statement [ExecutionSpec.lean](ExecutionSpec.lean) covers
+the callback batches and the ordered pending suffix.
 
 ## The two theorems about a whole run
 
@@ -459,7 +459,7 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
    compute or notify timer of the image names (`Loose`). `Passed.pins`
    ([Pins.lean](Pins.lean)) proves that these are the packets that `Residing` keeps
    apart (`Spare`). `tcpSegments` is the table of sent segments of the host, in the order
-   in which `resumable_packets` reads it. `tcpAttempt` and `tcpMss` stay empty: the theorems do
+   in which `resumable_packets` reads it. `tcpAttempt` stays empty: the theorems do
    not cover the timer ownership of TCP attempts.
    [RunStart.lean](RunStart.lean) proves for the state that `new` returns that
    this image satisfies `Imports` (`Starts.imports`), that its origin counters
