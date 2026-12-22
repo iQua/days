@@ -233,9 +233,10 @@ handler bodies remains open.
   `Timeouts.refines` says that this is the timeout of the TCP specification.
   [Split.lean](Split.lean) makes one arm from two that serve different events.
   The TCP half has more premises about reached states, collected in `Ready`:
-  the index finds each sender, no other host sends the flow, the ledger is
-  sorted, the store has room for one packet, and a sender whose timer is due has
-  data in flight (`Flying`). The counters and the clock need no premise, because the
+  each controller is valid, the index finds each sender, no other host sends the
+  flow, no HPCC runs, and the store has room for one packet. The run says the
+  rest (`Still`): the ledger is sorted, and a sender whose timer is due has data
+  in flight (`flying_of`). The counters and the clock need no premise, because the
   handler returns an error if one overflows (`roomy`). `starts` says that the data of a flow starts at its sender's host.
   **Open:** TCP timers in runs with spraying, HPCC or Swift.
 

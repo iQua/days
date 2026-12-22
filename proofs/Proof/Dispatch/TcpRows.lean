@@ -1,4 +1,5 @@
 import Proof.Dispatch.TcpPlan
+import Proof.Dispatch.TcpCounts
 import Proof.Dispatch.HostChoice
 import Proof.Tcp.Publish
 import Proof.Dispatch.Queues
@@ -39,7 +40,7 @@ theorem installs_one {x y : Rust} {node : image.NodeDescriptor} {parent : event.
       q.contents = placed (fun i => StoreProof.storeView y.packets i.val) p parent.key.time_ns h.queue.contents ∧
       scalar.tcp.wake fifo q h.in_service h.tx_ready_pending = ok (ready, pending) ∧
       Batch parent h.next_origin_seq before rows seq out ∧
-      rows.map Recorded.wire = TcpSend.emits parent h.next_origin_seq.val (issues parent plan.timer ready) ∧
+      rows.map Recorded.wire = emits parent h.next_origin_seq.val (issues parent plan.timer ready) ∧
       ∀ row ∈ rows, row.event.target = parent.target ∧ row.marked = false ∧
         (row.event.kind = .TxReady ∨ row.event.kind = .RetransmissionTimeout) := by
   obtain ⟨w, leave, last⟩ := installed run
@@ -141,20 +142,40 @@ theorem planned_data {x : TcpProof.Host.Source} {s t : TcpProof.Host.Sender} {cu
 structure Ready (x : Rust) (node : image.NodeDescriptor) (a : event.Event) (t : scalar.HostTables)
     (h : image.HostState) : Prop where
   good : ∀ g ∈ h.generators.val, TcpProof.Host.Good g
-  flying : ∀ g ∈ h.generators.val, fires a g = true → ∀ s, g.kind = .Tcp s → Flying s g
   declared : node.id.val < x.image.nodes.val.length
-  /-- A finished sender has no data in flight. -/
-  acked : ∀ g ∈ h.generators.val, ∀ s, g.kind = .Tcp s → HostArm.Idle g → s.next_sequence.val ≤ s.highest_ack.val
   /-- The host's index names the flow's one generator. -/
   first : ∀ (position : Usize) g, h.generators.val[position.val]? = some g →
     Finds t node.state_slot.val g.flow position
   /-- No other host sends the flow. -/
   sole : ∀ g ∈ h.generators.val, ∀ (j : Nat) h', t.states.val[j]? = some h' → j ≠ node.state_slot.val →
     ∀ g' ∈ h'.generators.val, g'.flow ≠ g.flow
-  sorted : TcpLedger.Ordered x.tcp_sent_segments.entries
   /-- No HPCC runs here. -/
   apart : HostArm.recordsOf h.pfc = []
   small : size x + 1 ≤ 2 ^ 30
+
+/-- A sender whose timer is due has data in flight, by what the run says of it. -/
+theorem flying_of {sel : Option roce_selective.HostSelectiveRoceState} {a : event.Event} {g : image.FlowGeneratorState}
+    {s : image.TcpGenerator} (counted : HostArm.Counted sel g) (kind : g.kind = .Tcp s) (due : fires a g = true) :
+    Flying s g := by
+  obtain ⟨T, _⟩ := (TcpCounts.counted_tcp kind).mp counted
+  refine ⟨T.sent, ?_⟩
+  cases armed : s.active_timer with
+  | none => unfold fires at due; rw [kind] at due; simp [armed] at due
+  | some timer => exact (T.timer timer armed).1
+
+/-- A sender that lost its timer keeps what the run says of it. -/
+theorem expired_counted {sel : Option roce_selective.HostSelectiveRoceState} {g : image.FlowGeneratorState}
+    {s : image.TcpGenerator} {c : tcp.TcpCongestionControl} {rto : U64} {e : image.TcpTimerState}
+    (counted : HostArm.Counted sel g) (kind : g.kind = .Tcp s) (armed : s.active_timer = some e)
+    (back : rto.val = TcpSpec.backoff e.rto_ns.val) :
+    HostArm.Counted sel { g with kind := .Tcp (expired s c rto) } ∧
+      HostArm.fixedOf { g with kind := .Tcp (expired s c rto) } = HostArm.fixedOf g := by
+  obtain ⟨T, done⟩ := (TcpCounts.counted_tcp kind).mp counted
+  refine ⟨(TcpCounts.counted_tcp (g := { g with kind := .Tcp (expired s c rto) }) (t := expired s c rto) rfl).mpr
+    ⟨⟨T.within, T.sent, T.flight, ?_, fun timer at' => by simp [expired] at at'⟩, done⟩, by unfold HostArm.fixedOf; rw [kind]; rfl⟩
+  have some' := (T.timer e armed).2
+  change 0 < rto.val
+  rw [back]; unfold TcpSpec.backoff TcpSpec.maxRto; omega
 
 /-- **A timeout, in rows.** `h2` is the host after the call. `ps` is the repeated
     segment of a due timeout, and empty for a stale one. -/
@@ -182,14 +203,16 @@ structure Moved (sentBits : Model.SentBits) (x y : Rust) (node : image.NodeDescr
   order : (h2.queue.contents.map (·.val)).Perm (h.queue.contents.map (·.val) ++ ps.map (·.id.val))
   does : Timeouts (Model.decode (R := SwitchArm.Role Kept) (k := .host) (fun q => (entries x q).map SwitchArm.resident)
     (HostArm.row sentBits t.indices.val x.tcp_sent_segments x.image node.state_slot.val h)) a plan
-  /-- A finished sender stays finished. -/
-  rests : ∀ (i : Nat) (g : image.FlowGeneratorState), h.generators.val[i]? = some g → HostArm.Idle g →
-    ∃ g' : image.FlowGeneratorState, h2.generators.val[i]? = some g' ∧ g'.flow = g.flow ∧ HostArm.Idle g'
+  /-- The senders keep what the run says of them. -/
+  renewed : HostArm.Renewed (HostArm.row sentBits t.indices.val x.tcp_sent_segments x.image node.state_slot.val h).rest
+    (HostArm.row sentBits t.indices.val y.tcp_sent_segments y.image node.state_slot.val h2).rest
+  flag : y.has_selective_roce = x.has_selective_roce
+  sorted : TcpLedger.Ordered y.tcp_sent_segments.entries
   wake : h2.tx_ready_pending = plan.wake
   rest : (HostArm.row sentBits t.indices.val y.tcp_sent_segments y.image node.state_slot.val h2).rest = plan.rest
   waiting : plan.waiting = plan.join.queue.map fun q => ((entries y q).map SwitchArm.resident).map Model.Resident.seen
   sent : ∃ rows, Batch a h.next_origin_seq blank rows h2.next_origin_seq out ∧
-    rows.map Recorded.wire = TcpSend.emits a h.next_origin_seq.val plan.ops ∧
+    rows.map Recorded.wire = emits a h.next_origin_seq.val plan.ops ∧
     ∀ row ∈ rows, row.event.target = a.target ∧ row.marked = false ∧
       (row.event.kind = .TxReady ∨ row.event.kind = .RetransmissionTimeout)
 
@@ -206,15 +229,17 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
     (whole : x.local_node = none) (table : x.hosts = .Table t) (inv : Inv x.packets)
     (hostAt : t.states.val[node.state_slot.val]? = some h) (owner : node.id = a.target)
     (R : Ready x node a t h) (D : Due x w node a t h position g g' hit plan)
+    (counted : ∀ g ∈ h.generators.val, HostArm.Counted h.roce_selective g)
+    (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries)
     (old : ∀ p ∈ h.queue.contents, p.val % x.image.nodes.val.length = node.id.val →
       p.val / x.image.nodes.val.length < h.next_payload_seq.val)
     (run : scalar.host.TransitionState.install_tcp_attempts false w node a plan blank = ok (.Ok (), y, out)) :
     ∃ h2 p plan, Moved sentBits x y node a t h h2 [p] plan blank out := by
   have member := List.mem_of_getElem? D.sender
   obtain ⟨s, h', kind, flow, P, choice, nodes, g2, S⟩ := D.repeats whole hostAt (R.first _ _ D.sender)
-    (fun s kind => R.flying g member D.due s kind)
+    (fun s kind => flying_of (counted g member) kind D.due)
   obtain ⟨p, one⟩ := List.length_eq_one_iff.mp P.one
-  obtain ⟨i, resends⟩ := D.resends (sentBits := sentBits) flow P S (R.first _ _ D.sender) R.sorted one
+  obtain ⟨i, resends⟩ := D.resends (sentBits := sentBits) flow P S (R.first _ _ D.sender) sorted one
   obtain ⟨states, transitions, sent, eqW, set⟩ := P.state
   have fits := (List.getElem?_eq_some_iff.mp hostAt).1
   subst eqW
@@ -232,6 +257,7 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
   have sameY : y.local_node = x.local_node ∧ y.image = x.image ∧ y.switch_states = x.switch_states ∧
     y.superseded_timers = x.superseded_timers ∧ y.spray = x.spray := by rw [eqY]; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
   have ledgerY : y.tcp_sent_segments = sent := by rw [eqY]
+  have flagY : y.has_selective_roce = x.has_selective_roce := by rw [eqY]
   clear eqY run
   obtain ⟨c, rto, u, timer, nodes', emitted, sourced, n, _, _, count, _, planned, _, _, _, _, generators, eq⟩ := P.step
   have inside : p ∈ plan.packets.val := by rw [one]; exact List.mem_singleton_self p
@@ -241,12 +267,14 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
   change p.id.val % nodes'.val = node.id.val ∧ h.next_payload_seq.val ≤ p.id.val / nodes'.val ∧
     p.id.val / nodes'.val < h'.next_payload_seq.val at named
   rw [count] at named
-  have aside := (P.aside R.sorted).1
+  obtain ⟨aside, sortedY⟩ := P.aside sorted
   have rest := P.rest (sentBits := sentBits) (y := y) (p := p) D.sender R.apart ⟨q, pending, seq, rfl⟩
   have data := planned_data planned p inside
   have queue : h'.queue = h.queue := by rw [eq]
   have busy : h'.in_service = h.in_service := by rw [eq]
   have woken : h'.tx_ready_pending = h.tx_ready_pending := by rw [eq]
+  have selective : h'.roce_selective = h.roce_selective := by rw [eq]
+  have receivers : HostArm.receiversOf h' = HostArm.receiversOf h := by rw [eq]; rfl
   have cursor : h'.next_origin_seq = h.next_origin_seq := by rw [eq]
   have link : h'.pfc = h.pfc := by rw [eq]
   have gone : h'.departed_packets = h.departed_packets := by rw [eq]
@@ -296,14 +324,7 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
       numbered := by simpa using named, grows := by change _ ≤ h'.next_payload_seq.val; omega, join := ?_, order := ?_
       does := .due (o := ⟨h'.generators, h'.next_payload_seq, h'.sourced_packets, TcpLedger.slice (sends h) sent, p,
         plan.timer⟩) (ready := ready) (owner ▸ resends) ?_
-      rests := fun i g0 at' idle => by
-        have ne : position.val ≠ i := by
-          rintro rfl
-          obtain rfl := Option.some.inj (D.sender.symm.trans at')
-          exact absurd (R.flying _ member D.due s kind).unacked (Nat.not_lt.mpr (R.acked _ member s kind idle))
-        refine ⟨g0, ?_, rfl, idle⟩
-        change h'.generators.val[i]? = _
-        rw [S.stores, List.getElem?_set_ne ne, List.getElem?_set_ne ne]; exact at'
+      renewed := ?_, flag := flagY, sorted := ledgerY ▸ sortedY
       wake := ?_, rest := ?_, waiting := ?_, sent := ⟨rows, batch, wires, all⟩ }⟩
   · -- The other hosts do not send the flow, so they keep their rows.
     unfold HostArm.hosts
@@ -330,6 +351,32 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
     rw [shown, ← contents, readyIs]
     unfold wakes TcpProof.Host.ready
     cases h.in_service <;> cases h.tx_ready_pending <;> simp [List.head?_map]
+  · -- The sender keeps its counters, its size and its MSS. No sender that is done has a timer.
+    obtain ⟨s0, e, c0, rto0, kind0, armed, _, _, _, eqG, back, _⟩ := D.shrinks.effect
+    obtain ⟨one', same'⟩ := expired_counted (c := c0) (counted g member) kind0 armed back
+    rw [← eqG] at one' same'
+    obtain ⟨two, same''⟩ := TcpCounts.prepared one' S.prepares
+    have wrote : h'.generators.val = h.generators.val.set position.val g2 := by rw [S.stores, List.set_set]
+    refine .sends (fun i g0 at' idle => ?_) (fun _ k inside => ?_) ?_ ?_ rfl ?_
+    · have ne : position.val ≠ i := by
+        rintro rfl
+        obtain rfl := Option.some.inj (D.sender.symm.trans at')
+        obtain ⟨T, done⟩ := (TcpCounts.counted_tcp kind0).mp (counted _ member)
+        exact absurd ((T.timer e armed).1) (Nat.not_lt.mpr (T.within.trans (done idle)))
+      refine ⟨g0, ?_, rfl, idle⟩
+      change h'.generators.val[i]? = _
+      rw [wrote, List.getElem?_set_ne ne]; exact at'
+    · change HostArm.Counted h'.roce_selective k
+      rw [selective]
+      have inside : k ∈ h'.generators.val := inside
+      rw [wrote] at inside
+      rcases List.mem_or_eq_of_mem_set inside with old' | rfl
+      · exact counted k old'
+      · exact two
+    · change h'.generators.val.map HostArm.fixedOf = h.generators.val.map HostArm.fixedOf
+      rw [wrote]; exact HostArm.set_view D.sender _ (same''.trans same')
+    · exact congrArg HostArm.recorded selective
+    · exact receivers
   · exact pendingIs.trans (by rw [readyIs]; rfl)
   · rw [ledgerY, sameY.2.1]; exact rest
   · change List.insertIdx ((h.queue.contents.map (·.val)).map fun o =>
@@ -348,6 +395,8 @@ theorem moved {sentBits : Model.SentBits} {x y : Rust} {node : image.NodeDescrip
     {t : scalar.HostTables} {h : image.HostState} {blank out : Children}
     (whole : x.local_node = none) (table : x.hosts = .Table t) (inv : Inv x.packets)
     (hostAt : t.states.val[node.state_slot.val]? = some h) (owner : node.id = a.target) (R : Ready x node a t h)
+    (counted : ∀ g ∈ h.generators.val, HostArm.Counted h.roce_selective g)
+    (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries)
     (old : ∀ p ∈ h.queue.contents, p.val % x.image.nodes.val.length = node.id.val →
       p.val / x.image.nodes.val.length < h.next_payload_seq.val)
     (run : scalar.host.timeout.TransitionState.host_tcp_timeout false x node a blank = ok (.Ok (), y, out)) :
@@ -370,14 +419,14 @@ theorem moved {sentBits : Model.SentBits} {x y : Rust} {node : image.NodeDescrip
       { hosts := ?_, states := ?_, same := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, port := ⟨rfl, rfl, rfl⟩
         store := inv, distinct := by simp, absent := by simp, enters := by simp, kept := fun _ _ => rfl
         data := by simp, numbered := by simp, grows := Nat.le_refl _, join := rfl, order := by simp
-        does := .stale ran, rests := fun _ g at' idle => ⟨g, at', rfl, idle⟩, wake := rfl, rest := rfl, waiting := rfl
+        does := .stale ran, renewed := .sends (fun _ g at' idle => ⟨g, at', rfl, idle⟩) id rfl rfl rfl rfl, flag := rfl, sorted := sorted, wake := rfl, rest := rfl, waiting := rfl
         sent := ⟨[], .nil .., rfl, by simp⟩ }⟩
     · obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp here
       exact ((congrArg _ eq.symm).trans (List.set_getElem_self inside)).symm
     · rw [table]
       exact ((congrArg _ fits.2.symm).trans (List.set_getElem_self fits.1)).symm
   · obtain rfl := Option.some.inj (hostAt.symm.trans at')
-    obtain ⟨h2, p, plan, M⟩ := due.moved (sentBits := sentBits) whole table inv hostAt owner R old install
+    obtain ⟨h2, p, plan, M⟩ := due.moved (sentBits := sentBits) whole table inv hostAt owner R counted sorted old install
     exact ⟨h2, [p], plan, M⟩
 
 /-! ## What the plan means -/

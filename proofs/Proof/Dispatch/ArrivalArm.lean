@@ -1,4 +1,5 @@
 import Proof.Dispatch.HostFirst
+import Proof.Dispatch.TcpCounts
 
 /-! # The arm of `host_packet_arrival`
 
@@ -23,6 +24,11 @@ structure Comes (x : Rust) (brings : Raw → Seen) (marks : Mark) (course : Cour
   data : kindOf e.descriptor.kind = .data
   marked : e.descriptor.ecn_marked = marks a
   first : (course a.payload.val).head? = some a.target.val
+  /-- A first segment does not go beyond the bytes of its flow. The validator checks its
+      size, and `tcp::initial` its sequence number. -/
+  within : ∀ header, e.descriptor.kind = .TcpData header → ∀ l ∈ senders x, ∀ g ∈ l, g.flow = e.descriptor.flow →
+    ∀ t, g.kind = .Tcp t → header.sequence = t.next_sequence →
+      t.next_sequence.val + e.descriptor.size_bytes.val ≤ t.total_bytes.val
 
 /-- The run fixed the arriving descriptor and its CE bit. -/
 theorem Comes.whole {x : Rust} {brings : Raw → Seen} {marks : Mark} {course : Course} {a : Raw}
@@ -50,6 +56,58 @@ theorem hosts_ledger {x y : Rust} {slot : Nat} {h' : image.HostState} {flow : ev
     cases at' : (states x.hosts)[i]? with
     | none => rfl
     | some s => exact congrArg some (TcpLedger.row_kept aside (lone i s (Ne.symm here) at') _ _ _)
+
+/-- A constant-rate source stays one. -/
+private theorem constant_kind {node : event.NodeId} {count stop seq seq' : U64} {parent : event.Event}
+    {packet : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
+    {next : Option (image.PacketDescriptor × U64)}
+    (run : scalar.source.constant node count stop parent packet g seq = ok (.Ok next, g', seq')) :
+    ∃ c, g.kind = .Constant c ∧ g'.kind = .Constant c := by
+  have all : Sizes.Holds (scalar.source.constant node count stop parent packet g seq) fun res =>
+      ∀ next, res.1 = .Ok next → ∃ c, g.kind = .Constant c ∧ res.2.1.kind = .Constant c := by
+    unfold scalar.source.constant
+    unwind
+    all_goals intro next eq
+    all_goals first
+      | (simp at eq; done)
+      | exact ⟨_, ‹g.kind = .Constant _›, ‹g.kind = .Constant _›⟩
+  exact all _ run _ rfl
+
+/-- **A source keeps what the run says of the senders.** -/
+theorem Sources.renewed {st : Source} {a : Raw} {d : image.PacketDescriptor} {b : Born} (step : Sources st a d b)
+    (named : ∀ {position g}, st.privateState.rest.finds d.flow (some position) →
+      st.privateState.rest.state.generators.val[position.val]? = some g → g.flow = d.flow)
+    (within : ∀ header, d.kind = .TcpData header → ∀ g ∈ st.privateState.rest.state.generators.val, g.flow = d.flow →
+      ∀ t, g.kind = .Tcp t → header.sequence = t.next_sequence →
+        t.next_sequence.val + d.size_bytes.val ≤ t.total_bytes.val)
+    (counted : ∀ g ∈ st.privateState.rest.state.generators.val, Counted st.privateState.rest.state.roce_selective g) :
+    b.state.roce_selective = st.privateState.rest.state.roce_selective ∧
+      receiversOf b.state = receiversOf st.privateState.rest.state ∧
+      b.state.generators.val.map fixedOf = st.privateState.rest.state.generators.val.map fixedOf ∧
+      ∀ g ∈ b.state.generators.val, Counted st.privateState.rest.state.roce_selective g := by
+  have one : ∀ {position : Usize} {g g' : image.FlowGeneratorState} {generators : alloc.vec.Vec image.FlowGeneratorState},
+      st.privateState.rest.state.generators.val[position.val]? = some g →
+      generators.val = st.privateState.rest.state.generators.val.set position.val g' → fixedOf g' = fixedOf g →
+      Counted st.privateState.rest.state.roce_selective g' →
+      generators.val.map fixedOf = st.privateState.rest.state.generators.val.map fixedOf ∧
+        ∀ g ∈ generators.val, Counted st.privateState.rest.state.roce_selective g := by
+    intro position g g' generators here stored fixed now
+    rw [stored]
+    refine ⟨set_view here _ fixed, fun k mem => ?_⟩
+    rcases List.mem_or_eq_of_mem_set mem with old | rfl
+    · exact counted k old
+    · exact now
+  cases step with
+  | preloaded => exact ⟨rfl, rfl, rfl, counted⟩
+  | constant _ _ generator _ step _ stored =>
+    obtain ⟨c, kind, kind'⟩ := constant_kind step
+    exact ⟨rfl, rfl, one generator stored (by unfold fixedOf; rw [kind, kind', (Arrival.minted step).2.1]) (by
+      unfold Counted; rw [kind']; trivial)⟩
+  | tcp found kind generator first _ _ prepares _ stored _ =>
+    have whole := within _ kind _ (List.mem_of_getElem? generator) (named found generator)
+    obtain ⟨one', same'⟩ := TcpCounts.initial whole (counted _ (List.mem_of_getElem? generator)) first
+    obtain ⟨two, same''⟩ := TcpCounts.prepared one' prepares
+    exact ⟨rfl, rfl, one generator stored (same''.trans same') two⟩
 
 section
 
@@ -101,7 +159,7 @@ theorem Left.frame (E : Left x y t slot.val a e h h' b before out) (table : x.ho
 theorem Left.rest (E : Left x y t slot.val a e h h' b before out)
     (inv : SourceTick.Inv x.packets) (stored : packets x a.payload.val = some e)
     (record : recordIn (recordsOf h.pfc) a.payload.val = carried)
-    (clear : ∀ p, packets x p = none → recordIn (recordsOf h.pfc) p = none) :
+    (clear : ∀ p ∈ b.ids, recordIn (recordsOf h.pfc) p = none) :
     (rowTo sentBits x y slot.val h').rest = (planOf sentBits x slot.val h a e.descriptor carried b).rest := by
   have named : e.descriptor.id.val = a.payload.val := stored_id inv stored
   have flows : TcpTimeout.sends h' = TcpTimeout.sends h := by
@@ -121,7 +179,7 @@ theorem Left.rest (E : Left x y t slot.val a e h h' b before out)
     · rw [if_pos eq, if_pos (mem.mpr (.inr (.inl eq))), eq, record]
     · rw [if_neg eq]
       by_cases new : q ∈ b.fresh.map (·.id.val)
-      · have none' := clear q (E.absent q (List.mem_append_left _ new)).1
+      · have none' := clear q (List.mem_append_left _ new)
         rw [none']; simp
       · exact if_congr (by rw [mem]; simp [eq, new]) rfl rfl
   have ledger : (y.tcp_sent_segments.entries.filter fun s => TcpTimeout.sends h' s.1) = b.segments := by rw [flows]; exact E.ledger
@@ -177,12 +235,10 @@ end
 /-- **The arm of a packet's arrival at its source.** The premises that no other arm
     states are: how a packet arrives (`comes`), that data of one flow start at one
     LP (`starts`), that the packet store has room for what the source makes
-    (`room`), and four facts of a host that never change after the start: the ledger
-    is sorted, the stage index finds a generator of the flow, one host has the
-    generators of a flow, and an absent packet has no HPCC record. -/
+    (`room`), and that one host has the generators of a flow. -/
 theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
-    {net : RustTime.image.SimulationImage} {fits : Facts → Prop} {brings : Raw → Seen}
-    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
+    {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop} {brings : Raw → Seen}
+    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
@@ -194,17 +250,12 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
       ∃ blank, blank.val = [] ∧
         scalar.host.TransitionState.host_packet_arrival false x n a blank = ok (.Ok (), y, out))
     (tabled : ∀ {x s}, reached x s → ∃ t, x.hosts = .Table t)
-    (sorted : ∀ {x s}, reached x s → TcpLedger.Ordered x.tcp_sent_segments.entries)
     (room : ∀ {x s}, reached x s → TcpSend.size x < 2 ^ 30 ∧
       ∀ {t : scalar.HostTables} {slot : Nat} {h : RustTime.image.HostState} {a : Raw} {e b}, x.hosts = .Table t →
         t.states.val[slot]? = some h → packets x a.payload.val = some e →
         Sources (hostOf (fun _ _ _ => false) x slot h) a e.descriptor b → TcpSend.size x + b.fresh.length ≤ 2 ^ 30)
-    (indexed : ∀ {x s} {t : scalar.HostTables} {slot : Nat} {h : RustTime.image.HostState} {flow q g}, reached x s → x.hosts = .Table t →
-      t.states.val[slot]? = some h → SourceTick.Finds t slot flow q → h.generators.val[q.val]? = some g → g.flow = flow)
     (lone : ∀ {x s} {i j : Nat} {h k : RustTime.image.HostState} {flow}, reached x s → (states x.hosts)[i]? = some h → (states x.hosts)[j]? = some k →
       TcpTimeout.sends h flow = true → j ≠ i → ∀ g ∈ k.generators.val, g.flow ≠ flow)
-    (clear : ∀ {x s} {i p : Nat} {h : RustTime.image.HostState}, reached x s → (states x.hosts)[i]? = some h → packets x p = none →
-      recordIn (recordsOf h.pfc) p = none)
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)
     (comes : ∀ {x s} {a : Raw}, reached x s → project fix.marks a ∈ s.pending → a.kind = .PacketArrival →
       ∃ e, Comes x brings fix.marks course a e)
@@ -283,8 +334,18 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     rw [here] at this
     exact fun waits => this (List.mem_append_left _ (List.mem_map_of_mem waits))
   have still := run.still there
-  have lengths : x.image.nodes.val.length = image.nodes.length := by rw [still.1]; exact nodes
+  have lengths : x.image.nodes.val.length = image.nodes.length := by rw [still.image]; exact nodes
   have low : id < image.nodes.length := small _ mem
+  have sendersAt : (senders x)[slotU.val]? = some h.generators.val := by
+    unfold senders; rw [List.getElem?_map, stateAt]; rfl
+  have indexed : ∀ {q g}, SourceTick.Finds t slotU.val e.descriptor.flow q → h.generators.val[q.val]? = some g →
+      g.flow = e.descriptor.flow := by
+    rintro q g ⟨i, index, look⟩ at'
+    have index' : (indices x.hosts)[slotU.val]? = some i := by rw [table]; exact index
+    refine still.finds.at' sendersAt (o := ⟨h.roce_selective, some i.index.generators_by_flow, receiversOf h⟩) ?_ rfl
+      (first_position_of look) at'
+    unfold HostArm.others
+    rw [List.getElem?_mapIdx, stateAt, index']; rfl
   have issued := sync.valid.2.2.2.2.2.2.2.1
   have older : Older x a h := by
     intro p waits mine
@@ -298,9 +359,9 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
         e.descriptor.kind = .TcpData header
     · obtain ⟨position, header, found, kind⟩ := tcp
       rw [cast] at hostAt ⊢
-      exact first_left real.store real.whole table own (by rw [lengths, ← owner]; exact low) (sorted there) hostAt away older
+      exact first_left real.store real.whole table own (by rw [lengths, ← owner]; exact low) still.ledger hostAt away older
         came.stored (fun b made => (room there).2 table hostAt came.stored made)
-        (fun found' at' => indexed there table hostAt found' at') found kind ran
+        (fun found' at' => indexed (by rw [cast]; exact found') at') found kind ran
     · rw [cast] at hostAt ⊢
       obtain ⟨h0, hN, b, E⟩ := quiet_left real.store (room there).1 real.whole table own (by rw [lengths, ← owner]; exact low)
         (fun h0 at' => by obtain rfl := Option.some.inj (hostAt.symm.trans at'); exact ⟨away, older⟩) came.stored
@@ -321,7 +382,6 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
   let plan := planOf sentBits x slotU.val h a e.descriptor (fix.carried a.payload.val a.target.val) b
   have seats := E.seats (sentBits := sentBits) (carried := fix.carried a.payload.val a.target.val) real table others
     came.stored (fix.marks a)
-  have rest := E.rest (sentBits := sentBits) real.store came.stored record fun p gone => clear there stateAt gone
   have named : e.descriptor.id.val = a.payload.val := stored_id real.store came.stored
   have identity : ∀ p f, packets x p = some f → fix.identity p = some (factsOf f.descriptor) := fun p f at' =>
     run.known there p _ (by simp [reads, at'])
@@ -333,6 +393,11 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     rw [here] at this
     have this : p / image.nodes.length < h.next_payload_seq.val := this
     omega
+  have blankAt : ∀ p ∈ b.ids, recordIn (recordsOf h.pfc) p = none := by
+    intro p inside
+    have none' : HostArm.held x ⟨id, .host, slotU.val⟩ p = none := run.blank there p (unissued p inside) _ mem
+    simpa only [HostArm.held, stateAt, Option.bind_some] using none'
+  have rest := E.rest (sentBits := sentBits) real.store came.stored record blankAt
   have fixed : ∀ p ∈ b.ids, ∀ f, packets shown p = some f → fix.identity p = some (factsOf f.descriptor) :=
     fun p inside f at' => made there called p _ (by simp [reads, at']) (unissued p inside)
   have old : a.payload.val ∉ b.ids := fun inside => (E.absent _ inside).2 rfl
@@ -342,21 +407,26 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     intro p old ne
     rw [E.kept _ old]; simp [StoreSpec.Map.put, ne]
   -- A source that is finished makes nothing, so it stays.
-  have rested : ∀ {start}, Resting start (senders x) → Resting start (senders shown) := by
-    intro start rest
-    have now : senders shown = (senders x).set slotU.val hN.generators.val := by
-      unfold senders; rw [own', List.map_set]
-    rw [now]
-    refine Resting.set rest (old := h.generators.val) (by unfold senders; rw [List.getElem?_map, stateAt]; rfl)
-      fun i g at' idle => ⟨g, ?_, rfl, idle⟩
-    have status : g.next_emission.status = .Finished := idle
-    have made := (E.sources sentBits).rests (i := i) (g := g) at' (by rw [status]; simp)
-    rw [← E.erased] at made
-    exact made
+  have renewed : Renewed R.rest (rowTo sentBits x shown slotU.val hN).rest := by
+    obtain ⟨selective, receivers, fixed', counted⟩ := (E.sources sentBits).renewed
+      (fun {q g} found at' => by
+        obtain ⟨i, index, look⟩ := found
+        exact indexed ⟨i, (index_host sentBits table h).symm.trans index, look⟩ at')
+      (fun header kind g inside => came.within header kind _ (List.mem_of_getElem? sendersAt) g inside)
+      (still.counted.row (bits := sentBits) oldR)
+    rw [← E.erased] at selective receivers fixed' counted
+    refine .sends (fun i g at' idle => ⟨g, ?_, rfl, idle⟩) (fun _ => ?_) fixed' (congrArg recorded selective) rfl receivers
+    · have status : g.next_emission.status = .Finished := idle
+      have made := (E.sources sentBits).rests (i := i) (g := g) at' (by rw [status]; simp)
+      rw [← E.erased] at made
+      exact made
+    · intro g inside
+      change Counted (erase hN).roce_selective g
+      rw [selective]; exact counted g inside
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner role ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) (fun _ => .inl kindA) ?arrives ?order ?grows E.distinct
     ?counted rfl (brought _ rfl) ?own ?again ?starts ?home (run.booked there) empty batch wires ?does ?wake rest ?waiting
-    timers still (KeepsPaths.of netY sprayY) rested ?fit ?queued ?records stays
+    timers still (KeepsPaths.of netY sprayY) renewed E.flag (E.sorted still.ledger) ?shows ?fit ?queued ?records stays
   case apart =>
     refine ⟨fun p old => ?_, fun p f old at' gone => ?_⟩
     · by_cases eq : p = a.payload.val
@@ -429,6 +499,11 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     refine (waiting.symm.trans ?_)
     refine Eq.trans ?_ (congrArg (List.map _) queue)
     exact List.map_congr_left fun p _ => (seesIn_table sentBits shown p).symm
+  case shows =>
+    intro p old
+    by_cases eq : p = a.payload.val
+    · exact .inr (.inr (.inl ⟨arrives, eq.symm⟩))
+    · exact .inl (by unfold content; rw [entryO p old eq])
   case fit =>
     intro p inside f at'
     exact sized there called p _ (by simp [reads, at']) (unissued p inside)
@@ -441,7 +516,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
       · obtain ⟨d, _, at', _, kind, _⟩ := E.enters p (List.mem_append_left _ new)
         exact ⟨_, at', kind⟩
     refine ⟨⟨f, at', ?_⟩, ?_⟩
-    · simp [Facts.travels, factsOf, data, PacketKind.deliveryLane]
+    · simp [SwitchArm.Facts.travels, factsOf, data, PacketKind.deliveryLane]
     · unfold chosenPath decodes
       rw [at']
       simp [Result.match.ok]

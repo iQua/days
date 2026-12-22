@@ -127,7 +127,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
     exact ⟨_, List.getElem?_eq_getElem (size ▸ fits)⟩
   have stateAt : (HostArm.states x.hosts)[n.state_slot.val]? = some h := by rw [table]; exact hostAt
   have still := run.still there
-  have lengths : x.image.nodes.val.length = image.nodes.length := by rw [still.1]; exact nodes
+  have lengths : x.image.nodes.val.length = image.nodes.length := by rw [still.image]; exact nodes
   -- A queued packet with an id of this host is older than its counter.
   have rowAt : ((hostStorage sentBits).rows x .host)[n.state_slot.val]? =
       some (row sentBits t.indices.val x.tcp_sent_segments x.image n.state_slot.val h) := by
@@ -143,8 +143,10 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
       ((owner.trans (congrArg (·.val) own).symm).trans mine.symm)
     rw [here] at this
     exact this
+  have sorted : TcpLedger.Ordered x.tcp_sent_segments.entries := still.ledger
+  have rowHere : (hosts sentBits x)[n.state_slot.val]? = _ := rowAt
   obtain ⟨h2, ps, plan, M⟩ := moved (sentBits := sentBits) real.whole table real.store hostAt own
-    (ready there table hostAt live.1 kindA own) older ran
+    (ready there table hostAt live.1 kindA own) (still.counted.row rowHere) sorted older ran
   have seats := M.seats real table hostAt (fix.marks a)
   obtain ⟨rows, batch, wires, sent⟩ := M.sent
   obtain ⟨_, netY, switches, timers, sprayY⟩ := M.same
@@ -164,17 +166,10 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
   have silent : fix.marks a = false := run.quiet a (by simp [kindA]) (by simp [kindA]) (by simp [kindA])
   have grows : (row sentBits t.indices.val x.tcp_sent_segments x.image n.state_slot.val h).rest.payloads ≤
       (row sentBits t.indices.val shown.tcp_sent_segments shown.image n.state_slot.val h2).rest.payloads := M.grows
-  have rested : ∀ {start}, Resting start (senders x) → Resting start (senders shown) := by
-    intro start resting
-    have now : senders shown = (senders x).set n.state_slot.val h2.generators.val := by
-      simp only [senders, M.states, List.map_set]
-    rw [now]
-    exact @fun _ _ _ _ was at' idle => Resting.set resting (slot := n.state_slot.val) (old := h.generators.val)
-      (by simp only [senders, List.getElem?_map]; rw [stateAt]; rfl) M.rests was at' idle
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner (by rw [shape, kindA]; rfl) ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) ?stays ?arrives ?order
     grows (by rw [news]; exact M.distinct) ?counted (by rw [M.join]) ?brought ?own ?again ?starts ?home (run.booked there)
-    empty batch wires (by rw [here]; exact M.does) M.wake M.rest M.waiting timers still (KeepsPaths.of netY sprayY) rested ?fit
+    empty batch wires (by rw [here]; exact M.does) M.wake M.rest M.waiting timers still (KeepsPaths.of netY sprayY) M.renewed M.flag M.sorted ?shows ?fit
     ?queued ?records stays
   case apart =>
     refine ⟨fun p old => .inl ?_, fun p f old at' gone => .inl ⟨f, ?_, gone⟩⟩
@@ -217,6 +212,10 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
     obtain ⟨_, data, sender⟩ := M.data q drawn
     exact starts there mem rfl stateAt (run.made there called _ _ (stored q drawn) (unissued q drawn)) data sender
   case home => rw [M.join]; simp
+  case shows =>
+    intro p old
+    rw [news] at old
+    exact .inl (by unfold content; rw [show packets shown p = packets x p from M.kept p old])
   case fit =>
     intro p inside f at'
     rw [news] at inside
@@ -324,7 +323,9 @@ theorem host_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type
       Ticks image a → ∃ e, packets x a.payload.val = some e ∧ e.descriptor.kind = .RocePacingTimer)
     (flagged : ∀ {x s}, reached x s → x.has_selective_roce = false →
       ∀ h ∈ states x.hosts, h.roce_selective = none)
-    (listed : Listed image fix.identity) (acked : ∀ {x s}, reached x s → Acked x)
+    (listed : Listed image fix.identity)
+    (spares : ∀ {net flow pfc sel position g a new}, anyQp net flow pfc sel position g a (some new) →
+      g.flow = flow → Counted sel g → Spares sel g new)
     (tabled : ∀ {x s}, reached x s → ∃ t, x.hosts = .Table t)
     (ready : ∀ {x s t h} {n : RustTime.image.NodeDescriptor} {a : Raw}, reached x s → x.hosts = .Table t →
       t.states.val[n.state_slot.val]? = some h → project fix.marks a ∈ s.pending → a.kind = .RetransmissionTimeout →
@@ -343,7 +344,7 @@ theorem host_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Timeout image) fix.marks .HostRetransmissionTimeout := by
   refine Arm.split ?_ ?_
-  · refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real ran => ?_) listed acked
+  · refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real ran => ?_) listed spares
       (run.only fun on call => .inl ⟨on, call⟩) (buf.only _) held rest'
     obtain ⟨on, ran⟩ := Driver.only_ran ran
     obtain ⟨blank, empty, ran⟩ := routes ran
