@@ -246,9 +246,9 @@ of the transports, TCP included. All nine bodies are proved for these runs.
   It is proved for the runs of `Flat` ([Flat.lean](Flat.lean)): no spraying and no
   Swift, with or without HPCC. A run with HPCC has no selective records (`apart`;
   `validate_hpcc_state` refuses such an image). Each timer token is loaded at the start
-  (`Loaded`, from `Launch.loaded`). In such a run the hosts are in one table (`HostStore::Table`).
-  This is a fact of the run (`Still.form`): each write of a host keeps the form of
-  the store together with the stage indices (`layout`).
+  (`Loaded`, from `Launch.loaded`). The hosts are in one table in every run (`has_table`), with two more
+  lists in a run with Swift. This is a fact of the run (`Still.form`): each write of a host keeps the
+  form of the store together with the stage indices (`layout`).
   *With spraying* the segment that is sent again has a new id, and the sprayer chooses a new path for it.
   About the image `host_timeouts` then asks for a sprayer whose choices lead to paths (`Sprayer`,
   [Injection.lean](Injection.lean)).

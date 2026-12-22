@@ -38,7 +38,7 @@ theorem pacing_timer {m : Machine r} {choice : Choice Rows} (s : MachineState Ro
   have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
   rw [facts] at run
   exact pacing_arm m.owned m.ids m.oracle m.distinct listed given.count given.small calls o.plain.apart
-    (fun there => o.plain.tabled (still there)) (fun there _ _ => tokens there)
+    (fun there => has_table (still there).form) (fun there _ _ => tokens there)
     (fun there at' one two same => (OneSender.still given.one (still there) at' at' one two same).2) given.steady
     staffed o.ways
     (fun there => mapped.opener listed (still there)) (fun there => given.filled (still there)) given.one o.timers o.sized run m.buffer rfl rfl

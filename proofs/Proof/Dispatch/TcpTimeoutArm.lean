@@ -42,7 +42,7 @@ theorem _root_.DispatchProof.TcpTimeout.Moved.seats {SPRAY : Bool} {x y : Rust} 
       absent := fun p mem => ?_, enter := fun p mem => ?_, kept := fun p old e' now => ?_ }
   · have here : (hosts sentBits x)[node.state_slot.val]? =
         some (row sentBits t.indices.val x.tcp_sent_segments x.image node.state_slot.val h) := by
-      simp only [hosts, List.getElem?_mapIdx, table, states, indices, hostAt, Option.map_some]
+      simp only [hosts, List.getElem?_mapIdx, table_states table, table_indices table, hostAt, Option.map_some]
     exact here
   · change y.switch_states.val.mapIdx _ = x.switch_states.val.mapIdx _
     rw [switches, M.tables.1, M.tables.2, net]
@@ -103,12 +103,12 @@ theorem ready_of {net : RustTime.image.SimulationImage} {x : Rust} {node : RustT
     (declared : node.id.val < x.image.nodes.val.length)
     (unused : ∀ id, id % x.image.nodes.val.length = node.id.val → h.next_payload_seq.val ≤ id / x.image.nodes.val.length →
       recordIn (HostArm.recordsOf h.pfc) id = none) : Ready x node a t h := by
-  have eq : HostArm.states x.hosts = t.states.val := by rw [table]; rfl
+  have eq : HostArm.states x.hosts = t.states.val := table_states table
   have here : (HostArm.states x.hosts)[node.state_slot.val]? = some h := eq ▸ hostAt
   refine ⟨fun g mem s kind => ((TcpCounts.counted_tcp kind).mp (at_host still.counted here g mem)).1.valid, declared,
     fun position q g k atP finds atQ => ?_, fun g mem j h' other apart g' mem' flow => ?_, unused⟩
   · obtain ⟨i, index, first⟩ := finds
-    have index : (HostArm.indices x.hosts)[node.state_slot.val]? = some i := by rw [table]; exact index
+    have index : (HostArm.indices x.hosts)[node.state_slot.val]? = some i := by rw [table_indices table]; exact index
     have flow := found_flow still here index first atQ
     exact UScalar.eq_of_val_eq (one.still still here here atQ atP flow).2
   · obtain ⟨p, _, atP⟩ := List.getElem_of_mem mem
@@ -177,17 +177,16 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
   obtain ⟨h, hostAt⟩ : ∃ h, t.states.val[n.state_slot.val]? = some h := by
     have fits := sync.valid.2.1 _ mem
     have size : ((hostStorage sentBits).rows x .host).length = t.states.val.length := by
-      refine List.length_mapIdx.trans ?_
-      rw [table]; rfl
+      exact List.length_mapIdx.trans (congrArg List.length (table_states table))
     exact ⟨_, List.getElem?_eq_getElem (size ▸ fits)⟩
-  have stateAt : (HostArm.states x.hosts)[n.state_slot.val]? = some h := by rw [table]; exact hostAt
+  have stateAt : (HostArm.states x.hosts)[n.state_slot.val]? = some h := by rw [table_states table]; exact hostAt
   have still := run.still there
   have lengths : x.image.nodes.val.length = image.nodes.length := by rw [still.image]; exact nodes
   -- A queued packet with an id of this host is older than its counter.
   have rowAt : ((hostStorage sentBits).rows x .host)[n.state_slot.val]? =
       some (row sentBits t.indices.val x.tcp_sent_segments x.image n.state_slot.val h) := by
     change (hosts sentBits x)[n.state_slot.val]? = _
-    simp only [hosts, List.getElem?_mapIdx, table, states, indices, hostAt, Option.map_some]
+    simp only [hosts, List.getElem?_mapIdx, table_states table, table_indices table, hostAt, Option.map_some]
   have here := input read rowAt
   have older : ∀ p ∈ h.queue.contents, p.val % x.image.nodes.val.length = n.id.val →
       p.val / x.image.nodes.val.length < h.next_payload_seq.val := by

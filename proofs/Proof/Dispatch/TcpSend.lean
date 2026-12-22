@@ -379,7 +379,7 @@ theorem left {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} :
     subst run
     refine ⟨h.queue, ⟨y.packets, t.states, y.spray, ?_, ?_⟩, inv, by simp, by simp, by simp, rfl, by rw [drawing_nil]; exact ⟨rfl, rfl⟩⟩
     · refine ⟨y.summary, y.observed_packets, y.departures, y.mechanism_transitions, ?_⟩
-      rw [← table]
+      rw [show retable y.hosts { t with states := t.states } = y.hosts from retable_self table]
     · obtain ⟨lt, eq⟩ := List.getElem?_eq_some_iff.mp hostAt
       rw [← eq, List.set_getElem_self]
   | cons p ps more =>
@@ -398,7 +398,7 @@ theorem left {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} :
       more (x := { x with
           packets := packets, spray := sprayer, hosts := retable x.hosts { t with states := states }, summary := summary
           observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
-        whole rfl hostAt' inv' rest
+        whole (tableOf_retable _ _) hostAt' inv' rest
     have mid : ∀ k, StoreSpec.Map.put (entries x) p.id.val ⟨p, some now.val, ⟨0, false⟩⟩ k =
         if k = p.id.val then some ⟨p, some now.val, ⟨0, false⟩⟩ else entries x k := fun _ => rfl
     have view : entries { x with packets := packets } =
@@ -410,7 +410,7 @@ theorem left {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} :
       split at gone
       · cases gone
       · rename_i ne; exact ⟨ne, gone⟩
-    refine ⟨q', ⟨packets', states', _, ⟨_, _, _, _, rfl⟩, ?_⟩, inv2, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨q', ⟨packets', states', _, ⟨_, _, _, _, by rw [retable_retable]⟩, ?_⟩, inv2, ?_, ?_, ?_, ?_, ?_⟩
     · rw [set', set, List.set_set]
     · refine order'.trans ?_
       rw [order]
