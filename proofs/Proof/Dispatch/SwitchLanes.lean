@@ -249,13 +249,14 @@ theorem rowed {T : Type} {lookup : Switch.ClassRead T} {ctx : T} {x : Rust} (rea
   have class' : scalar.flow_class x.image p.2.flow p.2.kind = _ := classed all p mem
   simp only [read, bind_ok, core.result.Result.Insts.CoreOpsTry.branch, class']
 
-/-- A packet joins an order that has given out exactly the numbers of its entries. -/
-private theorem joins {o o1 : Order} {es : List Switch.Storage.Entry} {cursor : U64} {c : Usize} {w : Waiting}
+/-- **A packet joins the class order**, by the success of the call, and gets the next number.
+    No bound on the length of the queue is needed. -/
+theorem joins {o o1 : Order} {es : List Switch.Storage.Entry} {cursor : U64} {c : Usize} {w : Waiting}
     (table : Switch.Storage.Table (alloc.collections.vec_deque.VecDeque.contents (A := alloc.alloc.Global)) o es cursor)
-    (count : o.next_seq.val = es.length) (class' : c.val = w.priority) (small : w.priority < 8)
+    (class' : c.val = w.priority) (small : w.priority < 8)
     (run : scalar.pfc.order.PfcClassOrder.push ringOps o c = ok o1) :
     Switch.Storage.Table (alloc.collections.vec_deque.VecDeque.contents (A := alloc.alloc.Global)) o1
-      (es ++ [(o.next_seq, w)]) cursor ∧ o1.next_seq.val = (es ++ [(o.next_seq, w)]).length := by
+      (es ++ [(o.next_seq, w)]) cursor ∧ o1.next_seq.val = o.next_seq.val + 1 := by
   unfold scalar.pfc.order.PfcClassOrder.push at run
   obtain ⟨k, get, view⟩ := table.read c.val (class' ▸ small)
   simp only [Array.index_mut_usize, Array.index_usize, Array.getElem?_Usize_eq, get, bind_tc_ok, bind_ok, uncurry] at run
@@ -267,7 +268,7 @@ private theorem joins {o o1 : Order} {es : List Switch.Storage.Entry} {cursor : 
   have inc : next.val = o.next_seq.val + 1 := by
     have := UScalar.add_equiv o.next_seq 1#u64
     rw [add] at this; simpa using this.2.1
-  refine ⟨⟨⟨?_, ?_, ?_, ?_⟩, ?_⟩, by simp [inc, count]⟩
+  refine ⟨⟨⟨?_, ?_, ?_, ?_⟩, ?_⟩, inc⟩
   · intro e mem
     rcases List.mem_append.mp mem with old | new
     · exact table.valid.priority e old
@@ -282,7 +283,8 @@ private theorem joins {o o1 : Order} {es : List Switch.Storage.Entry} {cursor : 
     · have := table.valid.below a old
       change a.val < next.val; omega
     · change o.next_seq.val < next.val; omega
-  · change 2 * next.val ≤ _
+  · have := table.valid.budget
+    change 2 * next.val ≤ _
     simp only [List.length_append, List.length_singleton]; omega
   · intro p low
     have split : Switch.Storage.classKeys (es ++ [(o.next_seq, w)]) p =
@@ -319,8 +321,8 @@ private theorem laned_table {x : Rust} {out : Order} {cursor : U64} {ids : List 
       rw [here.flow] at look
       obtain rfl := Option.some.inj look
       exact value
-    obtain ⟨table1, count1⟩ := joins table count value (class_small p here.classes) (result_some push)
-    obtain ⟨es', table', names⟩ := ih table1 count1 run
+    obtain ⟨table1, count1⟩ := joins table value (class_small p here.classes) (result_some push)
+    obtain ⟨es', table', names⟩ := ih table1 (by simp [count1, count]) run
     exact ⟨es', table', by rw [names]; simp⟩
 
 /-- **After the build, the class order agrees with the queue**, whatever the cursor is. -/

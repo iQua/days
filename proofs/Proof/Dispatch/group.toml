@@ -670,6 +670,7 @@ results = [
   "DispatchProof.SwitchReady.ended",
   "DispatchProof.SwitchReady.repaid_spec",
   "DispatchProof.SwitchReady.repaid_took",
+  "DispatchProof.SwitchReady.joins",
   "DispatchProof.SwitchReady.built",
   "DispatchProof.SwitchReady.indexed_lined",
   "DispatchProof.SwitchReady.first_clear",
