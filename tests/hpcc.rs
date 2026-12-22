@@ -909,6 +909,21 @@ int_bytes_per_hop = 8
             "HPCC feedback packet {id:?} of flow FlowId(0) violates frontier/wire-size invariants"
         )
     );
+
+    // 2g. Move the next packet below the acknowledged data. A sender that is done would send again.
+    let mut behind = checkpoint_from(&quiet_img, &quiet_mid);
+    validate(&behind, Backend::Scalar).expect("checkpoint with acknowledged data validates");
+    if let FlowGeneratorKind::Hpcc(ref mut g) = behind.host_states[0].generators[0].kind {
+        assert!(g.snd_una > 0, "the cut must follow the first ACK");
+        g.next_psn = 0;
+    }
+    let refusal = validate(&behind, Backend::Scalar).expect_err("next_psn < snd_una is refused");
+    assert!(
+        refusal
+            .to_string()
+            .contains("snd_una or next_psn out of range"),
+        "{refusal}"
+    );
 }
 
 /// HPCC runs over Go-Back-N. One queue pair cannot combine it with selective recovery, and one

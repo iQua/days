@@ -74,7 +74,7 @@ fn validate_generator_counters(
     if sender.snd_una > generator.bytes_emitted {
         return Some("HPCC snd_una or next_psn out of range");
     }
-    if sender.next_psn > total {
+    if sender.next_psn > total || sender.snd_una > sender.next_psn {
         return Some("HPCC snd_una or next_psn out of range");
     }
     if !is_mtu_aligned(sender.snd_una, total, mtu) {
