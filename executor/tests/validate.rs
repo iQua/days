@@ -63,7 +63,7 @@ fn valid_image() -> SimulationImage {
                 roce_selective: None,
                 swift_receivers: None,
                 pfc: None,
-                next_payload_seq: 0,
+                next_payload_seq: 1,
                 next_origin_seq: 1,
                 sourced_packets: 0,
                 departed_packets: 0,
@@ -195,6 +195,7 @@ fn two_preloaded_flows() -> SimulationImage {
     arrival.key.origin_seq = 1;
     pair.initial_events.push(arrival);
     pair.host_states[0].next_origin_seq = 2;
+    pair.host_states[0].next_payload_seq = 2;
     pair
 }
 
@@ -1258,6 +1259,7 @@ fn channel_bounds_use_the_minimum_delay_across_packets_on_the_link() {
         ecn_marked: false,
         kind: days_executor::PacketKind::Data,
     });
+    image.host_states[0].next_payload_seq = 2;
 
     validate(&image, Backend::Scalar)
         .expect("the two-nanosecond bound must cover every packet on the link");
@@ -1352,6 +1354,7 @@ fn channel_bounds_use_only_packets_admitted_to_the_referenced_link() {
         payload: PayloadId(2),
     });
     image.host_states[1].next_origin_seq = 1;
+    image.host_states[1].next_payload_seq = 1;
 
     validate(&image, Backend::Scalar)
         .expect("the unrelated one-byte packet must not lower the 100-byte link bound");
@@ -1640,6 +1643,7 @@ fn wfq_service_precedes_its_first_waiter_even_with_a_later_maximum() {
         state.packet_finish_times.insert(payload, tag(finish));
     }
     state.finish_times[0] = tag(48);
+    image.host_states[0].next_payload_seq = 3;
     validate(&image, Backend::Scalar).unwrap();
 
     let SchedulerKind::WeightedFairQueue(state) = &mut image.switch_states[0].queues[0].scheduler
@@ -1818,5 +1822,16 @@ fn event_header_refusals_keep_their_messages_and_precedence() {
     assert_eq!(
         rejection(&two_defects, Backend::Scalar),
         "PacketArrival event 0 origin NodeId(1) must equal its owner node NodeId(0)"
+    );
+}
+
+#[test]
+fn a_resident_packet_above_the_payload_cursor_is_refused() {
+    let mut image = valid_image();
+    validate(&image, Backend::Scalar).unwrap();
+    image.host_states[0].next_payload_seq = 0;
+    assert_eq!(
+        rejection(&image, Backend::Scalar),
+        "packet PayloadId(0) has payload sequence 0, but node NodeId(0) has allocated only sequences below 0"
     );
 }

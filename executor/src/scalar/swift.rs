@@ -522,37 +522,46 @@ pub(crate) fn image_has_swift(image: &SimulationImage) -> bool {
 
 /// Whether a single host state owns any Swift generator or Swift receiver.
 pub(super) fn host_has_swift(state: &HostState) -> bool {
-    state.swift_receivers.is_some()
-        || state
-            .generators
-            .iter()
-            .any(|generator| matches!(generator.kind, FlowGeneratorKind::Swift(_)))
+    if state.swift_receivers.is_some() {
+        return true;
+    }
+    let mut pos = 0;
+    while pos < state.generators.len() {
+        if matches!(state.generators[pos].kind, FlowGeneratorKind::Swift(_)) {
+            return true;
+        }
+        pos += 1;
+    }
+    false
 }
 
 /// Config-time Swift scaling tables for one host's generators, computed once at construction.
 pub(super) fn build_host_swift_tables(state: &HostState) -> Vec<Option<SwiftScaleTable>> {
-    state
-        .generators
-        .iter()
-        .map(|generator| match generator.kind {
+    let mut tables = Vec::with_capacity(state.generators.len());
+    let mut pos = 0;
+    while pos < state.generators.len() {
+        tables.push(match state.generators[pos].kind {
             FlowGeneratorKind::Swift(sender) => Some(crate::swift::build_scale_table(
                 sender.min_cwnd_q16,
                 sender.max_cwnd_packets * crate::swift::SWIFT_Q16,
                 sender.flow_scale_ns,
             )),
             _ => None,
-        })
-        .collect()
+        });
+        pos += 1;
+    }
+    tables
 }
 
 /// Generator positions of Swift senders on one host, computed once at construction.
 pub(super) fn host_swift_positions(state: &HostState) -> Vec<usize> {
-    state
-        .generators
-        .iter()
-        .enumerate()
-        .filter_map(|(pos, generator)| {
-            matches!(generator.kind, FlowGeneratorKind::Swift(_)).then_some(pos)
-        })
-        .collect()
+    let mut positions = Vec::new();
+    let mut pos = 0;
+    while pos < state.generators.len() {
+        if matches!(state.generators[pos].kind, FlowGeneratorKind::Swift(_)) {
+            positions.push(pos);
+        }
+        pos += 1;
+    }
+    positions
 }

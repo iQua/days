@@ -313,14 +313,53 @@ handler bodies remains open.
    `Reserved` records that `validate::pfc::reserve::origin` accepted each
    node with the outputs of `reserve::latest` and `reserve::owned`.
 
-   Mapping the rest of Rust validation, and the arena and cursors of
-   `TransitionState::new` (Scalar, `local_node = None`, cloned host and
-   switch tables), to those inputs remains open: `TransitionState` has
-   no extracted projection. On a `Decoded` view the initial cursor
-   follows from the arena and `OriginsStored` (`Decoded.initial`), so
-   only the arena remains for `new`. `OriginsStored` is owed by the
-   production image projection: the image's initial cursors must be
-   those of its stored tables.
+   Mapping the rest of Rust validation to those inputs remains open.
+
+   **The initial engine state.** [Start.lean](Start.lean) states what the
+   two constructors return, on the image alone.
+   [Started.lean](Started.lean) proves it for the extracted
+   `TransitionState::new` (`new_starts`) and `new_local`
+   (`new_local_starts`), for every successful return: the image's own
+   role states, one fresh packet for each imported descriptor with one
+   transmission in progress per port that sends it, no held timer, and no
+   observation. [Genesis.lean](Genesis.lean) projects the image
+   (`Projects`) and proves that the arena of the returned state is the
+   model image's, that each LP's stored cursor is the image's
+   (`OriginsStored`), and that the state satisfies `Real`.
+   `production_new` is `production_decoded` without its premises on the
+   initial engine state. It assumes:
+
+   - `Projects`: the model image has the Rust image's nodes, arena and
+     cursors, read from the image's own tables.
+   - `OneQueue`: each switch LP has one queue. Lowered images do. Validation
+     admits a hand-built LP without a queue, which the theorem excludes.
+   - At most `2^30` initial packets and `2^30` placed payloads, the size up
+     to which the packet store is proved.
+   - `Ticking`, `Lining` and `reached` for the prepared machine, and `good`
+     for the switch queues. These are facts of the image.
+   - `Sound`, `OnCourse` and `Issued` for the prepared machine.
+     [Positions.lean](Positions.lean) proves them from a successful
+     `unique_payloads` and `Positions`, which lists what the validator checks
+     of the initial service slots, events and packet ids. The first three
+     parts of `Positions` follow from a successful `service_events` and
+     `positions` (`completions_match`, `completes_once`). The part on a
+     completion and an arrival of one packet, and those on routes and packet
+     ids, remain premises.
+
+   [Imported.lean](Imported.lean) says what else the model image reads from the
+   Rust image (`Imports`): the initial events with the CE bits of their packets,
+   the packets, the pinned timer tokens, and the owners of each packet. It
+   leaves the identity of the packets that the run creates to the run. From
+   `Imports`, `unique_payloads` and the CE rule of the validator (`Marking`,
+   whose part on packet kinds follows from `may_mark`)
+   it proves four of the conditions in `Residual`: `services`, `oracle`,
+   `stores` and `marks`.
+
+   The byte counters, class orders, stage indices, spraying state and TCP
+   ledger that `new` derives belong to the private state. The theorem carries
+   the first three as they are and says nothing about their contents. For
+   `new_local`, the packets that `build_owned_lps` (`cpu.rs`) hands each LP
+   are an input.
 3. `Implements` is a local contract for an eligible minimum, its
    actual role, selected node and readable slot. `implements_of_handles`
    reduces it to `Handles` and the reviewed `TimerBuffer` contract for
@@ -400,6 +439,10 @@ handler bodies remains open.
      the course of each packet in the image, that is, which route its flow
      and kind select, and that each port LP lies at the physical switch
      that `FabricWired` names.
+     PFC frames and credit returns have no flow route: they cross one
+     control lane from the queue that sends them to the owner of the
+     controlled link. Their course is that lane, so a proof that takes
+     courses from the flow routes alone does not cover them.
    - `Ticking`: every WFQ clock is valid, tags each held packet and counts
      it once in its class, and is not ahead of an event that has yet to
      run ([Clock.lean](Clock.lean)). `Ticking.step` proves this once for
@@ -680,6 +723,14 @@ completions of a host, of which the second finds nothing waiting and emits
 no wake (`a_host_completion_wakes_with_the_completed_payload`). The files
 repeat the numbers by hand.
 
+The ignored `start_witness` test takes a checkpoint of a Full Scalar run
+of `tcp_loss_k4.toml` at 1,300 ns, checks that a run from it which stops
+before its first event returns the same role states, and passes its
+packets, placements, queues and cursors to `tests/CheckStart.lean`. That
+program runs the extracted `TransitionState::new` on them, applies
+`new_starts` to the result, and compares the packet table with the one the
+test derives. The generators, links and flows are left out.
+
 [Witness.lean](Witness.lean) uses the executor's projected RoCE ACK
 case. It instantiates a nonempty loop with list-backed container
 contracts, the probe transition and a checked timeout emission. The
@@ -719,3 +770,6 @@ witness uses the list implementation of the container contracts.
 `./proofs/mutate-fel.sh scatter` reverses the scatter destination test.
 `./proofs/mutate-dispatch.sh` excludes the exact stop timestamp and
 checks that the freshly extracted guard fails its refinement theorem.
+Two of its mutants change the constructors: one imports the TCP
+segments that no wire carries, and one gives a CPU switch LP the state in
+slot zero.

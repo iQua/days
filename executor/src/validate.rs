@@ -9,10 +9,12 @@ mod hierarchy;
 mod hpcc;
 mod inventory;
 mod nvls;
+mod ownership;
 mod pacing;
 mod parked;
 mod partitions;
 mod pfc;
+mod placement;
 mod qp;
 mod recursive;
 mod route;
@@ -5188,10 +5190,7 @@ fn validate_packets_and_derive_delays(
                 packet.id, packet.flow
             ))
         })?;
-        if packet.ecn_marked
-            && !packet.kind.is_data()
-            && !(flow.dctcp && matches!(packet.kind, PacketKind::TcpAck(_)))
-        {
+        if packet.ecn_marked && !placement::may_mark(packet.kind, flow.dctcp) {
             return Err(ValidationError::new(format!(
                 "packet {:?} has an ECN mark on non-data kind {:?}; control and feedback are NotECT",
                 packet.id, packet.kind
@@ -8110,156 +8109,24 @@ fn validate_global_time_capacity(
 }
 
 fn validate_service_event_consistency(image: &SimulationImage) -> Result<(), ValidationError> {
-    let mut service_events = BTreeMap::<(NodeId, Option<LinkId>), ServiceEvents>::new();
-    for event in &image.initial_events {
-        if !matches!(event.kind, EventKind::TxReady | EventKind::TxComplete) {
-            continue;
-        }
-        let owner = node(image, event.target).expect("event validation established the target");
-        let egress = match owner.kind {
-            NodeKind::Host => None,
-            NodeKind::Switch => Some(
-                event_egress(image, event)
-                    .expect("event validation established switch egress ownership"),
-            ),
-        };
-        let events = service_events.entry((owner.id, egress)).or_default();
-        match event.kind {
-            EventKind::TxReady => events.ready_count += 1,
-            EventKind::TxComplete => events.completions.push(event.payload),
-            EventKind::PacketArrival
-            | EventKind::RemoteArrival
-            | EventKind::PacingTimer
-            | EventKind::RetransmissionTimeout => unreachable!(),
-        }
-    }
-
-    for owner in image
-        .nodes
-        .iter()
-        .filter(|node| node.kind == NodeKind::Host)
-    {
-        let state = &image.host_states[owner.state_slot as usize];
-        let events = service_events.get(&(owner.id, None));
-        let ready_count = events.map_or(0, |events| events.ready_count);
-        let completions = events.map_or(&[][..], |events| events.completions.as_slice());
-        validate_ready_flag(owner.id, None, state.tx_ready_pending, ready_count)?;
-        validate_completion_state(owner.id, None, state.in_service, completions)?;
-    }
-
-    for owner in image
-        .nodes
-        .iter()
-        .filter(|node| node.kind == NodeKind::Switch)
-    {
-        let state = &image.switch_states[owner.state_slot as usize];
-        for queue in &state.queues {
-            let egress = queue
-                .egress_link
-                .expect("owned service-state validation requires an egress");
-            let events = service_events.get(&(owner.id, Some(egress)));
-            let ready_count = events.map_or(0, |events| events.ready_count);
-            let completions = events.map_or(&[][..], |events| events.completions.as_slice());
-            validate_ready_flag(owner.id, Some(egress), queue.tx_ready_pending, ready_count)?;
-            validate_completion_state(owner.id, Some(egress), queue.in_service, completions)?;
-        }
-    }
+    placement::service_events(
+        &image.nodes,
+        &image.host_states,
+        &image.switch_states,
+        &image.initial_events,
+    )
+    .map_err(|refusal| refusal.report(image))?;
     validate_unique_mutable_payloads(image)
 }
 
-#[derive(Default)]
-struct ServiceEvents {
-    ready_count: usize,
-    completions: Vec<PayloadId>,
-}
-
-fn validate_ready_flag(
-    owner: NodeId,
-    egress: Option<LinkId>,
-    pending: bool,
-    ready_count: usize,
-) -> Result<(), ValidationError> {
-    if ready_count > 1 {
-        return Err(ValidationError::new(format!(
-            "node {owner:?} egress {egress:?} has {ready_count} TxReady events; at most one is allowed"
-        )));
-    }
-    if pending != (ready_count == 1) {
-        return Err(ValidationError::new(format!(
-            "node {owner:?} egress {egress:?} TxReady flag is {pending}, but matching event count is {ready_count}"
-        )));
-    }
-    Ok(())
-}
-
-fn validate_completion_state(
-    owner: NodeId,
-    egress: Option<LinkId>,
-    in_service: Option<PayloadId>,
-    completions: &[PayloadId],
-) -> Result<(), ValidationError> {
-    match in_service {
-        Some(payload) if completions == [payload] => Ok(()),
-        None if completions.is_empty() => Ok(()),
-        _ => Err(ValidationError::new(format!(
-            "node {owner:?} egress {egress:?} in-service payload is {in_service:?}, but matching TxComplete payloads are {:?}",
-            completions
-        ))),
-    }
-}
-
 fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), ValidationError> {
-    let mut owners = BTreeMap::new();
-    for node in &image.nodes {
-        match node.kind {
-            NodeKind::Host => {
-                let state = &image.host_states[node.state_slot as usize];
-                record_mutable_payloads(
-                    &mut owners,
-                    node.id,
-                    None,
-                    &state.queue,
-                    state.in_service,
-                )?;
-            }
-            NodeKind::Switch => {
-                let state = &image.switch_states[node.state_slot as usize];
-                for (queue_index, queue) in state.queues.iter().enumerate() {
-                    record_mutable_payloads(
-                        &mut owners,
-                        node.id,
-                        Some(queue_index),
-                        &queue.queue,
-                        queue.in_service,
-                    )?;
-                }
-            }
-        }
-    }
-    // A transmission creates TxComplete and RemoteArrival together, but
-    // a waiting packet cannot already be in flight.
-    for event in &image.initial_events {
-        match event.kind {
-            EventKind::PacketArrival | EventKind::PacingTimer => {
-                if let Some(location) = owners.get(&event.payload) {
-                    return Err(ValidationError::new(format!(
-                        "payload {:?} is both a {:?} input and mutable state at {location}",
-                        event.payload, event.kind
-                    )));
-                }
-            }
-            EventKind::RemoteArrival => {
-                if let Some(location) = owners.get(&event.payload).filter(|owner| owner.waiting) {
-                    return Err(ValidationError::new(format!(
-                        "payload {:?} is both queued and in flight at {location}",
-                        event.payload
-                    )));
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
+    ownership::unique_payloads(
+        &image.nodes,
+        &image.host_states,
+        &image.switch_states,
+        &image.initial_events,
+    )
+    .map_err(|refusal| refusal.report(&image.initial_events))
 }
 
 fn validate_initial_payload_positions(
@@ -8267,119 +8134,37 @@ fn validate_initial_payload_positions(
     pfc_ingresses: &PfcIngresses<'_>,
     credit: &CreditValidation<'_>,
 ) -> Result<(), ValidationError> {
-    let mut events_by_payload = BTreeMap::<PayloadId, Vec<(usize, crate::Event)>>::new();
-    for (index, event) in image.initial_events.iter().copied().enumerate() {
-        // Service wakeups are local to the issuing instant. Fresh images
-        // never seed them and a checkpoint drains all events at that time.
-        if event.kind == EventKind::TxReady {
-            return Err(ValidationError::new(format!(
+    use placement::PositionRefusal;
+    placement::positions(
+        &image.initial_events,
+        |payload| packet(image, payload).is_some_and(|p| matches!(p.kind, PacketKind::TcpData(_))),
+        |completion, arrival| same_transmission_siblings(image, completion, arrival),
+    )
+    .map_err(|refusal| {
+        ValidationError::new(match refusal {
+            PositionRefusal::Ready(index) => format!(
                 "image contains a pending TxReady at initial event {index} on {:?}",
-                event.target
-            )));
-        }
-        events_by_payload
-            .entry(event.payload)
-            .or_default()
-            .push((index, event));
-    }
-
-    for (payload, events) in events_by_payload {
-        let packet_arrival = events
-            .iter()
-            .find(|(_, event)| event.kind == EventKind::PacketArrival);
-        if let Some(packet_arrival) = packet_arrival {
-            if let Some(other) = events
-                .iter()
-                .find(|(_, event)| event.kind != EventKind::PacketArrival)
-            {
-                return incompatible_initial_positions(
-                    image,
-                    pfc_ingresses,
-                    credit,
-                    payload,
-                    *packet_arrival,
-                    *other,
-                );
-            }
-        }
-
-        // A QP's pacer and retransmission timeout share a permanent token.
-        // An unissued packet cannot simultaneously travel on a link.
-        if events.len() > 1
-            && events
-                .iter()
-                .any(|(_, event)| event.kind == EventKind::PacingTimer)
-            && events.iter().any(|(_, event)| {
-                !matches!(
-                    event.kind,
-                    EventKind::PacingTimer | EventKind::RetransmissionTimeout
+                image.initial_events[index].target
+            ),
+            PositionRefusal::Incompatible(payload, first, second) => {
+                let describe = |index| {
+                    let event = image.initial_events[index];
+                    describe_initial_position(image, pfc_ingresses, credit, index, event)
+                };
+                format!(
+                    "payload {payload:?} has causally incompatible initial positions: {} and {}",
+                    describe(first),
+                    describe(second)
                 )
-            })
-        {
-            return Err(ValidationError::new(format!(
-                "PacingTimer payload {payload:?} also has a live packet placement"
-            )));
-        }
-
-        let completions = events
-            .iter()
-            .filter(|(_, event)| event.kind == EventKind::TxComplete)
-            .collect::<Vec<_>>();
-        if completions.len() > 1 {
-            return incompatible_initial_positions(
-                image,
-                pfc_ingresses,
-                credit,
-                payload,
-                *completions[0],
-                *completions[1],
-            );
-        }
-
-        let remote_arrivals = events
-            .iter()
-            .filter(|(_, event)| event.kind == EventKind::RemoteArrival)
-            .collect::<Vec<_>>();
-        if remote_arrivals.len() > 1 {
-            return incompatible_initial_positions(
-                image,
-                pfc_ingresses,
-                credit,
-                payload,
-                *remote_arrivals[0],
-                *remote_arrivals[1],
-            );
-        }
-
-        // TCP sends always emit both siblings. Without the arrival there
-        // is no delivery to retire the wire copy (including its CE mark).
-        if !completions.is_empty()
-            && remote_arrivals.is_empty()
-            && packet(image, payload).is_some_and(|p| matches!(p.kind, PacketKind::TcpData(_)))
-        {
-            return Err(ValidationError::new(format!(
-                "payload {payload:?} TCP data completion has no RemoteArrival"
-            )));
-        }
-
-        if let (Some(completion), Some(remote_arrival)) =
-            (completions.first(), remote_arrivals.first())
-        {
-            let completion = **completion;
-            let remote_arrival = **remote_arrival;
-            if !same_transmission_siblings(image, completion.1, remote_arrival.1) {
-                return incompatible_initial_positions(
-                    image,
-                    pfc_ingresses,
-                    credit,
-                    payload,
-                    completion,
-                    remote_arrival,
-                );
             }
-        }
-    }
-    Ok(())
+            PositionRefusal::Pacer(payload) => {
+                format!("PacingTimer payload {payload:?} also has a live packet placement")
+            }
+            PositionRefusal::Segment(payload) => {
+                format!("payload {payload:?} TCP data completion has no RemoteArrival")
+            }
+        })
+    })
 }
 
 fn same_transmission_siblings(
@@ -8400,21 +8185,6 @@ fn same_transmission_siblings(
         && completion.key.time_ns.checked_add(egress.propagation_ns)
             == Some(remote_arrival.key.time_ns)
         && completion.key.origin_seq.checked_add(1) == Some(remote_arrival.key.origin_seq)
-}
-
-fn incompatible_initial_positions(
-    image: &SimulationImage,
-    pfc_ingresses: &PfcIngresses<'_>,
-    credit: &CreditValidation<'_>,
-    payload: PayloadId,
-    first: (usize, crate::Event),
-    second: (usize, crate::Event),
-) -> Result<(), ValidationError> {
-    Err(ValidationError::new(format!(
-        "payload {payload:?} has causally incompatible initial positions: {} and {}",
-        describe_initial_position(image, pfc_ingresses, credit, first.0, first.1),
-        describe_initial_position(image, pfc_ingresses, credit, second.0, second.1)
-    )))
 }
 
 fn describe_initial_position(
@@ -8486,44 +8256,6 @@ fn routed_arrival_link(
                 && route_target(image, route, index, terminal) == Some(event.target))
             .then_some(link_id)
         })
-}
-
-#[derive(Clone, Copy)]
-struct MutableLocation {
-    node: NodeId,
-    queue: Option<usize>,
-    waiting: bool,
-}
-
-impl fmt::Display for MutableLocation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.queue {
-            Some(queue) => write!(f, "switch {:?} queue {queue}", self.node),
-            None => write!(f, "host {:?}", self.node),
-        }
-    }
-}
-
-fn record_mutable_payloads(
-    owners: &mut BTreeMap<PayloadId, MutableLocation>,
-    node: NodeId,
-    queue: Option<usize>,
-    waiting: &VecDeque<PayloadId>,
-    in_service: Option<PayloadId>,
-) -> Result<(), ValidationError> {
-    for payload in waiting.iter().copied().chain(in_service) {
-        let location = MutableLocation {
-            node,
-            queue,
-            waiting: in_service != Some(payload),
-        };
-        if let Some(first) = owners.insert(payload, location) {
-            return Err(ValidationError::new(format!(
-                "payload {payload:?} has duplicate mutable ownership at {first} and {location}"
-            )));
-        }
-    }
-    Ok(())
 }
 
 #[derive(Clone, Default, Eq, PartialEq)]
@@ -9487,6 +9219,18 @@ fn validate_payload_sequences(
                     packet.id, packet.flow, flow.target
                 )),
             })?;
+            // A host allocates IDs in order, so a resident packet has one below its cursor. A
+            // switch's control frames are checked against its origin cursor.
+            let node = &image.nodes[owner as usize];
+            if node.kind == NodeKind::Host {
+                let next = image.host_states[node.state_slot as usize].next_payload_seq;
+                if sequence >= next {
+                    return Err(ValidationError::new(format!(
+                        "packet {:?} has payload sequence {sequence}, but node {:?} has allocated only sequences below {next}",
+                        packet.id, node.id
+                    )));
+                }
+            }
             if let Some(payloads) = payload_sequences_by_owner.get_mut(owner as usize) {
                 payloads.push((sequence, packet.id));
             }
@@ -9680,15 +9424,11 @@ fn validate_payload_sequences(
             )),
             reserve::PayloadError::Reservation =>
                 payload_reservation_error(owner.id, state.next_payload_seq, allocations),
-            reserve::PayloadError::Collision(_, payload) if packet(image, payload).is_none() =>
-                ValidationError::new(format!(
-                    "node {:?} imported timeout overlaps a future payload {payload:?}", owner.id
-                )),
-            reserve::PayloadError::Collision(sequence, payload) =>
-                ValidationError::new(format!(
-                    "node {:?} future payload sequence {sequence} collides with initial packet {:?}",
-                    owner.id, payload
-                )),
+            // Every packet is below the cursor, so only an imported timeout can collide.
+            reserve::PayloadError::Collision(payload) => ValidationError::new(format!(
+                "node {:?} imported timeout overlaps a future payload {payload:?}",
+                owner.id
+            )),
         })?;
     }
     Ok(())

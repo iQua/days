@@ -4372,14 +4372,15 @@ fn build_owned_lps<'image>(
         .enumerate()
         .filter(|(lp_slot, _)| owned(*lp_slot))
         .map(|(lp_slot, node)| {
+            let mut resident = std::mem::take(&mut packets[lp_slot]).into_values();
             Ok(CpuLp {
                 lp_slot,
                 node,
                 transitions: TransitionState::new_local(
                     image,
                     node,
-                    std::mem::take(&mut packets[lp_slot]).into_values(),
-                    std::mem::take(&mut tcp_segment_seeds[lp_slot]),
+                    || resident.next(),
+                    &std::mem::take(&mut tcp_segment_seeds[lp_slot]),
                     observation_mode,
                 )?,
                 futures: std::mem::take(&mut futures[lp_slot]),
