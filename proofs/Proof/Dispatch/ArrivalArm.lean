@@ -234,8 +234,7 @@ end
 
 /-- **The arm of a packet's arrival at its source.** The premises that no other arm
     states are: how a packet arrives (`comes`), that data of one flow start at one
-    LP (`starts`), that the packet store has room for what the source makes
-    (`room`), and that one host has the generators of a flow. -/
+    LP (`starts`), and that one host has the generators of a flow. -/
 theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
     {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop} {brings : Raw → Seen}
     {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
@@ -250,10 +249,6 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
       ∃ blank, blank.val = [] ∧
         scalar.host.TransitionState.host_packet_arrival false x n a blank = ok (.Ok (), y, out))
     (tabled : ∀ {x s}, reached x s → ∃ t, x.hosts = .Table t)
-    (room : ∀ {x s}, reached x s → TcpSend.size x < 2 ^ 30 ∧
-      ∀ {t : scalar.HostTables} {slot : Nat} {h : RustTime.image.HostState} {a : Raw} {e b}, x.hosts = .Table t →
-        t.states.val[slot]? = some h → packets x a.payload.val = some e →
-        Sources (hostOf (fun _ _ _ => false) x slot h) a e.descriptor b → TcpSend.size x + b.fresh.length ≤ 2 ^ 30)
     (lone : ∀ {x s} {i j : Nat} {h k : RustTime.image.HostState} {flow}, reached x s → (states x.hosts)[i]? = some h → (states x.hosts)[j]? = some k →
       TcpTimeout.sends h flow = true → j ≠ i → ∀ g ∈ k.generators.val, g.flow ≠ flow)
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)
@@ -360,10 +355,10 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     · obtain ⟨position, header, found, kind⟩ := tcp
       rw [cast] at hostAt ⊢
       exact first_left real.store real.whole table own (by rw [lengths, ← owner]; exact low) still.ledger hostAt away older
-        came.stored (fun b made => (room there).2 table hostAt came.stored made)
+        came.stored
         (fun found' at' => indexed (by rw [cast]; exact found') at') found kind ran
     · rw [cast] at hostAt ⊢
-      obtain ⟨h0, hN, b, E⟩ := quiet_left real.store (room there).1 real.whole table own (by rw [lengths, ← owner]; exact low)
+      obtain ⟨h0, hN, b, E⟩ := quiet_left real.store real.whole table own (by rw [lengths, ← owner]; exact low)
         (fun h0 at' => by obtain rfl := Option.some.inj (hostAt.symm.trans at'); exact ⟨away, older⟩) came.stored
         (fun position header found kind => tcp ⟨position, header, found, kind⟩) ran
       obtain rfl := Option.some.inj (hostAt.symm.trans E.old)

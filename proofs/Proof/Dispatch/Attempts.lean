@@ -11,7 +11,7 @@ import Proof.Dispatch.AnswerCase
 `prepare_tcp_attempts` lets a sender plan its next segments, and `install_tcp_attempts` puts
 them into the host's queue, arms the timer and wakes an idle transmitter. `attempted` says
 what the two calls do, for every form of the host store. All of it follows from their success:
-an id that is not stored entered the packet store, so the store had room (`Rooms`). -/
+an insertion into the packet store that returned had room. -/
 
 namespace DispatchProof.HostArm
 
@@ -33,7 +33,7 @@ private theorem set_here {l : List image.HostState} {slot : Nat} {h : image.Host
 
 /-- **The segments of a plan leave.** They were not stored and have distinct ids. If no
     waiting packet has one of these ids, they join the queue in the order of `line`. -/
-theorem leaves (rooms : Rooms) {node : image.NodeDescriptor} {now : U64} : ∀ (ps : List image.PacketDescriptor) {x y : Rust}
+theorem leaves {node : image.NodeDescriptor} {now : U64} : ∀ (ps : List image.PacketDescriptor) {x y : Rust}
     {h : image.HostState}, x.local_node = none → (states x.hosts)[node.state_slot.val]? = some h →
     Inv x.packets → Leave node now x ps y →
     ∃ q, Left' x y node.state_slot.val { h with queue := q } ∧ Inv y.packets ∧
@@ -53,12 +53,7 @@ theorem leaves (rooms : Rooms) {node : image.NodeDescriptor} {now : U64} : ∀ (
     intro x y h whole hostAt inv run
     obtain ⟨z, send, rest⟩ := run
     obtain ⟨v, w, enter, wait, kept⟩ := TcpSend.segment send
-    have room : StoreProof.storeView x.packets p.id.val = none → StoreProof.storeRoom x.packets := by
-      have enter := enter
-      unfold scalar.TransitionState.insert_packet at enter
-      obtain ⟨_, step, _⟩ := bound enter
-      exact rooms.packets inv step
-    obtain ⟨absent, ⟨table, rfl⟩, inv', after⟩ := SourceTick.entered inv room enter
+    obtain ⟨absent, ⟨table, rfl⟩, inv', after⟩ := SourceTick.entered inv enter
     have after : StoreProof.specOf StoreProof.storeView table =
         (packets x).put p.id.val ⟨p, some now.val, ⟨0, false⟩⟩ := after
     unfold scalar.host.TransitionState.enqueue_source_packet at wait
@@ -156,7 +151,7 @@ structure Attempted (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (flow :
       (row.event.kind = .TxReady ∨ row.event.kind = .RetransmissionTimeout)
 
 /-- **`prepare_tcp_attempts` and `install_tcp_attempts` on the shipped code.** -/
-theorem attempted (rooms : Rooms) {x v y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}
+theorem attempted {x v y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}
     {request : scalar.tcp.Request} {plan : scalar.TcpSendPlan} {blank out : Children} {h : image.HostState}
     (whole : x.local_node = none) (hostAt : (states x.hosts)[node.state_slot.val]? = some h) (inv : Inv x.packets)
     (owner : node.id = a.target)
@@ -193,7 +188,7 @@ theorem attempted (rooms : Rooms) {x v y : Rust} {node : image.NodeDescriptor} {
     rw [state, List.getElem?_set_self there]; rfl
   obtain ⟨w, leave, last⟩ := TcpSend.installed install
   obtain ⟨q, ⟨packets', hs', ⟨summary, observed, departures, mechanism, rfl⟩, state', slots'⟩, inv', distinct, absent,
-    enters, joined⟩ := leaves rooms _ (x := z) whole stateZ inv leave
+    enters, joined⟩ := leaves _ (x := z) whole stateZ inv leave
   unfold scalar.host.TransitionState.issue_tcp at last
   obtain ⟨⟨r3, back'⟩, port, last⟩ := bound last
   dsimp only at last

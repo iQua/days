@@ -98,6 +98,17 @@ theorem Heeded.timer (H : Heeded node key flow h stage g g' note s t a n) :
       | duplicate => exact detail.1
       | expiry => exact detail.elim
 
+/-- An acknowledgment keeps the kind of the controller. -/
+theorem mode_kept {s t : Sender} {now : ℕ} {i : Option TcpHost.Input}
+    (ctrl : TcpProof.controlOf t.control = (TcpProof.Host.update s now i).1) :
+    TcpProof.mode t.control = TcpProof.mode s.control := by
+  unfold TcpProof.Host.update at ctrl
+  generalize t.control = c' at *
+  generalize s.control = c at *
+  cases i with
+  | none => cases c <;> cases c' <;> first | rfl | cases ctrl
+  | some i => cases i <;> cases c <;> cases c' <;> first | rfl | cases ctrl
+
 /-- **An acknowledgment keeps the counters.** -/
 theorem Heeded.counted {sel : Option roce_selective.HostSelectiveRoceState} (H : Heeded node key flow h stage g g' note s t a n)
     (counted : Counted sel g) : Counted sel g' ∧ fixedOf g' = fixedOf g := by
@@ -118,7 +129,7 @@ theorem Heeded.counted {sel : Option roce_selective.HostSelectiveRoceState} (H :
       | duplicate => rw [detail.2.2.2]; exact T.rto
       | expiry => exact detail.elim
   rw [H.after]
-  refine ⟨(counted_tcp (t := t) rfl).mpr ⟨⟨valid.sent, ?_, ?_, rto, fun timer at' => ?_⟩, fun idle => ?_⟩, ?_⟩
+  refine ⟨(counted_tcp (t := t) rfl).mpr ⟨⟨valid.sent, ?_, ?_, rto, fun timer at' => ?_, valid⟩, fun idle => ?_⟩, ?_⟩
   · change g.bytes_emitted = _
     rw [frame.next]; exact T.sent
   · have := valid.flight; have := valid.ack; omega
@@ -128,7 +139,7 @@ theorem Heeded.counted {sel : Option roce_selective.HostSelectiveRoceState} (H :
   · rw [frame.total]; exact Nat.le_trans (done idle) H.grows
   · unfold fixedOf
     rw [H.kind]
-    simp only [TcpProof.Host.stored, arrived, frame.total, frame.mss]
+    simp only [TcpProof.Host.stored, arrived, frame.total, frame.mss, mode_kept H.step.ctrl]
 
 /-- **A sender that is done takes no acknowledgment**: it stays done and sends nothing. -/
 theorem Heeded.idle {sel : Option roce_selective.HostSelectiveRoceState} (H : Heeded node key flow h stage g g' note s t a n)

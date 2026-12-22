@@ -5,8 +5,8 @@ import Proof.Dispatch.Facts
 
 `tcp::initial` and `tcp::prepare` keep what the run says of a TCP sender
 (`HostArm.Counted`): it never sends beyond its bytes, what is neither acknowledged
-nor in flight was not sent, and an armed timer has data in flight. Everything
-follows from the success of the call. -/
+nor in flight was not sent, an armed timer has data in flight, and the congestion
+controller is valid. Everything follows from the success of the call. -/
 
 namespace DispatchProof.TcpCounts
 
@@ -19,17 +19,20 @@ structure Tallies (t : image.TcpGenerator) (bytes : U64) : Prop where
   flight : t.highest_ack.val + t.bytes_in_flight.val = t.next_sequence.val
   rto : 0 < t.rto_ns.val
   timer : ∀ timer, t.active_timer = some timer → t.highest_ack.val < t.next_sequence.val ∧ 0 < timer.rto_ns.val
+  valid : TcpProof.Host.Valid t
 
 /-- What sending keeps of a sender. -/
 structure Sends (t t' : image.TcpGenerator) : Prop where
   mss : t'.mss_bytes = t.mss_bytes
   total : t'.total_bytes = t.total_bytes
   acked : t'.highest_ack = t.highest_ack
+  control : t'.control = t.control
 
-theorem Sends.refl (t : image.TcpGenerator) : Sends t t := ⟨rfl, rfl, rfl⟩
+theorem Sends.refl (t : image.TcpGenerator) : Sends t t := ⟨rfl, rfl, rfl, rfl⟩
 
 theorem Sends.trans {a b c : image.TcpGenerator} (one : Sends a b) (two : Sends b c) : Sends a c :=
-  ⟨two.mss.trans one.mss, two.total.trans one.total, two.acked.trans one.acked⟩
+  ⟨two.mss.trans one.mss, two.total.trans one.total, two.acked.trans one.acked,
+    two.control.trans one.control⟩
 
 /-- The counters of a sender are its tallies, and a sender that is done has all acknowledged. -/
 theorem counted_tcp {sel : Option roce_selective.HostSelectiveRoceState} {g : image.FlowGeneratorState}
@@ -38,8 +41,8 @@ theorem counted_tcp {sel : Option roce_selective.HostSelectiveRoceState} {g : im
   unfold Counted
   rw [kind]
   constructor
-  · rintro ⟨⟨a, b⟩, c, d, e, f⟩; exact ⟨⟨a, c, d, e, f⟩, b⟩
-  · rintro ⟨⟨a, c, d, e, f⟩, b⟩; exact ⟨⟨a, b⟩, c, d, e, f⟩
+  · rintro ⟨⟨a, b⟩, c, d, e, f, v⟩; exact ⟨⟨a, c, d, e, f, v⟩, b⟩
+  · rintro ⟨⟨a, c, d, e, f, v⟩, b⟩; exact ⟨⟨a, b⟩, c, d, e, f, v⟩
 
 attribute [local irreducible] U64.checked_add in
 /-- A checked sum. -/
@@ -77,6 +80,8 @@ theorem Tallies.more {t : image.TcpGenerator} {bytes size next flight bytes' : U
   flight := by have := was.flight; simp only; omega
   rto := was.rto
   timer timer at' := by have := was.timer timer at'; simp only; omega
+  valid := ⟨by have := was.valid.ack; simp only; omega, by simp only; omega,
+    by have := was.flight; simp only; omega, was.valid.mss, TcpProof.Control.valid_mono was.valid.control (by simp only; omega)⟩
 
 attribute [local irreducible] scalar.tcp.add core.result.Result.Insts.CoreOpsTry.branch
 
@@ -99,10 +104,10 @@ theorem filled (x : scalar.tcp.Source) : ∀ sender cursor count bytes packets, 
          have c := added ‹scalar.tcp.add _ bytes _ = _› ‹_›
          have room := allowed was.within ‹scalar.tcp.allowance sender = ok _›
          first
-           | exact fun _ => ⟨was.more room a b c, ⟨rfl, rfl, rfl⟩⟩
+           | exact fun _ => ⟨was.more room a b c, ⟨rfl, rfl, rfl, rfl⟩⟩
            | (intro res run eq
               obtain ⟨good, keep⟩ := ih _ _ _ _ _ (was.more room a b c) res run eq
-              exact ⟨good, ⟨keep.mss, keep.total, keep.acked⟩⟩))
+              exact ⟨good, ⟨keep.mss, keep.total, keep.acked, keep.control⟩⟩))
 
 /-- A timer is armed for data in flight only. -/
 theorem armed {x : scalar.tcp.Source} {t : image.TcpGenerator} {bytes : U64} {reserved : Bool} (was : Tallies t bytes) :
@@ -115,7 +120,8 @@ theorem armed {x : scalar.tcp.Source} {t : image.TcpGenerator} {bytes : U64} {re
     | (simp at eq; done)
     | exact ⟨was, .refl _⟩
     | (have some' : ¬t.bytes_in_flight = 0#u64 := ‹_›
-       refine ⟨⟨was.within, was.sent, was.flight, was.rto, ?_⟩, ⟨rfl, rfl, rfl⟩⟩
+       refine ⟨⟨was.within, was.sent, was.flight, was.rto, ?_,
+         ⟨was.valid.ack, was.valid.sent, was.valid.flight, was.valid.mss, was.valid.control⟩⟩, ⟨rfl, rfl, rfl, rfl⟩⟩
        intro timer at'
        obtain rfl := Option.some.inj at'
        refine ⟨?_, was.rto⟩
@@ -188,7 +194,7 @@ private theorem finish {sel : Option roce_selective.HostSelectiveRoceState} {g g
     · rw [keep.total, keep.acked]; exact done idle
     · exact all
   · unfold fixedOf
-    simp only [kind, flow, keep.mss, keep.total]
+    simp only [kind, flow, keep.mss, keep.total, keep.control]
 
 /-- **`tcp::prepare` keeps the counters**, with a retry or without, and with or without
     filling the window. -/
@@ -211,14 +217,17 @@ theorem prepared {sel : Option roce_selective.HostSelectiveRoceState} {x : scala
          first
            | (obtain ⟨b, t, done⟩ := closed ‹_›
               have made := fun was => filled x _ _ _ _ _ was _ ‹scalar.tcp.fill_loop _ _ _ _ _ _ = _› (went ‹_›)
-              obtain ⟨now, keep⟩ := made ⟨start.1, start.2, start.3, start.4, start.5⟩
+              obtain ⟨now, keep⟩ := made ⟨start.1, start.2, start.3, start.4, start.5,
+                ⟨start.6.ack, start.6.sent, start.6.flight, start.6.mss, start.6.control⟩⟩
               obtain ⟨now', keep'⟩ := armed now _ ‹scalar.tcp.arm _ _ _ = _› _ (went ‹_›)
               exact finish counted kind stored rfl t b now'
-                ⟨keep'.mss.trans keep.mss, keep'.total.trans keep.total, keep'.acked.trans keep.acked⟩ done)
+                ⟨keep'.mss.trans keep.mss, keep'.total.trans keep.total, keep'.acked.trans keep.acked,
+                  keep'.control.trans keep.control⟩ done)
            | (obtain ⟨t, done⟩ := closed' ‹_›
               have made := fun was => armed (bytes := g.bytes_emitted) was _ ‹scalar.tcp.arm _ _ _ = _› _ (went ‹_›)
-              obtain ⟨now', keep'⟩ := made ⟨start.1, start.2, start.3, start.4, start.5⟩
-              exact finish counted kind stored rfl t rfl now' ⟨keep'.mss, keep'.total, keep'.acked⟩ done)
+              obtain ⟨now', keep'⟩ := made ⟨start.1, start.2, start.3, start.4, start.5,
+                ⟨start.6.ack, start.6.sent, start.6.flight, start.6.mss, start.6.control⟩⟩
+              exact finish counted kind stored rfl t rfl now' ⟨keep'.mss, keep'.total, keep'.acked, keep'.control⟩ done)
            | (obtain ⟨t, done⟩ := closed2 ‹_›
               obtain ⟨now', keep'⟩ := armed start _ ‹scalar.tcp.arm _ _ _ = _› _ (went ‹_›)
               exact finish counted kind stored rfl t rfl now' keep' done))
@@ -246,7 +255,7 @@ theorem initial {sel : Option roce_selective.HostSelectiveRoceState} {node : eve
            (added ‹scalar.tcp.add _ (image.TcpGenerator.bytes_in_flight _) _ = _› ‹_›) (added ‹scalar.tcp.add _ g.bytes_emitted _ = _› ‹_›)
            (id := packet.id)
          have stored := ‹scalar.tcp.store _ _ = _›
-         exact finish counted kind stored rfl rfl rfl now ⟨rfl, rfl, rfl⟩ fun eq => nomatch eq)
+         exact finish counted kind stored rfl rfl rfl now ⟨rfl, rfl, rfl, rfl⟩ fun eq => nomatch eq)
   exact all _ run rfl
 
 end DispatchProof.TcpCounts

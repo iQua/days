@@ -173,7 +173,7 @@ theorem Cleared.kept {l l' : TcpLedger.Table} {flow : event.FlowId} {k : Option 
 /-- **The shipped handler takes the step `Credits`.** Three premises hold in a run: a new id is
     not the one of the arriving packet (`differs`), the end of that packet changes no waiting packet
     (`stays`), and the waiting packets are older than the host's counter (`older`). -/
-theorem advanced (rooms : Rooms) {brings : Raw → image.PacketDescriptor → Prop} {x w z y : Rust}
+theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : Rust}
     {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor} {header : image.TcpAckHeader}
     {flow : image.FlowDescriptor} {s : image.HostState} {i : stage_index.HostStageSlot} {position : Usize}
     {g g' : image.FlowGeneratorState} {note : scalar.tcp.Feedback} {blank out : Children}
@@ -224,7 +224,7 @@ theorem advanced (rooms : Rooms) {brings : Raw → image.PacketDescriptor → Pr
     let h : image.HostState := { s with generators := s.generators.set position g' }
     have hostZ : (states hs)[node.state_slot.val]? = some h := by rw [state, List.getElem?_set_self there]
     obtain ⟨h', i', position', g1, g2, choice, nodes, cursor, sourced, sent, ready, A⟩ :=
-      attempted rooms (by exact T.whole.trans whole) (by exact hostZ) (by exact T.store) own prepare install
+      attempted (by exact T.whole.trans whole) (by exact hostZ) (by exact T.store) own prepare install
     obtain ⟨q, pending, seq, rfl⟩ := A.row
     have index' := A.index
     obtain rfl : i' = i := Option.some.inj ((index'.symm.trans (congrArg (·[node.state_slot.val]?) slots)).trans index)

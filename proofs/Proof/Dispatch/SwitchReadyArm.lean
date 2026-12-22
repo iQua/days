@@ -11,7 +11,7 @@ namespace DispatchProof.SwitchReady
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm ServiceProof
-open HostArm (linkOf pathVia via_link decodes Paths Wired Listed pathsOf table_kept service_sent remarked)
+open HostArm (linkOf pathVia via_link decodes Paths Known Wired Listed pathsOf table_kept service_sent remarked)
 
 /-- The host rows of the arms: `HostArm.lean`'s. -/
 abbrev H := HostArm.Kept
@@ -207,7 +207,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       call' x node parent before = ok (.Ok (), y, out) →
       ∃ R N, Took fix.sent SPRAY hosts policy x y node parent before out node.state_slot.val R N)
     (starts : Starts policy good)
-    (wired : Wired image net (pathsOf fix.chosen) course)
+    (wired : Wired image net (pathsOf fix.chosen) course (Known fix.identity))
     (listed : Listed image fix.identity)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxReady
       (Serves image (switchPort (pathsOf fix.chosen) policy other)) reached)
@@ -414,7 +414,11 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     obtain rfl := chose choice
     obtain ⟨egress, linked, onward⟩ := way_link path
     rw [onNet] at linked onward
-    obtain ⟨peer, forwards, channel⟩ := wired.onward agrees onward (by rw [here]; exact lane)
+    obtain ⟨peer, forwards, channel⟩ := wired.onward agrees onward (by
+      rw [here]
+      exact ⟨_, run.known trace _ _ (by
+        change (packets x payload.val).map _ = _
+        rw [stored]; rfl)⟩) (by rw [here]; exact lane)
     have ours : link.source = a.target := by rw [source]; exact UScalar.eq_of_val_eq owner'
     have routed : Routed image v :=
       { source := ours, declared := wired.link _ _ linked, peer := peer

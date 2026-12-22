@@ -19,17 +19,6 @@ open Model Completion SwitchArm
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
 
-/-- **An insertion that returned had room**, for the packets and for the sprayer's choices.
-    The packet store proves both once its limit of packets is merged (`shipped_enter_room`,
-    `store_insert_room`). Until then the cases that answer a packet take it as a premise. -/
-structure Rooms : Prop where
-  packets : ∀ {t : packet_store.PacketStore scalar.ResidentPacket} {packet : image.PacketDescriptor} {time : Option U64} {out},
-    StoreProof.StoreInv StoreProof.payloadOf t → scalar.residency.enter shippedStore t packet time = ok out →
-      StoreProof.storeView t packet.id.val = none → StoreProof.storeRoom t
-  choices : ∀ {t : packet_store.PacketStore scalar.SprayPacketEntry} {choice : scalar.SprayPacketEntry} {out},
-    StoreProof.StoreInv choiceOf t → packet_store.PacketStore.insert choiceInst choiceCopy t choice = ok out →
-      StoreProof.storeMap choiceOf t (choiceOf choice).val = none → StoreProof.Room t
-
 /-- The parts of the state that an arriving packet and its answer leave alone. -/
 def Aside (x y : Rust) : Prop :=
   y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
@@ -38,7 +27,7 @@ def Aside (x y : Rust) : Prop :=
     y.has_selective_roce = x.has_selective_roce
 
 /-- **A choice for a packet that is not stored** changes no path of a stored packet. -/
-theorem install_apart {x y : Rust} {payload : event.PayloadId} {choice : U32} (rooms : Rooms)
+theorem install_apart {x y : Rust} {payload : event.PayloadId} {choice : U32}
     (absent : StoreProof.storeMap StoreProof.payloadOf x.packets payload.val = none)
     (run : scalar.TransitionState.install_spray_choice x payload choice = ok y) :
     KeepsPaths x y ∧ ∃ choices, y = { x with spray := choices } := by
@@ -55,7 +44,8 @@ theorem install_apart {x y : Rust} {payload : event.PayloadId} {choice : U32} (r
   · exact ⟨fun b => absurd b before, fun b => absurd b before⟩
   obtain ⟨t, step, inv, view, _⟩ := StoreProof.store_insert choiceInst choiceCopy choiceOf choice_reads rt.packets
     (before rt has) ⟨payload, choice⟩
-    (rooms.choices (before rt has) insert)
+    (StoreProof.store_insert_room choiceInst choiceCopy choiceOf choice_reads rt.packets (before rt has)
+      ⟨payload, choice⟩ insert)
   obtain ⟨-, rfl⟩ := Prod.mk.inj (same (insert.symm.trans step))
   have after : Choosing { x with spray := some { rt with packets := ps } } := fun _ eq => by cases eq; exact inv
   refine ⟨fun _ => after, fun _ d _ was => path_congr (x := x)
@@ -83,7 +73,7 @@ structure Replied (x y : Rust) (slot : Nat) (parent : event.Event) (reply : imag
 
 theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {reply : image.PacketDescriptor} {echoed : Option U32} {ready : Bool} {before out : Children}
-    (rooms : Rooms) (whole : x.local_node = none) (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (whole : x.local_node = none) (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (run : scalar.host.TransitionState.send_reply SPRAY x node parent reply echoed ready before = ok (.Ok (), y, out)) :
     ∃ s s', Replied x y node.state_slot.val parent reply s s' ∧
       (if ready then scalar.switch.ChildEmission.emit ⟨node.id, .TxReady, reply.id, parent.key.time_ns⟩ node.id
@@ -95,12 +85,7 @@ theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
   | Err e => simp at run
   | Ok _ =>
   simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  have room : StoreProof.storeView x.packets reply.id.val = none → StoreProof.storeRoom x.packets := by
-    have enter := enter
-    unfold scalar.TransitionState.insert_packet at enter
-    obtain ⟨_, step, _⟩ := bound enter
-    exact rooms.packets inv step
-  obtain ⟨absent, ⟨ps, rfl⟩, inv', stock⟩ := SourceTick.entered inv room enter
+  obtain ⟨absent, ⟨ps, rfl⟩, inv', stock⟩ := SourceTick.entered inv enter
   have none' : StoreProof.storeMap StoreProof.payloadOf x.packets reply.id.val = none := by
     rw [← StoreProof.storeView_eq]; exact Option.map_eq_none_iff.mp absent
   obtain ⟨⟨w, reply'⟩, choose, run⟩ := bound run
@@ -123,7 +108,7 @@ theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
             simp only [has] at install ⊢
             obtain ⟨⟨o, t⟩, insert, install⟩ := bound install
             rw [insert, bind_ok]; cases same install; rfl
-        obtain ⟨keeps, sp, eq⟩ := install_apart rooms none' apart
+        obtain ⟨keeps, sp, eq⟩ := install_apart none' apart
         have shape : w = { x with packets := w.packets, spray := sp } := by
           have := congrArg (fun z : Rust => { z with packets := w.packets }) eq
           exact this
@@ -612,7 +597,7 @@ theorem replying
     exact Eq.mpr (congrArg (fun plan => replies .host _ a plan none) eq) does
 
 /-- **A receiver that answers**: the packet ended in `w`, and `send_reply` queued the answer. -/
-theorem answered {S : Bool} (rooms : Rooms)
+theorem answered {S : Bool}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
     (sized : ∀ {x y s n a old out}, reached x s →
@@ -652,7 +637,7 @@ theorem answered {S : Bool} (rooms : Rooms)
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   have there := sync.valid.2.2.2.2.2.2.2.2.2
-  obtain ⟨s2, s', R, sends⟩ := replied rooms (T.whole.trans whole) T.store sent
+  obtain ⟨s2, s', R, sends⟩ := replied (T.whole.trans whole) T.store sent
   have start : s2.next_origin_seq = s.next_origin_seq := by
     have at' : (states w.hosts)[n.state_slot.val]? = some s₁ := by
       rw [T.hosts, List.getElem?_set_self (List.getElem?_eq_some_iff.mp T.host).1]

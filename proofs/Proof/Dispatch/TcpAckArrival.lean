@@ -205,18 +205,47 @@ theorem held_queue {image : SimulationImage (family (Role Kept))} {good : Switch
   rw [← Option.some.inj arena]
   exact List.mem_append_left _ (List.mem_map_of_mem waits)
 
-/-- **The arm for a TCP acknowledgment.** `able` is what the validator says of a TCP sender:
-    its counters fit the specification, and its congestion control is the one of its flow. -/
+/-- **The congestion control of each TCP sender is the one of its flow.** The validator checks
+    it (`validate.tcp.dctcp`). -/
+def Controlled (net : RustTime.image.SimulationImage) : Prop :=
+  ∀ h ∈ net.host_states.val, ∀ g ∈ h.generators.val, ∀ t f, g.kind = .Tcp t →
+    scalar.image_flow net g.flow = ok (.Ok f) → TcpProof.mode t.control = f.dctcp
+
+/-- No call changes the kind of a controller. -/
+theorem Controlled.still {net : RustTime.image.SimulationImage} {x : Rust} (all : Controlled net) (still : Still net x)
+    {h : RustTime.image.HostState} (host : h ∈ states x.hosts) {g : RustTime.image.FlowGeneratorState}
+    (sender : g ∈ h.generators.val) {t : RustTime.image.TcpGenerator} (kind : g.kind = .Tcp t)
+    {f : RustTime.image.FlowDescriptor} (route : scalar.image_flow net g.flow = ok (.Ok f)) :
+    TcpProof.mode t.control = f.dctcp := by
+  have one : h.generators.val.map fixedOf ∈ (senders x).map (·.map fixedOf) :=
+    List.mem_map_of_mem (List.mem_map_of_mem host)
+  rw [still.fixed] at one
+  obtain ⟨h0, host0, eq⟩ := List.mem_map.mp one
+  have two : fixedOf g ∈ h.generators.val.map fixedOf := List.mem_map_of_mem sender
+  rw [← eq] at two
+  obtain ⟨g0, sender0, eq⟩ := List.mem_map.mp two
+  have flow : g0.flow = g.flow := congrArg Prod.fst eq
+  have kinds := congrArg Prod.snd eq
+  unfold fixedOf at kinds
+  rw [kind] at kinds
+  cases kind0 : g0.kind with
+  | Tcp t0 =>
+    rw [kind0] at kinds
+    simp only [Transport.tcp.injEq] at kinds
+    rw [← kinds.1]
+    exact all h0 host0 g0 sender0 t0 f kind0 (flow ▸ route)
+  | _ => rw [kind0] at kinds; cases kinds
+
+/-- **The arm for a TCP acknowledgment.** -/
 theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
     {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
-    (rooms : Rooms) (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
+    (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC false))
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
     (armed : image.armedTimers = armedTimers) (one : OneSender net)
-    (able : ∀ {x s}, reached x s → ∀ h ∈ states x.hosts, ∀ g ∈ h.generators.val, ∀ t, g.kind = .Tcp t →
-      TcpProof.Host.Valid t ∧ ∀ f, scalar.image_flow net g.flow = ok (.Ok f) → TcpProof.mode t.control = f.dctcp)
+    (controlled : Controlled net)
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
       (states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → f.kind = .data →
       sends h f.flow = true → m.id ∈ course p)
@@ -258,8 +287,8 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
   have sender := List.mem_of_getElem? C.generator
   have mine : g.flow = e.descriptor.flow := found_flow still hostX C.index C.first C.generator
   obtain ⟨t0, kind0⟩ := tcp_sender C.step
-  obtain ⟨valid, mode⟩ := able there s inside g sender t0 kind0
-  have mode := mode flow (by rw [mine, ← still.image]; exact route)
+  have valid : TcpProof.Host.Valid t0 := ((TcpCounts.counted_tcp kind0).mp (at_host still.counted hostX g sender)).1.valid
+  have mode := controlled.still still inside sender kind0 (by rw [mine, ← still.image]; exact route)
   obtain ⟨action, t1, count, H⟩ := TcpCounts.heeded kind0 valid mode C.step
   obtain ⟨kind1, kept⟩ := H.sender
   have counts := at_host still.counted hostX g sender
@@ -300,7 +329,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
     rw [nodes] at home ⊢
     by_contra not
     exact new_id mem hostKind sync hostX (home.trans owner.symm) (Nat.not_lt.mp not) (issued.held m mem _ (waiting o waits))
-  obtain ⟨s', g2, ps, tm, ready, O⟩ := advanced (sentBits := sentBits) rooms C after real.whole own named still.ledger
+  obtain ⟨s', g2, ps, tm, ready, O⟩ := advanced (sentBits := sentBits) C after real.whole own named still.ledger
     mine kept low differs stays older brought' kind' route
   have flow2 : g2.flow = g'.flow ∧ (Idle g' → note.request = none → Idle g2) ∧
       Counted s.roce_selective g2 ∧ fixedOf g2 = fixedOf g' ∧

@@ -77,7 +77,7 @@ imports = [
   "Proof.Dispatch.TcpPrepared",
   "Proof.Dispatch.TcpAckSpec",
   "Proof.Dispatch.TcpAckArrival",
-  "Proof.Dispatch.Assembly",
+  "Proof.Dispatch.Open",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
