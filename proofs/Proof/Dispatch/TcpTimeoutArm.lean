@@ -168,7 +168,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
       (row sentBits t.indices.val shown.tcp_sent_segments shown.image n.state_slot.val h2).rest.payloads := M.grows
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner (by rw [shape, kindA]; rfl) ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) ?stays ?arrives ?order
-    grows (by rw [news]; exact M.distinct) ?counted (by rw [M.join]) ?brought ?own ?again ?starts ?home (run.booked there)
+    grows (by rw [news]; exact M.distinct) ?counted (by rw [M.join]) ?brought ?own ?again ?starts ?heads ?home (run.booked there) (run.carried there)
     empty batch wires (by rw [here]; exact M.does) M.wake M.rest M.waiting timers still (KeepsPaths.of netY sprayY) M.renewed M.flag M.sorted ?shows ?fit
     ?queued ?records stays
   case apart =>
@@ -211,6 +211,9 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
     obtain ⟨q, drawn, rfl⟩ := List.mem_map.mp inside
     obtain ⟨_, data, sender⟩ := M.data q drawn
     exact starts there mem rfl stateAt (run.made there called _ _ (stored q drawn) (unissued q drawn)) data sender
+  case heads =>
+    intro r inside is
+    obtain ⟨_, _, k | k⟩ := sent r inside <;> rw [is] at k <;> cases k
   case home => rw [M.join]; simp
   case shows =>
     intro p old
@@ -350,7 +353,7 @@ theorem host_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type
     obtain ⟨blank, empty, ran⟩ := routes ran
     obtain ⟨e, stored, kind⟩ := tokens there live.1 due on
     obtain ⟨z, same, ran⟩ := dispatched real stored (.inl kind) (flagged there) (by simp) ran
-    exact ⟨blank, z, empty, ⟨e, stored, by simp [kind, kindOf]⟩, same, ran⟩
+    exact ⟨blank, z, empty, ⟨e, stored, by simp [kind, kindOf, Deferred]⟩, same, ran⟩
   · refine tcp_timeouts owned ids oracle distinct nodes (fun {x _ _ _ a _ _} there _ _ real ran => ?_) tabled ready filled
       starts (fun there call => sized there call.whole.2) (run.only fun off call => .inr ⟨off, call⟩) (buf.only _) held rest'
     obtain ⟨off, ran⟩ := Driver.only_ran ran

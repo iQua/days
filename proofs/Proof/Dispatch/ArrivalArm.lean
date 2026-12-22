@@ -425,7 +425,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
       rw [selective]; exact counted g inside
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner role ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) (fun _ => .inl kindA) ?arrives ?order ?grows E.distinct
-    ?counted rfl (brought _ rfl) ?own ?again ?starts ?home (run.booked there) empty batch wires ?does ?wake rest ?waiting
+    ?counted rfl (brought _ rfl) ?own ?again ?starts ?heads ?home (run.booked there) (run.carried there) empty batch wires ?does ?wake rest ?waiting
     timers still (KeepsPaths.of netY sprayY) renewed E.flag (E.sorted still.ledger) ?shows ?fit ?queued ?records stays
   case apart =>
     refine ⟨fun p old => ?_, fun p f old at' gone => ?_⟩
@@ -478,6 +478,15 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     rw [came.first] at first
     rw [owner]
     exact List.mem_of_mem_head? first
+  case heads =>
+    intro r inside is
+    obtain ⟨_, _, k | k | ⟨_, later⟩⟩ := sent r inside
+    · rw [is] at k; cases k
+    · rw [is] at k; cases k
+    · obtain ⟨d, time, at', flow, kind, _⟩ := E.enters _ (List.mem_append_right _ later)
+      have known := fixed _ (List.mem_append_right _ later) _ at'
+      refine ⟨by rw [listed.packet known]; exact kind, ?_⟩
+      rw [starts (identity _ e came.stored) known flow.symm came.data kind, came.first, owner]
   case home =>
     intro _ books
     have := books.1

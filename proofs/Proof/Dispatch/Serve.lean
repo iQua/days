@@ -477,6 +477,21 @@ theorem Serves.untimed (call : Serves image port h n a mark (s.localState n) seq
       · obtain rfl := List.mem_singleton.mp mem
         simp [Service.arrival, Recorded.wire, wire, kind]
 
+/-- A service brings no packet to its source. -/
+theorem Serves.sourceless (call : Serves image port h n a mark (s.localState n) seq rows req r) :
+    ∀ c ∈ r.children, c.kind ≠ .packetArrival := by
+  obtain ⟨_, _, _, ⟨none, _⟩ | ⟨i, v, d, arr, next, f, rfl, _, _, _, children, _, control, _⟩⟩ := call.shape
+  · intro c mem; rw [none] at mem; cases mem
+  · intro c mem
+    rw [children] at mem
+    rcases List.mem_append.mp mem with mem | mem
+    · obtain ⟨x, here, rfl⟩ := List.mem_map.mp mem
+      rw [(control x (Option.mem_toList.mp here)).kind]; simp
+    · rcases List.mem_cons.mp mem with rfl | mem
+      · simp [Service.done, Recorded.wire, wire, kind]
+      · obtain rfl := List.mem_singleton.mp mem
+        simp [Service.arrival, Recorded.wire, wire, kind]
+
 /-- **Where the packets go.** `course` lists the LPs of each packet's route. The
     control frame is a new packet, and its target is on its course. -/
 theorem Serves.travels (course : Course)

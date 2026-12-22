@@ -745,6 +745,61 @@ handler bodies remains open.
      and a feedback packet starts at the declared target of its flow.
    - `sized`, for the same two: a packet with a new id `fits`.
 
+   **The arm `host_packet_arrival`, in runs without spraying and without
+   Swift senders.** [ArrivalArm.lean](ArrivalArm.lean) proves `Arm`
+   (`arrival_arm`) for a packet that arrives at its own source.
+   The packet joins the queue of its host, the source makes its next
+   packets, and an idle transmitter wakes up. `Sources`
+   ([HostSource.lean](HostSource.lean)) states what the source does, in terms of the shipped
+   functions, for three kinds of packet:
+
+   - *A preloaded packet* (`preloaded`): the host has no generator for its
+     flow. The host only counts the packet.
+   - *A packet of a constant-rate source* (`constant`): the shipped
+     `source::constant` makes the next packet, if there is one, and its
+     later arrival.
+   - *The first segment of a TCP flow* (`tcp`): the shipped `tcp::initial`
+     charges the segment, `tcp::prepare` makes the other packets of the
+     window, and the sender's timer is armed if there is one.
+     [TcpCounts.lean](TcpCounts.lean) proves what this does to the
+     sender's counters.
+
+   Two kinds of run are **not covered**. With per-packet spraying the
+   handler also chooses a path for each new packet; the statement is
+   about the handler with `SPRAY = false`. A run with a Swift sender keeps its
+   hosts in another store, which `tabled` excludes. The premises that all arms
+   take are `Routes`, `InRun` and `Listed`. The others are:
+
+   - `tabled`: the hosts are in the table store. A new version of the arm
+     will use `attempted`, which holds for every form of the host store.
+   - `room`: an insertion into the packet store that returned had room.
+     `shipped_insert_returned` ([Shipped2.lean](../PacketStore/Shipped2.lean))
+     proves this from the return, so the premise goes away.
+   - `lone`: one host has the generators of a flow. The validator checks that
+     each sender is on the host that is the source of its flow. The
+     final theorem takes it from the accepted image.
+   - `filled`: the host and switch tables have the lengths of the model image's
+     tables. The final theorem takes it from the image and from `Still`, because no
+     call changes these lengths.
+   - `comes`: what an arriving packet is (`Comes`): it is stored, it has not
+     ended, it is data, its descriptor and CE bit are those that the run fixed,
+     and its course starts at this host. The final theorem takes most of it
+     from `InRun`.
+   - `Comes.within`, a part of `comes`: a first TCP segment ends within the
+     bytes of its flow. It becomes a part of `Given`, which the validator's
+     check of the image proves.
+   - `made`: a packet with a new id has the identity that the run fixed for
+     that id. It is `InRun.made`; the final theorem passes it on.
+   - `starts`: the courses of two data packets of one flow start at the same
+     LP. The static rule for courses in [Wired.lean](Wired.lean) will prove it: a course of data
+     starts at the source of its flow.
+   - `sized`: a packet with a new id `fits`. It follows from the proved
+     sizes of what each source makes, once the packet boundaries are
+     proved for the shipped functions.
+   - `nodes` and `small`: the two node tables have the same length, and each
+     node id is a position in the table. Both are facts about the accepted
+     image.
+
    **The arm `switch_tx_ready`.** [SwitchPauseRound.lean](SwitchPauseRound.lean)
    proves `Arm` at every port without credits, with and without PFC, in runs
    without HPCC (`paused_arm`), for all five disciplines. Per-packet spraying

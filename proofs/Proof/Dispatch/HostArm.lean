@@ -440,7 +440,8 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
           unused.1 mid mem (List.mem_append_left _ (body.old p (used.imp (List.mem_append_left _) fun sent => sent)))
         exact ⟨travels, fun p waits unused => absurd unused (old p (.inl waits)),
           fun c inside came unused => absurd unused (old _ (.inr ⟨c, inside, came, rfl⟩)),
-          fun c inside timer => absurd timer.1 (body.untimed c inside), keeps.starts, grows, keeps.copies, on, issued,
+          fun c inside timer => absurd timer.1 (body.untimed c inside), keeps.starts,
+          fun c inside came => absurd came (body.sourceless c inside), grows, keeps.copies, on, issued,
           on', issued'⟩
       rw [rest']
       refine ⟨stateN.range range, real', ?_, ?_, on', ?_, issued', lining.step trivial,
@@ -448,7 +449,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
           ((congrArg (fun t => t.val) F.timers).trans sync.valid.1)
           (stores (run.still trace) F.net quiet (.of F.net F.choices) real'.store T.same grows
             (fun p waits => body.old p (.inl (List.mem_append_left _ waits))) records
-            (fun p => .inl (congrFun T.content p)) alive) moves⟩
+            (fun p => .inl (congrFun T.content p)) alive fun c inside timer => body.untimed c inside timer.1) moves⟩
       · intro r inside; exact fine r (F.switches ▸ inside)
       · exact sound.step wf.1 ids mem live.1 owner wire.wire keeps
       · exact ticking.step wf.1 mem live.1 (least_first live) ⟨trivial, trivial, body.later⟩

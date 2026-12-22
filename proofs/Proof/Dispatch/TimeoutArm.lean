@@ -41,7 +41,7 @@ theorem timeout_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
       IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) s.pending →
       a.kind = .RetransmissionTimeout → Real (hostStorage sentBits) x → node.id = a.target →
       d.ops.dispatch_into x node .HostRetransmissionTimeout a old = ok (.Ok (), y, out) →
-      ∃ blank, blank.val = [] ∧ (image.packetIdentity a.payload.val).kind ≠ .data ∧
+      ∃ blank, blank.val = [] ∧ ¬Deferred (image.packetIdentity a.payload.val).kind ∧
         Does sentBits flowOf qp x y node a blank out)
     (renewed : ∀ {x} {slot : Nat} {R : Row Kept} {a : Raw} {after ops}, Still net x →
       (hosts sentBits x)[slot]? = some R →
@@ -303,9 +303,9 @@ theorem Ran.does {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescripto
 def tokenFlow (image : SimulationImage (family (Role Kept))) (a : Raw) : Nat :=
   (image.packetIdentity a.payload.val).flow
 
-/-- The timer carries a token of a pair, and no data packet. -/
+/-- The timer carries a token of a pair, and no packet for later. -/
 def Tokened (x : Rust) (a : Raw) : Prop :=
-  ∃ e, packets x a.payload.val = some e ∧ kindOf e.descriptor.kind ≠ .data
+  ∃ e, packets x a.payload.val = some e ∧ ¬Deferred (kindOf e.descriptor.kind)
 
 /-- **The timeouts of the four transports.** `routed` is the only premise about
     the code in front of the handlers. `TimeoutRoute.lean` proves it for the
