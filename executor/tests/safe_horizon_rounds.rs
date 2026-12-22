@@ -341,16 +341,23 @@ fn causally_incompatible_initial_payload_positions_are_rejected() {
 
 #[test]
 fn in_flight_pair_must_be_siblings_from_one_transmission() {
-    let mut image = in_flight_image(0);
-    image.initial_events[0].key.origin_seq = 2;
-    image.host_states[0].next_origin_seq = 3;
+    let mut other_sequence = in_flight_image(0);
+    other_sequence.initial_events[0].key.origin_seq = 2;
+    other_sequence.host_states[0].next_origin_seq = 3;
+    let mut other_time = in_flight_image(0);
+    other_time.initial_events[0].key.time_ns += 1;
+    other_time.initial_events.swap(0, 1);
 
-    assert_eq!(
-        validate(&image, Backend::Scalar)
-            .expect_err("independently emitted positions must reject")
-            .to_string(),
-        "payload PayloadId(0) has causally incompatible initial positions: TxComplete event 1 at node NodeId(0) and RemoteArrival event 0 on link LinkId(0) from NodeId(0) to NodeId(1)"
-    );
+    for (image, completion, arrival) in [(other_sequence, 1, 0), (other_time, 0, 1)] {
+        assert_eq!(
+            validate(&image, Backend::Scalar)
+                .expect_err("independently emitted positions must reject")
+                .to_string(),
+            format!(
+                "payload PayloadId(0) has causally incompatible initial positions: TxComplete event {completion} at node NodeId(0) and RemoteArrival event {arrival} on link LinkId(0) from NodeId(0) to NodeId(1)"
+            )
+        );
+    }
 }
 
 #[test]

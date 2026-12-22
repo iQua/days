@@ -7006,27 +7006,21 @@ fn validate_remaining_route_time(
         Some(path) => &path.links[..path.len as usize],
         None => packet_route(flow, packet.kind),
     };
-    let mut remaining_delay = 0_u64;
-    let mut started = false;
-    for link_id in route {
-        let link = link(image, *link_id).expect("flow validation established the route link");
-        if link.source == start_node {
-            started = true;
-        }
-        if started {
-            let delay = link
-                .delay_ns(packet.size_bytes)
-                .expect("packet/link delay validation already succeeded");
-            remaining_delay = remaining_delay
-                .checked_add(delay)
-                .expect("cumulative packet route validation already succeeded");
-        }
-    }
-    if !started {
+    let Some(first) = placement::leaving(&image.links, route, start_node) else {
         return Err(ValidationError::new(format!(
             "initial event {event_index} starts payload {:?} at node {start_node:?}, which is not on flow {:?}",
             packet.id, flow.id
         )));
+    };
+    let mut remaining_delay = 0_u64;
+    for link_id in &route[first..] {
+        let link = link(image, *link_id).expect("flow validation established the route link");
+        let delay = link
+            .delay_ns(packet.size_bytes)
+            .expect("packet/link delay validation already succeeded");
+        remaining_delay = remaining_delay
+            .checked_add(delay)
+            .expect("cumulative packet route validation already succeeded");
     }
     start_time_ns
         .checked_add(remaining_delay)
@@ -8172,19 +8166,19 @@ fn same_transmission_siblings(
     completion: crate::Event,
     remote_arrival: crate::Event,
 ) -> bool {
-    let Some(egress) = event_egress(image, &completion).and_then(|link_id| link(image, link_id))
-    else {
+    let Some(packet) = packet(image, completion.payload) else {
         return false;
     };
-    let Some(remote_target) = packet_remote_target_after_link(image, completion.payload, egress.id)
-    else {
+    let Some(flow) = flow(image, packet.flow) else {
         return false;
     };
-    completion.target == remote_arrival.key.origin_node
-        && remote_arrival.target == remote_target
-        && completion.key.time_ns.checked_add(egress.propagation_ns)
-            == Some(remote_arrival.key.time_ns)
-        && completion.key.origin_seq.checked_add(1) == Some(remote_arrival.key.origin_seq)
+    let sprayed = spray::live_sprayed_data_path(image, packet);
+    let route = match &sprayed {
+        Some(decoded) => &decoded.links[..decoded.len as usize],
+        None => packet_route(flow, packet.kind),
+    };
+    let terminal = packet_terminal(flow, packet.kind);
+    placement::one_transmission(&image.links, route, terminal, completion, remote_arrival)
 }
 
 fn describe_initial_position(
@@ -9481,10 +9475,8 @@ fn flow_egress_at(
     packet_kind: PacketKind,
     source: NodeId,
 ) -> Option<LinkId> {
-    packet_route(flow, packet_kind)
-        .iter()
-        .copied()
-        .find(|link_id| link(image, *link_id).is_some_and(|link| link.source == source))
+    let route = packet_route(flow, packet_kind);
+    placement::leaving(&image.links, route, source).map(|step| route[step])
 }
 
 fn packet_egress_at(
@@ -9494,10 +9486,8 @@ fn packet_egress_at(
     source: NodeId,
 ) -> Option<LinkId> {
     if let Some(decoded) = spray::live_sprayed_data_path(image, packet) {
-        return decoded.links[..decoded.len as usize]
-            .iter()
-            .copied()
-            .find(|link_id| link(image, *link_id).is_some_and(|link| link.source == source));
+        let path = &decoded.links[..decoded.len as usize];
+        return placement::leaving(&image.links, path, source).map(|step| path[step]);
     }
     flow_egress_at(image, flow, packet.kind, source)
 }
@@ -9506,28 +9496,6 @@ pub(crate) fn event_egress(image: &SimulationImage, event: &crate::Event) -> Opt
     let packet = packet(image, event.payload)?;
     let flow = flow(image, packet.flow)?;
     packet_egress_at(image, flow, packet, event.target)
-}
-
-fn packet_remote_target_after_link(
-    image: &SimulationImage,
-    payload: PayloadId,
-    egress: LinkId,
-) -> Option<NodeId> {
-    packet_target_after_link(image, packet(image, payload)?, egress)
-}
-
-pub(crate) fn packet_target_after_link(
-    image: &SimulationImage,
-    packet: &crate::PacketDescriptor,
-    egress: LinkId,
-) -> Option<NodeId> {
-    let flow = flow(image, packet.flow)?;
-    let sprayed = spray::live_sprayed_data_path(image, packet);
-    let route: &[LinkId] = match &sprayed {
-        Some(decoded) => &decoded.links[..decoded.len as usize],
-        None => packet_route(flow, packet.kind),
-    };
-    target_after_link_on(image, route, packet, egress)
 }
 
 /// The LP that receives `packet` after it leaves `egress` on `route`.

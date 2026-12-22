@@ -28,6 +28,8 @@ structure Restarted (sel : Option roce_selective.HostSelectiveRoceState) (g g' :
   fixed : fixedOf g' = fixedOf g
   idle : Idle g → Idle g'
   counted : Counted sel g'
+  /-- Only a queue pair starts again. -/
+  tcp : (∃ t, g.kind = .Tcp t) → g' = g
 
 /-! ## The three pacers -/
 
@@ -286,7 +288,7 @@ private theorem selective_one {g g' : image.FlowGeneratorState} {s : roce_select
     obtain ⟨total, count, counts⟩ := counted.2 _ _ borrow
     have F := selective_settled (by rw [mtu, total']; exact count) which _ settle
     have flow : g3.flow = g.flow := F.flow.trans stays.flow
-    refine ⟨⟨?_, fun idle => F.over (counts.all idle), ?_⟩, ?_⟩
+    refine ⟨⟨?_, fun idle => F.over (counts.all idle), ?_, fun ⟨_, is⟩ => nomatch kind.symm.trans is⟩, ?_⟩
     · simp only [fixedOf, kind, token, mtu, total', flow]
     · unfold Counted
       refine ⟨fun back' none' => ?_, fun s' back' some' => ⟨total, by rw [mtu, total']; exact count, ?_⟩⟩
@@ -360,7 +362,7 @@ theorem restarted_one {g g' : image.FlowGeneratorState}
       | some position => obtain ⟨_, _, look⟩ := bound look; cases same look
     obtain ⟨back, borrow⟩ := borrow
     have mine := counted.1 _ borrow
-    refine ⟨⟨?_, fun idle => F.over (mine.1.all idle), ?_⟩, ?_⟩
+    refine ⟨⟨?_, fun idle => F.over (mine.1.all idle), ?_, fun ⟨_, is⟩ => nomatch kind.symm.trans is⟩, ?_⟩
     · simp only [fixedOf, kind, token, mtu, total, flow]
     · unfold Counted
       refine ⟨fun back' _ => ?_, fun s back' some' => absurd (found_same look (flow ▸ some')) (by simp)⟩
@@ -390,7 +392,7 @@ theorem restarted_one {g g' : image.FlowGeneratorState}
     unfold Counted at counted
     rw [kind] at counted
     dsimp only at counted
-    refine ⟨⟨?_, fun idle => F.over (counted.1.all idle), ?_⟩, ?_⟩
+    refine ⟨⟨?_, fun idle => F.over (counted.1.all idle), ?_, fun ⟨_, is⟩ => nomatch kind.symm.trans is⟩, ?_⟩
     · simp only [fixedOf, kind, token, mtu, wire, total, flow]
     · unfold Counted
       dsimp only
@@ -415,7 +417,7 @@ structure Restarts (sel : Option roce_selective.HostSelectiveRoceState) (l l' : 
 
 theorem Restarts.none {sel : Option roce_selective.HostSelectiveRoceState} {l : List image.FlowGeneratorState}
     (counted : ∀ g ∈ l, Counted sel g) : Restarts sel l l [] :=
-  ⟨rfl, fun _ g at' => ⟨g, at', rfl, id, counted g (List.mem_of_getElem? at')⟩, by simp⟩
+  ⟨rfl, fun _ g at' => ⟨g, at', rfl, id, counted g (List.mem_of_getElem? at'), fun _ => rfl⟩, by simp⟩
 
 theorem Restarts.counted {sel : Option roce_selective.HostSelectiveRoceState} {l l' : List image.FlowGeneratorState}
     {timers : List (event.PayloadId × U64)} (R : Restarts sel l l' timers) : ∀ g ∈ l', Counted sel g := by
@@ -443,7 +445,7 @@ theorem Restarts.trans {sel : Option roce_selective.HostSelectiveRoceState} {l m
   each i g at' := by
     obtain ⟨g', there, one⟩ := R.each i g at'
     obtain ⟨g'', last, two⟩ := S.each i g' there
-    exact ⟨g'', last, two.fixed.trans one.fixed, two.idle ∘ one.idle, two.counted⟩
+    exact ⟨g'', last, two.fixed.trans one.fixed, two.idle ∘ one.idle, two.counted, fun is => (two.tcp (by rw [one.tcp is]; exact is)).trans (one.tcp is)⟩
   tokens a mem := by
     rcases List.mem_append.mp mem with old | new
     · exact R.tokens a old
@@ -464,7 +466,7 @@ theorem Restarts.one {sel : Option roce_selective.HostSelectiveRoceState} {l : L
     · subst same'
       obtain rfl := Option.some.inj (at'.symm.trans there)
       exact ⟨g', by simp [inside], one⟩
-    · exact ⟨h, by rw [List.getElem?_set_ne same']; exact there, rfl, id, counted h (List.mem_of_getElem? there)⟩
+    · exact ⟨h, by rw [List.getElem?_set_ne same']; exact there, rfl, id, counted h (List.mem_of_getElem? there), fun _ => rfl⟩
   tokens t mem := ⟨g, List.mem_of_getElem? at', token t (Option.mem_toList.mp mem)⟩
 
 section
@@ -711,13 +713,18 @@ theorem senders_lent {x : Rust} {node : image.NodeDescriptor} {v : scalar.HostVi
 theorem Restarts.renewed {sentBits : SentBits} {indices : List stage_index.HostStageSlot} {ledger ledger' : Ledger}
     {net net' : image.SimulationImage} {slot : Nat} {s s' : image.HostState} {timers : List (event.PayloadId × U64)}
     (R : Restarts s.roce_selective s.generators.val s'.generators.val timers)
-    (sel : s'.roce_selective = s.roce_selective) (receivers : receiversOf s' = receiversOf s) :
+    (sel : s'.roce_selective = s.roce_selective) (receivers : receiversOf s' = receiversOf s)
+    (stages : s'.stages = s.stages) :
     Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices ledger' net' slot s').rest := by
   refine .sends (fun i g at' done => ?_) (fun _ g mem => ?_) R.fixed (congrArg recorded sel) rfl receivers
+    (fun i g g' at' there tcp blocked => ?_) stages
   · obtain ⟨g', there, one⟩ := R.each i g at'
     exact ⟨g', there, congrArg Prod.fst one.fixed, one.idle done⟩
   · change Counted s'.roce_selective g
     rw [sel]; exact R.counted g mem
+  · obtain ⟨g2, there2, one⟩ := R.each i g at'
+    obtain rfl := Option.some.inj (there.symm.trans there2)
+    rw [one.tcp tcp]; exact blocked
 
 /-- The host keeps its part of the TCP ledger. -/
 theorem Restarts.flows {sel : Option roce_selective.HostSelectiveRoceState} {l l' : List image.FlowGeneratorState}
@@ -727,17 +734,17 @@ theorem Restarts.flows {sel : Option roce_selective.HostSelectiveRoceState} {l l
       (l.map fixedOf).any fun f => decide (f.1 = id) := fun l => by rw [List.any_map]; rfl
   rw [reads, reads, R.fixed]
 
-/-- **The tokens of the queue pairs are no data packets.** `Fits.tokens` says this for
+/-- **The token of a queue pair is no packet for later.** `Fits.tokens` says this for
     RoCE. A resume and a credit return also restart HPCC pairs. It is a fact about the image. -/
 def Tokens (image : SimulationImage (family (Role Kept))) (net : RustTime.image.SimulationImage) : Prop :=
   ∀ h ∈ net.host_states.val, ∀ g ∈ h.generators.val, ∀ token, tokenOf g = some token →
-    (image.packetIdentity token.val).kind ≠ .data
+    ¬Deferred (image.packetIdentity token.val).kind
 
 /-- A pair keeps its token, so this holds in every state that the run reaches. -/
 theorem Tokens.here {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage} {x : Rust}
     (tokens : Tokens image net) (still : Still net x) {h : RustTime.image.HostState} (host : h ∈ states x.hosts)
     {g : RustTime.image.FlowGeneratorState} (sender : g ∈ h.generators.val) {token : event.PayloadId}
-    (is : tokenOf g = some token) : (image.packetIdentity token.val).kind ≠ .data := by
+    (is : tokenOf g = some token) : ¬Deferred (image.packetIdentity token.val).kind := by
   have here : h.generators.val.map fixedOf ∈ (senders x).map (·.map fixedOf) :=
     List.mem_map_of_mem (List.mem_map_of_mem (f := fun h : RustTime.image.HostState => h.generators.val) host)
   rw [still.fixed] at here

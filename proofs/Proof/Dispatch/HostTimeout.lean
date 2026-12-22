@@ -132,7 +132,7 @@ abbrev lender (sentBits : SentBits) (x : Rust) (slot : Nat) (s : image.HostState
 /-- A borrow that is only read leaves every host as it was. -/
 theorem Lent.untouched (L : Lent x slot flow position s i g back) :
     ∃ hs, back (.Ok (some (position, SourceTick.view s g x.packets))) = { x with hosts := hs } ∧
-      hosts sentBits { x with hosts := hs } = hosts sentBits x ∧ states hs = states x.hosts := by
+      hosts sentBits { x with hosts := hs } = hosts sentBits x ∧ states hs = states x.hosts ∧ tabled hs = tabled x.hosts := by
   obtain ⟨hs, eq, index, state⟩ := L.back (SourceTick.view s g x.packets)
   have self : written s position (SourceTick.view s g x.packets) = s := by
     have gens : s.generators.set position g = s.generators := by
@@ -145,17 +145,17 @@ theorem Lent.untouched (L : Lent x slot flow position s i g back) :
     rw [self]
     obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp L.state
     exact (congrArg _ eq.symm).trans (List.set_getElem_self fits)
-  exact ⟨hs, eq, by simp only [hosts, state, stay, index], state.trans stay⟩
+  exact ⟨hs, eq, by simp only [hosts, state, stay, layout_indices index], state.trans stay, congrArg Prod.snd index⟩
 
 /-- **A stale timeout changes nothing.** -/
 theorem Lent.stale (L : Lent x slot flow position s i g back) (real : Real (hostStorage sentBits) x) :
     Rung sentBits x (back (.Ok (some (position, SourceTick.view s g x.packets)))) slot a (lender sentBits x slot s)
       (lender sentBits x slot s) [] s.next_origin_seq blank blank := by
-  obtain ⟨hs, eq, all, same⟩ := L.untouched
+  obtain ⟨hs, eq, all, same, form⟩ := L.untouched
   have here : (hosts sentBits x)[slot]? = some (lender sentBits x slot s) := by
     rw [hosts, List.getElem?_mapIdx, L.state]; rfl
   rw [eq]
-  refine ⟨here, ?_, rfl, ?_, rfl, rfl, ⟨[], _, .nil .., rfl, by simp, by simp⟩, rfl, rfl, real.single, rfl, rfl, rfl, ⟨rfl, rfl⟩, ?_⟩
+  refine ⟨here, ?_, rfl, ?_, rfl, rfl, ⟨[], _, .nil .., rfl, by simp, by simp⟩, rfl, rfl, real.single, rfl, rfl, rfl, ⟨rfl, rfl, form⟩, ?_⟩
   · change hosts sentBits _ = (hosts sentBits x).set slot _
     rw [all]
     obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp here
@@ -168,7 +168,7 @@ theorem Lent.stale (L : Lent x slot flow position s i g back) (real : Real (host
 theorem Rung.logged {R N : Row Kept} {ops : List (event.EventKind × U64)} {seq : U64} (E : Rung sentBits x y slot a R N ops seq blank out)
     {transitions : alloc.vec.Vec mechanism_trace.MechanismTransitionRecord} :
     Rung sentBits x { y with mechanism_transitions := transitions } slot a R N ops seq blank out :=
-  ⟨E.old, E.own, E.switches, E.same, E.ids, E.start, E.sent, E.stored, E.whole, E.single, E.timers, E.net, E.choices, ⟨E.calm.1, E.calm.2⟩, E.records⟩
+  ⟨E.old, E.own, E.switches, E.same, E.ids, E.start, E.sent, E.stored, E.whole, E.single, E.timers, E.net, E.choices, ⟨E.calm.1, E.calm.2, E.calm.3⟩, E.records⟩
 
 /-- **A live timeout** rewrites its pair, the host's link state and
     its selective senders, and sends its timers. The records of the run may grow. -/
@@ -209,9 +209,9 @@ theorem Lent.live (L : Lent x slot flow position s i g back) (real : Real (hostS
   have here : (hosts sentBits x)[slot]? = some (lender sentBits x slot s) := by
     rw [hosts, List.getElem?_mapIdx, L.state]; rfl
   subst eq
-  refine ⟨lender sentBits x slot s', ⟨here, ?_, rfl, ?_, rfl, rfl, ⟨rows, cursor, S⟩, rfl, rfl, real.single, rfl, rfl, rfl, ⟨rfl, rfl⟩, ?_⟩, ?_⟩
+  refine ⟨lender sentBits x slot s', ⟨here, ?_, rfl, ?_, rfl, rfl, ⟨rows, cursor, S⟩, rfl, rfl, real.single, rfl, rfl, rfl, ⟨rfl, rfl, congrArg Prod.snd index⟩, ?_⟩, ?_⟩
   · change hosts sentBits _ = (hosts sentBits x).set slot _
-    simp only [hosts, state, index]
+    simp only [hosts, state, layout_indices index]
     apply List.ext_getElem?
     intro j
     simp only [List.getElem?_mapIdx, List.getElem?_set, List.length_mapIdx]

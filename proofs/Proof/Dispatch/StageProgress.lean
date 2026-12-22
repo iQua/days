@@ -39,7 +39,7 @@ theorem stages_lent {x : Rust} {node : image.NodeDescriptor} {v : scalar.HostVie
           { x with hosts := hs } ∧
         states hs = (states x.hosts).set node.state_slot.val { s with
             generators := keptSenders gens, stages := keptStages stages, next_payload_seq := payload, next_origin_seq := seq } ∧
-        indices hs = (indices x.hosts).set node.state_slot.val { i with index := index' } := by
+        indices hs = (indices x.hosts).set node.state_slot.val { i with index := index' } ∧ tabled hs = tabled x.hosts := by
   unfold scalar.TransitionState.host_parts_mut at run
   obtain ⟨r0, slot, run⟩ := bound run
   simp only [scalar.TransitionState.local_state_slot, scalar.state_slot, whole, lift, bind_ok] at slot
@@ -56,14 +56,14 @@ theorem stages_lent {x : Rust} {node : image.NodeDescriptor} {v : scalar.HostVie
     image.TcpReceivers.Insts.CoreOpsDerefDerefMutSliceTcpReceiverState.deref_mut] at run
   cases same run
   exact ⟨s, i, at' ▸ E.state, at' ▸ E.index, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ _ _ _ =>
-    ⟨_, rfl, at' ▸ E.stored _ _, at' ▸ E.indexed _ _⟩⟩
+    ⟨_, rfl, at' ▸ E.stored _ _, at' ▸ E.indexed _ _, E.formed _ _⟩⟩
 
 /-! ## The trace -/
 
 /-- `y` is `x` with other trace rows. The hosts are the same, in whatever form they are stored. -/
 def Traced (x y : Rust) : Prop :=
   ∃ hs trace, y = { x with hosts := hs, mechanism_transitions := trace } ∧ states hs = states x.hosts ∧
-    indices hs = indices x.hosts
+    layout hs = layout x.hosts
 
 theorem Traced.refl (x : Rust) : Traced x x := ⟨_, _, rfl, rfl, rfl⟩
 
@@ -114,13 +114,13 @@ theorem pushed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {cause : sca
   cases o2 with
   | none => cases same run7
   | some _ =>
-  obtain ⟨hs, eq, own, slots⟩ := put v.generators v.stages v.next_payload_seq v.next_origin_seq i.index
+  obtain ⟨hs, eq, own, slots, form⟩ := put v.generators v.stages v.next_payload_seq v.next_origin_seq i.index
   have back' : back (.Ok (v, i.index)) = { x with hosts := hs } := eq
   cases same run7
   rw [back']
   obtain ⟨inside, value⟩ := List.getElem?_eq_some_iff.mp host
   obtain ⟨inside', value'⟩ := List.getElem?_eq_some_iff.mp slot
-  refine ⟨hs, trace, rfl, own.trans ?_, slots.trans ?_⟩
+  refine ⟨hs, trace, rfl, own.trans ?_, Prod.ext (slots.trans ?_) form⟩
   · rw [gens, stages, payload, seq]
     exact (congrArg _ value.symm).trans (List.set_getElem_self inside)
   · exact (congrArg _ value'.symm).trans (List.set_getElem_self inside')

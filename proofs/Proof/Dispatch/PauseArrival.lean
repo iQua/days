@@ -284,7 +284,7 @@ structure Heard (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (header : i
   row : s' = { s with generators := keptSenders after, tx_ready_pending := wake, next_origin_seq := s'.next_origin_seq
                       pfc := some { link with paused_by_controller := sets, pause_parked := left } }
   hosts : states y.hosts = (states x.hosts).set node.state_slot.val s'
-  slots : indices y.hosts = indices x.hosts
+  slots : layout y.hosts = layout x.hosts
   switches : y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
     y.switch_pfc_orders = x.switch_pfc_orders
   whole : y.local_node = x.local_node
@@ -296,7 +296,7 @@ structure Heard (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (header : i
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   ends : StoreSpec.drop (packets x) a.payload.val false = .ok (packets y)
 
-theorem heard {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {header : image.PfcHeader}
+theorem pause_heard {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {header : image.PfcHeader}
     {blank out : Children} (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (run : scalar.host.TransitionState.host_pfc_remote_arrival x node a header blank = ok (.Ok (), y, out)) :
     ∃ s s' link change sets ready wake left after timers rows,
@@ -396,7 +396,7 @@ theorem pause_frame {image : SimulationImage (family (Role Kept))} {HPCC SPRAY :
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, header, stored', frame⟩ := case
   obtain ⟨s, s', link, change, sets, ready, wake, left, after, timers, rows, F⟩ :=
-    heard real.whole real.store (pause_routed real.store stored' frame ran)
+    pause_heard real.whole real.store (pause_routed real.store stored' frame ran)
   have still := run.still there
   have counted := at_host still.counted F.host
   have R : Restarts s.roce_selective s.generators.val s'.generators.val timers := by
@@ -426,7 +426,7 @@ theorem pause_frame {image : SimulationImage (family (Role Kept))} {HPCC SPRAY :
     (s := s) (s' := s') ⟨F.host, F.hosts, F.slots, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
       ⟨_, F.ends, rfl⟩, by rw [F.row]; rfl, .of F.net F.spray, by rw [F.row], by rw [F.row], by rw [F.row],
       by rw [F.row]; exact count⟩ empty F.batch F.wires ?_
-    (R.renewed (by rw [F.row]) (by rw [F.row]; rfl)) trivial (by rw [F.timers']; simp)
+    (R.renewed (by rw [F.row]) (by rw [F.row]; rfl) (by rw [F.row])) trivial (by rw [F.timers']; simp)
     (fun silent _ => data_effect other silent) (by simp) (by simp) (by simp)
     (fun m _ p => .inl (held_host F.host F.hosts F.switches.1 fun _ _ => by rw [records'])) ?_
   · intro row inside

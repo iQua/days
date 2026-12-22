@@ -210,7 +210,7 @@ theorem head_paid {x : Rust} {ps : packet_store.PacketStore scalar.ResidentPacke
     simp [← named]
 
 /-- **What a successful `host_credit_return_arrival` did.** -/
-structure Credited (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (header : image.CreditReturnHeader)
+structure Repaid (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (header : image.CreditReturnHeader)
     (s s' : image.HostState) (link link1 : image.HostPfcState) (credit : image.CreditEgressState)
     (candidate ready : Option event.PayloadId) (wake : Bool) (positions : alloc.vec.Vec Usize)
     (left : Array (alloc.collections.btree.set.BTreeSet Usize alloc.alloc.Global) 8#usize)
@@ -229,7 +229,7 @@ structure Credited (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (header 
   row : s' = { s with generators := keptSenders after, tx_ready_pending := wake, next_origin_seq := cursor
                       pfc := some { link1 with pause_parked := left } }
   hosts : states y.hosts = (states x.hosts).set node.state_slot.val s'
-  slots : indices y.hosts = indices x.hosts
+  slots : layout y.hosts = layout x.hosts
   switches : y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
     y.switch_pfc_orders = x.switch_pfc_orders
   whole : y.local_node = x.local_node
@@ -241,11 +241,11 @@ structure Credited (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (header 
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   ends : StoreSpec.drop (packets x) a.payload.val false = .ok (packets y)
 
-theorem credited {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {header : image.CreditReturnHeader}
+theorem repaid {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {header : image.CreditReturnHeader}
     {blank out : Children} (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (run : scalar.host.TransitionState.host_credit_return_arrival x node a header blank = ok (.Ok (), y, out)) :
     ∃ s s' link link1 credit candidate ready wake positions left after records timers cursor,
-      Credited x y node a header s s' link link1 credit candidate ready wake positions left after records timers
+      Repaid x y node a header s s' link link1 credit candidate ready wake positions left after records timers
         cursor blank out := by
   unfold scalar.host.TransitionState.host_credit_return_arrival at run
   obtain ⟨⟨r, x1⟩, mark, run⟩ := bound run
@@ -363,7 +363,7 @@ theorem credited {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {header : 
 /-! ## The case -/
 
 /-- The packet of the event is a credit return. -/
-def Credits (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
+def Repays (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
   ∃ e header, packets x a.payload.val = some e ∧ e.descriptor.kind = .CreditReturn header
 
 /-- **A credit return at a host** is the step `creditReplies`, on the shipped
@@ -383,7 +383,7 @@ theorem credit_return {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
-    HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival Credits := by
+    HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival Repays := by
   intro x shown before n h a old children slot this case sync wf live mem owner role _ _ ran
   subst this
   have call := arrives role
@@ -394,7 +394,7 @@ theorem credit_return {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, header, stored', credits⟩ := case
   obtain ⟨s, s', link, link1, credit, candidate, ready, wake, positions, left, after, records, timers, cursor, F⟩ :=
-    credited real.whole real.store (credit_routed real.store stored' credits ran)
+    repaid real.whole real.store (credit_routed real.store stored' credits ran)
   have still := run.still there
   have counted := at_host still.counted F.host
   have R := restarted_all F.restarts counted
@@ -420,7 +420,7 @@ theorem credit_return {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     (s := s) (s' := s') ⟨F.host, F.hosts, F.slots, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
       ⟨_, F.ends, rfl⟩, by rw [F.row]; rfl, .of F.net F.spray, by rw [F.row], by rw [F.row], by rw [F.row],
       by rw [F.row]; exact count⟩ empty batch wires ?_
-    (rests.renewed (by rw [F.row]) (by rw [F.row]; rfl)) trivial (by rw [F.timers']; simp)
+    (rests.renewed (by rw [F.row]) (by rw [F.row]; rfl) (by rw [F.row])) trivial (by rw [F.timers']; simp)
     (fun silent _ => data_effect other silent) (by simp) (by simp) (by simp)
     (fun m _ p => .inl (held_host F.host F.hosts F.switches.1 fun _ _ => by rw [records'])) ?_
   · intro row inside

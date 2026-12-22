@@ -17,10 +17,18 @@ open DaysExecutor DispatchSpec
 
 variable {S : StateFamily}
 
-/-- A pacing timer that carries the data packet of its next tick: the tick before
-    made the packet and stored it. A queue pair's token is not data. -/
+/-- The kinds of packets that a pacing timer carries for later: the data packet of the
+    next tick, which the tick before made and stored, and the notice of a stage. A
+    queue pair's token is neither. -/
+def Deferred (kind : PacketKind) : Prop := kind = .data ∨ kind = .stageNotify
+
+/-- An event that puts a packet into the queue of its source, at the start of the course. -/
+def Begins (image : SimulationImage S) (course : Course) (e : Event) : Prop :=
+  e.kind = .packetArrival → (image.packetIdentity e.payload).kind = .data ∧ (course e.payload).head? = some e.target
+
+/-- A pacing timer that carries a packet for later. -/
 def Books (image : SimulationImage S) (e : Event) : Prop :=
-  e.kind = .pacingTimer ∧ (image.packetIdentity e.payload).kind = .data
+  e.kind = .pacingTimer ∧ Deferred (image.packetIdentity e.payload).kind
 
 /-- **A booked packet is in no queue, in no service and on no link**, and one timer
     carries it. -/
@@ -44,6 +52,7 @@ structure Gone (image : SimulationImage S) (counter : Counter S) (course : Cours
     (e : Event) : Prop where
   served : e.kind = .txComplete → Ahead image counter course s e.payload ((course e.payload).idxOf e.target + 1)
   came : Arrives e → Ahead image counter course s e.payload ((course e.payload).idxOf e.target)
+  timed : Books image e → Below image counter s e.payload
 
 /-- **What an arm has proved about its finished call** at LP `n`, for event `e`:
     its `Travels`, the field `starts` of its `Keeps`, and the invariant of the
@@ -56,7 +65,8 @@ structure Moves (image : SimulationImage S) (counter : Counter S) (course : Cour
   travels : Travels image course s n e r
   joins : ∀ p ∈ r.nextState.serviceQueue, Unused image s p →
     ¬Below image counter s p ∨ Books image e ∧ p = e.payload
-  sends : ∀ c ∈ r.children, Arrives c → Unused image s c.payload → ¬Below image counter s c.payload
+  sends : ∀ c ∈ r.children, Arrives c → Unused image s c.payload →
+    ¬Below image counter s c.payload ∨ Books image e ∧ c.payload = e.payload
   books : ∀ c ∈ r.children, Books image c →
     (¬Below image counter s c.payload ∧ Below image counter (materializeScalarResult image n e r s) c.payload ∨
       Books image e ∧ c.payload = e.payload) ∧
@@ -64,6 +74,7 @@ structure Moves (image : SimulationImage S) (counter : Counter S) (course : Cour
     ∀ b ∈ r.children, Books image b → b.payload = c.payload → b = c
   starts : ∀ c ∈ r.children, c.kind = .txComplete → c.target = n.id ∧
     c.payload ∈ r.nextState.committedService ∧ c.payload ∈ (s.localState n).serviceQueue
+  begins : ∀ c ∈ r.children, Begins image course c
   grows : counter (s.localState n) ≤ counter r.nextState
   copies : r.nextState.wireCopies.Nodup
   before : OnCourse image course s
@@ -130,7 +141,9 @@ theorem Booked.step (booked : Booked image counter s) (canonical : CanonicalPend
           · exact new below
           · exact other (booked.single b old e live is tick eq)
         · exact unused.1 n member (moves.travels.serves _ serves)
-      · exact moves.sends c mem' came (same ▸ unused) (same ▸ below)
+      · rcases moves.sends c mem' came (same ▸ unused) with new | ⟨tick, eq⟩
+        · exact new (same ▸ below)
+        · exact other (booked.single b old e live is tick (same.symm.trans eq))
   · rcases pending a ma with na | ⟨oa, ea⟩ <;> rcases pending b mb with nb | ⟨ob, eb⟩
     · exact (moves.books b nb ib).2.2.2 a na ia same
     · exact absurd same (apart a na ia b ob eb ib)
@@ -160,7 +173,9 @@ theorem Ahead.step {p k : Nat} (ahead : Ahead image counter course s p k)
     · subst same
       rcases (moves.travels.leaves b child came).2 with ⟨queued, next⟩ | ⟨unused, _⟩
       · exact (ahead.waits n member queued).trans (next.after (distinct _)).2.2.le
-      · exact absurd ahead.issued (moves.sends b child came unused)
+      · rcases moves.sends b child came unused with new | ⟨tick, eq⟩
+        · exact absurd ahead.issued new
+        · exact absurd eq.symm (ahead.over e live tick)
     · exact ahead.comes b old came same
   · intro b mem is same
     rcases pending_after canonical b mem with child | ⟨old, _⟩
@@ -175,7 +190,8 @@ theorem Gone.step {c : Event} (gone : Gone image counter course s c)
     (moves : Moves image counter course s n e r) :
     Gone image counter course (materializeScalarResult image n e r s) c :=
   ⟨fun kind => (gone.served kind).step distinct canonical member live target moves,
-    fun came => (gone.came came).step distinct canonical member live target moves⟩
+    fun came => (gone.came came).step distinct canonical member live target moves,
+    fun is => (gone.timed is).step moves.grows⟩
 
 /-- An event of a state that satisfies the invariant. For a completion, its
     packet is in service at the target. -/
@@ -184,7 +200,7 @@ theorem Gone.of {c : Event} (on : OnCourse image course s) (issued : Issued imag
     (serving : c.kind = .txComplete → ∃ m ∈ image.nodes, m.id = c.target ∧ (s.localState m).wireCopies.Nodup ∧
       c.payload ∈ (s.localState m).committedService) :
     Gone image counter course s c := by
-  constructor
+  refine ⟨?_, ?_, booked.issued c pending⟩
   · intro kind
     obtain ⟨m, declared, owner, unique, serves⟩ := serving kind
     have holds : c.payload ∈ (s.localState m).wireCopies := List.mem_append_right _ serves
@@ -220,15 +236,17 @@ theorem Gone.not_served {c : Event} (gone : Gone image counter course s c) (kind
   rw [owner] at this
   omega
 
-/-- **A packet that an LP sends on did not arrive at the next LP before.** -/
+/-- **A packet that an LP sends on did not arrive at the next LP before.** It waited
+    here, it is new, or the event `e` is its timer. -/
 theorem Gone.not_sent {c : Event} (gone : Gone image counter course s c) (came : Arrives c)
-    (distinct : ∀ p, (course p).Nodup) (member : n ∈ image.nodes)
+    (distinct : ∀ p, (course p).Nodup) (member : n ∈ image.nodes) (live : e ∈ s.pending)
     (leaves : c.payload ∈ (s.localState n).serviceQueue ∧ Next course c.payload n.id c.target ∨
-      ¬Below image counter s c.payload) : False := by
-  rcases leaves with ⟨waits, next⟩ | new
+      ¬Below image counter s c.payload ∨ Books image e ∧ c.payload = e.payload) : False := by
+  rcases leaves with ⟨waits, next⟩ | new | ⟨tick, eq⟩
   · have := (gone.came came).waits n member waits
     have := (next.after (distinct _)).2.2
     omega
   · exact new (gone.came came).issued
+  · exact (gone.came came).over e live tick eq.symm
 
 end DispatchProof

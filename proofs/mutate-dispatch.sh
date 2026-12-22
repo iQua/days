@@ -28,6 +28,10 @@ mutate waiting-owner executor/src/validate/ownership.rs Owners.check_events_loop
 mutate two-completions executor/src/validate/placement.rs Placed.port \
   '        Some(payload) if service.completions == 1 && service.payload == payload => Ok(()),' \
   '        Some(payload) if service.completions >= 1 && service.payload == payload => Ok(()),' ''
+# The arrival of a transmission is the event right after its completion.
+mutate sibling-order executor/src/validate/placement.rs Placed.one_transmission \
+  '        && adds(completion.key.origin_seq, 1, arrival.key.origin_seq)' \
+  '        && adds(completion.key.origin_seq, 0, arrival.key.origin_seq)' ''
 # A switch wakes for the packet it may serve next, not for the one that completed.
 mutate wake-payload executor/src/scalar/switch.rs Completion.arm_split \
   '        egress::Suffix::Wake(next).emit(' \
@@ -132,3 +136,12 @@ mutate timeout-token executor/src/scalar/host/timeout.rs SwiftTimeout.swift_rung
 # A TCP timeout repeats one segment and sends no new data.
 mutate timeout-fill executor/src/scalar/host/timeout.rs TcpTimeout.split \
   '                fill: false,' '                fill: true,' ''
+# Without DCTCP a sender does not see the CE echo.
+mutate tcp-ack-echo executor/src/scalar/host.rs TcpAck.credited \
+  '                ece: DCTCP & packet.ecn_marked,' '                ece: packet.ecn_marked,' ''
+# Without DCTCP a receiver does not echo the CE bit.
+mutate tcp-data-echo executor/src/scalar/host.rs TcpData.tcp_received \
+  '                header.sent_time_ns,
+                DCTCP,' \
+  '                header.sent_time_ns,
+                true,' ''

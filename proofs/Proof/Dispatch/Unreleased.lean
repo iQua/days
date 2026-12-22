@@ -10,13 +10,6 @@ namespace DispatchProof.HostArm
 
 open Aeneas Aeneas.Std Result RustTime
 
-/-- **A TCP sender whose stage is not released waits and has sent nothing.** `l` and `stages`
-    are the two tables of one host. With `Counted` such a sender has no timer either. -/
-def Unreleased (l : List image.FlowGeneratorState) (stages : List (Option image.CollectiveStage)) : Prop :=
-  ∀ (i : Nat) (g : image.FlowGeneratorState) (s : image.CollectiveStage) (t : image.TcpGenerator),
-    l[i]? = some g → stages[i]? = some (some s) → s.activated = false → g.kind = .Tcp t →
-    g.next_emission.status = .Blocked ∧ t.next_sequence.val = 0
-
 variable {l l' : List image.FlowGeneratorState} {stages stages' : List (Option image.CollectiveStage)}
 
 /-- A host without stage records. -/
