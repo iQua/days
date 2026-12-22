@@ -270,10 +270,10 @@ theorem link_of (id : event.LinkId) (l : image.LinkDescriptor) (at' : links[id.v
 /-- The node, the control channel and the watched link of each PFC monitor. -/
 def monitors : List (Nat × Nat × Nat) := [(2, 9, 5), (3, 6, 0), (4, 8, 3), (5, 7, 1)]
 
-theorem linking : Linking compiled monitors := by
+theorem linking (HPCC : Bool) : Linking HPCC compiled monitors := by
   constructor
   · look [QueueRole.Admitted]
-  · look [SwitchReady.intOf]
+  · look [Telemetric, SwitchReady.intOf]
   · intro n mn is s at' q mq
     look [] at mn
     rcases mn with rfl | rfl | rfl | rfl | rfl | rfl <;> look [] at is at' <;> subst at' <;> look [] at mq <;> subst mq
@@ -489,8 +489,8 @@ theorem approved : Approved compiled where
 
 /-- **The premises of `first_run` about the image hold together** for an image of the compiler. `marked`
     is the choice of the notified flows; this image has none. -/
-theorem image_premises (marked : image.FlowDescriptor → Bool) : Approved compiled ∧ Linking compiled monitors ∧
-    Staging compiled marked ∧ ∃ (T : Type) (n : Wiring.Notebook T) (notes : T), Wiring.Walks n notes compiled :=
-  ⟨approved, linking, staging marked, _, notebook, walkedHops, walks⟩
+theorem image_premises (marked : image.FlowDescriptor → Bool) : Approved compiled ∧
+    Linking false compiled monitors ∧ Staging compiled marked ∧ ∃ (T : Type) (n : Wiring.Notebook T) (notes : T), Wiring.Walks n notes compiled :=
+  ⟨approved, linking _, staging marked, _, notebook, walkedHops, walks⟩
 
 end DispatchProof.Small
