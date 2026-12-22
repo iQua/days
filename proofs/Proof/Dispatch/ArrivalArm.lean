@@ -182,6 +182,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
   have called : Call d image fix.marks (reads (H := Kept) false net fits payloads).timers x shown before n
       .HostPacketArrival a old children := ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
   have stays := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) there called
+  have told := run.marked there called
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   have shape : handler .HostPacketArrival = (.host, .packetArrival) := rfl
   rw [shape] at role
@@ -234,6 +235,163 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     have := nowhere _ mem
     rw [here] at this
     exact fun waits => this (List.mem_append_left _ waits)
-  sorry
+  have record' : recordIn (recordsOf h.pfc) a.payload.val = fix.carried a.payload.val a.target.val := recordN
+  obtain ⟨whole, netY, sprayY, switches, timers, own', _, _⟩ := E.frame (sentBits := sentBits) table
+  obtain ⟨rows, last, batch, wires, count, brought, sent⟩ :=
+    E.sends (sentBits := sentBits) real.store came.stored (fix.carried a.payload.val a.target.val)
+  have seats := E.seats (sentBits := sentBits) (carried := fix.carried a.payload.val a.target.val) real table
+    came.stored away (fix.marks a)
+  have rest := E.rest (sentBits := sentBits) real.store came.stored away record'
+  have wake := E.woken (sentBits := sentBits) (carried := fix.carried a.payload.val a.target.val)
+  have sources : Sources R.rest a (unmarked e.descriptor) state next := by
+    have := E.sources x.image R.rest.segments R.rest.records rfl
+    have index : R.rest.index = t.indices.val[slotU.val]? := by
+      change (indices x.hosts)[slotU.val]? = _
+      rw [table]; rfl
+    rw [← index] at this
+    exact this
+  have more := sources.made
+  have identity : ∀ p f, packets x p = some f → fix.identity p = some (factsOf f.descriptor) := fun p f at' =>
+    run.known there p _ (by simp [reads, at'])
+  have still := run.still there
+  have lengths : R.rest.net.nodes.val.length = image.nodes.length := by
+    change x.image.nodes.val.length = _
+    rw [still.1]; exact nodes
+  have low : id < image.nodes.length := small _ mem
+  -- The next packet: its id, its place in the table and what the run fixed for it.
+  have later : ∀ p ∈ ([] : List Nat) ++ (next.map (·.1.id.val)).toList, ∃ d time, next = some (d, time) ∧ d.id.val = p ∧
+      packets shown p = some ⟨d, some time.val, ⟨0, false⟩⟩ ∧
+      p % image.nodes.length = id ∧ p / image.nodes.length = h.next_payload_seq.val ∧
+      state.next_payload_seq.val = h.next_payload_seq.val + 1 := by
+    intro p inside
+    cases is : next with
+    | none => rw [is] at inside; simp at inside
+    | some q =>
+      obtain ⟨d, time⟩ := q
+      obtain rfl : p = d.id.val := by rw [is] at inside; simpa using inside
+      obtain ⟨grown, _, _, _, nodes', length, issue⟩ := more.2 d time is
+      obtain ⟨l, r⟩ := cursor_refines _ _ _ _ issue (by rw [length, lengths, ← owner]; exact low)
+      rw [length, lengths] at l r
+      exact ⟨d, time, rfl, rfl, by rw [E.table, is]; simp [withNext, StoreSpec.Map.put], l.trans owner.symm, r, grown⟩
+  have unissued : ∀ p ∈ ([] : List Nat) ++ (next.map (·.1.id.val)).toList,
+      ¬Below image (reads (H := Kept) false net fits payloads).counter before p := by
+    intro p inside below
+    obtain ⟨_, _, _, _, _, l, r, _⟩ := later p inside
+    have := below _ mem l.symm
+    rw [here, r] at this
+    exact Nat.lt_irrefl _ this
+  have fixed : ∀ p ∈ ([] : List Nat) ++ (next.map (·.1.id.val)).toList, ∀ f, packets shown p = some f →
+      fix.identity p = some (factsOf f.descriptor) := fun p inside f at' =>
+    made there called p _ (by simp [reads, at']) (unissued p inside)
+  have issuedA : a.payload.val ∉ ([] : List Nat) ++ (next.map (·.1.id.val)).toList := by
+    intro inside
+    obtain ⟨d, time, is, eq, _⟩ := later _ inside
+    exact (E.fresh d time is).2 eq
+  have waitsOld : ∀ p ∈ h.queue.contents.map (·.val), p ∉ ([] : List Nat) ++ (next.map (·.1.id.val)).toList := by
+    intro p waits inside
+    refine unissued p inside (sync.valid.2.2.2.2.2.2.2.1.held _ mem p ?_)
+    rw [here]
+    exact List.mem_append_left _ waits
+  have entryA : packets shown a.payload.val = some { e with sourceTime := some a.key.time_ns.val } := by
+    rw [E.other issuedA]; simp [StoreSpec.Map.put]
+  have entryO : ∀ p, p ∉ ([] : List Nat) ++ (next.map (·.1.id.val)).toList → p ≠ a.payload.val →
+      packets shown p = packets x p := by
+    intro p old ne
+    rw [E.other old]; simp [StoreSpec.Map.put, ne]
+  refine Seats.shown (plan := plansFor sentBits x slotU.val h a e.descriptor (fix.carried a.payload.val a.target.val) state next)
+    seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live mem owner role
+    ?event (by simp [kindA]) (by simp [kindA]) (fun _ => .inl kindA) ?arrives ?order ?grows ?new ?counted rfl brought ?own ?again
+    ?starts ?home (run.booked there) empty batch wires ?does wake rest ?waiting timers still (KeepsPaths.of netY sprayY)
+    ?fit ?queued ?records stays
+  case apart =>
+    refine ⟨fun p old => ?_, fun p f old at' gone => ?_⟩
+    · by_cases eq : p = a.payload.val
+      · exact .inr (eq ▸ nowhere)
+      · exact .inl (congrArg (Option.map resident) (entryO p old eq))
+    · by_cases eq : p = a.payload.val
+      · subst eq
+        obtain rfl := Option.some.inj (entryA.symm.trans at')
+        exact absurd (came.alive.symm.trans gone) (by simp)
+      · exact .inl ⟨f, (entryO p old eq).symm.trans at', gone⟩
+  case event =>
+    intro _
+    have data : (image.packetIdentity a.payload.val).kind = .data := by
+      rw [listed.packet (identity _ e came.stored)]; exact came.data
+    refine ⟨?_, .inl ⟨by simp [EventProof.wire, kindA, kind], data⟩⟩
+    change (image.packetIdentity a.payload.val).kind.carriesMark
+    rw [data]; simp [PacketKind.carriesMark]
+  case arrives =>
+    refine fun _ => ⟨⟨_, entryA, came.alive⟩, ?_⟩
+    change ((packets x a.payload.val).map resident).any Resident.marked = _
+    rw [came.stored, ← came.marked]; rfl
+  case order =>
+    have fits := seat_le (unmarked e.descriptor) a.key.time_ns.val
+      ((h.queue.contents.map (·.val)).map fun p => ((hostStorage sentBits).table x p).map Resident.seen)
+    rw [List.length_map] at fits
+    change (List.insertIdx _ _ _).Perm (h.queue.contents.map (·.val) ++ [a.payload.val] ++ [])
+    rw [List.append_nil]
+    exact (List.perm_insertIdx _ _ fits).trans (List.perm_append_singleton ..).symm
+  case grows => rw [rest]; exact more.1
+  case new =>
+    change (([] : List Nat) ++ (next.map (·.1.id.val)).toList).Nodup
+    cases next <;> simp
+  case counted =>
+    intro p inside
+    obtain ⟨_, _, _, _, _, l, r, grown⟩ := later p inside
+    refine ⟨l, le_of_eq r.symm, ?_⟩
+    rw [rest, r]
+    change _ < state.next_payload_seq.val
+    omega
+  case own =>
+    intro r inside
+    obtain ⟨target, plain, kind | kind⟩ := sent r inside
+    · exact ⟨target, plain, .inl kind⟩
+    · exact ⟨target, plain, .inr (.inr (.inr kind))⟩
+  case again =>
+    intro r inside _ _ books
+    have := And.left books
+    obtain ⟨_, _, k | ⟨k, _⟩⟩ := sent r inside <;>
+      simp [Recorded.wire, EventProof.wire, k, kind] at this
+  case starts =>
+    intro p inside
+    obtain ⟨d, time, is, eq, at', _⟩ := later p inside
+    obtain ⟨_, flow, kind, _⟩ := more.2 d time is
+    have first := starts (identity _ e came.stored) (fixed p inside _ at') flow.symm came.data
+      (by simp [factsOf, kind, kindOf])
+    rw [came.first] at first
+    rw [owner]
+    exact List.mem_of_mem_head? first
+  case home =>
+    intro _ books
+    have := books.1
+    simp [EventProof.wire, kindA, kind] at this
+  case does =>
+    rw [here]
+    exact ⟨_, _, state, next, came.brings, sources, rfl⟩
+  case waiting =>
+    change List.insertIdx _ _ _ = (List.insertIdx _ _ _).map _
+    rw [List.map_insertIdx]
+    congr 1
+    · refine List.map_congr_left fun p waits => ?_
+      change ((packets x p).map resident).map Resident.seen = ((packets shown p).map resident).map Resident.seen
+      rw [entryO p (waitsOld p waits) fun eq => away (eq ▸ waits)]
+    · change _ = ((packets shown a.payload.val).map resident).map Resident.seen
+      rw [entryA]; rfl
+  case fit =>
+    intro p inside f at'
+    exact sized there called p _ (by simp [reads, at']) (unissued p inside)
+  case queued =>
+    intro p inside
+    obtain rfl : p = a.payload.val := by simpa [plansFor, inject, Join.own] using inside
+    refine ⟨⟨_, entryA, ?_⟩, ?_⟩
+    · simp [Facts.travels, factsOf, came.data, PacketKind.deliveryLane]
+    · unfold chosenPath decodes
+      rw [entryA]
+      simp [Result.match.ok]
+  case records =>
+    intro m _ p
+    left
+    refine held_host (slot := slotU.val) (t := h) (t' := hN) (by rw [table]; exact E.old) own' switches fun _ _ => ?_
+    rw [E.pfc]
 
 end DispatchProof.HostArm
