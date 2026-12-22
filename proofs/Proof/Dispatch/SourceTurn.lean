@@ -339,7 +339,8 @@ private theorem decided {node : event.NodeId} {count next seq sourced total : U6
     | waits same =>
       refine ⟨nofun, fun _ => same, fun id time is => ?_, nofun, fun _ _ _ => ⟨_, rfl⟩⟩
       cases is; exact .inr ⟨rfl, rfl, rfl, rfl⟩
-    | ends same => exact ⟨nofun, fun _ => same, nofun, nofun, fun _ off on => by rw [show _ = false from off] at on; cases on⟩
+    | ends same => exact ⟨nofun, fun _ => same, nofun, nofun, fun _ off on => by
+      change (!_) = false at on; rw [show _ = false from off] at on; cases on⟩
 
 /-- **The shipped tick of a source is a turn.** -/
 theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {position : Usize}
@@ -570,9 +571,10 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
         obtain ⟨time, is⟩ := waits rfl rfl
         have inside : (⟨a.target, .PacingTimer, e.descriptor.id, time⟩ : scalar.ChildEmission) ∈ ops :=
           List.mem_append_left _ (by simp [next, is])
-        obtain ⟨r, mem, eq⟩ := List.mem_map.mp (named ▸ List.mem_map_of_mem (f := fun o => (o.target, o.kind, o.payload)) inside)
-        simp only [Prod.mk.injEq] at eq
-        exact ⟨r, mem, .inr eq.2.1, (congrArg _ eq.2.2).trans id⟩
+        have listed := List.mem_map_of_mem (f := fun o : scalar.ChildEmission => (o.target, o.kind, o.payload)) inside
+        rw [← named] at listed
+        obtain ⟨r, mem, eq⟩ := List.mem_map.mp listed
+        exact ⟨r, mem, .inr (congrArg (·.2.1) eq), (congrArg (·.2.2.val) eq).trans id⟩
       | true =>
         refine .ended stored (.inl (by rw [data]; rfl)) (ended rfl rfl) ?_
         rintro ⟨r, mem, k, same⟩
@@ -696,7 +698,7 @@ theorem quiet_turn {SPRAY : Bool} {x : Rust} {slot : Nat} {a : Raw} {before : Ch
   erased := rfl
   flows := rfl
   line := rfl
-  wake := by simp [joining]
+  wake := by simp
   busy := rfl
   departed := rfl
   records := rfl
