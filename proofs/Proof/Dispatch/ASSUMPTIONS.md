@@ -564,8 +564,8 @@ handler bodies remains open.
      `Reuses` is a premise of
      `Stage.inRun` about the driver: `dispatch_into` clears its children
      buffer and `take_timers_into` empties the timer buffer.
-     [Into.lean](Into.lean) proves it (`Into.reuses`) from the premises
-     `Enters` and `Takes` below. Not yet connected: the initial `Stage`.
+     [Into.lean](Into.lean) proves it (`Into.reuses`) from `Enters` and
+     `Takes` below. Not yet connected: the initial `Stage`.
      The condition `fits` on a new packet is a parameter. No proof here
      uses it yet. It is for the channel check of the validator. A packet
      of the image does not owe it, because the validator takes such a
@@ -670,11 +670,11 @@ handler bodies remains open.
      the extracted `dispatch_selected` and from `Enters`: `dispatch_into`
      clears the buffer and calls `dispatch_selected`. `Takes` says the
      same of `take_timers_into`, whose inner function
-     `take_superseded_timers` is extracted and proved (`Into.take`). The
-     two methods share one `impl`, which also calls the dispatcher of
-     Swift. It extracts only when the handlers of Swift do. `Enters` and
-     `Takes` stay premises until then. A run with Swift needs an `Enters`
-     of its own.
+     `take_superseded_timers` is proved in `Into.take`. `Into.enters` and
+     `Into.takes` prove both from the extracted `impl` of the dispatcher.
+     Their premise is that the driver uses it (`d.ops`). `Into.enters` is
+     about a run without Swift. A run with Swift needs an `Enters` of its
+     own, and its handlers are extracted but not proved.
    - `Inv` in the initial state. One queue per switch LP is an admission
      check. Scalar also runs unvalidated images with several queues per
      switch, which this theorem does not cover.
@@ -1195,8 +1195,9 @@ handler bodies remains open.
    ([RemoteOpen.lean](RemoteOpen.lean)) has those of the remote arrival at a
    host. There `kinds` is the step of the packet kinds without a case, and
    `left` is their case. What remains besides them:
-   - *The driver:* `Enters` and `Takes`. The shipped function that each
-     arm calls (`Routes`) follows from `Enters` (`Routed.lean`).
+   - *The driver:* `Enters` and `Takes`. `Routed.lean` proves both for the
+     shipped dispatcher (`Into.enters`, `Into.takes`), and from `Enters` the
+     shipped function that each arm calls (`Routes`).
    - *The image:* `StaticImageWellFormed`, `DescriptorOracleWellFormed`,
      that no packet visits an LP twice, and `Accepted`: the lengths of the
      tables, and that a flow has one sender. `Mapped` ([Mapped.lean](Mapped.lean))

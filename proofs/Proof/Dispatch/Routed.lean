@@ -6,8 +6,9 @@ import Proof.Dispatch.SwitchReady
 
 The arms take `Routes` as a premise: for its transition, the driver calls the
 handler that the arm is about. Here it follows from the extracted text of
-`dispatch_selected`, for all nine transitions. What is left is `Enters`, the
-text of `dispatch_into`, which also calls the handlers of Swift. -/
+`dispatch_selected`, for all nine transitions, and from `Enters`. `enters` and
+`takes` prove `Enters` and `Takes` for a driver whose dispatcher is the shipped
+one. `enters` is about a run without Swift. -/
 
 namespace DispatchProof.Into
 
@@ -61,5 +62,19 @@ theorem timeout (enters : Enters d (shipped HPCC SPRAY)) :
 
 theorem pacing (enters : Enters d (shipped HPCC SPRAY)) :
     Routes d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer HPCC SPRAY) := direct enters
+
+/-- **`dispatch_into` clears the buffer and calls `dispatch_selected`** in a run without Swift. -/
+theorem enters (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY false) :
+    Enters d (shipped HPCC SPRAY) := fun x n h a old => by
+  rw [ops]
+  simp [scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.dispatch_into, alloc.vec.Vec.clear, shipped]
+
+/-- **`take_timers_into` clears its buffer and calls `take_superseded_timers`**, with and without Swift. -/
+theorem takes {SWIFT : Bool}
+    (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT) :
+    Takes d := fun y prev => by
+  rw [ops]
+  simp only [scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.take_timers_into, alloc.vec.Vec.clear]
+  exact (bind_ok _ _).trans pass
 
 end DispatchProof.Into
