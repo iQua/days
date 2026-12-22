@@ -97,6 +97,38 @@ private theorem observed_ledger {x y : Rust} {p : image.PacketDescriptor}
     · simp [retainedIn, h, gone, hit, List.find?_append]
     · simp [retainedIn, eq, h, hit, List.find?_append, Ne.symm h]
 
+/-- `get_mut` of the retained packets reads one, and a write through it changes only this one. -/
+theorem retained_mut {m : alloc.collections.btree.map.BTreeMap event.PayloadId image.PacketDescriptor alloc.alloc.Global}
+    {id : event.PayloadId} {o : Option image.PacketDescriptor}
+    {back : Option image.PacketDescriptor →
+      alloc.collections.btree.map.BTreeMap event.PayloadId image.PacketDescriptor alloc.alloc.Global}
+    (read : alloc.collections.btree.map.BTreeMap.get_mut alloc.alloc.Global.Insts.CoreAllocAllocatorClone
+      (core.borrow.Borrow.Blanket event.PayloadId) event.PayloadId.Insts.CoreCmpOrd event.PayloadId.Insts.CoreCmpOrd
+      m id = ok (o, back)) :
+    o = retainedIn m id ∧ (o = none → retainedIn (back none) = retainedIn m) ∧
+      ∀ w, o ≠ none → ∀ i, retainedIn (back (some w)) i = if i.val = id.val then some w else retainedIn m i := by
+  simp only [alloc.collections.btree.map.BTreeMap.get_mut] at read
+  rcases Library.split id m.entries with ⟨look, absent⟩ | ⟨before, t, w, after, look, eq, hit, others⟩
+  · have look : Entries.split core.borrow.Borrow.Blanket.borrow event.PayloadId.Insts.CoreCmpOrd.cmp id m.entries = _ := look
+    simp only [look, bind_ok] at read
+    cases same read
+    have gone : retainedIn m id = none := by simpa [retainedIn, List.find?_eq_none] using absent
+    exact ⟨gone.symm, fun _ => rfl, fun _ bad => absurd rfl bad⟩
+  · have look : Entries.split core.borrow.Borrow.Blanket.borrow event.PayloadId.Insts.CoreCmpOrd.cmp id m.entries = _ := look
+    simp only [look, bind_ok] at read
+    cases same read
+    have gone : before.find? (·.1.val = id.val) = none := by simpa [List.find?_eq_none] using others
+    refine ⟨by simp [retainedIn, eq, List.find?_append, gone, hit], nofun, fun w' _ i => ?_⟩
+    by_cases h : i.val = id.val
+    · simp [retainedIn, h, gone, hit, List.find?_append]
+    · simp [retainedIn, eq, h, hit, List.find?_append, Ne.symm h]
+
+/-- **The retained packet `p` becomes `d`, and keeps its CE bit.** The others stay. -/
+def Restamped (old new : alloc.collections.btree.map.BTreeMap event.PayloadId image.PacketDescriptor alloc.alloc.Global)
+    (p : Nat) (d : image.PacketDescriptor) : Prop :=
+  ∀ i, retainedIn new i = retainedIn old i ∨ i.val = p ∧ ∃ r, retainedIn old i = some r ∧
+    retainedIn new i = some { d with ecn_marked := d.ecn_marked || r.ecn_marked }
+
 private theorem noticed {x z : Rust} {p : image.PacketDescriptor}
     (run : (if (ledger x).full then scalar.record.observe sink x p else ok x) = ok z) :
     ledger z = if (ledger x).full then (ledger x).observe p else ledger x := by

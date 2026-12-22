@@ -1456,10 +1456,13 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      arrivals and the departures of the engine are those of the model.
      `Execution.sees` says it for a run in which each handler records what
      its event records. The table `recording` ([Binding.lean](Binding.lean)) has one
-     line for each handler for which this is proved: `switch_tx_ready`,
-     `switch_tx_complete` and `host_tx_complete`. **Six are open:**
-     `host_packet_arrival`, `host_pacing_timer`, `host_tx_ready`,
+     line for each handler for which this is proved: `host_tx_ready`,
+     `host_tx_complete`, `switch_tx_ready` and `switch_tx_complete`. **Five are open:**
+     `host_packet_arrival`, `host_pacing_timer`,
      `host_retransmission_timeout`, `host_remote_arrival` and `switch_remote_arrival`.
+     The relation `Reports` ([SwitchState.lean](SwitchState.lean)) also keeps the CE bits: on a link
+     without propagation delay the next switch can set the bit before the completion
+     runs, and Rust then records the packet with it. The record has the bit already.
      The bodies state what their events record. One is not finished: at the
      arrival at a host no protocol gives `Plan.ends` yet, the record of the packet that
      arrives.

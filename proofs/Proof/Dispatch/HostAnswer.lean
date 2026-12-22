@@ -169,7 +169,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     · exact quiet _ (by simp [k]) (by simp [k]) (by simp [k])
     · exact quiet _ (by simp [k]) (by simp [k]) (by simp [k])
     · exact absurd k (soon row inside)
-  refine ⟨seq, rows, req, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun on => by rw [role] at on; cases on⟩⟩
+  refine ⟨seq, rows, req, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun on => by rw [role, remote] at on; cases on⟩⟩
   · rw [held]
     exact timers
   · change Model.arena (hostStorage sentBits) y = _
