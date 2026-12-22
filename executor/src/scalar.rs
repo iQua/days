@@ -1416,31 +1416,31 @@ enum HostStore {
 impl HostStore {
     /// The Scalar LP's store: the image's host states and an index built from each.
     fn tables(states: Vec<HostState>, joins: &[FlowId]) -> Self {
-        let indices = states
-            .iter()
-            .map(|state| HostStageSlot::build(state, joins))
-            .collect();
-        let has_swift = states.iter().any(swift::host_has_swift);
-        let tables = HostTables { states, indices };
-        if has_swift {
-            let swift_tables = tables
-                .states
-                .iter()
-                .map(swift::build_host_swift_tables)
-                .collect();
-            let swift_positions = tables
-                .states
-                .iter()
-                .map(swift::host_swift_positions)
-                .collect();
-            Self::TableSwift(Box::new(SwiftHostTables {
-                tables,
-                swift_tables,
-                swift_positions,
-            }))
-        } else {
-            Self::Table(Box::new(tables))
+        let mut indices = Vec::with_capacity(states.len());
+        let mut has_swift = false;
+        let mut slot = 0;
+        while slot < states.len() {
+            indices.push(HostStageSlot::build(&states[slot], joins));
+            has_swift = has_swift || swift::host_has_swift(&states[slot]);
+            slot += 1;
         }
+        let tables = HostTables { states, indices };
+        if !has_swift {
+            return Self::Table(Box::new(tables));
+        }
+        let mut swift_tables = Vec::with_capacity(tables.states.len());
+        let mut swift_positions = Vec::with_capacity(tables.states.len());
+        let mut slot = 0;
+        while slot < tables.states.len() {
+            swift_tables.push(swift::build_host_swift_tables(&tables.states[slot]));
+            swift_positions.push(swift::host_swift_positions(&tables.states[slot]));
+            slot += 1;
+        }
+        Self::TableSwift(Box::new(SwiftHostTables {
+            tables,
+            swift_tables,
+            swift_positions,
+        }))
     }
 
     /// A CPU host LP's store: its one host and the index built from it.
@@ -1609,6 +1609,15 @@ struct SprayPacketEntry {
     value: u32,
 }
 
+impl SprayPacketEntry {
+    fn of(choice: crate::SprayPacketChoice) -> Self {
+        Self {
+            payload: choice.payload,
+            value: choice.value,
+        }
+    }
+}
+
 impl Resident for SprayPacketEntry {
     #[inline]
     fn payload(&self) -> PayloadId {
@@ -1633,6 +1642,22 @@ enum SprayFlowStore {
 }
 
 impl SprayFlowStore {
+    /// The flows `source` sends, in the image's order.
+    fn sourced(network: &SimulationImage, plan: &crate::SprayImage, source: NodeId) -> Self {
+        let mut ids = Vec::new();
+        let mut flows = Vec::new();
+        let mut i = 0;
+        while i < network.flows.len() && i < plan.flows.len() {
+            if network.flows[i].source == source {
+                ids.push(network.flows[i].id);
+                flows.push(plan.flows[i].clone());
+            }
+            i += 1;
+        }
+        let caches = vec![crate::SprayEpochCache::default(); flows.len()];
+        Self::Local { ids, flows, caches }
+    }
+
     fn flow_mut(
         &mut self,
         flow: FlowId,
@@ -1670,63 +1695,46 @@ struct SprayRuntime {
 impl SprayRuntime {
     #[cold]
     #[inline(never)]
-    fn for_scalar(spray: &crate::SprayImage) -> Self {
+    fn for_scalar(plan: &crate::SprayImage) -> Self {
         let mut packets = PacketStore::new();
-        for entry in &spray.packet_choices {
-            packets.insert(SprayPacketEntry {
-                payload: entry.payload,
-                value: entry.value,
-            });
+        let mut i = 0;
+        while i < plan.packet_choices.len() {
+            packets.insert(SprayPacketEntry::of(plan.packet_choices[i]));
+            i += 1;
         }
-        let caches = vec![crate::SprayEpochCache::default(); spray.flows.len()];
         Self {
             flows: SprayFlowStore::Dense {
-                flows: spray.flows.clone(),
-                caches,
+                flows: plan.flows.clone(),
+                caches: vec![crate::SprayEpochCache::default(); plan.flows.len()],
             },
             packets,
             departed: Vec::new(),
         }
     }
 
+    /// A CPU LP's runtime: the flows its host sources and the choices of its resident packets.
     #[cold]
     #[inline(never)]
     fn for_local(
-        image: &SimulationImage,
-        spray: &crate::SprayImage,
+        network: &SimulationImage,
+        plan: &crate::SprayImage,
         node: NodeDescriptor,
         resident: &PacketStore<ResidentPacket>,
     ) -> Self {
-        let flows = match node.kind {
-            NodeKind::Switch => SprayFlowStore::Empty,
-            NodeKind::Host => {
-                let mut ids = Vec::new();
-                let mut local = Vec::new();
-                for (desc, sf) in image.flows.iter().zip(&spray.flows) {
-                    if desc.source == node.id {
-                        ids.push(desc.id);
-                        local.push(sf.clone());
-                    }
-                }
-                let caches = vec![crate::SprayEpochCache::default(); local.len()];
-                SprayFlowStore::Local {
-                    ids,
-                    flows: local,
-                    caches,
-                }
-            }
-        };
         let mut packets = PacketStore::new();
-        for entry in &spray.packet_choices {
-            if resident.get(&entry.payload).is_some() {
-                packets.insert(SprayPacketEntry {
-                    payload: entry.payload,
-                    value: entry.value,
-                });
+        let mut i = 0;
+        while i < plan.packet_choices.len() {
+            let choice = plan.packet_choices[i];
+            if resident.contains_key(&choice.payload) {
+                packets.insert(SprayPacketEntry::of(choice));
             }
+            i += 1;
         }
         Self {
-            flows,
+            flows: match node.kind {
+                NodeKind::Switch => SprayFlowStore::Empty,
+                NodeKind::Host => SprayFlowStore::sourced(network, plan, node.id),
+            },
             packets,
             departed: Vec::new(),
         }
@@ -1877,6 +1885,14 @@ impl Resident for ResidentPacket {
     }
 }
 
+/// A set of payloads.
+impl Resident for PayloadId {
+    #[inline]
+    fn payload(&self) -> PayloadId {
+        *self
+    }
+}
+
 pub(crate) enum LocalNodeState {
     Host(HostState),
     Switch(SwitchState),
@@ -1953,15 +1969,6 @@ impl PfcClassOrders {
             None => None,
         }
     }
-}
-
-/// What construction derives from the switch queues it is given.
-struct DerivedSwitchQueues {
-    /// Each queue's byte counter, by state slot and queue slot.
-    bytes: Box<[Vec<u64>]>,
-    /// The (state slot, queue slot) of each FIFO PFC queue that starts with a class paused, whose
-    /// class order construction then builds (`ensure_pfc_order`).
-    paused_fifo_queues: Vec<(usize, usize)>,
 }
 
 /// Test-only count of the service decisions made at PFC switch queues and of the queued entries
@@ -2098,103 +2105,196 @@ struct TcpSendPlan {
     timer: Option<TcpTimerState>,
 }
 
-/// Only packet placements seed TCP wire state. Scalar also accepts
-/// unvalidated inputs here, so walk the tables directly without indexing
-/// them by a potentially invalid node slot.
-fn tcp_wire_payloads(image: &SimulationImage) -> BTreeSet<PayloadId> {
-    let arrivals = image
-        .initial_events
-        .iter()
-        .filter(|event| {
-            matches!(
-                event.kind,
-                EventKind::PacketArrival | EventKind::RemoteArrival
-            )
-        })
-        .map(|event| event.payload);
-    let hosts = image
-        .host_states
-        .iter()
-        .flat_map(|state| state.queue.iter().copied().chain(state.in_service));
-    let switches = image
-        .switch_states
-        .iter()
-        .flat_map(|state| &state.queues)
-        .flat_map(|queue| queue.queue.iter().copied().chain(queue.in_service));
-    arrivals.chain(hosts).chain(switches).collect()
+/// The payloads some event, queue or transmitter places on a wire. Only such placements seed TCP
+/// wire state. Scalar also accepts unvalidated inputs here, so walk the tables directly without
+/// indexing them by a potentially invalid node slot.
+fn tcp_wire_payloads(network: &SimulationImage) -> PacketStore<PayloadId> {
+    let mut live = PacketStore::new();
+    let mut i = 0;
+    while i < network.initial_events.len() {
+        let arrival = network.initial_events[i];
+        if let EventKind::PacketArrival | EventKind::RemoteArrival = arrival.kind {
+            live.insert(arrival.payload);
+        }
+        i += 1;
+    }
+    let mut slot = 0;
+    while slot < network.host_states.len() {
+        let state = &network.host_states[slot];
+        place_payloads(&mut live, state.queue.as_slices(), state.in_service);
+        slot += 1;
+    }
+    let mut slot = 0;
+    while slot < network.switch_states.len() {
+        let queues = &network.switch_states[slot].queues;
+        let mut q = 0;
+        while q < queues.len() {
+            place_payloads(&mut live, queues[q].queue.as_slices(), queues[q].in_service);
+            q += 1;
+        }
+        slot += 1;
+    }
+    live
+}
+
+/// Adds the packets of one egress port: its waiting packets and the one in service.
+fn place_payloads(
+    live: &mut PacketStore<PayloadId>,
+    waiting: (&[PayloadId], &[PayloadId]),
+    in_service: Option<PayloadId>,
+) {
+    let (left, right) = waiting;
+    let mut i = 0;
+    while i < left.len() {
+        live.insert(left[i]);
+        i += 1;
+    }
+    let mut i = 0;
+    while i < right.len() {
+        live.insert(right[i]);
+        i += 1;
+    }
+    if let Some(payload) = in_service {
+        live.insert(payload);
+    }
+}
+
+fn has_tcp_data(packets: &[PacketDescriptor]) -> bool {
+    let mut i = 0;
+    while i < packets.len() {
+        if matches!(packets[i].kind, PacketKind::TcpData(_)) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// The packets a run starts with: all of the image's, except the TCP segments no wire carries.
+fn import_packets(
+    network: &SimulationImage,
+    packets: &mut PacketStore<ResidentPacket>,
+) -> Result<(), ExecutionError> {
+    let live = if has_tcp_data(&network.initial_packets) {
+        tcp_wire_payloads(network)
+    } else {
+        PacketStore::new()
+    };
+    let mut i = 0;
+    while i < network.initial_packets.len() {
+        let packet = network.initial_packets[i];
+        if !matches!(packet.kind, PacketKind::TcpData(_)) || live.contains_key(&packet.id) {
+            load_packet(packets, packet)?;
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// Makes `descriptor` resident with no transmission in progress. A failed construction is
+/// discarded, so one store access is enough: it need not look for a duplicate first.
+fn load_packet(
+    packets: &mut PacketStore<ResidentPacket>,
+    descriptor: PacketDescriptor,
+) -> Result<(), ExecutionError> {
+    let packet = ResidentPacket {
+        descriptor,
+        source_time_ns: None,
+        transmitters: 0,
+        terminal: false,
+    };
+    if packets.insert(packet).is_some() {
+        return Err(ExecutionError::DuplicatePayload(descriptor.id));
+    }
+    Ok(())
+}
+
+fn enter_packets(
+    packets: &mut PacketStore<ResidentPacket>,
+    mut packet: impl FnMut() -> Option<PacketDescriptor>,
+) -> Result<(), ExecutionError> {
+    while let Some(descriptor) = packet() {
+        load_packet(packets, descriptor)?;
+    }
+    Ok(())
+}
+
+/// Counts the transmission in progress at each host.
+fn start_hosts(
+    packets: &mut PacketStore<ResidentPacket>,
+    node: NodeId,
+    hosts: &[HostState],
+) -> Result<(), ExecutionError> {
+    let mut slot = 0;
+    while slot < hosts.len() {
+        let in_service = hosts[slot].in_service;
+        if let Some(payload) = in_service {
+            residency::start(packets, node, payload)?;
+        }
+        slot += 1;
+    }
+    Ok(())
+}
+
+/// Counts the transmission in progress at each switch queue.
+fn start_switches(
+    packets: &mut PacketStore<ResidentPacket>,
+    node: NodeId,
+    switches: &[SwitchState],
+) -> Result<(), ExecutionError> {
+    let mut slot = 0;
+    while slot < switches.len() {
+        start_queues(packets, node, &switches[slot].queues)?;
+        slot += 1;
+    }
+    Ok(())
+}
+
+fn start_queues(
+    packets: &mut PacketStore<ResidentPacket>,
+    node: NodeId,
+    queues: &[crate::SwitchQueueState],
+) -> Result<(), ExecutionError> {
+    let mut q = 0;
+    while q < queues.len() {
+        let in_service = queues[q].in_service;
+        if let Some(payload) = in_service {
+            residency::start(packets, node, payload)?;
+        }
+        q += 1;
+    }
+    Ok(())
+}
+
+fn owns_selective_roce(hosts: &[HostState]) -> bool {
+    let mut slot = 0;
+    while slot < hosts.len() {
+        if hosts[slot].has_selective_roce() {
+            return true;
+        }
+        slot += 1;
+    }
+    false
 }
 
 impl<'image> TransitionState<'image> {
-    pub(crate) fn new(
-        image: &'image SimulationImage,
+    /// The state over `network` before any LP or packet is loaded.
+    fn blank(
+        network: &'image SimulationImage,
+        local_node: Option<NodeDescriptor>,
         observation_mode: ObservationMode,
-    ) -> Result<Self, ExecutionError> {
-        let mut packets = PacketStore::new();
-        let tcp_sent_segments =
-            crate::tcp_ledger::seed_image(image).map_err(tcp_segment_conflict_error)?;
-        let live_payloads = tcp_wire_payloads(image);
-        for descriptor in image.initial_packets.iter().copied() {
-            if matches!(descriptor.kind, PacketKind::TcpData(_))
-                && !live_payloads.contains(&descriptor.id)
-            {
-                continue;
-            }
-            if packets
-                .insert(ResidentPacket {
-                    descriptor,
-                    source_time_ns: None,
-                    transmitters: 0,
-                    terminal: false,
-                })
-                .is_some()
-            {
-                return Err(ExecutionError::DuplicatePayload(descriptor.id));
-            }
-        }
-        for payload in image
-            .host_states
-            .iter()
-            .filter_map(|state| state.in_service)
-            .chain(
-                image
-                    .switch_states
-                    .iter()
-                    .flat_map(|state| &state.queues)
-                    .filter_map(|queue| queue.in_service),
-            )
-        {
-            let packet = packets
-                .get_mut(&payload)
-                .ok_or(ExecutionError::UnknownPacket(payload))?;
-            packet.transmitters = packet
-                .transmitters
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(NodeId(0)))?;
-        }
-
-        let hosts = HostStore::tables(image.host_states.clone(), &image.stage_joins);
-        let switch_states = image.switch_states.clone();
-        let DerivedSwitchQueues {
-            bytes: switch_queue_bytes,
-            paused_fifo_queues,
-        } = derive_switch_queue_bytes(image, &switch_states, None, &packets)?;
-
-        let has_selective_roce = hosts.slices().0.iter().any(HostState::has_selective_roce);
-        let spray = image
-            .spray
-            .as_deref()
-            .map(|spray| Box::new(SprayRuntime::for_scalar(spray)));
-        let mut state = Self {
-            image,
-            hosts,
-            switch_states,
-            switch_queue_bytes,
+    ) -> Self {
+        Self {
+            image: network,
+            hosts: HostStore::Empty,
+            switch_states: Vec::new(),
+            switch_queue_bytes: Vec::new().into_boxed_slice(),
             switch_pfc_orders: None,
-            spray,
-            local_node: None,
-            packets,
+            spray: None,
+            local_node,
+            packets: PacketStore::new(),
             observation_mode,
-            has_selective_roce,
+            has_selective_roce: false,
             summary: RunSummary::default(),
             observed_packets: BTreeMap::new(),
             departures: Vec::new(),
@@ -2202,126 +2302,99 @@ impl<'image> TransitionState<'image> {
             tcp_transitions: Vec::new(),
             aqm_transitions: Vec::new(),
             mechanism_transitions: Vec::new(),
-            tcp_sent_segments,
+            tcp_sent_segments: BTreeMap::new(),
             superseded_timers: Vec::new(),
             stage_probe: StageScanProbe::default(),
             pfc_service_probe: PfcServiceProbe::default(),
-        };
-        for (state_slot, queue_slot) in paused_fifo_queues {
-            state.ensure_pfc_order(state_slot, queue_slot)?;
         }
+    }
+
+    pub(crate) fn new(
+        network: &'image SimulationImage,
+        observation_mode: ObservationMode,
+    ) -> Result<Self, ExecutionError> {
+        let mut state = Self::blank(network, None, observation_mode);
+        state.tcp_sent_segments = seeded(crate::tcp_ledger::seed_image(network))?;
+        import_packets(network, &mut state.packets)?;
+        start_hosts(&mut state.packets, NodeId(0), &network.host_states)?;
+        start_switches(&mut state.packets, NodeId(0), &network.switch_states)?;
+        state.has_selective_roce = owns_selective_roce(&network.host_states);
+        state.hosts = HostStore::tables(network.host_states.clone(), &network.stage_joins);
+        state.switch_states = network.switch_states.clone();
+        if let Some(plan) = &network.spray {
+            state.spray = Some(Box::new(SprayRuntime::for_scalar(plan)));
+        }
+        state.derive_switch_queues()?;
         Ok(state)
     }
 
+    /// The state of one CPU LP. `packet` yields the packets resident at it, `tcp_segments` are the
+    /// segments its host's flows have sent.
     pub(crate) fn new_local(
-        image: &'image SimulationImage,
+        network: &'image SimulationImage,
         node: NodeDescriptor,
-        packets: impl IntoIterator<Item = PacketDescriptor>,
-        tcp_segment_seeds: impl IntoIterator<Item = PacketDescriptor>,
+        packet: impl FnMut() -> Option<PacketDescriptor>,
+        tcp_segments: &[PacketDescriptor],
         observation_mode: ObservationMode,
     ) -> Result<Self, ExecutionError> {
-        let (hosts, switch_states) = match node.kind {
+        let slot = node.state_slot as usize;
+        let absent = ExecutionError::InvalidStateSlot {
+            node: node.id,
+            kind: node.kind,
+            state_slot: node.state_slot,
+        };
+        let mut state = Self::blank(network, Some(node), observation_mode);
+        match node.kind {
             NodeKind::Host => {
-                let state = image
-                    .host_states
-                    .get(node.state_slot as usize)
-                    .cloned()
-                    .ok_or(ExecutionError::InvalidStateSlot {
-                        node: node.id,
-                        kind: node.kind,
-                        state_slot: node.state_slot,
-                    })?;
-                (HostStore::local(state, &image.stage_joins), Vec::new())
+                if slot >= network.host_states.len() {
+                    return Err(absent);
+                }
+                let host = &network.host_states[slot];
+                state.has_selective_roce = host.has_selective_roce();
+                state.hosts = HostStore::local(host.clone(), &network.stage_joins);
             }
             NodeKind::Switch => {
-                let state = image
-                    .switch_states
-                    .get(node.state_slot as usize)
-                    .cloned()
-                    .ok_or(ExecutionError::InvalidStateSlot {
-                        node: node.id,
-                        kind: node.kind,
-                        state_slot: node.state_slot,
-                    })?;
-                (HostStore::Empty, vec![state])
-            }
-        };
-
-        let mut resident = PacketStore::new();
-        for descriptor in packets {
-            if resident
-                .insert(ResidentPacket {
-                    descriptor,
-                    source_time_ns: None,
-                    transmitters: 0,
-                    terminal: false,
-                })
-                .is_some()
-            {
-                return Err(ExecutionError::DuplicatePayload(descriptor.id));
+                if slot >= network.switch_states.len() {
+                    return Err(absent);
+                }
+                state.switch_states = vec![network.switch_states[slot].clone()];
             }
         }
-        let tcp_sent_segments =
-            crate::tcp_ledger::seed_packets(hosts.slices().0, tcp_segment_seeds)
-                .map_err(tcp_segment_conflict_error)?;
-        let in_service = match node.kind {
-            NodeKind::Host => hosts.slices().0[0]
-                .in_service
-                .into_iter()
-                .collect::<Vec<_>>(),
-            NodeKind::Switch => switch_states[0]
-                .queues
-                .iter()
-                .filter_map(|queue| queue.in_service)
-                .collect(),
-        };
-        for payload in in_service {
-            let packet = resident
-                .get_mut(&payload)
-                .ok_or(ExecutionError::UnknownPacket(payload))?;
-            packet.transmitters = packet
-                .transmitters
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
+        enter_packets(&mut state.packets, packet)?;
+        match node.kind {
+            NodeKind::Host => {
+                let host = &network.host_states[slot..slot + 1];
+                state.tcp_sent_segments =
+                    seeded(crate::tcp_ledger::seed_packets(host, tcp_segments))?;
+                start_hosts(&mut state.packets, node.id, host)?;
+            }
+            NodeKind::Switch => {
+                start_switches(&mut state.packets, node.id, &state.switch_states)?;
+            }
         }
-
-        let DerivedSwitchQueues {
-            bytes: switch_queue_bytes,
-            paused_fifo_queues,
-        } = derive_switch_queue_bytes(image, &switch_states, Some(node), &resident)?;
-
-        let has_selective_roce = hosts.slices().0.iter().any(HostState::has_selective_roce);
-        let spray = image
-            .spray
-            .as_deref()
-            .map(|spray| Box::new(SprayRuntime::for_local(image, spray, node, &resident)));
-        let mut state = Self {
-            image,
-            hosts,
-            switch_states,
-            switch_queue_bytes,
-            switch_pfc_orders: None,
-            spray,
-            local_node: Some(node),
-            packets: resident,
-            observation_mode,
-            has_selective_roce,
-            summary: RunSummary::default(),
-            observed_packets: BTreeMap::new(),
-            departures: Vec::new(),
-            arrivals: Vec::new(),
-            tcp_transitions: Vec::new(),
-            aqm_transitions: Vec::new(),
-            mechanism_transitions: Vec::new(),
-            tcp_sent_segments,
-            superseded_timers: Vec::new(),
-            stage_probe: StageScanProbe::default(),
-            pfc_service_probe: PfcServiceProbe::default(),
-        };
-        for (state_slot, queue_slot) in paused_fifo_queues {
-            state.ensure_pfc_order(state_slot, queue_slot)?;
+        if let Some(plan) = &network.spray {
+            let runtime = SprayRuntime::for_local(network, plan, node, &state.packets);
+            state.spray = Some(Box::new(runtime));
         }
+        state.derive_switch_queues()?;
         Ok(state)
+    }
+
+    /// Derives each switch queue's waiting byte count, and the class order of each FIFO PFC queue
+    /// the image pauses.
+    fn derive_switch_queues(&mut self) -> Result<(), ExecutionError> {
+        let owners = match self.local_node {
+            Some(node) => vec![Some(node.id); self.switch_states.len()],
+            None => switch_owners(&self.image.nodes, self.switch_states.len()),
+        };
+        let mut paused = Vec::new();
+        let bytes = switch_bytes(&self.packets, &owners, &self.switch_states, &mut paused)?;
+        self.switch_queue_bytes = bytes.into_boxed_slice();
+        if !paused.is_empty() {
+            let orders = class_orders(self.image, &self.packets, &self.switch_states, &paused)?;
+            self.switch_pfc_orders = Some(Box::new(PfcClassOrders(orders)));
+        }
+        Ok(())
     }
 
     /// Drains the eager-removal obligations produced by the last dispatch.
@@ -3735,23 +3808,6 @@ impl<'image> TransitionState<'image> {
         }
     }
 
-    /// Gives a FIFO PFC queue its class order if it has none; returns the queued entries read.
-    fn ensure_pfc_order(
-        &mut self,
-        state_slot: usize,
-        queue_slot: usize,
-    ) -> Result<usize, ExecutionError> {
-        if self
-            .switch_states
-            .get(state_slot)
-            .and_then(|state| state.queues.get(queue_slot))
-            .is_none()
-        {
-            return Ok(0);
-        }
-        pfc::reception::ensure(self, state_slot, queue_slot)
-    }
-
     #[cfg_attr(feature = "viz", inline(always))]
     fn link(&self, id: LinkId) -> Result<&'image crate::LinkDescriptor, ExecutionError> {
         indexed_lookup(&self.image.links, id.0, |link| link.id == id)
@@ -4006,6 +4062,15 @@ impl<'image> TransitionState<'image> {
     }
 }
 
+fn seeded(
+    ledger: Result<crate::tcp_ledger::TcpSegmentLedger, crate::tcp_ledger::TcpSegmentConflict>,
+) -> Result<crate::tcp_ledger::TcpSegmentLedger, ExecutionError> {
+    match ledger {
+        Ok(ledger) => Ok(ledger),
+        Err(conflict) => Err(tcp_segment_conflict_error(conflict)),
+    }
+}
+
 pub(crate) fn tcp_segment_conflict_error(
     conflict: crate::tcp_ledger::TcpSegmentConflict,
 ) -> ExecutionError {
@@ -4255,50 +4320,111 @@ enum QueueAdmissionAction {
     Drop,
 }
 
-fn derive_switch_queue_bytes(
-    image: &SimulationImage,
-    switch_states: &[SwitchState],
-    local_node: Option<NodeDescriptor>,
+/// The switch LP of each state slot. If nodes share a slot, the last one owns it.
+fn switch_owners(nodes: &[NodeDescriptor], slots: usize) -> Vec<Option<NodeId>> {
+    let mut owners = vec![None; slots];
+    let mut i = 0;
+    while i < nodes.len() {
+        let slot = nodes[i].state_slot as usize;
+        if let NodeKind::Switch = nodes[i].kind {
+            if slot < slots {
+                owners[slot] = Some(nodes[i].id);
+            }
+        }
+        i += 1;
+    }
+    owners
+}
+
+/// The waiting byte count of each switch queue, by state slot and queue slot. Appends to `paused`
+/// the queues that need a class order now.
+fn switch_bytes(
     packets: &PacketStore<ResidentPacket>,
-) -> Result<DerivedSwitchQueues, ExecutionError> {
-    let mut node_ids = vec![None; switch_states.len()];
-    if let Some(node) = local_node {
-        if node.kind == NodeKind::Switch {
-            node_ids[0] = Some(node.id);
-        }
-    } else {
-        for node in &image.nodes {
-            if node.kind == NodeKind::Switch {
-                if let Some(slot) = node_ids.get_mut(node.state_slot as usize) {
-                    *slot = Some(node.id);
-                }
-            }
-        }
+    owners: &[Option<NodeId>],
+    switches: &[SwitchState],
+    paused: &mut Vec<(usize, usize)>,
+) -> Result<Vec<Vec<u64>>, ExecutionError> {
+    let mut bytes = Vec::with_capacity(switches.len());
+    let mut slot = 0;
+    while slot < switches.len() {
+        let owner = owners[slot];
+        let Some(node) = owner else {
+            return Err(ExecutionError::UnknownNode(NodeId(slot as u64)));
+        };
+        let queues = &switches[slot].queues;
+        bytes.push(queue_bytes(packets, node, slot, queues, paused)?);
+        slot += 1;
     }
-    let mut paused_fifo_queues = Vec::new();
-    let mut bytes = Vec::with_capacity(switch_states.len());
-    for (state_slot, state) in switch_states.iter().enumerate() {
-        let node =
-            node_ids[state_slot].ok_or(ExecutionError::UnknownNode(NodeId(state_slot as u64)))?;
-        let mut queue_bytes = Vec::with_capacity(state.queues.len());
-        for (queue_slot, queue) in state.queues.iter().enumerate() {
-            let (qb, build) = pfc::order::restore(
-                node,
-                matches!(queue.scheduler, SchedulerKind::Fifo),
-                queue.pfc_state().map(|state| &state.paused_by_controller),
-                queue.queue.as_slices(),
-                |id| packets.get(&id).map(|packet| packet.descriptor.size_bytes),
-            )?;
-            if build {
-                paused_fifo_queues.push((state_slot, queue_slot));
-            }
-            queue_bytes.push(qb);
+    Ok(bytes)
+}
+
+/// `switch_bytes` for the queues of the switch at state slot `slot`.
+fn queue_bytes(
+    packets: &PacketStore<ResidentPacket>,
+    node: NodeId,
+    slot: usize,
+    queues: &[crate::SwitchQueueState],
+    paused: &mut Vec<(usize, usize)>,
+) -> Result<Vec<u64>, ExecutionError> {
+    let mut bytes = Vec::with_capacity(queues.len());
+    let mut q = 0;
+    while q < queues.len() {
+        let (waiting, build) = restore_queue(packets, node, &queues[q])?;
+        if build {
+            paused.push((slot, q));
         }
-        bytes.push(queue_bytes);
+        bytes.push(waiting);
+        q += 1;
     }
-    Ok(DerivedSwitchQueues {
-        bytes: bytes.into_boxed_slice(),
-        paused_fifo_queues,
+    Ok(bytes)
+}
+
+fn restore_queue(
+    packets: &PacketStore<ResidentPacket>,
+    node: NodeId,
+    queue: &crate::SwitchQueueState,
+) -> Result<(u64, bool), ExecutionError> {
+    let sets = match &queue.pfc {
+        Some(crate::SwitchLinkControl::Pfc(pfc)) => Some(&pfc.paused_by_controller),
+        _ => None,
+    };
+    pfc::order::restore(
+        node,
+        matches!(queue.scheduler, SchedulerKind::Fifo),
+        sets,
+        queue.queue.as_slices(),
+        |id| packets.get(&id).map(|packet| packet.descriptor.size_bytes),
+    )
+}
+
+/// The class order of each queue in `queues`, a list of (state slot, queue slot).
+fn class_orders(
+    network: &SimulationImage,
+    packets: &PacketStore<ResidentPacket>,
+    switches: &[SwitchState],
+    queues: &[(usize, usize)],
+) -> Result<BTreeMap<(usize, usize), PfcClassOrder>, ExecutionError> {
+    let mut orders = BTreeMap::new();
+    let mut i = 0;
+    while i < queues.len() {
+        let (slot, queue) = queues[i];
+        let waiting = switches[slot].queues[queue].queue.as_slices();
+        orders.insert((slot, queue), class_order(network, packets, waiting)?);
+        i += 1;
+    }
+    Ok(orders)
+}
+
+fn class_order(
+    network: &SimulationImage,
+    packets: &PacketStore<ResidentPacket>,
+    waiting: (&[PayloadId], &[PayloadId]),
+) -> Result<PfcClassOrder, ExecutionError> {
+    let (left, right) = waiting;
+    PfcClassOrder::build(Default::default(), left, right, |id| {
+        let packet = resident_packet(packets, id)?;
+        let flow = image_flow(network, packet.flow)?;
+        Ok(usize::from(flow.packet_priority(packet.kind)))
     })
 }
 

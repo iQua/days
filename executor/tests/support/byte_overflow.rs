@@ -47,6 +47,7 @@ pub fn full_queue(mut image: SimulationImage) -> SimulationImage {
     let mut earlier = image.initial_packets[1];
     earlier.id = PayloadId(6);
     image.initial_packets.push(earlier);
+    image.host_states[0].next_payload_seq = 3;
     let switch = &mut image.switch_states[0];
     switch.queues[0].tx_ready_pending = false;
     switch.queues[0].in_service = Some(earlier.id);
