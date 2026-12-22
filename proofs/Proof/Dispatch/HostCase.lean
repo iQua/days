@@ -680,10 +680,16 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     cases reply <;> simp [plan, new]
   refine E.answers (SPRAY := SPRAY) (net := net) (fits := fits) (rows := rows) (blank := blank) (req := req)
     apart (given.filled (run.still there)) owned ids distinct run.quiet buf held rest' sync wf live mem owner
-    (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl rfl ?order F.grows single ?counted
+    (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl ?soon ?order F.grows single ?counted
     ?echo ?brought ?own ?again ?starts (run.booked there) (run.carried there) empty batch wires does request
     (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there) F.paths renewed F.flag (congrArg Prod.snd F.slots)
     (F.ledger ▸ (run.still there).sent) ?shows ?fit ?queued ?records next
+  case soon =>
+    intro row inside is
+    obtain ⟨_, _, wake | ⟨timer | timer, _⟩⟩ := rings row inside
+    · rw [wake] at is; cases is
+    · rw [timer] at is; cases is
+    · rw [timer] at is; cases is
   case order => simpa [plan, Join.own] using order
   case counted =>
     intro p inside
