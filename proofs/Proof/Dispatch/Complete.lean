@@ -66,10 +66,6 @@ structure Owed (r : Setting HeapT M A Y) : Prop where
   sized : ∀ {x y s n a old out}, r.During x s →
     Call r.d r.image r.values.marks r.facts.timers x y s n .HostRemoteArrival a old out →
     ∀ p t, r.facts.identity y p = some t → ¬Below r.image r.facts.counter s p → r.fits t
-  /-- `Clocking`: the same for the packets of a pacing timer. -/
-  paced : ∀ {x y s n a old out}, r.During x s →
-    Call r.d r.image r.values.marks r.facts.timers x y s n .HostPacingTimer a old out →
-    ∀ p t, r.facts.identity y p = some t → ¬Below r.image r.facts.counter s p → r.fits t
   /-- `Clocking`: a new stage notice belongs to a stage of a collective. -/
   noticed : ∀ u, r.fits u → u.kind = .stageNotify → Noticed r.net u.flow
 
@@ -116,7 +112,7 @@ theorem Approved.arms (p : Approved im (pathsOf (first c d sides im x log).setti
     timeout := ⟨plain, fun _ fits => fits⟩
     pacing := ⟨plain, Launch.ways (l := first c d sides im x log) p.toPassed o.tabled channels
       (Passed.formed (l := first c d sides im x log) p.toPassed start o).1.1
-      (Passed.facts (l := first c d sides im x log) p.toPassed start o) staging start owed.noticed, owed.paced⟩ }
+      (Passed.facts (l := first c d sides im x log) p.toPassed start o) staging start owed.noticed, staging.timers, fun _ fits => fits⟩ }
 
 /-- **The run of the shipped driver**, for an accepted image without HPCC, spraying and Swift. -/
 theorem first_run (p : Approved im (pathsOf (first c d sides im x log).setting.values.chosen))

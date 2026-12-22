@@ -1362,9 +1362,9 @@ nine handler bodies for a run without HPCC, spraying and Swift
    - *The driver and the contracts:* `Driven`, `Startup`, the calls of the loop, and `StorageOK`.
    - *What the arms still owe* (`Owed`): no host has a stage when a packet
      arrives (`unstaged`), Go-back-N feedback reaches a pair without a selective
-     record (`bare`), each packet that a remote arrival (`sized`) or a pacing timer
-     (`paced`) makes meets the channel check, and a new stage notice belongs
-     to a stage of a collective (`noticed`).
+     record (`bare`), each packet that a remote arrival makes meets the channel
+     check (`sized`), and a new stage notice belongs to a stage of a collective
+     (`noticed`).
 
    No theorem says yet that a concrete image meets all premises together.
 
@@ -1390,10 +1390,10 @@ nine handler bodies for a run without HPCC, spraying and Swift
      (`validate.rs` refuses other images). From it follow the wiring of the
      links, where data of a flow starts, and where an answer starts.
    - *New packets:* the invariant keeps a condition `fits` for each stored
-     packet. The packet arrival and the timeout prove `Edges.Fits` for each new packet
+     packet. The packet arrival, the pacing timer and the timeout prove `Edges.Fits` for each new packet
      (a packet boundary of its flow, and a size that the validator's channel check
      covers), so there `sized` asks only that `Edges.Fits` implies `fits`. The
-     remote arrival and the pacing timer still have `sized` as a premise about each call.
+     remote arrival still has `sized` as a premise about each call.
    - *Arriving packets:* `Arriving` says that no data packet of a TCP flow is
      empty (`full`; `Edges.nonempty` gives it from the image). That a pending arrival at a source is data at the first LP
      of its course comes from the run (`InRun.begins`).
@@ -1401,8 +1401,9 @@ nine handler bodies for a run without HPCC, spraying and Swift
      (`Setting.Tokens`). That it stays comes from the run (`InRun.tokens`,
      `Mapped.token`).
    - *Pacing timers:* `Clocking` ([PacingOpen.lean](PacingOpen.lean)) says
-     that a stage message has a channel of its own (`ways`) and that a new packet
-     `fits` (`sized`).
+     that a stage message has a channel of its own (`ways`) and that the timer of a
+     compute stage has 0 bytes (`timers`; `Staging.timers` gives it from the
+     validator's check).
    - *Stages:* `Open.staffed` says that no stage has a TCP sender, a limit of
      the present arms, and that a compute stage has a constant source. The remote
      arrival at a host holds only without stages (`Remote.unstaged`).
