@@ -16,7 +16,7 @@ open HostArm (kindOf pathsOf)
 
 variable {HeapT M A Y : Type} [Ord M]
 
-/-- **Only switches relay packets** on the routes of the image. -/
+/-- **Only switches relay packets** on the routes of the image. `flows::check` says so. -/
 def Relays (im : Image) : Prop :=
   ∀ f ∈ im.flows.deref.val, ∀ path ∈ [f.route.val, f.reverse_route.val], ∀ l ∈ path.tail,
     ∀ n ∈ im.nodes.val, n.id = Route.sourceOf im.links.deref l → n.kind = .Switch
@@ -27,12 +27,15 @@ structure SwiftApproved (im : Image) : Prop extends Screened false false im wher
   unpaced : ∀ d ∈ im.initial_packets.val, d.kind ≠ .HpccPacingTimer
   /-- No host sends the flow of its own Swift receiver. -/
   sided : HostArm.OneSided im
-  relays : Relays im
   /-- The packet of each drain timer is in the image. -/
   drained : Drained im
 
 variable {c : Containers HeapT M A} {d : Driver A State Y} {sides : Sides} {im : Image} {x : State}
   {log : List (Visit HeapT M State)} {mode : scalar.ObservationMode}
+
+theorem SwiftApproved.relays (p : SwiftApproved im) : Relays im := by
+  intro f mem
+  exact p.routed.relays p.nodeIds f (by simpa [slice_val] using mem)
 
 /-- `Relays` for the image of the model. -/
 theorem Relays.relayed {l : Launch HeapT M A Y} (relays : Relays l.im) : HostArm.Relayed l.setting.image l.im := by
@@ -82,7 +85,7 @@ theorem first_swift_run (p : SwiftApproved im) (start : Starts im mode x)
     (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch false false true)
     {T : Type} {n : Wiring.Notebook T} {notes : T}
     (ledger : Wiring.Used t.channels (n.limit notes) (n.needed notes)) (walks : Wiring.Walks n notes im)
-    (linking : Linking false im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
+    (watching : Watching im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
     (staging : Staging im t.channels.notifies.marked)
     (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y : Y} {final : State}
     (startup : Startup c (first false false c d sides im x log).setting.image q)
@@ -93,6 +96,7 @@ theorem first_swift_run (p : SwiftApproved im) (start : Starts im mode x)
       ∃ frames after, Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log
         frames after := by
   intro r
+  have linking := p.toScreened.linking watching
   have passed := p.passed start o
   have inner := p.decoding start o
   have machine := Passed.machine (l := first false false c d sides im x log) passed start inner

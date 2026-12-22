@@ -24,17 +24,21 @@ variable {im : Image} {via : Wiring.Choices} {bits : SentBits} {mode : scalar.Ob
   {net : SimulationImage (family (Role HostArm.Kept))}
   {fallback : (n : NodeDescriptor) → RoleState (family (Role HostArm.Kept)) n.kind}
 
-/-- **Each packet of the image has a flow, each flow has two valid classes, and each
-    static-priority queue is in the order of the priorities.** -/
-structure Flowing (im : Image) : Prop where
-  classed : Classed im
-  known : ∀ q ∈ im.initial_packets.val, ∃ f, HostArm.flowOf im q.flow = some f
-  /-- `validate::sp::ordered` accepted each static-priority queue. It reads the packets in queue order. -/
-  ranked : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ table, q.scheduler = .StaticPriority table →
+/-- `validate::sp::ordered` accepted each static-priority queue. It reads the packets in queue order. -/
+def Ranked (im : Image) : Prop :=
+  ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ table, q.scheduler = .StaticPriority table →
     ∀ ds : List Packet, ds.map (·.id) = q.queue.contents → (∀ d ∈ ds, d ∈ im.initial_packets.val) →
       ∃ (T : Type) (next : core.ops.function.FnMut T Unit (Option (event.PayloadId × event.FlowId))) (it : T),
         PfcControl.Validated.Enumerates next it (ds.map fun d => (d.id, d.flow)) ∧
           validate.sp.ordered next table.deref it = ok (.Ok ())
+
+/-- **Each packet of the image has a flow, each flow has two valid classes, and each
+    static-priority queue is in the order of the priorities.** The first two are proved from returns of the
+    validator (`Screened.flowing`). -/
+structure Flowing (im : Image) : Prop where
+  classed : Classed im
+  known : ∀ q ∈ im.initial_packets.val, ∃ f, HostArm.flowOf im q.flow = some f
+  ranked : Ranked im
 
 /-- `class_order` reads the class of a packet from the packet table. -/
 theorem orders_class (x : State) : Classes (scalar.class_order.closure.Insts.CoreOpsFunctionFnTuplePayloadIdResultUsizeExecutionError)

@@ -81,18 +81,23 @@ def watches (control : Option image.SwitchLinkControl) : List (U32 × event.Link
   (pfcOf control).toList.flatMap (fun p => p.ingresses.val.map fun m => (m.control_channel_index, m.controlled_link)) ++
     (creditOf control).toList.flatMap fun c => c.ingresses.val.map fun m => (m.control_channel_index, m.controlled_link)
 
-/-- **What the validator checks of the link control of a switch port.** `plain` is the flag of
-    the driver (`image_has_hpcc`): a run without HPCC has no port with telemetry. `away` is not in
+/-- **What the validator checks of the policy and the monitors of a switch port.** `watched` ties the monitors to
+    the lanes of the driver's table: `pauses_watched` and `grants_watched` prove it for the table that
+    `monitors::pause` or `monitors::grants` fills. `away` is not in
     the lane check: a monitor watches another LP's link. -/
-structure Linking (HPCC : Bool) (im : Image) (claimed : List (Nat × Nat × Nat)) : Prop where
+structure Watching (im : Image) (claimed : List (Nat × Nat × Nat)) : Prop where
   policy : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, QueueRole.Admitted q.drop_mark
-  plain : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, Telemetric HPCC q.pfc
-  homed : ∀ n ∈ im.nodes.val, n.kind = .Switch → ∀ s, im.switch_states.val[n.state_slot.val]? = some s →
-    ∀ q ∈ s.queues.val, ∃ egress l, q.egress_link = some egress ∧ HostArm.linkOf im egress = some l ∧ l.source = n.id
   watched : ∀ n ∈ im.nodes.val, n.kind = .Switch → ∀ s, im.switch_states.val[n.state_slot.val]? = some s →
     ∀ q ∈ s.queues.val, ∀ m ∈ watches q.pfc, (n.id.val, m.1.val, m.2.val) ∈ claimed
   away : ∀ n ∈ im.nodes.val, n.kind = .Switch → ∀ s, im.switch_states.val[n.state_slot.val]? = some s →
     ∀ q ∈ s.queues.val, ∀ m ∈ watches q.pfc, ∀ l, im.links.val[m.2.val]? = some l → l.source ≠ n.id
+
+/-- **What a run needs of the link control of a switch port.** `plain` and `homed` are proved from returns of
+    `image_has_hpcc` and `ports::check` (`Screened.linking`). A run without HPCC has no port with telemetry. -/
+structure Linking (HPCC : Bool) (im : Image) (claimed : List (Nat × Nat × Nat)) : Prop extends Watching im claimed where
+  plain : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, Telemetric HPCC q.pfc
+  homed : ∀ n ∈ im.nodes.val, n.kind = .Switch → ∀ s, im.switch_states.val[n.state_slot.val]? = some s →
+    ∀ q ∈ s.queues.val, ∃ egress l, q.egress_link = some egress ∧ HostArm.linkOf im egress = some l ∧ l.source = n.id
 
 /-- The engine finds a link that stands at its id. -/
 theorem link_found {id : event.LinkId} {l : image.LinkDescriptor} (at' : im.links.val[id.val]? = some l) (named : l.id = id) :

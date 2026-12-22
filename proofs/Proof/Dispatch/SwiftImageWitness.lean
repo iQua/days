@@ -140,18 +140,32 @@ theorem unpaced : ∀ d ∈ compiled.initial_packets.val, d.kind ≠ .HpccPacing
 
 /-! ## Lists and tokens -/
 
-theorem flow_ids : (compiled.flows.val.map (·.id.val)).Nodup := by look []
+theorem flow_ids : validate.structure.flow_ids compiled.flows.deref = ok (.Ok ()) := by evaluate
+theorem packet_ids : validate.structure.packet_ids compiled.initial_packets.deref = ok (.Ok ()) := by evaluate
+theorem node_ids : validate.structure.node_ids compiled.nodes.deref = ok (.Ok ()) := by evaluate
+theorem link_ids : validate.structure.link_ids compiled.links.deref = ok (.Ok ()) := by evaluate
 
-theorem packet_ids : (compiled.initial_packets.val.map (·.id.val)).Nodup := by look []
+theorem scanned : Nonempty (Scanned compiled.nodes.deref compiled.initial_events.deref) :=
+  ⟨⟨Unit, Unit, answers' _ _ (.Ok ()), (), (), by
+    evaluate [answers', core.cmp.PartialOrd.le.trait_default, core.cmp.PartialOrd.le.default, core.cmp.PartialOrd.le_body,
+      core.cmp.impls.OrdU16.cmp]⟩⟩
 
-theorem node_ids : ∀ (i : Nat) (d : image.NodeDescriptor), compiled.nodes.val[i]? = some d → d.id.val = i := by
-  intro i d; look []; rcases i with _|_|_|_|_|_|i <;> simp <;> rintro rfl <;> rfl
+set_option maxHeartbeats 4000000 in
+theorem routed : Routed compiled :=
+  ⟨Unit, Unit, Unit, answers' _ _ (.Ok ()), answers _ _ .Routes, (), (), (), by
+    evaluate [answers', answers, no_places, validate.PhysicalLocation.read_discriminant]⟩
 
-theorem link_ids : ∀ j (h : j < compiled.links.val.length), (compiled.links.val[j]).id.val = j := by
-  have : ∀ j (h : j < links.length), (links[j]).id.val = j := by decide
-  intro j h; look [] at h ⊢; exact this j h
+theorem homed : Homed compiled :=
+  ⟨Unit, Unit, Unit, Unit, answers _ _ (.Ok ()), answers' _ _ (.Ok ()), answers _ _ (.Ok ()), (), (), (), (), by
+    evaluate [answers', answers]⟩
 
-theorem targets : ∀ e ∈ compiled.initial_events.val, e.target.val < compiled.nodes.val.length := by look []
+theorem carried : Carried compiled :=
+  ⟨Unit, Unit, Unit, Unit, Unit, Unit, Unit, answers _ _ false, answers _ _ true, answers _ _ (.Ok ()), answers _ _ none, answers _ _ true,
+    answers' _ _ (), (), (), (), (), (), (), (), by evaluate [answers', answers], fun _ _ no => by simp [answers] at no⟩
+
+theorem ranked : Ranked compiled := by look [Ranked]
+
+theorem flag : scalar.image_has_hpcc compiled = ok false := by evaluate [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]
 
 theorem one_queue : OneQueue compiled := by unfold OneQueue; look []
 
@@ -171,13 +185,9 @@ theorem issued : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val,
 
 theorem marking : Marking compiled := by constructor <;> look [kindOf]
 
-theorem full : ∀ q ∈ compiled.initial_packets.val, ∀ d, q.kind = .TcpData d → 1 ≤ q.size_bytes.val := by look []
-
 theorem few : ∀ plan, compiled.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30 := by look []
 
 theorem tokens : Start.Tokens compiled := by unfold Start.Tokens; look [Start.tokenOf, kindOf]
-
-theorem zero : ∀ d ∈ compiled.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.size_bytes.val = 0 := by look [kindOf]
 
 theorem named : ∀ e ∈ compiled.initial_events.val, e.kind ≠ .RetransmissionTimeout →
     ∃ q ∈ compiled.initial_packets.val, q.id = e.payload := by look []
@@ -209,20 +219,6 @@ theorem flow_of {id : event.FlowId} {f : image.FlowDescriptor} (found : HostArm.
   look [alloc.vec.Vec.deref] at this ⊢
   exact this
 
-theorem flowing : Flowing compiled := by
-  constructor
-  · intro id f found
-    rw [flow_of found]; look []
-  · intro q mq
-    refine ⟨flows[0], ?_⟩
-    look [] at mq
-    rcases mq with rfl | rfl
-    all_goals
-      change HostArm.flowOf compiled 0#u64 = _
-      unfold HostArm.flowOf
-      evaluate
-  · look []
-
 theorem bound : Bound compiled := by
   constructor
   · look [kindOf]
@@ -231,26 +227,9 @@ theorem bound : Bound compiled := by
     rcases ms with rfl | rfl <;> look [] at mg
     subst mg; simp at kind
 
-/-- Only switches are the source of a later link of a route. -/
-theorem relays : Relays compiled := by
-  intro f mf path mp l ml n mn
-  look [alloc.vec.Vec.deref] at mf mn
-  subst mf
-  look [] at mp
-  rcases mp with rfl | rfl <;> look [] at ml <;> rcases ml with rfl | rfl <;>
-    rcases mn with rfl | rfl | rfl | rfl | rfl | rfl <;> look [Route.sourceOf, alloc.vec.Vec.deref]
-
-theorem link_of (id : event.LinkId) (l : image.LinkDescriptor) (at' : links[id.val]? = some l) (named : l.id = id) :
-    HostArm.linkOf compiled id = some l := link_found (by look [] ; look [] at at'; exact at') named
-
-theorem linking : Linking false compiled [] := by
+theorem watching : Watching compiled [] := by
   constructor
   · look [QueueRole.Admitted]
-  · look [SwitchReady.Telemetric, SwitchReady.intOf]
-  · intro n mn is s at' q mq
-    look [] at mn
-    rcases mn with rfl | rfl | rfl | rfl | rfl | rfl <;> look [] at is at' <;> subst at' <;> look [] at mq <;> subst mq
-    all_goals exact ⟨_, _, rfl, link_of _ _ rfl rfl, rfl⟩
   · look [watches, pfcOf, creditOf]
   · look [watches, pfcOf, creditOf]
 
@@ -312,11 +291,14 @@ theorem walks : Wiring.Walks notebook walkedHops compiled := by
 /-! ## Together -/
 
 theorem approved : SwiftApproved compiled where
-  flows := flow_ids
-  packets := packet_ids
-  nodes := node_ids
-  links := link_ids
-  targets := targets
+  flowIds := flow_ids
+  packetIds := packet_ids
+  nodeIds := node_ids
+  linkIds := link_ids
+  scan := scanned
+  routed := routed
+  homed := homed
+  carried := carried
   one := one_queue
   owners := owners
   services := services
@@ -334,16 +316,15 @@ theorem approved : SwiftApproved compiled where
   unreleased := unreleased
   issued := issued
   marks := marking
-  full := full
   few := few
   slots := slots
   tokens := tokens
-  zero := zero
   named := named
   reserved := reserved
   bound := bound
   paced := paced
-  flowing := flowing
+  ranked := ranked
+  flag := flag
   separate := separate
   moded := rfl
   spraying := .off rfl
@@ -351,13 +332,12 @@ theorem approved : SwiftApproved compiled where
   apart := fun _ => apart
   unpaced := unpaced
   sided := sided
-  relays := relays
   drained := drained
 
 /-- **The premises of `first_swift_run` about the image hold together** for an image of the compiler.
     `marked` is the choice of the notified flows; this image has none. -/
 theorem image_premises (marked : image.FlowDescriptor → Bool) : SwiftApproved compiled ∧
-    Linking false compiled [] ∧ Staging compiled marked ∧ ∃ (T : Type) (n : Wiring.Notebook T) (notes : T), Wiring.Walks n notes compiled :=
-  ⟨approved, linking, staging marked, _, notebook, walkedHops, walks⟩
+    Watching compiled [] ∧ Staging compiled marked ∧ ∃ (T : Type) (n : Wiring.Notebook T) (notes : T), Wiring.Walks n notes compiled :=
+  ⟨approved, watching, staging marked, _, notebook, walkedHops, walks⟩
 
 end DispatchProof.Small.Swift

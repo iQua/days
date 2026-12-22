@@ -1,6 +1,7 @@
 imports = [
   "Proof.Dispatch.MonitorLanes",
   "Proof.Dispatch.PacketWalks",
+  "Proof.Dispatch.Returned",
   "Proof.Dispatch.Witness",
   "Proof.Dispatch.RecordedCut",
   "Proof.Dispatch.Requests",
@@ -1262,4 +1263,13 @@ results = [
   "DispatchProof.Start.sent_of",
   "DispatchProof.Start.least_fixed",
   "DispatchProof.Start.walks_of",
+  "DispatchProof.Start.Routed.classed",
+  "DispatchProof.Start.Routed.relays",
+  "DispatchProof.Start.Homed.homed",
+  "DispatchProof.Start.Carried.full",
+  "DispatchProof.Start.Carried.zero",
+  "DispatchProof.Start.Carried.known",
+  "DispatchProof.Start.scanned_targets",
+  "DispatchProof.Start.Screened.flowing",
+  "DispatchProof.Start.Screened.linking",
 ]

@@ -486,3 +486,6 @@ mutate first-monitor executor/src/validate/monitors.rs MonitorLanes.pause_lanes 
 mutate silent-replies executor/src/validate/packets.rs PacketWalks.sent_of \
   '        let live = live || caused || data(flow.id);' \
   '        let live = live || caused || (caused && data(flow.id));' ''
+# The LP after a link inside a route is a switch.
+mutate inner-host executor/src/validate/route.rs Returned.hop_relays \
+  '    if !last && !forwards(nodes, target) {' '    if !last && !forwards(nodes, link.source) {' ''

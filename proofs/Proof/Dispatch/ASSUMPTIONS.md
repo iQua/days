@@ -28,13 +28,15 @@ we know. *Contract* is an assumption about a library container or the memory.
 | Premise | Guaranteed by | Checked on |
 |---|---|---|
 | `Passed`: `owners`, `services`, `slots`, `places` (each packet has one place) | Validator, extracted | - |
-| `Passed`: `packets`, `zero`, `full` (packet ids; no bytes in a timer token, some in a TCP segment) | Validator | A |
+| `Passed`: `flowIds`, `packetIds`, `nodeIds`, `linkIds`, `scan` (the ids of each table, the targets of the events) | Validator, extracted | A, only the ids |
+| `Passed`: `routed`, `homed` (two valid classes and only switches as relays for each flow; the link of each switch port) | Validator, extracted | A, the facts that follow |
+| `Passed`: `carried` (no bytes in a timer token, some in a TCP segment; each packet has a flow) | Validator, extracted, except for the flow of a compute token | A, the facts that follow |
 | `Passed`: `one` (each switch has one queue) | Compiler; the validator asks for at most one | A |
 | `Passed`: `few` (at most 2^30 stored path choices) | Nobody: a size limit of the proof | - |
 | `Passed`, the rest: tables, ids, senders, receivers, tokens | Validator | A, not `tables` |
 | `bound`, `separate`: TCP segments and DCTCP; the pairs with selective records | Validator | A |
-| `flowing`: `classed`, `known` (each packet has a flow, each flow two valid classes) | Validator | A |
-| `flowing`: `ranked` (the order of static-priority queues) | Validator, extracted | A |
+| `ranked`: the order of static-priority queues | Validator, extracted | A |
+| `flag`: `HPCC` is the result of `image_has_hpcc` (so without HPCC no port has telemetry) | The driver takes its flag from this extracted function; for Swift the validator, which refuses HPCC with it | - |
 | `paced`: WFQ clocks and tags | Validator | A |
 | `apart`: HPCC without selective records | Validator | A |
 | `spraying`: the spray plan, its fabric, hosts and stored choices | Validator | B |
@@ -42,9 +44,9 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `Walks`: the validator notes each hop that a packet can still take | Validator; compiler for data that no queue, port or event holds | A, B |
 | `Fanned.room`, in `Walks`: the hops of all paths fit into memory | Contract | - |
 | `Used`: each noted hop has a channel, with the right delay | Validator | - |
-| `Linking`: `homed`, `watched`, `plain` (each switch port, its monitors and its telemetry) | Validator | A, only `homed` |
-| `Linking`: `policy` (drop and mark policy of a switch port) | Validator | A |
-| `Linking`: `away` (no monitor watches a link of its own switch) | Compiler | A |
+| `Watching`: `watched` (the lane check met each monitor) | Validator | - |
+| `Watching`: `policy` (drop and mark policy of a switch port) | Validator | A |
+| `Watching`: `away` (no monitor watches a link of its own switch) | Compiler | A |
 | `Staging`: compute stages and stage messages | Validator | A |
 | `Starts`: the state is the one that `new` returned | Proved (`new_starts`), up to 2^30 packets | - |
 | `Driven`, `ops`, `moded`, `channels`: the shipped dispatcher and tables, with the flags of the image | Review of the driver | - |
@@ -54,10 +56,9 @@ we know. *Contract* is an assumption about a library container or the memory.
 | *Only `first_run`*: `ticks` (each timer token is one of RoCE, or of HPCC in a run with HPCC) | Limit of the theorem for Swift; validator for HPCC | A |
 | *Only `first_swift_run`*: `unpaced` (no timer token of HPCC) | Validator, which refuses HPCC with Swift | - |
 | *Only `first_swift_run`*: `sided`, `drained` (no host sends the flow of its own Swift receiver; each drain timer has its packet) | Validator | A, C |
-| *Only `first_swift_run`*: `relays` (only switches relay) | Validator | A, C |
 
 *A* is 122 compiled configurations and 854 checkpoints of their runs. *B* is nine sprayed
-configurations and 460 checkpoints. *C* is three configurations with Swift and, for `relays`, 169 others. The check
+configurations and 460 checkpoints. *C* is three configurations with Swift. The check
 evaluated the premise on each image, and none broke it. "-" means that this check did not cover the premise.
 
 ## What the proof constructs
@@ -455,9 +456,27 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
    the tables of routes and links. All its premises about the image are the
    fields of `Passed`. Some fields are extracted checks that did not refuse;
    the others are facts that the text of `validate.rs` checks and that is not
-   extracted. Of the second kind, and not in the list below, are:
+   extracted.
+   Nine checks are named with their returns, in `Passed` or in `Screened`, and
+   [Returned.lean](Returned.lean) and [Launch.lean](Launch.lean) prove the facts from them:
 
-   - `zero`: a timer token has no bytes.
+   - `flowIds`, `packetIds`, `nodeIds` and `linkIds` (`structure::flow_ids`
+     and so on): the ids of each table are different, and the id of a node or a link is its place.
+   - `scan` (`structure::initial_events`): the target of each event is a node.
+   - `routed` (`flows::check`): each flow has two classes below 8, and only
+     switches relay packets on its routes.
+   - `homed` (`ports::check`): the link of each switch port starts at its LP.
+   - `carried` (`packets::check`): only a timer token has no bytes, and each packet has
+     a flow. The second fact needs one thing of a callback that is not extracted: a packet that it takes
+     for the token of a compute stage belongs to a flow with a sender.
+   - `flag` (`image_has_hpcc`): a run without HPCC has no port with telemetry. It says as well that
+     no host has HPCC state. The theorem with Swift leaves out no image for this:
+     `validate_hpcc_state` refuses HPCC state on a host together with Swift.
+
+   The run with a driver already had the premises `nodeIds` and `scan` (`Driven.valid`); here they
+   replace a second statement of the same facts. The other callbacks of these checks may be any
+   functions. Of the second kind, and not in the list below, are:
+
    - `named`: each event other than a retransmission timeout names a packet of
      the image (`validate_events`).
    - `lanes`: a `PacketArrival` is data at the source of its flow, a stage
@@ -501,12 +520,8 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
      `validate_scheduler_state`, which calls them and also checks that each tag
      is a valid fraction and that no clock is ahead of a pending event, is not.
    - `Flowing` ([StartLanes.lean](StartLanes.lean)): each packet has a flow,
-     and each flow has two classes below 8. `flows_classed`
-     ([TableChecks.lean](TableChecks.lean)) proves the classes from the return
-     of `flows::check`, and `packets_known` ([PacketWalks.lean](PacketWalks.lean))
-     the flow of each packet from the return of `packets::check`, except for
-     the token of a compute stage.
-     Each static-priority queue passed `validate.sp.ordered`, which is extracted.
+     and each flow has two classes below 8. `Screened.flowing` proves both from `routed` and `carried`.
+     The premise that is left is `Ranked`: each static-priority queue passed `validate.sp.ordered`, which is extracted.
      With `Flowing` and `Paced`, `Starts.lining` proves that each switch queue
      is in the service order of its discipline, and that its class order
      agrees with it.
@@ -514,9 +529,10 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
      the ECN policy of each switch port is admitted, its link starts at the LP
      of the port, only a run with HPCC has ports with telemetry (the driver
      takes its flag from `image_has_hpcc`), and each PFC or credit monitor is one
-     of those for which the validator ran its lane check. `ports_homed` and
-     `flag_telemetric` ([TableChecks.lean](TableChecks.lean)) prove the link
-     and the flag from the returns of `ports::check` and `image_has_hpcc`.
+     of those for which the validator ran its lane check. `Screened.linking` proves the link
+     and the telemetry from `homed` and `flag`. The premise that is left is
+     `Watching`: `policy`, `watched` and `away`. `watched` is about the
+     channel table of the driver, which the theorem takes as given.
      `paused` and `credited` ([MonitorLanes.lean](MonitorLanes.lean)) build the
      control lanes (`Wiring.Control`) from the return of `monitors::pause` or
      `monitors::grants`, and `pauses_watched` and `grants_watched` say that
@@ -543,7 +559,9 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
    callbacks of the two loops read, and is a premise: the kind of a packet decides
    whether the image has data of its flow, a waiting or travelling packet
    is held, an open-loop sender has sent whole packets, and each receiver has
-   the reply size that the walk of its sender used. `Passed.nonempty` and `Bound.controlled` use
+   the reply size that the walk of its sender used. The two run theorems keep `Walks` as
+   their premise: `Noting` has six conditions where `Walks` has five, `Noting.live` leaves out as many images
+   as `Walks.given`, and a sprayed image needs `Walks` in any case. `Passed.nonempty` and `Bound.controlled` use
    `Bound`: the data packets of a TCP flow are TCP segments, and both ends of
    the flow agree on DCTCP. `validate_generators` checks this, and
    `validate_hpcc_state` for HPCC data. Only the part `validate.tcp.dctcp` is
@@ -610,10 +628,10 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
      which stamps a Swift packet; the arrival at a host (`swift_arrivals`), with Swift data and
      feedback and with the restart of waiting Swift senders after a pause frame or a
      credit return; the timeout and the pacing timer.
-   - *The premises about the image* are those of `first_run` without `ticks`, for an image without a spray plan, and four more:
+   - *The premises about the image* are those of `first_run` without `ticks`, for an image without a spray plan, and three more:
      `unpaced` (no HPCC token), `sided` (no host sends the flow of its own Swift
-     receiver), `relays` (each LP inside a route is a switch) and `drained` (see above). The
-     validator checks them. They are not extracted, so they are premises.
+     receiver) and `drained` (see above). The validator checks them. They are not extracted, so they are premises.
+     That each LP inside a route is a switch (`relays`) follows from `routed`.
 
    **The stages of a collective.** [StartStages.lean](StartStages.lean) uses
    `Staging`, what the validator checks of a stage with a constant source:
@@ -1688,7 +1706,7 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
 
 [ImageWitness.lean](ImageWitness.lean) proves that the premises of `first_run`
 about the image hold together for one image that the compiler made:
-`Approved`, `Linking`, `Staging` and `Walks` (`image_premises`). The image
+`Approved`, `Watching`, `Staging` and `Walks` (`image_premises`). The image
 has two hosts, a WFQ port with PFC at each switch, a TCP Reno flow and a
 RoCE flow with DCQCN. Where a premise names a function of the validator,
 the proof runs the extracted function on the image. The test
