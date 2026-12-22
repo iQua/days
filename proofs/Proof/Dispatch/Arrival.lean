@@ -38,6 +38,129 @@ theorem counted {s v : U64} {e : scalar.ExecutionError}
     subst run
     exact spec.2.1
 
+/-- The LPs of the image, as the engine counts them for its packet ids. -/
+theorem node_count {nodes : alloc.vec.Vec image.NodeDescriptor}
+    {r : core.result.Result U64 RustTime.core.num.error.TryFromIntError} {count : U64}
+    (convert : U64.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from (alloc.vec.Vec.len nodes) = ok r)
+    (read : lift (core.result.Result.unwrap_or r core.num.U64.MAX) = ok count) :
+    count.val = nodes.val.length := by
+  simp only [U64.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from, lift, bind_ok] at convert
+  cases same convert
+  simp only [lift, core.result.Result.unwrap_or, ok.injEq] at read
+  rw [← read]
+  simp
+
+/-- The next packet of a constant-rate source. -/
+def Next (node : event.NodeId) (count : U64) (packet : image.PacketDescriptor) (before after : U64) :
+    Option (image.PacketDescriptor × U64) → Prop
+  | none => after = before
+  | some (d, _) => after.val = before.val + 1 ∧
+      event.PayloadId.from_node_sequence node count before = ok (some d.id) ∧
+      d.flow = packet.flow ∧ d.kind = .Data ∧ d.ecn_marked = false
+
+/-- The end of `source::constant`: the next packet gets the next id of its host. -/
+private theorem issued {node : event.NodeId} {count seq seq' : U64} {packet : image.PacketDescriptor}
+    {time : U64} {failed g' : image.FlowGeneratorState} {some' : event.PayloadId → image.FlowGeneratorState}
+    {next : Option (image.PacketDescriptor × U64)} {size : U64}
+    (run : (do
+      let o3 ← scalar.allocate_payload_id node count seq
+      let r3 ← core.option.Option.ok_or o3 (scalar.ExecutionError.PayloadSequenceOverflow node)
+      let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
+      match cf3 with
+      | core.ops.control_flow.ControlFlow.Continue val3 =>
+        let o4 ← lift (U64.checked_add seq 1#u64)
+        let r4 ← core.option.Option.ok_or o4 (scalar.ExecutionError.PayloadSequenceOverflow node)
+        let cf4 ← core.result.Result.Insts.CoreOpsTry.branch r4
+        match cf4 with
+        | core.ops.control_flow.ControlFlow.Continue val4 =>
+          ok (core.result.Result.Ok (some ({ packet with
+            id := val3, size_bytes := size, ecn_marked := false, kind := image.PacketKind.Data }, time)),
+            some' val3, val4)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r5 ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            (Option (image.PacketDescriptor × Std.U64)) (core.convert.FromSame scalar.ExecutionError) residual
+          ok (r5, failed, seq)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r4 ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          (Option (image.PacketDescriptor × Std.U64)) (core.convert.FromSame scalar.ExecutionError) residual
+        ok (r4, failed, seq)) = ok (.Ok next, g', seq')) :
+    Next node count packet seq seq' next := by
+  obtain ⟨o, issue, run⟩ := bound run
+  cases o with
+  | none => simp [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | some id =>
+  simp only [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  obtain ⟨o, more, run⟩ := bound run
+  have spec := U64.checked_add_bv_spec seq 1#u64
+  simp only [lift, ok.injEq] at more
+  rw [more] at spec
+  cases o with
+  | none => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | some seq2 =>
+  simp only [bind_ok] at run
+  cases same run
+  exact ⟨spec.2.1, issue, rfl, rfl, rfl⟩
+
+/-- **What one successful `source::constant` does**, whatever the generator's state
+    was: it names the parent's packet, and it makes at most one packet, with the next
+    id of its host. -/
+theorem minted {node : event.NodeId} {count stop seq seq' : U64} {parent : event.Event}
+    {packet : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
+    {next : Option (image.PacketDescriptor × U64)}
+    (run : scalar.source.constant node count stop parent packet g seq = ok (.Ok next, g', seq')) :
+    Next node count packet seq seq' next := by
+  unfold scalar.source.constant at run
+  obtain ⟨_, _, run⟩ := bound run
+  split at run
+  · cases same run
+  split at run
+  · cases same run
+  obtain ⟨_, _, run⟩ := bound run
+  split at run
+  · cases same run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨r, _, run⟩ := bound run
+  cases r with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok packets =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨r, _, run⟩ := bound run
+  cases r with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok bytes =>
+  simp only [bind_ok] at run
+  split at run <;> try (exfalso; revert run; simp; done)
+  split at run
+  · split at run
+    · obtain ⟨_, _, run⟩ := bound run
+      obtain ⟨r, _, run⟩ := bound run
+      cases r with
+      | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+      | Ok time =>
+      simp only [bind_ok] at run
+      split at run
+      · exact issued run
+      · cases same run; rfl
+    · cases same run; rfl
+  · obtain ⟨_, _, run⟩ := bound run
+    obtain ⟨r, _, run⟩ := bound run
+    cases r with
+    | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok time =>
+    simp only [bind_ok] at run
+    obtain ⟨_, _, run⟩ := bound run
+    obtain ⟨candidate, _, run⟩ := bound run
+    cases candidate with
+    | none => cases same run; rfl
+    | some next' =>
+    dsimp only at run
+    split at run
+    · exact issued run
+    · cases same run; rfl
+
 /-- **A constant-rate source's packet leaves its host.** One host changes: its
     generator as `source::constant` says, its port as `Departs` says, and its
     count of sourced packets by one. The next packet's arrival is sent before
@@ -51,17 +174,18 @@ theorem constant_departed {x y : Rust} {node : image.NodeDescriptor} {parent : e
       ok (.Ok next, y, out)) :
     ∃ h h' g g' count seq sourced port,
       t.states.val[node.state_slot.val]? = some h ∧ h.generators.val[position.val]? = some g ∧
+      count.val = x.image.nodes.val.length ∧
       scalar.source.constant node.id count x.image.stop_time_ns parent packet g
         h.next_payload_seq = ok (.Ok next, g', seq) ∧
       sourced.val = h.sourced_packets.val + 1 ∧
       Departs look parent packet true (arriving node.id next) (view h g x.packets).port port
         before out ∧
       Stored h h' position { generator := g', next_payload_seq := seq, sourced_packets := sourced
-                             pfc := h.pfc, port := port } ∧
+                             pfc := h.pfc, selective := h.roce_selective, port := port } ∧
       Rehosted x y t node.state_slot.val h' := by
   unfold scalar.host.TransitionState.constant_departure at run
-  obtain ⟨r0, _, run⟩ := bound run
-  obtain ⟨count, _, run⟩ := bound run
+  obtain ⟨r0, convert, run⟩ := bound run
+  obtain ⟨count, read, run⟩ := bound run
   obtain ⟨⟨r1, back⟩, source, run⟩ := bound run
   dsimp only at run
   cases r1 with
@@ -94,8 +218,9 @@ theorem constant_departed {x y : Rust} {node : image.NodeDescriptor} {parent : e
   rw [joined] at run
   cases same run
   obtain ⟨h', stored, moved⟩ := put
-    { generator := g', next_payload_seq := seq, sourced_packets := sourced, pfc := h.pfc, port := port }
-  exact ⟨h, h', g, g', count, seq, sourced, port, hostAt, generatorAt, ticked, counted count', went,
+    { generator := g', next_payload_seq := seq, sourced_packets := sourced, pfc := h.pfc
+      selective := h.roce_selective, port := port }
+  exact ⟨h, h', g, g', count, seq, sourced, port, hostAt, generatorAt, node_count convert read, ticked, counted count', went,
     stored, moved⟩
 
 /-- A host's transmit port. -/
