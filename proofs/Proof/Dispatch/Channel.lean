@@ -714,7 +714,7 @@ theorem direct_iff {c : image.RemoteChannel} {b : Bool} (run : validate.channel.
       obtain rfl : d = l := Option.some.inj (at'.symm.trans atl)
       exact ends
 
-private theorem vec_read {α : Type} {v : alloc.vec.Vec α} {i : Usize} {a : α}
+theorem vec_read {α : Type} {v : alloc.vec.Vec α} {i : Usize} {a : α}
     (run : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice α) v i = ok a) :
     v.val[i.val]? = some a := by
   rw [alloc.vec.Vec.index_slice_index] at run
@@ -724,7 +724,7 @@ private theorem vec_read {α : Type} {v : alloc.vec.Vec α} {i : Usize} {a : α}
     rw [← same run, eq, List.getElem?_eq_getElem inside]
   · simp [alloc.vec.Vec.index_usize, List.getElem?_eq_none (Nat.le_of_not_lt inside)] at run
 
-private theorem vec_write {α : Type} {v : alloc.vec.Vec α} {i : Usize} {a : α} {back : α → alloc.vec.Vec α}
+theorem vec_write {α : Type} {v : alloc.vec.Vec α} {i : Usize} {a : α} {back : α → alloc.vec.Vec α}
     (inside : i.val < v.val.length)
     (run : alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice α) v i = ok (a, back)) (x : α) :
     (back x).val = v.val.set i.val x := by
