@@ -45,17 +45,27 @@ impl TransitionState<'_> {
             .map(|resident| resident.descriptor.kind);
         match token {
             Some(PacketKind::RocePacingTimer) => {
-                return if SELECTIVE {
+                if SELECTIVE {
                     self.host_roce_timeout_dispatch_selective(node, parent, children)
                 } else {
                     self.host_roce_timeout(node, parent, children)
-                };
+                }
             }
             Some(PacketKind::HpccPacingTimer) if HPCC => {
-                return self.host_hpcc_timeout(node, parent, children);
+                self.host_hpcc_timeout(node, parent, children)
             }
-            _ => {}
+            _ => self.host_tcp_timeout::<SPRAY>(node, parent, children),
         }
+    }
+
+    /// A TCP retransmission timer: the sender shrinks its window and sends the segment again.
+    #[inline(always)]
+    fn host_tcp_timeout<const SPRAY: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
         // The library model of `?` drops the borrow that `host_state_mut` returns.
         #[allow(clippy::question_mark)]
         let timed_out = match self.host_state_mut(node) {
@@ -246,8 +256,17 @@ impl TransitionState<'_> {
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         let flow = self.packet(parent.payload)?.flow;
-        let host = self.host_state(node)?;
-        if selective::find_sender(&host.roce_selective, flow).is_some() {
+        let recorded = match self.flow_source_mut(node, flow) {
+            Ok(Some((_, state))) => selective::find_sender(state.selective, flow).is_some(),
+            Ok(None) => {
+                return Err(ExecutionError::UnknownGenerator {
+                    node: node.id,
+                    flow,
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        if recorded {
             return self.host_roce_selective_timeout(node, parent, flow, children);
         }
         self.host_roce_timeout(node, parent, children)

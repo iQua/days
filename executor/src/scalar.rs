@@ -2935,8 +2935,13 @@ impl<'image> TransitionState<'image> {
         node_descriptor(&self.image.nodes, id)
     }
 
+    // The library model of `?` drops the borrow that this function returns.
+    #[allow(clippy::question_mark)]
     fn host_state_mut(&mut self, node: NodeDescriptor) -> Result<&mut HostState, ExecutionError> {
-        let state_slot = self.local_state_slot(node)?;
+        let state_slot = match self.local_state_slot(node) {
+            Ok(slot) => slot,
+            Err(error) => return Err(error),
+        };
         match self.hosts.entry_mut(state_slot) {
             Some((state, _)) => Ok(state),
             None => Err(ExecutionError::InvalidStateSlot {
