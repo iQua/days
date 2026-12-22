@@ -20,13 +20,32 @@ impl TransitionState<'_> {
             PacketKind::Pfc(header) => {
                 #[cfg(feature = "viz")]
                 tap.pfc_received();
-                return self.switch_pfc_remote_arrival(node, parent, header, children);
+                self.switch_pfc_remote_arrival(node, parent, header, children)
             }
             PacketKind::CreditReturn(header) => {
-                return self.switch_credit_return_arrival(node, parent, header, children);
+                self.switch_credit_return_arrival(node, parent, header, children)
             }
-            _ => {}
+            _ => self.queued_arrival::<HPCC, SPRAY>(
+                node,
+                parent,
+                packet,
+                children,
+                #[cfg(feature = "viz")]
+                tap,
+            ),
         }
+    }
+
+    /// The arrival of a packet that waits in a queue: data and feedback.
+    #[inline(always)]
+    fn queued_arrival<const HPCC: bool, const SPRAY: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        packet: PacketDescriptor,
+        children: &mut Vec<Event>,
+        #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
+    ) -> Result<(), ExecutionError> {
         let (state_slot, queue_slot) = self.switch_port(node, parent.payload)?;
         let queue = &self.switch_states[state_slot].queues[queue_slot];
         if SwitchLinkControl::credit_in::<HPCC>(&queue.pfc).is_some() {
@@ -41,7 +60,8 @@ impl TransitionState<'_> {
             return Ok(());
         }
         let queue_bytes = self.switch_queue_bytes[state_slot][queue_slot];
-        let admission = self.admit::<HPCC, SPRAY>(node, parent, packet, state_slot, queue_slot)?;
+        let admission =
+            self.decide_arrival::<HPCC, SPRAY>(node, parent, packet, state_slot, queue_slot)?;
         self.debug_assert_switch_queue_aux(node, state_slot, queue_slot);
         #[cfg(feature = "viz")]
         if admission.mark {
@@ -81,7 +101,7 @@ impl TransitionState<'_> {
 
     /// The queue's decision on an arrival, and the packet's place in the queue when it is kept.
     #[inline(always)]
-    fn admit<const HPCC: bool, const SPRAY: bool>(
+    fn decide_arrival<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         parent: Event,
@@ -163,16 +183,7 @@ impl TransitionState<'_> {
             )?,
         };
         if admission.kept {
-            if let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler {
-                wfq::enqueue::<wfq::Exact>(
-                    wfq,
-                    &mut queue.queue,
-                    packet,
-                    parent.key.time_ns,
-                    rate_bps,
-                    node.id,
-                )?;
-            }
+            rank(queue, packet, parent.key.time_ns, rate_bps, node.id)?;
         }
         Ok(admission)
     }
@@ -1256,6 +1267,21 @@ fn credit_trial(
     }
 }
 
+/// Under WFQ, tags an admitted packet and puts it at its rank. Other disciplines do nothing.
+#[inline(always)]
+fn rank(
+    queue: &mut crate::SwitchQueueState,
+    packet: PacketDescriptor,
+    now: u64,
+    rate_bps: u64,
+    node: NodeId,
+) -> Result<(), ExecutionError> {
+    if let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler {
+        wfq::enqueue::<wfq::Exact>(wfq, &mut queue.queue, packet, now, rate_bps, node)?;
+    }
+    Ok(())
+}
+
 /// Puts an admitted packet at its place in the queue.
 #[inline(always)]
 fn join(
@@ -1272,11 +1298,7 @@ fn join(
         queue::Place::At(position) => {
             queue::Waiting::put(waiting, position, packet.id);
         }
-        queue::Place::Ranked => {
-            if let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler {
-                wfq::enqueue::<wfq::Exact>(wfq, waiting, packet, now, rate_bps, node)?;
-            }
-        }
+        queue::Place::Ranked => rank(queue, packet, now, rate_bps, node)?,
     }
     Ok(())
 }
