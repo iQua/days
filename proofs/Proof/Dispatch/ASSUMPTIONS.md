@@ -108,20 +108,21 @@ of the transports, TCP included. All nine bodies are proved for these runs.
   event-key premise from such calls on every branch. Sorting and
   normalized agreement are conclusions.
 
-  **Open: the CE bit of a completion's record.** On a link without
-  propagation delay, the next switch can mark a packet before the
-  sender's completion runs, at the same instant. The completion then
-  observes the packet from the one packet table, with the new bit
-  (`executor/src/scalar/record.rs:101`, `observe(sink, packet);` in
-  `departure`). The model's completion observes the bit with which the
-  packet left the queue (`observedMark` in
-  `lean/DaysExecutor/WireEffects.lean`). So the two calls do not observe
-  the same packet, and the correspondence of raw calls to returned
-  records, which `observed` requires, is false there. The retained packet
-  should be the same at the end, because the observations of one packet
-  are merged by OR (`record.rs:66`,
-  `observed.ecn_marked |= packet.ecn_marked;`) and the next switch
-  observed the new bit too. Nothing here proves that.
+  **The CE bit of a completion's record**
+  ([RecordedMark.lean](RecordedMark.lean)). On a link without propagation
+  delay, the next switch can mark a packet before the sender's completion
+  runs, at the same instant. The completion then records the packet from
+  the one packet table, with the new bit. The model's completion records
+  the bit with which the packet left the queue (`observedMark` in
+  `lean/DaysExecutor/WireEffects.lean`). Both give the same records: the
+  switch that set the bit has recorded it (`marking_recorded`), and a
+  second record of a packet adds only its bit (`Marked.same`).
+  `observed_late` is `observed` for this case. Its `LateLog` lets Rust
+  record a newer bit if an earlier event of the run has recorded that bit.
+
+  **Open:** no arm gives the `LateLog` of its call yet. For that, seven
+  bodies need their records, and the run needs that a packet in service
+  with a bit newer than `Row.sent` was marked by an earlier event.
 - [Agreement.lean](Agreement.lean) proves uniqueness for completed
   canonical executions on the declared nodes. This identifies the
   scheduler's existential serial witness with this very loop, even
