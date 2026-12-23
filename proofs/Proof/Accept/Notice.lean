@@ -16,6 +16,8 @@ attribute [local congr] lazy
 set_option maxHeartbeats 4000000
 
 list_premises
+extra_premises
+answered_premise
 table_premises 12#u64
 notes_premise
 path_premises

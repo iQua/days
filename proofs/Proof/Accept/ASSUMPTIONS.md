@@ -7,10 +7,11 @@ two theorems about a run for an accepted image. The [threat model](../../THREAT_
 
 ## Witnesses
 
-`image_accepted` in each of the 13 image files says that the validator's checks return `Ok` for one compiled image: `Constant`, `Reno`,
+`image_accepted` in each of the 15 image files says that the validator's checks return `Ok` for one compiled image: `Constant`, `Reno`,
 `Cubic`, `Dctcp`, `GoBackN`, `Selective`, `Hpcc`, `Credits`, `PfcClasses`, `Spray`, `Stages`, `Notice`, `Compute`. The configurations are in
 [tests/accept](../../../tests/accept), and [accept_images.rs](../../../tests/accept_images.rs) compiles them and compares the result with
-`Images/<name>.lean`. All images are in their first state. No configuration makes a token bucket source (`FlowGeneratorKind::Rate`).
+`Images/<name>.lean`. `Dcqcn` and `Swift` are the images of the main lane ([SmallDcqcnImage.lean](../Dispatch/SmallDcqcnImage.lean),
+[SmallSwiftImage.lean](../Dispatch/SmallSwiftImage.lean)), which `tests/image_witness.rs` compares in the same way. All images are in their first state. No configuration makes a token bucket source (`FlowGeneratorKind::Rate`).
 
 ## Outside of `Accepted`
 

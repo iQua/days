@@ -112,6 +112,18 @@ theorem asked : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val, 
     · compute [reads])
 
 set_option hygiene false in
+/-- The sender of each receiver. -/
+macro "answered_premise" : command => `(
+theorem answered : ∀ s ∈ compiled.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
+    ∃ t ∈ compiled.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf compiled g.flow = some f →
+      ∃ bytes caused, validate.packets.reply (reads (replyBytes compiled)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val := by
+  apply answered_of
+  each [Edges.replies, HostArm.receiversOf, HostArm.Receivers.fixed, HostArm.recorded]
+  all_goals
+    look [replyBytes, HostArm.receiversOf, HostArm.recorded]
+    try compute [reads, replyBytes, HostArm.receiversOf, HostArm.recorded])
+
+set_option hygiene false in
 /-- The premises about the senders and receivers. The term says whether the image runs HPCC. -/
 macro "transport_premises" hpcc:term:max : command => `(
 theorem flag : scalar.image_has_hpcc compiled = ok $hpcc := by compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]
@@ -124,14 +136,6 @@ theorem heard : Heard compiled := by
       | exact absurd same' (by decide)
       | exact ⟨0#u64, by compute⟩
       | (compute; done)
-theorem answered : ∀ s ∈ compiled.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
-    ∃ t ∈ compiled.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf compiled g.flow = some f →
-      ∃ bytes caused, validate.packets.reply (reads (replyBytes compiled)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val := by
-  apply answered_of
-  each [Edges.replies, HostArm.receiversOf, HostArm.Receivers.fixed, HostArm.recorded]
-  all_goals
-    look [replyBytes, HostArm.receiversOf, HostArm.recorded]
-    try compute [reads, replyBytes, HostArm.receiversOf, HostArm.recorded]
 theorem sequenced : Sequenced compiled := by
   constructor
   · each []

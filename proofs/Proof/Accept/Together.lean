@@ -58,6 +58,31 @@ theorem staging : Staging compiled (marked compiled) := by
   · pairs
     look [])
 
+/-- **An image for which `whole_run` has its premises about the image is accepted**, if the calls of `Accepted` that the
+    premises do not list returned too. The main lane proved the premises of two such images. -/
+theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (p : Admissible HPCC SPRAY SWIFT im) {claimed : List (Nat × Nat × Nat)}
+    (watching : Watching im claimed) (staging : Staging im (marked im)) (flows : RoutedBy im) (packets : Noted im last)
+    (answered : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
+      ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf im g.flow = some f →
+        ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val)
+    (either : Creditless im ∨ Pauseless im) (live : ∀ q ∈ im.initial_packets.val, (SwitchArm.factsOf q).travels → held im q.id = true)
+    (unfinished : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ¬HostArm.Idle g → ∀ r, openLoop g = some r →
+      g.bytes_emitted.val < r.total_bytes.val) : Accepted HPCC SPRAY SWIFT im last := by
+  have screened : Screened HPCC SPRAY im := by
+    cases SWIFT with
+    | false => exact p.toScreened
+    | true => obtain ⟨rfl, rfl, p⟩ := p; exact p.toScreened
+  exact { screened, watching with
+    flows, packets, staging, answered, either, live, unfinished
+    ports := screened.homed
+    events := screened.scan
+    positions := screened.places
+    inputs := screened.marks.inputs
+    transport := by
+      cases SWIFT with
+      | false => exact p.ticks
+      | true => exact ⟨p.1, p.2.1, p.2.2.unpaced, p.2.2.sided, p.2.2.drained⟩ }
+
 set_option hygiene false in
 /-- Join the facts of the open namespace to `∃ last, Accepted _ false false compiled last`. -/
 macro "accepted" : tactic => `(tactic| (

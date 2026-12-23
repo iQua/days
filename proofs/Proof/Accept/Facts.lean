@@ -27,6 +27,23 @@ macro "pairs" : tactic => `(tactic| (
   simp only [compiled, vec_val, hosts, List.forall_mem_cons, List.forall_mem_nil, List.zip_cons_cons, List.zip_nil_right, List.zip_nil_left]))
 
 set_option hygiene false in
+/-- The facts about the lists that `Accepted` has and `whole_run` does not ask for. -/
+macro "extra_premises" : command => `(
+theorem routed : RoutedBy compiled :=
+  ⟨Unit, Unit, answers' _ _ (.Ok ()), (), (), by
+    compute [answers', reads, carrier, senderOf, staged, computes, notifies, no_places, validate.PhysicalLocation.read_discriminant]⟩
+theorem inputs : ∀ e ∈ compiled.initial_events.val, e.kind = .PacketArrival → ∀ d ∈ compiled.initial_packets.val, d.id = e.payload →
+    kindOf d.kind = .data := by look [kindOf]
+theorem live : ∀ q ∈ compiled.initial_packets.val, (SwitchArm.factsOf q).travels → held compiled q.id = true := by
+  look [SwitchArm.factsOf, SwitchArm.Facts.travels, kindOf, PacketKind.deliveryLane, held]
+theorem unfinished : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val, ¬HostArm.Idle g → ∀ r, openLoop g = some r →
+    g.bytes_emitted.val < r.total_bytes.val := by look [openLoop]
+theorem either : Creditless compiled ∨ Pauseless compiled := by
+  first
+    | (left; unfold Creditless; look [creditOf]; done)
+    | (right; unfold Pauseless; look [pfcOf]))
+
+set_option hygiene false in
 /-- The premises that are facts about the lists. -/
 macro "list_premises" : command => `(
 theorem one_queue : OneQueue compiled := by unfold OneQueue; look []
@@ -41,16 +58,6 @@ theorem unreleased : ∀ s ∈ compiled.host_states.val, HostArm.Unreleased s.ge
 theorem issued : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val,
     HostArm.IdsIssued compiled.nodes.val.length s.next_payload_seq.val g := by
   unfold HostArm.IdsIssued; look []
-theorem inputs : ∀ e ∈ compiled.initial_events.val, e.kind = .PacketArrival → ∀ d ∈ compiled.initial_packets.val, d.id = e.payload →
-    kindOf d.kind = .data := by look [kindOf]
-theorem live : ∀ q ∈ compiled.initial_packets.val, (SwitchArm.factsOf q).travels → held compiled q.id = true := by
-  look [SwitchArm.factsOf, SwitchArm.Facts.travels, kindOf, PacketKind.deliveryLane, held]
-theorem unfinished : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val, ¬HostArm.Idle g → ∀ r, openLoop g = some r →
-    g.bytes_emitted.val < r.total_bytes.val := by look [openLoop]
-theorem either : Creditless compiled ∨ Pauseless compiled := by
-  first
-    | (left; unfold Creditless; look [creditOf]; done)
-    | (right; unfold Pauseless; look [pfcOf])
 theorem few : ∀ plan, compiled.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30 := by look []
 theorem tokens : Start.Tokens compiled := by unfold Start.Tokens; look [Start.tokenOf, kindOf]
 theorem named : ∀ e ∈ compiled.initial_events.val, e.kind ≠ .RetransmissionTimeout →
@@ -130,9 +137,6 @@ theorem scanned : Nonempty (Scanned compiled.nodes.deref compiled.initial_events
   ⟨⟨Unit, Unit, answers' _ _ (.Ok ()), (), (), by
     compute [answers', core.cmp.PartialOrd.le.trait_default, core.cmp.PartialOrd.le.default, core.cmp.PartialOrd.le_body,
       core.cmp.impls.OrdU16.cmp]⟩⟩
-theorem routed : RoutedBy compiled :=
-  ⟨Unit, Unit, answers' _ _ (.Ok ()), (), (), by
-    compute [answers', reads, carrier, senderOf, staged, computes, notifies, no_places, validate.PhysicalLocation.read_discriminant]⟩
 theorem homed : Homed compiled :=
   ⟨Unit, Unit, Unit, Unit, answers _ _ (.Ok ()), answers' _ _ (.Ok ()), answers _ _ (.Ok ()), (), (), (), (), by
     compute [answers', answers]⟩
@@ -169,7 +173,7 @@ theorem noted : ∃ last, Noted compiled last := by
     rfl
   case two =>
     compute [answers, reads, replyBytes, hasData, HostArm.receiversOf, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,
-      Notes.put, note, leastAt, lit_max, lit_sum]
+      Notes.put, note, leastAt, lit_sat, lit_max, lit_sum]
     rfl)
 
 end DispatchProof.Accept
