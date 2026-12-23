@@ -72,6 +72,8 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
     (classes : SwitchArrive.Classed r.net)
     (begun : Sourcing r.net ⟨id, .host, slot⟩ input (wire a mark)) (constants : ConstantsAll r.net)
     (sized : a.kind = .PacketArrival → ∀ time d, r.brings a = some (time, d) → kindOf d.kind = .data ∧ (Given r.net (factsOf d) ∨ Edges.Fits r.net (factsOf d)))
+    (clocked : a.kind = .PacingTimer → Deferred (r.image.packetIdentity a.payload.val).kind → ∀ u, r.values.timed a.payload.val = some u →
+      u.2.flow.val = tokenFlow r.image a)
     (flowed : ∀ s ∈ r.net.host_states.val, ∀ g ∈ s.generators.val, ∃ f, flowOf r.net g.flow = some f) (time : a.key.time_ns.val ≤ r.net.stop_time_ns.val)
     (branch : handler h = (NodeKind.host, EventProof.kind a.kind)) (call : swiftBodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
@@ -83,7 +85,7 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
     have rest : a.kind ≠ .PacingTimer → a.kind ≠ .RetransmissionTimeout →
         SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := fun pace timeout => by
       rcases host_step one ruled separate now told all.2.2 staged (fun on => absurd (hpcc.symm.trans on) (by simp)) links phase begun
-        constants sized classes flowed time call with row | ⟨timer, _⟩
+        constants sized clocked classes flowed time call with row | ⟨timer, _⟩
       exacts [.common row, (timer.elim pace timeout).elim]
     have kind := congrArg Prod.snd branch
     cases h with
@@ -116,11 +118,11 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
         · exact .common (.roceTick (raised kind) (hpcc ▸ row))
         rcases selective_tick (H := true) one now sound flowed side.recovering does follows other with row | other
         exacts [.common (.selectiveTick (raised kind) row), absurd other roce]
-      | source _ known _ does =>
+      | source later known data does =>
         have ⟨source, position, g, o, g', next, sourced, mine, at', steps, own, born⟩ := does
         cases source with
         | Compute => exact steps.elim
-        | Rate => subst own born; exact .common (.rateTick (raised kind) (rate_tick now rated at' steps follows))
+        | Rate => subst own born; exact .common (.rateTick (raised kind) (rate_tick now rated known data (clocked (raised kind) later _ known) mine at' steps follows))
         | Dcqcn => subst own born; exact .common (.dcqcnTick (raised kind) (dcqcn_tick now sound time at' steps follows))
       | compute _ known _ _ does | message _ known _ does =>
         exact .common (.stageTimer (raised kind) (stage_timer now one joined staffed side.within known does follows))
@@ -178,6 +180,7 @@ theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} 
     exact swift_host_step p.single checked.controlled separate hpcc free (occurs sync member)
       (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) all (phased sync pending) (staged mem) links p.routed.classed begun checks.constants
       (fun kind _ _ came => brought_sized listed fits sync pending kind came)
+      (fun kind later _ known => timed_flow listed sync pending kind later known)
       (Start.Passed.flow_of p) (time.trans_eq stop) branch called
   | switch =>
     exact .common (switch_step (port sync member pending) (phased sync pending) p.routed.classed good (swift_at_switch called))

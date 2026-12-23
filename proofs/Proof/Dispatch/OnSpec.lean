@@ -100,7 +100,8 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   | constantSends {id slot a mark input res} (on : a.kind = .PacketArrival) (row : ConstantSends r.net r.brings r.values.marks r.values.carried a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The pacing timer of a token bucket source is due. -/
-  | rateTick {id slot a mark input res} (on : a.kind = .PacingTimer) (row : RateTick r.net a mark seq input res) : OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  | rateTick {id slot a mark input res} (on : a.kind = .PacingTimer) (row : RateTick r.net r.values.timed (tokenFlow r.image a) a mark seq input res) :
+      OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A segment arrives at a TCP receiver of a host with stages. Its bytes may count for a stage. -/
   | stagedSegment {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StagedSegment r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
@@ -226,6 +227,8 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     (phase : a.key.phase.val = eventPhase (EventProof.kind a.kind))
     (begun : Sourcing r.net ⟨id, .host, slot⟩ input (wire a mark)) (constants : ConstantsAll r.net)
     (sized : a.kind = .PacketArrival → ∀ time d, r.brings a = some (time, d) → kindOf d.kind = .data ∧ (Given r.net (factsOf d) ∨ Edges.Fits r.net (factsOf d)))
+    (clocked : a.kind = .PacingTimer → Deferred (r.image.packetIdentity a.payload.val).kind → ∀ u, r.values.timed a.payload.val = some u →
+      u.2.flow.val = tokenFlow r.image a)
     (classes : SwitchArrive.Classed r.net)
     (flowed : ∀ s ∈ r.net.host_states.val, ∀ g ∈ s.generators.val, ∃ f, flowOf r.net g.flow = some f) (time : a.key.time_ns.val ≤ r.net.stop_time_ns.val)
     (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
@@ -339,11 +342,11 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
         rcases hpcc_tick one now sound does follows other with row | other
         · exact .inl (.hpccTick kind row)
         · rw [named] at other; exact .inr ⟨.inl kind, other⟩
-    | source _ known _ does =>
+    | source later known data does =>
       have ⟨source, position, g, o, g', next, sourced, mine, at', steps, own, born⟩ := does
       cases source with
       | Compute => exact steps.elim
-      | Rate => subst own born; exact .inl (.rateTick kind (rate_tick now rated at' steps follows))
+      | Rate => subst own born; exact .inl (.rateTick kind (rate_tick now rated known data (clocked kind later _ known) mine at' steps follows))
       | Dcqcn => subst own born; exact .inl (.dcqcnTick kind (dcqcn_tick now sound time at' steps follows))
     | compute _ known _ _ does | message _ known _ does =>
       exact .inl (.stageTimer kind (stage_timer now one joined staffed side.within known does follows))
@@ -438,7 +441,7 @@ theorem steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} {mode 
     have ⟨_, _, _, _, first, _⟩ := staged mem
     refine (host_step p.single checked.controlled separate now
       (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) hears (staged mem) telemetry links (phased sync pending) begun checks.constants
-      (fun kind _ _ came => brought_sized listed fits sync pending kind came) p.routed.classed (Start.Passed.flow_of p) (time.trans_eq stop) called).resolve_right
+      (fun kind _ _ came => brought_sized listed fits sync pending kind came) (fun kind later _ known => timed_flow listed sync pending kind later known) p.routed.classed (Start.Passed.flow_of p) (time.trans_eq stop) called).resolve_right
       fun timer => free.here now first timer.2
   | switch => exact switch_step (port sync member pending) (phased sync pending) p.routed.classed good called
 

@@ -186,6 +186,25 @@ theorem told_timed (fits : r.fits = Edges.Fits r.net) {x : Rust} {s : MachineSta
     have this : Given r.net _ ∨ r.fits _ := this.imp (·.2) id
     rwa [fits] at this
 
+/-- **The image names the flow of the packet of a pacing timer.** -/
+theorem timed_flow (listed : Listed r.image r.values.identity) {x : Rust} {s : MachineState Rows} (sync : Synced r.image r.shape x s) {a : Raw}
+    {mark : Bool} (pending : wire a mark ∈ s.pending) (kind : a.kind = .PacingTimer)
+    (carries : Deferred (r.image.packetIdentity a.payload.val).kind) {u : Content} (known : r.values.timed a.payload.val = some u) :
+    u.2.flow.val = tokenFlow r.image a := by
+  obtain ⟨_, _, _, _, inv⟩ := sync
+  have during : r.During x s := inv.2.2.2.2.2.2.2
+  obtain ⟨c, here, there, _⟩ := during.carries _ pending ⟨congrArg EventProof.kind kind, carries⟩
+  cases Option.some.inj (there.symm.trans known)
+  obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp here
+  split at is
+  · cases is
+  · obtain rfl := Option.some.inj is
+    have held : r.facts.identity x a.payload.val = some (factsOf e.descriptor) := by
+      change (SwitchArm.packets x a.payload.val).map _ = _; rw [show SwitchArm.packets x a.payload.val = some e from stored]; rfl
+    unfold tokenFlow
+    rw [listed.packet (identified_iff.mpr ⟨during.known _ _ held, (during.fits _ _ held).imp (·.1) id⟩)]
+    rfl
+
 /-- **A packet that arrives at its source is data.** -/
 theorem brought_data (listed : Listed r.image r.values.identity) {x : Rust} {s : MachineState Rows} (sync : Synced r.image r.shape x s) {a : Raw}
     {mark : Bool} (pending : wire a mark ∈ s.pending) (kind : a.kind = .PacketArrival) {packet : image.PacketDescriptor}
