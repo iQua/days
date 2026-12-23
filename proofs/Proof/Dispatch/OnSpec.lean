@@ -492,7 +492,7 @@ theorem steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} {mode 
   have sound := fun flat => senders_sound p checked flat rfl stop start run f mem
   have recovers := fun flat => recovering p checked checks.recovery separate flat rfl stop fits start run f mem
   have sources := fun flat => And.intro (emitters_steady checks.constants checks.silent p.single flat rfl listed fits start run f mem)
-    (meters_steady checks.rates checks.silent flat rfl fits start run f mem)
+    (meters_steady checks.rates.rates checks.silent flat rfl fits start run f mem)
   have good : Monitored r.net f.node f.input := by
     cases telemetry : r.HPCC with
     | true => exact monitored_metered p checked telemetry rfl start run f mem

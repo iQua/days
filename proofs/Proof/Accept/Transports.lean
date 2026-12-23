@@ -109,9 +109,9 @@ theorem recovery_of {im : Image}
   · simp [HostArm.members, empty h mh l link w (List.mem_of_getElem? here), SelectiveProof.Held, SelectiveProof.waitsOn,
       SelectiveProof.selectiveSenderState, SelectiveProof.selectivePacer, armed h mh g (List.mem_of_getElem? at') r kind]
 
-/-- `Rates` for an image without a token bucket source. No configuration makes one. -/
-theorem rates_of {im : Image} (none' : ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val, ∀ r, g.kind ≠ .Rate r) : OnSpec.Rates im :=
-  fun h mh _ g mg r is => absurd is (none' h mh g mg r)
+/-- `RatesAll` for an image without a token bucket source. No configuration makes one. -/
+theorem rates_of {im : Image} (none' : ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val, ∀ r, g.kind ≠ .Rate r) : OnSpec.RatesAll im :=
+  fun h mh g mg r is => absurd is (none' h mh g mg r)
 
 /-- `Constants` from the checks of each sender. A sender has another kind, or its host has stages, or its three checks return. -/
 theorem constants_of {im : Image} (each : ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val,
@@ -220,7 +220,7 @@ theorem vetted : OnSpec.Vetted compiled := by
   first
     | exact Small.Swift.vetted
     | (apply vetted_of; each [HostArm.receiversOf] <;> simp; done)
-theorem rates : OnSpec.Rates compiled := rates_of (by look [])
+theorem rates : OnSpec.RatesAll compiled := rates_of (by look [])
 theorem constants : OnSpec.Constants compiled := by
   apply constants_of
   each []

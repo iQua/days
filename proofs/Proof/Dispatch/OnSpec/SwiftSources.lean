@@ -70,7 +70,7 @@ theorem swift_sources {im : image.SimulationImage} {mode : scalar.ObservationMod
     ∀ f ∈ frames, Emitters im f.node f.input ∧ Meters im f.node f.input := by
   subst own
   refine (run.loop.always (fun n st => Emitters r.net n st ∧ Meters r.net n st) (fun n mem =>
-    ⟨Emitters.start checks.constants flat start run n mem, Meters.start checks.rates flat start run n mem⟩) ?_).1
+    ⟨Emitters.start checks.constants flat start run n mem, Meters.start checks.rates.rates flat start run n mem⟩) ?_).1
   intro f mem old
   obtain ⟨member, h, a, mark, seq, rows, req, parent, branch, called, _⟩ := run.loop.called f mem
   obtain ⟨x, s, sync, pending, eq⟩ := run.shown f mem

@@ -24,15 +24,16 @@ in every mode and, in Full observation, the recorded packets, the departures and
   that a successful call of `resumable_packets` returns, which a later run needs, are those that the model lists.
 - *`run_on_spec`* ([Run.lean](OnSpec/Run.lean)) and *`swift_run_on_spec`* ([SwiftRun.lean](OnSpec/SwiftRun.lean)) are about
   the protocols: each step of such a run is the step of its protocol's specification (`OnSpec`), or it is one of
-  the steps listed in `Unlinked` ([OnSpec.lean](OnSpec.lean)) and `SwiftUnlinked`. The two lists say what is not covered. Today they have
-  the hosts of an image with stages, and at other hosts the senders and receivers of HPCC, with the pause frames and credit returns
-  that reach a host in a run with HPCC.
+  the steps listed in `Unlinked` ([OnSpec.lean](OnSpec.lean)) and `SwiftUnlinked`. The two lists say what is not covered. Today they have,
+  at a host with stages, the pause frames, the credit returns and the packets of constant sources, and with Swift every step there. At each host
+  they have the senders and receivers of HPCC, with the pause frames and credit returns that reach a host in a run with HPCC.
 - *The byte counter of HPCC* is defined for switch ports on a forward HPCC route. At any other port the shipped code leaves
   the counter as it is; the row (`Counts`) proves this, and that no HPCC data packet leaves there. It is a statement about the code
   and not a step of `HpccSpec`.
 - *Spraying*: `spray_paths` says that each path of a sprayed run is the path of the choice on record for its packet, in all
   four modes. For `random`, `permute` and `ecmp`, `injections_selected` and `injected_paths` say that the choices of one call are those of the
-  specification. How the mode `feedback` selects is not proved.
+  specification. For `feedback`, `feedback_run` says that each selection and each congestion note of a run is the one of the specification,
+  and `feedback_run_paths` that a packet takes the path of its selection.
 - *Not covered:* a driver that returns an error, whether it returns, the step from the final
   state to the `RunResult`, the rows of the schedulers, the ECN queues and the transports, and the
   CPU, Metal and CUDA backends.
@@ -77,14 +78,18 @@ we know. *Contract* is an assumption about a library container or the memory.
 | *Only `first_run`*: `ticks` (each timer token is one of RoCE, or of HPCC in a run with HPCC) | Limit of the theorem for Swift; validator for HPCC | A |
 | *Only `first_swift_run`*: `unpaced` (no timer token of HPCC) | Validator, which refuses HPCC with Swift | - |
 | *Only `first_swift_run`*: `sided`, `drained` (no host sends the flow of its own Swift receiver; each drain timer has its packet) | Validator | A, C |
-| *Only `run_on_spec` and `swift_run_on_spec`*: `Checked` ([Checked.lean](OnSpec/Checked.lean)), the next six rows | | The 17 images of [Accept](../Accept/ASSUMPTIONS.md), in Lean |
+| *Only `run_on_spec` and `swift_run_on_spec`*: `Checked` ([Checked.lean](OnSpec/Checked.lean)), the next seven rows | | The 18 images of [Accept](../Accept/ASSUMPTIONS.md), in Lean |
 | `Checked.recovery`: the receivers with selective records passed the check against their senders; the set of a class holds exactly the selective pairs that wait; no cursor is behind a queued repair | Validator, extracted, for the receivers; validator for the sets (`expected_pause_parked`); compiler for the cursors, because it starts each pair without queued repairs | [Selective.lean](../Accept/Selective.lean) |
 | `Checked.vetted`: each Swift sender and receiver of the image passed the checks of its configuration, state and timers | Validator, extracted (`validate_swift_generator`); only review joins these calls to the validation of the image, and says that they reach every receiver | [SwiftWitness.lean](OnSpec/SwiftWitness.lean) |
 | `Checked.constants`: each constant source of a host without stages passed its checks | Validator, extracted (`constant_shape`, `constant_remaining`, `constant_emission`); only review joins these calls to the validation of the image | [SourceWitness.lean](OnSpec/SourceWitness.lean), the compiled image of `Constant.toml` |
 | `Checked.constants.whole`: each data packet of the image has the size of its constant source. `emitters_steady` proves the same for the later packets | Validator for the packet that a source sends next; compiler for the others, because it makes no other | The same |
-| `Checked.rates`: each token bucket source of a host without stages passed its checks | Validator, extracted (`rate_remaining`, `rate`); joined by review as above | An image written by hand, in Lean. The compiler makes no such source |
+| `Checked.rates`: each token bucket source passed its checks | Validator, extracted (`rate_remaining`, `rate`); joined by review as above | An image written by hand, in Lean. The compiler makes no such source |
+| `Checked.stages` (`Startable`): a stage lists each predecessor once, and its local predecessors are stages of the same host; a compute stage has a timer as its sender; no stage has counted more ends than it waits for; a pair whose stage has not started has sent nothing, and no packet of it is in the image | Validator (`validate_stage_dependencies`, `stages::locals`, `unreleased`, `validate_packets`); joined by review | The same 18 images. Two of them have pairs that wait for a stage |
 | `Checked.silent`: a stage notice of the image belongs to a flow of its stages. It follows from `Staging` | Validator | [SourceWitness.lean](OnSpec/SourceWitness.lean), both images |
-| *Only the theorems about sprayed paths* (`injections_selected`, `injected_paths`): the mode is not `feedback` | The configuration | [SprayWitness.lean](OnSpec/SprayWitness.lean), the compiled image of `Spray.toml`, mode `permute` |
+| *Only `injections_selected` and `injected_paths`*: the mode is not `feedback` | The configuration | [SprayWitness.lean](OnSpec/SprayWitness.lean), the compiled image of `Spray.toml`, mode `permute` |
+| *Only the theorems about the mode `feedback`*: `spray.config_valid plan.config` returned `true` | Validator: `validate/spray.rs` calls the extracted `config_valid` and refuses the image on `false`. Only review joins this call to the validation of the image | The compiled image in [SprayFeedbackImage.lean](OnSpec/SprayFeedbackImage.lean), in Lean (`feedback_applies`) |
+| *Only the theorems about the mode `feedback`*: `Unblocked`, no value is blocked at the start | The compiler (`SprayFeedbackState::new`), by review. The validator also accepts checkpoints with blocked values | The same image |
+| *Only the theorems about the mode `feedback`*: `TransitionState.new` returned the first state. `Starts` does not compare the penalties of a flow | The driver, by review | - |
 
 *A* is 122 compiled configurations and 854 checkpoints of their runs. *B* is nine sprayed
 configurations and 460 checkpoints. *C* is three configurations with Swift. The check

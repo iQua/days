@@ -79,7 +79,8 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   recovery : OnSpec.Recovery im
   vetted : OnSpec.Vetted im
   constants : OnSpec.Constants im
-  rates : OnSpec.Rates im
+  rates : OnSpec.RatesAll im
+  stages : OnSpec.Startable im
   unreleased : ∀ s ∈ im.host_states.val, HostArm.Unreleased s.generators.val s.stages.val
   issued : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, HostArm.IdsIssued im.nodes.val.length s.next_payload_seq.val g
   sequenced : Sequenced im

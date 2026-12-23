@@ -7,9 +7,9 @@ prove from it the premises of `whole_run` about the image, and `accepted_run`, `
 
 ## Witnesses
 
-`image_accepted` in each of the 17 image files says that the validator's checks return `Ok` for one compiled image. The configurations
-of 14 of them are in [tests/accept](../../../tests/accept): `Constant`, `Reno`, `Cubic`, `Dctcp`, `GoBackN`, `Selective`, `Hpcc`,
-`Credits`, `PfcClasses`, `Spray`, `SprayTcp`, `Stages`, `Notice`, `Compute`. [accept_images.rs](../../../tests/accept_images.rs) compiles them and
+`image_accepted` in each of the 18 image files says that the validator's checks return `Ok` for one compiled image. The configurations
+of 15 of them are in [tests/accept](../../../tests/accept): `Constant`, `Reno`, `Cubic`, `Dctcp`, `GoBackN`, `Selective`, `Hpcc`,
+`Credits`, `PfcClasses`, `Spray`, `SprayTcp`, `Stages`, `StagesSelective`, `Notice`, `Compute`. [accept_images.rs](../../../tests/accept_images.rs) compiles them and
 compares the result with `Images/<name>.lean`. `Main`, `Dcqcn` and `Swift` are the images of [Dispatch](../Dispatch/ASSUMPTIONS.md).
 All images are in their first state. No configuration makes a token bucket source (`FlowGeneratorKind::Rate`).
 
@@ -32,9 +32,10 @@ One line for each fact that a theorem here takes and that no extracted function 
 - **`recovery.waits`.** That the sets of a host's link hold the selective pairs that wait. It joins two checks: `expected_pause_parked` puts in a
   pair that the link stops, and `selective::schedule` refuses a waiting pair that nothing stops.
 - **`vetted`.** That the four calls reach each Swift sender and each Swift receiver.
-- **`constants` and `rates`.** That the calls reach each constant and each token bucket source of a host without stages. `constants.whole`
+- **`constants` and `rates`.** That the calls reach each constant source of a host without stages, and each token bucket source. `constants.whole`
   also says that each data packet has the size of its source: the validator checks the packet that the source sends next, and
   the compiler makes no other.
+- **`stages`.** The facts of `Startable`. `validate_stage_dependencies`, `stages::locals`, `unreleased` and `validate_packets` check them in their text.
 - **The order of a set.** That a `BTreeSet` of the image is in ascending order. It is a property of the type, and no check reads it.
 - **`one`, `few`, `early`, `away`, `live`, `unfinished`.** Only the compiler guarantees them. An edited image can pass the validator and break them.
   For `early`: a sprayed flow without a sender can have one packet that waits at its source. The engine then draws a path from all paths, and the
