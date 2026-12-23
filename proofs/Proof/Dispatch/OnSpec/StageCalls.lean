@@ -125,18 +125,19 @@ theorem Keeps'.fed {k : HostArm.Kept} {first : Plan HostArm.Kept} {i : stage_ind
   change Dormant first.rest.state.stages.val i at this
   rwa [stages] at this
 
-/-- What the feedback of a pair does to the tables: its own sender moved, and its flow may have ended. -/
-theorem Keeps'.follows {first : Plan HostArm.Kept} {i : stage_index.HostStageSlot} {c : Board} {ms : List Begun} {sel ended} {packet : image.PacketDescriptor}
+/-- **What the feedback of a pair does to the tables**: its own sender moved from `g` to `g'`. If the flow has ended, its end counts and
+    stages start. -/
+theorem follows_feeds {first : Plan HostArm.Kept} {i : stage_index.HostStageSlot} {c : Board} {ms : List Begun} {sel ended} {packet : image.PacketDescriptor}
     {position : Usize} {g g' : image.FlowGeneratorState} (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
     (index : input.privateState.rest.index = some i)
     (found : stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index))
     (at' : input.privateState.rest.state.generators.val[position.val]? = some g) (flow : g'.flow = g.flow) (other : ∀ t, g'.kind ≠ .Tcp t)
     (gens : first.rest.state.generators = input.privateState.rest.state.generators.set position g')
-    (old : Sided net s₀ input.privateState.rest)
-    (sides : Sides net s₀ (input.privateState.rest.state.generators.val.set position.val g') input.privateState.rest.state.stages.val first.rest.state.pfc)
-    (stages : first.rest.state.stages = input.privateState.rest.state.stages) (plain : ∀ flow, Bare s₀.roce_selective flow → Bare sel flow)
+    (within : Within input.privateState.rest.state.stages.val)
+    (stages : first.rest.state.stages = input.privateState.rest.state.stages)
     (starts : PairFollows net a.target a.key.time_ns sel ended packet (boardAfter input first i) ms c) :
-    Keeps' net s₀ input.privateState.rest (withStarts first i c ms).rest := by
+    ms = [] ∧ c = boardAfter input first i ∨
+      Feeds net a.target a.key.time_ns sel (·.local) packet.flow .completed (tablesOf (boardAfter input first i)) ms (tablesOf c) := by
   have list : first.rest.state.generators.val = input.privateState.rest.state.generators.val.set position.val g' := by
     rw [gens, alloc.vec.Vec.set_val_eq]
   have H : Hosted net (boardAfter input first i) := by
@@ -155,10 +156,26 @@ theorem Keeps'.follows {first : Plan HostArm.Kept} {i : stage_index.HostStageSlo
   have here : (boardAfter input first i).senders.val[position.val]? = some g' := by
     change first.rest.state.generators.val[position.val]? = _
     rw [list, List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1]
-  rcases starts.feeds H rfl (by change Within first.rest.state.stages.val; rw [stages]; exact old.2) found here
-    (flow.trans (now.occurs.named index found at')) with ⟨_, rfl, rfl⟩ | ⟨_, feeds⟩
-  · exact .moves old (by change Sides net s₀ first.rest.state.generators.val _ first.rest.state.pfc; rw [list]; exact sides) stages
-  · exact .fed old (by rw [list]; exact sides) stages plain feeds
+  exact (starts.feeds H rfl (by change Within first.rest.state.stages.val; rw [stages]; exact within) found here
+    (flow.trans (now.occurs.named index found at'))).imp And.right And.right
+
+/-- The senders stay in a good state through it. -/
+theorem Keeps'.follows {first : Plan HostArm.Kept} {i : stage_index.HostStageSlot} {c : Board} {ms : List Begun} {sel ended} {packet : image.PacketDescriptor}
+    {position : Usize} {g g' : image.FlowGeneratorState} (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
+    (index : input.privateState.rest.index = some i)
+    (found : stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index))
+    (at' : input.privateState.rest.state.generators.val[position.val]? = some g) (flow : g'.flow = g.flow) (other : ∀ t, g'.kind ≠ .Tcp t)
+    (gens : first.rest.state.generators = input.privateState.rest.state.generators.set position g')
+    (old : Sided net s₀ input.privateState.rest)
+    (sides : Sides net s₀ (input.privateState.rest.state.generators.val.set position.val g') input.privateState.rest.state.stages.val first.rest.state.pfc)
+    (stages : first.rest.state.stages = input.privateState.rest.state.stages) (plain : ∀ flow, Bare s₀.roce_selective flow → Bare sel flow)
+    (starts : PairFollows net a.target a.key.time_ns sel ended packet (boardAfter input first i) ms c) :
+    Keeps' net s₀ input.privateState.rest (withStarts first i c ms).rest := by
+  have sides : Sides net s₀ first.rest.state.generators.val input.privateState.rest.state.stages.val first.rest.state.pfc := by
+    rw [gens, alloc.vec.Vec.set_val_eq]; exact sides
+  rcases follows_feeds now one joined index found at' flow other gens old.2 stages starts with ⟨rfl, rfl⟩ | feeds
+  · exact .moves old sides stages
+  · exact .fed old sides stages plain feeds
 
 /-- **What the shared handler of an arriving packet keeps.** -/
 theorem Sides.replies (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (all : Controlled net)
