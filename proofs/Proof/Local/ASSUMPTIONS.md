@@ -18,7 +18,8 @@ a whole multicore run.
 The handlers of a switch cover FIFO, static priority, WFQ, DRR and WRR, tail drop, the ECN ramp, PFC with
 its pause and resume frames, and credits with their returns. The records are the totals, the observed
 packets, the departures and the arrivals, in `Summary` and in `Full`. [Witness.lean](Witness.lean) has a
-network and states that meet all premises. [SwitchStart.lean](SwitchStart.lean) has lemmas for a fourth
+network and states that meet all premises. Its calls take the path of a FIFO port with an ECN ramp, in `Full`, without
+PFC and credits. No call with another scheduler, PFC or credits is evaluated. [SwitchStart.lean](SwitchStart.lean) has lemmas for a fourth
 handler, `switch_tx_ready_with`, which is not finished.
 
 ## Limits of the statements

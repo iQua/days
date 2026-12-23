@@ -5,8 +5,9 @@ import Proof.Local.SwitchComplete
 Lemmas for `switch_tx_ready_with`, not yet for the whole handler. They cover the service of a FIFO, static
 priority or WFQ port, with and without PFC, the event of the sent packet, the credits that go back, and the
 choice of DRR and WRR. Open is `serve_round_robin`: after a service, DRR looks through the queue for another
-packet of the class, and skips a packet that the table does not have. There `Part` must also say that the
-worker has each packet that waits at its switch. -/
+packet of the class, and skips a packet that the table does not have. Its lemma needs that both tables have
+each waiting packet. That should follow when both calls return, because the choice reads every waiting packet
+first, and fails on a missing one. -/
 
 namespace LocalProof
 
