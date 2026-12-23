@@ -128,7 +128,8 @@ private theorem restartless {C : Type} {read : core.ops.function.Fn C event.Flow
     all_goals intro t eq; simp at eq
   exact all _ step _ rfl
 
-private theorem pairless_tick {HPCC some : Bool} {x next sourced pfc sel rows t seq total pfc' sel' rows'} (kind : g.kind = .Constant c)
+/-- No pair ticks for a constant source. -/
+theorem constant_unticked {HPCC some : Bool} {x next sourced pfc sel rows t seq total pfc' sel' rows'} (kind : g.kind = .Constant c)
     (step : scalar.host.pair.tick (transportOf g.kind some) HPCC x g next sourced pfc sel rows =
       ok (.Ok t, g', seq, total, pfc', sel', rows')) : False := by
   rw [kind] at step
@@ -156,7 +157,8 @@ private theorem pairless_tick {HPCC some : Bool} {x next sourced pfc sel rows t 
     rw [ite_eq_right (by simp [scalar.host.pair.GO_BACK_N, scalar.host.pair.SELECTIVE]), ite_eq_left rfl] at step
     exact all _ step _ rfl
 
-private theorem sourceless_tick {a : Raw} {d next sourced seq total o source} (kind : g.kind = .Constant c)
+/-- No rate source and no DCQCN source ticks for it. -/
+theorem constant_untimed {a : Raw} {d next sourced seq total o source} (kind : g.kind = .Constant c)
     (step : SourceSteps net a d g next sourced o g' seq total source) : False := by
   cases source with
   | Compute => exact step.elim
@@ -187,7 +189,7 @@ theorem Steady.moved {HPCC : Bool} {a : Raw} {stop : U64} {g₀ : image.FlowGene
   | restart step => exact (restartless kind step).elim
   | pairTimeout own step =>
     rcases step with ⟨_, _, kind', _⟩ | ⟨_, _, _, kind', _⟩ | ⟨_, kind', _⟩ | ⟨_, kind', _⟩ <;> cases kind.symm.trans kind'
-  | pairTick here own which size step => exact (pairless_tick kind step).elim
+  | pairTick here own which size step => exact (constant_unticked kind step).elim
   | selectiveAck own step =>
     obtain ⟨_, _, _, _, _, _, _, _, kind', _⟩ := step
     cases kind.symm.trans kind'
@@ -199,7 +201,7 @@ theorem Steady.moved {HPCC : Bool} {a : Raw} {stop : U64} {g₀ : image.FlowGene
   | tcpFirst step => unfold scalar.tcp.initial at step; simp [kind] at step
   | tcpExpire step => unfold scalar.tcp.timeout at step; simp [kind] at step
   | constant => exact absurd ‹a.kind = .PacketArrival› other
-  | source step => exact (sourceless_tick kind step).elim
+  | source step => exact (constant_untimed kind step).elim
   | cnp step => obtain ⟨_, is⟩ := noticed step; cases kind.symm.trans is
   | ends => exact absurd ‹a.kind = .PacingTimer› still
 
@@ -342,11 +344,11 @@ theorem Emitters.step {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState
     | pair _ _ does =>
       obtain ⟨_, _, _, _, _, _, _, _, _, _, finds, at', which, size, step, rfl⟩ := does
       rw [show ∀ (l : alloc.vec.Vec image.FlowGeneratorState) i g, (l.set i g).val = l.val.set i.val g from fun _ _ _ => by simp]
-      exact replaced_sender old at' fun g₀ _ steady c is => (pairless_tick (steady c is).1 step).elim
+      exact replaced_sender old at' fun g₀ _ steady c is => (constant_unticked (steady c is).1 step).elim
     | source _ _ _ does =>
       obtain ⟨_, _, _, _, _, _, _, _, at', step, _, rfl⟩ := does
       rw [show ∀ (l : alloc.vec.Vec image.FlowGeneratorState) i g, (l.set i g).val = l.val.set i.val g from fun _ _ _ => by simp]
-      exact replaced_sender old at' fun g₀ _ steady c is => (sourceless_tick (steady c is).1 step).elim
+      exact replaced_sender old at' fun g₀ _ steady c is => (constant_untimed (steady c is).1 step).elim
     | compute _ _ _ _ does =>
       obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, at', ends, _⟩ := does
       obtain ⟨s, _, is, _⟩ := ends.computes
