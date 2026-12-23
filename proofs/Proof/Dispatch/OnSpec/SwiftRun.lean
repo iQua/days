@@ -10,7 +10,8 @@ import Proof.Dispatch.OnSpec.StageSwiftSource
 `SwiftOnSpec` has the rows of a run without Swift (`OnSpec`) and one row for each kind of Swift step. `SwiftUnlinked` lists
 the open steps: those of a run without Swift (`Unlinked`), and the shared part of a pause frame or a credit return at a host
 where a sender with HPCC waits. `swift_run_on_spec` says that every step of the shipped run is one of the two.
-[SwiftWitness.lean](SwiftWitness.lean) checks the premises about the image on a compiled image, and [SwiftFirst.lean](SwiftFirst.lean)
+The conditions of `Unlinked` on timers and restarts also hold for Swift senders, so the statement does not say that their timers are
+on the specification. [SwiftWitness.lean](SwiftWitness.lean) checks the premises about the image on a compiled image, and [SwiftFirst.lean](SwiftFirst.lean)
 runs the shipped code for the first tick and the first segment. No whole run is evaluated. -/
 
 namespace DispatchProof.OnSpec

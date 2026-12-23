@@ -36,7 +36,7 @@ One line for each fact that a theorem here takes and that no extracted function 
 - **`recovery.waits`.** That the sets of a host's link hold the selective pairs that wait. It joins two checks: `expected_pause_parked` puts in a
   pair that the link stops, and `selective::schedule` refuses a waiting pair that nothing stops.
 - **`vetted`.** That the four calls reach each Swift sender and each Swift receiver.
-- **`constants` and `rates`.** That the calls reach each constant source of a host without stages, and each token bucket source. `constants.whole`
+- **`constants` and `rates`.** That the calls reach each constant source without a stage, and each token bucket source. `constants.whole`
   also says that each data packet has the size of its source: the validator checks the packet that the source sends next, and
   the compiler makes no other.
 - **`stages`.** The facts of `Startable`. `validate_stage_dependencies`, `stages::locals`, `unreleased` and `validate_packets` check them in their text.
