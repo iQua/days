@@ -60,6 +60,9 @@ in every mode and, in Full observation, the recorded packets, the departures and
   says that each path of a sprayed run is the path of the choice on record for its packet. For `random`, `permute` and `ecmp`,
   `injections_selected` and `injected_paths` say that the choices of one call are those of the specification. For `feedback`, `feedback_run` says that each
   selection and each congestion note of a run is the one of the specification, and `feedback_run_paths` that a packet takes the path of its selection.
+- *Sources and choices.* A packet that arrives at a constant source has one step only (`other_constant_refused`), and so has the timer of a rate
+  source at a host with only such sources and no stages (`other_rate_refused`, [SourceWrongSteps.lean](OnSpec/SourceWrongSteps.lean)).
+  [SprayWrongSteps.lean](OnSpec/SprayWrongSteps.lean) refuses seven wrong uses of a choice.
 - *Not covered:* a driver that returns an error, whether it returns, the step from the final
   state to the `RunResult`, the rows of the schedulers, the ECN queues and the transports, and the
   CPU, Metal and CUDA backends.

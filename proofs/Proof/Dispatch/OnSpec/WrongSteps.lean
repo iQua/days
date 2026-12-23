@@ -315,7 +315,7 @@ theorem sent_not_lost {input : RoleState Rows .host} {res : TransitionResult Row
     exact joins follows
   case constantSends row =>
     obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := same_step eq
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, follows⟩ := row
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, follows⟩ := row
     exact joins follows
   all_goals first
     | (obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := same_step eq
