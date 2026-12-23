@@ -8,7 +8,7 @@ use crate::{
     GeneratorStatus, PacketDescriptor, PayloadId,
 };
 
-use super::source::plain_data;
+use super::source::{SourceRefusal, plain_data, rate_remaining};
 
 /// Why an admitted image cannot hold an unreliable DCQCN sender.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -21,7 +21,7 @@ pub(super) enum DcqcnRefusal {
     Tick,
     CreditRoom,
     Status(GeneratorStatus, u64),
-    FinishedEarly(u64),
+    Counts(SourceRefusal),
     UnknownToken(PayloadId),
     MarkedToken,
     Token(PayloadId),
@@ -52,9 +52,16 @@ impl DcqcnRefusal {
             Self::Status(status, remaining) => format!(
                 "flow {flow:?} DCQCN status {status:?} is inconsistent with {remaining} remaining bytes"
             ),
-            Self::FinishedEarly(remaining) => {
-                format!("flow {flow:?} DCQCN is Finished with {remaining} bytes remaining")
+            Self::Counts(SourceRefusal::RateBytesState(total)) => {
+                format!("flow {flow:?} DCQCN emitted byte state exceeds total bytes {total}")
             }
+            Self::Counts(SourceRefusal::RateBookkeepingWidth) => {
+                format!("flow {flow:?} DCQCN byte bookkeeping exceeds u128")
+            }
+            Self::Counts(SourceRefusal::RateBookkeeping(actual, expected)) => {
+                format!("flow {flow:?} DCQCN records {actual} emitted bytes, expected {expected}")
+            }
+            Self::Counts(refusal) => refusal.message(flow),
             Self::UnknownToken(payload) => {
                 format!("flow {flow:?} DCQCN pacing timer references unknown packet {payload:?}")
             }
@@ -95,15 +102,13 @@ pub(super) fn controller_state(controller: DcqcnController) -> Result<(), &'stat
     Ok(())
 }
 
-/// The pacing ticks a pending sender can still run: the pending tick and every later grid tick
-/// up to the inclusive stop time, or none.
+/// The pacing ticks of a pending sender: the pending tick, also when it is after the stop time,
+/// and every later grid tick up to the inclusive stop time.
 fn remaining_ticks(generator: &FlowGeneratorState, interval_ns: u64, stop_time_ns: u64) -> u128 {
     let status = generator.next_emission.status;
-    let departure = generator.next_emission.departure_time_ns;
-    if (status == GeneratorStatus::Scheduled || status == GeneratorStatus::Blocked)
-        && departure <= stop_time_ns
-    {
-        u128::from((stop_time_ns - departure) / interval_ns) + 1
+    if status == GeneratorStatus::Scheduled || status == GeneratorStatus::Blocked {
+        let departure = generator.next_emission.departure_time_ns;
+        u128::from(stop_time_ns.saturating_sub(departure) / interval_ns) + 1
     } else {
         0
     }
@@ -123,7 +128,7 @@ fn credit_room(credit: u128, maximum_rate_bps: u64, interval_ns: u64, ticks: u12
 
 /// An unreliable DCQCN sender: a valid controller whose current rate the pacer mirrors, a pacer
 /// of denominator one, credit that stays in `u128` up to the stop time at the maximum rate, a
-/// status that fits the remaining bytes, and a pending tick's token: its next data packet,
+/// status and counts that fit the remaining bytes, and a pending tick's token: its next data packet,
 /// unmarked, of the next packet's size, with a status that is the next tick's credit decision, a
 /// deadline on the pacer's grid and one matching `PacingTimer`. Returns whether the sender is
 /// pending, and so claims its tick.
@@ -173,11 +178,11 @@ pub(super) fn sender(
     let remaining_bytes = rate.total_bytes - generator.bytes_emitted;
     let status = generator.next_emission.status;
     let active = status == GeneratorStatus::Scheduled || status == GeneratorStatus::Blocked;
-    if active != (remaining_bytes != 0) && status != GeneratorStatus::Stopped {
+    if (status == GeneratorStatus::Finished) != (remaining_bytes == 0) {
         return Err(DcqcnRefusal::Status(status, remaining_bytes));
     }
-    if status == GeneratorStatus::Finished && remaining_bytes != 0 {
-        return Err(DcqcnRefusal::FinishedEarly(remaining_bytes));
+    if let Err(refusal) = rate_remaining(generator, rate) {
+        return Err(DcqcnRefusal::Counts(refusal));
     }
     if active {
         let payload = generator.next_emission.payload;
