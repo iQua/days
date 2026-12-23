@@ -259,6 +259,9 @@ window_bytes = 250_000
 | --- | --- | --- |
 | `congestion_control` | no | `"dcqcn"` (the default), `"none"`, `"swift"` or `"hpcc"`, in lowercase. `"none"` removes the controller and the `[flow.traffic.dcqcn]` table; see [Without congestion control](#without-congestion-control). `"swift"` replaces that table with `[flow.traffic.swift]`; see [Swift](#swift). `"hpcc"` replaces it with `[flow.traffic.hpcc]`; see [HPCC](#hpcc). |
 | `retransmit_timeout_ns` | yes | Fixed retransmission timeout, with no backoff. `0` turns the timeout off (see below). |
+| `recovery` | no | `"go_back_n"` (the default) or `"selective"`; see [Selective recovery](#selective-recovery). |
+| `reorder_packets` | with `"selective"` | Reorder window in packets, in `1..=32640`. A new packet is sent only inside this window above the first unacknowledged packet. Refused with `"go_back_n"`. |
+| `retry_limit` | with `"selective"` | Retries of the first unacknowledged packet before the pair stops, in `1..=4294967295`. Refused with `"go_back_n"`. |
 | `ack_every_packets` | no | In-order packets per cumulative ACK; default `1`. The receiver also ACKs the last byte. |
 | `nack_interval_ns` | no | Minimum spacing of two NACKs for the same expected PSN; default `500000`. |
 | `feedback_priority` | no | PFC class of the queue pair's ACKs and NACKs, in `0..=7`; default `priority`. |
@@ -269,7 +272,7 @@ window_bytes = 250_000
 
 The PSN is the byte offset of a packet's first byte. Every packet is `pkt_size_dist` bytes except a short last one, so a retransmission resends exactly the bytes of the original. The pacer sends at most one packet per `pacing_interval_ns` tick, so under DCQCN the tick must be short enough for the line rate: at 100 Gbps with 1,000-byte packets, at most 80 ns. Without congestion control the tick is derived from the link rate (below).
 
-On a NACK or a timeout, the sender rewinds to the first unacknowledged byte and resends everything from there (Go-back-N). Retransmissions are paced like first transmissions.
+On a NACK or a timeout, the sender rewinds to the first unacknowledged byte and resends everything from there (Go-back-N). With `recovery = "selective"` it resends only the packets that are missing; see [Selective recovery](#selective-recovery). Retransmissions are paced like first transmissions.
 
 **ECN echo.** Each ACK or NACK echoes the CE bit of the data packet whose arrival produced it. With `ack_every_packets` above `1`, only the packet that produces the ACK is echoed; a NACK that the NACK interval suppresses echoes nothing. Under DCQCN, the sender's controller takes one feedback per ACK or NACK whose echo is set, until the pair completes; a pair without congestion control ignores the echo. ACKs and NACKs ride `feedback_priority`; a class other than the data class is not held back by a pause of the data class. At a host's NIC, RoCE ACKs, NACKs and CNPs go ahead of every other queued packet, data or TCP. They do not preempt the packet being transmitted, and among themselves they keep the order they were queued in.
 
@@ -293,6 +296,21 @@ The rule reads the configured rates, so it applies unchanged when a checkpoint i
 On the 200,000-byte transfer, a sender with a 2,000-byte window and `ack_every_packets = 4` would stop after two 1,000-byte packets while the receiver waited for two more. To make progress, raise `window_bytes`, lower `ack_every_packets`, or enable the retransmission timeout.
 
 With `[link.pfc] host_links = true`, a switch can pause a queue pair's host. The queue pair then stops sending in its data class until the resume; see [host links](/docs/configuration/l2#host-links).
+
+### Selective recovery
+
+`recovery = "selective"` lets the receiver keep packets that arrive out of order. It follows the reliable unordered delivery of the Ultra Ethernet specification 1.0.2 (§3.5). Every data packet inside the reorder window gets an ACK. It carries the first missing byte and a map of 64 packets near this one, which shows what has arrived. A timeout resends every packet that has no acknowledgment. The count of retries starts again at zero when the first unacknowledged packet moves. When the count passes `retry_limit`, the pair stops without completing. The other flows go on, and the run reports no error.
+
+```toml
+[flow.traffic.roce]
+congestion_control = "none"
+retransmit_timeout_ns = 1000000
+recovery = "selective"
+reorder_packets = 64
+retry_limit = 8
+```
+
+It needs a positive `retransmit_timeout_ns`, `ack_every_packets = 1`, `duplicate_ack = true` and an `ack_size_bytes` of at least `32`. It works with DCQCN and without congestion control, and is refused with Swift and HPCC. RoCE flows need it under [`Spray`](/docs/configuration/topology#per-packet-spraying).
 
 ### HPCC
 
