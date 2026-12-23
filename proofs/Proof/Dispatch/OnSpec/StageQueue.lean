@@ -330,7 +330,7 @@ theorem Adds.replies (now : OccursAt net slot input.privateState.rest) (one : On
     rw [own'] at starts
     have K := HostArm.Reacts.fixed step
     have other : ∀ t, out.generator.kind ≠ .Tcp t := fun t is => by cases K.2.symm.trans is
-    refine .fed index tame ?_ (follows_feeds now one joined index found at' K.1 other rfl old.2 rfl starts) table
+    refine .fed index tame ?_ ((follows_feeds now one joined index found at' K.1 other rfl old.2 rfl starts).imp And.right And.right) table
     change Tcps W (input.privateState.rest.state.generators.set _ _).val
     rw [alloc.vec.Vec.set_val_eq]; exact tcps.set _ fun t is => absurd is (other t)
   | selectiveData =>
@@ -356,7 +356,7 @@ theorem Adds.replies (now : OccursAt net slot input.privateState.rest) (one : On
       have := congrArg Prod.snd K.fixed
       simp only [fixedOf, is, kind] at this
       cases this
-    refine .fed index tame ?_ (follows_feeds now one joined index found at' K.flow other rfl old.2 rfl starts) table
+    refine .fed index tame ?_ ((follows_feeds now one joined index found at' K.flow other rfl old.2 rfl starts).imp And.right And.right) table
     change Tcps W (input.privateState.rest.state.generators.set _ _).val
     rw [alloc.vec.Vec.set_val_eq]; exact tcps.set _ fun t is => absurd is (other t)
   | hpccData =>
@@ -377,7 +377,7 @@ theorem Adds.replies (now : OccursAt net slot input.privateState.rest) (one : On
     rw [own'] at starts
     obtain ⟨q, K⟩ := step.keeps
     have other : ∀ t, out.generator.kind ≠ .Tcp t := fun t is => by cases K.after.symm.trans is
-    refine .fed index tame ?_ (follows_feeds now one joined index found at' K.flow other rfl old.2 rfl starts) table
+    refine .fed index tame ?_ ((follows_feeds now one joined index found at' K.flow other rfl old.2 rfl starts).imp And.right And.right) table
     change Tcps W (input.privateState.rest.state.generators.set _ _).val
     rw [alloc.vec.Vec.set_val_eq]; exact tcps.set _ fun t is => absurd is (other t)
   | pause =>
