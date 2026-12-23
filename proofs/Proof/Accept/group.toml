@@ -37,6 +37,8 @@ results = [
   "DispatchProof.Accept.Stages.resting_run",
   "DispatchProof.Accept.StagesSelective.image_accepted",
   "DispatchProof.Accept.StagesSelective.resting_run",
+  "DispatchProof.Accept.StagesSelective.linked_run",
+  "DispatchProof.Accept.StagesSelective.sleeping_waits",
   "DispatchProof.Accept.StagesSwift.image_accepted",
   "DispatchProof.Accept.StagesSwift.resting_run",
   "DispatchProof.Accept.Constant.image_accepted",
