@@ -72,6 +72,7 @@ we know. *Contract* is an assumption about a library container or the memory.
 | *Only `first_run`*: `ticks` (each timer token is one of RoCE, or of HPCC in a run with HPCC) | Limit of the theorem for Swift; validator for HPCC | A |
 | *Only `first_swift_run`*: `unpaced` (no timer token of HPCC) | Validator, which refuses HPCC with Swift | - |
 | *Only `first_swift_run`*: `sided`, `drained` (no host sends the flow of its own Swift receiver; each drain timer has its packet) | Validator | A, C |
+| *Only `swift_run_on_spec`*: `Vetted` (each Swift sender and receiver of the image passed the checks of its configuration, state and timers) | Validator, extracted (`validate_swift_generator`); only review joins these calls to the validation of the image, and says that they reach every receiver | One image, in Lean ([SwiftWitness.lean](OnSpec/SwiftWitness.lean)) |
 
 *A* is 122 compiled configurations and 854 checkpoints of their runs. *B* is nine sprayed
 configurations and 460 checkpoints. *C* is three configurations with Swift. The check

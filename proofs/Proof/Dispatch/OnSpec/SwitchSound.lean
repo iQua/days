@@ -171,12 +171,15 @@ theorem Monitored.step {net : image.SimulationImage} (off : r.HPCC = false) (por
       · obtain ⟨_, _, _, eq⟩ := does
         exact old.same (by rw [eq]) fun q' one' => ⟨q', by rwa [eq] at one', fun p' is => ⟨p', is, fun good => good⟩⟩
 
-/-- **The PFC state of each switch is sound in every state of a run.** -/
-theorem monitored {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode} {c : Containers HeapT M A}
+/-- The PFC state of each switch is sound in every state of a run, for any handlers whose calls at a switch are those of `bodies`. -/
+theorem monitored_of {B : model.TransitionHandler → Body Rows} {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode} {c : Containers HeapT M A}
     {d : Driver A Rust Y} (p : Start.Passed im via) (checked : Start.Bound im) (off : r.HPCC = false) (own : r.net = im)
     {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust}
     {y : Y} {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)} (start : Start.Starts im mode x)
-    (run : Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
+    (sub : ∀ {h id slot a mark seq rows req} {input : RoleState Rows .switch} {res : TransitionResult Rows .switch},
+      B h h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+      bodies r h h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res)
+    (run : Execution c d r.image (pinned (Dispatched B) origin) r.shape q before x y last final log frames after) :
     ∀ f ∈ frames, Monitored im f.node f.input := by
   subst own
   refine (run.loop.always (Monitored r.net) ?_ ?_).1
@@ -207,6 +210,15 @@ theorem monitored {im : image.SimulationImage} {via : Wiring.Choices} {mode : sc
     subst parent eq
     cases role with
     | host => trivial
-    | switch => exact Monitored.step off (port sync member pending) (phased sync pending) p.routed.classed called old
+    | switch => exact Monitored.step off (port sync member pending) (phased sync pending) p.routed.classed (sub called) old
+
+/-- **The PFC state of each switch is sound in every state of a run.** -/
+theorem monitored {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode} {c : Containers HeapT M A}
+    {d : Driver A Rust Y} (p : Start.Passed im via) (checked : Start.Bound im) (off : r.HPCC = false) (own : r.net = im)
+    {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust}
+    {y : Y} {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)} (start : Start.Starts im mode x)
+    (run : Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
+    ∀ f ∈ frames, Monitored im f.node f.input :=
+  monitored_of p checked off own start _root_.id run
 
 end DispatchProof.OnSpec

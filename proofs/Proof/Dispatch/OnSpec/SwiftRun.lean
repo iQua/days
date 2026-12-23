@@ -140,6 +140,7 @@ theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} 
   obtain ⟨x, s, sync, pending, eq⟩ := run.shown f mem
   have time := Run.within run.serial f mem
   have all := healthy p checked vetted rfl hpcc stop fits start run f mem
+  have good := fun off => monitored_of p checked off rfl start swift_switch_call run f mem
   obtain ⟨⟨id, role, slot⟩, e, input, res⟩ := f
   simp only at member parent called pending eq time all
   subst parent eq
@@ -147,7 +148,7 @@ theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} 
   | host =>
     exact swift_host_step p.single checked.controlled separate hpcc (occurs sync member)
       (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) all (time.trans_eq stop) called
-  | switch => exact (switch_step (port sync member pending) (swift_switch_call called)).imp .common .common
+  | switch => exact (switch_step (port sync member pending) (phased sync pending) p.routed.classed good (swift_switch_call called)).imp .common .common
 
 section
 open Start
