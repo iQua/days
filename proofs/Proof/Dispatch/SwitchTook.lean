@@ -88,9 +88,11 @@ inductive Took (sentBits : SentBits) (HPCC SPRAY : Bool) (policy : Policy) (x y 
         cursor mid = ok (.Ok (), last, out))
       (records : ∀ m p, HostArm.held y m p = HostArm.held x m p ∨ p = payload.val ∧ (HostArm.At m .switch slot ∨
         ∃ n ∈ x.image.nodes.val, n.id = target ∧ HostArm.At m (descriptor n).kind (descriptor n).stateSlot))
-      (handed : HPCC = true → ∀ int hops,
-        departing R.rest (seenIn x R.queue) i parent.key.time_ns = some (int, some hops) →
-        ∃ n ∈ x.image.nodes.val, n.id = target ∧ HostArm.held y (descriptor n) payload.val = some hops)
+      (handed : HPCC = true →
+        (∀ q int, R.rest.queues = [q] → intOf q.pfc = some int →
+          departing R.rest (seenIn x R.queue) i parent.key.time_ns ≠ none) ∧
+        ∀ int hops, departing R.rest (seenIn x R.queue) i parent.key.time_ns = some (int, some hops) →
+          ∃ n ∈ x.image.nodes.val, n.id = target ∧ HostArm.held y (descriptor n) payload.val = some hops)
       (settled : policy.owes R.rest (seenIn x R.queue) i parent)
       (silent : ledger y = ledger x)
 
@@ -345,12 +347,13 @@ theorem started_took {HPCC SPRAY : Bool} {policy : Policy} {x x1 x2 x3 y : Rust}
       (bag := bag) (s := s') (q := q') real.whole M2.single at1 one zero (by rw [F.named]; exact gone)
       (fun n mem eq => M2.absent (by rw [served]; rw [left', ← queueR] at gone; exact F.named ▸ gone)
         (by rw [F.named]; exact (clear t aim).choose_spec.2.2 n mem eq)) run
-  obtain ⟨t, rfl, left, D, is⟩ : ∃ t, target = .Ok t ∧ ∃ left, Departed sentBits { x with
+  obtain ⟨t, rfl, left, D, is, quiet⟩ : ∃ t, target = .Ok t ∧ ∃ left, Departed sentBits { x with
         switch_states := states1, switch_queue_bytes := bytes1, switch_pfc_orders := orders1, packets := ps
         pfc_service_probe := probe, mechanism_transitions := mechanism } x3 port.state_slot.val s' q' t
       e.descriptor.id.val left ∧ left = gauged (if HPCC then intOf q'.pfc else none)
         (begins x.image port.egress_link e.descriptor) (bytes1.val[port.state_slot.val]?.bind (·.val[0]?))
-        e.descriptor parent.key.time_ns (recordIn (recordsOf q'.pfc) e.descriptor.id.val) := by
+        e.descriptor parent.key.time_ns (recordIn (recordsOf q'.pfc) e.descriptor.id.val) ∧
+      (left = none → (if HPCC then intOf q'.pfc else none) = none) := by
     rcases went with ⟨rfl, quiet⟩ | ⟨t, aim, on, int, run⟩
     · obtain ⟨_, _, _, _, _, _, emit, _⟩ := publishes s' rfl at1 F.store
       obtain ⟨t, aim⟩ := targeted emit
@@ -431,7 +434,7 @@ theorem started_took {HPCC SPRAY : Bool} {policy : Policy} {x x1 x2 x3 y : Rust}
       timers := rfl, whole := rfl, net := rfl, paths := .of rfl rfl, calm := ⟨rfl, rfl, form⟩ }
     (by simp [row, lone, free]) picks waits F.fits ?_ F.stored F.named kept (sends _) novel
     (joins.trans (congrArg (fun t => joined parent t (plan s.next_origin_seq)) F.table)) source choice path
-    arrives departs rfl prior emit (fun m p => ?_) (fun on int hops dep => ?_) settled rfl⟩
+    arrives departs rfl prior emit (fun m p => ?_) (fun on => ⟨fun q0 int one0 has none' => ?_, fun int hops dep => ?_⟩) settled rfl⟩
   · change states2.val.mapIdx f = _
     rw [final, mapped_set, ports, List.set_set]
     have := M2.new
@@ -444,6 +447,11 @@ theorem started_took {HPCC SPRAY : Bool} {policy : Policy} {x x1 x2 x3 y : Rust}
       exact HostArm.held_switch at' written rfl fun _ _ => by
         simp only [one, lone, List.head?_cons, Option.bind_some, F.records]
     · exact .inr ⟨by rw [same, F.named], there⟩
+  · have quiet := quiet (by rw [← gauge, on]; exact none')
+    rw [on, ite_eq_left rfl, F.gauge] at quiet
+    obtain rfl := List.singleton_inj.mp (queues.symm.trans one0)
+    rw [show intOf (erase q).pfc = (intOf q.pfc).map bared from intOf_unrecorded _, quiet] at has
+    cases has
   · obtain ⟨n, mem, aim, holds⟩ := D.handed int hops (by rw [← gauge, on]; exact dep)
     exact ⟨n, mem, aim, (helds _ _).trans (by rw [← F.named]; exact holds)⟩
 

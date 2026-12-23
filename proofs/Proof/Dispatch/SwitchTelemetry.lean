@@ -439,11 +439,13 @@ def counting (HPCC : Bool) (policy : Policy) : Policy where
     | some (int, _) => { after with queues := after.queues.map fun q => { q with pfc := withInt q.pfc int } }
     | none => after
 
-/-- **The record that a start hands to the next LP** is the one with which the packet
-    arrives there. -/
+/-- **A port with telemetry accounts for each packet that leaves**, and the record that a start hands to the
+    next LP is the one with which the packet arrives there. -/
 def handsOver (HPCC : Bool) (carried : Carried) (kept : Kept) (seen : List Seen) (i : Nat) (v : Service) : Prop :=
-  HPCC = true → ∀ int hops, departing kept seen i v.parent.key.time_ns = some (int, some hops) →
-    carried v.payload.val v.target.val = some hops
+  HPCC = true →
+    (∀ q int, kept.queues = [q] → intOf q.pfc = some int → departing kept seen i v.parent.key.time_ns ≠ none) ∧
+    ∀ int hops, departing kept seen i v.parent.key.time_ns = some (int, some hops) →
+      carried v.payload.val v.target.val = some hops
 
 /-! ## The departure at the port and at the next LP -/
 
@@ -489,7 +491,7 @@ structure Departed (sentBits : SentBits) (x y : Rust) (slot : Nat) (s : image.Sw
   handed : ∀ int hops, left = some (int, some hops) → ∃ n ∈ x.image.nodes.val, n.id = target ∧
     HostArm.held y (descriptor n) p = some hops
 
-/-- **The telemetry of one launch**: `left` is `stamp` of the port's state, or there is none. -/
+/-- **The telemetry of one launch**: `left` is `stamp` of the port's state. There is none only at a port without telemetry. -/
 theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar.switch.SwitchPort}
     {target : event.NodeId} {packet : image.PacketDescriptor} {now : U64}
     {bag : Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt)} {s : image.SwitchState} {q : image.SwitchQueueState}
@@ -504,7 +506,8 @@ theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar
     ∃ left, Departed sentBits x y port.state_slot.val s q target packet.id.val left ∧
       left = gauged (if HPCC then intOf q.pfc else none) (begins x.image port.egress_link packet)
         (x.switch_queue_bytes.val[port.state_slot.val]?.bind (·.val[0]?)) packet now
-        (recordIn (recordsOf q.pfc) packet.id.val) := by
+        (recordIn (recordsOf q.pfc) packet.id.val) ∧
+      (left = none → (if HPCC then intOf q.pfc else none) = none) := by
   have rows0 := row_at (sentBits := sentBits) (hosts := HostArm.hosts sentBits) read
   have rows0 : (x.switch_states.val.mapIdx (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image))[port.state_slot.val]? =
       some (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s) := rows0
@@ -512,7 +515,7 @@ theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar
     simp [row, lone]
   rcases run with ⟨still, none'⟩ | ⟨rfl, ⟨int, is⟩, run⟩
   · obtain rfl := still.symm
-    refine ⟨none, ⟨⟨_, _, rfl, rfl⟩, rfl, single, ?_, fun _ _ => .inl rfl, fun _ _ no => (by cases no)⟩, by rw [none']; rfl⟩
+    refine ⟨none, ⟨⟨_, _, rfl, rfl⟩, rfl, single, ?_, fun _ _ => .inl rfl, fun _ _ no => (by cases no)⟩, by rw [none']; rfl, fun _ => none'⟩
     obtain ⟨fits, at'⟩ := List.getElem?_eq_some_iff.mp rows0
     have same' : { row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s with
         rest := { (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).rest with
@@ -573,7 +576,7 @@ theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar
         (recordIn (recordsOf q.pfc) packet.id.val) =
           some ({ bared int with tx_bytes := int'.tx_bytes }, out.map (·.hops)) := by
       simp only [gauged, ite_true, is, start, atV, atW, before, stamped', Option.bind_some, Option.map_some]
-    refine ⟨some ({ bared int with tx_bytes := int'.tx_bytes }, out.map (·.hops)), ?_, value.symm⟩
+    refine ⟨some ({ bared int with tx_bytes := int'.tx_bytes }, out.map (·.hops)), ?_, value.symm, fun no => (by cases no)⟩
     cases out with
     | none =>
       obtain rfl := none' rfl
