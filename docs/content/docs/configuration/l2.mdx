@@ -174,7 +174,7 @@ multi-tier credit domain requires up/down routing; cyclic custom switch graph is
 
 Credits work with every scheduler. WFQ runs on Scalar and CPU only, also with credits. Partitioned CUDA runs refuse credits. Serving plans refuse them too: "serving grafts do not support credit flow control".
 
-On Metal and CUDA, a collective on 8 hosts or more can stop with the error "failed after 16 capacity retries", because the streams of returned credits start small. No result is wrong. `--max-capacity-retries 64` was enough for every collective that we ran, on up to 16 hosts; see [Metal and CUDA engines](/docs/reference/cli/days#metal-and-cuda-engines).
+On Metal and CUDA, a collective with link credits on 8 hosts or more can stop with the error "failed after 16 capacity retries", because the streams of returned credits start small. No result is wrong. `--max-capacity-retries 64` was enough for every collective that we ran, on up to 16 hosts; see [Metal and CUDA engines](/docs/reference/cli/days#metal-and-cuda-engines).
 
 ## Propagation interaction
 
