@@ -98,9 +98,11 @@ theorem state_ends {g : FlowGeneratorState} {r : RoceGenerator} {s : RoceSelecti
   · obtain ⟨_, run⟩ := passed run
     exact ⟨_, run⟩
 
+/-- The controller of a sender that waits for its release has not moved, and its window is open. -/
 theorem released_controller {g : FlowGeneratorState} {r : RoceGenerator} {s : RoceSelectiveSenderState}
     (run : validate.selective.unreleased g r s = ok (.Ok ())) :
-    DcqcnProof.state r.controller = LeanGuard.Days.Dcqcn.pristine (DcqcnProof.cfg r.controller.config) := by
+    DcqcnProof.state r.controller = LeanGuard.Days.Dcqcn.pristine (DcqcnProof.cfg r.controller.config) ∧
+      r.window_parked = false := by
   unfold validate.selective.unreleased at run
   obtain ⟨_, run⟩ := passed run
   obtain ⟨_, run⟩ := passed run
@@ -110,7 +112,7 @@ theorem released_controller {g : FlowGeneratorState} {r : RoceGenerator} {s : Ro
   obtain ⟨_, run⟩ := passed run
   obtain ⟨_, run⟩ := passed run
   obtain ⟨_, run⟩ := passed run
-  obtain ⟨_, run⟩ := passed run
+  obtain ⟨open', run⟩ := passed run
   obtain ⟨_, _, run⟩ := bind_eq_ok run
   obtain ⟨_, run⟩ := passed run
   obtain ⟨_, run⟩ := passed run
@@ -124,7 +126,7 @@ theorem released_controller {g : FlowGeneratorState} {r : RoceGenerator} {s : Ro
   obtain ⟨b', compared', iff⟩ := RoceProof.controller_diff r.controller d
   rw [compared, ok.injEq] at compared'
   subst compared'
-  exact (iff.mp (Bool.eq_false_iff.mpr same)).1.trans start
+  exact ⟨(iff.mp (Bool.eq_false_iff.mpr same)).1.trans start, Bool.eq_false_iff.mpr open'⟩
 
 theorem no_repairs {g r s} (h : SenderInv g r s) (none' : s.pending_repair_count.val = 0) : CursorLeMin s := by
   intro x has
@@ -211,5 +213,59 @@ theorem validated_sender {T B R P : Type} (ft : core.ops.function.FnOnce T (Opti
     exact ⟨p, read, sender, ready, parked,
       (validate_selective_receiver_admits sender.facts.mtu sender.facts.total sender.facts.reorder
         sender.facts.reorderMax run).1, fun waits => absurd waits free⟩
+
+/-- A stage that waits for its release: the sender is the waiting sender of the specification, and
+its controller has not moved. -/
+structure Waits (g : FlowGeneratorState) (r : RoceGenerator) (s : RoceSelectiveSenderState) (ackSize : Nat) : Prop where
+  live : Live g r s
+  view : selectiveSenderState g r s = initialSender (selectiveConfig r s ackSize) 0 true
+  fresh : DcqcnProof.state r.controller = LeanGuard.Days.Dcqcn.pristine (DcqcnProof.cfg r.controller.config)
+  unparked : r.window_parked = false
+
+theorem Validated.waits {g r s gated p} (h : Validated g r s gated p) (gate : gated = true) (ackSize : Nat) :
+    Waits g r s ackSize := by
+  obtain ⟨cursor, view⟩ := validate_selective_unreleased_admits (ackSize := ackSize) h.sender (h.waiting gate)
+  exact ⟨h.live cursor, view, (released_controller (h.waiting gate)).1, (released_controller (h.waiting gate)).2⟩
+
+/-- The release of a stage that waits, at the instant `now`: the sender becomes the initial sender
+of the specification, and its first pacing tick is due at `now`. -/
+theorem stage_start_refines {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s : RoceSelectiveSenderState}
+    {ackSize : Nat} {host : NodeId} {now : U64} {child : Option ChildEmission} {st : GeneratorStatus}
+    (h : Waits g r s ackSize) (kind : g.kind = .Roce r) (kind' : g'.kind = .Roce r')
+    (start : scalar.stage.start_roce g host now = ok (child, g'))
+    (armed : selective_armed_status r' s = ok st) :
+    child = some { target := host, kind := .PacingTimer, payload := r.pacing_timer_payload, time_ns := now } ∧
+    selectiveConfig r' s ackSize = selectiveConfig r s ackSize ∧
+    selectiveSenderState { g' with next_emission := { g'.next_emission with status := st } } r' s =
+      initialSender (selectiveConfig r s ackSize) now.val false ∧
+    Live { g' with next_emission := { g'.next_emission with status := st } } r' s := by
+  simp only [scalar.stage.start_roce, kind] at start
+  obtain ⟨gs, -, start⟩ := bind_eq_ok start
+  simp only [ok.injEq, Prod.mk.injEq] at start
+  obtain ⟨rfl, rfl⟩ := start
+  simp only [FlowGeneratorKind.Roce.injEq] at kind'
+  subst kind'
+  have facts := h.live.valid.inv.facts
+  have valid : ∀ n k, SenderInv {g with next_emission := n, kind := k}
+      {r with pacer := {r.pacer with first_pacing_time_ns := now}, pacer_armed := true} s :=
+    fun _ _ => facts_iff.mpr {facts with}
+  obtain ⟨st', chosen, value⟩ := selective_armed_status_refines (ackSize := ackSize)
+    (valid g.next_emission g.kind) h.live.valid.cursor
+  rw [armed, ok.injEq] at chosen
+  subst chosen
+  have rated : r.controller.current_rate_bps.val = r.controller.config.initial_rate_bps.val :=
+    congrArg LeanGuard.Days.Dcqcn.State.currentRateBps h.fresh
+  refine ⟨rfl, rfl, ?_, ⟨⟨valid _ _, h.live.valid.cursor, fun waits => ?_⟩, ?_⟩⟩
+  · have x := h.view
+    simp only [selectiveSenderState, initialSender, SelectiveSenderState.mk.injEq, ite_true] at x value
+    obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, -, -, -, -, a14⟩ := x
+    rw [a1, a2] at a3 a4
+    have pace : ∀ q, selectivePacer true false q = .armed := by simp [selectivePacer]
+    simp only [a1, a2, a3, a4, a5, a6, a7, a8, a9, a14, pace, reduceCtorEq, ite_false, rated] at value
+    simp only [selectiveSenderState, initialSender, SelectiveSenderState.mk.injEq, Bool.false_eq_true, ite_false,
+      a1, a2, a3, a4, a5, a6, a7, a8, a9, a14, pace, reduceCtorEq, true_and, and_true]
+    exact value
+  · exact absurd waits (by simp [h.unparked])
+  · exact h.live.ready.follows rfl rfl rfl h.live.ready.alpha h.live.ready.dormant h.live.ready.fixed
 
 end SelectiveProof
