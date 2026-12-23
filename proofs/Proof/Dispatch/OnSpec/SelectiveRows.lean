@@ -51,9 +51,9 @@ def SelectiveTimeout (net : image.SimulationImage) (a : Raw) (seq : Nat) (input 
     scalar.image_flow_priority net g.flow = ok (.Ok cls) ∧
     SelectiveTimedOutOnSpec net.stop_time_ns cls k.state.pfc position g r s a new r' s' ∧ new.generator.kind = .Roce r' ∧
     Records k.state.roce_selective new.selective g.flow s' ∧
-    res.nextState.privateState.rest = { k with state := { k.state with
-      generators := k.state.generators.set position new.generator, pfc := new.pfc, roce_selective := new.selective } } ∧
-    res.nextState.serviceQueue = input.serviceQueue ∧ res.children = Alarm.sends a seq (Alarm.timers new.tick new.deadline)
+    Fires input a seq { k with state := { k.state with
+        generators := k.state.generators.set position new.generator, pfc := new.pfc, roce_selective := new.selective } }
+      (Alarm.timers new.tick new.deadline) res
 
 /-- **A sender whose timer is out of date** ignores it. -/
 def SelectiveExpired (im : SimulationImage Rows) (a : Raw) (input : RoleState Rows .host) : Prop :=
@@ -111,7 +111,7 @@ theorem selective_timeout_row {image : SimulationImage Rows} {h : model.Transiti
     (now : OccursAt net slot input.privateState.rest) (good : Recovering HPCC net ⟨id, .host, slot⟩ input)
     (call : Alarm.Alarms image (Renews (tokenFlow image) anyQp) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res)
     (other : OtherPair input.privateState.rest (tokenFlow image a)) :
-    SelectiveTimeout net a seq input res ∨ SelectiveExpired image a input ∧ res.nextState.privateState.rest = input.privateState.rest ∨
+    SelectiveTimeout net a seq input res ∨ SelectiveExpired image a input ∧ Fires input a seq input.privateState.rest [] res ∨
       OtherSender input.privateState.rest (tokenFlow image a) := by
   obtain ⟨_, _, kind, _, _, _, _, _, _, rest, ops, last, out, renews, _, _, _, _, rfl⟩ := call
   obtain ⟨flow, position, i, g, new, carried, index, first, at', step, how⟩ := renews
@@ -135,7 +135,7 @@ theorem selective_timeout_row {image : SimulationImage Rows} {h : model.Transiti
     | none =>
       obtain ⟨rfl, rfl⟩ := how
       obtain ⟨r1, s1, is1, look1, stale⟩ := Live.stale step
-      exact .inr (.inl ⟨⟨position, g, r1, s1, at', token, is1, own ▸ look1, stale⟩, rfl⟩)
+      exact .inr (.inl ⟨⟨position, g, r1, s1, at', token, is1, own ▸ look1, stale⟩, rfl, rfl, rfl⟩)
     | some new =>
       obtain ⟨rfl, rfl⟩ := how
       obtain ⟨r', s', cls, class', spec, stored, is', _, named⟩ := (good.live _ g r s at' is look).expires is

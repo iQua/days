@@ -50,7 +50,7 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   | tcpAck {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : TcpAck r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A TCP sender sends its first segment. -/
-  | tcpFirst {id slot a mark input res} (on : a.kind = .PacketArrival) (row : TcpFirst r.net r.brings a mark seq input res) :
+  | tcpFirst {id slot a mark input res} (on : a.kind = .PacketArrival) (row : TcpFirst r.net r.brings r.values.marks r.values.carried a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A segment arrives at a TCP receiver. -/
   | tcpSegment {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : TcpSegment r.net r.values.content a mark seq input res) :
@@ -65,7 +65,7 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   | dcqcnCnp {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : DcqcnCnp r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The pacing timer of a DCQCN source is due. -/
-  | dcqcnTick {id slot a mark input res} (on : a.kind = .PacingTimer) (row : DcqcnTick r.net a mark seq input res) :
+  | dcqcnTick {id slot a mark input res} (on : a.kind = .PacingTimer) (row : DcqcnTick r.net r.values.timed a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- RoCE data arrives at a Go-back-N receiver. -/
   | roceData {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : RoceData r.net r.values.content a mark seq input res) :
@@ -78,7 +78,7 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The retransmission timer of a Go-back-N sender is out of date. -/
   | roceExpired {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (why : Expired r.image a input)
-      (same : res.nextState.privateState.rest = input.privateState.rest) : OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+      (same : Fires input a seq input.privateState.rest [] res) : OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The pacing timer of a Go-back-N sender is due. -/
   | roceTick {id slot a mark input res} (on : a.kind = .PacingTimer) (row : RoceTick r.HPCC r.net a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
@@ -90,7 +90,7 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The retransmission timer of a sender with selective recovery is out of date. -/
   | selectiveExpired {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (why : SelectiveExpired r.image a input)
-      (same : res.nextState.privateState.rest = input.privateState.rest) : OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+      (same : Fires input a seq input.privateState.rest [] res) : OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The pacing timer of a sender with selective recovery is due. -/
   | selectiveTick {id slot a mark input res} (on : a.kind = .PacingTimer) (row : SelectiveTick r.net a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
@@ -123,17 +123,17 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   | stagedSelectiveReply {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StagedSelectiveReply r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- HPCC data arrives at its receiver. Its bytes may count for a stage. -/
-  | hpccData {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : HpccSegment r.net r.values.content r.values.carried a mark seq input res) :
+  | hpccData {id slot a mark input res} (on : a.kind = .RemoteArrival) (telemetry : r.HPCC = true) (row : HpccSegment r.net r.values.content r.values.carried a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- An acknowledgment or a NACK arrives at an HPCC sender. The end of its flow may count for a stage. -/
-  | hpccAck {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StagedHpccAck r.net r.values.content r.values.carried a mark seq input res) :
+  | hpccAck {id slot a mark input res} (on : a.kind = .RemoteArrival) (telemetry : r.HPCC = true) (row : StagedHpccAck r.net r.values.content r.values.carried a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The pacing timer of an HPCC sender is due. -/
   | hpccTick {id slot a mark input res} (on : a.kind = .PacingTimer) (row : HpccTick r.net a mark seq input res) : OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The retransmission timer of an HPCC sender is due. -/
   | hpccTimeout {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (row : HpccTimeout r.net a seq input res) : OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- An HPCC sender ignores a timer that is out of date. -/
-  | hpccExpired {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (why : HpccExpired r.image a input) (same : res.nextState.privateState.rest = input.privateState.rest) :
+  | hpccExpired {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (why : HpccExpired r.image a input) (same : Fires input a seq input.privateState.rest [] res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A notice of another rank in the server arrives, and counts at the stages that list its flow. -/
   | stageNotice {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StageNotice r.net r.values.content a mark seq input res) :
@@ -142,7 +142,7 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   | stageTimer {id slot a mark input res} (on : a.kind = .PacingTimer) (row : StageTimer r.net r.values.timed a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- Feedback arrives that no transport of the host reads. The host counts it. -/
-  | tally {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : Tally r.HPCC r.values.content a input res) :
+  | tally {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : Tally r.HPCC r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A host sends a packet. -/
   | hostSends {id slot a mark input res} (on : a.kind = .TxReady) (row : HostSends r r.port a seq input res) :
@@ -329,8 +329,8 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
       by_cases flat : Unstaged r.net
       · exact .inl (.selectiveReply call.remote (selective_reply flat now (side.recovering (id := id)) does follows))
       exact .inl (.stagedSelectiveReply call.remote (staged_selective_reply one joined now side does follows))
-    | hpccData => exact .inl (.hpccData call.remote (hpcc_segment now one joined (telemetry does.1) does.2 follows))
-    | hpccFeedback => exact .inl (.hpccAck call.remote (staged_hpcc_ack one joined now first side does.2 follows))
+    | hpccData => exact .inl (.hpccData call.remote does.1 (hpcc_segment now one joined (telemetry does.1) does.2 follows))
+    | hpccFeedback => exact .inl (.hpccAck call.remote does.1 (staged_hpcc_ack one joined now first side does.2 follows))
     | notice => exact .inl (.stageNotice call.remote (stage_notice now one joined does follows))
     | pause =>
       exact .inl (.hostCommand call.remote (host_commanded first side (links s₀ first) now call.remote (by rw [phase, call.remote]; rfl) does follows))
@@ -356,7 +356,7 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
       cases source with
       | Compute => exact steps.elim
       | Rate => subst own born; exact .inl (.rateTick kind (rate_tick now rated at' steps follows))
-      | Dcqcn => subst own born; exact .inl (.dcqcnTick kind (dcqcn_tick now sound time at' steps follows))
+      | Dcqcn => subst own born; exact .inl (.dcqcnTick kind (dcqcn_tick known now sound time at' steps follows))
     | compute _ known _ _ does | message _ known _ does =>
       exact .inl (.stageTimer kind (stage_timer now one joined staffed side.within known does follows))
   | SwitchRemoteArrival =>

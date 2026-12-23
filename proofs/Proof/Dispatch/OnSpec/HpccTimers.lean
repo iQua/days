@@ -51,9 +51,8 @@ def HpccTimeout (net : image.SimulationImage) (a : Raw) (seq : Nat) (input : Rol
   ∃ (position : Usize) (g : image.FlowGeneratorState) (q q' : hpcc.HpccGenerator) (new : Renewal),
     k.state.generators.val[position.val]? = some g ∧ g.kind = .Hpcc q ∧ HpccDue g q a ∧
     HpccTimedOutOnSpec net g.flow k.state.pfc position g q a new q' ∧
-    res.nextState.privateState.rest = { k with state := { k.state with
-      generators := k.state.generators.set position new.generator, pfc := new.pfc } } ∧
-    res.nextState.serviceQueue = input.serviceQueue ∧ res.children = Alarm.sends a seq (Alarm.timers new.tick new.deadline)
+    Fires input a seq { k with state := { k.state with generators := k.state.generators.set position new.generator, pfc := new.pfc } }
+      (Alarm.timers new.tick new.deadline) res
 
 /-- **An HPCC sender whose timer is out of date** ignores it. -/
 def HpccExpired (im : SimulationImage Rows) (a : Raw) (input : RoleState Rows .host) : Prop :=
@@ -86,7 +85,7 @@ theorem hpcc_timeout {image : SimulationImage Rows} {h : model.TransitionHandler
     (all : Senders net ⟨id, .host, slot⟩ input)
     (call : Alarm.Alarms image (Renews (tokenFlow image) anyQp) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res)
     (other : OtherSender input.privateState.rest (tokenFlow image a)) :
-    HpccTimeout net a seq input res ∨ HpccExpired image a input ∧ res.nextState.privateState.rest = input.privateState.rest ∨
+    HpccTimeout net a seq input res ∨ HpccExpired image a input ∧ Fires input a seq input.privateState.rest [] res ∨
       SwiftSender input.privateState.rest (tokenFlow image a) := by
   obtain ⟨_, _, kind, _, _, _, _, _, _, rest, ops, last, out, renews, _, _, _, _, rfl⟩ := call
   obtain ⟨flow, position, i, g, new, carried, index, first, at', step, how⟩ := renews
@@ -108,11 +107,12 @@ theorem hpcc_timeout {image : SimulationImage Rows} {h : model.TransitionHandler
     cases new with
     | none =>
       obtain ⟨rfl, rfl⟩ := how
-      exact .inr (.inl ⟨⟨position, g, q, at', carried, is, fun due => nomatch (HpccProof.live_spec (history := []) how').mpr due⟩, rfl⟩)
+      exact .inr (.inl ⟨⟨position, g, q, at', carried, is, fun due => nomatch (HpccProof.live_spec (history := []) how').mpr due⟩, rfl, rfl, rfl⟩)
     | some new =>
       obtain ⟨rfl, rfl⟩ := how
       obtain ⟨due, kept, q', spec⟩ := (all.window now mem is).expires is step
       refine .inl ⟨position, g, q, q', new, at', is, due, spec, ?_, rfl, rfl⟩
+      refine congrArg (fun rest => (Alarm.rung (n := ⟨id, .host, slot⟩) a seq.val input rest (Alarm.timers new.tick new.deadline)).nextState) ?_
       exact congrArg (fun s => ({ input.privateState.rest with state := { input.privateState.rest.state with
         generators := input.privateState.rest.state.generators.set position new.generator, pfc := new.pfc, roce_selective := s } } :
         HostArm.Kept)) kept

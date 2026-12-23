@@ -120,8 +120,8 @@ theorem selective_answered {node : event.NodeId} {count : U64} {key : event.Even
       exact ⟨grown, rfl, id, fresh, rfl, rfl⟩
 
 /-- **RoCE data at a receiver with selective recovery.** `Received` is the step of the specification. `SelectiveAnswered` gives the
-    answer an id and counts it, and `Returned` is the packet that carries it. No other receiver and no sender changes. The index of
-    the stages is not a part of the protocol. -/
+    answer an id and counts it, and `Returned` is the packet that carries it. No other receiver and no sender changes. `index` is the
+    look-up table of the stages, as in `RoceData`. -/
 def SelectiveSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
