@@ -22,7 +22,7 @@ def Payable (r : image.RateGenerator) : Prop := 0 < r.rate_denominator.val ∧
     r.rate_numerator_bits_per_second.val * r.pacing_interval_ns.val ≤ U128.max
 
 /-- **The sender `g` that started as `g₀` keeps to its specification**, if `g₀` is a rate source. Only its credit changes. -/
-def Metered (stop : U64) (g₀ g : image.FlowGeneratorState) : Prop := ∀ r₀, g₀.kind = .Rate r₀ → ∃ r, g.kind = .Rate r ∧
+def RateSound (stop : U64) (g₀ g : image.FlowGeneratorState) : Prop := ∀ r₀, g₀.kind = .Rate r₀ → ∃ r, g.kind = .Rate r ∧
   r₀ = { r with credit_quanta := r₀.credit_quanta } ∧ Payable r ∧
   (SourceProof.rspec r).Consistent stop.val (SourceProof.sender g r) (SourceProof.next g.next_emission)
 
@@ -35,7 +35,7 @@ def Rates (im : image.SimulationImage) : Prop := ∀ s ∈ im.host_states.val, �
 
 /-- The checks of the validator are about each rate source of the image. -/
 theorem Rates.start {net : image.SimulationImage} (check : Rates net) (flat : Unstaged net) :
-    ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, Metered net.stop_time_ns g g := by
+    ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, RateSound net.stop_time_ns g g := by
   intro s inS g inG r kind
   obtain ⟨left, remains, _, _, read, count, packets, ticks, active, admits⟩ := check s inS (flat s inS) g inG r kind
   have ⟨den, good, _⟩ := SourceProof.rate_admitted read count packets ticks g r net.stop_time_ns active left admits remains
@@ -142,8 +142,8 @@ private theorem pairless_tick {HPCC some : Bool} {x next sourced pfc sel rows t 
     exact all _ step _ rfl
 
 /-- **A tick keeps the source to its specification.** -/
-theorem Metered.ticked {a : Raw} {d next sourced seq total o source} {g₀ : image.FlowGeneratorState}
-    (step : SourceSteps net a d g next sourced o g' seq total source) (old : Metered net.stop_time_ns g₀ g) : Metered net.stop_time_ns g₀ g' := by
+theorem RateSound.ticked {a : Raw} {d next sourced seq total o source} {g₀ : image.FlowGeneratorState}
+    (step : SourceSteps net a d g next sourced o g' seq total source) (old : RateSound net.stop_time_ns g₀ g) : RateSound net.stop_time_ns g₀ g' := by
   intro r₀ is
   obtain ⟨r, kind, keeps, pays, good⟩ := old r₀ is
   cases source with
@@ -158,9 +158,9 @@ theorem Metered.ticked {a : Raw} {d next sourced seq total o source} {g₀ : ima
     exact ⟨r', kind', by rw [keeps, same'], by rw [same']; exact pays, good'⟩
 
 /-- **No other listed call writes a rate source**, on a host without stages. -/
-theorem Metered.moved {HPCC : Bool} {a : Raw} {g₀ : image.FlowGeneratorState} (move : Moved HPCC k a g g')
-    (alone : ¬Staged k.state.stages.val) (still : a.kind ≠ .PacingTimer) (old : Metered k.net.stop_time_ns g₀ g) :
-    Metered k.net.stop_time_ns g₀ g' := by
+theorem RateSound.moved {HPCC : Bool} {a : Raw} {g₀ : image.FlowGeneratorState} (move : Moved HPCC k a g g')
+    (alone : ¬Staged k.state.stages.val) (still : a.kind ≠ .PacingTimer) (old : RateSound k.net.stop_time_ns g₀ g) :
+    RateSound k.net.stop_time_ns g₀ g' := by
   by_cases any : ∃ r₀, g₀.kind = .Rate r₀
   swap
   · exact fun r₀ is => absurd ⟨r₀, is⟩ any
@@ -198,7 +198,7 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {net : image.SimulationI
 /-- **Each rate source of the LP keeps to its specification.** A switch has none. -/
 def Meters (net : image.SimulationImage) : ∀ n : NodeDescriptor, RoleState Rows n.kind → Prop
   | ⟨_, .host, slot⟩, st => ∀ s₀, net.host_states.val[slot]? = some s₀ →
-      List.Forall₂ (Metered net.stop_time_ns) s₀.generators.val st.privateState.rest.state.generators.val
+      List.Forall₂ (RateSound net.stop_time_ns) s₀.generators.val st.privateState.rest.state.generators.val
   | ⟨_, .switch, _⟩, _ => True
 
 /-- **Each step of a host keeps its rate sources to their specification.** -/
@@ -238,8 +238,8 @@ theorem Meters.step {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState R
       exact absurd ⟨s, joined_mem is⟩ alone
     | message carries known notice => exact absurd notice (silent timer carries _ known)
   · rw [← same] at old ⊢
-    exact kept_senders (R := Moved r.HPCC input.privateState.rest a) (P := Metered input.privateState.rest.net.stop_time_ns)
-      (fun old move => Metered.moved move alone timer old) old
+    exact kept_senders (R := Moved r.HPCC input.privateState.rest a) (P := RateSound input.privateState.rest.net.stop_time_ns)
+      (fun old move => RateSound.moved move alone timer old) old
       (host_moves (fun finds at' => now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at') call)
 
 /-- **In each state of a run without stages, each rate source is where its specification says.** -/
