@@ -381,12 +381,15 @@ theorem chosen_paid {via : Paths} {kept : Kept} {queue : List Nat} {waiting : Li
     may leave and nothing changes. -/
 theorem credit_sends (port : OnSpec.Port a.key.time_ns.val input) (plain : Funded r.HPCC input.privateState.rest)
     (call : Serves r.image r.port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    CreditSends (HostArm.pathsOf r.values.chosen) a input res ∨ res.nextState.privateState.rest = input.privateState.rest := by
+    CreditSends (HostArm.pathsOf r.values.chosen) a input res ∨
+      SwitchRests a input ∧ res.nextState.privateState.rest = input.privateState.rest := by
   obtain ⟨credit, telemetry⟩ := plain
   obtain ⟨q0, one⟩ := port.single
-  obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := call
+  obtain ⟨p, q, marks, _, _, ready, _, _, _, rfl, _, _, _, pick⟩ := call
   split at pick
-  · obtain ⟨_, rfl⟩ := pick; exact .inr rfl
+  · rename_i none'
+    obtain ⟨_, rfl⟩ := pick
+    exact .inr ⟨.wake ready fun q id after one choice => picks_chosen one choice none', rfl⟩
   rename_i i picks
   obtain ⟨s, d, arr, next, leaves, _, _, rfl⟩ := pick
   have one : p.rest.queues = [q0] := one

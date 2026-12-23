@@ -43,7 +43,7 @@ def MeteredTakes (via : Paths) (content : Nat → Nat → Option Content) (a : R
     Threshold.arrive (counts a packet incoming lane) (meter p incoming lane small) (Threshold.decision (QueueRole.verdict a.target
       ((QueueRole.policyOf q.drop_mark q.queue_capacity_packets).decide waiting.length bytes.val (QueueRole.packetOf packet)
         (QueueSpec.variate kept.net.seed.val a.target.val 0 a.payload.val)))) = .ok ⟨policy, u⟩ ∧
-    Moved p p' incoming lane small signals u ∧ Answers kept.net a signals res.children (·.kind = .txReady) ∧
+    Gauged p p' incoming lane small signals u ∧ Answers kept.net a signals res.children (·.kind = .txReady) ∧
     if Stays policy then ∃ place after charged record, Placed kept.net q after waiting packet a.key.time_ns place ∧
       charged.val = bytes.val + packet.size_bytes.val ∧
       res.nextState.serviceQueue = input.serviceQueue.insertIdx place a.payload.val ∧
@@ -65,7 +65,7 @@ def MeteredSends (via : Paths) (a : Raw) (input : RoleState Rows .switch) (res :
     waiting[i]? = some (some (time, packet)) ∧ q.egress_link = some egress ∧
     SwitchReady.laneOf kept.net (via packet.id) egress packet = some (lane, incoming) ∧
     Threshold.drain (counts a packet incoming lane) (meter p incoming lane small) = some u ∧
-    Moved p p' incoming lane small signals u ∧ Answers kept.net a signals res.children (·.payload = id) ∧
+    Gauged p p' incoming lane small signals u ∧ Answers kept.net a signals res.children (·.payload = id) ∧
     res.nextState.committedService = [id] ∧ res.nextState.serviceQueue = input.serviceQueue.eraseIdx i ∧
     res.nextState.privateState.rest =
       { leaving kept waiting i with queues := [{ after with pfc := withPfc q.pfc p' }], order := dequeued kept.order lane }
@@ -134,7 +134,7 @@ theorem quiet_drop {ε : Type} {t : Threshold.Trigger} {m : Option LeanGuard.Day
 /-- **Each packet at a monitored switch port is a step of the PFC monitor, of the queue policy and of the discipline.** -/
 theorem metered_takes (port : OnSpec.Port a.key.time_ns.val input) (plain : Metered r.HPCC input.privateState.rest)
     (classes : Classed input.privateState.rest.net)
-    (good : ∀ q p, input.privateState.rest.queues = [q] → pfcOf q.pfc = some p → Sound p)
+    (good : ∀ q p, input.privateState.rest.queues = [q] → pfcOf q.pfc = some p → PauseSound p)
     (frame : ∀ time packet, r.values.content a.payload.val a.target.val = some (time, packet) → ∀ header, packet.kind ≠ .Pfc header)
     (call : Lands r.image (landings (HostArm.pathsOf r.values.chosen) r.values.content r.values.carried) h
       (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
@@ -281,14 +281,17 @@ theorem chosen_open {via : Paths} {kept : Kept} {queue : List Nat} {waiting : Li
     no packet may leave and nothing changes. -/
 theorem metered_sends (port : OnSpec.Port a.key.time_ns.val input) (plain : Metered r.HPCC input.privateState.rest)
     (classes : Classed input.privateState.rest.net)
-    (good : ∀ q p, input.privateState.rest.queues = [q] → pfcOf q.pfc = some p → Sound p)
+    (good : ∀ q p, input.privateState.rest.queues = [q] → pfcOf q.pfc = some p → PauseSound p)
     (call : Serves r.image r.port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    MeteredSends (HostArm.pathsOf r.values.chosen) a input res ∨ res.nextState.privateState.rest = input.privateState.rest := by
+    MeteredSends (HostArm.pathsOf r.values.chosen) a input res ∨
+      SwitchRests a input ∧ res.nextState.privateState.rest = input.privateState.rest := by
   obtain ⟨credit, pfc, telemetry⟩ := plain
   obtain ⟨q0, one⟩ := port.single
-  obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := call
+  obtain ⟨p, q, marks, _, _, ready, _, _, _, rfl, _, _, _, pick⟩ := call
   split at pick
-  · obtain ⟨_, rfl⟩ := pick; exact .inr rfl
+  · rename_i none'
+    obtain ⟨_, rfl⟩ := pick
+    exact .inr ⟨.wake ready fun q id after one choice => picks_chosen one choice none', rfl⟩
   rename_i i picks
   obtain ⟨s, d, arr, next, leaves, _, _, rfl⟩ := pick
   have one : p.rest.queues = [q0] := one
@@ -322,10 +325,31 @@ theorem metered_sends (port : OnSpec.Port a.key.time_ns.val input) (plain : Mete
     simp only [counting, telemetry, Bool.false_eq_true, ite_false]
     exact start
 
+/-- The sets of controllers that a mask reads are in order. -/
+theorem ordered_mask {p : image.PfcQueueState} (good : PauseSound p) {mask : LeanGuard.Days.Semantics.Pfc.PauseMask}
+    (before : Reception.Holds HostArm.holders p.paused_by_controller mask) (i : Nat) (less : i < 8) : (mask.getD i []).Pairwise (· < ·) := by
+  obtain ⟨s, at', view⟩ := before i less
+  rw [← view]
+  exact List.pairwise_map.mpr (good.sets s (List.mem_of_getElem? at'))
+
 /-- The sets of controllers stay in order. -/
+theorem sound_after {p : image.PfcQueueState} {f : PfcControl.Frame} {sets : SwitchArm.Paused} (good : PauseSound p)
+    (after : ∀ mask, Reception.Holds HostArm.holders p.paused_by_controller mask → (∀ i, 8 ≤ i → mask.getD i [] = []) →
+      Reception.Holds HostArm.holders sets (f.maskAfter mask)) : PauseSound { p with paused_by_controller := sets } := by
+  refine ⟨good.monitors, fun s mem => ?_⟩
+  obtain ⟨mask, before, outside⟩ := HostArm.mask_exists p.paused_by_controller
+  obtain ⟨i, less, eq⟩ := List.getElem_of_mem mem
+  have less : i < 8 := by simpa using less
+  obtain ⟨s', at', view⟩ := after mask before outside i less
+  obtain rfl : s' = s := by
+    rw [← eq]; exact (List.getElem?_eq_some_iff.mp at').2.symm
+  exact List.pairwise_map.mp
+    (view ▸ PfcControl.step_strict .switch ⟨mask, [], none, false, 0⟩ f i (ordered_mask good before i less))
+
+/-- What a frame does to the sets of controllers. -/
 theorem commanded_sound {p : image.PfcQueueState} {header : image.PfcHeader} {change : scalar.pfc.Change} {sets : SwitchArm.Paused}
-    (arrives : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0) (good : Sound p) (step : HostArm.Commands a header p.paused_by_controller change sets) :
-    Sound { p with paused_by_controller := sets } ∧ ∀ mask, Reception.Holds HostArm.holders p.paused_by_controller mask →
+    (arrives : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0) (good : PauseSound p) (step : HostArm.Commands a header p.paused_by_controller change sets) :
+    ∀ mask, Reception.Holds HostArm.holders p.paused_by_controller mask →
       change.released = PfcControl.released ⟨mask, [], none, false, 0⟩ (frameAt a header) ∧
         Switch.Mask change.paused ((frameAt a header).maskAfter mask) ∧ Reception.Holds HostArm.holders sets ((frameAt a header).maskAfter mask) := by
   have small : header.priority.val < 8 := by
@@ -336,20 +360,8 @@ theorem commanded_sound {p : image.PfcQueueState} {header : image.PfcHeader} {ch
     cases arrives
     simp only [EventProof.wire, EventProof.key, frameAt, PfcControl.Frame.event, phase]
     rfl, rfl, rfl, rfl, small⟩
-  have ordered : ∀ mask, Reception.Holds HostArm.holders p.paused_by_controller mask → ∀ i < 8, (mask.getD i []).Pairwise (· < ·) := fun mask before i less => by
-    obtain ⟨s, at', view⟩ := before i less
-    rw [← view]
-    exact List.pairwise_map.mpr (good.sets s (List.mem_of_getElem? at'))
-  refine ⟨⟨good.monitors, fun s mem => ?_⟩, fun mask before =>
-    HostArm.command_spec (p := ⟨mask, [], none, false, 0⟩) step control before (ordered mask before _ small)⟩
-  obtain ⟨mask, before, _⟩ := HostArm.mask_exists p.paused_by_controller
-  obtain ⟨_, _, after⟩ := HostArm.command_spec (p := ⟨mask, [], none, false, 0⟩) step control before (ordered mask before _ small)
-  obtain ⟨i, less, eq⟩ := List.getElem_of_mem mem
-  have less : i < 8 := by simpa using less
-  obtain ⟨s', at', view⟩ := after i less
-  obtain rfl : s' = s := by
-    rw [← eq]; exact (List.getElem?_eq_some_iff.mp at').2.symm
-  exact List.pairwise_map.mp (view ▸ PfcControl.step_strict .switch ⟨mask, [], none, false, 0⟩ (frameAt a header) i (ordered mask before i less))
+  exact fun mask before =>
+    HostArm.command_spec (p := ⟨mask, [], none, false, 0⟩) step control before (ordered_mask good before _ small)
 
 /-- The wake-up of the port, as the PFC specification writes it. -/
 theorem issued {header : image.PfcHeader} (next : Option event.PayloadId) :
@@ -359,7 +371,7 @@ theorem issued {header : image.PfcHeader} (next : Option event.PayloadId) :
 
 /-- **Each pause or resume frame at a switch port is a step of the PFC specification.** -/
 theorem commanded (port : OnSpec.Port a.key.time_ns.val input) (phase : a.key.phase.val = 0)
-    (good : ∀ q p, input.privateState.rest.queues = [q] → pfcOf q.pfc = some p → Sound p)
+    (good : ∀ q p, input.privateState.rest.queues = [q] → pfcOf q.pfc = some p → PauseSound p)
     {time : Option Nat} {packet : image.PacketDescriptor} {header : image.PfcHeader}
     (came : r.values.content a.payload.val a.target.val = some (time, packet)) (kind : packet.kind = .Pfc header)
     (call : Lands r.image (landings (HostArm.pathsOf r.values.chosen) r.values.content r.values.carried) h
@@ -395,7 +407,7 @@ theorem commanded (port : OnSpec.Port a.key.time_ns.val input) (phase : a.key.ph
       rw [Option.some.inj made] at this
       exact this
     · cases made
-  obtain ⟨_, spec⟩ := commanded_sound call.remote phase (good _ _ one which) step
+  have spec := commanded_sound call.remote phase (good _ _ one which) step
   have key : ∀ mask, Reception.Holds HostArm.holders control.paused_by_controller mask → (∀ i, 8 ≤ i → mask.getD i [] = []) →
       (if change.released = true ∧ busy.toList = [] ∧ p.wake = false then
         (HostArm.firstClear p.rest.net change.paused q p.waiting).map tokenOf else none).map UScalar.val =

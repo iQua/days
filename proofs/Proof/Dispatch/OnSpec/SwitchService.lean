@@ -129,15 +129,91 @@ theorem chosen {via : HostArm.Paths} {kept : SwitchArm.Kept} {queue : List Nat} 
         exact chosen_round head round (by simpa using spec)
       · cases found
 
+/-- **The steps of a switch that change nothing.** -/
+inductive SwitchRests (a : Raw) (input : RoleState Rows .switch) : Prop
+  /-- A wake-up that finds no packet that may leave: the choice of the discipline has too few credits, or there is none. -/
+  | wake (kind : a.kind = .TxReady) (none' : ∀ q id after, input.privateState.rest.queues = [q] →
+      Chosen q (unpaused input.privateState.rest) input.privateState.waiting id after →
+        onCredit input.privateState.rest = true ∧
+          affords input.privateState.rest input.privateState.waiting (input.serviceQueue.idxOf id) = false)
+  /-- The last bit of a packet has left. The discipline is not WFQ, or no packet is in service. -/
+  | sent (kind : a.kind = .TxComplete) (none' : ∀ q wfq stamp packet, input.privateState.rest.queues = [q] →
+      q.scheduler = .WeightedFairQueue wfq → input.privateState.serving ≠ [some (stamp, packet)])
+
+/-- **A port picks the choice of its discipline**, if the credits pay for it. -/
+theorem picks_chosen {via : HostArm.Paths} {kept : SwitchArm.Kept} {queue : List Nat} {waiting : List Seen} {id : Nat}
+    {q after : image.SwitchQueueState} (one : kept.queues = [q]) (choice : Chosen q (unpaused kept) waiting id after)
+    (none' : (disciplined via).pick kept queue waiting = none) :
+    onCredit kept = true ∧ affords kept waiting (queue.idxOf id) = false := by
+  simp only [disciplined, one] at none'
+  cases head : servesHead q with
+  | true =>
+    have found : selects kept (unpaused kept) waiting = some id := by
+      unfold Chosen at choice
+      simp only [selects, one]
+      cases kind : q.scheduler <;> simp only [kind] at choice ⊢ <;> first
+        | exact choice.1
+        | simp [servesHead, kind] at head
+    simpa [head, found, Option.filter] using none'
+  | false =>
+    have other : byHead kept = false := by simp only [byHead, one, head]
+    obtain ⟨state, service, round, spec, rfl⟩ : ∃ state service, roundOf q.scheduler = some state ∧
+        RoundSpec.choose state ((descriptors waiting).map RoundProof.packet)
+          (((descriptors waiting).filter (unpaused kept)).map RoundProof.packet) = .ok (some service) ∧ service.selected.id = id := by
+      unfold Chosen at choice
+      cases kind : q.scheduler <;> simp only [kind] at choice <;> first
+        | (obtain ⟨state, service, round, spec, is, _⟩ := choice; exact ⟨state, service, round, spec, is⟩)
+        | simp [servesHead, kind] at head
+    simp only [head, Bool.false_eq_true, ite_false] at none'
+    have open' (control : pfcOf q.pfc = none) : unpaused kept = fun _ => true := by
+      funext d
+      simp only [unpaused, one, control]; rfl
+    have turns (control : pfcOf q.pfc = none) : turn kept waiting = some service := by
+      rw [open' control] at spec
+      simp only [turn, one, round]
+      rw [show (descriptors waiting).filter (fun _ => true) = descriptors waiting by simp] at spec
+      rw [spec]
+    have rested : bare.pick kept queue waiting = (turn kept waiting).map fun service => queue.idxOf service.selected.id := by
+      simp only [bare, other, Bool.false_eq_true, ite_false, rounds]
+    cases credit : onCredit kept with
+    | true =>
+      have control : pfcOf q.pfc = none := by
+        rcases h : q.pfc with _ | (_ | _ | _ | _ | _) <;> simp_all [onCredit, creditOf, pfcOf]
+      rw [switched, (Policy.by_yes credit).1] at none'
+      change (bare.pick kept queue waiting).filter _ = none at none'
+      rw [rested, turns control] at none'
+      simpa [Option.filter] using none'
+    | false =>
+      exfalso
+      rw [switched, (Policy.by_no credit).1, controlled] at none'
+      cases pfc : SwitchReady.paused kept with
+      | false =>
+        have control : pfcOf q.pfc = none := by simpa [SwitchReady.paused, one] using pfc
+        rw [(Policy.by_no pfc).1, rested, turns control] at none'
+        cases none'
+      | true =>
+        obtain ⟨p, which⟩ : ∃ p, pfcOf q.pfc = some p := by
+          simpa only [SwitchReady.paused, one, Option.isSome_iff_exists] using pfc
+        have open' : unpaused kept = fun d => (flowAt kept.net d.flow).all fun f =>
+            openAt p.paused_by_controller (PfcControl.Admission.packetClass f d.kind) := by
+          funext d; simp only [unpaused, one, which, Option.all_some]
+        rw [(Policy.by_yes pfc).1, (Policy.by_no other).1] at none'
+        change (openTurn kept waiting).map _ = none at none'
+        rw [open'] at spec
+        simp only [openTurn, one, round, which, contending, spec, Option.map_some] at none'
+        cases none'
+
 /-- **Each packet that a plain switch port sends is the choice of its discipline**, or nothing waits and nothing changes. -/
 theorem switch_sends (port : OnSpec.Port a.key.time_ns.val input) (plain : Plain r.HPCC input.privateState.rest)
     (call : Serves r.image r.port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    SwitchSends input res ∨ res.nextState.privateState.rest = input.privateState.rest := by
+    SwitchSends input res ∨ SwitchRests a input ∧ res.nextState.privateState.rest = input.privateState.rest := by
   obtain ⟨credit, pfc, telemetry⟩ := plain
   obtain ⟨q0, one⟩ := port.single
-  obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := call
+  obtain ⟨p, q, marks, _, _, ready, _, _, _, rfl, _, _, _, pick⟩ := call
   split at pick
-  · obtain ⟨_, rfl⟩ := pick; exact .inr rfl
+  · rename_i none'
+    obtain ⟨_, rfl⟩ := pick
+    exact .inr ⟨.wake ready fun q id after one choice => picks_chosen one choice none', rfl⟩
   rename_i i picks
   obtain ⟨s, d, arr, next, leaves, _, _, rfl⟩ := pick
   obtain ⟨after, chosen, eq⟩ := chosen (via := HostArm.pathsOf r.values.chosen) (a := a) one credit pfc picks leaves.at'
@@ -157,22 +233,33 @@ theorem stepped_other {kept : SwitchArm.Kept} {serving : List Seen} {a : Raw}
 /-- **Each completion at a switch port is the one of WFQ**, or the port has another discipline and nothing changes. -/
 theorem switch_ends {disc : Discipline (Role HostArm.Kept)} (port : OnSpec.Port a.key.time_ns.val input)
     (call : Completes r.image (ports disc) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    SwitchEnds a input res ∨ res.nextState.privateState.rest = input.privateState.rest := by
+    SwitchEnds a input res ∨ SwitchRests a input ∧ res.nextState.privateState.rest = input.privateState.rest := by
   obtain ⟨_, clock, behind, _⟩ := port
-  obtain ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩ := call
+  obtain ⟨p, q, marks, next, reserve, _, _, ends, _, _, _, rfl, _, _, _, _, _, _, rfl⟩ := call
   have clock : Clock p.rest (q ++ [a.payload.val]) (p.waiting ++ p.serving) := clock
-  rcases stepped_eq p.rest p.serving a with same | ⟨q0, wfq, after, one, kind, same⟩
-  · exact .inr same
-  by_cases shape : ∃ stamp packet, p.serving = [some (stamp, packet)]
+  by_cases which : ∃ q0 wfq stamp packet, p.rest.queues = [q0] ∧ q0.scheduler = .WeightedFairQueue wfq ∧ p.serving = [some (stamp, packet)]
   swap
-  · exact .inr (stepped_other shape)
-  obtain ⟨stamp, packet, serving⟩ := shape
-  rw [serving] at clock same
+  · refine .inr ⟨.sent ends fun q wfq stamp packet one kind serving => which ⟨q, wfq, stamp, packet, one, kind, serving⟩, ?_⟩
+    change stepped p.rest p.serving a = p.rest
+    rcases stepped_eq p.rest p.serving a with same | ⟨q0, wfq, after, one, kind, _⟩
+    · exact same
+    · refine stepped_other fun ⟨stamp, packet, serving⟩ => which ⟨q0, wfq, stamp, packet, one, kind, serving⟩
+  obtain ⟨q0, wfq, stamp, packet, one, kind, serving⟩ := which
+  rw [serving] at clock
   have which : wfqOf p.rest = some wfq := by simp only [wfqOf, one, kind]
+  have meets := clock.meets_spec which (behind wfq which)
+  obtain ⟨after, same⟩ : ∃ after, stepped p.rest [some (stamp, packet)] a =
+      { p.rest with queues := [{ q0 with scheduler := .WeightedFairQueue after }] } := by
+    rcases stepped_eq p.rest [some (stamp, packet)] a with same | ⟨q1, _, after, one', _, same⟩
+    · refine ⟨wfq, same.trans ?_⟩
+      rw [show ({ q0 with scheduler := .WeightedFairQueue wfq } : image.SwitchQueueState) = q0 by rw [← kind], ← one]
+      rfl
+    · obtain rfl := List.singleton_inj.mp (one'.symm.trans one)
+      exact ⟨after, same⟩
   refine .inl ⟨q0, wfq, after, packet, stamp, one, kind, serving, ?_, fun queue => ?_⟩
   · change stepped p.rest p.serving a = _
     rw [serving, same]
-  · obtain ⟨q', after', one', now', spec⟩ := clock.meets_spec which (behind wfq which) queue
+  · obtain ⟨q', after', one', now', spec⟩ := meets queue
     obtain rfl := List.singleton_inj.mp (one'.symm.trans one)
     rw [same] at now'
     obtain rfl : after = after' := Option.some.inj now'

@@ -87,6 +87,29 @@ structure Port (t : Nat) (st : RoleState Rows .switch) : Prop where
   lined : LinedAt st
   words : ∀ n ∈ st.serviceQueue, ∃ id : event.PayloadId, id.val = n
 
+/-- Each pending event has the phase of its kind. -/
+theorem phased {HeapT M A Y : Type} {r : Setting HeapT M A Y} {x : Rust} {s : MachineState Rows} (sync : Synced r.image r.shape x s)
+    {a : Raw} {mark : Bool} (pending : wire a mark ∈ s.pending) : a.key.phase.val = eventPhase (kind a.kind) := by
+  obtain ⟨_, _, _, _, inv⟩ := sync
+  exact inv.2.2.1.phases _ pending
+
+/-- The state of a switch LP in the model is the one of its slot. -/
+theorem switch_at {HeapT M A Y : Type} {r : Setting HeapT M A Y} {x : Rust} {s : MachineState Rows} (sync : Synced r.image r.shape x s)
+    {id slot : Nat} (mem : (⟨id, .switch, slot⟩ : NodeDescriptor) ∈ r.image.nodes) :
+    ∃ w, x.switch_states.val[slot]? = some w ∧
+      (s.localState ⟨id, .switch, slot⟩).privateState.rest.queues = w.queues.val.map SwitchArm.erase ∧
+      (s.localState ⟨id, .switch, slot⟩).privateState.rest.net = x.image := by
+  obtain ⟨arena, _⟩ := sync
+  have at' := arena _ mem
+  change (((hostStorage r.values.sent).rows x .switch).map _)[slot]? = _ at at'
+  obtain ⟨R, row, eq⟩ := Option.map_eq_some_iff.mp (List.getElem?_map .. ▸ at')
+  have row : (x.switch_states.val.mapIdx (SwitchArm.row r.values.sent x.switch_queue_bytes x.switch_pfc_orders x.image))[slot]? =
+    some R := row
+  rw [List.getElem?_mapIdx] at row
+  obtain ⟨w, here, rfl⟩ := Option.map_eq_some_iff.mp row
+  rw [← eq]
+  exact ⟨w, here, rfl, rfl⟩
+
 /-- The state of a switch LP in the model is a state of the run. -/
 theorem port {HeapT M A Y : Type} {r : Setting HeapT M A Y} {x : Rust} {s : MachineState Rows} (sync : Synced r.image r.shape x s)
     {id slot : Nat} (mem : (⟨id, .switch, slot⟩ : NodeDescriptor) ∈ r.image.nodes) {e : DaysExecutor.Event} (pending : e ∈ s.pending) :
