@@ -790,6 +790,82 @@ theorem shipped_numbering {HPCC SPRAY : Bool} [Ord M] {c : Containers HeapT M A}
       exact ⟨fun b mem' kind home => kept.comes b (was b mem' kind home) kind home, fun i g u staged at' waits =>
         ⟨(kept.stages i g u staged at' waits).1, fun b mem' kind home => (kept.stages i g u staged at' waits).2 b (was b mem' kind home) kind home⟩⟩
 
+/-! ## The row in a run -/
+
+/-- **What the row of constant sources needs of a host before a step.** Each constant source without a stage is where its specification
+    says, and if the event `e` is a packet that arrives at its source, the packet is the one of no stage. -/
+def Sourcing (net : image.SimulationImage) (n : NodeDescriptor) (st : RoleState Rows n.kind) (e : DaysExecutor.Event) : Prop :=
+  EmittersAll net n st ∧ match n, st with
+    | ⟨_, .host, slot⟩, st => ∀ s₀, net.host_states.val[slot]? = some s₀ → e.kind = .packetArrival →
+        ∀ (i : Nat) g p, Tokened s₀ i → st.privateState.rest.state.generators.val[i]? = some g → Awaits g p → e.payload ≠ p
+    | ⟨_, .switch, _⟩, _ => True
+
+/-- **Each step of a shipped run has it**, with or without stages. -/
+theorem shipped_sourcing {HPCC SPRAY : Bool} [Ord M] {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Start.Sides} {im : image.SimulationImage}
+    {x final : Rust} {log : List (Visit HeapT M Rust)} (p : Approved HPCC SPRAY im) (recovery : Recovery im) (stages : Startable im)
+    (check : ConstantsAll im) (silent : Silent im) (apart : PacketsApart im) {mode : scalar.ObservationMode} (start : Start.Starts im mode x)
+    {t : DispatchProof.Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
+    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y}
+    {frames : List (Frame Rows)} (init : InitialMachine (Start.first HPCC SPRAY c d sides im x log).setting.image before)
+    (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
+      Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
+    ∀ f ∈ frames, Sourcing im f.node f.input f.parent := by
+  intro f mem
+  have steady := shipped_emitters p recovery stages check silent start o run f mem
+  obtain ⟨s, live, input, kept⟩ := shipped_numbering p recovery stages apart start o init run f mem
+  obtain ⟨member, h, a, mark, seq, rows, req, parent, _, called⟩ := run.loop.called f mem
+  obtain ⟨⟨id, role, slot⟩, e, st, res⟩ := f
+  refine ⟨steady, ?_⟩
+  cases role with
+  | switch => trivial
+  | host =>
+    intro s₀ first kind i g u staged at' waits
+    have home : e.target = id := by
+      simp only at parent
+      rw [parent]; exact (owned called.1).symm
+    simp only at input at'
+    rw [input] at at'
+    exact ((kept member s₀ first).stages i g u staged at' waits).2 e live kind home
+
+/-- **Each packet of a constant source is a step of the specification, for each image.** The other premises are those of
+    `staged_sends`. -/
+theorem begun_sends {net : image.SimulationImage} {brings : Raw → Seen} {marks : Mark} {carried : Nat → Nat → Option Hops} {seq : Nat}
+    {plan : Plan HostArm.Kept} {time : Option Nat} {d : image.PacketDescriptor} {b : Born} {position : Usize} (check : ConstantsAll net) (one : OneSender net)
+    (now : OccursAt net slot input.privateState.rest) (begun : Sourcing net ⟨id, .host, slot⟩ input (wire a mark)) (kind : a.kind = .PacketArrival)
+    (came : brings a = some (time, d)) (sized : kindOf d.kind = .data ∧ (Given net (factsOf d) ∨ Edges.Fits net (factsOf d)))
+    (does : Sources input a { d with ecn_marked := marks a } b) (found : input.privateState.rest.finds d.flow (some position))
+    (plain : ∀ header, d.kind ≠ .TcpData header)
+    (is : plan = inject input a { d with ecn_marked := marks a } (carried a.payload.val a.target.val) b)
+    (follows : Follows a seq plan res) : ConstantSends net brings marks carried a seq input res := by
+  obtain ⟨s₀, first⟩ : ∃ s₀, net.host_states.val[slot]? = some s₀ := by
+    obtain ⟨_, _, still, host, _⟩ := now
+    obtain ⟨h0, first, _⟩ := still.host_at host
+    exact ⟨h0, first⟩
+  refine staged_sends check one now first ?_ begun.1 came sized does found plain is follows
+  by_contra staged
+  cases does with
+  | preloaded alone =>
+    obtain ⟨i, at', ran⟩ := alone
+    obtain ⟨i', at2, ran'⟩ := found
+    obtain rfl := Option.some.inj (at'.symm.trans at2)
+    cases (Prod.mk.inj (Completion.same (ran.symm.trans ran'))).1
+  | tcp _ kind => exact plain _ kind
+  | @constant place g g' nodes next count generators out finds _ at' size step counted stored =>
+    obtain rfl : place = position := by
+      obtain ⟨i, at₁, ran⟩ := finds
+      obtain ⟨i', at₂, ran'⟩ := found
+      obtain rfl := Option.some.inj (at₁.symm.trans at₂)
+      exact Option.some.inj (Prod.mk.inj (Completion.same (ran.symm.trans ran'))).1
+    obtain ⟨c, is, status, _, token⟩ := constant_due step
+    obtain ⟨g₀, at₀, _⟩ := now.before first at'
+    have eq := congrArg (·[place.val]?) (now.fixed first)
+    simp only [List.getElem?_map, at', at₀, Option.map_some, Option.some.injEq] at eq
+    have eq := congrArg Prod.snd eq
+    simp only [fixedOf, is] at eq
+    refine begun.2 s₀ first (congrArg EventProof.kind kind) place.val g a.payload.val ⟨staged, g₀, ?_⟩ at' ⟨status, congrArg UScalar.val token⟩ rfl
+    cases old : g₀.kind <;> rw [old] at eq <;> try cases eq
+    exact ⟨_, at₀, rfl⟩
+
 end
 
 end DispatchProof.OnSpec
