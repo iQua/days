@@ -25,32 +25,32 @@ inductive SwiftOnSpec (r : Setting HeapT M A Y) : Frame Rows → Prop
   /-- The step is one of a run without Swift. -/
   | common {f} (row : OnSpec r f) : SwiftOnSpec r f
   /-- An ACK arrives at a Swift sender. -/
-  | ack {id slot a mark seq input res} (row : SwiftReply .Ack r.net r.values.content a mark seq input res) :
+  | ack {id slot a mark seq input res} (on : a.kind = .RemoteArrival) (row : SwiftReply .Ack r.net r.values.content a mark seq input res) :
       SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A NACK arrives at a Swift sender. -/
-  | nack {id slot a mark seq input res} (row : SwiftReply .Nack r.net r.values.content a mark seq input res) :
+  | nack {id slot a mark seq input res} (on : a.kind = .RemoteArrival) (row : SwiftReply .Nack r.net r.values.content a mark seq input res) :
       SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A NACK of a full receive buffer arrives at a Swift sender. -/
-  | resourceNack {id slot a mark seq input res} (row : SwiftReply .ResourceNack r.net r.values.content a mark seq input res) :
+  | resourceNack {id slot a mark seq input res} (on : a.kind = .RemoteArrival) (row : SwiftReply .ResourceNack r.net r.values.content a mark seq input res) :
       SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The pacing timer of a Swift sender is due. -/
-  | tick {id slot a mark seq input res} (row : SwiftTick r.net a mark seq input res) : SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  | tick {id slot a mark seq input res} (on : a.kind = .PacingTimer) (row : SwiftTick r.net a mark seq input res) : SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The retransmission timer of a Swift sender is due. -/
-  | expires {id slot a mark seq input res} (row : SwiftExpires r.net a seq input res) :
+  | expires {id slot a mark seq input res} (on : a.kind = .RetransmissionTimeout) (row : SwiftExpires r.net a seq input res) :
       SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The retransmission timer of a Swift sender is out of date. -/
-  | stale {id slot a mark input res} (why : SwiftStale r.image a input)
+  | stale {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (why : SwiftStale r.image a input)
       (same : res.nextState.privateState.rest = input.privateState.rest) (none' : res.children = []) :
       SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- Data arrives at a Swift receiver. -/
-  | segment {id slot a mark seq input res} (row : SwiftSegment r.net r.values.content a mark seq input res) :
+  | segment {id slot a mark seq input res} (on : a.kind = .RemoteArrival) (row : SwiftSegment r.net r.values.content a mark seq input res) :
       SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The drain timer of a Swift receiver is due. -/
-  | drained {id slot a mark seq input res} (row : SwiftDrained r.net a mark seq input res) :
+  | drained {id slot a mark seq input res} (on : a.kind = .PacingTimer) (row : SwiftDrained r.net a mark seq input res) :
       SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A pause frame or a credit return arrives at a host. The shared handler takes the step of PFC or of credits, and the
       parked Swift senders start again. -/
-  | reopened {id slot a mark seq input res} (row : Reopened r.net r.values.content a mark seq input res) :
+  | reopened {id slot a mark seq input res} (on : a.kind = .RemoteArrival) (row : Reopened r.net r.values.content a mark seq input res) :
       SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A host sends a packet, and a Swift packet gets its departure time. -/
   | sends {id slot a mark input res} (row : SwiftSends r.HPCC a input res) : SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
@@ -87,17 +87,17 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
     | HostRetransmissionTimeout =>
       rcases _root_.id call with ⟨ticks, alarm⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
       · rcases swift_or_roce_timeout free one now first all alarm with row | ⟨why, same, none'⟩ | roce
-        · exact .expires row
-        · exact .stale why same none'
+        · exact .expires (raised kind) row
+        · exact .stale (raised kind) why same none'
         rcases roce_timeout now sound alarm with row | ⟨why, same⟩ | other
-        · exact .common (.roceTimeout row)
-        · exact .common (.roceExpired why same)
+        · exact .common (.roceTimeout (raised kind) row)
+        · exact .common (.roceExpired (raised kind) why same)
         rcases selective_timeout_row one now (side.recovering (id := id)) alarm other with row | ⟨why, same⟩ | other
-        exacts [.common (.selectiveTimeout row), .common (.selectiveExpired why same), absurd other roce]
+        exacts [.common (.selectiveTimeout (raised kind) row), .common (.selectiveExpired (raised kind) why same), absurd other roce]
       · have result := call.result
         rcases tcp_timeout (seq := seq) (res := res) now.occurs one call.does (queued_follows call)
           with row | ⟨none', same⟩
-        · exact .common (.tcpTimeout row)
+        · exact .common (.tcpTimeout (raised kind) row)
         · exact .common (.hostIdle (.stale (raised kind) none') (by rw [same]))
     | HostPacingTimer =>
       obtain ⟨p, q, busy, marks, _, _, plan, due⟩ := _root_.id call
@@ -108,19 +108,19 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
       | pair _ _ does =>
         rw [hpcc] at does
         rcases swift_or_roce_tick free one now first all does follows with row | roce
-        · exact .tick row
+        · exact .tick (raised kind) row
         rcases roce_tick now sound does follows with row | other
-        · exact .common (.roceTick (hpcc ▸ row))
+        · exact .common (.roceTick (raised kind) (hpcc ▸ row))
         rcases selective_tick (H := true) one now sound flowed side.recovering does follows other with row | other
-        exacts [.common (.selectiveTick row), absurd other roce]
+        exacts [.common (.selectiveTick (raised kind) row), absurd other roce]
       | source _ known _ does =>
         have ⟨source, position, g, o, g', next, sourced, mine, at', steps, own, born⟩ := does
         cases source with
         | Compute => exact steps.elim
-        | Rate => subst own born; exact .common (.rateTick (rate_tick now rated at' steps follows))
-        | Dcqcn => subst own born; exact .common (.dcqcnTick (dcqcn_tick now sound time at' steps follows))
+        | Rate => subst own born; exact .common (.rateTick (raised kind) (rate_tick now rated at' steps follows))
+        | Dcqcn => subst own born; exact .common (.dcqcnTick (raised kind) (dcqcn_tick now sound time at' steps follows))
       | compute _ known _ _ does | message _ known _ does =>
-        exact .common (.stageTimer (stage_timer now one joined staffed side.within known does follows))
+        exact .common (.stageTimer (raised kind) (stage_timer now one joined staffed side.within known does follows))
     | _ => exact rest (fun is => by rw [is] at kind; cases kind) fun is => by rw [is] at kind; cases kind
   | sends call =>
     have kind : a.kind = .TxReady := by obtain ⟨_, _, _, _, _, ready, _⟩ := call; exact ready
@@ -129,21 +129,21 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
       exacts [.sends row, .common (.hostIdle why same)]
     · rcases swift_pays hpcc free call with row | ⟨why, same⟩
       exacts [.pays row, .common (.hostIdle why same)]
-  | data _ does follows => exact .segment (swift_segment now all does follows)
-  | feedback _ does follows =>
+  | data remote does follows => exact .segment remote (swift_segment now all does follows)
+  | feedback remote does follows =>
     obtain ⟨said, row⟩ := swift_reply now all does follows
     cases said with
-    | Ack => exact .ack row
-    | Nack => exact .nack row
-    | ResourceNack => exact .resourceNack row
+    | Ack => exact .ack remote row
+    | Nack => exact .nack remote row
+    | ResourceNack => exact .resourceNack remote row
   | reopens remote does follows =>
     obtain ⟨first, open', row⟩ := swift_resume now all does follows
     obtain ⟨_, _, _, s₀, at₀, side⟩ := staged
-    exact .reopened (swift_reopened classes flowed now remote phase at₀ side (links s₀ at₀) open' row)
-  | drain _ does follows => exact .drained (swift_drained now all does follows)
+    exact .reopened remote (swift_reopened classes flowed now remote phase at₀ side (links s₀ at₀) open' row)
+  | drain kind does follows => exact .drained kind (swift_drained now all does follows)
   | alarm kind _ _ does follows =>
     rcases tcp_timeout now.occurs one does follows with row | ⟨none', same⟩
-    exacts [.common (.tcpTimeout row), .common (.hostIdle (.stale kind none') (by rw [same]))]
+    exacts [.common (.tcpTimeout kind row), .common (.hostIdle (.stale kind none') (by rw [same]))]
 
 /-- **Every step of a run with Swift is the step of its specification.** -/
 theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode}

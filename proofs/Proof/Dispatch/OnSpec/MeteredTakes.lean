@@ -127,7 +127,8 @@ theorem metered_step (on : r.HPCC = true) (port : OnSpec.Port a.key.time_ns.val 
     (classes : Classed r.net) (good : Monitored r.net ⟨id, .switch, slot⟩ input)
     (call : bodies r h h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     StampedSends (HostArm.pathsOf r.values.chosen) r.values.carried a input res ∨
-      RecordedTakes (HostArm.pathsOf r.values.chosen) r.values.content r.values.carried a mark input res ∨ SwitchEnds a input res ∨
+      a.kind = .RemoteArrival ∧ RecordedTakes (HostArm.pathsOf r.values.chosen) r.values.content r.values.carried a mark input res ∨
+      SwitchEnds a input res ∨
       SwitchRests a input ∧ res.nextState.privateState.rest = input.privateState.rest := by
   have classes : Classed input.privateState.rest.net := good.1 ▸ classes
   have serve {h : model.TransitionHandler} (call : Serves r.image r.port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :=
@@ -149,7 +150,7 @@ theorem metered_step (on : r.HPCC = true) (port : OnSpec.Port a.key.time_ns.val 
   | HostPacingTimer => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; exact absurd call.host (by simp)
   | SwitchRemoteArrival =>
     have remote : a.kind = .RemoteArrival := by obtain ⟨_, _, _, _, _, call⟩ := call; exact call.remote
-    exact .inr (.inl (recorded_takes port (by rw [phase, remote]; rfl) classes good.2 call))
+    exact .inr (.inl ⟨remote, recorded_takes port (by rw [phase, remote]; rfl) classes good.2 call⟩)
 
 /-- **The PFC state of each switch is sound in every state of a run with HPCC.** -/
 theorem monitored_metered {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode} {c : Containers HeapT M A}
