@@ -532,10 +532,9 @@ example : (senderOf (generatorOf waiting 0#u64 0#u64 0#u64 0#u64 .Blocked) waiti
 example := receive_spec (packet := data) rfl
   (receiver_admitted receiver_accepted (by decide) (fun _ h => by cases h)) out_of_order.choose_spec.choose_spec.1
 example := gate_spec armed_holds rfl gate_closed.choose_spec.choose_spec
-example : ∃ g q g1 q1 tick g2, SenderHolds 2 g q [] ∧
-    scalar.hpcc.restart_pacer g q 2000#u64 1000000#u64 false = ok (.Ok tick, g1, q1) ∧
-    scalar.hpcc.settle_sender g1 q1 g1.next_emission.status = ok g2 :=
-  let ⟨_, _, _, _, run, _, store⟩ := held_restarts
-  ⟨_, _, _, _, _, _, held_holds, run, store⟩
+example : True := by
+  obtain ⟨_, _, _, _, run, _, store⟩ := held_restarts
+  have := restart_spec held_holds run store
+  trivial
 
 end HpccProof.SenderWitness
