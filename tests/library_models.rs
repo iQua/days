@@ -132,7 +132,7 @@ fn slice(random: &mut Random) -> Value {
         }
         let (mut left, wide) = (words.clone(), usize::MAX - random.below(4) as usize);
         let last = left.pop();
-        let (a, b) = ([0, 1].map(|_| random.below(3)), [0, 1].map(|_| random.below(3)));
+        let [a, b] = [0, 1].map(|_| [random.below(3), random.below(3)]);
         let core = json!([
             [words.first(), last, left],
             [wide, wide.saturating_mul(1), wide.saturating_mul(2)],

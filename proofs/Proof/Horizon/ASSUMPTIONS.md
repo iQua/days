@@ -24,7 +24,8 @@ with the engine (`Time`, [roots.d/MC1](../Time/roots.d/MC1)). The [threat model]
 - **The rounds of the threads.** That the workers perform the round of `Coordinated`: that each executes its processes up to the horizon in the
   command, sends the events for other processes, and merges what it receives before the next round. `RoundTo` is the round of the model.
 - **The use of the index.** That a worker calls `update` for each process whose least pending time changes, with that time, and that the slots of
-  `entries` are its processes. Some places in `cpu.rs` read `heap.first()` and not `peek_min`. `Valid.least` says that this is the least entry.
+  `entries` are its processes. The features `viz` and `planner-test-hooks` read `heap.first()` without `peek_min`; `Valid.least` says that this
+  is the least entry.
 - **The arguments of the rule.** `run_classified_static_cpu_with_observations` and `run_owned_static_cpu_with_observations` compute L and G,
   each in one statement that is read and not extracted. `least` and `ends` in `accepted_coordinated` say what they compute.
 - **The other coordinators.** `run_coordinator`, `cpu/partitioned.rs` and `safe_horizon.rs` have the same rule in their own text. Nothing here is about them.
