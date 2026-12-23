@@ -79,23 +79,9 @@ theorem sprayable : Sprayable compiled where
     · look [heldAt, Owners.nodeHeld, Owners.hostHeld, Owners.switchHeld, Owners.held]
     · look []
 
-/-- What `Fanned` asks of one hop: the link first, then the LP that it leads to. -/
-theorem hop_of {links : List image.LinkDescriptor} {f : image.FlowDescriptor} {last : Notes} {bytes : Nat} {hop : event.LinkId × Option event.LinkId}
-    (here : ∃ l, links[hop.1.val]? = some l ∧ hop.1 = l.id ∧ ∃ u, (match hop.2 with
-        | none => u = f.target
-        | some next => ∃ k, links[next.val]? = some k ∧ k.id = next ∧ u = k.source) ∧
-      (l.id, u) ∈ last.required ∧ ∃ m, leastAt last.possible (l.id, u) = some m ∧ m.val ≤ linkDelayNs (TimeProof.link l) bytes) :
-    ∃ (l : image.LinkDescriptor) (u : event.NodeId) (m : U64), hop.1 = l.id ∧ links[l.id.val]? = some l ∧
-      (match hop.2 with
-        | none => u = f.target
-        | some next => ∃ k, links[next.val]? = some k ∧ k.id = next ∧ u = k.source) ∧
-      (l.id, u) ∈ last.required ∧ leastAt last.possible (l.id, u) = some m ∧ m.val ≤ linkDelayNs (TimeProof.link l) bytes := by
-  obtain ⟨l, look, own, u, next, asked, m, least, small⟩ := here
-  exact ⟨l, u, m, own, own ▸ look, next, asked, least, small⟩
-
 /-- What `for_each_forward_hop` gives for the flow: the links of both paths. -/
-theorem forward : ∀ f ∈ compiled.flows.val, forwardHops compiled f =
-    [(0#u64, 3#u64), (3#u64, 9#u64), (9#u64, 5#u64), (0#u64, 4#u64), (4#u64, 11#u64), (11#u64, 5#u64), (5#u64, 1#u64)] := by
+theorem forward : ∀ f ∈ compiled.flows.val, Start.forwardHops compiled f =
+    some [(0#u64, 3#u64), (3#u64, 9#u64), (9#u64, 5#u64), (0#u64, 4#u64), (4#u64, 11#u64), (11#u64, 5#u64), (5#u64, 1#u64)] := by
   intro f mem
   look [] at mem
   subst mem
@@ -105,7 +91,7 @@ theorem forward : ∀ f ∈ compiled.flows.val, forwardHops compiled f =
   look [plan] at found
   have one : UScalar.cast .Usize 0#u32 = 0#usize := UScalar.eq_of_val_eq (by simp)
   have two : UScalar.cast .Usize 1#u32 = 1#usize := UScalar.eq_of_val_eq (by simp)
-  look [forwardHops, planned, entryOf, one, two, found]
+  look [Start.forwardHops, planned, entryOf, one, two, found, Option.filter_some, Option.map_some, Option.bind_some]
   rw [show ∀ (l : Slice (event.LinkId × Option event.LinkId)), (⟨l⟩ : alloc.vec.Vec _).val = l.val from fun _ => rfl, lit_val _ (by decide)]
   look []
 
@@ -119,7 +105,8 @@ def seen : Notes :=
 
 theorem noted_seen : Noted compiled seen := by
   refine ⟨Unit, Unit, Unit, answers _ _ (.Ok ()), reads fun _ => ⟨lit [(0#u64, 3#u64), (3#u64, 9#u64), (9#u64, 5#u64), (0#u64, 4#u64), (4#u64, 11#u64), (11#u64, 5#u64),
-      (5#u64, 1#u64)]⟩, (), (), ⟨[], []⟩, fun _ f mem => ⟨_, rfl, (lit_val _ (by decide)).trans (forward f mem).symm⟩, ?one, ?two⟩
+      (5#u64, 1#u64)]⟩, (), (), ⟨[], []⟩, fun _ f mem all is => by
+      cases Completion.same is; rw [forward f mem]; exact congrArg some (lit_val _ (by decide)).symm, ?one, ?two⟩
   case one =>
     compute [answers, reads, token, ownToken, held, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt,
       sprayedPath, imagePath]
@@ -128,74 +115,20 @@ theorem noted_seen : Noted compiled seen := by
       Notes.put, note, leastAt, lit_max, lit_sum]
     rfl
 
-/-- One walk of `delays` covers the packets of a flow, if the notes have its hops. -/
-theorem walked_of {im : Image} {last : Notes} {flow : event.FlowId} {data : Bool} {n : Nat} (low : n ≤ UScalar.cMax .U64)
-    (each : ∀ f ∈ im.flows.val, f.id = flow → ∃ hops : Notes,
-      validate.route.delays noting im.links.deref (if data then f.route else f.reverse_route).deref (if data then f.target else f.source)
-        (UScalar.ofNat n low) true false ⟨[], []⟩ = ok (.Ok (), hops) ∧
-      (∀ e ∈ hops.possible, ∃ m, leastAt last.possible e.1 = some m ∧ m.val ≤ e.2.val) ∧ ∀ hop ∈ hops.required, hop ∈ last.required) :
-    Wiring.Walked notebook last im none flow data n := by
-  intro f found
-  obtain ⟨mem, id⟩ := Wiring.flow_known found
-  obtain ⟨hops, run, less, asked⟩ := each f (by simpa [slice_val] using mem) id
-  exact ⟨_, _, _, false, noting, ⟨[], []⟩, hops, by cases data <;> simp [Wiring.trip], by simp, notes, run, (Small.later less).1, asked⟩
-
-/-- The validator noted the hops of both paths of the sprayed flow. -/
-theorem fans : Wiring.Fanned notebook seen compiled 0#u64 1000 := by
-  intro f found p s is at'
-  rw [planned] at is
-  cases is
-  obtain ⟨mem, _⟩ := Wiring.flow_known found
-  look [] at mem
-  subst mem
-  look [plan, entryOf] at at'
-  subst at'
-  refine ⟨alloc.vec.Vec.new _, ?out, ?room, ?run, fun hop mem => hop_of ?hops⟩
-  case run =>
-    unfold plan
-    compute; rfl
-  case room =>
-    look [plan]
-    scalar_tac
-  case hops =>
-    revert hop
-    have read (s : Slice (event.LinkId × Option event.LinkId)) : (⟨s⟩ : alloc.vec.Vec _).val = s.val := rfl
-    simp (config := {decide := true}) only [read, lit_val, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
-    look [seen, notebook, leastAt, linkDelayNs, TimeProof.link]
-
-theorem walks : Wiring.Walks notebook seen compiled := by
-  constructor
-  · each []
-    intro travels _
-    simp [factsOf, Facts.travels, kindOf, PacketKind.deliveryLane] at travels
-  · each []
-    intro on
-    simp [HostArm.sprays, HostArm.forward, image.PacketKind.is_data] at on
-  · each []
-    intro _ off
-    look [Wiring.fanned, entryOf] at off
-  · each []
-    intro _ _
-    look [HostArm.fixedOf, HostArm.Transport.least, Sizes.least]
-    exact fans
-  · each [Edges.replies, HostArm.receiversOf, HostArm.Receivers.fixed, HostArm.recorded]
-    all_goals look []
-    intros
-    refine walked_of (by decide) ?_
-    each []
-    all_goals
-      intro same'
-      first
-        | exact absurd same' (by decide)
-        | exact ⟨_, by compute [noting, Notes.put, note, leastAt] <;> rfl, by look [seen, leastAt], by look [seen]⟩
+/-- No data waits for its choice: the only packets are the tokens of the two timers. -/
+theorem early : ∀ q ∈ compiled.initial_packets.val, HostArm.sprays compiled q = true → imagePath compiled q.id = none →
+    ∃ s ∈ compiled.host_states.val, ∃ g ∈ s.generators.val, g.flow = q.flow ∧ ¬HostArm.Idle g ∧
+      (HostArm.fixedOf g).2.least ≤ q.size_bytes.val := by
+  each []
+  intro on
+  simp [HostArm.sprays, HostArm.forward, image.PacketKind.is_data] at on
 
 /-! ## Together -/
 
 staging_premise
 
 /-- **The validator accepted the image.** -/
-theorem image_accepted : Accepted false true false compiled seen ∧ Wiring.Walks notebook seen compiled :=
-  ⟨{
+theorem image_accepted : Accepted false true false compiled seen := {
     nodeIds := node_ids
     linkIds := link_ids
     flowIds := flow_ids
@@ -240,8 +173,9 @@ theorem image_accepted : Accepted false true false compiled seen ∧ Wiring.Walk
     transport := ticks
     one := one_queue
     few := few
+    early := early
     away := away
     live := live
-    unfinished := unfinished }, walks⟩
+    unfinished := unfinished }
 
 end DispatchProof.Accept.Spray

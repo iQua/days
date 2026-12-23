@@ -12,6 +12,11 @@ open Aeneas Aeneas.Std Result RustTime
 open DispatchProof.Small DispatchProof.Start DispatchProof.Wiring
 open HostArm (kindOf)
 
+/-- Without a spray plan no packet waits for a choice. -/
+theorem early_off {im : Image} (off : im.spray = none) : ∀ q ∈ im.initial_packets.val, HostArm.sprays im q = true → imagePath im q.id = none →
+    ∃ s ∈ im.host_states.val, ∃ g ∈ s.generators.val, g.flow = q.flow ∧ ¬HostArm.Idle g ∧ (HostArm.fixedOf g).2.least ≤ q.size_bytes.val :=
+  fun q _ on => by obtain ⟨_, _, _, is, _⟩ := sprays_iff.mp on; rw [off] at is; cases is
+
 /-- What the validator checks of one sender with a stage. -/
 def Staged (im : Image) (p : image.FlowGeneratorState × Option image.CollectiveStage) : Prop := ∀ r, p.2 = some r →
   match r.role with
@@ -59,8 +64,8 @@ theorem staging : Staging compiled (marked compiled) := by
     look [])
 
 /-- **An image for which `whole_run` has its premises about the image is accepted**, if the calls of `Accepted` that the
-    premises do not list returned too. The main lane proved the premises of two such images. -/
-theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (p : Admissible HPCC SPRAY SWIFT im) {claimed : List (Nat × Nat × Nat)}
+    premises do not list returned too. The main lane proved the premises of three such images. -/
+theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off : im.spray = none) (p : Admissible HPCC SPRAY SWIFT im) {claimed : List (Nat × Nat × Nat)}
     (watching : Watching im claimed) (staging : Staging im (marked im)) (flows : RoutedBy im) (packets : Noted im last)
     (answered : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
       ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf im g.flow = some f →
@@ -78,6 +83,8 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (p : A
     events := screened.scan
     positions := screened.places
     inputs := screened.marks.inputs
+    few := fun plan is => by rw [off] at is; cases is
+    early := early_off off
     transport := by
       cases SWIFT with
       | false => exact p.ticks
@@ -132,6 +139,7 @@ macro "accepted" : tactic => `(tactic| (
     transport := ticks
     one := one_queue
     few := few
+    early := early_off rfl
     away := away
     live := live
     unfinished := unfinished }⟩))

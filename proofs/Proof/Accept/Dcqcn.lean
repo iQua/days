@@ -25,6 +25,6 @@ notes_premise
 /-- **The validator accepted the image.** -/
 theorem image_accepted : ∃ last, Accepted false false false compiled last := by
   obtain ⟨last, packets⟩ := noted
-  exact ⟨last, accepted_of (claimed := []) Small.Dcqcn.approved Small.Dcqcn.watching (Small.Dcqcn.staging _) routed packets answered either live unfinished⟩
+  exact ⟨last, accepted_of rfl (claimed := []) Small.Dcqcn.approved Small.Dcqcn.watching (Small.Dcqcn.staging _) routed packets answered either live unfinished⟩
 
 end DispatchProof.Accept.Dcqcn

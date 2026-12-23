@@ -2,7 +2,7 @@
 
 `Accepted` ([Accepted.lean](Accepted.lean)) lists what `validate_passes`
 ([validate.rs](../../../executor/src/validate.rs)) checked of an image. `Accepted.premises`, `Accepted.watching` and `Accepted.walks`
-prove from it the premises of `whole_run` about the image (for a sprayed image without its paths, see `sprayed` below), and `accepted_run` and `accepted_on_spec` ([Run.lean](Run.lean)) state the
+prove from it the premises of `whole_run` about the image, and `accepted_run` and `accepted_on_spec` ([Run.lean](Run.lean)) state the
 two theorems about a run for an accepted image. The [threat model](../../THREAT_MODEL.md) applies.
 
 ## Witnesses
@@ -18,7 +18,8 @@ All images are in their first state. No configuration makes a token bucket sourc
 One line for each fact that a theorem here takes and that no extracted function returned.
 
 - **The calls.** That `validate_passes` makes the calls of `Accepted`, for this image, and stops at the first error. `validate.rs` is not extracted.
-- **The closures.** [Readers.lean](Readers.lean) and [Notes.lean](Notes.lean) say what a closure of `validate.rs` reads and writes. They are reviewed against the Rust.
+- **The closures.** [Readers.lean](Readers.lean) and [Notes.lean](Notes.lean) say what a closure of `validate.rs` reads and writes, and
+  `forwardHops` ([PacketWalks.lean](../Dispatch/PacketWalks.lean)) what `for_each_forward_hop` lists. They are reviewed against the Rust.
 - **The rows.** A field under "Rows" says that the check of one row returned `Ok` for each row. The loop and the lookup around it are not extracted.
 - **Rows that state a fact and not a call.** `unreleased`, `issued`, `tokens`, `claims`, `separate`, `inputs`, `named`, `made`, `policy`, `either`,
   `apart`, `alone` and `transport`. `validate.rs` checks them, in its text or with a function that the field does not name. `moded` and `flag`
@@ -26,10 +27,10 @@ One line for each fact that a theorem here takes and that no extracted function 
 - **`bound.paused`.** That each PFC threshold is in order. `pfc::monitor` checks it (`PfcControl.Validated.monitors_valid`); the field has the fact.
 - **`bound.waits`.** That the sets of a host's link hold the queue pairs that wait. `expected_pause_parked` checks it, and is extracted only in part.
 - **The order of a set.** That a `BTreeSet` of the image is in ascending order. It is a property of the type, and no check reads it.
-- **`one`, `few`, `away`, `live`, `unfinished`.** Only the compiler guarantees them. An edited image can pass the validator and break them.
+- **`one`, `few`, `early`, `away`, `live`, `unfinished`.** Only the compiler guarantees them. An edited image can pass the validator and break them.
+  For `early`: a sprayed flow without a sender can have one packet that waits at its source. The engine then draws a path from all paths, and the
+  validator noted only the fixed route.
 - **`bound.late`, and `asked` for a rate or DCQCN source that finished or stopped.** The same.
-- **`sprayed` of `accepted_run`.** For an image with a spray plan, that the notes have each hop of each path (`Walks`), and that the list of the hops
-  fits into memory. `Spray.lean` proves it for its image.
 - **`Tables'`.** That the tables of the driver are those of the validator, and that `validate_channels` read the notes of `Accepted`.
 - **`Driven` and `ops`.** That the driver runs `im.nodes` to `im.stop_time_ns` with the shipped handlers, and with the flags of `Accepted`.
 - **`Starts`.** That `new(image)` returned the state `x`.

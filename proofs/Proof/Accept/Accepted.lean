@@ -6,7 +6,7 @@ import Proof.Dispatch.MonitorLanes
 
 `Accepted` lists the calls of `validate_passes` ([validate.rs](../../../executor/src/validate.rs)) that the first
 theorem about a whole run needs. `Accepted.premises` proves all premises of `whole_run` about the image from it, and
-`Accepted.walks` those about the paths of an image without a spray plan.
+`Accepted.walks` those about the paths of the packets.
 
 A field is one of three kinds.
 * *Return*: an extracted function returned `Ok` for a whole table of the image. A closure that the function calls
@@ -27,11 +27,11 @@ def RoutedBy (im : Image) : Prop :=
     validate.flows.check sender (reads (carrier im)) im.nodes.deref im.links.deref im.switch_states.deref im.flows.deref a () = ok (.Ok (), a')
 
 /-- `packets::check` and then `packets::senders` returned `Ok` and left the notes `last`. Only for an image with a
-    spray plan is the closure for the hops of a flow called. -/
+    spray plan is the closure for the hops of a flow called, and then it lists what `for_each_forward_hop` does. -/
 def Noted (im : Image) (last : Notes) : Prop :=
   ∃ (E F P : Type) (frame : core.ops.function.Fn F (image.PacketDescriptor × image.FlowDescriptor) (core.result.Result Unit E))
     (hops : core.ops.function.Fn P image.FlowDescriptor (alloc.vec.Vec (event.LinkId × event.NodeId))) (f : F) (p : P) (first : Notes),
-    (im.spray.isSome = true → ∀ f ∈ im.flows.val, ∃ all, hops.call p f = ok all ∧ all.val = forwardHops im f) ∧
+    (im.spray.isSome = true → ∀ f ∈ im.flows.val, ∀ all, hops.call p f = ok all → forwardHops im f = some all.val) ∧
     validate.packets.check (reads (token im)) (reads (ownToken im)) frame (reads (sprayedPath im)) (reads (held im)) noting
       im.links.deref im.flows.deref im.initial_packets.deref () () f () () ⟨[], []⟩ = ok (.Ok (), first) ∧
     validate.packets.senders hops (reads (replyBytes im)) (reads (hasData im)) noting
@@ -111,7 +111,12 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
     | true => HPCC = false ∧ SPRAY = false ∧ (∀ d ∈ im.initial_packets.val, d.kind ≠ .HpccPacingTimer) ∧ HostArm.OneSided im ∧ Drained im
   -- Compiler.
   one : OneQueue im
-  few : ∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30
+  /-- A spray plan is small. A fat tree has at most 2^15 planes, but the validator has no limit for a rail fabric. -/
+  few : ∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30 ∧ plan.fabric.param_b.val ≤ 2 ^ 15
+  /-- A packet of a sprayed flow that has no choice yet has a sender, which sends it next. The validator checks it for a flow
+      with a sender, but it also accepts such a packet without one. -/
+  early : ∀ q ∈ im.initial_packets.val, HostArm.sprays im q = true → imagePath im q.id = none →
+    ∃ s ∈ im.host_states.val, ∃ g ∈ s.generators.val, g.flow = q.flow ∧ ¬Idle g ∧ (fixedOf g).2.least ≤ q.size_bytes.val
   /-- A monitor watches the link of another LP. -/
   away : ∀ n ∈ im.nodes.val, n.kind = .Switch → ∀ s, im.switch_states.val[n.state_slot.val]? = some s →
     ∀ q ∈ s.queues.val, ∀ m ∈ watches q.pfc, ∀ l, im.links.val[m.2.val]? = some l → l.source ≠ n.id
@@ -212,9 +217,9 @@ theorem hasData_of {q : Packet} (mem : q ∈ im.initial_packets.val) (data : kin
   cases kind : q.kind <;> simp_all [kindOf, HostArm.forward, image.PacketKind.is_data]
 
 /-- **What the closures of the two loops read** (`Noting`). -/
-theorem Accepted.noting (a : Accepted HPCC SPRAY SWIFT im last) (off : im.spray = none) :
+theorem Accepted.noting (a : Accepted HPCC SPRAY SWIFT im last) :
     Noting (reads (token im)) (reads (sprayedPath im)) (reads (held im)) (reads (replyBytes im)) (reads (hasData im)) im () () () () () where
-  unsprayed q _ := by simp [reads, sprayedPath, imagePath_off off]
+  paths q _ := rfl
   live q mem travels := by simp [reads, a.live q mem travels]
   computes q mem is f found := by
     obtain ⟨mem, id⟩ := Wiring.flow_known found
@@ -237,6 +242,7 @@ theorem Accepted.noting (a : Accepted HPCC SPRAY SWIFT im last) (off : im.spray 
 theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible HPCC SPRAY SWIFT im ∧ Staging im (marked im) := by
   have screened : Screened HPCC SPRAY im :=
     { a with
+      few := fun plan is => (a.few plan is).1
       scan := a.events
       routed := a.flows.routed
       homed := a.ports
@@ -257,15 +263,25 @@ theorem Accepted.watching (a : Accepted HPCC SPRAY SWIFT im last) :
     (Creditless im → Watching im (pauseClaims im)) ∧ (Pauseless im → Watching im (grantClaims im)) :=
   ⟨fun plain => ⟨a.policy, pauses_watched plain, a.away⟩, fun plain => ⟨a.policy, grants_watched plain, a.away⟩⟩
 
-/-- **The validator noted each hop that a packet can take**, for an image without a spray plan. -/
-theorem Accepted.walks (a : Accepted HPCC SPRAY SWIFT im last) (off : im.spray = none) : Wiring.Walks notebook last im := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, first, second⟩ := a.packets
+/-- **The validator noted each hop that a packet can take**, on the fixed routes and on all paths of a sprayed flow. -/
+theorem Accepted.walks (a : Accepted HPCC SPRAY SWIFT im last) : Wiring.Walks notebook last im := by
+  obtain ⟨_, _, _, _, _, _, _, _, listed, first, second⟩ := a.packets
   have passed : Start.Passed im (imagePath im) := by
     have := a.premises.1
     cases SWIFT with
     | false => exact this.toPassed
     | true => exact this.2.2.toPassed
-  rw [off] at second
-  exact walks_of off passed.single notes (a.noting off) first second
+  refine walks_of passed.single notes a.noting (fun plan is => ?_) first second
+  exact {
+    hops := listed (by rw [is]; rfl)
+    ids := passed.packets
+    links := fun i l at' => by
+      obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
+      have := DispatchProof.link_ids_dense a.linkIds i (by simpa [slice_val] using inside)
+      simpa [slice_val, eq] using this
+    woven := a.spraying.woven plan is
+    seated := a.spraying.seated plan is
+    narrow := (a.few plan is).2
+    early := a.early }
 
 end DispatchProof.Accept
