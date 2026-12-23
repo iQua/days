@@ -1,4 +1,4 @@
-import Proof.Selective.Restart
+import Proof.Selective.Held
 import Proof.Selective.Control
 
 /-! # The resume of a parked sender
@@ -87,6 +87,8 @@ structure Reacted (g g' : FlowGeneratorState) (r r' : RoceGenerator) (s s' : Roc
   kind : g'.kind = .Roce r'
   /-- The step does not change the configuration, so the next step starts from the same one. -/
   config : ∀ ack, selectiveConfig r' s' ack = selectiveConfig r s ack
+  /-- The pair waits for the link afterwards exactly if it waited before and still has data to send and no next tick. -/
+  held : Held g' r' s' ↔ Held g r s ∧ waitsOn (selectiveConfig r s 0) out.state = true
 
 theorem armedTick_settle (c : Config) (b : Nat) (before x : SelectiveSenderState) (q : Status) :
     armedTick before (settleSelective c b x q) = armedTick before x := by
@@ -181,11 +183,12 @@ theorem resume_refines {T : Type} {inst : core.ops.function.Fn T FlowId (core.re
       pacer := {r.pacer with first_pacing_time_ns := an}, pacer_armed := p', window_parked := w} s1 ack =
       selectiveConfig r s1 ack := control.selective ack
   rw [same, ← state] at view
-  refine ⟨_, t, within, ⟨view, ?_, answer, ⟨⟨inv, live.valid.cursor, live.valid.parked⟩, live.ready⟩, rfl, config_any same⟩, ?_, control⟩
+  refine ⟨_, t, within, ⟨view, ?_, answer, ⟨⟨inv, live.valid.cursor, live.valid.parked⟩, live.ready⟩, rfl, config_any same, ?_⟩, ?_, control⟩
   · unfold onResume
     dsimp only
     rw [armedTick_settle]
     exact tick.trans (congrArg (armedTick _) state.symm)
+  · exact held_off view (config_any same 0) fun waits => restart_never _ _ _ _ _ (settle_waits waits)
   · cases t <;> simpa [core.option.Option.map,
       resume_one.closure.Insts.CoreOpsFunctionFnOnceTupleU64PairPayloadIdU64.call_once] using mapped.symm
 

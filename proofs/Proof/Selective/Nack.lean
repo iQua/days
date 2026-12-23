@@ -311,7 +311,7 @@ theorem nack_refines {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s s' : 
     refine ⟨false, _, parts _ _ _ _, ?_⟩
     rw [which.1, which.2.1, which.2.2]
     simp only [Bool.false_eq_true, ite_false, ite_true]
-    refine ⟨⟨view, ?_, fun q no => (by cases no), ⟨⟨fine, did.cursor, live'.valid.parked⟩, live'.ready⟩, rfl, config_any config'⟩, ?_, ?_⟩
+    refine ⟨⟨view, ?_, fun q no => (by cases no), ⟨⟨fine, did.cursor, live'.valid.parked⟩, live'.ready⟩, rfl, config_any config', held_off view (config_any config' 0) (view ▸ dead_waits _ dead)⟩, ?_, ?_⟩
     · rw [timers]
       exact (armedTick_kept (before := x) (settle_armed _ _ (endUpdate true x).1 _)).symm
     · rw [timers]
@@ -445,10 +445,28 @@ theorem nack_refines {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s s' : 
             rfl
           rw [this]
           rfl
-    · refine ⟨view, ?_, chosen.stop, live', rfl, config_any (ack := ack) kept⟩
-      rw [timers]
-      refine tick.trans (armedTick_before ?_)
-      rw [state_armed, state_armed, did.applied.armed]
+    · refine ⟨view, ?_, chosen.stop, live', rfl, config_any (ack := ack) kept, ?_⟩
+      · rw [timers]
+        refine tick.trans (armedTick_before ?_)
+        rw [state_armed, state_armed, did.applied.armed]
+      by_cases waits : waitsOn (selectiveConfig r s0 0) (settleSelective c (rate r') (Y (due r') within).1 (Y (due r') within).1.status) = true
+      case neg => exact held_off view (config_any (ack := ack) kept 0) waits
+      have rested : Rested c (Y (due r') within).1 := settle_waits waits
+      obtain ⟨window, is⟩ := chosen.rests (by rw [config_any (ack := ack) config 0]; exact rested)
+      by_cases repair : u.scheduled_repair = true
+      · obtain ⟨parks, -⟩ := did.repair repair
+        refine held_on view (config_any (ack := ack) kept 0) (window.trans parks) fun free => ?_
+        have none' : floor {g with feedback := {g.feedback with arrivals := n}} r1 = none := by
+          unfold floor; rw [parks, free]; rfl
+        simp only [Y, repair, ite_true, none'] at rested
+        exact absurd rested (restartFeedback_never _ _ _ _ _ _)
+      · have is : _ = X := is
+        obtain ⟨eq, eq', -⟩ := did.same (calm over repair)
+        refine held_on view (config_any (ack := ack) kept 0) (window.trans (by rw [eq])) fun _ => ?_
+        have X_is : X = x := by
+          change selectiveSenderState _ r1 s' = _
+          rw [eq, eq']; rfl
+        exact state_waits.mpr (by rw [is, X_is] at rested; exact rested)
     · rw [timers]
     · dsimp only
       rw [same', ctl, ← mode]
@@ -465,7 +483,7 @@ theorem nack_refines {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s s' : 
         rw [after.valid.parked yes] at armed; cases armed
       obtain ⟨rfl, rfl, rfl⟩ := looked.off (by
         rw [show ({r1 with controller := d} : RoceGenerator).window_parked = false from free]; simp)
-      have chosen := chosen_keep (stop := stop.val) r1.window_parked after (live1 (steps two).1) id
+      have chosen := chosen_keep (stop := stop.val) r1.window_parked after (live1 (steps two).1) id (.inl rfl)
       refine finish (within := false) two ?_ settled ends
       rw [show Y _ false = (X, none) from by
         simp only [Y, repair, ite_true, restartFeedback, show X.pacer = .armed from state_armed.mpr armed, decide_true,

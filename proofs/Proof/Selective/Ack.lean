@@ -476,10 +476,34 @@ theorem ack_refines {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s s' : R
           simp only [Y, more, still, decide_eq_true_eq]
           rfl
         rw [← pick]
-    · refine ⟨view, ?_, chosen.stop, live', rfl, config_any (ack := ack) kept⟩
-      rw [timers]
-      refine tick.trans (armedTick_before ?_)
-      rw [state_armed, state_armed, same.armed]
+    · refine ⟨view, ?_, chosen.stop, live', rfl, config_any (ack := ack) kept, ?_⟩
+      · rw [timers]
+        refine tick.trans (armedTick_before ?_)
+        rw [state_armed, state_armed, same.armed]
+      by_cases waits : waitsOn (selectiveConfig r s0 0) (settleSelective c (rate r') (Y (due r') within).1 (Y (due r') within).1.status) = true
+      case neg => exact held_off view (config_any (ack := ack) kept 0) waits
+      have rested : Rested c (Y (due r') within).1 := settle_waits waits
+      obtain ⟨window, is⟩ := chosen.rests (by rw [config_any (ack := ack) config 0]; exact rested)
+      refine held_on view (config_any (ack := ack) kept 0) (window.trans parks) fun free => ?_
+      have is : _ = X := is
+      have ready : Rested c X := by rw [← is]; exact rested
+      have alive : s0.exhausted = false := by
+        have := ready.2.1
+        simp only [hasSendWork, Bool.and_eq_true, Bool.not_eq_true'] at this
+        exact exhausted ▸ this.1.1
+      obtain ⟨state, -, more⟩ := going alive
+      rw [control.selective] at state
+      have state : X = (ackUpdate c now (ackOf r hdr) x).1 := state
+      have slow : ¬u.una_advanced = true := fun yes => by
+        have none' : floor {g with feedback := {g.feedback with arrivals := n}} r1 = none := by
+          unfold floor; rw [parks, free]; rfl
+        simp only [Y, yes, ite_true, none'] at rested
+        exact restartFeedback_never _ _ _ _ _ _ rested
+      refine state_waits.mpr ⟨fun on => ready.1 (by rw [state]; exact on), ?_, fun stop => ready.2.2 (by rw [state]; exact stop)⟩
+      refine ack_work (now := now) (ack := ackOf r hdr) ?_ (state ▸ ready.2.1)
+      have low : ¬ X.unaOrd > x.unaOrd := fun up => slow (more.trans (decide_eq_true up))
+      rw [state] at low
+      exact Nat.le_antisymm (Nat.le_of_not_lt low) (state ▸ rise)
     · rw [timers]
     · dsimp only
       rw [same', ← F_is, ← C_is, ctl]
@@ -493,7 +517,7 @@ theorem ack_refines {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s s' : R
         rw [after.valid.parked yes] at armed; cases armed
       obtain ⟨rfl, rfl, rfl⟩ := looked.off (by
         rw [show ({r1 with controller := d} : RoceGenerator).window_parked = false from free]; simp)
-      have chosen := chosen_keep (stop := stop.val) r1.window_parked after (live1 (steps one two).1) id
+      have chosen := chosen_keep (stop := stop.val) r1.window_parked after (live1 (steps one two).1) id (.inl rfl)
       refine finish (within := false) one two ?_ settled ends
       rw [show Y _ false = (X, none) from by
         simp only [Y, advance', ite_true, restartFeedback, show X.pacer = .armed from state_armed.mpr armed, decide_true,
@@ -573,6 +597,7 @@ theorem ack_refines {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s s' : R
             obtain ⟨rfl, rfl, rfl, rfl⟩ := run
             exact ⟨rfl, rfl, rfl, rfl⟩
         have chosen := chosen_keep (stop := stop.val) false after (live1 (steps one two).1) (fun no => by cases no)
+          (.inr (by rw [config_any (ack := ack) config 0]; exact Bool.eq_false_iff.mpr work))
         refine finish (within := false) one two ?_ settled ends
         rw [show Y _ false = (X, none) from by
           simp only [Y, advance', ite_true, restartFeedback, Bool.eq_false_iff.mpr work, Bool.not_false, Bool.or_true]]
