@@ -3,7 +3,7 @@ import Proof.Dispatch.OnSpec.StageWalk
 
 /-! # Each call of a host keeps its senders in a good state, with stages
 
-`Keeps'` says it for one step: `Sides` and `Within` hold again, and no stage goes back to sleep. `sides_step` proves it for each call
+`Keeps'` says it for one step: `SendSide` and `Within` hold again, and no stage goes back to sleep. `sides_step` proves it for each call
 of a host. Its premise `Unheard` says that the packet of the event is no feedback for a pair that sleeps. It is proved for each run in
 `StageWaits`. The witness is in `StageWitness`. -/
 
@@ -12,10 +12,10 @@ namespace DispatchProof.OnSpec
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open Model Completion SwitchArm HostArm Assembly
 
-/-- **The state of a host with stages**: `Sides`, `Within`, and the pairs with selective records are in a valid state. The first argument
+/-- **The state of a host with stages**: `SendSide`, `Within`, and the pairs with selective records are in a valid state. The first argument
     `true` of `Recovered` leaves the sets of the link open. -/
 structure Sided (net : image.SimulationImage) (s₀ : image.HostState) (k : HostArm.Kept) : Prop where
-  sides : Sides net s₀ k.state.generators.val k.state.stages.val k.state.pfc
+  sides : SendSide net s₀ k.state.generators.val k.state.stages.val k.state.pfc
   within : Within k.state.stages.val
   pairs : Recovered true net k
 
@@ -36,7 +36,7 @@ theorem Keeps'.quiet (old : Sided net s₀ k) (gens : k'.state.generators = k.st
   ⟨⟨by rw [gens, stages, link]; exact old.1, by rw [stages]; exact old.2, old.3.still _ gens records link⟩, fun _ => by rw [stages]; exact id⟩
 
 /-- A step that changes no stage. -/
-theorem Keeps'.moves (old : Sided net s₀ k) (sides : Sides net s₀ k'.state.generators.val k.state.stages.val k'.state.pfc)
+theorem Keeps'.moves (old : Sided net s₀ k) (sides : SendSide net s₀ k'.state.generators.val k.state.stages.val k'.state.pfc)
     (stages : k'.state.stages = k.state.stages) (pairs : Recovered true net k') : Keeps' net s₀ k k' :=
   ⟨⟨by rw [stages]; exact sides, by rw [stages]; exact old.2, pairs⟩, fun _ => by rw [stages]; exact id⟩
 
@@ -81,13 +81,13 @@ theorem Recovered.valid (live : ∀ (i : Nat) g r s, k.state.generators.val[i]? 
   ⟨live, fun off => absurd off (by simp), fun off => absurd off (by simp), receivers⟩
 
 /-- **The queue pairs among `gens` are queue pairs of the image, and their records are valid.** -/
-def Paired (s₀ : image.HostState) (sel : Option roce_selective.HostSelectiveRoceState) (gens : List image.FlowGeneratorState) : Prop :=
+def PairsLive (s₀ : image.HostState) (sel : Option roce_selective.HostSelectiveRoceState) (gens : List image.FlowGeneratorState) : Prop :=
   ∀ (i : Nat) g r, gens[i]? = some g → g.kind = .Roce r → (∃ g₀ r₀, s₀.generators.val[i]? = some g₀ ∧ g₀.kind = .Roce r₀) ∧
     ∀ s, recordFor sel g.flow = some s → SelectiveProof.Live g r s
 
-theorem Paired.set {sel : Option roce_selective.HostSelectiveRoceState} {gens : List image.FlowGeneratorState} (old : Paired s₀ sel gens) {p : Nat}
+theorem PairsLive.set {sel : Option roce_selective.HostSelectiveRoceState} {gens : List image.FlowGeneratorState} (old : PairsLive s₀ sel gens) {p : Nat}
     {g g' : image.FlowGeneratorState} (at' : gens[p]? = some g) (step : ∀ r', g'.kind = .Roce r' → (∃ r, g.kind = .Roce r) ∧
-      ∀ s, recordFor sel g'.flow = some s → SelectiveProof.Live g' r' s) : Paired s₀ sel (gens.set p g') := by
+      ∀ s, recordFor sel g'.flow = some s → SelectiveProof.Live g' r' s) : PairsLive s₀ sel (gens.set p g') := by
   intro i h r there kind
   by_cases here : p = i
   · subst here
@@ -121,22 +121,22 @@ theorem Launches.lives {node : event.NodeId} {now next : U64} {sel : Option roce
   | hpcc | window => cases kind'
 
 /-- **The counts and the starts of one event** keep the pairs with records in a valid state. -/
-theorem Paired.feeds {node : event.NodeId} {now : U64} {sel : Option roce_selective.HostSelectiveRoceState} {side flow step} {t t' : Tables}
+theorem PairsLive.feeds {node : event.NodeId} {now : U64} {sel : Option roce_selective.HostSelectiveRoceState} {side flow step} {t t' : Tables}
     {ms : List Begun} {link : Option image.HostPfcState} (all : Feeds net node now sel side flow step t ms t')
-    (plain : ∀ flow, Bare s₀.roce_selective flow → Bare sel flow) (sides : Sides net s₀ t.senders t.stages link) (within : Within t.stages)
-    (old : Paired s₀ sel t.senders) : Paired s₀ sel t'.senders := by
+    (plain : ∀ flow, Bare s₀.roce_selective flow → Bare sel flow) (sides : SendSide net s₀ t.senders t.stages link) (within : Within t.stages)
+    (old : PairsLive s₀ sel t.senders) : PairsLive s₀ sel t'.senders := by
   obtain ⟨stages, counts, starts⟩ := all
   have mid := sides.fewer (stages' := stages) fun _ => counts.dormant
   rcases starts with ⟨_, _, rfl⟩ | starts
   · exact old
-  have launched : ∀ {t t' : Tables} {ms}, Launched net node now sel t ms t' → Sides net s₀ t.senders t.stages link → Within t.stages →
-      Paired s₀ sel t.senders → Paired s₀ sel t'.senders := by
+  have launched : ∀ {t t' : Tables} {ms}, Launched net node now sel t ms t' → SendSide net s₀ t.senders t.stages link → Within t.stages →
+      PairsLive s₀ sel t.senders → PairsLive s₀ sel t'.senders := by
     intro t t' ms all
     induction all with
     | done => exact fun _ _ old => old
     | more first sender stage launch rest ih =>
       intro sides within old
-      obtain ⟨mid, counts⟩ := Sides.launch launch sender stage (first.off stage) plain sides within
+      obtain ⟨mid, counts⟩ := SendSide.launch launch sender stage (first.off stage) plain sides within
       refine ih mid counts (old.set sender (launch.lives fun r kind => ?_))
       obtain ⟨⟨g₀, r₀, at₀, kind₀⟩, live⟩ := old _ _ r sender kind
       obtain ⟨r1, kind1, still⟩ := sides.asleep _ _ ⟨⟨_, stage, first.off stage⟩, g₀, r₀, at₀, kind₀⟩ sender
@@ -197,8 +197,8 @@ theorem heard_source {DCTCP : Bool} {node : event.NodeId} {key : event.EventKey}
   simp [kind] at run
 
 /-- **Steps of senders that are no queue pairs.** -/
-theorem Sides.others {gens gens' : List image.FlowGeneratorState} {stages link} (old : Sides net s₀ gens stages link)
-    (path : Path (fun g g' => Unpaired g ∧ ∀ g₀, Sound net s₀ g₀ g → Sound net s₀ g₀ g') gens gens') : Sides net s₀ gens' stages link := by
+theorem SendSide.others {gens gens' : List image.FlowGeneratorState} {stages link} (old : SendSide net s₀ gens stages link)
+    (path : Path (fun g g' => Unpaired g ∧ ∀ g₀, Sound net s₀ g₀ g → Sound net s₀ g₀ g') gens gens') : SendSide net s₀ gens' stages link := by
   have sizes : gens.length = gens'.length := List.Forall₂.length_eq path
   have each : ∀ (i : Nat) (h : i < gens.length) (h' : i < gens'.length),
       Relation.ReflTransGen (fun g g' => Unpaired g ∧ ∀ g₀, Sound net s₀ g₀ g → Sound net s₀ g₀ g') gens[i] gens'[i] := fun i h h' => by
@@ -316,10 +316,10 @@ theorem Asleep.expires {g : image.FlowGeneratorState} {r : image.RoceGenerator} 
     cases kind.symm.trans kind'
 
 /-- **The pairs at `ps` start again.** None of them sleeps. -/
-theorem Sides.awakened {One : image.FlowGeneratorState → Option (event.PayloadId × U64) → image.FlowGeneratorState → Prop}
+theorem SendSide.awakened {One : image.FlowGeneratorState → Option (event.PayloadId × U64) → image.FlowGeneratorState → Prop}
     {ps : List Usize} {gens gens' : List image.FlowGeneratorState} {ts} {stages link} (all : Awakens One ps gens gens' ts)
     (one : ∀ {g o g'}, One g o g' → ∀ g₀, Sound net s₀ g₀ g → Sound net s₀ g₀ g') (awake : ∀ p ∈ ps, ¬Sleeps s₀ stages p.val)
-    (old : Sides net s₀ gens stages link) : Sides net s₀ gens' stages link := by
+    (old : SendSide net s₀ gens stages link) : SendSide net s₀ gens' stages link := by
   induction all with
   | done => exact old
   | more at' step _ ih =>
@@ -384,17 +384,17 @@ theorem Recovered.ticks (now : OccursAt net slot input.privateState.rest) (one :
 
 /-- **The counts and the starts after the step `first`** of the protocol, which changes no stage. -/
 theorem Keeps'.fed {k : HostArm.Kept} {first : Plan HostArm.Kept} {i : stage_index.HostStageSlot} {c : Board} {ms : List Begun} {sel side flow step}
-    (old : Sided net s₀ k) (sides : Sides net s₀ first.rest.state.generators.val k.state.stages.val first.rest.state.pfc)
+    (old : Sided net s₀ k) (sides : SendSide net s₀ first.rest.state.generators.val k.state.stages.val first.rest.state.pfc)
     (stages : first.rest.state.stages = k.state.stages) (plain : ∀ flow, Bare s₀.roce_selective flow → Bare sel flow)
     (pairs : Recovered true net first.rest) (kinds : Kinds s₀ first.rest.state.generators.val) (records : first.rest.state.roce_selective = sel)
     (feeds : Feeds net a.target a.key.time_ns sel side flow step (tablesOf (boardAfter input first i)) ms (tablesOf c)) :
     Keeps' net s₀ k (withStarts first i c ms).rest := by
-  have sides1 : Sides net s₀ (tablesOf (boardAfter input first i)).senders (tablesOf (boardAfter input first i)).stages first.rest.state.pfc := by
-    change Sides net s₀ first.rest.state.generators.val first.rest.state.stages.val _; rw [stages]; exact sides
+  have sides1 : SendSide net s₀ (tablesOf (boardAfter input first i)).senders (tablesOf (boardAfter input first i)).stages first.rest.state.pfc := by
+    change SendSide net s₀ first.rest.state.generators.val first.rest.state.stages.val _; rw [stages]; exact sides
   have within1 : Within (tablesOf (boardAfter input first i)).stages := by change Within first.rest.state.stages.val; rw [stages]; exact old.2
-  obtain ⟨one, two, three⟩ := Sides.feeds (link := first.rest.state.pfc) feeds plain sides1 within1
+  obtain ⟨one, two, three⟩ := SendSide.feeds (link := first.rest.state.pfc) feeds plain sides1 within1
   subst records
-  have live := Paired.feeds feeds plain sides1 within1 fun i g r at' kind => ⟨kinds i g r at' kind, fun s => pairs.live i g r s at' kind⟩
+  have live := PairsLive.feeds feeds plain sides1 within1 fun i g r at' kind => ⟨kinds i g r at' kind, fun s => pairs.live i g r s at' kind⟩
   refine ⟨⟨one, two, .valid (fun i g r s at' kind => (live i g r at' kind).2 s) pairs.receivers⟩, fun i d => ?_⟩
   have := three i d
   change Dormant first.rest.state.stages.val i at this
@@ -442,19 +442,19 @@ theorem Keeps'.follows {first : Plan HostArm.Kept} {i : stage_index.HostStageSlo
     (at' : input.privateState.rest.state.generators.val[position.val]? = some g) (flow : g'.flow = g.flow) (other : ∀ t, g'.kind ≠ .Tcp t)
     (gens : first.rest.state.generators = input.privateState.rest.state.generators.set position g')
     (old : Sided net s₀ input.privateState.rest)
-    (sides : Sides net s₀ (input.privateState.rest.state.generators.val.set position.val g') input.privateState.rest.state.stages.val first.rest.state.pfc)
+    (sides : SendSide net s₀ (input.privateState.rest.state.generators.val.set position.val g') input.privateState.rest.state.stages.val first.rest.state.pfc)
     (stages : first.rest.state.stages = input.privateState.rest.state.stages) (plain : ∀ flow, Bare s₀.roce_selective flow → Bare sel flow)
     (pairs : Recovered true net first.rest) (kinds : Kinds s₀ first.rest.state.generators.val) (records : first.rest.state.roce_selective = sel)
     (starts : PairFollows net a.target a.key.time_ns sel ended packet (boardAfter input first i) ms c) :
     Keeps' net s₀ input.privateState.rest (withStarts first i c ms).rest := by
-  have sides : Sides net s₀ first.rest.state.generators.val input.privateState.rest.state.stages.val first.rest.state.pfc := by
+  have sides : SendSide net s₀ first.rest.state.generators.val input.privateState.rest.state.stages.val first.rest.state.pfc := by
     rw [gens, alloc.vec.Vec.set_val_eq]; exact sides
   rcases follows_feeds now one joined index found at' flow other gens old.2 stages starts with ⟨_, rfl, rfl⟩ | ⟨_, feeds⟩
   · exact .moves old sides stages (pairs.still _ rfl rfl rfl)
   · exact .fed old sides stages plain pairs kinds records feeds
 
 /-- **What the shared handler of an arriving packet keeps.** -/
-theorem Sides.replies (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (all : Controlled net)
+theorem SendSide.replies (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (all : Controlled net)
     (told : Told net content a) (separate : Edges.Separate net) (first : net.host_states.val[slot]? = some s₀)
     (time : a.key.time_ns.val ≤ net.stop_time_ns.val) (quiet : Unheard s₀ content a input.privateState.rest) (old : Sided net s₀ input.privateState.rest)
     (does : hostReplies HPCC content carried .host input a plan timer) : Keeps' net s₀ input.privateState.rest plan.rest := by
@@ -487,7 +487,7 @@ theorem Sides.replies (now : OccursAt net slot input.privateState.rest) (one : O
       (arrived.feeds (hosted_after now one joined index senders stages) rfl)
   | tcpAck =>
     obtain ⟨packet, header, i, gs, note, first, b, ms, c, credits, counts, starts, rfl⟩ := does
-    obtain ⟨sides, stages, index, later, pairs, kinds, records⟩ : Sides net s₀ first.rest.state.generators.val input.privateState.rest.state.stages.val
+    obtain ⟨sides, stages, index, later, pairs, kinds, records⟩ : SendSide net s₀ first.rest.state.generators.val input.privateState.rest.state.stages.val
           first.rest.state.pfc ∧
         first.rest.state.stages = input.privateState.rest.state.stages ∧ first.rest.index = some i ∧ first.join.later = [] ∧
         Recovered true net first.rest ∧ Kinds s₀ first.rest.state.generators.val ∧
@@ -632,7 +632,7 @@ theorem Sides.replies (now : OccursAt net slot input.privateState.rest) (one : O
     · obtain ⟨_, class', positions, _, _, _, _, at', members', starts, _, is⟩ := resumed
       have mem' := List.mem_of_getElem? at'
       refine .moves old ?_ rfl (Recovers.revived old.3 counted (awakens (fun _ _ => rfl) starts) fun off => absurd off (by simp))
-      have restarts := Sides.awakened (awakens (fun _ _ => rfl) starts) (fun ⟨_, _, one'⟩ g₀ => sounds (.restart one'))
+      have restarts := SendSide.awakened (awakens (fun _ _ => rfl) starts) (fun ⟨_, _, one'⟩ g₀ => sounds (.restart one'))
         (fun p mem sleeps => old.1.parks p.val link sleeps port class' mem' (by rw [positions_all members'] at mem; exact List.mem_map_of_mem mem)) old.1
       refine restarts.linked fun l' some' => ?_
       cases some'
@@ -652,7 +652,7 @@ theorem Sides.replies (now : OccursAt net slot input.privateState.rest) (one : O
     have parked : link1.pause_parked = link.pause_parked := (refund_sets refund).2
     obtain ⟨which, order, edits⟩ := unparks.wakes (parked ▸ old.1.order link port)
     refine .moves old ?_ rfl (Recovers.revived old.3 counted (awakens (fun _ _ => rfl) starts) fun off => absurd off (by simp))
-    have restarts := Sides.awakened (awakens (fun _ _ => rfl) starts) (fun ⟨_, _, one'⟩ g₀ => sounds (.restart one'))
+    have restarts := SendSide.awakened (awakens (fun _ _ => rfl) starts) (fun ⟨_, _, one'⟩ g₀ => sounds (.restart one'))
       (fun p mem sleeps => by
         obtain ⟨⟨c, w, there, inside⟩, _⟩ := (which p).mp mem
         exact old.1.parks p.val link sleeps port w (parked ▸ List.mem_of_getElem? there) (List.mem_map_of_mem inside)) old.1
@@ -666,8 +666,8 @@ theorem Sides.replies (now : OccursAt net slot input.privateState.rest) (one : O
     obtain ⟨packet, i, stages, index, causes, c, ms, brings, kind, has, counts, starts, rfl, _⟩ := does
     rw [own'] at starts
     have feeds := Arrived.feeds (now.hosted one joined has (portIn input)) rfl ⟨stages, index, causes, counts, starts⟩
-    obtain ⟨one', two, three⟩ := Sides.feeds (link := input.privateState.rest.state.pfc) feeds plain (by exact old.1) (by exact old.2)
-    have live := Paired.feeds (link := input.privateState.rest.state.pfc) feeds plain (by exact old.1) (by exact old.2)
+    obtain ⟨one', two, three⟩ := SendSide.feeds (link := input.privateState.rest.state.pfc) feeds plain (by exact old.1) (by exact old.2)
+    have live := PairsLive.feeds (link := input.privateState.rest.state.pfc) feeds plain (by exact old.1) (by exact old.2)
       fun i g r at' kind => ⟨kinds i g r at' kind, fun s => old.3.live i g r s at' kind⟩
     exact ⟨⟨one', two, .valid (fun i g r s at' kind => (live i g r at' kind).2 s) old.3.receivers⟩, three⟩
 
@@ -680,7 +680,7 @@ theorem Sided.good (old : Sided net s₀ input.privateState.rest) (now : OccursA
   exact old.1.sound
 
 /-- **A pacing timer keeps the senders good**, with stages. A pair that sleeps has no tick, because its pacer is off. -/
-theorem Sides.paces {image : SimulationImage Rows} {timed : Nat → Option Content} (now : OccursAt net slot input.privateState.rest) (one : OneSender net)
+theorem SendSide.paces {image : SimulationImage Rows} {timed : Nat → Option Content} (now : OccursAt net slot input.privateState.rest) (one : OneSender net)
     (joined : Joined net) (staffed : Staffed net) (first : net.host_states.val[slot]? = some s₀) (time : a.key.time_ns.val ≤ net.stop_time_ns.val)
     (flowed : ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, ∃ f, flowOf net g.flow = some f)
     (old : Sided net s₀ input.privateState.rest) (does : Paces HPCC image timed .host input a plan) :
@@ -696,21 +696,21 @@ theorem Sides.paces {image : SimulationImage Rows} {timed : Nat → Option Conte
       Keeps' net s₀ input.privateState.rest (takes input a none b mark).rest := by
     intro message flow b mark does
     obtain ⟨i, position, g, g', op, c, ms, has, at', own, constant, E, feeds, rfl, rfl⟩ := timer_feeds now one joined staffed old.2 does
-    have mid : Sides net s₀ (input.privateState.rest.state.generators.val.set position.val g') input.privateState.rest.state.stages.val
+    have mid : SendSide net s₀ (input.privateState.rest.state.generators.val.set position.val g') input.privateState.rest.state.stages.val
         input.privateState.rest.state.pfc := by
       refine old.1.one at' (fun _ sound => sound.constant constant) (fun sleeps => ?_) (.rests _ _)
       obtain ⟨r, kind, _⟩ := old.1.asleep _ g sleeps at'
       obtain ⟨_, is⟩ := constant
       cases kind.symm.trans is
-    obtain ⟨sides, within, less⟩ := Sides.feeds feeds plain mid old.2
+    obtain ⟨sides, within, less⟩ := SendSide.feeds feeds plain mid old.2
     have rests : ∀ r', g'.kind ≠ .Roce r' := by
       obtain ⟨_, is⟩ := constant
       intro r' is'
       cases E with
       | compute => cases is.symm.trans is'
       | message => simp [StageProof.sent, is] at is'
-    have live := Paired.feeds feeds plain mid old.2 <|
-      Paired.set (fun i g r at' kind => ⟨kinds i g r at' kind, fun s => old.3.live i g r s at' kind⟩) at' fun r is => absurd is (rests r)
+    have live := PairsLive.feeds feeds plain mid old.2 <|
+      PairsLive.set (fun i g r at' kind => ⟨kinds i g r at' kind, fun s => old.3.live i g r s at' kind⟩) at' fun r is => absurd is (rests r)
     exact ⟨⟨sides, within, .valid (fun i g r s at' kind => (live i g r at' kind).2 s) old.3.receivers⟩, less⟩
   obtain ⟨own, b, mark, does, rfl⟩ := does
   cases does with
@@ -721,7 +721,7 @@ theorem Sides.paces {image : SimulationImage Rows} {timed : Nat → Option Conte
     have step' := step
     rw [own'] at step'
     refine .moves old ?_ rfl (Recovered.ticks now one flowed first old at' own which step' rfl rfl)
-    change Sides net s₀ (input.privateState.rest.state.generators.set position g').val _ _
+    change SendSide net s₀ (input.privateState.rest.state.generators.set position g').val _ _
     rw [alloc.vec.Vec.set_val_eq]
     refine old.1.one at' (fun _ => sounds (.pairTick mem own which size step)) (fun sleeps => ?_) ?_
     · obtain ⟨r, kind, still⟩ := old.1.asleep _ g sleeps at'
@@ -738,7 +738,7 @@ theorem Sides.paces {image : SimulationImage Rows} {timed : Nat → Option Conte
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
 
 /-- **Each step of a host keeps its senders in a good state**, with stages. -/
-theorem Sides.step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer}
+theorem SendSide.step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer}
     {res : TransitionResult Rows .host} (own : r.net = net) (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
     (all : Controlled net) (staffed : Staffed net) (separate : Edges.Separate net) (first : net.host_states.val[slot]? = some s₀)
     (time : a.key.time_ns.val ≤ net.stop_time_ns.val) (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res)
@@ -824,7 +824,7 @@ theorem Sides.step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq :
           · obtain ⟨_, kind, _, _, _, _, _, _, rfl⟩ := step
             exact other _ position g _ at' gens records fun r' is => by cases is
         refine .moves old ?_ rfl (pairs _ rfl rfl)
-        change Sides net s₀ (input.privateState.rest.state.generators.set position new.generator).val _ _
+        change SendSide net s₀ (input.privateState.rest.state.generators.set position new.generator).val _ _
         rw [alloc.vec.Vec.set_val_eq]
         refine old.1.one at' (fun _ => sounds (.pairTimeout named step)) (fun sleeps => ?_) ?_
         · obtain ⟨r, kind, still⟩ := old.1.asleep _ g sleeps at'
@@ -844,11 +844,11 @@ theorem Sides.step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq :
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     rw [call.result]
-    exact Sides.replies now one joined all (told rfl) separate first time (quiet rfl) old call.does
+    exact SendSide.replies now one joined all (told rfl) separate first time (quiet rfl) old call.does
   | HostPacingTimer =>
     obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
     rw [call.result]
-    exact Sides.paces now one joined staffed first time flowed old call.does
+    exact SendSide.paces now one joined staffed first time flowed old call.does
   | SwitchRemoteArrival =>
     obtain ⟨_, _, _, _, _, call⟩ := call
     exact absurd call.switch (by simp)

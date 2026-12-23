@@ -5,7 +5,7 @@ import Proof.Dispatch.Open
 /-! # No feedback before the stage of a pair starts
 
 A pair whose stage has not started has sent nothing. So no data packet of its flow is in a queue or on a link, and no feedback for it.
-`Rest` says this of the whole machine, together with what `Sides` says of each host. Each step keeps it: a step queues and sends only
+`Rest` says this of the whole machine, together with what `SendSide` says of each host. Each step keeps it: a step queues and sends only
 packets of flows whose pairs do not sleep, and no pair falls asleep again. The witness is in `StageWitness`. -/
 
 namespace DispatchProof
@@ -330,7 +330,7 @@ theorem Resting.step {t : DispatchProof.Tables r.d r.image} (m : Machine r) (lis
       obtain rfl := Option.some.inj (first.symm.trans first')
       obtain ⟨g, at', same⟩ := now.after first at₀'
       exact ⟨i', g, at', alone slept at' (same.trans flow'), same.trans flow'⟩
-    have K := Sides.step (r := r) rfl now one joined all staffed separate first time called
+    have K := SendSide.step (r := r) rfl now one joined all staffed separate first time called
       (fun is => told fits sync pending (.inl (by subst is; exact (congrArg Prod.snd branch).symm)))
       (fun is packet brought feedback i g at' flow sleeps =>
         came is packet brought (.inr feedback) (by
@@ -460,7 +460,7 @@ theorem Resting.start {via : Wiring.Choices} {mode : scalar.ObservationMode} {c 
     have inside := List.mem_of_getElem? first
     refine ⟨⟨?_, ?_, ?_⟩, fun l is g₀ mem₀ => ?_, fun t d waits carries => ?_⟩
     · rw [state]
-      change Sides r.net s₀ h.generators.val h.stages.val (unrecorded h.pfc)
+      change SendSide r.net s₀ h.generators.val h.stages.val (unrecorded h.pfc)
       rw [gens, same, link]
       have old : ∀ l, unrecorded s₀.pfc = some l → ∃ l₀, s₀.pfc = some l₀ ∧ l.pause_parked = l₀.pause_parked := by
         intro l port

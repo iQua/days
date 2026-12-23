@@ -4,9 +4,9 @@ import Proof.Dispatch.OnSpec.HostLink
 /-! # The senders of a host with stages, in one step
 
 A queue pair whose stage has not started must not have sent anything when it starts, or the start is not the one of the
-specification. `Sides` says what holds of the senders and the link of a host in each state of a run: each Go-back-N pair and each
-DCQCN source is in a good state, a pair whose stage has not started is asleep, and no such pair waits for the link. `Sides.replies`,
-`Sides.paces` and the like prove that each call of a host keeps it, if no feedback packet reaches a pair that sleeps. That last premise
+specification. `SendSide` says what holds of the senders and the link of a host in each state of a run: each Go-back-N pair and each
+DCQCN source is in a good state, a pair whose stage has not started is asleep, and no such pair waits for the link. `SendSide.replies`,
+`SendSide.paces` and the like prove that each call of a host keeps it, if no feedback packet reaches a pair that sleeps. That last premise
 is proved for each run in `StageWaits`. The witness is in `StageWitness`. -/
 
 namespace DispatchProof.OnSpec
@@ -29,7 +29,7 @@ structure Asleep (g : image.FlowGeneratorState) (r : image.RoceGenerator) : Prop
   sent : g.bytes_emitted.val ≤ r.snd_una.val
 
 /-- **The senders and the link of a host with stages.** -/
-structure Sides (net : image.SimulationImage) (s₀ : image.HostState) (gens : List image.FlowGeneratorState) (stages : Records)
+structure SendSide (net : image.SimulationImage) (s₀ : image.HostState) (gens : List image.FlowGeneratorState) (stages : Records)
     (link : Option image.HostPfcState) : Prop where
   sound : List.Forall₂ (Sound net s₀) s₀.generators.val gens
   asleep : ∀ (i : Nat) g, Sleeps s₀ stages i → gens[i]? = some g → ∃ r, g.kind = .Roce r ∧ Asleep g r
@@ -39,18 +39,18 @@ structure Sides (net : image.SimulationImage) (s₀ : image.HostState) (gens : L
 variable {net : image.SimulationImage} {s₀ : image.HostState} {gens gens' : List image.FlowGeneratorState} {stages stages' : Records}
   {link link' : Option image.HostPfcState}
 
-namespace Sides
+namespace SendSide
 
 /-- What `Sound` says of the sender at one place. -/
-theorem at_place (old : Sides net s₀ gens stages link) {i : Nat} {g₀ g : image.FlowGeneratorState} (at₀ : s₀.generators.val[i]? = some g₀)
+theorem at_place (old : SendSide net s₀ gens stages link) {i : Nat} {g₀ g : image.FlowGeneratorState} (at₀ : s₀.generators.val[i]? = some g₀)
     (at' : gens[i]? = some g) : Sound net s₀ g₀ g := by
   have two := (List.forall₂_iff_get.mp old.sound).2 i (List.getElem?_eq_some_iff.mp at₀).1 (List.getElem?_eq_some_iff.mp at').1
   simpa only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp at₀).2, (List.getElem?_eq_some_iff.mp at').2] using two
 
 /-- **A step of the sender at one position**, which does not sleep. -/
-theorem one (old : Sides net s₀ gens stages link) {position : Usize} {g g' : image.FlowGeneratorState}
+theorem one (old : SendSide net s₀ gens stages link) {position : Usize} {g g' : image.FlowGeneratorState}
     (at' : gens[position.val]? = some g) (sound : ∀ g₀, Sound net s₀ g₀ g → Sound net s₀ g₀ g') (awake : ¬Sleeps s₀ stages position.val)
-    (touch : Touches link link' position fun _ _ _ _ => True) : Sides net s₀ (gens.set position.val g') stages link' := by
+    (touch : Touches link link' position fun _ _ _ _ => True) : SendSide net s₀ (gens.set position.val g') stages link' := by
   refine ⟨?_, fun i h sleeps there => ?_, fun l' is => ?_, fun i l' sleeps is w' mem inside => ?_⟩
   · have size := old.sound.length_eq
     refine List.forall₂_iff_get.mpr ⟨by simpa using size, fun i one two => ?_⟩
@@ -76,9 +76,9 @@ theorem one (old : Sides net s₀ gens stages link) {position : Usize} {g g' : i
     exact old.parks i l sleeps was w (List.mem_of_getElem? there) this
 
 /-- A step that changes no sender, and adds no pair to a set of the link. -/
-theorem linked (old : Sides net s₀ gens stages link) (sets : ∀ l', link' = some l' → ∃ l, link = some l ∧
+theorem linked (old : SendSide net s₀ gens stages link) (sets : ∀ l', link' = some l' → ∃ l, link = some l ∧
     (Ordered8 l.pause_parked → Ordered8 l'.pause_parked) ∧ ∀ w' ∈ l'.pause_parked.val, ∀ i ∈ members w', ∃ w ∈ l.pause_parked.val, i ∈ members w) :
-    Sides net s₀ gens stages link' := by
+    SendSide net s₀ gens stages link' := by
   refine ⟨old.sound, old.asleep, fun l' is => ?_, fun i l' sleeps is w' mem inside => ?_⟩
   · obtain ⟨l, was, order, _⟩ := sets l' is; exact order (old.order l was)
   · obtain ⟨l, was, _, all⟩ := sets l' is
@@ -86,10 +86,10 @@ theorem linked (old : Sides net s₀ gens stages link) (sets : ∀ l', link' = s
     exact old.parks i l sleeps was w there held
 
 /-- Fewer pairs sleep. -/
-theorem fewer (old : Sides net s₀ gens stages link) (less : ∀ i, Dormant stages' i → Dormant stages i) : Sides net s₀ gens stages' link :=
+theorem fewer (old : SendSide net s₀ gens stages link) (less : ∀ i, Dormant stages' i → Dormant stages i) : SendSide net s₀ gens stages' link :=
   ⟨old.sound, fun i g sleeps => old.asleep i g ⟨less i sleeps.1, sleeps.2⟩, old.order, fun i l sleeps => old.parks i l ⟨less i sleeps.1, sleeps.2⟩⟩
 
-end Sides
+end SendSide
 
 /-! ## The listed calls -/
 
@@ -176,12 +176,12 @@ theorem _root_.StageSpec.First.off {t : Tables} {p : Nat} {s : image.CollectiveS
   cases stage.symm.trans there; exact off
 
 /-- **One start.** A pair that starts slept until then. -/
-theorem Sides.launch {node : event.NodeId} {now next : U64} {sel : Option roce_selective.HostSelectiveRoceState} {senders : List image.FlowGeneratorState}
+theorem SendSide.launch {node : event.NodeId} {now next : U64} {sel : Option roce_selective.HostSelectiveRoceState} {senders : List image.FlowGeneratorState}
     {p : Nat} {g : image.FlowGeneratorState} {s : image.CollectiveStage} {port port' : TcpBurst.Port} {m : Begun}
     (launch : Launches net node now sel g s next port m port') (sender : senders[p]? = some g) (stage : stages[p]? = some (some s))
-    (off : s.activated = false) (plain : ∀ flow, Bare s₀.roce_selective flow → Bare sel flow) (old : Sides net s₀ senders stages link)
+    (off : s.activated = false) (plain : ∀ flow, Bare s₀.roce_selective flow → Bare sel flow) (old : SendSide net s₀ senders stages link)
     (within : Within stages) :
-    Sides net s₀ (senders.set p m.sender) (stages.set p (some (HostArm.started s))) link ∧ Within (stages.set p (some (HostArm.started s))) := by
+    SendSide net s₀ (senders.set p m.sender) (stages.set p (some (HostArm.started s))) link ∧ Within (stages.set p (some (HostArm.started s))) := by
   refine ⟨⟨?_, fun i h sleeps there => ?_, old.order, fun i l sleeps => old.parks i l ⟨sleeps.1.set.2, sleeps.2⟩⟩, fun q r at' => ?_⟩
   · have size := old.sound.length_eq
     refine List.forall₂_iff_get.mpr ⟨by simpa using size, fun i one two => ?_⟩
@@ -205,14 +205,14 @@ theorem Sides.launch {node : event.NodeId} {now next : U64} {sel : Option roce_s
     · rw [List.getElem?_set_ne eq] at at'; exact within q r at'
 
 /-- **All starts of one event.** -/
-theorem Sides.launched {node : event.NodeId} {now : U64} {sel : Option roce_selective.HostSelectiveRoceState} {t t' : Tables} {ms : List Begun}
+theorem SendSide.launched {node : event.NodeId} {now : U64} {sel : Option roce_selective.HostSelectiveRoceState} {t t' : Tables} {ms : List Begun}
     (all : Launched net node now sel t ms t') (plain : ∀ flow, Bare s₀.roce_selective flow → Bare sel flow)
-    (old : Sides net s₀ t.senders t.stages link) (within : Within t.stages) :
-    Sides net s₀ t'.senders t'.stages link ∧ Within t'.stages ∧ ∀ i, Dormant t'.stages i → Dormant t.stages i := by
+    (old : SendSide net s₀ t.senders t.stages link) (within : Within t.stages) :
+    SendSide net s₀ t'.senders t'.stages link ∧ Within t'.stages ∧ ∀ i, Dormant t'.stages i → Dormant t.stages i := by
   induction all with
   | done => exact ⟨old, within, fun _ => id⟩
   | @more t t' m ms p g s port first sender stage launch rest ih =>
-    obtain ⟨mid, counts⟩ := Sides.launch launch sender stage (first.off stage) plain old within
+    obtain ⟨mid, counts⟩ := SendSide.launch launch sender stage (first.off stage) plain old within
     obtain ⟨sides, within', less⟩ := ih mid counts
     exact ⟨sides, within', fun i d => (less i d).set.2⟩
 
@@ -226,15 +226,15 @@ theorem CountedAt.dormant {joins side count flow step} {l l' : Records} (one : C
   exact ⟨s, was, live.symm.trans off⟩
 
 /-- **The counts and the starts of one event.** -/
-theorem Sides.feeds {node : event.NodeId} {now : U64} {sel : Option roce_selective.HostSelectiveRoceState} {side flow step} {t t' : Tables}
+theorem SendSide.feeds {node : event.NodeId} {now : U64} {sel : Option roce_selective.HostSelectiveRoceState} {side flow step} {t t' : Tables}
     {ms : List Begun} (all : Feeds net node now sel side flow step t ms t') (plain : ∀ flow, Bare s₀.roce_selective flow → Bare sel flow)
-    (old : Sides net s₀ t.senders t.stages link) (within : Within t.stages) :
-    Sides net s₀ t'.senders t'.stages link ∧ Within t'.stages ∧ ∀ i, Dormant t'.stages i → Dormant t.stages i := by
+    (old : SendSide net s₀ t.senders t.stages link) (within : Within t.stages) :
+    SendSide net s₀ t'.senders t'.stages link ∧ Within t'.stages ∧ ∀ i, Dormant t'.stages i → Dormant t.stages i := by
   obtain ⟨stages, counts, starts⟩ := all
   have mid := old.fewer (stages' := stages) fun _ => counts.dormant
   rcases starts with ⟨_, _, rfl⟩ | starts
   · exact ⟨mid, counts.within within, fun _ => counts.dormant⟩
-  · obtain ⟨sides, within', less⟩ := Sides.launched starts plain (by exact mid) (counts.within within)
+  · obtain ⟨sides, within', less⟩ := SendSide.launched starts plain (by exact mid) (counts.within within)
     exact ⟨sides, within', fun i d => counts.dormant (less i d)⟩
 
 end DispatchProof.OnSpec
