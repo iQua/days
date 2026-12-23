@@ -3,6 +3,7 @@ import Proof.Dispatch.OnSpec.SwiftReceiver
 import Proof.Dispatch.OnSpec.SwiftLink
 import Proof.Dispatch.OnSpec.SwiftService
 import Proof.Dispatch.OnSpec.StageSwiftRun
+import Proof.Dispatch.OnSpec.StageSwiftSource
 
 /-! # Each step of a run with Swift and the specification of its protocol
 
@@ -77,7 +78,7 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
     (all : Healthy r.net ⟨id, .host, slot⟩ input) (phase : a.key.phase.val = eventPhase (EventProof.kind a.kind))
     (staged : StagedState r.net id slot input) (links : HostLinks r.net ⟨id, .host, slot⟩ input)
     (classes : SwitchArrive.Classed r.net)
-    (sources : Unstaged r.net → Emitters r.net ⟨id, .host, slot⟩ input ∧ Meters r.net ⟨id, .host, slot⟩ input) (constants : Constants r.net)
+    (begun : Sourcing r.net ⟨id, .host, slot⟩ input (wire a mark)) (constants : ConstantsAll r.net)
     (sized : a.kind = .PacketArrival → ∀ time d, r.brings a = some (time, d) → kindOf d.kind = .data ∧ (Given r.net (factsOf d) ∨ Edges.Fits r.net (factsOf d)))
     (flowed : ∀ s ∈ r.net.host_states.val, ∀ g ∈ s.generators.val, ∃ f, flowOf r.net g.flow = some f) (time : a.key.time_ns.val ≤ r.net.stop_time_ns.val)
     (call : swiftBodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
@@ -85,7 +86,7 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
   cases swift_call hpcc call with
   | common call =>
     have rest : SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∨ SwiftUnlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ :=
-      (host_step one ruled separate now told all.2.2 staged (fun _ => links) phase sources constants sized classes flowed time call).imp .common .common
+      (host_step one ruled separate now told all.2.2 staged (fun _ => links) phase begun constants sized classes flowed time call).imp .common .common
     cases h with
     | HostRetransmissionTimeout =>
       rcases _root_.id call with ⟨ticks, alarm⟩ | _
@@ -136,7 +137,8 @@ theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} 
     {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)} (start : Start.Starts im mode x)
     (run : Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after)
     (staged : ∀ {id slot : Nat} {e : DaysExecutor.Event} {input : RoleState Rows .host} {res : TransitionResult Rows .host},
-      (⟨⟨id, .host, slot⟩, e, input, res⟩ : Frame Rows) ∈ frames → StagedState im id slot input) :
+      (⟨⟨id, .host, slot⟩, e, input, res⟩ : Frame Rows) ∈ frames → StagedState im id slot input)
+    (begun : ∀ f ∈ frames, Sourcing im f.node f.input f.parent) :
     ∀ f ∈ frames, SwiftOnSpec r f ∨ SwiftUnlinked r f := by
   subst own
   intro f mem
@@ -145,7 +147,7 @@ theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} 
   have time := Run.within run.serial f mem
   have all := healthy checked checks.vetted rfl hpcc fits start run f mem
   have links := swift_linking p checked checks.recovery separate checks.stages hpcc rfl fits (fun mem => (staged mem).2.2.2) start run f mem
-  have sources := fun flat => swift_sources checks p.single flat rfl hpcc listed fits start run f mem
+  have begun := begun f mem
   have good := monitored_of p checked hpcc rfl start swift_at_switch run f mem
   obtain ⟨⟨id, role, slot⟩, e, input, res⟩ := f
   simp only at member parent called pending eq time all
@@ -153,7 +155,7 @@ theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} 
   cases role with
   | host =>
     exact swift_host_step p.single checked.controlled separate hpcc (occurs sync member)
-      (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) all (phased sync pending) (staged mem) links p.routed.classed sources checks.constants
+      (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) all (phased sync pending) (staged mem) links p.routed.classed begun checks.constants
       (fun kind _ _ came => brought_sized listed fits sync pending kind came)
       (Start.Passed.flow_of p) (time.trans_eq stop) called
   | switch => exact (switch_step (port sync member pending) (phased sync pending) p.routed.classed good (swift_at_switch called)).imp .common .common
@@ -168,13 +170,15 @@ variable {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Sides} {im : 
 theorem swift_run_on_spec [Ord M] (p : SwiftApproved im) (checks : Checked im) {mode : scalar.ObservationMode} (start : Start.Starts im mode x)
     {t : DispatchProof.Tables d (Start.first false false c d sides im x log).setting.image}
     (o : Driven (Start.first false false c d sides im x log).setting t) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y} {frames : List (Frame Rows)}
+    (init : InitialMachine (Start.first false false c d sides im x log).setting.image before)
     (run : let r := (Start.first false false c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after) :
     ∀ f ∈ frames, SwiftOnSpec (Start.first false false c d sides im x log).setting f ∨
       SwiftUnlinked (Start.first false false c d sides im x log).setting f :=
   swift_steps_on_spec (r := (Start.first false false c d sides im x log).setting) p.toPassed p.bound checks runImage_listed p.separate rfl rfl rfl rfl
-    start run fun mem => ⟨checks.stages.joined, checks.stages.staffed, swift_meters p checks.recovery checks.stages checks.rates start o run _ mem,
-      swift_sided p checks.recovery checks.stages start o run mem⟩
+    start run (fun mem => ⟨checks.stages.joined, checks.stages.staffed, swift_meters p checks.recovery checks.stages checks.rates start o run _ mem,
+      swift_sided p checks.recovery checks.stages start o run mem⟩)
+    (swift_sourcing p checks.recovery checks.stages checks.constants checks.silent checks.numbered start o init run)
 
 end
 

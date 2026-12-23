@@ -53,11 +53,12 @@ theorem accepted_on_spec (a : Accepted HPCC SPRAY false im last')
     (start : Start.Starts im mode x) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
     (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) {q last : Queue HeapT M}
     {before after : MachineState Rows} {y : Y} {final : State} {frames : List (Frame Rows)}
+    (init : InitialMachine (Start.first HPCC SPRAY c d sides im x log).setting.image before)
     (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
     ∀ f ∈ frames, OnSpec.OnSpec (Start.first HPCC SPRAY c d sides im x log).setting f ∨
       OnSpec.Unlinked (Start.first HPCC SPRAY c d sides im x log).setting f :=
-  OnSpec.run_on_spec a.premises.1 a.checked start o run
+  OnSpec.run_on_spec a.premises.1 a.checked start o init run
 
 /-- **Every step of a run with Swift of an accepted image is the step of its specification, or it is listed in
     `SwiftUnlinked`.** -/
@@ -65,11 +66,12 @@ theorem accepted_swift_on_spec (a : Accepted HPCC SPRAY true im last') (start : 
     {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
     (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) {q last : Queue HeapT M}
     {before after : MachineState Rows} {y : Y} {final : State} {frames : List (Frame Rows)}
+    (init : InitialMachine (Start.first HPCC SPRAY c d sides im x log).setting.image before)
     (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after) :
     ∀ f ∈ frames, OnSpec.SwiftOnSpec (Start.first HPCC SPRAY c d sides im x log).setting f ∨
       OnSpec.SwiftUnlinked (Start.first HPCC SPRAY c d sides im x log).setting f := by
   obtain ⟨rfl, rfl, p⟩ := a.premises.1
-  exact OnSpec.swift_run_on_spec p a.checked start o run
+  exact OnSpec.swift_run_on_spec p a.checked start o init run
 
 end DispatchProof.Accept

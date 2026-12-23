@@ -109,7 +109,8 @@ theorem startable : OnSpec.Startable compiled := by
 /-- **An image for which `whole_run` has its premises about the image is accepted**, if the calls of `Accepted` that the
     premises do not list returned too. The main lane proved the premises of three such images. -/
 theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off : im.spray = none) (p : Admissible HPCC SPRAY SWIFT im) {claimed : List (Nat × Nat × Nat)}
-    (watching : Watching im claimed) (recovery : OnSpec.Recovery im) (vetted : OnSpec.Vetted im) (constants : OnSpec.Constants im)
+    (watching : Watching im claimed) (recovery : OnSpec.Recovery im) (vetted : OnSpec.Vetted im) (constants : OnSpec.ConstantsAll im)
+    (numbered : OnSpec.PacketsApart im)
     (rates : OnSpec.RatesAll im) (stages : OnSpec.Startable im) (staging : Staging im (marked im)) (flows : RoutedBy im) (packets : Noted im last)
     (answered : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
       ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf im g.flow = some f →
@@ -122,7 +123,7 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off :
     | false => exact p.toScreened
     | true => obtain ⟨rfl, rfl, p⟩ := p; exact p.toScreened
   exact { screened, watching with
-    flows, packets, recovery, vetted, constants, rates, stages, staging, answered, either, live, unfinished
+    flows, packets, recovery, vetted, constants, numbered, rates, stages, staging, answered, either, live, unfinished
     ports := screened.homed
     events := screened.scan
     positions := screened.places
@@ -157,6 +158,7 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max early:te
     recovery := recovery
     vetted := vetted
     constants := constants
+    numbered := .of (by decide +kernel)
     rates := rates
     stages := startable
     unreleased := unreleased

@@ -355,6 +355,17 @@ theorem Renumbered.replies {HPCC : Bool} {content : Sent} {carried : Carried} {t
     have F := Advances.feeds (C := C) (Arrived.feeds (now.hosted one joined has (portIn input)) rfl ⟨stages, index, causes, counts, starts⟩)
     exact ⟨F.1, by simpa [startsPlan] using F.2⟩
 
+/-- **A timeout of a TCP sender.** -/
+theorem Renumbered.expires (arrives : a.kind ≠ .PacketArrival) (timer : a.kind ≠ .PacingTimer) (does : TcpTimeout.Timeouts input a plan) :
+    Renumbered C net input a plan := by
+  cases does with
+  | stale => exact ⟨.counter le_rfl, by simp⟩
+  | due R =>
+    have sends := Path.set (R := Moved false (flattened input.privateState.rest) a) R.sender (.tcpSend R.prepares)
+    rw [← R.stores] at sends
+    exact ⟨.path ((Path.expired_loop .tcpExpire _ _ R.expires).trans sends) ((Nat.le_add_right _ _).trans (TcpMade.prepared R.prepares).1.used.ge)
+      fun move => still_constant move (flattened_alone _) arrives timer, issues_quiet⟩
+
 /-- **A pacing timer.** The end of a stage makes no packet for this host, and the next stages start with new packets. -/
 theorem Renumbered.paces {HPCC : Bool} {model : SimulationImage Rows} {timed : Nat → Option Content}
     (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (staffed : Staffed net)
@@ -605,16 +616,47 @@ theorem Advances.step {id slot : Nat} {input : RoleState Rows .host} {res : Tran
         have still := moves (.pairTimeout (now.occurs.named index find at') step) c kind
         exact ⟨⟨c, still.1⟩, fun u is => .inl (by unfold Awaits at is ⊢; rwa [still.2] at is)⟩
     · refine planned ?_ (by rw [call.result]; rfl) (by rw [call.result]; rfl)
-      cases call.does with
-      | stale => exact ⟨.counter le_rfl, by simp⟩
-      | due R =>
-        have sends := Path.set (R := Moved r.HPCC (flattened input.privateState.rest) a) R.sender (.tcpSend R.prepares)
-        rw [← R.stores] at sends
-        exact ⟨.path ((Path.expired_loop .tcpExpire _ _ R.expires).trans sends) ((Nat.le_add_right _ _).trans (TcpMade.prepared R.prepares).1.used.ge) moves, issues_quiet⟩
+      exact Renumbered.expires (by rw [timer]; simp) (by rw [timer]; simp) call.does
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer', call⟩, _⟩ := call
     exact planned (Renumbered.replies now one joined all within call.remote call.does) (by rw [call.result]; rfl) (by rw [call.result]; rfl)
   | SwitchTxReady | SwitchTxComplete | SwitchRemoteArrival => simp [handler] at branch
+
+/-- **What a kind of run has to say of its calls** `B` for its constant sources, as `Walks` for its queue pairs. `source_calls` has it for a run
+    without Swift. -/
+structure SourceCalls (r : Setting HeapT M A Y) (B : model.TransitionHandler → Body Rows) : Prop where
+  /-- The premises are those of `Steadies.step`. -/
+  steady : ∀ {h id slot a mark} {input : RoleState Rows .host} {seq rows req} {res : TransitionResult Rows .host} {s₀ : image.HostState},
+    ConstantsAll r.net → OneSender r.net → Joined r.net → Controlled r.net → Staffed r.net → OccursAt r.net slot input.privateState.rest →
+    r.net.host_states.val[slot]? = some s₀ → Within input.privateState.rest.state.stages.val →
+    (a.kind = .PacketArrival → ∀ packet, Brings r.values.content a packet →
+      kindOf packet.kind = .data ∧ (Given r.net (factsOf packet) ∨ Edges.Fits r.net (factsOf packet))) →
+    (a.kind = .PacingTimer → Deferred (r.image.packetIdentity a.payload.val).kind → ∀ u, r.values.timed a.payload.val = some u →
+      u.2.kind = .StageNotify → Edges.Noticed r.net u.2.flow) →
+    handler h = (.host, EventProof.kind a.kind) → B h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+    Steadies r.net.stop_time_ns s₀ input.privateState.rest.state.generators.val →
+    Steadies r.net.stop_time_ns s₀ res.nextState.privateState.rest.state.generators.val
+  /-- The premises are those of `Advances.step`. -/
+  advances : ∀ {C : Nat → Prop} {h id slot a mark} {input : RoleState Rows .host} {seq rows req} {res : TransitionResult Rows .host},
+    OccursAt r.net slot input.privateState.rest → OneSender r.net → Joined r.net → Controlled r.net → Staffed r.net →
+    Within input.privateState.rest.state.stages.val → handler h = (.host, EventProof.kind a.kind) → a.kind ≠ .PacketArrival →
+    B h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+    Advances C a.target.val r.net.nodes.val.length input.privateState.rest.state.generators.val input.privateState.rest.state.next_payload_seq
+      res.nextState.privateState.rest.state.generators.val res.nextState.privateState.rest.state.next_payload_seq ∧
+    ∀ c ∈ res.children, c.kind ≠ .packetArrival
+  arrives : ∀ {n a mark input seq rows req res}, B .HostPacketArrival .HostPacketArrival n a mark input seq rows req res →
+    bodies r .HostPacketArrival .HostPacketArrival n a mark input seq rows req res
+  owner : ∀ {h n a mark input seq rows req res}, B h h n a mark input seq rows req res → n.id = a.target.val
+  home : ∀ {h n a mark input seq rows req res}, handler h = (n.kind, EventProof.kind a.kind) → B h h n a mark input seq rows req res →
+    ∀ c ∈ res.children, c.kind = .packetArrival → c.target = a.target.val
+
+/-- **The calls of a run without Swift.** -/
+theorem source_calls (r : Setting HeapT M A Y) : SourceCalls r (bodies r) where
+  steady := Steadies.step
+  advances := Advances.step
+  arrives := id
+  owner := owned
+  home := homeward
 
 end
 
@@ -664,16 +706,16 @@ theorem Numbering.free {k : HostArm.Kept} (old : Numbering r.net id s₀ k pendi
   (old.stages position g a.payload.val staged at' ⟨status, congrArg UScalar.val token⟩).2 _ live (congrArg EventProof.kind kind) owner.symm rfl
 
 /-- **Each step of a host keeps it.** -/
-theorem Numbering.step (some' : 0 < r.net.nodes.val.length) (now : OccursAt r.net slot input.privateState.rest)
+theorem Numbering.step {B : model.TransitionHandler → Body Rows} (calls : SourceCalls r B) (some' : 0 < r.net.nodes.val.length) (now : OccursAt r.net slot input.privateState.rest)
     (first : r.net.host_states.val[slot]? = some s₀) (one : OneSender r.net) (joined : Joined r.net) (all : Controlled r.net) (staffed : Staffed r.net)
     (within : Within input.privateState.rest.state.stages.val) (branch : handler h = (.host, EventProof.kind a.kind)) (owner : id = a.target.val)
-    (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) (live : wire a mark ∈ pending)
+    (call : B h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) (live : wire a mark ∈ pending)
     (sent : ∀ b ∈ pending', b ∈ res.children ∨ b ∈ pending)
     (old : Numbering r.net id s₀ input.privateState.rest pending) : Numbering r.net id s₀ res.nextState.privateState.rest pending' := by
   have constancy := now.constancy first
   by_cases arrives : a.kind = .PacketArrival
   · cases h <;> simp only [handler, arrives, EventProof.kind] at branch <;> cases branch
-    obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
+    obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := calls.arrives call
     have result := call.result
     obtain ⟨t, d, b, came, source, rfl⟩ := call.does
     obtain ⟨A, grows, new⟩ := Sources.numbered (C := Tokened s₀) now.occurs.image source fun position g _ at' _ status token =>
@@ -702,7 +744,7 @@ theorem Numbering.step (some' : 0 < r.net.nodes.val.length) (now : OccursAt r.ne
           omega
         · exact other c was is home same
       · omega
-  · obtain ⟨A, quiet⟩ := Advances.step (C := Tokened s₀) now one joined all staffed within branch arrives call
+  · obtain ⟨A, quiet⟩ := calls.advances (C := Tokened s₀) now one joined all staffed within branch arrives call
     rw [← owner] at A
     have was : ∀ c ∈ pending', c.kind = .packetArrival → c ∈ pending := fun c mem is => (sent c mem).resolve_left fun child => quiet c child is
     refine ⟨fun c mem is home => (old.comes c (was c mem is) is home).widen le_rfl A.grows, fun i g p staged at' waits => ?_⟩
@@ -715,24 +757,70 @@ theorem Numbering.step (some' : 0 < r.net.nodes.val.length) (now : OccursAt r.ne
       have := Nat.eq_of_mul_eq_mul_left some' this
       omega
 
-/-- **In each state of a shipped run no packet that arrives at its source is the one of a stage.** `init` says that the run starts with
+/-- **In each state of a run, each constant source without a stage is where its specification says.** The image may have
+    stages. `sided` is the state of the queue pairs (`shipped_sided` or `swift_sided`). -/
+theorem emitters_run {HeapT M A Y : Type} {r : Setting HeapT M A Y} {B : model.TransitionHandler → Body Rows} (calls : SourceCalls r B)
+    {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode} {c : Containers HeapT M A} {d : Driver A Rust Y}
+    (p : Start.Passed im via) (bound : Start.Bound im) (stages : Startable im) (own : r.net = im)
+    (check : ConstantsAll im) (silent : Silent im) (listed : Listed r.image r.values.identity) (fits : r.fits = Edges.Fits r.net)
+    {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y} {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)}
+    (sided : ∀ {id slot : Nat} {e : DaysExecutor.Event} {input : RoleState Rows .host} {res : TransitionResult Rows .host},
+      (⟨⟨id, .host, slot⟩, e, input, res⟩ : Frame Rows) ∈ frames → ∃ s₀, im.host_states.val[slot]? = some s₀ ∧ Sided im s₀ input.privateState.rest)
+    (start : Start.Starts im mode x)
+    (run : Execution c d r.image (pinned (Dispatched B) origin) r.shape q before x y last final log frames after) :
+    ∀ f ∈ frames, EmittersAll im f.node f.input := by
+  subst own
+  refine (run.loop.always (EmittersAll r.net) ?_ ?_).1
+  · rintro ⟨id, role, slot⟩ mem
+    cases role with
+    | switch => trivial
+    | host =>
+      intro s₀ first
+      obtain ⟨h, host, state, _⟩ := host_at run.began mem
+      have copy := (List.forall₂_iff_get.mp start.hosts).2 slot
+        (List.getElem?_eq_some_iff.mp first).1 (List.getElem?_eq_some_iff.mp host).1
+      simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp first).2, (List.getElem?_eq_some_iff.mp host).2] at copy
+      have same : (before.localState ⟨id, .host, slot⟩).privateState.rest.state.generators = s₀.generators := by
+        rw [state, copy.1]; rfl
+      rw [same]
+      intro i g₀ g at₀ at' free
+      cases at₀.symm.trans at'
+      exact check.start (List.mem_of_getElem? first) at₀ free
+  · intro f mem old
+    obtain ⟨member, h, a, mark, seq, rows, req, parent, branch, called, _⟩ := run.loop.called f mem
+    obtain ⟨x', s, sync, pending, eq⟩ := run.shown f mem
+    obtain ⟨⟨id, role, slot⟩, e, input, res⟩ := f
+    simp only at member parent branch called eq pending
+    subst parent
+    cases role with
+    | switch => trivial
+    | host =>
+      intro s₀ first
+      obtain ⟨_, _, side⟩ := sided mem
+      exact calls.steady check p.single stages.joined bound.controlled stages.staffed (eq ▸ occurs sync member) first side.within
+        (fun kind packet brings => ⟨brought_data listed sync pending kind brings, told fits sync pending (.inr (congrArg EventProof.kind kind)) packet brings⟩)
+        (fun kind carries u known is => noticed_timer fits silent sync pending kind carries known is) branch called (old s₀ first)
+
+/-- **In each state of a run no packet that arrives at its source is the one of a stage.** `init` says that the run starts with
     the events of the image, as in `first_run`. -/
-theorem shipped_numbering {HPCC SPRAY : Bool} [Ord M] {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Start.Sides} {im : image.SimulationImage}
-    {x final : Rust} {log : List (Visit HeapT M Rust)} (p : Approved HPCC SPRAY im) (recovery : Recovery im) (stages : Startable im)
-    (counted : PacketsApart im) {mode : scalar.ObservationMode} (start : Start.Starts im mode x)
-    {t : DispatchProof.Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
-    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y}
-    {frames : List (Frame Rows)} (init : InitialMachine (Start.first HPCC SPRAY c d sides im x log).setting.image before)
-    (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
-      Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
+theorem numbering_run {HeapT M A Y : Type} {r : Setting HeapT M A Y} {B : model.TransitionHandler → Body Rows} (calls : SourceCalls r B)
+    {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode} {c : Containers HeapT M A} {d : Driver A Rust Y}
+    (p : Start.Passed im via) (bound : Start.Bound im) (stages : Startable im) (own : r.net = im)
+    (counted : PacketsApart im) (nodes : r.image.nodes = im.nodes.val.map descriptor)
+    (events : r.image.initialEvents = im.initial_events.val.map (project (Start.bitOf im))) (ids : (r.image.nodes.map (·.id)).Nodup)
+    {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y} {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)}
+    (sided : ∀ {id slot : Nat} {e : DaysExecutor.Event} {input : RoleState Rows .host} {res : TransitionResult Rows .host},
+      (⟨⟨id, .host, slot⟩, e, input, res⟩ : Frame Rows) ∈ frames → ∃ s₀, im.host_states.val[slot]? = some s₀ ∧ Sided im s₀ input.privateState.rest)
+    (start : Start.Starts im mode x)
+    (run : Execution c d r.image (pinned (Dispatched B) origin) r.shape q before x y last final log frames after)
+    (init : InitialMachine r.image before) :
     ∀ f ∈ frames, ∃ s : MachineState Rows, f.parent ∈ s.pending ∧ f.input = s.localState f.node ∧
-      ∀ {id slot : Nat}, (⟨id, .host, slot⟩ : NodeDescriptor) ∈ (Start.first HPCC SPRAY c d sides im x log).setting.image.nodes →
+      ∀ {id slot : Nat}, (⟨id, .host, slot⟩ : NodeDescriptor) ∈ r.image.nodes →
         ∀ s₀, im.host_states.val[slot]? = some s₀ → Numbering im id s₀ (s.localState ⟨id, .host, slot⟩).privateState.rest s.pending := by
-  have inner := p.toScreened.decoding start o
-  have machine := Start.Passed.machine (l := Start.first HPCC SPRAY c d sides im x log) (p.toScreened.passed start o) start inner
+  subst own
   have key := run.loop.whole run.protocol.laws run.start (fun s => ∀ {id slot : Nat},
-    (⟨id, .host, slot⟩ : NodeDescriptor) ∈ (Start.first HPCC SPRAY c d sides im x log).setting.image.nodes →
-      ∀ s₀, im.host_states.val[slot]? = some s₀ → Numbering im id s₀ (s.localState ⟨id, .host, slot⟩).privateState.rest s.pending) ?_ ?_
+    (⟨id, .host, slot⟩ : NodeDescriptor) ∈ r.image.nodes →
+      ∀ s₀, r.net.host_states.val[slot]? = some s₀ → Numbering r.net id s₀ (s.localState ⟨id, .host, slot⟩).privateState.rest s.pending) ?_ ?_
   · intro f mem
     obtain ⟨s, J, _, live, input⟩ := key f mem
     exact ⟨s, live, input, J⟩
@@ -743,17 +831,17 @@ theorem shipped_numbering {HPCC SPRAY : Bool} [Ord M] {c : Containers HeapT M A}
     simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp first).2, (List.getElem?_eq_some_iff.mp host).2] at copy
     have gens : (before.localState ⟨id, .host, slot⟩).privateState.rest.state.generators = s₀.generators := by rw [state, copy.1]; rfl
     have next : (before.localState ⟨id, .host, slot⟩).privateState.rest.state.next_payload_seq = s₀.next_payload_seq := by rw [state, copy.1]; rfl
-    obtain ⟨n, inN, is⟩ := List.mem_map.mp (show _ ∈ im.nodes.val.map descriptor from mem)
+    obtain ⟨n, inN, is⟩ := List.mem_map.mp (nodes ▸ mem)
     unfold descriptor at is
     simp only [NodeDescriptor.mk.injEq] at is
     obtain ⟨rfl, role, rfl⟩ := is
     obtain ⟨comes, held⟩ := counted n inN (by cases k : n.kind with | Host => rfl | Switch => rw [k] at role; cases role) s₀ first
     have born : ∀ b ∈ before.pending, b.kind = .packetArrival → b.target = n.id.val →
-        ∃ e ∈ im.initial_events.val, e.kind = .PacketArrival ∧ e.target = n.id ∧ b.payload = e.payload.val := by
+        ∃ e ∈ r.net.initial_events.val, e.kind = .PacketArrival ∧ e.target = n.id ∧ b.payload = e.payload.val := by
       intro b mem kind home
       rw [init.1, canonicalizeEvents] at mem
-      have mem : b ∈ (Start.first HPCC SPRAY c d sides im x log).setting.image.initialEvents := by simpa using (mem_insertEvents_iff ..).mp mem
-      replace mem : b ∈ im.initial_events.val.map (project (Start.bitOf im)) := mem
+      have mem : b ∈ r.image.initialEvents := by simpa using (mem_insertEvents_iff ..).mp mem
+      rw [events] at mem
       obtain ⟨e, inE, rfl⟩ := List.mem_map.mp mem
       exact ⟨e, inE, kind_arrival kind, UScalar.eq_of_val_eq home, rfl⟩
     refine ⟨fun b mem kind home => ?_, fun i g u staged at' waits => ?_⟩
@@ -765,28 +853,28 @@ theorem shipped_numbering {HPCC SPRAY : Bool} [Ord M] {c : Containers HeapT M A}
       obtain ⟨e, inE, kind, home, is⟩ := born b mem kind home
       exact other e inE kind home (is.symm.trans same)
   · intro f mem s s' old _ member live input here away sent id slot inside s₀ first
-    obtain ⟨_, h, a, mark, seq, rows, req, parent, branch, called⟩ := run.loop.called f mem
+    obtain ⟨_, h, a, mark, seq, rows, req, parent, branch, called, _⟩ := run.loop.called f mem
     obtain ⟨x', s1, sync, _, eq⟩ := run.shown f mem
-    have some' : 0 < im.nodes.val.length := by
-      obtain ⟨n, inN, _⟩ := List.mem_map.mp (show _ ∈ im.nodes.val.map descriptor from member)
+    have some' : 0 < r.net.nodes.val.length := by
+      obtain ⟨n, inN, _⟩ := List.mem_map.mp (nodes ▸ member)
       exact List.length_pos_of_mem inN
-    have owner : f.node.id = a.target.val := owned called.1
+    have owner : f.node.id = a.target.val := calls.owner called
     obtain ⟨⟨id', role, slot'⟩, e, st, res⟩ := f
     simp only at member parent branch called eq live input here away sent owner
     subst parent
     by_cases same : (⟨id, .host, slot⟩ : NodeDescriptor) = ⟨id', role, slot'⟩
     · cases same
-      obtain ⟨s₁, _, sided⟩ := shipped_sided p recovery stages start o run mem
+      obtain ⟨s₁, _, side⟩ := sided mem
       rw [here]
-      exact Numbering.step (r := (Start.first HPCC SPRAY c d sides im x log).setting) some' (eq ▸ occurs sync member) first p.single stages.joined
-        p.bound.controlled stages.staffed sided.within branch owner called.1 live sent (input ▸ old inside s₀ first)
+      exact Numbering.step calls some' (eq ▸ occurs sync member) first p.single stages.joined bound.controlled stages.staffed side.within branch owner
+        called live sent (input ▸ old inside s₀ first)
     · rw [away _ same]
       have kept := old inside s₀ first
       have was : ∀ b ∈ s'.pending, b.kind = .packetArrival → b.target = id → b ∈ s.pending := by
         intro b mem' kind home
         refine (sent b mem').resolve_left fun child => same ?_
-        have := homeward (branch : handler h = (role, EventProof.kind a.kind)) called.1 b child kind
-        exact List.inj_on_of_nodup_map machine.ids inside member (home.symm.trans (this.trans owner.symm))
+        have := calls.home (branch : handler h = (role, EventProof.kind a.kind)) called b child kind
+        exact List.inj_on_of_nodup_map ids inside member (home.symm.trans (this.trans owner.symm))
       exact ⟨fun b mem' kind home => kept.comes b (was b mem' kind home) kind home, fun i g u staged at' waits =>
         ⟨(kept.stages i g u staged at' waits).1, fun b mem' kind home => (kept.stages i g u staged at' waits).2 b (was b mem' kind home) kind home⟩⟩
 
@@ -800,20 +888,23 @@ def Sourcing (net : image.SimulationImage) (n : NodeDescriptor) (st : RoleState 
         ∀ (i : Nat) g p, Tokened s₀ i → st.privateState.rest.state.generators.val[i]? = some g → Awaits g p → e.payload ≠ p
     | ⟨_, .switch, _⟩, _ => True
 
-/-- **Each step of a shipped run has it**, with or without stages. -/
-theorem shipped_sourcing {HPCC SPRAY : Bool} [Ord M] {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Start.Sides} {im : image.SimulationImage}
-    {x final : Rust} {log : List (Visit HeapT M Rust)} (p : Approved HPCC SPRAY im) (recovery : Recovery im) (stages : Startable im)
-    (check : ConstantsAll im) (silent : Silent im) (apart : PacketsApart im) {mode : scalar.ObservationMode} (start : Start.Starts im mode x)
-    {t : DispatchProof.Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
-    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y}
-    {frames : List (Frame Rows)} (init : InitialMachine (Start.first HPCC SPRAY c d sides im x log).setting.image before)
-    (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
-      Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
-    ∀ f ∈ frames, Sourcing im f.node f.input f.parent := by
+/-- **Each step of a run has it**, with or without stages. -/
+theorem sourcing_run {HeapT M A Y : Type} {r : Setting HeapT M A Y} {B : model.TransitionHandler → Body Rows} (calls : SourceCalls r B)
+    {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode} {c : Containers HeapT M A} {d : Driver A Rust Y}
+    (p : Start.Passed im via) (bound : Start.Bound im) (stages : Startable im) (own : r.net = im)
+    (check : ConstantsAll im) (silent : Silent im) (apart : PacketsApart im) (nodes : r.image.nodes = im.nodes.val.map descriptor)
+    (events : r.image.initialEvents = im.initial_events.val.map (project (Start.bitOf im))) (ids : (r.image.nodes.map (·.id)).Nodup)
+    (listed : Listed r.image r.values.identity) (fits : r.fits = Edges.Fits r.net)
+    {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y} {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)}
+    (sided : ∀ {id slot : Nat} {e : DaysExecutor.Event} {input : RoleState Rows .host} {res : TransitionResult Rows .host},
+      (⟨⟨id, .host, slot⟩, e, input, res⟩ : Frame Rows) ∈ frames → ∃ s₀, im.host_states.val[slot]? = some s₀ ∧ Sided im s₀ input.privateState.rest)
+    (start : Start.Starts im mode x)
+    (run : Execution c d r.image (pinned (Dispatched B) origin) r.shape q before x y last final log frames after)
+    (init : InitialMachine r.image before) : ∀ f ∈ frames, Sourcing im f.node f.input f.parent := by
   intro f mem
-  have steady := shipped_emitters p recovery stages check silent start o run f mem
-  obtain ⟨s, live, input, kept⟩ := shipped_numbering p recovery stages apart start o init run f mem
-  obtain ⟨member, h, a, mark, seq, rows, req, parent, _, called⟩ := run.loop.called f mem
+  have steady := emitters_run calls p bound stages own check silent listed fits sided start run f mem
+  obtain ⟨s, live, input, kept⟩ := numbering_run calls p bound stages own apart nodes events ids sided start run init f mem
+  obtain ⟨member, h, a, mark, seq, rows, req, parent, _, called, _⟩ := run.loop.called f mem
   obtain ⟨⟨id, role, slot⟩, e, st, res⟩ := f
   refine ⟨steady, ?_⟩
   cases role with
@@ -822,10 +913,24 @@ theorem shipped_sourcing {HPCC SPRAY : Bool} [Ord M] {c : Containers HeapT M A} 
     intro s₀ first kind i g u staged at' waits
     have home : e.target = id := by
       simp only at parent
-      rw [parent]; exact (owned called.1).symm
+      rw [parent]; exact (calls.owner called).symm
     simp only at input at'
     rw [input] at at'
     exact ((kept member s₀ first).stages i g u staged at' waits).2 e live kind home
+
+/-- **Each step of a shipped run without Swift has it.** -/
+theorem shipped_sourcing {HPCC SPRAY : Bool} {HeapT M A Y : Type} [Ord M] {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Start.Sides}
+    {im : image.SimulationImage} {x final : Rust} {log : List (Visit HeapT M Rust)} (p : Approved HPCC SPRAY im) (recovery : Recovery im)
+    (stages : Startable im) (check : ConstantsAll im) (silent : Silent im) (apart : PacketsApart im) {mode : scalar.ObservationMode}
+    (start : Start.Starts im mode x) {t : DispatchProof.Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
+    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y}
+    {frames : List (Frame Rows)} (init : InitialMachine (Start.first HPCC SPRAY c d sides im x log).setting.image before)
+    (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
+      Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
+    ∀ f ∈ frames, Sourcing im f.node f.input f.parent :=
+  have machine := Start.Passed.machine (l := Start.first HPCC SPRAY c d sides im x log) (p.toScreened.passed start o) start (p.toScreened.decoding start o)
+  sourcing_run (source_calls _) p.toPassed p.bound stages rfl check silent apart rfl rfl machine.ids Start.Launch.listed rfl
+    (shipped_sided p recovery stages start o run) start run init
 
 /-- **Each packet of a constant source is a step of the specification, for each image.** The other premises are those of
     `staged_sends`. -/

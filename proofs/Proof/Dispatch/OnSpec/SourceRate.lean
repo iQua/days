@@ -7,7 +7,7 @@ import Proof.Source.Bucket
 
 Such a source has a bucket of credit. Each tick adds the credit of one interval, and the next packet leaves if the bucket pays
 for it (`SourceSpec.Rate.tick`). The compiler makes no such source, but the validator accepts one and the engine runs it.
-`SourceSpec.Rate.Consistent` holds in the whole run (`meters_steady`), so each tick is a step of the specification. -/
+`SourceSpec.Rate.Consistent` holds in the whole run (`shipped_meters` in [StageRate.lean](StageRate.lean)), so each tick is a step of the specification. -/
 
 namespace DispatchProof.OnSpec
 
@@ -26,18 +26,18 @@ def RateSound (stop : U64) (g₀ g : image.FlowGeneratorState) : Prop := ∀ r�
   r₀ = { r with credit_quanta := r₀.credit_quanta } ∧ Payable r ∧
   (SourceProof.rspec r).Consistent stop.val (SourceProof.sender g r) (SourceProof.next g.next_emission)
 
-/-- **The checks of the validator for rate sources**, on each host without stages. -/
-def Rates (im : image.SimulationImage) : Prop := ∀ s ∈ im.host_states.val, ¬Staged s.stages.val → ∀ g ∈ s.generators.val, ∀ r, g.kind = .Rate r →
+/-- **The checks of the validator for the rate sources of the image**, which `validate_packets` makes (`source::rate_remaining`, `source::rate`). -/
+def RatesAll (im : image.SimulationImage) : Prop := ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ r, g.kind = .Rate r →
   ∃ left, validate.source.rate_remaining g r = ok (.Ok left) ∧
     ∃ (P T : Type) (read : core.ops.function.Fn P event.PayloadId (Option image.PacketDescriptor))
       (count : core.ops.function.Fn T (event.PayloadId × U64) Usize) (packets : P) (ticks : T) (active : Bool),
       validate.source.rate read count g r im.stop_time_ns packets ticks = ok (.Ok active)
 
 /-- The checks of the validator are about each rate source of the image. -/
-theorem Rates.start {net : image.SimulationImage} (check : Rates net) (flat : Unstaged net) :
+theorem RatesAll.start {net : image.SimulationImage} (check : RatesAll net) :
     ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, RateSound net.stop_time_ns g g := by
   intro s inS g inG r kind
-  obtain ⟨left, remains, _, _, read, count, packets, ticks, active, admits⟩ := check s inS (flat s inS) g inG r kind
+  obtain ⟨left, remains, _, _, read, count, packets, ticks, active, admits⟩ := check s inS g inG r kind
   have ⟨den, good, _⟩ := SourceProof.rate_admitted read count packets ticks g r net.stop_time_ns active left admits remains
   refine ⟨r, kind, rfl, ⟨den, ?_⟩, good⟩
   unfold validate.source.rate at admits
@@ -200,89 +200,6 @@ def Meters (net : image.SimulationImage) : ∀ n : NodeDescriptor, RoleState Row
   | ⟨_, .host, slot⟩, st => ∀ s₀, net.host_states.val[slot]? = some s₀ →
       List.Forall₂ (RateSound net.stop_time_ns) s₀.generators.val st.privateState.rest.state.generators.val
   | ⟨_, .switch, _⟩, _ => True
-
-/-- **Each step of a host keeps its rate sources to their specification.** -/
-theorem Meters.step {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState Rows .host} {seq : U64} {rows : List Recorded}
-    {req : Option scalar.SupersededTimer} {res : TransitionResult Rows .host} {h : model.TransitionHandler}
-    (flat : Unstaged r.net) (now : OccursAt r.net slot input.privateState.rest)
-    (silent : a.kind = .PacingTimer → Deferred (r.image.packetIdentity a.payload.val).kind → ∀ u, r.values.timed a.payload.val = some u →
-      u.2.kind ≠ .StageNotify)
-    (branch : handler h = (.host, EventProof.kind a.kind))
-    (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res)
-    (old : Meters r.net ⟨id, .host, slot⟩ input) : Meters r.net ⟨id, .host, slot⟩ res.nextState := by
-  intro s₀ first
-  have old := old s₀ first
-  have same := now.occurs.image
-  have alone := now.unstaged flat
-  by_cases timer : a.kind = .PacingTimer
-  · cases h <;> simp only [handler, timer, EventProof.kind] at branch <;> try cases branch
-    obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
-    rw [call.result]
-    obtain ⟨own, b, marked, does, rfl⟩ := call.does
-    change List.Forall₂ _ _ b.state.generators.val
-    cases does with
-    | pair _ _ does =>
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, finds, at', which, size, step, rfl⟩ := does
-      rw [show ∀ (l : alloc.vec.Vec image.FlowGeneratorState) i g, (l.set i g).val = l.val.set i.val g from fun _ _ _ => by simp]
-      exact replaced_sender old at' fun g₀ _ steady r₀ is => by
-        obtain ⟨_, kind, _⟩ := steady r₀ is
-        exact (pairless_tick kind step).elim
-    | source _ _ _ does =>
-      obtain ⟨_, _, _, _, _, _, _, _, at', step, _, rfl⟩ := does
-      rw [show ∀ (l : alloc.vec.Vec image.FlowGeneratorState) i g, (l.set i g).val = l.val.set i.val g from fun _ _ _ => by simp]
-      rw [same] at step
-      exact replaced_sender old at' fun g₀ _ steady => steady.ticked step
-    | compute _ _ _ _ does =>
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, at', ends, _⟩ := does
-      obtain ⟨s, _, is, _⟩ := ends.computes
-      exact absurd ⟨s, joined_mem is⟩ alone
-    | message carries known notice => exact absurd notice (silent timer carries _ known)
-  · rw [← same] at old ⊢
-    exact kept_senders (R := Moved r.HPCC input.privateState.rest a) (P := RateSound input.privateState.rest.net.stop_time_ns)
-      (fun old move => RateSound.moved move alone timer old) old
-      (host_moves (fun finds at' => now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at') call)
-
-/-- **The checks of the validator put each rate source where its specification says.** -/
-theorem Meters.start {mode : scalar.ObservationMode} {c : Containers HeapT M A} {d : Driver A Rust Y} (check : Rates r.net) (flat : Unstaged r.net)
-    {B : model.TransitionHandler → Body Rows} {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y}
-    {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)} (start : Start.Starts r.net mode x)
-    (run : Execution c d r.image (pinned (Dispatched B) origin) r.shape q before x y last final log frames after) :
-    ∀ n ∈ r.image.nodes, Meters r.net n (before.localState n) := by
-  rintro ⟨id, role, slot⟩ mem
-  cases role with
-  | switch => trivial
-  | host =>
-    intro s₀ first
-    obtain ⟨h, host, state, _⟩ := host_at run.began mem
-    have copy := (List.forall₂_iff_get.mp start.hosts).2 slot
-      (List.getElem?_eq_some_iff.mp first).1 (List.getElem?_eq_some_iff.mp host).1
-    simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp first).2, (List.getElem?_eq_some_iff.mp host).2] at copy
-    have same : (before.localState ⟨id, .host, slot⟩).privateState.rest.state.generators = s₀.generators := by
-      rw [state, copy.1]; rfl
-    rw [same]
-    exact List.forall₂_same.mpr (check.start flat s₀ (List.mem_of_getElem? first))
-
-/-- **In each state of a run without stages, each rate source is where its specification says.** -/
-theorem meters_steady {im : image.SimulationImage} {mode : scalar.ObservationMode} {c : Containers HeapT M A} {d : Driver A Rust Y}
-    (check : Rates im) (silent : Silent im) (flat : Unstaged im) (own : r.net = im) (fits : r.fits = Edges.Fits r.net)
-    {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust}
-    {y : Y} {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)} (start : Start.Starts im mode x)
-    (run : Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
-    ∀ f ∈ frames, Meters im f.node f.input := by
-  subst own
-  refine (run.loop.always (Meters r.net) ?_ ?_).1
-  · exact Meters.start check flat start run
-  · intro f mem old
-    obtain ⟨member, h, a, mark, seq, rows, req, parent, branch, called⟩ := run.loop.called f mem
-    obtain ⟨x, s, sync, pending, eq⟩ := run.shown f mem
-    obtain ⟨⟨id, role, slot⟩, e, input, res⟩ := f
-    simp only at member parent branch called pending eq
-    subst parent eq
-    cases role with
-    | switch => trivial
-    | host =>
-      exact Meters.step flat (occurs sync member) (fun kind carries u known => unnoticed fits silent flat sync pending kind carries known)
-        branch called.1 old
 
 /-- What `Meters` says of one rate source of the host. -/
 theorem Meters.at {id : Nat} {input : RoleState Rows .host} (all : Meters net ⟨id, .host, slot⟩ input)

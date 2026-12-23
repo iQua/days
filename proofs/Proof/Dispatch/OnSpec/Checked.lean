@@ -1,6 +1,6 @@
 import Proof.Dispatch.OnSpec.SelectiveSound
-import Proof.Dispatch.OnSpec.SourceRate
 import Proof.Dispatch.OnSpec.StageRate
+import Proof.Dispatch.OnSpec.StageSourceIds
 import Proof.Dispatch.OnSpec.SwiftSound
 
 /-! # What the validator checks of the senders and receivers
@@ -18,7 +18,8 @@ open HostArm (Staffed)
 structure Checked (im : image.SimulationImage) : Prop where
   recovery : Recovery im
   vetted : Vetted im
-  constants : Constants im
+  constants : ConstantsAll im
+  numbered : PacketsApart im
   rates : RatesAll im
   stages : Startable im
   silent : Silent im

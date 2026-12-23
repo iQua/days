@@ -30,51 +30,8 @@ path_premises
 asked_premises
 transport_premises false
 staging_premise
-startable_premise
 /-- **The validator accepted the image.** -/
 theorem image_accepted : ∃ last, Accepted false false false compiled last := by accepted
-
-/-- A function of the validator that always returns `t`. -/
-def always {S T : Type} (t : T) : core.ops.function.Fn Unit S T := ⟨⟨⟨fun _ _ => ok t⟩, fun s _ => ok (t, s)⟩, fun _ _ => ok t⟩
-
-/-- **The image passes the checks of its constant source.** The compute stage is not asked. -/
-theorem constants_all : ConstantsAll compiled := by
-  constructor
-  · intro s ms i g at' free c kind
-    look [] at ms
-    rcases ms with rfl | rfl
-    · rcases i with _ | _ | i
-      · look [] at at'
-        subst at'
-        cases kind
-        refine ⟨?_, 4#u64, ?_, Unit, Unit, always (some packets[0]), always 1#usize, (), (), true, ?_⟩
-        · evaluate []
-        · evaluate []
-        · evaluate [always, packets]
-      · exact absurd rfl (free _)
-      · look [] at at'
-    · look [] at at'
-  · intro q mq _ s ms i g at' free c kind flow
-    look [] at mq ms
-    rcases ms with rfl | rfl
-    · rcases i with _ | _ | i
-      · look [] at at'
-        subst at'
-        cases kind
-        rcases mq with rfl | rfl
-        · rfl
-        · look [] at flow
-      · exact absurd rfl (free _)
-      · look [] at at'
-    · look [] at at'
-
-theorem silent : Silent compiled := by
-  intro q mq notice
-  look [] at mq
-  rcases mq with rfl | rfl <;> cases notice
-
-/-- **The packet of the source and the one of the stage have different numbers.** -/
-theorem packets_apart : PacketsApart compiled := .of (by decide +kernel)
 
 /-- **`shipped_sourcing` for the image**, with no premise about the image. -/
 theorem sourcing_run {HeapT M A Y : Type} [Ord M] {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Start.Sides} {x final : Rust}
@@ -86,7 +43,8 @@ theorem sourcing_run {HeapT M A Y : Type} [Ord M] {c : Containers HeapT M A} {d 
       Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
     ∀ f ∈ frames, Sourcing compiled f.node f.input f.parent := by
   obtain ⟨_, a⟩ := image_accepted
-  exact shipped_sourcing a.premises.1 a.recovery startable constants_all silent packets_apart start o init run
+  have checks := a.checked
+  exact shipped_sourcing a.premises.1 checks.recovery checks.stages checks.constants checks.silent checks.numbered start o init run
 
 /-- **The condition on the place is needed.** The compute stage is stored as a constant source, and it fails the check of a source. -/
 theorem stage_refused : ∃ g c, hosts[0].generators.val[1]? = some g ∧ g.kind = .Constant c ∧ validate.source.constant_shape c ≠ ok (.Ok ()) := by

@@ -1,6 +1,5 @@
 import Proof.Dispatch.OnSpec.StageSwift
 import Proof.Dispatch.OnSpec.StageRate
-import Proof.Dispatch.OnSpec.SwiftSources
 
 /-! # The hosts of a shipped run with stages and Swift
 
@@ -16,6 +15,14 @@ open Start (SwiftApproved Driven)
 section
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {slot id : Nat} {a : Raw} {input : RoleState Rows .host} {h : model.TransitionHandler}
   {mark : Bool} {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer} {res : TransitionResult Rows .host}
+
+/-- A Swift step does not write a sender of another kind. -/
+theorem SwiftMoved.other {k : HostArm.Kept} {g g' : image.FlowGeneratorState} (move : SwiftMoved k a g g')
+    (other : ∀ q, g.kind ≠ .Swift q) : Moved false k a g g' := by
+  cases move with
+  | shared move => exact move
+  | heard step => obtain ⟨_, _, _, _, _, _, kind, _⟩ := step; exact absurd kind (other _)
+  | revived kind _ => exact absurd kind (other _)
 
 /-- **Each step of a host in a run with Swift keeps its rate sources to their specification**, with stages. -/
 theorem Meters.swift (hpcc : r.HPCC = false) (now : OccursAt r.net slot input.privateState.rest) (one : OneSender r.net) (joined : Joined r.net)

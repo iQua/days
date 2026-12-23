@@ -19,6 +19,8 @@ imports = [
   "Proof.Accept.Stages",
   "Proof.Dispatch.OnSpec.StageWitness",
   "Proof.Dispatch.OnSpec.StageSwiftWitness",
+  "Proof.Dispatch.OnSpec.StageSourceImage",
+  "Proof.Dispatch.OnSpec.StageSourceWitness",
   "Proof.Accept.Swift",
 ]
 checks = []
@@ -41,6 +43,9 @@ results = [
   "DispatchProof.Accept.StagesSelective.sleeping_waits",
   "DispatchProof.Accept.StagesSwift.image_accepted",
   "DispatchProof.Accept.StagesSwift.resting_run",
+  "DispatchProof.Accept.StageSource.image_accepted",
+  "DispatchProof.Accept.StageSource.sourcing_run",
+  "DispatchProof.Accept.StageSource.stage_refused",
   "DispatchProof.Accept.Constant.image_accepted",
   "DispatchProof.Accept.Credits.image_accepted",
   "DispatchProof.Accept.Cubic.image_accepted",

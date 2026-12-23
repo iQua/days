@@ -29,36 +29,6 @@ def ConstantSends (net : image.SimulationImage) (brings : Raw → Seen) (marks :
       ⟨{ k.state with generators := generators, next_payload_seq := next, sourced_packets := count }, k.segments, [],
         (out.map (·.1.id.val)).toList, (Arrival.arriving a.target out).toList ++ sourceWake input a⟩) res
 
-/-- **Each packet of a constant source is a step of the specification.** The premises are those of the constructor `constant` of
-    `Sources`. `sized` is what the run says of the arriving packet (`brought_data`, `told`). -/
-theorem constant_sends {net : image.SimulationImage} {brings : Raw → Seen} {marks : Mark} {carried : Nat → Nat → Option Hops} {a : Raw}
-    {seq : Nat} {id slot : Nat} {input : RoleState Rows .host} {plan : Plan HostArm.Kept} {res : TransitionResult Rows .host}
-    {time : Option Nat} {d : image.PacketDescriptor} {b : Born} {position : Usize} (check : Constants net) (one : OneSender net) (flat : Unstaged net)
-    (now : OccursAt net slot input.privateState.rest) (all : Emitters net ⟨id, .host, slot⟩ input) (came : brings a = some (time, d))
-    (sized : kindOf d.kind = .data ∧ (Given net (factsOf d) ∨ Edges.Fits net (factsOf d)))
-    (does : Sources input a { d with ecn_marked := marks a } b) (found : input.privateState.rest.finds d.flow (some position))
-    (plain : ∀ header, d.kind ≠ .TcpData header)
-    (is : plan = inject input a { d with ecn_marked := marks a } (carried a.payload.val a.target.val) b)
-    (follows : Follows a seq plan res) : ConstantSends net brings marks carried a seq input res := by
-  subst is
-  cases does with
-  | preloaded alone =>
-    obtain ⟨i, at', ran⟩ := alone
-    obtain ⟨i', at2, ran'⟩ := found
-    obtain rfl := Option.some.inj (at'.symm.trans at2)
-    cases (Prod.mk.inj (Completion.same (ran.symm.trans ran'))).1
-  | tcp _ kind => exact absurd kind (plain _)
-  | @constant position g g' nodes next count generators out found _ at' size step counted stored =>
-    have flow := now.occurs.named found.choose_spec.1 found.choose_spec.2 at'
-    obtain ⟨c, kind, status, due, token⟩ := constant_due step
-    have length := check.size flat one now at' kind sized.2 sized.1 flow
-    have good := all.at now at' kind
-    rw [now.occurs.image] at size step
-    have timely := good.2
-    simp only [SourceProof.next, status, SourceProof.status] at timely
-    exact ⟨time, d, position, g, g', c, nodes, next, count, out, generators, came, length, at', flow, kind, token, timely.1, due ▸ timely.2, size,
-      (constant_emits step kind length good).1, counted, stored, follows⟩
-
 /-- What `sized` asks, for a packet as the run brings it. -/
 theorem brought_sized {HeapT M A Y : Type} {r : Setting HeapT M A Y} (listed : Listed r.image r.values.identity) (fits : r.fits = Edges.Fits r.net)
     {x : Rust} {s : MachineState Rows} (sync : Synced r.image r.shape x s) {a : Raw} {mark : Bool} (pending : wire a mark ∈ s.pending)

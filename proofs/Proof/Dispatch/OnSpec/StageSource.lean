@@ -17,9 +17,10 @@ open Start (Approved Driven)
 /-- **The sender at the place `i` belongs to no stage.** -/
 def Sourced (stages : Records) (i : Nat) : Prop := ∀ w, stages[i]? ≠ some (some w)
 
-/-- **The checks of the validator for all constant sources of the image.** `Constants` has them only for hosts without stages, but
-    `validate_generators` makes them for each constant source without a stage. It checks a compute interval and a message by other
-    rules, and a compute interval does not meet `constant_shape`. `whole` is as in `Constants`. -/
+/-- **The checks of the validator for the constant sources of the image.** `validate_generators` makes them for each constant source without
+    a stage. It checks a compute interval and a message by other rules, and a compute interval does not meet `constant_shape`. `whole` is
+    about the data packets of the image. The validator checks it only for the packet that a source sends next. The compiler makes no other
+    packet of such a source. -/
 structure ConstantsAll (im : image.SimulationImage) : Prop where
   checked : ∀ s ∈ im.host_states.val, ∀ (i : Nat) g, s.generators.val[i]? = some g → Sourced s.stages.val i → ∀ c, g.kind = .Constant c →
     validate.source.constant_shape c = ok (.Ok ()) ∧ ∃ left, validate.source.constant_remaining g c = ok (.Ok left) ∧
@@ -28,39 +29,6 @@ structure ConstantsAll (im : image.SimulationImage) : Prop where
         validate.source.constant_emission read count g c left im.stop_time_ns packets arrivals = ok (.Ok active)
   whole : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data → ∀ s ∈ im.host_states.val, ∀ (i : Nat) g, s.generators.val[i]? = some g →
     Sourced s.stages.val i → ∀ c, g.kind = .Constant c → g.flow = q.flow → q.size_bytes = c.packet_size_bytes
-
-theorem ConstantsAll.constants {im : image.SimulationImage} (all : ConstantsAll im) : Constants im where
-  checked s inS flat g inG c kind := by
-    obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp inG
-    exact all.checked s inS i g at' (fun w is => flat ⟨w, List.mem_of_getElem? is⟩) c kind
-  whole q inQ data s inS flat g inG c kind flow := by
-    obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp inG
-    exact all.whole q inQ data s inS i g at' (fun w is => flat ⟨w, List.mem_of_getElem? is⟩) c kind flow
-
-/-- On a host with stages, each constant sender has one. A computation, for an image with known lists. -/
-def stagesOnly (im : image.SimulationImage) : Bool :=
-  im.host_states.val.all fun h => h.stages.val.all (·.isNone) || h.generators.val.zipIdx.all fun x =>
-    match x.1.kind, h.stages.val[x.2]? with
-    | .Constant _, some (some _) => true
-    | .Constant _, _ => false
-    | _, _ => true
-
-/-- `ConstantsAll` from `Constants`, if no host has both a stage and a constant source without one. -/
-theorem ConstantsAll.of {im : image.SimulationImage} (flat : Constants im) (alike : stagesOnly im = true) : ConstantsAll im := by
-  have alone : ∀ s ∈ im.host_states.val, ∀ (i : Nat) g, s.generators.val[i]? = some g → Sourced s.stages.val i → ∀ c, g.kind = .Constant c →
-      ¬Staged s.stages.val := by
-    rintro s inS i g at' free c kind ⟨w, mem⟩
-    rcases Bool.or_eq_true_iff.mp (List.all_eq_true.mp alike s inS) with none' | all
-    · cases List.all_eq_true.mp none' _ mem
-    · have here := List.all_eq_true.mp all (g, i) (List.mem_zipIdx_iff_getElem?.mpr at')
-      simp only [kind] at here
-      cases stage : s.stages.val[i]? with
-      | none => simp [stage] at here
-      | some o => cases o with
-        | none => simp [stage] at here
-        | some w => exact free w stage
-  exact ⟨fun s inS i g at' free c kind => flat.checked s inS (alone s inS i g at' free c kind) g (List.mem_of_getElem? at') c kind,
-    fun q inQ data s inS i g at' free c kind => flat.whole q inQ data s inS (alone s inS i g at' free c kind) g (List.mem_of_getElem? at') c kind⟩
 
 variable {net : image.SimulationImage} {slot : Nat} {k : HostArm.Kept} {s₀ : image.HostState}
 
@@ -333,6 +301,17 @@ theorem Steadies.paces {model : SimulationImage Rows} {timed : Nat → Option Co
     cases first.symm.trans host
     exact free w stage
 
+/-- **A timeout of a TCP sender.** -/
+theorem Steadies.expires (arrives : a.kind ≠ .PacketArrival) (timer : a.kind ≠ .PacingTimer)
+    (old : Steadies stop s₀ input.privateState.rest.state.generators.val) (does : TcpTimeout.Timeouts input a plan) :
+    Steadies stop s₀ plan.rest.state.generators.val := by
+  cases does with
+  | stale => exact old
+  | due R =>
+    have sends := Path.set (R := Moved false (flattened input.privateState.rest) a) R.sender (.tcpSend R.prepares)
+    rw [← R.stores] at sends
+    exact old.path ((Path.expired_loop .tcpExpire _ _ R.expires).trans sends) fun move _ => Steady.moved move (flattened_alone _) arrives timer
+
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
 
 /-- **Each step of a host with stages keeps its constant sources to their specification.** -/
@@ -406,13 +385,7 @@ theorem Steadies.step {id : Nat} {mark : Bool} {seq : U64} {rows : List Recorded
         change Steadies _ _ (input.privateState.rest.state.generators.set _ _).val
         rw [alloc.vec.Vec.set_val_eq]
         exact old.set at' fun _ => moves (.pairTimeout (now.occurs.named index find at') step)
-    · rw [call.result]
-      cases call.does with
-      | stale => exact old
-      | due R =>
-        have sends := Path.set (R := Moved r.HPCC (flattened input.privateState.rest) a) R.sender (.tcpSend R.prepares)
-        rw [← R.stores] at sends
-        exact old.path ((Path.expired_loop .tcpExpire _ _ R.expires).trans sends) moves
+    · rw [call.result]; exact old.expires arrives timer call.does
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer', call⟩, _⟩ := call
     rw [call.result]
@@ -438,55 +411,10 @@ def EmittersAll (net : image.SimulationImage) : ∀ n : NodeDescriptor, RoleStat
   | ⟨_, .host, slot⟩, st => ∀ s₀, net.host_states.val[slot]? = some s₀ → Steadies net.stop_time_ns s₀ st.privateState.rest.state.generators.val
   | ⟨_, .switch, _⟩, _ => True
 
-/-- **In each state of a shipped run, each constant source without a stage is where its specification says.** The image may have
-    stages. -/
-theorem shipped_emitters {HPCC SPRAY : Bool} {HeapT M A Y : Type} [Ord M] {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Start.Sides} {im : image.SimulationImage}
-    {x final : Rust} {log : List (Visit HeapT M Rust)} (p : Approved HPCC SPRAY im) (recovery : Recovery im) (stages : Startable im)
-    (check : ConstantsAll im) (silent : Silent im) {mode : scalar.ObservationMode} (start : Start.Starts im mode x)
-    {t : DispatchProof.Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
-    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y}
-    {frames : List (Frame Rows)}
-    (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
-      Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
-    ∀ f ∈ frames, EmittersAll im f.node f.input := by
-  have listed : Listed (Start.first HPCC SPRAY c d sides im x log).setting.image (Start.first HPCC SPRAY c d sides im x log).setting.values.identity :=
-    Start.Launch.listed
-  refine (run.loop.always (EmittersAll im) ?_ ?_).1
-  · rintro ⟨id, role, slot⟩ mem
-    cases role with
-    | switch => trivial
-    | host =>
-      intro s₀ first
-      obtain ⟨h, host, state, _⟩ := host_at run.began mem
-      have copy := (List.forall₂_iff_get.mp start.hosts).2 slot
-        (List.getElem?_eq_some_iff.mp first).1 (List.getElem?_eq_some_iff.mp host).1
-      simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp first).2, (List.getElem?_eq_some_iff.mp host).2] at copy
-      have same : (before.localState ⟨id, .host, slot⟩).privateState.rest.state.generators = s₀.generators := by
-        rw [state, copy.1]; rfl
-      rw [same]
-      intro i g₀ g at₀ at' free
-      cases at₀.symm.trans at'
-      exact check.start (List.mem_of_getElem? first) at₀ free
-  · intro f mem old
-    obtain ⟨member, h, a, mark, seq, rows, req, parent, branch, called⟩ := run.loop.called f mem
-    obtain ⟨x', s, sync, pending, eq⟩ := run.shown f mem
-    obtain ⟨⟨id, role, slot⟩, e, input, res⟩ := f
-    simp only at member parent branch called eq pending
-    subst parent
-    cases role with
-    | switch => trivial
-    | host =>
-      intro s₀ first
-      obtain ⟨s₁, first₁, sided⟩ := shipped_sided p recovery stages start o run mem
-      exact Steadies.step (r := (Start.first HPCC SPRAY c d sides im x log).setting) check p.single stages.joined p.bound.controlled stages.staffed
-        (eq ▸ occurs sync member) first sided.within
-        (fun kind packet brings => ⟨brought_data listed sync pending kind brings, told rfl sync pending (.inr (congrArg EventProof.kind kind)) packet brings⟩)
-        (fun kind carries u known is => noticed_timer rfl silent sync pending kind carries known is) branch called.1 (old s₀ first)
-
 /-! ## The row -/
 
 /-- **Each packet of a constant source is a step of the specification, also on a host with stages.** The premises are those of the
-    constructor `constant` of `Sources`, as in `constant_sends`. `free` says that the packet comes from a constant source, and not
+    constructor `constant` of `Sources`, `sized` is what the run says of the arriving packet (`brought_data`, `told`). `free` says that the packet comes from a constant source, and not
     from a stage. A host without stages has it for each place. -/
 theorem staged_sends {brings : Raw → Seen} {marks : Mark} {carried : Nat → Nat → Option Hops} {a : Raw} {seq : Nat} {id : Nat}
     {input : RoleState Rows .host} {plan : Plan HostArm.Kept} {res : TransitionResult Rows .host} {time : Option Nat} {d : image.PacketDescriptor}

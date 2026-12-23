@@ -160,9 +160,9 @@ theorem vetted : OnSpec.Vetted compiled := by apply vetted_of; each [HostArm.rec
 
 theorem rates : OnSpec.RatesAll compiled := rates_of (by look [])
 
-theorem constants : OnSpec.Constants compiled := by
+theorem constants : OnSpec.ConstantsAll compiled := by
   apply constants_of
-  each []
+  each [List.zipIdx_cons, List.zipIdx_nil]
   all_goals left; look []
 
 theorem answered : ∀ s ∈ compiled.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,

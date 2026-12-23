@@ -20,7 +20,7 @@ import Proof.Dispatch.OnSpec.StageRows
 import Proof.Dispatch.OnSpec.StageSelective
 import Proof.Dispatch.OnSpec.MeteredTakes
 import Proof.Dispatch.OnSpec.MeteredHost
-import Proof.Dispatch.OnSpec.SourceStep
+import Proof.Dispatch.OnSpec.StageSourceIds
 import Proof.Dispatch.OnSpec.Checked
 
 /-! # Each step of a run and the specification of its protocol
@@ -201,11 +201,6 @@ inductive Unlinked (r : Setting HeapT M A Y) : Frame Rows → Prop
   /-- A retransmission timer of a sender with HPCC or Swift fires. -/
   | pairTimeout {id slot a mark input res} (kind : a.kind = .RetransmissionTimeout) (ticks : Ticks r.image a)
       (other : OtherSender input.privateState.rest (tokenFlow r.image a)) : Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
-  /-- A packet of a source with a constant rate arrives at its host, in an image with stages. -/
-  | begins {id slot a mark input res} (staged : ¬Unstaged r.net) (kind : a.kind = .PacketArrival) (time : Option Nat) (packet : image.PacketDescriptor)
-      (brought : r.brings a = some (time, packet)) (position : Usize)
-      (sender : input.privateState.rest.finds packet.flow (some position)) (plain : ∀ header, packet.kind ≠ .TcpData header) :
-      Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
 
 variable {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {mark : Bool} {rows : List Recorded}
   {req : Option scalar.SupersededTimer} {id slot : Nat} {h : model.TransitionHandler}
@@ -226,7 +221,7 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     (hears : Listens r.net input.privateState.rest.state.tcp_receivers)
     (staged : StagedState r.net id slot input) (links : r.HPCC = false → HostLinks r.net ⟨id, .host, slot⟩ input)
     (phase : a.key.phase.val = eventPhase (EventProof.kind a.kind))
-    (sources : Unstaged r.net → Emitters r.net ⟨id, .host, slot⟩ input ∧ Meters r.net ⟨id, .host, slot⟩ input) (constants : Constants r.net)
+    (begun : Sourcing r.net ⟨id, .host, slot⟩ input (wire a mark)) (constants : ConstantsAll r.net)
     (sized : a.kind = .PacketArrival → ∀ time d, r.brings a = some (time, d) → kindOf d.kind = .data ∧ (Given r.net (factsOf d) ∨ Edges.Fits r.net (factsOf d)))
     (classes : SwitchArrive.Classed r.net)
     (flowed : ∀ s ∈ r.net.host_states.val, ∀ g ∈ s.generators.val, ∃ f, flowOf r.net g.flow = some f) (time : a.key.time_ns.val ≤ r.net.stop_time_ns.val)
@@ -265,10 +260,8 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     cases source with
     | preloaded alone _ => exact .inl (.hostIdle (.preloaded kind t d came alone) (by rw [result, planned]; rfl))
     | constant found plain =>
-      by_cases flat : Unstaged r.net
-      · exact .inl (.constantSends (constant_sends constants one flat now (sources flat).1 came (sized kind t d came) does found plain planned
-          ⟨by rw [result]; rfl, by rw [result]; rfl, by rw [result]; rfl⟩))
-      · exact .inr (.begins flat kind t d came _ found plain)
+      exact .inl (.constantSends (begun_sends constants one now begun kind came (sized kind t d came) does found plain planned
+        ⟨by rw [result]; rfl, by rw [result]; rfl, by rw [result]; rfl⟩))
     | tcp found is =>
       exact .inl (.tcpFirst (tcp_first now.occurs came does is found planned ⟨by rw [result]; rfl, by rw [result]; rfl, by rw [result]; rfl⟩))
   | HostRetransmissionTimeout =>
@@ -414,7 +407,8 @@ theorem steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} {mode 
     {frames : List (Frame Rows)} (start : Start.Starts im mode x)
     (run : Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after)
     (staged : ∀ {id slot : Nat} {e : DaysExecutor.Event} {input : RoleState Rows .host} {res : TransitionResult Rows .host},
-      (⟨⟨id, .host, slot⟩, e, input, res⟩ : Frame Rows) ∈ frames → StagedState im id slot input) :
+      (⟨⟨id, .host, slot⟩, e, input, res⟩ : Frame Rows) ∈ frames → StagedState im id slot input)
+    (begun : ∀ f ∈ frames, Sourcing im f.node f.input f.parent) :
     ∀ f ∈ frames, OnSpec r f ∨ Unlinked r f := by
   subst own
   intro f mem
@@ -422,8 +416,7 @@ theorem steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} {mode 
   obtain ⟨x, s, sync, pending, eq⟩ := run.shown f mem
   have time := Run.within run.serial f mem
   have hears := listens checked rfl fits start run f mem
-  have sources := fun flat => And.intro (emitters_steady checks.constants checks.silent p.single flat rfl listed fits start run f mem)
-    (meters_steady checks.rates.rates checks.silent flat rfl fits start run f mem)
+  have begun := begun f mem
   have good : Monitored r.net f.node f.input := by
     cases telemetry : r.HPCC with
     | true => exact monitored_metered p checked telemetry rfl start run f mem
@@ -435,7 +428,7 @@ theorem steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} {mode 
   cases role with
   | host =>
     exact host_step p.single checked.controlled separate (occurs sync member)
-      (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) hears (staged mem) links (phased sync pending) sources checks.constants
+      (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) hears (staged mem) links (phased sync pending) begun checks.constants
       (fun kind _ _ came => brought_sized listed fits sync pending kind came) p.routed.classed (Start.Passed.flow_of p) (time.trans_eq stop) called
   | switch => exact switch_step (port sync member pending) (phased sync pending) p.routed.classed good called
 

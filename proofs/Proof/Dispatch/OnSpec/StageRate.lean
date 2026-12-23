@@ -13,26 +13,6 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm HostArm Assembly
 open Start (Approved Driven)
 
-/-- **The checks of the validator for all rate sources of the image.** `Rates` has them only for hosts without stages, but
-    `validate_packets` makes them for each rate source (`source::rate_remaining`, `source::rate`). -/
-def RatesAll (im : image.SimulationImage) : Prop := ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ r, g.kind = .Rate r →
-  ∃ left, validate.source.rate_remaining g r = ok (.Ok left) ∧
-    ∃ (P T : Type) (read : core.ops.function.Fn P event.PayloadId (Option image.PacketDescriptor))
-      (count : core.ops.function.Fn T (event.PayloadId × U64) Usize) (packets : P) (ticks : T) (active : Bool),
-      validate.source.rate read count g r im.stop_time_ns packets ticks = ok (.Ok active)
-
-theorem RatesAll.rates {im : image.SimulationImage} (all : RatesAll im) : Rates im := fun s inS _ g inG r kind => all s inS g inG r kind
-
-/-- `Rates.start`, for all hosts. A host counts here as an image of its own, which has no stages. -/
-theorem RatesAll.start {im : image.SimulationImage} (all : RatesAll im) :
-    ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, RateSound im.stop_time_ns g g := by
-  intro s inS g inG
-  let bare : image.HostState := { s with stages := alloc.vec.Vec.new _ }
-  have check : Rates { im with host_states := Small.vec [bare] (by simp) } := fun s' inS' _ g inG r kind => by
-    obtain rfl := List.mem_singleton.mp inS'
-    exact all s inS g inG r kind
-  exact check.start (fun s' inS' => by obtain rfl := List.mem_singleton.mp inS'; rintro ⟨_, is⟩; simp [bare, alloc.vec.Vec.new] at is) bare List.mem_cons_self g inG
-
 /-- **A stage starts no rate source.** -/
 theorem starts_no_rate {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64} {sel}
     {g : image.FlowGeneratorState} {stage : Option image.CollectiveStage} {b : Board} {m : Begun} {port : TcpBurst.Port}

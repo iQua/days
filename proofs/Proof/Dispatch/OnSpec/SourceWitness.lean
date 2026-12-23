@@ -1,4 +1,4 @@
-import Proof.Dispatch.OnSpec.SourceStep
+import Proof.Dispatch.OnSpec.StageSourceIds
 import Proof.Dispatch.OnSpec.SourceRate
 import Proof.Dispatch.SwiftImageWitness
 import Proof.Accept.Images.Constant
@@ -86,18 +86,11 @@ theorem alone {im : image.SimulationImage} {g : image.FlowGeneratorState} (hosts
   · rcases p with _ | p <;> rcases q with _ | q <;> simp [sending, vec_val] at at1 at2 ⊢
   all_goals simp [idle, vec_val] at at1 at2
 
-theorem flat {im : image.SimulationImage} {g : image.FlowGeneratorState} (hosts : im.host_states.val = [sending g, idle]) : OnSpec.Unstaged im := by
-  intro s mem
-  rw [hosts] at mem
-  rintro ⟨w, is⟩
-  rcases List.mem_cons.mp mem with rfl | mem
-  · simp [sending, vec_val] at is
-  · obtain rfl := List.mem_singleton.mp mem; simp [idle, vec_val] at is
-
 /-- **The compiled image passes the checks of its constant source.** -/
-theorem constants : OnSpec.Constants constant := by
+theorem constants : OnSpec.ConstantsAll constant := by
   constructor
-  · intro s ms _ g mg c kind
+  · intro s ms i g at' _ c kind
+    have mg := List.mem_of_getElem? at'
     look [] at ms
     rcases ms with rfl | rfl <;> look [] at mg
     subst mg
@@ -106,7 +99,8 @@ theorem constants : OnSpec.Constants constant := by
     · evaluate [shape]
     · evaluate [shape]
     · evaluate [shape, packet, always, constant]
-  · intro q mq _ s ms _ g mg c kind _
+  · intro q mq _ s ms i g at' _ c kind _
+    have mg := List.mem_of_getElem? at'
     look [] at mq ms
     subst mq
     rcases ms with rfl | rfl <;> look [] at mg
@@ -122,9 +116,9 @@ theorem constant_returns : ∃ d g seq, scalar.source.constant 0#u64 6#u64 10000
     packet source 1#u64 = ok (.Ok (some (d, 1000#u64)), g, seq) := by
   evaluate [source, shape, packet]
 
-/-- **The premises of `emitters_steady` about the image hold together.** -/
-theorem constant_premises : OnSpec.Constants constant ∧ OnSpec.Silent constant ∧ HostArm.OneSender constant ∧ OnSpec.Unstaged constant :=
-  ⟨constants, fun q mq notice => (by look [] at mq; subst mq; cases notice), alone (g := source) (by look []), flat (g := source) (by look [])⟩
+/-- **The premises of `emitters_run` and `numbering_run` about the sources of the image hold together.** -/
+theorem constant_premises : OnSpec.ConstantsAll constant ∧ OnSpec.PacketsApart constant ∧ OnSpec.Silent constant ∧ HostArm.OneSender constant :=
+  ⟨constants, .of (by decide +kernel), fun q mq notice => (by look [] at mq; subst mq; cases notice), alone (g := source) (by look [])⟩
 
 /-- What the checks of the credit give, with the numbers of the caller. -/
 private theorem credit (r : image.RateGenerator) (s t c m e : U128) (one : r.rate_denominator.val * 1000000000 = s.val)
@@ -233,8 +227,8 @@ theorem rate_returns : ∃ t g, scalar.source.rate 0#u64 6#u64 100000#u64 ⟨⟨
   simp [more]
 
 /-- **The image passes the checks of its rate source.** -/
-theorem rates : OnSpec.Rates rated := by
-  intro s ms _ g mg r kind
+theorem rates : OnSpec.RatesAll rated := by
+  intro s ms g mg r kind
   look [] at ms
   rcases ms with rfl | rfl <;> look [] at mg
   subst mg
@@ -242,9 +236,5 @@ theorem rates : OnSpec.Rates rated := by
   refine ⟨2#u64, ?_, Unit, Unit, always (some packet), always 1#usize, (), (), true, ?_⟩
   · evaluate [bucket, U128.checked_mul, core.option.Option.map]
   · exact checked
-
-/-- **The premises of `meters_steady` about the image hold together.** -/
-theorem rate_premises : OnSpec.Rates rated ∧ OnSpec.Silent rated ∧ OnSpec.Unstaged rated :=
-  ⟨rates, fun q mq notice => (by look [] at mq; subst mq; cases notice), flat (g := pacer .Blocked 0#u64 0#u128) (by look [])⟩
 
 end DispatchProof.Small.Source

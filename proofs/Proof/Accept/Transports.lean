@@ -113,24 +113,23 @@ theorem recovery_of {im : Image}
 theorem rates_of {im : Image} (none' : ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val, ∀ r, g.kind ≠ .Rate r) : OnSpec.RatesAll im :=
   fun h mh g mg r is => absurd is (none' h mh g mg r)
 
-/-- `Constants` from the checks of each sender. A sender has another kind, or its host has stages, or its three checks return. -/
-theorem constants_of {im : Image} (each : ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val,
-    ((∀ c, g.kind ≠ .Constant c) ∨ ∃ s ∈ h.stages.val, s.isSome = true) ∨ ∃ c, g.kind = .Constant c ∧
-      validate.source.constant_shape c = ok (.Ok ()) ∧ ∃ left, validate.source.constant_remaining g c = ok (.Ok left) ∧
+/-- `ConstantsAll` from the checks of each sender. A sender has another kind, or it has a stage, or its three checks return. -/
+theorem constants_of {im : Image} (each : ∀ h ∈ im.host_states.val, ∀ x ∈ h.generators.val.zipIdx,
+    ((∀ c, x.1.kind ≠ .Constant c) ∨ ∃ w, h.stages.val[x.2]? = some (some w)) ∨ ∃ c, x.1.kind = .Constant c ∧
+      validate.source.constant_shape c = ok (.Ok ()) ∧ ∃ left, validate.source.constant_remaining x.1 c = ok (.Ok left) ∧
         ∃ (read : core.ops.function.Fn Unit event.PayloadId (Option Packet)) (count : core.ops.function.Fn Unit (event.PayloadId × U64) Usize)
-          (active : Bool), validate.source.constant_emission read count g c left im.stop_time_ns () () = ok (.Ok active) ∧
-          ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data → g.flow = q.flow → q.size_bytes = c.packet_size_bytes) : OnSpec.Constants im := by
-  have checked : ∀ h ∈ im.host_states.val, ¬OnSpec.Staged h.stages.val → ∀ g ∈ h.generators.val, ∀ c, g.kind = .Constant c → _ :=
-    fun h mh alone g mg c kind => ((each h mh g mg).resolve_left fun other => other.elim (fun other => other c kind) fun ⟨s, mem, is⟩ => by
-      obtain ⟨w, rfl⟩ := Option.isSome_iff_exists.mp is
-      exact alone ⟨w, mem⟩)
+          (active : Bool), validate.source.constant_emission read count x.1 c left im.stop_time_ns () () = ok (.Ok active) ∧
+          ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data → x.1.flow = q.flow → q.size_bytes = c.packet_size_bytes) : OnSpec.ConstantsAll im := by
+  have checked : ∀ h ∈ im.host_states.val, ∀ (i : Nat) g, h.generators.val[i]? = some g → OnSpec.Sourced h.stages.val i → ∀ c, g.kind = .Constant c → _ :=
+    fun h mh i g at' free c kind => (each h mh (g, i) (List.mem_zipIdx_iff_getElem?.mpr at')).resolve_left fun other =>
+      other.elim (fun other => other c kind) fun ⟨w, is⟩ => free w is
   constructor
-  · intro h mh alone g mg c kind
-    obtain ⟨c', kind', shape, left, remains, read, count, active, emission, _⟩ := checked h mh alone g mg c kind
+  · intro h mh i g at' free c kind
+    obtain ⟨c', kind', shape, left, remains, read, count, active, emission, _⟩ := checked h mh i g at' free c kind
     cases kind.symm.trans kind'
     exact ⟨shape, left, remains, _, _, read, count, (), (), active, emission⟩
-  · intro q mq data h mh alone g mg c kind flow
-    obtain ⟨c', kind', _, _, _, _, _, _, _, whole⟩ := checked h mh alone g mg c kind
+  · intro q mq data h mh i g at' free c kind flow
+    obtain ⟨c', kind', _, _, _, _, _, _, _, whole⟩ := checked h mh i g at' free c kind
     cases kind.symm.trans kind'
     exact whole q mq data flow
 
@@ -221,9 +220,9 @@ theorem vetted : OnSpec.Vetted compiled := by
     | exact Small.Swift.vetted
     | (apply vetted_of; each [HostArm.receiversOf] <;> simp; done)
 theorem rates : OnSpec.RatesAll compiled := rates_of (by look [])
-theorem constants : OnSpec.Constants compiled := by
+theorem constants : OnSpec.ConstantsAll compiled := by
   apply constants_of
-  each []
+  each [List.zipIdx_cons, List.zipIdx_nil]
   all_goals first
     | (left; look []; done)
     | (right

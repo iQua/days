@@ -283,7 +283,7 @@ noncomputable def fallback (n : NodeDescriptor) : RoleState Assembly.Rows n.kind
 /-- **An accepted image with these returns has a run**, and it meets each premise of `accepted_run`. -/
 theorem realized (a : Accepted false false SWIFT im last) {q q' : Pending} {x' : State} (new : started im = ok x) (load : loaded im = ok q)
     (run : ∀ marks, Ran SWIFT im horizon marks q x (alloc.vec.Vec.new _) (alloc.vec.Vec.new _) log q' x') :
-    Start.Starts im .Summary x ∧ ∃ before frames after,
+    Start.Starts im .Summary x ∧ ∃ before frames after, InitialMachine (launch SWIFT im horizon x log).setting.image before ∧
       Execution (containers (marking im x log)) (driver SWIFT im horizon) (launch SWIFT im horizon x log).setting.image
         (pinned (Dispatched (ranBodies SWIFT (launch SWIFT im horizon x log).setting)) origin) (launch SWIFT im horizon x log).setting.shape
         q before x () q' x' log frames after ∧
@@ -308,8 +308,8 @@ theorem realized (a : Accepted false false SWIFT im last) {q q' : Pending} {x' :
       | Ok => cases ok_injective same; exact load }
   obtain ⟨calls, memory⟩ := run (marking im x log)
   let _ : Ord L := ⟨fun _ _ => .eq⟩
-  obtain ⟨before, _, _, frames, after, ran, sees⟩ := accepted_run a start (k.driven a) (k.agree a) rfl (k.fallback (SWIFT := SWIFT) (horizon := horizon) (x := x) (log := log)) startup calls memory
-  exact ⟨start, before, frames, after, ran, sees⟩
+  obtain ⟨before, init, _, frames, after, ran, sees⟩ := accepted_run a start (k.driven a) (k.agree a) rfl (k.fallback (SWIFT := SWIFT) (horizon := horizon) (x := x) (log := log)) startup calls memory
+  exact ⟨start, before, frames, after, init, ran, sees⟩
 
 end Checks
 /-! ## The returns for a compiled image -/

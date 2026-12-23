@@ -58,9 +58,9 @@ theorem reno_run :
         start.out before start.state () two.out two.state log frames after ∧ frames.length = 2 ∧
       Ledger.Sees HostArm.kindOf (Completion.ledger two.state) (observe after) ∧
       ∀ f ∈ frames, OnSpec.OnSpec r f ∨ OnSpec.Unlinked r f := by
-  obtain ⟨start', before, frames, after, run, sees⟩ := checks.realized accepts start.state_eq start.out_eq ran
+  obtain ⟨start', before, frames, after, init, run, sees⟩ := checks.realized accepts start.state_eq start.out_eq ran
   let _ : Ord L := ⟨fun _ _ => .eq⟩
   exact ⟨before, frames, after, run, by simpa [log] using (congrArg List.length run.batches).symm, sees,
-    accepted_on_spec accepts start' (checks.driven accepts) run⟩
+    accepted_on_spec accepts start' (checks.driven accepts) init run⟩
 
 end DispatchProof.Accept.Reno

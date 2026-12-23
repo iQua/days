@@ -63,7 +63,9 @@ theorem spec_premises : SwiftApproved compiled ∧ OnSpec.Checked compiled := by
   exact ⟨approved, {
     recovery := .bare fun h mem => by look [] at mem; rcases mem with rfl | rfl <;> rfl
     vetted := vetted
-    constants := ⟨fun h mh _ g mg c is => absurd is ((none' h mh g mg).1 c), fun _ _ _ h mh _ g mg c is => absurd is ((none' h mh g mg).1 c)⟩
+    constants := ⟨fun h mh i g at' _ c is => absurd is ((none' h mh g (List.mem_of_getElem? at')).1 c),
+      fun _ _ _ h mh i g at' _ c is => absurd is ((none' h mh g (List.mem_of_getElem? at')).1 c)⟩
+    numbered := .of (by decide +kernel)
     rates := fun h mh g mg r is => absurd is ((none' h mh g mg).2 r)
     stages := .flat (by look [])
     silent := by unfold OnSpec.Silent; look [] }⟩
