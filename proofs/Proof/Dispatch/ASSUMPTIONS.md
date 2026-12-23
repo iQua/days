@@ -45,8 +45,10 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `Passed`: `carried` (no bytes in a timer token, some in a TCP segment; each packet has a flow) | Validator, extracted, except for the flow of a compute token | A, the facts that follow |
 | `Passed`: `one` (each switch has one queue) | Compiler; the validator asks for at most one | A |
 | `Passed`: `few` (at most 2^30 stored path choices) | Nobody: a size limit of the proof | - |
-| `Passed`, the rest: tables, ids, senders, receivers, tokens | Validator | A, not `tables` |
-| `bound`, `separate`: TCP segments and DCTCP; the pairs with selective records | Validator | A |
+| `Passed`, the rest: tables, ids, senders, receivers, tokens | Validator, except for `asked` in the next row | A, not `tables`; `claims` in a weaker form |
+| `asked`, for a rate or DCQCN source that has finished or stopped (`rate_remaining` accepts its counters) | Compiler; the validator makes this call only for a source that still sends | A |
+| `bound`, `separate`: TCP segments, receivers and DCTCP; the state of RoCE pairs and DCQCN sources; the pairs with selective records | Validator, except for `late` | A, only the TCP segments and DCTCP, and `separate` |
+| `bound.late`: a DCQCN source whose next tick is after the stop has room for the credit of one tick | Compiler: such a source starts with no credit | - |
 | `ranked`: the order of static-priority queues | Validator, extracted | A |
 | `flag`: `HPCC` is the result of `image_has_hpcc` (so without HPCC no port has telemetry) | The driver takes its flag from this extracted function; for Swift the validator, which refuses HPCC with it | - |
 | `paced`: WFQ clocks and tags | Validator | A |
@@ -61,7 +63,8 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `Watching`: `away` (no monitor watches a link of its own switch) | Compiler | A |
 | `Staging`: compute stages and stage messages | Validator | A |
 | `Starts`: the state is the one that `new` returned | Proved (`new_starts`), up to 2^30 packets | - |
-| `Driven`, `ops`, `moded`, `channels`: the shipped dispatcher and tables, with the flags of the image | Review of the driver | - |
+| `Driven`, the tables `t` and `channels`: the tables of nodes, links, routes and channels are those of the checks | Validator, extracted; only review joins the calls | - |
+| `Driven`, the rest, `ops`, `moded`: the driver runs this image to its stop time, with the shipped dispatcher and the flags of the image | Review of the driver | - |
 | `Startup`: the shipped loader returned the event queue with the initial events | Contract: it fits into memory | - |
 | `Calls`: the calls of the loop | Proved (`recover`) for a driver that returns without an error | - |
 | `Orders`, only in `Screened.residents`: the sort returns the same packets in the order of their ids | Contract | - |
@@ -72,7 +75,8 @@ we know. *Contract* is an assumption about a library container or the memory.
 
 *A* is 122 compiled configurations and 854 checkpoints of their runs. *B* is nine sprayed
 configurations and 460 checkpoints. *C* is three configurations with Swift. The check
-evaluated the premise on each image, and none broke it. "-" means that this check did not cover the premise.
+evaluated the premise on each image, and none broke it. For `claims` it asked for less than the premise of that time,
+which no image with a plain DCQCN source met. The premise is now the fact that was checked. "-" means that this check did not cover the premise.
 
 ## What the proof constructs
 
@@ -512,8 +516,11 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
      ([SenderChecks.lean](SenderChecks.lean)).
    - `claims`: a pending pacing timer carries a token, or an unmarked packet
      that is plain data or a stage notice (`validate_events`,
-     `validate_generators`). For these packets the field is the return of
-     `validate.senders.compute_token` or `validate.senders.stage_notice`.
+     `validate_generators`). The packet is the token of a compute stage
+     (`validate.senders.compute_token`), a stage notice
+     (`validate.senders.stage_notice`), or the next packet of a paced source, for
+     DCQCN by `validate.dcqcn.sender`. Before December 22, 2026, the field left out the last
+     case, so `first_run` said nothing about an image with a plain DCQCN source.
    - `issued`: the host issued the ids that its TCP senders hold
      (`HostArm.IdsIssued`). A scheduled TCP sender has a packet id below the
      counter of its host (`validate_scheduled_payload_sequence`). An active timer
@@ -1693,7 +1700,7 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
 
    [ImageWitness.lean](ImageWitness.lean) proves the premises about the image
    together for one image, and [SwiftImageWitness.lean](SwiftImageWitness.lean) does
-   it for `first_swift_run`. No theorem says yet that a concrete run meets all premises.
+   it for `first_swift_run`. [DcqcnImageWitness.lean](DcqcnImageWitness.lean) has a plain DCQCN source. No theorem says yet that a concrete run meets all premises.
 
    **The nine arms of one run**, in [Assembly.lean](Assembly.lean). `assembled`
    takes what each arm proves (`Proves`) and gives the `Execution` of the
@@ -1779,6 +1786,9 @@ configuration and compares the result with the term in
 [SmallImage.lean](SmallImage.lean), field for field. The image has no
 stage, so `Staging` holds there without a case. The witness does not cover
 `Used`, `Driven`, `Startup`, the calls of the loop and `StorageOK`.
+[DcqcnImageWitness.lean](DcqcnImageWitness.lean) proves the same for an image with
+one plain DCQCN source ([SmallDcqcnImage.lean](SmallDcqcnImage.lean), the same test), without PFC
+and weighted fair queues.
 [SwiftImageWitness.lean](SwiftImageWitness.lean) proves the same for
 `first_swift_run`, with `SwiftApproved`, for an image with one Swift pair
 ([SmallSwiftImage.lean](SmallSwiftImage.lean), the same test). Its ports are FIFO without
