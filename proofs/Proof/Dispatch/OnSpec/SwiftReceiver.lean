@@ -178,8 +178,8 @@ def SwiftDrained (net : image.SimulationImage) (token : Nat) (a : Raw) (mark : B
     k.state.swift_receivers = some rs ∧ rs.receivers.val[position.val]? = some r ∧ r.flow.val = token ∧ r.drain_timer_payload = a.payload ∧
     Listed net r ∧ SwiftSpec.onDrain (receiverConfigOf r) (receiverStateOf r) net.stop_time_ns.val a.key.time_ns.val = .ok sr ∧
     receiverStateOf r' = sr.state ∧ setup r' = setup r ∧ due.map (·.val) = sr.nextDrainTimerNs ∧
-    Follows input a mark seq (unqueued input { k with state := { k.state with swift_receivers := some { receivers := rs.receivers.set position r' } } }
-      (drainOps a.target a.payload due)) res
+    Follows input a mark seq { still input { k with state := { k.state with swift_receivers := some { receivers := rs.receivers.set position r' } } } with
+      ops := drainOps a.target a.payload due } res
 
 /-- **Each drain timer is a step of the specification.** -/
 theorem swift_drained {flow : event.FlowId} {token : Nat} {b : Born} (own : flow.val = token) (now : OccursAt net slot input.privateState.rest)
@@ -197,6 +197,6 @@ theorem swift_drained {flow : event.FlowId} {token : Nat} {b : Born} (own : flow
   refine ⟨rs, position, r, r', sr, due, has, here, by rw [named]; exact own, token, config, spec, state, on_drain_setup _ step, due',
     follows.state.trans ?_, follows.sends, follows.cancels⟩
   have quiet : (drainOps a.target a.payload due).any waking = false := by cases due <;> rfl
-  simp [follow, unqueued, HostArm.takes, HostArm.joining, HostArm.line, quiet, still, Join.marks]
+  simp [follow, OnSpec.still, HostArm.takes, HostArm.joining, HostArm.line, quiet, still, Join.marks]
 
 end DispatchProof.OnSpec

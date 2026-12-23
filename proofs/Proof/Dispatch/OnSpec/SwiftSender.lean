@@ -66,8 +66,8 @@ def SwiftReply (said : swift.SwiftFeedbackKind) (net : image.SimulationImage) (c
     k.state.generators.val[position.val]? = some g ∧ g.flow = packet.flow ∧ g.kind = .Swift q ∧ Configured net g.flow q ∧
     SwiftSpec.onFeedback (senderConfigOf q) (swiftState g q) net.stop_time_ns.val a.key.time_ns.val (feedbackHeaderOf said header) = .ok r ∧
     Became g g' q q' r.state ∧ Recounted g g' q' 1 ∧ tick.map (·.val) = r.paceTimerNs ∧ deadline.map (·.val) = r.newRtoNs ∧
-    Follows input a mark seq (unqueued input { k with state := { k.state with generators := k.state.generators.set position g' } }
-      (asks a.target q.pacing_timer_payload tick deadline)) res (r.supersededRtoNs.map fun t => ⟨.roce q.pacing_timer_payload.val, t⟩)
+    Follows input a mark seq { still input { k with state := { k.state with generators := k.state.generators.set position g' } } with
+      ops := asks a.target q.pacing_timer_payload tick deadline } res (r.supersededRtoNs.map fun t => ⟨.roce q.pacing_timer_payload.val, t⟩)
 
 /-- **Each ACK, NACK and resource NACK at a Swift sender is a step of the specification.** -/
 theorem swift_reply {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} (now : OccursAt net slot input.privateState.rest)

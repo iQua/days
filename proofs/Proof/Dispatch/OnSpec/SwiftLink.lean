@@ -36,7 +36,7 @@ theorem LinkSide.swift_step {s₀ : image.HostState} (now : OccursAt r.net slot 
     (side : Sided r.net s₀ input.privateState.rest) (old : LinkSide r.net s₀ input.privateState.rest) :
     LinkSide r.net s₀ res.nextState.privateState.rest := by
   cases call with
-  | common call => exact old.step now one joined all staffed separate first phase call told flowed side
+  | common call _ _ => exact old.step now one joined all staffed separate first phase call told flowed side
   | sends call => exact old.serves (write := stamped) call
   | data _ does follows =>
     rw [follows.rest]
@@ -59,7 +59,7 @@ theorem LinkSide.swift_step {s₀ : image.HostState} (now : OccursAt r.net slot 
     · split at opens
       exacts [revived_unmoved opens, opens.1 ▸ .refl _]
     · exact opens.elim
-  | drain _ does follows =>
+  | drain _ _ does follows =>
     rw [follows.rest]
     obtain ⟨_, _, _, _, _, _, _, _, _, _, rfl⟩ := does
     exact old.still _ rfl rfl rfl rfl
