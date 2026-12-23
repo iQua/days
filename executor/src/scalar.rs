@@ -1099,7 +1099,7 @@ pub(crate) fn handlers(image: &SimulationImage) -> Handlers {
         Handlers::Swift
     } else if image_has_hpcc(image) {
         Handlers::Hpcc
-    } else if image.has_spray() {
+    } else if image.spray.is_some() {
         Handlers::Spray
     } else {
         Handlers::Static
