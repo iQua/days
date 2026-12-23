@@ -1,4 +1,5 @@
 # A broadcast over three hosts with RoCE, and one Swift flow beside it: the host that forwards the data waits for them.
+# The broadcast starts one microsecond after the Swift flow, so the first two events of the run belong to this flow.
 seed = 16
 edges = [[0, 1], [1, 2]]
 hosts = [0, 1, 2]
@@ -19,7 +20,7 @@ flow_count = 3
 sources = [0, 1, 2]
 
 [collective.traffic]
-initial_delay = 0.0
+initial_delay = 0.000001
 size = 2000
 arr_dist = { type = "Uniform", low = 1, high = 1 }
 pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }

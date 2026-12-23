@@ -7,9 +7,9 @@ import Proof.Dispatch.Projection
 
 `accepted_run`, `accepted_on_spec` and `accepted_swift_on_spec` speak of each run of an accepted image. This file gives them
 one: the shipped driver with an event queue of two sorted lists ([Instances.lean](../Fel/Instances.lean)), on an image
-without monitors and without stages. A file about one image evaluates `started`, `loaded` and the calls of each step of the driver
+without monitors and without notices to the stages of other ranks. A file about one image evaluates `started`, `loaded` and the calls of each step of the driver
 (`driver_step`), and states the few returns of `Checks`. `realized` then meets every premise of the theorems.
-[RenoRun.lean](RenoRun.lean) is such a run. -/
+[RenoRun.lean](RenoRun.lean) and [StagesSwiftRun.lean](StagesSwiftRun.lean) are such runs. -/
 
 namespace DispatchProof.Accept
 
@@ -134,7 +134,7 @@ def fresh (T : Type) [BEq T] [LawfulBEq T] : PfcControl.Validated.SetWrite (clai
   obtain ⟨no, rfl⟩ := run
   simpa using no⟩
 
-/-- **What the validator returned for the tables of the image.** The image has no monitor, no stage and no spray plan. -/
+/-- **What the validator returned for the tables of the image.** The image has no monitor, no notice to a stage of another rank and no spray plan. -/
 structure Checks (im : Image) (last : Notes) : Prop where
   links : validate.structure.links im.nodes.deref im.links.deref = ok (.Ok ())
   flows : ∀ f ∈ im.flows.val, validate.channel.ends im.nodes.deref f = ok (.Ok ())

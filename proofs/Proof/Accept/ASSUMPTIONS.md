@@ -15,7 +15,10 @@ All images are in their first state. No configuration makes a token bucket sourc
 
 `reno_run` ([RenoRun.lean](RenoRun.lean)) is a run that meets all premises of `accepted_run` and `accepted_on_spec`: the extracted driver
 takes the two steps of the image `Reno` before 500 ns, a TCP timer that admits two segments and the start of the first transmission. Its event
-queue is two sorted lists that meet the contract of the queue, and not the queue of the engine. There is no such run for `accepted_swift_on_spec` yet.
+queue is two sorted lists that meet the contract of the queue, and not the queue of the engine. `swift_run`
+([StagesSwiftRun.lean](StagesSwiftRun.lean)) is such a run for `accepted_run` and `accepted_swift_on_spec`, with the same kind of queue. It has the two
+steps of the image `StagesSwift` before 500 ns: the tick of the Swift sender, at a host that also has stages, and the start of its first
+transmission. No step of it starts or ends a stage.
 
 ## Outside of `Accepted`
 
