@@ -1,40 +1,6 @@
 import Proof.Accept.Literal
 
-/-! # The compiled image of a host with a constant source and a compute stage
-
-`tests/accept_images.rs` wrote the terms from this configuration. The host 0 stores two constant senders: the source at the place 0 has no
-stage, and the compute interval at the place 1 has one.
-
-```toml
-# A constant source at a host that also has a compute stage.
-seed = 16
-edges = [[0, 1]]
-hosts = [0, 1]
-duration = 0.0001
-
-[switch]
-port_rate = 8000000000
-capacity = 100
-discipline = "FIFO"
-drop = "TailDrop"
-
-[[compute]]
-name = "forward"
-hosts = [0]
-duration_ns = 5000
-
-[[flow]]
-flow_type = "PacketDistribution"
-priority = 0
-graph = [[0, 1]]
-
-[flow.traffic]
-initial_delay = 0.0
-size = 4000
-arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
-pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
-```
--/
+/-! `tests/accept_images.rs` makes this file from `tests/accept/StageSource.toml`. -/
 
 namespace DispatchProof.Accept.StageSource
 

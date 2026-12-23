@@ -1,61 +1,8 @@
 import Proof.Accept.Literal
 
-/-! # The compiled image of a small configuration in the mode `Feedback`
+/-! `tests/accept_images.rs` makes this file from `tests/accept/SprayFeedback.toml`. -/
 
-`tests/accept_images.rs` wrote the terms from this configuration. It is `tests/accept/Spray.toml` with other values for `[routing]`.
-
-```toml
-# As Spray.toml, in the mode feedback with four values.
-seed = 26
-duration = 0.0005
-
-[topology]
-category = "SpectrumX"
-
-[topology.spectrum_x]
-gpus = 2
-gpus_per_server = 1
-nics_per_asw = 1
-psws = 2
-gpu_type = "H100"
-nic_rate_bps = 8000000000
-uplink_rate_bps = 8000000000
-nvlink_rate_bps = 8000000000
-link_delay_ns = 100
-nvlink_delay_ns = 25
-
-[routing]
-policy = "Spray"
-spray = "feedback"
-entropy_count = 4
-hold_ns = 5000
-saturated_pct = 50
-
-[switch]
-capacity = 100
-discipline = "FIFO"
-drop = "TailDrop"
-
-[[flow]]
-flow_type = "RoCE"
-graph = [[0, 1]]
-
-[flow.traffic]
-initial_delay = 0.0
-size = 4000
-arr_dist = { type = "Uniform", low = 1, high = 1 }
-pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
-
-[flow.traffic.roce]
-congestion_control = "none"
-recovery = "selective"
-reorder_packets = 32
-retry_limit = 16
-retransmit_timeout_ns = 500000
-```
--/
-
-namespace DispatchProof.Accept.FeedbackWitness
+namespace DispatchProof.Accept.SprayFeedback
 
 open Aeneas Aeneas.Std RustTime
 open DispatchProof.Small (vec)
@@ -132,4 +79,4 @@ def compiled : image.SimulationImage := {
   initial_events := vec events, seed := #26, stage_joins := list![], seeded_all_to_alls := list![],
   stage_streams := list![], spray := some ({ config := { mode := .Feedback , entropy_count := #4, saturated_pct := #50, hold_ns := #5000 }, fabric := { kind := .Rail , param_a := #2, param_b := #2, host_switch := list![#0, #1], host_uplink := list![#0, #1], host_downlink := list![#2, #5], link_a := list![#3, #4, #6, #7], link_b := list![#8, #9, #10, #11], link_c := list![], link_d := list![] }, flows := list![{ flow_key := #1640916603687081509, routed := true, src_slot := #0, dst_slot := #1, send_ordinal := #0, feedback := some ({ cursor := #0, blocked_until := list![#0, #0, #0, #0], fifo_prev := list![#4294967295, #4294967295, #4294967295, #4294967295], fifo_next := list![#4294967295, #4294967295, #4294967295, #4294967295], fifo_head := #4294967295, fifo_tail := #4294967295, fifo_count := #0 }) }], packet_choices := list![] }) }
 
-end DispatchProof.Accept.FeedbackWitness
+end DispatchProof.Accept.SprayFeedback

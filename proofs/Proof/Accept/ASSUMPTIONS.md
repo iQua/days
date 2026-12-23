@@ -7,9 +7,9 @@ prove from it the premises of `whole_run` about the image, and `accepted_run`, `
 
 ## Witnesses
 
-`image_accepted` in each of the 19 image files says that the validator's checks return `Ok` for one compiled image. The configurations
-of 16 of them are in [tests/accept](../../../tests/accept): `Constant`, `Reno`, `Cubic`, `Dctcp`, `GoBackN`, `Selective`, `Hpcc`,
-`Credits`, `PfcClasses`, `Spray`, `SprayTcp`, `Stages`, `StagesSelective`, `StagesSwift`, `Notice`, `Compute`. [accept_images.rs](../../../tests/accept_images.rs) compiles them and
+`image_accepted` in each of the 21 image files says that the validator's checks return `Ok` for one compiled image. The configurations
+of 18 of them are in [tests/accept](../../../tests/accept): `Constant`, `Reno`, `Cubic`, `Dctcp`, `GoBackN`, `Selective`, `Hpcc`,
+`Credits`, `PfcClasses`, `Spray`, `SprayTcp`, `SprayFeedback`, `Stages`, `StagesSelective`, `StagesSwift`, `StageSource`, `Notice`, `Compute`. [accept_images.rs](../../../tests/accept_images.rs) compiles them and
 compares the result with `Images/<name>.lean`. `Main`, `Dcqcn` and `Swift` are the images of [Dispatch](../Dispatch/ASSUMPTIONS.md).
 All images are in their first state. No configuration makes a token bucket source (`FlowGeneratorKind::Rate`).
 

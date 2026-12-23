@@ -19,7 +19,6 @@ imports = [
   "Proof.Accept.Stages",
   "Proof.Dispatch.OnSpec.StageWitness",
   "Proof.Dispatch.OnSpec.StageSwiftWitness",
-  "Proof.Dispatch.OnSpec.StageSourceImage",
   "Proof.Dispatch.OnSpec.StageSourceWitness",
   "Proof.Accept.Swift",
 ]

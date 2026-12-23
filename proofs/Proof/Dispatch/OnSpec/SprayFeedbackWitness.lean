@@ -3,7 +3,7 @@ import Proof.Dispatch.OnSpec.SprayFeedbackRun
 
 /-! # A compiled image meets the premises about the mode `Feedback`
 
-The compiler makes the image of [SprayFeedbackImage.lean](SprayFeedbackImage.lean) from the configuration there: one flow over the two paths of a
+The compiler makes the image of [SprayFeedback.toml](../../../../tests/accept/SprayFeedback.toml): one flow over the two paths of a
 rail fabric, with four values and a hold time of 5000 ns. The validator accepts it (`image_accepted`), and it has all premises of `feedback_run` about an image. The
 last theorem evaluates the specification on it: a congestion note blocks the value of the first packet, and the selection leaves it out
 until the hold time is over. -/
@@ -13,7 +13,7 @@ open DispatchProof Model Completion Assembly Start SwitchArm
 open HostArm (kindOf pathsOf sprays)
 open DispatchProof.Small DispatchProof.Accept
 
-namespace DispatchProof.Accept.FeedbackWitness
+namespace DispatchProof.Accept.SprayFeedback
 
 open OnSpec SpraySpec SprayProof
 
@@ -50,4 +50,4 @@ theorem note_steers :
       (first.bind fun a => (noted 3 a.2).bind (second 5100)) = some 3 := by
   decide +kernel
 
-end DispatchProof.Accept.FeedbackWitness
+end DispatchProof.Accept.SprayFeedback

@@ -43,6 +43,20 @@ theorem Routes.aimed {value : U32} {way : spray.DecodedPath} (is : Routes im pla
   unfold Routes at *
   rw [key, src, dst]; exact is
 
+/-- The shipped count of the paths of a flow is the one of the specification. -/
+theorem ways_counted {ep} (wired : SprayProof.FabricWired plan.fabric ep)
+    (inside : f.src_slot.val < plan.fabric.host_switch.val.length ∧ f.dst_slot.val < plan.fabric.host_switch.val.length) {m : U32}
+    (count : ways plan f = ok m) : pathCount plan f = some m.val := by
+  have srcVal : (UScalar.cast .Usize f.src_slot).val = f.src_slot.val := SprayProof.u32_to_usize_val _
+  have dstVal : (UScalar.cast .Usize f.dst_slot).val = f.dst_slot.val := SprayProof.u32_to_usize_val _
+  have here : (UScalar.cast .Usize f.src_slot).val < plan.fabric.host_switch.val.length := srcVal ▸ inside.1
+  have there : (UScalar.cast .Usize f.dst_slot).val < plan.fabric.host_switch.val.length := dstVal ▸ inside.2
+  unfold ways at count
+  rw [StoreProof.vindex _ _ here, StoreProof.vindex _ _ there, bind_ok, bind_ok] at count
+  obtain ⟨r, ran, eq⟩ := SprayProof.candidate_count_refines plan.fabric.kind plan.fabric.param_a plan.fabric.param_b _ _ wired.params_match
+  obtain rfl := Completion.same (ran.symm.trans count)
+  simp only [pathCount, List.getElem?_eq_getElem inside.1, List.getElem?_eq_getElem inside.2, Option.bind_eq_bind, Option.bind_some, eq, srcVal, dstVal]
+
 /-- What the shipped selection returns is the choice of the specification. -/
 private theorem Picks.selects (wired : ∃ ep, SprayProof.FabricWired plan.fabric ep)
     (inside : f.src_slot.val < plan.fabric.host_switch.val.length ∧ f.dst_slot.val < plan.fabric.host_switch.val.length)
@@ -50,16 +64,7 @@ private theorem Picks.selects (wired : ∃ ep, SprayProof.FabricWired plan.fabri
     Selects im plan f f.send_ordinal.val value.val ∧ next.val = f.send_ordinal.val + 1 := by
   obtain ⟨ep, wired⟩ := wired
   obtain ⟨m, count, picks⟩ := picks
-  have srcVal : (UScalar.cast .Usize f.src_slot).val = f.src_slot.val := SprayProof.u32_to_usize_val _
-  have dstVal : (UScalar.cast .Usize f.dst_slot).val = f.dst_slot.val := SprayProof.u32_to_usize_val _
-  have counted : pathCount plan f = some m.val := by
-    have here : (UScalar.cast .Usize f.src_slot).val < plan.fabric.host_switch.val.length := srcVal ▸ inside.1
-    have there : (UScalar.cast .Usize f.dst_slot).val < plan.fabric.host_switch.val.length := dstVal ▸ inside.2
-    unfold ways at count
-    rw [StoreProof.vindex _ _ here, StoreProof.vindex _ _ there, bind_ok, bind_ok] at count
-    obtain ⟨r, ran, eq⟩ := SprayProof.candidate_count_refines plan.fabric.kind plan.fabric.param_a plan.fabric.param_b _ _ wired.params_match
-    obtain rfl := Completion.same (ran.symm.trans count)
-    simp only [pathCount, List.getElem?_eq_getElem inside.1, List.getElem?_eq_getElem inside.2, Option.bind_eq_bind, Option.bind_some, eq, srcVal, dstVal]
+  have counted : pathCount plan f = some m.val := ways_counted wired inside count
   unfold Selects
   cases kind : plan.config.mode with
   | Feedback => exact absurd kind mode
