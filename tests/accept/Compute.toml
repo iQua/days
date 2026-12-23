@@ -1,0 +1,22 @@
+# A compute stage at each of two hosts, and a second one that waits for it.
+seed = 16
+edges = [[0, 1]]
+hosts = [0, 1]
+duration = 0.0001
+
+[switch]
+port_rate = 8000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[compute]]
+name = "forward"
+hosts = [0, 1]
+duration_ns = 5000
+
+[[compute]]
+name = "backward"
+hosts = [0, 1]
+duration_ns = 7000
+after = "forward"

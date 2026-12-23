@@ -58,6 +58,7 @@ theorem vetted : OnSpec.Vetted compiled := by
     · check []
 
 /-- **The premises of `swift_run_on_spec` about the image hold together.** -/
-theorem spec_premises : SwiftApproved compiled ∧ OnSpec.Vetted compiled := ⟨approved, vetted⟩
+theorem spec_premises : SwiftApproved compiled ∧ OnSpec.Vetted compiled ∧ OnSpec.Recovery compiled :=
+  ⟨approved, vetted, .bare fun h mem => by look [] at mem; rcases mem with rfl | rfl <;> rfl⟩
 
 end DispatchProof.Small.Swift

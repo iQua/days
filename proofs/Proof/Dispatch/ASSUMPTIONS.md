@@ -22,12 +22,10 @@ in every mode and, in Full observation, the recorded packets, the departures and
   driver. It covers what they cover, and no more.
 - *`Screened.residents`* ([Residents.lean](Residents.lean)) is about the end of such a run: the packets
   that a successful call of `resumable_packets` returns, which a later run needs, are those that the model lists.
-- *Not covered: the protocols.* These theorems name the body that each step of the run called. They do not
-  say that the step is the one of the protocol's specification. The rows of the protocols
-  prove this for one call, under their own premises, and a run does not supply all of
-  those yet: among others the byte limits of the TCP receiver, the state in which the constant and
-  rate sources and the pacing timer of Go-back-N start, the thresholds of PFC, the first segment
-  of a TCP flow, and the release of a credit.
+- *`run_on_spec`* ([Run.lean](OnSpec/Run.lean)) and *`swift_run_on_spec`* ([SwiftRun.lean](OnSpec/SwiftRun.lean)) are about
+  the protocols: each step of such a run is the step of its protocol's specification (`OnSpec`), or it is one of
+  the steps listed in `Unlinked` ([OnSpec.lean](OnSpec.lean)) and `SwiftUnlinked`. The two lists say what is not covered. Today they have
+  the sources with a constant rate or a token bucket, collectives, and HPCC.
 - *Not covered:* a driver that returns an error, whether it returns, the step from the final
   state to the `RunResult`, the rows of the schedulers, the ECN queues and the transports, and the
   CPU, Metal and CUDA backends.
@@ -72,6 +70,7 @@ we know. *Contract* is an assumption about a library container or the memory.
 | *Only `first_run`*: `ticks` (each timer token is one of RoCE, or of HPCC in a run with HPCC) | Limit of the theorem for Swift; validator for HPCC | A |
 | *Only `first_swift_run`*: `unpaced` (no timer token of HPCC) | Validator, which refuses HPCC with Swift | - |
 | *Only `first_swift_run`*: `sided`, `drained` (no host sends the flow of its own Swift receiver; each drain timer has its packet) | Validator | A, C |
+| *Only `run_on_spec` and `swift_run_on_spec`*: `Recovery` (the receivers with selective records passed the check against their senders; the set of a class holds exactly the selective pairs that wait; no cursor is behind a queued repair) | Validator, extracted, for the receivers; validator for the sets (`expected_pause_parked`); compiler for the cursors, because it starts each pair without queued repairs | One image, in Lean ([Selective.lean](../Accept/Selective.lean)) |
 | *Only `swift_run_on_spec`*: `Vetted` (each Swift sender and receiver of the image passed the checks of its configuration, state and timers) | Validator, extracted (`validate_swift_generator`); only review joins these calls to the validation of the image, and says that they reach every receiver | One image, in Lean ([SwiftWitness.lean](OnSpec/SwiftWitness.lean)) |
 
 *A* is 122 compiled configurations and 854 checkpoints of their runs. *B* is nine sprayed
@@ -584,15 +583,17 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    declared channels, with and without spraying, from the walks of
    the validator (`Walks`) and their use in
    `validate_channels` (`Used`). `walks_of` ([PacketWalks.lean](PacketWalks.lean))
-   proves `Walks` for an image without a spray plan from the returns of `packets::check` and
+   proves `Walks` from the returns of `packets::check` and
    `packets::senders`, which `validate_packets_and_derive_delays` calls one
-   after the other with one table of delays. `Noting` lists what the
+   after the other with one table of delays. For an image with a spray plan it
+   also takes `Spreading`: what `for_each_forward_hop` lists for a flow, the checks of
+   the plan, and that a packet without a choice has a sender. `Noting` lists what the
    callbacks of the two loops read, and is a premise: the kind of a packet decides
    whether the image has data of its flow, a waiting or travelling packet
    is held, an open-loop sender has sent whole packets, and each receiver has
    the reply size that the walk of its sender used. The two run theorems keep `Walks` as
-   their premise: `Noting` has six conditions where `Walks` has five, `Noting.live` leaves out as many images
-   as `Walks.given`, and a sprayed image needs `Walks` in any case. `Passed.nonempty` and `Bound.controlled` use
+   their premise, because `Noting` has six conditions where `Walks` has five. For an accepted image `Accepted.walks`
+   ([Accepted.lean](../Accept/Accepted.lean)) proves it. `Passed.nonempty` and `Bound.controlled` use
    `Bound`: the data packets of a TCP flow are TCP segments, and both ends of
    the flow agree on DCTCP. `validate_generators` checks this, and
    `validate_hpcc_state` for HPCC data. Only the part `validate.tcp.dctcp` is
@@ -1082,8 +1083,8 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      [Walks.lean](Walks.lean) proves `Covered` for each packet that the
      run has stored (`covered_run`), from `Given` or `Fits` and the walks
      of the validator (`Walks`). `walks_of` proves `Walks` from the two
-     loops of the validator, for an image without a spray plan; with one, `Walks`
-     is a premise. It asks
+     loops of the validator, also for an image with a spray plan
+     (`Spreading`). It asks
      that each data or feedback packet of the image is live (`Noting.live`). A sprayed
      packet may take any path of its flow, so for its flow the hops of
      all paths are noted (`Fanned`). Still
@@ -1224,8 +1225,8 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      (`Unparks.spec`, `restart_spec`) is proved for a host without
      selective pairs, from a premise about the state before the call: each
      parked position holds a Go-back-N pair that matches the
-     specification's view (`Senders`, `PairTable`). The run does not
-     supply it yet.
+     specification's view (`Senders`, `PairTable`). For a run without collectives and HPCC,
+     `host_refunded` ([HostControl.lean](OnSpec/HostControl.lean)) proves the row for both kinds of pairs.
 
    - *Pause and resume frames* (`pause_frame`,
      [PauseArrival.lean](PauseArrival.lean)): the frame enters or leaves
@@ -1237,9 +1238,9 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      `command_spec` and `ring_spec` show that the controller sets, the
      release and the wake-up are those of the PFC specification.
      `command_spec` takes two facts about the set of the frame's class
-     before the call, which the run does not supply yet: its members are in
+     before the call: its members are in
      ascending order (the extracted model of `BTreeSet` is a plain list),
-     and there is room for one more. `resume_spec` reads the restarts as
+     and there is room for one more. `Linked` supplies them in a run. `resume_spec` reads the restarts as
      those of the specification, from the same premise about the parked
      pairs as `restart_spec`.
 
@@ -1339,9 +1340,9 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      the timers of the other flows as they were.
    - `selective_data_spec` needs a valid receiver (`ReceiverInv`), and
      `selective_ack_spec` and `selective_nack_spec` need a valid pair
-     (`InDomain`). The run does not supply these yet.
+     (`InDomain`). `recovering` ([SelectiveSound.lean](OnSpec/SelectiveSound.lean)) proves both in each state of a run without collectives.
    - `Reacts.spec` has the premises of `host_feedback_refines`, about the
-     pair before the call. The run does not supply them yet.
+     pair before the call. `senders_sound` ([Senders.lean](OnSpec/Senders.lean)) and `healthy` ([SwiftStates.lean](OnSpec/SwiftStates.lean)) prove them in a run without collectives.
    - `Returns`, for the kinds with an answer and for TCP acknowledgments: three facts about the image. The node
      tables have the same length, each node id is a position in the table,
      and a feedback packet starts at the declared target of its flow.

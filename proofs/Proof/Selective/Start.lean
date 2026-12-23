@@ -290,4 +290,101 @@ theorem Ticked.live {g g' r r' s s' ack node count next sourced next' sourced' s
   subst same
   exact ⟨ready.valid, ready.alpha, ready.dormant, ready.fixed⟩
 
+/-- The last part of a tick that the link lets through, after the choice of the packet. -/
+private theorem last_window {c : Config} {b now due : Nat} {w : Bool}
+    {t : SelectiveSenderState × Option LeanGuard.Days.Roce.Emission × Option Nat} :
+    let u := if hasSendWork c t.1 then
+        if w then
+          if (t.2.1.isSome && selectiveWindowBound c b t.1 && !(c.sender.variableWindow && decide (due ≤ now + c.sender.pacingIntervalNs)) &&
+              (t.1.activeTimer.map ActiveTimer.deadlineNs != some (now + c.sender.pacingIntervalNs))) = true then
+            ({ t.1 with pacer := .parked, nextTickNs := none }, some (now + c.sender.pacingIntervalNs), Status.blocked)
+          else ({ t.1 with pacer := .armed, nextTickNs := some (now + c.sender.pacingIntervalNs) }, some (now + c.sender.pacingIntervalNs), Status.blocked)
+        else ({ t.1 with pacer := .stopped, nextTickNs := some (now + c.sender.pacingIntervalNs) }, some (now + c.sender.pacingIntervalNs), Status.stopped)
+      else ({ t.1 with pacer := .parked, nextTickNs := none }, none, Status.blocked)
+    waitsOn c (settleSelective c b u.1 u.2.2) = true → selectiveWindowBound c b (settleSelective c b u.1 u.2.2) = true := by
+  obtain ⟨sent, emission, armed⟩ := t
+  dsimp only
+  intro waits
+  split at waits
+  · rename_i work
+    rw [ite_eq_left work]
+    cases w with
+    | false => exact absurd rfl (settle_waits_at waits).2.2
+    | true =>
+      simp only [ite_true] at waits ⊢
+      split at waits
+      · rename_i shut
+        rw [ite_eq_left shut]
+        simp only [Bool.and_eq_true] at shut
+        exact shut.1.1.2
+      · exact absurd rfl (settle_waits_at waits).1
+  · rename_i none'
+    exact absurd (settle_waits_at waits).2.1 none'
+
+/-- **A tick that the link lets through leaves a sender without a next tick only at its closed window**, or when there is nothing
+to send. -/
+theorem open_window {c : Config} {b now due : Nat} {w : Bool} {x : SelectiveSenderState}
+    (waits : waitsOn c (onTick c b now due w x).state = true) : selectiveWindowBound c b (onTick c b now due w x).state = true := by
+  unfold onTick at waits ⊢
+  dsimp only at waits ⊢
+  split at waits
+  · rename_i ends
+    obtain ⟨-, work, -⟩ := settle_waits_at waits
+    have work : hasSendWork c x = true := work
+    simp only [hasSendWork, Bool.and_eq_true, Bool.not_eq_true'] at work
+    rw [work.1.1, work.1.2] at ends; cases ends
+  rename_i going
+  rw [ite_eq_right going]
+  split at waits
+  · rename_i shut
+    rw [ite_eq_left shut]
+    exact shut
+  rename_i free
+  rw [ite_eq_right free]
+  exact last_window waits
+
+/-- After a tick that the link lets through, the sender does not wait for the link. -/
+theorem Ticked.open_held {g g' r r₀ r' s s' ack node count next sourced next' sourced' step} {now due : Nat} {w : Bool}
+    (h : Ticked g g' r₀ r' s s' ack node count next sourced next' sourced' step
+      (onTick (selectiveConfig r s ack) (rate r₀) now due w (selectiveSenderState g r₀ s))
+      (tickFloor (selectiveConfig r s ack) (rate r₀) now
+        (onTick (selectiveConfig r s ack) (rate r₀) now due w (selectiveSenderState g r₀ s))))
+    (config : selectiveConfig r' s' ack = selectiveConfig r s ack) : ¬Held g' r' s' := by
+  rintro ⟨waits, free⟩
+  have waits : waitsOn (selectiveConfig r' s' ack) (selectiveSenderState g' r' s') = true := waits
+  rw [h.state, config] at waits
+  have none' := h.floor
+  unfold SelectiveProof.floor at none'
+  rw [free] at none'
+  unfold tickFloor at none'
+  have bound := open_window waits
+  simp only [waitsOn, Bool.and_eq_true, decide_eq_true_eq] at waits
+  rw [ite_eq_right (by simp), ite_eq_left ⟨waits.1, waits.2, bound⟩] at none'
+  cases none'
+
+/-- After a tick that the link stops, the sender waits exactly if it has data to send. -/
+theorem Ticked.blocked_held {g g' r r₀ r' s s' ack node count next sourced next' sourced' step} {b : Nat}
+    (h : Ticked g g' r₀ r' s s' ack node count next sourced next' sourced' step
+      (onBlockedTick (selectiveConfig r s ack) b (selectiveSenderState g r₀ s)) none)
+    (config : selectiveConfig r' s' ack = selectiveConfig r s ack) :
+    Held g' r' s' ↔ hasSendWork (selectiveConfig r s ack) (selectiveSenderState g r₀ s) = true := by
+  have free : r'.window_parked = false := by
+    have := h.floor
+    unfold SelectiveProof.floor at this
+    cases w : r'.window_parked <;> simp [w] at this ⊢
+  change waitsOn (selectiveConfig r' s' ack) (selectiveSenderState g' r' s') = true ∧ _ ↔ _
+  rw [h.state, config, and_iff_left free]
+  unfold onBlockedTick
+  dsimp only
+  constructor
+  · exact fun waits => (settle_waits_at waits).2.1
+  · intro work
+    simp only [waitsOn, Bool.and_eq_true, decide_eq_true_eq, settle_work]
+    refine ⟨?_, work⟩
+    have live : (selectiveSenderState g r₀ s).exhausted = false := by
+      simp only [hasSendWork, Bool.and_eq_true, Bool.not_eq_true'] at work
+      exact work.1.1
+    rw [settle_parked _ _ {selectiveSenderState g r₀ s with pacer := .parked, nextTickNs := none} _ work (by simp), live]
+    simp
+
 end SelectiveProof

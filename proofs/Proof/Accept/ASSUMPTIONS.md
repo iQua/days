@@ -1,0 +1,48 @@
+# From the validator's checks to the premises about an image
+
+`Accepted` ([Accepted.lean](Accepted.lean)) lists what `validate_passes`
+([validate.rs](../../../executor/src/validate.rs)) checked of an image. `Accepted.premises`, `Accepted.watching` and `Accepted.walks`
+prove from it the premises of `whole_run` about the image, and `accepted_run`, `accepted_on_spec` and `accepted_swift_on_spec`
+([Run.lean](Run.lean)) state the three theorems about a run for an accepted image. The [threat model](../../THREAT_MODEL.md) applies.
+
+## Witnesses
+
+`image_accepted` in each of the 17 image files says that the validator's checks return `Ok` for one compiled image. The configurations
+of 14 of them are in [tests/accept](../../../tests/accept): `Constant`, `Reno`, `Cubic`, `Dctcp`, `GoBackN`, `Selective`, `Hpcc`,
+`Credits`, `PfcClasses`, `Spray`, `SprayTcp`, `Stages`, `Notice`, `Compute`. [accept_images.rs](../../../tests/accept_images.rs) compiles them and
+compares the result with `Images/<name>.lean`. `Main`, `Dcqcn` and `Swift` are the images of [Dispatch](../Dispatch/ASSUMPTIONS.md).
+All images are in their first state. No configuration makes a token bucket source (`FlowGeneratorKind::Rate`).
+
+## Outside of `Accepted`
+
+One line for each fact that a theorem here takes and that no extracted function returned.
+
+- **The calls.** That `validate_passes` makes the calls of `Accepted`, for this image, and stops at the first error. `validate.rs` is not extracted.
+- **The closures.** [Readers.lean](Readers.lean) and [Notes.lean](Notes.lean) say what a closure of `validate.rs` reads and writes, and
+  `forwardHops` ([PacketWalks.lean](../Dispatch/PacketWalks.lean)) what `for_each_forward_hop` lists. They are reviewed against the Rust.
+- **The rows.** A field under "Rows" says that the check of one row returned `Ok` for each row. The loop and the lookup around it are not extracted.
+- **Rows that state a fact and not a call.** `unreleased`, `issued`, `tokens`, `claims`, `separate`, `inputs`, `named`, `made`, `policy`, `either`,
+  `apart`, `alone` and `transport`. `validate.rs` checks them, in its text or with a function that the field does not name. `moded` and `flag`
+  are how the driver picks its flags.
+- **`bound.paused`.** That each PFC threshold is in order. `pfc::monitor` checks it (`PfcControl.Validated.monitors_valid`); the field has the fact.
+- **`bound.waits`.** That the sets of a host's link hold the queue pairs that wait. `expected_pause_parked` checks it, and is extracted only in part.
+- **`recovery.cursors`.** That no repair cursor is behind a queued repair. Only the compiler guarantees it: it starts each pair without queued repairs.
+- **`recovery.receivers`.** That each selective receiver has its sender. `validate_generators` refuses a receiver without one, and
+  `selective::sender` calls the check in the field.
+- **`recovery.waits`.** That the sets of a host's link hold the selective pairs that wait. It joins two checks: `expected_pause_parked` puts in a
+  pair that the link stops, and `selective::schedule` refuses a waiting pair that nothing stops.
+- **`vetted`.** That the four calls reach each Swift sender and each Swift receiver.
+- **The order of a set.** That a `BTreeSet` of the image is in ascending order. It is a property of the type, and no check reads it.
+- **`one`, `few`, `early`, `away`, `live`, `unfinished`.** Only the compiler guarantees them. An edited image can pass the validator and break them.
+  For `early`: a sprayed flow without a sender can have one packet that waits at its source. The engine then draws a path from all paths, and the
+  validator noted only the fixed route.
+- **`bound.late`, and `asked` for a rate or DCQCN source that finished or stopped.** The same.
+- **`Tables'`.** That the tables of the driver are those of the validator, and that `validate_channels` read the notes of `Accepted`.
+- **`Driven` and `ops`.** That the driver runs `im.nodes` to `im.stop_time_ns` with the shipped handlers, and with the flags of `Accepted`.
+- **`Starts`.** That `new(image)` returned the state `x`.
+- **`Startup` and `Containers`.** The contract of the event queue, and that it starts with the events of the image.
+- **`StorageOK`.** The contract of the memory of each visit.
+- **`calls`.** The driver returned without an error. Nothing is said of a run that returns one, or that does not end.
+- **The image.** That the image that runs is the one that was validated: `run_scalar` does not validate, `compile_config_with_source` does.
+- **The exporter.** That `tests/accept_images.rs` writes each field of an image as it is. It covers the witnesses only. For the three images of
+  Dispatch its terms equal the ones of [image_witness.rs](../../../tests/image_witness.rs).

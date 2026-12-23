@@ -1,0 +1,38 @@
+# RoCE with selective recovery, in a class that PFC can pause.
+seed = 16
+edges = [[0, 1]]
+hosts = [0, 1]
+duration = 0.0001
+
+[switch]
+port_rate = 8000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+host_links = true
+xoff = [3000, 0, 0, 0, 0, 0, 0, 0]
+xon = [1000, 0, 0, 0, 0, 0, 0, 0]
+buffer_capacity = [100000, 0, 0, 0, 0, 0, 0, 0]
+
+[[flow]]
+flow_type = "RoCE"
+priority = 0
+graph = [[0, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "none"
+recovery = "selective"
+reorder_packets = 32
+retry_limit = 16
+retransmit_timeout_ns = 1000000
