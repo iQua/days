@@ -205,6 +205,7 @@ impl Upstream {
 
 pub(super) enum LaneError {
     Unknown,
+    Own,
     Target,
     Duplicate,
     Queue(NodeId),
@@ -232,6 +233,9 @@ pub(super) fn lane<'a>(
     let Some(controlled) = link(ingress.controlled_link) else {
         return Err(LaneError::Unknown);
     };
+    if controlled.source == controller {
+        return Err(LaneError::Own);
+    }
     if site(controlled.target) != site(controller) {
         return Err(LaneError::Target);
     }
@@ -282,6 +286,9 @@ impl LaneError {
         ValidationError::new(match self {
             Self::Unknown => format!(
                 "switch node {node:?} queue {queue} PFC ingress references unknown controlled link {link:?}"
+            ),
+            Self::Own => format!(
+                "switch node {node:?} queue {queue} PFC ingress controls its own link {link:?}"
             ),
             Self::Target => format!(
                 "switch node {node:?} queue {queue} PFC ingress controls link {link:?}, which terminates at a different physical switch"

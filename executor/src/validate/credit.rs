@@ -57,6 +57,7 @@ pub(super) fn valid(egress: CreditEgressState) -> bool {
 
 pub(super) enum LaneError {
     Unknown,
+    Own,
     Target,
     Duplicate,
     Zero,
@@ -86,6 +87,9 @@ pub(super) fn lane<'a>(
     let Some(controlled) = link(ingress.controlled_link) else {
         return Err(LaneError::Unknown);
     };
+    if controlled.source == owner {
+        return Err(LaneError::Own);
+    }
     if site(controlled.target) != site(owner) {
         return Err(LaneError::Target);
     }
@@ -412,6 +416,9 @@ impl LaneError {
         super::ValidationError::new(match self {
             Self::Unknown => format!(
                 "switch node {owner:?} queue {queue} credit ingress references unknown controlled link {link:?}"
+            ),
+            Self::Own => format!(
+                "switch node {owner:?} queue {queue} credit ingress controls its own link {link:?}"
             ),
             Self::Target => format!(
                 "switch node {owner:?} queue {queue} credit ingress controls link {link:?}, which terminates at a different physical switch"
