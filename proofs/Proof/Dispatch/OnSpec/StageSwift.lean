@@ -1,12 +1,12 @@
 import Proof.Dispatch.OnSpec.StageWaits
-import Proof.Dispatch.OnSpec.SwiftRun
+import Proof.Dispatch.OnSpec.SwiftCalls
 
 /-! # Hosts with stages in a run with Swift
 
 A Swift sender belongs to no stage that waits: a stage starts RoCE, HPCC and TCP senders and timers, and the pairs that sleep (`Sleeps`) are
 RoCE pairs. So a Swift step writes no pair that sleeps, and it puts only the answer of a Swift receiver into the queue of the host. The other
 steps are those of a run without Swift. `swift_walks` says this for all calls, and `resting` then holds for a run with Swift too.
-`StageSwiftWitness` has a compiled image with Swift that meets the premises. -/
+`StageSwiftWitness` has a compiled image with stages and a Swift sender. -/
 
 namespace DispatchProof.OnSpec
 
@@ -196,6 +196,20 @@ theorem swift_adds (hpcc : r.HPCC = false) (now : OccursAt r.net slot input.priv
   | SwitchTxComplete => exact Adds.step (h := .SwitchTxComplete) now one joined all staffed first call old awake covers came home tame
   | SwitchRemoteArrival => exact Adds.step (h := .SwitchRemoteArrival) now one joined all staffed first call old awake covers came home tame
 
+/-- A call at a switch is one of a run without Swift. -/
+theorem swift_at_switch {input : RoleState Rows .switch} {res : TransitionResult Rows .switch}
+    (call : swiftBodies r h h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    bodies r h h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res := by
+  cases h with
+  | HostTxReady => obtain ⟨_, _, _, _, _, _, at', _⟩ := call; exact absurd (congrArg Prod.fst at') (by simp [handler])
+  | HostRetransmissionTimeout =>
+    rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
+    · exact absurd call.2.2.2.2.1 (by simp)
+    · exact absurd call.host (by simp)
+  | HostRemoteArrival => obtain ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩ := call; exact absurd call.host (by simp)
+  | HostPacingTimer => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; exact absurd call.host (by simp)
+  | _ => exact call
+
 /-- **The calls of a run with Swift.** -/
 theorem swift_walks (hpcc : r.HPCC = false) : Walks r (swiftBodies r) where
   sends := swift_sent_on
@@ -203,7 +217,7 @@ theorem swift_walks (hpcc : r.HPCC = false) : Walks r (swiftBodies r) where
     intro h n a mark input seq rows req res switch call
     obtain ⟨id, role, slot⟩ := n
     obtain rfl : role = .switch := switch
-    exact switch_joins rfl (swift_switch_call call)
+    exact switch_joins rfl (swift_at_switch call)
   owner := fun call => by obtain ⟨_, _, _, _, _, _, _, call⟩ := call; exact call.owner
   keeps := by
     intro h id slot a mark input seq rows req res s₀ now one joined all staffed separate first time branch call told quiet flowed old

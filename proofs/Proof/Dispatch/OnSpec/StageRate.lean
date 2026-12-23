@@ -165,6 +165,26 @@ theorem Meters.staged {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState
       (fun old move => RateSound.staged_moved move timer old) old
       (host_moves (fun finds at' => now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at') call)
 
+/-- The rate sources at the start of a run. -/
+theorem Meters.begins {im : image.SimulationImage} (rates : RatesAll im) {mode : scalar.ObservationMode} {c : Containers HeapT M A} {d : Driver A Rust Y}
+    {body : Body Rows} {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y} {log : List (Visit HeapT M Rust)}
+    {frames : List (Frame Rows)} (start : Start.Starts im mode x)
+    (run : Execution c d r.image body r.shape q before x y last final log frames after) :
+    ∀ n ∈ r.image.nodes, Meters im n (before.localState n) := by
+  rintro ⟨id, role, slot⟩ mem
+  cases role with
+  | switch => trivial
+  | host =>
+    intro s₀ first
+    obtain ⟨h, host, state, _⟩ := host_at run.began mem
+    have copy := (List.forall₂_iff_get.mp start.hosts).2 slot
+      (List.getElem?_eq_some_iff.mp first).1 (List.getElem?_eq_some_iff.mp host).1
+    simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp first).2, (List.getElem?_eq_some_iff.mp host).2] at copy
+    have same : (before.localState ⟨id, .host, slot⟩).privateState.rest.state.generators = s₀.generators := by
+      rw [state, copy.1]; rfl
+    rw [same]
+    exact List.forall₂_same.mpr (rates.start s₀ (List.mem_of_getElem? first))
+
 /-- **In each state of a shipped run, each rate source is where its specification says**, with stages or without. -/
 theorem shipped_meters {HPCC SPRAY : Bool} [Ord M] {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Start.Sides} {im : image.SimulationImage}
     {x final : Rust} {log : List (Visit HeapT M Rust)} (p : Approved HPCC SPRAY im) (recovery : Recovery im) (stages : Startable im)
@@ -175,20 +195,7 @@ theorem shipped_meters {HPCC SPRAY : Bool} [Ord M] {c : Containers HeapT M A} {d
     (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
     ∀ f ∈ frames, Meters im f.node f.input := by
-  refine (run.loop.always (Meters im) ?_ ?_).1
-  · rintro ⟨id, role, slot⟩ mem
-    cases role with
-    | switch => trivial
-    | host =>
-      intro s₀ first
-      obtain ⟨h, host, state, _⟩ := host_at run.began mem
-      have copy := (List.forall₂_iff_get.mp start.hosts).2 slot
-        (List.getElem?_eq_some_iff.mp first).1 (List.getElem?_eq_some_iff.mp host).1
-      simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp first).2, (List.getElem?_eq_some_iff.mp host).2] at copy
-      have same : (before.localState ⟨id, .host, slot⟩).privateState.rest.state.generators = s₀.generators := by
-        rw [state, copy.1]; rfl
-      rw [same]
-      exact List.forall₂_same.mpr (rates.start s₀ (List.mem_of_getElem? first))
+  refine (run.loop.always (Meters im) (Meters.begins rates start run) ?_).1
   · intro f mem old
     obtain ⟨member, h, a, mark, seq, rows, req, parent, branch, called⟩ := run.loop.called f mem
     obtain ⟨_, _, sync, _, eq⟩ := run.shown f mem
