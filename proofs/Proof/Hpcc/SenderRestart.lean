@@ -72,7 +72,8 @@ theorem scheduled_other {b s : Sender} (h : ∀ t, b.pacer ≠ .armed t) :
 /-- `restart_pacer`. After a reply, a sender that waits for the window keeps its floor. -/
 theorem restarted {g q g' q' now stop feedback tick p} {history}
     (hf : (flowOf q).Valid) (paced : Paced g q p) (fresh : Bool)
-    (goes : feedback = true → q.window_parked = false → q.pacer_armed = false → fresh = true)
+    (goes : feedback = true → q.window_parked = false → q.pacer_armed = false →
+      ¬ (flowOf q).total ≤ q.next_psn.val → ¬ (flowOf q).total ≤ q.snd_una.val → fresh = true)
     (run : scalar.hpcc.restart_pacer g q now stop feedback = ok (.Ok tick, g', q')) :
     Restarted g q history p
       (if feedback then (bare g q history p).release (flowOf q) now.val stop.val fresh
@@ -217,7 +218,7 @@ theorem restarted {g q g' q' now stop feedback tick p} {history}
       · rfl
       · simp only [ite_true]
         unfold Sender.release
-        rw [ite_eq_right more, goes rfl w a]
+        rw [ite_eq_right more, goes rfl w a d1 d2]
         rcases paced.open' a w with ⟨_, h⟩ | ⟨_, h⟩ <;> rw [h] <;> rfl
     rw [way, again]
     have fin {q1 q2 : hpcc.HpccGenerator} (pac : q1.pacer = q.pacer)
