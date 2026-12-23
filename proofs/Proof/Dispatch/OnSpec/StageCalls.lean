@@ -735,6 +735,23 @@ theorem SendSide.paces {image : SimulationImage Rows} {timed : Nat → Option Co
   | compute _ _ _ _ does => exact ticks does
   | message _ _ _ does => exact ticks does
 
+/-- The timeout of the TCP senders of a host. -/
+theorem Keeps'.expires {plan : Plan HostArm.Kept} (now : OccursAt net slot input.privateState.rest) (first : net.host_states.val[slot]? = some s₀)
+    (time : a.key.time_ns.val ≤ net.stop_time_ns.val) (old : Sided net s₀ input.privateState.rest) (does : TcpTimeout.Timeouts input a plan) :
+    Keeps' net s₀ input.privateState.rest plan.rest := by
+  have sounds : ∀ {g g' g₀}, Moved false (flattened input.privateState.rest) a g g' → Sound net s₀ g₀ g → Sound net s₀ g₀ g' :=
+    fun move => move.sounds now.occurs.image now.occurs.counted (fun _ => bare_same (now.recorded first)) time
+  have pairs := old.3.expires does
+  cases does with
+  | stale => exact .quiet old rfl rfl rfl rfl
+  | due R =>
+    refine .moves old ?_ rfl pairs
+    have := Path.set (R := fun g g' => Unpaired g ∧ ∀ g₀, Sound net s₀ g₀ g → Sound net s₀ g₀ g') R.sender
+      ⟨prepared_source R.prepares, fun _ => sounds (.tcpSend R.prepares)⟩
+    rw [← R.stores] at this
+    exact old.1.others ((Path.expired_loop (fun {g g' hit} due =>
+      ⟨fun r is => (by obtain ⟨-, t, kind⟩ := timeout_flow due; rw [is] at kind; cases kind), fun _ => sounds (.tcpExpire due)⟩) _ _ R.expires).trans this)
+
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
 
 /-- **Each step of a host keeps its senders in a good state**, with stages. -/
@@ -832,15 +849,7 @@ theorem SendSide.step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {se
         · rw [own'] at step
           exact (timeout_touches (active := True) named (old.good now first (List.mem_of_getElem? at')) step).any
     · rw [call.result]
-      have pairs := old.3.expires call.does
-      cases call.does with
-      | stale => exact .quiet old rfl rfl rfl rfl
-      | due R =>
-        refine .moves old ?_ rfl pairs
-        have := Path.set (R := fun g g' => Unpaired g ∧ ∀ g₀, Sound net s₀ g₀ g → Sound net s₀ g₀ g') R.sender
-          ⟨prepared_source R.prepares, fun _ => sounds (.tcpSend R.prepares)⟩
-        rw [← R.stores] at this
-        exact old.1.others ((Path.expired_loop (fun {g g' hit} due => ⟨fun r is => (by obtain ⟨-, t, kind⟩ := timeout_flow due; rw [is] at kind; cases kind), fun _ => sounds (.tcpExpire due)⟩) _ _ R.expires).trans this)
+      exact Keeps'.expires now first time old call.does
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     rw [call.result]
