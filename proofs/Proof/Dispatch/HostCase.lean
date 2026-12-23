@@ -160,11 +160,12 @@ theorem Logged.books {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
     (E : Seats sentBits x y slot R N plan.join echoes seq sends) (own : echoes = fix.marks a) (stays : plan.join.stays = false)
     (ids : ds.map (·.id.val) = plan.join.fresh) (new : ∀ p ∈ plan.join.fresh, p ∉ marked)
     (known : ∀ q ∈ ds, fix.identity q.id.val = some (factsOf q)) (entry : ∀ q ∈ ds, ∃ t r, packets y q.id.val = some ⟨q, t, r⟩)
-    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (logged : Logged x y a plan.ends ds) : Booking image x y a (fix.marks a) marked plan := by
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (logged : Logged x y a plan.ends ds)
+    (drives : SwitchArm.Drives SPRAY x y ds) : Booking SPRAY image x y a (fix.marks a) marked plan := by
   obtain ⟨e, stored, wrote⟩ := logged
   have named : fix.identity a.payload.val = some (factsOf e.descriptor) :=
     run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
-  refine ⟨e, ds, fun _ => ⟨stored, ?_⟩, wrote, ?_⟩
+  refine ⟨e, ds, fun _ => ⟨stored, ?_⟩, wrote, ?_, drives⟩
   · simp only [recordOf, listed.packet named, Trace.descriptor, PacketIdentity.toDescriptor, factsOf,
       (brought run there pending came stored).2]
     rw [show e.descriptor.id.val = a.payload.val from stored_id store stored]
@@ -891,11 +892,12 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
       order.mem_iff.mpr (List.mem_append_right _ (mine.mpr ⟨r, is, who ▸ eq⟩))) renewed F.flag (congrArg Prod.snd F.slots)
     (F.ledger ▸ (run.still there).sent) ?shows ?fit ?laters ?queued ?records now finished
     (E.logs (ps := []) (fun p inside => by obtain ⟨r, is, rfl⟩ := all.mp ((onlyFresh p).mp inside); exact unissued r is)
-      (by rw [F.ledger]; exact .refl _ _) fun _ none' => nomatch none') next ?books
+      (by rw [F.ledger]; exact .refl _ _) fun _ none' => nomatch none') next run.mode ?books
   case books =>
     have made' : ∀ r ∈ reply.toList, r ∈ made := fun r is => List.mem_append_left _ is
     refine Logged.books run listed there live.1 kindA E rfl rfl rfl (fun p isNew old => ?_) (fun r is => ?_)
       (fun r is => ⟨_, _, entry r (made' r is)⟩) real.store logged
+      (.none F.paths (fun id ⟨r, is, who⟩ => ⟨r, Option.mem_toList.mpr is, who⟩) fun r is => (sound r (Option.mem_toList.mp is)).2.1)
     · obtain ⟨r, is, rfl⟩ := mine.mp isNew
       exact unissued r (made' r (by simpa using is)) (issued.held mid mem _ ((sync.valid.2.2.2.2.1.marks _ mem).2 _ old).1)
     · exact makes _ _

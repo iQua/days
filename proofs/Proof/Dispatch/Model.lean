@@ -85,6 +85,8 @@ structure Storage (X : Type) (R : NodeKind → Type) where
   timers : X → List scalar.SupersededTimer
   /-- The state has recorded what the model has. -/
   sees : X → MachineState (fun k => Private (R k)) → Prop := fun _ _ => True
+  /-- What a call did for the packets that the model records for its event. See `View.tells`. -/
+  tells : X → X → Event → List PacketDescriptor → Prop := fun _ _ _ _ => True
 
 def Row.wire {T : Type} (r : Row T) : List Nat := r.queue ++ r.busy.toList
 
@@ -147,6 +149,7 @@ def view (inv : X → MachineState (family R) → Prop) : View (family R) X wher
   cursor := cursorAt S image
   valid x s := S.timers x = [] ∧ Rest S image inv x s
   sees := S.sees
+  tells := S.tells
 
 variable {S} {image} {inv : X → MachineState (family R) → Prop} {x next : X}
 
@@ -183,13 +186,13 @@ def buffer {A Y : Type} (d : Driver A X Y)
     (take : ∀ {y : X} {prev out : Timers} {z : X},
       d.ops.take_timers_into y prev = Result.ok (z, out) →
       out.val = S.timers y ∧ S.timers z = [] ∧ S.rows z = S.rows y ∧ S.table z = S.table y ∧
-        (∀ s, inv z s ↔ inv y s) ∧ ∀ s, S.sees z s ↔ S.sees y s) : TimerBuffer d (view S image inv) where
+        (∀ s, inv z s ↔ inv y s) ∧ (∀ s, S.sees z s ↔ S.sees y s) ∧ ∀ x e ps, S.tells x y e ps → S.tells x z e ps) : TimerBuffer d (view S image inv) where
   held := S.timers
   rest := Rest S image inv
   valid _ _ := Iff.rfl
   take call := by
-    obtain ⟨handed, cleared, rows, table, kept, sees⟩ := take call
-    refine ⟨handed, cleared, ?_, ?_, fun s => ?_, sees⟩
+    obtain ⟨handed, cleared, rows, table, kept, sees, tells⟩ := take call
+    refine ⟨handed, cleared, ?_, ?_, fun s => ?_, sees, tells⟩
     · change Model.arena S _ = Model.arena S _
       unfold Model.arena; rw [rows, table]
     · funext id; simp only [view, cursorAt, rows]

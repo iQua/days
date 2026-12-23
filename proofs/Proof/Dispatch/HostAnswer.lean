@@ -15,15 +15,15 @@ variable {sentBits : SentBits} {x y : Rust} {R N : Row Kept} {seq : U64}
   {image : SimulationImage (family (Role Kept))} {before : MachineState (family (Role Kept))}
   {id place : Nat}
 
-/-- **What a call records at an arrival.** If the packet of the event ends here, it is recorded first, with
+/-- **What a call records at an arrival**, and what it injects (`Drives`). If the packet of the event ends here, it is recorded first, with
     its CE bit. Then come the packets `ds` that join the queue. -/
-def Booking (image : SimulationImage (family (Role Kept))) (x y : Rust) (a : Raw) (mark : Bool) (marked : List Nat)
+def Booking (SPRAY : Bool) (image : SimulationImage (family (Role Kept))) (x y : Rust) (a : Raw) (mark : Bool) (marked : List Nat)
     (plan : Plan Kept) : Prop :=
   ∃ (e : StoreSpec.Entry RustTime.image.PacketDescriptor) (ds : List RustTime.image.PacketDescriptor),
     (plan.ends ≠ none → packets x a.payload.val = some e ∧
       Trace.descriptor kindOf e.descriptor = recordOf image a.payload.val mark) ∧
     Completion.Wrote (plan.ends.toList.map (.arrived e.descriptor a.key) ++ ds.map .sourced) x y ∧
-    ds.map (Trace.descriptor kindOf) = plan.join.sourced image a mark marked
+    ds.map (Trace.descriptor kindOf) = plan.join.sourced image a mark marked ∧ SwitchArm.Drives SPRAY x y ds
 
 /-- These are the records of the event in the model. -/
 theorem answered_notes {n : NodeDescriptor} {a : Raw} {mark : Bool} {start : Nat} {p : Private (Role Kept n.kind)}
@@ -122,7 +122,8 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
       Stores image (reads SPRAY net fits payloads) x y before ⟨id, .host, place⟩ (project marks a) r →
       Moves image (counters payloads) course before ⟨id, .host, place⟩ (project marks a) r →
       reached y (materializeScalarResult image ⟨id, .host, place⟩ (project marks a) r before))
-    (books : Booking image x y a (marks a)
+    (mode : (reads (H := Kept) SPRAY net fits payloads).mode)
+    (books : Booking SPRAY image x y a (marks a)
       ((before.localState ⟨id, .host, place⟩).marked) plan) :
     ∃ seq rows req r, Shown buf image (Answers image replies) marks before x y ⟨id, .host, place⟩ h a children
       seq rows req r := by
@@ -210,9 +211,28 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     · exact quiet _ (by simp [k]) (by simp [k]) (by simp [k])
     · exact quiet _ (by simp [k]) (by simp [k]) (by simp [k])
     · exact absurd k (soon row inside)
-  refine ⟨seq, rows, req, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun sees => ?_⟩⟩
+  refine ⟨seq, rows, req, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun sees => ?_, ?_⟩⟩
   rotate_right
-  · obtain ⟨e, ds, arrives, wrote, same⟩ := books
+  · obtain ⟨e, ds, arrives, wrote, same, drives⟩ := books
+    have came : (project marks a).kind = .remoteArrival := by change kind a.kind = _; rw [remote]; rfl
+    change SwitchArm.Drew x y _ ((plan.ends.toList.map fun _ => recordOf image a.payload.val (marks a)) ++ plan.join.sourced image a (marks a) _)
+    rw [← same]
+    refine drives.drew (fun live => mode (still.sprays ▸ live)) (fun q mem => ?_) fun _ d inside eq => ?_
+    · obtain ⟨_, _, rfl⟩ := List.mem_map.mp mem; exact ⟨rfl, .inl came⟩
+    · have there : d.id.val ∈ plan.join.fresh := by
+        have := congrArg (List.map PacketDescriptor.id) same
+        simp only [Join.sourced, Join.own, stays, Bool.false_eq_true, ite_false, List.nil_append, List.map_map] at this
+        have inside := List.mem_map_of_mem (f := PacketDescriptor.id ∘ Trace.descriptor kindOf) inside
+        rw [this] at inside
+        obtain ⟨p, is, eq⟩ := List.mem_map.mp inside
+        exact (show p = d.id.val from eq) ▸ is
+      have low := counted _ (List.mem_append_left _ there)
+      rw [eq] at low
+      have below := issued.flying _ live.1 (.inl came) mid mem low.1.symm
+      rw [here] at below
+      exact absurd below (Nat.not_lt.mpr low.2.1)
+  rotate_right
+  · obtain ⟨e, ds, arrives, wrote, same, _⟩ := books
     refine E.reports (e := project marks a) sees wf (.of (answered_notes (fun ends => (arrives ends).2) same)) wrote (fun p inside => ?_)
       (fun c inside is => ?_) (fun on p inside => ?_) fun q inside old e' now on => ?_
     · refine unissued_free wf sound issued fun below => ?_

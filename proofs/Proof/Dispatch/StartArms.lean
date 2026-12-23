@@ -136,11 +136,12 @@ theorem Launch.covered [Ord M] {mode : scalar.ObservationMode} (moded : l.SPRAY 
     exact ⟨tells.data.mp (by rw [packet]; exact data), flow ▸ on, fun f own => each f (own.trans flow.symm)⟩
 
 /-- **What the run proves about the paths of its sprayed packets.** -/
-theorem Launch.decoding [Ord M] {mode : scalar.ObservationMode} (spraying : Sprayable l.im) {via : Wiring.Choices} (p : Passed l.im via)
+theorem Launch.decoding [Ord M] {mode : scalar.ObservationMode} (moded : l.SPRAY = l.im.spray.isSome) (spraying : Sprayable l.im) {via : Wiring.Choices} (p : Passed l.im via)
     (start : Starts l.im mode l.x) {t : Tables l.setting.d l.setting.image} (o : Driven l.setting t) : Decoding l.setting t :=
   { o with
     decoded := Launch.decoded spraying p o.tabled o.nodes
-    choices := spraying.lively.decodes start p.few p.packets }
+    choices := spraying.lively.decodes start p.few p.packets
+    mode := fun on => moded.trans on }
 
 /-- `Open.declared`. -/
 theorem Launch.declared : ∀ n ∈ l.setting.net.nodes.val, descriptor n ∈ l.setting.image.nodes :=

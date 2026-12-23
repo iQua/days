@@ -219,6 +219,12 @@ theorem pair_turn {PAIR : U8} {HPCC S SPRAY : Bool} {found : Option roce_selecti
                                             pfc := pfc, selective := sel, port := port }
   rw [eq] at enters
   obtain ⟨⟨ps, sprayer, summary, observed, departures, mechanism, rfl⟩, books, inv, table⟩ := enters real.store
+  have plainly : ∀ d : image.PacketDescriptor, d.flow = packet.flow → S = SPRAY ∨ S = false ∧ Unrouted x.image d.flow := by
+    intro d flow
+    refine route.imp_right fun ⟨off, pair, unrouted⟩ => ⟨off, ?_⟩
+    subst pair
+    obtain ⟨r, kind⟩ := roce_ticked ticked'
+    exact flow ▸ unrouted g (List.mem_of_getElem? L.generator) (finds L.index L.first L.generator) ⟨r, kind⟩
   have routes : ∀ d, d.flow = packet.flow → ∀ {w}, Drawn S x w d → Drawn SPRAY x w d := by
     intro d flow w drawn
     rcases route with rfl | ⟨_, rfl, unrouted⟩
@@ -328,7 +334,7 @@ theorem pair_turn {PAIR : U8} {HPCC S SPRAY : Bool} {found : Option roce_selecti
       mine := fun d is => by cases is
       inv := inv, distinct := ?distinct, absent := ?absent, enters := ?enters, kept := fun p old _ => kept p (by simpa [Born.ids] using old)
       grows := ?grows, numbered := ?numbered, paths := ?paths, noted := ?noted, chosen := ?chosen
-      booked := books.frame rfl rfl
+      booked := books.frame rfl rfl, drives := ?drives
       fresh := fun d is => ⟨some a.key.time_ns.val, by rw [(fresh d (by simpa using is)).2.1, StoreSpec.Map.put, ite_eq_left rfl]⟩ }
   case carried =>
     intro e' at' deferred
@@ -433,6 +439,30 @@ theorem pair_turn {PAIR : U8} {HPCC S SPRAY : Bool} {found : Option roce_selecti
     cases data : step.data with
     | some d => exact (drawn d data).adds
     | none => exact .of rfl (rests data)
+  case drives =>
+    cases data : step.data with
+    | some d =>
+      change SwitchArm.Drives SPRAY x y [d]
+      have table := table
+      rw [data] at table
+      have kind : ∀ q ∈ [d], kindOf q.kind = .data := fun q mem => by rw [List.mem_singleton.mp mem]; exact (made.packet d data).2.1
+      have bare' : ∀ q ∈ [d], drawnFor x q.id = none := fun q mem => by
+        obtain ⟨_, _, l, r, _⟩ := fresh d data
+        rw [List.mem_singleton.mp mem]; exact unnoted (bare l r.ge)
+      rcases plainly d (made.packet d data).1 with rfl | ⟨rfl, unrouted⟩
+      · exact .all (Draws.injects table.1) kind bare' (List.nodup_singleton _)
+      · refine fun before => ⟨[], [d], x, rfl, nofun, kind, .of rfl rfl, before, fun _ now => .inl now,
+          bare', List.nodup_singleton _, ?_⟩
+        cases on : SPRAY with
+        | false => exact ⟨rfl, table.1.2⟩
+        | true =>
+          refine ⟨y, ?_, rfl, rfl⟩
+          rcases unrouted.unsprayed before.steered with bare | off
+          · exact .inl ⟨rfl, x, x, a.key.time_ns, rfl, rfl, by unfold scalar.TransitionState.spray_commit_injection; simp [bare], table.1.2⟩
+          · exact .inr ⟨off, rfl, table.1.2⟩
+    | none =>
+      change SwitchArm.Drives SPRAY x y []
+      exact .none (.of (x := x) rfl (rests data)) (fun _ => False.elim) nofun
   case noted =>
     intro p now
     cases data : step.data with

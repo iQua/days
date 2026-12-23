@@ -28,7 +28,7 @@ theorem accepted_spraying_on_spec (a : Accepted HPCC true false im last')
       Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
     let r := (Start.first HPCC true c d sides im x log).setting
     ∃ plan, im.spray = some plan ∧ ∀ i visit, log[i]? = some visit →
-      (∃ z node handler, Entry d x log i z ∧ SprayCall d im plan z visit node handler) ∧
+      (∃ z node handler frame, frames[i]? = some frame ∧ StartsAt d x log i z ∧ SprayCall d im plan z visit node handler frame) ∧
       ∀ p value, drawnFor visit.shown p = some value → ChoiceOf d im plan x log (i + 1) p value ∧
         ∀ (z : State) (t : MachineState Rows) (packet : image.PacketDescriptor) (e : StoreSpec.Entry image.PacketDescriptor),
           Synced r.image r.shape z t → z.spray = visit.shown.spray → packet.id = p → SwitchArm.packets z p.val = some e →

@@ -4,7 +4,8 @@ import Proof.Dispatch.OnSpec.SprayPath
 
 The engine draws a choice when a packet is injected. `injections_selected` says that a call that injects the packets `ps` gives each
 of them the choice of the specification, `selectRandom`, `selectPermute` or `selectEcmp`, for the next ordinal of its flow, and the
-path of this choice. `DrawsAll x y ps` is what each arm of the engine proves of its call. The mode `feedback` is not part of it: its
+path of this choice. `DrawsAll x y ps` is what the arms of the engine prove of their calls. For the calls of a run, `InOrder`
+([SprayOrder.lean](SprayOrder.lean)) says the same of the packets that the model records. The mode `feedback` is not part of it: its
 choice also depends on the penalties of the flow. -/
 
 namespace DispatchProof.OnSpec
@@ -29,7 +30,7 @@ def Selects (im : Image) (plan : spray.SprayImage) (f : spray.SprayFlowState) (j
 
 variable {im : Image} {plan : spray.SprayImage} {f g : spray.SprayFlowState}
 
-private theorem aim_parts (eq : aim g = aim f) : g.routed = f.routed ∧ g.flow_key = f.flow_key ∧ g.src_slot = f.src_slot ∧ g.dst_slot = f.dst_slot := by
+theorem aim_parts (eq : aim g = aim f) : g.routed = f.routed ∧ g.flow_key = f.flow_key ∧ g.src_slot = f.src_slot ∧ g.dst_slot = f.dst_slot := by
   simpa [aim] using eq
 
 /-- Only the constant part of an entry matters. -/
@@ -58,7 +59,7 @@ theorem ways_counted {ep} (wired : SprayProof.FabricWired plan.fabric ep)
   simp only [pathCount, List.getElem?_eq_getElem inside.1, List.getElem?_eq_getElem inside.2, Option.bind_eq_bind, Option.bind_some, eq, srcVal, dstVal]
 
 /-- What the shipped selection returns is the choice of the specification. -/
-private theorem Picks.selects (wired : ∃ ep, SprayProof.FabricWired plan.fabric ep)
+theorem Picks.selects (wired : ∃ ep, SprayProof.FabricWired plan.fabric ep)
     (inside : f.src_slot.val < plan.fabric.host_switch.val.length ∧ f.dst_slot.val < plan.fabric.host_switch.val.length)
     (mode : plan.config.mode ≠ .Feedback) {value : U32} {next : U64} (picks : Picks plan im.seed f value next) :
     Selects im plan f f.send_ordinal.val value.val ∧ next.val = f.send_ordinal.val + 1 := by

@@ -111,7 +111,7 @@ theorem Screened.passed (p : Screened HPCC SPRAY im) (start : Starts im mode x)
 theorem Screened.decoding (p : Screened HPCC SPRAY im) (start : Starts im mode x)
     {t : Tables d (first HPCC SPRAY c d sides im x log).setting.image} (o : Driven (first HPCC SPRAY c d sides im x log).setting t) :
     Decoding (first HPCC SPRAY c d sides im x log).setting t :=
-  Launch.decoding (l := first HPCC SPRAY c d sides im x log) p.spraying p.toPassed start o
+  Launch.decoding (l := first HPCC SPRAY c d sides im x log) p.moded p.spraying p.toPassed start o
 
 /-- **The premises that the arms share**, with and without Swift. -/
 theorem Screened.shared (p : Screened HPCC SPRAY im)
