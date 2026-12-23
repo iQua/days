@@ -26,18 +26,18 @@ def RateSound (stop : U64) (g₀ g : image.FlowGeneratorState) : Prop := ∀ r�
   r₀ = { r with credit_quanta := r₀.credit_quanta } ∧ Payable r ∧
   (SourceProof.rspec r).Consistent stop.val (SourceProof.sender g r) (SourceProof.next g.next_emission)
 
-/-- **The checks of the validator for the rate sources of the image**, which `validate_packets` makes (`source::rate_remaining`, `source::rate`). -/
+/-- **The checks of the validator for the rate sources of the image**, which `validate_packets` makes (`source::rate`). -/
 def RatesAll (im : image.SimulationImage) : Prop := ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ r, g.kind = .Rate r →
-  ∃ left, validate.source.rate_remaining g r = ok (.Ok left) ∧
-    ∃ (P T : Type) (read : core.ops.function.Fn P event.PayloadId (Option image.PacketDescriptor))
-      (count : core.ops.function.Fn T (event.PayloadId × U64) Usize) (packets : P) (ticks : T) (active : Bool),
-      validate.source.rate read count g r im.stop_time_ns packets ticks = ok (.Ok active)
+  ∃ (P T : Type) (read : core.ops.function.Fn P event.PayloadId (Option image.PacketDescriptor))
+    (count : core.ops.function.Fn T (event.PayloadId × U64) Usize) (packets : P) (ticks : T) (active : Bool),
+    validate.source.rate read count g r im.stop_time_ns packets ticks = ok (.Ok active)
 
 /-- The checks of the validator are about each rate source of the image. -/
 theorem RatesAll.start {net : image.SimulationImage} (check : RatesAll net) :
     ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, RateSound net.stop_time_ns g g := by
   intro s inS g inG r kind
-  obtain ⟨left, remains, _, _, read, count, packets, ticks, active, admits⟩ := check s inS g inG r kind
+  obtain ⟨_, _, read, count, packets, ticks, active, admits⟩ := check s inS g inG r kind
+  obtain ⟨⟨left, remains⟩, _⟩ := SourceProof.rate_counted read count packets ticks admits
   have ⟨den, good, _⟩ := SourceProof.rate_admitted read count packets ticks g r net.stop_time_ns active left admits remains
   refine ⟨r, kind, rfl, ⟨den, ?_⟩, good⟩
   unfold validate.source.rate at admits

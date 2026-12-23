@@ -924,7 +924,7 @@ fn drr_frame_bound_includes_waiters_until_they_enter_service() {
 }
 
 #[test]
-fn drr_class_order_precedes_later_frame_and_generator_errors() {
+fn drr_class_order_precedes_a_later_frame_and_follows_the_sources() {
     use days_executor::{
         FlowGeneratorKind, FlowGeneratorState, GeneratorFeedbackState, GeneratorStatus,
         RateGenerator, ScheduledEmission,
@@ -960,8 +960,8 @@ fn drr_class_order_precedes_later_frame_and_generator_errors() {
         "switch node NodeId(1) queue 0 DRR class 1 cannot accumulate enough deficit for a 3-byte packet without overflowing"
     );
 
-    // The rate source has emitted one three-byte packet but records only one byte. Computing
-    // its executable frame bound fails in class 1, ahead of that class's quantum check.
+    // The rate source has emitted one three-byte packet but records only one byte. Each source is
+    // checked before the switch ports, whose frame bounds read its counts.
     image.initial_events[0].kind = EventKind::RemoteArrival;
     image.initial_events[0].key.phase = event_phase(EventKind::RemoteArrival);
     image.initial_events[0].target = SWITCH;
@@ -1003,12 +1003,13 @@ fn drr_class_order_precedes_later_frame_and_generator_errors() {
             credit_quanta: 0,
         }),
     });
-    assert_eq!(
-        rejection(&image, Backend::Scalar),
-        "flow FlowId(1) rate source records 1 emitted bytes, expected 3"
-    );
-    set_quanta(&mut image, u64::MAX);
-    assert_eq!(rejection(&image, Backend::Scalar), class_zero);
+    for first in [1, u64::MAX] {
+        set_quanta(&mut image, first);
+        assert_eq!(
+            rejection(&image, Backend::Scalar),
+            "flow FlowId(1) rate source records 1 emitted bytes, expected 3"
+        );
+    }
 }
 
 #[test]
@@ -1215,7 +1216,7 @@ fn routes_and_preloaded_service_state_must_be_executable() {
         .push(duplicate_queue);
     assert_eq!(
         rejection(&shared_switch_lp, Backend::Scalar),
-        "switch node NodeId(1) owns 2 egress queues; a switch LP may own at most one"
+        "switch node NodeId(1) owns 2 egress queues; a switch LP must own exactly one"
     );
 }
 

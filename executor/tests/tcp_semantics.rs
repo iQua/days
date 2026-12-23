@@ -4574,7 +4574,12 @@ fn fully_sent_unacknowledged_tcp_requires_its_reverse_ack_channel() {
         .expect("quiescent completed TCP does not require dormant channels for Scalar");
     validate(&quiescent_without_channels, Backend::Cpu { workers: 2 })
         .expect("quiescent completed TCP does not require dormant channels for CPU");
-    // Any data of the flow requires them, also a segment that waits nowhere.
+    // Any data of the flow requires them, also a segment that waits nowhere. Its own route is
+    // declared here, so the refusal is about the reverse channel.
+    quiescent_without_channels.channels = checkpoint.channels.clone();
+    quiescent_without_channels
+        .channels
+        .retain(|channel| channel.link != REVERSE);
     let segment = *checkpoint
         .initial_packets
         .iter()

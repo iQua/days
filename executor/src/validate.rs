@@ -2845,7 +2845,7 @@ fn validate_generators(
                     generator.next_emission.status,
                     generator.next_emission.payload,
                     generator.next_emission.departure_time_ns,
-                    GeneratorTransport::of(generator.kind),
+                    GeneratorTransport::of(&generator),
                 ),
             ) {
                 return Err(ValidationError::new(format!(
@@ -3328,12 +3328,22 @@ fn validate_generators(
     }
     validate_roce_packets(image)?;
     for packet in &image.initial_packets {
+        // No rule below is about a timer token.
+        if packet.kind.is_timer_token() {
+            continue;
+        }
+        let transport = owners.get(&packet.flow).map(|&(.., transport)| transport);
+        if let Some(GeneratorTransport::Constant(size)) = transport {
+            if !source::full_packet(packet, size) {
+                return Err(ValidationError::new(format!(
+                    "packet {:?} has {} bytes, but its constant source sends packets of {size}",
+                    packet.id, packet.size_bytes
+                )));
+            }
+        }
         match packet.kind {
             PacketKind::TcpData(_) | PacketKind::TcpAck(_) => {
-                if !owners
-                    .get(&packet.flow)
-                    .is_some_and(|(.., transport)| *transport == GeneratorTransport::Tcp)
-                {
+                if transport != Some(GeneratorTransport::Tcp) {
                     return Err(ValidationError::new(format!(
                         "TCP packet {:?} for flow {:?} requires a TCP generator",
                         packet.id, packet.flow
@@ -3341,10 +3351,10 @@ fn validate_generators(
                 }
             }
             PacketKind::Data => {
-                let protocol = match owners.get(&packet.flow) {
-                    Some((.., GeneratorTransport::Tcp)) => "TCP",
-                    Some((.., GeneratorTransport::Roce)) => "RoCE",
-                    Some((.., GeneratorTransport::Swift)) => "Swift",
+                let protocol = match transport {
+                    Some(GeneratorTransport::Tcp) => "TCP",
+                    Some(GeneratorTransport::Roce) => "RoCE",
+                    Some(GeneratorTransport::Swift) => "Swift",
                     _ => continue,
                 };
                 return Err(ValidationError::new(format!(
@@ -3879,12 +3889,17 @@ enum GeneratorTransport {
     Dcqcn,
     Roce,
     Swift,
+    /// A constant source without a stage, and the size of its packets.
+    Constant(u64),
     Other,
 }
 
 impl GeneratorTransport {
-    const fn of(kind: FlowGeneratorKind) -> Self {
-        match kind {
+    fn of(generator: &StagedGenerator<'_>) -> Self {
+        match generator.kind {
+            FlowGeneratorKind::Constant(constant) if generator.stage.is_none() => {
+                Self::Constant(constant.packet_size_bytes)
+            }
             FlowGeneratorKind::Tcp(_) => Self::Tcp,
             FlowGeneratorKind::Dcqcn(_) => Self::Dcqcn,
             FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_) => Self::Roce,
@@ -4983,6 +4998,18 @@ fn validate_packets_and_derive_delays(
         }
         Ok(())
     };
+    let hops = |flow: &FlowDescriptor| {
+        let mut hops = Vec::new();
+        spray::for_each_forward_hop(image, flow, |link, target| hops.push((link, target)));
+        hops
+    };
+    let way = |packet: &crate::PacketDescriptor, flow: &FlowDescriptor| {
+        match spray::live_sprayed_data_path(image, packet) {
+            Some(path) => packets::Way::Chosen(path),
+            None if spray::is_sprayed_data(image, packet) => packets::Way::Any(hops(flow)),
+            None => packets::Way::Fixed,
+        }
+    };
     packets::check(
         &image.links,
         &image.flows,
@@ -4990,9 +5017,7 @@ fn validate_packets_and_derive_delays(
         &compute,
         &owned,
         &frame,
-        &|packet| spray::live_sprayed_data_path(image, packet),
-        // Liveness belongs to the packet. Every hop requires the same answer.
-        &|payload| flow_index.live_payloads(image).contains(&payload),
+        &way,
         &mut note,
     )
     .map_err(|refusal| refusal.report(&image.initial_packets))?;
@@ -5003,11 +5028,7 @@ fn validate_packets_and_derive_delays(
         &image.flows,
         &image.host_states,
         image.spray.is_some(),
-        &|flow| {
-            let mut hops = Vec::new();
-            spray::for_each_forward_hop(image, flow, |link, target| hops.push((link, target)));
-            hops
-        },
+        &hops,
         &|flow| roce_feedback_max_bytes(image, flow),
         &|flow| resident_data(image, flow_index, flow),
         &mut note,
@@ -6557,29 +6578,10 @@ fn validate_remaining_route_time(
 
 // The two pacers use identical byte bookkeeping but report distinct refusals.
 fn pacing_error(generator: StagedGenerator<'_>, error: source::SourceRefusal) -> ValidationError {
-    use source::SourceRefusal;
-    let flow = generator.flow;
-    if matches!(generator.kind, FlowGeneratorKind::Dcqcn(_)) {
-        match error {
-            SourceRefusal::RateBytesState(total) => {
-                return ValidationError::new(format!(
-                    "flow {flow:?} DCQCN emitted byte state exceeds total bytes {total}"
-                ));
-            }
-            SourceRefusal::RateBookkeepingWidth => {
-                return ValidationError::new(format!(
-                    "flow {flow:?} DCQCN byte bookkeeping exceeds u128"
-                ));
-            }
-            SourceRefusal::RateBookkeeping(actual, expected) => {
-                return ValidationError::new(format!(
-                    "flow {flow:?} DCQCN records {actual} emitted bytes, expected {expected}"
-                ));
-            }
-            _ => {}
-        }
-    }
-    ValidationError::new(error.message(flow))
+    ValidationError::new(match generator.kind {
+        FlowGeneratorKind::Dcqcn(_) => dcqcn::DcqcnRefusal::Counts(error).message(generator.flow),
+        _ => error.message(generator.flow),
+    })
 }
 
 fn pacing_count(

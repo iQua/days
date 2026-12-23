@@ -1,6 +1,5 @@
 import Proof.Accept.Together
 import Proof.Accept.Images.StagesSwift
-import Proof.Dispatch.OnSpec.StageWitness
 import Proof.Dispatch.OnSpec.StageSwiftRun
 import Proof.Dispatch.SwiftImageWitness
 
@@ -133,7 +132,6 @@ theorem bound : Bound compiled := by
              simp only [Dcqcn.scale]
              compute [Dcqcn.one, lit_sat])
   · look []
-  · look []
   · each [pfcOf]
     all_goals
       intro p which
@@ -160,8 +158,8 @@ theorem sided : HostArm.OneSided compiled := by unfold HostArm.OneSided; look [H
 
 theorem drained : Drained compiled := by unfold Drained; look [HostArm.receiversOf]
 
-theorem ticks : false = false ∧ false = false ∧ (∀ d ∈ compiled.initial_packets.val, d.kind ≠ .HpccPacingTimer) ∧ HostArm.OneSided compiled ∧
-    Drained compiled := ⟨rfl, rfl, by look [], sided, drained⟩
+theorem ticks : (∀ d ∈ compiled.initial_packets.val, d.kind ≠ .HpccPacingTimer) ∧ HostArm.OneSided compiled ∧
+    Drained compiled := ⟨by look [], sided, drained⟩
 
 list_premises
 extra_premises

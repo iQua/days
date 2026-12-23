@@ -98,6 +98,11 @@ pub fn lookup_packet_choice(choices: &[SprayPacketChoice], payload: PayloadId) -
     found
 }
 
+/// The sizes that the tables of a run can hold: 2^15 planes or spines, and 2^30 choices.
+pub(super) fn plan_fits(planes: u32, choices: usize) -> bool {
+    planes <= 1 << 15 && choices <= 1 << 30
+}
+
 /// Validates every `SimulationImage::spray` invariant: config, fabric coordinates and physical
 /// links, flow spray states, R25 requirement for reliable RoCE QPs, feedback FIFO cut
 /// consistency, and live packet choices.
@@ -119,6 +124,11 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
     if !config_valid(spray.config) {
         return Err(ValidationError::new(
             "invalid spray routing configuration (domain, hold_ns, or saturated_pct)",
+        ));
+    }
+    if !plan_fits(spray.fabric.param_b, spray.packet_choices.len()) {
+        return Err(ValidationError::new(
+            "a spray plan has at most 32768 planes and 1073741824 packet choices",
         ));
     }
     if !fabric_shape_valid(&spray.fabric) {
@@ -483,6 +493,14 @@ pub(super) fn live_sprayed_data_path(
     sprayed_data_path(image.seed, spray, &spray.packet_choices, packet)
 }
 
+/// Whether the packet is data of a sprayed flow. Its path follows its choice once it has one.
+pub(super) fn is_sprayed_data(image: &SimulationImage, packet: &crate::PacketDescriptor) -> bool {
+    image.spray.as_deref().is_some_and(|spray| {
+        packet.kind.is_data()
+            && (spray.flows.get(packet.flow.0 as usize)).is_some_and(|flow| flow.routed)
+    })
+}
+
 /// The links an observed packet follows. A data packet of a sprayed flow follows the path of its
 /// recorded choice, so its route is empty before its first departure. `spray` is the image's seed
 /// and spray tables.
@@ -670,5 +688,12 @@ mod tests {
             assert!(accepted(false), "routed {routed}");
             assert!(!accepted(true), "Go-Back-N, routed {routed}");
         }
+    }
+
+    #[test]
+    fn a_plan_has_limited_planes_and_choices() {
+        assert!(plan_fits(1 << 15, 1 << 30));
+        assert!(!plan_fits((1 << 15) + 1, 0));
+        assert!(!plan_fits(1, (1 << 30) + 1));
     }
 }

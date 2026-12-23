@@ -99,6 +99,7 @@ results = [
   "SelectiveProof.sender_view_refines",
   "SelectiveProof.ring_zero_outside_sound",
   "SelectiveProof.validate_selective_receiver_admits",
+  "SelectiveProof.state_cursor",
   "SelectiveProof.validate_selective_timeout_admits",
   "SelectiveProof.validate_selective_state_timeout_admits",
   "SelectiveProof.validate_selective_unreleased_admits",

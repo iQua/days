@@ -35,6 +35,8 @@ results = [
   "DispatchProof.Accept.Accepted.premises",
   "DispatchProof.Accept.Accepted.watching",
   "DispatchProof.Accept.Accepted.walks",
+  "DispatchProof.Accept.flags_of",
+  "DispatchProof.Accept.plan_fits_iff",
   "DispatchProof.Accept.accepted_run",
   "DispatchProof.Accept.accepted_rounds_exist",
   "DispatchProof.Accept.accepted_on_spec",

@@ -51,32 +51,30 @@ theorem flow_at_iff {id : event.FlowId} {o : Option image.FlowDescriptor}
 
 section Packets
 
-variable {E C O F S H T : Type}
+variable {E C O F W T : Type}
   {compute : core.ops.function.Fn C image.PacketDescriptor Bool}
   {owned : core.ops.function.Fn O (image.PacketDescriptor × image.FlowDescriptor) Bool}
   {frame : core.ops.function.Fn F (image.PacketDescriptor × image.FlowDescriptor) (core.result.Result Unit E)}
-  {sprayed : core.ops.function.Fn S image.PacketDescriptor (Option spray.DecodedPath)}
-  {held : core.ops.function.Fn H event.PayloadId Bool}
+  {way : core.ops.function.Fn W (image.PacketDescriptor × image.FlowDescriptor) validate.packets.Way}
   {note : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64 × Bool) Unit}
-  {c : C} {o : O} {f : F} {s : S} {h : H} {a b : T}
+  {c : C} {o : O} {f : F} {w : W} {a b : T}
 
 /-- The call for one packet. -/
 abbrev Judged (compute : core.ops.function.Fn C image.PacketDescriptor Bool)
     (owned : core.ops.function.Fn O (image.PacketDescriptor × image.FlowDescriptor) Bool)
     (frame : core.ops.function.Fn F (image.PacketDescriptor × image.FlowDescriptor) (core.result.Result Unit E))
-    (sprayed : core.ops.function.Fn S image.PacketDescriptor (Option spray.DecodedPath))
-    (held : core.ops.function.Fn H event.PayloadId Bool)
+    (way : core.ops.function.Fn W (image.PacketDescriptor × image.FlowDescriptor) validate.packets.Way)
     (note : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64 × Bool) Unit)
-    (im : Image) (c : C) (o : O) (f : F) (s : S) (h : H) (q : image.PacketDescriptor) (x y : T) : Prop :=
-  validate.packets.packet compute owned frame sprayed held note im.links.deref im.flows.deref q c o f s h x = ok (.Ok (), y)
+    (im : Image) (c : C) (o : O) (f : F) (w : W) (q : image.PacketDescriptor) (x y : T) : Prop :=
+  validate.packets.packet compute owned frame way note im.links.deref im.flows.deref q c o f w x = ok (.Ok (), y)
 
 /-- **Every packet of an accepted image passed `packets::packet`**, in order. -/
-theorem packets_run (run : validate.packets.check compute owned frame sprayed held note im.links.deref im.flows.deref
-      im.initial_packets.deref c o f s h a = ok (.Ok (), b)) :
-    Runs (Judged compute owned frame sprayed held note im c o f s h) im.initial_packets.val a b := by
-  have all := runs (l := im.initial_packets.val) (step := Judged compute owned frame sprayed held note im c o f s h)
-    (loop := fun x i => validate.packets.check_loop compute owned frame sprayed held note im.links.deref im.flows.deref
-      im.initial_packets.deref c o f s h x i) (b := b) (fun x i run => by
+theorem packets_run (run : validate.packets.check compute owned frame way note im.links.deref im.flows.deref
+      im.initial_packets.deref c o f w a = ok (.Ok (), b)) :
+    Runs (Judged compute owned frame way note im c o f w) im.initial_packets.val a b := by
+  have all := runs (l := im.initial_packets.val) (step := Judged compute owned frame way note im c o f w)
+    (loop := fun x i => validate.packets.check_loop compute owned frame way note im.links.deref im.flows.deref
+      im.initial_packets.deref c o f w x i) (b := b) (fun x i run => by
       rw [validate.packets.check_loop] at run
       split at run
       · obtain ⟨q, read, run⟩ := bound run
@@ -112,10 +110,9 @@ private theorem token_kind {q : image.PacketDescriptor} {id : event.FlowId}
 /-- What one accepted packet passed: the token of a compute stage, the token of a queue pair, a
     control frame, or a packet whose hops are noted. -/
 inductive Packed (compute : core.ops.function.Fn C image.PacketDescriptor Bool)
-    (sprayed : core.ops.function.Fn S image.PacketDescriptor (Option spray.DecodedPath))
-    (held : core.ops.function.Fn H event.PayloadId Bool)
+    (way : core.ops.function.Fn W (image.PacketDescriptor × image.FlowDescriptor) validate.packets.Way)
     (note : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64 × Bool) Unit)
-    (im : Image) (c : C) (s : S) (h : H) (q : image.PacketDescriptor) (x y : T) : Prop
+    (im : Image) (c : C) (w : W) (q : image.PacketDescriptor) (x y : T) : Prop
   | computes (own : compute.call c q = ok true) (token : validate.senders.compute_token q q.flow = ok true) (still : x = y)
   | token (flow : ∃ d, HostArm.flowOf im q.flow = some d) (is : image.PacketKind.is_timer_token q.kind = ok true)
       (empty : q.size_bytes = 0#u64) (still : x = y)
@@ -123,19 +120,17 @@ inductive Packed (compute : core.ops.function.Fn C image.PacketDescriptor Bool)
       (full : q.size_bytes ≠ 0#u64) (still : x = y)
   | walked (d : image.FlowDescriptor) (flow : HostArm.flowOf im q.flow = some d) (full : q.size_bytes ≠ 0#u64)
       (plain : image.PacketKind.is_timer_token q.kind = ok false)
-      (path : Slice event.LinkId) (terminal : event.NodeId) (live : Bool) (ends : validate.packet_terminal d q.kind = ok terminal)
-      (way : sprayed.call s q = ok none → validate.packet_route d q.kind = ok path)
-      (cut : ∀ choice, sprayed.call s q = ok (some choice) → path.val = choice.links.val.take choice.len.val)
-      (asked : path.val ≠ [] → held.call h q.id = ok live)
-      (run : validate.route.delays note im.links.deref path terminal q.size_bytes live true x = ok (.Ok (), y))
-
-private theorem empty_slice {α : Type} {p : Slice α} {b : Bool} (run : core.slice.Slice.is_empty p = ok b) : b = true ↔ p.val = [] := by
-  unfold core.slice.Slice.is_empty at run
-  rw [← same run]
-  simp [Slice.length, List.length_eq_zero_iff]
+      (path : Slice event.LinkId) (terminal : event.NodeId) (ends : validate.packet_terminal d q.kind = ok terminal)
+      (taken : way.call w (q, d) = ok .Fixed ∧ validate.packet_route d q.kind = ok path ∨
+        ∃ choice, way.call w (q, d) = ok (.Chosen choice) ∧ path.val = choice.links.val.take choice.len.val)
+      (run : validate.route.delays note im.links.deref path terminal q.size_bytes true true x = ok (.Ok (), y))
+  | spread (d : image.FlowDescriptor) (flow : HostArm.flowOf im q.flow = some d) (full : q.size_bytes ≠ 0#u64)
+      (plain : image.PacketKind.is_timer_token q.kind = ok false) (all : alloc.vec.Vec (event.LinkId × event.NodeId))
+      (taken : way.call w (q, d) = ok (.Any all))
+      (run : validate.packets.spread note im.links.deref all.deref q.size_bytes true x = ok (.Ok (), y))
 
 theorem Packed.of {q : image.PacketDescriptor} {x y : T}
-    (run : Judged compute owned frame sprayed held note im c o f s h q x y) : Packed compute sprayed held note im c s h q x y := by
+    (run : Judged compute owned frame way note im c o f w q x y) : Packed compute way note im c w q x y := by
   unfold Judged validate.packets.packet at run
   obtain ⟨own, isOwn, run⟩ := bound run
   cases own with
@@ -206,42 +201,33 @@ theorem Packed.of {q : image.PacketDescriptor} {x y : T}
       | false =>
       simp only [Bool.false_eq_true, ↓reduceIte] at run
       obtain ⟨terminal, ends, run⟩ := bound run
-      obtain ⟨way, chosen, run⟩ := bound run
+      obtain ⟨hops, chosen, run⟩ := bound run
       obtain ⟨⟨z, walked⟩, walk, run⟩ := bound run
       cases walked with
       | Err p => obtain ⟨_, _⟩ := p; simp at run
       | Ok =>
       cases same run
-      cases way with
-      | none =>
+      cases hops with
+      | Fixed =>
         obtain ⟨path, route, walk⟩ := bound walk
-        obtain ⟨none', isNone, walk⟩ := bound walk
-        obtain ⟨live, asked, walk⟩ := bound walk
-        obtain ⟨⟨w, z'⟩, walk, out⟩ := bound walk
+        obtain ⟨⟨_, _⟩, walk, out⟩ := bound walk
         cases same out
-        refine .walked d flow empty isToken path terminal live ends (fun _ => route) (fun choice is => ?_) (fun some' => ?_) walk
-        · rw [chosen] at is; cases same is
-        · cases none' with
-          | true => exact absurd ((empty_slice isNone).mp rfl) some'
-          | false => simpa using asked
-      | some choice =>
+        exact .walked d flow empty isToken path terminal ends (.inl ⟨chosen, route⟩) walk
+      | Chosen choice =>
         obtain ⟨i, size, walk⟩ := bound walk
         cases same size
         obtain ⟨path, taken, walk⟩ := bound walk
-        obtain ⟨none', isNone, walk⟩ := bound walk
-        obtain ⟨live, asked, walk⟩ := bound walk
-        obtain ⟨⟨w, z'⟩, walk, out⟩ := bound walk
+        obtain ⟨⟨_, _⟩, walk, out⟩ := bound walk
         cases same out
-        refine .walked d flow empty isToken path terminal live ends (fun no => ?_) (fun choice' is => ?_) (fun some' => ?_) walk
-        · rw [chosen] at no; cases same no
-        · rw [chosen] at is; cases same is; exact SwitchReady.cut_links taken
-        · cases none' with
-          | true => exact absurd ((empty_slice isNone).mp rfl) some'
-          | false => simpa using asked
+        exact .walked d flow empty isToken path terminal ends (.inr ⟨choice, chosen, SwitchReady.cut_links taken⟩) walk
+      | Any all =>
+        obtain ⟨⟨_, _⟩, walk, out⟩ := bound walk
+        cases same out
+        exact .spread d flow empty isToken all chosen walk
 
 /-- Each packet of an accepted image has a flow, except the token of a compute stage. -/
-theorem packets_known (run : validate.packets.check compute owned frame sprayed held note im.links.deref im.flows.deref
-      im.initial_packets.deref c o f s h a = ok (.Ok (), b)) :
+theorem packets_known (run : validate.packets.check compute owned frame way note im.links.deref im.flows.deref
+      im.initial_packets.deref c o f w a = ok (.Ok (), b)) :
     ∀ q ∈ im.initial_packets.val, (∃ d, HostArm.flowOf im q.flow = some d) ∨ compute.call c q = ok true := by
   intro q mem
   obtain ⟨x, y, _, _, _, here, _⟩ := (packets_run run).each q mem
@@ -250,10 +236,11 @@ theorem packets_known (run : validate.packets.check compute owned frame sprayed 
   | token flow => exact .inl flow
   | control flow => exact .inl flow
   | walked d flow => exact .inl ⟨d, flow⟩
+  | spread d flow => exact .inl ⟨d, flow⟩
 
 /-- **No packet but a timer token is empty.** This is `full` of `Passed`. -/
-theorem packets_full (run : validate.packets.check compute owned frame sprayed held note im.links.deref im.flows.deref
-      im.initial_packets.deref c o f s h a = ok (.Ok (), b)) :
+theorem packets_full (run : validate.packets.check compute owned frame way note im.links.deref im.flows.deref
+      im.initial_packets.deref c o f w a = ok (.Ok (), b)) :
     ∀ q ∈ im.initial_packets.val, ∀ d, q.kind = .TcpData d → 1 ≤ q.size_bytes.val := by
   intro q mem d is
   obtain ⟨x, y, _, _, _, here, _⟩ := (packets_run run).each q mem
@@ -266,10 +253,11 @@ theorem packets_full (run : validate.packets.check compute owned frame sprayed h
   | token _ token => simp [image.PacketKind.is_timer_token, is] at token
   | control _ _ full => exact some' full
   | walked _ _ full => exact some' full
+  | spread _ _ full => exact some' full
 
 /-- **A timer token has no bytes.** This is `zero` of `Passed`. -/
-theorem packets_zero (run : validate.packets.check compute owned frame sprayed held note im.links.deref im.flows.deref
-      im.initial_packets.deref c o f s h a = ok (.Ok (), b)) :
+theorem packets_zero (run : validate.packets.check compute owned frame way note im.links.deref im.flows.deref
+      im.initial_packets.deref c o f w a = ok (.Ok (), b)) :
     ∀ q ∈ im.initial_packets.val, kindOf q.kind = .rocePacingTimer → q.size_bytes.val = 0 := by
   intro q mem is
   obtain ⟨x, y, _, _, _, here, _⟩ := (packets_run run).each q mem
@@ -278,6 +266,7 @@ theorem packets_zero (run : validate.packets.check compute owned frame sprayed h
   | token _ _ empty => rw [empty]; rfl
   | control _ control => cases k : q.kind <;> simp [image.PacketKind.is_control_frame, kindOf, k] at control is
   | walked _ _ _ plain => cases k : q.kind <;> simp [image.PacketKind.is_timer_token, kindOf, k] at plain is
+  | spread _ _ _ plain => cases k : q.kind <;> simp [image.PacketKind.is_timer_token, kindOf, k] at plain is
 
 end Packets
 
@@ -445,31 +434,33 @@ end Senders
 
 section Walks
 
-variable {E C O F S H P B D T : Type}
+variable {E C O F W P B D T : Type}
   {compute : core.ops.function.Fn C image.PacketDescriptor Bool}
   {owned : core.ops.function.Fn O (image.PacketDescriptor × image.FlowDescriptor) Bool}
   {frame : core.ops.function.Fn F (image.PacketDescriptor × image.FlowDescriptor) (core.result.Result Unit E)}
-  {sprayed : core.ops.function.Fn S image.PacketDescriptor (Option spray.DecodedPath)}
-  {held : core.ops.function.Fn H event.PayloadId Bool}
+  {way : core.ops.function.Fn W (image.PacketDescriptor × image.FlowDescriptor) validate.packets.Way}
   {hops : core.ops.function.Fn P image.FlowDescriptor (alloc.vec.Vec (event.LinkId × event.NodeId))}
   {reply : core.ops.function.Fn B image.FlowDescriptor U64}
   {data : core.ops.function.Fn D event.FlowId Bool}
   {note : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64 × Bool) Unit}
-  {c : C} {o : O} {f : F} {s : S} {h : H} {spread : Bool} {p : P} {r : B} {d : D} {a b last : T} {n : Notebook T}
+  {c : C} {o : O} {f : F} {w : W} {spread : Bool} {p : P} {r : B} {d : D} {a b last : T} {n : Notebook T}
 
 /-- **What the callbacks of the two loops read from the image.** They read maps of the
     validator and are not extracted.
 
-    `live` is a limit: the image has no data or feedback that neither an event nor a queue holds.
+    `paths` says which hops a packet takes: those of its path, those of all paths of its flow if it is sprayed and
+    has no path yet, or the fixed route.
     `counted` is a check of `validate_generators`: an open-loop sender that is not done has
     sent whole packets, and not all of its bytes. `answered` is about its receivers: each has a sender
     of its flow, with a reply of the same size. -/
 structure Noting (compute : core.ops.function.Fn C image.PacketDescriptor Bool)
-    (sprayed : core.ops.function.Fn S image.PacketDescriptor (Option spray.DecodedPath))
-    (held : core.ops.function.Fn H event.PayloadId Bool) (reply : core.ops.function.Fn B image.FlowDescriptor U64)
-    (data : core.ops.function.Fn D event.FlowId Bool) (im : Image) (c : C) (s : S) (h : H) (r : B) (d : D) : Prop where
-  paths : ∀ q ∈ im.initial_packets.val, sprayed.call s q = ok (imagePath im q.id)
-  live : ∀ q ∈ im.initial_packets.val, (factsOf q).travels → held.call h q.id = ok true
+    (way : core.ops.function.Fn W (image.PacketDescriptor × image.FlowDescriptor) validate.packets.Way)
+    (hops : core.ops.function.Fn P image.FlowDescriptor (alloc.vec.Vec (event.LinkId × event.NodeId)))
+    (reply : core.ops.function.Fn B image.FlowDescriptor U64)
+    (data : core.ops.function.Fn D event.FlowId Bool) (im : Image) (c : C) (w : W) (p : P) (r : B) (d : D) : Prop where
+  paths : ∀ q ∈ im.initial_packets.val, ∀ f taken, way.call w (q, f) = ok taken → match imagePath im q.id with
+    | some path => taken = .Chosen path
+    | none => if sprays im q = true then ∃ all, taken = .Any all ∧ hops.call p f = ok all else taken = .Fixed
   computes : ∀ q ∈ im.initial_packets.val, compute.call c q = ok true → ∀ f, HostArm.flowOf im q.flow = some f → f.route.val = []
   resident : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data → data.call d q.flow = ok true
   counted : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ¬Idle g → ∀ size total,
@@ -638,9 +629,7 @@ def forwardHops (im : Image) (f : image.FlowDescriptor) : Option (List (event.Li
 /-- **What the walks need of a spray plan**, beside the two returns.
 
     `hops` is what the closure for the hops of a flow returns. `narrow` is about memory: the list of the hops of a pair
-    fits. Each fat tree of an accepted image has it, but a rail fabric can have more planes. `early` is about a packet
-    that has not left its source: its flow has a sender that still sends it. The validator also accepts a packet
-    without a sender there; its path would be drawn from all paths, and the validator noted only the fixed route. -/
+    fits. `plan_fits` asks for it. -/
 structure Spreading (hops : core.ops.function.Fn P image.FlowDescriptor (alloc.vec.Vec (event.LinkId × event.NodeId))) (im : Image) (p : P)
     (plan : spray.SprayImage) : Prop where
   hops : ∀ f ∈ im.flows.val, ∀ all, hops.call p f = ok all → forwardHops im f = some all.val
@@ -649,16 +638,15 @@ structure Spreading (hops : core.ops.function.Fn P image.FlowDescriptor (alloc.v
   woven : Woven im plan
   seated : Seated im plan
   narrow : plan.fabric.param_b.val ≤ 2 ^ 15
-  early : ∀ q ∈ im.initial_packets.val, sprays im q = true → imagePath im q.id = none →
-    ∃ s ∈ im.host_states.val, ∃ g ∈ s.generators.val, g.flow = q.flow ∧ ¬Idle g ∧ (fixedOf g).2.least ≤ q.size_bytes.val
 
 theorem Packed.later (notes : n.Notes note) {q : image.PacketDescriptor} {x y : T}
-    (is : Packed compute sprayed held note im c s h q x y) : n.Later x y := by
+    (is : Packed compute way note im c w q x y) : n.Later x y := by
   cases is with
   | computes _ _ still => exact still ▸ .refl n _
   | token _ _ _ still => exact still ▸ .refl n _
   | control _ _ _ still => exact still ▸ .refl n _
-  | walked _ _ _ _ _ _ _ _ _ _ _ run => exact delays_later notes run
+  | walked _ _ _ _ _ _ _ _ run => exact delays_later notes run
+  | spread _ _ _ _ _ _ run => exact (spread_notes notes _ rfl run).1
 
 theorem Forth.later (notes : n.Notes note) {f : image.FlowDescriptor} {least : U64} {live : Bool} {x y : T}
     (is : Forth hops note im p f least live x y spread) : n.Later x y := by
@@ -821,11 +809,11 @@ private theorem Spreading.fans {plan : spray.SprayImage} (sp : Spreading hops im
 
 /-- **The walks of `validate_packets_and_derive_delays`**, from the returns of `packets::check`
     and `packets::senders`. The second loop goes on from the notes of the first. Each packet of the image takes the path
-    that `sprayed` returns for it (`Noting.paths`). An image without a spray plan has no such path, and `spreads` asks nothing of it. -/
-theorem walks_of (one : HostArm.OneSender im) (notes : n.Notes note) (reads : Noting compute sprayed held reply data im c s h r d)
+    that `way` returns for it (`Noting.paths`). An image without a spray plan has no such path, and `spreads` asks nothing of it. -/
+theorem walks_of (one : HostArm.OneSender im) (notes : n.Notes note) (reads : Noting compute way hops reply data im c w p r d)
     (spreads : ∀ plan, im.spray = some plan → Spreading hops im p plan)
-    (first : validate.packets.check compute owned frame sprayed held note im.links.deref im.flows.deref im.initial_packets.deref
-      c o f s h a = ok (.Ok (), b))
+    (first : validate.packets.check compute owned frame way note im.links.deref im.flows.deref im.initial_packets.deref
+      c o f w a = ok (.Ok (), b))
     (second : validate.packets.senders hops reply data note im.links.deref im.flows.deref im.host_states.deref im.spray.isSome p r d b =
       ok (.Ok (), last)) :
     Walks n last im := by
@@ -842,7 +830,7 @@ theorem walks_of (one : HostArm.OneSender im) (notes : n.Notes note) (reads : No
     obtain ⟨z, w, _, _, _, own, more⟩ := here.each g inG
     exact ⟨z, w, sent_of own, (more.along (.refl n) (fun x y => x.trans y) fun _ _ _ here => (sent_of here).later notes).trans
       (after.along (.refl n) (fun x y => x.trans y) fun _ _ _ here => table here)⟩
-  refine ⟨fun q mem travels _ f' found => ?_, fun q mem route none' => ?_, fun s inS g inG busy off f' found => ?_,
+  refine ⟨fun q mem travels has f' found => ?_, fun q mem route none' => ?_, fun s inS g inG busy off f' found => ?_,
     fun s inS g inG busy routes => ?_, fun s inS row inRow cause f' found => ?_⟩
   · obtain ⟨x, y, _, _, _, here, after⟩ := packets.each q mem
     have later := (after.along (.refl n) (fun x y => x.trans y) fun _ _ _ here => (Packed.of here).later notes).trans rest
@@ -868,33 +856,72 @@ theorem walks_of (one : HostArm.OneSender im) (notes : n.Notes note) (reads : No
       simp [trip, data]
     | token _ is => cases k : q.kind <;> simp [image.PacketKind.is_timer_token, k, Facts.travels, factsOf, kindOf, PacketKind.deliveryLane] at is travels
     | control _ is => cases k : q.kind <;> simp [image.PacketKind.is_control_frame, k, Facts.travels, factsOf, kindOf, PacketKind.deliveryLane] at is travels
-    | walked g flow full plain path terminal live ends way cut asked run =>
+    | spread g flow full plain all taken run =>
+      have paths := reads.paths q mem g _ taken
+      cases is : imagePath im q.id with
+      | some choice => rw [is] at paths; cases paths
+      | none =>
+      rw [is] at paths
+      by_cases on : sprays im q = true
+      · exact absurd is (has on)
+      · simp [on] at paths
+    | walked g flow full plain path terminal ends taken run =>
       cases (Option.some.inj (flow.symm.trans found))
-      have run' : validate.route.delays note im.links.deref path terminal q.size_bytes true true x = ok (.Ok (), y) := by
-        by_cases none' : path.val = []
-        · rw [delays_nil none'] at run ⊢; exact run
-        · cases same ((asked none').symm.trans (reads.live q mem travels)); exact run
-      refine ⟨path, terminal, q.size_bytes, true, note, x, y, ?_, Nat.le_refl _, notes, run', later⟩
-      have paths := reads.paths q mem
+      refine ⟨path, terminal, q.size_bytes, true, note, x, y, ?_, Nat.le_refl _, notes, run, later⟩
       cases is : imagePath im q.id with
       | some choice =>
-        rw [is] at paths
         have data := (own is).1
-        rw [cut choice paths]
+        obtain ⟨fixed, _⟩ | ⟨choice', chosen, cut⟩ := taken
+        · have paths := reads.paths q mem f' _ fixed
+          rw [is] at paths; cases paths
+        have paths := reads.paths q mem f' _ chosen
+        rw [is] at paths
+        cases paths
+        rw [cut]
         cases k : q.kind <;> rw [k] at ends data <;> simp only [validate.packet_terminal, ok.injEq] at ends <;>
           first
             | (subst ends; simp [trip, kindOf]; done)
             | simp [kindOf] at data
       | none =>
-      rw [is] at paths
-      have route := way paths
+      obtain ⟨_, route⟩ | ⟨choice, chosen, _⟩ := taken
+      case inr =>
+        have paths := reads.paths q mem f' _ chosen
+        rw [is] at paths
+        dsimp only at paths
+        split at paths
+        · obtain ⟨_, no, _⟩ := paths; cases no
+        · cases paths
       cases k : q.kind <;> rw [k] at route ends <;>
         simp only [validate.packet_route, validate.packet_terminal, ok.injEq] at route ends <;> subst route <;> subst ends <;>
         first
           | simp [trip, kindOf]; done
           | simp [k, Facts.travels, factsOf, kindOf, PacketKind.deliveryLane] at travels
-  · obtain ⟨_, plan, _, is, _⟩ := sprays_iff.mp route
-    exact (spreads plan is).early q mem route none'
+  · -- A sprayed packet without a choice: `spread` walked all paths of its flow.
+    obtain ⟨data, plan, entry, is, at', routed⟩ := sprays_iff.mp route
+    have sp := spreads plan is
+    intro f' found
+    obtain ⟨inF, id⟩ := flow_known found
+    obtain ⟨x, y, _, _, _, here, after⟩ := packets.each q mem
+    have later := (after.along (.refl n) (fun x y => x.trans y) fun _ _ _ here => (Packed.of here).later notes).trans rest
+    cases Packed.of here with
+    | computes own => exact absurd (reads.computes q mem own f' found) (sp.linked (by simpa using inF) (by rw [id]; exact at') routed)
+    | token _ is => cases k : q.kind <;> simp [image.PacketKind.is_timer_token, k, forward, image.PacketKind.is_data] at is data
+    | control _ is => cases k : q.kind <;> simp [image.PacketKind.is_control_frame, k, forward, image.PacketKind.is_data] at is data
+    | walked g _ _ _ _ _ _ taken =>
+      obtain ⟨fixed, _⟩ | ⟨choice, chosen, _⟩ := taken
+      · have paths := reads.paths q mem g _ fixed
+        simp [none', route] at paths
+      · have paths := reads.paths q mem g _ chosen
+        simp [none', route] at paths
+    | spread g flow _ _ all taken run =>
+      cases (Option.some.inj (flow.symm.trans found))
+      have paths := reads.paths q mem f' _ taken
+      simp only [none', route, ↓reduceIte] at paths
+      obtain ⟨_, same', listed⟩ := paths
+      cases same'
+      have fan := sp.fans is notes (id ▸ found) (by simp [fanned, is, id, at', routed]) (Nat.le_refl q.size_bytes.val) ⟨all, listed, run⟩ later
+      rw [id] at fan
+      exact fan f' found
   · obtain ⟨x, y, ⟨f, least, z, flow, size, forth, _⟩, later⟩ := sent s inS g inG
     cases (Option.some.inj (flow.symm.trans found))
     have small := least_fixed size (reads.counted s inS g inG busy)

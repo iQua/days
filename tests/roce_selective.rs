@@ -546,11 +546,7 @@ fn selective_wrap_across_cut_and_lossy_incast_match_scalar_and_cpu() {
     }
 }
 
-#[test]
-fn selective_lossy_incast_and_mixed_gbn_with_dcqcn_complete_identically() {
-    // 3 hosts -> host 0 incast across an 8-packet TailDrop+ECN switch:
-    // flow 0 = selective + DCQCN, flow 1 = Go-Back-N + DCQCN (mixed on same sink host!).
-    let toml = r#"seed = 42
+const MIXED_LOSSY_DCQCN: &str = r#"seed = 42
 edges = [[0, 1], [1, 2]]
 hosts = [0, 1, 2]
 duration = 0.05
@@ -605,7 +601,50 @@ min_rate_gbps = 0.25
 recovery = "go_back_n"
 retransmit_timeout_ns = 150000
 "#;
-    let path = write_temp_toml("mixed_lossy_dcqcn", toml);
+
+/// A sender never looks for a repair behind its cursor, so none may be queued there.
+#[test]
+fn selective_validation_refuses_a_repair_behind_the_cursor() {
+    let path = write_temp_toml("repair_cursor", MIXED_LOSSY_DCQCN);
+    let image =
+        compile_config_with_route_workers(&path, RouteWorkers::serial()).expect("lowers cleanly");
+    let _ = fs::remove_file(&path);
+    let mut refused = 0;
+    for horizon in (50_000..3_000_000).step_by(50_000) {
+        let prefix = run_scalar_with_observations(&image, Some(horizon), ObservationMode::Summary)
+            .expect("the fixture runs");
+        let mut cut = image.clone();
+        cut.host_states = prefix.host_states;
+        cut.switch_states = prefix.switch_states;
+        cut.initial_packets = prefix.resident_packets;
+        cut.initial_events = prefix.pending_events;
+        validate(&cut, Backend::Scalar).expect("every checkpoint validates");
+        let senders = &mut cut.host_states[1]
+            .roce_selective
+            .as_deref_mut()
+            .expect("the fixture has a selective sender")
+            .senders;
+        if senders[0].pending_repair_count == 0 || senders[0].repair_cursor == senders[0].high_ord {
+            continue;
+        }
+        senders[0].repair_cursor = senders[0].high_ord;
+        let error = validate(&cut, Backend::Scalar).expect_err("the edited cursor is refused");
+        assert!(
+            error
+                .to_string()
+                .contains("pending_repairs bitmap has bits set outside [repair_cursor, high_ord)"),
+            "{error}"
+        );
+        refused += 1;
+    }
+    assert!(refused > 0, "the fixture queues repairs");
+}
+
+#[test]
+fn selective_lossy_incast_and_mixed_gbn_with_dcqcn_complete_identically() {
+    // 3 hosts -> host 0 incast across an 8-packet TailDrop+ECN switch:
+    // flow 0 = selective + DCQCN, flow 1 = Go-Back-N + DCQCN (mixed on same sink host!).
+    let path = write_temp_toml("mixed_lossy_dcqcn", MIXED_LOSSY_DCQCN);
     let image =
         compile_config_with_route_workers(&path, RouteWorkers::serial()).expect("lowers cleanly");
     let _ = fs::remove_file(&path);

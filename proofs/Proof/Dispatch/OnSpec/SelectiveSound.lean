@@ -114,13 +114,10 @@ end
 
 /-! ## The start -/
 
-/-- **What the validator checks of the pairs with selective records** (`validate_selective_sender`), beyond `Asked` and `Bound`. The
-    cursor of a sender is before its queued repairs, so that it finds the first one: an image without queued repairs has this
-    (`no_repairs`). Each receiver passed its check against the sender of its flow. The set of a class holds exactly the pairs that
+/-- **What the validator checks of the pairs with selective records** (`validate_selective_sender`), beyond `Asked` and `Bound`.
+    Each receiver passed its check against the sender of its flow. The set of a class holds exactly the pairs that
     wait for the link. -/
 structure Recovery (im : image.SimulationImage) : Prop where
-  cursors : ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val, ∀ r s, g.kind = .Roce r → recordFor h.roce_selective g.flow = some s →
-    CursorLeMin s
   receivers : ∀ h ∈ im.host_states.val, ∀ state, h.roce_selective = some state → ∀ p ∈ state.receivers.val,
     ∃ h' ∈ im.host_states.val, ∃ g ∈ h'.generators.val, ∃ r s, g.kind = .Roce r ∧ recordFor h'.roce_selective g.flow = some s ∧
       validate.selective.receiver r s p = ok (.Ok ())
@@ -132,17 +129,17 @@ structure Recovery (im : image.SimulationImage) : Prop where
 theorem Recovery.bare {im : image.SimulationImage} (none' : ∀ h ∈ im.host_states.val, h.roce_selective = none) : Recovery im := by
   have empty : ∀ h ∈ im.host_states.val, ∀ {flow s}, recordFor h.roce_selective flow = some s → False := fun h mem flow s is => by
     rw [none' h mem, bare_record ⟨_, rfl⟩] at is; cases is
-  refine ⟨fun h mem _ _ _ _ _ is => (empty h mem is).elim, fun h mem state is => ?_, fun h mem _ _ _ _ _ _ _ _ _ is => (empty h mem is).elim⟩
+  refine ⟨fun h mem state is => ?_, fun h mem _ _ _ _ _ _ _ _ _ is => (empty h mem is).elim⟩
   rw [none' h mem] at is; cases is
 
 section
 variable {im : image.SimulationImage} {via : Wiring.Choices}
 
-/-- The checks of the validator put a pair with a record in a valid state. -/
+/-- The checks of the validator put a pair with a record in a valid state, and its cursor is before its queued repairs. -/
 theorem Recovery.inv (p : Start.Passed im via) (bound : Start.Bound im) {h : image.HostState} (inH : h ∈ im.host_states.val)
     {g : image.FlowGeneratorState} (inG : g ∈ h.generators.val) {r : image.RoceGenerator} {s : roce_selective.RoceSelectiveSenderState}
     (kind : g.kind = .Roce r) (look : recordFor h.roce_selective g.flow = some s) :
-    SelectiveProof.SenderInv g r s ∧ RoceProof.Ready r ∧ (r.window_parked = true → r.pacer_armed = false) := by
+    SelectiveProof.SenderInv g r s ∧ CursorLeMin s ∧ RoceProof.Ready r ∧ (r.window_parked = true → r.pacer_armed = false) := by
   obtain ⟨mode, config, control⟩ := bound.pairs h inH g inG r kind
   have asked := p.asked h inH g inG
   unfold Start.Asked at asked
@@ -150,8 +147,9 @@ theorem Recovery.inv (p : Start.Passed im via) (bound : Start.Bound im) {h : ima
   obtain ⟨_, found⟩ := recordFor_found look
   obtain ⟨stated, _, _, _, _, timed⟩ := asked.2 _ _ found
   have ready := RoceProof.controller_ready r mode config (controlled _ control)
-  obtain ⟨_, status⟩ := SelectiveProof.state_ends stated
-  exact ⟨(SelectiveProof.validate_selective_state_timeout_admits ready.maximum stated timed).1, ready, fun waits =>
+  obtain ⟨⟨_, status⟩, _⟩ := SelectiveProof.state_ends stated
+  have inv := (SelectiveProof.validate_selective_state_timeout_admits ready.maximum stated timed).1
+  exact ⟨inv, SelectiveProof.state_cursor inv stated, ready, fun waits =>
     SelectiveProof.parked_idle waits status⟩
 
 /-- **The pairs of an accepted image are in a good state.** -/
@@ -160,8 +158,8 @@ theorem Recovery.started {HPCC : Bool} (recovery : Recovery im) (p : Start.Passe
     Recovers HPCC im (fun i => PfcControl.Host.activeAt h.stages.deref i = true) h.generators.val h.roce_selective h.pfc := by
   refine ⟨fun i g r s at' kind look => ?_, fun _ l is => (bound.waits h inH l is).order, fun _ l is => recovery.waits h inH l is, fun state is q mem => ?_⟩
   · have inG := List.mem_of_getElem? at'
-    obtain ⟨inv, ready, parked⟩ := Recovery.inv p bound inH inG kind look
-    exact ⟨⟨inv, recovery.cursors h inH g inG r s kind look, parked⟩, ready⟩
+    obtain ⟨inv, cursor, ready, parked⟩ := Recovery.inv p bound inH inG kind look
+    exact ⟨⟨inv, cursor, parked⟩, ready⟩
   · obtain ⟨h', inH', g, inG, r, s, kind, look, check⟩ := recovery.receivers h inH state is q mem
     obtain ⟨inv, _⟩ := Recovery.inv p bound inH' inG kind look
     exact (SelectiveProof.validate_selective_receiver_admits inv.facts.mtu inv.facts.total inv.facts.reorder inv.facts.reorderMax check).1

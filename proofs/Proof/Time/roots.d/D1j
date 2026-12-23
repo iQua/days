@@ -37,5 +37,7 @@ validate::packets::senders
 validate::ports::check
 validate::monitors::pause
 validate::monitors::grants
+scalar::handlers
 scalar::image_has_hpcc
+validate::source::full_packet
 --include=core::option::_::as_deref

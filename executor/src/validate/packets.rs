@@ -7,7 +7,7 @@
 
 use crate::{
     FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorStatus, HostState,
-    LinkDescriptor, LinkId, NodeId, PacketDescriptor, PayloadId, spray::DecodedPath,
+    LinkDescriptor, LinkId, NodeId, PacketDescriptor, spray::DecodedPath,
 };
 
 use super::route::{self, HopError};
@@ -27,6 +27,16 @@ enum Rule<E> {
     /// The caller's check of a frame or a reply.
     Frame(E),
     Hop(LinkId, HopError),
+}
+
+/// The hops that a packet of the image takes.
+pub(super) enum Way {
+    /// The route of its flow.
+    Fixed,
+    /// The path of the choice that a sprayed packet has.
+    Chosen(DecodedPath),
+    /// Those of all paths of its flow: a sprayed packet without a choice gets one when it leaves.
+    Any(Vec<(LinkId, NodeId)>),
 }
 
 /// The packet, by index, that breaks `rule`.
@@ -52,8 +62,7 @@ fn packet<E>(
     compute: &impl Fn(&PacketDescriptor) -> bool,
     owned: &impl Fn(&PacketDescriptor, &FlowDescriptor) -> bool,
     frame: &impl Fn(&PacketDescriptor, &FlowDescriptor) -> Result<(), E>,
-    sprayed: &impl Fn(&PacketDescriptor) -> Option<DecodedPath>,
-    held: &impl Fn(PayloadId) -> bool,
+    way: &impl Fn(&PacketDescriptor, &FlowDescriptor) -> Way,
     note: &mut impl FnMut(LinkId, NodeId, u64, bool),
 ) -> Result<(), Rule<E>> {
     if compute(packet) {
@@ -85,17 +94,17 @@ fn packet<E>(
         return Ok(());
     }
     let terminal = packet_terminal(flow, packet.kind);
-    let walked = match sprayed(packet) {
-        Some(path) => {
-            let path = &path.links[..path.len as usize];
-            let live = !path.is_empty() && held(packet.id);
-            route::delays(links, path, terminal, packet.size_bytes, live, true, note)
-        }
-        None => {
+    let bytes = packet.size_bytes;
+    let walked = match way(packet, flow) {
+        Way::Fixed => {
             let path = packet_route(flow, packet.kind);
-            let live = !path.is_empty() && held(packet.id);
-            route::delays(links, path, terminal, packet.size_bytes, live, true, note)
+            route::delays(links, path, terminal, bytes, true, true, note)
         }
+        Way::Chosen(path) => {
+            let path = &path.links[..path.len as usize];
+            route::delays(links, path, terminal, bytes, true, true, note)
+        }
+        Way::Any(hops) => spread(links, &hops, bytes, true, note),
     };
     match walked {
         Ok(()) => Ok(()),
@@ -106,8 +115,8 @@ fn packet<E>(
 /// Checks the packets in table order and passes each hop of their routes to `note`.
 ///
 /// `compute` says whether a compute stage owns the packet, `owned` whether a timer token is the one
-/// of its queue pair, and `held` whether an event or a queue holds the packet. `sprayed` is the
-/// path of a sprayed packet. `frame` is the caller's check of control frames and replies.
+/// of its queue pair, and `way` which hops it takes. `frame` is the caller's check of control frames
+/// and replies.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn check<E>(
     links: &[LinkDescriptor],
@@ -116,16 +125,13 @@ pub(super) fn check<E>(
     compute: &impl Fn(&PacketDescriptor) -> bool,
     owned: &impl Fn(&PacketDescriptor, &FlowDescriptor) -> bool,
     frame: &impl Fn(&PacketDescriptor, &FlowDescriptor) -> Result<(), E>,
-    sprayed: &impl Fn(&PacketDescriptor) -> Option<DecodedPath>,
-    held: &impl Fn(PayloadId) -> bool,
+    way: &impl Fn(&PacketDescriptor, &FlowDescriptor) -> Way,
     note: &mut impl FnMut(LinkId, NodeId, u64, bool),
 ) -> Result<(), Refusal<E>> {
     let mut index = 0;
     while index < packets.len() {
         let next = &packets[index];
-        if let Err(rule) = packet(
-            links, flows, next, compute, owned, frame, sprayed, held, note,
-        ) {
+        if let Err(rule) = packet(links, flows, next, compute, owned, frame, way, note) {
             return Err(Refusal { index, rule });
         }
         index += 1;

@@ -178,14 +178,12 @@ theorem homed : Homed compiled :=
     evaluate [answers', answers]⟩
 
 theorem carried : Carried compiled :=
-  ⟨Unit, Unit, Unit, Unit, Unit, Unit, Unit, answers _ _ false, answers _ _ true, answers _ _ (.Ok ()), answers _ _ none, answers _ _ true,
-    answers' _ _ (), (), (), (), (), (), (), (), by evaluate [answers', answers], fun _ _ no => by simp [answers] at no⟩
+  ⟨Unit, Unit, Unit, Unit, Unit, Unit, answers _ _ false, answers _ _ true, answers _ _ (.Ok ()), answers _ _ .Fixed,
+    answers' _ _ (), (), (), (), (), (), (), by evaluate [answers', answers], fun _ _ no => by simp [answers] at no⟩
 
 theorem ranked : Ranked compiled := by look [Ranked]
 
 theorem flag : scalar.image_has_hpcc compiled = ok false := by evaluate [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]
-
-theorem one_queue : OneQueue compiled := by unfold OneQueue; look []
 
 theorem lanes : Lanes compiled := by
   constructor
@@ -347,7 +345,6 @@ theorem watching : Watching compiled monitors := by
   constructor
   · look [QueueRole.Admitted]
   · look [watches, pfcOf, creditOf, monitors]
-  · look [watches, pfcOf, creditOf]
 
 theorem staging (marked : image.FlowDescriptor → Bool) : Staging compiled marked := by
   constructor <;> look []
@@ -530,7 +527,6 @@ theorem approved : Approved false false compiled where
   routed := routed
   homed := homed
   carried := carried
-  one := one_queue
   owners := owners
   services := services
   places := ⟨_, _, never _, never _, (), (), places, fun _ _ _ _ => by simp [never]⟩

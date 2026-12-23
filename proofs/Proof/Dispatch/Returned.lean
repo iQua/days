@@ -31,14 +31,13 @@ def Homed (im : Image) : Prop :=
 /-- `packets::check` accepted the packets of the image. The packets that its first function takes for tokens of
     a compute stage belong to a flow with a sender: the validator looks them up in the table of senders. -/
 def Carried (im : Image) : Prop :=
-  ∃ (E C O F S H T : Type) (compute : core.ops.function.Fn C image.PacketDescriptor Bool)
+  ∃ (E C O F W T : Type) (compute : core.ops.function.Fn C image.PacketDescriptor Bool)
     (owned : core.ops.function.Fn O (image.PacketDescriptor × image.FlowDescriptor) Bool)
     (frame : core.ops.function.Fn F (image.PacketDescriptor × image.FlowDescriptor) (core.result.Result Unit E))
-    (sprayed : core.ops.function.Fn S image.PacketDescriptor (Option spray.DecodedPath))
-    (held : core.ops.function.Fn H event.PayloadId Bool)
+    (way : core.ops.function.Fn W (image.PacketDescriptor × image.FlowDescriptor) validate.packets.Way)
     (note : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64 × Bool) Unit)
-    (c : C) (o : O) (f : F) (s : S) (h : H) (a b : T),
-    validate.packets.check compute owned frame sprayed held note im.links.deref im.flows.deref im.initial_packets.deref c o f s h a =
+    (c : C) (o : O) (f : F) (w : W) (a b : T),
+    validate.packets.check compute owned frame way note im.links.deref im.flows.deref im.initial_packets.deref c o f w a =
         ok (.Ok (), b) ∧
       ∀ q ∈ im.initial_packets.val, compute.call c q = ok true → ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = q.flow
 
@@ -54,12 +53,12 @@ theorem Homed.homed (homed : Homed im) : ∀ n ∈ im.nodes.val, n.kind = .Switc
   exact fun n mem kind s at' => (ports_homed run n mem kind s at').2
 
 theorem Carried.full (carried : Carried im) : ∀ q ∈ im.initial_packets.val, ∀ d, q.kind = .TcpData d → 1 ≤ q.size_bytes.val := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, run, _⟩ := carried
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, run, _⟩ := carried
   exact packets_full run
 
 theorem Carried.zero (carried : Carried im) :
     ∀ q ∈ im.initial_packets.val, kindOf q.kind = .rocePacingTimer → q.size_bytes.val = 0 := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, run, _⟩ := carried
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, run, _⟩ := carried
   exact packets_zero run
 
 /-- The engine finds a flow of a dense table by its id. -/
@@ -87,7 +86,7 @@ theorem flow_found (ids : validate.structure.flow_ids im.flows.deref = ok (.Ok (
 theorem Carried.known (carried : Carried im) (ids : validate.structure.flow_ids im.flows.deref = ok (.Ok ()))
     (senders : ∀ t ∈ im.host_states.val, ∀ g ∈ t.generators.val, ∃ f ∈ im.flows.val, f.id = g.flow) :
     ∀ q ∈ im.initial_packets.val, ∃ f, HostArm.flowOf im q.flow = some f := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, run, computes⟩ := carried
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, run, computes⟩ := carried
   intro q mem
   refine (packets_known run q mem).elim id fun token => ?_
   obtain ⟨t, inT, g, inG, own⟩ := computes q mem token

@@ -42,6 +42,7 @@ results = [
   "CreditProof.return_sum",
   "CreditProof.checkpoint_iff",
   "CreditProof.lane_accepted",
+  "CreditProof.lane_elsewhere",
   "CreditSpec.initial_conserved",
   "CreditSpec.send_conserved",
   "CreditSpec.arrive_conserved",

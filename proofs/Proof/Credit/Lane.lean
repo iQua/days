@@ -78,6 +78,9 @@ theorem lane_accepted (hw : Hardware links sites ports l s u)
   cases o with
   | none => simp at run
   | some forward =>
+    obtain ⟨own, elsewhere, run⟩ := bound run
+    cases own
+    case true => simp at run
     obtain ⟨a, atTarget, run⟩ := bound run
     obtain ⟨b, atOwner, run⟩ := bound run
     obtain ⟨diff, near, run⟩ := bound run
@@ -168,5 +171,21 @@ theorem lane_accepted (hw : Hardware links sites ports l s u)
             by rw [hw.place _ _ fromSite, hw.place _ _ atOwner, localSite _ _ startsAt],
             by rw [hw.place _ _ toSite, hw.place _ _ atSource, localSite _ _ reaches],
             (congrArg UScalar.val (not_ne_iff.mp same)).trans elapsed⟩
+
+/-- **A monitor watches the link of another LP**: the lane check refuses a link that starts at the monitor's own LP. -/
+theorem lane_elsewhere (hw : Hardware links sites ports l s u)
+    (run : credit.lane links sites ports controllers lanes (owner, m) channels l s u before unused =
+      ok (.Ok (controlled, egress), after, used)) {forward : LinkDescriptor}
+    (at' : hw.descriptors.val[m.controlled_link.val]? = some forward) : forward.source ≠ owner := by
+  rw [credit.lane] at run
+  obtain ⟨o, input, run⟩ := bound run
+  cases o with
+  | none => simp at run
+  | some found =>
+    cases (Option.some.inj ((hw.link _ _ input).2.symm.trans at'))
+    obtain ⟨own, elsewhere, run⟩ := bound run
+    cases own
+    case true => simp at run
+    simpa [NodeId.Insts.CoreCmpPartialEqNodeId.eq] using elsewhere
 
 end CreditProof

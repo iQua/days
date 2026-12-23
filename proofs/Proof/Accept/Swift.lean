@@ -25,6 +25,6 @@ notes_premise
 /-- **The validator accepted the image.** -/
 theorem image_accepted : ∃ last, Accepted false false true compiled last := by
   obtain ⟨last, packets⟩ := noted
-  exact ⟨last, accepted_of rfl (claimed := []) ⟨rfl, rfl, Small.Swift.approved⟩ Small.Swift.watching recovery vetted constants (.of (by decide +kernel)) rates (.flat (by look [])) (Small.Swift.staging _) routed packets answered either live unfinished⟩
+  exact ⟨last, accepted_of rfl (claimed := []) ⟨rfl, rfl, Small.Swift.approved⟩ Small.Swift.watching recovery vetted constants (.of (by decide +kernel)) rates (.flat (by look [])) (Small.Swift.staging _) routed packets answered either (by handlers_chosen) (by have flag := Small.Swift.approved.flag; handlers_unmixed)⟩
 
 end DispatchProof.Accept.Swift

@@ -103,6 +103,11 @@ theorem swift_edge {psn mtu total : U64} (run : swift.aligned mtu total psn = ok
     · exact nomatch same run
   · exact nomatch same run
 
+theorem rate_within {g : image.FlowGeneratorState} {r : image.RateGenerator} {left : U64}
+    (run : validate.source.rate_remaining g r = ok (.Ok left)) : g.bytes_emitted.val ≤ r.total_bytes.val := by
+  unfold validate.source.rate_remaining at run
+  exact Nat.le_of_not_lt (passed run).1
+
 theorem rate_edge {g : image.FlowGeneratorState} {r : image.RateGenerator} {left : U64}
     (run : validate.source.rate_remaining g r = ok (.Ok left)) :
     Edge r.packet_size_bytes.val r.total_bytes.val g.bytes_emitted.val := by

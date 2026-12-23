@@ -87,13 +87,19 @@ fn state(
             "selective recovery acked bitmap has bits set outside (una_ord, high_ord)",
         ));
     }
+    if selective.repair_cursor < selective.una_ord || selective.repair_cursor > selective.high_ord {
+        return Err(Invalid(
+            "selective recovery repair_cursor lies outside [una_ord, high_ord]",
+        ));
+    }
+    // The sender looks for the next repair from its cursor on, so none is behind it.
     if !ring_zero_outside(
         &selective.pending_repairs,
-        selective.una_ord,
+        selective.repair_cursor,
         selective.high_ord,
     ) {
         return Err(Invalid(
-            "selective recovery pending_repairs bitmap has bits set outside [una_ord, high_ord)",
+            "selective recovery pending_repairs bitmap has bits set outside [repair_cursor, high_ord)",
         ));
     }
     if !bitmaps_disjoint(&selective.acked, &selective.pending_repairs) {
@@ -104,11 +110,6 @@ fn state(
     if bitmap_popcount(&selective.pending_repairs) != selective.pending_repair_count {
         return Err(Invalid(
             "selective recovery pending_repair_count disagrees with bitmap popcount",
-        ));
-    }
-    if selective.repair_cursor < selective.una_ord || selective.repair_cursor > selective.high_ord {
-        return Err(Invalid(
-            "selective recovery repair_cursor lies outside [una_ord, high_ord]",
         ));
     }
     if selective.pending_repair_count == 0 && selective.repair_cursor != selective.una_ord {
