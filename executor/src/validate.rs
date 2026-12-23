@@ -2733,27 +2733,20 @@ fn validate_generators(
                     owner.id
                 )));
             }
-            let mut previous_sender = None;
+            selective::records(&selective.senders, &image.flows, owner.id).map_err(|refusal| {
+                ValidationError::new(match refusal {
+                    selective::RecordRefusal::Order(flow) => format!(
+                        "host node {:?} has duplicate or non-increasing selective RoCE sender flow {flow:?}",
+                        owner.id
+                    ),
+                    selective::RecordRefusal::Owner(flow) => format!(
+                        "host node {:?} owns inconsistent selective RoCE sender state for flow {flow:?}",
+                        owner.id
+                    ),
+                })
+            })?;
             for sender in selective.senders.iter() {
-                let sender_flow = sender.flow;
-                if previous_sender.is_some_and(|f| f >= sender_flow) {
-                    return Err(ValidationError::new(format!(
-                        "host node {:?} has duplicate or non-increasing selective RoCE sender flow {sender_flow:?}",
-                        owner.id
-                    )));
-                }
-                previous_sender = Some(sender_flow);
-                let source = flow(image, sender_flow).map(|f| f.source);
-                if source != Some(owner.id)
-                    || roce_selective_sender_owners
-                        .insert(sender_flow, owner.id)
-                        .is_some()
-                {
-                    return Err(ValidationError::new(format!(
-                        "host node {:?} owns inconsistent selective RoCE sender state for flow {sender_flow:?}",
-                        owner.id
-                    )));
-                }
+                roce_selective_sender_owners.insert(sender.flow, owner.id);
             }
             let mut previous_receiver = None;
             for receiver in selective.receivers.iter() {
@@ -3274,7 +3267,14 @@ fn validate_generators(
         let is_roce = owners
             .get(&receiver_flow)
             .is_some_and(|(.., transport)| *transport == GeneratorTransport::Roce);
-        if !is_roce || roce_selective_sender_owners.contains_key(&receiver_flow) {
+        if !is_roce
+            || selective::recorded(
+                &image.flows,
+                &image.nodes,
+                &image.host_states,
+                receiver_flow,
+            )
+        {
             return Err(ValidationError::new(format!(
                 "host node {receiver_owner:?} owns RoCE receiver state for flow {receiver_flow:?}, but the flow generator is not a Go-Back-N RoCE queue pair"
             )));
@@ -3294,7 +3294,14 @@ fn validate_generators(
         let is_roce = owners
             .get(&receiver_flow)
             .is_some_and(|(.., transport)| *transport == GeneratorTransport::Roce);
-        if !is_roce || !roce_selective_sender_owners.contains_key(&receiver_flow) {
+        if !is_roce
+            || !selective::recorded(
+                &image.flows,
+                &image.nodes,
+                &image.host_states,
+                receiver_flow,
+            )
+        {
             return Err(ValidationError::new(format!(
                 "host node {receiver_owner:?} owns selective RoCE receiver state for flow {receiver_flow:?}, but the flow generator is not a selective RoCE queue pair"
             )));
@@ -4760,8 +4767,6 @@ fn validate_blocked_tcp_timer(
     flow: crate::FlowId,
     tcp: crate::TcpGenerator,
 ) -> Result<(), ValidationError> {
-    let timer =
-        tcp::armed(&tcp).map_err(|what| ValidationError::new(format!("flow {flow:?} {what}")))?;
     // The timer attempt identifies its pending event. It can legitimately precede last_attempt:
     // later duplicate ACKs may fill the window without replacing the oldest active timer.
     let state_slot = node(image, owner)
@@ -4769,19 +4774,16 @@ fn validate_blocked_tcp_timer(
         .state_slot as usize;
     let next_payload_seq = image.host_states[state_slot].next_payload_seq;
     let node_count = u64::try_from(image.nodes.len()).unwrap_or(u64::MAX);
-    let allocated = |attempt| senders::allocated(attempt, owner, node_count, next_payload_seq);
-    if !allocated(timer.attempt) {
-        return Err(ValidationError::new(format!(
-            "flow {flow:?} TCP active retransmission timer attempt {:?} was not allocated by source node {owner:?}",
-            timer.attempt
-        )));
-    }
-    if tcp.last_attempt != timer.attempt && !allocated(tcp.last_attempt) {
-        return Err(ValidationError::new(format!(
+    let timer = tcp::attempts(&tcp, owner, node_count, next_payload_seq).map_err(|refusal| match refusal {
+        tcp::AttemptRefusal::State(what) => ValidationError::new(format!("flow {flow:?} {what}")),
+        tcp::AttemptRefusal::Active(attempt) => ValidationError::new(format!(
+            "flow {flow:?} TCP active retransmission timer attempt {attempt:?} was not allocated by source node {owner:?}"
+        )),
+        tcp::AttemptRefusal::Last => ValidationError::new(format!(
             "flow {flow:?} TCP last attempt was not allocated by source node {owner:?}, payload {:?}",
             tcp.last_attempt
-        )));
-    }
+        )),
+    })?;
     let matching_events =
         flow_index.retransmission_timeout_events(owner, timer.attempt, timer.deadline_ns);
     // Timeout events do not encode a generation. When an ACK replaces a timer with the same
@@ -4805,31 +4807,21 @@ fn validate_scheduled_payload_sequence(
     packets_emitted: u64,
 ) -> Result<(), ValidationError> {
     let node_count = u64::try_from(image.nodes.len()).unwrap_or(u64::MAX);
-    let offset = payload.0.checked_sub(owner.id.0).ok_or_else(|| {
-        ValidationError::new(format!(
-            "flow {flow:?} scheduled payload {payload:?} is not allocated by source node {:?}",
-            owner.id
-        ))
-    })?;
-    if node_count == 0 || offset % node_count != 0 {
-        return Err(ValidationError::new(format!(
-            "flow {flow:?} scheduled payload {payload:?} is not allocated by source node {:?}",
-            owner.id
-        )));
-    }
-    let sequence = offset / node_count;
-    if sequence >= state.next_payload_seq {
-        return Err(ValidationError::new(format!(
-            "flow {flow:?} scheduled payload {payload:?} sequence {sequence} is not below node {:?} next payload sequence {}",
-            owner.id, state.next_payload_seq
-        )));
-    }
-    if sequence < packets_emitted {
-        return Err(ValidationError::new(format!(
-            "flow {flow:?} scheduled payload {payload:?} sequence {sequence} was already consumed; generator has emitted {packets_emitted} packets"
-        )));
-    }
-    Ok(())
+    senders::scheduled(payload, owner.id, node_count, state.next_payload_seq, packets_emitted).map_err(|refusal| {
+        ValidationError::new(match refusal {
+            senders::EmissionRefusal::Owner => format!(
+                "flow {flow:?} scheduled payload {payload:?} is not allocated by source node {:?}",
+                owner.id
+            ),
+            senders::EmissionRefusal::Unissued(sequence) => format!(
+                "flow {flow:?} scheduled payload {payload:?} sequence {sequence} is not below node {:?} next payload sequence {}",
+                owner.id, state.next_payload_seq
+            ),
+            senders::EmissionRefusal::Consumed(sequence) => format!(
+                "flow {flow:?} scheduled payload {payload:?} sequence {sequence} was already consumed; generator has emitted {packets_emitted} packets"
+            ),
+        })
+    })
 }
 
 struct DerivedChannelDelays {

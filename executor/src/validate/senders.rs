@@ -17,7 +17,7 @@ pub(super) enum SenderRefusal<'a> {
 }
 
 /// The flow `id`, which starts at `owner`.
-fn own_flow(
+pub(super) fn own_flow(
     flows: &[FlowDescriptor],
     owner: NodeId,
     id: FlowId,
@@ -87,6 +87,38 @@ pub(super) const fn allocated(payload: PayloadId, owner: NodeId, nodes: u64, nex
         Some(offset) => nodes != 0 && offset % nodes == 0 && offset / nodes < next,
         None => false,
     }
+}
+
+/// A scheduled payload that its host cannot emit next.
+pub(super) enum EmissionRefusal {
+    /// Another node issues it.
+    Owner,
+    /// The host has not issued the sequence.
+    Unissued(u64),
+    /// The flow has emitted more packets than the sequence.
+    Consumed(u64),
+}
+
+/// `payload` is one that `owner`, one of `nodes` LPs, issued below the `next` sequence, and none of the `emitted` packets.
+#[allow(clippy::manual_is_multiple_of)]
+pub(super) fn scheduled(
+    payload: PayloadId,
+    owner: NodeId,
+    nodes: u64,
+    next: u64,
+    emitted: u64,
+) -> Result<(), EmissionRefusal> {
+    if payload.0 < owner.0 || nodes == 0 || (payload.0 - owner.0) % nodes != 0 {
+        return Err(EmissionRefusal::Owner);
+    }
+    let sequence = (payload.0 - owner.0) / nodes;
+    if sequence >= next {
+        return Err(EmissionRefusal::Unissued(sequence));
+    }
+    if sequence < emitted {
+        return Err(EmissionRefusal::Consumed(sequence));
+    }
+    Ok(())
 }
 
 /// A pending input is data at the source of its flow.

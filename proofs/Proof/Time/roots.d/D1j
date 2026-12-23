@@ -49,3 +49,7 @@ device_pfc::image_has_credit
 validate::senders::hears
 validate::senders::tick
 validate::pfc::reserve::issued
+validate::senders::scheduled
+validate::tcp::attempts
+validate::selective::records
+validate::selective::recorded

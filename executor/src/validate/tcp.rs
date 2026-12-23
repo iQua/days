@@ -353,6 +353,33 @@ pub(super) fn armed(tcp: &crate::TcpGenerator) -> Result<crate::TcpTimerState, &
     Ok(timer)
 }
 
+/// A retransmission timer whose attempts `owner` did not issue.
+pub(super) enum AttemptRefusal {
+    State(&'static str),
+    Active(crate::PayloadId),
+    Last,
+}
+
+/// The timer of a blocked sender. `owner`, one of `nodes` LPs, issued its attempt and the last one below the `next` sequence.
+pub(super) fn attempts(
+    tcp: &crate::TcpGenerator,
+    owner: crate::NodeId,
+    nodes: u64,
+    next: u64,
+) -> Result<crate::TcpTimerState, AttemptRefusal> {
+    let timer = match armed(tcp) {
+        Ok(timer) => timer,
+        Err(what) => return Err(AttemptRefusal::State(what)),
+    };
+    if !super::senders::allocated(timer.attempt, owner, nodes, next) {
+        return Err(AttemptRefusal::Active(timer.attempt));
+    }
+    if !super::senders::allocated(tcp.last_attempt, owner, nodes, next) {
+        return Err(AttemptRefusal::Last);
+    }
+    Ok(timer)
+}
+
 pub(super) enum SequenceRefusal {
     BeyondTotal(crate::PayloadId),
     Unsent(u64),
