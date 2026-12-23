@@ -1215,7 +1215,7 @@ fn routes_and_preloaded_service_state_must_be_executable() {
         .push(duplicate_queue);
     assert_eq!(
         rejection(&shared_switch_lp, Backend::Scalar),
-        "switch node NodeId(1) owns 2 egress queues; a switch LP may own at most one"
+        "switch node NodeId(1) owns 2 egress queues; a switch LP must own exactly one"
     );
 }
 
