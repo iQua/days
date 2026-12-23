@@ -3,7 +3,9 @@ import Proof.Dispatch.OnSpec.SwiftStates
 /-! # The steps of a Swift receiver in a whole run
 
 `swift_segment` is about data at the receiver, and `swift_drained` about the timer that empties its receive buffer. Each
-says that the step of the shipped engine is the one of `Swift/Spec.lean`, on the state that the run has. -/
+says that the step of the shipped engine is the one of `Swift/Spec.lean`, on the state that the run has.
+
+A concrete case is checked for data only ([SwiftFirst.lean](SwiftFirst.lean)). None is checked for the drain. -/
 
 namespace DispatchProof.OnSpec
 
@@ -176,7 +178,8 @@ theorem swift_drained {flow : event.FlowId} {b : Born} (now : OccursAt net slot 
   obtain ⟨sr, spec, state, due', _⟩ := drain_spec inv step
   have still : ∀ {i : Option stage_index.HostStageSlot}, reindex i none = i := by intro i; cases i <;> rfl
   rw [now.occurs.image] at spec
-  exact ⟨rs, position, r, r', sr, due, has, here, token, config, spec, state, on_drain_setup _ step, due', follows.rest.trans (congrArg (fun i => ({ input.privateState.rest with index := i, state := _ } : HostArm.Kept)) still),
-    follows.queue.trans (by simp [takes, joining, line]), follows.sends⟩
+  exact ⟨rs, position, r, r', sr, due, has, here, token, config, spec, state, on_drain_setup _ step, due',
+    follows.rest.trans (congrArg (fun i => ({ input.privateState.rest with index := i, state := _ } : HostArm.Kept)) still),
+    follows.queue.trans (by simp [HostArm.takes, HostArm.joining, HostArm.line]), follows.sends⟩
 
 end DispatchProof.OnSpec

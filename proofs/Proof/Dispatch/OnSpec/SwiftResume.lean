@@ -4,7 +4,7 @@ import Proof.Dispatch.OnSpec.SwiftSender
 
 A pause frame or a credit return first goes through the handler that all transports share. Then the parked Swift senders
 of the host may start again. `swift_resume` says that each restart is the one of `Swift/Spec.lean`, and which senders get
-one. The shared handler does not write a Swift sender (`link_swift`). -/
+one. The shared handler does not write a Swift sender (`link_swift`). No concrete case of `swift_resume` is checked. -/
 
 namespace DispatchProof.OnSpec
 

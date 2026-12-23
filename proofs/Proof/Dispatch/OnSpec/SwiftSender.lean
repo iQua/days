@@ -4,7 +4,10 @@ import Proof.Dispatch.OnSpec.SwiftStates
 
 Swift recovers with Go-back-N only, so each step has one form. `swift_reply` is about an ACK, a NACK or a resource NACK,
 `swift_tick` about the pacing timer, and `swift_timeout` about the retransmission timer. Each says that the step of the
-shipped engine is the one of `Swift/Spec.lean`, on the state that the run has, and what it sends. -/
+shipped engine is the one of `Swift/Spec.lean`, on the state that the run has, and what it sends.
+
+A concrete case is checked for the tick only ([SwiftFirst.lean](SwiftFirst.lean)). None is checked for the rows of an answer
+and of a timeout. -/
 
 namespace DispatchProof.OnSpec
 
@@ -14,7 +17,8 @@ open SwiftProof (SenderInv senderConfigOf senderStateOf feedbackHeaderOf dataHea
 
 /-- The image gave the pair `q` of this flow its configuration. -/
 def Configured (net : image.SimulationImage) (flow : event.FlowId) (q : image.SwiftGenerator) : Prop :=
-  ∃ s ∈ net.host_states.val, ∃ g₀ ∈ s.generators.val, ∃ q₀, g₀.flow = flow ∧ g₀.kind = .Swift q₀ ∧ senderConfigOf q = senderConfigOf q₀
+  ∃ s ∈ net.host_states.val, ∃ g₀ ∈ s.generators.val, ∃ q₀, g₀.flow = flow ∧ g₀.kind = .Swift q₀ ∧
+    senderConfigOf q = senderConfigOf q₀
 
 section
 variable {net : image.SimulationImage} {id slot : Nat} {input : RoleState Rows .host} {g : image.FlowGeneratorState}

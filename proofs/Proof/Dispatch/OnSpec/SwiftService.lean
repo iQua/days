@@ -3,7 +3,8 @@ import Proof.Dispatch.OnSpec.SwiftStates
 /-! # The transmitter of a host in a run with Swift
 
 The host picks its packet as in a run without Swift. A Swift packet then gets its departure time (`Stamps`), as
-`Swift/Spec.lean` says: `T1` in data, and the time that an answer waited at the receiver. -/
+`Swift/Spec.lean` says: `T1` in data, and the time that an answer waited at the receiver. No concrete case of `swift_sends`
+is checked. -/
 
 namespace DispatchProof.OnSpec
 

@@ -32,7 +32,8 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {h : model.TransitionHan
 
 /-- A Swift step does not write a sender of another transport. -/
 theorem Sound.moved {net : image.SimulationImage} {s₀ : image.HostState} {k : HostArm.Kept} {g₀ g g' : image.FlowGeneratorState}
-    (move : SwiftMoved k a g g') (shared : Moved false k a g g' → Sound net s₀ g₀ g') (sound : Sound net s₀ g₀ g) : Sound net s₀ g₀ g' := by
+    (move : SwiftMoved k a g g') (shared : Moved false k a g g' → Sound net s₀ g₀ g')
+    (sound : Sound net s₀ g₀ g) : Sound net s₀ g₀ g' := by
   have other : ∀ {q g'}, g.kind = .Swift q → Sound net s₀ g₀ g' := fun kind =>
     ⟨fun r₀ is plain => (by obtain ⟨_, kind', _⟩ := sound.pair r₀ is plain; cases kind.symm.trans kind'),
       fun d₀ is => (by obtain ⟨_, kind', _⟩ := sound.source d₀ is; cases kind.symm.trans kind')⟩

@@ -1,10 +1,10 @@
-import Proof.Dispatch.OnSpec.SwiftWitness
+import Proof.Dispatch.OnSpec.SwiftStart
 
 /-! # The first tick and the first segment of one compiled image with Swift
 
 The rows of `SwiftOnSpec` ask for a host in a state of the run and for a call that returned. Here the image of
-[SwiftWitness.lean](SwiftWitness.lean) supplies both: the engine starts with the state `x`, and the shipped code runs on
-the sender and on the receiver of this state. -/
+[SwiftWitness.lean](SwiftWitness.lean) supplies both: [SwiftStart.lean](SwiftStart.lean) gives the first state of the engine,
+and the shipped code runs on the sender and on the receiver of this state. -/
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open DispatchProof Model Completion SwitchArm Assembly Start
@@ -43,9 +43,6 @@ theorem begins (start : Start.Starts compiled mode x) {id slot : Nat} (one : slo
 
 /-- The pacing event of the image. -/
 def tick0 : Raw := events[0]
-
-/-- A new vector is empty. -/
-theorem bare (T : Type) (n : Usize) : (alloc.vec.Vec.with_capacity T n).slice.val = [] := rfl
 
 /-- The stage index that the engine builds for the first host finds the pair. -/
 theorem indexed (s : image.HostState) (copy : HostCopy hosts[0] s) : ∃ i,
@@ -106,10 +103,11 @@ def carriedOut (a : Raw) (seq : Nat) (plan : Plan HostArm.Kept) (summary : RunSu
     observedPackets := [], departures := [], arrivals := [], decisions := [] }
 
 /-- **The premises of the row of a pacing tick hold together**, and the tick sends a packet. -/
-theorem tick_premises (start : Start.Starts compiled mode x) (summary : RunSummary) : ∃ input b res,
+theorem tick_premises (summary : RunSummary) : ∃ input b res,
     OnSpec.OccursAt compiled 0 input.privateState.rest ∧ OnSpec.Healthy compiled ⟨0, .host, 0⟩ input ∧
       HostArm.PairTicks false 0#u64 input.privateState.rest (HostArm.idle input) tick0 b ∧
       OnSpec.Follows tick0 1 (HostArm.takes input tick0 none b) res ∧ b.fresh ≠ [] ∧ OnSpec.SwiftTick compiled tick0 1 input res := by
+  obtain ⟨x, _, start⟩ := first_state
   obtain ⟨s, copy, at', now, all⟩ := begins (id := 0) start (slot := 0) (by decide)
   obtain ⟨i, build, first⟩ := indexed s copy
   obtain ⟨step, g', seq, sourced, pfc, sel, ⟨d, data, _⟩, run⟩ := first_paced
@@ -136,11 +134,12 @@ theorem tick_premises (start : Start.Starts compiled mode x) (summary : RunSumma
   exact other _ (by rw [mem])
 
 /-- **The premises of the row of data hold together**, and the receiver answers. -/
-theorem segment_premises (start : Start.Starts compiled mode x) (summary : RunSummary) : ∃ input plan res,
+theorem segment_premises (summary : RunSummary) : ∃ input plan res,
     let sent : Nat → Nat → Option Content := fun _ _ => some (0#u64, segment)
     OnSpec.OccursAt compiled 1 input.privateState.rest ∧ OnSpec.Healthy compiled ⟨1, .host, 1⟩ input ∧
       HostArm.swiftDataReplies sent .host input arrival plan none ∧ OnSpec.Follows arrival 0 plan res ∧ plan.join.queue ≠ [] ∧
       OnSpec.SwiftSegment compiled sent arrival 0 input res := by
+  obtain ⟨x, _, start⟩ := first_state
   obtain ⟨s, copy, at', now, all⟩ := begins (id := 1) start (slot := 1) (by decide)
   obtain ⟨out, r', total, next, sourced, wake, ⟨reply, answers, _⟩, run⟩ := first_received
   obtain ⟨plan, does, joins⟩ : ∃ plan, HostArm.swiftDataReplies (fun _ _ => some (0#u64, segment)) .host (host x 1 s) arrival plan none ∧
