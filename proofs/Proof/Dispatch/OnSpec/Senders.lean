@@ -143,6 +143,17 @@ theorem Senders.good (all : Senders net ⟨id, .host, slot⟩ input) (now : Occu
   cases kind.symm.trans kind'
   exact good
 
+/-- An HPCC sender of a run is in a good state. -/
+theorem Senders.window (all : Senders net ⟨id, .host, slot⟩ input) (now : OccursAt net slot input.privateState.rest)
+    (mem : g ∈ input.privateState.rest.state.generators.val) {q : hpcc.HpccGenerator} (kind : g.kind = .Hpcc q) : Holding g q := by
+  obtain ⟨s₀, g₀, records, eq, sound⟩ := all.one now mem
+  have eq := congrArg Prod.snd eq
+  simp only [fixedOf, kind] at eq
+  cases old : g₀.kind <;> rw [old] at eq <;> try cases eq
+  obtain ⟨q', kind', holds⟩ := sound.window _ old
+  cases kind.symm.trans kind'
+  exact holds
+
 /-- A DCQCN source of a run is admitted. -/
 theorem Senders.fed (all : Senders net ⟨id, .host, slot⟩ input) (now : OccursAt net slot input.privateState.rest)
     (mem : g ∈ input.privateState.rest.state.generators.val) {d : image.DcqcnGenerator} (kind : g.kind = .Dcqcn d) :
