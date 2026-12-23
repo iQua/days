@@ -319,7 +319,7 @@ theorem feedback_paths (on : r.SPRAY = true) (woven : Woven r.net plan) (has : r
     rw [entry] at at'
     obtain ⟨f, found, eq⟩ := Option.map_eq_some_iff.mp at'
     exact ⟨f, by simp only [entryNow, is, Option.bind_some, dense, found], eq⟩
-  obtain ⟨f', value, selected⟩ := (feedback_injected table has feedback injects).2.2 rfl missing f here ((congrArg Prod.fst eq).trans routed)
+  obtain ⟨f', value, selected⟩ := (feedback_injected table has feedback injects).2.selected missing here ((congrArg Prod.fst eq).trans routed)
   obtain ⟨g', way, entry', path, routes⟩ := path_of_choice on woven has after stored alike sprayed
     (choiceNow_drawn (kept.trans selected.drawn)) fun _ _ _ _ => by rw [feedback]; rintro (h | h) <;> cases h
   obtain rfl := Option.some.inj (entry.symm.trans entry')
