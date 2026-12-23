@@ -1084,22 +1084,39 @@ pub(crate) fn image_has_swift(image: &SimulationImage) -> bool {
     swift::image_has_swift(image)
 }
 
+/// The handlers that a run of an image uses.
+pub(crate) enum Handlers {
+    Static,
+    Swift,
+    Hpcc,
+    Spray,
+}
+
+/// The one choice between the static, Swift, HPCC and sprayed handlers of a run. Admission refuses
+/// an image that needs two of them.
+pub(crate) fn handlers(image: &SimulationImage) -> Handlers {
+    if image_has_swift(image) {
+        Handlers::Swift
+    } else if image_has_hpcc(image) {
+        Handlers::Hpcc
+    } else if image.has_spray() {
+        Handlers::Spray
+    } else {
+        Handlers::Static
+    }
+}
+
 fn run_scalar_event_loop<'image, const HOT_POP: bool>(
     image: &'image SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     observation_mode: ObservationMode,
     after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
 ) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
-    // The one choice between the static, Swift, HPCC and sprayed handlers of this run. Admission
-    // refuses an image that needs two of them.
-    let run = if image_has_swift(image) {
-        run_scalar_event_loop_inner::<HOT_POP, false, false, true>
-    } else if image_has_hpcc(image) {
-        run_scalar_event_loop_inner::<HOT_POP, true, false, false>
-    } else if image.has_spray() {
-        run_scalar_event_loop_inner::<HOT_POP, false, true, false>
-    } else {
-        run_scalar_event_loop_inner::<HOT_POP, false, false, false>
+    let run = match handlers(image) {
+        Handlers::Swift => run_scalar_event_loop_inner::<HOT_POP, false, false, true>,
+        Handlers::Hpcc => run_scalar_event_loop_inner::<HOT_POP, true, false, false>,
+        Handlers::Spray => run_scalar_event_loop_inner::<HOT_POP, false, true, false>,
+        Handlers::Static => run_scalar_event_loop_inner::<HOT_POP, false, false, false>,
     };
     run(
         image,
