@@ -631,9 +631,9 @@ structure Numbering (net : image.SimulationImage) (id : Nat) (s₀ : image.HostS
   stages : ∀ (i : Nat) g p, Tokened s₀ i → k.state.generators.val[i]? = some g → Awaits g p →
     Numbers id net.nodes.val.length 0 k.state.next_payload_seq.val p ∧ ∀ b ∈ pending, b.kind = .packetArrival → b.target = id → b.payload ≠ p
 
-/-- **What the run needs of the image**: `Numbering` for its hosts and its events. The validator checks it. A packet that waits for
-    its arrival at the source is the next one of a constant source without a stage, a stage that has started owns the packet of its
-    timer, and no two senders have the same packet. The counter of each host is past the ids of the image. -/
+/-- **What the run needs of the image**: `Numbering` for its hosts and its events. The validator checks it. A stage that has started has
+    a timer for its packet (`validate_compute_stage`, `validate_notify_timer`), and `positions` refuses a packet that has both a timer and an
+    arrival at its source. `validate_payload_sequences` checks that the counter of each host is past the packets of the image. -/
 def PacketsApart (im : image.SimulationImage) : Prop :=
   ∀ d ∈ im.nodes.val, d.kind = .Host → ∀ s₀, im.host_states.val[d.state_slot.val]? = some s₀ →
     (∀ e ∈ im.initial_events.val, e.kind = .PacketArrival → e.target = d.id →
