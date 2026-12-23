@@ -15,7 +15,7 @@ namespace DispatchProof.OnSpec.SprayWitness
 attribute [local congr] DispatchProof.Small.lazy
 
 /-- **The premises of `injected_paths` about the image hold together.** -/
-theorem spray_premises : Woven compiled plan ∧ compiled.spray = some plan ∧ plan.config.mode ≠ .Feedback :=
+theorem spraying_applies : Woven compiled plan ∧ compiled.spray = some plan ∧ plan.config.mode ≠ .Feedback :=
   ⟨woven, planned, nofun⟩
 
 /-- The entry of the flow of the image. -/
