@@ -80,6 +80,24 @@ theorem answered_of {im : Image} (each : ∀ s ∈ im.host_states.val, ∀ row �
   obtain ⟨mf, id⟩ := Wiring.flow_known found
   exact rest f (by simpa [slice_val] using mf) id
 
+/-- A port that has paused no class. -/
+theorem quiet_port {p : image.PfcQueueState}
+    (valid : ∀ m ∈ p.ingresses.val, ∀ (i : Usize) (h : i.val < 8), PfcControl.Threshold.Valid (PfcControl.Threshold.monitor m i h))
+    (none' : ∀ c ∈ p.paused_by_controller.val, c.entries = []) : SwitchArm.PauseSound p :=
+  ⟨valid, fun c mem => by simp [SwitchArm.Ascending, none' c mem]⟩
+
+/-- **No queue pair waits for a link that nothing has paused**, if each pair has a tick to come. -/
+theorem quiet_link {net : image.SimulationImage} {s : image.HostState} {l : image.HostPfcState}
+    (free : ∀ c ∈ l.paused_by_controller.val, c.entries = []) (none' : ∀ w ∈ l.pause_parked.val, w.entries = [])
+    (armed : ∀ g ∈ s.generators.val, ∀ r, g.kind = .Roce r → r.pacer_armed = true) :
+    HostArm.LinkSound net s s.generators.val s.stages.deref l where
+  sets c mem := by simp [SwitchArm.Ascending, free c mem]
+  order w mem := by simp [none' w mem]
+  stalled i g₀ r₀ g r cls _ _ _ _ at' kind c w here := by
+    have := armed g (List.mem_of_getElem? at') r kind
+    simp [none' w (List.mem_of_getElem? here), HostArm.Stalled, PfcControl.HostRole.ParkedWork, PfcControl.Grid.senderState,
+      PfcControl.Grid.pacerFor, this]
+
 set_option hygiene false in
 /-- The check of each sender, for an image without selective recovery. -/
 macro "asked_premises" : command => `(
@@ -176,6 +194,25 @@ theorem bound : Bound compiled := by
              compute [Dcqcn.one, lit_sat])
   · look []
   · look []
+  · each [pfcOf]
+    all_goals
+      intro p which
+      first
+        | (simp at which; done)
+        | (cases which
+           refine quiet_port ?_ (by look [Small.eight])
+           each []
+           all_goals
+             intro i h
+             have cases8 : i.val = 0 ∨ i.val = 1 ∨ i.val = 2 ∨ i.val = 3 ∨ i.val = 4 ∨ i.val = 5 ∨ i.val = 6 ∨ i.val = 7 := by omega
+             rcases cases8 with e | e | e | e | e | e | e | e <;> simp [PfcControl.Threshold.Valid, PfcControl.Threshold.monitor, Small.eight, e])
+  · each []
+    all_goals
+      intro l has
+      first
+        | (simp at has; done)
+        | (cases has
+           exact quiet_link (by look [Small.eight]) (by look [Small.eight]) (by look []))
 theorem ticks : ∀ d ∈ compiled.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token $hpcc d.kind := by
   look [kindOf, HostArm.Token])
 
