@@ -1,7 +1,7 @@
-# A ring all-reduce of two hosts over RoCE, and one Swift flow beside it: each stage of the ring waits for another.
+# A broadcast over three hosts with RoCE, and one Swift flow beside it: the host that forwards the data waits for them.
 seed = 16
-edges = [[0, 1]]
-hosts = [0, 1]
+edges = [[0, 1], [1, 2]]
+hosts = [0, 1, 2]
 duration = 0.0001
 
 [switch]
@@ -11,16 +11,16 @@ discipline = "FIFO"
 drop = "TailDrop"
 
 [[collective]]
-collective_type = "RingAllReduce"
+collective_type = "Broadcast"
+root_rank = 0
 flow_type = "RoCE"
 priority = 0
-flow_count = 2
-sources = [0, 1]
-sinks = [1, 0]
+flow_count = 3
+sources = [0, 1, 2]
 
 [collective.traffic]
 initial_delay = 0.0
-size = 4000
+size = 2000
 arr_dist = { type = "Uniform", low = 1, high = 1 }
 pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
 
@@ -31,35 +31,21 @@ retransmit_timeout_ns = 1000000
 [[flow]]
 flow_type = "RoCE"
 priority = 0
-graph = [[0, 1]]
+graph = [[1, 2]]
 
 [flow.traffic]
 initial_delay = 0.0
 size = 4000
-arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+arr_dist = { type = "Uniform", low = 1, high = 1 }
 pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
 
 [flow.traffic.roce]
 congestion_control = "swift"
 retransmit_timeout_ns = 50000
-ack_every_packets = 1
-nack_interval_ns = 10000
-feedback_priority = 0
-duplicate_ack = true
 ack_size_bytes = 64
 
 [flow.traffic.swift]
 base_target_ns = 2500
-hop_ns = 200
-flow_scale_ns = 1000
-min_cwnd_packets = 0.1
-max_cwnd_packets = 16
-initial_cwnd_packets = 1.0
-ai = 1.0
-beta = 0.8
-max_cut = 0.5
-ema_alpha = 1.0
-rx_packets = 8
-rx_bytes = 16000
-rx_service_gbps = 10
-rx_target = 16
+rx_packets = 2
+rx_bytes = 4000
+rx_service_gbps = 8
