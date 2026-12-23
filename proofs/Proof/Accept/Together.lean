@@ -2,7 +2,7 @@ import Proof.Accept.Transports
 
 /-! # The premises of `whole_run` about one compiled image, together
 
-`image_premises` proves them for the image `compiled` of the open namespace and joins them in one theorem. -/
+`all_premises` proves them for the image `compiled` of the open namespace and joins them in one theorem. -/
 
 namespace DispatchProof.Accept
 
@@ -46,8 +46,8 @@ theorem staging_of {im : Image} (each : ∀ h ∈ im.host_states.val, ∀ p ∈ 
     exact ⟨h, mh, k, p.1, r, w, g, by rw [s, stage], role, flow⟩
 
 set_option hygiene false in
-/-- All premises in one theorem. The term says whether the image runs HPCC. -/
-macro "image_premises" hpcc:term:max : command => `(
+/-- The checks of the stages. -/
+macro "staging_premise" : command => `(
 theorem staging : Staging compiled (marked compiled) := by
   apply staging_of
   · intro h mh
@@ -55,9 +55,13 @@ theorem staging : Staging compiled (marked compiled) := by
     pairs
     look [Staged, marked, senderOf, staged, notifies]
     repeat' with_reducible apply And.intro
-    all_goals first | (compute; done) | (compute; rfl)
+    all_goals first | (compute; done) | (compute; split <;> first | (simp; done) | exact absurd rfl ‹_›)
   · pairs
-    look []
+    look [])
+
+set_option hygiene false in
+/-- All premises in one theorem. The term says whether the image runs HPCC. -/
+macro "all_premises" hpcc:term:max : command => `(
 theorem approved : Approved $hpcc false compiled where
   flowIds := flow_ids
   packetIds := packet_ids

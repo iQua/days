@@ -3,8 +3,8 @@ import Proof.Accept.Readers
 
 /-! # The premises that need the same proof for every image
 
-`shared_premises` states and proves, for the image `compiled` of the open namespace, the premises of
-`whole_run` that are facts about its lists, and the returns of the checks that read the whole image. -/
+For the image `compiled` of the open namespace, `list_premises` proves the premises of `whole_run` that are facts
+about its lists, and `table_premises` the returns of the checks that read the whole image. -/
 
 namespace DispatchProof.Accept
 

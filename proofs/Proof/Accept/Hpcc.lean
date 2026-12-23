@@ -21,6 +21,7 @@ path_premises
 walk_premises
 asked_premises
 transport_premises true
-image_premises true
+staging_premise
+all_premises true
 
 end DispatchProof.Accept.Hpcc

@@ -21,6 +21,7 @@ path_premises
 walk_premises
 asked_premises
 transport_premises false
-image_premises false
+staging_premise
+all_premises false
 
 end DispatchProof.Accept.Credits
