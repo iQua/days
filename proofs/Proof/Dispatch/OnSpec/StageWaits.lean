@@ -388,9 +388,10 @@ structure Startable (im : image.SimulationImage) : Prop where
   /-- A pair whose stage has not started has done nothing (`validate.qp.unreleased`). -/
   idle : ∀ s ∈ im.host_states.val, ∀ (i : Nat) (g : image.FlowGeneratorState) (r : image.RoceGenerator), Dormant s.stages.val i →
     s.generators.val[i]? = some g → g.kind = .Roce r → Asleep g r
-  /-- **No initial packet belongs to a pair whose stage has not started.** The validator does not check this yet. It is one pass over
-      the initial packets, with a refusal. It refuses no checkpoint of a run from an image that satisfies it: `Resting` holds in each
-      state of such a run, and it says the same of all packets in queues and on links. -/
+  /-- **No initial data or feedback belongs to a pair whose stage has not started.** The validator refuses both now. Feedback is in
+      `validate_packets` ("feedback packet targets unreleased RoCE stage"). Data has to lie below the bytes that the pair has sent
+      (`validate.qp.packet`), and this pair has sent none. No checkpoint of a run is refused for it: by `resting` no state of a run
+      from such an image has a packet like this in a queue or on a link. -/
   unsent : ∀ q ∈ im.initial_packets.val, travels q = true → ∀ s ∈ im.host_states.val, ∀ (i : Nat) (g : image.FlowGeneratorState) (r : image.RoceGenerator),
     Dormant s.stages.val i → s.generators.val[i]? = some g → g.kind = .Roce r → g.flow ≠ q.flow
 
