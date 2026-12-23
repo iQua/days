@@ -451,9 +451,13 @@ pub fn collective_transitions_csv(
                 stages[index] = stage;
                 totals[index] = match (generator.kind, stage.map(|stage| stage.role)) {
                     (crate::FlowGeneratorKind::Tcp(tcp), _) => (tcp.total_bytes, Carrier::Tcp),
-                    (crate::FlowGeneratorKind::Roce(roce), _) => (
-                        roce.pacer.total_bytes,
-                        Carrier::Roce(roce.pacer.mtu_bytes, roce.pacer.pacing_interval_ns),
+                    (
+                        crate::FlowGeneratorKind::Roce(crate::RoceGenerator { pacer, .. })
+                        | crate::FlowGeneratorKind::Hpcc(crate::HpccGenerator { pacer, .. }),
+                        _,
+                    ) => (
+                        pacer.total_bytes,
+                        Carrier::Roce(pacer.mtu_bytes, pacer.pacing_interval_ns),
                     ),
                     // A constant timer delivers the whole chunk after the sender's
                     // lead plus the host pair's lane latency.
@@ -490,6 +494,8 @@ pub fn collective_transitions_csv(
     };
     // A compute row can describe only one inbound fabric transport. A same-server
     // notification delivers the whole chunk without using a fabric transport.
+    // HPCC senders on paths of different length have different pacing intervals when
+    // `int_bytes_per_hop` is above 0, so a compute stage behind them is refused too.
     let inbound_transport = |flow: FlowId, dependencies: crate::StageDependencies| {
         let mut transports = dependencies.inbound.iter(&image.stage_joins).filter_map(
             |predecessor| match totals_of(predecessor).1 {

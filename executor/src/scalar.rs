@@ -467,23 +467,25 @@ fn collective_progress_record(
                 ..record
             })
         }
-        (FlowGeneratorKind::Roce(roce), crate::StageRole::Collective(identity)) => {
-            Some(crate::CollectiveProgressRecord {
-                collective_id: identity.collective_id,
-                algorithm: Some(identity.algorithm),
-                group_size: identity.group_size,
-                declared_total_bytes: identity.declared_total_bytes,
-                rank: identity.rank,
-                phase: Some(identity.phase),
-                step: identity.step,
-                chunk_offset_bytes: identity.chunk_offset_bytes,
-                chunk_bytes: identity.chunk_bytes,
-                packet_size_bytes: roce.pacer.mtu_bytes,
-                interval_ns: roce.pacer.pacing_interval_ns,
-                stage_kind: crate::CollectiveStageKind::Roce,
-                ..record
-            })
-        }
+        (
+            FlowGeneratorKind::Roce(crate::RoceGenerator { pacer, .. })
+            | FlowGeneratorKind::Hpcc(crate::HpccGenerator { pacer, .. }),
+            crate::StageRole::Collective(identity),
+        ) => Some(crate::CollectiveProgressRecord {
+            collective_id: identity.collective_id,
+            algorithm: Some(identity.algorithm),
+            group_size: identity.group_size,
+            declared_total_bytes: identity.declared_total_bytes,
+            rank: identity.rank,
+            phase: Some(identity.phase),
+            step: identity.step,
+            chunk_offset_bytes: identity.chunk_offset_bytes,
+            chunk_bytes: identity.chunk_bytes,
+            packet_size_bytes: pacer.mtu_bytes,
+            interval_ns: pacer.pacing_interval_ns,
+            stage_kind: crate::CollectiveStageKind::Roce,
+            ..record
+        }),
         (FlowGeneratorKind::Constant(constant), crate::StageRole::Collective(identity)) => {
             Some(crate::CollectiveProgressRecord {
                 collective_id: identity.collective_id,

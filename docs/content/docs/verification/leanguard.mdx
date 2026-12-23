@@ -206,7 +206,8 @@ format.
 `days_collective_check` replays each stage's inbound rows by the transport that sent them: TCP's
 in-order frontier, which absorbs buffered out-of-order segments, or a RoCE queue pair's Go-back-N
 frontier, which advances only on the packet at the frontier and requires each packet to be the
-pair's packet at its PSN. A RoCE stage's rows carry its MTU; a compute stage after a RoCE
+pair's packet at its PSN. A RoCE stage's rows carry its MTU, which all stages of a
+collective share, and its own pacing interval; a compute stage after a RoCE
 collective carries the predecessor's MTU and pacing interval, which must equal a logged
 predecessor's. The checker in `lean/LeanGuard/Days/Collective/` verifies
 each ring's stage positions and owner recurrence per channel, with every channel required to be one
@@ -684,7 +685,8 @@ a Rust test in CI's `test` job, which fails on any difference:
   `aqm_executor_accept`, `aqm_ramp_executor_accept` and `aqm_ramp_byte_overflow_executor_accept`
   AQM certificates (`aqm_semantics.rs`).
 - The collective certificates are the Scalar traces of the scenarios in
-  `tests/collective_certificates.rs` (four TCP collective and compute fixtures), `tests/collective_operations.rs`
+  `tests/collective_certificates.rs` (four TCP collective and compute fixtures),
+  `tests/hpcc_collectives.rs` (`collective_hpcc_ring_executor_accept.csv`), `tests/collective_operations.rs`
   (`collective_operations_*`), `tests/collective_rail_operations.rs` (the rail fixtures among them) and
   `tests/collective_host_dependencies.rs` (`collective_host_dependencies_*`); `tests/dcqcn_lowering.rs` regenerates
   `dcqcn_single_flow_ticks_accept.csv`.

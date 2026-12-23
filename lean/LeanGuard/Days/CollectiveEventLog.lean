@@ -791,7 +791,7 @@ def sameGroup (first second : Row) : Bool :=
   first.isCompute = second.isCompute && first.collectiveId = second.collectiveId
 
 /-- All rows of a group share the same configuration, including duration for compute
-groups. `checkContinuity` compares transport fields separately by carrier. A stage
+groups. `checkContinuity` compares the packet size separately by carrier. A stage
 notify has its own message size, lead and delay. -/
 def sameGroupConfig (first second : Row) : Bool :=
   first.algorithm = second.algorithm &&
@@ -1572,9 +1572,10 @@ def checkUnloggedNotifyOrigins (index : LookupIndex) (rows : List Row) : Except 
               "unlogged stage notifies of one collective do not share one origin"
         | none => origins := origins.insert collective row.causeOriginNs
 
-/-- TCP and RoCE rows share transport parameters within their group and carrier.
-Compute rows share the MTU and interval only for inbound RoCE data. A notify records
-the parameters of its own message. -/
+/-- TCP and RoCE rows share the packet size within their group and carrier.
+Compute rows share it only for inbound RoCE data. A notify records the size of its own
+message. The pacing interval belongs to one queue pair, whose path can add header bytes
+per hop, so `sameStageConfig` fixes it per stage. -/
 def Row.sharesTransport (row : Row) : Bool :=
   row.stageKind = .tcp || row.stageKind = .roce ||
     row.stageKind = .compute && row.packetSizeBytes > 0
@@ -1667,8 +1668,7 @@ def checkContinuity (rows : List Row) : Except String Unit := do
     let transportKey := (group, row.stageKind)
     if row.sharesTransport then
       if let some prior := state.lastTransportOfGroup.get? transportKey then
-        require row.srcLine
-          (prior.packetSizeBytes = row.packetSizeBytes && prior.intervalNs = row.intervalNs)
+        require row.srcLine (prior.packetSizeBytes = row.packetSizeBytes)
           s!"collective configuration discontinuity for collective_id={row.collectiveId}"
     match state.rankNodeBreak row, state.flowBreak row with
     | some mapping, some flow =>

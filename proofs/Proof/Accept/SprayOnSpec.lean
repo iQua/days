@@ -30,10 +30,13 @@ theorem accepted_spraying_on_spec (a : Accepted HPCC true false im last')
     ∃ plan, im.spray = some plan ∧ ∀ i visit, log[i]? = some visit →
       (∃ z node handler, Entry d x log i z ∧ SprayCall d im plan z visit node handler) ∧
       ∀ p value, drawnFor visit.shown p = some value → ChoiceOf d im plan x log (i + 1) p value ∧
-        ∀ (z : State) (t : MachineState Rows) (packet : image.PacketDescriptor) (e : StoreSpec.Entry image.PacketDescriptor) (way : spray.DecodedPath),
+        ∀ (z : State) (t : MachineState Rows) (packet : image.PacketDescriptor) (e : StoreSpec.Entry image.PacketDescriptor),
           Synced r.image r.shape z t → z.spray = visit.shown.spray → packet.id = p → SwitchArm.packets z p.val = some e →
-          Alike e.descriptor packet → HostArm.decodes true z packet = ok (some way) →
-          ∃ g, entryOf plan packet.flow = some g ∧ HostArm.pathsOf r.values.chosen p = some way ∧ Routes im plan g value way := by
+          Alike e.descriptor packet →
+          (∀ way, HostArm.decodes true z packet = ok (some way) →
+            ∃ g, entryOf plan packet.flow = some g ∧ HostArm.pathsOf r.values.chosen p = some way ∧ Routes im plan g value way) ∧
+          (plan.config.mode = .Ecmp ∨ plan.config.mode = .Feedback → HostArm.sprays im packet = true →
+            ∃ g way, entryOf plan packet.flow = some g ∧ HostArm.pathsOf r.values.chosen p = some way ∧ Routes im plan g value way) := by
   obtain ⟨plan, has⟩ := Option.isSome_iff_exists.mp a.moded.symm
   exact ⟨plan, has, spraying_on_spec (r := (Start.first HPCC true c d sides im x log).setting) rfl ops (a.spraying.woven plan has) has (a.few plan has).1
     (fun feedback => ⟨a.configured plan has, unblocked plan has feedback⟩) made run⟩
