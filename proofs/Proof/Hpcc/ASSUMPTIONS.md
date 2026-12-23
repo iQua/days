@@ -4,8 +4,8 @@ The [specification](Spec.lean) was committed alone first (`a2faaca550be52e7f91b1
 It cites Li et al., *"HPCC: High Precision Congestion Control"*, ACM SIGCOMM 2019,
 §§3.1–3.2, Eqs. 1–4, and Algorithm 1 (aggregate-window variant), pp. 47–49, cross-checked
 against the pinned ns-3 (`alibaba-edu/High-Precision-Congestion-Control` at `9f4be2a9`)
-and `Broadcom/csg-htsim` (`841d9e7b`) implementations, and documents every difference from
-the standard. The [threat model](../../THREAT_MODEL.md) applies. Every theorem quantifies
+and `Broadcom/csg-htsim` (`841d9e7b`) implementations, and documents the differences from
+the standard that we know of. The [threat model](../../THREAT_MODEL.md) applies. Every theorem quantifies
 over all admitted inputs in its domain, including imported checkpoints, independent of
 their producer.
 
@@ -51,7 +51,8 @@ their producer.
   compiler makes meets them, because no packet has been sent. The step results above
   keep them (the second one through the `whole` results). The validator accepts an edited image that breaks one of them.
 - **Source of the sender specification.** `SenderSpec.lean` names the paper, the authors' ns-3
-  code and the Days documents for each rule, and lists every difference.
+  code and the Days documents for its rules, and lists the differences that we know of. The start of a flow by its stage
+  (`Sender.start`) has no source outside Days.
 - **Table size bounds.** `stamp_dequeue_refines` and `live_int_insert_spec` require the
   vector length to remain strictly below `usize::MAX` (`2^64 - 1` on 64-bit targets,
   `2^32 - 1` on 32-bit targets) so `Vec::push` cannot overflow `usize`.

@@ -48,7 +48,7 @@ rounding or mismatched queue boundaries):
   refusing any term or sum exceeding `2^64 - 1`. Target utilization is
   `η_q32 = floor(target_ppm * 2^32 / 1_000_000)`. EWMA smoothing uses exact integer floor
   `U' = floor(((T - τ) * U + τ * u_max) / T)` with `τ = min(Δt_max, T)` and initial `U = 0`
-  (matching ns-3; htsim initializes `U = η`). Multiplicative window scaling uses exact
+  (ns-3 starts with `U = 1` and htsim with `U = η`; the paper gives no value). Multiplicative window scaling uses exact
   integer floor `W = floor(W_c * η_q32 / U') + ai_bytes` clamped to `[W_min, W_max]`.
 * **Aggregate-window variant, ties, and zero-load limit.** Only Algorithm 1's aggregate
   window variant is modeled (no per-hop `multipleRate` and no HPCC-PINT). Maximum-hop

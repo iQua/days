@@ -5,7 +5,8 @@ import Proof.Roce.Stream
 /-!
 # The shipped HPCC receiver accepts data in any order
 
-HPCC in Days uses the go-back-N receiver of a RoCE queue pair, as the simulator of the authors does.
+HPCC in Days uses the go-back-N receiver of a RoCE queue pair. The simulator of the authors has a
+go-back-N receiver too, but it sends nothing for a duplicate.
 `onData` of `LeanGuard.Days.Roce` specifies it. `receive_spec` covers every arrival: data in order,
 a duplicate, a gap, and a gap whose NACK is suppressed. `Proof.Hpcc.Host` covers only data in order.
 -/

@@ -16,19 +16,34 @@ Sources:
   (`alibaba-edu/High-Precision-Congestion-Control` at `9f4be2a9`,
   `simulation/src/point-to-point/model/rdma-hw.cc`): `ReceiveAck` moves `snd_una` forward,
   `RecoverQueue` sets `snd_nxt = snd_una`, and `IsWinBound` stops the sender while
-  `snd_nxt - snd_una >= W`. `ReceiveAck` calls `QpComplete`, which deletes the queue pair, before
-  `HandleAckHp` reads the telemetry of the same ACK. So the ACK that completes a flow has no effect
-  on its controller, and a completed flow ignores later replies.
+  `snd_nxt - snd_una >= W`. `QpComplete` removes a completed queue pair from the map of the host,
+  so later replies find no queue pair and have no effect.
 * **Pacing and restarts.** Days' queue pair: `docs/content/docs/configuration/flows.mdx`, "RoCE
   queue pairs", and `LeanGuard.Days.Roce` (`onTick`, `onFeedback`, `onTimeout`, `restart`), with the
   floor rule of days-gpu `evidence/P18/f2park-impl/qp-schema-amendment-9.md`.
 
 ## Differences from the sources
 
+These are the differences that we know of. "ns-3" is the authors' simulator.
+
 * **Pacing grid.** The ns-3 model delays the next packet by the transmission time of the last
   packet at rate `R`. Days gives the sender a tick every `interval` ns, where `interval` is the time
   of a full packet at the maximum rate. Each tick adds `R * interval` of credit. A packet leaves
-  when the credit covers its payload and its telemetry bytes. A tick sends at most one packet.
+  when the credit covers it. A tick sends at most one packet.
+* **No credit while the sender waits.** While the window is closed, the link is paused or the link
+  has no credit, the sender adds no pacing credit. So the wait for the window and the wait for the
+  pacing credit add up. A sender released after its floor ticks at once, but that tick adds the
+  credit of one interval only, and the packet leaves when the credit covers it. In ns-3 the pacing
+  delay runs from the last packet (`m_nextAvail`), also while the window is closed or the class is
+  paused, so a packet can leave at the instant of the release. In the paper the NIC gives credit to
+  every flow in proportion to its rate, and sends a packet when the credit suffices and the window
+  permits (§4.2).
+* **Packet size.** Days paces on the payload and the telemetry bytes. ns-3 paces on the whole
+  packet, with all its headers.
+* **Busy port.** A tick puts its packet into the queue of the host even if the port is busy. The
+  packet counts as in flight, and the timeout runs, while it waits there. ns-3 takes a packet from a
+  queue pair only when the port is idle, in round-robin order. Only then does it move `snd_nxt` and
+  start the pacing delay.
 * **Waiting for the window.** The ns-3 model asks every queue pair of the port again after each
   event. In Days the sender cancels its tick when the window closes and an ACK starts it again. It
   remembers the time of the cancelled tick, the *floor*. A sender that an ACK releases by the floor
@@ -38,10 +53,19 @@ Sources:
   bytes. So a waiting sender starts again at any reply after which the window is open, and it
   waits while the window is closed. (In the DCQCN queue pair a late reply starts a waiting sender
   again even if the window is still closed.)
-* **NACKs.** The ns-3 model rewinds for every NACK. Days ignores a NACK below `snd_una`, because
-  the bytes that it asks for have been acknowledged.
+* **NACKs.** The ns-3 model rewinds for every NACK. Days does not rewind for a NACK below `snd_una`,
+  because the bytes that it asks for have been acknowledged. The telemetry of such a NACK still
+  changes the window and the rate, and it can release a sender that waits for the window.
+* **The ACK that completes a flow.** ns-3 updates the controller with its telemetry:
+  `ReceiveAck` still calls `HandleAckHp` after `QpComplete`. Days does not. No packet changes,
+  because the flow has nothing left to send.
+* **An ACK beyond `next`.** After a rewind, an ACK can cover bytes beyond `next`. Days moves `next`
+  up to it, as `LeanGuard.Days.Roce.onFeedback` does. ns-3 moves only `snd_una`. Its unsigned count
+  `snd_nxt - snd_una` then wraps, and the window stays closed until a NACK rewinds the sender.
 * **Timeout.** A fixed optional timeout rewinds to `snd_una`. It does not change the window or the
-  rate, because the controller of the paper reacts only to telemetry.
+  rate, because the controller of the paper reacts only to telemetry. The ns-3 model has no timeout.
+* **Duplicates.** The receiver of Days answers a duplicate packet with an ACK, unless
+  `duplicate_ack` is false. The receiver of ns-3 sends nothing.
 * **Stop.** A tick after the end of the simulation is not scheduled.
 -/
 
