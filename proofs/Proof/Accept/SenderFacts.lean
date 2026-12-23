@@ -112,7 +112,7 @@ theorem typed_of {im : Start.Image} (each : ∀ q ∈ im.initial_packets.val, im
   fun q mq plain => ⟨_, each q mq plain⟩
 
 set_option hygiene false in
-/-- The returns of `Questioned`, `Streamed`, `Typed`, `Swifts` and `Metered`. The argument proves `Asked` for each sender. -/
+/-- The returns of `Questioned`, `Streamed`, `Typed`, `Swifts` and `Metered`, and that no control frame is in flight. The argument proves `Asked` for each sender. -/
 macro "sender_premises" asked:term:max : command => `(
 theorem questioned : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val, Questioned s.roce_selective g := by
   apply questioned_of $asked
@@ -133,6 +133,7 @@ theorem streamed : Streamed compiled := by
 theorem typed : Typed compiled := by
   apply typed_of
   look [transportOf, senderOf, staged, validate.senders.GeneratorTransport.of, validate.senders.carries, image.PacketKind.is_timer_token, Bool.exists_bool]
+theorem calm : ∀ q ∈ compiled.initial_packets.val, ∀ h, HostArm.kindOf q.kind ≠ .pfc h := by look [HostArm.kindOf]
 theorem swifts : Swifts compiled := by unfold Swifts; look []
 theorem metered : Metered compiled := by
   apply metered_of flows[0] packets[0]

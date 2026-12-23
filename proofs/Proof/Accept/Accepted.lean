@@ -5,6 +5,7 @@ import Proof.Accept.TcpRows
 import Proof.Accept.StageRows
 import Proof.Accept.SenderRows
 import Proof.Accept.MonitorRows
+import Proof.Accept.ArrivalRows
 import Proof.Dispatch.WholeRun
 import Proof.Dispatch.MonitorLanes
 import Proof.Dispatch.OnSpec.Checked
@@ -167,8 +168,7 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   -- Rows of `validate_packets_and_derive_delays`, `validate_events`, `validate_owned_service_state`, `validate_pfc` and `validate_spray_image`.
   awake : Awake im
   ticked : Ticked im
-  lanes : Lanes im
-  stands : Stands im (imagePath im)
+  arrivals : Arrivals im (imagePath im)
   tables : Tabled im
   numbered : Numbered im
   reserved : ∃ next : event.NodeId → U64, Nonempty (Reserved im.nodes.deref im.initial_events.deref im.initial_packets.deref next) ∧
@@ -401,7 +401,7 @@ theorem Accepted.startable (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Star
 /-- **No number of a stage's timer is given again** (`PacketsApart`). -/
 theorem Accepted.apart (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.PacketsApart im := by
   obtain ⟨_, _, _, _, _, _, run, _⟩ := a.positions
-  exact apart_of a.numbered a.timed a.lanes (by simpa [slice_val] using flow_ids_unique a.flowIds) a.dense
+  exact apart_of a.numbered a.timed (a.arrivals.lanes (packet_ids_nodup a.packetIds)) (by simpa [slice_val] using flow_ids_unique a.flowIds) a.dense
     (by simpa only [slice_val] using (Placed.positions run).timer)
 
 /-- **The packets of a TCP flow are its segments** (`Sequenced`). -/
@@ -422,6 +422,8 @@ theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible H
   have screened : Screened HPCC SPRAY im :=
     { a with
       flag, moded, alone
+      lanes := a.arrivals.lanes (packet_ids_nodup a.packetIds)
+      stands := a.arrivals.stands
       asked := a.asks
       bound := a.bounds
       sequenced := a.sequenced
@@ -431,7 +433,7 @@ theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible H
       homed := a.ports
       carried := a.packets.carried
       places := a.positions
-      marks := ⟨a.packets.marks, inputs_data a.lanes (packet_ids_nodup a.packetIds)⟩
+      marks := ⟨a.packets.marks, inputs_data (a.arrivals.lanes (packet_ids_nodup a.packetIds)) (packet_ids_nodup a.packetIds)⟩
       tokens := Senders.tokens a.tokened
       claims := a.ticked.claims
       made := by obtain ⟨_, ⟨reserved⟩, counts⟩ := a.reserved; exact a.numbered.allocated.made reserved counts

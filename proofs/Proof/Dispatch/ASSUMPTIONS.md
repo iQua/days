@@ -581,10 +581,9 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      notice arrives at the target of its flow, which `validate.channel.off_fabric`
      accepted, a PFC or credit frame arrives at
      the LP that sends on the controlled link, and no token arrives
-     (`validate_events`; [Lanes.lean](Lanes.lean)). For inputs and notices the
-     field is the return of `validate.senders.input` and
-     `validate.senders.notice`, which are extracted
-     ([SenderChecks.lean](SenderChecks.lean)).
+     (`validate_events`; [Lanes.lean](Lanes.lean)). `Accepted.arrivals` has the
+     returns of the extracted checks, and `Arrivals.lanes` proves the field
+     ([ArrivalRows.lean](../Accept/ArrivalRows.lean)).
    - `claims`: a pending pacing timer carries a token, or an unmarked packet
      that is plain data or a stage notice (`validate_events`,
      `validate_generators`; `Accepted` has the return of `validate.senders.tick`). The packet is the token of a compute stage
@@ -808,6 +807,7 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    - `Stands`: `validate_payload_egress` for each held packet and
      `validate_events` for each arrival. A PFC or credit frame of the image has
      one arrival event, and `validate_events` refuses a completion of one.
+     `Arrivals.stands` proves the field from the returns in `Accepted`.
    - `Siblings`: `same_transmission_siblings` calls `one_transmission` with the
      packet's route or its decoded path (`Way`).
    - `Decodes`: `validate_live_packet_choices` decoded the choice of each

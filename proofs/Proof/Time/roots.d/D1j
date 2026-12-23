@@ -60,3 +60,5 @@ validate::tcp::one_mss
 validate::senders::carries
 validate::senders::GeneratorTransport::of
 validate::swift::validate_packet
+validate::placement::onward
+validate::senders::served

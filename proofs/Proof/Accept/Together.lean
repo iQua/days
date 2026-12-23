@@ -71,7 +71,7 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off :
     (alone : ∃ used, validate.hpcc.alone im = ok (.Ok used)) (tokened : Start.Tokened im) (hears : Hears im) (ticked : Ticked im) (paused : Paused im)
     (unstarted : Unstarted im) (attempted : Attempted im) (recorded : Recorded im) (plain : Plain im) (replied : Replied im) (driven : ∃ h, scalar.handlers im = ok h ∧ flagsOf h = (HPCC, SPRAY, SWIFT))
     (questioned : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Questioned s.roce_selective g)
-    (typed : Typed im) (streamed : Streamed im) (swifts : Swifts im) (metered : Metered im)
+    (typed : Typed im) (streamed : Streamed im) (swifts : Swifts im) (metered : Metered im) (calm : ∀ q ∈ im.initial_packets.val, ∀ h, HostArm.kindOf q.kind ≠ .pfc h)
     (hpcc : HPCC = true → OnSpec.HpccChecked im := by exact nofun) : Accepted HPCC SPRAY SWIFT im last := by
   have screened : Screened HPCC SPRAY im := by
     cases SWIFT with
@@ -79,6 +79,7 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off :
     | true => obtain ⟨rfl, rfl, p⟩ := p; exact p.toScreened
   exact { screened, watching with
     flows, packets, recovery, vetted, constants, rates, shaped, depending, rested, awake, timed, numbered, staging, answered, alone, tokened, hears, ticked, paused, unstarted, attempted, recorded, plain, replied, driven, typed, streamed, swifts, metered
+    arrivals := arrivals_of screened.lanes screened.stands calm
     asked := fun s ms g mg _ => questioned s ms g mg
     bound := screened.bound.toBounded
     sets := fun s ms q mq p is => (screened.bound.paused s ms q mq p is).sets
@@ -144,8 +145,7 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max : term =
     staging := staging
     answered := answered
     ticked := ticked
-    lanes := lanes
-    stands := by rw [show imagePath compiled = fun _ => none from $paths]; exact stands
+    arrivals := by rw [show imagePath compiled = fun _ => none from $paths]; exact arrivals_of lanes stands calm
     tables := tables
     reserved := reserved
     paced := paced

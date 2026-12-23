@@ -72,8 +72,13 @@ One line for each fact that a theorem here takes and that no extracted function 
 - **`typed`, `streamed` and `swifts`.** That `validate_generators` calls `senders::carries` for each packet other than a timer token, with the
   transport that `GeneratorTransport::of` gives to the sender of its flow, `tcp::sequences` for each TCP sender, with an iterator over the packets
   of its flow, and that `validate_roce_packets` calls `swift::validate_packet` for each Swift segment.
-- **`lanes` and `stands`.** Their facts about control frames and timer tokens: a frame has one arrival, at the source of the link that it controls, and
-  no completion, and no timer token is on a link. `validate_events` and `validate_packets` check them.
+- **`arrivals`.** That `validate_payload_egress` calls `placement::leaving` for each packet at an LP, and that `validate_events` calls `senders::input` for
+  each `PacketArrival`, `senders::notice` for each stage notice, `placement::onward` for each other arrival over a link, and `senders::served` for each
+  completion. The path in these calls is the route or the stored path of the packet (`Way`).
+- **`arrivals.framing` and `arrivals.lone`.** That `validate_events` calls `control::record` or `credit::returned` for each arrival of a control frame, with a
+  table in which each monitor has the source of its controlled link as the target of its lane (`validate_pfc`, `validate_credit`), and that both
+  functions refuse a frame whose arrivals `Origin::unique` does not count as one. No image here has a control frame at the start, so these images say
+  nothing about the three functions.
 - **`staging`.** That `FlowIndex::notify_lane` returns the delay of the channel between the two hosts of a notice, and that a notice of the image has its
   stage.
 - **`paced`.** For a WFQ port: its tags are those of its packets and in order, and its clock is not ahead of an event. `validate_owned_service_state`

@@ -26,6 +26,6 @@ sender_premises Small.Swift.asked
 /-- **The validator accepted the image.** -/
 theorem image_accepted : ∃ last, Accepted false false true compiled last := by
   obtain ⟨last, packets⟩ := noted
-  exact ⟨last, accepted_of rfl (claimed := []) ⟨rfl, rfl, Small.Swift.approved⟩ Small.Swift.watching recovery vetted constants rates shaped depending rested awake timed numbered (Small.Swift.staging _) routed packets answered alone tokened hears ticked paused unstarted attempted recorded plain replied (by handlers_chosen) questioned typed streamed swifts metered⟩
+  exact ⟨last, accepted_of rfl (claimed := []) ⟨rfl, rfl, Small.Swift.approved⟩ Small.Swift.watching recovery vetted constants rates shaped depending rested awake timed numbered (Small.Swift.staging _) routed packets answered alone tokened hears ticked paused unstarted attempted recorded plain replied (by handlers_chosen) questioned typed streamed swifts metered calm⟩
 
 end DispatchProof.Accept.Swift
