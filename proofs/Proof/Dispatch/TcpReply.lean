@@ -102,11 +102,21 @@ theorem Acknowledges.once {brings : Raw → image.PacketDescriptor → Prop}
   obtain rfl := UScalar.eq_of_val_eq (counts.2.2.trans counts'.2.2.symm)
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- **The whole step of a segment at a receiver.** The receiver at `position` is `r'` afterwards, the three counters are `total`, `next` and
+    `sourced`, and `answer` joins the queue. An idle transmitter wakes up. Nothing else changes. -/
+def answers (input : RoleState (family (Role Kept)) .host) (a : Raw) (position : Usize) (r' : image.TcpReceiverState)
+    (answer : image.PacketDescriptor) (echoes : Bool) (total next sourced : U64) : Plan Kept :=
+  settles input a { input.privateState.rest.state with
+      tcp_receivers := input.privateState.rest.state.tcp_receivers.set position r'
+      received_packets := total, sourced_packets := sourced, next_payload_seq := next }
+    (input.privateState.wake || input.committedService.isEmpty) (some (answer, input.committedService.isEmpty && !input.privateState.wake)) echoes
+    (ends := some .Delivered)
+
 /-- **The step is the receiver of the TCP specification.** The segment is merged into the
     receiver's bytes, and the answer is the cumulative acknowledgment of the specification, with
     its CE echo under DCTCP. The premise is about the receiver before the call and the segment:
     its bytes are inside the transfer, and the receiver is in the validator's domain. The step
-    keeps that domain (`Reception`). -/
+    keeps that domain (`Reception`). The last part fixes the whole step (`answers`). -/
 theorem Acknowledges.refines {brings : Raw → image.PacketDescriptor → Prop}
     {input : RoleState (family (Role Kept)) .host} {a : Raw} {packet header i advance} {plan : Plan Kept} {timer : Option ArmedTimer}
     (does : Acknowledges brings input a packet header i advance plan timer) {bytes : image.TcpReceiverState → Nat → Prop}
@@ -128,7 +138,10 @@ theorem Acknowledges.refines {brings : Raw → image.PacketDescriptor → Prop}
       let spec := TcpSpec.Dctcp.reply id.val r.ack_size_bytes.val r'.next_expected_sequence.val
         (TcpProof.Host.data packet header) packet.ecn_marked
       TcpProof.Host.replyOf answer = some spec.1 ∧ answer.ecn_marked = (flow.dctcp && spec.2) ∧
-        (plan.join.echo = [id.val] ↔ flow.dctcp = true) ∧ timer = none := by
+        (plan.join.echo = [id.val] ↔ flow.dctcp = true) ∧ timer = none ∧
+      ∃ total next sourced : U64, total.val = input.privateState.rest.state.received_packets.val + 1 ∧
+        next.val = input.privateState.rest.state.next_payload_seq.val + 1 ∧ sourced.val = input.privateState.rest.state.sourced_packets.val + 1 ∧
+        plan = answers input a position r' answer flow.dctcp total next sourced := by
   cases does with
   | @takes flow _ position r r' _ nodes count total cursor id brought kind route index first receiver
       receives many minted counts =>
@@ -137,7 +150,7 @@ theorem Acknowledges.refines {brings : Raw → image.PacketDescriptor → Prop}
   have label := EventProof.from_node_sequence_refines a.target nodes input.privateState.rest.state.next_payload_seq
   dsimp only at label
   refine ⟨flow, brought, kind, route, position, r, r', id, size, whole, receiver, rfl, reception, ?_, rfl,
-    ?_, rfl, ?_, rfl⟩
+    ?_, rfl, ?_, rfl, count, cursor, total, counts.1, counts.2.2, counts.2.1, rfl⟩
   · split at label
     · obtain ⟨p, made, value⟩ := label
       have := same (made.symm.trans minted)

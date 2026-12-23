@@ -8,7 +8,8 @@ import Proof.Dispatch.SwiftImageWitness
 
 [StagesSwift.toml](../../../../tests/accept/StagesSwift.toml) has a broadcast over three hosts with RoCE, and one Swift flow. The middle
 host forwards the data, so its pair waits for them, and the same host has the Swift sender. `image_accepted` says that the validator accepted the image, and
-`resting_run` that no shipped run from it has a packet of a pair that waits. No whole run is evaluated. -/
+`resting_run` that no shipped run from it has a packet of a pair that waits. A run from this image is in
+[StagesSwiftRun.lean](../../Accept/StagesSwiftRun.lean). -/
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open DispatchProof Model Completion SwitchArm Assembly Start

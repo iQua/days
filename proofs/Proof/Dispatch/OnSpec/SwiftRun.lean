@@ -10,7 +10,8 @@ import Proof.Dispatch.OnSpec.StageSwiftSource
 `SwiftOnSpec` has the rows of a run without Swift (`OnSpec`) and one row for each kind of Swift step. `swift_run_on_spec` says that every step
 of the shipped run is one of them, without an exception. The image has no HPCC sender (`HpccFree`), as the validator asks for a run with
 Swift: `Accepted.hpcc_free` proves this for `accepted_swift_on_spec`. [SwiftWitness.lean](SwiftWitness.lean) checks the premises about the
-image on a compiled image, and [SwiftFirst.lean](SwiftFirst.lean) runs the shipped code for the first tick and the first segment. No whole run is evaluated. -/
+image on a compiled image, and [SwiftFirst.lean](SwiftFirst.lean) runs the shipped code for the first tick and the first segment.
+[StagesSwiftRun.lean](../../Accept/StagesSwiftRun.lean) is a run that meets all premises. -/
 
 namespace DispatchProof.OnSpec
 

@@ -229,17 +229,18 @@ def StagedSegment (net : image.SimulationImage) (content : Nat → Nat → Optio
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
   ∃ (packet : image.PacketDescriptor) (header : image.TcpDataHeader) (flow : image.FlowDescriptor) (position : Usize)
-    (r r' : image.TcpReceiverState) (id : event.PayloadId) (n advance : Nat) (first : Plan HostArm.Kept) (i : stage_index.HostStageSlot)
+    (r r' : image.TcpReceiverState) (id : event.PayloadId) (n advance : Nat) (total next sourced : U64) (i : stage_index.HostStageSlot)
     (c : Board) (ms : List Begun),
+    let answer := acknowledgment flow.dctcp packet header.sent_time_ns r' id
+    let first := answers input a position r' answer flow.dctcp total next sourced
     Brings content a packet ∧ packet.kind = .TcpData header ∧ scalar.image_flow net packet.flow = ok (.Ok flow) ∧
     st.tcp_receivers.val[position.val]? = some r ∧ r.flow = packet.flow ∧ Transfer net packet.flow n ∧
     TcpProof.Host.Reception r r' header.sequence.val packet.size_bytes.val n advance ∧
     id.val = a.target.val + net.nodes.val.length * st.next_payload_seq.val ∧
-    (let answer := acknowledgment flow.dctcp packet header.sent_time_ns r' id
-     let spec := TcpSpec.Dctcp.reply id.val r.ack_size_bytes.val r'.next_expected_sequence.val (TcpProof.Host.data packet header) packet.ecn_marked
+    total.val = st.received_packets.val + 1 ∧ next.val = st.next_payload_seq.val + 1 ∧ sourced.val = st.sourced_packets.val + 1 ∧
+    (let spec := TcpSpec.Dctcp.reply id.val r.ack_size_bytes.val r'.next_expected_sequence.val (TcpProof.Host.data packet header) packet.ecn_marked
      TcpProof.Host.replyOf answer = some spec.1 ∧ answer.ecn_marked = (flow.dctcp && spec.2)) ∧
-    first.rest.state.tcp_receivers = st.tcp_receivers.set position r' ∧ first.rest.state.generators = st.generators ∧ first.rest.state.stages = st.stages ∧
-    first.join.fresh = [id.val] ∧ (first.join.echo = [id.val] ↔ flow.dctcp = true) ∧ input.privateState.rest.index = some i ∧
+    input.privateState.rest.index = some i ∧
     Feeds net a.target a.key.time_ns st.roce_selective (·.inbound) packet.flow (.delivered advance) (tablesOf (boardAfter input first i)) ms (tablesOf c) ∧
     Follows input a mark seq (withStarts first i c ms) res
 
@@ -249,14 +250,12 @@ theorem staged_segment (now : OccursAt net slot input.privateState.rest) (one : 
     (does : tcpDataReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) : StagedSegment net content a mark seq input res := by
   obtain ⟨packet, header, i, advance, first, ms, c, takes, arrived, rfl⟩ := does
   obtain rfl : timer = none := by cases takes; rfl
-  obtain ⟨flow, brought, kind, route, position, r, r', id, n, ⟨named, transfer⟩, at', writes, reception, label, fresh, reply, marked, echo, _⟩ :=
-    takes.refines (Listens.ready now told all)
-  have ⟨index, stages, senders⟩ : input.privateState.rest.index = some i ∧ first.rest.state.stages = input.privateState.rest.state.stages ∧
-      first.rest.state.generators = input.privateState.rest.state.generators := by
-    cases takes with | takes _ _ _ index => exact ⟨index, rfl, rfl⟩
+  have index : input.privateState.rest.index = some i := by cases takes with | takes _ _ _ index => exact index
+  obtain ⟨flow, brought, kind, route, position, r, r', id, n, ⟨named, transfer⟩, at', _, reception, label, _, reply, marked, _, _, total, next, sourced,
+    counts, news, sources, rfl⟩ := takes.refines (Listens.ready now told all)
   rw [now.occurs.image] at route label arrived
-  exact ⟨packet, header, flow, position, r, r', id, n, _, first, i, c, ms, brought, kind, route, at', named, transfer, reception, label,
-    ⟨reply, marked⟩, writes, senders, stages, fresh, echo, index, arrived.feeds (hosted_after now one joined index senders stages) rfl, follows⟩
+  exact ⟨packet, header, flow, position, r, r', id, n, _, total, next, sourced, i, c, ms, brought, kind, route, at', named, transfer, reception, label,
+    counts, news, sources, ⟨reply, marked⟩, index, arrived.feeds (hosted_after now one joined index rfl rfl) rfl, follows⟩
 
 /-- **RoCE data at a Go-back-N receiver, whose bytes may count for a stage.** The step of the receiver is the one of `RoceData`. -/
 def StagedRoce (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
