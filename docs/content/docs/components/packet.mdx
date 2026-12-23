@@ -11,7 +11,7 @@ Days separates immutable packet data from scheduling:
 - `Event` stores the target LP, event kind, payload ID, and canonical `EventKey`.
 - `FlowDescriptor` stores priority and forward/reverse routes, so priority is not repeated in each packet record.
 
-`PacketKind` is closed over data, feedback, TCP data, TCP ACK, PFC, DCQCN CNP, RoCE data, RoCE ACK, RoCE NACK, the ACK and NACK of [selective recovery](/docs/configuration/flows#selective-recovery), the data, ACK and NACK of [Swift](/docs/configuration/flows#swift) and [HPCC](/docs/configuration/flows#hpcc), the [credit](/docs/configuration/l2#link-credits) return, the stage notify, and source-local timer tokens for RoCE, Swift and HPCC that are never enqueued or transmitted. The DCQCN controller has no timer token: its timers are applied at the flow's next transition. Data is `Ect0` until `ecn_marked` becomes true; feedback and control packets are `NotEct`.
+`PacketKind` is closed over data, feedback, TCP data, TCP ACK, PFC, DCQCN CNP, RoCE data, RoCE ACK, RoCE NACK, the ACK and NACK of [selective recovery](/docs/configuration/flows#selective-recovery), the data, ACK and NACK of [Swift](/docs/configuration/flows#swift) and [HPCC](/docs/configuration/flows#hpcc), the [credit](/docs/configuration/l2#link-credits) return, the stage notify, and host-local timer tokens for RoCE, Swift and HPCC that are never enqueued or transmitted. The DCQCN controller has no timer token: its timers are applied at the flow's next transition. Data is `Ect0` until `ecn_marked` becomes true; feedback and control packets are `NotEct`.
 
 ## Time and order
 

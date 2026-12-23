@@ -218,7 +218,8 @@ No per-instant installation count or bound on duplicate ACKs is assumed.
   the same packet. The caller binds stage callbacks and observation mode
   and invokes the extracted steps in the order in `scalar/host.rs`.
   The theorems about [whole runs](../Dispatch/ASSUMPTIONS.md) of the
-  Scalar engine cover the handlers that make these calls. Diagnostic
+  Scalar engine cover the handlers that make these calls. The outer
+  table adapters are [trusted](../../THREAT_MODEL.md), and diagnostic
   formatting is reviewed.
 - Dispatch supplies the event order and phase, delivery and physical
   removal of cancellations. The theorems about whole runs prove these for

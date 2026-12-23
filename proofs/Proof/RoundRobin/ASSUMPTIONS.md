@@ -76,8 +76,9 @@ casts and counter updates use the extracted finite-word operations.
 There are zero known counterexamples to the local results under these
 premises. Four boundaries remain outside this claim. The theorems about
 [whole runs](../Dispatch/ASSUMPTIONS.md) of the Scalar engine cover the
-second and third and the dispatch of the fourth, for a run that returns
-without an error.
+handler and the packet store of the second, the credits of the third and
+the dispatch of the fourth, for a run that returns without an error. They
+leave out the trace rows of the schedulers.
 
 1. The configuration parser and image validator establish the admission
    conditions. The correspondence of a given raw image with those

@@ -151,7 +151,7 @@ congestion_control = "none"
 retransmit_timeout_ns = 1000000
 ```
 
-Scalar and CPU at 2 workers both end it with `received_packets=200 dropped_packets=0`. With `mode = "None"` and no `[link.credit]` table, the same queues drop 83 packets and the two transfers are not complete at the stop time.
+Scalar and CPU at 2 workers both end it with `received_packets=200 dropped_packets=0`. With `mode = "None"` and no `[link.credit]` table, the same queues drop 83 packets, and 117 of the 200 packets have arrived at the stop time.
 
 Lowering refuses values that do not fit the scenario:
 

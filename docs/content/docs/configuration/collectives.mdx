@@ -516,7 +516,7 @@ Two limits of the zero-send case are recorded rather than fixed: in an all-to-al
 
 ### RoCE stages
 
-With `flow_type = "RoCE"`, each stage is a RoCE queue pair with Go-back-N recovery, as described for [RoCE flows](/docs/configuration/flows#roce-queue-pairs): by default under Mellanox-form DCQCN rate control, fed by the ECN echo on its ACKs and NACKs, or with `congestion_control = "none"` at the host's link rate and with no controller. A stage can also use [HPCC](/docs/configuration/flows#hpcc), but not Swift. The tests do not compare HPCC stages between the engines. The collective's tables replace the flow's:
+With `flow_type = "RoCE"`, each stage is a RoCE queue pair with Go-back-N recovery, as described for [RoCE flows](/docs/configuration/flows#roce-queue-pairs): by default under Mellanox-form DCQCN rate control, fed by the ECN echo on its ACKs and NACKs, or with `congestion_control = "none"` at the host's link rate and with no controller. With `recovery = "selective"` a stage uses [selective recovery](/docs/configuration/flows#selective-recovery) instead of Go-back-N. A stage can also use [HPCC](/docs/configuration/flows#hpcc), but not Swift. The tests do not compare HPCC stages between the engines. The collective's tables replace the flow's:
 
 ```toml
 [[collective]]
