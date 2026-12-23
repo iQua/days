@@ -307,7 +307,11 @@ fn append_host(host: &mut HostState, mut new: HostState) {
         host.stages.append(&mut new.stages);
         host.generators.append(&mut new.generators);
     }
-    host.tcp_receivers.append(&mut new.tcp_receivers);
+    // New flow IDs follow every live one, so appending keeps the table in ascending order.
+    if !new.tcp_receivers.is_empty() {
+        let all = host.tcp_receivers.iter().chain(&new.tcp_receivers);
+        host.tcp_receivers = all.cloned().collect::<Vec<_>>().into();
+    }
     if let Some(receivers) = new.dcqcn_receivers {
         let mut all = host.dcqcn_receivers.take().unwrap_or_default().into_vec();
         all.reserve_exact(receivers.len());
