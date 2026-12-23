@@ -26,10 +26,12 @@ def RoutedBy (im : Image) : Prop :=
   ∃ (E A : Type) (sender : core.ops.function.FnMut A image.FlowDescriptor (core.result.Result Unit E)) (a a' : A),
     validate.flows.check sender (reads (carrier im)) im.nodes.deref im.links.deref im.switch_states.deref im.flows.deref a () = ok (.Ok (), a')
 
-/-- `packets::check` and then `packets::senders` returned `Ok` and left the notes `last`. -/
+/-- `packets::check` and then `packets::senders` returned `Ok` and left the notes `last`. Only for an image with a
+    spray plan is the closure for the hops of a flow called. -/
 def Noted (im : Image) (last : Notes) : Prop :=
   ∃ (E F P : Type) (frame : core.ops.function.Fn F (image.PacketDescriptor × image.FlowDescriptor) (core.result.Result Unit E))
     (hops : core.ops.function.Fn P image.FlowDescriptor (alloc.vec.Vec (event.LinkId × event.NodeId))) (f : F) (p : P) (first : Notes),
+    (im.spray.isSome = true → ∀ f ∈ im.flows.val, ∃ all, hops.call p f = ok all ∧ all.val = forwardHops im f) ∧
     validate.packets.check (reads (token im)) (reads (ownToken im)) frame (reads (sprayedPath im)) (reads (held im)) noting
       im.links.deref im.flows.deref im.initial_packets.deref () () f () () ⟨[], []⟩ = ok (.Ok (), first) ∧
     validate.packets.senders hops (reads (replyBytes im)) (reads (hasData im)) noting
@@ -154,12 +156,12 @@ theorem RoutedBy.timer (by' : RoutedBy im) {f : image.FlowDescriptor} (mem : f �
 
 /-- `packets::check` accepted the packets. -/
 theorem Noted.carried (noted : Noted im last) : Carried im := by
-  obtain ⟨E, F, _, frame, _, f, _, first, run, _⟩ := noted
+  obtain ⟨E, F, _, frame, _, f, _, first, _, run, _⟩ := noted
   exact ⟨E, _, _, F, _, _, _, _, _, frame, _, _, _, _, _, f, _, _, _, _, run, fun q _ is => token_sent (by simpa [reads] using is)⟩
 
 /-- **Only data and the ACK of a DCTCP receiver have the ECN bit** (`placement::may_mark`). -/
 theorem Noted.marks (noted : Noted im last) : ∀ d ∈ im.initial_packets.val, d.ecn_marked = true → (kindOf d.kind).carriesMark = true := by
-  obtain ⟨_, _, _, _, _, _, _, _, run, _⟩ := noted
+  obtain ⟨_, _, _, _, _, _, _, _, _, run, _⟩ := noted
   intro q mem mark
   obtain ⟨x, y, _, _, _, here, _⟩ := (packets_run run).each q mem
   unfold Judged validate.packets.packet at here
@@ -257,7 +259,7 @@ theorem Accepted.watching (a : Accepted HPCC SPRAY SWIFT im last) :
 
 /-- **The validator noted each hop that a packet can take**, for an image without a spray plan. -/
 theorem Accepted.walks (a : Accepted HPCC SPRAY SWIFT im last) (off : im.spray = none) : Wiring.Walks notebook last im := by
-  obtain ⟨_, _, _, _, _, _, _, _, first, second⟩ := a.packets
+  obtain ⟨_, _, _, _, _, _, _, _, _, first, second⟩ := a.packets
   have passed : Start.Passed im (imagePath im) := by
     have := a.premises.1
     cases SWIFT with

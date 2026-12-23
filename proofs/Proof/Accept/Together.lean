@@ -3,8 +3,8 @@ import Proof.Accept.Transports
 
 /-! # The premises of `whole_run` about one compiled image, together
 
-`all_premises` joins the facts about the image `compiled` of the open namespace: `Accepted` holds for it, and so do
-the premises of `whole_run` that follow from it. -/
+`accepted` joins the facts about the image `compiled` of the open namespace: the validator accepted it (`Accepted`),
+so the premises of `whole_run` about the image hold (`Accepted.premises`, `Accepted.walks`). -/
 
 namespace DispatchProof.Accept
 
@@ -59,9 +59,8 @@ theorem staging : Staging compiled (marked compiled) := by
     look [])
 
 set_option hygiene false in
-/-- **The validator accepted the image.** The term says whether the image runs HPCC. -/
-macro "all_premises" hpcc:term:max : command => `(
-theorem image_premises : ∃ last, Accepted $hpcc false false compiled last := by
+/-- Join the facts of the open namespace to `∃ last, Accepted _ false false compiled last`. -/
+macro "accepted" : tactic => `(tactic| (
   obtain ⟨last, packets⟩ := noted
   exact ⟨last, {
     nodeIds := node_ids
@@ -110,6 +109,6 @@ theorem image_premises : ∃ last, Accepted $hpcc false false compiled last := b
     few := few
     away := away
     live := live
-    unfinished := unfinished }⟩)
+    unfinished := unfinished }⟩))
 
 end DispatchProof.Accept

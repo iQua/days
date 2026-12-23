@@ -136,16 +136,6 @@ theorem routed : RoutedBy compiled :=
 theorem homed : Homed compiled :=
   ⟨Unit, Unit, Unit, Unit, answers _ _ (.Ok ()), answers' _ _ (.Ok ()), answers _ _ (.Ok ()), (), (), (), (), by
     compute [answers', answers]⟩
-theorem noted : ∃ last, Noted compiled last := by
-  refine ⟨?last, Unit, Unit, Unit, answers _ _ (.Ok ()), answers _ _ (alloc.vec.Vec.new _), (), (), ?first, ?one, ?two⟩
-  case one =>
-    compute [answers, reads, token, ownToken, held, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt,
-      sprayedPath, imagePath]
-    rfl
-  case two =>
-    compute [answers, reads, replyBytes, hasData, HostArm.receiversOf, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,
-      Notes.put, note, leastAt, lit_max, lit_sum]
-    rfl
 theorem reserved : ∃ next : event.NodeId → U64,
     Nonempty (Reserved compiled.nodes.deref compiled.initial_events.deref compiled.initial_packets.deref next) ∧
       ∀ d ∈ compiled.nodes.val, (next d.id).val = originAt compiled d := by
@@ -167,5 +157,19 @@ theorem sends : Sends compiled := by
       | refine one_index ?_
         exact ⟨_, by compute <;> rfl⟩
       | refine two_indices ?_ ?_ <;> exact ⟨_, by compute <;> rfl⟩)
+
+set_option hygiene false in
+/-- The notes of `packets::check` and `packets::senders`, for an image without a spray plan. -/
+macro "notes_premise" : command => `(
+theorem noted : ∃ last, Noted compiled last := by
+  refine ⟨?last, Unit, Unit, Unit, answers _ _ (.Ok ()), answers _ _ (alloc.vec.Vec.new _), (), (), ?first, by simp [compiled], ?one, ?two⟩
+  case one =>
+    compute [answers, reads, token, ownToken, held, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt,
+      sprayedPath, imagePath]
+    rfl
+  case two =>
+    compute [answers, reads, replyBytes, hasData, HostArm.receiversOf, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,
+      Notes.put, note, leastAt, lit_max, lit_sum]
+    rfl)
 
 end DispatchProof.Accept

@@ -1,0 +1,62 @@
+import Proof.Accept.Accepted
+import Proof.Dispatch.OnSpec.Run
+
+/-! # The run of an accepted image
+
+`accepted_run` is `whole_run` for an image that the validator accepted (`Accepted`), and `accepted_on_spec` says the
+same of `run_on_spec`. What remains beside `Accepted` is about the driver, its tables, the event queue and the memory:
+[ASSUMPTIONS.md](ASSUMPTIONS.md) lists it. -/
+
+namespace DispatchProof.Accept
+
+open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
+open DispatchProof.Start Model Completion SwitchArm Assembly
+
+variable {HeapT M A Y : Type} [Ord M]
+variable {HPCC SPRAY SWIFT : Bool} {c : Containers HeapT M A} {d : Driver A State Y} {sides : Sides} {im : Image} {x : State}
+  {log : List (Visit HeapT M State)} {mode : scalar.ObservationMode} {last' : Notes}
+
+/-- **The tables of the driver are those of the validator.** `owners`: the lanes are the ones that `monitors::pause` or
+    `monitors::grants` claimed. `marked`: the notices are the flows of `is_notify_flow`. `used`: `validate_channels`
+    read the notes and found a channel for each hop that needs one. -/
+structure Tables' (last : Notes) (t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image) : Prop where
+  channels : t.channels.channels = im.channels.deref
+  owners : Creditless im ∧ t.channels.controls.owners = pauseClaims im ∨ Pauseless im ∧ t.channels.controls.owners = grantClaims im
+  marked : t.channels.notifies.marked = marked im
+  used : Wiring.Used t.channels (notebook.limit last) (notebook.needed last)
+
+/-- **The run of the shipped driver for an accepted image.** `sprayed` is asked only of an image with a spray plan. -/
+theorem accepted_run (a : Accepted HPCC SPRAY SWIFT im last') (sprayed : im.spray ≠ none → Wiring.Walks notebook last' im)
+    (start : Start.Starts im mode x) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
+    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
+    (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT)
+    (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y : Y} {final : State}
+    (startup : Startup c (Start.first HPCC SPRAY c d sides im x log).setting.image q)
+    (calls : Calls c d q x y (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
+    (memory : ∀ visit ∈ log, StorageOK c visit) :
+    let r := (Start.first HPCC SPRAY c d sides im x log).setting
+    ∃ before, InitialMachine r.image before ∧ Lawful r.image r.port.choice (Dispatched (ranBodies SWIFT r)) ∧
+      ∃ frames after, Execution c d r.image (pinned (Dispatched (ranBodies SWIFT r)) origin) r.shape q before x y last final log
+        frames after ∧
+      Ledger.Sees HostArm.kindOf (Completion.ledger final) (observe after) := by
+  have walks : Wiring.Walks notebook last' im := by
+    by_cases off : im.spray = none
+    · exact a.walks off
+    · exact sprayed off
+  have watching : Watching im t.channels.controls.owners := by
+    rcases tables.owners with ⟨plain, eq⟩ | ⟨plain, eq⟩ <;> rw [eq]
+    · exact a.watching.1 plain
+    · exact a.watching.2 plain
+  exact whole_run a.premises.1 start o ops tables.used walks watching tables.channels (tables.marked ▸ a.premises.2) fallback startup calls memory
+
+omit [Ord M] in
+/-- **Every step of a run without Swift of an accepted image is the step of its specification, or it is listed in
+    `Unlinked`.** The states of the senders and receivers at the start come from `Accepted` and `Starts` alone. -/
+theorem accepted_on_spec (a : Accepted HPCC SPRAY false im last') (start : Start.Starts im mode x) {q last : Queue HeapT M}
+    {before after : MachineState Rows} {y : Y} {final : State} {frames : List (Frame Rows)}
+    (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
+      Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
+    ∀ f ∈ frames, OnSpec.OnSpec (Start.first HPCC SPRAY c d sides im x log).setting f ∨ OnSpec.Unlinked (Start.first HPCC SPRAY c d sides im x log).setting f :=
+  OnSpec.run_on_spec a.premises.1 start run
+
+end DispatchProof.Accept

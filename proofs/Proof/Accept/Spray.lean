@@ -1,9 +1,9 @@
 import Proof.Accept.Together
 import Proof.Accept.Images.Spray
 
-/-! # The image Spray meets the premises about the image
+/-! # The image Spray is accepted
 
-`image_premises` is the theorem. The image is that of [Spray.toml](../../../tests/accept/Spray.toml): one flow with selective
+`image_accepted` is the theorem. The image is that of [Spray.toml](../../../tests/accept/Spray.toml): one flow with selective
 recovery whose data packets are sprayed over the two paths of a rail fabric. No packet has left its source, so the
 image stores no choice of a path. -/
 
@@ -78,21 +78,68 @@ theorem sprayable : Sprayable compiled where
     · look []
 
 /-- What `Fanned` asks of one hop: the link first, then the LP that it leads to. -/
-theorem hop_of {links : List image.LinkDescriptor} {f : image.FlowDescriptor} {last : Small.Hops} {bytes : Nat} {hop : event.LinkId × Option event.LinkId}
+theorem hop_of {links : List image.LinkDescriptor} {f : image.FlowDescriptor} {last : Notes} {bytes : Nat} {hop : event.LinkId × Option event.LinkId}
     (here : ∃ l, links[hop.1.val]? = some l ∧ hop.1 = l.id ∧ ∃ u, (match hop.2 with
         | none => u = f.target
         | some next => ∃ k, links[next.val]? = some k ∧ k.id = next ∧ u = k.source) ∧
-      ∃ m, leastAt last (l.id, u) = some m ∧ m.val ≤ linkDelayNs (TimeProof.link l) bytes) :
+      (l.id, u) ∈ last.required ∧ ∃ m, leastAt last.possible (l.id, u) = some m ∧ m.val ≤ linkDelayNs (TimeProof.link l) bytes) :
     ∃ (l : image.LinkDescriptor) (u : event.NodeId) (m : U64), hop.1 = l.id ∧ links[l.id.val]? = some l ∧
       (match hop.2 with
         | none => u = f.target
         | some next => ∃ k, links[next.val]? = some k ∧ k.id = next ∧ u = k.source) ∧
-      (leastAt last (l.id, u)).isSome = true ∧ leastAt last (l.id, u) = some m ∧ m.val ≤ linkDelayNs (TimeProof.link l) bytes := by
-  obtain ⟨l, look, own, u, next, m, least, small⟩ := here
-  exact ⟨l, u, m, own, own ▸ look, next, by simp [least], least, small⟩
+      (l.id, u) ∈ last.required ∧ leastAt last.possible (l.id, u) = some m ∧ m.val ≤ linkDelayNs (TimeProof.link l) bytes := by
+  obtain ⟨l, look, own, u, next, asked, m, least, small⟩ := here
+  exact ⟨l, u, m, own, own ▸ look, next, asked, least, small⟩
+
+/-- What `for_each_forward_hop` gives for the flow: the links of both paths. -/
+theorem forward : ∀ f ∈ compiled.flows.val, forwardHops compiled f =
+    [(0#u64, 3#u64), (3#u64, 9#u64), (9#u64, 5#u64), (0#u64, 4#u64), (4#u64, 11#u64), (11#u64, 5#u64), (5#u64, 1#u64)] := by
+  intro f mem
+  look [] at mem
+  subst mem
+  have found : (spray.collect_pair_forward_hops plan.fabric 0#usize 1#usize (alloc.vec.Vec.new _)) = ok (true, ?_) := by
+    unfold plan
+    compute; rfl
+  look [plan] at found
+  have one : UScalar.cast .Usize 0#u32 = 0#usize := UScalar.eq_of_val_eq (by simp)
+  have two : UScalar.cast .Usize 1#u32 = 1#usize := UScalar.eq_of_val_eq (by simp)
+  look [forwardHops, planned, entryOf, one, two, found]
+  rw [show ∀ (l : Slice (event.LinkId × Option event.LinkId)), (⟨l⟩ : alloc.vec.Vec _).val = l.val from fun _ => rfl, lit_val _ (by decide)]
+  look []
+
+/-- The notes of the validator. -/
+def seen : Notes :=
+  ⟨[((5#u64, 1#u64), 1100#u64), ((11#u64, 5#u64), 1100#u64), ((4#u64, 11#u64), 1100#u64), ((0#u64, 4#u64), 1100#u64),
+    ((9#u64, 5#u64), 1100#u64), ((3#u64, 9#u64), 1100#u64), ((0#u64, 3#u64), 1100#u64),
+    ((2#u64, 0#u64), 164#u64), ((8#u64, 2#u64), 164#u64), ((6#u64, 8#u64), 164#u64), ((1#u64, 6#u64), 164#u64)],
+   [(5#u64, 1#u64), (11#u64, 5#u64), (4#u64, 11#u64), (0#u64, 4#u64), (9#u64, 5#u64), (3#u64, 9#u64), (0#u64, 3#u64),
+    (2#u64, 0#u64), (8#u64, 2#u64), (6#u64, 8#u64), (1#u64, 6#u64)]⟩
+
+theorem noted_seen : Noted compiled seen := by
+  refine ⟨Unit, Unit, Unit, answers _ _ (.Ok ()), reads fun _ => ⟨lit [(0#u64, 3#u64), (3#u64, 9#u64), (9#u64, 5#u64), (0#u64, 4#u64), (4#u64, 11#u64), (11#u64, 5#u64),
+      (5#u64, 1#u64)]⟩, (), (), ⟨[], []⟩, fun _ f mem => ⟨_, rfl, (lit_val _ (by decide)).trans (forward f mem).symm⟩, ?one, ?two⟩
+  case one =>
+    compute [answers, reads, token, ownToken, held, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt,
+      sprayedPath, imagePath]
+  case two =>
+    compute [reads, answers, replyBytes, hasData, HostArm.receiversOf, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,
+      Notes.put, note, leastAt, lit_max, lit_sum]
+    rfl
+
+/-- One walk of `delays` covers the packets of a flow, if the notes have its hops. -/
+theorem walked_of {im : Image} {last : Notes} {flow : event.FlowId} {data : Bool} {n : Nat} (low : n ≤ UScalar.cMax .U64)
+    (each : ∀ f ∈ im.flows.val, f.id = flow → ∃ hops : Notes,
+      validate.route.delays noting im.links.deref (if data then f.route else f.reverse_route).deref (if data then f.target else f.source)
+        (UScalar.ofNat n low) true false ⟨[], []⟩ = ok (.Ok (), hops) ∧
+      (∀ e ∈ hops.possible, ∃ m, leastAt last.possible e.1 = some m ∧ m.val ≤ e.2.val) ∧ ∀ hop ∈ hops.required, hop ∈ last.required) :
+    Wiring.Walked notebook last im none flow data n := by
+  intro f found
+  obtain ⟨mem, id⟩ := Wiring.flow_known found
+  obtain ⟨hops, run, less, asked⟩ := each f (by simpa [slice_val] using mem) id
+  exact ⟨_, _, _, false, noting, ⟨[], []⟩, hops, by cases data <;> simp [Wiring.trip], by simp, notes, run, (Small.later less).1, asked⟩
 
 /-- The validator noted the hops of both paths of the sprayed flow. -/
-theorem fans : Wiring.Fanned notebook (channelled compiled) compiled 0#u64 1000 := by
+theorem fans : Wiring.Fanned notebook seen compiled 0#u64 1000 := by
   intro f found p s is at'
   rw [planned] at is
   cases is
@@ -112,9 +159,9 @@ theorem fans : Wiring.Fanned notebook (channelled compiled) compiled 0#u64 1000 
     revert hop
     have read (s : Slice (event.LinkId × Option event.LinkId)) : (⟨s⟩ : alloc.vec.Vec _).val = s.val := rfl
     simp (config := {decide := true}) only [read, lit_val, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
-    look [channelled, leastAt, linkDelayNs, TimeProof.link]
+    look [seen, notebook, leastAt, linkDelayNs, TimeProof.link]
 
-theorem walks : Wiring.Walks notebook (channelled compiled) compiled := by
+theorem walks : Wiring.Walks notebook seen compiled := by
   constructor
   · each []
     intro travels _
@@ -132,56 +179,67 @@ theorem walks : Wiring.Walks notebook (channelled compiled) compiled := by
   · each [Edges.replies, HostArm.receiversOf, HostArm.Receivers.fixed, HostArm.recorded]
     all_goals look []
     intros
-    walk
+    refine walked_of (by decide) ?_
+    each []
+    all_goals
+      intro same'
+      first
+        | exact absurd same' (by decide)
+        | exact ⟨_, by compute [noting, Notes.put, note, leastAt] <;> rfl, by look [seen, leastAt], by look [seen]⟩
 
 /-! ## Together -/
 
 staging_premise
 
-theorem approved : Approved false true compiled where
-  flowIds := flow_ids
-  packetIds := packet_ids
-  nodeIds := node_ids
-  linkIds := link_ids
-  scan := scanned
-  routed := routed
-  homed := homed
-  carried := carried
-  one := one_queue
-  owners := owners
-  services := services
-  places := ⟨_, _, never _, never _, (), (), places, fun _ _ _ _ => by simp [never]⟩
-  stands := by rw [image_paths]; exact stands
-  lanes := lanes
-  sends := sends
-  claims := claims
-  tables := tables
-  made := made
-  fit := fit
-  sequenced := sequenced
-  asked := asked
-  heard := heard
-  unreleased := unreleased
-  issued := issued
-  marks := marking
-  few := few
-  slots := slots
-  tokens := tokens
-  named := named
-  reserved := reserved
-  bound := bound
-  paced := paced
-  ranked := ranked
-  flag := flag
-  separate := separate
-  moded := rfl
-  spraying := sprayable
-  alone off := nomatch off
-  ticks := ticks
-  apart off := nomatch off
-
-theorem image_premises : Approved false true compiled ∧ Watching compiled (monitored compiled) ∧
-    Staging compiled (marked compiled) ∧ ∃ (T : Type) (n : Wiring.Notebook T) (notes : T), Wiring.Walks n notes compiled :=
-  ⟨approved, watching, staging, _, notebook, channelled compiled, walks⟩
+/-- **The validator accepted the image.** -/
+theorem image_accepted : Accepted false true false compiled seen ∧ Wiring.Walks notebook seen compiled :=
+  ⟨{
+    nodeIds := node_ids
+    linkIds := link_ids
+    flowIds := flow_ids
+    packetIds := packet_ids
+    slots := slots
+    flows := routed
+    ports := homed
+    packets := noted_seen
+    events := scanned
+    services := services
+    owners := owners
+    positions := ⟨_, _, never _, never _, (), (), places, fun _ _ _ _ => by simp [never]⟩
+    flag := flag
+    sends := sends
+    asked := asked
+    heard := heard
+    bound := bound
+    unreleased := unreleased
+    issued := issued
+    sequenced := sequenced
+    fit := fit
+    tokens := tokens
+    claims := claims
+    separate := separate
+    staging := staging
+    answered := answered
+    inputs := inputs
+    lanes := lanes
+    named := named
+    stands := by rw [image_paths]; exact stands
+    tables := tables
+    made := made
+    reserved := reserved
+    paced := paced
+    ranked := ranked
+    policy := policy
+    either := either
+    spraying := sprayable
+    moded := rfl
+    apart := nofun
+    alone := nofun
+    transport := ticks
+    one := one_queue
+    few := few
+    away := away
+    live := live
+    unfinished := unfinished }, walks⟩
 
 end DispatchProof.Accept.Spray

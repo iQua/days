@@ -95,7 +95,7 @@ theorem token_sent {im : Image} {q : Packet} (is : token im q = true) :
 /-- `for_each_forward_hop`: each link that data of the flow can take, with the LP that it leads to. A sprayed flow can
     take each path of its pair in the fabric. -/
 def forwardHops (im : Image) (f : image.FlowDescriptor) : List (event.LinkId × event.NodeId) :=
-  let next (hop : event.LinkId × Option event.LinkId) := (hop.1, (hop.2.bind (HostArm.linkOf im)).elim f.target (·.source))
+  let next (hop : event.LinkId × Option event.LinkId) := (hop.1, (hop.2.bind fun id => im.links.val[id.val]?).elim f.target (·.source))
   let sprayed := do
     let plan ← im.spray
     let entry ← Start.entryOf plan f.id
