@@ -16,8 +16,8 @@ def stampedBy {H : Type} (old : H) : Except SwiftSpec.Refusal H → H
   | .ok new => new
   | .error _ => old
 
-/-- **The packet `d'` is `d` with the departure time of the specification.** Only the header of a Swift packet changes. An
-    answer keeps its place for the reserved bits, which a valid header has at zero. -/
+/-- **The packet `d'` is `d` with the departure time of the specification.** Only the header of a Swift packet changes. For
+    an answer this holds if the reserved bits of the header are zero, as the receiver makes them. -/
 def Stamps (now : U64) (d d' : image.PacketDescriptor) : Prop :=
   d'.id = d.id ∧ d'.flow = d.flow ∧ d'.size_bytes = d.size_bytes ∧ d'.ecn_marked = d.ecn_marked ∧
     (∀ h, d.kind = .SwiftData h → ∃ h', d'.kind = .SwiftData h' ∧
