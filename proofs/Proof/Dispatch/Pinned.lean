@@ -53,7 +53,7 @@ theorem Implements.pinned (impl : Implements image body marks v d)
   exact ⟨seq, rows, req, r,
     ⟨⟨pub.op, pub.start.trans ((congrFun sync.cursor _).trans
         (link x before sync.valid _ declared).symm)⟩,
-      pub.start, pub.batch, pub.marked, pub.requests, pub.write, pub.cursor, pub.valid, pub.books⟩⟩
+      pub.start, pub.batch, pub.marked, pub.requests, pub.write, pub.cursor, pub.valid, pub.books, pub.tells⟩⟩
 
 theorem Binding.pinned (binding : Binding c d image body v) (link : CursorLinked image v cursor) :
     Binding c d image (pinned body cursor) v :=

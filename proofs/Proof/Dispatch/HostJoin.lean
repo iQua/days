@@ -761,8 +761,10 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
       Stores image (reads SPRAY net fits payloads) x y before ⟨id, .host, place⟩ (project marks a) r →
       Moves image (counters payloads) course before ⟨id, .host, place⟩ (project marks a) r →
       reached y (materializeScalarResult image ⟨id, .host, place⟩ (project marks a) r before))
+    (mode : (reads (H := Kept) SPRAY net fits payloads).mode)
     (books : ∃ ds : List RustTime.image.PacketDescriptor, Completion.Wrote (ds.map .sourced) x y ∧
-      ds.map (Trace.descriptor kindOf) = plan.join.sourced image a (marks a) ((before.localState ⟨id, .host, place⟩).marked)) :
+      ds.map (Trace.descriptor kindOf) = plan.join.sourced image a (marks a) ((before.localState ⟨id, .host, place⟩).marked) ∧
+      SwitchArm.Drives SPRAY x y ds) :
     ∃ seq rows req r, Shown buf image (Queues image plans) marks before x y ⟨id, .host, place⟩ h a children
       seq rows req r := by
   obtain ⟨_, range, real, fine, sound, on, ticking, issued, lining, _⟩ := sync.valid
@@ -852,9 +854,19 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
       simp only [Reads.bit, k]
       change (packets y row.event.payload.val).any _ = false
       rw [stored, Option.any_some, bit, echo]; simp
-  refine ⟨seq, rows, none, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun sees => ?_⟩⟩
+  refine ⟨seq, rows, none, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun sees => ?_, ?_⟩⟩
   rotate_right
-  · obtain ⟨ds, wrote, same⟩ := books
+  · obtain ⟨ds, wrote, same, drives⟩ := books
+    change SwitchArm.Drew x y _ (plan.join.sourced image a (marks a) _)
+    rw [← same]
+    refine drives.drew (front := []) (fun live => mode (still.sprays ▸ live)) nofun fun kind => ?_
+    rcases kind with k | k
+    · have k : kind a.kind = kind .RemoteArrival := k
+      exact absurd (kind_injective k) remote
+    · have k : kind a.kind = kind .TxComplete := k
+      exact absurd (kind_injective k) completes
+  rotate_right
+  · obtain ⟨ds, wrote, same, _⟩ := books
     refine E.reports (e := project marks a) sees wf (.of ?_) wrote (fun p inside => ?_) (fun c inside is => ?_) (by simp [echo])
       fun q inside old e' now on => ?_
     · rw [notes_sourced, same]; rfl

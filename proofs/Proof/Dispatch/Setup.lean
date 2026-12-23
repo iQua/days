@@ -72,6 +72,8 @@ structure Driven (r : Setting HeapT M A Y) (t : Tables r.d r.image) : Prop where
 structure Decoding (r : Setting HeapT M A Y) (t : Tables r.d r.image) : Prop extends Driven r t where
   decoded : Wiring.Decoded r.image r.net (pathsOf r.values.chosen)
   choices : Decodes r.SPRAY r.net r.x₀
+  /-- The driver sprays if the image has a sprayer. -/
+  mode : r.facts.mode
 
 variable {t : Tables l.setting.d l.setting.image}
   (p : Passed l.im (pathsOf l.setting.values.chosen)) (start : Starts l.im mode l.x) (o : Decoding l.setting t)
@@ -101,6 +103,7 @@ theorem Passed.machine : Machine l.setting where
   oracle := (p.formed start o).1.2.2.2.2.2.2.2.2.2.1
   distinct := (Wiring.wired o.tabled o.decoded).distinct
   marks := o.marks
+  mode := o.mode
 
 /-- **The timer of a queue pair carries its token**, for `Accepted.steady`. -/
 theorem Passed.steady {via : Wiring.Choices} {mode : scalar.ObservationMode} (p : Passed l.im via)

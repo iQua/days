@@ -78,24 +78,36 @@ structure Binding (c : Containers H M A) (d : Driver A X Y)
   protocol : Protocol image body
   handlers : Implements image body c.marks v d
 
+/-- **The state from which the driver starts the call `i` of the log**: the first state `x`, or the state after the call before, without the timers
+    that the driver takes from it. -/
+def StartsAt (d : Driver A X Y) (x : X) (log : List (Visit H M X)) : Nat → X → Prop
+  | 0, z => z = x
+  | i + 1, z => ∃ u ts ts', log[i]? = some u ∧ d.ops.take_timers_into u.shown ts = ok (z, ts')
+
+/-- **What each call did for the packets that the model records for its event**: `v.tells` holds between the states before and after the
+    call `i`, and the state before it is one for which the invariant of the run holds. -/
+def Told (d : Driver A X Y) (image : SimulationImage S) (v : View S X) (x : X) (log : List (Visit H M X)) (frames : List (Frame S)) : Prop :=
+  ∀ i f, frames[i]? = some f → ∃ z w s, StartsAt d x log i z ∧ StartsAt d x log (i + 1) w ∧ Synced image v z s ∧ f.parent ∈ s.pending ∧
+    f.input = s.localState f.node ∧ v.tells z w f.parent f.result.observedPackets
+
 theorem assemble (binding : Binding c d image body v)
     (calls : Calls c d q x y old ts log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit)
     (start : Represents c image q before) (sync : Synced image v x before) :
     ∃ frames after, Loop c image body d.cut q before frames last after ∧
       log.map (Visit.view c) = frames.map Frame.observation ∧ Synced image v final after ∧
-      (v.sees x before → v.sees final after) ∧
+      (v.sees x before → v.sees final after) ∧ Told d image v x log frames ∧
       ∀ f ∈ frames, ∃ x s, Synced image v x s ∧ f.parent ∈ s.pending ∧ f.input = s.localState f.node := by
   induction calls generalizing before with
   | done guard =>
     rw [binding.stop] at guard
-    exact ⟨[], before, .stop guard, rfl, sync, fun sees => sees, by simp⟩
+    exact ⟨[], before, .stop guard, rfl, sync, fun sees => sees, fun _ _ none' => by simp at none', by simp⟩
   | @step q x y old ts a popped n h shown children y' next requests mid out rest last final
       guard pop select invoke observe take retire insert tail ih =>
     rw [binding.stop] at guard
     have storage := memory _ List.mem_cons_self
     obtain ⟨_, live, _⟩ := selected c start.model start.size guard pop
-    obtain ⟨b, f, call, output, timers, valid, booked⟩ :=
+    obtain ⟨b, f, call, output, timers, valid, booked, told⟩ :=
       bind_handler binding.protocol binding.slots binding.nodes binding.handlers sync start.machine
         live select invoke take
     have removed := retire.one timers
@@ -105,10 +117,21 @@ theorem assemble (binding : Binding c d image body v)
         publication_space start guard pop call effects removed (by rw [output]; exact storage.fits)⟩
     rw [← output] at insert
     have after := (iteration binding.protocol.laws start tick removed insert).2
-    obtain ⟨frames, finish, suffix, callbacks, related, later, inputs⟩ :=
+    obtain ⟨frames, finish, suffix, callbacks, related, later, tells, inputs⟩ :=
       ih (fun visit mem => memory visit (List.mem_cons_of_mem _ mem)) after valid
-    refine ⟨f :: frames, finish, .next tick removed insert suffix, ?_, related, fun sees => later (booked sees),
+    refine ⟨f :: frames, finish, .next tick removed insert suffix, ?_, related, fun sees => later (booked sees), fun i g at' => ?_,
       List.forall_mem_cons.mpr ⟨⟨_, _, sync, by rw [call.parent]; exact live.1, call.input⟩, inputs⟩⟩
+    rotate_left
+    · cases i with
+      | zero =>
+        obtain rfl := Option.some.inj at'
+        exact ⟨x, next, before, rfl, ⟨_, _, _, rfl, take⟩, sync, by rw [call.parent]; exact live.1, call.input, told⟩
+      | succ i =>
+        obtain ⟨z, w, s, enters, leaves, there⟩ := tells i g at'
+        refine ⟨z, w, s, ?_, leaves, there⟩
+        cases i with
+        | zero => cases enters; exact ⟨_, _, _, rfl, take⟩
+        | succ i => exact enters
     rw [List.map_cons, List.map_cons, callbacks]
     simp only [Visit.view, Frame.observation, call.parent, ← output, call.output.1]
 
@@ -132,6 +155,7 @@ structure Execution (c : Containers H M A) (d : Driver A X Y) (image : Simulatio
   synced : Synced image v final after
   /-- The run has recorded what the model has. -/
   sees : v.sees x before → v.sees final after
+  told : Told d image v x log frames
   /-- Each step runs a pending event, in a state for which the invariant of the run holds. -/
   shown : ∀ f ∈ frames, ∃ x s, Synced image v x s ∧ f.parent ∈ s.pending ∧ f.input = s.localState f.node
 
@@ -146,10 +170,10 @@ theorem execute_run (binding : Binding c d image body v)
     (ran : execute c d q x y = ok (.Ok (), last, final)) :
     ∃ log frames after, Execution c d image body v q before x y last final log frames after := by
   obtain ⟨log, calls⟩ := recover c d ran
-  obtain ⟨frames, after, loop, same, related, sees, shown⟩ :=
+  obtain ⟨frames, after, loop, same, related, sees, told, shown⟩ :=
     assemble binding calls (memory _ calls) start sync
   obtain ⟨serial, pending⟩ := run binding.protocol.laws start loop
-  exact ⟨log, frames, after, start, sync, binding.protocol, calls, calls.observed, same, loop, serial, pending, related, sees, shown⟩
+  exact ⟨log, frames, after, start, sync, binding.protocol, calls, calls.observed, same, loop, serial, pending, related, sees, told, shown⟩
 
 /-- The extracted loader returned this queue for the initial events of the image. -/
 structure Startup (c : Containers H M A) (image : SimulationImage S) (q : Queue H M) where

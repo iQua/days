@@ -142,9 +142,45 @@ structure AddsPaths (x y : scalar.TransitionState) : Prop where
     scalar.TransitionState.spray_decoded_data_path y d = ok (some path)
   sprays : y.spray.isSome = x.spray.isSome
 
+/-- The sprayer's entry of a flow, with its counters. -/
+def entryNow (x : scalar.TransitionState) (flow : event.FlowId) : Option spray.SprayFlowState :=
+  x.spray.bind fun runtime => match runtime.flows with
+    | .Dense flows _ => flows.val[(UScalar.cast .Usize flow).val]?
+    | _ => none
+
+/-- **The call counts no draw**: each flow has the ordinal that it had, and the image is the same. -/
+def Undrawing (x y : scalar.TransitionState) : Prop :=
+  y.image = x.image ∧ ∀ flow, (entryNow y flow).map (·.send_ordinal) = (entryNow x flow).map (·.send_ordinal)
+
+theorem Undrawing.of {x y : scalar.TransitionState} (net : y.image = x.image) (same : y.spray = x.spray) : Undrawing x y :=
+  ⟨net, fun _ => by unfold entryNow; rw [same]⟩
+
+/-- **A call that writes the entry of one flow and keeps its ordinal** counts no draw. -/
+theorem Undrawing.borrowed {x : scalar.TransitionState} {plan : spray.SprayImage} {rt : scalar.SprayRuntime} {flow : event.FlowId} {o back}
+    (before : Steered x) (is : x.image.spray = some plan) (has : x.spray = some rt)
+    (lent : scalar.SprayFlowStore.flow_mut rt.flows flow = ok (o, back)) :
+    (o = none → Undrawing x { x with spray := some { rt with flows := back none } }) ∧
+    ∀ f c, o = some (f, c) → ∀ f' : spray.SprayFlowState, f'.send_ordinal = f.send_ordinal → ∀ c',
+      Undrawing x { x with spray := some { rt with flows := back (some (f', c')) } } := by
+  obtain ⟨flows, caches, dense, size, _, _⟩ := before plan rt is has
+  rw [dense] at lent
+  obtain ⟨rfl, _, back'⟩ | ⟨f, c, rfl, atF, _, put⟩ := flow_borrowed size lent
+  · exact ⟨fun _ => ⟨rfl, fun _ => by simp only [entryNow, has, Option.bind_some, back', dense]⟩, fun _ _ eq => by cases eq⟩
+  · refine ⟨fun eq => (by cases eq), fun g d eq f' ordinal c' => ⟨rfl, fun other => ?_⟩⟩
+    cases eq
+    obtain ⟨flows', caches', eq, one, _⟩ := put f' c'
+    simp only [entryNow, has, Option.bind_some, eq, dense, one, List.getElem?_set]
+    by_cases here : (UScalar.cast .Usize flow).val = (UScalar.cast .Usize other).val
+    · have inside := (List.getElem?_eq_some_iff.mp atF).1
+      rw [← here, atF, ite_eq_left rfl, ite_eq_left inside, Option.map_some, Option.map_some, ordinal]
+    · rw [ite_eq_right here]
+
+theorem Undrawing.trans {x z y : scalar.TransitionState} (one : Undrawing x z) (two : Undrawing z y) : Undrawing x y :=
+  ⟨two.1.trans one.1, fun flow => (two.2 flow).trans (one.2 flow)⟩
+
 /-- **What a call that injects no packet does to the path choices**: no stored packet gets
     another path, and only a packet of `answers` gets a choice. An answer takes the choice of
-    the packet that it answers. -/
+    the packet that it answers. No flow counts a draw. -/
 structure KeepsPaths (x y : scalar.TransitionState) (answers : U64 → Prop := fun _ => False) : Prop where
   choosing : Choosing x → Choosing y
   path : Choosing x → ∀ d : image.PacketDescriptor, storeMap payloadOf y.packets d.id.val ≠ none →
@@ -152,6 +188,7 @@ structure KeepsPaths (x y : scalar.TransitionState) (answers : U64 → Prop := f
     scalar.TransitionState.spray_decoded_data_path y d = scalar.TransitionState.spray_decoded_data_path x d
   sprays : y.spray.isSome = x.spray.isSome
   noted : Choosing x → ∀ p, drawnFor y p ≠ none → drawnFor x p ≠ none ∨ answers p
+  counts : Choosing x → Undrawing x y
 
 theorem KeepsPaths.adds {x y : scalar.TransitionState} {answers : U64 → Prop} (keeps : KeepsPaths x y answers) : AddsPaths x y :=
   ⟨keeps.choosing, fun before d _ now was has => (keeps.path before d now was).trans has, keeps.sprays⟩
@@ -162,7 +199,7 @@ instance {x y : scalar.TransitionState} {answers : U64 → Prop} : CoeOut (Keeps
 theorem KeepsPaths.of {x y : scalar.TransitionState} (net : y.image = x.image) (same : y.spray = x.spray) :
     KeepsPaths x y :=
   ⟨fun before => before.of net same, fun before _ _ _ => path_congr net before (before.of net same) (by rw [same]),
-    by rw [same], fun _ p drawn => .inl (by unfold drawnFor at drawn ⊢; rwa [same] at drawn)⟩
+    by rw [same], fun _ p drawn => .inl (by unfold drawnFor at drawn ⊢; rwa [same] at drawn), fun _ => .of net same⟩
 
 theorem AddsPaths.of {x y : scalar.TransitionState} (net : y.image = x.image) (same : y.spray = x.spray) : AddsPaths x y :=
   (KeepsPaths.of net same).adds
@@ -174,11 +211,12 @@ theorem KeepsPaths.trans {x z y : scalar.TransitionState} {one two : U64 → Pro
   ⟨fun before => last.choosing (first.choosing before), fun before d now was =>
       (last.path (first.choosing before) d now (between _ now was)).trans (first.path before d (between _ now was) was),
     last.sprays.trans first.sprays, fun before p drawn => (last.noted (first.choosing before) p drawn).elim
-      (fun old => (first.noted before p old).imp_right .inl) fun new => .inr (.inr new)⟩
+      (fun old => (first.noted before p old).imp_right .inl) fun new => .inr (.inr new),
+    fun before => (first.counts before).trans (last.counts (first.choosing before))⟩
 
 theorem KeepsPaths.weaken {x y : scalar.TransitionState} {one two : U64 → Prop} (keeps : KeepsPaths x y one)
     (more : ∀ p, one p → two p) : KeepsPaths x y two :=
-  ⟨keeps.choosing, keeps.path, keeps.sprays, fun before p drawn => (keeps.noted before p drawn).imp_right (more p)⟩
+  ⟨keeps.choosing, keeps.path, keeps.sprays, fun before p drawn => (keeps.noted before p drawn).imp_right (more p), keeps.counts⟩
 
 /-- The rest of the call touches neither the image, nor the choices. It changes no packets
     after the inner call, and the inner call or the part before it changes none. -/
@@ -221,7 +259,7 @@ theorem dropped_choice {x y : scalar.TransitionState} {payload : event.PayloadId
           cases same run; rfl
   by_cases before : Choosing x
   swap
-  · exact ⟨fun b => absurd b before, fun b => absurd b before, sprays, fun b => absurd b before⟩
+  · exact ⟨fun b => absurd b before, fun b => absurd b before, sprays, fun b => absurd b before, fun b => absurd b before⟩
   unfold scalar.TransitionState.drop_spray_choice at run
   obtain ⟨full, _, run⟩ := split run
   cases kind : x.spray with
@@ -248,7 +286,7 @@ theorem dropped_choice {x y : scalar.TransitionState} {payload : event.PayloadId
       ⟨fun rt eq => by cases eq; exact inv, .kept (x := x) rfl (by rw [kind]; rfl) before.steered⟩
     refine ⟨fun _ => after, fun _ d stored _ => path_congr (x := x)
       (y := { x with spray := some { runtime with packets := ps, departed := list } }) rfl before after ?_,
-      by simp [kind], fun _ p drawn => .inl ?_⟩
+      by simp [kind], fun _ p drawn => .inl ?_, fun _ => ⟨rfl, fun _ => by simp only [entryNow, kind, Option.bind_some]⟩⟩
     · have ne := other d stored
       simp only [kind, Option.map_some, choiceAt, mapped d ne, agree d.id ne]
     · by_cases eq : p = payload

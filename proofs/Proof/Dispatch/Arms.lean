@@ -30,7 +30,7 @@ theorem Handles.dispatched (buf : TimerBuffer d v)
   obtain ⟨seq, rows, req, r, arm⟩ := each h rfl sync wf live mem id role call read ran
   exact ⟨seq, rows, req, r,
     { op := arm.op, start := arm.start, batch := arm.batch, marked := arm.marked,
-      pushed := arm.pushed, write := arm.write, cursor := arm.cursor, rest := arm.rest, books := arm.books }⟩
+      pushed := arm.pushed, write := arm.write, cursor := arm.cursor, rest := arm.rest, books := arm.books, tells := arm.tells }⟩
 
 /-- D1c's `Binding` of the union from one `Arm` per handler. Slot
     ownership comes from the static admission facts. -/

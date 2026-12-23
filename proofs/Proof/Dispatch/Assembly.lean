@@ -78,6 +78,7 @@ structure Machine (r : Setting HeapT M A Y) : Prop where
   distinct : ∀ p, (r.course p).Nodup
   /-- The marks of the events are those of the log. -/
   marks : r.c.marks = r.values.marks
+  mode : r.facts.mode
 
 namespace Machine
 
@@ -109,7 +110,7 @@ noncomputable def buffer (m : Machine r) : TimerBuffer r.d r.shape :=
     rw [m.takes] at run
     obtain ⟨rfl, handed⟩ := Into.take run
     exact ⟨handed, rfl, rfl, rfl, m.keeps_emptied y,
-      fun _ => ⟨fun h => ⟨h.same, h.marks, h.serves⟩, fun h => ⟨h.same, h.marks, h.serves⟩⟩⟩
+      fun _ => ⟨fun h => ⟨h.same, h.marks, h.serves⟩, fun h => ⟨h.same, h.marks, h.serves⟩⟩, fun _ _ _ told => told.after rfl rfl⟩
 
 end Machine
 
@@ -181,11 +182,11 @@ theorem assembled (m : Machine r) {choice : Choice Rows} {arms : model.Transitio
   have arm : ∀ h, Arm m.buffer r.image (arms h) r.c.marks h := fun h => by
     rw [m.marks]
     exact ⟨(each h).protocol, (each h).handles (Stage.inRun m.reuse m.nodes m.stop (each h).protocol m.owned
-      m.distinct m.marks h)⟩
+      m.distinct m.marks m.mode h)⟩
   have binding := Arms.binding_decoded m.buffer arm m.nodes m.stop m.static (valid_decoded m.ids)
-  obtain ⟨frames, after, loop, same, related, sees, shown⟩ := assemble binding w.calls w.memory w.start w.sync
+  obtain ⟨frames, after, loop, same, related, sees, told, shown⟩ := assemble binding w.calls w.memory w.start w.sync
   obtain ⟨serial, pending⟩ := run binding.protocol.laws w.start loop
-  exact ⟨frames, after, w.start, w.sync, binding.protocol, w.calls, w.calls.observed, same, loop, serial, pending, related, sees, shown⟩
+  exact ⟨frames, after, w.start, w.sync, binding.protocol, w.calls, w.calls.observed, same, loop, serial, pending, related, sees, told, shown⟩
 
 /-- **The log of a run comes first.** It is the same for any marks, so `Machine.marks`
     can be met: the marks are read from this log. -/

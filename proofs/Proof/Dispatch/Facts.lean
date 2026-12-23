@@ -958,10 +958,11 @@ theorem noted_same (paths : KeepsPaths x y) (choosing : Choosing x) {p : Nat} (n
 /-- **What the facts of a run read from a Rust state.** `net` is the run's image.
     Each packet of the image ends at a packet boundary. `fits` is the condition on
     a new packet. Its size is for the validator's channel check, which takes the
-    packets of the image with the sizes that they have. -/
+    packets of the image with the sizes that they have. `mode`: a run whose image has a sprayer runs with `SPRAY`. -/
 def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts → Prop)
     (payloads : RoleState (family (Role H)) .host → Nat) :
     Reads (family (Role H)) Rust Facts (Option Hops) (Option spray.DecodedPath) where
+  mode := net.spray.isSome = true → SPRAY = true
   timers x := x.superseded_timers.val
   still := Still net
   mark y p := (packets y p).any fun e => e.descriptor.ecn_marked

@@ -492,8 +492,16 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
     (fun p now => (drawn.noted p now).imp_right fun is => by
       exact (List.Perm.of_eq (E.queue (sentBits := sentBits) (fix.carried a.payload.val a.target.val)).symm).mem_iff.mpr
         (E.order.mem_iff.mpr (List.mem_append_right _ is))) renewed E.flag (by obtain ⟨_, hostsY, _⟩ := E.rows; rw [hostsY]; exact tabled_retable table) segments ?shows ?fit ?laters ?queued ?records
-    (E.sources sentBits).due (fun off => nomatch off) ?logs stays
-    ⟨e.descriptor :: b.fresh, E.books, ?books⟩
+    (E.sources sentBits).due (fun off => nomatch off) ?logs stays run.mode
+    ⟨e.descriptor :: b.fresh, E.books, ?books, .all E.draws ?data⟩
+  case data =>
+    intro q inside
+    rcases List.mem_cons.mp inside with rfl | isNew
+    · exact came.data
+    · obtain ⟨f, at', eq⟩ := Option.map_eq_some_iff.mp (E.fresh q isNew)
+      obtain ⟨d, _, at2, _, kind, _⟩ := E.enters _ (List.mem_append_left _ (List.mem_map_of_mem isNew))
+      rw [at'] at at2
+      rw [← eq, Option.some.inj at2]; exact kind
   case books =>
     have marked : ∀ {p}, p ∈ (before.localState ⟨id, .host, slotU.val⟩).marked → p ∈ (before.localState ⟨id, .host, slotU.val⟩).wireCopies :=
       fun inside => ((sync.valid.2.2.2.2.1.marks _ mem).2 _ inside).1

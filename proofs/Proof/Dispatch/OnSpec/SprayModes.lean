@@ -729,12 +729,6 @@ theorem spray_start {mode : scalar.ObservationMode} {x : Rust} (woven : Woven im
     cases has.symm.trans (net ▸ is)
     exact ⟨_, caches, dense, size, rfl, fun i f c m _ atC _ on => by rw [off c (List.mem_of_getElem? atC)] at on; cases on⟩
 
-/-- **The state from which the driver starts the call `i` of the log**: the first state `x`, or the state after the call before, without the timers
-    that the driver takes from it. -/
-def Entry (d : Driver A Rust Y) (x : Rust) (log : List (Visit HeapT M Rust)) : Nat → Rust → Prop
-  | 0, z => z = x
-  | i + 1, z => ∃ u ts ts', log[i]? = some u ∧ d.ops.take_timers_into u.shown ts = ok (z, ts')
-
 /-- **One call of the dispatcher**, from the state `z`. -/
 structure SprayCall (d : Driver A Rust Y) (im : image.SimulationImage) (plan : spray.SprayImage) (z : Rust) (visit : Visit HeapT M Rust)
     (node : image.NodeDescriptor) (handler : model.TransitionHandler) : Prop where
@@ -767,7 +761,7 @@ theorem calls_stepped {HPCC : Bool} (ops : d.ops = scalar.ScalarRun.Insts.Days_e
     {log : List (Visit HeapT M Rust)} (calls : Calls c d q x y old ts log last final) :
     ∀ {T : Nat}, SprayTable im plan T x → (∀ v ∈ log, T ≤ v.parent.key.time_ns.val) →
       log.Pairwise (fun v w => v.parent.key.time_ns.val ≤ w.parent.key.time_ns.val) →
-      ∀ i visit, log[i]? = some visit → ∃ z node handler, Entry d x log i z ∧ SprayCall d im plan z visit node handler ∧
+      ∀ i visit, log[i]? = some visit → ∃ z node handler, StartsAt d x log i z ∧ SprayCall d im plan z visit node handler ∧
         ∀ p value, Held visit.shown p value → Held z p value ∨ DrawnBy im plan visit.parent.key.time_ns p value ∨
           ∃ packet reply, reply.id = p ∧ CopyFor z node visit.parent.payload packet reply value := by
   induction calls with
@@ -813,7 +807,7 @@ inductive ChoiceOf (d : Driver A Rust Y) (im : image.SimulationImage) (plan : sp
   | image {n p value} (mem : ⟨p, value⟩ ∈ plan.packet_choices.val) : ChoiceOf d im plan x log n p value
   | drawn {n j u p value} (before : j < n) (at' : log[j]? = some u) (drawn : DrawnBy im plan u.parent.key.time_ns p value) :
       ChoiceOf d im plan x log n p value
-  | copied {n j u z node handler packet reply value} (before : j < n) (at' : log[j]? = some u) (entry : Entry d x log j z)
+  | copied {n j u z node handler packet reply value} (before : j < n) (at' : log[j]? = some u) (entry : StartsAt d x log j z)
       (target : scalar.dispatch_target d.nodes u.parent = ok (.Ok (node, handler))) (answers : CopyFor z node u.parent.payload packet reply value)
       (origin : ChoiceOf d im plan x log j packet.id value) : ChoiceOf d im plan x log n reply.id value
 
@@ -826,7 +820,7 @@ theorem ChoiceOf.later {x : Rust} {log : List (Visit HeapT M Rust)} {n m : Nat} 
 
 theorem choices_traced {HPCC SPRAY SWIFT : Bool} (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT) {x : Rust}
     {log : List (Visit HeapT M Rust)} (start : ∀ p value, Held x p value → ⟨p, value⟩ ∈ plan.packet_choices.val)
-    (calls : ∀ i visit, log[i]? = some visit → ∃ z node handler, Entry d x log i z ∧ SprayCall d im plan z visit node handler ∧
+    (calls : ∀ i visit, log[i]? = some visit → ∃ z node handler, StartsAt d x log i z ∧ SprayCall d im plan z visit node handler ∧
       ∀ p value, Held visit.shown p value → Held z p value ∨ DrawnBy im plan visit.parent.key.time_ns p value ∨
         ∃ packet reply, reply.id = p ∧ CopyFor z node visit.parent.payload packet reply value) :
     ∀ i visit, log[i]? = some visit → ∀ p value, Held visit.shown p value → ChoiceOf d im plan x log (i + 1) p value := by
@@ -952,7 +946,7 @@ theorem spraying_on_spec (on : r.SPRAY = true) {HPCC : Bool} (ops : d.ops = scal
     {mode : scalar.ObservationMode} {q last : Queue HeapT M} {before after : MachineState S} {x final : Rust} {y : Y}
     {log : List (Visit HeapT M Rust)} {frames : List (Frame S)}
     (made : scalar.TransitionState.new r.net mode = ok (.Ok x)) (run : Execution c d net body v q before x y last final log frames after) :
-    ∀ i visit, log[i]? = some visit → (∃ z node handler, Entry d x log i z ∧ SprayCall d r.net plan z visit node handler) ∧
+    ∀ i visit, log[i]? = some visit → (∃ z node handler, StartsAt d x log i z ∧ SprayCall d r.net plan z visit node handler) ∧
       ∀ p value, drawnFor visit.shown p = some value → ChoiceOf d r.net plan x log (i + 1) p value ∧
         ∀ (z : Rust) (t : MachineState Rows) (packet : image.PacketDescriptor) (e : StoreSpec.Entry image.PacketDescriptor),
           Synced r.image r.shape z t → z.spray = visit.shown.spray → packet.id = p → SwitchArm.packets z p.val = some e →
