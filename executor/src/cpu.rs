@@ -3311,6 +3311,35 @@ fn run_coordinator<'image>(
     }
     finish_workers(image, commands, replies, observation_mode, metrics)
 }
+
+/// The least pending time in `minima`, and the exclusive horizon of the round that starts there:
+/// that time plus the least channel delay, but at most `run_end` and 2^64. `None` when nothing is
+/// pending before `run_end`: the run is over.
+#[inline]
+fn next_horizon(
+    minima: &[Option<u64>],
+    minimum_lookahead_ns: Option<u64>,
+    run_end: u128,
+) -> Option<(u64, u128)> {
+    let mut least = None;
+    for minimum_ns in minima {
+        least = match (least, *minimum_ns) {
+            (Some(left), Some(right)) => Some(u64::min(left, right)),
+            (None, right) => right,
+            (left, None) => left,
+        };
+    }
+    let frontier_ns = least?;
+    if u128::from(frontier_ns) >= run_end {
+        return None;
+    }
+    let lookahead_end = match minimum_lookahead_ns {
+        Some(delay) => (u128::from(frontier_ns) + u128::from(delay)).min(TIME_AFTER_U64_MAX),
+        None => TIME_AFTER_U64_MAX,
+    };
+    Some((frontier_ns, run_end.min(lookahead_end)))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_owned_static_coordinator<'image>(
     image: &'image SimulationImage,
@@ -3345,15 +3374,10 @@ fn run_owned_static_coordinator<'image>(
     let mut previous_horizon = None;
     let mut metrics = CpuMetricsCollector::new(config.round_records);
     let mut round_number = 0_u64;
-    while let Some(frontier_ns) = minima.iter().copied().flatten().min() {
-        if u128::from(frontier_ns) >= run_end {
-            break;
-        }
+    while let Some((frontier_ns, exclusive_horizon_ns)) =
+        next_horizon(&minima, minimum_lookahead_ns, run_end)
+    {
         let round_start = Instant::now();
-        let lookahead_end = minimum_lookahead_ns.map_or(TIME_AFTER_U64_MAX, |delay| {
-            (u128::from(frontier_ns) + u128::from(delay)).min(TIME_AFTER_U64_MAX)
-        });
-        let exclusive_horizon_ns = run_end.min(lookahead_end);
         let horizon_advance_ns = exclusive_horizon_ns
             .saturating_sub(previous_horizon.unwrap_or(u128::from(frontier_ns)));
         let partition_started = Instant::now();
