@@ -91,19 +91,29 @@ the global-horizon corollary `globalTimePrefixCorollary_proved`. The remaining p
 | Reordering | Under the same conditions, take a canonical serial run and any order of its events that keeps each event after its cause, and keeps the key order at each LP. That order can be executed and has the same result. No premise about commuting steps is needed. A counterexample shows that the key order at an LP is necessary. |
 
 These theorems concern the transition relation of the model. The proofs in `proofs/` connect it to
-the shipped Rust code, which is extracted to Lean and proved there. Two theorems in
-`proofs/Proof/Dispatch/` are about a whole run: `first_run` (`Complete.lean`) for runs without
-Swift, and `first_swift_run` (`SwiftComplete.lean`) for runs with Swift. Take an image that passes
-the validator's checks and a run of Scalar's event loop that returned without an error. The run is
-then an execution of the model with the proved bodies of all nine event handlers.
-`Lawful.lean` in the same directory applies the four theorems to such a run. It adds that a packet
-enters service only at a `TxReady` event, that it is the packet which the port's discipline names,
-and that it stays in service until its completion. `EagerStart.lean` gives a strict-priority port
-whose result changes if it chooses its next packet before the service starts.
+the shipped Rust code, which is extracted to Lean and proved there. Four theorems in
+`proofs/Proof/Accept/` are about a whole run. Take an image that the shipped validator accepted and
+a run of Scalar's event loop that returned without an error.
 
-Together they cover TCP, RoCE, HPCC and Swift, the collectives that use them, per-packet spraying,
-all five queue disciplines, PFC and credit flow control. When the event loop returns, Scalar has
-recorded what the model has recorded: the summary counters and, in Full observation, the
+| Theorem | What it states |
+|---|---|
+| `accepted_run` (`Run.lean`) | The calls of the run are the steps of the model, in its order, with the proved bodies of all nine event handlers. |
+| `accepted_on_spec` (`Run.lean`), for runs without Swift | Every protocol step of the run is the step that the specification of its protocol defines for the state before it. The step leaves the protocol in the specified state, creates the specified packets, sends the specified events and cancels the specified timer. |
+| `accepted_swift_on_spec` (`Run.lean`), for runs with Swift | The same. |
+| `accepted_spraying_on_spec` (`SprayOnSpec.lean`) | The path choices of a sprayed run are those of the specification, in all four modes. In the mode `feedback`, the image must start without a blocked value. |
+
+No protocol specifies the wake-ups and times of a port, the statistics and the records. For these,
+the theorems say that the run is as in the model of the shipped handlers. A few fields of a step
+stay free; `proofs/Proof/Dispatch/ASSUMPTIONS.md` names them.
+
+`proofs/Proof/Dispatch/Lawful.lean` applies the four theorems of the model to such a run. It adds
+that a packet enters service only at a `TxReady` event, that it is the packet which the port's
+discipline names, and that it stays in service until its completion. `EagerStart.lean` gives a
+strict-priority port whose result changes if it chooses its next packet before the service starts.
+
+Together they cover TCP, RoCE, HPCC and Swift, collectives over TCP, RoCE and HPCC, per-packet
+spraying, all five queue disciplines, PFC and credit flow control. When the event loop returns,
+Scalar has recorded what the model has recorded: the summary counters and, in Full observation, the
 packets, the arrivals and the departures. A theorem of its own (`Residents.lean`) is about the
 packets that a later run needs. The function that lists them at the end of a run gives the packets
 that the model lists, in the same order, each with the same flow, size, CE bit and kind, as far as
@@ -119,8 +129,11 @@ the model has kinds. The theorems do not cover:
 - termination: the theorems start from a run that has returned.
 
 They are about Scalar only. They assume the contracts of the event queue's containers and of
-memory, and some validator checks that are not extracted;
-`proofs/Proof/Dispatch/ASSUMPTIONS.md` lists them.
+memory. Some premises are validator checks that are not extracted, and only reading joins them to
+the Rust code. A few facts come from the scenario compiler alone, so an edited image can pass the
+validator and break them. `proofs/Proof/Accept/ASSUMPTIONS.md` and
+`proofs/Proof/Dispatch/ASSUMPTIONS.md` list the premises. Two concrete runs meet all of them, one
+with TCP Reno and one with Swift. Each has two steps, with a pair of sorted lists as the event queue.
 
 The model includes the transitions the Rust executor takes that change pending events and packet
 state outside ordinary service:
@@ -142,7 +155,7 @@ What the proof establishes, and what it does not:
   valid roles and targets, children whose keys follow their parent's, coherent descriptor effects,
   and observations keyed by their event. The theorems prove that two schedules of the modelled
   transition relation agree. That the Rust handlers implement this relation is a separate result,
-  `first_run` and `first_swift_run`, with the limits above. No proof connects the CPU, Metal or
+  `accepted_run`, with the limits above. No proof connects the CPU, Metal or
   CUDA backend to the model. The byte-identity tests compare each backend with Scalar, and the
   LeanGuard certificates check Scalar traces against separate protocol semantics.
 - **The compared result is a projection.** It covers each LP's modelled state, its descriptor

@@ -38,10 +38,13 @@ Four theorems in `lean/DaysExecutor*` describe the execution model.
 - The same equality holds for a whole run of successful rounds through the stop time.
 - Under the same conditions, the events of a run may be executed in any order that keeps each event after its cause and keeps each target's event order.
 
-The proofs in `proofs/` connect the model to the shipped Rust code. For an image that passes the
-validator's checks, `first_run` and `first_swift_run` in `proofs/Proof/Dispatch/` prove that a run
-of Scalar's event loop which returned without an error is an execution of the model, so the four
-theorems hold for it. They do not cover per-packet spraying together with HPCC or Swift, the step
+The proofs in `proofs/` connect the model to the shipped Rust code. They are about an image that the
+shipped validator accepted and a run of Scalar's event loop that returned without an error.
+`accepted_run` in `proofs/Proof/Accept/` proves that such a run is an execution of the model, so the
+four theorems hold for it. `accepted_on_spec` and `accepted_swift_on_spec` prove that every protocol
+step of the run is the step that the specification of its protocol defines, without and with Swift.
+`accepted_spraying_on_spec` proves the same of the path choices of a sprayed run. The theorems do
+not cover per-packet spraying together with HPCC or Swift, the step
 that makes a run's result from its final state, the diagnostic records, a run that returns an error,
 or termination.
 
