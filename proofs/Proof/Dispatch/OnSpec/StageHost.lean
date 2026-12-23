@@ -95,16 +95,15 @@ theorem Hosted.counts (H : Hosted net b) {b' : Board} (senders : b'.senders = b.
     obtain ⟨t', stage', _⟩ := planned_back plan.symm stage
     exact ⟨q, g, t', by rw [senders]; exact there, flow, stage'⟩
 
-/-- The tables stay sound when one sender has moved and keeps its flow and its counters. -/
-theorem Hosted.moved (H : Hosted net b) {b' : Board} (stages : b'.stages = b.stages) (causes : b'.causes = b.causes) (index : b'.index = b.index)
-    (fixed : b'.senders.val.map fixedOf = b.senders.val.map fixedOf) (counted : ∀ g ∈ b'.senders.val, Windowed g) : Hosted net b' := by
+/-- The tables stay sound when senders have moved and keep their flows. -/
+theorem Hosted.reflowed (H : Hosted net b) {b' : Board} (stages : b'.stages = b.stages) (causes : b'.causes = b.causes) (index : b'.index = b.index)
+    (same' : b'.senders.val.map (·.flow) = b.senders.val.map (·.flow)) (counted : ∀ g ∈ b'.senders.val, Windowed g) : Hosted net b' := by
   have flows : ∀ {i : Nat} {h : image.FlowGeneratorState}, b'.senders.val[i]? = some h → ∃ h0, b.senders.val[i]? = some h0 ∧ h0.flow = h.flow := by
     intro i h at'
-    have here := congrArg (·[i]?) fixed
+    have here := congrArg (·[i]?) same'
     simp only [List.getElem?_map, at', Option.map_some] at here
-    obtain ⟨h0, there, eq⟩ := Option.map_eq_some_iff.mp here.symm
-    exact ⟨h0, there, congrArg Prod.fst eq⟩
-  have count : b'.senders.val.length = b.senders.val.length := by simpa using congrArg List.length fixed
+    exact Option.map_eq_some_iff.mp here.symm
+  have count : b'.senders.val.length = b.senders.val.length := by simpa using congrArg List.length same'
   refine ⟨⟨by rw [causes]; exact H.sound.keyed, fun is first at' => ?_, fun one two eq => ?_⟩, counted, by rw [stages, index, count]; exact H.indexed,
     by rw [stages]; exact H.listing, fun p r at' f mem => ?_⟩
   · obtain ⟨h0, there, flow⟩ := flows at'
@@ -114,10 +113,15 @@ theorem Hosted.moved (H : Hosted net b) {b' : Board} (stages : b'.stages = b.sta
     exact H.sound.sole there there' (flow.trans (eq.trans flow'.symm))
   · rw [stages] at at'
     obtain ⟨q, g, t, there, flow, stage⟩ := H.owned p r at' f mem
-    have here := congrArg (·[q]?) fixed
+    have here := congrArg (·[q]?) same'
     simp only [List.getElem?_map, there, Option.map_some] at here
     obtain ⟨g', now, eq⟩ := Option.map_eq_some_iff.mp here
-    exact ⟨q, g', t, now, (congrArg Prod.fst eq).trans flow, by rw [stages]; exact stage⟩
+    exact ⟨q, g', t, now, eq.trans flow, by rw [stages]; exact stage⟩
+
+/-- The tables stay sound when one sender has moved and keeps its flow and its counters. -/
+theorem Hosted.moved (H : Hosted net b) {b' : Board} (stages : b'.stages = b.stages) (causes : b'.causes = b.causes) (index : b'.index = b.index)
+    (fixed : b'.senders.val.map fixedOf = b.senders.val.map fixedOf) (counted : ∀ g ∈ b'.senders.val, Windowed g) : Hosted net b' :=
+  H.reflowed stages causes index (by have := congrArg (List.map Prod.fst) fixed; simpa [List.map_map, Function.comp_def, fixedOf] using this) counted
 
 /-- **Bytes from another host.** The shipped calls count them and start what is ready, as the specification says. -/
 theorem _root_.DispatchProof.HostArm.Arrived.feeds {flow : event.FlowId} {q size n : U64} (H : Hosted net b) (none' : b.causes = noCauses)
@@ -175,5 +179,24 @@ theorem _root_.DispatchProof.HostArm.PairEnds.completes {ack : image.PacketDescr
   · obtain ⟨delay, stages, index, causes, _, run, rfl⟩ := ends
     obtain ⟨counts, H', quiet⟩ := H.completes none' within run
     exact ⟨counts, H', quiet, rfl, rfl, rfl⟩
+
+/-- **The end of a flow whose own feedback may be its last** (`PairFollows`): nothing happens, or the end of the flow counts and the
+    stages that are ready start. -/
+theorem _root_.DispatchProof.HostArm.PairFollows.feeds {ack : image.PacketDescriptor} {ended : Option (U64 × U64 × U64)} (H : Hosted net b)
+    (none' : b.causes = noCauses) (within : Within b.stages.val) {position : Usize} {g : image.FlowGeneratorState}
+    (found : stage_index.HostStageIndex.first_generator b.index ack.flow = ok (some position, b.index))
+    (here : b.senders.val[position.val]? = some g) (own : g.flow = ack.flow) (does : PairFollows net node now sel ended ack b ms c) :
+    ended = none ∧ ms = [] ∧ c = b ∨
+      ended ≠ none ∧ Feeds net node now sel (·.local) ack.flow .completed (tablesOf b) ms (tablesOf c) := by
+  cases ended with
+  | none => obtain ⟨rfl, rfl⟩ := does; exact .inl ⟨rfl, rfl, rfl⟩
+  | some t =>
+  obtain ⟨number, origin, bytes⟩ := t
+  obtain ⟨b1, ends, starts⟩ := does
+  obtain ⟨counts, H1, quiet, senders, next, port⟩ := ends.completes H none' within found here own
+  refine .inr ⟨by simp, b1.stages.val, counts, ?_⟩
+  have := starts.launching H1.sound H1.counted H1.indexed (moved := b1.stages.val ≠ b.stages.val) fun empty moved => moved (quiet empty)
+  have same' : tablesOf b1 = { tablesOf b with stages := b1.stages.val } := by unfold tablesOf; rw [senders, next, port]
+  rw [← same']; exact this
 
 end DispatchProof.OnSpec
