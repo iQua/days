@@ -1,0 +1,19 @@
+imports = [
+  "Proof.Local.SwitchStart",
+  "Proof.Local.Witness",
+]
+checks = []
+
+results = [
+  "LocalProof.Twin.part",
+  "LocalProof.Twin.keeps",
+  "LocalProof.host_tx_complete_same",
+  "LocalProof.host_tx_complete_elsewhere",
+  "LocalProof.switch_remote_arrival_same",
+  "LocalProof.switch_remote_arrival_elsewhere",
+  "LocalProof.switch_tx_complete_same",
+  "LocalProof.switch_tx_complete_elsewhere",
+  "LocalCase.host_case",
+  "LocalCase.switch_case",
+  "LocalCase.departure_case",
+]
