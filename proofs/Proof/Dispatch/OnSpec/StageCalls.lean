@@ -2,7 +2,7 @@ import Proof.Dispatch.OnSpec.StageWalk
 
 /-! # Each call of a host keeps its senders in a good state, with stages
 
-`Kept'` says it for one step: `Sides` and `Within` hold again, and no stage goes back to sleep. `sides_step` proves it for each call
+`Keeps'` says it for one step: `Sides` and `Within` hold again, and no stage goes back to sleep. `sides_step` proves it for each call
 of a host. Its premise `Unheard` says that the packet of the event is no feedback for a pair that sleeps. It is proved for each run in
 `StageWaits`. The witness is in `StageWitness`. -/
 
@@ -136,8 +136,8 @@ theorem follows_feeds {first : Plan HostArm.Kept} {i : stage_index.HostStageSlot
     (within : Within input.privateState.rest.state.stages.val)
     (stages : first.rest.state.stages = input.privateState.rest.state.stages)
     (starts : PairFollows net a.target a.key.time_ns sel ended packet (boardAfter input first i) ms c) :
-    ms = [] ∧ c = boardAfter input first i ∨
-      Feeds net a.target a.key.time_ns sel (·.local) packet.flow .completed (tablesOf (boardAfter input first i)) ms (tablesOf c) := by
+    ended = none ∧ ms = [] ∧ c = boardAfter input first i ∨
+      ended ≠ none ∧ Feeds net a.target a.key.time_ns sel (·.local) packet.flow .completed (tablesOf (boardAfter input first i)) ms (tablesOf c) := by
   have list : first.rest.state.generators.val = input.privateState.rest.state.generators.val.set position.val g' := by
     rw [gens, alloc.vec.Vec.set_val_eq]
   have H : Hosted net (boardAfter input first i) := by
@@ -156,8 +156,8 @@ theorem follows_feeds {first : Plan HostArm.Kept} {i : stage_index.HostStageSlot
   have here : (boardAfter input first i).senders.val[position.val]? = some g' := by
     change first.rest.state.generators.val[position.val]? = _
     rw [list, List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1]
-  exact (starts.feeds H rfl (by change Within first.rest.state.stages.val; rw [stages]; exact within) found here
-    (flow.trans (now.occurs.named index found at'))).imp And.right And.right
+  exact starts.feeds H rfl (by change Within first.rest.state.stages.val; rw [stages]; exact within) found here
+    (flow.trans (now.occurs.named index found at'))
 
 /-- The senders stay in a good state through it. -/
 theorem Keeps'.follows {first : Plan HostArm.Kept} {i : stage_index.HostStageSlot} {c : Board} {ms : List Begun} {sel ended} {packet : image.PacketDescriptor}
@@ -173,7 +173,7 @@ theorem Keeps'.follows {first : Plan HostArm.Kept} {i : stage_index.HostStageSlo
     Keeps' net s₀ input.privateState.rest (withStarts first i c ms).rest := by
   have sides : Sides net s₀ first.rest.state.generators.val input.privateState.rest.state.stages.val first.rest.state.pfc := by
     rw [gens, alloc.vec.Vec.set_val_eq]; exact sides
-  rcases follows_feeds now one joined index found at' flow other gens old.2 stages starts with ⟨rfl, rfl⟩ | feeds
+  rcases follows_feeds now one joined index found at' flow other gens old.2 stages starts with ⟨_, rfl, rfl⟩ | ⟨_, feeds⟩
   · exact .moves old sides stages
   · exact .fed old sides stages plain feeds
 
