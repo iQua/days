@@ -271,7 +271,7 @@ def Emitters (net : image.SimulationImage) : ∀ n : NodeDescriptor, RoleState R
   | ⟨_, .switch, _⟩, _ => True
 
 /-- A path of steps that each keep `P`. -/
-private theorem kept {T : Type} {R P : T → T → Prop} (step : ∀ {x y z}, P x y → R y z → P x z) {l m n : List T}
+theorem kept_senders {T : Type} {R P : T → T → Prop} (step : ∀ {x y z}, P x y → R y z → P x z) {l m n : List T}
     (old : List.Forall₂ P l m) (path : List.Forall₂ (Relation.ReflTransGen R) m n) : List.Forall₂ P l n := by
   induction old generalizing n with
   | nil => cases path; exact .nil
@@ -284,7 +284,7 @@ private theorem kept {T : Type} {R P : T → T → Prop} (step : ∀ {x y z}, P 
       | tail _ last more => exact step more last
 
 /-- A change of one sender keeps the others. -/
-private theorem replaced {T : Type} {P : T → T → Prop} {l m : List T} {i : Nat} {g g' : T} (old : List.Forall₂ P l m) (at' : m[i]? = some g)
+theorem replaced_sender {T : Type} {P : T → T → Prop} {l m : List T} {i : Nat} {g g' : T} (old : List.Forall₂ P l m) (at' : m[i]? = some g)
     (one : ∀ g₀, l[i]? = some g₀ → P g₀ g → P g₀ g') : List.Forall₂ P l (m.set i g') := by
   induction old generalizing i with
   | nil => cases at'
@@ -318,7 +318,7 @@ theorem Emitters.step {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState
     | preloaded => exact old
     | @constant position g g' _ _ _ _ next found plain at' size step _ stored =>
       simp only [stored]
-      refine replaced old at' fun g₀ _ steady c is => ?_
+      refine replaced_sender old at' fun g₀ _ steady c is => ?_
       obtain ⟨kind, good⟩ := steady c is
       obtain ⟨time, packet, brought, rfl⟩ : ∃ time packet, r.values.content a.payload.val a.target.val = some (time, packet) ∧ d = unmarked packet := by
         obtain ⟨u, is, eq⟩ := Option.map_eq_some_iff.mp came
@@ -329,7 +329,7 @@ theorem Emitters.step {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState
       exact (constant_emits step kind length good).2
     | tcp _ _ at' step _ _ _ _ stored =>
       simp only [stored]
-      refine replaced old at' fun g₀ _ steady c is => ?_
+      refine replaced_sender old at' fun g₀ _ steady c is => ?_
       have kind := (steady c is).1
       unfold scalar.tcp.initial at step; simp [kind] at step
   by_cases timer : a.kind = .PacingTimer
@@ -342,17 +342,17 @@ theorem Emitters.step {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState
     | pair _ _ does =>
       obtain ⟨_, _, _, _, _, _, _, _, _, _, finds, at', which, size, step, rfl⟩ := does
       rw [show ∀ (l : alloc.vec.Vec image.FlowGeneratorState) i g, (l.set i g).val = l.val.set i.val g from fun _ _ _ => by simp]
-      exact replaced old at' fun g₀ _ steady c is => (pairless_tick (steady c is).1 step).elim
+      exact replaced_sender old at' fun g₀ _ steady c is => (pairless_tick (steady c is).1 step).elim
     | source _ _ _ does =>
       obtain ⟨_, _, _, _, _, _, _, _, at', step, _, rfl⟩ := does
       rw [show ∀ (l : alloc.vec.Vec image.FlowGeneratorState) i g, (l.set i g).val = l.val.set i.val g from fun _ _ _ => by simp]
-      exact replaced old at' fun g₀ _ steady c is => (sourceless_tick (steady c is).1 step).elim
+      exact replaced_sender old at' fun g₀ _ steady c is => (sourceless_tick (steady c is).1 step).elim
     | compute _ _ _ _ does =>
       obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, at', ends, _⟩ := does
       obtain ⟨s, _, is, _⟩ := ends.computes
       exact absurd ⟨s, joined_mem is⟩ alone
     | message carries known notice => exact absurd notice (silent timer carries _ known)
-  · exact kept (R := Moved r.HPCC input.privateState.rest a) (P := Steady r.net.stop_time_ns) (fun old move => Steady.moved move alone arrives timer old) old
+  · exact kept_senders (R := Moved r.HPCC input.privateState.rest a) (P := Steady r.net.stop_time_ns) (fun old move => Steady.moved move alone arrives timer old) old
       (host_moves (fun finds at' => now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at') call)
 
 /-- **In each state of a run without stages, each constant source is where its specification says.** -/
