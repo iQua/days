@@ -61,7 +61,7 @@ theorem staging : Staging compiled (marked compiled) := by
 /-- **An image for which `whole_run` has its premises about the image is accepted**, if the calls of `Accepted` that the
     premises do not list returned too. The main lane proved the premises of two such images. -/
 theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (p : Admissible HPCC SPRAY SWIFT im) {claimed : List (Nat × Nat × Nat)}
-    (watching : Watching im claimed) (staging : Staging im (marked im)) (flows : RoutedBy im) (packets : Noted im last)
+    (watching : Watching im claimed) (recovery : OnSpec.Recovery im) (staging : Staging im (marked im)) (flows : RoutedBy im) (packets : Noted im last)
     (answered : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
       ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf im g.flow = some f →
         ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val)
@@ -73,7 +73,7 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (p : A
     | false => exact p.toScreened
     | true => obtain ⟨rfl, rfl, p⟩ := p; exact p.toScreened
   exact { screened, watching with
-    flows, packets, staging, answered, either, live, unfinished
+    flows, packets, recovery, staging, answered, either, live, unfinished
     ports := screened.homed
     events := screened.scan
     positions := screened.places
@@ -105,6 +105,7 @@ macro "accepted" : tactic => `(tactic| (
     asked := asked
     heard := heard
     bound := bound
+    recovery := recovery
     unreleased := unreleased
     issued := issued
     sequenced := sequenced

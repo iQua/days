@@ -80,6 +80,33 @@ theorem answered_of {im : Image} (each : ∀ s ∈ im.host_states.val, ∀ row �
   obtain ⟨mf, id⟩ := Wiring.flow_known found
   exact rest f (by simpa [slice_val] using mf) id
 
+/-- `Recovery` for an image in which no pair has queued repairs, and no host with selective records has an entry for the link. -/
+theorem recovery_of {im : Image}
+    (cursors : ∀ h ∈ im.host_states.val, ∀ state, h.roce_selective = some state → h.pfc = none ∧
+      (∀ g ∈ h.generators.val, ∃ s, (∃ back, scalar.selective.find_sender_mut h.roce_selective g.flow = ok (some s, back)) ∧
+        s.repair_cursor.val = 0) ∧
+      ∀ p ∈ state.receivers.val, ∃ h' ∈ im.host_states.val, ∃ g ∈ h'.generators.val, ∃ r s, g.kind = .Roce r ∧
+        (∃ back, scalar.selective.find_sender_mut h'.roce_selective g.flow = ok (some s, back)) ∧
+        validate.selective.receiver r s p = ok (.Ok ())) : OnSpec.Recovery im := by
+  have some' : ∀ {h : image.HostState} {flow s}, HostArm.recordFor h.roce_selective flow = some s → ∃ state, h.roce_selective = some state := by
+    intro h flow s is
+    cases has : h.roce_selective with
+    | none => rw [has, OnSpec.bare_record ⟨_, rfl⟩] at is; cases is
+    | some state => exact ⟨state, rfl⟩
+  refine ⟨fun h mh g mg r s _ is x _ => ?_, fun h mh state has p mp => ?_, fun h mh l link i g r s cls _ _ is => ?_⟩
+  · obtain ⟨state, has⟩ := some' is
+    obtain ⟨_, look⟩ := OnSpec.recordFor_found is
+    obtain ⟨s', ⟨_, look'⟩, first⟩ := (cursors h mh state has).2.1 g mg
+    have same := look.symm.trans look'
+    simp only [ok.injEq, Prod.mk.injEq, Option.some.injEq] at same
+    obtain ⟨rfl, _⟩ := same
+    rw [first]
+    exact Nat.zero_le x
+  · obtain ⟨h', mh', g, mg, r, s, kind, ⟨_, look⟩, run⟩ := (cursors h mh state has).2.2 p mp
+    exact ⟨h', mh', g, mg, r, s, kind, HostArm.recordFor_some look, run⟩
+  · obtain ⟨state, has⟩ := some' is
+    rw [(cursors h mh state has).1] at link; cases link
+
 /-- A port that has paused no class. -/
 theorem quiet_port {p : image.PfcQueueState}
     (valid : ∀ m ∈ p.ingresses.val, ∀ (i : Usize) (h : i.val < 8), PfcControl.Threshold.Valid (PfcControl.Threshold.monitor m i h))
@@ -130,8 +157,22 @@ theorem asked : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val, 
     · compute [reads])
 
 set_option hygiene false in
-/-- The sender of each receiver. -/
+/-- The sender of each receiver, and the checks of selective recovery. -/
 macro "answered_premise" : command => `(
+theorem recovery : OnSpec.Recovery compiled := by
+  first
+    | (apply OnSpec.Recovery.bare; look []; done)
+    | (apply recovery_of
+       each []
+       all_goals
+         intro state has
+         obtain rfl := Option.some.inj has
+         repeat' with_reducible apply And.intro
+         all_goals try each []
+         all_goals first
+           | exact ⟨_, ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, rfl⟩
+           | (refine ⟨hosts[0], List.mem_cons_self, _, List.mem_cons_self, _, _, rfl, ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, ?_⟩
+              compute [no_bits, first_word, first_bit]))
 theorem answered : ∀ s ∈ compiled.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
     ∃ t ∈ compiled.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf compiled g.flow = some f →
       ∃ bytes caused, validate.packets.reply (reads (replyBytes compiled)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val := by

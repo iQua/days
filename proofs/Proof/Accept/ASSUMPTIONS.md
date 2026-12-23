@@ -25,6 +25,8 @@ One line for each fact that a theorem here takes and that no extracted function 
   are how the driver picks its flags.
 - **`bound.paused`.** That each PFC threshold is in order. `pfc::monitor` checks it (`PfcControl.Validated.monitors_valid`); the field has the fact.
 - **`bound.waits`.** That the sets of a host's link hold the queue pairs that wait. `expected_pause_parked` checks it, and is extracted only in part.
+- **`recovery`.** The field has facts for three checks: that no repair cursor is behind a queued repair (only the compiler guarantees it), that
+  each receiver with selective records passed `selective::receiver`, and that the sets of a host's link hold the selective pairs that wait.
 - **The order of a set.** That a `BTreeSet` of the image is in ascending order. It is a property of the type, and no check reads it.
 - **`one`, `few`, `away`, `live`, `unfinished`.** Only the compiler guarantees them. An edited image can pass the validator and break them.
 - **`bound.late`, and `asked` for a rate or DCQCN source that finished or stopped.** The same.

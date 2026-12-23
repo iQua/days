@@ -57,6 +57,6 @@ theorem accepted_on_spec (a : Accepted HPCC SPRAY false im last') (start : Start
     (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
     ∀ f ∈ frames, OnSpec.OnSpec (Start.first HPCC SPRAY c d sides im x log).setting f ∨ OnSpec.Unlinked (Start.first HPCC SPRAY c d sides im x log).setting f :=
-  OnSpec.run_on_spec a.premises.1 start run
+  OnSpec.run_on_spec a.premises.1 a.recovery start run
 
 end DispatchProof.Accept
