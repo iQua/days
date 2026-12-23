@@ -85,7 +85,7 @@ theorem assemble (binding : Binding c d image body v)
     ∃ frames after, Loop c image body d.cut q before frames last after ∧
       log.map (Visit.view c) = frames.map Frame.observation ∧ Synced image v final after ∧
       (v.sees x before → v.sees final after) ∧
-      ∀ f ∈ frames, ∃ x s, Synced image v x s ∧ f.input = s.localState f.node := by
+      ∀ f ∈ frames, ∃ x s, Synced image v x s ∧ f.parent ∈ s.pending ∧ f.input = s.localState f.node := by
   induction calls generalizing before with
   | done guard =>
     rw [binding.stop] at guard
@@ -108,7 +108,7 @@ theorem assemble (binding : Binding c d image body v)
     obtain ⟨frames, finish, suffix, callbacks, related, later, inputs⟩ :=
       ih (fun visit mem => memory visit (List.mem_cons_of_mem _ mem)) after valid
     refine ⟨f :: frames, finish, .next tick removed insert suffix, ?_, related, fun sees => later (booked sees),
-      List.forall_mem_cons.mpr ⟨⟨_, _, sync, call.input⟩, inputs⟩⟩
+      List.forall_mem_cons.mpr ⟨⟨_, _, sync, by rw [call.parent]; exact live.1, call.input⟩, inputs⟩⟩
     rw [List.map_cons, List.map_cons, callbacks]
     simp only [Visit.view, Frame.observation, call.parent, ← output, call.output.1]
 
@@ -130,8 +130,8 @@ structure Execution (c : Containers H M A) (d : Driver A X Y) (image : Simulatio
   synced : Synced image v final after
   /-- The run has recorded what the model has. -/
   sees : v.sees x before → v.sees final after
-  /-- Each step starts in a state for which the invariant of the run holds. -/
-  shown : ∀ f ∈ frames, ∃ x s, Synced image v x s ∧ f.input = s.localState f.node
+  /-- Each step runs a pending event, in a state for which the invariant of the run holds. -/
+  shown : ∀ f ∈ frames, ∃ x s, Synced image v x s ∧ f.parent ∈ s.pending ∧ f.input = s.localState f.node
 
 def LiveStorage (c : Containers H M A) (d : Driver A X Y) (q : Queue H M)
     (x : X) (y : Y) (last : Queue H M) (final : X) : Prop :=

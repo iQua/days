@@ -1,0 +1,200 @@
+import Proof.Dispatch.HostMoves
+import Proof.Dispatch.OnSpec.HostService
+import Proof.Dispatch.OnSpec.TcpAck
+import Proof.Dispatch.OnSpec.TcpTimeout
+import Proof.Dispatch.OnSpec.DcqcnReceiver
+import Proof.Dispatch.OnSpec.SwitchService
+import Proof.Dispatch.Frames
+
+/-! # Each step of a run and the specification of its protocol
+
+`OnSpec` has one constructor for each protocol and role: the step is the one of the specification. `Unlinked` lists
+the steps whose link to a specification is not yet proved. `steps_on_spec` says that every step of a run is one of the
+two, so `Unlinked` is the open part of the claim, and nothing else is open.
+
+A step without protocol work is `hostIdle` or `switchIdle`. Both ask that the protocol state is the same after it, so a
+step that changes protocol state cannot be one of them.
+
+No concrete run is checked for this theorem yet: its hypotheses are those of `whole_run`, and `CompleteWitness` checks
+the ones about the image. -/
+
+namespace DispatchProof.OnSpec
+
+open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
+open Model Completion SwitchArm HostArm Assembly
+
+variable {HeapT M A Y : Type}
+
+/-- **The step is the step of its specification.** -/
+inductive OnSpec (r : Setting HeapT M A Y) : Frame Rows → Prop
+  /-- Reno, CUBIC or DCTCP takes an acknowledgment. -/
+  | tcpAck {id slot a mark seq input res} (row : TcpAck r.values.content a seq input res) :
+      OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- The timer of a TCP sender is due. -/
+  | tcpTimeout {id slot a mark seq input res} (row : TcpTimeout a seq input res) :
+      OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- Data arrives at the notification point of DCQCN. -/
+  | dcqcnData {id slot a mark seq input res} (row : DcqcnData r.values.content a seq input res) :
+      OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- A host sends a packet. -/
+  | hostSends {id slot parent input res} (row : HostSends r.HPCC input res) : OnSpec r ⟨⟨id, .host, slot⟩, parent, input, res⟩
+  /-- FIFO, static priority, WFQ, DRR or WRR serves a packet at a switch. -/
+  | switchSends {id slot parent input res} (row : SwitchSends input res) : OnSpec r ⟨⟨id, .switch, slot⟩, parent, input, res⟩
+  /-- WFQ completes a packet at a switch. -/
+  | switchEnds {id slot a mark input res} (row : SwitchEnds a input res) : OnSpec r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
+  /-- A step of a host without protocol work. -/
+  | hostIdle {id slot a mark input res} (why : Rests r.HPCC r.values.content r.brings a input)
+      (same : protocol res.nextState.privateState.rest = protocol input.privateState.rest) :
+      OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- A step of a switch without protocol work. -/
+  | switchIdle {id slot parent input res} (why : parent.kind = .txReady ∨ parent.kind = .txComplete)
+      (same : res.nextState.privateState.rest = input.privateState.rest) :
+      OnSpec r ⟨⟨id, .switch, slot⟩, parent, input, res⟩
+
+/-- The kinds of arriving packets whose handlers have no row yet. -/
+def Open : HostArm.Kind → Prop
+  | .plain | .dcqcn | .tcpAck => False
+  | _ => True
+
+/-- **The steps whose link to a specification is not yet proved.** -/
+inductive Unlinked (r : Setting HeapT M A Y) : Frame Rows → Prop
+  /-- A packet of one of the kinds in `Open` arrives at a host. -/
+  | arrives {id slot a mark input res plan timer} (remote : a.kind = .RemoteArrival) (kind : HostArm.Kind) (open' : Open kind)
+      (does : kind.replies r.HPCC r.values.content r.values.carried .host input a plan timer) :
+      Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- An acknowledgment ends the stage of a collective, and may start other senders. `first` is the step of its own
+      sender, which is on its specification. -/
+  | stageAck {id slot a mark input res first timer} (packet : image.PacketDescriptor) (header : image.TcpAckHeader)
+      (note : scalar.tcp.Feedback) (spec : AckSpec (Brings r.values.content) input a packet header note first timer)
+      (ends : lastAck note header ≠ none) : Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- A pacing timer fires. -/
+  | paces {id slot a mark input res} (kind : a.kind = .PacingTimer) : Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- A retransmission timer of a queue pair fires. -/
+  | pairTimeout {id slot a mark input res} (kind : a.kind = .RetransmissionTimeout) (ticks : Ticks r.image a) : Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- The first packet of a source of the host arrives there. -/
+  | begins {id slot a mark input res} (kind : a.kind = .PacketArrival) (time : Option Nat) (packet : image.PacketDescriptor)
+      (brought : r.brings a = some (time, packet)) (position : Usize)
+      (sender : input.privateState.rest.finds packet.flow (some position)) : Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- The link of the host has credits. -/
+  | creditedHost {id slot parent input res} (kind : parent.kind = .txReady) (credits : ¬Creditless r.HPCC input.privateState.rest) :
+      Unlinked r ⟨⟨id, .host, slot⟩, parent, input, res⟩
+  /-- The port has pause frames, credits or telemetry. -/
+  | controlledPort {id slot parent input res} (kind : parent.kind = .txReady) (controls : ¬Plain r.HPCC input.privateState.rest) :
+      Unlinked r ⟨⟨id, .switch, slot⟩, parent, input, res⟩
+  /-- A packet arrives at a switch. -/
+  | admits {id slot a mark input res} (kind : a.kind = .RemoteArrival) : Unlinked r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
+
+variable {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {mark : Bool} {rows : List Recorded}
+  {req : Option scalar.SupersededTimer} {id slot : Nat} {h : model.TransitionHandler}
+
+/-- The model has each kind of event of the engine. -/
+theorem raised {k k' : event.EventKind} (same : EventProof.kind k' = EventProof.kind k) : k = k' := by
+  cases k <;> cases k' <;> simp_all [EventProof.kind]
+
+/-- **Each call at a host.** -/
+theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .host} (one : OneSender r.net) (all : Controlled r.net)
+    (now : Occurs r.net input.privateState.rest)
+    (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∨ Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
+  have serve : Serves r.image r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+      OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∨ Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := fun call => by
+    have kind : a.kind = .TxReady := by obtain ⟨_, _, _, _, _, ready, _⟩ := call; exact ready
+    by_cases free : Creditless r.HPCC input.privateState.rest
+    · rcases host_sends free call with row | ⟨why, same⟩
+      exacts [.inl (.hostSends row), .inl (.hostIdle why same)]
+    · exact .inr (.creditedHost (by simp [wire, kind, EventProof.kind]) free)
+  have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+      OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∨ Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
+    rintro ⟨p, q, marks, next, reserve, _, _, kind, _, _, _, rfl, _, _, _, _, _, _, rfl⟩
+    exact .inl (.hostIdle (.sent kind) rfl)
+  cases h with
+  | HostTxReady => exact serve call
+  | SwitchTxReady => exact serve call
+  | HostTxComplete => exact complete call
+  | SwitchTxComplete => exact complete call
+  | HostPacketArrival =>
+    obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
+    have result := call.result
+    obtain ⟨t, d, b, came, source, rfl⟩ := call.does
+    cases source with
+    | preloaded alone _ => exact .inl (.hostIdle (.preloaded (raised (congrArg Prod.snd call.branch)) t d came alone) (by rw [result]; rfl))
+    | constant found => exact .inr (.begins (raised (congrArg Prod.snd call.branch)) t d came _ found)
+    | tcp found => exact .inr (.begins (raised (congrArg Prod.snd call.branch)) t d came _ found)
+  | HostRetransmissionTimeout =>
+    rcases call with ⟨ticks, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
+    · exact .inr (.pairTimeout call.2.2.1 ticks)
+    · have result := call.result
+      rcases tcp_timeout (seq := seq) (res := res) now one call.does ⟨by rw [result]; rfl, by rw [result]; rfl, by rw [result]; rfl⟩
+        with row | ⟨none', same⟩
+      · exact .inl (.tcpTimeout row)
+      · exact .inl (.hostIdle (.stale (raised (congrArg Prod.snd call.branch)) none') (by rw [same]))
+  | HostRemoteArrival =>
+    obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
+    have result := call.result
+    have follows : Follows a seq plan res := ⟨by rw [result]; rfl, by rw [result]; rfl, by rw [result]; rfl⟩
+    obtain ⟨kind, does⟩ : hostReplies r.HPCC r.values.content r.values.carried .host input a plan timer := call.does
+    by_cases open' : Open kind
+    · exact .inr (.arrives call.remote kind open' does)
+    cases kind with
+    | plain =>
+      obtain ⟨packet, count, brings, plain, _, _, rfl, _⟩ := does
+      exact .inl (.hostIdle (.delivered call.remote packet brings plain) (by rw [follows.rest]; rfl))
+    | dcqcn => exact .inl (.dcqcnData (dcqcn_data does follows))
+    | tcpAck =>
+      rcases tcp_ack now all does follows with row | ⟨packet, header, note, first, spec, ends⟩
+      exacts [.inl (.tcpAck row), .inr (.stageAck packet header note spec ends)]
+    | _ => exact absurd trivial open'
+  | HostPacingTimer =>
+    obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
+    exact .inr (.paces (raised (congrArg Prod.snd call.branch)))
+  | SwitchRemoteArrival =>
+    obtain ⟨_, _, _, _, _, call⟩ := call
+    exact absurd call.switch (by simp)
+
+/-- **Each call at a switch.** -/
+theorem switch_step {input : RoleState Rows .switch} {res : TransitionResult Rows .switch} (port : Port a.key.time_ns.val input)
+    (call : bodies r h h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    OnSpec r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ ∨ Unlinked r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := by
+  have serve : Serves r.image r.port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+      OnSpec r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ ∨ Unlinked r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := fun call => by
+    have kind : a.kind = .TxReady := by obtain ⟨_, _, _, _, _, ready, _⟩ := call; exact ready
+    by_cases plain : Plain r.HPCC input.privateState.rest
+    · rcases switch_sends port plain call with row | same
+      exacts [.inl (.switchSends row), .inl (.switchIdle (.inl (by simp [wire, kind, EventProof.kind])) same)]
+    · exact .inr (.controlledPort (by simp [wire, kind, EventProof.kind]) plain)
+  have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+      OnSpec r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ ∨ Unlinked r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := fun call => by
+    have kind : a.kind = .TxComplete := by obtain ⟨_, _, _, _, _, _, _, ends, _⟩ := call; exact ends
+    rcases switch_ends port call with row | same
+    exacts [.inl (.switchEnds row), .inl (.switchIdle (.inr (by simp [wire, kind, EventProof.kind])) same)]
+  cases h with
+  | HostTxReady => exact serve call
+  | SwitchTxReady => exact serve call
+  | HostTxComplete => exact complete call
+  | SwitchTxComplete => exact complete call
+  | HostPacketArrival => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; exact absurd call.host (by simp)
+  | HostRetransmissionTimeout =>
+    rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
+    · exact absurd call.2.2.2.2.1 (by simp)
+    · exact absurd call.host (by simp)
+  | HostRemoteArrival => obtain ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩ := call; exact absurd call.host (by simp)
+  | HostPacingTimer => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; exact absurd call.host (by simp)
+  | SwitchRemoteArrival => obtain ⟨_, _, _, _, _, call⟩ := call; exact .inr (.admits call.remote)
+
+/-- **Every step of a run without Swift is the step of its specification, or it is listed in `Unlinked`.** -/
+theorem steps_on_spec {c : Containers HeapT M A} {d : Driver A Rust Y} (one : OneSender r.net) (all : Controlled r.net)
+    {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y} {log : List (Visit HeapT M Rust)}
+    {frames : List (Frame Rows)}
+    (run : Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
+    ∀ f ∈ frames, OnSpec r f ∨ Unlinked r f := by
+  intro f mem
+  obtain ⟨member, h, a, mark, seq, rows, req, parent, _, called, _⟩ := run.loop.called f mem
+  obtain ⟨x, s, sync, pending, eq⟩ := run.shown f mem
+  obtain ⟨⟨id, role, slot⟩, p, input, res⟩ := f
+  simp only at member parent called pending eq
+  subst parent eq
+  cases role with
+  | host => exact host_step one all (occurs sync member) called
+  | switch => exact switch_step (port sync member pending) called
+
+end DispatchProof.OnSpec
