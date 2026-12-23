@@ -58,8 +58,7 @@ in every mode and, in Full observation, the recorded packets, the departures and
   a copy for a reply of the choice of its data packet (`ChoiceOf`). A path that the engine decodes for a stored packet is the one of the choice on record. This
   last part is about states that belong to the run (`Synced`), and `new` made the first state in all four modes. Its parts: `spray_paths`
   says that each path of a sprayed run is the path of the choice on record for its packet. For `random`, `permute` and `ecmp`,
-  `injections_selected` and `injected_paths` say that the choices of one call are those of the specification. For `feedback`, `feedback_run` says that each
-  selection and each congestion note of a run is the one of the specification, and `feedback_run_paths` that a packet takes the path of its selection.
+  `injections_selected` and `injected_paths` say that the choices of one call are those of the specification.
 - *Sources and choices.* A packet that arrives at a constant source has one step only (`other_constant_refused`), and so has the timer of a rate
   source at a host with only such sources and no stages (`other_rate_refused`, [SourceWrongSteps.lean](OnSpec/SourceWrongSteps.lean)).
   [SprayWrongSteps.lean](OnSpec/SprayWrongSteps.lean) refuses seven wrong uses of a choice.
@@ -119,9 +118,9 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `Checked.silent`: a stage notice of the image belongs to a flow of its stages. It follows from `Staging` | Validator | [SourceWitness.lean](OnSpec/SourceWitness.lean), both images |
 | *Only `injections_selected` and `injected_paths`*: the mode is not `feedback` | The configuration | [SprayWitness.lean](OnSpec/SprayWitness.lean), the compiled image of `Spray.toml`, mode `permute` |
 | *Only `run_on_spec`*: `SwiftFree`, no Swift sender in the image; *only `swift_run_on_spec`*: `HpccFree`, no HPCC sender | Proved for an accepted image ([SenderKinds.lean](../Accept/SenderKinds.lean)): the validator checks the timer token of each sender | - |
-| *Only the theorems about the mode `feedback`*: `spray.config_valid plan.config` returned `true` | Validator: `validate/spray.rs` calls the extracted `config_valid` and refuses the image on `false`. Only review joins this call to the validation of the image | The compiled image in [SprayFeedback.lean](../Accept/Images/SprayFeedback.lean), in Lean (`feedback_applies`) |
-| *Only the theorems about the mode `feedback`*: `Unblocked`, no value is blocked at the start | The compiler (`SprayFeedbackState::new`), by review. The validator also accepts checkpoints with blocked values | The same image |
-| *Only `spraying_on_spec` and the theorems about the mode `feedback`*: `TransitionState.new` returned the first state. `Starts` does not compare the penalties of a flow | The driver, by review | - |
+| *Only `spraying_on_spec`, in the mode `feedback`*: `spray.config_valid plan.config` returned `true` | Validator: `validate/spray.rs` calls the extracted `config_valid` and refuses the image on `false`. Only review joins this call to the validation of the image | The compiled image in [SprayFeedback.lean](../Accept/Images/SprayFeedback.lean), in Lean (`feedback_applies`) |
+| *Only `spraying_on_spec`, in the mode `feedback`*: `Unblocked`, no value is blocked at the start | The compiler (`SprayFeedbackState::new`), by review. The validator also accepts checkpoints with blocked values | The same image |
+| *Only `spraying_on_spec`*: `TransitionState.new` returned the first state. `Starts` does not compare the penalties of a flow | The driver, by review | - |
 
 *A* is 122 compiled configurations and 854 checkpoints of their runs. *B* is nine sprayed
 configurations and 460 checkpoints. *C* is three configurations with Swift. The check
