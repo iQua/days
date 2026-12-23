@@ -2,6 +2,7 @@ import Proof.Accept.Notes
 import Proof.Accept.Rows
 import Proof.Accept.Records
 import Proof.Accept.TcpRows
+import Proof.Accept.StageRows
 import Proof.Dispatch.WholeRun
 import Proof.Dispatch.MonitorLanes
 import Proof.Dispatch.OnSpec.Checked
@@ -140,9 +141,11 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   hpcc : scalar.image_has_hpcc im = ok true → OnSpec.HpccChecked im
   vetted : OnSpec.Vetted im
   constants : OnSpec.ConstantsAll im
-  numbered : OnSpec.PacketsApart im
   rates : OnSpec.RatesAll im
-  stages : OnSpec.Startable im
+  shaped : Shaped im
+  depending : Depending im
+  rested : Rested im
+  timed : Timed im
   unstarted : Unstarted im
   attempted : Attempted im
   sequenced : Sequenced im
@@ -157,12 +160,13 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   answered : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (receiversOf s) s.roce_selective,
     ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, flowOf im g.flow = some f →
       ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val
-  -- Rows of `validate_events`, `validate_owned_service_state`, `validate_pfc` and `validate_spray_image`.
+  -- Rows of `validate_packets_and_derive_delays`, `validate_events`, `validate_owned_service_state`, `validate_pfc` and `validate_spray_image`.
+  awake : Awake im
   ticked : Ticked im
   lanes : Lanes im
   stands : Stands im (imagePath im)
   tables : Tabled im
-  allocated : Allocated im
+  numbered : Numbered im
   reserved : ∃ next : event.NodeId → U64, Nonempty (Reserved im.nodes.deref im.initial_events.deref im.initial_packets.deref next) ∧
     ∀ d ∈ im.nodes.val, (next d.id).val = originAt im d
   paced : Paced im
@@ -359,16 +363,46 @@ theorem Accepted.timers (a : Accepted HPCC SPRAY SWIFT im last) :
     obtain ⟨rfl, _⟩ := swift rfl
     exact fun d mem => ((hpcc_none flag).2 d mem).1
 
+/-- The hosts of the image have the states of the table, one each. -/
+theorem Accepted.hosts (a : Accepted HPCC SPRAY SWIFT im last) : Slots.Exact .Host im.nodes.val im.host_states.val.length := by
+  simpa [slice_val] using (Slots.state_slots a.slots).1
+
+/-- The number of an LP is its place in the table. -/
+theorem Accepted.dense (a : Accepted HPCC SPRAY SWIFT im last) : ∀ (i : Nat) (d : image.NodeDescriptor), im.nodes.val[i]? = some d → d.id.val = i := by
+  intro i d at'
+  obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
+  simpa [slice_val, eq] using node_ids_dense a.nodeIds i (by simpa [slice_val] using inside)
+
+/-- **The stages of an accepted image can start**: `Startable` follows from the checks of each stage and of each packet. -/
+theorem Accepted.startable (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Startable im := by
+  have ids : (im.nodes.val.map (·.id.val)).Nodup := by
+    have : im.nodes.val.map (·.id.val) = List.range im.nodes.val.length := by
+      refine List.ext_getElem (by simp) fun i h _ => ?_
+      simp only [List.getElem_map, List.getElem_range]
+      exact a.dense i _ (List.getElem?_eq_getElem (by simpa using h))
+    rw [this]; exact List.nodup_range
+  obtain ⟨joined, within⟩ := a.depending.joined a.hosts a.sends ids a.shaped
+  exact {
+    joined, within
+    staffed := a.staging.staffed
+    idle := a.rested.idle fun s ms g mg q kind => by simpa only [Asked, kind] using a.asks s ms g mg
+    unsent := a.awake.unsent }
+
+/-- **No number of a stage's timer is given again** (`PacketsApart`). -/
+theorem Accepted.apart (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.PacketsApart im := by
+  obtain ⟨_, _, _, _, _, _, run, _⟩ := a.positions
+  exact apart_of a.numbered a.timed a.lanes (by simpa [slice_val] using flow_ids_unique a.flowIds) a.dense
+    (by simpa only [slice_val] using (Placed.positions run).timer)
+
 /-- **The checks of the senders and receivers**, as the theorems about the steps of a run ask for them. -/
-theorem Accepted.checked (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Checked im := { a with silent := a.staging.notices }
+theorem Accepted.checked (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Checked im :=
+  { a with silent := a.staging.notices, numbered := a.apart, stages := a.startable }
 
 /-- **The premises of `whole_run` about the image.** -/
 theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible HPCC SPRAY SWIFT im ∧ Staging im (marked im) := by
   obtain ⟨flag, moded, alone, swift, _⟩ := flags_of a.driven a.unmixed
-  have hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length := by simpa [slice_val] using (Slots.state_slots a.slots).1
-  have dense : ∀ (i : Nat) (d : image.NodeDescriptor), im.nodes.val[i]? = some d → d.id.val = i := fun i d at' => by
-    obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
-    simpa [slice_val, eq] using node_ids_dense a.nodeIds i (by simpa [slice_val] using inside)
+  have hosts := a.hosts
+  have dense := a.dense
   have screened : Screened HPCC SPRAY im :=
     { a with
       flag, moded, alone
@@ -382,7 +416,7 @@ theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible H
       marks := ⟨a.packets.marks, inputs_data a.lanes (packet_ids_nodup a.packetIds)⟩
       tokens := Senders.tokens a.tokened
       claims := a.ticked.claims
-      made := by obtain ⟨_, ⟨reserved⟩, counts⟩ := a.reserved; exact a.allocated.made reserved counts
+      made := by obtain ⟨_, ⟨reserved⟩, counts⟩ := a.reserved; exact a.numbered.allocated.made reserved counts
       unreleased := a.unstarted.unreleased
       issued := a.attempted.issued a.unstarted hosts dense fun s ms g mg t kind => by
         have asks := a.asks s ms g mg

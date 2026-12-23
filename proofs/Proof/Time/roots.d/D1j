@@ -53,3 +53,5 @@ validate::senders::scheduled
 validate::tcp::attempts
 validate::selective::records
 validate::selective::recorded
+validate::senders::awake
+validate::hpcc::unreleased

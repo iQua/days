@@ -59,8 +59,25 @@ One line for each fact that a theorem here takes and that no extracted function 
   also says that `full_packet` accepted each packet of such a source.
 - **`hpcc`.** That `validate_hpcc_state` calls `wrong_receiver` for each host with Go-back-N receivers. It checks the bytes, the count of packets and the
   notification mark of each receiver, also of one that no HPCC sender has.
-- **`numbered`.** The numbers of the initial packets. `positions` and `validate_payload_sequences` check them.
-- **`stages`.** The facts of `Startable`. `validate_stage_dependencies`, `stages::locals`, `unreleased` and `validate_packets` check them in their text.
+- **`numbered`.** That `validate_payload_sequences` calls `reserve::owner` and `reserve::issued` for each packet of the image.
+- **`shaped` and `depending`.** That `validate_stage_tables` calls `canonical_stages` for each host, and that `validate_stage_dependencies` calls for each
+  stage `stages::join` for a list of predecessors, with the result of `is_sorted_by`, and `stages::locals` with what `localRead` reads of each local
+  one. No image here has a stage with two or more predecessors on one
+  side, so these images say nothing about `stages::join`.
+- **`rested` and `awake`.** That the check of each queue pair whose stage has not started calls `unreleased`, and that `validate_packets` calls
+  `senders::awake` for each data or feedback packet with the sender of its flow and its stage.
+- **`timed`.** That `validate_compute_stage` and `validate_notify_timer` check the packet of each scheduled timer, and find its event.
+- **`asked`.** For a TCP sender it also states two facts: the segment size is not 0, and the congestion controller is in its domain.
+  `validate_generators` checks them.
+- **`sequenced`.** That a TCP segment has a TCP sender. `validate_generators` checks it for each packet.
+- **`bound.segments`.** That the data of a TCP flow is TCP segments. The loop of `validate_generators` over the packets checks it.
+- **`lanes` and `stands`.** Their facts about control frames and timer tokens: a frame has one arrival, at the source of the link that it controls, and
+  no completion, and no timer token is on a link. `validate_events` and `validate_packets` check them.
+- **`staging`.** That `FlowIndex::notify_lane` returns the delay of the channel between the two hosts of a notice, and that a notice of the image has its
+  stage.
+- **`paced`.** For a WFQ port: its tags are those of its packets and in order, and its clock is not ahead of an event. `validate_owned_service_state`
+  checks them with big integers.
+- **`spraying`.** The wiring of the fabric, the slot of each choice and the first path of each packet. `validate_spray_image` checks them.
 - **The order of a set.** That a `BTreeSet` of the image is in ascending order. It is a property of the type, and no check reads it.
 - **`spraying`.** That `validate_spray_image` calls `earliest` for the events of the image and gives its result to the check of each flow. So a value can be
   blocked at the start, as in a checkpoint, but not for longer than the hold time after the earliest event (`blocked_accepted`).

@@ -44,54 +44,6 @@ theorem staging_of {im : Image} (each : ∀ h ∈ im.host_states.val, ∀ p ∈ 
     obtain ⟨g, s⟩ := List.getElem?_zip_eq_some.mp there
     exact ⟨h, mh, k, p.1, r, w, g, by rw [s, stage], role, flow⟩
 
-theorem parents_none {joins : Slice event.FlowId} : HostArm.parents joins .None = [] := by
-  unfold HostArm.parents image.StagePredecessors.join_run
-  simp [Std.Array.empty]
-
-theorem parents_one {joins : Slice event.FlowId} {flow : event.FlowId} : HostArm.parents joins (.One flow) = [flow] := rfl
-
-/-- `Startable`, from one check for each stage and one for each sender with a stage. -/
-theorem startable_of {im : Image} (staffed : HostArm.Staffed im)
-    (stages : ∀ h ∈ im.host_states.val, ∀ o ∈ h.stages.val, ∀ r, o = some r →
-      ((HostArm.parents im.stage_joins.deref r.dependencies.local).Nodup ∧ (HostArm.parents im.stage_joins.deref r.dependencies.inbound).Nodup) ∧
-        (StageProof.current r.dependencies).finished ≤ (StageProof.required r.dependencies).finished ∧
-        ∀ f ∈ HostArm.parents im.stage_joins.deref r.dependencies.local, 
-          ((h.generators.val.zip h.stages.val).any fun p => decide (p.1.flow = f) && p.2.isSome) = true)
-    (waiting : ∀ h ∈ im.host_states.val, ∀ p ∈ h.generators.val.zip h.stages.val, ∀ t, p.2 = some t → t.activated = false →
-      (∀ r, p.1.kind = .Roce r → (r.window_parked = false ∧ r.pacer_armed = false ∧ p.1.bytes_emitted.val ≤ r.snd_una.val) ∧
-        ∀ q ∈ im.initial_packets.val, OnSpec.travels q = true → p.1.flow ≠ q.flow) ∧
-      ∀ r, p.1.kind = .Hpcc r → (r.pacer_armed = false ∧ r.window_parked = false ∧ p.1.next_emission.status = .Blocked ∧
-          p.1.bytes_emitted.val ≤ r.snd_una.val ∧ r.snd_una.val < r.pacer.total_bytes.val) ∧
-        ∀ q ∈ im.initial_packets.val, OnSpec.travels q = true → p.1.flow ≠ q.flow) : OnSpec.Startable im where
-  staffed := staffed
-  joined :=
-    { listing := fun h mh p r at' => (stages h mh _ (List.mem_of_getElem? at') r rfl).1
-      owned := fun h mh p r at' f mem => by
-        obtain ⟨x, inside, both⟩ := List.any_eq_true.mp ((stages h mh _ (List.mem_of_getElem? at') r rfl).2.2 f mem)
-        obtain ⟨flow, some'⟩ := Bool.and_eq_true_iff.mp both
-        have flow := of_decide_eq_true flow
-        obtain ⟨t, stage⟩ := Option.isSome_iff_exists.mp some'
-        obtain ⟨q, there⟩ := List.mem_iff_getElem?.mp inside
-        obtain ⟨g, s⟩ := List.getElem?_zip_eq_some.mp there
-        exact ⟨q, x.1, t, g, flow, by rw [s, stage]⟩ }
-  within h mh p r at' := (stages h mh _ (List.mem_of_getElem? at') r rfl).2.1
-  idle h mh i g off at' pair := by
-    obtain ⟨t, stage, off⟩ := off
-    have rests := waiting h mh _ (paired at' stage) t rfl off
-    rcases pair with ⟨r, kind⟩ | ⟨q, kind⟩
-    · obtain ⟨parked, armed, sent⟩ := (rests.1 r kind).1
-      exact .inl ⟨r, kind, parked, armed, sent⟩
-    · obtain ⟨armed, parked, status, sent, more⟩ := (rests.2 q kind).1
-      refine .inr ⟨q, kind, fun history => ?_, sent, more⟩
-      change HpccProof.pacerOf g.next_emission.status _ q = _
-      simp [HpccProof.pacerOf, armed, parked, show g.next_emission.status = _ from status]
-  unsent q mq moves h mh i g off at' pair := by
-    obtain ⟨t, stage, off⟩ := off
-    have rests := waiting h mh _ (paired at' stage) t rfl off
-    rcases pair with ⟨r, kind⟩ | ⟨r, kind⟩
-    · exact (rests.1 r kind).2 q mq moves
-    · exact (rests.2 r kind).2 q mq moves
-
 set_option hygiene false in
 /-- The checks of the stages. -/
 macro "staging_premise" : command => `(
@@ -104,21 +56,14 @@ theorem staging : Staging compiled (marked compiled) := by
     repeat' with_reducible apply And.intro
     all_goals first | (compute; done) | (compute; split <;> first | (simp; done) | exact absurd rfl ‹_›)
   · pairs
-    look []
-theorem startable : OnSpec.Startable compiled := by
-  refine startable_of staging.staffed ?_ ?_
-  · look [parents_none, parents_one, StageProof.current, StageProof.required]
-  · intro h mh
-    revert h
-    pairs
-    look [OnSpec.travels, OnSpec.Carrying, HostArm.kindOf])
+    look [])
 
 /-- **An image for which `whole_run` has its premises about the image is accepted**, if the calls of `Accepted` that the
     premises do not list returned too. The main lane proved the premises of three such images. -/
 theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off : im.spray = none) (p : Admissible HPCC SPRAY SWIFT im) {claimed : List (Nat × Nat × Nat)}
     (watching : Watching im claimed) (recovery : OnSpec.Recovery im) (vetted : OnSpec.Vetted im) (constants : OnSpec.ConstantsAll im)
-    (numbered : OnSpec.PacketsApart im)
-    (rates : OnSpec.RatesAll im) (stages : OnSpec.Startable im) (staging : Staging im (marked im)) (flows : RoutedBy im) (packets : Noted im last)
+    (rates : OnSpec.RatesAll im) (shaped : Shaped im) (depending : Depending im) (rested : Rested im) (awake : Awake im) (timed : Timed im) (numbered : Numbered im)
+    (staging : Staging im (marked im)) (flows : RoutedBy im) (packets : Noted im last)
     (answered : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
       ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf im g.flow = some f →
         ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val)
@@ -130,13 +75,12 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off :
     | false => exact p.toScreened
     | true => obtain ⟨rfl, rfl, p⟩ := p; exact p.toScreened
   exact { screened, watching with
-    flows, packets, recovery, vetted, constants, numbered, rates, stages, staging, answered, alone, tokened, hears, ticked, paused, unstarted, attempted, recorded, plain, replied, driven
+    flows, packets, recovery, vetted, constants, rates, shaped, depending, rested, awake, timed, numbered, staging, answered, alone, tokened, hears, ticked, paused, unstarted, attempted, recorded, plain, replied, driven
     asked := fun s ms g mg _ => screened.asked s ms g mg
     ports := screened.homed
     hpcc := fun on => hpcc (by simpa using screened.flag.symm.trans on)
     events := screened.scan
     positions := screened.places
-    allocated := allocated_of screened.made
     planned := fun plan is => by rw [off] at is; cases is }
 
 set_option hygiene false in
@@ -172,9 +116,13 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max : term =
     hpcc := by first | exact fun _ => hpcc_checked | exact fun on => absurd (flag.symm.trans on) (by simp)
     vetted := vetted
     constants := constants
-    numbered := .of (by decide +kernel)
+    numbered := numbered
     rates := rates
-    stages := startable
+    shaped := shaped
+    depending := depending
+    rested := rested
+    awake := awake
+    timed := timed
     unstarted := unstarted
     attempted := attempted
     sequenced := sequenced
@@ -190,7 +138,6 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max : term =
     lanes := lanes
     stands := by rw [show imagePath compiled = fun _ => none from $paths]; exact stands
     tables := tables
-    allocated := allocated_of made
     reserved := reserved
     paced := paced
     ranked := ranked

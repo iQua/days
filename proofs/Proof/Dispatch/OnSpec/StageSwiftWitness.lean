@@ -175,7 +175,7 @@ theorem resting_run {HeapT M A Y : Type} [Ord M] {c : Containers HeapT M A} {d :
   obtain ⟨_, a⟩ := image_accepted
   obtain ⟨_, _, p⟩ := a.premises.1
   intro f mem
-  obtain ⟨s, rests, _, rest⟩ := OnSpec.swift_resting p a.recovery a.stages start o run f mem
+  obtain ⟨s, rests, _, rest⟩ := OnSpec.swift_resting p a.recovery a.startable start o run f mem
   exact ⟨s, rests, rest⟩
 
 end DispatchProof.Accept.StagesSwift
