@@ -85,7 +85,7 @@ has a [ledger](Proof/Fel/ASSUMPTIONS.md) of its own.
 
 Three concrete runs meet all premises: `reno_run`
 ([RenoRun](Proof/Accept/RenoRun.lean)) and `hpcc_run`
-(`Proof/Accept/HpccRun.lean`) for `accepted_run` and `accepted_on_spec`, and
+([HpccRun](Proof/Accept/HpccRun.lean)) for `accepted_run` and `accepted_on_spec`, and
 `swift_run` ([StagesSwiftRun](Proof/Accept/StagesSwiftRun.lean)) for
 `accepted_run` and `accepted_swift_on_spec`. Each has two steps, and a pair of
 sorted lists stands in for the event queue of the engine. No acknowledgment
