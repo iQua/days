@@ -34,10 +34,10 @@ inductive Resumes (passes : event.FlowId → image.SwiftGenerator → Prop) (now
   | stays {i places l l' ticks g} (here : l[i]? = some g)
       (waits : ∀ q, g.kind = .Swift q → q.pause_parked = true → ¬passes g.flow q)
       (rest : Resumes passes now stop places l l' ticks) : Resumes passes now stop (i :: places) l l' ticks
-  | resumes {i places l l' ticks g g' q q'} {tick : Option U64} (here : l[i]? = some g) (kind : g.kind = .Swift q)
+  | resumes {i places l l' ticks g g' q q' state} {tick : Option U64} (here : l[i]? = some g) (kind : g.kind = .Swift q)
       (parked : q.pause_parked = true) (may : passes g.flow q)
-      (spec : SwiftSpec.onResume (senderConfigOf q) (swiftState g q) stop.val now.val = .ok (swiftState g' q', tick.map (·.val)))
-      (kind' : g'.kind = .Swift q') (config : senderConfigOf q' = senderConfigOf q) (flow : g'.flow = g.flow)
+      (spec : SwiftSpec.onResume (senderConfigOf q) (swiftState g q) stop.val now.val = .ok (state, tick.map (·.val)))
+      (became : Became g g' q q' state) (feedback : g'.feedback = g.feedback)
       (rest : Resumes passes now stop places (l.set i g') l' ticks) :
       Resumes passes now stop (i :: places) l l' ((tick.map (q.pacing_timer_payload, ·)).toList ++ ticks)
 
@@ -56,7 +56,7 @@ theorem Resumes.of {test : Test} {passes : event.FlowId → image.SwiftGenerator
     obtain ⟨spec, config, inv'⟩ := revived_spec g.bytes_emitted g.packets_emitted inv step
     refine .resumes (g' := { g with
         next_emission := { g.next_emission with status := status, departure_time_ns := departs }, kind := .Swift q' })
-      here kind parked (yes inv test') spec rfl config rfl (ih fun g1 mem p is => ?_)
+      here kind parked (yes inv test') spec ⟨config, resume_token _ step, rfl, rfl⟩ rfl (ih fun g1 mem p is => ?_)
     rcases List.mem_or_eq_of_mem_set mem with mem | rfl
     · exact usual g1 mem p is
     · cases is; exact inv'

@@ -1,4 +1,4 @@
-import Proof.Dispatch.OnSpec.SwiftStates
+import Proof.Dispatch.OnSpec.SwiftMoves
 
 /-! # The steps of a Swift sender in a whole run
 
@@ -59,20 +59,15 @@ variable {net : image.SimulationImage} {content : Nat → Nat → Option Content
     sender changes. -/
 def SwiftReply (said : swift.SwiftFeedbackKind) (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool)
     (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
-  ∃ (packet : image.PacketDescriptor) (header : image.SwiftAckHeader) (position : Usize) (g : image.FlowGeneratorState)
-    (q : image.SwiftGenerator) (out : SwiftReaction) (r : SwiftSpec.FeedbackStepResult) (plan : Plan HostArm.Kept),
+  let k := input.privateState.rest
+  ∃ (packet : image.PacketDescriptor) (header : image.SwiftAckHeader) (position : Usize) (g g' : image.FlowGeneratorState)
+    (q q' : image.SwiftGenerator) (r : SwiftSpec.FeedbackStepResult) (tick deadline : Option U64),
     Brings content a packet ∧ Into.SwiftSays packet.kind said header ∧
-    input.privateState.rest.state.generators.val[position.val]? = some g ∧ g.flow = packet.flow ∧ g.kind = .Swift q ∧
-    Configured net g.flow q ∧
+    k.state.generators.val[position.val]? = some g ∧ g.flow = packet.flow ∧ g.kind = .Swift q ∧ Configured net g.flow q ∧
     SwiftSpec.onFeedback (senderConfigOf q) (swiftState g q) net.stop_time_ns.val a.key.time_ns.val (feedbackHeaderOf said header) = .ok r ∧
-    out.generator.kind = .Swift out.sender ∧ senderConfigOf out.sender = senderConfigOf q ∧ swiftState out.generator out.sender = r.state ∧
-    out.generator.flow = g.flow ∧ out.sender.pacing_timer_payload = q.pacing_timer_payload ∧
-    out.timers.pace_timer_ns.map (·.val) = r.paceTimerNs ∧ out.timers.new_rto_ns.map (·.val) = r.newRtoNs ∧
-    plan = { rest := { input.privateState.rest with state := { input.privateState.rest.state with
-                generators := input.privateState.rest.state.generators.set position out.generator } }
-             wake := input.privateState.wake, waiting := input.privateState.waiting, join := ⟨false, [], [], [], input.serviceQueue⟩
-             ops := asks a.target q.pacing_timer_payload out.timers.pace_timer_ns out.timers.new_rto_ns, ends := some .Feedback } ∧
-    Follows input a mark seq plan res (r.supersededRtoNs.map fun t => ⟨.roce q.pacing_timer_payload.val, t⟩)
+    Became g g' q q' r.state ∧ Recounted g g' q' 1 ∧ tick.map (·.val) = r.paceTimerNs ∧ deadline.map (·.val) = r.newRtoNs ∧
+    Follows input a mark seq (unqueued input { k with state := { k.state with generators := k.state.generators.set position g' } }
+      (asks a.target q.pacing_timer_payload tick deadline)) res (r.supersededRtoNs.map fun t => ⟨.roce q.pacing_timer_payload.val, t⟩)
 
 /-- **Each ACK, NACK and resource NACK at a Swift sender is a step of the specification.** -/
 theorem swift_reply {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} (now : OccursAt net slot input.privateState.rest)
@@ -86,11 +81,18 @@ theorem swift_reply {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} (now 
     obtain ⟨q', kept⟩ := step.keeps (node := a.target) (packet := packet) (now.occurs.counted g (List.mem_of_getElem? at'))
     cases kind.symm.trans kept.before
     exact kept.token
-  have ⟨_, _, _, _, _, _, _, _, _, _, _, new⟩ := step
+  have ⟨_, _, count, _, _, left, _, _, counts, _, rest, new⟩ := step
+  have counted : count.val = g.feedback.arrivals.val + 1 := by
+    have := U64.checked_add_bv_spec g.feedback.arrivals 1#u64
+    rw [counts] at this
+    simpa using this.2.1
   rw [now.occurs.image] at spec
   rw [token] at follows
-  exact ⟨said, packet, header, position, g, q, out, r, _, brought, spoken, at', flow, kind, config, spec, by rw [new], same',
-    by rw [← state, new], by rw [new], token, tick, fresh, rfl, by rw [← gone, Option.map_map]; exact follows⟩
+  refine ⟨said, packet, header, position, g, out.generator, q, out.sender, r, out.timers.pace_timer_ns, out.timers.new_rto_ns, brought, spoken, at', flow,
+    kind, config, spec, ⟨same', token, by rw [← state, new], by rw [new]⟩, ⟨by rw [new]; exact counted, by rw [new]; exact left_value rest, by rw [new]⟩,
+    tick, fresh, ?_⟩
+  rw [← gone, Option.map_map]
+  exact ⟨follows.state, follows.sends, follows.cancels⟩
 
 /-! ## The pacing timer -/
 
@@ -111,21 +113,21 @@ def Holds (net : image.SimulationImage) (flow : event.FlowId) (q : image.SwiftGe
         credit.packet_units size = ok needed else needed.val = 0
   | some _, none => ∃ class', scalar.image_flow_priority net flow = ok (.Ok class') ∧ blocked = shut link class'.val
 
-/-- **A pacing tick of a Swift sender.** `onPace` is the step of the specification, and `Holds` says when the link holds
-    the pair back. The packet of the specification joins the queue at once, and the timers of the specification are
-    armed. No other sender changes. -/
-def SwiftTick (net : image.SimulationImage) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) :
+/-- **A pacing tick of a Swift sender.** `token` is the flow of the packet that the timer carries. `onPace` is the step of the specification, and
+    `Holds` says when the link holds the pair back. The packet of the specification joins the queue at once, and the timers of the specification
+    are armed. No other sender changes. -/
+def SwiftTick (net : image.SimulationImage) (token : Nat) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) :
     Prop :=
   let k := input.privateState.rest
   ∃ (position : Usize) (g g' : image.FlowGeneratorState) (q q' : image.SwiftGenerator) (blocked : Bool) (r : SwiftSpec.PaceStepResult)
     (count next sourced : U64) (data : Option image.PacketDescriptor) (tick deadline : Option U64) (b : Born),
-    k.state.generators.val[position.val]? = some g ∧ g.kind = .Swift q ∧ q.pacing_timer_payload = a.payload ∧ Configured net g.flow q ∧
-    Holds net g.flow q k.state.pfc blocked ∧
+    k.state.generators.val[position.val]? = some g ∧ g.flow.val = token ∧ g.kind = .Swift q ∧ q.pacing_timer_payload = a.payload ∧
+    Configured net g.flow q ∧ Holds net g.flow q k.state.pfc blocked ∧
     SwiftSpec.onPace (senderConfigOf q) (swiftState g q) net.stop_time_ns.val a.key.time_ns.val blocked = .ok r ∧
-    g'.kind = .Swift q' ∧ senderConfigOf q' = senderConfigOf q ∧ swiftState g' q' = r.state ∧ g'.flow = g.flow ∧
+    Became g g' q q' r.state ∧ Recounted g g' q' 0 ∧
     Option.Rel (Emitted g.flow a.key.time_ns) data r.emitted ∧ count.val = net.nodes.val.length ∧
     PairTick.Issued a.target count k.state.next_payload_seq next (data.map (·.id)) ∧
-    tick.map (·.val) = r.paceTimerNs ∧ deadline.map (·.val) = r.rtoTimerNs ∧
+    sourced.val = k.state.sourced_packets.val + data.toList.length ∧ tick.map (·.val) = r.paceTimerNs ∧ deadline.map (·.val) = r.rtoTimerNs ∧
     b = ⟨{ k.state with generators := k.state.generators.set position g', next_payload_seq := next, sourced_packets := sourced },
       k.segments, data.toList, [], timerOps a tick deadline ++ readyOps a (idle input) data⟩ ∧
     Follows input a mark seq (takes input a none b) res
@@ -203,10 +205,10 @@ theorem swift_paces {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorSt
     {link pfc : Option image.HostPfcState} {rows rows' : scalar.host.RoceRows} {step : scalar.host.pair.Tick}
     {q : image.SwiftGenerator} (kind : g.kind = .Swift q) (usual : SenderInv q)
     (run : scalar.host.pair.swift c g next v link rows = ok (.Ok step, g', seq, sourced, pfc, rows')) :
-    ∃ blocked q' sr, scalar.swift.link_blocked c.network c.flow q link = ok (.Ok blocked) ∧ g'.kind = .Swift q' ∧ pfc = link ∧
+    ∃ blocked q' sr, scalar.swift.link_blocked c.network c.flow q link = ok (.Ok blocked) ∧ pfc = link ∧
       q.pacing_timer_payload = c.parent.payload ∧
       SwiftSpec.onPace (senderConfigOf q) (swiftState g q) c.network.stop_time_ns.val c.parent.key.time_ns.val blocked = .ok sr ∧
-      senderConfigOf q' = senderConfigOf q ∧ swiftState g' q' = sr.state ∧
+      Became g g' q q' sr.state ∧ Recounted g g' q' 0 ∧ sourced.val = v.val + step.data.toList.length ∧
       Option.Rel (Emitted c.flow c.parent.key.time_ns) step.data sr.emitted ∧ step.tick_ns.map (·.val) = sr.paceTimerNs ∧
       step.timer_ns.map (·.val) = sr.rtoTimerNs := by
   obtain ⟨q1, blocked, out, q', kind1, token, gate, pace, rfl, link', _⟩ := PairTick.swift_ticked run
@@ -214,6 +216,7 @@ theorem swift_paces {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorSt
   obtain ⟨res, s', be, pe, nt, st, call, refines⟩ := SwiftProof.on_pace_refines q g.bytes_emitted g.packets_emitted
     g.next_emission.departure_time_ns g.next_emission.status c.network.stop_time_ns c.parent.key.time_ns blocked usual
   rw [on_pace_shared] at call
+  have token' : s'.pacing_timer_payload = q.pacing_timer_payload := pace_token _ call
   have pace := PairTick.swift_pace_plain pace
   unfold scalar.swift.pace at pace
   rw [call, bind_ok] at pace
@@ -235,25 +238,26 @@ theorem swift_paces {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorSt
     | none =>
       rw [has] at pace emitted
       dsimp only at pace
-      obtain ⟨_, _, pace⟩ := bound pace
+      obtain ⟨_, left, pace⟩ := bound pace
       simp only [Bool.false_eq_true, ite_false] at pace
       have eq := same pace
       simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at eq
       obtain ⟨rfl', rfl, rfl, rfl, rfl⟩ := eq
       obtain ⟨data, paced, late, record⟩ := out
       cases rfl'
-      exact ⟨blocked, s', sr, gate, rfl, link', token, spec, config, state, by rw [← emitted]; exact .none, tick, timer⟩
+      exact ⟨blocked, s', sr, gate, link', token, spec, ⟨config, token', state, rfl⟩, ⟨rfl, left_value left, rfl⟩, rfl, by rw [← emitted]; exact .none,
+        tick, timer⟩
     | some e =>
       rw [has] at pace emitted
       dsimp only at pace
-      obtain ⟨⟨r2, n1, s1⟩, _, pace⟩ := bound pace
+      obtain ⟨⟨r2, n1, s1⟩, names, pace⟩ := bound pace
       simp only [uncurry] at pace
       cases r2 with
       | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at pace
       | Ok id =>
       simp only [bind_ok] at pace
       obtain ⟨d, made, pace⟩ := bound pace
-      obtain ⟨_, _, pace⟩ := bound pace
+      obtain ⟨_, left, pace⟩ := bound pace
       simp only [Bool.false_eq_true, ite_false] at pace
       have eq := same pace
       simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at eq
@@ -261,17 +265,17 @@ theorem swift_paces {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorSt
       obtain ⟨data, paced, late, record⟩ := out
       cases rfl'
       cases same made
-      exact ⟨blocked, s', sr, gate, rfl, link', token, spec, config, state,
+      exact ⟨blocked, s', sr, gate, link', token, spec, ⟨config, token', state, rfl⟩, ⟨rfl, left_value left, rfl⟩, allocates_one _ names _ rfl,
         by rw [← emitted]; exact .some ⟨rfl, rfl, rfl, _, rfl, rfl⟩, tick, timer⟩
   · rename_i no _; cases no
   · exact refines.elim
 
 /-- **Each tick of a Swift sender is a step of the specification.** A tick of a sender that is no Swift pair has a row of
     its own. -/
-theorem swift_tick {flow : event.FlowId} {b : Born} (now : OccursAt net slot input.privateState.rest)
+theorem swift_tick {flow : event.FlowId} {token : Nat} {b : Born} (named : flow.val = token) (now : OccursAt net slot input.privateState.rest)
     (all : Healthy net ⟨id, .host, slot⟩ input) (does : PairTicks false flow input.privateState.rest (idle input) a b)
     (follows : Follows input a mark seq (takes input a none b) res) :
-    SwiftTick net a mark seq input res ∨ ∃ (position : Usize) (g : image.FlowGeneratorState), input.privateState.rest.finds flow (some position) ∧
+    SwiftTick net token a mark seq input res ∨ ∃ (position : Usize) (g : image.FlowGeneratorState), input.privateState.rest.finds flow (some position) ∧
       input.privateState.rest.state.generators.val[position.val]? = some g ∧ ∀ q, g.kind ≠ .Swift q := by
   obtain ⟨found, position, g, count, step, g', next, sourced, pfc, sel, finds, at', which, size, run, rfl⟩ := does
   have mem := List.mem_of_getElem? at'
@@ -285,33 +289,32 @@ theorem swift_tick {flow : event.FlowId} {b : Born} (now : OccursAt net slot inp
   cases same done
   have made := PairTick.swift_made _ run _ rfl
   rw [now.occurs.image] at run size
-  obtain ⟨blocked, q', r, gate, kind', rfl, token, spec, config', state, data, tick, timer⟩ := swift_paces kind inv run
+  obtain ⟨blocked, q', r, gate, rfl, token, spec, became, counts, one, data, tick, timer⟩ := swift_paces kind inv run
   subst own
-  exact .inl ⟨position, g, g', q, q', blocked, r, count, next, sourced, step.data, step.tick_ns, step.timer_ns, _, at', kind, token, config,
-    link_holds inv gate, spec, kind', config', state, made.flow, data, size, made.issued, tick, timer, rfl, follows⟩
+  exact .inl ⟨position, g, g', q, q', blocked, r, count, next, sourced, step.data, step.tick_ns, step.timer_ns, _, at', named, kind, token, config,
+    link_holds inv gate, spec, became, counts, data, size, made.issued, one, tick, timer, rfl, follows⟩
 
 /-! ## The retransmission timer -/
 
-/-- **A timeout of a Swift sender.** `onTimeout` is the step of the specification: the pair goes back to its oldest
-    unacknowledged byte. The new timers are those of the specification, and nothing else changes. -/
-def SwiftExpires (net : image.SimulationImage) (a : Raw) (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) :
-    Prop :=
+/-- **A timeout of a Swift sender.** `token` is the flow of the packet that the timer carries. `onTimeout` is the step of the specification: the
+    pair goes back to its oldest unacknowledged byte. The new timers are those of the specification, and nothing else changes. -/
+def SwiftExpires (net : image.SimulationImage) (token : Nat) (a : Raw) (seq : Nat) (input : RoleState Rows .host)
+    (res : TransitionResult Rows .host) : Prop :=
   let k := input.privateState.rest
   ∃ (position : Usize) (g g' : image.FlowGeneratorState) (q q' : image.SwiftGenerator) (r : SwiftSpec.TimeoutStepResult)
     (tick : Option U64) (deadline : U64),
-    k.state.generators.val[position.val]? = some g ∧ g.kind = .Swift q ∧ q.pacing_timer_payload = a.payload ∧ Configured net g.flow q ∧
-    SwiftSpec.liveTimeout (swiftState g q) a.key.time_ns.val = true ∧
+    k.state.generators.val[position.val]? = some g ∧ g.flow.val = token ∧ g.kind = .Swift q ∧ q.pacing_timer_payload = a.payload ∧
+    Configured net g.flow q ∧ SwiftSpec.liveTimeout (swiftState g q) a.key.time_ns.val = true ∧
     SwiftSpec.onTimeout (senderConfigOf q) (swiftState g q) net.stop_time_ns.val a.key.time_ns.val = .ok r ∧
-    g'.kind = .Swift q' ∧ senderConfigOf q' = senderConfigOf q ∧ swiftState g' q' = r.state ∧ g'.flow = g.flow ∧
-    deadline.val = r.newRtoNs ∧ tick.map (·.val) = r.paceTimerNs ∧
-    res.nextState.privateState.rest = { k with state := { k.state with generators := k.state.generators.set position g' } } ∧
-    res.nextState.serviceQueue = input.serviceQueue ∧ res.children = Alarm.sends a seq (Alarm.timers tick (some deadline))
+    Became g g' q q' r.state ∧ g'.feedback = g.feedback ∧ deadline.val = r.newRtoNs ∧ tick.map (·.val) = r.paceTimerNs ∧
+    Fires input a seq { k with state := { k.state with generators := k.state.generators.set position g' } } (Alarm.timers tick (some deadline)) res
 
-/-- **A Swift sender ignores a timer** that is not its own, or whose deadline it moved. -/
-def SwiftStale (im : SimulationImage Rows) (a : Raw) (input : RoleState Rows .host) : Prop :=
+/-- **A Swift sender ignores a timer** that is not its own, or whose deadline it moved. Nothing changes. -/
+def SwiftStale (token : Nat) (a : Raw) (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   ∃ (position : Usize) (g : image.FlowGeneratorState) (q : image.SwiftGenerator),
-    input.privateState.rest.state.generators.val[position.val]? = some g ∧ g.flow.val = tokenFlow im a ∧ g.kind = .Swift q ∧
-    ¬(SwiftSpec.liveTimeout (swiftState g q) a.key.time_ns.val = true ∧ q.pacing_timer_payload = a.payload)
+    input.privateState.rest.state.generators.val[position.val]? = some g ∧ g.flow.val = token ∧ g.kind = .Swift q ∧
+    ¬(SwiftSpec.liveTimeout (swiftState g q) a.key.time_ns.val = true ∧ q.pacing_timer_payload = a.payload) ∧
+    Fires input a seq input.privateState.rest [] res
 
 /-- The test of the engine is the one of the specification. -/
 theorem live_iff {g : image.FlowGeneratorState} {q : image.SwiftGenerator} :
@@ -328,8 +331,7 @@ theorem swift_timeout {image : SimulationImage Rows} {h : model.TransitionHandle
     {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer} (now : OccursAt net slot input.privateState.rest)
     (all : Healthy net ⟨id, .host, slot⟩ input)
     (call : Alarm.Alarms image (Renews (tokenFlow image) anyQp) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    SwiftExpires net a seq input res ∨
-      SwiftStale image a input ∧ res.nextState.privateState.rest = input.privateState.rest ∧ res.children = [] ∨
+    SwiftExpires net (tokenFlow image a) a seq input res ∨ SwiftStale (tokenFlow image a) a seq input res ∨
       ∃ g ∈ input.privateState.rest.state.generators.val, g.flow.val = tokenFlow image a ∧ ∀ q, g.kind ≠ .Swift q := by
   obtain ⟨_, _, kind, _, _, _, _, _, _, rest, ops, last, out, renews, _, _, _, _, rfl⟩ := call
   obtain ⟨flow, position, i, g, new, carried, index, first, at', step, how⟩ := renews
@@ -342,16 +344,18 @@ theorem swift_timeout {image : SimulationImage Rows} {h : model.TransitionHandle
   cases new with
   | none =>
     obtain ⟨rfl, rfl⟩ := how
-    exact .inr (.inl ⟨⟨position, g, q, at', token, is, fun live => how' (live_iff.mpr live)⟩, rfl, rfl⟩)
+    exact .inr (.inl ⟨position, g, q, at', token, is, fun live => how' (live_iff.mpr live), rfl, rfl, rfl⟩)
   | some new =>
     obtain ⟨rfl, rfl⟩ := how
     obtain ⟨config, inv, _⟩ := all.pair now mem is
-    obtain ⟨due, _, _, _, _, _, made⟩ := how'
+    obtain ⟨due, _, q1, _, _, late', made⟩ := how'
+    have token' := timeout_token _ late'
     obtain ⟨live, mine⟩ := live_iff.mp due
     obtain ⟨q', r, deadline, is', late, spec, config', state, moved, tick, _⟩ := swiftQp_refines step is inv
     rw [now.occurs.image] at spec
-    refine .inl ⟨position, g, new.generator, q, q', r, new.tick, deadline, at', is, mine, config, live, spec, is', config', state,
-      by rw [made], moved, tick, ?_, rfl, by rw [← late]; rfl⟩
-    rw [made]; rfl
+    obtain rfl : q' = q1 := by rw [made] at is'; cases is'; rfl
+    refine .inl ⟨position, g, new.generator, q, q', r, new.tick, deadline, at', token, is, mine, config, live, spec,
+      ⟨config', token', state, by rw [made]⟩, by rw [made], moved, tick, ?_, by rw [← late]; rfl, rfl⟩
+    rw [← late, made]; rfl
 
 end DispatchProof.OnSpec
