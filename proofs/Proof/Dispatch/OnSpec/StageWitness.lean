@@ -2,13 +2,15 @@ import Proof.Accept.Stages
 import Proof.Accept.Images.StagesSelective
 import Proof.Dispatch.OnSpec.StageWaits
 import Proof.Dispatch.OnSpec.StageSelective
+import Proof.Dispatch.OnSpec.StageRate
 
 /-! # Compiled images that meet the premises of the rows with stages
 
 Two ring all-reduces of two hosts, from [Stages.toml](../../../../tests/accept/Stages.toml) and
 [StagesSelective.toml](../../../../tests/accept/StagesSelective.toml). The second one uses selective recovery on a link that PFC can pause. In
 both, two of the four pairs wait for a stage that has not started. `startable` checks `Startable` on the exact definitions, and `resting_run`
-says without a premise about the image that a shipped run from it never has a packet of a pair that waits. -/
+says without a premise about the image that a shipped run from it never has a packet of a pair that waits. Neither image has a rate source,
+so `rates_all` holds for them because there is nothing to check. -/
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open DispatchProof Model Completion SwitchArm Assembly Start
@@ -120,11 +122,47 @@ theorem startable : Startable compiled := by
 
 end DispatchProof.OnSpec
 
+/-- **`shipped_resting` for an image that the validator accepted**, with the premises of a stage. -/
+theorem DispatchProof.Accept.accepted_resting {HeapT M A Y : Type} [Ord M] {HPCC SPRAY SWIFT : Bool} {c : Containers HeapT M A}
+    {d : Driver A Rust Y} {sides : Start.Sides} {im : image.SimulationImage} {x final : Rust} {log : List (Visit HeapT M Rust)} {last'}
+    (a : Accepted HPCC SPRAY SWIFT im last') (plain : SWIFT = false) (stages : OnSpec.Startable im) {mode : scalar.ObservationMode}
+    (start : Start.Starts im mode x) {t : DispatchProof.Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
+    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y}
+    {frames : List (Frame Rows)}
+    (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
+      Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
+    ∀ f ∈ frames, ∃ s, OnSpec.Resting (Start.first HPCC SPRAY c d sides im x log).setting s ∧ f.parent ∈ s.pending ∧
+      f.input = s.localState f.node := by
+  subst plain
+  intro f mem
+  obtain ⟨s, rests, _, rest⟩ := OnSpec.shipped_resting a.premises.1 a.recovery stages start o run f mem
+  exact ⟨s, rests, rest⟩
+
+/-- What `accepted_resting` says of each shipped run from the image `im`, in short. -/
+def DispatchProof.Accept.RestingRun (im : image.SimulationImage) : Prop :=
+  ∀ {HeapT M A Y : Type} [Ord M] {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Start.Sides} {x final : Rust}
+    {log : List (Visit HeapT M Rust)} {mode : scalar.ObservationMode} (_ : Start.Starts im mode x)
+    {t : DispatchProof.Tables d (Start.first false false c d sides im x log).setting.image}
+    (_ : Driven (Start.first false false c d sides im x log).setting t) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y}
+    {frames : List (Frame Rows)}
+    (_ : let r := (Start.first false false c d sides im x log).setting
+      Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after),
+    ∀ f ∈ frames, ∃ s, OnSpec.Resting (Start.first false false c d sides im x log).setting s ∧ f.parent ∈ s.pending ∧
+      f.input = s.localState f.node
+
 namespace DispatchProof.Accept.Stages
 open DispatchProof.OnSpec
 attribute [local congr] lazy
 set_option maxHeartbeats 4000000
 startable_premise
+/-- The image has no rate source, so there is nothing to check. -/
+theorem rates_all : OnSpec.RatesAll compiled := fun h inS g inG r kind =>
+  absurd kind ((by look [] : ∀ h ∈ compiled.host_states.val, ∀ g ∈ h.generators.val, ∀ r, g.kind ≠ .Rate r) h inS g inG r)
+
+/-- **No state of a shipped run from this image has a packet of a pair that waits for its stage.** -/
+theorem resting_run : RestingRun compiled := fun start _ o _ _ _ _ _ _ run => by
+  obtain ⟨_, a⟩ := image_accepted
+  exact accepted_resting a rfl startable start o run
 end DispatchProof.Accept.Stages
 
 namespace DispatchProof.Accept.StagesSelective
@@ -170,6 +208,13 @@ theorem recovery : OnSpec.Recovery compiled := by
 
 theorem vetted : OnSpec.Vetted compiled := by apply vetted_of; each [HostArm.receiversOf] <;> simp
 
+theorem rates : OnSpec.Rates compiled := rates_of (by look [])
+
+theorem constants : OnSpec.Constants compiled := by
+  apply constants_of
+  each []
+  all_goals left; look []
+
 theorem answered : ∀ s ∈ compiled.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
     ∃ t ∈ compiled.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf compiled g.flow = some f →
       ∃ bytes caused, validate.packets.reply (reads (replyBytes compiled)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val := by
@@ -190,4 +235,12 @@ staging_premise
 startable_premise
 /-- **The validator accepted the image.** -/
 theorem image_accepted : ∃ last, Accepted false false false compiled last := by accepted
+/-- The image has no rate source, so there is nothing to check. -/
+theorem rates_all : OnSpec.RatesAll compiled := fun h inS g inG r kind =>
+  absurd kind ((by look [] : ∀ h ∈ compiled.host_states.val, ∀ g ∈ h.generators.val, ∀ r, g.kind ≠ .Rate r) h inS g inG r)
+
+/-- **No state of a shipped run from this image has a packet of a pair that waits for its stage.** -/
+theorem resting_run : RestingRun compiled := fun start _ o _ _ _ _ _ _ run => by
+  obtain ⟨_, a⟩ := image_accepted
+  exact accepted_resting a rfl startable start o run
 end DispatchProof.Accept.StagesSelective
