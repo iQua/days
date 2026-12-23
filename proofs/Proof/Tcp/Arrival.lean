@@ -35,6 +35,31 @@ def Reception (r r' : Rx) (start size total advance : ℕ) : Prop :=
   ReceiverAdmitted total r'.next_expected_sequence.val (heldOf r'.out_of_order) ∧
   r'.next_expected_sequence.val = r.next_expected_sequence.val + advance
 
+/-- **A segment that the receiver takes is a step of the specification**, from the success of the call. -/
+theorem received {node : Node} {r r' : Rx} {start size n : U64} {total : ℕ}
+    (domain : ReceiverAdmitted total r.next_expected_sequence.val (heldOf r.out_of_order))
+    (endPos : start.val + size.val ≤ total) (run : scalar.tcp.receive node r start size = ok (.Ok n, r')) :
+    Reception r r' start.val size.val total n.val := by
+  unfold scalar.tcp.receive at run
+  by_cases room : start.val + size.val ≤ word
+  · obtain ⟨stop, sum, val⟩ := add node start size room
+    simp only [sum, bind_ok, core.result.Result.Insts.CoreOpsTry.branch] at run
+    obtain ⟨r2, merged, run⟩ := stepped run
+    obtain ⟨d, moved, run⟩ := stepped run
+    simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at run
+    obtain ⟨rfl, rfl⟩ := run
+    obtain ⟨flow, ack, eq⟩ := receive_ran merged
+    have sem := Merge.merge_receive _ _ start.val stop.val domain.2.1
+    have valid := Merge.merge_admitted start.val stop.val domain (val ▸ endPos)
+    rw [← eq] at sem valid
+    have back := UScalar.sub_equiv r2.next_expected_sequence r.next_expected_sequence
+    rw [moved] at back
+    have back : _ ∧ r2.next_expected_sequence.val = d.val + r.next_expected_sequence.val ∧ _ := back
+    exact ⟨flow, ack, val ▸ sem, valid, by omega⟩
+  · rw [overflow node start size (Nat.lt_of_not_ge room)] at run
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+
 theorem receive (node : Node) (r : Rx) (start size total : U64)
     (domain : ReceiverAdmitted total.val r.next_expected_sequence.val (heldOf r.out_of_order))
     (endPos : start.val + size.val ≤ total.val)
@@ -42,20 +67,18 @@ theorem receive (node : Node) (r : Rx) (start size total : U64)
     ∃ n r', scalar.tcp.receive node r start size = ok (.Ok n, r') ∧
       Reception r r' start.val size.val total.val n.val := by
   obtain ⟨stop, sum, val⟩ := add node start size (le_trans endPos (fits total))
-  obtain ⟨r', run, flow, ack, sem⟩ := receive_refines r start stop domain.2.1 small
-  obtain ⟨r2, run2, valid⟩ := receive_admitted r start stop total.val domain (val ▸ endPos) small
-  simp only [run, ok.injEq] at run2
-  subst r2
+  obtain ⟨r', run, -, -, sem⟩ := receive_refines r start stop domain.2.1 small
   have le : r.next_expected_sequence.val ≤ r'.next_expected_sequence.val := by
     by_contra! h
     have covered := (sem.2 r'.next_expected_sequence.val).mpr (Or.inl (Or.inl h))
     rcases covered with lt | ⟨a, mem, lo, _⟩
     · exact (lt_irrefl _ lt)
     · exact not_le.mpr (Merge.canonical_mem sem.1 _ mem).1 lo
-  obtain ⟨d, sub, dv⟩ := Protocols.success (U64.sub_spec (x := r'.next_expected_sequence)
+  obtain ⟨d, sub, -⟩ := Protocols.success (U64.sub_spec (x := r'.next_expected_sequence)
       (y := r.next_expected_sequence) le)
-  refine ⟨d, r', ?_, flow, ack, val ▸ sem, valid, by omega⟩
-  simp only [scalar.tcp.receive, sum, bind_ok, core.result.Result.Insts.CoreOpsTry.branch, run, sub]
+  have run : scalar.tcp.receive node r start size = ok (.Ok d, r') := by
+    simp only [scalar.tcp.receive, sum, bind_ok, core.result.Result.Insts.CoreOpsTry.branch, run, sub]
+  exact ⟨d, r', run, received domain endPos run⟩
 
 theorem data_arrival (node : Node) (nodes total : U64) (r : Rx) (p : Packet) (h : Header) (dctcp : Bool)
     (cursor received sourced : U64)

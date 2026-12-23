@@ -28,7 +28,7 @@ private theorem drop_cons {L : List R} {i : ℕ} (h : i < L.length) :
 /-- Loop 0 keeps the held ranges ending before the segment. -/
 theorem loop0_spec (ranges : alloc.vec.Vec R) (start : U64) :
     ∀ (n : ℕ) (kept : alloc.vec.Vec R) (i : Usize), ranges.val.length - i.val = n →
-      i.val ≤ ranges.val.length → kept.val.length + (ranges.val.length - i.val) < Usize.max →
+      i.val ≤ ranges.val.length → kept.val.length + (ranges.val.length - i.val) ≤ Usize.max →
       ∃ kept' j, scalar.tcp_receive_range_loop0 ranges start kept i = ok (kept', j) ∧
         heldOf kept' = heldOf kept ++ (cut start.val ((ranges.val.drop i.val).map pr)).1 ∧
         (ranges.val.drop j.val).map pr = (cut start.val ((ranges.val.drop i.val).map pr)).2 ∧
@@ -148,6 +148,121 @@ theorem loop2_spec (ranges : alloc.vec.Vec R) :
     refine ⟨kept', run, ?_⟩
     rw [eq, dropi, iv']; simp [heldOf, kv]
 
+/-- A call that returned a value has returned one at each step. -/
+theorem stepped {α β : Type} {m : Result α} {f : α → Result β} {b : β} (run : (do let a ← m; f a) = ok b) :
+    ∃ a, m = ok a ∧ f a = ok b := by
+  cases m with
+  | ret a => exact ⟨a, rfl, by simpa using run⟩
+  | vis e k => cases e; simp at run
+  | div => simp at run
+
+private theorem pushed {v w : alloc.vec.Vec R} {x : R} (run : alloc.vec.Vec.push v x = ok w) : w.val = v.val ++ [x] := by
+  by_cases room : v.val.length < Usize.max
+  · obtain ⟨w', push, value⟩ := Protocols.success (Aeneas.Std.alloc.vec.Vec.push_spec v x (by omega))
+    rw [run, ok.injEq] at push
+    rw [push, value]
+  · unfold alloc.vec.Vec.push at run
+    dsimp only at run
+    split at run
+    · rw [ok.injEq] at run; rw [← run]; rw [alloc.vec.Vec.from_val, List.concat_eq_append]
+    · simp at run
+
+/-- Loop 2 keeps the remaining held ranges, from its success. -/
+theorem loop2_ran (ranges : alloc.vec.Vec R) : ∀ (n : ℕ) (kept kept' : alloc.vec.Vec R) (i : Usize), ranges.val.length - i.val = n →
+    scalar.tcp_receive_range_loop2 ranges kept i = ok kept' →
+      heldOf kept' = heldOf kept ++ (ranges.val.drop i.val).map pr := by
+  intro n
+  induction n with
+  | zero =>
+    intro kept kept' i hn run
+    rw [scalar.tcp_receive_range_loop2] at run
+    simp only [alloc.vec.Vec.len, UScalar.lt_equiv, Usize.ofNatCore_val_eq, show ¬i.val < ranges.val.length by omega,
+      ↓reduceIte, ok.injEq] at run
+    rw [← run, List.drop_eq_nil_of_le (by omega)]; simp
+  | succ n ih =>
+    intro kept kept' i hn run
+    have lt : i.val < ranges.val.length := by omega
+    rw [scalar.tcp_receive_range_loop2] at run
+    obtain ⟨x, get, xv⟩ := Protocols.success (Aeneas.Std.alloc.vec.Vec.index_usize_spec ranges i lt)
+    obtain ⟨i1, inc, iv⟩ := Protocols.success (Usize.add_spec (x := i) (y := 1#usize) (by scalar_tac))
+    have iv' : i1.val = i.val + 1 := by simpa using iv
+    simp only [alloc.vec.Vec.len, UScalar.lt_equiv, Usize.ofNatCore_val_eq, lt, ↓reduceIte,
+      Aeneas.Std.alloc.vec.Vec.index_slice_index, get, bind_ok] at run
+    obtain ⟨kept1, push, run⟩ := stepped run
+    simp only [inc, bind_ok] at run
+    rw [ih kept1 kept' i1 (by omega) run, iv', drop_cons lt, ← xv]
+    simp [heldOf, pushed push]
+
+/-- The parts of the shipped merge before it stores the ranges after the segment. -/
+private theorem receive_split (rx : image.TcpReceiverState) {start stop : U64} (some' : ¬stop ≤ start)
+    (new : ¬stop ≤ rx.next_expected_sequence) :
+    ∃ kept j low high, kept.val.length ≤ j.val ∧ j.val ≤ rx.out_of_order.val.length ∧
+      merge rx.next_expected_sequence.val (heldOf rx.out_of_order) start.val stop.val =
+        (if low.val ≤ rx.next_expected_sequence.val then (high.val, heldOf kept ++ (rx.out_of_order.val.drop j.val).map pr)
+         else (rx.next_expected_sequence.val, heldOf kept ++ (low.val, high.val) :: (rx.out_of_order.val.drop j.val).map pr)) ∧
+      scalar.tcp_receive_range rx start stop = (do
+        let (kept1, next) ← if low ≤ rx.next_expected_sequence then ok (kept, high) else do
+          let kept2 ← alloc.vec.Vec.push kept ({ start := low, «end» := high } : R)
+          ok (kept2, rx.next_expected_sequence)
+        let kept2 ← scalar.tcp_receive_range_loop2 rx.out_of_order kept1 j
+        ok { rx with next_expected_sequence := next, out_of_order := kept2 }) := by
+  have e1' : ¬stop.val ≤ start.val := by simpa using some'
+  have e2' : ¬stop.val ≤ rx.next_expected_sequence.val := by simpa using new
+  obtain ⟨kept, idx, run0, hk, hrest, -, ile, klen⟩ :=
+    loop0_spec rx.out_of_order start _ (alloc.vec.Vec.new R) 0#usize rfl (by simp) (by simp)
+  have z : (0#usize).val = 0 := rfl
+  simp only [z, Nat.sub_zero, List.drop_zero] at hk hrest klen
+  have hk' : heldOf kept = (cut start.val (heldOf rx.out_of_order)).1 := by
+    rw [hk]; simp [heldOf]
+  have hrest' : (rx.out_of_order.val.drop idx.val).map pr = (cut start.val (heldOf rx.out_of_order)).2 := by
+    rw [hrest]; rfl
+  obtain ⟨j, low, high, run1, habs, ij, jle⟩ := loop1_spec rx.out_of_order _ idx start stop rfl ile
+  rw [hrest'] at habs
+  refine ⟨kept, j, low, high, le_trans (by simpa using klen) ij, jle, ?_, ?_⟩
+  · unfold merge
+    rw [ite_eq_right (by omega), ← habs, hk']
+  · unfold scalar.tcp_receive_range
+    rw [ite_eq_right some', ite_eq_right new]
+    simp only [run0, run1, bind_ok, uncurry]
+
+/-- **`scalar::tcp_receive_range` is `Merge.merge`**, from its success. -/
+theorem receive_ran {rx rx' : image.TcpReceiverState} {start stop : U64} (run : scalar.tcp_receive_range rx start stop = ok rx') :
+    rx'.flow = rx.flow ∧ rx'.ack_size_bytes = rx.ack_size_bytes ∧
+      (rx'.next_expected_sequence.val, heldOf rx'.out_of_order) =
+        merge rx.next_expected_sequence.val (heldOf rx.out_of_order) start.val stop.val := by
+  by_cases e1 : stop ≤ start
+  · unfold scalar.tcp_receive_range at run
+    rw [ite_eq_left e1, ok.injEq] at run
+    unfold merge
+    rw [ite_eq_left (Or.inl (by simpa using e1)), run]; exact ⟨rfl, rfl, rfl⟩
+  by_cases e2 : stop ≤ rx.next_expected_sequence
+  · unfold scalar.tcp_receive_range at run
+    rw [ite_eq_right e1, ite_eq_left e2, ok.injEq] at run
+    unfold merge
+    rw [ite_eq_left (Or.inr (by simpa using e2)), run]; exact ⟨rfl, rfl, rfl⟩
+  obtain ⟨kept, j, low, high, -, -, merged, shape⟩ := receive_split rx e1 e2
+  rw [shape] at run
+  rw [merged]
+  by_cases lowF : low ≤ rx.next_expected_sequence
+  · rw [ite_eq_left lowF] at run
+    rw [ite_eq_left (by simpa using lowF)]
+    simp only [bind_ok, uncurry] at run
+    obtain ⟨kept3, rest, run⟩ := stepped run
+    rw [ok.injEq] at run
+    rw [← run, ← loop2_ran _ _ _ _ _ rfl rest]; exact ⟨rfl, rfl, rfl⟩
+  · rw [ite_eq_right lowF] at run
+    rw [ite_eq_right (by simpa using lowF)]
+    obtain ⟨⟨kept2, next⟩, first, run⟩ := stepped run
+    obtain ⟨kept2', push, first⟩ := stepped first
+    simp only [ok.injEq, Prod.mk.injEq] at first
+    obtain ⟨rfl, rfl⟩ := first
+    obtain ⟨kept3, rest, run⟩ := stepped run
+    rw [ok.injEq] at run
+    rw [← run]
+    refine ⟨rfl, rfl, ?_⟩
+    rw [loop2_ran _ _ _ _ _ rfl rest]
+    simp [heldOf, pushed push, pr]
+
 /-- `scalar::tcp_receive_range` is `Merge.merge` on every receiver whose held ranges fit a
 vector with room for one more (any vector of 16-byte ranges in memory does). -/
 theorem receive_eq (rx : image.TcpReceiverState) (start stop : U64)
@@ -156,57 +271,20 @@ theorem receive_eq (rx : image.TcpReceiverState) (start stop : U64)
       rx'.flow = rx.flow ∧ rx'.ack_size_bytes = rx.ack_size_bytes ∧
       (rx'.next_expected_sequence.val, heldOf rx'.out_of_order) =
         merge rx.next_expected_sequence.val (heldOf rx.out_of_order) start.val stop.val := by
-  unfold scalar.tcp_receive_range merge
+  suffices ∃ rx', scalar.tcp_receive_range rx start stop = ok rx' from this.imp fun _ run => ⟨run, receive_ran run⟩
   by_cases e1 : stop ≤ start
-  · have e1' : stop.val ≤ start.val := by simpa using e1
-    rw [if_pos e1, if_pos (Or.inl e1')]; exact ⟨rx, rfl, rfl, rfl, rfl⟩
+  · unfold scalar.tcp_receive_range; rw [ite_eq_left e1]; exact ⟨_, rfl⟩
   by_cases e2 : stop ≤ rx.next_expected_sequence
-  · have e2' : stop.val ≤ rx.next_expected_sequence.val := by simpa using e2
-    rw [if_neg e1, if_pos e2, if_pos (Or.inr e2')]; exact ⟨rx, rfl, rfl, rfl, rfl⟩
-  have e1' : ¬stop.val ≤ start.val := by simpa using e1
-  have e2' : ¬stop.val ≤ rx.next_expected_sequence.val := by simpa using e2
-  rw [if_neg e1, if_neg e2, if_neg (by omega)]
-  set ranges := rx.out_of_order
-  obtain ⟨kept, idx, run0, hk, hrest, -, ile, klen⟩ :=
-    loop0_spec ranges start _ (alloc.vec.Vec.new R) 0#usize rfl (by simp) (by simp; omega)
-  have z : (0#usize).val = 0 := rfl
-  simp only [z, Nat.sub_zero, List.drop_zero] at hk hrest klen
-  have hk' : heldOf kept = (cut start.val (heldOf ranges)).1 := by
-    rw [hk]; simp [heldOf]
-  have hrest' : (ranges.val.drop idx.val).map pr = (cut start.val (heldOf ranges)).2 := by
-    rw [hrest]; rfl
-  obtain ⟨j, low, high, run1, habs, ij, jle⟩ := loop1_spec ranges _ idx start stop rfl ile
-  rw [hrest'] at habs
-  simp only [run0, run1, bind_ok, uncurry]
-  have klen' : kept.val.length ≤ idx.val := by simpa using klen
-  have hlow : (absorb start.val stop.val (cut start.val (heldOf ranges)).2).1 = low.val := by
-    rw [← habs]
-  have hhigh : (absorb start.val stop.val (cut start.val (heldOf ranges)).2).2.1 = high.val := by
-    rw [← habs]
-  have hrest2 : (absorb start.val stop.val (cut start.val (heldOf ranges)).2).2.2 =
-      (ranges.val.drop j.val).map pr := by rw [← habs]
-  simp only [hlow, hhigh, hrest2]
-  by_cases lowF : low ≤ rx.next_expected_sequence
-  · have lowF' : low.val ≤ rx.next_expected_sequence.val := by simpa using lowF
-    rw [if_pos lowF, if_pos lowF']
-    simp only [bind_ok, uncurry]
-    obtain ⟨kept3, run2, h3⟩ := loop2_spec ranges _ kept j rfl jle (by omega)
-    simp only [run2, bind_ok]
-    refine ⟨_, rfl, rfl, rfl, ?_⟩
-    show (high.val, heldOf kept3) = _
-    rw [h3, hk']
-  · have lowF' : ¬low.val ≤ rx.next_expected_sequence.val := by simpa using lowF
-    rw [if_neg lowF, if_neg lowF']
-    obtain ⟨kept2, push, kv⟩ := Protocols.success (Aeneas.Std.alloc.vec.Vec.push_spec kept
+  · unfold scalar.tcp_receive_range; rw [ite_eq_right e1, ite_eq_left e2]; exact ⟨_, rfl⟩
+  obtain ⟨kept, j, low, high, klen, jle, -, shape⟩ := receive_split rx e1 e2
+  rw [shape]
+  split
+  · obtain ⟨kept3, run2, -⟩ := loop2_spec rx.out_of_order _ kept j rfl jle (by omega)
+    simp only [bind_ok, uncurry, run2]; exact ⟨_, rfl⟩
+  · obtain ⟨kept2, push, kv⟩ := Protocols.success (Aeneas.Std.alloc.vec.Vec.push_spec kept
       ({ start := low, «end» := high } : R) (by omega))
-    simp only [push, bind_ok, uncurry]
-    obtain ⟨kept3, run2, h3⟩ := loop2_spec ranges _ kept2 j rfl jle (by simp [kv]; omega)
-    simp only [run2, bind_ok]
-    refine ⟨_, rfl, rfl, rfl, ?_⟩
-    show (rx.next_expected_sequence.val, heldOf kept3) = _
-    have k2 : heldOf kept2 = heldOf kept ++ [(low.val, high.val)] := by simp [heldOf, kv, pr]
-    rw [h3, k2, hk']
-    simp
+    obtain ⟨kept3, run2, -⟩ := loop2_spec rx.out_of_order _ kept2 j rfl jle (by simp [kv]; omega)
+    simp only [push, bind_ok, uncurry, run2]; exact ⟨_, rfl⟩
 
 /-- RFC 9293 §3.10.7.4: on every canonical receiver and every segment `[start, stop)`, the
 shipped merge holds exactly the old bytes and the segment's, in canonical form, with the

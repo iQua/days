@@ -22,7 +22,8 @@ open HostArm (kindOf pathsOf Known)
 variable {HeapT M A Y : Type} {im : Image} {l : Launch HeapT M A Y}
 
 /-- **What the validator checks of the senders** (`validate_generators`), beyond `Asked`: the data of a
-    TCP flow are TCP segments, both ends of it agree on DCTCP, and the calls for a queue pair and
+    TCP flow are TCP segments, both ends of it agree on DCTCP, a TCP receiver has the sender of its flow and holds
+    ranges of the bytes of the flow (`heard`), and the calls for a queue pair and
     for a DCQCN source returned without a refusal. The validator does not check `late`: a DCQCN
     source whose first tick is after the stop has room for the credit of one tick. The
     compiler starts each source without credit. -/
@@ -31,6 +32,9 @@ structure Bound (im : Image) : Prop where
     g.flow = q.flow → (∃ t, g.kind = .Tcp t) → ∃ d, q.kind = .TcpData d
   echoes : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ t, g.kind = .Tcp t → ∀ f,
     scalar.image_flow im g.flow = ok (.Ok f) → validate.tcp.dctcp t f.dctcp = ok true
+  heard : ∀ s ∈ im.host_states.val, ∀ r ∈ s.tcp_receivers.val, ∃ h ∈ im.host_states.val, ∃ g ∈ h.generators.val,
+    g.flow = r.flow ∧ ∃ t, g.kind = .Tcp t ∧
+      validate.tcp.receive_ranges r.next_expected_sequence r.out_of_order.deref t.total_bytes = ok (.Ok ())
   pairs : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ r, g.kind = .Roce r → validate.qp.mode r = ok (.Ok ()) ∧
     r.controller.config.validate = ok (.Ok ()) ∧ validate.dcqcn.controller_state r.controller = ok (.Ok ())
   rated : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ d, g.kind = .Dcqcn d →

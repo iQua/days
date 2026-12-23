@@ -263,6 +263,13 @@ theorem bound : Bound compiled := by
     look [alloc.vec.Vec.deref] at this
     obtain ⟨rfl | rfl, same⟩ := this <;> simp at same
     evaluate
+  · intro s ms r mr
+    look [] at ms
+    rcases ms with rfl | rfl <;> look [] at mr
+    subst mr
+    refine ⟨hosts[0], by look [], (hosts[0].generators.val[0]'(by look [])), List.getElem_mem _, by look [], ?_⟩
+    refine ⟨_, by simp only [hosts, List.getElem_cons_zero, vec_val]; rfl, ?_⟩
+    evaluate
   · intro s ms g mg r kind
     look [] at ms
     rcases ms with rfl | rfl <;> look [] at mg

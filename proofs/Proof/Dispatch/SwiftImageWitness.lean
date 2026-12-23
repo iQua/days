@@ -226,6 +226,9 @@ theorem bound : Bound compiled := by
     look [] at ms
     rcases ms with rfl | rfl <;> look [] at mg
     subst mg; simp at kind
+  · intro s ms r mr
+    look [] at ms
+    rcases ms with rfl | rfl <;> look [] at mr
   all_goals
     intro s ms g mg r kind
     look [] at ms
