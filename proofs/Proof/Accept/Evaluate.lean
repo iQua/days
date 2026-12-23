@@ -25,7 +25,7 @@ def callees (e : Expr) : MetaM (Array Name × Array Name) := do
   let env ← getEnv
   let from' (n : Name) (m : Name) := (env.getModuleIdxFor? n).any fun i => m.isSuffixOf env.header.moduleNames[i.toNat]!
   let image (n : Name) := (env.getModuleIdxFor? n).any fun i =>
-    [`Proof.Accept.Images, `Proof.Dispatch.SmallDcqcnImage, `Proof.Dispatch.SmallSwiftImage].any
+    [`Proof.Accept.Images, `Proof.Dispatch.SmallImage, `Proof.Dispatch.SmallDcqcnImage, `Proof.Dispatch.SmallSwiftImage].any
       (·.isPrefixOf env.header.moduleNames[i.toNat]!)
   let mut todo := e.getUsedConstants.toList
   let mut seen : NameSet := {}

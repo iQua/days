@@ -48,6 +48,13 @@ fn lean(value: &impl std::fmt::Debug) -> String {
                     rest = &rest[2..];
                     open.push("}");
                     out += "{";
+                    // `Debug` shows the congestion control of a pair only if it is not DCQCN. It is the last field.
+                    if token == "RoceGenerator" {
+                        let end = &rest[rest.find("window_parked").unwrap()..];
+                        if !end[..end.find('}').unwrap()].contains("congestion_control") {
+                            out += " congestion_control := .Dcqcn,";
+                        }
+                    }
                 } else {
                     write!(out, ".{token} ").unwrap();
                 }
