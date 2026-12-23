@@ -15,6 +15,14 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm HostArm Assembly
 open SelectiveProof (Live Held ReceiverInv CursorLeMin waitsOn)
 
+/-- **The set of a class holds exactly the pairs with a record of the class that are active and wait for the link.** A pair is not active
+    while its stage has not started. -/
+def HeldSets (net : image.SimulationImage) (active : Nat → Prop) (gens : List image.FlowGeneratorState)
+    (sel : Option roce_selective.HostSelectiveRoceState) (link : Option image.HostPfcState) : Prop :=
+  ∀ l, link = some l → ∀ (i : Nat) g r s cls, gens[i]? = some g → g.kind = .Roce r → recordFor sel g.flow = some s →
+    scalar.image_flow_priority net g.flow = ok (.Ok cls) → ∀ (c : Nat) w,
+      l.pause_parked.val[c]? = some w → (i ∈ members w ↔ c = cls.val ∧ active i ∧ Held g r s)
+
 /-- **The pairs with selective records of a host are in a good state.** `gens`, `sel` and `link` are the present senders, records
     and link. `active` says which places belong to no stage that waits. In a run with the telemetry of HPCC the sets of the link
     are left open. -/
@@ -22,9 +30,7 @@ structure Recovers (HPCC : Bool) (net : image.SimulationImage) (active : Nat →
     (sel : Option roce_selective.HostSelectiveRoceState) (link : Option image.HostPfcState) : Prop where
   live : ∀ (i : Nat) g r s, gens[i]? = some g → g.kind = .Roce r → recordFor sel g.flow = some s → Live g r s
   order : HPCC = false → ∀ l, link = some l → Ordered8 l.pause_parked
-  held : HPCC = false → ∀ l, link = some l → ∀ (i : Nat) g r s cls, gens[i]? = some g → g.kind = .Roce r →
-    recordFor sel g.flow = some s → scalar.image_flow_priority net g.flow = ok (.Ok cls) → ∀ (c : Nat) w,
-      l.pause_parked.val[c]? = some w → (i ∈ members w ↔ c = cls.val ∧ active i ∧ Held g r s)
+  held : HPCC = false → HeldSets net active gens sel link
   receivers : ∀ state, sel = some state → ∀ p ∈ state.receivers.val, ReceiverInv p
 
 /-! ## The records of a host -/
@@ -119,11 +125,10 @@ section
 variable {HPCC : Bool} {net : image.SimulationImage} {active : Nat → Prop} {gens gens' : List image.FlowGeneratorState}
   {sel sel' : Option roce_selective.HostSelectiveRoceState} {link link' : Option image.HostPfcState}
 
-theorem Recovers.carry (old : Recovers HPCC net active gens sel link) (path : Path Carry gens gens')
-    (records : ∀ flow, recordFor sel' flow = recordFor sel flow)
-    (receivers : ∀ state, sel' = some state → ∀ p ∈ state.receivers.val, ReceiverInv p)
-    (sets : HPCC = false → ∀ l', link' = some l' → ∃ l, link = some l ∧ l'.pause_parked = l.pause_parked) :
-    Recovers HPCC net active gens' sel' link' := by
+/-- What `Carry` says of the pair at one place. -/
+theorem carried_back (path : Path Carry gens gens') {i : Nat} {g' : image.FlowGeneratorState} {r' : image.RoceGenerator} (at' : gens'[i]? = some g')
+    (kind' : g'.kind = .Roce r') : ∃ g r, gens[i]? = some g ∧ g.kind = .Roce r ∧ g'.flow = g.flow ∧
+      ∀ s, (Live g r s → Live g' r' s) ∧ (Held g' r' s ↔ Held g r s) := by
   have one : ∀ {g g'}, Relation.ReflTransGen Carry g g' → Carry g g' := fun path => by
     induction path with
     | refl => exact fun r is => ⟨r, is, rfl, fun _ => ⟨id, Iff.rfl⟩⟩
@@ -132,24 +137,31 @@ theorem Recovers.carry (old : Recovers HPCC net active gens sel link) (path : Pa
       obtain ⟨r1, is1, flow1, all1⟩ := last r is
       obtain ⟨r2, is2, flow2, all2⟩ := ih r1 is1
       exact ⟨r2, is2, flow1.trans flow2, fun s => ⟨(all1 s).1 ∘ (all2 s).1, (all1 s).2.trans (all2 s).2⟩⟩
-  have back : ∀ {i : Nat} {g' r'}, gens'[i]? = some g' → g'.kind = .Roce r' → ∃ g r, gens[i]? = some g ∧ g.kind = .Roce r ∧
-      g'.flow = g.flow ∧ ∀ s, (Live g r s → Live g' r' s) ∧ (Held g' r' s ↔ Held g r s) := by
-    intro i g' r' at' kind'
-    obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
-    have size : gens.length = gens'.length := List.Forall₂.length_eq path
-    have step := (List.forall₂_iff_get.mp path).2 i (size ▸ inside) inside
-    simp only [List.get_eq_getElem, eq] at step
-    obtain ⟨r, kind, rest⟩ := one step r' kind'
-    exact ⟨_, r, List.getElem?_eq_getElem (size ▸ inside), kind, rest⟩
-  refine ⟨fun i g' r' s at' kind' look => ?_, fun off l' is => ?_, fun off l' is i g' r' s cls at' kind' look class' c w there => ?_, receivers⟩
-  · obtain ⟨g, r, at1, kind, flow, all⟩ := back at' kind'
+  obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
+  have size : gens.length = gens'.length := List.Forall₂.length_eq path
+  have step := (List.forall₂_iff_get.mp path).2 i (size ▸ inside) inside
+  simp only [List.get_eq_getElem, eq] at step
+  obtain ⟨r, kind, rest⟩ := one step r' kind'
+  exact ⟨_, r, List.getElem?_eq_getElem (size ▸ inside), kind, rest⟩
+
+theorem HeldSets.carry (old : HeldSets net active gens sel link) (path : Path Carry gens gens') (records : ∀ flow, recordFor sel' flow = recordFor sel flow)
+    (sets : ∀ l', link' = some l' → ∃ l, link = some l ∧ l'.pause_parked = l.pause_parked) : HeldSets net active gens' sel' link' := by
+  intro l' is i g' r' s cls at' kind' look class' c w there
+  obtain ⟨g, r, at1, kind, flow, all⟩ := carried_back path at' kind'
+  obtain ⟨l, was, same'⟩ := sets l' is
+  rw [(all s).2]
+  exact old l was i g r s cls at1 kind (by rw [← flow, ← records]; exact look) (flow ▸ class') c w (same' ▸ there)
+
+theorem Recovers.carry (old : Recovers HPCC net active gens sel link) (path : Path Carry gens gens')
+    (records : ∀ flow, recordFor sel' flow = recordFor sel flow)
+    (receivers : ∀ state, sel' = some state → ∀ p ∈ state.receivers.val, ReceiverInv p)
+    (sets : HPCC = false → ∀ l', link' = some l' → ∃ l, link = some l ∧ l'.pause_parked = l.pause_parked) :
+    Recovers HPCC net active gens' sel' link' := by
+  refine ⟨fun i g' r' s at' kind' look => ?_, fun off l' is => ?_, fun off => (old.held off).carry path records (sets off), receivers⟩
+  · obtain ⟨g, r, at1, kind, flow, all⟩ := carried_back path at' kind'
     exact (all s).1 (old.live i g r s at1 kind (by rw [← flow, ← records]; exact look))
   · obtain ⟨l, was, same'⟩ := sets off l' is
     rw [same']; exact old.order off l was
-  · obtain ⟨g, r, at1, kind, flow, all⟩ := back at' kind'
-    obtain ⟨l, was, same'⟩ := sets off l' is
-    rw [(all s).2]
-    exact old.held off l was i g r s cls at1 kind (by rw [← flow, ← records]; exact look) (flow ▸ class') c w (same' ▸ there)
 
 /-! ## A step of one pair -/
 
