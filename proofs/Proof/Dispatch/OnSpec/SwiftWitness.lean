@@ -62,6 +62,7 @@ theorem spec_premises : SwiftApproved compiled ∧ OnSpec.Checked compiled ∧ O
   have none' : ∀ h ∈ compiled.host_states.val, ∀ g ∈ h.generators.val, (∀ c, g.kind ≠ .Constant c) ∧ ∀ r, g.kind ≠ .Rate r := by look []
   exact ⟨approved, {
     recovery := .bare fun h mem => by look [] at mem; rcases mem with rfl | rfl <;> rfl
+    hpcc := fun on => absurd (approved.flag.symm.trans on) (by simp)
     vetted := vetted
     constants := ⟨fun h mh i g at' _ c is => absurd is ((none' h mh g (List.mem_of_getElem? at')).1 c),
       fun _ _ _ h mh i g at' _ c is => absurd is ((none' h mh g (List.mem_of_getElem? at')).1 c)⟩

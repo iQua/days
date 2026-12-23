@@ -424,15 +424,19 @@ structure Startable (im : image.SimulationImage) : Prop where
   staffed : Staffed im
   /-- No stage has counted more ends than it waits for. -/
   within : ∀ s ∈ im.host_states.val, Within s.stages.val
-  /-- A pair whose stage has not started has done nothing (`validate.qp.unreleased`). -/
-  idle : ∀ s ∈ im.host_states.val, ∀ (i : Nat) (g : image.FlowGeneratorState) (r : image.RoceGenerator), Dormant s.stages.val i →
-    s.generators.val[i]? = some g → g.kind = .Roce r → Asleep g r
+  /-- A pair whose stage has not started has done nothing (`validate.qp.unreleased`, and for HPCC `validate_hpcc_generator`: "unreleased stage
+      cannot have armed or pending ticks"). -/
+  idle : ∀ s ∈ im.host_states.val, ∀ (i : Nat) (g : image.FlowGeneratorState), Dormant s.stages.val i → s.generators.val[i]? = some g →
+    QueuePair g → Unsent g
+  /-- Such a pair of HPCC does not wait for the link either. For RoCE this follows from `Bound.waits`. -/
+  unparked : ∀ s ∈ im.host_states.val, ∀ (i : Nat) (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator), Dormant s.stages.val i →
+    s.generators.val[i]? = some g → g.kind = .Hpcc q → ∀ l, s.pfc = some l → ∀ w ∈ l.pause_parked.val, i ∉ members w
   /-- **No initial data or feedback belongs to a pair whose stage has not started.** The validator refuses both now. Feedback is in
       `validate_packets` ("feedback packet targets unreleased RoCE stage"). Data has to lie below the bytes that the pair has sent
       (`validate.qp.packet`), and this pair has sent none. No checkpoint of a run is refused for it: by `resting` no state of a run
       from such an image has a packet like this in a queue or on a link. -/
-  unsent : ∀ q ∈ im.initial_packets.val, travels q = true → ∀ s ∈ im.host_states.val, ∀ (i : Nat) (g : image.FlowGeneratorState) (r : image.RoceGenerator),
-    Dormant s.stages.val i → s.generators.val[i]? = some g → g.kind = .Roce r → g.flow ≠ q.flow
+  unsent : ∀ q ∈ im.initial_packets.val, travels q = true → ∀ s ∈ im.host_states.val, ∀ (i : Nat) (g : image.FlowGeneratorState),
+    Dormant s.stages.val i → s.generators.val[i]? = some g → QueuePair g → g.flow ≠ q.flow
 
 /-- A flow without a record is bare, because the search always ends. -/
 theorem record_bare {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId} (absent : recordFor sel flow = none) :
@@ -444,11 +448,13 @@ theorem record_bare {sel : Option roce_selective.HostSelectiveRoceState} {flow :
   | some s => cases absent.symm.trans (recordFor_some look)
 
 /-- A pair that sleeps waits for nothing at the link, with or without a selective record. -/
-theorem asleep_unparked {im : image.SimulationImage} (recovery : Recovery im) {s : image.HostState} (inside : s ∈ im.host_states.val)
+theorem asleep_unparked {im : image.SimulationImage} (recovery : Recovery im) (stages : Startable im) {s : image.HostState} (inside : s ∈ im.host_states.val)
     {l : image.HostPfcState} (is : s.pfc = some l) (link : LinkSound im s s.generators.val s.stages.deref l)
     (flowed : ∀ g ∈ s.generators.val, ∃ f, flowOf im g.flow = some f) {i : Nat} (sleeps : Sleeps s s.stages.val i) :
     ∀ w ∈ l.pause_parked.val, i ∉ members w := by
-  obtain ⟨⟨t, stage, off⟩, g, r, at', kind⟩ := sleeps
+  obtain ⟨⟨t, stage, off⟩, g, at', ⟨r, kind⟩ | ⟨q, kind⟩⟩ := sleeps
+  swap
+  · exact stages.unparked s inside i g q ⟨t, stage, off⟩ at' kind l is
   intro w mem inside'
   obtain ⟨c, there⟩ := List.mem_iff_getElem?.mp mem
   obtain ⟨f, found⟩ := flowed g (List.mem_of_getElem? at')
@@ -489,12 +495,12 @@ theorem Resting.start {via : Wiring.Choices} {mode : scalar.ObservationMode} {c 
     obtain ⟨b, found, rfl⟩ := Option.map_eq_some_iff.mp stored
     have given := Start.image_packet (List.mem_of_find?_eq_some found)
     obtain ⟨h, _, state, _, _, same, _⟩ := whole mem first
-    obtain ⟨dormant, g, r₀, at', kind⟩ := sleeps
+    obtain ⟨dormant, g, at', pair⟩ := sleeps
     rw [state] at dormant
     change Dormant h.stages.val i at dormant
     rw [same] at dormant
     cases Option.some.inj (at₀.symm.trans at')
-    exact stages.unsent b given (by unfold travels; exact decide_eq_true carries) s₀ (List.mem_of_getElem? first) i _ r₀ dormant at₀ kind flow
+    exact stages.unsent b given (by unfold travels; exact decide_eq_true carries) s₀ (List.mem_of_getElem? first) i _ dormant at₀ pair flow
   have free : ∀ {k u}, r.facts.content x k = some u → Free r before k := by
     intro k u here carries f slept is
     obtain ⟨e, stored, _⟩ := Option.bind_eq_some_iff.mp (show (packets x k).bind _ = some u from here)
@@ -512,13 +518,13 @@ theorem Resting.start {via : Wiring.Choices} {mode : scalar.ObservationMode} {c 
         intro l port
         rcases link : s₀.pfc with _ | ⟨_, _, _ | (_ | _ | _)⟩ <;> rw [link] at port <;> cases port <;> exact ⟨_, rfl, rfl⟩
       refine ⟨List.forall₂_same.mpr (started p bound s₀ inside), fun i g sleeps at' => ?_, fun l is => ?_, fun i l sleeps is => ?_⟩
-      · obtain ⟨dormant, g₀, r₀, at₀, kind⟩ := sleeps
+      · obtain ⟨dormant, g₀, at₀, pair⟩ := sleeps
         cases Option.some.inj (at₀.symm.trans at')
-        exact ⟨r₀, kind, stages.idle s₀ inside i _ r₀ dormant at₀ kind⟩
+        exact stages.idle s₀ inside i _ dormant at₀ pair
       · obtain ⟨l₀, was, parked⟩ := old l is
         rw [parked]; exact (bound.waits s₀ inside l₀ was).order
       · obtain ⟨l₀, was, parked⟩ := old l is
-        rw [parked]; exact asleep_unparked recovery inside was (bound.waits s₀ inside l₀ was) (Start.Passed.flow_of p s₀ inside) sleeps
+        rw [parked]; exact asleep_unparked recovery stages inside was (bound.waits s₀ inside l₀ was) (Start.Passed.flow_of p s₀ inside) sleeps
     · rw [state]; change Within h.stages.val; rw [same]; exact stages.within s₀ inside
     · have good := recovery.started (HPCC := true) p bound inside
       refine .valid ?_ ?_ <;> rw [state]

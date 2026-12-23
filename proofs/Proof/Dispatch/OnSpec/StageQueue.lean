@@ -227,8 +227,7 @@ theorem Awake.tcps (awake : Awake W s₀ input.privateState.rest) (old : Sided n
     Tcps W input.privateState.rest.state.generators.val := by
   intro i g t at' kind
   refine awake i g at' fun sleeps => ?_
-  obtain ⟨r, is, _⟩ := old.1.asleep i g sleeps at'
-  cases kind.symm.trans is
+  rcases (old.1.asleep i g sleeps at').pair with ⟨_, is⟩ | ⟨_, is⟩ <;> cases kind.symm.trans is
 
 /-- The counts and the starts after the step `first`. -/
 theorem Adds.fed {first : Plan HostArm.Kept} {i : stage_index.HostStageSlot} {c : Board} {ms : List Begun} {sel side flow step}
@@ -463,8 +462,7 @@ theorem Adds.paces {image : SimulationImage Rows} {timed : Nat → Option Conten
     have made := ((PairTick.ticked step).packet d (Option.mem_toList.mp mem)).1
     rw [show d.flow = g.flow from made.trans own.symm]
     refine awake _ g at' fun sleeps => ?_
-    obtain ⟨r, kind, still⟩ := old.1.asleep _ g sleeps at'
-    exact still.ticks kind step
+    exact (old.1.asleep _ g sleeps at').ticks step
   | source _ _ _ does =>
     obtain ⟨source, position, g, o, _, _, _, owner, at', step, rfl, rfl⟩ := does
     refine ⟨Tame.line tame fun d mem _ => ?_, rfl⟩
@@ -474,8 +472,7 @@ theorem Adds.paces {image : SimulationImage Rows} {timed : Nat → Option Conten
     simp only [HostArm.joining, Option.toList_some, List.singleton_append, List.mem_singleton] at mem
     rw [mem, ← now.occurs.named has (owner_first read head) at']
     refine awake _ g at' fun sleeps => ?_
-    obtain ⟨r, kind, _⟩ := old.1.asleep _ g sleeps at'
-    exact sourceless kind step
+    exact pair_sourceless step (old.1.asleep _ g sleeps at').pair
   | compute _ _ _ _ does => exact ticks does
   | message _ _ _ does => exact ticks does
 
@@ -534,13 +531,12 @@ theorem Adds.step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq : 
     rw [planned]
     -- A packet of a flow in `W` would be of a sender that sleeps, and the index finds this sender.
     have quiet : ∀ {position : Usize} {g}, input.privateState.rest.finds d.flow (some position) →
-        input.privateState.rest.state.generators.val[position.val]? = some g → (∀ r, g.kind ≠ .Roce r) → ¬W d.flow := by
+        input.privateState.rest.state.generators.val[position.val]? = some g → ¬QueuePair g → ¬W d.flow := by
       intro position g found at' plain bad
       have own := now.occurs.named found.choose_spec.1 found.choose_spec.2 at'
       rw [← own] at bad
       refine awake _ g at' (fun sleeps => ?_) bad
-      obtain ⟨r, kind, _⟩ := old.1.asleep _ g sleeps at'
-      exact plain r kind
+      exact plain (old.1.asleep _ g sleeps at').pair
     refine ⟨Tame.line tame ?_, rfl⟩
     cases does with
     | preloaded alone =>
@@ -560,9 +556,7 @@ theorem Adds.step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq : 
       obtain rfl : p = _ := by simpa using mem
       exact quiet found at' (constant_plain step)
     | tcp found _ at' one' _ _ prepares _ stored =>
-      have free := quiet found at' fun r kind => by
-        unfold scalar.tcp.initial at one'
-        simp [kind] at one'
+      have free := quiet found at' (initial_source one')
       intro p mem _
       rcases List.mem_cons.mp mem with rfl | mem
       · exact free

@@ -1,4 +1,4 @@
-import Proof.Dispatch.OnSpec.HostControl
+import Proof.Dispatch.OnSpec.StageLink
 
 /-! # Which senders a restart is for
 

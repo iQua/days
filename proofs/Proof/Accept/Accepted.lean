@@ -77,6 +77,7 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   heard : Heard im
   bound : Bound im
   recovery : OnSpec.Recovery im
+  hpcc : scalar.image_has_hpcc im = ok true → OnSpec.HpccChecked im
   vetted : OnSpec.Vetted im
   constants : OnSpec.ConstantsAll im
   numbered : OnSpec.PacketsApart im

@@ -1,4 +1,5 @@
 import Proof.Dispatch.OnSpec.SelectiveSound
+import Proof.Dispatch.OnSpec.HpccReceiver
 import Proof.Dispatch.OnSpec.StageRate
 import Proof.Dispatch.OnSpec.StageSourceIds
 import Proof.Dispatch.OnSpec.SwiftSound
@@ -17,6 +18,7 @@ open HostArm (Staffed)
     for each field what the shipped code checks, and what only the compiler guarantees. -/
 structure Checked (im : image.SimulationImage) : Prop where
   recovery : Recovery im
+  hpcc : scalar.image_has_hpcc im = ok true → HpccChecked im
   vetted : Vetted im
   constants : ConstantsAll im
   numbered : PacketsApart im
@@ -32,7 +34,8 @@ theorem Startable.flat {im : image.SimulationImage} (none' : ∀ s ∈ im.host_s
     joined := ⟨fun s mem p r at' => absurd at' (off s mem p r), fun s mem p r at' => absurd at' (off s mem p r)⟩
     staffed := ⟨fun s mem _ _ _ _ _ at' => absurd at' (off s mem _ _)⟩
     within := fun s mem p r at' => absurd at' (off s mem p r)
-    idle := fun s mem _ _ _ ⟨r, at', _⟩ => absurd at' (off s mem _ r)
-    unsent := fun _ _ _ s mem _ _ _ ⟨r, at', _⟩ => absurd at' (off s mem _ r) }
+    idle := fun s mem _ _ ⟨r, at', _⟩ => absurd at' (off s mem _ r)
+    unparked := fun s mem _ _ _ ⟨r, at', _⟩ => absurd at' (off s mem _ r)
+    unsent := fun _ _ _ s mem _ _ ⟨r, at', _⟩ => absurd at' (off s mem _ r) }
 
 end DispatchProof.OnSpec

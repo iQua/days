@@ -151,7 +151,7 @@ CPU-1 and CPU-16 exercise the same backend.
   the premise, the scenario compiler, a contract of a library container or
   the memory, or a size limit of the proof. `run_on_spec` and `swift_run_on_spec`
   prove that each step of the run is the step of its protocol's specification,
-  except for the steps that `Unlinked` and `SwiftUnlinked` list. Not covered are a run that returns an error, whether a run
+  except for the steps of a run without Swift that `Unlinked` lists. Not covered are a run that returns an error, whether a run
   returns, the step from the final state to the `RunResult`, and the rows of
   the schedulers, the ECN queues and the transports. The extraction has
   debug assertions on, so a release build that would fail one is not covered.

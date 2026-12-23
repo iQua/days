@@ -44,6 +44,10 @@ theorem HpccFree.here (free : HpccFree net) (now : OccursAt net slot k) (first :
   cases kind : g₀.kind <;> rw [kind] at kinds <;> try cases kinds
   exact free s₀ (List.mem_of_getElem? first) g₀ (List.mem_of_getElem? at₀) _ kind
 
+/-- No sender with HPCC waits for the link. -/
+theorem OccursAt.none_waits (now : OccursAt net slot k) (free : HpccFree net) (first : net.host_states.val[slot]? = some s₀) : ¬OtherWaits k :=
+  fun ⟨_, _, _, _, _, _, _, q, at', kind⟩ => free.here now first at' q kind
+
 /-- The sender of a flow is the RoCE pair `g`, so no other sender has the flow. -/
 theorem OccursAt.no_other (now : OccursAt net slot k) (one : OneSender net) {i n : Nat} {g : image.FlowGeneratorState}
     (at' : k.state.generators.val[i]? = some g) (flow : g.flow.val = n) (roce : ∃ r, g.kind = .Roce r) : ¬OtherSender k n := by

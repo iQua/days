@@ -1,4 +1,4 @@
-import Proof.Dispatch.OnSpec.StageLink
+import Proof.Dispatch.OnSpec.RestartedPairs
 import Proof.Dispatch.OnSpec.SwitchCredits
 
 /-! # Pause frames and credit returns at a host
@@ -98,9 +98,9 @@ def HostRefunded (content : Nat → Nat → Option Content) (a : Raw) (seq : U64
     res.nextState.privateState.waiting = waiting ∧
     res.nextState.privateState.rest = { kept with state := { kept.state with generators := gens, pfc := some link' } }
 
-/-- A sender that waits for the link is no RoCE pair with DCQCN: it uses HPCC. -/
+/-- A sender with HPCC waits for the link. -/
 def OtherWaits (k : HostArm.Kept) : Prop :=
-  ∃ link, k.state.pfc = some link ∧ ∃ w ∈ link.pause_parked.val, ∃ i ∈ members w, ∃ g, k.state.generators.val[i]? = some g ∧ Unpaired g
+  ∃ link, k.state.pfc = some link ∧ ∃ w ∈ link.pause_parked.val, ∃ i ∈ members w, ∃ g q, k.state.generators.val[i]? = some g ∧ g.kind = .Hpcc q
 
 /-! ## The restarts -/
 
@@ -326,7 +326,7 @@ private theorem listed (first : net.host_states.val[slot]? = some s₀) (side : 
   obtain ⟨r, kind⟩ := pair
   exact ⟨r, kind, fun bare => side.good now first (List.mem_of_getElem? at') r kind bare, fun s => side.pairs.live i g r s at' kind⟩
 
-/-- **Each pause or resume frame at a host is a step of the PFC specification**, or a sender with HPCC waits. -/
+/-- **Each pause or resume frame at a host is a step of the PFC specification**, or it starts a sender with HPCC again. -/
 theorem host_commanded {content : Nat → Nat → Option Content}
     (first : net.host_states.val[slot]? = some s₀) (side : Sided net s₀ input.privateState.rest)
     (links : LinkSide net s₀ input.privateState.rest) (now : OccursAt net slot input.privateState.rest) (arrives : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0)
@@ -360,7 +360,8 @@ theorem host_commanded {content : Nat → Nat → Option Content}
     case neg =>
       push Not at plain
       obtain ⟨p, mem, g, there, other⟩ := plain
-      exact .inr ⟨link, port, class', List.mem_of_getElem? at', p.val, List.mem_map_of_mem (which ▸ mem), g, there, other⟩
+      obtain ⟨q, kind⟩ := restarted_pairs starts now.occurs.counted p mem g there other
+      exact .inr ⟨link, port, class', List.mem_of_getElem? at', p.val, List.mem_map_of_mem (which ▸ mem), g, q, there, kind⟩
     refine .inl ⟨packet, header, link, sets, left, ready, positions.val, timers'.val, (keptSenders after), brings, kind, port, fun mask before outside => ?_, ?_, ?_,
       follows.sends, wakes.trans stirs, follows.queue, serves, waits, follows.rest⟩
     · refine ⟨(spec mask before).2.2, (rings mask before outside).1, fun i g r o cls here => ?_⟩
@@ -388,7 +389,7 @@ theorem class_below {net : image.SimulationImage} (classes : SwitchArrive.Classe
     cases same run
     exact (classes flow f (by simp [flowOf, look])).1
 
-/-- **Each credit return at a host is a refund of the credit specification**, or a sender with HPCC waits. -/
+/-- **Each credit return at a host is a refund of the credit specification**, or it starts a sender with HPCC again. -/
 theorem host_refunded {content : Nat → Nat → Option Content} (classed : SwitchArrive.Classed net)
     (flowed : ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, ∃ f, flowOf net g.flow = some f)
     (first : net.host_states.val[slot]? = some s₀) (side : Sided net s₀ input.privateState.rest)
@@ -410,9 +411,10 @@ theorem host_refunded {content : Nat → Nat → Option Content} (classed : Swit
   by_cases plain : ∀ p ∈ positions.val, ∀ g, input.privateState.rest.state.generators.val[p.val]? = some g → ¬Unpaired g
   case neg =>
     push Not at plain
-    obtain ⟨p, mem, g, there, other⟩ := plain
-    obtain ⟨⟨c, w, at', mem⟩, _⟩ := (chosen p).mp mem
-    exact .inr ⟨link, port, w, List.mem_of_getElem? (parked ▸ at'), p.val, List.mem_map_of_mem mem, g, there, other⟩
+    obtain ⟨p, mem', g, there, other⟩ := plain
+    obtain ⟨⟨c, w, at', mem⟩, _⟩ := (chosen p).mp mem'
+    obtain ⟨q, kind⟩ := restarted_pairs starts now.occurs.counted p mem' g there other
+    exact .inr ⟨link, port, w, List.mem_of_getElem? (parked ▸ at'), p.val, List.mem_map_of_mem mem, g, q, there, kind⟩
   have single : ∀ p ∈ positions.val, ∀ (c c' : Nat) w w', link1.pause_parked.val[c]? = some w → link1.pause_parked.val[c']? = some w' →
       p ∈ w.entries → p ∈ w'.entries → c = c' := by
     intro p mem c c' w w' at1 at2 mem1 mem2

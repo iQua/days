@@ -119,6 +119,9 @@ inductive OnSpec (r : Setting HeapT M A Y) : Frame Rows → Prop
       that list it. -/
   | stagedSelectiveReply {id slot a mark seq input res} (row : StagedSelectiveReply r.net r.values.content a seq input res) :
       OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- HPCC data arrives at its receiver. Its bytes may count for a stage. -/
+  | hpccData {id slot a mark seq input res} (row : HpccSegment r.net r.values.content r.values.carried a seq input res) :
+      OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A notice of another rank in the server arrives, and counts at the stages that list its flow. -/
   | stageNotice {id slot a mark seq input res} (row : StageNotice r.net r.values.content a seq input res) :
       OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
@@ -180,10 +183,10 @@ inductive OnSpec (r : Setting HeapT M A Y) : Frame Rows → Prop
       (same : res.nextState.privateState.rest = input.privateState.rest) :
       OnSpec r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
 
-/-- The kinds of arriving packets whose handlers have no row yet: those of HPCC, and the control frames at a host in a run with HPCC. -/
+/-- The kinds of arriving packets whose handlers have no row yet: the feedback of HPCC, and the control frames at a host in a run with HPCC. -/
 def Open (HPCC : Bool) : HostArm.Kind → Prop
   | .pause | .credit => HPCC = true
-  | .hpccData | .hpccFeedback => True
+  | .hpccFeedback => True
   | _ => False
 
 /-- **The steps whose link to a specification is not yet proved.** -/
@@ -219,7 +222,7 @@ def StagedState (net : image.SimulationImage) (id slot : Nat) (input : RoleState
 theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .host} (one : OneSender r.net) (all : Controlled r.net)
     (separate : Edges.Separate r.net) (now : OccursAt r.net slot input.privateState.rest) (told : a.kind = .RemoteArrival → Told r.net r.values.content a)
     (hears : Listens r.net input.privateState.rest.state.tcp_receivers)
-    (staged : StagedState r.net id slot input) (links : r.HPCC = false → HostLinks r.net ⟨id, .host, slot⟩ input)
+    (staged : StagedState r.net id slot input) (telemetry : r.HPCC = true → Receiving input.privateState.rest.state) (links : r.HPCC = false → HostLinks r.net ⟨id, .host, slot⟩ input)
     (phase : a.key.phase.val = eventPhase (EventProof.kind a.kind))
     (begun : Sourcing r.net ⟨id, .host, slot⟩ input (wire a mark)) (constants : ConstantsAll r.net)
     (sized : a.kind = .PacketArrival → ∀ time d, r.brings a = some (time, d) → kindOf d.kind = .data ∧ (Given r.net (factsOf d) ∨ Edges.Fits r.net (factsOf d)))
@@ -314,6 +317,7 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
       by_cases flat : Unstaged r.net
       · exact .inl (.selectiveReply (selective_reply flat now (side.recovering (id := id)) does follows))
       exact .inl (.stagedSelectiveReply (staged_selective_reply one joined now side does follows))
+    | hpccData => exact .inl (.hpccData (hpcc_segment now one joined (telemetry does.1) does.2 follows))
     | notice => exact .inl (.stageNotice (stage_notice now one joined does follows))
     | pause =>
       exact (host_commanded first side (links (Bool.not_eq_true _ ▸ open') s₀ first) now call.remote (by rw [phase, call.remote]; rfl) does follows
@@ -402,7 +406,7 @@ theorem switch_step {input : RoleState Rows .switch} {res : TransitionResult Row
 /-- **Every step of a run without Swift is the step of its specification, or it is listed in `Unlinked`.** -/
 theorem steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode}
     {c : Containers HeapT M A} {d : Driver A Rust Y} (p : Start.Passed im via) (checked : Start.Bound im) (checks : Checked im) (separate : Edges.Separate im)
-    (own : r.net = im) (listed : Listed r.image r.values.identity) (stop : r.image.stopTimeNs = im.stop_time_ns.val) (fits : r.fits = Edges.Fits r.net)
+    (own : r.net = im) (flag : scalar.image_has_hpcc im = ok r.HPCC) (listed : Listed r.image r.values.identity) (stop : r.image.stopTimeNs = im.stop_time_ns.val) (fits : r.fits = Edges.Fits r.net)
     {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y} {log : List (Visit HeapT M Rust)}
     {frames : List (Frame Rows)} (start : Start.Starts im mode x)
     (run : Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after)
@@ -422,13 +426,14 @@ theorem steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} {mode 
     | true => exact monitored_metered p checked telemetry rfl start run f mem
     | false => exact monitored p checked telemetry rfl start run f mem
   have links := fun off => linking p checked checks.recovery separate checks.stages off rfl fits (fun mem => (staged mem).2.2.2) start run f mem
+  have telemetry := fun on : r.HPCC = true => receiving (checks.hpcc (on ▸ flag)).receivers start run f mem
   obtain ⟨⟨id, role, slot⟩, e, input, res⟩ := f
   simp only at member parent called pending eq time
   subst parent eq
   cases role with
   | host =>
     exact host_step p.single checked.controlled separate (occurs sync member)
-      (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) hears (staged mem) links (phased sync pending) begun checks.constants
+      (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) hears (staged mem) telemetry links (phased sync pending) begun checks.constants
       (fun kind _ _ came => brought_sized listed fits sync pending kind came) p.routed.classed (Start.Passed.flow_of p) (time.trans_eq stop) called
   | switch => exact switch_step (port sync member pending) (phased sync pending) p.routed.classed good called
 
