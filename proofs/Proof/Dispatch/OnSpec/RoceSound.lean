@@ -817,17 +817,17 @@ theorem constantless {a : Raw} {d : image.PacketDescriptor} {g g' : image.FlowGe
   obtain ⟨s, other⟩ := all _ step _ rfl
   rw [kind] at other; cases other
 
-theorem noticeless {a : Raw} {flow : event.FlowId} {g g' : image.FlowGeneratorState} {r : image.RoceGenerator} {o}
-    (kind : g.kind = .Roce r) (step : scalar.dcqcn.feedback a a.target flow g = ok (.Ok o, g')) : False := by
-  have all : Sizes.Holds (scalar.dcqcn.feedback a a.target flow g) fun res => ∀ t, res.1 = .Ok t → ∃ s, g.kind = .Dcqcn s := by
+/-- A notification is served only by a DCQCN source. -/
+theorem noticed {node : event.NodeId} {a : Raw} {flow : event.FlowId} {g g' : image.FlowGeneratorState} {o}
+    (step : scalar.dcqcn.feedback a node flow g = ok (.Ok o, g')) : ∃ d, g.kind = .Dcqcn d := by
+  have all : Sizes.Holds (scalar.dcqcn.feedback a node flow g) fun res => ∀ t, res.1 = .Ok t → ∃ s, g.kind = .Dcqcn s := by
     unfold scalar.dcqcn.feedback
     unwind
     all_goals intro t eq
     all_goals first
       | (simp at eq; done)
       | exact ⟨_, ‹g.kind = .Dcqcn _›⟩
-  obtain ⟨s, other⟩ := all _ step _ rfl
-  rw [kind] at other; cases other
+  exact all _ step _ rfl
 
 /-- **Each listed call that writes a Go-back-N sender keeps it in a good state.** The start of a stage is left out: the
     validator says nothing about `window_parked` of a sender that a later packet could reach before its stage starts. -/
@@ -884,7 +884,7 @@ theorem Good.moved {HPCC : Bool} {k : HostArm.Kept} {a : Raw} {g g' : image.Flow
   | tcpExpire step => unfold scalar.tcp.timeout at step; simp [kind] at step
   | constant count step => exact (constantless kind step).elim
   | source step => exact (sourceless kind step).elim
-  | cnp step => exact (noticeless kind step).elim
+  | cnp step => obtain ⟨_, other⟩ := noticed step; cases kind.symm.trans other
   | @ends message _ stage _ _ _ _ staged step =>
     cases message with
     | true => unfold StageEnds scalar.stage.notify at step; simp [kind] at step

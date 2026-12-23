@@ -1,4 +1,4 @@
-import Proof.Dispatch.OnSpec.State
+import Proof.Dispatch.OnSpec.Stageless
 import Proof.Dispatch.Occurs
 import Proof.Dispatch.TcpAckSpec
 
@@ -12,15 +12,6 @@ namespace DispatchProof.OnSpec
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm HostArm Assembly
-
-/-- A plan with no start of a stage is the plan itself. -/
-theorem withStarts_quiet {input : RoleState Rows .host} {first : Plan HostArm.Kept} {i : stage_index.HostStageSlot}
-    (index : first.rest.index = some i) (later : first.join.later = []) :
-    withStarts first i (boardAfter input first i) [] = first := by
-  obtain ⟨⟨⟨_⟩, _, _, _, _⟩, _, _, ⟨_⟩, _, _⟩ := first
-  simp only at index later
-  subst index later
-  simp [withStarts, boardAfter, portAfter, Kept.after]
 
 /-- **An acknowledgment at a TCP sender**, if it does not end a stage. -/
 def TcpAck (content : Nat → Nat → Option Content) (a : Raw) (seq : Nat) (input : RoleState Rows .host)

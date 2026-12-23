@@ -52,6 +52,32 @@ theorem occurs {HeapT M A Y : Type} {r : Setting HeapT M A Y} {x : Rust} {s : Ma
   have still : Still r.net x := inv.2.2.2.2.2.2.2.still
   exact ⟨x, h, still, host, state, index, net.trans still.image⟩
 
+/-- **What the run says of a packet that arrives**: it is one of the image, or its maker kept its size and its edge. -/
+def Told (net : image.SimulationImage) (content : Sent) (a : Raw) : Prop :=
+  ∀ packet, Brings content a packet → Given net (factsOf packet) ∨ Edges.Fits net (factsOf packet)
+
+theorem told {HeapT M A Y : Type} {r : Setting HeapT M A Y} (fits : r.fits = Edges.Fits r.net) {x : Rust} {s : MachineState Rows}
+    (sync : Synced r.image r.shape x s) {a : Raw} {mark : Bool} (pending : wire a mark ∈ s.pending) (arrives : Arrives (wire a mark)) :
+    Told r.net r.values.content a := by
+  obtain ⟨_, _, _, _, inv⟩ := sync
+  have during : r.During x s := inv.2.2.2.2.2.2.2
+  intro packet ⟨time, brought⟩
+  obtain ⟨c, here, there, _⟩ := during.comes _ pending arrives
+  cases Option.some.inj (there.symm.trans brought)
+  obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp here
+  split at is
+  · cases is
+  · obtain rfl : e.descriptor = packet := congrArg Prod.snd (Option.some.inj is)
+    have := during.fits _ (factsOf e.descriptor) (by change (packets x _).map _ = _; rw [stored]; rfl)
+    have this : Given r.net _ ∨ r.fits _ := this.imp (·.2) id
+    rwa [fits] at this
+
+/-- Feedback of a queue pair is of a flow without selective records. -/
+theorem Told.cumulative {net : image.SimulationImage} {content : Sent} {a : Raw} (told : Told net content a) (separate : Edges.Separate net)
+    {packet : image.PacketDescriptor} (brought : Brings content a packet) (kind : kindOf packet.kind = .feedback) {n : Nat}
+    (ends : edgeOf packet = some n) : Edges.Cumulative net packet.flow :=
+  Edges.cumulative_feedback separate _ (told _ brought) kind n ends
+
 /-- **What the run says of a switch LP** at an event of time `t`: it has one queue, its WFQ clock is valid and not ahead
     of `t`, and its queue is in the order of its discipline. -/
 structure Port (t : Nat) (st : RoleState Rows .switch) : Prop where

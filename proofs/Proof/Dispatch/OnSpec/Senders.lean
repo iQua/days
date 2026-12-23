@@ -1,4 +1,5 @@
 import Proof.Dispatch.OnSpec.DcqcnSound
+import Proof.Dispatch.OnSpec.Records
 import Proof.Dispatch.Occurs
 import Proof.Dispatch.Frames
 import Proof.Dispatch.StartArms
@@ -15,18 +16,22 @@ namespace DispatchProof.OnSpec
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open Model Completion SwitchArm HostArm Assembly Start
 
+/-- The sender is a queue pair without a selective record, so it recovers with Go-back-N. -/
+def GoesBack (k : HostArm.Kept) (g : image.FlowGeneratorState) : Prop := ∃ r, g.kind = .Roce r ∧ Bare k.state.roce_selective g.flow
+
 /-- No host has a stage of a collective. -/
 def Unstaged (net : image.SimulationImage) : Prop := ∀ s ∈ net.host_states.val, ¬Staged s.stages.val
 
-/-- **The sender `g` that started as `g₀` is in a good state**: it is a Go-back-N sender or a DCQCN source if `g₀` is one. -/
-structure Sound (net : image.SimulationImage) (g₀ g : image.FlowGeneratorState) : Prop where
-  pair : ∀ r₀, g₀.kind = .Roce r₀ → Edges.Cumulative net g₀.flow → ∃ r, g.kind = .Roce r ∧ g.flow = g₀.flow ∧ Good g r
+/-- **The sender `g` that started as `g₀` is in a good state**: it is a Go-back-N sender or a DCQCN source if `g₀` is one.
+    `s₀` is its host in the image. A queue pair with a selective record at its host is no Go-back-N sender. -/
+structure Sound (net : image.SimulationImage) (s₀ : image.HostState) (g₀ g : image.FlowGeneratorState) : Prop where
+  pair : ∀ r₀, g₀.kind = .Roce r₀ → Bare s₀.roce_selective g₀.flow → ∃ r, g.kind = .Roce r ∧ g.flow = g₀.flow ∧ Good g r
   source : ∀ d₀, g₀.kind = .Dcqcn d₀ → ∃ d, g.kind = .Dcqcn d ∧ Fed net.stop_time_ns g d
 
 /-- **Each sender of the LP is in a good state.** A switch has none. -/
 def Senders (net : image.SimulationImage) : ∀ n : NodeDescriptor, RoleState Rows n.kind → Prop
   | ⟨_, .host, slot⟩, st => ∀ s₀, net.host_states.val[slot]? = some s₀ →
-      List.Forall₂ (Sound net) s₀.generators.val st.privateState.rest.state.generators.val
+      List.Forall₂ (Sound net s₀) s₀.generators.val st.privateState.rest.state.generators.val
   | ⟨_, .switch, _⟩, _ => True
 
 /-- The check of the rates includes the check of the controller. -/
@@ -40,14 +45,14 @@ theorem controlled (c : dcqcn.DcqcnController) (check : validate.dcqcn.controlle
 
 /-- The checks of the validator are about each sender of the image. -/
 theorem started {im : image.SimulationImage} {via : Wiring.Choices} (p : Start.Passed im via) (bound : Bound im) :
-    ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Sound im g g := by
+    ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Sound im s g g := by
   intro s inS g inG
   refine ⟨fun r kind plain => ⟨r, kind, rfl, ?_⟩, fun d kind => ⟨d, kind, ?_⟩⟩
   · obtain ⟨mode, config, control⟩ := bound.pairs s inS g inG r kind
     have asked := p.asked s inS g inG
     unfold Asked at asked
     rw [kind] at asked
-    obtain ⟨back, none'⟩ := unrecorded_bare (plain s inS)
+    obtain ⟨back, none'⟩ := plain
     exact Good.start mode config (controlled _ control) (asked.1 back none')
   · obtain ⟨_, _, _, _, _, _, _, check⟩ := bound.rated s inS g inG d kind
     exact Fed.start kind (bound.late s inS g inG d kind) check
@@ -71,6 +76,15 @@ theorem OccursAt.unstaged (flat : Unstaged net) : ¬Staged k.state.stages.val :=
   rw [state]
   exact fun has => flat s₀ (List.mem_of_getElem? first) (Staged.planned eq.symm has)
 
+/-- The host has a selective record for a flow exactly if it has one in the image. -/
+theorem OccursAt.recorded {s₀ : image.HostState} (first : net.host_states.val[slot]? = some s₀) :
+    recorded k.state.roce_selective = recorded s₀.roce_selective := by
+  obtain ⟨x, s, still, host, state, _⟩ := now
+  have same := congrArg (·[slot]?) still.records
+  simp only [others, List.getElem?_map, List.getElem?_mapIdx, host, first, Option.map_some, Option.some.injEq] at same
+  rw [state]
+  exact same
+
 /-- The host has no selective record for a flow with cumulative feedback. -/
 theorem OccursAt.bare (flow : event.FlowId) (plain : Edges.Cumulative net flow) : Bare k.state.roce_selective flow := by
   obtain ⟨x, s, still, host, state, _⟩ := now
@@ -93,8 +107,9 @@ theorem Senders.step {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState 
   have image := now.occurs.image
   have counted := now.occurs.counted
   have alone := now.unstaged flat
-  have plain := now.bare
-  have one : ∀ {g₀ g g'}, Relation.ReflTransGen (Moved r.HPCC input.privateState.rest a) g g' → Sound r.net g₀ g → Sound r.net g₀ g' := by
+  have plain : ∀ flow, Bare s₀.roce_selective flow → Bare input.privateState.rest.state.roce_selective flow :=
+    fun _ => bare_same (now.recorded first)
+  have one : ∀ {g₀ g g'}, Relation.ReflTransGen (Moved r.HPCC input.privateState.rest a) g g' → Sound r.net s₀ g₀ g → Sound r.net s₀ g₀ g' := by
     intro g₀ g g' path sound
     induction path with
     | refl => exact sound
@@ -106,7 +121,7 @@ theorem Senders.step {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState 
       · obtain ⟨d1, kind, fed⟩ := ih.source d₀ kind₀
         rw [← image] at fed time ⊢
         exact fed.moved last alone time kind
-  exact compose (P := Sound r.net) (Q := Relation.ReflTransGen (Moved r.HPCC input.privateState.rest a)) (fun sound path => one path sound) (old s₀ first) path
+  exact compose (P := Sound r.net s₀) (Q := Relation.ReflTransGen (Moved r.HPCC input.privateState.rest a)) (fun sound path => one path sound) (old s₀ first) path
 
 /-- A switch step keeps no sender. The states of a run start and stay sound. -/
 theorem senders_sound {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode} {c : Containers HeapT M A}
@@ -146,8 +161,9 @@ variable {net : image.SimulationImage} {id slot : Nat} {input : RoleState Rows .
 
 /-- What `Senders` says of one sender of the host. -/
 theorem Senders.one (all : Senders net ⟨id, .host, slot⟩ input) (now : OccursAt net slot input.privateState.rest)
-    (mem : g ∈ input.privateState.rest.state.generators.val) : ∃ g₀, fixedOf g₀ = fixedOf g ∧ Sound net g₀ g := by
-  obtain ⟨x, s, still, host, state, _⟩ := now
+    (mem : g ∈ input.privateState.rest.state.generators.val) : ∃ s₀ g₀, recorded input.privateState.rest.state.roce_selective = recorded s₀.roce_selective ∧
+      fixedOf g₀ = fixedOf g ∧ Sound net s₀ g₀ g := by
+  have ⟨x, s, still, host, state, _⟩ := now
   have same := congrArg (·[slot]?) still.fixed
   simp only [senders, List.getElem?_map, host, Option.map_some] at same
   obtain ⟨s₀, first, eq⟩ := Option.map_eq_some_iff.mp same.symm
@@ -158,18 +174,18 @@ theorem Senders.one (all : Senders net ⟨id, .host, slot⟩ input) (now : Occur
   obtain ⟨g₀, at₀, eq⟩ := Option.map_eq_some_iff.mp same
   have two := (List.forall₂_iff_get.mp (all s₀ first)).2 i (List.getElem?_eq_some_iff.mp at₀).1 (List.getElem?_eq_some_iff.mp at').1
   simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp at₀).2, (List.getElem?_eq_some_iff.mp at').2] at two
-  exact ⟨g₀, eq, two⟩
+  exact ⟨s₀, g₀, now.recorded first, eq, two⟩
 
 /-- A Go-back-N sender of a run is in a good state. -/
 theorem Senders.good (all : Senders net ⟨id, .host, slot⟩ input) (now : OccursAt net slot input.privateState.rest)
     (mem : g ∈ input.privateState.rest.state.generators.val) {r : image.RoceGenerator} (kind : g.kind = .Roce r)
-    (plain : Edges.Cumulative net g.flow) : Good g r := by
-  obtain ⟨g₀, eq, sound⟩ := all.one now mem
+    (plain : Bare input.privateState.rest.state.roce_selective g.flow) : Good g r := by
+  obtain ⟨s₀, g₀, records, eq, sound⟩ := all.one now mem
   have flow : g₀.flow = g.flow := congrArg Prod.fst eq
   have eq := congrArg Prod.snd eq
   simp only [fixedOf, kind] at eq
   cases old : g₀.kind <;> rw [old] at eq <;> try cases eq
-  obtain ⟨r', kind', _, good⟩ := sound.pair _ old (flow ▸ plain)
+  obtain ⟨r', kind', _, good⟩ := sound.pair _ old (flow ▸ bare_same records.symm plain)
   cases kind.symm.trans kind'
   exact good
 
@@ -177,7 +193,7 @@ theorem Senders.good (all : Senders net ⟨id, .host, slot⟩ input) (now : Occu
 theorem Senders.fed (all : Senders net ⟨id, .host, slot⟩ input) (now : OccursAt net slot input.privateState.rest)
     (mem : g ∈ input.privateState.rest.state.generators.val) {d : image.DcqcnGenerator} (kind : g.kind = .Dcqcn d) :
     Fed net.stop_time_ns g d := by
-  obtain ⟨g₀, eq, sound⟩ := all.one now mem
+  obtain ⟨s₀, g₀, records, eq, sound⟩ := all.one now mem
   have eq := congrArg Prod.snd eq
   simp only [fixedOf, kind] at eq
   cases old : g₀.kind <;> rw [old] at eq <;> try cases eq

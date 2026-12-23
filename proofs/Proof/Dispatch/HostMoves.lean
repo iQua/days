@@ -1,3 +1,4 @@
+import Proof.Dispatch.OnSpec.Stageless
 import Proof.Dispatch.Open
 
 /-! # Which shipped calls move the senders of a host
@@ -12,9 +13,6 @@ namespace DispatchProof.OnSpec
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm HostArm Assembly
-
-/-- The host has a stage of a collective. -/
-def Staged (stages : List (Option image.CollectiveStage)) : Prop := ∃ s, some s ∈ stages
 
 /-- The plan of the stages does not change, so a host never gets its first stage. -/
 theorem Staged.planned {l l' : List (Option image.CollectiveStage)} (same : planned l' = planned l) (has : Staged l') : Staged l := by
@@ -316,12 +314,6 @@ theorem Moved.replies (names : Named input.privateState.rest) (does : hostReplie
     obtain ⟨_, _, _, _, _, _, _, _, _, _, counts, starts, rfl, _⟩ := does
     obtain ⟨-, C, -, -⟩ := noted (fixed := plannedOf) (fun _ _ => rfl) counts
     exact Moved.ensues (fun is => Staged.planned (l := input.privateState.rest.state.stages.val) C.same (by exact is)) starts
-
-/-- A record that a table answers with is in the table. -/
-theorem joined_mem {T : Type} {l : List (Option T)} {i : Nat} {s : T} (is : l[i]?.join = some s) : some s ∈ l := by
-  cases here : l[i]? with
-  | none => rw [here] at is; cases is
-  | some o => rw [here] at is; obtain rfl : o = some s := is; exact List.mem_of_getElem? here
 
 /-- **A pacing timer moves the senders only by listed calls.** -/
 theorem Moved.paces {image : SimulationImage Rows} {timed : Nat → Option Content} (names : Named input.privateState.rest)
