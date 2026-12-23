@@ -436,7 +436,9 @@ not all possible inputs.
 ## Verdicts
 
 Regenerate the extraction and build the project's proofs from clean
-sources for each verdict, locally and in CI. Cache only dependencies
+sources for each verdict, locally and in CI. `check.sh` does all of it.
+Before a merge it runs locally on the exact tree of the pull request; CI
+runs it on `main` after the merge. Cache only dependencies
 and tools. Never reuse our proof results, build outputs or a previous
 successful check. Real-run witnesses in CI check the premises. Milestone
 mutation tests change shipped semantics, regenerate the extraction and
