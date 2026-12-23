@@ -170,14 +170,34 @@ theorem learned {samples : List LinkSample} {s' : Sender} (run : s.learn f ack s
     obtain ⟨c, run, rfl⟩ := run
     exact ⟨c, rfl, .inr ⟨done, run⟩⟩
 
+/-- The controller is valid for the path of the telemetry that it has read. If the path has another length than the history, the
+controller starts a new history. -/
+theorem onAck_valid {c : Config} {s s' : State} {ackSeq sndNxt : Nat} {samples : List LinkSample} (config : validConfig c = true)
+    (h : validState c hops s = true) (small : sndNxt ≤ maxU64) (run : onAck c s ackSeq sndNxt samples = some s') :
+    validState c samples.length s' = true := by
+  by_cases fits : s.history.isEmpty = true ∨ s.history.length = samples.length
+  · refine HpccProof.onAck_preserves_valid config ?_ rfl small run
+    unfold validState at h ⊢
+    simp only [Bool.and_eq_true] at h ⊢
+    exact ⟨h.1, by rcases fits with h | h <;> simp [h]⟩
+  · push Not at fits
+    unfold onAck at run
+    split at run
+    · cases run
+    rw [ite_eq_right fits.1, ite_eq_left fits.2] at run
+    cases run
+    unfold validState at h ⊢
+    simp only [Bool.and_eq_true] at h ⊢
+    exact ⟨h.1, by simp⟩
+
 theorem learn_valid {samples : List LinkSample} {s' : Sender} (hf : f.Valid) (h : s.Valid f hops)
-    (path : ¬ f.total ≤ s.una → samples.length = hops) (small : f.total ≤ maxU64) (run : s.learn f ack samples = some s') :
-    s'.Valid f hops := by
+    (small : f.total ≤ maxU64) (run : s.learn f ack samples = some s') :
+    ∃ n, s'.Valid f n ∧ ((¬ f.total ≤ s.una → samples.length = hops) → n = hops) := by
   obtain ⟨c, rfl, ⟨_, rfl⟩ | ⟨more, run⟩⟩ := learned run
-  · exact h
+  · exact ⟨hops, h, fun _ => rfl⟩
   · have := h.next_total
-    exact ⟨HpccProof.onAck_preserves_valid hf.control h.control (path more) (by omega) run, h.una_sent,
-      h.sent_total, h.una_next, h.next_total, h.held, h.stopped, h.deadline⟩
+    exact ⟨_, ⟨onAck_valid hf.control h.control (by omega) run, h.una_sent,
+      h.sent_total, h.una_next, h.next_total, h.held, h.stopped, h.deadline⟩, fun path => path more⟩
 
 theorem release_valid (h : ({ s with pacer := .idle } : Sender).Valid f hops) (fresh : Bool) :
     (s.release f now stop fresh).Valid f hops := by
@@ -211,13 +231,15 @@ theorem release_valid (h : ({ s with pacer := .idle } : Sender).Valid f hops) (f
       · exact put s.pacer s.anchor (fun _ _ => by omega) (fun _ _ => by omega)
 
 theorem reply_valid {samples : List LinkSample} {nack : Bool} {r : Reply} (hf : f.Valid)
-    (h : s.Valid f hops) (path : ¬ f.total ≤ max s.una ack → samples.length = hops)
-    (small : f.total ≤ maxU64) (ok : ack ≤ s.sent)
-    (run : s.reply f now stop ack nack samples = some r) : r.sender.Valid f hops := by
+    (h : s.Valid f hops) (small : f.total ≤ maxU64) (ok : ack ≤ s.sent)
+    (run : s.reply f now stop ack nack samples = some r) :
+    ∃ n, r.sender.Valid f n ∧ ((¬ f.total ≤ max s.una ack → samples.length = hops) → n = hops) := by
   unfold Sender.reply at run
   simp only [Option.map_eq_some_iff] at run
   obtain ⟨l, run, rfl⟩ := run
-  apply release_valid
+  suffices ∃ n, ({ l with pacer := .idle } : Sender).Valid f n ∧ ((¬ f.total ≤ max s.una ack → samples.length = hops) → n = hops) by
+    obtain ⟨n, valid, path⟩ := this
+    exact ⟨n, release_valid valid _, path⟩
   have base : ({ (if s.fresh ack nack = true then s.advance f now ack nack else s) with
       pacer := .idle } : Sender).Valid f hops := by
     split
@@ -229,13 +251,13 @@ theorem reply_valid {samples : List LinkSample} {nack : Bool} {r : Reply} (hf : 
     · rename_i stale
       simp only [Sender.fresh, Bool.or_eq_true, decide_eq_true_eq, not_or] at stale
       omega
-  rw [← una] at path
-  revert run base path
+  rw [← una]
+  revert run base
   generalize (if s.fresh ack nack = true then s.advance f now ack nack else s) = m
-  intro path run base
+  intro run base
   obtain ⟨c, rfl, ⟨done, rfl⟩ | ⟨more, run⟩⟩ := learned run
-  · exact base
-  · refine learn_valid (s := { m with pacer := .idle }) (ack := ack) (samples := samples) hf base path small ?_
+  · exact ⟨hops, base, fun _ => rfl⟩
+  · refine learn_valid (s := { m with pacer := .idle }) (ack := ack) (samples := samples) hf base small ?_
     unfold Sender.learn
     simp only [ite_eq_right more, run, Option.map_some]
 

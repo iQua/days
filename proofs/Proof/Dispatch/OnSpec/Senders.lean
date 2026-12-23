@@ -1,8 +1,10 @@
 import Proof.Dispatch.OnSpec.DcqcnSound
+import Proof.Dispatch.OnSpec.HpccSound
 import Proof.Dispatch.OnSpec.Records
 import Proof.Dispatch.Occurs
 import Proof.Dispatch.Frames
 import Proof.Dispatch.StartArms
+import Proof.Hpcc.SenderStart
 
 /-! # The senders of queue pairs and of DCQCN
 
@@ -24,11 +26,12 @@ def OtherPair (k : HostArm.Kept) (n : Nat) : Prop := ∃ g ∈ k.state.generator
 /-- No host has a stage of a collective. -/
 def Unstaged (net : image.SimulationImage) : Prop := ∀ s ∈ net.host_states.val, ¬Staged s.stages.val
 
-/-- **The sender `g` that started as `g₀` is in a good state**: it is a Go-back-N sender or a DCQCN source if `g₀` is one.
+/-- **The sender `g` that started as `g₀` is in a good state**: it is a Go-back-N sender, a DCQCN source or an HPCC sender if `g₀` is one.
     `s₀` is its host in the image. A queue pair with a selective record at its host is no Go-back-N sender. -/
 structure Sound (net : image.SimulationImage) (s₀ : image.HostState) (g₀ g : image.FlowGeneratorState) : Prop where
   pair : ∀ r₀, g₀.kind = .Roce r₀ → Bare s₀.roce_selective g₀.flow → ∃ r, g.kind = .Roce r ∧ g.flow = g₀.flow ∧ Good g r
   source : ∀ d₀, g₀.kind = .Dcqcn d₀ → ∃ d, g.kind = .Dcqcn d ∧ Fed net.stop_time_ns g d
+  window : ∀ q₀, g₀.kind = .Hpcc q₀ → ∃ q, g.kind = .Hpcc q ∧ Holding g q
 
 /-- **Each sender of the LP is in a good state.** A switch has none. -/
 def Senders (net : image.SimulationImage) : ∀ n : NodeDescriptor, RoleState Rows n.kind → Prop
@@ -49,7 +52,7 @@ theorem controlled (c : dcqcn.DcqcnController) (check : validate.dcqcn.controlle
 theorem started {im : image.SimulationImage} {via : Wiring.Choices} (p : Start.Passed im via) (bound : Bound im) :
     ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Sound im s g g := by
   intro s inS g inG
-  refine ⟨fun r kind plain => ⟨r, kind, rfl, ?_⟩, fun d kind => ⟨d, kind, ?_⟩⟩
+  refine ⟨fun r kind plain => ⟨r, kind, rfl, ?_⟩, fun d kind => ⟨d, kind, ?_⟩, fun q kind => ⟨q, kind, ?_⟩⟩
   · obtain ⟨mode, config, control⟩ := bound.pairs s inS g inG r kind
     have asked := p.asked s inS g inG
     unfold Asked at asked
@@ -58,6 +61,8 @@ theorem started {im : image.SimulationImage} {via : Wiring.Choices} (p : Start.P
     exact Good.start mode config (controlled _ control) (asked.1 back none')
   · obtain ⟨_, _, _, _, _, _, _, check⟩ := bound.rated s inS g inG d kind
     exact Fed.start kind (bound.late s inS g inG d kind) check
+  · obtain ⟨⟨_, _, config⟩, ⟨_, _, state⟩, closed⟩ := bound.windows s inS g inG q kind
+    exact Holding.of (HpccProof.admitted config state closed)
 
 section
 variable {net : image.SimulationImage} {slot : Nat} {k : HostArm.Kept} (now : OccursAt net slot k)

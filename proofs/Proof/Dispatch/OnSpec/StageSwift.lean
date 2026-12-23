@@ -28,9 +28,10 @@ theorem Swiftly.sourceless {g : image.FlowGeneratorState} (swift : Swiftly g) : 
 /-- `Sound` says nothing of a Swift sender. -/
 theorem Sound.swift {g₀ g g' : image.FlowGeneratorState} (sound : Sound net s₀ g₀ g) (swift : Swiftly g) : Sound net s₀ g₀ g' := by
   obtain ⟨q, is⟩ := swift
-  refine ⟨fun r₀ kind₀ bare => ?_, fun d₀ kind₀ => ?_⟩
+  refine ⟨fun r₀ kind₀ bare => ?_, fun d₀ kind₀ => ?_, fun q₀ kind₀ => ?_⟩
   · obtain ⟨_, kind, _⟩ := sound.pair r₀ kind₀ bare; cases is.symm.trans kind
   · obtain ⟨_, kind, _⟩ := sound.source d₀ kind₀; cases is.symm.trans kind
+  · obtain ⟨_, kind, _⟩ := sound.window q₀ kind₀; cases is.symm.trans kind
 
 theorem Path.weaker {R S : image.FlowGeneratorState → image.FlowGeneratorState → Prop} (less : ∀ {g g'}, R g g' → S g g')
     {l l' : List image.FlowGeneratorState} (path : Path R l l') : Path S l l' :=

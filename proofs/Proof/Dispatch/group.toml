@@ -108,6 +108,7 @@ imports = [
   "Proof.Dispatch.OnSpec.StageHost",
   "Proof.Dispatch.OnSpec.StageRows",
   "Proof.Dispatch.OnSpec.HpccReceiver",
+  "Proof.Dispatch.OnSpec.HpccSound",
   "Proof.Dispatch.OnSpec.StageWalk",
   "Proof.Dispatch.OnSpec.StageCalls",
   "Proof.Dispatch.OnSpec.StageIndex",

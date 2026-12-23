@@ -315,10 +315,11 @@ theorem release_deadline {f now stop fresh} (s : Sender) : (s.release f now stop
   (repeat' split) <;> rfl
 
 /-- **An ACK or a NACK.** The telemetry is read only while the flow is not finished, with the
-bytes that this reply acknowledges. `links` is the path of the flow: its length is `hops`. -/
-theorem feedback_spec {hops : Nat} {g q g' q' links int packet header nack now stop out}
+bytes that this reply acknowledges. The sender is valid afterwards for some number of hops, which is `hops` if `links`, the path of
+the flow, has this length. -/
+theorem feedback_refines {hops : Nat} {g q g' q' links int packet header nack now stop out}
     {history history' : alloc.vec.Vec hpcc.HpccHistoryEntry}
-    (valid : SenderHolds hops g q history.val) (path : links.val.length = hops)
+    (valid : SenderHolds hops g q history.val)
     (run : scalar.hpcc.feedback g q history links int packet header nack now stop =
       ok (.Ok out, g', q', history')) :
     ∃ samples r,
@@ -328,7 +329,7 @@ theorem feedback_spec {hops : Nat} {g q g' q' links int packet header nack now s
       out.superseded_ns.map (·.val) = r.cancelled ∧ out.timer_ns.map (·.val) = r.timer ∧
       out.tick_ns.map (·.val) = r.tick ∧ out.snd_una_before = q.snd_una ∧
       header.acknowledgment.val ≤ g.bytes_emitted.val ∧
-      SenderHolds hops g' q' history'.val ∧ g'.kind = .Hpcc q' ∧ SenderStill g q g' q' := by
+      (∃ n, SenderHolds n g' q' history'.val ∧ (links.val.length = hops → n = hops)) ∧ g'.kind = .Hpcc q' ∧ SenderStill g q g' q' := by
   unfold scalar.hpcc.feedback at run
   by_cases bad : header.acknowledgment > g.bytes_emitted
   · rw [ite_eq_left bad] at run; cases same run
@@ -391,9 +392,8 @@ theorem feedback_spec {hops : Nat} {g q g' q' links int packet header nack now s
       have h : (senderOf g q history.val).fresh header.acknowledgment.val nack = false := by simpa using h
       simp only [Sender.fresh, Bool.or_eq_false_iff, decide_eq_false_iff_not, una] at h
       rw [una]; omega
-  have ok2 := HpccSpec.reply_valid valid.flow valid.sender (fun h => by
-    rw [samples_length (path1 (by rw [f1, ← una2, moved2]; exact h)), path]) small good reply
-  have core := restarted_settle (hops := hops) (history := h2.val) (g := g) (q := q2) (by rw [f2]; exact ok2)
+  obtain ⟨n, ok2, path⟩ := HpccSpec.reply_valid valid.flow valid.sender small good reply
+  have core := restarted_settle (hops := n) (history := h2.val) (g := g) (q := q2) (by rw [f2]; exact ok2)
     (by rw [f2]; exact valid.flow) r (fun h => by rw [dead2]; exact quiet1 (by
       obtain ⟨c, eq, _⟩ := HpccSpec.learned learn
       rw [release_deadline, eq] at h; exact h))
@@ -401,8 +401,26 @@ theorem feedback_spec {hops : Nat} {g q g' q' links int packet header nack now s
   cases same run
   have still := (move.still (g := g)).trans core.2.2
   exact ⟨samples, _, fun h => path1 (by rw [f1, ← una2, moved2]; exact h), reply, core.1, rfl, rfl, rfl, rfl, good,
-    core.2.1, rfl, ⟨still.flow, still.rng, still.arrivals, still.payload, still.config, still.mtu, still.total,
+    ⟨n, core.2.1, fun len => path fun h => by rw [samples_length (path1 (by rw [f1, ← una2, moved2]; exact h)), len]⟩, rfl,
+    ⟨still.flow, still.rng, still.arrivals, still.payload, still.config, still.mtu, still.total,
       still.interval, still.overhead, still.rto, still.token⟩⟩
+
+/-- `feedback_refines` for a path of the length that the history has. -/
+theorem feedback_spec {hops : Nat} {g q g' q' links int packet header nack now stop out}
+    {history history' : alloc.vec.Vec hpcc.HpccHistoryEntry}
+    (valid : SenderHolds hops g q history.val) (path : links.val.length = hops)
+    (run : scalar.hpcc.feedback g q history links int packet header nack now stop =
+      ok (.Ok out, g', q', history')) :
+    ∃ samples r,
+      (¬ (flowOf q).total ≤ max q.snd_una.val header.acknowledgment.val → samplesOf links int = some samples) ∧
+      (senderOf g q history.val).reply (flowOf q) now.val stop.val header.acknowledgment.val nack samples = some r ∧
+      senderOf g' q' history'.val = r.sender ∧
+      out.superseded_ns.map (·.val) = r.cancelled ∧ out.timer_ns.map (·.val) = r.timer ∧
+      out.tick_ns.map (·.val) = r.tick ∧ out.snd_una_before = q.snd_una ∧
+      header.acknowledgment.val ≤ g.bytes_emitted.val ∧
+      SenderHolds hops g' q' history'.val ∧ g'.kind = .Hpcc q' ∧ SenderStill g q g' q' := by
+  obtain ⟨samples, r, reads, one, two, three, four, five, six, seven, ⟨n, holds, len⟩, rest⟩ := feedback_refines valid run
+  exact ⟨samples, r, reads, one, two, three, four, five, six, seven, len path ▸ holds, rest⟩
 
 /-! ## The start of a stage -/
 

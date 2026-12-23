@@ -288,6 +288,7 @@ theorem bound : Bound compiled := by
     intro s ms l has
     look [] at ms
     rcases ms with rfl | rfl <;> simp at has
+  case windows => look []
 
 theorem watching : Watching compiled [] := by
   constructor

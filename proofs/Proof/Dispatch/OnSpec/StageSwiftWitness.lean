@@ -152,6 +152,7 @@ theorem bound : Bound compiled := by
         | (simp at has; done)
         | (cases has
            exact quiet_link (by look [Small.eight]) (by look [Small.eight]) (by look []))
+  · look []
 
 /-- No host has a Swift receiver and a sender of its flow. -/
 theorem sided : HostArm.OneSided compiled := by unfold HostArm.OneSided; look [HostArm.receiversOf]

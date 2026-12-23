@@ -309,6 +309,13 @@ theorem bound : Bound compiled := by
         | (simp at has; done)
         | (cases has
            exact quiet_link (by look [Small.eight]) (by look [Small.eight]) (by look []))
+  · each []
+    all_goals
+      intro q kind
+      first
+        | (simp at kind; done)
+        | (cases kind
+           exact ⟨⟨2#u64, 1#u64, by compute⟩, ⟨2#usize, lit [], by compute⟩, by simp⟩)
 theorem ticks : ∀ d ∈ compiled.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token $hpcc d.kind := by
   look [kindOf, HostArm.Token])
 

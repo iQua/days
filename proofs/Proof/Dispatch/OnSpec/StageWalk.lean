@@ -137,20 +137,23 @@ theorem Moved.sounds {HPCC : Bool} {k : HostArm.Kept} {a : Raw} {g g' g₀ : ima
     (move : Moved HPCC (flattened k) a g g') (own : k.net = net) (counted : ∀ g ∈ k.state.generators.val, Counted k.state.roce_selective g)
     (plain : ∀ flow, Bare s₀.roce_selective flow → Bare k.state.roce_selective flow) (time : a.key.time_ns.val ≤ net.stop_time_ns.val)
     (sound : Sound net s₀ g₀ g) : Sound net s₀ g₀ g' := by
-  refine ⟨fun r₀ kind₀ cumulative => ?_, fun d₀ kind₀ => ?_⟩
+  refine ⟨fun r₀ kind₀ cumulative => ?_, fun d₀ kind₀ => ?_, fun q₀ kind₀ => ?_⟩
   · obtain ⟨r1, kind, flow, good⟩ := sound.pair r₀ kind₀ cumulative
     obtain ⟨r2, kind', flow', good'⟩ := good.moved move (flattened_alone k) counted (plain _ (flow ▸ cumulative)) kind
     exact ⟨r2, kind', flow'.trans flow, good'⟩
   · obtain ⟨d1, kind, fed⟩ := sound.source d₀ kind₀
     subst own
     exact Fed.moved (k := flattened k) move (flattened_alone k) time kind fed
+  · obtain ⟨_, kind, holds⟩ := sound.window q₀ kind₀
+    exact holds.moved move (flattened_alone k) kind
 
 /-- A sender with a constant rate that keeps its fixed part is in a good state, because `Sound` says nothing of it. -/
 theorem Sound.constant {g₀ g g' : image.FlowGeneratorState} (sound : Sound net s₀ g₀ g) (constant : ∃ c, g.kind = .Constant c) : Sound net s₀ g₀ g' := by
   obtain ⟨c, is⟩ := constant
-  refine ⟨fun r₀ kind₀ bare => ?_, fun d₀ kind₀ => ?_⟩
+  refine ⟨fun r₀ kind₀ bare => ?_, fun d₀ kind₀ => ?_, fun q₀ kind₀ => ?_⟩
   · obtain ⟨_, kind, _⟩ := sound.pair r₀ kind₀ bare; cases is.symm.trans kind
   · obtain ⟨_, kind, _⟩ := sound.source d₀ kind₀; cases is.symm.trans kind
+  · obtain ⟨_, kind, _⟩ := sound.window q₀ kind₀; cases is.symm.trans kind
 
 /-! ## The starts -/
 
@@ -165,7 +168,7 @@ theorem Good.anchored {g : image.FlowGeneratorState} {r : image.RoceGenerator} (
 theorem Launches.sounds {node : event.NodeId} {now next : U64} {sel : Option roce_selective.HostSelectiveRoceState} {g g₀ : image.FlowGeneratorState}
     {s : image.CollectiveStage} {port port' : TcpBurst.Port} {m : Begun} (launch : Launches net node now sel g s next port m port')
     (plain : ∀ flow, Bare s₀.roce_selective flow → Bare sel flow) (sound : Sound net s₀ g₀ g)
-    (still : ∀ r₀, g₀.kind = .Roce r₀ → Bare s₀.roce_selective g₀.flow → ∃ r, g.kind = .Roce r ∧ Asleep g r) : Sound net s₀ g₀ m.sender := by
+    (still : QueuePair g₀ → Unsent g) : Sound net s₀ g₀ m.sender := by
   cases launch with
   | timer is =>
     refine sound.constant ?_
@@ -173,23 +176,33 @@ theorem Launches.sounds {node : event.NodeId} {now next : U64} {sel : Option roc
     | Constant c => exact ⟨c, rfl⟩
     | _ => rw [kind] at is; simp [StageProof.classify] at is
   | pair kind =>
-    refine ⟨fun r₀ kind₀ bare => ?_, fun d₀ kind₀ => ?_⟩
-    · obtain ⟨r, is, asleep⟩ := still r₀ kind₀ bare
-      obtain ⟨r', is', flow, good⟩ := sound.pair r₀ kind₀ bare
-      cases kind.symm.trans is
+    refine ⟨fun r₀ kind₀ bare => ?_, fun d₀ kind₀ => ?_, fun q₀ kind₀ => ?_⟩
+    · obtain ⟨r', is', flow, good⟩ := sound.pair r₀ kind₀ bare
       cases kind.symm.trans is'
-      exact ⟨_, rfl, flow, good.anchored asleep _⟩
+      exact ⟨_, rfl, flow, good.anchored ((still (.inl ⟨r₀, kind₀⟩)).roce kind) _⟩
     · obtain ⟨_, is, _⟩ := sound.source d₀ kind₀; cases kind.symm.trans is
+    · obtain ⟨_, is, _⟩ := sound.window q₀ kind₀; cases kind.symm.trans is
   | selective kind own =>
-    refine ⟨fun r₀ kind₀ bare => ?_, fun d₀ kind₀ => ?_⟩
+    refine ⟨fun r₀ kind₀ bare => ?_, fun d₀ kind₀ => ?_, fun q₀ kind₀ => ?_⟩
     · obtain ⟨_, _, flow, _⟩ := sound.pair r₀ kind₀ bare
       obtain ⟨back, borrow⟩ := plain _ (flow ▸ bare)
       cases found_same own borrow
     · obtain ⟨_, is, _⟩ := sound.source d₀ kind₀; cases kind.symm.trans is
-  | hpcc kind | window kind =>
-    refine ⟨fun r₀ kind₀ bare => ?_, fun d₀ kind₀ => ?_⟩
+    · obtain ⟨_, is, _⟩ := sound.window q₀ kind₀; cases kind.symm.trans is
+  | hpcc kind arms ready waits =>
+    refine ⟨fun r₀ kind₀ bare => ?_, fun d₀ kind₀ => ?_, fun q₀ kind₀ => ?_⟩
     · obtain ⟨_, is, _⟩ := sound.pair r₀ kind₀ bare; cases kind.symm.trans is
     · obtain ⟨_, is, _⟩ := sound.source d₀ kind₀; cases kind.symm.trans is
+    · obtain ⟨_, is, holds⟩ := sound.window q₀ kind₀
+      cases kind.symm.trans is
+      subst arms
+      have asleep := (still (.inr ⟨q₀, kind₀⟩)).hpcc kind
+      exact ⟨_, rfl, (holds.launch (node := node) kind asleep.pacer asleep.more ready waits).1⟩
+  | window kind =>
+    refine ⟨fun r₀ kind₀ bare => ?_, fun d₀ kind₀ => ?_, fun q₀ kind₀ => ?_⟩
+    · obtain ⟨_, is, _⟩ := sound.pair r₀ kind₀ bare; cases kind.symm.trans is
+    · obtain ⟨_, is, _⟩ := sound.source d₀ kind₀; cases kind.symm.trans is
+    · obtain ⟨_, is, _⟩ := sound.window q₀ kind₀; cases kind.symm.trans is
 
 theorem Dormant.set {i p : Nat} {s : image.CollectiveStage} (dormant : Dormant (stages.set p (some (HostArm.started s))) i) : p ≠ i ∧ Dormant stages i := by
   obtain ⟨t, at', off⟩ := dormant
@@ -225,9 +238,7 @@ theorem SendSide.launch {node : event.NodeId} {now next : U64} {sel : Option roc
     · subst here
       rw [List.getElem_set_self]
       rw [(List.getElem?_eq_some_iff.mp sender).2] at before
-      exact launch.sounds plain before fun r₀ kind₀ bare => by
-        obtain ⟨r, kind, _⟩ := before.pair r₀ kind₀ bare
-        exact ⟨r, kind, (old.asleep p g ⟨⟨s, stage, off⟩, _, List.getElem?_eq_getElem one, .inl ⟨r₀, kind₀⟩⟩ sender).roce kind⟩
+      exact launch.sounds plain before fun pair => old.asleep p g ⟨⟨s, stage, off⟩, _, List.getElem?_eq_getElem one, pair⟩ sender
     · rw [List.getElem_set_ne here]; exact before
   · obtain ⟨away, d⟩ := sleeps.1.set
     rw [List.getElem?_set_ne away] at there

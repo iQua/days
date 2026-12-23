@@ -30,6 +30,8 @@ One line for each fact that a theorem here takes and that no extracted function 
   are how the driver picks its flags.
 - **`bound.paused`.** That each PFC threshold is in order. `pfc::monitor` checks it (`PfcControl.Validated.monitors_valid`); the field has the fact.
 - **`bound.waits`.** That the sets of a host's link hold the queue pairs that wait. `expected_pause_parked` checks it, and is extracted only in part.
+- **`bound.windows`.** That `validate_hpcc_generator` makes its two calls for each HPCC sender. Only the compiler guarantees that a sender with a closed
+  window is `Blocked`: it starts each sender with an open window.
 - **`recovery.cursors`.** That no repair cursor is behind a queued repair. Only the compiler guarantees it: it starts each pair without queued repairs.
 - **`recovery.receivers`.** That each selective receiver has its sender. `validate_generators` refuses a receiver without one, and
   `selective::sender` calls the check in the field.

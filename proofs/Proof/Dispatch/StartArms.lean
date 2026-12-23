@@ -29,7 +29,8 @@ variable {HeapT M A Y : Type} {im : Image} {l : Launch HeapT M A Y}
     and the queue pairs in the sets of the link of a host are the ones that wait for it (`waits`, by `expected_pause_parked` and
     `qp::schedule`). The last two also say that a set is in ascending order, as in each `BTreeSet`. The validator does not check `late`: a DCQCN
     source whose first tick is after the stop has room for the credit of one tick. The
-    compiler starts each source without credit. -/
+    compiler starts each source without credit. The calls for an HPCC sender returned without a refusal (`windows`). The validator does not
+    check the last part of `windows`: a sender whose window is closed is `Blocked`. The compiler starts each sender with an open window. -/
 structure Bound (im : Image) : Prop where
   segments : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data → ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val,
     g.flow = q.flow → (∃ t, g.kind = .Tcp t) → ∃ d, q.kind = .TcpData d
@@ -49,6 +50,11 @@ structure Bound (im : Image) : Prop where
       d.rate.credit_quanta.val + d.controller.config.maximum_rate_bps.val * d.rate.pacing_interval_ns.val ≤ 2 ^ 128 - 1
   paused : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ p, pfcOf q.pfc = some p → PauseSound p
   waits : ∀ s ∈ im.host_states.val, ∀ l, s.pfc = some l → HostArm.LinkSound im s s.generators.val s.stages.deref l
+  windows : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ q, g.kind = .Hpcc q →
+    (∃ path every, validate.hpcc.validate_config q.config path q.pacer.mtu_bytes q.pacer.total_bytes q.rto_ns every q.pacer.pacing_interval_ns
+      q.int_wire_bytes = ok none) ∧
+    (∃ hops history, validate.hpcc.validate_generator_state g q hops history = ok none) ∧
+    (q.window_parked = true → g.next_emission.status = .Blocked)
 
 /-- **Each TCP sender runs the congestion control of its flow.** -/
 theorem Bound.controlled (bound : Bound im) : HostArm.Controlled im := fun s inS g inG t f kind flow =>
