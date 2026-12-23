@@ -44,6 +44,28 @@ def Stops (c : Config) (s : SelectiveSenderState) (network : SimulationImage) (f
           alloc.collections.btree.set.BTreeSet.len alloc.alloc.Global.Insts.CoreAllocAllocatorClone holders =
             ok n ∧ n.val ≠ 0
 
+/-- The next packet of a sender, as the shipped code finds it, has the size of the specification. -/
+theorem next_sized {g r s} (ack : Nat) (h : SenderInv g r s) (cursor : CursorLeMin s) :
+    ∃ o, next_ordinal r s = ok o ∧ o.map UScalar.val = nextOrdinal (selectiveConfig r s ack) (selectiveSenderState g r s) ∧
+      ∀ ord, o = some ord → ∃ size, size_of_ord r.pacer.mtu_bytes r.pacer.total_bytes ord = ok size ∧
+        size.val = sizeOfOrd r.pacer.mtu_bytes.val r.pacer.total_bytes.val ord.val := by
+  have f := h.facts
+  obtain ⟨o, pick, view⟩ := next_ordinal_refines (ackSize := ack) h cursor
+  obtain ⟨o', pick', what⟩ := next_ordinal_spec h
+  obtain rfl : o = o' := by rw [pick] at pick'; simpa using pick'
+  refine ⟨o, pick, view, fun ord is => ?_⟩
+  subst is
+  have below : ord.val < totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val := by
+    obtain ⟨_, _, what⟩ := what
+    split at what
+    · have m := what.1
+      rw [mem_sliceSet _ _ _ _ f.repairRing.1] at m
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at m
+      have := f.high; omega
+    · rw [what.1]; exact what.2
+  have start := packet_start f.mtu below
+  exact size_of_ord_refines r.pacer.mtu_bytes r.pacer.total_bytes ord (by omega)
+
 theorem gate_refines {g r s g'} {parent : Event} {flow : FlowId} {position : Usize}
     {link link' : Option HostPfcState} {network : SimulationImage}
     {before : Option RoceSelectiveSenderView} {o : Option SelectiveTick} (ack : Nat)
@@ -116,9 +138,7 @@ theorem gate_refines {g r s g'} {parent : Event} {flow : FlowId} {position : Usi
         simp only [bne_iff_ne, ne_eq, UScalar.eq_equiv]
         exact nz
     | some k =>
-      obtain ⟨ord, pick, view⟩ := next_ordinal_refines (ackSize := ack) h cursor
-      obtain ⟨ord', pick', what⟩ := next_ordinal_spec h
-      obtain rfl : ord = ord' := by rw [pick] at pick'; simpa using pick'
+      obtain ⟨ord, pick, view, sized⟩ := next_sized ack h cursor
       simp only [pick, bind_ok] at test
       cases ord with
       | none =>
@@ -130,17 +150,7 @@ theorem gate_refines {g r s g'} {parent : Event} {flow : FlowId} {position : Usi
         obtain ⟨_, next, _⟩ := rest
         rw [← view] at next; cases next
       | some ord =>
-        have below : ord.val < totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val := by
-          obtain ⟨_, _, what⟩ := what
-          split at what
-          · have m := what.1
-            rw [mem_sliceSet _ _ _ _ f.repairRing.1] at m
-            simp only [Bool.and_eq_true, decide_eq_true_eq] at m
-            have := f.high; omega
-          · rw [what.1]; exact what.2
-        have start := packet_start f.mtu below
-        obtain ⟨size, hsize, vsize⟩ :=
-          size_of_ord_refines r.pacer.mtu_bytes r.pacer.total_bytes ord (by omega)
+        obtain ⟨size, hsize, vsize⟩ := sized ord rfl
         simp only [hsize, bind_ok] at test
         obtain ⟨⟨r₂, needed⟩, cost, test⟩ := bind_eq_ok test
         obtain ⟨units, hunits, cost⟩ := bind_eq_ok cost

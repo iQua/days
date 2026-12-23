@@ -44,6 +44,20 @@ def ackUpdate (c : Config) (nowNs : Nat) (ack : SelectiveAck) (s : SelectiveSend
       activeTimer := timer.2.1
       retryCount := if closed.1 > s.unaOrd then 0 else s.retryCount }, timer.2.2)
 
+/-- An ACK that does not move the frontier gives a sender nothing new to send. -/
+theorem ack_work {c : Config} {now : Nat} {ack : SelectiveAck} {s : SelectiveSenderState}
+    (still : (ackUpdate c now ack s).1.unaOrd = s.unaOrd) (work : hasSendWork c (ackUpdate c now ack s).1 = true) :
+    hasSendWork c s = true := by
+  simp only [hasSendWork, isComplete, still, Bool.and_eq_true, Bool.or_eq_true] at work ⊢
+  refine ⟨work.1, work.2.imp_left fun some' => ?_⟩
+  cases none' : s.pendingRepairs with
+  | cons => rfl
+  | nil =>
+    have : (ackUpdate c now ack s).1.pendingRepairs = [] := by
+      change diffOrd (filterGe _ s.pendingRepairs) _ = []
+      rw [none']; simp [filterGe, diffOrd]
+    rw [this] at some'; simp at some'
+
 /-- An echo that makes a rate change due at or before the tick that the window parked. -/
 def echoRearm (c : Config) (nowNs dueNs : Nat) (fed within : Bool) (floor : Option Nat)
     (s : SelectiveSenderState) : SelectiveSenderState × Option Nat :=

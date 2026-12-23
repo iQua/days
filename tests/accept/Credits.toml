@@ -1,0 +1,31 @@
+# Link credits, and a source with fixed times.
+seed = 16
+edges = [[0, 1]]
+hosts = [0, 1]
+duration = 0.0001
+
+[switch]
+port_rate = 8000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+mode = "Credit"
+propagation_ns = 100
+
+[link.credit]
+initial_credits = 4
+unit_bytes = 1000
+coalesce_units = 2
+
+[[flow]]
+flow_type = "PacketDistribution"
+priority = 0
+graph = [[0, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
