@@ -51,12 +51,20 @@ def callees (e : Expr) : MetaM (Array Name × Array Name) := do
       else todo := used.toList ++ todo
   return (loops, others)
 
+open Lean Meta Elab in
+/-- The function that a given equation is about. `compute` uses the equation and does not unfold the function. -/
+def subject (equation : TSyntax `Lean.Parser.Tactic.simpLemma) : MetaM (Option Name) := do
+  let some (constant, _) := (← resolveGlobalName equation.raw[2].getId)[0]? | return none
+  let some info := (← getEnv).find? constant | return none
+  forallTelescope info.type fun _ statement => return do (← statement.eq?).2.1.getAppFn.constName?
+
 open Lean Elab Tactic in
 /-- **Evaluate the extracted program in the goal.** It unfolds each function that the program calls, and
-    takes the loops one turn at a time. The list gives other definitions to unfold. -/
+    takes the loops one turn at a time. The list gives other definitions to unfold, and equations to use. -/
 elab "compute" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => withMainContext do
   let (loops, others) ← callees (← instantiateMVars (← getMainTarget))
-  let names ← others.mapM fun n => `(Lean.Parser.Tactic.simpLemma| $(mkIdent n):term)
+  let given ← ls.getElems.filterMapM fun e => (subject e : TacticM _)
+  let names ← (others.filter (!given.contains ·)).mapM fun n => `(Lean.Parser.Tactic.simpLemma| $(mkIdent n):term)
   let all := ls.getElems ++ names
   let turns := loops.map mkIdent
   if turns.isEmpty then evalTactic (← `(tactic| ev [$all,*]))

@@ -75,8 +75,8 @@ set_option hygiene false in
 /-- One goal for each member of a list of the image. -/
 macro "each" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic| (
   simp only [compiled, vec_val, slice_val', nodes, hosts, switches, flows, packets, events, List.forall_mem_cons, List.not_mem_nil, false_implies,
-    implies_true, and_true, true_and, $ls,*]
-  repeat' apply And.intro))
+    implies_true, and_true, true_and, Option.map_some, Option.map_none, Option.getD_some, Option.getD_none, $ls,*]
+  repeat' with_reducible apply And.intro))
 
 set_option hygiene false in
 /-- The path of one flow is walked. -/
