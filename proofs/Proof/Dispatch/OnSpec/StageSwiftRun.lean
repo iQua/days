@@ -37,12 +37,12 @@ theorem Meters.swift (hpcc : r.HPCC = false) (now : OccursAt r.net slot input.pr
     rw [← same] at steady ⊢
     exact (RateSound.staged_moved move still steady) r₀ is
   cases call with
-  | common call => exact Meters.staged now one joined staffed within branch call old
+  | common call _ _ => exact Meters.staged now one joined staffed within branch call old
   | sends call =>
     obtain ⟨_, _, _, _, _, ready, _⟩ := call
     exact untimed (by simp [ready])
   | data remote | feedback remote | reopens remote => exact untimed (by simp [remote])
-  | drain _ does follows =>
+  | drain _ _ does follows =>
     intro s₀ first
     have old := old s₀ first
     rw [follows.rest]

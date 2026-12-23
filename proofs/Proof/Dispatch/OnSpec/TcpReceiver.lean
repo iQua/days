@@ -28,23 +28,24 @@ def Listeners (net : image.SimulationImage) : ∀ n : NodeDescriptor, RoleState 
   | ⟨_, .switch, _⟩, _ => True
 
 /-- **A segment at a TCP receiver.** `Reception` merges the segment, and the answer is the acknowledgment of the
-    specification, with its CE echo under DCTCP. It joins the queue at once. No sender changes. -/
+    specification, with its CE echo under DCTCP. It joins the queue at once (`answers`), and no sender changes. `index` is the look-up table of the
+    stages, which is not a part of the protocol: in each state of a run it agrees with the stages of the host (`Still.indexed`). -/
 def TcpSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
   ∃ (packet : image.PacketDescriptor) (header : image.TcpDataHeader) (flow : image.FlowDescriptor) (position : Usize)
-    (r r' : image.TcpReceiverState) (id : event.PayloadId) (n advance : Nat) (first plan : Plan HostArm.Kept)
+    (r r' : image.TcpReceiverState) (id : event.PayloadId) (n advance : Nat) (total next sourced : U64)
     (index : Option stage_index.HostStageSlot),
+    let answer := acknowledgment flow.dctcp packet header.sent_time_ns r' id
+    let first := answers input a position r' answer flow.dctcp total next sourced
     Brings content a packet ∧ packet.kind = .TcpData header ∧ scalar.image_flow net packet.flow = ok (.Ok flow) ∧
     st.tcp_receivers.val[position.val]? = some r ∧ r.flow = packet.flow ∧ Transfer net packet.flow n ∧
     TcpProof.Host.Reception r r' header.sequence.val packet.size_bytes.val n advance ∧
     id.val = a.target.val + net.nodes.val.length * st.next_payload_seq.val ∧
-    (let answer := acknowledgment flow.dctcp packet header.sent_time_ns r' id
-     let spec := TcpSpec.Dctcp.reply id.val r.ack_size_bytes.val r'.next_expected_sequence.val (TcpProof.Host.data packet header) packet.ecn_marked
+    total.val = st.received_packets.val + 1 ∧ next.val = st.next_payload_seq.val + 1 ∧ sourced.val = st.sourced_packets.val + 1 ∧
+    (let spec := TcpSpec.Dctcp.reply id.val r.ack_size_bytes.val r'.next_expected_sequence.val (TcpProof.Host.data packet header) packet.ecn_marked
      TcpProof.Host.replyOf answer = some spec.1 ∧ answer.ecn_marked = (flow.dctcp && spec.2)) ∧
-    first.rest.state.tcp_receivers = st.tcp_receivers.set position r' ∧ first.rest.state.generators = st.generators ∧
-    first.join.fresh = [id.val] ∧ (first.join.echo = [id.val] ↔ flow.dctcp = true) ∧
-    plan = { first with rest := { first.rest with index := index } } ∧ Follows input a mark seq plan res
+    Follows input a mark seq { first with rest := { first.rest with index := index } } res
 
 variable {net : image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {slot : Nat} {input : RoleState Rows .host}
 
@@ -224,15 +225,14 @@ theorem tcp_segment {seq : Nat} {plan : Plan HostArm.Kept} {timer : Option Armed
     TcpSegment net content a mark seq input res := by
   obtain ⟨packet, header, i, advance, first, ms, c, takes, arrived, rfl⟩ := does
   obtain rfl : timer = none := by cases takes; rfl
-  obtain ⟨flow, brought, kind, route, position, r, r', id, n, ⟨named, transfer⟩, at', writes, reception, label, fresh, reply, marked, echo, _⟩ :=
+  obtain ⟨flow, brought, kind, route, position, r, r', id, n, ⟨named, transfer⟩, at', _, reception, label, _, reply, marked, _, _, total, next, sourced,
+      more, cursor, charged, made⟩ :=
     takes.refines (Listens.ready now told all)
-  have ⟨later, stages, senders⟩ : first.join.later = [] ∧ first.rest.state.stages = input.privateState.rest.state.stages ∧
-      first.rest.state.generators = input.privateState.rest.state.generators := by
-    cases takes; exact ⟨rfl, rfl, rfl⟩
-  obtain ⟨rfl, index, rfl⟩ := unstaged_arrived (by change ¬Staged first.rest.state.stages.val; rw [stages]; exact alone) rfl arrived
-  rw [withStarts_indexed later] at follows
+  subst made
+  obtain ⟨rfl, index, rfl⟩ := unstaged_arrived (by exact alone) rfl arrived
+  rw [withStarts_indexed rfl] at follows
   rw [now.occurs.image] at route label
-  exact ⟨packet, header, flow, position, r, r', id, n, _, first, _, _, brought, kind, route, at', named, transfer, reception, label,
-    ⟨reply, marked⟩, writes, senders, fresh, echo, rfl, follows⟩
+  exact ⟨packet, header, flow, position, r, r', id, n, _, total, next, sourced, _, brought, kind, route, at', named, transfer, reception, label,
+    more, cursor, charged, ⟨reply, marked⟩, follows⟩
 
 end DispatchProof.OnSpec

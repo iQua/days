@@ -23,8 +23,9 @@ variable {HeapT M A Y : Type}
 inductive SwiftCall (r : Setting HeapT M A Y) (h : model.TransitionHandler) (id slot : Nat) (a : Raw) (mark : Bool)
     (input : RoleState Rows .host) (seq : U64) (rows : List Recorded) (req : Option scalar.SupersededTimer)
     (res : TransitionResult Rows .host) : Prop
-  /-- The call is one of a run without Swift. The tick and the timeout of a Swift sender are here. -/
-  | common (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res)
+  /-- The call is one of a run without Swift, and no packet of Swift arrives. The tick and the timeout of a Swift sender are here. -/
+  | common (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) (ready : h ≠ .HostTxReady)
+      (foreign : h = .HostRemoteArrival → ∃ packet, Brings r.values.content a packet ∧ Into.Foreign packet.kind)
   /-- The host sends a packet. A Swift packet gets its time stamp. -/
   | sends (call : Serves r.image (writing stamped r.port) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res)
   | data {plan timer} (remote : a.kind = .RemoteArrival) (does : swiftDataReplies r.values.content .host input a plan timer)
@@ -35,7 +36,7 @@ inductive SwiftCall (r : Setting HeapT M A Y) (h : model.TransitionHandler) (id 
   | reopens {plan timer} (remote : a.kind = .RemoteArrival)
       (does : reopening r.values.content (hostReplies false r.values.content r.values.carried) .host input a plan timer)
       (follows : Follows input a mark seq plan res timer)
-  | drain {flow b} (kind : a.kind = .PacingTimer) (does : DrainTicks flow input.privateState.rest a b)
+  | drain {flow b} (kind : a.kind = .PacingTimer) (named : flow.val = tokenFlow r.image a) (does : DrainTicks flow input.privateState.rest a b)
       (follows : Follows input a mark seq (takes input a none b none) res)
   /-- A retransmission timer whose packet is no token of a queue pair. -/
   | alarm {plan} (kind : a.kind = .RetransmissionTimeout) (ticks : Ticks r.image a) (none' : ¬Paired r.image r.values.loaded a)
@@ -55,34 +56,34 @@ theorem swift_call (hpcc : r.HPCC = false)
     obtain ⟨⟨p, q, busy, marks, from', to', plan, timer, call⟩, effect⟩ := call
     have follows := answered_follows call
     obtain ⟨packet, came, does⟩ := call.does
-    have foreign : hostReplies false r.values.content r.values.carried .host input a plan timer →
-        SwiftCall r .HostRemoteArrival id slot a mark input seq rows req res := fun does => by
-      refine .common ⟨⟨p, q, busy, marks, from', to', plan, timer, { call with does := ?_ }⟩, effect⟩
+    have foreign : Into.Foreign packet.kind → hostReplies false r.values.content r.values.carried .host input a plan timer →
+        SwiftCall r .HostRemoteArrival id slot a mark input seq rows req res := fun free does => by
+      refine .common ⟨⟨p, q, busy, marks, from', to', plan, timer, { call with does := ?_ }⟩, effect⟩ nofun fun _ => ⟨packet, came, free⟩
       change hostReplies r.HPCC _ _ _ _ _ _ _
       rw [hpcc]; exact does
     cases kind : packet.kind <;> rw [kind] at does <;> first
       | exact .data call.remote does follows
       | exact .feedback call.remote does follows
       | exact .reopens call.remote does follows
-      | exact foreign does
+      | exact foreign (by rw [kind]; trivial) does
   | HostRetransmissionTimeout =>
     rcases call with ⟨⟨ticks, token⟩, call⟩ | ⟨no, p, q, busy, marks, from', to', plan, call⟩
-    · exact .common (.inl ⟨ticks, call⟩)
+    · exact .common (.inl ⟨ticks, call⟩) nofun nofun
     by_cases ticks : Ticks r.image a
     · exact .alarm (raised (congrArg Prod.snd call.branch)) ticks no call.does
         (queued_follows call)
-    · exact .common (.inr ⟨ticks, p, q, busy, marks, from', to', plan, call⟩)
+    · exact .common (.inr ⟨ticks, p, q, busy, marks, from', to', plan, call⟩) nofun nofun
   | HostPacingTimer =>
     obtain ⟨p, q, busy, marks, from', to', plan, call⟩ := call
     have follows := queued_follows call
     obtain ⟨own, b, m, does, rfl⟩ := call.does
     cases does with
     | sender does =>
-      refine .common ⟨p, q, busy, marks, from', to', _, { call with does := ⟨own, b, m, ?_, rfl⟩ }⟩
+      refine .common ⟨p, q, busy, marks, from', to', _, { call with does := ⟨own, b, m, ?_, rfl⟩ }⟩ nofun nofun
       rw [hpcc]; exact does
     | drain token named silent does =>
-      exact .drain (raised (congrArg Prod.snd call.branch)) does follows
-  | _ => exact .common call
+      exact .drain (raised (congrArg Prod.snd call.branch)) named does follows
+  | _ => exact .common call nofun nofun
 
 /-! ## The senders -/
 
@@ -144,7 +145,7 @@ theorem swift_moves (hpcc : r.HPCC = false) (names : Named input.privateState.re
     Path (SwiftMoved input.privateState.rest a) input.privateState.rest.state.generators.val
       res.nextState.privateState.rest.state.generators.val := by
   cases call with
-  | common call => have := host_moves names call; rw [hpcc] at this; exact SwiftMoved.path this
+  | common call _ _ => have := host_moves names call; rw [hpcc] at this; exact SwiftMoved.path this
   | sends call =>
     obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := call
     split at pick
@@ -176,7 +177,7 @@ theorem swift_moves (hpcc : r.HPCC = false) (names : Named input.privateState.re
     · split at opens
       exacts [all opens, none' opens.1]
     · exact opens.elim
-  | drain _ does follows =>
+  | drain _ _ does follows =>
     rw [follows.rest]
     obtain ⟨_, _, _, _, _, _, _, _, _, _, rfl⟩ := does
     exact .refl _
@@ -300,7 +301,7 @@ theorem swift_rings (call : SwiftCall r h id slot a mark input seq rows req res)
     · exact all r1 mem
     · exact step (all r (List.mem_of_getElem? here))
   cases call with
-  | common call => exact keep (common_swift call)
+  | common call _ _ => exact keep (common_swift call)
   | sends call =>
     obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := call
     split at pick
@@ -319,7 +320,7 @@ theorem swift_rings (call : SwiftCall r h id slot a mark input seq rows req res)
     rw [follows.rest]
     obtain ⟨packet, first, gens, ticks, _, base, opens, rfl⟩ := does
     exact keep (k := { first.rest with state := { first.rest.state with generators := gens } }) (replies_swift base).1
-  | drain _ does follows =>
+  | drain _ _ does follows =>
     rw [follows.rest]
     obtain ⟨_, _, _, _, _, has, _, here, _, step, rfl⟩ := does
     exact one has here (fun ⟨usual, s, inS, r₀, inR, eq⟩ => ⟨(drain_spec usual step).choose_spec.2.2.2,

@@ -101,7 +101,7 @@ theorem SwiftCall.keeps (now : OccursAt r.net slot input.privateState.rest) (one
     (flowed : ∀ s ∈ r.net.host_states.val, ∀ g ∈ s.generators.val, ∃ f, flowOf r.net g.flow = some f) (old : Sided r.net s₀ input.privateState.rest) :
     Keeps' r.net s₀ input.privateState.rest res.nextState.privateState.rest := by
   cases call with
-  | common call => exact SendSide.step rfl now one joined all staffed separate first time call told quiet flowed old
+  | common call _ _ => exact SendSide.step rfl now one joined all staffed separate first time call told quiet flowed old
   | sends call =>
     obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := call
     split at pick
@@ -126,7 +126,7 @@ theorem SwiftCall.keeps (now : OccursAt r.net slot input.privateState.rest) (one
     have last := Keeps'.swift (k' := { first'.rest with state := { first'.rest.state with generators := gens } }) mid.sided
       (reopens_swift opens) rfl rfl rfl
     exact ⟨last.sided, fun i => mid.fewer i ∘ last.fewer i⟩
-  | drain _ does follows =>
+  | drain _ _ does follows =>
     rw [follows.rest]
     obtain ⟨_, _, _, _, _, _, _, _, _, _, rfl⟩ := does
     exact .quiet old rfl rfl rfl rfl

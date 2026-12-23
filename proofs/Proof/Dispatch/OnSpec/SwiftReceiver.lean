@@ -1,4 +1,4 @@
-import Proof.Dispatch.OnSpec.SwiftStates
+import Proof.Dispatch.OnSpec.SwiftMoves
 
 /-! # The steps of a Swift receiver in a whole run
 
@@ -26,15 +26,20 @@ def Answer (flow : event.FlowId) (size : U64) (d : image.PacketDescriptor) (h : 
   d.flow = flow ∧ d.size_bytes = size ∧ d.ecn_marked = false ∧
     ∃ said header, Into.SwiftSays d.kind said header ∧ ackMetaValidNat header.meta.val = true ∧ feedbackHeaderOf said header = h
 
+/-- **The answer wakes the transmitter** if no packet is in service and no wake-up is pending. -/
+def rouses (input : RoleState Rows .host) (answer : Option image.PacketDescriptor) : Bool :=
+  answer.isSome && input.committedService.isEmpty && !input.privateState.wake
+
 /-- **Data at a Swift receiver.** `onData` is the step of the specification: it reserves the receive buffer or refuses,
     it moves the frontier, and it says what the answer is. The answer joins the queue at once, and the step arms the
-    drain timer of the specification. No sender changes. -/
+    drain timer of the specification. No sender changes. The receiver keeps its reservations in a ring: `receiverStateOf` reads them in their
+    order, and the place in the ring where they begin is left out. -/
 def SwiftSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
   ∃ (packet : image.PacketDescriptor) (header : image.SwiftDataHeader) (rs : image.SwiftHostReceivers) (position : Usize)
     (r r' : image.SwiftReceiverState) (sr : SwiftSpec.ReceiverStepResult) (answer : Option image.PacketDescriptor) (due : Option U64)
-    (count total next sourced : U64) (wakes' wake : Bool),
+    (count total next sourced : U64),
     Brings content a packet ∧ packet.kind = .SwiftData header ∧ st.swift_receivers = some rs ∧
     rs.receivers.val[position.val]? = some r ∧ r.flow = packet.flow ∧ Listed net r ∧
     SwiftSpec.onData (receiverConfigOf r) (receiverStateOf r) net.stop_time_ns.val a.key.time_ns.val packet.size_bytes.val
@@ -42,11 +47,12 @@ def SwiftSegment (net : image.SimulationImage) (content : Nat → Nat → Option
     receiverStateOf r' = sr.state ∧ setup r' = setup r ∧
     Option.Rel (Answer packet.flow r.ack_size_bytes) answer sr.feedback ∧ due.map (·.val) = sr.drainTimerNs ∧
     count.val = net.nodes.val.length ∧ PairTick.Issued a.target count st.next_payload_seq next (answer.map (·.id)) ∧
-    total.val = st.received_packets.val + 1 ∧
+    total.val = st.received_packets.val + 1 ∧ sourced.val = st.sourced_packets.val + answer.toList.length ∧
     Follows input a mark seq { settles input a { st with
         swift_receivers := some { receivers := rs.receivers.set position r' }, received_packets := total
-        next_payload_seq := next, sourced_packets := sourced } wake (answer.map (·, wakes')) (ends := some .Delivered) with
-      ops := HostArm.wakes a (answer.map (·, wakes')) ++ drainOps a.target r.drain_timer_payload due } res
+        next_payload_seq := next, sourced_packets := sourced } (input.privateState.wake || rouses input answer) (answer.map (·, rouses input answer))
+        (ends := some .Delivered) with
+      ops := HostArm.wakes a (answer.map (·, rouses input answer)) ++ drainOps a.target r.drain_timer_payload due } res
 
 /-- **The step of the receiver**: its state, its answer and its drain timer are those of `onData`. -/
 theorem swift_takes {node : event.NodeId} {count stop received next sourced received' next' sourced' : U64}
@@ -57,7 +63,9 @@ theorem swift_takes {node : event.NodeId} {count stop received next sourced rece
     ∃ sr, SwiftSpec.onData (receiverConfigOf r) (receiverStateOf r) stop.val a.key.time_ns.val packet.size_bytes.val (dataHeaderOf header) =
         .ok sr ∧ receiverStateOf r' = sr.state ∧ Option.Rel (Answer packet.flow r.ack_size_bytes) out.reply sr.feedback ∧
       out.drain_timer_ns.map (·.val) = sr.drainTimerNs ∧ out.drain_token = r.drain_timer_payload ∧
-      PairTick.Issued node count next next' (out.reply.map (·.id)) ∧ received'.val = received.val + 1 := by
+      PairTick.Issued node count next next' (out.reply.map (·.id)) ∧ received'.val = received.val + 1 ∧
+      sourced'.val = sourced.val + out.reply.toList.length ∧ out.schedule_ready = (out.reply.isSome && idle && !pending) ∧
+      wake = (pending || out.schedule_ready) := by
   have ⟨fixed, token, _⟩ := swift_received run
   have size : r'.ack_size_bytes = r.ack_size_bytes := congrArg (·.2.1) fixed
   have run := swift_received_plain run
@@ -100,7 +108,7 @@ theorem swift_takes {node : event.NodeId} {count stop received next sourced rece
       simp only [word, Bool.false_eq_true, ite_false] at run answer
       obtain ⟨level, _, run⟩ := bound run
       cases same run
-      refine ⟨state, ?_, timer, token, rfl, counted⟩
+      refine ⟨state, ?_, timer, token, rfl, counted, rfl, rfl, by simp⟩
       cases said : sr.feedback with
       | none => exact .none
       | some _ => rw [said] at answer; exact answer.elim
@@ -112,14 +120,17 @@ theorem swift_takes {node : event.NodeId} {count stop received next sourced rece
       | Err e => simp at run
       | Ok id =>
       have issued := PairTick.swift_allocates _ alloc _ rfl
+      have one := allocates_one _ alloc _ rfl
       simp only [bind_ok] at run
       obtain ⟨f, made, run⟩ := bound run
+      obtain ⟨ready, wakes, run⟩ := bound run
+      obtain ⟨_, pends, run⟩ := bound run
       obtain ⟨_, _, run⟩ := bound run
-      obtain ⟨_, _, run⟩ := bound run
-      obtain ⟨_, _, run⟩ := bound run
+      have ready' : ready = (idle && !pending) := by cases idle <;> cases pending <;> simpa using (same wakes).symm
       cases same run
       have is : f.id = id := by unfold scalar.swift.feedback_packet at made; split at made <;> (cases same made; rfl)
-      refine ⟨state, ?_, timer, token, by simpa [is] using issued, counted⟩
+      refine ⟨state, ?_, timer, token, by simpa [is] using issued, counted, one, by simpa using ready',
+        by cases ready <;> simpa using (same pends).symm⟩
       cases said : sr.feedback with
       | none => rw [said] at answer; exact answer.elim
       | some h =>
@@ -142,44 +153,50 @@ private theorem listed {k : HostArm.Kept} {rs : image.SwiftHostReceivers} {posit
 theorem swift_segment {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} (now : OccursAt net slot input.privateState.rest)
     (all : Healthy net ⟨id, .host, slot⟩ input) (does : swiftDataReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) :
     SwiftSegment net content a mark seq input res := by
-  obtain ⟨packet, header, rs, position, r, r', count, busy, out, total, next, sourced, wake, brought, kind, has, found, here, size, _, step,
+  obtain ⟨packet, header, rs, position, r, r', count, busy, out, total, next, sourced, wake, brought, kind, has, found, here, size, serves, step,
     rfl, rfl⟩ := does
   obtain ⟨inv, config⟩ := listed all.2.1 has here
   have fixed := received_setup step
-  obtain ⟨sr, spec, state, answer, due, token, issued, counted⟩ := swift_takes inv step
+  obtain ⟨sr, spec, state, answer, due, token, issued, counted, one, ready, wakes⟩ := swift_takes inv step
   rw [now.occurs.image] at spec size
-  rw [token] at follows
+  have ready : out.schedule_ready = rouses input out.reply := by
+    rw [ready, rouses, ← serves]; cases busy <;> rfl
+  rw [token, wakes, ready] at follows
   have named : r.flow = packet.flow := by
     obtain ⟨r0, there, called⟩ := position_flow found
     obtain rfl : r0 = r := Option.some.inj (there.symm.trans here)
     exact Result.ok_injective called
-  exact ⟨packet, header, rs, position, r, r', sr, out.reply, out.drain_timer_ns, count, total, next, sourced, out.schedule_ready, wake,
-    brought, kind, has, here, named, config, spec, state, fixed, answer, due, size, issued, counted, follows⟩
+  exact ⟨packet, header, rs, position, r, r', sr, out.reply, out.drain_timer_ns, count, total, next, sourced,
+    brought, kind, has, here, named, config, spec, state, fixed, answer, due, size, issued, counted, one, follows⟩
 
-/-- **The drain timer of a Swift receiver.** `onDrain` is the step of the specification: the oldest reservation leaves the
-    receive buffer, and the next drain timer is armed. The host sends nothing else, and nothing else changes. -/
-def SwiftDrained (net : image.SimulationImage) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) :
-    Prop :=
+/-- **The drain timer of a Swift receiver.** `token` is the flow of the packet that the timer carries. `onDrain` is the step of the specification:
+    the oldest reservation leaves the receive buffer, and the next drain timer is armed. The host sends nothing else, and nothing else changes. -/
+def SwiftDrained (net : image.SimulationImage) (token : Nat) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host)
+    (res : TransitionResult Rows .host) : Prop :=
   let k := input.privateState.rest
   ∃ (rs : image.SwiftHostReceivers) (position : Usize) (r r' : image.SwiftReceiverState) (sr : SwiftSpec.DrainStepResult) (due : Option U64),
-    k.state.swift_receivers = some rs ∧ rs.receivers.val[position.val]? = some r ∧ r.drain_timer_payload = a.payload ∧ Listed net r ∧
-    SwiftSpec.onDrain (receiverConfigOf r) (receiverStateOf r) net.stop_time_ns.val a.key.time_ns.val = .ok sr ∧
+    k.state.swift_receivers = some rs ∧ rs.receivers.val[position.val]? = some r ∧ r.flow.val = token ∧ r.drain_timer_payload = a.payload ∧
+    Listed net r ∧ SwiftSpec.onDrain (receiverConfigOf r) (receiverStateOf r) net.stop_time_ns.val a.key.time_ns.val = .ok sr ∧
     receiverStateOf r' = sr.state ∧ setup r' = setup r ∧ due.map (·.val) = sr.nextDrainTimerNs ∧
-    res.nextState.privateState.rest =
-      { k with state := { k.state with swift_receivers := some { receivers := rs.receivers.set position r' } } } ∧
-    res.nextState.serviceQueue = input.serviceQueue ∧ res.children = emits a seq (drainOps a.target a.payload due)
+    Follows input a mark seq { still input { k with state := { k.state with swift_receivers := some { receivers := rs.receivers.set position r' } } } with
+      ops := drainOps a.target a.payload due } res
 
 /-- **Each drain timer is a step of the specification.** -/
-theorem swift_drained {flow : event.FlowId} {b : Born} (now : OccursAt net slot input.privateState.rest)
+theorem swift_drained {flow : event.FlowId} {token : Nat} {b : Born} (own : flow.val = token) (now : OccursAt net slot input.privateState.rest)
     (all : Healthy net ⟨id, .host, slot⟩ input) (does : DrainTicks flow input.privateState.rest a b)
-    (follows : Follows input a mark seq (takes input a none b none) res) : SwiftDrained net a mark seq input res := by
-  obtain ⟨rs, position, r, r', due, has, _, here, token, step, rfl⟩ := does
+    (follows : Follows input a mark seq (takes input a none b none) res) : SwiftDrained net token a mark seq input res := by
+  obtain ⟨rs, position, r, r', due, has, found, here, token, step, rfl⟩ := does
   obtain ⟨inv, config⟩ := listed all.2.1 has here
   obtain ⟨sr, spec, state, due', _⟩ := drain_spec inv step
   have still : ∀ {i : Option stage_index.HostStageSlot}, reindex i none = i := by intro i; cases i <;> rfl
+  have named : r.flow = flow := by
+    obtain ⟨r0, there, called⟩ := position_flow found
+    obtain rfl : r0 = r := Option.some.inj (there.symm.trans here)
+    exact Result.ok_injective called
   rw [now.occurs.image] at spec
-  exact ⟨rs, position, r, r', sr, due, has, here, token, config, spec, state, on_drain_setup _ step, due',
-    follows.rest.trans (congrArg (fun i => ({ input.privateState.rest with index := i, state := _ } : HostArm.Kept)) still),
-    follows.queue.trans (by simp [HostArm.takes, HostArm.joining, HostArm.line]), follows.sends⟩
+  refine ⟨rs, position, r, r', sr, due, has, here, by rw [named]; exact own, token, config, spec, state, on_drain_setup _ step, due',
+    follows.state.trans ?_, follows.sends, follows.cancels⟩
+  have quiet : (drainOps a.target a.payload due).any waking = false := by cases due <;> rfl
+  simp [follow, OnSpec.still, HostArm.takes, HostArm.joining, HostArm.line, quiet, still, Join.marks]
 
 end DispatchProof.OnSpec

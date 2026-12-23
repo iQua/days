@@ -71,11 +71,11 @@ theorem ticked_roce {HPCC found : Bool} {c : scalar.host.pair.Context} {g g' : i
     exact ⟨_, is⟩
 
 /-- **Each pacing timer of a queue pair is a tick of the Swift specification, or the timer of a RoCE pair.** -/
-theorem swift_or_roce_tick {seq : Nat} {flow : event.FlowId} {b : Born} (free : HpccFree net) (one : OneSender net) (now : OccursAt net slot input.privateState.rest)
+theorem swift_or_roce_tick {seq token : Nat} {flow : event.FlowId} {b : Born} (named : flow.val = token) (free : HpccFree net) (one : OneSender net) (now : OccursAt net slot input.privateState.rest)
     (first : net.host_states.val[slot]? = some s₀) (all : Healthy net ⟨id, .host, slot⟩ input)
     (does : PairTicks false flow input.privateState.rest (idle input) a b) (follows : Follows input a mark seq (takes input a none b) res) :
-    SwiftTick net a mark seq input res ∨ ¬OtherSender input.privateState.rest flow.val := by
-  refine (swift_tick now all does follows).imp_right fun ⟨position, g, finds, at', no⟩ => ?_
+    SwiftTick net token a mark seq input res ∨ ¬OtherSender input.privateState.rest flow.val := by
+  refine (swift_tick named now all does follows).imp_right fun ⟨position, g, finds, at', no⟩ => ?_
   obtain ⟨found, position', g', _, _, _, _, _, _, _, ⟨i', index', first'⟩, there, _, _, run, _⟩ := does
   have own : g.flow = flow := now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at'
   obtain ⟨i, index, first''⟩ := finds
@@ -93,8 +93,7 @@ theorem swift_or_roce_timeout {image : SimulationImage Rows} {h : model.Transiti
     {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer} (free : HpccFree net) (one : OneSender net)
     (now : OccursAt net slot input.privateState.rest) (first : net.host_states.val[slot]? = some s₀) (all : Healthy net ⟨id, .host, slot⟩ input)
     (call : Alarm.Alarms image (Renews (tokenFlow image) anyQp) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    SwiftExpires net a seq input res ∨
-      SwiftStale image a input ∧ res.nextState.privateState.rest = input.privateState.rest ∧ res.children = [] ∨
+    SwiftExpires net (tokenFlow image a) a seq input res ∨ SwiftStale (tokenFlow image a) a seq input res ∨
       ¬OtherSender input.privateState.rest (tokenFlow image a) := by
   refine (swift_timeout now all call).imp_right (Or.imp_right fun ⟨g', mem, flow', no⟩ => ?_)
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, renews, _⟩ := call

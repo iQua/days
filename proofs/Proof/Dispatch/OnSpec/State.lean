@@ -17,11 +17,6 @@ open Model Completion SwitchArm HostArm
 def protocol (k : HostArm.Kept) : HostArm.Kept :=
   { k with state := { k.state with received_packets := 0#u64, sourced_packets := 0#u64 }, records := fun _ => none }
 
-/-- The protocol state without the senders, their sent segments and the counter for the names of new packets. -/
-def besides (k : HostArm.Kept) : HostArm.Kept :=
-  { protocol k with
-    state := { (protocol k).state with generators := ⟨Slice.from [] (by simp)⟩, next_payload_seq := 0#u64 }, segments := [] }
-
 /-- **What two hosts with the same protocol state have in common.** -/
 theorem protocol_same {k k' : HostArm.Kept} : protocol k' = protocol k ↔
     k'.state.generators = k.state.generators ∧ k'.state.stages = k.state.stages ∧

@@ -19,7 +19,7 @@ def RoceAck (net : image.SimulationImage) (content : Nat → Nat → Option Cont
   ∃ (packet : image.PacketDescriptor) (header : image.RoceAckHeader) (nack : Bool) (cls : U8) (position : Usize)
     (g : image.FlowGeneratorState) (r : image.RoceGenerator) (out : Reaction) (plan : Plan HostArm.Kept),
     Brings content a packet ∧ Says packet.kind header nack ∧ input.privateState.rest.state.generators.val[position.val]? = some g ∧
-    g.flow = packet.flow ∧ g.kind = .Roce r ∧ scalar.image_flow_priority net packet.flow = ok (.Ok cls) ∧
+    g.flow = packet.flow ∧ g.kind = .Roce r ∧ Bare input.privateState.rest.state.roce_selective g.flow ∧ scalar.image_flow_priority net packet.flow = ok (.Ok cls) ∧
     AckedOnSpec net.stop_time_ns cls header nack input.privateState.rest.state.pfc position g r a out ∧
     plan = { rest := { input.privateState.rest with state := { input.privateState.rest.state with
                 generators := input.privateState.rest.state.generators.set position out.generator, pfc := out.pfc } }
@@ -45,6 +45,6 @@ theorem roce_ack {net : image.SimulationImage} {content : Nat → Nat → Option
   obtain ⟨rfl, rfl⟩ := unstaged_follows (now.unstaged flat) rfl starts
   rw [withStarts_quiet index rfl] at follows
   rw [same] at spec class'
-  exact ⟨packet, header, nack, cls, position, g, r, out, _, brought, spoken, at', flow, kind, class', spec, rfl, follows⟩
+  exact ⟨packet, header, nack, cls, position, g, r, out, _, brought, spoken, at', flow, kind, flow ▸ now.bare _ plain, class', spec, rfl, follows⟩
 
 end DispatchProof.OnSpec

@@ -216,6 +216,17 @@ def reached (start : Array Name) : MetaM (Array Name × Array Name) := do
       todo := used.toList ++ todo
   return (loops, others)
 
+/-! `U128.checked_mul` and `U128.checked_sub` as equations, not as definitions to unfold. The kernel would compare `U128.checked_mul x 1000000000#u128`
+with the match below for a variable `x`, and for that it counts the factor down one by one. -/
+
+theorem mul_wide (x y : U128) : U128.checked_mul x y = match (x * y : Result U128).match with | .ok z => some z | _ => none := by
+  have same : UScalar.mul x y = (x * y : Result U128) := rfl
+  unfold U128.checked_mul core.num.checked_mul_UScalar Option.ofResult
+  rw [same]; cases (x * y : Result U128) <;> rfl
+theorem sub_wide (x y : U128) : U128.checked_sub x y = match (x - y : Result U128).match with | .ok z => some z | _ => none := by
+  unfold U128.checked_sub core.num.checked_sub_UScalar Option.ofResult
+  cases (x - y : Result U128) <;> rfl
+
 /-- `ev` with the rules for the values that the engine reads and writes. -/
 macro "engine_ev" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic| ev [
     hosts_again, switches_again, again, alloc.vec.Vec.with_capacity, Sorted.insert, Sorted.of, sliceOf,
@@ -224,9 +235,10 @@ macro "engine_ev" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic
     core.cmp.PartialOrd.le.trait_default, core.cmp.PartialOrd.le.default, core.cmp.PartialOrd.lt.default,
     core.cmp.PartialOrd.lt.trait_default, core.cmp.impls.OrdU16.cmp, core.cmp.PartialOrd.le_body, core.cmp.PartialOrd.lt_body,
     core.cmp.PartialOrd.gt_body, closedShl, closedShr, zero_64, zero_32, usize_from, u64_from', usize_bit, u64_bit, none',
-    eight, array_val, Array.index_usize, Array.index_mut_usize, Array.set, Array.update, bv_usize, uncurry, U128.checked_mul,
-    U128.checked_sub, U32.checked_add, U32.checked_sub, U32.checked_mul, Usize.checked_add, Usize.checked_sub,
-    Usize.checked_mul, core.option.Option.map, $ls,*])
+    eight, array_val, Array.index_usize, Array.index_mut_usize, Array.set, Array.update, bv_usize, uncurry, mul_wide,
+    sub_wide, U32.checked_add, U32.checked_sub, U32.checked_mul, Usize.checked_add, Usize.checked_sub,
+    Usize.checked_mul, core.option.Option.map, core.option.Option.is_some_and, core.result.Result.map_err, Option.join,
+    core.slice.Slice.get, core.slice.index.Usize.get, $ls,*])
 
 theorem front_zero {T : Type} {m : ℕ} (h : m = 0) (x : T) : List.take m [x] = [] ∧ List.drop m [x] = [x] ∧ min m 1 = 0 ∧ (0 < m) = False := by
   subst h; simp

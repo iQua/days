@@ -71,11 +71,6 @@ variable {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {mark : Bool} {rows : L
   {req : Option scalar.SupersededTimer} {id slot : Nat} {input : RoleState Rows .host} {res : TransitionResult Rows .host}
   {h : model.TransitionHandler}
 
-/-- A wake-up at a host is an event of its own. -/
-theorem serves_ready {port : Model.Port (Role HostArm.Kept)} {k : NodeKind} {input : RoleState Rows k} {res : TransitionResult Rows k}
-    (call : Serves r.image port h (⟨id, k, slot⟩ : NodeDescriptor) a mark input seq rows req res) : a.kind = .TxReady := by
-  obtain ⟨_, _, _, _, _, ready, _⟩ := call; exact ready
-
 /-- **The end of a service at a host does no protocol work.** -/
 theorem host_finishes (call : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     Rests r a mark seq input res :=

@@ -57,6 +57,12 @@ theorem Departs.serves (departs : Departs image port a seq input i after res) :
   obtain ⟨s, d, arr, next, leaves, state, _⟩ := departs
   exact ⟨by rw [state, leaves.at']; rfl, by rw [state], (List.getElem?_eq_some_iff.mp leaves.at').1⟩
 
+/-- Only a wake-up starts a service. -/
+theorem serves_ready {h : model.TransitionHandler} {id slot : Nat} {mark : Bool} {rows : List Recorded}
+    {req : Option scalar.SupersededTimer} (call : Serves image port h (⟨id, k, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    a.kind = .TxReady := by
+  obtain ⟨_, _, _, _, _, ready, _⟩ := call; exact ready
+
 /-- **A wake-up starts the service of the packet that the port picks**, or finds none. -/
 theorem departs_or_dozes {h : model.TransitionHandler} {id slot : Nat} {mark : Bool} {rows : List Recorded}
     {req : Option scalar.SupersededTimer} (call : Serves image port h (⟨id, k, slot⟩ : NodeDescriptor) a mark input seq rows req res) :

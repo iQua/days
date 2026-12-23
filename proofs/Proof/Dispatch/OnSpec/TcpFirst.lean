@@ -13,8 +13,9 @@ open Model Completion SwitchArm HostArm Assembly
 
 /-- **The first segment of a TCP sender.** The packet of the image is the reserved send of the specification
     (`reservation`), at its time and with all the bytes that one segment can carry. The sender counts it (`advance`),
-    fills the rest of its window (`BatchResult`) and arms its timer (`install`). No other sender changes. -/
-def TcpFirst (net : image.SimulationImage) (brings : Raw → Seen) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host)
+    fills the rest of its window (`BatchResult`) and arms its timer (`install`). No other sender changes. `Sources` is the step of the handler, which fixes the rest of `plan`: the place of the
+    segments in the queue, the wake-up and the record of sent segments. -/
+def TcpFirst (net : image.SimulationImage) (brings : Raw → Seen) (marks : Mark) (carried : Nat → Nat → Option Hops) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
   let k := input.privateState.rest
   ∃ (time : Option Nat) (packet : image.PacketDescriptor) (header : image.TcpDataHeader) (position : Usize)
@@ -34,7 +35,9 @@ def TcpFirst (net : image.SimulationImage) (brings : Raw → Seen) (a : Raw) (ma
     plan.join.stays = true ∧ plan.join.fresh = ps.val.map (·.id.val) ∧ plan.ops = TcpSend.issues a tm ready ∧
     plan.rest.state.generators.val = k.state.generators.val.set position.val
       (TcpProof.Host.planned first (TcpProof.Host.armed u tm) emitted false) ∧
-    Follows input a mark seq plan res ∧ besides res.nextState.privateState.rest = besides k
+    (∃ b, Sources input a { packet with ecn_marked := marks a } b ∧
+      plan = inject input a { packet with ecn_marked := marks a } (carried a.payload.val a.target.val) b) ∧
+    Follows input a mark seq plan res
 
 /-- **The first segment of each TCP sender of a run is a step of the specification.** The other sources have rows of
     their own. -/
@@ -44,8 +47,9 @@ theorem tcp_first {net : image.SimulationImage} {brings : Raw → Seen} {marks :
     (came : brings a = some (time, d)) (does : Sources input a { d with ecn_marked := marks a } b) (kind : d.kind = .TcpData header)
     (found : input.privateState.rest.finds d.flow (some position))
     (is : plan = inject input a { d with ecn_marked := marks a } (carried a.payload.val a.target.val) b)
-    (follows : Follows input a mark seq plan res) : TcpFirst net brings a mark seq input res := by
+    (follows : Follows input a mark seq plan res) : TcpFirst net brings marks carried a mark seq input res := by
   subst is
+  have source := does
   cases does with
   | preloaded alone =>
     obtain ⟨i, at', ran⟩ := alone
@@ -65,6 +69,6 @@ theorem tcp_first {net : image.SimulationImage} {brings : Raw → Seen} {marks :
     rw [now.image] at size
     exact ⟨time, d, header, position, g, s, _, u, n, f, count, nodes, emitted, plan.timer, plan.packets, ready, _, came, kind, generator,
       now.named found.choose_spec.1 found.choose_spec.2 generator, tcp, reserved, whole, rfl, counts, bytes, flight, size, (by exact batch), clocks,
-      rfl, rfl, rfl, stored, follows, by rw [follows.rest]; rfl⟩
+      rfl, rfl, rfl, stored, ⟨_, source, rfl⟩, follows⟩
 
 end DispatchProof.OnSpec

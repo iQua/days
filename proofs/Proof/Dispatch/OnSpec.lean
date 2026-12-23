@@ -11,6 +11,7 @@ import Proof.Dispatch.OnSpec.RoceTimeout
 import Proof.Dispatch.OnSpec.RoceTick
 import Proof.Dispatch.OnSpec.RoceReceiver
 import Proof.Dispatch.OnSpec.SwitchSound
+import Proof.Dispatch.OnSpec.SwitchStep
 import Proof.Dispatch.OnSpec.HostControl
 import Proof.Dispatch.OnSpec.SelectiveRows
 import Proof.Dispatch.OnSpec.Tally
@@ -49,10 +50,10 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   | tcpAck {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : TcpAck r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A TCP sender sends its first segment. -/
-  | tcpFirst {id slot a mark input res} (on : a.kind = .PacketArrival) (row : TcpFirst r.net r.brings a mark seq input res) :
+  | tcpFirst {id slot a mark input res} (on : a.kind = .PacketArrival) (row : TcpFirst r.net r.brings r.values.marks r.values.carried a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A segment arrives at a TCP receiver. -/
-  | tcpSegment {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : TcpSegment r.net r.values.content a mark seq input res) :
+  | tcpSegment {id slot a mark input res} (on : a.kind = .RemoteArrival) (flat : Unstaged r.net) (row : TcpSegment r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The timer of a TCP sender is due. -/
   | tcpTimeout {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (row : TcpTimeout a mark seq input res) :
@@ -64,37 +65,37 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   | dcqcnCnp {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : DcqcnCnp r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The pacing timer of a DCQCN source is due. -/
-  | dcqcnTick {id slot a mark input res} (on : a.kind = .PacingTimer) (row : DcqcnTick r.net a mark seq input res) :
+  | dcqcnTick {id slot a mark input res} (on : a.kind = .PacingTimer) (row : DcqcnTick r.net r.values.timed a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- RoCE data arrives at a Go-back-N receiver. -/
-  | roceData {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : RoceData r.net r.values.content a mark seq input res) :
+  | roceData {id slot a mark input res} (on : a.kind = .RemoteArrival) (flat : Unstaged r.net) (row : RoceData r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A Go-back-N sender takes an acknowledgment or a NACK. -/
-  | roceAck {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : RoceAck r.net r.values.content a mark seq input res) :
+  | roceAck {id slot a mark input res} (on : a.kind = .RemoteArrival) (flat : Unstaged r.net) (row : RoceAck r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The retransmission timer of a Go-back-N sender is due. -/
   | roceTimeout {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (row : RoceTimeout r.net a seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The retransmission timer of a Go-back-N sender is out of date. -/
   | roceExpired {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (why : Expired r.image a input)
-      (same : res.nextState.privateState.rest = input.privateState.rest) : OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+      (same : Fires input a seq input.privateState.rest [] res) : OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The pacing timer of a Go-back-N sender is due. -/
   | roceTick {id slot a mark input res} (on : a.kind = .PacingTimer) (row : RoceTick r.HPCC r.net a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- An ACK or a NACK arrives at a sender with selective recovery. -/
-  | selectiveReply {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : SelectiveReply r.net r.values.content a mark seq input res) :
+  | selectiveReply {id slot a mark input res} (on : a.kind = .RemoteArrival) (flat : Unstaged r.net) (row : SelectiveReply r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The retransmission timer of a sender with selective recovery is due. -/
   | selectiveTimeout {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (row : SelectiveTimeout r.net a seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The retransmission timer of a sender with selective recovery is out of date. -/
   | selectiveExpired {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (why : SelectiveExpired r.image a input)
-      (same : res.nextState.privateState.rest = input.privateState.rest) : OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+      (same : Fires input a seq input.privateState.rest [] res) : OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The pacing timer of a sender with selective recovery is due. -/
   | selectiveTick {id slot a mark input res} (on : a.kind = .PacingTimer) (row : SelectiveTick r.net a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- RoCE data arrives at a receiver with selective recovery. -/
-  | selectiveData {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : SelectiveSegment r.net r.values.content a mark seq input res) :
+  | selectiveData {id slot a mark input res} (on : a.kind = .RemoteArrival) (flat : Unstaged r.net) (row : SelectiveSegment r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A source with a constant rate sends a packet. -/
   | constantSends {id slot a mark input res} (on : a.kind = .PacketArrival) (row : ConstantSends r.net r.brings r.values.marks r.values.carried a mark seq input res) :
@@ -103,37 +104,37 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   | rateTick {id slot a mark input res} (on : a.kind = .PacingTimer) (row : RateTick r.net r.values.timed (tokenFlow r.image a) a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A segment arrives at a TCP receiver of a host with stages. Its bytes may count for a stage. -/
-  | stagedSegment {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StagedSegment r.net r.values.content a mark seq input res) :
+  | stagedSegment {id slot a mark input res} (on : a.kind = .RemoteArrival) (staged : ¬Unstaged r.net) (row : StagedSegment r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The last acknowledgment of a TCP flow arrives at a host with stages, and counts at the stages that list the flow. -/
   | stagedAck {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StagedAck r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- RoCE data arrives at a Go-back-N receiver of a host with stages. Its bytes may count for a stage. -/
-  | stagedRoce {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StagedRoce r.net r.values.content a mark seq input res) :
+  | stagedRoce {id slot a mark input res} (on : a.kind = .RemoteArrival) (staged : ¬Unstaged r.net) (row : StagedRoce r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A Go-back-N sender of a host with stages takes an acknowledgment or a NACK. The end of its flow counts at the stages that
       list it. -/
-  | stagedRoceAck {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StagedRoceAck r.net r.values.content a mark seq input res) :
+  | stagedRoceAck {id slot a mark input res} (on : a.kind = .RemoteArrival) (staged : ¬Unstaged r.net) (row : StagedRoceAck r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- RoCE data arrives at a receiver with selective recovery of a host with stages. Its bytes may count for a stage. -/
-  | stagedSelectiveData {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StagedSelectiveSegment r.net r.values.content a mark seq input res) :
+  | stagedSelectiveData {id slot a mark input res} (on : a.kind = .RemoteArrival) (staged : ¬Unstaged r.net) (row : StagedSelectiveSegment r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- An ACK or a NACK arrives at a sender with selective recovery of a host with stages. The end of its flow counts at the stages
       that list it. -/
-  | stagedSelectiveReply {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StagedSelectiveReply r.net r.values.content a mark seq input res) :
+  | stagedSelectiveReply {id slot a mark input res} (on : a.kind = .RemoteArrival) (staged : ¬Unstaged r.net) (row : StagedSelectiveReply r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- HPCC data arrives at its receiver. Its bytes may count for a stage. -/
-  | hpccData {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : HpccSegment r.net r.values.content r.values.carried a mark seq input res) :
+  | hpccData {id slot a mark input res} (on : a.kind = .RemoteArrival) (telemetry : r.HPCC = true) (row : HpccSegment r.net r.values.content r.values.carried a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- An acknowledgment or a NACK arrives at an HPCC sender. The end of its flow may count for a stage. -/
-  | hpccAck {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StagedHpccAck r.net r.values.content r.values.carried a mark seq input res) :
+  | hpccAck {id slot a mark input res} (on : a.kind = .RemoteArrival) (telemetry : r.HPCC = true) (row : StagedHpccAck r.net r.values.content r.values.carried a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The pacing timer of an HPCC sender is due. -/
   | hpccTick {id slot a mark input res} (on : a.kind = .PacingTimer) (row : HpccTick r.net a mark seq input res) : OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The retransmission timer of an HPCC sender is due. -/
   | hpccTimeout {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (row : HpccTimeout r.net a seq input res) : OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- An HPCC sender ignores a timer that is out of date. -/
-  | hpccExpired {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (why : HpccExpired r.image a input) (same : res.nextState.privateState.rest = input.privateState.rest) :
+  | hpccExpired {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (why : HpccExpired r.image a input) (same : Fires input a seq input.privateState.rest [] res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A notice of another rank in the server arrives, and counts at the stages that list its flow. -/
   | stageNotice {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StageNotice r.net r.values.content a mark seq input res) :
@@ -142,7 +143,7 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   | stageTimer {id slot a mark input res} (on : a.kind = .PacingTimer) (row : StageTimer r.net r.values.timed a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- Feedback arrives that no transport of the host reads. The host counts it. -/
-  | tally {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : Tally r.HPCC r.values.content a input res) :
+  | tally {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : Tally r.HPCC r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A host sends a packet. -/
   | hostSends {id slot a mark input res} (on : a.kind = .TxReady) (row : HostSends r r.port a seq input res) :
@@ -160,41 +161,52 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   | hostRefund {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : HostRefunded r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- FIFO, static priority, WFQ, DRR or WRR serves a packet at a switch. -/
-  | switchSends {id slot parent input res} (row : SwitchSends input res) : OnSpec r seq ⟨⟨id, .switch, slot⟩, parent, input, res⟩
+  | switchSends {id slot a mark input res} (on : a.kind = .TxReady) (port : Plain r.HPCC input.privateState.rest)
+      (step : SwitchStep r a mark seq input res) (row : SwitchSends input res) : OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
   /-- TailDrop or ECN decides on an arriving packet, and the discipline gives it its place. -/
-  | switchTakes {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : SwitchTakes r.values.content a mark input res) :
+  | switchTakes {id slot a mark input res} (on : a.kind = .RemoteArrival) (port : Plain r.HPCC input.privateState.rest)
+      (step : SwitchStep r a mark seq input res) (row : SwitchTakes r.values.content a mark input res) :
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
   /-- A packet arrives at a port with pause frames. The monitor of its incoming link counts it and may ask for a pause frame. -/
-  | meteredTakes {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : MeteredTakes (pathsOf r.values.chosen) r.values.content a mark input res) :
+  | meteredTakes {id slot a mark input res} (on : a.kind = .RemoteArrival) (port : Metered r.HPCC input.privateState.rest)
+      (step : SwitchStep r a mark seq input res) (row : MeteredTakes (pathsOf r.values.chosen) r.values.content a mark input res) :
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
   /-- A port with pause frames serves a packet of an open class. Its monitor may ask for a resume frame. -/
-  | meteredSends {id slot a mark input res} (row : MeteredSends (pathsOf r.values.chosen) a input res) :
+  | meteredSends {id slot a mark input res} (on : a.kind = .TxReady) (port : Metered r.HPCC input.privateState.rest)
+      (step : SwitchStep r a mark seq input res) (row : MeteredSends (pathsOf r.values.chosen) a input res) :
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
   /-- A pause or resume frame arrives at a switch. -/
-  | switchCommand {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : Commanded r.values.content a input res) :
+  | switchCommand {id slot a mark input res} (on : a.kind = .RemoteArrival) (off : r.HPCC = false)
+      (step : SwitchStep r a mark seq input res) (row : Commanded r.values.content a input res) :
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
   /-- A packet arrives at a port with credits and reserves its units. -/
-  | creditTakes {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : CreditTakes (pathsOf r.values.chosen) r.values.content a mark input res) :
+  | creditTakes {id slot a mark input res} (on : a.kind = .RemoteArrival) (port : Funded r.HPCC input.privateState.rest)
+      (step : SwitchStep r a mark seq input res) (row : CreditTakes (pathsOf r.values.chosen) r.values.content a mark input res) :
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
   /-- A port with credits serves a packet and pays for it, and may return the credits of the packet. -/
-  | creditSends {id slot a mark input res} (row : CreditSends (pathsOf r.values.chosen) a input res) :
+  | creditSends {id slot a mark input res} (on : a.kind = .TxReady) (port : Funded r.HPCC input.privateState.rest)
+      (step : SwitchStep r a mark seq input res) (row : CreditSends (pathsOf r.values.chosen) a input res) :
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
   /-- A credit return arrives at a switch. -/
-  | switchRefund {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : Refunded r.values.content a input res) :
+  | switchRefund {id slot a mark input res} (on : a.kind = .RemoteArrival) (off : r.HPCC = false)
+      (step : SwitchStep r a mark seq input res) (row : Refunded r.values.content a input res) :
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
   /-- A switch serves a packet in a run with HPCC. A port with telemetry on a forward HPCC route counts and stamps it (`Counts`). -/
-  | stampedSends {id slot a mark input res} (row : StampedSends (pathsOf r.values.chosen) r.values.carried a input res) :
+  | stampedSends {id slot a mark input res} (on : a.kind = .TxReady) (telemetry : r.HPCC = true)
+      (step : SwitchStep r a mark seq input res) (row : StampedSends (pathsOf r.values.chosen) r.values.carried a input res) :
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
   /-- A packet arrives at a switch in a run with HPCC, with its record. -/
-  | recordedTakes {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : RecordedTakes (pathsOf r.values.chosen) r.values.content r.values.carried a mark input res) :
+  | recordedTakes {id slot a mark input res} (on : a.kind = .RemoteArrival) (telemetry : r.HPCC = true)
+      (step : SwitchStep r a mark seq input res) (row : RecordedTakes (pathsOf r.values.chosen) r.values.content r.values.carried a mark input res) :
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
   /-- WFQ completes a packet at a switch. -/
-  | switchEnds {id slot a mark input res} (row : SwitchEnds a input res) : OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
+  | switchEnds {id slot a mark input res} (on : a.kind = .TxComplete)
+      (step : SwitchStep r a mark seq input res) (row : SwitchEnds a input res) : OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
   /-- A step of a host without protocol work. -/
   | hostIdle {id slot a mark input res} (why : Rests r a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A step of a switch without protocol work. -/
-  | switchIdle {id slot a mark input res} (why : SwitchRests a input)
+  | switchIdle {id slot a mark input res} (step : SwitchStep r a mark seq input res) (why : SwitchRests a input)
       (same : res.nextState.privateState.rest = input.privateState.rest) :
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
 
@@ -300,28 +312,28 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
       exacts [.inl (.tcpAck call.remote row), .inl (.stagedAck call.remote row)]
     | tcpData =>
       by_cases flat : Unstaged r.net
-      · exact .inl (.tcpSegment call.remote (tcp_segment now (told call.remote) hears does follows (now.unstaged flat)))
-      exact .inl (.stagedSegment call.remote (staged_segment now one joined (told call.remote) hears does follows))
+      · exact .inl (.tcpSegment call.remote flat (tcp_segment now (told call.remote) hears does follows (now.unstaged flat)))
+      exact .inl (.stagedSegment call.remote flat (staged_segment now one joined (told call.remote) hears does follows))
     | roceData =>
       by_cases flat : Unstaged r.net
-      · exact .inl (.roceData call.remote (roce_data flat now does follows))
-      exact .inl (.stagedRoce call.remote (staged_roce now one joined does follows))
+      · exact .inl (.roceData call.remote flat (roce_data flat now does follows))
+      exact .inl (.stagedRoce call.remote flat (staged_roce now one joined does follows))
     | roceFeedback =>
       by_cases flat : Unstaged r.net
-      · exact .inl (.roceAck call.remote (roce_ack flat separate now (told call.remote) sound does follows))
-      exact .inl (.stagedRoceAck call.remote (staged_roce_ack one joined separate now first (told call.remote) side does follows))
+      · exact .inl (.roceAck call.remote flat (roce_ack flat separate now (told call.remote) sound does follows))
+      exact .inl (.stagedRoceAck call.remote flat (staged_roce_ack one joined separate now first (told call.remote) side does follows))
     | cnp =>
       exact .inl (.dcqcnCnp call.remote (dcqcn_cnp now sound does follows))
     | selectiveData =>
       by_cases flat : Unstaged r.net
-      · exact .inl (.selectiveData call.remote (selective_segment flat now side.pairs.receivers does follows))
-      exact .inl (.stagedSelectiveData call.remote (staged_selective_segment now one joined side does follows))
+      · exact .inl (.selectiveData call.remote flat (selective_segment flat now side.pairs.receivers does follows))
+      exact .inl (.stagedSelectiveData call.remote flat (staged_selective_segment now one joined side does follows))
     | selectiveFeedback =>
       by_cases flat : Unstaged r.net
-      · exact .inl (.selectiveReply call.remote (selective_reply flat now (side.recovering (id := id)) does follows))
-      exact .inl (.stagedSelectiveReply call.remote (staged_selective_reply one joined now side does follows))
-    | hpccData => exact .inl (.hpccData call.remote (hpcc_segment now one joined (telemetry does.1) does.2 follows))
-    | hpccFeedback => exact .inl (.hpccAck call.remote (staged_hpcc_ack one joined now first side does.2 follows))
+      · exact .inl (.selectiveReply call.remote flat (selective_reply flat now (side.recovering (id := id)) does follows))
+      exact .inl (.stagedSelectiveReply call.remote flat (staged_selective_reply one joined now side does follows))
+    | hpccData => exact .inl (.hpccData call.remote does.1 (hpcc_segment now one joined (telemetry does.1) does.2 follows))
+    | hpccFeedback => exact .inl (.hpccAck call.remote does.1 (staged_hpcc_ack one joined now first side does.2 follows))
     | notice => exact .inl (.stageNotice call.remote (stage_notice now one joined does follows))
     | pause =>
       exact .inl (.hostCommand call.remote (host_commanded first side (links s₀ first) now call.remote (by rw [phase, call.remote]; rfl) does follows))
@@ -347,7 +359,7 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
       cases source with
       | Compute => exact steps.elim
       | Rate => subst own born; exact .inl (.rateTick kind (rate_tick now rated known data (clocked kind later _ known) mine at' steps follows))
-      | Dcqcn => subst own born; exact .inl (.dcqcnTick kind (dcqcn_tick now sound time at' steps follows))
+      | Dcqcn => subst own born; exact .inl (.dcqcnTick kind (dcqcn_tick known now sound time at' steps follows))
     | compute _ known _ _ does | message _ known _ does =>
       exact .inl (.stageTimer kind (stage_timer now one joined staffed side.within known does follows))
   | SwitchRemoteArrival =>
@@ -360,24 +372,26 @@ theorem switch_step {input : RoleState Rows .switch} {res : TransitionResult Row
     (good : Monitored r.net ⟨id, .switch, slot⟩ input)
     (call : bodies r h h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := by
+  have step := switch_whole call
   cases telemetry : r.HPCC with
   | true =>
-    rcases metered_step telemetry port phase classes good call with row | ⟨remote, row⟩ | row | ⟨why, same⟩
-    exacts [.stampedSends row, .recordedTakes remote row, .switchEnds row, .switchIdle why same]
+    rcases metered_step telemetry port phase classes good call with ⟨ready, row⟩ | ⟨remote, row⟩ | ⟨sent, row⟩ | ⟨why, same⟩
+    exacts [.stampedSends ready telemetry step row, .recordedTakes remote telemetry step row, .switchEnds sent step row, .switchIdle step why same]
   | false =>
   have serve : Serves r.image r.port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := fun call => by
+    have ready := serves_ready call
     rcases kinds telemetry input.privateState.rest with plain | plain | plain
     · rcases switch_sends port plain call with row | ⟨why, same⟩
-      exacts [.switchSends row, .switchIdle why same]
+      exacts [.switchSends ready plain step row, .switchIdle step why same]
     · rcases metered_sends port plain (good.1 ▸ classes) good.2 call with row | ⟨why, same⟩
-      exacts [.meteredSends row, .switchIdle why same]
+      exacts [.meteredSends ready plain step row, .switchIdle step why same]
     · rcases credit_sends port plain call with row | ⟨why, same⟩
-      exacts [.creditSends row, .switchIdle why same]
+      exacts [.creditSends ready plain step row, .switchIdle step why same]
   have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := fun call => by
     rcases switch_ends port call with row | ⟨why, same⟩
-    exacts [.switchEnds row, .switchIdle why same]
+    exacts [.switchEnds (by obtain ⟨_, _, _, _, _, _, _, kind, _⟩ := call; exact kind) step row, .switchIdle step why same]
   cases h with
   | HostTxReady => exact serve call
   | SwitchTxReady => exact serve call
@@ -394,16 +408,16 @@ theorem switch_step {input : RoleState Rows .switch} {res : TransitionResult Row
     have remote : a.kind = .RemoteArrival := by obtain ⟨_, _, _, _, _, call⟩ := call; exact call.remote
     by_cases frame : ∃ time packet header, r.values.content a.payload.val a.target.val = some (time, packet) ∧ packet.kind = .Pfc header
     · obtain ⟨time, packet, header, came, kind⟩ := frame
-      exact .switchCommand remote (commanded port (by rw [phase, remote]; rfl) good.2 came kind call)
+      exact .switchCommand remote telemetry step (commanded port (by rw [phase, remote]; rfl) good.2 came kind call)
     by_cases credit : ∃ time packet header, r.values.content a.payload.val a.target.val = some (time, packet) ∧
         packet.kind = .CreditReturn header
     · obtain ⟨time, packet, header, came, kind⟩ := credit
-      exact .switchRefund remote (refunded port came kind call)
+      exact .switchRefund remote telemetry step (refunded port came kind call)
     rcases kinds telemetry input.privateState.rest with plain | plain | plain
-    · exact .switchTakes remote (switch_takes port plain call)
-    · exact (.meteredTakes remote (metered_takes port plain (good.1 ▸ classes) good.2
+    · exact .switchTakes remote plain step (switch_takes port plain call)
+    · exact (.meteredTakes remote plain step (metered_takes port plain (good.1 ▸ classes) good.2
         (fun time packet came header kind => frame ⟨time, packet, header, came, kind⟩) call))
-    · exact (.creditTakes remote (credit_takes port plain
+    · exact (.creditTakes remote plain step (credit_takes port plain
         (fun time packet came header kind => credit ⟨time, packet, header, came, kind⟩) call))
 
 /-- **Every step of a run without Swift is the step of its specification.** -/
