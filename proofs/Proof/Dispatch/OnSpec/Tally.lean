@@ -24,11 +24,11 @@ def Tally (HPCC : Bool) (content : Nat → Nat → Option Content) (a : Raw) (in
         res.nextState.privateState.rest = { k with state := { k.state with received_packets := count } }) ∧
     res.nextState.serviceQueue = input.serviceQueue ∧ res.children = []
 
-theorem tally {HPCC : Bool} {net : image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {seq : Nat} {slot : Nat}
+theorem tally {HPCC : Bool} {net : image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {mark : Bool} {seq : Nat} {slot : Nat}
     {input : RoleState Rows .host} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} {res : TransitionResult Rows .host}
     (now : OccursAt net slot input.privateState.rest) (does : feedbackReplies HPCC content .host input a plan timer)
-    (follows : Follows a seq plan res) : Tally HPCC content a input res := by
-  obtain ⟨packet, i, count, rest, how, brings, kind, index, what, rfl, _⟩ := does
+    (follows : Follows input a mark seq plan res timer) : Tally HPCC content a input res := by
+  obtain ⟨packet, i, count, rest, how, brings, kind, index, what, rfl, rfl⟩ := does
   refine ⟨packet, count, brings, kind, ?_, follows.queue, follows.sends⟩
   rcases what with ⟨position, g, finds, at', value, rfl, _⟩ | ⟨finds, value, rfl, _⟩
   · exact .inl ⟨position, g, at', now.occurs.named index finds at', value, follows.rest⟩

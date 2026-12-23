@@ -29,7 +29,7 @@ def Answer (flow : event.FlowId) (size : U64) (d : image.PacketDescriptor) (h : 
 /-- **Data at a Swift receiver.** `onData` is the step of the specification: it reserves the receive buffer or refuses,
     it moves the frontier, and it says what the answer is. The answer joins the queue at once, and the step arms the
     drain timer of the specification. No sender changes. -/
-def SwiftSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (seq : Nat) (input : RoleState Rows .host)
+def SwiftSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
   ∃ (packet : image.PacketDescriptor) (header : image.SwiftDataHeader) (rs : image.SwiftHostReceivers) (position : Usize)
@@ -43,7 +43,7 @@ def SwiftSegment (net : image.SimulationImage) (content : Nat → Nat → Option
     Option.Rel (Answer packet.flow r.ack_size_bytes) answer sr.feedback ∧ due.map (·.val) = sr.drainTimerNs ∧
     count.val = net.nodes.val.length ∧ PairTick.Issued a.target count st.next_payload_seq next (answer.map (·.id)) ∧
     total.val = st.received_packets.val + 1 ∧
-    Follows a seq { settles input a { st with
+    Follows input a mark seq { settles input a { st with
         swift_receivers := some { receivers := rs.receivers.set position r' }, received_packets := total
         next_payload_seq := next, sourced_packets := sourced } wake (answer.map (·, wakes')) (ends := some .Delivered) with
       ops := HostArm.wakes a (answer.map (·, wakes')) ++ drainOps a.target r.drain_timer_payload due } res
@@ -130,7 +130,7 @@ theorem swift_takes {node : event.NodeId} {count stop received next sourced rece
   · rename_i no _; cases no
   · exact refines.elim
 
-variable {net : image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {seq : Nat} {id slot : Nat}
+variable {net : image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {mark : Bool} {seq : Nat} {id slot : Nat}
   {input : RoleState Rows .host} {res : TransitionResult Rows .host}
 
 private theorem listed {k : HostArm.Kept} {rs : image.SwiftHostReceivers} {position : Usize} {r : image.SwiftReceiverState}
@@ -140,10 +140,10 @@ private theorem listed {k : HostArm.Kept} {rs : image.SwiftHostReceivers} {posit
 
 /-- **Each data packet at a Swift receiver is a step of the specification.** -/
 theorem swift_segment {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} (now : OccursAt net slot input.privateState.rest)
-    (all : Healthy net ⟨id, .host, slot⟩ input) (does : swiftDataReplies content .host input a plan timer) (follows : Follows a seq plan res) :
-    SwiftSegment net content a seq input res := by
+    (all : Healthy net ⟨id, .host, slot⟩ input) (does : swiftDataReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) :
+    SwiftSegment net content a mark seq input res := by
   obtain ⟨packet, header, rs, position, r, r', count, busy, out, total, next, sourced, wake, brought, kind, has, found, here, size, _, step,
-    rfl, _⟩ := does
+    rfl, rfl⟩ := does
   obtain ⟨inv, config⟩ := listed all.2.1 has here
   have fixed := received_setup step
   obtain ⟨sr, spec, state, answer, due, token, issued, counted⟩ := swift_takes inv step
@@ -158,7 +158,7 @@ theorem swift_segment {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} (no
 
 /-- **The drain timer of a Swift receiver.** `onDrain` is the step of the specification: the oldest reservation leaves the
     receive buffer, and the next drain timer is armed. The host sends nothing else, and nothing else changes. -/
-def SwiftDrained (net : image.SimulationImage) (a : Raw) (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) :
+def SwiftDrained (net : image.SimulationImage) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) :
     Prop :=
   let k := input.privateState.rest
   ∃ (rs : image.SwiftHostReceivers) (position : Usize) (r r' : image.SwiftReceiverState) (sr : SwiftSpec.DrainStepResult) (due : Option U64),
@@ -172,7 +172,7 @@ def SwiftDrained (net : image.SimulationImage) (a : Raw) (seq : Nat) (input : Ro
 /-- **Each drain timer is a step of the specification.** -/
 theorem swift_drained {flow : event.FlowId} {b : Born} (now : OccursAt net slot input.privateState.rest)
     (all : Healthy net ⟨id, .host, slot⟩ input) (does : DrainTicks flow input.privateState.rest a b)
-    (follows : Follows a seq (takes input a none b none) res) : SwiftDrained net a seq input res := by
+    (follows : Follows input a mark seq (takes input a none b none) res) : SwiftDrained net a mark seq input res := by
   obtain ⟨rs, position, r, r', due, has, _, here, token, step, rfl⟩ := does
   obtain ⟨inv, config⟩ := listed all.2.1 has here
   obtain ⟨sr, spec, state, due', _⟩ := drain_spec inv step

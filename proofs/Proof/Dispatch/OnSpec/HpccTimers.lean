@@ -199,7 +199,7 @@ theorem Holding.paces {net : image.SimulationImage} {flow : event.FlowId} {posit
     · cases no
 
 /-- **A pacing tick of an HPCC sender.** The packet joins the queue at once. -/
-def HpccTick (net : image.SimulationImage) (a : Raw) (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
+def HpccTick (net : image.SimulationImage) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let k := input.privateState.rest
   ∃ (position : Usize) (g g' : image.FlowGeneratorState) (q q' : hpcc.HpccGenerator) (count next sourced : U64)
     (step : scalar.host.pair.Tick) (pfc : Option image.HostPfcState) (b : Born),
@@ -210,14 +210,14 @@ def HpccTick (net : image.SimulationImage) (a : Raw) (seq : Nat) (input : RoleSt
     b = ⟨{ k.state with
             generators := k.state.generators.set position g', next_payload_seq := next, sourced_packets := sourced, pfc := pfc },
       k.segments, step.data.toList, [], timerOps a step.tick_ns step.timer_ns ++ readyOps a (idle input) step.data⟩ ∧
-    Follows a seq (takes input a none b) res
+    Follows input a mark seq (takes input a none b) res
 
 /-- **Each tick of an HPCC sender is a step of the specification.** A tick that is not for a RoCE sender is for such a sender, or for one that
     uses Swift. -/
 theorem hpcc_tick {HPCC : Bool} {seq : Nat} {flow : event.FlowId} {b : Born} (one : OneSender net) (now : OccursAt net slot input.privateState.rest)
     (all : Senders net ⟨id, .host, slot⟩ input) (does : PairTicks HPCC flow input.privateState.rest (idle input) a b)
-    (follows : Follows a seq (takes input a none b) res) (other : OtherSender input.privateState.rest flow.val) :
-    HpccTick net a seq input res ∨ SwiftSender input.privateState.rest flow.val := by
+    (follows : Follows input a mark seq (takes input a none b) res) (other : OtherSender input.privateState.rest flow.val) :
+    HpccTick net a mark seq input res ∨ SwiftSender input.privateState.rest flow.val := by
   obtain ⟨found, position, g, count, step, g', next, sourced, pfc, sel, finds, at', which, size, run, rfl⟩ := does
   have mem := List.mem_of_getElem? at'
   have own : g.flow = flow := now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at'

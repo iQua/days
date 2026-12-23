@@ -17,7 +17,7 @@ namespace DispatchProof.OnSpec
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm HostArm Assembly
 
-variable {net : image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {seq : Nat} {slot : Nat} {input : RoleState Rows .host}
+variable {net : image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {mark : Bool} {seq : Nat} {slot : Nat} {input : RoleState Rows .host}
   {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} {res : TransitionResult Rows .host}
 
 /-- The sending side of the host and its tables, as an event finds them. -/
@@ -26,18 +26,18 @@ def tables (input : RoleState Rows .host) : Tables :=
   ⟨k.state.generators.val, k.state.stages.val, k.state.next_payload_seq, portIn input⟩
 
 /-- **A message of a stage arrives.** Its bytes count at each stage of the host that lists its flow (`StageSpec.arrival`). -/
-def StageNotice (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (seq : Nat)
+def StageNotice (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let k := input.privateState.rest
   ∃ (packet : image.PacketDescriptor) (i : stage_index.HostStageSlot) (c : Board) (ms : List Begun),
     Brings content a packet ∧ packet.kind = .StageNotify ∧ k.index = some i ∧
     Feeds net a.target a.key.time_ns k.state.roce_selective (·.inbound) packet.flow (StageSpec.arrival packet.size_bytes.val) (tables input) ms (tablesOf c) ∧
-    Follows a seq (startsPlan k i [] [] ms c) res
+    Follows input a mark seq (startsPlan k i [] [] ms c) res
 
 /-- **Each message of a stage is a step of the specification.** -/
 theorem stage_notice (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
-    (does : noticeReplies content .host input a plan timer) (follows : Follows a seq plan res) : StageNotice net content a seq input res := by
-  obtain ⟨packet, i, stages, index, causes, c, ms, brings, kind, has, counts, starts, rfl, _⟩ := does
+    (does : noticeReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) : StageNotice net content a mark seq input res := by
+  obtain ⟨packet, i, stages, index, causes, c, ms, brings, kind, has, counts, starts, rfl, rfl⟩ := does
   have H := now.hosted one joined has (portIn input)
   rw [now.occurs.image] at starts
   exact ⟨packet, i, c, ms, brings, kind, has, Arrived.feeds H rfl ⟨stages, index, causes, counts, starts⟩, follows⟩
@@ -61,7 +61,7 @@ inductive Expires (net : image.SimulationImage) (a : Raw) (g : image.FlowGenerat
       Expires net a g s (StageProof.sent g t) (some ⟨f.target, .RemoteArrival, a.payload, way⟩)
 
 /-- **The step of the timer of a stage.** Its own flow ends, which counts at each stage of the host that lists it. -/
-def StageTimer (net : image.SimulationImage) (timed : Nat → Option Content) (a : Raw) (seq : Nat)
+def StageTimer (net : image.SimulationImage) (timed : Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let k := input.privateState.rest
   ∃ (u : Content) (i : stage_index.HostStageSlot) (position : Usize) (g g' : image.FlowGeneratorState) (op : Option scalar.ChildEmission)
@@ -70,7 +70,7 @@ def StageTimer (net : image.SimulationImage) (timed : Nat → Option Content) (a
     Expires net a g (k.state.stages.val[position.val]?.join) g' op ∧
     Feeds net a.target a.key.time_ns k.state.roce_selective (·.local) g.flow .completed
       { tables input with senders := k.state.generators.val.set position.val g' } ms (tablesOf c) ∧
-    Follows a seq (takes input a none ⟨(k.after i c).state, c.port.sent.entries, ms.flatMap Begun.burst,
+    Follows input a mark seq (takes input a none ⟨(k.after i c).state, c.port.sent.entries, ms.flatMap Begun.burst,
       (ms.filterMap Begun.packet).map (·.id.val), op.toList ++ ms.flatMap Begun.ops⟩ (some { i with index := c.index })) res
 
 private theorem fired {e e' : image.ScheduledEmission} {host : event.NodeId} {flow : event.FlowId} {o}
@@ -204,11 +204,11 @@ theorem timer_feeds {message : Bool} {flow : event.FlowId} {b : Born} {mark : Op
     exact alloc.vec.Vec.set_val_eq .. ▸ this
 
 /-- **Each tick of a stage is a step of the specification.** -/
-theorem stage_timer {message : Bool} {timed : Nat → Option Content} {u : Content} {b : Born} {mark : Option stage_index.HostStageSlot}
+theorem stage_timer {message : Bool} {timed : Nat → Option Content} {u : Content} {b : Born} {index : Option stage_index.HostStageSlot}
     (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (staffed : Staffed net)
     (within : Within input.privateState.rest.state.stages.val) (known : timed a.payload.val = some u)
-    (does : StageTicks message u.2.flow input.privateState.rest (portIn input) a b mark)
-    (follows : Follows a seq (takes input a none b mark) res) : StageTimer net timed a seq input res := by
+    (does : StageTicks message u.2.flow input.privateState.rest (portIn input) a b index)
+    (follows : Follows input a mark seq (takes input a none b index) res) : StageTimer net timed a mark seq input res := by
   obtain ⟨i, position, g, g', op, c, ms, has, at', own, _, E, feeds, rfl, rfl⟩ := timer_feeds now one joined staffed within does
   exact ⟨u, i, position, g, g', op, c, ms, known, has, at', own, E, feeds, follows⟩
 
@@ -225,7 +225,7 @@ theorem hosted_after {first : Plan HostArm.Kept} {i : stage_index.HostStageSlot}
 
 /-- **A segment at a TCP receiver, whose bytes may count for a stage.** The step of the receiver is the one of `TcpSegment`. The bytes
     that extend its prefix count at each stage of the host that lists the flow. -/
-def StagedSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (seq : Nat)
+def StagedSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
   ∃ (packet : image.PacketDescriptor) (header : image.TcpDataHeader) (flow : image.FlowDescriptor) (position : Usize)
@@ -241,13 +241,14 @@ def StagedSegment (net : image.SimulationImage) (content : Nat → Nat → Optio
     first.rest.state.tcp_receivers = st.tcp_receivers.set position r' ∧ first.rest.state.generators = st.generators ∧ first.rest.state.stages = st.stages ∧
     first.join.fresh = [id.val] ∧ (first.join.echo = [id.val] ↔ flow.dctcp = true) ∧ input.privateState.rest.index = some i ∧
     Feeds net a.target a.key.time_ns st.roce_selective (·.inbound) packet.flow (.delivered advance) (tablesOf (boardAfter input first i)) ms (tablesOf c) ∧
-    Follows a seq (withStarts first i c ms) res
+    Follows input a mark seq (withStarts first i c ms) res
 
 /-- **Each TCP segment of a run with stages is a step of the specification.** -/
 theorem staged_segment (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (told : Told net content a)
     (all : Listens net input.privateState.rest.state.tcp_receivers)
-    (does : tcpDataReplies content .host input a plan timer) (follows : Follows a seq plan res) : StagedSegment net content a seq input res := by
+    (does : tcpDataReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) : StagedSegment net content a mark seq input res := by
   obtain ⟨packet, header, i, advance, first, ms, c, takes, arrived, rfl⟩ := does
+  obtain rfl : timer = none := by cases takes; rfl
   obtain ⟨flow, brought, kind, route, position, r, r', id, n, ⟨named, transfer⟩, at', writes, reception, label, fresh, reply, marked, echo, _⟩ :=
     takes.refines (Listens.ready now told all)
   have ⟨index, stages, senders⟩ : input.privateState.rest.index = some i ∧ first.rest.state.stages = input.privateState.rest.state.stages ∧
@@ -258,7 +259,7 @@ theorem staged_segment (now : OccursAt net slot input.privateState.rest) (one : 
     ⟨reply, marked⟩, writes, senders, stages, fresh, echo, index, arrived.feeds (hosted_after now one joined index senders stages) rfl, follows⟩
 
 /-- **RoCE data at a Go-back-N receiver, whose bytes may count for a stage.** The step of the receiver is the one of `RoceData`. -/
-def StagedRoce (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (seq : Nat)
+def StagedRoce (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
   ∃ (packet : image.PacketDescriptor) (header : image.RoceDataHeader) (rs : Slice image.RoceReceiverState) (position : Usize)
@@ -280,13 +281,13 @@ def StagedRoce (net : image.SimulationImage) (content : Nat → Nat → Option C
       wake out (ends := some .Delivered) ∧ input.privateState.rest.index = some i ∧
     Feeds net a.target a.key.time_ns st.roce_selective (·.inbound) packet.flow (.delivered arrival.advance.val) (tablesOf (boardAfter input first i)) ms
       (tablesOf c) ∧
-    Follows a seq (withStarts first i c ms) res
+    Follows input a mark seq (withStarts first i c ms) res
 
 /-- **Each RoCE data packet at a Go-back-N receiver is a step of the specification**, with or without stages. -/
 theorem staged_roce (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
-    (does : roceDataReplies content .host input a plan timer) (follows : Follows a seq plan res) : StagedRoce net content a seq input res := by
+    (does : roceDataReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) : StagedRoce net content a mark seq input res := by
   obtain ⟨packet, header, rs, position, r, r', count, busy, arrival, answer, ready, record, total, next, sourced, wake, out, i, ms, c,
-    first, brought, kind, _, table, finds, at', size, serves, arrive, respond, carries, index, rfl, arrived, rfl, _⟩ := does
+    first, brought, kind, _, table, finds, at', size, serves, arrive, respond, carries, index, rfl, arrived, rfl, rfl⟩ := does
   obtain ⟨spec, id, answered, rfl, rfl, rfl, reply⟩ := roce_data_spec kind arrive respond carries
   rw [now.occurs.image] at size arrived
   refine ⟨packet, header, rs, position, r, r', count, total, next, sourced, busy.isNone, arrival, id, out, _, _, _, i, c, ms, rfl, rfl, brought, kind, table,
@@ -303,14 +304,14 @@ theorem staged_roce (now : OccursAt net slot input.privateState.rest) (one : One
 
 /-- **An acknowledgment that ends a TCP flow, at a host with stages.** The step of the sender is the one of `TcpAck`. The end of the flow
     counts at each stage of the host that lists it, and the stages that are ready start after the segments of the sender. -/
-def StagedAck (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (seq : Nat) (input : RoleState Rows .host)
+def StagedAck (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
   ∃ (packet : image.PacketDescriptor) (header : image.TcpAckHeader) (note : scalar.tcp.Feedback) (first : Plan HostArm.Kept) (timer : Option ArmedTimer)
     (i : stage_index.HostStageSlot) (c : Board) (ms : List Begun), lastAck note header ≠ none ∧
     AckSpec (Brings content) input a packet header note first timer ∧ input.privateState.rest.index = some i ∧
     Feeds net a.target a.key.time_ns input.privateState.rest.state.roce_selective (·.local) packet.flow .completed (tablesOf (boardAfter input first i)) ms
       (tablesOf c) ∧
-    Follows a seq (withStarts first i c ms) res
+    Follows input a mark seq (withStarts first i c ms) res timer
 
 theorem set_fixed {l : List image.FlowGeneratorState} {i : Nat} {g g' : image.FlowGeneratorState} (at' : l[i]? = some g) (eq : fixedOf g' = fixedOf g) :
     (l.set i g').map fixedOf = l.map fixedOf := by
@@ -413,8 +414,8 @@ theorem ack_feeds {packet : image.PacketDescriptor} {header : image.TcpAckHeader
     `StagedAck`. -/
 theorem staged_ack (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (all : Controlled net)
     (within : Within input.privateState.rest.state.stages.val)
-    (does : tcpAckReplies content .host input a plan timer) (follows : Follows a seq plan res) :
-    TcpAck content a seq input res ∨ StagedAck net content a seq input res := by
+    (does : tcpAckReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) :
+    TcpAck content a mark seq input res ∨ StagedAck net content a mark seq input res := by
   obtain ⟨packet, header, i, gs, note, first, b, ms, c, credits, counts, starts, rfl⟩ := does
   have valid : ∀ g ∈ input.privateState.rest.state.generators.val, ∀ s, g.kind = .Tcp s → TcpProof.Host.Valid s ∧
       g.bytes_emitted = s.next_sequence ∧ ∀ flow, scalar.image_flow input.privateState.rest.net g.flow = ok (.Ok flow) →

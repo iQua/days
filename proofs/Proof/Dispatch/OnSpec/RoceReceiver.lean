@@ -12,7 +12,7 @@ open Model Completion SwitchArm HostArm Assembly
 /-- **RoCE data at a Go-back-N receiver.** `Accepted` is the step of the specification: data in order moves the receiver,
     and a gap makes a NACK or a suppressed one. `answered` gives the answer an id and counts it, and `Returned` is the
     packet that carries it. The index of the stages is not a part of the protocol. -/
-def RoceData (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (seq : Nat)
+def RoceData (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
   ∃ (packet : image.PacketDescriptor) (header : image.RoceDataHeader) (rs : Slice image.RoceReceiverState) (position : Usize)
@@ -33,16 +33,16 @@ def RoceData (net : image.SimulationImage) (content : Nat → Nat → Option Con
       roce_receivers := some (rs.set position r'), received_packets := total, next_payload_seq := next, sourced_packets := sourced }
       wake out (ends := some .Delivered) ∧
     plan = { first with rest := { first.rest with index := index } } ∧
-    Follows a seq plan res
+    Follows input a mark seq plan res
 
 /-- **Each RoCE data packet at a Go-back-N receiver is a step of the specification**, in a run without stages. -/
-theorem roce_data {net : image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {seq : Nat} {slot : Nat}
+theorem roce_data {net : image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {mark : Bool} {seq : Nat} {slot : Nat}
     {input : RoleState Rows .host} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} {res : TransitionResult Rows .host}
     (flat : Unstaged net) (now : OccursAt net slot input.privateState.rest)
-    (does : roceDataReplies content .host input a plan timer) (follows : Follows a seq plan res) :
-    RoceData net content a seq input res := by
+    (does : roceDataReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) :
+    RoceData net content a mark seq input res := by
   obtain ⟨packet, header, rs, position, r, r', count, busy, arrival, answer, ready, record, total, next, sourced, wake, out, i, ms, c,
-    first, brought, kind, _, table, finds, at', size, serves, arrive, respond, carries, index, rfl, arrived, rfl, _⟩ := does
+    first, brought, kind, _, table, finds, at', size, serves, arrive, respond, carries, index, rfl, arrived, rfl, rfl⟩ := does
   obtain ⟨spec, id, answered, rfl, rfl, rfl, reply⟩ := roce_data_spec kind arrive respond carries
   obtain ⟨rfl, index', rfl⟩ := unstaged_arrived (now.unstaged flat) rfl arrived
   rw [withStarts_indexed rfl] at follows

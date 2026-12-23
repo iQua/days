@@ -29,7 +29,7 @@ def Listeners (net : image.SimulationImage) : ∀ n : NodeDescriptor, RoleState 
 
 /-- **A segment at a TCP receiver.** `Reception` merges the segment, and the answer is the acknowledgment of the
     specification, with its CE echo under DCTCP. It joins the queue at once. No sender changes. -/
-def TcpSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (seq : Nat)
+def TcpSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
   ∃ (packet : image.PacketDescriptor) (header : image.TcpDataHeader) (flow : image.FlowDescriptor) (position : Usize)
@@ -44,7 +44,7 @@ def TcpSegment (net : image.SimulationImage) (content : Nat → Nat → Option C
      TcpProof.Host.replyOf answer = some spec.1 ∧ answer.ecn_marked = (flow.dctcp && spec.2)) ∧
     first.rest.state.tcp_receivers = st.tcp_receivers.set position r' ∧ first.rest.state.generators = st.generators ∧
     first.join.fresh = [id.val] ∧ (first.join.echo = [id.val] ↔ flow.dctcp = true) ∧
-    plan = { first with rest := { first.rest with index := index } } ∧ Follows a seq plan res
+    plan = { first with rest := { first.rest with index := index } } ∧ Follows input a mark seq plan res
 
 variable {net : image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {slot : Nat} {input : RoleState Rows .host}
 
@@ -220,9 +220,10 @@ theorem listens {im : image.SimulationImage} {mode : scalar.ObservationMode} {c 
 theorem tcp_segment {seq : Nat} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} {res : TransitionResult Rows .host}
     (now : OccursAt net slot input.privateState.rest) (told : Told net content a)
     (all : Listens net input.privateState.rest.state.tcp_receivers)
-    (does : tcpDataReplies content .host input a plan timer) (follows : Follows a seq plan res) (alone : ¬Staged input.privateState.rest.state.stages.val) :
-    TcpSegment net content a seq input res := by
+    (does : tcpDataReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) (alone : ¬Staged input.privateState.rest.state.stages.val) :
+    TcpSegment net content a mark seq input res := by
   obtain ⟨packet, header, i, advance, first, ms, c, takes, arrived, rfl⟩ := does
+  obtain rfl : timer = none := by cases takes; rfl
   obtain ⟨flow, brought, kind, route, position, r, r', id, n, ⟨named, transfer⟩, at', writes, reception, label, fresh, reply, marked, echo, _⟩ :=
     takes.refines (Listens.ready now told all)
   have ⟨later, stages, senders⟩ : first.join.later = [] ∧ first.rest.state.stages = input.privateState.rest.state.stages ∧

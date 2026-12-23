@@ -416,7 +416,7 @@ def EmittersAll (net : image.SimulationImage) : ∀ n : NodeDescriptor, RoleStat
 /-- **Each packet of a constant source is a step of the specification, also on a host with stages.** The premises are those of the
     constructor `constant` of `Sources`, `sized` is what the run says of the arriving packet (`brought_data`, `told`). `free` says that the packet comes from a constant source, and not
     from a stage. A host without stages has it for each place. -/
-theorem staged_sends {brings : Raw → Seen} {marks : Mark} {carried : Nat → Nat → Option Hops} {a : Raw} {seq : Nat} {id : Nat}
+theorem staged_sends {brings : Raw → Seen} {marks : Mark} {carried : Nat → Nat → Option Hops} {a : Raw} {mark : Bool} {seq : Nat} {id : Nat}
     {input : RoleState Rows .host} {plan : Plan HostArm.Kept} {res : TransitionResult Rows .host} {time : Option Nat} {d : image.PacketDescriptor}
     {b : Born} {position : Usize} (check : ConstantsAll net) (one : OneSender net) (now : OccursAt net slot input.privateState.rest)
     (first : net.host_states.val[slot]? = some s₀) (free : Sourced s₀.stages.val position.val) (all : EmittersAll net ⟨id, .host, slot⟩ input)
@@ -424,7 +424,7 @@ theorem staged_sends {brings : Raw → Seen} {marks : Mark} {carried : Nat → N
     (does : Sources input a { d with ecn_marked := marks a } b) (found : input.privateState.rest.finds d.flow (some position))
     (plain : ∀ header, d.kind ≠ .TcpData header)
     (is : plan = inject input a { d with ecn_marked := marks a } (carried a.payload.val a.target.val) b)
-    (follows : Follows a seq plan res) : ConstantSends net brings marks carried a seq input res := by
+    (follows : Follows input a mark seq plan res) : ConstantSends net brings marks carried a mark seq input res := by
   subst is
   cases does with
   | preloaded alone =>

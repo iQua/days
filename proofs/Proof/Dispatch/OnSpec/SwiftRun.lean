@@ -25,16 +25,16 @@ inductive SwiftOnSpec (r : Setting HeapT M A Y) : Frame Rows → Prop
   /-- The step is one of a run without Swift. -/
   | common {f} (row : OnSpec r f) : SwiftOnSpec r f
   /-- An ACK arrives at a Swift sender. -/
-  | ack {id slot a mark seq input res} (row : SwiftReply .Ack r.net r.values.content a seq input res) :
+  | ack {id slot a mark seq input res} (row : SwiftReply .Ack r.net r.values.content a mark seq input res) :
       SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A NACK arrives at a Swift sender. -/
-  | nack {id slot a mark seq input res} (row : SwiftReply .Nack r.net r.values.content a seq input res) :
+  | nack {id slot a mark seq input res} (row : SwiftReply .Nack r.net r.values.content a mark seq input res) :
       SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A NACK of a full receive buffer arrives at a Swift sender. -/
-  | resourceNack {id slot a mark seq input res} (row : SwiftReply .ResourceNack r.net r.values.content a seq input res) :
+  | resourceNack {id slot a mark seq input res} (row : SwiftReply .ResourceNack r.net r.values.content a mark seq input res) :
       SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The pacing timer of a Swift sender is due. -/
-  | tick {id slot a mark seq input res} (row : SwiftTick r.net a seq input res) : SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  | tick {id slot a mark seq input res} (row : SwiftTick r.net a mark seq input res) : SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The retransmission timer of a Swift sender is due. -/
   | expires {id slot a mark seq input res} (row : SwiftExpires r.net a seq input res) :
       SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
@@ -43,14 +43,14 @@ inductive SwiftOnSpec (r : Setting HeapT M A Y) : Frame Rows → Prop
       (same : res.nextState.privateState.rest = input.privateState.rest) (none' : res.children = []) :
       SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- Data arrives at a Swift receiver. -/
-  | segment {id slot a mark seq input res} (row : SwiftSegment r.net r.values.content a seq input res) :
+  | segment {id slot a mark seq input res} (row : SwiftSegment r.net r.values.content a mark seq input res) :
       SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The drain timer of a Swift receiver is due. -/
-  | drained {id slot a mark seq input res} (row : SwiftDrained r.net a seq input res) :
+  | drained {id slot a mark seq input res} (row : SwiftDrained r.net a mark seq input res) :
       SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A pause frame or a credit return arrives at a host. The shared handler takes the step of PFC or of credits, and the
       parked Swift senders start again. -/
-  | reopened {id slot a mark seq input res} (row : Reopened r.net r.values.content a seq input res) :
+  | reopened {id slot a mark seq input res} (row : Reopened r.net r.values.content a mark seq input res) :
       SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A host sends a packet, and a Swift packet gets its departure time. -/
   | sends {id slot a mark input res} (row : SwiftSends r.HPCC a input res) : SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
@@ -95,14 +95,14 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
         rcases selective_timeout_row one now (side.recovering (id := id)) alarm other with row | ⟨why, same⟩ | other
         exacts [.common (.selectiveTimeout row), .common (.selectiveExpired why same), absurd other roce]
       · have result := call.result
-        rcases tcp_timeout (seq := seq) (res := res) now.occurs one call.does ⟨by rw [result]; rfl, by rw [result]; rfl, by rw [result]; rfl⟩
+        rcases tcp_timeout (seq := seq) (res := res) now.occurs one call.does (queued_follows call)
           with row | ⟨none', same⟩
         · exact .common (.tcpTimeout row)
         · exact .common (.hostIdle (.stale (raised kind) none') (by rw [same]))
     | HostPacingTimer =>
       obtain ⟨p, q, busy, marks, _, _, plan, due⟩ := _root_.id call
       have result := due.result
-      have follows : Follows a seq plan res := ⟨by rw [result]; rfl, by rw [result]; rfl, by rw [result]; rfl⟩
+      have follows := queued_follows due
       obtain ⟨own, b, m, does, rfl⟩ := due.does
       cases does with
       | pair _ _ does =>
@@ -130,8 +130,8 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
     · rcases swift_pays hpcc free call with row | ⟨why, same⟩
       exacts [.pays row, .common (.hostIdle why same)]
   | data _ does follows => exact .segment (swift_segment now all does follows)
-  | feedback _ does follows asks' =>
-    obtain ⟨said, row⟩ := swift_reply now all does follows asks'
+  | feedback _ does follows =>
+    obtain ⟨said, row⟩ := swift_reply now all does follows
     cases said with
     | Ack => exact .ack row
     | Nack => exact .nack row
