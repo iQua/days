@@ -41,7 +41,7 @@ theorem Recovers.feeds (old : Recovers HPCC net active gens sel pfc) (at' : gens
   have flow : out.generator.flow = g.flow := (step.keeps own).flow
   have ⟨_, r, s, back, _, _, _, _, kind, found, _⟩ := step
   have look : recordFor sel g.flow = some s := own ▸ recordFor_some found
-  obtain ⟨r', s', cls, class', spec, stored, kind', live, named⟩ := (old.live _ g r s at' kind look).feeds kind found step
+  obtain ⟨r', s', cls, class', spec, stored, kind', live, named, _⟩ := (old.live _ g r s at' kind look).feeds kind found step
   obtain ⟨mine, others, receivers⟩ := written_back found named
   obtain ⟨_, _, _, reacted, _, _, moves⟩ := spec 0
   refine old.one at' single (fun f other => by rw [stored]; exact others f (own ▸ other)) (stored ▸ receivers old.receivers)
@@ -164,20 +164,12 @@ end
 
 /-! ## The whole run -/
 
-/-- A pair without a record has none. -/
-theorem plain_record {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId} (none' : plain sel flow) :
-    recordFor sel flow = none := by
-  cases is : recordFor sel flow with
-  | none => rfl
-  | some s =>
-    obtain ⟨_, borrow⟩ := recordFor_found is
-    unfold scalar.selective.find_sender_mut at borrow
-    cases sel with
-    | none => cases same borrow
-    | some state =>
-      obtain ⟨o, position, borrow⟩ := bound borrow
-      cases same ((none' state rfl).symm.trans position)
-      cases same borrow
+/-- `plain` and `Bare` say the same: the host has no record of the flow. -/
+theorem plain_bare {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId} (none' : plain sel flow) : Bare sel flow := by
+  unfold Bare scalar.selective.find_sender_mut
+  cases sel with
+  | none => exact ⟨_, rfl⟩
+  | some s => dsimp only; rw [none' s rfl, bind_ok]; exact ⟨_, rfl⟩
 
 theorem looks_record {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId} {found}
     (look : scalar.selective.find_sender sel flow = ok found) :
@@ -482,7 +474,7 @@ theorem Recovering.step (flat : Unstaged r.net) (one : OneSender r.net) (separat
         rcases step with ⟨none', step⟩ | step | step | step
         · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, kept, _⟩ := step
           have flow : new.generator.flow = _ := (congrArg Prod.fst fixed).trans own
-          exact other _ position g new.generator at' rfl kept (fun _ => touch) fun r' _ => by rw [flow]; exact plain_record none'
+          exact other _ position g new.generator at' rfl kept (fun _ => touch) fun r' _ => by rw [flow]; exact bare_record (plain_bare none')
         · exact .put rfl (Recovers.expires old at' single own counts step)
         · obtain ⟨_, kind, _, _, _, _, _, _, _, kept, _⟩ := step
           exact other _ position g new.generator at' rfl kept (fun _ => touch) fun r' is => by

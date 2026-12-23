@@ -178,8 +178,8 @@ theorem _root_.SelectiveProof.Live.feeds {node : event.NodeId} {net : image.Simu
     (run : SelectiveReacts node net packet said sel pfc position g a out) :
     ∃ r' s' cls, scalar.image_flow_priority net packet.flow = ok (.Ok cls) ∧
       SelectiveFedOnSpec net.stop_time_ns cls said pfc position g r s a out r' s' ∧ out.selective = back (some s') ∧
-      out.generator.kind = .Roce r' ∧ Live out.generator r' s' ∧ s'.flow = s.flow := by
-  obtain ⟨flow, r0, s0, back0, res, r', s', known, kind', found', react, parks, stored, _, timers, _⟩ := run
+      out.generator.kind = .Roce r' ∧ Live out.generator r' s' ∧ s'.flow = s.flow ∧ out.token = r'.pacing_timer_payload := by
+  obtain ⟨flow, r0, s0, back0, res, r', s', known, kind', found', react, parks, stored, token, timers, _⟩ := run
   cases kind.symm.trans kind'
   have e := same (found.symm.trans found')
   simp only [Prod.mk.injEq, Option.some.injEq] at e
@@ -212,7 +212,7 @@ theorem _root_.SelectiveProof.Live.feeds {node : event.NodeId} {net : image.Simu
   have named : s'.flow = s.flow := by
     obtain ⟨_, _, steps, _, lands⟩ := SelectiveSaid.reaches _ react _ rfl
     exact (congrArg (·.flow) (lands _ rfl).2.2.2.1).trans steps.flow
-  exact ⟨r', s', _, class', spec, stored, reacted.kind, reacted.live, named⟩
+  exact ⟨r', s', _, class', spec, stored, reacted.kind, reacted.live, named, token⟩
 
 /-! ## The timeout -/
 
