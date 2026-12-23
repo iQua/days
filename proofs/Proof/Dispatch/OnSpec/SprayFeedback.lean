@@ -613,6 +613,78 @@ theorem drawn_held {p : event.PayloadId} {value : U32} (h : drawnFor x p = some 
       right
       exact ⟨runtime, is, c, by simpa using List.mem_of_find?_eq_some found, by simpa using List.find?_some found, eq⟩
 
+/-- **A drop** changes only the choices, and the sprayer holds no new one. -/
+theorem dropped_held {runtime : scalar.SprayRuntime} {payload : event.PayloadId} (sprayer : x.spray = some runtime)
+    (inv : StoreInv choiceOf runtime.packets) (run : scalar.TransitionState.drop_spray_choice x payload = ok y) :
+    (∃ ps list, y = { x with spray := some { runtime with packets := ps, departed := list } } ∧ StoreInv choiceOf ps) ∧
+      ∀ p value, Held y p value → Held x p value := by
+  unfold scalar.TransitionState.drop_spray_choice at run
+  obtain ⟨full, _, run⟩ := bound run
+  simp only [sprayer] at run
+  obtain ⟨ps, removed, inv', view, _⟩ := store_remove choiceInst choiceCopy choiceOf choice_reads runtime.packets inv payload
+  rw [removed] at run
+  simp only [bind_ok, uncurry] at run
+  have active : ∀ {p value}, (StoreProof.storeMap choiceOf ps p.val).map (·.value) = some value → Held x p value := fun {p _} h => by
+    left
+    simp only [choiceNow, sprayer, Option.bind_some]
+    rw [view] at h
+    by_cases eq : p.val = payload.val
+    · simp [StoreSpec.Map.erase, eq] at h
+    · simpa [StoreSpec.Map.erase, eq] using h
+  have same' : ∀ {d}, d = runtime.departed → y = { x with spray := some { runtime with packets := ps, departed := d } } →
+      ∀ p value, Held y p value → Held x p value := by
+    rintro _ rfl rfl p value (h | ⟨_, is, h⟩)
+    · exact active (by simpa only [choiceNow, Option.bind_some] using h)
+    · cases is; exact .inr ⟨runtime, sprayer, h⟩
+  split at run
+  · cases same run; exact ⟨⟨_, _, rfl, inv'⟩, same' rfl rfl⟩
+  · rename_i e found
+    split at run
+    · obtain ⟨list, push, run⟩ := bound run
+      cases same run
+      refine ⟨⟨_, _, rfl, inv'⟩, ?_⟩
+      have grown : list.val = runtime.departed.val ++ [{ payload, value := e.value }] := by
+        unfold alloc.vec.Vec.push at push
+        dsimp only at push
+        split at push
+        · rw [← same push]; simp [List.concat_eq_append]
+        · simp at push
+      rintro p value (h | ⟨_, is, c, mem, eq, v⟩)
+      · exact active (by simpa only [choiceNow, Option.bind_some] using h)
+      · cases is
+        rw [grown] at mem
+        rcases List.mem_append.mp mem with old | new
+        · exact .inr ⟨runtime, sprayer, c, old, eq, v⟩
+        · obtain rfl := List.mem_singleton.mp new
+          subst eq; subst v
+          left
+          simp only [choiceNow, sprayer, Option.bind_some, found, Option.map_some]
+    · cases same run; exact ⟨⟨_, _, rfl, inv'⟩, same' rfl rfl⟩
+
+/-- **A copy for a reply** changes only the choices, and the choice of the reply is the only new one. -/
+theorem copied_held {runtime : scalar.SprayRuntime} {payload : event.PayloadId} {v : U32} (sprayer : x.spray = some runtime)
+    (inv : StoreInv choiceOf runtime.packets) (run : scalar.TransitionState.install_spray_choice x payload v = ok y) :
+    (∃ ps, y = { x with spray := some { runtime with packets := ps } } ∧ StoreInv choiceOf ps) ∧
+      ∀ p value, Held y p value → Held x p value ∨ payload = p ∧ v = value := by
+  unfold scalar.TransitionState.install_spray_choice at run
+  simp only [sprayer] at run
+  obtain ⟨⟨_, ps⟩, insert, run⟩ := bound run
+  obtain ⟨t, step, inv', view, _⟩ := store_insert choiceInst choiceCopy choiceOf choice_reads runtime.packets inv ⟨payload, v⟩
+    (store_insert_room choiceInst choiceCopy choiceOf choice_reads runtime.packets inv ⟨payload, v⟩ insert)
+  obtain ⟨-, rfl⟩ := Prod.mk.inj (same (insert.symm.trans step))
+  cases same run
+  refine ⟨⟨_, rfl, inv'⟩, ?_⟩
+  rintro p value (h | ⟨_, is, h⟩)
+  · simp only [choiceNow, Option.bind_some] at h
+    rw [view] at h
+    by_cases eq : p.val = payload.val
+    · obtain rfl := UScalar.eq_of_val_eq eq
+      exact .inr ⟨rfl, by simpa [StoreSpec.Map.put, choiceOf] using h⟩
+    · left; left
+      simp only [choiceNow, sprayer, Option.bind_some]
+      simpa [StoreSpec.Map.put, choiceOf, eq] using h
+  · cases is; exact .inl (.inr ⟨runtime, sprayer, h⟩)
+
 /-- **Where the choice of a packet comes from**: the specification selected it at an injection of this packet, or it is a copy for a reply. -/
 inductive Origin (im : image.SimulationImage) (plan : spray.SprayImage) (now : U64) (p : event.PayloadId) (value : U32) : Prop
   | selected {z w : scalar.TransitionState} {packet : image.PacketDescriptor} {f f' : spray.SprayFlowState} (is : packet.id = p)
@@ -626,69 +698,11 @@ theorem SprayMove.origin {now : U64} {p : event.PayloadId} {value : U32} (table 
   obtain ⟨net, runtime, flows, caches, sprayer, dense, size, _, inv, _⟩ := table
   cases move with
   | still _ eq => left; unfold Held choiceNow at has ⊢; rw [eq] at has; exact has
-  | drop payload run =>
-    left
-    unfold scalar.TransitionState.drop_spray_choice at run
-    obtain ⟨full, _, run⟩ := bound run
-    simp only [sprayer] at run
-    obtain ⟨ps, removed, _, view, _⟩ := store_remove choiceInst choiceCopy choiceOf choice_reads runtime.packets inv payload
-    rw [removed] at run
-    simp only [bind_ok, uncurry] at run
-    have active : (StoreProof.storeMap choiceOf ps p.val).map (·.value) = some value → Held x p value := fun h => by
-      left
-      simp only [choiceNow, sprayer, Option.bind_some]
-      rw [view] at h
-      by_cases eq : p.val = payload.val
-      · simp [StoreSpec.Map.erase, eq] at h
-      · simpa [StoreSpec.Map.erase, eq] using h
-    have same' : ∀ {d}, d = runtime.departed → y = { x with spray := some { runtime with packets := ps, departed := d } } → Held x p value := by
-      rintro _ rfl rfl
-      rcases has with h | ⟨_, is, h⟩
-      · exact active (by simpa only [choiceNow, Option.bind_some] using h)
-      · cases is; exact .inr ⟨runtime, sprayer, h⟩
-    split at run
-    · cases same run; exact same' rfl rfl
-    · rename_i e found
-      split at run
-      · obtain ⟨list, push, run⟩ := bound run
-        cases same run
-        have grown : list.val = runtime.departed.val ++ [{ payload, value := e.value }] := by
-          unfold alloc.vec.Vec.push at push
-          dsimp only at push
-          split at push
-          · rw [← same push]; simp [List.concat_eq_append]
-          · simp at push
-        rcases has with h | ⟨_, is, c, mem, eq, v⟩
-        · exact active (by simpa only [choiceNow, Option.bind_some] using h)
-        · cases is
-          rw [grown] at mem
-          rcases List.mem_append.mp mem with old | new
-          · exact .inr ⟨runtime, sprayer, c, old, eq, v⟩
-          · obtain rfl := List.mem_singleton.mp new
-            subst eq; subst v
-            left
-            simp only [choiceNow, sprayer, Option.bind_some, found, Option.map_some]
-      · cases same run; exact same' rfl rfl
+  | drop payload run => exact .inl ((dropped_held sprayer inv run).2 _ _ has)
   | copy payload v run =>
-    have whole := run
-    unfold scalar.TransitionState.install_spray_choice at run
-    simp only [sprayer] at run
-    obtain ⟨⟨_, ps⟩, insert, run⟩ := bound run
-    obtain ⟨t, step, _, view, _⟩ := store_insert choiceInst choiceCopy choiceOf choice_reads runtime.packets inv ⟨payload, v⟩
-      (store_insert_room choiceInst choiceCopy choiceOf choice_reads runtime.packets inv ⟨payload, v⟩ insert)
-    obtain ⟨-, rfl⟩ := Prod.mk.inj (same (insert.symm.trans step))
-    cases same run
-    rcases has with h | ⟨_, is, h⟩
-    · simp only [choiceNow, Option.bind_some] at h
-      rw [view] at h
-      by_cases eq : p.val = payload.val
-      · obtain rfl := UScalar.eq_of_val_eq eq
-        obtain rfl : v = value := by simpa [StoreSpec.Map.put, choiceOf] using h
-        exact .inr (.copied whole)
-      · left; left
-        simp only [choiceNow, sprayer, Option.bind_some]
-        simpa [StoreSpec.Map.put, choiceOf, eq] using h
-    · cases is; exact .inl (.inr ⟨runtime, sprayer, h⟩)
+    rcases (copied_held sprayer inv run).2 _ _ has with old | ⟨rfl, rfl⟩
+    · exact .inl old
+    · exact .inr (.copied run)
   | note flow v r run =>
     left
     have back : ∀ sfs, Held { x with spray := some { runtime with flows := sfs } } p value → Held x p value := by
