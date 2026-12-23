@@ -89,4 +89,19 @@ theorem token_sent {im : Image} {q : Packet} (is : token im q = true) :
   obtain ⟨h, host, g, mem, _, flow⟩ := sender_found found
   exact ⟨h, host, g, mem, flow⟩
 
+/-- `for_each_forward_hop`: each link that data of the flow can take, with the LP that it leads to. A sprayed flow can
+    take each path of its pair in the fabric. -/
+def forwardHops (im : Image) (f : image.FlowDescriptor) : List (event.LinkId × event.NodeId) :=
+  let next (hop : event.LinkId × Option event.LinkId) := (hop.1, (hop.2.bind (HostArm.linkOf im)).elim f.target (·.source))
+  let sprayed := do
+    let plan ← im.spray
+    let entry ← Start.entryOf plan f.id
+    if entry.routed then
+      match (spray.collect_pair_forward_hops plan.fabric (UScalar.cast .Usize entry.src_slot) (UScalar.cast .Usize entry.dst_slot)
+          (alloc.vec.Vec.new _)).match with
+      | .ok (true, hops) => some hops.val
+      | _ => none
+    else none
+  (sprayed.getD (f.route.val.mapIdx fun i l => (l, f.route.val[i + 1]?))).map next
+
 end DispatchProof.Accept

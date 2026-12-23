@@ -71,6 +71,11 @@ theorem lit_sat {a b : ℕ} (ha hb) : core.num.U64.saturating_sub (UScalar.ofNat
     UScalar.ofNat (a - b) ((Nat.sub_le a b).trans ha) :=
   UScalar.eq_of_val_eq (by rw [sat_val]; simp)
 
+/-- The greater of two literals. -/
+theorem lit_max {a b : ℕ} (ha hb) : core.cmp.impls.OrdU64.max (UScalar.ofNat a ha) (UScalar.ofNat b hb) =
+    (UScalar.ofNat (max a b) (max_le ha hb) : U64) :=
+  UScalar.eq_of_val_eq (by simp only [core.cmp.impls.OrdU64.max]; split <;> simp_all <;> omega)
+
 set_option hygiene false in
 /-- One goal for each member of a list of the image. -/
 macro "each" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic| (
