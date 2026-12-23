@@ -451,9 +451,13 @@ pub fn collective_transitions_csv(
                 stages[index] = stage;
                 totals[index] = match (generator.kind, stage.map(|stage| stage.role)) {
                     (crate::FlowGeneratorKind::Tcp(tcp), _) => (tcp.total_bytes, Carrier::Tcp),
-                    (crate::FlowGeneratorKind::Roce(roce), _) => (
-                        roce.pacer.total_bytes,
-                        Carrier::Roce(roce.pacer.mtu_bytes, roce.pacer.pacing_interval_ns),
+                    (
+                        crate::FlowGeneratorKind::Roce(crate::RoceGenerator { pacer, .. })
+                        | crate::FlowGeneratorKind::Hpcc(crate::HpccGenerator { pacer, .. }),
+                        _,
+                    ) => (
+                        pacer.total_bytes,
+                        Carrier::Roce(pacer.mtu_bytes, pacer.pacing_interval_ns),
                     ),
                     // A constant timer delivers the whole chunk after the sender's
                     // lead plus the host pair's lane latency.
