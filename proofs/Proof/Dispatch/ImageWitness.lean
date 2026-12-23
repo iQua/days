@@ -263,6 +263,33 @@ theorem bound : Bound compiled := by
     look [alloc.vec.Vec.deref] at this
     obtain ⟨rfl | rfl, same⟩ := this <;> simp at same
     evaluate
+  · intro s ms g mg r kind
+    look [] at ms
+    rcases ms with rfl | rfl <;> look [] at mg
+    rcases mg with rfl | rfl <;> simp at kind
+    subst kind
+    have one : (1#u64 <<< 63#i32 : Result U64) = ok 9223372036854775808#u64 := rfl
+    have active : image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq .Dcqcn .None = ok false := by
+      unfold image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq; rfl
+    have floor : dcqcn.dcqcn_rate_floor_bps 10000000#u64 = ok 9999998#u64 := by
+      have sub : core.num.U64.saturating_sub 10000000#u64 1#u64 = 9999999#u64 := rfl
+      unfold dcqcn.dcqcn_rate_floor_bps
+      rw [sub]
+      simp only [lift, bind_tc_ok]
+      evaluate
+    refine ⟨?_, ?_, ?_⟩
+    · simp [validate.qp.mode, active]
+    · evaluate
+      simp [one]
+    · unfold validate.dcqcn.controller_state
+      rw [floor]
+      evaluate
+      simp [one]
+  all_goals
+    intro s ms g mg r kind
+    look [] at ms
+    rcases ms with rfl | rfl <;> look [] at mg
+    rcases mg with rfl | rfl <;> simp at kind
 
 /-! ## Switches -/
 

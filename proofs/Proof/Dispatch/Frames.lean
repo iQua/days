@@ -44,4 +44,17 @@ theorem Loop.called {cut : Option Nat} {q last : Queue H M} {before after : Mach
       exact ⟨member, _, _, _, _, _, _, parent, by rw [(handler_iff ..).mp returned.selected, role_round_trip], returned.called⟩
     · exact ih g mem
 
+/-- **No step of the run is after the stop.** -/
+theorem Run.within {step : TransitionRelation S} {cut : Option Nat} {before after : MachineState S} {frames : List (Frame S)}
+    (run : Run image step cut before frames after) : ∀ f ∈ frames, f.parent.key.timeNs ≤ image.stopTimeNs := by
+  have all : ∀ {eligible : DaysExecutor.Event → Prop} {b e a}, CanonicalSerialExecution image step eligible b e a → ∀ x ∈ e, eligible x := by
+    intro eligible b e a exec
+    induction exec with
+    | refl => exact fun _ mem => absurd mem List.not_mem_nil
+    | step first _ ih =>
+      intro x mem
+      rcases List.mem_cons.mp mem with rfl | mem
+      exacts [first.1.2.1, ih x mem]
+  exact fun f mem => (all run.1.1 f.parent (List.mem_map_of_mem mem)).1
+
 end DispatchProof

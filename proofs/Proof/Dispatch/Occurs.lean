@@ -14,17 +14,26 @@ namespace DispatchProof.OnSpec
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm HostArm Assembly
 
-/-- **A host has the state `k` in a state of the run.** `net` is the image. -/
+/-- **The host at `slot` has the state `k` in a state of the run.** `net` is the image. -/
+def OccursAt (net : image.SimulationImage) (slot : Nat) (k : HostArm.Kept) : Prop :=
+  ∃ (x : Rust) (s : image.HostState), Still net x ∧ (states x.hosts)[slot]? = some s ∧
+    k.state = erase s ∧ k.index = (indices x.hosts)[slot]? ∧ k.net = net
+
+/-- **A host has the state `k` in a state of the run.** -/
 def Occurs (net : image.SimulationImage) (k : HostArm.Kept) : Prop :=
   ∃ (x : Rust) (slot : Nat) (s : image.HostState), Still net x ∧ (states x.hosts)[slot]? = some s ∧
     k.state = erase s ∧ k.index = (indices x.hosts)[slot]? ∧ k.net = net
 
-/-- The state of a host in the model is a state of the run. -/
-theorem occurs {HeapT M A Y : Type} {r : Setting HeapT M A Y} {x : Rust} {s : MachineState Rows} (sync : Synced r.image r.shape x s)
+theorem OccursAt.occurs {net : image.SimulationImage} {slot : Nat} {k : HostArm.Kept} (now : OccursAt net slot k) : Occurs net k := by
+  obtain ⟨x, s, now⟩ := now; exact ⟨x, slot, s, now⟩
+
+/-- The state of a host in the model is the one of its slot. -/
+theorem host_at {HeapT M A Y : Type} {r : Setting HeapT M A Y} {x : Rust} {s : MachineState Rows} (sync : Synced r.image r.shape x s)
     {id slot : Nat} (mem : (⟨id, .host, slot⟩ : NodeDescriptor) ∈ r.image.nodes) :
-    Occurs r.net (s.localState ⟨id, .host, slot⟩).privateState.rest := by
-  obtain ⟨arena, _, _, _, inv⟩ := sync
-  have still : Still r.net x := inv.2.2.2.2.2.2.2.still
+    ∃ h, (states x.hosts)[slot]? = some h ∧ (s.localState ⟨id, .host, slot⟩).privateState.rest.state = erase h ∧
+      (s.localState ⟨id, .host, slot⟩).privateState.rest.index = (indices x.hosts)[slot]? ∧
+      (s.localState ⟨id, .host, slot⟩).privateState.rest.net = x.image := by
+  obtain ⟨arena, _⟩ := sync
   have at' := arena _ mem
   change ((hosts r.values.sent x).map _)[slot]? = _ at at'
   obtain ⟨R, row, eq⟩ := Option.map_eq_some_iff.mp (List.getElem?_map .. ▸ at')
@@ -32,7 +41,16 @@ theorem occurs {HeapT M A Y : Type} {r : Setting HeapT M A Y} {x : Rust} {s : Ma
   rw [List.getElem?_mapIdx] at row
   obtain ⟨h, host, rfl⟩ := Option.map_eq_some_iff.mp row
   rw [← eq]
-  exact ⟨x, slot, h, still, host, rfl, rfl, still.image⟩
+  exact ⟨h, host, rfl, rfl, rfl⟩
+
+/-- The state of a host in the model is a state of the run. -/
+theorem occurs {HeapT M A Y : Type} {r : Setting HeapT M A Y} {x : Rust} {s : MachineState Rows} (sync : Synced r.image r.shape x s)
+    {id slot : Nat} (mem : (⟨id, .host, slot⟩ : NodeDescriptor) ∈ r.image.nodes) :
+    OccursAt r.net slot (s.localState ⟨id, .host, slot⟩).privateState.rest := by
+  obtain ⟨h, host, state, index, net⟩ := host_at sync mem
+  obtain ⟨_, _, _, _, inv⟩ := sync
+  have still : Still r.net x := inv.2.2.2.2.2.2.2.still
+  exact ⟨x, h, still, host, state, index, net.trans still.image⟩
 
 /-- **What the run says of a switch LP** at an event of time `t`: it has one queue, its WFQ clock is valid and not ahead
     of `t`, and its queue is in the order of its discipline. -/

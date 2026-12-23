@@ -185,7 +185,7 @@ theorem assembled (m : Machine r) {choice : Choice Rows} {arms : model.Transitio
   have binding := Arms.binding_decoded m.buffer arm m.nodes m.stop m.static (valid_decoded m.ids)
   obtain ⟨frames, after, loop, same, related, sees, shown⟩ := assemble binding w.calls w.memory w.start w.sync
   obtain ⟨serial, pending⟩ := run binding.protocol.laws w.start loop
-  exact ⟨frames, after, w.start, binding.protocol, w.calls, w.calls.observed, same, loop, serial, pending, related, sees, shown⟩
+  exact ⟨frames, after, w.start, w.sync, binding.protocol, w.calls, w.calls.observed, same, loop, serial, pending, related, sees, shown⟩
 
 /-- **The log of a run comes first.** It is the same for any marks, so `Machine.marks`
     can be met: the marks are read from this log. -/

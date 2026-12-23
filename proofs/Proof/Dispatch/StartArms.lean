@@ -21,13 +21,25 @@ open HostArm (kindOf pathsOf Known)
 
 variable {HeapT M A Y : Type} {im : Image} {l : Launch HeapT M A Y}
 
-/-- **What the validator checks of the packets and the sender of a TCP flow**
-    (`validate_generators`): its data are TCP segments, and both ends agree on DCTCP. -/
+/-- **What the validator checks of the senders** (`validate_generators`), beyond `Asked`: the data of a
+    TCP flow are TCP segments, both ends of it agree on DCTCP, and the calls for a queue pair and
+    for a DCQCN source returned without a refusal. The validator does not check `late`: a DCQCN
+    source whose first tick is after the stop has room for the credit of one tick. The
+    compiler starts each source without credit. -/
 structure Bound (im : Image) : Prop where
   segments : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data → ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val,
     g.flow = q.flow → (∃ t, g.kind = .Tcp t) → ∃ d, q.kind = .TcpData d
   echoes : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ t, g.kind = .Tcp t → ∀ f,
     scalar.image_flow im g.flow = ok (.Ok f) → validate.tcp.dctcp t f.dctcp = ok true
+  pairs : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ r, g.kind = .Roce r → validate.qp.mode r = ok (.Ok ()) ∧
+    r.controller.config.validate = ok (.Ok ()) ∧ validate.dcqcn.controller_state r.controller = ok (.Ok ())
+  rated : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ d, g.kind = .Dcqcn d →
+    ∃ (P T : Type) (read : core.ops.function.Fn P event.PayloadId (Option image.PacketDescriptor))
+      (count : core.ops.function.Fn T (event.PayloadId × U64) Usize) (packets : P) (ticks : T) (active : Bool),
+      validate.dcqcn.sender read count g d im.stop_time_ns packets ticks = ok (.Ok active)
+  late : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ d, g.kind = .Dcqcn d →
+    im.stop_time_ns.val < g.next_emission.departure_time_ns.val →
+      d.rate.credit_quanta.val + d.controller.config.maximum_rate_bps.val * d.rate.pacing_interval_ns.val ≤ 2 ^ 128 - 1
 
 /-- **Each TCP sender runs the congestion control of its flow.** -/
 theorem Bound.controlled (bound : Bound im) : HostArm.Controlled im := fun s inS g inG t f kind flow =>

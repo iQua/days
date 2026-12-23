@@ -119,6 +119,8 @@ structure Execution (c : Containers H M A) (d : Driver A X Y) (image : Simulatio
     (last : Queue H M) (final : X) (log : List (Visit H M X))
     (frames : List (Frame S)) (after : MachineState S) : Prop where
   start : Represents c image q before
+  /-- The run starts in a state for which its invariant holds. -/
+  began : Synced image v x before
   protocol : Protocol image body
   calls : Calls c d q x y (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer)
     log last final
@@ -147,7 +149,7 @@ theorem execute_run (binding : Binding c d image body v)
   obtain ⟨frames, after, loop, same, related, sees, shown⟩ :=
     assemble binding calls (memory _ calls) start sync
   obtain ⟨serial, pending⟩ := run binding.protocol.laws start loop
-  exact ⟨log, frames, after, start, binding.protocol, calls, calls.observed, same, loop, serial, pending, related, sees, shown⟩
+  exact ⟨log, frames, after, start, sync, binding.protocol, calls, calls.observed, same, loop, serial, pending, related, sees, shown⟩
 
 /-- The extracted loader returned this queue for the initial events of the image. -/
 structure Startup (c : Containers H M A) (image : SimulationImage S) (q : Queue H M) where
