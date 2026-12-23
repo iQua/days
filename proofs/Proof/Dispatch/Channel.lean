@@ -464,6 +464,32 @@ theorem Control.monitors {image : SimulationImage S} {links : Slice RustTime.ima
         rw [show c.target = _ from UScalar.eq_of_val_eq target]
         exact place placed (found behind).2 (found ahead).1 lands
 
+/-- **Each monitor watches the link of another LP.** -/
+theorem Control.away {image : SimulationImage S} {links : Slice RustTime.image.LinkDescriptor}
+    {channels : Slice RustTime.image.RemoteChannel} {control : List (Nat × Nat)} (ran : Control image links channels control) :
+    ∀ o ∈ ran.owners, ∀ l, links.val[o.2.2]? = some l → l.source.val ≠ o.1 := by
+  cases ran with
+  | pause hw table _ _ _ switches run =>
+    intro o mem l at'
+    obtain ⟨m, hm, rfl⟩ := List.mem_map.mp mem
+    clear mem switches
+    induction run with
+    | nil => simp at hm
+    | cons first rest ih =>
+      rcases List.mem_cons.mp hm with rfl | later
+      · exact fun same => PfcControl.Validated.lane_elsewhere hw first (by rw [table]; exact at') (UScalar.eq_of_val_eq same)
+      · exact ih later
+  | credit hw table _ _ _ switches run =>
+    intro o mem l at'
+    obtain ⟨m, hm, rfl⟩ := List.mem_map.mp mem
+    clear mem switches
+    induction run with
+    | nil => simp at hm
+    | cons first rest ih =>
+      rcases List.mem_cons.mp hm with rfl | later
+      · exact fun same => CreditProof.lane_elsewhere hw first (by rw [table]; exact at') (UScalar.eq_of_val_eq same)
+      · exact ih later
+
 /-! ## The shipped checks -/
 
 section Checks

@@ -80,31 +80,16 @@ theorem answered_of {im : Image} (each : ∀ s ∈ im.host_states.val, ∀ row �
   obtain ⟨mf, id⟩ := Wiring.flow_known found
   exact rest f (by simpa [slice_val] using mf) id
 
-/-- `Recovery` for an image in which no pair waits for the link or has queued repairs. -/
+/-- `Recovery` for an image in which no pair waits for the link. -/
 theorem recovery_of {im : Image}
     (empty : ∀ h ∈ im.host_states.val, ∀ l, h.pfc = some l → ∀ w ∈ l.pause_parked.val, w.entries = [])
     (armed : ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val, ∀ r, g.kind = .Roce r → r.pacer_armed = true)
-    (cursors : ∀ h ∈ im.host_states.val, ∀ state, h.roce_selective = some state →
-      (∀ g ∈ h.generators.val, ∃ s, (∃ back, scalar.selective.find_sender_mut h.roce_selective g.flow = ok (some s, back)) ∧
-        s.repair_cursor.val = 0) ∧
+    (receivers : ∀ h ∈ im.host_states.val, ∀ state, h.roce_selective = some state →
       ∀ p ∈ state.receivers.val, ∃ h' ∈ im.host_states.val, ∃ g ∈ h'.generators.val, ∃ r s, g.kind = .Roce r ∧
         (∃ back, scalar.selective.find_sender_mut h'.roce_selective g.flow = ok (some s, back)) ∧
         validate.selective.receiver r s p = ok (.Ok ())) : OnSpec.Recovery im := by
-  have some' : ∀ {h : image.HostState} {flow s}, HostArm.recordFor h.roce_selective flow = some s → ∃ state, h.roce_selective = some state := by
-    intro h flow s is
-    cases has : h.roce_selective with
-    | none => rw [has, OnSpec.bare_record ⟨_, rfl⟩] at is; cases is
-    | some state => exact ⟨state, rfl⟩
-  refine ⟨fun h mh g mg r s _ is x _ => ?_, fun h mh state has p mp => ?_, fun h mh l link i g r s cls at' kind is _ c w here => ?_⟩
-  · obtain ⟨state, has⟩ := some' is
-    obtain ⟨_, look⟩ := OnSpec.recordFor_found is
-    obtain ⟨s', ⟨_, look'⟩, first⟩ := (cursors h mh state has).1 g mg
-    have same := look.symm.trans look'
-    simp only [ok.injEq, Prod.mk.injEq, Option.some.injEq] at same
-    obtain ⟨rfl, _⟩ := same
-    rw [first]
-    exact Nat.zero_le x
-  · obtain ⟨h', mh', g, mg, r, s, kind, ⟨_, look⟩, run⟩ := (cursors h mh state has).2 p mp
+  refine ⟨fun h mh state has p mp => ?_, fun h mh l link i g r s cls at' kind is _ c w here => ?_⟩
+  · obtain ⟨h', mh', g, mg, r, s, kind, ⟨_, look⟩, run⟩ := receivers h mh state has p mp
     exact ⟨h', mh', g, mg, r, s, kind, HostArm.recordFor_some look, run⟩
   · simp [HostArm.members, empty h mh l link w (List.mem_of_getElem? here), SelectiveProof.Held, SelectiveProof.waitsOn,
       SelectiveProof.selectiveSenderState, SelectiveProof.selectivePacer, armed h mh g (List.mem_of_getElem? at') r kind]
@@ -119,7 +104,7 @@ theorem constants_of {im : Image} (each : ∀ h ∈ im.host_states.val, ∀ x �
       validate.source.constant_shape c = ok (.Ok ()) ∧ ∃ left, validate.source.constant_remaining x.1 c = ok (.Ok left) ∧
         ∃ (read : core.ops.function.Fn Unit event.PayloadId (Option Packet)) (count : core.ops.function.Fn Unit (event.PayloadId × U64) Usize)
           (active : Bool), validate.source.constant_emission read count x.1 c left im.stop_time_ns () () = ok (.Ok active) ∧
-          ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data → x.1.flow = q.flow → q.size_bytes = c.packet_size_bytes) : OnSpec.ConstantsAll im := by
+          ∀ q ∈ im.initial_packets.val, x.1.flow = q.flow → validate.source.full_packet q c.packet_size_bytes = ok true) : OnSpec.ConstantsAll im := by
   have checked : ∀ h ∈ im.host_states.val, ∀ (i : Nat) g, h.generators.val[i]? = some g → OnSpec.Sourced h.stages.val i → ∀ c, g.kind = .Constant c → _ :=
     fun h mh i g at' free c kind => (each h mh (g, i) (List.mem_zipIdx_iff_getElem?.mpr at')).resolve_left fun other =>
       other.elim (fun other => other c kind) fun ⟨w, is⟩ => free w is
@@ -128,10 +113,10 @@ theorem constants_of {im : Image} (each : ∀ h ∈ im.host_states.val, ∀ x �
     obtain ⟨c', kind', shape, left, remains, read, count, active, emission, _⟩ := checked h mh i g at' free c kind
     cases kind.symm.trans kind'
     exact ⟨shape, left, remains, _, _, read, count, (), (), active, emission⟩
-  · intro q mq data h mh i g at' free c kind flow
+  · intro q mq h mh i g at' free c kind flow
     obtain ⟨c', kind', _, _, _, _, _, _, _, whole⟩ := checked h mh i g at' free c kind
     cases kind.symm.trans kind'
-    exact whole q mq data flow
+    exact whole q mq flow
 
 /-- `Vetted` for an image without Swift. -/
 theorem vetted_of {im : Image} (none' : ∀ h ∈ im.host_states.val, (∀ g ∈ h.generators.val, ∀ q, g.kind ≠ .Swift q) ∧
@@ -213,12 +198,10 @@ theorem recovery : OnSpec.Recovery compiled := by
        all_goals
          intro state has
          obtain rfl := Option.some.inj has
-         repeat' with_reducible apply And.intro
-         all_goals try each []
-         all_goals first
-           | exact ⟨_, ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, rfl⟩
-           | (refine ⟨hosts[0], List.mem_cons_self, _, List.mem_cons_self, _, _, rfl, ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, ?_⟩
-              compute [no_bits, first_word, first_bit]))
+         each []
+         all_goals
+           refine ⟨hosts[0], List.mem_cons_self, _, List.mem_cons_self, _, _, rfl, ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, ?_⟩
+           compute [no_bits, first_word, first_bit])
 theorem vetted : OnSpec.Vetted compiled := by
   first
     | exact Small.Swift.vetted
@@ -231,7 +214,7 @@ theorem constants : OnSpec.ConstantsAll compiled := by
     | (left; look []; done)
     | (right
        refine ⟨_, rfl, by compute, _, by compute; rfl, answers _ _ (packets[0]?), answers _ _ 1#usize, _, by compute [answers]; rfl, ?_⟩
-       look [kindOf])
+       look [validate.source.full_packet, image.PacketKind.is_data])
 theorem answered : ∀ s ∈ compiled.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
     ∃ t ∈ compiled.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf compiled g.flow = some f →
       ∃ bytes caused, validate.packets.reply (reads (replyBytes compiled)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val := by
@@ -292,7 +275,6 @@ theorem bound : Bound compiled := by
            · unfold validate.dcqcn.controller_state
              simp only [Dcqcn.scale]
              compute [Dcqcn.one, lit_sat])
-  · look []
   · look []
   · each [pfcOf]
     all_goals

@@ -564,6 +564,17 @@ theorem validate_selective_state_timeout_admits {T0 : Type _}
       (if s.una_ord.val < s.high_ord.val then s.una_ord.val + 1 else s.una_ord.val) s.high_ord.val := by
     rw [← valo]; exact ring_zero_outside_sound s.acked alo s.high_ord (by omega) hrza
   simp only [↓reduceIte] at hst
+  have hcur_lo : s.una_ord.val ≤ s.repair_cursor.val := by
+    by_contra hlt
+    have hlt' : s.repair_cursor < s.una_ord := by rw [UScalar.lt_equiv]; omega
+    simp only [hlt', ↓reduceIte] at hst; exact ok_err_ne_ok hst
+  have hnot_cur_lo : ¬ s.repair_cursor < s.una_ord := by rw [UScalar.lt_equiv]; omega
+  have hcur_hi : s.repair_cursor.val ≤ s.high_ord.val := by
+    by_contra hgt
+    have hgt' : s.repair_cursor > s.high_ord := by rw [gt_iff_lt, UScalar.lt_equiv]; omega
+    simp only [hnot_cur_lo, hgt', ↓reduceIte] at hst; exact ok_err_ne_ok hst
+  have hnot_cur_hi : ¬ s.repair_cursor > s.high_ord := by rw [gt_iff_lt, UScalar.lt_equiv]; omega
+  simp only [hnot_cur_lo, hnot_cur_hi, ↓reduceIte] at hst
   obtain ⟨b2, hrzr, hst⟩ := bind_eq_ok hst
   have hb2 : b2 = true := by
     cases b2
@@ -571,7 +582,7 @@ theorem validate_selective_state_timeout_admits {T0 : Type _}
     · rfl
   subst hb2
   have hring_r : RingInv s.pending_repairs s.una_ord.val s.high_ord.val :=
-    ring_zero_outside_sound s.pending_repairs s.una_ord s.high_ord (by omega) hrzr
+    (ring_zero_outside_sound s.pending_repairs s.repair_cursor s.high_ord (by omega) hrzr).weaken_lo hcur_lo (by omega)
   simp only [↓reduceIte] at hst
   obtain ⟨b3, hdj, hst⟩ := bind_eq_ok hst
   have hb3 : b3 = true := by
@@ -591,17 +602,6 @@ theorem validate_selective_state_timeout_admits {T0 : Type _}
   have hrc_f : (pc != s.pending_repair_count) = false := by
     simp only [bne_eq_false_iff_eq, UScalar.eq_equiv, vpc]; exact hrc.symm
   simp only [hrc_f, Bool.false_eq_true, ↓reduceIte] at hst
-  have hcur_lo : s.una_ord.val ≤ s.repair_cursor.val := by
-    by_contra hlt
-    have hlt' : s.repair_cursor < s.una_ord := by rw [UScalar.lt_equiv]; omega
-    simp only [hlt', ↓reduceIte] at hst; exact ok_err_ne_ok hst
-  have hnot_cur_lo : ¬ s.repair_cursor < s.una_ord := by rw [UScalar.lt_equiv]; omega
-  have hcur_hi : s.repair_cursor.val ≤ s.high_ord.val := by
-    by_contra hgt
-    have hgt' : s.repair_cursor > s.high_ord := by rw [gt_iff_lt, UScalar.lt_equiv]; omega
-    simp only [hnot_cur_lo, hgt', ↓reduceIte] at hst; exact ok_err_ne_ok hst
-  have hnot_cur_hi : ¬ s.repair_cursor > s.high_ord := by rw [gt_iff_lt, UScalar.lt_equiv]; omega
-  simp only [hnot_cur_lo, hnot_cur_hi, ↓reduceIte] at hst
   have htail_inv :
       (s.pending_repair_count.val = 0 → s.repair_cursor.val = s.una_ord.val) ∧
       s.retry_count.val ≤ s.retry_limit.val ∧

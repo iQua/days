@@ -48,7 +48,7 @@ theorem rate_admitted (g : FlowGeneratorState) (r : RateGenerator) (stop : U64) 
       core.convert.FromSame] at h
   | Ok a =>
   obtain ⟨ha, hpend, hfin⟩ := rate_status_ok g.next_emission.status rem a hst
-  simp only [hst, bind_ok] at h
+  simp only [hst, hrem, bind_ok] at h
   have hq0 : (0 : ℚ) ≤ (r.credit_quanta.val : ℚ) / quanta r := by
     simp only [quanta]; positivity
   have hhead : (rspec r).head g.bytes_emitted.val =
@@ -107,9 +107,45 @@ theorem rate_admitted (g : FlowGeneratorState) (r : RateGenerator) (stop : U64) 
     | Blocked => exact absurd (Or.inr hs2) hna
     | Finished =>
       simp only [next, hs2, status, sender, rspec_total]
-      have := hfin hs2; omega
+      have := hfin.mp hs2; omega
     | Stopped =>
       simp only [next, hs2, status]
       exact hstop hs2
+
+/-- An admitted rate source has counts that agree. -/
+theorem rate_counted {g : FlowGeneratorState} {r : RateGenerator} {stop : U64} {act : Bool}
+    (h : validate.source.rate pinst tinst g r stop pk tk = ok (.Ok act)) : Counted g r := by
+  unfold validate.source.rate at h
+  cases hs : validate.source.rate_shape r g.bytes_emitted with
+  | vis => simp [hs] at h
+  | div => simp [hs] at h
+  | ret o =>
+  replace hs : validate.source.rate_shape r g.bytes_emitted = ok o := hs
+  cases o with
+  | Err e => simp [hs, core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, core.convert.FromSame] at h
+  | Ok cr =>
+  obtain ⟨-, -, -, -, -, hbt, -⟩ := rate_shape_ok r g.bytes_emitted cr hs
+  obtain ⟨rem, hsub, hremv, -⟩ := Protocols.success (U64.sub_spec (x := r.total_bytes) (y := g.bytes_emitted) hbt)
+  simp only [hs, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, hsub] at h
+  cases hst : validate.source.rate_status g.next_emission.status rem with
+  | vis => simp [hst] at h
+  | div => simp [hst] at h
+  | ret o =>
+  replace hst : validate.source.rate_status g.next_emission.status rem = ok o := hst
+  cases o with
+  | Err e => simp [hst, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+      core.convert.FromSame] at h
+  | Ok a =>
+  simp only [hst, bind_ok] at h
+  cases left : validate.source.rate_remaining g r with
+  | vis => simp [left] at h
+  | div => simp [left] at h
+  | ret o =>
+  replace left : validate.source.rate_remaining g r = ok o := left
+  cases o with
+  | Err e => simp [left, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+      core.convert.FromSame] at h
+  | Ok n => exact ⟨⟨n, left⟩, (rate_status_ok _ _ _ hst).2.2.trans (by omega)⟩
 
 end SourceProof

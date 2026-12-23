@@ -219,11 +219,11 @@ theorem ports_run (run : validate.ports.check room claim service im.nodes.deref 
   obtain ⟨s, t, _, _, _, here, _⟩ := all.each n (by simpa using mem)
   exact ⟨s, t, here kind⟩
 
-/-- **A switch LP has at most one queue, and the link of the queue starts at the LP**
+/-- **A switch LP has exactly one queue, and the link of the queue starts at the LP**
     (`ports::check`). This is `homed` of `Linking`. -/
 theorem ports_homed (run : validate.ports.check room claim service im.nodes.deref im.links.deref im.switch_states.deref r k v = ok (.Ok (), k')) :
     ∀ n ∈ im.nodes.val, n.kind = .Switch → ∀ s, im.switch_states.val[n.state_slot.val]? = some s →
-      s.queues.val.length ≤ 1 ∧
+      s.queues.val.length = 1 ∧
       ∀ q ∈ s.queues.val, ∃ egress l, q.egress_link = some egress ∧ HostArm.linkOf im egress = some l ∧ l.source = n.id := by
   intro n mem kind s at'
   obtain ⟨a, b, here⟩ := ports_run run n mem kind
@@ -236,8 +236,8 @@ theorem ports_homed (run : validate.ports.check room claim service im.nodes.dere
   cases read
   split at here
   · simp at here
-  rename_i few
-  refine ⟨by simpa [UScalar.lt_equiv] using few, ?_⟩
+  rename_i one
+  refine ⟨by simpa [UScalar.eq_equiv] using one, ?_⟩
   have all := runs (l := s.queues.val) (step := fun q x y => ∃ i,
       validate.ports.queue room claim service im.links.deref ⟨n.id, n.kind, n.state_slot⟩ i q r x v = ok (.Ok (), y))
     (loop := fun x i => validate.ports.port_loop room claim service im.links.deref n.id n.kind n.state_slot r x v s.queues i)

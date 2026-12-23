@@ -267,6 +267,7 @@ results = [
   "PfcControl.Switch.Witness.applies",
   "PfcControl.Validated.frame_valid",
   "PfcControl.Validated.lane_accepted",
+  "PfcControl.Validated.lane_elsewhere",
   "PfcControl.Validated.held_declared",
   "PfcControl.Validated.command_valid",
   "PfcControl.Validated.Journal.replayed",

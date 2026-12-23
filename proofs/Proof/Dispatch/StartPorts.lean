@@ -83,14 +83,11 @@ def watches (control : Option image.SwitchLinkControl) : List (U32 × event.Link
 
 /-- **What the validator checks of the policy and the monitors of a switch port.** `watched` ties the monitors to
     the lanes of the driver's table: `pauses_watched` and `grants_watched` prove it for the table that
-    `monitors::pause` or `monitors::grants` fills. `away` is not in
-    the lane check: a monitor watches another LP's link. -/
+    `monitors::pause` or `monitors::grants` fills. -/
 structure Watching (im : Image) (claimed : List (Nat × Nat × Nat)) : Prop where
   policy : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, QueueRole.Admitted q.drop_mark
   watched : ∀ n ∈ im.nodes.val, n.kind = .Switch → ∀ s, im.switch_states.val[n.state_slot.val]? = some s →
     ∀ q ∈ s.queues.val, ∀ m ∈ watches q.pfc, (n.id.val, m.1.val, m.2.val) ∈ claimed
-  away : ∀ n ∈ im.nodes.val, n.kind = .Switch → ∀ s, im.switch_states.val[n.state_slot.val]? = some s →
-    ∀ q ∈ s.queues.val, ∀ m ∈ watches q.pfc, ∀ l, im.links.val[m.2.val]? = some l → l.source ≠ n.id
 
 /-- **What a run needs of the link control of a switch port.** `plain` and `homed` are proved from returns of
     `image_has_hpcc` and `ports::check` (`Screened.linking`). A run without HPCC has no port with telemetry. -/
@@ -240,7 +237,7 @@ theorem Linking.reaches {HPCC : Bool} {t : ChannelTable d net im.links.deref} (l
     ⟨peer, declared, same'.symm⟩, arrival, ?_⟩
   case link => exact link_found ahead (UScalar.eq_of_val_eq id)
   · rw [target]
-    exact fun eq => linking.away n own kind s found q mem m watch forward ahead (UScalar.eq_of_val_eq eq)
+    exact t.controls.away _ claimed forward (by simpa [slice_val] using ahead)
   · rw [← facts.decoded, List.mem_mapIdx]
     obtain ⟨low, eq⟩ := List.getElem?_eq_some_iff.mp at'
     refine ⟨m.1.val, low, ?_⟩

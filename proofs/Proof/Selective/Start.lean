@@ -51,7 +51,8 @@ attribute [local irreducible] validate.selective.state_status
 
 theorem state_ends {g : FlowGeneratorState} {r : RoceGenerator} {s : RoceSelectiveSenderState}
     (run : validate.selective.state g r s = ok (.Ok ())) :
-    ∃ total, validate.selective.state_status g r s total = ok (.Ok ()) := by
+    (∃ total, validate.selective.state_status g r s total = ok (.Ok ())) ∧
+      roce_selective.ring_zero_outside s.pending_repairs s.repair_cursor s.high_ord = ok true := by
   unfold validate.selective.state at run
   obtain ⟨_, run⟩ := passed run
   obtain ⟨_, run⟩ := passed run
@@ -84,13 +85,14 @@ theorem state_ends {g : FlowGeneratorState} {r : RoceGenerator} {s : RoceSelecti
   obtain ⟨_, _, run⟩ := bind_eq_ok run
   obtain ⟨_, _, run⟩ := bind_eq_ok run
   obtain ⟨_, run⟩ := passed' run
+  obtain ⟨_, run⟩ := passed run
+  obtain ⟨_, run⟩ := passed run
+  obtain ⟨_, ring, run⟩ := bind_eq_ok run
+  obtain ⟨rfl, run⟩ := passed' run
+  refine ⟨?_, ring⟩
   obtain ⟨_, _, run⟩ := bind_eq_ok run
   obtain ⟨_, run⟩ := passed' run
   obtain ⟨_, _, run⟩ := bind_eq_ok run
-  obtain ⟨_, run⟩ := passed' run
-  obtain ⟨_, _, run⟩ := bind_eq_ok run
-  obtain ⟨_, run⟩ := passed run
-  obtain ⟨_, run⟩ := passed run
   obtain ⟨_, run⟩ := passed run
   rcases either run with ⟨_, run⟩ | ⟨_, run⟩
   · obtain ⟨_, run⟩ := passed run
@@ -135,6 +137,16 @@ theorem no_repairs {g r s} (h : SenderInv g r s) (none' : s.pending_repair_count
   rw [none'] at count
   rw [List.length_eq_zero_iff.mp count.symm] at has
   cases has
+
+/-- **No queued repair of an accepted sender is behind its cursor.** `state` refuses such a repair. -/
+theorem state_cursor {g : FlowGeneratorState} {r : RoceGenerator} {s : RoceSelectiveSenderState} (h : SenderInv g r s)
+    (run : validate.selective.state g r s = ok (.Ok ())) : CursorLeMin s := by
+  have words := h.2.2.2.2.2.2.2.1
+  have bounds := bitmapWords_bounds h.2.2.2.1 h.2.2.2.2.1
+  have ring := ring_zero_outside_sound s.pending_repairs s.repair_cursor s.high_ord (by omega) (state_ends run).2
+  intro x has
+  rw [sliceSet_weaken_lo ring h.facts.cursorLow (by have := h.facts.span; omega), mem_sliceSet _ _ _ _ ring.1] at has
+  exact (of_decide_eq_true (Bool.and_eq_true_iff.mp has).1).1
 
 /-- What the validator proves about one selective pair. -/
 structure Validated (g : FlowGeneratorState) (r : RoceGenerator) (s : RoceSelectiveSenderState) (gated : Bool)
@@ -190,7 +202,7 @@ theorem validated_sender {T B R P : Type} (ft : core.ops.function.FnOnce T (Opti
   obtain ⟨_, -, run⟩ := bind_eq_ok run
   rule timed
   have sender := (validate_selective_state_timeout_admits ready.maximum stated timed).1
-  obtain ⟨_, status⟩ := state_ends stated
+  obtain ⟨⟨_, status⟩, _⟩ := state_ends stated
   have parked := fun waits => parked_idle waits status
   rcases either run with ⟨waits, run⟩ | ⟨free, run⟩
   · rule unreleased

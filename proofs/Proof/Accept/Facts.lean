@@ -34,10 +34,6 @@ theorem routed : RoutedBy compiled :=
     compute [answers', reads, carrier, senderOf, staged, computes, notifies, no_places, validate.PhysicalLocation.read_discriminant]⟩
 theorem inputs : ∀ e ∈ compiled.initial_events.val, e.kind = .PacketArrival → ∀ d ∈ compiled.initial_packets.val, d.id = e.payload →
     kindOf d.kind = .data := by look [kindOf]
-theorem live : ∀ q ∈ compiled.initial_packets.val, (SwitchArm.factsOf q).travels → held compiled q.id = true := by
-  look [SwitchArm.factsOf, SwitchArm.Facts.travels, kindOf, PacketKind.deliveryLane, held]
-theorem unfinished : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val, ¬HostArm.Idle g → ∀ r, openLoop g = some r →
-    g.bytes_emitted.val < r.total_bytes.val := by look [openLoop]
 theorem either : Creditless compiled ∨ Pauseless compiled := by
   first
     | (left; unfold Creditless; look [creditOf]; done)
@@ -46,7 +42,6 @@ theorem either : Creditless compiled ∨ Pauseless compiled := by
 set_option hygiene false in
 /-- The premises that are facts about the lists. -/
 macro "list_premises" : command => `(
-theorem one_queue : OneQueue compiled := by unfold OneQueue; look []
 theorem claims : Claims compiled := by unfold Claims; look [kindOf]
 theorem made : ∀ q ∈ compiled.initial_packets.val, ∀ d ∈ compiled.nodes.val, d.id.val = q.id.val % compiled.nodes.val.length →
     q.id.val / compiled.nodes.val.length < nextId compiled d := by look [nextId]
@@ -58,7 +53,6 @@ theorem unreleased : ∀ s ∈ compiled.host_states.val, HostArm.Unreleased s.ge
 theorem issued : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val,
     HostArm.IdsIssued compiled.nodes.val.length s.next_payload_seq.val g := by
   unfold HostArm.IdsIssued; look []
-theorem few : ∀ plan, compiled.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30 ∧ plan.fabric.param_b.val ≤ 2 ^ 15 := by look []
 theorem tokens : Start.Tokens compiled := by unfold Start.Tokens; look [Start.tokenOf, kindOf]
 theorem named : ∀ e ∈ compiled.initial_events.val, e.kind ≠ .RetransmissionTimeout →
     ∃ q ∈ compiled.initial_packets.val, q.id = e.payload := by look []
@@ -66,13 +60,7 @@ theorem ranked : Ranked compiled := by look [Ranked]
 theorem separate : Edges.Separate compiled := by
   constructor <;> look [kindOf, edgeOf, HostArm.receiversOf, Edges.Cumulative, Edges.Unrecorded, HostArm.recorded]
 theorem segments : ∀ q ∈ compiled.initial_packets.val, kindOf q.kind = .data → ∀ s ∈ compiled.host_states.val,
-    ∀ g ∈ s.generators.val, g.flow = q.flow → (∃ t, g.kind = .Tcp t) → ∃ d, q.kind = .TcpData d := by look [kindOf]
-theorem late : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val, ∀ d, g.kind = .Dcqcn d →
-    compiled.stop_time_ns.val < g.next_emission.departure_time_ns.val →
-      d.rate.credit_quanta.val + d.controller.config.maximum_rate_bps.val * d.rate.pacing_interval_ns.val ≤ 2 ^ 128 - 1 := by look []
-theorem away : ∀ n ∈ compiled.nodes.val, n.kind = .Switch → ∀ s, compiled.switch_states.val[n.state_slot.val]? = some s →
-    ∀ q ∈ s.queues.val, ∀ m ∈ watches q.pfc, ∀ l, compiled.links.val[m.2.val]? = some l → l.source ≠ n.id := by
-  look [watches, pfcOf, creditOf])
+    ∀ g ∈ s.generators.val, g.flow = q.flow → (∃ t, g.kind = .Tcp t) → ∃ d, q.kind = .TcpData d := by look [kindOf])
 
 /-! ## Checks that read the whole image -/
 
@@ -168,8 +156,8 @@ macro "notes_premise" : command => `(
 theorem noted : ∃ last, Noted compiled last := by
   refine ⟨?last, Unit, Unit, Unit, answers _ _ (.Ok ()), answers _ _ (alloc.vec.Vec.new _), (), (), ?first, by simp [compiled], ?one, ?two⟩
   case one =>
-    compute [answers, reads, token, ownToken, held, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt,
-      sprayedPath, imagePath]
+    compute [answers, reads, token, ownToken, HostArm.sprays, HostArm.forward, image.PacketKind.is_data, reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt,
+      imagePath]
     rfl
   case two =>
     compute [answers, reads, replyBytes, hasData, HostArm.receiversOf, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,

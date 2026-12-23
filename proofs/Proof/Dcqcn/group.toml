@@ -70,6 +70,7 @@ results = [
   "DcqcnProof.remaining_eq",
   "DcqcnProof.credit_room_eq",
   "DcqcnProof.sender_admitted",
+  "DcqcnProof.sender_counted",
   "DcqcnProof.Admitted.deposit",
   "DcqcnProof.Admitted.tick_room",
   "DcqcnProof.status_predict",

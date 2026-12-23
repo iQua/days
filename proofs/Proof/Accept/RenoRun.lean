@@ -47,7 +47,7 @@ theorem ran (marks : Mark) : Ran false compiled 500#u64 marks start.out start.st
     (.step two.time_eq (by decide) two.popped_eq two.target_eq two.shown_eq two.taken_eq rfl two.out_eq (by simp [records, two.rest, two.children, vec_lit])
       (.stop rest_eq (by decide)))
 
-theorem accepts : Accepted false false false compiled written := accepted_with noted_at (imagePath_off rfl) (.off rfl) (early_off rfl)
+theorem accepts : Accepted false false false compiled written := accepted_with noted_at (imagePath_off rfl) (.off rfl)
 
 /-- **A run that meets every premise of `accepted_run` and of `accepted_on_spec`.** It has two steps, one for each event, and both theorems
     hold for it. -/

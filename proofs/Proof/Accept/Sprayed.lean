@@ -4,7 +4,7 @@ import Proof.Accept.Together
 
 `spray_premises` proves for the image `compiled` of the open namespace what `validate_spray_image` checks, and the notes of the two
 loops. The argument is the list of the hops of both paths of the one flow, as `for_each_forward_hop` gives them. No packet of the
-image has a choice. Either no packet is data, or the data waits at its source and its sender sends it next (`early`). -/
+image has a choice. -/
 
 namespace DispatchProof.Accept
 
@@ -63,6 +63,11 @@ theorem configured : ∀ p, compiled.spray = some p → spray.config_valid p.con
   cases is
   unfold plan
   compute
+theorem fits : ∀ p, compiled.spray = some p → validate.spray.plan_fits p.fabric.param_b p.packet_choices.len = ok true := by
+  intro p is
+  rw [planned] at is
+  cases is
+  refine (plan_fits_iff _ _).mpr ⟨?_, ?_⟩ <;> look [plan]
 theorem forward : ∀ f ∈ compiled.flows.val, Start.forwardHops compiled f =
     some $hops := by
   intro f mem
@@ -81,19 +86,12 @@ theorem noted : ∃ last, Noted compiled last := by
   refine ⟨?last, Unit, Unit, Unit, answers _ _ (.Ok ()), reads fun _ => ⟨lit $hops⟩, (), (), ?first, fun _ f mem all is => by
     cases Completion.same is; rw [forward f mem]; exact congrArg some (lit_val _ (by decide)).symm, ?one, ?two⟩
   case one =>
-    compute [answers, reads, token, ownToken, held, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt,
-      sprayedPath, imagePath, choices, StoreSpec.Map.empty]
+    compute [answers, reads, token, ownToken, HostArm.sprays, HostArm.forward, image.PacketKind.is_data, reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt,
+      imagePath, choices, StoreSpec.Map.empty]
     rfl
   case two =>
     compute [reads, answers, replyBytes, hasData, HostArm.receiversOf, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,
       Notes.put, note, leastAt, lit_max, lit_sum]
-    rfl
-theorem early : ∀ q ∈ compiled.initial_packets.val, HostArm.sprays compiled q = true → imagePath compiled q.id = none →
-    ∃ s ∈ compiled.host_states.val, ∃ g ∈ s.generators.val, g.flow = q.flow ∧ ¬HostArm.Idle g ∧
-      (HostArm.fixedOf g).2.least ≤ q.size_bytes.val := by
-  each []
-  first
-    | (intro on; simp [HostArm.sprays, HostArm.forward, image.PacketKind.is_data] at on; done)
-    | (intro _ _; look [HostArm.Idle, HostArm.fixedOf, HostArm.Transport.least]))
+    rfl)
 
 end DispatchProof.Accept
