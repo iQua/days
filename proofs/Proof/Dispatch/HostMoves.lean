@@ -84,7 +84,8 @@ inductive Moved (HPCC : Bool) (k : HostArm.Kept) (a : Raw) : image.FlowGenerator
       (step : scalar.tcp.initial a.target a.key.time_ns d header g sourced = ok (.Ok (), g', sourced')) : Moved HPCC k a g g'
   /-- A due TCP timer. -/
   | tcpExpire {hit g g'} (step : scalar.tcp.timeout g a.target a = ok (some hit, g')) : Moved HPCC k a g g'
-  | constant {nodes d g next r g' next'} (count : nodes.val = k.net.nodes.val.length)
+  /-- The next packet of a constant source, when a packet of the source arrives. -/
+  | constant {nodes d g next r g' next'} {arrives : a.kind = .PacketArrival} (count : nodes.val = k.net.nodes.val.length)
       (step : scalar.source.constant a.target nodes k.net.stop_time_ns a d g next = ok (.Ok r, g', next')) : Moved HPCC k a g g'
   /-- The tick of a rate source or of a DCQCN sender. -/
   | source {d g next sourced o g' next' total source} (step : SourceSteps k.net a d g next sourced o g' next' total source) :
@@ -116,8 +117,9 @@ inductive Moved (HPCC : Bool) (k : HostArm.Kept) (a : Raw) : image.FlowGenerator
       {g records o g' records'}
       (step : scalar.pfc.resume.restart_one read a k.net.stop_time_ns g k.state.roce_selective ctx records = ok (.Ok o, g', records')) :
       Moved HPCC k a g g'
-  /-- The end of a stage. -/
-  | ends {message flow stage g g' signal way} (staged : ∀ s, stage = some s → Staged k.state.stages.val) (step : StageEnds message a.target a flow stage g g' signal way) : Moved HPCC k a g g'
+  /-- The end of a stage, at a pacing timer. -/
+  | ends {message flow stage g g' signal way} (staged : ∀ s, stage = some s → Staged k.state.stages.val) (step : StageEnds message a.target a flow stage g g' signal way)
+      {timer : a.kind = .PacingTimer} : Moved HPCC k a g g'
   /-- The start of a sender of a stage. -/
   | start {flow sel stage b m port g} (staged : Staged k.state.stages.val) (step : HostArm.Starts k.net a.target flow a.key.time_ns sel g stage b m port) :
       Moved HPCC k a g m.sender
@@ -317,7 +319,7 @@ theorem Moved.replies (names : Named input.privateState.rest) (does : hostReplie
 
 /-- **A pacing timer moves the senders only by listed calls.** -/
 theorem Moved.paces {image : SimulationImage Rows} {timed : Nat → Option Content} (names : Named input.privateState.rest)
-    (does : Paces HPCC image timed .host input a plan) :
+    (timer : a.kind = .PacingTimer) (does : Paces HPCC image timed .host input a plan) :
     Path (Moved HPCC input.privateState.rest a) input.privateState.rest.state.generators.val
       plan.rest.state.generators.val := by
   obtain ⟨own, b, mark, does, rfl⟩ := does
@@ -332,18 +334,19 @@ theorem Moved.paces {image : SimulationImage Rows} {timed : Nat → Option Conte
   | compute _ _ _ _ does | message _ _ _ does =>
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, at', ends, counts, _, starts, rfl, _⟩ := does
     obtain ⟨-, C, -, -⟩ := locally_completed (fixed := plannedOf) (fun _ _ => rfl) counts
-    exact (Path.at at' (.ends (fun s is => ⟨s, joined_mem is⟩) ends)).trans
+    exact (Path.at at' (.ends (timer := timer) (fun s is => ⟨s, joined_mem is⟩) ends)).trans
       (Moved.ensues (fun is => Staged.planned (l := input.privateState.rest.state.stages.val) C.same (by exact is)) starts)
 
 /-- **A packet at its source moves the senders only by listed calls.** -/
-theorem Moved.injects {brings : Raw → Seen} {marks : Mark} (does : Injects brings marks carried .host input a plan) :
+theorem Moved.injects {brings : Raw → Seen} {marks : Mark} (arrives : a.kind = .PacketArrival)
+    (does : Injects brings marks carried .host input a plan) :
     Path (Moved HPCC input.privateState.rest a) input.privateState.rest.state.generators.val
       plan.rest.state.generators.val := by
   obtain ⟨_, _, b, _, does, rfl⟩ := does
   change Path _ _ b.state.generators.val
   cases does with
   | preloaded => exact .refl _
-  | constant _ _ at' size step _ stored => simp only [stored]; exact .set at' (.constant size step)
+  | constant _ _ at' size step _ stored => simp only [stored]; exact .set at' (.constant (arrives := arrives) size step)
   | tcp _ _ at' first _ _ prepares _ stored =>
     simp only [stored]
     have one := Path.set (R := Moved HPCC input.privateState.rest a) at' (.tcpFirst first)
@@ -365,6 +368,10 @@ theorem Moved.timeouts (does : TcpTimeout.Timeouts input a plan) :
     exact this
 
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
+
+/-- The model has each kind of event of the engine. -/
+private theorem raised {k k' : event.EventKind} (same : EventProof.kind k' = EventProof.kind k) : k = k' := by
+  cases k <;> cases k' <;> simp_all [EventProof.kind]
 
 /-- **Each step of a host moves its senders only by listed calls.** -/
 theorem host_moves {input : RoleState Rows .host} (names : Named input.privateState.rest) {h : model.TransitionHandler} {id slot : Nat} {mark : Bool} {seq : U64}
@@ -388,7 +395,7 @@ theorem host_moves {input : RoleState Rows .host} (names : Named input.privateSt
   | SwitchTxComplete => rw [complete call]; exact .refl _
   | HostPacketArrival =>
     obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
-    rw [call.result]; exact Moved.injects call.does
+    rw [call.result]; exact Moved.injects (raised (congrArg Prod.snd call.branch)) call.does
   | HostRetransmissionTimeout =>
     rcases call with ⟨_, _, _, _, _, _, _, _, _, _, rest, ops, _, _, renews, _, _, _, _, rfl⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · obtain ⟨_, _, _, _, out, _, index, first, at', step, how⟩ := renews
@@ -401,7 +408,7 @@ theorem host_moves {input : RoleState Rows .host} (names : Named input.privateSt
     rw [call.result]; exact Moved.replies names call.does
   | HostPacingTimer =>
     obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
-    rw [call.result]; exact Moved.paces names call.does
+    rw [call.result]; exact Moved.paces names (raised (congrArg Prod.snd call.branch)) call.does
   | SwitchRemoteArrival =>
     obtain ⟨_, _, _, _, _, call⟩ := call
     exact absurd call.switch (by simp)

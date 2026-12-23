@@ -1,8 +1,7 @@
 import Proof.Accept.Notes
 import Proof.Dispatch.WholeRun
 import Proof.Dispatch.MonitorLanes
-import Proof.Dispatch.OnSpec.SwiftSound
-import Proof.Dispatch.OnSpec.SelectiveSound
+import Proof.Dispatch.OnSpec.Checked
 
 /-! # What the validator checked, as one premise
 
@@ -79,6 +78,8 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   bound : Bound im
   recovery : OnSpec.Recovery im
   vetted : OnSpec.Vetted im
+  constants : OnSpec.Constants im
+  rates : OnSpec.Rates im
   unreleased : ∀ s ∈ im.host_states.val, HostArm.Unreleased s.generators.val s.stages.val
   issued : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, HostArm.IdsIssued im.nodes.val.length s.next_payload_seq.val g
   sequenced : Sequenced im
@@ -241,6 +242,9 @@ theorem Accepted.noting (a : Accepted HPCC SPRAY SWIFT im last) :
       rintro ⟨rfl, rfl⟩
       exact whole (by simp [openLoop, kind]) asked.choose_spec
   answered := a.answered
+
+/-- **The checks of the senders and receivers**, as the theorems about the steps of a run ask for them. -/
+theorem Accepted.checked (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Checked im := { a with silent := a.staging.notices }
 
 /-- **The premises of `whole_run` about the image.** -/
 theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible HPCC SPRAY SWIFT im ∧ Staging im (marked im) := by

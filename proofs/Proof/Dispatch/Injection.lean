@@ -251,6 +251,21 @@ theorem undrawn {x : scalar.TransitionState} (choosing : Choosing x) {d : image.
       rw [departed_read]; simpa [alloc.vec.Vec.deref] using none'
     simp [past] at run
 
+/-- The sprayer's entry of a flow, with its counters. -/
+def entryNow (x : scalar.TransitionState) (flow : event.FlowId) : Option spray.SprayFlowState :=
+  x.spray.bind fun runtime => match runtime.flows with
+    | .Dense flows _ => flows.val[(UScalar.cast .Usize flow).val]?
+    | _ => none
+
+/-- **The specification draws `value` for the next packet of the flow `f`**, and `next` is the ordinal after it. Nothing is
+    said of the mode `Feedback`, whose choice also depends on the penalties of the flow. -/
+def Picks (plan : spray.SprayImage) (seed : U64) (f : spray.SprayFlowState) (value : U32) (next : U64) : Prop :=
+  ∃ m, ways plan f = ok m ∧ match plan.config.mode with
+    | .Random => selectRandom seed.val f.flow_key.val m.val f.send_ordinal.val = some (value.val, next.val)
+    | .Permute => selectPermute seed.val f.flow_key.val m.val f.send_ordinal.val = some (value.val, next.val)
+    | .Ecmp => selectEcmp seed.val f.flow_key.val plan.config.entropy_count.val f.send_ordinal.val = some (value.val, next.val)
+    | .Feedback => True
+
 /-- What the injection of `payload` leaves. -/
 structure Injected (x y : scalar.TransitionState) (flow : event.FlowId) (payload : event.PayloadId) : Prop where
   rest : ∃ choices, y = { x with spray := choices }
@@ -264,6 +279,12 @@ structure Injected (x y : scalar.TransitionState) (flow : event.FlowId) (payload
   /-- **The packet has a path**, if its flow is sprayed. -/
   path : x.spray.isSome = true → ∀ d : image.PacketDescriptor, d.id = payload → d.flow = flow → sprays x.image d = true →
     ∃ path, scalar.TransitionState.spray_decoded_data_path y d = ok (some path)
+  /-- **The choice of the packet is the one of the specification**, and the flow goes to its next ordinal. -/
+  drew : ∀ plan f, x.image.spray = some plan → entryNow x flow = some f → f.routed = true → ∃ value next f',
+    Picks plan x.image.seed f value next ∧ drawnFor y payload = some value ∧ entryNow y flow = some f' ∧
+      f'.send_ordinal = next ∧ aim f' = aim f
+  /-- No other flow draws. -/
+  others : ∀ other : event.FlowId, UScalar.cast .Usize other ≠ UScalar.cast .Usize flow → entryNow y other = entryNow x other
 
 /-- **The shipped injection**, for a packet that has no choice yet. -/
 theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload : event.PayloadId} {now : U64}
@@ -273,9 +294,13 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
   have made : (∃ choices, y = { x with spray := choices }) → y.spray.isSome = x.spray.isSome → Choosing y →
       (∀ p, p ≠ payload → drawnFor y p = drawnFor x p) →
       (x.spray.isSome = true → ∀ d : image.PacketDescriptor, d.id = payload → d.flow = flow → sprays x.image d = true →
-        ∃ path, scalar.TransitionState.spray_decoded_data_path y d = ok (some path)) → Injected x y flow payload := by
-    rintro ⟨sp, rfl⟩ still after others path
-    refine ⟨⟨_, rfl⟩, after, fun d p has => ?_, still, fun p drawn => ?_, path⟩
+        ∃ path, scalar.TransitionState.spray_decoded_data_path y d = ok (some path)) →
+      (∀ plan f, x.image.spray = some plan → entryNow x flow = some f → f.routed = true → ∃ value next f',
+        Picks plan x.image.seed f value next ∧ drawnFor y payload = some value ∧ entryNow y flow = some f' ∧
+          f'.send_ordinal = next ∧ aim f' = aim f) →
+      (∀ other : event.FlowId, UScalar.cast .Usize other ≠ UScalar.cast .Usize flow → entryNow y other = entryNow x other) → Injected x y flow payload := by
+    rintro ⟨sp, rfl⟩ still after others path drew alone
+    refine ⟨⟨_, rfl⟩, after, fun d p has => ?_, still, fun p drawn => ?_, path, drew, alone⟩
     · have other : d.id ≠ payload := fun eq => undrawn choosing (eq ▸ fresh) has
       refine (path_congr (x := x) (y := { x with spray := sp }) rfl choosing after ?_).trans has
       have same' := others d.id other
@@ -291,20 +316,21 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
     · by_cases eq : p = payload
       · exact .inr eq
       · exact .inl (others p eq ▸ drawn)
-  have idle : (x.spray.isSome = true → ∀ d : image.PacketDescriptor, d.flow = flow → sprays x.image d = false) → y = x →
-      Injected x y flow payload := by
-    rintro off rfl
-    exact made ⟨_, rfl⟩ rfl choosing (fun _ _ => rfl) fun on d _ same is => by rw [off on d same] at is; cases is
+  have idle : (x.spray.isSome = true → ∀ d : image.PacketDescriptor, d.flow = flow → sprays x.image d = false) →
+      (∀ plan f, x.image.spray = some plan → entryNow x flow = some f → False) → y = x → Injected x y flow payload := by
+    rintro off gone rfl
+    exact made ⟨_, rfl⟩ rfl choosing (fun _ _ => rfl) (fun on d _ same is => by rw [off on d same] at is; cases is)
+      (fun plan f is has => (gone plan f is has).elim) fun _ _ => rfl
   unfold scalar.TransitionState.spray_commit_injection at run
   cases is : x.image.spray with
   | none =>
     simp only [is] at run
-    exact idle (fun _ d _ => by simp [sprays, is]) (by cases same run; rfl)
+    exact idle (fun _ d _ => by simp [sprays, is]) (fun plan f some' => by simp [is] at some') (by cases same run; rfl)
   | some plan =>
   cases has : x.spray with
   | none =>
     simp only [is, has] at run
-    exact idle (fun on => by rw [has] at on; cases on) (by cases same run; rfl)
+    exact idle (fun on => by rw [has] at on; cases on) (fun plan f _ some' => by simp [entryNow, has] at some') (by cases same run; rfl)
   | some runtime =>
   have none' : choiceAt runtime payload = none := by simpa [drawnFor, has] using fresh
   have empty : StoreProof.storeMap choiceOf runtime.packets payload.val = none := by
@@ -323,21 +349,32 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
     cases same run
     refine made ⟨_, rfl⟩ (by simp [has]) ⟨fun _ eq => by cases eq; exact choosing.table runtime has,
       Steered.kept (x := x) rfl (by change some (back none) = Option.map _ x.spray; rw [has, back', ← dense]; rfl) steered⟩
-      (fun p _ => by simp only [drawnFor, has, Option.bind_some]; rfl) fun _ d _ onFlow sprayed => ?_
+      (fun p _ => by simp only [drawnFor, has, Option.bind_some]; rfl) (fun _ d _ onFlow sprayed => ?_)
+      (fun _ f _ here => by simp only [entryNow, has, Option.bind_some, dense, missing] at here; cases here) fun other _ => by simp only [entryNow, has, Option.bind_some, back', dense]
     subst onFlow
     have gone := (aimed aims _).1 missing
     simp only [sprays, is, Option.any_some, gone, Option.any_none, Bool.and_false, Bool.false_eq_true] at sprayed
   obtain ⟨g, atG, aimG⟩ := (aimed aims _).2 f atF
   obtain ⟨routed', key, src, dst⟩ : g.routed = f.routed ∧ g.flow_key = f.flow_key ∧ g.src_slot = f.src_slot ∧ g.dst_slot = f.dst_slot := by
     simpa [aim] using aimG
+  have here : entryNow x flow = some f := by simp only [entryNow, has, Option.bind_some, dense, atF]
+  have inF := (List.getElem?_eq_some_iff.mp atF).1
+  have table : ∀ {f' c' ps}, entryNow { x with spray := some { runtime with flows := back (some (f', c')), packets := ps } } flow = some f' ∧
+      ∀ other : event.FlowId, UScalar.cast .Usize other ≠ UScalar.cast .Usize flow →
+        entryNow { x with spray := some { runtime with flows := back (some (f', c')), packets := ps } } other = entryNow x other := by
+    intro f' c' ps
+    obtain ⟨flows', caches', eq, set, _⟩ := put f' c'
+    refine ⟨by simp only [entryNow, Option.bind_some, eq, set, List.getElem?_set_self inF], fun other ne => ?_⟩
+    have ne : (UScalar.cast .Usize flow).val ≠ (UScalar.cast .Usize other).val := fun eq => ne (UScalar.eq_of_val_eq eq.symm)
+    simp only [entryNow, has, Option.bind_some, eq, dense, set, List.getElem?_set_ne ne]
   -- The table of flows and choices after the call.
   have finish : ∀ {f' : spray.SprayFlowState} {c' : spray.SprayEpochCache} {value m : U32} {o' ps},
       f.routed = true → ways plan f = ok m → aim f' = aim f →
-      (plan.config.mode = .Permute → CacheValid x.image.seed.val f.flow_key.val m.val c') →
+      (∀ n, Permutes plan f n → CacheValid x.image.seed.val f.flow_key.val n.val c') → Picks plan x.image.seed f value f'.send_ordinal →
       (plan.config.mode = .Random ∨ plan.config.mode = .Permute → value.val < m.val) →
       packet_store.PacketStore.insert choiceInst choiceCopy runtime.packets ⟨payload, value⟩ = ok (o', ps) →
       y = { x with spray := some { runtime with flows := back (some (f', c')), packets := ps } } → Injected x y flow payload := by
-    intro f' c' value m o' ps routed count aim' valid low insert eq
+    intro f' c' value m o' ps routed count aim' valid picks low insert eq
     obtain ⟨t, step, inv, view, _⟩ := StoreProof.store_insert choiceInst choiceCopy choiceOf choice_reads runtime.packets
       (choosing.table runtime has) ⟨payload, value⟩
       (StoreProof.store_insert_room choiceInst choiceCopy choiceOf choice_reads runtime.packets (choosing.table runtime has)
@@ -345,9 +382,9 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
     obtain ⟨-, rfl⟩ := Prod.mk.inj (same (insert.symm.trans step))
     subst eq
     have after : Choosing { x with spray := some { runtime with flows := back (some (f', c')), packets := ps } } :=
-      ⟨fun _ eq => by cases eq; exact inv, steered.wrote is has dense rfl rfl (put f' c') atF atC aim'
-        (fun permute m1 count1 => by rw [← same (count.symm.trans count1)]; exact valid permute)⟩
-    refine made ⟨_, rfl⟩ (by simp [has]) after (fun p other => ?_) fun _ d id onFlow sprayed => ?_
+      ⟨fun _ eq => by cases eq; exact inv, steered.wrote is has dense rfl rfl (put f' c') atF atC aim' valid⟩
+    refine made ⟨_, rfl⟩ (by simp [has]) after (fun p other => ?_) (fun _ d id onFlow sprayed => ?_)
+      (fun plan' g' is' here' _ => ?_) table.2
     · simp only [drawnFor, has, Option.bind_some, choiceAt]
       have ne : p.val ≠ payload.val := fun eq => other (UScalar.eq_of_val_eq eq)
       rw [view]
@@ -362,14 +399,21 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
       unfold choiceAt
       rw [view, id]
       simp [StoreSpec.Map.put, choiceOf]
+    · obtain rfl := Option.some.inj (is.symm.trans is')
+      obtain rfl := Option.some.inj (here.symm.trans here')
+      refine ⟨value, _, f', picks, ?_, table.1, rfl, aim'⟩
+      simp only [drawnFor, Option.bind_some, choiceAt]
+      rw [view]
+      simp [StoreSpec.Map.put, choiceOf]
   dsimp only [uncurry] at run
   split at run
   case isFalse off =>
     -- This flow is not sprayed.
     cases same run
     refine made ⟨_, rfl⟩ (by simp [has]) ⟨fun _ eq => by cases eq; exact choosing.table runtime has,
-      steered.wrote is has dense rfl rfl (put f c) atF atC rfl (fun permute m count => cached permute _ f c m atF atC count)⟩
-      (fun p _ => by simp only [drawnFor, has, Option.bind_some]; rfl) fun _ d _ onFlow sprayed => ?_
+      steered.wrote is has dense rfl rfl (put f c) atF atC rfl (fun m count => cached _ f c m atF atC count)⟩
+      (fun p _ => by simp only [drawnFor, has, Option.bind_some]; rfl) (fun _ d _ onFlow sprayed => ?_)
+      (fun _ g' _ here' on => by obtain rfl := Option.some.inj (here.symm.trans here'); exact absurd on off) table.2
     subst onFlow
     simp only [sprays, is, Option.any_some, atG, routed', off, Bool.and_false, Bool.false_eq_true] at sprayed
   rename_i routed
@@ -395,8 +439,8 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
     dsimp only [uncurry, core.option.Option.ok_or] at run
     simp only [bind_ok, core.result.Result.Insts.CoreOpsTry.branch] at run
     obtain ⟨⟨o', ps⟩, insert, run⟩ := bound run
-    refine finish (f' := { f with send_ordinal := next' }) (c' := c) routed count rfl (fun p => by rw [mode] at p; cases p)
-      (fun _ => ?_) insert (by cases same run; rfl)
+    refine finish (f' := { f with send_ordinal := next' }) (c' := c) routed count rfl (fun n on => cached _ f c n atF atC on)
+      ⟨m, count, by rw [mode]; exact spec.symm⟩ (fun _ => ?_) insert (by cases same run; rfl)
     unfold selectRandom at spec
     split at spec
     · cases spec
@@ -409,7 +453,7 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
   | Permute =>
     simp only [mode] at run
     obtain ⟨⟨o2, c'⟩, drew, run⟩ := bound run
-    obtain ⟨r, c2, picked, spec, valid⟩ := select_permute_refines x.image.seed f.flow_key m f.send_ordinal c (cached mode _ f c m atF atC count)
+    obtain ⟨r, c2, picked, spec, valid⟩ := select_permute_refines x.image.seed f.flow_key m f.send_ordinal c (cached _ f c m atF atC (.inl ⟨mode, count⟩))
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (same (picked.symm.trans drew))
     cases r with
     | none => simp [core.option.Option.ok_or] at run
@@ -418,7 +462,12 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
     dsimp only [uncurry, core.option.Option.ok_or] at run
     simp only [bind_ok, core.result.Result.Insts.CoreOpsTry.branch] at run
     obtain ⟨⟨o', ps⟩, insert, run⟩ := bound run
-    refine finish (f' := { f with send_ordinal := next' }) (c' := c2) routed count rfl (fun _ => valid) (fun _ => ?_) insert
+    refine finish (f' := { f with send_ordinal := next' }) (c' := c2) routed count rfl
+      (fun n on => by
+        rcases on with ⟨_, other⟩ | ⟨other, _⟩
+        · rw [← same (count.symm.trans other)]; exact valid
+        · rw [mode] at other; cases other)
+      ⟨m, count, by rw [mode]; exact spec.symm⟩ (fun _ => ?_) insert
       (by cases same run; rfl)
     unfold selectPermute at spec
     split at spec
@@ -430,15 +479,22 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
   | Ecmp =>
     simp only [mode] at run
     obtain ⟨⟨o2, c'⟩, drew, run⟩ := bound run
-    cases o2 with
+    obtain ⟨r, c2, picked, spec, valid⟩ := select_ecmp_refines x.image.seed f.flow_key plan.config.entropy_count f.send_ordinal c
+      (cached _ f c _ atF atC (.inr ⟨mode, rfl⟩))
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (same (picked.symm.trans drew))
+    cases r with
     | none => simp [core.option.Option.ok_or] at run
     | some p =>
     obtain ⟨value, next'⟩ := p
     dsimp only [uncurry, core.option.Option.ok_or] at run
     simp only [bind_ok, core.result.Result.Insts.CoreOpsTry.branch] at run
     obtain ⟨⟨o', ps⟩, insert, run⟩ := bound run
-    exact finish (f' := { f with send_ordinal := next' }) (c' := c') routed count rfl (fun p => by rw [mode] at p; cases p)
-      (fun p => by rw [mode] at p; rcases p with p | p <;> cases p) insert (by cases same run; rfl)
+    exact finish (f' := { f with send_ordinal := next' }) (c' := c2) routed count rfl
+      (fun n on => by
+        rcases on with ⟨other, _⟩ | ⟨_, rfl⟩
+        · rw [mode] at other; cases other
+        · exact valid)
+      ⟨m, count, by rw [mode]; exact spec.symm⟩ (fun p => by rw [mode] at p; rcases p with p | p <;> cases p) insert (by cases same run; rfl)
   | Feedback =>
     simp only [mode] at run
     cases fb : f.feedback with
@@ -454,7 +510,8 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
     simp only [bind_ok, core.result.Result.Insts.CoreOpsTry.branch] at run
     obtain ⟨⟨o', ps⟩, insert, run⟩ := bound run
     exact finish (f' := { f with send_ordinal := next', feedback := some fb' }) (c' := c') routed count rfl
-      (fun p => by rw [mode] at p; cases p)
+      (fun n on => by rcases on with ⟨other, _⟩ | ⟨other, _⟩ <;> (rw [mode] at other; cases other))
+      ⟨m, count, by rw [mode]; trivial⟩
       (fun p => by rw [mode] at p; rcases p with p | p <;> cases p) insert (by cases same run; rfl)
 
 /-! ## A call that injects one packet -/

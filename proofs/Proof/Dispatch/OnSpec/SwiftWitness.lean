@@ -58,7 +58,13 @@ theorem vetted : OnSpec.Vetted compiled := by
     · check []
 
 /-- **The premises of `swift_run_on_spec` about the image hold together.** -/
-theorem spec_premises : SwiftApproved compiled ∧ OnSpec.Vetted compiled ∧ OnSpec.Recovery compiled :=
-  ⟨approved, vetted, .bare fun h mem => by look [] at mem; rcases mem with rfl | rfl <;> rfl⟩
+theorem spec_premises : SwiftApproved compiled ∧ OnSpec.Checked compiled := by
+  have none' : ∀ h ∈ compiled.host_states.val, ∀ g ∈ h.generators.val, (∀ c, g.kind ≠ .Constant c) ∧ ∀ r, g.kind ≠ .Rate r := by look []
+  exact ⟨approved, {
+    recovery := .bare fun h mem => by look [] at mem; rcases mem with rfl | rfl <;> rfl
+    vetted := vetted
+    constants := ⟨fun h mh _ g mg c is => absurd is ((none' h mh g mg).1 c), fun _ _ _ h mh _ g mg c is => absurd is ((none' h mh g mg).1 c)⟩
+    rates := fun h mh _ g mg r is => absurd is ((none' h mh g mg).2 r)
+    silent := by unfold OnSpec.Silent; look [] }⟩
 
 end DispatchProof.Small.Swift

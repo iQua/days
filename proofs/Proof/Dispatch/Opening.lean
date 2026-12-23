@@ -42,7 +42,7 @@ theorem Starts.choosing (h : Starts im mode x)
     cases here.symm.trans there
     rw [h.image, plan] at is
     cases is
-    exact ⟨flows, caches, dense, size, aims, fun _ i _ c _ _ at' _ on => by
+    exact ⟨flows, caches, dense, size, aims, fun i _ c _ _ at' _ on => by
       rw [empty c (List.mem_of_getElem? at')] at on; cases on⟩
 
 /-! ## The ledger of sent segments -/

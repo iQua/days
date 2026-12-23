@@ -109,6 +109,31 @@ theorem recovery_of {im : Image}
   · simp [HostArm.members, empty h mh l link w (List.mem_of_getElem? here), SelectiveProof.Held, SelectiveProof.waitsOn,
       SelectiveProof.selectiveSenderState, SelectiveProof.selectivePacer, armed h mh g (List.mem_of_getElem? at') r kind]
 
+/-- `Rates` for an image without a token bucket source. No configuration makes one. -/
+theorem rates_of {im : Image} (none' : ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val, ∀ r, g.kind ≠ .Rate r) : OnSpec.Rates im :=
+  fun h mh _ g mg r is => absurd is (none' h mh g mg r)
+
+/-- `Constants` from the checks of each sender. A sender has another kind, or its host has stages, or its three checks return. -/
+theorem constants_of {im : Image} (each : ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val,
+    ((∀ c, g.kind ≠ .Constant c) ∨ ∃ s ∈ h.stages.val, s.isSome = true) ∨ ∃ c, g.kind = .Constant c ∧
+      validate.source.constant_shape c = ok (.Ok ()) ∧ ∃ left, validate.source.constant_remaining g c = ok (.Ok left) ∧
+        ∃ (read : core.ops.function.Fn Unit event.PayloadId (Option Packet)) (count : core.ops.function.Fn Unit (event.PayloadId × U64) Usize)
+          (active : Bool), validate.source.constant_emission read count g c left im.stop_time_ns () () = ok (.Ok active) ∧
+          ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data → g.flow = q.flow → q.size_bytes = c.packet_size_bytes) : OnSpec.Constants im := by
+  have checked : ∀ h ∈ im.host_states.val, ¬OnSpec.Staged h.stages.val → ∀ g ∈ h.generators.val, ∀ c, g.kind = .Constant c → _ :=
+    fun h mh alone g mg c kind => ((each h mh g mg).resolve_left fun other => other.elim (fun other => other c kind) fun ⟨s, mem, is⟩ => by
+      obtain ⟨w, rfl⟩ := Option.isSome_iff_exists.mp is
+      exact alone ⟨w, mem⟩)
+  constructor
+  · intro h mh alone g mg c kind
+    obtain ⟨c', kind', shape, left, remains, read, count, active, emission, _⟩ := checked h mh alone g mg c kind
+    cases kind.symm.trans kind'
+    exact ⟨shape, left, remains, _, _, read, count, (), (), active, emission⟩
+  · intro q mq data h mh alone g mg c kind flow
+    obtain ⟨c', kind', _, _, _, _, _, _, _, whole⟩ := checked h mh alone g mg c kind
+    cases kind.symm.trans kind'
+    exact whole q mq data flow
+
 /-- `Vetted` for an image without Swift. -/
 theorem vetted_of {im : Image} (none' : ∀ h ∈ im.host_states.val, (∀ g ∈ h.generators.val, ∀ q, g.kind ≠ .Swift q) ∧
     (HostArm.receiversOf h).swift = []) : OnSpec.Vetted im :=
@@ -195,6 +220,15 @@ theorem vetted : OnSpec.Vetted compiled := by
   first
     | exact Small.Swift.vetted
     | (apply vetted_of; each [HostArm.receiversOf] <;> simp; done)
+theorem rates : OnSpec.Rates compiled := rates_of (by look [])
+theorem constants : OnSpec.Constants compiled := by
+  apply constants_of
+  each []
+  all_goals first
+    | (left; look []; done)
+    | (right
+       refine ⟨_, rfl, by compute, _, by compute; rfl, answers _ _ (packets[0]?), answers _ _ 1#usize, _, by compute [answers]; rfl, ?_⟩
+       look [kindOf])
 theorem answered : ∀ s ∈ compiled.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
     ∃ t ∈ compiled.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf compiled g.flow = some f →
       ∃ bytes caused, validate.packets.reply (reads (replyBytes compiled)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val := by

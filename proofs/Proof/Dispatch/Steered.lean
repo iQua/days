@@ -7,8 +7,9 @@ import Proof.Spray.Permute
 `spray_commit_injection` draws the path of a packet from the entry of its flow and from
 the flow's cache of the current epoch. `Steered` says what the run keeps of them: each
 entry has the switches, the key and the flag of the image's flow, and in the mode
-`Permute` its cache holds the parameters of its epoch. So every number that is drawn is
-the number of a path (`SprayProof.select_random_refines`, `select_permute_refines`). -/
+`Permute` or `Ecmp` its cache holds the parameters of its epoch. So every number that is
+drawn is the one of the specification (`SprayProof.select_random_refines`,
+`select_permute_refines`, `select_ecmp_refines`). -/
 
 namespace DispatchProof.Completion
 
@@ -32,13 +33,17 @@ def ways (plan : spray.SprayImage) (f : spray.SprayFlowState) : Result U32 := do
   let dst ← alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice U32) plan.fabric.host_switch (UScalar.cast .Usize f.dst_slot)
   spray.candidate_count plan.fabric.kind plan.fabric.param_a plan.fabric.param_b src dst
 
+/-- The flow `f` permutes the numbers below `m`: the paths in the mode `Permute`, the entropy values in the mode `Ecmp`. -/
+def Permutes (plan : spray.SprayImage) (f : spray.SprayFlowState) (m : U32) : Prop :=
+  (plan.config.mode = .Permute ∧ ways plan f = ok m) ∨ (plan.config.mode = .Ecmp ∧ m = plan.config.entropy_count)
+
 /-- **The sprayer's table is that of the image**, but for the counters, the feedback and the caches. -/
 def Steered (x : scalar.TransitionState) : Prop :=
   ∀ plan runtime, x.image.spray = some plan → x.spray = some runtime →
     ∃ flows caches, runtime.flows = .Dense flows caches ∧ caches.val.length = flows.val.length ∧
       flows.val.map aim = plan.flows.val.map aim ∧
-      (plan.config.mode = .Permute → ∀ (i : Nat) f c m, flows.val[i]? = some f → caches.val[i]? = some c → ways plan f = ok m →
-        CacheValid x.image.seed.val f.flow_key.val m.val c)
+      ∀ (i : Nat) f c m, flows.val[i]? = some f → caches.val[i]? = some c → Permutes plan f m →
+        CacheValid x.image.seed.val f.flow_key.val m.val c
 
 theorem Steered.of {x y : scalar.TransitionState} (net : y.image = x.image) (same : y.spray = x.spray)
     (before : Steered x) : Steered y := by
@@ -90,7 +95,7 @@ theorem Steered.wrote {x y : scalar.TransitionState} {plan : spray.SprayImage} {
       flows'.val = flows.val.set (UScalar.cast .Usize flow).val f' ∧ caches'.val = caches.val.set (UScalar.cast .Usize flow).val c')
     (atF : flows.val[(UScalar.cast .Usize flow).val]? = some f) (atC : caches.val[(UScalar.cast .Usize flow).val]? = some c)
     (same' : aim f' = aim f)
-    (valid : plan.config.mode = .Permute → ∀ m, ways plan f = ok m → CacheValid x.image.seed.val f.flow_key.val m.val c') :
+    (valid : ∀ m, Permutes plan f m → CacheValid x.image.seed.val f.flow_key.val m.val c') :
     Steered y := by
   obtain ⟨fs, cs, dense', size, aims, cached⟩ := before plan runtime is has
   obtain ⟨rfl, rfl⟩ : flows = fs ∧ caches = cs := by simpa using dense.symm.trans dense'
@@ -108,7 +113,7 @@ theorem Steered.wrote {x y : scalar.TransitionState} {plan : spray.SprayImage} {
     · subst eq
       rw [List.getElem?_set_self (by simpa using inF), List.getElem?_map, atF]; rfl
     · rw [List.getElem?_set_ne eq]
-  · intro permute i f1 c1 m1 at1 at2 count
+  · intro i f1 c1 m1 at1 at2 count
     rw [flows''] at at1
     rw [caches''] at at2
     by_cases eq : (UScalar.cast .Usize flow).val = i
@@ -121,9 +126,9 @@ theorem Steered.wrote {x y : scalar.TransitionState} {plan : spray.SprayImage} {
         simpa [aim] using same'
       have : ways plan f' = ways plan f := by unfold ways; rw [src, dst]
       rw [key]
-      exact valid permute m1 (this ▸ count)
+      exact valid m1 (by unfold Permutes at count ⊢; rwa [this] at count)
     · rw [List.getElem?_set_ne eq] at at1 at2
-      exact cached permute i f1 c1 m1 at1 at2 count
+      exact cached i f1 c1 m1 at1 at2 count
 
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
@@ -159,7 +164,7 @@ theorem Steered.noted {SPRAY : Bool} {x y : scalar.TransitionState} {packet : im
     rw [has, back', ← dense]; rfl
   have write := fun f' (same' : aim f' = aim f) (rt' : scalar.SprayRuntime) (eq : rt'.flows = back (some (f', c))) =>
     before.wrote (y := { x with spray := some rt' }) is has dense rfl rfl
-      (by rw [eq]; exact put f' c) atF atC same' (fun permute m count => cached permute _ f c m atF atC count)
+      (by rw [eq]; exact put f' c) atF atC same' (fun m count => cached _ f c m atF atC count)
   dsimp only [uncurry] at run
   split at run
   case isFalse => cases same run; exact write f rfl _ rfl
