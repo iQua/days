@@ -371,4 +371,137 @@ theorem Resting.step {t : DispatchProof.Tables r.d r.image} (m : Machine r) (lis
       refine tame t d (List.mem_of_getElem? waits) (by rw [← kind]; exact carries) ?_
       rw [show d.flow = f from UScalar.eq_of_val_eq (flow.symm.trans is.symm)]; exact slept
 
+/-! ## The start of a run -/
+
+instance (k : PacketKind) : Decidable (Carrying k) := by unfold Carrying; infer_instance
+
+/-- The descriptor is data or feedback. -/
+def travels (d : image.PacketDescriptor) : Bool := decide (Carrying (kindOf d.kind))
+
+/-- **What an image with stages must satisfy**, besides what the validator checks now. Each field is a finite check over the tables of
+    the image. -/
+structure Startable (im : image.SimulationImage) : Prop where
+  joined : Joined im
+  staffed : Staffed im
+  /-- No stage has counted more ends than it waits for. -/
+  within : ∀ s ∈ im.host_states.val, Within s.stages.val
+  /-- A pair whose stage has not started has done nothing (`validate.qp.unreleased`). -/
+  idle : ∀ s ∈ im.host_states.val, ∀ (i : Nat) (g : image.FlowGeneratorState) (r : image.RoceGenerator), Dormant s.stages.val i →
+    s.generators.val[i]? = some g → g.kind = .Roce r → Asleep g r
+  /-- **No initial packet belongs to a pair whose stage has not started.** The validator does not check this yet. It is one pass over
+      the initial packets, with a refusal. It refuses no checkpoint of a run from an image that satisfies it: `Resting` holds in each
+      state of such a run, and it says the same of all packets in queues and on links. -/
+  unsent : ∀ q ∈ im.initial_packets.val, travels q = true → ∀ s ∈ im.host_states.val, ∀ (i : Nat) (g : image.FlowGeneratorState) (r : image.RoceGenerator),
+    Dormant s.stages.val i → s.generators.val[i]? = some g → g.kind = .Roce r → g.flow ≠ q.flow
+
+/-- A pair that sleeps waits for nothing at the link. -/
+theorem asleep_unparked {im : image.SimulationImage} {s : image.HostState} {l : image.HostPfcState} (link : LinkSound im s s.generators.val s.stages.deref l)
+    (flowed : ∀ g ∈ s.generators.val, ∃ f, flowOf im g.flow = some f) {i : Nat} (sleeps : Sleeps s s.stages.val i) :
+    ∀ w ∈ l.pause_parked.val, i ∉ members w := by
+  obtain ⟨⟨t, stage, off⟩, g, r, at', kind, bare⟩ := sleeps
+  intro w mem inside
+  obtain ⟨c, there⟩ := List.mem_iff_getElem?.mp mem
+  obtain ⟨f, found⟩ := flowed g (List.mem_of_getElem? at')
+  have class' : scalar.image_flow_priority im g.flow = ok (.Ok f.priority) := by
+    simp [scalar.image_flow_priority, SwitchArm.flow_read found, core.result.Result.Insts.CoreOpsTry.branch]
+  have on := ((link.stalled i g r g r _ at' kind bare class' at' kind c w there).mp inside).2.1
+  have here : s.stages.deref.val[i]? = some (some t) := by simpa [alloc.vec.Vec.deref] using stage
+  have none' : PfcControl.Host.activeAt s.stages.deref i = false := by unfold PfcControl.Host.activeAt; rw [here]; simp [off]
+  exact absurd (none'.symm.trans on) (by simp)
+
+/-- **It holds at the start of the run.** -/
+theorem Resting.start {via : Wiring.Choices} {mode : scalar.ObservationMode} {c : Containers HeapT M A} {d : Driver A Rust Y}
+    (p : Start.Passed r.net via) (bound : Start.Bound r.net) (stages : Startable r.net) (listed : Listed r.image r.values.identity)
+    {B : model.TransitionHandler → Body Rows} {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y}
+    {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)} (start : Start.Starts r.net mode x)
+    (run : Execution c d r.image (pinned (Dispatched B) origin) r.shape q before x y last final log frames after) : Resting r before := by
+  have sync := run.began
+  have during : r.During x before := by obtain ⟨_, _, _, _, inv⟩ := sync; exact inv.2.2.2.2.2.2.2
+  -- The host of the start is the one of the image.
+  have whole : ∀ {id slot : Nat}, (⟨id, .host, slot⟩ : NodeDescriptor) ∈ r.image.nodes → ∀ {s₀}, r.net.host_states.val[slot]? = some s₀ →
+      ∃ h, (states x.hosts)[slot]? = some h ∧ (before.localState ⟨id, .host, slot⟩).privateState.rest.state = erase h ∧
+        (before.localState ⟨id, .host, slot⟩).privateState.rest.index = (indices x.hosts)[slot]? ∧ h.generators = s₀.generators ∧ h.stages = s₀.stages ∧
+          h.pfc = s₀.pfc := by
+    intro id slot mem s₀ first
+    obtain ⟨h, host, state, index, _⟩ := host_at sync mem
+    have copy := (List.forall₂_iff_get.mp start.hosts).2 slot (List.getElem?_eq_some_iff.mp first).1 (List.getElem?_eq_some_iff.mp host).1
+    simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp first).2, (List.getElem?_eq_some_iff.mp host).2] at copy
+    exact ⟨h, host, state, index, by rw [copy.1], by rw [copy.1], by rw [copy.1]⟩
+  -- A stored packet is a packet of the image, so it is of no pair that sleeps.
+  have quiet : ∀ {k e}, packets x k = some e → Carrying (kindOf e.descriptor.kind) → ¬Slept r before e.descriptor.flow := by
+    rintro k e stored carries ⟨id, slot, s₀, i, g₀, mem, first, sleeps, at₀, flow⟩
+    have stored : Start.packets x k = some e := stored
+    rw [start.table] at stored
+    obtain ⟨b, found, rfl⟩ := Option.map_eq_some_iff.mp stored
+    have given := Start.image_packet (List.mem_of_find?_eq_some found)
+    obtain ⟨h, _, state, _, _, same, _⟩ := whole mem first
+    obtain ⟨dormant, g, r₀, at', kind, _⟩ := sleeps
+    rw [state] at dormant
+    change Dormant h.stages.val i at dormant
+    rw [same] at dormant
+    cases Option.some.inj (at₀.symm.trans at')
+    exact stages.unsent b given (by unfold travels; exact decide_eq_true carries) s₀ (List.mem_of_getElem? first) i _ r₀ dormant at₀ kind flow
+  have free : ∀ {k u}, r.facts.content x k = some u → Free r before k := by
+    intro k u here carries f slept is
+    obtain ⟨e, stored, _⟩ := Option.bind_eq_some_iff.mp (show (packets x k).bind _ = some u from here)
+    obtain ⟨flow, kind⟩ := identity_of listed during stored
+    refine quiet stored (by rw [← kind]; exact carries) ?_
+    rw [show e.descriptor.flow = f from UScalar.eq_of_val_eq (flow.symm.trans is.symm)]; exact slept
+  refine ⟨fun {id slot} mem s₀ first => ?_, fun mem k inside => ?_, fun b mem remote => ?_⟩
+  · obtain ⟨h, host, state, index, gens, same, link⟩ := whole mem first
+    have inside := List.mem_of_getElem? first
+    refine ⟨⟨?_, ?_⟩, fun l is g₀ mem₀ => ?_, fun t d waits carries => ?_⟩
+    · rw [state]
+      change Sides r.net s₀ h.generators.val h.stages.val (unrecorded h.pfc)
+      rw [gens, same, link]
+      have old : ∀ l, unrecorded s₀.pfc = some l → ∃ l₀, s₀.pfc = some l₀ ∧ l.pause_parked = l₀.pause_parked := by
+        intro l port
+        rcases link : s₀.pfc with _ | ⟨_, _, _ | (_ | _ | _)⟩ <;> rw [link] at port <;> cases port <;> exact ⟨_, rfl, rfl⟩
+      refine ⟨List.forall₂_same.mpr (started p bound s₀ inside), fun i g sleeps at' => ?_, fun l is => ?_, fun i l sleeps is => ?_⟩
+      · obtain ⟨dormant, g₀, r₀, at₀, kind, _⟩ := sleeps
+        cases Option.some.inj (at₀.symm.trans at')
+        exact ⟨r₀, kind, stages.idle s₀ inside i _ r₀ dormant at₀ kind⟩
+      · obtain ⟨l₀, was, parked⟩ := old l is
+        rw [parked]; exact (bound.waits s₀ inside l₀ was).order
+      · obtain ⟨l₀, was, parked⟩ := old l is
+        rw [parked]; exact asleep_unparked (bound.waits s₀ inside l₀ was) (Start.Passed.flow_of p s₀ inside) sleeps
+    · rw [state]; change Within h.stages.val; rw [same]; exact stages.within s₀ inside
+    · unfold finder at is
+      obtain ⟨slot', has, rfl⟩ := Option.map_eq_some_iff.mp is
+      rw [index] at has
+      obtain ⟨i, at₀⟩ := List.mem_iff_getElem?.mp mem₀
+      exact start.complete has host (by rw [gens]; exact at₀)
+    · obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp waits
+      obtain ⟨arena, _⟩ := sync
+      have row := arena _ mem
+      change (((hostStorage r.values.sent).rows x .host).map (decode ((hostStorage r.values.sent).table x)))[slot]? = _ at row
+      obtain ⟨R, _, eq⟩ := Option.map_eq_some_iff.mp (List.getElem?_map .. ▸ row)
+      rw [← eq] at at'
+      change (R.queue.map _)[i]? = _ at at'
+      rw [List.getElem?_map] at at'
+      obtain ⟨k, _, at'⟩ := Option.map_eq_some_iff.mp at'
+      obtain ⟨u, table, is⟩ := Option.map_eq_some_iff.mp at'
+      obtain ⟨e, stored, rfl⟩ := Option.map_eq_some_iff.mp (show (packets x k).map resident = some u from table)
+      cases is
+      exact quiet stored carries
+  · obtain ⟨u, here⟩ := Option.ne_none_iff_exists'.mp (during.rests.waits _ mem k inside)
+    exact free here
+  · obtain ⟨u, here, _⟩ := during.comes b mem (.inl remote)
+    exact free here
+
+/-- **In each state of the run no packet of a pair that sleeps waits or is on a link.** -/
+theorem resting {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode} {c : Containers HeapT M A} {d : Driver A Rust Y}
+    {t : DispatchProof.Tables r.d r.image} (p : Start.Passed im via) (bound : Start.Bound im) (separate : Edges.Separate im) (stages : Startable im) (own : r.net = im)
+    (stop : r.image.stopTimeNs = im.stop_time_ns.val) (fits : r.fits = Edges.Fits r.net) (m : Machine r) (listed : Listed r.image r.values.identity) (mapped : Mapped r t)
+    {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y} {log : List (Visit HeapT M Rust)}
+    {frames : List (Frame Rows)} (start : Start.Starts im mode x)
+    (run : Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
+    ∀ f ∈ frames, ∃ s, Resting r s ∧ f.node ∈ r.image.nodes ∧ f.parent ∈ s.pending ∧ f.input = s.localState f.node := by
+  subst own
+  refine run.loop.whole run.protocol.laws run.start (Resting r) (Resting.start p bound stages listed start run) ?_
+  intro f mem s s' old _ member live input here away sent
+  obtain ⟨_, h, a, mark, seq, rows, req, parent, branch, called, _⟩ := run.loop.called f mem
+  exact old.step m listed mapped p.single stages.joined bound.controlled stages.staffed separate fits member live input here away sent
+    ((Run.within run.serial f mem).trans_eq stop) ⟨h, a, mark, seq, rows, req, parent, branch, called⟩ (run.shown f mem)
+
 end DispatchProof.OnSpec
