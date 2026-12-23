@@ -4965,18 +4965,12 @@ fn validate_packets_and_derive_delays(
                 packet.id, flow.id, flow.source
             )));
         }
-        // Even a zero-frontier NACK can arm an unreleased stage's pacer.
-        if packet.kind.is_feedback()
-            && indexed.get().is_some_and(|sender| {
-                sender.stage.is_some_and(|stage| !stage.activated)
-                    && matches!(
-                        sender.kind,
-                        FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)
-                    )
-            })
+        if indexed
+            .get()
+            .is_some_and(|sender| !senders::awake(packet, &sender.kind, sender.stage))
         {
             return Err(ValidationError::new(format!(
-                "feedback packet {:?} targets unreleased RoCE stage of flow {:?}",
+                "packet {:?} targets unreleased RoCE stage of flow {:?}",
                 packet.id, flow.id
             )));
         }
@@ -6975,9 +6969,9 @@ fn validate_hpcc_generator(
     let total_ticks = pending_ticks_with_payload(pacing_counts, owner, token);
     let gated = generator.stage.is_some_and(|stage| !stage.activated);
     if gated {
-        if sender.pacer_armed || sender.window_parked || total_ticks != 0 {
+        if !hpcc::unreleased(generator.generator, &sender) || total_ticks != 0 {
             return Err(invalid(
-                "unreleased stage cannot have armed or pending ticks",
+                "unreleased stage cannot have sent data, or have armed or pending ticks",
             ));
         }
     } else if sender.pacer_armed {

@@ -3,8 +3,8 @@
 //! and a timer token is no data packet.
 
 use crate::{
-    FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorTermination, NodeId,
-    PacketDescriptor, PacketKind, PayloadId,
+    CollectiveStage, FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId,
+    GeneratorTermination, NodeId, PacketDescriptor, PacketKind, PayloadId,
 };
 
 /// Why a sender is not the one of its flow.
@@ -119,6 +119,21 @@ pub(super) fn scheduled(
         return Err(EmissionRefusal::Consumed(sequence));
     }
     Ok(())
+}
+
+/// No data and no feedback of the packet's flow is on the way while the stage of its queue pair has
+/// not started. Even a zero-frontier NACK can arm the pacer of such a pair.
+pub(super) fn awake(
+    packet: &PacketDescriptor,
+    sender: &FlowGeneratorKind,
+    stage: Option<&CollectiveStage>,
+) -> bool {
+    !(packet.kind.is_data() || packet.kind.is_feedback())
+        || !matches!(
+            sender,
+            FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)
+        )
+        || !matches!(stage, Some(stage) if !stage.activated)
 }
 
 /// A pending input is data at the source of its flow.
