@@ -476,21 +476,25 @@ variable {T N : Type} {read : core.ops.function.Fn T event.FlowId (core.result.R
   {turn : core.ops.function.FnMut N Unit (Option Usize)}
   {sel : Option roce_selective.HostSelectiveRoceState} {a : Raw} {stop : U64}
 
-private theorem loop_restarts : ∀ back s next records timers,
+/-- The rule for the loop: `P` holds for a list that no turn changes, and each turn of `restart_one` extends it. -/
+private theorem loop_each {Good : List image.FlowGeneratorState → Prop}
+    {P : List image.FlowGeneratorState → List image.FlowGeneratorState → List (event.PayloadId × U64) → Prop}
+    (none' : ∀ {l}, Good l → P l l [])
+    (more : ∀ {l : List image.FlowGeneratorState} {i : Nat} {g g' o records records'}, Good l → l[i]? = some g →
+      scalar.pfc.resume.restart_one read a stop g sel ctx records = ok (.Ok o, g', records') →
+      Good (l.set i g') ∧ ∀ {m new}, P (l.set i g') m new → P l m (o.toList ++ new)) : ∀ back s next records timers,
     Holds (scalar.pfc.resume.restart_all_loop turn read back a stop s sel next ctx records timers) fun v =>
-      v.1 = .Ok () → (∀ g ∈ s.val, Counted sel g) → ∃ s' new, v.2.2.2 = back s' ∧ v.2.2.1.val = timers.val ++ new ∧
-        Restarts sel s.val s'.val new := by
+      v.1 = .Ok () → Good s.val → ∃ s' new, v.2.2.2 = back s' ∧ v.2.2.1.val = timers.val ++ new ∧ P s.val s'.val new := by
   apply scalar.pfc.resume.restart_all_loop.fixpoint_induct turn read a stop sel ctx
     (fun loop => ∀ back s next records timers, Holds (loop back s next records timers) fun v =>
-      v.1 = .Ok () → (∀ g ∈ s.val, Counted sel g) → ∃ s' new, v.2.2.2 = back s' ∧ v.2.2.1.val = timers.val ++ new ∧
-        Restarts sel s.val s'.val new)
+      v.1 = .Ok () → Good s.val → ∃ s' new, v.2.2.2 = back s' ∧ v.2.2.1.val = timers.val ++ new ∧ P s.val s'.val new)
   · repeat' apply Aeneas.DspecInduction.curry_admissible
     repeat' (first | exact Holds.call _ | (apply Lean.Order.admissible_pi; intro))
   · intro loop step back s next records timers v run fine counted
     beta_reduce at run
     obtain ⟨⟨o, next1⟩, _, run⟩ := bound run
     cases o with
-    | none => cases same run; exact ⟨s, [], rfl, by simp, .none counted⟩
+    | none => cases same run; exact ⟨s, [], rfl, by simp, none' counted⟩
     | some position =>
     try dsimp only [uncurry] at run
     obtain ⟨g, at', run⟩ := bound run
@@ -525,19 +529,18 @@ private theorem loop_restarts : ∀ back s next records timers,
       simp at eq
       rw [← eq] at fine; cases fine
     | Ok o =>
-    obtain ⟨one, token⟩ := restarted_one (counted g (List.mem_of_getElem? at')) restart
-    have first := Restarts.one at' counted one token
+    obtain ⟨good, first⟩ := more counted at' restart
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-    rw [← items] at first
+    rw [← items] at good first
     cases o with
     | none =>
-      obtain ⟨s', new, last, list, rest⟩ := step _ _ _ _ _ v run fine first.counted
-      exact ⟨s', new, last, list, by simpa using first.trans rest⟩
+      obtain ⟨s', new, last, list, rest⟩ := step _ _ _ _ _ v run fine good
+      exact ⟨s', new, last, list, first rest⟩
     | some t =>
       obtain ⟨timers1, push, run⟩ := bound run
-      obtain ⟨s', new, last, list, rest⟩ := step _ _ _ _ _ v run fine first.counted
+      obtain ⟨s', new, last, list, rest⟩ := step _ _ _ _ _ v run fine good
       have pushed : timers1.val = timers.val ++ [t] := DispatchProof.Route.pushed push
-      exact ⟨s', t :: new, last, by rw [list, pushed]; simp, by simpa using first.trans rest⟩
+      exact ⟨s', t :: new, last, by rw [list, pushed]; simp, first rest⟩
 
 /-- **`restart_all` on the shipped code**, from its success alone. -/
 theorem restarted_all {gens after : stage_index.ProbedTable image.FlowGeneratorState} {next : N}
@@ -549,9 +552,29 @@ theorem restarted_all {gens after : stage_index.ProbedTable image.FlowGeneratorS
   unfold scalar.pfc.resume.restart_all at run
   obtain ⟨⟨r, records1, timers1, last⟩, loop, run⟩ := bound run
   cases same run
-  obtain ⟨s', new, rfl, list, all⟩ := loop_restarts _ _ _ _ _ _ loop rfl counted
+  obtain ⟨s', new, rfl, list, all⟩ := loop_each (Good := fun l => ∀ g ∈ l, Counted sel g) (P := Restarts sel) .none
+    (fun counted at' restart => by
+      obtain ⟨one, token⟩ := restarted_one (counted _ (List.mem_of_getElem? at')) restart
+      have first := Restarts.one at' counted one token
+      exact ⟨first.counted, first.trans⟩) _ _ _ _ _ _ loop rfl counted
   have : timers'.val = new := by simpa using list
   exact this ▸ all
+
+/-- **`restart_all` changes the senders only by calls of `restart_one`**, one after the other. -/
+theorem restarted_each {gens after : stage_index.ProbedTable image.FlowGeneratorState} {next : N}
+    {records records' : alloc.vec.Vec mechanism_trace.MechanismTransitionRecord}
+    {timers' : alloc.vec.Vec (event.PayloadId × U64)} {P : List image.FlowGeneratorState → List image.FlowGeneratorState → Prop}
+    (run : scalar.pfc.resume.restart_all turn read a stop gens sel next ctx records (alloc.vec.Vec.new _) =
+      ok (.Ok (), after, records', timers')) (none' : ∀ l, P l l)
+    (more : ∀ {l m : List image.FlowGeneratorState} {i : Nat} {g g' o records records'}, l[i]? = some g →
+      scalar.pfc.resume.restart_one read a stop g sel ctx records = ok (.Ok o, g', records') → P (l.set i g') m → P l m) :
+    P gens.items.val after.items.val := by
+  unfold scalar.pfc.resume.restart_all at run
+  obtain ⟨⟨r, records1, timers1, last⟩, loop, run⟩ := bound run
+  cases same run
+  obtain ⟨s', new, rfl, list, all⟩ := loop_each (Good := fun _ => True) (P := fun l m _ => P l m) (fun _ => none' _)
+    (fun _ at' restart => ⟨trivial, fun rest => more at' restart rest⟩) _ _ _ _ _ _ loop rfl trivial
+  exact all
 
 end
 
