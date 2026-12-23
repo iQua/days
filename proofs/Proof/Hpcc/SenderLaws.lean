@@ -199,6 +199,29 @@ theorem learn_valid {samples : List LinkSample} {s' : Sender} (hf : f.Valid) (h 
     exact ⟨_, ⟨onAck_valid hf.control h.control (by omega) run, h.una_sent,
       h.sent_total, h.una_next, h.next_total, h.held, h.stopped, h.deadline⟩, fun path => path more⟩
 
+/-- **The wait for the window counts as pacing time.** The tick at the release has the credit of the
+whole time since the floor and of its own interval, or it has what the next packet costs. -/
+theorem waited_covers (floor : Nat) :
+    min (s.credit + s.control.currentRateBps * (now - floor) + s.earned f) (packetCreditCost (f.wire s.next)) ≤
+      s.waited f floor now + s.earned f := by
+  unfold Sender.waited; omega
+
+/-- **A wait for the window is no burst.** It never raises the credit of the tick at the release above
+the cost of the next packet. -/
+theorem waited_bound (floor : Nat) :
+    s.waited f floor now + s.earned f ≤ max (s.credit + s.earned f) (packetCreditCost (f.wire s.next)) := by
+  unfold Sender.waited; omega
+
+/-- **The packet leaves with the reply.** If the time since the floor pays for the next packet, the tick
+at the release sends it. -/
+theorem waited_sends (floor : Nat) (more : s.next < f.total)
+    (paid : packetCreditCost (f.wire s.next) ≤ s.credit + s.control.currentRateBps * (now - floor) + s.earned f) :
+    (({ s with credit := s.waited f floor now } : Sender).send f now).2.1.isSome = true := by
+  have enough := waited_covers (f := f) (s := s) (now := now) floor
+  rw [Nat.min_eq_right paid] at enough
+  rw [send_full (by simpa using more) (by exact Nat.not_lt.mpr enough)]
+  rfl
+
 theorem release_valid (h : ({ s with pacer := .idle } : Sender).Valid f hops) (fresh : Bool) :
     (s.release f now stop fresh).Valid f hops := by
   have put (p : Pacer) (a : Nat) (held : ∀ t, p = .held t → s.next < f.total)
@@ -218,7 +241,8 @@ theorem release_valid (h : ({ s with pacer := .idle } : Sender).Valid f hops) (f
       · exact put s.pacer s.anchor (fun _ _ => by omega) (fun _ _ => by omega)
       · split
         · exact sched _ s.anchor (by omega)
-        · exact sched _ _ (by omega)
+        · have v := sched now now (by omega)
+          exact ⟨v.control, v.una_sent, v.sent_total, v.una_next, v.next_total, v.held, v.stopped, v.deadline⟩
     · split
       · unfold Sender.restart
         simp only [*]

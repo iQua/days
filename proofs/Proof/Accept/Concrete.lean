@@ -9,7 +9,7 @@ import Proof.Dispatch.Projection
 one: the shipped driver with an event queue of two sorted lists ([Instances.lean](../Fel/Instances.lean)), on an image
 without monitors and without notices to the stages of other ranks. Its lists `stage_joins` and `stage_streams` are empty (`image_tables`). A file about one image evaluates `started`, `loaded` and the calls of each step of the driver
 (`driver_step`), and states the few returns of `Checks`. `realized` then meets every premise of the theorems.
-[RenoRun.lean](RenoRun.lean), [HpccRun.lean](HpccRun.lean) and [StagesSwiftRun.lean](StagesSwiftRun.lean) are such runs. -/
+[RenoRun.lean](RenoRun.lean), [RenoWhole.lean](RenoWhole.lean), [HpccRun.lean](HpccRun.lean) and [StagesSwiftRun.lean](StagesSwiftRun.lean) are such runs. -/
 
 namespace DispatchProof.Accept
 
@@ -280,10 +280,12 @@ noncomputable def fallback (n : NodeDescriptor) : RoleState Assembly.Rows n.kind
     · exact (List.length_mapIdx (l := im.host_states.val)).symm ▸ List.length_pos_of_ne_nil k.hosts
     · exact (List.length_mapIdx (l := im.switch_states.val)).symm ▸ List.length_pos_of_ne_nil k.switches)
 
-/-- **An accepted image with these returns has a run**, and it meets each premise of `accepted_run`. -/
-theorem realized (a : Accepted HPCC false SWIFT im last) {q q' : Pending} {x' : State} (new : started im = ok x) (load : loaded im = ok q)
+/-- **An accepted image with these returns has a run**, and it meets each premise of `accepted_run` and of `accepted_rounds_exist`. -/
+theorem launched (a : Accepted HPCC false SWIFT im last) {q q' : Pending} {x' : State} (new : started im = ok x) (load : loaded im = ok q)
     (run : ∀ marks, Ran (HPCC := HPCC) SWIFT im horizon marks q x (alloc.vec.Vec.new _) (alloc.vec.Vec.new _) log q' x') :
-    Start.Starts im .Summary x ∧ ∃ before frames after, InitialMachine (launch (HPCC := HPCC) SWIFT im horizon x log).setting.image before ∧
+    Start.Starts im .Summary x ∧
+      (let r := (launch (HPCC := HPCC) SWIFT im horizon x log).setting; Lawful r.image r.port.choice (Dispatched (ranBodies SWIFT r))) ∧
+      ∃ before frames after, InitialMachine (launch (HPCC := HPCC) SWIFT im horizon x log).setting.image before ∧
       Execution (containers (marking (HPCC := HPCC) im x log)) (driver (HPCC := HPCC) SWIFT im horizon) (launch (HPCC := HPCC) SWIFT im horizon x log).setting.image
         (pinned (Dispatched (ranBodies SWIFT (launch (HPCC := HPCC) SWIFT im horizon x log).setting)) origin) (launch (HPCC := HPCC) SWIFT im horizon x log).setting.shape
         q before x () q' x' log frames after ∧
@@ -308,8 +310,19 @@ theorem realized (a : Accepted HPCC false SWIFT im last) {q q' : Pending} {x' : 
       | Ok => cases ok_injective same; exact load }
   obtain ⟨calls, memory⟩ := run (marking (HPCC := HPCC) im x log)
   let _ : Ord L := ⟨fun _ _ => .eq⟩
-  obtain ⟨before, init, _, frames, after, ran, sees⟩ := accepted_run a start (k.driven a) (k.agree a) rfl (k.fallback (HPCC := HPCC) (SWIFT := SWIFT) (horizon := horizon) (x := x) (log := log)) startup calls memory
-  exact ⟨start, before, frames, after, init, ran, sees⟩
+  obtain ⟨before, init, lawful, frames, after, ran, sees⟩ := accepted_run a start (k.driven a) (k.agree a) rfl (k.fallback (HPCC := HPCC) (SWIFT := SWIFT) (horizon := horizon) (x := x) (log := log)) startup calls memory
+  exact ⟨start, lawful, before, frames, after, init, ran, sees⟩
+
+/-- **An accepted image with these returns has a run**, and it meets each premise of `accepted_run`. -/
+theorem realized (a : Accepted HPCC false SWIFT im last) {q q' : Pending} {x' : State} (new : started im = ok x) (load : loaded im = ok q)
+    (run : ∀ marks, Ran (HPCC := HPCC) SWIFT im horizon marks q x (alloc.vec.Vec.new _) (alloc.vec.Vec.new _) log q' x') :
+    Start.Starts im .Summary x ∧ ∃ before frames after, InitialMachine (launch (HPCC := HPCC) SWIFT im horizon x log).setting.image before ∧
+      Execution (containers (marking (HPCC := HPCC) im x log)) (driver (HPCC := HPCC) SWIFT im horizon) (launch (HPCC := HPCC) SWIFT im horizon x log).setting.image
+        (pinned (Dispatched (ranBodies SWIFT (launch (HPCC := HPCC) SWIFT im horizon x log).setting)) origin) (launch (HPCC := HPCC) SWIFT im horizon x log).setting.shape
+        q before x () q' x' log frames after ∧
+      Ledger.Sees HostArm.kindOf (Completion.ledger x') (observe after) :=
+  have ⟨start, _, run⟩ := k.launched a new load run
+  ⟨start, run⟩
 
 end Checks
 /-! ## The returns for a compiled image -/

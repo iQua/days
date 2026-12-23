@@ -40,7 +40,7 @@ def waiting : hpcc.HpccGenerator where
   reference_window_bytes := 12500#u64
   current_rate_bps := 10000000000#u64
   last_update_seq := 0#u64
-  smoothed_u_q32 := 0#u64
+  smoothed_u_q32 := 4294967296#u64
   int_wire_bytes := 16#u64
   inc_stage := 0#u32
   pacer_armed := false
@@ -242,6 +242,32 @@ theorem held_restarts : ∃ t g1 q1 g2,
 
 def links : Slice (event.LinkId × U64) := Witness.safeSlice [(6#u64, 10000000000#u64), (15#u64, 10000000000#u64)]
 
+/-! ## The wait for the window -/
+
+/-- A sender whose window has just opened again. It has two packets in flight and half the rate of the
+start. Its tick at 1626 ns found the window closed. -/
+def reopened : hpcc.HpccGenerator :=
+  { sent with
+    next_psn := 2000#u64
+    snd_una := 1000#u64
+    current_rate_bps := 5000000000#u64
+    pacer_armed := false
+    window_parked := true }
+
+/-- The window opens at 2000 ns. The 374 ns of waiting add their credit at the current rate, and the tick
+runs at once. The packet still lacks credit. -/
+theorem window_released : ∃ g' q',
+    scalar.hpcc.restart_pacer (generatorOf reopened 2#u64 2000#u64 1000#u64 1626#u64 .Blocked) reopened 2000#u64
+        1000000#u64 true = ok (.Ok (some 2000#u64), g', q') ∧
+      q'.pacer.credit_quanta.val = 2000000000 + 5000000000 * 374 := by
+  let q : hpcc.HpccGenerator := { reopened with window_parked := false }
+  obtain ⟨c, credit, value⟩ := released_credit_refines q 374#u64
+  have value : c.val = 2000000000 + 5000000000 * 374 := value.trans (by decide)
+  have wait : 2000#u64 - 1626#u64 = ok 374#u64 := minus64 (by decide)
+  simp only [q, reopened, sent, armed, waiting] at credit
+  evaluate [scalar.hpcc.restart_pacer, window_bound_refines, HpccSpec.windowBound, reopened, sent, armed, waiting, wait,
+    credit, value]
+
 def hops : Slice hpcc.HpccIntHop := Witness.safeSlice [⟨0#u64, 2000#u64, 1016#u64⟩, ⟨0#u64, 3000#u64, 1016#u64⟩]
 
 private theorem two : 2 ≤ Usize.max := by
@@ -324,7 +350,7 @@ theorem nack_replied : ∃ out g' q' h', scalar.hpcc.feedback
   | some v =>
   let q1 : hpcc.HpccGenerator := { second with next_psn := 1000#u64, snd_una := 1000#u64, rto_deadline_ns := 105000#u64 }
   obtain ⟨ost, h', ack, state⟩ := on_ack_refines config
-    ⟨12500#u64, 12500#u64, 10000000000#u64, 0#u64, 0#u64, 0#u32⟩ (alloc.vec.Vec.new _) 1000#u64 1000#u64
+    ⟨12500#u64, 12500#u64, 10000000000#u64, 0#u64, 4294967296#u64, 0#u32⟩ (alloc.vec.Vec.new _) 1000#u64 1000#u64
     (alloc.vec.Vec.deref v) (by decide)
   have value := Option.some.inj value
   have same : (alloc.vec.Vec.deref v).val = v.val := by simp [alloc.vec.Vec.deref]
@@ -371,7 +397,7 @@ theorem config_accepted : validate.hpcc.validate_config waiting.config 2#u64 wai
 
 theorem state_accepted : validate.hpcc.validate_generator_state (generatorOf waiting 0#u64 0#u64 0#u64 0#u64 .Blocked)
     waiting 2#usize (Slice.new _) = ok none := by
-  have good := valid_control_state_refines config 2#usize ⟨12500#u64, 12500#u64, 10000000000#u64, 0#u64, 0#u64, 0#u32⟩
+  have good := valid_control_state_refines config 2#usize ⟨12500#u64, 12500#u64, 10000000000#u64, 0#u64, 4294967296#u64, 0#u32⟩
     (Slice.new _) (by decide)
   have good := good.trans (congrArg ok (show _ = true by decide))
   obtain ⟨z, rem, zv⟩ := u64_rem 0#u64 1000#u64 (by decide)

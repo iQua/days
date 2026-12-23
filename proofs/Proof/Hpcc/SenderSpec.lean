@@ -30,14 +30,10 @@ These are the differences that we know of. "ns-3" is the authors' simulator.
   packet at rate `R`. Days gives the sender a tick every `interval` ns, where `interval` is the time
   of a full packet at the maximum rate. Each tick adds `R * interval` of credit. A packet leaves
   when the credit covers it. A tick sends at most one packet.
-* **No credit while the sender waits.** While the window is closed, the link is paused or the link
-  has no credit, the sender adds no pacing credit. So the wait for the window and the wait for the
-  pacing credit add up. A sender released after its floor ticks at once, but that tick adds the
-  credit of one interval only, and the packet leaves when the credit covers it. In ns-3 the pacing
-  delay runs from the last packet (`m_nextAvail`), also while the window is closed or the class is
-  paused, so a packet can leave at the instant of the release. In the paper the NIC gives credit to
-  every flow in proportion to its rate, and sends a packet when the credit suffices and the window
-  permits (§4.2).
+* **No credit while the link is closed.** While the link is paused or has no credit, the sender adds
+  no pacing credit, and it starts again on its grid. So the wait for the link and the wait for the
+  pacing credit add up. In ns-3 the pacing delay runs from the last packet (`m_nextAvail`), also
+  while the class is paused, so a packet can leave when the pause ends.
 * **Packet size.** Days paces on the payload and the telemetry bytes. ns-3 paces on the whole
   packet, with all its headers.
 * **Busy port.** A tick puts its packet into the queue of the host even if the port is busy. The
@@ -49,6 +45,14 @@ These are the differences that we know of. "ns-3" is the authors' simulator.
   remembers the time of the cancelled tick, the *floor*. A sender that an ACK releases by the floor
   ticks at the floor. A sender released later ticks at once, and its grid starts again there. The
   tick is not cancelled if the retransmission timeout is due at the same instant.
+* **Credit of the wait for the window.** Pacing runs on while the window is closed, as in both
+  sources: the NIC of the paper gives credit to every flow in proportion to its rate, and sends a
+  packet when the credit suffices and the window permits (§4.2), and in ns-3 the pacing delay runs
+  from the last packet. Days adds this credit when an ACK releases the sender after its floor
+  (`Sender.waited`): the time since the floor at the rate after this ACK. `ChangeRate` of ns-3 also
+  counts the whole delay at the new rate. The wait never raises the credit of the tick at the
+  release above the cost of the next packet, so a long wait does not lead to a burst. A timeout
+  adds no credit for the wait. The ns-3 model has no timeout.
 * **ACKs that release a waiting sender.** Every ACK can raise `W`, also one that acknowledges no new
   bytes. So a waiting sender starts again at any reply after which the window is open, and it
   waits while the window is closed. (In the DCQCN queue pair a late reply starts a waiting sender
@@ -225,8 +229,8 @@ structure Tick where
   tick : Option Nat
   deriving Repr, DecidableEq
 
-/-- A tick at `now` on an open link. While the window is closed the sender neither sends nor adds
-credit. -/
+/-- A tick at `now` on an open link. While the window is closed the sender does not send. The reply
+that opens the window adds the credit of the wait (`Sender.waited`). -/
 def Sender.tick (f : Flow) (now stop : Nat) (s : Sender) : Tick :=
   if s.next < f.total ∧ s.closed then ⟨{ s with pacer := .held now }, none, none, none⟩
   else
@@ -260,9 +264,17 @@ def Sender.learn (f : Flow) (ack : Nat) (samples : List LinkSample) (s : Sender)
   if f.total ≤ s.una then some s
   else (onAck f.control s.control ack s.next samples).map fun c => { s with control := c }
 
+/-- The credit of a sender whose window opens at `now`, after its floor. Pacing runs on while the
+window is closed, so the sender adds the credit of the time since the floor at its current rate.
+The wait never raises the credit of the tick that follows at once above the cost of the next
+packet. -/
+def Sender.waited (f : Flow) (floor now : Nat) (s : Sender) : Nat :=
+  s.credit + min (s.control.currentRateBps * (now - floor))
+    (packetCreditCost (f.wire s.next) - s.earned f - s.credit)
+
 /-- The pacer after a reply. A sender that waits for the window starts again when the window is
-open: at its floor, or at once if the floor has passed. Any other sender starts again on its grid
-if the reply was fresh. -/
+open: at its floor, or at once with the credit of its wait if the floor has passed. Any other
+sender starts again on its grid if the reply was fresh. -/
 def Sender.release (f : Flow) (now stop : Nat) (fresh : Bool) (s : Sender) : Sender :=
   if f.total ≤ s.next ∨ f.total ≤ s.una then { s with pacer := s.rest f }
   else match s.pacer with
@@ -270,7 +282,7 @@ def Sender.release (f : Flow) (now stop : Nat) (fresh : Bool) (s : Sender) : Sen
     | .held floor =>
       if s.closed then s
       else if now ≤ floor then { s with pacer := schedule stop floor }
-      else { s with anchor := now, pacer := schedule stop now }
+      else { s with credit := s.waited f floor now, anchor := now, pacer := schedule stop now }
     | .idle | .stopped _ => if fresh then s.restart f now stop else s
 
 structure Reply where

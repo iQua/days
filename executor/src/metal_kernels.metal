@@ -6200,6 +6200,40 @@ inline void roce_settle(device ulong *row, ulong parked_status) {
     row[G_UNACKNOWLEDGED] = outstanding;
 }
 
+#if DAYS_HPCC
+// `released_credit` of the Scalar engine: the window opens `waited_ns` after the pacing floor.
+// Pacing runs on while the window is closed, so the wait adds credit at the current rate, but
+// the tick that follows at once never has more than the next packet costs.
+inline void hpcc_add_waited_credit(device ulong *row, ulong waited_ns) {
+    ulong wire;
+    if (!checked_add(roce_packet_size(row, row[G_ROCE_NEXT_PSN]), row[G_HPCC_INT_WIRE], wire)) {
+        return;
+    }
+    ulong rate = row[G_HPCC_CURRENT_RATE];
+    ulong credit_low = row[G_RATE_CREDIT_LOW];
+    ulong credit_high = row[G_RATE_CREDIT_HIGH];
+    ulong tick_low, tick_high, missing_low, missing_high, waited_low, waited_high;
+    u128_from_mul_u64(rate, row[G_RATE_INTERVAL], tick_low, tick_high);
+    u128_from_mul_u64(wire, HPCC_BITS_PER_BYTE_NS, missing_low, missing_high);
+    if (!u128_at_least(missing_low, missing_high, tick_low, tick_high)) {
+        return;
+    }
+    u128_sub(missing_low, missing_high, tick_low, tick_high, missing_low, missing_high);
+    if (!u128_at_least(missing_low, missing_high, credit_low, credit_high)) {
+        return;
+    }
+    u128_sub(missing_low, missing_high, credit_low, credit_high, missing_low, missing_high);
+    u128_from_mul_u64(rate, waited_ns, waited_low, waited_high);
+    if (u128_at_least(waited_low, waited_high, missing_low, missing_high)) {
+        waited_low = missing_low;
+        waited_high = missing_high;
+    }
+    u128_add(credit_low, credit_high, waited_low, waited_high, credit_low, credit_high);
+    row[G_RATE_CREDIT_LOW] = credit_low;
+    row[G_RATE_CREDIT_HIGH] = credit_high;
+}
+#endif
+
 // For feedback during a window park, use the pacing floor in G_DEPARTURE. At or before
 // the floor, stay parked while the window binds unless a variable-window rate change is
 // due by the floor. Otherwise rearm at the floor. Feedback strictly after the floor
@@ -6258,6 +6292,11 @@ inline bool roce_restart(
     ulong interval = row[G_RATE_INTERVAL];
     ulong time = first;
     if (feedback && window_parked) {
+#if DAYS_HPCC
+        if (row[G_KIND] == GENERATOR_KIND_HPCC) {
+            hpcc_add_waited_credit(row, now - row[G_DEPARTURE]);
+        }
+#endif
         // Anchor the new grid at the feedback time.
         row[G_RATE_FIRST] = now;
         time = now;

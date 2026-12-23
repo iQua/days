@@ -33,7 +33,11 @@ image that the shipped validator accepted
 - **Order.** `accepted_run` ([Run](Proof/Accept/Run.lean)) says that the calls
   of the run are the steps of the abstract machine, in its order. The
   scheduling theorems of [lean/DaysExecutor](../lean/DaysExecutor/Statements.lean)
-  then hold for the run ([Lawful](Proof/Dispatch/Lawful.lean)). The engine has
+  then hold for the run ([Lawful](Proof/Dispatch/Lawful.lean)). A run to the
+  stop of the image can also be executed in safe-horizon rounds:
+  `accepted_rounds_exist` gives rounds of the abstract machine from the first
+  state to the stop, and they end in the result of the run
+  ([RoundExists](Proof/Dispatch/RoundExists.lean)). The engine has
   recorded what the machine has: the summary counters and, in Full
   observation, the packets, the departures and the arrivals.
   `whole_run` ([WholeRun](Proof/Dispatch/WholeRun.lean)) says the same from
@@ -89,7 +93,9 @@ Three concrete runs meet all premises: `reno_run`
 `swift_run` ([StagesSwiftRun](Proof/Accept/StagesSwiftRun.lean)) for
 `accepted_run` and `accepted_swift_on_spec`. Each has two steps, and a pair of
 sorted lists stands in for the event queue of the engine. No acknowledgment
-arrives in the HPCC run, so its window does not change. Run
+arrives in the HPCC run, so its window does not change. A fourth run,
+`reno_rounds` ([RenoWhole](Proof/Accept/RenoWhole.lean)), goes to the stop of its
+image and meets all premises of `accepted_rounds_exist`. Run
 `./proofs/mutate-dispatch.sh` and `./proofs/mutate-fel.sh` separately for the
 mutation tests.
 
@@ -986,6 +992,12 @@ The HPCC roots in [Proof/Time/roots.d/R30](Proof/Time/roots.d/R30) extract
   preservation.
 - [Host](Proof/Hpcc/Host.lean) and [Admit](Proof/Hpcc/Admit.lean) refine
   the scalar host/switch steps and checkpoint admission rules.
+- [SenderSpec](Proof/Hpcc/SenderSpec.lean) defines the steps of the sender
+  and lists its differences from the authors' ns-3 code. Pacing runs on while
+  the window is closed: `Sender.waited` is the credit of that wait, at most
+  what the next packet costs. [SenderLaws](Proof/Hpcc/SenderLaws.lean) proves
+  that this credit causes no burst, and that the packet leaves with the reply
+  that opens the window if the wait pays for it.
 
 CI runs [the HPCC witness test](../tests/hpcc_witness.rs) and
 [CheckHpcc.lean](CheckHpcc.lean) against six real Scalar ACK steps and
