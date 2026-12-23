@@ -421,6 +421,12 @@ theorem ack_refines {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s s' : R
     obtain ⟨view, live', tick⟩ := chosen.settled ack (moved'.config.trans (by rw [held]; exact control.config.symm))
       (fun _ => rfl) settled
     rw [config] at view tick
+    have kept : selectiveConfig r' s' ack = c := by
+      refine Eq.trans ?_ config
+      obtain ⟨_, _, _, eq⟩ := chosen.sender
+      rw [eq]
+      exact congrArg (fun z => Config.mk z ack s'.reorder_packets.val s'.retry_limit.val)
+        (RoceProof.same_config r1 d (moved'.config.trans (by rw [held]; exact control.config.symm)))
     have ctl : r'.controller = d := by obtain ⟨_, _, _, eq⟩ := chosen.sender; rw [eq]
     have paced : rate r' = rate r1 := by rw [← pace]; change r'.controller.current_rate_bps.val = _; rw [ctl]
     have same' : isComplete c (settleSelective c (rate r') (Y (due r') within).1 (Y (due r') within).1.status) =
@@ -470,7 +476,7 @@ theorem ack_refines {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s s' : R
           simp only [Y, more, still, decide_eq_true_eq]
           rfl
         rw [← pick]
-    · refine ⟨view, ?_, chosen.stop, live', rfl⟩
+    · refine ⟨view, ?_, chosen.stop, live', rfl, config_any (ack := ack) kept⟩
       rw [timers]
       refine tick.trans (armedTick_before ?_)
       rw [state_armed, state_armed, same.armed]

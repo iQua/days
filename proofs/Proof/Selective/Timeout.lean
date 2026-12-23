@@ -214,7 +214,7 @@ theorem timeout_refines {parent : Event} {stop : U64} {g g' : FlowGeneratorState
       old (fun on => next_armed (arm ▸ on)) ⟨_, _, state⟩ settled (.Roce {r1 with controller := d})
     rw [config] at view
     have spent : x.retryCount ≥ (selectiveConfig r s ack).retryLimit := of_decide_eq_true (last.symm.trans ends)
-    refine ⟨live, token, false, ⟨?_, ?_, ?_, ⟨⟨fine, cur, final.valid.parked⟩, final.ready⟩, rfl⟩, ?_, ?_⟩
+    refine ⟨live, token, false, ⟨?_, ?_, ?_, ⟨⟨fine, cur, final.valid.parked⟩, final.ready⟩, rfl, config_any config⟩, ?_, ?_⟩
     · rw [view, onTimeout_parts live, ite_eq_left spent]
     · rw [onTimeout_parts live, ite_eq_left spent]
       exact (armedTick_kept (before := x) (settle_armed _ _ (endUpdate false x).1 _)).symm
@@ -300,7 +300,7 @@ theorem timeout_refines {parent : Event} {stop : U64} {g g' : FlowGeneratorState
     rw [config', ← view] at view'
     have early' : ¬ x.retryCount ≥ (selectiveConfig r s ack).retryLimit :=
       fun yes => ends (last.trans (decide_eq_true yes))
-    refine ⟨live, token, within, ⟨?_, ?_, ?_, ⟨⟨inv', final.valid.cursor, final.valid.parked⟩, final.ready⟩, rfl⟩, ?_, ?_⟩
+    refine ⟨live, token, within, ⟨?_, ?_, ?_, ⟨⟨inv', final.valid.cursor, final.valid.parked⟩, final.ready⟩, rfl, config_any config'⟩, ?_, ?_⟩
     · rw [view', onTimeout_parts live, ite_eq_right early']
     · rw [onTimeout_parts live, ite_eq_right early']
       dsimp only

@@ -70,6 +70,13 @@ theorem restartFeedback_grid (c : Config) (b now d : Nat) (w : Bool) (s : Select
   unfold restartFeedback restartSelective
   split <;> rfl
 
+/-- The size of an ACK is not a part of the sender. -/
+theorem config_any {r r' s s'} {ack : Nat} (same : selectiveConfig r' s' ack = selectiveConfig r s ack) :
+    ∀ n, selectiveConfig r' s' n = selectiveConfig r s n := by
+  intro n
+  simp only [selectiveConfig, Config.mk.injEq, true_and] at same ⊢
+  exact same
+
 /-- The state after a resume, a timeout, an ACK or a NACK, against the result of the specification. -/
 structure Reacted (g g' : FlowGeneratorState) (r r' : RoceGenerator) (s s' : RoceSelectiveSenderState)
     (stop : Nat) (within : Bool) (tick : Option U64) (out : SelectiveSenderResult) : Prop where
@@ -78,6 +85,8 @@ structure Reacted (g g' : FlowGeneratorState) (r r' : RoceGenerator) (s s' : Roc
   stop : ∀ q, out.stopQuery = some q → within = decide (q ≤ stop)
   live : Live g' r' s'
   kind : g'.kind = .Roce r'
+  /-- The step does not change the configuration, so the next step starts from the same one. -/
+  config : ∀ ack, selectiveConfig r' s' ack = selectiveConfig r s ack
 
 theorem armedTick_settle (c : Config) (b : Nat) (before x : SelectiveSenderState) (q : Status) :
     armedTick before (settleSelective c b x q) = armedTick before x := by
@@ -172,7 +181,7 @@ theorem resume_refines {T : Type} {inst : core.ops.function.Fn T FlowId (core.re
       pacer := {r.pacer with first_pacing_time_ns := an}, pacer_armed := p', window_parked := w} s1 ack =
       selectiveConfig r s1 ack := control.selective ack
   rw [same, ← state] at view
-  refine ⟨_, t, within, ⟨view, ?_, answer, ⟨⟨inv, live.valid.cursor, live.valid.parked⟩, live.ready⟩, rfl⟩, ?_, control⟩
+  refine ⟨_, t, within, ⟨view, ?_, answer, ⟨⟨inv, live.valid.cursor, live.valid.parked⟩, live.ready⟩, rfl, config_any same⟩, ?_, control⟩
   · unfold onResume
     dsimp only
     rw [armedTick_settle]

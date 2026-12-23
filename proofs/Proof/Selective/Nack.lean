@@ -311,7 +311,7 @@ theorem nack_refines {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s s' : 
     refine ⟨false, _, parts _ _ _ _, ?_⟩
     rw [which.1, which.2.1, which.2.2]
     simp only [Bool.false_eq_true, ite_false, ite_true]
-    refine ⟨⟨view, ?_, fun q no => (by cases no), ⟨⟨fine, did.cursor, live'.valid.parked⟩, live'.ready⟩, rfl⟩, ?_, ?_⟩
+    refine ⟨⟨view, ?_, fun q no => (by cases no), ⟨⟨fine, did.cursor, live'.valid.parked⟩, live'.ready⟩, rfl, config_any config'⟩, ?_, ?_⟩
     · rw [timers]
       exact (armedTick_kept (before := x) (settle_armed _ _ (endUpdate true x).1 _)).symm
     · rw [timers]
@@ -387,6 +387,12 @@ theorem nack_refines {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s s' : 
     obtain ⟨view, live', tick⟩ := chosen.settled ack (moved'.config.trans (by rw [held]; exact control.config.symm))
       (fun live => by rw [live]; rfl) settled
     rw [config] at view tick
+    have kept : selectiveConfig r' s' ack = c := by
+      refine Eq.trans ?_ config
+      obtain ⟨_, _, _, eq⟩ := chosen.sender
+      rw [eq]
+      exact congrArg (fun z => Config.mk z ack s'.reorder_packets.val s'.retry_limit.val)
+        (RoceProof.same_config r1 d (moved'.config.trans (by rw [held]; exact control.config.symm)))
     have ctl : r'.controller = d := by obtain ⟨_, _, _, eq⟩ := chosen.sender; rw [eq]
     have paced : rate r' = rate r1 := by rw [← pace]; change r'.controller.current_rate_bps.val = _; rw [ctl]
     have same' : isComplete c (settleSelective c (rate r') (Y (due r') within).1 (Y (due r') within).1.status) =
@@ -439,7 +445,7 @@ theorem nack_refines {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s s' : 
             rfl
           rw [this]
           rfl
-    · refine ⟨view, ?_, chosen.stop, live', rfl⟩
+    · refine ⟨view, ?_, chosen.stop, live', rfl, config_any (ack := ack) kept⟩
       rw [timers]
       refine tick.trans (armedTick_before ?_)
       rw [state_armed, state_armed, did.applied.armed]
