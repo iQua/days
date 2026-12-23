@@ -1,4 +1,4 @@
-# A ring all-reduce of two GPUs of one server: each stage sends one notice over NVLink.
+# An all-to-all of two GPUs of one server: each GPU sends one notice over NVLink. A ring in one server has none, because it becomes a delay.
 seed = 26
 duration = 0.0005
 
@@ -26,12 +26,11 @@ discipline = "FIFO"
 drop = "TailDrop"
 
 [[collective]]
-collective_type = "RingAllReduce"
+collective_type = "AllToAll"
 flow_type = "RoCE"
 priority = 0
 flow_count = 2
 sources = [0, 1]
-sinks = [1, 0]
 
 [collective.traffic]
 initial_delay = 0.0

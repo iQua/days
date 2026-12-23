@@ -65,6 +65,8 @@ def originOf (im : image.SimulationImage) (n : event.NodeId) : U64 :=
     | .Host => (im.host_states.val[d.state_slot.val]?).elim 0#u64 (·.next_origin_seq)
     | .Switch => (im.switch_states.val[d.state_slot.val]?).elim 0#u64 (·.next_origin_seq)
 
+theorem no_links : (Std.Array.empty event.LinkId).val = [] := rfl
+
 theorem one_index {P : Usize → Prop} (a : P 0#usize) (i : Usize) (inside : i.val = 0) : P i := by
   have : i = 0#usize := UScalar.eq_of_val_eq (by simpa using inside)
   exact this ▸ a
@@ -101,7 +103,7 @@ theorem homed : Homed compiled :=
 theorem carried : Carried compiled :=
   ⟨Unit, Unit, Unit, Unit, Unit, Unit, Unit, reads (token compiled), reads (ownToken compiled), answers _ _ (.Ok ()),
     answers _ _ none, reads (held compiled), answers' _ _ (), (), (), (), (), (), (), (),
-    by compute [answers', answers, reads, token, ownToken, held, senderOf, staged, computes, HostArm.receiversOf],
+    by compute [answers', answers, reads, token, ownToken, held, senderOf, staged, computes, HostArm.receiversOf, no_links],
     fun _ _ is => token_sent (by simpa [reads] using is)⟩
 theorem reserved : ∃ next : event.NodeId → U64,
     Nonempty (Reserved compiled.nodes.deref compiled.initial_events.deref compiled.initial_packets.deref next) ∧
