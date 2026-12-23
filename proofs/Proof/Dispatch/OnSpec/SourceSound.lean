@@ -117,7 +117,7 @@ theorem constant_emits {node : event.NodeId} {nodes stop : U64} {a : Raw} {packe
 /-! ## The other calls refuse a constant source -/
 
 /-- The restart after a pause serves only queue pairs. -/
-private theorem restartless {C : Type} {read : core.ops.function.Fn C event.FlowId (core.result.Result U8 scalar.ExecutionError)} {ctx : C}
+theorem constant_unrestarted {C : Type} {read : core.ops.function.Fn C event.FlowId (core.result.Result U8 scalar.ExecutionError)} {ctx : C}
     {a : Raw} {stop : U64} {pairs records o records'} (kind : g.kind = .Constant c)
     (step : scalar.pfc.resume.restart_one read a stop g pairs ctx records = ok (.Ok o, g', records')) : False := by
   have all : Sizes.Holds (scalar.pfc.resume.restart_one read a stop g pairs ctx records)
@@ -186,7 +186,7 @@ theorem Steady.moved {HPCC : Bool} {a : Raw} {stop : U64} {g₀ : image.FlowGene
   | start staged _ => exact absurd staged alone
   | tallied one => exact ⟨kind, good⟩
   | roceAck what step => obtain ⟨_, _, _, _, _, kind', _⟩ := step; cases kind.symm.trans kind'
-  | restart step => exact (restartless kind step).elim
+  | restart step => exact (constant_unrestarted kind step).elim
   | pairTimeout own step =>
     rcases step with ⟨_, _, kind', _⟩ | ⟨_, _, _, kind', _⟩ | ⟨_, kind', _⟩ | ⟨_, kind', _⟩ <;> cases kind.symm.trans kind'
   | pairTick here own which size step => exact (constant_unticked kind step).elim
