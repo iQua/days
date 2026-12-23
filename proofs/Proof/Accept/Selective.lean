@@ -24,7 +24,7 @@ path_premises
 selective_premises
 transport_premises false
 sender_premises asked
-staging_premise
+durations_premise
 /-- **The validator accepted the image.** -/
 theorem image_accepted : ∃ last, Accepted false false false compiled last := by accepted
 

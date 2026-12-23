@@ -6,6 +6,7 @@ import Proof.Accept.StageRows
 import Proof.Accept.SenderRows
 import Proof.Accept.MonitorRows
 import Proof.Accept.ArrivalRows
+import Proof.Accept.NoticeRows
 import Proof.Dispatch.WholeRun
 import Proof.Dispatch.MonitorLanes
 import Proof.Dispatch.OnSpec.Checked
@@ -160,7 +161,7 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   recorded : Recorded im
   plain : Plain im
   replied : Replied im
-  staging : Staging im (marked im)
+  durations : Durations im
   /-- A receiver has a sender of its flow, and the reply that `packets::senders` counts with is no larger than its own. -/
   answered : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (receiversOf s) s.roce_selective,
     ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, flowOf im g.flow = some f →
@@ -383,15 +384,20 @@ theorem Accepted.dense (a : Accepted HPCC SPRAY SWIFT im last) : ∀ (i : Nat) (
   obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
   simpa [slice_val, eq] using node_ids_dense a.nodeIds i (by simpa [slice_val] using inside)
 
+theorem Accepted.nodup (a : Accepted HPCC SPRAY SWIFT im last) : (im.nodes.val.map (·.id.val)).Nodup := by
+  have : im.nodes.val.map (·.id.val) = List.range im.nodes.val.length := by
+    refine List.ext_getElem (by simp) fun i h _ => ?_
+    simp only [List.getElem_map, List.getElem_range]
+    exact a.dense i _ (List.getElem?_eq_getElem (by simpa using h))
+  rw [this]; exact List.nodup_range
+
+/-- **The timers of the stages and the stage notices of an accepted image** (`Staging`). -/
+theorem Accepted.staging (a : Accepted HPCC SPRAY SWIFT im last) : Staging im (marked im) :=
+  a.durations.staging fun hi hj hp hq same => Senders.lone a.nodup a.hosts a.sends hi hj hp hq same
+
 /-- **The stages of an accepted image can start**: `Startable` follows from the checks of each stage and of each packet. -/
 theorem Accepted.startable (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Startable im := by
-  have ids : (im.nodes.val.map (·.id.val)).Nodup := by
-    have : im.nodes.val.map (·.id.val) = List.range im.nodes.val.length := by
-      refine List.ext_getElem (by simp) fun i h _ => ?_
-      simp only [List.getElem_map, List.getElem_range]
-      exact a.dense i _ (List.getElem?_eq_getElem (by simpa using h))
-    rw [this]; exact List.nodup_range
-  obtain ⟨joined, within⟩ := a.depending.joined a.hosts a.sends ids a.shaped
+  obtain ⟨joined, within⟩ := a.depending.joined a.hosts a.sends a.nodup a.shaped
   exact {
     joined, within
     staffed := a.staging.staffed

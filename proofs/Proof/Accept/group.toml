@@ -35,6 +35,7 @@ results = [
   "DispatchProof.Accept.Accepted.premises",
   "DispatchProof.Accept.Accepted.watching",
   "DispatchProof.Accept.Accepted.walks",
+  "DispatchProof.Accept.Accepted.staging",
   "DispatchProof.Accept.Accepted.startable",
   "DispatchProof.Accept.Accepted.apart",
   "DispatchProof.Accept.Accepted.sequenced",

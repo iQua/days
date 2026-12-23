@@ -78,9 +78,9 @@ The theorems do not say everything about a run:
   build that would fail one.
 
 `Accepted` lists what the validator checked. Each of its fields has the returns
-of extracted checks, for a table or for each of its rows. Five fields also
+of extracted checks, for a table or for each of its rows. Four fields also
 state facts that `validate.rs` checks in text that is not extracted: `bound`,
-`recovery`, `staging`, `paced` and `spraying`. Only reading joins the calls and
+`recovery`, `paced` and `spraying`. Only reading joins the calls and
 these facts to `validate.rs`. No field comes from the scenario compiler alone,
 so the theorems also cover checkpoints and edited images that the validator
 accepts. The other premises are about the driver and its tables, which are

@@ -24,7 +24,7 @@ path_premises
 asked_premises
 transport_premises true
 sender_premises asked
-staging_premise
+durations_premise
 theorem hpcc_checked : OnSpec.HpccChecked compiled where
   receivers := by
     look []

@@ -168,7 +168,7 @@ table_premises 10#u64
 notes_premise
 path_premises
 sender_premises asked
-staging_premise
+durations_premise
 /-- **The validator accepted the image.** -/
 theorem image_accepted : ∃ last, Accepted false false true compiled last := by accepted
 /-- **No state of a shipped run from this image has a packet of a pair that waits for its stage.** -/

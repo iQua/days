@@ -79,8 +79,10 @@ One line for each fact that a theorem here takes and that no extracted function 
   table in which each monitor has the source of its controlled link as the target of its lane (`validate_pfc`, `validate_credit`), and that both
   functions refuse a frame whose arrivals `Origin::unique` does not count as one. No image here has a control frame at the start, so these images say
   nothing about the three functions.
-- **`staging`.** That `FlowIndex::notify_lane` returns the delay of the channel between the two hosts of a notice, and that a notice of the image has its
-  stage.
+- **`durations`.** That `validate_compute_stage` calls `senders::compute_timer` for each compute stage, that `validate_notify_timer` calls
+  `senders::notice_timer` for each stage notify, and that `validate_generators` accepts a stage notice only if `senders::notified` returned `true` for the
+  sender of its flow. The latency in the second call comes from `FlowIndex::notify_lane`. That map holds the latencies of channels for which
+  `channel::direct` returned `true`, under the two hosts that each joins.
 - **`paced`.** For a WFQ port: its tags are those of its packets and in order, and its clock is not ahead of an event. `validate_owned_service_state`
   checks them with big integers.
 - **`spraying`.** The wiring of the fabric, the slot of each choice and the first path of each packet. `validate_spray_image` checks them.

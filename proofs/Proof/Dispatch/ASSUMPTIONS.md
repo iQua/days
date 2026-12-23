@@ -736,7 +736,9 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    `Staging`, what the validator checks of a stage with a constant source:
    `validate.senders.compute_timer` accepted the timer of each compute stage,
    and the source of a stage without a transport keeps the delay of the channel
-   between its two hosts. The text of `validate_compute_stage`, which makes
+   between its two hosts, which `validate.senders.notice_timer` compares.
+   `Durations.staging` proves `Staging` from the returns in `Accepted`
+   ([NoticeRows.lean](../Accept/NoticeRows.lean)). The text of `validate_compute_stage`, which makes
    that call, `validate_notify_timer` and
    `FlowIndex::notify_lane` is not extracted. `validate.channel.notify_lanes`
    is, and with it `Launch.ways` proves the way of each notice. `made`, an

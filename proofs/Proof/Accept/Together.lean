@@ -13,58 +13,26 @@ open Aeneas Aeneas.Std Result RustTime
 open DispatchProof.Small DispatchProof.Start DispatchProof.Wiring
 open HostArm (kindOf)
 
-/-- What the validator checks of one sender with a stage. -/
-def Staged (im : Image) (p : image.FlowGeneratorState × Option image.CollectiveStage) : Prop := ∀ r, p.2 = some r →
-  match r.role with
-  | .Compute w => validate.senders.compute_timer p.1 w.duration_ns = ok true
-  | .Collective _ => ∀ c, p.1.kind = .Constant c → ∀ f ∈ im.flows.val, f.id = p.1.flow → marked im f = true ∧
-      ∃ lane ∈ im.channels.val.zipIdx, ∃ l, im.links.val[lane.1.link.val]? = some l ∧ l.id = lane.1.link ∧
-        lane.1.source = l.source ∧ lane.1.target = l.target ∧ (lane.1.source, lane.1.target) = (f.source, f.target) ∧
-        lane.1.min_delay_ns = c.first_departure_ns
-
-theorem staging_of {im : Image} (each : ∀ h ∈ im.host_states.val, ∀ p ∈ h.generators.val.zip h.stages.val, Staged im p)
-    (notices : ∀ q ∈ im.initial_packets.val, q.kind = .StageNotify → ∃ h ∈ im.host_states.val,
-      ∃ p ∈ h.generators.val.zip h.stages.val, ∃ r w, p.2 = some r ∧ r.role = .Collective w ∧ p.1.flow = q.flow) :
-    Staging im (marked im) where
-  computes h mh _ _ _ _ g s role := by
-    have := each h mh _ (paired g s) _ rfl
-    simpa [role] using this
-  marks h mh _ _ _ _ _ g s role kind f mf id := by
-    have := each h mh _ (paired g s) _ rfl
-    simp only [role] at this
-    exact (this _ kind f mf id).1
-  lane h mh _ _ _ _ _ g s role kind f mf id := by
-    have := each h mh _ (paired g s) _ rfl
-    simp only [role] at this
-    obtain ⟨_, ⟨d, i⟩, mem, l, link, own, source, target, ends, least⟩ := this _ kind f mf id
-    have there := List.mem_zipIdx_iff_getElem?.mp mem
-    exact ⟨i, d, ⟨d, l, there, link, own, source, target, ends⟩, there, least⟩
-  notices q mq kind := by
-    obtain ⟨h, mh, p, mp, r, w, stage, role, flow⟩ := notices q mq kind
-    obtain ⟨k, there⟩ := List.mem_iff_getElem?.mp mp
-    obtain ⟨g, s⟩ := List.getElem?_zip_eq_some.mp there
-    exact ⟨h, mh, k, p.1, r, w, g, by rw [s, stage], role, flow⟩
-
 set_option hygiene false in
 /-- The checks of the stages. -/
-macro "staging_premise" : command => `(
-theorem staging : Staging compiled (marked compiled) := by
-  apply staging_of
+macro "durations_premise" : command => `(
+theorem durations : Durations compiled := by
+  constructor
   · intro h mh
     revert h
     pairs
-    look [Staged, marked, senderOf, staged, notifies]
+    look [Staged]
     repeat' with_reducible apply And.intro
     all_goals first | (compute; done) | (compute; split <;> first | (simp; done) | exact absurd rfl ‹_›)
   · pairs
-    look [])
+    look [] <;> (repeat' with_reducible apply And.intro) <;> compute)
 
 /-- **An image for which `whole_run` has its premises about the image is accepted**, if the calls of `Accepted` that the
     premises do not list returned too. The main lane proved the premises of three such images. -/
 theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off : im.spray = none) (p : Admissible HPCC SPRAY SWIFT im) {claimed : List (Nat × Nat × Nat)}
     (watching : Watching im claimed) (recovery : OnSpec.Recovery im) (vetted : OnSpec.Vetted im) (constants : OnSpec.ConstantsAll im)
     (rates : OnSpec.RatesAll im) (shaped : Shaped im) (depending : Depending im) (rested : Rested im) (awake : Awake im) (timed : Timed im) (numbered : Numbered im)
-    (staging : Staging im (marked im)) (flows : RoutedBy im) (packets : Noted im last)
+    (durations : Durations im) (flows : RoutedBy im) (packets : Noted im last)
     (answered : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
       ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf im g.flow = some f →
         ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val)
@@ -78,7 +46,7 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off :
     | false => exact p.toScreened
     | true => obtain ⟨rfl, rfl, p⟩ := p; exact p.toScreened
   exact { screened, watching with
-    flows, packets, recovery, vetted, constants, rates, shaped, depending, rested, awake, timed, numbered, staging, answered, alone, tokened, hears, ticked, paused, unstarted, attempted, recorded, plain, replied, driven, typed, streamed, swifts, metered
+    flows, packets, recovery, vetted, constants, rates, shaped, depending, rested, awake, timed, numbered, durations, answered, alone, tokened, hears, ticked, paused, unstarted, attempted, recorded, plain, replied, driven, typed, streamed, swifts, metered
     arrivals := arrivals_of screened.lanes screened.stands calm
     asked := fun s ms g mg _ => questioned s ms g mg
     bound := screened.bound.toBounded
@@ -142,7 +110,7 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max : term =
     recorded := recorded
     plain := plain
     replied := replied
-    staging := staging
+    durations := durations
     answered := answered
     ticked := ticked
     arrivals := by rw [show imagePath compiled = fun _ => none from $paths]; exact arrivals_of lanes stands calm

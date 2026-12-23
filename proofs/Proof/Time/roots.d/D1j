@@ -62,3 +62,6 @@ validate::senders::GeneratorTransport::of
 validate::swift::validate_packet
 validate::placement::onward
 validate::senders::served
+validate::channel::direct
+validate::senders::notified
+validate::senders::notice_timer
