@@ -1,36 +1,62 @@
 import Proof.Dispatch.OnSpec.SprayMoves
+import Proof.Dispatch.Facts
 import Aeneas
 
 /-! # Each call of the dispatcher changes the sprayer only by `SprayMoves`
 
-The four shipped functions that write the sprayer, the three loops over the activated stages and the segments, and then the dispatcher. -/
+The four shipped functions that write the sprayer, the three loops over the activated stages and the segments, the three arrivals of a data
+packet that make a reply, and then the dispatcher. -/
 
 namespace DispatchProof.OnSpec
 
 open Aeneas Aeneas.Std Result RustTime
 open Lean.Order
 
+prove_moves RustTime.scalar.TransitionState.mark_terminal
+prove_moves RustTime.scalar.TransitionState.finish_transmission
+prove_moves RustTime.scalar.TransitionState.insert_packet
+
 namespace Moved.scalar.TransitionState
 
-variable (x : RustTime.scalar.TransitionState) (now : U64) (self : RustTime.scalar.TransitionState)
+variable (x : RustTime.scalar.TransitionState) (now : U64) (asks : Asks) (self : RustTime.scalar.TransitionState)
 
-theorem spray_commit_injection (packet : image.PacketDescriptor) (time : U64) (before : SprayMoves now x self)
-    (eq : time = now) : Yields (self.spray_commit_injection packet.flow packet.id time) fun a => SprayMoves now x a.2 := by
+theorem spray_commit_injection (packet : image.PacketDescriptor) (time : U64) (before : SprayMoves now asks x self)
+    (eq : time = now) : Yields (self.spray_commit_injection packet.flow packet.id time) fun a => SprayMoves now asks x a.2 := by
   subst eq
   exact fun a run => .step before (.inject packet a.1 run)
 
-theorem spray_record_marked_feedback (flow : event.FlowId) (time : U64) (value : U32) (before : SprayMoves now x self)
-    (eq : time = now) : Yields (self.spray_record_marked_feedback flow time value) fun a => SprayMoves now x a.2 := by
+theorem spray_record_marked_feedback (flow : event.FlowId) (time : U64) (value : U32) (before : SprayMoves now asks x self)
+    (eq : time = now) : Yields (self.spray_record_marked_feedback flow time value) fun a => SprayMoves now asks x a.2 := by
   subst eq
   exact fun a run => .step before (.note flow value a.1 run)
 
-theorem drop_spray_choice (payload : event.PayloadId) (before : SprayMoves now x self) :
-    Yields (self.drop_spray_choice payload) fun a => SprayMoves now x a :=
-  fun _ run => .step before (.drop payload run)
+theorem drop_spray_choice (payload : event.PayloadId) (before : SprayMoves now asks x self)
+    (gone : packet_store.PacketStore.get scalar.ResidentPacket.Insts.Days_executorPacket_storeResident
+      scalar.ResidentPacket.Insts.CoreMarkerCopy self.packets payload = ok none) :
+    Yields (self.drop_spray_choice payload) fun a => SprayMoves now asks x a :=
+  fun _ run => .step before (.drop payload gone run)
 
-theorem install_spray_choice (payload : event.PayloadId) (value : U32) (before : SprayMoves now x self) :
-    Yields (self.install_spray_choice payload value) fun a => SprayMoves now x a :=
-  fun _ run => .step before (.copy payload value run)
+theorem install_spray_choice (reply : image.PacketDescriptor) (value : U32) (before : SprayMoves now asks x self) (asked : asks reply value)
+    (made : ∃ w, RustTime.scalar.TransitionState.insert_packet w reply (some now) = ok (.Ok (), self)) :
+    Yields (self.install_spray_choice reply.id value) fun a => SprayMoves now asks x a :=
+  fun _ run => .step before (.copy reply value asked made run)
+
+/-- A choice is dropped only when its packet is no longer stored. -/
+theorem mark_terminal_mode (SPRAY : Bool) (payload : event.PayloadId) (before : SprayMoves now asks x self) :
+    Yields (self.mark_terminal_mode SPRAY payload) fun a => SprayMoves now asks x a.2 := by
+  unfold RustTime.scalar.TransitionState.mark_terminal_mode
+  walk x now asks
+  case gone a got none' => cases a with
+    | none => exact got
+    | some => cases none'
+
+theorem finish_transmission_mode (SPRAY : Bool) (node : event.NodeId) (payload : event.PayloadId) (before : SprayMoves now asks x self) :
+    Yields (self.finish_transmission_mode SPRAY node payload) fun a => SprayMoves now asks x a.2 := by
+  unfold RustTime.scalar.TransitionState.finish_transmission_mode
+  walk x now asks
+  case gone a got none' => cases a with
+    | none => exact got
+    | some => cases none'
 
 end Moved.scalar.TransitionState
 
@@ -137,55 +163,422 @@ prove_moves RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch.
 prove_moves RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch.prepare
 prove_moves RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch.record
 
-theorem Moved.scalar.tcp.publish_loop (x : RustTime.scalar.TransitionState) (now : U64) (SPRAY : Bool) (self : RustTime.scalar.TransitionState)
-    (node : image.NodeDescriptor) (time : U64) (packets : Slice image.PacketDescriptor) (i : Usize) (before : SprayMoves now x self) (eq : time = now) :
+theorem Moved.scalar.tcp.publish_loop (x : RustTime.scalar.TransitionState) (now : U64) (asks : Asks) (SPRAY : Bool) (self : RustTime.scalar.TransitionState)
+    (node : image.NodeDescriptor) (time : U64) (packets : Slice image.PacketDescriptor) (i : Usize) (before : SprayMoves now asks x self) (eq : time = now) :
     Yields (RustTime.scalar.tcp.publish_loop SPRAY RustTime.scalar.TransitionState.Insts.Days_executorScalarTcpSegmentSink self node time packets i)
-      fun a => SprayMoves now x a.2 :=
-  publish_moves SPRAY _ node time (SprayMoves now x) (fun _ _ before => Moved.scalar.TransitionState.Insts.Days_executorScalarTcpSegmentSink.send
-    (x := x) (now := now) _ _ _ _ _ before eq) packets self i before
+      fun a => SprayMoves now asks x a.2 :=
+  publish_moves SPRAY _ node time (SprayMoves now asks x) (fun _ _ before => Moved.scalar.TransitionState.Insts.Days_executorScalarTcpSegmentSink.send
+    (x := x) (now := now) (asks := asks) _ _ _ _ _ before eq) packets self i before
 
 prove_moves RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch.publish
 
 /-- A stage batch keeps the claim: the state comes from `x` by `SprayMoves`, and the work has the event of the call. -/
-theorem batched (x : RustTime.scalar.TransitionState) (now : U64) : Batched RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch
-    (fun y w => SprayMoves now x y ∧ w.parent.key.time_ns = now) where
-  ready _ _ h := Moved.scalar.TransitionState.Insts.Days_executorScalarStageBatch.ready x now _ _ h.1 h.2
-  prepare _ _ _ h := Moved.scalar.TransitionState.Insts.Days_executorScalarStageBatch.prepare x now _ _ _ h.1 h.2
-  record _ _ _ _ _ h := Moved.scalar.TransitionState.Insts.Days_executorScalarStageBatch.record x now _ _ _ _ _ h.1 h.2
-  publish _ _ _ _ h := Moved.scalar.TransitionState.Insts.Days_executorScalarStageBatch.publish x now _ _ _ _ h.1 h.2
+theorem batched (x : RustTime.scalar.TransitionState) (now : U64) (asks : Asks) : Batched RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch
+    (fun y w => SprayMoves now asks x y ∧ w.parent.key.time_ns = now) where
+  ready _ _ h := Moved.scalar.TransitionState.Insts.Days_executorScalarStageBatch.ready x now asks _ _ h.1 h.2
+  prepare _ _ _ h := Moved.scalar.TransitionState.Insts.Days_executorScalarStageBatch.prepare x now asks _ _ _ h.1 h.2
+  record _ _ _ _ _ h := Moved.scalar.TransitionState.Insts.Days_executorScalarStageBatch.record x now asks _ _ _ _ _ h.1 h.2
+  publish _ _ _ _ h := Moved.scalar.TransitionState.Insts.Days_executorScalarStageBatch.publish x now asks _ _ _ _ h.1 h.2
 
-theorem Moved.scalar.stage.activate_loop (x : RustTime.scalar.TransitionState) (now : U64) (SPRAY : Bool) (self : RustTime.scalar.TransitionState)
-    (work : RustTime.scalar.stage.Work) (n : U64) (before : SprayMoves now x self) (eq : work.parent.key.time_ns = now) :
+theorem Moved.scalar.stage.activate_loop (x : RustTime.scalar.TransitionState) (now : U64) (asks : Asks) (SPRAY : Bool) (self : RustTime.scalar.TransitionState)
+    (work : RustTime.scalar.stage.Work) (n : U64) (before : SprayMoves now asks x self) (eq : work.parent.key.time_ns = now) :
     Yields (RustTime.scalar.stage.activate_loop SPRAY RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch self work n)
-      fun a => SprayMoves now x a.2.1 ∧ a.2.2.parent.key.time_ns = now :=
-  activate_moves SPRAY (batched x now) _ _ _ ⟨before, eq⟩
+      fun a => SprayMoves now asks x a.2.1 ∧ a.2.2.parent.key.time_ns = now :=
+  activate_moves SPRAY (batched x now asks) _ _ _ ⟨before, eq⟩
 
-theorem Moved.scalar.stage.finish_progress {F : Type} (x : RustTime.scalar.TransitionState) (now : U64)
+theorem Moved.scalar.stage.finish_progress {F : Type} (x : RustTime.scalar.TransitionState) (now : U64) (asks : Asks)
     (next : core.ops.function.FnMut F Unit (Option RustTime.scalar.PendingCollectiveProgress)) (self : RustTime.scalar.TransitionState)
-    (work : RustTime.scalar.stage.Work) (n : U64) (f : F) (before : SprayMoves now x self) (eq : work.parent.key.time_ns = now) :
+    (work : RustTime.scalar.stage.Work) (n : U64) (f : F) (before : SprayMoves now asks x self) (eq : work.parent.key.time_ns = now) :
     Yields (RustTime.scalar.stage.finish_progress RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch next self work n f)
-      fun a => SprayMoves now x a.2.1 ∧ a.2.2.parent.key.time_ns = now :=
-  finish_moves (batched x now) next _ _ _ _ ⟨before, eq⟩
+      fun a => SprayMoves now asks x a.2.1 ∧ a.2.2.parent.key.time_ns = now :=
+  finish_moves (batched x now asks) next _ _ _ _ ⟨before, eq⟩
 
 set_option maxHeartbeats 4000000 in
-set_option maxRecDepth 100000 in
-prove_moves RustTime.scalar.TransitionState.dispatch_selected
+prove_moves RustTime.scalar.host.TransitionState.host_packet_arrival
+
+/-- The operator `?` goes on only with the value of an `Ok`. -/
+theorem Moved.passed {α E : Type} {r : core.result.Result α E} {a : α}
+    (run : core.result.Result.Insts.CoreOpsTry.branch r = ok (.Continue a)) : r = .Ok a := by
+  cases r with
+  | Ok => cases Completion.same run; rfl
+  | Err => cases Completion.same run
+
+theorem Moved.read {x : RustTime.scalar.TransitionState} {a : event.PayloadId} {r packet} (run : x.packet a = ok r)
+    (went : core.result.Result.Insts.CoreOpsTry.branch r = ok (.Continue packet)) : x.packet a = ok (.Ok packet) := by rw [run, passed went]
+
+theorem Moved.refused {E : Type} {r : core.result.Result Bool E} {b : Bool} (went : core.result.Result.Insts.CoreOpsTry.branch r = ok (.Continue b))
+    (no : ¬b = true) : r = .Ok false := by rw [passed went, Bool.eq_false_iff.mpr no]
+
+/-- The operator `?` returns an error. -/
+theorem Moved.failed {α : Type} {x : core.result.Result Never scalar.ExecutionError} {r : core.result.Result α scalar.ExecutionError}
+    (run : core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual α (core.convert.FromSame scalar.ExecutionError) x = ok r) {a : α} : r ≠ .Ok a := by
+  rintro rfl
+  cases x with
+  | Ok n => cases n
+  | Err e =>
+    simp only [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    obtain ⟨_, _, run⟩ := Completion.bound run
+    cases Completion.same run
+
+namespace Moved.scalar.host.TransitionState
+
+variable (x : RustTime.scalar.TransitionState) (now : U64) (asks : Asks) (SPRAY : Bool) (self : RustTime.scalar.TransitionState)
+  (node : image.NodeDescriptor) (parent : event.Event)
+
+/-- A reply gets the choice that the caller has read. -/
+theorem send_reply (reply : image.PacketDescriptor) (echoed : Option U32) (ready : Bool) (children : alloc.vec.Vec event.Event)
+    (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
+    (asked : SPRAY = true → ∀ v, echoed = some v → asks reply v) :
+    Yields (RustTime.scalar.host.TransitionState.send_reply SPRAY self node parent reply echoed ready children)
+      fun a => SprayMoves now asks x a.2.1 := by
+  unfold RustTime.scalar.host.TransitionState.send_reply
+  walk x now asks
+  case asked => exact asked ‹_› _ rfl
+  case made r z run u passed' _ _ => exact ⟨self, by rw [← eq, run, Moved.passed passed']⟩
+
+end Moved.scalar.host.TransitionState
+
+/-- `reply` answers `packet`: it has the flow and the other routing fields of the packet. Its number, its size and its mark are its own, and it is
+    no data packet. -/
+def ReplyTo (packet reply : image.PacketDescriptor) : Prop :=
+  reply = { packet with id := reply.id, size_bytes := reply.size_bytes, ecn_marked := reply.ecn_marked, kind := reply.kind } ∧
+    HostArm.forward reply.kind = false
+
+/-- `p` is the next packet number that the host `node` gives in the state `x`: the shipped `allocate_payload_id` makes it from the host's counter. -/
+def NextNumber (x : RustTime.scalar.TransitionState) (node : image.NodeDescriptor) (p : event.PayloadId) : Prop :=
+  ∃ state back count, x.host_state_mut node = ok (.Ok state, back) ∧
+    U64.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from (alloc.vec.Vec.len x.image.nodes) = ok count ∧
+    RustTime.scalar.allocate_payload_id node.id (core.result.Result.unwrap_or count core.num.U64.MAX) state.next_payload_seq = ok (some p)
+
+theorem NextNumber.state {x : RustTime.scalar.TransitionState} {node : image.NodeDescriptor} {state back count nodes p}
+    (at' : x.host_state_mut node = ok (.Ok state, back))
+    (many : U64.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from (alloc.vec.Vec.len x.image.nodes) = ok count)
+    (is : lift (core.result.Result.unwrap_or count core.num.U64.MAX) = ok nodes)
+    (number : RustTime.scalar.allocate_payload_id node.id nodes state.next_payload_seq = ok (some p)) : NextNumber x node p := by
+  cases Completion.same is
+  exact ⟨state, back, count, at', many, number⟩
+
+theorem parts_state {x : RustTime.scalar.TransitionState} {node : image.NodeDescriptor} {view index back}
+    (at' : x.host_parts_mut node = ok (.Ok (view, index), back)) :
+    ∃ state back', x.host_state_mut node = ok (.Ok state, back') ∧ view.next_payload_seq = state.next_payload_seq := by
+  unfold RustTime.scalar.TransitionState.host_parts_mut at at'
+  obtain ⟨slot, found, at'⟩ := Completion.bound at'
+  cases slot with
+  | Err => cases Completion.same at'
+  | Ok slot =>
+  obtain ⟨⟨o, put⟩, lent, at'⟩ := Completion.bound at'
+  cases o with
+  | none => cases Completion.same at'
+  | some e =>
+  obtain ⟨state, reads⟩ := e
+  obtain ⟨⟨⟨_, _, _, _⟩, _⟩, _, at'⟩ := Completion.bound at'
+  obtain ⟨⟨_, _⟩, _, at'⟩ := Completion.bound at'
+  obtain ⟨⟨_, _⟩, _, at'⟩ := Completion.bound at'
+  obtain ⟨⟨_, _⟩, _, at'⟩ := Completion.bound at'
+  obtain ⟨⟨_, _⟩, _, at'⟩ := Completion.bound at'
+  obtain ⟨⟨_, _⟩, _, at'⟩ := Completion.bound at'
+  obtain ⟨⟨_, _⟩, _, at'⟩ := Completion.bound at'
+  obtain ⟨eq, -⟩ := Prod.mk.inj (Completion.same at')
+  have cursor : state.next_payload_seq = view.next_payload_seq := by cases eq; rfl
+  have here : ∃ back, x.host_state_mut node = ok (.Ok state, back) := by
+    unfold RustTime.scalar.TransitionState.host_state_mut
+    rw [found, bind_ok]
+    dsimp only
+    rw [lent, bind_ok]
+    exact ⟨_, rfl⟩
+  obtain ⟨back, here⟩ := here
+  exact ⟨state, back, here, cursor.symm⟩
+
+theorem NextNumber.parts {x : RustTime.scalar.TransitionState} {node : image.NodeDescriptor} {view index back count nodes p}
+    (at' : x.host_parts_mut node = ok (.Ok (view, index), back))
+    (many : U64.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from (alloc.vec.Vec.len x.image.nodes) = ok count)
+    (is : lift (core.result.Result.unwrap_or count core.num.U64.MAX) = ok nodes)
+    (number : RustTime.scalar.allocate_payload_id node.id nodes view.next_payload_seq = ok (some p)) : NextNumber x node p := by
+  obtain ⟨state, back', here, cursor⟩ := parts_state at'
+  exact .state here many is (cursor ▸ number)
+
+theorem Moved.held {α : Type} {o : Option α} {e : RustTime.scalar.ExecutionError} {r : core.result.Result α RustTime.scalar.ExecutionError} {a : α}
+    (run : core.option.Option.ok_or o e = ok r) (went : core.result.Result.Insts.CoreOpsTry.branch r = ok (.Continue a)) : o = some a := by
+  rw [passed went] at run
+  cases o with
+  | none => cases Completion.same run
+  | some => cases Completion.same run; rfl
+
+theorem tcp_numbers {node nodes cursor} : Yields (RustTime.scalar.tcp.allocate node nodes cursor) fun a => ∀ p, a.1 = .Ok p →
+    RustTime.scalar.allocate_payload_id node nodes cursor = ok (some p) := by
+  unfold RustTime.scalar.tcp.allocate
+  refine .skipEq fun o run => .skipEq fun r is => .skipEq fun cf went => ?_
+  cases cf with
+  | Break => exact .skipEq fun _ failed => .ret fun _ is => (Moved.failed failed is).elim
+  | Continue v =>
+  refine .skip fun _ => .skip fun _ => .skip fun cf => ?_
+  cases cf with
+  | Break => exact .skipEq fun _ failed => .ret fun _ is => (Moved.failed failed is).elim
+  | Continue => exact .ret fun _ eq => by cases eq; rw [run, Moved.held is went]
+
+theorem selective_numbers {node nodes cursor sourced} : Yields (RustTime.scalar.selective.allocate node nodes cursor sourced) fun a => ∀ p, a.1 = .Ok p →
+    RustTime.scalar.allocate_payload_id node nodes cursor = ok (some p) := by
+  unfold RustTime.scalar.selective.allocate
+  refine .skipEq fun o run => .skipEq fun r is => .skipEq fun cf went => ?_
+  cases cf with
+  | Break => exact .skipEq fun _ failed => .ret fun _ is => (Moved.failed failed is).elim
+  | Continue v =>
+  refine .skip fun _ => .skip fun _ => .skip fun cf => ?_
+  cases cf with
+  | Break => exact .skipEq fun _ failed => .ret fun _ is => (Moved.failed failed is).elim
+  | Continue =>
+  refine .skip fun _ => .skip fun _ => .skip fun cf => ?_
+  cases cf with
+  | Break => exact .skipEq fun _ failed => .ret fun _ is => (Moved.failed failed is).elim
+  | Continue => exact .ret fun _ eq => by cases eq; rw [run, Moved.held is went]
+
+theorem tcp_answers {node nodes packet sent dctcp receiver cursor received sourced} :
+    Yields (RustTime.scalar.tcp.reply node nodes packet sent dctcp receiver cursor received sourced)
+      fun a => ∀ reply, a.1 = .Ok reply → ReplyTo packet reply ∧ RustTime.scalar.allocate_payload_id node nodes cursor = ok (some reply.id) := by
+  unfold RustTime.scalar.tcp.reply
+  refine .bindEq _ tcp_numbers ?_
+  rintro ⟨r, _⟩ _ number
+  refine .skipEq fun cf went => ?_
+  cases cf with
+  | Break => exact .skipEq fun _ failed => .ret fun _ is => (Moved.failed failed is).elim
+  | Continue v =>
+  have number := number v (Moved.passed went)
+  repeat' (first | (refine .skipEq ?_; intro a run) | refine .ret ?_ | split | dsimp only)
+  · rintro _ ⟨⟩; exact ⟨⟨rfl, rfl⟩, number⟩
+  all_goals exact fun _ is => (Moved.failed run is).elim
+
+theorem selective_answers {packet feedback} : Yields (RustTime.scalar.selective.reply packet feedback) fun reply =>
+    ReplyTo packet reply ∧ reply.id = feedback.payload :=
+  .ret ⟨⟨rfl, rfl⟩, rfl⟩
+
+theorem selective_feedback {node nodes key packet header receiver arrival received cursor sourced idle pending full} :
+    Yields (RustTime.scalar.selective.answer node nodes key packet header receiver arrival received cursor sourced idle pending full)
+      fun a => ∀ feedback ready record, a.1 = .Ok (some feedback, ready, record) →
+        RustTime.scalar.allocate_payload_id node nodes cursor = ok (some feedback.payload) := by
+  unfold RustTime.scalar.selective.answer
+  refine .skip fun _ => .skip fun _ => .skip fun cf => ?_
+  cases cf with
+  | Break => exact .skipEq fun _ failed => .ret fun _ _ _ is => (Moved.failed failed is).elim
+  | Continue v =>
+  refine .skip fun _ => .skip fun _ => ?_
+  generalize arrival.outcome.reply = wants
+  cases wants with
+  | none => exact .branch (.skip fun _ => .ret (by intro _ _ _ is; simp at is)) (.ret (by intro _ _ _ is; simp at is))
+  | some wants =>
+  refine .bindEq _ selective_numbers ?_
+  rintro ⟨r, _, _⟩ _ number
+  refine .skipEq fun cf went => ?_
+  cases cf with
+  | Break => exact .skipEq fun _ failed => .ret fun _ _ _ is => (Moved.failed failed is).elim
+  | Continue v =>
+  have number := number v (Moved.passed went)
+  refine .skip fun _ => .skip fun _ => ?_
+  exact .branch (.skip fun _ => .ret fun _ _ _ is => by cases is; exact number) (.ret fun _ _ _ is => by cases is; exact number)
+
+theorem cnp_answers {node nodes parent packet receiver received cursor sourced serving pending} :
+    Yields (RustTime.scalar.dcqcn.notify node nodes parent packet receiver received cursor sourced serving pending)
+      fun a => ∀ reply ready, a.1 = .Ok (some (reply, ready)) →
+        ReplyTo packet reply ∧ RustTime.scalar.allocate_payload_id node nodes cursor = ok (some reply.id) := by
+  unfold RustTime.scalar.dcqcn.notify
+  refine .skip fun _ => .skip fun _ => .skip fun cf => ?_
+  cases cf with
+  | Break => exact .skipEq fun _ failed => .ret fun _ _ is => (Moved.failed failed is).elim
+  | Continue =>
+  refine .skip fun _ => .skip fun _ => .skip fun a => ?_
+  obtain ⟨sends, receiver⟩ := a
+  refine .branch (.skipEq fun o run => .skipEq fun r is => .skipEq fun cf went => ?_) (.ret nofun)
+  cases cf with
+  | Break => exact .skipEq fun _ failed => .ret fun _ _ is => (Moved.failed failed is).elim
+  | Continue v =>
+  refine .skip fun _ => .skip fun _ => .skip fun cf => ?_
+  cases cf with
+  | Break => exact .skipEq fun _ failed => .ret fun _ _ is => (Moved.failed failed is).elim
+  | Continue =>
+  refine .skip fun _ => .skip fun cf => ?_
+  cases cf with
+  | Break => exact .skipEq fun _ failed => .ret fun _ _ is => (Moved.failed failed is).elim
+  | Continue =>
+    refine .ret fun _ _ eq => ?_
+    cases eq
+    exact ⟨⟨rfl, rfl⟩, by rw [run, Moved.held is went]⟩
+
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.TransitionState.deliver
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.TransitionState.activate_causes
+prove_moves RustTime.scalar.TransitionState.host_parts_mut
+prove_moves RustTime.scalar.TransitionState.host_state_mut
+
+namespace Moved.scalar.host.TransitionState
+
+variable (x : RustTime.scalar.TransitionState) (now : U64) (asks : Asks) (SPRAY : Bool) (self : RustTime.scalar.TransitionState)
+  (node : image.NodeDescriptor) (parent : event.Event)
+
+theorem host_tcp_data_arrival (DCTCP : Bool) (packet : image.PacketDescriptor) (header : image.TcpDataHeader) (children : alloc.vec.Vec event.Event)
+    (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
+    (asked : SPRAY = true → ∀ reply v, self.spray_packet_choice packet.id = ok (some v) → ReplyTo packet reply → NextNumber self node reply.id → asks reply v) :
+    Yields (RustTime.scalar.host.TransitionState.host_tcp_data_arrival SPRAY DCTCP self node parent packet header children)
+      fun a => SprayMoves now asks x a.2.1 := by
+  unfold RustTime.scalar.host.TransitionState.host_tcp_data_arrival
+  walk x now asks
+  case _ =>
+    rename_i spray v is
+    subst spray is
+    obtain ⟨answers, number⟩ := tcp_answers _ ‹RustTime.scalar.tcp.reply _ _ _ _ _ _ _ _ _ = _› _ (Moved.passed ‹_›)
+    exact asked rfl _ _ (show RustTime.scalar.host.TransitionState.echoed_choice true _ _ = _ from ‹_›) answers
+      (.parts ‹self.host_parts_mut _ = _› ‹_› ‹_› number)
+
+theorem host_roce_selective_data_arrival (packet : image.PacketDescriptor) (header : image.RoceDataHeader) (children : alloc.vec.Vec event.Event)
+    (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
+    (asked : SPRAY = true → ∀ reply v, self.spray_packet_choice packet.id = ok (some v) → ReplyTo packet reply → NextNumber self node reply.id → asks reply v) :
+    Yields (RustTime.scalar.host.TransitionState.host_roce_selective_data_arrival SPRAY self node parent packet header children)
+      fun a => SprayMoves now asks x a.2.1 := by
+  unfold RustTime.scalar.host.TransitionState.host_roce_selective_data_arrival
+  walk x now asks
+  case _ =>
+    rename_i spray v is
+    subst spray is
+    obtain ⟨answers, is⟩ := selective_answers _ ‹RustTime.scalar.selective.reply _ _ = _›
+    have number := selective_feedback _ ‹RustTime.scalar.selective.answer _ _ _ _ _ _ _ _ _ _ _ _ _ = _› _ _ _ (Moved.passed ‹_›)
+    exact asked rfl _ _ (show RustTime.scalar.host.TransitionState.echoed_choice true _ _ = _ from ‹_›) answers
+      (.parts ‹self.host_parts_mut _ = _› ‹_› ‹_› (is ▸ number))
+
+theorem host_dcqcn_data_arrival (packet : image.PacketDescriptor) (position : Usize) (children : alloc.vec.Vec event.Event)
+    (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
+    (asked : SPRAY = true → ∀ reply v, self.spray_packet_choice packet.id = ok (some v) → ReplyTo packet reply → NextNumber self node reply.id → asks reply v) :
+    Yields (RustTime.scalar.host.TransitionState.host_dcqcn_data_arrival SPRAY self node parent packet position children)
+      fun a => SprayMoves now asks x a.2.1 := by
+  unfold RustTime.scalar.host.TransitionState.host_dcqcn_data_arrival
+  walk x now asks
+  case _ =>
+    rename_i spray v is
+    subst spray is
+    obtain ⟨answers, number⟩ := cnp_answers _ ‹RustTime.scalar.dcqcn.notify _ _ _ _ _ _ _ _ _ _ = _› _ _ (Moved.passed ‹_›)
+    exact asked rfl _ _ (show RustTime.scalar.host.TransitionState.echoed_choice true _ _ = _ from ‹_›) answers
+      (.state ‹self.host_state_mut _ = _› ‹_› ‹_› number)
+
+end Moved.scalar.host.TransitionState
+
+/-- The choice of the data packet that `a` names, which a host has in the state `x`, goes to the reply that the host makes to this packet. -/
+def Echo (x : RustTime.scalar.TransitionState) (node : image.NodeDescriptor) (a : event.PayloadId) : Asks := fun reply value =>
+  ∃ packet, x.packet a = ok (.Ok packet) ∧ HostArm.forward packet.kind = true ∧ x.spray_packet_choice packet.id = ok (some value) ∧ ReplyTo packet reply ∧
+    NextNumber x node reply.id
+
+prove_moves RustTime.scalar.host.TransitionState.host_roce_selective_feedback_arrival
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.TransitionState.note_plain_packet
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.TransitionState.note_marked_choice
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.TransitionState.host_credit_return_arrival
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.TransitionState.host_dcqcn_cnp_arrival
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.TransitionState.host_notify_arrival
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.TransitionState.host_pfc_remote_arrival
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.TransitionState.host_roce_data_arrival
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.TransitionState.host_roce_feedback_arrival
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.TransitionState.host_tcp_ack_arrival
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.TransitionState.host_hpcc_data_arrival
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.TransitionState.host_hpcc_feedback_arrival
+
+namespace Moved.scalar.host.TransitionState
+
+variable (x : RustTime.scalar.TransitionState) (now : U64) (asks : Asks) (SPRAY : Bool) (self : RustTime.scalar.TransitionState)
+  (node : image.NodeDescriptor) (parent : event.Event)
+
+theorem host_remote_arrival_maybe_selective (packet : image.PacketDescriptor) (children : alloc.vec.Vec event.Event)
+    (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
+    (asked : SPRAY = true → HostArm.forward packet.kind = true → ∀ reply v, self.spray_packet_choice packet.id = ok (some v) →
+      ReplyTo packet reply → NextNumber self node reply.id → asks reply v) :
+    Yields (RustTime.scalar.host.TransitionState.host_remote_arrival_maybe_selective SPRAY self node parent packet children)
+      fun a => SprayMoves now asks x a.2.1 := by
+  unfold RustTime.scalar.host.TransitionState.host_remote_arrival_maybe_selective
+  walk x now asks
+  case asked =>
+    rename_i on reply v drawn answers number
+    exact asked on (by rw [is]; rfl) reply v drawn answers number
+
+/-- If it does not take the packet, the state is the same. -/
+theorem maybe_same (packet : image.PacketDescriptor) (children : alloc.vec.Vec event.Event) :
+    Yields (RustTime.scalar.host.TransitionState.host_remote_arrival_maybe_selective SPRAY self node parent packet children)
+      fun a => a.1 = .Ok false → a.2.1 = self := by
+  unfold RustTime.scalar.host.TransitionState.host_remote_arrival_maybe_selective
+  repeat' (first | (refine .skipEq ?_; intro a run) | refine .ret ?_ | split | dsimp only)
+  all_goals first
+    | exact fun _ => rfl
+    | exact fun is => (Moved.failed run is).elim
+    | (intro is; simp at is)
+
+theorem host_remote_arrival (HPCC : Bool) (children : alloc.vec.Vec event.Event)
+    (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
+    (asked : SPRAY = true → ∀ reply v, Echo self node parent.payload reply v → asks reply v) :
+    Yields (RustTime.scalar.host.TransitionState.host_remote_arrival HPCC SPRAY self node parent children)
+      fun a => SprayMoves now asks x a.2.1 := by
+  unfold RustTime.scalar.host.TransitionState.host_remote_arrival
+  walk x now asks
+  all_goals
+    rename_i reply v drawn answers number
+    refine asked ‹_› reply v ⟨_, Moved.read ‹self.packet _ = _› ‹_›, ?_, ?_, answers, ?_⟩
+    · first | assumption | (rw [‹image.PacketDescriptor.kind _ = _›]; rfl)
+    · first
+        | exact drawn
+        | exact maybe_same _ _ _ _ _ _ _ ‹RustTime.scalar.host.TransitionState.host_remote_arrival_maybe_selective _ _ _ _ _ _ = _›
+            (Moved.refused ‹_› ‹_›) ▸ drawn
+    · first
+        | exact number
+        | exact maybe_same _ _ _ _ _ _ _ ‹RustTime.scalar.host.TransitionState.host_remote_arrival_maybe_selective _ _ _ _ _ _ = _›
+            (Moved.refused ‹_› ‹_›) ▸ number
+
+end Moved.scalar.host.TransitionState
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.TransitionState.host_tx_ready
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.TransitionState.host_tx_complete
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.switch.TransitionState.switch_tx_ready_with
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.switch.TransitionState.switch_tx_complete
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.switch.TransitionState.switch_remote_arrival
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.TransitionState.dispatch_host_pacing_timer
+
+/-- The dispatcher runs the handler of the event. Only the arrival of a packet at a host copies a choice. -/
+theorem Moved.scalar.TransitionState.dispatch_selected (x : RustTime.scalar.TransitionState) (now : U64) (asks : Asks) (HPCC SPRAY : Bool)
+    (self : RustTime.scalar.TransitionState) (node : image.NodeDescriptor) (handler : model.TransitionHandler) (parent : event.Event)
+    (children : alloc.vec.Vec event.Event) (outbound : Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt))
+    (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
+    (asked : SPRAY = true → ∀ reply v, Echo self node parent.payload reply v → asks reply v) :
+    Yields (RustTime.scalar.TransitionState.dispatch_selected HPCC SPRAY self node handler parent children outbound)
+      fun a => SprayMoves now asks x a.2.1 := by
+  unfold RustTime.scalar.TransitionState.dispatch_selected
+  walk x now asks
+
 set_option maxHeartbeats 4000000 in
 prove_moves RustTime.scalar.TransitionState.dispatch_swift_selected
 
-/-- **A call of the dispatcher changes the sprayer only by the four shipped functions**, and each injection and each note has the time
-    of the event. -/
+/-- **A call of the dispatcher changes the sprayer only by the four shipped functions**. Each injection and each note has the time
+    of the event, and each copy gives a reply the choice of the data packet of the event that it answers. -/
 theorem dispatch_moves {HPCC SPRAY SWIFT : Bool} {x y : RustTime.scalar.TransitionState} {node : image.NodeDescriptor}
     {handler : model.TransitionHandler} {a : event.Event} {old children : alloc.vec.Vec event.Event} {r}
     (run : (RustTime.scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT).dispatch_into x node handler a old =
-      ok (r, y, children)) : SprayMoves a.key.time_ns x y := by
+      ok (r, y, children)) : SprayMoves a.key.time_ns (Echo x node a.payload) x y := by
   have ends : Yields ((RustTime.scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT).dispatch_into x node handler a old)
-      fun a' => SprayMoves a.key.time_ns x a'.2.1 := by
+      fun a' => SprayMoves a.key.time_ns (Echo x node a.payload) x a'.2.1 := by
     change Yields (Std.bind _ _) _
     refine .skip fun _ => .branch ?_ ?_
-    · refine .bind _ (Moved.scalar.TransitionState.dispatch_swift_selected x _ _ _ _ _ _ .refl rfl) ?_
+    · refine .bind _ (Moved.scalar.TransitionState.dispatch_swift_selected x _ (Echo x node a.payload) _ _ _ _ _ .refl rfl) ?_
       rintro ⟨r, y, c⟩ h; exact .ret h
-    · refine .bind _ (Moved.scalar.TransitionState.dispatch_selected x _ _ _ _ _ _ _ _ _ .refl rfl) ?_
+    · refine .bind _ (Moved.scalar.TransitionState.dispatch_selected x _ _ _ _ _ _ _ _ _ _ .refl rfl fun _ _ _ => id) ?_
       rintro ⟨r, y, c, _⟩ h; exact .ret h
   exact ends _ run
 

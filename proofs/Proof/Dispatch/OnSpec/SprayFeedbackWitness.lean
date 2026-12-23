@@ -4,7 +4,7 @@ import Proof.Dispatch.OnSpec.SprayFeedbackRun
 /-! # A compiled image meets the premises about the mode `Feedback`
 
 The compiler makes the image of [SprayFeedback.toml](../../../../tests/accept/SprayFeedback.toml): one flow over the two paths of a
-rail fabric, with four values and a hold time of 5000 ns. The validator accepts it (`image_accepted`), and it has all premises of `feedback_run` about an image. The
+rail fabric, with four values and a hold time of 5000 ns. The validator accepts it (`image_accepted`), and it has all premises of `spraying_on_spec` about an image. The
 last theorem evaluates the specification on it: a congestion note blocks the value of the first packet, and the selection leaves it out
 until the hold time is over. -/
 
@@ -19,7 +19,7 @@ open OnSpec SpraySpec SprayProof
 
 attribute [local congr] lazy
 
-/-- **The premises of `feedback_run` about the image hold together.** -/
+/-- **The premises of `spraying_on_spec` about the image hold together.** -/
 theorem feedback_applies : Woven compiled plan ∧ compiled.spray = some plan ∧ plan.config.mode = .Feedback ∧
     spray.config_valid plan.config = ok true ∧ Unblocked plan ∧ plan.packet_choices.val.length ≤ 2 ^ 30 := by
   refine ⟨woven, planned, rfl, ?_, ?_, by decide +kernel⟩
