@@ -46,15 +46,18 @@ theorem accepted_run (a : Accepted HPCC SPRAY SWIFT im last')
     · exact a.watching.2 plain
   exact whole_run a.premises.1 start o ops tables.used a.walks watching tables.channels (tables.marked ▸ a.premises.2) fallback startup calls memory
 
-omit [Ord M] in
 /-- **Every step of a run without Swift of an accepted image is the step of its specification, or it is listed in
-    `Unlinked`.** The states of the senders and receivers at the start come from `Accepted` and `Starts` alone. -/
-theorem accepted_on_spec (a : Accepted HPCC SPRAY false im last') (start : Start.Starts im mode x) {q last : Queue HeapT M}
+    `Unlinked`**, and no row of a stage is open. The states of the senders and receivers at the start come from `Accepted`, the checks of
+    the stages and `Starts` alone. -/
+theorem accepted_on_spec (a : Accepted HPCC SPRAY false im last') (stages : OnSpec.Startable im) (rates : OnSpec.RatesAll im)
+    (start : Start.Starts im mode x) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
+    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) {q last : Queue HeapT M}
     {before after : MachineState Rows} {y : Y} {final : State} {frames : List (Frame Rows)}
     (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
-    ∀ f ∈ frames, OnSpec.OnSpec (Start.first HPCC SPRAY c d sides im x log).setting f ∨ OnSpec.Unlinked (Start.first HPCC SPRAY c d sides im x log).setting f :=
-  OnSpec.run_on_spec a.premises.1 a.checked start run
+    ∀ f ∈ frames, OnSpec.OnSpec (Start.first HPCC SPRAY c d sides im x log).setting f ∨
+      OnSpec.Unlinked False (Start.first HPCC SPRAY c d sides im x log).setting f :=
+  OnSpec.run_on_spec a.premises.1 a.checked stages rates start o run
 
 omit [Ord M] in
 /-- **Every step of a run with Swift of an accepted image is the step of its specification, or it is listed in

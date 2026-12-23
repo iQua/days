@@ -59,7 +59,7 @@ inductive SwiftOnSpec (r : Setting HeapT M A Y) : Frame Rows → Prop
 /-- **The steps of a run with Swift whose link to a specification is not yet proved.** -/
 inductive SwiftUnlinked (r : Setting HeapT M A Y) : Frame Rows → Prop
   /-- The step is one of a run without Swift. -/
-  | common {f} (row : Unlinked r f) : SwiftUnlinked r f
+  | common {f} (row : Unlinked True r f) : SwiftUnlinked r f
   /-- A pause frame or a credit return arrives at a host of an image with stages, or where a sender with HPCC
       waits. The step `first` of the shared handler is open, as in a run without Swift. The restarts of the Swift senders
       are on the specification. -/
@@ -86,7 +86,7 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
   cases swift_call hpcc call with
   | common call =>
     have rest : SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∨ SwiftUnlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ :=
-      (host_step one ruled separate now told all.2.2.2 all.2.2.1 (fun flat => hpcc ▸ recovers flat) phase sources constants sized (fun flat _ => linked flat) classes flowed time call).imp .common .common
+      (host_step one ruled separate now told all.2.2.2 all.2.2.1 (fun flat => hpcc ▸ recovers flat) (fun open' => absurd trivial open') phase sources constants sized (fun flat _ => linked flat) classes flowed time call).imp .common .common
     cases h with
     | HostRetransmissionTimeout =>
       rcases _root_.id call with ⟨ticks, alarm⟩ | _
@@ -171,7 +171,7 @@ theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} 
       (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) all (phased sync pending) links recovers p.routed.classed sources checks.constants
       (fun kind _ _ came => brought_sized listed fits sync pending kind came)
       (Start.Passed.flow_of p) (time.trans_eq stop) called
-  | switch => exact (switch_step (port sync member pending) (phased sync pending) p.routed.classed good (swift_switch_call called)).imp .common .common
+  | switch => exact (switch_step (S := True) (port sync member pending) (phased sync pending) p.routed.classed good (swift_switch_call called)).imp .common .common
 
 section
 open Start

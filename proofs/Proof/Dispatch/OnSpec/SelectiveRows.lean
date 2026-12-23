@@ -147,10 +147,10 @@ theorem selective_timeout_row {image : SimulationImage Rows} {h : model.Transiti
 
 /-- **Each tick of a sender with selective recovery is a step of the specification.** A tick that is not for a Go-back-N pair is for
     such a sender, or for one that uses HPCC or Swift. -/
-theorem selective_tick {seq : Nat} {flow : event.FlowId} {b : Born} (one : OneSender net) (now : OccursAt net slot input.privateState.rest)
+theorem selective_tick {H : Bool} {seq : Nat} {flow : event.FlowId} {b : Born} (one : OneSender net) (now : OccursAt net slot input.privateState.rest)
     (senders : Senders net ⟨id, .host, slot⟩ input)
     (flowed : ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, ∃ f, flowOf net g.flow = some f)
-    (good : Recovering HPCC net ⟨id, .host, slot⟩ input) (does : PairTicks HPCC flow input.privateState.rest (idle input) a b)
+    (good : Recovering H net ⟨id, .host, slot⟩ input) (does : PairTicks HPCC flow input.privateState.rest (idle input) a b)
     (follows : Follows a seq (takes input a none b) res) (other : OtherPair input.privateState.rest flow.val) :
     SelectiveTick net a seq input res ∨ OtherSender input.privateState.rest flow.val := by
   obtain ⟨found, position, g, count, step, g', next, sourced, pfc, sel, finds, at', which, size, run, rfl⟩ := does
@@ -176,7 +176,7 @@ theorem selective_tick {seq : Nat} {flow : event.FlowId} {b : Born} (one : OneSe
   rw [now.occurs.image] at size
   obtain ⟨cls, class'⟩ := sender_class flowed senders now at'
   subst own
-  have good : Recovers HPCC net _ _ _ _ := good
+  have good : Recovers H net _ _ _ _ := good
   obtain ⟨r', s', spec, stored, kind', _, named⟩ := (good.live _ g r s at' kind look).ticks kind class' borrow run
   exact .inl ⟨position, g, g', r, r', s, s', count, next, sourced, cls, step, pfc, sel, _, at', kind, look, size, class', spec, kind',
     stored ▸ records_of borrow named, rfl, follows⟩
