@@ -242,7 +242,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
     grows (by rw [news]; exact M.distinct) ?counted (by rw [M.join]) ?brought ?own ?again ?starts ?heads ?home ?onward (run.booked there) (run.carried there)
     empty batch wires (by rw [here]; exact M.does) M.wake M.rest M.waiting timers still drawn.adds (fun p now => (drawn.noted p now).imp_right fun inside => ?noted) M.renewed M.flag M.form (.logs still one.single stateAt M.logs) ?shows ?fit ?laters
     ?queued ?records M.does.due_now ?holds ?logs stays run.mode
-    ⟨ps, M.books, ?books, .all M.injects fun q is => (M.data q is).2.1⟩
+    ⟨ps, M.books, ?books, drawn.drives M.distinct (fun q is => .inr (M.data q is).2.1) nofun⟩
   case holds =>
     rintro _ ((is | is) | books)
     · change kind a.kind = _ at is; rw [kindA] at is; cases is

@@ -599,6 +599,117 @@ theorem copied_held {runtime : scalar.SprayRuntime} {payload : event.PayloadId} 
       simpa [StoreSpec.Map.put, choiceOf, eq] using h
   · cases is; exact .inl (.inr ⟨runtime, sprayer, h⟩)
 
+/-- **An injection in the mode `Feedback`** gives a choice to no packet but its own, and this is the one that the specification selects. -/
+theorem feedback_held {now : U64} {flow : event.FlowId} {payload p : event.PayloadId} {value : U32} {r} (table : FeedbackTable im plan now.val x)
+    (spraying : im.spray = some plan) (mode : plan.config.mode = .Feedback)
+    (run : scalar.TransitionState.spray_commit_injection x flow payload now = ok (r, y)) (has : Held y p value) :
+    Held x p value ∨ payload = p ∧ r = .Ok () ∧ ∃ f f', Selected im plan now.val x y flow p f f' value := by
+  have whole := table
+  obtain ⟨net, runtime, flows, caches, sprayer, dense, size, _, inv, _⟩ := table
+  have back : ∀ sfs, Held { x with spray := some { runtime with flows := sfs } } p value → Held x p value := by
+    rintro sfs (h | ⟨_, is, h⟩)
+    · left; simpa only [choiceNow, sprayer, Option.bind_some] using h
+    · cases is; exact .inr ⟨runtime, sprayer, h⟩
+  have ends : Yields (scalar.TransitionState.spray_commit_injection x flow payload now) fun a => Held a.2 p value → Held x p value ∨
+      payload = p ∧ a.1 = .Ok () ∧ choiceNow x p = none ∧ choiceNow a.2 p = some value ∧ ∃ f, entryNow x flow = some f ∧ f.routed = true := by
+    unfold scalar.TransitionState.spray_commit_injection
+    rw [sprayer, net, spraying]
+    dsimp only
+    rw [store_get choiceInst choiceCopy choiceOf choice_reads _ inv, bind_ok]
+    split
+    · exact .ret .inl
+    rename_i free
+    refine .bind (fun a => a.1.elim True fun e => entryNow x flow = some e.1) ?_ ?_
+    · rintro ⟨o, put⟩ lent
+      rw [dense] at lent
+      obtain ⟨rfl, _⟩ | ⟨f, c, rfl, atF, _⟩ := flow_borrowed size lent
+      · trivial
+      · simp only [entryNow, sprayer, Option.bind_some, dense, atF, Option.elim]
+    rintro ⟨o, put⟩ entry
+    cases o with
+    | none => exact .ret fun h => .inl (back _ h)
+    | some e =>
+    obtain ⟨sf, cache⟩ := e
+    simp only [Option.elim] at entry
+    dsimp only [uncurry]
+    split
+    swap; · exact .ret fun h => .inl (back _ h)
+    rename_i routed
+    refine .skip fun _ => .skip fun _ => .skip fun _ => .skip fun _ => .skip fun _ => ?_
+    rw [mode]
+    dsimp only
+    split
+    · exact .ret fun h => .inl (back _ h)
+    refine .skip ?_
+    rintro ⟨_, _, _⟩
+    refine .skip fun _ => .skip fun cf => ?_
+    cases cf with
+    | Break => exact .skip fun _ => .ret fun h => .inl (back _ h)
+    | Continue v =>
+    obtain ⟨v, _⟩ := v
+    refine .bind (fun a => StoreProof.storeMap choiceOf a.2 = (StoreProof.storeMap choiceOf runtime.packets).put (choiceOf ⟨payload, v⟩) ⟨payload, v⟩) ?_ ?_
+    · rintro ⟨o', ps⟩ insert
+      obtain ⟨t, step, _, view, _⟩ := store_insert choiceInst choiceCopy choiceOf choice_reads runtime.packets inv ⟨payload, v⟩
+        (store_insert_room choiceInst choiceCopy choiceOf choice_reads runtime.packets inv ⟨payload, v⟩ insert)
+      obtain ⟨-, rfl⟩ := Prod.mk.inj (same (insert.symm.trans step))
+      exact view
+    · rintro ⟨_, ps⟩ view
+      refine .ret fun h => ?_
+      by_cases eq : payload = p
+      · subst eq
+        rcases h with h | ⟨_, is, h⟩
+        · refine .inr ⟨rfl, rfl, ?_, h, sf, entry, routed⟩
+          simp only [choiceNow, sprayer, Option.bind_some]
+          cases there : StoreProof.storeMap choiceOf runtime.packets payload.val with
+          | none => rfl
+          | some _ => rw [there] at free; exact absurd rfl free
+        · cases is; exact .inl (.inr ⟨runtime, sprayer, h⟩)
+      · left
+        rcases h with h | ⟨_, is, h⟩
+        · left
+          have ne : p.val ≠ payload.val := fun h => eq (UScalar.eq_of_val_eq h.symm)
+          simp only [choiceNow, Option.bind_some, view] at h
+          simp only [choiceNow, sprayer, Option.bind_some]
+          simpa [StoreSpec.Map.put, choiceOf, ne] using h
+        · cases is; exact .inr ⟨runtime, sprayer, h⟩
+  rcases ends _ run has with old | ⟨rfl, ok', none', now', f, here, routed⟩
+  · exact .inl old
+  · dsimp only at ok' now'
+    subst ok'
+    obtain ⟨f', v, selected⟩ := (feedback_injected whole spraying mode run).2.selected none' here routed
+    obtain rfl := Option.some.inj (selected.drawn.symm.trans now')
+    exact .inr ⟨rfl, rfl, f, f', selected⟩
+
+
+/-- **A congestion note** gives no packet a choice. -/
+theorem noted_held {runtime : scalar.SprayRuntime} {now : U64} {flow : event.FlowId} {v value : U32} {p : event.PayloadId} {r}
+    (sprayer : x.spray = some runtime) (run : scalar.TransitionState.spray_record_marked_feedback x flow now v = ok (r, y)) (has : Held y p value) :
+    Held x p value := by
+  have back : ∀ sfs, Held { x with spray := some { runtime with flows := sfs } } p value → Held x p value := by
+    rintro sfs (h | ⟨_, is, h⟩)
+    · left; simpa only [choiceNow, sprayer, Option.bind_some] using h
+    · cases is; exact .inr ⟨runtime, sprayer, h⟩
+  have ends : Yields (scalar.TransitionState.spray_record_marked_feedback x flow now v) fun a => Held a.2 p value → Held x p value := by
+    unfold scalar.TransitionState.spray_record_marked_feedback
+    rw [sprayer]
+    split
+    · exact .ret id
+    refine .skip fun _ => .branch (.ret id) (.skip ?_)
+    rintro ⟨o, back'⟩
+    cases o with
+    | none => exact .ret (back _)
+    | some p =>
+    obtain ⟨sf, sec⟩ := p
+    refine .branch (.skip ?_) (.ret (back _))
+    rintro ⟨o, back''⟩
+    cases o with
+    | none => exact .ret (back _)
+    | some fb =>
+      refine .skip ?_
+      rintro ⟨_, _⟩
+      exact .branch (.ret (back _)) (.ret (back _))
+  exact ends _ run has
+
 /-- **Where the choice of a packet comes from**: the specification selected it at an injection of this packet, or the packet is a reply
     and `asks` permits the choice for it. -/
 inductive Origin (im : image.SimulationImage) (plan : spray.SprayImage) (now : U64) (asks : Asks) (p : event.PayloadId) (value : U32) : Prop
@@ -618,105 +729,10 @@ theorem SprayMove.origin {now : U64} {asks : Asks} {p : event.PayloadId} {value 
     rcases (copied_held sprayer inv run).2 _ _ has with old | ⟨is, rfl⟩
     · exact .inl old
     · exact .inr (.copied reply is asked)
-  | note flow v r _ run =>
-    left
-    have back : ∀ sfs, Held { x with spray := some { runtime with flows := sfs } } p value → Held x p value := by
-      rintro sfs (h | ⟨_, is, h⟩)
-      · left; simpa only [choiceNow, sprayer, Option.bind_some] using h
-      · cases is; exact .inr ⟨runtime, sprayer, h⟩
-    have ends : Yields (scalar.TransitionState.spray_record_marked_feedback x flow now v) fun a => Held a.2 p value → Held x p value := by
-      unfold scalar.TransitionState.spray_record_marked_feedback
-      rw [sprayer]
-      split
-      · exact .ret id
-      refine .skip fun _ => .branch (.ret id) (.skip ?_)
-      rintro ⟨o, back'⟩
-      cases o with
-      | none => exact .ret (back _)
-      | some p =>
-      obtain ⟨sf, sec⟩ := p
-      refine .branch (.skip ?_) (.ret (back _))
-      rintro ⟨o, back''⟩
-      cases o with
-      | none => exact .ret (back _)
-      | some fb =>
-        refine .skip ?_
-        rintro ⟨_, _⟩
-        exact .branch (.ret (back _)) (.ret (back _))
-    exact ends _ run has
+  | note flow v r _ run => exact .inl (noted_held sprayer run has)
   | inject packet r run =>
-    have back : ∀ sfs, Held { x with spray := some { runtime with flows := sfs } } p value → Held x p value := by
-      rintro sfs (h | ⟨_, is, h⟩)
-      · left; simpa only [choiceNow, sprayer, Option.bind_some] using h
-      · cases is; exact .inr ⟨runtime, sprayer, h⟩
-    have ends : Yields (scalar.TransitionState.spray_commit_injection x packet.flow packet.id now) fun a => Held a.2 p value → Held x p value ∨
-        packet.id = p ∧ a.1 = .Ok () ∧ choiceNow x p = none ∧ choiceNow a.2 p = some value ∧ ∃ f, entryNow x packet.flow = some f ∧ f.routed = true := by
-      unfold scalar.TransitionState.spray_commit_injection
-      rw [sprayer, net, spraying]
-      dsimp only
-      rw [store_get choiceInst choiceCopy choiceOf choice_reads _ inv, bind_ok]
-      split
-      · exact .ret .inl
-      rename_i free
-      refine .bind (fun a => a.1.elim True fun e => entryNow x packet.flow = some e.1) ?_ ?_
-      · rintro ⟨o, put⟩ lent
-        rw [dense] at lent
-        obtain ⟨rfl, _⟩ | ⟨f, c, rfl, atF, _⟩ := flow_borrowed size lent
-        · trivial
-        · simp only [entryNow, sprayer, Option.bind_some, dense, atF, Option.elim]
-      rintro ⟨o, put⟩ entry
-      cases o with
-      | none => exact .ret fun h => .inl (back _ h)
-      | some e =>
-      obtain ⟨sf, cache⟩ := e
-      simp only [Option.elim] at entry
-      dsimp only [uncurry]
-      split
-      swap; · exact .ret fun h => .inl (back _ h)
-      rename_i routed
-      refine .skip fun _ => .skip fun _ => .skip fun _ => .skip fun _ => .skip fun _ => ?_
-      rw [mode]
-      dsimp only
-      split
-      · exact .ret fun h => .inl (back _ h)
-      refine .skip ?_
-      rintro ⟨_, _, _⟩
-      refine .skip fun _ => .skip fun cf => ?_
-      cases cf with
-      | Break => exact .skip fun _ => .ret fun h => .inl (back _ h)
-      | Continue v =>
-      obtain ⟨v, _⟩ := v
-      refine .bind (fun a => StoreProof.storeMap choiceOf a.2 = (StoreProof.storeMap choiceOf runtime.packets).put (choiceOf ⟨packet.id, v⟩) ⟨packet.id, v⟩) ?_ ?_
-      · rintro ⟨o', ps⟩ insert
-        obtain ⟨t, step, _, view, _⟩ := store_insert choiceInst choiceCopy choiceOf choice_reads runtime.packets inv ⟨packet.id, v⟩
-          (store_insert_room choiceInst choiceCopy choiceOf choice_reads runtime.packets inv ⟨packet.id, v⟩ insert)
-        obtain ⟨-, rfl⟩ := Prod.mk.inj (same (insert.symm.trans step))
-        exact view
-      · rintro ⟨_, ps⟩ view
-        refine .ret fun h => ?_
-        by_cases eq : packet.id = p
-        · subst eq
-          rcases h with h | ⟨_, is, h⟩
-          · refine .inr ⟨rfl, rfl, ?_, h, sf, entry, routed⟩
-            simp only [choiceNow, sprayer, Option.bind_some]
-            cases there : StoreProof.storeMap choiceOf runtime.packets packet.id.val with
-            | none => rfl
-            | some _ => rw [there] at free; exact absurd rfl free
-          · cases is; exact .inl (.inr ⟨runtime, sprayer, h⟩)
-        · left
-          rcases h with h | ⟨_, is, h⟩
-          · left
-            have ne : p.val ≠ packet.id.val := fun h => eq (UScalar.eq_of_val_eq h.symm)
-            simp only [choiceNow, Option.bind_some, view] at h
-            simp only [choiceNow, sprayer, Option.bind_some]
-            simpa [StoreSpec.Map.put, choiceOf, ne] using h
-          · cases is; exact .inr ⟨runtime, sprayer, h⟩
-    rcases ends _ run has with old | ⟨rfl, ok', none', now', f, here, routed⟩
+    rcases feedback_held whole spraying mode run has with old | ⟨is, rfl, f, f', selected⟩
     · exact .inl old
-    · dsimp only at ok' now'
-      subst ok'
-      obtain ⟨f', v, selected⟩ := (feedback_injected whole spraying mode run).2.selected none' here routed
-      obtain rfl := Option.some.inj (selected.drawn.symm.trans now')
-      exact .inr (.selected rfl whole selected run)
+    · subst is; exact .inr (.selected rfl whole selected run)
 
 end DispatchProof.OnSpec

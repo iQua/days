@@ -1,5 +1,5 @@
 import Proof.Dispatch.OnSpec.SprayAnswers
-import Proof.Dispatch.OnSpec.SprayDraw
+import Proof.Dispatch.OnSpec.SprayOrder
 import Proof.Dispatch.OnSpec.SprayFeedbackRun
 
 /-! # Spraying in a run of the shipped driver, in all four modes
@@ -729,9 +729,11 @@ theorem spray_start {mode : scalar.ObservationMode} {x : Rust} (woven : Woven im
     cases has.symm.trans (net ▸ is)
     exact ⟨_, caches, dense, size, rfl, fun i f c m _ atC _ on => by rw [off c (List.mem_of_getElem? atC)] at on; cases on⟩
 
-/-- **One call of the dispatcher**, from the state `z`. -/
+/-- **One call of the dispatcher**, from the state `z`. `frame` is the model's record of this call. -/
 structure SprayCall (d : Driver A Rust Y) (im : image.SimulationImage) (plan : spray.SprayImage) (z : Rust) (visit : Visit HeapT M Rust)
-    (node : image.NodeDescriptor) (handler : model.TransitionHandler) : Prop where
+    (node : image.NodeDescriptor) (handler : model.TransitionHandler) (frame : Frame Rows) : Prop where
+  /-- The record is one of this event. -/
+  event : frame.parent.payload = visit.parent.payload.val ∧ frame.parent.kind = EventProof.kind visit.parent.kind
   /-- The LP and the handler of the event. -/
   target : scalar.dispatch_target d.nodes visit.parent = ok (.Ok (node, handler))
   ran : ∃ old, d.ops.dispatch_into z node handler visit.parent old = ok (.Ok (), visit.shown, visit.children)
@@ -739,6 +741,9 @@ structure SprayCall (d : Driver A Rust Y) (im : image.SimulationImage) (plan : s
   /-- The call changes the sprayer only by steps of the specification at the time of the event. `Permits` ties each copy and each
       congestion note to the packet of the event. -/
   steps : SpraySteps im plan visit.parent.key.time_ns (Permits z node visit.parent.payload) z visit.shown
+  /-- **The call draws for the packets that it sends for the first time, for each once and in the order of the record**, and it draws for no other packet
+      (`InOrder`). These are the data packets of the record without the packet that the event brings from a link or takes to one. -/
+  order : InOrder im plan z visit.shown frame.parent frame.result.observedPackets
   /-- If a packet of a sprayed flow enters at its source and has no choice yet, the call injects this packet, and the specification draws its choice. -/
   enters : handler = .HostPacketArrival → ∀ packet, z.packet visit.parent.payload = ok (.Ok packet) → sprays im packet = true → choiceNow z packet.id = none →
     Enters im plan visit.parent.key.time_ns (Permits z node visit.parent.payload) packet z visit.shown
@@ -761,7 +766,9 @@ theorem calls_stepped {HPCC : Bool} (ops : d.ops = scalar.ScalarRun.Insts.Days_e
     {log : List (Visit HeapT M Rust)} (calls : Calls c d q x y old ts log last final) :
     ∀ {T : Nat}, SprayTable im plan T x → (∀ v ∈ log, T ≤ v.parent.key.time_ns.val) →
       log.Pairwise (fun v w => v.parent.key.time_ns.val ≤ w.parent.key.time_ns.val) →
-      ∀ i visit, log[i]? = some visit → ∃ z node handler, StartsAt d x log i z ∧ SprayCall d im plan z visit node handler ∧
+      ∀ i visit, log[i]? = some visit → ∃ z node handler, StartsAt d x log i z ∧
+        (∀ frame : Frame Rows, (frame.parent.payload = visit.parent.payload.val ∧ frame.parent.kind = EventProof.kind visit.parent.kind) →
+          InOrder im plan z visit.shown frame.parent frame.result.observedPackets → SprayCall d im plan z visit node handler frame) ∧
         ∀ p value, Held visit.shown p value → Held z p value ∨ DrawnBy im plan visit.parent.key.time_ns p value ∨
           ∃ packet reply, reply.id = p ∧ CopyFor z node visit.parent.payload packet reply value := by
   induction calls with
@@ -783,7 +790,7 @@ theorem calls_stepped {HPCC : Bool} (ops : d.ops = scalar.ScalarRun.Insts.Days_e
     cases i with
     | zero =>
       obtain rfl := Option.some.inj at'
-      refine ⟨x, node, h, rfl, ⟨target, ⟨old, dispatch⟩, here, steps, ?_, ?_, ?_, fun p value => moved.choice_stays here woven has⟩, fun p value held => (made p value held).imp_right fun o => o.imp_right ?_⟩
+      refine ⟨x, node, h, rfl, fun frame event order => ⟨event, target, ⟨old, dispatch⟩, here, steps, order, ?_, ?_, ?_, fun p value => moved.choice_stays here woven has⟩, fun p value held => (made p value held).imp_right fun o => o.imp_right ?_⟩
       · rintro rfl packet there sprayed none'
         exact (dispatch_injects there (sprays_iff.mp sprayed).1 dispatch').draws here woven has sprayed none'
       · rintro rfl packet value there heeds had sprayed
@@ -820,7 +827,7 @@ theorem ChoiceOf.later {x : Rust} {log : List (Visit HeapT M Rust)} {n m : Nat} 
 
 theorem choices_traced {HPCC SPRAY SWIFT : Bool} (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT) {x : Rust}
     {log : List (Visit HeapT M Rust)} (start : ∀ p value, Held x p value → ⟨p, value⟩ ∈ plan.packet_choices.val)
-    (calls : ∀ i visit, log[i]? = some visit → ∃ z node handler, StartsAt d x log i z ∧ SprayCall d im plan z visit node handler ∧
+    (calls : ∀ i visit, log[i]? = some visit → ∃ z node handler frame, StartsAt d x log i z ∧ SprayCall d im plan z visit node handler frame ∧
       ∀ p value, Held visit.shown p value → Held z p value ∨ DrawnBy im plan visit.parent.key.time_ns p value ∨
         ∃ packet reply, reply.id = p ∧ CopyFor z node visit.parent.payload packet reply value) :
     ∀ i visit, log[i]? = some visit → ∀ p value, Held visit.shown p value → ChoiceOf d im plan x log (i + 1) p value := by
@@ -828,14 +835,14 @@ theorem choices_traced {HPCC SPRAY SWIFT : Bool} (ops : d.ops = scalar.ScalarRun
   induction i with
   | zero =>
     intro visit at' p value held
-    obtain ⟨z, node, handler, rfl, call, made⟩ := calls 0 visit at'
+    obtain ⟨z, node, handler, _, rfl, call, made⟩ := calls 0 visit at'
     rcases made p value held with old | drawn | ⟨packet, reply, rfl, answers⟩
     · exact .image (start p value old)
     · exact .drawn Nat.zero_lt_one at' drawn
     · exact .copied Nat.zero_lt_one at' rfl call.target answers (.image (start _ _ (.inl answers.had)))
   | succ i ih =>
     intro visit at' p value held
-    obtain ⟨z, node, handler, entry, call, made⟩ := calls (i + 1) visit at'
+    obtain ⟨z, node, handler, _, entry, call, made⟩ := calls (i + 1) visit at'
     obtain ⟨u, ts, ts', there, take⟩ := entry
     rw [ops] at take
     have same' := (taken_still take).2
@@ -926,13 +933,47 @@ theorem drawn_path (on : r.SPRAY = true) (woven : Woven r.net plan) (has : r.net
     cases count'; exact less
   exact ⟨way, path, routes.aimed (eq g entry)⟩
 
+/-- The state from which a call starts is the same but for the timers that the driver took. -/
+theorem starts_same {HPCC SPRAY SWIFT : Bool} (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT) {x : Rust}
+    {log : List (Visit HeapT M Rust)} {i : Nat} {z z' : Rust} (one : StartsAt d x log i z) (two : StartsAt d x log i z') : z'.spray = z.spray := by
+  cases i with
+  | zero => cases one; cases two; rfl
+  | succ i =>
+    obtain ⟨u, _, _, at', take⟩ := one
+    obtain ⟨u', _, _, at'', take'⟩ := two
+    cases at'.symm.trans at''
+    rw [ops] at take take'
+    exact (taken_still take').2.trans (taken_still take).2.symm
+
+/-- **Each call of a run draws in the order of its record** (`InOrder`). -/
+theorem run_in_order {HPCC SPRAY SWIFT : Bool} (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT) (woven : Woven r.net plan)
+    (has : r.net.spray = some plan) {body : Body Rows} {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y}
+    {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)} (run : Execution c d r.image body r.shape q before x y last final log frames after)
+    {i : Nat} {visit : Visit HeapT M Rust} (at' : log[i]? = some visit) {z : Rust} (entry : StartsAt d x log i z) :
+    ∃ frame, frames[i]? = some frame ∧ (frame.parent.payload = visit.parent.payload.val ∧ frame.parent.kind = EventProof.kind visit.parent.kind) ∧
+      InOrder r.net plan z visit.shown frame.parent frame.result.observedPackets := by
+  have view := congrArg (·[i]?) run.batches
+  simp only [List.getElem?_map, at', Option.map_some] at view
+  obtain ⟨frame, there, eq⟩ := Option.map_eq_some_iff.mp view.symm
+  have parent : frame.parent = project c.marks visit.parent := congrArg Prod.fst eq
+  refine ⟨frame, there, by rw [parent]; exact ⟨rfl, rfl⟩, ?_⟩
+  obtain ⟨z', w, s, first, next, sync, _, _, drew⟩ := run.told i frame there
+  have still := (show r.During z' s from by obtain ⟨_, _, _, _, inv⟩ := sync; exact inv.2.2.2.2.2.2.2).still
+  obtain ⟨u, _, _, at'', take⟩ := next
+  cases at'.symm.trans at''
+  rw [ops] at take
+  exact (drew_in_order woven has still.choosing still.image (still.sprays.trans (by rw [has]; rfl)) drew).of (starts_same ops first entry)
+    (taken_still take).2.symm
+
 /-- **Spraying is on its specification in a whole run, in each of the four modes.** The image is an accepted one, `new` made the first state from it,
     and in the mode `Feedback` no value is blocked at the start.
 
     * Each call of the run changes the sprayer only by steps of the specification at the time of its event (`SprayCall`). An injection takes the
       value of `nextChoice`, which has one case for each mode, and a congestion note of the packet of the event is `onMarkedFeedback` in the mode `Feedback` and nothing in the
       others. A copy goes to the reply that the call makes, and it is the choice of the data packet of the event (`CopyFor`). A call that lets a
-      sprayed packet without a choice enter at its source injects this packet. If the packet of the event arrives at a host and tells of congestion that the
+      sprayed packet without a choice enter at its source injects this packet. The draws of the call are those for the data packets that the model records as
+      sent for the first time, one for each and in the order of the record (`SprayCall.order`). In the mode `Feedback` this fixes the number and the order of
+      the draws, and not that each packet has the value of its own place. If the packet of the event arrives at a host and tells of congestion that the
       host acts on (`Heeds`), the call makes the congestion note. If a data packet arrives and its receiver replies (`Replies`), the reply has the choice of the
       data packet after the call. Each other choice stays as it is until its packet is no longer stored.
     * Let the sprayer hold a choice for the packet `p` after the call `i`. Then `ChoiceOf` traces it back: the image has it, or the specification
@@ -942,11 +983,10 @@ theorem drawn_path (on : r.SPRAY = true) (woven : Woven r.net plan) (has : r.net
 theorem spraying_on_spec (on : r.SPRAY = true) {HPCC : Bool} (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC true false)
     (woven : Woven r.net plan) (has : r.net.spray = some plan) (few : plan.packet_choices.val.length ≤ 2 ^ 30)
     (valid : plan.config.mode = .Feedback → spray.config_valid plan.config = ok true ∧ Unblocked plan)
-    {S : StateFamily} {net : SimulationImage S} {body : Body S} {v : View S Rust}
-    {mode : scalar.ObservationMode} {q last : Queue HeapT M} {before after : MachineState S} {x final : Rust} {y : Y}
-    {log : List (Visit HeapT M Rust)} {frames : List (Frame S)}
-    (made : scalar.TransitionState.new r.net mode = ok (.Ok x)) (run : Execution c d net body v q before x y last final log frames after) :
-    ∀ i visit, log[i]? = some visit → (∃ z node handler, StartsAt d x log i z ∧ SprayCall d r.net plan z visit node handler) ∧
+    {body : Body Rows} {mode : scalar.ObservationMode} {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y}
+    {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)}
+    (made : scalar.TransitionState.new r.net mode = ok (.Ok x)) (run : Execution c d r.image body r.shape q before x y last final log frames after) :
+    ∀ i visit, log[i]? = some visit → (∃ z node handler frame, frames[i]? = some frame ∧ StartsAt d x log i z ∧ SprayCall d r.net plan z visit node handler frame) ∧
       ∀ p value, drawnFor visit.shown p = some value → ChoiceOf d r.net plan x log (i + 1) p value ∧
         ∀ (z : Rust) (t : MachineState Rows) (packet : image.PacketDescriptor) (e : StoreSpec.Entry image.PacketDescriptor),
           Synced r.image r.shape z t → z.spray = visit.shown.spray → packet.id = p → SwitchArm.packets z p.val = some e →
@@ -956,10 +996,19 @@ theorem spraying_on_spec (on : r.SPRAY = true) {HPCC : Bool} (ops : d.ops = scal
           (plan.config.mode = .Ecmp ∨ plan.config.mode = .Feedback → sprays r.net packet = true →
             ∃ g way, entryOf plan packet.flow = some g ∧ pathsOf r.values.chosen p = some way ∧ Routes r.net plan g value way) := by
   have calls := calls_stepped ops woven has run.calls (spray_start woven has valid few made) (fun _ _ => Nat.zero_le _) (times_sorted run)
-  have traced := choices_traced (plan := plan) ops (fun p value => first_held has few made) calls
+  have calls : ∀ i visit, log[i]? = some visit → ∃ z node handler frame, frames[i]? = some frame ∧ StartsAt d x log i z ∧
+      SprayCall d r.net plan z visit node handler frame ∧ ∀ p value, Held visit.shown p value → Held z p value ∨
+        DrawnBy r.net plan visit.parent.key.time_ns p value ∨ ∃ packet reply, reply.id = p ∧ CopyFor z node visit.parent.payload packet reply value := by
+    intro i visit at'
+    obtain ⟨z, node, handler, entry, call, made⟩ := calls i visit at'
+    obtain ⟨frame, there, event, order⟩ := run_in_order ops woven has run at' entry
+    exact ⟨z, node, handler, frame, there, entry, call frame event order, made⟩
+  have traced := choices_traced (plan := plan) ops (fun p value => first_held has few made) fun i visit at' =>
+    have ⟨z, node, handler, frame, _, rest⟩ := calls i visit at'
+    ⟨z, node, handler, frame, rest⟩
   intro i visit at'
-  obtain ⟨z, node, handler, entry, call, _⟩ := calls i visit at'
-  refine ⟨⟨z, node, handler, entry, call⟩, fun p value drawn => ⟨traced i visit at' p value (drawn_held drawn), ?_⟩⟩
+  obtain ⟨z, node, handler, frame, there, entry, call, _⟩ := calls i visit at'
+  refine ⟨⟨z, node, handler, frame, there, entry, call⟩, fun p value drawn => ⟨traced i visit at' p value (drawn_held drawn), ?_⟩⟩
   rintro z t packet e sync sprayer rfl stored alike
   have drawn : drawnFor z packet.id = some value := by unfold drawnFor at drawn ⊢; rw [sprayer]; exact drawn
   exact ⟨fun way decoded => held_path on woven has sync stored alike decoded drawn, fun mode sprayed =>

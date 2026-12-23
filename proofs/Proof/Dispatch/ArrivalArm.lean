@@ -493,9 +493,13 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
       exact (List.Perm.of_eq (E.queue (sentBits := sentBits) (fix.carried a.payload.val a.target.val)).symm).mem_iff.mpr
         (E.order.mem_iff.mpr (List.mem_append_right _ is))) renewed E.flag (by obtain ⟨_, hostsY, _⟩ := E.rows; rw [hostsY]; exact tabled_retable table) segments ?shows ?fit ?laters ?queued ?records
     (E.sources sentBits).due (fun off => nomatch off) ?logs stays run.mode
-    ⟨e.descriptor :: b.fresh, E.books, ?books, .all E.draws ?data⟩
+    ⟨e.descriptor :: b.fresh, E.books, ?books, drawn.drives ?distinct ?data nofun⟩
+  case distinct =>
+    rw [List.map_cons, List.nodup_cons, named]
+    exact ⟨fun inside => (E.absent _ (List.mem_append_left _ inside)).2 rfl, (List.nodup_append.mp E.distinct).1⟩
   case data =>
     intro q inside
+    right
     rcases List.mem_cons.mp inside with rfl | isNew
     · exact came.data
     · obtain ⟨f, at', eq⟩ := Option.map_eq_some_iff.mp (E.fresh q isNew)

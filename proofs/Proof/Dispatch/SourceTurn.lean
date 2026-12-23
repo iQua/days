@@ -618,7 +618,8 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
       have is : joining own ⟨erase hN, (rowOf sentBits x node.state_slot.val h0).rest.segments, [], fresh.toList.map (·.id.val), ops⟩ = [e.descriptor] := by
         simp [joining, own, on]
       rw [is]
-      exact .all (Draws.injects (Draws.before settles rfl rfl)) fun q mem => by rw [List.mem_singleton.mp mem, data]; rfl
+      exact .all (Draws.injects (Draws.before settles rfl rfl)) (fun q mem => by rw [List.mem_singleton.mp mem, data]; rfl)
+        (fun q mem => by rw [List.mem_singleton.mp mem]; exact unnoted (id ▸ bare)) (List.nodup_singleton _)
     | false =>
       have is : joining own ⟨erase hN, (rowOf sentBits x node.state_slot.val h0).rest.segments, [], fresh.toList.map (·.id.val), ops⟩ = [] := by
         simp [joining, own, on]

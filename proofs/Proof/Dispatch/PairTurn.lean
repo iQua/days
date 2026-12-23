@@ -446,9 +446,13 @@ theorem pair_turn {PAIR : U8} {HPCC S SPRAY : Bool} {found : Option roce_selecti
       have table := table
       rw [data] at table
       have kind : ∀ q ∈ [d], kindOf q.kind = .data := fun q mem => by rw [List.mem_singleton.mp mem]; exact (made.packet d data).2.1
+      have bare' : ∀ q ∈ [d], drawnFor x q.id = none := fun q mem => by
+        obtain ⟨_, _, l, r, _⟩ := fresh d data
+        rw [List.mem_singleton.mp mem]; exact unnoted (bare l r.ge)
       rcases plainly d (made.packet d data).1 with rfl | ⟨rfl, unrouted⟩
-      · exact .all (Draws.injects table.1) kind
-      · refine fun before => ⟨[], [d], x, rfl, nofun, kind, .of rfl rfl, before, fun _ now => .inl now, ?_⟩
+      · exact .all (Draws.injects table.1) kind bare' (List.nodup_singleton _)
+      · refine fun before => ⟨[], [d], x, rfl, nofun, kind, .of rfl rfl, before, fun _ now => .inl now,
+          bare', List.nodup_singleton _, ?_⟩
         cases on : SPRAY with
         | false => exact ⟨rfl, table.1.2⟩
         | true =>

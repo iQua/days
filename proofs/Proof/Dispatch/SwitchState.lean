@@ -196,39 +196,41 @@ theorem firstSent_own {e : Event} {seen : List PacketDescriptor} (own : ∀ q �
   List.filter_eq_nil_iff.mpr fun q mem => by simp [own q mem, kind]
 
 /-- **A call injects the packets that it sends for the first time, each once and in the order of the model's record** (`DrawsEach`), and it draws no
-    other choice. Before the first injection, from `x` to `w`, no flow counts a draw, and only a reply can get a choice. A run without spraying owes
-    nothing. -/
+    other choice. Before the first injection, from `x` to `w`, no flow counts a draw, and only a reply can get a choice. The packets have different
+    numbers, and none of them has a choice yet. A run without spraying owes nothing. -/
 def Drew (x y : Rust) (e : Event) (seen : List PacketDescriptor) : Prop :=
   x.spray.isSome = true → Choosing x → ∃ w ds, Undrawing x w ∧ Choosing w ∧
     (∀ p, drawnFor w p ≠ none → drawnFor x p ≠ none ∨ ∃ q ∈ seen, q.id = p.val ∧ q.kind = .feedback) ∧
-    DrawsEach w y ds ∧ ds.map (Trace.descriptor HostArm.kindOf) = firstSent e seen
+    (∀ d ∈ ds, drawnFor w d.id = none) ∧ (ds.map (·.id.val)).Nodup ∧ DrawsEach w y ds ∧ ds.map (Trace.descriptor HostArm.kindOf) = firstSent e seen
 
 theorem Drew.after {x y z : Rust} {e : Event} {seen : List PacketDescriptor} (drew : Drew x y e seen) (net : z.image = y.image)
     (spray : z.spray = y.spray) : Drew x z e seen := fun live before =>
-  have ⟨w, ds, one, two, three, all, same⟩ := drew live before
-  ⟨w, ds, one, two, three, all.after net spray, same⟩
+  have ⟨w, ds, one, two, three, bare, distinct, all, same⟩ := drew live before
+  ⟨w, ds, one, two, three, bare, distinct, all.after net spray, same⟩
 
 /-- A call that sends no packet for the first time injects none. -/
 theorem Drew.none {x y : Rust} {e : Event} {seen : List PacketDescriptor} (keeps : KeepsPaths x y) (idle : firstSent e seen = []) :
     Drew x y e seen := fun _ before =>
-  ⟨y, [], keeps.counts before, keeps.choosing before, fun p now => (keeps.noted before p now).imp_right False.elim, ⟨rfl, rfl⟩, idle.symm⟩
+  ⟨y, [], keeps.counts before, keeps.choosing before, fun p now => (keeps.noted before p now).imp_right False.elim, nofun, .nil, ⟨rfl, rfl⟩, idle.symm⟩
 
 /-- **What an arm proves of a call that queues the packets `ds`**: first come the replies, and the call injects the other packets, all of
     them data, in this order. Before the first injection, from `x` to `w`, no flow counts a draw, and only a reply can get a choice. -/
 def Drives (SPRAY : Bool) (x y : Rust) (ds : List RustTime.image.PacketDescriptor) : Prop :=
   Choosing x → ∃ rs qs w, ds = rs ++ qs ∧ (∀ r ∈ rs, HostArm.kindOf r.kind = .feedback) ∧ (∀ q ∈ qs, HostArm.kindOf q.kind = .data) ∧
-    Undrawing x w ∧ Choosing w ∧ (∀ p, drawnFor w p ≠ none → drawnFor x p ≠ none ∨ ∃ r ∈ rs, p = r.id) ∧ DrawsEach w y (drawing SPRAY qs)
+    Undrawing x w ∧ Choosing w ∧ (∀ p, drawnFor w p ≠ none → drawnFor x p ≠ none ∨ ∃ r ∈ rs, p = r.id) ∧
+    (∀ d ∈ qs, drawnFor w d.id = none) ∧ (qs.map (·.id.val)).Nodup ∧ DrawsEach w y (drawing SPRAY qs)
 
 /-- A call without a reply that injects from the start. -/
 theorem Drives.all {SPRAY : Bool} {x y : Rust} {ds : List RustTime.image.PacketDescriptor} (draws : DrawsAll x y (drawing SPRAY ds))
-    (data : ∀ q ∈ ds, HostArm.kindOf q.kind = .data) : Drives SPRAY x y ds := fun before =>
-  ⟨[], ds, x, rfl, nofun, data, .of rfl rfl, before, fun _ now => .inl now, draws.each⟩
+    (data : ∀ q ∈ ds, HostArm.kindOf q.kind = .data) (bare : ∀ d ∈ ds, drawnFor x d.id = none) (distinct : (ds.map (·.id.val)).Nodup) :
+    Drives SPRAY x y ds := fun before =>
+  ⟨[], ds, x, rfl, nofun, data, .of rfl rfl, before, fun _ now => .inl now, bare, distinct, draws.each⟩
 
 /-- A call that injects nothing. Only the replies may get a choice. -/
 theorem Drives.none {SPRAY : Bool} {x y : Rust} {rs : List RustTime.image.PacketDescriptor} {answers : U64 → Prop} (keeps : KeepsPaths x y answers)
     (who : ∀ id, answers id → ∃ r ∈ rs, id = r.id) (replies : ∀ r ∈ rs, HostArm.kindOf r.kind = .feedback) : Drives SPRAY x y rs := fun before =>
   ⟨rs, [], y, (List.append_nil _).symm, replies, nofun, keeps.counts before, keeps.choosing before,
-    fun p now => (keeps.noted before p now).imp_right (who p), by rw [drawing_nil]; exact ⟨rfl, rfl⟩⟩
+    fun p now => (keeps.noted before p now).imp_right (who p), nofun, .nil, by rw [drawing_nil]; exact ⟨rfl, rfl⟩⟩
 
 /-- **`Drives` is what the run records**, if the driver sprays when the sprayer is there. The records are `front`, which is the packet that the
     event brings from a link, and then the packets `ds`. -/
@@ -239,8 +241,8 @@ theorem Drives.drew {SPRAY : Bool} {x y : Rust} {ds : List RustTime.image.Packet
     Drew x y e (front ++ ds.map (Trace.descriptor HostArm.kindOf)) := by
   intro live before
   obtain rfl := on live
-  obtain ⟨rs, qs, w, rfl, replies, data, counts, choosing, noted, draws⟩ := drives before
-  refine ⟨w, qs, counts, choosing, fun p now => (noted p now).imp_right fun ⟨r, is, eq⟩ => ?_, draws, ?_⟩
+  obtain ⟨rs, qs, w, rfl, replies, data, counts, choosing, noted, bare, distinct, draws⟩ := drives before
+  refine ⟨w, qs, counts, choosing, fun p now => (noted p now).imp_right fun ⟨r, is, eq⟩ => ?_, bare, distinct, draws, ?_⟩
   rotate_left
   · exact ⟨_, List.mem_append_right _ (List.mem_map_of_mem (List.mem_append_left _ is)), congrArg UScalar.val eq.symm, replies r is⟩
   · have one : firstSent e front = [] := List.filter_eq_nil_iff.mpr fun q mem => by simp [own q mem]
