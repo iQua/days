@@ -102,6 +102,8 @@ structure Chosen (g g' : FlowGeneratorState) (r r' : RoceGenerator) (d : DcqcnCo
   live : Live g' r' s
   sender : ∃ a p w, r' = {r with
     controller := d, pacer := {r.pacer with first_pacing_time_ns := a}, pacer_armed := p, window_parked := w}
+  /-- A sender that is left with data to send and no next tick is as it was. -/
+  rests : Rested (selectiveConfig r s 0) y.1 → r'.window_parked = r.window_parked ∧ y.1 = selectiveSenderState g r s
 
 theorem Live.moved {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s} (l : Live g r s)
     (generator : ∃ e d, g' = {g with
@@ -137,6 +139,12 @@ def parkedAt (within : Bool) (d : Nat) (x : SelectiveSenderState) : SelectiveSen
   (if within then {x with pacer := .armed, nextTickNs := some d}
     else {x with pacer := .stopped, nextTickNs := some d, status := .stopped}, some d)
 
+theorem parkedAt_never (c : Config) (w : Bool) (d : Nat) (x : SelectiveSenderState) : ¬Rested c (parkedAt w d x).1 := by
+  rintro ⟨off, _, going⟩
+  cases w
+  · exact going rfl
+  · exact off rfl
+
 theorem echoRearm_eq (g : FlowGeneratorState) (r : RoceGenerator) (s : RoceSelectiveSenderState) (ack now sooner : Nat)
     (fed within : Bool) (x : SelectiveSenderState) :
     echoRearm (selectiveConfig r s ack) now sooner fed within (floor g r) x =
@@ -168,7 +176,8 @@ theorem Looked.chosen {g g' r0 r r'} {d : DcqcnController} {s fed} {now stop : N
   obtain ⟨state, tick, -⟩ := h.state live idle on
   obtain ⟨made, sent, -⟩ := h.on on
   rw [same] at state tick
-  refine ⟨state, tick, ?_, l.moved ⟨_, _, made⟩ ⟨_, _, _, sent⟩ (fun no => by rw [sent] at no; cases no), ?_⟩
+  refine ⟨state, tick, ?_, l.moved ⟨_, _, made⟩ ⟨_, _, _, sent⟩ (fun no => by rw [sent] at no; cases no), ?_,
+    fun rested => absurd rested (parkedAt_never _ _ _ _)⟩
   · intro q asks
     cases asks
     rfl
@@ -194,14 +203,16 @@ theorem chosen_echo {g g' r r'} {d : DcqcnController} {s fed} {now stop : Nat} {
   · obtain ⟨rfl, rfl, rfl⟩ := h.off (Bool.eq_false_iff.mpr on)
     refine ⟨false, ?_⟩
     rw [echoRearm_eq, ite_eq_right on]
-    exact ⟨rfl, (armedTick_same _).symm, fun q no => (by cases no), control, ⟨_, _, _, rfl⟩⟩
+    exact ⟨rfl, (armedTick_same _).symm, fun q no => (by cases no), control, ⟨_, _, _, rfl⟩, fun _ => ⟨rfl, rfl⟩⟩
 
 /-- The pacer is armed, or there is nothing to send: the code leaves the pacer alone. -/
 theorem chosen_keep {g r} {d : DcqcnController} {s} {stop : Nat} (w : Bool) (l : Live g r s)
-    (control : Live g {r with controller := d} s) (parks : w = true → r.window_parked = true) :
+    (control : Live g {r with controller := d} s) (parks : w = true → r.window_parked = true)
+    (still : w = r.window_parked ∨ hasSendWork (selectiveConfig r s 0) (selectiveSenderState g r s) = false) :
     Chosen g g r {r with controller := d, window_parked := w} d s stop false none (selectiveSenderState g r s, none) :=
   ⟨rfl, (armedTick_same _).symm, fun q no => (by cases no),
-    control.moved ⟨_, _, rfl⟩ ⟨_, _, _, rfl⟩ (fun on => l.valid.parked (parks on)), ⟨_, _, _, rfl⟩⟩
+    control.moved ⟨_, _, rfl⟩ ⟨_, _, _, rfl⟩ (fun on => l.valid.parked (parks on)), ⟨_, _, _, rfl⟩,
+    fun rested => ⟨still.elim id fun none' => absurd (rested.2.1.symm.trans none') (by simp), rfl⟩⟩
 
 theorem restartFeedback_question (c : Config) (b now sooner : Nat) (w : Bool) (f : Option Nat) (x : SelectiveSenderState) :
     (restartFeedback c b now sooner w f x).2 = (restartFeedback c b now sooner false f x).2 := by
@@ -277,7 +288,7 @@ theorem chosen_restart {g g1 g' r r1 r'} {d : DcqcnController} {s fed} {now stop
     · obtain ⟨rfl, rfl, rfl⟩ := h.off (Bool.eq_false_iff.mpr on)
       refine ⟨false, ?_⟩
       rw [chosen, ite_eq_right]
-      · exact ⟨same, (armedTick_same _).symm, fun q no => (by cases no), control, full⟩
+      · exact ⟨same, (armedTick_same _).symm, fun q no => (by cases no), control, full, fun _ => ⟨parked.trans was.symm, rfl⟩⟩
       · intro yes
         cases fed with
         | true =>
@@ -295,7 +306,9 @@ theorem chosen_restart {g g1 g' r r1 r'} {d : DcqcnController} {s fed} {now stop
     simp only [ite_true] at same
     rw [show due {r1 with controller := d} = due {r with controller := d} from rfl, same]
     obtain ⟨a, p, w, rfl⟩ := shape
-    exact ⟨state.symm, by rw [state]; exact tick, answer, control, ⟨_, _, _, rfl⟩⟩
+    exact ⟨state.symm, by rw [state]; exact tick, answer, control, ⟨_, _, _, rfl⟩, fun rested => by
+      obtain ⟨window, was⟩ := restart_leaves ack l.valid.inv run (state ▸ rested)
+      exact absurd (window.trans was) parked⟩
 
 /-- The fields that the restart of the code leaves, before the echo. -/
 theorem restart_shape {g g1 r r1 s} {now stop : U64} {o} (l : Live g r s) (feedback : Bool)

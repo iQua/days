@@ -15,11 +15,11 @@ variable {HeapT M A Y : Type} {HPCC SPRAY : Bool} {c : Containers HeapT M A} {d 
   {im : image.SimulationImage} {x final : Rust} {log : List (Visit HeapT M Rust)}
 
 /-- **Every step of the shipped run without Swift is the step of its specification, or it is listed in `Unlinked`.** -/
-theorem run_on_spec (p : Approved HPCC SPRAY im) {mode : scalar.ObservationMode} (start : Start.Starts im mode x) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y}
+theorem run_on_spec (p : Approved HPCC SPRAY im) (recovery : Recovery im) {mode : scalar.ObservationMode} (start : Start.Starts im mode x) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y}
     {frames : List (Frame Rows)}
     (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
     ∀ f ∈ frames, OnSpec (Start.first HPCC SPRAY c d sides im x log).setting f ∨ Unlinked (Start.first HPCC SPRAY c d sides im x log).setting f :=
-  steps_on_spec (r := (Start.first HPCC SPRAY c d sides im x log).setting) p.toPassed p.bound p.separate rfl rfl rfl start run
+  steps_on_spec (r := (Start.first HPCC SPRAY c d sides im x log).setting) p.toPassed p.bound recovery p.separate rfl rfl rfl start run
 
 end DispatchProof.OnSpec

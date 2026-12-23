@@ -2,8 +2,8 @@
 
 `Accepted` ([Accepted.lean](Accepted.lean)) lists what `validate_passes`
 ([validate.rs](../../../executor/src/validate.rs)) checked of an image. `Accepted.premises`, `Accepted.watching` and `Accepted.walks`
-prove from it the premises of `whole_run` about the image, and `accepted_run` and `accepted_on_spec` ([Run.lean](Run.lean)) state the
-two theorems about a run for an accepted image. The [threat model](../../THREAT_MODEL.md) applies.
+prove from it the premises of `whole_run` about the image, and `accepted_run`, `accepted_on_spec` and `accepted_swift_on_spec`
+([Run.lean](Run.lean)) state the three theorems about a run for an accepted image. The [threat model](../../THREAT_MODEL.md) applies.
 
 ## Witnesses
 
@@ -26,6 +26,12 @@ One line for each fact that a theorem here takes and that no extracted function 
   are how the driver picks its flags.
 - **`bound.paused`.** That each PFC threshold is in order. `pfc::monitor` checks it (`PfcControl.Validated.monitors_valid`); the field has the fact.
 - **`bound.waits`.** That the sets of a host's link hold the queue pairs that wait. `expected_pause_parked` checks it, and is extracted only in part.
+- **`recovery.cursors`.** That no repair cursor is behind a queued repair. Only the compiler guarantees it: it starts each pair without queued repairs.
+- **`recovery.receivers`.** That each selective receiver has its sender. `validate_generators` refuses a receiver without one, and
+  `selective::sender` calls the check in the field.
+- **`recovery.waits`.** That the sets of a host's link hold the selective pairs that wait. It joins two checks: `expected_pause_parked` puts in a
+  pair that the link stops, and `selective::schedule` refuses a waiting pair that nothing stops.
+- **`vetted`.** That the four calls reach each Swift sender and each Swift receiver.
 - **The order of a set.** That a `BTreeSet` of the image is in ascending order. It is a property of the type, and no check reads it.
 - **`one`, `few`, `early`, `away`, `live`, `unfinished`.** Only the compiler guarantees them. An edited image can pass the validator and break them.
   For `early`: a sprayed flow without a sender can have one packet that waits at its source. The engine then draws a path from all paths, and the

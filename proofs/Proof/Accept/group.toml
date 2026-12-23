@@ -29,6 +29,7 @@ results = [
   "DispatchProof.Accept.Accepted.walks",
   "DispatchProof.Accept.accepted_run",
   "DispatchProof.Accept.accepted_on_spec",
+  "DispatchProof.Accept.accepted_swift_on_spec",
   "DispatchProof.Accept.Compute.image_accepted",
   "DispatchProof.Accept.Constant.image_accepted",
   "DispatchProof.Accept.Credits.image_accepted",

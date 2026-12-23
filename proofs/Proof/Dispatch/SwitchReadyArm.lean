@@ -809,8 +809,8 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         owner.symm (by rw [input]; exact List.mem_of_getElem? at'')
     -- The record that the packet takes to the next LP is the run's.
     have hands' : (portOf HPCC fix policy other).hands .switch p.rest p.waiting i v := by
-      refine ⟨fun on int hops dep => ?_, settled⟩
-      obtain ⟨n', declared', aim, theirs⟩ := handed on int hops dep
+      refine ⟨fun on => ⟨(handed on).1, fun int hops dep => ?_⟩, settled⟩
+      obtain ⟨n', declared', aim, theirs⟩ := (handed on).2 int hops dep
       have aimed : (descriptor n').id = target.val := congrArg UScalar.val aim
       have waitsHere : payload.val ∈ (before.localState mid).serviceQueue := by
         rw [input]; exact List.mem_of_getElem? at''

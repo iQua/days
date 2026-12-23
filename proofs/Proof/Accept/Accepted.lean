@@ -1,6 +1,8 @@
 import Proof.Accept.Notes
 import Proof.Dispatch.WholeRun
 import Proof.Dispatch.MonitorLanes
+import Proof.Dispatch.OnSpec.SwiftSound
+import Proof.Dispatch.OnSpec.SelectiveSound
 
 /-! # What the validator checked, as one premise
 
@@ -75,6 +77,8 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   asked : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Asked s.roce_selective g
   heard : Heard im
   bound : Bound im
+  recovery : OnSpec.Recovery im
+  vetted : OnSpec.Vetted im
   unreleased : ∀ s ∈ im.host_states.val, HostArm.Unreleased s.generators.val s.stages.val
   issued : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, HostArm.IdsIssued im.nodes.val.length s.next_payload_seq.val g
   sequenced : Sequenced im

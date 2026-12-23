@@ -1,5 +1,6 @@
 import Proof.Dispatch.OnSpec.Senders
 import Proof.Dispatch.OnSpec.Stalled
+import Proof.Dispatch.OnSpec.SwitchPfc
 import Proof.Dispatch.CreditWakes
 
 /-! # The link of a host in a whole run
@@ -442,6 +443,46 @@ theorem constant_unpaired {a : Raw} {d : image.PacketDescriptor} {g g' : image.F
       | (intro r is; simp [*] at is; done)
   exact all _ run _ rfl
 
+theorem notified_unpaired {host : event.NodeId} {flow : event.FlowId} {a : Raw} {g g' : image.FlowGeneratorState} {t}
+    (run : scalar.stage.notify host flow a g = ok (.Ok t, g')) : Unpaired g' := by
+  have all : Sizes.Holds (scalar.stage.notify host flow a g) fun res => ∀ t, res.1 = .Ok t → Unpaired res.2 := by
+    unfold scalar.stage.notify
+    unwind
+    all_goals intro o eq
+    all_goals first
+      | (simp at eq; done)
+      | (intro r is; simp [*] at is)
+  exact all _ run _ rfl
+
+/-- A credit return moves no set. -/
+theorem refund_sets {link link1 : image.HostPfcState} {node : event.NodeId} {egress : event.LinkId}
+    {header : image.CreditReturnHeader} {credit : image.CreditEgressState}
+    (run : scalar.host.refund link node egress header = ok (.Ok credit, link1)) :
+    link1.paused_by_controller = link.paused_by_controller ∧ link1.pause_parked = link.pause_parked := by
+  obtain ⟨paused, parked, extra⟩ := link
+  unfold scalar.host.refund image.HostPfcState.credit_state_mut at run
+  rcases extra with _ | _ | _ | _
+  · simp at run
+  · dsimp only at run
+    simp only [bind_ok] at run
+    obtain ⟨⟨r, c1⟩, _, run⟩ := bound run
+    cases r with
+    | Err _ => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok _ =>
+      simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
+      cases same run
+      exact ⟨rfl, rfl⟩
+  · simp at run
+  · dsimp only at run
+    simp only [bind_ok] at run
+    obtain ⟨⟨r, c1⟩, _, run⟩ := bound run
+    cases r with
+    | Err _ => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok _ =>
+      simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
+      cases same run
+      exact ⟨rfl, rfl⟩
+
 theorem fixed_unpaired {g g' : image.FlowGeneratorState} (same : fixedOf g' = fixedOf g) (none' : Unpaired g) : Unpaired g' := by
   intro r is
   have eq := congrArg Prod.snd same
@@ -620,6 +661,41 @@ theorem tick_touches {HPCC : Bool} {found : Option roce_selective.RoceSelectiveS
 
 end
 
+/-! ## The starts of a host without stages, and the releases -/
+
+theorem unstaged_senders {net : image.SimulationImage} {node : event.NodeId} {now : U64}
+    {sel : Option roce_selective.HostSelectiveRoceState} {b c : Board} {ms : List Begun} (alone : ¬Staged b.stages.val)
+    (starts : Ensues net node now sel b ms c) : c.senders = b.senders := by
+  rcases starts with ⟨_, _, rfl⟩ | ⟨_, all⟩
+  · rfl
+  · cases all with
+    | done => rfl
+    | more one _ =>
+      obtain ⟨_, _, _, _, _, _, _, stage, _⟩ := one
+      exact absurd ⟨_, List.mem_of_getElem? stage⟩ alone
+
+/-- The pairs of a released class start again and leave its set. The other sets stay. -/
+theorem released_class {parked left : Rooms} {p : Nat} {released : alloc.collections.btree.set.BTreeSet Usize alloc.alloc.Global}
+    (order : Ordered8 parked) (at' : parked.val[p]? = some released) (is : left.val = parked.val.set p ⟨[]⟩) :
+    Ordered8 left ∧ ∀ (c : Nat) w', left.val[c]? = some w' → ∃ w, parked.val[c]? = some w ∧
+      ∀ j, (∃ c₀, ∀ (c1 : Nat) v, parked.val[c1]? = some v → j ∈ members v → c1 = c₀) →
+        (j ∈ members w' ↔ j ∈ members w ∧ j ∉ released.entries.map UScalar.val) := by
+  refine ⟨fun w mem => ?_, fun c w' there => ?_⟩
+  · rw [is] at mem
+    rcases List.mem_or_eq_of_mem_set mem with mem | rfl
+    · exact order w mem
+    · exact List.Pairwise.nil
+  · rw [is] at there
+    by_cases mine : c = p
+    · subst mine
+      rw [List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1] at there
+      obtain rfl := Option.some.inj there
+      exact ⟨released, at', fun j _ => ⟨fun h => absurd h List.not_mem_nil, fun h => absurd h.1 h.2⟩⟩
+    · rw [List.getElem?_set_ne (Ne.symm mine)] at there
+      refine ⟨w', there, fun j lone => ⟨fun h => ⟨h, fun h' => mine ?_⟩, And.left⟩⟩
+      obtain ⟨c₀, lone⟩ := lone
+      exact (lone c w' there h).trans (lone p released at' h').symm
+
 /-! ## The link in a whole run -/
 
 /-- **The link of the LP is in a good state.** A switch has its ports instead. The stages are those of the image, since no
@@ -628,5 +704,327 @@ def Linked (net : image.SimulationImage) : ∀ n : NodeDescriptor, RoleState Row
   | ⟨_, .host, slot⟩, st => ∀ s₀, net.host_states.val[slot]? = some s₀ → ∀ l, st.privateState.rest.state.pfc = some l →
       LinkSound net s₀ st.privateState.rest.state.generators.val s₀.stages.deref l
   | ⟨_, .switch, _⟩, _ => True
+
+section
+variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState Rows .host}
+  {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer} {res : TransitionResult Rows .host}
+  {h : model.TransitionHandler}
+
+/-- What a step leaves for its result: the link and the senders. -/
+def After (net : image.SimulationImage) (s₀ : image.HostState) (k : HostArm.Kept) : Prop :=
+  ∀ l, k.state.pfc = some l → LinkSound net s₀ k.state.generators.val s₀.stages.deref l
+
+/-- A step that moves no pair into a wait or out of one. -/
+theorem After.quiet {s₀ : image.HostState} {k k' : HostArm.Kept} (old : After net s₀ k)
+    (path : Path Quiet k.state.generators.val k'.state.generators.val)
+    (same' : ∀ l', k'.state.pfc = some l' → ∃ l, k.state.pfc = some l ∧ l'.paused_by_controller = l.paused_by_controller ∧
+      l'.pause_parked = l.pause_parked) : After net s₀ k' := by
+  intro l' is
+  obtain ⟨l, was, sets, parked⟩ := same' l' is
+  exact LinkSound.quiet (old l was) sets parked path
+
+theorem After.moves {s₀ : image.HostState} {k : HostArm.Kept} (old : After net s₀ k) (k' : HostArm.Kept)
+    (path : Path Quiet k.state.generators.val k'.state.generators.val) (link : k'.state.pfc = k.state.pfc) : After net s₀ k' :=
+  old.quiet path fun l' is => ⟨l', link ▸ is, rfl, rfl⟩
+
+theorem After.still {s₀ : image.HostState} {k : HostArm.Kept} (old : After net s₀ k) (k' : HostArm.Kept)
+    (gens : k'.state.generators = k.state.generators) (link : k'.state.pfc = k.state.pfc) : After net s₀ k' :=
+  old.moves k' (gens ▸ .refl _) link
+
+/-- A step of one queue pair. -/
+theorem After.one {s₀ : image.HostState} {k : HostArm.Kept} (old : After net s₀ k)
+    (sound : List.Forall₂ (Sound net s₀) s₀.generators.val k.state.generators.val)
+    (plain : ∀ flow, Bare s₀.roce_selective flow → Bare k.state.roce_selective flow) (k' : HostArm.Kept) (position : Usize)
+    (g g' : image.FlowGeneratorState) (at' : k.state.generators.val[position.val]? = some g)
+    (gens : k'.state.generators = k.state.generators.set position g')
+    (touch : Touches k.state.pfc k'.state.pfc position (Agrees net k.state.roce_selective
+      (PfcControl.Host.activeAt s₀.stages.deref position.val = true) g g')) : After net s₀ k' := by
+  intro l' is
+  have := LinkSound.one old sound plain at' touch l' is
+  rw [gens]
+  simpa using this
+
+/-- A host that sends pays at most for the packet. -/
+theorem After.serves {s₀ : image.HostState} {write} (old : After net s₀ input.privateState.rest)
+    (call : Serves r.image (writing write r.port) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    After net s₀ res.nextState.privateState.rest := by
+  obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := call
+  split at pick
+  · obtain ⟨_, rfl⟩ := pick; exact old.still _ rfl rfl
+  · obtain ⟨_, _, _, _, _, _, _, rfl⟩ := pick
+    refine old.quiet (.refl _) fun l' is => ?_
+    obtain ⟨l, was, rfl⟩ := Option.map_eq_some_iff.mp (show Option.map _ p.rest.state.pfc = some l' from is)
+    exact ⟨l, was, rfl, rfl⟩
+
+/-- A timeout of a TCP sender. -/
+theorem After.expires {s₀ : image.HostState} {plan : Plan HostArm.Kept} (old : After net s₀ input.privateState.rest)
+    (does : TcpTimeout.Timeouts input a plan) : After net s₀ plan.rest := by
+  cases does with
+  | stale => exact old.still _ rfl rfl
+  | due R =>
+    refine old.moves _ ((Path.expired_loop (fun due => .none (expired_unpaired due)) _ _ R.expires).trans ?_) rfl
+    have := Path.set (R := Quiet) R.sender (.none (prepared_unpaired R.prepares))
+    rw [← R.stores] at this
+    exact this
+
+/-- **What the shared handler of an arriving packet does to the link.** -/
+theorem After.replies {content : Sent} {carried : Carried} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} (flat : Unstaged r.net)
+    (off : r.HPCC = false) (now : OccursAt r.net slot input.privateState.rest) (remote : a.kind = .RemoteArrival) (low : a.key.phase.val = 0)
+    (senders : Senders r.net ⟨id, .host, slot⟩ input) {s₀ : image.HostState} (first : r.net.host_states.val[slot]? = some s₀)
+    (old : After r.net s₀ input.privateState.rest) (does : hostReplies r.HPCC content carried .host input a plan timer) :
+    After r.net s₀ plan.rest := by
+  have sound := senders s₀ first
+  have own' := now.occurs.image
+  have alone := now.unstaged flat
+  have plain : ∀ flow, Bare s₀.roce_selective flow → Bare input.privateState.rest.state.roce_selective flow :=
+    fun _ => bare_same (now.recorded first)
+  have good : ∀ {g : image.FlowGeneratorState}, g ∈ input.privateState.rest.state.generators.val →
+      ∀ r, g.kind = .Roce r → Bare input.privateState.rest.state.roce_selective g.flow → Good g r :=
+    fun mem _ kind bare => senders.good now mem kind bare
+  have still := old.still
+  have moves := old.moves
+  have one := old.one sound plain
+  obtain ⟨kind, does⟩ := does
+  cases kind with
+  | plain => obtain ⟨_, _, _, _, _, _, rfl, _⟩ := does; exact still _ rfl rfl
+  | dcqcn =>
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, _⟩ := does; exact still _ rfl rfl
+  | tcpData =>
+    obtain ⟨_, _, _, _, _, _, _, takes, starts, rfl⟩ := does
+    cases takes
+    obtain ⟨rfl, _, rfl⟩ := unstaged_arrived (by exact alone) rfl starts
+    exact still _ rfl rfl
+  | tcpAck =>
+    obtain ⟨_, _, _, _, _, _, b', _, _, credits, ends, starts, rfl⟩ := does
+    obtain rfl := unstaged_step (.inr (by exact alone)) ends
+    have eq := unstaged_senders (by exact alone) starts
+    cases credits with
+    | rests hears _ =>
+      refine moves _ (show Path Quiet _ (alloc.vec.Vec.val (Board.senders _)) from ?_) rfl
+      rw [eq]
+      exact Path.at hears.sender (.none (heard_unpaired hears.step))
+    | sends hears _ _ _ prepares =>
+      refine moves _ (show Path Quiet _ (alloc.vec.Vec.val (Board.senders _)) from ?_) rfl
+      rw [eq]
+      have mid : ∀ x, (input.privateState.rest.state.generators.set _ x).val[_]? = some x := fun x => by
+        rw [alloc.vec.Vec.set_val_eq]; exact List.getElem?_set_self (List.getElem?_eq_some_iff.mp hears.sender).1
+      exact (Path.at hears.sender (.none (heard_unpaired hears.step))).trans (Path.at (mid _) (.none (prepared_unpaired prepares)))
+  | roceData =>
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, starts, rfl, _⟩ := does
+    obtain ⟨rfl, _, rfl⟩ := unstaged_arrived (by exact alone) rfl starts
+    exact still _ rfl rfl
+  | plainFeedback =>
+    obtain ⟨_, _, count, _, _, _, _, _, how, rfl, _⟩ := does
+    rcases how with ⟨_, g, _, at', _, rfl, _⟩ | ⟨_, _, rfl, _⟩
+    · exact moves _ (Path.at at' fun r is => ⟨r, is, Iff.rfl⟩) rfl
+    · exact still _ rfl rfl
+  | cnp =>
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, at', step, rfl, _⟩ := does
+    refine moves _ (Path.at at' (.none (fixed_unpaired (feedback_cut step).1.1 fun r is => ?_))) rfl
+    obtain ⟨_, other⟩ := noticed step
+    cases is.symm.trans other
+  | roceFeedback =>
+    obtain ⟨_, _, _, _, position, _, g, out, _, _, _, _, what, index, found, at', class', step, rfl, starts, rfl, _⟩ := does
+    obtain ⟨rfl, rfl⟩ := unstaged_follows (by exact alone) rfl starts
+    refine one _ position g out.generator at' rfl ?_
+    have own := now.occurs.named index found at'
+    by_cases back : ∃ r, g.kind = .Roce r ∧ Bare input.privateState.rest.state.roce_selective g.flow
+    · obtain ⟨r, kind, bare⟩ := back
+      rw [own', ← own] at class'
+      exact acked_link class' step kind (good (List.mem_of_getElem? at') r kind bare)
+    · obtain ⟨_, _, _, _, _, _, _, _, _, link, _⟩ := step
+      exact .other (respond_touches link) fun r kind _ bare => back ⟨r, kind, bare⟩
+  | selectiveData =>
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, starts, rfl, _⟩ := does
+    obtain ⟨rfl, _, rfl⟩ := unstaged_arrived (by exact alone) rfl starts
+    exact still _ rfl rfl
+  | selectiveFeedback =>
+    obtain ⟨_, _, position, _, g, out, _, _, _, _, _, index, found, at', step, rfl, starts, rfl, _⟩ := does
+    obtain ⟨rfl, rfl⟩ := unstaged_follows (by exact alone) rfl starts
+    refine one _ position g out.generator at' rfl ?_
+    have own := now.occurs.named index found at'
+    obtain ⟨_, _, _, _, _, _, _, _, _, looks, _, link, _⟩ := step
+    refine .other (unpark_touches link) fun r _ _ bare => ?_
+    obtain ⟨back, borrow⟩ := bare
+    rw [own] at borrow
+    have := same (looks.symm.trans borrow)
+    simp at this
+  | hpccData => exact absurd (off.symm.trans does.1) (by simp)
+  | hpccFeedback => exact absurd (off.symm.trans does.1) (by simp)
+  | pause =>
+    obtain ⟨_, header, link, change, sets, _, _, _, left, after, _, _, _, port, _, step, _, resumed, rfl, _⟩ := does
+    have link' := old link port
+    have ascends : ∀ c ∈ sets.val, Ascending c := ascending_after link'.sets fun mask before _ =>
+      (commanded_sound remote low link'.sets step mask before).2.2
+    intro l' is
+    obtain rfl := Option.some.inj is
+    unfold Resumed at resumed
+    split at resumed
+    · obtain ⟨_, class', positions, _, _, _, _, at', all, starts, _, is⟩ := resumed
+      obtain ⟨order, sets'⟩ := released_class link'.order at' is
+      rw [← positions_all all] at sets'
+      exact LinkSound.revived link' sound plain (awakens (fun _ _ => rfl) starts) ascends order sets'
+    · obtain ⟨_, _, rfl, rfl, _⟩ := resumed
+      exact ⟨ascends, link'.order, link'.stalled⟩
+  | credit =>
+    obtain ⟨_, _, link, credit, link1, _, _, _, _, positions, left, after, _, _, _, _, port, refund, _, _, _, unparks, starts, rfl, _⟩ := does
+    have link' := old link port
+    obtain ⟨sets, parked⟩ : link1.paused_by_controller = link.paused_by_controller ∧ link1.pause_parked = link.pause_parked :=
+      refund_sets refund
+    intro l' is
+    obtain rfl := Option.some.inj is
+    obtain ⟨_, order, moves⟩ := unparks.wakes (parked ▸ link'.order)
+    refine LinkSound.revived link' sound plain (awakens (fun _ _ => rfl) starts) (sets ▸ link'.sets) order fun c w' at' => ?_
+    obtain ⟨w, there, rel⟩ := moves c w' at'
+    exact ⟨w, parked ▸ there, fun j _ => rel j⟩
+  | notice =>
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, counts, starts, rfl, _⟩ := does
+    obtain ⟨-, C, -, -⟩ := noted (fixed := plannedOf) (fun _ _ => rfl) counts
+    have eq := unstaged_senders (fun is => alone (Staged.planned (l := input.privateState.rest.state.stages.val) C.same (by exact is))) starts
+    exact still _ eq rfl
+
+/-- **Each step of a host keeps its link in a good state.** -/
+theorem Linked.step (flat : Unstaged r.net) (off : r.HPCC = false) (now : OccursAt r.net slot input.privateState.rest)
+    (phase : a.key.phase.val = eventPhase (EventProof.kind a.kind))
+    (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res)
+    (senders : Senders r.net ⟨id, .host, slot⟩ input) (old : Linked r.net ⟨id, .host, slot⟩ input) :
+    Linked r.net ⟨id, .host, slot⟩ res.nextState := by
+  intro s₀ first
+  have sound := senders s₀ first
+  have old : After r.net s₀ input.privateState.rest := old s₀ first
+  change After r.net s₀ res.nextState.privateState.rest
+  have own' := now.occurs.image
+  have counted := now.occurs.counted
+  have alone := now.unstaged flat
+  have plain : ∀ flow, Bare s₀.roce_selective flow → Bare input.privateState.rest.state.roce_selective flow :=
+    fun _ => bare_same (now.recorded first)
+  have runs : ∀ i, PfcControl.Host.activeAt s₀.stages.deref i = true := by
+    intro i
+    unfold PfcControl.Host.activeAt
+    cases is : (s₀.stages.deref.val[i]?).join with
+    | none => rfl
+    | some s => exact absurd ⟨s, joined_mem (by simpa [alloc.vec.Vec.deref] using is)⟩ (flat s₀ (List.mem_of_getElem? first))
+  have good : ∀ {g : image.FlowGeneratorState}, g ∈ input.privateState.rest.state.generators.val →
+      ∀ r, g.kind = .Roce r → Bare input.privateState.rest.state.roce_selective g.flow → Good g r :=
+    fun mem _ kind bare => senders.good now mem kind bare
+  have still := old.still
+  have moves := old.moves
+  have one := old.one sound plain
+  have serve : Serves r.image r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+      After r.net s₀ res.nextState.privateState.rest := fun call =>
+    old.serves (write := fun _ d => d) (by rw [writing_none rfl]; exact call)
+  have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+      After r.net s₀ res.nextState.privateState.rest := by
+    rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩
+    exact still _ rfl rfl
+  cases h with
+  | HostTxReady => exact serve call
+  | SwitchTxReady => exact serve call
+  | HostTxComplete => exact complete call
+  | SwitchTxComplete => exact complete call
+  | HostPacketArrival =>
+    obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
+    rw [call.result]
+    obtain ⟨_, _, b, _, does, planned⟩ := call.does
+    rw [planned]
+    cases does with
+    | preloaded => exact still _ rfl rfl
+    | constant _ _ at' size step _ stored =>
+      exact moves _ (stored ▸ .set at' (.none (constant_unpaired step))) rfl
+    | tcp _ _ at' first _ _ prepares _ stored =>
+      exact moves _ (stored ▸ .set at' (.none (prepared_unpaired prepares))) rfl
+  | HostRetransmissionTimeout =>
+    rcases call with ⟨_, _, _, _, _, _, _, _, _, _, rest, ops, _, _, renews, _, _, _, _, rfl⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
+    · obtain ⟨_, position, i, g, out, _, index, found, at', step, how⟩ := renews
+      cases out with
+      | none => obtain ⟨rfl, _⟩ := how; exact still _ rfl rfl
+      | some new =>
+        obtain ⟨_, rfl⟩ := how
+        refine one _ position g new.generator at' rfl ?_
+        rw [own'] at step
+        exact timeout_touches (now.occurs.named index found at') (good (List.mem_of_getElem? at')) step
+    · rw [call.result]
+      exact old.expires call.does
+  | HostRemoteArrival =>
+    obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
+    rw [call.result]
+    exact After.replies flat off now call.remote (by rw [phase, call.remote]; rfl) senders first old call.does
+  | HostPacingTimer =>
+    obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
+    rw [call.result]
+    obtain ⟨own, b, mark, does, rfl⟩ := call.does
+    cases does with
+    | pair _ _ does =>
+      obtain ⟨_, position, g, _, _, g', _, _, _, _, finds, at', which, size, step, rfl⟩ := does
+      refine one _ position g g' at' rfl ?_
+      have mem := List.mem_of_getElem? at'
+      rw [own'] at step
+      exact tick_touches (runs _) (now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at') (good mem) (counted g mem) which step
+    | source _ _ _ does =>
+      obtain ⟨_, _, _, _, _, _, _, _, at', step, _, rfl⟩ := does
+      exact moves _ (Path.at at' (.none (fixed_unpaired step.stepped.choose_spec.2.fixed fun r is => sourceless is step))) rfl
+    | compute _ _ _ _ does =>
+      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ends, _⟩ := does
+      obtain ⟨s, _, is, _⟩ := ends.computes
+      exact absurd ⟨s, joined_mem is⟩ alone
+    | message _ _ _ does =>
+      obtain ⟨_, _, _, g', _, _, _, _, _, _, _, _, _, _, at', ends, counts, _, starts, rfl, _⟩ := does
+      obtain ⟨-, C, -, -⟩ := locally_completed (fixed := plannedOf) (fun _ _ => rfl) counts
+      have eq := unstaged_senders (fun is => alone (Staged.planned (l := input.privateState.rest.state.stages.val) C.same (by exact is))) starts
+      refine moves _ (show Path Quiet _ (alloc.vec.Vec.val (Board.senders _)) from ?_) rfl
+      rw [eq]
+      exact Path.at at' (.none (notified_unpaired ends))
+  | SwitchRemoteArrival =>
+    obtain ⟨_, _, _, _, _, call⟩ := call
+    exact absurd call.switch (by simp)
+
+/-- **The link of each host is in a good state at the start**: the image has it so. -/
+theorem Linked.start {mode : scalar.ObservationMode} {c : Containers HeapT M A} {d : Driver A Rust Y} (checked : Start.Bound r.net)
+    {B : model.TransitionHandler → Body Rows} {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y}
+    {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)} (start : Start.Starts r.net mode x)
+    (run : Execution c d r.image (pinned (Dispatched B) origin) r.shape q before x y last final log frames after) :
+    ∀ n ∈ r.image.nodes, Linked r.net n (before.localState n) := by
+  rintro ⟨id, role, slot⟩ mem
+  cases role with
+  | switch => trivial
+  | host =>
+    intro s₀ first l is
+    obtain ⟨h, host, state, _⟩ := host_at run.began mem
+    have copy := (List.forall₂_iff_get.mp start.hosts).2 slot
+      (List.getElem?_eq_some_iff.mp first).1 (List.getElem?_eq_some_iff.mp host).1
+    simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp first).2, (List.getElem?_eq_some_iff.mp host).2] at copy
+    have same : (before.localState ⟨id, .host, slot⟩).privateState.rest.state.generators = s₀.generators := by
+      rw [state, copy.1]; rfl
+    have port : unrecorded s₀.pfc = some l := by
+      rw [← is, state, copy.1]; rfl
+    obtain ⟨l₀, was, sets, parked⟩ : ∃ l₀, s₀.pfc = some l₀ ∧ l.paused_by_controller = l₀.paused_by_controller ∧
+        l.pause_parked = l₀.pause_parked := by
+      rcases link : s₀.pfc with _ | ⟨_, _, _ | (_ | _ | _)⟩ <;> rw [link] at port <;> cases port <;> exact ⟨_, rfl, rfl, rfl⟩
+    rw [same]
+    exact LinkSound.quiet (checked.waits s₀ (List.mem_of_getElem? first) l₀ was) sets parked (.refl _)
+
+/-- **The link of each host is in a good state in every state of a run.** -/
+theorem linked {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode} {c : Containers HeapT M A}
+    {d : Driver A Rust Y} (p : Start.Passed im via) (checked : Start.Bound im) (flat : Unstaged im) (off : r.HPCC = false) (own : r.net = im)
+    (stop : r.image.stopTimeNs = im.stop_time_ns.val) {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust}
+    {y : Y} {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)} (start : Start.Starts im mode x)
+    (run : Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
+    ∀ f ∈ frames, Linked im f.node f.input := by
+  have senders := senders_sound p checked flat own stop start run
+  subst own
+  refine (run.loop.always (Linked r.net) ?_ ?_).1
+  · exact Linked.start checked start run
+  · intro f mem old
+    have senders := senders f mem
+    obtain ⟨member, h, a, mark, seq, rows, req, parent, _, called, _⟩ := run.loop.called f mem
+    obtain ⟨x, s, sync, pending, eq⟩ := run.shown f mem
+    obtain ⟨⟨id, role, slot⟩, e, input, res⟩ := f
+    simp only at member parent called pending eq senders
+    subst parent eq
+    cases role with
+    | switch => trivial
+    | host => exact Linked.step flat off (occurs sync member) (phased sync pending) called senders old
+
+end
 
 end DispatchProof.OnSpec

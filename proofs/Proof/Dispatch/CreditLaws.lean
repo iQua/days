@@ -129,7 +129,7 @@ theorem credit_spec {sent : Sent} {input : RoleState (family (Role Kept)) .host}
 
 /-! ## Which pairs start again -/
 
-private theorem insert_perm {T : Type} {cmp : T → T → Result Ordering} {x : T} : ∀ {l r : List T},
+theorem insert_perm {T : Type} {cmp : T → T → Result Ordering} {x : T} : ∀ {l r : List T},
     Sorted.insert cmp x l = ok r → r.Perm (x :: l)
   | [], r, run => by cases same run; exact .refl _
   | y :: rest, r, run => by

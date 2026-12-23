@@ -1,4 +1,4 @@
-# RoCE with selective recovery.
+# RoCE with selective recovery, in a class that PFC can pause.
 seed = 16
 edges = [[0, 1]]
 hosts = [0, 1]
@@ -9,6 +9,15 @@ port_rate = 8000000000
 capacity = 100
 discipline = "FIFO"
 drop = "TailDrop"
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+host_links = true
+xoff = [3000, 0, 0, 0, 0, 0, 0, 0]
+xon = [1000, 0, 0, 0, 0, 0, 0, 0]
+buffer_capacity = [100000, 0, 0, 0, 0, 0, 0, 0]
 
 [[flow]]
 flow_type = "RoCE"
