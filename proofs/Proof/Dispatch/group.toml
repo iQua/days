@@ -431,6 +431,7 @@ results = [
   "DispatchProof.Execution.lookahead",
   "DispatchProof.Execution.serial_round",
   "DispatchProof.Execution.serial_rounds",
+  "DispatchProof.Execution.horizon",
   "DispatchProof.Execution.starts",
   "DispatchProof.Execution.reordered",
   "DispatchProof.EagerStart.early_choice_differs",
