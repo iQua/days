@@ -93,7 +93,7 @@ types without duplicating enum discriminants.
   the state is valid (`Live`: `Valid` and a valid DCQCN controller; `tick`
   needs `Valid` only) and the shipped call returned without an error, then the
   new state, the packet and the timer changes are those of `SelectiveSpec`, and
-  the state is valid again. The rate and the due time that the specification
+  the state is valid again (after a tick: `Ticked.live`). The rate and the due time that the specification
   reads are those of the DCQCN controller after the step, which the theorems
   also state. `validated_sender` gives the valid start from the checks of the
   validator, and `stage_start_refines` the release of a stage that waits.

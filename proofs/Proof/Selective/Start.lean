@@ -1,4 +1,5 @@
 import Proof.Selective.Nack
+import Proof.Selective.Gate
 import Proof.Selective.Admit
 import Proof.Roce.Validated
 
@@ -267,5 +268,26 @@ theorem stage_start_refines {g g' : FlowGeneratorState} {r r' : RoceGenerator} {
     exact value
   · exact absurd waits (by simp [h.unparked])
   · exact h.live.ready.follows rfl rfl rfl h.live.ready.alpha h.live.ready.dormant h.live.ready.fixed
+
+/-! ## From one step to the next -/
+
+/-- A tick that arrives finds a valid state and a sender that the window does not park. -/
+theorem Live.arrived {g : FlowGeneratorState} {r : RoceGenerator} {s : RoceSelectiveSenderState} (l : Live g r s)
+    (armed : r.pacer_armed = true) :
+    Live g {r with pacer_armed := false} s ∧ r.window_parked = false := by
+  have free : r.window_parked = false := by
+    cases w : r.window_parked
+    · rfl
+    · exact absurd (l.valid.parked w) (by simp [armed])
+  exact ⟨⟨⟨l.valid.inv, l.valid.cursor, fun _ => rfl⟩, ⟨l.ready.valid, l.ready.alpha, l.ready.dormant, l.ready.fixed⟩⟩, free⟩
+
+/-- A tick keeps the whole sender valid: the next step of any kind starts from its result. -/
+theorem Ticked.live {g g' r r' s s' ack node count next sourced next' sourced' step out floored}
+    (h : Ticked g g' r r' s s' ack node count next sourced next' sourced' step out floored) (ready : RoceProof.Ready r) :
+    Live g' r' s' := by
+  obtain ⟨c, p, d, a, w, same⟩ := h.frame.sender
+  refine ⟨h.valid, ?_⟩
+  subst same
+  exact ⟨ready.valid, ready.alpha, ready.dormant, ready.fixed⟩
 
 end SelectiveProof

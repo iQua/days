@@ -112,6 +112,8 @@ results = [
   "SelectiveProof.pace_refines",
   "SelectiveProof.gate_refines",
   "SelectiveProof.tick_refines",
+  "SelectiveProof.Live.arrived",
+  "SelectiveProof.Ticked.live",
   "SelectiveProof.restart_refines",
   "SelectiveProof.resume_refines",
   "SelectiveProof.ack_refines",

@@ -1,5 +1,4 @@
 import Proof.Selective.Start
-import Proof.Selective.Gate
 import Proof.Dispatch.SmallImage
 
 /-! # One transfer that meets the premises of the sender theorems
@@ -367,11 +366,11 @@ theorem release_applies :
 theorem tick_applies :
     let out := onTick (selectiveConfig used s0 64) (rate used) 5000 (due used) true (selectiveSenderState g1 used s0)
     selectiveSenderState g2 r2 s2 = out.state ∧ out.emission.isSome = true ∧
-      out.timerChange.armedDeadlineNs = some 105000 := by
+      out.timerChange.armedDeadlineNs = some 105000 ∧ Live g2 r2 s2 := by
   have valid : Valid g1 used s0 :=
     ⟨facts_iff.mpr (by check_facts), release_applies.2.valid.cursor, fun waits => absurd waits (by decide)⟩
   have h := pace_refines 64 valid rfl rfl first_tick
-  exact ⟨h.state, (congrArg Option.isSome h.packet).symm, h.timer.symm⟩
+  exact ⟨h.state, (congrArg Option.isSome h.packet).symm, h.timer.symm, h.live (ready rfl rfl)⟩
 
 theorem ack_applies : ∃ b due within out, onAck (selectiveConfig r3 s3 64) b 14000 due (ackOf r3 firstAck) within
     (floor g3 r3) (selectiveSenderState g3 r3 s3) = some out ∧ out.state.unaOrd = 1 := by
