@@ -96,12 +96,12 @@ theorem host_tx_complete_same (P : Part n g l)
   (host_tx_complete_agree (P.twin _) _ _ serial local' _ _ rfl rfl).symm
 
 /-- **A completion at another host keeps the part of `n`.** -/
-theorem host_tx_complete_elsewhere (P : Part n g l) (Q : Part m g k) (apart : Apart m n) (role : Role m k) (role' : Role n l)
+theorem host_tx_complete_elsewhere (P : Part n g l) (Q : Part m g k) (apart : Apart m n)
     (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
     (serial : scalar.host.TransitionState.host_tx_complete HPCC false g m parent children = ok (.Ok (), g', c))
     (local' : scalar.host.TransitionState.host_tx_complete HPCC false k m parent children = ok (.Ok (), k', c')) :
     Part n g' l :=
-  (host_tx_complete_same Q serial local').2.keeps P apart role role' share fun _ h => h.elim
+  (host_tx_complete_same Q serial local').2.keeps P apart share fun _ h => h.elim
 
 end
 

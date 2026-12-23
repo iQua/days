@@ -31,31 +31,40 @@ abbrev home (n : Node) : Usize := UScalar.cast .Usize n.state_slot
 /-! ## Tables with one entry for each LP -/
 
 section tables
-variable {α : Type} (n : Node)
+variable {σ α : Type} (n : Node) (look : σ → Nat → Option α)
 
-/-- What `n` has in a table: whatever `l` has at slot 0, `g` has at the home of `n`. -/
-def Mine (g l : Nat → Option α) : Prop := ∀ a, l 0 = some a → g (home n).val = some a
+/-- What `n` has in a table: whatever the worker has at slot 0, the serial engine has at the home of `n`. -/
+def Mine (g l : σ) : Prop := ∀ a, look l 0 = some a → look g (home n).val = some a
 
-/-- A call for `n` leaves the entries of the other LPs alone, and all of a table in which `n` has none. -/
-structure Rest (g₀ l₀ g l : Nat → Option α) : Prop where
-  other : ∀ i, i ≠ (home n).val ∨ l₀ 0 = none → g i = g₀ i
-  absent : l₀ 0 = none → l 0 = none
+/-- A table during a call for `n`: `g₀`, `l₀` before, `g`, `l` now. The entries of the other LPs stay,
+    and all of the serial table does if the worker has no entry in it. -/
+structure Table (g₀ l₀ g l : σ) : Prop where
+  mine : Mine n look g l
+  other : ∀ i, i ≠ (home n).val ∨ look l₀ 0 = none → look g i = look g₀ i
+  same : look l 0 = none ↔ look l₀ 0 = none
 
 end tables
 
-def hosts (x : State) (i : Nat) : Option (image.HostState × stage_index.HostStageSlot) :=
-  ((HostArm.states x.hosts)[i]?).bind fun s => ((HostArm.indices x.hosts)[i]?).map (s, ·)
-abbrev switches (x : State) (i : Nat) : Option image.SwitchState := x.switch_states.val[i]?
-abbrev bytes (x : State) (i : Nat) : Option (alloc.vec.Vec U64) := x.switch_queue_bytes.val[i]?
+abbrev Host := image.HostState × stage_index.HostStageSlot
+def seats (h : scalar.HostStore) (i : Nat) : Option Host :=
+  ((HostArm.states h)[i]?).bind fun s => ((HostArm.indices h)[i]?).map (s, ·)
+def vec {α : Type} (v : alloc.vec.Vec α) (i : Nat) : Option α := v.val[i]?
+def slice {α : Type} (v : Slice α) (i : Nat) : Option α := v.val[i]?
+
 abbrev Order := scalar.pfc.order.PfcClassOrder (alloc.collections.vec_deque.VecDeque U64 alloc.alloc.Global)
-/-- The class orders of the queues of a switch. The table has no entry for a queue that was never paused. -/
-def orders (x : State) (i : Nat) : Option (Nat → Option Order) := (switches x i).map fun _ q =>
-  x.switch_pfc_orders.bind fun t => (t.entries.find? fun e => e.1.1.val = i ∧ e.1.2.val = q).map (·.2)
+/-- The class order of queue `q` at slot `i`. Most queues have none, in both engines. -/
+def order (t : Option scalar.PfcClassOrders) (i q : Nat) : Option Order :=
+  t.bind fun t => (t.entries.find? fun e => e.1.1.val = i ∧ e.1.2.val = q).map (·.2)
+
+/-- The class orders during a call for `n`. A worker of a switch has exactly those of its switch. -/
+structure Orders (n : Node) (g₀ g l : Option scalar.PfcClassOrders) : Prop where
+  mine : n.kind = .Switch → ∀ q, order g (home n).val q = order l 0 q
+  other : ∀ i q, i ≠ (home n).val ∨ n.kind ≠ .Switch → order g i q = order g₀ i q
 
 /-! ## Packets -/
 
 /-- The packets that wait at the host of a worker. -/
-def waiting (l : State) : List Nat := (hosts l 0).elim [] (·.1.queue.contents.map (·.val))
+def waiting (l : State) : List Nat := (seats l.hosts 0).elim [] (·.1.queue.contents.map (·.val))
 
 /-- How many transmissions of a packet an entry counts. -/
 def sent (e : Option Entry) : Nat := e.elim 0 (·.resident.transmitters)
@@ -88,6 +97,11 @@ structure Moved (owned : Prop) (a₀ b₀ a b : Option Entry) : Prop where
 
 /-! ## The relations -/
 
+/-- A worker has only the tables of the kind of its LP. -/
+def Role (n : Node) (l : State) : Prop := match n.kind with
+  | .Host => vec l.switch_states 0 = none ∧ slice l.switch_queue_bytes 0 = none
+  | .Switch => seats l.hosts 0 = none
+
 /-- **The state `l` of a worker is the part of the serial state `g` that belongs to LP `n`.** Without
     spraying and without HPCC telemetry in flight. -/
 structure Part (n : Node) (g l : State) : Prop where
@@ -97,10 +111,11 @@ structure Part (n : Node) (g l : State) : Prop where
   mode : l.observation_mode = g.observation_mode
   free : g.spray = none
   bare : l.spray = none
-  hosts : Mine n (hosts g) (hosts l)
-  switches : Mine n (switches g) (switches l)
-  bytes : Mine n (bytes g) (bytes l)
-  orders : Mine n (orders g) (orders l)
+  role : Role n l
+  hosts : Mine n seats g.hosts l.hosts
+  switches : Mine n vec g.switch_states l.switch_states
+  bytes : Mine n slice g.switch_queue_bytes l.switch_queue_bytes
+  orders : n.kind = .Switch → ∀ q, order g.switch_pfc_orders (home n).val q = order l.switch_pfc_orders 0 q
   store : StoreProof.StoreInv StoreProof.payloadOf g.packets
   lstore : StoreProof.StoreInv StoreProof.payloadOf l.packets
   held : ∀ p, Held (p ∈ waiting l) (packets g p) (packets l p)
@@ -121,12 +136,22 @@ def Books (o : State × State) (g l : State) : Prop :=
   ∃ es fs, List.Forall₂ Alike es fs ∧ Completion.Wrote es o.1 g ∧ Completion.Wrote fs o.2 l
 
 /-- **The two states during a call for `n`** that began in `o`. -/
-structure Twin (n : Node) (A : Nat → Prop) (o : State × State) (g l : State) : Prop extends Part n g l where
+structure Twin (n : Node) (A : Nat → Prop) (o : State × State) (g l : State) : Prop where
+  whole : g.local_node = none
+  mine : l.local_node = some n
+  net : l.image = g.image
+  mode : l.observation_mode = g.observation_mode
+  free : g.spray = none
+  bare : l.spray = none
   still : g.image = o.1.image ∧ g.observation_mode = o.1.observation_mode
-  otherHosts : Rest n (LocalProof.hosts o.1) (LocalProof.hosts o.2) (LocalProof.hosts g) (LocalProof.hosts l)
-  otherSwitches : Rest n (LocalProof.switches o.1) (LocalProof.switches o.2) (LocalProof.switches g) (LocalProof.switches l)
-  otherBytes : Rest n (LocalProof.bytes o.1) (LocalProof.bytes o.2) (LocalProof.bytes g) (LocalProof.bytes l)
-  otherOrders : Rest n (LocalProof.orders o.1) (LocalProof.orders o.2) (LocalProof.orders g) (LocalProof.orders l)
+  role : Role n o.2
+  hosts : Table n seats o.1.hosts o.2.hosts g.hosts l.hosts
+  switches : Table n vec o.1.switch_states o.2.switch_states g.switch_states l.switch_states
+  bytes : Table n slice o.1.switch_queue_bytes o.2.switch_queue_bytes g.switch_queue_bytes l.switch_queue_bytes
+  orders : Orders n o.1.switch_pfc_orders g.switch_pfc_orders l.switch_pfc_orders
+  store : StoreProof.StoreInv StoreProof.payloadOf g.packets
+  lstore : StoreProof.StoreInv StoreProof.payloadOf l.packets
+  held : ∀ p, Held (p ∈ waiting l) (packets g p) (packets l p)
   moved : ∀ p, Moved (A p) (packets o.1 p) (packets o.2 p) (packets g p) (packets l p)
   timers : Grew o.1.superseded_timers.val o.2.superseded_timers.val g.superseded_timers.val l.superseded_timers.val
   books : Books o g l
@@ -135,34 +160,40 @@ structure Twin (n : Node) (A : Nat → Prop) (o : State × State) (g l : State) 
 @[shape] theorem Twin.shape {n : Node} {A : Nat → Prop} {o : State × State} {g l : State} (T : Twin n A o g l) :
     ∃ g' l' : State, g = { g' with local_node := none, spray := none } ∧
       l = { l' with local_node := some n, spray := none, image := g'.image, observation_mode := g'.observation_mode } := by
-  obtain ⟨⟨whole, mine, net, mode, free, bare, _⟩, _⟩ := T
   refine ⟨g, l, ?_, ?_⟩
-  · rw [← whole, ← free]
-  · rw [← mine, ← bare, ← net, ← mode]
+  · rw [← T.whole, ← T.free]
+  · rw [← T.mine, ← T.bare, ← T.net, ← T.mode]
+
+/-- A copy of a packet has the same fields, but for the congestion bit. -/
+@[shape] theorem Near.shape {a b : Packet} (h : Near a b) : ∃ e, b = { a with ecn_marked := e } := h.imp fun _ h => h.1
 
 variable {m n : Node} {A : Nat → Prop} {o : State × State} {g k g' k' l : State}
 
-theorem Rest.refl {α : Type} {n : Node} {g l : Nat → Option α} : Rest n g l g l := ⟨fun _ _ => rfl, id⟩
+theorem Mine.table {σ α : Type} {look : σ → Nat → Option α} {g l : σ} (M : Mine n look g l) : Table n look g l g l :=
+  ⟨M, fun _ _ => rfl, Iff.rfl⟩
 theorem Grew.refl {α : Type} {g l : List α} : Grew g l g l := ⟨[], by simp, by simp⟩
 
 /-- A call begins. -/
-theorem Part.twin (P : Part n g l) (A : Nat → Prop) : Twin n A (g, l) g l where
-  toPart := P
-  still := ⟨rfl, rfl⟩
-  otherHosts := .refl
-  otherSwitches := .refl
-  otherBytes := .refl
-  otherOrders := .refl
-  moved _ := ⟨rfl, fun _ x h => .inr ⟨x, h, rfl, rfl, rfl⟩, fun _ x h => .inr ⟨x, h, _, rfl, id⟩⟩
-  timers := .refl
-  books := ⟨[], [], .nil, .refl _, .refl _⟩
+theorem Part.twin (P : Part n g l) (A : Nat → Prop) : Twin n A (g, l) g l :=
+  { P with
+    still := ⟨rfl, rfl⟩, hosts := P.hosts.table, switches := P.switches.table, bytes := P.bytes.table
+    orders := ⟨P.orders, fun _ _ _ => rfl⟩
+    moved := fun _ => ⟨rfl, fun _ x h => .inr ⟨x, h, rfl, rfl, rfl⟩, fun _ x h => .inr ⟨x, h, _, rfl, id⟩⟩
+    timers := .refl
+    books := ⟨[], [], .nil, .refl _, .refl _⟩ }
+
+/-- A call ends, and the state of the worker is still the part of the serial state. -/
+theorem Twin.part (T : Twin n A o g l) : Part n g l :=
+  { T with
+    hosts := T.hosts.mine, switches := T.switches.mine, bytes := T.bytes.mine, orders := T.orders.mine
+    role := by
+      have := T.role
+      unfold Role at this ⊢
+      split at this
+      · exact ⟨T.switches.same.mpr this.1, T.bytes.same.mpr this.2⟩
+      · exact T.hosts.same.mpr this }
 
 /-! ## A call for another LP -/
-
-/-- A worker has only the tables of its LP's kind. -/
-def Role (n : Node) (l : State) : Prop := match n.kind with
-  | .Host => switches l 0 = none ∧ bytes l 0 = none
-  | .Switch => hosts l 0 = none
 
 /-- Two LPs differ in kind or in slot. -/
 def Apart (m n : Node) : Prop := m.kind = n.kind → (home m).val ≠ (home n).val
@@ -171,8 +202,8 @@ theorem Near.trans {a b c : Packet} (x : Near a b) (y : Near b c) : Near a c := 
   obtain ⟨e, rfl, h⟩ := x; obtain ⟨f, rfl, i⟩ := y; exact ⟨f, rfl, fun t => h (i t)⟩
 
 /-- An LP keeps what it has in a table that a call for another LP changes. -/
-theorem Rest.keeps {α : Type} {g₀ k₀ g k l : Nat → Option α} (R : Rest m g₀ k₀ g k) (M : Mine n g₀ l)
-    (apart : (home m).val ≠ (home n).val ∨ k₀ 0 = none ∨ l 0 = none) : Mine n g l := fun a h => by
+theorem Table.keeps {σ α : Type} {look : σ → Nat → Option α} {g₀ k₀ g k l : σ} (R : Table m look g₀ k₀ g k) (M : Mine n look g₀ l)
+    (apart : (home m).val ≠ (home n).val ∨ look k₀ 0 = none ∨ look l 0 = none) : Mine n look g l := fun a h => by
   rcases apart with ne | gone | gone
   · exact (R.other _ (.inl ne.symm)).trans (M a h)
   · exact (R.other _ (.inr gone)).trans (M a h)
@@ -204,20 +235,22 @@ theorem Moved.keeps {owned w : Prop} {a₀ k₀ a k b : Option Entry} (M : Moved
     `g'` and the worker of `m` from `k` to `k'`. `share`: the serial count of the transmissions of a
     packet covers those of `m` and `n` together. `away`: `n` has a packet that the call owns only
     while it transmits it. -/
-theorem Twin.keeps (T : Twin m A (g, k) g' k') (P : Part n g l) (apart : Apart m n) (role : Role m k) (role' : Role n l)
+theorem Twin.keeps (T : Twin m A (g, k) g' k') (P : Part n g l) (apart : Apart m n)
     (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
     (away : ∀ p, A p → ∀ y, packets l p = some y → y.resident.transmitters ≠ 0) : Part n g' l := by
-  obtain ⟨h, s, b, r⟩ : ((home m).val ≠ (home n).val ∨ hosts k 0 = none ∨ hosts l 0 = none) ∧
-      ((home m).val ≠ (home n).val ∨ switches k 0 = none ∨ switches l 0 = none) ∧
-      ((home m).val ≠ (home n).val ∨ bytes k 0 = none ∨ bytes l 0 = none) ∧
-      ((home m).val ≠ (home n).val ∨ orders k 0 = none ∨ orders l 0 = none) := by
-    simp only [Apart, Role] at apart role role'
-    cases i : m.kind <;> cases j : n.kind <;> simp_all [orders]
-  exact {
-    whole := T.whole, mine := P.mine, free := T.free, bare := P.bare, lstore := P.lstore, store := T.store
+  obtain ⟨h, s, b, r⟩ : ((home m).val ≠ (home n).val ∨ seats k.hosts 0 = none ∨ seats l.hosts 0 = none) ∧
+      ((home m).val ≠ (home n).val ∨ vec k.switch_states 0 = none ∨ vec l.switch_states 0 = none) ∧
+      ((home m).val ≠ (home n).val ∨ slice k.switch_queue_bytes 0 = none ∨ slice l.switch_queue_bytes 0 = none) ∧
+      (n.kind = .Switch → (home m).val ≠ (home n).val ∨ m.kind ≠ .Switch) := by
+    have one := T.role
+    have two := P.role
+    simp only [Apart, Role] at apart one two
+    cases i : m.kind <;> cases j : n.kind <;> simp_all
+  exact { P with
+    whole := T.whole, free := T.free, store := T.store
     net := P.net.trans T.still.1.symm, mode := P.mode.trans T.still.2.symm
-    hosts := T.otherHosts.keeps P.hosts h, switches := T.otherSwitches.keeps P.switches s
-    bytes := T.otherBytes.keeps P.bytes b, orders := T.otherOrders.keeps P.orders r
+    hosts := T.hosts.keeps P.hosts h, switches := T.switches.keeps P.switches s, bytes := T.bytes.keeps P.bytes b
+    orders := fun k q => (T.orders.other _ q ((r k).imp_left Ne.symm)).trans (P.orders k q)
     held := fun p => (T.moved p).keeps (P.held p) (share p) (away p) }
 
 end LocalProof

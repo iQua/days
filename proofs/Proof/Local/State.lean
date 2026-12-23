@@ -28,9 +28,38 @@ variable {n : Node} {A : Nat → Prop} {o : State × State} {g l : State}
   cases same x
   intro _ _ i j; cases i; cases j; exact ⟨rfl, rfl⟩
 
+/-! ## Tables -/
+
+section tables
+variable {σ α : Type} {look : σ → Nat → Option α} {g₀ l₀ g₁ l₁ g₂ l₂ : σ}
+
+/-- A write at the slot of `n` keeps a table. -/
+theorem Table.put {a b : α} (T : Table n look g₀ l₀ g₁ l₁) (was : look l₁ 0 = some a)
+    (putG : ∀ j, look g₂ j = if j = (home n).val then some b else look g₁ j) (putL : look l₂ 0 = some b) :
+    Table n look g₀ l₀ g₂ l₂ where
+  mine _ h := by cases putL.symm.trans h; exact (putG _).trans (ite_eq_left rfl)
+  other i away := (putG i).trans ((ite_eq_right (away.resolve_right fun none => by
+    cases (T.same.mpr none).symm.trans was)).trans (T.other i away))
+  same := .intro (fun none => by cases none.symm.trans putL) fun none => by cases (T.same.mpr none).symm.trans was
+
+abbrev one {α : Type} := core.slice.index.SliceIndexUsizeSlice α
+
+/-- Both engines read the same entry of a table. -/
+@[agree] theorem index_agree {v v' : alloc.vec.Vec α} {g₀ l₀} (T : Table n vec g₀ l₀ v v') :
+    Agree Eq (alloc.vec.Vec.index one v (home n)) (alloc.vec.Vec.index one v' 0#usize) := by
+  intro a b x y
+  have get : ∀ {v : alloc.vec.Vec α} {i c}, alloc.vec.Vec.index one v i = ok c → vec v i.val = some c := fun {v i c} h => by
+    change alloc.vec.Vec.index_usize v i = _ at h
+    unfold alloc.vec.Vec.index_usize at h
+    unfold vec
+    cases e : v.val[i.val]? <;> simp_all
+  exact Option.some.inj ((get x).symm.trans (T.mine _ (get y)))
+
+end tables
+
 /-! ## The host -/
 
-abbrev Lent := Option (image.HostState × stage_index.HostStageSlot) × (Option (image.HostState × stage_index.HostStageSlot) → scalar.HostStore)
+abbrev Lent := Option Host × (Option Host → scalar.HostStore)
 
 /-- Both stores lend the same host, and take back what is stored. Or a store has no host there. -/
 inductive Seat (n : Node) (g l : scalar.HostStore) : Lent → Lent → Prop
@@ -38,52 +67,45 @@ inductive Seat (n : Node) (g l : scalar.HostStore) : Lent → Lent → Prop
   | left {b y} : Seat n g l (none, b) y
   | right {b x} : Seat n g l x (none, b)
 
-theorem hosts_entered {x : State} {k : Usize} {s i back} (E : HostArm.Entered x.hosts k s i back) : hosts x k.val = some (s, i) := by
-  simp [hosts, E.state, E.index]
+theorem seat_entered {h : scalar.HostStore} {k : Usize} {s i back} (E : HostArm.Entered h k s i back) : seats h k.val = some (s, i) := by
+  simp [seats, E.state, E.index]
 
-theorem hosts_stored {x : State} {k : Usize} {s i back} (E : HostArm.Entered x.hosts k s i back) (s' i') (j : Nat) :
-    hosts { x with hosts := back (some (s', i')) } j = if j = k.val then some (s', i') else hosts x j := by
+theorem seat_stored {h : scalar.HostStore} {k : Usize} {s i back} (E : HostArm.Entered h k s i back) (s' i') (j : Nat) :
+    seats (back (some (s', i'))) j = if j = k.val then some (s', i') else seats h j := by
   have a := (List.getElem?_eq_some_iff.mp E.state).1
   have b := (List.getElem?_eq_some_iff.mp E.index).1
   by_cases h : j = k.val
-  · subst h; simp [hosts, E.stored, E.indexed, a, b]
-  · simp [hosts, E.stored, E.indexed, h, Ne.symm h]
+  · subst h; simp [seats, E.stored, E.indexed, a, b]
+  · simp [seats, E.stored, E.indexed, h, Ne.symm h]
 
-@[agree] theorem host_agree {hs hs' : scalar.HostStore} (T : Twin n A o g l) (h : g.hosts = hs) (h' : l.hosts = hs') :
+@[agree] theorem host_agree {hs hs' : scalar.HostStore} {g₀ l₀} (T : Table n seats g₀ l₀ hs hs') :
     Agree (Seat n hs hs') (scalar.HostStore.entry_mut hs (home n)) (scalar.HostStore.entry_mut hs' 0#usize) := by
-  subst h h'
   rintro ⟨_ | ⟨s, i⟩, b⟩ ⟨_ | ⟨s', i'⟩, b'⟩ x y
   · exact .left
   · exact .left
   · exact .right
   · have E := HostArm.entered x
     have F := HostArm.entered y
-    cases (T.hosts _ (hosts_entered F)).symm.trans (hosts_entered E)
+    cases (T.mine _ (seat_entered F)).symm.trans (seat_entered E)
     exact .host E F
 
 theorem waiting_entered {s i b} (F : HostArm.Entered l.hosts 0#usize s i b) : waiting l = s.queue.contents.map (·.val) := by
-  unfold waiting; rw [show hosts l 0 = _ from hosts_entered F]; rfl
+  unfold waiting; rw [show seats l.hosts 0 = _ from seat_entered F]; rfl
 
-variable {s v : image.HostState} {i j : stage_index.HostStageSlot} {b b' : Option (image.HostState × stage_index.HostStageSlot) → scalar.HostStore}
+variable {s v : image.HostState} {i j : stage_index.HostStageSlot} {b b' : Option Host → scalar.HostStore}
 
 /-- **Both engines store the same host.** The packets that now wait there did so before, or they are
     not being transmitted and their source times agree. -/
 @[write] theorem Twin.host (T : Twin n A o g l) (E : HostArm.Entered g.hosts (home n) s i b) (F : HostArm.Entered l.hosts 0#usize s i b')
     (queue : ∀ p ∈ v.queue.contents, p ∈ s.queue.contents ∨ Held True (packets g p.val) (packets l p.val)) :
-    Twin n A o { g with hosts := b (some (v, j)) } { l with hosts := b' (some (v, j)) } := by
-  have putG := hosts_stored E v j
-  have putL := hosts_stored F v j
-  have now : hosts { l with hosts := b' (some (v, j)) } 0 = some (v, j) := (putL 0).trans (ite_eq_left rfl)
-  have was : hosts l 0 = some (s, i) := hosts_entered F
-  exact { T with
-    hosts := fun _ h => by cases now.symm.trans h; exact (putG _).trans (ite_eq_left rfl)
+    Twin n A o { g with hosts := b (some (v, j)) } { l with hosts := b' (some (v, j)) } :=
+  have now := (seat_stored F v j 0).trans (ite_eq_left rfl)
+  { T with
+    hosts := T.hosts.put (seat_entered F) (seat_stored E v j) now
     held := fun p => ⟨(T.held p).copy, fun h => by
       simp only [waiting, now, Option.elim_some, List.mem_map] at h
       obtain ⟨q, mem, rfl⟩ := h
-      exact (queue q mem).elim (fun h => (T.held _).waits (waiting_entered F ▸ List.mem_map_of_mem h)) fun H => H.waits trivial⟩
-    otherHosts := ⟨fun k away => (putG k).trans ((ite_eq_right (away.resolve_right fun none => by
-      cases (T.otherHosts.absent none).symm.trans was)).trans (T.otherHosts.other k away)),
-      fun none => by cases (T.otherHosts.absent none).symm.trans was⟩ }
+      exact (queue q mem).elim (fun h => (T.held _).waits (waiting_entered F ▸ List.mem_map_of_mem h)) fun H => H.waits trivial⟩ }
 
 /-- The same for a write that keeps the queue. -/
 @[write] theorem Twin.host' (T : Twin n A o g l) (E : HostArm.Entered g.hosts (home n) s i b) (F : HostArm.Entered l.hosts 0#usize s i b')
