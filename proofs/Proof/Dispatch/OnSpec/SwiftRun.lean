@@ -2,7 +2,7 @@ import Proof.Dispatch.OnSpec.SwiftSender
 import Proof.Dispatch.OnSpec.SwiftReceiver
 import Proof.Dispatch.OnSpec.SwiftLink
 import Proof.Dispatch.OnSpec.SwiftService
-import Proof.Dispatch.OnSpec.SwiftSources
+import Proof.Dispatch.OnSpec.StageSwiftRun
 
 /-! # Each step of a run with Swift and the specification of its protocol
 
@@ -59,7 +59,7 @@ inductive SwiftOnSpec (r : Setting HeapT M A Y) : Frame Rows → Prop
 /-- **The steps of a run with Swift whose link to a specification is not yet proved.** -/
 inductive SwiftUnlinked (r : Setting HeapT M A Y) : Frame Rows → Prop
   /-- The step is one of a run without Swift. -/
-  | common {f} (row : Unlinked True r f) : SwiftUnlinked r f
+  | common {f} (row : Unlinked r f) : SwiftUnlinked r f
   /-- A pause frame or a credit return arrives at a host of an image with stages, or where a sender with HPCC
       waits. The step `first` of the shared handler is open, as in a run without Swift. The restarts of the Swift senders
       are on the specification. -/
@@ -77,7 +77,8 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
     (told : a.kind = .RemoteArrival → Told r.net r.values.content a)
     (all : Healthy r.net ⟨id, .host, slot⟩ input) (phase : a.key.phase.val = eventPhase (EventProof.kind a.kind))
     (linked : Unstaged r.net → Linked r.net ⟨id, .host, slot⟩ input)
-    (recovers : Unstaged r.net → Recovering false r.net ⟨id, .host, slot⟩ input) (classes : SwitchArrive.Classed r.net)
+    (recovers : Unstaged r.net → Recovering false r.net ⟨id, .host, slot⟩ input) (staged : StagedState r.net id slot input)
+    (classes : SwitchArrive.Classed r.net)
     (sources : Unstaged r.net → Emitters r.net ⟨id, .host, slot⟩ input ∧ Meters r.net ⟨id, .host, slot⟩ input) (constants : Constants r.net)
     (sized : a.kind = .PacketArrival → ∀ time d, r.brings a = some (time, d) → kindOf d.kind = .data ∧ (Given r.net (factsOf d) ∨ Edges.Fits r.net (factsOf d)))
     (flowed : ∀ s ∈ r.net.host_states.val, ∀ g ∈ s.generators.val, ∃ f, flowOf r.net g.flow = some f) (time : a.key.time_ns.val ≤ r.net.stop_time_ns.val)
@@ -86,7 +87,7 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
   cases swift_call hpcc call with
   | common call =>
     have rest : SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∨ SwiftUnlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ :=
-      (host_step one ruled separate now told all.2.2.2 all.2.2.1 (fun flat => hpcc ▸ recovers flat) (fun open' => absurd trivial open') phase sources constants sized (fun flat _ => linked flat) classes flowed time call).imp .common .common
+      (host_step one ruled separate now told all.2.2.2 all.2.2.1 (fun flat => hpcc ▸ recovers flat) staged phase sources constants sized (fun flat _ => linked flat) classes flowed time call).imp .common .common
     cases h with
     | HostRetransmissionTimeout =>
       rcases _root_.id call with ⟨ticks, alarm⟩ | _
@@ -130,27 +131,15 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
     rcases tcp_timeout now.occurs one does follows with row | ⟨none', same⟩
     exacts [.inl (.common (.tcpTimeout row)), .inl (.common (.hostIdle (.stale kind none') (by rw [same])))]
 
-/-- A call at a switch is one of a run without Swift. -/
-theorem swift_switch_call {input : RoleState Rows .switch} {res : TransitionResult Rows .switch}
-    (call : swiftBodies r h h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    bodies r h h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res := by
-  cases h with
-  | HostTxReady => obtain ⟨_, _, _, _, _, _, at', _⟩ := call; exact absurd (congrArg Prod.fst at') (by simp [handler])
-  | HostRetransmissionTimeout =>
-    rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
-    · exact absurd call.2.2.2.2.1 (by simp)
-    · exact absurd call.host (by simp)
-  | HostRemoteArrival => obtain ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩ := call; exact absurd call.host (by simp)
-  | HostPacingTimer => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; exact absurd call.host (by simp)
-  | _ => exact call
-
 /-- **Every step of a run with Swift is the step of its specification, or it is listed in `SwiftUnlinked`.** -/
 theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode}
     {c : Containers HeapT M A} {d : Driver A Rust Y} (p : Start.Passed im via) (checked : Start.Bound im) (checks : Checked im)
     (listed : HostArm.Listed r.image r.values.identity) (separate : Edges.Separate im) (own : r.net = im) (hpcc : r.HPCC = false) (stop : r.image.stopTimeNs = im.stop_time_ns.val)
     (fits : r.fits = Edges.Fits r.net) {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y}
     {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)} (start : Start.Starts im mode x)
-    (run : Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after) :
+    (run : Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after)
+    (staged : ∀ {id slot : Nat} {e : DaysExecutor.Event} {input : RoleState Rows .host} {res : TransitionResult Rows .host},
+      (⟨⟨id, .host, slot⟩, e, input, res⟩ : Frame Rows) ∈ frames → StagedState im id slot input) :
     ∀ f ∈ frames, SwiftOnSpec r f ∨ SwiftUnlinked r f := by
   subst own
   intro f mem
@@ -161,17 +150,17 @@ theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} 
   have links := fun flat => swift_linked p checked checks.vetted flat rfl hpcc stop fits start run f mem
   have recovers := fun flat => swift_recovering p checked checks.vetted checks.recovery separate flat rfl hpcc stop fits start run f mem
   have sources := fun flat => swift_sources checks p.single flat rfl hpcc listed fits start run f mem
-  have good := monitored_of p checked hpcc rfl start swift_switch_call run f mem
+  have good := monitored_of p checked hpcc rfl start swift_at_switch run f mem
   obtain ⟨⟨id, role, slot⟩, e, input, res⟩ := f
   simp only at member parent called pending eq time all
   subst parent eq
   cases role with
   | host =>
     exact swift_host_step p.single checked.controlled separate hpcc (occurs sync member)
-      (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) all (phased sync pending) links recovers p.routed.classed sources checks.constants
+      (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) all (phased sync pending) links recovers (staged mem) p.routed.classed sources checks.constants
       (fun kind _ _ came => brought_sized listed fits sync pending kind came)
       (Start.Passed.flow_of p) (time.trans_eq stop) called
-  | switch => exact (switch_step (S := True) (port sync member pending) (phased sync pending) p.routed.classed good (swift_switch_call called)).imp .common .common
+  | switch => exact (switch_step (port sync member pending) (phased sync pending) p.routed.classed good (swift_at_switch called)).imp .common .common
 
 section
 open Start
@@ -180,14 +169,16 @@ variable {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Sides} {im : 
 
 /-- **Every step of the shipped run with Swift is the step of its specification, or it is listed in `SwiftUnlinked`.** The
     run is the one of `first_swift_run`. -/
-theorem swift_run_on_spec (p : SwiftApproved im) (checks : Checked im) {mode : scalar.ObservationMode} (start : Start.Starts im mode x)
-    {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y} {frames : List (Frame Rows)}
+theorem swift_run_on_spec [Ord M] (p : SwiftApproved im) (checks : Checked im) {mode : scalar.ObservationMode} (start : Start.Starts im mode x)
+    {t : DispatchProof.Tables d (Start.first false false c d sides im x log).setting.image}
+    (o : Driven (Start.first false false c d sides im x log).setting t) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y} {frames : List (Frame Rows)}
     (run : let r := (Start.first false false c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after) :
     ∀ f ∈ frames, SwiftOnSpec (Start.first false false c d sides im x log).setting f ∨
       SwiftUnlinked (Start.first false false c d sides im x log).setting f :=
   swift_steps_on_spec (r := (Start.first false false c d sides im x log).setting) p.toPassed p.bound checks runImage_listed p.separate rfl rfl rfl rfl
-    start run
+    start run fun mem => ⟨checks.stages.joined, checks.stages.staffed, swift_meters p checks.recovery checks.stages checks.rates start o run _ mem,
+      swift_sided p checks.recovery checks.stages start o run mem⟩
 
 end
 

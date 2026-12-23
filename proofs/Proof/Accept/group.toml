@@ -18,6 +18,7 @@ imports = [
   "Proof.Accept.SprayTcp",
   "Proof.Accept.Stages",
   "Proof.Dispatch.OnSpec.StageWitness",
+  "Proof.Dispatch.OnSpec.StageSwiftWitness",
   "Proof.Accept.Swift",
 ]
 checks = []
@@ -36,6 +37,8 @@ results = [
   "DispatchProof.Accept.Stages.resting_run",
   "DispatchProof.Accept.StagesSelective.image_accepted",
   "DispatchProof.Accept.StagesSelective.resting_run",
+  "DispatchProof.Accept.StagesSwift.image_accepted",
+  "DispatchProof.Accept.StagesSwift.resting_run",
   "DispatchProof.Accept.Constant.image_accepted",
   "DispatchProof.Accept.Credits.image_accepted",
   "DispatchProof.Accept.Cubic.image_accepted",

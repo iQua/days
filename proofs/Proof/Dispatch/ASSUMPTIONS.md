@@ -25,7 +25,7 @@ in every mode and, in Full observation, the recorded packets, the departures and
 - *`run_on_spec`* ([Run.lean](OnSpec/Run.lean)) and *`swift_run_on_spec`* ([SwiftRun.lean](OnSpec/SwiftRun.lean)) are about
   the protocols: each step of such a run is the step of its protocol's specification (`OnSpec`), or it is one of
   the steps listed in `Unlinked` ([OnSpec.lean](OnSpec.lean)) and `SwiftUnlinked`. The two lists say what is not covered. Today they have,
-  at a host with stages, the pause frames, the credit returns and the packets of constant sources, and with Swift every step there. At each host
+  at a host with stages, the pause frames, the credit returns and the packets of constant sources, with Swift and without. At each host
   they have the senders and receivers of HPCC, with the pause frames and credit returns that reach a host in a run with HPCC.
 - *The byte counter of HPCC* is defined for switch ports on a forward HPCC route. At any other port the shipped code leaves
   the counter as it is; the row (`Counts`) proves this, and that no HPCC data packet leaves there. It is a statement about the code
@@ -78,7 +78,7 @@ we know. *Contract* is an assumption about a library container or the memory.
 | *Only `first_run`*: `ticks` (each timer token is one of RoCE, or of HPCC in a run with HPCC) | Limit of the theorem for Swift; validator for HPCC | A |
 | *Only `first_swift_run`*: `unpaced` (no timer token of HPCC) | Validator, which refuses HPCC with Swift | - |
 | *Only `first_swift_run`*: `sided`, `drained` (no host sends the flow of its own Swift receiver; each drain timer has its packet) | Validator | A, C |
-| *Only `run_on_spec` and `swift_run_on_spec`*: `Checked` ([Checked.lean](OnSpec/Checked.lean)), the next seven rows | | The 18 images of [Accept](../Accept/ASSUMPTIONS.md), in Lean |
+| *Only `run_on_spec` and `swift_run_on_spec`*: `Checked` ([Checked.lean](OnSpec/Checked.lean)), the next seven rows | | The 19 images of [Accept](../Accept/ASSUMPTIONS.md), in Lean |
 | `Checked.recovery`: the receivers with selective records passed the check against their senders; the set of a class holds exactly the selective pairs that wait; no cursor is behind a queued repair | Validator, extracted, for the receivers; validator for the sets (`expected_pause_parked`); compiler for the cursors, because it starts each pair without queued repairs | [Selective.lean](../Accept/Selective.lean) |
 | `Checked.vetted`: each Swift sender and receiver of the image passed the checks of its configuration, state and timers | Validator, extracted (`validate_swift_generator`); only review joins these calls to the validation of the image, and says that they reach every receiver | [SwiftWitness.lean](OnSpec/SwiftWitness.lean) |
 | `Checked.constants`: each constant source of a host without stages passed its checks | Validator, extracted (`constant_shape`, `constant_remaining`, `constant_emission`); only review joins these calls to the validation of the image | [SourceWitness.lean](OnSpec/SourceWitness.lean), the compiled image of `Constant.toml` |

@@ -1,0 +1,51 @@
+# A broadcast over three hosts with RoCE, and one Swift flow beside it: the host that forwards the data waits for them.
+seed = 16
+edges = [[0, 1], [1, 2]]
+hosts = [0, 1, 2]
+duration = 0.0001
+
+[switch]
+port_rate = 8000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[collective]]
+collective_type = "Broadcast"
+root_rank = 0
+flow_type = "RoCE"
+priority = 0
+flow_count = 3
+sources = [0, 1, 2]
+
+[collective.traffic]
+initial_delay = 0.0
+size = 2000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[collective.traffic.roce]
+congestion_control = "none"
+retransmit_timeout_ns = 1000000
+
+[[flow]]
+flow_type = "RoCE"
+priority = 0
+graph = [[1, 2]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "swift"
+retransmit_timeout_ns = 50000
+ack_size_bytes = 64
+
+[flow.traffic.swift]
+base_target_ns = 2500
+rx_packets = 2
+rx_bytes = 4000
+rx_service_gbps = 8

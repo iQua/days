@@ -479,6 +479,23 @@ theorem Adds.paces {image : SimulationImage Rows} {timed : Nat → Option Conten
   | compute _ _ _ _ does => exact ticks does
   | message _ _ _ does => exact ticks does
 
+/-- The timeout of the TCP senders of a host. -/
+theorem Adds.expires {plan : Plan HostArm.Kept} (tcps : Tcps W input.privateState.rest.state.generators.val) (tame : Tame W input.privateState.waiting)
+    (does : TcpTimeout.Timeouts input a plan) : Adds W input.privateState.rest plan.rest plan.waiting := by
+  cases does with
+  | stale => exact ⟨tame, rfl⟩
+  | due R =>
+    refine ⟨fun t d mem _ => ?_, rfl⟩
+    rcases List.eq_or_mem_of_mem_insertIdx mem with eq | mem
+    · cases eq
+      have made := ((TcpMade.prepared R.prepares).1.each 0 _ (by rw [R.one]; rfl)).2.1
+      change ¬W (_ : image.PacketDescriptor).flow
+      rw [made]
+      obtain ⟨j, g0, t0, at0, kind0, flow⟩ := expired_flow _ _ R.expires
+      change ¬W _
+      rw [flow]; exact tcps j g0 t0 at0 kind0
+    · exact tame t d mem ‹_›
+
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
 
 /-- **Each step of a host queues only packets of flows that are not in `W`.** -/
@@ -558,19 +575,7 @@ theorem Adds.step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq : 
       | none => obtain ⟨rfl, _⟩ := how; exact ⟨tame, rfl⟩
       | some new => obtain ⟨_, rfl⟩ := how; exact ⟨tame, rfl⟩
     · rw [call.result]
-      cases call.does with
-      | stale => exact ⟨tame, rfl⟩
-      | due R =>
-        refine ⟨fun t d mem _ => ?_, rfl⟩
-        rcases List.eq_or_mem_of_mem_insertIdx mem with eq | mem
-        · cases eq
-          have made := ((TcpMade.prepared R.prepares).1.each 0 _ (by rw [R.one]; rfl)).2.1
-          change ¬W (_ : image.PacketDescriptor).flow
-          rw [made]
-          obtain ⟨j, g0, t0, at0, kind0, flow⟩ := expired_flow _ _ R.expires
-          change ¬W _
-          rw [flow]; exact tcps j g0 t0 at0 kind0
-        · exact tame t d mem ‹_›
+      exact Adds.expires tcps tame call.does
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     rw [call.result]

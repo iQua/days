@@ -182,61 +182,42 @@ inductive OnSpec (r : Setting HeapT M A Y) : Frame Rows → Prop
       OnSpec r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
 
 /-- The kinds of arriving packets whose handlers have no row yet. The rows of the control frames are proved for an image without
-    stages. If `S` is false, the other rows are proved for each image. -/
-def Open (S : Prop) (HPCC : Bool) (net : image.SimulationImage) : HostArm.Kind → Prop
-  | .plain | .dcqcn | .tcpAck | .plainFeedback => False
-  | .tcpData | .roceData | .roceFeedback | .cnp | .selectiveData | .selectiveFeedback => S ∧ ¬Unstaged net
-  | .notice => S
+    stages, and those of HPCC are open. -/
+def Open (HPCC : Bool) (net : image.SimulationImage) : HostArm.Kind → Prop
   | .pause | .credit => ¬(Unstaged net ∧ HPCC = false)
-  | _ => True
+  | .hpccData | .hpccFeedback => True
+  | _ => False
 
-/-- The pacing timers whose handlers have no row yet. -/
-inductive OpenTick (S : Prop) (net : image.SimulationImage) (image : SimulationImage Rows) (timed : Nat → Option Content) (a : Raw)
-    (input : RoleState Rows .host) : Prop
-  /-- The image has stages. -/
-  | staged (open' : S) (some' : ¬Unstaged net)
-  /-- The timer is for a sender with HPCC or Swift. -/
-  | pair (other : OtherSender input.privateState.rest (tokenFlow image a))
-  /-- The timer is for a stage of a collective. -/
-  | stage {u b mark lead} (open' : S) (known : timed a.payload.val = some u)
-      (does : StageTicks lead u.2.flow input.privateState.rest (portIn input) a b mark)
-
-/-- **The steps whose link to a specification is not yet proved.** `S` says that the rows of the stages are open. It is false for a
-    run without Swift. A run with Swift has `S`, because the state of its senders with stages is not proved yet. -/
-inductive Unlinked (S : Prop) (r : Setting HeapT M A Y) : Frame Rows → Prop
+/-- **The steps whose link to a specification is not yet proved.** -/
+inductive Unlinked (r : Setting HeapT M A Y) : Frame Rows → Prop
   /-- A packet of one of the kinds in `Open` arrives at a host. -/
-  | arrives {id slot a mark input res plan timer} (remote : a.kind = .RemoteArrival) (kind : HostArm.Kind) (open' : Open S r.HPCC r.net kind)
+  | arrives {id slot a mark input res plan timer} (remote : a.kind = .RemoteArrival) (kind : HostArm.Kind) (open' : Open r.HPCC r.net kind)
       (does : kind.replies r.HPCC r.values.content r.values.carried .host input a plan timer) :
-      Unlinked S r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+      Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A pause frame or a credit return arrives at a host, where a sender with HPCC waits for the link. -/
   | restarts {id slot a mark input res} (remote : a.kind = .RemoteArrival) (other : OtherWaits input.privateState.rest) :
-      Unlinked S r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
-  /-- An acknowledgment ends the stage of a collective, and may start other senders. `first` is the step of its own
-      sender, which is on its specification. -/
-  | stageAck {id slot a mark input res first timer} (open' : S) (packet : image.PacketDescriptor) (header : image.TcpAckHeader)
-      (note : scalar.tcp.Feedback) (spec : AckSpec (Brings r.values.content) input a packet header note first timer)
-      (ends : lastAck note header ≠ none) (staged : Staged input.privateState.rest.state.stages.val) :
-      Unlinked S r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
-  /-- A pacing timer without a row fires. -/
+      Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- A pacing timer of a sender with HPCC or Swift fires. -/
   | paces {id slot a mark input res} (kind : a.kind = .PacingTimer)
-      (open' : OpenTick S r.net r.image r.values.timed a input) : Unlinked S r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
-  /-- A retransmission timer of a sender with HPCC or Swift fires, or one in an image with stages. -/
+      (other : OtherSender input.privateState.rest (tokenFlow r.image a)) : Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- A retransmission timer of a sender with HPCC or Swift fires. -/
   | pairTimeout {id slot a mark input res} (kind : a.kind = .RetransmissionTimeout) (ticks : Ticks r.image a)
-      (open' : S ∧ ¬Unstaged r.net ∨ OtherSender input.privateState.rest (tokenFlow r.image a)) : Unlinked S r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+      (other : OtherSender input.privateState.rest (tokenFlow r.image a)) : Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A packet of a source with a constant rate arrives at its host, in an image with stages. -/
   | begins {id slot a mark input res} (staged : ¬Unstaged r.net) (kind : a.kind = .PacketArrival) (time : Option Nat) (packet : image.PacketDescriptor)
       (brought : r.brings a = some (time, packet)) (position : Usize)
       (sender : input.privateState.rest.finds packet.flow (some position)) (plain : ∀ header, packet.kind ≠ .TcpData header) :
-      Unlinked S r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+      Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
 
 variable {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {mark : Bool} {rows : List Recorded}
-  {req : Option scalar.SupersededTimer} {id slot : Nat} {h : model.TransitionHandler} {S : Prop}
+  {req : Option scalar.SupersededTimer} {id slot : Nat} {h : model.TransitionHandler}
 
 /-- The model has each kind of event of the engine. -/
 theorem raised {k k' : event.EventKind} (same : EventProof.kind k' = EventProof.kind k) : k = k' := by
   cases k <;> cases k' <;> simp_all [EventProof.kind]
 
-/-- **The state of a host with stages**, as each run without Swift keeps it (`shipped_sided`, `shipped_meters`). -/
+/-- **The state of a host with stages**, as each run keeps it (`shipped_sided` and `shipped_meters`, or `swift_sided` and
+    `swift_meters`). -/
 def StagedState (net : image.SimulationImage) (id slot : Nat) (input : RoleState Rows .host) : Prop :=
   Joined net ∧ Staffed net ∧ Meters net ⟨id, .host, slot⟩ input ∧
     ∃ s₀, net.host_states.val[slot]? = some s₀ ∧ Sided net s₀ input.privateState.rest
@@ -247,16 +228,16 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     (hears : Listens r.net input.privateState.rest.state.tcp_receivers)
     (sound : Unstaged r.net → Senders r.net ⟨id, .host, slot⟩ input)
     (recovers : Unstaged r.net → Recovering r.HPCC r.net ⟨id, .host, slot⟩ input)
-    (staged : ¬S → StagedState r.net id slot input)
+    (staged : StagedState r.net id slot input)
     (phase : a.key.phase.val = eventPhase (EventProof.kind a.kind))
     (sources : Unstaged r.net → Emitters r.net ⟨id, .host, slot⟩ input ∧ Meters r.net ⟨id, .host, slot⟩ input) (constants : Constants r.net)
     (sized : a.kind = .PacketArrival → ∀ time d, r.brings a = some (time, d) → kindOf d.kind = .data ∧ (Given r.net (factsOf d) ∨ Edges.Fits r.net (factsOf d)))
     (linked : Unstaged r.net → r.HPCC = false → Linked r.net ⟨id, .host, slot⟩ input) (classes : SwitchArrive.Classed r.net)
     (flowed : ∀ s ∈ r.net.host_states.val, ∀ g ∈ s.generators.val, ∃ f, flowOf r.net g.flow = some f) (time : a.key.time_ns.val ≤ r.net.stop_time_ns.val)
     (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∨ Unlinked S r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
+    OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∨ Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
   have serve : Serves r.image r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
-      OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∨ Unlinked S r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := fun call => by
+      OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∨ Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := fun call => by
     have kind : a.kind = .TxReady := by obtain ⟨_, _, _, _, _, ready, _⟩ := call; exact ready
     by_cases free : Creditless r.HPCC input.privateState.rest
     · rcases host_sends free call with row | ⟨why, same⟩
@@ -269,7 +250,7 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
         rcases host_pays telemetry free call with row | ⟨why, same⟩
         exacts [.inl (.hostPays row), .inl (.hostIdle why same)]
   have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
-      OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∨ Unlinked S r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
+      OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∨ Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
     rintro ⟨p, q, marks, next, reserve, _, _, kind, _, _, _, rfl, _, _, _, _, _, _, rfl⟩
     exact .inl (.hostIdle (.sent kind) rfl)
   cases h with
@@ -296,18 +277,16 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     rcases call with ⟨ticks, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · by_cases flat : Unstaged r.net
       case neg =>
-        by_cases s : S
-        case pos => exact .inr (.pairTimeout call.2.2.1 ticks (.inl ⟨s, flat⟩))
-        obtain ⟨_, _, _, s₀, first, all'⟩ := staged s
+        obtain ⟨_, _, _, s₀, first, all'⟩ := staged
         rcases roce_timeout now (all'.senders (id := id) first) call with row | ⟨why, same⟩ | other
         · exact .inl (.roceTimeout row)
         · exact .inl (.roceExpired why same)
         · rcases selective_timeout_row one now (all'.recovering (id := id)) call other with row | ⟨why, same⟩ | other
-          exacts [.inl (.selectiveTimeout row), .inl (.selectiveExpired why same), .inr (.pairTimeout call.2.2.1 ticks (.inr other))]
+          exacts [.inl (.selectiveTimeout row), .inl (.selectiveExpired why same), .inr (.pairTimeout call.2.2.1 ticks other)]
       rcases roce_timeout now (sound flat) call with row | ⟨why, same⟩ | other
       exacts [.inl (.roceTimeout row), .inl (.roceExpired why same), by
         rcases selective_timeout_row one now (recovers flat) call other with row | ⟨why, same⟩ | other
-        exacts [.inl (.selectiveTimeout row), .inl (.selectiveExpired why same), .inr (.pairTimeout call.2.2.1 ticks (.inr other))]]
+        exacts [.inl (.selectiveTimeout row), .inl (.selectiveExpired why same), .inr (.pairTimeout call.2.2.1 ticks other)]]
     · have result := call.result
       rcases tcp_timeout (seq := seq) (res := res) now.occurs one call.does ⟨by rw [result]; rfl, by rw [result]; rfl, by rw [result]; rfl⟩
         with row | ⟨none', same⟩
@@ -318,7 +297,7 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     have result := call.result
     have follows : Follows a seq plan res := ⟨by rw [result]; rfl, by rw [result]; rfl, by rw [result]; rfl⟩
     obtain ⟨kind, does⟩ : hostReplies r.HPCC r.values.content r.values.carried .host input a plan timer := call.does
-    by_cases open' : Open S r.HPCC r.net kind
+    by_cases open' : Open r.HPCC r.net kind
     · exact .inr (.arrives call.remote kind open' does)
     cases kind with
     | plain =>
@@ -327,55 +306,40 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     | plainFeedback => exact .inl (.tally (tally now does follows))
     | dcqcn => exact .inl (.dcqcnData (dcqcn_data does follows))
     | tcpAck =>
-      by_cases s : S
-      · rcases tcp_ack now.occurs all does follows with row | ⟨packet, header, note, first, spec, ends, some'⟩
-        exacts [.inl (.tcpAck row), .inr (.stageAck s packet header note spec ends some')]
-      · obtain ⟨joined, _, _, _, _, all'⟩ := staged s
-        rcases staged_ack now one joined all all'.within does follows with row | row
-        exacts [.inl (.tcpAck row), .inl (.stagedAck row)]
+      obtain ⟨joined, _, _, _, _, all'⟩ := staged
+      rcases staged_ack now one joined all all'.within does follows with row | row
+      exacts [.inl (.tcpAck row), .inl (.stagedAck row)]
     | tcpData =>
       by_cases flat : Unstaged r.net
       · exact .inl (.tcpSegment (tcp_segment now (told call.remote) hears does follows (now.unstaged flat)))
-      by_cases s : S
-      · exact absurd ⟨s, flat⟩ open'
-      obtain ⟨joined, _, _, s₀, first, all'⟩ := staged s
+      obtain ⟨joined, _, _, s₀, first, all'⟩ := staged
       exact .inl (.stagedSegment (staged_segment now one joined (told call.remote) hears does follows))
     | roceData =>
       by_cases flat : Unstaged r.net
       · exact .inl (.roceData (roce_data flat now does follows))
-      by_cases s : S
-      · exact absurd ⟨s, flat⟩ open'
-      obtain ⟨joined, _, _, s₀, first, all'⟩ := staged s
+      obtain ⟨joined, _, _, s₀, first, all'⟩ := staged
       exact .inl (.stagedRoce (staged_roce now one joined does follows))
     | roceFeedback =>
       by_cases flat : Unstaged r.net
       · exact .inl (.roceAck (roce_ack flat separate now (told call.remote) (sound flat) does follows))
-      by_cases s : S
-      · exact absurd ⟨s, flat⟩ open'
-      obtain ⟨joined, _, _, s₀, first, all'⟩ := staged s
+      obtain ⟨joined, _, _, s₀, first, all'⟩ := staged
       exact .inl (.stagedRoceAck (staged_roce_ack one joined separate now first (told call.remote) all' does follows))
     | cnp =>
       by_cases flat : Unstaged r.net
       · exact .inl (.dcqcnCnp (dcqcn_cnp now (sound flat) does follows))
-      by_cases s : S
-      · exact absurd ⟨s, flat⟩ open'
-      obtain ⟨joined, _, _, s₀, first, all'⟩ := staged s
+      obtain ⟨joined, _, _, s₀, first, all'⟩ := staged
       exact .inl (.dcqcnCnp (dcqcn_cnp now (all'.senders (id := id) first) does follows))
     | selectiveData =>
       by_cases flat : Unstaged r.net
       · exact .inl (.selectiveData (selective_segment flat now (recovers flat).receivers does follows))
-      by_cases s : S
-      · exact absurd ⟨s, flat⟩ open'
-      obtain ⟨joined, _, _, s₀, first, all'⟩ := staged s
+      obtain ⟨joined, _, _, s₀, first, all'⟩ := staged
       exact .inl (.stagedSelectiveData (staged_selective_segment now one joined all' does follows))
     | selectiveFeedback =>
       by_cases flat : Unstaged r.net
       · exact .inl (.selectiveReply (selective_reply flat now (recovers flat) does follows))
-      by_cases s : S
-      · exact absurd ⟨s, flat⟩ open'
-      obtain ⟨joined, _, _, s₀, first, all'⟩ := staged s
+      obtain ⟨joined, _, _, s₀, first, all'⟩ := staged
       exact .inl (.stagedSelectiveReply (staged_selective_reply one joined now all' does follows))
-    | notice => exact .inl (.stageNotice (stage_notice now one (staged open').1 does follows))
+    | notice => exact .inl (.stageNotice (stage_notice now one staged.1 does follows))
     | pause =>
       obtain ⟨flat, off⟩ := not_not.mp open'
       exact (host_commanded flat (linked flat off) (sound flat) (off ▸ recovers flat) now call.remote (by rw [phase, call.remote]; rfl) does follows
@@ -390,12 +354,10 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     have result := call.result
     have follows : Follows a seq plan res := ⟨by rw [result]; rfl, by rw [result]; rfl, by rw [result]; rfl⟩
     have kind := raised (k := a.kind) (k' := .PacingTimer) (congrArg Prod.snd call.branch)
-    by_cases both : ¬Unstaged r.net ∧ S
-    · exact .inr (.paces kind (.staged both.2 both.1))
     have state : Senders r.net ⟨id, .host, slot⟩ input ∧ Meters r.net ⟨id, .host, slot⟩ input ∧ ∃ H, Recovering H r.net ⟨id, .host, slot⟩ input := by
       by_cases flat : Unstaged r.net
       · exact ⟨sound flat, (sources flat).2, _, recovers flat⟩
-      · obtain ⟨_, _, rated, _, first, all'⟩ := staged (fun s => both ⟨flat, s⟩)
+      · obtain ⟨_, _, rated, _, first, all'⟩ := staged
         exact ⟨all'.senders first, rated, _, all'.recovering⟩
     obtain ⟨sound, rated, H, recovers⟩ := state
     obtain ⟨own, b, mark, does, rfl⟩ := call.does
@@ -405,7 +367,7 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
       · exact .inl (.roceTick row)
       · rcases selective_tick (H := H) one now sound flowed recovers does follows other with row | other
         · exact .inl (.selectiveTick row)
-        · rw [named] at other; exact .inr (.paces kind (.pair other))
+        · rw [named] at other; exact .inr (.paces kind other)
     | source _ known _ does =>
       have ⟨source, position, g, o, g', next, sourced, mine, at', steps, own, born⟩ := does
       cases source with
@@ -413,9 +375,7 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
       | Rate => subst own born; exact .inl (.rateTick (rate_tick now rated at' steps follows))
       | Dcqcn => subst own born; exact .inl (.dcqcnTick (dcqcn_tick now sound time at' steps follows))
     | compute _ known _ _ does | message _ known _ does =>
-      by_cases s : S
-      · exact .inr (.paces kind (.stage s known does))
-      obtain ⟨joined, staffed, _, _, _, all'⟩ := staged s
+      obtain ⟨joined, staffed, _, _, _, all'⟩ := staged
       exact .inl (.stageTimer (stage_timer now one joined staffed all'.within known does follows))
   | SwitchRemoteArrival =>
     obtain ⟨_, _, _, _, _, call⟩ := call
@@ -426,14 +386,14 @@ theorem switch_step {input : RoleState Rows .switch} {res : TransitionResult Row
     (phase : a.key.phase.val = eventPhase (EventProof.kind a.kind)) (classes : SwitchArrive.Classed r.net)
     (good : Monitored r.net ⟨id, .switch, slot⟩ input)
     (call : bodies r h h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    OnSpec r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ ∨ Unlinked S r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := by
+    OnSpec r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ ∨ Unlinked r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := by
   cases telemetry : r.HPCC with
   | true =>
     rcases metered_step telemetry port phase classes good call with row | row | row | ⟨why, same⟩
     exacts [.inl (.stampedSends row), .inl (.recordedTakes row), .inl (.switchEnds row), .inl (.switchIdle why same)]
   | false =>
   have serve : Serves r.image r.port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res →
-      OnSpec r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ ∨ Unlinked S r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := fun call => by
+      OnSpec r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ ∨ Unlinked r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := fun call => by
     rcases kinds telemetry input.privateState.rest with plain | plain | plain
     · rcases switch_sends port plain call with row | ⟨why, same⟩
       exacts [.inl (.switchSends row), .inl (.switchIdle why same)]
@@ -442,7 +402,7 @@ theorem switch_step {input : RoleState Rows .switch} {res : TransitionResult Row
     · rcases credit_sends port plain call with row | ⟨why, same⟩
       exacts [.inl (.creditSends row), .inl (.switchIdle why same)]
   have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res →
-      OnSpec r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ ∨ Unlinked S r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := fun call => by
+      OnSpec r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ ∨ Unlinked r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := fun call => by
     rcases switch_ends port call with row | ⟨why, same⟩
     exacts [.inl (.switchEnds row), .inl (.switchIdle why same)]
   cases h with
@@ -481,8 +441,8 @@ theorem steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} {mode 
     {frames : List (Frame Rows)} (start : Start.Starts im mode x)
     (run : Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after)
     (staged : ∀ {id slot : Nat} {e : DaysExecutor.Event} {input : RoleState Rows .host} {res : TransitionResult Rows .host},
-      (⟨⟨id, .host, slot⟩, e, input, res⟩ : Frame Rows) ∈ frames → ¬S → StagedState im id slot input) :
-    ∀ f ∈ frames, OnSpec r f ∨ Unlinked S r f := by
+      (⟨⟨id, .host, slot⟩, e, input, res⟩ : Frame Rows) ∈ frames → StagedState im id slot input) :
+    ∀ f ∈ frames, OnSpec r f ∨ Unlinked r f := by
   subst own
   intro f mem
   obtain ⟨member, h, a, mark, seq, rows, req, parent, _, called, _⟩ := run.loop.called f mem

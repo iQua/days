@@ -26,7 +26,7 @@ theorem shipped_resting (p : Approved HPCC SPRAY im) (recovery : Recovery im) (s
       f.node ∈ (Start.first HPCC SPRAY c d sides im x log).setting.image.nodes ∧ f.parent ∈ s.pending ∧ f.input = s.localState f.node := by
   have inner := p.toScreened.decoding start o
   have machine := Start.Passed.machine (l := Start.first HPCC SPRAY c d sides im x log) (p.toScreened.passed start o) start inner
-  exact resting (r := (Start.first HPCC SPRAY c d sides im x log).setting) p.toPassed p.bound recovery p.separate stages rfl rfl rfl machine
+  exact resting (walks _) (r := (Start.first HPCC SPRAY c d sides im x log).setting) p.toPassed p.bound recovery p.separate stages rfl rfl rfl machine
     Start.Launch.listed (Start.Decoding.mapped (l := Start.first HPCC SPRAY c d sides im x log) inner p.toPassed.placed) start run
 
 /-- **Each step of a host starts from a valid state of its senders, stages and records.** -/
