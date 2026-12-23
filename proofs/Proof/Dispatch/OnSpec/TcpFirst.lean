@@ -14,7 +14,7 @@ open Model Completion SwitchArm HostArm Assembly
 /-- **The first segment of a TCP sender.** The packet of the image is the reserved send of the specification
     (`reservation`), at its time and with all the bytes that one segment can carry. The sender counts it (`advance`),
     fills the rest of its window (`BatchResult`) and arms its timer (`install`). No other sender changes. -/
-def TcpFirst (net : image.SimulationImage) (brings : Raw → Seen) (a : Raw) (seq : Nat) (input : RoleState Rows .host)
+def TcpFirst (net : image.SimulationImage) (brings : Raw → Seen) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
   let k := input.privateState.rest
   ∃ (time : Option Nat) (packet : image.PacketDescriptor) (header : image.TcpDataHeader) (position : Usize)
@@ -34,7 +34,7 @@ def TcpFirst (net : image.SimulationImage) (brings : Raw → Seen) (a : Raw) (se
     plan.join.stays = true ∧ plan.join.fresh = ps.val.map (·.id.val) ∧ plan.ops = TcpSend.issues a tm ready ∧
     plan.rest.state.generators.val = k.state.generators.val.set position.val
       (TcpProof.Host.planned first (TcpProof.Host.armed u tm) emitted false) ∧
-    Follows a seq plan res ∧ besides res.nextState.privateState.rest = besides k
+    Follows input a mark seq plan res ∧ besides res.nextState.privateState.rest = besides k
 
 /-- **The first segment of each TCP sender of a run is a step of the specification.** The other sources have rows of
     their own. -/
@@ -44,7 +44,7 @@ theorem tcp_first {net : image.SimulationImage} {brings : Raw → Seen} {marks :
     (came : brings a = some (time, d)) (does : Sources input a { d with ecn_marked := marks a } b) (kind : d.kind = .TcpData header)
     (found : input.privateState.rest.finds d.flow (some position))
     (is : plan = inject input a { d with ecn_marked := marks a } (carried a.payload.val a.target.val) b)
-    (follows : Follows a seq plan res) : TcpFirst net brings a seq input res := by
+    (follows : Follows input a mark seq plan res) : TcpFirst net brings a mark seq input res := by
   subst is
   cases does with
   | preloaded alone =>

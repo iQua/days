@@ -14,19 +14,19 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm HostArm Assembly
 
 /-- **An acknowledgment at a TCP sender**, if it does not end a stage. -/
-def TcpAck (content : Nat → Nat → Option Content) (a : Raw) (seq : Nat) (input : RoleState Rows .host)
+def TcpAck (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
   ∃ packet header note plan timer, (lastAck note header = none ∨ ¬Staged input.privateState.rest.state.stages.val) ∧
     AckSpec (Brings content) input a packet header note plan timer ∧
-    Follows a seq plan res ∧ besides res.nextState.privateState.rest = besides input.privateState.rest
+    Follows input a mark seq plan res timer ∧ besides res.nextState.privateState.rest = besides input.privateState.rest
 
-variable {net : RustTime.image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {seq : Nat}
+variable {net : RustTime.image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {mark : Bool} {seq : Nat}
   {input : RoleState Rows .host} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} {res : TransitionResult Rows .host}
 
 /-- **Each acknowledgment of a run is a step of the specification**, or it ends a stage. -/
 theorem tcp_ack (now : Occurs net input.privateState.rest) (all : Controlled net)
-    (does : tcpAckReplies content .host input a plan timer) (follows : Follows a seq plan res) :
-    TcpAck content a seq input res ∨
+    (does : tcpAckReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) :
+    TcpAck content a mark seq input res ∨
       ∃ packet header note first, AckSpec (Brings content) input a packet header note first timer ∧ lastAck note header ≠ none ∧
         Staged input.privateState.rest.state.stages.val := by
   obtain ⟨packet, header, i, gs, note, first, b, ms, c, credits, counts, starts, rfl⟩ := does

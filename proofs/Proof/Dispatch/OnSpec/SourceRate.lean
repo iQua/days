@@ -229,7 +229,7 @@ theorem Meters.at {id : Nat} {input : RoleState Rows .host} (all : Meters net �
 
 /-- **A tick of a rate source.** `Refines` is the tick `SourceSpec.Rate.tick` of the specification: the bucket gets the credit of one
     interval, and the packet `d` of the timer leaves if the bucket pays for it. The new state names the next tick. -/
-def RateTick (net : image.SimulationImage) (a : Raw) (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
+def RateTick (net : image.SimulationImage) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let k := input.privateState.rest
   ∃ (d : image.PacketDescriptor) (position : Usize) (g g' : image.FlowGeneratorState) (s : image.RateGenerator) (count next sourced : U64)
     (t : scalar.source.Tick) (own : Option image.PacketDescriptor) (b : Born),
@@ -238,21 +238,21 @@ def RateTick (net : image.SimulationImage) (a : Raw) (seq : Nat) (input : RoleSt
     own = (if t.emitted then some d else none) ∧
     b = ⟨{ k.state with generators := k.state.generators.set position g', next_payload_seq := next, sourced_packets := sourced },
       k.segments, [], t.fresh.toList.map (·.id.val), (SourceTick.next a.target t.next).toList ++ readyOps a (idle input) own⟩ ∧
-    Follows a seq (takes input a own b) res
+    Follows input a mark seq (takes input a own b) res
 
 /-- **Each tick of a rate source is a step of the specification.** -/
-theorem rate_tick {a : Raw} {seq : Nat} {id : Nat} {input : RoleState Rows .host}
+theorem rate_tick {a : Raw} {mark : Bool} {seq : Nat} {id : Nat} {input : RoleState Rows .host}
     {res : TransitionResult Rows .host} {d : image.PacketDescriptor} {position : Usize} {g g' : image.FlowGeneratorState}
     {o : SourceTick.Decision} {next sourced : U64} (now : OccursAt net slot input.privateState.rest) (all : Meters net ⟨id, .host, slot⟩ input)
     (at' : input.privateState.rest.state.generators.val[position.val]? = some g)
     (step : SourceSteps input.privateState.rest.net a d g input.privateState.rest.state.next_payload_seq
       input.privateState.rest.state.sourced_packets o g' next sourced .Rate)
-    (follows : Follows a seq (takes input a (if o.1 then some d else none)
+    (follows : Follows input a mark seq (takes input a (if o.1 then some d else none)
       ⟨{ input.privateState.rest.state with
           generators := input.privateState.rest.state.generators.set position g', next_payload_seq := next, sourced_packets := sourced },
         input.privateState.rest.segments, [], o.2.2.1.toList.map (·.id.val),
         (SourceTick.next a.target o.2.1).toList ++ readyOps a (idle input) (if o.1 then some d else none)⟩) res) :
-    RateTick net a seq input res := by
+    RateTick net a mark seq input res := by
   obtain ⟨count, t, size, run, rfl⟩ := step
   rw [now.occurs.image] at size run
   obtain ⟨s, is⟩ := rate_due run

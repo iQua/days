@@ -146,7 +146,7 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm HostArm Assembly
 open SelectiveProof (Live ReceiverInv)
 
-variable {net : image.SimulationImage} {s₀ : image.HostState} {id slot : Nat} {input : RoleState Rows .host} {a : Raw} {seq : Nat}
+variable {net : image.SimulationImage} {s₀ : image.HostState} {id slot : Nat} {input : RoleState Rows .host} {a : Raw} {mark : Bool} {seq : Nat}
 
 /-- **The records of a host with stages are valid**, those of a pair whose stage has not started too. -/
 theorem Sided.recovering (old : Sided net s₀ input.privateState.rest) : Recovering true net ⟨id, .host, slot⟩ input := old.pairs
@@ -177,7 +177,7 @@ theorem selective_ends {node : event.NodeId} {packet : image.PacketDescriptor} {
 
 /-- **An ACK or a NACK at a sender with selective recovery, at a host with stages.** `SelectiveFedOnSpec` is the step of the sender. If the
     ACK ends the flow, the end counts at each stage of the host that lists it, and the stages that are ready start. A NACK ends no flow. -/
-def StagedSelectiveReply (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (seq : Nat)
+def StagedSelectiveReply (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
   ∃ (packet : image.PacketDescriptor) (said : SelectiveSaid) (cls : U8) (position : Usize) (g : image.FlowGeneratorState)
@@ -190,22 +190,23 @@ def StagedSelectiveReply (net : image.SimulationImage) (content : Nat → Nat �
                 generators := st.generators.set position out.generator, roce_selective := out.selective, pfc := out.pfc } }
               wake := input.privateState.wake, waiting := input.privateState.waiting, join := ⟨false, [], [], [], input.serviceQueue⟩
               ops := asks a.target r'.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns, ends := some .Feedback } ∧
-    (¬Ends r r' ∧ Follows a seq first res ∨
+    (¬Ends r r' ∧ Follows input a mark seq first res (out.timers.superseded_ns.map fun t => ⟨.roce r'.pacing_timer_payload.val, t.val⟩) ∨
       Ends r r' ∧ ∃ (i : stage_index.HostStageSlot) (c : Board) (ms : List Begun), input.privateState.rest.index = some i ∧
         Feeds net a.target a.key.time_ns out.selective (·.local) packet.flow .completed (tablesOf (boardAfter input first i)) ms (tablesOf c) ∧
-        Follows a seq (withStarts first i c ms) res)
+        Follows input a mark seq (withStarts first i c ms) res (out.timers.superseded_ns.map fun t => ⟨.roce r'.pacing_timer_payload.val, t.val⟩))
 
 /-- **Each ACK and each NACK at a sender with selective recovery is a step of the specification**, with or without stages. -/
 theorem staged_selective_reply {content : Nat → Nat → Option Content} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer}
     {res : TransitionResult Rows .host} (one : OneSender net) (joined : Joined net) (now : OccursAt net slot input.privateState.rest)
-    (all : Sided net s₀ input.privateState.rest) (does : selectiveReplies content .host input a plan timer) (follows : Follows a seq plan res) :
-    StagedSelectiveReply net content a seq input res := by
-  obtain ⟨packet, said, position, i, g, out, c, ms, first, brought, spoken, index, finds, at', step, made, starts, rfl, _⟩ := does
+    (all : Sided net s₀ input.privateState.rest) (does : selectiveReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) :
+    StagedSelectiveReply net content a mark seq input res := by
+  obtain ⟨packet, said, position, i, g, out, c, ms, first, brought, spoken, index, finds, at', step, made, starts, rfl, rfl⟩ := does
   have flow : g.flow = packet.flow := now.occurs.named index finds at'
   rw [now.occurs.image] at step starts
   have ⟨_, r, s, back, _, _, _, _, kind, found, _⟩ := step
   have look : recordFor input.privateState.rest.state.roce_selective g.flow = some s := flow ▸ recordFor_some found
   obtain ⟨r', s', cls, class', spec, stored, kind', _, named, token⟩ := (all.pairs.live _ g r s at' kind look).feeds kind found step
+  rw [token] at follows
   have ends := selective_ends kind kind' step
   have K := SelectiveReacts.keeps flow step
   refine ⟨packet, said, cls, position, g, r, r', s, s', out, first, brought, spoken, at', flow, kind, look, flow ▸ class', spec, kind',
@@ -221,7 +222,7 @@ theorem staged_selective_reply {content : Nat → Nat → Option Content} {plan 
 
 /-- **RoCE data at a receiver with selective recovery, whose bytes may count for a stage.** The step of the receiver is the one of
     `SelectiveSegment`. -/
-def StagedSelectiveSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (seq : Nat)
+def StagedSelectiveSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
   ∃ (packet : image.PacketDescriptor) (header : image.RoceDataHeader) (sel : roce_selective.HostSelectiveRoceState) (position : Usize)
@@ -238,15 +239,15 @@ def StagedSelectiveSegment (net : image.SimulationImage) (content : Nat → Nat 
       sourced_packets := sourced } wake out (ends := some .Delivered) ∧ input.privateState.rest.index = some i ∧
     Feeds net a.target a.key.time_ns first.rest.state.roce_selective (·.inbound) packet.flow (.delivered arrival.outcome.frontier_advance.val)
       (tablesOf (boardAfter input first i)) ms (tablesOf c) ∧
-    Follows a seq (withStarts first i c ms) res
+    Follows input a mark seq (withStarts first i c ms) res
 
 /-- **Each RoCE data packet at a receiver with selective recovery is a step of the specification**, with or without stages. -/
 theorem staged_selective_segment {content : Nat → Nat → Option Content} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer}
     {res : TransitionResult Rows .host} (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
-    (all : Sided net s₀ input.privateState.rest) (does : selectiveDataReplies content .host input a plan timer) (follows : Follows a seq plan res) :
-    StagedSelectiveSegment net content a seq input res := by
+    (all : Sided net s₀ input.privateState.rest) (does : selectiveDataReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) :
+    StagedSelectiveSegment net content a mark seq input res := by
   obtain ⟨packet, header, sel, position, r, r', count, busy, arrival, answer, ready, total, next, sourced, wake, out, i, ms, c, first,
-    brought, kind, has, chosen, size, serves, arrive, respond, returned, index, made, arrived, rfl, _⟩ := does
+    brought, kind, has, chosen, size, serves, arrive, respond, returned, index, made, arrived, rfl, rfl⟩ := does
   rw [now.occurs.image] at size arrived
   have feeds := arrived.feeds (hosted_after now one joined index (by rw [made]; rfl) (by rw [made]; rfl)) (by rw [made]; rfl)
   subst made

@@ -12,7 +12,7 @@ open Model Completion SwitchArm HostArm Assembly
 open TcpProof.Host (fires) in
 /-- **A TCP timeout.** The first sender whose timer is due doubles its timer, shrinks its window by its own controller,
     sends its oldest unacknowledged segment again, opens no new window, and arms the timer. No other sender changes. -/
-def TcpTimeout (a : Raw) (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
+def TcpTimeout (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   ∃ (plan : Plan HostArm.Kept) (position : Usize) (g : image.FlowGeneratorState) (s : image.TcpGenerator)
     (c : tcp.TcpCongestionControl) (rto : U64) (u : TcpProof.Host.Sender) (timer : image.TcpTimerState)
     (nodes emitted n : U64) (ps : TcpProof.Host.Packets) (p : image.PacketDescriptor) (ready : Option event.PayloadId),
@@ -30,15 +30,15 @@ def TcpTimeout (a : Raw) (seq : Nat) (input : RoleState Rows .host) (res : Trans
       (TcpProof.Host.planned { g with kind := .Tcp (TcpProof.Host.expired s c rto) }
         (TcpProof.Host.armed u (some timer)) emitted false) ∧
     plan.ops = TcpSend.issues a (some timer) ready ∧
-    Follows a seq plan res ∧ besides res.nextState.privateState.rest = besides input.privateState.rest
+    Follows input a mark seq plan res ∧ besides res.nextState.privateState.rest = besides input.privateState.rest
 
-variable {net : RustTime.image.SimulationImage} {a : Raw} {seq : Nat} {input : RoleState Rows .host}
+variable {net : RustTime.image.SimulationImage} {a : Raw} {mark : Bool} {seq : Nat} {input : RoleState Rows .host}
   {plan : Plan HostArm.Kept} {res : TransitionResult Rows .host}
 
 /-- **Each TCP timer of a run is a timeout of the specification**, or no sender waits for it and nothing changes. -/
 theorem tcp_timeout (now : Occurs net input.privateState.rest) (one : OneSender net)
-    (does : TcpTimeout.Timeouts input a plan) (follows : Follows a seq plan res) :
-    TcpTimeout a seq input res ∨ (∀ g ∈ input.privateState.rest.state.generators.val, TcpProof.Host.fires a g = false) ∧
+    (does : TcpTimeout.Timeouts input a plan) (follows : Follows input a mark seq plan res) :
+    TcpTimeout a mark seq input res ∨ (∀ g ∈ input.privateState.rest.state.generators.val, TcpProof.Host.fires a g = false) ∧
       res.nextState.privateState.rest = input.privateState.rest := by
   have aside : besides plan.rest = besides input.privateState.rest := by
     cases does with
