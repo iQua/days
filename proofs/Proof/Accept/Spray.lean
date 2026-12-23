@@ -213,6 +213,7 @@ theorem image_accepted : Accepted false true false compiled seen ∧ Wiring.Walk
     asked := asked
     heard := heard
     bound := bound
+    recovery := recovery
     unreleased := unreleased
     issued := issued
     sequenced := sequenced
