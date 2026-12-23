@@ -129,6 +129,13 @@ structure Recovery (im : image.SimulationImage) : Prop where
     recordFor h.roce_selective g.flow = some s → scalar.image_flow_priority im g.flow = ok (.Ok cls) → ∀ (c : Nat) w,
       l.pause_parked.val[c]? = some w → (i ∈ members w ↔ c = cls.val ∧ PfcControl.Host.activeAt h.stages.deref i = true ∧ Held g r s)
 
+/-- An image without selective records has nothing to check. -/
+theorem Recovery.bare {im : image.SimulationImage} (none' : ∀ h ∈ im.host_states.val, h.roce_selective = none) : Recovery im := by
+  have empty : ∀ h ∈ im.host_states.val, ∀ {flow s}, recordFor h.roce_selective flow = some s → False := fun h mem flow s is => by
+    rw [none' h mem, bare_record ⟨_, rfl⟩] at is; cases is
+  refine ⟨fun h mem _ _ _ _ _ is => (empty h mem is).elim, fun h mem state is => ?_, fun h mem _ _ _ _ _ _ _ _ _ is => (empty h mem is).elim⟩
+  rw [none' h mem] at is; cases is
+
 section
 variable {im : image.SimulationImage} {via : Wiring.Choices}
 
