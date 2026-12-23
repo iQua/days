@@ -85,10 +85,10 @@ theorem swift_linking {im : image.SimulationImage} {via : Wiring.Choices} {mode 
 
 /-- **What the first part of a pause frame or of a credit return does in a run with Swift**: the step of PFC or of credits, and the
     restarts of the queue pairs. `mid` is the host after this part. -/
-def Reopened (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (seq : U64) (input : RoleState Rows .host)
+def Reopened (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : U64) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
-  ∃ (first : Plan HostArm.Kept) (mid : TransitionResult Rows .host), Follows a seq first mid ∧
-    (HostCommanded content a seq input mid ∨ HostRefunded content a seq input mid) ∧ SwiftResume net content a seq input res first
+  ∃ (first : Plan HostArm.Kept) (mid : TransitionResult Rows .host), Follows input a mark seq first mid ∧
+    (HostCommanded content a mark seq input mid ∨ HostRefunded content a mark seq input mid) ∧ SwiftResume net content a mark seq input res first
 
 /-- **Each pause frame and each credit return in a run with Swift is on its specification.** -/
 theorem swift_reopened {s₀ : image.HostState} (classes : SwitchArrive.Classed r.net)
@@ -97,23 +97,21 @@ theorem swift_reopened {s₀ : image.HostState} (classes : SwitchArrive.Classed 
     (phase : a.key.phase.val = eventPhase (EventProof.kind a.kind)) (at₀ : r.net.host_states.val[slot]? = some s₀)
     (side : Sided r.net s₀ input.privateState.rest) (links : LinkSide r.net s₀ input.privateState.rest) {first : Plan HostArm.Kept} {timer : Option ArmedTimer}
     (base : hostReplies false r.values.content r.values.carried .host input a first timer)
-    (row : SwiftResume r.net r.values.content a seq input res first) :
-    Reopened r.net r.values.content a seq input res := by
+    (row : SwiftResume r.net r.values.content a mark seq input res first) :
+    Reopened r.net r.values.content a mark seq input res := by
   have row' := row
   obtain ⟨packet, _, _, came, link, _⟩ := row'
-  let mid : TransitionResult Rows .host := { res with
-    children := emits a seq.val first.ops
-    nextState := { input with
-      privateState := { input.privateState with rest := first.rest, wake := first.wake, waiting := first.waiting }
-      serviceQueue := first.join.queue } }
-  have follows : Follows a seq first mid := ⟨rfl, rfl, rfl⟩
+  let mid : TransitionResult Rows .host :=
+    { res with nextState := follow input a mark seq first, children := emits a seq.val first.ops, supersededTimer := none }
+  have follows : Follows input a mark seq first mid := ⟨rfl, rfl, rfl⟩
+  obtain rfl := link_untimed came link base
   obtain ⟨k, does⟩ := base
   obtain ⟨p, came', takes⟩ := Kind.brings does
   cases came.once came'
   rcases link with ⟨h, is⟩ | ⟨h, is⟩
   · obtain rfl : k = .pause := Kind.takes_once (HPCC := false) takes ⟨h, is⟩
-    exact ⟨first, mid, follows, .inl (host_commanded at₀ side links now remote (by rw [phase, remote]; rfl) does follows rfl rfl rfl), row⟩
+    exact ⟨first, mid, follows, .inl (host_commanded at₀ side links now remote (by rw [phase, remote]; rfl) does follows), row⟩
   · obtain rfl : k = .credit := Kind.takes_once (HPCC := false) takes ⟨h, is⟩
-    exact ⟨first, mid, follows, .inr (host_refunded classes flowed at₀ side links now does follows rfl rfl rfl), row⟩
+    exact ⟨first, mid, follows, .inr (host_refunded classes flowed at₀ side links now does follows), row⟩
 
 end DispatchProof.OnSpec

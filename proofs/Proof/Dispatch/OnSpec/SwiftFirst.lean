@@ -95,9 +95,8 @@ theorem first_received : ∃ out r' total next sourced wake, (∃ reply, out.rep
   · exact ⟨_, rfl, rfl⟩
 
 /-- A result of a host that carries out `plan`. -/
-def carriedOut (a : Raw) (seq : Nat) (plan : Plan HostArm.Kept) (summary : RunSummary) : TransitionResult Rows .host :=
-  { nextState := { privateState := { wake := plan.wake, departed := 0, cursor := 0, waiting := plan.waiting, serving := [], rest := plan.rest }
-                   serviceQueue := plan.join.queue, committedService := [] }
+def carriedOut (input : RoleState Rows .host) (a : Raw) (seq : Nat) (plan : Plan HostArm.Kept) (summary : RunSummary) : TransitionResult Rows .host :=
+  { nextState := OnSpec.follow input a false seq plan
     children := emits a seq plan.ops
     packetReferenceIncrements := [], packetReferenceConsumptions := [], summaryDelta := summary
     observedPackets := [], departures := [], arrivals := [], decisions := [] }
@@ -106,7 +105,7 @@ def carriedOut (a : Raw) (seq : Nat) (plan : Plan HostArm.Kept) (summary : RunSu
 theorem tick_premises (summary : RunSummary) : ∃ input b res,
     OnSpec.OccursAt compiled 0 input.privateState.rest ∧ OnSpec.Healthy compiled ⟨0, .host, 0⟩ input ∧
       HostArm.PairTicks false 0#u64 input.privateState.rest (HostArm.idle input) tick0 b ∧
-      OnSpec.Follows tick0 1 (HostArm.takes input tick0 none b) res ∧ b.fresh ≠ [] ∧ OnSpec.SwiftTick compiled tick0 1 input res := by
+      OnSpec.Follows input tick0 false 1 (HostArm.takes input tick0 none b) res ∧ b.fresh ≠ [] ∧ OnSpec.SwiftTick compiled tick0 false 1 input res := by
   obtain ⟨x, _, start⟩ := first_state
   obtain ⟨s, copy, at', now, all⟩ := begins (id := 0) start (slot := 0) (by decide)
   obtain ⟨i, build, first⟩ := indexed s copy
@@ -123,7 +122,7 @@ theorem tick_premises (summary : RunSummary) : ∃ input b res,
     · simp only [host, HostArm.erase]; rw [copy.1]; evaluate [hosts]
     · rfl
     · simp only [host, HostArm.erase]; rw [copy.1]; exact run
-  have follows : OnSpec.Follows tick0 1 (HostArm.takes (host x 0 s) tick0 none b) (carriedOut tick0 1 _ summary) := ⟨rfl, rfl, rfl⟩
+  have follows : OnSpec.Follows (host x 0 s) tick0 false 1 (HostArm.takes (host x 0 s) tick0 none b) (carriedOut _ tick0 1 _ summary) := ⟨rfl, rfl, rfl⟩
   refine ⟨_, _, _, now, all, does, follows, fresh, ?_⟩
   refine (OnSpec.swift_tick now all does follows).resolve_right ?_
   rintro ⟨position, g, _, at', other⟩
@@ -137,8 +136,8 @@ theorem tick_premises (summary : RunSummary) : ∃ input b res,
 theorem segment_premises (summary : RunSummary) : ∃ input plan res,
     let sent : Nat → Nat → Option Content := fun _ _ => some (0#u64, segment)
     OnSpec.OccursAt compiled 1 input.privateState.rest ∧ OnSpec.Healthy compiled ⟨1, .host, 1⟩ input ∧
-      HostArm.swiftDataReplies sent .host input arrival plan none ∧ OnSpec.Follows arrival 0 plan res ∧ plan.join.queue ≠ [] ∧
-      OnSpec.SwiftSegment compiled sent arrival 0 input res := by
+      HostArm.swiftDataReplies sent .host input arrival plan none ∧ OnSpec.Follows input arrival false 0 plan res ∧ plan.join.queue ≠ [] ∧
+      OnSpec.SwiftSegment compiled sent arrival false 0 input res := by
   obtain ⟨x, _, start⟩ := first_state
   obtain ⟨s, copy, at', now, all⟩ := begins (id := 1) start (slot := 1) (by decide)
   obtain ⟨out, r', total, next, sourced, wake, ⟨reply, answers, _⟩, run⟩ := first_received
@@ -154,7 +153,7 @@ theorem segment_premises (summary : RunSummary) : ∃ input plan res,
       have zero := HostArm.spot_le reply arrival.key.time_ns []
       simp only [List.length_nil, Nat.le_zero] at zero
       simp [zero]
-  have follows : OnSpec.Follows arrival 0 plan (carriedOut arrival 0 plan summary) := ⟨rfl, rfl, rfl⟩
+  have follows : OnSpec.Follows (host x 1 s) arrival false 0 plan (carriedOut _ arrival 0 plan summary) := ⟨rfl, rfl, rfl⟩
   exact ⟨_, _, _, now, all, does, follows, joins, OnSpec.swift_segment now all does follows⟩
 
 end DispatchProof.Small.Swift

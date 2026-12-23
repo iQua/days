@@ -72,64 +72,42 @@ theorem stamps (now : U64) (d : image.PacketDescriptor) : Stamps now d (stamped 
     | SwiftResourceNack h => exact absurd rfl (noAnswer .ResourceNack h)
     | _ => rfl
 
-/-- **What a host sends in a run with Swift**: the oldest packet whose class is open, with the departure time of the
-    specification if it is a Swift packet. The protocol state stays. -/
-def SwiftSends (HPCC : Bool) (a : Raw) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
-  ∃ i time d d', choice input.privateState.rest.net ((gate HPCC input.privateState.rest.state.pfc).map (·.1)) none
-      input.privateState.waiting = some i ∧ i < input.serviceQueue.length ∧
-    res.nextState.committedService = input.serviceQueue[i]?.toList ∧ res.nextState.serviceQueue = input.serviceQueue.eraseIdx i ∧
-    input.privateState.waiting[i]? = some (some (time, d)) ∧ res.nextState.privateState.serving = [some (time, d')] ∧
-    Stamps a.key.time_ns d d' ∧ protocol res.nextState.privateState.rest = protocol input.privateState.rest
+/-- **The packet in service is the one that waited, with the departure time of the specification** if it is a Swift packet. -/
+def Timestamped (a : Raw) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
+  ∃ (i : Nat) (time : Option Nat) (d d' : image.PacketDescriptor), res.nextState.committedService = input.serviceQueue[i]?.toList ∧
+    input.privateState.waiting[i]? = some (some (time, d)) ∧ res.nextState.privateState.serving = [some (time, d')] ∧ Stamps a.key.time_ns d d'
 
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {mark : Bool} {rows : List Recorded}
   {req : Option scalar.SupersededTimer} {id slot : Nat} {input : RoleState Rows .host} {res : TransitionResult Rows .host}
   {h : model.TransitionHandler}
 
+theorem Departs.timestamped {i : Nat} {rest : HostArm.Kept} (departs : Departs r.image (writing stamped r.port) a seq input i rest res) :
+    Timestamped a input res := by
+  obtain ⟨s, _, _, _, leaves, state, _⟩ := departs
+  obtain ⟨time, packet, here, _⟩ := leaves.packet
+  refine ⟨i, time, packet, stamped a.key.time_ns packet, by rw [state, leaves.at']; rfl, here, ?_, stamps _ _⟩
+  rw [state]
+  change (input.privateState.waiting[i]?.toList).map (·.map fun s => (s.1, stamped a.key.time_ns s.2)) = _
+  rw [here]; rfl
+
+/-- **What a host without credits sends in a run with Swift**: the oldest packet whose class is open, with its departure time. -/
+def SwiftSends (r : Setting HeapT M A Y) (a : Raw) (seq : U64) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
+  HostSends r (writing stamped r.port) a seq input res ∧ Timestamped a input res
+
+/-- **What a host with credits sends in a run with Swift**: its oldest packet, which pays its units, with its departure time. -/
+def SwiftPays (r : Setting HeapT M A Y) (a : Raw) (seq : U64) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
+  HostPays r (writing stamped r.port) a seq input res ∧ Timestamped a input res
+
 /-- **Each packet that a host sends in a run with Swift** is the oldest whose class is open, with its departure time, or no
-    packet may leave and nothing changes. -/
+    packet may leave. -/
 theorem swift_sends (free : Creditless r.HPCC input.privateState.rest)
     (call : Serves r.image (writing stamped r.port) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    SwiftSends r.HPCC a input res ∨ Rests r.HPCC r.values.content r.brings a input ∧
-      protocol res.nextState.privateState.rest = protocol input.privateState.rest := by
-  obtain ⟨p, q, marks, _, _, ready, _, _, _, rfl, _, _, _, pick⟩ := call
-  split at pick
-  · rename_i none'
-    obtain ⟨_, rfl⟩ := pick
-    exact .inr ⟨.wake ready none', rfl⟩
-  rename_i i picks
-  obtain ⟨s, d, arr, next, leaves, _, _, rfl⟩ := pick
-  have picks : serves r.HPCC p.rest.net p.rest.state.pfc p.waiting = some i := picks
-  obtain ⟨fits, _⟩ := List.getElem?_eq_some_iff.mp leaves.at'
-  obtain ⟨time, packet, here, _⟩ := leaves.packet
-  refine .inl ⟨i, time, packet, stamped a.key.time_ns packet, ?_, fits, ?_, rfl, here, ?_, stamps _ _, ?_⟩
-  · unfold serves at picks
-    unfold Creditless at free
-    split at picks
-    · rename_i shut; rw [shut]; exact picks
-    · rename_i sets credit shut
-      have := free _ shut
-      simp only at this
-      subst this
-      rw [shut]; exact picks
-  · change [s.payload.val] = (q[i]?).toList
-    rw [leaves.at']; rfl
-  · change (p.waiting[i]?.toList).map (·.map fun s => (s.1, stamped a.key.time_ns s.2)) = _
-    rw [here]; rfl
-  · change protocol (spend r.HPCC p.rest p.waiting[i]?.join) = _
-    have : billed r.HPCC p.waiting[i]?.join p.rest.state.pfc = p.rest.state.pfc := billed_same free _
-    simp only [spend, this]
-    rfl
-
-/-- **What a host with credits sends in a run with Swift**: its oldest packet, which pays its units, with the departure time of
-    the specification if it is a Swift packet. -/
-def SwiftPays (a : Raw) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
-  HostPays input res ∧ ∃ time d d', input.privateState.waiting.head? = some (some (time, d)) ∧
-    res.nextState.privateState.serving = [some (time, d')] ∧ Stamps a.key.time_ns d d'
+    SwiftSends r a seq input res ∨ Rests r a mark seq input res :=
+  (sends_of free call).imp_left fun row => ⟨row, have ⟨_, _, _, departs⟩ := row; departs.timestamped⟩
 
 theorem swift_pays (off : r.HPCC = false) (credits : ¬Creditless r.HPCC input.privateState.rest)
     (call : Serves r.image (writing stamped r.port) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    SwiftPays a input res ∨ Rests r.HPCC r.values.content r.brings a input ∧
-      protocol res.nextState.privateState.rest = protocol input.privateState.rest :=
-  (pays_of off credits call).imp_left fun ⟨pays, time, d, first, serving⟩ => ⟨pays, time, d, _, first, serving, stamps _ _⟩
+    SwiftPays r a seq input res ∨ Rests r a mark seq input res :=
+  (pays_of off credits call).imp_left fun row => ⟨row, have ⟨_, _, _, _, _, _, _, _, _, _, departs⟩ := row; departs.timestamped⟩
 
 end DispatchProof.OnSpec

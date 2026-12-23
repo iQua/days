@@ -65,7 +65,8 @@ theorem Advances.swift {C : Nat → Prop} (now : OccursAt r.net slot input.priva
     Advances C a.target.val r.net.nodes.val.length input.privateState.rest.state.generators.val input.privateState.rest.state.next_payload_seq
       res.nextState.privateState.rest.state.generators.val res.nextState.privateState.rest.state.next_payload_seq ∧
     ∀ c ∈ res.children, c.kind ≠ .packetArrival := by
-  have planned : ∀ {plan : Plan HostArm.Kept}, Renumbered C r.net input a plan → Follows a seq plan res → _ := fun {plan} R follows => by
+  have planned : ∀ {plan : Plan HostArm.Kept} {timer : Option ArmedTimer}, Renumbered C r.net input a plan →
+      Follows input a mark seq plan res timer → _ := fun {plan _} R follows => by
     refine (⟨by rw [follows.rest]; exact R.senders, fun c mem is => ?_⟩ : Advances C a.target.val r.net.nodes.val.length
       input.privateState.rest.state.generators.val input.privateState.rest.state.next_payload_seq
       res.nextState.privateState.rest.state.generators.val res.nextState.privateState.rest.state.next_payload_seq ∧ ∀ c ∈ res.children, c.kind ≠ .packetArrival)

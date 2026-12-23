@@ -12,7 +12,7 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm HostArm Assembly
 
 /-- **Data at a DCQCN receiver.** `Notified` is the notification point of the DCQCN specification. -/
-def DcqcnData (content : Nat → Nat → Option Content) (a : Raw) (seq : Nat) (input : RoleState Rows .host)
+def DcqcnData (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
   ∃ (packet : image.PacketDescriptor) (rs : Slice image.DcqcnReceiverState) (position : Usize)
@@ -27,15 +27,15 @@ def DcqcnData (content : Nat → Nat → Option Content) (a : Raw) (seq : Nat) (
     plan = settles input a { st with
       dcqcn_receivers := some (rs.set position r'), received_packets := total, next_payload_seq := next
       sourced_packets := sourced } wake out (ends := some .Delivered) ∧
-    Follows a seq plan res
+    Follows input a mark seq plan res
 
 /-- **Each data packet at a DCQCN receiver is a step of the specification.** -/
-theorem dcqcn_data {content : Nat → Nat → Option Content} {a : Raw} {seq : Nat} {input : RoleState Rows .host}
+theorem dcqcn_data {content : Nat → Nat → Option Content} {a : Raw} {mark : Bool} {seq : Nat} {input : RoleState Rows .host}
     {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} {res : TransitionResult Rows .host}
-    (does : dcqcnReplies content .host input a plan timer) (follows : Follows a seq plan res) :
-    DcqcnData content a seq input res := by
+    (does : dcqcnReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) :
+    DcqcnData content a mark seq input res := by
   obtain ⟨packet, rs, position, receiver, r', count, busy, total, next, sourced, wake, out, h1, data, h3, h4, h5, h6, h7,
-    run, made, _⟩ := does
+    run, made, rfl⟩ := does
   exact ⟨packet, rs, position, receiver, r', count, busy, total, next, sourced, wake, out, plan, h1, data, h3, h4, h5, h6, h7,
     dcqcn_data_spec data run, made, follows⟩
 

@@ -13,7 +13,7 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm HostArm Assembly
 open HpccProof (SenderHolds SenderStill senderOf samplesOf)
 
-variable {net : image.SimulationImage} {s₀ : image.HostState} {id slot : Nat} {input : RoleState Rows .host} {a : Raw} {seq : Nat}
+variable {net : image.SimulationImage} {s₀ : image.HostState} {id slot : Nat} {input : RoleState Rows .host} {a : Raw} {mark : Bool} {seq : Nat}
 
 /-! ## The step of the sender -/
 
@@ -67,7 +67,7 @@ theorem Holding.reacts {packet : image.PacketDescriptor} {header : image.RoceAck
 
 /-- **An acknowledgment or a NACK at an HPCC sender**, with the telemetry `hops` that it brought. `HpccAckedOnSpec` is the step of the sender. If the
     acknowledgment ends the flow, the end counts at each stage of the host that lists it, and the stages that are ready start. -/
-def StagedHpccAck (net : image.SimulationImage) (content : Nat → Nat → Option Content) (carried : Nat → Nat → Option Hops) (a : Raw) (seq : Nat)
+def StagedHpccAck (net : image.SimulationImage) (content : Nat → Nat → Option Content) (carried : Nat → Nat → Option Hops) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   ∃ (packet : image.PacketDescriptor) (header : image.RoceAckHeader) (nack : Bool) (hops : Hops) (position : Usize)
     (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) (out : HpccReaction) (first : Plan HostArm.Kept),
@@ -78,20 +78,20 @@ def StagedHpccAck (net : image.SimulationImage) (content : Nat → Nat → Optio
                 generators := input.privateState.rest.state.generators.set position out.generator, pfc := out.pfc } }
               wake := input.privateState.wake, waiting := input.privateState.waiting, join := ⟨false, [], [], [], input.serviceQueue⟩
               ops := asks a.target out.sender.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns, ends := some .Feedback } ∧
-    (¬HpccEnds q out.sender ∧ Follows a seq first res ∨
+    (¬HpccEnds q out.sender ∧ Follows input a mark seq first res (out.timers.superseded_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩) ∨
       HpccEnds q out.sender ∧ ∃ (i : stage_index.HostStageSlot) (c : Board) (ms : List Begun), input.privateState.rest.index = some i ∧
         Feeds net a.target a.key.time_ns input.privateState.rest.state.roce_selective (·.local) packet.flow .completed
           (tablesOf (boardAfter input first i)) ms (tablesOf c) ∧
-        Follows a seq (withStarts first i c ms) res)
+        Follows input a mark seq (withStarts first i c ms) res (out.timers.superseded_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩))
 
 /-- **Each acknowledgment and each NACK at an HPCC sender is a step of the specification**, with or without stages. -/
 theorem staged_hpcc_ack {content : Nat → Nat → Option Content} {carried : Nat → Nat → Option Hops} {plan : Plan HostArm.Kept}
     {timer : Option ArmedTimer} {res : TransitionResult Rows .host} (one : OneSender net) (joined : Joined net)
     (now : OccursAt net slot input.privateState.rest) (first' : net.host_states.val[slot]? = some s₀) (all : Sided net s₀ input.privateState.rest)
-    (does : hpccReplies content carried .host input a plan timer) (follows : Follows a seq plan res) :
-    StagedHpccAck net content carried a seq input res := by
+    (does : hpccReplies content carried .host input a plan timer) (follows : Follows input a mark seq plan res timer) :
+    StagedHpccAck net content carried a mark seq input res := by
   obtain ⟨packet, header, nack, hops, position, i, g, out, c, ms, first, brought, spoken, record, index, finds, at', step, made, starts,
-    rfl, _⟩ := does
+    rfl, rfl⟩ := does
   have own := now.occurs.image
   have flow : g.flow = packet.flow := now.occurs.named index finds at'
   have ⟨_, _, q, _, _, _, _, _, _, kind, _⟩ := step

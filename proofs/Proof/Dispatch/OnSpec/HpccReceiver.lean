@@ -177,7 +177,7 @@ theorem hpcc_charged {node : event.NodeId} {count next sourced next' sourced' : 
 /-- **HPCC data at its receiver**, whose bytes may count for a stage. `out` is the step of the specification: data in order moves the receiver, a gap
     makes a NACK or a suppressed one, and a duplicate gets an ACK if the flow asks for one. The answer has a new number of the host and names the next
     byte that the receiver expects. It takes the record `hops`, which the data packet brought. -/
-def HpccSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (carried : Nat → Nat → Option Hops) (a : Raw) (seq : Nat)
+def HpccSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (carried : Nat → Nat → Option Hops) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
   ∃ (packet : image.PacketDescriptor) (header : hpcc.HpccDataHeader) (rs : Slice image.RoceReceiverState) (position : Usize)
@@ -200,15 +200,15 @@ def HpccSegment (net : image.SimulationImage) (content : Nat → Nat → Option 
       wake (reply.map (·, ready)) false (some hops) (ends := some .Delivered) ∧ input.privateState.rest.index = some i ∧
     Feeds net a.target a.key.time_ns st.roce_selective (·.inbound) packet.flow (.delivered advance.val) (tablesOf (boardAfter input first i)) ms
       (tablesOf c) ∧
-    Follows a seq (withStarts first i c ms) res
+    Follows input a mark seq (withStarts first i c ms) res
 
 /-- **Each HPCC data packet at its receiver is a step of the specification**, with or without stages. -/
 theorem hpcc_segment {net : image.SimulationImage} {content : Nat → Nat → Option Content} {carried : Nat → Nat → Option Hops} {seq : Nat}
     {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} (now : OccursAt net slot input.privateState.rest) (one : OneSender net)
     (joined : Joined net) (good : Receiving input.privateState.rest.state) (does : hpccDataReplies content carried .host input a plan timer)
-    (follows : Follows a seq plan res) : HpccSegment net content carried a seq input res := by
+    (follows : Follows input a mark seq plan res timer) : HpccSegment net content carried a mark seq input res := by
   obtain ⟨packet, header, rs, position, r, r', count, busy, step, total, next, sourced, wake, hops, i, ms, c, first, brought, kind, table, finds, at', size,
-    serves, run, record, index, rfl, arrived, rfl, _⟩ := does
+    serves, run, record, index, rfl, arrived, rfl, rfl⟩ := does
   obtain ⟨_, _, state, config, flow, _, advance, received, answer⟩ := HpccProof.receive_spec kind (good rs table r (List.mem_of_getElem? at')) run
   rw [now.occurs.image] at size arrived
   refine ⟨packet, header, rs, position, r, r', count, total, next, sourced, step.advance, busy.isNone, step.ready, wake, step.feedback, hops, _, i, c, ms,

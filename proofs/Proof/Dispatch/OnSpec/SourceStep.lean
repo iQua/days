@@ -14,7 +14,7 @@ open Model Completion SwitchArm HostArm Assembly
     the specification, and it has the size of the source. `Emitted` is the step `SourceSpec.Constant.emit`: the counters and the
     next emission. The next packet arrives here at its own time, if the specification has one before the stop. This packet joins
     the queue of the host (`inject`), and nothing else changes. -/
-def ConstantSends (net : image.SimulationImage) (brings : Raw → Seen) (marks : Mark) (carried : Nat → Nat → Option Hops) (a : Raw) (seq : Nat)
+def ConstantSends (net : image.SimulationImage) (brings : Raw → Seen) (marks : Mark) (carried : Nat → Nat → Option Hops) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let k := input.privateState.rest
   ∃ (time : Option Nat) (packet : image.PacketDescriptor) (position : Usize) (g g' : image.FlowGeneratorState) (c : image.ConstantGenerator)
@@ -25,7 +25,7 @@ def ConstantSends (net : image.SimulationImage) (brings : Raw → Seen) (marks :
     nodes.val = net.nodes.val.length ∧
     SourceProof.Emitted c net.stop_time_ns a.target nodes k.state.next_payload_seq { packet with ecn_marked := marks a } g g' out next ∧
     count.val = k.state.sourced_packets.val + 1 ∧ generators.val = k.state.generators.val.set position.val g' ∧
-    Follows a seq (inject input a { packet with ecn_marked := marks a } (carried a.payload.val a.target.val)
+    Follows input a mark seq (inject input a { packet with ecn_marked := marks a } (carried a.payload.val a.target.val)
       ⟨{ k.state with generators := generators, next_payload_seq := next, sourced_packets := count }, k.segments, [],
         (out.map (·.1.id.val)).toList, (Arrival.arriving a.target out).toList ++ sourceWake input a⟩) res
 

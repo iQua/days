@@ -947,7 +947,7 @@ theorem begun_sends {net : image.SimulationImage} {brings : Raw → Seen} {marks
     (does : Sources input a { d with ecn_marked := marks a } b) (found : input.privateState.rest.finds d.flow (some position))
     (plain : ∀ header, d.kind ≠ .TcpData header)
     (is : plan = inject input a { d with ecn_marked := marks a } (carried a.payload.val a.target.val) b)
-    (follows : Follows a seq plan res) : ConstantSends net brings marks carried a seq input res := by
+    (follows : Follows input a mark seq plan res) : ConstantSends net brings marks carried a mark seq input res := by
   obtain ⟨s₀, first⟩ : ∃ s₀, net.host_states.val[slot]? = some s₀ := by
     obtain ⟨_, _, still, host, _⟩ := now
     obtain ⟨h0, first, _⟩ := still.host_at host

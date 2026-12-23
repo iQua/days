@@ -48,7 +48,7 @@ theorem Healthy.pair (all : Healthy net ⟨id, .host, slot⟩ input) (now : Occu
 
 end
 
-variable {net : image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {seq : Nat} {id slot : Nat}
+variable {net : image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {mark : Bool} {seq : Nat} {id slot : Nat}
   {input : RoleState Rows .host} {res : TransitionResult Rows .host}
 
 /-! ## Feedback -/
@@ -57,7 +57,7 @@ variable {net : image.SimulationImage} {content : Nat → Nat → Option Content
     window or goes back, and it sets the two congestion windows, the pacing gap and the timers. The step sends the timers
     of the specification and releases the timer that the specification supersedes. No packet joins the queue, and no other
     sender changes. -/
-def SwiftReply (said : swift.SwiftFeedbackKind) (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw)
+def SwiftReply (said : swift.SwiftFeedbackKind) (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool)
     (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   ∃ (packet : image.PacketDescriptor) (header : image.SwiftAckHeader) (position : Usize) (g : image.FlowGeneratorState)
     (q : image.SwiftGenerator) (out : SwiftReaction) (r : SwiftSpec.FeedbackStepResult) (plan : Plan HostArm.Kept),
@@ -72,12 +72,11 @@ def SwiftReply (said : swift.SwiftFeedbackKind) (net : image.SimulationImage) (c
                 generators := input.privateState.rest.state.generators.set position out.generator } }
              wake := input.privateState.wake, waiting := input.privateState.waiting, join := ⟨false, [], [], [], input.serviceQueue⟩
              ops := asks a.target q.pacing_timer_payload out.timers.pace_timer_ns out.timers.new_rto_ns, ends := some .Feedback } ∧
-    Follows a seq plan res ∧ res.supersededTimer = r.supersededRtoNs.map fun t => ⟨.roce q.pacing_timer_payload.val, t⟩
+    Follows input a mark seq plan res (r.supersededRtoNs.map fun t => ⟨.roce q.pacing_timer_payload.val, t⟩)
 
 /-- **Each ACK, NACK and resource NACK at a Swift sender is a step of the specification.** -/
 theorem swift_reply {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} (now : OccursAt net slot input.privateState.rest)
-    (all : Healthy net ⟨id, .host, slot⟩ input) (does : swiftFeedback content .host input a plan timer) (follows : Follows a seq plan res)
-    (asks' : res.supersededTimer = timer) : ∃ said, SwiftReply said net content a seq input res := by
+    (all : Healthy net ⟨id, .host, slot⟩ input) (does : swiftFeedback content .host input a plan timer) (follows : Follows input a mark seq plan res timer) : ∃ said, SwiftReply said net content a mark seq input res := by
   obtain ⟨packet, said, header, position, i, g, out, brought, spoken, index, finds, at', step, rfl, rfl⟩ := does
   have flow : g.flow = packet.flow := now.occurs.named index finds at'
   have ⟨q, _, _, _, _, _, kind, _⟩ := step
@@ -89,9 +88,9 @@ theorem swift_reply {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} (now 
     exact kept.token
   have ⟨_, _, _, _, _, _, _, _, _, _, _, new⟩ := step
   rw [now.occurs.image] at spec
-  rw [token] at follows asks'
+  rw [token] at follows
   exact ⟨said, packet, header, position, g, q, out, r, _, brought, spoken, at', flow, kind, config, spec, by rw [new], same',
-    by rw [← state, new], by rw [new], token, tick, fresh, rfl, follows, by rw [asks', ← gone, Option.map_map]; rfl⟩
+    by rw [← state, new], by rw [new], token, tick, fresh, rfl, by rw [← gone, Option.map_map]; exact follows⟩
 
 /-! ## The pacing timer -/
 
@@ -115,7 +114,7 @@ def Holds (net : image.SimulationImage) (flow : event.FlowId) (q : image.SwiftGe
 /-- **A pacing tick of a Swift sender.** `onPace` is the step of the specification, and `Holds` says when the link holds
     the pair back. The packet of the specification joins the queue at once, and the timers of the specification are
     armed. No other sender changes. -/
-def SwiftTick (net : image.SimulationImage) (a : Raw) (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) :
+def SwiftTick (net : image.SimulationImage) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) :
     Prop :=
   let k := input.privateState.rest
   ∃ (position : Usize) (g g' : image.FlowGeneratorState) (q q' : image.SwiftGenerator) (blocked : Bool) (r : SwiftSpec.PaceStepResult)
@@ -129,7 +128,7 @@ def SwiftTick (net : image.SimulationImage) (a : Raw) (seq : Nat) (input : RoleS
     tick.map (·.val) = r.paceTimerNs ∧ deadline.map (·.val) = r.rtoTimerNs ∧
     b = ⟨{ k.state with generators := k.state.generators.set position g', next_payload_seq := next, sourced_packets := sourced },
       k.segments, data.toList, [], timerOps a tick deadline ++ readyOps a (idle input) data⟩ ∧
-    Follows a seq (takes input a none b) res
+    Follows input a mark seq (takes input a none b) res
 
 /-- `is_paused` reads the set of controllers of the class. -/
 theorem paused_reads {l : image.HostPfcState} {p : U8} {b : Bool}
@@ -271,8 +270,8 @@ theorem swift_paces {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorSt
     its own. -/
 theorem swift_tick {flow : event.FlowId} {b : Born} (now : OccursAt net slot input.privateState.rest)
     (all : Healthy net ⟨id, .host, slot⟩ input) (does : PairTicks false flow input.privateState.rest (idle input) a b)
-    (follows : Follows a seq (takes input a none b) res) :
-    SwiftTick net a seq input res ∨ ∃ (position : Usize) (g : image.FlowGeneratorState), input.privateState.rest.finds flow (some position) ∧
+    (follows : Follows input a mark seq (takes input a none b) res) :
+    SwiftTick net a mark seq input res ∨ ∃ (position : Usize) (g : image.FlowGeneratorState), input.privateState.rest.finds flow (some position) ∧
       input.privateState.rest.state.generators.val[position.val]? = some g ∧ ∀ q, g.kind ≠ .Swift q := by
   obtain ⟨found, position, g, count, step, g', next, sourced, pfc, sel, finds, at', which, size, run, rfl⟩ := does
   have mem := List.mem_of_getElem? at'

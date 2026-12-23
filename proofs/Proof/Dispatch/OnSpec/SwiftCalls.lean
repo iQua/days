@@ -28,18 +28,18 @@ inductive SwiftCall (r : Setting HeapT M A Y) (h : model.TransitionHandler) (id 
   /-- The host sends a packet. A Swift packet gets its time stamp. -/
   | sends (call : Serves r.image (writing stamped r.port) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res)
   | data {plan timer} (remote : a.kind = .RemoteArrival) (does : swiftDataReplies r.values.content .host input a plan timer)
-      (follows : Follows a seq plan res)
+      (follows : Follows input a mark seq plan res timer)
   | feedback {plan timer} (remote : a.kind = .RemoteArrival) (does : swiftFeedback r.values.content .host input a plan timer)
-      (follows : Follows a seq plan res) (asks : res.supersededTimer = timer)
+      (follows : Follows input a mark seq plan res timer)
   /-- A pause frame or a credit return, after which parked Swift pairs start again. -/
   | reopens {plan timer} (remote : a.kind = .RemoteArrival)
       (does : reopening r.values.content (hostReplies false r.values.content r.values.carried) .host input a plan timer)
-      (follows : Follows a seq plan res)
+      (follows : Follows input a mark seq plan res timer)
   | drain {flow b} (kind : a.kind = .PacingTimer) (does : DrainTicks flow input.privateState.rest a b)
-      (follows : Follows a seq (takes input a none b none) res)
+      (follows : Follows input a mark seq (takes input a none b none) res)
   /-- A retransmission timer whose packet is no token of a queue pair. -/
   | alarm {plan} (kind : a.kind = .RetransmissionTimeout) (ticks : Ticks r.image a) (none' : ¬Paired r.image r.values.loaded a)
-      (does : TcpTimeout.Timeouts input a plan) (follows : Follows a seq plan res)
+      (does : TcpTimeout.Timeouts input a plan) (follows : Follows input a mark seq plan res)
 
 variable {r : Setting HeapT M A Y} {h : model.TransitionHandler} {id slot : Nat} {a : Raw} {mark : Bool}
   {input : RoleState Rows .host} {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer}
@@ -53,9 +53,7 @@ theorem swift_call (hpcc : r.HPCC = false)
   | HostTxReady => exact .sends call
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, from', to', plan, timer, call⟩, effect⟩ := call
-    have result := call.result
-    have follows : Follows a seq plan res := ⟨by rw [result]; rfl, by rw [result]; rfl, by rw [result]; rfl⟩
-    have asks : res.supersededTimer = timer := by rw [result]; rfl
+    have follows := answered_follows call
     obtain ⟨packet, came, does⟩ := call.does
     have foreign : hostReplies false r.values.content r.values.carried .host input a plan timer →
         SwiftCall r .HostRemoteArrival id slot a mark input seq rows req res := fun does => by
@@ -64,27 +62,26 @@ theorem swift_call (hpcc : r.HPCC = false)
       rw [hpcc]; exact does
     cases kind : packet.kind <;> rw [kind] at does <;> first
       | exact .data call.remote does follows
-      | exact .feedback call.remote does follows asks
+      | exact .feedback call.remote does follows
       | exact .reopens call.remote does follows
       | exact foreign does
   | HostRetransmissionTimeout =>
     rcases call with ⟨⟨ticks, token⟩, call⟩ | ⟨no, p, q, busy, marks, from', to', plan, call⟩
     · exact .common (.inl ⟨ticks, call⟩)
     by_cases ticks : Ticks r.image a
-    · have result := call.result
-      exact .alarm (raised (congrArg Prod.snd call.branch)) ticks no call.does
-        ⟨by rw [result]; rfl, by rw [result]; rfl, by rw [result]; rfl⟩
+    · exact .alarm (raised (congrArg Prod.snd call.branch)) ticks no call.does
+        (queued_follows call)
     · exact .common (.inr ⟨ticks, p, q, busy, marks, from', to', plan, call⟩)
   | HostPacingTimer =>
     obtain ⟨p, q, busy, marks, from', to', plan, call⟩ := call
-    have result := call.result
+    have follows := queued_follows call
     obtain ⟨own, b, m, does, rfl⟩ := call.does
     cases does with
     | sender does =>
       refine .common ⟨p, q, busy, marks, from', to', _, { call with does := ⟨own, b, m, ?_, rfl⟩ }⟩
       rw [hpcc]; exact does
     | drain token named silent does =>
-      exact .drain (raised (congrArg Prod.snd call.branch)) does ⟨by rw [result]; rfl, by rw [result]; rfl, by rw [result]; rfl⟩
+      exact .drain (raised (congrArg Prod.snd call.branch)) does follows
   | _ => exact .common call
 
 /-! ## The senders -/

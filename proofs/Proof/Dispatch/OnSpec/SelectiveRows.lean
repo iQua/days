@@ -25,7 +25,7 @@ theorem records_of {sel : Option roce_selective.HostSelectiveRoceState} {flow : 
 
 /-- **An ACK or a NACK at a sender with selective recovery.** `SelectiveFedOnSpec` is the step of the specification. No packet joins the
     queue, and no other sender changes. -/
-def SelectiveReply (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (seq : Nat)
+def SelectiveReply (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
   ∃ (packet : image.PacketDescriptor) (said : SelectiveSaid) (cls : U8) (position : Usize) (g : image.FlowGeneratorState)
@@ -38,7 +38,7 @@ def SelectiveReply (net : image.SimulationImage) (content : Nat → Nat → Opti
                 generators := st.generators.set position out.generator, roce_selective := out.selective, pfc := out.pfc } }
              wake := input.privateState.wake, waiting := input.privateState.waiting, join := ⟨false, [], [], [], input.serviceQueue⟩
              ops := asks a.target r'.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns, ends := some .Feedback } ∧
-    Follows a seq plan res
+    Follows input a mark seq plan res (out.timers.superseded_ns.map fun t => ⟨.roce r'.pacing_timer_payload.val, t.val⟩)
 
 /-- **A timeout of a sender with selective recovery.** `SelectiveTimedOutOnSpec` is the step of the specification: the sender asks for
     each packet again that is not acknowledged, or ends its last retry. Nothing else changes. -/
@@ -65,7 +65,7 @@ def SelectiveExpired (im : SimulationImage Rows) (a : Raw) (input : RoleState Ro
 
 /-- **A pacing tick of a sender with selective recovery.** `SelectiveTickedOnSpec` is the step of the specification. The pair sends its
     next packet, or waits for its window or for the link. The packet joins the queue at once. -/
-def SelectiveTick (net : image.SimulationImage) (a : Raw) (seq : Nat) (input : RoleState Rows .host)
+def SelectiveTick (net : image.SimulationImage) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
   let k := input.privateState.rest
   ∃ (position : Usize) (g g' : image.FlowGeneratorState) (r r' : image.RoceGenerator) (s s' : roce_selective.RoceSelectiveSenderState)
@@ -79,7 +79,7 @@ def SelectiveTick (net : image.SimulationImage) (a : Raw) (seq : Nat) (input : R
             generators := k.state.generators.set position g', next_payload_seq := next, sourced_packets := sourced, pfc := pfc
             roce_selective := sel },
       k.segments, step.data.toList, [], timerOps a step.tick_ns step.timer_ns ++ readyOps a (idle input) step.data⟩ ∧
-    Follows a seq (takes input a none b) res
+    Follows input a mark seq (takes input a none b) res
 
 /-- A timer of the flow `n` is for a sender of the host that is no RoCE pair with DCQCN. -/
 def OtherSender (k : HostArm.Kept) (n : Nat) : Prop := ∃ g ∈ k.state.generators.val, g.flow.val = n ∧ Unpaired g
@@ -91,8 +91,8 @@ variable {HPCC : Bool} {net : image.SimulationImage} {content : Nat → Nat → 
 /-- **Each ACK and each NACK at a sender with selective recovery is a step of the specification**, in a run without stages. -/
 theorem selective_reply {seq : Nat} (flat : Unstaged net) (now : OccursAt net slot input.privateState.rest)
     (good : Recovering HPCC net ⟨id, .host, slot⟩ input) (does : selectiveReplies content .host input a plan timer)
-    (follows : Follows a seq plan res) : SelectiveReply net content a seq input res := by
-  obtain ⟨packet, said, position, i, g, out, c, ms, first, brought, spoken, index, finds, at', step, rfl, starts, rfl, _⟩ := does
+    (follows : Follows input a mark seq plan res timer) : SelectiveReply net content a mark seq input res := by
+  obtain ⟨packet, said, position, i, g, out, c, ms, first, brought, spoken, index, finds, at', step, rfl, starts, rfl, rfl⟩ := does
   have flow : g.flow = packet.flow := now.occurs.named index finds at'
   rw [now.occurs.image] at step
   have ⟨_, r, s, back, _, _, _, _, kind, found, _⟩ := step
@@ -102,7 +102,7 @@ theorem selective_reply {seq : Nat} (flat : Unstaged net) (now : OccursAt net sl
   obtain ⟨rfl, rfl⟩ := unstaged_follows (now.unstaged flat) rfl starts
   rw [withStarts_quiet index rfl] at follows
   exact ⟨packet, said, cls, position, g, r, r', s, s', out, _, brought, spoken, at', flow, kind, look, flow ▸ class', spec, kind',
-    flow ▸ stored ▸ records_of found named, by rw [token], follows⟩
+    flow ▸ stored ▸ records_of found named, rfl, by rw [← token]; exact follows⟩
 
 /-- **Each timer of a sender with selective recovery is a timeout of the specification**, or it is out of date and nothing changes.
     A timer that is not for a Go-back-N pair is for such a sender, or for one that uses HPCC or Swift. -/
@@ -151,8 +151,8 @@ theorem selective_tick {H : Bool} {seq : Nat} {flow : event.FlowId} {b : Born} (
     (senders : Senders net ⟨id, .host, slot⟩ input)
     (flowed : ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, ∃ f, flowOf net g.flow = some f)
     (good : Recovering H net ⟨id, .host, slot⟩ input) (does : PairTicks HPCC flow input.privateState.rest (idle input) a b)
-    (follows : Follows a seq (takes input a none b) res) (other : OtherPair input.privateState.rest flow.val) :
-    SelectiveTick net a seq input res ∨ OtherSender input.privateState.rest flow.val := by
+    (follows : Follows input a mark seq (takes input a none b) res) (other : OtherPair input.privateState.rest flow.val) :
+    SelectiveTick net a mark seq input res ∨ OtherSender input.privateState.rest flow.val := by
   obtain ⟨found, position, g, count, step, g', next, sourced, pfc, sel, finds, at', which, size, run, rfl⟩ := does
   have mem := List.mem_of_getElem? at'
   have own : g.flow = flow := now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at'

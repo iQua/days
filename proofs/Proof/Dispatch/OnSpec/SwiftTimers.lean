@@ -73,8 +73,8 @@ theorem ticked_roce {HPCC found : Bool} {c : scalar.host.pair.Context} {g g' : i
 /-- **Each pacing timer of a queue pair is a tick of the Swift specification, or the timer of a RoCE pair.** -/
 theorem swift_or_roce_tick {seq : Nat} {flow : event.FlowId} {b : Born} (free : HpccFree net) (one : OneSender net) (now : OccursAt net slot input.privateState.rest)
     (first : net.host_states.val[slot]? = some s₀) (all : Healthy net ⟨id, .host, slot⟩ input)
-    (does : PairTicks false flow input.privateState.rest (idle input) a b) (follows : Follows a seq (takes input a none b) res) :
-    SwiftTick net a seq input res ∨ ¬OtherSender input.privateState.rest flow.val := by
+    (does : PairTicks false flow input.privateState.rest (idle input) a b) (follows : Follows input a mark seq (takes input a none b) res) :
+    SwiftTick net a mark seq input res ∨ ¬OtherSender input.privateState.rest flow.val := by
   refine (swift_tick now all does follows).imp_right fun ⟨position, g, finds, at', no⟩ => ?_
   obtain ⟨found, position', g', _, _, _, _, _, _, _, ⟨i', index', first'⟩, there, _, _, run, _⟩ := does
   have own : g.flow = flow := now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at'

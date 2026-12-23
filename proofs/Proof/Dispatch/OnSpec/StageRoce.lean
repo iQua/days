@@ -14,7 +14,7 @@ namespace DispatchProof.OnSpec
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm HostArm Assembly
 
-variable {net : image.SimulationImage} {s₀ : image.HostState} {id slot : Nat} {input : RoleState Rows .host} {a : Raw} {seq : Nat}
+variable {net : image.SimulationImage} {s₀ : image.HostState} {id slot : Nat} {input : RoleState Rows .host} {a : Raw} {mark : Bool} {seq : Nat}
 
 /-- **The senders of a host with stages are good**, those of a stage that has not started too. -/
 theorem Sided.senders (old : Sided net s₀ input.privateState.rest) (first : net.host_states.val[slot]? = some s₀) :
@@ -62,7 +62,7 @@ theorem Good.ends {stop : U64} {cls : U8} {packet : image.PacketDescriptor} {hea
 
 /-- **An acknowledgment or a NACK at a Go-back-N sender of a host with stages.** `AckedOnSpec` is the step of the sender. If the
     acknowledgment ends the flow, the end counts at each stage of the host that lists it, and the stages that are ready start. -/
-def StagedRoceAck (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (seq : Nat)
+def StagedRoceAck (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   ∃ (packet : image.PacketDescriptor) (header : image.RoceAckHeader) (nack : Bool) (cls : U8) (position : Usize)
     (g : image.FlowGeneratorState) (r : image.RoceGenerator) (out : Reaction) (first : Plan HostArm.Kept),
@@ -73,20 +73,20 @@ def StagedRoceAck (net : image.SimulationImage) (content : Nat → Nat → Optio
                 generators := input.privateState.rest.state.generators.set position out.generator, pfc := out.pfc } }
               wake := input.privateState.wake, waiting := input.privateState.waiting, join := ⟨false, [], [], [], input.serviceQueue⟩
               ops := asks a.target out.sender.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns, ends := some .Feedback } ∧
-    (¬Ends r out.sender ∧ Follows a seq first res ∨
+    (¬Ends r out.sender ∧ Follows input a mark seq first res (out.timers.superseded_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩) ∨
       Ends r out.sender ∧ ∃ (i : stage_index.HostStageSlot) (c : Board) (ms : List Begun), input.privateState.rest.index = some i ∧
         Feeds net a.target a.key.time_ns input.privateState.rest.state.roce_selective (·.local) packet.flow .completed
           (tablesOf (boardAfter input first i)) ms (tablesOf c) ∧
-        Follows a seq (withStarts first i c ms) res)
+        Follows input a mark seq (withStarts first i c ms) res (out.timers.superseded_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩))
 
 /-- **Each acknowledgment and each NACK at a Go-back-N sender is a step of the specification**, with or without stages. -/
 theorem staged_roce_ack {content : Nat → Nat → Option Content} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer}
     {res : TransitionResult Rows .host} (one : OneSender net) (joined : Joined net) (separate : Edges.Separate net)
     (now : OccursAt net slot input.privateState.rest) (first' : net.host_states.val[slot]? = some s₀)
     (told : Told net content a) (all : Sided net s₀ input.privateState.rest)
-    (does : roceReplies content .host input a plan timer) (follows : Follows a seq plan res) : StagedRoceAck net content a seq input res := by
+    (does : roceReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) : StagedRoceAck net content a mark seq input res := by
   obtain ⟨packet, header, nack, cls, position, i, g, out, c, ms, first, brought, spoken, index, finds, at', class', step, made, starts,
-    rfl, _⟩ := does
+    rfl, rfl⟩ := does
   have own := now.occurs.image
   have flow : g.flow = packet.flow := now.occurs.named index finds at'
   have plain := told.cumulative separate brought (n := header.acknowledgment.val)

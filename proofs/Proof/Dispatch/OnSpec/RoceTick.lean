@@ -10,7 +10,7 @@ open Model Completion SwitchArm HostArm Assembly
 
 /-- **A pacing tick of a Go-back-N sender.** `TickedOnSpec` is the step of the specification. The pair sends its next
     packet, or waits for its window or for the link. The packet joins the queue at once. -/
-def RoceTick (HPCC : Bool) (net : image.SimulationImage) (a : Raw) (seq : Nat) (input : RoleState Rows .host)
+def RoceTick (HPCC : Bool) (net : image.SimulationImage) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
   let k := input.privateState.rest
   ∃ (flow : event.FlowId) (position : Usize) (g g' : image.FlowGeneratorState) (r r' : image.RoceGenerator) (count next sourced : U64)
@@ -21,14 +21,14 @@ def RoceTick (HPCC : Bool) (net : image.SimulationImage) (a : Raw) (seq : Nat) (
     b = ⟨{ k.state with
             generators := k.state.generators.set position g', next_payload_seq := next, sourced_packets := sourced, pfc := pfc },
       k.segments, step.data.toList, [], timerOps a step.tick_ns step.timer_ns ++ readyOps a (idle input) step.data⟩ ∧
-    Follows a seq (takes input a none b) res
+    Follows input a mark seq (takes input a none b) res
 
 /-- **Each tick of a Go-back-N sender is a step of the specification.** The other queue pairs have rows of their own. -/
-theorem roce_tick {HPCC : Bool} {net : image.SimulationImage} {a : Raw} {seq : Nat} {id slot : Nat} {input : RoleState Rows .host}
+theorem roce_tick {HPCC : Bool} {net : image.SimulationImage} {a : Raw} {mark : Bool} {seq : Nat} {id slot : Nat} {input : RoleState Rows .host}
     {res : TransitionResult Rows .host} {flow : event.FlowId} {b : Born} (now : OccursAt net slot input.privateState.rest)
     (all : Senders net ⟨id, .host, slot⟩ input) (does : PairTicks HPCC flow input.privateState.rest (idle input) a b)
-    (follows : Follows a seq (takes input a none b) res) :
-    RoceTick HPCC net a seq input res ∨ OtherPair input.privateState.rest flow.val := by
+    (follows : Follows input a mark seq (takes input a none b) res) :
+    RoceTick HPCC net a mark seq input res ∨ OtherPair input.privateState.rest flow.val := by
   obtain ⟨found, position, g, count, step, g', next, sourced, pfc, sel, finds, at', which, size, run, rfl⟩ := does
   have mem := List.mem_of_getElem? at'
   have own : g.flow = flow := now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at'

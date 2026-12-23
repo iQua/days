@@ -122,7 +122,7 @@ theorem selective_answered {node : event.NodeId} {count : U64} {key : event.Even
 /-- **RoCE data at a receiver with selective recovery.** `Received` is the step of the specification. `SelectiveAnswered` gives the
     answer an id and counts it, and `Returned` is the packet that carries it. No other receiver and no sender changes. The index of
     the stages is not a part of the protocol. -/
-def SelectiveSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (seq : Nat)
+def SelectiveSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
   ∃ (packet : image.PacketDescriptor) (header : image.RoceDataHeader) (sel : roce_selective.HostSelectiveRoceState) (position : Usize)
@@ -138,17 +138,17 @@ def SelectiveSegment (net : image.SimulationImage) (content : Nat → Nat → Op
       roce_selective := some { sel with receivers := sel.receivers.set position r' }, received_packets := total, next_payload_seq := next
       sourced_packets := sourced } wake out (ends := some .Delivered) ∧
     plan = { first with rest := { first.rest with index := index } } ∧
-    Follows a seq plan res
+    Follows input a mark seq plan res
 
 /-- **Each RoCE data packet at a receiver with selective recovery is a step of the specification**, in a run without stages. -/
-theorem selective_segment {net : image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {seq : Nat} {slot : Nat}
+theorem selective_segment {net : image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {mark : Bool} {seq : Nat} {slot : Nat}
     {input : RoleState Rows .host} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} {res : TransitionResult Rows .host}
     (flat : Unstaged net) (now : OccursAt net slot input.privateState.rest)
     (good : ∀ state, input.privateState.rest.state.roce_selective = some state → ∀ p ∈ state.receivers.val, ReceiverInv p)
-    (does : selectiveDataReplies content .host input a plan timer) (follows : Follows a seq plan res) :
-    SelectiveSegment net content a seq input res := by
+    (does : selectiveDataReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) :
+    SelectiveSegment net content a mark seq input res := by
   obtain ⟨packet, header, sel, position, r, r', count, busy, arrival, answer, ready, total, next, sourced, wake, out, i, ms, c, first,
-    brought, kind, has, chosen, size, serves, arrive, respond, returned, index, rfl, arrived, rfl, _⟩ := does
+    brought, kind, has, chosen, size, serves, arrive, respond, returned, index, rfl, arrived, rfl, rfl⟩ := does
   obtain ⟨rfl, index', rfl⟩ := unstaged_arrived (now.unstaged flat) rfl arrived
   rw [withStarts_indexed rfl] at follows
   rw [now.occurs.image] at size

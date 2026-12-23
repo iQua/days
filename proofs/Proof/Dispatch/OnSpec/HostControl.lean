@@ -72,7 +72,7 @@ abbrev Restarts (stop : U64) (sel : Option roce_selective.HostSelectiveRoceState
 /-- **What a pause or resume frame does at a host.** The sets of controllers and the wake-up are the ones of the PFC specification
     for every mask that reads as the sets. If the frame releases its class, the queue pairs of the class that wait for the
     link start again, in the order of their places. Otherwise no pair does. The queue and the packet in service stay. -/
-def HostCommanded (content : Nat → Nat → Option Content) (a : Raw) (seq : U64) (input : RoleState Rows .host)
+def HostCommanded (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : U64) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
   let kept := input.privateState.rest
   let waiting := input.privateState.waiting
@@ -87,17 +87,16 @@ def HostCommanded (content : Nat → Nat → Option Content) (a : Raw) (seq : U6
         PfcControl.released port (frameAt a header) = true ∧ cls.val = header.priority.val ∧ HasStarted kept.state.stages i ∧ x.Waits g)) ∧
     places.Pairwise (·.val < ·.val) ∧
     Restarts kept.net.stop_time_ns kept.state.roce_selective a places kept.state.generators.val gens.val timers ∧
-    res.children = emits a seq.val (restartOps a.target a.key.time_ns ready timers) ∧
-    res.nextState.privateState.wake = (input.privateState.wake || ready.isSome) ∧
-    res.nextState.serviceQueue = input.serviceQueue ∧ res.nextState.committedService = input.committedService ∧
-    res.nextState.privateState.waiting = waiting ∧
-    res.nextState.privateState.rest = { kept with state := { kept.state with
-      generators := gens, pfc := some { link with paused_by_controller := sets, pause_parked := left } } }
+    Follows input a mark seq
+      { rest := { kept with state := { kept.state with
+          generators := gens, pfc := some { link with paused_by_controller := sets, pause_parked := left } } }
+        wake := input.privateState.wake || ready.isSome, waiting := waiting, join := ⟨false, [], [], [], input.serviceQueue⟩
+        ops := restartOps a.target a.key.time_ns ready timers } res
 
 /-- **What a credit return does at a host.** The credits of the frame are added if they fit in the grant. An idle transmitter
     wakes if the new balance pays for its first packet. The waiting queue pairs whose next packet the new balance pays for
     start again, in the order of their places. Each is tested against the whole balance. -/
-def HostRefunded (content : Nat → Nat → Option Content) (a : Raw) (seq : U64) (input : RoleState Rows .host)
+def HostRefunded (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : U64) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
   let kept := input.privateState.rest
   let waiting := input.privateState.waiting
@@ -114,11 +113,10 @@ def HostRefunded (content : Nat → Nat → Option Content) (a : Raw) (seq : U64
       x.Covers new.unit_bytes.val new.available_credits.val g)) ∧
     places.Pairwise (·.val < ·.val) ∧
     Restarts kept.net.stop_time_ns kept.state.roce_selective a places kept.state.generators.val gens.val timers ∧
-    res.children = emits a seq.val (restartOps a.target a.key.time_ns ready timers) ∧
-    res.nextState.privateState.wake = (input.privateState.wake || ready.isSome) ∧
-    res.nextState.serviceQueue = input.serviceQueue ∧ res.nextState.committedService = input.committedService ∧
-    res.nextState.privateState.waiting = waiting ∧
-    res.nextState.privateState.rest = { kept with state := { kept.state with generators := gens, pfc := some link' } }
+    Follows input a mark seq
+      { rest := { kept with state := { kept.state with generators := gens, pfc := some link' } }
+        wake := input.privateState.wake || ready.isSome, waiting := waiting, join := ⟨false, [], [], [], input.serviceQueue⟩
+        ops := restartOps a.target a.key.time_ns ready timers } res
 
 /-! ## The restarts -/
 
@@ -130,7 +128,7 @@ def Pair.Fine (g : image.FlowGeneratorState) : Pair → Prop
 
 section
 variable {C : Type} {read : core.ops.function.Fn C event.FlowId (core.result.Result U8 scalar.ExecutionError)} {ctx : C}
-  {sel : Option roce_selective.HostSelectiveRoceState} {a : Raw} {stop : U64}
+  {sel : Option roce_selective.HostSelectiveRoceState} {a : Raw} {mark : Bool} {stop : U64}
 
 /-- **The shipped restart of a pair in a good state is the resume step of its specification.** The pair stays the same pair, in a good state. -/
 theorem Pair.restarts {g g' : image.FlowGeneratorState} {x : Pair} {records records'} {o : Option (event.PayloadId × U64)} (is : x.Of sel g)
@@ -290,7 +288,7 @@ theorem Pair.affords {node : event.NodeId} {credit : image.CreditEgressState} {g
 /-! ## The two steps -/
 
 section
-variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {id slot : Nat} {input : RoleState Rows .host} {a : Raw} {seq : U64}
+variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {id slot : Nat} {input : RoleState Rows .host} {a : Raw} {mark : Bool} {seq : U64}
   {res : TransitionResult Rows .host} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer}
 
 variable {net : image.SimulationImage} {s₀ : image.HostState}
@@ -341,11 +339,9 @@ theorem QueuePair.of {g : image.FlowGeneratorState} (pair : QueuePair g) (sel : 
 theorem host_commanded {content : Nat → Nat → Option Content}
     (first : net.host_states.val[slot]? = some s₀) (side : Sided net s₀ input.privateState.rest)
     (links : LinkSide net s₀ input.privateState.rest) (now : OccursAt net slot input.privateState.rest) (arrives : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0)
-    (does : pauseReplies content .host input a plan timer) (follows : Follows a seq plan res)
-    (wakes : res.nextState.privateState.wake = plan.wake) (serves : res.nextState.committedService = input.committedService)
-    (waits : res.nextState.privateState.waiting = plan.waiting) :
-    HostCommanded content a seq input res := by
-  obtain ⟨packet, header, link, change, sets, busy, ready, wake, left, after, timers, brings, kind, port, _, step, serving, resumed, rfl, _⟩ := does
+    (does : pauseReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) :
+    HostCommanded content a mark seq input res := by
+  obtain ⟨packet, header, link, change, sets, busy, ready, wake, left, after, timers, brings, kind, port, _, step, serving, resumed, rfl, rfl⟩ := does
   have link' := links.plain link port
   have spec := commanded_sound arrives phase link'.sets step
   have small : header.priority.val < 8 := by
@@ -368,7 +364,7 @@ theorem host_commanded {content : Nat → Nat → Option Content}
     have which := positions_all all
     have starts := awakens (fun _ _ => rfl) starts
     refine ⟨packet, header, link, sets, left, ready, positions.val, timers'.val, (keptSenders after), brings, kind, port, fun mask before outside => ?_, ?_, ?_,
-      follows.sends, wakes.trans stirs, follows.queue, serves, waits, follows.rest⟩
+      by rw [← stirs]; exact follows⟩
     · refine ⟨(spec mask before).2.2, (rings mask before outside).1, fun i g x cls here => ?_⟩
       rw [which]
       refine (links.exact first now port here at').trans ?_
@@ -380,7 +376,7 @@ theorem host_commanded {content : Nat → Nat → Option Content}
   · rename_i no
     obtain ⟨rfl, _, rfl, rfl, rfl⟩ := resumed
     refine ⟨packet, header, link, sets, link.pause_parked, none, [], [], _, brings, kind, port, fun mask before outside => ?_, .nil, .done,
-      follows.sends, wakes.trans stirs, follows.queue, serves, waits, follows.rest⟩
+      by rw [← stirs]; exact follows⟩
     refine ⟨(spec mask before).2.2, (rings mask before outside).1, fun i g x cls here => ⟨fun h => absurd h List.not_mem_nil, fun h => ?_⟩⟩
     exact absurd ((spec mask before).1.trans h.1) no
 
@@ -401,12 +397,10 @@ theorem host_refunded {content : Nat → Nat → Option Content} (classed : Swit
     (flowed : ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, ∃ f, flowOf net g.flow = some f)
     (first : net.host_states.val[slot]? = some s₀) (side : Sided net s₀ input.privateState.rest)
     (links : LinkSide net s₀ input.privateState.rest) (now : OccursAt net slot input.privateState.rest)
-    (does : creditReplies content .host input a plan timer) (follows : Follows a seq plan res)
-    (wakes : res.nextState.privateState.wake = plan.wake) (serves : res.nextState.committedService = input.committedService)
-    (waits : res.nextState.privateState.waiting = plan.waiting) :
-    HostRefunded content a seq input res := by
+    (does : creditReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) :
+    HostRefunded content a mark seq input res := by
   obtain ⟨packet, header, link, credit, link1, candidate, busy, ready, wake, positions, left, after, records, timers,
-    brings, kind, port, refund, first', serving, claim, unparks, restarts, rfl, _⟩ := does
+    brings, kind, port, refund, first', serving, claim, unparks, restarts, rfl, rfl⟩ := does
   obtain ⟨old, was, is, grants, value⟩ := refund_spec refund
   obtain ⟨issued, run, spec⟩ := CreditProof.claim_refines candidate busy input.privateState.wake
   obtain ⟨rfl, rfl⟩ : ready = issued ∧ wake = _ := by simpa using claim.symm.trans run
@@ -426,7 +420,7 @@ theorem host_refunded {content : Nat → Nat → Option Content} (classed : Swit
     exact ((links.exact first now port here (parked ▸ at1)).mp (List.mem_map_of_mem mem1)).1.trans
       ((links.exact first now port here (parked ▸ at2)).mp (List.mem_map_of_mem mem2)).1.symm
   refine ⟨packet, header, link, { link1 with pause_parked := left }, old, credit, ready, positions.val, timers.val, (keptSenders after), brings, kind, port, was, is, sets, grants, value,
-    by rw [spec, first', idle]; rfl, fun i g x cls here => ?_, unparks.ascends (parked ▸ link'.order) single, ?_, follows.sends, wakes, follows.queue, serves, waits, follows.rest⟩
+    by rw [spec, first', idle]; rfl, fun i g x cls here => ?_, unparks.ascends (parked ▸ link'.order) single, ?_, follows⟩
   · have covers : ∀ {node} (p : Usize), p.val = i → (Affords node credit _ _ p ↔ x.Covers _ _ g) := fun {_} p is => by
       have there := is.symm ▸ here.at'
       exact x.affords there here.is (side.fine first now here.at' here.is)

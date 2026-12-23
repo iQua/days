@@ -61,7 +61,7 @@ theorem Resumes.of {test : Test} {passes : event.FlowId → image.SwiftGenerator
     · exact usual g1 mem p is
     · cases is; exact inv'
 
-variable {net : image.SimulationImage} {content : Nat → Nat → Option Content} {carried : Carried} {a : Raw} {seq : Nat} {id slot : Nat}
+variable {net : image.SimulationImage} {content : Nat → Nat → Option Content} {carried : Carried} {a : Raw} {mark : Bool} {seq : Nat} {id slot : Nat}
   {input : RoleState Rows .host} {res : TransitionResult Rows .host}
 
 /-- **The shared handler of a pause frame or of a credit return writes no Swift sender.** -/
@@ -105,10 +105,26 @@ theorem link_swift {HPCC : Bool} {plan : Plan HostArm.Kept} {timer : Option Arme
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, starts, rfl, _⟩ := does
     exact restarted_each (P := P) starts base more counted i g q here kind
 
+/-- A pause frame and a credit return cancel no timer. -/
+theorem link_untimed {HPCC : Bool} {content : Nat → Nat → Option Content} {carried : Nat → Nat → Option Hops} {input : RoleState Rows .host}
+    {a : Raw} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} {packet : image.PacketDescriptor} (came : Brings content a packet)
+    (link : (∃ h, packet.kind = .Pfc h) ∨ ∃ h, packet.kind = .CreditReturn h) (does : hostReplies HPCC content carried .host input a plan timer) :
+    timer = none := by
+  obtain ⟨k, does⟩ := does
+  obtain ⟨p, came', takes⟩ := Kind.brings does
+  cases came.once came'
+  rcases link with ⟨h, is⟩ | ⟨h, is⟩
+  · obtain rfl : k = .pause := Kind.takes_once (HPCC := HPCC) takes ⟨h, is⟩
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, none'⟩ := does
+    exact none'
+  · obtain rfl : k = .credit := Kind.takes_once (HPCC := HPCC) takes ⟨h, is⟩
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, none'⟩ := does
+    exact none'
+
 /-- **The Swift part of a pause frame or of a credit return.** `first` is the step of the shared handler: it writes no Swift
     sender. Then the parked senders that `wakened` names take the step `onResume` of the specification, or none does. The
     host sends the ticks of the specification after what the shared handler sends. -/
-def SwiftResume (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (seq : Nat)
+def SwiftResume (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) (first : Plan HostArm.Kept) : Prop :=
   ∃ (packet : image.PacketDescriptor) (gens : alloc.vec.Vec image.FlowGeneratorState) (ticks : List (event.PayloadId × U64)),
     Brings content a packet ∧ ((∃ h, packet.kind = .Pfc h) ∨ ∃ h, packet.kind = .CreditReturn h) ∧
@@ -118,7 +134,7 @@ def SwiftResume (net : image.SimulationImage) (content : Nat → Nat → Option 
       | some passes => Resumes passes a.key.time_ns net.stop_time_ns (swiftPlaces first.rest.state.generators.val)
           first.rest.state.generators.val gens.val ticks
       | none => gens.val = first.rest.state.generators.val ∧ ticks = []) ∧
-    Follows a seq { first with
+    Follows input a mark seq { first with
       rest := { first.rest with state := { first.rest.state with generators := gens } }
       ops := first.ops ++ restartOps a.target a.key.time_ns none ticks } res
 
@@ -187,14 +203,15 @@ theorem credit_test {link : Option image.HostPfcState} {credit : image.CreditEgr
 /-- **Each restart of a Swift sender is a step of the specification.** The step of the shared handler comes first. -/
 theorem swift_resume {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} (now : OccursAt net slot input.privateState.rest)
     (all : Healthy net ⟨id, .host, slot⟩ input)
-    (does : reopening content (hostReplies false content carried) .host input a plan timer) (follows : Follows a seq plan res) :
-    ∃ first, hostReplies false content carried .host input a first timer ∧ SwiftResume net content a seq input res first := by
+    (does : reopening content (hostReplies false content carried) .host input a plan timer) (follows : Follows input a mark seq plan res timer) :
+    ∃ first, hostReplies false content carried .host input a first timer ∧ SwiftResume net content a mark seq input res first := by
   obtain ⟨packet, first, gens, ticks, came, base, opens, rfl⟩ := does
   have link : (∃ h, packet.kind = .Pfc h) ∨ ∃ h, packet.kind = .CreditReturn h := by
     unfold Reopens at opens
     split at opens
     exacts [.inl ⟨_, ‹_›⟩, .inr ⟨_, ‹_›⟩, opens.elim]
   have old := link_swift came link now.occurs.counted base
+  obtain rfl := link_untimed came link base
   refine ⟨first, base, packet, gens, ticks, came, link, old, ?_, follows⟩
   have image := (replies_swift base).2.1.trans now.occurs.image
   have usual : ∀ g ∈ first.rest.state.generators.val, ∀ q, g.kind = .Swift q → SenderInv q := by
