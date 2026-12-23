@@ -215,7 +215,7 @@ def Silent (im : image.SimulationImage) : Prop := ∀ q ∈ im.initial_packets.v
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
 
 /-- Two descriptors with the same facts are both stage messages, or neither is. -/
-private theorem notice_kind {k : image.PacketKind} : kindOf k = .stageNotify ↔ k = .StageNotify := by
+theorem notice_kind {k : image.PacketKind} : kindOf k = .stageNotify ↔ k = .StageNotify := by
   cases k <;> simp [kindOf]
 
 /-- **What the run says of the packet of a pacing timer.** -/

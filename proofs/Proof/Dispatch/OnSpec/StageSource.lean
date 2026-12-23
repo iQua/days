@@ -325,7 +325,7 @@ theorem Steadies.step {id : Nat} {mark : Bool} {seq : U64} {rows : List Recorded
     Steadies r.net.stop_time_ns s₀ res.nextState.privateState.rest.state.generators.val := by
   have same := now.occurs.image
   by_cases arrives : a.kind = .PacketArrival
-  · cases h <;> simp only [handler, arrives, EventProof.kind] at branch <;> try cases branch
+  · cases h <;> simp only [handler, arrives, EventProof.kind] at branch <;> cases branch
     obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
     rw [call.result]
     obtain ⟨t, d, b, came, source, rfl⟩ := call.does
@@ -349,7 +349,7 @@ theorem Steadies.step {id : Nat} {mark : Bool} {seq : U64} {rows : List Recorded
       have kind := (steady c is).1
       unfold scalar.tcp.initial at step; simp [kind] at step
   by_cases timer : a.kind = .PacingTimer
-  · cases h <;> simp only [handler, timer, EventProof.kind] at branch <;> try cases branch
+  · cases h <;> simp only [handler, timer, EventProof.kind] at branch <;> cases branch
     obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
     rw [call.result]
     exact old.paces now one joined staffed first within (noticed timer) call.does
@@ -397,5 +397,115 @@ theorem Steadies.step {id : Nat} {mark : Bool} {seq : U64} {rows : List Recorded
     exact absurd call.switch (by simp)
 
 end
+
+/-- **The timer of a message in a server is for a stage of a collective.** -/
+theorem noticed_timer {HeapT M A Y : Type} {r : Setting HeapT M A Y} (fits : r.fits = Edges.Fits r.net) (silent : Silent r.net) {x : Rust} {s : MachineState Rows}
+    (sync : Synced r.image r.shape x s) {a : Raw} {mark : Bool} (pending : wire a mark ∈ s.pending) (kind : a.kind = .PacingTimer)
+    (carries : Deferred (r.image.packetIdentity a.payload.val).kind) {u : Content} (known : r.values.timed a.payload.val = some u)
+    (is : u.2.kind = .StageNotify) : Edges.Noticed r.net u.2.flow := by
+  rcases told_timed fits sync pending kind carries known with ⟨⟨q, inQ, facts⟩, _⟩ | fits
+  · rw [← show q.flow = u.2.flow from congrArg Facts.flow facts]
+    exact silent q inQ (notice_kind.mp ((congrArg Facts.kind facts).trans (notice_kind.mpr is)))
+  · exact fits.noticed (notice_kind.mpr is)
+
+/-- **Each constant source without a stage of the LP keeps to its specification.** A switch has none. -/
+def EmittersAll (net : image.SimulationImage) : ∀ n : NodeDescriptor, RoleState Rows n.kind → Prop
+  | ⟨_, .host, slot⟩, st => ∀ s₀, net.host_states.val[slot]? = some s₀ → Steadies net.stop_time_ns s₀ st.privateState.rest.state.generators.val
+  | ⟨_, .switch, _⟩, _ => True
+
+/-- **In each state of a shipped run, each constant source without a stage is where its specification says.** The image may have
+    stages. -/
+theorem shipped_emitters {HPCC SPRAY : Bool} {HeapT M A Y : Type} [Ord M] {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Start.Sides} {im : image.SimulationImage}
+    {x final : Rust} {log : List (Visit HeapT M Rust)} (p : Approved HPCC SPRAY im) (recovery : Recovery im) (stages : Startable im)
+    (check : ConstantsAll im) (silent : Silent im) {mode : scalar.ObservationMode} (start : Start.Starts im mode x)
+    {t : DispatchProof.Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
+    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y}
+    {frames : List (Frame Rows)}
+    (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
+      Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
+    ∀ f ∈ frames, EmittersAll im f.node f.input := by
+  have listed : Listed (Start.first HPCC SPRAY c d sides im x log).setting.image (Start.first HPCC SPRAY c d sides im x log).setting.values.identity :=
+    Start.Launch.listed
+  refine (run.loop.always (EmittersAll im) ?_ ?_).1
+  · rintro ⟨id, role, slot⟩ mem
+    cases role with
+    | switch => trivial
+    | host =>
+      intro s₀ first
+      obtain ⟨h, host, state, _⟩ := host_at run.began mem
+      have copy := (List.forall₂_iff_get.mp start.hosts).2 slot
+        (List.getElem?_eq_some_iff.mp first).1 (List.getElem?_eq_some_iff.mp host).1
+      simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp first).2, (List.getElem?_eq_some_iff.mp host).2] at copy
+      have same : (before.localState ⟨id, .host, slot⟩).privateState.rest.state.generators = s₀.generators := by
+        rw [state, copy.1]; rfl
+      rw [same]
+      intro i g₀ g at₀ at' free
+      cases at₀.symm.trans at'
+      exact check.start (List.mem_of_getElem? first) at₀ free
+  · intro f mem old
+    obtain ⟨member, h, a, mark, seq, rows, req, parent, branch, called⟩ := run.loop.called f mem
+    obtain ⟨x', s, sync, pending, eq⟩ := run.shown f mem
+    obtain ⟨⟨id, role, slot⟩, e, input, res⟩ := f
+    simp only at member parent branch called eq pending
+    subst parent
+    cases role with
+    | switch => trivial
+    | host =>
+      intro s₀ first
+      obtain ⟨s₁, first₁, sided⟩ := shipped_sided p recovery stages start o run mem
+      exact Steadies.step (r := (Start.first HPCC SPRAY c d sides im x log).setting) check p.single stages.joined p.bound.controlled stages.staffed
+        (eq ▸ occurs sync member) first sided.within
+        (fun kind packet brings => ⟨brought_data listed sync pending kind brings, told rfl sync pending (.inr (congrArg EventProof.kind kind)) packet brings⟩)
+        (fun kind carries u known is => noticed_timer rfl silent sync pending kind carries known is) branch called.1 (old s₀ first)
+
+/-! ## The row -/
+
+/-- **Each packet of a constant source is a step of the specification, also on a host with stages.** The premises are those of the
+    constructor `constant` of `Sources`, as in `constant_sends`. `free` says that the packet comes from a constant source, and not
+    from a stage. A host without stages has it for each place. -/
+theorem staged_sends {brings : Raw → Seen} {marks : Mark} {carried : Nat → Nat → Option Hops} {a : Raw} {seq : Nat} {id : Nat}
+    {input : RoleState Rows .host} {plan : Plan HostArm.Kept} {res : TransitionResult Rows .host} {time : Option Nat} {d : image.PacketDescriptor}
+    {b : Born} {position : Usize} (check : ConstantsAll net) (one : OneSender net) (now : OccursAt net slot input.privateState.rest)
+    (first : net.host_states.val[slot]? = some s₀) (free : Sourced s₀.stages.val position.val) (all : EmittersAll net ⟨id, .host, slot⟩ input)
+    (came : brings a = some (time, d)) (sized : kindOf d.kind = .data ∧ (Given net (factsOf d) ∨ Edges.Fits net (factsOf d)))
+    (does : Sources input a { d with ecn_marked := marks a } b) (found : input.privateState.rest.finds d.flow (some position))
+    (plain : ∀ header, d.kind ≠ .TcpData header)
+    (is : plan = inject input a { d with ecn_marked := marks a } (carried a.payload.val a.target.val) b)
+    (follows : Follows a seq plan res) : ConstantSends net brings marks carried a seq input res := by
+  subst is
+  cases does with
+  | preloaded alone =>
+    obtain ⟨i, at', ran⟩ := alone
+    obtain ⟨i', at2, ran'⟩ := found
+    obtain rfl := Option.some.inj (at'.symm.trans at2)
+    cases (Prod.mk.inj (Completion.same (ran.symm.trans ran'))).1
+  | tcp _ kind => exact absurd kind (plain _)
+  | @constant place g g' nodes next count generators out finds _ at' size step counted stored =>
+    obtain rfl : place = position := by
+      obtain ⟨i, at₁, ran⟩ := finds
+      obtain ⟨i', at₂, ran'⟩ := found
+      obtain rfl := Option.some.inj (at₁.symm.trans at₂)
+      exact Option.some.inj (Prod.mk.inj (Completion.same (ran.symm.trans ran'))).1
+    have flow := now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at'
+    obtain ⟨c, kind, status, due, token⟩ := constant_due step
+    have length := check.size one now first free at' kind sized.2 sized.1 flow
+    have good : (SourceProof.spec c).Consistent net.stop_time_ns.val g.packets_emitted.val g.bytes_emitted.val (SourceProof.next g.next_emission) := by
+      obtain ⟨g₀, at₀, same'⟩ := now.before first at'
+      obtain ⟨c₀, old⟩ : ∃ c₀, g₀.kind = .Constant c₀ := by
+        have eq := now.fixed first
+        have eq := congrArg (·[place.val]?) eq
+        simp only [List.getElem?_map, at', at₀, Option.map_some, Option.some.injEq] at eq
+        have eq := congrArg Prod.snd eq
+        simp only [fixedOf, kind] at eq
+        cases old : g₀.kind <;> rw [old] at eq <;> try cases eq
+        exact ⟨_, rfl⟩
+      obtain ⟨kind', good⟩ := all s₀ first _ g₀ g at₀ at' free c₀ old
+      cases kind.symm.trans kind'
+      exact good
+    rw [now.occurs.image] at size step
+    have timely := good.2
+    simp only [SourceProof.next, status, SourceProof.status] at timely
+    exact ⟨time, d, place, g, g', c, nodes, next, count, out, generators, came, length, at', flow, kind, token, timely.1, due ▸ timely.2, size,
+      (constant_emits step kind length good).1, counted, stored, follows⟩
 
 end DispatchProof.OnSpec
