@@ -1,5 +1,5 @@
 import Proof.Accept.Evaluate
-import Proof.Accept.Readers
+import Proof.Accept.Accepted
 
 /-! # The premises that need the same proof for every image
 
@@ -9,6 +9,7 @@ about its lists, and `table_premises` the returns of the checks that read the wh
 namespace DispatchProof.Accept
 
 open Aeneas Aeneas.Std Result RustTime HostArm
+open DispatchProof.Small (leastAt note)
 
 /-- Two lists that are read at one place are read at a place of their pairs. -/
 theorem paired {α β : Type} {l : List α} {m : List β} {i : Nat} {a : α} {b : β} (one : l[i]? = some a) (two : m[i]? = some b) :
@@ -40,7 +41,16 @@ theorem unreleased : ∀ s ∈ compiled.host_states.val, HostArm.Unreleased s.ge
 theorem issued : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val,
     HostArm.IdsIssued compiled.nodes.val.length s.next_payload_seq.val g := by
   unfold HostArm.IdsIssued; look []
-theorem marking : Marking compiled := by constructor <;> look [kindOf]
+theorem inputs : ∀ e ∈ compiled.initial_events.val, e.kind = .PacketArrival → ∀ d ∈ compiled.initial_packets.val, d.id = e.payload →
+    kindOf d.kind = .data := by look [kindOf]
+theorem live : ∀ q ∈ compiled.initial_packets.val, (SwitchArm.factsOf q).travels → held compiled q.id = true := by
+  look [SwitchArm.factsOf, SwitchArm.Facts.travels, kindOf, PacketKind.deliveryLane, held]
+theorem unfinished : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val, ¬HostArm.Idle g → ∀ r, openLoop g = some r →
+    g.bytes_emitted.val < r.total_bytes.val := by look [openLoop]
+theorem either : Creditless compiled ∨ Pauseless compiled := by
+  first
+    | (left; unfold Creditless; look [creditOf]; done)
+    | (right; unfold Pauseless; look [pfcOf])
 theorem few : ∀ plan, compiled.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30 := by look []
 theorem tokens : Start.Tokens compiled := by unfold Start.Tokens; look [Start.tokenOf, kindOf]
 theorem named : ∀ e ∈ compiled.initial_events.val, e.kind ≠ .RetransmissionTimeout →
@@ -66,6 +76,32 @@ def originOf (im : image.SimulationImage) (n : event.NodeId) : U64 :=
     | .Switch => (im.switch_states.val[d.state_slot.val]?).elim 0#u64 (·.next_origin_seq)
 
 theorem no_links : (Std.Array.empty event.LinkId).val = [] := rfl
+
+theorem sat_val (x y : U64) : (core.num.U64.saturating_sub x y).val = x.val - y.val := by
+  have := U64.le_max x
+  simp only [core.num.U64.saturating_sub, UScalar.saturating_sub, UScalar.val, BitVec.toNat_ofNat, UScalarTy.U64_numBits_eq,
+    Nat.zero_max]
+  exact Nat.mod_eq_of_lt (by omega)
+
+/-- The difference of two literals. -/
+theorem lit_sat {a b : ℕ} (ha hb) : core.num.U64.saturating_sub (UScalar.ofNat a ha) (UScalar.ofNat b hb) =
+    UScalar.ofNat (a - b) ((Nat.sub_le a b).trans ha) :=
+  UScalar.eq_of_val_eq (by rw [sat_val]; simp)
+
+/-- The greater of two literals. -/
+theorem lit_max {a b : ℕ} (ha hb) : core.cmp.impls.OrdU64.max (UScalar.ofNat a ha) (UScalar.ofNat b hb) =
+    (UScalar.ofNat (max a b) (max_le ha hb) : U64) :=
+  UScalar.eq_of_val_eq (by simp only [core.cmp.impls.OrdU64.max]; split <;> simp_all <;> omega)
+
+/-- The sum of two literals. -/
+theorem lit_sum {a b : ℕ} (ha hb) (small : a + b ≤ 18446744073709551615) : core.num.U64.saturating_add (UScalar.ofNat a ha) (UScalar.ofNat b hb) =
+    (UScalar.ofNat (a + b) (by simpa [UScalar.cMax, UScalar.rMax, U64.rMax] using small) : U64) := by
+  refine UScalar.eq_of_val_eq ?_
+  have own {n : ℕ} (h) : (UScalar.ofNat n h : U64).val = n := by simp
+  simp only [core.num.U64.saturating_add, UScalar.saturating_add, own, UScalar.max, UScalarTy.U64_numBits_eq]
+  simp only [UScalar.val, BitVec.toNat_ofNat, UScalarTy.U64_numBits_eq]
+  rw [Nat.min_eq_right (by omega)]
+  exact Nat.mod_eq_of_lt (by omega)
 
 theorem one_index {P : Usize → Prop} (a : P 0#usize) (i : Usize) (inside : i.val = 0) : P i := by
   have : i = 0#usize := UScalar.eq_of_val_eq (by simpa using inside)
@@ -94,17 +130,22 @@ theorem scanned : Nonempty (Scanned compiled.nodes.deref compiled.initial_events
   ⟨⟨Unit, Unit, answers' _ _ (.Ok ()), (), (), by
     compute [answers', core.cmp.PartialOrd.le.trait_default, core.cmp.PartialOrd.le.default, core.cmp.PartialOrd.le_body,
       core.cmp.impls.OrdU16.cmp]⟩⟩
-theorem routed : Routed compiled :=
-  ⟨Unit, Unit, Unit, answers' _ _ (.Ok ()), reads (carrier compiled), (), (), (), by
+theorem routed : RoutedBy compiled :=
+  ⟨Unit, Unit, answers' _ _ (.Ok ()), (), (), by
     compute [answers', reads, carrier, senderOf, staged, computes, notifies, no_places, validate.PhysicalLocation.read_discriminant]⟩
 theorem homed : Homed compiled :=
   ⟨Unit, Unit, Unit, Unit, answers _ _ (.Ok ()), answers' _ _ (.Ok ()), answers _ _ (.Ok ()), (), (), (), (), by
     compute [answers', answers]⟩
-theorem carried : Carried compiled :=
-  ⟨Unit, Unit, Unit, Unit, Unit, Unit, Unit, reads (token compiled), reads (ownToken compiled), answers _ _ (.Ok ()),
-    answers _ _ none, reads (held compiled), answers' _ _ (), (), (), (), (), (), (), (),
-    by compute [answers', answers, reads, token, ownToken, held, senderOf, staged, computes, HostArm.receiversOf, no_links],
-    fun _ _ is => token_sent (by simpa [reads] using is)⟩
+theorem noted : ∃ last, Noted compiled last := by
+  refine ⟨?last, Unit, Unit, Unit, answers _ _ (.Ok ()), answers _ _ (alloc.vec.Vec.new _), (), (), ?first, ?one, ?two⟩
+  case one =>
+    compute [answers, reads, token, ownToken, held, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt,
+      sprayedPath, imagePath]
+    rfl
+  case two =>
+    compute [answers, reads, replyBytes, hasData, HostArm.receiversOf, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,
+      Notes.put, note, leastAt, lit_max, lit_sum]
+    rfl
 theorem reserved : ∃ next : event.NodeId → U64,
     Nonempty (Reserved compiled.nodes.deref compiled.initial_events.deref compiled.initial_packets.deref next) ∧
       ∀ d ∈ compiled.nodes.val, (next d.id).val = originAt compiled d := by

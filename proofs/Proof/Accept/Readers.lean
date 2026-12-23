@@ -42,6 +42,9 @@ def token (im : Image) (q : Packet) : Bool := (senderOf im q.flow).any computes
 def carrier (im : Image) (f : image.FlowDescriptor) : validate.flows.Carrier :=
   if (senderOf im f.id).any computes then .Timer else if (senderOf im f.id).any notifies then .Lane else .Routes
 
+/-- `is_notify_flow`: the flow has a lane of its own. -/
+def marked (im : Image) (f : image.FlowDescriptor) : Bool := (senderOf im f.id).any notifies
+
 /-- `owned` in `validate_packets_and_derive_delays`: the packet is the token of its queue pair or receiver. -/
 def ownToken (im : Image) (x : Packet × image.FlowDescriptor) : Bool :=
   let sender : Option image.FlowGeneratorKind := (senderOf im x.2.id).map (·.1.kind)

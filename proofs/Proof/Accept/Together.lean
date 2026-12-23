@@ -1,17 +1,16 @@
+import Proof.Accept.Accepted
 import Proof.Accept.Transports
 
 /-! # The premises of `whole_run` about one compiled image, together
 
-`all_premises` proves them for the image `compiled` of the open namespace and joins them in one theorem. -/
+`all_premises` joins the facts about the image `compiled` of the open namespace: `Accepted` holds for it, and so do
+the premises of `whole_run` that follow from it. -/
 
 namespace DispatchProof.Accept
 
 open Aeneas Aeneas.Std Result RustTime
 open DispatchProof.Small DispatchProof.Start DispatchProof.Wiring
 open HostArm (kindOf)
-
-/-- `is_notify_flow`: the flow has a lane of its own. -/
-def marked (im : Image) (f : image.FlowDescriptor) : Bool := (senderOf im f.id).any notifies
 
 /-- What the validator checks of one sender with a stage. -/
 def Staged (im : Image) (p : image.FlowGeneratorState × Option image.CollectiveStage) : Prop := ∀ r, p.2 = some r →
@@ -60,51 +59,57 @@ theorem staging : Staging compiled (marked compiled) := by
     look [])
 
 set_option hygiene false in
-/-- All premises in one theorem. The term says whether the image runs HPCC. -/
+/-- **The validator accepted the image.** The term says whether the image runs HPCC. -/
 macro "all_premises" hpcc:term:max : command => `(
-theorem approved : Approved $hpcc false compiled where
-  flowIds := flow_ids
-  packetIds := packet_ids
-  nodeIds := node_ids
-  linkIds := link_ids
-  scan := scanned
-  routed := routed
-  homed := homed
-  carried := carried
-  one := one_queue
-  owners := owners
-  services := services
-  places := ⟨_, _, never _, never _, (), (), places, fun _ _ _ _ => by simp [never]⟩
-  stands := by rw [imagePath_off (im := compiled) rfl]; exact stands
-  lanes := lanes
-  sends := sends
-  claims := claims
-  tables := tables
-  made := made
-  fit := fit
-  sequenced := sequenced
-  asked := asked
-  heard := heard
-  unreleased := unreleased
-  issued := issued
-  marks := marking
-  few := few
-  slots := slots
-  tokens := tokens
-  named := named
-  reserved := reserved
-  bound := bound
-  paced := paced
-  ranked := ranked
-  flag := flag
-  separate := separate
-  moded := rfl
-  spraying := .off rfl
-  alone _ := rfl
-  ticks := ticks
-  apart := by first | (simp; done) | look []
-theorem image_premises : Approved $hpcc false compiled ∧ Watching compiled (monitored compiled) ∧
-    Staging compiled (marked compiled) ∧ ∃ (T : Type) (n : Wiring.Notebook T) (notes : T), Wiring.Walks n notes compiled :=
-  ⟨approved, watching, staging, _, notebook, channelled compiled, walks⟩)
+theorem image_premises : ∃ last, Accepted $hpcc false false compiled last := by
+  obtain ⟨last, packets⟩ := noted
+  exact ⟨last, {
+    nodeIds := node_ids
+    linkIds := link_ids
+    flowIds := flow_ids
+    packetIds := packet_ids
+    slots := slots
+    flows := routed
+    ports := homed
+    packets := packets
+    events := scanned
+    services := services
+    owners := owners
+    positions := ⟨_, _, never _, never _, (), (), places, fun _ _ _ _ => by simp [never]⟩
+    flag := flag
+    sends := sends
+    asked := asked
+    heard := heard
+    bound := bound
+    unreleased := unreleased
+    issued := issued
+    sequenced := sequenced
+    fit := fit
+    tokens := tokens
+    claims := claims
+    separate := separate
+    staging := staging
+    answered := answered
+    inputs := inputs
+    lanes := lanes
+    named := named
+    stands := by rw [imagePath_off (im := compiled) rfl]; exact stands
+    tables := tables
+    made := made
+    reserved := reserved
+    paced := paced
+    ranked := ranked
+    policy := policy
+    either := either
+    spraying := .off rfl
+    moded := rfl
+    apart := by first | (simp; done) | look []
+    alone := fun _ => rfl
+    transport := ticks
+    one := one_queue
+    few := few
+    away := away
+    live := live
+    unfinished := unfinished }⟩)
 
 end DispatchProof.Accept

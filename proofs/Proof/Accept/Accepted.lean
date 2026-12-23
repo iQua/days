@@ -1,5 +1,4 @@
 import Proof.Accept.Notes
-import Proof.Accept.Together
 import Proof.Dispatch.WholeRun
 import Proof.Dispatch.MonitorLanes
 

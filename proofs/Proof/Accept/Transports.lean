@@ -67,6 +67,19 @@ theorem asked_selective {selective : Option roce_selective.HostSelectiveRoceStat
     obtain ⟨rfl, _⟩ := found'
     exact ⟨state, _, _, count, (), timer⟩
 
+/-- `answered` of `Accepted`, from the check for each flow of the image. -/
+theorem answered_of {im : Image} (each : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
+    ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f ∈ im.flows.val, f.id = g.flow →
+      ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val) :
+    ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
+      ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf im g.flow = some f →
+        ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val := by
+  intro s ms row mr
+  obtain ⟨t, mt, g, mg, own, rest⟩ := each s ms row mr
+  refine ⟨t, mt, g, mg, own, fun f found => ?_⟩
+  obtain ⟨mf, id⟩ := Wiring.flow_known found
+  exact rest f (by simpa [slice_val] using mf) id
+
 set_option hygiene false in
 /-- The check of each sender, for an image without selective recovery. -/
 macro "asked_premises" : command => `(
@@ -111,6 +124,14 @@ theorem heard : Heard compiled := by
       | exact absurd same' (by decide)
       | exact ⟨0#u64, by compute⟩
       | (compute; done)
+theorem answered : ∀ s ∈ compiled.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
+    ∃ t ∈ compiled.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf compiled g.flow = some f →
+      ∃ bytes caused, validate.packets.reply (reads (replyBytes compiled)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val := by
+  apply answered_of
+  each [Edges.replies, HostArm.receiversOf, HostArm.Receivers.fixed, HostArm.recorded]
+  all_goals
+    look [replyBytes, HostArm.receiversOf, HostArm.recorded]
+    try compute [reads, replyBytes, HostArm.receiversOf, HostArm.recorded]
 theorem sequenced : Sequenced compiled := by
   constructor
   · each []

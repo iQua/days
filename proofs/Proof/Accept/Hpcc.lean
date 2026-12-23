@@ -18,7 +18,6 @@ set_option maxHeartbeats 4000000
 list_premises
 table_premises 6#u64
 path_premises
-walk_premises
 asked_premises
 transport_premises true
 staging_premise
