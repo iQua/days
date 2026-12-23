@@ -133,7 +133,8 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off :
         ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val)
     (either : Creditless im ∨ Pauseless im) (live : ∀ q ∈ im.initial_packets.val, (SwitchArm.factsOf q).travels → held im q.id = true)
     (unfinished : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ¬HostArm.Idle g → ∀ r, openLoop g = some r →
-      g.bytes_emitted.val < r.total_bytes.val) : Accepted HPCC SPRAY SWIFT im last := by
+      g.bytes_emitted.val < r.total_bytes.val)
+    (hpcc : HPCC = true → OnSpec.HpccChecked im := by exact nofun) : Accepted HPCC SPRAY SWIFT im last := by
   have screened : Screened HPCC SPRAY im := by
     cases SWIFT with
     | false => exact p.toScreened
@@ -141,6 +142,7 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off :
   exact { screened, watching with
     flows, packets, recovery, vetted, constants, numbered, rates, stages, staging, answered, either, live, unfinished
     ports := screened.homed
+    hpcc := fun on => hpcc (by simpa using screened.flag.symm.trans on)
     events := screened.scan
     positions := screened.places
     inputs := screened.marks.inputs
@@ -172,6 +174,7 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max early:te
     heard := heard
     bound := bound
     recovery := recovery
+    hpcc := by first | exact fun _ => hpcc_checked | exact fun on => absurd (flag.symm.trans on) (by simp)
     vetted := vetted
     constants := constants
     numbered := .of (by decide +kernel)

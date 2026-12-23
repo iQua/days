@@ -87,7 +87,7 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
   cases swift_call hpcc call with
   | common call =>
     have rest : SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∨ SwiftUnlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ :=
-      (host_step one ruled separate now told all.2.2 staged (fun _ => links) phase begun constants sized classes flowed time call).imp .common .common
+      (host_step one ruled separate now told all.2.2 staged (fun on => absurd (hpcc.symm.trans on) (by simp)) (fun _ => links) phase begun constants sized classes flowed time call).imp .common .common
     cases h with
     | HostRetransmissionTimeout =>
       rcases _root_.id call with ⟨ticks, alarm⟩ | _
