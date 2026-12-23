@@ -200,15 +200,15 @@ theorem less_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} (H :
     · cases h
     · cases h
       refine ⟨_, ite_eq_right fun h => ?_, C.near, by simp only; omega, fun z => ?_⟩ <;> simp at * <;> omega
-  · rcases M.other h x₀ e with ⟨no, _⟩ | ⟨_, eq, d, t, r⟩
-    · cases no
+  · rcases M.other h x₀ e with no | ⟨_, eq, d, t, r⟩
+    · exact .inl no
     · cases eq; unfold less; split
-      · next h => exact .inl ⟨rfl, r ▸ by simpa using h.2⟩
+      · next h => exact .inl ⟨by simp only [sent] at *; omega, r ▸ by simpa using h.2⟩
       · exact .inr ⟨_, rfl, d, t, r⟩
   · rcases M.mine h x₀ e with no | ⟨_, eq, near⟩
-    · cases no
+    · exact .inl no
     · cases eq; unfold less; split
-      · exact .inl rfl
+      · next h => exact .inl (by simp only [sent] at *; omega)
       · exact .inr ⟨_, rfl, near⟩
 
 /-- `finish_transmission` returns the packet, and the serial copy may have a congestion bit more. -/
@@ -249,26 +249,29 @@ theorem drop_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} (M :
     · rfl
   simp only [sent, Option.elim_some, idle] at count
   refine ⟨⟨nofun, fun _ _ _ _ h => nomatch h⟩, by rw [gone]; simpa [sent] using count, fun h => (h mine).elim, fun _ x₀ e => ?_⟩
-  rcases one with ⟨rfl, _⟩ | rfl
-  · exact .inl rfl
+  rcases one with ⟨rfl, h⟩ | rfl
+  · exact .inl (by simp only [sent, h] at *; omega)
   · rcases M.mine mine x₀ e with no | ⟨_, eq, near⟩
-    · cases no
+    · exact .inl no
     · cases eq; exact .inr ⟨_, rfl, near⟩
 
-/-- Both engines set the congestion bit of a packet that arrived. -/
-theorem mark_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} (H : Held w (some x) (some y)) (M : Moved owned a₀ b₀ (some x) (some y))
-    (mine : owned) : let mark := fun e : Entry => { e with descriptor := { e.descriptor with ecn_marked := true } }
-    Held w (some (mark x)) (some (mark y)) ∧ Moved owned a₀ b₀ (some (mark x)) (some (mark y)) := by
-  obtain ⟨_, eq, C⟩ := H.copy y rfl
-  cases eq
-  obtain ⟨e, d, _⟩ := C.near
-  refine ⟨⟨fun _ h => ?_, fun h _ _ i j => ?_⟩, M.count, fun h => (h mine).elim, fun _ x₀ e => ?_⟩
-  · cases h; exact ⟨_, rfl, ⟨true, by simp [d], fun _ => rfl⟩, C.fewer, fun z => ⟨by simp [(C.exact z).1], (C.exact z).2⟩⟩
-  · have := H.waits h _ _ rfl rfl
-    cases i; cases j; exact this
-  · rcases M.mine mine x₀ e with no | ⟨_, eq, f, d', _⟩
-    · cases no
-    · cases eq; exact .inr ⟨_, rfl, f, by simp [d'], fun _ => rfl⟩
+/-- Both engines set the congestion bit of a packet that arrived, or neither does. -/
+theorem mark_cell {owned w : Prop} {a₀ b₀ a b : Option Entry} (H : Held w a b) (M : Moved owned a₀ b₀ a b) (mine : owned) (m : Bool) :
+    let mark := Option.map fun e : Entry => { e with descriptor := { e.descriptor with ecn_marked := e.descriptor.ecn_marked || m } }
+    Held w (mark a) (mark b) ∧ Moved owned a₀ b₀ (mark a) (mark b) := by
+  have keep : ∀ (e : Option Entry) (f : Entry → Entry), (∀ e, (f e).resident = e.resident) → sent (e.map f) = sent e := fun e f h => by
+    cases e <;> simp [sent, h]
+  refine ⟨⟨fun y h => ?_, fun h x y i j => ?_⟩, by rw [keep, keep]; exacts [M.count, fun _ => rfl, fun _ => rfl], fun h => (h mine).elim, fun _ x₀ e => ?_⟩
+  · obtain ⟨y, rfl, rfl⟩ := Option.map_eq_some_iff.mp h
+    obtain ⟨x, rfl, C⟩ := H.copy y rfl
+    obtain ⟨e, d, h⟩ := C.near
+    exact ⟨_, rfl, ⟨e || m, by simp [d], fun t => by cases m <;> simp_all⟩, C.fewer, fun z => ⟨by simp [(C.exact z).1], (C.exact z).2⟩⟩
+  · obtain ⟨x, rfl, rfl⟩ := Option.map_eq_some_iff.mp i
+    obtain ⟨y, rfl, rfl⟩ := Option.map_eq_some_iff.mp j
+    have same := H.waits h x y rfl rfl; exact same
+  · refine (M.mine mine x₀ e).imp id ?_
+    rintro ⟨_, rfl, f, d, h⟩
+    exact ⟨_, rfl, f, by simp [d], fun t => by simp [h t]⟩
 
 /-! ## The records -/
 

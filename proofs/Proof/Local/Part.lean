@@ -87,13 +87,14 @@ structure Held (w : Prop) (a b : Option Entry) : Prop where
   waits : w → ∀ x y, a = some x → b = some y → y.resident.transmitters = 0 ∧ x.sourceTime = y.sourceTime
 
 /-- What a call for `n` did to one packet: `a₀`, `b₀` before, `a`, `b` now. Its count changes by the
-    transmissions of `n` alone. If the call does not own the packet, the rest of the serial entry stays,
-    or the packet was terminal and left with its last transmission. -/
+    transmissions of `n` alone. The serial entry stays, with a congestion bit more if the call owns the
+    packet. Or `n` alone transmitted the packet, which may have left. The call does that only to a packet
+    that it owns or that was terminal. -/
 structure Moved (owned : Prop) (a₀ b₀ a b : Option Entry) : Prop where
   count : sent a + sent b₀ = sent a₀ + sent b
-  other : ¬owned → ∀ x₀, a₀ = some x₀ → (a = none ∧ x₀.resident.terminal = true) ∨ ∃ x, a = some x ∧
+  other : ¬owned → ∀ x₀, a₀ = some x₀ → (sent a₀ ≤ sent b₀ ∧ x₀.resident.terminal = true) ∨ ∃ x, a = some x ∧
     x.descriptor = x₀.descriptor ∧ x.sourceTime = x₀.sourceTime ∧ x.resident.terminal = x₀.resident.terminal
-  mine : owned → ∀ x₀, a₀ = some x₀ → a = none ∨ ∃ x, a = some x ∧ Near x.descriptor x₀.descriptor
+  mine : owned → ∀ x₀, a₀ = some x₀ → sent a₀ ≤ sent b₀ ∨ ∃ x, a = some x ∧ Near x.descriptor x₀.descriptor
 
 /-! ## The relations -/
 
@@ -198,6 +199,7 @@ theorem Twin.part (T : Twin n A o g l) : Part n g l :=
 /-- Two LPs differ in kind or in slot. -/
 def Apart (m n : Node) : Prop := m.kind = n.kind → (home m).val ≠ (home n).val
 
+theorem Near.refl (a : Packet) : Near a a := ⟨a.ecn_marked, rfl, id⟩
 theorem Near.trans {a b c : Packet} (x : Near a b) (y : Near b c) : Near a c := by
   obtain ⟨e, rfl, h⟩ := x; obtain ⟨f, rfl, i⟩ := y; exact ⟨f, rfl, fun t => h (i t)⟩
 
@@ -219,13 +221,13 @@ theorem Moved.keeps {owned w : Prop} {a₀ k₀ a k b : Option Entry} (M : Moved
   simp only [sent, Option.elim_some] at count share
   by_cases mine : owned
   · have busy := away mine y rfl
-    rcases M.mine mine x₀ rfl with rfl | ⟨x, rfl, near⟩
-    · simp only [Option.elim_none] at count; omega
+    rcases M.mine mine x₀ rfl with alone | ⟨x, rfl, near⟩
+    · simp only [sent, Option.elim_some] at alone; omega
     · simp only [Option.elim_some] at count
       exact ⟨fun _ h => by cases h; exact ⟨x, rfl, near.trans C.near, by omega, fun z => absurd z busy⟩,
         fun h _ _ _ e => by cases e; exact absurd (H.waits h _ _ rfl rfl).1 busy⟩
-  · rcases M.other mine x₀ rfl with ⟨rfl, dead⟩ | ⟨x, rfl, d, t, e⟩
-    · simp only [Option.elim_none] at count
+  · rcases M.other mine x₀ rfl with ⟨alone, dead⟩ | ⟨x, rfl, d, t, e⟩
+    · simp only [sent, Option.elim_some] at alone
       simp [(C.exact (by omega)).2] at dead
     · simp only [Option.elim_some] at count
       exact ⟨fun _ h => by cases h; exact ⟨x, rfl, d ▸ C.near, by omega, fun z => d ▸ e ▸ C.exact z⟩,

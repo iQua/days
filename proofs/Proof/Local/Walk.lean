@@ -178,7 +178,7 @@ def known (goal : MVarId) : MetaM Bool := goal.withContext do
 
 mutual
 
-/-- Closes a goal about results: parts, equal values, known facts, writes. The rest is left. -/
+/-- Closes a goal about results: parts, equal values, known facts, writes, cases. The rest is left. -/
 partial def settle (goal : MVarId) : MetaM (List MVarId) := goal.withContext do
   let type ← whnfR (← instantiateMVars (← goal.getType))
   let goal ← if type == (← goal.getType) then pure goal else goal.replaceTargetDefEq type
@@ -188,6 +188,7 @@ partial def settle (goal : MVarId) : MetaM (List MVarId) := goal.withContext do
   | some ``True => goal.assign (mkConst ``trivial); return []
   | some ``Eq =>
     if let some _ ← observing? (withReducible goal.applyRfl) then return []
+    if let some _ ← attempt (do withDefault goal.applyRfl; return some ()) then return []
     return [goal]
   | some ``Exists =>
     let [w, p] ← goal.applyConst ``Exists.intro {newGoals := .all} | return [goal]
@@ -204,6 +205,11 @@ partial def settle (goal : MVarId) : MetaM (List MVarId) := goal.withContext do
       if let some l := found then if let some gs ← written goal type c l true then return gs
       return [goal]
     if isStructure (← getEnv) c then return ← (← goal.constructor).flatMapM settle
+    if let some (.inductInfo info) := (← getEnv).find? c then
+      for rule in info.ctors do
+        let done ← observing? do
+          let [] ← (← withReducible (goal.apply (← mkConstWithFreshMVarLevels rule))).flatMapM settle | failure
+        if done.isSome then return []
     return [goal]
   | none => return [goal]
 
@@ -366,8 +372,19 @@ def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext d
       let t := mkAppN (.const ``Agree u) #[α, β, r, ← f x, ← f y]
       let (vs, goal) ← (← goal.replaceTargetDefEq t).generalize #[{expr := d'}]
       return some ((← goal.cases vs[0]!).toList.map (·.mvarId))
-  if let (some c, some c') := (isIte x, isIte y) then
-    unless ← withReducible (isDefEq c c') do return none
+  -- A condition on what only one of the two states has. Its error branch ends here.
+  let apart := fun (left : Bool) => do
+    let some gs ← ruled (if left then ``Agree.splitL else ``Agree.splitR) | return none
+    return some (← gs.filterMapM fun g => do
+      let (_, g) ← g.intros
+      return if ← fails left g then none else some g)
+  let (c?, c'?) := (isIte x, isIte y)
+  if c?.isSome != c'?.isSome then
+    if x.isAppOf ``ite then return ← apart true
+    if y.isAppOf ``ite then return ← apart false
+  if let (some c, some c') := (c?, c'?) then
+    unless ← withReducible (isDefEq c c') do
+      return ← if x.isAppOf ``ite then apart true else return none
     let bound := x.isAppOf ``Std.bind
     let goal ← goal.replaceTargetDefEq (mkAppN (.const ``Agree u) #[α, β, r, x, y.replace (if · == c' then some c else none)])
     let ruled := fun (n : Name) => do
