@@ -98,11 +98,11 @@ def HostPays (input : RoleState Rows .host) (res : TransitionResult Rows .host) 
     protocol res.nextState.privateState.rest = protocol { input.privateState.rest with
       state := { input.privateState.rest.state with pfc := some { link with extra := some (.Credit c') } } }
 
-/-- **Each packet that a host with credits sends pays the units of the credit specification**, or no packet may leave and
-    nothing changes. -/
-theorem host_pays (off : r.HPCC = false) (credits : ¬Creditless r.HPCC input.privateState.rest)
-    (call : Serves r.image r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    HostPays input res ∨ Rests r.HPCC r.values.content r.brings a input ∧
+/-- The sends of a host with credits, for any stamp that the packet gets as it leaves. -/
+theorem pays_of {write} (off : r.HPCC = false) (credits : ¬Creditless r.HPCC input.privateState.rest)
+    (call : Serves r.image (writing write r.port) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    (HostPays input res ∧ ∃ time d, input.privateState.waiting.head? = some (some (time, d)) ∧
+      res.nextState.privateState.serving = [some (time, write a.key.time_ns d)]) ∨ Rests r.HPCC r.values.content r.brings a input ∧
       protocol res.nextState.privateState.rest = protocol input.privateState.rest := by
   obtain ⟨p, q, marks, _, _, ready, _, _, _, rfl, _, _, _, pick⟩ := call
   obtain ⟨link, c, port, extra⟩ : ∃ link c, p.rest.state.pfc = some link ∧ link.extra = some (.Credit c) := by
@@ -131,7 +131,7 @@ theorem host_pays (off : r.HPCC = false) (credits : ¬Creditless r.HPCC input.pr
   obtain ⟨rfl, pays⟩ := first
   have head : p.waiting.head? = some (some (stamp, packet)) := by rw [List.head?_eq_getElem?]; exact waits
   simp only [head, affords, Option.any_some, Option.all_some, decide_eq_true_eq] at pays
-  refine .inl ⟨link, c, pay c (some (stamp, packet)), stamp, packet, port, extra, head, rfl, ?_, ?_, ?_, ?_⟩
+  refine .inl ⟨⟨link, c, pay c (some (stamp, packet)), stamp, packet, port, extra, head, rfl, ?_, ?_, ?_, ?_⟩, stamp, packet, head, ?_⟩
   · have value : (pay c (some (stamp, packet))).available_credits.val =
         c.available_credits.val - CreditSpec.cost c.unit_bytes.val packet.size_bytes.val := by
       have := c.available_credits.hBounds
@@ -159,5 +159,15 @@ theorem host_pays (off : r.HPCC = false) (credits : ¬Creditless r.HPCC input.pr
       simp only [billed, Option.map_some, bill, extra]
     simp only [spend, paid]
     rfl
+  · change (p.waiting[0]?.toList).map (·.map fun s => (s.1, write a.key.time_ns s.2)) = _
+    rw [waits]; rfl
+
+/-- **Each packet that a host with credits sends pays the units of the credit specification**, or no packet may leave and
+    nothing changes. -/
+theorem host_pays (off : r.HPCC = false) (credits : ¬Creditless r.HPCC input.privateState.rest)
+    (call : Serves r.image r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    HostPays input res ∨ Rests r.HPCC r.values.content r.brings a input ∧
+      protocol res.nextState.privateState.rest = protocol input.privateState.rest :=
+  (pays_of (write := fun _ d => d) off credits (by rw [writing_none rfl]; exact call)).imp_left And.left
 
 end DispatchProof.OnSpec

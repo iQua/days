@@ -120,4 +120,16 @@ theorem swift_sends (free : Creditless r.HPCC input.privateState.rest)
     simp only [spend, this]
     rfl
 
+/-- **What a host with credits sends in a run with Swift**: its oldest packet, which pays its units, with the departure time of
+    the specification if it is a Swift packet. -/
+def SwiftPays (a : Raw) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
+  HostPays input res ∧ ∃ time d d', input.privateState.waiting.head? = some (some (time, d)) ∧
+    res.nextState.privateState.serving = [some (time, d')] ∧ Stamps a.key.time_ns d d'
+
+theorem swift_pays (off : r.HPCC = false) (credits : ¬Creditless r.HPCC input.privateState.rest)
+    (call : Serves r.image (writing stamped r.port) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    SwiftPays a input res ∨ Rests r.HPCC r.values.content r.brings a input ∧
+      protocol res.nextState.privateState.rest = protocol input.privateState.rest :=
+  (pays_of off credits call).imp_left fun ⟨pays, time, d, first, serving⟩ => ⟨pays, time, d, _, first, serving, stamps _ _⟩
+
 end DispatchProof.OnSpec
