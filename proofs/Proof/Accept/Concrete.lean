@@ -7,7 +7,7 @@ import Proof.Dispatch.Projection
 
 `accepted_run`, `accepted_on_spec` and `accepted_swift_on_spec` speak of each run of an accepted image. This file gives them
 one: the shipped driver with an event queue of two sorted lists ([Instances.lean](../Fel/Instances.lean)), on an image
-without monitors and without notices to the stages of other ranks. A file about one image evaluates `started`, `loaded` and the calls of each step of the driver
+without monitors and without notices to the stages of other ranks. Its lists `stage_joins` and `stage_streams` are empty (`image_tables`). A file about one image evaluates `started`, `loaded` and the calls of each step of the driver
 (`driver_step`), and states the few returns of `Checks`. `realized` then meets every premise of the theorems.
 [RenoRun.lean](RenoRun.lean) and [StagesSwiftRun.lean](StagesSwiftRun.lean) are such runs. -/
 
