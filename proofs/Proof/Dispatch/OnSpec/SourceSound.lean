@@ -355,6 +355,26 @@ theorem Emitters.step {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState
   · exact kept_senders (R := Moved r.HPCC input.privateState.rest a) (P := Steady r.net.stop_time_ns) (fun old move => Steady.moved move alone arrives timer old) old
       (host_moves (fun finds at' => now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at') call)
 
+/-- **The checks of the validator put each constant source where its specification says.** -/
+theorem Emitters.start {mode : scalar.ObservationMode} {c : Containers HeapT M A} {d : Driver A Rust Y} (check : Constants r.net) (flat : Unstaged r.net)
+    {B : model.TransitionHandler → Body Rows} {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y}
+    {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)} (start : Start.Starts r.net mode x)
+    (run : Execution c d r.image (pinned (Dispatched B) origin) r.shape q before x y last final log frames after) :
+    ∀ n ∈ r.image.nodes, Emitters r.net n (before.localState n) := by
+  rintro ⟨id, role, slot⟩ mem
+  cases role with
+  | switch => trivial
+  | host =>
+    intro s₀ first
+    obtain ⟨h, host, state, _⟩ := host_at run.began mem
+    have copy := (List.forall₂_iff_get.mp start.hosts).2 slot
+      (List.getElem?_eq_some_iff.mp first).1 (List.getElem?_eq_some_iff.mp host).1
+    simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp first).2, (List.getElem?_eq_some_iff.mp host).2] at copy
+    have same : (before.localState ⟨id, .host, slot⟩).privateState.rest.state.generators = s₀.generators := by
+      rw [state, copy.1]; rfl
+    rw [same]
+    exact List.forall₂_same.mpr (check.start flat s₀ (List.mem_of_getElem? first))
+
 /-- **In each state of a run without stages, each constant source is where its specification says.** -/
 theorem emitters_steady {im : image.SimulationImage} {mode : scalar.ObservationMode} {c : Containers HeapT M A} {d : Driver A Rust Y}
     (check : Constants im) (silent : Silent im) (one : OneSender im) (flat : Unstaged im) (own : r.net = im)
@@ -365,19 +385,7 @@ theorem emitters_steady {im : image.SimulationImage} {mode : scalar.ObservationM
     ∀ f ∈ frames, Emitters im f.node f.input := by
   subst own
   refine (run.loop.always (Emitters r.net) ?_ ?_).1
-  · rintro ⟨id, role, slot⟩ mem
-    cases role with
-    | switch => trivial
-    | host =>
-      intro s₀ first
-      obtain ⟨h, host, state, _⟩ := host_at run.began mem
-      have copy := (List.forall₂_iff_get.mp start.hosts).2 slot
-        (List.getElem?_eq_some_iff.mp first).1 (List.getElem?_eq_some_iff.mp host).1
-      simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp first).2, (List.getElem?_eq_some_iff.mp host).2] at copy
-      have same : (before.localState ⟨id, .host, slot⟩).privateState.rest.state.generators = s₀.generators := by
-        rw [state, copy.1]; rfl
-      rw [same]
-      exact List.forall₂_same.mpr (check.start flat s₀ (List.mem_of_getElem? first))
+  · exact Emitters.start check flat start run
   · intro f mem old
     obtain ⟨member, h, a, mark, seq, rows, req, parent, branch, called⟩ := run.loop.called f mem
     obtain ⟨x, s, sync, pending, eq⟩ := run.shown f mem

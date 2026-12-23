@@ -32,6 +32,9 @@ One line for each fact that a theorem here takes and that no extracted function 
 - **`recovery.waits`.** That the sets of a host's link hold the selective pairs that wait. It joins two checks: `expected_pause_parked` puts in a
   pair that the link stops, and `selective::schedule` refuses a waiting pair that nothing stops.
 - **`vetted`.** That the four calls reach each Swift sender and each Swift receiver.
+- **`constants` and `rates`.** That the calls reach each constant and each token bucket source of a host without stages. `constants.whole`
+  also says that each data packet has the size of its source: the validator checks the packet that the source sends next, and
+  the compiler makes no other.
 - **The order of a set.** That a `BTreeSet` of the image is in ascending order. It is a property of the type, and no check reads it.
 - **`one`, `few`, `early`, `away`, `live`, `unfinished`.** Only the compiler guarantees them. An edited image can pass the validator and break them.
   For `early`: a sprayed flow without a sender can have one packet that waits at its source. The engine then draws a path from all paths, and the
