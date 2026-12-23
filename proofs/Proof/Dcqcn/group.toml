@@ -29,6 +29,9 @@ imports = [
   "Proof.Dcqcn.Dispatch",
   "Proof.Dcqcn.CutWitness",
   "Proof.Dcqcn.InventoryWitness",
+  "Proof.Dcqcn.TimerSpec",
+  "Proof.Dcqcn.Timers",
+  "Proof.Dcqcn.TimersWitness",
 ]
 checks = [
   { test = "dcqcn_witness", expect = ["PASS 22 DCQCN steps", "PASS 2 DCQCN inventory cuts"] },
@@ -152,4 +155,15 @@ results = [
   "DcqcnWitness.issued_only",
   "DcqcnWitness.marked_live",
   "DcqcnWitness.late_reservation",
+  "DcqcnProof.materialize_twice",
+  "DcqcnProof.run_eq_settle",
+  "DcqcnProof.run_stop",
+  "DcqcnProof.run_twice",
+  "DcqcnProof.feedback_eq",
+  "DcqcnProof.cut_eq",
+  "DcqcnProof.late_timers",
+  "DcqcnProof.shipped_timers",
+  "DcqcnTimersWitness.first_cut",
+  "DcqcnTimersWitness.evaluated",
+  "DcqcnTimersWitness.shipped",
 ]
