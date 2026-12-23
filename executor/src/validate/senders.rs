@@ -239,8 +239,7 @@ pub(super) fn notified(
 }
 
 /// The timer of a stage notify sends its chunk once. `lane` is the latency that the notice crosses
-/// after the lead, `interval_ns`. A blocked timer has no due time yet. Its progress record still
-/// needs the full delay when a predecessor releases it, even past the simulation stop.
+/// after the lead, `interval_ns`.
 pub(super) fn notice_timer(
     sender: &FlowGeneratorState,
     timer: ConstantGenerator,
@@ -253,10 +252,7 @@ pub(super) fn notice_timer(
         (0, 0)
     };
     matches!(lane, Some(latency) if latency == timer.first_departure_ns)
-        && timer.interval_ns != 0
-        && (timer.interval_ns)
-            .checked_add(timer.first_departure_ns)
-            .is_some()
+        && super::notify_duration_fits(timer.interval_ns, timer.first_departure_ns)
         && timer.packet_size_bytes == chunk
         && matches!(timer.termination, GeneratorTermination::Bytes(bytes) if bytes == chunk)
         && sender.packets_emitted == sent.0

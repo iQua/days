@@ -4379,6 +4379,12 @@ fn inbound_frontier(
     host_inbound_frontier(state, predecessor.generator)
 }
 
+/// A blocked timer has no due time yet. Its progress record still needs the
+/// full delay when a predecessor releases it, even past the simulation stop.
+fn notify_duration_fits(lead: u64, lane: u64) -> bool {
+    lead != 0 && lead.checked_add(lane).is_some()
+}
+
 /// Generator and timer invariants of a stage notify.
 ///
 /// The generator is a constant timer of the stage's chunk: `interval_ns` is the sender's lead (at
