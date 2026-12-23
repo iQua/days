@@ -46,7 +46,7 @@ theorem Set'.quiet {gens : List image.FlowGeneratorState} {stages : alloc.vec.Ve
 /-- **No queue pair waits for a link that nothing has paused**, if each pair whose stage has started has a tick to come. -/
 theorem quiet_link {net : image.SimulationImage} {s : image.HostState} {l : image.HostPfcState}
     (free : ∀ c ∈ l.paused_by_controller.val, c.entries = []) (none' : ∀ w ∈ l.pause_parked.val, w.entries = [])
-    (set : Set' s.generators.val s.stages.val) :
+    (set : Set' s.generators.val s.stages.val) (wound : ∀ g ∈ s.generators.val, ∀ q, g.kind = .Hpcc q → q.pacer_armed = true) :
     HostArm.LinkSound net s s.generators.val s.stages.deref l where
   sets c mem := by simp [SwitchArm.Ascending, free c mem]
   order w mem := by simp [none' w mem]
@@ -55,6 +55,9 @@ theorem quiet_link {net : image.SimulationImage} {s : image.HostState} {l : imag
     intro _ on
     have := Set'.quiet (stages := s.stages) set at' kind on
     simp [HostArm.Stalled, PfcControl.HostRole.ParkedWork, PfcControl.Grid.senderState, PfcControl.Grid.pacerFor, this]
+  halted i g₀ q₀ g q cls _ _ _ at' kind c w here := by
+    have := wound g (List.mem_of_getElem? at') q kind
+    simp [none' w (List.mem_of_getElem? here), HostArm.Halted, HpccProof.senderOf, HpccProof.pacerOf, this]
 
 /-- `Recovery` for an image in which no pair waits for the link, and each pair whose stage has started has a tick to come. -/
 theorem recovery_of {im : image.SimulationImage}
@@ -123,8 +126,8 @@ set_option maxHeartbeats 4000000
 /-- `transport_premises` uses the lemma with this name. The image has pairs that wait for a stage, so it needs the one above. -/
 theorem quiet_link {net : image.SimulationImage} {s : image.HostState} {l : image.HostPfcState}
     (free : ∀ c ∈ l.paused_by_controller.val, c.entries = []) (none' : ∀ w ∈ l.pause_parked.val, w.entries = [])
-    (set : Set' s.generators.val s.stages.val) :
-    HostArm.LinkSound net s s.generators.val s.stages.deref l := OnSpec.quiet_link free none' set
+    (set : Set' s.generators.val s.stages.val) (wound : ∀ g ∈ s.generators.val, ∀ q, g.kind = .Hpcc q → q.pacer_armed = true) :
+    HostArm.LinkSound net s s.generators.val s.stages.deref l := OnSpec.quiet_link free none' set wound
 
 theorem recovery : OnSpec.Recovery compiled := by
   apply OnSpec.recovery_of
@@ -201,13 +204,13 @@ theorem linked_run {HeapT M A Y : Type} [Ord M] {c : Containers HeapT M A} {d : 
     ∀ f ∈ frames, HostLinks compiled f.node f.input := by
   obtain ⟨_, a⟩ := image_accepted
   have p := a.premises.1
-  exact linking (r := (Start.first false false c d sides compiled x log).setting) p.toPassed p.bound a.recovery p.separate a.stages rfl rfl rfl
+  exact linking (r := (Start.first false false c d sides compiled x log).setting) p.toPassed p.bound a.recovery p.separate a.stages rfl rfl
     (shipped_sided p a.recovery a.stages start o run) start run
 
 /-- **The condition on the stage is needed**: at the first host, the second pair has data to send and no next tick, and its stage has not
     started. It is in no waiting set. -/
 theorem sleeping_waits : ∃ s ∈ compiled.host_states.val, ∃ g r o l, s.generators.val[1]? = some g ∧ g.kind = .Roce r ∧
-    HostArm.recordFor s.roce_selective g.flow = some o ∧ s.pfc = some l ∧ Waits g r (some o) ∧ ¬HasStarted s.stages 1 ∧
+    HostArm.recordFor s.roce_selective g.flow = some o ∧ s.pfc = some l ∧ SelectiveProof.Held g r o ∧ ¬HasStarted s.stages 1 ∧
     ∀ w ∈ l.pause_parked.val, HostArm.members w = [] := by
   refine ⟨hosts[0], List.mem_cons_self, _, _, _, _, rfl, rfl, HostArm.recordFor_some (by compute; exact ⟨rfl, rfl⟩), rfl, ?_, ?_, ?_⟩
   · exact ⟨by rfl, rfl⟩

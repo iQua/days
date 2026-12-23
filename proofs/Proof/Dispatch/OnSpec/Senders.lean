@@ -8,7 +8,7 @@ import Proof.Hpcc.SenderStart
 
 /-! # The senders of queue pairs and of DCQCN
 
-`Sound` says that a Go-back-N sender or a DCQCN source is in a good state. The checks of the validator give it at the start (`started`), each
+`Sound` says that a Go-back-N sender, an HPCC sender or a DCQCN source is in a good state. The checks of the validator give it at the start (`started`), each
 call that writes a sender keeps it (`Good.moved`, `Fed.moved`), and the start of a stage does too (`Launches.sounds`). `resting` puts this
 together: it holds in each state of a run. -/
 

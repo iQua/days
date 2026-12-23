@@ -78,19 +78,9 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
     /- A step without a timer. -/
     have rest : a.kind ≠ .PacingTimer → a.kind ≠ .RetransmissionTimeout →
         SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := fun pace timeout => by
-      rcases host_step one ruled separate now told all.2.2 staged (fun on => absurd (hpcc.symm.trans on) (by simp)) (fun _ => links) phase begun
-        constants sized classes flowed time call with row | row
-      · exact .common row
-      generalize same : wire a mark = e at row
-      cases row with
-      | arrives _ kind open' does =>
-        cases kind with
-        | pause | credit => exact absurd open' (by simp [Open, hpcc])
-        | hpccFeedback => exact absurd does.1 (by simp [hpcc])
-        | _ => exact open'.elim
-      | restarts _ other => exact (now.none_waits free first other).elim
-      | paces kind => exact absurd (wire_same same ▸ kind) pace
-      | pairTimeout kind => exact absurd (wire_same same ▸ kind) timeout
+      rcases host_step one ruled separate now told all.2.2 staged (fun on => absurd (hpcc.symm.trans on) (by simp)) links phase begun
+        constants sized classes flowed time call with row | ⟨timer, _⟩
+      exacts [.common row, (timer.elim pace timeout).elim]
     have kind := congrArg Prod.snd branch
     cases h with
     | HostRetransmissionTimeout =>
@@ -148,8 +138,7 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
   | reopens remote does follows =>
     obtain ⟨first, open', row⟩ := swift_resume now all does follows
     obtain ⟨_, _, _, s₀, at₀, side⟩ := staged
-    rcases swift_reopened classes flowed now remote phase at₀ side (links s₀ at₀) open' row with row' | other
-    exacts [.reopened row', (now.none_waits free at₀ other).elim]
+    exact .reopened (swift_reopened classes flowed now remote phase at₀ side (links s₀ at₀) open' row)
   | drain _ does follows => exact .drained (swift_drained now all does follows)
   | alarm kind _ _ does follows =>
     rcases tcp_timeout now.occurs one does follows with row | ⟨none', same⟩
@@ -185,8 +174,7 @@ theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} 
       (fun kind _ _ came => brought_sized listed fits sync pending kind came)
       (Start.Passed.flow_of p) (time.trans_eq stop) branch called
   | switch =>
-    rcases switch_step (port sync member pending) (phased sync pending) p.routed.classed good (swift_at_switch called) with row | row
-    exacts [.common row, nomatch row]
+    exact .common (switch_step (port sync member pending) (phased sync pending) p.routed.classed good (swift_at_switch called))
 
 section
 open Start

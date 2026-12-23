@@ -35,6 +35,7 @@ results = [
   "DispatchProof.Accept.accepted_on_spec",
   "DispatchProof.Accept.accepted_swift_on_spec",
   "DispatchProof.Accept.Accepted.hpcc_free",
+  "DispatchProof.Accept.Accepted.swift_free",
   "DispatchProof.Accept.Compute.image_accepted",
   "DispatchProof.Accept.Stages.resting_run",
   "DispatchProof.Accept.StagesSelective.image_accepted",

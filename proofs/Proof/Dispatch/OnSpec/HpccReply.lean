@@ -1,4 +1,5 @@
 import Proof.Dispatch.OnSpec.StageRoce
+import Proof.Dispatch.OnSpec.HpccLink
 
 /-! # HPCC acknowledgments and NACKs at their sender
 
@@ -14,103 +15,7 @@ open HpccProof (SenderHolds SenderStill senderOf samplesOf)
 
 variable {net : image.SimulationImage} {s₀ : image.HostState} {id slot : Nat} {input : RoleState Rows .host} {a : Raw} {seq : Nat}
 
-/-! ## What the host keeps for the sender -/
-
-/-- **The host keeps `old` as the last telemetry of the flow**, and `link'` is its link with `new` in the place of `old`. -/
-def Remembers (link : Option image.HostPfcState) (flow : event.FlowId) (old new : alloc.vec.Vec hpcc.HpccHistoryEntry)
-    (link' : Option image.HostPfcState) : Prop :=
-  ∃ (l : image.HostPfcState) (extra : image.HostLinkExtra) (s : hpcc.HostHpccState) (i : Usize) (e : hpcc.HpccSenderHistory),
-    let s' := { s with histories := s.histories.set i { e with entries := new } }
-    link = some l ∧ link' = some { l with extra := some extra } ∧
-    (l.extra = some (.Hpcc s) ∧ extra = .Hpcc s' ∨ ∃ c, l.extra = some (.CreditHpcc c s) ∧ extra = .CreditHpcc c s') ∧
-    s.histories.val[i.val]? = some e ∧ e.flow = flow ∧ e.entries = old
-
-/-- The search for the entry of a flow finds an entry of this flow. -/
-theorem history_found {histories : Slice hpcc.HpccSenderHistory} {flow : event.FlowId} :
-    ∀ (n : Nat) (i : Usize), histories.val.length - i.val = n → ∀ j, hpcc.history_index_loop histories flow i = ok (some j) →
-      ∃ e, histories.val[j.val]? = some e ∧ e.flow = flow := by
-  intro n
-  induction n with
-  | zero =>
-    intro i left j run
-    rw [hpcc.history_index_loop] at run
-    simp only [UScalar.lt_equiv, Slice.len_val, Slice.length] at run
-    rw [ite_eq_right (by omega)] at run
-    cases same run
-  | succ n ih =>
-    intro i left j run
-    rw [hpcc.history_index_loop] at run
-    simp only [UScalar.lt_equiv, Slice.len_val, Slice.length] at run
-    rw [ite_eq_left (by omega)] at run
-    obtain ⟨e, read, run⟩ := bound run
-    have at' : histories.val[i.val]? = some e := by
-      unfold Slice.index_usize at read
-      rw [Slice.getElem?_Usize_eq] at read
-      split at read
-      · simp at read
-      · rename_i x here; rw [same read] at here; exact here
-    split at run
-    · rename_i mine; cases same run; exact ⟨e, at', mine⟩
-    · split at run
-      · cases same run
-      · obtain ⟨k, next, run⟩ := bound run
-        have value : k.val = i.val + 1 := by
-          have := UScalar.add_equiv i 1#usize
-          rw [next] at this
-          simpa using this.2.1
-        exact ih k (by omega) j run
-
-/-- **The shipped look-up** reads this entry, and what it gives back writes it. -/
-theorem remembered {link : Option image.HostPfcState} {flow : event.FlowId} {old new : alloc.vec.Vec hpcc.HpccHistoryEntry}
-    {back} (run : scalar.host.hpcc_history link flow = ok (some old, back)) : Remembers link flow old new (back (some new)) := by
-  unfold scalar.host.hpcc_history at run
-  rcases link with _ | ⟨x, y, _ | (_ | s | ⟨c, s⟩)⟩
-  all_goals simp only [image.HostPfcState.hpcc_state_mut, bind_ok] at run
-  all_goals try cases (Prod.mk.inj (same run)).1
-  all_goals
-    obtain ⟨o, find, run⟩ := bound run
-    cases o with
-    | none => cases (Prod.mk.inj (same run)).1
-    | some position =>
-    obtain ⟨⟨entry, put⟩, take, run⟩ := bound run
-    unfold hpcc.history_index at find
-    obtain ⟨e, at', mine⟩ := history_found _ 0#usize rfl position find
-    rw [show s.histories.deref.val = s.histories.val from by simp [alloc.vec.Vec.deref]] at at'
-    have ⟨here, write⟩ : entry = e ∧ ∀ v, put v = s.histories.set position v := by
-      obtain ⟨inside, value⟩ := List.getElem?_eq_some_iff.mp at'
-      have this := same (take.symm.trans (StoreProof.vindex_mut s.histories position inside))
-      simp only [Prod.mk.injEq] at this
-      exact ⟨this.1.trans value, fun v => congrFun this.2 v⟩
-    have done := same run
-    simp only [Prod.mk.injEq, Option.some.injEq] at done
-    obtain ⟨kept, given⟩ := done
-    subst here
-    rw [← given]
-    first
-      | exact ⟨_, _, s, position, entry, rfl, by simp only [write], .inl ⟨rfl, rfl⟩, at', mine, kept⟩
-      | exact ⟨_, _, s, position, entry, rfl, by simp only [write], .inr ⟨c, rfl, rfl⟩, at', mine, kept⟩
-
 /-! ## The step of the sender -/
-
-/-- **The sender has data to send and no tick**, so it waits for a restart of the link. -/
-def Pending (f : HpccSpec.Flow) (s : HpccSpec.Sender) : Bool :=
-  (match s.pacer with | .idle | .held _ => true | .armed _ | .stopped _ => false) && s.waits f
-
-/-- The shipped code decides it the same way. -/
-theorem parks_pending {n : Nat} {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {history : List hpcc.HpccHistoryEntry}
-    (holds : SenderHolds n g q history) : parks g q = Pending (HpccProof.flowOf q) (senderOf g q history) := by
-  have status := holds.status
-  unfold parks Pending HpccSpec.Sender.waits
-  simp only [senderOf, HpccProof.flowOf, HpccProof.pacerOf, HpccSpec.Sender.status, UScalar.lt_equiv] at status ⊢
-  cases armed : q.pacer_armed <;> cases held : q.window_parked <;> cases st : g.next_emission.status <;>
-    simp only [armed, held, st, HpccProof.statusOf, Bool.false_eq_true, ite_false, ite_true] at status ⊢ <;> simp_all
-  all_goals first | rfl | (split at status <;> simp_all)
-
-/-- The flow of the specification is a constant. -/
-theorem _root_.HpccProof.SenderStill.same {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGenerator} (still : SenderStill g q g' q') :
-    HpccProof.flowOf q' = HpccProof.flowOf q := by
-  unfold HpccProof.flowOf
-  rw [still.config, still.mtu, still.total, still.interval, still.overhead, still.rto]
 
 /-- **An acknowledgment or a NACK is a step of the HPCC specification** (`HpccSpec.Sender.reply`). The sender reads the telemetry `hops` with the links
     of its route, unless the flow is finished. The new state of the controller includes the telemetry that the host keeps from now on. The timers of
@@ -190,7 +95,7 @@ theorem staged_hpcc_ack {content : Nat → Nat → Option Content} {carried : Na
   have own := now.occurs.image
   have flow : g.flow = packet.flow := now.occurs.named index finds at'
   have ⟨_, _, q, _, _, _, _, _, _, kind, _⟩ := step
-  have good := Senders.window (id := 0) (all.senders first') now (List.mem_of_getElem? at') kind
+  have good := all.window now first' (List.mem_of_getElem? at') kind
   rw [own] at step starts
   obtain ⟨spec, ends⟩ := good.reacts kind flow step
   have ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, kind', _, _, _, _, still, _⟩ := spec

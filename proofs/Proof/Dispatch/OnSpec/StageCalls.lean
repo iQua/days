@@ -50,6 +50,14 @@ theorem OccursAt.fixed {net : image.SimulationImage} {slot : Nat} {k : HostArm.K
   simp only [senders, List.getElem?_map, host, first, Option.map_some, Option.some.injEq] at same
   rw [state]; exact same
 
+/-- No call changes the flow or the kind of a sender. -/
+theorem OccursAt.fixed_at {net : image.SimulationImage} {slot : Nat} {k : HostArm.Kept} (now : OccursAt net slot k) {s₀ : image.HostState}
+    (first : net.host_states.val[slot]? = some s₀) {i : Nat} {g : image.FlowGeneratorState} (at' : k.state.generators.val[i]? = some g) :
+    ∃ g₀, s₀.generators.val[i]? = some g₀ ∧ fixedOf g₀ = fixedOf g := by
+  have same := congrArg (·[i]?) (now.fixed first)
+  simp only [List.getElem?_map, at', Option.map_some] at same
+  exact Option.map_eq_some_iff.mp same.symm
+
 /-- The queue pairs among `gens` are queue pairs of the image. -/
 def Kinds (s₀ : image.HostState) (gens : List image.FlowGeneratorState) : Prop :=
   ∀ (i : Nat) g r, gens[i]? = some g → g.kind = .Roce r → ∃ g₀ r₀, s₀.generators.val[i]? = some g₀ ∧ g₀.kind = .Roce r₀
@@ -558,22 +566,22 @@ theorem SendSide.replies (now : OccursAt net slot input.privateState.rest) (one 
       cases credits with
       | rests hears _ =>
         refine ⟨old.1.others (Path.at hears.sender ⟨heard_source hears.step, fun _ => sounds (.tcpAck hears.route hears.step)⟩), rfl, hears.index, rfl,
-          moves _ (Path.at hears.sender (.none (heard_unpaired hears.step))) rfl, ?_, rfl⟩
+          moves _ (Path.at hears.sender (.none (heard_apart hears.step).1)) rfl, ?_, rfl⟩
         change Kinds s₀ (input.privateState.rest.state.generators.set _ _).val
         rw [alloc.vec.Vec.set_val_eq]
-        exact kinds.set hears.sender fun r is => absurd is (heard_unpaired hears.step r)
+        exact kinds.set hears.sender fun r is => absurd is ((heard_apart hears.step).1 r)
       | sends hears _ _ _ prepares =>
         have mid : ∀ x, (input.privateState.rest.state.generators.set _ x).val[_]? = some x := fun x => by
           rw [alloc.vec.Vec.set_val_eq]; exact List.getElem?_set_self (List.getElem?_eq_some_iff.mp hears.sender).1
         refine ⟨old.1.others ((Path.at hears.sender ⟨heard_source hears.step, fun _ => sounds (.tcpAck hears.route hears.step)⟩).trans
           (Path.at (mid _) ⟨prepared_source prepares, fun _ => sounds (.tcpSend prepares)⟩)), rfl, hears.index, rfl,
-          moves _ ((Path.at hears.sender (.none (heard_unpaired hears.step))).trans (Path.at (mid _) (.none (prepared_unpaired prepares)))) rfl, ?_, rfl⟩
-        have next := kinds.set hears.sender fun r is => absurd is (heard_unpaired hears.step r)
+          moves _ ((Path.at hears.sender (.none (heard_apart hears.step).1)).trans (Path.at (mid _) (.none (prepared_apart prepares).1))) rfl, ?_, rfl⟩
+        have next := kinds.set hears.sender fun r is => absurd is ((heard_apart hears.step).1 r)
         have mid := mid
         change Kinds s₀ ((input.privateState.rest.state.generators.set _ _).set _ _).val
         rw [alloc.vec.Vec.set_val_eq]
         rw [← alloc.vec.Vec.set_val_eq] at next
-        exact next.set (mid _) fun r is => absurd is (prepared_unpaired prepares r)
+        exact next.set (mid _) fun r is => absurd is ((prepared_apart prepares).1 r)
     by_cases last : lastAck note header = none
     · obtain rfl := unstaged_step (.inl last) counts
       have quiet : withStarts first i c ms = first := by
@@ -739,6 +747,12 @@ theorem Sided.good (old : Sided net s₀ input.privateState.rest) (now : OccursA
   cases first.symm.trans first'
   exact old.1.sound
 
+theorem Sided.window (old : Sided net s₀ input.privateState.rest) (now : OccursAt net slot input.privateState.rest) (first : net.host_states.val[slot]? = some s₀)
+    {g : image.FlowGeneratorState} (mem : g ∈ input.privateState.rest.state.generators.val) {q : hpcc.HpccGenerator} (kind : g.kind = .Hpcc q) : Holding g q := by
+  refine Senders.window (id := 0) (input := input) (fun s first' => ?_) now mem kind
+  cases first.symm.trans first'
+  exact old.1.sound
+
 /-- **A pacing timer keeps the senders good**, with stages. A pair that sleeps has no tick, because its pacer is off. -/
 theorem SendSide.paces {image : SimulationImage Rows} {timed : Nat → Option Content} (now : OccursAt net slot input.privateState.rest) (one : OneSender net)
     (joined : Joined net) (staffed : Staffed net) (first : net.host_states.val[slot]? = some s₀) (time : a.key.time_ns.val ≤ net.stop_time_ns.val)
@@ -784,7 +798,7 @@ theorem SendSide.paces {image : SimulationImage Rows} {timed : Nat → Option Co
     rw [alloc.vec.Vec.set_val_eq]
     refine old.1.one at' (fun _ => sounds (.pairTick mem own which size step)) (fun sleeps => ?_) ?_
     · exact (old.1.asleep _ g sleeps at').ticks step'
-    · refine (tick_touches (active := True) trivial own (old.good now first mem) (counted g mem) which step').any
+    · refine (tick_touches (active := True) trivial own (old.good now first mem) (fun _ => old.window now first mem) (counted g mem) which step').any
   | source _ _ _ does =>
     obtain ⟨_, _, _, _, _, _, _, _, at', step, _, rfl⟩ := does
     exact .moves old (old.1.others (Path.at at' ⟨pair_sourceless step, fun _ => sounds (.source step)⟩)) rfl
@@ -860,10 +874,10 @@ theorem SendSide.step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {se
     cases does with
     | preloaded => exact .quiet old rfl rfl rfl rfl
     | constant _ _ at' size step _ stored =>
-      refine .moves old ?_ rfl (moves _ (stored ▸ .set at' (.none (constant_unpaired step))) rfl)
+      refine .moves old ?_ rfl (moves _ (stored ▸ .set at' (.none (constant_apart step).1)) rfl)
       exact old.1.others (stored ▸ .set at' ⟨constant_plain step, fun _ => sounds (.constant (arrives := arrives) size step)⟩)
     | tcp _ _ at' one' _ _ prepares _ stored =>
-      refine .moves old ?_ rfl (moves _ (stored ▸ .set at' (.none (prepared_unpaired prepares))) rfl)
+      refine .moves old ?_ rfl (moves _ (stored ▸ .set at' (.none (prepared_apart prepares).1)) rfl)
       have mid : ∀ x, (input.privateState.rest.state.generators.val.set _ x)[_]? = some x :=
         fun x => List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1
       have two := (Path.set (R := fun g g' => ¬QueuePair g ∧ ∀ g₀, Sound net s₀ g₀ g → Sound net s₀ g₀ g') at'
@@ -904,7 +918,7 @@ theorem SendSide.step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {se
         refine old.1.one at' (fun _ => sounds (.pairTimeout named step)) (fun sleeps => ?_) ?_
         · exact (old.1.asleep _ g sleeps at').expires named (fun r s kind => old.3.live _ g r s at' kind) step
         · rw [own'] at step
-          exact (timeout_touches (active := True) named (old.good now first (List.mem_of_getElem? at')) step).any
+          exact (timeout_touches (active := True) named (fun _ => old.window now first (List.mem_of_getElem? at')) step).any
     · rw [call.result]
       exact Keeps'.expires now first time old call.does
   | HostRemoteArrival =>

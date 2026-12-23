@@ -2,12 +2,16 @@ import Proof.Dispatch.OnSpec.RoceSound
 import Proof.Dispatch.HpccTick
 import Proof.Hpcc.SenderGate
 import Proof.Hpcc.SenderReply
+import Proof.Dispatch.PauseSound
 
 /-! # HPCC senders in a good state
 
 The specification of an HPCC sender needs a sender in a good state (`HpccProof.SenderHolds`). Its host keeps the telemetry that the sender
 read last. `Holding` says the same without that telemetry, so it is a fact about the sender alone, and it holds for each telemetry
-(`Holding.with`). Each listed call that writes a sender keeps it (`Holding.moved`, `Holding.launch`). -/
+(`Holding.with`). Each listed call that writes a sender keeps it (`Holding.moved`, `Holding.launch`).
+
+`Halted` says that the pacer is idle and the sender has data that its window allows. These are the pairs that wait for the link.
+`tick_resting`, `reply_resting` and `restart_pending` say how the steps of the specification change this. -/
 
 namespace DispatchProof.OnSpec
 
@@ -64,6 +68,107 @@ theorem hpcc_due {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState
     event.PayloadId.Insts.CoreCmpPartialEqPayloadId.eq, bind_tc_ok, ok.injEq, decide_eq_false_iff_not, not_not, decide_eq_true_eq] at differs
   exact differs
 
+/-! ## Waiting for the link -/
+
+/-- **The sender has data to send and no tick**, so it waits for its window or for the link. -/
+def Pending (f : HpccSpec.Flow) (s : HpccSpec.Sender) : Bool :=
+  (match s.pacer with | .idle | .held _ => true | .armed _ | .stopped _ => false) && s.waits f
+
+/-- The shipped code decides it the same way. -/
+theorem parks_pending {n : Nat} {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {history : List hpcc.HpccHistoryEntry}
+    (holds : SenderHolds n g q history) : parks g q = Pending (HpccProof.flowOf q) (HpccProof.senderOf g q history) := by
+  have status := holds.status
+  unfold parks Pending HpccSpec.Sender.waits
+  simp only [HpccProof.senderOf, HpccProof.flowOf, HpccProof.pacerOf, HpccSpec.Sender.status, UScalar.lt_equiv] at status ⊢
+  cases armed : q.pacer_armed <;> cases held : q.window_parked <;> cases st : g.next_emission.status <;>
+    simp only [armed, held, st, HpccProof.statusOf, Bool.false_eq_true, ite_false, ite_true] at status ⊢ <;> simp_all
+  all_goals first | rfl | (split at status <;> simp_all)
+
+/-- The timeout and the feedback ask the same of a pair that stays in its set. -/
+theorem waits_parks (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) : waits g q = parks g q := by
+  unfold waits parks
+  cases q.pacer_armed <;> cases g.next_emission.status <;> simp
+
+/-- The flow of the specification is a constant. -/
+theorem _root_.HpccProof.SenderStill.same {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGenerator} (still : HpccProof.SenderStill g q g' q') :
+    HpccProof.flowOf q' = HpccProof.flowOf q := by
+  unfold HpccProof.flowOf
+  rw [still.config, still.mtu, still.total, still.interval, still.overhead, still.rto]
+
+/-- A sender waits for the link if it has data to send and its pacer rests (`HostArm.Halted`). A restart never leaves it so, and no
+    tick or timer is left out. -/
+theorem restart_pending (f : HpccSpec.Flow) (now stop : Nat) (s : HpccSpec.Sender) : Pending f (s.restart f now stop) = false := by
+  unfold HpccSpec.Sender.restart
+  split
+  · rename_i t is; simp [Pending, is]
+  · split
+    · rename_i done; simp only [Pending, HpccSpec.Sender.waits, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega
+    · by_cases inside : HpccSpec.grid f s.anchor now ≤ stop <;> simp [Pending, HpccSpec.schedule, inside]
+
+theorem resting_pending {f : HpccSpec.Flow} {s : HpccSpec.Sender} (idle : s.pacer = .idle) (waits : s.waits f = true) : Pending f s = true := by
+  simp [Pending, idle, waits]
+
+/-- After a tick on an open link the pacer rests only if there is nothing to send. -/
+theorem tick_resting {f : HpccSpec.Flow} {now stop : Nat} {s : HpccSpec.Sender} (idle : (s.tick f now stop).sender.pacer = .idle) :
+    (s.tick f now stop).sender.waits f = false := by
+  unfold HpccSpec.Sender.tick at idle ⊢
+  split at idle
+  · cases idle
+  · rename_i open'
+    rw [ite_eq_right open']
+    simp only [HpccSpec.Sender.after] at idle
+    simp only [HpccSpec.Sender.waits, Bool.and_eq_false_iff, decide_eq_false_iff_not]
+    split at idle
+    · left; omega
+    · split at idle
+      · cases idle
+      · split at idle <;> cases idle
+
+/-- **An answer takes the pair out of its wait or leaves it there**: the pair waits for the link afterwards exactly if it did before, and still has
+    data to send and no tick. -/
+theorem reply_resting {f : HpccSpec.Flow} {now stop ack : Nat} {nack : Bool} {samples : List HpccSpec.LinkSample} {s : HpccSpec.Sender}
+    {r : HpccSpec.Reply} (run : s.reply f now stop ack nack samples = some r) :
+    r.sender.pacer = .idle ∧ r.sender.waits f = true ↔ (s.pacer = .idle ∧ s.waits f = true) ∧ Pending f r.sender = true := by
+  unfold HpccSpec.Sender.reply at run
+  obtain ⟨learned, learns, rfl⟩ := Option.map_eq_some_iff.mp run
+  have ⟨pacer, next, una⟩ : learned.pacer = s.pacer ∧
+      (s.fresh ack nack = false → learned.next = s.next) ∧ (s.fresh ack nack = false → learned.una = s.una) := by
+    unfold HpccSpec.Sender.learn at learns
+    cases fresh : s.fresh ack nack <;> simp only [fresh, Bool.false_eq_true, ite_true, ite_false] at learns <;> split at learns <;>
+      first
+        | (cases learns; simp [HpccSpec.Sender.advance]; done)
+        | (obtain ⟨c, _, rfl⟩ := Option.map_eq_some_iff.mp learns; simp [HpccSpec.Sender.advance])
+  simp only
+  unfold HpccSpec.Sender.release
+  split
+  · rename_i done
+    simp only [Pending, HpccSpec.Sender.waits, Bool.and_eq_true, decide_eq_true_eq]
+    constructor <;> intro h <;> omega
+  rename_i more
+  have waits : learned.waits f = true := by simp only [HpccSpec.Sender.waits, Bool.and_eq_true, decide_eq_true_eq]; omega
+  split
+  · rename_i t is; simp [pacer ▸ is, is]
+  · rename_i floor is
+    have was : s.pacer = .held floor := pacer ▸ is
+    rw [was]
+    split
+    · simp [is]
+    · split <;> simp only [HpccSpec.schedule] <;> split <;> simp
+  all_goals
+    rename_i is
+    have was := pacer ▸ is
+    cases fresh : s.fresh ack nack with
+    | true =>
+      rw [ite_eq_left rfl]
+      have none' := restart_pending f now stop learned
+      refine ⟨fun h => ?_, fun h => ?_⟩
+      · rw [resting_pending h.1 h.2] at none'; cases none'
+      · rw [none'] at h; cases h.2
+    | false =>
+      rw [ite_eq_right (by simp)]
+      have same' : s.waits f = learned.waits f := by simp only [HpccSpec.Sender.waits, next fresh, una fresh]
+      simp [Pending, is, was, same', waits]
+
 section
 variable {g g' : image.FlowGeneratorState} {q : hpcc.HpccGenerator}
 
@@ -114,6 +219,20 @@ theorem Holding.restarted {C : Type} {read : core.ops.function.Fn C event.FlowId
         scalar.pfc.resume.restart_one.closure_1.Insts.CoreOpsFunctionFnOnceTupleU64PairPayloadIdU64.call_once, bind_tc_ok] at token
       exact (same token).symm
   exact ⟨tick, q1, g1, g2, pace, settle, rfl, asks, (HpccProof.restart_spec holding pace settle).2.2.1⟩
+
+/-- A restarted sender does not wait for the link. -/
+theorem Holding.revives {C : Type} {read : core.ops.function.Fn C event.FlowId (core.result.Result U8 scalar.ExecutionError)} {ctx : C}
+    {a : Raw} {stop : U64} {sel : Option roce_selective.HostSelectiveRoceState}
+    {records records' : alloc.vec.Vec mechanism_trace.MechanismTransitionRecord} {o : Option (event.PayloadId × U64)}
+    (holding : Holding g q) (kind : g.kind = .Hpcc q)
+    (run : scalar.pfc.resume.restart_one read a stop g sel ctx records = ok (.Ok o, g', records')) :
+    ∃ q', g'.kind = .Hpcc q' ∧ Holding g' q' ∧ ¬Halted g' q' := by
+  obtain ⟨_, q', _, _, pace, settle, rfl, _, holds⟩ := holding.restarted kind run
+  refine ⟨q', rfl, holds, fun waits => ?_⟩
+  obtain ⟨state, _, _, still⟩ := HpccProof.restart_spec holding pace settle
+  have rests := restart_pending (HpccProof.flowOf q) a.key.time_ns.val stop.val (HpccProof.senderOf g q [])
+  rw [← state, ← still.same, resting_pending waits.1 waits.2] at rests
+  cases rests
 
 /-- **The start of its stage.** -/
 theorem Holding.launch {node : event.NodeId} {now : U64} {status : image.GeneratorStatus} (kind : g.kind = .Hpcc q) (holding : Holding g q)

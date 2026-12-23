@@ -33,11 +33,6 @@ def HpccTimedOutOnSpec (net : image.SimulationImage) (flow : event.FlowId) (link
     new.generator.kind = .Hpcc q' ∧ SenderStill g q new.generator q' ∧
     HostArm.released link cls (if Pending (HpccProof.flowOf q) s then none else some position) = ok new.pfc
 
-/-- The timeout and the feedback ask the same of a pair that stays in its set. -/
-theorem waits_parks (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) : waits g q = parks g q := by
-  unfold waits parks
-  cases q.pacer_armed <;> cases g.next_emission.status <;> simp
-
 theorem Holding.expires {net : image.SimulationImage} {flow : event.FlowId} {link : Option image.HostPfcState}
     {sel : Option roce_selective.HostSelectiveRoceState} {position : Usize} {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {a : Raw}
     {new : Renewal} (holding : Holding g q) (kind : g.kind = .Hpcc q) (run : hpccQp net flow link sel position g a (some new)) :
@@ -67,6 +62,20 @@ def HpccExpired (im : SimulationImage Rows) (a : Raw) (input : RoleState Rows .h
 
 /-- A timer of the flow `n` is for a Swift sender of the host. -/
 def SwiftSender (k : HostArm.Kept) (n : Nat) : Prop := ∃ g ∈ k.state.generators.val, g.flow.val = n ∧ ∃ q, g.kind = .Swift q
+
+/-- The image has no Swift sender. -/
+def SwiftFree (im : image.SimulationImage) : Prop := ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ q, g.kind ≠ .Swift q
+
+/-- No call changes the kind of a sender, so a run from such an image has no Swift sender. -/
+theorem SwiftFree.here {net : image.SimulationImage} {slot n : Nat} {k : HostArm.Kept} {s₀ : image.HostState} (free : SwiftFree net)
+    (now : OccursAt net slot k) (first : net.host_states.val[slot]? = some s₀) : ¬SwiftSender k n := by
+  rintro ⟨g, mem, _, q, is⟩
+  obtain ⟨i, at'⟩ := List.getElem?_of_mem mem
+  obtain ⟨g₀, at₀, fixed⟩ := now.fixed_at first at'
+  have kinds := congrArg Prod.snd fixed
+  simp only [fixedOf, is] at kinds
+  cases kind : g₀.kind <;> rw [kind] at kinds <;> try cases kinds
+  exact free s₀ (List.mem_of_getElem? first) g₀ (List.mem_of_getElem? at₀) _ kind
 
 variable {net : image.SimulationImage} {id slot : Nat} {input : RoleState Rows .host} {res : TransitionResult Rows .host} {a : Raw}
 

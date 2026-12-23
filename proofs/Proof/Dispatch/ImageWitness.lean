@@ -312,7 +312,8 @@ theorem bound : Bound compiled := by
     look [] at ms
     rcases ms with rfl | rfl <;> simp at has <;> subst has
     all_goals
-      refine ⟨fun c mem => ?_, fun w mem => ?_, fun i _ _ g r cls _ _ _ _ at' kind c s here => ?_⟩
+      refine ⟨fun c mem => ?_, fun w mem => ?_, fun i _ _ g r cls _ _ _ _ at' kind c s here => ?_,
+        fun i _ _ g q cls _ _ _ at' kind => ?_⟩
       · look [none', eight] at mem
         subst mem
         simp [Ascending]
@@ -328,6 +329,9 @@ theorem bound : Bound compiled := by
         look [] at mg
         try (rcases mg with rfl | rfl <;> simp at kind)
         try (subst kind; simp [HostArm.Stalled, PfcControl.HostRole.ParkedWork, PfcControl.Grid.senderState, PfcControl.Grid.pacerFor])
+      · have mg := List.mem_of_getElem? at'
+        look [] at mg
+        try (rcases mg with rfl | rfl <;> simp at kind)
   all_goals
     intro s ms g mg r kind
     look [] at ms
