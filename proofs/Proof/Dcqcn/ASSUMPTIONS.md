@@ -68,7 +68,8 @@ known counterexamples within those domains.
   `controller_state_ok` or `sender_admitted`.
 - The order at one time is the specification's: feedback, alpha, increase,
   decrease. HPCC's and SimAI's ns-3 run events of one time in the order in
-  which they were scheduled. With their intervals in whole microseconds
+  which they were scheduled (read in the source, not run). With their
+  intervals in whole microseconds
   the alpha timer never shares a time with the other two (the decrease
   grid is 1 ns later). An increase and a decrease check at one time have
   the same order as here if `rp_timer_ns > rate_decrease_interval_ns`, as
