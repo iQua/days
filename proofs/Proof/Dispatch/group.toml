@@ -104,6 +104,7 @@ imports = [
   "Proof.Dispatch.SwiftComplete",
   "Proof.Dispatch.WholeRun",
   "Proof.Dispatch.OnSpec.Run",
+  "Proof.Dispatch.OnSpec.HostLink",
   "Proof.Dispatch.SmallImage",
   "Proof.Dispatch.Evaluate",
   "Proof.Dispatch.ImageWitness",
