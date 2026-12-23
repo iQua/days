@@ -88,4 +88,76 @@ theorem host_sends (free : Creditless r.HPCC input.privateState.rest)
     simp only [spend, this]
     rfl
 
+/-- **What a host with credits sends**: its oldest packet, if the credits pay for all of it. No packet passes another one, and
+    the packet pays its units. The rest of the protocol state stays. -/
+def HostPays (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
+  ∃ link c c' stamp packet, input.privateState.rest.state.pfc = some link ∧ link.extra = some (.Credit c) ∧
+    input.privateState.waiting.head? = some (some (stamp, packet)) ∧ CreditProof.grant c' = CreditProof.grant c ∧
+    CreditSpec.charge (CreditProof.balance c) packet.size_bytes.val = some (CreditProof.balance c') ∧
+    res.nextState.committedService = input.serviceQueue.head?.toList ∧ res.nextState.serviceQueue = input.serviceQueue.tail ∧
+    protocol res.nextState.privateState.rest = protocol { input.privateState.rest with
+      state := { input.privateState.rest.state with pfc := some { link with extra := some (.Credit c') } } }
+
+/-- **Each packet that a host with credits sends pays the units of the credit specification**, or no packet may leave and
+    nothing changes. -/
+theorem host_pays (off : r.HPCC = false) (credits : ¬Creditless r.HPCC input.privateState.rest)
+    (call : Serves r.image r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    HostPays input res ∨ Rests r.HPCC r.values.content r.brings a input ∧
+      protocol res.nextState.privateState.rest = protocol input.privateState.rest := by
+  obtain ⟨p, q, marks, _, _, ready, _, _, _, rfl, _, _, _, pick⟩ := call
+  obtain ⟨link, c, port, extra⟩ : ∃ link c, p.rest.state.pfc = some link ∧ link.extra = some (.Credit c) := by
+    change ¬Creditless r.HPCC p.rest at credits
+    rw [off] at credits
+    unfold Creditless at credits
+    rcases is : p.rest.state.pfc with _ | ⟨sets, parked, _ | (credit | int | ⟨credit, int⟩)⟩ <;> simp only [is, gate] at credits
+    · simp at credits
+    · simp at credits
+    · exact ⟨_, credit, rfl, rfl⟩
+    · simp at credits
+    · simp at credits
+  split at pick
+  · rename_i none'
+    obtain ⟨_, rfl⟩ := pick
+    exact .inr ⟨.wake ready none', rfl⟩
+  rename_i i picks
+  obtain ⟨s, d, arr, next, leaves, _, _, rfl⟩ := pick
+  have picks : serves r.HPCC p.rest.net p.rest.state.pfc p.waiting = some i := picks
+  obtain ⟨stamp, packet, waits, _, _⟩ := leaves.packet
+  have first : i = 0 ∧ p.waiting.head?.any (affords c) = true := by
+    simp only [serves, port, gate, extra, HostArm.choice] at picks
+    split at picks
+    · rename_i pays; exact ⟨(Option.some.inj picks).symm, pays⟩
+    · cases picks
+  obtain ⟨rfl, pays⟩ := first
+  have head : p.waiting.head? = some (some (stamp, packet)) := by rw [List.head?_eq_getElem?]; exact waits
+  simp only [head, affords, Option.any_some, Option.all_some, decide_eq_true_eq] at pays
+  refine .inl ⟨link, c, pay c (some (stamp, packet)), stamp, packet, port, extra, head, rfl, ?_, ?_, ?_, ?_⟩
+  · have value : (pay c (some (stamp, packet))).available_credits.val =
+        c.available_credits.val - CreditSpec.cost c.unit_bytes.val packet.size_bytes.val := by
+      have := c.available_credits.hBounds
+      simp only [pay, UScalar.val, BitVec.toNat_ofNat]
+      refine Nat.mod_eq_of_lt ?_
+      change _ - _ < 2 ^ 64
+      have : c.available_credits.val < 2 ^ 64 := by simpa using this
+      exact Nat.lt_of_le_of_lt (Nat.sub_le _ _) this
+    unfold CreditSpec.charge
+    rw [ite_eq_left (show packet.size_bytes.val ≤ (CreditProof.balance c).free * (CreditProof.balance c).quantum from pays)]
+    simp only [CreditProof.balance, value]
+    rfl
+  · change [s.payload.val] = _
+    have := leaves.at'
+    change _ = q.head?.toList
+    rw [List.head?_eq_getElem?, this]; rfl
+  · change q.eraseIdx 0 = q.tail
+    cases q <;> rfl
+  · change protocol (spend r.HPCC p.rest p.waiting[0]?.join) = _
+    have : p.waiting[0]?.join = some (stamp, packet) := by rw [waits]; rfl
+    rw [this]
+    have paid : billed r.HPCC (some (stamp, packet)) p.rest.state.pfc =
+        some { link with extra := some (.Credit (pay c (some (stamp, packet)))) } := by
+      rw [port]
+      simp only [billed, Option.map_some, bill, extra]
+    simp only [spend, paid]
+    rfl
+
 end DispatchProof.OnSpec

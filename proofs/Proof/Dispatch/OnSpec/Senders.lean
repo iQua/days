@@ -162,22 +162,38 @@ theorem senders_sound {im : image.SimulationImage} {via : Wiring.Choices} {mode 
 section
 variable {net : image.SimulationImage} {id slot : Nat} {input : RoleState Rows .host} {g : image.FlowGeneratorState}
 
-/-- What `Senders` says of one sender of the host. -/
-theorem Senders.one (all : Senders net ⟨id, .host, slot⟩ input) (now : OccursAt net slot input.privateState.rest)
-    (mem : g ∈ input.privateState.rest.state.generators.val) : ∃ s₀ g₀, recorded input.privateState.rest.state.roce_selective = recorded s₀.roce_selective ∧
+/-- The host of a run has a host in the image. -/
+theorem Senders.host (now : OccursAt net slot input.privateState.rest) : ∃ s₀, net.host_states.val[slot]? = some s₀ := by
+  have ⟨x, s, still, host, state, _⟩ := now
+  have same := congrArg (·[slot]?) still.fixed
+  simp only [senders, List.getElem?_map, host, Option.map_some] at same
+  obtain ⟨s₀, first, _⟩ := Option.map_eq_some_iff.mp same.symm
+  exact ⟨s₀, first⟩
+
+/-- What `Senders` says of the sender at one place of the host. -/
+theorem Senders.at (all : Senders net ⟨id, .host, slot⟩ input) (now : OccursAt net slot input.privateState.rest) {i : Nat}
+    (at' : input.privateState.rest.state.generators.val[i]? = some g) : ∃ s₀ g₀, net.host_states.val[slot]? = some s₀ ∧
+      s₀.generators.val[i]? = some g₀ ∧ recorded input.privateState.rest.state.roce_selective = recorded s₀.roce_selective ∧
       fixedOf g₀ = fixedOf g ∧ Sound net s₀ g₀ g := by
   have ⟨x, s, still, host, state, _⟩ := now
   have same := congrArg (·[slot]?) still.fixed
   simp only [senders, List.getElem?_map, host, Option.map_some] at same
   obtain ⟨s₀, first, eq⟩ := Option.map_eq_some_iff.mp same.symm
-  obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp mem
   have here : s.generators.val[i]? = some g := by rw [state] at at'; exact at'
   have same := congrArg (·[i]?) eq
   simp only [List.getElem?_map, here, Option.map_some] at same
   obtain ⟨g₀, at₀, eq⟩ := Option.map_eq_some_iff.mp same
   have two := (List.forall₂_iff_get.mp (all s₀ first)).2 i (List.getElem?_eq_some_iff.mp at₀).1 (List.getElem?_eq_some_iff.mp at').1
   simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp at₀).2, (List.getElem?_eq_some_iff.mp at').2] at two
-  exact ⟨s₀, g₀, now.recorded first, eq, two⟩
+  exact ⟨s₀, g₀, first, at₀, now.recorded first, eq, two⟩
+
+/-- What `Senders` says of one sender of the host. -/
+theorem Senders.one (all : Senders net ⟨id, .host, slot⟩ input) (now : OccursAt net slot input.privateState.rest)
+    (mem : g ∈ input.privateState.rest.state.generators.val) : ∃ s₀ g₀, recorded input.privateState.rest.state.roce_selective = recorded s₀.roce_selective ∧
+      fixedOf g₀ = fixedOf g ∧ Sound net s₀ g₀ g := by
+  obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp mem
+  obtain ⟨s₀, g₀, _, _, rest⟩ := all.at now at'
+  exact ⟨s₀, g₀, rest⟩
 
 /-- A Go-back-N sender of a run is in a good state. -/
 theorem Senders.good (all : Senders net ⟨id, .host, slot⟩ input) (now : OccursAt net slot input.privateState.rest)

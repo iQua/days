@@ -104,7 +104,7 @@ def Refunded (content : Nat → Nat → Option Content) (a : Raw) (input : RoleS
 
 /-! ## The shipped operations -/
 
-private theorem units (bytes q n : U64)
+theorem units (bytes q n : U64)
     (run : (if bytes = 0#u64 then ok 0#u64 else core.num.U64.div_ceil bytes q) = ok n) : n.val = CreditSpec.cost q.val bytes.val := by
   by_cases zero : bytes = 0#u64
   · rw [ite_eq_left zero] at run

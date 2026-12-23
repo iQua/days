@@ -67,9 +67,10 @@ theorem Passed.placed {via : Wiring.Choices} (p : Passed im via) : ∀ n ∈ im.
   obtain ⟨f, source, label, place, _⟩ := Senders.placed_at p.sends declared kind here at'
   exact ⟨f, List.mem_of_getElem? place, label, source⟩
 
-/-- **Each packet of an accepted image has a flow** (`packets::check`). -/
-theorem Passed.known {via : Wiring.Choices} (p : Passed im via) : ∀ q ∈ im.initial_packets.val, ∃ f, HostArm.flowOf im q.flow = some f := by
-  refine p.carried.known p.flowIds fun t inT g inG => ?_
+/-- Each sender of an accepted image has a flow. -/
+theorem Passed.flowed {via : Wiring.Choices} (p : Passed im via) :
+    ∀ t ∈ im.host_states.val, ∀ g ∈ t.generators.val, ∃ f ∈ im.flows.val, f.id = g.flow := by
+  intro t inT g inG
   obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp inT
   obtain ⟨n, declared, is⟩ := List.mem_filterMap.mp ((p.exact.1.2 i).mpr (List.getElem?_eq_some_iff.mp at').1)
   obtain ⟨id, k, slot⟩ := n
@@ -78,6 +79,15 @@ theorem Passed.known {via : Wiring.Choices} (p : Passed im via) : ∀ q ∈ im.i
   | Host =>
     obtain rfl : slot.val = i := by simpa using is
     exact (p.placed _ declared rfl t at' g inG).imp fun _ found => ⟨found.1, found.2.1⟩
+
+theorem Passed.flow_of {via : Wiring.Choices} (p : Passed im via) :
+    ∀ t ∈ im.host_states.val, ∀ g ∈ t.generators.val, ∃ f, HostArm.flowOf im g.flow = some f := fun t inT g inG => by
+  obtain ⟨f, mem, id⟩ := p.flowed t inT g inG
+  exact ⟨f, id ▸ flow_found p.flowIds mem⟩
+
+/-- **Each packet of an accepted image has a flow** (`packets::check`). -/
+theorem Passed.known {via : Wiring.Choices} (p : Passed im via) : ∀ q ∈ im.initial_packets.val, ∃ f, HostArm.flowOf im q.flow = some f :=
+  p.carried.known p.flowIds p.flowed
 
 /-- **No data packet of a TCP flow is empty.** -/
 theorem Passed.nonempty {via : Wiring.Choices} (p : Passed im via) (one : HostArm.OneSender im) (bound : Bound im) :

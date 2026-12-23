@@ -326,18 +326,18 @@ theorem metered_sends (port : OnSpec.Port a.key.time_ns.val input) (plain : Mete
     exact start
 
 /-- The sets of controllers that a mask reads are in order. -/
-theorem ordered_mask {p : image.PfcQueueState} (good : PauseSound p) {mask : LeanGuard.Days.Semantics.Pfc.PauseMask}
-    (before : Reception.Holds HostArm.holders p.paused_by_controller mask) (i : Nat) (less : i < 8) : (mask.getD i []).Pairwise (· < ·) := by
+theorem ordered_mask {sets : SwitchArm.Paused} (good : ∀ s ∈ sets.val, Ascending s) {mask : LeanGuard.Days.Semantics.Pfc.PauseMask}
+    (before : Reception.Holds HostArm.holders sets mask) (i : Nat) (less : i < 8) : (mask.getD i []).Pairwise (· < ·) := by
   obtain ⟨s, at', view⟩ := before i less
   rw [← view]
-  exact List.pairwise_map.mpr (good.sets s (List.mem_of_getElem? at'))
+  exact List.pairwise_map.mpr (good s (List.mem_of_getElem? at'))
 
 /-- The sets of controllers stay in order. -/
-theorem sound_after {p : image.PfcQueueState} {f : PfcControl.Frame} {sets : SwitchArm.Paused} (good : PauseSound p)
-    (after : ∀ mask, Reception.Holds HostArm.holders p.paused_by_controller mask → (∀ i, 8 ≤ i → mask.getD i [] = []) →
-      Reception.Holds HostArm.holders sets (f.maskAfter mask)) : PauseSound { p with paused_by_controller := sets } := by
-  refine ⟨good.monitors, fun s mem => ?_⟩
-  obtain ⟨mask, before, outside⟩ := HostArm.mask_exists p.paused_by_controller
+theorem ascending_after {f : PfcControl.Frame} {sets sets' : SwitchArm.Paused} (good : ∀ s ∈ sets.val, Ascending s)
+    (after : ∀ mask, Reception.Holds HostArm.holders sets mask → (∀ i, 8 ≤ i → mask.getD i [] = []) →
+      Reception.Holds HostArm.holders sets' (f.maskAfter mask)) : ∀ s ∈ sets'.val, Ascending s := by
+  intro s mem
+  obtain ⟨mask, before, outside⟩ := HostArm.mask_exists sets
   obtain ⟨i, less, eq⟩ := List.getElem_of_mem mem
   have less : i < 8 := by simpa using less
   obtain ⟨s', at', view⟩ := after mask before outside i less
@@ -346,10 +346,16 @@ theorem sound_after {p : image.PfcQueueState} {f : PfcControl.Frame} {sets : Swi
   exact List.pairwise_map.mp
     (view ▸ PfcControl.step_strict .switch ⟨mask, [], none, false, 0⟩ f i (ordered_mask good before i less))
 
+theorem sound_after {p : image.PfcQueueState} {f : PfcControl.Frame} {sets : SwitchArm.Paused} (good : PauseSound p)
+    (after : ∀ mask, Reception.Holds HostArm.holders p.paused_by_controller mask → (∀ i, 8 ≤ i → mask.getD i [] = []) →
+      Reception.Holds HostArm.holders sets (f.maskAfter mask)) : PauseSound { p with paused_by_controller := sets } :=
+  ⟨good.monitors, ascending_after good.sets after⟩
+
 /-- What a frame does to the sets of controllers. -/
-theorem commanded_sound {p : image.PfcQueueState} {header : image.PfcHeader} {change : scalar.pfc.Change} {sets : SwitchArm.Paused}
-    (arrives : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0) (good : PauseSound p) (step : HostArm.Commands a header p.paused_by_controller change sets) :
-    ∀ mask, Reception.Holds HostArm.holders p.paused_by_controller mask →
+theorem commanded_sound {old : SwitchArm.Paused} {header : image.PfcHeader} {change : scalar.pfc.Change} {sets : SwitchArm.Paused}
+    (arrives : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0) (good : ∀ s ∈ old.val, Ascending s)
+    (step : HostArm.Commands a header old change sets) :
+    ∀ mask, Reception.Holds HostArm.holders old mask →
       change.released = PfcControl.released ⟨mask, [], none, false, 0⟩ (frameAt a header) ∧
         Switch.Mask change.paused ((frameAt a header).maskAfter mask) ∧ Reception.Holds HostArm.holders sets ((frameAt a header).maskAfter mask) := by
   have small : header.priority.val < 8 := by
@@ -407,7 +413,7 @@ theorem commanded (port : OnSpec.Port a.key.time_ns.val input) (phase : a.key.ph
       rw [Option.some.inj made] at this
       exact this
     · cases made
-  have spec := commanded_sound call.remote phase (good _ _ one which) step
+  have spec := commanded_sound call.remote phase (good _ _ one which).sets step
   have key : ∀ mask, Reception.Holds HostArm.holders control.paused_by_controller mask → (∀ i, 8 ≤ i → mask.getD i [] = []) →
       (if change.released = true ∧ busy.toList = [] ∧ p.wake = false then
         (HostArm.firstClear p.rest.net change.paused q p.waiting).map tokenOf else none).map UScalar.val =
