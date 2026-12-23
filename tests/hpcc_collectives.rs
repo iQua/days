@@ -189,9 +189,9 @@ fn compare_devices(
 ) {
     let mut expected = scalar.clone();
     expected.diagnostics = None;
-    // With link credits a device run learns the size of its channel streams from failed attempts,
-    // a few streams at a time. The tree needs 26 retries on Metal (21 without congestion control),
-    // above the default limit of 16.
+    // The device planners give each stream of credit returns two records, because they count only
+    // packets. A run learns the right sizes from failed attempts, a few streams at a time. The tree
+    // needs 26 retries on Metal (21 without congestion control), above the default limit of 16.
     let max_capacity_retries = if label.starts_with("tree, credits") {
         256
     } else {
