@@ -1,5 +1,5 @@
 import Proof.Accept.Evaluate
-import Proof.Dispatch.SwiftComplete
+import Proof.Accept.Readers
 
 /-! # The premises that need the same proof for every image
 
@@ -56,5 +56,73 @@ theorem late : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val, �
 theorem away : ∀ n ∈ compiled.nodes.val, n.kind = .Switch → ∀ s, compiled.switch_states.val[n.state_slot.val]? = some s →
     ∀ q ∈ s.queues.val, ∀ m ∈ watches q.pfc, ∀ l, compiled.links.val[m.2.val]? = some l → l.source ≠ n.id := by
   look [watches, pfcOf, creditOf])
+
+/-! ## Checks that read the whole image -/
+
+/-- The counter of an LP for the origin numbers of its events. -/
+def originOf (im : image.SimulationImage) (n : event.NodeId) : U64 :=
+  (im.nodes.val[n.val]?).elim 0#u64 fun d => match d.kind with
+    | .Host => (im.host_states.val[d.state_slot.val]?).elim 0#u64 (·.next_origin_seq)
+    | .Switch => (im.switch_states.val[d.state_slot.val]?).elim 0#u64 (·.next_origin_seq)
+
+theorem one_index {P : Usize → Prop} (a : P 0#usize) (i : Usize) (inside : i.val = 0) : P i := by
+  have : i = 0#usize := UScalar.eq_of_val_eq (by simpa using inside)
+  exact this ▸ a
+theorem two_indices {P : Usize → Prop} (a : P 0#usize) (b : P 1#usize) (i : Usize) (inside : i.val ≤ 1) : P i := by
+  have : i.val = 0 ∨ i.val = 1 := by omega
+  rcases this with h | h
+  · exact (UScalar.eq_of_val_eq (by simpa using h) : i = 0#usize) ▸ a
+  · exact (UScalar.eq_of_val_eq (by simpa using h) : i = 1#usize) ▸ b
+
+set_option hygiene false in
+/-- The returns of the checks that read the whole image. The argument is the number of the LPs. -/
+macro "table_premises" count:term : command => `(
+theorem slots : validate.structure.state_slots compiled.nodes.deref compiled.host_states.len
+    compiled.switch_states.len = ok (.Ok ()) := by compute
+theorem owners : validate.ownership.unique_payloads compiled.nodes.deref compiled.host_states.deref compiled.switch_states.deref
+    compiled.initial_events.deref = ok (.Ok ()) := by compute
+theorem services : validate.placement.service_events compiled.nodes.deref compiled.host_states.deref compiled.switch_states.deref
+    compiled.initial_events.deref = ok (.Ok ()) := by compute
+theorem places : validate.placement.positions (never _) (never _) compiled.initial_events.deref () () = ok (.Ok ()) := by compute
+theorem flow_ids : validate.structure.flow_ids compiled.flows.deref = ok (.Ok ()) := by compute
+theorem packet_ids : validate.structure.packet_ids compiled.initial_packets.deref = ok (.Ok ()) := by compute
+theorem node_ids : validate.structure.node_ids compiled.nodes.deref = ok (.Ok ()) := by compute
+theorem link_ids : validate.structure.link_ids compiled.links.deref = ok (.Ok ()) := by compute
+theorem scanned : Nonempty (Scanned compiled.nodes.deref compiled.initial_events.deref) :=
+  ⟨⟨Unit, Unit, answers' _ _ (.Ok ()), (), (), by
+    compute [answers', core.cmp.PartialOrd.le.trait_default, core.cmp.PartialOrd.le.default, core.cmp.PartialOrd.le_body,
+      core.cmp.impls.OrdU16.cmp]⟩⟩
+theorem routed : Routed compiled :=
+  ⟨Unit, Unit, Unit, answers' _ _ (.Ok ()), reads (carrier compiled), (), (), (), by
+    compute [answers', reads, carrier, senderOf, staged, computes, notifies, no_places, validate.PhysicalLocation.read_discriminant]⟩
+theorem homed : Homed compiled :=
+  ⟨Unit, Unit, Unit, Unit, answers _ _ (.Ok ()), answers' _ _ (.Ok ()), answers _ _ (.Ok ()), (), (), (), (), by
+    compute [answers', answers]⟩
+theorem carried : Carried compiled :=
+  ⟨Unit, Unit, Unit, Unit, Unit, Unit, Unit, reads (token compiled), reads (ownToken compiled), answers _ _ (.Ok ()),
+    answers _ _ none, reads (held compiled), answers' _ _ (), (), (), (), (), (), (), (),
+    by compute [answers', answers, reads, token, ownToken, held, senderOf, staged, computes, HostArm.receiversOf],
+    fun _ _ is => token_sent (by simpa [reads] using is)⟩
+theorem reserved : ∃ next : event.NodeId → U64,
+    Nonempty (Reserved compiled.nodes.deref compiled.initial_events.deref compiled.initial_packets.deref next) ∧
+      ∀ d ∈ compiled.nodes.val, (next d.id).val = originAt compiled d := by
+  refine ⟨originOf compiled, ⟨⟨_, _, by compute; rfl, by compute; rfl, ?_⟩⟩, by look [originOf, originAt]⟩
+  rw [slice_val]
+  simp only [compiled, vec_val, nodes, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
+  repeat' apply And.intro
+  all_goals
+    refine ⟨_, _, $count, (0#u128, 0#u128), 0#u64, by look [vlit]; rfl, by look [vlit]; rfl, ?_⟩
+    compute [originOf]
+theorem sends : Sends compiled := by
+  unfold Sends
+  simp only [compiled, vec_val, nodes, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
+  repeat' apply And.intro
+  all_goals
+    look []
+    first
+      | done
+      | refine one_index ?_
+        exact ⟨_, by compute <;> rfl⟩
+      | refine two_indices ?_ ?_ <;> exact ⟨_, by compute <;> rfl⟩)
 
 end DispatchProof.Accept
