@@ -94,6 +94,23 @@ pub(crate) fn restart_time_ns(sender: &HpccGenerator, now_ns: u64) -> Option<u64
         .and_then(|offset| first.checked_add(offset))
 }
 
+/// Pacing credit of a sender whose window opens `waited_ns` after its floor. Pacing runs on while
+/// the window is closed, so the wait adds credit at the current rate, but the tick that follows at
+/// once never has more than the next packet costs.
+fn released_credit(sender: &HpccGenerator, waited_ns: u64) -> u128 {
+    let credit = sender.pacer.credit_quanta;
+    let Some(wire_bytes) = packet_wire_bytes(sender, sender.next_psn) else {
+        return credit;
+    };
+    let rate = u128::from(sender.current_rate_bps);
+    let tick = rate * u128::from(sender.pacer.pacing_interval_ns);
+    let missing = packet_cost(wire_bytes)
+        .saturating_sub(tick)
+        .saturating_sub(credit);
+    let waited = rate * u128::from(waited_ns);
+    credit + waited.min(missing)
+}
+
 /// Floor-aware restart for a parked HPCC pacer.
 pub(crate) fn restart_pacer(
     generator: &mut FlowGeneratorState,
@@ -125,6 +142,7 @@ pub(crate) fn restart_pacer(
             return Ok(None);
         }
         // Strictly after the floor: start immediately and anchor a fresh grid at `now_ns`.
+        sender.pacer.credit_quanta = released_credit(sender, now_ns - floor);
         sender.pacer.first_pacing_time_ns = now_ns;
         generator.next_emission.departure_time_ns = now_ns;
         if now_ns <= stop_time_ns {
