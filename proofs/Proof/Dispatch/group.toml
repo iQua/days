@@ -929,7 +929,6 @@ results = [
   "DispatchProof.OnSpec.spraying_on_spec",
   "DispatchProof.OnSpec.entering_unchosen",
   "DispatchProof.OnSpec.waiting_chosen",
-  "DispatchProof.OnSpec.drawn_path",
   "DispatchProof.OnSpec.data_not_copied",
   "DispatchProof.OnSpec.other_choice_refused",
   "DispatchProof.OnSpec.other_reply_refused",
