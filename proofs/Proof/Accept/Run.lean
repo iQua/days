@@ -55,7 +55,7 @@ theorem accepted_on_spec (a : Accepted HPCC SPRAY false im last')
     (init : InitialMachine (Start.first HPCC SPRAY c d sides im x log).setting.image before)
     (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
-    ∀ f ∈ frames, OnSpec.OnSpec (Start.first HPCC SPRAY c d sides im x log).setting f :=
+    ∀ f ∈ frames, OnSpec.Numbered (OnSpec.OnSpec (Start.first HPCC SPRAY c d sides im x log).setting) f :=
   OnSpec.run_on_spec a.premises.1 a.checked a.swift_free start o init run
 
 /-- **Every step of a run with Swift of an accepted image is the step of its specification.** -/
@@ -66,7 +66,7 @@ theorem accepted_swift_on_spec (a : Accepted HPCC SPRAY true im last') (start : 
     (init : InitialMachine (Start.first HPCC SPRAY c d sides im x log).setting.image before)
     (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after) :
-    ∀ f ∈ frames, OnSpec.SwiftOnSpec (Start.first HPCC SPRAY c d sides im x log).setting f := by
+    ∀ f ∈ frames, OnSpec.Numbered (OnSpec.SwiftOnSpec (Start.first HPCC SPRAY c d sides im x log).setting) f := by
   have hpcc_free := a.hpcc_free
   obtain ⟨rfl, rfl, p⟩ := a.premises.1
   exact OnSpec.swift_run_on_spec p a.checked hpcc_free start o init run

@@ -21,41 +21,45 @@ open Model Completion SwitchArm HostArm Assembly
 variable {HeapT M A Y : Type}
 
 /-- **The step of a run with Swift is the step of its specification.** -/
-inductive SwiftOnSpec (r : Setting HeapT M A Y) : Frame Rows → Prop
+inductive SwiftOnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   /-- The step is one of a run without Swift. -/
-  | common {f} (row : OnSpec r f) : SwiftOnSpec r f
+  | common {f} (row : OnSpec r seq f) : SwiftOnSpec r seq f
   /-- An ACK arrives at a Swift sender. -/
-  | ack {id slot a mark seq input res} (on : a.kind = .RemoteArrival) (row : SwiftReply .Ack r.net r.values.content a mark seq input res) :
-      SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  | ack {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : SwiftReply .Ack r.net r.values.content a mark seq input res) :
+      SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A NACK arrives at a Swift sender. -/
-  | nack {id slot a mark seq input res} (on : a.kind = .RemoteArrival) (row : SwiftReply .Nack r.net r.values.content a mark seq input res) :
-      SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  | nack {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : SwiftReply .Nack r.net r.values.content a mark seq input res) :
+      SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A NACK of a full receive buffer arrives at a Swift sender. -/
-  | resourceNack {id slot a mark seq input res} (on : a.kind = .RemoteArrival) (row : SwiftReply .ResourceNack r.net r.values.content a mark seq input res) :
-      SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  | resourceNack {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : SwiftReply .ResourceNack r.net r.values.content a mark seq input res) :
+      SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The pacing timer of a Swift sender is due. -/
-  | tick {id slot a mark seq input res} (on : a.kind = .PacingTimer) (row : SwiftTick r.net a mark seq input res) : SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  | tick {id slot a mark input res} (on : a.kind = .PacingTimer) (row : SwiftTick r.net a mark seq input res) : SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The retransmission timer of a Swift sender is due. -/
-  | expires {id slot a mark seq input res} (on : a.kind = .RetransmissionTimeout) (row : SwiftExpires r.net a seq input res) :
-      SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  | expires {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (row : SwiftExpires r.net a seq input res) :
+      SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The retransmission timer of a Swift sender is out of date. -/
   | stale {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (why : SwiftStale r.image a input)
       (same : res.nextState.privateState.rest = input.privateState.rest) (none' : res.children = []) :
-      SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+      SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- A retransmission timer whose packet is no token of a queue pair, and that no TCP sender waits for. -/
+  | unpaired {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (unpaired : ¬Paired r.image r.values.loaded a)
+      (none' : ∀ g ∈ input.privateState.rest.state.generators.val, TcpProof.Host.fires a g = false)
+      (follows : Follows input a mark seq (still input input.privateState.rest) res) : SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- Data arrives at a Swift receiver. -/
-  | segment {id slot a mark seq input res} (on : a.kind = .RemoteArrival) (row : SwiftSegment r.net r.values.content a mark seq input res) :
-      SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  | segment {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : SwiftSegment r.net r.values.content a mark seq input res) :
+      SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The drain timer of a Swift receiver is due. -/
-  | drained {id slot a mark seq input res} (on : a.kind = .PacingTimer) (row : SwiftDrained r.net a mark seq input res) :
-      SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  | drained {id slot a mark input res} (on : a.kind = .PacingTimer) (row : SwiftDrained r.net a mark seq input res) :
+      SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A pause frame or a credit return arrives at a host. The shared handler takes the step of PFC or of credits, and the
       parked Swift senders start again. -/
-  | reopened {id slot a mark seq input res} (on : a.kind = .RemoteArrival) (row : Reopened r.net r.values.content a mark seq input res) :
-      SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  | reopened {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : Reopened r.net r.values.content a mark seq input res) :
+      SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A host sends a packet, and a Swift packet gets its departure time. -/
-  | sends {id slot a mark input res} (row : SwiftSends r.HPCC a input res) : SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  | sends {id slot a mark input res} (on : a.kind = .TxReady) (row : SwiftSends r a seq input res) : SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A host with credits sends a packet and pays for it, and a Swift packet gets its departure time. -/
-  | pays {id slot a mark input res} (row : SwiftPays a input res) : SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  | pays {id slot a mark input res} (on : a.kind = .TxReady) (row : SwiftPays r a seq input res) : SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
 
 variable {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {mark : Bool} {rows : List Recorded}
   {req : Option scalar.SupersededTimer} {id slot : Nat} {h : model.TransitionHandler}
@@ -71,21 +75,21 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
     (sized : a.kind = .PacketArrival → ∀ time d, r.brings a = some (time, d) → kindOf d.kind = .data ∧ (Given r.net (factsOf d) ∨ Edges.Fits r.net (factsOf d)))
     (flowed : ∀ s ∈ r.net.host_states.val, ∀ g ∈ s.generators.val, ∃ f, flowOf r.net g.flow = some f) (time : a.key.time_ns.val ≤ r.net.stop_time_ns.val)
     (branch : handler h = (NodeKind.host, EventProof.kind a.kind)) (call : swiftBodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
+    SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
   cases swift_call hpcc call with
   | common call =>
     obtain ⟨joined, staffed, rated, s₀, first, side⟩ := _root_.id staged
     have sound := side.senders (id := id) first
     /- A step without a timer. -/
     have rest : a.kind ≠ .PacingTimer → a.kind ≠ .RetransmissionTimeout →
-        SwiftOnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := fun pace timeout => by
+        SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := fun pace timeout => by
       rcases host_step one ruled separate now told all.2.2 staged (fun on => absurd (hpcc.symm.trans on) (by simp)) links phase begun
         constants sized classes flowed time call with row | ⟨timer, _⟩
       exacts [.common row, (timer.elim pace timeout).elim]
     have kind := congrArg Prod.snd branch
     cases h with
     | HostRetransmissionTimeout =>
-      rcases _root_.id call with ⟨ticks, alarm⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
+      rcases _root_.id call with ⟨ticks, alarm⟩ | ⟨unpaired, p, q, busy, marks, _, _, plan, call⟩
       · rcases swift_or_roce_timeout free one now first all alarm with row | ⟨why, same, none'⟩ | roce
         · exact .expires (raised kind) row
         · exact .stale (raised kind) why same none'
@@ -96,9 +100,9 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
         exacts [.common (.selectiveTimeout (raised kind) row), .common (.selectiveExpired (raised kind) why same), absurd other roce]
       · have result := call.result
         rcases tcp_timeout (seq := seq) (res := res) now.occurs one call.does (queued_follows call)
-          with row | ⟨none', same⟩
+          with row | ⟨none', follows⟩
         · exact .common (.tcpTimeout (raised kind) row)
-        · exact .common (.hostIdle (.stale (raised kind) none') (by rw [same]))
+        · exact .common (.hostIdle (.stale (raised kind) unpaired none' follows))
     | HostPacingTimer =>
       obtain ⟨p, q, busy, marks, _, _, plan, due⟩ := _root_.id call
       have result := due.result
@@ -123,12 +127,12 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
         exact .common (.stageTimer (raised kind) (stage_timer now one joined staffed side.within known does follows))
     | _ => exact rest (fun is => by rw [is] at kind; cases kind) fun is => by rw [is] at kind; cases kind
   | sends call =>
-    have kind : a.kind = .TxReady := by obtain ⟨_, _, _, _, _, ready, _⟩ := call; exact ready
+    have kind := serves_ready call
     by_cases free : Creditless r.HPCC input.privateState.rest
-    · rcases swift_sends free call with row | ⟨why, same⟩
-      exacts [.sends row, .common (.hostIdle why same)]
-    · rcases swift_pays hpcc free call with row | ⟨why, same⟩
-      exacts [.pays row, .common (.hostIdle why same)]
+    · rcases swift_sends free call with row | why
+      exacts [.sends kind row, .common (.hostIdle why)]
+    · rcases swift_pays hpcc free call with row | why
+      exacts [.pays kind row, .common (.hostIdle why)]
   | data remote does follows => exact .segment remote (swift_segment now all does follows)
   | feedback remote does follows =>
     obtain ⟨said, row⟩ := swift_reply now all does follows
@@ -141,9 +145,9 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
     obtain ⟨_, _, _, s₀, at₀, side⟩ := staged
     exact .reopened remote (swift_reopened classes flowed now remote phase at₀ side (links s₀ at₀) open' row)
   | drain kind does follows => exact .drained kind (swift_drained now all does follows)
-  | alarm kind _ _ does follows =>
-    rcases tcp_timeout now.occurs one does follows with row | ⟨none', same⟩
-    exacts [.common (.tcpTimeout kind row), .common (.hostIdle (.stale kind none') (by rw [same]))]
+  | alarm kind _ unpaired does follows =>
+    rcases tcp_timeout now.occurs one does follows with row | ⟨none', follows⟩
+    exacts [.common (.tcpTimeout kind row), .unpaired kind unpaired none' follows]
 
 /-- **Every step of a run with Swift is the step of its specification.** -/
 theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode}
@@ -155,10 +159,10 @@ theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} 
     (staged : ∀ {id slot : Nat} {e : DaysExecutor.Event} {input : RoleState Rows .host} {res : TransitionResult Rows .host},
       (⟨⟨id, .host, slot⟩, e, input, res⟩ : Frame Rows) ∈ frames → StagedState im id slot input)
     (begun : ∀ f ∈ frames, Sourcing im f.node f.input f.parent) :
-    ∀ f ∈ frames, SwiftOnSpec r f := by
+    ∀ f ∈ frames, Numbered (SwiftOnSpec r) f := by
   subst own
   intro f mem
-  obtain ⟨member, h, a, mark, seq, rows, req, parent, branch, called, _⟩ := run.loop.called f mem
+  obtain ⟨member, h, a, mark, seq, rows, req, parent, branch, called, number⟩ := run.loop.called f mem
   obtain ⟨x, s, sync, pending, eq⟩ := run.shown f mem
   have time := Run.within run.serial f mem
   have all := healthy checked checks.vetted rfl hpcc fits start run f mem
@@ -167,7 +171,9 @@ theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} 
   have good := monitored_of p checked hpcc rfl start swift_at_switch run f mem
   obtain ⟨⟨id, role, slot⟩, e, input, res⟩ := f
   simp only at member parent branch called pending eq time all
-  subst parent eq
+  subst parent
+  refine ⟨seq, number, ?_⟩
+  subst eq
   cases role with
   | host =>
     exact swift_host_step p.single checked.controlled separate hpcc free (occurs sync member)
@@ -190,7 +196,7 @@ theorem swift_run_on_spec [Ord M] (p : SwiftApproved im) (checks : Checked im) (
     (init : InitialMachine (Start.first false false c d sides im x log).setting.image before)
     (run : let r := (Start.first false false c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after) :
-    ∀ f ∈ frames, SwiftOnSpec (Start.first false false c d sides im x log).setting f :=
+    ∀ f ∈ frames, Numbered (SwiftOnSpec (Start.first false false c d sides im x log).setting) f :=
   swift_steps_on_spec (r := (Start.first false false c d sides im x log).setting) p.toPassed p.bound checks runImage_listed p.separate rfl rfl free rfl rfl
     start run (fun mem => ⟨checks.stages.joined, checks.stages.staffed, swift_meters p checks.recovery checks.stages checks.rates start o run _ mem,
       swift_sided p checks.recovery checks.stages start o run mem⟩)

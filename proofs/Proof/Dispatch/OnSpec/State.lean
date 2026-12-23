@@ -50,6 +50,11 @@ def follow (input : RoleState (family (Role HostArm.Kept)) .host) (a : Raw) (mar
     committedService := input.committedService
     marked := plan.join.marks a mark input.committedService.head? input.marked }
 
+/-- The plan that gives the host the state `rest` and does nothing else. -/
+def still (input : RoleState (family (Role HostArm.Kept)) .host) (rest : HostArm.Kept) : Plan HostArm.Kept :=
+  { rest := rest, wake := input.privateState.wake, waiting := input.privateState.waiting
+    join := ⟨false, [], [], [], input.serviceQueue⟩, ops := [] }
+
 /-- **The step does what `plan` says, and nothing else.** `plan` fixes the whole state after the step, the events that the step sends and
     the armed timer that it cancels. The references and the records of the step are not here: `whole_run` fixes them. -/
 structure Follows (input : RoleState (family (Role HostArm.Kept)) .host) (a : Raw) (mark : Bool) (seq : Nat) (plan : Plan HostArm.Kept)
