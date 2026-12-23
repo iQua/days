@@ -37,6 +37,31 @@ theorem ConstantsAll.constants {im : image.SimulationImage} (all : ConstantsAll 
     obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp inG
     exact all.whole q inQ data s inS i g at' (fun w is => flat ⟨w, List.mem_of_getElem? is⟩) c kind flow
 
+/-- On a host with stages, each constant sender has one. A computation, for an image with known lists. -/
+def stagesOnly (im : image.SimulationImage) : Bool :=
+  im.host_states.val.all fun h => h.stages.val.all (·.isNone) || h.generators.val.zipIdx.all fun x =>
+    match x.1.kind, h.stages.val[x.2]? with
+    | .Constant _, some (some _) => true
+    | .Constant _, _ => false
+    | _, _ => true
+
+/-- `ConstantsAll` from `Constants`, if no host has both a stage and a constant source without one. -/
+theorem ConstantsAll.of {im : image.SimulationImage} (flat : Constants im) (alike : stagesOnly im = true) : ConstantsAll im := by
+  have alone : ∀ s ∈ im.host_states.val, ∀ (i : Nat) g, s.generators.val[i]? = some g → Sourced s.stages.val i → ∀ c, g.kind = .Constant c →
+      ¬Staged s.stages.val := by
+    rintro s inS i g at' free c kind ⟨w, mem⟩
+    rcases Bool.or_eq_true_iff.mp (List.all_eq_true.mp alike s inS) with none' | all
+    · cases List.all_eq_true.mp none' _ mem
+    · have here := List.all_eq_true.mp all (g, i) (List.mem_zipIdx_iff_getElem?.mpr at')
+      simp only [kind] at here
+      cases stage : s.stages.val[i]? with
+      | none => simp [stage] at here
+      | some o => cases o with
+        | none => simp [stage] at here
+        | some w => exact free w stage
+  exact ⟨fun s inS i g at' free c kind => flat.checked s inS (alone s inS i g at' free c kind) g (List.mem_of_getElem? at') c kind,
+    fun q inQ data s inS i g at' free c kind => flat.whole q inQ data s inS (alone s inS i g at' free c kind) g (List.mem_of_getElem? at') c kind⟩
+
 variable {net : image.SimulationImage} {slot : Nat} {k : HostArm.Kept} {s₀ : image.HostState}
 
 /-- A place has a stage now if it has one in the image. -/

@@ -4,7 +4,7 @@ import Proof.Dispatch.OnSpec.StageSource
 
 A stage and a constant source store their next packet in the same field of the sender. The packet of a stage is on a timer, and the
 packet of a constant source arrives at its own host. The host numbers all of them with one counter, so no packet that arrives is the
-one of a stage. `Numbered` says this for each host, and each step of the run keeps it. So the premise `free` of `staged_sends`
+one of a stage. `Numbering` says this for each host, and each step of the run keeps it. So the premise `free` of `staged_sends`
 holds in each run. The witness is in `StageSourceWitness`. -/
 
 namespace DispatchProof.OnSpec
