@@ -280,6 +280,14 @@ theorem bound : Bound compiled := by
     subst mg; simp at kind; subst kind
     intro late
     look [] at late
+  case paused =>
+    intro s ms q mq p which
+    look [] at ms
+    rcases ms with rfl | rfl | rfl | rfl <;> look [] at mq <;> subst mq <;> simp [pfcOf] at which
+  case waits =>
+    intro s ms l has
+    look [] at ms
+    rcases ms with rfl | rfl <;> simp at has
 
 theorem watching : Watching compiled [] := by
   constructor

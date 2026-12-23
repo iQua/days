@@ -199,10 +199,10 @@ theorem still_timer {g g' : image.FlowGeneratorState} {node : event.NodeId} {e :
   simp only [ok.injEq, Prod.mk.injEq, reduceCtorEq, false_and] at run
 
 /-- The scan for a due TCP timer changes at most the sender that has it. -/
-theorem Moved.expired_loop {node : event.NodeId} (here : node = a.target) (gs : Slice image.FlowGeneratorState) (i : Usize)
+theorem Path.expired_loop {R : image.FlowGeneratorState → image.FlowGeneratorState → Prop} {node : event.NodeId} {a : Raw}
+    (one : ∀ {hit g g'}, scalar.tcp.timeout g node a = ok (some hit, g') → R g g') (gs : Slice image.FlowGeneratorState) (i : Usize)
     {found : Option (event.FlowId × U64 × scalar.TcpTransitionRecord)} {gs' : Slice image.FlowGeneratorState}
-    (run : scalar.tcp.expire_loop gs node a i = ok (found, gs')) : Path (Moved HPCC k a) gs.val gs'.val := by
-  subst here
+    (run : scalar.tcp.expire_loop gs node a i = ok (found, gs')) : Path R gs.val gs'.val := by
   rw [scalar.tcp.expire_loop] at run
   simp only [UScalar.lt_equiv, Slice.len_val, Slice.length] at run
   split at run
@@ -211,15 +211,15 @@ theorem Moved.expired_loop {node : event.NodeId} (here : node = a.target) (gs : 
     have get : gs.index_mut_usize i = ok (gs.val[i.val], gs.set i) := by
       simp [Slice.index_mut_usize, Slice.index_usize, Slice.getElem?_Usize_eq, slot]
     simp only [get, bind_ok, uncurry] at run
-    obtain ⟨⟨hit, g'⟩, one, run⟩ := bound run
+    obtain ⟨⟨hit, g'⟩, due, run⟩ := bound run
     cases hit with
     | some hit =>
       simp only [core.option.Option.is_some, Option.isSome] at run
       cases same run
       rw [Slice.set_val_eq]
-      exact Path.set slot (.tcpExpire one)
+      exact Path.set slot (one due)
     | none =>
-      have same' := still_timer one
+      have same' := still_timer due
       subst same'
       have : gs.set i gs.val[i.val] = gs := by rw [Slice.eq_iff, Slice.set_val_eq, List.set_getElem_self]
       simp only [core.option.Option.is_some, Option.isSome] at run
@@ -228,7 +228,7 @@ theorem Moved.expired_loop {node : event.NodeId} (here : node = a.target) (gs : 
         obtain ⟨j', add', step⟩ := Protocols.success (Usize.add_spec (x := i) (y := 1#usize) (by scalar_tac))
         cases same (add.symm.trans add'); exact step
       rw [this] at run
-      exact Moved.expired_loop rfl gs j run
+      exact Path.expired_loop one gs j run
   · cases same run; exact .refl _
 termination_by gs.val.length - i.val
 decreasing_by omega
@@ -236,7 +236,7 @@ decreasing_by omega
 theorem Moved.expired {found} {gs : Slice image.FlowGeneratorState}
     (run : scalar.tcp.expire k.state.generators.deref_mut.1 a.target a = ok (found, gs)) :
     Path (Moved HPCC k a) k.state.generators.val gs.val :=
-  Moved.expired_loop rfl _ _ run
+  Path.expired_loop .tcpExpire _ _ run
 
 variable {sent : Sent} {carried : Carried} {input : RoleState (family (Role HostArm.Kept)) .host}
   {plan : Plan HostArm.Kept} {timer : Option ArmedTimer}

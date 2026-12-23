@@ -35,7 +35,7 @@ case "$1" in
       '&& selective.active_timer_generation == selective.timer_generation' \
       '&& selective.active_timer_generation <= selective.timer_generation' '' ;;
   retry_limit)
-    mutate retry_limit "$core" Sender.apply_selective_timeout_refines \
+    mutate retry_limit "$core" Sender.apply_selective_timeout_full \
       '    if selective.retry_count >= selective.retry_limit {' \
       '    if selective.retry_count > selective.retry_limit {' '' ;;
 esac

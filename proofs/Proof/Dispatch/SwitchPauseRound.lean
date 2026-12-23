@@ -167,6 +167,7 @@ noncomputable def openRounds (via : Paths) : Policy where
     | [q], some service => { after with queues := [{ q with scheduler := installed q.scheduler service.after }] }
     | _, _ => after
   sends := resumes via
+  owes kept seen i parent := (drained via kept seen i parent).isSome = true
 
 /-- A round-robin PFC port without credits. It has no class order. -/
 def OpenTurning (HPCC : Bool) (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) :
@@ -242,7 +243,8 @@ theorem served_open {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : image
         (openRounds via).start R.rest (seenIn x R.queue) i parent =
           { leaving R.rest (seenIn x R.queue) i with
             queues := [erase q'], order := orderAt y.switch_pfc_orders port.state_slot.val } ∧
-        ∀ first, (openRounds via).sends R.rest (seenIn x R.queue) i parent first = frameOf x.image u.1 parent first)
+        (∀ first, (openRounds via).sends R.rest (seenIn x R.queue) i parent first = frameOf x.image u.1 parent first) ∧
+        (openRounds via).owes R.rest (seenIn x R.queue) i parent)
       served := by
   intro R
   have queueR : R.queue = q.queue.contents.map (·.val) := by simp [R, row, lone]
@@ -495,7 +497,7 @@ theorem served_open {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : image
     queue := left, in_service := some done.payload, tx_ready_pending := false
     pfc := withPfc q.pfc { p with ingresses := putPorts' buffer.ingresses }
     scheduler := RoundProof.wrap _ which' shares counts2 turn' },
-    done.payload, e, ?_, ⟨?_, fun first => ?_⟩, kept.trans desc.symm, ?_⟩
+    done.payload, e, ?_, ⟨?_, fun first => ?_, by change (drained via R.rest _ _ _).isSome = true; rw [out]; rfl⟩, kept.trans desc.symm, ?_⟩
   · simp only [openRounds, grant, Option.map_some]
     have mapped : (q.queue.contents.map (·.val))[place.val]'(by simpa using fitsQ) = d.id.val := by
       rw [List.getElem_map, atQ, stands.1]
@@ -784,7 +786,7 @@ theorem controlled_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDe
       obtain ⟨R, N, T⟩ := bare_at real (sole (P := fun r => Bare r.rest) (fine.free is)) two ahead run
       obtain rfl := Option.some.inj (slot.symm.trans T.moved.old)
       obtain ⟨pick, start, sends⟩ := Policy.by_no (yes := .by byHead (openHeads via) (openRounds via)) (no := bare) is
-      exact ⟨_, N, T.policy pick.symm start.symm sends.symm⟩
+      exact ⟨_, N, T.policy pick.symm start.symm sends.symm (Policy.owes_no is).symm⟩
     | true =>
       obtain ⟨pick, start, sends⟩ := Policy.by_yes (yes := .by byHead (openHeads via) (openRounds via)) (no := bare) is
       have both := opens_head (fine.paused is)
@@ -793,12 +795,14 @@ theorem controlled_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDe
         obtain ⟨R, N, T⟩ := open_took real (sole (P := fun r => Opens HPCC image net r.rest) (both.1 head)) two lined ahead run
         obtain rfl := Option.some.inj (slot.symm.trans T.moved.old)
         obtain ⟨pick', start', sends'⟩ := Policy.by_yes (yes := openHeads via) (no := openRounds via) head
-        exact ⟨_, N, T.policy (pick.trans pick').symm (start.trans start').symm (sends.trans sends').symm⟩
+        exact ⟨_, N, T.policy (pick.trans pick').symm (start.trans start').symm (sends.trans sends').symm
+          ((Policy.owes_yes is).trans (Policy.owes_yes head)).symm⟩
       | false =>
         obtain ⟨R, N, T⟩ :=
           turn_took real (sole (P := fun r => OpenTurning HPCC image net r.rest) (both.2 head)) two lined ahead run
         obtain rfl := Option.some.inj (slot.symm.trans T.moved.old)
         obtain ⟨pick', start', sends'⟩ := Policy.by_no (yes := openHeads via) (no := openRounds via) head
-        exact ⟨_, N, T.policy (pick.trans pick').symm (start.trans start').symm (sends.trans sends').symm⟩
+        exact ⟨_, N, T.policy (pick.trans pick').symm (start.trans start').symm (sends.trans sends').symm
+          ((Policy.owes_yes is).trans (Policy.owes_no head)).symm⟩
 
 end DispatchProof.SwitchReady

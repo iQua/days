@@ -52,6 +52,32 @@ known counterexamples within those domains.
   (`proof/protocols` at `97493f6f`); `successors_valid` keeps
   `validState` across `materialize`, `onFeedback` and `settle`.
 
+## Three timers that fire one by one
+
+- [TimerSpec](TimerSpec.lean) is the machine of the source: each firing
+  of the alpha, the increase and the decrease timer is a step, in the
+  order of time, and a feedback is a step of its own. The decrease timer
+  fires at every interval, also without a report. `late_timers` proves
+  that `onFeedback` and `materialize`, which apply the timers late, give
+  its two rates after every sequence of calls with times that do not
+  decrease, and at every later bound. After `settle` and directly after
+  each cut every field is equal, alpha included. `materialize_twice`: an
+  advance may stop at any earlier bound.
+- `shipped_timers` states the same for the shipped `on_feedback`,
+  `materialize` and `settle`. The start is any state that passes
+  `controller_state_ok` or `sender_admitted`.
+- The order at one time is the specification's: feedback, alpha, increase,
+  decrease. HPCC's and SimAI's ns-3 run events of one time in the order in
+  which they were scheduled (read in the source, not run). With their
+  intervals in whole microseconds
+  the alpha timer never shares a time with the other two (the decrease
+  grid is 1 ns later). An increase and a decrease check at one time have
+  the same order as here if `rp_timer_ns > rate_decrease_interval_ns`, as
+  in the defaults (900,000 and 4000) and in HPCC's and SimAI's shipped
+  files. With a shorter or equal increase interval ns-3 checks the
+  decrease first. A feedback at the time of a timer is first here; in ns-3
+  the order depends on when the arrival was scheduled.
+
 ## Admission and preservation
 
 - [AdmissionChecks](AdmissionChecks.lean) and [Admission](Admission.lean)

@@ -1,5 +1,6 @@
 import Proof.Dispatch.Loaded
 import Proof.Dispatch.Open
+import Proof.Dispatch.PauseSound
 import Proof.Dispatch.Restart
 import Proof.Dispatch.Setup
 import Proof.Dispatch.StartSpray
@@ -24,7 +25,9 @@ variable {HeapT M A Y : Type} {im : Image} {l : Launch HeapT M A Y}
 /-- **What the validator checks of the senders** (`validate_generators`), beyond `Asked`: the data of a
     TCP flow are TCP segments, both ends of it agree on DCTCP, a TCP receiver has the sender of its flow and holds
     ranges of the bytes of the flow (`heard`), and the calls for a queue pair and
-    for a DCQCN source returned without a refusal. The validator does not check `late`: a DCQCN
+    for a DCQCN source returned without a refusal, and each PFC monitor of a switch has its thresholds in order (`paused`),
+    and the queue pairs in the sets of the link of a host are the ones that wait for it (`waits`, by `expected_pause_parked` and
+    `qp::schedule`). The last two also say that a set is in ascending order, as in each `BTreeSet`. The validator does not check `late`: a DCQCN
     source whose first tick is after the stop has room for the credit of one tick. The
     compiler starts each source without credit. -/
 structure Bound (im : Image) : Prop where
@@ -44,6 +47,8 @@ structure Bound (im : Image) : Prop where
   late : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ d, g.kind = .Dcqcn d →
     im.stop_time_ns.val < g.next_emission.departure_time_ns.val →
       d.rate.credit_quanta.val + d.controller.config.maximum_rate_bps.val * d.rate.pacing_interval_ns.val ≤ 2 ^ 128 - 1
+  paused : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ p, pfcOf q.pfc = some p → PauseSound p
+  waits : ∀ s ∈ im.host_states.val, ∀ l, s.pfc = some l → HostArm.LinkSound im s s.generators.val s.stages.deref l
 
 /-- **Each TCP sender runs the congestion control of its flow.** -/
 theorem Bound.controlled (bound : Bound im) : HostArm.Controlled im := fun s inS g inG t f kind flow =>

@@ -432,6 +432,7 @@ def departing (kept : Kept) (seen : List Seen) (i : Nat) (now : U64) : Option (h
 def counting (HPCC : Bool) (policy : Policy) : Policy where
   pick := policy.pick
   sends := policy.sends
+  owes := policy.owes
   start kept seen i a :=
     let after := policy.start kept seen i a
     match if HPCC then departing kept seen i a.key.time_ns else none with

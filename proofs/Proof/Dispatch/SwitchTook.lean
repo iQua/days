@@ -45,7 +45,7 @@ def switchPort (HPCC : Bool) (carried : Carried) (via : Paths) (policy : Policy)
     | .switch => (counting HPCC policy).start
   hands k := match k with
     | .host => other.hands .host
-    | .switch => handsOver HPCC carried
+    | .switch => fun kept seen i v => handsOver HPCC carried kept seen i v ∧ policy.owes kept seen i v.parent
   ahead k := match k with
     | .host => other.ahead .host
     | .switch => fun kept seen i a seq => (policy.sends kept seen i a seq).map (·.1)
@@ -91,6 +91,7 @@ inductive Took (sentBits : SentBits) (HPCC SPRAY : Bool) (policy : Policy) (x y 
       (handed : HPCC = true → ∀ int hops,
         departing R.rest (seenIn x R.queue) i parent.key.time_ns = some (int, some hops) →
         ∃ n ∈ x.image.nodes.val, n.id = target ∧ HostArm.held y (descriptor n) payload.val = some hops)
+      (settled : policy.owes R.rest (seenIn x R.queue) i parent)
       (silent : ledger y = ledger x)
 
 /-- A changed entry changes its own image. -/
@@ -229,6 +230,8 @@ theorem started_took {HPCC SPRAY : Bool} {policy : Policy} {x x1 x2 x3 y : Rust}
       (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).rest
       (seenIn x (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).queue) i parent
       first = plan first)
+    (settled : policy.owes (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).rest
+      (seenIn x (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).queue) i parent)
     (note : Rowed x1 x2)
     (launch : scalar.switch.TransitionState.launch HPCC x2 node parent port e.descriptor target none =
       ok (.Ok suffix, x3, bag))
@@ -428,7 +431,7 @@ theorem started_took {HPCC SPRAY : Bool} {policy : Policy} {x x1 x2 x3 y : Rust}
       timers := rfl, whole := rfl, net := rfl, paths := .of rfl rfl, calm := ⟨rfl, rfl, form⟩ }
     (by simp [row, lone, free]) picks waits F.fits ?_ F.stored F.named kept (sends _) novel
     (joins.trans (congrArg (fun t => joined parent t (plan s.next_origin_seq)) F.table)) source choice path
-    arrives departs rfl prior emit (fun m p => ?_) (fun on int hops dep => ?_) rfl⟩
+    arrives departs rfl prior emit (fun m p => ?_) (fun on int hops dep => ?_) settled rfl⟩
   · change states2.val.mapIdx f = _
     rw [final, mapped_set, ports, List.set_set]
     have := M2.new
@@ -466,7 +469,8 @@ theorem serve_took {HPCC SPRAY : Bool} {policy : Policy} {x y : Rust}
           policy.start R.rest (seenIn x R.queue) i parent =
             { leaving R.rest (seenIn x R.queue) i with
               queues := [erase q'], order := orderAt y.switch_pfc_orders port.state_slot.val } ∧
-          ∀ first, policy.sends R.rest (seenIn x R.queue) i parent first = frameOf x.image u.1 parent first) served)
+          (∀ first, policy.sends R.rest (seenIn x R.queue) i parent first = frameOf x.image u.1 parent first) ∧
+          policy.owes R.rest (seenIn x R.queue) i parent) served)
     (ahead : Ahead sentBits SPRAY x node)
     (run : step HPCC SPRAY x node parent before = ok (.Ok (), y, out)) :
     ∃ R N, Took sentBits HPCC SPRAY policy x y node parent before out node.state_slot.val R N := by
@@ -521,7 +525,7 @@ theorem serve_took {HPCC SPRAY : Bool} {policy : Policy} {x y : Rust}
     rw [shape]
     simp [row, lone, one, erase]
   | some v =>
-    obtain ⟨i, q', payload, e, picks, ⟨start, sends⟩, packet, F⟩ := effect
+    obtain ⟨i, q', payload, e, picks, ⟨start, sends, settled⟩, packet, F⟩ := effect
     dsimp only at run
     simp only [packet] at run
     obtain ⟨_, _, run⟩ := bound run
@@ -538,7 +542,7 @@ theorem serve_took {HPCC SPRAY : Bool} {policy : Policy} {x y : Rust}
     · failed run
     obtain ⟨⟨r, x4, sent⟩, publish, run⟩ := bound run
     cases same run
-    exact started_took (port := ⟨a, b, egress⟩) real at' lone home zero free link' unique ahead F picks start sends note
+    exact started_took (port := ⟨a, b, egress⟩) real at' lone home zero free link' unique ahead F picks start sends settled note
       send fun s' net at2 inv => by rw [← net]; exact published at2 inv publish
 
 /-- The effect at a port without PFC or credits that serves its head. -/
@@ -585,7 +589,7 @@ theorem head_took {HPCC SPRAY : Bool} {x y : Rust}
   | none => exact effect
   | some v =>
     obtain ⟨i, q', payload, e, picks, ⟨rfl, plan, order, shape⟩, packet, F⟩ := effect
-    refine ⟨0, q', payload, e, picks, ⟨?_, fun _ => by rw [plan]; rfl⟩, packet, F⟩
+    refine ⟨0, q', payload, e, picks, ⟨?_, fun _ => by rw [plan]; rfl, trivial⟩, packet, F⟩
     change leaving _ _ _ = _
     have same' : erase q' = erase q := by rw [shape]; rfl
     rw [same', ← queues, order]; rfl

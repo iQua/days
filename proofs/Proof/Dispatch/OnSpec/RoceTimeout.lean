@@ -15,10 +15,10 @@ def RoceTimeout (net : image.SimulationImage) (a : Raw) (seq : Nat) (input : Rol
     (res : TransitionResult Rows .host) : Prop :=
   let k := input.privateState.rest
   ∃ (flow : event.FlowId) (position : Usize) (g : image.FlowGeneratorState) (r r' : image.RoceGenerator) (new : Renewal)
-    (cls : U8) (parked : Option Usize),
+    (cls : U8),
     k.state.generators.val[position.val]? = some g ∧ g.flow = flow ∧ g.kind = .Roce r ∧
-    scalar.image_flow_priority net flow = ok (.Ok cls) ∧ TimedOutOnSpec net.stop_time_ns g r a new ∧
-    new.generator.kind = .Roce r' ∧ HostArm.released k.state.pfc cls parked = ok new.pfc ∧
+    scalar.image_flow_priority net flow = ok (.Ok cls) ∧
+    TimedOutOnSpec net.stop_time_ns cls k.state.pfc position g r a new ∧ new.generator.kind = .Roce r' ∧
     res.nextState.privateState.rest = { k with state := { k.state with
       generators := k.state.generators.set position new.generator, pfc := new.pfc } } ∧
     res.nextState.serviceQueue = input.serviceQueue ∧ res.children = Alarm.sends a seq (Alarm.timers new.tick new.deadline)
@@ -57,9 +57,9 @@ theorem roce_timeout {net : image.SimulationImage} {image : SimulationImage Rows
       exact .inr (.inl ⟨⟨position, g, r, at', token, is, how'⟩, rfl⟩)
     | some new =>
       obtain ⟨rfl, rfl⟩ := how
-      obtain ⟨spec, r', is', _⟩ := (all.good now mem is bare).expires is own step
-      obtain ⟨_, cls, _, _, _, _, _, parked, _, class', _, _, _, free, kept, _⟩ := how'
-      refine .inl ⟨flow, position, g, r, r', new, cls, parked, at', own, is, now.occurs.image ▸ class', now.occurs.image ▸ spec, is', free, ?_, rfl, rfl⟩
+      obtain ⟨⟨cls, class', spec⟩, r', is', _⟩ := (all.good now mem is bare).expires is own step
+      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, kept, _⟩ := how'
+      refine .inl ⟨flow, position, g, r, r', new, cls, at', own, is, now.occurs.image ▸ class', now.occurs.image ▸ spec, is', ?_, rfl, rfl⟩
       exact congrArg (fun s => ({ input.privateState.rest with state := { input.privateState.rest.state with
         generators := input.privateState.rest.state.generators.set position new.generator, pfc := new.pfc, roce_selective := s } } :
         HostArm.Kept)) kept

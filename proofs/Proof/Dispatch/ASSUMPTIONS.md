@@ -1677,6 +1677,14 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    - *F3* (`serial_rounds`): rounds from the image to the stop end in the
      run's result. F2 and F3 do not say that the parallel engines perform
      such rounds. No concrete run with a round that meets their premises is checked yet.
+   - *The horizon* (`horizon`): the horizon that the engines take, the smaller of `S + 1`
+     and `G + L`, is safe in every state of a run, so also between two rounds: no
+     LP can still receive an event from another LP with a time below it. `S` is the
+     stop time, `G` the least time of a pending event and `L` the least delay of a
+     channel. Rounds with this horizon, from the first state to the stop, end in the
+     run's result. The theorem does not assume that the horizon is safe. It needs
+     positive channel delays, which an accepted image has, and it is about the rounds
+     of the model, as F2 and F3 are.
    - *F4* (`starts`) names the packet by `choice`, and it says only as much as
      that choice does. At a switch the choice of the run (`Setting.port`) is the
      specification's: `disciplined` ([SwitchSelect.lean](SwitchSelect.lean)).

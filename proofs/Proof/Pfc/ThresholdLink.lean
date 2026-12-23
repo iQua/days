@@ -135,7 +135,7 @@ theorem Transmission.receive
   have inp : Switch.Input port child header p f :=
     ⟨sent.frame.event, congrArg DaysExecutor.PfcHeader.controlledLink fields,
       congrArg DaysExecutor.PfcHeader.priority fields, congrArg DaysExecutor.PfcHeader.pause fields,
-      bound, queue, before, strict, room, mask, busy, ready, cursorAtPort⟩
+      bound, queue, before, strict, .small room, mask, busy, ready, cursorAtPort⟩
   obtain ⟨edit, run, row, release, gates⟩ := Switch.apply_refines inp
   refine ⟨inp, fun o => arrival_supported o f child inp.frame, edit, run, release, gates, ?_⟩
   intro id

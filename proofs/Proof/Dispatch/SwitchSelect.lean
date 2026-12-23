@@ -36,6 +36,7 @@ noncomputable def disciplined (via : Paths) : Policy where
     | _ => (switched via).pick kept queue seen
   start := (switched via).start
   sends := (switched via).sends
+  owes := (switched via).owes
 
 /-- The head of a queue that names its packets. -/
 theorem head_place {queue : List Nat} {seen : List Seen}
@@ -93,16 +94,17 @@ theorem Took.names {sentBits : SentBits} {policy policy' : Policy}
     {x y : Rust} {node : RustTime.image.NodeDescriptor} {parent : event.Event} {before out : alloc.vec.Vec event.Event}
     {slot : Nat} {R N : Row Kept} (T : Took sentBits HPCC SPRAY policy x y node parent before out slot R N)
     (pick : policy.pick R.rest R.queue (seenIn x R.queue) = policy'.pick R.rest R.queue (seenIn x R.queue))
-    (start : policy.start = policy'.start) (sends : policy.sends = policy'.sends) :
+    (start : policy.start = policy'.start) (sends : policy.sends = policy'.sends)
+    (owes : policy.owes = policy'.owes) :
     Took sentBits HPCC SPRAY policy' x y node parent before out slot R N := by
   have counts : (counting HPCC policy).start = (counting HPCC policy').start := by simp only [counting, start]
   cases T with
   | idle moved free nothing after packets none records silent =>
     exact .idle moved free (pick ▸ nothing) after packets none records silent
   | serve moved free picks at' fits after stored named store frame novel table source choice path arrives departs
-      started prior send records handed silent =>
+      started prior send records handed settled silent =>
     exact .serve moved free (pick ▸ picks) at' fits (counts ▸ after) stored named store (sends ▸ frame) novel table
-      source choice path arrives departs started prior send records handed silent
+      source choice path arrives departs started prior send records handed (owes ▸ settled) silent
 
 theorem disciplined_starts (via : Paths) : Starts (disciplined via) (Ported HPCC image net) where
   keeps := (ported_starts via).keeps
@@ -143,7 +145,7 @@ theorem ported_arm {A Y : Type} {d : Driver A Rust Y}
         obtain ⟨R, N, T⟩ := switched_took real (fun r at' => (good r at').1) (fun r at' => (single r at').1)
           (fun r at' => (single r at').2) ahead (moded here.choose_spec) owner run
         obtain ⟨⟨_, named, _⟩, lines⟩ := single R T.moved.old
-        exact ⟨R, N, T.names (disciplined_pick _ lines.order named) rfl rfl⟩)
+        exact ⟨R, N, T.names (disciplined_pick _ lines.order named) rfl rfl rfl⟩)
       ((disciplined_starts _).counting Ported.metering)
       (fun mem owner good => switched_frames controls mem owner good.1) filled wired listed run buf held rest'⟩
 

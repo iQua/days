@@ -245,22 +245,26 @@ theorem Good.reacts {stop : U64} {cls : U8} {packet : image.PacketDescriptor} {h
 /-! ## A timeout -/
 
 /-- **A timeout is a step of the RoCE specification.** The controller of the pair advances to now, and the pair goes back to its
-    oldest unacknowledged byte. -/
-def TimedOutOnSpec (stop : U64) (g : image.FlowGeneratorState) (r : image.RoceGenerator) (a : Raw) (new : Renewal) : Prop :=
+    oldest unacknowledged byte. `Response` is its answer to the link. -/
+def TimedOutOnSpec (stop : U64) (cls : U8) (pfc : Option image.HostPfcState) (position : Usize) (g : image.FlowGeneratorState)
+    (r : image.RoceGenerator) (a : Raw) (new : Renewal) : Prop :=
   ∃ advance ctrl deadline g1 r1, expires g r a = true ∧ new.deadline = some deadline ∧
     PfcControl.HostRole.Advanced a g.flow false false r.controller ctrl advance ∧
     RoceProof.Expired g (RoceProof.controlled r ctrl) a.key.time_ns stop g1 r1 deadline new.tick ∧
-    new.generator.kind = .Roce r1 ∧ senderState new.generator r1 = responseView g1 r1
+    new.generator.kind = .Roce r1 ∧ senderState new.generator r1 = responseView g1 r1 ∧
+    RoceProof.Response a none g g1 r r1 (withinGrid r a.key.time_ns stop) ∧
+    ∃ parked record, scalar.pfc.Response.finish .Timeout a cls (if pfc.isSome then some position else none) g1 r1 none =
+        ok ((parked, record), new.generator) ∧ HostArm.released pfc cls parked = ok new.pfc
 
 /-- A timeout that the shipped code accepts fits in the machine words. -/
 theorem Good.expires {net : image.SimulationImage} {flow : event.FlowId} {pfc : Option image.HostPfcState}
     {sel : Option roce_selective.HostSelectiveRoceState} {position : Usize} {g : image.FlowGeneratorState}
     {r : image.RoceGenerator} {a : Raw} {new : Renewal} (good : Good g r) (kind : g.kind = .Roce r) (own : g.flow = flow)
     (step : roceQp net flow pfc sel position g a (some new)) :
-    TimedOutOnSpec net.stop_time_ns g r a new ∧ ∃ r1, new.generator.kind = .Roce r1 ∧ new.generator.flow = g.flow ∧
+    (∃ cls, scalar.image_flow_priority net flow = ok (.Ok cls) ∧ TimedOutOnSpec net.stop_time_ns cls pfc position g r a new) ∧ ∃ r1, new.generator.kind = .Roce r1 ∧ new.generator.flow = g.flow ∧
       Good new.generator r1 := by
   have valid := good.ready.when_due (LeanGuard.Days.Dcqcn.later a.key.time_ns.val 1)
-  have ⟨r', kind', live, cls, change, ctrl, d0, g0, r0, parked, _, _, phase, late, finish, _, _, due⟩ := step
+  have ⟨r', kind', live, cls, change, ctrl, d0, g0, r0, parked, written, class', phase, late, finish, free, _, due⟩ := step
   obtain rfl : r = r' := by simpa using kind.symm.trans kind'
   subst own
   have fits : timeoutFits r a.key.time_ns := by
@@ -278,7 +282,8 @@ theorem Good.expires {net : image.SimulationImage} {flow : event.FlowId} {pfc : 
   obtain ⟨⟨rfl, tick'⟩, rfl, rfl⟩ := e2
   obtain ⟨stored, flow, settled⟩ := finished finish response.outstanding response.maximum
   rw [live_timeout_refines, ok.injEq] at live
-  refine ⟨⟨advance, ctrl, d0, g0, r0, live, due, advanced, tick' ▸ expired, stored, settled⟩, r0, stored,
+  refine ⟨⟨cls, class', advance, ctrl, d0, g0, r0, live, due, advanced, tick' ▸ expired, stored, settled, response, parked, written,
+    finish, free⟩, r0, stored,
     flow.trans (by rw [expired.frame]), good.ready.advance advanced response.config expired.control, ?_, expired.floor_ok, ?_⟩
   · refine Ordered.sequence ?_
     rw [settled, expired.view, response.config, ← same_config r ctrl advanced.1]
@@ -636,7 +641,7 @@ def RestartedOnSpec (stop : U64) (g : image.FlowGeneratorState) (r : image.RoceG
   ∃ ctrl, ctrl.config = r.controller.config ∧
     DcqcnProof.state ctrl = (if r.pacer.total_bytes.val ≤ r.snd_una.val then DcqcnProof.state r.controller else
       (LeanGuard.Days.Dcqcn.materialize (DcqcnProof.cfg r.controller.config) (DcqcnProof.state r.controller) a.key.time_ns.val).1) ∧
-    r'.controller = ctrl ∧
+    r'.controller = ctrl ∧ senderConfig r' = senderConfig r ∧
     let out := LeanGuard.Days.Roce.onResume (senderConfig r) ctrl.current_rate_bps.val a.key.time_ns.val
       (decide (gridTick r a.key.time_ns ≤ stop.val)) (senderState g r)
     senderState g' r' = out.state ∧ out.emission = none ∧
@@ -745,7 +750,7 @@ theorem Good.restarts {C : Type} {read : core.ops.function.Fn C event.FlowId (co
       cases same settle; rfl
     rw [one, matches'.writes]
   have config' : senderConfig r1 = senderConfig r := matches'.config.trans cfg
-  refine ⟨r1, ⟨ctrl, config, by simpa using value, matches'.control, ?_, rfl, ?_, ?_⟩, rfl, flow,
+  refine ⟨r1, ⟨ctrl, config, by simpa using value, matches'.control, config', ?_, rfl, ?_, ?_⟩, rfl, flow,
     ready0.follows matches'.config matches'.control rfl ready0.alpha ready0.dormant ready0.fixed, ?_, fun on => ?_, ?_⟩
   · refine Eq.trans view ?_
     rw [cfg]; rfl

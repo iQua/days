@@ -292,6 +292,42 @@ theorem bound : Bound compiled := by
       rw [floor]
       evaluate
       simp [one]
+  case paused =>
+    intro s ms q mq p which
+    look [] at ms
+    rcases ms with rfl | rfl | rfl | rfl <;> look [] at mq <;> subst mq <;> simp [pfcOf] at which <;> subst which
+    all_goals
+      constructor
+      · intro m mem i h
+        look [] at mem
+        subst mem
+        have cases8 : i.val = 0 ∨ i.val = 1 ∨ i.val = 2 ∨ i.val = 3 ∨ i.val = 4 ∨ i.val = 5 ∨ i.val = 6 ∨ i.val = 7 := by omega
+        rcases cases8 with e | e | e | e | e | e | e | e <;> simp [PfcControl.Threshold.Valid, PfcControl.Threshold.monitor, eight, e]
+      · intro s mem
+        look [none', eight] at mem
+        subst mem
+        simp [Ascending]
+  case waits =>
+    intro s ms l has
+    look [] at ms
+    rcases ms with rfl | rfl <;> simp at has <;> subst has
+    all_goals
+      refine ⟨fun c mem => ?_, fun w mem => ?_, fun i _ _ g r cls _ _ _ _ at' kind c s here => ?_⟩
+      · look [none', eight] at mem
+        subst mem
+        simp [Ascending]
+      · look [none', eight] at mem
+        subst mem
+        simp
+      · have empty : s = ⟨[]⟩ := by
+          have mem := List.mem_of_getElem? here
+          look [none', eight] at mem
+          exact mem
+        subst empty
+        have mg := List.mem_of_getElem? at'
+        look [] at mg
+        try (rcases mg with rfl | rfl <;> simp at kind)
+        try (subst kind; simp [HostArm.Stalled, PfcControl.HostRole.ParkedWork, PfcControl.Grid.senderState, PfcControl.Grid.pacerFor])
   all_goals
     intro s ms g mg r kind
     look [] at ms
