@@ -33,7 +33,8 @@ def rouses (input : RoleState Rows .host) (answer : Option image.PacketDescripto
 /-- **Data at a Swift receiver.** `onData` is the step of the specification: it reserves the receive buffer or refuses,
     it moves the frontier, and it says what the answer is. The answer joins the queue at once, and the step arms the
     drain timer of the specification. No sender changes. The receiver keeps its reservations in a ring: `receiverStateOf` reads them in their
-    order, and the place in the ring where they begin is left out. -/
+    order. The place in the ring where they begin and the unused places are left out. The length of the ring is fixed by the configuration in each
+    state of a run (`Ringed`). -/
 def SwiftSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
@@ -170,7 +171,8 @@ theorem swift_segment {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} (no
     brought, kind, has, here, named, config, spec, state, fixed, answer, due, size, issued, counted, one, follows⟩
 
 /-- **The drain timer of a Swift receiver.** `token` is the flow of the packet that the timer carries. `onDrain` is the step of the specification:
-    the oldest reservation leaves the receive buffer, and the next drain timer is armed. The host sends nothing else, and nothing else changes. -/
+    the oldest reservation leaves the receive buffer, and the next drain timer is armed. The host sends nothing else, and nothing else changes. The same parts of
+    the ring are left out as in `SwiftSegment`. -/
 def SwiftDrained (net : image.SimulationImage) (token : Nat) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
   let k := input.privateState.rest
