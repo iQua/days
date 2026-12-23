@@ -7,6 +7,53 @@ use crate::{
     GeneratorTermination, NodeId, PacketDescriptor, PacketKind, PayloadId,
 };
 
+/// The transport of a flow's generator, as `validate_generators` records it per flow.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum GeneratorTransport {
+    Tcp,
+    Dcqcn,
+    Roce,
+    Swift,
+    /// A constant source without a stage, and the size of its packets.
+    Constant(u64),
+    Other,
+}
+
+impl GeneratorTransport {
+    pub(super) fn of(kind: FlowGeneratorKind, staged: bool) -> Self {
+        match kind {
+            FlowGeneratorKind::Constant(constant) => {
+                if staged {
+                    Self::Other
+                } else {
+                    Self::Constant(constant.packet_size_bytes)
+                }
+            }
+            FlowGeneratorKind::Tcp(_) => Self::Tcp,
+            FlowGeneratorKind::Dcqcn(_) => Self::Dcqcn,
+            FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_) => Self::Roce,
+            FlowGeneratorKind::Swift(_) => Self::Swift,
+            FlowGeneratorKind::Rate(_) => Self::Other,
+        }
+    }
+}
+
+/// The generator of a flow, if it has one, can have a packet of this kind: a TCP packet needs a TCP
+/// sender, and the data of a TCP, RoCE or Swift sender carries a header. The checks of the other
+/// transports cover their own packets.
+pub(super) const fn carries(kind: PacketKind, transport: Option<GeneratorTransport>) -> bool {
+    match kind {
+        PacketKind::TcpData(_) | PacketKind::TcpAck(_) => {
+            matches!(transport, Some(GeneratorTransport::Tcp))
+        }
+        PacketKind::Data => !matches!(
+            transport,
+            Some(GeneratorTransport::Tcp | GeneratorTransport::Roce | GeneratorTransport::Swift)
+        ),
+        _ => true,
+    }
+}
+
 /// Why a sender is not the one of its flow.
 pub(super) enum SenderRefusal<'a> {
     /// Its flow does not follow the flow of the sender before it.

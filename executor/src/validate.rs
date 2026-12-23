@@ -35,6 +35,7 @@ mod trees;
 mod wfq;
 
 use pfc::reserve;
+use senders::GeneratorTransport;
 
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -2830,7 +2831,7 @@ fn validate_generators(
                     generator.next_emission.status,
                     generator.next_emission.payload,
                     generator.next_emission.departure_time_ns,
-                    GeneratorTransport::of(&generator),
+                    GeneratorTransport::of(generator.kind, generator.stage.is_some()),
                 ),
             ) {
                 return Err(ValidationError::new(format!(
@@ -2861,7 +2862,7 @@ fn validate_generators(
             }
 
             if let FlowGeneratorKind::Tcp(tcp) = generator.kind {
-                if tcp.total_bytes == 0 || tcp.mss_bytes == 0 || tcp.ack_size_bytes == 0 {
+                if !tcp::positive_sizes(&tcp) {
                     return Err(ValidationError::new(format!(
                         "flow {:?} TCP total_bytes, mss_bytes, and ack_size_bytes must be positive",
                         flow.id
@@ -2879,14 +2880,13 @@ fn validate_generators(
                         flow.id
                     )));
                 }
-                let control_mss_bytes = tcp::control_mss(tcp.control);
-                if tcp.mss_bytes != control_mss_bytes {
+                if !tcp::one_mss(&tcp) {
                     return Err(ValidationError::new(format!(
                         "flow {:?} TCP generator MSS {} does not match {} controller MSS {}",
                         flow.id,
                         tcp.mss_bytes,
                         tcp.control.label(),
-                        control_mss_bytes
+                        tcp::control_mss(tcp.control)
                     )));
                 }
                 let remaining = remaining_generator_packets(generator)?;
@@ -3340,49 +3340,43 @@ fn validate_generators(
                 )));
             }
         }
-        match packet.kind {
-            PacketKind::TcpData(_) | PacketKind::TcpAck(_) => {
-                if transport != Some(GeneratorTransport::Tcp) {
-                    return Err(ValidationError::new(format!(
-                        "TCP packet {:?} for flow {:?} requires a TCP generator",
-                        packet.id, packet.flow
-                    )));
-                }
-            }
-            PacketKind::Data => {
-                let protocol = match transport {
-                    Some(GeneratorTransport::Tcp) => "TCP",
-                    Some(GeneratorTransport::Roce) => "RoCE",
-                    Some(GeneratorTransport::Swift) => "Swift",
-                    _ => continue,
-                };
-                return Err(ValidationError::new(format!(
+        if !senders::carries(packet.kind, transport) {
+            let protocol = match transport {
+                Some(GeneratorTransport::Roce) => "RoCE",
+                Some(GeneratorTransport::Swift) => "Swift",
+                _ => "TCP",
+            };
+            return Err(ValidationError::new(if packet.kind == PacketKind::Data {
+                format!(
                     "packet {:?} is generic Data on a {protocol} flow {:?}",
                     packet.id, packet.flow
-                )));
-            }
-            PacketKind::StageNotify => {
-                // Only the one emission checked by validate_notify_timer may
-                // credit this stage, either still scheduled or in flight.
-                if !flow_index.has_stage_generators()
-                    || !flow_index
-                        .generator_for_flow(image, packet.flow)
-                        .is_some_and(|g| {
-                            is_notify_generator(g)
-                                && g.next_emission.payload == packet.id
-                                && matches!(
-                                    g.next_emission.status,
-                                    GeneratorStatus::Scheduled | GeneratorStatus::Finished
-                                )
-                        })
-                {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} StageNotify has no matching emission for payload {:?}",
-                        packet.flow, packet.id
-                    )));
-                }
-            }
-            _ => {}
+                )
+            } else {
+                format!(
+                    "TCP packet {:?} for flow {:?} requires a TCP generator",
+                    packet.id, packet.flow
+                )
+            }));
+        }
+        // Only the one emission checked by validate_notify_timer may
+        // credit this stage, either still scheduled or in flight.
+        if packet.kind == PacketKind::StageNotify
+            && (!flow_index.has_stage_generators()
+                || !flow_index
+                    .generator_for_flow(image, packet.flow)
+                    .is_some_and(|g| {
+                        is_notify_generator(g)
+                            && g.next_emission.payload == packet.id
+                            && matches!(
+                                g.next_emission.status,
+                                GeneratorStatus::Scheduled | GeneratorStatus::Finished
+                            )
+                    }))
+        {
+            return Err(ValidationError::new(format!(
+                "flow {:?} StageNotify has no matching emission for payload {:?}",
+                packet.flow, packet.id
+            )));
         }
     }
     let mut has_preloaded_arrivals = false;
@@ -3879,33 +3873,6 @@ fn ascending_generator(
         .generators
         .get(index)
         .filter(|generator| generator.flow == flow)
-}
-
-/// The transport of a flow's generator, as `validate_generators` records it per flow.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum GeneratorTransport {
-    Tcp,
-    Dcqcn,
-    Roce,
-    Swift,
-    /// A constant source without a stage, and the size of its packets.
-    Constant(u64),
-    Other,
-}
-
-impl GeneratorTransport {
-    fn of(generator: &StagedGenerator<'_>) -> Self {
-        match generator.kind {
-            FlowGeneratorKind::Constant(constant) if generator.stage.is_none() => {
-                Self::Constant(constant.packet_size_bytes)
-            }
-            FlowGeneratorKind::Tcp(_) => Self::Tcp,
-            FlowGeneratorKind::Dcqcn(_) => Self::Dcqcn,
-            FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_) => Self::Roce,
-            FlowGeneratorKind::Swift(_) => Self::Swift,
-            FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Rate(_) => Self::Other,
-        }
-    }
 }
 
 /// `state`'s generators in table order, each with its stage record.

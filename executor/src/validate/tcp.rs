@@ -235,6 +235,16 @@ pub(super) fn consistent(
         && feedback.unacknowledged_bytes == tcp.bytes_in_flight
 }
 
+/// The flow has bytes to send, and its segments and ACKs have a size.
+pub(super) const fn positive_sizes(tcp: &crate::TcpGenerator) -> bool {
+    tcp.total_bytes != 0 && tcp.mss_bytes != 0 && tcp.ack_size_bytes != 0
+}
+
+/// The sender cuts segments of the size that its congestion controller counts in.
+pub(super) const fn one_mss(tcp: &crate::TcpGenerator) -> bool {
+    tcp.mss_bytes == control_mss(tcp.control)
+}
+
 /// Both the timeout of the sender and that of its timer are positive.
 pub(super) fn positive_timeouts(tcp: &crate::TcpGenerator) -> bool {
     if tcp.rto_ns == 0 {
