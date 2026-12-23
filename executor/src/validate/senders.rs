@@ -183,6 +183,11 @@ pub(super) fn awake(
         || !matches!(stage, Some(stage) if !stage.activated)
 }
 
+/// A port serves no control frame: a frame is on the lane of its link, and arrives there once.
+pub(super) const fn served(packet: &PacketDescriptor) -> bool {
+    !packet.kind.is_control_frame()
+}
+
 /// A pending input is data at the source of its flow.
 pub(super) fn input(packet: &PacketDescriptor, source: NodeId, target: NodeId) -> bool {
     packet.kind.is_data() && target == source

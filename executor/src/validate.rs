@@ -6323,7 +6323,7 @@ fn validate_events(
                 EventKind::TxReady | EventKind::TxComplete => {
                     // A reverse control lane delivers a single RemoteArrival.
                     // The tagged flow's reverse route cannot reserve port time.
-                    if packet.kind.is_control_frame() {
+                    if !senders::served(packet) {
                         return Err(ValidationError::new(format!(
                             "{:?} event {index} cannot serve a control frame {:?}",
                             event.kind, event.payload
@@ -6483,15 +6483,12 @@ fn validate_remaining_route_time(
     event_index: usize,
 ) -> Result<(), ValidationError> {
     let terminal = packet_terminal(flow, packet.kind);
-    if start_node == terminal {
-        return Ok(());
-    }
     let decoded = spray::live_sprayed_data_path(image, packet);
     let route = match &decoded {
         Some(path) => &path.links[..path.len as usize],
         None => packet_route(flow, packet.kind),
     };
-    let Some(first) = placement::leaving(&image.links, route, start_node) else {
+    let Some(first) = placement::onward(&image.links, route, start_node, terminal) else {
         return Err(ValidationError::new(format!(
             "initial event {event_index} starts payload {:?} at node {start_node:?}, which is not on flow {:?}",
             packet.id, flow.id

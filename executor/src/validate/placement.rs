@@ -336,6 +336,20 @@ pub(super) fn leaving(links: &[LinkDescriptor], path: &[LinkId], source: NodeId)
     None
 }
 
+/// The step at which a packet that enters `node` goes on: the end of its path at `terminal`. A
+/// packet without a path, such as a timer token, enters no LP.
+pub(super) fn onward(
+    links: &[LinkDescriptor],
+    path: &[LinkId],
+    node: NodeId,
+    terminal: NodeId,
+) -> Option<usize> {
+    if node == terminal && !path.is_empty() {
+        return Some(path.len());
+    }
+    leaving(links, path, node)
+}
+
 /// Whether `sum` is `left + right`.
 fn adds(left: u64, right: u64, sum: u64) -> bool {
     match left.checked_add(right) {
