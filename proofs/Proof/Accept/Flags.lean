@@ -12,25 +12,31 @@ open Aeneas Aeneas.Std Result RustTime
 open DispatchProof.Start (Image below below_vec)
 open DispatchProof.Completion (bound same creditOf pfcOf)
 
-/-- **A scan that found nothing passed each entry.** `turn` is one turn of the loop: it is past the end, or it passed the
+/-- **A scan that found nothing passed the entry at each place.** `turn` is one turn of the loop: it is past the end, or it passed the
     entry at `i` and went on. -/
-theorem scanned {X R : Type} {P : X → Prop} {l : Slice X} {loop : Usize → Result R} {r : R}
-    (turn : ∀ i, loop i = ok r → ¬i < Slice.len l ∨ ∃ x j, Slice.index_usize l i = ok x ∧ P x ∧ i + 1#usize = ok j ∧ loop j = ok r)
-    (run : loop 0#usize = ok r) : ∀ x ∈ l.val, P x := by
-  suffices ∀ (n : Nat) {i : Usize}, l.val.length - i.val = n → loop i = ok r → ∀ x ∈ l.val.drop i.val, P x from by
-    simpa using this _ rfl run
+theorem scanned_at {X R : Type} {P : Nat → X → Prop} {l : Slice X} {loop : Usize → Result R} {r : R}
+    (turn : ∀ i, loop i = ok r → ¬i < Slice.len l ∨ ∃ x j, Slice.index_usize l i = ok x ∧ P i.val x ∧ i + 1#usize = ok j ∧ loop j = ok r)
+    (run : loop 0#usize = ok r) : ∀ (i : Nat) x, l.val[i]? = some x → P i x := by
+  suffices ∀ (n : Nat) {i : Usize}, l.val.length - i.val = n → loop i = ok r → ∀ (k : Nat) x, i.val ≤ k → l.val[k]? = some x → P k x from
+    fun k x => this _ rfl run k x (Nat.zero_le _)
   intro n
   induction n with
-  | zero => intro i gap _ x mem; rw [List.drop_eq_nil_of_le (by omega)] at mem; cases mem
+  | zero => intro i gap _ k x le at'; exact absurd (List.getElem?_eq_some_iff.mp at').1 (by omega)
   | succ n ih =>
-    intro i gap run x mem
+    intro i gap run k x le at'
     rcases turn i run with past | ⟨y, j, read, here, add, run⟩
     · exact absurd (below.mpr (by omega)) past
     · have value := Start.next add
-      rw [Start.drop_at (Start.slice_at read)] at mem
-      rcases List.mem_cons.mp mem with rfl | mem
-      · exact here
-      · exact ih (by omega) run x (by rwa [value])
+      rcases Nat.eq_or_lt_of_le le with eq | lt
+      · subst eq; cases Option.some.inj ((Start.slice_at read).symm.trans at'); exact here
+      · exact ih (by omega) run k x (by omega) at'
+
+/-- The same, for a check that does not depend on the place. -/
+theorem scanned {X R : Type} {P : X → Prop} {l : Slice X} {loop : Usize → Result R} {r : R}
+    (turn : ∀ i, loop i = ok r → ¬i < Slice.len l ∨ ∃ x j, Slice.index_usize l i = ok x ∧ P x ∧ i + 1#usize = ok j ∧ loop j = ok r)
+    (run : loop 0#usize = ok r) : ∀ x ∈ l.val, P x := fun x mem =>
+  have ⟨i, at'⟩ := List.getElem?_of_mem mem
+  scanned_at (P := fun _ => P) turn run i x at'
 
 section
 variable {im : Image}
@@ -49,10 +55,10 @@ private theorem senders_hpcc {l : Slice image.FlowGeneratorState} (run : scalar.
     exact .inr ⟨g, j, read, fun q is => by simp [is] at kind, add, run⟩
   · exact .inl ‹_›
 
-/-- **An image without HPCC** has no HPCC sender and no HPCC timer packet. -/
+/-- **An image without HPCC** has no HPCC sender, no HPCC timer packet and no HPCC reply. -/
 theorem hpcc_none (run : scalar.image_has_hpcc im = ok false) :
     (∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ q, g.kind ≠ .Hpcc q) ∧
-      ∀ d ∈ im.initial_packets.val, d.kind ≠ .HpccPacingTimer := by
+      ∀ d ∈ im.initial_packets.val, d.kind ≠ .HpccPacingTimer ∧ (∀ h, d.kind ≠ .HpccAck h) ∧ ∀ h, d.kind ≠ .HpccNack h := by
   unfold scalar.image_has_hpcc at run
   obtain ⟨b, hosts, run⟩ := bound run
   cases b with
@@ -79,7 +85,7 @@ theorem hpcc_none (run : scalar.image_has_hpcc im = ok false) :
       obtain ⟨j, add, run⟩ := bound run
       exact .inr ⟨h, j, read, by simpa using senders_hpcc sends, add, run⟩
     · exact .inl ‹_›
-  · refine fun d mem => scanned (l := im.initial_packets.deref) (loop := scalar.packets_have_hpcc_loop _) (P := fun d => d.kind ≠ .HpccPacingTimer) (fun i run => ?_) run d (by simpa using mem)
+  · refine fun d mem => scanned (l := im.initial_packets.deref) (loop := scalar.packets_have_hpcc_loop _) (P := fun d => d.kind ≠ .HpccPacingTimer ∧ (∀ h, d.kind ≠ .HpccAck h) ∧ ∀ h, d.kind ≠ .HpccNack h) (fun i run => ?_) run d (by simpa using mem)
     rw [scalar.packets_have_hpcc_loop] at run
     split at run
     · obtain ⟨p, read, run⟩ := bound run
@@ -88,7 +94,7 @@ theorem hpcc_none (run : scalar.image_has_hpcc im = ok false) :
       | true => simp at run
       | false =>
       obtain ⟨j, add, run⟩ := bound run
-      exact .inr ⟨p, j, read, fun is => by simp [is] at kind, add, run⟩
+      exact .inr ⟨p, j, read, ⟨fun is => by simp [is] at kind, fun _ is => by simp [is] at kind, fun _ is => by simp [is] at kind⟩, add, run⟩
     · exact .inl ‹_›
 
 /-- **An image without Swift** has no Swift timer packet. -/

@@ -122,14 +122,15 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off :
     (answered : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
       ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf im g.flow = some f →
         ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val)
-    (alone : ∃ used, validate.hpcc.alone im = ok (.Ok used)) (tokened : Start.Tokened im) (hears : Hears im) (ticked : Ticked im) (paused : Paused im) (driven : ∃ h, scalar.handlers im = ok h ∧ flagsOf h = (HPCC, SPRAY, SWIFT))
+    (alone : ∃ used, validate.hpcc.alone im = ok (.Ok used)) (tokened : Start.Tokened im) (hears : Hears im) (ticked : Ticked im) (paused : Paused im)
+    (unstarted : Unstarted im) (attempted : Attempted im) (recorded : Recorded im) (plain : Plain im) (replied : Replied im) (driven : ∃ h, scalar.handlers im = ok h ∧ flagsOf h = (HPCC, SPRAY, SWIFT))
     (hpcc : HPCC = true → OnSpec.HpccChecked im := by exact nofun) : Accepted HPCC SPRAY SWIFT im last := by
   have screened : Screened HPCC SPRAY im := by
     cases SWIFT with
     | false => exact p.toScreened
     | true => obtain ⟨rfl, rfl, p⟩ := p; exact p.toScreened
   exact { screened, watching with
-    flows, packets, recovery, vetted, constants, numbered, rates, stages, staging, answered, alone, tokened, hears, ticked, paused, driven
+    flows, packets, recovery, vetted, constants, numbered, rates, stages, staging, answered, alone, tokened, hears, ticked, paused, unstarted, attempted, recorded, plain, replied, driven
     asked := fun s ms g mg _ => screened.asked s ms g mg
     ports := screened.homed
     hpcc := fun on => hpcc (by simpa using screened.flag.symm.trans on)
@@ -174,13 +175,15 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max : term =
     numbered := .of (by decide +kernel)
     rates := rates
     stages := startable
-    unreleased := unreleased
-    issued := issued
+    unstarted := unstarted
+    attempted := attempted
     sequenced := sequenced
     fit := fit
     tokened := tokened
     hears := hears
-    separate := separate
+    recorded := recorded
+    plain := plain
+    replied := replied
     staging := staging
     answered := answered
     ticked := ticked

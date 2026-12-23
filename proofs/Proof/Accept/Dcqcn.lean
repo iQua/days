@@ -25,6 +25,6 @@ notes_premise
 /-- **The validator accepted the image.** -/
 theorem image_accepted : ∃ last, Accepted false false false compiled last := by
   obtain ⟨last, packets⟩ := noted
-  exact ⟨last, accepted_of rfl (claimed := []) Small.Dcqcn.approved Small.Dcqcn.watching recovery vetted constants (.of (by decide +kernel)) rates (.flat (by look [])) (Small.Dcqcn.staging _) routed packets answered alone tokened hears ticked paused (by handlers_chosen)⟩
+  exact ⟨last, accepted_of rfl (claimed := []) Small.Dcqcn.approved Small.Dcqcn.watching recovery vetted constants (.of (by decide +kernel)) rates (.flat (by look [])) (Small.Dcqcn.staging _) routed packets answered alone tokened hears ticked paused unstarted attempted recorded plain replied (by handlers_chosen)⟩
 
 end DispatchProof.Accept.Dcqcn

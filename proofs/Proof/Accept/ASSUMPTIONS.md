@@ -34,8 +34,13 @@ One line for each fact that a theorem here takes and that no extracted function 
 - **The closures.** [Readers.lean](Readers.lean) and [Notes.lean](Notes.lean) say what a closure of `validate.rs` reads and writes, and
   `forwardHops` ([PacketWalks.lean](../Dispatch/PacketWalks.lean)) what `for_each_forward_hop` lists. They are reviewed against the Rust.
 - **The rows.** A field under "Rows" says that the check of one row returned `Ok` for each row. The loop and the lookup around it are not extracted.
-- **Rows that state a fact and not a call.** `unreleased`, `issued` and `separate`. `validate.rs` checks them, in its text or with a function
-  that the field does not name.
+- **`unstarted` and `attempted`.** That `validate_generators` calls `tcp::unreleased` for each TCP sender whose stage has not started, `senders::scheduled`
+  for each one that has its next packet, and `tcp::attempts` for each other one that waits, with the number of LPs and the counter of the host.
+  No image here has a TCP sender with a stage, or one that waits at the start, so these images say nothing about `tcp::unreleased` and `tcp::attempts`.
+- **`recorded`, `plain` and `replied`.** That `validate_generators` calls `selective::records` for each host with selective state and refuses a
+  Go-back-N receiver for which `selective::recorded` returns `true`, and that `validate_roce_packets` checks each Go-back-N reply with `qp::packet` or
+  `selective::packet`. The closure of `qp::packet` reads a receiver of the flow. No image here has such a reply at the start, so these images
+  say nothing about `replied`.
 - **`alone`, `planned` and `paused`.** That `validate_hpcc_state` calls `hpcc::alone`, `validate_spray_image` calls `spray::plan` for the plan of
   the image, and `validate_credit` calls `image_has_credit` and then `credit::pausing` for each switch.
 - **`driven`.** That `run_scalar_event_loop` calls `scalar::handlers` for its image and takes the flags of `flagsOf`. This is the driver of the

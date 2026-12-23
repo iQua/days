@@ -1,5 +1,7 @@
 import Proof.Accept.Notes
 import Proof.Accept.Rows
+import Proof.Accept.Records
+import Proof.Accept.TcpRows
 import Proof.Dispatch.WholeRun
 import Proof.Dispatch.MonitorLanes
 import Proof.Dispatch.OnSpec.Checked
@@ -141,13 +143,15 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   numbered : OnSpec.PacketsApart im
   rates : OnSpec.RatesAll im
   stages : OnSpec.Startable im
-  unreleased : ∀ s ∈ im.host_states.val, HostArm.Unreleased s.generators.val s.stages.val
-  issued : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, HostArm.IdsIssued im.nodes.val.length s.next_payload_seq.val g
+  unstarted : Unstarted im
+  attempted : Attempted im
   sequenced : Sequenced im
   fit : Fit im
   tokened : Tokened im
   hears : Hears im
-  separate : Edges.Separate im
+  recorded : Recorded im
+  plain : Plain im
+  replied : Replied im
   staging : Staging im (marked im)
   /-- A receiver has a sender of its flow, and the reply that `packets::senders` counts with is no larger than its own. -/
   answered : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (receiversOf s) s.roce_selective,
@@ -349,11 +353,11 @@ theorem Accepted.timers (a : Accepted HPCC SPRAY SWIFT im last) :
     · exact absurd rfl tick
     · exact absurd rfl drain
     · cases HPCC with
-      | false => exact absurd kind ((hpcc_none flag).2 d mem)
+      | false => exact absurd kind ((hpcc_none flag).2 d mem).1
       | true => exact .inr ⟨rfl, rfl⟩
   · rintro rfl
     obtain ⟨rfl, _⟩ := swift rfl
-    exact (hpcc_none flag).2
+    exact fun d mem => ((hpcc_none flag).2 d mem).1
 
 /-- **The checks of the senders and receivers**, as the theorems about the steps of a run ask for them. -/
 theorem Accepted.checked (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Checked im := { a with silent := a.staging.notices }
@@ -361,6 +365,10 @@ theorem Accepted.checked (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Checke
 /-- **The premises of `whole_run` about the image.** -/
 theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible HPCC SPRAY SWIFT im ∧ Staging im (marked im) := by
   obtain ⟨flag, moded, alone, swift, _⟩ := flags_of a.driven a.unmixed
+  have hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length := by simpa [slice_val] using (Slots.state_slots a.slots).1
+  have dense : ∀ (i : Nat) (d : image.NodeDescriptor), im.nodes.val[i]? = some d → d.id.val = i := fun i d at' => by
+    obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
+    simpa [slice_val, eq] using node_ids_dense a.nodeIds i (by simpa [slice_val] using inside)
   have screened : Screened HPCC SPRAY im :=
     { a with
       flag, moded, alone
@@ -375,6 +383,16 @@ theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible H
       tokens := Senders.tokens a.tokened
       claims := a.ticked.claims
       made := by obtain ⟨_, ⟨reserved⟩, counts⟩ := a.reserved; exact a.allocated.made reserved counts
+      unreleased := a.unstarted.unreleased
+      issued := a.attempted.issued a.unstarted hosts dense fun s ms g mg t kind => by
+        have asks := a.asks s ms g mg
+        simp only [Asked, kind] at asks
+        obtain ⟨left, _, _, _, status, _⟩ := asks
+        exact ⟨left, status⟩
+      separate := separate_of a.recorded a.plain a.replied a.alone.choose_spec hosts dense fun q mq is => by
+        cases HPCC with
+        | true => exact flag
+        | false => have := (hpcc_none flag).2 q mq; rcases is with ⟨h, is⟩ | ⟨h, is⟩ <;> simp_all
       apart := by rintro rfl; exact (alone_checked a.alone.choose_spec flag).1 }
   refine ⟨?_, a.staging⟩
   cases SWIFT with

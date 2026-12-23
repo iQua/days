@@ -594,11 +594,11 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      case, so `first_run` said nothing about an image with a plain DCQCN source.
    - `issued`: the host issued the ids that its TCP senders hold
      (`HostArm.IdsIssued`). A scheduled TCP sender has a packet id below the
-     counter of its host (`validate_scheduled_payload_sequence`). An active timer
+     counter of its host (`validate.senders.scheduled`). An active timer
      has the id of an attempt below the counter, and so has the last attempt of a
-     sender with data in flight (`validate_blocked_tcp_timer`). A sender with an
-     active timer is not scheduled (`validate.tcp.status`). The arms keep these
-     facts in the run (`Still.issued`).
+     sender with data in flight (`validate.tcp.attempts`). A sender with an
+     active timer is not scheduled (`validate.tcp.status`). `Accepted` has the
+     returns of the three calls. The arms keep these facts in the run (`Still.issued`).
 
    **One run, ready for its arms.** `Launch.setting` ([Setup.lean](Setup.lean))
    is the `Setting` of a real run, and `Passed.whole` proves `Whole` for it:
@@ -804,9 +804,8 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      `validate_packets_and_derive_delays` refuses `size_bytes == 0`, which is
      the premise `full`.
    - `unreleased`, a premise of `Starts.still`: a TCP sender whose stage is not
-     released is `Blocked` and has sent nothing. The compiler builds it so.
-     `tcp::unreleased` checks the counters but not yet the status `Blocked`, so
-     this one is a premise about the image and not about a check.
+     released is `Blocked` and has sent nothing. `tcp::unreleased` checks it, and
+     `Accepted` has its return.
    - `Stands`: `validate_payload_egress` for each held packet and
      `validate_events` for each arrival. A PFC or credit frame of the image has
      one arrival event, and `validate_events` refuses a completion of one.

@@ -79,9 +79,8 @@ The theorems do not say everything about a run:
 
 `Accepted` lists what the validator checked. Most of its fields are
 the return of an extracted check, for a table or for each of its rows. The other fields
-state facts: `unreleased`, `issued`, `separate`, `numbered` and `stages`, and
-parts of `bound` and `recovery`. Only reading joins the calls and these facts to
-`validate.rs`. No field comes from
+state facts: `numbered` and `stages`, and parts of `bound` and `recovery`. Only
+reading joins the calls and these facts to `validate.rs`. No field comes from
 the scenario compiler alone, so the theorems also cover checkpoints and edited
 images that the validator accepts. The other premises are about the driver and its tables, which are
 reviewed, and about the containers of the event queue and the memory, which are

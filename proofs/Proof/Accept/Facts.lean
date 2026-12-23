@@ -35,10 +35,33 @@ theorem allocated_of {im : Start.Image} (made : ∀ q ∈ im.initial_packets.val
       simp only [bind_ok, ↓reduceIte, lift, read]
       rw [if_neg (by simpa [UScalar.le_equiv] using low)]
 
-theorem unreleased_of {l : List image.FlowGeneratorState} {stages : List (Option image.CollectiveStage)}
-    (each : ∀ p ∈ l.zip stages, ∀ s, p.2 = some s → s.activated = false → ∀ t, p.1.kind = .Tcp t →
-      p.1.next_emission.status = .Blocked ∧ t.next_sequence.val = 0) : Unreleased l stages :=
-  fun _ _ s t one two off kind => each _ (paired one two) s rfl off t kind
+/-- `Unstarted`, for an image where no TCP sender has a stage that has not started. -/
+theorem unstarted_of {im : Start.Image} (each : ∀ s ∈ im.host_states.val, ∀ p ∈ s.generators.val.zip s.stages.val, ∀ stage, p.2 = some stage →
+    stage.activated = false → ∀ t, p.1.kind ≠ .Tcp t) : Unstarted im :=
+  fun s ms _ _ t stage one two off kind => absurd kind (each s ms _ (paired one two) stage rfl off t)
+
+theorem scheduled_of {p : event.PayloadId} {owner : event.NodeId} {nodes next emitted : U64} (above : owner.val ≤ p.val) (some' : nodes.val ≠ 0)
+    (grid : (p.val - owner.val) % nodes.val = 0) (below : (p.val - owner.val) / nodes.val < next.val) (new : emitted.val ≤ (p.val - owner.val) / nodes.val) :
+    validate.senders.scheduled p owner nodes next emitted = ok (.Ok ()) := by
+  obtain ⟨o, sub, offset, _⟩ := Protocols.success (U64.sub_spec (x := p) (y := owner) above)
+  obtain ⟨r, rem, rest⟩ := Protocols.success (UScalar.rem_spec o some')
+  obtain ⟨q, div, quotient⟩ := UScalar.div_spec o some'
+  have zero : r = 0#u64 := UScalar.eq_of_val_eq (by rw [rest, offset]; simpa using grid)
+  unfold validate.senders.scheduled
+  rw [ite_eq_right (by simpa [UScalar.lt_equiv] using above), ite_eq_right (fun is => some' (congrArg UScalar.val is)), sub, bind_ok, rem, bind_ok, zero]
+  simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, div, bind_ok]
+  rw [ite_eq_right (by rw [ge_iff_le, UScalar.le_equiv, quotient, offset]; omega), ite_eq_right (by rw [UScalar.lt_equiv, quotient, offset]; omega)]
+
+/-- `Attempted`, for an image where no TCP sender waits. -/
+theorem attempted_of {im : Start.Image} (some' : im.nodes.val.length ≠ 0) (each : ∀ d ∈ im.nodes.val, d.kind = .Host → ∀ s,
+    im.host_states.val[d.state_slot.val]? = some s → ∀ g ∈ s.generators.val, (∃ t, g.kind = .Tcp t) → g.next_emission.status ≠ .Blocked ∧
+      (g.next_emission.status = .Scheduled → let p := g.next_emission.payload.val; d.id.val ≤ p ∧ (p - d.id.val) % im.nodes.val.length = 0 ∧
+        (p - d.id.val) / im.nodes.val.length < s.next_payload_seq.val ∧ g.packets_emitted.val ≤ (p - d.id.val) / im.nodes.val.length)) : Attempted im := by
+  intro d md host s at' i g t there kind nodes eq
+  obtain ⟨awake, first⟩ := each d md host s at' g (List.mem_of_getElem? there) ⟨t, kind⟩
+  refine ⟨fun is => ?_, fun is => absurd is awake⟩
+  obtain ⟨above, grid, below, new⟩ := first is
+  exact scheduled_of above (eq ▸ some') (eq ▸ grid) (eq ▸ below) (eq ▸ new)
 
 set_option hygiene false in
 /-- One goal for each sender of the image with its stage. -/
@@ -52,6 +75,20 @@ theorem routed : RoutedBy compiled :=
   ⟨Unit, Unit, answers' _ _ (.Ok ()), (), (), by
     compute [answers', reads, carrier, senderOf, staged, computes, notifies, no_places, validate.PhysicalLocation.read_discriminant]⟩
 theorem ticked : Ticked compiled := by unfold Ticked; look [validate.senders.tick, image.PacketKind.is_timer_token]
+theorem unstarted : Unstarted compiled := by
+  refine unstarted_of ?_
+  pairs; look []
+theorem attempted : Attempted compiled := by
+  refine attempted_of ?_ ?_ <;> look []
+theorem recorded : Recorded compiled := by
+  unfold Recorded
+  look []
+  try compute
+theorem plain : Plain compiled := by
+  unfold Plain
+  look [HostArm.receiversOf]
+  try compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]
+theorem replied : Replied compiled := by unfold Replied; look []
 theorem tokened : Start.Tokened compiled := by
   unfold Start.Tokened
   look [Start.tokenOf]
@@ -73,17 +110,7 @@ set_option hygiene false in
 macro "list_premises" : command => `(
 theorem made : ∀ q ∈ compiled.initial_packets.val, ∀ d ∈ compiled.nodes.val, d.id.val = q.id.val % compiled.nodes.val.length →
     q.id.val / compiled.nodes.val.length < nextId compiled d := by look [nextId]
-theorem unreleased : ∀ s ∈ compiled.host_states.val, HostArm.Unreleased s.generators.val s.stages.val := by
-  intro s ms
-  refine unreleased_of ?_
-  revert s
-  pairs; look []
-theorem issued : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val,
-    HostArm.IdsIssued compiled.nodes.val.length s.next_payload_seq.val g := by
-  unfold HostArm.IdsIssued; look []
 theorem ranked : Ranked compiled := by look [Ranked]
-theorem separate : Edges.Separate compiled := by
-  constructor <;> look [kindOf, edgeOf, HostArm.receiversOf, Edges.Cumulative, Edges.Unrecorded, HostArm.recorded]
 theorem segments : ∀ q ∈ compiled.initial_packets.val, kindOf q.kind = .data → ∀ s ∈ compiled.host_states.val,
     ∀ g ∈ s.generators.val, g.flow = q.flow → (∃ t, g.kind = .Tcp t) → ∃ d, q.kind = .TcpData d := by look [kindOf])
 
