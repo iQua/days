@@ -1345,8 +1345,6 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
      TCP segment.
    - `EmptyTimers` (a part of `Starting`): the sender of a compute stage of the
      image has packets of 0 bytes. `validate_compute_stage` checks it.
-   - `roce_data_spec` needs a valid receiver before the call
-     (`validReceiverState`). The run does not supply this yet.
 
    **The arm `host_packet_arrival`.**
    [ArrivalArm.lean](ArrivalArm.lean) proves `Arm` (`spray_arrival_arm`) for a
