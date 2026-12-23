@@ -24,15 +24,18 @@ def Held (g : FlowGeneratorState) (r : RoceGenerator) (s : RoceSelectiveSenderSt
 def Rested (c : Config) (y : SelectiveSenderState) : Prop :=
   y.pacer ≠ .armed ∧ hasSendWork c y = true ∧ y.status ≠ .stopped
 
-theorem settle_waits {c : Config} {b : Nat} {y : SelectiveSenderState}
-    (waits : waitsOn c (settleSelective c b y y.status) = true) : Rested c y := by
+theorem settle_waits_at {c : Config} {b : Nat} {y : SelectiveSenderState} {q : Status}
+    (waits : waitsOn c (settleSelective c b y q) = true) : y.pacer ≠ .armed ∧ hasSendWork c y = true ∧ q ≠ .stopped := by
   simp only [waitsOn, Bool.and_eq_true, decide_eq_true_eq, settle_work] at waits
   obtain ⟨parked, work⟩ := waits
   have off : y.pacer ≠ .armed := fun on => by
-    rw [(settle_armed c b y y.status).mpr on] at parked; cases parked
+    rw [(settle_armed c b y q).mpr on] at parked; cases parked
   refine ⟨off, work, fun stop => ?_⟩
-  rw [settle_parked c b y y.status work off, ite_eq_left stop] at parked
+  rw [settle_parked c b y q work off, ite_eq_left stop] at parked
   cases parked
+
+theorem settle_waits {c : Config} {b : Nat} {y : SelectiveSenderState}
+    (waits : waitsOn c (settleSelective c b y y.status) = true) : Rested c y := settle_waits_at waits
 
 theorem state_waits {g r s} {c : Config} :
     waitsOn c (selectiveSenderState g r s) = true ↔ Rested c (selectiveSenderState g r s) := by

@@ -14,9 +14,6 @@ open SelectiveSpec SelectiveProof
 
 variable {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator} {s s' : roce_selective.RoceSelectiveSenderState}
 
-/-- The pair waits for something else than its window and can still send: the link may have it in its sets. -/
-def waitsOn (c : Config) (x : SelectiveSenderState) : Bool := x.pacer = .parked && hasSendWork c x
-
 theorem leaves_of (live : Live g r s) {b : Bool} (run : scalar.selective.should_remove_pause_park g r s = ok b) (size : Nat) :
     b = !(waitsOn (selectiveConfig r s size) (selectiveSenderState g r s)) := by
   unfold scalar.selective.should_remove_pause_park at run
