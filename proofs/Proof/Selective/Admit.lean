@@ -1,4 +1,4 @@
-import Proof.Selective.Sender
+import Proof.Selective.Settle
 
 /-!
 # Checkpoint admission and cut preservation for R25 selective recovery
@@ -15,24 +15,6 @@ open Aeneas Aeneas.Std Result Protocols RustTime RustTime.image RustTime.roce
 open PfcControl.Grid (senderConfig status)
 
 /-! ## Local monadic and scalar admission helpers -/
-
-private theorem bind_eq_ok {α β : Type u} {m : Result α} {f : α → Result β} {b : β}
-    (h : (do let a ← m; f a) = ok b) : ∃ a, m = ok a ∧ f a = ok b := by
-  cases hm : m.match with
-  | ok a =>
-    have hok : m = ok a := Result.match.isOk.mp hm
-    rw [hok, bind_ok] at h
-    exact ⟨a, hok, h⟩
-  | vis e k =>
-    have hvis : m = Result.vis e k := Result.match.isVis.mp hm
-    rw [hvis, bind_vis] at h
-    have hm' := congrArg Result.match h
-    simp [Result.match.vis, Result.match.ok] at hm'
-  | div =>
-    have hdiv : m = Result.div := Result.match.isDiv.mp hm
-    rw [hdiv, bind_div] at h
-    have hm' := congrArg Result.match h
-    simp [Result.match.div, Result.match.ok] at hm'
 
 private theorem ok_err_ne_ok {α β : Type _} {e : β} {x : α}
     (h : ok (core.result.Result.Err e) = ok (core.result.Result.Ok x)) : False := by

@@ -181,3 +181,36 @@ fn fresh_roce_loss_feedback_modes_and_window_parks() {
         leanguard_transport::accept(dir.path());
     }
 }
+
+#[test]
+#[ignore = "requires lake build days_roce_check"]
+fn selective_idle_tick_is_accepted() {
+    let image = days::scenario::compile_config("tests/selective_idle_tick.toml").unwrap();
+    let run = days_executor::run_scalar_with_observations(
+        &image,
+        None,
+        days_executor::ObservationMode::Full,
+    )
+    .unwrap();
+    let rows = &run.diagnostics.unwrap().mechanism_transitions;
+    let dir = tempfile::tempdir().unwrap();
+    let mut checker = Command::new("lean/.lake/build/bin/days_roce_check");
+    checker.arg("selective-trace");
+    for (log, csv) in [
+        (
+            "sender",
+            days_executor::roce_selective_sender_transitions_csv(rows),
+        ),
+        (
+            "receiver",
+            days_executor::roce_selective_receiver_transitions_csv(rows),
+        ),
+        ("dcqcn", days_executor::dcqcn_transitions_csv(rows)),
+    ] {
+        let path = dir.path().join(log);
+        fs::write(&path, csv.unwrap()).unwrap();
+        checker.arg(path);
+    }
+    let output = checker.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+}

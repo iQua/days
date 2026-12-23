@@ -385,6 +385,11 @@ fn send(
     now: u64,
     flow: FlowId,
 ) -> Result<(Option<RoceEmission>, Option<u64>), ExecutionError> {
+    // The last queued repair can be acknowledged after this tick was armed. A tick that finds
+    // no packet earns no credit.
+    let Some(ord) = next_ordinal(sender, selective) else {
+        return Ok((None, None));
+    };
     let overflow = ExecutionError::CounterOverflow(node);
     let scale = pacing_credit_scale(1).ok_or(overflow)?;
     let tick = pacing_tick_credit(
@@ -397,9 +402,6 @@ fn send(
         .credit_quanta
         .checked_add(tick)
         .ok_or(overflow)?;
-    let Some(ord) = next_ordinal(sender, selective) else {
-        return Ok((None, None));
-    };
     let mtu = sender.pacer.mtu_bytes;
     let total = sender.pacer.total_bytes;
     let size = size_of_ord(mtu, total, ord);

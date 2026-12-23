@@ -1127,3 +1127,52 @@ retransmit_timeout_ns = 200000
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
     assert_metal_matches_summary(&credit_image, "selective_credit");
 }
+
+/// A pacing tick that finds no packet to send parks the pacer and earns no credit.
+#[test]
+fn selective_idle_tick_earns_no_credit() {
+    let image = compile_config_with_route_workers(
+        Path::new("tests/selective_idle_tick.toml"),
+        RouteWorkers::serial(),
+    )
+    .expect("lowers cleanly");
+    let scalar =
+        run_scalar_with_observations(&image, None, ObservationMode::Full).expect("scalar succeeds");
+    let idle: Vec<_> = scalar
+        .diagnostics
+        .as_ref()
+        .unwrap()
+        .mechanism_transitions
+        .iter()
+        .filter_map(|r| match r {
+            MechanismTransitionRecord::RoceSelective(inner) => match inner.as_ref() {
+                RoceSelectiveTransitionRecord::Sender(s)
+                    if s.kind == RoceSelectiveSenderKind::Tick
+                        && s.before.snd_una < s.total_bytes
+                        && s.before.bytes_emitted == s.total_bytes
+                        && s.before.pending_repair_count == 0 =>
+                {
+                    Some((s.key.time_ns, s.before.credit_quanta, s.after.credit_quanta))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(idle, [(48_000, 0, 0)]);
+    for workers in [1, 4] {
+        let cpu = run_cpu_with_observations(
+            &image,
+            None,
+            CpuConfig {
+                workers,
+                ..CpuConfig::default()
+            },
+            ObservationMode::Full,
+        )
+        .expect("cpu succeeds");
+        assert_eq!(scalar, cpu.result);
+    }
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    assert_metal_matches_summary(&image, "idle_tick");
+}
