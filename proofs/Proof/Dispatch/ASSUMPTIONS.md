@@ -24,9 +24,9 @@ in every mode and, in Full observation, the recorded packets, the departures and
   that a successful call of `resumable_packets` returns, which a later run needs, are those that the model lists.
 - *`run_on_spec`* ([Run.lean](OnSpec/Run.lean)) and *`swift_run_on_spec`* ([SwiftRun.lean](OnSpec/SwiftRun.lean)) are about
   the protocols: each step of such a run is the step of its protocol's specification (`OnSpec`), or it is one of
-  the steps listed in `Unlinked` ([OnSpec.lean](OnSpec.lean)) and `SwiftUnlinked`. The two lists say what is not covered. Today they have,
-  at a host with stages, the pause frames, the credit returns and the packets of constant sources, with Swift and without. At each host
-  they have the senders and receivers of HPCC, with the pause frames and credit returns that reach a host in a run with HPCC.
+  the steps listed in `Unlinked` ([OnSpec.lean](OnSpec.lean)) and `SwiftUnlinked`. The two lists say what is not covered. Today they have
+  the packets of constant sources at a host with stages, and at each host the senders and receivers of HPCC, with the pause frames and
+  credit returns that reach a host in a run with HPCC.
 - *The byte counter of HPCC* is defined for switch ports on a forward HPCC route. At any other port the shipped code leaves
   the counter as it is; the row (`Counts`) proves this, and that no HPCC data packet leaves there. It is a statement about the code
   and not a step of `HpccSpec`.
@@ -1358,9 +1358,11 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      the timers of the other flows as they were.
    - `selective_data_spec` needs a valid receiver (`ReceiverInv`), and
      `selective_ack_spec` and `selective_nack_spec` need a valid pair
-     (`InDomain`). `recovering` ([SelectiveSound.lean](OnSpec/SelectiveSound.lean)) proves both in each state of a run without collectives.
+     (`InDomain`). `shipped_sided` ([StageRun.lean](OnSpec/StageRun.lean)) and `swift_sided`
+     ([StageSwiftRun.lean](OnSpec/StageSwiftRun.lean)) prove both in each state of a run, with collectives too.
    - `Reacts.spec` has the premises of `host_feedback_refines`, about the
-     pair before the call. `senders_sound` ([Senders.lean](OnSpec/Senders.lean)) and `healthy` ([SwiftStates.lean](OnSpec/SwiftStates.lean)) prove them in a run without collectives.
+     pair before the call. `shipped_sided` and `swift_sided` prove them in each state of a run, and `healthy`
+     ([SwiftStates.lean](OnSpec/SwiftStates.lean)) proves them for Swift.
    - `Returns`, for the kinds with an answer and for TCP acknowledgments: three facts about the image. The node
      tables have the same length, each node id is a position in the table,
      and a feedback packet starts at the declared target of its flow.

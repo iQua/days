@@ -18,10 +18,10 @@ variable {net : image.SimulationImage} {s₀ : image.HostState} {gens gens' : Li
 /-! ## The starts of stages -/
 
 /-- The stage of the sender at the place `i` has started, or the sender has none. -/
-abbrev Runs (stages : alloc.vec.Vec (Option image.CollectiveStage)) (i : Nat) : Prop := PfcControl.Host.activeAt stages.deref i = true
+abbrev HasStarted (stages : alloc.vec.Vec (Option image.CollectiveStage)) (i : Nat) : Prop := PfcControl.Host.activeAt stages.deref i = true
 
-theorem runs_iff {stages : alloc.vec.Vec (Option image.CollectiveStage)} {i : Nat} : Runs stages i ↔ ¬Dormant stages.val i := by
-  unfold Runs PfcControl.Host.activeAt Dormant
+theorem started_iff {stages : alloc.vec.Vec (Option image.CollectiveStage)} {i : Nat} : HasStarted stages i ↔ ¬Dormant stages.val i := by
+  unfold HasStarted PfcControl.Host.activeAt Dormant
   have same' : stages.deref.val = stages.val := by simp [alloc.vec.Vec.deref]
   rw [same']
   rcases stages.val[i]? with _ | _ | s
@@ -101,21 +101,21 @@ theorem _root_.DispatchProof.HostArm.LinkSound.opened {l : image.HostPfcState} (
   refine ⟨old.sets, old.order, fun i g₀ r₀ g' r' cls at₀ kind₀ bare class' at' kind' c w there => ?_⟩
   obtain ⟨g, was, ⟨rfl, same'⟩ | ⟨off, armed⟩⟩ := opens i g' at'
   · refine (old.stalled i g₀ r₀ g' r' cls at₀ kind₀ bare class' was kind' c w there).trans ?_
-    change _ ∧ Runs stages i ∧ _ ↔ _ ∧ Runs stages' i ∧ _
-    rw [runs_iff, runs_iff, same']
+    change _ ∧ HasStarted stages i ∧ _ ↔ _ ∧ HasStarted stages' i ∧ _
+    rw [started_iff, started_iff, same']
   · obtain ⟨on, _, r, kind⟩ := armed r' kind'
     have before := old.stalled i g₀ r₀ g r cls at₀ kind₀ bare class' was kind c w there
-    exact ⟨fun h => absurd off (runs_iff.mp (before.mp h).2.1), fun h => absurd h.2.2 (armed_stalled on)⟩
+    exact ⟨fun h => absurd off (started_iff.mp (before.mp h).2.1), fun h => absurd h.2.2 (armed_stalled on)⟩
 
-theorem HeldSets.opened (old : HeldSets net (Runs stages) gens sel link) (opens : Opened gens gens' stages.val stages'.val) :
-    HeldSets net (Runs stages') gens' sel link := by
+theorem HeldSets.opened (old : HeldSets net (HasStarted stages) gens sel link) (opens : Opened gens gens' stages.val stages'.val) :
+    HeldSets net (HasStarted stages') gens' sel link := by
   intro l is i g' r' s cls at' kind' look class' c w there
   obtain ⟨g, was, ⟨rfl, same'⟩ | ⟨asleep, armed⟩⟩ := opens i g' at'
   · refine (old l is i g' r' s cls was kind' look class' c w there).trans ?_
-    rw [runs_iff, runs_iff, same']
+    rw [started_iff, started_iff, same']
   · obtain ⟨on, flow, r, kind⟩ := armed r' kind'
     have before := old l is i g r s cls was kind (flow ▸ look) (flow ▸ class') c w there
-    exact ⟨fun h => absurd asleep (runs_iff.mp (before.mp h).2.1), fun h => absurd h.2.2 (armed_held on)⟩
+    exact ⟨fun h => absurd asleep (started_iff.mp (before.mp h).2.1), fun h => absurd h.2.2 (armed_held on)⟩
 
 end
 
@@ -125,12 +125,12 @@ end
     Go-back-N, `pairs` for selective recovery. -/
 structure LinkSide (net : image.SimulationImage) (s₀ : image.HostState) (k : HostArm.Kept) : Prop where
   plain : ∀ l, k.state.pfc = some l → LinkSound net s₀ k.state.generators.val k.state.stages.deref l
-  pairs : HeldSets net (Runs k.state.stages) k.state.generators.val k.state.roce_selective k.state.pfc
+  pairs : HeldSets net (HasStarted k.state.stages) k.state.generators.val k.state.roce_selective k.state.pfc
 
 /-- The step changes nothing of a pair that the link reads. -/
-def Rests (g g' : image.FlowGeneratorState) : Prop := Quiet g g' ∧ Carry g g'
+def Unmoved (g g' : image.FlowGeneratorState) : Prop := Quiet g g' ∧ Carry g g'
 
-theorem Rests.none {g g' : image.FlowGeneratorState} (other : Unpaired g') : Rests g g' := ⟨.none other, .none other⟩
+theorem Unmoved.none {g g' : image.FlowGeneratorState} (other : Unpaired g') : Unmoved g g' := ⟨.none other, .none other⟩
 
 theorem Path.mono {R S : image.FlowGeneratorState → image.FlowGeneratorState → Prop} (one : ∀ {g g'}, R g g' → S g g') (path : Path R gens gens') :
     Path S gens gens' := List.Forall₂.imp (fun _ _ all => Relation.ReflTransGen.mono (p := S) (fun _ _ => one) _ _ all) path
@@ -141,11 +141,11 @@ variable {k k' : HostArm.Kept}
 
 /-- With the valid state of the senders this is the whole state of the pairs with selective records. -/
 theorem whole (old : LinkSide net s₀ k) (side : Sided net s₀ k) :
-    Recovers false net (Runs k.state.stages) k.state.generators.val k.state.roce_selective k.state.pfc :=
+    Recovers false net (HasStarted k.state.stages) k.state.generators.val k.state.roce_selective k.state.pfc :=
   ⟨side.pairs.live, fun _ => side.sides.order, fun _ => old.pairs, side.pairs.receivers⟩
 
 /-- A step that moves no pair into a wait or out of one, and no set of the link. -/
-theorem quiet (old : LinkSide net s₀ k) (k' : HostArm.Kept) (path : Path Rests k.state.generators.val k'.state.generators.val)
+theorem quiet (old : LinkSide net s₀ k) (k' : HostArm.Kept) (path : Path Unmoved k.state.generators.val k'.state.generators.val)
     (stages : k'.state.stages = k.state.stages) (records : k'.state.roce_selective = k.state.roce_selective)
     (sets : ∀ l', k'.state.pfc = some l' → ∃ l, k.state.pfc = some l ∧ l'.paused_by_controller = l.paused_by_controller ∧
       l'.pause_parked = l.pause_parked) : LinkSide net s₀ k' := by
@@ -158,7 +158,7 @@ theorem quiet (old : LinkSide net s₀ k) (k' : HostArm.Kept) (path : Path Rests
       obtain ⟨l, was, _, parked⟩ := sets l' is; exact ⟨l, was, parked⟩
 
 theorem moves (old : LinkSide net s₀ k) (k' : HostArm.Kept)
-    (path : Path Rests k.state.generators.val k'.state.generators.val) (stages : k'.state.stages = k.state.stages)
+    (path : Path Unmoved k.state.generators.val k'.state.generators.val) (stages : k'.state.stages = k.state.stages)
     (records : k'.state.roce_selective = k.state.roce_selective) (link : k'.state.pfc = k.state.pfc) : LinkSide net s₀ k' :=
   old.quiet k' path stages records fun l' is => ⟨l', link ▸ is, rfl, rfl⟩
 
@@ -171,8 +171,8 @@ theorem one (old : LinkSide net s₀ k) (sound : List.Forall₂ (Sound net s₀)
     (plain : ∀ flow, Bare s₀.roce_selective flow → Bare k.state.roce_selective flow) (k' : HostArm.Kept) (position : Usize)
     (g g' : image.FlowGeneratorState) (at' : k.state.generators.val[position.val]? = some g)
     (gens : k'.state.generators = k.state.generators.set position g') (stages : k'.state.stages = k.state.stages)
-    (touch : Touches k.state.pfc k'.state.pfc position (Agrees net k.state.roce_selective (Runs k.state.stages position.val) g g'))
-    (pairs : Recovers false net (Runs k.state.stages) (k.state.generators.val.set position.val g') k'.state.roce_selective k'.state.pfc) :
+    (touch : Touches k.state.pfc k'.state.pfc position (Agrees net k.state.roce_selective (HasStarted k.state.stages position.val) g g'))
+    (pairs : Recovers false net (HasStarted k.state.stages) (k.state.generators.val.set position.val g') k'.state.roce_selective k'.state.pfc) :
     LinkSide net s₀ k' := by
   have list : k'.state.generators.val = k.state.generators.val.set position.val g' := by rw [gens, alloc.vec.Vec.set_val_eq]
   refine ⟨fun l' is => ?_, ?_⟩
@@ -187,11 +187,36 @@ theorem other (old : LinkSide net s₀ k) (side : Sided net s₀ k)
     (k' : HostArm.Kept) (position : Usize) (g g' : image.FlowGeneratorState) (at' : k.state.generators.val[position.val]? = some g)
     (gens : k'.state.generators = k.state.generators.set position g') (stages : k'.state.stages = k.state.stages)
     (records : k'.state.roce_selective = k.state.roce_selective)
-    (touch : Touches k.state.pfc k'.state.pfc position (Agrees net k.state.roce_selective (Runs k.state.stages position.val) g g'))
+    (touch : Touches k.state.pfc k'.state.pfc position (Agrees net k.state.roce_selective (HasStarted k.state.stages position.val) g g'))
     (bare : ∀ r', g'.kind = .Roce r' → recordFor k.state.roce_selective g'.flow = none) : LinkSide net s₀ k' :=
   old.one side.sides.sound plain k' position g g' at' gens stages touch
     (Recovers.one (old.whole side) (g' := g') at' single (fun _ _ => by rw [records]) (records ▸ side.pairs.receivers) (fun _ => touch.any)
       fun r' s' kind look => by rw [records, bare r' kind] at look; cases look)
+
+/-- A host that sends pays at most for the packet. -/
+theorem serves {HeapT M A Y : Type} {r : Setting HeapT M A Y} {write} {h : model.TransitionHandler} {a : Raw} {mark : Bool}
+    {id slot : Nat} {input : RoleState Rows .host} {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer}
+    {res : TransitionResult Rows .host} (old : LinkSide net s₀ input.privateState.rest)
+    (call : Serves r.image (writing write r.port) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    LinkSide net s₀ res.nextState.privateState.rest := by
+  obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := call
+  split at pick
+  · obtain ⟨_, rfl⟩ := pick; exact old.still _ rfl rfl rfl rfl
+  · obtain ⟨_, _, _, _, _, _, _, rfl⟩ := pick
+    refine old.quiet _ (.refl _) rfl rfl fun l' is => ?_
+    obtain ⟨l, was, rfl⟩ := Option.map_eq_some_iff.mp (show Option.map _ p.rest.state.pfc = some l' from is)
+    exact ⟨l, was, rfl, rfl⟩
+
+/-- A timeout of a TCP sender. -/
+theorem expires {input : RoleState Rows .host} {a : Raw} {plan : Plan HostArm.Kept} (old : LinkSide net s₀ input.privateState.rest)
+    (does : TcpTimeout.Timeouts input a plan) : LinkSide net s₀ plan.rest := by
+  cases does with
+  | stale => exact old.still _ rfl rfl rfl rfl
+  | due R =>
+    refine old.moves _ ((Path.expired_loop (fun due => .none (expired_unpaired due)) _ _ R.expires).trans ?_) rfl rfl rfl
+    have := Path.set (R := Unmoved) R.sender (.none (prepared_unpaired R.prepares))
+    rw [← R.stores] at this
+    exact this
 
 /-- **The counts and the starts of an event.** -/
 theorem opened (mid : LinkSide net s₀ k) (opens : Opened k.state.generators.val k'.state.generators.val k.state.stages.val k'.state.stages.val)
@@ -417,7 +442,7 @@ theorem paces {image : SimulationImage Rows} {timed : Nat → Option Content} (n
     obtain ⟨record, _, borrow⟩ := looks_record which
     by_cases pair : ∃ r, g.kind = .Roce r
     · obtain ⟨r, kind⟩ := pair
-      have runs : Runs input.privateState.rest.state.stages position.val := runs_iff.mpr fun dormant => by
+      have runs : HasStarted input.privateState.rest.state.stages position.val := started_iff.mpr fun dormant => by
         obtain ⟨r', is, still⟩ := side.sides.asleep _ g ⟨dormant, now.kinds first _ g r at' kind⟩ at'
         exact still.ticks is step
       have flow : g'.flow = _ := (congrArg Prod.fst fixed).trans own
@@ -441,7 +466,7 @@ theorem paces {image : SimulationImage Rows} {timed : Nat → Option Content} (n
         exact old.one sound plain _ position g g' at' rfl rfl (touch _ runs)
           (Recovers.ticks (old.whole side) at' single (own ▸ class') own kind fixed runs borrow repeats)
     · have other : Touches input.privateState.rest.state.pfc _ position (Agrees net input.privateState.rest.state.roce_selective
-          (Runs input.privateState.rest.state.stages position.val) g g') := .other (touch True trivial).any fun r is => absurd ⟨r, is⟩ pair
+          (HasStarted input.privateState.rest.state.stages position.val) g g') := .other (touch True trivial).any fun r is => absurd ⟨r, is⟩ pair
       refine old.other side plain single _ position g g' at' rfl rfl ?_ other fun r' is =>
         absurd is (fixed_unpaired fixed (fun r is => pair ⟨r, is⟩) r')
       by_cases hpcc : ∃ q, g.kind = .Hpcc q
@@ -492,14 +517,8 @@ theorem step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq : U64} 
   have still := old.still
   have moves := old.moves
   have serve : Serves r.image r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
-      LinkSide net s₀ res.nextState.privateState.rest := by
-    rintro ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩
-    split at pick
-    · obtain ⟨_, rfl⟩ := pick; exact still _ rfl rfl rfl rfl
-    · obtain ⟨_, _, _, _, _, _, _, rfl⟩ := pick
-      refine old.quiet _ (.refl _) rfl rfl fun l' is => ?_
-      obtain ⟨l, was, rfl⟩ := Option.map_eq_some_iff.mp (show Option.map _ p.rest.state.pfc = some l' from is)
-      exact ⟨l, was, rfl, rfl⟩
+      LinkSide net s₀ res.nextState.privateState.rest := fun call =>
+    old.serves (write := fun _ d => d) (by rw [writing_none rfl]; exact call)
   have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       LinkSide net s₀ res.nextState.privateState.rest := by
     rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩
@@ -528,7 +547,7 @@ theorem step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq : U64} 
         have named := now.occurs.named index found at'
         have mem := List.mem_of_getElem? at'
         rw [own'] at step
-        have touch := timeout_touches (active := Runs input.privateState.rest.state.stages position.val) named (side.good now first mem) step
+        have touch := timeout_touches (active := HasStarted input.privateState.rest.state.stages position.val) named (side.good now first mem) step
         obtain ⟨fixed, _⟩ := any_spares step named (counted g mem)
         rcases step with ⟨none', step⟩ | step | step | step
         · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, kept, _⟩ := step
@@ -542,13 +561,7 @@ theorem step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq : U64} 
         · obtain ⟨_, kind, _, _, _, _, _, _, rfl⟩ := step
           exact old.other side plain single _ position g _ at' rfl rfl rfl touch fun r' is => by cases is
     · rw [call.result]
-      cases call.does with
-      | stale => exact still _ rfl rfl rfl rfl
-      | due R =>
-        refine moves _ ((Path.expired_loop (fun due => .none (expired_unpaired due)) _ _ R.expires).trans ?_) rfl rfl rfl
-        have := Path.set (R := Rests) R.sender (.none (prepared_unpaired R.prepares))
-        rw [← R.stores] at this
-        exact this
+      exact old.expires call.does
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     rw [call.result]
@@ -572,7 +585,7 @@ end LinkSide
 /-! ## The whole run -/
 
 /-- **The link of the LP is in a good state.** A switch has its ports instead. -/
-def Linking (net : image.SimulationImage) : ∀ n : NodeDescriptor, RoleState Rows n.kind → Prop
+def HostLinks (net : image.SimulationImage) : ∀ n : NodeDescriptor, RoleState Rows n.kind → Prop
   | ⟨_, .host, slot⟩, st => ∀ s₀, net.host_states.val[slot]? = some s₀ → LinkSide net s₀ st.privateState.rest
   | ⟨_, .switch, _⟩, _ => True
 
@@ -582,10 +595,10 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {c : Containers HeapT M 
   {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)}
 
 /-- **The link of each host is in a good state at the start**: the image has it so. -/
-theorem Linking.start (p : Start.Passed im via) (bound : Start.Bound im) (recovery : Recovery im) {B : model.TransitionHandler → Body Rows}
+theorem HostLinks.start (p : Start.Passed im via) (bound : Start.Bound im) (recovery : Recovery im) {B : model.TransitionHandler → Body Rows}
     (start : Start.Starts im mode x)
     (run : Execution c d r.image (pinned (Dispatched B) origin) r.shape q before x y last final log frames after) :
-    ∀ n ∈ r.image.nodes, Linking im n (before.localState n) := by
+    ∀ n ∈ r.image.nodes, HostLinks im n (before.localState n) := by
   rintro ⟨id, role, slot⟩ mem
   cases role with
   | switch => trivial
@@ -613,17 +626,23 @@ theorem Linking.start (p : Start.Passed im via) (bound : Start.Bound im) (recove
       exact ((recovery.started (HPCC := false) p bound inH).held rfl).carry (.refl _) (fun _ => rfl) fun l' is => by
         obtain ⟨l, was, _, parked⟩ := link l' is; exact ⟨l, was, parked⟩
 
-/-- **The link of each host is in a good state in every state of a run**, with stages. `sided` is the state of the senders
-    (`shipped_sided`). -/
-theorem linking (p : Start.Passed im via) (bound : Start.Bound im) (recovery : Recovery im) (separate : Edges.Separate im)
-    (stages : Startable im) (off : r.HPCC = false) (own : r.net = im) (fits : r.fits = Edges.Fits r.net)
+/-- **The link of each host is in a good state in every state of a run**, if each call at a host keeps it so. `sided` is the state of the
+    senders (`shipped_sided` or `swift_sided`). -/
+theorem host_links (p : Start.Passed im via) (bound : Start.Bound im) (recovery : Recovery im) (own : r.net = im)
+    {B : model.TransitionHandler → Body Rows}
     (sided : ∀ {id slot : Nat} {e : DaysExecutor.Event} {input : RoleState Rows .host} {res : TransitionResult Rows .host},
       (⟨⟨id, .host, slot⟩, e, input, res⟩ : Frame Rows) ∈ frames → ∃ s₀, im.host_states.val[slot]? = some s₀ ∧ Sided im s₀ input.privateState.rest)
     (start : Start.Starts im mode x)
-    (run : Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
-    ∀ f ∈ frames, Linking im f.node f.input := by
+    (run : Execution c d r.image (pinned (Dispatched B) origin) r.shape q before x y last final log frames after)
+    (fits : r.fits = Edges.Fits r.net)
+    (step : ∀ {h : model.TransitionHandler} {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState Rows .host} {seq : U64} {rows : List Recorded}
+      {req : Option scalar.SupersededTimer} {res : TransitionResult Rows .host} {s₀ : image.HostState}, OccursAt im slot input.privateState.rest →
+        im.host_states.val[slot]? = some s₀ → a.key.phase.val = eventPhase (EventProof.kind a.kind) →
+        B h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res → (a.kind = .RemoteArrival → Told im r.values.content a) →
+        Sided im s₀ input.privateState.rest → LinkSide im s₀ input.privateState.rest → LinkSide im s₀ res.nextState.privateState.rest) :
+    ∀ f ∈ frames, HostLinks im f.node f.input := by
   subst own
-  refine (run.loop.always (Linking r.net) (Linking.start p bound recovery start run) ?_).1
+  refine (run.loop.always (HostLinks r.net) (HostLinks.start p bound recovery start run) ?_).1
   intro f mem old
   obtain ⟨member, h, a, mark, seq, rows, req, parent, _, called, _⟩ := run.loop.called f mem
   obtain ⟨x, s, sync, pending, eq⟩ := run.shown f mem
@@ -637,8 +656,19 @@ theorem linking (p : Start.Passed im via) (bound : Start.Bound im) (recovery : R
     subst eq
     intro s₁ first'
     cases first.symm.trans first'
-    exact LinkSide.step rfl off (occurs sync member) p.single stages.joined bound.controlled stages.staffed separate first (phased sync pending) called
-      (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) (Start.Passed.flow_of p) side (old s₀ first)
+    exact step (occurs sync member) first (phased sync pending) called
+      (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) side (old s₀ first)
+
+/-- **The link of each host is in a good state in every state of a run without Swift**, with stages. -/
+theorem linking (p : Start.Passed im via) (bound : Start.Bound im) (recovery : Recovery im) (separate : Edges.Separate im)
+    (stages : Startable im) (off : r.HPCC = false) (own : r.net = im) (fits : r.fits = Edges.Fits r.net)
+    (sided : ∀ {id slot : Nat} {e : DaysExecutor.Event} {input : RoleState Rows .host} {res : TransitionResult Rows .host},
+      (⟨⟨id, .host, slot⟩, e, input, res⟩ : Frame Rows) ∈ frames → ∃ s₀, im.host_states.val[slot]? = some s₀ ∧ Sided im s₀ input.privateState.rest)
+    (start : Start.Starts im mode x)
+    (run : Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
+    ∀ f ∈ frames, HostLinks im f.node f.input :=
+  host_links p bound recovery own sided start run fits fun now first phase called told side =>
+    LinkSide.step own off now p.single stages.joined bound.controlled stages.staffed separate first phase called told (Start.Passed.flow_of p) side
 
 end
 

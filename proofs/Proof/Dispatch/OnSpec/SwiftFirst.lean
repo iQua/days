@@ -38,7 +38,7 @@ theorem begins (start : Start.Starts compiled mode x) {id slot : Nat} (one : slo
   have copy := (List.forall₂_iff_get.mp start.hosts).2 slot (List.getElem?_eq_some_iff.mp at').1 inside
   simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp at').2] at copy
   refine ⟨_, copy, List.getElem?_eq_getElem inside, ⟨x, _, approved.toPassed.still start, List.getElem?_eq_getElem inside, rfl, rfl, rfl⟩, ?_⟩
-  refine OnSpec.Healthy.start approved.toPassed approved.bound vetted at' ?_ ?_ ?_ <;>
+  refine OnSpec.Healthy.start approved.bound vetted at' ?_ ?_ ?_ <;>
     (simp only [host, HostArm.erase]; rw [copy.1])
 
 /-- The pacing event of the image. -/

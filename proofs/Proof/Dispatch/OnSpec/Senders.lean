@@ -4,12 +4,11 @@ import Proof.Dispatch.Occurs
 import Proof.Dispatch.Frames
 import Proof.Dispatch.StartArms
 
-/-! # The senders of queue pairs and of DCQCN in a whole run
+/-! # The senders of queue pairs and of DCQCN
 
-The checks of the validator put each Go-back-N sender and each DCQCN source in a good state. Each call that writes one
-keeps it so (`Good.moved`, `Fed.moved`). So in each state of the run they are in a good state (`senders_sound`).
-
-This holds for an image without stages. The start of a stage also writes its sender, and that call is not covered yet. -/
+`Sound` says that a Go-back-N sender or a DCQCN source is in a good state. The checks of the validator give it at the start (`started`), each
+call that writes a sender keeps it (`Good.moved`, `Fed.moved`), and the start of a stage does too (`Launches.sounds`). `resting` puts this
+together: it holds in each state of a run. -/
 
 namespace DispatchProof.OnSpec
 
@@ -60,12 +59,6 @@ theorem started {im : image.SimulationImage} {via : Wiring.Choices} (p : Start.P
   · obtain ⟨_, _, _, _, _, _, _, check⟩ := bound.rated s inS g inG d kind
     exact Fed.start kind (bound.late s inS g inG d kind) check
 
-private theorem compose {T : Type} {P Q : T → T → Prop} (step : ∀ {x y z}, P x y → Q y z → P x z) {l m n : List T}
-    (one : List.Forall₂ P l m) (two : List.Forall₂ Q m n) : List.Forall₂ P l n := by
-  induction one generalizing n with
-  | nil => cases two; exact .nil
-  | cons h _ ih => cases two with | cons h' t => exact .cons (step h h') (ih t)
-
 section
 variable {net : image.SimulationImage} {slot : Nat} {k : HostArm.Kept} (now : OccursAt net slot k)
 include now
@@ -95,69 +88,6 @@ theorem OccursAt.bare (flow : event.FlowId) (plain : Edges.Cumulative net flow) 
   exact unrecorded_bare (plain.unrecorded still (slot := slot) (o := _) (by unfold others; rw [List.getElem?_mapIdx, host]; rfl))
 
 end
-
-variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
-
-/-- **Each step of a host keeps its senders in a good state.** -/
-theorem Senders.step {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState Rows .host} {seq : U64} {rows : List Recorded}
-    {req : Option scalar.SupersededTimer} {res : TransitionResult Rows .host} {h : model.TransitionHandler}
-    (flat : Unstaged r.net) (now : OccursAt r.net slot input.privateState.rest)
-    (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res)
-    (time : a.key.time_ns.val ≤ r.net.stop_time_ns.val) (old : Senders r.net ⟨id, .host, slot⟩ input) :
-    Senders r.net ⟨id, .host, slot⟩ res.nextState := by
-  intro s₀ first
-  have path := host_moves (fun finds at' => now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at') call
-  have image := now.occurs.image
-  have counted := now.occurs.counted
-  have alone := now.unstaged flat
-  have plain : ∀ flow, Bare s₀.roce_selective flow → Bare input.privateState.rest.state.roce_selective flow :=
-    fun _ => bare_same (now.recorded first)
-  have one : ∀ {g₀ g g'}, Relation.ReflTransGen (Moved r.HPCC input.privateState.rest a) g g' → Sound r.net s₀ g₀ g → Sound r.net s₀ g₀ g' := by
-    intro g₀ g g' path sound
-    induction path with
-    | refl => exact sound
-    | tail _ last ih =>
-      refine ⟨fun r₀ kind₀ cumulative => ?_, fun d₀ kind₀ => ?_⟩
-      · obtain ⟨r1, kind, flow, good⟩ := ih.pair r₀ kind₀ cumulative
-        obtain ⟨r2, kind', flow', good'⟩ := good.moved last alone counted (plain _ (flow ▸ cumulative)) kind
-        exact ⟨r2, kind', flow'.trans flow, good'⟩
-      · obtain ⟨d1, kind, fed⟩ := ih.source d₀ kind₀
-        rw [← image] at fed time ⊢
-        exact fed.moved last alone time kind
-  exact compose (P := Sound r.net s₀) (Q := Relation.ReflTransGen (Moved r.HPCC input.privateState.rest a)) (fun sound path => one path sound) (old s₀ first) path
-
-/-- A switch step keeps no sender. The states of a run start and stay sound. -/
-theorem senders_sound {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode} {c : Containers HeapT M A}
-    {d : Driver A Rust Y} (p : Start.Passed im via) (bound : Bound im) (flat : Unstaged im) (own : r.net = im)
-    (stop : r.image.stopTimeNs = im.stop_time_ns.val) {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust}
-    {y : Y} {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)} (start : Start.Starts im mode x)
-    (run : Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
-    ∀ f ∈ frames, Senders im f.node f.input := by
-  subst own
-  refine (run.loop.always (Senders r.net) ?_ ?_).1
-  · rintro ⟨id, role, slot⟩ mem
-    cases role with
-    | switch => trivial
-    | host =>
-      intro s₀ first
-      obtain ⟨h, host, state, _⟩ := host_at run.began mem
-      have copy := (List.forall₂_iff_get.mp start.hosts).2 slot
-        (List.getElem?_eq_some_iff.mp first).1 (List.getElem?_eq_some_iff.mp host).1
-      simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp first).2, (List.getElem?_eq_some_iff.mp host).2] at copy
-      have same : (before.localState ⟨id, .host, slot⟩).privateState.rest.state.generators = s₀.generators := by
-        rw [state, copy.1]; rfl
-      rw [same]
-      exact List.forall₂_same.mpr (started p bound s₀ (List.mem_of_getElem? first))
-  · intro f mem old
-    obtain ⟨member, h, a, mark, seq, rows, req, parent, _, called, _⟩ := run.loop.called f mem
-    obtain ⟨x, s, sync, _, eq⟩ := run.shown f mem
-    have time := Run.within run.serial f mem
-    obtain ⟨⟨id, role, slot⟩, e, input, res⟩ := f
-    simp only at member parent called eq time
-    subst parent
-    cases role with
-    | switch => trivial
-    | host => exact Senders.step flat (by subst eq; exact occurs sync member) called (time.trans_eq stop) old
 
 section
 variable {net : image.SimulationImage} {id slot : Nat} {input : RoleState Rows .host} {g : image.FlowGeneratorState}

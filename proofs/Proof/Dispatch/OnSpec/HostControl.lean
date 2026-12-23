@@ -1,11 +1,12 @@
-import Proof.Dispatch.OnSpec.SelectiveSound
+import Proof.Dispatch.OnSpec.StageLink
 import Proof.Dispatch.OnSpec.SwitchCredits
 
 /-! # Pause frames and credit returns at a host
 
 A pause or resume frame changes the set of controllers of its class. When the last controller releases the class, the
 transmitter wakes and the queue pairs of the class that wait for the link start again. A credit return adds its credits, and
-the waiting pairs whose next packet the new balance pays for start again. -/
+the waiting pairs whose next packet the new balance pays for start again. A pair whose stage has not started has work and no tick, but
+no frame starts it (`HasStarted`). -/
 
 namespace DispatchProof.OnSpec
 
@@ -27,7 +28,7 @@ structure PairAt (k : HostArm.Kept) (i : Nat) (g : image.FlowGeneratorState) (r 
   way : Way k.state.roce_selective g.flow o
   class' : scalar.image_flow_priority k.net g.flow = ok (.Ok cls)
 
-/-- **The pair waits for the link.** -/
+/-- **The pair has a packet to send and no next tick**, and its window did not stop it. If its stage has started, it waits for the link. -/
 def Waits (g : image.FlowGeneratorState) (r : image.RoceGenerator) : Option roce_selective.RoceSelectiveSenderState → Prop
   | none => Stalled g r
   | some s => SelectiveProof.Held g r s
@@ -61,7 +62,7 @@ def HostCommanded (content : Nat → Nat → Option Content) (a : Raw) (seq : U6
         ⟨mask, waitingOf kept.net input.serviceQueue waiting, input.committedService.head?, input.privateState.wake, seq.val⟩
       Reception.Holds holders sets ((frameAt a header).maskAfter mask) ∧ ready.map UScalar.val = PfcControl.wake port (frameAt a header) ∧
       ∀ i g r o cls, PairAt kept i g r o cls → (i ∈ places.map UScalar.val ↔
-        PfcControl.released port (frameAt a header) = true ∧ cls.val = header.priority.val ∧ Waits g r o)) ∧
+        PfcControl.released port (frameAt a header) = true ∧ cls.val = header.priority.val ∧ HasStarted kept.state.stages i ∧ Waits g r o)) ∧
     places.Pairwise (·.val < ·.val) ∧
     Restarts kept.net.stop_time_ns kept.state.roce_selective a places kept.state.generators.val gens.val timers ∧
     res.children = emits a seq.val (restartOps a.target a.key.time_ns ready timers) ∧
@@ -87,7 +88,7 @@ def HostRefunded (content : Nat → Nat → Option Content) (a : Raw) (seq : U64
     ready.map UScalar.val = CreditSpec.claim input.committedService.head?.isSome input.privateState.wake
       (if waiting.head?.any fun p => p.all fun d => decide (d.2.size_bytes.val ≤ new.available_credits.val * new.unit_bytes.val)
         then input.serviceQueue.head? else none) ∧
-    (∀ i g r o cls, PairAt kept i g r o cls → (i ∈ places.map UScalar.val ↔ Waits g r o ∧
+    (∀ i g r o cls, PairAt kept i g r o cls → (i ∈ places.map UScalar.val ↔ HasStarted kept.state.stages i ∧ Waits g r o ∧
       Covers new.unit_bytes.val new.available_credits.val g r o)) ∧
     places.Pairwise (·.val < ·.val) ∧
     Restarts kept.net.stop_time_ns kept.state.roce_selective a places kept.state.generators.val gens.val timers ∧
@@ -293,59 +294,48 @@ section
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {id slot : Nat} {input : RoleState Rows .host} {a : Raw} {seq : U64}
   {res : TransitionResult Rows .host} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer}
 
-/-- The set of a class holds exactly the queue pairs of the class that wait for the link. -/
-theorem Linked.exact {net : image.SimulationImage} (flat : Unstaged net) (linked : Linked net ⟨id, .host, slot⟩ input) (senders : Senders net ⟨id, .host, slot⟩ input)
-    (recovering : Recovering false net ⟨id, .host, slot⟩ input)
+variable {net : image.SimulationImage} {s₀ : image.HostState}
+
+/-- The set of a class holds exactly the queue pairs of the class whose stage has started and that wait for the link. -/
+theorem LinkSide.exact (links : LinkSide net s₀ input.privateState.rest) (first : net.host_states.val[slot]? = some s₀)
+    (side : Sided net s₀ input.privateState.rest)
     (now : OccursAt net slot input.privateState.rest) {link : image.HostPfcState} (port : input.privateState.rest.state.pfc = some link)
     {i : Nat} {g : image.FlowGeneratorState} {r : image.RoceGenerator} {o : Option roce_selective.RoceSelectiveSenderState} {cls : U8}
     (here : PairAt input.privateState.rest i g r o cls)
     {c : Nat} {w : alloc.collections.btree.set.BTreeSet Usize alloc.alloc.Global} (at' : link.pause_parked.val[c]? = some w) :
-    i ∈ members w ↔ c = cls.val ∧ Waits g r o := by
+    i ∈ members w ↔ c = cls.val ∧ HasStarted input.privateState.rest.state.stages i ∧ Waits g r o := by
   have class' := here.class'
   rw [now.occurs.image] at class'
   cases o with
-  | some s =>
-    have good : Recovers false net _ _ _ _ := recovering
-    refine (good.held rfl link port i g r s cls here.at' here.kind here.way class' c w at').trans ?_
-    simp [Waits]
+  | some s => exact links.pairs link port i g r s cls here.at' here.kind here.way class' c w at'
   | none =>
-    obtain ⟨s₀, g₀, first, at₀, records, eq, _⟩ := senders.at now here.at'
-    have flow : g₀.flow = g.flow := congrArg Prod.fst eq
-    have eq := congrArg Prod.snd eq
-    simp only [fixedOf, here.kind] at eq
-    obtain ⟨r₀, kind₀⟩ : ∃ r₀, g₀.kind = .Roce r₀ := by
-      cases old : g₀.kind <;> rw [old] at eq <;> first | exact ⟨_, rfl⟩ | cases eq
-    have := (linked s₀ first link port).stalled i g₀ r₀ g r cls at₀ kind₀ (flow ▸ bare_same records.symm here.way)
+    obtain ⟨g₀, r₀, at₀, kind₀⟩ := now.kinds first i g r here.at' here.kind
+    obtain ⟨_, there, flow⟩ := now.before first here.at'
+    cases at₀.symm.trans there
+    exact (links.plain link port).stalled i g₀ r₀ g r cls at₀ kind₀ (flow ▸ bare_same (now.recorded first).symm here.way)
       (by rw [flow]; exact class') here.at' here.kind c w at'
-    refine this.trans ⟨fun ⟨is, _, waits⟩ => ⟨is, waits⟩, fun ⟨is, waits⟩ => ⟨is, ?_, waits⟩⟩
-    unfold PfcControl.Host.activeAt
-    cases is : (s₀.stages.deref.val[i]?).join with
-    | none => rfl
-    | some s => exact absurd ⟨s, joined_mem (by simpa [alloc.vec.Vec.deref] using is)⟩ (flat s₀ (List.mem_of_getElem? first))
 
 /-- The places that a frame starts again hold queue pairs in a good state. -/
-private theorem listed {net : image.SimulationImage} (senders : Senders net ⟨id, .host, slot⟩ input)
-    (recovering : Recovering false net ⟨id, .host, slot⟩ input) (now : OccursAt net slot input.privateState.rest) {i : Nat}
+private theorem listed (first : net.host_states.val[slot]? = some s₀) (side : Sided net s₀ input.privateState.rest)
+    (now : OccursAt net slot input.privateState.rest) {i : Nat}
     {g : image.FlowGeneratorState} (at' : input.privateState.rest.state.generators.val[i]? = some g) (pair : ¬Unpaired g) :
     ∃ r, g.kind = .Roce r ∧ (Bare input.privateState.rest.state.roce_selective g.flow → Good g r) ∧
       ∀ s, recordFor input.privateState.rest.state.roce_selective g.flow = some s → SelectiveProof.Live g r s := by
   unfold Unpaired at pair
   push Not at pair
   obtain ⟨r, kind⟩ := pair
-  have good : Recovers false net _ _ _ _ := recovering
-  exact ⟨r, kind, fun bare => senders.good now (List.mem_of_getElem? at') kind bare, fun s => good.live i g r s at' kind⟩
+  exact ⟨r, kind, fun bare => side.good now first (List.mem_of_getElem? at') r kind bare, fun s => side.pairs.live i g r s at' kind⟩
 
 /-- **Each pause or resume frame at a host is a step of the PFC specification**, or a sender with HPCC waits. -/
-theorem host_commanded {content : Nat → Nat → Option Content} {net : image.SimulationImage} (flat : Unstaged net)
-    (linked : Linked net ⟨id, .host, slot⟩ input) (senders : Senders net ⟨id, .host, slot⟩ input)
-    (recovering : Recovering false net ⟨id, .host, slot⟩ input) (now : OccursAt net slot input.privateState.rest) (arrives : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0)
+theorem host_commanded {content : Nat → Nat → Option Content}
+    (first : net.host_states.val[slot]? = some s₀) (side : Sided net s₀ input.privateState.rest)
+    (links : LinkSide net s₀ input.privateState.rest) (now : OccursAt net slot input.privateState.rest) (arrives : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0)
     (does : pauseReplies content .host input a plan timer) (follows : Follows a seq plan res)
     (wakes : res.nextState.privateState.wake = plan.wake) (serves : res.nextState.committedService = input.committedService)
     (waits : res.nextState.privateState.waiting = plan.waiting) :
     HostCommanded content a seq input res ∨ OtherWaits input.privateState.rest := by
   obtain ⟨packet, header, link, change, sets, busy, ready, wake, left, after, timers, brings, kind, port, _, step, serving, resumed, rfl, _⟩ := does
-  obtain ⟨s₀, first⟩ := Senders.host now
-  have link' := linked s₀ first link port
+  have link' := links.plain link port
   have spec := commanded_sound arrives phase link'.sets step
   have small : header.priority.val < 8 := by
     obtain ⟨_, _, _, _, _, at', _⟩ := step
@@ -375,10 +365,10 @@ theorem host_commanded {content : Nat → Nat → Option Content} {net : image.S
       follows.sends, wakes.trans stirs, follows.queue, serves, waits, follows.rest⟩
     · refine ⟨(spec mask before).2.2, (rings mask before outside).1, fun i g r o cls here => ?_⟩
       rw [which]
-      refine (linked.exact flat senders recovering now port here at').trans ?_
+      refine (links.exact first side now port here at').trans ?_
       exact ⟨fun h => ⟨(spec mask before).1.symm.trans yes, h.1.symm, h.2⟩, fun h => ⟨h.2.1.symm, h.2.2⟩⟩
     · rw [which]; exact List.pairwise_map.mp (link'.order class' (List.mem_of_getElem? at'))
-    · exact restarts_on_spec starts now.occurs.counted fun p mem g there => listed senders recovering now there (plain p mem g there)
+    · exact restarts_on_spec starts now.occurs.counted fun p mem g there => listed first side now there (plain p mem g there)
   · rename_i no
     obtain ⟨rfl, _, rfl, rfl, rfl⟩ := resumed
     refine .inl ⟨packet, header, link, sets, link.pause_parked, none, [], [], _, brings, kind, port, fun mask before outside => ?_, .nil, .done,
@@ -399,10 +389,10 @@ theorem class_below {net : image.SimulationImage} (classes : SwitchArrive.Classe
     exact (classes flow f (by simp [flowOf, look])).1
 
 /-- **Each credit return at a host is a refund of the credit specification**, or a sender with HPCC waits. -/
-theorem host_refunded {content : Nat → Nat → Option Content} {net : image.SimulationImage} (flat : Unstaged net) (classed : SwitchArrive.Classed net)
+theorem host_refunded {content : Nat → Nat → Option Content} (classed : SwitchArrive.Classed net)
     (flowed : ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, ∃ f, flowOf net g.flow = some f)
-    (linked : Linked net ⟨id, .host, slot⟩ input) (senders : Senders net ⟨id, .host, slot⟩ input)
-    (recovering : Recovering false net ⟨id, .host, slot⟩ input) (now : OccursAt net slot input.privateState.rest)
+    (first : net.host_states.val[slot]? = some s₀) (side : Sided net s₀ input.privateState.rest)
+    (links : LinkSide net s₀ input.privateState.rest) (now : OccursAt net slot input.privateState.rest)
     (does : creditReplies content .host input a plan timer) (follows : Follows a seq plan res)
     (wakes : res.nextState.privateState.wake = plan.wake) (serves : res.nextState.committedService = input.committedService)
     (waits : res.nextState.privateState.waiting = plan.waiting) :
@@ -413,8 +403,7 @@ theorem host_refunded {content : Nat → Nat → Option Content} {net : image.Si
   obtain ⟨issued, run, spec⟩ := CreditProof.claim_refines candidate busy input.privateState.wake
   obtain ⟨rfl, rfl⟩ : ready = issued ∧ wake = _ := by simpa using claim.symm.trans run
   have idle : busy.isSome = input.committedService.head?.isSome := by rw [← serving]; cases busy <;> rfl
-  obtain ⟨s₀, first⟩ := Senders.host now
-  have link' := linked s₀ first link port
+  have link' := links.plain link port
   obtain ⟨sets, parked⟩ := refund_sets refund
   obtain ⟨chosen, _, _⟩ := unparks.wakes (parked ▸ link'.order)
   have starts := awakens (fun _ _ => rfl) restarts
@@ -428,7 +417,7 @@ theorem host_refunded {content : Nat → Nat → Option Content} {net : image.Si
       p ∈ w.entries → p ∈ w'.entries → c = c' := by
     intro p mem c c' w w' at1 at2 mem1 mem2
     obtain ⟨g, _, there, units, _⟩ := ((chosen p).mp mem).2
-    obtain ⟨r, kind, _⟩ := listed senders recovering now there (plain p mem g there)
+    obtain ⟨r, kind, _⟩ := listed first side now there (plain p mem g there)
     obtain ⟨o, way⟩ : ∃ o, Way input.privateState.rest.state.roce_selective g.flow o := by
       unfold scalar.credit.next_units scalar.credit.roce_units at units
       simp only [kind] at units
@@ -440,14 +429,14 @@ theorem host_refunded {content : Nat → Nat → Option Content} {net : image.Si
       | some s => exact ⟨some s, record⟩
     have here : ∀ cls, scalar.image_flow_priority input.privateState.rest.net g.flow = ok (.Ok cls) → PairAt input.privateState.rest p.val g r o cls :=
       fun _ class' => ⟨there, kind, way, class'⟩
-    obtain ⟨cls, class'⟩ := sender_class flowed senders now there
+    obtain ⟨cls, class'⟩ := sender_class flowed (id := 0) (input := input) (fun s first' => by cases first.symm.trans first'; exact side.sides.sound) now there
     rw [← now.occurs.image] at class'
-    exact ((linked.exact flat senders recovering now port (here cls class') (parked ▸ at1)).mp (List.mem_map_of_mem mem1)).1.trans
-      ((linked.exact flat senders recovering now port (here cls class') (parked ▸ at2)).mp (List.mem_map_of_mem mem2)).1.symm
+    exact ((links.exact first side now port (here cls class') (parked ▸ at1)).mp (List.mem_map_of_mem mem1)).1.trans
+      ((links.exact first side now port (here cls class') (parked ▸ at2)).mp (List.mem_map_of_mem mem2)).1.symm
   refine .inl ⟨packet, header, link, { link1 with pause_parked := left }, old, credit, ready, positions.val, timers.val, (keptSenders after), brings, kind, port, was, is, sets, grants, value,
     by rw [spec, first', idle]; rfl, fun i g r o cls here => ?_, unparks.ascends (parked ▸ link'.order) single, ?_, follows.sends, wakes, follows.queue, serves, waits, follows.rest⟩
   · have covers : ∀ {node} (p : Usize), p.val = i → (Affords node credit _ _ p ↔ Covers _ _ g r o) := fun {_} p is => by
-      obtain ⟨r', is', _, selective⟩ := listed senders recovering now here.at' fun other => other r here.kind
+      obtain ⟨r', is', _, selective⟩ := listed first side now here.at' fun other => other r here.kind
       cases is'.symm.trans here.kind
       have there := is.symm ▸ here.at'
       cases o with
@@ -457,13 +446,14 @@ theorem host_refunded {content : Nat → Nat → Option Content} {net : image.Si
     · intro mem
       obtain ⟨p, chose, rfl⟩ := List.mem_map.mp mem
       obtain ⟨⟨c, w, at', mem⟩, pays⟩ := (chosen p).mp chose
-      exact ⟨((linked.exact flat senders recovering now port here (parked ▸ at')).mp (List.mem_map_of_mem mem)).2, (covers p rfl).mp pays⟩
-    · rintro ⟨stalled, pays⟩
+      have waits := ((links.exact first side now port here (parked ▸ at')).mp (List.mem_map_of_mem mem)).2
+      exact ⟨waits.1, waits.2, (covers p rfl).mp pays⟩
+    · rintro ⟨started, waits, pays⟩
       have small : cls.val < 8 := class_below classed (now.occurs.image ▸ here.class')
       have at' : link.pause_parked.val[cls.val]? = some _ := List.getElem?_eq_getElem (by simpa using small)
-      obtain ⟨p, mem, rfl⟩ := List.mem_map.mp ((linked.exact flat senders recovering now port here at').mpr ⟨rfl, stalled⟩)
+      obtain ⟨p, mem, rfl⟩ := List.mem_map.mp ((links.exact first side now port here at').mpr ⟨rfl, started, waits⟩)
       exact List.mem_map_of_mem ((chosen p).mpr ⟨⟨cls.val, _, parked ▸ at', mem⟩, (covers p rfl).mpr pays⟩)
-  · exact restarts_on_spec starts now.occurs.counted fun p mem g there => listed senders recovering now there (plain p mem g there)
+  · exact restarts_on_spec starts now.occurs.counted fun p mem g there => listed first side now there (plain p mem g there)
 
 end
 

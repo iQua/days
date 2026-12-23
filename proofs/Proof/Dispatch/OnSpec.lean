@@ -32,8 +32,7 @@ two, so `Unlinked` is the open part of the claim, and nothing else is open.
 A step without protocol work is `hostIdle` or `switchIdle`. Both ask that the protocol state is the same after it, so a
 step that changes protocol state cannot be one of them.
 
-No concrete run is checked for this theorem yet: its hypotheses are those of `whole_run`, and `CompleteWitness` checks
-the ones about the image. -/
+[RenoRun.lean](../Accept/RenoRun.lean) is a concrete run that meets every hypothesis. -/
 
 namespace DispatchProof.OnSpec
 
@@ -181,17 +180,16 @@ inductive OnSpec (r : Setting HeapT M A Y) : Frame Rows → Prop
       (same : res.nextState.privateState.rest = input.privateState.rest) :
       OnSpec r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
 
-/-- The kinds of arriving packets whose handlers have no row yet. The rows of the control frames are proved for an image without
-    stages, and those of HPCC are open. -/
-def Open (HPCC : Bool) (net : image.SimulationImage) : HostArm.Kind → Prop
-  | .pause | .credit => ¬(Unstaged net ∧ HPCC = false)
+/-- The kinds of arriving packets whose handlers have no row yet: those of HPCC, and the control frames at a host in a run with HPCC. -/
+def Open (HPCC : Bool) : HostArm.Kind → Prop
+  | .pause | .credit => HPCC = true
   | .hpccData | .hpccFeedback => True
   | _ => False
 
 /-- **The steps whose link to a specification is not yet proved.** -/
 inductive Unlinked (r : Setting HeapT M A Y) : Frame Rows → Prop
   /-- A packet of one of the kinds in `Open` arrives at a host. -/
-  | arrives {id slot a mark input res plan timer} (remote : a.kind = .RemoteArrival) (kind : HostArm.Kind) (open' : Open r.HPCC r.net kind)
+  | arrives {id slot a mark input res plan timer} (remote : a.kind = .RemoteArrival) (kind : HostArm.Kind) (open' : Open r.HPCC kind)
       (does : kind.replies r.HPCC r.values.content r.values.carried .host input a plan timer) :
       Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A pause frame or a credit return arrives at a host, where a sender with HPCC waits for the link. -/
@@ -226,16 +224,16 @@ def StagedState (net : image.SimulationImage) (id slot : Nat) (input : RoleState
 theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .host} (one : OneSender r.net) (all : Controlled r.net)
     (separate : Edges.Separate r.net) (now : OccursAt r.net slot input.privateState.rest) (told : a.kind = .RemoteArrival → Told r.net r.values.content a)
     (hears : Listens r.net input.privateState.rest.state.tcp_receivers)
-    (sound : Unstaged r.net → Senders r.net ⟨id, .host, slot⟩ input)
-    (recovers : Unstaged r.net → Recovering r.HPCC r.net ⟨id, .host, slot⟩ input)
-    (staged : StagedState r.net id slot input)
+    (staged : StagedState r.net id slot input) (links : r.HPCC = false → HostLinks r.net ⟨id, .host, slot⟩ input)
     (phase : a.key.phase.val = eventPhase (EventProof.kind a.kind))
     (sources : Unstaged r.net → Emitters r.net ⟨id, .host, slot⟩ input ∧ Meters r.net ⟨id, .host, slot⟩ input) (constants : Constants r.net)
     (sized : a.kind = .PacketArrival → ∀ time d, r.brings a = some (time, d) → kindOf d.kind = .data ∧ (Given r.net (factsOf d) ∨ Edges.Fits r.net (factsOf d)))
-    (linked : Unstaged r.net → r.HPCC = false → Linked r.net ⟨id, .host, slot⟩ input) (classes : SwitchArrive.Classed r.net)
+    (classes : SwitchArrive.Classed r.net)
     (flowed : ∀ s ∈ r.net.host_states.val, ∀ g ∈ s.generators.val, ∃ f, flowOf r.net g.flow = some f) (time : a.key.time_ns.val ≤ r.net.stop_time_ns.val)
     (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∨ Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
+  obtain ⟨joined, staffed, rated, s₀, first, side⟩ := staged
+  have sound := side.senders (id := id) first
   have serve : Serves r.image r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∨ Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := fun call => by
     have kind : a.kind = .TxReady := by obtain ⟨_, _, _, _, _, ready, _⟩ := call; exact ready
@@ -275,18 +273,11 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
       exact .inl (.tcpFirst (tcp_first now.occurs came does is found planned ⟨by rw [result]; rfl, by rw [result]; rfl, by rw [result]; rfl⟩))
   | HostRetransmissionTimeout =>
     rcases call with ⟨ticks, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
-    · by_cases flat : Unstaged r.net
-      case neg =>
-        obtain ⟨_, _, _, s₀, first, all'⟩ := staged
-        rcases roce_timeout now (all'.senders (id := id) first) call with row | ⟨why, same⟩ | other
-        · exact .inl (.roceTimeout row)
-        · exact .inl (.roceExpired why same)
-        · rcases selective_timeout_row one now (all'.recovering (id := id)) call other with row | ⟨why, same⟩ | other
-          exacts [.inl (.selectiveTimeout row), .inl (.selectiveExpired why same), .inr (.pairTimeout call.2.2.1 ticks other)]
-      rcases roce_timeout now (sound flat) call with row | ⟨why, same⟩ | other
-      exacts [.inl (.roceTimeout row), .inl (.roceExpired why same), by
-        rcases selective_timeout_row one now (recovers flat) call other with row | ⟨why, same⟩ | other
-        exacts [.inl (.selectiveTimeout row), .inl (.selectiveExpired why same), .inr (.pairTimeout call.2.2.1 ticks other)]]
+    · rcases roce_timeout now sound call with row | ⟨why, same⟩ | other
+      · exact .inl (.roceTimeout row)
+      · exact .inl (.roceExpired why same)
+      · rcases selective_timeout_row one now (side.recovering (id := id)) call other with row | ⟨why, same⟩ | other
+        exacts [.inl (.selectiveTimeout row), .inl (.selectiveExpired why same), .inr (.pairTimeout call.2.2.1 ticks other)]
     · have result := call.result
       rcases tcp_timeout (seq := seq) (res := res) now.occurs one call.does ⟨by rw [result]; rfl, by rw [result]; rfl, by rw [result]; rfl⟩
         with row | ⟨none', same⟩
@@ -297,7 +288,7 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     have result := call.result
     have follows : Follows a seq plan res := ⟨by rw [result]; rfl, by rw [result]; rfl, by rw [result]; rfl⟩
     obtain ⟨kind, does⟩ : hostReplies r.HPCC r.values.content r.values.carried .host input a plan timer := call.does
-    by_cases open' : Open r.HPCC r.net kind
+    by_cases open' : Open r.HPCC kind
     · exact .inr (.arrives call.remote kind open' does)
     cases kind with
     | plain =>
@@ -306,47 +297,36 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     | plainFeedback => exact .inl (.tally (tally now does follows))
     | dcqcn => exact .inl (.dcqcnData (dcqcn_data does follows))
     | tcpAck =>
-      obtain ⟨joined, _, _, _, _, all'⟩ := staged
-      rcases staged_ack now one joined all all'.within does follows with row | row
+      rcases staged_ack now one joined all side.within does follows with row | row
       exacts [.inl (.tcpAck row), .inl (.stagedAck row)]
     | tcpData =>
       by_cases flat : Unstaged r.net
       · exact .inl (.tcpSegment (tcp_segment now (told call.remote) hears does follows (now.unstaged flat)))
-      obtain ⟨joined, _, _, s₀, first, all'⟩ := staged
       exact .inl (.stagedSegment (staged_segment now one joined (told call.remote) hears does follows))
     | roceData =>
       by_cases flat : Unstaged r.net
       · exact .inl (.roceData (roce_data flat now does follows))
-      obtain ⟨joined, _, _, s₀, first, all'⟩ := staged
       exact .inl (.stagedRoce (staged_roce now one joined does follows))
     | roceFeedback =>
       by_cases flat : Unstaged r.net
-      · exact .inl (.roceAck (roce_ack flat separate now (told call.remote) (sound flat) does follows))
-      obtain ⟨joined, _, _, s₀, first, all'⟩ := staged
-      exact .inl (.stagedRoceAck (staged_roce_ack one joined separate now first (told call.remote) all' does follows))
+      · exact .inl (.roceAck (roce_ack flat separate now (told call.remote) sound does follows))
+      exact .inl (.stagedRoceAck (staged_roce_ack one joined separate now first (told call.remote) side does follows))
     | cnp =>
-      by_cases flat : Unstaged r.net
-      · exact .inl (.dcqcnCnp (dcqcn_cnp now (sound flat) does follows))
-      obtain ⟨joined, _, _, s₀, first, all'⟩ := staged
-      exact .inl (.dcqcnCnp (dcqcn_cnp now (all'.senders (id := id) first) does follows))
+      exact .inl (.dcqcnCnp (dcqcn_cnp now sound does follows))
     | selectiveData =>
       by_cases flat : Unstaged r.net
-      · exact .inl (.selectiveData (selective_segment flat now (recovers flat).receivers does follows))
-      obtain ⟨joined, _, _, s₀, first, all'⟩ := staged
-      exact .inl (.stagedSelectiveData (staged_selective_segment now one joined all' does follows))
+      · exact .inl (.selectiveData (selective_segment flat now side.pairs.receivers does follows))
+      exact .inl (.stagedSelectiveData (staged_selective_segment now one joined side does follows))
     | selectiveFeedback =>
       by_cases flat : Unstaged r.net
-      · exact .inl (.selectiveReply (selective_reply flat now (recovers flat) does follows))
-      obtain ⟨joined, _, _, s₀, first, all'⟩ := staged
-      exact .inl (.stagedSelectiveReply (staged_selective_reply one joined now all' does follows))
-    | notice => exact .inl (.stageNotice (stage_notice now one staged.1 does follows))
+      · exact .inl (.selectiveReply (selective_reply flat now (side.recovering (id := id)) does follows))
+      exact .inl (.stagedSelectiveReply (staged_selective_reply one joined now side does follows))
+    | notice => exact .inl (.stageNotice (stage_notice now one joined does follows))
     | pause =>
-      obtain ⟨flat, off⟩ := not_not.mp open'
-      exact (host_commanded flat (linked flat off) (sound flat) (off ▸ recovers flat) now call.remote (by rw [phase, call.remote]; rfl) does follows
+      exact (host_commanded first side (links (Bool.not_eq_true _ ▸ open') s₀ first) now call.remote (by rw [phase, call.remote]; rfl) does follows
         (by rw [result]; rfl) (by rw [result]; exact call.read ▸ rfl) (by rw [result]; rfl)).imp .hostCommand (.restarts call.remote)
     | credit =>
-      obtain ⟨flat, off⟩ := not_not.mp open'
-      exact (host_refunded flat classes flowed (linked flat off) (sound flat) (off ▸ recovers flat) now does follows
+      exact (host_refunded classes flowed first side (links (Bool.not_eq_true _ ▸ open') s₀ first) now does follows
         (by rw [result]; rfl) (by rw [result]; exact call.read ▸ rfl) (by rw [result]; rfl)).imp .hostRefund (.restarts call.remote)
     | _ => exact absurd trivial open'
   | HostPacingTimer =>
@@ -354,18 +334,12 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     have result := call.result
     have follows : Follows a seq plan res := ⟨by rw [result]; rfl, by rw [result]; rfl, by rw [result]; rfl⟩
     have kind := raised (k := a.kind) (k' := .PacingTimer) (congrArg Prod.snd call.branch)
-    have state : Senders r.net ⟨id, .host, slot⟩ input ∧ Meters r.net ⟨id, .host, slot⟩ input ∧ ∃ H, Recovering H r.net ⟨id, .host, slot⟩ input := by
-      by_cases flat : Unstaged r.net
-      · exact ⟨sound flat, (sources flat).2, _, recovers flat⟩
-      · obtain ⟨_, _, rated, _, first, all'⟩ := staged
-        exact ⟨all'.senders first, rated, _, all'.recovering⟩
-    obtain ⟨sound, rated, H, recovers⟩ := state
     obtain ⟨own, b, mark, does, rfl⟩ := call.does
     cases does with
     | pair _ named does =>
       rcases roce_tick now sound does follows with row | other
       · exact .inl (.roceTick row)
-      · rcases selective_tick (H := H) one now sound flowed recovers does follows other with row | other
+      · rcases selective_tick (H := true) one now sound flowed side.recovering does follows other with row | other
         · exact .inl (.selectiveTick row)
         · rw [named] at other; exact .inr (.paces kind other)
     | source _ known _ does =>
@@ -375,8 +349,7 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
       | Rate => subst own born; exact .inl (.rateTick (rate_tick now rated at' steps follows))
       | Dcqcn => subst own born; exact .inl (.dcqcnTick (dcqcn_tick now sound time at' steps follows))
     | compute _ known _ _ does | message _ known _ does =>
-      obtain ⟨joined, staffed, _, _, _, all'⟩ := staged
-      exact .inl (.stageTimer (stage_timer now one joined staffed all'.within known does follows))
+      exact .inl (.stageTimer (stage_timer now one joined staffed side.within known does follows))
   | SwitchRemoteArrival =>
     obtain ⟨_, _, _, _, _, call⟩ := call
     exact absurd call.switch (by simp)
@@ -449,23 +422,21 @@ theorem steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} {mode 
   obtain ⟨x, s, sync, pending, eq⟩ := run.shown f mem
   have time := Run.within run.serial f mem
   have hears := listens checked rfl fits start run f mem
-  have sound := fun flat => senders_sound p checked flat rfl stop start run f mem
-  have recovers := fun flat => recovering p checked checks.recovery separate flat rfl stop fits start run f mem
   have sources := fun flat => And.intro (emitters_steady checks.constants checks.silent p.single flat rfl listed fits start run f mem)
     (meters_steady checks.rates.rates checks.silent flat rfl fits start run f mem)
   have good : Monitored r.net f.node f.input := by
     cases telemetry : r.HPCC with
     | true => exact monitored_metered p checked telemetry rfl start run f mem
     | false => exact monitored p checked telemetry rfl start run f mem
-  have links := fun flat off => linked p checked flat off rfl stop start run f mem
+  have links := fun off => linking p checked checks.recovery separate checks.stages off rfl fits (fun mem => (staged mem).2.2.2) start run f mem
   obtain ⟨⟨id, role, slot⟩, e, input, res⟩ := f
   simp only at member parent called pending eq time
   subst parent eq
   cases role with
   | host =>
     exact host_step p.single checked.controlled separate (occurs sync member)
-      (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) hears sound recovers (staged mem) (phased sync pending) sources checks.constants
-      (fun kind _ _ came => brought_sized listed fits sync pending kind came) links p.routed.classed (Start.Passed.flow_of p) (time.trans_eq stop) called
+      (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) hears (staged mem) links (phased sync pending) sources checks.constants
+      (fun kind _ _ came => brought_sized listed fits sync pending kind came) p.routed.classed (Start.Passed.flow_of p) (time.trans_eq stop) called
   | switch => exact switch_step (port sync member pending) (phased sync pending) p.routed.classed good called
 
 end DispatchProof.OnSpec
