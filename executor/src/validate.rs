@@ -45,9 +45,8 @@ use std::fmt;
 use num_bigint::BigUint;
 
 use crate::{
-    EventKind, FlowDescriptor, FlowGeneratorKind, GeneratorStatus, GeneratorTermination,
-    LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind, PacketKind, PayloadId, SchedulerKind,
-    SimulationImage,
+    EventKind, FlowDescriptor, FlowGeneratorKind, GeneratorStatus, LinkDescriptor, LinkId,
+    NodeDescriptor, NodeId, NodeKind, PacketKind, PayloadId, SchedulerKind, SimulationImage,
 };
 
 /// Execution target whose representational limits are checked before running.
@@ -613,16 +612,12 @@ impl StageLookups {
         };
         let mut notify_lanes = BTreeMap::new();
         for channel in &image.channels {
-            let Some(link) = link(image, channel.link) else {
-                continue;
-            };
-            if is_host(link.source)
-                && is_host(link.target)
-                && channel.source == link.source
-                && channel.target == link.target
+            if is_host(channel.source)
+                && is_host(channel.target)
+                && channel::direct(&image.links, channel)
             {
                 notify_lanes
-                    .entry((link.source, link.target))
+                    .entry((channel.source, channel.target))
                     .or_insert(channel.min_delay_ns);
             }
         }
@@ -3364,14 +3359,7 @@ fn validate_generators(
             && (!flow_index.has_stage_generators()
                 || !flow_index
                     .generator_for_flow(image, packet.flow)
-                    .is_some_and(|g| {
-                        is_notify_generator(g)
-                            && g.next_emission.payload == packet.id
-                            && matches!(
-                                g.next_emission.status,
-                                GeneratorStatus::Scheduled | GeneratorStatus::Finished
-                            )
-                    }))
+                    .is_some_and(|g| senders::notified(packet, g.generator, g.stage)))
         {
             return Err(ValidationError::new(format!(
                 "flow {:?} StageNotify has no matching emission for payload {:?}",
@@ -3901,14 +3889,9 @@ fn is_compute_generator(generator: StagedGenerator<'_>) -> bool {
         .is_some_and(|stage| matches!(stage.role, crate::StageRole::Compute(_)))
 }
 
-/// A stage notify: a collective stage whose transport is a constant timer generator.
-/// Its timer names a `StageNotify` packet of the whole chunk, which then crosses out of band to
-/// the target host on the pair's lane. TCP and RoCE stages carry their own generators.
+/// See [`senders::notifies`].
 fn is_notify_generator(generator: StagedGenerator<'_>) -> bool {
-    matches!(generator.kind, FlowGeneratorKind::Constant(_))
-        && generator
-            .stage
-            .is_some_and(|stage| matches!(stage.role, crate::StageRole::Collective(_)))
+    senders::notifies(&generator.kind, generator.stage)
 }
 
 /// Collective identity of a stage, when the generator carries one.
@@ -4396,12 +4379,6 @@ fn inbound_frontier(
     host_inbound_frontier(state, predecessor.generator)
 }
 
-/// A blocked timer has no due time yet. Its progress record still needs the
-/// full delay when a predecessor releases it, even past the simulation stop.
-fn notify_duration_fits(lead: u64, lane: u64) -> bool {
-    lead != 0 && lead.checked_add(lane).is_some()
-}
-
 /// Generator and timer invariants of a stage notify.
 ///
 /// The generator is a constant timer of the stage's chunk: `interval_ns` is the sender's lead (at
@@ -4427,14 +4404,8 @@ fn validate_notify_timer(
     };
     let chunk = collective.chunk_bytes;
     let emission = generator.next_emission;
-    let fired = emission.status == GeneratorStatus::Finished;
-    if flow_index.notify_lane(flow.source, flow.target) != Some(constant.first_departure_ns)
-        || !notify_duration_fits(constant.interval_ns, constant.first_departure_ns)
-        || constant.packet_size_bytes != chunk
-        || constant.termination != GeneratorTermination::Bytes(chunk)
-        || (generator.packets_emitted, generator.bytes_emitted)
-            != if fired { (1, chunk) } else { (0, 0) }
-    {
+    let lane = flow_index.notify_lane(flow.source, flow.target);
+    if !senders::notice_timer(generator.generator, constant, lane, chunk) {
         return Err(ValidationError::new(format!(
             "flow {:?} stage notify requires a constant timer of its chunk",
             flow.id

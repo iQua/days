@@ -3,8 +3,9 @@
 //! and a timer token is no data packet.
 
 use crate::{
-    CollectiveStage, FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId,
-    GeneratorTermination, NodeId, PacketDescriptor, PacketKind, PayloadId,
+    CollectiveStage, ConstantGenerator, FlowDescriptor, FlowGeneratorKind, FlowGeneratorState,
+    FlowId, GeneratorStatus, GeneratorTermination, NodeId, PacketDescriptor, PacketKind, PayloadId,
+    StageRole,
 };
 
 /// The transport of a flow's generator, as `validate_generators` records it per flow.
@@ -210,6 +211,56 @@ pub(super) fn compute_token(packet: &PacketDescriptor, flow: FlowId) -> bool {
         && packet.size_bytes == 0
         && matches!(packet.kind, PacketKind::Data)
         && !packet.ecn_marked
+}
+
+/// A stage notify: a collective stage whose transport is a constant timer generator.
+/// Its timer names a `StageNotify` packet of the whole chunk, which then crosses out of band to
+/// the target host on the pair's lane. TCP and RoCE stages carry their own generators.
+pub(super) const fn notifies(sender: &FlowGeneratorKind, stage: Option<&CollectiveStage>) -> bool {
+    matches!(sender, FlowGeneratorKind::Constant(_))
+        && match stage {
+            Some(stage) => matches!(stage.role, StageRole::Collective(_)),
+            None => false,
+        }
+}
+
+/// The one emission of a stage notify that may credit its stage, still scheduled or in flight.
+pub(super) fn notified(
+    packet: &PacketDescriptor,
+    sender: &FlowGeneratorState,
+    stage: Option<&CollectiveStage>,
+) -> bool {
+    notifies(&sender.kind, stage)
+        && sender.next_emission.payload == packet.id
+        && matches!(
+            sender.next_emission.status,
+            GeneratorStatus::Scheduled | GeneratorStatus::Finished
+        )
+}
+
+/// The timer of a stage notify sends its chunk once. `lane` is the latency that the notice crosses
+/// after the lead, `interval_ns`. A blocked timer has no due time yet. Its progress record still
+/// needs the full delay when a predecessor releases it, even past the simulation stop.
+pub(super) fn notice_timer(
+    sender: &FlowGeneratorState,
+    timer: ConstantGenerator,
+    lane: Option<u64>,
+    chunk: u64,
+) -> bool {
+    let sent = if matches!(sender.next_emission.status, GeneratorStatus::Finished) {
+        (1, chunk)
+    } else {
+        (0, 0)
+    };
+    matches!(lane, Some(latency) if latency == timer.first_departure_ns)
+        && timer.interval_ns != 0
+        && (timer.interval_ns)
+            .checked_add(timer.first_departure_ns)
+            .is_some()
+        && timer.packet_size_bytes == chunk
+        && matches!(timer.termination, GeneratorTermination::Bytes(bytes) if bytes == chunk)
+        && sender.packets_emitted == sent.0
+        && sender.bytes_emitted == sent.1
 }
 
 /// The notice of a stage, unmarked and of the size of its chunk.
