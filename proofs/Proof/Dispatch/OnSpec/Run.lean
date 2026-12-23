@@ -5,7 +5,8 @@ import Proof.Dispatch.WholeRun
 /-! # The steps of the shipped run, for an accepted image
 
 `whole_run` gives the execution. `steps_on_spec` speaks of its steps. What it needs of the image is what the validator
-accepts, and that the state `x` is the one that the engine starts with (`Starts`). No concrete run is checked for this theorem yet. -/
+accepts, and that the state `x` is the one that the engine starts with (`Starts`). [RenoRun.lean](../../Accept/RenoRun.lean) is a
+run that meets every premise. -/
 
 namespace DispatchProof.OnSpec
 

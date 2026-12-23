@@ -1728,7 +1728,8 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
 
    [ImageWitness.lean](ImageWitness.lean) proves the premises about the image
    together for one image, and [SwiftImageWitness.lean](SwiftImageWitness.lean) does
-   it for `first_swift_run`. [DcqcnImageWitness.lean](DcqcnImageWitness.lean) has a plain DCQCN source. No theorem says yet that a concrete run meets all premises.
+   it for `first_swift_run`. [DcqcnImageWitness.lean](DcqcnImageWitness.lean) has a plain DCQCN source. [RenoRun.lean](../Accept/RenoRun.lean) has a run of two steps
+   that meets all premises, without monitors and without stages.
 
    **The nine arms of one run**, in [Assembly.lean](Assembly.lean). `assembled`
    takes what each arm proves (`Proves`) and gives the `Execution` of the

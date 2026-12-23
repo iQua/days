@@ -13,6 +13,10 @@ of 15 of them are in [tests/accept](../../../tests/accept): `Constant`, `Reno`, 
 compares the result with `Images/<name>.lean`. `Main`, `Dcqcn` and `Swift` are the images of [Dispatch](../Dispatch/ASSUMPTIONS.md).
 All images are in their first state. No configuration makes a token bucket source (`FlowGeneratorKind::Rate`).
 
+`reno_run` ([RenoRun.lean](RenoRun.lean)) is a run that meets all premises of `accepted_run` and `accepted_on_spec`: the extracted driver
+takes the two steps of the image `Reno` before 500 ns, a TCP timer that admits two segments and the start of the first transmission. Its event
+queue is two sorted lists that meet the contract of the queue, and not the queue of the engine. There is no such run for `accepted_swift_on_spec` yet.
+
 ## Outside of `Accepted`
 
 One line for each fact that a theorem here takes and that no extracted function returned.
