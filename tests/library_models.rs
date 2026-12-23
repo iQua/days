@@ -130,7 +130,15 @@ fn slice(random: &mut Random) -> Value {
         if let Some(word) = first.as_mut() {
             *word += 1;
         }
-        json!([words, sorted, joined, rest, first])
+        let (mut left, wide) = (words.clone(), usize::MAX - random.below(4) as usize);
+        let last = left.pop();
+        let (a, b) = ([0, 1].map(|_| random.below(3)), [0, 1].map(|_| random.below(3)));
+        let core = json!([
+            [words.first(), last, left],
+            [wide, wide.saturating_mul(1), wide.saturating_mul(2)],
+            [a, b, (a[0], a[1]) >= (b[0], b[1])]
+        ]);
+        json!([words, sorted, joined, rest, first, core])
     });
     steps.collect()
 }
