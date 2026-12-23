@@ -1,6 +1,7 @@
 import Proof.Accept.SenderKinds
 import Proof.Dispatch.OnSpec.Run
 import Proof.Dispatch.OnSpec.SwiftRun
+import Proof.Dispatch.RoundExists
 
 /-! # The run of an accepted image
 
@@ -70,5 +71,31 @@ theorem accepted_swift_on_spec (a : Accepted HPCC SPRAY true im last') (start : 
   have hpcc_free := a.hpcc_free
   obtain ⟨rfl, rfl, p⟩ := a.premises.1
   exact OnSpec.swift_run_on_spec p a.checked hpcc_free start o init run
+
+/-- **A run of an accepted image can be executed in rounds** with the horizon `min (S + 1, G + L)`: `Execution.rounds_exist` for the run of
+    `accepted_run`, when the caller has not set an earlier stop. Nothing about channels is a premise. -/
+theorem accepted_rounds_exist (a : Accepted HPCC SPRAY SWIFT im last') (start : Start.Starts im mode x)
+    {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
+    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (full : ∀ cut, d.cut = some cut → im.stop_time_ns.val < cut) {q last : Queue HeapT M}
+    {before after : MachineState Rows} {y : Y} {final : State} {frames : List (Frame Rows)}
+    (lawful : let r := (Start.first HPCC SPRAY c d sides im x log).setting
+      Lawful r.image r.port.choice (Dispatched (ranBodies SWIFT r)))
+    (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
+      Execution c d r.image (pinned (Dispatched (ranBodies SWIFT r)) origin) r.shape q before x y last final log frames after) :
+    let r := (Start.first HPCC SPRAY c d sides im x log).setting
+    let step := graph (pinned (Dispatched (ranBodies SWIFT r)) origin)
+    (∀ pre post mid, frames = pre ++ post → ExecutionInOrder r.image step before (pre.map Frame.parent) mid →
+      ∃ drained finish, HorizonRound r.image step (barrier mid) drained finish ∧
+        ((∃ e ∈ mid.pending, withinInclusiveStop r.image.stopTimeNs e) → drained ≠ [])) ∧
+    ∃ finish, HorizonRounds r.image step (barrier before) finish ∧ StoppedThroughInclusiveStop r.image finish ∧
+      SameMachineResult r.image after finish.machine := by
+  have screened : Start.Screened HPCC SPRAY im := by
+    have := a.premises.1
+    cases SWIFT with
+    | false => exact this.toScreened
+    | true => obtain ⟨rfl, rfl, p⟩ := this; exact p.toScreened
+  have static := (Start.Passed.formed (l := Start.first HPCC SPRAY c d sides im x log) (screened.passed start o) start (screened.decoding start o)).1
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, positive, _, channels, _⟩ := static
+  exact run.rounds_exist lawful full positive fun channel mem => (channels channel mem).choose_spec.2.2.2
 
 end DispatchProof.Accept

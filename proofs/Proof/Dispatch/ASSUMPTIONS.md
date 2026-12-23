@@ -1758,7 +1758,7 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      can meet, so it said nothing.
    - *F3* (`serial_rounds`): rounds from the image to the stop end in the
      run's result. F2 and F3 do not say that the parallel engines perform
-     such rounds. No concrete run with a round that meets their premises is checked yet.
+     such rounds.
    - *The horizon* (`horizon`): the horizon that the engines take, the smaller of `S + 1`
      and `G + L`, is safe in every state of a run, so also between two rounds: no
      LP can still receive an event from another LP with a time below it. `S` is the
@@ -1767,6 +1767,21 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      run's result. The theorem does not assume that the horizon is safe. It needs
      positive channel delays, which an accepted image has, and it is about the rounds
      of the model, as F2 and F3 are.
+   - *The rounds exist* (`rounds_exist`, [RoundExists.lean](RoundExists.lean)): from every
+     point of a run to the stop there is a round with this horizon, and it executes at least one event if one is
+     left up to the stop. And there are such rounds, one after the other, from the first
+     state to the stop, and they end in the run's result. The run must go to the stop of the
+     image: the caller sets no horizon, or one after the stop. So the premises of F2, F3 and
+     `horizon` about rounds can be met for every run without a horizon of the caller. The concrete runs of
+     [Accept](../Accept/ASSUMPTIONS.md) all set one, so no concrete run meets the premise
+     `d.cut = none` of these three theorems yet. `accepted_rounds_exist`
+     ([Run.lean](../Accept/Run.lean)) says this for the run of an accepted image. The
+     theorem needs positive channel delays and that each channel carries arrivals only
+     (`ChannelsReferenceDirectedLinks`), which an accepted image has: a retransmission
+     timeout holds no packet, so an envelope cannot carry it. The rounds that the proof builds
+     take the LPs in the order of the image. The theorem does not
+     say how many rounds there are, or that another order of the LPs also gives a round, or that an
+     engine executes them.
    - *F4* (`starts`) names the packet by `choice`, and it says only as much as
      that choice does. At a switch the choice of the run (`Setting.port`) is the
      specification's: `disciplined` ([SwitchSelect.lean](SwitchSelect.lean)).

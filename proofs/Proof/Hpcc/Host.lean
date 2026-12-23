@@ -263,6 +263,62 @@ theorem restart_time_ns_refines (sender : hpcc.HpccGenerator) (now_ns : U64)
           · simp only [Option.map_some, show ¬(now_ns.val < sender.pacer.first_pacing_time_ns.val) by omega,
               ↓reduceIte, ← hetv, hle1', hle2', hle3', and_self, htv]
 
+theorem u128_saturating_sub (x y : U128) : (core.num.U128.saturating_sub x y).val = x.val - y.val := by
+  have := U128.le_max x
+  simp only [core.num.U128.saturating_sub, UScalar.saturating_sub, UScalar.val, BitVec.toNat_ofNat,
+    Nat.zero_max]
+  exact Nat.mod_eq_of_lt (by simp only [UScalarTy.U128_numBits_eq, UScalar.val] at *; omega)
+
+/-- The credit of the wait for the window never overflows: it stays below the cost of a packet or
+below the credit that the sender had. -/
+theorem released_credit_refines (sender : hpcc.HpccGenerator) (waited_ns : U64) :
+    ∃ c, scalar.hpcc.released_credit sender waited_ns = ok c ∧
+      c.val =
+        let wire := HpccSpec.packetPayloadBytes sender.pacer.mtu_bytes.val sender.pacer.total_bytes.val
+          sender.next_psn.val + sender.int_wire_bytes.val
+        if wire ≤ HpccSpec.maxU64 then
+          sender.pacer.credit_quanta.val + min (sender.current_rate_bps.val * waited_ns.val)
+            (HpccSpec.packetCreditCost wire - sender.current_rate_bps.val * sender.pacer.pacing_interval_ns.val -
+              sender.pacer.credit_quanta.val)
+        else sender.pacer.credit_quanta.val := by
+  obtain ⟨o, wire, value⟩ := packet_wire_bytes_refines sender sender.next_psn
+  unfold scalar.hpcc.released_credit
+  simp only [wire, bind_ok]
+  cases o with
+  | none =>
+    refine ⟨_, rfl, ?_⟩
+    simp only [Option.map_none] at value ⊢
+    split at value
+    · cases value
+    · rename_i large; exact (ite_eq_right large).symm
+  | some w =>
+    simp only [Option.map_some] at value ⊢
+    split at value
+    case isFalse => cases value
+    rename_i small
+    rw [ite_eq_left small, ← Option.some.inj value]
+    have rate := core.convert.num.FromU128U64.from_val_eq sender.current_rate_bps
+    have interval := core.convert.num.FromU128U64.from_val_eq sender.pacer.pacing_interval_ns
+    have time := core.convert.num.FromU128U64.from_val_eq waited_ns
+    obtain ⟨tick, ticks, tickv⟩ := u128_mul (core.convert.num.FromU128U64.from sender.current_rate_bps)
+      (core.convert.num.FromU128U64.from sender.pacer.pacing_interval_ns)
+      (by rw [rate, interval]; exact u64_mul_fits_u128 _ _)
+    obtain ⟨wait, waits, waitv⟩ := u128_mul (core.convert.num.FromU128U64.from sender.current_rate_bps)
+      (core.convert.num.FromU128U64.from waited_ns) (by rw [rate, time]; exact u64_mul_fits_u128 _ _)
+    obtain ⟨cost, costs, costv⟩ := packet_cost_refines w
+    rw [rate, interval] at tickv
+    rw [rate, time] at waitv
+    have top := U128.le_max cost
+    have had := U128.le_max sender.pacer.credit_quanta
+    obtain ⟨sum, sums, sumv⟩ := u128_add sender.pacer.credit_quanta
+      (core.cmp.impls.OrdU128.min wait
+        (core.num.U128.saturating_sub (core.num.U128.saturating_sub cost tick) sender.pacer.credit_quanta))
+      (by rw [core.cmp.impls.OrdU128.min_val, u128_saturating_sub, u128_saturating_sub]
+          exact (Nat.add_le_add_left (min_le_right _ _) _).trans (by rw [U128.max_eq]; omega))
+    refine ⟨sum, ?_, ?_⟩
+    · simp only [lift, bind_ok, ticks, costs, waits, sums]
+    · rw [sumv, core.cmp.impls.OrdU128.min_val, u128_saturating_sub, u128_saturating_sub, costv, tickv, waitv]
+
 theorem restart_pacer_refines (g : image.FlowGeneratorState) (sender : hpcc.HpccGenerator)
     (now_ns stop_time_ns : U64) (feedback : Bool)
     (hpos : 0 < sender.pacer.pacing_interval_ns.val) :
@@ -315,25 +371,29 @@ theorem restart_pacer_refines (g : image.FlowGeneratorState) (sender : hpcc.Hpcc
                     { sender with window_parked := false },
                     by simp [ha, hnp, hsu, hwp, hwb, hnow, hst],
                     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, trivial⟩
-              · by_cases hst : now_ns ≤ stop_time_ns
+              · obtain ⟨wait, hwait, _⟩ := u64_sub now_ns g.next_emission.departure_time_ns (by
+                  have := (UScalar.le_equiv now_ns g.next_emission.departure_time_ns).not.mp hnow; omega)
+                obtain ⟨credit, hcredit, _⟩ := released_credit_refines { sender with window_parked := false } wait
+                simp only [Bool.eq_false_iff.mpr ha] at hcredit
+                by_cases hst : now_ns ≤ stop_time_ns
                 · let s' : hpcc.HpccGenerator := {
                     sender with
-                    pacer := { sender.pacer with first_pacing_time_ns := now_ns },
+                    pacer := { sender.pacer with first_pacing_time_ns := now_ns, credit_quanta := credit },
                     pacer_armed := true,
                     window_parked := false
                   }
                   exact ⟨.Ok (some now_ns),
                     { g with next_emission := { g.next_emission with departure_time_ns := now_ns } },
-                    s', by simp [ha, hnp, hsu, hwp, hwb, hnow, hst, s'],
+                    s', by simp [ha, hnp, hsu, hwp, hwb, hnow, hwait, hcredit, hst, s'],
                     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, (UScalar.le_equiv _ _).mp hst, rfl, rfl, rfl⟩
                 · let s' : hpcc.HpccGenerator := {
                     sender with
-                    pacer := { sender.pacer with first_pacing_time_ns := now_ns },
+                    pacer := { sender.pacer with first_pacing_time_ns := now_ns, credit_quanta := credit },
                     window_parked := false
                   }
                   exact ⟨.Ok none,
                     { g with next_emission := { g.next_emission with status := .Stopped, departure_time_ns := now_ns } },
-                    s', by simp [ha, hnp, hsu, hwp, hwb, hnow, hst, s'],
+                    s', by simp [ha, hnp, hsu, hwp, hwb, hnow, hwait, hcredit, hst, s'],
                     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, trivial⟩
           · obtain ⟨o, ho, _⟩ := restart_time_ns_refines sender now_ns hpos
             cases o with

@@ -6105,7 +6105,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                             reference_window_bytes: init.reference_window_bytes,
                             current_rate_bps: init.current_rate_bps,
                             last_update_seq: 0,
-                            smoothed_u_q32: 0,
+                            smoothed_u_q32: init.smoothed_u_q32,
                             int_wire_bytes: int_wire,
                             inc_stage: 0,
                             pacer_armed: !gated,

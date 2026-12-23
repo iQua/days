@@ -129,6 +129,7 @@ fn hpcc_controller_witness() {
     let mut seen_fast = false;
     let mut seen_full_inc = false;
     let mut seen_cut = false;
+    let mut seen_full_cut = false;
     let mut seen_stage_gt0 = false;
     let mut seen_late_b2 = false;
 
@@ -182,6 +183,7 @@ fn hpcc_controller_witness() {
             && hdr.acknowledgment > bgen.last_update_seq
             && agen.window_bytes > bgen.window_bytes;
         let is_cut = !bhist_empty && agen.window_bytes < bgen.window_bytes && agen.inc_stage == 0;
+        let is_full_cut = is_cut && hdr.acknowledgment > bgen.last_update_seq;
         let is_stage_gt0 = !bhist_empty && agen.inc_stage > bgen.inc_stage;
         let is_late_b2 = !bhist_empty && t_ack >= 220_000 && agen.window_bytes != bgen.window_bytes;
 
@@ -189,6 +191,7 @@ fn hpcc_controller_witness() {
             || (!seen_fast && is_fast)
             || (!seen_full_inc && is_full_inc)
             || (!seen_cut && is_cut)
+            || (!seen_full_cut && is_full_cut)
             || (!seen_stage_gt0 && is_stage_gt0)
             || (!seen_late_b2 && is_late_b2);
         if !take {
@@ -205,6 +208,9 @@ fn hpcc_controller_witness() {
         }
         if is_cut {
             seen_cut = true;
+        }
+        if is_full_cut {
+            seen_full_cut = true;
         }
         if is_stage_gt0 {
             seen_stage_gt0 = true;
@@ -232,6 +238,7 @@ fn hpcc_controller_witness() {
     assert!(seen_seed, "missing initial seeding step");
     assert!(seen_fast, "missing fast-path ACK step");
     assert!(seen_cut, "missing multiplicative window-cut step");
+    assert!(seen_full_cut, "missing full-RTT window-cut step");
     assert!(seen_late_b2, "missing bottleneck-2 late regime step");
 
     let capture = json!({
