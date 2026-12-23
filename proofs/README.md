@@ -93,7 +93,9 @@ Three concrete runs meet all premises: `reno_run`
 `swift_run` ([StagesSwiftRun](Proof/Accept/StagesSwiftRun.lean)) for
 `accepted_run` and `accepted_swift_on_spec`. Each has two steps, and a pair of
 sorted lists stands in for the event queue of the engine. No acknowledgment
-arrives in the HPCC run, so its window does not change. Run
+arrives in the HPCC run, so its window does not change. A fourth run,
+`reno_rounds` ([RenoWhole](Proof/Accept/RenoWhole.lean)), goes to the stop of its
+image and meets all premises of `accepted_rounds_exist`. Run
 `./proofs/mutate-dispatch.sh` and `./proofs/mutate-fel.sh` separately for the
 mutation tests.
 

@@ -22,6 +22,10 @@ same for the image `Hpcc`, in a run with HPCC: a tick of the HPCC sender, which 
 steps of the image `StagesSwift` before 500 ns: the tick of the Swift sender, at a host that also has stages, and the start of its first
 transmission. No step of it starts or ends a stage.
 
+`reno_rounds` ([RenoWhole.lean](RenoWhole.lean)) is a run that meets all premises of `accepted_rounds_exist`. The other runs end before the stop
+of their image, and that theorem needs a run to the stop. Its image is `Reno` with the stop at 499 ns ([RenoShort.lean](Images/RenoShort.lean)), written by hand, and
+its two steps are those of `reno_run`. Both steps are at one LP, so no event goes to another LP in its rounds.
+
 ## Outside of `Accepted`
 
 One line for each fact that a theorem here takes and that no extracted function returned.
