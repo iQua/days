@@ -26,7 +26,8 @@ notes_premise
 path_premises
 asked_premises
 transport_premises false
-staging_premise
+sender_premises asked
+durations_premise
 
 /-- The notes of the validator. -/
 def written : Notes where

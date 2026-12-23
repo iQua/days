@@ -35,6 +35,7 @@ mod trees;
 mod wfq;
 
 use pfc::reserve;
+use senders::GeneratorTransport;
 
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -44,9 +45,8 @@ use std::fmt;
 use num_bigint::BigUint;
 
 use crate::{
-    EventKind, FlowDescriptor, FlowGeneratorKind, GeneratorStatus, GeneratorTermination,
-    LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind, PacketKind, PayloadId, SchedulerKind,
-    SimulationImage,
+    EventKind, FlowDescriptor, FlowGeneratorKind, GeneratorStatus, LinkDescriptor, LinkId,
+    NodeDescriptor, NodeId, NodeKind, PacketKind, PayloadId, SchedulerKind, SimulationImage,
 };
 
 /// Execution target whose representational limits are checked before running.
@@ -612,16 +612,12 @@ impl StageLookups {
         };
         let mut notify_lanes = BTreeMap::new();
         for channel in &image.channels {
-            let Some(link) = link(image, channel.link) else {
-                continue;
-            };
-            if is_host(link.source)
-                && is_host(link.target)
-                && channel.source == link.source
-                && channel.target == link.target
+            if is_host(channel.source)
+                && is_host(channel.target)
+                && channel::direct(&image.links, channel)
             {
                 notify_lanes
-                    .entry((link.source, link.target))
+                    .entry((channel.source, channel.target))
                     .or_insert(channel.min_delay_ns);
             }
         }
@@ -2733,27 +2729,20 @@ fn validate_generators(
                     owner.id
                 )));
             }
-            let mut previous_sender = None;
+            selective::records(&selective.senders, &image.flows, owner.id).map_err(|refusal| {
+                ValidationError::new(match refusal {
+                    selective::RecordRefusal::Order(flow) => format!(
+                        "host node {:?} has duplicate or non-increasing selective RoCE sender flow {flow:?}",
+                        owner.id
+                    ),
+                    selective::RecordRefusal::Owner(flow) => format!(
+                        "host node {:?} owns inconsistent selective RoCE sender state for flow {flow:?}",
+                        owner.id
+                    ),
+                })
+            })?;
             for sender in selective.senders.iter() {
-                let sender_flow = sender.flow;
-                if previous_sender.is_some_and(|f| f >= sender_flow) {
-                    return Err(ValidationError::new(format!(
-                        "host node {:?} has duplicate or non-increasing selective RoCE sender flow {sender_flow:?}",
-                        owner.id
-                    )));
-                }
-                previous_sender = Some(sender_flow);
-                let source = flow(image, sender_flow).map(|f| f.source);
-                if source != Some(owner.id)
-                    || roce_selective_sender_owners
-                        .insert(sender_flow, owner.id)
-                        .is_some()
-                {
-                    return Err(ValidationError::new(format!(
-                        "host node {:?} owns inconsistent selective RoCE sender state for flow {sender_flow:?}",
-                        owner.id
-                    )));
-                }
+                roce_selective_sender_owners.insert(sender.flow, owner.id);
             }
             let mut previous_receiver = None;
             for receiver in selective.receivers.iter() {
@@ -2837,7 +2826,7 @@ fn validate_generators(
                     generator.next_emission.status,
                     generator.next_emission.payload,
                     generator.next_emission.departure_time_ns,
-                    GeneratorTransport::of(&generator),
+                    GeneratorTransport::of(generator.kind, generator.stage.is_some()),
                 ),
             ) {
                 return Err(ValidationError::new(format!(
@@ -2868,7 +2857,7 @@ fn validate_generators(
             }
 
             if let FlowGeneratorKind::Tcp(tcp) = generator.kind {
-                if tcp.total_bytes == 0 || tcp.mss_bytes == 0 || tcp.ack_size_bytes == 0 {
+                if !tcp::positive_sizes(&tcp) {
                     return Err(ValidationError::new(format!(
                         "flow {:?} TCP total_bytes, mss_bytes, and ack_size_bytes must be positive",
                         flow.id
@@ -2886,14 +2875,13 @@ fn validate_generators(
                         flow.id
                     )));
                 }
-                let control_mss_bytes = tcp::control_mss(tcp.control);
-                if tcp.mss_bytes != control_mss_bytes {
+                if !tcp::one_mss(&tcp) {
                     return Err(ValidationError::new(format!(
                         "flow {:?} TCP generator MSS {} does not match {} controller MSS {}",
                         flow.id,
                         tcp.mss_bytes,
                         tcp.control.label(),
-                        control_mss_bytes
+                        tcp::control_mss(tcp.control)
                     )));
                 }
                 let remaining = remaining_generator_packets(generator)?;
@@ -3274,7 +3262,14 @@ fn validate_generators(
         let is_roce = owners
             .get(&receiver_flow)
             .is_some_and(|(.., transport)| *transport == GeneratorTransport::Roce);
-        if !is_roce || roce_selective_sender_owners.contains_key(&receiver_flow) {
+        if !is_roce
+            || selective::recorded(
+                &image.flows,
+                &image.nodes,
+                &image.host_states,
+                receiver_flow,
+            )
+        {
             return Err(ValidationError::new(format!(
                 "host node {receiver_owner:?} owns RoCE receiver state for flow {receiver_flow:?}, but the flow generator is not a Go-Back-N RoCE queue pair"
             )));
@@ -3294,7 +3289,14 @@ fn validate_generators(
         let is_roce = owners
             .get(&receiver_flow)
             .is_some_and(|(.., transport)| *transport == GeneratorTransport::Roce);
-        if !is_roce || !roce_selective_sender_owners.contains_key(&receiver_flow) {
+        if !is_roce
+            || !selective::recorded(
+                &image.flows,
+                &image.nodes,
+                &image.host_states,
+                receiver_flow,
+            )
+        {
             return Err(ValidationError::new(format!(
                 "host node {receiver_owner:?} owns selective RoCE receiver state for flow {receiver_flow:?}, but the flow generator is not a selective RoCE queue pair"
             )));
@@ -3333,49 +3335,36 @@ fn validate_generators(
                 )));
             }
         }
-        match packet.kind {
-            PacketKind::TcpData(_) | PacketKind::TcpAck(_) => {
-                if transport != Some(GeneratorTransport::Tcp) {
-                    return Err(ValidationError::new(format!(
-                        "TCP packet {:?} for flow {:?} requires a TCP generator",
-                        packet.id, packet.flow
-                    )));
-                }
-            }
-            PacketKind::Data => {
-                let protocol = match transport {
-                    Some(GeneratorTransport::Tcp) => "TCP",
-                    Some(GeneratorTransport::Roce) => "RoCE",
-                    Some(GeneratorTransport::Swift) => "Swift",
-                    _ => continue,
-                };
-                return Err(ValidationError::new(format!(
+        if !senders::carries(packet.kind, transport) {
+            let protocol = match transport {
+                Some(GeneratorTransport::Roce) => "RoCE",
+                Some(GeneratorTransport::Swift) => "Swift",
+                _ => "TCP",
+            };
+            return Err(ValidationError::new(if packet.kind == PacketKind::Data {
+                format!(
                     "packet {:?} is generic Data on a {protocol} flow {:?}",
                     packet.id, packet.flow
-                )));
-            }
-            PacketKind::StageNotify => {
-                // Only the one emission checked by validate_notify_timer may
-                // credit this stage, either still scheduled or in flight.
-                if !flow_index.has_stage_generators()
-                    || !flow_index
-                        .generator_for_flow(image, packet.flow)
-                        .is_some_and(|g| {
-                            is_notify_generator(g)
-                                && g.next_emission.payload == packet.id
-                                && matches!(
-                                    g.next_emission.status,
-                                    GeneratorStatus::Scheduled | GeneratorStatus::Finished
-                                )
-                        })
-                {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} StageNotify has no matching emission for payload {:?}",
-                        packet.flow, packet.id
-                    )));
-                }
-            }
-            _ => {}
+                )
+            } else {
+                format!(
+                    "TCP packet {:?} for flow {:?} requires a TCP generator",
+                    packet.id, packet.flow
+                )
+            }));
+        }
+        // Only the one emission checked by validate_notify_timer may
+        // credit this stage, either still scheduled or in flight.
+        if packet.kind == PacketKind::StageNotify
+            && (!flow_index.has_stage_generators()
+                || !flow_index
+                    .generator_for_flow(image, packet.flow)
+                    .is_some_and(|g| senders::notified(packet, g.generator, g.stage)))
+        {
+            return Err(ValidationError::new(format!(
+                "flow {:?} StageNotify has no matching emission for payload {:?}",
+                packet.flow, packet.id
+            )));
         }
     }
     let mut has_preloaded_arrivals = false;
@@ -3874,33 +3863,6 @@ fn ascending_generator(
         .filter(|generator| generator.flow == flow)
 }
 
-/// The transport of a flow's generator, as `validate_generators` records it per flow.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum GeneratorTransport {
-    Tcp,
-    Dcqcn,
-    Roce,
-    Swift,
-    /// A constant source without a stage, and the size of its packets.
-    Constant(u64),
-    Other,
-}
-
-impl GeneratorTransport {
-    fn of(generator: &StagedGenerator<'_>) -> Self {
-        match generator.kind {
-            FlowGeneratorKind::Constant(constant) if generator.stage.is_none() => {
-                Self::Constant(constant.packet_size_bytes)
-            }
-            FlowGeneratorKind::Tcp(_) => Self::Tcp,
-            FlowGeneratorKind::Dcqcn(_) => Self::Dcqcn,
-            FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_) => Self::Roce,
-            FlowGeneratorKind::Swift(_) => Self::Swift,
-            FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Rate(_) => Self::Other,
-        }
-    }
-}
-
 /// `state`'s generators in table order, each with its stage record.
 ///
 /// Each generator pairs with the stage table's entry at its position, or with `None` past the
@@ -3927,14 +3889,9 @@ fn is_compute_generator(generator: StagedGenerator<'_>) -> bool {
         .is_some_and(|stage| matches!(stage.role, crate::StageRole::Compute(_)))
 }
 
-/// A stage notify: a collective stage whose transport is a constant timer generator.
-/// Its timer names a `StageNotify` packet of the whole chunk, which then crosses out of band to
-/// the target host on the pair's lane. TCP and RoCE stages carry their own generators.
+/// See [`senders::notifies`].
 fn is_notify_generator(generator: StagedGenerator<'_>) -> bool {
-    matches!(generator.kind, FlowGeneratorKind::Constant(_))
-        && generator
-            .stage
-            .is_some_and(|stage| matches!(stage.role, crate::StageRole::Collective(_)))
+    senders::notifies(&generator.kind, generator.stage)
 }
 
 /// Collective identity of a stage, when the generator carries one.
@@ -4422,12 +4379,6 @@ fn inbound_frontier(
     host_inbound_frontier(state, predecessor.generator)
 }
 
-/// A blocked timer has no due time yet. Its progress record still needs the
-/// full delay when a predecessor releases it, even past the simulation stop.
-fn notify_duration_fits(lead: u64, lane: u64) -> bool {
-    lead != 0 && lead.checked_add(lane).is_some()
-}
-
 /// Generator and timer invariants of a stage notify.
 ///
 /// The generator is a constant timer of the stage's chunk: `interval_ns` is the sender's lead (at
@@ -4453,14 +4404,8 @@ fn validate_notify_timer(
     };
     let chunk = collective.chunk_bytes;
     let emission = generator.next_emission;
-    let fired = emission.status == GeneratorStatus::Finished;
-    if flow_index.notify_lane(flow.source, flow.target) != Some(constant.first_departure_ns)
-        || !notify_duration_fits(constant.interval_ns, constant.first_departure_ns)
-        || constant.packet_size_bytes != chunk
-        || constant.termination != GeneratorTermination::Bytes(chunk)
-        || (generator.packets_emitted, generator.bytes_emitted)
-            != if fired { (1, chunk) } else { (0, 0) }
-    {
+    let lane = flow_index.notify_lane(flow.source, flow.target);
+    if !senders::notice_timer(generator.generator, constant, lane, chunk) {
         return Err(ValidationError::new(format!(
             "flow {:?} stage notify requires a constant timer of its chunk",
             flow.id
@@ -4760,8 +4705,6 @@ fn validate_blocked_tcp_timer(
     flow: crate::FlowId,
     tcp: crate::TcpGenerator,
 ) -> Result<(), ValidationError> {
-    let timer =
-        tcp::armed(&tcp).map_err(|what| ValidationError::new(format!("flow {flow:?} {what}")))?;
     // The timer attempt identifies its pending event. It can legitimately precede last_attempt:
     // later duplicate ACKs may fill the window without replacing the oldest active timer.
     let state_slot = node(image, owner)
@@ -4769,19 +4712,16 @@ fn validate_blocked_tcp_timer(
         .state_slot as usize;
     let next_payload_seq = image.host_states[state_slot].next_payload_seq;
     let node_count = u64::try_from(image.nodes.len()).unwrap_or(u64::MAX);
-    let allocated = |attempt| senders::allocated(attempt, owner, node_count, next_payload_seq);
-    if !allocated(timer.attempt) {
-        return Err(ValidationError::new(format!(
-            "flow {flow:?} TCP active retransmission timer attempt {:?} was not allocated by source node {owner:?}",
-            timer.attempt
-        )));
-    }
-    if tcp.last_attempt != timer.attempt && !allocated(tcp.last_attempt) {
-        return Err(ValidationError::new(format!(
+    let timer = tcp::attempts(&tcp, owner, node_count, next_payload_seq).map_err(|refusal| match refusal {
+        tcp::AttemptRefusal::State(what) => ValidationError::new(format!("flow {flow:?} {what}")),
+        tcp::AttemptRefusal::Active(attempt) => ValidationError::new(format!(
+            "flow {flow:?} TCP active retransmission timer attempt {attempt:?} was not allocated by source node {owner:?}"
+        )),
+        tcp::AttemptRefusal::Last => ValidationError::new(format!(
             "flow {flow:?} TCP last attempt was not allocated by source node {owner:?}, payload {:?}",
             tcp.last_attempt
-        )));
-    }
+        )),
+    })?;
     let matching_events =
         flow_index.retransmission_timeout_events(owner, timer.attempt, timer.deadline_ns);
     // Timeout events do not encode a generation. When an ACK replaces a timer with the same
@@ -4805,31 +4745,21 @@ fn validate_scheduled_payload_sequence(
     packets_emitted: u64,
 ) -> Result<(), ValidationError> {
     let node_count = u64::try_from(image.nodes.len()).unwrap_or(u64::MAX);
-    let offset = payload.0.checked_sub(owner.id.0).ok_or_else(|| {
-        ValidationError::new(format!(
-            "flow {flow:?} scheduled payload {payload:?} is not allocated by source node {:?}",
-            owner.id
-        ))
-    })?;
-    if node_count == 0 || offset % node_count != 0 {
-        return Err(ValidationError::new(format!(
-            "flow {flow:?} scheduled payload {payload:?} is not allocated by source node {:?}",
-            owner.id
-        )));
-    }
-    let sequence = offset / node_count;
-    if sequence >= state.next_payload_seq {
-        return Err(ValidationError::new(format!(
-            "flow {flow:?} scheduled payload {payload:?} sequence {sequence} is not below node {:?} next payload sequence {}",
-            owner.id, state.next_payload_seq
-        )));
-    }
-    if sequence < packets_emitted {
-        return Err(ValidationError::new(format!(
-            "flow {flow:?} scheduled payload {payload:?} sequence {sequence} was already consumed; generator has emitted {packets_emitted} packets"
-        )));
-    }
-    Ok(())
+    senders::scheduled(payload, owner.id, node_count, state.next_payload_seq, packets_emitted).map_err(|refusal| {
+        ValidationError::new(match refusal {
+            senders::EmissionRefusal::Owner => format!(
+                "flow {flow:?} scheduled payload {payload:?} is not allocated by source node {:?}",
+                owner.id
+            ),
+            senders::EmissionRefusal::Unissued(sequence) => format!(
+                "flow {flow:?} scheduled payload {payload:?} sequence {sequence} is not below node {:?} next payload sequence {}",
+                owner.id, state.next_payload_seq
+            ),
+            senders::EmissionRefusal::Consumed(sequence) => format!(
+                "flow {flow:?} scheduled payload {payload:?} sequence {sequence} was already consumed; generator has emitted {packets_emitted} packets"
+            ),
+        })
+    })
 }
 
 struct DerivedChannelDelays {
@@ -4973,18 +4903,12 @@ fn validate_packets_and_derive_delays(
                 packet.id, flow.id, flow.source
             )));
         }
-        // Even a zero-frontier NACK can arm an unreleased stage's pacer.
-        if packet.kind.is_feedback()
-            && indexed.get().is_some_and(|sender| {
-                sender.stage.is_some_and(|stage| !stage.activated)
-                    && matches!(
-                        sender.kind,
-                        FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)
-                    )
-            })
+        if indexed
+            .get()
+            .is_some_and(|sender| !senders::awake(packet, &sender.kind, sender.stage))
         {
             return Err(ValidationError::new(format!(
-                "feedback packet {:?} targets unreleased RoCE stage of flow {:?}",
+                "packet {:?} targets unreleased RoCE stage of flow {:?}",
                 packet.id, flow.id
             )));
         }
@@ -6370,7 +6294,7 @@ fn validate_events(
                 EventKind::TxReady | EventKind::TxComplete => {
                     // A reverse control lane delivers a single RemoteArrival.
                     // The tagged flow's reverse route cannot reserve port time.
-                    if packet.kind.is_control_frame() {
+                    if !senders::served(packet) {
                         return Err(ValidationError::new(format!(
                             "{:?} event {index} cannot serve a control frame {:?}",
                             event.kind, event.payload
@@ -6530,15 +6454,12 @@ fn validate_remaining_route_time(
     event_index: usize,
 ) -> Result<(), ValidationError> {
     let terminal = packet_terminal(flow, packet.kind);
-    if start_node == terminal {
-        return Ok(());
-    }
     let decoded = spray::live_sprayed_data_path(image, packet);
     let route = match &decoded {
         Some(path) => &path.links[..path.len as usize],
         None => packet_route(flow, packet.kind),
     };
-    let Some(first) = placement::leaving(&image.links, route, start_node) else {
+    let Some(first) = placement::onward(&image.links, route, start_node, terminal) else {
         return Err(ValidationError::new(format!(
             "initial event {event_index} starts payload {:?} at node {start_node:?}, which is not on flow {:?}",
             packet.id, flow.id
@@ -6983,9 +6904,9 @@ fn validate_hpcc_generator(
     let total_ticks = pending_ticks_with_payload(pacing_counts, owner, token);
     let gated = generator.stage.is_some_and(|stage| !stage.activated);
     if gated {
-        if sender.pacer_armed || sender.window_parked || total_ticks != 0 {
+        if !hpcc::unreleased(generator.generator, &sender) || total_ticks != 0 {
             return Err(invalid(
-                "unreleased stage cannot have armed or pending ticks",
+                "unreleased stage cannot have sent data, or have armed or pending ticks",
             ));
         }
     } else if sender.pacer_armed {

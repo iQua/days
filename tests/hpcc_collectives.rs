@@ -6,9 +6,10 @@
 
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, CpuConfig, FlowGeneratorKind, GeneratorStatus, HostState, HpccGenerator,
-    ObservationMode, RunResult, SimulationImage, collective_transitions_csv, hpcc,
-    run_cpu_with_observations, run_scalar_with_observations, validate,
+    Backend, CollectiveStage, CpuConfig, FlowGeneratorKind, FlowGeneratorState, GeneratorStatus,
+    HostState, HpccGenerator, ObservationMode, RunResult, SimulationImage,
+    collective_transitions_csv, hpcc, run_cpu_with_observations, run_scalar_with_observations,
+    validate,
 };
 
 /// Four switches in a line, one host each. The ring order 0, 2, 1, 3 puts two flows on each
@@ -359,6 +360,59 @@ fn runs_continue_from_a_checkpoint_on_every_engine() {
             );
         }
     }
+}
+
+/// The first pair of `image` whose stage has not started.
+fn waiting(image: &mut SimulationImage) -> Option<&mut FlowGeneratorState> {
+    image.host_states.iter_mut().find_map(|host| {
+        let waits =
+            |stage: &Option<CollectiveStage>| stage.as_ref().is_some_and(|stage| !stage.activated);
+        let position = host.stages.iter().position(waits)?;
+        Some(&mut host.generators[position])
+    })
+}
+
+/// Validation refuses a pair that has sent a packet before its stage starts. It accepts the image
+/// of the compiler and each checkpoint of a run.
+#[test]
+fn a_pair_has_sent_nothing_before_its_stage_starts() {
+    let mut refused = 0;
+    for name in ["ring", "tree, credits", "halving, loss"] {
+        let scenario = SCENARIOS.into_iter().find(|scenario| scenario.0 == name);
+        let image = lower(scenario.expect("a scenario of the table"));
+        for cut_ns in (0..600_000).step_by(40_000) {
+            let cut = run_scalar_with_observations(&image, Some(cut_ns), ObservationMode::Summary)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let mut checkpoint = SimulationImage {
+                host_states: cut.host_states,
+                switch_states: cut.switch_states,
+                initial_packets: cut.resident_packets,
+                initial_events: cut.pending_events,
+                ..image.clone()
+            };
+            validate(&checkpoint, Backend::Scalar)
+                .unwrap_or_else(|error| panic!("{name} at {cut_ns} ns: {error}"));
+            let Some(generator) = waiting(&mut checkpoint) else {
+                continue;
+            };
+            // One packet, sent and acknowledged.
+            let FlowGeneratorKind::Hpcc(sender) = &mut generator.kind else {
+                panic!("{name}: every stage is an HPCC queue pair");
+            };
+            let sent = sender.pacer.mtu_bytes;
+            (sender.next_psn, sender.snd_una) = (sent, sent);
+            (generator.packets_emitted, generator.bytes_emitted) = (1, sent);
+            let error = validate(&checkpoint, Backend::Scalar)
+                .expect_err("the edited image is rejected")
+                .to_string();
+            assert!(
+                error.contains("unreleased stage cannot have sent data"),
+                "{name} at {cut_ns} ns: {error}"
+            );
+            refused += 1;
+        }
+    }
+    assert!(refused > 10, "{refused}");
 }
 
 /// The collective trace names an HPCC stage as a RoCE carrier, with its bytes, its MTU and its

@@ -250,18 +250,22 @@ theorem sequenced : Sequenced compiled := by
            · compute [segmentsOf, TcpProof.Bank.Model.iterator])
   · look []
 theorem bound : Bound compiled := by
-  constructor
-  · look [kindOf]
-  · apply echoes_of
+  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?waits, ?windows⟩, ?segments, ?paused⟩
+  case segments =>
+    look [kindOf]
+  case echoes =>
+    apply echoes_of
     each []
     all_goals
       intro t kind
       first
         | (simp at kind; done)
         | (cases kind; look []; try compute)
-  · look []
+  case heard =>
+    look []
     try compute
-  · each []
+  case pairs =>
+    each []
     all_goals
       intro r kind
       first
@@ -275,8 +279,10 @@ theorem bound : Bound compiled := by
            · unfold validate.dcqcn.controller_state
              simp only [Dcqcn.scale]
              compute [Dcqcn.one, lit_sat])
-  · look []
-  · each [pfcOf]
+  case rated =>
+    look []
+  case paused =>
+    each [pfcOf]
     all_goals
       intro p which
       first
@@ -288,14 +294,16 @@ theorem bound : Bound compiled := by
              intro i h
              have cases8 : i.val = 0 ∨ i.val = 1 ∨ i.val = 2 ∨ i.val = 3 ∨ i.val = 4 ∨ i.val = 5 ∨ i.val = 6 ∨ i.val = 7 := by omega
              rcases cases8 with e | e | e | e | e | e | e | e <;> simp [PfcControl.Threshold.Valid, PfcControl.Threshold.monitor, Small.eight, e])
-  · each []
+  case waits =>
+    each []
     all_goals
       intro l has
       first
         | (simp at has; done)
         | (cases has
            exact quiet_link (by look [Small.eight]) (by look [Small.eight]) (by look []) (by look []))
-  · each []
+  case windows =>
+    each []
     all_goals
       intro q kind
       first

@@ -235,6 +235,16 @@ pub(super) fn consistent(
         && feedback.unacknowledged_bytes == tcp.bytes_in_flight
 }
 
+/// The flow has bytes to send, and its segments and ACKs have a size.
+pub(super) const fn positive_sizes(tcp: &crate::TcpGenerator) -> bool {
+    tcp.total_bytes != 0 && tcp.mss_bytes != 0 && tcp.ack_size_bytes != 0
+}
+
+/// The sender cuts segments of the size that its congestion controller counts in.
+pub(super) const fn one_mss(tcp: &crate::TcpGenerator) -> bool {
+    tcp.mss_bytes == control_mss(tcp.control)
+}
+
 /// Both the timeout of the sender and that of its timer are positive.
 pub(super) fn positive_timeouts(tcp: &crate::TcpGenerator) -> bool {
     if tcp.rto_ns == 0 {
@@ -349,6 +359,33 @@ pub(super) fn armed(tcp: &crate::TcpGenerator) -> Result<crate::TcpTimerState, &
     }
     if timer.sequence != tcp.highest_ack || timer.generation != tcp.timer_generation {
         return Err("TCP active retransmission timer is inconsistent with sender state");
+    }
+    Ok(timer)
+}
+
+/// A retransmission timer whose attempts `owner` did not issue.
+pub(super) enum AttemptRefusal {
+    State(&'static str),
+    Active(crate::PayloadId),
+    Last,
+}
+
+/// The timer of a blocked sender. `owner`, one of `nodes` LPs, issued its attempt and the last one below the `next` sequence.
+pub(super) fn attempts(
+    tcp: &crate::TcpGenerator,
+    owner: crate::NodeId,
+    nodes: u64,
+    next: u64,
+) -> Result<crate::TcpTimerState, AttemptRefusal> {
+    let timer = match armed(tcp) {
+        Ok(timer) => timer,
+        Err(what) => return Err(AttemptRefusal::State(what)),
+    };
+    if !super::senders::allocated(timer.attempt, owner, nodes, next) {
+        return Err(AttemptRefusal::Active(timer.attempt));
+    }
+    if !super::senders::allocated(tcp.last_attempt, owner, nodes, next) {
+        return Err(AttemptRefusal::Last);
     }
     Ok(timer)
 }

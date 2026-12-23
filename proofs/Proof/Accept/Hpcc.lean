@@ -23,7 +23,8 @@ notes_premise
 path_premises
 asked_premises
 transport_premises true
-staging_premise
+sender_premises asked
+durations_premise
 theorem hpcc_checked : OnSpec.HpccChecked compiled where
   receivers := by
     look []

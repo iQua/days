@@ -417,21 +417,19 @@ instance (k : PacketKind) : Decidable (Carrying k) := by unfold Carrying; infer_
 /-- The descriptor is data or feedback. -/
 def travels (d : image.PacketDescriptor) : Bool := decide (Carrying (kindOf d.kind))
 
-/-- **What an image with stages must satisfy**, besides what the validator checks now. Each field is a finite check over the tables of
-    the image. -/
+/-- **What an image with stages must satisfy.** Each field is a finite check over the tables of the image. For an accepted image all of
+    them follow from the returns of the validator (`Accept.Accepted.startable`). -/
 structure Startable (im : image.SimulationImage) : Prop where
   joined : Joined im
   staffed : Staffed im
   /-- No stage has counted more ends than it waits for. -/
   within : ∀ s ∈ im.host_states.val, Within s.stages.val
-  /-- A pair whose stage has not started has done nothing (`validate.qp.unreleased`, and for HPCC `validate_hpcc_generator`: "unreleased stage
-      cannot have armed or pending ticks"). -/
+  /-- A pair whose stage has not started has done nothing (`validate.qp.unreleased`, `validate.hpcc.unreleased`,
+      `validate.swift.validate_sender_timers`). -/
   idle : ∀ s ∈ im.host_states.val, ∀ (i : Nat) (g : image.FlowGeneratorState), Dormant s.stages.val i → s.generators.val[i]? = some g →
     QueuePair g → Unsent g
-  /-- **No initial data or feedback belongs to a pair whose stage has not started.** The validator refuses both now. Feedback is in
-      `validate_packets` ("feedback packet targets unreleased RoCE stage"). Data has to lie below the bytes that the pair has sent
-      (`validate.qp.packet`), and this pair has sent none. No checkpoint of a run is refused for it: by `resting` no state of a run
-      from such an image has a packet like this in a queue or on a link. -/
+  /-- **No initial data or feedback belongs to a pair whose stage has not started** (`validate.senders.awake`). No checkpoint of a run
+      is refused for it: by `resting` no state of a run from such an image has a packet like this in a queue or on a link. -/
   unsent : ∀ q ∈ im.initial_packets.val, travels q = true → ∀ s ∈ im.host_states.val, ∀ (i : Nat) (g : image.FlowGeneratorState),
     Dormant s.stages.val i → s.generators.val[i]? = some g → QueuePair g → g.flow ≠ q.flow
 
