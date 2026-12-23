@@ -14,6 +14,7 @@ imports = [
   "Proof.Accept.Reno",
   "Proof.Accept.Selective",
   "Proof.Accept.Spray",
+  "Proof.Accept.SprayTcp",
   "Proof.Accept.Stages",
   "Proof.Accept.Swift",
 ]
@@ -42,6 +43,7 @@ results = [
   "DispatchProof.Accept.Reno.image_accepted",
   "DispatchProof.Accept.Selective.image_accepted",
   "DispatchProof.Accept.Spray.image_accepted",
+  "DispatchProof.Accept.SprayTcp.image_accepted",
   "DispatchProof.Accept.Stages.image_accepted",
   "DispatchProof.Accept.Swift.image_accepted",
 ]

@@ -91,10 +91,8 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off :
       | true => exact ⟨p.1, p.2.1, p.2.2.unpaced, p.2.2.sided, p.2.2.drained⟩ }
 
 set_option hygiene false in
-/-- Join the facts of the open namespace to `∃ last, Accepted _ false false compiled last`. -/
-macro "accepted" : tactic => `(tactic| (
-  obtain ⟨last, packets⟩ := noted
-  exact ⟨last, {
+/-- Join the facts of the open namespace. The arguments are the facts that depend on a spray plan. -/
+macro "accepted_with" packets:term:max paths:term:max spraying:term:max early:term:max : term => `({
     nodeIds := node_ids
     linkIds := link_ids
     flowIds := flow_ids
@@ -102,7 +100,7 @@ macro "accepted" : tactic => `(tactic| (
     slots := slots
     flows := routed
     ports := homed
-    packets := packets
+    packets := $packets
     events := scanned
     services := services
     owners := owners
@@ -124,7 +122,7 @@ macro "accepted" : tactic => `(tactic| (
     inputs := inputs
     lanes := lanes
     named := named
-    stands := by rw [imagePath_off (im := compiled) rfl]; exact stands
+    stands := by rw [show imagePath compiled = fun _ => none from $paths]; exact stands
     tables := tables
     made := made
     reserved := reserved
@@ -132,16 +130,28 @@ macro "accepted" : tactic => `(tactic| (
     ranked := ranked
     policy := policy
     either := either
-    spraying := .off rfl
+    spraying := $spraying
     moded := rfl
     apart := by first | (simp; done) | look []
-    alone := fun _ => rfl
+    alone := by first | exact fun _ => rfl | exact nofun
     transport := ticks
     one := one_queue
     few := few
-    early := early_off rfl
+    early := $early
     away := away
     live := live
-    unfinished := unfinished }⟩))
+    unfinished := unfinished })
+
+set_option hygiene false in
+/-- `∃ last, Accepted _ false false compiled last`, from the facts of the open namespace. -/
+macro "accepted" : tactic => `(tactic| (
+  obtain ⟨last, packets⟩ := noted
+  exact ⟨last, accepted_with packets (imagePath_off rfl) (.off rfl) (early_off rfl)⟩))
+
+set_option hygiene false in
+/-- The same with a spray plan. -/
+macro "accepted_spray" : tactic => `(tactic| (
+  obtain ⟨last, packets⟩ := noted
+  exact ⟨last, accepted_with packets image_paths sprayable early⟩))
 
 end DispatchProof.Accept
