@@ -47,8 +47,8 @@ rounding or mismatched queue boundaries):
   `u_i = floor(min(q_i, q_i_prev) * 8*10^9 * 2^32 / (B_i * T)) + floor(Δtx_i * 8*10^9 * 2^32 / (B_i * Δt_i))`,
   refusing any term or sum exceeding `2^64 - 1`. Target utilization is
   `η_q32 = floor(target_ppm * 2^32 / 1_000_000)`. EWMA smoothing uses exact integer floor
-  `U' = floor(((T - τ) * U + τ * u_max) / T)` with `τ = min(Δt_max, T)` and initial `U = 0`
-  (ns-3 starts with `U = 1` and htsim with `U = η`; the paper gives no value). Multiplicative window scaling uses exact
+  `U' = floor(((T - τ) * U + τ * u_max) / T)` with `τ = min(Δt_max, T)` and initial `U = 1`
+  as in the authors' ns-3 code (htsim starts with `U = η`; the paper gives no value). Multiplicative window scaling uses exact
   integer floor `W = floor(W_c * η_q32 / U') + ai_bytes` clamped to `[W_min, W_max]`.
 * **Aggregate-window variant, ties, and zero-load limit.** Only Algorithm 1's aggregate
   window variant is modeled (no per-hop `multipleRate` and no HPCC-PINT). Maximum-hop
@@ -255,14 +255,14 @@ structure State where
   deriving Repr, DecidableEq
 
 /-- Initial controller state at flow opening: window and reference window equal
-    BDP (`W_max`), `U = 0`, `inc_stage = 0`, `last_update_seq = 0`, empty history. -/
+    BDP (`W_max`), `U = 1`, `inc_stage = 0`, `last_update_seq = 0`, empty history. -/
 def initialState (c : Config) : State :=
   let w := windowMax c
   { windowBytes := w
     referenceWindowBytes := w
     currentRateBps := rateFromWindow c w
     lastUpdateSeq := 0
-    smoothedUQ32 := 0
+    smoothedUQ32 := q32One
     incStage := 0
     history := [] }
 
@@ -481,7 +481,7 @@ theorem computeWind_bounds {c : Config} (h : validConfig c = true) (wc incStage 
 theorem initialState_valid {c : Config} (h : validConfig c = true) (hops : Nat) :
     validState c hops (initialState c) = true := by
   have hle := windowMin_le_windowMax h
-  simp [validState, initialState, hle]
+  simp [validState, initialState, hle, q32One, maxU64]
 
 theorem onAck_stale_preserves {c : Config} {s : State} {ackSeq sndNxt : Nat}
     {incoming : List LinkSample}

@@ -299,17 +299,17 @@ fn every_engine_records_the_same_full_observation() {
     }
 }
 
-/// Two cuts for each scenario: one while stages wait for others, one near the end. The telemetry
+/// Two cuts for each scenario: one while stages wait for others and a later one. The telemetry
 /// must have cut some window to less than half by the second: a pair alone on its path keeps 94%
 /// of the largest window, so the pairs that share a link did it.
 #[test]
 fn runs_continue_from_a_checkpoint_on_every_engine() {
     for (name, cuts) in [
         ("ring", [100_000, 500_000]),
-        ("ring, PFC", [120_000, 500_000]),
+        ("ring, PFC", [120_000, 440_000]),
         ("tree", [80_000, 440_000]),
         ("tree, credits", [80_000, 580_000]),
-        ("halving, loss", [100_000, 640_000]),
+        ("halving, loss", [100_000, 520_000]),
     ] {
         let scenario = SCENARIOS.into_iter().find(|scenario| scenario.0 == name);
         let image = lower(scenario.expect("a scenario of the table"));

@@ -29,7 +29,7 @@ fn cuda_source() -> String {
 /// Helpers for DCTCP, DCQCN, PFC, link credits, RoCE queue pairs and pacing, Swift delay-based CC,
 /// HPCC INT and controller transitions, collective and compute stages, and stage notifications.
 /// Only calls from outside this set need a separate specialization guard.
-const MECHANISM_FUNCTIONS: [&str; 107] = [
+const MECHANISM_FUNCTIONS: [&str; 108] = [
     "compute_timer",
     "credit_ingress_for_link",
     "credit_mark_parked",
@@ -54,6 +54,7 @@ const MECHANISM_FUNCTIONS: [&str; 107] = [
     "dctcp_observe",
     "emit_pfc_frame",
     "flow_route_mechanisms",
+    "hpcc_add_waited_credit",
     "hpcc_clamp_window_u128",
     "hpcc_compute_wind",
     "hpcc_ewma_q32",
