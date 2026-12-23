@@ -121,6 +121,7 @@ results = [
   "SelectiveProof.timeout_refines",
   "SelectiveProof.SenderWitness.start_applies",
   "SelectiveProof.SenderWitness.release_applies",
+  "SelectiveProof.SenderWitness.pace_applies",
   "SelectiveProof.SenderWitness.tick_applies",
   "SelectiveProof.SenderWitness.gate_applies",
   "SelectiveProof.SenderWitness.ack_applies",

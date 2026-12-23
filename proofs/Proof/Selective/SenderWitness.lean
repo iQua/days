@@ -362,15 +362,16 @@ theorem release_applies :
     selectiveSenderState g1 r1 s0 = initialSender (selectiveConfig r0 s0 64) 5000 false ∧ Live g1 r1 s0 :=
   (stage_start_refines waits0 rfl rfl released release_status).2.2
 
+/-- The tick that arrives at the released sender. -/
+theorem live1 : Live g1 used s0 := (release_applies.2.arrived rfl).1
+
 /-- The first tick sends the first packet and arms the timer, as the specification says. -/
-theorem tick_applies :
+theorem pace_applies :
     let out := onTick (selectiveConfig used s0 64) (rate used) 5000 (due used) true (selectiveSenderState g1 used s0)
     selectiveSenderState g2 r2 s2 = out.state ∧ out.emission.isSome = true ∧
       out.timerChange.armedDeadlineNs = some 105000 ∧ Live g2 r2 s2 := by
-  have valid : Valid g1 used s0 :=
-    ⟨facts_iff.mpr (by check_facts), release_applies.2.valid.cursor, fun waits => absurd waits (by decide)⟩
-  have h := pace_refines 64 valid rfl rfl first_tick
-  exact ⟨h.state, (congrArg Option.isSome h.packet).symm, h.timer.symm, h.live (ready rfl rfl)⟩
+  have h := pace_refines 64 live1.valid rfl rfl first_tick
+  exact ⟨h.state, (congrArg Option.isSome h.packet).symm, h.timer.symm, h.live live1.ready⟩
 
 theorem ack_applies : ∃ b due within out, onAck (selectiveConfig r3 s3 64) b 14000 due (ackOf r3 firstAck) within
     (floor g3 r3) (selectiveSenderState g3 r3 s3) = some out ∧ out.state.unaOrd = 1 := by
@@ -483,7 +484,24 @@ theorem gate_applies : ∃ step g link, gate_tick (tickAt 5000#u64) 0#u64 0#usiz
     selectiveSenderState g used s0 =
       (onBlockedTick (selectiveConfig used s0 64) (rate used) (selectiveSenderState g1 used s0)).state := by
   obtain ⟨step, g, link, run⟩ := stopped
-  have h := gate_refines 64 (facts_iff.mpr (by check_facts)) release_applies.2.valid.cursor rfl run
+  have h := gate_refines 64 live1.valid.inv live1.valid.cursor rfl run
   exact ⟨step, g, link, run, h.2.2.2.2.2⟩
+
+/-! ## The whole tick, with a free link -/
+
+theorem ticked : ∃ g r s n m link, scalar.selective.tick g1 used s0 1#u64 0#u64 none DispatchProof.Small.compiled
+    3#u64 8#u64 (tickAt 5000#u64) 0#u64 0#usize none =
+    ok (.Ok { emission := some { psn := 0#u64, bytes := 1000#u64, retransmission := false, payload := 11#u64 }
+              tick_ns := some 13000#u64, timer_ns := some 105000#u64, record := none }, g, r, s, n, m, link) := by
+  iterate 6 apply Exists.intro
+  evaluate [counted, first_word]
+
+theorem tick_applies : ∃ g r s, Live g r s ∧ selectiveSenderState g r s =
+    (onTick (selectiveConfig used s0 64) (rate used) 5000 (due used)
+      (decide (5000 + used.pacer.pacing_interval_ns.val ≤ DispatchProof.Small.compiled.stop_time_ns.val))
+      (selectiveSenderState g1 used s0)).state := by
+  obtain ⟨g, r, s, n, m, link, run⟩ := ticked
+  have h := (tick_refines 64 live1.valid rfl rfl rfl run).2 (by simp [Stops])
+  exact ⟨g, r, s, h.live live1.ready, h.state⟩
 
 end SelectiveProof.SenderWitness
