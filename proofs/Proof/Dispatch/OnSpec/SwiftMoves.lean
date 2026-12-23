@@ -32,10 +32,6 @@ theorem Became.flow {g g' : image.FlowGeneratorState} {q q' : image.SwiftGenerat
 theorem Became.kind {g g' : image.FlowGeneratorState} {q q' : image.SwiftGenerator} {state : SwiftSpec.SenderState} (now : Became g g' q q' state) :
     g'.kind = .Swift q' := by rw [now.2.2.2]
 
-/-- **The plan of a step that queues no packet**: the host gets the protocol state `rest` and sends `ops`. -/
-def unqueued (input : RoleState Rows .host) (rest : HostArm.Kept) (ops : List scalar.ChildEmission) : Plan HostArm.Kept :=
-  { rest, wake := input.privateState.wake, waiting := input.privateState.waiting, join := ⟨false, [], [], [], input.serviceQueue⟩, ops }
-
 /-- The value of a checked difference. -/
 theorem left_value {a b c : U64} (run : a - b = ok c) : c.val = a.val - b.val := by
   have := UScalar.sub_equiv a b

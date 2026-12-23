@@ -27,7 +27,7 @@ theorem Steadies.swift (hpcc : r.HPCC = false) (check : ConstantsAll r.net) (one
     (old : Steadies r.net.stop_time_ns s₀ input.privateState.rest.state.generators.val) :
     Steadies r.net.stop_time_ns s₀ res.nextState.privateState.rest.state.generators.val := by
   cases call with
-  | common call => exact Steadies.step check one joined all staffed now first within sized noticed branch call old
+  | common call _ _ => exact Steadies.step check one joined all staffed now first within sized noticed branch call old
   | sends call =>
     obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := call
     split at pick
@@ -49,7 +49,7 @@ theorem Steadies.swift (hpcc : r.HPCC = false) (check : ConstantsAll r.net) (one
     obtain ⟨packet, plan, gens, ticks, _, base, opens, rfl⟩ := does
     exact (old.replies now one joined all first within remote base).path (reopens_swift opens)
       fun move g₀ steady c is => by obtain ⟨⟨q, kind⟩, _⟩ := move; cases (steady c is).1.symm.trans kind
-  | drain _ does follows =>
+  | drain _ _ does follows =>
     rw [follows.rest]
     obtain ⟨_, _, _, _, _, _, _, _, _, _, rfl⟩ := does
     exact old
@@ -77,7 +77,7 @@ theorem Advances.swift {C : Nat → Prop} (now : OccursAt r.net slot input.priva
     intro node token due o mem
     obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp mem); simp
   cases call with
-  | common call => exact Advances.step now one joined all staffed within branch other call
+  | common call _ _ => exact Advances.step now one joined all staffed within branch other call
   | sends call =>
     obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := call
     split at pick
@@ -112,7 +112,7 @@ theorem Advances.swift {C : Nat → Prop} (now : OccursAt r.net slot input.priva
       exact R.senders.trans (.path (reopens_swift opens) le_rfl fun move c is => by obtain ⟨⟨q, kind⟩, _⟩ := move; cases is.symm.trans kind)
     · rw [eq] at mem
       exact (List.mem_append.mp mem).elim (R.quiet o) (restart_quiet o)
-  | drain _ does follows =>
+  | drain _ _ does follows =>
     obtain ⟨_, _, _, _, _, _, _, _, _, _, rfl⟩ := does
     exact planned ⟨.counter le_rfl, drains⟩ follows
   | alarm kind _ _ does follows => exact planned (Renumbered.expires (by simp [kind]) (by simp [kind]) does) follows

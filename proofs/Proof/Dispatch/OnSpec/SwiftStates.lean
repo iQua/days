@@ -37,7 +37,7 @@ theorem swift_listens (now : OccursAt r.net slot input.privateState.rest) (told 
   have keep : ∀ {k : HostArm.Kept}, k.state.tcp_receivers = input.privateState.rest.state.tcp_receivers → Listens r.net k.state.tcp_receivers := by
     intro k same; rw [same]; exact old
   cases call with
-  | common call =>
+  | common call _ _ =>
     rcases host_hears call with kept | ⟨kind, _, _, _, _, _, _, takes, wrote⟩
     · exact keep kept
     · obtain ⟨_, _, _, _, position, r0, r', _, n, ⟨named, transfer⟩, at', writes, reception, _⟩ :=
@@ -67,7 +67,7 @@ theorem swift_listens (now : OccursAt r.net slot input.privateState.rest) (told 
     rintro ⟨p, header, came', kind⟩
     cases came.once came'
     rw [kind] at opens; exact opens.elim
-  | drain _ does follows =>
+  | drain _ _ does follows =>
     rw [follows.rest]
     obtain ⟨_, _, _, _, _, _, _, _, _, _, rfl⟩ := does
     exact old
