@@ -92,7 +92,7 @@ theorem entry_aimed {x : Rust} (choosing : Choosing x) (net : x.image = im) (has
   exact ⟨f, by simp only [entryNow, is, Option.bind_some, dense, found], eq⟩
 
 /-- **The packet `d` has the choice of the specification for the ordinal `j` of its flow, and its path.** -/
-def Chosen (im : Image) (plan : spray.SprayImage) (y : Rust) (d : image.PacketDescriptor) (j : Nat) : Prop :=
+def GivenChoice (im : Image) (plan : spray.SprayImage) (y : Rust) (d : image.PacketDescriptor) (j : Nat) : Prop :=
   ∃ f value way, entryOf plan d.flow = some f ∧ Selects im plan f j value.val ∧
     decodes true y d = ok (some way) ∧ Routes im plan f value way
 
@@ -103,7 +103,7 @@ def ofFlow (flow : event.FlowId) (ps : List image.PacketDescriptor) : List image
 /-- **One injection.** -/
 private theorem injection_selected {x y : Rust} {d : image.PacketDescriptor} (steers : Steers true x) (at' : x.image = im) (woven : Woven im plan)
     (has : im.spray = some plan) (mode : plan.config.mode ≠ .Feedback) (draws : Draws true x y d) (fresh : ¬SwitchArm.Noted x d.id.val) :
-    (sprays im d = true → ∃ f, entryNow x d.flow = some f ∧ Chosen im plan y d f.send_ordinal.val) ∧
+    (sprays im d = true → ∃ f, entryNow x d.flow = some f ∧ GivenChoice im plan y d f.send_ordinal.val) ∧
     ∀ flow f, entryNow x flow = some f → f.routed = true → ∃ f', entryNow y flow = some f' ∧ aim f' = aim f ∧
       f'.send_ordinal.val = f.send_ordinal.val + (ofFlow flow [d]).length := by
   have D := steers.drawn draws fresh
@@ -158,7 +158,7 @@ private theorem selected_all (woven : Woven im plan) (has : im.spray = some plan
       DrawsAll x y ps → (∀ d ∈ ps, ¬SwitchArm.Noted x d.id.val) →
       (∀ e path, decodes true x e = ok (some path) → decodes true y e = ok (some path)) ∧
       ∀ i d, ps[i]? = some d → sprays im d = true →
-        ∃ f, entryNow x d.flow = some f ∧ Chosen im plan y d (f.send_ordinal.val + (ofFlow d.flow (ps.take i)).length) := by
+        ∃ f, entryNow x d.flow = some f ∧ GivenChoice im plan y d (f.send_ordinal.val + (ofFlow d.flow (ps.take i)).length) := by
   induction ps with
   | nil =>
     rintro x steers _ ⟨net, same'⟩ _
@@ -197,7 +197,7 @@ private theorem selected_all (woven : Woven im plan) (has : im.spray = some plan
 theorem injections_selected (woven : Woven im plan) (has : im.spray = some plan) (mode : plan.config.mode ≠ .Feedback)
     {ps : List image.PacketDescriptor} (distinct : (ps.map (·.id.val)).Nodup) {y : Rust} : ∀ {x : Rust}, HostArm.Still im x → DrawsAll x y ps →
       (∀ d ∈ ps, ¬SwitchArm.Noted x d.id.val) → ∀ i d, ps[i]? = some d → sprays im d = true →
-        ∃ f, entryNow x d.flow = some f ∧ Chosen im plan y d (f.send_ordinal.val + (ofFlow d.flow (ps.take i)).length) := by
+        ∃ f, entryNow x d.flow = some f ∧ GivenChoice im plan y d (f.send_ordinal.val + (ofFlow d.flow (ps.take i)).length) := by
   intro x still draws fresh
   exact (selected_all woven has mode distinct ⟨still.choosing, fun _ => still.sprays.trans (by rw [has]; rfl), fun _ p is => by
     rw [still.image] at is; cases has.symm.trans is; exact woven.charted⟩ still.image draws fresh).2
