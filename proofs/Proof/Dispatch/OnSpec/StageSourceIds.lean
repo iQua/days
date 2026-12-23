@@ -868,4 +868,47 @@ theorem begun_sends {net : image.SimulationImage} {brings : Raw → Seen} {marks
 
 end
 
+/-! ## The condition on an image, as a computation -/
+
+/-- `p` is a number that the LP `node` has given. -/
+def given (im : image.SimulationImage) (node : Nat) (s : image.HostState) (p : Nat) : Bool :=
+  p % im.nodes.val.length == node && decide (p / im.nodes.val.length < s.next_payload_seq.val)
+
+/-- The packets that arrive at their source `node` at the start. -/
+def arrivals (im : image.SimulationImage) (node : Nat) : List Nat :=
+  im.initial_events.val.filterMap fun e => match e.kind with
+    | .PacketArrival => if e.target.val = node then some e.payload.val else none
+    | _ => none
+
+/-- `PacketsApart`, for an image with known lists. -/
+def packetsApart (im : image.SimulationImage) : Bool :=
+  im.nodes.val.all fun d => match d.kind, im.host_states.val[d.state_slot.val]? with
+    | .Host, some s => (arrivals im d.id.val).all (given im d.id.val s) &&
+      (s.generators.val.zip s.stages.val).all fun x => match x.1.kind, x.2, x.1.next_emission.status with
+        | .Constant _, some _, .Scheduled => given im d.id.val s x.1.next_emission.payload.val &&
+            (arrivals im d.id.val).all (· != x.1.next_emission.payload.val)
+        | _, _, _ => true
+    | _, _ => true
+
+theorem given_iff {im : image.SimulationImage} {node p : Nat} {s : image.HostState} (has : given im node s p = true) :
+    Numbers node im.nodes.val.length 0 s.next_payload_seq.val p := by
+  simp only [given, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at has
+  exact ⟨_, Nat.zero_le _, has.2, by have := Nat.mod_add_div p im.nodes.val.length; omega⟩
+
+theorem PacketsApart.of {im : image.SimulationImage} (check : packetsApart im = true) : PacketsApart im := by
+  intro d inD role s₀ first
+  have here := List.all_eq_true.mp check d inD
+  simp only [role, first, Bool.and_eq_true] at here
+  have born : ∀ e ∈ im.initial_events.val, e.kind = .PacketArrival → e.target = d.id → e.payload.val ∈ arrivals im d.id.val :=
+    fun e inE kind home => List.mem_filterMap.mpr ⟨e, inE, by simp [kind, home]⟩
+  refine ⟨fun e inE kind home => given_iff (List.all_eq_true.mp here.1 _ (born e inE kind home)), fun i g p staged at' waits => ?_⟩
+  obtain ⟨some', g₀, c, at₀, kind⟩ := staged
+  cases at₀.symm.trans at'
+  simp only [Sourced, not_forall, not_not] at some'
+  obtain ⟨w, stage⟩ := some'
+  have own := List.all_eq_true.mp here.2 (g, some w) (List.mem_of_getElem? (List.getElem?_zip_eq_some.mpr ⟨at', stage⟩))
+  obtain ⟨status, rfl⟩ := waits
+  simp only [kind, status, Bool.and_eq_true] at own
+  exact ⟨given_iff own.1, fun e inE is home same => by simpa [same] using List.all_eq_true.mp own.2 _ (born e inE is home)⟩
+
 end DispatchProof.OnSpec
