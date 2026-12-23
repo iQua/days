@@ -21,10 +21,11 @@ set_option maxHeartbeats 4000000
 extra_premises
 answered_premise
 notes_premise
+sender_premises Small.asked
 
 /-- **The validator accepted the image.** -/
 theorem image_accepted : ∃ last, Accepted false false false compiled last := by
   obtain ⟨last, packets⟩ := noted
-  exact ⟨last, accepted_of rfl (claimed := Small.monitors) Small.approved Small.watching recovery vetted constants rates shaped depending rested awake timed numbered (Small.staging _) routed packets answered alone tokened hears ticked paused unstarted attempted recorded plain replied (by handlers_chosen)⟩
+  exact ⟨last, accepted_of rfl (claimed := Small.monitors) Small.approved Small.watching recovery vetted constants rates shaped depending rested awake timed numbered (Small.staging _) routed packets answered alone tokened hears ticked paused unstarted attempted recorded plain replied (by handlers_chosen) questioned typed streamed swifts metered⟩
 
 end DispatchProof.Accept.Main

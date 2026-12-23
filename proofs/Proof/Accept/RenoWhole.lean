@@ -26,6 +26,7 @@ notes_premise
 path_premises
 asked_premises
 transport_premises false
+sender_premises asked
 staging_premise
 
 /-- The notes of the validator. -/

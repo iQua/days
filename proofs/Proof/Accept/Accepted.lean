@@ -3,6 +3,8 @@ import Proof.Accept.Rows
 import Proof.Accept.Records
 import Proof.Accept.TcpRows
 import Proof.Accept.StageRows
+import Proof.Accept.SenderRows
+import Proof.Accept.MonitorRows
 import Proof.Dispatch.WholeRun
 import Proof.Dispatch.MonitorLanes
 import Proof.Dispatch.OnSpec.Checked
@@ -134,9 +136,9 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   planned : Planned im
   -- Rows of `validate_generators` and of the checks of one transport.
   sends : Sends im
-  asked : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, openLoop g = none → Asked s.roce_selective g
+  asked : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, openLoop g = none → Questioned s.roce_selective g
   heard : Heard im
-  bound : Bound im
+  bound : Bounded im
   recovery : OnSpec.Recovery im
   hpcc : scalar.image_has_hpcc im = ok true → OnSpec.HpccChecked im
   vetted : OnSpec.Vetted im
@@ -148,7 +150,9 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   timed : Timed im
   unstarted : Unstarted im
   attempted : Attempted im
-  sequenced : Sequenced im
+  typed : Typed im
+  streamed : Streamed im
+  swifts : Swifts im
   fit : Fit im
   tokened : Tokened im
   hears : Hears im
@@ -173,6 +177,9 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   ranked : Ranked im
   policy : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, QueueRole.Admitted q.drop_mark
   paused : Paused im
+  metered : Metered im
+  /-- A `BTreeSet` is in ascending order. -/
+  sets : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ p, pfcOf q.pfc = some p → ∀ c ∈ p.paused_by_controller.val, SwitchArm.Ascending c
   spraying : Sprayable im
 
 variable {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes}
@@ -281,7 +288,10 @@ theorem Accepted.counted (a : Accepted HPCC SPRAY SWIFT im last) : ∀ s ∈ im.
 theorem Accepted.asks (a : Accepted HPCC SPRAY SWIFT im last) : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Asked s.roce_selective g := by
   intro s ms g mg
   cases own : openLoop g with
-  | none => exact a.asked s ms g mg own
+  | none =>
+    refine (a.asked s ms g mg own).asked fun t kind => ?_
+    obtain ⟨f, found⟩ := sourced_of (by simpa [slice_val] using (Slots.state_slots a.slots).1) a.sends s ms g mg
+    exact ⟨_, a.bound.echoes s ms g mg t kind f found⟩
   | some r =>
     have counted := (a.counted s ms g mg r own).1
     unfold openLoop at own
@@ -394,6 +404,12 @@ theorem Accepted.apart (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.PacketsA
   exact apart_of a.numbered a.timed a.lanes (by simpa [slice_val] using flow_ids_unique a.flowIds) a.dense
     (by simpa only [slice_val] using (Placed.positions run).timer)
 
+/-- **The packets of a TCP flow are its segments** (`Sequenced`). -/
+theorem Accepted.sequenced (a : Accepted HPCC SPRAY SWIFT im last) : Sequenced im := a.typed.sequenced a.streamed a.fit
+
+theorem Accepted.bounds (a : Accepted HPCC SPRAY SWIFT im last) : Bound im :=
+  { a.bound with segments := a.typed.segments a.fit a.swifts, paused := a.metered.sound a.sets }
+
 /-- **The checks of the senders and receivers**, as the theorems about the steps of a run ask for them. -/
 theorem Accepted.checked (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Checked im :=
   { a with silent := a.staging.notices, numbered := a.apart, stages := a.startable }
@@ -407,6 +423,8 @@ theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible H
     { a with
       flag, moded, alone
       asked := a.asks
+      bound := a.bounds
+      sequenced := a.sequenced
       few := fun plan is => by simpa using ((plan_fits_iff _ _).mp (a.fits is)).2
       scan := a.events
       routed := a.flows.routed

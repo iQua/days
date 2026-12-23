@@ -665,9 +665,9 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    their premise. For an accepted image `Accepted.walks`
    ([Accepted.lean](../Accept/Accepted.lean)) proves it. `Passed.nonempty` and `Bound.controlled` use
    `Bound`: the data packets of a TCP flow are TCP segments, and both ends of
-   the flow agree on DCTCP. `validate_generators` checks this, and
-   `validate_hpcc_state` for HPCC data. Only the part `validate.tcp.dctcp` is
-   extracted. `Launch.loaded` (with HPCC on or off) and `Passed.steady`
+   the flow agree on DCTCP. For an accepted image `Accepted.bounds` proves the
+   first from the checks of each packet, and the second is a call of
+   `validate.tcp.dctcp`. `Launch.loaded` (with HPCC on or off) and `Passed.steady`
    give the timer tokens of the queue pairs. `Launch.rooted` gives the link
    of each switch port from `Linking`.
 
@@ -782,10 +782,9 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    - `Asked`: the counter checks of each sender. `validate_generators` skips
      them for the timers of compute and notify stages. These are `Constant`
      senders, for which `Asked` claims nothing. For a TCP sender `Asked` has
-     two more facts, `0 < mss_bytes` and `Control.Valid`. The text of
-     `validate_for` checks them (positive sizes, the packet size of the
-     controller, the recovery points and the CUBIC windows), and that text is
-     not extracted. For a selective pair `Asked` names two checks of
+     two more facts, `0 < mss_bytes` and `Control.Valid`. For an accepted image
+     `Questioned.asked` proves them from `tcp::positive_sizes`, `tcp::one_mss` and
+     `tcp::controller`. For a selective pair `Asked` names two checks of
      `selective::validate_sender`: `state`, and `timeout` with the count of the
      pair's timer events.
    - `Heard`: the check of each RoCE receiver against the sender of its flow.

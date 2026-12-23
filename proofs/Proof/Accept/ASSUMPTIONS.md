@@ -45,7 +45,8 @@ One line for each fact that a theorem here takes and that no extracted function 
   the image, and `validate_credit` calls `image_has_credit` and then `credit::pausing` for each switch.
 - **`driven`.** That `run_scalar_event_loop` calls `scalar::handlers` for its image and takes the flags of `flagsOf`. This is the driver of the
   Scalar engine. The drivers of the other engines choose their handlers in their own text.
-- **`bound.paused`.** That each PFC threshold is in order. `pfc::monitor` checks it (`PfcControl.Validated.monitors_valid`); the field has the fact.
+- **`metered`.** That `validate_pfc` calls `pfc::monitor` for each monitor of a port, with the packets that wait there and the link that the
+  monitor controls.
 - **`bound.waits`.** That the sets of a host's link hold the queue pairs that wait. `expected_pause_parked` checks it, and is extracted only in part.
 - **`bound.windows`.** That `validate_hpcc_generator` makes its two calls for each HPCC sender. The second one also refuses a sender with a
   closed window that is not `Blocked`.
@@ -67,10 +68,10 @@ One line for each fact that a theorem here takes and that no extracted function 
 - **`rested` and `awake`.** That the check of each queue pair whose stage has not started calls `unreleased`, and that `validate_packets` calls
   `senders::awake` for each data or feedback packet with the sender of its flow and its stage.
 - **`timed`.** That `validate_compute_stage` and `validate_notify_timer` check the packet of each scheduled timer, and find its event.
-- **`asked`.** For a TCP sender it also states two facts: the segment size is not 0, and the congestion controller is in its domain.
-  `validate_generators` checks them.
-- **`sequenced`.** That a TCP segment has a TCP sender. `validate_generators` checks it for each packet.
-- **`bound.segments`.** That the data of a TCP flow is TCP segments. The loop of `validate_generators` over the packets checks it.
+- **`asked`.** That `validate_generators` makes the calls of `Questioned` for each sender, for a TCP sender from `tcp::positive_sizes` to `tcp::armed`.
+- **`typed`, `streamed` and `swifts`.** That `validate_generators` calls `senders::carries` for each packet other than a timer token, with the
+  transport that `GeneratorTransport::of` gives to the sender of its flow, `tcp::sequences` for each TCP sender, with an iterator over the packets
+  of its flow, and that `validate_roce_packets` calls `swift::validate_packet` for each Swift segment.
 - **`lanes` and `stands`.** Their facts about control frames and timer tokens: a frame has one arrival, at the source of the link that it controls, and
   no completion, and no timer token is on a link. `validate_events` and `validate_packets` check them.
 - **`staging`.** That `FlowIndex::notify_lane` returns the delay of the channel between the two hosts of a notice, and that a notice of the image has its

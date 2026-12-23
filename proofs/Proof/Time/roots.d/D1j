@@ -55,3 +55,8 @@ validate::selective::records
 validate::selective::recorded
 validate::senders::awake
 validate::hpcc::unreleased
+validate::tcp::positive_sizes
+validate::tcp::one_mss
+validate::senders::carries
+validate::senders::GeneratorTransport::of
+validate::swift::validate_packet
