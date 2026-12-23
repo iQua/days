@@ -360,6 +360,17 @@ mutate_case "compute-after-roce-packet-not-at-psn" "$roce_dag" \
 mutate_case "compute-after-roce-out-of-order-advance" "$roce_dag" \
   'NR == 63 { $column["segment_sequence"] = 1000 }' \
   "REJECT: line 63: inbound progress does not match the receiver's Go-back-N frontier"
+# The stages of an HPCC ring can have different pacing intervals (here 813 and 820 ns), because
+# each switch on a path adds telemetry to the packet. One stage keeps its interval, and all
+# stages share the MTU. Rows 3 and 7 belong to flow 5.
+hpcc_ring="$fixture_dir/collective_hpcc_ring_executor_accept.csv"
+mutate_case "hpcc-ring-mtu-discontinuity" "$hpcc_ring" \
+  '$column["flow_id"] == 5 { $column["packet_size_bytes"] = 1500 }' \
+  'REJECT: line 3: collective configuration discontinuity for collective_id=0'
+mutate_case "hpcc-stage-interval-changes" "$hpcc_ring" \
+  'NR == 7 { $column["interval_ns"] = 813 }' \
+  'REJECT: line 7: collective stage configuration changed during progress'
+
 # A compute stage records its inbound RoCE predecessor's MTU and pacing interval.
 # The roce_agc fixture uses configs/roce/roce_allgather_compute_lossy.toml with the ring
 # at 40,000 B and the AllGather at 20,000 B: the AllGather's stages are unlogged roots. Flow 27

@@ -167,14 +167,13 @@ theorem matches_all {s : alloc.collections.btree.set.BTreeSet event.NodeId alloc
   · cases same run
 
 /-- **The controller sets and the gate after the frame are those of the PFC specification**,
-    and the class is released exactly when the specification says so. `ordered` and `room` are
-    about the set of the frame's class: a `BTreeSet` keeps its members in order, and the
-    extracted model of it does not say so. -/
+    and the class is released exactly when the specification says so. `ordered` is about the set of
+    the frame's class: a `BTreeSet` keeps its members in order, and the extracted model of it does
+    not say so. -/
 theorem command_spec {a : Raw} {header : image.PfcHeader} {sets sets' : Paused} {change : scalar.pfc.Change}
     {p : PfcControl.Port} {f : PfcControl.Frame} (step : Commands a header sets change sets')
     (frame : PfcControl.Reception.Control a header f) (before : Holds holders sets p.mask)
-    (ordered : (p.mask.getD f.header.priority []).Pairwise (· < ·))
-    (room : (p.mask.getD f.header.priority []).length < Usize.max) :
+    (ordered : (p.mask.getD f.header.priority []).Pairwise (· < ·)) :
     change.released = PfcControl.released p f ∧ PfcControl.Switch.Mask change.paused (f.maskAfter p.mask) ∧
       Holds holders sets' (f.maskAfter p.mask) := by
   obtain ⟨old, row, bits, held, new, here, members, mask, apply, commit, is⟩ := step
@@ -190,7 +189,11 @@ theorem command_spec {a : Raw} {header : image.PfcHeader} {sets sets' : Paused} 
   have inp : PfcControl.Switch.Input ⟨0#u64, row, bits, none, p.ready, 0#u64⟩ a header
       { p with busy := none, cursor := 0 } f :=
     ⟨frame.frame, frame.link, frame.priority, frame.action, frame.bound, rfl, all ▸ eq, ordered, by
-      have := congrArg List.length (all ▸ eq); simp only [List.length_map] at this; rw [this]; exact room,
+      unfold scalar.pfc.apply at apply
+      obtain ⟨_, assign, _⟩ := bound apply
+      have strict : row.val.Pairwise fun a b => a.val < b.val := by
+        rw [all]; exact List.pairwise_map.mp (eq ▸ ordered)
+      simpa [alloc.vec.Vec.deref] using PfcControl.Switch.assign_room (by simpa [alloc.vec.Vec.deref] using strict) assign,
       gates, rfl, rfl, rfl⟩
   obtain ⟨edit, run, view, released, after⟩ := PfcControl.Switch.apply_refines inp
   obtain rfl : change = edit := by simpa using apply.symm.trans run

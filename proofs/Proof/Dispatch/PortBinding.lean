@@ -80,7 +80,7 @@ theorem implements (hot : Bool) :
     cases ok_injective ((call n oldBatch).symm.trans invoke)
     obtain ⟨_, tick, _⟩ := DispatchProof.Tcp.first_tick
     refine ⟨5#u64, [Host.wake parent 5#u64], none, completed, ?_, rfl, rows,
-      tick.call.marks, rfl, ?_, ?_, ?_, fun _ => trivial⟩
+      tick.call.marks, rfl, ?_, ?_, ?_, fun _ => trivial, trivial⟩
     · rw [localEq]; exact tick.call.returned.called
     · funext k; cases k <;> rfl
     · funext i; by_cases h : i = source.id <;> simp [view, h, active, awake]
@@ -98,7 +98,7 @@ theorem implements (hot : Bool) :
     cases ok_injective ((call n oldBatch).symm.trans invoke)
     obtain ⟨_, tick⟩ := DispatchProof.Tcp.second_tick awake_rep
     refine ⟨6#u64, send.pair 234#u64 1234#u64 7#u64, none, served, ?_, rfl, rows,
-      tick.call.marks, rfl, ?_, ?_, ?_, fun _ => trivial⟩
+      tick.call.marks, rfl, ?_, ?_, ?_, fun _ => trivial, trivial⟩
     · rw [localEq]; exact tick.call.returned.called
     · funext k; cases k <;> rfl
     · funext i; by_cases h : i = source.id <;> simp [view, h, serving, awake, Service.pair]

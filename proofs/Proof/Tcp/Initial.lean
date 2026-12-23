@@ -94,4 +94,55 @@ theorem initial_mismatch (node : Node) (now : U64) (p : Packet) (h : Header)
   apply bad
   simp_all
 
+/-- **A first segment that the source sends is the reserved send of the specification**, from the success of the call. -/
+theorem initial_sent {node : Node} {now : U64} {p : Packet} {h : Header} {g g' : Gen} {s : Sender} {sourced b : U64}
+    (kind : g.kind = .Tcp s) (v : Valid s) (emitted : g.bytes_emitted = s.next_sequence)
+    (run : scalar.tcp.initial node now p h g sourced = ok (.Ok (), g', b)) :
+    reservation g s p h now ∧ p.size_bytes.val = min s.mss_bytes.val (s.total_bytes.val - s.next_sequence.val) ∧
+    ∃ a n f, g' = stored (blocked g a n) (advance s n f p.id) ∧ a.val = g.packets_emitted.val + 1 ∧ b.val = sourced.val + 1 ∧
+      n.val = s.next_sequence.val + p.size_bytes.val ∧ f.val = s.bytes_in_flight.val + p.size_bytes.val ∧
+      Valid (advance s n f p.id) := by
+  have res : reservation g s p h now := by
+    by_contra bad
+    rw [initial_mismatch node now p h g s sourced kind bad] at run
+    simp at run
+  have ⟨hs, hp, ht, hn, hm, hr⟩ := res
+  have sched := (is_scheduled g.next_emission).mp hs
+  have id : g.next_emission.payload = p.id := UScalar.eq_of_val_eq hp.symm
+  have dep : g.next_emission.departure_time_ns = now := UScalar.eq_of_val_eq ht.symm
+  have seq : h.sequence = s.next_sequence := UScalar.eq_of_val_eq hn
+  have sent : h.sent_time_ns = now := UScalar.eq_of_val_eq hm
+  simp only [scalar.tcp.initial, kind, SourceProof.ne_status, SourceProof.ne_payload, sched, id,
+    dep, seq, sent, hr, emitted, ne_eq, not_true_eq_false, decide_false, bne_self_eq_false,
+    Bool.false_eq_true, ↓reduceIte, SourceProof.next_packet_checks, bind_ok] at run
+  by_cases whole : p.size_bytes.val = min s.mss_bytes.val (s.total_bytes.val - s.next_sequence.val)
+  case neg =>
+    rw [ite_eq_right whole] at run
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  have endPos : s.next_sequence.val + p.size_bytes.val ≤ s.total_bytes.val := by
+    have := v.sent
+    omega
+  obtain ⟨n, f, up, fly, nv, fv⟩ := advance_counters node v p.size_bytes endPos
+  by_cases count : g.packets_emitted.val < word
+  case neg =>
+    rw [ite_eq_left whole, overflow node g.packets_emitted 1#u64 (by simp; omega)] at run
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  obtain ⟨a, pk, av⟩ := inc node g.packets_emitted count
+  by_cases source : sourced.val < word
+  case neg =>
+    simp [whole, pk, up, fly, store, overflow node sourced 1#u64 (by simp; omega), core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  obtain ⟨a', b', n', f', run', av, bv, nv, fv, valid⟩ := initial_send node now p h g s sourced kind v res emitted whole count source
+  have ran : scalar.tcp.initial node now p h g sourced = ok (.Ok (), g', b) := by
+    simp only [scalar.tcp.initial, kind, SourceProof.ne_status, SourceProof.ne_payload, sched, id,
+      dep, seq, sent, hr, emitted, ne_eq, not_true_eq_false, decide_false, bne_self_eq_false,
+      Bool.false_eq_true, ↓reduceIte, SourceProof.next_packet_checks, bind_ok]
+    exact run
+  have eq := run'.symm.trans ran
+  simp only [ok.injEq, Prod.mk.injEq, true_and] at eq
+  obtain ⟨rfl, rfl⟩ := eq
+  exact ⟨res, whole, a', n', f', rfl, av, bv, nv, fv, valid⟩
+
 end TcpProof.Host

@@ -6824,7 +6824,9 @@ __device__ __forceinline__ bool roce_pacing_tick(
     bool retransmission = false;
     bool emit_timeout = false;
 #if DAYS_SELECTIVE
-    if (is_sel || psn < total) {
+    // The last queued repair can be acknowledged after this tick was armed. A tick that finds
+    // no packet earns no credit.
+    if (is_sel ? sel_ord != NONE : psn < total) {
 #else
     if (psn < total) {
 #endif
@@ -6843,14 +6845,12 @@ __device__ __forceinline__ bool roce_pacing_tick(
             set_semantic_error(error, 81, node);
             return false;
         }
+        {
 #if DAYS_SELECTIVE
-        bool have_cand = is_sel ? (sel_ord != NONE) : true;
-        if (have_cand) {
             size = is_sel
                 ? sel_size_of_ord(row[G_RATE_PACKET_SIZE], total, sel_ord)
                 : roce_packet_size(row, psn);
 #else
-        {
             size = roce_packet_size(row, psn);
 #endif
             ulong cost_low;

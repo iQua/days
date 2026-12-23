@@ -1,5 +1,5 @@
 imports = [
-  "Proof.Collective.Witness", "Proof.Collective.Admission", "Proof.Collective.AdmissionComplete",
+  "Proof.Collective.Witness", "Proof.Collective.Data", "Proof.Collective.Admission", "Proof.Collective.AdmissionComplete",
   "Proof.Collective.Entry", "Proof.Collective.Plan", "Proof.Collective.Fold",
   "Proof.Collective.Joins", "Proof.Collective.Identities", "Proof.Collective.Declare",
   "Proof.Collective.DependencyWitness", "Proof.Collective.Partition",
@@ -270,4 +270,15 @@ results = [
   "PartitionProof.observe_spec",
   "PartitionProof.kept_record",
   "PartitionProof.ownerOf_eq_owner",
+  "CollectiveProof.all_reduce",
+  "CollectiveProof.reduce_scatter",
+  "CollectiveProof.all_gather",
+  "CollectiveProof.reduced_once",
+  "CollectiveProof.equal_covers",
+  "CollectiveProof.uniform_covers",
+  "CollectiveProof.unsent",
+  "CollectiveProof.never_sent",
+  "CollectiveProof.forwards",
+  "CollectiveProof.twoRings_data",
+  "CollectiveProof.oneRing_data",
 ]

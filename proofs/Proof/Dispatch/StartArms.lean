@@ -1,5 +1,6 @@
 import Proof.Dispatch.Loaded
 import Proof.Dispatch.Open
+import Proof.Dispatch.PauseSound
 import Proof.Dispatch.Restart
 import Proof.Dispatch.Setup
 import Proof.Dispatch.StartSpray
@@ -21,13 +22,39 @@ open HostArm (kindOf pathsOf Known)
 
 variable {HeapT M A Y : Type} {im : Image} {l : Launch HeapT M A Y}
 
-/-- **What the validator checks of the packets and the sender of a TCP flow**
-    (`validate_generators`): its data are TCP segments, and both ends agree on DCTCP. -/
+/-- **What the validator checks of the senders** (`validate_generators`), beyond `Asked`: the data of a
+    TCP flow are TCP segments, both ends of it agree on DCTCP, a TCP receiver has the sender of its flow and holds
+    ranges of the bytes of the flow (`heard`), and the calls for a queue pair and
+    for a DCQCN source returned without a refusal, and each PFC monitor of a switch has its thresholds in order (`paused`),
+    and the queue pairs in the sets of the link of a host are the ones that wait for it (`waits`, by `expected_pause_parked` and
+    `qp::schedule`). The last two also say that a set is in ascending order, as in each `BTreeSet`. The validator does not check `late`: a DCQCN
+    source whose first tick is after the stop has room for the credit of one tick. The
+    compiler starts each source without credit. The calls for an HPCC sender returned without a refusal (`windows`). The validator does not
+    check the last part of `windows`: a sender whose window is closed is `Blocked`. The compiler starts each sender with an open window. -/
 structure Bound (im : Image) : Prop where
   segments : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data → ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val,
     g.flow = q.flow → (∃ t, g.kind = .Tcp t) → ∃ d, q.kind = .TcpData d
   echoes : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ t, g.kind = .Tcp t → ∀ f,
     scalar.image_flow im g.flow = ok (.Ok f) → validate.tcp.dctcp t f.dctcp = ok true
+  heard : ∀ s ∈ im.host_states.val, ∀ r ∈ s.tcp_receivers.val, ∃ h ∈ im.host_states.val, ∃ g ∈ h.generators.val,
+    g.flow = r.flow ∧ ∃ t, g.kind = .Tcp t ∧
+      validate.tcp.receive_ranges r.next_expected_sequence r.out_of_order.deref t.total_bytes = ok (.Ok ())
+  pairs : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ r, g.kind = .Roce r → validate.qp.mode r = ok (.Ok ()) ∧
+    r.controller.config.validate = ok (.Ok ()) ∧ validate.dcqcn.controller_state r.controller = ok (.Ok ())
+  rated : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ d, g.kind = .Dcqcn d →
+    ∃ (P T : Type) (read : core.ops.function.Fn P event.PayloadId (Option image.PacketDescriptor))
+      (count : core.ops.function.Fn T (event.PayloadId × U64) Usize) (packets : P) (ticks : T) (active : Bool),
+      validate.dcqcn.sender read count g d im.stop_time_ns packets ticks = ok (.Ok active)
+  late : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ d, g.kind = .Dcqcn d →
+    im.stop_time_ns.val < g.next_emission.departure_time_ns.val →
+      d.rate.credit_quanta.val + d.controller.config.maximum_rate_bps.val * d.rate.pacing_interval_ns.val ≤ 2 ^ 128 - 1
+  paused : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ p, pfcOf q.pfc = some p → PauseSound p
+  waits : ∀ s ∈ im.host_states.val, ∀ l, s.pfc = some l → HostArm.LinkSound im s s.generators.val s.stages.deref l
+  windows : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ q, g.kind = .Hpcc q →
+    (∃ path every, validate.hpcc.validate_config q.config path q.pacer.mtu_bytes q.pacer.total_bytes q.rto_ns every q.pacer.pacing_interval_ns
+      q.int_wire_bytes = ok none) ∧
+    (∃ hops history, validate.hpcc.validate_generator_state g q hops history = ok none) ∧
+    (q.window_parked = true → g.next_emission.status = .Blocked)
 
 /-- **Each TCP sender runs the congestion control of its flow.** -/
 theorem Bound.controlled (bound : Bound im) : HostArm.Controlled im := fun s inS g inG t f kind flow =>
@@ -46,9 +73,10 @@ theorem Passed.placed {via : Wiring.Choices} (p : Passed im via) : ∀ n ∈ im.
   obtain ⟨f, source, label, place, _⟩ := Senders.placed_at p.sends declared kind here at'
   exact ⟨f, List.mem_of_getElem? place, label, source⟩
 
-/-- **Each packet of an accepted image has a flow** (`packets::check`). -/
-theorem Passed.known {via : Wiring.Choices} (p : Passed im via) : ∀ q ∈ im.initial_packets.val, ∃ f, HostArm.flowOf im q.flow = some f := by
-  refine p.carried.known p.flowIds fun t inT g inG => ?_
+/-- Each sender of an accepted image has a flow. -/
+theorem Passed.flowed {via : Wiring.Choices} (p : Passed im via) :
+    ∀ t ∈ im.host_states.val, ∀ g ∈ t.generators.val, ∃ f ∈ im.flows.val, f.id = g.flow := by
+  intro t inT g inG
   obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp inT
   obtain ⟨n, declared, is⟩ := List.mem_filterMap.mp ((p.exact.1.2 i).mpr (List.getElem?_eq_some_iff.mp at').1)
   obtain ⟨id, k, slot⟩ := n
@@ -58,6 +86,15 @@ theorem Passed.known {via : Wiring.Choices} (p : Passed im via) : ∀ q ∈ im.i
     obtain rfl : slot.val = i := by simpa using is
     exact (p.placed _ declared rfl t at' g inG).imp fun _ found => ⟨found.1, found.2.1⟩
 
+theorem Passed.flow_of {via : Wiring.Choices} (p : Passed im via) :
+    ∀ t ∈ im.host_states.val, ∀ g ∈ t.generators.val, ∃ f, HostArm.flowOf im g.flow = some f := fun t inT g inG => by
+  obtain ⟨f, mem, id⟩ := p.flowed t inT g inG
+  exact ⟨f, id ▸ flow_found p.flowIds mem⟩
+
+/-- **Each packet of an accepted image has a flow** (`packets::check`). -/
+theorem Passed.known {via : Wiring.Choices} (p : Passed im via) : ∀ q ∈ im.initial_packets.val, ∃ f, HostArm.flowOf im q.flow = some f :=
+  p.carried.known p.flowIds p.flowed
+
 /-- **No data packet of a TCP flow is empty.** -/
 theorem Passed.nonempty {via : Wiring.Choices} (p : Passed im via) (one : HostArm.OneSender im) (bound : Bound im) :
     Edges.Nonempty im (Edges.Fits im) := by
@@ -66,7 +103,7 @@ theorem Passed.nonempty {via : Wiring.Choices} (p : Passed im via) (one : HostAr
     exact p.full q mem d is
   · have := fits.2
     simp only [kind] at this
-    obtain ⟨s₀, inS₀, g₀, inG₀, own, _, least⟩ := this
+    obtain ⟨s₀, inS₀, g₀, inG₀, own, _, least, _⟩ := this
     cases HostArm.OneSender.single one s₀ inS₀ g₀ inG₀ s inS g inG (own.trans flow.symm)
     simpa only [HostArm.fixedOf, tcp, HostArm.Transport.least] using least
 
@@ -99,11 +136,12 @@ theorem Launch.covered [Ord M] {mode : scalar.ObservationMode} (moded : l.SPRAY 
     exact ⟨tells.data.mp (by rw [packet]; exact data), flow ▸ on, fun f own => each f (own.trans flow.symm)⟩
 
 /-- **What the run proves about the paths of its sprayed packets.** -/
-theorem Launch.decoding [Ord M] {mode : scalar.ObservationMode} (spraying : Sprayable l.im) {via : Wiring.Choices} (p : Passed l.im via)
+theorem Launch.decoding [Ord M] {mode : scalar.ObservationMode} (moded : l.SPRAY = l.im.spray.isSome) (spraying : Sprayable l.im) {via : Wiring.Choices} (p : Passed l.im via)
     (start : Starts l.im mode l.x) {t : Tables l.setting.d l.setting.image} (o : Driven l.setting t) : Decoding l.setting t :=
   { o with
     decoded := Launch.decoded spraying p o.tabled o.nodes
-    choices := spraying.lively.decodes start p.few p.packets }
+    choices := spraying.lively.decodes start p.few p.packets
+    mode := fun on => moded.trans on }
 
 /-- `Open.declared`. -/
 theorem Launch.declared : ∀ n ∈ l.setting.net.nodes.val, descriptor n ∈ l.setting.image.nodes :=

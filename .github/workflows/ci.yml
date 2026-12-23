@@ -160,6 +160,14 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: .github/test-shards.sh run "$SHARD"
 
+      # The shards build without `serving`, where these files hold no test. A short shard runs
+      # them: it has already built the executor with the same features.
+      - name: Run serving tests
+        if: matrix.shard == 'width-via-load'
+        run: >
+          cargo test --locked -p days --features test,serving --test serving
+          --test serving_graft --test serving_packet --test serving_replay -- --show-output
+
   # The required `test` check. It passes when every shard passed, or when the shards were skipped
   # because the pull request changes only docs/**, logs/** or **.md; anything else fails: a shard
   # that failed, was cancelled or timed out, or shards skipped by a failed lint or layout check.

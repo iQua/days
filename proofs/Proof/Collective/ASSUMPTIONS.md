@@ -45,6 +45,22 @@ Endpoints roots.
 - [Rings](Ring.lean): `owner_closed` shows that the spec's forwarding
   recursion is the owner offset lowering computes, two in an all-reduce's
   all-gather and one otherwise, on any ring that orders the ranks.
+- [Data](Data.lean): what the ring's messages carry, with symbolic inputs
+  (which ranks' inputs each byte has been reduced from). `all_reduce`: every
+  rank ends with the reduction of all inputs. `reduce_scatter`: every rank
+  ends with the next rank's block, reduced over all inputs, and no part of
+  another block. `all_gather`: every rank ends with every rank's block.
+  `reduced_once`: a reduce-scatter step never adds an input twice. The
+  results hold for every channel order and both block rules.
+  `equal_covers`: under `EqualRemainderLast` they hold for every byte.
+  `uniform_covers`, `unsent` and `never_sent`: SimAI's `UniformFloor` sends
+  only the first `n·c·⌊⌊S/n⌋/c⌋` bytes, so up to `n·c − 1` bytes at the end
+  of the total keep each rank's own input. `forwards`: a stage sends the
+  slice that the message it waits for delivered. The steps of the data
+  model run in order on one channel. This is the order that `forwards` and
+  the stage waits give. `ring_lowers` shows that the compiler makes these
+  stages. The reduction operator is taken to be associative and
+  commutative, as MPI requires. The data themselves are not simulated.
 - [Chunks](Chunk.lean) and [stages](Stage.lean): `previous_spec`,
   `next_spec`, `owner_spec`, `chunk_bounds_spec` and `ring_chunk_spec` cover
   the ring neighbours, the owner and both chunk policies, including the

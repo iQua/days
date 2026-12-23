@@ -535,7 +535,8 @@ theorem Timeouts.refines {input : DaysExecutor.RoleState (Model.family (SwitchAr
     (flying : ∀ g ∈ input.privateState.rest.state.generators.val, fires a g = true → ∀ s, g.kind = .Tcp s → Flying s g)
     (lone : ∀ (position q : Usize) g i, input.privateState.rest.state.generators.val[position.val]? = some g →
       input.privateState.rest.index = some i →
-      stage_index.HostStageIndex.first_generator i.index g.flow = ok (some q, i.index) → q = position) :
+      stage_index.HostStageIndex.first_generator i.index g.flow = ok (some q, i.index) →
+      q.val < input.privateState.rest.state.generators.val.length → q = position) :
     ((∀ g ∈ input.privateState.rest.state.generators.val, fires a g = false) ∧
       plan.rest = input.privateState.rest ∧ plan.join.queue = input.serviceQueue ∧ plan.ops = []) ∨
     ∃ (position : Usize) (g : image.FlowGeneratorState) (s : image.TcpGenerator) (c : tcp.TcpCongestionControl)
@@ -574,7 +575,9 @@ theorem Timeouts.refines {input : DaysExecutor.RoleState (Model.family (SwitchAr
     have sender : input.privateState.rest.state.generators.val[position.val]? = some g := sender
     obtain ⟨s, e, c, rto, kind, armedE, _, _, rfl, rfl, back, control, valid⟩ := shrinks.effect
     have A := flying g (List.mem_of_getElem? sender) due s kind
-    obtain rfl : q = position := lone position q g i sender R.index R.finds
+    obtain rfl : q = position := lone position q g i sender R.index R.finds (by
+      have := (List.getElem?_eq_some_iff.mp R.sender).1
+      rwa [Slice.set_val_eq, List.length_set] at this)
     obtain ⟨n, rfl⟩ := chosen R.chooses
     have values : (input.privateState.rest.state.generators.deref_mut.1.set q
         { g with kind := .Tcp (expired s c rto) }).val =

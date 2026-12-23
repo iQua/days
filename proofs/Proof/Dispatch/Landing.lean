@@ -409,10 +409,11 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     wires does request (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there)
     drawn.adds (fun p now => (drawn.noted p now).imp_right fun is => order.mem_iff.mpr (List.mem_append_right _ is)) renewed F.flag (congrArg Prod.snd F.slots) segments ?shows ?fit ?laters ?queued ?records now finished
     (E.logs (fun p inside => by obtain ⟨q, is, rfl⟩ := mine.mp ((onlyNew p).mp inside); exact unissued q is) adds
-      fun p is => ⟨⟨_, entry p (List.mem_append_left _ is), rfl⟩, order.mem_iff.mpr (List.mem_append_right _ (List.mem_map_of_mem is))⟩) next ?books
+      fun p is => ⟨⟨_, entry p (List.mem_append_left _ is), rfl⟩, order.mem_iff.mpr (List.mem_append_right _ (List.mem_map_of_mem is))⟩) next run.mode ?books
   case books =>
     refine Logged.books run listed there live.1 kindA E rfl rfl rfl (fun p isNew old => ?_)
       (fun q is => identity q (List.mem_append_left _ is)) (fun q is => ⟨_, _, entry q (List.mem_append_left _ is)⟩) sync.valid.2.2.1.store logged
+      (drawn.drives (List.nodup_append.mp (by simpa using F.distinct)).1 F.data fun r is => (sound r is).2.1)
     obtain ⟨q, is, rfl⟩ := List.mem_map.mp isNew
     exact unissued q (List.mem_append_left _ is) (issued.held mid mem _ ((sync.valid.2.2.2.2.1.marks _ mem).2 _ old).1)
   case soon =>

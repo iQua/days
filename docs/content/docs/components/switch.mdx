@@ -12,7 +12,7 @@ Lowering assigns one LP to each host and one LP to each semantic `(physical swit
 A lowered switch LP owns:
 
 - `SwitchState.physical_switch`, shared by all egress LPs for that physical switch
-- one `SwitchQueueState` with its egress link, scheduler, admission policy, optional PFC state, waiting queue, and in-service packet
+- one `SwitchQueueState` with its egress link, scheduler, admission policy, optional PFC or [link credit](/docs/configuration/l2#link-credits) state, optional [HPCC](/docs/configuration/flows#hpcc) telemetry, waiting queue, and in-service packet
 - a local child-event sequence and packet counters
 
 The image has no forwarding-table actor. Each `FlowDescriptor` carries canonical forward and reverse `LinkId` routes. On `RemoteArrival`, the transition finds the packet's next directed link and therefore the destination egress LP. The owning LP performs admission, service selection, and completion without shared mutable switch state.
@@ -23,6 +23,6 @@ This ownership is the unit used by Scalar, persistent CPU workers, Metal, and CU
 
 The compiler rejects mechanisms outside the Days model, such as VirtualClock and the drop policies `RED`, `RED_ECN` and `ECN_THRESHOLD`. Use the ECN ramp to mark packets as the queue fills.
 
-Metal and CUDA support the ECN ramp, collective and compute stages, counted joins, stage notifies, PFC on switch and host links, DCQCN, and RoCE queue pairs. Before launch, both backends reject images with a zero-lookahead channel, a WFQ queue, or a queue capacity beyond 32 bits.
+Metal and CUDA support the ECN ramp, collective and compute stages, counted joins, stage notifies, PFC on switch and host links, link credits, [per-packet spraying](/docs/configuration/topology#per-packet-spraying), DCQCN, and RoCE queue pairs, also with Swift, HPCC or [selective recovery](/docs/configuration/flows#selective-recovery). Before launch, both backends reject images with a zero-lookahead channel, a WFQ queue, or a queue capacity beyond 32 bits.
 
 Errors name the backend and direct the caller to Scalar or CPU. A capability failure returns no partial run result.

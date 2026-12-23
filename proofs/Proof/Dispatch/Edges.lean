@@ -738,21 +738,28 @@ structure Made (fixed : Transport) (made : image.PacketDescriptor) : Prop where
   kind : kindOf made.kind = .data
   size : fixed.least ≤ made.size_bytes.val
   ends : ∀ n, edgeOf made = some n → fixed.Ends n
+  /-- A constant source makes packets of one size. -/
+  whole : ∀ size lead, fixed = .constant size lead → made.size_bytes = size
 
 theorem constant_new {node : event.NodeId} {nodes stop seq seq' at' : U64} {parent : event.Event}
     {packet made : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
     (run : scalar.source.constant node nodes stop parent packet g seq = ok (.Ok (some (made, at')), g', seq')) :
     Made (fixedOf g).2 made := by
   obtain ⟨_, c, is, size, kind⟩ := Sizes.constant run
-  refine ⟨by rw [kind]; rfl, ?_, by simp [edgeOf, kind]⟩
-  simp [fixedOf, is, Transport.least, size]
+  refine ⟨by rw [kind]; rfl, ?_, by simp [edgeOf, kind], fun all lead fixed => ?_⟩
+  · simp [fixedOf, is, Transport.least, size]
+  · simp only [fixedOf, is] at fixed
+    cases fixed
+    exact size
 
 /-- The packet after the stored one, if that one is full or the last. -/
 private theorem next_new {r : image.RateGenerator} {sent size : Nat} {made : image.PacketDescriptor}
     {fixed : Transport} (edge : Edge r.packet_size_bytes.val r.total_bytes.val sent)
     (stored : size = min r.packet_size_bytes.val (r.total_bytes.val - sent)) (next : Sizes.Next r (sent + size) made)
-    (least : fixed.least = Sizes.least r.total_bytes.val r.packet_size_bytes.val) : Made fixed made :=
-  ⟨by rw [next.2.2]; rfl, least ▸ (edge.next stored).least next.1 next.2.1, by simp [edgeOf, next.2.2]⟩
+    (least : fixed.least = Sizes.least r.total_bytes.val r.packet_size_bytes.val)
+    (other : ∀ size lead, fixed ≠ .constant size lead) : Made fixed made :=
+  ⟨by rw [next.2.2]; rfl, least ▸ (edge.next stored).least next.1 next.2.1, by simp [edgeOf, next.2.2],
+    fun _ _ is => absurd is (other _ _)⟩
 
 /-- `counted` has the size that the tick checks of the packet that it sends. -/
 theorem rate_new {node : event.NodeId} {nodes stop seq seq' sourced sourced' : U64} {parent : event.Event}
@@ -763,7 +770,7 @@ theorem rate_new {node : event.NodeId} {nodes stop seq seq' sourced sourced' : U
       packet.size_bytes.val = min r.packet_size_bytes.val (r.total_bytes.val - g.bytes_emitted.val)) :
     Made (fixedOf g).2 made := by
   obtain ⟨_, r, is, next⟩ := Sizes.rate run fresh
-  exact next_new (counted r is).1 (counted r is).2 next (by simp [fixedOf, is, Transport.least])
+  exact next_new (counted r is).1 (counted r is).2 next (by simp [fixedOf, is, Transport.least]) (by simp [fixedOf, is])
 
 theorem dcqcn_new {node : event.NodeId} {nodes stop seq seq' sourced sourced' : U64} {full : Bool}
     {parent : event.Event} {packet made : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
@@ -775,7 +782,7 @@ theorem dcqcn_new {node : event.NodeId} {nodes stop seq seq' sourced sourced' : 
         packet.size_bytes.val = min d.rate.packet_size_bytes.val (d.rate.total_bytes.val - g.bytes_emitted.val)) :
     Made (fixedOf g).2 made := by
   obtain ⟨_, d, is, next⟩ := Sizes.dcqcn run fresh
-  exact next_new (counted d is).1 (counted d is).2 next (by simp [fixedOf, is, Transport.least])
+  exact next_new (counted d is).1 (counted d is).2 next (by simp [fixedOf, is, Transport.least]) (by simp [fixedOf, is])
 
 theorem roce_new {T : Type} {cls : core.ops.function.FnOnce T Unit (core.result.Result U8 scalar.ExecutionError)}
     {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator} {next sourced next' sourced' count stop now : U64}
@@ -787,7 +794,7 @@ theorem roce_new {T : Type} {cls : core.ops.function.FnOnce T Unit (core.result.
   obtain ⟨start, inside, size⟩ := Sizes.roce_pace run sent
   cases Completion.same built
   have edge : (roce r).edge e.psn.val := start ▸ whole.next
-  refine ⟨rfl, edge.least inside size, fun n ends => ⟨fun mtu total grid => ?_, fun _ _ _ is => nomatch is⟩⟩
+  refine ⟨rfl, edge.least inside size, fun n ends => ⟨fun mtu total grid => ?_, fun _ _ _ is => nomatch is⟩, fun _ _ is => nomatch is⟩
   cases ends; cases grid
   exact edge.next size
 
@@ -809,7 +816,7 @@ theorem selective_new {g g' : image.FlowGeneratorState} {r r' : image.RoceGenera
   have size : e.bytes.val = min r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - e.psn.val) :=
     at' ▸ Sizes.ordinal_size size
   cases Completion.same built
-  refine ⟨rfl, edge.least inside size, fun n ends => ⟨fun mtu total grid => ?_, fun _ _ _ is => nomatch is⟩⟩
+  refine ⟨rfl, edge.least inside size, fun n ends => ⟨fun mtu total grid => ?_, fun _ _ _ is => nomatch is⟩, fun _ _ is => nomatch is⟩
   cases ends; cases grid
   exact edge.next size
 
@@ -844,7 +851,7 @@ theorem hpcc_new {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGenerator}
            rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by scalar_tac)])
   obtain ⟨kind, bytes, ends'⟩ := all _ built _ rfl
   have edge : (hpcc q).edge q.next_psn.val := whole.next
-  refine ⟨kind, ?_, fun n ends => ⟨fun mtu total grid => ?_, fun _ _ _ is => nomatch is⟩⟩
+  refine ⟨kind, ?_, fun n ends => ⟨fun mtu total grid => ?_, fun _ _ _ is => nomatch is⟩, fun _ _ is => nomatch is⟩
   · rw [bytes, wire]
     exact Nat.add_le_add_right (edge.least inside size) _
   · rw [ends'] at ends
@@ -859,13 +866,13 @@ theorem swift_new {node : event.NodeId} {nodes stop seq seq' sourced sourced' : 
       ok (.Ok out, g', q', seq', sourced')) (fresh : out.data = some made) (whole : (swift q).Whole) :
     Made (swift q).fixed made := by
   obtain ⟨inside, size, header, kind⟩ := Sizes.swift_data run fresh
-  exact ⟨by rw [kind]; rfl, whole.next.least inside size, by simp [edgeOf, kind]⟩
+  exact ⟨by rw [kind]; rfl, whole.next.least inside size, by simp [edgeOf, kind], fun _ _ is => nomatch is⟩
 
 /-- A segment carries at least one byte (`Sizes.Full`), and ends within its flow. -/
 theorem tcp_new {dctcp : Bool} {mss total : U64} {made : image.PacketDescriptor} {header : image.TcpDataHeader}
     (kind : made.kind = .TcpData header) (full : 1 ≤ made.size_bytes.val)
     (within : header.sequence.val + made.size_bytes.val ≤ total.val) : Made (.tcp dctcp mss total) made := by
-  refine ⟨by rw [kind]; rfl, full, fun n ends => ⟨fun _ _ grid => (nomatch grid), fun _ _ _ is => ?_⟩⟩
+  refine ⟨by rw [kind]; rfl, full, fun n ends => ⟨fun _ _ grid => (nomatch grid), fun _ _ _ is => ?_⟩, fun _ _ is => nomatch is⟩
   simp only [edgeOf, kind, Option.some.injEq] at ends
   cases is
   exact ends ▸ within
@@ -897,7 +904,8 @@ def Noticed (net : image.SimulationImage) (flow : event.FlowId) : Prop :=
 
 /-- **What the maker of a new packet owes**, for the validator's channel check. Data
     comes from a sender that was not done when the run began, and has at least the
-    size of its least packet. A reply has the size of its receiver, and answers data
+    size of its least packet. A packet of a constant source has the size of the source.
+    The timer of a compute stage is a source of 0 bytes. A reply has the size of its receiver, and answers data
     of such a sender or data of the image. A reply with an edge is one of Go-back-N or
     HPCC, and its flow has no selective records. A stage message is for a stage of a
     collective. No handler makes a timer token. -/
@@ -906,7 +914,7 @@ def Fits (net : image.SimulationImage) (t : SwitchArm.Facts) : Prop :=
   let sends (P : image.FlowGeneratorState → Prop) := ∃ s ∈ net.host_states.val, ∃ g ∈ s.generators.val,
     g.flow = t.flow ∧ ¬Idle g ∧ P g
   match t.kind with
-  | .data => sends fun g => (fixedOf g).2.least ≤ t.size.val
+  | .data => sends fun g => (fixedOf g).2.least ≤ t.size.val ∧ ∀ size lead, (fixedOf g).2 = .constant size lead → 0 < size.val → t.size = size
   | .feedback => (sends (fun _ => True) ∨ ∃ q ∈ net.initial_packets.val, q.flow = t.flow ∧ kindOf q.kind = .data) ∧
       (∃ s ∈ net.host_states.val, (t.flow, t.size) ∈ replies (receiversOf s) s.roce_selective) ∧
       ∀ n, t.edge = some n → Cumulative net t.flow
@@ -995,7 +1003,7 @@ theorem fits_data {net : image.SimulationImage} {x : Completion.Rust} (still : S
     exact ⟨fun mtu total grid => ends.1 mtu total (by rw [← grid_fixed, grid]),
       fun t kind => ends.2 _ t.mss_bytes _ (by simp only [fixedOf, kind]; rfl)⟩
   · simp only [factsOf, new.kind]
-    exact ⟨s, inS, g₀, inG, own, fun idle => busy (rest idle), by rw [eq]; exact new.size⟩
+    exact ⟨s, inS, g₀, inG, own, fun idle => busy (rest idle), by rw [eq]; exact ⟨new.size, fun _ _ is _ => new.whole _ _ is⟩⟩
 
 /-- A receiver of a state has the flow and the reply size that it had in the image. -/
 theorem receiver {net : image.SimulationImage} {x : Completion.Rust} (still : Still net x) {slot : Nat} {o : Others}
@@ -1032,7 +1040,7 @@ theorem nonempty {net : image.SimulationImage} (single : Single net)
   · exact given q mem kind
   · have := fits.2
     simp only [kind] at this
-    obtain ⟨s₀, inS₀, g₀, inG₀, own, _, least⟩ := this
+    obtain ⟨s₀, inS₀, g₀, inG₀, own, _, least, _⟩ := this
     cases single s₀ inS₀ g₀ inG₀ s inS g inG (own.trans flow.symm)
     simpa only [fixedOf, tcp, Transport.least] using least
 

@@ -96,34 +96,26 @@ theorem dcqcn_data_spec {node : event.NodeId} {count received next sourced recei
   obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := same
   exact spec
 
-/-- **The step of RoCE data is the one of the RoCE specification**, for a valid receiver:
-    `Arrived` is the receiver's reaction, `answered` its answer and the counters of the host,
+/-- **The step of RoCE data is the one of the RoCE specification**, in any state of the receiver:
+    `Accepted` is the receiver's reaction, `answered` its answer and the counters of the host,
     and `Returned` the packet that carries the answer. -/
 theorem roce_data_spec {node : event.NodeId} {count received next sourced received' next' sourced' : U64} {a : Raw}
     {packet : RustTime.image.PacketDescriptor} {header : RustTime.image.RoceDataHeader}
     {r r' : RustTime.image.RoceReceiverState} {arrival : scalar.qp.Arrival} {answer : Option scalar.qp.Feedback}
     {ready idle pending pending' : Bool} {record : mechanism_trace.MechanismTransitionRecord}
     {out : Option (RustTime.image.PacketDescriptor × Bool)} (data : packet.kind = .RoceData header)
-    (valid : LeanGuard.Days.Roce.validReceiverState (RoceProof.receiverConfig r) (RoceProof.receiverState r) = true)
     (arrive : scalar.qp.arrive r packet header a.key.time_ns = ok (.Ok arrival, r'))
     (respond : scalar.qp.answer node count a.key packet header r' arrival received next sourced idle pending =
       ok (.Ok (answer, ready, record), received', next', sourced', pending'))
     (carries : Carries packet header ready answer out) :
-    RoceProof.Arrived r packet header a.key.time_ns arrival r' ∧
+    RoceProof.Accepted r packet header a.key.time_ns arrival r' ∧
       ∃ id, RoceProof.answered node count a.key packet header r' arrival received next sourced idle pending id
           received' next' sourced' ∧
         answer = id.map (RoceProof.answerTo r' arrival packet.ecn_marked) ∧
         ready = RoceProof.ready (RoceProof.action arrival.action).sendsFeedback idle pending ∧
         pending' = (pending || ready) ∧
         ∀ f, answer = some f → ∃ reply, out = some (reply, ready) ∧ RoceProof.Returned packet header f reply := by
-  have range : header.psn.val + packet.size_bytes.val ≤ r.total_bytes.val := by
-    by_contra over
-    rw [RoceProof.arrival_refused r packet header _ (Nat.not_le.mp over)] at arrive
-    simp at arrive
-  obtain ⟨_, _, run, arrived⟩ := RoceProof.arrival_refines r packet header a.key.time_ns valid range
-  have same := arrive.symm.trans run
-  simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at same
-  obtain ⟨rfl, rfl⟩ := same
+  have arrived := (RoceProof.arrival_accepted arrive).2
   have room : received.val < LeanGuard.Days.Roce.maxU64 := by
     by_contra full
     rw [RoceProof.answer_overflow node count a.key packet header r' arrival received next sourced idle pending

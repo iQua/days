@@ -28,13 +28,14 @@ theorem path_noted {SPRAY : Bool} {x y : Rust} {packet : image.PacketDescriptor}
   have steers : Steered x → Steered y := fun before => before.noted run
   have table : ∀ {rt : scalar.SprayRuntime} {fs : scalar.SprayFlowStore}, x.spray = some rt →
       (Steered x → Steered { x with spray := some { rt with flows := fs } }) →
+      (Steered x → Undrawing x { x with spray := some { rt with flows := fs } }) →
       KeepsPaths x { x with spray := some { rt with flows := fs } } := by
-    intro rt fs has steers
+    intro rt fs has steers counts
     have choosing : Choosing x → Choosing { x with spray := some { rt with flows := fs } } := fun before =>
       ⟨fun _ eq => by cases eq; exact before.table rt has, steers before.steered⟩
     exact ⟨choosing, fun before d _ _ => path_congr (x := x) (y := { x with spray := some { rt with flows := fs } }) rfl
       before (choosing before) (by change some _ = Option.map _ x.spray; rw [has]; rfl), by simp [has],
-      fun _ p drawn => .inl (by simpa [drawnFor, has, choiceAt] using drawn)⟩
+      fun _ p drawn => .inl (by simpa [drawnFor, has, choiceAt] using drawn), fun before => counts before.steered⟩
   have whole : (∃ sp, x = { x with spray := sp }) ∧ KeepsPaths x x := ⟨⟨x.spray, rfl⟩, .of rfl rfl⟩
   unfold scalar.host.TransitionState.note_marked_choice at run
   split at run
@@ -47,20 +48,21 @@ theorem path_noted {SPRAY : Bool} {x y : Rust} {packet : image.PacketDescriptor}
   unfold scalar.TransitionState.spray_record_marked_feedback at run
   split at run
   case h_1 => cases same run; exact whole
+  rename_i plan is
   obtain ⟨b, _, run⟩ := bound run
   split at run
   case isTrue => cases same run; exact whole
   split at run
   case h_1 => cases same run; exact whole
   rename_i rt has
-  obtain ⟨⟨o, back⟩, _, run⟩ := bound run
+  obtain ⟨⟨o, back⟩, lent, run⟩ := bound run
   cases o with
-  | none => cases same run; exact ⟨⟨_, rfl⟩, table has steers⟩
+  | none => cases same run; exact ⟨⟨_, rfl⟩, table has steers fun before => (Undrawing.borrowed before is has lent).1 rfl⟩
   | some p =>
   obtain ⟨sf, sec⟩ := p
   dsimp only [uncurry] at run
   split at run
-  case isFalse => cases same run; exact ⟨⟨_, rfl⟩, table has steers⟩
+  case isFalse => cases same run; exact ⟨⟨_, rfl⟩, table has steers fun before => (Undrawing.borrowed before is has lent).2 _ _ rfl _ rfl _⟩
   obtain ⟨⟨o1, back1⟩, _, run⟩ := bound run
   cases o1 with
   | none => cases same run
@@ -69,7 +71,7 @@ theorem path_noted {SPRAY : Bool} {x y : Rust} {packet : image.PacketDescriptor}
   obtain ⟨⟨b1, fb1⟩, _, run⟩ := bound run
   dsimp only [uncurry] at run
   split at run
-  · cases same run; exact ⟨⟨_, rfl⟩, table has steers⟩
+  · cases same run; exact ⟨⟨_, rfl⟩, table has steers fun before => (Undrawing.borrowed before is has lent).2 _ _ rfl { sf with feedback := back1 (some fb1) } rfl _⟩
   · cases same run
 
 /-! ## The steps of the protocol -/

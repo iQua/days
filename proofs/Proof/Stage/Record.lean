@@ -80,6 +80,16 @@ theorem roce_record (qp : RoceGenerator) (i : CollectiveStageIdentity)
     StageDependencies.local_complete, StageDependencies.inbound_complete, bind_ok]
   exact ⟨_, rfl, ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl⟩
 
+/-- An HPCC stage gives the record of a RoCE stage, with the MTU and the pacing interval of its own pacer. -/
+theorem hpcc_record (qp : hpcc.HpccGenerator) (i : CollectiveStageIdentity)
+    (kind : g.kind = .Hpcc qp) (role : s.role = .Collective i) :
+    Recorded ctx cause g s
+      (StageSpec.columns qp.pacer.mtu_bytes.val qp.pacer.pacing_interval_ns.val .roce) := by
+  unfold Recorded
+  simp only [collective_progress_record, kind, role, count_refines,
+    StageDependencies.local_complete, StageDependencies.inbound_complete, bind_ok]
+  exact ⟨_, rfl, ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl⟩
+
 theorem notify_record (c : ConstantGenerator) (i : CollectiveStageIdentity)
     (kind : g.kind = .Constant c) (role : s.role = .Collective i)
     (fit : c.interval_ns.val + c.first_departure_ns.val ≤ U64.max) :

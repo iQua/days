@@ -25,7 +25,7 @@ private theorem settled {k : Roce.Status}
   · rename_i off
     exact ⟨off, fun hs => by simp [hs] at park, work⟩
 
-private theorem restarted (cfg : Roce.SenderConfig) (rate now : Nat)
+theorem restarted (cfg : Roce.SenderConfig) (rate now : Nat)
     (withinStop reanchor : Bool) (s : Roce.SenderState) :
     let r := (Roce.restart cfg now withinStop reanchor s).1
     ¬ ParkedWork cfg (Roce.settle cfg rate r r.status) := by

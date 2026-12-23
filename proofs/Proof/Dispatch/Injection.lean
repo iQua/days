@@ -251,6 +251,59 @@ theorem undrawn {x : scalar.TransitionState} (choosing : Choosing x) {d : image.
       rw [departed_read]; simpa [alloc.vec.Vec.deref] using none'
     simp [past] at run
 
+/-- In the mode `Feedback` too, the flow goes to its next ordinal. -/
+theorem feedback_counts {seed key now ordinal : U64} {count : U32} {pct : U8} {fb fb' : spray.SprayFeedbackState} {c c' : spray.SprayEpochCache}
+    {value : U32} {next : U64} (run : spray.feedback_select seed key count pct now ordinal fb c = ok (some (value, next), fb', c')) :
+    next.val = ordinal.val + 1 := by
+  have step : ∀ {n : U64}, U64.checked_add ordinal 1#u64 = some n → n.val = ordinal.val + 1 := by
+    intro n is
+    by_cases fits : ordinal.val + (1#u64).val < SeededSpec.word
+    · obtain ⟨m, eq, val⟩ := (SprayProof.checked_add_u64_spec ordinal 1#u64).1 fits
+      cases is.symm.trans eq; simpa using val
+    · cases is.symm.trans ((SprayProof.checked_add_u64_spec ordinal 1#u64).2 (by omega))
+  unfold spray.feedback_select at run
+  split at run
+  · cases same run
+  split at run
+  · cases same run
+  split at run
+  · cases same run
+  simp only [lift, bind_ok] at run
+  split at run
+  · cases same run
+  split at run
+  · cases same run
+  rename_i n is
+  obtain ⟨fb1, _, run⟩ := bound run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨⟨⟨_, _⟩, _⟩, _, run⟩ := bound run
+  simp only [uncurry] at run
+  obtain ⟨_, _, run⟩ := bound run
+  split at run
+  · split at run
+    · cases same run
+    · obtain ⟨_, _, run⟩ := bound run
+      cases same run; exact step is
+  · obtain ⟨found, _, run⟩ := bound run
+    cases found with
+    | none => cases same run
+    | some p =>
+      dsimp only at run
+      obtain ⟨_, _, run⟩ := bound run
+      split at run
+      · cases same run
+      · cases same run; exact step is
+
+/-- **The specification draws `value` for the next packet of the flow `f`**, and `next` is the ordinal after it. In the mode `Feedback` the
+    choice also depends on the penalties of the flow, so only the ordinal is said of it. -/
+def Picks (plan : spray.SprayImage) (seed : U64) (f : spray.SprayFlowState) (value : U32) (next : U64) : Prop :=
+  ∃ m, ways plan f = ok m ∧ match plan.config.mode with
+    | .Random => selectRandom seed.val f.flow_key.val m.val f.send_ordinal.val = some (value.val, next.val)
+    | .Permute => selectPermute seed.val f.flow_key.val m.val f.send_ordinal.val = some (value.val, next.val)
+    | .Ecmp => selectEcmp seed.val f.flow_key.val plan.config.entropy_count.val f.send_ordinal.val = some (value.val, next.val)
+    | .Feedback => next.val = f.send_ordinal.val + 1
+
 /-- What the injection of `payload` leaves. -/
 structure Injected (x y : scalar.TransitionState) (flow : event.FlowId) (payload : event.PayloadId) : Prop where
   rest : ∃ choices, y = { x with spray := choices }
@@ -264,6 +317,16 @@ structure Injected (x y : scalar.TransitionState) (flow : event.FlowId) (payload
   /-- **The packet has a path**, if its flow is sprayed. -/
   path : x.spray.isSome = true → ∀ d : image.PacketDescriptor, d.id = payload → d.flow = flow → sprays x.image d = true →
     ∃ path, scalar.TransitionState.spray_decoded_data_path y d = ok (some path)
+  /-- **The choice of the packet is the one of the specification**, and the flow goes to its next ordinal. -/
+  drew : ∀ plan f, x.image.spray = some plan → entryNow x flow = some f → f.routed = true → ∃ value next f',
+    Picks plan x.image.seed f value next ∧ drawnFor y payload = some value ∧ entryNow y flow = some f' ∧
+      f'.send_ordinal = next ∧ aim f' = aim f
+  /-- No other flow draws. -/
+  others : ∀ other : event.FlowId, UScalar.cast .Usize other ≠ UScalar.cast .Usize flow → entryNow y other = entryNow x other
+  /-- Each other packet keeps its choice, or it has none. -/
+  keeps : ∀ p, p ≠ payload → drawnFor y p = drawnFor x p
+  /-- For a flow that is not sprayed the call does nothing. -/
+  idle : (∀ f, entryNow x flow = some f → f.routed ≠ true) → entryNow y flow = entryNow x flow ∧ drawnFor y payload = drawnFor x payload
 
 /-- **The shipped injection**, for a packet that has no choice yet. -/
 theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload : event.PayloadId} {now : U64}
@@ -273,9 +336,14 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
   have made : (∃ choices, y = { x with spray := choices }) → y.spray.isSome = x.spray.isSome → Choosing y →
       (∀ p, p ≠ payload → drawnFor y p = drawnFor x p) →
       (x.spray.isSome = true → ∀ d : image.PacketDescriptor, d.id = payload → d.flow = flow → sprays x.image d = true →
-        ∃ path, scalar.TransitionState.spray_decoded_data_path y d = ok (some path)) → Injected x y flow payload := by
-    rintro ⟨sp, rfl⟩ still after others path
-    refine ⟨⟨_, rfl⟩, after, fun d p has => ?_, still, fun p drawn => ?_, path⟩
+        ∃ path, scalar.TransitionState.spray_decoded_data_path y d = ok (some path)) →
+      (∀ plan f, x.image.spray = some plan → entryNow x flow = some f → f.routed = true → ∃ value next f',
+        Picks plan x.image.seed f value next ∧ drawnFor y payload = some value ∧ entryNow y flow = some f' ∧
+          f'.send_ordinal = next ∧ aim f' = aim f) →
+      (∀ other : event.FlowId, UScalar.cast .Usize other ≠ UScalar.cast .Usize flow → entryNow y other = entryNow x other) →
+      ((∀ f, entryNow x flow = some f → f.routed ≠ true) → entryNow y flow = entryNow x flow ∧ drawnFor y payload = drawnFor x payload) → Injected x y flow payload := by
+    rintro ⟨sp, rfl⟩ still after others path drew alone unsprayed
+    refine ⟨⟨_, rfl⟩, after, fun d p has => ?_, still, fun p drawn => ?_, path, drew, alone, others, unsprayed⟩
     · have other : d.id ≠ payload := fun eq => undrawn choosing (eq ▸ fresh) has
       refine (path_congr (x := x) (y := { x with spray := sp }) rfl choosing after ?_).trans has
       have same' := others d.id other
@@ -291,20 +359,21 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
     · by_cases eq : p = payload
       · exact .inr eq
       · exact .inl (others p eq ▸ drawn)
-  have idle : (x.spray.isSome = true → ∀ d : image.PacketDescriptor, d.flow = flow → sprays x.image d = false) → y = x →
-      Injected x y flow payload := by
-    rintro off rfl
-    exact made ⟨_, rfl⟩ rfl choosing (fun _ _ => rfl) fun on d _ same is => by rw [off on d same] at is; cases is
+  have idle : (x.spray.isSome = true → ∀ d : image.PacketDescriptor, d.flow = flow → sprays x.image d = false) →
+      (∀ plan f, x.image.spray = some plan → entryNow x flow = some f → False) → y = x → Injected x y flow payload := by
+    rintro off gone rfl
+    exact made ⟨_, rfl⟩ rfl choosing (fun _ _ => rfl) (fun on d _ same is => by rw [off on d same] at is; cases is)
+      (fun plan f is has => (gone plan f is has).elim) (fun _ _ => rfl) fun _ => ⟨rfl, rfl⟩
   unfold scalar.TransitionState.spray_commit_injection at run
   cases is : x.image.spray with
   | none =>
     simp only [is] at run
-    exact idle (fun _ d _ => by simp [sprays, is]) (by cases same run; rfl)
+    exact idle (fun _ d _ => by simp [sprays, is]) (fun plan f some' => by simp [is] at some') (by cases same run; rfl)
   | some plan =>
   cases has : x.spray with
   | none =>
     simp only [is, has] at run
-    exact idle (fun on => by rw [has] at on; cases on) (by cases same run; rfl)
+    exact idle (fun on => by rw [has] at on; cases on) (fun plan f _ some' => by simp [entryNow, has] at some') (by cases same run; rfl)
   | some runtime =>
   have none' : choiceAt runtime payload = none := by simpa [drawnFor, has] using fresh
   have empty : StoreProof.storeMap choiceOf runtime.packets payload.val = none := by
@@ -323,21 +392,33 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
     cases same run
     refine made ⟨_, rfl⟩ (by simp [has]) ⟨fun _ eq => by cases eq; exact choosing.table runtime has,
       Steered.kept (x := x) rfl (by change some (back none) = Option.map _ x.spray; rw [has, back', ← dense]; rfl) steered⟩
-      (fun p _ => by simp only [drawnFor, has, Option.bind_some]; rfl) fun _ d _ onFlow sprayed => ?_
+      (fun p _ => by simp only [drawnFor, has, Option.bind_some]; rfl) (fun _ d _ onFlow sprayed => ?_)
+      (fun _ f _ here => by simp only [entryNow, has, Option.bind_some, dense, missing] at here; cases here) (fun other _ => by simp only [entryNow, has, Option.bind_some, back', dense])
+      fun _ => ⟨by simp only [entryNow, has, Option.bind_some, back', dense], by simp only [drawnFor, has, Option.bind_some]; rfl⟩
     subst onFlow
     have gone := (aimed aims _).1 missing
     simp only [sprays, is, Option.any_some, gone, Option.any_none, Bool.and_false, Bool.false_eq_true] at sprayed
   obtain ⟨g, atG, aimG⟩ := (aimed aims _).2 f atF
   obtain ⟨routed', key, src, dst⟩ : g.routed = f.routed ∧ g.flow_key = f.flow_key ∧ g.src_slot = f.src_slot ∧ g.dst_slot = f.dst_slot := by
     simpa [aim] using aimG
+  have here : entryNow x flow = some f := by simp only [entryNow, has, Option.bind_some, dense, atF]
+  have inF := (List.getElem?_eq_some_iff.mp atF).1
+  have table : ∀ {f' c' ps}, entryNow { x with spray := some { runtime with flows := back (some (f', c')), packets := ps } } flow = some f' ∧
+      ∀ other : event.FlowId, UScalar.cast .Usize other ≠ UScalar.cast .Usize flow →
+        entryNow { x with spray := some { runtime with flows := back (some (f', c')), packets := ps } } other = entryNow x other := by
+    intro f' c' ps
+    obtain ⟨flows', caches', eq, set, _⟩ := put f' c'
+    refine ⟨by simp only [entryNow, Option.bind_some, eq, set, List.getElem?_set_self inF], fun other ne => ?_⟩
+    have ne : (UScalar.cast .Usize flow).val ≠ (UScalar.cast .Usize other).val := fun eq => ne (UScalar.eq_of_val_eq eq.symm)
+    simp only [entryNow, has, Option.bind_some, eq, dense, set, List.getElem?_set_ne ne]
   -- The table of flows and choices after the call.
   have finish : ∀ {f' : spray.SprayFlowState} {c' : spray.SprayEpochCache} {value m : U32} {o' ps},
       f.routed = true → ways plan f = ok m → aim f' = aim f →
-      (plan.config.mode = .Permute → CacheValid x.image.seed.val f.flow_key.val m.val c') →
+      (∀ n, Permutes plan f n → CacheValid x.image.seed.val f.flow_key.val n.val c') → Picks plan x.image.seed f value f'.send_ordinal →
       (plan.config.mode = .Random ∨ plan.config.mode = .Permute → value.val < m.val) →
       packet_store.PacketStore.insert choiceInst choiceCopy runtime.packets ⟨payload, value⟩ = ok (o', ps) →
       y = { x with spray := some { runtime with flows := back (some (f', c')), packets := ps } } → Injected x y flow payload := by
-    intro f' c' value m o' ps routed count aim' valid low insert eq
+    intro f' c' value m o' ps routed count aim' valid picks low insert eq
     obtain ⟨t, step, inv, view, _⟩ := StoreProof.store_insert choiceInst choiceCopy choiceOf choice_reads runtime.packets
       (choosing.table runtime has) ⟨payload, value⟩
       (StoreProof.store_insert_room choiceInst choiceCopy choiceOf choice_reads runtime.packets (choosing.table runtime has)
@@ -345,9 +426,9 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
     obtain ⟨-, rfl⟩ := Prod.mk.inj (same (insert.symm.trans step))
     subst eq
     have after : Choosing { x with spray := some { runtime with flows := back (some (f', c')), packets := ps } } :=
-      ⟨fun _ eq => by cases eq; exact inv, steered.wrote is has dense rfl rfl (put f' c') atF atC aim'
-        (fun permute m1 count1 => by rw [← same (count.symm.trans count1)]; exact valid permute)⟩
-    refine made ⟨_, rfl⟩ (by simp [has]) after (fun p other => ?_) fun _ d id onFlow sprayed => ?_
+      ⟨fun _ eq => by cases eq; exact inv, steered.wrote is has dense rfl rfl (put f' c') atF atC aim' valid⟩
+    refine made ⟨_, rfl⟩ (by simp [has]) after (fun p other => ?_) (fun _ d id onFlow sprayed => ?_)
+      (fun plan' g' is' here' _ => ?_) table.2 fun off => absurd routed (off f here)
     · simp only [drawnFor, has, Option.bind_some, choiceAt]
       have ne : p.val ≠ payload.val := fun eq => other (UScalar.eq_of_val_eq eq)
       rw [view]
@@ -362,14 +443,22 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
       unfold choiceAt
       rw [view, id]
       simp [StoreSpec.Map.put, choiceOf]
+    · obtain rfl := Option.some.inj (is.symm.trans is')
+      obtain rfl := Option.some.inj (here.symm.trans here')
+      refine ⟨value, _, f', picks, ?_, table.1, rfl, aim'⟩
+      simp only [drawnFor, Option.bind_some, choiceAt]
+      rw [view]
+      simp [StoreSpec.Map.put, choiceOf]
   dsimp only [uncurry] at run
   split at run
   case isFalse off =>
     -- This flow is not sprayed.
     cases same run
     refine made ⟨_, rfl⟩ (by simp [has]) ⟨fun _ eq => by cases eq; exact choosing.table runtime has,
-      steered.wrote is has dense rfl rfl (put f c) atF atC rfl (fun permute m count => cached permute _ f c m atF atC count)⟩
-      (fun p _ => by simp only [drawnFor, has, Option.bind_some]; rfl) fun _ d _ onFlow sprayed => ?_
+      steered.wrote is has dense rfl rfl (put f c) atF atC rfl (fun m count => cached _ f c m atF atC count)⟩
+      (fun p _ => by simp only [drawnFor, has, Option.bind_some]; rfl) (fun _ d _ onFlow sprayed => ?_)
+      (fun _ g' _ here' on => by obtain rfl := Option.some.inj (here.symm.trans here'); exact absurd on off) table.2
+      fun _ => ⟨table.1.trans here.symm, by simp only [drawnFor, has, Option.bind_some]; rfl⟩
     subst onFlow
     simp only [sprays, is, Option.any_some, atG, routed', off, Bool.and_false, Bool.false_eq_true] at sprayed
   rename_i routed
@@ -395,8 +484,8 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
     dsimp only [uncurry, core.option.Option.ok_or] at run
     simp only [bind_ok, core.result.Result.Insts.CoreOpsTry.branch] at run
     obtain ⟨⟨o', ps⟩, insert, run⟩ := bound run
-    refine finish (f' := { f with send_ordinal := next' }) (c' := c) routed count rfl (fun p => by rw [mode] at p; cases p)
-      (fun _ => ?_) insert (by cases same run; rfl)
+    refine finish (f' := { f with send_ordinal := next' }) (c' := c) routed count rfl (fun n on => cached _ f c n atF atC on)
+      ⟨m, count, by rw [mode]; exact spec.symm⟩ (fun _ => ?_) insert (by cases same run; rfl)
     unfold selectRandom at spec
     split at spec
     · cases spec
@@ -409,7 +498,7 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
   | Permute =>
     simp only [mode] at run
     obtain ⟨⟨o2, c'⟩, drew, run⟩ := bound run
-    obtain ⟨r, c2, picked, spec, valid⟩ := select_permute_refines x.image.seed f.flow_key m f.send_ordinal c (cached mode _ f c m atF atC count)
+    obtain ⟨r, c2, picked, spec, valid⟩ := select_permute_refines x.image.seed f.flow_key m f.send_ordinal c (cached _ f c m atF atC (.inl ⟨mode, count⟩))
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (same (picked.symm.trans drew))
     cases r with
     | none => simp [core.option.Option.ok_or] at run
@@ -418,7 +507,12 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
     dsimp only [uncurry, core.option.Option.ok_or] at run
     simp only [bind_ok, core.result.Result.Insts.CoreOpsTry.branch] at run
     obtain ⟨⟨o', ps⟩, insert, run⟩ := bound run
-    refine finish (f' := { f with send_ordinal := next' }) (c' := c2) routed count rfl (fun _ => valid) (fun _ => ?_) insert
+    refine finish (f' := { f with send_ordinal := next' }) (c' := c2) routed count rfl
+      (fun n on => by
+        rcases on with ⟨_, other⟩ | ⟨other, _⟩
+        · rw [← same (count.symm.trans other)]; exact valid
+        · rw [mode] at other; cases other)
+      ⟨m, count, by rw [mode]; exact spec.symm⟩ (fun _ => ?_) insert
       (by cases same run; rfl)
     unfold selectPermute at spec
     split at spec
@@ -430,15 +524,22 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
   | Ecmp =>
     simp only [mode] at run
     obtain ⟨⟨o2, c'⟩, drew, run⟩ := bound run
-    cases o2 with
+    obtain ⟨r, c2, picked, spec, valid⟩ := select_ecmp_refines x.image.seed f.flow_key plan.config.entropy_count f.send_ordinal c
+      (cached _ f c _ atF atC (.inr ⟨mode, rfl⟩))
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (same (picked.symm.trans drew))
+    cases r with
     | none => simp [core.option.Option.ok_or] at run
     | some p =>
     obtain ⟨value, next'⟩ := p
     dsimp only [uncurry, core.option.Option.ok_or] at run
     simp only [bind_ok, core.result.Result.Insts.CoreOpsTry.branch] at run
     obtain ⟨⟨o', ps⟩, insert, run⟩ := bound run
-    exact finish (f' := { f with send_ordinal := next' }) (c' := c') routed count rfl (fun p => by rw [mode] at p; cases p)
-      (fun p => by rw [mode] at p; rcases p with p | p <;> cases p) insert (by cases same run; rfl)
+    exact finish (f' := { f with send_ordinal := next' }) (c' := c2) routed count rfl
+      (fun n on => by
+        rcases on with ⟨other, _⟩ | ⟨_, rfl⟩
+        · rw [mode] at other; cases other
+        · exact valid)
+      ⟨m, count, by rw [mode]; exact spec.symm⟩ (fun p => by rw [mode] at p; rcases p with p | p <;> cases p) insert (by cases same run; rfl)
   | Feedback =>
     simp only [mode] at run
     cases fb : f.feedback with
@@ -454,27 +555,11 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
     simp only [bind_ok, core.result.Result.Insts.CoreOpsTry.branch] at run
     obtain ⟨⟨o', ps⟩, insert, run⟩ := bound run
     exact finish (f' := { f with send_ordinal := next', feedback := some fb' }) (c' := c') routed count rfl
-      (fun p => by rw [mode] at p; cases p)
+      (fun n on => by rcases on with ⟨other, _⟩ | ⟨other, _⟩ <;> (rw [mode] at other; cases other))
+      ⟨m, count, by rw [mode]; exact feedback_counts drew⟩
       (fun p => by rw [mode] at p; rcases p with p | p <;> cases p) insert (by cases same run; rfl)
 
 /-! ## A call that injects one packet -/
-
-/-- **The call injects the packet `d`**: the shipped injection wrote the sprayer, and nothing
-    else did. A run without spraying leaves the sprayer alone. -/
-def Draws (SPRAY : Bool) (x y : scalar.TransitionState) (d : image.PacketDescriptor) : Prop :=
-  y.image = x.image ∧ if SPRAY then ∃ w z now, w.image = x.image ∧ w.spray = x.spray ∧
-    scalar.TransitionState.spray_commit_injection w d.flow d.id now = ok (.Ok (), z) ∧ y.spray = z.spray else y.spray = x.spray
-
-/-- The part of the call before the injection leaves the sprayer alone. -/
-theorem Draws.before {SPRAY : Bool} {x w y : scalar.TransitionState} {d : image.PacketDescriptor} (draws : Draws SPRAY w y d)
-    (net : w.image = x.image) (spray : w.spray = x.spray) : Draws SPRAY x y d := by
-  obtain ⟨net', draws⟩ := draws
-  refine ⟨net'.trans net, ?_⟩
-  cases SPRAY with
-  | false => exact Eq.trans draws spray
-  | true =>
-    obtain ⟨v, z, now, netV, sprayV, rest⟩ := draws
-    exact ⟨v, z, now, netV.trans net, sprayV.trans spray, rest⟩
 
 /-- **What it leaves**: the packet has a path, and no other packet gets one or loses one. -/
 structure Drawn (SPRAY : Bool) (x y : scalar.TransitionState) (d : image.PacketDescriptor) : Prop where
@@ -538,53 +623,6 @@ theorem injection_rest {x y : scalar.TransitionState} {flow : event.FlowId} {pay
 
 /-! ## A call that injects several packets -/
 
-/-- **The call injects the packets `ps`, in this order**, and does nothing else to the sprayer. -/
-def DrawsAll : scalar.TransitionState → scalar.TransitionState → List image.PacketDescriptor → Prop
-  | x, y, [] => y.image = x.image ∧ y.spray = x.spray
-  | x, y, d :: ps => ∃ z, Draws true x z d ∧ DrawsAll z y ps
-
-/-- The packets of `ps` that a call injects: all of them in a run with spraying, and none in another run. -/
-def drawing (SPRAY : Bool) (ps : List image.PacketDescriptor) : List image.PacketDescriptor := if SPRAY then ps else []
-
-theorem drawing_append (SPRAY : Bool) (ps qs : List image.PacketDescriptor) :
-    drawing SPRAY (ps ++ qs) = drawing SPRAY ps ++ drawing SPRAY qs := by cases SPRAY <;> rfl
-
-@[simp] theorem drawing_nil (SPRAY : Bool) : drawing SPRAY [] = [] := by cases SPRAY <;> rfl
-
-theorem DrawsAll.image {ps : List image.PacketDescriptor} : ∀ {x y : scalar.TransitionState}, DrawsAll x y ps → y.image = x.image := by
-  induction ps with
-  | nil => exact fun I => I.1
-  | cons d ps more => rintro x y ⟨z, draws, rest⟩; exact (more rest).trans draws.1
-
-theorem DrawsAll.before {ps : List image.PacketDescriptor} {x w y : scalar.TransitionState} (I : DrawsAll w y ps)
-    (net : w.image = x.image) (spray : w.spray = x.spray) : DrawsAll x y ps := by
-  cases ps with
-  | nil => exact ⟨I.1.trans net, I.2.trans spray⟩
-  | cons d ps => obtain ⟨z, draws, rest⟩ := I; exact ⟨z, draws.before net spray, rest⟩
-
-theorem DrawsAll.trans {ps qs : List image.PacketDescriptor} : ∀ {x y z : scalar.TransitionState}, DrawsAll x y ps → DrawsAll y z qs →
-    DrawsAll x z (ps ++ qs) := by
-  induction ps with
-  | nil => exact fun one two => two.before one.1 one.2
-  | cons d ps more => rintro x y z ⟨w, draws, rest⟩ two; exact ⟨w, draws, more rest two⟩
-
-theorem DrawsAll.after {ps : List image.PacketDescriptor} {x w y : scalar.TransitionState} (I : DrawsAll x w ps)
-    (net : y.image = w.image) (spray : y.spray = w.spray) : DrawsAll x y ps :=
-  List.append_nil ps ▸ I.trans (qs := []) ⟨net, spray⟩
-
-/-- One call after the other. Only the image and the sprayer have to agree in between. -/
-theorem DrawsAll.join {SPRAY : Bool} {ps qs : List image.PacketDescriptor} {x w u z y : scalar.TransitionState}
-    (one : DrawsAll w u (drawing SPRAY ps)) (two : DrawsAll z y (drawing SPRAY qs)) (net : w.image = x.image) (spray : w.spray = x.spray)
-    (net' : z.image = u.image) (spray' : z.spray = u.spray) : DrawsAll x y (drawing SPRAY (ps ++ qs)) :=
-  drawing_append SPRAY ps qs ▸ (one.before net spray).trans (two.before net' spray')
-
-/-- One packet. -/
-theorem Draws.injects {SPRAY : Bool} {x y : scalar.TransitionState} {d : image.PacketDescriptor} (draws : Draws SPRAY x y d) :
-    DrawsAll x y (drawing SPRAY [d]) := by
-  cases SPRAY with
-  | false => exact draws
-  | true => exact ⟨y, draws, rfl, rfl⟩
-
 /-- **What a call leaves of the paths** if the packets `ps` are new: each of them has a path, and no other packet
     gets one or loses one. The packets of `rs` are answers. An answer has the path of the packet that it answers. -/
 structure DrawnAll (SPRAY : Bool) (x y : scalar.TransitionState) (ps : List image.PacketDescriptor)
@@ -592,13 +630,31 @@ structure DrawnAll (SPRAY : Bool) (x y : scalar.TransitionState) (ps : List imag
   adds : AddsPaths x y
   noted : ∀ p, Noted y p → Noted x p ∨ p ∈ ps.map (·.id.val)
   path : ∀ d ∈ ps, d ∈ rs ∨ ((SPRAY && sprays x.image d) = true → ∃ path, decodes SPRAY y d = ok (some path))
+  /-- First come the answers, and then the call injects the other packets, in this order. -/
+  made : ∃ qs w, ps = rs ++ qs ∧ Undrawing x w ∧ Choosing w ∧ (∀ p, drawnFor w p ≠ none → drawnFor x p ≠ none ∨ ∃ r ∈ rs, p = r.id) ∧
+    (∀ d ∈ qs, ¬Noted w d.id.val) ∧ DrawsAll w y (drawing SPRAY qs)
+
+theorem unnoted {x : scalar.TransitionState} {p : U64} (bare : ¬Noted x p.val) : drawnFor x p = none := by
+  by_contra held; exact bare ⟨p, rfl, held⟩
+
+/-- The packets that the call injects are data, and the answers are not. -/
+theorem DrawnAll.drives {SPRAY : Bool} {x y : scalar.TransitionState} {ps rs : List image.PacketDescriptor} (drawn : DrawnAll SPRAY x y ps rs)
+    (distinct : (ps.map (·.id.val)).Nodup) (data : ∀ p ∈ ps, p ∈ rs ∨ HostArm.kindOf p.kind = .data)
+    (replies : ∀ r ∈ rs, HostArm.kindOf r.kind = .feedback) : SwitchArm.Drives SPRAY x y ps := fun _ => by
+  obtain ⟨qs, w, rfl, one, two, three, bare, draws⟩ := drawn.made
+  rw [List.map_append, List.nodup_append] at distinct
+  exact ⟨rs, qs, w, rfl, replies, fun q is => (data q (List.mem_append_right _ is)).resolve_left fun is' =>
+    distinct.2.2 _ (List.mem_map_of_mem is') _ (List.mem_map_of_mem is) rfl, one, two, three,
+    fun d is => unnoted (bare d is), distinct.2.1, draws.each⟩
 
 /-- A call that injects nothing. Only the answers may get a path. -/
 theorem DrawnAll.kept {SPRAY : Bool} {x y : scalar.TransitionState} {answers : U64 → Prop} {rs : List image.PacketDescriptor}
     (keeps : KeepsPaths x y answers) (choosing : Choosing x) (who : ∀ id, answers id → ∃ r ∈ rs, id = r.id) : DrawnAll SPRAY x y rs rs :=
   ⟨keeps.adds, fun _ now => (noted_kept keeps choosing now).imp_right fun ⟨id, eq, is⟩ => by
     obtain ⟨r, inside, rfl⟩ := who id is
-    exact List.mem_map.mpr ⟨r, inside, eq⟩, fun _ is => .inl is⟩
+    exact List.mem_map.mpr ⟨r, inside, eq⟩, fun _ is => .inl is,
+    [], y, (List.append_nil _).symm, keeps.counts choosing, keeps.choosing choosing, fun p now => (keeps.noted choosing p now).imp_right (who p),
+    nofun, by rw [drawing_nil]; exact ⟨rfl, rfl⟩⟩
 
 /-- **The packets of `ps` are new**, and no choice is there for them yet. -/
 private theorem DrawsAll.leaves {SPRAY : Bool} {ps : List image.PacketDescriptor} (distinct : (ps.map (·.id.val)).Nodup)
@@ -653,7 +709,7 @@ theorem DrawnAll.more {SPRAY : Bool} {ps qs rs : List image.PacketDescriptor} {x
   obtain ⟨choosing, sprayed, stays, noted, path⟩ := I.leaves distinct steers' fun d mem now => (one.noted _ now).elim (fresh d mem)
     fun was => apart _ was _ (List.mem_map_of_mem mem) rfl
   refine ⟨⟨fun _ => choosing, fun before d path now was has => stays d path (one.adds.stays before d path (between _ now was) was has),
-    sprayed.trans one.adds.sprays⟩, fun p now => ?_, fun d mem => ?_⟩
+    sprayed.trans one.adds.sprays⟩, fun p now => ?_, fun d mem => ?_, ?_⟩
   · rw [List.map_append]
     rcases noted p now with now | isNew
     · exact (one.noted p now).imp_right (List.mem_append_left _)
@@ -666,6 +722,14 @@ theorem DrawnAll.more {SPRAY : Bool} {ps qs rs : List image.PacketDescriptor} {x
       | false => cases is
       | true => exact stays d way has
     · exact .inr fun is => path d mem (by rw [net]; exact is)
+  · obtain ⟨qs', u, rfl, one, two, three, bare, draws⟩ := one.made
+    refine ⟨qs' ++ qs, u, List.append_assoc _ _ _, one, two, three, fun d mem now => ?_, drawing_append SPRAY qs' qs ▸ draws.trans I⟩
+    rcases List.mem_append.mp mem with mem | mem
+    · exact bare d mem now
+    · obtain ⟨id, eq, held⟩ := now
+      rcases three id held with old | ⟨r, is, rfl⟩
+      · exact fresh d mem ⟨id, eq, old⟩
+      · exact apart _ (List.mem_map_of_mem (List.mem_append_left _ is)) _ (List.mem_map_of_mem mem) eq
 
 /-- A call that injects `ps`. -/
 theorem Steers.injected {SPRAY : Bool} {ps : List image.PacketDescriptor} {x y : scalar.TransitionState} (steers : Steers SPRAY x)

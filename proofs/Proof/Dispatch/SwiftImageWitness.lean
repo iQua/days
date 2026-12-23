@@ -226,6 +226,22 @@ theorem bound : Bound compiled := by
     look [] at ms
     rcases ms with rfl | rfl <;> look [] at mg
     subst mg; simp at kind
+  · intro s ms r mr
+    look [] at ms
+    rcases ms with rfl | rfl <;> look [] at mr
+  case paused =>
+    intro s ms q mq p which
+    look [] at ms
+    rcases ms with rfl | rfl | rfl | rfl <;> look [] at mq <;> subst mq <;> simp [pfcOf] at which
+  case waits =>
+    intro s ms l has
+    look [] at ms
+    rcases ms with rfl | rfl <;> simp at has
+  all_goals
+    intro s ms g mg r kind
+    look [] at ms
+    rcases ms with rfl | rfl <;> look [] at mg
+    subst mg; simp at kind
 
 theorem watching : Watching compiled [] := by
   constructor

@@ -90,7 +90,7 @@ theorem InRun.only {reads : Reads S X T V W} {course : Course} {fix : Fixed T V 
     (into : ∀ {x y s m a old out h n mark input seq rows req r}, reached x s →
       Call d image fix.marks reads.timers x y s m arm a old out → on x m a → part h n a mark input seq rows req r →
       body h n a mark input seq rows req r) : InRun (d.only on) image reads course fix arm part reached :=
-    { known := run.known, made := fun r c => run.made r c.whole.2, released := fun r c => run.released r c.whole.2
+    { mode := run.mode, known := run.known, made := fun r c => run.made r c.whole.2, released := fun r c => run.released r c.whole.2
       still := run.still, opening := run.opening, booked := run.booked, fits := run.fits, waits := run.waits, chosen := run.chosen, flying := run.flying
       marked := fun r c => run.marked r c.whole.2, quiet := run.quiet, sent := fun r c => run.sent r c.whole.2
       hands := fun r c => run.hands r c.whole.2

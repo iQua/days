@@ -20,6 +20,26 @@ theorem Unrouted.plain {net : image.SimulationImage} {d : image.PacketDescriptor
     sprays net d = false := by
   unfold sprays; rw [show Option.any _ net.spray = false from unrouted, Bool.and_false]
 
+/-- The sprayer injects no packet of this flow: the image has no sprayer, or the entry of the flow is not routed. -/
+theorem Unrouted.unsprayed {x : scalar.TransitionState} {flow : event.FlowId} (unrouted : Unrouted x.image flow) (steered : Steered x) :
+    x.image.spray = none ∨ ∀ f, entryNow x flow = some f → f.routed ≠ true := by
+  cases has : x.image.spray with
+  | none => exact .inl rfl
+  | some plan =>
+  refine .inr fun f here on => ?_
+  cases is : x.spray with
+  | none => simp [entryNow, is] at here
+  | some runtime =>
+  obtain ⟨flows, caches, dense, _, aims, _⟩ := steered plan runtime has is
+  simp only [entryNow, is, Option.bind_some, dense] at here
+  have same := congrArg (·[(UScalar.cast .Usize flow).val]?) aims
+  simp only [List.getElem?_map, here, Option.map_some] at same
+  obtain ⟨g, there, eq⟩ := Option.map_eq_some_iff.mp same.symm
+  have routed : g.routed = f.routed := congrArg Prod.fst eq
+  unfold Unrouted at unrouted
+  rw [has, Option.any_some, there, Option.any_some, routed, on] at unrouted
+  cases unrouted
+
 /-- **A RoCE sender without a selective record has no sprayed flow.** The validator checks it
     (`gbn_roce_flows`, `validate_flow_spray_state`). -/
 def Recovers (net : image.SimulationImage) : Prop :=

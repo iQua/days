@@ -52,36 +52,67 @@ theorem arrival_refused (s : RoceReceiverState) (p : PacketDescriptor) (d : Roce
     qp.arrive s p d now = ok (.Err (.InconsistentRocePacket p.flow p.id), s) := by
   simp [qp.arrive, lift, in_bounds s p d, over]
 
-structure Arrived (s : RoceReceiverState) (p : PacketDescriptor) (d : RoceDataHeader)
+/-- What the receiver does with a segment that it accepts. The result is the one of the specification. -/
+structure Accepted (s : RoceReceiverState) (p : PacketDescriptor) (d : RoceDataHeader)
     (now : U64) (a : qp.Arrival) (t : RoceReceiverState) : Prop where
   before : a.before = snapshot s
   flow : t.flow = s.flow
   config : receiverConfig t = receiverConfig s
   delta : a.advance.val = progress (receiverState s) (incoming p d)
   result : response t a.action (action a.action).sendsFeedback p.ecn_marked = delivery s p d now
+
+structure Arrived (s : RoceReceiverState) (p : PacketDescriptor) (d : RoceDataHeader)
+    (now : U64) (a : qp.Arrival) (t : RoceReceiverState) : Prop extends Accepted s p d now a t where
   valid : validReceiverState (receiverConfig t) (receiverState t) = true
 
-theorem arrival_refines (s : RoceReceiverState) (p : PacketDescriptor) (d : RoceDataHeader)
-    (now : U64) (valid : validReceiverState (receiverConfig s) (receiverState s))
-    (range : d.psn.val + p.size_bytes.val ≤ s.total_bytes.val) :
-    ∃ a t, qp.arrive s p d now = ok (.Ok a, t) ∧ Arrived s p d now a t := by
-  obtain ⟨act, t, send, run, output, flow, config, eq⟩ :=
-    receive_refines s d.psn p.size_bytes now p.ecn_marked (fits_of_valid s _ _ valid range)
+private theorem arrival_runs (s : RoceReceiverState) (p : PacketDescriptor) (d : RoceDataHeader) (now : U64)
+    (fit : fits s d.psn p.size_bytes) (range : d.psn.val + p.size_bytes.val ≤ s.total_bytes.val) :
+    ∃ a t, qp.arrive s p d now = ok (.Ok a, t) ∧ Accepted s p d now a t := by
+  obtain ⟨act, t, send, run, output, flow, config, eq⟩ := receive_refines s d.psn p.size_bytes now p.ecn_marked fit
   rw [sends_feedback_refines, Result.ok.injEq] at output
   subst send
   change response t act _ _ = delivery s p d now at eq
-  have state : receiverState t = (delivery s p d now).state := congrArg ReceiverResult.state eq
-  have front := congrArg ReceiverState.expectedPsn state
+  have front := congrArg ReceiverState.expectedPsn (congrArg ReceiverResult.state eq)
   unfold delivery at front
   rw [receiver_progress] at front
   change t.expected_psn.val = s.expected_psn.val + progress (receiverState s) (incoming p d) at front
   obtain ⟨delta, he, ve, _⟩ := success (U64.sub_spec
     (x := t.expected_psn) (y := s.expected_psn) (by omega))
-  refine ⟨⟨snapshot s, act, delta⟩, t, ?_, rfl, flow, config, ?_, eq, ?_⟩
+  refine ⟨⟨snapshot s, act, delta⟩, t, ?_, rfl, flow, config, ?_, eq⟩
   · simp [qp.arrive, lift, in_bounds s p d, Nat.not_lt.mpr range, snapshot_eq, run, snapshot, he]
   · change delta.val = _
     omega
-  · rw [config, state]
-    exact on_data_preserves _ _ _ _ valid range (U64.le_max now)
+
+/-- **Each segment that the receiver accepts is a step of the specification**, in any state. -/
+theorem arrival_accepted {s t : RoceReceiverState} {p : PacketDescriptor} {d : RoceDataHeader} {now : U64} {a : qp.Arrival}
+    (run : qp.arrive s p d now = ok (.Ok a, t)) : d.psn.val + p.size_bytes.val ≤ s.total_bytes.val ∧ Accepted s p d now a t := by
+  have range : d.psn.val + p.size_bytes.val ≤ s.total_bytes.val := by
+    by_contra over
+    rw [arrival_refused s p d now (Nat.not_le.mp over)] at run
+    simp at run
+  have fit : fits s d.psn p.size_bytes := by
+    by_contra full
+    simp [qp.arrive, lift, in_bounds s p d, Nat.not_lt.mpr range, snapshot_eq, receive_overflow s _ _ now full] at run
+  obtain ⟨_, _, run', spec⟩ := arrival_runs s p d now fit range
+  have same := run.symm.trans run'
+  simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at same
+  obtain ⟨rfl, rfl⟩ := same
+  exact ⟨range, spec⟩
+
+/-- A segment keeps a valid receiver valid. -/
+theorem Accepted.valid {s t : RoceReceiverState} {p : PacketDescriptor} {d : RoceDataHeader} {now : U64} {a : qp.Arrival}
+    (h : Accepted s p d now a t) (range : d.psn.val + p.size_bytes.val ≤ s.total_bytes.val)
+    (valid : validReceiverState (receiverConfig s) (receiverState s) = true) :
+    validReceiverState (receiverConfig t) (receiverState t) = true := by
+  have state : receiverState t = (delivery s p d now).state := congrArg ReceiverResult.state h.result
+  rw [h.config, state]
+  exact on_data_preserves _ _ _ _ valid range (U64.le_max now)
+
+theorem arrival_refines (s : RoceReceiverState) (p : PacketDescriptor) (d : RoceDataHeader)
+    (now : U64) (valid : validReceiverState (receiverConfig s) (receiverState s))
+    (range : d.psn.val + p.size_bytes.val ≤ s.total_bytes.val) :
+    ∃ a t, qp.arrive s p d now = ok (.Ok a, t) ∧ Arrived s p d now a t := by
+  obtain ⟨a, t, run, spec⟩ := arrival_runs s p d now (fits_of_valid s _ _ valid range) range
+  exact ⟨a, t, run, spec, spec.valid range valid⟩
 
 end RoceProof

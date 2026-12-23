@@ -153,6 +153,8 @@ structure Reuses (d : Driver A X Y) (held : X → List scalar.SupersededTimer) (
     for a packet. `counter` counts the packet ids of an LP. `listed` says that the table of
     sent segments has the packet, and `once` that it has each packet once. -/
 structure Reads (S : StateFamily) (X T V W : Type) where
+  /-- What the run says of its own flags. No state is needed. -/
+  mode : Prop := True
   timers : X → List scalar.SupersededTimer
   still : X → Prop
   mark : X → Nat → Bool
@@ -1207,6 +1209,7 @@ theorem Stage.start (reuse : Reuses d reads.timers clear) {q last : Queue H M} {
 structure InRun (d : Driver A X Y) (image : SimulationImage S) (reads : Reads S X T V W) (course : Course)
     (fix : Fixed T V W) (arm : model.TransitionHandler) (body : Body S)
     (reached : X → MachineState S → Prop) : Prop where
+  mode : reads.mode
   /-- A stored packet has the identity that the run fixed for its id. -/
   known : ∀ {x s}, reached x s → ∀ p t, reads.identity x p = some t → fix.identity p = some t
   /-- So has a packet that this call makes, if it fits. -/
@@ -1317,9 +1320,10 @@ theorem InRun.carried {fix : Fixed T V W} {arm : model.TransitionHandler} {body 
 theorem Stage.inRun {body : Body S} (reuse : Reuses d reads.timers clear)
     (nodes : d.nodes.val.map descriptor = image.nodes) (stop : d.stop.val = image.stopTimeNs)
     (protocol : Protocol image body) (owned : ExactStateOwnership image) (distinct : ∀ p, (course p).Nodup)
-    (marks : c.marks = (valuesOf reads image x₀ events log).marks) (arm : model.TransitionHandler) :
+    (marks : c.marks = (valuesOf reads image x₀ events log).marks) (mode : reads.mode) (arm : model.TransitionHandler) :
     InRun d image reads course (valuesOf reads image x₀ events log) arm body
       (Stage c d image clear reads course x₀ events log) where
+  mode := mode
   known stage _ _ held := stage.identified held
   made stage call p t held new fits :=
     identified_iff.mpr ⟨stage.made reuse nodes stop protocol.laws.ids (marks ▸ call) held new, .inr fits⟩

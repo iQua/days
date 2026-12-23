@@ -13,7 +13,8 @@ the model with the bodies of the nine arms, and these bodies are lawful, so F1 t
 (`image_has_hpcc`, and whether the image has a spray plan). Each may be on or off, but not both on:
 the pacing timer and the HPCC arrivals do not cover a run with both.
 
-The theorem covers all transports except Swift, collectives whose stages use any of them, TCP
+The theorem does not say that a step is the one of its protocol's specification. It applies to
+all transports except Swift, collectives whose stages use any of them, TCP
 included, the five disciplines, PFC and credits. It does not cover a driver that returns an error,
 and termination. `first_swift_run` ([SwiftComplete.lean](SwiftComplete.lean)) is the same theorem
 for a run with Swift.
@@ -110,7 +111,7 @@ theorem Screened.passed (p : Screened HPCC SPRAY im) (start : Starts im mode x)
 theorem Screened.decoding (p : Screened HPCC SPRAY im) (start : Starts im mode x)
     {t : Tables d (first HPCC SPRAY c d sides im x log).setting.image} (o : Driven (first HPCC SPRAY c d sides im x log).setting t) :
     Decoding (first HPCC SPRAY c d sides im x log).setting t :=
-  Launch.decoding (l := first HPCC SPRAY c d sides im x log) p.spraying p.toPassed start o
+  Launch.decoding (l := first HPCC SPRAY c d sides im x log) p.moded p.spraying p.toPassed start o
 
 /-- **The premises that the arms share**, with and without Swift. -/
 theorem Screened.shared (p : Screened HPCC SPRAY im)

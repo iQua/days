@@ -148,6 +148,8 @@ structure Turn (SPRAY : Bool) (x y : Rust) (slot : Nat) (a : Raw) (h h' : image.
   chosen : ∀ p ∈ (joining own b).map (·.id.val), chosenPath SPRAY y p ≠ none
   /-- The call records each packet that joins the queue, and nothing else. -/
   booked : Completion.Wrote ((joining own b).map .sourced) x y
+  /-- The call injects each packet that joins the queue, in this order, and nothing else. -/
+  drives : SwitchArm.Drives SPRAY x y (joining own b)
   fresh : ∀ d ∈ b.fresh, ∃ time, packets y d.id.val = some ⟨d, time, ⟨0, false⟩⟩
 
 variable {SPRAY : Bool} {x y : Rust} {slot : Nat} {a : Raw} {h h' : image.HostState}
@@ -444,8 +446,8 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
     distinct run.quiet told buf held rest' sync wf live mem owner (by rw [shape, kindA]; rfl) ?event (by simp [kindA])
     (by simp [kindA]) (by simp [kindA]) (fun on => .inr (books_own on)) ?arrives ?order ?grows E.distinct ?counted rfl
     (brought _ rfl) ?own ?again ?starts ?heads ?home ?onward booked (run.carried there) empty batch wires (by rw [here]; exact does) ?wake rest ?waiting
-    timers still E.paths (fun p now => (E.noted p now).imp_right fun joins => perm.mem_iff.mpr (List.mem_append_right _ joins)) (rest ▸ renewed) E.calm.flag (congrArg Prod.snd E.index) (E.calm.notes.segments still solo.single stateAt) ?shows ?fit ?laters ?joined ?records E.due ?holds (seats.logs unissued E.calm.notes.adds ?stored) stays
-    ⟨joining own b, E.booked, ?books⟩
+    timers still E.paths (fun p now => (E.noted p now).imp_right fun joins => perm.mem_iff.mpr (List.mem_append_right _ joins)) (rest ▸ renewed) E.calm.flag (congrArg Prod.snd E.index) (E.calm.notes.segments still solo.single stateAt) ?shows ?fit ?laters ?joined ?records E.due ?holds (seats.logs unissued E.calm.notes.adds ?stored) stays run.mode
+    ⟨joining own b, E.booked, ?books, E.drives⟩
   case apart =>
     refine ⟨fun p old => ?_, fun p f old at' gone => ?_, fun p old gone => ?_⟩
     · by_cases eq : p = a.payload.val

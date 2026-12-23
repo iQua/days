@@ -4,8 +4,8 @@ The [specification](Spec.lean) was committed alone first (`a2faaca550be52e7f91b1
 It cites Li et al., *"HPCC: High Precision Congestion Control"*, ACM SIGCOMM 2019,
 §§3.1–3.2, Eqs. 1–4, and Algorithm 1 (aggregate-window variant), pp. 47–49, cross-checked
 against the pinned ns-3 (`alibaba-edu/High-Precision-Congestion-Control` at `9f4be2a9`)
-and `Broadcom/csg-htsim` (`841d9e7b`) implementations, and documents every difference from
-the standard. The [threat model](../../THREAT_MODEL.md) applies. Every theorem quantifies
+and `Broadcom/csg-htsim` (`841d9e7b`) implementations, and documents the differences from
+the standard that we know of. The [threat model](../../THREAT_MODEL.md) applies. Every theorem quantifies
 over all admitted inputs in its domain, including imported checkpoints, independent of
 their producer.
 
@@ -19,18 +19,27 @@ their producer.
 | Controller | `initial_control_state_refines`, `valid_control_state_refines`, `on_ack_refines`, `onAck_preserves_valid` | `hpcc::on_ack` refines `HpccSpec.onAck` across every regime: empty-vector refusal, first-ACK seeding, path-length reseed, stale-vector no-op, same-tick skip, unmatched-link slot reseed, first-hop equal-maxima tie-breaking, fast ACK (`ack_seq <= last_update_seq`) preserving `(W_c, inc_stage, last_update_seq)`, and full-RTT ACK (`ack_seq > last_update_seq`) updating them. Every successful step preserves `HpccSpec.validState`. |
 | Host & switch | `packet_wire_bytes_refines`, `packet_cost_refines`, `armed_status_refines`, `settled_status_refines`, `settle_sender_refines`, `restart_time_ns_refines`, `restart_pacer_refines`, `pace_window_park_refines`, `data_packet_refines`, `receive_data_in_order_refines`, `feedback_control_refines`, `live_timeout_refines`, `timeout_refines`, `switch_int_drop_refines`, `switch_int_dequeue_data_refines` | Host pacing, window parking, floor-aware restart, `HpccData` packet building, Go-Back-N receiver arrival (advancing `expected_psn` by `header.payload_bytes` rather than wire size and echoing CE/`sent_time_ns`), feedback handling (completed pairs ignore feedback; live pairs run `reconstruct_samples` + `on_ack`), RTO rewind without window reduction, and switch INT drop/dequeue lifecycle refine the specification and preserve sorted `live_int`. |
 | Admission | `validate_config_sound`, `validate_config_props`, `validate_generator_state_sound`, `validate_receiver_sound`, `live_int_is_sorted_iff`, `histories_are_sorted_iff`, `live_int_matches_iff` | Configuration, sender state, receiver compatibility, sorted table checks, and live-INT hop-count match checks in `days_executor::validate::hpcc` establish the exact preconditions required by the controller and runtime steps, including on imported checkpoints. |
+| Sender steps | `start_spec`, `gate_spec`, `pace_spec`, `feedback_spec`, `restart_spec`, `live_spec`, `timeout_spec` | Every step of the shipped sender that returns `Ok` is the step of [`HpccSpec.Sender`](SenderSpec.lean), has its outputs, and keeps the sender valid (`SenderHolds`). `feedback_spec` covers every ACK and NACK: new bytes, no new bytes, the ACK that ends a flow, and a late reply to a flow that has ended. `restart_spec` is the restart after a pause of the link or a return of credits. |
+| Sender validity | `admitted`, `admitted_whole`, `HpccSpec.tick_whole`, `reply_whole`, `restart_whole`, `timeout_whole` | A sender that the validator accepts is valid. The `whole` results say that sequence numbers stay on packet boundaries and that `next_psn` stays at or below the bytes sent. `reply_whole` needs an acknowledgment on a packet boundary. |
+| Receiver | `receive_spec`, `receiver_admitted` | Every data packet that the shipped receiver accepts, in order or not, has the result of `LeanGuard.Days.Roce.onData`: the next expected byte, the ACK, duplicate ACK, NACK or suppressed NACK, and the fields of the reply. The receiver stays valid. |
+| Step witness | `HpccProof.SenderWitness` | Runs of the shipped functions on one flow of three packets that meet the premises of the theorems of the last three rows. |
 | Witness | `HpccProof.Witness.applies` | Connects CI (`tests/hpcc_witness.rs` + `CheckHpcc.lean`) to six captured ACK transitions and in-flight switch `live_int` cuts from a real Scalar run of `configs/roce/hpcc_int.toml` covering initial history seeding, full-RTT stage advance, fast-path multiplicative window cut, full-RTT multiplicative cut with `inc_stage` reset, heavy bottleneck-1 congestion, and bottleneck-2 late-regime additive increase, plus concrete extracted-step witnesses for equal-maxima first-hop tie-breaking, stale-sample no-op, and an anti-vacuity corrupted-capture rejection check. |
 
 ## Premises at the boundary
 
 - **Caller bindings in `executor/src/scalar/{host,switch}.rs` and `executor/src/validate.rs`.**
-  The outer event handlers and full-image validator are not extracted into `Proof/Hpcc`.
-  They must pass the validated route's `(link_id, rate_bps)` slice, the matching
+  The theorems of this group are about single steps. Their callers, the event handlers, must
+  pass the validated route's `(link_id, rate_bps)` slice, the matching
   `HpccSenderHistory` entry for the flow, the switch's `SwitchIntState` with strictly
   sorted `live_int`, and the packet's `is_first_switch_hop` flag, and must invoke
   `live_int_insert` on incoming switch arrivals and `live_int_remove` on deliveries or
-  drops. These caller bindings are reviewed and cross-checked by the five-backend identity
-  tests (`tests/hpcc.rs`, `tests/hpcc_device.rs`).
+  drops. The handlers of the Scalar engine are extracted. `accepted_on_spec`
+  ([Run](../Accept/Run.lean)) proves that every HPCC step of a successful Scalar run from an
+  accepted image is the step of `HpccSpec`. The [ledger](../Dispatch/ASSUMPTIONS.md) of Dispatch
+  names what stays open, also about the `live_int` records. The full-image validator is not
+  extracted, so some premises about the image join it by review
+  ([Accept](../Accept/ASSUMPTIONS.md)). The five-backend identity tests (`tests/hpcc.rs`,
+  `tests/hpcc_device.rs`) also compare these calls.
 - **LeanGuard bridge boundary (decision 1110).** `LeanGuard.Days.AqmEventLog`,
   `TailDropEventLog`, `EcmpEventLog`, `LinkReplay`, `Sources`, `Transport`, and
   `TransportStages` handle HPCC packet kinds (`hpcc_data`, `hpcc_ack`, `hpcc_nack`,
@@ -40,6 +49,15 @@ their producer.
   tuples nor HPCC sender history/EWMA/stage state. Real HPCC controller runs are
   formally checked by `tests/hpcc_witness.rs` and `proofs/CheckHpcc.lean` against
   `HpccSpec` and the extracted Rust step `hpcc::on_ack`.
+- **Start states that the validator does not check.** `admitted`, `admitted_whole` and
+  `receiver_admitted` name four conditions as premises: a sender that waits is `Blocked`;
+  `next_psn` is at or below `bytes_emitted`; the receiver's count of packets since the last ACK is
+  below `ack_every_packets`; its last NACK is not beyond the expected byte. Every image that the
+  compiler makes meets them, because no packet has been sent. The step results above
+  keep them (the second one through the `whole` results). The validator accepts an edited image that breaks one of them.
+- **Source of the sender specification.** `SenderSpec.lean` names the paper, the authors' ns-3
+  code and the Days documents for its rules, and lists the differences that we know of. The start of a flow by its stage
+  (`Sender.start`) has no source outside Days.
 - **Table size bounds.** `stamp_dequeue_refines` and `live_int_insert_spec` require the
   vector length to remain strictly below `usize::MAX` (`2^64 - 1` on 64-bit targets,
   `2^32 - 1` on 32-bit targets) so `Vec::push` cannot overflow `usize`.
@@ -51,18 +69,14 @@ their producer.
 - **Selective recovery (R25).** HPCC is specified over Go-Back-N. The compiler refuses a queue
   pair that combines HPCC with `recovery = "selective"`, and `validate_hpcc_state` refuses an
   image that holds both. These two refusals are tested in `tests/hpcc.rs`, not proved.
-- **Out of scope.** Composing local host and switch steps into a full run, event
-  delivery, and progress belong to D1. Metal (`metal_kernels.metal` + `device_hpcc.rs`)
+- **Out of scope.** The composition of the steps into a full run and the delivery of events are
+  proved in [Dispatch](../Dispatch/ASSUMPTIONS.md), for Scalar only. Progress is not proved.
+  Metal (`metal_kernels.metal` + `device_hpcc.rs`)
   and CUDA (`cuda_kernels.cu` + `device_hpcc.rs`) device kernels are verified by the
   five-backend byte-identity gate (`Scalar == CPU-1 == CPU-16 == Metal == CUDA`).
 
 ## Known gaps
 
-- `receive_data_in_order_refines` covers the in-order reception path (including ACK
-  emission, payload-vs-wire PSN accounting, and ECN CE echo). Out-of-order NACK /
-  duplicate-ACK receiver branches delegate directly to `days_executor::roce::receive`,
-  which is independently proved in `Proof/Roce`.
-- `pace_emit` and `pace_reschedule` credit-quantum accounting mirrors `Proof/Roce`;
-  `pace_window_park_refines` proves the window-parking path directly, while full
-  pacing-grid continuity across arbitrary rate changes is tested by the five-backend
-  identity and checkpoint round-trip suites.
+- The theorems about the steps are about one queue pair. The table of parked senders, the event
+  queue and the telemetry of a reply belong to the handlers, which `Proof/Dispatch` covers.
+- A returned error is not described: the theorems say what a step does when it returns `Ok`.

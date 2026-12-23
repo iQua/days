@@ -263,6 +263,80 @@ theorem bound : Bound compiled := by
     look [alloc.vec.Vec.deref] at this
     obtain ⟨rfl | rfl, same⟩ := this <;> simp at same
     evaluate
+  · intro s ms r mr
+    look [] at ms
+    rcases ms with rfl | rfl <;> look [] at mr
+    subst mr
+    refine ⟨hosts[0], by look [], (hosts[0].generators.val[0]'(by look [])), List.getElem_mem _, by look [], ?_⟩
+    refine ⟨_, by simp only [hosts, List.getElem_cons_zero, vec_val]; rfl, ?_⟩
+    evaluate
+  · intro s ms g mg r kind
+    look [] at ms
+    rcases ms with rfl | rfl <;> look [] at mg
+    rcases mg with rfl | rfl <;> simp at kind
+    subst kind
+    have one : (1#u64 <<< 63#i32 : Result U64) = ok 9223372036854775808#u64 := rfl
+    have active : image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq .Dcqcn .None = ok false := by
+      unfold image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq; rfl
+    have floor : dcqcn.dcqcn_rate_floor_bps 10000000#u64 = ok 9999998#u64 := by
+      have sub : core.num.U64.saturating_sub 10000000#u64 1#u64 = 9999999#u64 := rfl
+      unfold dcqcn.dcqcn_rate_floor_bps
+      rw [sub]
+      simp only [lift, bind_tc_ok]
+      evaluate
+    refine ⟨?_, ?_, ?_⟩
+    · simp [validate.qp.mode, active]
+    · evaluate
+      simp [one]
+    · unfold validate.dcqcn.controller_state
+      rw [floor]
+      evaluate
+      simp [one]
+  case paused =>
+    intro s ms q mq p which
+    look [] at ms
+    rcases ms with rfl | rfl | rfl | rfl <;> look [] at mq <;> subst mq <;> simp [pfcOf] at which <;> subst which
+    all_goals
+      constructor
+      · intro m mem i h
+        look [] at mem
+        subst mem
+        have cases8 : i.val = 0 ∨ i.val = 1 ∨ i.val = 2 ∨ i.val = 3 ∨ i.val = 4 ∨ i.val = 5 ∨ i.val = 6 ∨ i.val = 7 := by omega
+        rcases cases8 with e | e | e | e | e | e | e | e <;> simp [PfcControl.Threshold.Valid, PfcControl.Threshold.monitor, eight, e]
+      · intro s mem
+        look [none', eight] at mem
+        subst mem
+        simp [Ascending]
+  case waits =>
+    intro s ms l has
+    look [] at ms
+    rcases ms with rfl | rfl <;> simp at has <;> subst has
+    all_goals
+      refine ⟨fun c mem => ?_, fun w mem => ?_, fun i _ _ g r cls _ _ _ _ at' kind c s here => ?_,
+        fun i _ _ g q cls _ _ _ at' kind => ?_⟩
+      · look [none', eight] at mem
+        subst mem
+        simp [Ascending]
+      · look [none', eight] at mem
+        subst mem
+        simp
+      · have empty : s = ⟨[]⟩ := by
+          have mem := List.mem_of_getElem? here
+          look [none', eight] at mem
+          exact mem
+        subst empty
+        have mg := List.mem_of_getElem? at'
+        look [] at mg
+        try (rcases mg with rfl | rfl <;> simp at kind)
+        try (subst kind; simp [HostArm.Stalled, PfcControl.HostRole.ParkedWork, PfcControl.Grid.senderState, PfcControl.Grid.pacerFor])
+      · have mg := List.mem_of_getElem? at'
+        look [] at mg
+        try (rcases mg with rfl | rfl <;> simp at kind)
+  all_goals
+    intro s ms g mg r kind
+    look [] at ms
+    rcases ms with rfl | rfl <;> look [] at mg
+    rcases mg with rfl | rfl <;> simp at kind
 
 /-! ## Switches -/
 
