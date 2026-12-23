@@ -19,6 +19,9 @@ open Model Completion SwitchArm HostArm Assembly Start
 /-- The sender is a queue pair without a selective record, so it recovers with Go-back-N. -/
 def GoesBack (k : HostArm.Kept) (g : image.FlowGeneratorState) : Prop := ∃ r, g.kind = .Roce r ∧ Bare k.state.roce_selective g.flow
 
+/-- A timer of the flow `n` is for a sender of the host that does not go back. -/
+def OtherPair (k : HostArm.Kept) (n : Nat) : Prop := ∃ g ∈ k.state.generators.val, g.flow.val = n ∧ ¬GoesBack k g
+
 /-- No host has a stage of a collective. -/
 def Unstaged (net : image.SimulationImage) : Prop := ∀ s ∈ net.host_states.val, ¬Staged s.stages.val
 

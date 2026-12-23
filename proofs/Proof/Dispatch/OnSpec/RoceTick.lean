@@ -28,13 +28,13 @@ theorem roce_tick {HPCC : Bool} {net : image.SimulationImage} {a : Raw} {seq : N
     {res : TransitionResult Rows .host} {flow : event.FlowId} {b : Born} (now : OccursAt net slot input.privateState.rest)
     (all : Senders net ⟨id, .host, slot⟩ input) (does : PairTicks HPCC flow input.privateState.rest (idle input) a b)
     (follows : Follows a seq (takes input a none b) res) :
-    RoceTick HPCC net a seq input res ∨ ∃ g ∈ input.privateState.rest.state.generators.val, ¬GoesBack input.privateState.rest g := by
+    RoceTick HPCC net a seq input res ∨ OtherPair input.privateState.rest flow.val := by
   obtain ⟨found, position, g, count, step, g', next, sourced, pfc, sel, finds, at', which, size, run, rfl⟩ := does
   have mem := List.mem_of_getElem? at'
-  by_cases back : GoesBack input.privateState.rest g
-  case neg => exact .inr ⟨g, mem, back⟩
-  obtain ⟨r, kind, bare⟩ := back
   have own : g.flow = flow := now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at'
+  by_cases back : GoesBack input.privateState.rest g
+  case neg => exact .inr ⟨g, mem, congrArg (·.val) own, back⟩
+  obtain ⟨r, kind, bare⟩ := back
   have good := all.good now mem kind bare
   have order := good.prefix kind bare (now.occurs.counted g mem)
   obtain ⟨back, borrow⟩ := bare

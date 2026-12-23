@@ -24,9 +24,10 @@ def RoceTimeout (net : image.SimulationImage) (a : Raw) (seq : Nat) (input : Rol
     res.nextState.serviceQueue = input.serviceQueue ∧ res.children = Alarm.sends a seq (Alarm.timers new.tick new.deadline)
 
 /-- **A pair whose timer is out of date** ignores it. -/
-def Expired (a : Raw) (input : RoleState Rows .host) : Prop :=
+def Expired (im : SimulationImage Rows) (a : Raw) (input : RoleState Rows .host) : Prop :=
   ∃ (position : Usize) (g : image.FlowGeneratorState) (r : image.RoceGenerator),
-    input.privateState.rest.state.generators.val[position.val]? = some g ∧ g.kind = .Roce r ∧ RoceProof.expires g r a = false
+    input.privateState.rest.state.generators.val[position.val]? = some g ∧ g.flow.val = tokenFlow im a ∧
+    g.kind = .Roce r ∧ RoceProof.expires g r a = false
 
 /-- **Each timer of a Go-back-N sender is a timeout of the specification**, or it is out of date and nothing changes. The
     other queue pairs have rows of their own. -/
@@ -34,11 +35,12 @@ theorem roce_timeout {net : image.SimulationImage} {image : SimulationImage Rows
     {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer} {id slot : Nat} {input : RoleState Rows .host}
     {res : TransitionResult Rows .host} (now : OccursAt net slot input.privateState.rest) (all : Senders net ⟨id, .host, slot⟩ input)
     (call : Alarm.Alarms image (Renews (tokenFlow image) anyQp) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    RoceTimeout net a seq input res ∨ Expired a input ∧ res.nextState.privateState.rest = input.privateState.rest ∨
-      ∃ g ∈ input.privateState.rest.state.generators.val, ¬GoesBack input.privateState.rest g := by
+    RoceTimeout net a seq input res ∨ Expired image a input ∧ res.nextState.privateState.rest = input.privateState.rest ∨
+      OtherPair input.privateState.rest (tokenFlow image a) := by
   obtain ⟨_, _, kind, _, _, _, _, _, _, rest, ops, last, out, renews, _, _, _, _, rfl⟩ := call
-  obtain ⟨flow, position, i, g, new, _, index, first, at', step, how⟩ := renews
+  obtain ⟨flow, position, i, g, new, carried, index, first, at', step, how⟩ := renews
   have own : g.flow = flow := now.occurs.named index first at'
+  have token : g.flow.val = tokenFlow image a := by rw [own]; exact carried
   have mem := List.mem_of_getElem? at'
   rcases step with ⟨none', step⟩ | step | step | step
   · have bare : Bare input.privateState.rest.state.roce_selective g.flow := by
@@ -52,7 +54,7 @@ theorem roce_timeout {net : image.SimulationImage} {image : SimulationImage Rows
     | none =>
       obtain ⟨rfl, rfl⟩ := how
       rw [RoceProof.live_timeout_refines, ok.injEq] at how'
-      exact .inr (.inl ⟨⟨position, g, r, at', is, how'⟩, rfl⟩)
+      exact .inr (.inl ⟨⟨position, g, r, at', token, is, how'⟩, rfl⟩)
     | some new =>
       obtain ⟨rfl, rfl⟩ := how
       obtain ⟨spec, r', is', _⟩ := (all.good now mem is bare).expires is own step
@@ -62,13 +64,13 @@ theorem roce_timeout {net : image.SimulationImage} {image : SimulationImage Rows
         generators := input.privateState.rest.state.generators.set position new.generator, pfc := new.pfc, roce_selective := s } } :
         HostArm.Kept)) kept
   · obtain ⟨r, s, back, is, found, _⟩ := step
-    refine .inr (.inr ⟨g, mem, fun ⟨_, _, bare⟩ => ?_⟩)
+    refine .inr (.inr ⟨g, mem, token, fun ⟨_, _, bare⟩ => ?_⟩)
     obtain ⟨back', bare⟩ := bare
     rw [own] at bare
     have := same (found.symm.trans bare)
     simp at this
   all_goals
     obtain ⟨_, is, _⟩ := step
-    exact .inr (.inr ⟨g, mem, fun ⟨_, other, _⟩ => by cases is.symm.trans other⟩)
+    exact .inr (.inr ⟨g, mem, token, fun ⟨_, other, _⟩ => by cases is.symm.trans other⟩)
 
 end DispatchProof.OnSpec

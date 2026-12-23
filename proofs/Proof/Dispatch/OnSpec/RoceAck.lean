@@ -28,7 +28,7 @@ def RoceAck (net : image.SimulationImage) (content : Nat → Nat → Option Cont
     Follows a seq plan res
 
 /-- **Each acknowledgment and each NACK at a Go-back-N sender is a step of the specification**, in a run without stages. -/
-theorem roce_ack {net : image.SimulationImage} {content carried : Nat → Nat → Option Content} {a : Raw} {seq : Nat} {id slot : Nat}
+theorem roce_ack {net : image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {seq : Nat} {id slot : Nat}
     {input : RoleState Rows .host} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} {res : TransitionResult Rows .host}
     (flat : Unstaged net) (separate : Edges.Separate net) (now : OccursAt net slot input.privateState.rest)
     (told : Told net content a) (all : Senders net ⟨id, .host, slot⟩ input)

@@ -35,6 +35,12 @@ theorem unstaged_ends {number origin bytes : U64} (alone : ¬Staged b.stages.val
     obtain ⟨p, _, is⟩ := Option.bind_eq_some_iff.mp is
     exact absurd ⟨s, joined_mem is⟩ alone
 
+theorem unstaged_step {ended : Option (U64 × U64 × U64)} (alone : ended = none ∨ ¬Staged b.stages.val)
+    (step : PairStep net ack ended b c) : c = b := by
+  cases ended with
+  | none => exact step
+  | some t => exact unstaged_ends (alone.resolve_left (by simp)) step
+
 theorem unstaged_ensues (none' : b.causes = noCauses) (starts : Ensues net node now sel b ms c) : ms = [] ∧ c = b := by
   rcases starts with ⟨_, rfl, rfl⟩ | ⟨some', _⟩
   · exact ⟨rfl, rfl⟩

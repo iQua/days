@@ -16,7 +16,8 @@ open Model Completion SwitchArm HostArm Assembly
 /-- **An acknowledgment at a TCP sender**, if it does not end a stage. -/
 def TcpAck (content : Nat → Nat → Option Content) (a : Raw) (seq : Nat) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
-  ∃ packet header note plan timer, lastAck note header = none ∧ AckSpec (Brings content) input a packet header note plan timer ∧
+  ∃ packet header note plan timer, (lastAck note header = none ∨ ¬Staged input.privateState.rest.state.stages.val) ∧
+    AckSpec (Brings content) input a packet header note plan timer ∧
     Follows a seq plan res ∧ besides res.nextState.privateState.rest = besides input.privateState.rest
 
 variable {net : RustTime.image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {seq : Nat}
@@ -26,30 +27,30 @@ variable {net : RustTime.image.SimulationImage} {content : Nat → Nat → Optio
 theorem tcp_ack (now : Occurs net input.privateState.rest) (all : Controlled net)
     (does : tcpAckReplies content .host input a plan timer) (follows : Follows a seq plan res) :
     TcpAck content a seq input res ∨
-      ∃ packet header note first, AckSpec (Brings content) input a packet header note first timer ∧ lastAck note header ≠ none := by
+      ∃ packet header note first, AckSpec (Brings content) input a packet header note first timer ∧ lastAck note header ≠ none ∧
+        Staged input.privateState.rest.state.stages.val := by
   obtain ⟨packet, header, i, gs, note, first, b, ms, c, credits, counts, starts, rfl⟩ := does
   have spec := credits.refines (fun g mem s kind => by
       have T := ((TcpCounts.counted_tcp kind).mp (now.counted g mem)).1
       exact ⟨T.valid, T.sent, fun flow route => now.controlled all mem kind (now.image ▸ route)⟩)
     (fun i position flow g index found sender => now.named index found sender)
-  cases ended : lastAck note header with
-  | some t => exact .inr ⟨packet, header, note, first, spec, by rw [ended]; simp⟩
-  | none =>
+  by_cases open' : lastAck note header = none ∨ ¬Staged input.privateState.rest.state.stages.val
+  case neg =>
+    obtain ⟨some', staged⟩ := not_or.mp open'
+    exact .inr ⟨packet, header, note, first, spec, some', not_not.mp staged⟩
   refine .inl ?_
-  rw [ended] at counts
-  obtain rfl := counts
   obtain ⟨index, later, stages, aside⟩ : first.rest.index = some i ∧ first.join.later = [] ∧
       first.rest.state.stages = input.privateState.rest.state.stages ∧
       besides first.rest = besides input.privateState.rest := by
     cases credits with
     | rests hears _ => exact ⟨hears.index, rfl, rfl, rfl⟩
     | sends hears _ _ _ _ => exact ⟨hears.index, rfl, rfl, rfl⟩
+  obtain rfl := unstaged_step open' counts
   have quiet : withStarts first i c ms = first := by
-    rcases starts with ⟨_, rfl, rfl⟩ | ⟨some', _⟩
-    · refine Eq.trans ?_ (withStarts_quiet (input := input) index later)
-      simp only [boardAfter, stages]
-    · exact absurd rfl some'
+    obtain ⟨rfl, rfl⟩ := unstaged_ensues rfl starts
+    refine Eq.trans ?_ (withStarts_quiet (input := input) index later)
+    simp only [boardAfter, stages]
   rw [quiet] at follows
-  exact ⟨packet, header, note, first, timer, ended, spec, follows, by rw [follows.rest, aside]⟩
+  exact ⟨packet, header, note, first, timer, open', spec, follows, by rw [follows.rest, aside]⟩
 
 end DispatchProof.OnSpec
