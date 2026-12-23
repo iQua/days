@@ -666,22 +666,31 @@ end
 def Tokened (s₀ : image.HostState) (i : Nat) : Prop :=
   ¬Sourced s₀.stages.val i ∧ ∃ (g₀ : image.FlowGeneratorState) (c : image.ConstantGenerator), s₀.generators.val[i]? = some g₀ ∧ g₀.kind = .Constant c
 
+/-- The LP `node` does not give `p` to a packet from the number `next` on. -/
+def Spent (node nodes next p : Nat) : Prop := ∀ q, next ≤ q → p ≠ node + nodes * q
+
+theorem Numbers.spent {node nodes low high p : Nat} (some' : 0 < nodes) (is : Numbers node nodes low high p) : Spent node nodes high p := by
+  rintro q above same
+  obtain ⟨u, _, below, eq⟩ := is
+  have := Nat.eq_of_mul_eq_mul_left some' (Nat.add_left_cancel (eq.symm.trans same))
+  omega
+
 /-- **What each state of the run keeps of the packets of one host.** The counter of the host is past each packet that arrives at its
     source and past each packet of a stage, and none of them is both. -/
 structure Numbering (net : image.SimulationImage) (id : Nat) (s₀ : image.HostState) (k : HostArm.Kept) (pending : List DaysExecutor.Event) : Prop where
   comes : ∀ b ∈ pending, b.kind = .packetArrival → b.target = id → Numbers id net.nodes.val.length 0 k.state.next_payload_seq.val b.payload
   stages : ∀ (i : Nat) g p, Tokened s₀ i → k.state.generators.val[i]? = some g → Awaits g p →
-    Numbers id net.nodes.val.length 0 k.state.next_payload_seq.val p ∧ ∀ b ∈ pending, b.kind = .packetArrival → b.target = id → b.payload ≠ p
+    Spent id net.nodes.val.length k.state.next_payload_seq.val p ∧ ∀ b ∈ pending, b.kind = .packetArrival → b.target = id → b.payload ≠ p
 
 /-- **What the run needs of the image**: `Numbering` for its hosts and its events. The validator checks it. A stage that has started has
     a timer for its packet (`validate_compute_stage`, `validate_notify_timer`), and `positions` refuses a packet that has both a timer and an
-    arrival at its source. `validate_payload_sequences` checks that the counter of each host is past the packets of the image. -/
+    arrival at its source. `validate_payload_sequences` checks that no host gives the number of a packet of the image once more. -/
 def PacketsApart (im : image.SimulationImage) : Prop :=
   ∀ d ∈ im.nodes.val, d.kind = .Host → ∀ s₀, im.host_states.val[d.state_slot.val]? = some s₀ →
     (∀ e ∈ im.initial_events.val, e.kind = .PacketArrival → e.target = d.id →
       Numbers d.id.val im.nodes.val.length 0 s₀.next_payload_seq.val e.payload.val) ∧
     ∀ (i : Nat) g p, Tokened s₀ i → s₀.generators.val[i]? = some g → Awaits g p →
-      Numbers d.id.val im.nodes.val.length 0 s₀.next_payload_seq.val p ∧
+      Spent d.id.val im.nodes.val.length s₀.next_payload_seq.val p ∧
         ∀ e ∈ im.initial_events.val, e.kind = .PacketArrival → e.target = d.id → e.payload.val ≠ p
 
 section
@@ -735,13 +744,10 @@ theorem Numbering.step {B : model.TransitionHandler → Body Rows} (calls : Sour
       · exact (old.comes c was is home).widen le_rfl grows
     · rcases A.old constancy i g p staged at' waits with ⟨g1, at1, waits1⟩ | ⟨q, low, high, _⟩
       · obtain ⟨number, other⟩ := old.stages i g1 p staged at1 waits1
-        refine ⟨number.widen le_rfl grows, fun c mem is home same => ?_⟩
+        refine ⟨fun q above => number q (Nat.le_trans grows above), fun c mem is home same => ?_⟩
         rcases sent c mem with child | was
-        · obtain ⟨u, _, below, is1⟩ := number
-          obtain ⟨v, above, _, is2⟩ := fresh c child is
-          have : r.net.nodes.val.length * u = r.net.nodes.val.length * v := Nat.add_left_cancel (is1.symm.trans (same.symm.trans is2))
-          have := Nat.eq_of_mul_eq_mul_left some' this
-          omega
+        · obtain ⟨v, above, _, is2⟩ := fresh c child is
+          exact number v above (same.symm.trans is2)
         · exact other c was is home same
       · omega
   · obtain ⟨A, quiet⟩ := calls.advances (C := Tokened s₀) now one joined all staffed within branch arrives call
@@ -750,8 +756,8 @@ theorem Numbering.step {B : model.TransitionHandler → Body Rows} (calls : Sour
     refine ⟨fun c mem is home => (old.comes c (was c mem is) is home).widen le_rfl A.grows, fun i g p staged at' waits => ?_⟩
     rcases A.old constancy i g p staged at' waits with ⟨g1, at1, waits1⟩ | ⟨u, low, high, is1⟩
     · obtain ⟨number, other⟩ := old.stages i g1 p staged at1 waits1
-      exact ⟨number.widen le_rfl A.grows, fun c mem is => other c (was c mem is) is⟩
-    · refine ⟨⟨u, Nat.zero_le _, high, is1⟩, fun c mem is home same => ?_⟩
+      exact ⟨fun q above => number q (Nat.le_trans A.grows above), fun c mem is => other c (was c mem is) is⟩
+    · refine ⟨Numbers.spent some' ⟨u, low, high, is1⟩, fun c mem is home same => ?_⟩
       obtain ⟨v, _, below, is2⟩ := old.comes c (was c mem is) is home
       have : r.net.nodes.val.length * u = r.net.nodes.val.length * v := Nat.add_left_cancel (is1.symm.trans (same.symm.trans is2))
       have := Nat.eq_of_mul_eq_mul_left some' this
@@ -987,10 +993,11 @@ def arrivals (im : image.SimulationImage) (node : Nat) : List Nat :=
 
 /-- `PacketsApart`, for an image with known lists. -/
 def packetsApart (im : image.SimulationImage) : Bool :=
-  im.nodes.val.all fun d => match d.kind, im.host_states.val[d.state_slot.val]? with
+  im.nodes.val.all fun d => decide (d.id.val < im.nodes.val.length) && match d.kind, im.host_states.val[d.state_slot.val]? with
     | .Host, some s => (arrivals im d.id.val).all (given im d.id.val s) &&
       (s.generators.val.zip s.stages.val).all fun x => match x.1.kind, x.2, x.1.next_emission.status with
-        | .Constant _, some _, .Scheduled => given im d.id.val s x.1.next_emission.payload.val &&
+        | .Constant _, some _, .Scheduled => (x.1.next_emission.payload.val % im.nodes.val.length != d.id.val ||
+              given im d.id.val s x.1.next_emission.payload.val) &&
             (arrivals im d.id.val).all (· != x.1.next_emission.payload.val)
         | _, _, _ => true
     | _, _ => true
@@ -1002,7 +1009,9 @@ theorem given_iff {im : image.SimulationImage} {node p : Nat} {s : image.HostSta
 
 theorem PacketsApart.of {im : image.SimulationImage} (check : packetsApart im = true) : PacketsApart im := by
   intro d inD role s₀ first
-  have here := List.all_eq_true.mp check d inD
+  have ids : ∀ d ∈ im.nodes.val, d.id.val < im.nodes.val.length := fun d inD =>
+    of_decide_eq_true (Bool.and_eq_true_iff.mp (List.all_eq_true.mp check d inD)).1
+  have here := (Bool.and_eq_true_iff.mp (List.all_eq_true.mp check d inD)).2
   simp only [role, first, Bool.and_eq_true] at here
   have born : ∀ e ∈ im.initial_events.val, e.kind = .PacketArrival → e.target = d.id → e.payload.val ∈ arrivals im d.id.val :=
     fun e inE kind home => List.mem_filterMap.mpr ⟨e, inE, by simp [kind, home]⟩
@@ -1014,6 +1023,15 @@ theorem PacketsApart.of {im : image.SimulationImage} (check : packetsApart im = 
   have own := List.all_eq_true.mp here.2 (g, some w) (List.mem_of_getElem? (List.getElem?_zip_eq_some.mpr ⟨at', stage⟩))
   obtain ⟨status, rfl⟩ := waits
   simp only [kind, status, Bool.and_eq_true] at own
-  exact ⟨given_iff own.1, fun e inE is home same => by simpa [same] using List.all_eq_true.mp own.2 _ (born e inE is home)⟩
+  refine ⟨fun q above same => ?_, fun e inE is home same => by simpa [same] using List.all_eq_true.mp own.2 _ (born e inE is home)⟩
+  have small : d.id.val < im.nodes.val.length := ids d inD
+  have mod : (d.id.val + im.nodes.val.length * q) % im.nodes.val.length = d.id.val := by
+    rw [Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt small]
+  rw [same] at own
+  rcases Bool.or_eq_true_iff.mp own.1 with other | has
+  · simp [mod] at other
+  · obtain ⟨u, _, below, eq⟩ := given_iff has
+    have := Nat.eq_of_mul_eq_mul_left (Nat.lt_of_le_of_lt (Nat.zero_le _) small) (Nat.add_left_cancel eq)
+    omega
 
 end DispatchProof.OnSpec
