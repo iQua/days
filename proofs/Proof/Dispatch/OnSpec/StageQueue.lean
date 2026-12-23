@@ -431,7 +431,7 @@ termination_by gs.val.length - i.val
 decreasing_by omega
 
 /-- **The table of the host finds a sender for the flow of each of its senders.** -/
-def Covers (k : HostArm.Kept) : Prop :=
+def Seated (k : HostArm.Kept) : Prop :=
   ∀ l, finder k = some l → ∀ (i : Nat) g, k.state.generators.val[i]? = some g → stage_index.KeyedList.first_position l g.flow ≠ ok none
 
 /-- The timers of a host queue only packets of senders that do not sleep. -/
@@ -486,7 +486,7 @@ theorem Adds.step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq : 
     {res : TransitionResult Rows .host} (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
     (all : Controlled net) (staffed : Staffed net) (first : net.host_states.val[slot]? = some s₀)
     (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res)
-    (old : Sided net s₀ input.privateState.rest) (awake : Awake W s₀ input.privateState.rest) (covers : Covers input.privateState.rest)
+    (old : Sided net s₀ input.privateState.rest) (awake : Awake W s₀ input.privateState.rest) (covers : Seated input.privateState.rest)
     (came : h = .HostRemoteArrival → ∀ packet, Brings r.values.content a packet → Carrying (kindOf packet.kind) → ¬W packet.flow)
     (home : h = .HostPacketArrival → ∀ t d, r.brings a = some (t, d) → W d.flow →
       ∃ (i : Nat) (g : image.FlowGeneratorState), input.privateState.rest.state.generators.val[i]? = some g ∧

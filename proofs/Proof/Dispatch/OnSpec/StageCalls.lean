@@ -777,13 +777,16 @@ theorem Sides.step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq :
   | HostPacketArrival =>
     obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
     rw [call.result]
+    have arrives : a.kind = .PacketArrival := by
+      have same : EventProof.kind .PacketArrival = EventProof.kind a.kind := congrArg Prod.snd call.branch
+      cases is : a.kind <;> simp_all [EventProof.kind]
     obtain ⟨_, _, b, _, does, planned⟩ := call.does
     rw [planned]
     cases does with
     | preloaded => exact .quiet old rfl rfl rfl rfl
     | constant _ _ at' size step _ stored =>
       refine .moves old ?_ rfl (moves _ (stored ▸ .set at' (.none (constant_unpaired step))) rfl)
-      exact old.1.others (stored ▸ .set at' ⟨constant_plain step, fun _ => sounds (.constant size step)⟩)
+      exact old.1.others (stored ▸ .set at' ⟨constant_plain step, fun _ => sounds (.constant (arrives := arrives) size step)⟩)
     | tcp _ _ at' one' _ _ prepares _ stored =>
       refine .moves old ?_ rfl (moves _ (stored ▸ .set at' (.none (prepared_unpaired prepares))) rfl)
       have mid : ∀ x, (input.privateState.rest.state.generators.val.set _ x)[_]? = some x :=
