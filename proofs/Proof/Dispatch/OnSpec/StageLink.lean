@@ -443,8 +443,8 @@ theorem paces {image : SimulationImage Rows} {timed : Nat → Option Content} (n
     by_cases pair : ∃ r, g.kind = .Roce r
     · obtain ⟨r, kind⟩ := pair
       have runs : HasStarted input.privateState.rest.state.stages position.val := started_iff.mpr fun dormant => by
-        obtain ⟨r', is, still⟩ := side.sides.asleep _ g ⟨dormant, now.kinds first _ g r at' kind⟩ at'
-        exact still.ticks is step
+        obtain ⟨g₀, r₀, at₀, kind₀⟩ := now.kinds first _ g r at' kind
+        exact (side.sides.asleep _ g ⟨dormant, g₀, at₀, .inl ⟨r₀, kind₀⟩⟩ at').ticks step
       have flow : g'.flow = _ := (congrArg Prod.fst fixed).trans own
       cases found with
       | none =>

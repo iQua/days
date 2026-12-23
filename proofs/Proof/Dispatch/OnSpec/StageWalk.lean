@@ -1,5 +1,6 @@
 import Proof.Dispatch.OnSpec.StageRows
 import Proof.Dispatch.OnSpec.HostLink
+import Proof.Hpcc.SenderRestart
 
 /-! # The senders of a host with stages, in one step
 
@@ -17,10 +18,13 @@ open Model Completion SwitchArm HostArm Assembly
 /-- The stage at the position `i` has not started. -/
 def Dormant (stages : Records) (i : Nat) : Prop := ∃ s, stages[i]? = some (some s) ∧ s.activated = false
 
+/-- The sender is a queue pair of RoCE or of HPCC. A stage can start both. -/
+def QueuePair (g : image.FlowGeneratorState) : Prop := (∃ r, g.kind = .Roce r) ∨ ∃ q, g.kind = .Hpcc q
+
 /-- **The sender at the position `i` is a queue pair whose stage has not started**, with or without a selective record. `s₀` is its host
     in the image, which has the kind of each sender. -/
 def Sleeps (s₀ : image.HostState) (stages : Records) (i : Nat) : Prop :=
-  Dormant stages i ∧ ∃ g₀ r₀, s₀.generators.val[i]? = some g₀ ∧ g₀.kind = .Roce r₀
+  Dormant stages i ∧ ∃ g₀, s₀.generators.val[i]? = some g₀ ∧ QueuePair g₀
 
 /-- **The pair has done nothing**: its pacer and its window are off, and no byte is in flight. -/
 structure Asleep (g : image.FlowGeneratorState) (r : image.RoceGenerator) : Prop where
@@ -28,11 +32,40 @@ structure Asleep (g : image.FlowGeneratorState) (r : image.RoceGenerator) : Prop
   armed : r.pacer_armed = false
   sent : g.bytes_emitted.val ≤ r.snd_una.val
 
+/-- **The HPCC pair has done nothing**: nothing is scheduled (`HpccSpec.Pacer.idle`), no byte is in flight, and there is data to send. -/
+structure Unstarted (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) : Prop where
+  pacer : ∀ history, (HpccProof.senderOf g q history).pacer = .idle
+  sent : g.bytes_emitted.val ≤ q.snd_una.val
+  more : q.snd_una.val < q.pacer.total_bytes.val
+
+theorem Unstarted.flags {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} (still : Unstarted g q) :
+    q.pacer_armed = false ∧ q.window_parked = false ∧ g.next_emission.status ≠ .Stopped := by
+  have idle : HpccProof.pacerOf g.next_emission.status g.next_emission.departure_time_ns q = .idle := still.pacer []
+  unfold HpccProof.pacerOf at idle
+  cases armed : q.pacer_armed <;> cases parked : q.window_parked <;> rw [armed, parked] at idle <;> simp at idle ⊢
+  intro stopped
+  rw [stopped] at idle
+  cases idle
+
+/-- **The queue pair has done nothing yet.** -/
+def Unsent (g : image.FlowGeneratorState) : Prop := (∃ r, g.kind = .Roce r ∧ Asleep g r) ∨ ∃ q, g.kind = .Hpcc q ∧ Unstarted g q
+
+theorem Unsent.pair {g : image.FlowGeneratorState} (still : Unsent g) : QueuePair g :=
+  still.imp (fun ⟨r, kind, _⟩ => ⟨r, kind⟩) fun ⟨q, kind, _⟩ => ⟨q, kind⟩
+
+theorem Unsent.roce {g : image.FlowGeneratorState} (still : Unsent g) {r : image.RoceGenerator} (kind : g.kind = .Roce r) : Asleep g r := by
+  rcases still with ⟨_, is, asleep⟩ | ⟨_, is, _⟩ <;> cases kind.symm.trans is
+  exact asleep
+
+theorem Unsent.hpcc {g : image.FlowGeneratorState} (still : Unsent g) {q : hpcc.HpccGenerator} (kind : g.kind = .Hpcc q) : Unstarted g q := by
+  rcases still with ⟨_, is, _⟩ | ⟨_, is, asleep⟩ <;> cases kind.symm.trans is
+  exact asleep
+
 /-- **The senders and the link of a host with stages.** -/
 structure SendSide (net : image.SimulationImage) (s₀ : image.HostState) (gens : List image.FlowGeneratorState) (stages : Records)
     (link : Option image.HostPfcState) : Prop where
   sound : List.Forall₂ (Sound net s₀) s₀.generators.val gens
-  asleep : ∀ (i : Nat) g, Sleeps s₀ stages i → gens[i]? = some g → ∃ r, g.kind = .Roce r ∧ Asleep g r
+  asleep : ∀ (i : Nat) g, Sleeps s₀ stages i → gens[i]? = some g → Unsent g
   order : ∀ l, link = some l → Ordered8 l.pause_parked
   parks : ∀ (i : Nat) l, Sleeps s₀ stages i → link = some l → ∀ w ∈ l.pause_parked.val, i ∉ members w
 
@@ -192,8 +225,9 @@ theorem SendSide.launch {node : event.NodeId} {now next : U64} {sel : Option roc
     · subst here
       rw [List.getElem_set_self]
       rw [(List.getElem?_eq_some_iff.mp sender).2] at before
-      exact launch.sounds plain before fun r₀ kind₀ bare =>
-        old.asleep p g ⟨⟨s, stage, off⟩, _, r₀, List.getElem?_eq_getElem one, kind₀⟩ sender
+      exact launch.sounds plain before fun r₀ kind₀ bare => by
+        obtain ⟨r, kind, _⟩ := before.pair r₀ kind₀ bare
+        exact ⟨r, kind, (old.asleep p g ⟨⟨s, stage, off⟩, _, List.getElem?_eq_getElem one, .inl ⟨r₀, kind₀⟩⟩ sender).roce kind⟩
     · rw [List.getElem_set_ne here]; exact before
   · obtain ⟨away, d⟩ := sleeps.1.set
     rw [List.getElem?_set_ne away] at there

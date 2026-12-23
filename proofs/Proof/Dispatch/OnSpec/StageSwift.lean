@@ -4,7 +4,7 @@ import Proof.Dispatch.OnSpec.SwiftCalls
 /-! # Hosts with stages in a run with Swift
 
 A Swift sender belongs to no stage that waits: a stage starts RoCE, HPCC and TCP senders and timers, and the pairs that sleep (`Sleeps`) are
-RoCE pairs. So a Swift step writes no pair that sleeps, and it puts only the answer of a Swift receiver into the queue of the host. The other
+RoCE or HPCC pairs. So a Swift step writes no pair that sleeps, and it puts only the answer of a Swift receiver into the queue of the host. The other
 steps are those of a run without Swift. `swift_walks` says this for all calls, and `resting` then holds for a run with Swift too.
 `StageSwiftWitness` has a compiled image with stages and a Swift sender. -/
 
@@ -21,6 +21,9 @@ def Swiftly (g : image.FlowGeneratorState) : Prop := ∃ q, g.kind = .Swift q
 
 theorem Swiftly.unpaired {g : image.FlowGeneratorState} (swift : Swiftly g) : Unpaired g := by
   obtain ⟨q, kind⟩ := swift; intro r is; cases kind.symm.trans is
+
+theorem Swiftly.sourceless {g : image.FlowGeneratorState} (swift : Swiftly g) : ¬QueuePair g := by
+  obtain ⟨q, kind⟩ := swift; rintro (⟨_, is⟩ | ⟨_, is⟩) <;> cases kind.symm.trans is
 
 /-- `Sound` says nothing of a Swift sender. -/
 theorem Sound.swift {g₀ g g' : image.FlowGeneratorState} (sound : Sound net s₀ g₀ g) (swift : Swiftly g) : Sound net s₀ g₀ g' := by
@@ -40,7 +43,7 @@ theorem Path.weaker {R S : image.FlowGeneratorState → image.FlowGeneratorState
 theorem Keeps'.swift {k k' : HostArm.Kept} (old : Sided net s₀ k)
     (path : Path (fun g g' => Swiftly g ∧ Swiftly g') k.state.generators.val k'.state.generators.val) (stages : k'.state.stages = k.state.stages)
     (link : k'.state.pfc = k.state.pfc) (records : k'.state.roce_selective = k.state.roce_selective) : Keeps' net s₀ k k' :=
-  .moves old (link ▸ old.1.others (Path.weaker (fun two => ⟨two.1.unpaired, fun _ sound => sound.swift two.1⟩) path))
+  .moves old (link ▸ old.1.others (Path.weaker (fun two => ⟨two.1.sourceless, fun _ sound => sound.swift two.1⟩) path))
     stages (old.3.moves k' (Path.weaker (fun two => .none two.2.unpaired) path) records fun off => absurd off (by simp))
 
 /-- The restarts after a pause frame or a credit return write only Swift senders. -/

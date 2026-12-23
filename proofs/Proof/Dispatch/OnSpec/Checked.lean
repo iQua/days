@@ -32,7 +32,8 @@ theorem Startable.flat {im : image.SimulationImage} (none' : ∀ s ∈ im.host_s
     joined := ⟨fun s mem p r at' => absurd at' (off s mem p r), fun s mem p r at' => absurd at' (off s mem p r)⟩
     staffed := ⟨fun s mem _ _ _ _ _ at' => absurd at' (off s mem _ _)⟩
     within := fun s mem p r at' => absurd at' (off s mem p r)
-    idle := fun s mem _ _ _ ⟨r, at', _⟩ => absurd at' (off s mem _ r)
-    unsent := fun _ _ _ s mem _ _ _ ⟨r, at', _⟩ => absurd at' (off s mem _ r) }
+    idle := fun s mem _ _ ⟨r, at', _⟩ => absurd at' (off s mem _ r)
+    unparked := fun s mem _ _ _ ⟨r, at', _⟩ => absurd at' (off s mem _ r)
+    unsent := fun _ _ _ s mem _ _ ⟨r, at', _⟩ => absurd at' (off s mem _ r) }
 
 end DispatchProof.OnSpec

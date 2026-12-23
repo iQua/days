@@ -44,9 +44,9 @@ theorem LinkSound.quiet (old : LinkSound net s₀ gens stages l) (sets : l'.paus
   rw [same]
   exact old.stalled i g₀ r₀ _ r cls at₀ kind₀ bare class' (List.getElem?_eq_getElem (size ▸ inside)) kind c w (parked ▸ there)
 
-/-- What a step of the pair at `position` may do to the link: its set changes at most there. -/
+/-- What a step of the pair at `position` may do to the link: its set changes at most there, and nothing else changes. -/
 def Touches (link link' : Option image.HostPfcState) (position : Usize) (how : U8 → (Prop → Prop) → Rooms → Rooms → Prop) : Prop :=
-  ∀ l', link' = some l' → ∃ l, link = some l ∧ l'.paused_by_controller = l.paused_by_controller ∧
+  ∀ l', link' = some l' → ∃ l, link = some l ∧ l' = { l with pause_parked := l'.pause_parked } ∧
     ∃ cls now, Edits l.pause_parked l'.pause_parked cls position.val now ∧ how cls now l.pause_parked l'.pause_parked
 
 theorem Touches.any {link link' : Option image.HostPfcState} {position : Usize} {how}
@@ -72,7 +72,8 @@ theorem LinkSound.one {sel : Option roce_selective.HostSelectiveRoceState} {link
     (touch : Touches link link' position (Agrees net sel (PfcControl.Host.activeAt stages position.val = true) g g')) :
     ∀ l', link' = some l' → LinkSound net s₀ (gens.set position.val g') stages l' := by
   intro l' is
-  obtain ⟨l, was, sets, cls, now, edit, agrees⟩ := touch l' is
+  obtain ⟨l, was, same', cls, now, edit, agrees⟩ := touch l' is
+  have sets : l'.paused_by_controller = l.paused_by_controller := by rw [same']
   have old := old l was
   obtain ⟨order, moves⟩ := edit old.order
   refine ⟨sets ▸ old.sets, order, fun i g₀ r₀ g1 r1 cls₀ at₀ kind₀ bare class' at1 kind1 c w' there => ?_⟩
@@ -115,7 +116,7 @@ theorem acked_link {stop : U64} {cls : U8} {packet : image.PacketDescriptor} {he
   obtain ⟨⟨_, _, _, _, _, j, _, _, _, _, _, _, response, settled, _, _, link⟩, kind', _⟩ := good.reacts kind step
   intro l' is
   obtain ⟨l, was, same', edit⟩ := respond_edits link response.outstanding response.maximum l' is
-  refine ⟨l, was, by rw [same'], cls, _, edit, fun r1 r2 cls₀ k1 _ _ c k2 => .inr ⟨?_, ?_⟩⟩
+  refine ⟨l, was, same', cls, _, edit, fun r1 r2 cls₀ k1 _ _ c k2 => .inr ⟨?_, ?_⟩⟩
   · have := same (class'.symm.trans c); simpa using this
   · cases kind.symm.trans k1
     cases kind'.symm.trans k2
@@ -129,7 +130,7 @@ theorem expired_link {flow : event.FlowId} {new : Renewal} (own : g.flow = flow)
   obtain ⟨⟨cls, class', _, _, _, j, r1, _, _, _, _, kind', settled, response, _, _, finish, free⟩, _⟩ := good.expires kind own step
   intro l' is
   obtain ⟨l, was, same', edit⟩ := timeout_edits finish free response.outstanding response.maximum l' is
-  refine ⟨l, was, by rw [same'], cls, _, edit, fun r1 r2 cls₀ k1 _ _ c k2 => .inr ⟨?_, ?_⟩⟩
+  refine ⟨l, was, same', cls, _, edit, fun r1 r2 cls₀ k1 _ _ c k2 => .inr ⟨?_, ?_⟩⟩
   · rw [own] at c
     have := same (class'.symm.trans c); simpa using this
   · cases kind.symm.trans k1
@@ -175,12 +176,12 @@ theorem ticked_link {HPCC : Bool} {flow : event.FlowId} {count next sourced next
     · simp only [reduceCtorEq, false_and, exists_false, iff_false]
       exact paced_stalled advanced.1 paces rfl
   rcases edit with ⟨still, none'⟩ | ⟨cls, asks, edit⟩
-  · refine ⟨l, was, by rw [same'], 0#u8, id, by rw [still]; exact .refl _ _ _, fun r1 r2 _ k1 good _ _ k2 => .inl ⟨still, ?_⟩⟩
+  · refine ⟨l, was, same', 0#u8, id, by rw [still]; exact .refl _ _ _, fun r1 r2 _ k1 good _ _ k2 => .inl ⟨still, ?_⟩⟩
     cases kind.symm.trans k1
     cases kind'.symm.trans k2
     rw [waits good, none']
     simp [armed_awake armed]
-  · refine ⟨l, was, by rw [same'], cls, _, edit, fun r1 r2 cls₀ k1 good _ c k2 => .inr ⟨?_, ?_⟩⟩
+  · refine ⟨l, was, same', cls, _, edit, fun r1 r2 cls₀ k1 good _ c k2 => .inr ⟨?_, ?_⟩⟩
     · rw [own] at c
       have := same ((gate_asks asks).symm.trans c); simpa using this
     · cases kind.symm.trans k1
@@ -274,7 +275,7 @@ theorem released_touches {parked : Option Usize} (which : parked = none ∨ park
   · cases same run; exact .rests _ _
   · intro l' is
     obtain ⟨l, was, same', edit⟩ := unparked (show scalar.host.timeout.unpark pfc cls position = ok pfc' from run) l' is
-    exact ⟨l, was, by rw [same'], cls, _, edit, trivial⟩
+    exact ⟨l, was, same', cls, _, edit, trivial⟩
 
 theorem unpark_touches {leaves : Bool} (run : scalar.host.unpark pfc leaves cls position = ok pfc') :
     Touches pfc pfc' position fun _ _ _ _ => True := by
@@ -649,8 +650,8 @@ theorem tick_touches {HPCC : Bool} {found : Option roce_selective.RoceSelectiveS
         intro l' is
         obtain ⟨l, was, same', edit⟩ := gate_edits gate l' is
         rcases edit with ⟨still, _⟩ | ⟨cls, _, edit⟩
-        · exact ⟨l, was, by rw [same'], 0#u8, id, by rw [still]; exact .refl _ _ _, trivial⟩
-        · exact ⟨l, was, by rw [same'], cls, _, edit, trivial⟩
+        · exact ⟨l, was, same', 0#u8, id, by rw [still]; exact .refl _ _ _, trivial⟩
+        · exact ⟨l, was, same', cls, _, edit, trivial⟩
   | some s =>
     rw [ite_eq_right (by simp [protocolOf, scalar.host.pair.SELECTIVE, scalar.host.pair.GO_BACK_N]), ite_eq_left (by rfl)] at run
     refine .other (selective_touches _ run _ rfl) fun r _ _ bare => ?_
