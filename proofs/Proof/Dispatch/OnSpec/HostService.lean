@@ -1,9 +1,9 @@
-import Proof.Dispatch.OnSpec.State
+import Proof.Dispatch.OnSpec.Service
 
 /-! # The transmitter of a host, and the steps that are no protocol step
 
-A host transmitter serves the oldest packet whose class is not paused. The steps in `Rests` do no protocol work, and
-`OnSpec` asks that they keep the protocol state. -/
+A host transmitter serves the oldest packet whose class is not paused. The steps in `Rests` do no protocol work: each case says why
+no protocol has work at this event, and fixes the whole step. -/
 
 namespace DispatchProof.OnSpec
 
@@ -26,112 +26,133 @@ theorem billed_same {HPCC : Bool} {k : HostArm.Kept} (free : Creditless HPCC k) 
     · rfl
     · exact absurd (free _ rfl) (by simp)
 
-/-- **What a host sends.** Without pause frames it is the oldest packet, with them the oldest one whose class is open.
-    `gate` reads the paused classes. The packet leaves the queue, and the protocol state stays. -/
-def HostSends (HPCC : Bool) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
-  ∃ i, choice input.privateState.rest.net ((gate HPCC input.privateState.rest.state.pfc).map (·.1)) none
-      input.privateState.waiting = some i ∧ i < input.serviceQueue.length ∧
-    res.nextState.committedService = input.serviceQueue[i]?.toList ∧
-    res.nextState.serviceQueue = input.serviceQueue.eraseIdx i ∧
-    protocol res.nextState.privateState.rest = protocol input.privateState.rest
+variable {HeapT M A Y : Type}
+
+/-- **What a host without credits sends.** Without pause frames it is the oldest packet, with them the oldest one whose class is open.
+    `gate` reads the paused classes. The protocol state stays, and the record of the packet leaves with it. -/
+def HostSends (r : Setting HeapT M A Y) (port : Model.Port (Role HostArm.Kept)) (a : Raw) (seq : U64) (input : RoleState Rows .host)
+    (res : TransitionResult Rows .host) : Prop :=
+  let k := input.privateState.rest
+  let waiting := input.privateState.waiting
+  Creditless r.HPCC k ∧ ∃ i, choice k.net ((gate r.HPCC k.state.pfc).map (·.1)) none waiting = some i ∧
+    Departs r.image port a seq input i { k with records := without k.records waiting[i]?.join } res
 
 /-- **The steps of a host that do no protocol work.** -/
-inductive Rests (HPCC : Bool) (content : Nat → Nat → Option Content) (brings : Raw → Seen) (a : Raw)
-    (input : RoleState Rows .host) : Prop
+inductive Rests (r : Setting HeapT M A Y) (a : Raw) (mark : Bool) (seq : U64) (input : RoleState Rows .host)
+    (res : TransitionResult Rows .host) : Prop
   /-- A wake-up that finds no packet that may leave. -/
-  | wake (kind : a.kind = .TxReady) (none' : serves HPCC input.privateState.rest.net input.privateState.rest.state.pfc
-      input.privateState.waiting = none)
-  /-- The last bit of a packet has left. -/
-  | sent (kind : a.kind = .TxComplete)
-  /-- A timer that no TCP sender of the host waits for. -/
-  | stale (kind : a.kind = .RetransmissionTimeout) (none' : ∀ g ∈ input.privateState.rest.state.generators.val,
-      TcpProof.Host.fires a g = false)
-  /-- A packet of a flow without a transport arrives. -/
-  | delivered (kind : a.kind = .RemoteArrival) (packet : image.PacketDescriptor) (brought : Brings content a packet)
-      (plain : PlainKind HPCC packet.kind)
-  /-- A packet of the image enters the queue of its source, and no sender of the host has its flow. -/
-  | preloaded (kind : a.kind = .PacketArrival) (time : Option Nat) (packet : image.PacketDescriptor)
-      (brought : brings a = some (time, packet)) (alone : input.privateState.rest.finds packet.flow none)
+  | wake (kind : a.kind = .TxReady) (none' : serves r.HPCC input.privateState.rest.net input.privateState.rest.state.pfc
+      input.privateState.waiting = none) (dozes : Dozes input res)
+  /-- The last bit of a packet has left. The next wake-up has the name of this packet, if another packet may follow (`follows`). -/
+  | sent (kind : a.kind = .TxComplete) (ends : ServiceEnds a seq input
+      (if follows r.HPCC input.privateState.rest input.serviceQueue input.privateState.waiting then some a.payload.val else none)
+      input.privateState.rest res)
+  /-- A timer that is not one of a queue pair, and that no TCP sender of the host waits for. -/
+  | stale (kind : a.kind = .RetransmissionTimeout) (unpaired : ¬Ticks r.image a)
+      (none' : ∀ g ∈ input.privateState.rest.state.generators.val, TcpProof.Host.fires a g = false)
+      (follows : Follows input a mark seq (still input input.privateState.rest) res)
+  /-- Data without a transport arrives, and no notification point of DCQCN has its flow. The host counts it. In a run without Swift or without
+      HPCC this holds for data of these transports too. -/
+  | delivered (kind : a.kind = .RemoteArrival) (packet : image.PacketDescriptor) (count : U64) (brought : Brings r.values.content a packet)
+      (plain : PlainKind r.HPCC packet.kind)
+      (unwatched : packet.kind = .Data → Unwatched input.privateState.rest.state.dcqcn_receivers packet.flow)
+      (counts : count.val = input.privateState.rest.state.received_packets.val + 1)
+      (follows : Follows input a mark seq (still input { input.privateState.rest with
+        state := { input.privateState.rest.state with received_packets := count } }) res)
+  /-- A packet of the image enters the queue of its source, and no sender of the host has its flow. The host counts it. -/
+  | preloaded (kind : a.kind = .PacketArrival) (time : Option Nat) (packet : image.PacketDescriptor) (count : U64)
+      (brought : r.brings a = some (time, packet)) (alone : input.privateState.rest.finds packet.flow none)
+      (counts : count.val = input.privateState.rest.state.sourced_packets.val + 1)
+      (follows : Follows input a mark seq (inject input a { packet with ecn_marked := r.values.marks a }
+        (r.values.carried a.payload.val a.target.val) ⟨{ input.privateState.rest.state with sourced_packets := count },
+          input.privateState.rest.segments, [], [], sourceWake input a⟩) res)
 
-variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {mark : Bool} {rows : List Recorded}
+variable {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {mark : Bool} {rows : List Recorded}
   {req : Option scalar.SupersededTimer} {id slot : Nat} {input : RoleState Rows .host} {res : TransitionResult Rows .host}
   {h : model.TransitionHandler}
 
-/-- **Each packet that a host sends is the oldest whose class is open**, or no packet may leave and nothing changes. -/
-theorem host_sends (free : Creditless r.HPCC input.privateState.rest)
-    (call : Serves r.image r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    HostSends r.HPCC input res ∨ Rests r.HPCC r.values.content r.brings a input ∧
-      protocol res.nextState.privateState.rest = protocol input.privateState.rest := by
-  obtain ⟨p, q, marks, _, _, ready, _, _, _, rfl, _, _, _, pick⟩ := call
-  split at pick
-  · rename_i none'
-    obtain ⟨_, rfl⟩ := pick
-    exact .inr ⟨.wake ready none', rfl⟩
-  rename_i i picks
-  obtain ⟨s, d, arr, next, leaves, _, _, rfl⟩ := pick
-  have picks : serves r.HPCC p.rest.net p.rest.state.pfc p.waiting = some i := picks
-  obtain ⟨fits, _⟩ := List.getElem?_eq_some_iff.mp leaves.at'
-  refine .inl ⟨i, ?_, fits, ?_, rfl, ?_⟩
+/-- A wake-up at a host is an event of its own. -/
+theorem serves_ready {port : Model.Port (Role HostArm.Kept)} {k : NodeKind} {input : RoleState Rows k} {res : TransitionResult Rows k}
+    (call : Serves r.image port h (⟨id, k, slot⟩ : NodeDescriptor) a mark input seq rows req res) : a.kind = .TxReady := by
+  obtain ⟨_, _, _, _, _, ready, _⟩ := call; exact ready
+
+/-- **The end of a service at a host does no protocol work.** -/
+theorem host_finishes (call : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    Rests r a mark seq input res :=
+  .sent (by obtain ⟨_, _, _, _, _, _, _, kind, _⟩ := call; exact kind) (ends_of call)
+
+/-- **Each packet that a host without credits sends is the oldest whose class is open**, for any stamp that the packet gets as it leaves. -/
+theorem sends_of {write} (free : Creditless r.HPCC input.privateState.rest)
+    (call : Serves r.image (writing write r.port) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    HostSends r (writing write r.port) a seq input res ∨ Rests r a mark seq input res := by
+  have ready := serves_ready call
+  rcases departs_or_dozes call with ⟨none', dozes⟩ | ⟨i, picks, departs⟩
+  · exact .inr (.wake ready none' dozes)
+  have picks : serves r.HPCC input.privateState.rest.net input.privateState.rest.state.pfc input.privateState.waiting = some i := picks
+  refine .inl ⟨free, i, ?_, ?_⟩
   · unfold serves at picks
-    unfold Creditless at free
+    have free' := free
+    unfold Creditless at free'
     split at picks
     · rename_i shut; rw [shut]; exact picks
     · rename_i sets credit shut
-      have := free _ shut
+      have := free' _ shut
       simp only at this
       subst this
       rw [shut]; exact picks
-  · change [s.payload.val] = (q[i]?).toList
-    rw [leaves.at']; rfl
-  · change protocol (spend r.HPCC p.rest p.waiting[i]?.join) = _
-    have : billed r.HPCC p.waiting[i]?.join p.rest.state.pfc = p.rest.state.pfc := billed_same free _
-    simp only [spend, this]
-    rfl
+  · have departs : Departs r.image (writing write r.port) a seq input i (spend r.HPCC input.privateState.rest input.privateState.waiting[i]?.join) res := departs
+    unfold spend at departs
+    rw [billed_same free] at departs
+    exact departs
+
+theorem host_sends (free : Creditless r.HPCC input.privateState.rest)
+    (call : Serves r.image r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    HostSends r r.port a seq input res ∨ Rests r a mark seq input res := by
+  have := sends_of (write := fun _ d => d) free (by rw [writing_none rfl]; exact call)
+  rwa [writing_none rfl] at this
 
 /-- **What a host with credits sends**: its oldest packet, if the credits pay for all of it. No packet passes another one, and
     the packet pays its units. The rest of the protocol state stays. -/
-def HostPays (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
-  ∃ link c c' stamp packet, input.privateState.rest.state.pfc = some link ∧ link.extra = some (.Credit c) ∧
+def HostPays (r : Setting HeapT M A Y) (port : Model.Port (Role HostArm.Kept)) (a : Raw) (seq : U64) (input : RoleState Rows .host)
+    (res : TransitionResult Rows .host) : Prop :=
+  let k := input.privateState.rest
+  ∃ link c c' stamp packet, k.state.pfc = some link ∧ link.extra = some (.Credit c) ∧
     input.privateState.waiting.head? = some (some (stamp, packet)) ∧ CreditProof.grant c' = CreditProof.grant c ∧
     CreditSpec.charge (CreditProof.balance c) packet.size_bytes.val = some (CreditProof.balance c') ∧
-    res.nextState.committedService = input.serviceQueue.head?.toList ∧ res.nextState.serviceQueue = input.serviceQueue.tail ∧
-    protocol res.nextState.privateState.rest = protocol { input.privateState.rest with
-      state := { input.privateState.rest.state with pfc := some { link with extra := some (.Credit c') } } }
+    Departs r.image port a seq input 0 { k with
+      state := { k.state with pfc := some { link with extra := some (.Credit c') } }, records := without k.records (some (stamp, packet)) } res
 
 /-- The sends of a host with credits, for any stamp that the packet gets as it leaves. -/
 theorem pays_of {write} (off : r.HPCC = false) (credits : ¬Creditless r.HPCC input.privateState.rest)
     (call : Serves r.image (writing write r.port) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    (HostPays input res ∧ ∃ time d, input.privateState.waiting.head? = some (some (time, d)) ∧
-      res.nextState.privateState.serving = [some (time, write a.key.time_ns d)]) ∨ Rests r.HPCC r.values.content r.brings a input ∧
-      protocol res.nextState.privateState.rest = protocol input.privateState.rest := by
-  obtain ⟨p, q, marks, _, _, ready, _, _, _, rfl, _, _, _, pick⟩ := call
-  obtain ⟨link, c, port, extra⟩ : ∃ link c, p.rest.state.pfc = some link ∧ link.extra = some (.Credit c) := by
-    change ¬Creditless r.HPCC p.rest at credits
+    HostPays r (writing write r.port) a seq input res ∨ Rests r a mark seq input res := by
+  have ready := serves_ready call
+  obtain ⟨link, c, port, extra⟩ : ∃ link c, input.privateState.rest.state.pfc = some link ∧ link.extra = some (.Credit c) := by
     rw [off] at credits
     unfold Creditless at credits
-    rcases is : p.rest.state.pfc with _ | ⟨sets, parked, _ | (credit | int | ⟨credit, int⟩)⟩ <;> simp only [is, gate] at credits
+    rcases is : input.privateState.rest.state.pfc with _ | ⟨sets, parked, _ | (credit | int | ⟨credit, int⟩)⟩ <;> simp only [is, gate] at credits
     · simp at credits
     · simp at credits
     · exact ⟨_, credit, rfl, rfl⟩
     · simp at credits
     · simp at credits
-  split at pick
-  · rename_i none'
-    obtain ⟨_, rfl⟩ := pick
-    exact .inr ⟨.wake ready none', rfl⟩
-  rename_i i picks
-  obtain ⟨s, d, arr, next, leaves, _, _, rfl⟩ := pick
-  have picks : serves r.HPCC p.rest.net p.rest.state.pfc p.waiting = some i := picks
-  obtain ⟨stamp, packet, waits, _, _⟩ := leaves.packet
-  have first : i = 0 ∧ p.waiting.head?.any (affords c) = true := by
+  rcases departs_or_dozes call with ⟨none', dozes⟩ | ⟨i, picks, departs⟩
+  · exact .inr (.wake ready none' dozes)
+  have picks : serves r.HPCC input.privateState.rest.net input.privateState.rest.state.pfc input.privateState.waiting = some i := picks
+  have departs : Departs r.image (writing write r.port) a seq input i (spend r.HPCC input.privateState.rest input.privateState.waiting[i]?.join) res := departs
+  have first : i = 0 ∧ input.privateState.waiting.head?.any (affords c) = true := by
     simp only [serves, port, gate, extra, HostArm.choice] at picks
     split at picks
     · rename_i pays; exact ⟨(Option.some.inj picks).symm, pays⟩
     · cases picks
   obtain ⟨rfl, pays⟩ := first
-  have head : p.waiting.head? = some (some (stamp, packet)) := by rw [List.head?_eq_getElem?]; exact waits
+  obtain ⟨stamp, packet, waits⟩ : ∃ stamp packet, input.privateState.waiting[0]? = some (some (stamp, packet)) := by
+    obtain ⟨_, _, _, _, leaves, _⟩ := departs
+    obtain ⟨stamp, packet, waits, _⟩ := leaves.packet
+    exact ⟨stamp, packet, waits⟩
+  have head : input.privateState.waiting.head? = some (some (stamp, packet)) := by rw [List.head?_eq_getElem?]; exact waits
   simp only [head, affords, Option.any_some, Option.all_some, decide_eq_true_eq] at pays
-  refine .inl ⟨⟨link, c, pay c (some (stamp, packet)), stamp, packet, port, extra, head, rfl, ?_, ?_, ?_, ?_⟩, stamp, packet, head, ?_⟩
+  refine .inl ⟨link, c, pay c (some (stamp, packet)), stamp, packet, port, extra, head, rfl, ?_, ?_⟩
   · have value : (pay c (some (stamp, packet))).available_credits.val =
         c.available_credits.val - CreditSpec.cost c.unit_bytes.val packet.size_bytes.val := by
       have := c.available_credits.hBounds
@@ -144,30 +165,19 @@ theorem pays_of {write} (off : r.HPCC = false) (credits : ¬Creditless r.HPCC in
     rw [ite_eq_left (show packet.size_bytes.val ≤ (CreditProof.balance c).free * (CreditProof.balance c).quantum from pays)]
     simp only [CreditProof.balance, value]
     rfl
-  · change [s.payload.val] = _
-    have := leaves.at'
-    change _ = q.head?.toList
-    rw [List.head?_eq_getElem?, this]; rfl
-  · change q.eraseIdx 0 = q.tail
-    cases q <;> rfl
-  · change protocol (spend r.HPCC p.rest p.waiting[0]?.join) = _
-    have : p.waiting[0]?.join = some (stamp, packet) := by rw [waits]; rfl
-    rw [this]
-    have paid : billed r.HPCC (some (stamp, packet)) p.rest.state.pfc =
+  · have paid : billed r.HPCC (some (stamp, packet)) input.privateState.rest.state.pfc =
         some { link with extra := some (.Credit (pay c (some (stamp, packet)))) } := by
       rw [port]
       simp only [billed, Option.map_some, bill, extra]
-    simp only [spend, paid]
-    rfl
-  · change (p.waiting[0]?.toList).map (·.map fun s => (s.1, write a.key.time_ns s.2)) = _
-    rw [waits]; rfl
+    unfold spend at departs
+    rw [waits, Option.join_some, paid] at departs
+    exact departs
 
-/-- **Each packet that a host with credits sends pays the units of the credit specification**, or no packet may leave and
-    nothing changes. -/
+/-- **Each packet that a host with credits sends pays the units of the credit specification**, or no packet may leave. -/
 theorem host_pays (off : r.HPCC = false) (credits : ¬Creditless r.HPCC input.privateState.rest)
     (call : Serves r.image r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    HostPays input res ∨ Rests r.HPCC r.values.content r.brings a input ∧
-      protocol res.nextState.privateState.rest = protocol input.privateState.rest :=
-  (pays_of (write := fun _ d => d) off credits (by rw [writing_none rfl]; exact call)).imp_left And.left
+    HostPays r r.port a seq input res ∨ Rests r a mark seq input res := by
+  have := pays_of (write := fun _ d => d) off credits (by rw [writing_none rfl]; exact call)
+  rwa [writing_none rfl] at this
 
 end DispatchProof.OnSpec
