@@ -1,6 +1,5 @@
 import Proof.Accept.Together
 import Proof.Accept.Images.StagesSwift
-import Proof.Dispatch.OnSpec.StageWitness
 import Proof.Dispatch.OnSpec.StageSwiftRun
 import Proof.Dispatch.SwiftImageWitness
 
