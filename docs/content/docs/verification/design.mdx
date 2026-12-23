@@ -132,8 +132,9 @@ They are about Scalar only. They assume the contracts of the event queue's conta
 memory. Some premises are validator checks that are not extracted, and only reading joins them to
 the Rust code. A few facts come from the scenario compiler alone, so an edited image can pass the
 validator and break them. `proofs/Proof/Accept/ASSUMPTIONS.md` and
-`proofs/Proof/Dispatch/ASSUMPTIONS.md` list the premises. Two concrete runs meet all of them, one
-with TCP Reno and one with Swift. Each has two steps, with a pair of sorted lists as the event queue.
+`proofs/Proof/Dispatch/ASSUMPTIONS.md` list the premises. Two concrete runs meet all
+premises of the first three theorems, one with TCP Reno and one with Swift. Each has two steps, with
+a pair of sorted lists as the event queue.
 
 The model includes the transitions the Rust executor takes that change pending events and packet
 state outside ordinary service:
