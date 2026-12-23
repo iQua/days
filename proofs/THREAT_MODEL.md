@@ -150,8 +150,9 @@ CPU-1 and CPU-16 exercise the same backend.
   guarantees it: an extracted validator check, a check that review joins to
   the premise, the scenario compiler, a contract of a library container or
   the memory, or a size limit of the proof. `run_on_spec` and `swift_run_on_spec`
-  prove that each step of the run has a row of its protocol's specification
-  (`Proof/Dispatch/ASSUMPTIONS.md` says what the rows leave out).
+  prove that each step of the run has a row of its protocol's specification.
+  A row names its event and fixes the state, the events and the cancelled timer
+  (`Proof/Dispatch/ASSUMPTIONS.md` says what is fixed elsewhere).
   Not covered are a run that returns an error, whether a run returns, the step from the final state to the `RunResult`, and the rows of
   the schedulers, the ECN queues and the transports. The extraction has
   debug assertions on, so a release build that would fail one is not covered.

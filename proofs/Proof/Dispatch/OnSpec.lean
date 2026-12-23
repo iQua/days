@@ -29,11 +29,13 @@ import Proof.Dispatch.OnSpec.Checked
 /-! # Each step of a run and the specification of its protocol
 
 `OnSpec` has one constructor for each protocol and role: the step is the one of the specification. `steps_on_spec` says that every step
-of a run without Swift is one of them, without an exception. [SwiftRun.lean](OnSpec/SwiftRun.lean) has the same for a run with Swift. There
+of a run without Swift is one of them. [SwiftRun.lean](OnSpec/SwiftRun.lean) has the same for a run with Swift. There
 the shared handlers of the two timers also serve Swift senders, so `host_step` names this case (`SwiftTimer`).
 
-A step without protocol work is `hostIdle` or `switchIdle`. Both ask that the protocol state is the same after it, so a
-step that changes protocol state cannot be one of them.
+Each row names its event and what must hold before the step. A step without protocol work is `hostIdle` or `switchIdle`, and both ask that no
+protocol has a step due. So a due timer or a packet that the host ignores has no row ([WrongSteps.lean](OnSpec/WrongSteps.lean)). A row fixes the
+whole state after the step, the events that the step sends and the timer that it cancels. [ASSUMPTIONS.md](ASSUMPTIONS.md) lists what is fixed
+elsewhere.
 
 [RenoRun.lean](../Accept/RenoRun.lean) is a concrete run that meets every hypothesis. -/
 

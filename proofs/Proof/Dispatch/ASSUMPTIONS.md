@@ -24,18 +24,36 @@ in every mode and, in Full observation, the recorded packets, the departures and
   that a successful call of `resumable_packets` returns, which a later run needs, are those that the model lists.
 - *`run_on_spec`* ([Run.lean](OnSpec/Run.lean)) and *`swift_run_on_spec`* ([SwiftRun.lean](OnSpec/SwiftRun.lean)) are about
   the protocols. Each step of a run without Swift has a row of `OnSpec` ([OnSpec.lean](OnSpec.lean)), and each step of a run with
-  Swift a row of `SwiftOnSpec`. The row of a protocol says that the step is one of its specification. The rows do not yet
-  exclude each wrong step. The general rows (`hostIdle`, `tally`, `hostSends`, `switchSends`, `switchTakes`) do not ask that no stricter
-  protocol applies: a host that ignores the due timeout of a queue pair would have a row too. And some rows leave out a part of the
-  result, such as a wake-up, the place of a new packet in the queue, or its stored header.
+  Swift a row of `SwiftOnSpec`. There is no list of exceptions. The row of a protocol says that the step is one of its specification. Each row
+  names its event and what must hold before the step, and it fixes the result: the state of the LP, the events that the step sends, and the
+  timer that it cancels. What a row leaves free is fixed elsewhere:
+  - The packet references, the departures, the arrivals and the records of a step: `whole_run`.
+  - The look-up table of the stages (`index`) in the rows for data at a receiver and in the rows with stages. It is not a part of a protocol.
+    In each state of a run it agrees with the stages of the host (`Still.indexed` in [Facts.lean](Facts.lean)).
+- *The general rows* hold only if no protocol has a step due. `hostIdle` takes a timer only if it is not one of a queue pair and no TCP
+  sender waits for it, and data only if no notification point of DCQCN has its flow. `hostSends` is for a host without credits, and each row of a
+  switch that sends or takes a packet names the kind of the port. [WrongSteps.lean](OnSpec/WrongSteps.lean) proves for twelve wrong steps that they have no
+  row, such as a due timeout that the host ignores or a packet that never joins the queue. Four of them (`released_not_lost`, `tick_not_reheaded`,
+  `dcqcn_not_reheaded`, `recorded_not_go_back_n`) are about the row of the protocol, and not about all rows.
+- *At least one row, not exactly one.* The theorems say that each step has a row. The kind of the event, the kind of its packet and the state
+  before the step say which rows can hold (`timeout_rows`, `ready_rows` and `arrival_rows`). We did not prove that only one is left.
+- *Rows without a condition on stages.* The rows for data and feedback of TCP, RoCE and selective repeat come in pairs, for an image with and
+  without stages, because these steps may count for a stage. The others need no such condition:
+  - `tcpFirst`, `roceTick`, `selectiveTick` and the timeouts: a stage counts the end of a flow at its source, which comes with an
+    acknowledgment and not with a send. These rows fix the whole state, so a step that counted for a stage would not have one.
+  - `dcqcnTick`, `dcqcnCnp`, `dcqcnData`: the validator accepts a stage only with TCP, RoCE, HPCC or notification flows.
+  - `hostIdle` for data that arrives: the inbound flows of a stage are flows of other stages, so none of them sends plain data.
+  - The rows of HPCC cover both cases in one row.
 - *The byte counter of HPCC* is defined for switch ports on a forward HPCC route. At any other port the shipped code leaves
   the counter as it is; the row (`Counts`) proves this, and that no HPCC data packet leaves there. It is a statement about the code
   and not a step of `HpccSpec`.
-- *Spraying*: `spraying_on_spec` ([SprayModes.lean](OnSpec/SprayModes.lean)) covers a whole run in all four modes: each call changes
-  the sprayer by steps of the specification, each choice comes from the specification, the image or a copy for a reply, and each path is the
-  one of its choice. Its parts: `spray_paths` says that each path of a sprayed run is the path of the choice on record for its packet. For `random`, `permute` and `ecmp`, `injections_selected` and `injected_paths` say that the choices of one call are those of the
-  specification. For `feedback`, `feedback_run` says that each selection and each congestion note of a run is the one of the specification,
-  and `feedback_run_paths` that a packet takes the path of its selection.
+- *Spraying*: `spraying_on_spec` ([SprayModes.lean](OnSpec/SprayModes.lean)) covers a whole run in all four modes. Each call changes
+  the sprayer by steps of the specification. Each choice on record is one that the image has, one that the specification drew for the packet, or
+  a copy for a reply of the choice of its data packet (`ChoiceOf`). A path that the engine decodes for a stored packet is the one of the choice on record. This
+  last part is about states that belong to the run (`Synced`), and `new` made the first state in all four modes. Its parts: `spray_paths`
+  says that each path of a sprayed run is the path of the choice on record for its packet. For `random`, `permute` and `ecmp`,
+  `injections_selected` and `injected_paths` say that the choices of one call are those of the specification. For `feedback`, `feedback_run` says that each
+  selection and each congestion note of a run is the one of the specification, and `feedback_run_paths` that a packet takes the path of its selection.
 - *Not covered:* a driver that returns an error, whether it returns, the step from the final
   state to the `RunResult`, the rows of the schedulers, the ECN queues and the transports, and the
   CPU, Metal and CUDA backends.
@@ -94,7 +112,7 @@ we know. *Contract* is an assumption about a library container or the memory.
 | *Only `run_on_spec`*: `SwiftFree`, no Swift sender in the image; *only `swift_run_on_spec`*: `HpccFree`, no HPCC sender | Proved for an accepted image ([SenderKinds.lean](../Accept/SenderKinds.lean)): the validator checks the timer token of each sender | - |
 | *Only the theorems about the mode `feedback`*: `spray.config_valid plan.config` returned `true` | Validator: `validate/spray.rs` calls the extracted `config_valid` and refuses the image on `false`. Only review joins this call to the validation of the image | The compiled image in [SprayFeedback.lean](../Accept/Images/SprayFeedback.lean), in Lean (`feedback_applies`) |
 | *Only the theorems about the mode `feedback`*: `Unblocked`, no value is blocked at the start | The compiler (`SprayFeedbackState::new`), by review. The validator also accepts checkpoints with blocked values | The same image |
-| *Only the theorems about the mode `feedback`*: `TransitionState.new` returned the first state. `Starts` does not compare the penalties of a flow | The driver, by review | - |
+| *Only `spraying_on_spec` and the theorems about the mode `feedback`*: `TransitionState.new` returned the first state. `Starts` does not compare the penalties of a flow | The driver, by review | - |
 
 *A* is 122 compiled configurations and 854 checkpoints of their runs. *B* is nine sprayed
 configurations and 460 checkpoints. *C* is three configurations with Swift. The check
