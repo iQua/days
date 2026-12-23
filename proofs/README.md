@@ -17,9 +17,71 @@ from the protocol campaign at `97493f6f`.
 - [Emission](Proof/Time/Emit.lean) and [service](Proof/Time/Service.lean)
   compose operations in Lean. Their [obligations](Proof/Time/Obligations.lean)
   and [certificate results](Proof/Time/Certificate.lean) are conditional on the
-  supplied state, lookups and correspondence to emitted children. The complete
-  host and switch handlers, scheduling refinement and GPU kernels remain
-  outside this extraction.
+  supplied state, lookups and correspondence to emitted children.
+
+The event loop and the nine event handlers of the Scalar engine are in the
+same extraction. The next section has the theorems about them. The GPU
+kernels are not extracted.
+
+## Whole runs of the Scalar engine
+
+These theorems are about one whole run of the shipped Scalar engine: from the
+state that `new` returned to the return of the event loop. They start from an
+image that the shipped validator accepted
+([Accepted](Proof/Accept/Accepted.lean)).
+
+- **Order.** `accepted_run` ([Run](Proof/Accept/Run.lean)) says that the calls
+  of the run are the steps of the abstract machine, in its order. The
+  scheduling theorems of [lean/DaysExecutor](../lean/DaysExecutor/Statements.lean)
+  then hold for the run ([Lawful](Proof/Dispatch/Lawful.lean)). The engine has
+  recorded what the machine has: the summary counters and, in Full
+  observation, the packets, the departures and the arrivals.
+  `whole_run` ([WholeRun](Proof/Dispatch/WholeRun.lean)) says the same from
+  the single premises in place of `Accepted`.
+- **Protocols.** `accepted_on_spec` is about runs without Swift, and
+  `accepted_swift_on_spec` about runs with Swift. Every protocol step of the
+  run is the step that the specification of its protocol defines for the state
+  before it. The step leaves the protocol in the specified state, creates the
+  specified packets, sends the specified events and cancels the specified
+  timer. There is no list of exceptions. Each step has at least one row in
+  [OnSpec](Proof/Dispatch/OnSpec.lean) or, with Swift, in
+  [SwiftOnSpec](Proof/Dispatch/OnSpec/SwiftRun.lean). We did not prove that it
+  has only one.
+- **Spraying.** `accepted_spraying_on_spec`
+  ([SprayOnSpec](Proof/Accept/SprayOnSpec.lean)) is about the path choices of a
+  sprayed run, in all four modes. The validator refuses spraying together with
+  HPCC or Swift.
+
+The theorems do not say everything about a run:
+
+- No protocol specifies the wake-ups and times of a port, the statistics and
+  the records. For these, the theorems say that the run is as in the model of
+  the shipped handlers.
+- A row leaves some fields free. The [ledger](Proof/Dispatch/ASSUMPTIONS.md)
+  names them.
+- They say nothing about a run that ends with an error, or about whether a run
+  ends.
+- They leave out the step from the final state to the `RunResult`, and the
+  trace rows of the schedulers, the ECN queues and the transports.
+- They are about Scalar only. Tests compare CPU, Metal and CUDA with Scalar.
+
+`Accepted` lists what the validator checked. More than half of its fields
+follow by theorem from the return of an extracted check. Other fields state
+what `validate.rs` checks, and only reading joins the two. A few facts come from
+the scenario compiler alone: an edited image can pass the validator and break
+them. The other premises are about the driver and its tables, which are
+reviewed, and about the containers of the event queue and the memory, which are
+contracts. The ledgers of [Accept](Proof/Accept/ASSUMPTIONS.md) and
+[Dispatch](Proof/Dispatch/ASSUMPTIONS.md) list every premise. The event queue
+has a [ledger](Proof/Fel/ASSUMPTIONS.md) of its own.
+
+Two concrete runs meet all premises: `reno_run`
+([RenoRun](Proof/Accept/RenoRun.lean)) for `accepted_run` and
+`accepted_on_spec`, and `swift_run`
+([StagesSwiftRun](Proof/Accept/StagesSwiftRun.lean)) for `accepted_run` and
+`accepted_swift_on_spec`. Each has two steps, and a pair of sorted lists stands
+in for the event queue of the engine. Run `./proofs/mutate-dispatch.sh` and
+`./proofs/mutate-fel.sh` separately for the mutation tests.
 
 ## Priority flow control
 
@@ -118,17 +180,18 @@ inputs to each statement.
   that same event and descriptor.
 
 Ordinary protocol decisions, collection contracts, complete enumeration
-and the execution history are inputs. The theorems about whole runs of the
-Scalar engine, with PFC, are in [Dispatch](Proof/Dispatch/ASSUMPTIONS.md).
+and the execution history are inputs of these statements. The theorems about
+[whole runs](#whole-runs-of-the-scalar-engine) also cover runs with PFC.
 There is no global losslessness or progress theorem.
 
 The kernel, Charon, Aeneas and their library models, rustc and the cited
 specifications form the trust boundary. The shared trace type contains
 WFQ data. The extracted PFC decisions perform no arithmetic on those
-fields. The queue-policy callback may run WFQ. The arithmetic model for
-`num-bigint` and `num-rational` uses ℕ and nonnegative rationals. Parsing,
-workload generation and serialization are outside the claim. Metal and
-CUDA implementations receive identity tests.
+fields. The queue-policy callback may run WFQ. ℕ is the model of
+`num-bigint`. The source of `num-rational` is extracted, and
+[Rational](Proof/Dispatch/Rational.lean) proves that its WFQ arithmetic is
+exact over this model. Parsing, workload generation and serialization are
+outside the claim. Metal and CUDA implementations receive identity tests.
 
 ## Packet store and residency
 
@@ -163,8 +226,10 @@ Physical service can lag behind fluid service while a priority is paused.
 The [library boundary](Proof/Wfq/Model.lean) interprets BigUint as ℕ and
 Ratio as a numerator and a positive denominator, valued in ℚ≥0. The
 [concrete instance](Proof/Wfq/Exact.lean) satisfies the arithmetic and
-payload-map laws. Successful allocation and the corresponding library
-operations are trusted. In particular, no bound on the number of machine
+payload-map laws. [Rational](Proof/Dispatch/Rational.lean) proves the
+arithmetic laws for the shipped adapter, over the extracted source of
+`num-rational`. Successful allocation, `num-bigint` and the collections are
+trusted. In particular, no bound on the number of machine
 words in a natural number is a premise of the clock proof. The extracted
 steps choose the factors of eight and 10⁹, prove positive divisors and
 nonnegative differences, compute class indices and check physical counts.
@@ -315,7 +380,8 @@ the specification's `Port.accept`. CI checks
 the [captured PFC arrival](Proof/Queue/WitnessRole.lean). The
 [ledger](Proof/Queue/ASSUMPTIONS.md) lists the premises and the parts
 outside the row's proofs: the handler wiring, host injection order and
-trace completeness. Packet residency is proved under
+trace completeness. The theorems about
+[whole runs](#whole-runs-of-the-scalar-engine) cover the handlers. Packet residency is proved under
 [the packet store](#packet-store-and-residency). Run `./proofs/mutate-queue.sh`
 separately for the mutation tests.
 
@@ -629,8 +695,7 @@ tick. It also states the host queue's injection order.
   total and that the fresh constant source lowering builds passes the
   three constant checks and starts as `SourceSpec.Constant.start`
   (`lowering_admitted`). The [ledger](Proof/Source/ASSUMPTIONS.md) lists
-  the wiring, the one documented limit and the open remaining-tick
-  bounds.
+  the wiring and the one documented limit.
 - `tests/source_witness.rs` feeds nine captured steps of two real runs,
   and the two lowered constant sources' first states, to
   [the witness](Proof/Source/Witness.lean) through `CheckSource.lean`. Run
