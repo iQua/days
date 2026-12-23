@@ -131,11 +131,6 @@ theorem quiet_drop {ε : Type} {t : Threshold.Trigger} {m : Option LeanGuard.Day
       subst this
       cases m <;> simp
 
-theorem sum_of {x y z : U64} (add : U64.checked_add x y = some z) : z.val = x.val + y.val := by
-  have := U64.checked_add_bv_spec x y
-  rw [add] at this
-  exact this.2.1
-
 /-- **Each packet at a monitored switch port is a step of the PFC monitor, of the queue policy and of the discipline.** -/
 theorem metered_takes (port : OnSpec.Port a.key.time_ns.val input) (plain : Metered r.HPCC input.privateState.rest)
     (classes : Classed input.privateState.rest.net)
@@ -147,34 +142,17 @@ theorem metered_takes (port : OnSpec.Port a.key.time_ns.val input) (plain : Mete
   obtain ⟨credit, pfc, telemetry⟩ := plain
   obtain ⟨⟨q0, one⟩, clock, _, _⟩ := port
   obtain ⟨p, q, busy, marks, l, call⟩ := call
-  have does := call.does
   have absent := call.absent
   have valid := call.valid
   rw [call.result]
   obtain rfl := call.read
   have one : p.rest.queues = [q0] := one
   have repaid : creditOf q0.pfc = none := by simpa only [onCredit, one, Option.isSome_eq_false_iff, Option.isNone_iff_eq_none] using credit
-  change (match (r.values.content a.payload.val a.target.val).map fun c => c.2.kind with
-    | some (RustTime.image.PacketKind.Pfc _) => pauses r.values.content .switch _ a seq
-    | some (RustTime.image.PacketKind.CreditReturn _) => repays r.values.content .switch _ a seq
-    | _ => (queueing _ p.rest p.wake busy.toList.isEmpty p.waiting (r.values.content a.payload.val a.target.val) a seq).map
-          (·.bring a.payload.val (r.values.carried a.payload.val a.target.val))) = some l at does
+  obtain ⟨l, arrive, rfl⟩ := joining one (fun time packet came header kind => absurd kind (frame time packet came header))
+    (fun _ _ _ _ _ => repaid) call.does
   have plain (via) : queueing via p.rest = meteredArrival via p.rest := by
     unfold queueing; rw [show onCredit p.rest = false from credit, show SwitchReady.paused p.rest = true from pfc]; rfl
-  obtain ⟨l, arrive, rfl⟩ : ∃ l0, meteredArrival (HostArm.pathsOf r.values.chosen) p.rest p.wake busy.toList.isEmpty p.waiting
-      (r.values.content a.payload.val a.target.val) a seq =
-      some l0 ∧ l0.bring a.payload.val (r.values.carried a.payload.val a.target.val) = l := by
-    split at does
-    · rename_i header kind
-      obtain ⟨⟨time, packet⟩, came, kind⟩ := Option.map_eq_some_iff.mp kind
-      exact absurd kind (frame _ _ came _)
-    · rename_i header kind
-      obtain ⟨⟨time, packet⟩, came, kind⟩ := Option.map_eq_some_iff.mp kind
-      have kind : packet.kind = _ := kind
-      simp only [repays, came, one, kind, repay, repaid, Option.bind_none, ite_self] at does
-      cases does
-    · rw [plain] at does
-      exact Option.map_eq_some_iff.mp does
+  rw [plain] at arrive
   unfold meteredArrival at arrive
   rw [one] at arrive
   split at arrive
@@ -221,11 +199,7 @@ theorem metered_takes (port : OnSpec.Port a.key.time_ns.val input) (plain : Mete
       split at mem
       · rw [List.mem_singleton.mp mem]; rfl
       · cases mem
-    have fresh : a.payload.val ∉ marks := fun mem => absent (valid.2 _ mem).1
-    refine (Lands.Call.mem_marks (R := Role HostArm.Kept) (n := ⟨id, .switch, slot⟩)).trans
-      ((or_congr (and_congr call.mem Landing.bit_iff) Iff.rfl).trans ?_)
-    change ((true = true ∧ _ = _) ∨ _) ∧ (_ ∈ marks ∨ _ = _ ∧ (mark = true ∨ SwitchArrive.marks choice = true)) ∨ _ ∧ _ ∈ marks ↔ _
-    simp only [fresh, and_false, or_false, false_or, true_and, true_or, marks_iff]
+    exact (marks_of (marked := SwitchArrive.marks choice) absent valid rfl rfl call.mem).trans (by rw [marks_iff])
   · rename_i dropped
     have dropped : ¬Stays (choice.map Threshold.policyAction) := fun s => dropped ((stays_iff _).mpr s)
     rw [ite_eq_right dropped]

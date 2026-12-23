@@ -100,6 +100,57 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {m
   {req : Option scalar.SupersededTimer} {id slot : Nat} {input : RoleState Rows .switch} {res : TransitionResult Rows .switch}
   {h : model.TransitionHandler}
 
+theorem sum_of {x y z : U64} (add : U64.checked_add x y = some z) : z.val = x.val + y.val := by
+  have := U64.checked_add_bv_spec x y
+  rw [add] at this
+  exact this.2.1
+
+section
+variable {p : Private (Role HostArm.Kept .switch)} {queue : List Nat} {busy : Option Nat} {marks : List Nat}
+  {l : Landing (Role HostArm.Kept .switch)} {q : image.SwitchQueueState}
+
+/-- **A packet that is no pause frame at a PFC port and no credit return at a credited port joins the queue.** -/
+theorem joining (one : p.rest.queues = [q])
+    (frame : ∀ time packet, r.values.content a.payload.val a.target.val = some (time, packet) → ∀ header, packet.kind = .Pfc header →
+      pfcOf q.pfc = none)
+    (credit : ∀ time packet, r.values.content a.payload.val a.target.val = some (time, packet) → ∀ header, packet.kind = .CreditReturn header →
+      creditOf q.pfc = none)
+    (does : landings (HostArm.pathsOf r.values.chosen) r.values.content r.values.carried .switch ⟨p, queue, busy.toList, marks⟩ a seq = some l) :
+    ∃ l0, queueing (HostArm.pathsOf r.values.chosen) p.rest p.wake busy.toList.isEmpty p.waiting
+      (r.values.content a.payload.val a.target.val) a seq = some l0 ∧
+        l0.bring a.payload.val (r.values.carried a.payload.val a.target.val) = l := by
+  change (match (r.values.content a.payload.val a.target.val).map fun c => c.2.kind with
+    | some (RustTime.image.PacketKind.Pfc _) => pauses r.values.content .switch _ a seq
+    | some (RustTime.image.PacketKind.CreditReturn _) => repays r.values.content .switch _ a seq
+    | _ => (queueing _ p.rest p.wake busy.toList.isEmpty p.waiting (r.values.content a.payload.val a.target.val) a seq).map
+          (·.bring a.payload.val (r.values.carried a.payload.val a.target.val))) = some l at does
+  split at does
+  · rename_i header kind
+    obtain ⟨⟨time, packet⟩, came, kind⟩ := Option.map_eq_some_iff.mp kind
+    have kind : packet.kind = _ := kind
+    simp only [pauses, came, one, kind, frame _ _ came _ kind] at does
+    cases does
+  · rename_i header kind
+    obtain ⟨⟨time, packet⟩, came, kind⟩ := Option.map_eq_some_iff.mp kind
+    have kind : packet.kind = _ := kind
+    simp only [repays, came, one, kind, repay, credit _ _ came _ kind, Option.bind_none, ite_self] at does
+    cases does
+  · exact Option.map_eq_some_iff.mp does
+
+/-- The CE bit of the arriving packet after a step that queues it. -/
+theorem marks_of {marked : Bool} {l : Landing (Role HostArm.Kept .switch)} {place : Nat} (absent : a.payload.val ∉ queue ++ busy.toList)
+    (valid : LocalMarksValid r.image (⟨p, queue, busy.toList, marks⟩ : RoleState Rows .switch)) (joins : l.place = some place)
+    (bit : l.mark = marked)
+    (mem : ∀ {u}, u ∈ l.queue a queue ↔ (l.place.isSome = true ∧ u = a.payload.val) ∨ u ∈ queue) :
+    a.payload.val ∈ (landed (R := Role HostArm.Kept) (n := ⟨id, .switch, slot⟩) r.image a mark seq.val p queue busy marks l).nextState.marked ↔
+      mark = true ∨ marked = true := by
+  have fresh : a.payload.val ∉ marks := fun mem => absent (valid.2 _ mem).1
+  refine (Lands.Call.mem_marks (R := Role HostArm.Kept) (n := ⟨id, .switch, slot⟩)).trans
+    ((or_congr (and_congr mem Landing.bit_iff) Iff.rfl).trans ?_)
+  simp only [fresh, joins, bit, Option.isSome_some, and_false, or_false, false_or, true_and, true_or]
+
+end
+
 /-- **Each packet at a plain switch port is a step of the queue policy and of the discipline.** -/
 theorem switch_takes (port : OnSpec.Port a.key.time_ns.val input) (plain : Plain r.HPCC input.privateState.rest)
     (call : Lands r.image (landings (HostArm.pathsOf r.values.chosen) r.values.content r.values.carried) h
@@ -108,7 +159,6 @@ theorem switch_takes (port : OnSpec.Port a.key.time_ns.val input) (plain : Plain
   obtain ⟨credit, pfc, telemetry⟩ := plain
   obtain ⟨⟨q0, one⟩, clock, _, _⟩ := port
   obtain ⟨p, q, busy, marks, l, call⟩ := call
-  have does := call.does
   have absent := call.absent
   have valid := call.valid
   rw [call.result]
@@ -117,28 +167,10 @@ theorem switch_takes (port : OnSpec.Port a.key.time_ns.val input) (plain : Plain
   have repaid : creditOf q0.pfc = none := by simpa only [onCredit, one, Option.isSome_eq_false_iff, Option.isNone_iff_eq_none] using credit
   have unpaused : pfcOf q0.pfc = none := by
     simpa only [SwitchReady.paused, one, Option.isSome_eq_false_iff, Option.isNone_iff_eq_none] using pfc
-  change (match (r.values.content a.payload.val a.target.val).map fun c => c.2.kind with
-    | some (RustTime.image.PacketKind.Pfc _) => pauses r.values.content .switch _ a seq
-    | some (RustTime.image.PacketKind.CreditReturn _) => repays r.values.content .switch _ a seq
-    | _ => (queueing _ p.rest p.wake busy.toList.isEmpty p.waiting (r.values.content a.payload.val a.target.val) a seq).map
-          (·.bring a.payload.val (r.values.carried a.payload.val a.target.val))) = some l at does
+  obtain ⟨l, arrive, rfl⟩ := joining one (fun _ _ _ _ _ => unpaused) (fun _ _ _ _ _ => repaid) call.does
   have plain (via) : queueing via p.rest = arrival p.rest := by
     unfold queueing; rw [show onCredit p.rest = false from credit, show SwitchReady.paused p.rest = false from pfc]; rfl
-  obtain ⟨l, arrive, rfl⟩ : ∃ l0, arrival p.rest p.wake busy.toList.isEmpty p.waiting (r.values.content a.payload.val a.target.val) a seq =
-      some l0 ∧ l0.bring a.payload.val (r.values.carried a.payload.val a.target.val) = l := by
-    split at does
-    · rename_i header kind
-      obtain ⟨⟨time, packet⟩, came, kind⟩ := Option.map_eq_some_iff.mp kind
-      have kind : packet.kind = _ := kind
-      simp only [pauses, came, one, kind, unpaused] at does
-      cases does
-    · rename_i header kind
-      obtain ⟨⟨time, packet⟩, came, kind⟩ := Option.map_eq_some_iff.mp kind
-      have kind : packet.kind = _ := kind
-      simp only [repays, came, one, kind, repay, repaid, Option.bind_none, ite_self] at does
-      cases does
-    · rw [plain] at does
-      exact Option.map_eq_some_iff.mp does
+  rw [plain] at arrive
   unfold arrival at arrive
   rw [one] at arrive
   split at arrive
@@ -153,11 +185,7 @@ theorem switch_takes (port : OnSpec.Port a.key.time_ns.val input) (plain : Plain
   split at arrive
   · cases arrive
   rename_i act decided
-  have sum {x y z : U64} (add : U64.checked_add x y = some z) : z.val = x.val + y.val := by
-    have := U64.checked_add_bv_spec x y
-    rw [add] at this
-    exact this.2.1
-  refine ⟨q0, time, packet, v, held, arrived, act, one, came, bytes, first, sum count, decided, ?_⟩
+  refine ⟨q0, time, packet, v, held, arrived, act, one, came, bytes, first, sum_of count, decided, ?_⟩
   split at arrive
   · rename_i kept
     rw [ite_eq_left kept]
@@ -166,16 +194,13 @@ theorem switch_takes (port : OnSpec.Port a.key.time_ns.val input) (plain : Plain
     · cases arrive
     rename_i place after charged joins charge
     obtain rfl := Option.some.inj arrive
-    refine ⟨place, after, charged, r.values.carried a.payload.val a.target.val, placed one clock.valid joins, sum charge, rfl, ?_, rfl⟩
-    have fresh : a.payload.val ∉ marks := fun mem => absent (valid.2 _ mem).1
-    refine (Lands.Call.mem_marks (R := Role HostArm.Kept) (n := ⟨id, .switch, slot⟩)).trans
-      ((or_congr (and_congr call.mem Landing.bit_iff) Iff.rfl).trans ?_)
-    change ((true = true ∧ _ = _) ∨ _) ∧ (_ ∈ marks ∨ _ = _ ∧ (mark = true ∨ decide (act = .mark) = true)) ∨ _ ∧ _ ∈ marks ↔ _
-    simp only [fresh, and_false, or_false, false_or, true_and, true_or, decide_eq_true_eq]
+    refine ⟨place, after, charged, r.values.carried a.payload.val a.target.val, placed one clock.valid joins, sum_of charge, rfl, ?_, rfl⟩
+    refine (marks_of (marked := decide (act = .mark)) absent valid rfl rfl call.mem).trans ?_
+    simp only [decide_eq_true_eq]
   · rename_i dropped
     rw [ite_eq_right dropped]
     obtain ⟨dropped, count, rfl⟩ := Option.map_eq_some_iff.mp arrive
-    refine ⟨dropped, sum count, rfl, ?_⟩
+    refine ⟨dropped, sum_of count, rfl, ?_⟩
     simp only [← one]
     rfl
 
