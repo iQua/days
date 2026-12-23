@@ -27,6 +27,7 @@ structure Kept (n : Node) (look : σ → Nat → Option α) (gt lt : σ) (a : α
   was : look lt 0 = some a
   put : ∀ v j, look (b v) j = if j = (home n).val then some v else look gt j
   put' : ∀ v, look (b' v) 0 = some v
+  mine : ∀ v, Mine n look (b v) (b' v)
 
 inductive Lend (n : Node) (look : σ → Nat → Option α) (gt lt : σ) : α × (α → σ) → α × (α → σ) → Prop
   | mk {a b b'} : Kept n look gt lt a b b' → Lend n look gt lt (a, b) (a, b')
@@ -38,7 +39,7 @@ theorem lend {x y : α × (α → σ)} (M : Mine n look gt lt) (one : look gt (h
     (two : look lt 0 = some y.1 ∧ ∀ v j, look (y.2 v) j = if j = 0 then some v else look lt j) : Lend n look gt lt x y := by
   obtain ⟨x, b⟩ := x; obtain ⟨y, b'⟩ := y
   cases (M _ two.1).symm.trans one.1
-  exact .mk ⟨two.1, one.2, fun v => (two.2 v 0).trans (ite_eq_left rfl)⟩
+  exact .mk ⟨two.1, one.2, fun v => (two.2 v 0).trans (ite_eq_left rfl), fun v a h => by simp_all⟩
 
 theorem set_look {l : List α} {i : Nat} {a : α} (h : l[i]? = some a) (v : α) (j : Nat) :
     (l.set i v)[j]? = if j = i then some v else l[j]? := by
@@ -48,12 +49,12 @@ theorem set_look {l : List α} {i : Nat} {a : α} (h : l[i]? = some a) (v : α) 
   · subst e; simp [this]
   · simp [e, Ne.symm e]
 
-@[agree] theorem index_mut_agree {v v' : alloc.vec.Vec α} {g₀ l₀} (T : Table n vec g₀ l₀ v v') :
+@[agree] theorem index_mut_agree {v v' : alloc.vec.Vec α} (M : Mine n vec v v') :
     Agree (Lend n vec v v') (alloc.vec.Vec.index_mut one v (home n)) (alloc.vec.Vec.index_mut one v' 0#usize) := by
   rintro ⟨_, _⟩ ⟨_, _⟩ x y
   have ⟨x, bx⟩ := SwitchArm.taken x
   have ⟨y, by'⟩ := SwitchArm.taken y
-  refine lend T.mine ⟨x, fun v j => ?_⟩ ⟨y, fun v j => ?_⟩
+  refine lend M ⟨x, fun v j => ?_⟩ ⟨y, fun v j => ?_⟩
   · simp only [vec, bx]; exact set_look x v j
   · simp only [vec, by']; exact set_look y v j
 
@@ -61,11 +62,11 @@ theorem slice_get {v : Slice α} {i : Usize} {a} (h : Slice.index_usize v i = ok
   unfold Slice.index_usize at h
   cases e : v.val[i.val]? <;> simp_all
 
-@[agree] theorem slice_index_agree {v v' : Slice α} {g₀ l₀} (T : Table n slice g₀ l₀ v v') :
+@[agree] theorem slice_index_agree {v v' : Slice α} (M : Mine n slice v v') :
     Agree Eq (Slice.index_usize v (home n)) (Slice.index_usize v' 0#usize) := fun _ _ x y =>
-  Option.some.inj ((slice_get x).symm.trans (T.mine _ (slice_get y)))
+  Option.some.inj ((slice_get x).symm.trans (M _ (slice_get y)))
 
-@[agree] theorem slice_index_mut_agree {v v' : Slice α} {g₀ l₀} (T : Table n slice g₀ l₀ v v') :
+@[agree] theorem slice_index_mut_agree {v v' : Slice α} (M : Mine n slice v v') :
     Agree (Lend n slice v v') (Slice.index_mut_usize v (home n)) (Slice.index_mut_usize v' 0#usize) := by
   rintro ⟨_, _⟩ ⟨_, _⟩ x y
   unfold Slice.index_mut_usize at x y
@@ -73,7 +74,7 @@ theorem slice_get {v : Slice α} {i : Usize} {a} (h : Slice.index_usize v i = ok
   obtain ⟨_, j, e⟩ := bound y; cases same e
   have x := slice_get i
   have y := slice_get j
-  refine lend T.mine ⟨x, fun v j => ?_⟩ ⟨y, fun v j => ?_⟩
+  refine lend M ⟨x, fun v j => ?_⟩ ⟨y, fun v j => ?_⟩
   · simp only [slice, Slice.set_val_eq]; exact set_look x v j
   · simp only [slice, Slice.set_val_eq]; exact set_look y v j
 
