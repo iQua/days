@@ -53,6 +53,40 @@ theorem Vetted.receiver {im : image.SimulationImage} (vetted : Vetted im) {s : i
   simp only [Bool.and_eq_true, decide_eq_true_eq, and_assoc] at valid
   exact (SwiftProof.validate_receiver_state_sound q _ r _ _ _ _ ⟨valid.2.1, valid.2.2.1⟩ valid.2.2.2.1 state).2.2.1
 
+/-- What a Swift receiver never changes: its flow, its configuration and the packet of its drain timer. -/
+def setup (r : image.SwiftReceiverState) : event.FlowId × SwiftSpec.ReceiverConfig × event.PayloadId :=
+  (r.flow, receiverConfigOf r, r.drain_timer_payload)
+
+/-- **The Swift receiver `r` of a run is in a valid state**, and the image gave it its configuration. -/
+def Ringed (net : image.SimulationImage) (r : image.SwiftReceiverState) : Prop :=
+  RingInv r ∧ ∃ s ∈ net.host_states.val, ∃ r₀ ∈ (receiversOf s).swift, setup r = setup r₀
+
+/-- Data does not change the configuration of the receiver. -/
+theorem on_data_setup {r : image.SwiftReceiverState} {stop now size : U64} {header : image.SwiftDataHeader} :
+    Sizes.Holds (swift.on_data r stop now size header) fun v => setup v.2 = setup r := by
+  have one : Sizes.Holds (swift.reserve_rx_pool r stop now size) fun v => setup v.2 = setup r := by
+    unfold swift.reserve_rx_pool; dsimp only; unwind; all_goals rfl
+  have two : ∀ (r : image.SwiftReceiverState) psn, Sizes.Holds (swift.apply_gbn_receive r now psn size)
+      fun v => setup v.2 = setup r := by
+    intro r psn; unfold swift.apply_gbn_receive; unwind; all_goals rfl
+  unfold swift.on_data
+  unwind
+  all_goals first
+    | rfl
+    | exact one _ ‹swift.reserve_rx_pool _ _ _ _ = ok _›
+    | (have last := ‹(ite _ (ok _) (ok _) : Result image.SwiftReceiverState) = ok _›
+       split at last <;> (cases same last
+                          exact (two _ _ _ ‹swift.apply_gbn_receive _ _ _ _ = ok _›).trans
+                            (one _ ‹swift.reserve_rx_pool _ _ _ _ = ok _›)))
+
+/-- A drain does not change the configuration of the receiver. -/
+theorem on_drain_setup {r : image.SwiftReceiverState} {stop now : U64} :
+    Sizes.Holds (swift.on_drain r stop now) fun v => setup v.2 = setup r := by
+  unfold swift.on_drain
+  dsimp only
+  unwind
+  all_goals rfl
+
 /-! ## The other transports refuse a Swift pair -/
 
 section

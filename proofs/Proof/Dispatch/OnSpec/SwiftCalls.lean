@@ -14,6 +14,9 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm HostArm Assembly
 open SwiftProof (SenderInv RingInv)
 
+attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
+  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+
 variable {HeapT M A Y : Type}
 
 /-- **A call at a host in a run with Swift.** -/
@@ -185,7 +188,7 @@ theorem swift_moves (hpcc : r.HPCC = false) (names : Named input.privateState.re
 /-! ## The receivers -/
 
 /-- **Each Swift receiver of the host is in a valid state.** -/
-def Rings (k : HostArm.Kept) : Prop := ∀ r ∈ (receiversOf k.state).swift, RingInv r
+def Rings (net : image.SimulationImage) (k : HostArm.Kept) : Prop := ∀ r ∈ (receiversOf k.state).swift, Ringed net r
 
 /-- A call of a run without Swift leaves the Swift receivers as they are. -/
 theorem common_swift (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
@@ -238,18 +241,61 @@ theorem common_swift (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescripto
     obtain ⟨_, _, _, _, _, call⟩ := call
     exact absurd call.switch (by simp)
 
+/-- The configuration of the receiver, on the call of the arm. -/
+theorem received_setup {node : event.NodeId} {count stop received next sourced received' next' sourced' : U64}
+    {packet : image.PacketDescriptor} {header : image.SwiftDataHeader} {full idle pending wake : Bool}
+    {r r' : image.SwiftReceiverState} {out : scalar.swift.DataOut}
+    (run : scalar.swift.receive_data node count a packet header stop full r received next sourced idle pending =
+      ok (.Ok out, r', received', next', sourced', wake)) : setup r' = setup r := by
+  have run := swift_received_plain run
+  obtain ⟨reply, ready, drain, token, record⟩ := out
+  unfold scalar.swift.receive_data at run
+  obtain ⟨⟨r1, r2⟩, step, run⟩ := bound run
+  have fixed := on_data_setup _ step
+  simp only [uncurry] at run
+  obtain ⟨r3, _, run⟩ := bound run
+  cases r3 with
+  | Err e => simp at run
+  | Ok took =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, lift] at run
+  obtain ⟨r4, _, run⟩ := bound run
+  cases r4 with
+  | Err e => simp at run
+  | Ok total =>
+  simp only [bind_ok] at run
+  cases word : took.feedback with
+  | none =>
+    simp only [word, Bool.false_eq_true, ite_false] at run
+    obtain ⟨level, _, run⟩ := bound run
+    cases same run
+    exact fixed
+  | some fb =>
+    simp only [word, Bool.false_eq_true, ite_false] at run
+    obtain ⟨⟨r5, n1, s1⟩, _, run⟩ := bound run
+    simp only [uncurry] at run
+    cases r5 with
+    | Err e => simp at run
+    | Ok id =>
+    simp only [bind_ok] at run
+    obtain ⟨_, _, run⟩ := bound run
+    obtain ⟨_, _, run⟩ := bound run
+    obtain ⟨_, _, run⟩ := bound run
+    obtain ⟨_, _, run⟩ := bound run
+    cases same run
+    exact fixed
+
 /-- **Each call keeps the Swift receivers of its host valid.** -/
-theorem swift_rings (call : SwiftCall r h id slot a mark input seq rows req res) (old : Rings input.privateState.rest) :
-    Rings res.nextState.privateState.rest := by
-  have keep : ∀ {k : HostArm.Kept}, k.state.swift_receivers = input.privateState.rest.state.swift_receivers → Rings k := by
+theorem swift_rings (call : SwiftCall r h id slot a mark input seq rows req res) {net : image.SimulationImage}
+    (old : Rings net input.privateState.rest) : Rings net res.nextState.privateState.rest := by
+  have keep : ∀ {k : HostArm.Kept}, k.state.swift_receivers = input.privateState.rest.state.swift_receivers → Rings net k := by
     intro k same
     unfold Rings receiversOf at old ⊢
     rw [same]; exact old
   have one : ∀ {k : HostArm.Kept} {rs : image.SwiftHostReceivers} {position : Usize} {r r' : image.SwiftReceiverState},
       input.privateState.rest.state.swift_receivers = some rs → rs.receivers.val[position.val]? = some r →
-      (RingInv r → RingInv r') → k.state.swift_receivers = some { receivers := rs.receivers.set position r' } → Rings k := by
+      (Ringed net r → Ringed net r') → k.state.swift_receivers = some { receivers := rs.receivers.set position r' } → Rings net k := by
     intro k rs position r r' has here step wrote
-    have all : ∀ r ∈ rs.receivers.val, RingInv r := by
+    have all : ∀ r ∈ rs.receivers.val, Ringed net r := by
       intro r mem; exact old r (by simpa [receiversOf, has] using mem)
     intro r1 mem
     simp only [receiversOf, wrote] at mem
@@ -266,7 +312,8 @@ theorem swift_rings (call : SwiftCall r h id slot a mark input seq rows req res)
   | data _ does follows =>
     rw [follows.rest]
     obtain ⟨_, _, rs, _, _, _, _, _, _, _, _, _, _, _, _, has, _, here, _, _, step, rfl, _⟩ := does
-    exact one has here (fun usual => by obtain ⟨_, _, _, _, _, inv⟩ := swift_received_spec usual step; exact inv) rfl
+    exact one has here (fun ⟨usual, s, inS, r₀, inR, eq⟩ => ⟨(swift_received_spec usual step).choose_spec.2.2.2.2,
+      s, inS, r₀, inR, (received_setup step).trans eq⟩) rfl
   | feedback _ does follows =>
     rw [follows.rest]
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, at', step, rfl, _⟩ := does
@@ -278,7 +325,8 @@ theorem swift_rings (call : SwiftCall r h id slot a mark input seq rows req res)
   | drain _ does follows =>
     rw [follows.rest]
     obtain ⟨_, _, _, _, _, has, _, here, _, step, rfl⟩ := does
-    exact one has here (fun usual => by obtain ⟨_, _, _, _, inv⟩ := drain_spec usual step; exact inv) rfl
+    exact one has here (fun ⟨usual, s, inS, r₀, inR, eq⟩ => ⟨(drain_spec usual step).choose_spec.2.2.2,
+      s, inS, r₀, inR, (on_drain_setup _ step).trans eq⟩) rfl
   | alarm _ _ _ does follows =>
     rw [follows.rest]
     cases does with

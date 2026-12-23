@@ -17,7 +17,7 @@ open SwiftProof (SenderInv RingInv senderConfigOf)
 def Healthy (net : image.SimulationImage) : ∀ n : NodeDescriptor, RoleState Rows n.kind → Prop
   | ⟨id, .host, slot⟩, st =>
     (∀ s₀, net.host_states.val[slot]? = some s₀ → List.Forall₂ SwiftKept s₀.generators.val st.privateState.rest.state.generators.val) ∧
-      Rings st.privateState.rest ∧ (Unstaged net → Senders net ⟨id, .host, slot⟩ st) ∧ Listens net st.privateState.rest.state.tcp_receivers
+      Rings net st.privateState.rest ∧ (Unstaged net → Senders net ⟨id, .host, slot⟩ st) ∧ Listens net st.privateState.rest.state.tcp_receivers
   | ⟨_, .switch, _⟩, _ => True
 
 private theorem compose {T : Type} {P Q : T → T → Prop} (step : ∀ {x y z}, P x y → Q y z → P x z) {l m n : List T}
@@ -157,7 +157,7 @@ theorem healthy {im : image.SimulationImage} {via : Wiring.Choices} {mode : scal
       · cases first.symm.trans first'
         rw [same.1]; exact List.forall₂_same.mpr fun g mem => vetted.sender inS mem
       · unfold Rings receiversOf
-        rw [same.2.1]; exact fun r mem => vetted.receiver inS mem
+        rw [same.2.1]; exact fun r mem => ⟨vetted.receiver inS mem, s₀, inS, r, mem, rfl⟩
       · cases first.symm.trans first'
         rw [same.1]; exact List.forall₂_same.mpr (started p bound s₀ inS)
       · rw [same.2.2]; exact heard bound s₀ inS
