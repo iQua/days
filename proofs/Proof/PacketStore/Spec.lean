@@ -30,7 +30,8 @@ from the sources below, not from the Rust.
   replacement.
 * Release removes the packet from the store. A step that fails leaves the store unchanged.
 * The transmission count is a 64-bit word. A start that would exceed `2^64 − 1` is an error.
-* A store holds fewer than `2^32 − 1` packets: its slab numbers slots in 32 bits.
+* A store holds at most `2^30` packets: its index stops growing at `2^31` buckets, and its slab
+  numbers slots in 32 bits.
 -/
 
 namespace StoreSpec

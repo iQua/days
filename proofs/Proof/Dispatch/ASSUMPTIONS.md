@@ -1671,8 +1671,10 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      [SwitchRepaid.lean](SwitchRepaid.lean)). Both frames end here.
    - With HPCC the record of the packet is in the telemetry of the port before the
      packet arrives. A packet that joins brings it into the row
-     (`Landing.bring`), as the run lists it for this arrival. A packet that is
-     dropped takes its record along (`drop_emptied`, [SwitchDrop.lean](SwitchDrop.lean)).
+     (`Landing.bring`), as the run lists it for this arrival. When a packet is
+     dropped, the records of the other packets stay (`drop_emptied`,
+     [SwitchDrop.lean](SwitchDrop.lean)). No theorem says that its own record goes, as
+     explained above.
    - With spraying the monitor finds the incoming link on the path that the run chose for
      the packet (`entered`, [SwitchMeter.lean](SwitchMeter.lean)). A packet that is dropped
      and leaves the table loses its choice, and no other packet does (`retired_paths`).

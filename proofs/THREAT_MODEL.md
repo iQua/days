@@ -154,6 +154,9 @@ CPU-1 and CPU-16 exercise the same backend.
   A row names its event and fixes the state, the events and the cancelled timer
   (`Proof/Dispatch/ASSUMPTIONS.md` says what is fixed elsewhere). For the wake-ups and times of a switch and for the records of a step
   it is the model of the shipped handlers that fixes them, not a specification.
+  `accepted_run`, `accepted_on_spec`, `accepted_swift_on_spec` and `accepted_spraying_on_spec`
+  state these theorems for an image that passed the checks of the validator (`Accepted`).
+  [Accept](Proof/Accept/ASSUMPTIONS.md) lists the facts that only review or the compiler gives.
   Not covered are a run that returns an error, whether a run returns, the step from the final state to the `RunResult`, and the trace rows of
   the schedulers, the ECN queues and the transports. The extraction has
   debug assertions on, so a release build that would fail one is not covered.
