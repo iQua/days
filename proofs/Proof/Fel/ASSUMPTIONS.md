@@ -187,15 +187,17 @@ are explicit.
    the extracted body. `RadixFutureEvents::new` and its call in
    `promotion_buffers` remain a reviewed allocation (item 1).
 3. The calls to this queue are outside this group. The event loop of
-   `scalar.rs` and its nine handlers are extracted, and the
-   [dispatch proof](../Dispatch/ASSUMPTIONS.md) covers them for a run that
-   returns without an error: the stop and horizon check, the timer that a
-   handler cancels, the order of the effects and the insertion of the
-   children. These points remain premises there: the loader returned the
-   queue with the initial events, the containers meet the contracts above,
-   the queue fits into memory, and the driver runs this image with the
-   shipped dispatcher. The last point is reviewed. CPU scheduling and the
-   device queues are covered by identity tests.
+   `scalar.rs` and its nine handlers are extracted, and the [dispatch
+   proof](../Dispatch/ASSUMPTIONS.md) covers them for a run that returns
+   without an error: the stop and horizon check, the timer that a handler
+   cancels, the order of the effects and the insertion of the children.
+   These points remain premises there: the loader returned the queue with
+   the initial events, the containers meet the contracts above, the queue
+   fits into memory, and the driver runs this image with the shipped
+   dispatcher. The last point is reviewed. The step from the final state to
+   the `RunResult`, which a checkpoint is made from, is reviewed and not
+   proved. CPU scheduling and the device queues are covered by identity
+   tests.
 
 There are zero known counterexamples to the stated refinements. Immediate
 rejection of *every* duplicate by raw `insert` would be false. The model
