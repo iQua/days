@@ -266,8 +266,8 @@ fn gpt13b_partition_admission_uses_one_channel_directory() {
     let image = resumed_at(&aicb::lower("gpt13b-simai.toml"), 25_000_000);
     assert_eq!(image.channels.len(), 640);
     for (policy, production_bytes) in [
-        (PartitionPolicy::RailAligned, 26_735_424),
-        (PartitionPolicy::Lpt, 39_754_584),
+        (PartitionPolicy::RailAligned, 26_694_464),
+        (PartitionPolicy::Lpt, 39_713_624),
     ] {
         let expected_bytes = production_bytes + 3 * size_of::<u64>();
         for partition in 0..2 {

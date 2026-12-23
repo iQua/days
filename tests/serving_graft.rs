@@ -288,6 +288,97 @@ fn plain_generators_keep_their_slots_when_the_first_stage_arrives() {
     validate(run.image(), Backend::Scalar).unwrap();
 }
 
+/// `kv` over another transport: `tables` replaces the DCQCN and RoCE tables.
+fn kv_over(flow_type: &str, tables: &str, src: u64, stream: u32) -> Workload {
+    let mut w = kv(src, 4, 90_000, stream);
+    let t = &mut w.transports[0];
+    t.flow_type = flow_type.into();
+    t.traffic = format!("{}{tables}", t.traffic.split_once("[dcqcn]").unwrap().0);
+    w
+}
+
+/// Graft a transfer to host 4 while an earlier one to the same host is under way. `rows` renders
+/// the host's per-flow tables, one entry per flow.
+fn receivers_survive_a_graft(
+    flow_type: &str,
+    tables: &str,
+    rows: impl Fn(&SimulationImage) -> Vec<(u64, String)>,
+) {
+    let mut run = Graft::new(MINI, None, &[], 9000, 1000).unwrap();
+    let first = kv_over(flow_type, tables, 0, 1);
+    run.graft(1000, &first).unwrap();
+    let fresh = rows(run.image());
+    for _ in 0..5 {
+        advance(&mut run);
+    }
+    let live = rows(run.image());
+    assert_eq!(live.len(), 1);
+    assert_ne!(live, fresh, "the first transfer must be under way");
+    let second = run.graft(5000, &kv_over(flow_type, tables, 2, 2)).unwrap();
+    let both = rows(run.image());
+    assert_eq!(both.len(), 2);
+    assert_eq!(both[..1], live);
+    assert!(second.flows.contains(&(both[1].0 as usize)));
+    validate(run.image(), Backend::Scalar).unwrap();
+    // The marker on host 4 finishes only if both receivers complete.
+    while run.next_stop_ns().is_some() {
+        advance(&mut run);
+    }
+    let host = &run.image().host_states[4];
+    assert_eq!(host.generators.len(), 2);
+    for g in &host.generators {
+        assert_eq!(g.next_emission.status, GeneratorStatus::Finished);
+    }
+}
+
+#[test]
+fn tcp_receivers_keep_their_state_and_order_across_a_graft() {
+    receivers_survive_a_graft("TCP", "[tcp]\ncc_algorithm = \"TCPReno\"\n", |image| {
+        let receivers = image.host_states[4].tcp_receivers.iter();
+        receivers.map(|r| (r.flow.0, format!("{r:?}"))).collect()
+    });
+}
+
+#[test]
+fn selective_receivers_keep_their_state_and_order_across_a_graft() {
+    let tables = r#"
+[roce]
+congestion_control = "none"
+recovery = "selective"
+reorder_packets = 32
+retry_limit = 16
+retransmit_timeout_ns = 100000
+ack_size_bytes = 64
+"#;
+    receivers_survive_a_graft("RoCE", tables, |image| {
+        let selective = image.host_states[4].roce_selective.as_ref().unwrap();
+        let receivers = selective.receivers.iter();
+        receivers.map(|r| (r.flow.0, format!("{r:?}"))).collect()
+    });
+}
+
+#[test]
+fn an_hpcc_transport_is_refused_before_it_is_lowered() {
+    let mut run = Graft::new(MINI, None, &[], 9000, 1000).unwrap();
+    let before = run.image().clone();
+    let tables = r#"
+[roce]
+congestion_control = "hpcc"
+retransmit_timeout_ns = 0
+[hpcc]
+base_rtt_ns = 10000
+max_rate_bps = 400000000000
+"#;
+    let w = kv_over("RoCE", tables, 0, 1);
+    for error in [
+        run.lower_fragment(&w).unwrap_err(),
+        run.graft(1000, &w).unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("HPCC"), "{error}");
+    }
+    assert_eq!(run.image(), &before);
+}
+
 #[test]
 fn a_custom_fabric_rejects_a_pause_cycle_across_fragments_atomically() {
     // Each shortest route takes two clockwise links. The fifth closes the cycle,
