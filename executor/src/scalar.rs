@@ -1270,19 +1270,27 @@ fn insert_children<H: PendingHeap, M: TimerMap>(
     Ok(())
 }
 
-/// Whether `image` carries any HPCC sender, receiver, or participating INT switch egress.
+/// Whether `image` has any HPCC sender, host state, switch telemetry, or packet.
 /// Decided once per image before the event loop so non-HPCC runs pay zero HPCC overhead.
 pub(crate) fn image_has_hpcc(image: &SimulationImage) -> bool {
-    hosts_have_hpcc(&image.host_states) || switches_have_int(&image.switch_states)
+    hpcc::hosts_have_hpcc(&image.host_states)
+        || switches_have_int(&image.switch_states)
+        || packets_have_hpcc(&image.initial_packets)
 }
 
-fn hosts_have_hpcc(hosts: &[HostState]) -> bool {
-    let mut host = 0;
-    while host < hosts.len() {
-        if hosts[host].hpcc_state().is_some() {
+fn packets_have_hpcc(packets: &[PacketDescriptor]) -> bool {
+    let mut packet = 0;
+    while packet < packets.len() {
+        if matches!(
+            packets[packet].kind,
+            PacketKind::HpccData(_)
+                | PacketKind::HpccAck(_)
+                | PacketKind::HpccNack(_)
+                | PacketKind::HpccPacingTimer
+        ) {
             return true;
         }
-        host += 1;
+        packet += 1;
     }
     false
 }
@@ -2319,7 +2327,7 @@ fn start_queues(
     Ok(())
 }
 
-fn owns_selective_roce(hosts: &[HostState]) -> bool {
+pub(crate) fn owns_selective_roce(hosts: &[HostState]) -> bool {
     let mut slot = 0;
     while slot < hosts.len() {
         if hosts[slot].has_selective_roce() {

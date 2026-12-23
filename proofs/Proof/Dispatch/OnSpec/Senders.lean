@@ -61,8 +61,8 @@ theorem started {im : image.SimulationImage} {via : Wiring.Choices} (p : Start.P
     exact Good.start mode config (controlled _ control) (asked.1 back none')
   · obtain ⟨_, _, _, _, _, _, _, check⟩ := bound.rated s inS g inG d kind
     exact Fed.start kind check
-  · obtain ⟨⟨_, _, config⟩, ⟨_, _, state⟩, closed⟩ := bound.windows s inS g inG q kind
-    exact Holding.of (HpccProof.admitted config state closed)
+  · obtain ⟨⟨_, _, config⟩, ⟨_, _, state⟩⟩ := bound.windows s inS g inG q kind
+    exact Holding.of (HpccProof.admitted config state)
 
 section
 variable {net : image.SimulationImage} {slot : Nat} {k : HostArm.Kept} (now : OccursAt net slot k)

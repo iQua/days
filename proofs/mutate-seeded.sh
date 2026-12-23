@@ -13,8 +13,10 @@ if [[ $1 == matrix ]]; then
   matrix=executor/src/seeded_matrix.rs
   mutate restore-skip "$matrix" Select.restore_from \
     'if point < start {' 'if point <= start {' "\`show\` tactic failed"
-  mutate search-bound "$matrix" Search.search_loop \
-    'if cumulative[middle] <= point {' 'if cumulative[middle] < point {' 'unsolved goals'
+  mutate search-quarter "$matrix" Search.quarters_loop \
+    'cumulative[base + 3 * quarter] <= point' 'cumulative[base + 3 * quarter] < point' 'unsolved goals'
+  mutate search-bound "$matrix" Search.scan_loop \
+    'cumulative[index] <= point' 'cumulative[index] < point' 'unsolved goals'
   mutate zipf-weight "$matrix" Weigh.weigh_loop_refines \
     'ZIPF_SCALE / (order[index] + 1)' 'ZIPF_SCALE / (order[index] + 2)' "Tactic \`rewrite\` failed"
   mutate shuffle-range "$matrix" Shuffle.shuffle_loop_refines \

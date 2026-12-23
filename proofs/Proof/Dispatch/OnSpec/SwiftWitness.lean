@@ -53,8 +53,9 @@ theorem vetted : OnSpec.Vetted compiled := by
     look [] at ms
     rcases ms with rfl | rfl <;> look [HostArm.receiversOf] at mr
     subst mr
-    refine ⟨hosts[0], by look [], _, by look [hosts]; rfl, _, ?_, rfl, some packets[1], 0#usize, 0#usize, ?_⟩
+    refine ⟨hosts[0], by look [], _, by look [hosts]; rfl, _, ?_, rfl, some packets[1], 0#usize, 0#usize, ?_, ?_⟩
     · rfl
+    · rintro _ ⟨⟩; look []
     · check []
 
 /-- **The premises of `swift_run_on_spec` about the image hold together.** -/

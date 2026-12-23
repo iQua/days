@@ -936,6 +936,7 @@ results = [
   "DispatchProof.OnSpec.dispatch_copies",
   "DispatchProof.OnSpec.feedback_injected",
   "DispatchProof.OnSpec.feedback_noted",
+  "DispatchProof.OnSpec.earliest_least",
   "DispatchProof.OnSpec.feedback_start",
   "DispatchProof.OnSpec.times_sorted",
   "DispatchProof.OnSpec.path_of_choice",

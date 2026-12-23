@@ -271,20 +271,53 @@ fn pfc_rows(image: &SimulationImage) -> impl Iterator<Item = (usize, PfcRow<'_>)
 
 /// Whether the image carries any hop-by-hop credit flow-control state or in-flight credit returns.
 pub(crate) fn image_has_credit(image: &SimulationImage) -> bool {
-    image
-        .host_states
-        .iter()
-        .any(|state| state.credit_state().is_some())
-        || image.switch_states.iter().any(|state| {
-            state
-                .queues
-                .iter()
-                .any(|queue| queue.credit_state().is_some())
-        })
-        || image
-            .initial_packets
-            .iter()
-            .any(|packet| matches!(packet.kind, crate::PacketKind::CreditReturn(_)))
+    hosts_have_credit(&image.host_states)
+        || switches_have_credit(&image.switch_states)
+        || packets_return_credit(&image.initial_packets)
+}
+
+fn hosts_have_credit(hosts: &[crate::HostState]) -> bool {
+    let mut host = 0;
+    while host < hosts.len() {
+        if hosts[host].credit_state().is_some() {
+            return true;
+        }
+        host += 1;
+    }
+    false
+}
+
+fn switches_have_credit(switches: &[crate::SwitchState]) -> bool {
+    let mut switch = 0;
+    while switch < switches.len() {
+        if queues_have_credit(&switches[switch].queues) {
+            return true;
+        }
+        switch += 1;
+    }
+    false
+}
+
+fn queues_have_credit(queues: &[crate::SwitchQueueState]) -> bool {
+    let mut queue = 0;
+    while queue < queues.len() {
+        if queues[queue].credit_state().is_some() {
+            return true;
+        }
+        queue += 1;
+    }
+    false
+}
+
+fn packets_return_credit(packets: &[crate::PacketDescriptor]) -> bool {
+    let mut packet = 0;
+    while packet < packets.len() {
+        if matches!(packets[packet].kind, crate::PacketKind::CreditReturn(_)) {
+            return true;
+        }
+        packet += 1;
+    }
+    false
 }
 
 /// Whether the image carries any PFC state (switch queues or host egress), which is exactly when

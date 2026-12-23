@@ -172,7 +172,11 @@ theorem flag_telemetric {HPCC : Bool} (run : scalar.image_has_hpcc im = ok HPCC)
   obtain ⟨hosts, _, run⟩ := bound run
   cases hosts with
   | true => simp at run
-  | false => exact switches_quiet _ rfl run s (by simpa using inS) q inQ
+  | false =>
+  obtain ⟨telemetry, switches, run⟩ := bound run
+  cases telemetry with
+  | true => simp at run
+  | false => exact switches_quiet _ rfl switches s (by simpa using inS) q inQ
 
 /-! ## Ports -/
 

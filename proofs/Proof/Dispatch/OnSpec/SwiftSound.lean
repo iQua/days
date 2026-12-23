@@ -24,6 +24,7 @@ structure Vetted (im : image.SimulationImage) : Prop where
       RustSwift.validate.swift.validate_sender_timers g q gated token ticks timeouts due = ok (.Ok ())
   receivers : ∀ s ∈ im.host_states.val, ∀ r ∈ (receiversOf s).swift, ∃ h ∈ im.host_states.val, ∃ g ∈ h.generators.val,
     ∃ q, g.flow = r.flow ∧ g.kind = .Swift q ∧ ∃ (token : Option image.PacketDescriptor) (ticks head : Usize),
+      (∀ d, token = some d → d ∈ im.initial_packets.val ∧ d.id = r.drain_timer_payload) ∧
       RustSwift.validate.swift.validate_receiver_state q g.bytes_emitted r im.stop_time_ns token ticks head = ok (.Ok ())
 
 /-- **The state of a Swift sender**, as the specification has it. -/
@@ -46,7 +47,7 @@ theorem Vetted.sender {im : image.SimulationImage} (vetted : Vetted im) {s : ima
 /-- The checks of the validator put each Swift receiver in a valid state. -/
 theorem Vetted.receiver {im : image.SimulationImage} (vetted : Vetted im) {s : image.HostState} (host : s ∈ im.host_states.val)
     {r : image.SwiftReceiverState} (mem : r ∈ (receiversOf s).swift) : RingInv r := by
-  obtain ⟨h, inH, g, inG, q, _, kind, _, _, _, state⟩ := vetted.receivers s host r mem
+  obtain ⟨h, inH, g, inG, q, _, kind, _, _, _, _, state⟩ := vetted.receivers s host r mem
   obtain ⟨_, _, _, _, _, _, config, _⟩ := vetted.senders h inH g inG q kind
   obtain ⟨valid, _⟩ := SwiftProof.validate_sender_config_sound q _ _ config
   unfold SwiftSpec.validSenderConfig at valid

@@ -445,7 +445,7 @@ theorem steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} {mode 
     | true => exact monitored_metered p checked telemetry rfl start run f mem
     | false => exact monitored p checked telemetry rfl start run f mem
   have links := linking p checked checks.recovery separate checks.stages rfl fits (fun mem => (staged mem).2.2.2) start run f mem
-  have telemetry := fun on : r.HPCC = true => receiving (checks.hpcc (on ▸ flag)).receivers start run f mem
+  have telemetry := fun on : r.HPCC = true => receiving (checks.hpcc (on ▸ flag)).receiving start run f mem
   obtain ⟨⟨id, role, slot⟩, e, input, res⟩ := f
   simp only at member parent called pending eq time
   subst parent

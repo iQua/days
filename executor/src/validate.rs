@@ -1498,17 +1498,12 @@ fn validate_credit<'image>(
                 }
             }
             NodeKind::Switch => {
-                for (queue_index, queue) in image.switch_states[owner.state_slot as usize]
-                    .queues
-                    .iter()
-                    .enumerate()
-                {
-                    if queue.pfc_state().is_some() {
-                        return Err(ValidationError::new(format!(
-                            "switch node {:?} queue {queue_index} cannot mix PFC state with hop-by-hop credit flow control",
-                            owner.id
-                        )));
-                    }
+                let queues = &image.switch_states[owner.state_slot as usize].queues;
+                if let Some(queue_index) = credit::pausing(queues) {
+                    return Err(ValidationError::new(format!(
+                        "switch node {:?} queue {queue_index} cannot mix PFC state with hop-by-hop credit flow control",
+                        owner.id
+                    )));
                 }
             }
         }
@@ -2719,8 +2714,7 @@ fn validate_generators(
                     )));
                 }
                 previous_roce_receiver = Some(receiver_flow);
-                let target = flow(image, receiver_flow).map(|flow| flow.target);
-                if target != Some(owner.id)
+                if !senders::hears(&image.flows, owner.id, receiver_flow)
                     || roce_receiver_owners
                         .insert(receiver_flow, owner.id)
                         .is_some()
@@ -2771,8 +2765,7 @@ fn validate_generators(
                     )));
                 }
                 previous_receiver = Some(receiver_flow);
-                let target = flow(image, receiver_flow).map(|f| f.target);
-                if target != Some(owner.id)
+                if !senders::hears(&image.flows, owner.id, receiver_flow)
                     || roce_receiver_owners.contains_key(&receiver_flow)
                     || roce_selective_receiver_owners
                         .insert(receiver_flow, owner.id)
@@ -2802,8 +2795,7 @@ fn validate_generators(
                     )));
                 }
                 previous_swift_receiver = Some(receiver_flow);
-                let target = flow(image, receiver_flow).map(|flow| flow.target);
-                if target != Some(owner.id)
+                if !senders::hears(&image.flows, owner.id, receiver_flow)
                     || roce_receiver_owners.contains_key(&receiver_flow)
                     || roce_selective_receiver_owners.contains_key(&receiver_flow)
                     || swift_receiver_owners
@@ -6508,10 +6500,7 @@ fn validate_events(
                             event.payload, expected_owner
                         )));
                     }
-                    if !packet.kind.is_data()
-                        && !packet.kind.is_timer_token()
-                        && packet.kind != PacketKind::StageNotify
-                    {
+                    if !senders::tick(packet) {
                         return Err(ValidationError::new(format!(
                             "PacingTimer event {index} references non-data payload {:?}",
                             event.payload
@@ -7048,36 +7037,17 @@ fn validate_hpcc_state(
     image: &SimulationImage,
     _flow_index: &FlowIndex,
 ) -> Result<(), ValidationError> {
-    let any_hpcc = image.host_states.iter().any(|h| {
-        h.hpcc_state().is_some()
-            || h.generators
-                .iter()
-                .any(|g| matches!(g.kind, FlowGeneratorKind::Hpcc(_)))
-    }) || image
-        .switch_states
-        .iter()
-        .any(|s| s.queues.iter().any(|q| q.int_state().is_some()))
-        || image.initial_packets.iter().any(|p| {
-            matches!(
-                p.kind,
-                PacketKind::HpccData(_)
-                    | PacketKind::HpccAck(_)
-                    | PacketKind::HpccNack(_)
-                    | PacketKind::HpccPacingTimer
-            )
-        });
-    if !any_hpcc {
+    if !hpcc::alone(image).map_err(ValidationError::new)? {
         return Ok(());
     }
-    if image.has_selective_roce() {
-        return Err(ValidationError::new(
-            "an image cannot combine HPCC with selective RoCE recovery",
-        ));
-    }
-    if crate::scalar::image_has_swift(image) {
-        return Err(ValidationError::new(
-            "an image cannot combine HPCC with Swift",
-        ));
+
+    for host in &image.host_states {
+        let receivers = host.roce_receivers.as_deref().unwrap_or_default();
+        if let Some(flow) = hpcc::wrong_receiver(receivers) {
+            return Err(ValidationError::new(format!(
+                "flow {flow:?} HPCC receiver has reached ack_every_packets without an ACK, or its last NACK names data beyond expected_psn"
+            )));
+        }
     }
 
     // 1. Validate every host's HostHpccState sorting and history membership.
@@ -8713,15 +8683,12 @@ fn validate_payload_sequences(
             // A host allocates IDs in order, so a resident packet has one below its cursor. A
             // switch's control frames are checked against its origin cursor.
             let node = &image.nodes[owner as usize];
-            if node.kind == NodeKind::Host {
-                let next = image.host_states[node.state_slot as usize].next_payload_seq;
-                if sequence >= next {
-                    return Err(ValidationError::new(format!(
-                        "packet {:?} has payload sequence {sequence}, but node {:?} has allocated only sequences below {next}",
-                        packet.id, node.id
-                    )));
-                }
-            }
+            reserve::issued(node, &image.host_states, sequence).map_err(|next| {
+                ValidationError::new(format!(
+                    "packet {:?} has payload sequence {sequence}, but node {:?} has allocated only sequences below {next}",
+                    packet.id, node.id
+                ))
+            })?;
             if let Some(payloads) = payload_sequences_by_owner.get_mut(owner as usize) {
                 payloads.push((sequence, packet.id));
             }

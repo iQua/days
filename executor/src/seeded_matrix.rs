@@ -131,25 +131,27 @@ fn restore(chosen: &[(u64, u64)], used: usize, draw: u64) -> (u64, usize) {
 }
 
 /// The first expert whose cumulative weight exceeds `point`, the one whose interval holds it.
+///
+/// Each step adds up three comparisons. With one comparison per step, LLVM makes a jump of it on
+/// x86, and random draws mispredict half of these jumps.
 fn expert_at(cumulative: &[u64], point: u64) -> usize {
-    let mut size = cumulative.len();
-    if size == 0 {
-        return 0;
-    }
     let mut base = 0;
-    while size > 1 {
-        let half = size / 2;
-        let middle = base + half;
-        if cumulative[middle] <= point {
-            base = middle;
-        }
-        size -= half;
+    let mut size = cumulative.len();
+    while size >= 4 {
+        let quarter = size / 4;
+        let passed = usize::from(cumulative[base + quarter] <= point)
+            + usize::from(cumulative[base + 2 * quarter] <= point)
+            + usize::from(cumulative[base + 3 * quarter] <= point);
+        base += passed * quarter;
+        size -= 3 * quarter;
     }
-    if cumulative[base] <= point {
-        base + 1
-    } else {
-        base
+    let end = base + size;
+    let mut index = base;
+    while index < end {
+        base += usize::from(cumulative[index] <= point);
+        index += 1;
     }
+    base
 }
 
 /// Insert a removed interval at `position`, keeping the first `used + 1` sorted by start.

@@ -146,8 +146,11 @@ theorem receiving {im : image.SimulationImage} {mode : scalar.ObservationMode} {
 
 /-- **What the validator checks for a run with HPCC.** -/
 structure HpccChecked (im : image.SimulationImage) : Prop where
-  /-- `validate.hpcc.validate_receiver`, and `validate_receivers` for a receiver of RoCE. -/
-  receivers : ∀ s ∈ im.host_states.val, Receiving s
+  /-- `validate_hpcc_state` calls the check for each host with Go-back-N receivers, also for those of RoCE. -/
+  receivers : ∀ s ∈ im.host_states.val, ∀ rows, s.roce_receivers = some rows → validate.hpcc.wrong_receiver rows = ok none
+
+theorem HpccChecked.receiving {im : image.SimulationImage} (checked : HpccChecked im) : ∀ s ∈ im.host_states.val, Receiving s :=
+  fun s mem rows is => HpccProof.receivers_admitted (checked.receivers s mem rows is)
 
 /-! ## The row -/
 

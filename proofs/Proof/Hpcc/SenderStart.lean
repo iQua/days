@@ -42,12 +42,12 @@ theorem status_same {a b : image.GeneratorStatus} {m : Str} {rest : Result (Opti
 
 end Run
 
-/-- The flags: a sender is not both scheduled and waiting, and stores no old timeout. -/
+/-- The flags: a sender is not both scheduled and waiting, and stores no old timeout. A waiting one is `Blocked`. -/
 theorem flags_props {g q} {history} (run : validate.hpcc.validate_generator_flags g q = ok none) :
     (q.pacer_armed = true → q.window_parked = false) ∧
       ((senderOf g q history).deadline = none → q.rto_deadline_ns.val = 0) ∧
       (q.window_parked = true → q.next_psn.val < q.pacer.total_bytes.val ∧
-        q.snd_una.val < q.pacer.total_bytes.val) := by
+        q.snd_una.val < q.pacer.total_bytes.val ∧ g.next_emission.status = .Blocked) := by
   have old (run : (if q.rto_ns = 0#u64 then
         if (q.rto_deadline_ns != 0#u64) = true then ok (some (toStr "HPCC rto_deadline_ns must be zero when rto_ns is zero"))
         else if (q.rto_ns != 0#u64) = true then
@@ -83,7 +83,10 @@ theorem flags_props {g q} {history} (run : validate.hpcc.validate_generator_flag
   cases a : q.pacer_armed <;> cases w : q.window_parked <;> rw [a, w] at run <;>
     simp only [Bool.false_eq_true, ite_true, ite_false] at run
   · exact ⟨fun _ => rfl, old run, fun h => by cases h⟩
-  · by_cases h1 : q.next_psn ≥ q.pacer.total_bytes
+  · have blocked := status_same run
+    obtain ⟨b, _, run⟩ := bound run
+    obtain ⟨_, run⟩ := passed run
+    by_cases h1 : q.next_psn ≥ q.pacer.total_bytes
     · rw [ite_eq_left h1] at run; cases same run
     rw [ite_eq_right h1] at run
     by_cases h2 : q.snd_una ≥ q.pacer.total_bytes
@@ -91,13 +94,12 @@ theorem flags_props {g q} {history} (run : validate.hpcc.validate_generator_flag
     rw [ite_eq_right h2] at run
     have h1 := mt (UScalar.le_equiv _ _).mpr h1
     have h2 := mt (UScalar.le_equiv _ _).mpr h2
-    exact ⟨fun h => (by cases h), old run, fun _ => ⟨by omega, by omega⟩⟩
+    exact ⟨fun h => (by cases h), old run, fun _ => ⟨by omega, by omega, blocked⟩⟩
   · exact ⟨fun _ => rfl, old run, fun h => by cases h⟩
   · cases same run
 
 /-- The status of an admitted sender is the one that the specification reports. -/
 theorem status_props {g q} {history} (hf : (flowOf q).Valid)
-    (waits : q.window_parked = true → g.next_emission.status = .Blocked)
     (run : validate.hpcc.validate_generator_status g q = ok none) :
     validate.hpcc.validate_generator_flags g q = ok none ∧
       statusOf g.next_emission.status = (senderOf g q history).status (flowOf q) := by
@@ -115,7 +117,7 @@ theorem status_props {g q} {history} (hf : (flowOf q).Valid)
     rw [ite_eq_left (by exact (UScalar.le_equiv _ _).mp fin), status_same run]; rfl
   · rw [ite_eq_right fin] at run
     rw [ite_eq_right (by exact mt (UScalar.le_equiv _ _).mpr fin)]
-    have one := (flags_props (history := history) flags).1
+    obtain ⟨one, _, waits⟩ := flags_props (history := history) flags
     cases a : q.pacer_armed
     · rw [a] at run
       simp only [Bool.false_eq_true, ite_false] at run
@@ -125,7 +127,7 @@ theorem status_props {g q} {history} (hf : (flowOf q).Valid)
       · cases same run
       · cases w : q.window_parked
         · simp [senderOf, pacerOf, a, w, st, statusOf]
-        · exact absurd (waits w) (by rw [st]; exact fun e => by cases e)
+        · exact absurd (waits w).2.2 (by rw [st]; exact fun e => by cases e)
     · rw [a] at run
       simp only [ite_true] at run
       obtain ⟨st, ready, run⟩ := bound run
@@ -136,13 +138,11 @@ theorem status_props {g q} {history} (hf : (flowOf q).Valid)
       exact armed_ready g history hf (by
         rw [← ready])
 
-/-- **The start state is valid.** `waits` holds in every compiled image, where no sender waits for
-the window. The validator accepts an edited image that breaks it; see `ASSUMPTIONS.md`. -/
+/-- **The start state is valid**, for each sender that the validator accepts. -/
 theorem admitted {g q} {hops : Usize} {path rto ackEvery : U64} {history : Slice hpcc.HpccHistoryEntry}
     (config : validate.hpcc.validate_config q.config path q.pacer.mtu_bytes q.pacer.total_bytes rto ackEvery
       q.pacer.pacing_interval_ns q.int_wire_bytes = ok none)
-    (state : validate.hpcc.validate_generator_state g q hops history = ok none)
-    (waits : q.window_parked = true → g.next_emission.status = .Blocked) :
+    (state : validate.hpcc.validate_generator_state g q hops history = ok none) :
     SenderHolds hops.val g q history.val := by
   obtain ⟨_, control, wire, mtu, _, total, ⟨w, data, interval⟩, _⟩ := validate_config_props _ _ _ _ _ _ _ _ config
   have hf : (flowOf q).Valid := by
@@ -175,7 +175,7 @@ theorem admitted {g q} {hops : Usize} {path rto ackEvery : U64} {history : Slice
       obtain ⟨c, _, state⟩ := bound state
       obtain ⟨b, _, state⟩ := bound state
       exact (demanded state).2
-  obtain ⟨flags, status⟩ := status_props (history := history.val) hf waits status
+  obtain ⟨flags, status⟩ := status_props (history := history.val) hf status
   obtain ⟨one, quiet, parked⟩ := flags_props (history := history.val) flags
   refine ⟨hf, ⟨controller, una, sent, order, next, fun t p => ?_, fun t p => ?_, ?_⟩, status, one, quiet, outstanding,
     unacknowledged, token⟩
