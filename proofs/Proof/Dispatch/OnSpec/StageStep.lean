@@ -220,11 +220,44 @@ theorem _root_.DispatchProof.HostArm.Opens.launches {joins : Slice event.FlowId}
   unfold tablesOf
   rw [senders, stages, next, alloc.vec.Vec.set_val_eq, alloc.vec.Vec.set_val_eq, here]
 
+/-- What the search and the starts need of the tables stays after one start. -/
+theorem _root_.DispatchProof.HostArm.Opens.tabled {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {m : Begun}
+    (one : Opens net node now sel b c m) (sound : HostArm.Sound b) (counted : ∀ g ∈ b.senders.val, Counted sel g) :
+    HostArm.Sound c ∧ (∀ g ∈ c.senders.val, Counted sel g) ∧ c.senders.val.map fixedOf = b.senders.val.map fixedOf := by
+  obtain ⟨position, place, stage, waiting, g, cause, _, _, _, refresh, take, _, at2, _, start, senders, _⟩ := one
+  have known := counted g (List.mem_of_getElem? at2)
+  have kept : fixedOf m.sender = fixedOf g ∧ Counted sel m.sender := by
+    cases start with
+    | plain run _ => have K := opened_kept run; exact ⟨K.1, K.2.2.1 known⟩
+    | window _ sends _ => have K := sends.kept known; exact ⟨K.2, K.1⟩
+  have fixed : c.senders.val.map fixedOf = b.senders.val.map fixedOf := by
+    rw [senders, alloc.vec.Vec.set_val_eq, List.map_set, kept.1]
+    refine List.ext_getElem? fun i => ?_
+    by_cases eq : place.val = i
+    · subst eq; obtain ⟨inside, value⟩ := List.getElem?_eq_some_iff.mp at2; simp [inside, value]
+    · rw [List.getElem?_set_ne eq]
+  have flows : ∀ {i : Nat} {h : image.FlowGeneratorState}, c.senders.val[i]? = some h → ∃ h0, b.senders.val[i]? = some h0 ∧ h0.flow = h.flow := by
+    intro i h at'
+    have here := congrArg (·[i]?) fixed
+    simp only [List.getElem?_map, at', Option.map_some] at here
+    obtain ⟨h0, there, eq⟩ := Option.map_eq_some_iff.mp here.symm
+    exact ⟨h0, there, congrArg Prod.fst eq⟩
+  refine ⟨⟨(cause_taken sound.keyed take).2, fun is first at' => ?_, fun one two eq => ?_⟩, fun h mem => ?_, fixed⟩
+  · obtain ⟨h0, there, flow⟩ := flows at'
+    rw [← flow]
+    exact sound.finds (by rw [← is, refresh_table refresh]) first there
+  · obtain ⟨h0, there, flow⟩ := flows one
+    obtain ⟨h1, there', flow'⟩ := flows two
+    exact sound.sole there there' (flow.trans (eq.trans flow'.symm))
+  · rw [senders, alloc.vec.Vec.set_val_eq] at mem
+    rcases List.mem_or_eq_of_mem_set mem with old | rfl
+    · exact counted h old
+    · exact kept.2
+
 /-- **The shipped loop starts exactly the stages of the specification**, in its order, until no stage is eligible. -/
 theorem _root_.DispatchProof.HostArm.Openings.launched {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64}
-    {sel} {b c : Board} {ms : List Begun} (all : Openings net node now sel b ms c) (sound : HostArm.Sound b) (low : node.val < net.nodes.val.length)
-    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.senders.val b.stages.val)
-    (old : StageIndexed joins b.senders.val.length b.stages.val b.index) :
+    {sel} {b c : Board} {ms : List Begun} (all : Openings net node now sel b ms c) (sound : HostArm.Sound b)
+    (counted : ∀ g ∈ b.senders.val, Counted sel g) (old : StageIndexed joins b.senders.val.length b.stages.val b.index) :
     Launched net node now sel (tablesOf b) ms (tablesOf c) := by
   induction all with
   | done none' =>
@@ -232,10 +265,19 @@ theorem _root_.DispatchProof.HostArm.Openings.launched {joins : Slice event.Flow
     simp only [eligible_iff] at found
     exact .done found
   | more one _ ih =>
-    obtain ⟨K, sound1, _⟩ := one.kept sound low counted unreleased
+    obtain ⟨sound1, counted1, _⟩ := one.tabled sound counted
     obtain ⟨p, g, s, first, sender, stage, launch, tables⟩ := one.launches sound counted old
-    have rest := ih sound1 (K.counted counted) (K.unreleased unreleased) (one.indexed old)
+    have rest := ih sound1 counted1 (one.indexed old)
     rw [tables] at rest
     exact .more first sender stage launch rest
+
+/-- **The shipped end of an event** starts what the specification starts. -/
+theorem _root_.DispatchProof.HostArm.Ensues.launching {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64}
+    {sel} {b c : Board} {ms : List Begun} (all : Ensues net node now sel b ms c) (sound : HostArm.Sound b)
+    (counted : ∀ g ∈ b.senders.val, Counted sel g) (old : StageIndexed joins b.senders.val.length b.stages.val b.index) {moved : Prop}
+    (quiet : b.causes.causes.val = [] → ¬moved) : Launching net node now sel moved (tablesOf b) ms (tablesOf c) := by
+  rcases all with ⟨none', rfl, rfl⟩ | ⟨_, all⟩
+  · exact .inl ⟨quiet none', rfl, rfl⟩
+  · exact .inr (all.launched sound counted old)
 
 end DispatchProof.OnSpec
