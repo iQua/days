@@ -1,5 +1,5 @@
 import Proof.Accept.Together
-import Proof.Dispatch.SwiftImageWitness
+import Proof.Dispatch.OnSpec.SwiftWitness
 
 /-! # The Swift image of the main lane is accepted
 
@@ -25,6 +25,6 @@ notes_premise
 /-- **The validator accepted the image.** -/
 theorem image_accepted : ∃ last, Accepted false false true compiled last := by
   obtain ⟨last, packets⟩ := noted
-  exact ⟨last, accepted_of (claimed := []) ⟨rfl, rfl, Small.Swift.approved⟩ Small.Swift.watching recovery (Small.Swift.staging _) routed packets answered either live unfinished⟩
+  exact ⟨last, accepted_of rfl (claimed := []) ⟨rfl, rfl, Small.Swift.approved⟩ Small.Swift.watching recovery vetted (Small.Swift.staging _) routed packets answered either live unfinished⟩
 
 end DispatchProof.Accept.Swift

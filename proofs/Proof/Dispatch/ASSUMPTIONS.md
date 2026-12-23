@@ -583,15 +583,17 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    declared channels, with and without spraying, from the walks of
    the validator (`Walks`) and their use in
    `validate_channels` (`Used`). `walks_of` ([PacketWalks.lean](PacketWalks.lean))
-   proves `Walks` for an image without a spray plan from the returns of `packets::check` and
+   proves `Walks` from the returns of `packets::check` and
    `packets::senders`, which `validate_packets_and_derive_delays` calls one
-   after the other with one table of delays. `Noting` lists what the
+   after the other with one table of delays. For an image with a spray plan it
+   also takes `Spreading`: what `for_each_forward_hop` lists for a flow, the checks of
+   the plan, and that a packet without a choice has a sender. `Noting` lists what the
    callbacks of the two loops read, and is a premise: the kind of a packet decides
    whether the image has data of its flow, a waiting or travelling packet
    is held, an open-loop sender has sent whole packets, and each receiver has
    the reply size that the walk of its sender used. The two run theorems keep `Walks` as
-   their premise: `Noting` has six conditions where `Walks` has five, `Noting.live` leaves out as many images
-   as `Walks.given`, and a sprayed image needs `Walks` in any case. `Passed.nonempty` and `Bound.controlled` use
+   their premise, because `Noting` has six conditions where `Walks` has five. For an accepted image `Accepted.walks`
+   ([Accepted.lean](../Accept/Accepted.lean)) proves it. `Passed.nonempty` and `Bound.controlled` use
    `Bound`: the data packets of a TCP flow are TCP segments, and both ends of
    the flow agree on DCTCP. `validate_generators` checks this, and
    `validate_hpcc_state` for HPCC data. Only the part `validate.tcp.dctcp` is
@@ -1081,8 +1083,8 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      [Walks.lean](Walks.lean) proves `Covered` for each packet that the
      run has stored (`covered_run`), from `Given` or `Fits` and the walks
      of the validator (`Walks`). `walks_of` proves `Walks` from the two
-     loops of the validator, for an image without a spray plan; with one, `Walks`
-     is a premise. It asks
+     loops of the validator, also for an image with a spray plan
+     (`Spreading`). It asks
      that each data or feedback packet of the image is live (`Noting.live`). A sprayed
      packet may take any path of its flow, so for its flow the hops of
      all paths are noted (`Fanned`). Still

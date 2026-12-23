@@ -14,6 +14,7 @@ imports = [
   "Proof.Accept.Reno",
   "Proof.Accept.Selective",
   "Proof.Accept.Spray",
+  "Proof.Accept.SprayTcp",
   "Proof.Accept.Stages",
   "Proof.Accept.Swift",
 ]
@@ -28,6 +29,7 @@ results = [
   "DispatchProof.Accept.Accepted.walks",
   "DispatchProof.Accept.accepted_run",
   "DispatchProof.Accept.accepted_on_spec",
+  "DispatchProof.Accept.accepted_swift_on_spec",
   "DispatchProof.Accept.Compute.image_accepted",
   "DispatchProof.Accept.Constant.image_accepted",
   "DispatchProof.Accept.Credits.image_accepted",
@@ -42,6 +44,7 @@ results = [
   "DispatchProof.Accept.Reno.image_accepted",
   "DispatchProof.Accept.Selective.image_accepted",
   "DispatchProof.Accept.Spray.image_accepted",
+  "DispatchProof.Accept.SprayTcp.image_accepted",
   "DispatchProof.Accept.Stages.image_accepted",
   "DispatchProof.Accept.Swift.image_accepted",
 ]

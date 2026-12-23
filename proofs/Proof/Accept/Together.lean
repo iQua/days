@@ -12,6 +12,11 @@ open Aeneas Aeneas.Std Result RustTime
 open DispatchProof.Small DispatchProof.Start DispatchProof.Wiring
 open HostArm (kindOf)
 
+/-- Without a spray plan no packet waits for a choice. -/
+theorem early_off {im : Image} (off : im.spray = none) : ∀ q ∈ im.initial_packets.val, HostArm.sprays im q = true → imagePath im q.id = none →
+    ∃ s ∈ im.host_states.val, ∃ g ∈ s.generators.val, g.flow = q.flow ∧ ¬HostArm.Idle g ∧ (HostArm.fixedOf g).2.least ≤ q.size_bytes.val :=
+  fun q _ on => by obtain ⟨_, _, _, is, _⟩ := sprays_iff.mp on; rw [off] at is; cases is
+
 /-- What the validator checks of one sender with a stage. -/
 def Staged (im : Image) (p : image.FlowGeneratorState × Option image.CollectiveStage) : Prop := ∀ r, p.2 = some r →
   match r.role with
@@ -59,9 +64,9 @@ theorem staging : Staging compiled (marked compiled) := by
     look [])
 
 /-- **An image for which `whole_run` has its premises about the image is accepted**, if the calls of `Accepted` that the
-    premises do not list returned too. The main lane proved the premises of two such images. -/
-theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (p : Admissible HPCC SPRAY SWIFT im) {claimed : List (Nat × Nat × Nat)}
-    (watching : Watching im claimed) (recovery : OnSpec.Recovery im) (staging : Staging im (marked im)) (flows : RoutedBy im) (packets : Noted im last)
+    premises do not list returned too. The main lane proved the premises of three such images. -/
+theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off : im.spray = none) (p : Admissible HPCC SPRAY SWIFT im) {claimed : List (Nat × Nat × Nat)}
+    (watching : Watching im claimed) (recovery : OnSpec.Recovery im) (vetted : OnSpec.Vetted im) (staging : Staging im (marked im)) (flows : RoutedBy im) (packets : Noted im last)
     (answered : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
       ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf im g.flow = some f →
         ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val)
@@ -73,21 +78,21 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (p : A
     | false => exact p.toScreened
     | true => obtain ⟨rfl, rfl, p⟩ := p; exact p.toScreened
   exact { screened, watching with
-    flows, packets, recovery, staging, answered, either, live, unfinished
+    flows, packets, recovery, vetted, staging, answered, either, live, unfinished
     ports := screened.homed
     events := screened.scan
     positions := screened.places
     inputs := screened.marks.inputs
+    few := fun plan is => by rw [off] at is; cases is
+    early := early_off off
     transport := by
       cases SWIFT with
       | false => exact p.ticks
       | true => exact ⟨p.1, p.2.1, p.2.2.unpaced, p.2.2.sided, p.2.2.drained⟩ }
 
 set_option hygiene false in
-/-- Join the facts of the open namespace to `∃ last, Accepted _ false false compiled last`. -/
-macro "accepted" : tactic => `(tactic| (
-  obtain ⟨last, packets⟩ := noted
-  exact ⟨last, {
+/-- Join the facts of the open namespace. The arguments are the facts that depend on a spray plan. -/
+macro "accepted_with" packets:term:max paths:term:max spraying:term:max early:term:max : term => `({
     nodeIds := node_ids
     linkIds := link_ids
     flowIds := flow_ids
@@ -95,7 +100,7 @@ macro "accepted" : tactic => `(tactic| (
     slots := slots
     flows := routed
     ports := homed
-    packets := packets
+    packets := $packets
     events := scanned
     services := services
     owners := owners
@@ -106,6 +111,7 @@ macro "accepted" : tactic => `(tactic| (
     heard := heard
     bound := bound
     recovery := recovery
+    vetted := vetted
     unreleased := unreleased
     issued := issued
     sequenced := sequenced
@@ -118,7 +124,7 @@ macro "accepted" : tactic => `(tactic| (
     inputs := inputs
     lanes := lanes
     named := named
-    stands := by rw [imagePath_off (im := compiled) rfl]; exact stands
+    stands := by rw [show imagePath compiled = fun _ => none from $paths]; exact stands
     tables := tables
     made := made
     reserved := reserved
@@ -126,15 +132,28 @@ macro "accepted" : tactic => `(tactic| (
     ranked := ranked
     policy := policy
     either := either
-    spraying := .off rfl
+    spraying := $spraying
     moded := rfl
     apart := by first | (simp; done) | look []
-    alone := fun _ => rfl
+    alone := by first | exact fun _ => rfl | exact nofun
     transport := ticks
     one := one_queue
     few := few
+    early := $early
     away := away
     live := live
-    unfinished := unfinished }⟩))
+    unfinished := unfinished })
+
+set_option hygiene false in
+/-- `∃ last, Accepted _ false false compiled last`, from the facts of the open namespace. -/
+macro "accepted" : tactic => `(tactic| (
+  obtain ⟨last, packets⟩ := noted
+  exact ⟨last, accepted_with packets (imagePath_off rfl) (.off rfl) (early_off rfl)⟩))
+
+set_option hygiene false in
+/-- The same with a spray plan. -/
+macro "accepted_spray" : tactic => `(tactic| (
+  obtain ⟨last, packets⟩ := noted
+  exact ⟨last, accepted_with packets image_paths sprayable early⟩))
 
 end DispatchProof.Accept

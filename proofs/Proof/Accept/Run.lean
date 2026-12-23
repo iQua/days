@@ -1,10 +1,11 @@
 import Proof.Accept.Accepted
 import Proof.Dispatch.OnSpec.Run
+import Proof.Dispatch.OnSpec.SwiftRun
 
 /-! # The run of an accepted image
 
-`accepted_run` is `whole_run` for an image that the validator accepted (`Accepted`), and `accepted_on_spec` says the
-same of `run_on_spec`. What remains beside `Accepted` is about the driver, its tables, the event queue and the memory:
+`accepted_run` is `whole_run` for an image that the validator accepted (`Accepted`), and `accepted_on_spec` and
+`accepted_swift_on_spec` say the same of `run_on_spec` and `swift_run_on_spec`. What remains beside `Accepted` is about the driver, its tables, the event queue and the memory:
 [ASSUMPTIONS.md](ASSUMPTIONS.md) lists it. -/
 
 namespace DispatchProof.Accept
@@ -25,8 +26,8 @@ structure Tables' (last : Notes) (t : Tables d (Start.first HPCC SPRAY c d sides
   marked : t.channels.notifies.marked = marked im
   used : Wiring.Used t.channels (notebook.limit last) (notebook.needed last)
 
-/-- **The run of the shipped driver for an accepted image.** `sprayed` is asked only of an image with a spray plan. -/
-theorem accepted_run (a : Accepted HPCC SPRAY SWIFT im last') (sprayed : im.spray ≠ none → Wiring.Walks notebook last' im)
+/-- **The run of the shipped driver for an accepted image.** -/
+theorem accepted_run (a : Accepted HPCC SPRAY SWIFT im last')
     (start : Start.Starts im mode x) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
     (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
     (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT)
@@ -39,15 +40,11 @@ theorem accepted_run (a : Accepted HPCC SPRAY SWIFT im last') (sprayed : im.spra
       ∃ frames after, Execution c d r.image (pinned (Dispatched (ranBodies SWIFT r)) origin) r.shape q before x y last final log
         frames after ∧
       Ledger.Sees HostArm.kindOf (Completion.ledger final) (observe after) := by
-  have walks : Wiring.Walks notebook last' im := by
-    by_cases off : im.spray = none
-    · exact a.walks off
-    · exact sprayed off
   have watching : Watching im t.channels.controls.owners := by
     rcases tables.owners with ⟨plain, eq⟩ | ⟨plain, eq⟩ <;> rw [eq]
     · exact a.watching.1 plain
     · exact a.watching.2 plain
-  exact whole_run a.premises.1 start o ops tables.used walks watching tables.channels (tables.marked ▸ a.premises.2) fallback startup calls memory
+  exact whole_run a.premises.1 start o ops tables.used a.walks watching tables.channels (tables.marked ▸ a.premises.2) fallback startup calls memory
 
 omit [Ord M] in
 /-- **Every step of a run without Swift of an accepted image is the step of its specification, or it is listed in
@@ -58,5 +55,17 @@ theorem accepted_on_spec (a : Accepted HPCC SPRAY false im last') (start : Start
       Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
     ∀ f ∈ frames, OnSpec.OnSpec (Start.first HPCC SPRAY c d sides im x log).setting f ∨ OnSpec.Unlinked (Start.first HPCC SPRAY c d sides im x log).setting f :=
   OnSpec.run_on_spec a.premises.1 a.recovery start run
+
+omit [Ord M] in
+/-- **Every step of a run with Swift of an accepted image is the step of its specification, or it is listed in
+    `SwiftUnlinked`.** -/
+theorem accepted_swift_on_spec (a : Accepted HPCC SPRAY true im last') (start : Start.Starts im mode x) {q last : Queue HeapT M}
+    {before after : MachineState Rows} {y : Y} {final : State} {frames : List (Frame Rows)}
+    (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
+      Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after) :
+    ∀ f ∈ frames, OnSpec.SwiftOnSpec (Start.first HPCC SPRAY c d sides im x log).setting f ∨
+      OnSpec.SwiftUnlinked (Start.first HPCC SPRAY c d sides im x log).setting f := by
+  obtain ⟨rfl, rfl, p⟩ := a.premises.1
+  exact OnSpec.swift_run_on_spec p a.vetted a.recovery start run
 
 end DispatchProof.Accept

@@ -1327,6 +1327,8 @@ results = [
   "DispatchProof.Start.packets_zero",
   "DispatchProof.Start.senders_run",
   "DispatchProof.Start.sent_of",
+  "DispatchProof.Start.spread_notes",
+  "DispatchProof.Start.spread_walk",
   "DispatchProof.Start.least_fixed",
   "DispatchProof.Start.walks_of",
   "DispatchProof.Start.Routed.classed",
