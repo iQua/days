@@ -98,6 +98,7 @@ impl Graft {
     /// Inspect a validated fragment with local IDs and time origin, without consuming any
     /// counters. Its physical declarations and initial routing state match the next graft.
     pub fn lower_fragment(&self, workload: &Workload) -> Result<SimulationImage, CompileError> {
+        refuse_hpcc(workload)?;
         self.compiler.preview(workload)
     }
 
@@ -109,6 +110,7 @@ impl Graft {
                 "fragment starts before the current stop".into(),
             ));
         }
+        refuse_hpcc(workload)?;
         let mut fragment = self.compiler.lower(workload)?;
         let first = self.image.flows.len();
         rewrite(&mut fragment.image, &self.image, &self.compiler, start_ns)?;
@@ -159,6 +161,21 @@ impl Graft {
             computes: self.compiler.accept(fragment),
         })
     }
+}
+
+/// HPCC keeps INT state at every switch port on its routes. The live switches have none for a
+/// flow that was not in the base scenario. An HPCC transport always names its `hpcc` table.
+fn refuse_hpcc(workload: &Workload) -> Result<(), CompileError> {
+    if workload
+        .transports
+        .iter()
+        .any(|t| t.traffic.contains("hpcc"))
+    {
+        return Err(CompileError::Unsupported(
+            "serving grafts do not support HPCC transports".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn rewrite(

@@ -12,7 +12,7 @@ use days_executor::{
     Backend, FlowGeneratorKind, GeneratorStatus, PacketKind, PayloadId, SimulationImage, StageRole,
     run_scalar, validate,
 };
-use serving_helpers::{MINI, kv};
+use serving_helpers::{HPCC, MINI, kv};
 
 fn advance(run: &mut Graft) {
     run.advance(|image, stop| run_scalar(image, Some(stop)).map_err(|e| e.to_string()))
@@ -355,6 +355,20 @@ ack_size_bytes = 64
         let receivers = selective.receivers.iter();
         receivers.map(|r| (r.flow.0, format!("{r:?}"))).collect()
     });
+}
+
+#[test]
+fn an_hpcc_transport_is_refused_before_it_is_lowered() {
+    let mut run = Graft::new(MINI, None, &[], 9000, 1000).unwrap();
+    let before = run.image().clone();
+    let w = kv_over("RoCE", HPCC, 0, 1);
+    for error in [
+        run.lower_fragment(&w).unwrap_err(),
+        run.graft(1000, &w).unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("HPCC"), "{error}");
+    }
+    assert_eq!(run.image(), &before);
 }
 
 #[test]
