@@ -19,18 +19,23 @@ def Sourced (stages : Records) (i : Nat) : Prop := ∀ w, stages[i]? ≠ some (s
 
 /-- **The checks of the validator for the constant sources of the image.** `validate_generators` makes them for each constant source without
     a stage. It checks a compute interval and a message by other rules, and a compute interval does not meet `constant_shape`. `whole` is
-    about the data packets of the image. The validator checks it only for the packet that a source sends next. The compiler makes no other
-    packet of such a source. -/
+    about the data packets of the image, each of which has the size of its source. -/
 structure ConstantsAll (im : image.SimulationImage) : Prop where
   checked : ∀ s ∈ im.host_states.val, ∀ (i : Nat) g, s.generators.val[i]? = some g → Sourced s.stages.val i → ∀ c, g.kind = .Constant c →
     validate.source.constant_shape c = ok (.Ok ()) ∧ ∃ left, validate.source.constant_remaining g c = ok (.Ok left) ∧
       ∃ (P T : Type) (read : core.ops.function.Fn P event.PayloadId (Option image.PacketDescriptor))
         (count : core.ops.function.Fn T (event.PayloadId × U64) Usize) (packets : P) (arrivals : T) (active : Bool),
         validate.source.constant_emission read count g c left im.stop_time_ns packets arrivals = ok (.Ok active)
-  whole : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data → ∀ s ∈ im.host_states.val, ∀ (i : Nat) g, s.generators.val[i]? = some g →
-    Sourced s.stages.val i → ∀ c, g.kind = .Constant c → g.flow = q.flow → q.size_bytes = c.packet_size_bytes
+  whole : ∀ q ∈ im.initial_packets.val, ∀ s ∈ im.host_states.val, ∀ (i : Nat) g, s.generators.val[i]? = some g →
+    Sourced s.stages.val i → ∀ c, g.kind = .Constant c → g.flow = q.flow →
+      validate.source.full_packet q c.packet_size_bytes = ok true
 
 variable {net : image.SimulationImage} {slot : Nat} {k : HostArm.Kept} {s₀ : image.HostState}
+
+/-- Data that passed the check has the size of its source. -/
+theorem full_size {q : image.PacketDescriptor} {size : U64} (full : validate.source.full_packet q size = ok true) (data : kindOf q.kind = .data) :
+    q.size_bytes = size := by
+  cases kind : q.kind <;> simp_all [validate.source.full_packet, image.PacketKind.is_data, kindOf]
 
 /-- A place has a stage now if it has one in the image. -/
 theorem Sourced.planned {l l' : Records} (same' : HostArm.planned l' = HostArm.planned l) {i : Nat} (free : Sourced l i) : Sourced l' i := by
@@ -64,7 +69,7 @@ theorem ConstantsAll.size (check : ConstantsAll net) (one : OneSender net) (now 
   rw [← same]
   rcases told with ⟨⟨q, inQ, facts⟩, _⟩ | fits
   · rw [← show q.size_bytes = packet.size_bytes from congrArg Facts.size facts]
-    exact check.whole q inQ ((congrArg Facts.kind facts).trans data) s₀ inS i g₀ at₀ free c₀ old (own.trans (congrArg Facts.flow facts).symm)
+    exact full_size (check.whole q inQ s₀ inS i g₀ at₀ free c₀ old (own.trans (congrArg Facts.flow facts).symm)) ((congrArg Facts.kind facts).trans data)
   · have sends := fits.2
     simp only [factsOf, data] at sends
     obtain ⟨s₁, inS₁, g₁, inG₁, flow₁, _, _, whole⟩ := sends

@@ -57,6 +57,7 @@ results = [
   "SourceProof.rate_remaining_ok",
   "SourceProof.rate_token_ok",
   "SourceProof.rate_admitted",
+  "SourceProof.rate_counted",
   "SourceProof.lowered_count_eq",
   "SourceProof.lowered_count_spec",
   "SourceProof.start_consistent",

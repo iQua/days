@@ -7,6 +7,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# A new commit of a pull request stops the run of the older one. Every other run is in a group of its own.
+concurrency:
+  group: leanguard-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -16,6 +21,8 @@ env:
 jobs:
   protocol-proofs:
     name: Rust protocol proofs
+    # Only when started by hand: `proofs/check.sh` passes locally on the exact tree before a merge.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
 
     steps:

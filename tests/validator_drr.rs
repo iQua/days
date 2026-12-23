@@ -71,20 +71,24 @@ fn shared_drr_accepts_fully_acknowledged_resident_tcp_data() {
 fn drr_bounds_include_a_larger_in_service_frame_only_downstream() {
     use days_executor::{ObservationMode, run_scalar_with_observations};
 
-    // Two 1000-byte frames traverse the backlog fixture's path without PFC.
+    // A frame of 1001 bytes and then one of 1000 traverse the backlog fixture's path without PFC.
     let template = include_str!("fixtures/validator_backlog.toml");
     let (topology, rest) = template.split_once("[link]").unwrap();
     let (_, traffic) = rest.split_once("[[flow]]").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("two-frames.toml");
-    std::fs::write(
-        &path,
-        format!(
-            "{topology}[[flow]]{}",
-            traffic.replace("size = 6000000", "size = 2000")
-        ),
-    )
-    .unwrap();
+    let one_frame = |bytes: &str, delay: &str| {
+        let traffic = traffic
+            .replace("size = 6000000", &format!("size = {bytes}"))
+            .replace(
+                "low = 1000, high = 1000",
+                &format!("low = {bytes}, high = {bytes}"),
+            )
+            .replace("initial_delay = 0.0", &format!("initial_delay = {delay}"));
+        format!("[[flow]]{traffic}")
+    };
+    let flows = one_frame("1001", "0.0") + &one_frame("1000", "0.000000010");
+    std::fs::write(&path, topology.to_owned() + &flows).unwrap();
     let mut image = compile_config(path).unwrap();
     let cut = run_scalar_with_observations(&image, Some(1500), ObservationMode::Summary).unwrap();
     image.host_states = cut.host_states;
@@ -99,12 +103,8 @@ fn drr_bounds_include_a_larger_in_service_frame_only_downstream() {
     let early = image.nodes[early_owner.0 as usize].state_slot as usize;
     let late = image.nodes[late_owner.0 as usize].state_slot as usize;
     let in_service = image.switch_states[early].queues[0].in_service.unwrap();
-    image
-        .initial_packets
-        .iter_mut()
-        .find(|p| p.id == in_service)
-        .unwrap()
-        .size_bytes = 1001;
+    let larger = image.initial_packets.iter().find(|p| p.id == in_service);
+    assert_eq!(larger.unwrap().size_bytes, 1001);
 
     // The early scheduler has already selected the larger frame. Its remaining 1000-byte
     // frame can accumulate its quantum without overflow. The downstream scheduler must select both.

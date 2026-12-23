@@ -63,14 +63,9 @@ theorem quiet_link {net : image.SimulationImage} {s : image.HostState} {l : imag
 theorem recovery_of {im : image.SimulationImage}
     (empty : ∀ h ∈ im.host_states.val, ∀ l, h.pfc = some l → ∀ w ∈ l.pause_parked.val, w.entries = [])
     (set : ∀ h ∈ im.host_states.val, Set' h.generators.val h.stages.val)
-    (cursors : ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val, ∃ s, HostArm.recordFor h.roce_selective g.flow = some s ∧ s.repair_cursor.val = 0)
     (receivers : ∀ h ∈ im.host_states.val, ∀ state, h.roce_selective = some state → ∀ p ∈ state.receivers.val,
       ∃ h' ∈ im.host_states.val, ∃ g ∈ h'.generators.val, ∃ r s, g.kind = .Roce r ∧ HostArm.recordFor h'.roce_selective g.flow = some s ∧
         validate.selective.receiver r s p = ok (.Ok ())) : Recovery im where
-  cursors h mh g mg r s _ is x _ := by
-    obtain ⟨s', look, first⟩ := cursors h mh g mg
-    cases is.symm.trans look
-    rw [first]; exact Nat.zero_le x
   receivers := receivers
   waits h mh l link i g r s cls at' kind _ _ c w here := by
     simp only [HostArm.members, empty h mh l link w (List.mem_of_getElem? here), List.map_nil, List.not_mem_nil, false_iff, not_and]
@@ -138,8 +133,6 @@ theorem recovery : OnSpec.Recovery compiled := by
       look [Small.eight]
   · each []
     all_goals exact ⟨rfl, rfl⟩
-  · each []
-    all_goals exact ⟨_, HostArm.recordFor_some (by compute; exact ⟨rfl, rfl⟩), rfl⟩
   · each []
     all_goals
       intro state has

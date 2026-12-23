@@ -42,8 +42,8 @@ types without duplicating enum discriminants.
   `SelectiveSpec`. `tick_refines` states it; the ACK and NACK theorems do not.
 - **Repair cursor.** `Valid` requires that `repair_cursor` is at or before the
   first queued repair. Every fresh image satisfies it and every step keeps it.
-  The validator does not check it: an edited checkpoint can break it, and the
-  sender then repairs a later packet first.
+  The validator refuses an image that breaks it (`state_cursor` in
+  [Start.lean](Start.lean)).
 
 ## State invariants and proved properties
 

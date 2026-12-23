@@ -52,10 +52,16 @@ charon_group() {
   [[ $(tail -c 32 "$scratch/$1.llbc") == *'"has_errors":false}' ]] || { echo "Charon reported errors (or an unexpected LLBC ending) for $1" >&2; exit 1; }
 }
 
-# LLBC to Lean.
+# LLBC to Lean. Time uses all cores, with the same output. OCaml's default minor heap of 256k words
+# would make its threads wait for each other most of the time.
 aeneas_group() {
-  local dir="Proof/$1"
-  aeneas -sequential -backend lean -dest "$scratch" -subdir "$dir" -namespace "Rust$1" \
+  local dir="Proof/$1" sequential=-sequential
+  if [[ $1 == Time ]]; then
+    sequential=
+    export OCAMLRUNPARAM=s=4M
+  fi
+  # shellcheck disable=SC2086
+  aeneas $sequential -backend lean -dest "$scratch" -subdir "$dir" -namespace "Rust$1" \
     -split-files -loops-to-rec -all-computable -checks -no-progress-bar "$scratch/$1.llbc"
 
   # No external templates or omitted functions, except the library models of Time: exactly these

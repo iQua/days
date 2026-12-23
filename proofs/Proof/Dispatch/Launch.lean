@@ -30,7 +30,6 @@ structure Passed (im : Image) (via : Wiring.Choices) : Prop where
   routed : Routed im
   homed : Homed im
   carried : Carried im
-  one : OneQueue im
   owners : validate.ownership.unique_payloads im.nodes.deref im.host_states.deref im.switch_states.deref
     im.initial_events.deref = ok (.Ok ())
   services : validate.placement.service_events im.nodes.deref im.host_states.deref im.switch_states.deref
@@ -71,6 +70,22 @@ variable {im : Image} {via : Wiring.Choices} {bits : SentBits} {c' : Caches}
   {mode : scalar.ObservationMode} {x : State} {SPRAY : Bool}
 
 /-! ## Facts from the returns -/
+
+theorem Passed.exact (p : Passed im via) : Slots.Exact .Host im.nodes.val im.host_states.val.length ∧
+    Slots.Exact .Switch im.nodes.val im.switch_states.val.length := by
+  simpa [slice_val] using Slots.state_slots p.slots
+
+/-- **Each switch LP has one queue** (`ports::check`), and each switch state belongs to an LP (`state_slots`). -/
+theorem Passed.one (p : Passed im via) : OneQueue im := by
+  intro s mem
+  obtain ⟨slot, at'⟩ := List.mem_iff_getElem?.mp mem
+  obtain ⟨n, declared, own⟩ := List.mem_filterMap.mp ((p.exact.2.2 slot).mpr (List.getElem?_eq_some_iff.mp at').1)
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, run⟩ := p.homed
+  cases kind : n.kind with
+  | Host => simp [kind, role] at own
+  | Switch =>
+    simp [kind] at own
+    exact (ports_homed run n declared kind s (own ▸ at')).1
 
 theorem Passed.flows (p : Passed im via) : (im.flows.val.map (·.id.val)).Nodup := by
   simpa [slice_val] using flow_ids_unique p.flowIds
@@ -178,10 +193,6 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
 section Run
 
 variable {sides : Sides} {facts : SwitchArm.Facts → Prop} {via : Wiring.Choices}
-
-theorem Passed.exact (p : Passed im via) : Slots.Exact .Host im.nodes.val im.host_states.val.length ∧
-    Slots.Exact .Switch im.nodes.val im.switch_states.val.length := by
-  simpa [slice_val] using Slots.state_slots p.slots
 
 theorem Passed.ids (p : Passed im via) : (im.nodes.val.map (·.id.val)).Nodup := by
   have : im.nodes.val.map (·.id.val) = List.range im.nodes.val.length := by

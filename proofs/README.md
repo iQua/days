@@ -79,7 +79,8 @@ The theorems do not say everything about a run:
 
 `Accepted` lists what the validator checked. More than half of its fields
 follow by theorem from the return of an extracted check. Other fields state
-what `validate.rs` checks, and only reading joins the two. A few facts come from
+what `validate.rs` checks, and only reading joins the two. Three facts about HPCC
+senders and receivers, and one about spraying in the mode `feedback`, come from
 the scenario compiler alone: an edited image can pass the validator and break
 them. The other premises are about the driver and its tables, which are
 reviewed, and about the containers of the event queue and the memory, which are

@@ -1,9 +1,9 @@
 import Proof.Dcqcn.AdmissionChecks
 import Proof.Source.RateAdmit
+import Proof.Source.RateToken
 
 /-! Successful admission of an unreliable DCQCN sender. The two lookups
-are the caller's actual packet and event queries. A pending deadline must
-be executable, a separate domain condition on imported checkpoints. -/
+are the caller's actual packet and event queries. -/
 
 namespace DcqcnProof
 
@@ -48,19 +48,15 @@ private theorem required {p : Prop} [Decidable p] {e : validate.dcqcn.DcqcnRefus
   · simp at h
 
 set_option maxHeartbeats 1500000 in
-/-- The accepted sender is admitted up to `limit`, which can be later than the stop: a flow can
-start after the stop. `wide` gives the credit room up to that limit. -/
+/-- The accepted sender is admitted up to the later of the stop and its pending tick: a flow can
+start after the stop. Its counts agree. -/
 theorem sender_admitted_until (g : FlowGeneratorState) (d : DcqcnGenerator) (stop limit : U64) (act : Bool)
     (kind : g.kind = .Dcqcn d)
-    (window : DcqcnHostSpec.InWindow (SourceProof.next g.next_emission) limit.val)
-    (wide : DcqcnHostSpec.Room (SourceProof.next g.next_emission) d.rate.pacing_interval_ns.val stop.val
-        d.rate.credit_quanta.val d.controller.config.maximum_rate_bps.val →
-      DcqcnHostSpec.Room (SourceProof.next g.next_emission) d.rate.pacing_interval_ns.val limit.val
-        d.rate.credit_quanta.val d.controller.config.maximum_rate_bps.val)
+    (last : limit.val = max stop.val g.next_emission.departure_time_ns.val)
     (h : validate.dcqcn.sender pk tk g d stop packets ticks = ok (.Ok act)) :
     Admitted g d limit ∧
       (DcqcnHostSpec.pending (SourceProof.next g.next_emission) →
-        act = true ∧ Token pk tk packets ticks g d) := by
+        act = true ∧ Token pk tk packets ticks g d) ∧ SourceProof.Counted g d.rate := by
   unfold validate.dcqcn.sender at h
   have cv := validate_refines d.controller.config
   by_cases cfgOk : validConfig (cfg d.controller.config) = true
@@ -96,26 +92,50 @@ theorem sender_admitted_until (g : FlowGeneratorState) (d : DcqcnGenerator) (sto
     core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at h
   obtain ⟨fit, h⟩ := required h
   have room : DcqcnHostSpec.Room (SourceProof.next g.next_emission) d.rate.pacing_interval_ns.val
-      stop.val d.rate.credit_quanta.val d.controller.config.maximum_rate_bps.val := by
-    rw [DcqcnHostSpec.Room, ← vt, show (2^128 - 1 : ℕ) = U128.max by rw [U128.max_eq]; decide]
+      limit.val d.rate.credit_quanta.val d.controller.config.maximum_rate_bps.val := by
+    rw [DcqcnHostSpec.Room, last, ← vt, show (2^128 - 1 : ℕ) = U128.max by rw [U128.max_eq]; decide]
     exact of_decide_eq_true fit
-  replace room := wide room
+  have window : DcqcnHostSpec.InWindow (SourceProof.next g.next_emission) limit.val :=
+    fun _ => by rw [last]; exact le_max_right _ _
+  obtain ⟨rem, er, vr, -⟩ := success
+    (U64.sub_spec (x := d.rate.total_bytes) (y := g.bytes_emitted) hbytes)
+  obtain ⟨live, alive⟩ : ∃ live, (if decide (SourceProof.status g.next_emission.status = SourceProof.status .Scheduled)
+      then ok true else GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq g.next_emission.status .Blocked) =
+        ok live := by
+    split
+    · exact ⟨_, rfl⟩
+    · exact ⟨_, SourceProof.status_eq _ _⟩
+  simp only [SourceProof.status_eq] at alive
+  simp only [er, bind_ok, SourceProof.status_eq, alive] at h
+  obtain ⟨ended, h⟩ := refused h
+  simp only [bne_iff_ne, ne_eq, not_not] at ended
+  cases left : validate.source.rate_remaining g d.rate with
+  | div | vis => simp [left] at h
+  | ret o =>
+  replace left : validate.source.rate_remaining g d.rate = ok o := left
+  cases o with
+  | Err _ => simp [left] at h
+  | Ok n =>
+  simp only [left, bind_ok] at h
+  have counted : SourceProof.Counted g d.rate := by
+    refine ⟨⟨n, left⟩, ?_⟩
+    have zero : rem = 0#u64 ↔ rem.val = 0 := ⟨fun e => by rw [e]; rfl, fun e => UScalar.eq_of_val_eq (by rw [e]; rfl)⟩
+    have is : g.next_emission.status = .Finished ↔ rem = 0#u64 := by
+      rw [← decide_eq_decide.mp ended]
+      exact ⟨congrArg _, SourceProof.status_inj⟩
+    rw [is, zero]; omega
   suffices pending : DcqcnHostSpec.pending (SourceProof.next g.next_emission) →
       SourceProof.status g.next_emission.status =
         DcqcnHostSpec.predict (pace d.rate) d.controller.current_rate_bps.val (SourceProof.sender g d.rate) ∧
       act = true ∧ Token pk tk packets ticks g d from
     ⟨⟨kind, cfgOk, hv, hd, mirror, hbytes, fun hp => (pending hp).1, hi, window, room⟩,
-      fun hp => (pending hp).2⟩
+      fun hp => (pending hp).2, counted⟩
   intro hp
   have active := (pending_status g).mp hp
   obtain ⟨ha, hn, hf⟩ := pending_test _ active
-  obtain ⟨rem, er, vr, -⟩ := success
-    (U64.sub_spec (x := d.rate.total_bytes) (y := g.bytes_emitted) hbytes)
-  simp only [er, bind_ok, SourceProof.status_eq, SourceProof.ne_status, hn, hf,
-    Bool.false_eq_true, ↓reduceIte] at h ha
-  simp only [ha, bind_ok, ↓reduceIte] at h
-  split at h
-  · simp at h
+  simp only [SourceProof.status_eq] at ha
+  cases Result.ok_injective (alive.symm.trans ha)
+  simp only [SourceProof.ne_status, ↓reduceIte] at h
   cases ep : pk.call packets g.next_emission.payload with
   | div | vis => simp [ep] at h
   | ret o =>
@@ -181,13 +201,27 @@ theorem sender_admitted_until (g : FlowGeneratorState) (d : DcqcnGenerator) (sto
     rw [← vm, modulo, show (0#u64).val = 0 from rfl, Nat.mul_comm] at decomposition
     omega
 
+private theorem last_tick (stop : U64) (g : FlowGeneratorState) :
+    ∃ limit : U64, limit.val = max stop.val g.next_emission.departure_time_ns.val := by
+  rcases le_total stop.val g.next_emission.departure_time_ns.val with le | le
+  · exact ⟨_, (max_eq_right le).symm⟩
+  · exact ⟨_, (max_eq_left le).symm⟩
+
+/-- An admitted DCQCN sender has counts that agree. -/
+theorem sender_counted {g : FlowGeneratorState} {d : DcqcnGenerator} {stop : U64} {act : Bool} (kind : g.kind = .Dcqcn d)
+    (h : validate.dcqcn.sender pk tk g d stop packets ticks = ok (.Ok act)) : SourceProof.Counted g d.rate :=
+  (sender_admitted_until pk tk packets ticks g d stop _ act kind (last_tick stop g).choose_spec h).2.2
+
 theorem sender_admitted (g : FlowGeneratorState) (d : DcqcnGenerator) (stop : U64) (act : Bool)
     (kind : g.kind = .Dcqcn d)
     (window : DcqcnHostSpec.InWindow (SourceProof.next g.next_emission) stop.val)
     (h : validate.dcqcn.sender pk tk g d stop packets ticks = ok (.Ok act)) :
     Admitted g d stop ∧
       (DcqcnHostSpec.pending (SourceProof.next g.next_emission) →
-        act = true ∧ Token pk tk packets ticks g d) :=
-  sender_admitted_until pk tk packets ticks g d stop stop act kind window id h
+        act = true ∧ Token pk tk packets ticks g d) := by
+  obtain ⟨limit, last⟩ := last_tick stop g
+  obtain ⟨admitted, token, -⟩ := sender_admitted_until pk tk packets ticks g d stop limit act kind last h
+  exact ⟨{ admitted with window, room := (Nat.add_le_add_left (Nat.mul_le_mul_right _
+    (future_mono _ _ (last ▸ le_max_left _ _))) _).trans admitted.room }, token⟩
 
 end DcqcnProof

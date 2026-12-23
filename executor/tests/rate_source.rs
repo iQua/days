@@ -236,6 +236,47 @@ fn scheduled_rate_deadline_after_stop_still_checks_emission_bookkeeping() {
     );
 }
 
+/// A source that ended has no pending tick, so no later pass reads its counts.
+#[test]
+fn a_rate_source_that_ended_still_checks_its_counts() {
+    let base = rate_image(
+        RateGenerator {
+            first_pacing_time_ns: 11,
+            pacing_interval_ns: 1,
+            packet_size_bytes: 1,
+            total_bytes: 2,
+            rate_numerator_bits_per_second: 8_000_000_000,
+            rate_denominator: 1,
+            credit_quanta: 0,
+        },
+        GeneratorStatus::Scheduled,
+        10,
+    );
+    let edited = |status, bytes, packets| {
+        let mut image = base.clone();
+        image.initial_events.clear();
+        let generator = &mut image.host_states[0].generators[0];
+        generator.next_emission.status = status;
+        generator.bytes_emitted = bytes;
+        generator.packets_emitted = packets;
+        validate(&image, Backend::Scalar)
+            .expect_err("the edited source is refused")
+            .to_string()
+    };
+    assert_eq!(
+        edited(GeneratorStatus::Stopped, 2, 2),
+        "flow FlowId(0) rate source status Stopped is inconsistent with 0 remaining bytes"
+    );
+    assert_eq!(
+        edited(GeneratorStatus::Stopped, 1, 2),
+        "flow FlowId(0) rate source records 1 emitted bytes, expected 2"
+    );
+    assert_eq!(
+        edited(GeneratorStatus::Finished, 2, 1),
+        "flow FlowId(0) rate source records 2 emitted bytes, expected 1"
+    );
+}
+
 #[test]
 fn scheduled_rate_deadline_at_stop_remains_executable() {
     let mut image = rate_image(

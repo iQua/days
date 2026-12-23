@@ -27,3 +27,4 @@ validate::spray::validate_flow_spray_state
 validate::spray::packet_choices_sorted
 validate::spray::valid_packet_choice
 validate::spray::lookup_packet_choice
+validate::spray::plan_fits

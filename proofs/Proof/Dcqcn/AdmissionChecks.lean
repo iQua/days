@@ -109,30 +109,42 @@ theorem controller_state_ok (s : DcqcnController)
   simp only [cfg] at *
   grind only
 
-/-- The grid is inclusive of the deadline and of the stop. -/
+/-- The grid is inclusive of the deadline and of the stop. A pending tick after the stop also counts: the next feedback
+predicts with its deposit. -/
 theorem remaining_eq (g : FlowGeneratorState) (i stop : U64) (hi : 0 < i.val) :
     ∃ t, validate.dcqcn.remaining_ticks g i stop = ok t ∧
-      t.val = DcqcnHostSpec.future (SourceProof.next g.next_emission) i.val stop.val := by
-  by_cases le : g.next_emission.departure_time_ns.val ≤ stop.val
-  case neg =>
-    refine ⟨0#u128, ?_, ?_⟩
-    · cases hs : g.next_emission.status <;>
-        simp [validate.dcqcn.remaining_ticks, SourceProof.status_eq, hs, SourceProof.status,
-          UScalar.le_equiv, le]
-    · simp [DcqcnHostSpec.future, SourceProof.next, le]
-  obtain ⟨d, ed, vd, -⟩ := success (U64.sub_spec (x := stop)
-    (y := g.next_emission.departure_time_ns) le)
-  obtain ⟨q, eq, vq⟩ := UScalar.div_spec d (y := i) (by omega)
+      t.val = DcqcnHostSpec.future (SourceProof.next g.next_emission) i.val
+        (max stop.val g.next_emission.departure_time_ns.val) := by
+  obtain ⟨q, eq, vq⟩ := UScalar.div_spec (core.num.U64.saturating_sub stop g.next_emission.departure_time_ns) (y := i)
+    (by omega)
   obtain ⟨t, et, vt⟩ := success (U128.add_spec
     (x := core.convert.num.FromU128U64.from q) (y := 1#u128)
     (by have := U64.le_max q
         rw [SourceProof.wide, show (1#u128).val = 1 from rfl, U128.max_eq]
         omega))
-  rw [SourceProof.wide, show (1#u128).val = 1 from rfl, vq, vd] at vt
+  have sub : (core.num.U64.saturating_sub stop g.next_emission.departure_time_ns).val =
+      max stop.val g.next_emission.departure_time_ns.val - g.next_emission.departure_time_ns.val := by
+    have := U64.le_max stop
+    have small : (core.num.U64.saturating_sub stop g.next_emission.departure_time_ns).val =
+        stop.val - g.next_emission.departure_time_ns.val := by
+      simp only [core.num.U64.saturating_sub, UScalar.saturating_sub, UScalar.val, BitVec.toNat_ofNat,
+        UScalarTy.U64_numBits_eq, Nat.zero_max]
+      exact Nat.mod_eq_of_lt (by omega)
+    omega
+  rw [SourceProof.wide, show (1#u128).val = 1 from rfl, vq, sub] at vt
   cases hs : g.next_emission.status <;>
     simp [validate.dcqcn.remaining_ticks, SourceProof.status_eq, hs, SourceProof.status,
-      DcqcnHostSpec.future, DcqcnHostSpec.pending, SourceProof.next, UScalar.le_equiv, le,
-      ed, eq, lift, et, vt]
+      DcqcnHostSpec.future, DcqcnHostSpec.pending, SourceProof.next, eq, lift, et, vt]
+
+/-- A later limit has at least as many ticks. -/
+theorem future_mono (n : SourceSpec.Next) (i : ℕ) {a b : ℕ} (le : a ≤ b) :
+    DcqcnHostSpec.future n i a ≤ DcqcnHostSpec.future n i b := by
+  unfold DcqcnHostSpec.future
+  split
+  · rename_i is
+    rw [ite_eq_left ⟨is.1, is.2.trans le⟩]
+    exact Nat.succ_le_succ (Nat.div_le_div_right (Nat.sub_le_sub_right le _))
+  · exact Nat.zero_le _
 
 theorem credit_room_eq (c : U128) (r i : U64) (t : U128) :
     validate.dcqcn.credit_room c r i t =

@@ -619,21 +619,37 @@ pub(super) fn drain(
 /// Whether `image` contains any Swift generator, receiver, or packet.
 /// Checked once per run so non-Swift runs specialize to the zero-cost `HAS_SWIFT = false` loop.
 pub(crate) fn image_has_swift(image: &SimulationImage) -> bool {
-    image
-        .host_states
-        .iter()
-        .any(|state| state.swift_receivers.is_some() || host_has_swift(state))
-        || image.initial_packets.iter().any(|packet| {
-            matches!(
-                packet.kind,
-                PacketKind::SwiftData(_)
-                    | PacketKind::SwiftAck(_)
-                    | PacketKind::SwiftNack(_)
-                    | PacketKind::SwiftResourceNack(_)
-                    | PacketKind::SwiftPacingTimer
-                    | PacketKind::SwiftDrainTimer
-            )
-        })
+    hosts_have_swift(&image.host_states) || packets_have_swift(&image.initial_packets)
+}
+
+fn hosts_have_swift(hosts: &[HostState]) -> bool {
+    let mut host = 0;
+    while host < hosts.len() {
+        if host_has_swift(&hosts[host]) {
+            return true;
+        }
+        host += 1;
+    }
+    false
+}
+
+fn packets_have_swift(packets: &[PacketDescriptor]) -> bool {
+    let mut packet = 0;
+    while packet < packets.len() {
+        if matches!(
+            packets[packet].kind,
+            PacketKind::SwiftData(_)
+                | PacketKind::SwiftAck(_)
+                | PacketKind::SwiftNack(_)
+                | PacketKind::SwiftResourceNack(_)
+                | PacketKind::SwiftPacingTimer
+                | PacketKind::SwiftDrainTimer
+        ) {
+            return true;
+        }
+        packet += 1;
+    }
+    false
 }
 
 /// Whether a single host state owns any Swift generator or Swift receiver.

@@ -15,6 +15,10 @@ open DispatchProof.Start (imagePath Image Packet)
 def reads {T A : Type} (f : T → A) : core.ops.function.Fn Unit T A :=
   ⟨⟨⟨fun _ q => ok (f q)⟩, fun s q => ok (f q, s)⟩, fun _ q => ok (f q)⟩
 
+/-- A closure that reads and can fail. -/
+def reader {T A : Type} (f : T → Result A) : core.ops.function.Fn Unit T A :=
+  ⟨⟨⟨fun _ q => f q⟩, fun s q => do let a ← f q; ok (a, s)⟩, fun _ q => f q⟩
+
 /-- The same closure, for a check that asks for one that may write. -/
 def reads' {T A : Type} (f : T → A) : core.ops.function.FnMut Unit T A := (reads f).FnMutInst
 
@@ -56,14 +60,13 @@ def ownToken (im : Image) (x : Packet × image.FlowDescriptor) : Bool :=
       decide (r.flow = x.2.id) && decide (r.drain_timer_payload = x.1.id)
   | _ => false
 
-/-- `initial_live_payloads`: an event or a queue names the packet. -/
-def held (im : Image) (p : event.PayloadId) : Bool :=
-  (im.initial_events.val.any fun e => decide (e.kind ≠ .RetransmissionTimeout) && decide (e.payload = p)) ||
-  (im.host_states.val.any fun h => decide (p ∈ h.queue.contents) || decide (h.in_service = some p)) ||
-  im.switch_states.val.any fun s => s.queues.val.any fun q => decide (p ∈ q.queue.contents) || decide (q.in_service = some p)
-
-/-- `live_sprayed_data_path`. -/
-def sprayedPath (im : Image) (q : Packet) : Option spray.DecodedPath := imagePath im q.id
+/-- `way` in `validate_packets_and_derive_delays`: a sprayed packet takes the path of its choice, and any path of its flow
+    before it has one. `hops` is the closure for the hops of a flow. -/
+def wayOf {P : Type} (im : Image) (hops : core.ops.function.Fn P image.FlowDescriptor (alloc.vec.Vec (event.LinkId × event.NodeId))) (p : P) :
+    core.ops.function.Fn Unit (Packet × image.FlowDescriptor) validate.packets.Way :=
+  reader fun x => match imagePath im x.1.id with
+    | some path => ok (.Chosen path)
+    | none => if HostArm.sprays im x.1 then do let all ← hops.call p x.2; ok (.Any all) else ok .Fixed
 
 /-- `roce_feedback_max_bytes`: the size of the replies of the receiver of a flow. -/
 def replyBytes (im : Image) (f : image.FlowDescriptor) : U64 :=

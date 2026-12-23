@@ -54,14 +54,12 @@ def Fanned {T : Type} (n : Notebook T) (last : T) (net : RustTime.image.Simulati
     routes, with the least size of a packet and of an answer; for the data of a sprayed flow it notes the
     hops of all paths. A flow with data in the image can also be answered.
 
-    A limit: the validator asks for a channel only for a packet that an event or a queue still
-    holds, so `given` says that the image has no other data or feedback. `early` is about a sprayed
-    packet that has not left its source: it has no choice yet, and its sender is not done. -/
+    `early` is about a sprayed packet that has not left its source: it has no choice yet, so all paths of its flow are noted. -/
 structure Walks {T : Type} (n : Notebook T) (last : T) (net : RustTime.image.SimulationImage) : Prop where
   given : ∀ q ∈ net.initial_packets.val, (factsOf q).travels → (sprays net q = true → imagePath net q.id ≠ none) →
     Walked n last net (imagePath net q.id) q.flow (decide (kindOf q.kind = .data)) q.size_bytes.val
   early : ∀ q ∈ net.initial_packets.val, sprays net q = true → imagePath net q.id = none →
-    ∃ s ∈ net.host_states.val, ∃ g ∈ s.generators.val, g.flow = q.flow ∧ ¬Idle g ∧ (fixedOf g).2.least ≤ q.size_bytes.val
+    Fanned n last net q.flow q.size_bytes.val
   data : ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, ¬Idle g → fanned net g.flow = false →
     Walked n last net none g.flow true (fixedOf g).2.least
   fans : ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, ¬Idle g → fanned net g.flow = true →
@@ -185,12 +183,10 @@ theorem covered_run {A Y : Type} {d : Driver A Rust Y} {image : SimulationImage 
   have data : decide (t.kind = .data) = forward p.kind := by
     rw [Bool.eq_iff_iff, decide_eq_true_iff, ← tells.data, packet]
   have travels : t.travels := by unfold Facts.travels; rw [packet] at lane; exact lane
-  -- A flow with all its paths noted, from a sender that is not done.
-  have fan {s} (inS : s ∈ net.host_states.val) {g} (inG : g ∈ s.generators.val) (own : g.flow = p.flow) (busy : ¬Idle g)
-      (least : (fixedOf g).2.least ≤ p.size_bytes.val) (on : fanned net p.flow = true) (data : forward p.kind = true) :
+  -- A flow with all its paths noted.
+  have fan {bytes : Nat} (all : Fanned n last net p.flow bytes)
+      (least : bytes ≤ p.size_bytes.val) (on : fanned net p.flow = true) (data : forward p.kind = true) :
       Noted net via (n.limit last) (n.needed last) p := by
-    have all := walks.fans s inS g inG busy (own ▸ on)
-    rw [own] at all
     refine all.noted least tabled.rates data woven fun f found => ?_
     obtain ⟨mem, id⟩ := flow_known found
     cases way : via p.id with
@@ -219,9 +215,10 @@ theorem covered_run {A Y : Type} {d : Driver A Rust Y} {image : SimulationImage 
       rw [flow, size, data] at walked
       exact walk (id ▸ agree has) walked
     · obtain ⟨on, none'⟩ := Classical.not_imp.mp has
-      obtain ⟨s, inS, g, inG, own, busy, least⟩ := walks.early q mem on (not_not.mp none')
+      have all := walks.early q mem on (not_not.mp none')
+      rw [flow] at all
       rw [sprays_fanned, Bool.and_eq_true, forward_kind, data, flow] at on
-      exact fan inS inG (own.trans flow) busy (size ▸ least) on.2 on.1
+      exact fan all size.le on.2 on.1
   · have fits := fits.2
     dsimp only at fits
     split at fits
@@ -229,7 +226,10 @@ theorem covered_run {A Y : Type} {d : Driver A Rust Y} {image : SimulationImage 
       obtain ⟨s, inS, g, inG, own, busy, least, _⟩ := fits
       have onward : forward p.kind = true := by rw [← data]; simp [kind]
       cases on : fanned net p.flow with
-      | true => exact fan inS inG (own.trans flow) busy (size ▸ least) on onward
+      | true =>
+        have all := walks.fans s inS g inG busy (by rw [own, flow]; exact on)
+        rw [own, flow] at all
+        exact fan all (size ▸ least) on onward
       | false =>
         have walked := (walks.data s inS g inG busy (by rw [own, flow]; exact on)).more least
         rw [own, flow, size, ← onward] at walked

@@ -1,5 +1,6 @@
 import Proof.Dcqcn.Admission
 import Proof.Dcqcn.Bounds
+import Proof.Dispatch.Evaluate
 import Proof.Dcqcn.Join
 import Proof.Dcqcn.Witness
 
@@ -99,10 +100,12 @@ theorem initial_accepted :
     simp only [vsc] at co
     rw [ge_iff_le, UScalar.le_equiv, add.2.1, vv, co]
     decide +kernel
+  have counts : validate.source.rate_remaining generator initial.rate = ok (.Ok 20#u64) := by
+    evaluate [generator, initial, U128.checked_mul, core.option.Option.map]
   simp only [validate.dcqcn.sender, valid_initial, controller_initial, esc, ev, et, room,
     eleft, bind_ok, core.result.Result.Insts.CoreOpsTry.branch, core.option.Option.ok_or,
     SourceProof.status_eq, SourceProof.ne_status, SourceProof.ne_flow, SourceProof.plain_data_eq,
-    size, lift, eco, eadd, fits, ediff, em, mod0, leftSize]
+    counts, size, lift, eco, eadd, fits, ediff, em, mod0, leftSize]
   simp [initial, generator, packet, timers, BuiltinFn, SourceProof.status, SourceProof.isData, fresh]
 
 /-- The CI capture starts with an admitted generator and the required token. -/
@@ -212,7 +215,9 @@ theorem frozen_accepted (lookup : PayloadId → Result (Option PacketDescriptor)
       extreme.controller.config.maximum_rate_bps extreme.rate.pacing_interval_ns t = ok true := by
     rw [credit_room_eq, vt, U128.max_eq]
     exact congrArg ok (by decide +kernel)
-  simp only [validate.dcqcn.sender, cv, ctrl, sc, ev, et, room, eleft, zero,
+  have counts : validate.source.rate_remaining finished extreme.rate = ok (.Ok 0#u64) := by
+    evaluate [finished, extreme, U128.checked_mul, core.option.Option.map]
+  simp only [validate.dcqcn.sender, cv, ctrl, sc, ev, et, room, eleft, zero, counts,
     bind_ok, core.result.Result.Insts.CoreOpsTry.branch, core.option.Option.ok_or,
     SourceProof.status_eq, SourceProof.ne_status]
   simp [extreme, finished, fresh, SourceProof.status]

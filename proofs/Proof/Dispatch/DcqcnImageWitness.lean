@@ -141,14 +141,12 @@ theorem homed : Homed compiled :=
     evaluate [answers', answers]⟩
 
 theorem carried : Carried compiled :=
-  ⟨Unit, Unit, Unit, Unit, Unit, Unit, Unit, answers _ _ false, answers _ _ true, answers _ _ (.Ok ()), answers _ _ none, answers _ _ true,
-    answers' _ _ (), (), (), (), (), (), (), (), by evaluate [answers', answers], fun _ _ no => by simp [answers] at no⟩
+  ⟨Unit, Unit, Unit, Unit, Unit, Unit, answers _ _ false, answers _ _ true, answers _ _ (.Ok ()), answers _ _ .Fixed,
+    answers' _ _ (), (), (), (), (), (), (), by evaluate [answers', answers], fun _ _ no => by simp [answers] at no⟩
 
 theorem ranked : Ranked compiled := by look [Ranked]
 
 theorem flag : scalar.image_has_hpcc compiled = ok false := by evaluate [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]
-
-theorem one_queue : OneQueue compiled := by unfold OneQueue; look []
 
 theorem lanes : Lanes compiled := by constructor <;> look [Brings, kindOf]
 
@@ -273,13 +271,8 @@ theorem bound : Bound compiled := by
     refine ⟨_, _, answers _ _ (some packets[0]), answers _ _ 1#usize, (), (), true, ?_⟩
     unfold validate.dcqcn.sender
     simp only [controlled, scale]
-    evaluate [answers, one, least, cost, core.option.Option.map, U128.checked_mul]
-  · intro s ms g mg d kind
-    look [] at ms
-    rcases ms with rfl | rfl <;> look [] at mg
-    subst mg; simp at kind; subst kind
-    intro late
-    look [] at late
+    have sub : core.num.U64.saturating_sub 100000#u64 0#u64 = 100000#u64 := rfl
+    evaluate [answers, one, least, cost, sub, core.option.Option.map, U128.checked_mul]
   case paused =>
     intro s ms q mq p which
     look [] at ms
@@ -293,7 +286,6 @@ theorem bound : Bound compiled := by
 theorem watching : Watching compiled [] := by
   constructor
   · look [QueueRole.Admitted]
-  · look [watches, pfcOf, creditOf]
   · look [watches, pfcOf, creditOf]
 
 theorem staging (marked : image.FlowDescriptor → Bool) : Staging compiled marked := by
@@ -365,7 +357,6 @@ theorem approved : Approved false false compiled where
   routed := routed
   homed := homed
   carried := carried
-  one := one_queue
   owners := owners
   services := services
   places := ⟨_, _, never _, never _, (), (), places, fun _ _ _ _ => by simp [never]⟩
