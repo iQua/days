@@ -97,7 +97,7 @@ theorem Passed.nonempty {via : Wiring.Choices} (p : Passed im via) (one : HostAr
     exact p.full q mem d is
   · have := fits.2
     simp only [kind] at this
-    obtain ⟨s₀, inS₀, g₀, inG₀, own, _, least⟩ := this
+    obtain ⟨s₀, inS₀, g₀, inG₀, own, _, least, _⟩ := this
     cases HostArm.OneSender.single one s₀ inS₀ g₀ inG₀ s inS g inG (own.trans flow.symm)
     simpa only [HostArm.fixedOf, tcp, HostArm.Transport.least] using least
 

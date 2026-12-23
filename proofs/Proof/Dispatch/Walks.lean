@@ -226,7 +226,7 @@ theorem covered_run {A Y : Type} {d : Driver A Rust Y} {image : SimulationImage 
     dsimp only at fits
     split at fits
     · rename_i kind
-      obtain ⟨s, inS, g, inG, own, busy, least⟩ := fits
+      obtain ⟨s, inS, g, inG, own, busy, least, _⟩ := fits
       have onward : forward p.kind = true := by rw [← data]; simp [kind]
       cases on : fanned net p.flow with
       | true => exact fan inS inG (own.trans flow) busy (size ▸ least) on onward
