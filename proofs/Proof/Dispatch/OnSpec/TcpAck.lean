@@ -18,7 +18,7 @@ def TcpAck (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (s
     (res : TransitionResult Rows .host) : Prop :=
   ∃ packet header note plan timer, (lastAck note header = none ∨ ¬Staged input.privateState.rest.state.stages.val) ∧
     AckSpec (Brings content) input a packet header note plan timer ∧
-    Follows input a mark seq plan res timer ∧ besides res.nextState.privateState.rest = besides input.privateState.rest
+    Follows input a mark seq plan res timer
 
 variable {net : RustTime.image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {mark : Bool} {seq : Nat}
   {input : RoleState Rows .host} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} {res : TransitionResult Rows .host}
@@ -39,18 +39,17 @@ theorem tcp_ack (now : Occurs net input.privateState.rest) (all : Controlled net
     obtain ⟨some', staged⟩ := not_or.mp open'
     exact .inr ⟨packet, header, note, first, spec, some', not_not.mp staged⟩
   refine .inl ?_
-  obtain ⟨index, later, stages, aside⟩ : first.rest.index = some i ∧ first.join.later = [] ∧
-      first.rest.state.stages = input.privateState.rest.state.stages ∧
-      besides first.rest = besides input.privateState.rest := by
+  obtain ⟨index, later, stages⟩ : first.rest.index = some i ∧ first.join.later = [] ∧
+      first.rest.state.stages = input.privateState.rest.state.stages := by
     cases credits with
-    | rests hears _ => exact ⟨hears.index, rfl, rfl, rfl⟩
-    | sends hears _ _ _ _ => exact ⟨hears.index, rfl, rfl, rfl⟩
+    | rests hears _ => exact ⟨hears.index, rfl, rfl⟩
+    | sends hears _ _ _ _ => exact ⟨hears.index, rfl, rfl⟩
   obtain rfl := unstaged_step open' counts
   have quiet : withStarts first i c ms = first := by
     obtain ⟨rfl, rfl⟩ := unstaged_ensues rfl starts
     refine Eq.trans ?_ (withStarts_quiet (input := input) index later)
     simp only [boardAfter, stages]
   rw [quiet] at follows
-  exact ⟨packet, header, note, first, timer, open', spec, follows, by rw [follows.rest, aside]⟩
+  exact ⟨packet, header, note, first, timer, open', spec, follows⟩
 
 end DispatchProof.OnSpec

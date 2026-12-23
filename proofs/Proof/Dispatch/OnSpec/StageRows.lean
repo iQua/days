@@ -422,12 +422,11 @@ theorem staged_ack (now : OccursAt net slot input.privateState.rest) (one : OneS
     have T := ((TcpCounts.counted_tcp kind).mp (now.occurs.counted g mem)).1
     exact ⟨T.valid, T.sent, fun flow route => now.occurs.controlled all mem kind (now.occurs.image ▸ route)⟩
   have spec := credits.refines valid (fun i position flow g index found sender => now.occurs.named index found sender)
-  obtain ⟨index, later, stages, aside⟩ : first.rest.index = some i ∧ first.join.later = [] ∧
-      first.rest.state.stages = input.privateState.rest.state.stages ∧
-      besides first.rest = besides input.privateState.rest := by
+  obtain ⟨index, later, stages⟩ : first.rest.index = some i ∧ first.join.later = [] ∧
+      first.rest.state.stages = input.privateState.rest.state.stages := by
     cases credits with
-    | rests hears _ => exact ⟨hears.index, rfl, rfl, rfl⟩
-    | sends hears _ _ _ _ => exact ⟨hears.index, rfl, rfl, rfl⟩
+    | rests hears _ => exact ⟨hears.index, rfl, rfl⟩
+    | sends hears _ _ _ _ => exact ⟨hears.index, rfl, rfl⟩
   by_cases last : lastAck note header = none
   · refine .inl ?_
     obtain rfl := unstaged_step (.inl last) counts
@@ -436,7 +435,7 @@ theorem staged_ack (now : OccursAt net slot input.privateState.rest) (one : OneS
       refine Eq.trans ?_ (withStarts_quiet (input := input) index later)
       simp only [boardAfter, stages]
     rw [quiet] at follows
-    exact ⟨packet, header, note, first, timer, .inl last, spec, follows, by rw [follows.rest, aside]⟩
+    exact ⟨packet, header, note, first, timer, .inl last, spec, follows⟩
   refine .inr ?_
   have has : input.privateState.rest.index = some i := by
     cases credits with

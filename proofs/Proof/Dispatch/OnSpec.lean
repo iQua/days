@@ -53,7 +53,7 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   | tcpFirst {id slot a mark input res} (on : a.kind = .PacketArrival) (row : TcpFirst r.net r.brings r.values.marks r.values.carried a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A segment arrives at a TCP receiver. -/
-  | tcpSegment {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : TcpSegment r.net r.values.content a mark seq input res) :
+  | tcpSegment {id slot a mark input res} (on : a.kind = .RemoteArrival) (flat : Unstaged r.net) (row : TcpSegment r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The timer of a TCP sender is due. -/
   | tcpTimeout {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (row : TcpTimeout a mark seq input res) :
@@ -68,10 +68,10 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   | dcqcnTick {id slot a mark input res} (on : a.kind = .PacingTimer) (row : DcqcnTick r.net r.values.timed a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- RoCE data arrives at a Go-back-N receiver. -/
-  | roceData {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : RoceData r.net r.values.content a mark seq input res) :
+  | roceData {id slot a mark input res} (on : a.kind = .RemoteArrival) (flat : Unstaged r.net) (row : RoceData r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A Go-back-N sender takes an acknowledgment or a NACK. -/
-  | roceAck {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : RoceAck r.net r.values.content a mark seq input res) :
+  | roceAck {id slot a mark input res} (on : a.kind = .RemoteArrival) (flat : Unstaged r.net) (row : RoceAck r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The retransmission timer of a Go-back-N sender is due. -/
   | roceTimeout {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (row : RoceTimeout r.net a seq input res) :
@@ -83,7 +83,7 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   | roceTick {id slot a mark input res} (on : a.kind = .PacingTimer) (row : RoceTick r.HPCC r.net a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- An ACK or a NACK arrives at a sender with selective recovery. -/
-  | selectiveReply {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : SelectiveReply r.net r.values.content a mark seq input res) :
+  | selectiveReply {id slot a mark input res} (on : a.kind = .RemoteArrival) (flat : Unstaged r.net) (row : SelectiveReply r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The retransmission timer of a sender with selective recovery is due. -/
   | selectiveTimeout {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (row : SelectiveTimeout r.net a seq input res) :
@@ -95,7 +95,7 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   | selectiveTick {id slot a mark input res} (on : a.kind = .PacingTimer) (row : SelectiveTick r.net a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- RoCE data arrives at a receiver with selective recovery. -/
-  | selectiveData {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : SelectiveSegment r.net r.values.content a mark seq input res) :
+  | selectiveData {id slot a mark input res} (on : a.kind = .RemoteArrival) (flat : Unstaged r.net) (row : SelectiveSegment r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A source with a constant rate sends a packet. -/
   | constantSends {id slot a mark input res} (on : a.kind = .PacketArrival) (row : ConstantSends r.net r.brings r.values.marks r.values.carried a mark seq input res) :
@@ -103,24 +103,24 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   /-- The pacing timer of a token bucket source is due. -/
   | rateTick {id slot a mark input res} (on : a.kind = .PacingTimer) (row : RateTick r.net a mark seq input res) : OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A segment arrives at a TCP receiver of a host with stages. Its bytes may count for a stage. -/
-  | stagedSegment {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StagedSegment r.net r.values.content a mark seq input res) :
+  | stagedSegment {id slot a mark input res} (on : a.kind = .RemoteArrival) (staged : ¬Unstaged r.net) (row : StagedSegment r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The last acknowledgment of a TCP flow arrives at a host with stages, and counts at the stages that list the flow. -/
   | stagedAck {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StagedAck r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- RoCE data arrives at a Go-back-N receiver of a host with stages. Its bytes may count for a stage. -/
-  | stagedRoce {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StagedRoce r.net r.values.content a mark seq input res) :
+  | stagedRoce {id slot a mark input res} (on : a.kind = .RemoteArrival) (staged : ¬Unstaged r.net) (row : StagedRoce r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A Go-back-N sender of a host with stages takes an acknowledgment or a NACK. The end of its flow counts at the stages that
       list it. -/
-  | stagedRoceAck {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StagedRoceAck r.net r.values.content a mark seq input res) :
+  | stagedRoceAck {id slot a mark input res} (on : a.kind = .RemoteArrival) (staged : ¬Unstaged r.net) (row : StagedRoceAck r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- RoCE data arrives at a receiver with selective recovery of a host with stages. Its bytes may count for a stage. -/
-  | stagedSelectiveData {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StagedSelectiveSegment r.net r.values.content a mark seq input res) :
+  | stagedSelectiveData {id slot a mark input res} (on : a.kind = .RemoteArrival) (staged : ¬Unstaged r.net) (row : StagedSelectiveSegment r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- An ACK or a NACK arrives at a sender with selective recovery of a host with stages. The end of its flow counts at the stages
       that list it. -/
-  | stagedSelectiveReply {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StagedSelectiveReply r.net r.values.content a mark seq input res) :
+  | stagedSelectiveReply {id slot a mark input res} (on : a.kind = .RemoteArrival) (staged : ¬Unstaged r.net) (row : StagedSelectiveReply r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- HPCC data arrives at its receiver. Its bytes may count for a stage. -/
   | hpccData {id slot a mark input res} (on : a.kind = .RemoteArrival) (telemetry : r.HPCC = true) (row : HpccSegment r.net r.values.content r.values.carried a mark seq input res) :
@@ -309,26 +309,26 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
       exacts [.inl (.tcpAck call.remote row), .inl (.stagedAck call.remote row)]
     | tcpData =>
       by_cases flat : Unstaged r.net
-      · exact .inl (.tcpSegment call.remote (tcp_segment now (told call.remote) hears does follows (now.unstaged flat)))
-      exact .inl (.stagedSegment call.remote (staged_segment now one joined (told call.remote) hears does follows))
+      · exact .inl (.tcpSegment call.remote flat (tcp_segment now (told call.remote) hears does follows (now.unstaged flat)))
+      exact .inl (.stagedSegment call.remote flat (staged_segment now one joined (told call.remote) hears does follows))
     | roceData =>
       by_cases flat : Unstaged r.net
-      · exact .inl (.roceData call.remote (roce_data flat now does follows))
-      exact .inl (.stagedRoce call.remote (staged_roce now one joined does follows))
+      · exact .inl (.roceData call.remote flat (roce_data flat now does follows))
+      exact .inl (.stagedRoce call.remote flat (staged_roce now one joined does follows))
     | roceFeedback =>
       by_cases flat : Unstaged r.net
-      · exact .inl (.roceAck call.remote (roce_ack flat separate now (told call.remote) sound does follows))
-      exact .inl (.stagedRoceAck call.remote (staged_roce_ack one joined separate now first (told call.remote) side does follows))
+      · exact .inl (.roceAck call.remote flat (roce_ack flat separate now (told call.remote) sound does follows))
+      exact .inl (.stagedRoceAck call.remote flat (staged_roce_ack one joined separate now first (told call.remote) side does follows))
     | cnp =>
       exact .inl (.dcqcnCnp call.remote (dcqcn_cnp now sound does follows))
     | selectiveData =>
       by_cases flat : Unstaged r.net
-      · exact .inl (.selectiveData call.remote (selective_segment flat now side.pairs.receivers does follows))
-      exact .inl (.stagedSelectiveData call.remote (staged_selective_segment now one joined side does follows))
+      · exact .inl (.selectiveData call.remote flat (selective_segment flat now side.pairs.receivers does follows))
+      exact .inl (.stagedSelectiveData call.remote flat (staged_selective_segment now one joined side does follows))
     | selectiveFeedback =>
       by_cases flat : Unstaged r.net
-      · exact .inl (.selectiveReply call.remote (selective_reply flat now (side.recovering (id := id)) does follows))
-      exact .inl (.stagedSelectiveReply call.remote (staged_selective_reply one joined now side does follows))
+      · exact .inl (.selectiveReply call.remote flat (selective_reply flat now (side.recovering (id := id)) does follows))
+      exact .inl (.stagedSelectiveReply call.remote flat (staged_selective_reply one joined now side does follows))
     | hpccData => exact .inl (.hpccData call.remote does.1 (hpcc_segment now one joined (telemetry does.1) does.2 follows))
     | hpccFeedback => exact .inl (.hpccAck call.remote does.1 (staged_hpcc_ack one joined now first side does.2 follows))
     | notice => exact .inl (.stageNotice call.remote (stage_notice now one joined does follows))
