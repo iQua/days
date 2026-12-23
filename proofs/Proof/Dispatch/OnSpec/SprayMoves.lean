@@ -13,10 +13,11 @@ namespace DispatchProof.OnSpec
 open Aeneas Aeneas.Std Result RustTime
 
 /-- **What the event of a call permits**: `copy reply value` that a reply gets this choice, and `note flow value` that the flow hears of congestion
-    on the path of this choice. -/
+    on the path of this choice. `drop` says whether the call may end the way of a packet and forget its choice. -/
 structure Asks where
   copy : image.PacketDescriptor → U32 → Prop
   note : event.FlowId → U32 → Prop
+  drop : Prop
 
 instance : CoeFun Asks fun _ => image.PacketDescriptor → U32 → Prop := ⟨Asks.copy⟩
 
@@ -24,6 +25,7 @@ instance : CoeFun Asks fun _ => image.PacketDescriptor → U32 → Prop := ⟨As
 structure Asks.Weaker (asks asks' : Asks) : Prop where
   copy : ∀ reply value, asks reply value → asks' reply value
   note : ∀ flow value, asks.note flow value → asks'.note flow value
+  drop : asks.drop → asks'.drop
 
 /-- One change of the sprayer by a shipped function at the time `now`. A `still` step changes neither the image nor the sprayer. `asks` permits each
     `note`. The packet of a
@@ -34,7 +36,7 @@ inductive SprayMove (now : U64) (asks : Asks) (x y : scalar.TransitionState) : P
       (run : scalar.TransitionState.spray_commit_injection x packet.flow packet.id now = ok (r, y))
   | note (flow : event.FlowId) (value : U32) (r) (heard : asks.note flow value)
       (run : scalar.TransitionState.spray_record_marked_feedback x flow now value = ok (r, y))
-  | drop (payload : event.PayloadId)
+  | drop (may : asks.drop) (payload : event.PayloadId)
       (gone : packet_store.PacketStore.get scalar.ResidentPacket.Insts.Days_executorPacket_storeResident
         scalar.ResidentPacket.Insts.CoreMarkerCopy x.packets payload = ok none)
       (run : scalar.TransitionState.drop_spray_choice x payload = ok y)
@@ -59,7 +61,7 @@ theorem SprayMove.mono {now : U64} {asks asks' : Asks} {x y : scalar.TransitionS
   | .still net eq => .still net eq
   | .inject packet r run => .inject packet r run
   | .note flow value r heard run => .note flow value r (weaker.note _ _ heard) run
-  | .drop p gone run => .drop p gone run
+  | .drop may p gone run => .drop (weaker.drop may) p gone run
   | .copy reply value asked made run => .copy reply value (weaker.copy _ _ asked) made run
 
 /-- The changes of the sprayer from `x` to `y`, one after the other. -/
@@ -188,18 +190,22 @@ def claimed (x now asks α : Expr) : MetaM (Option Expr) :=
     let some p ← claim x now asks α a | return none
     return some (← mkLambdaFVars #[a] p)
 
-/-- Does the call of `f` reach an injection or a note? Then it needs the time of the event. -/
-partial def timed (memo : IO.Ref (NameMap Bool)) (f : Name) : MetaM Bool := do
-  if f == ``scalar.TransitionState.spray_commit_injection || f == ``scalar.TransitionState.spray_record_marked_feedback then return true
+/-- Does the call of `f` reach one of the functions `goals`? -/
+partial def reaches (goals : List Name) (memo : IO.Ref (NameMap Bool)) (f : Name) : MetaM Bool := do
+  if goals.contains f then return true
   if let some b := (← memo.get).find? f then return b
   memo.modify (·.insert f false)
   let env ← getEnv
   let some (.defnInfo d) := env.find? f | return false
   unless (`RustTime).isPrefixOf f do return false
   let mut b := false
-  for g in d.value.getUsedConstants do if ← timed memo g then b := true
+  for g in d.value.getUsedConstants do if ← reaches goals memo g then b := true
   memo.modify (·.insert f b)
   return b
+
+/-- Does the call of `f` reach an injection or a note? Then it needs the time of the event. -/
+def timed (memo : IO.Ref (NameMap Bool)) : Name → MetaM Bool :=
+  reaches [``scalar.TransitionState.spray_commit_injection, ``scalar.TransitionState.spray_record_marked_feedback] memo
 
 structure Context where
   x : Expr
@@ -210,6 +216,8 @@ structure Context where
   /-- The goals that the walk leaves to the caller. -/
   left : Option (IO.Ref (Array MVarId)) := none
   memo : IO.Ref (NameMap Bool)
+  /-- As `memo`, for the drop of a choice. -/
+  drops : IO.Ref (NameMap Bool)
 
 /-- Split the claim `h`, whose value is now a tuple, into one hypothesis for each part. -/
 partial def parts (g : MVarId) (type : Expr) (h : Expr) : MetaM MVarId := g.withContext do
@@ -421,6 +429,9 @@ partial def known (c : Context) (f : Name) (args : Array Expr) : MetaM Expr := w
   let mut time ← timed c.memo f
   for a in args do
     unless a.hasFVar do for g in a.getUsedConstants do if ← timed c.memo g then time := true
+  let mut drops ← reaches [``scalar.TransitionState.drop_spray_choice] c.drops f
+  for a in args do
+    unless a.hasFVar do for g in a.getUsedConstants do if ← reaches [``scalar.TransitionState.drop_spray_choice] c.drops g then drops := true
   -- the types of the stores that a generic function is given
   let served := (← args.toList.filterMapM fun a => do if a.hasFVar then return none else return some (← inferType a)).filter isStatic
   let statement ← do
@@ -441,7 +452,7 @@ partial def known (c : Context) (f : Name) (args : Array Expr) : MetaM Expr := w
         let call := mkAppN (mkConst f (d.levelParams.map fun _ => Level.zero)) all
         let ret ← whnfR (← inferType call)
         let some Q ← claimed x now asks ret.appArg! | throwError "nothing is claimed of {f}: {ret}"
-        let mut pre := #[]
+        let mut pre := if drops then #[mkApp (mkConst ``Asks.drop) asks] else #[]
         for v in vars do
           let t ← whnfR (← inferType v)
           let n ← v.fvarId!.getUserName
@@ -462,7 +473,7 @@ partial def known (c : Context) (f : Name) (args : Array Expr) : MetaM Expr := w
       let asks := locals[2]!.toExpr
       let #[β, e, P] := (← instantiateMVars (← m.getType)).getAppArgs | throwError "?"
       let e' := (body.instantiateLevelParams d.levelParams (d.levelParams.map fun _ => Level.zero)).beta e.getAppArgs
-      walk { x, now, asks, memo := c.memo } (← m.replaceTargetDefEq (mkApp3 (mkConst ``Yields) β e' P))
+      walk { x, now, asks, memo := c.memo, drops := c.drops } (← m.replaceTargetDefEq (mkApp3 (mkConst ``Yields) β e' P))
   catch err => throwError "{f}:\n{err.toMessageData}"
   let value ← instantiateMVars g
   if value.hasMVar then throwError "{f}: a goal is left"
@@ -483,14 +494,14 @@ end
 elab "prove_moves " f:ident : command => liftTermElabM do
   let f ← realizeGlobalConstNoOverloadWithInfo f
   let memo ← IO.mkRef {}
-  let _ ← known { x := default, now := default, asks := default, memo } f #[]
+  let _ ← known { x := default, now := default, asks := default, memo, drops := ← IO.mkRef {} } f #[]
 
 /-- `walk x now asks` proves a goal `Yields` whose claim is `SprayMoves now asks x`, for a body that is written out. It leaves the premises
     about replies and packets, and keeps the result of each call for them. -/
 elab "walk" x:term:max now:term:max asks:term:max : tactic => Tactic.withMainContext do
   let e (t : Term) := Tactic.elabTerm t none
   let left ← IO.mkRef #[]
-  walk { x := ← e x, now := ← e now, asks := ← e asks, keep := true, left := some left, memo := ← IO.mkRef {} } (← Tactic.getMainGoal)
+  walk { x := ← e x, now := ← e now, asks := ← e asks, keep := true, left := some left, memo := ← IO.mkRef {}, drops := ← IO.mkRef {} } (← Tactic.getMainGoal)
   Tactic.replaceMainGoal (← left.get).toList
 
 end Walk

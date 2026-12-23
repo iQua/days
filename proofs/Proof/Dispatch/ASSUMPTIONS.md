@@ -71,10 +71,19 @@ in every mode and, in Full observation, the recorded packets, the departures and
   a copy for a reply of the choice of its data packet (`ChoiceOf`). A path that the engine decodes for a stored packet is the one of the choice on record. This
   last part is about states that belong to the run (`Synced`), and `new` made the first state in all four modes. Its parts: `spray_paths`
   says that each path of a sprayed run is the path of the choice on record for its packet. For `random`, `permute` and `ecmp`,
-  `injections_selected` and `injected_paths` say that the choices of one call are those of the specification.
+  `injections_selected` and `injected_paths` say that the choices of one call are those of the specification, if the call injects the packets
+  `ps` in this order. This is a premise (`DrawsAll`). The proof of each handler has it for its own packets, but no theorem about a run states it.
+  So `spraying_on_spec` does not say which packets a call injects, except for the packet that enters at its source, or in which order: a call with one
+  more draw, or with two draws in the other order, is still a call of the statement. If a packet that tells of congestion arrives and the host acts on it, the
+  call notes the congestion. If a receiver replies to a sprayed data packet, the reply has the choice of this packet after the call. The
+  replies of Go-back-N and HPCC get no choice, because the validator refuses both with spraying. A choice goes away only when its packet
+  is no longer stored, but the statement does not say that this is the packet of the event. It ties copies and notes to the packet of the
+  event, but not to the kind of the event.
 - *Sources and choices.* A packet that arrives at a constant source has one step only (`other_constant_refused`), and so has the timer of a rate
   source at a host with only such sources and no stages (`other_rate_refused`, [SourceWrongSteps.lean](OnSpec/SourceWrongSteps.lean)).
-  [SprayWrongSteps.lean](OnSpec/SprayWrongSteps.lean) refuses seven wrong uses of a choice.
+  [SprayWrongSteps.lean](OnSpec/SprayWrongSteps.lean) has nine wrong uses of a choice. Three
+  theorems refuse the whole call: `idle_entry_refused`, `ignored_note_refused` and `uncopied_reply_refused`. The others refuse a copy, a note, one
+  step, or a choice before the first call.
 - *Not covered:* a driver that returns an error, whether it returns, the step from the final
   state to the `RunResult`, the rows of the schedulers, the ECN queues and the transports, and the
   CPU, Metal and CUDA backends.
@@ -129,6 +138,7 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `Checked.rates`: each token bucket source passed its checks | Validator, extracted (`rate_remaining`, `rate`); joined by review as above | An image written by hand, in Lean. The compiler makes no such source |
 | `Checked.stages` (`Startable`): a stage lists each predecessor once, and its local predecessors are stages of the same host; a compute stage has a timer as its sender; no stage has counted more ends than it waits for; a pair whose stage has not started has sent nothing, and no packet of it is in the image | Validator (`validate_stage_dependencies`, `stages::locals`, `unreleased`, `validate_packets`); joined by review | The same 21 images. Two of them have pairs that wait for a stage |
 | `Checked.silent`: a stage notice of the image belongs to a flow of its stages. It follows from `Staging` | Validator | [SourceWitness.lean](OnSpec/SourceWitness.lean), both images |
+| *Only `injections_selected` and `injected_paths`*: `DrawsAll x y ps`, the call injects the packets `ps` in this order; each has no choice before, and no two have the same number | The proofs of the handlers (`Left.draws` in [HostInjected.lean](HostInjected.lean), `injects` in [TcpRows.lean](TcpRows.lean), [TcpAckStep.lean](TcpAckStep.lean) and [StageArrival.lean](StageArrival.lean)). No theorem about a run gives it | - |
 | *Only `injections_selected` and `injected_paths`*: the mode is not `feedback` | The configuration | [SprayWitness.lean](OnSpec/SprayWitness.lean), the compiled image of `Spray.toml`, mode `permute` |
 | *Only `run_on_spec`*: `SwiftFree`, no Swift sender in the image; *only `swift_run_on_spec`*: `HpccFree`, no HPCC sender | Proved for an accepted image ([SenderKinds.lean](../Accept/SenderKinds.lean)): the validator checks the timer token of each sender | - |
 | *Only `spraying_on_spec`, in the mode `feedback`*: `spray.config_valid plan.config` returned `true` | Validator: `validate/spray.rs` calls the extracted `config_valid` and refuses the image on `false`. Only review joins this call to the validation of the image | The compiled image in [SprayFeedback.lean](../Accept/Images/SprayFeedback.lean), in Lean (`feedback_applies`) |
