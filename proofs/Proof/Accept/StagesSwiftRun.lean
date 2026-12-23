@@ -102,8 +102,8 @@ evaluation start.state := started compiled using [started, Small.Swift.table_bui
 evaluation start.out := loaded compiled using [loaded, heap, timers, Lists.storage, drain_lit, place_cons, place_nil, Lists.same, Lists.copy]
 literal start.children := (alloc.vec.Vec.new _ : Children)
 literal start.requests := (alloc.vec.Vec.new _ : Timers)
-driver_step one true ← start
-driver_step two true ← one
+driver_step one true false ← start
+driver_step two true false ← one
 evaluation rest := fel.ScalarFutureEvents.peek_min_time_ns heap timers Lists.storage two.out using [two.out, heap, timers, Lists.storage, drain_lit]
 
 /-- The log of the driver: the state after each step, the event, and the events that it added. -/
