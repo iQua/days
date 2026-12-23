@@ -214,6 +214,40 @@ theorem less_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} (H :
     · rw [ite_eq_right h, ite_eq_right h]; exact ⟨H, M⟩
 
 
+/-- Both engines drop or deliver a packet that arrived. The serial entry stays while its sender transmits it. -/
+theorem drop_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} (M : Moved owned a₀ b₀ (some x) (some y))
+    (mine : owned) (idle : y.resident.transmitters = 0) {a b : Option Entry}
+    (one : a = none ∧ x.resident.transmitters = 0 ∨ a = some { x with resident := x.resident.drop }) (two : b = none) :
+    Held w a b ∧ Moved owned a₀ b₀ a b := by
+  subst two
+  have count := M.count
+  have gone : sent a = x.resident.transmitters := by
+    rcases one with ⟨rfl, h⟩ | rfl
+    · exact h.symm
+    · rfl
+  simp only [sent, Option.elim_some, idle] at count
+  refine ⟨⟨nofun, fun _ _ _ _ h => nomatch h⟩, by rw [gone]; simpa [sent] using count, fun h => (h mine).elim, fun _ x₀ e => ?_⟩
+  rcases one with ⟨rfl, _⟩ | rfl
+  · exact .inl rfl
+  · rcases M.mine mine x₀ e with no | ⟨_, eq, near⟩
+    · cases no
+    · cases eq; exact .inr ⟨_, rfl, near⟩
+
+/-- Both engines set the congestion bit of a packet that arrived. -/
+theorem mark_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} (H : Held w (some x) (some y)) (M : Moved owned a₀ b₀ (some x) (some y))
+    (mine : owned) : let mark := fun e : Entry => { e with descriptor := { e.descriptor with ecn_marked := true } }
+    Held w (some (mark x)) (some (mark y)) ∧ Moved owned a₀ b₀ (some (mark x)) (some (mark y)) := by
+  obtain ⟨_, eq, C⟩ := H.copy y rfl
+  cases eq
+  obtain ⟨e, d, _⟩ := C.near
+  refine ⟨⟨fun _ h => ?_, fun h _ _ i j => ?_⟩, M.count, fun h => (h mine).elim, fun _ x₀ e => ?_⟩
+  · cases h; exact ⟨_, rfl, ⟨true, by simp [d], fun _ => rfl⟩, C.fewer, fun z => ⟨by simp [(C.exact z).1], (C.exact z).2⟩⟩
+  · have := H.waits h _ _ rfl rfl
+    cases i; cases j; exact this
+  · rcases M.mine mine x₀ e with no | ⟨_, eq, f, d', _⟩
+    · cases no
+    · cases eq; exact .inr ⟨_, rfl, f, by simp [d'], fun _ => rfl⟩
+
 /-! ## The records -/
 
 theorem Books.wrote {g' l' : State} {r r' : Record} (B : Books o g l) (same : Alike r r') (x : Completion.Wrote [r] g g')
