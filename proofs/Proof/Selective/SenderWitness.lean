@@ -1,4 +1,6 @@
 import Proof.Selective.Start
+import Proof.Selective.Gate
+import Proof.Dispatch.SmallImage
 
 /-! # One transfer that meets the premises of the sender theorems
 
@@ -137,6 +139,7 @@ macro "evaluate" "[" facts:ident,* "]" : tactic => do
 end
 
 attribute [local irreducible] Aeneas.Std.bind
+unseal MAX_REORDER_PACKETS MIN_SELECTIVE_ACK_SIZE_BYTES
 set_option maxHeartbeats 4000000
 
 abbrev tickAt (t : U64) : event.Event where
@@ -402,5 +405,86 @@ theorem timeout_applies : ∃ b within, (onTimeout (selectiveConfig r4 s5 64) b 
   obtain ⟨o, g, r, s, run, dead, -⟩ := timed_out
   obtain ⟨-, -, within, reacted, -⟩ := timeout_refines 64 live5 run
   exact ⟨_, within, (congrArg SelectiveSenderState.exhausted reacted.state).symm.trans dead⟩
+
+/-! ## The start of the image -/
+
+abbrev peer0 : RoceSelectiveReceiverState where
+  flow := 0#u64
+  total_bytes := 3000#u64
+  mtu_bytes := 1000#u64
+  reorder_packets := 8#u32
+  ack_size_bytes := 64#u64
+  expected_ord := 0#u64
+  expected_psn := 0#u64
+  high_ord := 0#u64
+  received := word 0#u64
+
+abbrev token0 : PacketDescriptor where
+  id := 7#u64
+  flow := 0#u64
+  size_bytes := 0#u64
+  ecn_marked := false
+  kind := .RocePacingTimer
+
+theorem one_word {n : U32} (eight : n = 8#u32) : bitmap_words n = ok 1#usize := by
+  subst eight
+  obtain ⟨w, run, value⟩ := bitmap_words_refines 8#u32 (by decide)
+  rw [run, UScalar.eq_of_val_eq (show w.val = (1#usize).val from value)]
+
+theorem no_stray {w : Slice U64} {lo hi : U64} (empty : w = word 0#u64) (low : lo = 0#u64) (high : hi = 0#u64) :
+    ring_zero_outside w lo hi = ok true := by
+  subst empty low high
+  obtain ⟨b, run, holds⟩ := ring_zero_outside_refines (word 0#u64) 0#u64 0#u64 (by decide)
+    (by rw [show (word 0#u64).length = 1 from rfl]; scalar_tac)
+  rw [run, holds.mpr (empty_ring (by decide) (by decide))]
+
+theorem no_overlap {v w : Slice U64} (first : v = word 0#u64) (second : w = word 0#u64) :
+    bitmaps_disjoint v w = ok true := by
+  subst first second
+  obtain ⟨b, run, holds⟩ := bitmaps_disjoint_refines (word 0#u64) (word 0#u64)
+  rw [run, holds.mpr ⟨rfl, by decide +kernel⟩]
+
+theorem mode0 : validate.qp.mode r0 = ok (.Ok ()) := by evaluate []
+theorem config0 : r0.controller.config.validate = ok (.Ok ()) := by evaluate [DcqcnProof.alpha_one_eq]
+theorem state0 : r0.controller.validate_state = ok (.Ok ()) := by evaluate [DcqcnProof.alpha_one_eq]
+
+/-- The validator accepts the image in which the stage waits. -/
+theorem accepted : validate.selective.validate_sender (BuiltinFnOnce (Option U64) Usize) (BuiltinFnOnce Unit Bool)
+    (BuiltinFn (Option U64) U64) (BuiltinFnOnce Unit (Option RoceSelectiveReceiverState)) g0 r0 s0 true 1000000#u64
+    (some 0#u64) (some token0) (fun _ => ok 0#usize) (fun _ => ok false) (fun _ => ok 0#u64) true
+    (fun _ => ok (some peer0)) = ok (.Ok ()) := by
+  evaluate [counted, first_word, next_word, no_bits, one_word, no_stray, no_overlap, DcqcnProof.alpha_one_eq]
+
+theorem start_applies : Waits g0 r0 s0 64 ∧ ReceiverInv peer0 := by
+  obtain ⟨p, read, valid⟩ := validated_sender _ _ _ _ mode0 config0 state0 accepted
+  obtain rfl : peer0 = p := Option.some.inj (ok_eq read)
+  exact ⟨valid.waits rfl 64, valid.receiver⟩
+
+/-! ## A link that stops the tick -/
+
+abbrev empty : HostPfcState where
+  paused_by_controller := DispatchProof.Small.none'
+  pause_parked := DispatchProof.Small.none'
+  extra := some (.Credit { available_credits := 1#u64, initial_credits := 32#u64, unit_bytes := 64#u64 })
+
+theorem first_class {i : U8} (zero : i.val = 0) : lift (core.convert.num.FromUsizeU8.from i) = ok 0#usize := by
+  simp only [lift]
+  congr 1
+  apply UScalar.eq_of_val_eq
+  change (BitVec.setWidth _ i.bv).toNat = 0
+  rw [BitVec.toNat_setWidth, show i.bv.toNat = 0 from zero, Nat.zero_mod]
+
+theorem stopped : ∃ step g link, gate_tick (tickAt 5000#u64) 0#u64 0#usize g1 used s0 (some empty)
+    DispatchProof.Small.compiled none = ok (.Ok (some step), g, link) := by
+  iterate 3 apply Exists.intro
+  evaluate [first_word, first_class]
+
+theorem gate_applies : ∃ step g link, gate_tick (tickAt 5000#u64) 0#u64 0#usize g1 used s0 (some empty)
+      DispatchProof.Small.compiled none = ok (.Ok (some step), g, link) ∧
+    selectiveSenderState g used s0 =
+      (onBlockedTick (selectiveConfig used s0 64) (rate used) (selectiveSenderState g1 used s0)).state := by
+  obtain ⟨step, g, link, run⟩ := stopped
+  have h := gate_refines 64 (facts_iff.mpr (by check_facts)) release_applies.2.valid.cursor rfl run
+  exact ⟨step, g, link, run, h.2.2.2.2.2⟩
 
 end SelectiveProof.SenderWitness
