@@ -154,8 +154,8 @@ partial def useFact (goal : MVarId) (type fact : Expr) (depth : Nat) : MetaM Boo
   let s ← saveState
   let (xs, _, t) ← forallMetaTelescope (← inferType fact)
   if ← withReducible (isDefEq t type) then
-    if ← xs.allM fun x => return !(← instantiateMVars x).hasExprMVar then
-      goal.assign (← instantiateMVars (mkAppN fact xs)); return true
+    let proof ← instantiateMVars (mkAppN fact xs)
+    unless proof.hasExprMVar do goal.assign proof; return true
   s.restore
   if depth == 0 then return false
   let (ys, _, t) ← forallMetaTelescope (← inferType fact)
@@ -182,8 +182,8 @@ mutual
 partial def settle (goal : MVarId) : MetaM (List MVarId) := goal.withContext do
   let type ← whnfR (← instantiateMVars (← goal.getType))
   let goal ← if type == (← goal.getType) then pure goal else goal.replaceTargetDefEq type
-  if type.isForall then let (_, goal) ← goal.intros; return ← settle goal
   if ← known goal then return []
+  if type.isForall then let (_, goal) ← goal.intros; return ← settle goal
   match type.getAppFn.constName? with
   | some ``True => goal.assign (mkConst ``trivial); return []
   | some ``Eq =>
@@ -241,10 +241,9 @@ end
 /-- A goal `Step Q x y` or `Both Q r r'` about results that are both `Ok`. -/
 partial def opened (goal : MVarId) : MetaM (List MVarId) := goal.withContext do
   let t ← whnfR (← instantiateMVars (← goal.getType))
-  if t.isAppOf ``Both || t.isAppOf ``Step then
-    return ← opened (← goal.replaceTargetDefEq ((← delta? t).getD t).headBeta)
-  if t.isForall then
-    let (hs, goal) ← (← goal.replaceTargetDefEq t).introN 4
+  if t.isAppOf ``Step then return ← opened (← goal.replaceTargetDefEq ((← delta? t).getD t).headBeta)
+  if t.isAppOf ``Both then
+    let (hs, goal) ← (← goal.replaceTargetDefEq ((← delta? t).getD t).headBeta).introN 4
     return ← (← absorb goal hs.toList).flatMapM settle
   settle (← goal.replaceTargetDefEq t)
 
@@ -346,6 +345,10 @@ def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext d
           let [g] ← withReducible (goal.apply (← mkConstWithFreshMVarLevels n)) | failure
           let [] ← withReducible ((← g.intro1).2.apply (← mkConstWithFreshMVarLevels m)) | failure
         if done.isSome then return some []
+      let done ← observing? do
+        let [g] ← withReducible (goal.apply (← mkConstWithFreshMVarLevels n)) | failure
+        let [] ← settle (← g.intro1).2 | failure
+      if done.isSome then return some []
   -- A step that needs no reading.
   if let some m := inner x then
     if isOk m then return ← ruled ``Agree.okL

@@ -1,4 +1,4 @@
-import Proof.Local.SwitchState
+import Proof.Local.RoundRobin
 
 /-! # An arrival at a switch
 
@@ -121,6 +121,109 @@ inductive Got : Option scalar.ResidentPacket → Option scalar.ResidentPacket �
     Agree (Step fun a b x y => a = b ∧ Twin n A o x y) (scalar.switch.TransitionState.decide_arrival HPCC false g n parent p (home n) q)
       (scalar.switch.TransitionState.decide_arrival HPCC false l n parent p 0#usize q) := by
   unfold scalar.switch.TransitionState.decide_arrival
+  walk
+
+/-! ## The events that follow -/
+
+@[agree] theorem deliver_agree {plan channels count parent cursor children} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps') :
+    Agree (Step fun _ _ x y => x.1 = y.1 ∧ Twin n A o { g with packets := x.2.1 } { l with packets := y.2.1 } ∧ x.2.2 = y.2.2)
+      (scalar.pfc.threshold.deliver StoreProof.shippedStore plan channels count parent cursor ps children)
+      (scalar.pfc.threshold.deliver StoreProof.shippedStore plan channels count parent cursor ps' children) := by
+  unfold scalar.pfc.threshold.deliver
+  walk
+
+@[agree] theorem publish_agree {parent plan suffix channels count cursor children} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps') :
+    Agree (Step fun _ _ x y => x.1 = y.1 ∧ Twin n A o { g with packets := x.2.1 } { l with packets := y.2.1 } ∧ x.2.2 = y.2.2)
+      (scalar.pfc.egress.publish StoreProof.shippedStore parent plan suffix channels count cursor ps children)
+      (scalar.pfc.egress.publish StoreProof.shippedStore parent plan suffix channels count cursor ps' children) := by
+  unfold scalar.pfc.egress.publish
+  walk
+
+@[agree] theorem children_agree {parent plan suffix children} (T : Twin n A o g l) :
+    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
+      (scalar.switch.TransitionState.publish_switch_children g (home n) parent plan suffix children)
+      (scalar.switch.TransitionState.publish_switch_children l 0#usize parent plan suffix children) := by
+  unfold scalar.switch.TransitionState.publish_switch_children
+  walk
+
+/-! ## An arrival without credits -/
+
+@[agree] theorem ramp_agree {parent q bytes p choice} (T : Twin n A o g l) : Agree (Twin n A o)
+    (scalar.switch.TransitionState.observe_ramp g parent (home n) q bytes p choice)
+    (scalar.switch.TransitionState.observe_ramp l parent 0#usize q bytes p choice) := by
+  unfold scalar.switch.TransitionState.observe_ramp
+  walk
+
+@[agree] theorem drop_agree {q p} (T : Twin n A o g l) (mine : A p.id.val) :
+    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.switch.TransitionState.drop_arrival false false g (home n) q p)
+      (scalar.switch.TransitionState.drop_arrival false false l 0#usize q p) := by
+  unfold scalar.switch.TransitionState.drop_arrival scalar.TransitionState.mark_terminal_mode
+  walk
+
+/-! ## An arrival at a port with credits -/
+
+variable {children : alloc.vec.Vec event.Event}
+
+/-- Both engines choose the same packet, or both choose none. -/
+inductive Pick : Option Packet → Option Packet → Prop
+  | none : Pick none none
+  | some {a b} : Near a b → Pick (some a) (some b)
+
+/-- Both engines read the same packets, or one of them misses one. -/
+inductive Reads : alloc.vec.Vec Packet × Option event.PayloadId → alloc.vec.Vec Packet × Option event.PayloadId → Prop
+  | both {v v'} : Nears v.val v'.val → Reads (v, .none) (v', .none)
+  | left {v p y} : Reads (v, .some p) y
+  | right {v p x} : Reads x (v, .some p)
+
+@[agree] theorem waiting_loop_agree {left right i} {v v' : alloc.vec.Vec Packet} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps)
+    (h' : l.packets = ps') (near : Nears v.val v'.val) : Agree Reads
+      (scalar.switch.waiting_packets_loop ps left right v i) (scalar.switch.waiting_packets_loop ps' left right v' i) := by
+  refine scalar.switch.waiting_packets_loop.fixpoint_induct ps left right (fun f => ∀ v i v', Nears v.val v'.val →
+    Agree Reads (f v i) (scalar.switch.waiting_packets_loop ps' left right v' i))
+    Agree.loop₂' (fun f ih v i v' near => ?_) v i v' near
+  rw [scalar.switch.waiting_packets_loop]
+  walk
+
+@[agree] theorem trial_agree {queue at'} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps') :
+    Agree (Both Pick) (scalar.switch.credit_trial ps queue at') (scalar.switch.credit_trial ps' queue at') := by
+  unfold scalar.switch.credit_trial scalar.switch.waiting_packets
+  walk
+  · exact near_deref (by assumption)
+  · exact .nil
+
+@[agree] theorem claim_agree {parent q} (T : Twin n A o g l) : Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
+    (scalar.switch.TransitionState.switch_credit_claim_and_emit g n parent (home n) q children)
+    (scalar.switch.TransitionState.switch_credit_claim_and_emit l n parent 0#usize q children) := by
+  unfold scalar.switch.TransitionState.switch_credit_claim_and_emit
+  walk
+
+@[agree] theorem return_agree {parent header} (T : Twin n A o g l) (mine : A parent.payload.val) :
+    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
+      (scalar.switch.TransitionState.switch_credit_return_arrival g n parent header children)
+      (scalar.switch.TransitionState.switch_credit_return_arrival l n parent header children) := by
+  unfold scalar.switch.TransitionState.switch_credit_return_arrival
+  walk
+
+@[agree] theorem admit_agree {HPCC : Bool} {parent p q} (T : Twin n A o g l) : Agree (Step fun a b x y => a = b ∧ Twin n A o x y)
+    (scalar.switch.TransitionState.admit_credit HPCC false g n parent p (home n) q)
+    (scalar.switch.TransitionState.admit_credit HPCC false l n parent p 0#usize q) := by
+  unfold scalar.switch.TransitionState.admit_credit
+  walk
+
+@[agree] theorem credited_agree {parent : event.Event} {p : Packet} {q} (T : Twin n A o g l) (mine : A parent.payload.val) (mine' : A p.id.val)
+    : Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
+      (scalar.switch.TransitionState.switch_credit_remote_arrival false false g n parent p (home n) q children)
+      (scalar.switch.TransitionState.switch_credit_remote_arrival false false l n parent p 0#usize q children) := by
+  unfold scalar.switch.TransitionState.switch_credit_remote_arrival
+  walk
+
+/-! ## The arrival of a packet with a payload -/
+
+@[agree] theorem queued_agree {parent : event.Event} {p : Packet} (T : Twin n A o g l) (at' : n.kind = .Switch) (mine : A parent.payload.val) (mine' : A p.id.val) :
+    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
+      (scalar.switch.TransitionState.queued_arrival false false g n parent p children)
+      (scalar.switch.TransitionState.queued_arrival false false l n parent p children) := by
+  unfold scalar.switch.TransitionState.queued_arrival
   walk
 
 end LocalProof

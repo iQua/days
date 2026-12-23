@@ -89,12 +89,13 @@ structure Held (w : Prop) (a b : Option Entry) : Prop where
 /-- What a call for `n` did to one packet: `a₀`, `b₀` before, `a`, `b` now. Its count changes by the
     transmissions of `n` alone. The serial entry stays, with a congestion bit more if the call owns the
     packet. Or `n` alone transmitted the packet, which may have left. The call does that only to a packet
-    that it owns or that was terminal. -/
+    that it owns or that was terminal. A packet that the call owns arrived at `n`, and `n` does not transmit it. -/
 structure Moved (owned : Prop) (a₀ b₀ a b : Option Entry) : Prop where
   count : sent a + sent b₀ = sent a₀ + sent b
   other : ¬owned → ∀ x₀, a₀ = some x₀ → (sent a₀ ≤ sent b₀ ∧ x₀.resident.terminal = true) ∨ ∃ x, a = some x ∧
     x.descriptor = x₀.descriptor ∧ x.sourceTime = x₀.sourceTime ∧ x.resident.terminal = x₀.resident.terminal
   mine : owned → ∀ x₀, a₀ = some x₀ → sent a₀ ≤ sent b₀ ∨ ∃ x, a = some x ∧ Near x.descriptor x₀.descriptor
+  idle : owned → ∀ y, b = some y → y.resident.transmitters = 0
 
 /-! ## The relations -/
 
@@ -175,11 +176,11 @@ theorem Mine.table {σ α : Type} {look : σ → Nat → Option α} {g l : σ} (
 theorem Grew.refl {α : Type} {g l : List α} : Grew g l g l := ⟨[], by simp, by simp⟩
 
 /-- A call begins. -/
-theorem Part.twin (P : Part n g l) (A : Nat → Prop) : Twin n A (g, l) g l :=
+theorem Part.twin (P : Part n g l) (A : Nat → Prop) (fresh : ∀ p, A p → ∀ y, packets l p = some y → y.resident.transmitters = 0) : Twin n A (g, l) g l :=
   { P with
     still := ⟨rfl, rfl⟩, hosts := P.hosts.table, switches := P.switches.table, bytes := P.bytes.table
     orders := ⟨P.orders, fun _ _ _ => rfl⟩
-    moved := fun _ => ⟨rfl, fun _ x h => .inr ⟨x, h, rfl, rfl, rfl⟩, fun _ x h => .inr ⟨x, h, _, rfl, id⟩⟩
+    moved := fun p => ⟨rfl, fun _ x h => .inr ⟨x, h, rfl, rfl, rfl⟩, fun _ x h => .inr ⟨x, h, _, rfl, id⟩, fresh p⟩
     timers := .refl
     books := ⟨[], [], .nil, .refl _, .refl _⟩ }
 

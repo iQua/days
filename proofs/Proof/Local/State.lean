@@ -44,16 +44,15 @@ theorem Table.put {a b : α} (T : Table n look g₀ l₀ g₁ l₁) (was : look 
 
 abbrev one {α : Type} := core.slice.index.SliceIndexUsizeSlice α
 
+theorem vec_get {v : alloc.vec.Vec α} {i : Usize} {c : α} (h : alloc.vec.Vec.index one v i = ok c) : v.val[i.val]? = some c := by
+  change alloc.vec.Vec.index_usize v i = _ at h
+  unfold alloc.vec.Vec.index_usize at h
+  cases e : v.val[i.val]? <;> simp_all
+
 /-- Both engines read the same entry of a table. -/
 @[agree] theorem index_agree {v v' : alloc.vec.Vec α} {g₀ l₀} (T : Table n vec g₀ l₀ v v') :
-    Agree Eq (alloc.vec.Vec.index one v (home n)) (alloc.vec.Vec.index one v' 0#usize) := by
-  intro a b x y
-  have get : ∀ {v : alloc.vec.Vec α} {i c}, alloc.vec.Vec.index one v i = ok c → vec v i.val = some c := fun {v i c} h => by
-    change alloc.vec.Vec.index_usize v i = _ at h
-    unfold alloc.vec.Vec.index_usize at h
-    unfold vec
-    cases e : v.val[i.val]? <;> simp_all
-  exact Option.some.inj ((get x).symm.trans (T.mine _ (get y)))
+    Agree Eq (alloc.vec.Vec.index one v (home n)) (alloc.vec.Vec.index one v' 0#usize) := fun _ _ x y =>
+  Option.some.inj ((vec_get x).symm.trans (T.mine _ (vec_get y)))
 
 end tables
 
@@ -163,6 +162,20 @@ theorem read {t : packet_store.PacketStore scalar.ResidentPacket} {p : event.Pay
   obtain ⟨_, h, C⟩ := (T.held p.val).copy b y
   cases x.symm.trans h; exact (C.exact ((T.held p.val).waits (waiting_entered F ▸ List.mem_map_of_mem waits) _ _ x y).1).1
 
+/-- They read exactly the same packet, if it arrived. -/
+@[agree] theorem read_arrived {p : event.PayloadId} {t t'} (T : Twin n A o g l) (h : g.packets = t) (h' : l.packets = t') (mine : A p.val) :
+    Agree (Both fun a b => a = b ∧ A a.id.val) (scalar.resident_packet t p) (scalar.resident_packet t' p) := by
+  subst h h'
+  rintro _ _ one two _ _ rfl rfl
+  obtain ⟨a, x, rfl⟩ := read T.store one
+  obtain ⟨b, y, rfl⟩ := read T.lstore two
+  obtain ⟨_, h, C⟩ := (T.held p.val).copy b y
+  cases x.symm.trans h
+  refine ⟨(C.exact ((T.moved p.val).idle mine b y)).1, ?_⟩
+  unfold specOf at x
+  obtain ⟨r, i, rfl⟩ := Option.map_eq_some_iff.mp x
+  exact StoreProof.packet_store_ops.keys _ T.store _ r i ▸ mine
+
 /-- One transmission less. The packet leaves with its last one, if it is terminal or the owner is partitioned. -/
 def less (alone : Bool) (e : Entry) : Option Entry :=
   if e.resident.transmitters = 1 ∧ (e.resident.terminal = true ∨ alone = true) then none
@@ -195,7 +208,7 @@ theorem less_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} (H :
   simp only [sent, Option.elim_some] at count
   have gone : sent (less false x) = x.resident.transmitters - 1 := by unfold less; split <;> simp [sent, *]
   have gone' : sent (less true y) = y.resident.transmitters - 1 := by unfold less; split <;> simp [sent, *]
-  refine ⟨⟨fun z h => ?_, fun h => (idle h).elim⟩, by rw [gone, gone']; simp only [sent]; omega, fun h x₀ e => ?_, fun h x₀ e => ?_⟩
+  refine ⟨⟨fun z h => ?_, fun h => (idle h).elim⟩, by rw [gone, gone']; simp only [sent]; omega, fun h x₀ e => ?_, fun h => absurd (M.idle h y rfl) (by omega), fun h => absurd (M.idle h y rfl) (by omega)⟩
   · unfold less at h; split at h
     · cases h
     · cases h
@@ -205,11 +218,6 @@ theorem less_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} (H :
     · cases eq; unfold less; split
       · next h => exact .inl ⟨by simp only [sent] at *; omega, r ▸ by simpa using h.2⟩
       · exact .inr ⟨_, rfl, d, t, r⟩
-  · rcases M.mine h x₀ e with no | ⟨_, eq, near⟩
-    · exact .inl no
-    · cases eq; unfold less; split
-      · next h => exact .inl (by simp only [sent] at *; omega)
-      · exact .inr ⟨_, rfl, near⟩
 
 /-- `finish_transmission` returns the packet, and the serial copy may have a congestion bit more. -/
 @[agree] theorem finish_agree {at' : event.NodeId} {p : event.PayloadId} (T : Twin n A o g l) :
@@ -238,17 +246,18 @@ theorem less_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} (H :
 
 /-- Both engines drop or deliver a packet that arrived. The serial entry stays while its sender transmits it. -/
 theorem drop_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} (M : Moved owned a₀ b₀ (some x) (some y))
-    (mine : owned) (idle : y.resident.transmitters = 0) {a b : Option Entry}
+    (mine : owned) {a b : Option Entry}
     (one : a = none ∧ x.resident.transmitters = 0 ∨ a = some { x with resident := x.resident.drop }) (two : b = none) :
     Held w a b ∧ Moved owned a₀ b₀ a b := by
   subst two
+  have idle := M.idle mine y rfl
   have count := M.count
   have gone : sent a = x.resident.transmitters := by
     rcases one with ⟨rfl, h⟩ | rfl
     · exact h.symm
     · rfl
   simp only [sent, Option.elim_some, idle] at count
-  refine ⟨⟨nofun, fun _ _ _ _ h => nomatch h⟩, by rw [gone]; simpa [sent] using count, fun h => (h mine).elim, fun _ x₀ e => ?_⟩
+  refine ⟨⟨nofun, fun _ _ _ _ h => nomatch h⟩, by rw [gone]; simpa [sent] using count, fun h => (h mine).elim, fun _ x₀ e => ?_, nofun⟩
   rcases one with ⟨rfl, h⟩ | rfl
   · exact .inl (by simp only [sent, h] at *; omega)
   · rcases M.mine mine x₀ e with no | ⟨_, eq, near⟩
@@ -261,7 +270,7 @@ theorem mark_cell {owned w : Prop} {a₀ b₀ a b : Option Entry} (H : Held w a 
     Held w (mark a) (mark b) ∧ Moved owned a₀ b₀ (mark a) (mark b) := by
   have keep : ∀ (e : Option Entry) (f : Entry → Entry), (∀ e, (f e).resident = e.resident) → sent (e.map f) = sent e := fun e f h => by
     cases e <;> simp [sent, h]
-  refine ⟨⟨fun y h => ?_, fun h x y i j => ?_⟩, by rw [keep, keep]; exacts [M.count, fun _ => rfl, fun _ => rfl], fun h => (h mine).elim, fun _ x₀ e => ?_⟩
+  refine ⟨⟨fun y h => ?_, fun h x y i j => ?_⟩, by rw [keep, keep]; exacts [M.count, fun _ => rfl, fun _ => rfl], fun h => (h mine).elim, fun _ x₀ e => ?_, fun _ y h => ?_⟩
   · obtain ⟨y, rfl, rfl⟩ := Option.map_eq_some_iff.mp h
     obtain ⟨x, rfl, C⟩ := H.copy y rfl
     obtain ⟨e, d, h⟩ := C.near
@@ -272,6 +281,8 @@ theorem mark_cell {owned w : Prop} {a₀ b₀ a b : Option Entry} (H : Held w a 
   · refine (M.mine mine x₀ e).imp id ?_
     rintro ⟨_, rfl, f, d, h⟩
     exact ⟨_, rfl, f, by simp [d], fun t => by simp [h t]⟩
+  · obtain ⟨y, rfl, rfl⟩ := Option.map_eq_some_iff.mp h
+    exact M.idle mine y rfl
 
 /-! ## The records -/
 

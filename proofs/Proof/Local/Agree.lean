@@ -174,5 +174,19 @@ theorem loop₂ {ι κ : Type} {R : ι → κ → α → β → Prop} {m' : ι �
   Lean.Order.admissible_pi _ fun i =>
     Lean.Order.admissible_apply (fun _ (g : κ → Result α) => ∀ j, Agree (R i j) (g j) (m' i j)) i loop₁
 
+theorem loop₃ {ι κ υ : Type} {R : ι → κ → υ → α → β → Prop} {m' : ι → κ → υ → Result β} :
+    Lean.Order.admissible fun f : ι → κ → υ → Result α => ∀ i j k, Agree (R i j k) (f i j k) (m' i j k) :=
+  Lean.Order.admissible_pi _ fun i =>
+    Lean.Order.admissible_apply (fun _ (g : κ → υ → Result α) => ∀ j k, Agree (R i j k) (g j k) (m' i j k)) i loop₂
+
+/-- The second program has an argument of its own, related to those of the first. -/
+theorem loop₂' {ι κ υ : Type} {q : ι → κ → υ → Prop} {R : ι → κ → υ → α → β → Prop} {m' : ι → κ → υ → Result β} :
+    Lean.Order.admissible fun f : ι → κ → Result α => ∀ i j k, q i j k → Agree (R i j k) (f i j) (m' i j k) :=
+  Lean.Order.admissible_pi _ fun i =>
+    Lean.Order.admissible_apply (fun _ (g : κ → Result α) => ∀ j k, q i j k → Agree (R i j k) (g j) (m' i j k)) i <|
+    Lean.Order.admissible_pi _ fun j =>
+      Lean.Order.admissible_apply (fun _ x => ∀ k, q i j k → Agree (R i j k) x (m' i j k)) j <|
+      Lean.Order.admissible_pi _ fun _ => Lean.Order.admissible_pi _ fun _ => admits _
+
 end Agree
 end LocalProof

@@ -15,6 +15,8 @@ open StoreProof (StoreInv payloadOf storeView specOf Refines)
 
 variable {n : Node} {A : Nat → Prop} {o : State × State} {g l : State}
 
+abbrev Packets := packet_store.PacketStore scalar.ResidentPacket
+
 /-! ## The switch and its byte counts -/
 
 section tables
@@ -90,6 +92,18 @@ inductive LendOrder (n : Node) (q : Nat) (gt lt : Option scalar.PfcClassOrders) 
     Option Order × (Option Order → Option scalar.PfcClassOrders) → Option Order × (Option Order → Option scalar.PfcClassOrders) → Prop
   | mk {a b b'} : KeptOrder n q gt lt a b b' → LendOrder n q gt lt (a, b) (a, b')
 
+/-- A look-up in a list with the entry of queue `q` at slot `i`. -/
+theorem find_order {front rest : List ((Usize × Usize) × Order)} {k : Usize × Usize} {v : Order} {i q : Usize} (one : k.1.val = i.val) (two : k.2.val = q.val)
+    (skip : ∀ e ∈ front, ¬(e.1.1.val = i.val ∧ e.1.2.val = q.val)) {i' j : Nat} :
+    (front ++ (k, v) :: rest).find? (fun e => decide (e.1.1.val = i' ∧ e.1.2.val = j)) = if i' = i.val ∧ j = q.val then some (k, v) else
+      (front.find? fun e => decide (e.1.1.val = i' ∧ e.1.2.val = j)).or (rest.find? fun e => decide (e.1.1.val = i' ∧ e.1.2.val = j)) := by
+  rw [List.find?_append]
+  split
+  · next h =>
+    rw [h.1, h.2, List.find?_eq_none.mpr (fun e mem => by simpa using skip e mem), Option.none_or, List.find?_cons_of_pos (by simp [one, two])]
+  · next h =>
+    rw [List.find?_cons_of_neg (by simp only [decide_eq_true_eq, one, two]; exact fun e => h ⟨e.1.symm, e.2.symm⟩)]
+
 /-- `entry_mut` lends the order of one queue and stores what comes back. -/
 theorem lent_order {t : Option scalar.PfcClassOrders} {i q : Usize} {a back} (run : scalar.PfcClassOrders.entry_mut t i q = ok (a, back)) :
     order t i.val q.val = a ∧ ∀ v i' j, order (back v) i' j = if (i' = i.val ∧ j = q.val) ∧ v.isSome ∧ a.isSome then v else order t i' j := by
@@ -116,20 +130,10 @@ theorem lent_order {t : Option scalar.PfcClassOrders} {i q : Usize} {a back} (ru
       obtain ⟨front, k, v, rest⟩ := e
       cases same get
       obtain ⟨whole, one, two, skip⟩ := parts
-      have find : ∀ (v' : Order) (i' j : Nat), (front ++ (k, v') :: rest).find? (fun e => decide (e.1.1.val = i' ∧ e.1.2.val = j)) =
-          if i' = i.val ∧ j = q.val then some (k, v') else
-            (front.find? fun e => decide (e.1.1.val = i' ∧ e.1.2.val = j)).or (rest.find? fun e => decide (e.1.1.val = i' ∧ e.1.2.val = j)) := by
-        intro v' i' j
-        rw [List.find?_append]
-        split
-        · next h =>
-          rw [h.1, h.2, List.find?_eq_none.mpr (fun e mem => by simpa using skip e mem), Option.none_or, List.find?_cons_of_pos (by simp [one, two])]
-        · next h =>
-          rw [List.find?_cons_of_neg (by simp only [decide_eq_true_eq, one, two]; exact fun e => h ⟨e.1.symm, e.2.symm⟩)]
-      refine ⟨by simp only [order, Option.bind_some, whole, find]; simp, fun v i' j => ?_⟩
+      refine ⟨by simp only [order, Option.bind_some, whole, find_order one two skip]; simp, fun v i' j => ?_⟩
       cases v with
       | none => simp
-      | some v => simp only [order, Option.bind_some, whole, find, Option.isSome_some, and_true]; split <;> rfl
+      | some v => simp only [order, Option.bind_some, whole, find_order one two skip, Option.isSome_some, and_true]; split <;> rfl
 
 @[agree] theorem order_agree {t t' : Option scalar.PfcClassOrders} {t₀} {q : Usize} (T : Orders n t₀ t t') (at' : n.kind = .Switch) :
     Agree (LendOrder n q.val t t') (scalar.PfcClassOrders.entry_mut t (home n) q) (scalar.PfcClassOrders.entry_mut t' 0#usize q) := by
@@ -173,17 +177,25 @@ variable {a : image.SwitchState} {b b' : image.SwitchState → alloc.vec.Vec ima
       { l with switch_states := b' v, switch_queue_bytes := d' w, switch_pfc_orders := f' u } :=
   { T with switches := T.switches.back K v, bytes := T.bytes.back B w, orders := T.orders.back O at' u }
 
+/-- The rows about queues and mechanisms are outside the relation. -/
+@[write] theorem Twin.aqm (T : Twin n A o g l) (v w) : Twin n A o { g with aqm_transitions := v } { l with aqm_transitions := w } := { T with }
+@[write] theorem Twin.mechanism (T : Twin n A o g l) (v w) :
+    Twin n A o { g with mechanism_transitions := v } { l with mechanism_transitions := w } := { T with }
+
+/-- The stores as they are. -/
+@[write] theorem Twin.stored {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps') :
+    Twin n A o { g with packets := ps } { l with packets := ps' } := by
+  subst h h'; exact T
+
 end writes
 
 /-! ## Packets -/
-
-abbrev Packets := packet_store.PacketStore scalar.ResidentPacket
 
 /-- Both engines store a new packet. -/
 theorem new_cell {owned w : Prop} {a₀ b₀ : Option Entry} {d : Packet} {t : Option Nat} (M : Moved owned a₀ b₀ none none) :
     Held w (some ⟨d, t, 0, false⟩) (some ⟨d, t, 0, false⟩) ∧ Moved owned a₀ b₀ (some ⟨d, t, 0, false⟩) (some ⟨d, t, 0, false⟩) := by
   have count := M.count
-  refine ⟨⟨fun _ h => ⟨_, rfl, by cases h; exact ⟨.refl _, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩⟩, fun _ _ _ i j => by cases i; cases j; exact ⟨rfl, rfl⟩⟩, count, fun h x₀ e => .inl ?_, fun _ _ _ => .inl ?_⟩
+  refine ⟨⟨fun _ h => ⟨_, rfl, by cases h; exact ⟨.refl _, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩⟩, fun _ _ _ i j => by cases i; cases j; exact ⟨rfl, rfl⟩⟩, count, fun h x₀ e => .inl ?_, fun _ _ _ => .inl ?_, fun _ _ h => by cases h; rfl⟩
   · rcases M.other h x₀ e with old | ⟨_, no, _⟩
     · exact old
     · cases no
@@ -212,8 +224,8 @@ theorem new_cell {owned w : Prop} {a₀ b₀ : Option Entry} {d : Packet} {t : O
     exact new_cell M
   · rw [ite_eq_right h, ite_eq_right h]; exact ⟨H, M⟩
 
-/-- Both engines drop or deliver a packet that arrived and that the worker does not transmit. -/
-@[agree] theorem terminal_agree {p : event.PayloadId} (T : Twin n A o g l) (mine : A p.val) (idle : ∀ y, packets l p = some y → y.resident.transmitters = 0) :
+/-- Both engines drop or deliver a packet that arrived. -/
+@[agree] theorem terminal_agree {p : event.PayloadId} (T : Twin n A o g l) (mine : A p.val) :
     Agree (Step fun _ _ x y => Twin n A o x y) (scalar.TransitionState.mark_terminal g p) (scalar.TransitionState.mark_terminal l p) := by
   rintro ⟨_, _⟩ ⟨_, _⟩ x y _ _ rfl rfl
   unfold scalar.TransitionState.mark_terminal at x y
@@ -237,8 +249,8 @@ theorem new_cell {owned w : Prop} {a₀ b₀ : Option Entry} {d : Packet} {t : O
   · subst h
     rw [ite_eq_left rfl, ite_eq_left rfl]
     rw [show packets g p.val = _ from hereG, show packets l p.val = _ from hereL] at M
-    have zero := idle b hereL
-    exact drop_cell M mine zero (by unfold QueueSpec.Resident.released QueueSpec.Resident.drop; split <;> simp_all) (by simp [QueueSpec.Resident.released, QueueSpec.Resident.drop, zero])
+    have zero := M.idle mine b rfl
+    exact drop_cell M mine (by unfold QueueSpec.Resident.released QueueSpec.Resident.drop; split <;> simp_all) (by simp [QueueSpec.Resident.released, QueueSpec.Resident.drop, zero])
   · rw [ite_eq_right h, ite_eq_right h]; exact ⟨H, M⟩
 
 /-- `record::decided` marks the packet that arrived and writes the same record. -/
