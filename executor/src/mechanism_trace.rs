@@ -494,6 +494,8 @@ pub fn collective_transitions_csv(
     };
     // A compute row can describe only one inbound fabric transport. A same-server
     // notification delivers the whole chunk without using a fabric transport.
+    // HPCC senders on paths of different length have different pacing intervals when
+    // `int_bytes_per_hop` is above 0, so a compute stage behind them is refused too.
     let inbound_transport = |flow: FlowId, dependencies: crate::StageDependencies| {
         let mut transports = dependencies.inbound.iter(&image.stage_joins).filter_map(
             |predecessor| match totals_of(predecessor).1 {
