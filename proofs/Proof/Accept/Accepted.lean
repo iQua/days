@@ -132,6 +132,8 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   live : ∀ q ∈ im.initial_packets.val, (factsOf q).travels → held im q.id = true
   /-- An open-loop source that has not finished has bytes left. The validator checks it for a source that has not stopped. -/
   unfinished : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ¬Idle g → ∀ r, openLoop g = some r → g.bytes_emitted.val < r.total_bytes.val
+  -- Return, in an image with a spray plan.
+  configured : ∀ plan, im.spray = some plan → spray.config_valid plan.config = ok true
 
 variable {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes}
 

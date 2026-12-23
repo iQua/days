@@ -143,6 +143,7 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off :
     positions := screened.places
     inputs := screened.marks.inputs
     few := fun plan is => by rw [off] at is; cases is
+    configured := fun plan is => by rw [off] at is; cases is
     early := early_off off
     transport := by
       cases SWIFT with
@@ -206,7 +207,8 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max early:te
     early := $early
     away := away
     live := live
-    unfinished := unfinished })
+    unfinished := unfinished
+    configured := by first | exact configured | exact fun _ is => absurd (show none = some _ from is) (by simp) })
 
 set_option hygiene false in
 /-- `∃ last, Accepted _ false false compiled last`, from the facts of the open namespace. -/

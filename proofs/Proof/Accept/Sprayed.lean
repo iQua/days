@@ -57,6 +57,12 @@ theorem sprayable : Sprayable compiled where
     constructor
     · look [heldAt, Owners.nodeHeld, Owners.hostHeld, Owners.switchHeld, Owners.held]
     · look []
+theorem configured : ∀ p, compiled.spray = some p → spray.config_valid p.config = ok true := by
+  intro p is
+  rw [planned] at is
+  cases is
+  unfold plan
+  compute
 theorem forward : ∀ f ∈ compiled.flows.val, Start.forwardHops compiled f =
     some $hops := by
   intro f mem
