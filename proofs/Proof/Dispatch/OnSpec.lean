@@ -21,6 +21,7 @@ import Proof.Dispatch.OnSpec.StageSelective
 import Proof.Dispatch.OnSpec.MeteredTakes
 import Proof.Dispatch.OnSpec.MeteredHost
 import Proof.Dispatch.OnSpec.StageSourceIds
+import Proof.Dispatch.OnSpec.HpccReply
 import Proof.Dispatch.OnSpec.Checked
 
 /-! # Each step of a run and the specification of its protocol
@@ -122,6 +123,9 @@ inductive OnSpec (r : Setting HeapT M A Y) : Frame Rows → Prop
   /-- HPCC data arrives at its receiver. Its bytes may count for a stage. -/
   | hpccData {id slot a mark seq input res} (row : HpccSegment r.net r.values.content r.values.carried a seq input res) :
       OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- An acknowledgment or a NACK arrives at an HPCC sender. The end of its flow may count for a stage. -/
+  | hpccAck {id slot a mark seq input res} (row : StagedHpccAck r.net r.values.content r.values.carried a seq input res) :
+      OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A notice of another rank in the server arrives, and counts at the stages that list its flow. -/
   | stageNotice {id slot a mark seq input res} (row : StageNotice r.net r.values.content a seq input res) :
       OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
@@ -183,10 +187,9 @@ inductive OnSpec (r : Setting HeapT M A Y) : Frame Rows → Prop
       (same : res.nextState.privateState.rest = input.privateState.rest) :
       OnSpec r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
 
-/-- The kinds of arriving packets whose handlers have no row yet: the feedback of HPCC, and the control frames at a host in a run with HPCC. -/
+/-- The kinds of arriving packets whose handlers have no row yet: the control frames at a host in a run with HPCC. -/
 def Open (HPCC : Bool) : HostArm.Kind → Prop
   | .pause | .credit => HPCC = true
-  | .hpccFeedback => True
   | _ => False
 
 /-- **The steps whose link to a specification is not yet proved.** -/
@@ -318,6 +321,7 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
       · exact .inl (.selectiveReply (selective_reply flat now (side.recovering (id := id)) does follows))
       exact .inl (.stagedSelectiveReply (staged_selective_reply one joined now side does follows))
     | hpccData => exact .inl (.hpccData (hpcc_segment now one joined (telemetry does.1) does.2 follows))
+    | hpccFeedback => exact .inl (.hpccAck (staged_hpcc_ack one joined now first side does.2 follows))
     | notice => exact .inl (.stageNotice (stage_notice now one joined does follows))
     | pause =>
       exact (host_commanded first side (links (Bool.not_eq_true _ ▸ open') s₀ first) now call.remote (by rw [phase, call.remote]; rfl) does follows
@@ -325,7 +329,6 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     | credit =>
       exact (host_refunded classes flowed first side (links (Bool.not_eq_true _ ▸ open') s₀ first) now does follows
         (by rw [result]; rfl) (by rw [result]; exact call.read ▸ rfl) (by rw [result]; rfl)).imp .hostRefund (.restarts call.remote)
-    | _ => exact absurd trivial open'
   | HostPacingTimer =>
     obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
     have result := call.result

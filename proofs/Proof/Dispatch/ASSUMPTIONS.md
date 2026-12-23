@@ -25,7 +25,7 @@ in every mode and, in Full observation, the recorded packets, the departures and
 - *`run_on_spec`* ([Run.lean](OnSpec/Run.lean)) and *`swift_run_on_spec`* ([SwiftRun.lean](OnSpec/SwiftRun.lean)) are about
   the protocols. Each step of a run with Swift is the step of its protocol's specification (`SwiftOnSpec`), without an exception.
   Each step of a run without Swift is the step of its protocol's specification (`OnSpec`), or it is one of the steps listed in `Unlinked`
-  ([OnSpec.lean](OnSpec.lean)): the list says what is not covered. `Unlinked` has the senders of HPCC at a host, with the
+  ([OnSpec.lean](OnSpec.lean)): the list says what is not covered. `Unlinked` has the timers of the HPCC senders at a host, with the
   pause frames and credit returns that reach a host in a run with HPCC.
 - *The byte counter of HPCC* is defined for switch ports on a forward HPCC route. At any other port the shipped code leaves
   the counter as it is; the row (`Counts`) proves this, and that no HPCC data packet leaves there. It is a statement about the code
