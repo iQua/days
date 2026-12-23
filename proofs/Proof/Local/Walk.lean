@@ -28,7 +28,7 @@ initialize registerBuiltinAttribute {
   descr := "a two-run lemma for `walk`"
   add := fun decl _ _ => do
     let f ← MetaM.run' do
-      forallTelescopeReducing (← getConstInfo decl).type fun _ goal => do
+      forallTelescope (← getConstInfo decl).type fun _ goal => do
         let (``Agree, #[_, _, _, m, _]) := goal.getAppFnArgs | throwError "not a statement about `Agree`"
         head m
     let some f := f | throwError "no function"
@@ -59,6 +59,9 @@ partial def norm (e : Expr) : MetaM Expr := do
   let args := e.getAppArgs
   match e.getAppFn.constName? with
   | some ``Std.bind => return mkAppN e.getAppFn (args.set! 2 (← norm args[2]!))
+  | some ``Bind.bind =>
+    let u := e.getAppFn.constLevels![0]!
+    norm (mkAppN (.const ``Std.bind [u, u]) args[2:])
   | some ``Std.uncurry =>
     let p ← whnfR args[4]!
     if ← isValue p then norm (mkAppN (args[3]!.beta #[p.getAppArgs[2]!, p.getAppArgs[3]!]) args[5:])
@@ -121,7 +124,7 @@ partial def useFact (goal : MVarId) (type fact : Expr) (depth : Nat) : MetaM Boo
   let s ← saveState
   let (xs, _, t) ← forallMetaTelescope (← inferType fact)
   if ← withReducible (isDefEq t type) then
-    if ← xs.allM fun x => return (← instantiateMVars x).isMVar == false || !(← isProp (← inferType x)) then
+    if ← xs.allM fun x => return !(← instantiateMVars x).hasExprMVar then
       goal.assign (← instantiateMVars (mkAppN fact xs)); return true
   s.restore
   if depth == 0 then return false
@@ -190,15 +193,16 @@ def lemmaAt (goal : MVarId) (fact : Expr) (m m' : Expr) : MetaM (Option (List MV
     | some ``Step => ``Agree.step
     | some ``Both => ``Agree.attempt
     | _ => ``Agree.call
-  let rest ← goal.apply (← mkConstWithFreshMVarLevels rule) {newGoals := .all}
-  let (first, rest) := (rest.head!, rest.tail!)
-  unless ← isDefEq (.mvar first) proof do return none
+  let rule ← mkConstWithFreshMVarLevels rule
+  let (ys, _, t) ← forallMetaTelescope (← inferType rule)
+  let steps ← ys.filterM fun y => do isProp (← inferType y)
+  unless ← isDefEq (← inferType steps[0]!) (← inferType proof) <&&> isDefEq steps[0]! proof do return none
+  unless ← isDefEq t (← goal.getType) do return none
+  goal.assign (← instantiateMVars (mkAppN rule ys))
   let mut out := []
-  for g in rest do
-    unless ← g.isAssigned do
-      unless ← isProp (← g.getType) do continue
-      let (fs, g) ← g.intros
-      out := out ++ (← absorb g fs.toList)
+  for g in steps[1:] do
+    let (fs, g) ← g.mvarId!.intros
+    out := out ++ (← absorb g fs.toList)
   return some (out ++ left)
 
 def attempt {α : Type} (x : MetaM (Option α)) : MetaM (Option α) :=
@@ -257,10 +261,11 @@ def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext d
     return some (← opened g)
   for (n, e, ns) in [(``Agree.left, x, [``Both.left, ``Step.left]), (``Agree.right, y, [``Both.right, ``Step.right])] do
     if isOk e then
-      if let some [g] ← ruled n then
-        let (_, g) ← g.intro1
-        for n in ns do
-          if let some [] ← observing? (withReducible (g.apply (← mkConstWithFreshMVarLevels n))) then return some []
+      for m in ns do
+        let done ← observing? do
+          let [g] ← withReducible (goal.apply (← mkConstWithFreshMVarLevels n)) | failure
+          let [] ← withReducible ((← g.intro1).2.apply (← mkConstWithFreshMVarLevels m)) | failure
+        if done.isSome then return some []
   -- A step that needs no reading.
   if let some m := inner x then
     if isOk m then return ← ruled ``Agree.okL
@@ -336,7 +341,9 @@ def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext d
 
 partial def run (goal : MVarId) (fuel : Nat := 5000) : MetaM (List MVarId) := do
   if fuel == 0 then return [goal]
+  let s ← saveState
   let some gs ← advance goal |
+    s.restore
     for left in [true, false] do
       if let some _ ← observing? (do unless ← alone left goal do throwError "no error") then return []
     return [goal]
@@ -347,6 +354,11 @@ end Walk
 
 /-- Walks through two calls of the same program. -/
 elab "walk" : tactic => liftMetaTactic (Walk.run ·)
+
+/-- One step of `walk`. -/
+elab "walk1" : tactic => liftMetaTactic fun g => do
+  let some gs ← Walk.advance g | throwError "no step"
+  return gs
 
 /-- Closes what follows from the facts at hand about two results. -/
 elab "settle" : tactic => liftMetaTactic Walk.settle

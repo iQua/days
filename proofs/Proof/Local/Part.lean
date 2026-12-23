@@ -153,7 +153,7 @@ theorem Part.twin (P : Part n g l) (A : Nat → Prop) : Twin n A (g, l) g l wher
   otherSwitches := .refl
   otherBytes := .refl
   otherOrders := .refl
-  moved p := ⟨rfl, fun _ x h => .inr ⟨x, h, rfl, rfl, rfl⟩, fun _ x h => .inr ⟨x, h, _, rfl, id⟩⟩
+  moved _ := ⟨rfl, fun _ x h => .inr ⟨x, h, rfl, rfl, rfl⟩, fun _ x h => .inr ⟨x, h, _, rfl, id⟩⟩
   timers := .refl
   books := ⟨[], [], .nil, .refl _, .refl _⟩
 
