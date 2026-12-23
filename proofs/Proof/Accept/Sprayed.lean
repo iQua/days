@@ -24,10 +24,11 @@ theorem joined : Joined compiled plan.fabric := by
 theorem woven : Woven compiled plan where
   joined := joined
   flows := by
+    refine ⟨some 0#u64, by compute, ?_⟩
     intro f mf
     look [plan] at mf
     subst mf
-    refine ⟨false, false, some 0#u64, ?_⟩
+    refine ⟨false, false, ?_⟩
     unfold plan
     compute
   pairs := by

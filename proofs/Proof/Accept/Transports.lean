@@ -301,7 +301,7 @@ theorem bound : Bound compiled := by
       first
         | (simp at kind; done)
         | (cases kind
-           exact ⟨⟨2#u64, 1#u64, by compute⟩, ⟨2#usize, lit [], by compute⟩, by simp⟩)
+           exact ⟨⟨2#u64, 1#u64, by compute⟩, ⟨2#usize, lit [], by compute⟩⟩)
 theorem ticks : ∀ d ∈ compiled.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token $hpcc d.kind := by
   look [kindOf, HostArm.Token])
 

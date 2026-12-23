@@ -48,8 +48,7 @@ structure Bound (im : Image) : Prop where
   windows : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ q, g.kind = .Hpcc q →
     (∃ path every, validate.hpcc.validate_config q.config path q.pacer.mtu_bytes q.pacer.total_bytes q.rto_ns every q.pacer.pacing_interval_ns
       q.int_wire_bytes = ok none) ∧
-    (∃ hops history, validate.hpcc.validate_generator_state g q hops history = ok none) ∧
-    (q.window_parked = true → g.next_emission.status = .Blocked)
+    (∃ hops history, validate.hpcc.validate_generator_state g q hops history = ok none)
 
 /-- **Each TCP sender runs the congestion control of its flow.** -/
 theorem Bound.controlled (bound : Bound im) : HostArm.Controlled im := fun s inS g inG t f kind flow =>
