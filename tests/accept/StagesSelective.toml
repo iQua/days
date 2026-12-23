@@ -1,0 +1,41 @@
+# A ring all-reduce of two hosts with selective recovery, in a class that PFC can pause: each stage waits for another.
+seed = 16
+edges = [[0, 1]]
+hosts = [0, 1]
+duration = 0.0001
+
+[switch]
+port_rate = 8000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+host_links = true
+xoff = [3000, 0, 0, 0, 0, 0, 0, 0]
+xon = [1000, 0, 0, 0, 0, 0, 0, 0]
+buffer_capacity = [100000, 0, 0, 0, 0, 0, 0, 0]
+
+[[collective]]
+collective_type = "RingAllReduce"
+flow_type = "RoCE"
+priority = 0
+flow_count = 2
+sources = [0, 1]
+sinks = [1, 0]
+
+[collective.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[collective.traffic.roce]
+congestion_control = "none"
+recovery = "selective"
+reorder_packets = 32
+retry_limit = 16
+retransmit_timeout_ns = 1000000
