@@ -6,8 +6,23 @@ use crate::hpcc::{
 };
 use crate::{
     FlowGeneratorState, FlowId, GeneratorStatus, PacketDescriptor, PacketKind, PayloadId,
-    RoceReceiverState,
+    RoceReceiverState, SimulationImage, scalar,
 };
+
+/// Whether `image` has HPCC. A run has one set of handlers, so such an image has no selective RoCE
+/// and no Swift.
+pub(super) fn alone(image: &SimulationImage) -> Result<bool, &'static str> {
+    if !scalar::image_has_hpcc(image) {
+        return Ok(false);
+    }
+    if scalar::owns_selective_roce(&image.host_states) {
+        return Err("an image cannot combine HPCC with selective RoCE recovery");
+    }
+    if scalar::image_has_swift(image) {
+        return Err("an image cannot combine HPCC with Swift");
+    }
+    Ok(true)
+}
 
 /// Validate immutable HPCC configuration and route-derived wire overhead / pacing interval.
 #[allow(clippy::too_many_arguments)]

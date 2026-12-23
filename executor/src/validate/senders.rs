@@ -48,6 +48,15 @@ pub(super) fn sender_flow<'a>(
     own_flow(flows, owner, id)
 }
 
+/// The flow `id` comes from another host to `owner`, which has its receiver.
+pub(super) fn hears(flows: &[FlowDescriptor], owner: NodeId, id: FlowId) -> bool {
+    let position = id.0 as usize;
+    if position >= flows.len() || flows[position].id != id {
+        return false;
+    }
+    flows[position].target == owner && flows[position].source != owner
+}
+
 /// `packet` can be the timer token of an HPCC or Swift sender. `qp::token` checks a RoCE sender's.
 pub(super) fn timer_token(generator: &FlowGeneratorState, packet: &PacketDescriptor) -> bool {
     let kind = match generator.kind {
@@ -83,6 +92,12 @@ pub(super) const fn allocated(payload: PayloadId, owner: NodeId, nodes: u64, nex
 /// A pending input is data at the source of its flow.
 pub(super) fn input(packet: &PacketDescriptor, source: NodeId, target: NodeId) -> bool {
     packet.kind.is_data() && target == source
+}
+
+/// A pending pacing timer has a timer token, or the next packet of an open-loop source or a stage.
+pub(super) fn tick(packet: &PacketDescriptor) -> bool {
+    packet.kind.is_timer_token()
+        || !packet.ecn_marked && matches!(packet.kind, PacketKind::Data | PacketKind::StageNotify)
 }
 
 /// A stage notice in flight goes from the source of its flow to the target.

@@ -118,6 +118,27 @@ pub(super) fn plan_fits(planes: u32, choices: usize) -> bool {
     planes <= 1 << 15 && choices <= 1 << 30
 }
 
+/// The rules of a spray plan as a whole. A run has one set of handlers: for Swift, for HPCC or for
+/// spraying.
+fn plan(image: &SimulationImage, plan: &SprayImage) -> Result<(), &'static str> {
+    if crate::scalar::image_has_swift(image) {
+        return Err("an image cannot combine Swift with per-packet spraying");
+    }
+    if crate::scalar::image_has_hpcc(image) {
+        return Err("an image cannot combine HPCC with per-packet spraying");
+    }
+    if !config_valid(plan.config) {
+        return Err("invalid spray routing configuration (domain, hold_ns, or saturated_pct)");
+    }
+    if !plan_fits(plan.fabric.param_b, plan.packet_choices.len()) {
+        return Err("a spray plan has at most 32768 planes and 1073741824 packet choices");
+    }
+    if !fabric_shape_valid(&plan.fabric) {
+        return Err("invalid spray fabric dimensions or link-table lengths");
+    }
+    Ok(())
+}
+
 /// Validates every `SimulationImage::spray` invariant: config, fabric coordinates and physical
 /// links, flow spray states, R25 requirement for reliable RoCE QPs, feedback FIFO cut
 /// consistency, and live packet choices.
@@ -125,32 +146,7 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
     let Some(spray) = image.spray.as_deref() else {
         return Ok(());
     };
-    // A run has one set of handlers: for Swift, for HPCC or for spraying.
-    if crate::scalar::image_has_swift(image) {
-        return Err(ValidationError::new(
-            "an image cannot combine Swift with per-packet spraying",
-        ));
-    }
-    if crate::scalar::image_has_hpcc(image) {
-        return Err(ValidationError::new(
-            "an image cannot combine HPCC with per-packet spraying",
-        ));
-    }
-    if !config_valid(spray.config) {
-        return Err(ValidationError::new(
-            "invalid spray routing configuration (domain, hold_ns, or saturated_pct)",
-        ));
-    }
-    if !plan_fits(spray.fabric.param_b, spray.packet_choices.len()) {
-        return Err(ValidationError::new(
-            "a spray plan has at most 32768 planes and 1073741824 packet choices",
-        ));
-    }
-    if !fabric_shape_valid(&spray.fabric) {
-        return Err(ValidationError::new(
-            "invalid spray fabric dimensions or link-table lengths",
-        ));
-    }
+    plan(image, spray).map_err(ValidationError::new)?;
     if spray.fabric.host_switch.len() != image.host_states.len() {
         return Err(ValidationError::new(
             "spray fabric host table length disagrees with host_states",

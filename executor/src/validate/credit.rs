@@ -8,6 +8,18 @@ use crate::{
     RemoteChannel, SwitchQueueState, TimeError,
 };
 
+/// The first queue of a switch with PFC, which an image with credits cannot have.
+pub(super) fn pausing(queues: &[SwitchQueueState]) -> Option<usize> {
+    let mut queue = 0;
+    while queue < queues.len() {
+        if queues[queue].pfc_state().is_some() {
+            return Some(queue);
+        }
+        queue += 1;
+    }
+    None
+}
+
 /// The host control slot is shared by both protocols, but a credited
 /// image cannot carry an outstanding pause assignment in any class.
 pub(super) fn exclusive<T>(
