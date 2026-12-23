@@ -16,7 +16,7 @@ nonempty all-to-all stages.
   are the admission conditions, Zipf(1) support, 64-bit copies, total
   weight, receipts and bytes, and the platform's index range.
 - [Draws](Select.lean): one draw lifts a remainder draw past the removed
-  intervals and binary-searches the cumulative weights. `select_refines`
+  intervals and [searches](Search.lean) the cumulative weights. `select_refines`
   shows that this selects the specified inversion over the remaining
   experts. [Tokens](Token.lean), [sources](Source.lean) and
   [rows](Rows.lean) compose the draws into the count matrix. The stream
