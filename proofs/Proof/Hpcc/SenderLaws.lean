@@ -24,7 +24,7 @@ theorem schedule_cases (stop t : Nat) :
     schedule stop t = .armed t ∧ t ≤ stop ∨ schedule stop t = .stopped t ∧ stop < t := by
   unfold schedule; split <;> simp <;> omega
 
-/-- A valid sender stays valid with a pacer that its sequence numbers admit. -/
+/-- A valid sender stays valid with a pacer that its sequence numbers allow. -/
 theorem Sender.Valid.paced (h : s.Valid f hops) {p : Pacer} {a : Nat}
     (held : ∀ t, p = .held t → s.next < f.total) (stopped : ∀ t, p = .stopped t → s.una < f.total) :
     ({ s with pacer := p, anchor := a } : Sender).Valid f hops :=
