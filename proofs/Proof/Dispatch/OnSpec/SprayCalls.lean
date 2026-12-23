@@ -16,6 +16,12 @@ prove_moves RustTime.scalar.TransitionState.mark_terminal
 prove_moves RustTime.scalar.TransitionState.finish_transmission
 prove_moves RustTime.scalar.TransitionState.insert_packet
 
+/-- The state `y` has the image and the sprayer of `x`. -/
+def SprayRests (x y : RustTime.scalar.TransitionState) : Prop := y.image = x.image ∧ y.spray = x.spray
+
+theorem SprayRests.trans {x y z : RustTime.scalar.TransitionState} (one : SprayRests x y) (two : SprayRests y z) :
+    SprayRests x z := ⟨two.1.trans one.1, two.2.trans one.2⟩
+
 namespace Moved.scalar.TransitionState
 
 variable (x : RustTime.scalar.TransitionState) (now : U64) (asks : Asks) (self : RustTime.scalar.TransitionState)
@@ -30,11 +36,11 @@ theorem spray_record_marked_feedback (flow : event.FlowId) (time : U64) (value :
   subst eq
   exact fun a run => .step before (.note flow value a.1 heard run)
 
-theorem drop_spray_choice (payload : event.PayloadId) (before : SprayMoves now asks x self)
+theorem drop_spray_choice (payload : event.PayloadId) (may : asks.drop) (before : SprayMoves now asks x self)
     (gone : packet_store.PacketStore.get scalar.ResidentPacket.Insts.Days_executorPacket_storeResident
       scalar.ResidentPacket.Insts.CoreMarkerCopy self.packets payload = ok none) :
     Yields (self.drop_spray_choice payload) fun a => SprayMoves now asks x a :=
-  fun _ run => .step before (.drop payload gone run)
+  fun _ run => .step before (.drop may payload gone run)
 
 theorem install_spray_choice (reply : image.PacketDescriptor) (value : U32) (before : SprayMoves now asks x self) (asked : asks reply value)
     (made : ∃ w, RustTime.scalar.TransitionState.insert_packet w reply (some now) = ok (.Ok (), self)) :
@@ -42,7 +48,7 @@ theorem install_spray_choice (reply : image.PacketDescriptor) (value : U32) (bef
   fun _ run => .step before (.copy reply value asked made run)
 
 /-- A choice is dropped only when its packet is no longer stored. -/
-theorem mark_terminal_mode (SPRAY : Bool) (payload : event.PayloadId) (before : SprayMoves now asks x self) :
+theorem mark_terminal_mode (SPRAY : Bool) (payload : event.PayloadId) (may : asks.drop) (before : SprayMoves now asks x self) :
     Yields (self.mark_terminal_mode SPRAY payload) fun a => SprayMoves now asks x a.2 := by
   unfold RustTime.scalar.TransitionState.mark_terminal_mode
   walk x now asks
@@ -50,7 +56,7 @@ theorem mark_terminal_mode (SPRAY : Bool) (payload : event.PayloadId) (before : 
     | none => exact got
     | some => cases none'
 
-theorem finish_transmission_mode (SPRAY : Bool) (node : event.NodeId) (payload : event.PayloadId) (before : SprayMoves now asks x self) :
+theorem finish_transmission_mode (SPRAY : Bool) (node : event.NodeId) (payload : event.PayloadId) (may : asks.drop) (before : SprayMoves now asks x self) :
     Yields (self.finish_transmission_mode SPRAY node payload) fun a => SprayMoves now asks x a.2 := by
   unfold RustTime.scalar.TransitionState.finish_transmission_mode
   walk x now asks
@@ -375,6 +381,29 @@ theorem selective_feedback {node nodes key packet header receiver arrival receiv
   refine .skip fun _ => .skip fun _ => ?_
   exact .branch (.skip fun _ => .ret fun _ _ _ is => by cases is; exact number) (.ret fun _ _ _ is => by cases is; exact number)
 
+/-- The receiver replies whenever its step of the protocol asks for a reply. -/
+theorem selective_silent {node nodes key packet header receiver arrival received cursor sourced idle pending full} :
+    Yields (RustTime.scalar.selective.answer node nodes key packet header receiver arrival received cursor sourced idle pending full)
+      fun a => ∀ ready record, a.1 = .Ok (none, ready, record) → arrival.outcome.reply = none := by
+  unfold RustTime.scalar.selective.answer
+  refine .skip fun _ => .skip fun _ => .skip fun cf => ?_
+  cases cf with
+  | Break => exact .skipEq fun _ failed => .ret fun _ _ is => (Moved.failed failed is).elim
+  | Continue v =>
+  refine .skip fun _ => .skip fun _ => ?_
+  generalize arrival.outcome.reply = wants
+  cases wants with
+  | none => exact fun _ _ _ _ _ => rfl
+  | some wants =>
+  refine .skip ?_
+  rintro ⟨r, _, _⟩
+  refine .skip fun cf => ?_
+  cases cf with
+  | Break => exact .skipEq fun _ failed => .ret fun _ _ is => (Moved.failed failed is).elim
+  | Continue v =>
+  refine .skip fun _ => .skip fun _ => ?_
+  exact .branch (.skip fun _ => .ret fun _ _ is => by cases is) (.ret fun _ _ is => by cases is)
+
 theorem cnp_answers {node nodes parent packet receiver received cursor sourced serving pending} :
     Yields (RustTime.scalar.dcqcn.notify node nodes parent packet receiver received cursor sourced serving pending)
       fun a => ∀ reply ready, a.1 = .Ok (some (reply, ready)) →
@@ -415,7 +444,7 @@ variable (x : RustTime.scalar.TransitionState) (now : U64) (asks : Asks) (SPRAY 
   (node : image.NodeDescriptor) (parent : event.Event)
 
 theorem host_tcp_data_arrival (DCTCP : Bool) (packet : image.PacketDescriptor) (header : image.TcpDataHeader) (children : alloc.vec.Vec event.Event)
-    (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
+    (may : asks.drop) (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
     (asked : SPRAY = true → ∀ reply v, self.spray_packet_choice packet.id = ok (some v) → ReplyTo packet reply → NextNumber self node reply.id → asks reply v) :
     Yields (RustTime.scalar.host.TransitionState.host_tcp_data_arrival SPRAY DCTCP self node parent packet header children)
       fun a => SprayMoves now asks x a.2.1 := by
@@ -429,7 +458,7 @@ theorem host_tcp_data_arrival (DCTCP : Bool) (packet : image.PacketDescriptor) (
       (.parts ‹self.host_parts_mut _ = _› ‹_› ‹_› number)
 
 theorem host_roce_selective_data_arrival (packet : image.PacketDescriptor) (header : image.RoceDataHeader) (children : alloc.vec.Vec event.Event)
-    (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
+    (may : asks.drop) (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
     (asked : SPRAY = true → ∀ reply v, self.spray_packet_choice packet.id = ok (some v) → ReplyTo packet reply → NextNumber self node reply.id → asks reply v) :
     Yields (RustTime.scalar.host.TransitionState.host_roce_selective_data_arrival SPRAY self node parent packet header children)
       fun a => SprayMoves now asks x a.2.1 := by
@@ -444,7 +473,7 @@ theorem host_roce_selective_data_arrival (packet : image.PacketDescriptor) (head
       (.parts ‹self.host_parts_mut _ = _› ‹_› ‹_› (is ▸ number))
 
 theorem host_dcqcn_data_arrival (packet : image.PacketDescriptor) (position : Usize) (children : alloc.vec.Vec event.Event)
-    (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
+    (may : asks.drop) (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
     (asked : SPRAY = true → ∀ reply v, self.spray_packet_choice packet.id = ok (some v) → ReplyTo packet reply → NextNumber self node reply.id → asks reply v) :
     Yields (RustTime.scalar.host.TransitionState.host_dcqcn_data_arrival SPRAY self node parent packet position children)
       fun a => SprayMoves now asks x a.2.1 := by
@@ -475,6 +504,7 @@ def Echo (x : RustTime.scalar.TransitionState) (node : image.NodeDescriptor) (a 
   copy reply value := ∃ packet, x.packet a = ok (.Ok packet) ∧ HostArm.forward packet.kind = true ∧ x.spray_packet_choice packet.id = ok (some value) ∧
     ReplyTo packet reply ∧ NextNumber x node reply.id
   note flow value := ∃ packet, x.packet a = ok (.Ok packet) ∧ Congested packet ∧ x.spray_packet_choice packet.id = ok (some value) ∧ flow = packet.flow
+  drop := True
 
 set_option maxHeartbeats 4000000 in
 prove_moves RustTime.scalar.host.TransitionState.selective_feedback
@@ -507,14 +537,14 @@ theorem note_marked_choice (packet : image.PacketDescriptor) (before : SprayMove
   walk x now asks
   case heard => exact heard ‹_› _ ‹_›
 
-theorem host_dcqcn_cnp_arrival (packet : image.PacketDescriptor) (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
+theorem host_dcqcn_cnp_arrival (packet : image.PacketDescriptor) (may : asks.drop) (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
     (heard : SPRAY = true → ∀ v, self.spray_packet_choice packet.id = ok (some v) → asks.note packet.flow v) :
     Yields (RustTime.scalar.host.TransitionState.host_dcqcn_cnp_arrival SPRAY self node parent packet) fun a => SprayMoves now asks x a.2 := by
   unfold RustTime.scalar.host.TransitionState.host_dcqcn_cnp_arrival
   walk x now asks
 
 theorem host_tcp_ack_arrival (DCTCP : Bool) (packet : image.PacketDescriptor) (header : image.TcpAckHeader) (children : alloc.vec.Vec event.Event)
-    (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
+    (may : asks.drop) (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
     (heard : SPRAY = true → packet.ecn_marked = true → ∀ v, self.spray_packet_choice packet.id = ok (some v) → asks.note packet.flow v) :
     Yields (RustTime.scalar.host.TransitionState.host_tcp_ack_arrival SPRAY DCTCP self node parent packet header children)
       fun a => SprayMoves now asks x a.2.1 := by
@@ -523,7 +553,7 @@ theorem host_tcp_ack_arrival (DCTCP : Bool) (packet : image.PacketDescriptor) (h
   case heard => exact heard ‹_› ‹_› _ ‹_›
 
 theorem host_roce_selective_feedback_arrival (packet : image.PacketDescriptor) (ce_echo : Bool) (children : alloc.vec.Vec event.Event)
-    (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
+    (may : asks.drop) (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
     (heard : SPRAY = true → ce_echo = true → ∀ v, self.spray_packet_choice packet.id = ok (some v) → asks.note packet.flow v) :
     Yields (RustTime.scalar.host.TransitionState.host_roce_selective_feedback_arrival SPRAY self node parent packet ce_echo children)
       fun a => SprayMoves now asks x a.2.1 := by
@@ -532,7 +562,7 @@ theorem host_roce_selective_feedback_arrival (packet : image.PacketDescriptor) (
   case heard => exact heard ‹_› ‹_› _ ‹_›
 
 theorem host_remote_arrival_maybe_selective (packet : image.PacketDescriptor) (children : alloc.vec.Vec event.Event)
-    (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
+    (may : asks.drop) (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
     (asked : SPRAY = true → HostArm.forward packet.kind = true → ∀ reply v, self.spray_packet_choice packet.id = ok (some v) →
       ReplyTo packet reply → NextNumber self node reply.id → asks reply v)
     (heard : SPRAY = true → Congested packet → ∀ v, self.spray_packet_choice packet.id = ok (some v) → asks.note packet.flow v) :
@@ -547,24 +577,24 @@ theorem host_remote_arrival_maybe_selective (packet : image.PacketDescriptor) (c
 
 /-- Walk through a body that does not touch the sprayer. `rest` says it of the state that a call hands back. -/
 local macro "same_sprayer" rest:term : tactic => `(tactic| repeat' first
-  | exact Yields.ret rfl
+  | exact Yields.ret ⟨rfl, rfl⟩
   | exact Yields.ret ($rest _)
-  | exact Yields.ret fun _ => rfl
+  | exact Yields.ret fun _ => ⟨rfl, rfl⟩
   | (refine Yields.skip ?_; intro a)
   | split
   | dsimp only [uncurry])
 
 theorem flow_source_same (flow : event.FlowId) :
-    Yields (self.flow_source_mut node flow) fun a => ∀ b, (a.2 b).spray = self.spray := by
+    Yields (self.flow_source_mut node flow) fun a => ∀ b, SprayRests self (a.2 b) := by
   unfold RustTime.scalar.TransitionState.flow_source_mut
-  same_sprayer (fun _ => rfl)
+  same_sprayer (fun _ => ⟨rfl, rfl⟩)
 
-theorem host_state_same : Yields (self.host_state_mut node) fun a => ∀ b, (a.2 b).spray = self.spray := by
+theorem host_state_same : Yields (self.host_state_mut node) fun a => ∀ b, SprayRests self (a.2 b) := by
   unfold RustTime.scalar.TransitionState.host_state_mut
-  same_sprayer (fun _ => rfl)
+  same_sprayer (fun _ => ⟨rfl, rfl⟩)
 
 theorem source_feedback_same (packet : image.PacketDescriptor) :
-    Yields (RustTime.scalar.host.TransitionState.note_source_feedback self node packet) fun a => a.2.spray = self.spray := by
+    Yields (RustTime.scalar.host.TransitionState.note_source_feedback self node packet) fun a => SprayRests self a.2 := by
   unfold RustTime.scalar.host.TransitionState.note_source_feedback
   refine .bind _ (flow_source_same self node packet.flow) ?_
   rintro ⟨r, back⟩ rest
@@ -572,17 +602,17 @@ theorem source_feedback_same (packet : image.PacketDescriptor) :
 
 /-- To count a packet that no transport reads does not change the sprayer. -/
 theorem note_plain_same (flow : image.FlowDescriptor) (packet : image.PacketDescriptor) :
-    Yields (RustTime.scalar.host.TransitionState.note_plain_packet self node flow packet) fun a => a.2.spray = self.spray := by
+    Yields (RustTime.scalar.host.TransitionState.note_plain_packet self node flow packet) fun a => SprayRests self a.2 := by
   unfold RustTime.scalar.host.TransitionState.note_plain_packet
-  have counted : ∀ {β : Type} (z : RustTime.scalar.TransitionState), z.spray = self.spray → ∀ k : _ → Result (β × RustTime.scalar.TransitionState),
-      (∀ a, (∀ b, (a.2 b).spray = self.spray) → Yields (k a) fun a => a.2.spray = self.spray) →
-      Yields (Std.bind (z.host_state_mut node) k) fun a => a.2.spray = self.spray := fun z same k rest =>
-    .bind _ (host_state_same z node) fun a h => rest a fun b => (h b).trans same
+  have counted : ∀ {β : Type} (z : RustTime.scalar.TransitionState), SprayRests self z → ∀ k : _ → Result (β × RustTime.scalar.TransitionState),
+      (∀ a, (∀ b, SprayRests self (a.2 b)) → Yields (k a) fun a => SprayRests self a.2) →
+      Yields (Std.bind (z.host_state_mut node) k) fun a => SprayRests self a.2 := fun z same k rest =>
+    .bind _ (host_state_same z node) fun a h => rest a fun b => same.trans (h b)
   refine .skip fun b => ?_
   repeat' first
-    | exact Yields.ret rfl
+    | exact Yields.ret ⟨rfl, rfl⟩
     | exact Yields.ret ‹_›
-    | (refine counted _ (by first | rfl | assumption) _ ?_
+    | (refine counted _ (by first | exact ⟨rfl, rfl⟩ | assumption) _ ?_
        rintro ⟨_, _⟩ rest
        repeat' first
          | exact Yields.ret (rest _)
@@ -614,7 +644,7 @@ theorem maybe_same (packet : image.PacketDescriptor) (children : alloc.vec.Vec e
     | (intro is; simp at is)
 
 theorem host_remote_arrival (HPCC : Bool) (children : alloc.vec.Vec event.Event)
-    (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
+    (may : asks.drop) (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
     (weaker : SPRAY = true → (Echo self node parent.payload).Weaker asks) :
     Yields (RustTime.scalar.host.TransitionState.host_remote_arrival HPCC SPRAY self node parent children)
       fun a => SprayMoves now asks x a.2.1 := by
@@ -642,13 +672,13 @@ theorem host_remote_arrival (HPCC : Bool) (children : alloc.vec.Vec event.Event)
              first | (cases kind; done) | (unfold Congested; rw [kind]; assumption))
       · first
           | exact drawn
-          | exact (choice_same (note_plain_same _ _ _ _ _ ‹RustTime.scalar.host.TransitionState.note_plain_packet _ _ _ _ = _›) _).symm.trans drawn
+          | exact (choice_same (note_plain_same _ _ _ _ _ ‹RustTime.scalar.host.TransitionState.note_plain_packet _ _ _ _ = _›).2 _).symm.trans drawn
           | exact (choice_same (congrArg _ (maybe_same _ _ _ _ _ _ _
               ‹RustTime.scalar.host.TransitionState.host_remote_arrival_maybe_selective _ _ _ _ _ _ = _› (Moved.refused ‹_› ‹_›))) _).symm.trans drawn
           | (have same := maybe_same _ _ _ _ _ _ _
                ‹RustTime.scalar.host.TransitionState.host_remote_arrival_maybe_selective _ _ _ _ _ _ = _› (Moved.refused ‹_› ‹_›)
              have drawn := (choice_same (note_plain_same _ _ _ _ _
-               ‹RustTime.scalar.host.TransitionState.note_plain_packet _ _ _ _ = _›) _).symm.trans drawn
+               ‹RustTime.scalar.host.TransitionState.note_plain_packet _ _ _ _ = _›).2 _).symm.trans drawn
              exact (choice_same (congrArg _ same) _).symm.trans drawn)
 
 end Moved.scalar.host.TransitionState
@@ -671,7 +701,7 @@ prove_moves RustTime.scalar.host.TransitionState.dispatch_host_pacing_timer
 theorem Moved.scalar.TransitionState.dispatch_selected (x : RustTime.scalar.TransitionState) (now : U64) (asks : Asks) (HPCC SPRAY : Bool)
     (self : RustTime.scalar.TransitionState) (node : image.NodeDescriptor) (handler : model.TransitionHandler) (parent : event.Event)
     (children : alloc.vec.Vec event.Event) (outbound : Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt))
-    (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
+    (may : asks.drop) (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
     (weaker : SPRAY = true → (Echo self node parent.payload).Weaker asks) :
     Yields (RustTime.scalar.TransitionState.dispatch_selected HPCC SPRAY self node handler parent children outbound)
       fun a => SprayMoves now asks x a.2.1 := by
@@ -691,9 +721,9 @@ theorem dispatch_moves {HPCC SPRAY SWIFT : Bool} {x y : RustTime.scalar.Transiti
       fun a' => SprayMoves a.key.time_ns (Echo x node a.payload) x a'.2.1 := by
     change Yields (Std.bind _ _) _
     refine .skip fun _ => .branch ?_ ?_
-    · refine .bind _ (Moved.scalar.TransitionState.dispatch_swift_selected x _ (Echo x node a.payload) _ _ _ _ _ .refl rfl) ?_
+    · refine .bind _ (Moved.scalar.TransitionState.dispatch_swift_selected x _ (Echo x node a.payload) _ _ _ _ _ trivial .refl rfl) ?_
       rintro ⟨r, y, c⟩ h; exact .ret h
-    · refine .bind _ (Moved.scalar.TransitionState.dispatch_selected x _ _ _ _ _ _ _ _ _ _ .refl rfl fun _ => ⟨fun _ _ => id, fun _ _ => id⟩) ?_
+    · refine .bind _ (Moved.scalar.TransitionState.dispatch_selected x _ _ _ _ _ _ _ _ _ _ trivial .refl rfl fun _ => ⟨fun _ _ => id, fun _ _ => id, id⟩) ?_
       rintro ⟨r, y, c, _⟩ h; exact .ret h
   exact ends _ run
 

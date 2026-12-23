@@ -3,7 +3,8 @@ import Proof.Dispatch.OnSpec.SprayModes
 /-! # Steps of the sprayer that the specification refuses
 
 Each theorem takes a wrong step and proves that `spraying_on_spec` does not allow it: a choice for a packet that answers nothing (S1), a choice
-that no reply may get or a congestion note of another path (S2), and a call that draws nothing although a sprayed packet enters (S3). -/
+that no reply may get or a congestion note of another path (S2), a call that draws nothing although a sprayed packet enters (S3), a call that ignores
+the congestion that its packet tells of (S4), and a reply that does not get the choice of the packet that it answers (S5). -/
 
 namespace DispatchProof.OnSpec
 
@@ -28,13 +29,16 @@ theorem other_choice_refused {event : image.PacketDescriptor} (there : x.packet 
   cases Completion.same (there.symm.trans h.there)
   exact other h.had
 
-/-- A packet with another number than the next one of the host is not the reply. -/
-theorem other_reply_refused {p : event.PayloadId} (next : NextNumber x node p) (other : reply.id ≠ p) : ¬ CopyFor x node a packet reply value := by
-  rintro ⟨_, _, _, _, state, back, count, read, many, number⟩
-  obtain ⟨state', back', count', read', many', number'⟩ := next
+theorem NextNumber.same {p q : event.PayloadId} (one : NextNumber x node p) (two : NextNumber x node q) : p = q := by
+  obtain ⟨state, back, count, read, many, number⟩ := one
+  obtain ⟨state', back', count', read', many', number'⟩ := two
   cases Completion.same (read.symm.trans read')
   cases Completion.same (many.symm.trans many')
-  exact other (Option.some.inj (Completion.same (number.symm.trans number')))
+  exact Option.some.inj (Completion.same (number.symm.trans number'))
+
+/-- A packet with another number than the next one of the host is not the reply. -/
+theorem other_reply_refused {p : event.PayloadId} (next : NextNumber x node p) (other : reply.id ≠ p) : ¬ CopyFor x node a packet reply value := by
+  exact fun h => other (h.number.same next)
 
 /-- Before the first call only the image gives choices. -/
 theorem first_choice_refused {d : Driver A Rust Y} {x : Rust} {log : List (Visit HeapT M Rust)} {p : event.PayloadId}
@@ -129,12 +133,12 @@ theorem SprayStep.counted {now : U64} {asks : Asks} (h : SprayStep im plan now a
     cases does with
     | rests _ all => exact still all
     | draws f f' value draw => exact draw.counted
-    | refuses f was spec counts e => exact counts.counted
+    | refuses f was spec counts _ e => exact counts.counted
   | notes flow value r _ run learns ignores =>
     by_cases mode : plan.config.mode = .Feedback
     · cases learns mode with
       | rests _ all => exact still all
-      | refuses _ _ _ counts => exact counts.counted
+      | refuses _ _ _ counts _ => exact counts.counted
       | learns f f' was is aims spec others =>
         have count : f'.send_ordinal = f.send_ordinal := by
           unfold onMarkedFeedback at spec
@@ -168,5 +172,111 @@ theorem idle_entry_refused {d : Driver A Rust Y} {z : Rust} {visit : Visit HeapT
     (sprayed : sprays im packet = true) (none' : choiceNow z packet.id = none) (idle : visit.shown.spray = z.spray) :
     ¬ SprayCall d im plan z visit node .HostPacketArrival :=
   fun call => (call.enters rfl packet there sprayed none').changes idle
+
+/-! ## S4. A congestion note that is missing -/
+
+/-- A draw keeps the blocked values of its flow. -/
+theorem next_blocks {now : Nat} {f : spray.SprayFlowState} {v : Nat} {s : FeedbackState} (next : nextChoice im plan now f = some (v, s)) {u : Nat}
+    (blocked : now < (stateOf f).blockedUntil u) : s.blockedUntil u = (stateOf f).blockedUntil u := by
+  unfold nextChoice at next
+  have one : ∀ {o : Option (Nat × Nat)}, o.map (fun a => (a.1, { stateOf f with sendOrdinal := a.2 })) = some (v, s) →
+      s.blockedUntil u = (stateOf f).blockedUntil u := by
+    intro o next
+    obtain ⟨b, _, is⟩ := Option.map_eq_some_iff.mp next
+    cases is; rfl
+  have expired : expirePenalties now (stateOf f).blockedUntil u = (stateOf f).blockedUntil u := by
+    unfold expirePenalties; rw [ite_eq_right (by omega)]
+  cases mode : plan.config.mode <;> simp only [mode] at next
+  · obtain ⟨m, _, next⟩ := Option.bind_eq_some_iff.mp next; exact one next
+  · obtain ⟨m, _, next⟩ := Option.bind_eq_some_iff.mp next; exact one next
+  · exact one next
+  · unfold selectFeedback at next
+    split at next
+    · cases next
+    dsimp only at next
+    split at next
+    · split at next <;> cases next
+      exact expired
+    · split at next
+      · cases next
+      · split at next <;> cases next
+        exact expired
+
+/-- The flow does not take the path of `v` before the time `n`. -/
+def Avoids (n v : Nat) (flow : event.FlowId) (x : scalar.TransitionState) : Prop := ∃ f, entryNow x flow = some f ∧ n ≤ (stateOf f).blockedUntil v
+
+theorem SprayStep.keeps {now : U64} {asks : Asks} (h : SprayStep im plan now asks x y) : KeepsBlocks now.val x y := by
+  have still : (∀ flow, entryNow y flow = entryNow x flow) → KeepsBlocks now.val x y := fun all flow f f' v was is _ => by
+    cases was.symm.trans ((all flow).symm.trans is); exact le_rfl
+  cases h with
+  | rests all => exact still all
+  | injects packet r run does =>
+    cases does with
+    | rests _ all => exact still all
+    | draws f f' value draw => exact .one draw.was draw.is (fun v blocked => (next_blocks draw.spec blocked).ge) draw.others
+    | refuses _ _ _ _ blocks => exact blocks
+  | notes flow value r _ run learns ignores =>
+    by_cases mode : plan.config.mode = .Feedback
+    · cases learns mode with
+      | rests _ all => exact still all
+      | refuses _ _ _ _ blocks => exact blocks
+      | learns f f' was is aims spec others =>
+        refine .one was is (fun v blocked => ?_) others
+        unfold onMarkedFeedback at spec
+        split at spec
+        · cases spec
+        have eq := congrFun (congrArg FeedbackState.blockedUntil (Option.some.inj spec)) v
+        dsimp only at eq
+        have stays : expirePenalties now.val (stateOf f).blockedUntil v = (stateOf f).blockedUntil v := by
+          unfold expirePenalties; rw [ite_eq_right (by omega)]
+        rw [← eq, stays]
+        split
+        · exact le_max_left _ _
+        · exact le_rfl
+    · exact still fun _ => by rw [(ignores mode).2]
+
+theorem SpraySteps.avoids {now : U64} {asks : Asks} {n v : Nat} {flow : event.FlowId} (later : now.val < n) (h : SpraySteps im plan now asks x y)
+    (had : Avoids n v flow x) : Avoids n v flow y := by
+  induction h with
+  | refl => exact had
+  | step _ _ does ih =>
+    obtain ⟨f, there, le⟩ := ih
+    obtain ⟨g, after, _⟩ := does.counted flow f there
+    exact ⟨g, after, le.trans (does.keeps flow f g v there after (by omega))⟩
+
+/-- After a call that notes congestion the flow avoids the path for the hold time. -/
+theorem Hears.avoids {now : U64} {asks : Asks} (feedback : plan.config.mode = .Feedback) (h : Hears im plan now asks packet value x y) :
+    Avoids (now.val + plan.config.hold_ns.val) value.val packet.flow y := by
+  obtain ⟨z, w, _, _, learns, _, rest⟩ := h
+  obtain ⟨f, f', was, is, spec⟩ := learns feedback
+  unfold onMarkedFeedback at spec
+  split at spec
+  · cases spec
+  rename_i fits
+  simp only [Bool.or_eq_true, decide_eq_true_eq, not_or] at fits
+  refine rest.avoids (by omega) ⟨f', is, ?_⟩
+  have eq := congrFun (congrArg FeedbackState.blockedUntil (Option.some.inj spec)) value.val
+  dsimp only at eq
+  rw [← eq, ite_eq_left rfl]
+  exact le_max_right _ _
+
+/-- **A call that ignores the congestion that its packet tells of is no call of a run in the mode `Feedback`**: after the call the flow of the packet
+    could still take the marked path before the end of the hold time. -/
+theorem ignored_note_refused {d : Driver A Rust Y} {z : Rust} {visit : Visit HeapT M Rust} (feedback : plan.config.mode = .Feedback)
+    (there : z.packet visit.parent.payload = ok (.Ok packet)) (heeds : Heeds z packet) (had : choiceNow z packet.id = some value)
+    (sprayed : ∃ g, entryOf plan packet.flow = some g ∧ g.routed = true)
+    (ignored : ¬ Avoids (visit.parent.key.time_ns.val + plan.config.hold_ns.val) value.val packet.flow visit.shown) :
+    ¬ SprayCall d im plan z visit node .HostRemoteArrival :=
+  fun call => ignored ((call.hears rfl packet value there heeds had sprayed).avoids feedback)
+
+/-! ## S5. A reply without the choice -/
+
+/-- **A reply that does not have the choice of the data packet after the call is no reply of a run.** `p` is the number of the reply, the next one of the host. -/
+theorem uncopied_reply_refused {d : Driver A Rust Y} {z : Rust} {visit : Visit HeapT M Rust} {p : event.PayloadId}
+    (there : z.packet visit.parent.payload = ok (.Ok packet)) (replies : Replies z node visit.parent packet) (had : choiceNow z packet.id = some value)
+    (next : NextNumber z node p) (uncopied : choiceNow visit.shown p ≠ some value) : ¬ SprayCall d im plan z visit node .HostRemoteArrival := by
+  intro call
+  obtain ⟨reply, _, _, _, number, _, _, _, has⟩ := call.answers rfl packet value there replies had
+  exact uncopied (number.same next ▸ has)
 
 end DispatchProof.OnSpec

@@ -10,9 +10,6 @@ namespace DispatchProof.OnSpec
 
 open Aeneas Aeneas.Std Result RustTime
 
-/-- The state `y` has the image and the sprayer of `x`. -/
-def SprayRests (x y : scalar.TransitionState) : Prop := y.image = x.image ∧ y.spray = x.spray
-
 /-- The call from `x` to `y` injects the packet once, from `z` to `w`. Before the injection the sprayer does not change. -/
 def Injected (now : U64) (asks : Asks) (packet : image.PacketDescriptor) (x y : scalar.TransitionState) : Prop :=
   ∃ z w, SprayRests x z ∧ z.spray_commit_injection packet.flow packet.id now = ok (.Ok (), w) ∧ SprayMoves now asks w y
@@ -141,8 +138,6 @@ theorem tcp_initial (now : U64) (packet : image.PacketDescriptor) (header : imag
     | dsimp only [uncurry]
 
 end Resting
-
-theorem SprayRests.trans {x y z : scalar.TransitionState} (one : SprayRests x y) (two : SprayRests y z) : SprayRests x z := ⟨two.1.trans one.1, two.2.trans one.2⟩
 
 variable {asks : Asks} {x y : scalar.TransitionState} {node : image.NodeDescriptor} {parent : event.Event} {packet : image.PacketDescriptor}
   {old children : alloc.vec.Vec event.Event}
