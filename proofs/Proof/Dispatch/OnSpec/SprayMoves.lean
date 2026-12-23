@@ -5,7 +5,7 @@ import Proof.Time.Funs
 
 A shipped handler changes the sprayer only through four shipped functions: the injection of a packet, the note of a marked path, and the
 drop and the copy of a stored choice. `Moves now x y` says that the state `y` comes from `x` by such calls, and that each injection and
-each note has the time `now`. The command `moves` proves this for a shipped function from its extracted body, function by function: it
+each note has the time `now`. The command `prove_moves` proves this for a shipped function from its extracted body, function by function: it
 walks along the binds and the branches, and uses the statement of each function that is called. The kernel checks each statement. -/
 
 namespace DispatchProof.OnSpec
@@ -15,8 +15,8 @@ open Aeneas Aeneas.Std Result RustTime
 /-- One change of the sprayer by a shipped function. A `still` step changes neither the image nor the sprayer. -/
 inductive Move (now : U64) (x y : scalar.TransitionState) : Prop
   | still (net : y.image = x.image) (same : y.spray = x.spray)
-  | inject (flow : event.FlowId) (payload : event.PayloadId) (r)
-      (run : scalar.TransitionState.spray_commit_injection x flow payload now = ok (r, y))
+  | inject (packet : image.PacketDescriptor) (r)
+      (run : scalar.TransitionState.spray_commit_injection x packet.flow packet.id now = ok (r, y))
   | note (flow : event.FlowId) (value : U32) (r)
       (run : scalar.TransitionState.spray_record_marked_feedback x flow now value = ok (r, y))
   | drop (payload : event.PayloadId) (run : scalar.TransitionState.drop_spray_choice x payload = ok y)
@@ -386,8 +386,8 @@ where
 
 end
 
-/-- `moves f` proves that the shipped function `f` changes the sprayer only by `Moves`. -/
-elab "moves " f:ident : command => liftTermElabM do
+/-- `prove_moves f` proves that the shipped function `f` changes the sprayer only by `Moves`. -/
+elab "prove_moves " f:ident : command => liftTermElabM do
   let f ← realizeGlobalConstNoOverloadWithInfo f
   let memo ← IO.mkRef {}
   let _ ← known { x := default, now := default, memo } f #[]

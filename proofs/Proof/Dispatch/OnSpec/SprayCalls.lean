@@ -14,10 +14,10 @@ namespace Moved.scalar.TransitionState
 
 variable (x : RustTime.scalar.TransitionState) (now : U64) (self : RustTime.scalar.TransitionState)
 
-theorem spray_commit_injection (flow : event.FlowId) (payload : event.PayloadId) (time : U64) (before : Moves now x self)
-    (eq : time = now) : Ends (self.spray_commit_injection flow payload time) fun a => Moves now x a.2 := by
+theorem spray_commit_injection (packet : image.PacketDescriptor) (time : U64) (before : Moves now x self)
+    (eq : time = now) : Ends (self.spray_commit_injection packet.flow packet.id time) fun a => Moves now x a.2 := by
   subst eq
-  exact fun a run => .step before (.inject flow payload a.1 run)
+  exact fun a run => .step before (.inject packet a.1 run)
 
 theorem spray_record_marked_feedback (flow : event.FlowId) (time : U64) (value : U32) (before : Moves now x self)
     (eq : time = now) : Ends (self.spray_record_marked_feedback flow time value) fun a => Moves now x a.2 := by
@@ -132,10 +132,10 @@ theorem finish_moves {F : Type} {ops : scalar.stage.Batch B} {P : B → scalar.s
     | Break => exact .skip fun _ => .ret before
     | Continue _ => exact ih _ _ _ _ before
 
-moves RustTime.scalar.TransitionState.Insts.Days_executorScalarTcpSegmentSink.send
-moves RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch.ready
-moves RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch.prepare
-moves RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch.record
+prove_moves RustTime.scalar.TransitionState.Insts.Days_executorScalarTcpSegmentSink.send
+prove_moves RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch.ready
+prove_moves RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch.prepare
+prove_moves RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch.record
 
 theorem Moved.scalar.tcp.publish_loop (x : RustTime.scalar.TransitionState) (now : U64) (SPRAY : Bool) (self : RustTime.scalar.TransitionState)
     (node : image.NodeDescriptor) (time : U64) (packets : Slice image.PacketDescriptor) (i : Usize) (before : Moves now x self) (eq : time = now) :
@@ -144,7 +144,7 @@ theorem Moved.scalar.tcp.publish_loop (x : RustTime.scalar.TransitionState) (now
   publish_moves SPRAY _ node time (Moves now x) (fun _ _ before => Moved.scalar.TransitionState.Insts.Days_executorScalarTcpSegmentSink.send
     (x := x) (now := now) _ _ _ _ _ before eq) packets self i before
 
-moves RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch.publish
+prove_moves RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch.publish
 
 /-- A stage batch keeps the claim: the state comes from `x` by `Moves`, and the work has the event of the call. -/
 theorem batched (x : RustTime.scalar.TransitionState) (now : U64) : Batched RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch
@@ -169,9 +169,9 @@ theorem Moved.scalar.stage.finish_progress {F : Type} (x : RustTime.scalar.Trans
 
 set_option maxHeartbeats 4000000 in
 set_option maxRecDepth 100000 in
-moves RustTime.scalar.TransitionState.dispatch_selected
+prove_moves RustTime.scalar.TransitionState.dispatch_selected
 set_option maxHeartbeats 4000000 in
-moves RustTime.scalar.TransitionState.dispatch_swift_selected
+prove_moves RustTime.scalar.TransitionState.dispatch_swift_selected
 
 /-- **A call of the dispatcher changes the sprayer only by the four shipped functions**, and each injection and each note has the time
     of the event. -/
