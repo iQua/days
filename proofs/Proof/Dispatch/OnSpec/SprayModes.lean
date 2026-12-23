@@ -69,15 +69,16 @@ inductive Injection (im : image.SimulationImage) (plan : spray.SprayImage) (now 
   | refuses (f : spray.SprayFlowState) (was : entryNow x flow = some f) (spec : nextChoice im plan now f = none)
       (counts : SameCounts x y) (e : scalar.ExecutionError) : Injection im plan now x y flow payload (.Err e)
 
-/-- **What one change of the sprayer does at the time `now`**, in the words of the specification. `asks` says which reply may get which choice. -/
+/-- **What one change of the sprayer does at the time `now`**, in the words of the specification. `asks` says which reply may get which choice, and
+    which flow hears of congestion on which path. -/
 inductive SprayStep (im : image.SimulationImage) (plan : spray.SprayImage) (now : U64) (asks : Asks) (x y : scalar.TransitionState) : Prop
   /-- No flow changes. `Passes` has the three cases: the sprayer is the same, the choice of a packet that is no longer stored goes away, or the
       reply that the call has just stored gets a choice that `asks` permits. -/
   | rests (all : ∀ flow, entryNow y flow = entryNow x flow) (call : Passes now asks x y)
   | injects (packet : image.PacketDescriptor) (r) (run : scalar.TransitionState.spray_commit_injection x packet.flow packet.id now = ok (r, y))
       (does : Injection im plan now.val x y packet.flow packet.id r)
-  /-- Only the mode `Feedback` learns from a congestion note. In the other modes the shipped call does nothing. -/
-  | notes (flow : event.FlowId) (value : U32) (r) (run : scalar.TransitionState.spray_record_marked_feedback x flow now value = ok (r, y))
+  /-- `asks` permits each congestion note. Only the mode `Feedback` learns from it. In the other modes the shipped call does nothing. -/
+  | notes (flow : event.FlowId) (value : U32) (r) (heard : asks.note flow value) (run : scalar.TransitionState.spray_record_marked_feedback x flow now value = ok (r, y))
       (learns : plan.config.mode = .Feedback → Notes plan now.val x y flow value r)
       (ignores : plan.config.mode ≠ .Feedback → r = .Ok () ∧ y = x)
 
@@ -96,7 +97,7 @@ theorem Selected.draw {now : Nat} {flow : event.FlowId} {payload : event.Payload
 theorem Does.step {now : U64} {asks : Asks} (feedback : plan.config.mode = .Feedback) (h : Does im plan now asks x y) : SprayStep im plan now asks x y := by
   cases h with
   | rests all call => exact .rests all call
-  | notes flow value r run does => exact .notes flow value r run (fun _ => does) fun other => absurd feedback other
+  | notes flow value r heard run does => exact .notes flow value r heard run (fun _ => does) fun other => absurd feedback other
   | injects packet r run does =>
     refine .injects packet r run ?_
     cases does with
@@ -335,7 +336,7 @@ theorem SprayMove.stepped {now : U64} {asks : Asks} (table : SprayTable im plan 
     refine ⟨after, .injects packet r run does, fun p value h => (held p value h).imp_right ?_⟩
     rintro ⟨rfl, rfl, f, f', draw⟩
     exact .inl (.drawn rfl whole draw run)
-  | note flow value r run =>
+  | note flow value r heard run =>
     have idle : r = .Ok () ∧ y = x := by
       have run := run
       unfold scalar.TransitionState.spray_record_marked_feedback at run
@@ -348,7 +349,7 @@ theorem SprayMove.stepped {now : U64} {asks : Asks} (table : SprayTable im plan 
         rw [ite_eq_right (by decide)] at run
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Completion.same run)
         exact ⟨rfl, rfl⟩
-    exact ⟨idle.2 ▸ whole, .notes flow value r run (fun is => absurd is mode) fun _ => idle, fun _ _ h => .inl (idle.2 ▸ h)⟩
+    exact ⟨idle.2 ▸ whole, .notes flow value r heard run (fun is => absurd is mode) fun _ => idle, fun _ _ h => .inl (idle.2 ▸ h)⟩
   | drop payload gone run =>
     obtain ⟨⟨_, _, eq, inv'⟩, held⟩ := dropped_held sprayer inv run
     obtain ⟨after, all⟩ := still inv' eq
@@ -386,6 +387,12 @@ structure CopyFor (x : scalar.TransitionState) (node : image.NodeDescriptor) (a 
   had : choiceNow x packet.id = some value
   answers : ReplyTo packet reply
   number : NextNumber x node reply.id
+
+/-- **What the event of the call permits.** The host `node` has the state `z`, and `a` is the packet of its event. The reply to a data packet gets the
+    choice of this packet (`CopyFor`). If the packet tells of congestion (`Congested`), its flow hears of it on the path of the choice of this packet. -/
+def Permits (z : scalar.TransitionState) (node : image.NodeDescriptor) (a : event.PayloadId) : Asks where
+  copy reply value := ∃ packet, CopyFor z node a packet reply value
+  note flow value := ∃ packet, z.packet a = ok (.Ok packet) ∧ Congested packet ∧ choiceNow z packet.id = some value ∧ flow = packet.flow
 
 theorem SprayTable.reads (table : SprayTable im plan T x) {p : event.PayloadId} {value : U32} (run : x.spray_packet_choice p = ok (some value)) :
     choiceNow x p = some value := by
@@ -491,11 +498,12 @@ structure SprayCall (d : Driver A Rust Y) (im : image.SimulationImage) (plan : s
   target : scalar.dispatch_target d.nodes visit.parent = ok (.Ok (node, handler))
   ran : ∃ old, d.ops.dispatch_into z node handler visit.parent old = ok (.Ok (), visit.shown, visit.children)
   table : SprayTable im plan visit.parent.key.time_ns.val z
-  /-- The call changes the sprayer only by steps of the specification at the time of the event. A reply gets a choice only as `CopyFor` says. -/
-  steps : SpraySteps im plan visit.parent.key.time_ns (fun reply value => ∃ packet, CopyFor z node visit.parent.payload packet reply value) z visit.shown
+  /-- The call changes the sprayer only by steps of the specification at the time of the event. `Permits` ties each copy and each
+      congestion note to the packet of the event. -/
+  steps : SpraySteps im plan visit.parent.key.time_ns (Permits z node visit.parent.payload) z visit.shown
   /-- If a packet of a sprayed flow enters at its source and has no choice yet, the call injects this packet, and the specification draws its choice. -/
   enters : handler = .HostPacketArrival → ∀ packet, z.packet visit.parent.payload = ok (.Ok packet) → sprays im packet = true → choiceNow z packet.id = none →
-    Enters im plan visit.parent.key.time_ns (fun reply value => ∃ packet, CopyFor z node visit.parent.payload packet reply value) packet z visit.shown
+    Enters im plan visit.parent.key.time_ns (Permits z node visit.parent.payload) packet z visit.shown
 
 theorem calls_stepped {HPCC : Bool} (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC true false)
     (woven : Woven im plan) (has : im.spray = some plan) {q last : Queue HeapT M} {x final : Rust} {y : Y} {old ts}
@@ -514,9 +522,10 @@ theorem calls_stepped {HPCC : Bool} (ops : d.ops = scalar.ScalarRun.Insts.Days_e
     have dispatch' := dispatch
     have take' := take
     rw [ops] at dispatch' take'
-    have moved : SprayMoves a.key.time_ns (fun reply value => ∃ packet, CopyFor x node a.payload packet reply value) x shown :=
-      (dispatch_moves dispatch').mono fun reply value ⟨packet, there, data, had, answers, number⟩ =>
-        ⟨packet, there, data, here.reads had, answers, number⟩
+    have moved : SprayMoves a.key.time_ns (Permits x node a.payload) x shown :=
+      (dispatch_moves dispatch').mono (asks := Echo x node a.payload)
+        ⟨fun _ _ ⟨packet, there, data, had, answers, number⟩ => ⟨packet, there, data, here.reads had, answers, number⟩,
+          fun _ _ ⟨packet, there, tells, had, flow⟩ => ⟨packet, there, tells, here.reads had, flow⟩⟩
     obtain ⟨net, same'⟩ := taken_still take'
     obtain ⟨_, steps, made⟩ := moved.stepped here woven has
     obtain ⟨after, _, _⟩ := (moved.still net same').stepped here woven has
@@ -664,7 +673,7 @@ theorem drawn_path (on : r.SPRAY = true) (woven : Woven r.net plan) (has : r.net
     and in the mode `Feedback` no value is blocked at the start.
 
     * Each call of the run changes the sprayer only by steps of the specification at the time of its event (`SprayCall`). An injection takes the
-      value of `nextChoice`, which has one case for each mode, and a congestion note is `onMarkedFeedback` in the mode `Feedback` and nothing in the
+      value of `nextChoice`, which has one case for each mode, and a congestion note of the packet of the event is `onMarkedFeedback` in the mode `Feedback` and nothing in the
       others. A copy goes to the reply that the call makes, and it is the choice of the data packet of the event (`CopyFor`). A call that lets a
       sprayed packet without a choice enter at its source injects this packet.
     * Let the sprayer hold a choice for the packet `p` after the call `i`. Then `ChoiceOf` traces it back: the image has it, or the specification

@@ -12,16 +12,27 @@ namespace DispatchProof.OnSpec
 
 open Aeneas Aeneas.Std Result RustTime
 
-/-- Which reply may get which choice. -/
-abbrev Asks := image.PacketDescriptor → U32 → Prop
+/-- **What the event of a call permits**: `copy reply value` that a reply gets this choice, and `note flow value` that the flow hears of congestion
+    on the path of this choice. -/
+structure Asks where
+  copy : image.PacketDescriptor → U32 → Prop
+  note : event.FlowId → U32 → Prop
 
-/-- One change of the sprayer by a shipped function at the time `now`. A `still` step changes neither the image nor the sprayer. The packet of a
+instance : CoeFun Asks fun _ => image.PacketDescriptor → U32 → Prop := ⟨Asks.copy⟩
+
+/-- `asks'` permits what `asks` permits. -/
+structure Asks.Weaker (asks asks' : Asks) : Prop where
+  copy : ∀ reply value, asks reply value → asks' reply value
+  note : ∀ flow value, asks.note flow value → asks'.note flow value
+
+/-- One change of the sprayer by a shipped function at the time `now`. A `still` step changes neither the image nor the sprayer. `asks` permits each
+    `note`. The packet of a
     `drop` is no longer stored. The packet of a `copy` is the reply that the call has just stored, and `asks` permits its choice. -/
 inductive SprayMove (now : U64) (asks : Asks) (x y : scalar.TransitionState) : Prop
   | still (net : y.image = x.image) (same : y.spray = x.spray)
   | inject (packet : image.PacketDescriptor) (r)
       (run : scalar.TransitionState.spray_commit_injection x packet.flow packet.id now = ok (r, y))
-  | note (flow : event.FlowId) (value : U32) (r)
+  | note (flow : event.FlowId) (value : U32) (r) (heard : asks.note flow value)
       (run : scalar.TransitionState.spray_record_marked_feedback x flow now value = ok (r, y))
   | drop (payload : event.PayloadId)
       (gone : packet_store.PacketStore.get scalar.ResidentPacket.Insts.Days_executorPacket_storeResident
@@ -43,20 +54,20 @@ inductive Passes (now : U64) (asks : Asks) (x y : scalar.TransitionState) : Prop
       (made : ∃ w, scalar.TransitionState.insert_packet w reply (some now) = ok (.Ok (), x))
       (run : scalar.TransitionState.install_spray_choice x reply.id value = ok y)
 
-theorem SprayMove.mono {now : U64} {asks asks' : Asks} {x y : scalar.TransitionState} (weaker : ∀ reply value, asks reply value → asks' reply value) :
+theorem SprayMove.mono {now : U64} {asks asks' : Asks} {x y : scalar.TransitionState} (weaker : asks.Weaker asks') :
     SprayMove now asks x y → SprayMove now asks' x y
   | .still net eq => .still net eq
   | .inject packet r run => .inject packet r run
-  | .note flow value r run => .note flow value r run
+  | .note flow value r heard run => .note flow value r (weaker.note _ _ heard) run
   | .drop p gone run => .drop p gone run
-  | .copy reply value asked made run => .copy reply value (weaker _ _ asked) made run
+  | .copy reply value asked made run => .copy reply value (weaker.copy _ _ asked) made run
 
 /-- The changes of the sprayer from `x` to `y`, one after the other. -/
 inductive SprayMoves (now : U64) (asks : Asks) (x : scalar.TransitionState) : scalar.TransitionState → Prop
   | refl : SprayMoves now asks x x
   | step {z y} (before : SprayMoves now asks x z) (move : SprayMove now asks z y) : SprayMoves now asks x y
 
-theorem SprayMoves.mono {now : U64} {asks asks' : Asks} {x y : scalar.TransitionState} (weaker : ∀ reply value, asks reply value → asks' reply value)
+theorem SprayMoves.mono {now : U64} {asks asks' : Asks} {x y : scalar.TransitionState} (weaker : asks.Weaker asks')
     (h : SprayMoves now asks x y) : SprayMoves now asks' x y := by
   induction h with
   | refl => exact .refl

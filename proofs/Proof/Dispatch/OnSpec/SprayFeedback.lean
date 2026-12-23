@@ -163,7 +163,7 @@ inductive Does (im : image.SimulationImage) (plan : spray.SprayImage) (now : U64
   | rests (all : ∀ flow, entryNow y flow = entryNow x flow) (call : Passes now asks x y)
   | injects (packet : image.PacketDescriptor) (r) (run : scalar.TransitionState.spray_commit_injection x packet.flow packet.id now = ok (r, y))
       (does : Injects im plan now.val x y packet.flow packet.id r)
-  | notes (flow : event.FlowId) (value : U32) (r) (run : scalar.TransitionState.spray_record_marked_feedback x flow now value = ok (r, y))
+  | notes (flow : event.FlowId) (value : U32) (r) (heard : asks.note flow value) (run : scalar.TransitionState.spray_record_marked_feedback x flow now value = ok (r, y))
       (does : Notes plan now.val x y flow value r)
 
 /-- To write back one flow with a queue of its own keeps the table. -/
@@ -437,7 +437,7 @@ theorem SprayMove.on_spec {now : U64} {asks : Asks} (table : FeedbackTable im pl
   cases move with
   | still net eq => exact ⟨table.of net eq, .rests (fun _ => by unfold entryNow; rw [eq]) (.same eq)⟩
   | inject packet r run => exact (feedback_injected table has mode run).imp_right (.injects packet r run)
-  | note flow value r run => exact (feedback_noted table has mode run).imp_right (.notes flow value r run)
+  | note flow value r heard run => exact (feedback_noted table has mode run).imp_right (.notes flow value r heard run)
   | drop payload gone run =>
     have whole := run
     obtain ⟨net, runtime, flows, caches, sprayer, dense, size, aims, inv, each⟩ := table
@@ -584,7 +584,7 @@ theorem SprayMove.origin {now : U64} {asks : Asks} {p : event.PayloadId} {value 
     rcases (copied_held sprayer inv run).2 _ _ has with old | ⟨is, rfl⟩
     · exact .inl old
     · exact .inr (.copied reply is asked)
-  | note flow v r run =>
+  | note flow v r _ run =>
     left
     have back : ∀ sfs, Held { x with spray := some { runtime with flows := sfs } } p value → Held x p value := by
       rintro sfs (h | ⟨_, is, h⟩)

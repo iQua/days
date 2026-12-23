@@ -3,7 +3,7 @@ import Proof.Dispatch.OnSpec.SprayModes
 /-! # Steps of the sprayer that the specification refuses
 
 Each theorem takes a wrong step and proves that `spraying_on_spec` does not allow it: a choice for a packet that answers nothing (S1), a choice
-that no reply may get (S2), and a call that draws nothing although a sprayed packet enters (S3). -/
+that no reply may get or a congestion note of another path (S2), and a call that draws nothing although a sprayed packet enters (S3). -/
 
 namespace DispatchProof.OnSpec
 
@@ -59,6 +59,13 @@ theorem free_install_refused {now : U64} {asks : Asks} {runtime : scalar.SprayRu
     rcases (copied_held sprayer inv copy).2 p value gets with old | ⟨is, rfl⟩
     · exact none' old
     · exact free reply is asked
+
+/-- **No flow hears of congestion on a path that the packet of the event did not take**, and no other flow than the one of this packet hears of it. -/
+theorem other_note_refused {arrived : image.PacketDescriptor} {flow : event.FlowId} (there : x.packet a = ok (.Ok arrived))
+    (other : ¬ Congested arrived ∨ choiceNow x arrived.id ≠ some value ∨ flow ≠ arrived.flow) : ¬ (Permits x node a).note flow value := by
+  rintro ⟨packet, is, tells, had, eq⟩
+  cases Completion.same (there.symm.trans is)
+  exact other.elim (· tells) (·.elim (· had) (· eq))
 
 /-! ## S3. A call that draws nothing -/
 
@@ -123,7 +130,7 @@ theorem SprayStep.counted {now : U64} {asks : Asks} (h : SprayStep im plan now a
     | rests _ all => exact still all
     | draws f f' value draw => exact draw.counted
     | refuses f was spec counts e => exact counts.counted
-  | notes flow value r run learns ignores =>
+  | notes flow value r _ run learns ignores =>
     by_cases mode : plan.config.mode = .Feedback
     · cases learns mode with
       | rests _ all => exact still all
