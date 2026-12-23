@@ -5,7 +5,7 @@ import Proof.Hpcc.Admit
 # The start state of an HPCC sender is valid
 
 The validator admits an image only if `validate_config` and `validate_generator_state` return no
-error for each HPCC sender. These two results give `Holds`, which every shipped step then keeps
+error for each HPCC sender. These two results give `SenderHolds`, which every shipped step then keeps
 (`pace_spec`, `gate_spec`, `feedback_spec`, `restart_spec`, `timeout_spec`, `start_spec`).
 -/
 
@@ -14,6 +14,8 @@ namespace HpccProof
 open Aeneas Aeneas.Std Result RustTime
 open HpccSpec (Flow Sender Pacer Status)
 open Run
+
+namespace Run
 
 /-- A check of the validator that found nothing. -/
 theorem passed {α : Type} {c : Prop} [Decidable c] {m : α} {rest : Result (Option α)}
@@ -37,6 +39,8 @@ theorem status_same {a b : image.GeneratorStatus} {m : Str} {rest : Result (Opti
     | rfl
     | simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
         image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq, image.GeneratorStatus.read_discriminant] at run
+
+end Run
 
 /-- The flags: a sender is not both scheduled and waiting, and stores no old timeout. -/
 theorem flags_props {g q} {history} (run : validate.hpcc.validate_generator_flags g q = ok none) :
@@ -139,7 +143,7 @@ theorem admitted {g q} {hops : Usize} {path rto ackEvery : U64} {history : Slice
       q.pacer.pacing_interval_ns q.int_wire_bytes = ok none)
     (state : validate.hpcc.validate_generator_state g q hops history = ok none)
     (waits : q.window_parked = true → g.next_emission.status = .Blocked) :
-    Holds hops.val g q history.val := by
+    SenderHolds hops.val g q history.val := by
   obtain ⟨_, control, wire, mtu, _, total, ⟨w, data, interval⟩, _⟩ := validate_config_props _ _ _ _ _ _ _ _ config
   have hf : (flowOf q).Valid := by
     refine ⟨control, mtu, total, ?_, ?_⟩
