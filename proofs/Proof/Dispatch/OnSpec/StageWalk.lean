@@ -17,10 +17,10 @@ open Model Completion SwitchArm HostArm Assembly
 /-- The stage at the position `i` has not started. -/
 def Dormant (stages : Records) (i : Nat) : Prop := ∃ s, stages[i]? = some (some s) ∧ s.activated = false
 
-/-- **The sender at the position `i` is a Go-back-N pair whose stage has not started.** `s₀` is its host in the image, which has the kind
-    of each sender. -/
+/-- **The sender at the position `i` is a queue pair whose stage has not started**, with or without a selective record. `s₀` is its host
+    in the image, which has the kind of each sender. -/
 def Sleeps (s₀ : image.HostState) (stages : Records) (i : Nat) : Prop :=
-  Dormant stages i ∧ ∃ g₀ r₀, s₀.generators.val[i]? = some g₀ ∧ g₀.kind = .Roce r₀ ∧ Bare s₀.roce_selective g₀.flow
+  Dormant stages i ∧ ∃ g₀ r₀, s₀.generators.val[i]? = some g₀ ∧ g₀.kind = .Roce r₀
 
 /-- **The pair has done nothing**: its pacer and its window are off, and no byte is in flight. -/
 structure Asleep (g : image.FlowGeneratorState) (r : image.RoceGenerator) : Prop where
@@ -46,14 +46,6 @@ theorem at_place (old : Sides net s₀ gens stages link) {i : Nat} {g₀ g : ima
     (at' : gens[i]? = some g) : Sound net s₀ g₀ g := by
   have two := (List.forall₂_iff_get.mp old.sound).2 i (List.getElem?_eq_some_iff.mp at₀).1 (List.getElem?_eq_some_iff.mp at').1
   simpa only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp at₀).2, (List.getElem?_eq_some_iff.mp at').2] using two
-
-theorem sleeper (old : Sides net s₀ gens stages link) {i : Nat} {g : image.FlowGeneratorState} (sleeps : Sleeps s₀ stages i)
-    (at' : gens[i]? = some g) : ∃ r, g.kind = .Roce r ∧ Asleep g r ∧ Good g r ∧ Bare s₀.roce_selective g.flow := by
-  obtain ⟨r, kind, still⟩ := old.asleep i g sleeps at'
-  obtain ⟨_, g₀, r₀, at₀, kind₀, bare⟩ := sleeps
-  obtain ⟨r', kind', flow, good⟩ := (old.at_place at₀ at').pair r₀ kind₀ bare
-  cases kind.symm.trans kind'
-  exact ⟨r, kind, still, good, flow ▸ bare⟩
 
 /-- **A step of the sender at one position**, which does not sleep. -/
 theorem one (old : Sides net s₀ gens stages link) {position : Usize} {g g' : image.FlowGeneratorState}
@@ -177,7 +169,42 @@ theorem Dormant.set {i p : Nat} {s : image.CollectiveStage} (dormant : Dormant (
   · rw [List.getElem?_set_ne eq] at at'
     exact ⟨eq, t, at', off⟩
 
-/-- **All starts of one event.** A pair that starts slept until then. -/
+/-- The first eligible stage has not started. -/
+theorem _root_.StageSpec.First.off {t : Tables} {p : Nat} {s : image.CollectiveStage} (first : StageSpec.First (Eligible t) (some p))
+    (stage : t.stages[p]? = some (some s)) : s.activated = false := by
+  obtain ⟨_, _, _, there, _, off, _⟩ := first.1
+  cases stage.symm.trans there; exact off
+
+/-- **One start.** A pair that starts slept until then. -/
+theorem Sides.launch {node : event.NodeId} {now next : U64} {sel : Option roce_selective.HostSelectiveRoceState} {senders : List image.FlowGeneratorState}
+    {p : Nat} {g : image.FlowGeneratorState} {s : image.CollectiveStage} {port port' : TcpBurst.Port} {m : Begun}
+    (launch : Launches net node now sel g s next port m port') (sender : senders[p]? = some g) (stage : stages[p]? = some (some s))
+    (off : s.activated = false) (plain : ∀ flow, Bare s₀.roce_selective flow → Bare sel flow) (old : Sides net s₀ senders stages link)
+    (within : Within stages) :
+    Sides net s₀ (senders.set p m.sender) (stages.set p (some (HostArm.started s))) link ∧ Within (stages.set p (some (HostArm.started s))) := by
+  refine ⟨⟨?_, fun i h sleeps there => ?_, old.order, fun i l sleeps => old.parks i l ⟨sleeps.1.set.2, sleeps.2⟩⟩, fun q r at' => ?_⟩
+  · have size := old.sound.length_eq
+    refine List.forall₂_iff_get.mpr ⟨by simpa using size, fun i one two => ?_⟩
+    have two' : i < senders.length := by simpa using two
+    have before := (List.forall₂_iff_get.mp old.sound).2 i one two'
+    simp only [List.get_eq_getElem] at before ⊢
+    by_cases here : p = i
+    · subst here
+      rw [List.getElem_set_self]
+      rw [(List.getElem?_eq_some_iff.mp sender).2] at before
+      exact launch.sounds plain before fun r₀ kind₀ bare =>
+        old.asleep p g ⟨⟨s, stage, off⟩, _, r₀, List.getElem?_eq_getElem one, kind₀⟩ sender
+    · rw [List.getElem_set_ne here]; exact before
+  · obtain ⟨away, d⟩ := sleeps.1.set
+    rw [List.getElem?_set_ne away] at there
+    exact old.asleep i h ⟨d, sleeps.2⟩ there
+  · by_cases eq : p = q
+    · subst eq
+      rw [List.getElem?_set_self (List.getElem?_eq_some_iff.mp stage).1] at at'
+      cases at'; exact within p s stage
+    · rw [List.getElem?_set_ne eq] at at'; exact within q r at'
+
+/-- **All starts of one event.** -/
 theorem Sides.launched {node : event.NodeId} {now : U64} {sel : Option roce_selective.HostSelectiveRoceState} {t t' : Tables} {ms : List Begun}
     (all : Launched net node now sel t ms t') (plain : ∀ flow, Bare s₀.roce_selective flow → Bare sel flow)
     (old : Sides net s₀ t.senders t.stages link) (within : Within t.stages) :
@@ -185,35 +212,7 @@ theorem Sides.launched {node : event.NodeId} {now : U64} {sel : Option roce_sele
   induction all with
   | done => exact ⟨old, within, fun _ => id⟩
   | @more t t' m ms p g s port first sender stage launch rest ih =>
-    have off : s.activated = false := by
-      obtain ⟨_, s', _, there, _, off, _⟩ := first.1
-      cases stage.symm.trans there; exact off
-    have mid : Sides net s₀ (t.senders.set p m.sender) (t.stages.set p (some (HostArm.started s))) link := by
-      refine ⟨?_, fun i h sleeps there => ?_, old.order, fun i l sleeps => old.parks i l ⟨sleeps.1.set.2, sleeps.2⟩⟩
-      · have size := old.sound.length_eq
-        refine List.forall₂_iff_get.mpr ⟨by simpa using size, fun i one two => ?_⟩
-        have two' : i < t.senders.length := by simpa using two
-        have before := (List.forall₂_iff_get.mp old.sound).2 i one two'
-        simp only [List.get_eq_getElem] at before ⊢
-        by_cases here : p = i
-        · subst here
-          rw [List.getElem_set_self]
-          rw [(List.getElem?_eq_some_iff.mp sender).2] at before
-          exact launch.sounds plain before fun r₀ kind₀ bare =>
-            old.asleep p g ⟨⟨s, stage, off⟩, _, r₀, List.getElem?_eq_getElem one, kind₀, bare⟩ sender
-        · rw [List.getElem_set_ne here]; exact before
-      · obtain ⟨away, d⟩ := sleeps.1.set
-        change (t.senders.set p m.sender)[i]? = some h at there
-        rw [List.getElem?_set_ne away] at there
-        exact old.asleep i h ⟨d, sleeps.2⟩ there
-    have counts : Within (t.stages.set p (some (HostArm.started s))) := by
-      intro q r at'
-      change (t.stages.set p (some (HostArm.started s)))[q]? = some (some r) at at'
-      by_cases eq : p = q
-      · subst eq
-        rw [List.getElem?_set_self (List.getElem?_eq_some_iff.mp stage).1] at at'
-        cases at'; exact within p s stage
-      · rw [List.getElem?_set_ne eq] at at'; exact within q r at'
+    obtain ⟨mid, counts⟩ := Sides.launch launch sender stage (first.off stage) plain old within
     obtain ⟨sides, within', less⟩ := ih mid counts
     exact ⟨sides, within', fun i d => (less i d).set.2⟩
 

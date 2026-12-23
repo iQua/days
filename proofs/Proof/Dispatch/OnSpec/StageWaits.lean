@@ -206,14 +206,6 @@ structure Resting (r : Setting HeapT M A Y) (s : MachineState Rows) : Prop where
   queues : ∀ {id slot : Nat}, (⟨id, .switch, slot⟩ : NodeDescriptor) ∈ r.image.nodes → ∀ p ∈ (s.localState ⟨id, .switch, slot⟩).serviceQueue, Free r s p
   links : ∀ b ∈ s.pending, b.kind = .remoteArrival → Free r s b.payload
 
-/-- The senders of a host keep their flows. -/
-theorem OccursAt.fixed {net : image.SimulationImage} {slot : Nat} {k : HostArm.Kept} (now : OccursAt net slot k) {s₀ : image.HostState}
-    (first : net.host_states.val[slot]? = some s₀) : k.state.generators.val.map fixedOf = s₀.generators.val.map fixedOf := by
-  obtain ⟨x, s, still, host, state, _⟩ := now
-  have same := congrArg (·[slot]?) still.fixed
-  simp only [senders, List.getElem?_map, host, first, Option.map_some, Option.some.injEq] at same
-  rw [state]; exact same
-
 section
 variable {net : image.SimulationImage} {slot : Nat} {k : HostArm.Kept} {s₀ : image.HostState} {i : Nat}
 
@@ -242,7 +234,8 @@ theorem Slept.fewer {s s' : MachineState Rows} (less : ∀ {id slot : Nat}, (⟨
 
 /-- **Each step keeps it.** `mapped` says that the course of a packet starts at the source of its flow. -/
 theorem Resting.step {t : DispatchProof.Tables r.d r.image} (m : Machine r) (listed : Listed r.image r.values.identity) (mapped : Mapped r t) (one : OneSender r.net) (joined : Joined r.net)
-    (all : Controlled r.net) (staffed : Staffed r.net) (separate : Edges.Separate r.net) (fits : r.fits = Edges.Fits r.net) {f : Frame Rows} {s s' : MachineState Rows} (old : Resting r s)
+    (all : Controlled r.net) (staffed : Staffed r.net) (flowed : ∀ s ∈ r.net.host_states.val, ∀ g ∈ s.generators.val, ∃ f, flowOf r.net g.flow = some f)
+    (separate : Edges.Separate r.net) (fits : r.fits = Edges.Fits r.net) {f : Frame Rows} {s s' : MachineState Rows} (old : Resting r s)
     (member : f.node ∈ r.image.nodes) (live : f.parent ∈ s.pending) (input : f.input = s.localState f.node)
     (here : s'.localState f.node = f.result.nextState) (away : ∀ n, n ≠ f.node → s'.localState n = s.localState n)
     (sent : ∀ b ∈ s'.pending, b ∈ f.result.children ∨ b ∈ s.pending)
@@ -342,7 +335,7 @@ theorem Resting.step {t : DispatchProof.Tables r.d r.image} (m : Machine r) (lis
       (fun is packet brought feedback i g at' flow sleeps =>
         came is packet brought (.inr feedback) (by
           obtain ⟨g₀, at₀, same⟩ := now.before first at'
-          exact ⟨id, slot, s₀, i, g₀, member, first, input ▸ sleeps, at₀, same.trans flow⟩)) sided
+          exact ⟨id, slot, s₀, i, g₀, member, first, input ▸ sleeps, at₀, same.trans flow⟩)) flowed sided
     have A := Adds.step (W := Slept r s) now one joined all staffed first called sided
       (fun i g at' awake slept => awake (alone slept at' rfl))
       (fun l is i g at' => by obtain ⟨g₀, at₀, same⟩ := now.before first at'; exact same ▸ finds l is g₀ (List.mem_of_getElem? at₀))
@@ -395,24 +388,38 @@ structure Startable (im : image.SimulationImage) : Prop where
   unsent : ∀ q ∈ im.initial_packets.val, travels q = true → ∀ s ∈ im.host_states.val, ∀ (i : Nat) (g : image.FlowGeneratorState) (r : image.RoceGenerator),
     Dormant s.stages.val i → s.generators.val[i]? = some g → g.kind = .Roce r → g.flow ≠ q.flow
 
-/-- A pair that sleeps waits for nothing at the link. -/
-theorem asleep_unparked {im : image.SimulationImage} {s : image.HostState} {l : image.HostPfcState} (link : LinkSound im s s.generators.val s.stages.deref l)
+/-- A flow without a record is bare, because the search always ends. -/
+theorem record_bare {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId} (absent : recordFor sel flow = none) :
+    Bare sel flow := by
+  obtain ⟨o, look⟩ := record_search_ends sel flow
+  obtain ⟨back, look⟩ := mut_found look
+  cases o with
+  | none => exact ⟨back, look⟩
+  | some s => cases absent.symm.trans (recordFor_some look)
+
+/-- A pair that sleeps waits for nothing at the link, with or without a selective record. -/
+theorem asleep_unparked {im : image.SimulationImage} (recovery : Recovery im) {s : image.HostState} (inside : s ∈ im.host_states.val)
+    {l : image.HostPfcState} (is : s.pfc = some l) (link : LinkSound im s s.generators.val s.stages.deref l)
     (flowed : ∀ g ∈ s.generators.val, ∃ f, flowOf im g.flow = some f) {i : Nat} (sleeps : Sleeps s s.stages.val i) :
     ∀ w ∈ l.pause_parked.val, i ∉ members w := by
-  obtain ⟨⟨t, stage, off⟩, g, r, at', kind, bare⟩ := sleeps
-  intro w mem inside
+  obtain ⟨⟨t, stage, off⟩, g, r, at', kind⟩ := sleeps
+  intro w mem inside'
   obtain ⟨c, there⟩ := List.mem_iff_getElem?.mp mem
   obtain ⟨f, found⟩ := flowed g (List.mem_of_getElem? at')
   have class' : scalar.image_flow_priority im g.flow = ok (.Ok f.priority) := by
     simp [scalar.image_flow_priority, SwitchArm.flow_read found, core.result.Result.Insts.CoreOpsTry.branch]
-  have on := ((link.stalled i g r g r _ at' kind bare class' at' kind c w there).mp inside).2.1
+  have on : PfcControl.Host.activeAt s.stages.deref i = true := by
+    cases look : recordFor s.roce_selective g.flow with
+    | some record => exact ((recovery.waits s inside l is i g r record _ at' kind look class' c w there).mp inside').2.1
+    | none =>
+      exact ((link.stalled i g r g r _ at' kind (record_bare look) class' at' kind c w there).mp inside').2.1
   have here : s.stages.deref.val[i]? = some (some t) := by simpa [alloc.vec.Vec.deref] using stage
   have none' : PfcControl.Host.activeAt s.stages.deref i = false := by unfold PfcControl.Host.activeAt; rw [here]; simp [off]
   exact absurd (none'.symm.trans on) (by simp)
 
 /-- **It holds at the start of the run.** -/
 theorem Resting.start {via : Wiring.Choices} {mode : scalar.ObservationMode} {c : Containers HeapT M A} {d : Driver A Rust Y}
-    (p : Start.Passed r.net via) (bound : Start.Bound r.net) (stages : Startable r.net) (listed : Listed r.image r.values.identity)
+    (p : Start.Passed r.net via) (bound : Start.Bound r.net) (recovery : Recovery r.net) (stages : Startable r.net) (listed : Listed r.image r.values.identity)
     {B : model.TransitionHandler → Body Rows} {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y}
     {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)} (start : Start.Starts r.net mode x)
     (run : Execution c d r.image (pinned (Dispatched B) origin) r.shape q before x y last final log frames after) : Resting r before := by
@@ -422,12 +429,12 @@ theorem Resting.start {via : Wiring.Choices} {mode : scalar.ObservationMode} {c 
   have whole : ∀ {id slot : Nat}, (⟨id, .host, slot⟩ : NodeDescriptor) ∈ r.image.nodes → ∀ {s₀}, r.net.host_states.val[slot]? = some s₀ →
       ∃ h, (states x.hosts)[slot]? = some h ∧ (before.localState ⟨id, .host, slot⟩).privateState.rest.state = erase h ∧
         (before.localState ⟨id, .host, slot⟩).privateState.rest.index = (indices x.hosts)[slot]? ∧ h.generators = s₀.generators ∧ h.stages = s₀.stages ∧
-          h.pfc = s₀.pfc := by
+          h.pfc = s₀.pfc ∧ h.roce_selective = s₀.roce_selective := by
     intro id slot mem s₀ first
     obtain ⟨h, host, state, index, _⟩ := host_at sync mem
     have copy := (List.forall₂_iff_get.mp start.hosts).2 slot (List.getElem?_eq_some_iff.mp first).1 (List.getElem?_eq_some_iff.mp host).1
     simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp first).2, (List.getElem?_eq_some_iff.mp host).2] at copy
-    exact ⟨h, host, state, index, by rw [copy.1], by rw [copy.1], by rw [copy.1]⟩
+    exact ⟨h, host, state, index, by rw [copy.1], by rw [copy.1], by rw [copy.1], by rw [copy.1]⟩
   -- A stored packet is a packet of the image, so it is of no pair that sleeps.
   have quiet : ∀ {k e}, packets x k = some e → Carrying (kindOf e.descriptor.kind) → ¬Slept r before e.descriptor.flow := by
     rintro k e stored carries ⟨id, slot, s₀, i, g₀, mem, first, sleeps, at₀, flow⟩
@@ -436,7 +443,7 @@ theorem Resting.start {via : Wiring.Choices} {mode : scalar.ObservationMode} {c 
     obtain ⟨b, found, rfl⟩ := Option.map_eq_some_iff.mp stored
     have given := Start.image_packet (List.mem_of_find?_eq_some found)
     obtain ⟨h, _, state, _, _, same, _⟩ := whole mem first
-    obtain ⟨dormant, g, r₀, at', kind, _⟩ := sleeps
+    obtain ⟨dormant, g, r₀, at', kind⟩ := sleeps
     rw [state] at dormant
     change Dormant h.stages.val i at dormant
     rw [same] at dormant
@@ -449,9 +456,9 @@ theorem Resting.start {via : Wiring.Choices} {mode : scalar.ObservationMode} {c 
     refine quiet stored (by rw [← kind]; exact carries) ?_
     rw [show e.descriptor.flow = f from UScalar.eq_of_val_eq (flow.symm.trans is.symm)]; exact slept
   refine ⟨fun {id slot} mem s₀ first => ?_, fun mem k inside => ?_, fun b mem remote => ?_⟩
-  · obtain ⟨h, host, state, index, gens, same, link⟩ := whole mem first
+  · obtain ⟨h, host, state, index, gens, same, link, records⟩ := whole mem first
     have inside := List.mem_of_getElem? first
-    refine ⟨⟨?_, ?_⟩, fun l is g₀ mem₀ => ?_, fun t d waits carries => ?_⟩
+    refine ⟨⟨?_, ?_, ?_⟩, fun l is g₀ mem₀ => ?_, fun t d waits carries => ?_⟩
     · rw [state]
       change Sides r.net s₀ h.generators.val h.stages.val (unrecorded h.pfc)
       rw [gens, same, link]
@@ -459,14 +466,20 @@ theorem Resting.start {via : Wiring.Choices} {mode : scalar.ObservationMode} {c 
         intro l port
         rcases link : s₀.pfc with _ | ⟨_, _, _ | (_ | _ | _)⟩ <;> rw [link] at port <;> cases port <;> exact ⟨_, rfl, rfl⟩
       refine ⟨List.forall₂_same.mpr (started p bound s₀ inside), fun i g sleeps at' => ?_, fun l is => ?_, fun i l sleeps is => ?_⟩
-      · obtain ⟨dormant, g₀, r₀, at₀, kind, _⟩ := sleeps
+      · obtain ⟨dormant, g₀, r₀, at₀, kind⟩ := sleeps
         cases Option.some.inj (at₀.symm.trans at')
         exact ⟨r₀, kind, stages.idle s₀ inside i _ r₀ dormant at₀ kind⟩
       · obtain ⟨l₀, was, parked⟩ := old l is
         rw [parked]; exact (bound.waits s₀ inside l₀ was).order
       · obtain ⟨l₀, was, parked⟩ := old l is
-        rw [parked]; exact asleep_unparked (bound.waits s₀ inside l₀ was) (Start.Passed.flow_of p s₀ inside) sleeps
+        rw [parked]; exact asleep_unparked recovery inside was (bound.waits s₀ inside l₀ was) (Start.Passed.flow_of p s₀ inside) sleeps
     · rw [state]; change Within h.stages.val; rw [same]; exact stages.within s₀ inside
+    · have good := recovery.started (HPCC := true) p bound inside
+      refine .valid ?_ ?_ <;> rw [state]
+      · change ∀ (i : Nat) g r s, h.generators.val[i]? = some g → g.kind = .Roce r → recordFor h.roce_selective g.flow = some s → _
+        rw [gens, records]; exact good.live
+      · change ∀ state, h.roce_selective = some state → _
+        rw [records]; exact good.receivers
     · unfold finder at is
       obtain ⟨slot', has, rfl⟩ := Option.map_eq_some_iff.mp is
       rw [index] at has
@@ -492,17 +505,17 @@ theorem Resting.start {via : Wiring.Choices} {mode : scalar.ObservationMode} {c 
 
 /-- **In each state of the run no packet of a pair that sleeps waits or is on a link.** -/
 theorem resting {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode} {c : Containers HeapT M A} {d : Driver A Rust Y}
-    {t : DispatchProof.Tables r.d r.image} (p : Start.Passed im via) (bound : Start.Bound im) (separate : Edges.Separate im) (stages : Startable im) (own : r.net = im)
+    {t : DispatchProof.Tables r.d r.image} (p : Start.Passed im via) (bound : Start.Bound im) (recovery : Recovery im) (separate : Edges.Separate im) (stages : Startable im) (own : r.net = im)
     (stop : r.image.stopTimeNs = im.stop_time_ns.val) (fits : r.fits = Edges.Fits r.net) (m : Machine r) (listed : Listed r.image r.values.identity) (mapped : Mapped r t)
     {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y} {log : List (Visit HeapT M Rust)}
     {frames : List (Frame Rows)} (start : Start.Starts im mode x)
     (run : Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
     ∀ f ∈ frames, ∃ s, Resting r s ∧ f.node ∈ r.image.nodes ∧ f.parent ∈ s.pending ∧ f.input = s.localState f.node := by
   subst own
-  refine run.loop.whole run.protocol.laws run.start (Resting r) (Resting.start p bound stages listed start run) ?_
+  refine run.loop.whole run.protocol.laws run.start (Resting r) (Resting.start p bound recovery stages listed start run) ?_
   intro f mem s s' old _ member live input here away sent
   obtain ⟨_, h, a, mark, seq, rows, req, parent, branch, called, _⟩ := run.loop.called f mem
-  exact old.step m listed mapped p.single stages.joined bound.controlled stages.staffed separate fits member live input here away sent
+  exact old.step m listed mapped p.single stages.joined bound.controlled stages.staffed (Start.Passed.flow_of p) separate fits member live input here away sent
     ((Run.within run.serial f mem).trans_eq stop) ⟨h, a, mark, seq, rows, req, parent, branch, called⟩ (run.shown f mem)
 
 end DispatchProof.OnSpec

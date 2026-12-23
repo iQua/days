@@ -395,28 +395,6 @@ theorem Adds.replies (now : OccursAt net slot input.privateState.rest) (one : On
 
 /-! ## The other calls -/
 
-theorem constant_plain {a : Raw} {d : image.PacketDescriptor} {g g' : image.FlowGeneratorState} {next next' nodes stop : U64} {o}
-    (run : scalar.source.constant a.target nodes stop a d g next = ok (.Ok o, g', next')) : ∀ r, g.kind ≠ .Roce r := by
-  have all : Sizes.Holds (scalar.source.constant a.target nodes stop a d g next) fun res => ∀ t, res.1 = .Ok t → ∀ r, g.kind ≠ .Roce r := by
-    unfold scalar.source.constant
-    unwind
-    all_goals intro o eq
-    all_goals first
-      | (simp at eq; done)
-      | (intro r is; simp_all)
-  exact all _ run _ rfl
-
-theorem timeout_flow {node : event.NodeId} {a : Raw} {g g' : image.FlowGeneratorState} {hit}
-    (run : scalar.tcp.timeout g node a = ok (some hit, g')) : hit.1 = g.flow ∧ ∃ t, g.kind = .Tcp t := by
-  have all : Sizes.Holds (scalar.tcp.timeout g node a) fun res => ∀ hit, res.1 = some hit → hit.1 = g.flow ∧ ∃ t, g.kind = .Tcp t := by
-    unfold scalar.tcp.timeout
-    unwind
-    all_goals intro o eq
-    all_goals first
-      | (simp at eq; done)
-      | (cases eq; exact ⟨rfl, _, ‹_›⟩)
-  exact all _ run _ rfl
-
 /-- The flow whose timer is due is the flow of a TCP sender of the host. -/
 theorem expired_flow {node : event.NodeId} {a : Raw} (gs : Slice image.FlowGeneratorState) (i : Usize)
     {hit : event.FlowId × U64 × scalar.TcpTransitionRecord} {gs' : Slice image.FlowGeneratorState}
@@ -485,18 +463,8 @@ theorem Adds.paces {image : SimulationImage Rows} {timed : Nat → Option Conten
     have made := ((PairTick.ticked step).packet d (Option.mem_toList.mp mem)).1
     rw [show d.flow = g.flow from made.trans own.symm]
     refine awake _ g at' fun sleeps => ?_
-    obtain ⟨r, kind, still, _, bare⟩ := old.1.sleeper sleeps at'
-    subst own
-    obtain ⟨back, borrow⟩ := plain _ bare
-    obtain rfl := found_same which borrow
-    rw [kind] at step
-    change scalar.host.pair.tick scalar.host.pair.GO_BACK_N _ _ _ _ _ _ _ _ = _ at step
-    unfold scalar.host.pair.tick at step
-    rw [ite_eq_left rfl] at step
-    obtain ⟨⟨_, _, _, _, _, _⟩, step, done⟩ := bound step
-    cases same done
-    obtain ⟨_, _, _, _, _, armed, _⟩ := PairTick.go_back_n_ticked step
-    exact absurd (still.armed.symm.trans (armed_tick kind armed).tick) (by simp)
+    obtain ⟨r, kind, still⟩ := old.1.asleep _ g sleeps at'
+    exact still.ticks kind step
   | source _ _ _ does =>
     obtain ⟨source, position, g, o, _, _, _, owner, at', step, rfl, rfl⟩ := does
     refine ⟨Tame.line tame fun d mem _ => ?_, rfl⟩
