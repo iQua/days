@@ -22,6 +22,12 @@ in every mode and, in Full observation, the recorded packets, the departures and
   driver. It covers what they cover, and no more.
 - *`Screened.residents`* ([Residents.lean](Residents.lean)) is about the end of such a run: the packets
   that a successful call of `resumable_packets` returns, which a later run needs, are those that the model lists.
+- *Not covered: the protocols.* These theorems name the body that each step of the run called. They do not
+  say that the step is the one of the protocol's specification. The rows of the protocols
+  prove this for one call, under their own premises, and a run does not supply all of
+  those yet: among others the byte limits of the TCP receiver, the state in which the constant and
+  rate sources and the pacing timer of Go-back-N start, the thresholds of PFC, the first segment
+  of a TCP flow, and the release of a credit.
 - *Not covered:* a driver that returns an error, whether it returns, the step from the final
   state to the `RunResult`, the rows of the schedulers, the ECN queues and the transports, and the
   CPU, Metal and CUDA backends.
@@ -1658,10 +1664,14 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
      The bodies of all nine arms have it (`Assembly.Proves.lawful`).
    - *F1* (`lookahead`): each event that the run sends to another LP
      arrives at least its channel's delay later.
-   - *F2 and F3* (`serial_round`, `serial_rounds`) are about rounds of the
-     model: every safe-horizon round from a point of the run ends in the
-     run's result. They do not say that the parallel engines perform
-     such rounds.
+   - *F2* (`serial_round`) is about one round of the model. From a point of a run
+     to the stop time, a safe-horizon round with one horizon for all LPs executes the
+     next events of the run and no others, and the rest of the run leads from its end to the
+     run's result. Before December 22, 2026, this theorem had premises that no round
+     can meet, so it said nothing.
+   - *F3* (`serial_rounds`): rounds from the image to the stop end in the
+     run's result. F2 and F3 do not say that the parallel engines perform
+     such rounds. No concrete run with a round that meets their premises is checked yet.
    - *F4* (`starts`) names the packet by `choice`, and it says only as much as
      that choice does. At a switch the choice of the run (`Setting.port`) is the
      specification's: `disciplined` ([SwitchSelect.lean](SwitchSelect.lean)).

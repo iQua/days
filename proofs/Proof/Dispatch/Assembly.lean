@@ -183,9 +183,9 @@ theorem assembled (m : Machine r) {choice : Choice Rows} {arms : model.Transitio
     exact ⟨(each h).protocol, (each h).handles (Stage.inRun m.reuse m.nodes m.stop (each h).protocol m.owned
       m.distinct m.marks h)⟩
   have binding := Arms.binding_decoded m.buffer arm m.nodes m.stop m.static (valid_decoded m.ids)
-  obtain ⟨frames, after, loop, same, related, sees⟩ := assemble binding w.calls w.memory w.start w.sync
+  obtain ⟨frames, after, loop, same, related, sees, shown⟩ := assemble binding w.calls w.memory w.start w.sync
   obtain ⟨serial, pending⟩ := run binding.protocol.laws w.start loop
-  exact ⟨frames, after, w.start, binding.protocol, w.calls, w.calls.observed, same, loop, serial, pending, related, sees⟩
+  exact ⟨frames, after, w.start, binding.protocol, w.calls, w.calls.observed, same, loop, serial, pending, related, sees, shown⟩
 
 /-- **The log of a run comes first.** It is the same for any marks, so `Machine.marks`
     can be met: the marks are read from this log. -/

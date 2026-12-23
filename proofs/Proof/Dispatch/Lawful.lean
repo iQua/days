@@ -138,6 +138,23 @@ theorem before_trans {a b c : Event} {order : List Event} (once : order.Nodup)
     · exact absurd (same ▸ appearsBefore_mem_right left) fresh
     · exact .inr (ih once left right)
 
+/-- A serial execution whose events meet a smaller cut is one for that cut. -/
+theorem canonical_narrow {C D : Event → Prop} {before after : MachineState S} {es : List Event} (into : ∀ e, D e → C e)
+    (run : CanonicalSerialExecution image step C before es after) (all : ∀ e ∈ es, D e) :
+    CanonicalSerialExecution image step D before es after := by
+  induction run with
+  | refl => exact .refl _
+  | step first _ ih =>
+    exact .step ⟨⟨first.1.1, all _ List.mem_cons_self, fun o mem d => first.1.2.2 o mem (into o d)⟩, first.2⟩
+      (ih fun e mem => all e (List.mem_cons_of_mem _ mem))
+
+/-- Two states that agree replay each other. -/
+theorem Agree.strong {x y : MachineState S} (h : Agree image x y) : StrongMachineReplay image x y := by
+  refine ⟨h.roles, fun n mem => ?_, h.summary, h.packets, h.departures, h.arrivals, h.pending,
+    h.cursor, h.allocated ▸ List.Perm.refl _, h.edges ▸ List.Perm.refl _⟩
+  rw [h.stores n mem]
+  exact ownedStoresEquivalent_refl _
+
 /-! ## F1 to F5 on one successful run of the shipped driver -/
 
 section Results
@@ -174,16 +191,21 @@ theorem Execution.lookahead :
   exact constantGlobalBoundsValid_of_channels image _ (EventProof.role_correct (realized _))
     (EventProof.child_obligations (realized _)).1 certified _ (barrier_ready ex.pending.machine)
 
-/-- **F2. One round.** From any point of the run, a safe-horizon round to the run's own
-    cut executes the events that the run still executes, and ends in its result. -/
-theorem Execution.serial_round {pre post : List (Frame S)} {mid : MachineState S} {bounds : BoundFamily}
-    {drained : List Event} {finish : RoundState S} (split : frames = pre ++ post)
+/-- **F2. One round.** From any point of the run, a safe-horizon round with one horizon for all LPs
+    executes the next events of the run, and no others. From its end, the rest of the run leads
+    to the run's result. A round that reaches the stop ends in the run's result. No concrete run and
+    round that meet these premises are checked yet. -/
+theorem Execution.serial_round (full : d.cut = none) {pre post : List (Frame S)} {mid : MachineState S} {horizon : Nat}
+    {cut : Event → Prop} {drained : List Event} {finish : RoundState S} (split : frames = pre ++ post)
     (reached : ExecutionInOrder image (graph (pinned body cursor)) before (pre.map Frame.parent) mid)
-    (round : SafeHorizonRound image (graph (pinned body cursor)) bounds
-      (FelSpec.Eligible image.stopTimeNs d.cut) (barrier mid) drained finish) :
-    (∀ e, e ∈ drained ↔ e ∈ post.map Frame.parent) ∧ SameMachineResult image after finish.machine := by
+    (round : SafeHorizonRound image (graph (pinned body cursor)) (fun _ => horizon) cut (barrier mid) drained finish) :
+    ∃ now later result, post = now ++ later ∧ drained.Perm (now.map Frame.parent) ∧
+      ExecutionInOrder image (graph (pinned body cursor)) finish.machine (later.map Frame.parent) result ∧
+      SameMachineResult image after result ∧
+      (StoppedThroughInclusiveStop image finish → SameMachineResult image after finish.machine) := by
   have safety := ex.replayable lawful
-  have ⟨ids, oracle, det, targets, _, descriptors, _⟩ := safety
+  have ⟨ids, oracle, det, targets, advance, descriptors, keys⟩ := safety
+  -- The run, cut at `mid`.
   obtain ⟨serial, stop⟩ := ex.serial.1
   rw [split, List.map_append] at serial
   obtain ⟨here, front, back⟩ := canonical_split serial
@@ -192,13 +214,80 @@ theorem Execution.serial_round {pre post : List (Frame S)} {mid : MachineState S
     front reached
   have wf := executionInOrder_preserves_machineWellFormed image _ ids oracle targets descriptors
     before here _ ex.start.machine front
-  obtain ⟨order, serial', execution, members, eq⟩ :=
-    (roundSerializability_proved image _).1 safety _ _ _ _ _ round
-  obtain ⟨same, result⟩ := canonical_agree safety _ wf agree ⟨back, stop⟩ execution
-  have result := result.result
-  exact ⟨fun e => (members e).symm.trans (by rw [same]),
-    fun n m => (result.1 n m).trans (eq.1 n m), fun n m => (result.2.1 n m).trans (eq.2.1 n m),
-    result.2.2.trans eq.2.2⟩
+  -- The round, in key order.
+  have none := safeHorizonRound_finish_noBelowBound image _ ids _ cut _ _ _ round
+  obtain ⟨ready, _, _, within, drain, ran, _, _, exact', exchange, ready'⟩ := round
+  obtain ⟨scalar, exec, same⟩ := sequentialRoundDrain_materializes_scalar image _ ids oracle targets descriptors det
+    _ _ _ _ _ ready ran exchange ready'
+  obtain ⟨order, fin, exec, keyed, perm, same'⟩ := executionInOrder_sort image _ ids oracle targets descriptors det advance
+    keys _ _ _ ready.2.1 (sequentialRoundDrain_targetKeyOrdered image _ ids oracle targets descriptors det advance
+      _ _ _ _ ready ran) exec
+  have same := strongMachineReplay_trans image (strongMachineReplay_symm image same') same
+  have round := executionInOrder_to_canonicalRestricted image _ ids oracle targets descriptors
+    (belowBound fun _ => horizon) _ fin order ready.2.1 keyed
+    (fun e mem => ((exact'.2.2 e).mp ((exact'.2.1 e).mp (perm.mem_iff.mp mem))).2)
+    (by rw [same.2.2.2.2.2.2.1]; exact none) exec
+  -- The run up to the horizon.
+  let early : Frame S → Bool := fun f => decide (belowBound (fun _ => horizon) f.parent)
+  obtain ⟨now, later, eq, all, first⟩ : ∃ now later, post = now ++ later ∧ (∀ f ∈ now, early f = true) ∧
+      ∀ f rest, later = f :: rest → early f = false :=
+    ⟨post.takeWhile early, post.dropWhile early, (List.takeWhile_append_dropWhile).symm,
+      fun f mem => List.all_eq_true.mp List.all_takeWhile f mem, fun f rest eq => by
+        have := List.head?_dropWhile_not early post
+        rw [eq] at this
+        simpa using this⟩
+  rw [eq, List.map_append] at back
+  obtain ⟨half, head, tail⟩ := canonical_split back
+  have eligible : ∀ e ∈ half.pending, belowBound (fun _ => horizon) e → FelSpec.Eligible image.stopTimeNs d.cut e := by
+    intro e mem below
+    have wf := executionInOrder_preserves_machineWellFormed image _ ids oracle targets descriptors
+      _ half _ wf (canonicalSerialExecution_to_executionInOrder head)
+    obtain ⟨n, at', _⟩ := (wf.2.2.2.1 e mem).2
+    have := within n at'
+    rw [belowConstantTimeBound_iff] at below
+    simp only [FelSpec.Eligible, full, withinInclusiveStop, stopExclusive] at this ⊢
+    refine ⟨by omega, by simp⟩
+  have none' : NoEligibleEvent (belowBound fun _ => horizon) half.pending := by
+    intro e mem below
+    have able := eligible e mem below
+    cases later with
+    | nil => cases tail; exact stop e mem able
+    | cons f rest =>
+      cases tail with
+      | step one _ =>
+        have least := one.1.2.2 e mem able
+        have := of_decide_eq_false (first f rest rfl)
+        rw [belowConstantTimeBound_iff] at this below
+        change EventKey.lexLE _ _ at least
+        unfold EventKey.lexLE at least
+        omega
+  have head : CanonicalSerialExecution image (graph (pinned body cursor)) (belowBound fun _ => horizon) here
+      (now.map Frame.parent) half := by
+    cases now with
+    | nil => cases head; exact .refl _
+    | cons f rest =>
+      have node : ∃ n, n ∈ image.nodes := by
+        cases head with | step one _ => exact ⟨_, one.2.2.choose_spec.1⟩
+      obtain ⟨n, at'⟩ := node
+      refine canonical_narrow (fun e below => ?_) head fun e mem => ?_
+      · have := within n at'
+        rw [belowConstantTimeBound_iff] at below
+        simp only [FelSpec.Eligible, full, withinInclusiveStop, stopExclusive] at this ⊢
+        exact ⟨by omega, by simp⟩
+      · obtain ⟨g, inside, rfl⟩ := List.mem_map.mp mem
+        exact of_decide_eq_true (all g inside)
+  obtain ⟨names, agree'⟩ := canonical_agree safety _ wf agree ⟨head, none'⟩ round
+  have same := strongMachineReplay_trans image agree'.strong same
+  obtain ⟨result, rest, equal⟩ := executionInOrder_of_strongMachineReplay image _ ids _ _ after _ same
+    (canonicalSerialExecution_to_executionInOrder tail)
+  have equal := strongMachineReplay_implies_result image _ _ equal
+  refine ⟨now, later, result, eq, names ▸ perm.symm, rest, equal, fun done => ?_⟩
+  cases later with
+  | nil => cases rest; exact equal
+  | cons f _ =>
+    cases tail with
+    | step one _ =>
+      exact absurd one.1.2.1.1 (done _ (same.2.2.2.2.2.2.1 ▸ one.1.1))
 
 /-- **F3. A whole run.** Safe-horizon rounds from the image to the stop end in the
     run's result. -/
