@@ -169,6 +169,19 @@ private theorem validate_generator_counters_total
                   fun h => hpk ((UScalar.eq_equiv _ _).mpr h)
                 exact ⟨some _, by simp [h1, h2, h3, h4, hb0, hba1, hba2, hep, hpkv]; rfl, fun h => by cases h⟩
 
+private theorem is_blocked {s : image.GeneratorStatus} (h : s = .Blocked) :
+    core.cmp.PartialEq.ne.trait_default image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus s .Blocked = ok false := by
+  subst h
+  simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
+    image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq, image.GeneratorStatus.read_discriminant]
+
+private theorem not_blocked {s : image.GeneratorStatus} (h : s ≠ .Blocked) :
+    core.cmp.PartialEq.ne.trait_default image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus s .Blocked = ok true := by
+  cases s <;> first
+    | exact absurd rfl h
+    | simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
+        image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq, image.GeneratorStatus.read_discriminant]
+
 private theorem validate_generator_flags_total
     (g : image.FlowGeneratorState) (sender : hpcc.HpccGenerator) :
     ∃ o, validate.hpcc.validate_generator_flags g sender = ok o ∧
@@ -186,7 +199,10 @@ private theorem validate_generator_flags_total
         · exact ⟨none, by simp [hr0, hout, hd0], fun _ => ⟨(fun h => by cases h.1), fun h => absurd h hr0⟩⟩
         · exact ⟨some _, by simp [hr0, hout, hd0]; rfl, fun h => by cases h⟩
       · exact ⟨none, by simp [hr0, hout], fun _ => ⟨(fun h => by cases h.1), fun h => absurd h hr0⟩⟩
-  · by_cases hnp : sender.next_psn ≥ sender.pacer.total_bytes
+  · by_cases hb : g.next_emission.status = .Blocked
+    swap; · exact ⟨some _, by simp [not_blocked hb]; rfl, fun h => by cases h⟩
+    rw [is_blocked hb]
+    by_cases hnp : sender.next_psn ≥ sender.pacer.total_bytes
     · exact ⟨some _, by simp [hnp]; rfl, fun h => by cases h⟩
     · by_cases hsu : sender.snd_una ≥ sender.pacer.total_bytes
       · exact ⟨some _, by simp [hnp, hsu]; rfl, fun h => by cases h⟩

@@ -22,7 +22,7 @@ their producer.
 | Sender steps | `start_spec`, `gate_spec`, `pace_spec`, `feedback_spec`, `restart_spec`, `live_spec`, `timeout_spec` | Every step of the shipped sender that returns `Ok` is the step of [`HpccSpec.Sender`](SenderSpec.lean), has its outputs, and keeps the sender valid (`SenderHolds`). `feedback_spec` covers every ACK and NACK: new bytes, no new bytes, the ACK that ends a flow, and a late reply to a flow that has ended. `restart_spec` is the restart after a pause of the link or a return of credits. |
 | Wait for the window | `released_credit_refines`, `HpccSpec.waited_covers`, `waited_bound`, `waited_sends` | `released_credit` always returns and is the exact credit of `Sender.waited`. The tick at the release has the credit of the whole time since the floor and of its own interval, or what the next packet costs. The wait never raises it above that cost. If the time since the floor pays for the packet, the tick at the release sends it. |
 | Sender validity | `admitted`, `admitted_whole`, `HpccSpec.tick_whole`, `reply_whole`, `restart_whole`, `timeout_whole` | A sender that the validator accepts is valid. The `whole` results say that sequence numbers stay on packet boundaries and that `next_psn` stays at or below the bytes sent. `reply_whole` needs an acknowledgment on a packet boundary. |
-| Receiver | `receive_spec`, `receiver_admitted` | Every data packet that the shipped receiver accepts, in order or not, has the result of `LeanGuard.Days.Roce.onData`: the next expected byte, the ACK, duplicate ACK, NACK or suppressed NACK, and the fields of the reply. The receiver stays valid. |
+| Receiver | `receive_spec`, `receivers_admitted` | Every data packet that the shipped receiver accepts, in order or not, has the result of `LeanGuard.Days.Roce.onData`: the next expected byte, the ACK, duplicate ACK, NACK or suppressed NACK, and the fields of the reply. The receiver stays valid. |
 | Step witness | `HpccProof.SenderWitness` | Runs of the shipped functions on one flow of three packets that meet the premises of the theorems of the last three rows. |
 | Witness | `HpccProof.Witness.applies` | Connects CI (`tests/hpcc_witness.rs` + `CheckHpcc.lean`) to six captured ACK transitions and in-flight switch `live_int` cuts from a real Scalar run of `configs/roce/hpcc_int.toml` covering initial history seeding, full-RTT stage advance, fast-path multiplicative window cut, full-RTT multiplicative cut with `inc_stage` reset, heavy bottleneck-1 congestion, and bottleneck-2 late-regime additive increase, plus concrete extracted-step witnesses for equal-maxima first-hop tie-breaking, stale-sample no-op, and an anti-vacuity corrupted-capture rejection check. |
 
@@ -50,12 +50,10 @@ their producer.
   tuples nor HPCC sender history/EWMA/stage state. Real HPCC controller runs are
   formally checked by `tests/hpcc_witness.rs` and `proofs/CheckHpcc.lean` against
   `HpccSpec` and the extracted Rust step `hpcc::on_ack`.
-- **Start states that the validator does not check.** `admitted`, `admitted_whole` and
-  `receiver_admitted` name four conditions as premises: a sender that waits is `Blocked`;
-  `next_psn` is at or below `bytes_emitted`; the receiver's count of packets since the last ACK is
-  below `ack_every_packets`; its last NACK is not beyond the expected byte. Every image that the
-  compiler makes meets them, because no packet has been sent. The step results above
-  keep them (the second one through the `whole` results). The validator accepts an edited image that breaks one of them.
+- **A start state that the validator does not check.** `admitted_whole` has the premise that
+  `next_psn` is at or below `bytes_emitted`. Every image that the compiler makes meets it, because no
+  packet has been sent, and the `whole` results keep it. The validator accepts an edited image that breaks it.
+  No result about a whole run needs it. `admitted` and `receivers_admitted` have no such premise.
 - **Source of the sender specification.** `SenderSpec.lean` names the paper, the authors' ns-3
   code and the Days documents for its rules, and lists the differences that we know of. The start of a flow by its stage
   (`Sender.start`) has no source outside Days.

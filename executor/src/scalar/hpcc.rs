@@ -18,6 +18,29 @@ pub(crate) struct OutboundHpccInt {
     pub record: HpccPacketInt,
 }
 
+/// Whether a host has HPCC state or an HPCC sender.
+pub(super) fn hosts_have_hpcc(hosts: &[HostState]) -> bool {
+    let mut host = 0;
+    while host < hosts.len() {
+        if hosts[host].hpcc_state().is_some() || sends_hpcc(&hosts[host].generators) {
+            return true;
+        }
+        host += 1;
+    }
+    false
+}
+
+fn sends_hpcc(generators: &[FlowGeneratorState]) -> bool {
+    let mut sender = 0;
+    while sender < generators.len() {
+        if matches!(generators[sender].kind, FlowGeneratorKind::Hpcc(_)) {
+            return true;
+        }
+        sender += 1;
+    }
+    false
+}
+
 /// Wire size of packet `psn` (`min(mtu, total - psn) + int_wire_bytes`).
 #[inline(always)]
 pub(crate) fn packet_wire_bytes(sender: &HpccGenerator, psn: u64) -> Option<u64> {

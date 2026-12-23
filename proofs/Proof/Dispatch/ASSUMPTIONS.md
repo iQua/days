@@ -110,9 +110,9 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `ranked`: the order of static-priority queues | Validator, extracted | A |
 | `flag`: `HPCC` is the result of `image_has_hpcc` (so without HPCC no port has telemetry) | The extracted `scalar::handlers` calls it; for Swift the validator, which refuses HPCC with it | - |
 | `paced`: WFQ clocks and tags | Validator | A |
-| `apart`: HPCC without selective records | Validator | A |
+| `apart`: HPCC without selective records | Validator, extracted (`hpcc::alone`) | A |
 | `spraying`: the spray plan, its fabric, hosts and stored choices | Validator | B |
-| `alone`: no HPCC state in a sprayed image | Validator, which refuses HPCC with spraying | A |
+| `alone`: no HPCC state in a sprayed image | Validator, extracted (`spray::plan`) | A |
 | `Walks`: the validator notes each hop that a packet of the image can take | Validator | A, B |
 | `Fanned.room`, in `Walks`: the hops of all paths fit into memory | Contract | - |
 | `Used`: each noted hop has a channel, with the right delay | Validator | - |
@@ -131,7 +131,7 @@ we know. *Contract* is an assumption about a library container or the memory.
 | *Only `first_swift_run`*: `sided`, `drained` (no host sends the flow of its own Swift receiver; each drain timer has its packet) | Validator | A, C |
 | *Only `run_on_spec` and `swift_run_on_spec`*: `Checked` ([Checked.lean](OnSpec/Checked.lean)), the next nine rows | | The 21 images of [Accept](../Accept/ASSUMPTIONS.md), in Lean |
 | `Checked.recovery`: the receivers with selective records passed the check against their senders; the set of a class holds exactly the selective pairs that wait | Validator, extracted, for the receivers; validator for the sets (`expected_pause_parked`) | [Selective.lean](../Accept/Selective.lean) |
-| `Checked.hpcc` (`HpccChecked`), only in a run with HPCC: each receiver passed `validate_receiver`, and its counts of packets and its notification mark fit the state | Validator, extracted, for the bytes of the receiver; compiler for the counts and the mark, because it starts each receiver at zero | [Hpcc.lean](../Accept/Hpcc.lean) |
+| `Checked.hpcc` (`HpccChecked`), only in a run with HPCC: no Go-back-N receiver has a state outside of its specification | Validator: `validate_hpcc_state` calls the extracted `wrong_receiver` for the receivers of each host | [Hpcc.lean](../Accept/Hpcc.lean) |
 | `Checked.vetted`: each Swift sender and receiver of the image passed the checks of its configuration, state and timers | Validator, extracted (`validate_swift_generator`); only review joins these calls to the validation of the image, and says that they reach every receiver | [SwiftWitness.lean](OnSpec/SwiftWitness.lean) |
 | `Checked.constants` (`ConstantsAll`): each constant source without a stage passed its checks | Validator, extracted (`constant_shape`, `constant_remaining`, `constant_emission`); only review joins these calls to the validation of the image | [SourceWitness.lean](OnSpec/SourceWitness.lean), the compiled image of `Constant.toml`; [StageSourceWitness.lean](OnSpec/StageSourceWitness.lean), a compiled image with a constant source and a compute stage at one host |
 | `Checked.constants.whole`: each data packet of the image has the size of its constant source. The run gives the same for the later packets (`ConstantsAll.size`) | Validator, extracted (`full_packet`); joined by review | The same |
@@ -143,7 +143,7 @@ we know. *Contract* is an assumption about a library container or the memory.
 | *Only `injections_selected` and `injected_paths`*: the mode is not `feedback` | The configuration | [SprayWitness.lean](OnSpec/SprayWitness.lean), the compiled image of `Spray.toml`, mode `permute` |
 | *Only `run_on_spec`*: `SwiftFree`, no Swift sender in the image; *only `swift_run_on_spec`*: `HpccFree`, no HPCC sender | Proved for an accepted image ([SenderKinds.lean](../Accept/SenderKinds.lean)): the validator checks the timer token of each sender | - |
 | *Only `spraying_on_spec`, in the mode `feedback`*: `spray.config_valid plan.config` returned `true` | Validator: `validate/spray.rs` calls the extracted `config_valid` and refuses the image on `false`. Only review joins this call to the validation of the image | The compiled image in [SprayFeedback.lean](../Accept/Images/SprayFeedback.lean), in Lean (`feedback_applies`) |
-| *Only `spraying_on_spec`, in the mode `feedback`*: `Unblocked`, no value is blocked at the start | The compiler (`SprayFeedbackState::new`), by review. The validator also accepts checkpoints with blocked values | The same image |
+| *Only `spraying_on_spec`, in the mode `feedback`*: `starts`, each pending event of the start is one of the image, so no event comes before the time that the check of the blocked values took | `InitialMachine`, which `accepted_run` gives | The same image |
 | *Only `spraying_on_spec`*: `TransitionState.new` returned the first state. `Starts` does not compare the penalties of a flow | The driver, by review | - |
 
 *A* is 122 compiled configurations and 854 checkpoints of their runs. *B* is nine sprayed
@@ -577,8 +577,6 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    replace a second statement of the same facts. The other callbacks of these checks may be any
    functions. Of the second kind, and not in the list below, are:
 
-   - `named`: each event other than a retransmission timeout names a packet of
-     the image (`validate_events`).
    - `lanes`: a `PacketArrival` is data at the source of its flow, a stage
      notice arrives at the target of its flow, which `validate.channel.off_fabric`
      accepted, a PFC or credit frame arrives at
@@ -589,7 +587,7 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      ([SenderChecks.lean](SenderChecks.lean)).
    - `claims`: a pending pacing timer carries a token, or an unmarked packet
      that is plain data or a stage notice (`validate_events`,
-     `validate_generators`). The packet is the token of a compute stage
+     `validate_generators`; `Accepted` has the return of `validate.senders.tick`). The packet is the token of a compute stage
      (`validate.senders.compute_token`), a stage notice
      (`validate.senders.stage_notice`), or the next packet of a paced source, for
      DCQCN by `validate.dcqcn.sender`. Before December 22, 2026, the field left out the last

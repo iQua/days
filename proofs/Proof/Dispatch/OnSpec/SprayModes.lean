@@ -717,12 +717,13 @@ theorem Replies.data {node : image.NodeDescriptor} {a : event.Event} {packet : i
 
 variable {HeapT M A Y : Type} {c : Containers HeapT M A} {d : Driver A Rust Y}
 
-/-- **`new` gives an accepted image a good table**, whatever the time of the first event is. -/
+/-- **`new` gives an accepted image a good table** at the time of the earliest pending event. -/
 theorem spray_start {mode : scalar.ObservationMode} {x : Rust} (woven : Woven im plan) (has : im.spray = some plan)
-    (valid : plan.config.mode = .Feedback → spray.config_valid plan.config = ok true ∧ Unblocked plan)
-    (few : plan.packet_choices.val.length ≤ 2 ^ 30) (run : scalar.TransitionState.new im mode = ok (.Ok x)) : SprayTable im plan 0 x := by
+    (valid : plan.config.mode = .Feedback → spray.config_valid plan.config = ok true)
+    (few : plan.packet_choices.val.length ≤ 2 ^ 30) (run : scalar.TransitionState.new im mode = ok (.Ok x)) {first : Option U64}
+    (least : validate.spray.earliest im.initial_events.deref = ok first) : SprayTable im plan (cutTime first) x := by
   obtain ⟨net, runtime, made, sprayer⟩ := new_runtime has run
-  refine ⟨net, by rw [sprayer]; rfl, fun feedback => feedback_start woven has feedback (valid feedback).1 (valid feedback).2 few run, fun _ => ?_⟩
+  refine ⟨net, by rw [sprayer]; rfl, fun feedback => feedback_start woven has feedback (valid feedback) few run least, fun _ => ?_⟩
   obtain ⟨inv, caches, dense, size, off⟩ := runtime_flows few made
   refine ⟨fun _ eq => ?_, fun plan' _ is eq => ?_⟩
   · cases sprayer.symm.trans eq; exact inv
@@ -967,7 +968,7 @@ theorem run_in_order {HPCC SPRAY SWIFT : Bool} (ops : d.ops = scalar.ScalarRun.I
     (taken_still take).2.symm
 
 /-- **Spraying is on its specification in a whole run, in each of the four modes.** The image is an accepted one, `new` made the first state from it,
-    and in the mode `Feedback` no value is blocked at the start.
+    and each pending event of the start is one of the image (`starts`). Values can be blocked at the start, as in a checkpoint.
 
     * Each call of the run changes the sprayer only by steps of the specification at the time of its event (`SprayCall`). An injection takes the
       value of `nextChoice`, which has one case for each mode, and a congestion note of the packet of the event is `onMarkedFeedback` in the mode `Feedback` and nothing in the
@@ -983,9 +984,10 @@ theorem run_in_order {HPCC SPRAY SWIFT : Bool} (ops : d.ops = scalar.ScalarRun.I
       the choice. In the modes `Ecmp` and `Feedback` each stored packet of a sprayed flow has such a path. -/
 theorem spraying_on_spec (on : r.SPRAY = true) {HPCC : Bool} (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC true false)
     (woven : Woven r.net plan) (has : r.net.spray = some plan) (few : plan.packet_choices.val.length ≤ 2 ^ 30)
-    (valid : plan.config.mode = .Feedback → spray.config_valid plan.config = ok true ∧ Unblocked plan)
+    (valid : plan.config.mode = .Feedback → spray.config_valid plan.config = ok true)
     {body : Body Rows} {mode : scalar.ObservationMode} {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y}
     {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)}
+    (starts : ∀ b ∈ before.pending, ∃ e ∈ r.net.initial_events.val, b.key.timeNs = e.key.time_ns.val)
     (made : scalar.TransitionState.new r.net mode = ok (.Ok x)) (run : Execution c d r.image body r.shape q before x y last final log frames after) :
     ∀ i visit, log[i]? = some visit → (∃ z node handler frame, frames[i]? = some frame ∧ StartsAt d x log i z ∧ SprayCall d r.net plan z visit node handler frame) ∧
       ∀ p value, drawnFor visit.shown p = some value → ChoiceOf d r.net plan x log (i + 1) p value ∧
@@ -996,7 +998,12 @@ theorem spraying_on_spec (on : r.SPRAY = true) {HPCC : Bool} (ops : d.ops = scal
             ∃ g, entryOf plan packet.flow = some g ∧ pathsOf r.values.chosen p = some way ∧ Routes r.net plan g value way) ∧
           (plan.config.mode = .Ecmp ∨ plan.config.mode = .Feedback → sprays r.net packet = true →
             ∃ g way, entryOf plan packet.flow = some g ∧ pathsOf r.values.chosen p = some way ∧ Routes r.net plan g value way) := by
-  have calls := calls_stepped ops woven has run.calls (spray_start woven has valid few made) (fun _ _ => Nat.zero_le _) (times_sorted run)
+  obtain ⟨first, least, _⟩ := woven.flows
+  have early : ∀ b ∈ before.pending, cutTime first ≤ b.key.timeNs := fun b mem => by
+    obtain ⟨e, inE, is⟩ := starts b mem
+    rw [is]
+    exact cutTime_least least e (by rwa [slice_val])
+  have calls := calls_stepped ops woven has run.calls (spray_start woven has valid few made least) (times_from run early) (times_sorted run)
   have calls : ∀ i visit, log[i]? = some visit → ∃ z node handler frame, frames[i]? = some frame ∧ StartsAt d x log i z ∧
       SprayCall d r.net plan z visit node handler frame ∧ ∀ p value, Held visit.shown p value → Held z p value ∨
         DrawnBy r.net plan visit.parent.key.time_ns p value ∨ ∃ packet reply, reply.id = p ∧ CopyFor z node visit.parent.payload packet reply value := by

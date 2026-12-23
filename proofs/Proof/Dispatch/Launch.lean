@@ -59,7 +59,6 @@ structure Passed (im : Image) (via : Wiring.Choices) : Prop where
   few : ∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30
   slots : validate.structure.state_slots im.nodes.deref im.host_states.len im.switch_states.len = ok (.Ok ())
   tokens : Tokens im
-  named : ∀ e ∈ im.initial_events.val, e.kind ≠ .RetransmissionTimeout → ∃ q ∈ im.initial_packets.val, q.id = e.payload
   reserved : ∃ next : event.NodeId → U64,
     Nonempty (Reserved im.nodes.deref im.initial_events.deref im.initial_packets.deref next) ∧
       ∀ d ∈ im.nodes.val, (next d.id).val = originAt im d
@@ -103,6 +102,26 @@ theorem Passed.links (p : Passed im via) : ∀ j (h : j < im.links.val.length), 
 
 theorem Passed.targets (p : Passed im via) : ∀ e ∈ im.initial_events.val, e.target.val < im.nodes.val.length :=
   scanned_targets p.scan p.nodeIds
+
+/-- **The packet of each event is in the image**, except for a timeout. A completion is of the packet in service at its LP, and
+    no `TxReady` is pending. -/
+theorem Passed.named (p : Passed im via) :
+    ∀ e ∈ im.initial_events.val, e.kind ≠ .RetransmissionTimeout → ∃ q ∈ im.initial_packets.val, q.id = e.payload := by
+  intro e mem other
+  cases kind : e.kind with
+  | RetransmissionTimeout => exact absurd kind other
+  | PacketArrival => obtain ⟨q, mq, id, _⟩ := p.lanes.inputs e mem kind; exact ⟨q, mq, id⟩
+  | RemoteArrival => obtain ⟨q, mq, id, _⟩ := p.stands.brought e mem (.inl kind); exact ⟨q, mq, id⟩
+  | PacingTimer => obtain ⟨q, mq, id, _⟩ := p.claims e mem kind; exact ⟨q, mq, id⟩
+  | TxReady =>
+    obtain ⟨_, _, _, _, _, _, places, _⟩ := p.places
+    exact absurd kind ((Placed.positions places).quiet e (by simpa [slice_val] using mem))
+  | TxComplete =>
+    have low := p.targets e mem
+    have declared := List.getElem_mem low
+    have served := (completions_match p.services p.nodes p.targets p.one).1 e mem kind _ declared (p.nodes _ _ (List.getElem?_eq_getElem low))
+    obtain ⟨q, mq, id, _⟩ := p.stands.held _ declared _ served
+    exact ⟨q, mq, UScalar.eq_of_val_eq id⟩
 
 /-- No TCP segment is empty. -/
 theorem Passed.full (p : Passed im via) : ∀ q ∈ im.initial_packets.val, ∀ d, q.kind = .TcpData d → 1 ≤ q.size_bytes.val := p.carried.full

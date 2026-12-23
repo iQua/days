@@ -3,8 +3,8 @@
 
 use super::super::{ControlWork, control};
 use crate::{
-    Event, FlowDescriptor, NodeDescriptor, NodeId, NodeKind, PacketDescriptor, PayloadId,
-    RemoteChannel,
+    Event, FlowDescriptor, HostState, NodeDescriptor, NodeId, NodeKind, PacketDescriptor,
+    PayloadId, RemoteChannel,
 };
 
 pub(in crate::validate) enum TimeError {
@@ -290,6 +290,21 @@ pub(in crate::validate) fn owner(
         return Err(OwnerError::Feedback);
     }
     Ok((owner, sequence))
+}
+
+/// A host has issued the payload of `sequence`: it is below its counter, which is the error.
+pub(in crate::validate) fn issued(
+    node: &NodeDescriptor,
+    hosts: &[HostState],
+    sequence: u64,
+) -> Result<(), u64> {
+    if matches!(node.kind, NodeKind::Host) {
+        let next = hosts[node.state_slot as usize].next_payload_seq;
+        if sequence >= next {
+            return Err(next);
+        }
+    }
+    Ok(())
 }
 
 pub(in crate::validate) enum PayloadError {

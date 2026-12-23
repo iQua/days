@@ -122,27 +122,21 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off :
     (answered : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
       ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf im g.flow = some f →
         ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val)
-    (either : Creditless im ∨ Pauseless im) (driven : ∃ h, scalar.handlers im = ok h ∧ flagsOf h = (HPCC, SPRAY, SWIFT))
-    (unmixed : Unmixed im)
+    (alone : ∃ used, validate.hpcc.alone im = ok (.Ok used)) (tokened : Start.Tokened im) (hears : Hears im) (ticked : Ticked im) (paused : Paused im) (driven : ∃ h, scalar.handlers im = ok h ∧ flagsOf h = (HPCC, SPRAY, SWIFT))
     (hpcc : HPCC = true → OnSpec.HpccChecked im := by exact nofun) : Accepted HPCC SPRAY SWIFT im last := by
   have screened : Screened HPCC SPRAY im := by
     cases SWIFT with
     | false => exact p.toScreened
     | true => obtain ⟨rfl, rfl, p⟩ := p; exact p.toScreened
   exact { screened, watching with
-    flows, packets, recovery, vetted, constants, numbered, rates, stages, staging, answered, either, driven, unmixed
+    flows, packets, recovery, vetted, constants, numbered, rates, stages, staging, answered, alone, tokened, hears, ticked, paused, driven
     asked := fun s ms g mg _ => screened.asked s ms g mg
     ports := screened.homed
     hpcc := fun on => hpcc (by simpa using screened.flag.symm.trans on)
     events := screened.scan
     positions := screened.places
-    inputs := screened.marks.inputs
-    fits := fun plan is => by rw [off] at is; cases is
-    configured := fun plan is => by rw [off] at is; cases is
-    transport := by
-      cases SWIFT with
-      | false => exact p.ticks
-      | true => exact ⟨p.2.2.unpaced, p.2.2.sided, p.2.2.drained⟩ }
+    allocated := allocated_of screened.made
+    planned := fun plan is => by rw [off] at is; cases is }
 
 set_option hygiene false in
 /-- `scalar::handlers` returns for the image, with the flags of the run. -/
@@ -150,17 +144,6 @@ macro "handlers_chosen" : tactic => `(tactic| (
   refine ⟨?chosen, ?run, ?flags⟩
   case run => compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]; rfl
   case flags => rfl))
-
-set_option hygiene false in
-/-- The image needs one set of handlers. The fact `flag` of the open namespace says whether it runs HPCC. -/
-macro "handlers_unmixed" : tactic => `(tactic| (
-  constructor
-  · first
-      | exact fun _ => flag
-      | (intro on; exfalso; revert on; compute)
-  · first
-      | (intro on; simp [compiled] at on; done)
-      | exact fun _ => ⟨by compute, flag⟩))
 
 set_option hygiene false in
 /-- Join the facts of the open namespace. The arguments are the facts that depend on a spray plan. -/
@@ -178,7 +161,8 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max : term =
     owners := owners
     positions := ⟨_, _, never _, never _, (), (), places, fun _ _ _ _ => by simp [never]⟩
     driven := by handlers_chosen
-    fits := by first | exact fits | exact fun _ is => absurd (show none = some _ from is) (by simp)
+    alone := alone
+    planned := by first | exact plan_accepted | exact fun _ is => absurd (show none = some _ from is) (by simp)
     sends := sends
     asked := fun s ms g mg _ => asked s ms g mg
     heard := heard
@@ -194,27 +178,22 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max : term =
     issued := issued
     sequenced := sequenced
     fit := fit
-    tokens := tokens
-    claims := claims
+    tokened := tokened
+    hears := hears
     separate := separate
     staging := staging
     answered := answered
-    inputs := inputs
+    ticked := ticked
     lanes := lanes
-    named := named
     stands := by rw [show imagePath compiled = fun _ => none from $paths]; exact stands
     tables := tables
-    made := made
+    allocated := allocated_of made
     reserved := reserved
     paced := paced
     ranked := ranked
     policy := policy
-    either := either
-    spraying := $spraying
-    unmixed := by handlers_unmixed
-    apart := by first | (simp; done) | look []
-    transport := ticks
-    configured := by first | exact configured | exact fun _ is => absurd (show none = some _ from is) (by simp) })
+    paused := paused
+    spraying := $spraying })
 
 set_option hygiene false in
 /-- `∃ last, Accepted _ false false compiled last`, from the facts of the open namespace. -/

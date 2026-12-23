@@ -16,6 +16,25 @@ theorem paired {α β : Type} {l : List α} {m : List β} {i : Nat} {a : α} {b 
     (a, b) ∈ l.zip m := by
   rw [List.mem_iff_getElem?]; exact ⟨i, by simp [List.getElem?_zip_eq_some, one, two]⟩
 
+theorem allocated_of {im : Start.Image} (made : ∀ q ∈ im.initial_packets.val, ∀ d ∈ im.nodes.val, d.id.val = q.id.val % im.nodes.val.length →
+    q.id.val / im.nodes.val.length < Start.nextId im d) : Allocated im := by
+  intro q mq d md own sequence eq
+  have low := made q mq d md own
+  rw [← eq] at low
+  unfold validate.pfc.reserve.issued
+  cases kind : d.kind with
+  | Switch => simp
+  | Host =>
+    simp only [Start.nextId, kind] at low
+    cases at' : im.host_states.val[d.state_slot.val]? with
+    | none => simp [at'] at low
+    | some h =>
+      rw [at'] at low
+      have read : Slice.index_usize im.host_states.deref (UScalar.cast .Usize d.state_slot) = ok h := by
+        simp [Slice.index_usize, at']
+      simp only [bind_ok, ↓reduceIte, lift, read]
+      rw [if_neg (by simpa [UScalar.le_equiv] using low)]
+
 theorem unreleased_of {l : List image.FlowGeneratorState} {stages : List (Option image.CollectiveStage)}
     (each : ∀ p ∈ l.zip stages, ∀ s, p.2 = some s → s.activated = false → ∀ t, p.1.kind = .Tcp t →
       p.1.next_emission.status = .Blocked ∧ t.next_sequence.val = 0) : Unreleased l stages :=
@@ -32,17 +51,26 @@ macro "extra_premises" : command => `(
 theorem routed : RoutedBy compiled :=
   ⟨Unit, Unit, answers' _ _ (.Ok ()), (), (), by
     compute [answers', reads, carrier, senderOf, staged, computes, notifies, no_places, validate.PhysicalLocation.read_discriminant]⟩
-theorem inputs : ∀ e ∈ compiled.initial_events.val, e.kind = .PacketArrival → ∀ d ∈ compiled.initial_packets.val, d.id = e.payload →
-    kindOf d.kind = .data := by look [kindOf]
-theorem either : Creditless compiled ∨ Pauseless compiled := by
+theorem ticked : Ticked compiled := by unfold Ticked; look [validate.senders.tick, image.PacketKind.is_timer_token]
+theorem tokened : Start.Tokened compiled := by
+  unfold Start.Tokened
+  look [Start.tokenOf]
+  try compute
+theorem hears : Hears compiled := by
+  unfold Hears
+  look [HostArm.receiversOf]
+  try compute
+theorem alone : ∃ used, validate.hpcc.alone compiled = ok (.Ok used) := by
+  refine ⟨?used, ?run⟩
+  case run => compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]; rfl
+theorem paused : Paused compiled := by
   first
-    | (left; unfold Creditless; look [creditOf]; done)
-    | (right; unfold Pauseless; look [pfcOf]))
+    | (left; compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]; done)
+    | (right; look []; try compute))
 
 set_option hygiene false in
 /-- The premises that are facts about the lists. -/
 macro "list_premises" : command => `(
-theorem claims : Claims compiled := by unfold Claims; look [kindOf]
 theorem made : ∀ q ∈ compiled.initial_packets.val, ∀ d ∈ compiled.nodes.val, d.id.val = q.id.val % compiled.nodes.val.length →
     q.id.val / compiled.nodes.val.length < nextId compiled d := by look [nextId]
 theorem unreleased : ∀ s ∈ compiled.host_states.val, HostArm.Unreleased s.generators.val s.stages.val := by
@@ -53,9 +81,6 @@ theorem unreleased : ∀ s ∈ compiled.host_states.val, HostArm.Unreleased s.ge
 theorem issued : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val,
     HostArm.IdsIssued compiled.nodes.val.length s.next_payload_seq.val g := by
   unfold HostArm.IdsIssued; look []
-theorem tokens : Start.Tokens compiled := by unfold Start.Tokens; look [Start.tokenOf, kindOf]
-theorem named : ∀ e ∈ compiled.initial_events.val, e.kind ≠ .RetransmissionTimeout →
-    ∃ q ∈ compiled.initial_packets.val, q.id = e.payload := by look []
 theorem ranked : Ranked compiled := by look [Ranked]
 theorem separate : Edges.Separate compiled := by
   constructor <;> look [kindOf, edgeOf, HostArm.receiversOf, Edges.Cumulative, Edges.Unrecorded, HostArm.recorded]
