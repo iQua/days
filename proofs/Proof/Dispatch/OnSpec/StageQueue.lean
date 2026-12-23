@@ -155,4 +155,223 @@ theorem ticks_table {message flow b mark} {k : HostArm.Kept} {port : TcpBurst.Po
   rw [has]
   exact congrArg some ((ensues_table starts).trans (locally_completed (fixed := plannedOf) (fun _ _ => rfl) run).2.2.1)
 
+/-! ## The packets that arrive -/
+
+/-- **The flow of a sender that does not sleep is not in `W`.** -/
+def Awake (W : event.FlowId → Prop) (s₀ : image.HostState) (k : HostArm.Kept) : Prop :=
+  ∀ (i : Nat) g, k.state.generators.val[i]? = some g → ¬Sleeps s₀ k.state.stages.val i → ¬W g.flow
+
+/-- The table by which the host finds its senders. -/
+def finder (k : HostArm.Kept) : Option stage_index.KeyedList := k.index.map (·.index.generators_by_flow)
+
+/-- **What a call of a host does to its queue and to its table of senders.** -/
+structure Adds (W : event.FlowId → Prop) (k rest : HostArm.Kept) (waiting : List Seen) : Prop where
+  tame : Tame W waiting
+  table : finder rest = finder k
+
+theorem stored_flow {g g' : image.FlowGeneratorState} {t : image.TcpGenerator} (run : scalar.tcp.store g t = ok g') : g'.flow = g.flow := by
+  have all : Sizes.Holds (scalar.tcp.store g t) fun g' => g'.flow = g.flow := by
+    unfold scalar.tcp.store
+    unwind
+    all_goals rfl
+  exact all _ run
+
+theorem fed_flow {g : image.FlowGeneratorState} {node : event.NodeId} {res : core.result.Result Unit scalar.ExecutionError × image.FlowGeneratorState}
+    (run : scalar.apply_generator_feedback g node = ok res) : res.2.flow = g.flow := by
+  have all : Sizes.Holds (scalar.apply_generator_feedback g node) fun res => res.2.flow = g.flow := by
+    unfold scalar.apply_generator_feedback
+    unwind
+    all_goals rfl
+  exact all _ run
+
+theorem heard_flow {DCTCP : Bool} {node : event.NodeId} {key : event.EventKey} {flow : event.FlowId} {h : scalar.tcp.Ack} {full : Bool}
+    {g g' : image.FlowGeneratorState} {note}
+    (run : scalar.tcp.feedback DCTCP node key flow h full g = ok (.Ok note, g')) : g'.flow = g.flow := by
+  have all : Sizes.Holds (scalar.tcp.feedback DCTCP node key flow h full g) fun res => ∀ t, res.1 = .Ok t → res.2.flow = g.flow := by
+    unfold scalar.tcp.feedback
+    unwind
+    all_goals intro o eq
+    all_goals first
+      | (simp at eq; done)
+      | exact (stored_flow ‹_›).trans (fed_flow ‹_›)
+      | rfl
+  exact all _ run _ rfl
+
+section
+variable {s₀ : image.HostState} {HPCC : Bool} {content : Sent} {carried : Carried} {slot : Nat} {input : RoleState Rows .host}
+  {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} {a : Raw}
+
+/-- A TCP sender never sleeps. -/
+theorem Awake.tcps (awake : Awake W s₀ input.privateState.rest) (old : Sided net s₀ input.privateState.rest) :
+    Tcps W input.privateState.rest.state.generators.val := by
+  intro i g t at' kind
+  refine awake i g at' fun sleeps => ?_
+  obtain ⟨r, is, _⟩ := old.1.asleep i g sleeps at'
+  cases kind.symm.trans is
+
+/-- The counts and the starts after the step `first`. -/
+theorem Adds.fed {first : Plan HostArm.Kept} {i : stage_index.HostStageSlot} {c : Board} {ms : List Begun} {sel side flow step}
+    (has : input.privateState.rest.index = some i) (tame : Tame W first.waiting) (tcps : Tcps W first.rest.state.generators.val)
+    (starts : ms = [] ∧ c = boardAfter input first i ∨
+      Feeds net a.target a.key.time_ns sel side flow step (tablesOf (boardAfter input first i)) ms (tablesOf c))
+    (table : c.index.generators_by_flow = i.index.generators_by_flow) :
+    Adds W input.privateState.rest (withStarts first i c ms).rest (withStarts first i c ms).waiting := by
+  refine ⟨?_, by unfold finder; rw [has]; exact congrArg some table⟩
+  rcases starts with ⟨_, rfl⟩ | feeds
+  · exact tame
+  · exact feeds.tame tcps tame
+
+/-- **The queue after a packet that arrives.** Answers are for the flow of the packet, and new segments for the flow of a TCP sender. -/
+theorem Adds.replies (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (all : Controlled net)
+    (old : Sided net s₀ input.privateState.rest) (awake : Awake W s₀ input.privateState.rest)
+    (came : ∀ packet, Brings content a packet → Carrying (kindOf packet.kind) → ¬W packet.flow) (tame : Tame W input.privateState.waiting)
+    (does : hostReplies HPCC content carried .host input a plan timer) : Adds W input.privateState.rest plan.rest plan.waiting := by
+  have own' := now.occurs.image
+  have tcps := awake.tcps old
+  have answer : ∀ {state wake out echoes hops mark ends}, (∀ r, out.map (·.1) = some r → ¬W r.flow) →
+      Tame W (settles input a state wake out echoes hops mark ends).waiting := by
+    intro state wake out echoes hops mark ends new
+    exact Tame.line tame fun d mem _ => new d (Option.mem_toList.mp mem)
+  obtain ⟨kind, does⟩ := does
+  cases kind with
+  | plain => obtain ⟨_, _, _, _, _, _, rfl, _⟩ := does; exact ⟨tame, rfl⟩
+  | dcqcn =>
+    obtain ⟨packet, _, _, _, _, _, _, _, _, _, _, out, brings, data, _, _, _, _, _, run, rfl, _⟩ := does
+    refine ⟨answer fun r is => ?_, rfl⟩
+    have made := (notify_made data run).2
+    cases out with
+    | none => cases is
+    | some p =>
+      cases is
+      obtain ⟨_, _, _, _, flow⟩ := made
+      rw [flow]; exact came packet brings (.inl (by rw [data]; rfl))
+  | tcpData =>
+    obtain ⟨packet, header, i, advance, first, ms, c, takes, arrived, rfl⟩ := does
+    have table := arrived_table arrived
+    rw [own'] at arrived
+    cases takes with
+    | takes brings data _ index =>
+      refine .fed index (answer fun r is => ?_) tcps (.inr (arrived.feeds (hosted_after now one joined index rfl rfl) rfl)) table
+      cases is
+      exact came packet brings (.inl (by rw [data]; rfl))
+  | tcpAck =>
+    obtain ⟨packet, header, i, gs, note, first, b, ms, c, credits, counts, starts, rfl⟩ := does
+    have off : ∀ {flow i position g g' note l}, Hears (Brings content) input.privateState.rest a packet header flow i position g g' note l →
+        ¬W packet.flow ∧ g'.flow = packet.flow ∧ input.privateState.rest.index = some i := fun H =>
+      ⟨came packet H.brought (.inr (by rw [H.kind]; rfl)), (heard_flow H.step).trans (now.occurs.named H.index H.first H.sender), H.index⟩
+    obtain ⟨index, waits, senders, stages, index', later⟩ : input.privateState.rest.index = some i ∧ Tame W first.waiting ∧
+        Tcps W first.rest.state.generators.val ∧ first.rest.state.stages = input.privateState.rest.state.stages ∧ first.rest.index = some i ∧
+        first.join.later = [] := by
+      cases credits with
+      | rests hears _ =>
+        obtain ⟨free, flow, index⟩ := off hears
+        refine ⟨index, tame, ?_, rfl, index, rfl⟩
+        change Tcps W (input.privateState.rest.state.generators.set _ _).val
+        rw [alloc.vec.Vec.set_val_eq]
+        exact tcps.set _ fun _ _ => flow ▸ free
+      | sends hears _ _ _ prepares =>
+        obtain ⟨free, flow, index⟩ := off hears
+        obtain ⟨made, flow'⟩ := TcpMade.prepared prepares
+        refine ⟨index, Tame.line tame fun d mem _ => ?_, ?_, rfl, index, rfl⟩
+        · obtain ⟨j, inside, rfl⟩ := List.getElem_of_mem mem
+          rw [(made.each j _ (List.getElem?_eq_getElem inside)).2.1]; exact free
+        · change Tcps W ((input.privateState.rest.state.generators.set _ _).set _ _).val
+          rw [alloc.vec.Vec.set_val_eq, alloc.vec.Vec.set_val_eq]
+          exact (tcps.set _ fun _ _ => flow ▸ free).set _ fun _ _ => by rw [flow', flow]; exact free
+    by_cases last : lastAck note header = none
+    · obtain rfl := unstaged_step (.inl last) counts
+      have quiet : withStarts first i c ms = first := by
+        obtain ⟨rfl, rfl⟩ := unstaged_ensues rfl starts
+        refine Eq.trans ?_ (withStarts_quiet (input := input) index' later)
+        simp only [boardAfter, stages]
+      rw [quiet]
+      exact ⟨waits, by unfold finder; rw [index, index']⟩
+    · exact .fed index waits senders (.inr (ack_feeds now one joined all old.2 credits counts starts last))
+        ((ensues_table starts).trans (step_table counts))
+  | roceData =>
+    obtain ⟨packet, header, _, _, _, _, _, _, _, reply, _, _, _, _, _, _, out, i, ms, c, _, brings, data, _, _, _, _, _, _, _, _, carries, index, rfl, starts, rfl, _⟩ := does
+    have table := arrived_table starts
+    rw [own'] at starts
+    refine .fed index (answer fun r is => ?_) tcps (.inr (starts.feeds (hosted_after now one joined index rfl rfl) rfl)) table
+    cases reply with
+    | none => cases carries; cases is
+    | some reply =>
+      obtain ⟨made, run, rfl⟩ := carries
+      cases is
+      rw [(reply_made run).2.2.2]; exact came packet brings (.inl (by rw [data]; rfl))
+  | plainFeedback =>
+    obtain ⟨_, _, count, _, _, brings, tallied, index, how, rfl, _⟩ := does
+    rcases how with ⟨_, g, found, at', one', rfl, _⟩ | ⟨_, _, rfl, _⟩ <;> exact ⟨tame, rfl⟩
+  | cnp => obtain ⟨_, _, _, _, _, _, _, brings, kind, index, found, at', step, rfl, _⟩ := does; exact ⟨tame, rfl⟩
+  | roceFeedback =>
+    obtain ⟨packet, header, nack, _, position, i, g, out, c, ms, first', brings, what, index, found, at', class', step, rfl, starts, rfl, _⟩ := does
+    have table := follows_table starts
+    rw [own'] at starts
+    have K := HostArm.Reacts.fixed step
+    have other : ∀ t, out.generator.kind ≠ .Tcp t := fun t is => by cases K.2.symm.trans is
+    refine .fed index tame ?_ (follows_feeds now one joined index found at' K.1 other rfl old.2 rfl starts) table
+    change Tcps W (input.privateState.rest.state.generators.set _ _).val
+    rw [alloc.vec.Vec.set_val_eq]; exact tcps.set _ fun t is => absurd is (other t)
+  | selectiveData =>
+    obtain ⟨packet, _, sel, _, _, _, _, _, _, reply, _, _, _, _, _, out, i, ms, c, _, brings, data, _, _, _, _, _, _, carries, index, rfl, starts, rfl, _⟩ := does
+    have table := arrived_table starts
+    rw [own'] at starts
+    refine .fed index (answer fun r is => ?_) tcps (.inr (starts.feeds (hosted_after now one joined index rfl rfl) rfl)) table
+    cases reply with
+    | none => cases carries; cases is
+    | some reply =>
+      obtain ⟨made, run, rfl⟩ := carries
+      cases is
+      have flow : made.flow = packet.flow := by cases same run; rfl
+      rw [flow]; exact came packet brings (.inl (by rw [data]; rfl))
+  | selectiveFeedback =>
+    obtain ⟨packet, said, position, i, g, out, c, ms, _, brings, spoken, index, found, at', step, rfl, starts, rfl, _⟩ := does
+    have table := follows_table starts
+    rw [own'] at starts
+    have K := SelectiveReacts.keeps (now.occurs.named index found at') step
+    have other : ∀ t, out.generator.kind ≠ .Tcp t := by
+      intro t is
+      obtain ⟨r, kind, _⟩ := K.token
+      have := congrArg Prod.snd K.fixed
+      simp only [fixedOf, is, kind] at this
+      cases this
+    refine .fed index tame ?_ (follows_feeds now one joined index found at' K.flow other rfl old.2 rfl starts) table
+    change Tcps W (input.privateState.rest.state.generators.set _ _).val
+    rw [alloc.vec.Vec.set_val_eq]; exact tcps.set _ fun t is => absurd is (other t)
+  | hpccData =>
+    obtain ⟨on, packet, _, _, _, _, _, _, _, step, _, _, _, _, _, i, ms, c, _, brings, data, _, _, _, _, _, run, _, index, rfl, starts, rfl, _⟩ := does
+    have table := arrived_table starts
+    rw [own'] at starts
+    refine .fed index (answer fun r is => ?_) tcps (.inr (starts.feeds (hosted_after now one joined index rfl rfl) rfl)) table
+    have made := (hpcc_received run).2
+    cases reply : step.feedback with
+    | none => rw [reply] at is; cases is
+    | some f =>
+      rw [reply] at is made
+      cases is
+      rw [made.2.2.2.2]; exact came packet brings (.inl (by rw [data]; rfl))
+  | hpccFeedback =>
+    obtain ⟨on, packet, header, nack, hops, position, i, g, out, c, ms, _, brings, what, _, index, found, at', step, rfl, starts, rfl, _⟩ := does
+    have table := follows_table starts
+    rw [own'] at starts
+    obtain ⟨q, K⟩ := step.keeps
+    have other : ∀ t, out.generator.kind ≠ .Tcp t := fun t is => by cases K.after.symm.trans is
+    refine .fed index tame ?_ (follows_feeds now one joined index found at' K.flow other rfl old.2 rfl starts) table
+    change Tcps W (input.privateState.rest.state.generators.set _ _).val
+    rw [alloc.vec.Vec.set_val_eq]; exact tcps.set _ fun t is => absurd is (other t)
+  | pause =>
+    obtain ⟨_, header, link, change, sets, _, _, _, left, after, _, _, _, port, _, _, _, resumed, rfl, _⟩ := does
+    exact ⟨tame, rfl⟩
+  | credit =>
+    obtain ⟨_, _, link, credit, link1, _, _, _, _, positions, left, after, _, _, _, _, port, refund, _, _, _, unparks, starts, rfl, _⟩ := does
+    exact ⟨tame, rfl⟩
+  | notice =>
+    obtain ⟨packet, i, stages, index, causes, c, ms, brings, kind, has, counts, starts, rfl, _⟩ := does
+    have table := (ensues_table starts).trans (noted (fixed := plannedOf) (fun _ _ => rfl) counts).2.2.1
+    rw [own'] at starts
+    refine ⟨?_, by unfold finder; rw [has]; exact congrArg some table⟩
+    exact (Arrived.feeds (now.hosted one joined has (portIn input)) rfl ⟨stages, index, causes, counts, starts⟩).tame tcps tame
+
+end
+
 end DispatchProof.OnSpec
