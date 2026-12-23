@@ -23,23 +23,24 @@ def Stamps (now : U64) (d d' : image.PacketDescriptor) : Prop :=
   d'.id = d.id ∧ d'.flow = d.flow ∧ d'.size_bytes = d.size_bytes ∧ d'.ecn_marked = d.ecn_marked ∧
     (∀ h, d.kind = .SwiftData h → ∃ h', d'.kind = .SwiftData h' ∧
       dataHeaderOf h' = stampedBy (dataHeaderOf h) (SwiftSpec.stampDataDeparture (dataHeaderOf h) now.val)) ∧
-    (∀ said h, Into.SwiftSays d.kind said h → ackMetaValidNat h.meta.val = true → ∃ h', Into.SwiftSays d'.kind said h' ∧
-      ackMetaValidNat h'.meta.val = true ∧
-      feedbackHeaderOf said h' = stampedBy (feedbackHeaderOf said h) (SwiftSpec.stampFeedbackDeparture (feedbackHeaderOf said h) now.val)) ∧
+    (∀ said h, Into.SwiftSays d.kind said h → ∃ h', Into.SwiftSays d'.kind said h' ∧ (ackMetaValidNat h.meta.val = true →
+      ackMetaValidNat h'.meta.val = true ∧ feedbackHeaderOf said h' = stampedBy (feedbackHeaderOf said h) (SwiftSpec.stampFeedbackDeparture (feedbackHeaderOf said h) now.val))) ∧
     ((∀ h, d.kind ≠ .SwiftData h) → (∀ said h, ¬Into.SwiftSays d.kind said h) → d' = d)
 
 /-- The stamp of an answer. -/
-private theorem feedback_stamp (said : swift.SwiftFeedbackKind) {h : image.SwiftAckHeader} {now : U64} (valid : ackMetaValidNat h.meta.val = true) :
-    ∃ h', (match (swift.stamp_feedback_departure h now).match with | .ok (.Ok h') => h' | _ => h) = h' ∧ ackMetaValidNat h'.meta.val = true ∧
-      feedbackHeaderOf said h' = stampedBy (feedbackHeaderOf said h) (SwiftSpec.stampFeedbackDeparture (feedbackHeaderOf said h) now.val) := by
+private theorem feedback_stamp (said : swift.SwiftFeedbackKind) {h : image.SwiftAckHeader} {now : U64} :
+    ∃ h', (match (swift.stamp_feedback_departure h now).match with | .ok (.Ok h') => h' | _ => h) = h' ∧ (ackMetaValidNat h.meta.val = true →
+      ackMetaValidNat h'.meta.val = true ∧
+      feedbackHeaderOf said h' = stampedBy (feedbackHeaderOf said h) (SwiftSpec.stampFeedbackDeparture (feedbackHeaderOf said h) now.val)) := by
+  refine ⟨_, rfl, fun valid => ?_⟩
   have shared : RustSwift.swift.stamp_feedback_departure = swift.stamp_feedback_departure := by with_unfolding_all rfl
   have spec := SwiftProof.stamp_feedback_departure_refines said h now
   rw [ite_eq_left valid, shared] at spec
   obtain ⟨r, run, spec⟩ := spec
   rw [run]
   split at spec
-  · rename_i h' _ is; exact ⟨h', rfl, spec.1, by rw [is]; exact spec.2⟩
-  · rename_i is; exact ⟨h, rfl, valid, by rw [is]; rfl⟩
+  · rename_i h' _ is; exact ⟨spec.1, by rw [is]; exact spec.2⟩
+  · rename_i is; exact ⟨valid, by rw [is]; rfl⟩
   · exact spec.elim
 
 /-- The stamp of the engine is the one of the specification. -/
@@ -55,9 +56,9 @@ theorem stamps (now : U64) (d : image.PacketDescriptor) : Stamps now d (stamped 
     · rename_i h' _ is; exact ⟨h', rfl, by rw [is]; exact spec⟩
     · rename_i is; exact ⟨h, rfl, by rw [is]; rfl⟩
     · exact spec.elim
-  · intro said h spoken valid
-    obtain ⟨h', run, valid', spec⟩ := feedback_stamp said valid (now := now)
-    refine ⟨h', ?_, valid', spec⟩
+  · intro said h spoken
+    obtain ⟨h', run, spec⟩ := feedback_stamp said (h := h) (now := now)
+    refine ⟨h', ?_, spec⟩
     cases kind <;> cases said <;> first
       | exact spoken.elim
       | (cases (show _ = h from spoken)

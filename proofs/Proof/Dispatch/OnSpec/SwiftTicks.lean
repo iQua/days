@@ -27,30 +27,50 @@ section
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState Rows .host} {seq : U64}
   {res : TransitionResult Rows .host}
 
+/-- **The rows of a host, by the kind of the event.** -/
+theorem SwiftOnSpec.rows (row : SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩) :
+    Foreign r a input ∧ OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∨
+      a.kind = .RemoteArrival ∧ ((∃ said, SwiftReply said r.net r.values.content a mark seq input res) ∨
+        SwiftSegment r.net r.values.content a mark seq input res ∨ Reopened r.net r.values.content a mark seq input res) ∨
+      a.kind = .PacingTimer ∧ (SwiftTick r.net (tokenFlow r.image a) a mark seq input res ∨ SwiftDrained r.net (tokenFlow r.image a) a mark seq input res) ∨
+      a.kind = .RetransmissionTimeout ∧ (SwiftExpires r.net (tokenFlow r.image a) a seq input res ∨ SwiftStale (tokenFlow r.image a) a seq input res ∨
+        ¬Paired r.image r.values.loaded a) ∨
+      a.kind = .TxReady ∧ (SwiftSends r a seq input res ∨ SwiftPays r a seq input res) := by
+  generalize is : wire a mark = e at row
+  cases row <;> (obtain rfl := wire_same is; obtain rfl := congrArg Event.ecnMarked is)
+  case common free row => exact .inl ⟨free, row⟩
+  case ack on row => exact .inr (.inl ⟨on, .inl ⟨_, row⟩⟩)
+  case nack on row => exact .inr (.inl ⟨on, .inl ⟨_, row⟩⟩)
+  case resourceNack on row => exact .inr (.inl ⟨on, .inl ⟨_, row⟩⟩)
+  case segment on row => exact .inr (.inl ⟨on, .inr (.inl row)⟩)
+  case reopened on row => exact .inr (.inl ⟨on, .inr (.inr row)⟩)
+  case tick on row => exact .inr (.inr (.inl ⟨on, .inl row⟩))
+  case drained on row => exact .inr (.inr (.inl ⟨on, .inr row⟩))
+  case expires on row => exact .inr (.inr (.inr (.inl ⟨on, .inl row⟩)))
+  case stale on row => exact .inr (.inr (.inr (.inl ⟨on, .inr (.inl row)⟩)))
+  case unpaired on none' _ _ => exact .inr (.inr (.inr (.inl ⟨on, .inr (.inr none')⟩)))
+  case sends on row => exact .inr (.inr (.inr (.inr ⟨on, .inl row⟩)))
+  case pays on row => exact .inr (.inr (.inr (.inr ⟨on, .inr row⟩)))
+
 /-- **The only row of a pacing timer of a Swift sender is its tick.** The host has no Swift receiver of the same flow. -/
 theorem SwiftOnSpec.ticked (sided : OneSided r.net) (now : OccursAt r.net slot input.privateState.rest) (kind : a.kind = .PacingTimer)
-    (ticks : Ticks r.image a) (swift : SwiftSender input.privateState.rest (tokenFlow r.image a))
+    (ticks : HostArm.Ticks r.image a) (swift : SwiftSender input.privateState.rest (tokenFlow r.image a))
     (row : SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩) : SwiftTick r.net (tokenFlow r.image a) a mark seq input res := by
-  generalize is : wire a mark = e at row
-  cases row with
-  | tick on row => obtain rfl := wire_same is; obtain rfl := congrArg Event.ecnMarked is; exact row
-  | common foreign _ =>
-    obtain rfl := wire_same is
-    cases foreign with
+  rcases row.rows with ⟨free, _⟩ | ⟨on, _⟩ | ⟨_, row | row⟩ | ⟨on, _⟩ | ⟨on, _⟩
+  · cases free with
     | paces _ sender _ => exact absurd swift (sender ticks)
     | ready on | sent on | enters on | arrives on | expires on => cases kind.symm.trans on
-  | drained _ row =>
-    obtain rfl := wire_same is
-    obtain ⟨rs, position, r₁, _, _, _, has, there, own, _⟩ := row
+  · cases kind.symm.trans on
+  · exact row
+  · obtain ⟨rs, position, r₁, _, _, _, has, there, own, _⟩ := row
     obtain ⟨g, mem, flow, _⟩ := swift
     obtain ⟨x, s, still, host, state, _⟩ := now
     rw [state] at has mem
     have has : s.swift_receivers = some rs := has
     refine absurd (UScalar.eq_of_val_eq (flow.trans own.symm)) (sided.here still host (r := r₁) ?_ mem)
     simp only [receiversOf, has, Option.map_some, Option.getD_some]; exact List.mem_of_getElem? there
-  | ack on | nack on | resourceNack on | expires on | stale on | unpaired on | segment on | reopened on | sends on | pays on =>
-    obtain rfl := wire_same is
-    cases kind.symm.trans on
+  · cases kind.symm.trans on
+  · cases kind.symm.trans on
 
 end
 
