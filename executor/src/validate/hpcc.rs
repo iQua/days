@@ -5,7 +5,8 @@ use crate::hpcc::{
     self, HpccConfig, HpccGenerator, HpccHistoryEntry, HpccPacketInt, HpccSenderHistory,
 };
 use crate::{
-    FlowGeneratorState, GeneratorStatus, PacketDescriptor, PacketKind, PayloadId, RoceReceiverState,
+    FlowGeneratorState, FlowId, GeneratorStatus, PacketDescriptor, PacketKind, PayloadId,
+    RoceReceiverState,
 };
 
 /// Validate immutable HPCC configuration and route-derived wire overhead / pacing interval.
@@ -109,6 +110,9 @@ fn validate_generator_flags(
         return Some("HPCC pacer cannot be both armed and window_parked");
     }
     if sender.window_parked {
+        if generator.next_emission.status != GeneratorStatus::Blocked {
+            return Some("HPCC window_parked is set but the generator is not Blocked");
+        }
         if sender.next_psn >= total {
             return Some("HPCC window_parked is set with no remaining unsent data");
         }
@@ -193,6 +197,26 @@ pub(crate) fn validate_receiver(
         && receiver.expected_psn % sender.pacer.mtu_bytes != 0
     {
         return Some("HPCC receiver expected_psn is not aligned to MTU");
+    }
+    None
+}
+
+/// The first Go-back-N receiver of a host whose state its specification does not have.
+pub(super) fn wrong_receiver(rows: &[RoceReceiverState]) -> Option<FlowId> {
+    let mut i = 0;
+    while i < rows.len() {
+        let row = &rows[i];
+        let nacked = match row.last_nack {
+            Some(mark) => mark.expected_psn,
+            None => 0,
+        };
+        if row.expected_psn > row.total_bytes
+            || row.packets_since_ack >= row.ack_every_packets
+            || nacked > row.expected_psn
+        {
+            return Some(row.flow);
+        }
+        i += 1;
     }
     None
 }

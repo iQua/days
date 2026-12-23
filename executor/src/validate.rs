@@ -7080,6 +7080,15 @@ fn validate_hpcc_state(
         ));
     }
 
+    for host in &image.host_states {
+        let receivers = host.roce_receivers.as_deref().unwrap_or_default();
+        if let Some(flow) = hpcc::wrong_receiver(receivers) {
+            return Err(ValidationError::new(format!(
+                "flow {flow:?} HPCC receiver has reached ack_every_packets without an ACK, or its last NACK names data beyond expected_psn"
+            )));
+        }
+    }
+
     // 1. Validate every host's HostHpccState sorting and history membership.
     let mut hpcc_flows = BTreeMap::<crate::FlowId, (crate::HpccGenerator, usize)>::new();
     for owner in image.nodes.iter().filter(|n| n.kind == NodeKind::Host) {

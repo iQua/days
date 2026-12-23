@@ -13,7 +13,7 @@ use days_executor::partition::{
 use days_executor::{
     Backend, CaptureRequest, ChunkGranularity, CpuConfig, Event, FlowDescriptor,
     FlowGeneratorState, HostHpccState, HostLinkExtra, HostPfcState, HostState,
-    MechanismTransitionRecord, ObservationMode, PacketDescriptor, PacketKind, PayloadId,
+    MechanismTransitionRecord, NodeId, ObservationMode, PacketDescriptor, PacketKind, PayloadId,
     RoceAckHeader, RunResult, SimulationImage, SprayImage, SprayPacketChoice, SwitchLinkControl,
     SwitchQueueState, SwitchState, fifo_transitions_csv, observed_route, run_cpu_with_observations,
     run_scalar_with_certificate_capture, run_scalar_with_observations, validate,
@@ -454,12 +454,10 @@ fn checkpoint_from(original: &SimulationImage, cut: &RunResult) -> SimulationIma
     }
 }
 
-#[test]
-fn feedback_mode_penalizes_expires_and_bypasses_when_all_paths_saturated() {
-    // Rail fabric with psws=3 (non-power-of-two), ECN marking at tiny threshold so packets
-    // get marked when two flows converge on the receiver ASW downlink, driving feedback
-    // penalization, cursor skips, saturation bypass (all 3 EVs blocked), and expiry.
-    let toml = r#"
+/// Rail fabric with psws=3 (non-power-of-two), ECN marking at tiny threshold so packets get marked
+/// when two flows converge on the receiver ASW downlink, driving feedback penalization, cursor skips,
+/// saturation bypass (all 3 EVs blocked), and expiry.
+const RAIL_FEEDBACK_DCQCN: &str = r#"
 seed = 101
 duration = 0.001
 
@@ -530,7 +528,10 @@ g = 0.0625
 ai_rate_gbps = 0.5
 hai_rate_gbps = 1.0
 "#;
-    let image = lower(toml).expect("feedback DCQCN rail scenario lowers");
+
+#[test]
+fn feedback_mode_penalizes_expires_and_bypasses_when_all_paths_saturated() {
+    let image = lower(RAIL_FEEDBACK_DCQCN).expect("feedback DCQCN rail scenario lowers");
     let full = run_all_backends(&image, "rail_feedback_dcqcn");
     assert_eq!(full.summary.received_packets, 80);
 
@@ -552,6 +553,54 @@ hai_rate_gbps = 1.0
     assert_eq!(resumed.host_states, full.host_states);
     assert_eq!(resumed.switch_states, full.switch_states);
     assert_eq!(resumed.spray, full.spray);
+}
+
+/// Time of the earliest pending event, of the whole image and of one host.
+fn earliest(image: &SimulationImage, host: Option<NodeId>) -> Option<u64> {
+    (image.initial_events.iter())
+        .filter(|event| host.is_none_or(|host| event.target == host))
+        .map(|event| event.key.time_ns)
+        .min()
+}
+
+/// The hold time counts from the earliest pending event of the image. A pending event of another host
+/// can reach the source before its own next event, and no checkpoint of a run blocks a value for longer.
+#[test]
+fn a_feedback_checkpoint_blocks_a_value_for_at_most_the_hold_time() {
+    let image = lower(RAIL_FEEDBACK_DCQCN).expect("feedback DCQCN rail scenario lowers");
+    let (mut live, mut refused) = (0, 0);
+    for end in (500..=100_000).step_by(500) {
+        let cut = run_scalar_with_observations(&image, Some(end), ObservationMode::Summary)
+            .expect("the scenario runs");
+        let cut = checkpoint_from(&image, &cut);
+        validate(&cut, Backend::Scalar).expect("each checkpoint of a run validates");
+        let Some(first) = earliest(&cut, None) else {
+            continue;
+        };
+        let spray = cut.spray.as_deref().expect("a sprayed image");
+        for (index, state) in spray.flows.iter().enumerate() {
+            let Some(feedback) = (state.feedback.as_ref()).filter(|state| state.fifo_count > 0)
+            else {
+                continue;
+            };
+            live += 1;
+            // One nanosecond too long, but not for an event of the source itself.
+            let limit = first + spray.config.hold_ns;
+            if earliest(&cut, Some(cut.flows[index].source)).is_some_and(|own| own <= first) {
+                continue;
+            }
+            let last = feedback.fifo_tail as usize;
+            let mut edited = cut.clone();
+            let flows = &mut edited.spray.as_deref_mut().expect("a sprayed image").flows;
+            let feedback = flows[index].feedback.as_mut().expect("the same flow");
+            feedback.blocked_until[last] = limit + 1;
+            let error =
+                validate(&edited, Backend::Scalar).expect_err("the value is blocked too long");
+            assert!(error.to_string().contains("invalid spray state"), "{error}");
+            refused += 1;
+        }
+    }
+    assert!(live > 100 && refused > 50, "{live} {refused}");
 }
 
 #[test]
