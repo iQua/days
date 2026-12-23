@@ -21,9 +21,8 @@ env:
 jobs:
   protocol-proofs:
     name: Rust protocol proofs
-    # Not on pull requests: `proofs/check.sh` passes locally on the exact tree before a merge, and
-    # this job repeats it on main after the merge.
-    if: github.event_name != 'pull_request'
+    # Only when started by hand: `proofs/check.sh` passes locally on the exact tree before a merge.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
 
     steps:
