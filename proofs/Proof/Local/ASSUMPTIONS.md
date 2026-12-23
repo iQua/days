@@ -1,14 +1,14 @@
 # A call on the state of one worker
 
 A worker of the multicore engine calls the same event handlers as the serial engine, on a state that
-holds one LP: `local_node = some n`, and the tables of `n` at slot 0. This folder proves, for three of the
-nine handlers, that such a call does what the serial call does. It is a pilot. It says nothing yet about
-a whole multicore run.
+holds one LP: `local_node = some n`, and the tables of `n` at slot 0. This folder proves, for four of the
+nine handlers, that such a call does what the serial call does. It says nothing yet about a whole multicore run.
 
 ## What is proved
 
 `Part n g l` ([Part.lean](Part.lean)) says that the worker's state `l` is the part of the serial state
-`g` that belongs to `n`. For `host_tx_complete`, `switch_remote_arrival` and `switch_tx_complete`:
+`g` that belongs to `n`. For `host_tx_complete`, `switch_remote_arrival`, `switch_tx_complete` and
+`switch_tx_ready_with`:
 
 - *At `n` itself* (the theorems with the ending `_same`): both calls emit the same events, add the same records, and `Part n` holds again.
 - *At another LP `m`* (the ending `_elsewhere`): the serial call keeps `Part n`, also while `n` still transmits
@@ -18,9 +18,9 @@ a whole multicore run.
 The handlers of a switch cover FIFO, static priority, WFQ, DRR and WRR, tail drop, the ECN ramp, PFC with
 its pause and resume frames, and credits with their returns. The records are the totals, the observed
 packets, the departures and the arrivals, in `Summary` and in `Full`. [Witness.lean](Witness.lean) has a
-network and states that meet all premises. Its calls take the path of a FIFO port with an ECN ramp, in `Full`, without
-PFC and credits. No call with another scheduler, PFC or credits is evaluated. [SwitchStart.lean](SwitchStart.lean) has lemmas for a fourth
-handler, `switch_tx_ready_with`, which is not finished.
+network and states that meet all premises. The arrival and the completions in it take the path of a FIFO port with an
+ECN ramp, and [ReadyCase.lean](ReadyCase.lean) starts a packet at a DRR port. Both are in `Full`, without PFC and credits.
+No call with WFQ, PFC or credits is evaluated.
 
 ## Limits of the statements
 
@@ -53,6 +53,6 @@ handler, `switch_tx_ready_with`, which is not finished.
   with OR, and the switch that sets the bit records the marked packet. A stop at this nanosecond executes both events
   or neither, so no worker keeps a stale copy at the end. We compared the two engines on two such networks, with 1, 2
   and 4 workers, in both modes, for the whole run and for eight earlier stops: 108 comparisons, all equal.
-- **The ledger of sent TCP segments and `has_selective_roce`.** Each worker has its own. The three handlers do not read them.
+- **The ledger of sent TCP segments and `has_selective_roce`.** Each worker has its own. The four handlers do not read them.
 - **The tables of TCP, AQM and mechanism transitions, and the probes.** No theorem compares them.
 - **The source time of a packet**, except for a packet that waits at a host. Only a host reads it.

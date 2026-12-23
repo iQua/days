@@ -431,6 +431,11 @@ def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext d
     if t.isAppOf ``Agree then
       if let some gs ← attempt (lemmaAt goal decl.toExpr m m') then return some gs
   let some f ← head m | return none
+  -- A row that only one of the two runs adds.
+  let push := ``alloc.vec.Vec.push
+  if (f == push) != m'.isAppOf push then
+    let some gs ← ruled (if f == push then ``Agree.skipL else ``Agree.skipR) | return none
+    return some (← gs.mapM fun g => return (← g.intro1).2)
   let lemmas := ((calls.getState (← getEnv)).find? f).getD []
   for strict in [true, false] do
     for n in lemmas do

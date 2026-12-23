@@ -1,5 +1,5 @@
 imports = [
-  "Proof.Local.SwitchStart",
+  "Proof.Local.ReadyCase",
   "Proof.Local.Witness",
 ]
 checks = []
@@ -13,7 +13,10 @@ results = [
   "LocalProof.switch_remote_arrival_elsewhere",
   "LocalProof.switch_tx_complete_same",
   "LocalProof.switch_tx_complete_elsewhere",
+  "LocalProof.switch_tx_ready_same",
+  "LocalProof.switch_tx_ready_elsewhere",
   "LocalCase.host_case",
   "LocalCase.switch_case",
   "LocalCase.departure_case",
+  "LocalCase.ready_case",
 ]

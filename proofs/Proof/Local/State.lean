@@ -51,8 +51,8 @@ theorem vec_get {v : alloc.vec.Vec α} {i : Usize} {c : α} (h : alloc.vec.Vec.i
 
 /-- Both engines read the same entry of a table. -/
 @[agree] theorem index_agree {v v' : alloc.vec.Vec α} (M : Mine n vec v v') :
-    Agree Eq (alloc.vec.Vec.index one v (home n)) (alloc.vec.Vec.index one v' 0#usize) := fun _ _ x y =>
-  Option.some.inj ((vec_get x).symm.trans (M _ (vec_get y)))
+    Agree (fun a b => a = b ∧ vec v' 0 = some b) (alloc.vec.Vec.index one v (home n)) (alloc.vec.Vec.index one v' 0#usize) := fun _ _ x y =>
+  ⟨Option.some.inj ((vec_get x).symm.trans (M _ (vec_get y))), vec_get y⟩
 
 end tables
 

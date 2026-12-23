@@ -61,10 +61,9 @@ variable {T : Type} {F : core.ops.function.Fn T event.PayloadId (Option event.Fl
   unfold scalar.sp.rank
   walk
 
-/-- Both engines find the same packet, up to its congestion bit, or one of them finds none. -/
+/-- Both engines find the same packet, up to its congestion bit, or the worker finds none. -/
 inductive Got : Option scalar.ResidentPacket → Option scalar.ResidentPacket → Prop
   | both {x y} : Near x.descriptor y.descriptor → Got (some x) (some y)
-  | left {b} : Got none b
   | right {a} : Got a none
 
 @[agree] theorem get_agree {p : event.PayloadId} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps') :
@@ -77,8 +76,10 @@ inductive Got : Option scalar.ResidentPacket → Option scalar.ResidentPacket �
   have copy := (T.held p.val).copy
   simp only [packets, specOf, StoreProof.storeView_eq] at copy
   cases i : StoreProof.storeMap payloadOf g.packets p.val <;> cases j : StoreProof.storeMap payloadOf l.packets p.val
-  · exact .left
-  · exact .left
+  · exact .right
+  · rw [i, j] at copy
+    obtain ⟨_, e, _⟩ := copy _ rfl
+    cases e
   · exact .right
   · rw [i, j] at copy
     obtain ⟨_, e, C⟩ := copy _ rfl
@@ -91,7 +92,6 @@ inductive Got : Option scalar.ResidentPacket → Option scalar.ResidentPacket �
   obtain ⟨u, i, x⟩ := bound x
   obtain ⟨v, j, y⟩ := bound y
   cases get_agree T h h' _ _ i j with
-  | left => cases same x; exact .left
   | right => cases same y; exact .right
   | both near =>
     simp only [core.option.Option.map, scalar.TransitionState.switch_sp_insertion_position.closure.closure.Insts.CoreOpsFunctionFnOnceTupleShared4ResidentPacketFlowId.call_once,

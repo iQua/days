@@ -1,13 +1,9 @@
 import Proof.Local.SwitchComplete
 
-/-! # The start of a transmission at a switch, in parts
+/-! # The parts of the start of a transmission at a switch
 
-Lemmas for `switch_tx_ready_with`, not yet for the whole handler. They cover the service of a FIFO, static
-priority or WFQ port, with and without PFC, the event of the sent packet, the credits that go back, and the
-choice of DRR and WRR. Open is `serve_round_robin`: after a service, DRR looks through the queue for another
-packet of the class, and skips a packet that the table does not have. Its lemma needs that both tables have
-each waiting packet. That should follow when both calls return, because the choice reads every waiting packet
-first, and fails on a missing one. -/
+Lemmas for [SwitchReady.lean](SwitchReady.lean): the service of a FIFO, static priority or WFQ port, with and
+without PFC, the event of the sent packet, and the credits that go back. -/
 
 namespace LocalProof
 
@@ -141,49 +137,5 @@ inductive Served : Option scalar.switch.ServedPacket → Option scalar.switch.Se
       (scalar.switch.TransitionState.emit_credit_return l 0#usize parent plan suffix children) := by
   unfold scalar.switch.TransitionState.emit_credit_return
   walk
-
-/-! ## The round-robin schedulers -/
-
-/-- The packets that may leave, up to the congestion bit. -/
-abbrev Alikes (a b : scalar.pfc.order.Eligible) : Prop := a.slots = b.slots ∧ Nears a.packets.val b.packets.val
-
-theorem Agree.loop₃' {α β ι κ υ τ : Type} {q : ι → κ → υ → τ → Prop} {R : α → β → Prop} {m' : ι → κ → υ → τ → Result β} :
-    Lean.Order.admissible fun f : ι → κ → υ → Result α => ∀ i j k t, q i j k t → Agree R (f i j k) (m' i j k t) :=
-  Lean.Order.admissible_pi _ fun i =>
-    Lean.Order.admissible_apply (fun _ (g : κ → υ → Result α) => ∀ j k t, q i j k t → Agree R (g j k) (m' i j k t)) i Agree.loop₂'
-
-@[agree] theorem candidates_agree {S S' U W : Type} {C F K} {sets left right slots ps ps' i} {c : S} {c' : S'} {k k' : W}
-    {F' : core.ops.function.Fn S' event.PayloadId (core.result.Result Packet scalar.ExecutionError)}
-    (same : ∀ p, Agree (Both Near) (F.call c p) (F'.call c' p)) (class' : ∀ p, Agree (Both Eq) (K.call k p) (K.call k' p)) (h : Nears ps.val ps'.val) :
-    Agree (Both Alikes) (scalar.pfc.order.candidates_loop (T1 := U) C F K sets c k left right slots ps i)
-      (scalar.pfc.order.candidates_loop C F' K sets c' k' left right slots ps' i) := by
-  have := scalar.pfc.order.candidates_loop.fixpoint_induct C F K sets c k left right (fun f => ∀ slots ps i ps', Nears ps.val ps'.val → Agree (Both Alikes) (f slots ps i)
-    (scalar.pfc.order.candidates_loop C F' K sets c' k' left right slots ps' i)) Agree.loop₃' (fun f ih slots ps i ps' h => ?_) slots ps i ps' h
-  · exact this
-  rw [scalar.pfc.order.candidates_loop]
-  walk
-
-theorem nears_new : Nears (alloc.vec.Vec.new Packet).val (alloc.vec.Vec.new Packet).val := .nil
-
-inductive Selects : scalar.PfcSelection → scalar.PfcSelection → Prop
-  | mk {i a b c l} : Near a b → Selects ⟨i, a, c, l⟩ ⟨i, b, c, l⟩
-
-@[agree] theorem winner_agree {a b rank l} (h : Alikes a b) : Agree Selects (scalar.pfc.order.Eligible.winner a rank l) (scalar.pfc.order.Eligible.winner b rank l) := by
-  obtain ⟨h, near⟩ := h
-  unfold scalar.pfc.order.Eligible.winner
-  rw [h]
-  walk
-
-/-- The rows of the schedulers are outside the relation. -/
-@[agree] theorem record_agree {α : Type} {parent q before p k} {x : model.SchedulerKind α} {s s' : Slice Packet} :
-    Agree (fun _ _ => True) (scalar.round_robin.record parent q before x s p k) (scalar.round_robin.record parent q before x s' p k) :=
-  fun _ _ _ _ => trivial
-
-@[agree] theorem eligible_agree (T : Twin n A o g l) :
-    Agree (Step fun a b x y => Alikes a b ∧ Twin n A o x y)
-      (scalar.switch.TransitionState.eligible_packets false g ⟨home n, q, e⟩)
-      (scalar.switch.TransitionState.eligible_packets false l ⟨0#usize, q, e⟩) := by
-  unfold scalar.switch.TransitionState.eligible_packets scalar.switch.unpaused_packets
-  walk <;> exact nears_new
 
 end LocalProof
