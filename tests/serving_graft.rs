@@ -12,7 +12,7 @@ use days_executor::{
     Backend, FlowGeneratorKind, GeneratorStatus, PacketKind, PayloadId, SimulationImage, StageRole,
     run_scalar, validate,
 };
-use serving_helpers::{HPCC, MINI, kv};
+use serving_helpers::{MINI, kv};
 
 fn advance(run: &mut Graft) {
     run.advance(|image, stop| run_scalar(image, Some(stop)).map_err(|e| e.to_string()))
@@ -361,7 +361,15 @@ ack_size_bytes = 64
 fn an_hpcc_transport_is_refused_before_it_is_lowered() {
     let mut run = Graft::new(MINI, None, &[], 9000, 1000).unwrap();
     let before = run.image().clone();
-    let w = kv_over("RoCE", HPCC, 0, 1);
+    let tables = r#"
+[roce]
+congestion_control = "hpcc"
+retransmit_timeout_ns = 0
+[hpcc]
+base_rtt_ns = 10000
+max_rate_bps = 400000000000
+"#;
+    let w = kv_over("RoCE", tables, 0, 1);
     for error in [
         run.lower_fragment(&w).unwrap_err(),
         run.graft(1000, &w).unwrap_err(),

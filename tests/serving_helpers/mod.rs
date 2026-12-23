@@ -4,16 +4,6 @@ use days::scenario::workload::{
 
 pub const MINI: &str = "configs/serving/mini.toml";
 
-/// The transport tables of an HPCC queue pair.
-pub const HPCC: &str = r#"
-[roce]
-congestion_control = "hpcc"
-retransmit_timeout_ns = 0
-[hpcc]
-base_rtt_ns = 10000
-max_rate_bps = 400000000000
-"#;
-
 pub fn transport() -> Transport {
     Transport {
         flow_type: "RoCE".into(),
