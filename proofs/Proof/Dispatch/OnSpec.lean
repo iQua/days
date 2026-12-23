@@ -22,6 +22,7 @@ import Proof.Dispatch.OnSpec.MeteredTakes
 import Proof.Dispatch.OnSpec.MeteredHost
 import Proof.Dispatch.OnSpec.StageSourceIds
 import Proof.Dispatch.OnSpec.HpccReply
+import Proof.Dispatch.OnSpec.HpccTimers
 import Proof.Dispatch.OnSpec.Checked
 
 /-! # Each step of a run and the specification of its protocol
@@ -126,6 +127,13 @@ inductive OnSpec (r : Setting HeapT M A Y) : Frame Rows → Prop
   /-- An acknowledgment or a NACK arrives at an HPCC sender. The end of its flow may count for a stage. -/
   | hpccAck {id slot a mark seq input res} (row : StagedHpccAck r.net r.values.content r.values.carried a seq input res) :
       OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- The pacing timer of an HPCC sender is due. -/
+  | hpccTick {id slot a mark seq input res} (row : HpccTick r.net a seq input res) : OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- The retransmission timer of an HPCC sender is due. -/
+  | hpccTimeout {id slot a mark seq input res} (row : HpccTimeout r.net a seq input res) : OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- An HPCC sender ignores a timer that is out of date. -/
+  | hpccExpired {id slot a mark input res} (why : HpccExpired r.image a input) (same : res.nextState.privateState.rest = input.privateState.rest) :
+      OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A notice of another rank in the server arrives, and counts at the stages that list its flow. -/
   | stageNotice {id slot a mark seq input res} (row : StageNotice r.net r.values.content a seq input res) :
       OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
@@ -201,12 +209,12 @@ inductive Unlinked (r : Setting HeapT M A Y) : Frame Rows → Prop
   /-- A pause frame or a credit return arrives at a host, where a sender with HPCC waits for the link. -/
   | restarts {id slot a mark input res} (remote : a.kind = .RemoteArrival) (other : OtherWaits input.privateState.rest) :
       Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
-  /-- A pacing timer of a sender with HPCC or Swift fires. -/
+  /-- A pacing timer of a sender with Swift fires. -/
   | paces {id slot a mark input res} (kind : a.kind = .PacingTimer)
-      (other : OtherSender input.privateState.rest (tokenFlow r.image a)) : Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
-  /-- A retransmission timer of a sender with HPCC or Swift fires. -/
+      (other : SwiftSender input.privateState.rest (tokenFlow r.image a)) : Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- A retransmission timer of a sender with Swift fires. -/
   | pairTimeout {id slot a mark input res} (kind : a.kind = .RetransmissionTimeout) (ticks : Ticks r.image a)
-      (other : OtherSender input.privateState.rest (tokenFlow r.image a)) : Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+      (other : SwiftSender input.privateState.rest (tokenFlow r.image a)) : Unlinked r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
 
 variable {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {mark : Bool} {rows : List Recorded}
   {req : Option scalar.SupersededTimer} {id slot : Nat} {h : model.TransitionHandler}
@@ -276,7 +284,10 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
       · exact .inl (.roceTimeout row)
       · exact .inl (.roceExpired why same)
       · rcases selective_timeout_row one now (side.recovering (id := id)) call other with row | ⟨why, same⟩ | other
-        exacts [.inl (.selectiveTimeout row), .inl (.selectiveExpired why same), .inr (.pairTimeout call.2.2.1 ticks other)]
+        · exact .inl (.selectiveTimeout row)
+        · exact .inl (.selectiveExpired why same)
+        rcases hpcc_timeout one now sound call other with row | ⟨why, same⟩ | other
+        exacts [.inl (.hpccTimeout row), .inl (.hpccExpired why same), .inr (.pairTimeout call.2.2.1 ticks other)]
     · have result := call.result
       rcases tcp_timeout (seq := seq) (res := res) now.occurs one call.does ⟨by rw [result]; rfl, by rw [result]; rfl, by rw [result]; rfl⟩
         with row | ⟨none', same⟩
@@ -341,6 +352,8 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
       · exact .inl (.roceTick row)
       · rcases selective_tick (H := true) one now sound flowed side.recovering does follows other with row | other
         · exact .inl (.selectiveTick row)
+        rcases hpcc_tick one now sound does follows other with row | other
+        · exact .inl (.hpccTick row)
         · rw [named] at other; exact .inr (.paces kind other)
     | source _ known _ does =>
       have ⟨source, position, g, o, g', next, sourced, mine, at', steps, own, born⟩ := does
