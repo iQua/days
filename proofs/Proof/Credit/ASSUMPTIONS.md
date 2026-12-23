@@ -69,9 +69,10 @@ byte comparison is refined (`blocked_refines`).
 - **Lowering.** The compile-time up/down route test is a producer-side
   restriction outside the claim. Admission relies on the validator's
   dependency graph instead.
-- **Out of scope.** Composing these local transitions into a run, event
-  delivery and progress belong to D1. Device kernels are tested by the
-  five-backend identity gate only.
+- **Out of scope.** The composition of these local transitions into a run and
+  the delivery of events are proved in [Dispatch](../Dispatch/ASSUMPTIONS.md),
+  for a Scalar run that returns without an error. Progress is not proved.
+  Device kernels are tested by the five-backend identity gate only.
 
 ## Known gaps
 

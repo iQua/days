@@ -4,7 +4,9 @@ D1a supplies the independent specification and queue model. D1a2 checks
 the bodies of the generic Scalar queue operations against that model.
 D1b verifies the loop that moves the records during both radix pulls.
 D1i verifies the whole radix pull, the event loader and the sorted export.
-Only the library containers and the library sort are contracts. D1 remains open.
+Only the library containers and the library sort are contracts. The theorems
+about [whole runs](../Dispatch/ASSUMPTIONS.md) of the Scalar engine use these
+results for its event queue.
 
 ## Specification
 
@@ -184,13 +186,18 @@ are explicit.
    that never decrease. `into_sorted_vec` only passes that sort to
    the extracted body. `RadixFutureEvents::new` and its call in
    `promotion_buffers` remain a reviewed allocation (item 1).
-3. The constructor calls, caller's timer
-   request, cursor reservation, stop and horizon check and ordering of
-   effects in `scalar.rs` remain reviewed wiring. The conditional
-   [dispatch proof](../Dispatch/ASSUMPTIONS.md) covers successful call
-   sequences, including traces and cuts. Its binding to all the real
-   handler branches and checkpoint construction remain open. CPU
-   scheduling and the device queues are covered by identity tests.
+3. The calls to this queue are outside this group. The event loop of
+   `scalar.rs` and its nine handlers are extracted, and the [dispatch
+   proof](../Dispatch/ASSUMPTIONS.md) covers them for a run that returns
+   without an error: the stop and horizon check, the timer that a handler
+   cancels, the order of the effects and the insertion of the children.
+   These points remain premises there: the loader returned the queue with
+   the initial events, the containers meet the contracts above, the queue
+   fits into memory, and the driver runs this image with the shipped
+   dispatcher. The last point is reviewed. The step from the final state to
+   the `RunResult`, which a checkpoint is made from, is reviewed and not
+   proved. CPU scheduling and the device queues are covered by identity
+   tests.
 
 There are zero known counterexamples to the stated refinements. Immediate
 rejection of *every* duplicate by raw `insert` would be false. The model

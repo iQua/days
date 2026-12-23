@@ -13,7 +13,10 @@ helps to know which one a page is about:
    about the Days machinery: the safe-horizon bound family, round and
    run serializability, and the reordering license. These govern the executor itself.
 2. **Proofs of the shipped Rust** (`proofs/`): the protocol code and the
-   Scalar event loop, extracted to Lean and proved there.
+   Scalar event loop, extracted to Lean and proved there. The theorems about
+   whole runs start from an image that the validator accepted. They say that every
+   protocol step of a successful Scalar run is the step that the specification
+   of its protocol defines.
 3. **Days certificates**: trace-level conformance for the Days
    protocols (`days_*_check`), keyed by the full `EventKey` order.
 

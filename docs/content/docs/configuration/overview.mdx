@@ -27,8 +27,8 @@ Days reads the following root keys.
 | `time_quantum_ns` | Must be zero or omitted; Days time is exact |
 | `edges`, `hosts`, `topology` | Network graph and host attachments |
 | `switch` | Port rate, queue, scheduler, and AQM policy |
-| `link` | PFC and propagation |
-| `routing` | Scenario-wide `ShortestPath`, `FatTreeEcmp`, or `SimAiEcmp` |
+| `link` | PFC, link credits and propagation |
+| `routing` | Scenario-wide `ShortestPath`, `FatTreeEcmp`, `SimAiEcmp`, or `Spray` |
 | `flow`, `flow_set` | Point-to-point traffic |
 | `collective`, `collective_set` | Collective traffic |
 | `compute` | Delay-only compute stages that collectives can wait for |
@@ -71,7 +71,7 @@ The scenario does not choose a backend; the caller does, for example with `days 
 
 ## Backend capabilities
 
-Scalar and CPU execute the full lowered mechanism set. Metal and CUDA accept deterministic packet traffic, exact TCP Reno/CUBIC, DCQCN, RoCE queue pairs, PFC, collective and compute stages, FIFO/SP/DRR/WRR, TailDrop, and the ECN ramp, subject to device capacity checks. Both GPU backends reject WFQ at validation and direct you to Scalar or CPU.
+Scalar and CPU execute the full lowered mechanism set. Metal and CUDA accept deterministic packet traffic, exact TCP Reno/CUBIC/DCTCP, DCQCN, RoCE queue pairs (Go-back-N or selective recovery, with DCQCN, Swift, HPCC or no congestion control), per-packet spraying, PFC, link credits, collective and compute stages, FIFO/SP/DRR/WRR, TailDrop, and the ECN ramp, subject to device capacity checks. Both GPU backends reject WFQ at validation and direct you to Scalar or CPU. Partitioned runs refuse per-packet spraying, and partitioned CUDA runs also refuse link credits, Swift and HPCC.
 
 ## Reference pages
 

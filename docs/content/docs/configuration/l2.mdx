@@ -1,16 +1,16 @@
 ---
 title: Link Layer (L2 / PFC)
-description: PFC configuration with backend limits.
+description: PFC and link credit configuration with backend limits.
 ---
 
-`link.mode` accepts `None` and `Pfc`:
+`link.mode` accepts `None`, `Pfc` and `Credit`:
 
 ```toml
 [link]
 mode = "Pfc"
 ```
 
-`None` is the default. Days supports PFC on Scalar, CPU, Metal, and CUDA.
+`None` is the default. `Pfc` pauses a sender when a queue fills; see [Days PFC](#days-pfc). `Credit` lets a sender transmit only when the next switch has room; see [Link credits](#link-credits). A scenario has one mode, so it cannot use both. Days supports PFC and link credits on Scalar, CPU, Metal, and CUDA.
 
 ## Days PFC
 
@@ -83,6 +83,99 @@ headroom_by_rate = [
 
 `by_tier` must list the `asw` and `psw` tiers once each, with eight XOFF and XON entries that enable the same priorities; it replaces `xoff` and `xon`, and it is refused off the rail fabric ("unsupported `link.pfc.by_tier` off the SpectrumX rail fabric; switch tiers are rail tiers"). `headroom_by_rate` needs one positive headroom per distinct link rate, replaces `buffer_capacity`, and must have a row for every controlled link's rate ("`link.pfc.headroom_by_rate` has no row for a 100000000000 b/s controlled link"). The usual rule `xon < xoff <= buffer_capacity` and the validator's headroom minimum still apply. The AICB adapter derives both tables from `SimAI.conf`; see [Workloads](/docs/configuration/workloads).
 
+## Link credits
+
+`mode = "Credit"` gives links hop-by-hop credits, and needs the `[link.credit]` table. Every link that takes the data or the feedback of a flow into a switch has credits, also a link from a host. A link from a switch to a host has none. A credited queue never drops a packet.
+
+| `[link.credit]` key | Required | Meaning |
+| --- | --- | --- |
+| `initial_credits` | yes | Credits of each link at the start, in units. This is the room that the next switch keeps for the link. |
+| `unit_bytes` | yes | Bytes in one unit. A packet costs its size divided by `unit_bytes`, rounded up. |
+| `coalesce_units` | no | Units that a queue collects before it returns them; default `1`. At most `initial_credits`. |
+
+All three are positive integers.
+
+- **Spend.** A port transmits its next packet only if its credits pay for the whole packet. Otherwise it waits, and no smaller packet passes. The queues and the priorities behind a link share its credits.
+- **Return.** A switch queue frees the units of a packet when it starts to transmit that packet. It returns them once it has `coalesce_units`, or once it holds no more packets of that link. The return is a 64-byte message. It arrives after the delay of such a frame on the reverse link, waits in no queue and costs no credits.
+- **At a host.** A RoCE queue pair whose link has too few credits parks its pacer, as it does under a [host-link pause](#host-links). A return restarts it on its pacing grid. Other flow types keep generating packets into the host queue.
+
+In this scenario two queue pairs send to host 2, and the link into it carries half of what they offer:
+
+```toml
+seed = 1
+edges = [[0, 1], [1, 2]]
+hosts = [0, 1, 2]
+duration = 0.001
+
+[switch]
+port_rate = 10000000000
+capacity = 16
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+mode = "Credit"
+propagation_ns = 500
+
+[link.credit]
+initial_credits = 8
+unit_bytes = 1000
+coalesce_units = 2
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 2]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 100000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "none"
+retransmit_timeout_ns = 1000000
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[1, 2]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 100000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "none"
+retransmit_timeout_ns = 1000000
+```
+
+Scalar and CPU at 2 workers both end it with `received_packets=200 dropped_packets=0`. With `mode = "None"` and no `[link.credit]` table, the same queues drop 83 packets, and 117 of the 200 packets have arrived at the stop time.
+
+Lowering refuses values that do not fit the scenario:
+
+- `initial_credits` must pay for the largest packet that can reach the link: "credited link LinkId(0) initial_credits 8 is below largest reachable packet requirement 10 units (1000 bytes at 100 bytes/unit)".
+- A TailDrop queue needs a `switch.capacity` of at least the sum of `initial_credits` over the links that feed it, or `0` for no limit: "switch node NodeId(7) queue 0 capacity 8 packets is below sum of credited input pools (16 units); credited switch queues must be lossless".
+- A queue with the ECN ramp needs an `ecn_capacity_bytes` of at least that sum times `unit_bytes`: "switch node NodeId(7) queue 0 ECN byte capacity 15000 is below sum of credited input pools (16000 bytes); credited switch queues must be lossless".
+
+Credits can deadlock on a cycle of links, so lowering accepts them only on a FatTree, on Spectrum-X, on a custom topology without a cycle, or on a single switch. A Torus, a Dragonfly and a custom topology with a cycle are refused:
+
+```text
+multi-tier credit domain requires up/down routing; cyclic custom switch graph is not up/down
+```
+
+`[link.credit]` with another mode, and `mode = "Credit"` without the table, are refused:
+
+```text
+`link.credit` requires link mode Credit
+`link.credit` is required when link mode is Credit
+```
+
+Credits work with every scheduler. WFQ runs on Scalar and CPU only, also with credits. Partitioned CUDA runs refuse credits. Serving plans refuse them too: "serving grafts do not support credit flow control".
+
+On Metal and CUDA, a collective with link credits on 8 hosts or more can stop with the error "failed after 16 capacity retries", because the streams of returned credits start small. No result is wrong. `--max-capacity-retries 64` was enough for every collective that we ran, on up to 16 hosts; see [Metal and CUDA engines](/docs/reference/cli/days#metal-and-cuda-engines).
+
 ## Propagation interaction
 
-`link.propagation_ns` works with both modes. Lowering treats PFC and propagation as separate mechanisms and can place the configured link delay in the lowered image. See [Topology and routing](/docs/configuration/topology) for uniform and tiered propagation.
+`link.propagation_ns` works with every mode. Lowering treats PFC, credits and propagation as separate mechanisms and can place the configured link delay in the lowered image. See [Topology and routing](/docs/configuration/topology) for uniform and tiered propagation.

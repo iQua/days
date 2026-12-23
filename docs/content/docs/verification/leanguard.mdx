@@ -612,6 +612,12 @@ Limits of witness replay:
   Hand-built histories are outside the claim.
 - **Workload front ends.** AICB, Chakra and template translation into the scenario is checked by
   Rust tests, not by replay.
+- **No HPCC or Swift transport.** `days_roce_check witnesses` and `days_collective_check witnesses`
+  do not support HPCC. They reject a run with HPCC flows or stages, for example with `wrong
+  transport or owner for flow 9`. `days_mechanisms_check replay` and `days_witness_schema` accept
+  such a run. All four commands can reject a run with Swift, for example with `invalid bit: 4`. A
+  rejection of this kind does not mean that the run is wrong. The trace files of these runs have no
+  rows of the HPCC or Swift transport, and their checks accept the runs.
 - **History.** A suffix without its prefix cannot establish earlier sends or credits; keep the
   prefix from time zero.
 

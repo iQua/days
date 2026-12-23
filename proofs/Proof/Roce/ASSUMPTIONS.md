@@ -47,9 +47,13 @@ imports. [Registration](group.toml) lists the checked results.
   leaves the pending set. A replacement removes exactly its old
   deadline. Stage activation supplies a single release instant,
   with no feedback before release. S1 owns stage activation and
-  progress. D1 owns dispatch, key order, physical timer operations,
-  packet ownership through queues and channels, and composition
-  into a complete run and its cuts.
+  progress. [Dispatch](../Dispatch/ASSUMPTIONS.md) proves the order of
+  the events, the removal of a cancelled timer, the ownership of packets
+  through queues and channels, and the composition into a whole Scalar
+  run that returns without an error. `accepted_on_spec`
+  ([Run](../Accept/Run.lean)) and its form for runs with Swift prove
+  that every RoCE step of such a run from an accepted image is the step
+  of its specification.
 
 ## State and effects
 
@@ -96,7 +100,9 @@ imports. [Registration](group.toml) lists the checked results.
   the timeout child. The handler hands the DATA descriptor to the
   egress after those calls. The history sink, stage effects, actual
   future-event list and serialization of records remain outside
-  these equations.
+  these equations. [Dispatch](../Dispatch/ASSUMPTIONS.md) covers the
+  stage effects and the future-event list in a whole Scalar run. The
+  transport records and their serialization are not proved there.
   [H2](../Dcqcn/Transitions.lean) checks the two DCQCN controller operations
   used in [Signal](Signal.lean) against LeanGuard. [Action](Action.lean)
   composes these with the exclusive prefix. The proofs use a valid

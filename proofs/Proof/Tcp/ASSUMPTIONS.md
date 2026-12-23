@@ -217,17 +217,23 @@ No per-instant installation count or bound on duplicate ACKs is assumed.
   budgets include other flows' use. The header and descriptor refer to
   the same packet. The caller binds stage callbacks and observation mode
   and invokes the extracted steps in the order in `scalar/host.rs`.
-  These bindings, the outer table adapters and diagnostic formatting
-  are reviewed wiring.
+  The theorems about [whole runs](../Dispatch/ASSUMPTIONS.md) of the
+  Scalar engine cover the handlers that make these calls. The outer
+  table adapters are [trusted](../../THREAT_MODEL.md), and diagnostic
+  formatting is reviewed.
 - Dispatch supplies the event order and phase, delivery and physical
-  removal of cancellations (D1). The per-flow history counts only
+  removal of cancellations. The theorems about whole runs prove these for
+  a Scalar run that returns without an error, and `accepted_on_spec`
+  ([Run](../Accept/Run.lean)) and its form for runs with Swift prove
+  that every TCP step of a run from an accepted image is the step of
+  its specification. The per-flow history counts only
   delivered arrivals, each at most once. Source opening respects the
   scheduled time or one stage activation (S1). Services on the last
   reverse link start no earlier than the first pending instant and
   serialize in order with the same propagation delay. A validated
   pending completion blocks new service until that completion (Q1).
-  The bounds quantify over every such history. Whole-executor composition,
-  worker channels and device kernels remain separate.
+  The bounds quantify over every such history. Worker channels and
+  device kernels remain separate.
 
 ## LeanGuard agreement
 

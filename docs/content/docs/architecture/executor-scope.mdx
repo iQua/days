@@ -15,10 +15,10 @@ The current image supports:
 - FIFO, strict priority, WFQ, DRR, and WRR scheduling
 - TailDrop admission and the ECN ramp (Kmin/Kmax/Pmax in bytes, stateless draw), one ramp or one per link rate
 - constant-rate, non-preemptive links with uniform, tiered, or per-link-class propagation and rate
-- deterministic packet-distribution traffic, TCP Reno/CUBIC, DCQCN, and RoCE queue pairs
-- exact PFC per-priority pause state on switch links and host links
+- deterministic packet-distribution traffic, TCP Reno/CUBIC/[DCTCP](/docs/configuration/flows#dctcp), DCQCN, and RoCE queue pairs with DCQCN, [Swift](/docs/configuration/flows#swift), [HPCC](/docs/configuration/flows#hpcc) or no congestion control, and with Go-back-N or [selective recovery](/docs/configuration/flows#selective-recovery)
+- exact PFC per-priority pause state on switch links and host links, or [link credits](/docs/configuration/l2#link-credits)
 - `RingAllReduce`, `TreeAllReduce`, `HierarchicalAllReduce`, `RecursiveAllReduce`, `RecursiveReduceScatter`, `RecursiveAllGather`, `AllGather`, `ReduceScatter`, `AllToAll`, `Broadcast`, `NvlsAllReduce`, and `SendRecv` collectives over TCP or RoCE queue pairs, delay-only compute stages, counted joins between stage groups, and delay-only stage notifies for same-server messages on the rail fabric
-- shortest-path, semantic `FatTreeEcmp`, and SimAI Murmur3 `SimAiEcmp` routing
+- shortest-path, semantic `FatTreeEcmp`, and SimAI Murmur3 `SimAiEcmp` routing, and per-packet [`Spray`](/docs/configuration/topology#per-packet-spraying)
 
 Exact lowering retains host attachment LPs. Each host has an unbounded injection stage toward its switch and a bounded delivery queue in the reverse direction. The compiler assigns stable semantic node, link, flow, and payload IDs before constructing initial state and events.
 
@@ -41,12 +41,17 @@ At each round, the executor finds the global frontier, adds the minimum channel 
 | FIFO, strict priority, DRR, WRR | Yes | Yes | Yes | Yes |
 | WFQ | Yes | Yes | Rejected | Rejected |
 | TailDrop, ECN ramp | Yes | Yes | Yes | Yes |
-| TCP Reno, TCP CUBIC | Yes | Yes | Yes | Yes |
+| TCP Reno, TCP CUBIC, DCTCP | Yes | Yes | Yes | Yes |
 | PFC, on switch links and host links | Yes | Yes | Yes | Yes |
+| Link credits | Yes | Yes | Yes | Yes |
+| Per-packet spraying | Yes | Yes | Yes | Yes |
 | DCQCN | Yes | Yes | Yes | Yes |
-| RoCE queue pairs (Go-back-N) | Yes | Yes | Yes | Yes |
+| RoCE queue pairs (Go-back-N or selective recovery) | Yes | Yes | Yes | Yes |
+| Swift, HPCC | Yes | Yes | Yes | Yes |
 | Collective and compute stages, counted joins, stage notifies | Yes | Yes | Yes | Yes |
 | Zero-delay channels | Yes | Rejected | Rejected | Rejected |
+
+Partitioned runs refuse per-packet spraying. Partitioned CUDA runs also refuse link credits, Swift and HPCC.
 
 Scalar and CPU use arbitrary-precision rationals for WFQ. The denominator of virtual time can grow without bound while a queue stays busy. Metal and CUDA reject any image containing a WFQ queue at validation, including a checkpoint.
 

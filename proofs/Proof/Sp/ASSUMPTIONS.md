@@ -142,7 +142,10 @@ ordering and child delivery. [Q1b](../Queue/ASSUMPTIONS.md) proves the
 CE write under the record sink's finite-map contract. PS owns the
 concrete lookup, write-back and packet residency. Credit grants,
 withholding and conservation belong to Q5.
-D1 owns dispatch and the join of complete event and observation streams.
+The theorems about [whole runs](../Dispatch/ASSUMPTIONS.md) of the Scalar
+engine cover the handler dispatch, the order of the events, the delivery of
+the children and the credits, for a run that returns without an error. They
+leave out the trace rows of the schedulers.
 There is no fairness or progress claim. The result does not authenticate
 a CSV or prove parsing, formatting, canonical sorting, collection
 internals, CPU scheduling or device code.
