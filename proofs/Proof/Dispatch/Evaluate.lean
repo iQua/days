@@ -230,7 +230,7 @@ macro_rules
 
 open Lean Meta in
 /-- The extracted functions that `e` calls, directly or not: first those with a loop, then the others.
-    The lists of `SmallImage.lean` and `SmallSwiftImage.lean` count as functions. -/
+    The lists of `SmallImage.lean`, `SmallDcqcnImage.lean` and `SmallSwiftImage.lean` count as functions. -/
 def callees (e : Expr) : MetaM (Array Name × Array Name) := do
   let env ← getEnv
   let from' (n : Name) (m : Name) := (env.getModuleIdxFor? n).any fun i => m.isSuffixOf env.header.moduleNames[i.toNat]!
@@ -245,7 +245,7 @@ def callees (e : Expr) : MetaM (Array Name × Array Name) := do
     seen := seen.insert n
     let some (.defnInfo d) := env.find? n | continue
     if n.isInternal || isMatcherCore env n || d.type.isSort then continue
-    if (from' n `SmallImage || from' n `SmallSwiftImage) && !d.type.isForall then
+    if (from' n `SmallImage || from' n `SmallDcqcnImage || from' n `SmallSwiftImage) && !d.type.isForall then
       others := others.push n
       todo := d.value.getUsedConstants.toList ++ todo
     if from' n `Proof.Time.Funs then

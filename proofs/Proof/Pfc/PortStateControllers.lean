@@ -75,7 +75,7 @@ theorem snapshot_refines (lib : Ordered ops ids) (frame : Control parent header 
   · simp only [pfc.reception.snapshot, Array.index_usize, Array.getElem?_Usize_eq, frame.slot,
       slot, bind_ok, members, run]
   · exact row ▸ eq
-  · simpa only [← eq, List.length_map, ← row] using room
+  · exact Switch.Room.small (by simpa only [← eq, List.length_map, ← row] using room)
 
 private theorem same_ids {xs ys : List NodeId}
     (eq : xs.map (·.val) = ys.map (·.val)) : xs = ys :=

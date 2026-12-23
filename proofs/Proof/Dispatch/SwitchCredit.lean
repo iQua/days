@@ -71,6 +71,7 @@ noncomputable def credited (via : Paths) : Policy where
     | _, _ => bare.start kept seen i parent
   sends kept seen i parent first :=
     (credits via kept seen i parent).bind fun out => returnOf kept.net out.1 parent first
+  owes kept seen i parent := (credits via kept seen i parent).isSome = true
 
 /-! ## The shipped start -/
 

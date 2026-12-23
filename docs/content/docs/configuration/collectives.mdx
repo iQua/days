@@ -3,7 +3,7 @@ title: Collectives
 description: Ring, double-tree, hierarchical, NVLS, broadcast, recursive, all-to-all and send/receive collectives over TCP or RoCE queue pairs, with delay-only compute stages and host-matched dependencies.
 ---
 
-Days models collective traffic and dependency timing. It accepts twelve collective algorithms and delay-only `[[compute]]` stages. Collectives run over `TCP` or `RoCE` on Scalar, CPU, Metal, and CUDA, byte-identically.
+Days models collective traffic and dependency timing. It accepts twelve collective algorithms and delay-only `[[compute]]` stages. Collectives run over `TCP` or `RoCE` on Scalar, CPU, Metal, and CUDA, byte-identically. RoCE stages cannot use Swift.
 
 ## Days collectives
 
@@ -87,8 +87,8 @@ Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engi
 | `issue_ordinal` | Optional. The collective's position in its workload's issue order. It orders the collective's flows ahead of the key's content, which decides the ECMP source ports of `SimAiEcmp`. The AICB adapter sets it; a TOML scenario can leave it out. Values above `4294967294` are refused. |
 | `priority` | Optional 802.1Q priority in `0..=7`; default `0`. |
 | `traffic` | A byte `size`, and a constant `pkt_size_dist`, which sets the segment size (MSS) of every TCP stage or the MTU of every RoCE stage. `arr_dist` must be present but does not affect TCP or RoCE stages. `initial_delay` sets when the first stages start if the collective has no `after`. Duration-terminated traffic is rejected. |
-| `traffic.tcp` | TCP only. `cc_algorithm = "TCPReno"` or `"TCPCubic"`, with the same limits as a TCP [flow](/docs/configuration/flows#tcp). |
-| `traffic.dcqcn`, `traffic.roce` | RoCE only. `traffic.roce` is required; `traffic.dcqcn` is required under its default `congestion_control = "dcqcn"` and refused with `congestion_control = "none"`. The same tables as a RoCE queue-pair [flow](/docs/configuration/flows), with the same defaults and limits. `retransmit_timeout_ns = 0` is accepted; see [RoCE stages](#roce-stages). |
+| `traffic.tcp` | TCP only. `cc_algorithm = "TCPReno"`, `"TCPCubic"` or `"DCTCP"`, with the same limits as a TCP [flow](/docs/configuration/flows#tcp). |
+| `traffic.dcqcn`, `traffic.roce` | RoCE only. `traffic.roce` is required; `traffic.dcqcn` is required under its default `congestion_control = "dcqcn"` and refused with `congestion_control = "none"`. `congestion_control = "hpcc"` takes a `traffic.hpcc` table instead, and `"swift"` is refused. The same tables as a RoCE queue-pair [flow](/docs/configuration/flows), with the same defaults and limits. `retransmit_timeout_ns = 0` is accepted; see [RoCE stages](#roce-stages). |
 
 Lowering rejects `first_flow_id`, `routing`, a nonempty `graph` and a nonempty `paths`: flow identity comes from the collective stage key, and routes come from the topology. An empty `graph = []` or `paths = []` is accepted and has no effect.
 
@@ -516,7 +516,7 @@ Two limits of the zero-send case are recorded rather than fixed: in an all-to-al
 
 ### RoCE stages
 
-With `flow_type = "RoCE"`, each stage is a RoCE queue pair with Go-back-N recovery, as described for [RoCE flows](/docs/configuration/flows#roce-queue-pairs): by default under Mellanox-form DCQCN rate control, fed by the ECN echo on its ACKs and NACKs, or with `congestion_control = "none"` at the host's link rate and with no controller. The collective's tables replace the flow's:
+With `flow_type = "RoCE"`, each stage is a RoCE queue pair with Go-back-N recovery, as described for [RoCE flows](/docs/configuration/flows#roce-queue-pairs): by default under Mellanox-form DCQCN rate control, fed by the ECN echo on its ACKs and NACKs, or with `congestion_control = "none"` at the host's link rate and with no controller. With `recovery = "selective"` a stage uses [selective recovery](/docs/configuration/flows#selective-recovery) instead of Go-back-N. A stage can also use [HPCC](/docs/configuration/flows#hpcc), but not Swift. `tests/hpcc_collectives.rs` runs rings, trees, recursive exchanges and broadcasts over HPCC, some of them with PFC, link credits or packet loss. Scalar, CPU with 1, 2 and 4 workers, Metal and CUDA give the same results. The collective's tables replace the flow's:
 
 ```toml
 [[collective]]
@@ -608,11 +608,11 @@ The dependency columns name the stage's predecessors and its progress through th
 
 Four columns bind each row to the flows it names: `cause_kind` (`tcp`, `roce`, `compute`, or `notify`: what carries the cause), `cause_collective_id` (the collective of a notify cause), and the two delivery hosts `target_node` (the host the row's own stage delivers to; a compute stage's own host) and `cause_target_node` (the host the cause is delivered to). A column that does not apply to a row is 0. The LeanGuard checker `days_collective_check` checks these traces; see [LeanGuard](/docs/verification/leanguard).
 
-`collective_transitions_csv` refuses a run in which a compute stage joins inbound predecessors of two transports (a TCP and a RoCE predecessor) with `CollectiveTraceError::MixedInboundTransports` (`compute stage ... has inbound predecessors of different transports`), because each row has one carrier. Such runs are certified from producer witnesses instead (`days_collective_check witnesses`; see [Replay from producer witnesses](/docs/verification/leanguard#replay-from-producer-witnesses)).
+`collective_transitions_csv` refuses a run in which a compute stage joins inbound predecessors of two transports (a TCP and a RoCE predecessor) with `CollectiveTraceError::MixedInboundTransports` (`compute stage ... has inbound predecessors of different transports`), because each row has one carrier. Such runs are certified from producer witnesses instead (`days_collective_check witnesses`; see [Replay from producer witnesses](/docs/verification/leanguard#replay-from-producer-witnesses)). With `int_bytes_per_hop` above 0, HPCC stages on paths of different length have different pacing intervals, and the collective trace of a compute stage behind them is not written, with the same error. `days_collective_check witnesses` does not support HPCC, so it cannot certify a run with HPCC stages; see [the limits of witness replay](/docs/verification/leanguard#replay-from-producer-witnesses).
 
 ### Backends
 
-Metal and CUDA run collectives, compute stages, counted joins and stage notifies over TCP and RoCE byte-identically to Scalar: complete state and the full-observation measurement planes. They do not return the collective transition records, which are diagnostics; generate those on Scalar or CPU.
+A collective over Swift queue pairs is refused on every backend. Metal and CUDA run collectives, compute stages, counted joins and stage notifies over TCP and RoCE byte-identically to Scalar: complete state and the full-observation measurement planes. They do not return the collective transition records, which are diagnostics; generate those on Scalar or CPU.
 
 ### Errors
 

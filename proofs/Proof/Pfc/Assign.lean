@@ -115,12 +115,12 @@ private theorem bool_size (b : Bool) :
   cases b <;> rfl
 
 private theorem insert_if (acc : Vec NodeId) (c : NodeId) (pause : Bool)
-    (room : acc.val.length < Usize.max) :
+    (room : pause = true → acc.val.length < Usize.max) :
     ∃ out, (if pause then acc.push c else ok acc) = ok out ∧
       out.val = acc.val ++ (if pause then [c] else []) := by
   cases pause
   · exact ⟨acc, rfl, by simp⟩
-  · exact Protocols.success (Vec.push_spec acc c room)
+  · exact Protocols.success (Vec.push_spec acc c (room rfl))
 
 /-- A strictly ordered list is determined by the membership law of the
 specification. No particular implementation of sorting is needed here. -/
@@ -149,20 +149,44 @@ private theorem edit_eq (p : Port) (f : Frame) (left right : List Nat) (b : Bool
   have nr : f.controller ∉ right := fun h => Nat.lt_irrefl _ (large _ h)
   by_cases ha : a = f.controller <;> cases b <;> cases f.header.pause <;> simp_all
 
+/-- The list after the edit fits. A controller that is already in it needs no new place. -/
+def Room (before : List NodeId) (controller : NodeId) (pause : Bool) : Prop :=
+  before.length + pause.toNat ≤ Usize.max + if controller ∈ before then 1 else 0
+
+theorem Room.small {before : List NodeId} {controller : NodeId} {pause : Bool}
+    (h : before.length < Usize.max) : Room before controller pause := by
+  have := pause.toNat_le
+  unfold Room
+  omega
+
+/-- The search finds the controller if it is in the list. -/
+private theorem found_iff {xs : Slice NodeId} {c : NodeId} {k : Usize} {b : Bool}
+    (small : ∀ x ∈ xs.val.take k.val, x.val < c.val)
+    (skip : xs.val.drop k.val = (if b then [c] else []) ++ xs.val.drop (k.val + b.toNat))
+    (large : ∀ x ∈ xs.val.drop (k.val + b.toNat), c.val < x.val) :
+    (if c ∈ xs.val then 1 else 0) = b.toNat := by
+  have mem : c ∈ xs.val ↔ c ∈ xs.val.take k.val ∨ c ∈ xs.val.drop k.val := by
+    rw [← List.mem_append, List.take_append_drop]
+  rw [skip, List.mem_append] at mem
+  have nl : c ∉ xs.val.take k.val := fun h => Nat.lt_irrefl _ (small _ h)
+  have nr : c ∉ xs.val.drop (k.val + b.toNat) := fun h => Nat.lt_irrefl _ (large _ h)
+  cases b <;> simp_all
+
 /-- The generated search and both copy loops terminate and return exactly
-the controller list of the updated priority. One spare slot permits a new
-controller even when the old list is full of smaller controllers. -/
+the controller list of the updated priority, if the new list fits. -/
 theorem assign_refines (p : Port) (f : Frame) (before : Slice NodeId) (controller : NodeId)
     (hbefore : before.val.map (·.val) = p.mask.getD f.header.priority [])
     (hcontroller : controller.val = f.controller)
     (hstrict : (p.mask.getD f.header.priority []).Pairwise (· < ·))
-    (hroom : before.val.length < Usize.max) :
+    (hroom : Room before.val controller f.header.pause) :
     ∃ after, assign before controller f.header.pause = ok after ∧
       after.val.map (·.val) = (f.maskAfter p.mask).getD f.header.priority [] := by
   obtain ⟨k, search, hk, small, stop⟩ :=
     lower_bound before controller 0#usize (Nat.zero_le _) (by simp)
   obtain ⟨b, found, fits, skip, large⟩ := skip_match before controller k hk stop
     (List.pairwise_map.mp (hbefore.symm ▸ hstrict))
+  have hroom : before.val.length + f.header.pause.toNat ≤ Usize.max + b.toNat := by
+    rw [← found_iff small skip large]; exact hroom
   let size := core.convert.num.FromUsizeBool.from
   obtain ⟨n, sub, vn, _⟩ := Protocols.success
     (Usize.sub_spec (x := before.len) (y := size b) (by
@@ -171,19 +195,23 @@ theorem assign_refines (p : Port) (f : Frame) (before : Slice NodeId) (controlle
   obtain ⟨cap, add, _⟩ := Protocols.success
     (Usize.add_spec (x := n) (y := size f.header.pause) (by
       simp only [size, bool_size, Slice.len_val, Slice.length] at vn ⊢
-      have := f.header.pause.toNat_le
       omega))
   obtain ⟨l, copy, vl⟩ := copy_left before k hk (Vec.with_capacity NodeId cap) 0#usize
     (Nat.zero_le _) rfl
-  obtain ⟨mid, ins, vm⟩ := insert_if l controller f.header.pause (by
+  obtain ⟨mid, ins, vm⟩ := insert_if l controller f.header.pause (fun on => by
     rw [vl, List.length_take]
+    rw [on, Bool.toNat_true] at hroom
     omega)
   obtain ⟨j, advanceBy, vj⟩ := Protocols.success
-    (Usize.add_spec (x := k) (y := size b) (by rw [show (size b).val = _ from bool_size b]; omega))
+    (Usize.add_spec (x := k) (y := size b) (by
+      rw [show (size b).val = _ from bool_size b]; exact Nat.le_trans fits before.length_ineq))
   rw [show (size b).val = _ from bool_size b] at vj
   obtain ⟨out, tail, val⟩ := copy_right before mid j (by omega) (by
     rw [vm, vl, List.length_append, List.length_take]
-    split <;> simp only [List.length_nil, List.length_singleton] <;> omega)
+    have : (if f.header.pause then [controller] else []).length = f.header.pause.toNat := by
+      cases f.header.pause <;> rfl
+    rw [this]
+    omega)
   refine ⟨out, ?_, ?_⟩
   · simp +zetaDelta only [assign, search, bind_ok, uncurry, found, lift, sub, add, copy, ins,
       advanceBy, tail]
@@ -202,5 +230,32 @@ theorem assign_refines (p : Port) (f : Frame) (before : Slice NodeId) (controlle
       rw [skip, ← List.append_assoc] at split
       exact (congrArg (List.map (fun x : NodeId => x.val)) split).symm.trans
         (by rw [List.map_append, List.map_append, mapped])
+
+/-- **A call that returned had room.** -/
+theorem assign_room {before : Slice NodeId} {controller : NodeId} {pause : Bool} {after : Vec NodeId}
+    (strict : before.val.Pairwise (fun a b => a.val < b.val))
+    (run : assign before controller pause = ok after) : Room before.val controller pause := by
+  obtain ⟨k, search, hk, small, stop⟩ :=
+    lower_bound before controller 0#usize (Nat.zero_le _) (by simp)
+  obtain ⟨b, found, fits, skip, large⟩ := skip_match before controller k hk stop strict
+  unfold Room
+  rw [found_iff small skip large]
+  let size := core.convert.num.FromUsizeBool.from
+  obtain ⟨n, sub, vn, _⟩ := Protocols.success
+    (Usize.sub_spec (x := before.len) (y := size b) (by
+      simp only [size, bool_size, Slice.len_val, Slice.length]
+      omega))
+  simp only [size, bool_size, Slice.len_val, Slice.length] at vn sub
+  simp only [assign, search, bind_ok, uncurry, found, lift, sub] at run
+  have add := UScalar.add_equiv n (core.convert.num.FromUsizeBool.from pause)
+  cases sum : n + core.convert.num.FromUsizeBool.from pause with
+  | ret m =>
+    have small := m.hBounds
+    rw [sum] at add
+    have eq : m.val = n.val + pause.toNat := by rw [add.2.1, bool_size]
+    have : m.val ≤ Usize.max := by scalar_tac
+    omega
+  | vis e k => rw [sum] at run; simp at run
+  | div => rw [sum] at run; simp at run
 
 end PfcControl.Switch

@@ -107,6 +107,23 @@ theorem u64_checked_add_of_add {x y z : U64} (h : x + y = ok z) :
     U64.checked_add x y = some z := by
   simp only [U64.checked_add, core.num.checked_add_UScalar, h, Option.ofResult, Result.match.ok]
 
+/-- The early return of a refused call. -/
+theorem refused_call {T U : Type} (f : core.result.Result T Unit → Result U) :
+    (core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual T (core.convert.FromSame Unit)
+      (.Err ()) >>= f) = f (.Err ()) := by
+  simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, core.convert.FromSame,
+    core.convert.FromSame.from]
+
+theorem u64_checked_add_none {x y : U64} (h : ¬ x.val + y.val ≤ U64.max) : U64.checked_add x y = none := by
+  cases sum : U64.checked_add x y with
+  | none => rfl
+  | some z =>
+    exfalso
+    apply h
+    have := U64.checked_add_bv_spec x y
+    rw [sum] at this
+    exact this.1
+
 theorem SenderInv.acked_ring_full {g r s} (h : SenderInv g r s) :
     RingInv s.acked s.una_ord.val s.high_ord.val := by
   have hbw := bitmapWords_bounds h.2.2.2.1 h.2.2.2.2.1
@@ -156,7 +173,7 @@ private theorem list_head_of_min {l : List Nat} {x : Nat}
     · have hlt := sortedNodup_lt_all hs x hxr
       omega
 
-private theorem frontier_mul_lt_total {mtu total ord : Nat}
+theorem frontier_mul_lt_total {mtu total ord : Nat}
     (hmtu : 0 < mtu) (hlt : ord < totalPackets mtu total) :
     ord * mtu < total := by
   unfold totalPackets at hlt
@@ -165,13 +182,13 @@ private theorem frontier_mul_lt_total {mtu total ord : Nat}
   rw [Nat.add_mul, Nat.one_mul] at h1
   omega
 
-private theorem frontier_le_monotone {mtu total a b : Nat} (hle : a ≤ b) :
+theorem frontier_le_monotone {mtu total a b : Nat} (hle : a ≤ b) :
     frontierBytes mtu total a ≤ frontierBytes mtu total b := by
   unfold frontierBytes
   have := Nat.mul_le_mul_right mtu hle
   omega
 
-private theorem ordOfFrontier_of_aligned {mtu total psn : Nat}
+theorem ordOfFrontier_of_aligned {mtu total psn : Nat}
     (hmtu : 0 < mtu) (hle : psn ≤ total) (halign : psn = total ∨ psn % mtu = 0) :
     ordOfFrontier mtu total psn ≤ totalPackets mtu total ∧
     frontierBytes mtu total (ordOfFrontier mtu total psn) = psn := by
@@ -530,28 +547,11 @@ theorem settle_selective_sender_refines {g r s} {ackSize : Nat}
 
 /-! ## `exhaust_selective_sender` -/
 
-theorem exhaust_selective_sender_refines {g r s} (h : SenderInv g r s) (cancelActive : Bool)
-    (hnotcomp : s.una_ord.val < totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val)
-    (hgenFit : s.timer_generation.val + 1 ≤ U64.max) :
-    ∃ superseded r' s',
-      exhaust_selective_sender r s cancelActive = ok (.Ok superseded, r', s') ∧
-      SenderInv g r' s' ∧
-      CursorLeMin s' ∧
-      s'.exhausted = true ∧
-      s'.una_ord = s.una_ord ∧
-      s'.high_ord = s.high_ord ∧
-      s'.acked = s.acked ∧
-      sliceSet s'.pending_repairs s'.una_ord.val s'.high_ord.val = [] ∧
-      s'.pending_repair_count = 0#u32 ∧
-      s'.repair_cursor = s.una_ord ∧
-      s'.timer_generation.val = s.timer_generation.val + 1 ∧
-      s'.active_timer_generation = 0#u64 ∧
-      r'.rto_deadline_ns = 0#u64 ∧
-      r'.window_parked = false ∧
-      r'.snd_una = r.snd_una ∧
-      r'.next_psn = r.next_psn ∧
-      superseded = (if cancelActive && (s.active_timer_generation != 0#u64) then some r.rto_deadline_ns else none) := by
-  unfold exhaust_selective_sender
+theorem exhaust_loop (s : RoceSelectiveSenderState) :
+    ∃ pr', exhaust_selective_sender_loop s 0#usize =
+        ok (s.flow, s.reorder_packets, s.retry_limit, s.una_ord, s.high_ord, s.acked,
+          pr', s.timer_generation, s.active_timer_generation, s.retry_count, s.exhausted, s.first_send_time_ns) ∧
+      pr'.length = s.pending_repairs.length ∧ ∀ w < pr'.length, wordVal pr' w = 0 := by
   -- Loop zeroes `s.pending_repairs`:
   have hloop : ∀ k (st : RoceSelectiveSenderState) (i : Usize),
       st.pending_repairs.length = s.pending_repairs.length →
@@ -598,8 +598,37 @@ theorem exhaust_selective_sender_refines {g r s} (h : SenderInv g r s) (cancelAc
         have hzw := hz w (by omega)
         simp only [wordVal, List.getElem?_eq_getElem hltw_old, Option.map_some, Option.getD_some] at hzw
         exact hzw
-  obtain ⟨pr', hloopRun, hprLen, hprZero⟩ := hloop s.pending_repairs.length s 0#usize rfl (by simp) (by simp)
+  exact hloop s.pending_repairs.length s 0#usize rfl (by simp) (by simp)
     ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ (fun _ h => by simp [show (0#usize).val = 0 from rfl] at h)
+
+/-- `exhaust_selective_sender`, with every field of the state that it returns. -/
+theorem exhaust_selective_sender_full {g r s} (h : SenderInv g r s) (cancelActive : Bool)
+    (hnotcomp : s.una_ord.val < totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val)
+    (hgenFit : s.timer_generation.val + 1 ≤ U64.max) :
+    ∃ superseded r' s',
+      exhaust_selective_sender r s cancelActive = ok (.Ok superseded, r', s') ∧
+      SenderInv g r' s' ∧
+      CursorLeMin s' ∧
+      s'.exhausted = true ∧
+      s'.una_ord = s.una_ord ∧
+      s'.high_ord = s.high_ord ∧
+      s'.acked = s.acked ∧
+      sliceSet s'.pending_repairs s'.una_ord.val s'.high_ord.val = [] ∧
+      s'.pending_repair_count = 0#u32 ∧
+      s'.repair_cursor = s.una_ord ∧
+      s'.timer_generation.val = s.timer_generation.val + 1 ∧
+      s'.active_timer_generation = 0#u64 ∧
+      r'.rto_deadline_ns = 0#u64 ∧
+      r'.window_parked = false ∧
+      r'.snd_una = r.snd_una ∧
+      r'.next_psn = r.next_psn ∧
+      superseded = (if cancelActive && (s.active_timer_generation != 0#u64) then some r.rto_deadline_ns else none) ∧
+      r' = {r with rto_deadline_ns := 0#u64, window_parked := false} ∧
+      ∃ m gen, s' = {s with
+        pending_repairs := m, pending_repair_count := 0#u32, repair_cursor := s.una_ord
+        timer_generation := gen, active_timer_generation := 0#u64, exhausted := true} := by
+  unfold exhaust_selective_sender
+  obtain ⟨pr', hloopRun, hprLen, hprZero⟩ := exhaust_loop s
   obtain ⟨gen1, hgen1, vgen1⟩ := success (U64.add_spec (x := s.timer_generation) (y := 1#u64) hgenFit)
   rw [show (1#u64).val = 1 from rfl] at vgen1
   have hchk : U64.checked_add s.timer_generation 1#u64 = some gen1 := u64_checked_add_of_add hgen1
@@ -639,7 +668,7 @@ theorem exhaust_selective_sender_refines {g r s} (h : SenderInv g r s) (cancelAc
       exhausted := true
       first_send_time_ns := s.first_send_time_ns }
   refine ⟨sup, r', s', rfl, ?_, fun x hx => by dsimp only [s'] at hx; rw [hemp] at hx; simp [mem] at hx,
-    rfl, rfl, rfl, rfl, hemp, rfl, rfl, vgen1, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    rfl, rfl, rfl, rfl, hemp, rfl, rfl, vgen1, rfl, rfl, rfl, rfl, rfl, rfl, rfl, _, _, rfl⟩
   refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
     h.2.2.2.2.2.2.1, by rw [hprLen]; exact h.2.2.2.2.2.2.2.1,
     h.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.1,
@@ -653,22 +682,45 @@ theorem exhaust_selective_sender_refines {g r s} (h : SenderInv g r s) (cancelAc
     h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
     h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2⟩
 
+theorem exhaust_selective_sender_refines {g r s} (h : SenderInv g r s) (cancelActive : Bool)
+    (hnotcomp : s.una_ord.val < totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val)
+    (hgenFit : s.timer_generation.val + 1 ≤ U64.max) :
+    ∃ superseded r' s',
+      exhaust_selective_sender r s cancelActive = ok (.Ok superseded, r', s') ∧
+      SenderInv g r' s' ∧
+      CursorLeMin s' ∧
+      s'.exhausted = true ∧
+      s'.una_ord = s.una_ord ∧
+      s'.high_ord = s.high_ord ∧
+      s'.acked = s.acked ∧
+      sliceSet s'.pending_repairs s'.una_ord.val s'.high_ord.val = [] ∧
+      s'.pending_repair_count = 0#u32 ∧
+      s'.repair_cursor = s.una_ord ∧
+      s'.timer_generation.val = s.timer_generation.val + 1 ∧
+      s'.active_timer_generation = 0#u64 ∧
+      r'.rto_deadline_ns = 0#u64 ∧
+      r'.window_parked = false ∧
+      r'.snd_una = r.snd_una ∧
+      r'.next_psn = r.next_psn ∧
+      superseded = (if cancelActive && (s.active_timer_generation != 0#u64) then some r.rto_deadline_ns else none) := by
+  obtain ⟨superseded, r', s', run, inv, cur, a, b, c, d, e, f, k, l, m, n, o, p, q, t, -⟩ :=
+    exhaust_selective_sender_full h cancelActive hnotcomp hgenFit
+  exact ⟨superseded, r', s', run, inv, cur, a, b, c, d, e, f, k, l, m, n, o, p, q, t⟩
+
 /-! ## `apply_selective_ack` (OR-only positive evidence, repair cancellation, timer reset iff `una` advances) -/
 
 /-- Core body of `apply_selective_ack` after validating `cack_ord`, `trigger_ord`, `sack_base_ord`,
 and `legal_ack_anchor`. Factored so both the `acknowledgment = total_bytes` and
 `acknowledgment % mtu_bytes = 0` branches share one proof. -/
-private theorem apply_selective_ack_core {g r s} (h : SenderInv g r s) (hcm : CursorLeMin s)
+theorem apply_selective_ack_core {g r s} (h : SenderInv g r s) (hcm : CursorLeMin s)
     (hdr : RoceSelectiveAckHeader) (cackU trigU sackBaseU nowNs : U64)
-    (hleg : legalAckAnchor cackU.val trigU.val sackBaseU.val s.high_ord.val s.reorder_packets.val = true)
-    (hgenFit : s.timer_generation.val + 1 ≤ U64.max)
-    (hnowFit : nowNs.val + r.rto_ns.val ≤ U64.max) :
+    (hleg : legalAckAnchor cackU.val trigU.val sackBaseU.val s.high_ord.val s.reorder_packets.val = true) :
     let baseUna := max s.una_ord.val cackU.val
     let rawEv := insertOrd trigU.val (decodeSackBits sackBaseU.val hdr.sack_bitmap.val)
     let inFlight := rawEv.filter (fun x => decide (baseUna ≤ x ∧ x < s.high_ord.val))
     let merged := unionOrd (filterGe baseUna (sliceSet s.acked s.una_ord.val s.high_ord.val)) inFlight
     let cp := closePrefix baseUna s.high_ord.val merged
-    ∃ (upd : SelectiveAckUpdate) (r' : RoceGenerator) (s' : RoceSelectiveSenderState),
+    ∃ (res : core.result.Result (Option SelectiveAckUpdate) Unit) (r' : RoceGenerator) (s' : RoceSelectiveSenderState),
       (if s.exhausted then
         ok (core.result.Result.Ok (E := Unit) (some
           ({ old_una_ord := s.una_ord, old_snd_una := r.snd_una, trigger_ord := trigU,
@@ -749,8 +801,9 @@ private theorem apply_selective_ack_core {g r s} (h : SenderInv g r s) (hcm : Cu
             { r with snd_una := i8 },
             { s with
               una_ord := i6, acked := s6, pending_repairs := s7, pending_repair_count := i7,
-              repair_cursor := i9 })) = ok (.Ok (some upd), r', s') ∧
-      SenderInv g r' s' ∧
+              repair_cursor := i9 })) = ok (res, r', s') ∧
+      ((res = .Err () ∧ ¬(s.timer_generation.val + 1 ≤ U64.max ∧ nowNs.val + r.rto_ns.val ≤ U64.max)) ∨
+      ∃ upd, res = .Ok (some upd) ∧ upd.old_snd_una = r.snd_una ∧ SenderInv g r' s' ∧
       CursorLeMin s' ∧
       (if s.exhausted then r' = r ∧ s' = s ∧ upd.una_advanced = false ∧
           upd.superseded_deadline_ns = none ∧ upd.armed_deadline_ns = none
@@ -779,7 +832,13 @@ private theorem apply_selective_ack_core {g r s} (h : SenderInv g r s) (hcm : Cu
           s'.active_timer_generation = s.active_timer_generation ∧
           r'.rto_deadline_ns = r.rto_deadline_ns ∧
           upd.superseded_deadline_ns = none ∧
-          upd.armed_deadline_ns = none)) := by
+          upd.armed_deadline_ns = none) ∧
+        (cp.1 > s.una_ord.val → upd.superseded_deadline_ns =
+          (if s.una_ord < s.high_ord then some r.rto_deadline_ns else none)) ∧
+        (∃ a b, r' = {r with snd_una := a, rto_deadline_ns := b}) ∧
+        ∃ a b m n c i j k, s' = {s with
+          una_ord := a, acked := b, pending_repairs := m, pending_repair_count := n, repair_cursor := c
+          timer_generation := i, active_timer_generation := j, retry_count := k})) := by
   cases hexh : s.exhausted
   · simp only [Bool.false_eq_true, ↓reduceIte]
     have hack_full := h.acked_ring_full
@@ -1158,20 +1217,31 @@ private theorem apply_selective_ack_core {g r s} (h : SenderInv g r s) (hcm : Cu
     -- Split on whether `unaOut > s.una_ord`:
     by_cases hadv : s.una_ord.val < cp.1
     · have hadv' : unaOut > s.una_ord := by rw [gt_iff_lt, UScalar.lt_equiv, vunaOut]; exact hadv
-      obtain ⟨gen1, hgen1, vgen1⟩ := success (U64.add_spec (x := s.timer_generation) (y := 1#u64) hgenFit)
-      rw [show (1#u64).val = 1 from rfl] at vgen1
-      have hchk_g : U64.checked_add s.timer_generation 1#u64 = some gen1 := u64_checked_add_of_add hgen1
       set sup := if s.una_ord < s.high_ord then some r.rto_deadline_ns else none
       have hsup_ite : (if s.una_ord < s.high_ord then ok (some r.rto_deadline_ns) else ok none) = ok sup := by
         dsimp only [sup]; split <;> rfl
+      by_cases hgenFit : s.timer_generation.val + 1 ≤ U64.max
+      case neg =>
+        have hchk_g : U64.checked_add s.timer_generation 1#u64 = none := u64_checked_add_none hgenFit
+        simp only [hadv', ↓reduceIte, hsup_ite, lift, hchk_g, core.option.Option.ok_or,
+          core.result.Result.Insts.CoreOpsTry.branch, bind_ok]
+        exact ⟨.Err (), _, _, refused_call _, .inl ⟨rfl, fun fit => hgenFit fit.1⟩⟩
+      obtain ⟨gen1, hgen1, vgen1⟩ := success (U64.add_spec (x := s.timer_generation) (y := 1#u64) hgenFit)
+      rw [show (1#u64).val = 1 from rfl] at vgen1
+      have hchk_g : U64.checked_add s.timer_generation 1#u64 = some gen1 := u64_checked_add_of_add hgen1
       simp only [hadv', ↓reduceIte, hsup_ite, lift, hchk_g, core.option.Option.ok_or,
         core.result.Result.Insts.CoreOpsTry.branch, bind_ok]
       by_cases hrem : cp.1 < s.high_ord.val
       · have hrem' : unaOut < s.high_ord := by rw [UScalar.lt_equiv, vunaOut]; exact hrem
+        by_cases hnowFit : nowNs.val + r.rto_ns.val ≤ U64.max
+        case neg =>
+          have hchk_d : U64.checked_add nowNs r.rto_ns = none := u64_checked_add_none hnowFit
+          simp only [hrem', ↓reduceIte, hchk_d, bind_ok]
+          exact ⟨.Err (), _, _, refused_call _, .inl ⟨rfl, fun fit => hnowFit fit.2⟩⟩
         obtain ⟨dl1, hdl1, vdl1⟩ := success (U64.add_spec (x := nowNs) (y := r.rto_ns) hnowFit)
         have hchk_d : U64.checked_add nowNs r.rto_ns = some dl1 := u64_checked_add_of_add hdl1
         simp only [hrem', ↓reduceIte, hchk_d, bind_ok]
-        refine ⟨_, _, _, rfl, ?_, hcm_next, ?_⟩
+        refine ⟨_, _, _, rfl, .inr ⟨_, rfl, rfl, ?_, hcm_next, ?_⟩⟩
         · refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
             hlena_out, hlenr_out, by dsimp only; omega, h.2.2.2.2.2.2.2.2.2.1, hspan_out,
             vsndUna, h.2.2.2.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
@@ -1182,10 +1252,10 @@ private theorem apply_selective_ack_core {g r s} (h : SenderInv g r s) (hcm : Cu
             h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2⟩
         · refine ⟨vunaOut, by rw [vsndUna, vunaOut], rfl, by rw [vunaOut, ← vnewUna, hA4_set],
             by rw [vunaOut, hsetr4], by simp [hadv],
-            fun _ => ⟨rfl, vgen1, by simp [hrem, vdl1]⟩, fun heq => by omega⟩
+            fun _ => ⟨rfl, vgen1, by simp [hrem, vdl1]⟩, fun heq => by omega, fun _ => rfl, ⟨_, _, rfl⟩, _, _, _, _, _, _, _, _, rfl⟩
       · have hnotrem : ¬ unaOut < s.high_ord := by rw [UScalar.lt_equiv, vunaOut]; omega
         simp only [hnotrem, ↓reduceIte]
-        refine ⟨_, _, _, rfl, ?_, hcm_next, ?_⟩
+        refine ⟨_, _, _, rfl, .inr ⟨_, rfl, rfl, ?_, hcm_next, ?_⟩⟩
         · refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
             hlena_out, hlenr_out, by dsimp only; omega, h.2.2.2.2.2.2.2.2.2.1, hspan_out,
             vsndUna, h.2.2.2.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
@@ -1196,11 +1266,11 @@ private theorem apply_selective_ack_core {g r s} (h : SenderInv g r s) (hcm : Cu
             h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2⟩
         · refine ⟨vunaOut, by rw [vsndUna, vunaOut], rfl, by rw [vunaOut, ← vnewUna, hA4_set],
             by rw [vunaOut, hsetr4], by simp [hadv],
-            fun _ => ⟨rfl, vgen1, by simp [hrem]⟩, fun heq => by omega⟩
+            fun _ => ⟨rfl, vgen1, by simp [hrem]⟩, fun heq => by omega, fun _ => rfl, ⟨_, _, rfl⟩, _, _, _, _, _, _, _, _, rfl⟩
     · have hnotadv : ¬ unaOut > s.una_ord := by rw [gt_iff_lt, UScalar.lt_equiv, vunaOut]; omega
       have hcp_eq : cp.1 = s.una_ord.val := by omega
       simp only [hnotadv, ↓reduceIte]
-      refine ⟨_, _, _, rfl, ?_, hcm_next, ?_⟩
+      refine ⟨_, _, _, rfl, .inr ⟨_, rfl, rfl, ?_, hcm_next, ?_⟩⟩
       · refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
           hlena_out, hlenr_out, by dsimp only; omega, h.2.2.2.2.2.2.2.2.2.1, hspan_out,
           vsndUna, h.2.2.2.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
@@ -1212,9 +1282,9 @@ private theorem apply_selective_ack_core {g r s} (h : SenderInv g r s) (hcm : Cu
           h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2⟩
       · refine ⟨vunaOut, by rw [vsndUna, vunaOut], rfl, by rw [vunaOut, ← vnewUna, hA4_set],
           by rw [vunaOut, hsetr4], by simp [hadv], fun hlt => by omega,
-          fun _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
+          fun _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, fun hlt => by omega, ⟨_, _, rfl⟩, _, _, _, _, _, _, _, _, rfl⟩
   · simp only [↓reduceIte]
-    exact ⟨_, r, s, rfl, h, hcm, rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨_, r, s, rfl, .inr ⟨_, rfl, rfl, h, hcm, rfl, rfl, rfl, rfl, rfl⟩⟩
 
 /-- Shipped `apply_selective_ack` refines `SelectiveSpec.onAck`:
 - rejects malformed / unaligned / illegal-anchor ACKs with zero state change,
@@ -1384,13 +1454,14 @@ theorem apply_selective_ack_refines {g r s} (h : SenderInv g r s) (hcm : CursorL
           simp only [bind_ok]
           by_cases hleg : legalAckAnchor cackU.val trigU.val sackBaseU.val s.high_ord.val s.reorder_packets.val = true
           · simp only [hleg, ↓reduceIte]
-            obtain ⟨upd, r', s', hcore, hinv', hcm', hpost⟩ :=
-              apply_selective_ack_core h hcm hdr cackU trigU sackBaseU nowNs hleg hgenFit hnowFit
+            obtain ⟨_, r', s', hcore, hpost⟩ :=
+              apply_selective_ack_core h hcm hdr cackU trigU sackBaseU nowNs hleg
+            obtain ⟨upd, rfl, -, hinv', hcm', hpost⟩ := hpost.resolve_left fun bad => bad.2 ⟨hgenFit, hnowFit⟩
             simp only [lift, bind_ok] at hcore
             refine ⟨some upd, r', s', hcore, hinv', hcm', ?_⟩
             cases hexh : s.exhausted
             · simp only [hexh, Bool.false_eq_true, ↓reduceIte] at hpost
-              obtain ⟨huna', _, hhi', hack', hrep', hadv', _, heq_una⟩ := hpost
+              obtain ⟨huna', _, hhi', hack', hrep', hadv', _, heq_una, _⟩ := hpost
               set baseUna := max s.una_ord.val cackU.val
               set rawEv := insertOrd trigU.val (decodeSackBits sackBaseU.val hdr.sack_bitmap.val)
               set inFlight := rawEv.filter (fun x => decide (baseUna ≤ x ∧ x < s.high_ord.val))
@@ -1463,7 +1534,7 @@ theorem apply_selective_ack_refines {g r s} (h : SenderInv g r s) (hcm : CursorL
 
 /-- Shared scheduling path in `apply_selective_nack` after confirming `target_ord` is unacked
 and not already queued (and not exhausting at `retry_limit`). -/
-private theorem apply_selective_nack_schedule {g r s} (h : SenderInv g r s) (hcm : CursorLeMin s)
+theorem apply_selective_nack_schedule {g r s} (h : SenderInv g r s) (hcm : CursorLeMin s)
     (targetU nowNs : U64)
     (hexh : s.exhausted = false)
     (huna_le : s.una_ord.val ≤ targetU.val) (hlt_hi : targetU.val < s.high_ord.val)
@@ -1518,20 +1589,31 @@ private theorem apply_selective_nack_schedule {g r s} (h : SenderInv g r s) (hcm
       s'.una_ord = s.una_ord ∧ s'.high_ord = s.high_ord ∧ s'.acked = s.acked ∧
       sliceSet s'.pending_repairs s'.una_ord.val s'.high_ord.val =
         insertOrd targetU.val (sliceSet s.pending_repairs s.una_ord.val s.high_ord.val) ∧
-      upd.target_ord = targetU ∧ upd.scheduled_repair = true ∧ upd.exhausted_now = false := by
+      (upd.target_ord = targetU ∧ upd.scheduled_repair = true ∧ upd.exhausted_now = false) ∧
+      upd.superseded_deadline_ns =
+        (if s.active_timer_generation != 0#u64 then some r.rto_deadline_ns else none) ∧
+      ∃ d m n c i k, upd.armed_deadline_ns = some d ∧ d.val = nowNs.val + r.rto_ns.val ∧
+        r' = {r with rto_deadline_ns := d} ∧
+        s' = {s with
+          pending_repairs := m, pending_repair_count := n, repair_cursor := c, timer_generation := i
+          active_timer_generation := i, retry_count := k} ∧
+        i.val = s.timer_generation.val + 1 ∧
+        k.val = if targetU = s.una_ord then s.retry_count.val + 1 else s.retry_count.val := by
   have hrep_ring := h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   have hdisj0 := h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   have hrc0 := h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   have hret_res : ∃ ret1 : U32,
       (if targetU = s.una_ord then s.retry_count + 1#u32 else ok s.retry_count) = ok ret1 ∧
-      ret1.val ≤ s.retry_limit.val := by
+      ret1.val ≤ s.retry_limit.val ∧
+      ret1.val = if targetU = s.una_ord then s.retry_count.val + 1 else s.retry_count.val := by
     by_cases heq : targetU = s.una_ord
     · have hlt := hretry_ok heq
       obtain ⟨ret1, hret1, vret1⟩ := success (U32.add_spec (x := s.retry_count) (y := 1#u32) (by
         rw [show (1#u32).val = 1 from rfl, U32.max_eq]; have := U32.le_max s.retry_limit; omega))
-      exact ⟨ret1, by simp [heq, hret1], by rw [vret1]; change s.retry_count.val + 1 ≤ _; omega⟩
-    · exact ⟨s.retry_count, by simp [heq], h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1⟩
-  obtain ⟨ret1, hret_run, hret_le⟩ := hret_res
+      exact ⟨ret1, by simp [heq, hret1], by rw [vret1]; change s.retry_count.val + 1 ≤ _; omega,
+        by rw [ite_eq_left heq, vret1]; rfl⟩
+    · exact ⟨s.retry_count, by simp [heq], h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, by rw [ite_eq_right heq]⟩
+  obtain ⟨ret1, hret_run, hret_le, hret_val⟩ := hret_res
   obtain ⟨_, sR1, hsetRun, _, hringr1, hsetr1⟩ := ring_set_refines s.pending_repairs targetU hrep_ring huna_le hlt_hi
   have hlenr1 : sR1.length = s.pending_repairs.length := by
     obtain ⟨_, w1, h1, h1l, _⟩ := ring_set_spec s.pending_repairs targetU hrep_ring.1 hrep_ring.2.1
@@ -1635,7 +1717,8 @@ private theorem apply_selective_nack_schedule {g r s} (h : SenderInv g r s) (hcm
   refine ⟨{ target_ord := targetU, scheduled_repair := true, exhausted_now := false,
             superseded_deadline_ns := sup, armed_deadline_ns := some dl1 },
     { r with rto_deadline_ns := dl1 }, s1, rfl, ?_,
-    fun x hx => hcm1 x hx, rfl, rfl, rfl, hsetr1, rfl, rfl, rfl⟩
+    fun x hx => hcm1 x hx, rfl, rfl, rfl, hsetr1, ⟨rfl, rfl, rfl⟩, rfl,
+    _, _, _, _, _, _, rfl, vdl1, rfl, rfl, vgen1, hret_val⟩
   refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
     h.2.2.2.2.2.2.1, by dsimp only [s1]; rw [hlenr1]; exact h.2.2.2.2.2.2.2.1,
     h.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.1,
@@ -1724,7 +1807,7 @@ theorem apply_selective_nack_refines {g r s} (h : SenderInv g r s) (hcm : Cursor
                         · dsimp only at h2; rw [heq_una] at hackf; rw [hackf] at h2; simp at h2
                       · intro x hx; rw [hemp'] at hx; simp [mem] at hx
                     · simp only [hlim, ↓reduceIte]
-                      obtain ⟨upd, r', s', hrun, hinv', hcm', huna', hhi', hack', hset', hto, _, _⟩ :=
+                      obtain ⟨upd, r', s', hrun, hinv', hcm', huna', hhi', hack', hset', ⟨hto, _, _⟩, _⟩ :=
                         apply_selective_nack_schedule h hcm s.una_ord nowNs hexh (by omega) (by rw [← heq_una]; exact hlt_hi)
                           (by rw [heq_una] at hackf; exact hackf) (by rw [heq_una] at hrepf; exact hrepf) (fun _ => by omega) hgenFit hnowFit
                       simp only [↓reduceIte, UScalar.lt_equiv, hexh] at hrun
@@ -1740,7 +1823,7 @@ theorem apply_selective_nack_refines {g r s} (h : SenderInv g r s) (hcm : Cursor
                         · exact Or.inl (congrArg UScalar.val hto.symm)
                         · exact Or.inr hm
                   · simp only [heq_una, ↓reduceIte]
-                    obtain ⟨upd, r', s', hrun, hinv', hcm', huna', hhi', hack', hset', hto, _, _⟩ :=
+                    obtain ⟨upd, r', s', hrun, hinv', hcm', huna', hhi', hack', hset', ⟨hto, _, _⟩, _⟩ :=
                       apply_selective_nack_schedule h hcm targetU nowNs hexh huna_le hlt_hi hackf hrepf
                         (fun heq => absurd heq heq_una) hgenFit hnowFit
                     simp only [heq_una, ↓reduceIte, UScalar.lt_equiv, hexh] at hrun
@@ -1789,7 +1872,7 @@ theorem live_selective_timeout_refines {g r s} (token : event.PayloadId) (nowNs 
 - otherwise schedules exactly `[una_ord, high_ord) \ acked` in strictly increasing order
   (`repair_cursor = una_ord`, restoring `CursorLeMin`), increments `retry_count`, and re-arms
   the generation-tagged timer at `now_ns + rto_ns`. -/
-theorem apply_selective_timeout_refines {g r s} (h : SenderInv g r s)
+theorem apply_selective_timeout_full {g r s} (h : SenderInv g r s)
     (hexh : s.exhausted = false) (huna_lt : s.una_ord.val < s.high_ord.val)
     (nowNs : U64)
     (hgenFit : s.timer_generation.val + 1 ≤ U64.max)
@@ -1797,7 +1880,7 @@ theorem apply_selective_timeout_refines {g r s} (h : SenderInv g r s)
     ∃ upd r' s', apply_selective_timeout r s nowNs = ok (.Ok upd, r', s') ∧
       SenderInv g r' s' ∧ CursorLeMin s' ∧
       s'.una_ord = s.una_ord ∧ s'.high_ord = s.high_ord ∧ s'.acked = s.acked ∧
-      if s.retry_count.val ≥ s.retry_limit.val then
+      (if s.retry_count.val ≥ s.retry_limit.val then
         upd.exhausted_now = true ∧ upd.armed_deadline_ns = none ∧
         s'.exhausted = true ∧ s'.active_timer_generation = 0#u64 ∧ r'.rto_deadline_ns = 0#u64 ∧
         sliceSet s'.pending_repairs s'.una_ord.val s'.high_ord.val = []
@@ -1811,17 +1894,23 @@ theorem apply_selective_timeout_refines {g r s} (h : SenderInv g r s)
         r'.rto_deadline_ns.val = nowNs.val + r.rto_ns.val ∧
         upd.armed_deadline_ns = some r'.rto_deadline_ns ∧
         sliceSet s'.pending_repairs s'.una_ord.val s'.high_ord.val =
-          diffOrd (rangeOrd s.una_ord.val s.high_ord.val) (sliceSet s.acked s.una_ord.val s.high_ord.val) := by
+          diffOrd (rangeOrd s.una_ord.val s.high_ord.val) (sliceSet s.acked s.una_ord.val s.high_ord.val)) ∧
+      (∃ d w, r' = {r with rto_deadline_ns := d, window_parked := w} ∧ (upd.exhausted_now = false → w = r.window_parked)) ∧
+      ∃ m n c i j k e, s' = {s with
+        pending_repairs := m, pending_repair_count := n, repair_cursor := c, timer_generation := i
+        active_timer_generation := j, retry_count := k, exhausted := e} ∧
+        (upd.exhausted_now = true → i.val = s.timer_generation.val + 1 ∧ k = s.retry_count) := by
   unfold apply_selective_timeout
   simp only [ge_iff_le, UScalar.le_equiv]
   have hnotcomp : s.una_ord.val < totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val := by
     have := h.2.2.2.2.2.2.2.2.2.1; omega
   by_cases hlim : s.retry_limit.val ≤ s.retry_count.val
   · simp only [hlim, ↓reduceIte]
-    obtain ⟨sup, r', s', hexRun, hinv', hcm', hex', huna', hhi', hack', hemp', _, _, _, hact', hdl', _⟩ :=
-      exhaust_selective_sender_refines h false hnotcomp hgenFit
+    obtain ⟨sup, r', s', hexRun, hinv', hcm', hex', huna', hhi', hack', hemp', _, _, hgen', hact', hdl', _, _, _, _,
+        rfl, m, gen, rfl⟩ := exhaust_selective_sender_full h false hnotcomp hgenFit
     simp only [hexRun, bind_ok, uncurry_apply_pair, core.result.Result.Insts.CoreOpsTry.branch]
-    exact ⟨_, r', s', rfl, hinv', hcm', huna', hhi', hack', rfl, rfl, hex', hact', hdl', hemp'⟩
+    exact ⟨_, _, _, rfl, hinv', hcm', huna', hhi', hack', ⟨rfl, rfl, hex', hact', hdl', hemp'⟩,
+      ⟨_, _, rfl, fun no => by cases no⟩, _, _, _, _, _, _, _, rfl, fun _ => ⟨hgen', rfl⟩⟩
   · simp only [hlim, ↓reduceIte]
     obtain ⟨ret1, hret1, vret1⟩ := success (U32.add_spec (x := s.retry_count) (y := 1#u32) (by
       rw [show (1#u32).val = 1 from rfl, U32.max_eq]; have := U32.le_max s.retry_limit; omega))
@@ -1851,7 +1940,8 @@ theorem apply_selective_timeout_refines {g r s} (h : SenderInv g r s)
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hx
       exact hx.1.1
     refine ⟨_, { r with rto_deadline_ns := dl1 }, s1, rfl, ?_, hcm1, rfl, rfl, rfl,
-      rfl, hexh, vret1, rfl, vgen1, rfl, vdl1, rfl, hsetr1⟩
+      ⟨rfl, hexh, vret1, rfl, vgen1, rfl, vdl1, rfl, hsetr1⟩, ⟨_, _, rfl, fun _ => rfl⟩,
+      _, _, _, _, _, _, _, rfl, fun no => by cases no⟩
     refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
       h.2.2.2.2.2.2.1, by dsimp only [s1]; rw [hlenr1]; exact h.2.2.2.2.2.2.2.1,
       h.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.1,
@@ -1862,6 +1952,33 @@ theorem apply_selective_timeout_refines {g r s} (h : SenderInv g r s)
       by simp [s1, hexh, vgen1, huna_lt], by simp [s1],
       h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
       h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2⟩
+
+theorem apply_selective_timeout_refines {g r s} (h : SenderInv g r s)
+    (hexh : s.exhausted = false) (huna_lt : s.una_ord.val < s.high_ord.val)
+    (nowNs : U64)
+    (hgenFit : s.timer_generation.val + 1 ≤ U64.max)
+    (hnowFit : nowNs.val + r.rto_ns.val ≤ U64.max) :
+    ∃ upd r' s', apply_selective_timeout r s nowNs = ok (.Ok upd, r', s') ∧
+      SenderInv g r' s' ∧ CursorLeMin s' ∧
+      s'.una_ord = s.una_ord ∧ s'.high_ord = s.high_ord ∧ s'.acked = s.acked ∧
+      if s.retry_count.val ≥ s.retry_limit.val then
+        upd.exhausted_now = true ∧ upd.armed_deadline_ns = none ∧
+        s'.exhausted = true ∧ s'.active_timer_generation = 0#u64 ∧ r'.rto_deadline_ns = 0#u64 ∧
+        sliceSet s'.pending_repairs s'.una_ord.val s'.high_ord.val = []
+      else
+        upd.exhausted_now = false ∧
+        s'.exhausted = false ∧
+        s'.retry_count.val = s.retry_count.val + 1 ∧
+        s'.repair_cursor = s.una_ord ∧
+        s'.timer_generation.val = s.timer_generation.val + 1 ∧
+        s'.active_timer_generation = s'.timer_generation ∧
+        r'.rto_deadline_ns.val = nowNs.val + r.rto_ns.val ∧
+        upd.armed_deadline_ns = some r'.rto_deadline_ns ∧
+        sliceSet s'.pending_repairs s'.una_ord.val s'.high_ord.val =
+          diffOrd (rangeOrd s.una_ord.val s.high_ord.val) (sliceSet s.acked s.una_ord.val s.high_ord.val) := by
+  obtain ⟨upd, r', s', run, inv, cur, a, b, c, spec, -⟩ :=
+    apply_selective_timeout_full h hexh huna_lt nowNs hgenFit hnowFit
+  exact ⟨upd, r', s', run, inv, cur, a, b, c, spec⟩
 
 /-! ## `RoceSelectiveSenderView.of` -/
 

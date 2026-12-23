@@ -34,7 +34,7 @@ theorem Took.policy {policy policy' : Policy} {x y : Rust} {node : image.NodeDes
     {parent : event.Event} {before out : alloc.vec.Vec event.Event} {slot : Nat} {R N : Row Kept}
     (T : Took sentBits HPCC SPRAY policy x y node parent before out slot R N)
     (pick : policy.pick R.rest = policy'.pick R.rest) (start : policy.start R.rest = policy'.start R.rest)
-    (sends : policy.sends R.rest = policy'.sends R.rest) :
+    (sends : policy.sends R.rest = policy'.sends R.rest) (owes : policy.owes R.rest = policy'.owes R.rest) :
     Took sentBits HPCC SPRAY policy' x y node parent before out slot R N := by
   have counts : (counting HPCC policy).start R.rest = (counting HPCC policy').start R.rest := by
     funext seen i a; simp only [counting, start]
@@ -42,9 +42,9 @@ theorem Took.policy {policy policy' : Policy} {x y : Rust} {node : image.NodeDes
   | idle moved free nothing after packets none records silent =>
     exact .idle moved free (pick ▸ nothing) after packets none records silent
   | serve moved free picks at' fits after stored named store frame novel table source choice path arrives departs
-      started prior send records handed silent =>
+      started prior send records handed settled silent =>
     exact .serve moved free (pick ▸ picks) at' fits (counts ▸ after) stored named store (sends ▸ frame) novel table
-      source choice path arrives departs started prior send records handed silent
+      source choice path arrives departs started prior send records handed (owes ▸ settled) silent
 
 /-- **The effect at a port without PFC or credits.** -/
 theorem bare_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
@@ -62,7 +62,7 @@ theorem bare_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event
       simp only [byHead, one] at this
       exact ⟨noPfc, noCredit, this⟩) single ahead run
     have := head R T.moved.old
-    exact ⟨R, N, T.policy (by simp only [bare, this, ite_true]) (by simp only [bare, this, ite_true]) rfl⟩
+    exact ⟨R, N, T.policy (by simp only [bare, this, ite_true]) (by simp only [bare, this, ite_true]) rfl rfl⟩
   · simp only [not_forall] at head
     obtain ⟨R', here', round⟩ := head
     have round : byHead R'.rest = false := by simpa using round
@@ -73,7 +73,7 @@ theorem bare_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event
       exact ⟨noPfc, noCredit, round, unordered⟩) single ahead run
     obtain rfl := Option.some.inj (here'.symm.trans T.moved.old)
     exact ⟨_, N, T.policy (by simp only [bare, round, Bool.false_eq_true, ite_false])
-      (by simp only [bare, round, Bool.false_eq_true, ite_false]) rfl⟩
+      (by simp only [bare, round, Bool.false_eq_true, ite_false]) rfl rfl⟩
 
 /-- A start changes the byte counter, the records and, under DRR and WRR, the scheduler. -/
 theorem bare_start (kept : Kept) (seen : List Seen) (i : Nat) (parent : event.Event) :

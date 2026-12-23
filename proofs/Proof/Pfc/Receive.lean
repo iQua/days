@@ -26,7 +26,7 @@ structure Input (port : pfc.Port) (parent : Event) (header : RustTime.image.PfcH
   queue : port.queue_id.val = 0
   before : port.controllers.val.map (·.val) = p.mask.getD f.header.priority []
   strict : (p.mask.getD f.header.priority []).Pairwise (· < ·)
-  room : port.controllers.val.length < Usize.max
+  room : Room port.controllers.val parent.key.origin_node header.pause
   mask : Mask port.paused p.mask
   busy : port.in_service.map (·.val) = p.busy
   ready : port.ready = p.ready
@@ -131,7 +131,7 @@ theorem apply_refines (inp : Input port parent header p f) :
     congrArg DaysExecutor.EventKey.originNode key
   obtain ⟨after, assign, value⟩ := assign_refines p f port.controllers.deref parent.key.origin_node
     (by simpa only [alloc.vec.Vec.deref, Slice.from_val] using inp.before) control inp.strict
-    (by simpa only [alloc.vec.Vec.deref, Slice.from_val] using inp.room)
+    (by simpa only [alloc.vec.Vec.deref, Slice.from_val, ← inp.action] using inp.room)
   have record : RecordView
       ⟨parent.key, parent.target, port.queue_id, header.controlled_link, parent.key.origin_node,
         header.priority, if f.header.pause then .Pause else .Resume, port.controllers, after⟩

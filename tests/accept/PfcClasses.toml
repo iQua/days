@@ -1,0 +1,51 @@
+# PFC on two classes, with weighted round robin, and a RoCE pair in each class.
+seed = 16
+edges = [[0, 1]]
+hosts = [0, 1]
+duration = 0.0001
+
+[switch]
+port_rate = 8000000000
+capacity = 100
+discipline = "WRR"
+weights = [1, 1, 2, 3]
+drop = "TailDrop"
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+host_links = true
+xoff = [0, 0, 3000, 3000, 0, 0, 0, 0]
+xon = [0, 0, 1000, 1000, 0, 0, 0, 0]
+buffer_capacity = [0, 0, 100000, 100000, 0, 0, 0, 0]
+
+[[flow]]
+flow_type = "RoCE"
+priority = 2
+graph = [[0, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "none"
+retransmit_timeout_ns = 1000000
+
+[[flow]]
+flow_type = "RoCE"
+priority = 3
+graph = [[0, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "none"
+retransmit_timeout_ns = 1000000

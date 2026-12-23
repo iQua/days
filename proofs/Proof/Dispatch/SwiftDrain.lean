@@ -251,6 +251,7 @@ theorem drain_turn {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet 
       due := drainOps_due
       mine := nofun, inv := real.store, distinct := .nil, absent := nofun, enters := nofun, kept := fun _ _ _ => rfl
       grows := Nat.le_refl _, numbered := nofun, paths := .of rfl rfl, noted := fun _ now => .inl now, chosen := nofun
-      booked := .silent rfl, fresh := nofun }
+      booked := .silent rfl, fresh := nofun
+      drives := .none (.of (x := x) rfl rfl) (fun _ => False.elim) nofun }
 
 end DispatchProof.HostArm

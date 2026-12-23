@@ -56,18 +56,26 @@ def counterOf (link : image.HostPfcState) : Option image.CreditEgressState :=
   | some (.CreditHpcc credit _) => some credit
   | _ => none
 
-/-- **A successful refund is the one of the credit specification.** -/
+/-- The link with the credit counter `credit`. With HPCC the link also has the telemetry of its senders, which stays. -/
+def withBalance (link : image.HostPfcState) (credit : image.CreditEgressState) : image.HostPfcState :=
+  { link with extra := match link.extra with
+      | some (.CreditHpcc _ kept) => some (.CreditHpcc credit kept)
+      | _ => some (.Credit credit) }
+
+/-- **A successful refund is the one of the credit specification.** Only the balance of the counter changes. -/
 theorem refund_spec {link link1 : image.HostPfcState} {node : event.NodeId} {egress : event.LinkId}
     {header : image.CreditReturnHeader} {credit : image.CreditEgressState}
     (run : scalar.host.refund link node egress header = ok (.Ok credit, link1)) :
     ∃ old, counterOf link = some old ∧ counterOf link1 = some credit ∧ CreditProof.grant credit = CreditProof.grant old ∧
       CreditSpec.refund (CreditProof.grant old) egress.val header.controlled_link.val old.available_credits.val
-        header.credits.val = some credit.available_credits.val := by
+        header.credits.val = some credit.available_credits.val ∧
+      link1 = withBalance link credit ∧ credit = { old with available_credits := credit.available_credits } := by
   obtain ⟨paused, parked, extra⟩ := link
   unfold scalar.host.refund image.HostPfcState.credit_state_mut at run
   have pays : ∀ {c c1 : image.CreditEgressState}, scalar.credit.refund node egress c header = ok (.Ok (), c1) →
       CreditProof.grant c1 = CreditProof.grant c ∧ CreditSpec.refund (CreditProof.grant c) egress.val
-        header.controlled_link.val c.available_credits.val header.credits.val = some c1.available_credits.val := by
+        header.controlled_link.val c.available_credits.val header.credits.val = some c1.available_credits.val ∧
+        c1 = { c with available_credits := c1.available_credits } := by
     intro c c1 pay
     have spec := CreditProof.refund_refines node egress c header
     split at spec
@@ -75,7 +83,7 @@ theorem refund_spec {link link1 : image.HostPfcState} {node : event.NodeId} {egr
     · rename_i value is
       obtain ⟨free, rfl, does⟩ := spec
       cases same (pay.symm.trans does)
-      exact ⟨rfl, is⟩
+      exact ⟨rfl, is, rfl⟩
   cases extra with
   | none => simp at run
   | some extra =>
@@ -89,7 +97,8 @@ theorem refund_spec {link link1 : image.HostPfcState} {node : event.NodeId} {egr
     | Ok _ =>
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
     cases same run
-    exact ⟨c, rfl, rfl, pays pay⟩
+    obtain ⟨grants, value, rest⟩ := pays pay
+    exact ⟨c, rfl, rfl, grants, value, rfl, rest⟩
   | CreditHpcc c h =>
     simp only [bind_ok] at run
     obtain ⟨⟨r, c1⟩, pay, run⟩ := bound run
@@ -98,7 +107,8 @@ theorem refund_spec {link link1 : image.HostPfcState} {node : event.NodeId} {egr
     | Ok _ =>
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
     cases same run
-    exact ⟨c, rfl, rfl, pays pay⟩
+    obtain ⟨grants, value, rest⟩ := pays pay
+    exact ⟨c, rfl, rfl, grants, value, rfl, rest⟩
 
 /-- **A credit return follows the credit specification**, in every run. The counter takes the
     credits of its own link and never goes beyond the grant. The host claims the wake-up for
@@ -120,7 +130,7 @@ theorem credit_spec {sent : Sent} {input : RoleState (family (Role Kept)) .host}
       plan.join.queue = input.serviceQueue ∧ timer = none := by
   obtain ⟨p, header, link, credit, link1, candidate, busy, ready, wake, positions, left, after, records, timers,
     came, kind, port, refund, first, serving, claim, unparks, restarts, rfl, rfl⟩ := step
-  obtain ⟨old, was, now, grants, value⟩ := refund_spec refund
+  obtain ⟨old, was, now, grants, value, _⟩ := refund_spec refund
   obtain ⟨issued, run, spec⟩ := CreditProof.claim_refines candidate busy input.privateState.wake
   obtain ⟨rfl, rfl⟩ : ready = issued ∧ wake = _ := by simpa using claim.symm.trans run
   have idle : busy.isSome = input.committedService.head?.isSome := by rw [← serving]; cases busy <;> rfl
@@ -129,7 +139,7 @@ theorem credit_spec {sent : Sent} {input : RoleState (family (Role Kept)) .host}
 
 /-! ## Which pairs start again -/
 
-private theorem insert_perm {T : Type} {cmp : T → T → Result Ordering} {x : T} : ∀ {l r : List T},
+theorem insert_perm {T : Type} {cmp : T → T → Result Ordering} {x : T} : ∀ {l r : List T},
     Sorted.insert cmp x l = ok r → r.Perm (x :: l)
   | [], r, run => by cases same run; exact .refl _
   | y :: rest, r, run => by
@@ -159,7 +169,7 @@ theorem sorted_perm {T : Type} {ord : core.cmp.Ord T} {s r : Slice T}
   · cases same run; simpa using of_perm sort
   · simp at run
 
-private theorem taken_all {selected : Slice (Usize × Usize)} : ∀ (rest : List (Usize × Usize)) {i sets positions out left},
+theorem taken_all {selected : Slice (Usize × Usize)} : ∀ (rest : List (Usize × Usize)) {i sets positions out left},
     selected.val.drop i.val = rest →
     scalar.credit.take_all_loop selected sets positions i = ok (out, left) → out.val = positions.val ++ rest.map (·.1) := by
   intro rest

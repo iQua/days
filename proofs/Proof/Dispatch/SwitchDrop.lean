@@ -73,7 +73,7 @@ theorem retired_paths {SPRAY : Bool} {x y : Rust} {payload : event.PayloadId}
   obtain ⟨⟨ps, rfl⟩, inv', step⟩ := _root_.DispatchProof.SourceTick.retired (by exact inv) mark
   exact ⟨ps, choices, rfl, inv', step, (keeps inv').around rfl rfl rfl rfl rfl⟩
 
-/-- **What `drop_arrival` does**: the packet ends, and its record leaves the port. -/
+/-- **What `drop_arrival` does**: the packet ends, and the records of the other packets stay. The statement says nothing about its own record. -/
 theorem drop_emptied {HPCC SPRAY : Bool} {x y : Rust} {slot zero : Usize} {packet : image.PacketDescriptor}
     {s : image.SwitchState} {q : image.SwitchQueueState}
     (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)

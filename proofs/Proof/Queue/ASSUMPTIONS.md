@@ -135,8 +135,10 @@ The `Sink` contract (`SinkOps`) and the callers:
   call `departure`, every host injection calls `sourced`, and host
   arrivals call `arrival` with `Delivered` or `Feedback`; which one each
   host handler passes belongs to H1–H4, and the credit path's arguments to
-  Q5. That each event makes exactly one such call is handler wiring
-  (D1).
+  Q5. The theorems about [whole runs](../Dispatch/ASSUMPTIONS.md) of the
+  Scalar engine cover the handlers: in Full observation the recorded
+  packets, departures and arrivals of a run are those of the model. The
+  AQM and scheduler rows are not part of them.
 
 ## Inputs and models
 
@@ -225,12 +227,15 @@ LeanGuard's private `LinkReplay.admit`, were dropped because the source
 scan rejects the word; restoring them needs a public LeanGuard alias or a
 scan exemption.
 
-These parts are outside the row's proofs. Residency (`mark_terminal`,
+These parts are outside the row's proofs. The theorems about
+[whole runs](../Dispatch/ASSUMPTIONS.md) of the Scalar engine cover the
+handlers, for a run that returns without an error. Residency (`mark_terminal`,
 `start_transmission`, `finish_transmission` and the record sink's
 `resident` lookup) is proved in row PS.
 
 1. **The glue in the handlers.** Resolving the hop, queue slot, state slot,
    rank and incoming link, and passing the results to the extracted steps
-   in `scalar/switch.rs` and `scalar/host.rs`, is reviewed wiring.
+   in `scalar/switch.rs` and `scalar/host.rs`, is proved there and not here.
 2. **Host injection order.** `enqueue_source_packet` (shared with row H1).
-3. **Trace completeness** across events depends on dispatch (D1).
+3. **Trace completeness** across events. For the packets, departures and
+   arrivals it is proved there. For the AQM rows it is not proved.

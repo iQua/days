@@ -671,7 +671,7 @@ theorem round_took {SPRAY : Bool} {x y : Rust}
   | none => exact effect
   | some v =>
     obtain ⟨i, q', payload, e, hit, ⟨plan, order, w, rfl, after, shape⟩, packet, F⟩ := effect
-    refine ⟨i, q', payload, e, hit, ⟨?_, fun _ => by rw [plan]; rfl⟩, packet, F⟩
+    refine ⟨i, q', payload, e, hit, ⟨?_, fun _ => by rw [plan]; rfl, trivial⟩, packet, F⟩
     simp only [rounds, queues, turned _ chosen]
     have next : installed (erase q).scheduler w.after = q'.scheduler := installed_eq after
     rw [next, order, shape]; rfl

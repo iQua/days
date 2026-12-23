@@ -445,6 +445,19 @@ theorem onTick_agrees (c : SelectiveSpec.Config) (rateBps nowNs controllerDueNs 
             { s with creditQuanta := s.creditQuanta + LeanGuard.Days.Roce.tickCredit c.sender rateBps }
             none none
 
+/-- The class-paused tick of LeanGuard's replay is the blocked tick. -/
+theorem onBlockedTick_agrees (row : LeanGuard.Days.RoceSelectiveEventLog.SenderRow)
+    (c : SelectiveSpec.Config) (rateBps : Nat) (floor : Option Nat)
+    (s : SelectiveSpec.SelectiveSenderState) (tick : row.kind = .tick) (paused : row.classPaused = true)
+    (config : row.config = cfgToGuard c) :
+    LeanGuard.Days.RoceSelectiveEventLog.replaySenderStep row rateBps floor (txToGuard s) =
+      some (txResToGuard (SelectiveSpec.onBlockedTick c rateBps s)) := by
+  unfold LeanGuard.Days.RoceSelectiveEventLog.replaySenderStep SelectiveSpec.onBlockedTick
+  simp only [tick, paused, ite_true, config]
+  exact congrArg some (congrArg (fun x => (⟨x, none, ⟨none, none⟩, none⟩ :
+    LeanGuard.Days.RoceSelective.SelectiveSenderResult))
+    (settleSelective_eq c rateBps { s with pacer := .parked, nextTickNs := none } _))
+
 theorem onAck_agrees (c : SelectiveSpec.Config) (rateBps nowNs controllerDueNs : Nat)
     (ack : SelectiveSpec.SelectiveAck) (withinStop : Bool) (windowParkFloor : Option Nat)
     (s : SelectiveSpec.SelectiveSenderState) :

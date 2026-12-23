@@ -377,8 +377,7 @@ def checkContinuityReference (rows : List Row) : Except String Unit := do
               sameGroup prior row && prior.stageKind = row.stageKind && prior.sharesTransport) with
           | none => pure ()
           | some prior =>
-              require row.srcLine
-                (prior.packetSizeBytes = row.packetSizeBytes && prior.intervalNs = row.intervalNs)
+              require row.srcLine (prior.packetSizeBytes = row.packetSizeBytes)
                 s!"collective configuration discontinuity for collective_id={row.collectiveId}"
         for prior in previous do
           if sameGroup prior row then

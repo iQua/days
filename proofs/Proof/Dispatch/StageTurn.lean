@@ -629,6 +629,9 @@ theorem stage_turn (T : StageTicked SPRAY message x y z node a flow s i op c ms 
       noted := drawn.noted
       chosen := fun p mem => ?chosen
       booked := T.row.books
+      drives := drawn.drives (List.nodup_append.mp (ids ▸ entered.distinct)).1 (fun q is => .inr (by
+        obtain ⟨_, _, _, _, _, _, _, _, _, header, kind', _⟩ := T.begins.windows q is
+        rw [kind']; rfl)) nofun
       fresh := fun d is => ⟨_, (entered.fresh d (List.mem_append_left _ is)).2⟩ }
   case chosen =>
     obtain ⟨q, inside, rfl⟩ := List.mem_map.mp mem

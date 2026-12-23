@@ -43,6 +43,7 @@ results = [
   "StageProof.compute_record",
   "StageProof.tcp_record",
   "StageProof.roce_record",
+  "StageProof.hpcc_record",
   "StageProof.notify_record",
   "StageProof.compiled_notify_record",
   "StageProof.refresh_index",

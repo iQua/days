@@ -104,7 +104,7 @@ theorem HpccReacts.quits {node : event.NodeId} {net : image.SimulationImage} {pa
     (run : HpccReacts node net packet header nack hops pfc position g a out)
     (P : HpccReacted g out.generator q out.sender now ack turned timers) (counted : Counted sel out.generator)
     (ended : out.ended ≠ none) : Idle out.generator ∧ armedOf sel out.generator = none := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, ends⟩ := run
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, ends, _⟩ := run
   have full : out.sender.pacer.total_bytes.val ≤ out.sender.snd_una.val := by
     by_contra not
     exact ended (ends.trans (if_neg fun both => not both.2))

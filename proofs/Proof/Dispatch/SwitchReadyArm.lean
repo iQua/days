@@ -614,7 +614,8 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       ∃ seq rows req r, Shown buf image (Serves image (portOf HPCC fix policy other)) fix.marks before x shown mid
         .SwitchTxReady a children seq rows req r := by
     intro seq rows r body started batch marked written advanced good' clock' behind' lined' forwards joins joins' alive recorded
-    refine ⟨seq, rows, none, r, ⟨body, started, batch, marked, ?_, ?_, ?_, ?_, fun sees => ?_⟩⟩
+    refine ⟨seq, rows, none, r, ⟨body, started, batch, marked, ?_, ?_, ?_, ?_, fun sees => ?_,
+      .none M.paths (by rw [show r.observedPackets = [] from congrArg Ledger.Notes.packets body.silent]; rfl)⟩⟩
     · rw [held]
       change shown.superseded_timers.val = x.superseded_timers.val ++ []
       rw [M.timers, List.append_nil]
@@ -758,7 +759,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       have picks : (portOf HPCC fix policy other).pick mid.kind p.rest a R.queue p.waiting = none := nothing
       simp only [framed, inputEq, picks, Option.bind_none, reduceCtorEq] at is
   | @serve i payload e link target arrival departure first cursor last way mid' frame _ _ picks at'' short after
-      stored named store sent' novel table source choice path arrives departs started' prior send records handed =>
+      stored named store sent' novel table source choice path arrives departs started' prior send records handed settled =>
     let v : Service := ⟨a, link, payload, target, e.descriptor.size_bytes, cursor, 0,
       bits.contains payload.val⟩
     obtain ⟨nxt, sent⟩ := service_sent (v := v) arrives departs send
@@ -809,8 +810,8 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         owner.symm (by rw [input]; exact List.mem_of_getElem? at'')
     -- The record that the packet takes to the next LP is the run's.
     have hands' : (portOf HPCC fix policy other).hands .switch p.rest p.waiting i v := by
-      intro on int hops dep
-      obtain ⟨n', declared', aim, theirs⟩ := handed on int hops dep
+      refine ⟨fun on => ⟨(handed on).1, fun int hops dep => ?_⟩, settled⟩
+      obtain ⟨n', declared', aim, theirs⟩ := (handed on).2 int hops dep
       have aimed : (descriptor n').id = target.val := congrArg UScalar.val aim
       have waitsHere : payload.val ∈ (before.localState mid).serviceQueue := by
         rw [input]; exact List.mem_of_getElem? at''

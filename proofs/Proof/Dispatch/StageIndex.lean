@@ -91,16 +91,57 @@ private theorem others_set (k : Usize) (es : List (Usize × Unit)) :
     · rw [Nat.compare_eq_eq.mpr eq]; simp [eq]
     · rw [Nat.compare_eq_gt.mpr more]; simp [Nat.ne_of_lt more]
 
+private theorem units (set : stage_index.ReleasableStages) :
+    (alloc.collections.btree.set.BTreeSet.units set).map (·.1.val) = members set := by
+  simp [alloc.collections.btree.set.BTreeSet.units, members, List.map_map, Function.comp_def]
+
+private theorem back (es : List (Usize × Unit)) :
+    members (⟨es.map Prod.fst⟩ : alloc.collections.btree.set.BTreeSet Usize alloc.alloc.Global) = es.map (·.1.val) := by
+  simp [members, List.map_map, Function.comp_def]
+
+/-- **What `BTreeSet::insert` does to a set of positions.** -/
+theorem set_inserted {set set' : stage_index.ReleasableStages} {position : Usize} {fresh : Bool}
+    (run : alloc.collections.btree.set.BTreeSet.insert alloc.alloc.Global.Insts.CoreAllocAllocatorClone core.cmp.OrdUsize set position =
+      ok (fresh, set')) (sorted : (members set).Pairwise (· < ·)) :
+    (members set').Pairwise (· < ·) ∧ ∀ p, p ∈ members set' ↔ p = position.val ∨ p ∈ members set := by
+  unfold alloc.collections.btree.set.BTreeSet.insert Entries.insert at run
+  rcases split_set position (alloc.collections.btree.set.BTreeSet.units set) with ⟨look, absent⟩ | ⟨before, after, look, eq⟩
+  · obtain ⟨out, place, order, mem⟩ := place_set position _ (units set ▸ sorted) absent
+    simp only [look, bind_ok, place, uncurry] at run
+    cases same run
+    exact ⟨by rw [back]; exact order, fun p => by rw [back, mem, units]⟩
+  · simp only [look, bind_ok, uncurry] at run
+    cases same run
+    rw [back, ← eq, units]
+    have : position.val ∈ members set := by rw [← units, eq]; simp
+    exact ⟨sorted, fun p => ⟨.inr, fun h => h.elim (fun h => h ▸ this) id⟩⟩
+
+/-- **What `BTreeSet::remove` does to a set of positions.** -/
+theorem set_removed {set set' : stage_index.ReleasableStages} {position : Usize} {there : Bool}
+    (run : alloc.collections.btree.set.BTreeSet.remove alloc.alloc.Global.Insts.CoreAllocAllocatorClone
+      (core.borrow.Borrow.Blanket Usize) core.cmp.OrdUsize core.cmp.OrdUsize set position = ok (there, set'))
+    (sorted : (members set).Pairwise (· < ·)) :
+    (members set').Pairwise (· < ·) ∧ ∀ p, p ∈ members set' ↔ p ≠ position.val ∧ p ∈ members set := by
+  unfold alloc.collections.btree.set.BTreeSet.remove Entries.remove at run
+  obtain ⟨⟨old, kept⟩, both, run⟩ := bound run
+  obtain ⟨_, _, both⟩ := bound both
+  have others : Entries.others (core.borrow.Borrow.Blanket Usize).borrow core.cmp.OrdUsize.cmp position
+      (alloc.collections.btree.set.BTreeSet.units set) = _ := others_set position _
+  rw [others] at both
+  simp only [bind_ok] at both
+  cases same both
+  cases same run
+  have eq : ((alloc.collections.btree.set.BTreeSet.units set).filter fun e => e.1.val ≠ position.val).map (·.1.val) =
+      (members set).filter fun p => p ≠ position.val := by
+    rw [← units, List.filter_map]; rfl
+  rw [back, eq]
+  exact ⟨sorted.filter _, fun p => by rw [List.mem_filter, decide_eq_true_eq]; exact and_comm⟩
+
 /-- **The set after one stage was written**: the stage is in it exactly if it can start. -/
 theorem refreshed {set set' : stage_index.ReleasableStages} {position : Usize} {stage : Option image.CollectiveStage}
     (run : stage_index.ReleasableStages.refresh set position stage = ok set') (sorted : (members set).Pairwise (· < ·)) :
     (members set').Pairwise (· < ·) ∧
       ∀ p, p ∈ members set' ↔ if p = position.val then startable stage = true else p ∈ members set := by
-  have units : (alloc.collections.btree.set.BTreeSet.units set).map (·.1.val) = members set := by
-    simp [alloc.collections.btree.set.BTreeSet.units, members, List.map_map, Function.comp_def]
-  have back : ∀ es : List (Usize × Unit), members (⟨es.map Prod.fst⟩ : alloc.collections.btree.set.BTreeSet Usize alloc.alloc.Global) =
-      es.map (·.1.val) := by
-    intro es; simp [members, List.map_map, Function.comp_def]
   unfold stage_index.ReleasableStages.refresh at run
   obtain ⟨b, test, run⟩ := bound run
   rw [StageProof.releasable_refines] at test
@@ -109,41 +150,16 @@ theorem refreshed {set set' : stage_index.ReleasableStages} {position : Usize} {
   · rename_i yes
     obtain ⟨⟨_, bs⟩, insert, run⟩ := bound run
     cases same run
-    unfold alloc.collections.btree.set.BTreeSet.insert Entries.insert at insert
-    rcases split_set position (alloc.collections.btree.set.BTreeSet.units set) with ⟨look, absent⟩ | ⟨before, after, look, eq⟩
-    · obtain ⟨out, place, order, mem⟩ := place_set position _ (units ▸ sorted) absent
-      simp only [look, bind_ok, place, uncurry] at insert
-      cases same insert
-      refine ⟨by rw [back]; exact order, fun p => ?_⟩
-      rw [back, mem, units]
-      by_cases h : p = position.val <;> simp [h, test, yes]
-    · simp only [look, bind_ok, uncurry] at insert
-      cases same insert
-      rw [back, ← eq, units]
-      refine ⟨sorted, fun p => ?_⟩
-      by_cases h : p = position.val
-      · subst h
-        have : position.val ∈ members set := by rw [← units, eq]; simp
-        simp [this, test, yes]
-      · simp [h]
+    obtain ⟨order, mem⟩ := set_inserted insert sorted
+    refine ⟨order, fun p => ?_⟩
+    rw [mem]
+    by_cases h : p = position.val <;> simp [h, test, yes]
   · rename_i no
     obtain ⟨⟨_, bs⟩, remove, run⟩ := bound run
     cases same run
-    unfold alloc.collections.btree.set.BTreeSet.remove Entries.remove at remove
-    obtain ⟨⟨old, kept⟩, both, remove⟩ := bound remove
-    obtain ⟨_, _, both⟩ := bound both
-    have others : Entries.others (core.borrow.Borrow.Blanket Usize).borrow core.cmp.OrdUsize.cmp position
-        (alloc.collections.btree.set.BTreeSet.units set) = _ := others_set position _
-    rw [others] at both
-    simp only [bind_ok] at both
-    cases same both
-    cases same remove
-    have eq : ((alloc.collections.btree.set.BTreeSet.units set).filter fun e => e.1.val ≠ position.val).map (·.1.val) =
-        (members set).filter fun p => p ≠ position.val := by
-      rw [← units, List.filter_map]; rfl
-    rw [back, eq]
-    refine ⟨sorted.filter _, fun p => ?_⟩
-    rw [List.mem_filter]
+    obtain ⟨order, mem⟩ := set_removed remove sorted
+    refine ⟨order, fun p => ?_⟩
+    rw [mem]
     by_cases h : p = position.val
     · have : startable stage ≠ true := by rw [test]; exact no
       simp [h, this]

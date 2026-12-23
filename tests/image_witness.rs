@@ -1,12 +1,13 @@
-//! The two small images of the proofs are what the compiler makes: `SmallImage.lean` from
-//! `tests/image_witness.toml`, and `SmallSwiftImage.lean` from `tests/swift_image_witness.toml`,
-//! both in `proofs/Proof/Dispatch/`. `IMAGE_WITNESS=write` writes the Lean terms again.
+//! The small images of the proofs are what the compiler makes: `SmallImage.lean` from
+//! `tests/image_witness.toml`, `SmallSwiftImage.lean` from `tests/swift_image_witness.toml` and
+//! `SmallDcqcnImage.lean` from `tests/dcqcn_image_witness.toml`, all in `proofs/Proof/Dispatch/`.
+//! `IMAGE_WITNESS=write` writes the Lean terms again.
 use std::fmt::Display;
 
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, DropMarkPolicy, FlowGeneratorKind, FlowGeneratorState, HostPfcState, HostState,
-    PacketKind, SchedulerKind, SimulationImage, SwitchLinkControl, SwitchState,
+    Backend, DcqcnController, DropMarkPolicy, FlowGeneratorKind, FlowGeneratorState, HostPfcState,
+    HostState, PacketKind, SchedulerKind, SimulationImage, SwitchLinkControl, SwitchState,
     TcpCongestionControl, validate,
 };
 
@@ -29,6 +30,37 @@ fn u64s<'a>(items: impl IntoIterator<Item = &'a u64>) -> String {
 /// A word with its type, for `row`.
 fn w(n: u64) -> String {
     format!("{n}#u64")
+}
+
+fn controller(c: &DcqcnController) -> String {
+    let k = c.config;
+    let config = row(&[
+        &w(k.initial_rate_bps),
+        &w(k.minimum_rate_bps),
+        &w(k.maximum_rate_bps),
+        &w(k.additive_rate_bps),
+        &w(k.hyper_rate_bps),
+        &w(k.g_q63),
+        &w(k.alpha_interval_ns),
+        &w(k.decrease_interval_ns),
+        &w(k.increase_interval_ns),
+        &format!("{}#u32", k.fast_recovery_steps),
+        &k.clamp_target_rate,
+    ]);
+    row(&[
+        &config,
+        &w(c.alpha_q63),
+        &w(c.current_rate_bps),
+        &w(c.target_rate_bps),
+        &w(c.next_alpha_ns),
+        &w(c.next_decrease_ns),
+        &w(c.next_increase_ns),
+        &format!("{}#u32", c.stage),
+        &c.armed,
+        &c.alpha_pending,
+        &c.decrease_pending,
+        &c.increase_armed,
+    ])
 }
 
 fn generator(g: &FlowGeneratorState) -> String {
@@ -71,8 +103,7 @@ fn generator(g: &FlowGeneratorState) -> String {
             )
         }
         FlowGeneratorKind::Roce(r) => {
-            let (p, c) = (r.pacer, r.controller);
-            let k = c.config;
+            let p = r.pacer;
             let pacer = row(&[
                 &w(p.first_pacing_time_ns),
                 &w(p.pacing_interval_ns),
@@ -80,38 +111,11 @@ fn generator(g: &FlowGeneratorState) -> String {
                 &w(p.total_bytes),
                 &format!("{}#u128", p.credit_quanta),
             ]);
-            let config = row(&[
-                &w(k.initial_rate_bps),
-                &w(k.minimum_rate_bps),
-                &w(k.maximum_rate_bps),
-                &w(k.additive_rate_bps),
-                &w(k.hyper_rate_bps),
-                &w(k.g_q63),
-                &w(k.alpha_interval_ns),
-                &w(k.decrease_interval_ns),
-                &w(k.increase_interval_ns),
-                &format!("{}#u32", k.fast_recovery_steps),
-                &k.clamp_target_rate,
-            ]);
-            let controller = row(&[
-                &config,
-                &w(c.alpha_q63),
-                &w(c.current_rate_bps),
-                &w(c.target_rate_bps),
-                &w(c.next_alpha_ns),
-                &w(c.next_decrease_ns),
-                &w(c.next_increase_ns),
-                &format!("{}#u32", c.stage),
-                &c.armed,
-                &c.alpha_pending,
-                &c.decrease_pending,
-                &c.increase_armed,
-            ]);
             format!(
                 ".Roce {}",
                 row(&[
                     &pacer,
-                    &controller,
+                    &controller(&r.controller),
                     &w(r.pacing_timer_payload.0),
                     &w(r.next_psn),
                     &w(r.snd_una),
@@ -164,7 +168,23 @@ fn generator(g: &FlowGeneratorState) -> String {
                 &q.pause_parked,
             ])
         ),
-        _ => panic!("only TCP, RoCE and Swift"),
+        FlowGeneratorKind::Dcqcn(d) => {
+            let r = d.rate;
+            let rate = row(&[
+                &w(r.first_pacing_time_ns),
+                &w(r.pacing_interval_ns),
+                &w(r.packet_size_bytes),
+                &w(r.total_bytes),
+                &w(r.rate_numerator_bits_per_second),
+                &w(r.rate_denominator),
+                &format!("{}#u128", r.credit_quanta),
+            ]);
+            format!(
+                ".Dcqcn {}",
+                row(&[&rate, &controller(&d.controller), &w(d.cnp_size_bytes)])
+            )
+        }
+        _ => panic!("only TCP, DCQCN, RoCE and Swift"),
     };
     row(&[
         &w(g.flow.0),
@@ -196,7 +216,21 @@ fn no_pause(p: &HostPfcState) -> String {
 
 fn host(h: &HostState) -> String {
     assert!(h.queue.is_empty() && h.in_service.is_none() && h.stages.is_empty());
-    assert!(h.dcqcn_receivers.is_none() && h.roce_selective.is_none());
+    assert!(h.roce_selective.is_none());
+    let dcqcn = h.dcqcn_receivers.as_ref().map_or("none".into(), |all| {
+        format!(
+            "some (slice {})",
+            list(all.iter(), |r| {
+                assert!(r.last_cnp_time_ns.is_none());
+                row(&[
+                    &w(r.flow.0),
+                    &w(r.cnp_interval_ns),
+                    &w(r.cnp_size_bytes),
+                    &"none",
+                ])
+            })
+        )
+    });
     let tcp = list(h.tcp_receivers.iter(), |r| {
         assert!(r.out_of_order.is_empty());
         row(&[
@@ -263,7 +297,7 @@ fn host(h: &HostState) -> String {
         )
     });
     format!(
-        "  {{ egress_link := {}, queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := {},\n    generators := vec {},\n    stages := vec [], tcp_receivers := slice {}, dcqcn_receivers := none,\n    roce_receivers := {},\n    roce_selective := none, swift_receivers := {}, pfc := {},\n    next_origin_seq := {}, next_payload_seq := {},\n    sourced_packets := {}, departed_packets := {}, received_packets := {} }}",
+        "  {{ egress_link := {}, queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := {},\n    generators := vec {},\n    stages := vec [], tcp_receivers := slice {}, dcqcn_receivers := {dcqcn},\n    roce_receivers := {},\n    roce_selective := none, swift_receivers := {}, pfc := {},\n    next_origin_seq := {}, next_payload_seq := {},\n    sourced_packets := {}, departed_packets := {}, received_packets := {} }}",
         w(h.egress_link.0),
         h.tx_ready_pending,
         list(&h.generators, generator),
@@ -409,10 +443,11 @@ fn term(image: &SimulationImage) -> String {
                         ".TcpData {}",
                         row(&[&w(h.sequence), &w(h.sent_time_ns), &h.retransmission])
                     ),
-                    PacketKind::RocePacingTimer
+                    PacketKind::Data
+                    | PacketKind::RocePacingTimer
                     | PacketKind::SwiftPacingTimer
                     | PacketKind::SwiftDrainTimer => format!(".{:?}", p.kind),
-                    _ => panic!("only TCP data and tokens"),
+                    _ => panic!("only data and tokens"),
                 };
                 format!(
                     "  {}",
@@ -528,5 +563,13 @@ fn the_small_swift_image_of_the_proofs_is_the_compiled_one() {
     compare(
         "tests/swift_image_witness.toml",
         "proofs/Proof/Dispatch/SmallSwiftImage.lean",
+    );
+}
+
+#[test]
+fn the_small_dcqcn_image_of_the_proofs_is_the_compiled_one() {
+    compare(
+        "tests/dcqcn_image_witness.toml",
+        "proofs/Proof/Dispatch/SmallDcqcnImage.lean",
     );
 }

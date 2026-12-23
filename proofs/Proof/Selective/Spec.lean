@@ -91,7 +91,7 @@ Ultra Ethernet Consortium, *Ultra Ethernet Specification*, version 1.0.2
   aborting unrelated flows.
 * **Pacing, congestion control, and NACK origination:** retransmissions are
   charged to Days' existing DCQCN or fixed-rate pacer and obey PFC/credit
-  gates, while bypassing the reorder and byte windows (UE §3.5.12.6). Feedback
+  gates (`onBlockedTick`), while bypassing the reorder and byte windows (UE §3.5.12.6). Feedback
   echoes the triggering packet's CE bit instead of carrying `ack_cc_state`.
   Switch trimming (§3.5.15.1) and receiver buffer-drop NACK origination belong
   to R31 and R28; R25 defines the complete targeted-NACK sender reaction and
@@ -632,6 +632,20 @@ def onTick (c : Config) (rateBps nowNs controllerDueNs : Nat) (withinStop : Bool
       emission := emission
       timerChange := ⟨none, armedTimer⟩
       stopQuery := query }
+
+/-- A pacing tick that a pause of the data class or a missing credit stops. It sends nothing and
+earns no credit, the pacer parks without a next tick, and the status is blocked (stopped after
+exhaustion). The step does not read whether a pause or a credit was the reason.
+
+Source: a paused priority does not start a transmission (IEEE Std 802.1Qbb-2011, §36), and a
+sender does not start a packet without the credits for it (the credit rule of `CreditSpec`).
+The form is the class-paused tick of LeanGuard (`RoceSelective.replaySenderStep`). -/
+def onBlockedTick (c : Config) (rateBps : Nat) (s : SelectiveSenderState) : SelectiveSenderResult :=
+  { state := settleSelective c rateBps { s with pacer := .parked, nextTickNs := none }
+      (if s.exhausted then .stopped else .blocked)
+    emission := none
+    timerChange := ⟨none, none⟩
+    stopQuery := none }
 
 /-- Selective ACK arrival at sender (UE 1.0.2 §§3.5.11.14, 3.5.12.3.1, 3.5.12.5).
 ORs positive evidence from `cackOrd`, `triggerOrd`, and `sackBitmap`; never infers

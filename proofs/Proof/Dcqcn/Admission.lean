@@ -48,11 +48,17 @@ private theorem required {p : Prop} [Decidable p] {e : validate.dcqcn.DcqcnRefus
   · simp at h
 
 set_option maxHeartbeats 1500000 in
-theorem sender_admitted (g : FlowGeneratorState) (d : DcqcnGenerator) (stop : U64) (act : Bool)
+/-- The accepted sender is admitted up to `limit`, which can be later than the stop: a flow can
+start after the stop. `wide` gives the credit room up to that limit. -/
+theorem sender_admitted_until (g : FlowGeneratorState) (d : DcqcnGenerator) (stop limit : U64) (act : Bool)
     (kind : g.kind = .Dcqcn d)
-    (window : DcqcnHostSpec.InWindow (SourceProof.next g.next_emission) stop.val)
+    (window : DcqcnHostSpec.InWindow (SourceProof.next g.next_emission) limit.val)
+    (wide : DcqcnHostSpec.Room (SourceProof.next g.next_emission) d.rate.pacing_interval_ns.val stop.val
+        d.rate.credit_quanta.val d.controller.config.maximum_rate_bps.val →
+      DcqcnHostSpec.Room (SourceProof.next g.next_emission) d.rate.pacing_interval_ns.val limit.val
+        d.rate.credit_quanta.val d.controller.config.maximum_rate_bps.val)
     (h : validate.dcqcn.sender pk tk g d stop packets ticks = ok (.Ok act)) :
-    Admitted g d stop ∧
+    Admitted g d limit ∧
       (DcqcnHostSpec.pending (SourceProof.next g.next_emission) →
         act = true ∧ Token pk tk packets ticks g d) := by
   unfold validate.dcqcn.sender at h
@@ -93,6 +99,7 @@ theorem sender_admitted (g : FlowGeneratorState) (d : DcqcnGenerator) (stop : U6
       stop.val d.rate.credit_quanta.val d.controller.config.maximum_rate_bps.val := by
     rw [DcqcnHostSpec.Room, ← vt, show (2^128 - 1 : ℕ) = U128.max by rw [U128.max_eq]; decide]
     exact of_decide_eq_true fit
+  replace room := wide room
   suffices pending : DcqcnHostSpec.pending (SourceProof.next g.next_emission) →
       SourceProof.status g.next_emission.status =
         DcqcnHostSpec.predict (pace d.rate) d.controller.current_rate_bps.val (SourceProof.sender g d.rate) ∧
@@ -173,5 +180,14 @@ theorem sender_admitted (g : FlowGeneratorState) (d : DcqcnGenerator) (stop : U6
   · have decomposition := Nat.div_add_mod diff.val d.rate.pacing_interval_ns.val
     rw [← vm, modulo, show (0#u64).val = 0 from rfl, Nat.mul_comm] at decomposition
     omega
+
+theorem sender_admitted (g : FlowGeneratorState) (d : DcqcnGenerator) (stop : U64) (act : Bool)
+    (kind : g.kind = .Dcqcn d)
+    (window : DcqcnHostSpec.InWindow (SourceProof.next g.next_emission) stop.val)
+    (h : validate.dcqcn.sender pk tk g d stop packets ticks = ok (.Ok act)) :
+    Admitted g d stop ∧
+      (DcqcnHostSpec.pending (SourceProof.next g.next_emission) →
+        act = true ∧ Token pk tk packets ticks g d) :=
+  sender_admitted_until pk tk packets ticks g d stop stop act kind window id h
 
 end DcqcnProof

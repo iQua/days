@@ -270,7 +270,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
   have grows : payloads (before.localState mid) ≤ payloads result.nextState := by
     rw [← written, read]
     exact Nat.le_of_eq E.ids.symm
-  refine ⟨seq, rows, none, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun sees => ?_⟩⟩
+  refine ⟨seq, rows, none, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun sees => ?_, .none (.of E.net E.choices) rfl⟩⟩
   rotate_right
   · refine Reports.step sees wf (.of (es := []) rfl) (.silent E.silent) (fun p e' now => ?_) fun c inside is => ?_
     · have same := congrFun E.table p

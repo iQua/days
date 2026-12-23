@@ -101,7 +101,8 @@ def hpccEnded (header : image.RoceAckHeader) (before : U64) (q : hpcc.HpccGenera
   else none
 
 /-- **The reaction of one HPCC pair to its feedback**, with the INT record `hops` that the
-    feedback brought. -/
+    feedback brought. The shipped code returns an error if the bytes of the last acknowledgment do not fit, so a flow that ends
+    has them. -/
 def HpccReacts (node : event.NodeId) (net : image.SimulationImage) (packet : image.PacketDescriptor)
     (header : image.RoceAckHeader) (nack : Bool) (hops : Hops) (pfc : Option image.HostPfcState) (position : Usize)
     (g : image.FlowGeneratorState) (a : Raw) (out : HpccReaction) : Prop :=
@@ -113,7 +114,8 @@ def HpccReacts (node : event.NodeId) (net : image.SimulationImage) (packet : ima
     scalar.hpcc.feedback g1 q history (alloc.vec.Vec.deref links) (alloc.vec.Vec.deref hops) packet header nack a.key.time_ns
       net.stop_time_ns = ok (.Ok out.timers, out.generator, out.sender, history') ∧
     scalar.host.unpark (back (some history')) (!parks out.generator out.sender) flow.priority position = ok out.pfc ∧
-    out.ended = hpccEnded header out.timers.snd_una_before out.sender
+    out.ended = hpccEnded header out.timers.snd_una_before out.sender ∧
+    (out.timers.snd_una_before.val < out.sender.pacer.total_bytes.val → out.sender.pacer.total_bytes.val ≤ out.sender.snd_una.val → out.ended ≠ none)
 
 /-! ## What the pair keeps -/
 
@@ -449,8 +451,8 @@ theorem hpcc_reacted {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packe
       (indices x.hosts)[node.state_slot.val]? = some i ∧
       stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) ∧
       s.generators.val[position.val]? = some g ∧ recordIn (recordsOf s.pfc) packet.id.val = some hops ∧
-      HpccReacts node.id x.image packet header nack hops (unrecorded s.pfc) position g a
-        { out with pfc := unrecorded out.pfc } ∧
+      ((settled.completed = true → out.ended ≠ none) → HpccReacts node.id x.image packet header nack hops (unrecorded s.pfc) position g a
+        { out with pfc := unrecorded out.pfc }) ∧
       (∀ q, q ≠ packet.id.val → recordIn (recordsOf out.pfc) q = recordIn (recordsOf s.pfc) q) ∧
       (∃ hs, y = { x with hosts := hs } ∧ layout hs = layout x.hosts ∧
         states hs = (states x.hosts).set node.state_slot.val { s with
@@ -534,8 +536,13 @@ theorem hpcc_reacted {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packe
       generator := g2', pfc := pfc
       port := { (SourceTick.view s g x.packets).port with next_origin_seq := cursor } }
     refine ⟨s, i, g, position, record.hops, cursor, ⟨g2', q', pfc, timers, hpccEnded header timers.snd_una_before q'⟩, L.state, L.index, L.first,
-      L.generator, mine, ⟨flow, links, q, g1, history, restore', history2, look, wires, kind, note, find', react, unpark', rfl⟩,
+      L.generator, mine, fun grown => ⟨flow, links, q, g1, history, restore', history2, look, wires, kind, note, find', react, unpark', rfl, ?_⟩,
       fun p other => ?_, ?_⟩
+    · intro before after
+      refine grown ?_
+      split at run <;> rename_i less <;> cases same run
+      · exact decide_eq_true after
+      · exact absurd before less
     · dsimp only
       rw [records, (restored history2).2]; exact others p other
     split at run <;> rename_i less <;> cases same run <;> refine ⟨⟨hs, put, index, state⟩, sent, rfl, rfl, ?_⟩
@@ -584,9 +591,14 @@ theorem hpcc_fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : 
     hops, cursor, out, ?_, ?_⟩
   · rw [hosts1] at host index state kept
     rw [image1] at reacts
-    exact ⟨host, index, first, generator, brings, reacts, records, rfl, state, kept, switches1, node1, image1, ledger1,
+    refine ⟨host, index, first, generator, brings, reacts fun done => ?_, records, rfl, state, kept, switches1, node1, image1, ledger1,
       flag1, store', drop, (HostReply.delivered_wrote store (.inr rfl) ends).frame rfl rfl,
       paths.around rfl rfl rfl rfl rfl, sent, by rw [← timers1]; exact asked⟩
+    rw [over, done]
+    simp only [done, ite_true, lift, bind_ok] at run
+    cases sum : U64.checked_add (core.convert.num.FromU64U32.from header.acknowledged_bytes) bytes with
+    | none => rw [sum] at run; cases same run
+    | some data => simp
   · rw [over]
     cases done : outcome.completed <;> simp only [done, Bool.false_eq_true, ite_true, ite_false] at run ⊢
     · cases same run; exact ⟨rfl, rfl⟩

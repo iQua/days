@@ -465,7 +465,10 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     cases on : reserve <;> simp only [on, ite_true, Bool.false_eq_true, ite_false, List.mem_singleton,
       List.not_mem_nil] at inside
     subst inside; exact told
-  refine ⟨seq, _, none, result, ⟨body, start, batch, marked', ?_, ?_, ?_, ?_, fun sees => ?_⟩⟩
+  refine ⟨seq, _, none, result, ⟨body, start, batch, marked', ?_, ?_, ?_, ?_, fun sees => ?_, .none E.paths (firstSent_own (fun q inside => ?_) (.inr doneW))⟩⟩
+  rotate_right
+  · obtain rfl := List.mem_singleton.mp inside
+    rw [identity]; rfl
   · rw [held, E.timers]; exact (List.append_nil _).symm
   · change Model.arena (storage sentBits hosts) y = _
     rw [stateN.arena, written]; rfl

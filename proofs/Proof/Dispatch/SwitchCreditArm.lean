@@ -485,7 +485,8 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
           scheduler := kind, pfc := putCredit (some { egress := egress', ingresses := putPorts (write watch') })
           queue := left', in_service := some payload, tx_ready_pending := false })
         (plan := fun first => returnOf x.image plan parent first) (target := target)
-        real at' lone home zero free link' unique ahead ?_ ?_ ?_ ?_ ⟨mechanism, rfl⟩
+        real at' lone home zero free link' unique ahead ?_ ?_ ?_ ?_
+        (by change (credits via _ _ _ _).isSome = true; rw [settles]; rfl) ⟨mechanism, rfl⟩
         send ?_
       · exact {
           at' := waits
@@ -581,13 +582,13 @@ theorem switched_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
       exact (good _ (List.mem_of_getElem? slot)).credited is) single ahead moded owner run
     obtain rfl := Option.some.inj (slot.symm.trans T.moved.old)
     obtain ⟨pick, start, sends⟩ := Policy.by_yes (yes := credited via) (no := controlled via) is
-    exact ⟨_, N, T.policy pick.symm start.symm sends.symm⟩
+    exact ⟨_, N, T.policy pick.symm start.symm sends.symm (Policy.owes_yes is).symm⟩
   · have none' : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r → onCredit r.rest = false :=
       fun r at' => by simpa using fun is => credit ⟨r, at', is⟩
     obtain ⟨R, N, T⟩ := controlled_took (image := image) (net := net) (via := via) real
       (fun r at' => (good r (List.mem_of_getElem? at')).free (none' r at')) single lines ahead run
     obtain ⟨pick, start, sends⟩ := Policy.by_no (yes := credited via) (no := controlled via) (none' R T.moved.old)
-    exact ⟨R, N, T.policy pick.symm start.symm sends.symm⟩
+    exact ⟨R, N, T.policy pick.symm start.symm sends.symm (Policy.owes_no (none' R T.moved.old)).symm⟩
 
 /-- New telemetry leaves the link control of a port alone. -/
 theorem Linked.counted {kept : Kept} (good : Linked HPCC image net kept) (on : HPCC = true)

@@ -196,8 +196,10 @@ theorem start_fits {net : image.SimulationImage} (timers : EmptyTimers net) {x :
       cases at1
       obtain rfl := Option.some.inj (at'.symm.trans at2)
       exact busy idle'
-    · rw [timers h0 mem there there' role0]
-      exact Nat.zero_le _
+    · have empty := timers h0 mem there there' role0
+      refine ⟨by rw [empty]; exact Nat.zero_le _, fun size lead is some' => ?_⟩
+      rw [is] at empty
+      exact absurd empty (Nat.ne_of_gt some')
   · obtain ⟨w, role0⟩ := role0
     exact ⟨h0, mem, i, g0, r0, w, there, there', role0, own0⟩
 

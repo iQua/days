@@ -419,6 +419,7 @@ def openHeads (via : Paths) : Policy where
     | _ => none
   start := draining via
   sends := resumes via
+  owes kept seen i parent := (drained via kept seen i parent).isSome = true
 
 theorem step_way {SPRAY : Bool} {x : Rust} {packet : image.PacketDescriptor} {egress : event.LinkId}
     {step : scalar.PacketStep} (run : scalar.TransitionState.packet_step SPRAY x packet egress = ok (.Ok step)) :
@@ -458,7 +459,8 @@ theorem served_first {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : imag
         (openHeads via).start R.rest (seenIn x R.queue) i parent =
           { leaving R.rest (seenIn x R.queue) i with
             queues := [erase q'], order := orderAt y.switch_pfc_orders port.state_slot.val } ∧
-        ∀ first, (openHeads via).sends R.rest (seenIn x R.queue) i parent first = frameOf x.image u.1 parent first)
+        (∀ first, (openHeads via).sends R.rest (seenIn x R.queue) i parent first = frameOf x.image u.1 parent first) ∧
+        (openHeads via).owes R.rest (seenIn x R.queue) i parent)
       served := by
   intro R
   have queueR : R.queue = q.queue.contents.map (·.val) := by simp [R, row, lone]
@@ -591,7 +593,7 @@ theorem served_first {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : imag
   obtain ⟨here, others⟩ := put b1.order kept'
   refine ⟨position.val, { q with
     pfc := withPfc q.pfc { p with ingresses := putPorts b1.ingresses }, queue := left
-    in_service := some payload, tx_ready_pending := false }, payload, e, ?_, ⟨?_, fun first => ?_⟩, rfl, ?_⟩
+    in_service := some payload, tx_ready_pending := false }, payload, e, ?_, ⟨?_, fun first => ?_, by change (drained via R.rest _ _ _).isSome = true; rw [out]; rfl⟩, rfl, ?_⟩
   · rw [← eligible]
     have nodup : R.queue.Nodup := by
       rw [queueR]; exact unique.map fun _ _ => UScalar.eq_of_val_eq

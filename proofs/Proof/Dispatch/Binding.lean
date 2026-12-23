@@ -23,6 +23,9 @@ structure View (S : StateFamily) (X : Type) where
   /-- The state has recorded what the model has: the counters of the summary and, in Full
       observation, the packets, the arrivals and the departures. -/
   sees : X → MachineState S → Prop := fun _ _ => True
+  /-- What the call from the first state to the second did for the packets that the model records for its event. The default says
+      nothing. A run with spraying has to say which packets the call injects (`SwitchArm.Drew`), because the default hides it. -/
+  tells : X → X → Event → List PacketDescriptor → Prop := fun _ _ _ _ => True
 
 structure Synced (image : SimulationImage S) (v : View S X) (x : X) (s : MachineState S) : Prop where
   arena : Agrees image (v.arena x) s
@@ -74,6 +77,7 @@ structure Publication (image : SimulationImage S) (body : Body S)
   valid : v.valid next (materializeScalarResult image n (project marks a) r before)
   books : v.sees x before →
     v.sees next (materializeScalarResult image n (project marks a) r before)
+  tells : v.tells x next (project marks a) r.observedPackets
 
 /-- The remaining binding at the Rust transition-state boundary.
     Selection, slot access, the queue and observer are outside it. -/
@@ -110,7 +114,7 @@ theorem bind_handler (protocol : Protocol image body) (owned : ExactStateOwnersh
     ∃ b f, Called image body marks before a b f ∧
       b.output.val = children.val ∧ timers.val = b.request.toList ∧
       Synced image v next (commit image before b f) ∧
-      (v.sees x before → v.sees next (commit image before b f)) := by
+      (v.sees x before → v.sees next (commit image before b f)) ∧ v.tells x next f.parent f.result.observedPackets := by
   obtain ⟨mem, id, _, branch⟩ := dispatch_target selected
   have declared : descriptor n ∈ image.nodes := nodes ▸ List.mem_map.mpr ⟨n, mem, rfl⟩
   obtain ⟨slot, call, read⟩ := sync.arena.read n declared
@@ -129,7 +133,7 @@ theorem bind_handler (protocol : Protocol image body) (owned : ExactStateOwnersh
   change out.val = blank.val ++ rows.map Recorded.event at output
   have empty : blank.val = [] := ret.empty
   refine ⟨b, f, called, ?_,
-    pub.requests, ⟨?_, ?_, ?_⟩, ?_⟩
+    pub.requests, ⟨?_, ?_, ?_⟩, ?_, pub.tells⟩
   · change out.val = _
     rw [output, empty, List.nil_append, pub.batch]
   · rw [pub.write]

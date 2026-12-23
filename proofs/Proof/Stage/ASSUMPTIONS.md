@@ -100,7 +100,10 @@ resolves the following inputs in [validate.rs](../../../executor/src/validate.rs
   ordering belong to the executor.
 - [Record](Record.lean) takes the actual stage, matching generator kind,
   pending cause and caller's context. It relates the key, ordinal, identity,
-  progress, sender and timing fields of the Full record. The caller binds
+  progress, sender and timing fields of the Full record. An HPCC stage gives
+  the record of a RoCE stage, with the MTU and the interval of its own pacer
+  (`hpcc_record`): the record names the carrier and not its congestion
+  control. The caller binds
   the cause to the prior snapshot. The release loop supplies the ordinal.
   A notification's lead plus lane must fit in a word. C4's [timer](../Nvlink/ASSUMPTIONS.md)
   supplies this bound when the lane is smaller than the planned delay and

@@ -138,6 +138,99 @@ theorem before_trans {a b c : Event} {order : List Event} (once : order.Nodup)
     · exact absurd (same ▸ appearsBefore_mem_right left) fresh
     · exact .inr (ih once left right)
 
+/-- A serial execution whose events meet a smaller cut is one for that cut. -/
+theorem canonical_narrow {C D : Event → Prop} {before after : MachineState S} {es : List Event} (into : ∀ e, D e → C e)
+    (run : CanonicalSerialExecution image step C before es after) (all : ∀ e ∈ es, D e) :
+    CanonicalSerialExecution image step D before es after := by
+  induction run with
+  | refl => exact .refl _
+  | step first _ ih =>
+    exact .step ⟨⟨first.1.1, all _ List.mem_cons_self, fun o mem d => first.1.2.2 o mem (into o d)⟩, first.2⟩
+      (ih fun e mem => all e (List.mem_cons_of_mem _ mem))
+
+/-- Two states that agree replay each other. -/
+theorem Agree.strong {x y : MachineState S} (h : Agree image x y) : StrongMachineReplay image x y := by
+  refine ⟨h.roles, fun n mem => ?_, h.summary, h.packets, h.departures, h.arrivals, h.pending,
+    h.cursor, h.allocated ▸ List.Perm.refl _, h.edges ▸ List.Perm.refl _⟩
+  rw [h.stores n mem]
+  exact ownedStoresEquivalent_refl _
+
+/-- A round in which every LP runs to the horizon that the engines take, `min (S + 1, G + L)`: `G` is the least time of a
+    pending event at the start of the round, `L` the least delay of a channel, and `S` the stop time (`globalHorizon`).
+    Nothing here says that the horizon is safe. -/
+def HorizonRound (image : SimulationImage S) (step : TransitionRelation S) (start : RoundState S) (events : List Event)
+    (finish : RoundState S) : Prop :=
+  ∃ drained emissions cut, SequentialRoundDrain image step (constantGlobalBounds image start.machine) start events drained ∧
+    RoundEmissionDelta start.machine drained.machine emissions ∧
+    DrainedConsistentCut emissions start.machine.pending events (constantGlobalBounds image start.machine) cut
+      (drained.cancelled.drop start.cancelled.length) ∧
+    CompleteCanonicalExchange image drained finish ∧ PostExchangeStart image finish
+
+theorem HorizonRound.ready {start finish : RoundState S} {events : List Event} (round : HorizonRound image step start events finish) :
+    PostExchangeStart image finish := by
+  obtain ⟨_, _, _, _, _, _, _, ready⟩ := round
+  exact ready
+
+private theorem least_named {α : Type} (measure : α → ExtendedTime) (items : List α) {start : ExtendedTime} {t : Nat}
+    (is : items.foldl (fun current item => extendedMin current (measure item)) start = some t) :
+    start = some t ∨ ∃ item ∈ items, measure item = some t := by
+  induction items generalizing start with
+  | nil => exact .inl is
+  | cons item rest ih =>
+    rcases ih is with one | ⟨other, mem, eq⟩
+    · cases start with
+      | none => exact .inr ⟨item, List.mem_cons_self, by simpa [extendedMin] using one⟩
+      | some a =>
+        cases own : measure item with
+        | none => exact .inl (by simpa [extendedMin, own] using one)
+        | some b =>
+          simp only [extendedMin, own, Option.some.injEq] at one
+          rcases Nat.le_total a b with le | le
+          · exact .inl (congrArg some ((Nat.min_eq_left le).symm.trans one))
+          · exact .inr ⟨item, List.mem_cons_self, own.trans (congrArg some ((Nat.min_eq_right le).symm.trans one))⟩
+    · exact .inr ⟨other, List.mem_cons_of_mem _ mem, eq⟩
+
+/-- The horizon is after some pending event, if one is left up to the stop. -/
+theorem horizon_progress (positive : PositiveChannelBounds image) {s : MachineState S} (wf : MachineWellFormed image s) :
+    BoundFamilyMakesProgress image s (constantGlobalBounds image s) := by
+  rintro ⟨e, mem, inside⟩
+  obtain ⟨g, least, le⟩ := minimumLPFrontier_le_of_pending image s wf mem
+  obtain none' | ⟨n, _, own⟩ := least_named (fun n : NodeDescriptor => leastPendingTimeFor s.pending n.id) image.nodes least
+  · cases none'
+  obtain none' | ⟨first, held, time⟩ := least_named (fun e : Event => some e.key.timeNs) _ own
+  · cases none'
+  refine ⟨first, (List.mem_filter.mp held).1, (belowConstantTimeBound_iff _ _).mpr ?_⟩
+  have time := Option.some.inj time
+  simp only [withinInclusiveStop] at inside
+  simp only [globalHorizon, frontierPlusLookahead, least]
+  cases delay : minimumChannelDelay image with
+  | none => simp only [stopExclusive]; omega
+  | some l =>
+    obtain none' | ⟨channel, declared, own⟩ := least_named (fun c : RemoteChannel => some c.minDelayNs) image.channels delay
+    · cases none'
+    have := positive channel declared
+    have own := Option.some.inj own
+    have : first.key.timeNs < min (image.stopTimeNs + 1) (g + l) := by omega
+    exact this
+
+/-- The round of the model, when its horizon is safe. -/
+theorem HorizonRound.safe {start finish : RoundState S} {events : List Event} (round : HorizonRound image step start events finish)
+    (positive : PositiveChannelBounds image) (ready : PostExchangeStart image start)
+    (valid : ConstantGlobalBoundsValid image step start.machine) :
+    ∃ cut, SafeHorizonRound image step (constantGlobalBounds image start.machine) cut start events finish := by
+  obtain ⟨drained, emissions, cut, drain, sent, all, exchange, ready'⟩ := round
+  refine ⟨cut, ready, valid, horizon_progress positive ready.2.1, fun n _ => ?_, drained, drain, emissions, sent, all, exchange, ready'⟩
+  simp only [constantGlobalBounds, globalHorizon]
+  split
+  · exact Nat.le_refl _
+  · exact Nat.min_le_left _ _
+
+/-- Such rounds, one after the other. -/
+inductive HorizonRounds (image : SimulationImage S) (step : TransitionRelation S) : RoundState S → RoundState S → Prop
+  | refl (state) : HorizonRounds image step state state
+  | step {start finish last : RoundState S} {events : List Event} (round : HorizonRound image step start events finish)
+      (rest : HorizonRounds image step finish last) : HorizonRounds image step start last
+
 /-! ## F1 to F5 on one successful run of the shipped driver -/
 
 section Results
@@ -174,16 +267,21 @@ theorem Execution.lookahead :
   exact constantGlobalBoundsValid_of_channels image _ (EventProof.role_correct (realized _))
     (EventProof.child_obligations (realized _)).1 certified _ (barrier_ready ex.pending.machine)
 
-/-- **F2. One round.** From any point of the run, a safe-horizon round to the run's own
-    cut executes the events that the run still executes, and ends in its result. -/
-theorem Execution.serial_round {pre post : List (Frame S)} {mid : MachineState S} {bounds : BoundFamily}
-    {drained : List Event} {finish : RoundState S} (split : frames = pre ++ post)
+/-- **F2. One round.** From any point of the run, a safe-horizon round with one horizon for all LPs
+    executes the next events of the run, and no others. From its end, the rest of the run leads
+    to the run's result. A round that reaches the stop ends in the run's result. No concrete run and
+    round that meet these premises are checked yet. -/
+theorem Execution.serial_round (full : d.cut = none) {pre post : List (Frame S)} {mid : MachineState S} {horizon : Nat}
+    {cut : Event → Prop} {drained : List Event} {finish : RoundState S} (split : frames = pre ++ post)
     (reached : ExecutionInOrder image (graph (pinned body cursor)) before (pre.map Frame.parent) mid)
-    (round : SafeHorizonRound image (graph (pinned body cursor)) bounds
-      (FelSpec.Eligible image.stopTimeNs d.cut) (barrier mid) drained finish) :
-    (∀ e, e ∈ drained ↔ e ∈ post.map Frame.parent) ∧ SameMachineResult image after finish.machine := by
+    (round : SafeHorizonRound image (graph (pinned body cursor)) (fun _ => horizon) cut (barrier mid) drained finish) :
+    ∃ now later result, post = now ++ later ∧ drained.Perm (now.map Frame.parent) ∧
+      ExecutionInOrder image (graph (pinned body cursor)) finish.machine (later.map Frame.parent) result ∧
+      SameMachineResult image after result ∧
+      (StoppedThroughInclusiveStop image finish → SameMachineResult image after finish.machine) := by
   have safety := ex.replayable lawful
-  have ⟨ids, oracle, det, targets, _, descriptors, _⟩ := safety
+  have ⟨ids, oracle, det, targets, advance, descriptors, keys⟩ := safety
+  -- The run, cut at `mid`.
   obtain ⟨serial, stop⟩ := ex.serial.1
   rw [split, List.map_append] at serial
   obtain ⟨here, front, back⟩ := canonical_split serial
@@ -192,13 +290,80 @@ theorem Execution.serial_round {pre post : List (Frame S)} {mid : MachineState S
     front reached
   have wf := executionInOrder_preserves_machineWellFormed image _ ids oracle targets descriptors
     before here _ ex.start.machine front
-  obtain ⟨order, serial', execution, members, eq⟩ :=
-    (roundSerializability_proved image _).1 safety _ _ _ _ _ round
-  obtain ⟨same, result⟩ := canonical_agree safety _ wf agree ⟨back, stop⟩ execution
-  have result := result.result
-  exact ⟨fun e => (members e).symm.trans (by rw [same]),
-    fun n m => (result.1 n m).trans (eq.1 n m), fun n m => (result.2.1 n m).trans (eq.2.1 n m),
-    result.2.2.trans eq.2.2⟩
+  -- The round, in key order.
+  have none := safeHorizonRound_finish_noBelowBound image _ ids _ cut _ _ _ round
+  obtain ⟨ready, _, _, within, drain, ran, _, _, exact', exchange, ready'⟩ := round
+  obtain ⟨scalar, exec, same⟩ := sequentialRoundDrain_materializes_scalar image _ ids oracle targets descriptors det
+    _ _ _ _ _ ready ran exchange ready'
+  obtain ⟨order, fin, exec, keyed, perm, same'⟩ := executionInOrder_sort image _ ids oracle targets descriptors det advance
+    keys _ _ _ ready.2.1 (sequentialRoundDrain_targetKeyOrdered image _ ids oracle targets descriptors det advance
+      _ _ _ _ ready ran) exec
+  have same := strongMachineReplay_trans image (strongMachineReplay_symm image same') same
+  have round := executionInOrder_to_canonicalRestricted image _ ids oracle targets descriptors
+    (belowBound fun _ => horizon) _ fin order ready.2.1 keyed
+    (fun e mem => ((exact'.2.2 e).mp ((exact'.2.1 e).mp (perm.mem_iff.mp mem))).2)
+    (by rw [same.2.2.2.2.2.2.1]; exact none) exec
+  -- The run up to the horizon.
+  let early : Frame S → Bool := fun f => decide (belowBound (fun _ => horizon) f.parent)
+  obtain ⟨now, later, eq, all, first⟩ : ∃ now later, post = now ++ later ∧ (∀ f ∈ now, early f = true) ∧
+      ∀ f rest, later = f :: rest → early f = false :=
+    ⟨post.takeWhile early, post.dropWhile early, (List.takeWhile_append_dropWhile).symm,
+      fun f mem => List.all_eq_true.mp List.all_takeWhile f mem, fun f rest eq => by
+        have := List.head?_dropWhile_not early post
+        rw [eq] at this
+        simpa using this⟩
+  rw [eq, List.map_append] at back
+  obtain ⟨half, head, tail⟩ := canonical_split back
+  have eligible : ∀ e ∈ half.pending, belowBound (fun _ => horizon) e → FelSpec.Eligible image.stopTimeNs d.cut e := by
+    intro e mem below
+    have wf := executionInOrder_preserves_machineWellFormed image _ ids oracle targets descriptors
+      _ half _ wf (canonicalSerialExecution_to_executionInOrder head)
+    obtain ⟨n, at', _⟩ := (wf.2.2.2.1 e mem).2
+    have := within n at'
+    rw [belowConstantTimeBound_iff] at below
+    simp only [FelSpec.Eligible, full, withinInclusiveStop, stopExclusive] at this ⊢
+    refine ⟨by omega, by simp⟩
+  have none' : NoEligibleEvent (belowBound fun _ => horizon) half.pending := by
+    intro e mem below
+    have able := eligible e mem below
+    cases later with
+    | nil => cases tail; exact stop e mem able
+    | cons f rest =>
+      cases tail with
+      | step one _ =>
+        have least := one.1.2.2 e mem able
+        have := of_decide_eq_false (first f rest rfl)
+        rw [belowConstantTimeBound_iff] at this below
+        change EventKey.lexLE _ _ at least
+        unfold EventKey.lexLE at least
+        omega
+  have head : CanonicalSerialExecution image (graph (pinned body cursor)) (belowBound fun _ => horizon) here
+      (now.map Frame.parent) half := by
+    cases now with
+    | nil => cases head; exact .refl _
+    | cons f rest =>
+      have node : ∃ n, n ∈ image.nodes := by
+        cases head with | step one _ => exact ⟨_, one.2.2.choose_spec.1⟩
+      obtain ⟨n, at'⟩ := node
+      refine canonical_narrow (fun e below => ?_) head fun e mem => ?_
+      · have := within n at'
+        rw [belowConstantTimeBound_iff] at below
+        simp only [FelSpec.Eligible, full, withinInclusiveStop, stopExclusive] at this ⊢
+        exact ⟨by omega, by simp⟩
+      · obtain ⟨g, inside, rfl⟩ := List.mem_map.mp mem
+        exact of_decide_eq_true (all g inside)
+  obtain ⟨names, agree'⟩ := canonical_agree safety _ wf agree ⟨head, none'⟩ round
+  have same := strongMachineReplay_trans image agree'.strong same
+  obtain ⟨result, rest, equal⟩ := executionInOrder_of_strongMachineReplay image _ ids _ _ after _ same
+    (canonicalSerialExecution_to_executionInOrder tail)
+  have equal := strongMachineReplay_implies_result image _ _ equal
+  refine ⟨now, later, result, eq, names ▸ perm.symm, rest, equal, fun done => ?_⟩
+  cases later with
+  | nil => cases rest; exact equal
+  | cons f _ =>
+    cases tail with
+    | step one _ =>
+      exact absurd one.1.2.1.1 (done _ (same.2.2.2.2.2.2.1 ▸ one.1.1))
 
 /-- **F3. A whole run.** Safe-horizon rounds from the image to the stop end in the
     run's result. -/
@@ -209,6 +374,50 @@ theorem Execution.serial_rounds (init : InitialMachine image before) (full : d.c
     SameMachineResult image after finish.machine :=
   have ⟨_, _, det, _, _, _, keys⟩ := ex.replayable lawful
   (ex.rounds det keys init full rounds stop).2
+
+/-- **The horizon of the engines is safe.** `min (S + 1, G + L)` is safe in every state of a run, and so after each
+    round: no LP can still receive an event from another LP with a time below it. Rounds that take this horizon, from
+    the first state to the stop, end in the result of the run, and it is safe at the end of each of them. A single round
+    from any point of the run executes the next events of the run and no others. An accepted image has positive channel
+    delays (`Passed.formed`). No concrete rounds that meet these premises are checked yet. -/
+theorem Execution.horizon (init : InitialMachine image before) (full : d.cut = none) (positive : PositiveChannelBounds image) :
+    (∀ events mid, ExecutionInOrder image (graph (pinned body cursor)) before events mid →
+      ConstantGlobalBoundsValid image (graph (pinned body cursor)) mid) ∧
+    (∀ pre post mid drained finish, frames = pre ++ post →
+      ExecutionInOrder image (graph (pinned body cursor)) before (pre.map Frame.parent) mid →
+      HorizonRound image (graph (pinned body cursor)) (barrier mid) drained finish →
+      ∃ now later, post = now ++ later ∧ drained.Perm (now.map Frame.parent)) ∧
+    ∀ finish, HorizonRounds image (graph (pinned body cursor)) (barrier before) finish →
+      ConstantGlobalBoundsValid image (graph (pinned body cursor)) finish.machine ∧
+      (StoppedThroughInclusiveStop image finish → SameMachineResult image after finish.machine) := by
+  have safety := ex.replayable lawful
+  have ⟨ids, oracle, _, targets, _, descriptors, _⟩ := safety
+  have certified : CertifiedBoundSoundness image (graph (pinned body cursor)) := fun _ _ _ _ tr => by
+    obtain ⟨_, _, _, rfl, ret⟩ := tr
+    exact lawful.channels ret.called.1
+  have safe {state : RoundState S} (ready : PostExchangeStart image state) :
+      ConstantGlobalBoundsValid image (graph (pinned body cursor)) state.machine :=
+    constantGlobalBoundsValid_of_channels image _ (EventProof.role_correct (realized _))
+      (EventProof.child_obligations (realized _)).1 certified _ ready
+  refine ⟨fun events mid reached => safe (barrier_ready (executionInOrder_preserves_machineWellFormed image _ ids oracle
+    targets descriptors before mid _ ex.start.machine reached)), fun pre post mid drained finish split reached round => ?_,
+    fun finish rounds => ?_⟩
+  · have ready := barrier_ready (executionInOrder_preserves_machineWellFormed image _ ids oracle
+      targets descriptors before mid _ ex.start.machine reached)
+    obtain ⟨cut, round⟩ := round.safe positive ready (safe ready)
+    obtain ⟨now, later, _, eq, names, _⟩ := ex.serial_round lawful full split reached round
+    exact ⟨now, later, eq, names⟩
+  · obtain ⟨schedule, rounds, ready⟩ : ∃ schedule, SafeHorizonRounds image (graph (pinned body cursor)) (barrier before) schedule finish ∧
+        PostExchangeStart image finish := by
+      have ready := barrier_ready ex.start.machine
+      generalize barrier before = state at rounds ready
+      induction rounds with
+      | refl => exact ⟨_, .refl _, ready⟩
+      | step round _ ih =>
+        obtain ⟨schedule, rest, last⟩ := ih round.ready
+        obtain ⟨cut, round⟩ := round.safe positive ready (safe ready)
+        exact ⟨_, .step round rest, last⟩
+    exact ⟨safe ready, ex.serial_rounds lawful init full rounds⟩
 
 /-- **F4. Service starts.** A packet goes into service only at a ready token, and it is
     the one that the port's discipline names. It leaves only at its own completion. -/

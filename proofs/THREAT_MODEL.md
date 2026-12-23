@@ -142,15 +142,22 @@ CPU-1 and CPU-16 exercise the same backend.
 - [Scalar dispatch](Proof/Dispatch/ASSUMPTIONS.md) recovers the actual
   callback sequence from a successful return of the extracted driver.
   For a run that returns without an error, `whole_run` proves that it is
-  an execution of the scheduling model with the nine shipped handlers, for
-  every protocol of Scalar, and that the summary counters, the recorded
+  an execution of the scheduling model with the nine shipped handlers, whichever
+  protocols of Scalar the image has, and that the summary counters, the recorded
   packets, the departures and the arrivals are those of the model.
   `Screened.residents` proves the same for the packets that a later run
   needs. The first page of that file lists every premise and what
   guarantees it: an extracted validator check, a check that review joins to
   the premise, the scenario compiler, a contract of a library container or
-  the memory, or a size limit of the proof. Not covered are a run that returns an error, whether a run
-  returns, the step from the final state to the `RunResult`, and the rows of
+  the memory, or a size limit of the proof. `run_on_spec` and `swift_run_on_spec`
+  prove that each step of the run has a row of its protocol's specification.
+  A row names its event and fixes the state, the events and the cancelled timer
+  (`Proof/Dispatch/ASSUMPTIONS.md` says what is fixed elsewhere). For the wake-ups and times of a switch and for the records of a step
+  it is the model of the shipped handlers that fixes them, not a specification.
+  `accepted_run`, `accepted_on_spec`, `accepted_swift_on_spec` and `accepted_spraying_on_spec`
+  state these theorems for an image that passed the checks of the validator (`Accepted`).
+  [Accept](Proof/Accept/ASSUMPTIONS.md) lists the facts that only review or the compiler gives.
+  Not covered are a run that returns an error, whether a run returns, the step from the final state to the `RunResult`, and the trace rows of
   the schedulers, the ECN queues and the transports. The extraction has
   debug assertions on, so a release build that would fail one is not covered.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero

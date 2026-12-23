@@ -21,7 +21,7 @@ The proofs live in `proofs/`. `./proofs/check.sh` extracts the registered Rust c
    - **A process step:** a process's behavior is `step(own state, event, config) -> (new state, outputs)`, reading and writing nothing else. For an example, see `executor/src/scalar/pfc.rs`: `Port::receive(self, …) -> Step`.
    - **A library boundary:** put each third-party call (`rand`, `petgraph`) behind a **small concrete trait** with plain inputs and outputs, opaque to Aeneas. The proof covers the logic around it and the boundary's *output contract*. For an example, see `src/topos/build/endpoints.rs`, where the two-method `Draws` trait is the entire `rand` boundary.
    - **Loops:** rewrite labeled or early exits out of nested loops as helper functions that return, or as accumulator loops. Replace shared borrows held across iterations with indices or owned values.
-   - **Exact arithmetic:** no floating point. Model bignum arithmetic (`num-bigint`/`num-rational`) as ℕ/ℚ; it is listed in the trusted base.
+   - **Exact arithmetic:** no floating point. Model `num-bigint` as ℕ; it is listed in the trusted base. `num-rational` is extracted and not trusted: `DispatchProof.Rational.exact` (`Proof/Dispatch/Rational.lean`) proves the shipped WFQ arithmetic exact over it.
    - **Behavior is unchanged:** complete-state fingerprints must stay byte-identical on every backend.
 
 3. **Handle defects by reachability.**
