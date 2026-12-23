@@ -205,15 +205,15 @@ theorem recorded_view {G g' : FlowGeneratorState} {R r' : RoceGenerator} {S s' :
     obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := run
     simp
 
-/-- One tick of a selective sender that no pause and no missing credit stops. -/
+/-- What a tick of the host does, against a result of the specification. -/
 structure Ticked (g g' : FlowGeneratorState) (r r' : RoceGenerator) (s s' : RoceSelectiveSenderState)
-    (ack now stop : Nat) (node : NodeId) (count next sourced next' sourced' : U64)
-    (step : SelectiveTick) (out : SelectiveSenderResult) : Prop where
+    (ack : Nat) (node : NodeId) (count next sourced next' sourced' : U64)
+    (step : SelectiveTick) (out : SelectiveSenderResult) (floored : Option Nat) : Prop where
   state : selectiveSenderState g' r' s' = out.state
   packet : step.emission.map emitted = out.emission
   timer : step.timer_ns.map UScalar.val = out.timerChange.armedDeadlineNs
   tick : step.tick_ns.map UScalar.val = if out.state.pacer = .armed then out.state.nextTickNs else none
-  floor : floor g' r' = tickFloor (selectiveConfig r s ack) (rate r) now out
+  floor : floor g' r' = floored
   charged : Charged node count next sourced next' sourced' step.emission
   valid : Valid g' r' s'
   frame : Frame g g' r r' s s'
@@ -226,12 +226,14 @@ theorem pace_refines {T : Type _} {inst : core.ops.function.FnOnce T Unit (core.
     (time : g.next_emission.departure_time_ns = parent.key.time_ns)
     (run : pace inst g r s next sourced node count parent flow stop before key =
       ok (.Ok step, g', r', s', next', sourced')) :
-    Ticked g g' r r' s s' ack parent.key.time_ns.val stop.val node count next sourced next' sourced' step
-      (onTick (selectiveConfig r s ack) (rate r) parent.key.time_ns.val (due r)
-        (decide (parent.key.time_ns.val + r.pacer.pacing_interval_ns.val ≤ stop.val))
-        (selectiveSenderState g r s)) := by
+    let out := onTick (selectiveConfig r s ack) (rate r) parent.key.time_ns.val (due r)
+      (decide (parent.key.time_ns.val + r.pacer.pacing_interval_ns.val ≤ stop.val))
+      (selectiveSenderState g r s)
+    Ticked g g' r r' s s' ack node count next sourced next' sourced' step out
+      (tickFloor (selectiveConfig r s ack) (rate r) parent.key.time_ns.val out) := by
   obtain ⟨h, cursor, _⟩ := v
   have f := h.facts
+  intro out
   unfold pace at run
   rw [is_complete_refines (ackSize := ack) h] at run
   simp only [bind_ok] at run
@@ -242,11 +244,9 @@ theorem pace_refines {T : Type _} {inst : core.ops.function.FnOnce T Unit (core.
       (isComplete (selectiveConfig r s ack) (selectiveSenderState g r s) || s.exhausted) = true →
       ∀ g₁, g₁ = {G with kind := .Roce {r with window_parked := false}} →
       ∀ step : SelectiveTick, step.emission = none → step.tick_ns = none → step.timer_ns = none →
-      Ticked g g₁ r {r with window_parked := false} s s ack parent.key.time_ns.val stop.val node count next
-        sourced next sourced step
-        (onTick (selectiveConfig r s ack) (rate r) parent.key.time_ns.val (due r)
-          (decide (parent.key.time_ns.val + r.pacer.pacing_interval_ns.val ≤ stop.val))
-          (selectiveSenderState g r s)) := by
+      Ticked g g₁ r {r with window_parked := false} s s ack node count next
+        sourced next sourced step out
+        (tickFloor (selectiveConfig r s ack) (rate r) parent.key.time_ns.val out) := by
     intro st hst G settled ended g₁ hg step he ht hw
     subst hg
     obtain ⟨⟨_, _, rfl⟩, eq⟩ := settle_run (r := {r with window_parked := false}) h cursor st ack .parked none
@@ -254,6 +254,7 @@ theorem pace_refines {T : Type _} {inst : core.ops.function.FnOnce T Unit (core.
         rintro (on | ⟨live, on⟩)
         · rw [consumed] at on; cases on
         · rw [hst, live] at on; cases on) settled
+    dsimp only [out]
     rw [onTick_still ended]
     have idle : hasSendWork (selectiveConfig r s ack) (selectiveSenderState g r s) = false := by
       simp only [hasSendWork]
@@ -308,6 +309,7 @@ theorem pace_refines {T : Type _} {inst : core.ops.function.FnOnce T Unit (core.
       simp only [hasSendWork, busy, window.1.2]
       change (!s.exhausted && _ && _) = true
       simp [live]
+    dsimp only [out]
     rw [onTick_window busy live window]
     refine ⟨eq _, by rw [he]; rfl, by rw [hw]; rfl, ?_, ?_, by rw [he]; exact ⟨rfl, rfl⟩,
       ⟨h, cursor, fun _ => consumed⟩, ⟨⟨_, _, _, _, _, rfl⟩, ⟨_, _, _, _, _, rfl⟩,
@@ -329,6 +331,7 @@ theorem pace_refines {T : Type _} {inst : core.ops.function.FnOnce T Unit (core.
     obtain ⟨⟨_, _, _, pk, by', rfl⟩, ⟨cr, np, dl, ar, wp, rfl⟩, ⟨pr, pc, rc, ho, tg, ag, fs, rfl⟩⟩ := frame
     dsimp only at same off
     subst same off
+    dsimp only [out]
     rw [onTick_send busy live window, spec]
     dsimp only
     set g₁ : FlowGeneratorState := {g with
@@ -352,11 +355,15 @@ theorem pace_refines {T : Type _} {inst : core.ops.function.FnOnce T Unit (core.
             {selectiveSenderState g₁ r₁ s₁ with pacer := p, nextTickNs := n} (status P),
             e.map emitted, ⟨none, t.map UScalar.val⟩, query⟩ →
         Ticked g {G with kind := .Roce {r₁ with pacer_armed := b3, window_parked := b4}} r
-          {r₁ with pacer_armed := b3, window_parked := b4} s s₁ ack parent.key.time_ns.val stop.val node count
+          {r₁ with pacer_armed := b3, window_parked := b4} s s₁ ack node count
           next sourced n₁ q₁ step
           ⟨settleSelective (selectiveConfig r s ack) (rate r)
             {selectiveSenderState g₁ r₁ s₁ with pacer := p, nextTickNs := n} (status P),
-            e.map emitted, ⟨none, t.map UScalar.val⟩, query⟩ := by
+            e.map emitted, ⟨none, t.map UScalar.val⟩, query⟩
+          (tickFloor (selectiveConfig r s ack) (rate r) parent.key.time_ns.val
+            ⟨settleSelective (selectiveConfig r s ack) (rate r)
+              {selectiveSenderState g₁ r₁ s₁ with pacer := p, nextTickNs := n} (status P),
+              e.map emitted, ⟨none, t.map UScalar.val⟩, query⟩) := by
       intro b3 b4 P D p n query step G settled arm tick ht park he hw hf
       obtain ⟨⟨_, _, rfl⟩, eq⟩ := settle_run
         (g := {g₁ with next_emission := {g₁.next_emission with departure_time_ns := D}})

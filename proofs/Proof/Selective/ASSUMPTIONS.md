@@ -30,6 +30,18 @@ types without duplicating enum discriminants.
   [credit](../Credit/ASSUMPTIONS.md) and
   [packet-store](../PacketStore/ASSUMPTIONS.md) contracts apply.
 
+- **A tick that the link stops.** `SelectiveSpec.onBlockedTick` states a pacing
+  tick that a pause of the data class (IEEE Std 802.1Qbb-2011) or a missing
+  credit (`CreditSpec`) stops: no packet, no credit earned, a parked pacer
+  without a next tick, status blocked, or stopped after exhaustion. Its form is
+  the class-paused tick of LeanGuard's `replaySenderStep`. `Stops` in `Gate.lean`
+  states the test. The set of parked pairs that the test also updates belongs
+  to the [PFC](../Pfc/ASSUMPTIONS.md) contract.
+- **Repair cursor.** `Valid` requires that `repair_cursor` is at or before the
+  first queued repair. Every fresh image satisfies it and every step keeps it.
+  The validator does not check it: an edited checkpoint can break it, and the
+  sender then repairs a later packet first.
+
 ## State invariants and proved properties
 
 - **Circular bitmap projection and wrap safety (`Ring.lean`).**
