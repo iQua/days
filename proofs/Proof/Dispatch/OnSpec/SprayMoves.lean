@@ -1,0 +1,397 @@
+import Lean
+import Proof.Time.Funs
+
+/-! # What one call of the dispatcher does to the sprayer
+
+A shipped handler changes the sprayer only through four shipped functions: the injection of a packet, the note of a marked path, and the
+drop and the copy of a stored choice. `SprayMoves now x y` says that the state `y` comes from `x` by such calls, and that each injection and
+each note has the time `now`. The command `prove_moves` proves this for a shipped function from its extracted body, function by function: it
+walks along the binds and the branches, and uses the statement of each function that is called. The kernel checks each statement. -/
+
+namespace DispatchProof.OnSpec
+
+open Aeneas Aeneas.Std Result RustTime
+
+/-- One change of the sprayer by a shipped function. A `still` step changes neither the image nor the sprayer. -/
+inductive SprayMove (now : U64) (x y : scalar.TransitionState) : Prop
+  | still (net : y.image = x.image) (same : y.spray = x.spray)
+  | inject (packet : image.PacketDescriptor) (r)
+      (run : scalar.TransitionState.spray_commit_injection x packet.flow packet.id now = ok (r, y))
+  | note (flow : event.FlowId) (value : U32) (r)
+      (run : scalar.TransitionState.spray_record_marked_feedback x flow now value = ok (r, y))
+  | drop (payload : event.PayloadId) (run : scalar.TransitionState.drop_spray_choice x payload = ok y)
+  | copy (payload : event.PayloadId) (value : U32) (run : scalar.TransitionState.install_spray_choice x payload value = ok y)
+
+/-- The changes of the sprayer from `x` to `y`, one after the other. -/
+inductive SprayMoves (now : U64) (x : scalar.TransitionState) : scalar.TransitionState → Prop
+  | refl : SprayMoves now x x
+  | step {z y} (before : SprayMoves now x z) (move : SprayMove now z y) : SprayMoves now x y
+
+theorem SprayMoves.still {now : U64} {x z y : scalar.TransitionState} (before : SprayMoves now x z) (net : y.image = z.image)
+    (same : y.spray = z.spray) : SprayMoves now x y := .step before (.still net same)
+
+theorem SprayMoves.trans {now : U64} {x z y : scalar.TransitionState} (one : SprayMoves now x z) (two : SprayMoves now z y) : SprayMoves now x y := by
+  induction two with
+  | refl => exact one
+  | step _ move ih => exact .step ih move
+
+/-- A state with this image and this sprayer comes from `x` by `SprayMoves`, whatever its other fields are. The extracted code takes some states
+apart into their fields and puts them together again. -/
+def Loose (now : U64) (x : scalar.TransitionState) (net : image.SimulationImage) (sprayer : Option scalar.SprayRuntime) : Prop :=
+  ∀ y : scalar.TransitionState, y.image = net → y.spray = sprayer → SprayMoves now x y
+
+theorem SprayMoves.loose {now : U64} {x z : scalar.TransitionState} (h : SprayMoves now x z) : Loose now x z.image z.spray :=
+  fun _ net same => h.still net same
+
+/-- Each value that the call `m` returns has the property `P`. -/
+def Yields {α : Type} (m : Result α) (P : α → Prop) : Prop := ∀ a, m = ok a → P a
+
+namespace Yields
+
+variable {α β : Type} {P : β → Prop}
+
+theorem bind {m : Result α} {f : α → Result β} (Q : α → Prop) (one : Yields m Q) (rest : ∀ a, Q a → Yields (f a) P) :
+    Yields (Std.bind m f) P := by
+  intro b run
+  cases m with
+  | ret a => exact rest a (one a rfl) b (by simpa using run)
+  | vis e k => cases e; simp at run
+  | div => simp at run
+
+theorem skip {m : Result α} {f : α → Result β} (rest : ∀ a, Yields (f a) P) : Yields (Std.bind m f) P :=
+  bind (fun _ => True) (fun _ _ => trivial) fun a _ => rest a
+
+theorem ret {b : β} (h : P b) : Yields (ok b) P := by
+  intro b' run
+  have eq : b = b' := by simpa using run
+  exact eq ▸ h
+
+theorem fail {e : Error} : Yields (.fail e) P := by intro b run; simp at run
+
+theorem branch {c : Prop} [Decidable c] {m n : Result β} (one : Yields m P) (two : Yields n P) : Yields (ite c m n) P := by
+  split <;> assumption
+
+end Yields
+
+/-- A value that the rest of the call uses, by what is known of it. -/
+theorem Yields.given {α β : Type} {P : β → Prop} {f : α → Result β} {v : α} (Q : α → Prop) (one : Q v) (rest : ∀ a, Q a → Yields (f a) P) :
+    Yields (f v) P := rest v one
+
+/-! ## The walk along the body of a shipped function -/
+
+namespace Walk
+
+open Lean Meta Elab Command
+
+abbrev State := scalar.TransitionState
+
+/-- The components of a tuple. -/
+partial def components (α a : Expr) : List (Expr × Expr) :=
+  match α with
+  | .app (.app (.const ``Prod us) A) B =>
+    let (u, v) := match a with
+      | .app (.app (.app (.app (.const ``Prod.mk _) _) _) u) v => (u, v)
+      | _ => (mkApp3 (mkConst ``Prod.fst us) A B a, mkApp3 (mkConst ``Prod.snd us) A B a)
+    components A u ++ components B v
+  | _ => [(α, a)]
+
+/-- What is claimed of a value `a` of the type `α`: each state comes from `x` by `SprayMoves`, and each `Work` has the event of the call. -/
+partial def claim (x now α a : Expr) : MetaM (Option Expr) := do
+  let α ← whnfR α
+  if α.isConstOf ``scalar.TransitionState then return some (mkApp3 (mkConst ``SprayMoves) now x a)
+  if α.isConstOf ``scalar.stage.Work then
+    let t := mkApp (mkConst ``event.EventKey.time_ns) (mkApp (mkConst ``event.Event.key) (mkApp (mkConst ``scalar.stage.Work.parent) a))
+    return some (← mkEq t now)
+  if let .app (.app (.const ``Prod us) A) B := α then
+    let (u, v) := match a with
+      | .app (.app (.app (.app (.const ``Prod.mk _) _) _) u) v => (u, v)
+      | _ => (mkApp3 (mkConst ``Prod.fst us) A B a, mkApp3 (mkConst ``Prod.snd us) A B a)
+    match ← claim x now A u, ← claim x now B v with
+    | some p, some q => return some (mkAnd p q)
+    | some p, none | none, some p => return some p
+    | none, none =>
+      let all := components α a
+      let some (_, net) := all.find? (·.1.isConstOf ``image.SimulationImage) | return none
+      let some (_, sprayer) := all.find? fun c => c.1.isApp && c.1.appArg!.isConstOf ``scalar.SprayRuntime | return none
+      return some (mkApp4 (mkConst ``Loose) now x net sprayer)
+  if let .forallE n A B bi := α then
+    if B.hasLooseBVars then return none
+    return ← withLocalDecl n bi A fun z => do
+      let some p ← claim x now B (mkApp a z).headBeta | return none
+      return some (← mkForallFVars #[z] p)
+  if (α.find? (·.isConstOf ``scalar.TransitionState)).isSome then throwError "no claim for the type {α}"
+  return none
+
+def claimed (x now α : Expr) : MetaM (Option Expr) :=
+  withLocalDeclD `a α fun a => do
+    let some p ← claim x now α a | return none
+    return some (← mkLambdaFVars #[a] p)
+
+/-- Does the call of `f` reach an injection or a note? Then it needs the time of the event. -/
+partial def timed (memo : IO.Ref (NameMap Bool)) (f : Name) : MetaM Bool := do
+  if f == ``scalar.TransitionState.spray_commit_injection || f == ``scalar.TransitionState.spray_record_marked_feedback then return true
+  if let some b := (← memo.get).find? f then return b
+  memo.modify (·.insert f false)
+  let env ← getEnv
+  let some (.defnInfo d) := env.find? f | return false
+  unless (`RustTime).isPrefixOf f do return false
+  let mut b := false
+  for g in d.value.getUsedConstants do if ← timed memo g then b := true
+  memo.modify (·.insert f b)
+  return b
+
+structure Context where
+  x : Expr
+  now : Expr
+  memo : IO.Ref (NameMap Bool)
+
+/-- Split the claim `h`, whose value is now a tuple, into one hypothesis for each part. -/
+partial def parts (g : MVarId) (type : Expr) (h : Expr) : MetaM MVarId := g.withContext do
+  match type with
+  | .app (.app (.const ``And _) p) q => do
+    let g ← parts g p (mkApp3 (mkConst ``And.left) p q h)
+    parts g q (mkApp3 (mkConst ``And.right) p q h)
+  | _ => do
+    let g ← g.assert `moved type h
+    return (← g.intro1P).2
+
+/-- Take a tuple apart. The result has the components of each product as variables. -/
+partial def open_ (g : MVarId) (a : FVarId) (k : MVarId → Expr → MetaM MVarId) : MetaM MVarId := g.withContext do
+  let α ← whnfR (← a.getType)
+  if α.isAppOfArity ``Prod 2 then
+    let #[s] ← g.cases a | throwError "a product with more than one case"
+    let u := s.fields[0]!
+    let v := s.fields[1]!
+    let us := α.getAppFn.constLevels!
+    open_ s.mvarId u.fvarId! fun g u => open_ g v.fvarId! fun g v => do
+      k g (mkApp4 (mkConst ``Prod.mk us) α.appFn!.appArg! α.appArg! u v)
+  else k g (mkFVar a)
+
+/-- Read the parts of the tuples that are written out. -/
+def tidy (e : Expr) : MetaM Expr := Core.transform e.headBeta (post := fun e => do
+  let part (e : Expr) (u : Expr) := (mkAppN u e.getAppArgs[3:]).headBeta
+  if e.getAppNumArgs ≥ 3 && (e.getAppArgs[2]!).isAppOfArity ``Prod.mk 4 then
+    let p := e.getAppArgs[2]!
+    if e.isAppOf ``Prod.fst then return .visit (part e p.appFn!.appArg!)
+    if e.isAppOf ``Prod.snd then return .visit (part e p.appArg!)
+  return .done e.headBeta)
+
+/-- Is the state `v` one that is known, or one that differs from it in fields that the sprayer does not read? -/
+partial def leaf (c : Context) (g : MVarId) : MetaM Unit := g.withContext do
+  let type ← tidy (← instantiateMVars (← g.getType))
+  let g ← g.replaceTargetDefEq type
+  g.withContext do
+  match type with
+  | .forallE .. => leaf c (← g.intro1P).2
+  | .app (.app (.const ``And _) _) _ =>
+    let [a, b] ← g.constructor | throwError "an And"
+    leaf c a; leaf c b
+  | _ =>
+    for d in (← getLCtx).decls.toList.reverse do
+      let some d := d | continue
+      if d.isImplementationDetail then continue
+      let t := d.type
+      if t.isForall then
+        unless t.getForallBody.isAppOf ``SprayMoves do continue
+        let (ms, _, t) ← forallMetaTelescope t
+        if type.isAppOf ``SprayMoves && !type.appArg!.isFVar then
+          if ← withReducible (isDefEq t type) then g.assign (mkAppN d.toExpr ms); return
+      else if t.isAppOf ``SprayMoves && type.isAppOf ``SprayMoves then
+        if t.appArg! == type.appArg! then g.assign d.toExpr; return
+      else if t.isAppOf ``Eq && type.isAppOf ``Eq then
+        if ← isDefEq t type then g.assign d.toExpr; return
+    if type.isAppOf ``SprayMoves then
+      let v ← whnfR type.appArg!
+      if v.isAppOf ``scalar.TransitionState.mk then
+        let some ix := getStructureFields (← getEnv) ``scalar.TransitionState |>.findIdx? (· == `image) | throwError "no field"
+        let im := v.getArg! ix
+        let some js := getStructureFields (← getEnv) ``scalar.TransitionState |>.findIdx? (· == `spray) | throwError "no field"
+        for d in (← getLCtx) do
+          if d.type.isAppOfArity ``Loose 4 && d.type.getArg! 2 == im && d.type.appArg! == v.getArg! js then
+            g.assign (mkAppN d.toExpr #[type.appArg!, ← mkEqRefl im, ← mkEqRefl d.type.appArg!])
+            return
+        let z ← if im.isAppOfArity ``scalar.TransitionState.image 1 then pure im.appArg! else throwError "the image is not that of a state: {im}"
+        let before ← mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``SprayMoves) c.now c.x z)
+        let same (field : Name) : MetaM Expr := do mkEqRefl (mkApp (mkConst field) z)
+        g.assign (mkAppN (mkConst ``SprayMoves.still) #[c.now, c.x, z, type.appArg!, before, ← same ``scalar.TransitionState.image, ← same ``scalar.TransitionState.spray])
+        leaf c before.mvarId!
+        return
+    if type.isAppOfArity ``Loose 4 then
+      let im := type.getArg! 2
+      if im.isAppOfArity ``scalar.TransitionState.image 1 then
+        let one ← mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``SprayMoves) c.now c.x im.appArg!)
+        g.assign (mkAppN (mkConst ``SprayMoves.loose) #[c.now, c.x, im.appArg!, one])
+        leaf c one.mvarId!
+        return
+    throwError "no reason for {g}"
+
+def lemmaName (f : Name) : Name := `DispatchProof.OnSpec.Moved ++ f.replacePrefix `RustTime .anonymous
+
+mutual
+
+partial def walk (c : Context) (g : MVarId) : MetaM Unit := g.withContext do
+  let type := (← instantiateMVars (← g.getType)).consumeMData
+  let #[β, e, P] := type.getAppArgs | throwError "not a goal of the walk: {type}"
+  let e := e.consumeMData.headBeta
+  let goal (e : Expr) := mkApp3 (mkConst ``Yields) β e P
+  let next (e : Expr) : MetaM Unit := do walk c (← g.replaceTargetDefEq (goal e))
+  if let .letE n t v b _ := e then
+    match ← claimed c.x c.now t with
+    | none =>
+      let r ← mkFreshExprSyntheticOpaqueMVar (.forallE n t (goal b) .default)
+      g.assign (mkApp r v)
+      walk c (← r.mvarId!.intro1P).2
+    | some Q =>
+      let one ← mkFreshExprSyntheticOpaqueMVar (mkApp Q v).headBeta
+      let rest ← mkFreshExprSyntheticOpaqueMVar (← withLocalDeclD n t fun a => do
+        mkForallFVars #[a] (← mkArrow (mkApp Q a).headBeta (goal (b.instantiate1 a))))
+      g.assign (mkAppN (mkConst ``Yields.given) #[t, β, P, .lam n t b .default, v, Q, one, rest])
+      leaf c one.mvarId!
+      enter c rest.mvarId!
+    return
+  let f := e.getAppFn
+  let args := e.getAppArgs
+  let .const lem_ _ := f | throwError "the head of the call is{indentExpr e}"
+  match lem_ with
+  | ``Std.bind =>
+    let #[α, _, m, k] := args | throwError "bind"
+    match ← claimed c.x c.now α with
+    | none =>
+      let rest ← mkFreshExprSyntheticOpaqueMVar (← withLocalDeclD `a α fun a => mkForallFVars #[a] (goal (mkApp k a).headBeta))
+      g.assign (mkAppN (mkConst ``Yields.skip) #[α, β, P, m, k, rest])
+      let (a, r) ← rest.mvarId!.intro1P
+      if k.isAppOf ``uncurry then walk c (← open_ r a fun g _ => pure g) else walk c r
+    | some Q =>
+      let one ← mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``Yields) α m Q)
+      let rest ← mkFreshExprSyntheticOpaqueMVar (← withLocalDeclD `a α fun a => do
+        mkForallFVars #[a] (← mkArrow (mkApp Q a).headBeta (goal (mkApp k a).headBeta)))
+      g.assign (mkAppN (mkConst ``Yields.bind) #[α, β, P, m, k, Q, one, rest])
+      walk c one.mvarId!
+      enter c rest.mvarId!
+  | ``uncurry =>
+    if args.size < 5 then throwError "uncurry"
+    let p := args[4]!
+    if p.isAppOfArity ``Prod.mk 4 then next (mkAppN args[3]! (#[p.appFn!.appArg!, p.appArg!] ++ args[5:])).headBeta
+    else if p.isFVar then walk c (← open_ g p.fvarId! fun g _ => pure g)
+    else general g p
+  | ``Result.ok =>
+    let one ← mkFreshExprSyntheticOpaqueMVar (mkApp P args[1]!).headBeta
+    g.assign (mkAppN (mkConst ``Yields.ret) #[β, P, args[1]!, one])
+    leaf c one.mvarId!
+  | ``Result.fail => g.assign (mkAppN (mkConst ``Yields.fail) #[β, P, args[1]!])
+  | ``ite =>
+    let one ← mkFreshExprSyntheticOpaqueMVar (goal args[3]!)
+    let two ← mkFreshExprSyntheticOpaqueMVar (goal args[4]!)
+    g.assign (mkAppN (mkConst ``Yields.branch) #[β, P, args[1]!, args[2]!, args[3]!, args[4]!, one, two])
+    walk c one.mvarId!; walk c two.mvarId!
+  | _ =>
+    if let some info ← getMatcherInfo? lem_ then
+      if let .reduced e' ← Meta.reduceMatcher? e then return ← next e'
+      for i in [0:info.numDiscrs] do
+        let d := args[info.getFirstDiscrPos + i]!
+        if d.isFVar then
+          for s in ← g.cases d.fvarId! do walk c s.mvarId
+          return
+        else if (← isConstructorApp? (← whnfR d)).isSome then continue
+        else return ← general g d
+      for g in ← Split.splitMatch g e do walk c g
+      return
+    if let some info ← getProjectionFnInfo? lem_ then
+      let s ← whnfR args[info.numParams]!
+      let some ctor ← isConstructorApp? s | throwError "a call of an unknown instance {e}"
+      return ← next (mkAppN (s.getArg! (ctor.numParams + info.i)) args[info.numParams + 1:]).headBeta
+    let lem ← known c lem_ args
+    let gs ← g.apply lem
+    for g in gs do leaf c g
+where
+  general (g : MVarId) (d : Expr) : MetaM Unit := do
+    let (xs, g) ← g.generalize #[{ expr := d }]
+    let _ := xs
+    walk c g
+
+/-- Introduce a value and its claim, and take both apart. -/
+partial def enter (c : Context) (g : MVarId) : MetaM Unit := do
+  let (a, g) ← g.intro1P
+  let g ← open_ g a fun g a => g.withContext do
+    let (h, g) ← g.intro1P
+    g.withContext do
+      let some type ← claim c.x c.now (← inferType a) a | throwError "no claim"
+      let g ← parts g type (mkFVar h)
+      g.tryClear h
+  walk c g
+
+/-- The statement of the shipped function `f` at the static arguments of `args`, proved now if it is not known yet. -/
+partial def known (c : Context) (f : Name) (args : Array Expr) : MetaM Expr := withLCtx {} {} do
+  let lem_ := lemmaName f
+  if (← getEnv).contains lem_ then return mkConst lem_
+  let .defnInfo d ← getConstInfo f | throwError "no body: {f}"
+  if d.value.getUsedConstants.contains ``Lean.Order.fix then throwError "a loop: {f}"
+  let some body := (some d.value) | throwError "?"
+  let mut time ← timed c.memo f
+  for a in args do
+    unless a.hasFVar do for g in a.getUsedConstants do if ← timed c.memo g then time := true
+  -- the types of the stores that a generic function is given
+  let served := (← args.toList.filterMapM fun a => do if a.hasFVar then return none else return some (← inferType a)).filter isStatic
+  let statement ← do
+    -- the static arguments: the types and their instances
+    let rec bind (i : Nat) (t : Expr) (all vars : Array Expr) (poly : Bool) (k : Array Expr → Array Expr → MetaM Expr) : MetaM Expr := do
+      match t with
+      | .forallE n A B bi =>
+        let fixed := (A.isSort && (args[i]?.any fun a => served.any fun t => (t.find? (· == a)).isSome)) || (poly && isStatic A)
+        if fixed then
+          let some a := args[i]? | throwError "a static argument is missing: {f}"
+          if a.hasFVar then throwError "a static argument of {f} is not closed: {a}"
+          bind (i + 1) (B.instantiate1 a) (all.push a) vars true k
+        else withLocalDecl n bi A fun v => bind (i + 1) (B.instantiate1 v) (all.push v) (vars.push v) poly k
+      | _ => k all vars
+    withLocalDeclD `x (mkConst ``scalar.TransitionState) fun x => withLocalDeclD `now (mkConst ``U64) fun now => do
+      bind 0 (d.type.instantiateLevelParams d.levelParams (d.levelParams.map fun _ => Level.zero)) #[] #[] false fun all vars => do
+        let call := mkAppN (mkConst f (d.levelParams.map fun _ => Level.zero)) all
+        let ret ← whnfR (← inferType call)
+        let some Q ← claimed x now ret.appArg! | throwError "nothing is claimed of {f}: {ret}"
+        let mut pre := #[]
+        for v in vars do
+          let t ← whnfR (← inferType v)
+          let n ← v.fvarId!.getUserName
+          if t.isConstOf ``event.Event && time && (`parent).isPrefixOf n then
+            pre := pre.push (← mkEq (mkApp (mkConst ``event.EventKey.time_ns) (mkApp (mkConst ``event.Event.key) v)) now)
+          else if t.isAppOf ``UScalar && time && (n == `now_ns || n == `now) then pre := pre.push (← mkEq v now)
+          else if let some p ← claim x now t v then pre := pre.push p
+        let concl := mkApp3 (mkConst ``Yields) ret.appArg! call Q
+        mkForallFVars (#[x, now] ++ vars) (← pre.foldrM (fun p t => mkArrow p t) concl)
+  let g ← mkFreshExprSyntheticOpaqueMVar statement
+  let (_, m) ← g.mvarId!.intros
+  let time0 ← IO.monoMsNow
+  try
+    m.withContext do
+      let locals := (← getLCtx).decls.toList.filterMap id |>.filter (!·.isImplementationDetail)
+      let x := locals[0]!.toExpr
+      let now := locals[1]!.toExpr
+      let #[β, e, P] := (← instantiateMVars (← m.getType)).getAppArgs | throwError "?"
+      let e' := (body.instantiateLevelParams d.levelParams (d.levelParams.map fun _ => Level.zero)).beta e.getAppArgs
+      walk { x := x, now := now, memo := c.memo } (← m.replaceTargetDefEq (mkApp3 (mkConst ``Yields) β e' P))
+  catch err => throwError "{f}:\n{err.toMessageData}"
+  let value ← instantiateMVars g
+  if value.hasMVar then throwError "{f}: a goal is left"
+  let decl : TheoremVal := { toConstantVal := ⟨lem_, [], statement⟩, value := value }
+  addDecl (.thmDecl decl)
+  trace[Meta.debug] "{f}: {(← IO.monoMsNow) - time0} ms"
+  return mkConst lem_
+where
+  isStatic (A : Expr) : Bool :=
+    match A.getAppFn with
+    | .const n _ => A.getAppNumArgs > 0 && [``scalar.record.Sink, ``scalar.pfc.reception.Sink, ``scalar.pfc.reception.SwitchStore, ``scalar.stage.Batch,
+        ``scalar.tcp.SegmentSink].contains n
+    | _ => false
+
+end
+
+/-- `prove_moves f` proves that the shipped function `f` changes the sprayer only by `SprayMoves`. -/
+elab "prove_moves " f:ident : command => liftTermElabM do
+  let f ← realizeGlobalConstNoOverloadWithInfo f
+  let memo ← IO.mkRef {}
+  let _ ← known { x := default, now := default, memo } f #[]
+
+end Walk
+
+end DispatchProof.OnSpec
