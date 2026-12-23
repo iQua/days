@@ -32,9 +32,10 @@ in every mode and, in Full observation, the recorded packets, the departures and
     In each state of a run it agrees with the stages of the host (`Still.indexed` in [Facts.lean](Facts.lean)).
 - *The general rows* hold only if no protocol has a step due. `hostIdle` takes a timer only if it is not one of a queue pair and no TCP
   sender waits for it, and data only if no notification point of DCQCN has its flow. `hostSends` is for a host without credits, and each row of a
-  switch that sends or takes a packet names the kind of the port. [WrongSteps.lean](OnSpec/WrongSteps.lean) proves for twelve wrong steps that they have no
-  row, such as a due timeout that the host ignores or a packet that never joins the queue. Four of them (`released_not_lost`, `tick_not_reheaded`,
-  `dcqcn_not_reheaded`, `recorded_not_go_back_n`) are about the row of the protocol, and not about all rows.
+  switch that sends or takes a packet names the kind of the port. [WrongSteps.lean](OnSpec/WrongSteps.lean) proves this for twelve wrong
+  steps, such as a due timeout that the host ignores or a packet that never joins the queue. Eight of the theorems say
+  that no row at all holds. The other four (`released_not_lost`, `tick_not_reheaded`, `dcqcn_not_reheaded`, `recorded_not_go_back_n`) say only
+  that the row of the protocol does not hold.
 - *At least one row, not exactly one.* The theorems say that each step has a row. The kind of the event, the kind of its packet and the state
   before the step say which rows can hold (`timeout_rows`, `ready_rows` and `arrival_rows`). We did not prove that only one is left.
 - *Rows without a condition on stages.* The rows for data and feedback of TCP, RoCE and selective repeat come in pairs, for an image with and
@@ -47,6 +48,11 @@ in every mode and, in Full observation, the recorded packets, the departures and
 - *The byte counter of HPCC* is defined for switch ports on a forward HPCC route. At any other port the shipped code leaves
   the counter as it is; the row (`Counts`) proves this, and that no HPCC data packet leaves there. It is a statement about the code
   and not a step of `HpccSpec`.
+- *The rows of Swift and the rows with stages* fix the whole result of a step, and a shared row holds in a run with Swift only if no step
+  of Swift is due (`Foreign`, [SwiftRun.lean](OnSpec/SwiftRun.lean)). Seven wrong steps are proved to have no row
+  ([SwiftWrongSteps.lean](OnSpec/SwiftWrongSteps.lean), [StagedWrongSteps.lean](OnSpec/StagedWrongSteps.lean)). Two more parts of the host are
+  free in these rows. The byte `ncwnd_direction` of a sender is fixed only as the direction that `SwiftSpec` reads from it. The place in the
+  ring where the reservations of a receiver begin, and the unused places, are free: `receiverStateOf` reads the reservations in their order.
 - *Spraying*: `spraying_on_spec` ([SprayModes.lean](OnSpec/SprayModes.lean)) covers a whole run in all four modes. Each call changes
   the sprayer by steps of the specification. Each choice on record is one that the image has, one that the specification drew for the packet, or
   a copy for a reply of the choice of its data packet (`ChoiceOf`). A path that the engine decodes for a stored packet is the one of the choice on record. This

@@ -127,8 +127,9 @@ theorem swift_run :
       Execution (containers (marking compiled start.state log)) (driver true compiled 500#u64) r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape
         start.out before start.state () two.out two.state log frames after ∧ frames.length = 2 ∧
       Ledger.Sees HostArm.kindOf (Completion.ledger two.state) (observe after) ∧
-      (∀ f ∈ frames, OnSpec.SwiftOnSpec r f) ∧
-      ∃ mark input res seq, frames.head? = some ⟨sender, wire one.event mark, input, res⟩ ∧ OnSpec.SwiftTick compiled one.event seq input res := by
+      (∀ f ∈ frames, OnSpec.Numbered (OnSpec.SwiftOnSpec r) f) ∧
+      ∃ mark input res, ∃ seq : U64, frames.head? = some ⟨sender, wire one.event mark, input, res⟩ ∧ seq.val = input.privateState.cursor ∧
+        OnSpec.SwiftTick compiled packets[1].flow.val one.event mark seq input res := by
   obtain ⟨start', before, frames, after, init, run, sees⟩ := checks.realized accepts start.state_eq start.out_eq ran
   let _ : Ord L := ⟨fun _ _ => .eq⟩
   refine ⟨before, frames, after, run, by simpa [log] using (congrArg List.length run.batches).symm, sees,
@@ -149,7 +150,7 @@ theorem swift_run :
     rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> first | rfl | exact absurd target (by decide)
   subst here
   obtain ⟨_, _, p⟩ := accepts.premises.1
-  obtain ⟨seq, tick⟩ := OnSpec.swift_ticks p accepts.checked start' run List.mem_cons_self (a := one.event) rfl (token := packets[1])
-    (by look [imported, isTcpData]) (by rfl) (by look [Deferred, HostArm.kindOf]) (s₀ := hosts[1]) (i := 0) (g₀ := hosts[1].generators.val[0]'(by look [])) (by look []) (by look []) (by look []) rfl
-  exact ⟨_, _, _, seq, rfl, tick⟩
+  obtain ⟨seq, number, tick⟩ := OnSpec.swift_ticks p accepts.checked accepts.hpcc_free start' (checks.driven accepts) init run List.mem_cons_self (a := one.event) rfl (token := packets[1])
+    (by look [imported, isTcpData]) (by rfl) (by look [HostArm.kindOf]) (s₀ := hosts[1]) (i := 0) (g₀ := hosts[1].generators.val[0]'(by look [])) (by look []) (by look []) (by look []) rfl
+  exact ⟨_, _, _, seq, rfl, number, tick⟩
 end DispatchProof.Accept.StagesSwift

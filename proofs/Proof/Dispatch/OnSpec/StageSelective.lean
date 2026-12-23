@@ -176,7 +176,8 @@ theorem selective_ends {node : event.NodeId} {packet : image.PacketDescriptor} {
     rw [← una]; exact Nat.not_lt.mpr over.2
 
 /-- **An ACK or a NACK at a sender with selective recovery, at a host with stages.** `SelectiveFedOnSpec` is the step of the sender. If the
-    ACK ends the flow, the end counts at each stage of the host that lists it, and the stages that are ready start. A NACK ends no flow. -/
+    ACK ends the flow, the end counts at each stage of the host that lists it, and the stages that are ready start. A NACK ends no flow. `c.index`
+    is the look-up table of the stages, as in `RoceData`. -/
 def StagedSelectiveReply (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
@@ -221,7 +222,7 @@ theorem staged_selective_reply {content : Nat → Nat → Option Content} {plan 
 /-! ## The receiver -/
 
 /-- **RoCE data at a receiver with selective recovery, whose bytes may count for a stage.** The step of the receiver is the one of
-    `SelectiveSegment`. -/
+    `SelectiveSegment`. `c.index` is the look-up table of the stages, as in `RoceData`. -/
 def StagedSelectiveSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state

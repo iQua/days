@@ -105,7 +105,7 @@ def carriedOut (input : RoleState Rows .host) (a : Raw) (seq : Nat) (plan : Plan
 theorem tick_premises (summary : RunSummary) : ∃ input b res,
     OnSpec.OccursAt compiled 0 input.privateState.rest ∧ OnSpec.Healthy compiled ⟨0, .host, 0⟩ input ∧
       HostArm.PairTicks false 0#u64 input.privateState.rest (HostArm.idle input) tick0 b ∧
-      OnSpec.Follows input tick0 false 1 (HostArm.takes input tick0 none b) res ∧ b.fresh ≠ [] ∧ OnSpec.SwiftTick compiled tick0 false 1 input res := by
+      OnSpec.Follows input tick0 false 1 (HostArm.takes input tick0 none b) res ∧ b.fresh ≠ [] ∧ OnSpec.SwiftTick compiled 0 tick0 false 1 input res := by
   obtain ⟨x, _, start⟩ := first_state
   obtain ⟨s, copy, at', now, all⟩ := begins (id := 0) start (slot := 0) (by decide)
   obtain ⟨i, build, first⟩ := indexed s copy
@@ -124,7 +124,7 @@ theorem tick_premises (summary : RunSummary) : ∃ input b res,
     · simp only [host, HostArm.erase]; rw [copy.1]; exact run
   have follows : OnSpec.Follows (host x 0 s) tick0 false 1 (HostArm.takes (host x 0 s) tick0 none b) (carriedOut _ tick0 1 _ summary) := ⟨rfl, rfl, rfl⟩
   refine ⟨_, _, _, now, all, does, follows, fresh, ?_⟩
-  refine (OnSpec.swift_tick now all does follows).resolve_right ?_
+  refine (OnSpec.swift_tick (token := 0) rfl now all does follows).resolve_right ?_
   rintro ⟨position, g, _, at', other⟩
   simp only [host, HostArm.erase] at at'
   rw [copy.1] at at'
