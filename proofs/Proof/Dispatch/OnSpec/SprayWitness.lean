@@ -10,7 +10,7 @@ open Aeneas Aeneas.Std RustTime DispatchProof DispatchProof.Accept DispatchProof
 open HostArm (sprays)
 open DispatchProof.Start SwitchArm Completion Model Assembly
 
-namespace DispatchProof.OnSpec
+namespace DispatchProof.OnSpec.SprayWitness
 
 attribute [local congr] DispatchProof.Small.lazy
 
@@ -41,4 +41,4 @@ theorem ways_are : ways 0 = some ([0#u64, 3#u64, 9#u64, 5#u64].map (endsOf compi
     ways 1 = some ([0#u64, 4#u64, 11#u64, 5#u64].map (endsOf compiled)) := by
   decide +kernel
 
-end DispatchProof.OnSpec
+end DispatchProof.OnSpec.SprayWitness

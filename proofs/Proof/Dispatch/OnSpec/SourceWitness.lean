@@ -1,6 +1,7 @@
 import Proof.Dispatch.OnSpec.SourceStep
 import Proof.Dispatch.OnSpec.SourceRate
 import Proof.Dispatch.SwiftImageWitness
+import Proof.Accept.Images.Constant
 
 /-! # Two images meet the premises about the sources with fixed times and rates
 
@@ -113,6 +114,9 @@ theorem constants : OnSpec.Constants constant := by
     cases kind
     rfl
 
+/-- The image is the one that `tests/accept_images.rs` writes. -/
+theorem constant_compiled : constant = Accept.Constant.compiled := rfl
+
 /-- The shipped step of this source at its first departure returns, and the next packet leaves 1000 ns later. -/
 theorem constant_returns : ∃ d g seq, scalar.source.constant 0#u64 6#u64 100000#u64 ⟨⟨0#u64, 0#u16, 0#u64, 0#u64⟩, 0#u64, .PacketArrival, 0#u64⟩
     packet source 1#u64 = ok (.Ok (some (d, 1000#u64)), g, seq) := by
@@ -185,6 +189,48 @@ private theorem checked : validate.source.rate (always (some packet)) (always 1#
     evaluate [pacer]
   simp only [bind_ok, core.result.Result.Insts.CoreOpsTry.branch, left, status, token, ite_true]
 
+
+private theorem gains_again : U128.checked_add 10000000000000#u128 10000000000000#u128 = some 20000000000000#u128 := by
+  have h := U128.checked_add_bv_spec 10000000000000#u128 10000000000000#u128
+  cases e : U128.checked_add 10000000000000#u128 10000000000000#u128 with
+  | none => rw [e] at h; simp at h
+  | some z => rw [e] at h; exact congrArg some (UScalar.eq_of_val_eq (by rw [h.2.1]; simp))
+
+private theorem scaled : scalar.pacing_credit_scale 3#u64 = ok (some 3000000000#u128) := by
+  obtain ⟨o, run, is⟩ := SourceProof.scale_spec 3#u64
+  rw [run]; obtain rfl : o = 3000000000#u128 := UScalar.eq_of_val_eq (by rw [is]; simp); rfl
+
+private theorem ticked : scalar.pacing_tick_credit 10000000000#u64 1000#u64 = ok (some 10000000000000#u128) := by
+  obtain ⟨o, run, is⟩ := SourceProof.tick_spec 10000000000#u64 1000#u64
+  rw [run]; obtain rfl : o = 10000000000000#u128 := UScalar.eq_of_val_eq (by rw [is]; simp); rfl
+
+/-- **The shipped tick at 0 ns.** The bucket gets the credit of one interval. This does not pay for the packet, so nothing leaves, and the
+    next tick comes at 1000 ns. -/
+theorem rate_returns : ∃ t g, scalar.source.rate 0#u64 6#u64 100000#u64 ⟨⟨0#u64, 1#u16, 0#u64, 0#u64⟩, 0#u64, .PacingTimer, 0#u64⟩
+    packet (pacer .Blocked 0#u64 0#u128) 1#u64 0#u64 = ok (.Ok t, g, 1#u64, 0#u64) ∧ t.emitted = false ∧ t.next = some (0#u64, 1000#u64) ∧
+    g = pacer .Blocked 1000#u64 10000000000000#u128 := by
+  have spent : scalar.source.spend 0#u64 0#u128 10000000000000#u128 3000000000#u128 1000#u64 = ok (.Ok false, 10000000000000#u128) := by
+    unfold scalar.source.spend
+    simp only [costs, gains, lift, bind_ok, core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch]
+    simp
+  have more : scalar.source.successor 0#u64 6#u64 100000#u64 ⟨⟨0#u64, 1#u16, 0#u64, 0#u64⟩, 0#u64, .PacingTimer, 0#u64⟩ packet
+      (pacer .Blocked 0#u64 0#u128) (bucket 10000000000000#u128) 3000000000#u128 10000000000000#u128 false 1#u64 =
+      ok (.Ok ⟨some (0#u64, 1000#u64), none, false⟩, pacer .Blocked 1000#u64 0#u128, 1#u64) := by
+    unfold scalar.source.successor
+    simp only [show packet.size_bytes = 1000#u64 from rfl, costs, show (bucket 10000000000000#u128).credit_quanta = 10000000000000#u128 from rfl, gains_again]
+    evaluate [bucket, pacer, source, packet]
+  have size : scalar.source.next_packet packet 1000#u64 1250#u64 0#u64 = ok (.Ok ()) := by evaluate [packet]
+  simp only [bucket, pacer, source, packet] at more size ⊢
+  refine ⟨⟨false, some (0#u64, 1000#u64), none, false, ⟨⟨0#u64, 1#u16, 0#u64, 0#u64⟩, 0#u64, 0#u64, 0#u64, 100000#u64, 1000#u64,
+    ⟨1000#u64, 1000#u64, 1250#u64, 10000000000#u64, 3#u64⟩, ⟨0#u64, 0#u64, 0#u128, .Blocked, 0#u64⟩,
+    ⟨0#u64, 0#u64, 10000000000000#u128, .Blocked, 1000#u64⟩⟩⟩, _, ?_, rfl, rfl, rfl⟩
+  unfold scalar.source.rate
+  simp only [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus,
+    image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq, event.PayloadId.Insts.CoreCmpPartialEqPayloadId,
+    event.PayloadId.Insts.CoreCmpPartialEqPayloadId.eq, image.GeneratorStatus.read_discriminant, size, scaled, ticked, spent, more, lift, bind_ok,
+    core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch]
+  simp only [Bool.not_true, Bool.not_false, Bool.false_eq_true, ite_true, ite_false, bne_self_eq_false, decide_true, more, bind_ok]
+  simp [more]
 
 /-- **The image passes the checks of its rate source.** -/
 theorem rates : OnSpec.Rates rated := by

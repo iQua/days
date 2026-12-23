@@ -11,7 +11,7 @@ open HpccProof (hopOf)
 open SwitchReady (begins)
 open DispatchProof.Small (vec_val slice_val')
 
-namespace DispatchProof.OnSpec
+namespace DispatchProof.OnSpec.MeteredWitness
 
 attribute [local congr] DispatchProof.Small.lazy
 
@@ -31,12 +31,35 @@ def twice : alloc.vec.Vec hpcc.HpccIntHop := Small.vec [⟨2000#u64, 5000#u64, 0
 
 /-- **The first port of the route starts the record**: 2000 bytes wait, the time is 5000 ns, and the port has sent nothing. -/
 theorem first_stamp (header) : Stamped compiled 3#u64 firstPort (packet header) 2000#u64 5000#u64 none (some once) 1000#u64 :=
-  stamp_spec (first := true) (left := some once) (by unfold begins HostArm.flowOf ControlFrame.result packet; compute) (by compute [SwitchReady.stamp, packet, firstPort, once, ControlFrame.result])
+  stamp_spec (first := true) (left := some once) (by unfold begins HostArm.flowOf ControlFrame.result packet; compute)
+    (by compute [SwitchReady.stamp, packet, firstPort, once, ControlFrame.result])
     fun _ is => is
 
 /-- **The second port extends the record.** Its queue is empty when the packet leaves at 7000 ns. -/
 theorem second_stamp (header) : Stamped compiled 4#u64 firstPort (packet header) 0#u64 7000#u64 (some once) (some twice) 1000#u64 :=
-  stamp_spec (first := false) (left := some twice) (by unfold begins HostArm.flowOf ControlFrame.result packet; compute) (by compute [SwitchReady.stamp, packet, firstPort, once, twice, ControlFrame.result])
+  stamp_spec (first := false) (left := some twice) (by unfold begins HostArm.flowOf ControlFrame.result packet; compute)
+    (by compute [SwitchReady.stamp, packet, firstPort, once, twice, ControlFrame.result])
     fun _ is => is
 
-end DispatchProof.OnSpec
+/-- The shipped accounting of the two departures gives these records. -/
+theorem shipped (header) :
+    scalar.hpcc.switch_int_dequeue 3#u64 firstPort (packet header) 2000#u64 5000#u64 true =
+      ok (.Ok (some ⟨10#u64, once⟩), { firstPort with tx_bytes := 1000#u64 }) ∧
+    scalar.hpcc.switch_int_dequeue 4#u64 { firstPort with live_int := Small.vec [⟨10#u64, once⟩] } (packet header) 0#u64 7000#u64 false =
+      ok (.Ok (some ⟨10#u64, twice⟩), { firstPort with tx_bytes := 1000#u64 }) := by
+  constructor
+  · compute [packet, firstPort, once, alloc.vec.Vec.with_capacity]
+  · compute [packet, firstPort, once, twice, alloc.vec.Vec.with_capacity, hpcc.HpccPacketInt.Insts.CoreCloneClone.clone,
+      HpccProof.clone_vec_int_hop, event.PayloadId.Insts.CoreCloneClone.clone]
+
+/-- An acknowledgment of the flow. -/
+def reply (header : image.RoceAckHeader) : image.PacketDescriptor := ⟨11#u64, 0#u64, 64#u64, false, .HpccAck header⟩
+
+/-- **The port of the link 5 lies on no forward route of HPCC, and it does not count.** The specification counts there
+    (see `Counts`). The acknowledgment takes its record along. -/
+theorem reply_stamp (header) :
+    Stamped compiled 5#u64 { firstPort with stamps := false } (reply header) 0#u64 9000#u64 (some twice) (some twice) 0#u64 :=
+  stamp_spec (first := false) (left := some twice) (by unfold begins reply; rfl)
+    (by compute [SwitchReady.stamp, reply, firstPort, twice]) fun _ is => is
+
+end DispatchProof.OnSpec.MeteredWitness

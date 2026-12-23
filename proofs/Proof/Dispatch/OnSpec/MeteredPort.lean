@@ -3,7 +3,7 @@ import Proof.Hpcc.Int
 
 /-! # Switch ports with the telemetry of HPCC
 
-A port with telemetry counts the bytes that leave, and stamps each HPCC data packet with a hop. The flag of HPCC changes
+A port on a forward route of HPCC counts the bytes that leave, and stamps each HPCC data packet with a hop. The flag of HPCC changes
 nothing else: the discipline, the pause frames and the credits of the port are those of a run without the flag. So the row
 of a sending port is a row of [SwitchService](SwitchService.lean), [SwitchPfc](SwitchPfc.lean) or
 [SwitchCredits](SwitchCredits.lean) for `base`, and `Accounts` says what the telemetry adds to `base`.
@@ -19,7 +19,9 @@ open HostArm (Paths flowOf Carried)
 open HpccProof (hopOf)
 
 /-- **The byte counter of a port after a packet leaves.** `data` says whether the packet is HPCC data. A port that stamps
-    counts each packet as the specification does. A port that lies on no forward route of HPCC does not count. -/
+    counts each packet as the specification does. The specification does not speak about a port that lies on no forward route of
+    HPCC. The second case is about the shipped code only, and it is not a step of `HpccSpec`: the counter and the record stay as
+    they are, and no HPCC data leaves there. Only HPCC data reads the counter. -/
 def Counts (int : hpcc.SwitchIntState) (data : Bool) (waiting now size after : U64) (before hops : List HpccSpec.IntHop) : Prop :=
   if int.stamps = true then
     HpccSpec.stampDequeue true data waiting.val now.val int.tx_bytes.val size.val before = some (after.val, hops)
@@ -54,7 +56,7 @@ def Accounts (carried : Carried) (a : Raw) (input : RoleState Rows .switch) (bas
         rest = metering base.nextState.privateState.rest { bared int with tx_bytes := after }
 
 /-- **What a switch port sends in a run with HPCC**: the send of a port of the same discipline without telemetry, and the
-    stamp. -/
+    stamp. For a port with telemetry on no forward route of HPCC, only `base` is a step of a specification (see `Counts`). -/
 def StampedSends (via : Paths) (carried : Carried) (a : Raw) (input : RoleState Rows .switch) (res : TransitionResult Rows .switch) :
     Prop :=
   ∃ base, (SwitchSends input base ∨ MeteredSends via a input base ∨ CreditSends via a input base) ∧ Accounts carried a input base res
