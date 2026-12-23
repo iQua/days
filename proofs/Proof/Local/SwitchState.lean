@@ -196,7 +196,7 @@ end writes
 theorem new_cell {owned w : Prop} {a₀ b₀ : Option Entry} {d : Packet} {t : Option Nat} (M : Moved owned a₀ b₀ none none) :
     Held w (some ⟨d, t, 0, false⟩) (some ⟨d, t, 0, false⟩) ∧ Moved owned a₀ b₀ (some ⟨d, t, 0, false⟩) (some ⟨d, t, 0, false⟩) := by
   have count := M.count
-  refine ⟨⟨fun _ h => ⟨_, rfl, by cases h; exact ⟨.refl _, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩⟩, fun _ _ _ i j => by cases i; cases j; exact ⟨rfl, rfl⟩⟩, count, fun h x₀ e => .inl ?_, fun _ _ _ => .inl ?_, fun _ _ h => by cases h; rfl⟩
+  refine ⟨⟨fun _ h => ⟨_, rfl, by cases h; exact ⟨.refl _, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩⟩, fun _ => ⟨_, _, rfl, rfl, rfl, rfl⟩⟩, count, fun h x₀ e => .inl ?_, fun _ _ _ => .inl ?_, fun _ _ h => by cases h; rfl, fun _ _ _ _ => nofun⟩
   · rcases M.other h x₀ e with old | ⟨_, no, _⟩
     · exact old
     · cases no
@@ -225,8 +225,8 @@ theorem new_cell {owned w : Prop} {a₀ b₀ : Option Entry} {d : Packet} {t : O
     exact new_cell M
   · rw [ite_eq_right h, ite_eq_right h]; exact ⟨H, M⟩
 
-/-- Both engines drop or deliver a packet that arrived. -/
-@[agree] theorem terminal_agree {p : event.PayloadId} (T : Twin n A o g l) (mine : A p.val) :
+/-- Both engines drop or deliver a packet that arrived and does not wait here. -/
+theorem terminal_agree {p : event.PayloadId} (T : Twin n A o g l) (mine : A p.val) (out : p.val ∉ waiting l) :
     Agree (Step fun _ _ x y => Twin n A o x y) (scalar.TransitionState.mark_terminal g p) (scalar.TransitionState.mark_terminal l p) := by
   rintro ⟨_, _⟩ ⟨_, _⟩ x y _ _ rfl rfl
   unfold scalar.TransitionState.mark_terminal at x y
@@ -251,8 +251,18 @@ theorem new_cell {owned w : Prop} {a₀ b₀ : Option Entry} {d : Packet} {t : O
     rw [ite_eq_left rfl, ite_eq_left rfl]
     rw [show packets g p.val = _ from hereG, show packets l p.val = _ from hereL] at M
     have zero := M.idle mine b rfl
-    exact drop_cell M mine (by unfold QueueSpec.Resident.released QueueSpec.Resident.drop; split <;> simp_all) (by simp [QueueSpec.Resident.released, QueueSpec.Resident.drop, zero])
+    exact drop_cell M mine out (by unfold QueueSpec.Resident.released QueueSpec.Resident.drop; split <;> simp_all) (by simp [QueueSpec.Resident.released, QueueSpec.Resident.drop, zero])
   · rw [ite_eq_right h, ite_eq_right h]; exact ⟨H, M⟩
+
+/-- No packet waits at the host of a switch. -/
+theorem Twin.quiet (T : Twin n A o g l) (kind : n.kind = .Switch) (p : Nat) : p ∉ waiting l := by
+  have := T.role
+  simp only [Role, kind] at this
+  simp [waiting, T.hosts.same.mpr this]
+
+@[agree] theorem dropped_agree {p : event.PayloadId} (T : Twin n A o g l) (mine : A p.val) (kind : n.kind = .Switch) :
+    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.TransitionState.mark_terminal g p) (scalar.TransitionState.mark_terminal l p) :=
+  terminal_agree T mine (T.quiet kind _)
 
 /-- `record::decided` marks the packet that arrived and writes the same record. -/
 @[agree] theorem decided_agree {at' : event.NodeId} {parent : event.Event} {p : Packet} {kept mark : Bool} (T : Twin n A o g l) (mine : A parent.payload.val) :

@@ -335,19 +335,19 @@ variable {c c' : alloc.vec.Vec event.Event} {m : Node} {g' l' k k' : State}
 
 /-- **The start of a transmission at switch `n` does the same on the state of its worker**: the same
     events, the same records, and the worker's state is still the part of the serial state. -/
-theorem switch_tx_ready_same (P : Part n g l) (kind : n.kind = .Switch)
+theorem switch_tx_ready_same (P : Part n g l) (free : g.spray = none) (kind : n.kind = .Switch)
     (serial : scalar.switch.TransitionState.switch_tx_ready_with false false g n parent children none = ok (.Ok (), g', c, none))
     (local' : scalar.switch.TransitionState.switch_tx_ready_with false false l n parent children none = ok (.Ok (), l', c', none)) :
     c = c' ∧ Twin n (fun _ => False) (g, l) g' l' := by
-  have ⟨T, e⟩ := switch_tx_ready_agree (P.twin _ fun _ h => h.elim) kind (fun _ => id) _ _ serial local' _ _ rfl rfl
+  have ⟨T, e⟩ := switch_tx_ready_agree (P.twin free _ fun _ h => h.elim) kind (fun _ => id) _ _ serial local' _ _ rfl rfl
   exact ⟨congrArg Prod.fst e, T⟩
 
 /-- **A start at another switch keeps the part of `n`.** -/
-theorem switch_tx_ready_elsewhere (P : Part n g l) (Q : Part m g k) (apart : Apart m n) (kind : m.kind = .Switch)
+theorem switch_tx_ready_elsewhere (P : Part n g l) (Q : Part m g k) (free : g.spray = none) (apart : Apart m n) (kind : m.kind = .Switch)
     (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
     (serial : scalar.switch.TransitionState.switch_tx_ready_with false false g m parent children none = ok (.Ok (), g', c, none))
     (local' : scalar.switch.TransitionState.switch_tx_ready_with false false k m parent children none = ok (.Ok (), k', c', none)) :
     Part n g' l :=
-  (switch_tx_ready_same Q kind serial local').2.keeps P apart share fun _ h => h.elim
+  (switch_tx_ready_same Q free kind serial local').2.keeps P free apart share fun _ h => h.elim
 
 end LocalProof

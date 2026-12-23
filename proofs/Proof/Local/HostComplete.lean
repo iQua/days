@@ -77,7 +77,7 @@ variable {F : core.ops.function.Fn (packet_store.PacketStore scalar.ResidentPack
 
 /-! ## The handler -/
 
-@[agree] theorem host_tx_complete_agree {HPCC : Bool} {parent children} (T : Twin n A o g l) :
+@[agree] theorem host_tx_complete_agree {HPCC : Bool} {parent children} (T : Twin n A o g l) (first : l.packets = o.2.packets) :
     Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
       (scalar.host.TransitionState.host_tx_complete HPCC false g n parent children)
       (scalar.host.TransitionState.host_tx_complete HPCC false l n parent children) := by
@@ -89,19 +89,19 @@ variable {HPCC : Bool} {parent : event.Event} {children c c' : alloc.vec.Vec eve
 
 /-- **A completion at host `n` does the same on the state of its worker**: the same events, the same
     records, and the worker's state is still the part of the serial state. -/
-theorem host_tx_complete_same (P : Part n g l)
+theorem host_tx_complete_same (P : Part n g l) (free : g.spray = none)
     (serial : scalar.host.TransitionState.host_tx_complete HPCC false g n parent children = ok (.Ok (), g', c))
     (local' : scalar.host.TransitionState.host_tx_complete HPCC false l n parent children = ok (.Ok (), l', c')) :
     c = c' ∧ Twin n (fun _ => False) (g, l) g' l' :=
-  (host_tx_complete_agree (P.twin _ fun _ h => h.elim) _ _ serial local' _ _ rfl rfl).symm
+  (host_tx_complete_agree (P.twin free _ fun _ h => h.elim) rfl _ _ serial local' _ _ rfl rfl).symm
 
 /-- **A completion at another host keeps the part of `n`.** -/
-theorem host_tx_complete_elsewhere (P : Part n g l) (Q : Part m g k) (apart : Apart m n)
+theorem host_tx_complete_elsewhere (P : Part n g l) (Q : Part m g k) (free : g.spray = none) (apart : Apart m n)
     (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
     (serial : scalar.host.TransitionState.host_tx_complete HPCC false g m parent children = ok (.Ok (), g', c))
     (local' : scalar.host.TransitionState.host_tx_complete HPCC false k m parent children = ok (.Ok (), k', c')) :
     Part n g' l :=
-  (host_tx_complete_same Q serial local').2.keeps P apart share fun _ h => h.elim
+  (host_tx_complete_same Q free serial local').2.keeps P free apart share fun _ h => h.elim
 
 end
 

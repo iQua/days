@@ -93,14 +93,23 @@ theorem waiting_entered {s i b} (F : HostArm.Entered l.hosts 0#usize s i b) : wa
 
 variable {s v : image.HostState} {i j : stage_index.HostStageSlot} {b b' : Option Host → scalar.HostStore}
 
-/-- **Both engines store the same host.** The packets that now wait there did so before, or they are
-    not being transmitted and their source times agree. -/
+/-- A stored host leaves the Swift tables as they are. -/
+theorem swifts_stored {h : scalar.HostStore} {k : Usize} {s i back} (E : HostArm.Entered h k s i back) (s' i') :
+    swifts (back (some (s', i'))) = swifts h := by
+  have same : HostArm.swiftTables (back (some (s', i'))) = HostArm.swiftTables h := congrArg Prod.snd (E.formed s' i')
+  unfold swifts; rw [same]
+
+/-- **Both engines store the same host.** The packets that now wait there did so before, or both engines
+    have them. The index finds the same flows. -/
 @[write] theorem Twin.host (T : Twin n A o g l) (E : HostArm.Entered g.hosts (home n) s i b) (F : HostArm.Entered l.hosts 0#usize s i b')
-    (queue : ∀ p ∈ v.queue.contents, p ∈ s.queue.contents ∨ Held True (packets g p.val) (packets l p.val)) :
+    (keep : j.index.generators_by_flow = i.index.generators_by_flow) (queue : ∀ p ∈ v.queue.contents, p ∈ s.queue.contents ∨ Held True (packets g p.val) (packets l p.val)) :
     Twin n A o { g with hosts := b (some (v, j)) } { l with hosts := b' (some (v, j)) } :=
   have now := (seat_stored F v j 0).trans (ite_eq_left rfl)
   { T with
     hosts := T.hosts.put (seat_entered F) (seat_stored E v j) now
+    finds := fun _ _ h f p => by cases now.symm.trans h; rw [keep]; exact T.finds s i (seat_entered F) f p
+    scales := fun host => by rw [swifts_stored E, swifts_stored F]; exact T.scales host
+    scaled := (swifts_stored E v j).trans T.scaled
     held := fun p => ⟨(T.held p).copy, fun h => by
       simp only [waiting, now, Option.elim_some, List.mem_map] at h
       obtain ⟨q, mem, rfl⟩ := h
@@ -108,8 +117,9 @@ variable {s v : image.HostState} {i j : stage_index.HostStageSlot} {b b' : Optio
 
 /-- The same for a write that keeps the queue. -/
 @[write] theorem Twin.host' (T : Twin n A o g l) (E : HostArm.Entered g.hosts (home n) s i b) (F : HostArm.Entered l.hosts 0#usize s i b')
-    (queue : v.queue = s.queue) : Twin n A o { g with hosts := b (some (v, j)) } { l with hosts := b' (some (v, j)) } :=
-  T.host E F fun _ mem => .inl (queue ▸ mem)
+    (keep : j.index.generators_by_flow = i.index.generators_by_flow) (queue : v.queue = s.queue) :
+    Twin n A o { g with hosts := b (some (v, j)) } { l with hosts := b' (some (v, j)) } :=
+  T.host E F keep fun _ mem => .inl (queue ▸ mem)
 
 /-! ## The packet store -/
 
@@ -160,7 +170,8 @@ theorem read {t : packet_store.PacketStore scalar.ResidentPacket} {p : event.Pay
   obtain ⟨a, x, rfl⟩ := read T.store one
   obtain ⟨b, y, rfl⟩ := read T.lstore two
   obtain ⟨_, h, C⟩ := (T.held p.val).copy b y
-  cases x.symm.trans h; exact (C.exact ((T.held p.val).waits (waiting_entered F ▸ List.mem_map_of_mem waits) _ _ x y).1).1
+  obtain ⟨_, _, _, e, idle, _⟩ := (T.held p.val).waits (waiting_entered F ▸ List.mem_map_of_mem waits)
+  cases x.symm.trans h; cases y.symm.trans e; exact (C.exact idle).1
 
 /-- They read exactly the same packet, if it arrived. -/
 @[agree] theorem read_arrived {p : event.PayloadId} {t t'} (T : Twin n A o g l) (h : g.packets = t) (h' : l.packets = t') (mine : A p.val) :
@@ -196,19 +207,20 @@ theorem finished {m m' : StoreSpec.Map Entry} {k alone d} (h : StoreSpec.finish 
   by_cases at' : p = k <;> by_cases last : e.resident.transmitters = 1 <;> cases h : e.resident.terminal <;> cases alone <;>
     simp [StoreSpec.settle, QueueSpec.Resident.released, less, StoreSpec.Map.erase, StoreSpec.Map.put, at', one, last, h]
 
-/-- Both engines end one transmission of a packet. -/
-theorem less_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} (H : Held w (some x) (some y)) (M : Moved owned a₀ b₀ (some x) (some y))
+/-- Both engines end one transmission of a packet, which was under way when the call began. -/
+theorem less_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} (H : Held w (some x) (some y)) (M : Moved owned a₀ b₀ (some x) (some y)) (was : b₀ = some y)
     (busy : 0 < x.resident.transmitters) (busy' : 0 < y.resident.transmitters) :
     Held w (less false x) (less true y) ∧ Moved owned a₀ b₀ (less false x) (less true y) := by
   obtain ⟨_, eq, C⟩ := H.copy y rfl
   cases eq
   have count := M.count
   have fewer := C.fewer
-  have idle : w → False := fun h => by have := (H.waits h _ _ rfl rfl).1; omega
+  have idle : w → False := fun h => by obtain ⟨_, _, _, e, idle, _⟩ := H.waits h; cases e; omega
   simp only [sent, Option.elim_some] at count
   have gone : sent (less false x) = x.resident.transmitters - 1 := by unfold less; split <;> simp [sent, *]
   have gone' : sent (less true y) = y.resident.transmitters - 1 := by unfold less; split <;> simp [sent, *]
-  refine ⟨⟨fun z h => ?_, fun h => (idle h).elim⟩, by rw [gone, gone']; simp only [sent]; omega, fun h x₀ e => ?_, fun h => absurd (M.idle h y rfl) (by omega), fun h => absurd (M.idle h y rfl) (by omega)⟩
+  refine ⟨⟨fun z h => ?_, fun h => (idle h).elim⟩, by rw [gone, gone']; simp only [sent]; omega, fun h x₀ e => ?_, fun h => absurd (M.idle h y rfl) (by omega), fun h => absurd (M.idle h y rfl) (by omega),
+    fun _ y₀ e zero => by cases was.symm.trans e; omega⟩
   · unfold less at h; split at h
     · cases h
     · cases h
@@ -219,8 +231,9 @@ theorem less_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} (H :
       · next h => exact .inl ⟨by simp only [sent] at *; omega, r ▸ by simpa using h.2⟩
       · exact .inr ⟨_, rfl, d, t, r⟩
 
-/-- `finish_transmission` returns the packet, and the serial copy may have a congestion bit more. -/
-@[agree] theorem finish_agree {at' : event.NodeId} {p : event.PayloadId} (T : Twin n A o g l) :
+/-- `finish_transmission` returns the packet, and the serial copy may have a congestion bit more. The call
+    has not changed the packets before. -/
+@[agree] theorem finish_agree {at' : event.NodeId} {p : event.PayloadId} (T : Twin n A o g l) (first : l.packets = o.2.packets) :
     Agree (Step fun a b x y => Near a b ∧ Twin n A o x y)
       (scalar.TransitionState.finish_transmission g at' p) (scalar.TransitionState.finish_transmission l at' p) := by
   rintro ⟨_, _⟩ ⟨_, _⟩ x y _ _ rfl rfl
@@ -240,13 +253,13 @@ theorem less_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} (H :
     · subst h
       rw [ite_eq_left rfl, ite_eq_left rfl]
       rw [show packets g p.val = _ from hereG, show packets l p.val = _ from hereL] at H M
-      exact less_cell H M busy busy'
+      exact less_cell H M (by rw [show packets o.2 = packets l by unfold packets; rw [first]]; exact hereL) busy busy'
     · rw [ite_eq_right h, ite_eq_right h]; exact ⟨H, M⟩
 
 
 /-- Both engines drop or deliver a packet that arrived. The serial entry stays while its sender transmits it. -/
 theorem drop_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} (M : Moved owned a₀ b₀ (some x) (some y))
-    (mine : owned) {a b : Option Entry}
+    (mine : owned) (out : ¬w) {a b : Option Entry}
     (one : a = none ∧ x.resident.transmitters = 0 ∨ a = some { x with resident := x.resident.drop }) (two : b = none) :
     Held w a b ∧ Moved owned a₀ b₀ a b := by
   subst two
@@ -257,7 +270,7 @@ theorem drop_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} (M :
     · exact h.symm
     · rfl
   simp only [sent, Option.elim_some, idle] at count
-  refine ⟨⟨nofun, fun _ _ _ _ h => nomatch h⟩, by rw [gone]; simpa [sent] using count, fun h => (h mine).elim, fun _ x₀ e => ?_, nofun⟩
+  refine ⟨⟨nofun, fun h => (out h).elim⟩, by rw [gone]; simpa [sent] using count, fun h => (h mine).elim, fun _ x₀ e => ?_, nofun, fun h => (h mine).elim⟩
   rcases one with ⟨rfl, h⟩ | rfl
   · exact .inl (by simp only [sent, h] at *; omega)
   · rcases M.mine mine x₀ e with no | ⟨_, eq, near⟩
@@ -270,14 +283,12 @@ theorem mark_cell {owned w : Prop} {a₀ b₀ a b : Option Entry} (H : Held w a 
     Held w (mark a) (mark b) ∧ Moved owned a₀ b₀ (mark a) (mark b) := by
   have keep : ∀ (e : Option Entry) (f : Entry → Entry), (∀ e, (f e).resident = e.resident) → sent (e.map f) = sent e := fun e f h => by
     cases e <;> simp [sent, h]
-  refine ⟨⟨fun y h => ?_, fun h x y i j => ?_⟩, by rw [keep, keep]; exacts [M.count, fun _ => rfl, fun _ => rfl], fun h => (h mine).elim, fun _ x₀ e => ?_, fun _ y h => ?_⟩
+  refine ⟨⟨fun y h => ?_, fun h => ?_⟩, by rw [keep, keep]; exacts [M.count, fun _ => rfl, fun _ => rfl], fun h => (h mine).elim, fun _ x₀ e => ?_, fun _ y h => ?_, fun h => (h mine).elim⟩
   · obtain ⟨y, rfl, rfl⟩ := Option.map_eq_some_iff.mp h
     obtain ⟨x, rfl, C⟩ := H.copy y rfl
     obtain ⟨e, d, h⟩ := C.near
     exact ⟨_, rfl, ⟨e || m, by simp [d], fun t => by cases m <;> simp_all⟩, C.fewer, fun z => ⟨by simp [(C.exact z).1], (C.exact z).2⟩⟩
-  · obtain ⟨x, rfl, rfl⟩ := Option.map_eq_some_iff.mp i
-    obtain ⟨y, rfl, rfl⟩ := Option.map_eq_some_iff.mp j
-    have same := H.waits h x y rfl rfl; exact same
+  · obtain ⟨_, _, rfl, rfl, same⟩ := H.waits h; exact ⟨_, _, rfl, rfl, same⟩
   · refine (M.mine mine x₀ e).imp id ?_
     rintro ⟨_, rfl, f, d, h⟩
     exact ⟨_, rfl, f, by simp [d], fun t => by simp [h t]⟩

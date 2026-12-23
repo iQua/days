@@ -27,7 +27,7 @@ No call with WFQ, PFC or credits is evaluated.
 - **Both calls must return.** The final theorem will say: "if the serial run and the multicore run both
   return without an error, their results are equal". Open is that the call on the worker's state returns
   whenever the serial one does. It needs three more facts in `Part`: the worker has each packet that waits
-  or is in service at `n`, its lists of records are not longer than the serial ones, and its packet table has
+  or is in service at a switch `n` or is in service at a host `n`, its lists of records are not longer than the serial ones, and its packet table has
   room. The walk through the two programs stays the same, but each lemma about a table, a packet or a list
   must also say that the second call returns.
 - **The other worker's call returned as well**, in the theorems about another LP. This is the same limit.
@@ -39,8 +39,21 @@ No call with WFQ, PFC or credits is evaluated.
     gives `fresh`.
 - **Taking a received packet into the table** is not covered. There the copy in the message must equal the serial
   packet, because `Part` asks for an exact copy of a packet that the worker does not transmit.
-- **No spraying, no HPCC and no Swift.** `Part` requires `spray = none` in both states. The theorems about
-  a switch are for `HPCC = false`, and none is about a handler of Swift.
+- **No spraying, no HPCC and no Swift.** Each theorem has the premise `g.spray = none`. The theorems about
+  a switch are for `HPCC = false`, and none is about a handler of Swift. `Part` has a clause for the
+  sprayer (`Sprays`) and one for the Swift tables (`scales`), which no theorem uses yet.
+
+## What `Part` takes from the image
+
+The image never changes, so these clauses hold from the start of a run if they hold there.
+
+- `owns`: flow `f` starts at host `n`. The ledger of a worker has the sent TCP segments of these flows, and
+  exactly the serial entries. Two LPs with different ids own different flows, so a call at `m` keeps the ledger of `n`.
+- `finds`: the index of the host finds only flows that start there. The start must show it: the index is built
+  from the generators, and the validator puts each generator at the source of its flow.
+- `selective`: a worker has `has_selective_roce` exactly if its host has selective RoCE in the image.
+- The numbers of new packets need no clause. An engine refuses a number that its table has, and each worker's table
+  is a part of the serial one.
 
 ## What `Part` leaves free
 
@@ -53,6 +66,5 @@ No call with WFQ, PFC or credits is evaluated.
   with OR, and the switch that sets the bit records the marked packet. A stop at this nanosecond executes both events
   or neither, so no worker keeps a stale copy at the end. We compared the two engines on two such networks, with 1, 2
   and 4 workers, in both modes, for the whole run and for eight earlier stops: 108 comparisons, all equal.
-- **The ledger of sent TCP segments and `has_selective_roce`.** Each worker has its own. The four handlers do not read them.
 - **The tables of TCP, AQM and mechanism transitions, and the probes.** No theorem compares them.
 - **The source time of a packet**, except for a packet that waits at a host. Only a host reads it.

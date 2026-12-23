@@ -209,24 +209,24 @@ variable {parent : event.Event} {children c c' : alloc.vec.Vec event.Event} {m :
 /-- **An arrival at switch `n` does the same on the state of its worker**: the same events, the same
     records, and the worker's state is still the part of the serial state. `fresh`: the switch does not
     transmit the packet that arrives. -/
-theorem switch_remote_arrival_same (P : Part n g l) (at' : n.kind = .Switch)
+theorem switch_remote_arrival_same (P : Part n g l) (free : g.spray = none) (at' : n.kind = .Switch)
     (fresh : ∀ y, packets l parent.payload.val = some y → y.resident.transmitters = 0)
     (serial : scalar.switch.TransitionState.switch_remote_arrival false false g n parent children = ok (.Ok (), g', c))
     (local' : scalar.switch.TransitionState.switch_remote_arrival false false l n parent children = ok (.Ok (), l', c')) :
     c = c' ∧ Twin n (· = parent.payload.val) (g, l) g' l' :=
-  (switch_remote_arrival_agree (P.twin (· = parent.payload.val) fun _ h => h ▸ fresh) at' rfl _ _ serial local' _ _ rfl rfl).symm
+  (switch_remote_arrival_agree (P.twin free (· = parent.payload.val) fun _ h => h ▸ fresh) at' rfl _ _ serial local' _ _ rfl rfl).symm
 
 /-- **An arrival at another switch keeps the part of `n`**, also when `n` still transmits the packet that
     arrives. `share`: the serial count of the transmissions of a packet covers those of both LPs.
     `away`: `n` has the packet only while it transmits it. -/
-theorem switch_remote_arrival_elsewhere (P : Part n g l) (Q : Part m g k) (apart : Apart m n) (at' : m.kind = .Switch)
+theorem switch_remote_arrival_elsewhere (P : Part n g l) (Q : Part m g k) (free : g.spray = none) (apart : Apart m n) (at' : m.kind = .Switch)
     (fresh : ∀ y, packets k parent.payload.val = some y → y.resident.transmitters = 0)
     (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
     (away : ∀ y, packets l parent.payload.val = some y → y.resident.transmitters ≠ 0)
     (serial : scalar.switch.TransitionState.switch_remote_arrival false false g m parent children = ok (.Ok (), g', c))
     (local' : scalar.switch.TransitionState.switch_remote_arrival false false k m parent children = ok (.Ok (), k', c')) :
     Part n g' l :=
-  (switch_remote_arrival_same Q at' fresh serial local').2.keeps P apart share fun _ h => h ▸ away
+  (switch_remote_arrival_same Q free at' fresh serial local').2.keeps P free apart share fun _ h => h ▸ away
 
 end
 

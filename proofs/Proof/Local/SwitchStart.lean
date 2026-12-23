@@ -51,12 +51,6 @@ theorem started {m m' : StoreSpec.Map Entry} {k d} (h : StoreSpec.start m k = .o
   · split at h <;> cases h
     exact ⟨_, ‹_›, rfl, fun p => by simp [StoreSpec.Map.put]⟩
 
-/-- No packet waits at the host of a switch. -/
-theorem Twin.quiet (T : Twin n A o g l) (kind : n.kind = .Switch) (p : Nat) : p ∉ waiting l := by
-  have := T.role
-  simp only [Role, kind] at this
-  simp [waiting, T.hosts.same.mpr this]
-
 /-- Both switches start one more transmission of a packet. -/
 @[agree] theorem begin_agree {at' : event.NodeId} {p : event.PayloadId} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps')
     (kind : n.kind = .Switch) (own : ∀ p, ¬A p) :
@@ -78,7 +72,7 @@ theorem Twin.quiet (T : Twin n A o g l) (kind : n.kind = .Switch) (p : Nat) : p 
     rw [show packets g p.val = _ from hereG, show packets l p.val = _ from hereL] at H M
     have count := M.count
     refine ⟨⟨fun _ h => by cases h; exact ⟨_, rfl, C.near, Nat.succ_le_succ C.fewer, nofun⟩, fun h => absurd h (T.quiet kind _)⟩,
-      by simp only [sent, Option.elim_some, QueueSpec.Resident.start] at *; omega, fun _ x₀ e => ?_, fun h => absurd h (own _), fun h => absurd h (own _)⟩
+      by simp only [sent, Option.elim_some, QueueSpec.Resident.start] at *; omega, fun _ x₀ e => ?_, fun h => absurd h (own _), fun h => absurd h (own _), fun _ _ _ _ => nofun⟩
     rcases M.other (own _) x₀ e with no | ⟨_, eq, d, t, r⟩
     · exact .inl no
     · cases eq; exact .inr ⟨_, rfl, d, t, r⟩

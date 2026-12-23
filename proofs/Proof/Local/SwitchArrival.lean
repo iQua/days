@@ -154,7 +154,7 @@ inductive Got : Option scalar.ResidentPacket → Option scalar.ResidentPacket �
   unfold scalar.switch.TransitionState.observe_ramp
   walk
 
-@[agree] theorem drop_agree {q p} (T : Twin n A o g l) (mine : A p.id.val) :
+@[agree] theorem drop_agree {q p} (T : Twin n A o g l) (mine : A p.id.val) (kind : n.kind = .Switch) :
     Agree (Step fun _ _ x y => Twin n A o x y) (scalar.switch.TransitionState.drop_arrival false false g (home n) q p)
       (scalar.switch.TransitionState.drop_arrival false false l 0#usize q p) := by
   unfold scalar.switch.TransitionState.drop_arrival scalar.TransitionState.mark_terminal_mode
@@ -197,7 +197,7 @@ inductive Reads : alloc.vec.Vec Packet × Option event.PayloadId → alloc.vec.V
   unfold scalar.switch.TransitionState.switch_credit_claim_and_emit
   walk
 
-@[agree] theorem return_agree {parent header} (T : Twin n A o g l) (mine : A parent.payload.val) :
+@[agree] theorem return_agree {parent header} (T : Twin n A o g l) (mine : A parent.payload.val) (kind : n.kind = .Switch) :
     Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
       (scalar.switch.TransitionState.switch_credit_return_arrival g n parent header children)
       (scalar.switch.TransitionState.switch_credit_return_arrival l n parent header children) := by
@@ -211,7 +211,7 @@ inductive Reads : alloc.vec.Vec Packet × Option event.PayloadId → alloc.vec.V
   walk
 
 @[agree] theorem credited_agree {parent : event.Event} {p : Packet} {q} (T : Twin n A o g l) (mine : A parent.payload.val) (mine' : A p.id.val)
-    : Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
+    (kind : n.kind = .Switch) : Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
       (scalar.switch.TransitionState.switch_credit_remote_arrival false false g n parent p (home n) q children)
       (scalar.switch.TransitionState.switch_credit_remote_arrival false false l n parent p 0#usize q children) := by
   unfold scalar.switch.TransitionState.switch_credit_remote_arrival

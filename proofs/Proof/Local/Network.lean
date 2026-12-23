@@ -69,12 +69,16 @@ theorem each {P : ℕ → Prop} (seven : P 7) (eight : P 8) (nine : P 9) (no : �
       · exact c ▸ nine
       · exact no p a b c
 
-theorem gone {w : Prop} {a : Option LocalProof.Entry} : Held w a none :=
-  ⟨fun _ h => (by cases h), fun _ _ _ _ h => (by cases h)⟩
+theorem gone {w : Prop} {a : Option LocalProof.Entry} (out : ¬w) : Held w a none :=
+  ⟨fun _ h => (by cases h), fun h => (out h).elim⟩
+
+/-- Nothing waits at the host of a switch. -/
+theorem quiet {mode node sw b ps x y z} (p : ℕ) : p ∉ LocalProof.waiting (state mode node .Empty sw b ps x y z) := by
+  simp [LocalProof.waiting, state, LocalProof.seats, HostArm.states]
 
 /-- Both states hold the packet. -/
 theorem both {w : Prop} {a b : LocalProof.Entry} (copy : LocalProof.Copy a b) (waits : w → b.resident.transmitters = 0 ∧ a.sourceTime = b.sourceTime) :
-    Held w (some a) (some b) := ⟨fun _ e => by cases e; exact ⟨_, rfl, copy⟩, fun h _ _ e f => by cases e; cases f; exact waits h⟩
+    Held w (some a) (some b) := ⟨fun _ e => by cases e; exact ⟨_, rfl, copy⟩, fun h => ⟨_, _, rfl, rfl, waits h⟩⟩
 
 macro "stores" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
   simp +decide [StoreProof.StoreInv, StoreProof.Distinct, StoreProof.payloadOf, state, vec_val, held, segment, $ls,*])

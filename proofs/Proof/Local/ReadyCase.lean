@@ -52,8 +52,12 @@ theorem ready₂ : Part n₂ r k₂ where
   mine := rfl
   net := rfl
   mode := rfl
-  free := rfl
-  bare := rfl
+  sprays := trivial
+  selective := rfl
+  segments := rfl
+  sorted := .nil
+  finds := fun _ _ h => by simp [seats, HostArm.states, k₂, state] at h
+  scales := nofun
   role := rfl
   hosts := fun a h => by simp [seats, HostArm.states, k₂, state] at h
   switches := fun a h => by simpa [LocalProof.vec, home, r, k₂, state, n₂, vec_val] using h
@@ -61,17 +65,21 @@ theorem ready₂ : Part n₂ r k₂ where
   orders := fun _ _ => rfl
   store := ready_store
   lstore := by stores [k₂]
-  held := each (by simp only [r, k₂, entries]; exact gone) (by simp only [r, k₂, entries]; exact gone)
+  held := each (by simp only [r, k₂, entries]; exact gone (quiet _)) (by simp only [r, k₂, entries]; exact gone (quiet _))
     (by simp only [r, k₂, entries]; exact both ⟨⟨_, rfl, id⟩, Nat.le_refl _, nofun⟩ nofun) fun p a b c => by
-    simp only [r, k₂, entries]; simp [held, segment, Ne.symm a, Ne.symm b, Ne.symm c]; exact gone
+    simp only [r, k₂, entries]; simp [held, segment, Ne.symm a, Ne.symm b, Ne.symm c]; exact gone (quiet _)
 
 theorem ready₃ : Part n₃ r k₃ where
   whole := rfl
   mine := rfl
   net := rfl
   mode := rfl
-  free := rfl
-  bare := rfl
+  sprays := trivial
+  selective := rfl
+  segments := rfl
+  sorted := .nil
+  finds := fun _ _ h => by simp [seats, HostArm.states, k₃, state] at h
+  scales := nofun
   role := rfl
   hosts := fun a h => by simp [seats, HostArm.states, k₃, state] at h
   switches := fun a h => by simpa [LocalProof.vec, home, r, k₃, state, n₃, vec_val] using h
@@ -80,8 +88,8 @@ theorem ready₃ : Part n₃ r k₃ where
   store := ready_store
   lstore := by stores [k₃]
   held := each (by simp only [r, k₃, entries]; exact both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ nofun)
-    (by simp only [r, k₃, entries]; exact both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ nofun) (by simp only [r, k₃, entries]; exact gone) fun p a b c => by
-    simp only [r, k₃, entries]; simp [held, segment, Ne.symm a, Ne.symm b, Ne.symm c]; exact gone
+    (by simp only [r, k₃, entries]; exact both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ nofun) (by simp only [r, k₃, entries]; exact gone (quiet _)) fun p a b c => by
+    simp only [r, k₃, entries]; simp [held, segment, Ne.symm a, Ne.symm b, Ne.symm c]; exact gone (quiet _)
 
 theorem ready_share (p : ℕ) : sent (packets k₂ p) + sent (packets k₃ p) ≤ sent (packets r p) := by
   revert p; exact each (by decide) (by decide) (by decide) fun p a b c => by
@@ -93,7 +101,7 @@ theorem ready_case : ∃ g' l' c, start r n₃ ready (vec []) none = ok (.Ok (),
     Part n₃ g' l' ∧ Part n₂ g' k₂ := by
   obtain ⟨g', c, serial⟩ := start_serial
   obtain ⟨l', c', local'⟩ := start_local
-  obtain ⟨rfl, T⟩ := switch_tx_ready_same ready₃ rfl serial local'
-  exact ⟨g', l', c, serial, local', T.part, switch_tx_ready_elsewhere ready₂ ready₃ (fun _ => by simp [home, n₂, n₃]) rfl ready_share serial local'⟩
+  obtain ⟨rfl, T⟩ := switch_tx_ready_same ready₃ rfl rfl serial local'
+  exact ⟨g', l', c, serial, local', T.part, switch_tx_ready_elsewhere ready₂ ready₃ rfl ⟨by decide, fun _ => by simp [home, n₂, n₃]⟩ rfl ready_share serial local'⟩
 
 end LocalCase
