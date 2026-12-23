@@ -216,8 +216,8 @@ theorem timed_out : ∃ out g' q', scalar.hpcc.timeout (generatorOf sent 1#u64 1
   simp only [q', sent, armed, waiting, generatorOf] at store
   evaluate [scalar.hpcc.timeout, scalar.hpcc.restart_pacer, sent, armed, waiting, tick, due, store]
 
-/-- The sender after a pause of the link stopped its second packet. -/
-def held : hpcc.HpccGenerator := { sent with pacer_armed := false, window_parked := true }
+/-- The sender after a pause of the link stopped the tick of its second packet. -/
+def held : hpcc.HpccGenerator := { sent with pacer_armed := false }
 
 theorem held_holds : SenderHolds 2 (generatorOf held 1#u64 1000#u64 1000#u64 813#u64 .Blocked) held [] :=
   ⟨flow_valid, ⟨by decide, by decide, by decide, by decide, by decide, fun _ _ => by decide, fun _ _ => by decide,
@@ -418,13 +418,13 @@ def data : image.PacketDescriptor where
 /-- The third packet arrives and the second does not: the receiver answers with a NACK. -/
 theorem out_of_order : ∃ step r', scalar.hpcc.receive_data 3#u64 8#u64 receiver data third 4000#u64 1#u64 5#u64 5#u64
     true false = ok (.Ok step, r', 2#u64, 6#u64, 6#u64, true) ∧
-      step.feedback = some (replyOf data third 43#u64 1000#u64 64#u64 true) ∧ r'.expected_psn = 1000#u64 := by
+      step.feedback = some (dataReply data third 43#u64 1000#u64 64#u64 true) ∧ r'.expected_psn = 1000#u64 := by
   have bytes : core.convert.num.FromU64U32.from 1000#u32 = 1000#u64 := UScalar.eq_of_val_eq (by decide)
   have last : U64.checked_add 2000#u64 1000#u64 = some 3000#u64 := add64 (by decide)
   have same : 1000#u64 - 1000#u64 = ok 0#u64 := minus64 (by decide)
   have one : U64.checked_add 1#u64 1#u64 = some 2#u64 := add64 (by decide)
   evaluate [scalar.hpcc.receive_data, roce.receive, receiver, third, data, bytes, last, same, one, allocated,
-    core.option.Option.is_none_or, roce.RoceReceiverAction.sends_feedback, replyOf,
+    core.option.Option.is_none_or, roce.RoceReceiverAction.sends_feedback, dataReply,
     scalar.hpcc.receive_data.closure.Insts.CoreOpsFunctionFnOnceTupleU64Bool.call_once,
     image.PacketDescriptor.ecn_codepoint, image.PacketKind.is_data,
     image.EcnCodepoint.Insts.CoreCmpPartialEqEcnCodepoint.eq, image.EcnCodepoint.read_discriminant,

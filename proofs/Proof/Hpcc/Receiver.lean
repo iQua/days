@@ -18,7 +18,7 @@ open Run
 
 /-- The reply to a data packet. It names the next byte that the receiver expects. The host adds the
 telemetry of the data packet to it. -/
-def replyOf (packet : image.PacketDescriptor) (header : hpcc.HpccDataHeader) (id : event.PayloadId)
+def dataReply (packet : image.PacketDescriptor) (header : hpcc.HpccDataHeader) (id : event.PayloadId)
     (expected size : U64) (nack : Bool) : image.PacketDescriptor :=
   let ack : image.RoceAckHeader :=
     { acknowledgment := expected
@@ -57,7 +57,7 @@ theorem receive_spec {node count r packet header now received next sourced idle 
     step.advance.val = out.state.expectedPsn - r.expected_psn.val ∧ received'.val = received.val + 1 ∧
     if out.action.sendsFeedback then
       ∃ id, scalar.hpcc.allocate node count next sourced = ok (.Ok id, next', sourced') ∧
-        step.feedback = some (replyOf packet header id r'.expected_psn r.ack_size_bytes (out.action = .nack)) ∧
+        step.feedback = some (dataReply packet header id r'.expected_psn r.ack_size_bytes (out.action = .nack)) ∧
         step.ready = (idle && !pending) ∧ pending' = (pending || idle)
     else step.feedback = none ∧ step.ready = false ∧ next' = next ∧ sourced' = sourced ∧ pending' = pending := by
   intro out
