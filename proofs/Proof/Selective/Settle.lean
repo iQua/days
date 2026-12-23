@@ -12,6 +12,25 @@ open Aeneas Aeneas.Std Result Protocols RustTime RustTime.image RustTime.roce
 open PfcControl.Grid (senderConfig status)
 open LeanGuard.Days.Roce (Pacer Status)
 
+/-- A bound computation that returned ran its first step. -/
+theorem bind_eq_ok {α β : Type u} {m : Result α} {f : α → Result β} {b : β}
+    (h : (do let a ← m; f a) = ok b) : ∃ a, m = ok a ∧ f a = ok b := by
+  cases hm : m.match with
+  | ok a =>
+    have hok : m = ok a := Result.match.isOk.mp hm
+    rw [hok, bind_ok] at h
+    exact ⟨a, hok, h⟩
+  | vis e k =>
+    have hvis : m = Result.vis e k := Result.match.isVis.mp hm
+    rw [hvis, bind_vis] at h
+    have hm' := congrArg Result.match h
+    simp [Result.match.vis, Result.match.ok] at hm'
+  | div =>
+    have hdiv : m = Result.div := Result.match.isDiv.mp hm
+    rw [hdiv, bind_div] at h
+    have hm' := congrArg Result.match h
+    simp [Result.match.div, Result.match.ok] at hm'
+
 structure Facts (g : FlowGeneratorState) (r : RoceGenerator) (s : RoceSelectiveSenderState) : Prop where
   mtu : 0 < r.pacer.mtu_bytes.val
   total : 0 < r.pacer.total_bytes.val
@@ -228,6 +247,44 @@ theorem settle_full {g r s} (h : SenderInv g r s) (cursor : CursorLeMin s) (park
       · exact .inl rfl
   rw [fields, ← status', pace, next]
   simp only [selectiveSenderState, same, time]
+
+/-- `settle_full` for a call that returned. -/
+theorem settle_run {g r s G} (h : SenderInv g r s) (cursor : CursorLeMin s) (parked : GeneratorStatus)
+    (ack : Nat) (p : Pacer) (n : Option Nat) (q : Status) (arm : p = .armed ↔ r.pacer_armed = true)
+    (tick : r.pacer_armed = true ∨ s.exhausted = false ∧ status parked = .stopped →
+      n = some g.next_emission.departure_time_ns.val)
+    (run : scalar.selective.settle_selective_sender g r s parked = ok G) :
+    (∃ st out, G = {g with
+        next_emission := {g.next_emission with status := st}
+        feedback := {g.feedback with outstanding_bytes := out, unacknowledged_bytes := out}}) ∧
+      ∀ k, selectiveSenderState {G with kind := k} r s = settleSelective (selectiveConfig r s ack) (rate r)
+          {selectiveSenderState g r s with pacer := p, nextTickNs := n, status := q} (status parked) := by
+  obtain ⟨st, out, made, same⟩ := settle_full h cursor parked ack p n q arm tick
+  rw [made] at run
+  obtain rfl : _ = G := by simpa using run
+  exact ⟨⟨st, out, rfl⟩, fun k => same _ rfl rfl⟩
+
+theorem settle_armed (c : Config) (b : Nat) (x : SelectiveSenderState) (q : Status) :
+    (settleSelective c b x q).pacer = .armed ↔ x.pacer = .armed := by
+  by_cases on : x.pacer = .armed
+  · simp [settleSelective, on]
+  · have : ∀ (a b : Prop) [Decidable a] [Decidable b],
+        (if a then Pacer.parked else if b then Pacer.stopped else Pacer.parked) ≠ .armed := by
+      intro a b _ _; split <;> [skip; split] <;> exact fun h => by cases h
+    simpa only [settleSelective, on, iff_false, ite_false] using this _ _
+
+theorem settle_work (c : Config) (b : Nat) (x : SelectiveSenderState) (q : Status) :
+    hasSendWork c (settleSelective c b x q) = hasSendWork c x := rfl
+
+theorem settle_window (c : Config) (b : Nat) (x : SelectiveSenderState) (q : Status) :
+    selectiveWindowBound c b (settleSelective c b x q) = selectiveWindowBound c b x := rfl
+
+/-- A sender with work and an unarmed pacer keeps the status that the step gives it. -/
+theorem settle_parked (c : Config) (b : Nat) (x : SelectiveSenderState) (q : Status)
+    (work : hasSendWork c x = true) (off : x.pacer ≠ .armed) :
+    (settleSelective c b x q).pacer = if q = .stopped then .stopped else .parked := by
+  simp only [hasSendWork, Bool.and_eq_true, Bool.not_eq_true'] at work
+  simp [settleSelective, work.1.1, work.1.2, off]
 
 /-- A step that chooses the state as it stands: the status is only predicted again. -/
 theorem settle_same {g r s} (h : SenderInv g r s) (cursor : CursorLeMin s) (ack : Nat) :
