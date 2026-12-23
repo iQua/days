@@ -1,6 +1,9 @@
 import Proof.Dispatch.ArrivalLaws
 import Proof.Dispatch.RoceTimeout
 import Proof.Dispatch.PairTick
+import Proof.Dispatch.HostMoves
+import Proof.Roce.Resume
+import Proof.Pfc.Advance
 import Proof.Roce.HostTick
 import Proof.Roce.Failure
 import Proof.Roce.Refusal
@@ -595,5 +598,298 @@ theorem Good.ticks {HPCC : Bool} {net : image.SimulationImage} {flow : event.Flo
         (sourced := sourced) (node := a.target) (count := count) (m := next') (b := sourced') ?_
       rw [consumed_tick g1 prior ctrl _ _ advanced.1]
       exact step'
+
+/-! ## A restart and a start -/
+
+/-- A controller that advanced to a time stays in a good state. -/
+theorem advanced_ready {r a : image.RoceGenerator} {d : dcqcn.DcqcnController} {halt : Bool} {b : U64} (h : Ready r)
+    (config : d.config = r.controller.config)
+    (value : DcqcnProof.state d = if halt then DcqcnProof.state r.controller else
+      (LeanGuard.Days.Dcqcn.materialize (DcqcnProof.cfg r.controller.config) (DcqcnProof.state r.controller) b.val).1)
+    (cfg' : senderConfig a = senderConfig r) (ctrl : a.controller = d) : Ready a := by
+  apply h.follows cfg' ctrl config
+  · change (DcqcnProof.state d).alphaQ63 ≤ LeanGuard.Days.Dcqcn.alphaOne
+    rw [value]
+    split
+    · exact h.alpha
+    · obtain ⟨_, c, _, _, alpha, result⟩ := DcqcnProof.materialize_refines r.controller b h.valid h.alpha
+      rw [← result]; exact alpha
+  · intro off
+    have inactive : (DcqcnProof.state d).armed = false := off
+    rw [value] at inactive ⊢
+    split_ifs at inactive ⊢
+    · exact h.dormant inactive
+    · rw [RoceProof.armed_materialize] at inactive
+      rw [h.dormant inactive, LeanGuard.Days.Dcqcn.materialize, dite_eq_left (Or.inr (Or.inl (by
+        simp [LeanGuard.Days.Dcqcn.pristine, LeanGuard.Days.Dcqcn.increaseDue, LeanGuard.Days.Dcqcn.decreaseDue])))]
+  · intro off
+    change (DcqcnProof.state d).armed = false
+    rw [value]
+    split
+    · exact h.fixed off
+    · rw [RoceProof.armed_materialize]; exact h.fixed off
+
+/-- **A pair that waited for the link starts again as the RoCE specification says**: its controller advances to now, and
+    `onResume` finds the next tick of its grid. -/
+def RestartedOnSpec (stop : U64) (g : image.FlowGeneratorState) (r : image.RoceGenerator) (a : Raw)
+    (o : Option (event.PayloadId × U64)) (g' : image.FlowGeneratorState) (r' : image.RoceGenerator) : Prop :=
+  ∃ ctrl, ctrl.config = r.controller.config ∧
+    DcqcnProof.state ctrl = (if r.pacer.total_bytes.val ≤ r.snd_una.val then DcqcnProof.state r.controller else
+      (LeanGuard.Days.Dcqcn.materialize (DcqcnProof.cfg r.controller.config) (DcqcnProof.state r.controller) a.key.time_ns.val).1) ∧
+    r'.controller = ctrl ∧
+    let out := LeanGuard.Days.Roce.onResume (senderConfig r) ctrl.current_rate_bps.val a.key.time_ns.val
+      (decide (gridTick r a.key.time_ns ≤ stop.val)) (senderState g r)
+    senderState g' r' = out.state ∧ out.emission = none ∧
+      o.map (·.2.val) = out.stopQuery.filter (· ≤ stop.val) ∧ ∀ t ∈ o, t.1 = r.pacing_timer_payload
+
+theorem Good.restarts {C : Type} {read : core.ops.function.Fn C event.FlowId (core.result.Result U8 scalar.ExecutionError)} {ctx : C}
+    {g g' : image.FlowGeneratorState} {r : image.RoceGenerator} {a : Raw} {stop : U64} {sel : Option roce_selective.HostSelectiveRoceState}
+    {records records' : alloc.vec.Vec mechanism_trace.MechanismTransitionRecord} {o : Option (event.PayloadId × U64)}
+    (good : Good g r) (kind : g.kind = .Roce r) (bare : Bare sel g.flow)
+    (run : scalar.pfc.resume.restart_one read a stop g sel ctx records = ok (.Ok o, g', records')) :
+    ∃ r', RestartedOnSpec stop g r a o g' r' ∧ g'.kind = .Roce r' ∧ g'.flow = g.flow ∧ Good g' r' := by
+  unfold scalar.pfc.resume.restart_one at run
+  obtain ⟨found, look, run⟩ := bound run
+  obtain ⟨back, borrow⟩ := bare
+  obtain rfl := found_same look borrow
+  simp only [kind] at run
+  obtain ⟨before, _, run⟩ := bound run
+  obtain ⟨⟨ctrl, records1⟩, advance, run⟩ := bound run
+  simp only [uncurry] at run
+  have ⟨config, value⟩ : ctrl.config = r.controller.config ∧
+      DcqcnProof.state ctrl = (if decide (r.pacer.total_bytes.val ≤ r.snd_una.val) = true then DcqcnProof.state r.controller else
+      (LeanGuard.Days.Dcqcn.materialize (DcqcnProof.cfg r.controller.config) (DcqcnProof.state r.controller) a.key.time_ns.val).1) := by
+    unfold scalar.pfc.resume.advance_before_resume at advance
+    obtain ⟨⟨o1, d⟩, first, advance⟩ := bound advance
+    have host := DcqcnProof.materialize_host r.controller (decide (r.pacer.total_bytes.val ≤ r.snd_una.val)) a.key.time_ns
+      fun _ => good.ready.when_due _
+    have made : d = ctrl := by
+      cases o1 with
+      | none => cases same advance; rfl
+      | some p =>
+        obtain ⟨previous, step⟩ := p
+        dsimp only [uncurry] at advance
+        obtain ⟨b, _, advance⟩ := bound advance
+        split at advance
+        · obtain ⟨_, _, advance⟩ := bound advance
+          obtain ⟨_, _, advance⟩ := bound advance
+          cases same advance; rfl
+        · cases same advance; rfl
+    subst made
+    simp only [ge_iff_le, UScalar.le_equiv] at first
+    split at host
+    · rename_i skipped
+      have eq := same (first.symm.trans host)
+      simp only [Prod.mk.injEq] at eq
+      obtain ⟨_, rfl⟩ := eq
+      refine ⟨rfl, ?_⟩
+      split
+      · rfl
+      · rename_i live
+        have early := skipped.resolve_left live
+        unfold DcqcnProof.due at early
+        rw [LeanGuard.Days.Dcqcn.materialize, dite_eq_left (Or.inl early)]
+    · rename_i active
+      obtain ⟨_, d', host, config, value, _⟩ := host
+      have eq := same (first.symm.trans host)
+      simp only [Prod.mk.injEq] at eq
+      obtain ⟨_, rfl⟩ := eq
+      refine ⟨config, ?_⟩
+      rw [ite_eq_right (not_or.mp active).1, ← value]
+  obtain ⟨⟨res, g1, r1⟩, pace, run⟩ := bound run
+  cases res with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok tick =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
+  obtain ⟨g2, settle, run⟩ := bound run
+  obtain ⟨cls, _, run⟩ := bound run
+  cases cls with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok cls =>
+  simp only [bind_ok] at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨o1, token, run⟩ := bound run
+  cases same run
+  have asks : o = tick.map fun t => (r1.pacing_timer_payload, t) := by
+    cases tick with
+    | none => exact (same token).symm
+    | some t =>
+      simp only [core.option.Option.map,
+        scalar.pfc.resume.restart_one.closure.Insts.CoreOpsFunctionFnOnceTupleU64PairPayloadIdU64.call_once, bind_tc_ok] at token
+      exact (same token).symm
+  let r0 : image.RoceGenerator := controlled r ctrl
+  have cfg : senderConfig r0 = senderConfig r := same_config r ctrl config
+  have ready0 : Ready r0 := advanced_ready good.ready config value cfg rfl
+  have fits : gridFits r0 a.key.time_ns := by
+    intro can
+    refine ⟨fun _ => good.period, ?_⟩
+    by_contra late
+    have := pacer_grid_overflow g r0 a.key.time_ns stop false can (.inl rfl) (fun _ => good.period) (Nat.lt_of_not_le late)
+    have := same (pace.symm.trans this)
+    simp at this
+  have low := good.sequence.una.trans good.sequence.high
+  obtain ⟨tick', g3, r3, pace', clear, matches'⟩ := restart_grid_refines g r0 a.key.time_ns stop false (.inl rfl) fits
+  have eq := same (pace.symm.trans pace')
+  simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at eq
+  obtain ⟨rfl, rfl, rfl⟩ := eq
+  have dom : armedDomain r0 := fun more _ => boundDomain_pending r0 ready0.maximum more
+  obtain ⟨t, settle', view, _⟩ := matches'.settle_sender dom low
+  obtain rfl := same (settle.symm.trans settle')
+  have flow : g2.flow = g.flow := by
+    have one : g2.flow = g1.flow := by
+      unfold scalar.settle_roce_sender at settle
+      obtain ⟨_, _, settle⟩ := bound settle
+      obtain ⟨_, _, settle⟩ := bound settle
+      cases same settle; rfl
+    rw [one, matches'.writes]
+  have config' : senderConfig r1 = senderConfig r := matches'.config.trans cfg
+  refine ⟨r1, ⟨ctrl, config, by simpa using value, matches'.control, ?_, rfl, ?_, ?_⟩, rfl, flow,
+    ready0.follows matches'.config matches'.control rfl ready0.alpha ready0.dormant ready0.fixed, ?_, fun on => ?_, ?_⟩
+  · refine Eq.trans view ?_
+    rw [cfg]; rfl
+  · have scheduled := matches'.scheduled
+    rw [cfg] at scheduled
+    refine Eq.trans ?_ scheduled
+    rw [asks, Option.map_map]; rfl
+  · intro t mem
+    rw [asks] at mem
+    obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp mem
+    exact matches'.token
+  · refine Ordered.sequence ?_
+    have base : Ordered (senderConfig r0) (senderState g r0) := by
+      rw [cfg]; exact ⟨good.sequence.mtu, good.sequence.una, good.sequence.high, good.sequence.total, good.sequence.count⟩
+    have next := base.same (release_data (c := senderConfig r0) (rate := r0.controller.current_rate_bps.val)
+      (n := a.key.time_ns.val) (within := decide (gridTick r0 a.key.time_ns ≤ stop.val)) (s := senderState g r0))
+    change Ordered _ (senderState g2 r1)
+    rw [view, matches'.config]
+    exact next
+  · rw [clear] at on; cases on
+  · have := congrArg LeanGuard.Days.Roce.SenderConfig.pacingIntervalNs config'
+    change 0 < (senderConfig r1).pacingIntervalNs
+    rw [this]; exact good.period
+
+/-! ## The whole run -/
+
+/-- The calls for the other sources and for DCQCN refuse a Go-back-N sender. -/
+theorem sourceless {net : image.SimulationImage} {a : Raw} {d : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
+    {r : image.RoceGenerator} {next sourced seq total : U64} {o : SourceTick.Decision} {source : scalar.TickSource}
+    (kind : g.kind = .Roce r) (step : SourceSteps net a d g next sourced o g' seq total source) : False := by
+  cases source with
+  | Compute => exact step.elim
+  | Dcqcn =>
+    obtain ⟨count, t, _, step, _⟩ := step
+    have all : Sizes.Holds (scalar.dcqcn.tick a.target count net.stop_time_ns false a d g next sourced none)
+        fun res => ∀ t, res.1 = .Ok t → ∃ s, g.kind = .Dcqcn s := by
+      unfold scalar.dcqcn.tick
+      unwind
+      all_goals intro t eq
+      all_goals first
+        | (simp at eq; done)
+        | exact ⟨_, ‹g.kind = .Dcqcn _›⟩
+    obtain ⟨s, other⟩ := all _ step _ rfl
+    rw [kind] at other; cases other
+  | Rate =>
+    obtain ⟨count, t, _, step, _⟩ := step
+    have all : Sizes.Holds (scalar.source.rate a.target count net.stop_time_ns a d g next sourced)
+        fun res => ∀ t, res.1 = .Ok t → ∃ s, g.kind = .Rate s := by
+      unfold scalar.source.rate
+      unwind
+      all_goals intro t eq
+      all_goals first
+        | (simp at eq; done)
+        | exact ⟨_, ‹g.kind = .Rate _›⟩
+    obtain ⟨s, other⟩ := all _ step _ rfl
+    rw [kind] at other; cases other
+
+theorem constantless {a : Raw} {d : image.PacketDescriptor} {g g' : image.FlowGeneratorState} {r : image.RoceGenerator}
+    {next next' nodes stop : U64} {o} (kind : g.kind = .Roce r)
+    (step : scalar.source.constant a.target nodes stop a d g next = ok (.Ok o, g', next')) : False := by
+  have all : Sizes.Holds (scalar.source.constant a.target nodes stop a d g next)
+      fun res => ∀ t, res.1 = .Ok t → ∃ s, g.kind = .Constant s := by
+    unfold scalar.source.constant
+    unwind
+    all_goals intro t eq
+    all_goals first
+      | (simp at eq; done)
+      | exact ⟨_, ‹g.kind = .Constant _›⟩
+  obtain ⟨s, other⟩ := all _ step _ rfl
+  rw [kind] at other; cases other
+
+theorem noticeless {a : Raw} {flow : event.FlowId} {g g' : image.FlowGeneratorState} {r : image.RoceGenerator} {o}
+    (kind : g.kind = .Roce r) (step : scalar.dcqcn.feedback a a.target flow g = ok (.Ok o, g')) : False := by
+  have all : Sizes.Holds (scalar.dcqcn.feedback a a.target flow g) fun res => ∀ t, res.1 = .Ok t → ∃ s, g.kind = .Dcqcn s := by
+    unfold scalar.dcqcn.feedback
+    unwind
+    all_goals intro t eq
+    all_goals first
+      | (simp at eq; done)
+      | exact ⟨_, ‹g.kind = .Dcqcn _›⟩
+  obtain ⟨s, other⟩ := all _ step _ rfl
+  rw [kind] at other; cases other
+
+/-- **Each listed call that writes a Go-back-N sender keeps it in a good state.** The start of a stage is left out: the
+    validator says nothing about `window_parked` of a sender that a later packet could reach before its stage starts. -/
+theorem Good.moved {HPCC : Bool} {k : HostArm.Kept} {a : Raw} {g g' : image.FlowGeneratorState} {r : image.RoceGenerator}
+    (move : Moved HPCC k a g g') (alone : ¬Staged k.state.stages.val)
+    (counted : ∀ g ∈ k.state.generators.val, Counted k.state.roce_selective g) (bare : Bare k.state.roce_selective g.flow)
+    (kind : g.kind = .Roce r) (good : Good g r) : ∃ r', g'.kind = .Roce r' ∧ g'.flow = g.flow ∧ Good g' r' := by
+  cases move with
+  | start staged _ => exact absurd staged alone
+  | roceAck what step =>
+    obtain ⟨_, kind', flow, good'⟩ := good.reacts kind step
+    exact ⟨_, kind', flow, good'⟩
+  | restart step =>
+    obtain ⟨r', _, kind', flow, good'⟩ := good.restarts kind bare step
+    exact ⟨r', kind', flow, good'⟩
+  | tallied one =>
+    exact ⟨r, kind, rfl, good.ready, ⟨good.sequence.mtu, good.sequence.una, good.sequence.high, good.sequence.total,
+      good.sequence.count⟩, good.floor, good.period⟩
+  | pairTimeout own step =>
+    rcases step with ⟨_, step⟩ | ⟨r', s, back, _, found, _⟩ | step | step
+    · obtain ⟨_, r', kind', flow, good'⟩ := good.expires kind own step
+      exact ⟨r', kind', flow, good'⟩
+    · subst own
+      obtain ⟨back', borrow⟩ := bare
+      have := same (found.symm.trans borrow)
+      simp at this
+    all_goals
+      obtain ⟨_, kind', _⟩ := step
+      cases kind.symm.trans kind'
+  | pairTick here own which size step =>
+    subst own
+    obtain ⟨back, borrow⟩ := id bare
+    obtain rfl := found_same which borrow
+    rw [kind] at step
+    change scalar.host.pair.tick scalar.host.pair.GO_BACK_N _ _ _ _ _ _ _ _ = _ at step
+    unfold scalar.host.pair.tick at step
+    rw [ite_eq_left rfl] at step
+    obtain ⟨⟨_, _, _, _, _, _⟩, step, done⟩ := bound step
+    cases same done
+    obtain ⟨r', _, kind', flow, good'⟩ := good.ticks kind rfl (good.prefix kind bare (counted g here)) step
+    exact ⟨r', kind', flow, good'⟩
+  | selectiveAck own step =>
+    obtain ⟨_, _, _, _, _, _, _, _, _, found, _⟩ := step
+    obtain ⟨back, borrow⟩ := bare
+    rw [own] at borrow
+    have := same (found.symm.trans borrow)
+    simp at this
+  | hpccAck on step =>
+    obtain ⟨_, _, _, _, _, _, _, _, _, kind', _⟩ := step
+    rw [kind] at kind'; cases kind'
+  | tcpAck route step => unfold scalar.tcp.feedback at step; simp [kind] at step
+  | tcpSend step => unfold scalar.tcp.prepare at step; simp [kind] at step
+  | tcpFirst step => unfold scalar.tcp.initial at step; simp [kind] at step
+  | tcpExpire step => unfold scalar.tcp.timeout at step; simp [kind] at step
+  | constant count step => exact (constantless kind step).elim
+  | source step => exact (sourceless kind step).elim
+  | cnp step => exact (noticeless kind step).elim
+  | @ends message _ stage _ _ _ _ staged step =>
+    cases message with
+    | true => unfold StageEnds scalar.stage.notify at step; simp [kind] at step
+    | false =>
+      obtain ⟨s, _, is, _⟩ := step.computes
+      exact absurd (staged s is) alone
 
 end DispatchProof.OnSpec
