@@ -292,8 +292,8 @@ theorem bound : Bound compiled := by
       rw [floor]
       evaluate
       simp [one]
-  rotate_right
-  · intro s ms q mq p which
+  case paused =>
+    intro s ms q mq p which
     look [] at ms
     rcases ms with rfl | rfl | rfl | rfl <;> look [] at mq <;> subst mq <;> simp [pfcOf] at which <;> subst which
     all_goals
@@ -307,8 +307,8 @@ theorem bound : Bound compiled := by
         look [none', eight] at mem
         subst mem
         simp [Ascending]
-  rotate_right
-  · intro s ms l has
+  case waits =>
+    intro s ms l has
     look [] at ms
     rcases ms with rfl | rfl <;> simp at has <;> subst has
     all_goals

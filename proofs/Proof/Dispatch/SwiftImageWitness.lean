@@ -229,11 +229,12 @@ theorem bound : Bound compiled := by
   · intro s ms r mr
     look [] at ms
     rcases ms with rfl | rfl <;> look [] at mr
-  rotate_right
-  · intro s ms q mq p which
+  case paused =>
+    intro s ms q mq p which
     look [] at ms
     rcases ms with rfl | rfl | rfl | rfl <;> look [] at mq <;> subst mq <;> simp [pfcOf] at which
-  · intro s ms l has
+  case waits =>
+    intro s ms l has
     look [] at ms
     rcases ms with rfl | rfl <;> simp at has
   all_goals

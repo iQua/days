@@ -17,7 +17,7 @@ open Model Completion SwitchArm HostArm Assembly DcqcnProof
 def Fed (stop : U64) (g : image.FlowGeneratorState) (d : image.DcqcnGenerator) : Prop :=
   ∃ limit : U64, stop.val ≤ limit.val ∧ Admitted g d limit
 
-/-- The checks of the validator admit the source at the start. -/
+/-- The checks of the validator accept the source at the start. -/
 theorem Fed.start {P T : Type} {read : core.ops.function.Fn P event.PayloadId (Option image.PacketDescriptor)}
     {count : core.ops.function.Fn T (event.PayloadId × U64) Usize} {packets : P} {ticks : T} {active : Bool}
     {g : image.FlowGeneratorState} {d : image.DcqcnGenerator} {stop : U64} (kind : g.kind = .Dcqcn d)
