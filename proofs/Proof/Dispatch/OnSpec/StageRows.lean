@@ -173,7 +173,7 @@ theorem stage_timer {message : Bool} {timed : Nat → Option Content} {u : Conte
       exact staffed.constant_here still (List.mem_of_getElem? host) at' (Option.join_eq_some_iff.mp is) role
   obtain ⟨fixed, counted⟩ := E.kept constant input.privateState.rest.state.roce_selective
   have H := now.hosted one joined has (portIn input)
-  have H1 : Hosted net input.privateState.rest.state.roce_selective
+  have H1 : Hosted net
       { boardOn input.privateState.rest i (portIn input) with senders := input.privateState.rest.state.generators.set position g' } := by
     refine H.moved rfl rfl rfl ?_ fun h mem => ?_
     · change (input.privateState.rest.state.generators.set position g').val.map fixedOf = input.privateState.rest.state.generators.val.map fixedOf
@@ -185,8 +185,8 @@ theorem stage_timer {message : Bool} {timed : Nat → Option Content} {u : Conte
     · change h ∈ (input.privateState.rest.state.generators.set position g').val at mem
       rw [alloc.vec.Vec.set_val_eq] at mem
       rcases List.mem_or_eq_of_mem_set mem with old | rfl
-      · exact now.occurs.counted h old
-      · exact counted
+      · exact (now.occurs.counted h old).windowed
+      · exact counted.windowed
   obtain ⟨counts, H2, quiet⟩ := H1.completes rfl within run
   refine ⟨u, i, position, g, g', op, c, ms, known, has, at', own, E, ⟨stages.items.val, ?_, ?_⟩, follows⟩
   · have := counts
@@ -202,9 +202,9 @@ theorem hosted_after {first : Plan HostArm.Kept} {i : stage_index.HostStageSlot}
     (joined : Joined net) (index : input.privateState.rest.index = some i)
     (senders : first.rest.state.generators = input.privateState.rest.state.generators)
     (stages : first.rest.state.stages = input.privateState.rest.state.stages) :
-    Hosted net input.privateState.rest.state.roce_selective (boardAfter input first i) :=
+    Hosted net (boardAfter input first i) :=
   (now.hosted one joined index (portAfter input first)).moved stages rfl rfl (by unfold boardAfter boardOn; rw [senders])
-    (by unfold boardAfter; rw [senders]; exact now.occurs.counted)
+    (by unfold boardAfter; rw [senders]; exact fun g mem => (now.occurs.counted g mem).windowed)
 
 /-- **A segment at a TCP receiver, whose bytes may count for a stage.** The step of the receiver is the one of `TcpSegment`. The bytes
     that extend its prefix count at each stage of the host that lists the flow. -/
@@ -363,13 +363,13 @@ theorem staged_ack (now : OccursAt net slot input.privateState.rest) (one : OneS
       exact ⟨_, _, _, hears.index, hears.first, hears.sender, rfl, fixed, counted, _, by simp [advances], fixed2.trans fixed, counted2⟩
   obtain ⟨position, g, g1, has, found, at', rfl, fixed, counted, g2, gens, fixed2, counted2⟩ := sender
   have each : ∀ {h}, Counted input.privateState.rest.state.roce_selective h →
-      ∀ k ∈ input.privateState.rest.state.generators.val.set position.val h, Counted input.privateState.rest.state.roce_selective k := by
+      ∀ k ∈ input.privateState.rest.state.generators.val.set position.val h, Windowed k := by
     intro h own k mem
     rcases List.mem_or_eq_of_mem_set mem with old | rfl
-    · exact now.occurs.counted k old
-    · exact own
+    · exact (now.occurs.counted k old).windowed
+    · exact own.windowed
   rw [now.occurs.image] at starts counts
-  have H1 : Hosted net input.privateState.rest.state.roce_selective
+  have H1 : Hosted net
       { boardOn input.privateState.rest i (portIn input) with senders := input.privateState.rest.state.generators.set position g1 } :=
     (now.hosted one joined has (portIn input)).moved rfl rfl rfl
       (by change (input.privateState.rest.state.generators.set position g1).val.map fixedOf = _
@@ -383,7 +383,7 @@ theorem staged_ack (now : OccursAt net slot input.privateState.rest) (one : OneS
     rw [alloc.vec.Vec.set_val_eq]; exact List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1
   obtain ⟨moved, H2, quiet, same', _, _⟩ := PairEnds.completes H1 rfl within found here1
     ((congrArg Prod.fst fixed).trans (now.occurs.named has found at')) counts
-  have H3 : Hosted net input.privateState.rest.state.roce_selective
+  have H3 : Hosted net
       { boardAfter input first i b.causes with stages := b.stages, index := b.index } :=
     H2.moved rfl rfl rfl
       (by change first.rest.state.generators.val.map fixedOf = b.senders.val.map fixedOf

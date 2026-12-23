@@ -102,10 +102,20 @@ theorem nodes_count {net : image.SimulationImage} {count : U64} (run : ControlFr
   obtain ⟨r, read, run⟩ := bound (result_some run)
   exact TcpTimeout.nodes_counted read run
 
+/-- **The counters of a TCP sender are in order** (`Counted`). For the other senders this says nothing, because their starts read no
+    counter. -/
+def Windowed (g : image.FlowGeneratorState) : Prop := ∀ t, g.kind = .Tcp t → Counted none g
+
+theorem _root_.DispatchProof.HostArm.Counted.windowed {sel} {g : image.FlowGeneratorState} (counted : Counted sel g) : Windowed g := by
+  intro t kind
+  unfold Counted at counted ⊢
+  rw [kind] at counted ⊢
+  exact counted
+
 /-- **One start of the shipped code.** -/
 theorem _root_.DispatchProof.HostArm.Starts.launches {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64} {sel}
     {g : image.FlowGeneratorState} {s : image.CollectiveStage} {b : Board} {m : Begun} {port : TcpBurst.Port}
-    (S : HostArm.Starts net node flow now sel g (some (started s)) b m port) (own : g.flow = flow) (counted : Counted sel g) :
+    (S : HostArm.Starts net node flow now sel g (some (started s)) b m port) (own : g.flow = flow) (counted : Windowed g) :
     Launches net node now sel g s b.next b.port m port := by
   subst own
   cases S with
@@ -172,7 +182,7 @@ theorem _root_.DispatchProof.HostArm.Starts.launches {net : image.SimulationImag
         cases run
   | @window q timer ready kind B made =>
     obtain ⟨nodes, plan, count, prepares, packets, rfl, _⟩ := B.plans
-    have T := ((TcpCounts.counted_tcp kind).mp counted).1
+    have T := ((TcpCounts.counted_tcp kind).mp (counted _ kind)).1
     obtain ⟨u, emitted, batch, clocks, sender, _, _⟩ := TcpPrepared.planned_spec kind T.sent T.valid (by simp) prepares
     rw [made, sender, ← packets]
     exact .window kind count batch clocks (by rw [packets]; exact B.queue) B.busy B.wakes B.wake
@@ -199,7 +209,7 @@ theorem eligible_iff (b : Board) (p : Nat) :
 /-- **One release of the shipped code** is one start of the specification: the first eligible stage of the table, and its own
     sender. -/
 theorem _root_.DispatchProof.HostArm.Opens.launches {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64}
-    {sel} {b c : Board} {m : Begun} (one : Opens net node now sel b c m) (sound : HostArm.Sound b) (counted : ∀ g ∈ b.senders.val, Counted sel g)
+    {sel} {b c : Board} {m : Begun} (one : Opens net node now sel b c m) (sound : HostArm.Sound b) (counted : ∀ g ∈ b.senders.val, Windowed g)
     (old : StageIndexed joins b.senders.val.length b.stages.val b.index) :
     ∃ (p : Nat) (g : image.FlowGeneratorState) (s : image.CollectiveStage), StageSpec.First (Eligible (tablesOf b)) (some p) ∧
       b.senders.val[p]? = some g ∧ b.stages.val[p]? = some (some s) ∧ Launches net node now sel g s b.next b.port m c.port ∧
@@ -222,14 +232,20 @@ theorem _root_.DispatchProof.HostArm.Opens.launches {joins : Slice event.FlowId}
 
 /-- What the search and the starts need of the tables stays after one start. -/
 theorem _root_.DispatchProof.HostArm.Opens.tabled {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {m : Begun}
-    (one : Opens net node now sel b c m) (sound : HostArm.Sound b) (counted : ∀ g ∈ b.senders.val, Counted sel g) :
-    HostArm.Sound c ∧ (∀ g ∈ c.senders.val, Counted sel g) ∧ c.senders.val.map fixedOf = b.senders.val.map fixedOf := by
+    (one : Opens net node now sel b c m) (sound : HostArm.Sound b) (counted : ∀ g ∈ b.senders.val, Windowed g) :
+    HostArm.Sound c ∧ (∀ g ∈ c.senders.val, Windowed g) ∧ c.senders.val.map fixedOf = b.senders.val.map fixedOf := by
   obtain ⟨position, place, stage, waiting, g, cause, _, _, _, refresh, take, _, at2, _, start, senders, _⟩ := one
   have known := counted g (List.mem_of_getElem? at2)
-  have kept : fixedOf m.sender = fixedOf g ∧ Counted sel m.sender := by
+  have kept : fixedOf m.sender = fixedOf g ∧ Windowed m.sender := by
     cases start with
-    | plain run _ => have K := opened_kept run; exact ⟨K.1, K.2.2.1 known⟩
-    | window _ sends _ => have K := sends.kept known; exact ⟨K.2, K.1⟩
+    | plain run _ =>
+      have K := opened_kept run
+      refine ⟨K.1, fun t kind => ?_⟩
+      have same' := congrArg Prod.snd K.1
+      simp only [fixedOf, kind] at same'
+      cases is : g.kind <;> rw [is] at same' <;> try cases same'
+      rw [opened_tcp is] at run; cases run
+    | window kind sends _ => have K := sends.kept (known _ kind); exact ⟨K.2, K.1.windowed⟩
   have fixed : c.senders.val.map fixedOf = b.senders.val.map fixedOf := by
     rw [senders, alloc.vec.Vec.set_val_eq, List.map_set, kept.1]
     refine List.ext_getElem? fun i => ?_
@@ -257,7 +273,7 @@ theorem _root_.DispatchProof.HostArm.Opens.tabled {net : image.SimulationImage} 
 /-- **The shipped loop starts exactly the stages of the specification**, in its order, until no stage is eligible. -/
 theorem _root_.DispatchProof.HostArm.Openings.launched {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64}
     {sel} {b c : Board} {ms : List Begun} (all : Openings net node now sel b ms c) (sound : HostArm.Sound b)
-    (counted : ∀ g ∈ b.senders.val, Counted sel g) (old : StageIndexed joins b.senders.val.length b.stages.val b.index) :
+    (counted : ∀ g ∈ b.senders.val, Windowed g) (old : StageIndexed joins b.senders.val.length b.stages.val b.index) :
     Launched net node now sel (tablesOf b) ms (tablesOf c) := by
   induction all with
   | done none' =>
@@ -274,7 +290,7 @@ theorem _root_.DispatchProof.HostArm.Openings.launched {joins : Slice event.Flow
 /-- **The shipped end of an event** starts what the specification starts. -/
 theorem _root_.DispatchProof.HostArm.Ensues.launching {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64}
     {sel} {b c : Board} {ms : List Begun} (all : Ensues net node now sel b ms c) (sound : HostArm.Sound b)
-    (counted : ∀ g ∈ b.senders.val, Counted sel g) (old : StageIndexed joins b.senders.val.length b.stages.val b.index) {moved : Prop}
+    (counted : ∀ g ∈ b.senders.val, Windowed g) (old : StageIndexed joins b.senders.val.length b.stages.val b.index) {moved : Prop}
     (quiet : b.causes.causes.val = [] → ¬moved) : Launching net node now sel moved (tablesOf b) ms (tablesOf c) := by
   rcases all with ⟨none', rfl, rfl⟩ | ⟨_, all⟩
   · exact .inl ⟨quiet none', rfl, rfl⟩

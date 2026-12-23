@@ -26,9 +26,9 @@ structure Joined (net : image.SimulationImage) : Prop where
         s.stages.val[q]? = some (some t)
 
 /-- What the tables of a host have in each state of the run. -/
-structure Hosted (net : image.SimulationImage) (sel : Option roce_selective.HostSelectiveRoceState) (b : Board) : Prop where
+structure Hosted (net : image.SimulationImage) (b : Board) : Prop where
   sound : HostArm.Sound b
-  counted : ∀ g ∈ b.senders.val, Counted sel g
+  counted : ∀ g ∈ b.senders.val, Windowed g
   indexed : StageIndexed net.stage_joins.deref b.senders.val.length b.stages.val b.index
   listing : Listing net.stage_joins.deref b.stages.val
   owned : ∀ (p : Nat) (r : image.CollectiveStage), b.stages.val[p]? = some (some r) →
@@ -43,7 +43,7 @@ def boardOn (k : HostArm.Kept) (i : stage_index.HostStageSlot) (port : TcpBurst.
 /-- **Each host of a run is `Hosted`.** -/
 theorem OccursAt.hosted {net : image.SimulationImage} {slot : Nat} {k : HostArm.Kept} (now : OccursAt net slot k) (one : OneSender net)
     (joined : Joined net) {i : stage_index.HostStageSlot} (index : k.index = some i) (port : TcpBurst.Port) :
-    Hosted net k.state.roce_selective (boardOn k i port) := by
+    Hosted net (boardOn k i port) := by
   obtain ⟨x, s, still, host, state, idx, _⟩ := now
   have idx : (indices x.hosts)[slot]? = some i := idx.symm.trans index
   have fixed := congrArg (·[slot]?) still.fixed
@@ -56,7 +56,7 @@ theorem OccursAt.hosted {net : image.SimulationImage} {slot : Nat} {k : HostArm.
   unfold boardOn
   rw [state]
   refine ⟨⟨keyed_none, fun is => at_host still.finds host (by rw [idx]; exact is), fun a b flow => (one.still still host host a b flow).2⟩,
-    (by have := at_host still.counted host; exact this), ?_, (joined.listing s₀ inside).planned plan, fun p r at' f mem => ?_⟩
+    (fun g mem => Counted.windowed (by have := at_host still.counted host; exact this g mem)), ?_, (joined.listing s₀ inside).planned plan, fun p r at' f mem => ?_⟩
   · have := at_host still.indexed host
     exact this i.index.stage_views (by simp only [idx, Option.map_some])
   · obtain ⟨r₀, was, eq⟩ := planned_back plan at'
@@ -80,10 +80,10 @@ variable {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel : 
   {ms : List Begun}
 
 /-- The tables stay sound when their stages have counted. -/
-theorem Hosted.counts (H : Hosted net sel b) {b' : Board} (senders : b'.senders = b.senders) (keyed : Keyed b'.causes)
+theorem Hosted.counts (H : Hosted net b) {b' : Board} (senders : b'.senders = b.senders) (keyed : Keyed b'.causes)
     (table : b'.index.generators_by_flow = b.index.generators_by_flow)
     (indexed : StageIndexed net.stage_joins.deref b.senders.val.length b'.stages.val b'.index)
-    (plan : planned b'.stages.val = planned b.stages.val) : Hosted net sel b' where
+    (plan : planned b'.stages.val = planned b.stages.val) : Hosted net b' where
   sound := ⟨keyed, by rw [table, senders]; exact H.sound.finds, by rw [senders]; exact H.sound.sole⟩
   counted := by rw [senders]; exact H.counted
   indexed := by rw [senders]; exact indexed
@@ -96,8 +96,8 @@ theorem Hosted.counts (H : Hosted net sel b) {b' : Board} (senders : b'.senders 
     exact ⟨q, g, t', by rw [senders]; exact there, flow, stage'⟩
 
 /-- The tables stay sound when one sender has moved and keeps its flow and its counters. -/
-theorem Hosted.moved (H : Hosted net sel b) {b' : Board} (stages : b'.stages = b.stages) (causes : b'.causes = b.causes) (index : b'.index = b.index)
-    (fixed : b'.senders.val.map fixedOf = b.senders.val.map fixedOf) (counted : ∀ g ∈ b'.senders.val, Counted sel g) : Hosted net sel b' := by
+theorem Hosted.moved (H : Hosted net b) {b' : Board} (stages : b'.stages = b.stages) (causes : b'.causes = b.causes) (index : b'.index = b.index)
+    (fixed : b'.senders.val.map fixedOf = b.senders.val.map fixedOf) (counted : ∀ g ∈ b'.senders.val, Windowed g) : Hosted net b' := by
   have flows : ∀ {i : Nat} {h : image.FlowGeneratorState}, b'.senders.val[i]? = some h → ∃ h0, b.senders.val[i]? = some h0 ∧ h0.flow = h.flow := by
     intro i h at'
     have here := congrArg (·[i]?) fixed
@@ -120,12 +120,12 @@ theorem Hosted.moved (H : Hosted net sel b) {b' : Board} (stages : b'.stages = b
     exact ⟨q, g', t, now, (congrArg Prod.fst eq).trans flow, by rw [stages]; exact stage⟩
 
 /-- **Bytes from another host.** The shipped calls count them and start what is ready, as the specification says. -/
-theorem _root_.DispatchProof.HostArm.Arrived.feeds {flow : event.FlowId} {q size n : U64} (H : Hosted net sel b) (none' : b.causes = noCauses)
+theorem _root_.DispatchProof.HostArm.Arrived.feeds {flow : event.FlowId} {q size n : U64} (H : Hosted net b) (none' : b.causes = noCauses)
     (does : Arrived net node now sel flow (.Segment q size n) b ms c) :
     Feeds net node now sel (·.inbound) flow (.delivered n.val) (tablesOf b) ms (tablesOf c) := by
   obtain ⟨stages, index, causes, run, starts⟩ := does
   obtain ⟨-, C, table, keys⟩ := noted (fixed := plannedOf) (fun _ _ => rfl) run
-  have H' : Hosted net sel { b with stages := keptStages stages, index := index, causes := causes } :=
+  have H' : Hosted net { b with stages := keptStages stages, index := index, causes := causes } :=
     H.counts rfl (keys H.sound.keyed) table (counted_indexed run H.indexed) C.same
   refine ⟨stages.items.val, delivered_at run H.indexed H.listing, ?_⟩
   refine starts.launching H'.sound H'.counted H'.indexed fun empty moved => moved ?_
@@ -133,19 +133,19 @@ theorem _root_.DispatchProof.HostArm.Arrived.feeds {flow : event.FlowId} {q size
   exact congrArg (·.val) quiet
 
 /-- **The end of a flow at its own host**, before the starts. -/
-theorem Hosted.completes {flow : event.FlowId} {signal : scalar.CompletionSignal} {gens stages index causes} (H : Hosted net sel b)
+theorem Hosted.completes {flow : event.FlowId} {signal : scalar.CompletionSignal} {gens stages index causes} (H : Hosted net b)
     (none' : b.causes = noCauses) (within : Within b.stages.val)
     (run : scalar.complete_local_successors (lentSenders b.senders) (lentStages b.stages) b.index flow signal b.causes =
       ok (gens, stages, index, causes)) :
     CountedAt net.stage_joins.deref (·.local) b.senders.val.length flow .completed b.stages.val stages.items.val ∧
-      Hosted net sel { b with stages := keptStages stages, index := index, causes := causes } ∧
+      Hosted net { b with stages := keptStages stages, index := index, causes := causes } ∧
       (causes.causes.val = [] → stages.items.val = b.stages.val) := by
   obtain ⟨-, C, table, keys⟩ := locally_completed (fixed := plannedOf) (fun _ _ => rfl) run
   refine ⟨completed_at run H.indexed H.listing within, H.counts rfl (keys H.sound.keyed) table (completed_indexed run H.indexed).1 C.same, fun empty => ?_⟩
   exact congrArg (·.val) ((completed_spec run).2.2 (by rw [none', empty]; rfl))
 
 /-- A flow without a stage is no parent, so its end counts nowhere. -/
-theorem Hosted.parentless {flow : event.FlowId} (H : Hosted net sel b)
+theorem Hosted.parentless {flow : event.FlowId} (H : Hosted net b)
     (alone : ∀ (q : Nat) (g : image.FlowGeneratorState) (t : image.CollectiveStage), b.senders.val[q]? = some g → g.flow = flow →
       b.stages.val[q]? ≠ some (some t)) :
     CountedAt net.stage_joins.deref (·.local) b.senders.val.length flow .completed b.stages.val b.stages.val := by
@@ -157,11 +157,11 @@ theorem Hosted.parentless {flow : event.FlowId} (H : Hosted net sel b)
 
 /-- **The last feedback of a pair or of a TCP flow** (`PairEnds`): the end of its flow counts. `found` says that the index has the
     sender `g` of the flow. -/
-theorem _root_.DispatchProof.HostArm.PairEnds.completes {ack : image.PacketDescriptor} {number origin bytes : U64} (H : Hosted net sel b)
+theorem _root_.DispatchProof.HostArm.PairEnds.completes {ack : image.PacketDescriptor} {number origin bytes : U64} (H : Hosted net b)
     (none' : b.causes = noCauses) (within : Within b.stages.val) {position : Usize} {g : image.FlowGeneratorState}
     (found : stage_index.HostStageIndex.first_generator b.index ack.flow = ok (some position, b.index))
     (here : b.senders.val[position.val]? = some g) (own : g.flow = ack.flow) (ends : PairEnds net ack number origin bytes b c) :
-    CountedAt net.stage_joins.deref (·.local) b.senders.val.length ack.flow .completed b.stages.val c.stages.val ∧ Hosted net sel c ∧
+    CountedAt net.stage_joins.deref (·.local) b.senders.val.length ack.flow .completed b.stages.val c.stages.val ∧ Hosted net c ∧
       (c.causes.causes.val = [] → c.stages.val = b.stages.val) ∧ c.senders = b.senders ∧ c.next = b.next ∧ c.port = b.port := by
   obtain ⟨o, first, ends⟩ := ends
   obtain rfl := (Prod.mk.inj (same (first.symm.trans found))).1
