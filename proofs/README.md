@@ -49,9 +49,14 @@ image that the shipped validator accepted
   has only one.
 - **Spraying.** `accepted_spraying_on_spec`
   ([SprayOnSpec](Proof/Accept/SprayOnSpec.lean)) is about the path choices of a
-  sprayed run, in all four modes. In the mode `feedback` it needs one more
-  premise: the image starts without a blocked value. The validator refuses
-  spraying together with HPCC or Swift.
+  sprayed run, in all four modes. Each call draws exactly for the data packets
+  that it sends for the first time, once for each and in the order in which it
+  makes them. In the modes `random`, `permute` and `ecmp` this fixes the path
+  of each packet. In the mode `feedback` it fixes the number and the order of
+  the draws, and each value is one that the specification gives at the time of
+  the event. It does not fix which packet of the call gets which value. This
+  mode also needs one more premise: the image starts without a blocked value.
+  The validator refuses spraying together with HPCC or Swift.
 
 The theorems do not say everything about a run:
 
@@ -78,13 +83,15 @@ contracts. The ledgers of [Accept](Proof/Accept/ASSUMPTIONS.md) and
 [Dispatch](Proof/Dispatch/ASSUMPTIONS.md) list every premise. The event queue
 has a [ledger](Proof/Fel/ASSUMPTIONS.md) of its own.
 
-Two concrete runs meet all premises: `reno_run`
-([RenoRun](Proof/Accept/RenoRun.lean)) for `accepted_run` and
-`accepted_on_spec`, and `swift_run`
-([StagesSwiftRun](Proof/Accept/StagesSwiftRun.lean)) for `accepted_run` and
-`accepted_swift_on_spec`. Each has two steps, and a pair of sorted lists stands
-in for the event queue of the engine. Run `./proofs/mutate-dispatch.sh` and
-`./proofs/mutate-fel.sh` separately for the mutation tests.
+Three concrete runs meet all premises: `reno_run`
+([RenoRun](Proof/Accept/RenoRun.lean)) and `hpcc_run`
+(`Proof/Accept/HpccRun.lean`) for `accepted_run` and `accepted_on_spec`, and
+`swift_run` ([StagesSwiftRun](Proof/Accept/StagesSwiftRun.lean)) for
+`accepted_run` and `accepted_swift_on_spec`. Each has two steps, and a pair of
+sorted lists stands in for the event queue of the engine. No acknowledgment
+arrives in the HPCC run, so its window does not change. Run
+`./proofs/mutate-dispatch.sh` and `./proofs/mutate-fel.sh` separately for the
+mutation tests.
 
 ## Priority flow control
 

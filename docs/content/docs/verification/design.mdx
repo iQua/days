@@ -100,7 +100,14 @@ a run of Scalar's event loop that returned without an error.
 | `accepted_run` (`Run.lean`) | The calls of the run are the steps of the model, in its order, with the proved bodies of all nine event handlers. |
 | `accepted_on_spec` (`Run.lean`), for runs without Swift | Every protocol step of the run is the step that the specification of its protocol defines for the state before it. The step leaves the protocol in the specified state, creates the specified packets, sends the specified events and cancels the specified timer. |
 | `accepted_swift_on_spec` (`Run.lean`), for runs with Swift | The same. |
-| `accepted_spraying_on_spec` (`SprayOnSpec.lean`) | The path choices of a sprayed run are those of the specification, in all four modes. In the mode `feedback`, the image must start without a blocked value. |
+| `accepted_spraying_on_spec` (`SprayOnSpec.lean`) | The path choices of a sprayed run are those of the specification, in all four modes. The mode `feedback` has a limit; see below. |
+
+For spraying, each call draws exactly for the data packets that it sends for the first time, once
+for each and in the order in which it makes them. In the modes `random`, `permute` and `ecmp` this
+fixes the path of each packet. In the mode `feedback` it fixes the number and the order of the
+draws, and each value is one that the specification gives at the time of the event. It does not fix
+which packet of the call gets which value. This mode also needs one more premise: the image starts
+without a blocked value.
 
 No protocol specifies the wake-ups and times of a port, the statistics and the records. For these,
 the theorems say that the run is as in the model of the shipped handlers. A few fields of a step
@@ -133,9 +140,11 @@ They are about Scalar only. They assume the contracts of the event queue's conta
 memory. Some premises are validator checks that are not extracted, and only reading joins them to
 the Rust code. A few facts come from the scenario compiler alone, so an edited image can pass the
 validator and break them. `proofs/Proof/Accept/ASSUMPTIONS.md` and
-`proofs/Proof/Dispatch/ASSUMPTIONS.md` list the premises. Two concrete runs meet all
-premises of the first three theorems, one with TCP Reno and one with Swift. Each has two steps, with
-a pair of sorted lists as the event queue.
+`proofs/Proof/Dispatch/ASSUMPTIONS.md` list the premises. Three concrete runs meet all
+premises of `accepted_run`. The runs with TCP Reno and HPCC (`hpcc_run`, `HpccRun.lean`) also meet
+those of `accepted_on_spec`, and the run with Swift those of `accepted_swift_on_spec`. Each has two
+steps, with a pair of sorted lists as the event queue. No acknowledgment arrives in the HPCC run, so
+its window does not change.
 
 The model includes the transitions the Rust executor takes that change pending events and packet
 state outside ordinary service:
