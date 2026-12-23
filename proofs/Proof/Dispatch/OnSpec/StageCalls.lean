@@ -332,6 +332,170 @@ theorem Sides.replies (now : OccursAt net slot input.privateState.rest) (one : O
       (Arrived.feeds (now.hosted one joined has (portIn input)) rfl ⟨stages, index, causes, counts, starts⟩) plain (by exact old.1) (by exact old.2)
     exact ⟨⟨one', two⟩, three⟩
 
+/-- A Go-back-N sender of a run is in a good state. -/
+theorem Sided.good (old : Sided net s₀ input.privateState.rest) (now : OccursAt net slot input.privateState.rest) (first : net.host_states.val[slot]? = some s₀)
+    {g : image.FlowGeneratorState} (mem : g ∈ input.privateState.rest.state.generators.val) (r) (kind : g.kind = .Roce r)
+    (bare : Bare input.privateState.rest.state.roce_selective g.flow) : Good g r := by
+  refine Senders.good (id := 0) (input := input) (fun s first' => ?_) now mem kind bare
+  cases first.symm.trans first'
+  exact old.1.sound
+
+/-- **A pacing timer keeps the senders good**, with stages. A pair that sleeps has no tick, because its pacer is off. -/
+theorem Sides.paces {image : SimulationImage Rows} {timed : Nat → Option Content} (now : OccursAt net slot input.privateState.rest) (one : OneSender net)
+    (joined : Joined net) (staffed : Staffed net) (first : net.host_states.val[slot]? = some s₀) (time : a.key.time_ns.val ≤ net.stop_time_ns.val)
+    (old : Sided net s₀ input.privateState.rest) (does : Paces HPCC image timed .host input a plan) :
+    Keeps' net s₀ input.privateState.rest plan.rest := by
+  have own' := now.occurs.image
+  have counted := now.occurs.counted
+  have plain : ∀ flow, Bare s₀.roce_selective flow → Bare input.privateState.rest.state.roce_selective flow :=
+    fun _ => bare_same (now.recorded first)
+  have sounds : ∀ {g g' g₀}, Moved HPCC (flattened input.privateState.rest) a g g' → Sound net s₀ g₀ g → Sound net s₀ g₀ g' :=
+    fun move => move.sounds own' counted plain time
+  have ticks : ∀ {message flow b mark}, StageTicks message flow input.privateState.rest (portIn input) a b mark →
+      Keeps' net s₀ input.privateState.rest (takes input a none b mark).rest := by
+    intro message flow b mark does
+    obtain ⟨i, position, g, g', op, c, ms, has, at', own, constant, E, feeds, rfl, rfl⟩ := timer_feeds now one joined staffed old.2 does
+    have mid : Sides net s₀ (input.privateState.rest.state.generators.val.set position.val g') input.privateState.rest.state.stages.val
+        input.privateState.rest.state.pfc := by
+      refine old.1.one at' (fun _ sound => sound.constant constant) (fun sleeps => ?_) (.rests _ _)
+      obtain ⟨r, kind, _⟩ := old.1.asleep _ g sleeps at'
+      obtain ⟨_, is⟩ := constant
+      cases kind.symm.trans is
+    obtain ⟨sides, within, less⟩ := Sides.feeds feeds plain mid old.2
+    exact ⟨⟨sides, within⟩, less⟩
+  obtain ⟨own, b, mark, does, rfl⟩ := does
+  cases does with
+  | pair _ _ does =>
+    obtain ⟨found, position, g, _, _, g', _, _, _, _, finds, at', which, size, step, rfl⟩ := does
+    have mem := List.mem_of_getElem? at'
+    have own := now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at'
+    refine .moves old ?_ rfl
+    change Sides net s₀ (input.privateState.rest.state.generators.set position g').val _ _
+    rw [alloc.vec.Vec.set_val_eq]
+    refine old.1.one at' (fun _ => sounds (.pairTick mem own which size step)) (fun sleeps => ?_) ?_
+    · obtain ⟨r, kind, still, _, bare⟩ := old.1.sleeper sleeps at'
+      subst own
+      obtain ⟨back, borrow⟩ := plain _ bare
+      obtain rfl := found_same which borrow
+      rw [kind] at step
+      change scalar.host.pair.tick scalar.host.pair.GO_BACK_N _ _ _ _ _ _ _ _ = _ at step
+      unfold scalar.host.pair.tick at step
+      rw [ite_eq_left rfl] at step
+      obtain ⟨⟨_, _, _, _, _, _⟩, step, done⟩ := bound step
+      cases same done
+      obtain ⟨_, _, _, _, _, armed, _⟩ := PairTick.go_back_n_ticked step
+      exact absurd (still.armed.symm.trans (armed_tick kind armed).tick) (by simp)
+    · rw [own'] at step
+      refine (tick_touches (active := True) trivial own (old.good now first mem) (counted g mem) which step).any
+  | source _ _ _ does =>
+    obtain ⟨_, _, _, _, _, _, _, _, at', step, _, rfl⟩ := does
+    exact .moves old (old.1.others (Path.at at' ⟨fixed_unpaired step.stepped.choose_spec.2.fixed fun r is => sourceless is step,
+      fun _ => sounds (.source step)⟩)) rfl
+  | compute _ _ _ _ does => exact ticks does
+  | message _ _ _ does => exact ticks does
+
+variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
+
+/-- **Each step of a host keeps its senders in a good state**, with stages. -/
+theorem Sides.step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer}
+    {res : TransitionResult Rows .host} (own : r.net = net) (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
+    (all : Controlled net) (staffed : Staffed net) (separate : Edges.Separate net) (first : net.host_states.val[slot]? = some s₀)
+    (time : a.key.time_ns.val ≤ net.stop_time_ns.val) (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res)
+    (told : h = .HostRemoteArrival → Told net r.values.content a)
+    (quiet : h = .HostRemoteArrival → Unheard s₀ r.values.content a input.privateState.rest) (old : Sided net s₀ input.privateState.rest) :
+    Keeps' net s₀ input.privateState.rest res.nextState.privateState.rest := by
+  have own' := now.occurs.image
+  have counted := now.occurs.counted
+  have plain : ∀ flow, Bare s₀.roce_selective flow → Bare input.privateState.rest.state.roce_selective flow :=
+    fun _ => bare_same (now.recorded first)
+  have sounds : ∀ {g g' g₀}, Moved r.HPCC (flattened input.privateState.rest) a g g' → Sound net s₀ g₀ g → Sound net s₀ g₀ g' :=
+    fun move => move.sounds own' counted plain time
+  have serve : Serves r.image r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+      Keeps' net s₀ input.privateState.rest res.nextState.privateState.rest := by
+    rintro ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩
+    split at pick
+    · obtain ⟨_, rfl⟩ := pick; exact .quiet old rfl rfl rfl
+    · obtain ⟨_, _, _, _, _, _, _, rfl⟩ := pick
+      refine .moves old (old.1.linked fun l' is => ?_) rfl
+      obtain ⟨l, was, rfl⟩ := Option.map_eq_some_iff.mp (show Option.map _ p.rest.state.pfc = some l' from is)
+      exact ⟨l, was, _root_.id, fun w mem i held => ⟨w, mem, held⟩⟩
+  have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+      Keeps' net s₀ input.privateState.rest res.nextState.privateState.rest := by
+    rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩
+    exact .quiet old rfl rfl rfl
+  cases h with
+  | HostTxReady => exact serve call
+  | SwitchTxReady => exact serve call
+  | HostTxComplete => exact complete call
+  | SwitchTxComplete => exact complete call
+  | HostPacketArrival =>
+    obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
+    rw [call.result]
+    obtain ⟨_, _, b, _, does, planned⟩ := call.does
+    rw [planned]
+    cases does with
+    | preloaded => exact .quiet old rfl rfl rfl
+    | constant _ _ at' size step _ stored =>
+      refine .moves old ?_ rfl
+      exact old.1.others (stored ▸ .set at' ⟨constant_unpaired step, fun _ => sounds (.constant size step)⟩)
+    | tcp _ _ at' one' _ _ prepares _ stored =>
+      refine .moves old ?_ rfl
+      have mid : ∀ x, (input.privateState.rest.state.generators.val.set _ x)[_]? = some x :=
+        fun x => List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1
+      have two := (Path.set (R := fun g g' => Unpaired g' ∧ ∀ g₀, Sound net s₀ g₀ g → Sound net s₀ g₀ g') at'
+        ⟨initial_unpaired one', fun _ => sounds (.tcpFirst one')⟩).trans
+        (Path.set (mid _) ⟨prepared_unpaired prepares, fun _ => sounds (.tcpSend prepares)⟩)
+      rw [List.set_set] at two
+      exact old.1.others (stored ▸ two)
+  | HostRetransmissionTimeout =>
+    rcases call with ⟨_, _, _, _, _, _, _, _, _, _, rest, ops, _, _, renews, _, _, _, _, rfl⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
+    · obtain ⟨flow, position, i, g, out, _, index, found, at', step, how⟩ := renews
+      cases out with
+      | none => obtain ⟨rfl, _⟩ := how; exact .quiet old rfl rfl rfl
+      | some new =>
+        obtain ⟨_, rfl⟩ := how
+        have named := now.occurs.named index found at'
+        refine .moves old ?_ rfl
+        change Sides net s₀ (input.privateState.rest.state.generators.set position new.generator).val _ _
+        rw [alloc.vec.Vec.set_val_eq]
+        refine old.1.one at' (fun _ => sounds (.pairTimeout named step)) (fun sleeps => ?_) ?_
+        · obtain ⟨r, kind, still, _, bare⟩ := old.1.sleeper sleeps at'
+          rcases step with ⟨_, r', kind', live, _⟩ | ⟨r', s, back, _, found, _⟩ | step | step
+          · cases kind.symm.trans kind'
+            rw [RoceProof.live_timeout_refines] at live
+            have := ((RoceProof.expires_iff g r a).mp (same live)).2.2.1
+            have := still.sent
+            omega
+          · obtain ⟨back', borrow⟩ := plain _ bare
+            rw [named] at borrow
+            have := same (found.symm.trans borrow)
+            simp at this
+          all_goals
+            obtain ⟨_, kind', _⟩ := step
+            cases kind.symm.trans kind'
+        · rw [own'] at step
+          exact (timeout_touches (active := True) named (old.good now first (List.mem_of_getElem? at')) step).any
+    · rw [call.result]
+      cases call.does with
+      | stale => exact .quiet old rfl rfl rfl
+      | due R =>
+        refine .moves old ?_ rfl
+        have := Path.set (R := fun g g' => Unpaired g' ∧ ∀ g₀, Sound net s₀ g₀ g → Sound net s₀ g₀ g') R.sender
+          ⟨prepared_unpaired R.prepares, fun _ => sounds (.tcpSend R.prepares)⟩
+        rw [← R.stores] at this
+        exact old.1.others ((Path.expired_loop (fun due => ⟨expired_unpaired due, fun _ => sounds (.tcpExpire due)⟩) _ _ R.expires).trans this)
+  | HostRemoteArrival =>
+    obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
+    rw [call.result]
+    exact Sides.replies now one joined all (told rfl) separate first time (quiet rfl) old call.does
+  | HostPacingTimer =>
+    obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
+    rw [call.result]
+    exact Sides.paces now one joined staffed first time old call.does
+  | SwitchRemoteArrival =>
+    obtain ⟨_, _, _, _, _, call⟩ := call
+    exact absurd call.switch (by simp)
+
 end
 
 end DispatchProof.OnSpec

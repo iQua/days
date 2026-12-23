@@ -150,12 +150,20 @@ theorem Expires.kept {g g' : image.FlowGeneratorState} {s : Option image.Collect
   | compute => exact ⟨rfl, by simp [Counted, kind]⟩
   | message kind' => exact ⟨by simp [StageProof.sent, fixedOf, kind], by simp [StageProof.sent, Counted, kind]⟩
 
-/-- **Each tick of a stage is a step of the specification.** `constant` says that a compute stage has a sender with a constant rate. -/
-theorem stage_timer {message : Bool} {timed : Nat → Option Content} {u : Content} {b : Born} {mark : Option stage_index.HostStageSlot}
+/-- What a tick of a stage does: the timer ends, its flow counts, and the ready stages start. `constant` says that a compute stage has
+    a sender with a constant rate. -/
+theorem timer_feeds {message : Bool} {flow : event.FlowId} {b : Born} {mark : Option stage_index.HostStageSlot}
     (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (staffed : Staffed net)
-    (within : Within input.privateState.rest.state.stages.val) (known : timed a.payload.val = some u)
-    (does : StageTicks message u.2.flow input.privateState.rest (portIn input) a b mark)
-    (follows : Follows a seq (takes input a none b mark) res) : StageTimer net timed a seq input res := by
+    (within : Within input.privateState.rest.state.stages.val)
+    (does : StageTicks message flow input.privateState.rest (portIn input) a b mark) :
+    let k := input.privateState.rest
+    ∃ (i : stage_index.HostStageSlot) (position : Usize) (g g' : image.FlowGeneratorState) (op : Option scalar.ChildEmission)
+      (c : Board) (ms : List Begun), k.index = some i ∧ k.state.generators.val[position.val]? = some g ∧ g.flow = flow ∧
+      (∃ c, g.kind = .Constant c) ∧ Expires net a g (k.state.stages.val[position.val]?.join) g' op ∧
+      Feeds net a.target a.key.time_ns k.state.roce_selective (·.local) g.flow .completed
+        { tables input with senders := k.state.generators.val.set position.val g' } ms (tablesOf c) ∧
+      b = ⟨(k.after i c).state, c.port.sent.entries, ms.flatMap Begun.burst,
+        (ms.filterMap Begun.packet).map (·.id.val), op.toList ++ ms.flatMap Begun.ops⟩ ∧ mark = some { i with index := c.index } := by
   obtain ⟨i, position, g, g', signal, way, stages, index, causes, op, c, ms, has, first, at', ends, run, leaves, starts, rfl, rfl⟩ := does
   have own := now.occurs.named has first at'
   rw [now.occurs.image] at starts leaves
@@ -188,12 +196,21 @@ theorem stage_timer {message : Bool} {timed : Nat → Option Content} {u : Conte
       · exact (now.occurs.counted h old).windowed
       · exact counted.windowed
   obtain ⟨counts, H2, quiet⟩ := H1.completes rfl within run
-  refine ⟨u, i, position, g, g', op, c, ms, known, has, at', own, E, ⟨stages.items.val, ?_, ?_⟩, follows⟩
+  refine ⟨i, position, g, g', op, c, ms, has, at', own, constant, E, ⟨stages.items.val, ?_, ?_⟩, rfl, rfl⟩
   · have := counts
     simpa [tables, boardOn] using this
   · have := starts.launching H2.sound H2.counted H2.indexed (moved := stages.items.val ≠ input.privateState.rest.state.stages.val) fun empty moved => moved (quiet empty)
     rw [show tablesOf _ = _ from rfl] at this
     exact alloc.vec.Vec.set_val_eq .. ▸ this
+
+/-- **Each tick of a stage is a step of the specification.** -/
+theorem stage_timer {message : Bool} {timed : Nat → Option Content} {u : Content} {b : Born} {mark : Option stage_index.HostStageSlot}
+    (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (staffed : Staffed net)
+    (within : Within input.privateState.rest.state.stages.val) (known : timed a.payload.val = some u)
+    (does : StageTicks message u.2.flow input.privateState.rest (portIn input) a b mark)
+    (follows : Follows a seq (takes input a none b mark) res) : StageTimer net timed a seq input res := by
+  obtain ⟨i, position, g, g', op, c, ms, has, at', own, _, E, feeds, rfl, rfl⟩ := timer_feeds now one joined staffed within does
+  exact ⟨u, i, position, g, g', op, c, ms, known, has, at', own, E, feeds, follows⟩
 
 /-! ## Data for a stage -/
 
