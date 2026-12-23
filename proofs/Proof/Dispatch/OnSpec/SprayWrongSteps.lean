@@ -2,9 +2,13 @@ import Proof.Dispatch.OnSpec.SprayModes
 
 /-! # Steps of the sprayer that the specification refuses
 
-Each theorem takes a wrong step and proves that `spraying_on_spec` does not allow it: a choice for a packet that answers nothing (S1), a choice
-that no reply may get or a congestion note of another path (S2), a call that draws nothing although a sprayed packet enters (S3), a call that ignores
-the congestion that its packet tells of (S4), and a reply that does not get the choice of the packet that it answers (S5). -/
+Three theorems refuse the whole call (`¬ SprayCall`): it draws nothing although a sprayed packet enters (S3), it ignores the congestion that its packet
+tells of (S4), or it stores a reply without the choice of the packet that the reply answers (S5).
+
+The theorems of S1 and S2 refuse less. `data_not_copied`, `other_choice_refused` and `other_reply_refused` say that a choice is no *copy*, and
+`free_install_refused` and `other_note_refused` say the same of one step and of a congestion note. They do not refuse the call, because a call may draw a
+choice for any packet that has none: `SprayStep.injects` does not say which packets a call injects, or in which order. `first_choice_refused` is about the
+choices before the first call. -/
 
 namespace DispatchProof.OnSpec
 

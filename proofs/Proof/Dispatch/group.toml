@@ -931,6 +931,7 @@ results = [
   "DispatchProof.Accept.SprayFeedback.note_steers",
   "DispatchProof.OnSpec.spraying_on_spec",
   "DispatchProof.OnSpec.entering_unchosen",
+  "DispatchProof.OnSpec.unissued_unchosen",
   "DispatchProof.OnSpec.waiting_chosen",
   "DispatchProof.OnSpec.data_not_copied",
   "DispatchProof.OnSpec.other_choice_refused",

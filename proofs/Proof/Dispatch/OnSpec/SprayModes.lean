@@ -981,6 +981,15 @@ theorem entering_unchosen {x : Rust} {s : MachineState Rows} (sync : Synced r.im
   obtain ⟨value, held⟩ := Option.ne_none_iff_exists'.mp held
   exact (inv.2.2.2.2.2.2.2.noted p.val ⟨p, rfl, by rw [choiceNow_drawn held]; nofun⟩).2 b pending (.inr arrives) is
 
+/-- **A packet number that the run has not given out has no choice.** So no call of a run can draw a choice for a packet that no call has made, and leave it
+    with this choice. -/
+theorem unissued_unchosen {x : Rust} {s : MachineState Rows} (sync : Synced r.image r.shape x s) {p : event.PayloadId}
+    (new : ¬ Below r.image r.facts.counter s p.val) : choiceNow x p = none := by
+  obtain ⟨_, _, _, _, inv⟩ := sync
+  by_contra held
+  obtain ⟨value, held⟩ := Option.ne_none_iff_exists'.mp held
+  exact new (inv.2.2.2.2.2.2.2.noted p.val ⟨p, rfl, by rw [choiceNow_drawn held]; nofun⟩).1
+
 /-- **A sprayed data packet that waits in a queue has a choice**, also a segment that a timer or an acknowledgement released. `ChoiceOf` says
     where the choice comes from. -/
 theorem waiting_chosen (on : r.SPRAY = true) {x : Rust} {s : MachineState Rows} (sync : Synced r.image r.shape x s) {m : NodeDescriptor}
