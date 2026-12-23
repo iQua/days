@@ -12,19 +12,20 @@ namespace DispatchProof.OnSpec
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm SwitchReady Assembly
 
-/-- **The packet `id` is the choice of the discipline of the queue `q`**, and `after` is the scheduler of the port
-    when it has left. FIFO takes the oldest packet, static priority the oldest one of the highest class, and WFQ the
-    one with the smallest finish tag. DRR and WRR choose by their round, which then moves on. -/
-def Chosen (q : image.SwitchQueueState) (waiting : List Seen) (id : Nat) (after : image.SwitchQueueState) : Prop :=
+/-- **The packet `id` is the choice of the discipline of the queue `q` among the packets `allowed`**, and `after` is the
+    scheduler of the port when it has left. FIFO takes the oldest packet, static priority the oldest one of the highest
+    class, and WFQ the one with the smallest finish tag. DRR and WRR choose by their round, which then moves on. -/
+def Chosen (q : image.SwitchQueueState) (allowed : image.PacketDescriptor → Bool) (waiting : List Seen) (id : Nat)
+    (after : image.SwitchQueueState) : Prop :=
   match q.scheduler with
-  | .Fifo => ((descriptors waiting).head?.map fun d => d.id.val) = some id ∧ after = q
+  | .Fifo => (((descriptors waiting).find? allowed).map fun d => d.id.val) = some id ∧ after = q
   | .StaticPriority table =>
-    ((SpSpec.select (levelOf table) (fun _ => true) (descriptors waiting)).map fun d => d.id.val) = some id ∧ after = q
+    ((SpSpec.select (levelOf table) allowed (descriptors waiting)).map fun d => d.id.val) = some id ∧ after = q
   | .WeightedFairQueue wfq =>
-    WfqSpec.winner (WfqProof.tags Library.tag wfq.packet_finish_times) ((descriptors waiting).map fun d => d.id.val) = some id ∧
-      after = q
+    WfqSpec.winner (WfqProof.tags Library.tag wfq.packet_finish_times) (((descriptors waiting).filter allowed).map fun d => d.id.val) =
+      some id ∧ after = q
   | _ => ∃ state service, roundOf q.scheduler = some state ∧
-      RoundSpec.choose state ((descriptors waiting).map RoundProof.packet) ((descriptors waiting).map RoundProof.packet) =
+      RoundSpec.choose state ((descriptors waiting).map RoundProof.packet) (((descriptors waiting).filter allowed).map RoundProof.packet) =
         .ok (some service) ∧ service.selected.id = id ∧ after = { q with scheduler := installed q.scheduler service.after }
 
 /-- The port has no pause frames, no credits and no telemetry. -/
@@ -32,7 +33,7 @@ def Plain (HPCC : Bool) (kept : Kept) : Prop := onCredit kept = false ∧ Switch
 
 /-- **What a switch port sends.** The packet leaves the queue, and its bytes leave the byte counter of the queue. -/
 def SwitchSends (input : RoleState Rows .switch) (res : TransitionResult Rows .switch) : Prop :=
-  ∃ q after i id, input.privateState.rest.queues = [q] ∧ Chosen q input.privateState.waiting id after ∧
+  ∃ q after i id, input.privateState.rest.queues = [q] ∧ Chosen q (fun _ => true) input.privateState.waiting id after ∧
     input.serviceQueue[i]? = some id ∧ res.nextState.committedService = [id] ∧
     res.nextState.serviceQueue = input.serviceQueue.eraseIdx i ∧
     res.nextState.privateState.rest = { leaving input.privateState.rest input.privateState.waiting i with queues := [after] }
@@ -51,45 +52,60 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {m
   {req : Option scalar.SupersededTimer} {id slot : Nat} {input : RoleState Rows .switch} {res : TransitionResult Rows .switch}
   {h : model.TransitionHandler}
 
+/-- The place of a packet names it. -/
+theorem named_at {queue : List Nat} {i payload : Nat} (at' : queue[i]? = some payload) {x : Nat} (eq : i = queue.idxOf x) :
+    payload = x := by
+  subst eq
+  obtain ⟨fits, same⟩ := List.getElem?_eq_some_iff.mp at'
+  exact same.symm.trans (List.getElem_idxOf fits)
+
+/-- The packet that a head of the queue serves is the choice of its discipline. -/
+theorem chosen_head {kept : SwitchArm.Kept} {waiting : List Seen} {q : image.SwitchQueueState} {x : Nat}
+    (one : kept.queues = [q]) (head : servesHead q = true) (found : selects kept (unpaused kept) waiting = some x) :
+    Chosen q (unpaused kept) waiting x q := by
+  unfold Chosen
+  simp only [selects, one] at found
+  cases kind : q.scheduler <;> simp only [kind, and_true] at found ⊢
+  all_goals first | exact found | simp [servesHead, kind] at head
+
+/-- The packet that a round serves is the choice of DRR or WRR. -/
+theorem chosen_round {q : image.SwitchQueueState} {allowed : image.PacketDescriptor → Bool} {waiting : List Seen}
+    {state : RoundSpec.State} {service : RoundSpec.Service} (head : servesHead q = false) (round : roundOf q.scheduler = some state)
+    (spec : RoundSpec.choose state ((descriptors waiting).map RoundProof.packet)
+      (((descriptors waiting).filter allowed).map RoundProof.packet) = .ok (some service)) :
+    Chosen q allowed waiting service.selected.id { q with scheduler := installed q.scheduler service.after } := by
+  unfold Chosen
+  cases kind : q.scheduler <;> first
+    | exact ⟨state, service, by simpa only [kind] using round, spec, rfl, by simp only [kind]⟩
+    | simp [servesHead, kind] at head
+
 /-- The packet that a plain port picks is the choice of its discipline, and the start moves the round of DRR and WRR. -/
 theorem chosen {via : HostArm.Paths} {kept : SwitchArm.Kept} {queue : List Nat} {waiting : List Seen} {i payload : Nat}
     {q : image.SwitchQueueState} {a : Raw} (one : kept.queues = [q]) (credit : onCredit kept = false)
     (pfc : SwitchReady.paused kept = false) (picks : (disciplined via).pick kept queue waiting = some i)
     (at' : queue[i]? = some payload) :
-    ∃ after, Chosen q waiting payload after ∧
+    ∃ after, Chosen q (fun _ => true) waiting payload after ∧
       (disciplined via).start kept waiting i a = { leaving kept waiting i with queues := [after] } := by
+  have open' : unpaused kept = fun _ => true := by
+    funext d
+    have none' : pfcOf q.pfc = none := by simpa [SwitchReady.paused, one] using pfc
+    simp only [unpaused, one, none']; rfl
   have starts : (disciplined via).start kept = bare.start kept := by
     change (switched _).start kept = _
     rw [switched, (Policy.by_no credit).2.1, controlled, (Policy.by_no pfc).2.1]
-  have named : ∀ {x : Nat}, i = queue.idxOf x → payload = x := by
-    intro x eq
-    subst eq
-    obtain ⟨fits, same⟩ := List.getElem?_eq_some_iff.mp at'
-    exact same.symm.trans (List.getElem_idxOf fits)
   rw [starts]
   simp only [disciplined, one] at picks
   cases head : servesHead q with
   | true =>
     simp only [head, ite_true, credit, Bool.not_false, Bool.true_or] at picks
-    have open' : unpaused kept = fun _ => true := by
-      funext d
-      have none' : pfcOf q.pfc = none := by simpa [SwitchReady.paused, one] using pfc
-      simp only [unpaused, one, none']; rfl
-    rw [open'] at picks
-    have : (selects kept (fun _ => true) waiting).map queue.idxOf = some i := by
-      cases h : (selects kept (fun _ => true) waiting).map queue.idxOf <;> simp_all
+    have : (selects kept (unpaused kept) waiting).map queue.idxOf = some i := by
+      clear open' starts
+      cases h : (selects kept (unpaused kept) waiting).map queue.idxOf <;> simp_all
     obtain ⟨x, found, eq⟩ := Option.map_eq_some_iff.mp this
-    obtain rfl := named eq.symm
-    refine ⟨q, ?_, ?_⟩
-    · unfold Chosen
-      simp only [selects, one] at found
-      cases kind : q.scheduler <;> simp only [kind, and_true] at found ⊢
-      · rw [← found]
-        cases descriptors waiting <;> simp
-      · exact found
-      · simpa using found
-      all_goals simp [servesHead, kind] at head
-    · obtain ⟨_, _, _, _, _, _, _, _⟩ := kept
+    obtain rfl := named_at at' eq.symm
+    refine ⟨q, open' ▸ chosen_head one head found, ?_⟩
+    · clear open' starts
+      obtain ⟨_, _, _, _, _, _, _, _⟩ := kept
       simp only at one
       subst one
       simp [bare, byHead, head, heads, leaving]
@@ -99,7 +115,7 @@ theorem chosen {via : HostArm.Paths} {kept : SwitchArm.Kept} {queue : List Nat} 
     have other : byHead kept = false := by simp only [byHead, one, head]
     simp only [bare, other, Bool.false_eq_true, ite_false, rounds] at picks ⊢
     obtain ⟨service, turns, eq⟩ := Option.map_eq_some_iff.mp picks
-    have names := named eq.symm
+    obtain rfl := named_at at' eq.symm
     refine ⟨{ q with scheduler := installed q.scheduler service.after }, ?_, by simp only [one, turns]⟩
     have found := turns
     simp only [turn, one] at found
@@ -110,10 +126,7 @@ theorem chosen {via : HostArm.Paths} {kept : SwitchArm.Kept} {queue : List Nat} 
       split at found
       · rename_i served spec
         subst found
-        unfold Chosen
-        cases kind : q.scheduler <;> first
-          | exact ⟨state, service, by simpa only [kind] using round, spec, names.symm, by simp only [kind]⟩
-          | simp [servesHead, kind] at head
+        exact chosen_round head round (by simpa using spec)
       · cases found
 
 /-- **Each packet that a plain switch port sends is the choice of its discipline**, or nothing waits and nothing changes. -/

@@ -316,6 +316,8 @@ structure Policy where
       cursor, with its own packet. -/
   sends : Kept → List Seen → Nat → Raw → U64 → Option (Recorded × image.PacketDescriptor) :=
     fun _ _ _ _ _ => none
+  /-- What the link control settles for the packet. A call that returned has done it. -/
+  owes : Kept → List Seen → Nat → Raw → Prop := fun _ _ _ _ => True
 
 /-- The way out of a switch port. -/
 def wayOut (via : Option spray.DecodedPath) (kept : Kept) (packet : image.PacketDescriptor) :

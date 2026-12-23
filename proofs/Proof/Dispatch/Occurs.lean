@@ -85,6 +85,7 @@ structure Port (t : Nat) (st : RoleState Rows .switch) : Prop where
   clock : ClockAt st
   behind : BehindAt t st
   lined : LinedAt st
+  words : ∀ n ∈ st.serviceQueue, ∃ id : event.PayloadId, id.val = n
 
 /-- The state of a switch LP in the model is a state of the run. -/
 theorem port {HeapT M A Y : Type} {r : Setting HeapT M A Y} {x : Rust} {s : MachineState Rows} (sync : Synced r.image r.shape x s)
@@ -92,7 +93,24 @@ theorem port {HeapT M A Y : Type} {r : Setting HeapT M A Y} {x : Rust} {s : Mach
     Port e.key.timeNs (s.localState ⟨id, .switch, slot⟩) := by
   obtain ⟨arena, _, _, _, inv⟩ := sync
   obtain ⟨real, _, _, _, ticking, _, lining, _⟩ := inv
-  refine ⟨?_, ticking.clocks _ mem, ticking.past _ mem _ pending, lining _ mem⟩
+  refine ⟨?_, ticking.clocks _ mem, ticking.past _ mem _ pending, lining _ mem, ?words⟩
+  case words =>
+    have at' := arena _ mem
+    change (((hostStorage r.values.sent).rows x .switch).map _)[slot]? = _ at at'
+    obtain ⟨R, row, eq⟩ := Option.map_eq_some_iff.mp (List.getElem?_map .. ▸ at')
+    have row : (x.switch_states.val.mapIdx (SwitchArm.row r.values.sent x.switch_queue_bytes x.switch_pfc_orders x.image))[slot]? =
+      some R := row
+    rw [List.getElem?_mapIdx] at row
+    obtain ⟨w, here, rfl⟩ := Option.map_eq_some_iff.mp row
+    rw [← eq]
+    intro n mem
+    replace mem : n ∈ (w.queues.val.head?.map fun q => q.queue.contents.map UScalar.val).getD [] := mem
+    cases head : w.queues.val.head? with
+    | none => rw [head] at mem; cases mem
+    | some q =>
+      rw [head] at mem
+      obtain ⟨id, _, is⟩ := List.mem_map.mp mem
+      exact ⟨id, is⟩
   have at' := arena _ mem
   change (((hostStorage r.values.sent).rows x .switch).map _)[slot]? = _ at at'
   obtain ⟨R, row, eq⟩ := Option.map_eq_some_iff.mp (List.getElem?_map .. ▸ at')

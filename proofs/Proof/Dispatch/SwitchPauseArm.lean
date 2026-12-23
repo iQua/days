@@ -464,10 +464,17 @@ def Policy.by (test : Kept → Bool) (yes no : Policy) : Policy where
   pick kept := if test kept then yes.pick kept else no.pick kept
   start kept := if test kept then yes.start kept else no.start kept
   sends kept := if test kept then yes.sends kept else no.sends kept
+  owes kept := if test kept then yes.owes kept else no.owes kept
 
 theorem Policy.by_yes {test : Kept → Bool} {yes no : Policy} {kept : Kept} (is : test kept = true) :
     (Policy.by test yes no).pick kept = yes.pick kept ∧ (Policy.by test yes no).start kept = yes.start kept ∧
       (Policy.by test yes no).sends kept = yes.sends kept := by simp [Policy.by, is]
+
+theorem Policy.owes_yes {test : Kept → Bool} {yes no : Policy} {kept : Kept} (is : test kept = true) :
+    (Policy.by test yes no).owes kept = yes.owes kept := by simp [Policy.by, is]
+
+theorem Policy.owes_no {test : Kept → Bool} {yes no : Policy} {kept : Kept} (is : test kept = false) :
+    (Policy.by test yes no).owes kept = no.owes kept := by simp [Policy.by, is]
 
 theorem Policy.by_no {test : Kept → Bool} {yes no : Policy} {kept : Kept} (is : test kept = false) :
     (Policy.by test yes no).pick kept = no.pick kept ∧ (Policy.by test yes no).start kept = no.start kept ∧
