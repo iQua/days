@@ -11,6 +11,7 @@ import Proof.Dispatch.OnSpec.RoceTimeout
 import Proof.Dispatch.OnSpec.RoceTick
 import Proof.Dispatch.OnSpec.RoceReceiver
 import Proof.Dispatch.OnSpec.SwitchService
+import Proof.Dispatch.OnSpec.SwitchQueue
 import Proof.Dispatch.Frames
 
 /-! # Each step of a run and the specification of its protocol
@@ -74,6 +75,9 @@ inductive OnSpec (r : Setting HeapT M A Y) : Frame Rows → Prop
   | hostSends {id slot parent input res} (row : HostSends r.HPCC input res) : OnSpec r ⟨⟨id, .host, slot⟩, parent, input, res⟩
   /-- FIFO, static priority, WFQ, DRR or WRR serves a packet at a switch. -/
   | switchSends {id slot parent input res} (row : SwitchSends input res) : OnSpec r ⟨⟨id, .switch, slot⟩, parent, input, res⟩
+  /-- TailDrop or ECN decides on an arriving packet, and the discipline gives it its place. -/
+  | switchTakes {id slot a mark input res} (row : SwitchTakes r.values.content a mark input res) :
+      OnSpec r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
   /-- WFQ completes a packet at a switch. -/
   | switchEnds {id slot a mark input res} (row : SwitchEnds a input res) : OnSpec r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
   /-- A step of a host without protocol work. -/
@@ -136,8 +140,9 @@ inductive Unlinked (r : Setting HeapT M A Y) : Frame Rows → Prop
   /-- The port has pause frames, credits or telemetry. -/
   | controlledPort {id slot parent input res} (kind : parent.kind = .txReady) (controls : ¬Plain r.HPCC input.privateState.rest) :
       Unlinked r ⟨⟨id, .switch, slot⟩, parent, input, res⟩
-  /-- A packet arrives at a switch. -/
-  | admits {id slot a mark input res} (kind : a.kind = .RemoteArrival) : Unlinked r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
+  /-- A packet arrives at such a port. -/
+  | admits {id slot a mark input res} (kind : a.kind = .RemoteArrival) (controls : ¬Plain r.HPCC input.privateState.rest) :
+      Unlinked r ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
 
 variable {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {mark : Bool} {rows : List Recorded}
   {req : Option scalar.SupersededTimer} {id slot : Nat} {h : model.TransitionHandler}
@@ -266,7 +271,10 @@ theorem switch_step {input : RoleState Rows .switch} {res : TransitionResult Row
     · exact absurd call.host (by simp)
   | HostRemoteArrival => obtain ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩ := call; exact absurd call.host (by simp)
   | HostPacingTimer => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; exact absurd call.host (by simp)
-  | SwitchRemoteArrival => obtain ⟨_, _, _, _, _, call⟩ := call; exact .inr (.admits call.remote)
+  | SwitchRemoteArrival =>
+    by_cases plain : Plain r.HPCC input.privateState.rest
+    · exact .inl (.switchTakes (switch_takes port plain call))
+    · obtain ⟨_, _, _, _, _, call⟩ := call; exact .inr (.admits call.remote plain)
 
 /-- **Every step of a run without Swift is the step of its specification, or it is listed in `Unlinked`.** -/
 theorem steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode}

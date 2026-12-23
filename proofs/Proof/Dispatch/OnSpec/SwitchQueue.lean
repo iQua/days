@@ -53,8 +53,7 @@ theorem enqueue_waiting {before after : WfqSpec.Port} {rate now : Nat} {x : Lean
   simp only [WfqSpec.enqueue, Bind.bind, Except.bind, Pure.pure, Except.pure] at run ⊢
   split at run
   · cases run
-  · rename_i r ran
-    rw [ran]
+  · rename_i r _
     obtain ⟨clock, s, f⟩ := r
     obtain ⟨rfl, rfl, rfl⟩ := by simpa only [Except.ok.injEq, Prod.mk.injEq] using run
     rfl
@@ -64,7 +63,7 @@ theorem placed {kept : SwitchArm.Kept} {q after : image.SwitchQueueState} {waiti
     {now : U64} {node : event.NodeId} {place : Nat} (one : kept.queues = [q])
     (valid : ∀ wfq, wfqOf kept = some wfq → WfqProof.Valid wfq)
     (joins : joined kept.net q waiting packet now node = some (place, after)) : Placed kept.net q after waiting packet now place := by
-  unfold joined at joins
+  unfold SwitchArrive.joined at joins
   unfold Placed
   cases kind : q.scheduler with
   | StaticPriority table =>
@@ -73,10 +72,15 @@ theorem placed {kept : SwitchArm.Kept} {q after : image.SwitchQueueState} {waiti
   | WeightedFairQueue wfq =>
     simp only [kind] at joins ⊢
     split at joins
-    · rename_i out q' run
+    · rename_i done out q' run
+      cases done
       simp only [Option.some.injEq, Prod.mk.injEq] at joins
       obtain ⟨rfl, rfl⟩ := joins
-      have run := ControlFrame.result_ok.mp run
+      have run : stamp wfq ⟨[], 0⟩ packet now (rateOf kept.net q.egress_link) node = ok (.Ok (), out, q') := by
+        unfold ControlFrame.result at run
+        cases ran : stamp wfq ⟨[], 0⟩ packet now (rateOf kept.net q.egress_link) node with
+        | ret _ => rw [ran] at run; cases run; rfl
+        | _ => rw [ran] at run; cases run
       have good := valid wfq (by simp only [wfqOf, one, kind])
       obtain ⟨fresh, onTime, room, _⟩ := stamped good run
       obtain ⟨out', q1, start, finish, ran, _, spec, tagged⟩ := WfqProof.enqueue_refines Rational.exact Library.table good now
@@ -125,11 +129,13 @@ theorem switch_takes (port : OnSpec.Port a.key.time_ns.val input) (plain : Plain
     split at does
     · rename_i header kind
       obtain ⟨⟨time, packet⟩, came, kind⟩ := Option.map_eq_some_iff.mp kind
+      have kind : packet.kind = _ := kind
       simp only [pauses, came, one, kind, unpaused] at does
       cases does
     · rename_i header kind
       obtain ⟨⟨time, packet⟩, came, kind⟩ := Option.map_eq_some_iff.mp kind
-      simp only [repays, came, one, kind, repay, repaid, Option.bind_none, ite_self, Option.map_none] at does
+      have kind : packet.kind = _ := kind
+      simp only [repays, came, one, kind, repay, repaid, Option.bind_none, ite_self] at does
       cases does
     · rw [plain] at does
       exact Option.map_eq_some_iff.mp does
@@ -162,12 +168,15 @@ theorem switch_takes (port : OnSpec.Port a.key.time_ns.val input) (plain : Plain
     obtain rfl := Option.some.inj arrive
     refine ⟨place, after, charged, r.values.carried a.payload.val a.target.val, placed one clock.valid joins, sum charge, rfl, ?_, rfl⟩
     have fresh : a.payload.val ∉ marks := fun mem => absent (valid.2 _ mem).1
-    refine Lands.Call.mem_marks.trans ?_
-    rw [call.mem, Landing.bit_iff]
-    simp only [fresh, and_false, or_false, false_or, Landing.bring, Option.isSome_some, true_and, true_or, decide_eq_true_eq]
+    refine (Lands.Call.mem_marks (R := Role HostArm.Kept) (n := ⟨id, .switch, slot⟩)).trans
+      ((or_congr (and_congr call.mem Landing.bit_iff) Iff.rfl).trans ?_)
+    change ((true = true ∧ _ = _) ∨ _) ∧ (_ ∈ marks ∨ _ = _ ∧ (mark = true ∨ decide (act = .mark) = true)) ∨ _ ∧ _ ∈ marks ↔ _
+    simp only [fresh, and_false, or_false, false_or, true_and, true_or, decide_eq_true_eq]
   · rename_i dropped
     rw [ite_eq_right dropped]
     obtain ⟨dropped, count, rfl⟩ := Option.map_eq_some_iff.mp arrive
-    exact ⟨dropped, sum count, rfl, rfl⟩
+    refine ⟨dropped, sum count, rfl, ?_⟩
+    simp only [← one]
+    rfl
 
 end DispatchProof.OnSpec
