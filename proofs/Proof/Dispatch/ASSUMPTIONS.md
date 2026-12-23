@@ -26,16 +26,26 @@ in every mode and, in Full observation, the recorded packets, the departures and
   the protocols. Each step of a run without Swift has a row of `OnSpec` ([OnSpec.lean](OnSpec.lean)), and each step of a run with
   Swift a row of `SwiftOnSpec`. There is no list of exceptions. The row of a protocol says that the step is one of its specification. Each row
   names its event and what must hold before the step, and it fixes the result: the state of the LP, the events that the step sends, and the
-  timer that it cancels. What a row leaves free is fixed elsewhere:
+  timer that it cancels. These things a row leaves free, and the rows of Swift and the rows with stages have more exceptions (below):
   - The packet references, the departures, the arrivals and the records of a step: `whole_run`.
   - The look-up table of the stages (`index`) in the rows for data at a receiver and in the rows with stages. It is not a part of a protocol.
     In each state of a run it agrees with the stages of the host (`Still.indexed` in [Facts.lean](Facts.lean)).
+  - Bookkeeping that the specification of the protocol does not read, and for which we state no invariant: `rng_state`, the feedback counters
+    (`feedback`) and `next_emission.payload` of a RoCE pair, or some of them, in the rows for selective repeat, for a tick and for a restart.
+    For a DCQCN source after a notification, the two counters of open bytes.
+  - Fields of a sender that its specification reads only in some states: the deadline of a RoCE or HPCC pair without a running timer, and
+    the time of a tick that is not pending. In the rows of HPCC also the status, the counters of open bytes, and `window_parked` of a pair with a
+    tick. In each state of a run `Holding` ([HpccSound.lean](OnSpec/HpccSound.lean)) fixes these fields of an HPCC pair, but not the time.
+  - The words of the bitmap of a receiver with selective repeat, of which a row reads the bits inside the window.
 - *The general rows* hold only if no protocol has a step due. `hostIdle` takes a timer only if it is not one of a queue pair and no TCP
-  sender waits for it, and data only if no notification point of DCQCN has its flow. `hostSends` is for a host without credits, and each row of a
-  switch that sends or takes a packet names the kind of the port. [WrongSteps.lean](OnSpec/WrongSteps.lean) proves this for twelve wrong
-  steps, such as a due timeout that the host ignores or a packet that never joins the queue. Eight of the theorems say
-  that no row at all holds. The other four (`released_not_lost`, `tick_not_reheaded`, `dcqcn_not_reheaded`, `recorded_not_go_back_n`) say only
-  that the row of the protocol does not hold.
+  sender waits for it, and data only if no notification point of DCQCN has its flow. `hostSends` is for a host without credits, and in a run
+  without HPCC each row of a switch that sends or takes a packet names the kind of the port. With HPCC, `SwitchStep` fixes the step.
+  [WrongSteps.lean](OnSpec/WrongSteps.lean) proves this for sixteen wrong steps, such as a due timeout that the host ignores, a packet that
+  never joins the queue, or a credit return after which the telemetry of HPCC is lost. Twelve of the theorems say that no row at all
+  holds. The other four (`released_not_lost`, `tick_not_reheaded`, `dcqcn_not_reheaded`, `recorded_not_go_back_n`) say only that the row of the
+  protocol does not hold.
+- *What no protocol specifies.* For the wake-ups, times and events of a switch (`SwitchStep`), and for the records and references of a
+  step (`whole_run`), the theorems say that the step is as the model of the shipped handlers has it. That is no statement about a specification.
 - *At least one row, not exactly one.* The theorems say that each step has a row. The kind of the event, the kind of its packet and the state
   before the step say which rows can hold (`timeout_rows`, `ready_rows` and `arrival_rows`). We did not prove that only one is left.
 - *Rows without a condition on stages.* The rows for data and feedback of TCP, RoCE and selective repeat come in pairs, for an image with and
@@ -48,29 +58,36 @@ in every mode and, in Full observation, the recorded packets, the departures and
 - *The byte counter of HPCC* is defined for switch ports on a forward HPCC route. At any other port the shipped code leaves
   the counter as it is; the row (`Counts`) proves this, and that no HPCC data packet leaves there. It is a statement about the code
   and not a step of `HpccSpec`.
-- *The rows of Swift and the rows with stages* fix the whole result of a step, and a shared row holds in a run with Swift only if no step
-  of Swift is due (`Foreign`, [SwiftRun.lean](OnSpec/SwiftRun.lean)). Seven wrong steps are proved to have no row
-  ([SwiftWrongSteps.lean](OnSpec/SwiftWrongSteps.lean), [StagedWrongSteps.lean](OnSpec/StagedWrongSteps.lean)). Two more parts of the host are
-  free in these rows. The byte `ncwnd_direction` of a sender is fixed only as the direction that `SwiftSpec` reads from it. The place in the
-  ring where the reservations of a receiver begin, and the unused places, are free: `receiverStateOf` reads the reservations in their order.
+- *The rows of Swift and the rows with stages* fix the whole result of a step, except four things. In a run with Swift, a shared row
+  holds only if no step of Swift is due (`Foreign`, [SwiftRun.lean](OnSpec/SwiftRun.lean)). Seven wrong steps are proved to have no row
+  ([SwiftWrongSteps.lean](OnSpec/SwiftWrongSteps.lean), [StagedWrongSteps.lean](OnSpec/StagedWrongSteps.lean)). The four
+  exceptions are these. The byte `ncwnd_direction` of a sender is fixed only as the direction that `SwiftSpec` reads from it. The place in the
+  ring where the reservations of a receiver begin, and the unused places, are free: `receiverStateOf` reads the reservations in their
+  order, and `Ringed` fixes the length of the ring in each state of a run.
+  If an event moves no counter of a stage, a stage that was ready before may start or wait (`Feeds`).
+  The look-up table of the stages is free, and `Still.indexed` says that it agrees with the stages in each state of a run.
 - *Spraying*: `spraying_on_spec` ([SprayModes.lean](OnSpec/SprayModes.lean)) covers a whole run in all four modes. Each call changes
   the sprayer by steps of the specification. Each choice on record is one that the image has, one that the specification drew for the packet, or
   a copy for a reply of the choice of its data packet (`ChoiceOf`). A path that the engine decodes for a stored packet is the one of the choice on record. This
   last part is about states that belong to the run (`Synced`), and `new` made the first state in all four modes. Its parts: `spray_paths`
-  says that each path of a sprayed run is the path of the choice on record for its packet. For `random`, `permute` and `ecmp`,
-  `injections_selected` and `injected_paths` say that the choices of one call are those of the specification, if the call injects the packets
-  `ps` in this order. This is a premise (`DrawsAll`). The proof of each handler has it for its own packets, but no theorem about a run states it.
-  So `spraying_on_spec` does not say which packets a call injects, except for the packet that enters at its source, or in which order: a call with one
-  more draw, or with two draws in the other order, is still a call of the statement. If a packet that tells of congestion arrives and the host acts on it, the
+  says that each path of a sprayed run is the path of the choice on record for its packet.
+  The draws of a call are exactly those for the data packets that the call sends for the first time, one for each and in the order in which the call makes
+  them (`SprayCall.order`, [SprayOrder.lean](OnSpec/SprayOrder.lean)). These packets are the data packets that the model records for the event
+  (`observedPackets`), without the packet that the event brings from a link or takes to one. For a flow that is not sprayed the call draws nothing. The
+  proof of each handler gives this to the run (`Execution.told`). In the modes `random`, `permute` and `ecmp` each packet has the choice of its own place: the
+  one for the ordinal of its flow before the call, plus the number of earlier packets of this flow. In the mode `feedback` each value drawn is one of the
+  specification at the time of the event, and the number and the order of the draws are fixed, but not that each packet gets the value of its own place.
+  `injections_selected` and `injected_paths` say the same of one call from the premise `DrawsAll`. If a packet that tells of congestion arrives and the host acts on it, the
   call notes the congestion. If a receiver replies to a sprayed data packet, the reply has the choice of this packet after the call. The
   replies of Go-back-N and HPCC get no choice, because the validator refuses both with spraying. A choice goes away only when its packet
   is no longer stored, but the statement does not say that this is the packet of the event. It ties copies and notes to the packet of the
   event, but not to the kind of the event.
 - *Sources and choices.* A packet that arrives at a constant source has one step only (`other_constant_refused`), and so has the timer of a rate
   source at a host with only such sources and no stages (`other_rate_refused`, [SourceWrongSteps.lean](OnSpec/SourceWrongSteps.lean)).
-  [SprayWrongSteps.lean](OnSpec/SprayWrongSteps.lean) has nine wrong uses of a choice. Three
-  theorems refuse the whole call: `idle_entry_refused`, `ignored_note_refused` and `uncopied_reply_refused`. The others refuse a copy, a note, one
-  step, or a choice before the first call.
+  [SprayWrongSteps.lean](OnSpec/SprayWrongSteps.lean) has twelve wrong uses of a choice. Nine theorems refuse the whole call:
+  `data_not_copied`, `other_choice_refused`, `other_reply_refused`, `idle_entry_refused`, `ignored_note_refused`, `uncopied_reply_refused`,
+  `extra_draw_refused`, `second_draw_refused` and `other_place_refused`. The second and the third speak of calls that send no data packet for the first time, and the last one does
+  not speak of the mode `feedback`. The other three theorems refuse one step, a note, or a choice before the first call.
 - *Not covered:* a driver that returns an error, whether it returns, the step from the final
   state to the `RunResult`, the rows of the schedulers, the ECN queues and the transports, and the
   CPU, Metal and CUDA backends.
@@ -125,7 +142,7 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `Checked.rates`: each token bucket source passed its checks | Validator, extracted (`rate_remaining`, `rate`); joined by review as above | An image written by hand, in Lean. The compiler makes no such source |
 | `Checked.stages` (`Startable`): a stage lists each predecessor once, and its local predecessors are stages of the same host; a compute stage has a timer as its sender; no stage has counted more ends than it waits for; a pair whose stage has not started has sent nothing, and no packet of it is in the image | Validator (`validate_stage_dependencies`, `stages::locals`, `unreleased`, `validate_packets`); joined by review | The same 21 images. Two of them have pairs that wait for a stage |
 | `Checked.silent`: a stage notice of the image belongs to a flow of its stages. It follows from `Staging` | Validator | [SourceWitness.lean](OnSpec/SourceWitness.lean), both images |
-| *Only `injections_selected` and `injected_paths`*: `DrawsAll x y ps`, the call injects the packets `ps` in this order; each has no choice before, and no two have the same number | The proofs of the handlers (`Left.draws` in [HostInjected.lean](HostInjected.lean), `injects` in [TcpRows.lean](TcpRows.lean), [TcpAckStep.lean](TcpAckStep.lean) and [StageArrival.lean](StageArrival.lean)). No theorem about a run gives it | - |
+| *Only `injections_selected` and `injected_paths`*: `DrawsAll x y ps`, the call injects the packets `ps` in this order; each has no choice before, and no two have the same number | The proofs of the handlers (`Left.draws` in [HostInjected.lean](HostInjected.lean), `injects` in [TcpRows.lean](TcpRows.lean), [TcpAckStep.lean](TcpAckStep.lean) and [StageArrival.lean](StageArrival.lean)). `spraying_on_spec` does not need it: it gets the packets of each call from the run (`run_in_order`) | - |
 | *Only `injections_selected` and `injected_paths`*: the mode is not `feedback` | The configuration | [SprayWitness.lean](OnSpec/SprayWitness.lean), the compiled image of `Spray.toml`, mode `permute` |
 | *Only `run_on_spec`*: `SwiftFree`, no Swift sender in the image; *only `swift_run_on_spec`*: `HpccFree`, no HPCC sender | Proved for an accepted image ([SenderKinds.lean](../Accept/SenderKinds.lean)): the validator checks the timer token of each sender | - |
 | *Only `spraying_on_spec`, in the mode `feedback`*: `spray.config_valid plan.config` returned `true` | Validator: `validate/spray.rs` calls the extracted `config_valid` and refuses the image on `false`. Only review joins this call to the validation of the image | The compiled image in [SprayFeedback.lean](../Accept/Images/SprayFeedback.lean), in Lean (`feedback_applies`) |

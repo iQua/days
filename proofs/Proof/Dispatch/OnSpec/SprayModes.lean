@@ -7,7 +7,8 @@ import Proof.Dispatch.OnSpec.SprayFeedbackRun
 `nextChoice` is the selection of the specification for a flow, with one case for each mode: `selectRandom`, `selectPermute`,
 `selectEcmp` and `selectFeedback`. `spraying_on_spec` is the theorem about a run of an accepted image: each call of the run changes the
 sprayer only by steps of the specification, each choice of the run is one of the specification, and the path of a packet is the one that
-the specification gives to its choice.
+the specification gives to its choice. The packets that each call draws for, and their order, come from the record of the call
+([SprayOrder.lean](SprayOrder.lean)).
 
 `SprayMove.stepped` proves this of one change of the sprayer. In the mode `Feedback` it takes the theorems of
 [SprayFeedback.lean](SprayFeedback.lean). The other modes read no time and no note, so what a run keeps of the sprayer is only that it is

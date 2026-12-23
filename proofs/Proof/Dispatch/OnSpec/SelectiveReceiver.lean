@@ -17,9 +17,11 @@ open Model Completion SwitchArm HostArm Assembly
 open SelectiveSpec SelectiveProof
 
 /-- **The reaction of the receiver `r` to a data packet**, for each configuration with the packet size, the length of the message
-    and the window of the receiver. -/
+    and the window of the receiver. Nothing else of the receiver changes, and `expected_psn` is the frontier in bytes. -/
 def Received (r : roce_selective.RoceSelectiveReceiverState) (packet : image.PacketDescriptor) (header : image.RoceDataHeader)
     (arrival : scalar.selective.SelectiveArrival) (r' : roce_selective.RoceSelectiveReceiverState) : Prop :=
+  r' = { r with expected_ord := r'.expected_ord, expected_psn := r'.expected_psn, high_ord := r'.high_ord, received := r'.received } ∧
+  r'.expected_psn.val = frontierBytes r.mtu_bytes.val r.total_bytes.val r'.expected_ord.val ∧
   ∀ c : Config, c.sender.mtuBytes = r.mtu_bytes.val → c.sender.totalBytes = r.total_bytes.val → c.reorderPackets = r.reorder_packets.val →
     ∃ out, onData c (receiverState r) ⟨header.psn.val, packet.size_bytes.val, packet.ecn_marked⟩ = some out ∧
       receiverState r' = out.state ∧ receiverAction arrival.outcome.action = out.action ∧
@@ -29,9 +31,27 @@ def Received (r : roce_selective.RoceSelectiveReceiverState) (packet : image.Pac
       | some h, some a => ackMatches out.state.expectedOrd h a
       | _, _ => False
 
+/-- **What a packet leaves of the receiver**: its flow, its message, its window and the size of its answers. -/
+theorem arrive_keeps {r r' : roce_selective.RoceSelectiveReceiverState} {packet : image.PacketDescriptor} {header : image.RoceDataHeader}
+    {arrival : scalar.selective.SelectiveArrival} (run : scalar.selective.arrive r packet header = ok (.Ok arrival, r')) :
+    r' = { r with expected_ord := r'.expected_ord, expected_psn := r'.expected_psn, high_ord := r'.high_ord, received := r'.received } := by
+  refine (?_ : Sizes.Holds _ fun v : core.result.Result scalar.selective.SelectiveArrival scalar.ExecutionError ×
+    roce_selective.RoceSelectiveReceiverState => v.2 = { r with expected_ord := v.2.expected_ord, expected_psn := v.2.expected_psn, high_ord := v.2.high_ord, received := v.2.received }) _ run
+  unfold scalar.selective.arrive
+  refine Sizes.Holds.bind fun _ _ => Sizes.Holds.bind fun _ _ => Sizes.Holds.bind fun _ _ => Sizes.Holds.bind fun v receive => ?_
+  have kept : v.2 = { r with expected_ord := v.2.expected_ord, expected_psn := v.2.expected_psn, high_ord := v.2.high_ord, received := v.2.received } := by
+    refine (?_ : Sizes.Holds _ fun v : Option roce_selective.SelectiveReceiveOutcome × roce_selective.RoceSelectiveReceiverState =>
+      v.2 = { r with expected_ord := v.2.expected_ord, expected_psn := v.2.expected_psn, high_ord := v.2.high_ord, received := v.2.received }) _ receive
+    unfold roce_selective.receive_selective
+    follow
+    all_goals rfl
+  follow
+  all_goals exact kept
+
 theorem arrive_received {r r' : roce_selective.RoceSelectiveReceiverState} {packet : image.PacketDescriptor} {header : image.RoceDataHeader}
     {arrival : scalar.selective.SelectiveArrival} (inv : ReceiverInv r) (data : packet.kind = .RoceData header)
     (run : scalar.selective.arrive r packet header = ok (.Ok arrival, r')) : Received r packet header arrival r' ∧ ReceiverInv r' := by
+  have keeps := arrive_keeps run
   unfold scalar.selective.arrive at run
   obtain ⟨_, _, run⟩ := bound run
   obtain ⟨point, code, run⟩ := bound run
@@ -66,9 +86,11 @@ theorem arrive_received {r r' : roce_selective.RoceSelectiveReceiverState} {pack
       obtain ⟨inv, _, state, action, advance, reply⟩ := spec
       exact ⟨inv, res, here, state, action, advance, reply⟩
     · exact spec.elim
-  refine ⟨fun c mtu total reorder => (all c mtu total reorder).2, ?_⟩
-  exact (all ⟨⟨r.mtu_bytes.val, r.total_bytes.val, 0, 0, 0, false, 0, 0, .none⟩, 0, r.reorder_packets.val, 0⟩
+  refine (fun good => ⟨⟨keeps, ?_, fun c mtu total reorder => (all c mtu total reorder).2⟩, good⟩) (all ⟨⟨r.mtu_bytes.val, r.total_bytes.val, 0, 0, 0, false, 0, 0, .none⟩, 0, r.reorder_packets.val, 0⟩
     rfl rfl rfl).1
+  have bytes := good.2.2.2.2.2.2.2.1
+  rw [keeps] at bytes
+  exact bytes
 
 /-- **The answer of the receiver.** The host counts the packet. An answer gets the next id of the host, carries the header that the
     receiver made, and wakes a transmitter that is idle. -/

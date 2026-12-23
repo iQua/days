@@ -69,7 +69,9 @@ theorem OccursAt.hosted {net : image.SimulationImage} {slot : Nat} {k : HostArm.
     exact ⟨q, g, t, now, (congrArg Prod.fst eq').trans flow, there'⟩
 
 /-- **The step of the stages of a host at one event.** `step` of `flow` counts at the stages that list the flow in `side`, and then
-    each stage that has all its inputs starts. If nothing has counted, nothing starts. -/
+    each stage that has all its inputs starts. If no counter moves, two results are allowed: nothing happens, or a stage that was ready before the
+    event starts. They differ only if such a stage waits, and no theorem here excludes that. The shipped code looks for ready stages also after a
+    segment that extends the prefix by zero bytes. -/
 def Feeds (net : image.SimulationImage) (node : event.NodeId) (now : U64) (sel : Option roce_selective.HostSelectiveRoceState)
     (side : image.StageDependencies → image.StagePredecessors) (flow : event.FlowId) (step : StageSpec.Progress)
     (t : Tables) (ms : List Begun) (t' : Tables) : Prop :=

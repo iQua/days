@@ -389,6 +389,16 @@ theorem extra_draw_refused (here : entryNow z flow = some f) (there : entryNow v
   have := call.counts here there
   split at this <;> omega
 
+/-- **One more draw after a call of a run gives no call of a run**, for any packet, also for the reply that the call has just stored. `y` is the state after the
+    additional draw. -/
+theorem second_draw_refused (call : SprayCall d im plan z visit node handler frame) {now : Nat} {p : event.PayloadId} {f₀ f' : spray.SprayFlowState}
+    (here : entryNow z flow = some f) (draw : Draw im plan now visit.shown y flow p f₀ f' value) :
+    ¬ SprayCall d im plan z { visit with shown := y } node handler frame := fun again => by
+  have one := call.counts here draw.was
+  have two := again.counts here draw.is
+  rw [draw.counts, one] at two
+  omega
+
 /-- **Each packet has the choice of its own place.** The packet `p` is the number `i` of the packets that the call sends for the first time, and its choice after
     the call is not the one of the specification for the ordinal of the flow plus the number of earlier packets of the flow. So a call that sends two packets
     of a flow and draws for the second one first is no call of a run, if the two values differ. -/

@@ -4,7 +4,8 @@ import Proof.Dispatch.Port
 /-! # Steps that no row accepts
 
 Each theorem takes a wrong step of a run without Swift and says that no row of `OnSpec` holds for it. `host_rows`, `arrival_rows` and
-`switch_rows` say which rows an event can have: the kind of the event selects them, and for a packet that arrives, the kind of the packet. -/
+`switch_rows` say which rows an event can have: the kind of the event selects them, and for a packet that arrives, the kind of the packet. The last
+part is about steps that change a receiver, a sender or the link in a field that the step may not touch. -/
 
 namespace DispatchProof.OnSpec
 
@@ -80,8 +81,8 @@ inductive Arrives (r : Setting HeapT M A Y) (a : Raw) (mark : Bool) (seq : U64) 
       StagedSelectiveSegment r.net r.values.content a mark seq input res)
   | roceAck {header nack} (kind : Says packet.kind header nack) (row : RoceAck r.net r.values.content a mark seq input res ∨
       StagedRoceAck r.net r.values.content a mark seq input res)
-  | selectiveReply {said : SelectiveSaid} (kind : packet.kind = said.kind) (row : SelectiveReply r.net r.values.content a mark seq input res ∨
-      StagedSelectiveReply r.net r.values.content a mark seq input res)
+  | selectiveReply {said : SelectiveSaid} (kind : packet.kind = said.kind) (row : Unstaged r.net ∧ SelectiveReply r.net r.values.content a mark seq input res ∨
+      ¬Unstaged r.net ∧ StagedSelectiveReply r.net r.values.content a mark seq input res)
   | hpccData {header} (kind : packet.kind = .HpccData header) (telemetry : r.HPCC = true) (row : HpccSegment r.net r.values.content r.values.carried a mark seq input res)
   | hpccAck {header nack} (kind : HpccSays packet.kind header nack) (telemetry : r.HPCC = true)
       (row : StagedHpccAck r.net r.values.content r.values.carried a mark seq input res)
@@ -509,5 +510,156 @@ theorem taken_not_uncounted {input : RoleState Rows .switch} {res : TransitionRe
     have := congrArg LeanGuard.Days.LinkReplay.Monitor.occupancy after
     simp only [counts] at this
     omega
+
+/-! ## What a step may not lose -/
+
+/-- A packet leaves the flow, the message length, the packet size, the window and the answer size of each receiver with selective recovery. -/
+theorem Received.keeps {q q' : roce_selective.RoceSelectiveReceiverState} {packet header arrival} (h : Received q packet header arrival q') :
+    (q'.flow, q'.total_bytes, q'.mtu_bytes, q'.reorder_packets, q'.ack_size_bytes) = (q.flow, q.total_bytes, q.mtu_bytes, q.reorder_packets, q.ack_size_bytes) := by
+  have := h.1
+  generalize q'.expected_ord = one, q'.expected_psn = two, q'.high_ord = three, q'.received = four at this
+  subst this; rfl
+
+/-- **R1. A receiver with selective recovery keeps its configuration.** If a RoCE data packet arrives and afterwards a receiver of the
+    host has another flow, message length, packet size, window or answer size, the step has no row, with or without stages. -/
+theorem receiver_not_reconfigured {input : RoleState Rows .host} {res : TransitionResult Rows .host} {packet : image.PacketDescriptor} {header}
+    (on : a.kind = .RemoteArrival) (brought : Brings r.values.content a packet) (kind : packet.kind = .RoceData header)
+    {sel sel' : roce_selective.HostSelectiveRoceState} (table : input.privateState.rest.state.roce_selective = some sel)
+    (table' : res.nextState.privateState.rest.state.roce_selective = some sel') {i : Nat} {q q' : roce_selective.RoceSelectiveReceiverState}
+    (before : sel.receivers.val[i]? = some q) (after : sel'.receivers.val[i]? = some q')
+    (other : (q'.flow, q'.total_bytes, q'.mtu_bytes, q'.reorder_packets, q'.ack_size_bytes) ≠
+      (q.flow, q.total_bytes, q.mtu_bytes, q.reorder_packets, q.ack_size_bytes)) :
+    ¬OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
+  intro row
+  have still (same : res.nextState.privateState.rest.state.roce_selective = input.privateState.rest.state.roce_selective) : False := by
+    rw [table', table] at same
+    cases same; cases before.symm.trans after; exact other rfl
+  have moved {t t' : roce_selective.RoceSelectiveReceiverState} {position : Usize} {arrival} (at' : sel.receivers.val[position.val]? = some t)
+      (received : Received t packet header arrival t')
+      (same : res.nextState.privateState.rest.state.roce_selective = some { sel with receivers := sel.receivers.set position t' }) : False := by
+    rw [table'] at same
+    cases same
+    rw [Slice.set_val_eq] at after
+    by_cases here : position.val = i
+    · subst here
+      rw [List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1] at after
+      cases after; cases before.symm.trans at'; exact other received.keeps
+    · rw [List.getElem?_set_ne here] at after
+      cases before.symm.trans after; exact other rfl
+  cases arrival_rows on brought row with
+  | roceData _ row =>
+    rcases row with row | row | row | row
+    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, rfl, follows⟩ := row
+      exact still (by rw [follows.rest]; rfl)
+    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, _, _, follows⟩ := row
+      exact still (by rw [follows.rest]; rfl)
+    · obtain ⟨p, h, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, is, has, at', _, _, _, received, _, _, rfl, rfl, follows⟩ := row
+      obtain rfl := brought.once came
+      cases kind.symm.trans is; cases table.symm.trans has
+      exact moved at' received (by rw [follows.rest]; rfl)
+    · obtain ⟨p, h, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, is, has, at', _, _, _, received, _, _, rfl, _, _, follows⟩ := row
+      obtain rfl := brought.once came
+      cases kind.symm.trans is; cases table.symm.trans has
+      exact moved at' received (by rw [follows.rest]; rfl)
+  | delivered plain => rw [kind] at plain; exact plain
+  | tally tallied => rw [kind] at tallied; simp_all [Tallied]
+  | roceAck said => unfold Says at said; rw [kind] at said; split at said <;> cases said
+  | hpccAck said => unfold HpccSays at said; rw [kind] at said; split at said <;> cases said
+  | selectiveReply said => rename_i s _; rw [kind] at said; cases s <;> cases said
+  | tcpSegment is | stagedSegment is | tcpAck is | stagedAck is | dcqcnData is | dcqcnCnp is | hpccData is | notice is | command is | refund is =>
+    cases kind.symm.trans is
+
+/-- **R2. A credit return keeps the telemetry of HPCC.** If a credit return arrives at a host with HPCC and credits and the link of the host
+    has other telemetry afterwards, or none, the step has no row. -/
+theorem telemetry_not_lost {input : RoleState Rows .host} {res : TransitionResult Rows .host} {packet : image.PacketDescriptor} {header}
+    (on : a.kind = .RemoteArrival) (brought : Brings r.values.content a packet) (kind : packet.kind = .CreditReturn header)
+    {link : image.HostPfcState} {credit : image.CreditEgressState} {kept : hpcc.HostHpccState}
+    (port : input.privateState.rest.state.pfc = some link) (telemetry : link.extra = some (.CreditHpcc credit kept))
+    (lost : ∀ link' credit', res.nextState.privateState.rest.state.pfc = some link' → link'.extra ≠ some (.CreditHpcc credit' kept)) :
+    ¬OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
+  intro row
+  cases arrival_rows on brought row with
+  | refund _ row =>
+    obtain ⟨_, _, link1, old, free, left, _, _, _, _, _, _, port', _, _, _, _, _, _, _, follows⟩ := row
+    cases port.symm.trans port'
+    refine lost { withBalance link { old with available_credits := free } with pause_parked := left } { old with available_credits := free } ?_ ?_
+    · rw [follows.rest]
+    · simp only [withBalance, telemetry]
+  | delivered plain => rw [kind] at plain; exact plain
+  | tally tallied => rw [kind] at tallied; simp_all [Tallied]
+  | roceAck said => unfold Says at said; rw [kind] at said; split at said <;> cases said
+  | hpccAck said => unfold HpccSays at said; rw [kind] at said; split at said <;> cases said
+  | selectiveReply said => rename_i s _; rw [kind] at said; cases s <;> cases said
+  | tcpSegment is | stagedSegment is | tcpAck is | stagedAck is | dcqcnData is | dcqcnCnp is | roceData is | hpccData is | notice is | command is =>
+    cases kind.symm.trans is
+
+/-- The restarts keep the flow, the token and the size of each sender. -/
+theorem Restarts.keeps {stop : U64} {sel} {ps : List Usize} {l m : List image.FlowGeneratorState} {ts} (all : Restarts stop sel a ps l m ts) :
+    m.map fixedOf = l.map fixedOf := by
+  induction all with
+  | done => rfl
+  | @more p _ l _ g _ g' _ at' one _ ih =>
+    rw [ih, List.map_set, one.1]
+    exact List.ext_getElem? fun i => by
+      by_cases here : p.val = i
+      · subst here
+        rw [List.getElem?_set_self (by simpa using (List.getElem?_eq_some_iff.mp at').1), List.getElem?_map, at']; rfl
+      · rw [List.getElem?_set_ne here]
+
+/-- **R3. A restart does not rename a sender.** If a pause frame, a resume frame or a credit return arrives and a sender of the host has
+    another flow, timer token or size afterwards, the step has no row. -/
+theorem restart_not_renamed {input : RoleState Rows .host} {res : TransitionResult Rows .host} {packet : image.PacketDescriptor}
+    (on : a.kind = .RemoteArrival) (brought : Brings r.values.content a packet)
+    (kind : (∃ header, packet.kind = .Pfc header) ∨ ∃ header, packet.kind = .CreditReturn header)
+    (other : res.nextState.privateState.rest.state.generators.val.map fixedOf ≠ input.privateState.rest.state.generators.val.map fixedOf) :
+    ¬OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
+  intro row
+  have no {k : image.PacketKind} (is : packet.kind = k) (one : ∀ header, k ≠ .Pfc header) (two : ∀ header, k ≠ .CreditReturn header) : False := by
+    rcases kind with ⟨h, at'⟩ | ⟨h, at'⟩
+    exacts [one h (is.symm.trans at'), two h (is.symm.trans at')]
+  cases arrival_rows on brought row with
+  | command _ row =>
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, starts, follows⟩ := row
+    exact other (by rw [follows.rest]; exact Restarts.keeps starts)
+  | refund _ row =>
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, starts, follows⟩ := row
+    exact other (by rw [follows.rest]; exact Restarts.keeps starts)
+  | delivered plain => rcases kind with ⟨h, at'⟩ | ⟨h, at'⟩ <;> rw [at'] at plain <;> exact plain
+  | tally tallied => rcases kind with ⟨h, at'⟩ | ⟨h, at'⟩ <;> rw [at'] at tallied <;> simp_all [Tallied]
+  | roceAck said => unfold Says at said; split at said <;> first | exact no ‹_› (by simp) (by simp) | cases said
+  | hpccAck said => unfold HpccSays at said; split at said <;> first | exact no ‹_› (by simp) (by simp) | cases said
+  | selectiveReply said => rename_i s _; cases s <;> exact no said (by simp [SelectiveSaid.kind]) (by simp [SelectiveSaid.kind])
+  | tcpSegment is | stagedSegment is | tcpAck is | stagedAck is | dcqcnData is | dcqcnCnp is | roceData is | hpccData is | notice is =>
+    exact no is (by simp) (by simp)
+
+/-- **R4. An acknowledgment does not rename a sender with selective recovery.** The host has one sender, a pair with a selective record. If
+    an ACK or a NACK arrives and the sender has another flow, timer token or size afterwards, the step has no row. The run has no stages. -/
+theorem reply_not_renamed {input : RoleState Rows .host} {res : TransitionResult Rows .host} {packet : image.PacketDescriptor} {said : SelectiveSaid}
+    {g g' : image.FlowGeneratorState} (on : a.kind = .RemoteArrival) (flat : Unstaged r.net) (brought : Brings r.values.content a packet)
+    (kind : packet.kind = said.kind) (alone : input.privateState.rest.state.generators.val = [g])
+    (recovers : input.privateState.rest.state.roce_selective.isSome = true)
+    (after : res.nextState.privateState.rest.state.generators.val = [g']) (other : fixedOf g' ≠ fixedOf g) :
+    ¬OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
+  intro row
+  have one {l : Slice image.FlowGeneratorState} {position : Usize} {g1 g2 : image.FlowGeneratorState} (is : l.val = [g])
+      (at' : l.val[position.val]? = some g1) (new : (l.set position g2).val = [g']) : g1 = g ∧ g2 = g' := by
+    rw [Slice.set_val_eq, is] at new
+    rw [is] at at'
+    match h : position.val, at', new with
+    | 0, at', new => simp_all
+    | n + 1, at', new => simp at at'
+  cases arrival_rows on brought row with
+  | selectiveReply _ row =>
+    rcases row with row | row
+    · obtain ⟨-, _, _, _, position, g1, _, _, _, _, out, _, _, _, at', _, _, _, _, ⟨same, _⟩, _, _, rfl, follows⟩ := row
+      obtain ⟨one', two⟩ := one alone at' ((congrArg (fun k => k.state.generators.val) follows.rest).symm.trans after)
+      exact other (one' ▸ two ▸ same)
+    · exact row.1 flat
+  | delivered plain => rw [kind] at plain; cases said <;> exact plain
+  | tally tallied => rw [kind, recovers] at tallied; cases said <;> cases tallied
+  | roceAck said' => unfold Says at said'; rw [kind] at said'; split at said' <;> cases said <;> cases said'
+  | hpccAck said' => unfold HpccSays at said'; rw [kind] at said'; split at said' <;> cases said <;> cases said'
+  | tcpSegment is | stagedSegment is | tcpAck is | stagedAck is | dcqcnData is | dcqcnCnp is | roceData is | hpccData is | notice is | command is | refund is =>
+    cases said <;> cases kind.symm.trans is
 
 end DispatchProof.OnSpec

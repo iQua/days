@@ -159,11 +159,11 @@ def rateAfter (said : SelectiveSaid) (c : Config) (r : image.RoceGenerator) (x x
 
 /-- **An ACK or a NACK is a step of the specification of selective recovery.** `size` is the size of an ACK, which the sender does
     not read. `Reacted` says that the state, the next tick and the configuration of the pair are those of the result. The pair
-    leaves the set of its class unless it still waits. -/
+    leaves the set of its class unless it still waits. The flow, the token and the size of the pair stay (`fixedOf`). -/
 def SelectiveFedOnSpec (stop : U64) (cls : U8) (said : SelectiveSaid) (pfc : Option image.HostPfcState) (position : Usize)
     (g : image.FlowGeneratorState) (r : image.RoceGenerator) (s : roce_selective.RoceSelectiveSenderState) (a : Raw)
     (out : SelectiveReaction) (r' : image.RoceGenerator) (s' : roce_selective.RoceSelectiveSenderState) : Prop :=
-  ∀ size, let c := selectiveConfig r s size
+  fixedOf out.generator = fixedOf g ∧ ∀ size, let c := selectiveConfig r s size
     let x := selectiveSenderState g r s
     ∃ within result, responseOf said c (rate r') a.key.time_ns.val (due r') r within (floor g r) x = some result ∧
       SelectiveProof.Reacted g out.generator r r' s s' stop.val within out.timers.tick_ns result ∧
@@ -186,8 +186,16 @@ theorem _root_.SelectiveProof.Live.feeds {node : event.NodeId} {net : image.Simu
   obtain ⟨rfl, rfl⟩ := e
   have class' : scalar.image_flow_priority net packet.flow = ok (.Ok flow.priority) := by
     unfold scalar.image_flow_priority; rw [known]; simp [core.result.Result.Insts.CoreOpsTry.branch]
+  obtain ⟨_, _, steps, _, lands⟩ := SelectiveSaid.reaches _ react _ rfl
+  have same' : fixedOf out.generator = fixedOf g := by
+    obtain ⟨moves, ⟨r2, kind2, clock⟩, -⟩ := lands _ rfl
+    simp only [clockOf, Prod.mk.injEq] at clock
+    have flow' : out.generator.flow = g.flow := moves.flow
+    have is' : out.generator.kind = .Roce r2 := kind2
+    simp only [fixedOf, kind, is', flow', clock, steps.token, steps.mtu, steps.total]
   have spec : SelectiveFedOnSpec net.stop_time_ns flow.priority said pfc position g r s a out r' s' := by
-    intro size c x
+    refine ⟨same', fun size => ?_⟩
+    intro c x
     have leaves : ∀ {within result}, SelectiveProof.Reacted g out.generator r r' s s' net.stop_time_ns.val within res.timers.tick_ns result →
         scalar.selective.should_remove_pause_park out.generator r' s' = ok res.remove_pause_park →
         Moves pfc out.pfc flow.priority position fun was => was ∧ waitsOn c result.state = true := fun reacted removed => by
@@ -208,20 +216,19 @@ theorem _root_.SelectiveProof.Live.feeds {node : event.NodeId} {net : image.Simu
       dsimp only
       rw [ends]
       exact control
-  obtain ⟨_, _, _, reacted, _⟩ := spec 0
+  obtain ⟨_, _, _, reacted, _⟩ := spec.2 0
   have named : s'.flow = s.flow := by
-    obtain ⟨_, _, steps, _, lands⟩ := SelectiveSaid.reaches _ react _ rfl
     exact (congrArg (·.flow) (lands _ rfl).2.2.2.1).trans steps.flow
   exact ⟨r', s', _, class', spec, stored, reacted.kind, reacted.live, named, token⟩
 
 /-! ## The timeout -/
 
 /-- **A live timer that is due is a timeout of the specification.** It asks for every packet again that is not acknowledged, or it
-    ends the last retry and stops the sender. -/
+    ends the last retry and stops the sender. The flow, the token and the size of the pair stay. -/
 def SelectiveTimedOutOnSpec (stop : U64) (cls : U8) (pfc : Option image.HostPfcState) (position : Usize)
     (g : image.FlowGeneratorState) (r : image.RoceGenerator) (s : roce_selective.RoceSelectiveSenderState) (a : Raw)
     (new : Renewal) (r' : image.RoceGenerator) (s' : roce_selective.RoceSelectiveSenderState) : Prop :=
-  ∀ size, let c := selectiveConfig r s size
+  fixedOf new.generator = fixedOf g ∧ ∀ size, let c := selectiveConfig r s size
     let x := selectiveSenderState g r s
     let moved := (LeanGuard.Days.Dcqcn.materialize (DcqcnProof.cfg r.controller.config) (DcqcnProof.state r.controller)
       (LeanGuard.Days.Dcqcn.later a.key.time_ns.val 1)).1
@@ -247,7 +254,9 @@ theorem _root_.SelectiveProof.Live.expires {net : image.SimulationImage} {flow :
   simp only [Prod.mk.injEq, Option.some.injEq] at e
   obtain ⟨rfl, rfl⟩ := e
   have spec : SelectiveTimedOutOnSpec net.stop_time_ns cls pfc position g r s a new r' s' := by
-    intro size c x moved
+    obtain ⟨flow', is', _, size', token', _⟩ := selective_timeout busy _ late _ rfl
+    refine ⟨by dsimp only at flow' is' size' token'; simp only [fixedOf, kind, is', flow', token'.1, size'.1, size'.2], fun size => ?_⟩
+    intro c x moved
     obtain ⟨alive, token, within, reacted, change, control⟩ := timeout_refines size live late
     refine ⟨alive, token, within, tick ▸ reacted, deadline ▸ change, control, ?_⟩
     have removed := timeout_leaves _ late _ rfl
@@ -258,7 +267,7 @@ theorem _root_.SelectiveProof.Live.expires {net : image.SimulationImage} {flow :
     refine unparks parks fun p => ?_
     rw [leaves_of reacted.live removed size, reacted.config, reacted.state]
     simp [c, x]
-  obtain ⟨_, _, _, reacted, _⟩ := spec 0
+  obtain ⟨_, _, _, reacted, _⟩ := spec.2 0
   exact ⟨r', s', _, class', spec, stored, reacted.kind, reacted.live, (selective_timeout busy _ late _ rfl).2.2.1.flow⟩
 
 /-- A timer that is out of date is none of the specification. -/

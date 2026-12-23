@@ -42,7 +42,7 @@ theorem Recovers.feeds (old : Recovers HPCC net active gens sel pfc) (at' : gens
   have look : recordFor sel g.flow = some s := own ▸ recordFor_some found
   obtain ⟨r', s', cls, class', spec, stored, kind', live, named, _⟩ := (old.live _ g r s at' kind look).feeds kind found step
   obtain ⟨mine, others, receivers⟩ := written_back found named
-  obtain ⟨_, _, _, reacted, _, _, moves⟩ := spec 0
+  obtain ⟨_, _, _, reacted, _, _, moves⟩ := spec.2 0
   refine old.one at' single (fun f other => by rw [stored]; exact others f (own ▸ other)) (stored ▸ receivers old.receivers)
     (fun _ => moves.touches) fun r1 s1 is look1 => ?_
   cases kind'.symm.trans is
@@ -66,7 +66,7 @@ theorem Recovers.expires (old : Recovers HPCC net active gens sel pfc) (at' : ge
   obtain ⟨r', s', cls, class', spec, stored, kind', live, named⟩ :=
     (old.live _ g r s at' kind look).expires kind (anyQp_live (.inr (.inl step)) rfl counted) found step
   obtain ⟨mine, others, receivers⟩ := written_back found named
-  obtain ⟨_, _, _, reacted, _, _, moves⟩ := spec 0
+  obtain ⟨_, _, _, reacted, _, _, moves⟩ := spec.2 0
   refine old.one at' single (fun f other => by rw [stored]; exact others f other) (stored ▸ receivers old.receivers)
     (fun _ => moves.touches) fun r1 s1 is look1 => ?_
   cases kind'.symm.trans is

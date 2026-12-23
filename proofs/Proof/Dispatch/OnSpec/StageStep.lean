@@ -67,7 +67,7 @@ inductive Launches (net : image.SimulationImage) (node : event.NodeId) (now : U6
         { sender := { g with kind := .Hpcc q', next_emission := ⟨status, now, q.pacing_timer_payload⟩ }, next := next,
           child := some (none, ⟨node, .PacingTimer, q.pacing_timer_payload, now⟩) } port
   /-- A TCP sender sends its first window and arms its timer (`BatchResult`, `install`). The segments join the queue, and an
-      idle transmitter wakes. -/
+      idle transmitter wakes. The host counts the segments (`sourced`), and its ledger of sent segments has them too (`record_attempts`). -/
   | window {q u : TcpProof.Host.Sender} {nodes next' emitted : U64} {timer : Option image.TcpTimerState} {ps : TcpProof.Host.Packets}
       {ready : Option event.PayloadId} {port' : TcpBurst.Port} (kind : g.kind = .Tcp q)
       (count : nodes.val = net.nodes.val.length)
@@ -75,7 +75,9 @@ inductive Launches (net : image.SimulationImage) (node : event.NodeId) (now : U6
         next' emitted ps)
       (clocks : timer.map TcpProof.Host.clock = TcpProof.Host.install { node := node, nodes := nodes, flow := g.flow, now := now } u false)
       (queue : port'.queue = line now port.queue ps.val) (busy : port'.busy = port.busy)
-      (wakes : ready.map (·.val) = TcpTimeout.wakes port.busy port.wake port'.queue.1) (wake : port'.wake = (port.wake || ready.isSome)) :
+      (wakes : ready.map (·.val) = TcpTimeout.wakes port.busy port.wake port'.queue.1) (wake : port'.wake = (port.wake || ready.isSome))
+      (sourced : port'.sourced.val = port.sourced.val + TcpProof.Host.attempts q none true)
+      (records : scalar.tcp.record_attempts TcpSend.ledger port.sent ps.deref = ok (.Ok (), port'.sent)) :
       Launches net node now sel g s next port
         (windowOf node g.flow now (TcpProof.Host.planned g (TcpProof.Host.armed u timer) emitted false) next' ps.val timer ready) port'
 
@@ -181,11 +183,11 @@ theorem _root_.DispatchProof.HostArm.Starts.launches {net : image.SimulationImag
         cases same start
         cases run
   | @window q timer ready kind B made =>
-    obtain ⟨nodes, plan, count, prepares, packets, rfl, _⟩ := B.plans
+    obtain ⟨nodes, plan, count, prepares, packets, rfl, records⟩ := B.plans
     have T := ((TcpCounts.counted_tcp kind).mp (counted _ kind)).1
-    obtain ⟨u, emitted, batch, clocks, sender, _, _⟩ := TcpPrepared.planned_spec kind T.sent T.valid (by simp) prepares
+    obtain ⟨u, emitted, batch, clocks, sender, _, sourced⟩ := TcpPrepared.planned_spec kind T.sent T.valid (by simp) prepares
     rw [made, sender, ← packets]
-    exact .window kind count batch clocks (by rw [packets]; exact B.queue) B.busy B.wakes B.wake
+    exact .window kind count batch clocks (by rw [packets]; exact B.queue) B.busy B.wakes B.wake sourced records
 
 /-- A sender of the table that is blocked, as the search reads it. -/
 theorem blocked_iff {b : Board} {p : Nat} : StageProof.blocked b.senders.slice p = true ↔

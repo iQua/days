@@ -34,8 +34,8 @@ the shared handlers of the two timers also serve Swift senders, so `host_step` n
 
 Each row names its event and what must hold before the step. A step without protocol work is `hostIdle` or `switchIdle`, and both ask that no
 protocol has a step due. So a due timer or a packet that the host ignores has no row ([WrongSteps.lean](OnSpec/WrongSteps.lean)). A row fixes the
-whole state after the step, the events that the step sends and the timer that it cancels. [ASSUMPTIONS.md](ASSUMPTIONS.md) lists what is fixed
-elsewhere.
+state after the step, the events that the step sends and the timer that it cancels. [ASSUMPTIONS.md](ASSUMPTIONS.md) lists the fields that a row
+leaves free.
 
 [RenoRun.lean](../Accept/RenoRun.lean) is a concrete run that meets every hypothesis. -/
 
@@ -338,7 +338,7 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     | hpccFeedback => exact .inl (.hpccAck call.remote does.1 (staged_hpcc_ack one joined now first side does.2 follows))
     | notice => exact .inl (.stageNotice call.remote (stage_notice now one joined does follows))
     | pause =>
-      exact .inl (.hostCommand call.remote (host_commanded first side (links s₀ first) now call.remote (by rw [phase, call.remote]; rfl) does follows))
+      exact .inl (.hostCommand call.remote (host_commanded flowed first side (links s₀ first) now call.remote (by rw [phase, call.remote]; rfl) does follows))
     | credit =>
       exact .inl (.hostRefund call.remote (host_refunded classes flowed first side (links s₀ first) now does follows))
   | HostPacingTimer =>

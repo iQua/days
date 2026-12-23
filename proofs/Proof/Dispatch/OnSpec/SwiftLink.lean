@@ -110,7 +110,7 @@ theorem swift_reopened {s₀ : image.HostState} (classes : SwitchArrive.Classed 
   cases came.once came'
   rcases link with ⟨h, is⟩ | ⟨h, is⟩
   · obtain rfl : k = .pause := Kind.takes_once (HPCC := false) takes ⟨h, is⟩
-    exact ⟨first, mid, follows, .inl (host_commanded at₀ side links now remote (by rw [phase, remote]; rfl) does follows), row⟩
+    exact ⟨first, mid, follows, .inl (host_commanded flowed at₀ side links now remote (by rw [phase, remote]; rfl) does follows), row⟩
   · obtain rfl : k = .credit := Kind.takes_once (HPCC := false) takes ⟨h, is⟩
     exact ⟨first, mid, follows, .inr (host_refunded classes flowed at₀ side links now does follows), row⟩
 

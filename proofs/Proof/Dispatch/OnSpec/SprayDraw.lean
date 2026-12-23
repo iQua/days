@@ -4,7 +4,8 @@ import Proof.Dispatch.OnSpec.SprayPath
 
 The engine draws a choice when a packet is injected. `injections_selected` says that a call that injects the packets `ps` gives each
 of them the choice of the specification, `selectRandom`, `selectPermute` or `selectEcmp`, for the next ordinal of its flow, and the
-path of this choice. `DrawsAll x y ps` is what each arm of the engine proves of its call. The mode `feedback` is not part of it: its
+path of this choice. `DrawsAll x y ps` is what the arms of the engine prove of their calls. For the calls of a run, `InOrder`
+([SprayOrder.lean](SprayOrder.lean)) says the same of the packets that the model records. The mode `feedback` is not part of it: its
 choice also depends on the penalties of the flow. -/
 
 namespace DispatchProof.OnSpec
