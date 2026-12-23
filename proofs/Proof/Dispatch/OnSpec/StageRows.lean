@@ -10,7 +10,9 @@ import Proof.Stage.Expiry
 Five kinds of step change the stages of a host: a message of another stage arrives (`StageNotice`), a timer of a stage is due
 (`StageTimer`), TCP or RoCE data arrives (`StagedSegment`, `StagedRoce`), and the last byte of a TCP stage is acknowledged
 (`StagedAck`). Each row has the step of the protocol, which is the same as without stages, and then `Feeds`: the stages that list the
-flow count, and all that are ready start. The witness is in `StageWitness`. -/
+flow count, and all that are ready start. `Feeds` fixes the senders, the stages, the packet counter, the queue, the waiting packets and the wake-up
+after the starts (`Tables`). Only `c.index` is free in these rows. It is the look-up table of the stages, which is not a part of the protocol: in
+each state of a run it agrees with the stages of the host (`Still.indexed`). The witness is in `StageWitness`. -/
 
 namespace DispatchProof.OnSpec
 

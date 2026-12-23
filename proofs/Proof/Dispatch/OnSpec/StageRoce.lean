@@ -61,7 +61,8 @@ theorem Good.ends {stop : U64} {cls : U8} {packet : image.PacketDescriptor} {hea
   split <;> simp_all
 
 /-- **An acknowledgment or a NACK at a Go-back-N sender of a host with stages.** `AckedOnSpec` is the step of the sender. If the
-    acknowledgment ends the flow, the end counts at each stage of the host that lists it, and the stages that are ready start. -/
+    acknowledgment ends the flow, the end counts at each stage of the host that lists it, and the stages that are ready start. `c.index` is the
+    look-up table of the stages, as in `RoceData`. -/
 def StagedRoceAck (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   ∃ (packet : image.PacketDescriptor) (header : image.RoceAckHeader) (nack : Bool) (cls : U8) (position : Usize)

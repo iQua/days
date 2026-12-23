@@ -31,6 +31,12 @@ in every mode and, in Full observation, the recorded packets, the departures and
 - *The byte counter of HPCC* is defined for switch ports on a forward HPCC route. At any other port the shipped code leaves
   the counter as it is; the row (`Counts`) proves this, and that no HPCC data packet leaves there. It is a statement about the code
   and not a step of `HpccSpec`.
+- *The rows of Swift and the rows with stages* fix the whole result of a step, and a shared row holds in a run with Swift only if no step
+  of Swift is due (`Foreign`, [SwiftRun.lean](OnSpec/SwiftRun.lean)). Seven wrong steps are proved to have no row
+  ([SwiftWrongSteps.lean](OnSpec/SwiftWrongSteps.lean), [StagedWrongSteps.lean](OnSpec/StagedWrongSteps.lean)). Three parts of the host are
+  free in these rows. The byte `ncwnd_direction` of a sender is fixed only as the direction that `SwiftSpec` reads from it. The place in the
+  ring where the reservations of a receiver begin, and the unused places, are free: `receiverStateOf` reads the reservations in their order.
+  The look-up table of the stages is free, and `Still.indexed` says that it agrees with the stages in each state of a run.
 - *Spraying*: `spraying_on_spec` ([SprayModes.lean](OnSpec/SprayModes.lean)) covers a whole run in all four modes: each call changes
   the sprayer by steps of the specification, each choice comes from the specification, the image or a copy for a reply, and each path is the
   one of its choice. Its parts: `spray_paths` says that each path of a sprayed run is the path of the choice on record for its packet. For `random`, `permute` and `ecmp`, `injections_selected` and `injected_paths` say that the choices of one call are those of the
