@@ -23,8 +23,11 @@ in every mode and, in Full observation, the recorded packets, the departures and
 - *`Screened.residents`* ([Residents.lean](Residents.lean)) is about the end of such a run: the packets
   that a successful call of `resumable_packets` returns, which a later run needs, are those that the model lists.
 - *`run_on_spec`* ([Run.lean](OnSpec/Run.lean)) and *`swift_run_on_spec`* ([SwiftRun.lean](OnSpec/SwiftRun.lean)) are about
-  the protocols. Each step of a run without Swift is the step of its protocol's specification (`OnSpec`, [OnSpec.lean](OnSpec.lean)), and
-  each step of a run with Swift too (`SwiftOnSpec`). Neither has an exception.
+  the protocols. Each step of a run without Swift has a row of `OnSpec` ([OnSpec.lean](OnSpec.lean)), and each step of a run with
+  Swift a row of `SwiftOnSpec`. The row of a protocol says that the step is one of its specification. The rows do not yet
+  exclude each wrong step. The general rows (`hostIdle`, `tally`, `hostSends`, `switchSends`, `switchTakes`) do not ask that no stricter
+  protocol applies: a host that ignores the due timeout of a queue pair would have a row too. And some rows leave out a part of the
+  result, such as a wake-up, the place of a new packet in the queue, or its stored header.
 - *The byte counter of HPCC* is defined for switch ports on a forward HPCC route. At any other port the shipped code leaves
   the counter as it is; the row (`Counts`) proves this, and that no HPCC data packet leaves there. It is a statement about the code
   and not a step of `HpccSpec`.
