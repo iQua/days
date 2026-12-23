@@ -30,7 +30,7 @@ structure Constants (im : image.SimulationImage) : Prop where
       ∃ (P T : Type) (read : core.ops.function.Fn P event.PayloadId (Option image.PacketDescriptor))
         (count : core.ops.function.Fn T (event.PayloadId × U64) Usize) (packets : P) (arrivals : T) (active : Bool),
         validate.source.constant_emission read count g c left im.stop_time_ns packets arrivals = ok (.Ok active)
-  whole : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data → ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ c,
+  whole : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data → ∀ s ∈ im.host_states.val, ¬Staged s.stages.val → ∀ g ∈ s.generators.val, ∀ c,
     g.kind = .Constant c → g.flow = q.flow → q.size_bytes = c.packet_size_bytes
 
 variable {net : image.SimulationImage} {slot : Nat} {k : HostArm.Kept}
@@ -53,7 +53,7 @@ theorem Constants.size (check : Constants net) (flat : Unstaged net) (one : OneS
   rcases told with ⟨⟨q, inQ, facts⟩, _⟩ | fits
   · have size : q.size_bytes = packet.size_bytes := congrArg Facts.size facts
     rw [← size]
-    exact check.whole q inQ ((congrArg Facts.kind facts).trans data) s₀ inS g₀ inG c₀ old (own.trans (congrArg Facts.flow facts).symm)
+    exact check.whole q inQ ((congrArg Facts.kind facts).trans data) s₀ inS (flat s₀ inS) g₀ inG c₀ old (own.trans (congrArg Facts.flow facts).symm)
   · have sends := fits.2
     simp only [factsOf, data] at sends
     obtain ⟨s₁, inS₁, g₁, inG₁, flow₁, _, _, whole⟩ := sends
