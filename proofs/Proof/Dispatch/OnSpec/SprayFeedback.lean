@@ -209,12 +209,12 @@ theorem refused_blocks {E hold : Nat} {seed key now ordinal : U64} {count : U32}
   obtain ⟨q, inv, le⟩ := blocks
   obtain ⟨fb1, expire, _, inv1⟩ := feedback_expire_refines inv now
   have later : Blocks E hold T fb1 := ⟨_, inv1, fun e mem => le e ((List.dropWhile_sublist _).subset mem)⟩
-  have ends : Ends (spray.feedback_select seed key count pct now ordinal fb c) fun a => a.1 = none → Blocks E hold T a.2.1 := by
-    have old : ∀ c : spray.SprayEpochCache, Ends (ok ((none : Option (U32 × U64)), fb, c)) fun a => a.1 = none → Blocks E hold T a.2.1 :=
+  have ends : Yields (spray.feedback_select seed key count pct now ordinal fb c) fun a => a.1 = none → Blocks E hold T a.2.1 := by
+    have old : ∀ c : spray.SprayEpochCache, Yields (ok ((none : Option (U32 × U64)), fb, c)) fun a => a.1 = none → Blocks E hold T a.2.1 :=
       fun _ => .ret fun _ => ⟨q, inv, le⟩
-    have new : ∀ c : spray.SprayEpochCache, Ends (ok ((none : Option (U32 × U64)), fb1, c)) fun a => a.1 = none → Blocks E hold T a.2.1 :=
+    have new : ∀ c : spray.SprayEpochCache, Yields (ok ((none : Option (U32 × U64)), fb1, c)) fun a => a.1 = none → Blocks E hold T a.2.1 :=
       fun _ => .ret fun _ => later
-    have taken : ∀ (v : U32 × U64) fb (c : spray.SprayEpochCache), Ends (ok (some v, fb, c)) fun a => a.1 = none → Blocks E hold T a.2.1 :=
+    have taken : ∀ (v : U32 × U64) fb (c : spray.SprayEpochCache), Yields (ok (some v, fb, c)) fun a => a.1 = none → Blocks E hold T a.2.1 :=
       fun _ _ _ => .ret nofun
     unfold spray.feedback_select
     refine .branch (old _) (.branch (old _) (.branch (old _) (.skip fun _ => .branch (old _) (.skip fun o => ?_))))
@@ -522,7 +522,7 @@ theorem SprayMove.choice_stays {now : U64} {p : event.PayloadId} {value : U32} (
     rw [view]; simpa [StoreSpec.Map.put, choiceOf, ne] using look
   | note flow v r run =>
     left
-    have ends : Ends (scalar.TransitionState.spray_record_marked_feedback x flow now v) fun a => choiceNow a.2 p = some value := by
+    have ends : Yields (scalar.TransitionState.spray_record_marked_feedback x flow now v) fun a => choiceNow a.2 p = some value := by
       have keeps : ∀ sfs, choiceNow { x with spray := some { runtime with flows := sfs } } p = some value := fun _ => by
         simpa only [choiceNow, Option.bind_some] using look
       unfold scalar.TransitionState.spray_record_marked_feedback
@@ -546,7 +546,7 @@ theorem SprayMove.choice_stays {now : U64} {p : event.PayloadId} {value : U32} (
     exact ends _ run
   | inject packet r run =>
     left
-    have ends : Ends (scalar.TransitionState.spray_commit_injection x packet.flow packet.id now) fun a => choiceNow a.2 p = some value := by
+    have ends : Yields (scalar.TransitionState.spray_commit_injection x packet.flow packet.id now) fun a => choiceNow a.2 p = some value := by
       have keeps : ∀ ps sfs, (StoreProof.storeMap choiceOf ps p.val).map (·.value) = some value →
           choiceNow { x with spray := some { runtime with flows := sfs, packets := ps } } p = some value := fun _ _ look => by
         simpa only [choiceNow, Option.bind_some] using look
@@ -695,7 +695,7 @@ theorem SprayMove.origin {now : U64} {p : event.PayloadId} {value : U32} (table 
       rintro sfs (h | ⟨_, is, h⟩)
       · left; simpa only [choiceNow, sprayer, Option.bind_some] using h
       · cases is; exact .inr ⟨runtime, sprayer, h⟩
-    have ends : Ends (scalar.TransitionState.spray_record_marked_feedback x flow now v) fun a => Held a.2 p value → Held x p value := by
+    have ends : Yields (scalar.TransitionState.spray_record_marked_feedback x flow now v) fun a => Held a.2 p value → Held x p value := by
       unfold scalar.TransitionState.spray_record_marked_feedback
       rw [sprayer]
       split
@@ -720,7 +720,7 @@ theorem SprayMove.origin {now : U64} {p : event.PayloadId} {value : U32} (table 
       rintro sfs (h | ⟨_, is, h⟩)
       · left; simpa only [choiceNow, sprayer, Option.bind_some] using h
       · cases is; exact .inr ⟨runtime, sprayer, h⟩
-    have ends : Ends (scalar.TransitionState.spray_commit_injection x packet.flow packet.id now) fun a => Held a.2 p value → Held x p value ∨
+    have ends : Yields (scalar.TransitionState.spray_commit_injection x packet.flow packet.id now) fun a => Held a.2 p value → Held x p value ∨
         packet.id = p ∧ a.1 = .Ok () ∧ choiceNow x p = none ∧ choiceNow a.2 p = some value ∧ ∃ f, entryNow x packet.flow = some f ∧ f.routed = true := by
       unfold scalar.TransitionState.spray_commit_injection
       rw [sprayer, net, spraying]

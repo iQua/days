@@ -44,38 +44,38 @@ theorem SprayMoves.loose {now : U64} {x z : scalar.TransitionState} (h : SprayMo
   fun _ net same => h.still net same
 
 /-- Each value that the call `m` returns has the property `P`. -/
-def Ends {α : Type} (m : Result α) (P : α → Prop) : Prop := ∀ a, m = ok a → P a
+def Yields {α : Type} (m : Result α) (P : α → Prop) : Prop := ∀ a, m = ok a → P a
 
-namespace Ends
+namespace Yields
 
 variable {α β : Type} {P : β → Prop}
 
-theorem bind {m : Result α} {f : α → Result β} (Q : α → Prop) (one : Ends m Q) (rest : ∀ a, Q a → Ends (f a) P) :
-    Ends (Std.bind m f) P := by
+theorem bind {m : Result α} {f : α → Result β} (Q : α → Prop) (one : Yields m Q) (rest : ∀ a, Q a → Yields (f a) P) :
+    Yields (Std.bind m f) P := by
   intro b run
   cases m with
   | ret a => exact rest a (one a rfl) b (by simpa using run)
   | vis e k => cases e; simp at run
   | div => simp at run
 
-theorem skip {m : Result α} {f : α → Result β} (rest : ∀ a, Ends (f a) P) : Ends (Std.bind m f) P :=
+theorem skip {m : Result α} {f : α → Result β} (rest : ∀ a, Yields (f a) P) : Yields (Std.bind m f) P :=
   bind (fun _ => True) (fun _ _ => trivial) fun a _ => rest a
 
-theorem ret {b : β} (h : P b) : Ends (ok b) P := by
+theorem ret {b : β} (h : P b) : Yields (ok b) P := by
   intro b' run
   have eq : b = b' := by simpa using run
   exact eq ▸ h
 
-theorem fail {e : Error} : Ends (.fail e) P := by intro b run; simp at run
+theorem fail {e : Error} : Yields (.fail e) P := by intro b run; simp at run
 
-theorem branch {c : Prop} [Decidable c] {m n : Result β} (one : Ends m P) (two : Ends n P) : Ends (ite c m n) P := by
+theorem branch {c : Prop} [Decidable c] {m n : Result β} (one : Yields m P) (two : Yields n P) : Yields (ite c m n) P := by
   split <;> assumption
 
-end Ends
+end Yields
 
 /-- A value that the rest of the call uses, by what is known of it. -/
-theorem Ends.given {α β : Type} {P : β → Prop} {f : α → Result β} {v : α} (Q : α → Prop) (one : Q v) (rest : ∀ a, Q a → Ends (f a) P) :
-    Ends (f v) P := rest v one
+theorem Yields.given {α β : Type} {P : β → Prop} {f : α → Result β} {v : α} (Q : α → Prop) (one : Q v) (rest : ∀ a, Q a → Yields (f a) P) :
+    Yields (f v) P := rest v one
 
 /-! ## The walk along the body of a shipped function -/
 
@@ -233,7 +233,7 @@ partial def walk (c : Context) (g : MVarId) : MetaM Unit := g.withContext do
   let type := (← instantiateMVars (← g.getType)).consumeMData
   let #[β, e, P] := type.getAppArgs | throwError "not a goal of the walk: {type}"
   let e := e.consumeMData.headBeta
-  let goal (e : Expr) := mkApp3 (mkConst ``Ends) β e P
+  let goal (e : Expr) := mkApp3 (mkConst ``Yields) β e P
   let next (e : Expr) : MetaM Unit := do walk c (← g.replaceTargetDefEq (goal e))
   if let .letE n t v b _ := e then
     match ← claimed c.x c.now t with
@@ -245,7 +245,7 @@ partial def walk (c : Context) (g : MVarId) : MetaM Unit := g.withContext do
       let one ← mkFreshExprSyntheticOpaqueMVar (mkApp Q v).headBeta
       let rest ← mkFreshExprSyntheticOpaqueMVar (← withLocalDeclD n t fun a => do
         mkForallFVars #[a] (← mkArrow (mkApp Q a).headBeta (goal (b.instantiate1 a))))
-      g.assign (mkAppN (mkConst ``Ends.given) #[t, β, P, .lam n t b .default, v, Q, one, rest])
+      g.assign (mkAppN (mkConst ``Yields.given) #[t, β, P, .lam n t b .default, v, Q, one, rest])
       leaf c one.mvarId!
       enter c rest.mvarId!
     return
@@ -258,14 +258,14 @@ partial def walk (c : Context) (g : MVarId) : MetaM Unit := g.withContext do
     match ← claimed c.x c.now α with
     | none =>
       let rest ← mkFreshExprSyntheticOpaqueMVar (← withLocalDeclD `a α fun a => mkForallFVars #[a] (goal (mkApp k a).headBeta))
-      g.assign (mkAppN (mkConst ``Ends.skip) #[α, β, P, m, k, rest])
+      g.assign (mkAppN (mkConst ``Yields.skip) #[α, β, P, m, k, rest])
       let (a, r) ← rest.mvarId!.intro1P
       if k.isAppOf ``uncurry then walk c (← open_ r a fun g _ => pure g) else walk c r
     | some Q =>
-      let one ← mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``Ends) α m Q)
+      let one ← mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``Yields) α m Q)
       let rest ← mkFreshExprSyntheticOpaqueMVar (← withLocalDeclD `a α fun a => do
         mkForallFVars #[a] (← mkArrow (mkApp Q a).headBeta (goal (mkApp k a).headBeta)))
-      g.assign (mkAppN (mkConst ``Ends.bind) #[α, β, P, m, k, Q, one, rest])
+      g.assign (mkAppN (mkConst ``Yields.bind) #[α, β, P, m, k, Q, one, rest])
       walk c one.mvarId!
       enter c rest.mvarId!
   | ``uncurry =>
@@ -276,13 +276,13 @@ partial def walk (c : Context) (g : MVarId) : MetaM Unit := g.withContext do
     else general g p
   | ``Result.ok =>
     let one ← mkFreshExprSyntheticOpaqueMVar (mkApp P args[1]!).headBeta
-    g.assign (mkAppN (mkConst ``Ends.ret) #[β, P, args[1]!, one])
+    g.assign (mkAppN (mkConst ``Yields.ret) #[β, P, args[1]!, one])
     leaf c one.mvarId!
-  | ``Result.fail => g.assign (mkAppN (mkConst ``Ends.fail) #[β, P, args[1]!])
+  | ``Result.fail => g.assign (mkAppN (mkConst ``Yields.fail) #[β, P, args[1]!])
   | ``ite =>
     let one ← mkFreshExprSyntheticOpaqueMVar (goal args[3]!)
     let two ← mkFreshExprSyntheticOpaqueMVar (goal args[4]!)
-    g.assign (mkAppN (mkConst ``Ends.branch) #[β, P, args[1]!, args[2]!, args[3]!, args[4]!, one, two])
+    g.assign (mkAppN (mkConst ``Yields.branch) #[β, P, args[1]!, args[2]!, args[3]!, args[4]!, one, two])
     walk c one.mvarId!; walk c two.mvarId!
   | _ =>
     if let some info ← getMatcherInfo? lem_ then
@@ -357,7 +357,7 @@ partial def known (c : Context) (f : Name) (args : Array Expr) : MetaM Expr := w
             pre := pre.push (← mkEq (mkApp (mkConst ``event.EventKey.time_ns) (mkApp (mkConst ``event.Event.key) v)) now)
           else if t.isAppOf ``UScalar && time && (n == `now_ns || n == `now) then pre := pre.push (← mkEq v now)
           else if let some p ← claim x now t v then pre := pre.push p
-        let concl := mkApp3 (mkConst ``Ends) ret.appArg! call Q
+        let concl := mkApp3 (mkConst ``Yields) ret.appArg! call Q
         mkForallFVars (#[x, now] ++ vars) (← pre.foldrM (fun p t => mkArrow p t) concl)
   let g ← mkFreshExprSyntheticOpaqueMVar statement
   let (_, m) ← g.mvarId!.intros
@@ -369,7 +369,7 @@ partial def known (c : Context) (f : Name) (args : Array Expr) : MetaM Expr := w
       let now := locals[1]!.toExpr
       let #[β, e, P] := (← instantiateMVars (← m.getType)).getAppArgs | throwError "?"
       let e' := (body.instantiateLevelParams d.levelParams (d.levelParams.map fun _ => Level.zero)).beta e.getAppArgs
-      walk { x := x, now := now, memo := c.memo } (← m.replaceTargetDefEq (mkApp3 (mkConst ``Ends) β e' P))
+      walk { x := x, now := now, memo := c.memo } (← m.replaceTargetDefEq (mkApp3 (mkConst ``Yields) β e' P))
   catch err => throwError "{f}:\n{err.toMessageData}"
   let value ← instantiateMVars g
   if value.hasMVar then throwError "{f}: a goal is left"
