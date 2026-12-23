@@ -458,7 +458,7 @@ theorem staged_sends {brings : Raw → Seen} {marks : Mark} {carried : Nat → N
     rw [now.occurs.image] at size step
     have timely := good.2
     simp only [SourceProof.next, status, SourceProof.status] at timely
-    exact ⟨time, d, place, g, g', c, nodes, next, count, out, generators, came, length, at', flow, kind, token, timely.1, due ▸ timely.2, size,
+    exact ⟨time, d, place, g, g', c, nodes, next, count, out, generators, came, sized.1, plain, found, length, at', flow, kind, token, timely.1, due ▸ timely.2, size, step,
       (constant_emits step kind length good).1, counted, stored, follows⟩
 
 end DispatchProof.OnSpec
