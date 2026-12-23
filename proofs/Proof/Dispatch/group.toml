@@ -157,6 +157,8 @@ imports = [
   "Proof.Dispatch.OnSpec.SprayFeedbackWitness",
   "Proof.Dispatch.OnSpec.SprayModes",
   "Proof.Dispatch.OnSpec.SprayModesWitness",
+  "Proof.Dispatch.OnSpec.Service",
+  "Proof.Dispatch.OnSpec.SwitchStep",
   "Proof.Dispatch.OnSpec.MeteredPort",
   "Proof.Dispatch.OnSpec.MeteredTakes",
   "Proof.Dispatch.OnSpec.MeteredHost",

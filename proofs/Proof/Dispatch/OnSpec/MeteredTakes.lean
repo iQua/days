@@ -1,4 +1,5 @@
 import Proof.Dispatch.OnSpec.MeteredPort
+import Proof.Dispatch.OnSpec.Service
 
 /-! # Arrivals at a switch in a run with HPCC, and the PFC state of its switches
 
@@ -126,16 +127,16 @@ theorem Monitored.metered {net : image.SimulationImage} (on : r.HPCC = true) (po
 theorem metered_step (on : r.HPCC = true) (port : OnSpec.Port a.key.time_ns.val input) (phase : a.key.phase.val = eventPhase (kind a.kind))
     (classes : Classed r.net) (good : Monitored r.net ⟨id, .switch, slot⟩ input)
     (call : bodies r h h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    StampedSends (HostArm.pathsOf r.values.chosen) r.values.carried a input res ∨
+    a.kind = .TxReady ∧ StampedSends (HostArm.pathsOf r.values.chosen) r.values.carried a input res ∨
       a.kind = .RemoteArrival ∧ RecordedTakes (HostArm.pathsOf r.values.chosen) r.values.content r.values.carried a mark input res ∨
-      SwitchEnds a input res ∨
+      a.kind = .TxComplete ∧ SwitchEnds a input res ∨
       SwitchRests a input ∧ res.nextState.privateState.rest = input.privateState.rest := by
   have classes : Classed input.privateState.rest.net := good.1 ▸ classes
   have serve {h : model.TransitionHandler} (call : Serves r.image r.port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :=
-    stamped_sends on port classes good.2 call
+    (stamped_sends on port classes good.2 call).imp_left (And.intro (serves_ready call))
   have complete {h : model.TransitionHandler}
       (call : Completes r.image (ports (HostArm.finishing r.HPCC)) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :=
-    switch_ends port call
+    (switch_ends port call).imp_left (And.intro (by obtain ⟨_, _, _, _, _, _, _, kind, _⟩ := call; exact kind))
   cases h with
   | HostTxReady => exact (serve call).imp_right fun rests => .inr (.inr rests)
   | SwitchTxReady => exact (serve call).imp_right fun rests => .inr (.inr rests)
