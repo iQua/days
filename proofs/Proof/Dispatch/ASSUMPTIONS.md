@@ -26,7 +26,7 @@ in every mode and, in Full observation, the recorded packets, the departures and
   the protocols. Each step of a run without Swift has a row of `OnSpec` ([OnSpec.lean](OnSpec.lean)), and each step of a run with
   Swift a row of `SwiftOnSpec`. There is no list of exceptions. The row of a protocol says that the step is one of its specification. Each row
   names its event and what must hold before the step, and it fixes the result: the state of the LP, the events that the step sends, and the
-  timer that it cancels. What a row leaves free is fixed elsewhere:
+  timer that it cancels. Two things that the rows leave free are fixed elsewhere, and the rows of Swift and the rows with stages have three more exceptions (below):
   - The packet references, the departures, the arrivals and the records of a step: `whole_run`.
   - The look-up table of the stages (`index`) in the rows for data at a receiver and in the rows with stages. It is not a part of a protocol.
     In each state of a run it agrees with the stages of the host (`Still.indexed` in [Facts.lean](Facts.lean)).
@@ -48,11 +48,14 @@ in every mode and, in Full observation, the recorded packets, the departures and
 - *The byte counter of HPCC* is defined for switch ports on a forward HPCC route. At any other port the shipped code leaves
   the counter as it is; the row (`Counts`) proves this, and that no HPCC data packet leaves there. It is a statement about the code
   and not a step of `HpccSpec`.
-- *The rows of Swift and the rows with stages* fix the whole result of a step, and a shared row holds in a run with Swift only if no step
-  of Swift is due (`Foreign`, [SwiftRun.lean](OnSpec/SwiftRun.lean)). Seven wrong steps are proved to have no row
-  ([SwiftWrongSteps.lean](OnSpec/SwiftWrongSteps.lean), [StagedWrongSteps.lean](OnSpec/StagedWrongSteps.lean)). Two more parts of the host are
-  free in these rows. The byte `ncwnd_direction` of a sender is fixed only as the direction that `SwiftSpec` reads from it. The place in the
-  ring where the reservations of a receiver begin, and the unused places, are free: `receiverStateOf` reads the reservations in their order.
+- *The rows of Swift and the rows with stages* fix the whole result of a step, except four things. In a run with Swift, a shared row
+  holds only if no step of Swift is due (`Foreign`, [SwiftRun.lean](OnSpec/SwiftRun.lean)). Seven wrong steps are proved to have no row
+  ([SwiftWrongSteps.lean](OnSpec/SwiftWrongSteps.lean), [StagedWrongSteps.lean](OnSpec/StagedWrongSteps.lean)). The four
+  exceptions are these. The byte `ncwnd_direction` of a sender is fixed only as the direction that `SwiftSpec` reads from it. The place in the
+  ring where the reservations of a receiver begin, and the unused places, are free: `receiverStateOf` reads the reservations in their
+  order, and `Ringed` fixes the length of the ring in each state of a run.
+  If an event moves no counter of a stage, a stage that was ready before may start or wait (`Feeds`).
+  The look-up table of the stages is free, and `Still.indexed` says that it agrees with the stages in each state of a run.
 - *Spraying*: `spraying_on_spec` ([SprayModes.lean](OnSpec/SprayModes.lean)) covers a whole run in all four modes. Each call changes
   the sprayer by steps of the specification. Each choice on record is one that the image has, one that the specification drew for the packet, or
   a copy for a reply of the choice of its data packet (`ChoiceOf`). A path that the engine decodes for a stored packet is the one of the choice on record. This
