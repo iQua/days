@@ -16,11 +16,13 @@ open LocalProof (Held)
 
 def nodes : List image.NodeDescriptor := [⟨0#u64, .Host, 0#u32⟩, ⟨1#u64, .Host, 1#u32⟩, ⟨2#u64, .Switch, 0#u32⟩, ⟨3#u64, .Switch, 1#u32⟩]
 def n₀ : image.NodeDescriptor := ⟨0#u64, .Host, 0#u32⟩
+def n₁ : image.NodeDescriptor := ⟨1#u64, .Host, 1#u32⟩
 def n₂ : image.NodeDescriptor := ⟨2#u64, .Switch, 0#u32⟩
 def n₃ : image.NodeDescriptor := ⟨3#u64, .Switch, 1#u32⟩
 def links : List image.LinkDescriptor := [
   ⟨0#u64, 0#u64, 2#u64, 8000000000#u64, 0#u64⟩, ⟨1#u64, 2#u64, 3#u64, 8000000000#u64, 0#u64⟩, ⟨2#u64, 3#u64, 1#u64, 8000000000#u64, 0#u64⟩]
-def flows : List image.FlowDescriptor := [⟨0#u64, 0#u64, 1#u64, 0#u8, 0#u8, true, vec [0#u64, 1#u64, 2#u64], vec []⟩]
+def flows : List image.FlowDescriptor := [⟨0#u64, 0#u64, 1#u64, 0#u8, 0#u8, true, vec [0#u64, 1#u64, 2#u64], vec []⟩,
+  ⟨1#u64, 1#u64, 0#u64, 0#u8, 0#u8, false, vec [], vec []⟩]
 def net : image.SimulationImage :=
   ⟨1000#u64, vec nodes, vec [], vec [], vec flows, vec [], vec links, vec [], vec [], 16#u64, vec [], vec [], slice [], none⟩
 

@@ -188,5 +188,15 @@ theorem loop₂' {ι κ υ : Type} {q : ι → κ → υ → Prop} {R : ι → �
       Lean.Order.admissible_apply (fun _ x => ∀ k, q i j k → Agree (R i j k) x (m' i j k)) j <|
       Lean.Order.admissible_pi _ fun _ => Lean.Order.admissible_pi _ fun _ => admits _
 
+theorem loop₃' {ι κ υ τ : Type} {q : ι → κ → υ → τ → Prop} {R : α → β → Prop} {m' : ι → κ → υ → τ → Result β} :
+    Lean.Order.admissible fun f : ι → κ → υ → Result α => ∀ i j k t, q i j k t → Agree R (f i j k) (m' i j k t) :=
+  Lean.Order.admissible_pi _ fun i =>
+    Lean.Order.admissible_apply (fun _ (g : κ → υ → Result α) => ∀ j k t, q i j k t → Agree R (g j k) (m' i j k t)) i loop₂'
+
+theorem loop₄' {ι κ υ τ ω : Type} {q : ι → κ → υ → τ → ω → Prop} {R : α → β → Prop} {m' : ι → κ → υ → τ → ω → Result β} :
+    Lean.Order.admissible fun f : ι → κ → υ → τ → Result α => ∀ i j k t u, q i j k t u → Agree R (f i j k t) (m' i j k t u) :=
+  Lean.Order.admissible_pi _ fun i =>
+    Lean.Order.admissible_apply (fun _ (g : κ → υ → τ → Result α) => ∀ j k t u, q i j k t u → Agree R (g j k t) (m' i j k t u)) i loop₃'
+
 end Agree
 end LocalProof

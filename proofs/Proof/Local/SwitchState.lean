@@ -202,8 +202,11 @@ theorem new_cell {owned w : Prop} {a₀ b₀ : Option Entry} {d : Packet} {t : O
     · cases no
   · simp only [sent, Option.elim_none] at count ⊢; omega
 
+/-- Both packet tables have the packet, and nobody transmits it. -/
+def New (ps ps' : Packets) (p : event.PayloadId) : Prop := Held True (specOf storeView ps p.val) (specOf storeView ps' p.val)
+
 @[agree] theorem enter_agree {ps ps' : Packets} {packet time} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps') :
-    Agree (Step fun _ _ x y => Twin n A o { g with packets := x } { l with packets := y })
+    Agree (Step fun _ _ x y => Twin n A o { g with packets := x } { l with packets := y } ∧ New x y packet.id)
       (scalar.residency.enter StoreProof.shippedStore ps packet time) (scalar.residency.enter StoreProof.shippedStore ps' packet time) := by
   subst h h'
   rintro ⟨_, ps⟩ ⟨_, ps'⟩ x y _ _ rfl rfl
@@ -216,7 +219,10 @@ theorem new_cell {owned w : Prop} {a₀ b₀ : Option Entry} {d : Packet} {t : O
     exact ⟨rfl, fun p => rfl⟩
   have ⟨gone, x⟩ := put one
   have ⟨gone', y⟩ := put two
-  refine T.restore inv inv' fun q H M => ?_
+  refine ⟨T.restore inv inv' fun q H M => ?_, ?_⟩
+  swap
+  · unfold New; rw [x, y, ite_eq_left rfl, ite_eq_left rfl]
+    exact (new_cell (owned := True) ⟨rfl, nofun, nofun, nofun, nofun⟩).1
   rw [x, y]
   by_cases h : q = packet.id.val
   · subst h

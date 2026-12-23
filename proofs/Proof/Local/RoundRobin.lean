@@ -34,10 +34,6 @@ theorem near_deref (h : Nears v.val v'.val) : Nears (alloc.vec.Vec.deref v).val 
 @[agree] theorem near_index_vec {i} (h : Nears v.val v'.val) : Agree Near (alloc.vec.Vec.index one v i) (alloc.vec.Vec.index one v' i) :=
   fun _ _ x y => near_get h (vec_get x) (vec_get y)
 
-/-- A row pushed to a table that is outside the relation. -/
-@[agree] theorem push_agree {α : Type} {v w : alloc.vec.Vec α} {a b : α} : Agree (fun _ _ => True) (alloc.vec.Vec.push v a) (alloc.vec.Vec.push w b) :=
-  fun _ _ _ _ => trivial
-
 @[agree] theorem near_push {a b : Packet} (h : Nears v.val v'.val) (near : Near a b) :
     Agree (fun x y => Nears x.val y.val) (alloc.vec.Vec.push v a) (alloc.vec.Vec.push v' b) := fun x y one two => by
   have grow : ∀ {v : alloc.vec.Vec Packet} {a x}, alloc.vec.Vec.push v a = ok x → x.val = v.val ++ [a] := fun {v a x} h => by

@@ -1,5 +1,6 @@
 imports = [
   "Proof.Local.ReadyCase",
+  "Proof.Local.TcpCase",
   "Proof.Local.Witness",
 ]
 checks = []
@@ -15,8 +16,11 @@ results = [
   "LocalProof.switch_tx_complete_elsewhere",
   "LocalProof.switch_tx_ready_same",
   "LocalProof.switch_tx_ready_elsewhere",
+  "LocalProof.tcp_arrival_same",
+  "LocalProof.tcp_arrival_elsewhere",
   "LocalCase.host_case",
   "LocalCase.switch_case",
   "LocalCase.departure_case",
   "LocalCase.ready_case",
+  "LocalCase.ack_case",
 ]

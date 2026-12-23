@@ -24,6 +24,21 @@ theorem within (n : ℕ) (small : Nat.ble n 4294967295 = true) : (n ≤ Std.Usiz
 theorem run_bind {α β : Type} {p : Result α} {k : α → Result β} {a b} (h : p = ok a) (h' : k a = ok b) : (do let x ← p; k x) = ok b := by
   subst h; simpa using h'
 
+/-! Values of the library on literals. -/
+
+theorem bit (b : Bool) : UScalar.cast_fromBool .U64 b = if b then 1#u64 else 0#u64 := by cases b <;> (apply UScalar.eq_of_val_eq; rfl)
+
+theorem drop (a b : ℕ) (ha : a ≤ UScalar.cMax .U64) (hb) : core.num.U64.saturating_sub (UScalar.ofNat a ha) (UScalar.ofNat b hb) = UScalar.ofNat (a - b) (by omega) := by
+  have : a - b < 18446744073709551616 := by have : UScalar.cMax .U64 = 18446744073709551615 := rfl; omega
+  apply UScalar.eq_of_val_eq; exact (congrArg (· % 2 ^ 64) (Nat.zero_max _)).trans (Nat.mod_eq_of_lt this)
+
+theorem rise (a b : ℕ) (ha : a ≤ UScalar.cMax .U64) (hb) : core.num.U64.saturating_add (UScalar.ofNat a ha) (UScalar.ofNat b hb) =
+    UScalar.ofNat (min 18446744073709551615 (a + b)) (Nat.min_le_left _ _) := by
+  have : min 18446744073709551615 (a + b) < 18446744073709551616 := by omega
+  apply UScalar.eq_of_val_eq
+  change min (UScalar.max .U64) (a + b) % 2 ^ 64 = _
+  rw [show UScalar.max .U64 = 18446744073709551615 by scalar_tac]; exact Nat.mod_eq_of_lt this
+
 open Lean Meta Elab Tactic
 
 /-- A value that `simp` computes, with the proof. -/
@@ -77,8 +92,9 @@ partial def valueOf (compute : Compute) (m : Expr) : MetaM (Expr × Expr) := do
         let some (_, _, m') := (← inferType h).eq? | throwError "no equation"
         return ← then' m' h
     let (m', h) ← compute m
-    if m' == m then throwError "no step: {m}"
-    then' m' h
+    if m' != m then return ← then' m' h
+    let some m' ← withDefault <| unfoldDefinition? m | throwError "no step: {m}"
+    then' (← whnfR m') (← mkEqRefl m)
   | none => throwError "no program: {m}"
 
 /-- The definitions of a case that an expression uses. -/
@@ -99,7 +115,7 @@ elab "runs" "[" known:Lean.Parser.Tactic.simpLemma,* "]" : tactic => withMainCon
   let some (_, m, v) := (← instantiateMVars (← getMainTarget)).eq? | throwError "no equation"
   let lists := (← getEnv).constants.fold (init := #[]) fun l n c =>
     if ((`RustTime.alloc.collections.vec_deque).isPrefixOf n || (`RustTime.alloc.collections.btree.map).isPrefixOf n) && !n.isInternal && c.isDefinition then l.push n else l
-  let names := (← constants m) ++ lists ++ #[``Std.Array.to_slice_mut, ``Std.Array.to_slice, ``Std.Array.empty, ``Std.Array.from_slice, ``length_lit, ``within,
+  let names := (← constants m) ++ lists ++ #[``Std.Array.to_slice_mut, ``Std.Array.to_slice, ``Std.Array.empty, ``Std.Array.from_slice, ``length_lit, ``within, ``bit, ``drop, ``rise, ``core.cmp.impls.OrdU64.min, ``core.cmp.impls.OrdU64.max, ``core.cmp.impls.OrdU64.clamp, ``UScalar.clamp,
     ``DispatchProof.SwitchArm.copied, ``core.cmp.PartialOrd.le.trait_default, ``core.cmp.PartialOrd.lt.trait_default, ``core.cmp.PartialOrd.le.default,
     ``core.cmp.PartialOrd.lt.default, ``core.cmp.PartialOrd.le_body, ``core.cmp.PartialOrd.lt_body, ``core.cmp.impls.OrdU16.cmp, ``alloc.vec.Vec.resize,
     ``alloc.vec.Vec.length, ``alloc.vec.Vec.with_capacity, ``List.resize, ``core.option.OptionShared0T.copied, ``event.PayloadId.Insts.CoreMarkerCopy]

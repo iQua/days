@@ -16,6 +16,10 @@ open StoreProof (StoreInv payloadOf storeView specOf Refines)
 
 variable {n : Node} {A : Nat → Prop} {o : State × State} {g l : State}
 
+/-- A row pushed to a table that is outside the relation. -/
+@[agree] theorem push_agree {α : Type} {v w : alloc.vec.Vec α} {a b : α} : Agree (fun _ _ => True) (alloc.vec.Vec.push v a) (alloc.vec.Vec.push w b) :=
+  fun _ _ _ _ => trivial
+
 /-! ## The slot -/
 
 @[agree] theorem slot_agree (T : Twin n A o g l) : Agree (Both fun a b => a = home n ∧ b = 0#usize)
@@ -100,10 +104,10 @@ theorem swifts_stored {h : scalar.HostStore} {k : Usize} {s i back} (E : HostArm
   unfold swifts; rw [same]
 
 /-- **Both engines store the same host.** The packets that now wait there did so before, or both engines
-    have them. The index finds the same flows. -/
-@[write] theorem Twin.host (T : Twin n A o g l) (E : HostArm.Entered g.hosts (home n) s i b) (F : HostArm.Entered l.hosts 0#usize s i b')
+    have them. The index finds the same flows. The rows of mechanisms are outside the relation. -/
+@[write] theorem Twin.host {r r'} (T : Twin n A o g l) (E : HostArm.Entered g.hosts (home n) s i b) (F : HostArm.Entered l.hosts 0#usize s i b')
     (keep : j.index.generators_by_flow = i.index.generators_by_flow) (queue : ∀ p ∈ v.queue.contents, p ∈ s.queue.contents ∨ Held True (packets g p.val) (packets l p.val)) :
-    Twin n A o { g with hosts := b (some (v, j)) } { l with hosts := b' (some (v, j)) } :=
+    Twin n A o { g with hosts := b (some (v, j)), mechanism_transitions := r } { l with hosts := b' (some (v, j)), mechanism_transitions := r' } :=
   have now := (seat_stored F v j 0).trans (ite_eq_left rfl)
   { T with
     hosts := T.hosts.put (seat_entered F) (seat_stored E v j) now
@@ -116,9 +120,9 @@ theorem swifts_stored {h : scalar.HostStore} {k : Usize} {s i back} (E : HostArm
       exact (queue q mem).elim (fun h => (T.held _).waits (waiting_entered F ▸ List.mem_map_of_mem h)) fun H => H.waits trivial⟩ }
 
 /-- The same for a write that keeps the queue. -/
-@[write] theorem Twin.host' (T : Twin n A o g l) (E : HostArm.Entered g.hosts (home n) s i b) (F : HostArm.Entered l.hosts 0#usize s i b')
+@[write] theorem Twin.host' {r r'} (T : Twin n A o g l) (E : HostArm.Entered g.hosts (home n) s i b) (F : HostArm.Entered l.hosts 0#usize s i b')
     (keep : j.index.generators_by_flow = i.index.generators_by_flow) (queue : v.queue = s.queue) :
-    Twin n A o { g with hosts := b (some (v, j)) } { l with hosts := b' (some (v, j)) } :=
+    Twin n A o { g with hosts := b (some (v, j)), mechanism_transitions := r } { l with hosts := b' (some (v, j)), mechanism_transitions := r' } :=
   T.host E F keep fun _ mem => .inl (queue ▸ mem)
 
 /-! ## The packet store -/

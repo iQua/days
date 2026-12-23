@@ -196,11 +196,6 @@ end drain
 /-- The packets that may leave, up to the congestion bit. -/
 abbrev Alikes (a b : scalar.pfc.order.Eligible) : Prop := a.slots = b.slots ∧ Nears a.packets.val b.packets.val
 
-theorem Agree.loop₃' {α β ι κ υ τ : Type} {q : ι → κ → υ → τ → Prop} {R : α → β → Prop} {m' : ι → κ → υ → τ → Result β} :
-    Lean.Order.admissible fun f : ι → κ → υ → Result α => ∀ i j k t, q i j k t → Agree R (f i j k) (m' i j k t) :=
-  Lean.Order.admissible_pi _ fun i =>
-    Lean.Order.admissible_apply (fun _ (g : κ → υ → Result α) => ∀ j k t, q i j k t → Agree R (g j k) (m' i j k t)) i Agree.loop₂'
-
 theorem candidates_agree {S S' U W : Type} {C F K} {sets left right slots ps ps' i} {c : S} {c' : S'} {k k' : W}
     {F' : core.ops.function.Fn S' event.PayloadId (core.result.Result Packet scalar.ExecutionError)}
     (same : ∀ p, Agree (Both Near) (F.call c p) (F'.call c' p)) (class' : ∀ p, Agree (Both Eq) (K.call k p) (K.call k' p)) (h : Nears ps.val ps'.val) :

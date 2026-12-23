@@ -197,11 +197,17 @@ partial def settle (goal : MVarId) : MetaM (List MVarId) := goal.withContext do
     return left ++ (if ← w.isAssigned then [] else [w])
   | some c =>
     if let some ls := (writes.getState (← getEnv)).find? c then
+      -- A write lemma names the tables, so the fields of the states must be visible.
+      let type ← mkAppN type.getAppFn <$> type.getAppArgs.mapM fun x => do
+        let x ← whnfR x
+        if ← isValue x then mkAppN x.getAppFn <$> x.getAppArgs.mapM fun y => whnfR y else return x
+      let goal ← goal.replaceTargetDefEq type
       let mut found := none
+      let mut open' := 0
       for l in ls do
         if let some gs ← written goal type c l then
           if gs.isEmpty then return []
-          found := some l
+          if found.isNone || gs.length < open' then (found, open') := (some l, gs.length)
       if let some l := found then if let some gs ← written goal type c l true then return gs
       return [goal]
     if isStructure (← getEnv) c then return ← (← goal.constructor).flatMapM settle
@@ -330,6 +336,9 @@ def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext d
   let goal ← goal.replaceTargetDefEq (mkAppN (.const ``Agree u) #[α, β, r, x, y])
   let ruled := fun (n : Name) => do
     observing? (withReducible (goal.apply (← mkConstWithFreshMVarLevels n)))
+  let ruled' := fun (n : Name) => do
+    if let some gs ← ruled n then return some gs
+    observing? (goal.apply (← mkConstWithFreshMVarLevels n))
   let isOk := fun (e : Expr) => e.isAppOf ``Result.ok
   let inner := fun (e : Expr) => if e.isAppOf ``Std.bind then some e.getAppArgs[2]! else none
   -- A program that has returned.
@@ -351,11 +360,11 @@ def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext d
       if done.isSome then return some []
   -- A step that needs no reading.
   if let some m := inner x then
-    if isOk m then return ← ruled ``Agree.okL
+    if isOk m then return ← ruled' ``Agree.okL
     if m.isAppOf ``Std.bind then return ← ruled ``Agree.assocL
     if m.isAppOf ``Result.fail then return ← ruled ``Agree.failed'
   if let some m := inner y then
-    if isOk m then return ← ruled ``Agree.okR
+    if isOk m then return ← ruled' ``Agree.okR
     if m.isAppOf ``Std.bind then return ← ruled ``Agree.assocR
   if x.isAppOf ``Result.fail then return ← ruled ``Agree.failed
   -- A value that the programs read.
@@ -420,6 +429,12 @@ def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext d
     if x.isAppOf ``Std.bind || y.isAppOf ``Std.bind then return none
     return ← ruled ``Agree.tail
   if ← withReducible (isDefEq m m') then
+    -- A definition that only names a value is replaced by the value.
+    if let some v ← unfoldDefinition? m then
+      let v ← norm v
+      if isOk v then
+        return some [← goal.replaceTargetDefEq (mkAppN (.const ``Agree u) #[α, β, r,
+          mkAppN x.getAppFn (x.getAppArgs.set! 2 v), mkAppN y.getAppFn (y.getAppArgs.set! 2 v)])]
     let goal ← goal.replaceTargetDefEq (mkAppN (.const ``Agree u)
       #[α, β, r, x, mkAppN y.getAppFn (y.getAppArgs.set! 2 m)])
     let some [g] ← (observing? (withReducible (goal.apply (← mkConstWithFreshMVarLevels ``Agree.both)))) | return none

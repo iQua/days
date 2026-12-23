@@ -2,15 +2,16 @@
 
 A worker of the multicore engine calls the same event handlers as the serial engine, on a state that
 holds one LP: `local_node = some n`, and the tables of `n` at slot 0. This folder proves, for four of the
-nine handlers, that such a call does what the serial call does. It says nothing yet about a whole multicore run.
+nine handlers and for the arrival of a TCP packet at a host, that such a call does what the serial call does.
+It says nothing yet about a whole multicore run.
 
 ## What is proved
 
 `Part n g l` ([Part.lean](Part.lean)) says that the worker's state `l` is the part of the serial state
-`g` that belongs to `n`. For `host_tx_complete`, `switch_remote_arrival`, `switch_tx_complete` and
-`switch_tx_ready_with`:
+`g` that belongs to `n`. For `host_tx_complete`, `switch_remote_arrival`, `switch_tx_complete`,
+`switch_tx_ready_with`, and `host_remote_arrival` with a segment or an acknowledgment of TCP:
 
-- *At `n` itself* (the theorems with the ending `_same`): both calls emit the same events, add the same records, and `Part n` holds again.
+- *At `n` itself* (the theorems with the ending `_same`): both calls emit the same events, cancel the same retransmission timers, add the same records, and `Part n` holds again.
 - *At another LP `m`* (the ending `_elsewhere`): the serial call keeps `Part n`, also while `n` still transmits
   the packet that arrives at `m`, and when `n` has received the packet that `m` completes. This follows from the first
   statement by `Twin.keeps`, for any handler that has it.
@@ -22,14 +23,17 @@ network and states that meet all premises. The arrival and the completions in it
 ECN ramp, and [ReadyCase.lean](ReadyCase.lean) starts a packet at a DRR port. Both are in `Full`, without PFC and credits.
 No call with WFQ, PFC or credits is evaluated.
 
+An arrival of TCP covers what follows it at the host: the transition of the sender, new and repeated segments,
+the reply, the ledger of sent segments, timers, and the stages of a collective that it completes or starts.
+[TcpCase.lean](TcpCase.lean) has an acknowledgment that takes a segment out of the ledger and sends a new one.
+
 ## Limits of the statements
 
 - **Both calls must return.** The final theorem will say: "if the serial run and the multicore run both
-  return without an error, their results are equal". Open is that the call on the worker's state returns
-  whenever the serial one does. It needs three more facts in `Part`: the worker has each packet that waits
+  return without an error, their results are equal". The theorems do not say that the worker's call returns
+  whenever the serial one does. This would need three more facts in `Part`: the worker has each packet that waits
   or is in service at a switch `n` or is in service at a host `n`, its lists of records are not longer than the serial ones, and its packet table has
-  room. The walk through the two programs stays the same, but each lemma about a table, a packet or a list
-  must also say that the second call returns.
+  room.
 - **The other worker's call returned as well**, in the theorems about another LP. This is the same limit.
 - **`share`, `away` and `fresh` are premises.** They must follow from an invariant of the whole round:
   - For each packet, the serial count of its transmissions is the sum of the counts at all workers. This gives `share`.
@@ -37,6 +41,11 @@ No call with WFQ, PFC or credits is evaluated.
     This gives `away`.
   - A worker takes a received packet into its table with the count 0, and refuses one that it has already. This
     gives `fresh`.
+- **`out`: a packet that arrives does not wait at the host.** The arrival takes the packet out of the worker's
+  table, and `Part` says that each waiting packet is there. The two queues are equal, so this is a fact about the serial state alone, and
+  the serial proofs have it (`away` in [ArrivalArm.lean](../Dispatch/ArrivalArm.lean)).
+- **`tcp`: the packet is a segment or an acknowledgment of TCP.** This is one case of the arrival, not a fact about a
+  run. The other kinds of packets need theorems of their own.
 - **Taking a received packet into the table** is not covered. There the copy in the message must equal the serial
   packet, because `Part` asks for an exact copy of a packet that the worker does not transmit.
 - **No spraying, no HPCC and no Swift.** Each theorem has the premise `g.spray = none`. The theorems about
