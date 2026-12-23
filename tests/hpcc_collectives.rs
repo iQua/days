@@ -37,6 +37,11 @@ flow_count = 4
 sources = [0, 2, 1, 3]
 sinks = [2, 1, 3, 0]
 "#;
+const RING_OF_THREE: &str = r#"collective_type = "RingAllReduce"
+flow_count = 3
+sources = [0, 1, 2]
+sinks = [1, 2, 0]
+"#;
 const RING_OF_TWO: &str = r#"collective_type = "RingAllReduce"
 flow_count = 2
 sources = [0, 1]
@@ -431,4 +436,37 @@ fn the_trace_describes_hpcc_stages_as_roce_carriers() {
         }
         assert_eq!(compute_rows.len(), computes, "{name}");
     }
+}
+
+/// The LeanGuard campaign (`lean/scripts/run-days-collective-campaign.sh`) accepts this trace and
+/// rejects its mutations. The path from host 2 to host 0 crosses one switch more than the others,
+/// and each switch adds telemetry to the packet, so this ring has two pacing intervals.
+/// Set `DAYS_UPDATE_COLLECTIVE_TRACE_FIXTURES=1` to regenerate.
+#[test]
+fn the_ring_certificate_is_the_scalar_trace() {
+    let line_of_three = "edges = [[0, 1], [1, 2]]\nhosts = [0, 1, 2]";
+    let scenario = (
+        "ring of three",
+        line_of_three,
+        256,
+        PLAIN,
+        RING_OF_THREE,
+        3_000,
+    );
+    let image = lower(scenario);
+    let full = run_scalar_with_observations(&image, None, ObservationMode::Full).expect("Scalar");
+    let records = full
+        .diagnostics
+        .expect("Full diagnostics")
+        .mechanism_transitions;
+    let csv = collective_transitions_csv(&records, &image).expect("the trace");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("lean/fixtures/days/protocols/collective_hpcc_ring_executor_accept.csv");
+    if std::env::var_os("DAYS_UPDATE_COLLECTIVE_TRACE_FIXTURES").is_some() {
+        std::fs::write(&path, &csv).expect("write the certificate");
+    }
+    assert_eq!(
+        csv,
+        std::fs::read_to_string(path).expect("read the certificate")
+    );
 }
