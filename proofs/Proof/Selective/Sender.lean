@@ -803,7 +803,7 @@ theorem apply_selective_ack_core {g r s} (h : SenderInv g r s) (hcm : CursorLeMi
               una_ord := i6, acked := s6, pending_repairs := s7, pending_repair_count := i7,
               repair_cursor := i9 })) = ok (res, r', s') ∧
       ((res = .Err () ∧ ¬(s.timer_generation.val + 1 ≤ U64.max ∧ nowNs.val + r.rto_ns.val ≤ U64.max)) ∨
-      ∃ upd, res = .Ok (some upd) ∧ SenderInv g r' s' ∧
+      ∃ upd, res = .Ok (some upd) ∧ upd.old_snd_una = r.snd_una ∧ SenderInv g r' s' ∧
       CursorLeMin s' ∧
       (if s.exhausted then r' = r ∧ s' = s ∧ upd.una_advanced = false ∧
           upd.superseded_deadline_ns = none ∧ upd.armed_deadline_ns = none
@@ -1241,7 +1241,7 @@ theorem apply_selective_ack_core {g r s} (h : SenderInv g r s) (hcm : CursorLeMi
         obtain ⟨dl1, hdl1, vdl1⟩ := success (U64.add_spec (x := nowNs) (y := r.rto_ns) hnowFit)
         have hchk_d : U64.checked_add nowNs r.rto_ns = some dl1 := u64_checked_add_of_add hdl1
         simp only [hrem', ↓reduceIte, hchk_d, bind_ok]
-        refine ⟨_, _, _, rfl, .inr ⟨_, rfl, ?_, hcm_next, ?_⟩⟩
+        refine ⟨_, _, _, rfl, .inr ⟨_, rfl, rfl, ?_, hcm_next, ?_⟩⟩
         · refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
             hlena_out, hlenr_out, by dsimp only; omega, h.2.2.2.2.2.2.2.2.2.1, hspan_out,
             vsndUna, h.2.2.2.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
@@ -1255,7 +1255,7 @@ theorem apply_selective_ack_core {g r s} (h : SenderInv g r s) (hcm : CursorLeMi
             fun _ => ⟨rfl, vgen1, by simp [hrem, vdl1]⟩, fun heq => by omega, fun _ => rfl, ⟨_, _, rfl⟩, _, _, _, _, _, _, _, _, rfl⟩
       · have hnotrem : ¬ unaOut < s.high_ord := by rw [UScalar.lt_equiv, vunaOut]; omega
         simp only [hnotrem, ↓reduceIte]
-        refine ⟨_, _, _, rfl, .inr ⟨_, rfl, ?_, hcm_next, ?_⟩⟩
+        refine ⟨_, _, _, rfl, .inr ⟨_, rfl, rfl, ?_, hcm_next, ?_⟩⟩
         · refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
             hlena_out, hlenr_out, by dsimp only; omega, h.2.2.2.2.2.2.2.2.2.1, hspan_out,
             vsndUna, h.2.2.2.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
@@ -1270,7 +1270,7 @@ theorem apply_selective_ack_core {g r s} (h : SenderInv g r s) (hcm : CursorLeMi
     · have hnotadv : ¬ unaOut > s.una_ord := by rw [gt_iff_lt, UScalar.lt_equiv, vunaOut]; omega
       have hcp_eq : cp.1 = s.una_ord.val := by omega
       simp only [hnotadv, ↓reduceIte]
-      refine ⟨_, _, _, rfl, .inr ⟨_, rfl, ?_, hcm_next, ?_⟩⟩
+      refine ⟨_, _, _, rfl, .inr ⟨_, rfl, rfl, ?_, hcm_next, ?_⟩⟩
       · refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
           hlena_out, hlenr_out, by dsimp only; omega, h.2.2.2.2.2.2.2.2.2.1, hspan_out,
           vsndUna, h.2.2.2.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
@@ -1284,7 +1284,7 @@ theorem apply_selective_ack_core {g r s} (h : SenderInv g r s) (hcm : CursorLeMi
           by rw [vunaOut, hsetr4], by simp [hadv], fun hlt => by omega,
           fun _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, fun hlt => by omega, ⟨_, _, rfl⟩, _, _, _, _, _, _, _, _, rfl⟩
   · simp only [↓reduceIte]
-    exact ⟨_, r, s, rfl, .inr ⟨_, rfl, h, hcm, rfl, rfl, rfl, rfl, rfl⟩⟩
+    exact ⟨_, r, s, rfl, .inr ⟨_, rfl, rfl, h, hcm, rfl, rfl, rfl, rfl, rfl⟩⟩
 
 /-- Shipped `apply_selective_ack` refines `SelectiveSpec.onAck`:
 - rejects malformed / unaligned / illegal-anchor ACKs with zero state change,
@@ -1456,7 +1456,7 @@ theorem apply_selective_ack_refines {g r s} (h : SenderInv g r s) (hcm : CursorL
           · simp only [hleg, ↓reduceIte]
             obtain ⟨_, r', s', hcore, hpost⟩ :=
               apply_selective_ack_core h hcm hdr cackU trigU sackBaseU nowNs hleg
-            obtain ⟨upd, rfl, hinv', hcm', hpost⟩ := hpost.resolve_left fun bad => bad.2 ⟨hgenFit, hnowFit⟩
+            obtain ⟨upd, rfl, -, hinv', hcm', hpost⟩ := hpost.resolve_left fun bad => bad.2 ⟨hgenFit, hnowFit⟩
             simp only [lift, bind_ok] at hcore
             refine ⟨some upd, r', s', hcore, hinv', hcm', ?_⟩
             cases hexh : s.exhausted

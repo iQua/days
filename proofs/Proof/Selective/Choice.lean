@@ -297,4 +297,22 @@ theorem chosen_restart {g g1 g' r r1 r'} {d : DcqcnController} {s fed} {now stop
     obtain ⟨a, p, w, rfl⟩ := shape
     exact ⟨state.symm, by rw [state]; exact tick, answer, control, ⟨_, _, _, rfl⟩⟩
 
+/-- The fields that the restart of the code leaves, before the echo. -/
+theorem restart_shape {g g1 r r1 s} {now stop : U64} {o} (l : Live g r s) (feedback : Bool)
+    (run : restart_selective_pacer g r s now stop feedback = ok (.Ok o, g1, r1)) :
+    Restarted g g1 r r1 ∧ (r1.window_parked = true → o = none) := by
+  obtain ⟨w0, answer⟩ := answered (f := fun w => (restartFeedback (selectiveConfig r s 0) (rate r) now.val (due r) w
+    (if feedback then floor g r else none) (selectiveSenderState g r s)).2)
+    (fun w => restartFeedback_question _ _ _ _ w _ _) stop.val
+  obtain ⟨-, tick, after, -⟩ := restart_refines (within := w0) 0 l.valid.inv l.valid.parked run answer
+  refine ⟨after, fun parked => ?_⟩
+  have idle : (selectiveSenderState g1 r1 s).pacer ≠ .armed := fun yes => by
+    have := state_armed.mp yes
+    rw [after.parked parked] at this; cases this
+  unfold armedTick at tick
+  rw [ite_eq_right (fun yes => idle yes.2)] at tick
+  cases o with
+  | none => rfl
+  | some _ => cases tick
+
 end SelectiveProof

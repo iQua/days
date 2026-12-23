@@ -178,6 +178,7 @@ theorem ack_applied {g r s hdr} {now : U64} {u : SelectiveAckUpdate} {r1 s1} (ac
     let c := selectiveConfig r s ack
     a.cackPsn = frontierBytes c.sender.mtuBytes c.sender.totalBytes a.cackOrd ∧
     legalAckAnchor a.cackOrd a.triggerOrd a.sackBaseOrd s.high_ord.val c.reorderPackets = true ∧
+    u.old_snd_una = r.snd_una ∧ r1.window_parked = r.window_parked ∧
     SenderInv g r1 s1 ∧ CursorLeMin s1 ∧ Applied r r1 s s1 ∧
     (s.exhausted = true → r1 = r ∧ s1 = s ∧ u.una_advanced = false ∧ u.superseded_deadline_ns = none ∧
       u.armed_deadline_ns = none) ∧
@@ -239,12 +240,20 @@ theorem ack_applied {g r s hdr} {now : U64} {u : SelectiveAckUpdate} {r1 s1} (ac
     have named := resume cack named
     simp only [ok.injEq, Prod.mk.injEq] at same
     obtain ⟨rfl, rfl, rfl⟩ := same
-    obtain ⟨upd, eq, inv, cur, post⟩ := post.resolve_left (by simp)
+    obtain ⟨upd, eq, old, inv, cur, post⟩ := post.resolve_left (by simp)
     cases eq
     have header : ackOf r hdr = ⟨cack.val, hdr.acknowledgment.val, trig.val, base.val, hdr.sack_bitmap.val, hdr.ce_echo⟩ := by
       simp only [ackOf, ← named, baseAt, ← trigAt, Int.toNat_natCast]
     simp only [header]
-    refine ⟨by rw [named]; exact whole.symm, legal, inv, cur, ?_, fun ended => ?_, fun live => ?_⟩
+    refine ⟨by rw [named]; exact whole.symm, legal, old, ?_, inv, cur, ?_, fun ended => ?_, fun live => ?_⟩
+    · cases ended : s.exhausted with
+      | true =>
+        rw [ended] at post
+        exact congrArg _ post.1
+      | false =>
+        rw [ended] at post
+        obtain ⟨a, b, eq⟩ := post.2.2.2.2.2.2.2.2.2.1
+        rw [eq]
     · cases ended : s.exhausted with
       | true =>
         rw [ended] at post
