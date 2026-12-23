@@ -74,7 +74,10 @@ casts and counter updates use the extracted finite-word operations.
 ## Scope and evidence
 
 There are zero known counterexamples to the local results under these
-premises. Four boundaries remain outside this claim.
+premises. Four boundaries remain outside this claim. The theorems about
+[whole runs](../Dispatch/ASSUMPTIONS.md) of the Scalar engine cover the
+second and third and the dispatch of the fourth, for a run that returns
+without an error.
 
 1. The configuration parser and image validator establish the admission
    conditions. The correspondence of a given raw image with those
@@ -87,9 +90,9 @@ premises. Four boundaries remain outside this claim.
 3. Q5 owns credit availability, parking, reservation and returns.
    The credit result specifies the tentative selection and the effect
    of a successful commit independently of that decision.
-4. D1 owns dispatch and complete event histories. Timing here is a
-   formula for the selected size. Trace completeness, execution
-   throughput and device kernels are outside the refinement.
+4. Dispatch and complete event histories. Timing here is a
+   formula for the selected size. The trace rows of the schedulers,
+   execution throughput and device kernels are not proved.
 
 The [CI capture](../../../tests/round_robin_witness.rs) takes two
 exclusive cuts of `configs/leanguard/fifo_pfc.toml`, sets only the
