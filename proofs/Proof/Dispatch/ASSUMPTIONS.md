@@ -26,8 +26,8 @@ in every mode and, in Full observation, the recorded packets, the departures and
   the protocols: each step of such a run is the step of its protocol's specification (`OnSpec`), or it is one of
   the steps listed in `Unlinked` ([OnSpec.lean](OnSpec.lean)) and `SwiftUnlinked`. The two lists say what is not covered.
   `Unlinked` has the senders and receivers of HPCC at a host, with the pause frames and credit returns that reach a host in a run
-  with HPCC. `SwiftUnlinked` has all of `Unlinked`, and there the conditions on the timers and on the restarts of a link also hold for
-  a Swift sender. So `swift_run_on_spec` does not say that the timers of Swift senders, and their restarts, are on the specification.
+  with HPCC. `SwiftUnlinked` has one kind of step: a pause frame or a credit return that reaches a host while a sender that is no RoCE
+  pair is in a waiting set of the link (`OtherWaits`). All timers of Swift senders are on the specification.
 - *The byte counter of HPCC* is defined for switch ports on a forward HPCC route. At any other port the shipped code leaves
   the counter as it is; the row (`Counts`) proves this, and that no HPCC data packet leaves there. It is a statement about the code
   and not a step of `HpccSpec`.

@@ -1,4 +1,4 @@
-import Proof.Accept.Accepted
+import Proof.Accept.HpccFree
 import Proof.Dispatch.OnSpec.Run
 import Proof.Dispatch.OnSpec.SwiftRun
 
@@ -71,7 +71,8 @@ theorem accepted_swift_on_spec (a : Accepted HPCC SPRAY true im last') (start : 
       Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after) :
     ∀ f ∈ frames, OnSpec.SwiftOnSpec (Start.first HPCC SPRAY c d sides im x log).setting f ∨
       OnSpec.SwiftUnlinked (Start.first HPCC SPRAY c d sides im x log).setting f := by
+  have hpcc_free := a.hpcc_free
   obtain ⟨rfl, rfl, p⟩ := a.premises.1
-  exact OnSpec.swift_run_on_spec p a.checked start o init run
+  exact OnSpec.swift_run_on_spec p a.checked hpcc_free start o init run
 
 end DispatchProof.Accept
