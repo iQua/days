@@ -7,6 +7,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# A new commit of a pull request stops the run of the older one. Every other run is in a group of its own.
+concurrency:
+  group: leanguard-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
