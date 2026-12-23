@@ -7,8 +7,8 @@
 use days::scenario::compile_config;
 use days_executor::{
     Backend, CpuConfig, FlowGeneratorKind, GeneratorStatus, HostState, HpccGenerator,
-    ObservationMode, RunResult, SimulationImage, hpcc, run_cpu_with_observations,
-    run_scalar_with_observations, validate,
+    ObservationMode, RunResult, SimulationImage, collective_transitions_csv, hpcc,
+    run_cpu_with_observations, run_scalar_with_observations, validate,
 };
 
 /// Four switches in a line, one host each. The ring order 0, 2, 1, 3 puts two flows on each
@@ -36,6 +36,11 @@ const RING: &str = r#"collective_type = "RingAllReduce"
 flow_count = 4
 sources = [0, 2, 1, 3]
 sinks = [2, 1, 3, 0]
+"#;
+const RING_OF_THREE: &str = r#"collective_type = "RingAllReduce"
+flow_count = 3
+sources = [0, 1, 2]
+sinks = [1, 2, 0]
 "#;
 const RING_OF_TWO: &str = r#"collective_type = "RingAllReduce"
 flow_count = 2
@@ -95,8 +100,8 @@ const SCENARIOS: [Scenario; 13] = [
 /// The largest window, 10 Gbps for the base round-trip time of 15 us.
 const LARGEST_WINDOW: u64 = 18_750;
 
-fn lower((name, topology, capacity, link, collective, bytes): Scenario) -> SimulationImage {
-    let text = format!(
+fn text((_, topology, capacity, link, collective, bytes): Scenario) -> String {
+    format!(
         r#"seed = 30
 {topology}
 duration = 0.004
@@ -131,7 +136,14 @@ base_rtt_ns = 15000
 ai_bytes = 100
 int_bytes_per_hop = 8
 "#
-    );
+    )
+}
+
+fn lower(scenario: Scenario) -> SimulationImage {
+    lower_text(scenario.0, &text(scenario))
+}
+
+fn lower_text(name: &str, text: &str) -> SimulationImage {
     let file = tempfile::NamedTempFile::new().expect("a temporary file");
     std::fs::write(file.path(), text).expect("write the scenario");
     let image =
@@ -177,11 +189,20 @@ fn compare_devices(
 ) {
     let mut expected = scalar.clone();
     expected.diagnostics = None;
+    // The device planners give each stream of credit returns two records, because they count only
+    // packets. A run learns the right sizes from failed attempts, a few streams at a time. The tree
+    // needs 26 retries on Metal (21 without congestion control), above the default limit of 16.
+    let max_capacity_retries = if label.starts_with("tree, credits") {
+        256
+    } else {
+        16
+    };
     for streams_enabled in [true, false] {
         #[cfg(all(feature = "metal", target_vendor = "apple"))]
         {
             let config = days_executor::metal::MetalConfig {
                 streams_enabled,
+                max_capacity_retries,
                 ..days_executor::metal::MetalConfig::default()
             };
             let run =
@@ -196,6 +217,7 @@ fn compare_devices(
         {
             let config = days_executor::cuda::CudaConfig {
                 streams_enabled,
+                max_capacity_retries,
                 ..days_executor::cuda::CudaConfig::default()
             };
             let run = days_executor::cuda::run_cuda_with_observations(image, horizon, config, mode)
@@ -337,4 +359,114 @@ fn runs_continue_from_a_checkpoint_on_every_engine() {
             );
         }
     }
+}
+
+/// The collective trace names an HPCC stage as a RoCE carrier, with its bytes, its MTU and its
+/// pacing interval, also where it is the cause of a compute stage.
+#[test]
+fn the_trace_describes_hpcc_stages_as_roce_carriers() {
+    let ring = text(SCENARIOS[1]);
+    let with_compute = format!(
+        "{}\n[[compute]]\nname = \"update\"\nhosts = [0, 1, 2, 3]\nduration_ns = 7000\nafter = \"ring\"\n",
+        ring.replace("[[collective]]\n", "[[collective]]\nname = \"ring\"\n")
+    );
+    for (name, text, computes) in [("ring", ring, 0), ("ring, compute", with_compute, 4)] {
+        let image = lower_text(name, &text);
+        let full = run_scalar_with_observations(&image, None, ObservationMode::Full)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let records = full
+            .diagnostics
+            .expect("Full diagnostics")
+            .mechanism_transitions;
+        let csv = collective_transitions_csv(&records, &image).expect("the trace");
+        let senders = image
+            .host_states
+            .iter()
+            .flat_map(|host| &host.generators)
+            .filter_map(|generator| match generator.kind {
+                FlowGeneratorKind::Hpcc(sender) => Some((generator.flow.0, sender.pacer)),
+                _ => None,
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let mut lines = csv.lines();
+        let header = lines
+            .next()
+            .expect("a header")
+            .split(',')
+            .collect::<Vec<_>>();
+        let mut compute_rows = std::collections::BTreeSet::new();
+        for line in lines {
+            let fields = line.split(',').collect::<Vec<_>>();
+            let field = |name: &str| {
+                fields[header
+                    .iter()
+                    .position(|column| *column == name)
+                    .expect("a column")]
+            };
+            let number = |name: &str| field(name).parse::<u64>().expect("a number");
+            let cause = senders[&number("cause_flow_id")];
+            // A compute row describes the sender that feeds it. The interval of an HPCC sender
+            // grows with its path, because each switch adds telemetry to the packet.
+            let (kind, described) = match senders.get(&number("flow_id")) {
+                Some(own) => ("roce", own),
+                None => {
+                    compute_rows.insert(number("flow_id"));
+                    let inbound = field("inbound_predecessors").parse::<u64>();
+                    ("compute", &senders[&inbound.expect("one inbound sender")])
+                }
+            };
+            assert_eq!(
+                (field("stage_kind"), field("cause_kind")),
+                (kind, "roce"),
+                "{name}: {line}"
+            );
+            assert_eq!(
+                (
+                    number("cause_total_bytes"),
+                    number("packet_size_bytes"),
+                    number("interval_ns"),
+                ),
+                (
+                    cause.total_bytes,
+                    described.mtu_bytes,
+                    described.pacing_interval_ns
+                ),
+                "{name}: {line}"
+            );
+        }
+        assert_eq!(compute_rows.len(), computes, "{name}");
+    }
+}
+
+/// The LeanGuard campaign (`lean/scripts/run-days-collective-campaign.sh`) accepts this trace and
+/// rejects its mutations. The path from host 2 to host 0 crosses one switch more than the others,
+/// and each switch adds telemetry to the packet, so this ring has two pacing intervals.
+/// Set `DAYS_UPDATE_COLLECTIVE_TRACE_FIXTURES=1` to regenerate.
+#[test]
+fn the_ring_certificate_is_the_scalar_trace() {
+    let line_of_three = "edges = [[0, 1], [1, 2]]\nhosts = [0, 1, 2]";
+    let scenario = (
+        "ring of three",
+        line_of_three,
+        256,
+        PLAIN,
+        RING_OF_THREE,
+        3_000,
+    );
+    let image = lower(scenario);
+    let full = run_scalar_with_observations(&image, None, ObservationMode::Full).expect("Scalar");
+    let records = full
+        .diagnostics
+        .expect("Full diagnostics")
+        .mechanism_transitions;
+    let csv = collective_transitions_csv(&records, &image).expect("the trace");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("lean/fixtures/days/protocols/collective_hpcc_ring_executor_accept.csv");
+    if std::env::var_os("DAYS_UPDATE_COLLECTIVE_TRACE_FIXTURES").is_some() {
+        std::fs::write(&path, &csv).expect("write the certificate");
+    }
+    assert_eq!(
+        csv,
+        std::fs::read_to_string(path).expect("read the certificate")
+    );
 }
