@@ -65,11 +65,11 @@ theorem tail (h : Agree R (Std.bind m ok) (Std.bind m' ok)) : Agree R m m' := fu
   subst x y; exact h _ _ (bind_tc_ok _ _) (bind_tc_ok _ _)
 
 /-- Both calls take the same step. -/
-theorem both {p : Result γ} {k : γ → Result α} {k' : γ → Result β} (h : ∀ a, Agree R (k a) (k' a)) :
+theorem both {p : Result γ} {k : γ → Result α} {k' : γ → Result β} (h : ∀ a, p = ok a → Agree R (k a) (k' a)) :
     Agree R (Std.bind p k) (Std.bind p k') := fun _ _ x y => by
   obtain ⟨_, one, two⟩ := bound x
   obtain ⟨_, one', two'⟩ := bound y
-  cases same (one.symm.trans one'); exact h _ _ _ two two'
+  cases same (one.symm.trans one'); exact h _ one _ _ two two'
 
 /-- One call takes a step alone: it is on its way to an error. -/
 theorem skipL {p : Result γ} {k : γ → Result α} (h : ∀ a, Agree R (k a) m') : Agree R (Std.bind p k) m' := fun _ _ x y => by
