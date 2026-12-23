@@ -304,61 +304,61 @@ def captured : Capture := {
       }
       switch_live_int := [[595], [], [], [], [], [682, 704, 726, 748], [], [617]]
     },
-    { time_ns := 95399
+    { time_ns := 93799
       ack_seq := 35000
       snd_nxt := 38000
-      hops := [[0, 70747, 35088], [16096, 84536, 101088], [0, 86362, 35088], [0, 88188, 35088]]
+      hops := [[0, 69121, 35088], [17096, 82936, 99088], [0, 84762, 35088], [0, 86588, 35088]]
       before := {
         window_bytes := 3332
         reference_window_bytes := 6567
         current_rate_bps := 2665600000
         last_update_seq := 34000
-        smoothed_u_q32 := 9458758519
+        smoothed_u_q32 := 9461086692
         inc_stage := 0
         next_psn := 38000
         snd_una := 34000
-        history := [[6, 0, 51443, 34056], [15, 15000, 66910, 79056], [16, 0, 68736, 34056], [7, 0, 70562, 34056]]
+        history := [[6, 0, 50591, 34056], [15, 15000, 66110, 78056], [16, 0, 67936, 34056], [7, 0, 69762, 34056]]
       }
       after := {
         window_bytes := 3335
         reference_window_bytes := 3335
         current_rate_bps := 2668000000
         last_update_seq := 38000
-        smoothed_u_q32 := 9448830582
+        smoothed_u_q32 := 9448825947
         inc_stage := 0
-        next_psn := 38000
+        next_psn := 39000
         snd_una := 35000
-        history := [[6, 0, 70747, 35088], [15, 16096, 84536, 101088], [16, 0, 86362, 35088], [7, 0, 88188, 35088]]
+        history := [[6, 0, 69121, 35088], [15, 17096, 82936, 99088], [16, 0, 84762, 35088], [7, 0, 86588, 35088]]
       }
-      switch_live_int := [[], [], [], [771], [], [836], [814], []]
+      switch_live_int := [[], [], [814], [], [], [836], [], [771]]
     },
-    { time_ns := 224663
-      ack_seq := 48000
-      snd_nxt := 50000
-      hops := [[0, 211564, 48504], [0, 213390, 215504], [1000, 215626, 61504], [0, 217452, 61504]]
+    { time_ns := 225689
+      ack_seq := 51000
+      snd_nxt := 53000
+      hops := [[0, 212089, 51600], [0, 213915, 218600], [1000, 216652, 65600], [0, 218478, 65600]]
       before := {
-        window_bytes := 2721
-        reference_window_bytes := 2721
-        current_rate_bps := 2176800000
-        last_update_seq := 49000
-        smoothed_u_q32 := 2426930192
+        window_bytes := 2703
+        reference_window_bytes := 2703
+        current_rate_bps := 2162400000
+        last_update_seq := 52000
+        smoothed_u_q32 := 3123749596
         inc_stage := 2
-        next_psn := 50000
-        snd_una := 47000
-        history := [[6, 0, 207434, 47472], [15, 0, 209260, 214472], [16, 0, 211600, 56472], [7, 0, 213426, 56472]]
+        next_psn := 53000
+        snd_una := 50000
+        history := [[6, 0, 207419, 50568], [15, 0, 209245, 217568], [16, 1000, 211826, 59568], [7, 0, 213652, 59568]]
       }
       after := {
-        window_bytes := 3221
-        reference_window_bytes := 2721
-        current_rate_bps := 2576800000
-        last_update_seq := 49000
-        smoothed_u_q32 := 3178830130
+        window_bytes := 3203
+        reference_window_bytes := 2703
+        current_rate_bps := 2562400000
+        last_update_seq := 52000
+        smoothed_u_q32 := 3854627556
         inc_stage := 2
-        next_psn := 50000
-        snd_una := 48000
-        history := [[6, 0, 211564, 48504], [15, 0, 213390, 215504], [16, 1000, 215626, 61504], [7, 0, 217452, 61504]]
+        next_psn := 54000
+        snd_una := 51000
+        history := [[6, 0, 212089, 51600], [15, 0, 213915, 218600], [16, 1000, 216652, 65600], [7, 0, 218478, 65600]]
       }
-      switch_live_int := [[], [], [], [], [], [], [], [1057]]
+      switch_live_int := [[], [], [], [], [], [], [1166], []]
     }
   ]
 }

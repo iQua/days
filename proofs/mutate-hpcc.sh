@@ -2,15 +2,15 @@
 # Run one edit or the entire suite. Each snapshot must fail at the named proof.
 set -euo pipefail
 if [[ $# == 0 ]]; then
-  for case_name in qmin full_update; do
+  for case_name in qmin full_update waited_cap; do
     "$0" "$case_name"
   done
   exit 0
 fi
 
 case "$#:$1" in
-  1:qmin|1:full_update) ;;
-  *) echo "usage: $0 [qmin|full_update]" >&2; exit 2 ;;
+  1:qmin|1:full_update|1:waited_cap) ;;
+  *) echo "usage: $0 [qmin|full_update|waited_cap]" >&2; exit 2 ;;
 esac
 
 # shellcheck source=compiler-mutation.sh
@@ -26,5 +26,10 @@ case "$1" in
     mutate full_update executor/src/hpcc.rs Control.on_ack_loop2_spec \
       'let full_update = ack_seq > state.last_update_seq;' \
       'let full_update = ack_seq >= state.last_update_seq;' \
+      'unsolved goals' ;;
+  waited_cap)
+    mutate waited_cap executor/src/scalar/hpcc.rs Host.released_credit_refines \
+      'credit + waited.min(missing)' \
+      'credit + waited' \
       'unsolved goals' ;;
 esac

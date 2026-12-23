@@ -69,6 +69,21 @@ theorem scheduled_other {b s : Sender} (h : ∀ t, b.pacer ≠ .armed t) :
   · rename_i t e; exact absurd e (h t)
   · rfl
 
+/-- `released_credit` is the credit of the wait for the window. -/
+theorem released {g q p history} {floor now i : U64} {c : U128} (hf : (flowOf q).Valid) (wait : now - floor = ok i)
+    (run : scalar.hpcc.released_credit { q with window_parked := false } i = ok c) (after : floor.val ≤ now.val) :
+    c.val = (senderWith g q history p).waited (flowOf q) floor.val now.val := by
+  obtain ⟨i', wait', iv⟩ := u64_sub now floor after
+  cases same (wait.symm.trans wait')
+  obtain ⟨c', run', value⟩ := released_credit_refines { q with window_parked := false } i
+  cases same (run.symm.trans run')
+  have small := hf.wire
+  have part : HpccSpec.packetPayloadBytes q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val ≤ q.pacer.mtu_bytes.val :=
+    Nat.min_le_left ..
+  simp only [flowOf] at small
+  rw [value, iv]
+  exact ite_eq_left (by simp only; omega)
+
 /-- `restart_pacer`. After a reply, a sender that waits for the window keeps its floor. -/
 theorem restarted {g q g' q' now stop feedback tick p} {history}
     (hf : (flowOf q).Valid) (paced : SenderPaced g q p) (fresh : Bool)
@@ -158,12 +173,12 @@ theorem restarted {g q g' q' now stop feedback tick p} {history}
     fun h => h.elim d1 d2
   clear rest
   -- A tick at `t`, or a stop because `t` is after the end of the simulation.
-  have up {t a : U64} (early : t ≤ stop) {s : Sender}
-      (is : s = { senderWith g q history p with anchor := a.val, pacer := HpccSpec.schedule stop.val t.val })
+  have up {t a : U64} {c : U128} (early : t ≤ stop) {s : Sender}
+      (is : s = { senderWith g q history p with credit := c.val, anchor := a.val, pacer := HpccSpec.schedule stop.val t.val })
       (run : ok ((core.result.Result.Ok (some t) : core.result.Result (Option U64) scalar.ExecutionError),
           { g with next_emission := { g.next_emission with departure_time_ns := t } },
           { q with
-            pacer := { q.pacer with first_pacing_time_ns := a }
+            pacer := { q.pacer with first_pacing_time_ns := a, credit_quanta := c }
             pacer_armed := true
             window_parked := false }) = ok (.Ok tick, g', q')) : SenderRestarted g q history p s tick g' q' := by
     cases same run
@@ -172,13 +187,13 @@ theorem restarted {g q g' q' now stop feedback tick p} {history}
     exact ⟨rfl, ⟨fun _ => rfl, fun _ => rfl, fun h => (by cases h), fun h => (by cases h)⟩,
       fun h => (by cases h), by rw [scheduled_other loose]; rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
         rfl, rfl⟩, rfl⟩
-  have down {t a : U64} (late : ¬ t ≤ stop) {s : Sender}
-      (is : s = { senderWith g q history p with anchor := a.val, pacer := HpccSpec.schedule stop.val t.val })
+  have down {t a : U64} {c : U128} (late : ¬ t ≤ stop) {s : Sender}
+      (is : s = { senderWith g q history p with credit := c.val, anchor := a.val, pacer := HpccSpec.schedule stop.val t.val })
       (run : ok ((core.result.Result.Ok none : core.result.Result (Option U64) scalar.ExecutionError),
           { g with next_emission := { g.next_emission with
               status := image.GeneratorStatus.Stopped, departure_time_ns := t } },
           { q with
-            pacer := { q.pacer with first_pacing_time_ns := a }
+            pacer := { q.pacer with first_pacing_time_ns := a, credit_quanta := c }
             pacer_armed := false
             window_parked := false }) = ok (.Ok tick, g', q')) : SenderRestarted g q history p s tick g' q' := by
     cases same run
@@ -252,9 +267,9 @@ theorem restarted {g q g' q' now stop feedback tick p} {history}
       have tv := onGrid pac one made
       by_cases early : t ≤ stop
       · rw [ite_eq_left early] at run
-        exact up (a := q.pacer.first_pacing_time_ns) early (by rw [← tv]; rfl) run
+        exact up (a := q.pacer.first_pacing_time_ns) (c := q.pacer.credit_quanta) early (by rw [← tv]; rfl) run
       · rw [ite_eq_right early] at run
-        exact down (a := q.pacer.first_pacing_time_ns) early (by rw [← tv]; rfl) run
+        exact down (a := q.pacer.first_pacing_time_ns) (c := q.pacer.credit_quanta) early (by rw [← tv]; rfl) run
     rw [w] at run
     cases feedback <;> simp only [Bool.false_eq_true, ite_true, ite_false] at run
     · exact fin (by rfl) (by rfl) run
@@ -274,15 +289,17 @@ theorem restarted {g q g' q' now stop feedback tick p} {history}
       have tv := onGrid (by rfl) one made
       by_cases early : t ≤ stop
       · rw [ite_eq_left early] at run
-        exact up (a := q.pacer.first_pacing_time_ns) early (by rw [← tv]; rfl) run
+        exact up (a := q.pacer.first_pacing_time_ns) (c := q.pacer.credit_quanta) early (by rw [← tv]; rfl) run
       · rw [ite_eq_right early] at run
-        exact down (a := q.pacer.first_pacing_time_ns) early (by rw [← tv]; rfl) run
+        exact down (a := q.pacer.first_pacing_time_ns) (c := q.pacer.credit_quanta) early (by rw [← tv]; rfl) run
     simp only [ite_true] at run ⊢
     have freed : (senderWith g q history p).release (flowOf q) now.val stop.val fresh =
         if (senderWith g q history p).closed then senderWith g q history p
         else if now.val ≤ g.next_emission.departure_time_ns.val then { senderWith g q history p with
             pacer := HpccSpec.schedule stop.val g.next_emission.departure_time_ns.val }
-        else { senderWith g q history p with anchor := now.val, pacer := HpccSpec.schedule stop.val now.val } := by
+        else { senderWith g q history p with
+            credit := (senderWith g q history p).waited (flowOf q) g.next_emission.departure_time_ns.val now.val
+            anchor := now.val, pacer := HpccSpec.schedule stop.val now.val } := by
       unfold Sender.release
       rw [ite_eq_right more, p']
     rw [freed]
@@ -304,11 +321,14 @@ theorem restarted {g q g' q' now stop feedback tick p} {history}
       rw [ite_eq_left ((UScalar.le_equiv _ _).mp floor)]
       by_cases early : g.next_emission.departure_time_ns ≤ stop
       · rw [ite_eq_left early] at run
-        exact up (a := q.pacer.first_pacing_time_ns) early rfl run
+        exact up (a := q.pacer.first_pacing_time_ns) (c := q.pacer.credit_quanta) early rfl run
       · rw [ite_eq_right early] at run
-        exact down (a := q.pacer.first_pacing_time_ns) early rfl run
+        exact down (a := q.pacer.first_pacing_time_ns) (c := q.pacer.credit_quanta) early rfl run
     · rw [ite_eq_right floor] at run
       rw [ite_eq_right (mt (UScalar.le_equiv _ _).mpr floor)]
+      obtain ⟨i, wait, run⟩ := bound run
+      obtain ⟨c, credit, run⟩ := bound run
+      rw [← released hf wait credit (by have := mt (UScalar.le_equiv _ _).mpr floor; omega)]
       by_cases early : now ≤ stop
       · rw [ite_eq_left early] at run
         exact up (a := now) early rfl run
