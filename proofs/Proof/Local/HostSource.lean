@@ -28,6 +28,26 @@ theorem dated_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} {t}
   refine ⟨⟨all.copy, fun _ => all.waits trivial⟩, ⟨M.count, fun h => (h mine).elim, fun h x₀ e => (M.mine h x₀ e).imp id ?_, fun _ _ h => by cases h; exact idle, fun h => (h mine).elim⟩, all⟩
   rintro ⟨_, h, near⟩; cases h; exact ⟨_, rfl, near⟩
 
+/-- A packet with a new source time waits at the host, if nobody transmits it. -/
+theorem dated_twin {ps ps' : Packets} {e f : Entry} {p : event.PayloadId} {t} (T : Twin n A o g l) (mine : A p.val)
+    (hereG : packets g p.val = some e) (hereL : packets l p.val = some f)
+    (inv : StoreProof.StoreInv StoreProof.payloadOf ps) (inv' : StoreProof.StoreInv StoreProof.payloadOf ps')
+    (x : specOf storeView ps = (packets g).put p.val { e with sourceTime := t }) (y : specOf storeView ps' = (packets l).put p.val { f with sourceTime := t }) :
+    Twin n A o { g with packets := ps } { l with packets := ps' } ∧ New ps ps' p := by
+  have H := T.held p.val
+  have M := T.moved p.val
+  rw [hereG, hereL] at H M
+  have cell := dated_cell (t := t) H M mine
+  refine ⟨T.restore inv inv' fun q H M => ?_, ?_⟩
+  · rw [x, y]
+    unfold StoreSpec.Map.put
+    by_cases h : q = p.val
+    · subst h; simpa using ⟨cell.1, cell.2.1⟩
+    · simpa [h] using ⟨H, M⟩
+  · unfold New
+    rw [x, y]
+    simpa [StoreSpec.Map.put] using cell.2.2
+
 /-- Both engines read the same source packet, and give it its source time. -/
 @[agree] theorem source_packet_agree {p : event.PayloadId} {t} (T : Twin n A o g l) (mine : A p.val) :
     Agree (Step fun a b x y => a = b ∧ Twin n A o x y ∧ New x.packets y.packets a.id)
@@ -37,22 +57,11 @@ theorem dated_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} {t}
   obtain ⟨f, hereL, rfl, ⟨_, rfl⟩, inv', _, y'⟩ := Arrival.stamped T.lstore two
   obtain ⟨_, h, C⟩ := (T.held p.val).copy f hereL
   cases hereG.symm.trans h
-  have H := T.held p.val
-  have M := T.moved p.val
-  rw [show packets g p.val = _ from hereG, show packets l p.val = _ from hereL] at H M
-  have cell := dated_cell (t := some t.val) H M mine
   have key : e.descriptor.id = p := by
     obtain ⟨r, i, rfl⟩ := Option.map_eq_some_iff.mp (show (storeView g.packets p.val).map StoreProof.entryOf = some e from hereG)
     exact UScalar.eq_of_val_eq (StoreProof.packet_store_ops.keys _ T.store _ r i)
-  refine ⟨(C.exact (M.idle mine _ rfl)).1, T.restore inv inv' fun q H M => ?_, ?_⟩
-  · rw [show specOf storeView _ = _ from x', show specOf storeView _ = _ from y']
-    unfold StoreSpec.Map.put
-    by_cases h : q = p.val
-    · subst h; simpa using ⟨cell.1, cell.2.1⟩
-    · simpa [h] using ⟨H, M⟩
-  · unfold New
-    rw [key, show specOf storeView _ = _ from x', show specOf storeView _ = _ from y']
-    simpa [StoreSpec.Map.put] using cell.2.2
+  have ⟨T', new⟩ := dated_twin T mine hereG hereL inv inv' x' y'
+  exact ⟨(C.exact ((T.moved p.val).idle mine _ hereL)).1, T', key ▸ new⟩
 
 theorem same_hosts {x : State} {h} (e : h = x.hosts) : { x with hosts := h } = x := by subst e; rfl
 
