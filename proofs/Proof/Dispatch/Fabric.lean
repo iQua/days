@@ -54,8 +54,8 @@ def GoBackN (net : image.SimulationImage) (flow : event.FlowId) : Prop :=
 /-- **What the validator checks of a sprayed image**, for the paths of new packets. -/
 structure Woven (net : image.SimulationImage) (plan : spray.SprayImage) : Prop where
   joined : Joined net plan.fabric
-  /-- The shipped check accepted each flow. -/
-  flows : ∀ f ∈ plan.flows.val, ∃ empty gbn first,
+  /-- The shipped check accepted each flow, for the time of the earliest pending event. -/
+  flows : ∃ first, validate.spray.earliest net.initial_events.deref = ok first ∧ ∀ f ∈ plan.flows.val, ∃ empty gbn,
     validate.spray.validate_flow_spray_state plan.config plan.fabric f empty gbn first = ok true
   /-- It got the flag of each Go-back-N pair. -/
   pairs : ∀ flow, GoBackN net flow → ∃ f empty first,
@@ -71,7 +71,8 @@ theorem Woven.selective {net : image.SimulationImage} {plan : spray.SprayImage} 
 theorem Woven.charted {net : image.SimulationImage} {plan : spray.SprayImage} (woven : Woven net plan) : Charted plan where
   wired := ⟨_, woven.joined.wired⟩
   slots f mem routed := by
-    obtain ⟨empty, gbn, first, run⟩ := woven.flows f mem
+    obtain ⟨first, _, flows⟩ := woven.flows
+    obtain ⟨empty, gbn, run⟩ := flows f mem
     have sound := validate_flow_spray_state_sound _ _ _ _ _ _ woven.joined.wired.params_match run
     cases empty with
     | true => rw [sound.2.1] at routed; cases routed

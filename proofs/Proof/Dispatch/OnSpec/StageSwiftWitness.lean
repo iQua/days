@@ -62,8 +62,9 @@ theorem vetted : OnSpec.Vetted compiled := by
            · check [])
   · each [HostArm.receiversOf]
     all_goals
-      refine ⟨hosts[1], List.mem_cons_of_mem _ List.mem_cons_self, _, List.mem_cons_self, _, ?_, rfl, some packets[2], 0#usize, 0#usize, ?_⟩
+      refine ⟨hosts[1], List.mem_cons_of_mem _ List.mem_cons_self, _, List.mem_cons_self, _, ?_, rfl, some packets[2], 0#usize, 0#usize, ?_, ?_⟩
       · rfl
+      · rintro _ ⟨⟩; look []
       · check []
 
 theorem recovery : OnSpec.Recovery compiled := by apply OnSpec.Recovery.bare; look []
@@ -152,14 +153,6 @@ theorem bound : Bound compiled := by
         | (cases has
            exact quiet_link (by look [Small.eight]) (by look [Small.eight]) (by look []) (by look []))
   · look []
-
-/-- No host has a Swift receiver and a sender of its flow. -/
-theorem sided : HostArm.OneSided compiled := by unfold HostArm.OneSided; look [HostArm.receiversOf]
-
-theorem drained : Drained compiled := by unfold Drained; look [HostArm.receiversOf]
-
-theorem ticks : (∀ d ∈ compiled.initial_packets.val, d.kind ≠ .HpccPacingTimer) ∧ HostArm.OneSided compiled ∧
-    Drained compiled := ⟨by look [], sided, drained⟩
 
 list_premises
 extra_premises

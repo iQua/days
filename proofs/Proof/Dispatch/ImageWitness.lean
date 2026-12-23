@@ -210,9 +210,6 @@ theorem few : ∀ plan, compiled.spray = some plan → plan.packet_choices.val.l
 
 theorem tokens : Start.Tokens compiled := by unfold Start.Tokens; look [Start.tokenOf, kindOf]
 
-theorem named : ∀ e ∈ compiled.initial_events.val, e.kind ≠ .RetransmissionTimeout →
-    ∃ q ∈ compiled.initial_packets.val, q.id = e.payload := by look []
-
 theorem separate : Edges.Separate compiled := by
   constructor <;> look [kindOf, edgeOf, HostArm.receiversOf, Edges.Cumulative, Edges.Unrecorded, HostArm.recorded]
 
@@ -546,7 +543,6 @@ theorem approved : Approved false false compiled where
   few := few
   slots := slots
   tokens := tokens
-  named := named
   reserved := reserved
   bound := bound
   paced := paced

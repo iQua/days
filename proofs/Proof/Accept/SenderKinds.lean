@@ -5,7 +5,7 @@ import Proof.Dispatch.OnSpec.SwiftTimers
 
 The token of a queue pair is a packet of the image (`Tokens`). `packets::packet` asks for each timer packet who owns it (`ownToken`): a
 RoCE sender, a Swift sender, a Swift receiver, or an HPCC sender for a packet of the kind `HpccPacingTimer`. So the kind of the token
-gives the transport of the pair (`Accepted.kinds`), and `Accepted.transport` says which kinds the image has. So `accepted_on_spec` and
+gives the transport of the pair (`Accepted.kinds`), and `Accepted.timers` says which kinds the image has. So `accepted_on_spec` and
 `accepted_swift_on_spec` have no premise about the senders of the other runs. -/
 
 namespace DispatchProof.Accept
@@ -67,7 +67,7 @@ theorem Accepted.kinds {HPCC SPRAY SWIFT : Bool} (a : Accepted HPCC SPRAY SWIFT 
     (is : Start.tokenOf g = some token) : ∃ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer ∧
       ((∃ r, d.kind = .RocePacingTimer ∧ g.kind = .Roce r) ∨ (∃ q, d.kind = .HpccPacingTimer ∧ g.kind = .Hpcc q) ∨
         ∃ q, (d.kind = .SwiftPacingTimer ∨ d.kind = .SwiftDrainTimer) ∧ g.kind = .Swift q) := by
-  obtain ⟨d, md, _, flow, timer⟩ := a.tokens s hs g mg token is
+  obtain ⟨d, md, _, flow, timer⟩ := Senders.tokens a.tokened s hs g mg token is
   obtain ⟨f, id, owns⟩ := a.packets.owned d md timer
   refine ⟨d, md, timer, ?_⟩
   have single : ∀ t ∈ im.host_states.val, ∀ g' ∈ t.generators.val, g'.flow = f.id → g' = g := fun t ht g' mg' eq => by
@@ -109,7 +109,7 @@ theorem Accepted.swift_free {HPCC SPRAY : Bool} (a : Accepted HPCC SPRAY false i
     a.kinds a.premises.1.toPassed hs mg (token := q.pacing_timer_payload) (by simp only [Start.tokenOf, is])
   · exact nomatch is.symm.trans kind
   · exact nomatch is.symm.trans kind
-  · have known : HostArm.Token HPCC d.kind := a.transport d md timer
+  · have known : HostArm.Token HPCC d.kind := a.timers.1 rfl d md timer
     unfold HostArm.Token at known
     rcases token with token | token <;> simp [token] at known
 

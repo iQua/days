@@ -14,8 +14,8 @@ use crate::spray::{
     decode_path_links, fabric_shape_valid, feedback_fifo_valid,
 };
 use crate::{
-    EventKind, FlowDescriptor, FlowGeneratorKind, LinkId, NodeId, NodeKind, PacketKind, PayloadId,
-    SimulationImage, ValidationError,
+    Event, EventKind, FlowDescriptor, FlowGeneratorKind, LinkId, NodeId, NodeKind, PacketKind,
+    PayloadId, SimulationImage, ValidationError,
 };
 
 /// Pure admission check for one flow's spray state against `config` and `fabric`.
@@ -98,9 +98,45 @@ pub fn lookup_packet_choice(choices: &[SprayPacketChoice], payload: PayloadId) -
     found
 }
 
+/// The time of the earliest pending event.
+pub(super) fn earliest(events: &[Event]) -> Option<u64> {
+    let mut first = None;
+    let mut i = 0;
+    while i < events.len() {
+        let time = events[i].key.time_ns;
+        first = match first {
+            Some(before) if before <= time => Some(before),
+            _ => Some(time),
+        };
+        i += 1;
+    }
+    first
+}
+
 /// The sizes that the tables of a run can hold: 2^15 planes or spines, and 2^30 choices.
 pub(super) fn plan_fits(planes: u32, choices: usize) -> bool {
     planes <= 1 << 15 && choices <= 1 << 30
+}
+
+/// The rules of a spray plan as a whole. A run has one set of handlers: for Swift, for HPCC or for
+/// spraying.
+fn plan(image: &SimulationImage, plan: &SprayImage) -> Result<(), &'static str> {
+    if crate::scalar::image_has_swift(image) {
+        return Err("an image cannot combine Swift with per-packet spraying");
+    }
+    if crate::scalar::image_has_hpcc(image) {
+        return Err("an image cannot combine HPCC with per-packet spraying");
+    }
+    if !config_valid(plan.config) {
+        return Err("invalid spray routing configuration (domain, hold_ns, or saturated_pct)");
+    }
+    if !plan_fits(plan.fabric.param_b, plan.packet_choices.len()) {
+        return Err("a spray plan has at most 32768 planes and 1073741824 packet choices");
+    }
+    if !fabric_shape_valid(&plan.fabric) {
+        return Err("invalid spray fabric dimensions or link-table lengths");
+    }
+    Ok(())
 }
 
 /// Validates every `SimulationImage::spray` invariant: config, fabric coordinates and physical
@@ -110,32 +146,7 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
     let Some(spray) = image.spray.as_deref() else {
         return Ok(());
     };
-    // A run has one set of handlers: for Swift, for HPCC or for spraying.
-    if crate::scalar::image_has_swift(image) {
-        return Err(ValidationError::new(
-            "an image cannot combine Swift with per-packet spraying",
-        ));
-    }
-    if crate::scalar::image_has_hpcc(image) {
-        return Err(ValidationError::new(
-            "an image cannot combine HPCC with per-packet spraying",
-        ));
-    }
-    if !config_valid(spray.config) {
-        return Err(ValidationError::new(
-            "invalid spray routing configuration (domain, hold_ns, or saturated_pct)",
-        ));
-    }
-    if !plan_fits(spray.fabric.param_b, spray.packet_choices.len()) {
-        return Err(ValidationError::new(
-            "a spray plan has at most 32768 planes and 1073741824 packet choices",
-        ));
-    }
-    if !fabric_shape_valid(&spray.fabric) {
-        return Err(ValidationError::new(
-            "invalid spray fabric dimensions or link-table lengths",
-        ));
-    }
+    plan(image, spray).map_err(ValidationError::new)?;
     if spray.fabric.host_switch.len() != image.host_states.len() {
         return Err(ValidationError::new(
             "spray fabric host table length disagrees with host_states",
@@ -153,21 +164,8 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
         ));
     }
 
-    // Earliest pending event timestamp per host LP (for feedback FIFO cut consistency).
-    let mut min_pending_by_host: Vec<Option<u64>> = vec![None; image.host_states.len()];
-    for event in &image.initial_events {
-        if let Some(node) = image.nodes.get(event.target.0 as usize) {
-            if node.kind == NodeKind::Host {
-                let slot = node.state_slot as usize;
-                if slot < min_pending_by_host.len() {
-                    min_pending_by_host[slot] = Some(
-                        min_pending_by_host[slot]
-                            .map_or(event.key.time_ns, |prev| prev.min(event.key.time_ns)),
-                    );
-                }
-            }
-        }
-    }
+    // No blocked value outlives the hold time that starts at the earliest pending event.
+    let first = earliest(&image.initial_events);
 
     // Identify any Go-Back-N RoCE queue pair flows (refused under per-packet spraying).
     let mut gbn_roce_flows = BTreeSet::new();
@@ -197,17 +195,13 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
             .nodes
             .get(flow.target.0 as usize)
             .ok_or_else(|| ValidationError::new(format!("flow {:?} unknown target", flow.id)))?;
-        let min_pending = min_pending_by_host
-            .get(src_node.state_slot as usize)
-            .copied()
-            .flatten();
         if !validate_flow_spray_state(
             spray.config,
             &spray.fabric,
             sf,
             flow.route.is_empty(),
             is_gbn,
-            min_pending,
+            first,
         ) {
             if is_gbn && !flow.route.is_empty() {
                 return Err(ValidationError::new(format!(

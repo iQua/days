@@ -24,10 +24,11 @@ theorem joined : Joined compiled plan.fabric := by
 theorem woven : Woven compiled plan where
   joined := joined
   flows := by
+    refine ⟨some 0#u64, by compute, ?_⟩
     intro f mf
     look [plan] at mf
     subst mf
-    refine ⟨false, false, some 0#u64, ?_⟩
+    refine ⟨false, false, ?_⟩
     unfold plan
     compute
   pairs := by
@@ -57,17 +58,18 @@ theorem sprayable : Sprayable compiled where
     constructor
     · look [heldAt, Owners.nodeHeld, Owners.hostHeld, Owners.switchHeld, Owners.held]
     · look []
-theorem configured : ∀ p, compiled.spray = some p → spray.config_valid p.config = ok true := by
+theorem plan_accepted : ∀ p, compiled.spray = some p → validate.spray.plan compiled p = ok (.Ok ()) := by
   intro p is
   rw [planned] at is
   cases is
-  unfold plan
-  compute
-theorem fits : ∀ p, compiled.spray = some p → validate.spray.plan_fits p.fabric.param_b p.packet_choices.len = ok true := by
-  intro p is
-  rw [planned] at is
-  cases is
-  refine (plan_fits_iff _ _).mpr ⟨?_, ?_⟩ <;> look [plan]
+  refine plan_accepted_of ?_ flag ?_ ((plan_fits_iff _ _).mpr ⟨?_, ?_⟩) ?_
+  · compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]
+  · unfold plan
+    compute
+  · look [plan]
+  · look [plan]
+  · unfold plan
+    compute [four_fit]
 theorem forward : ∀ f ∈ compiled.flows.val, Start.forwardHops compiled f =
     some $hops := by
   intro f mem

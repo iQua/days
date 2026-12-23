@@ -106,8 +106,8 @@ For spraying, each call draws exactly for the data packets that it sends for the
 for each and in the order in which it makes them. In the modes `random`, `permute` and `ecmp` this
 fixes the path of each packet. In the mode `feedback` it fixes the number and the order of the
 draws, and each value is one that the specification gives at the time of the event. It does not fix
-which packet of the call gets which value. This mode also needs one more premise: the image starts
-without a blocked value.
+which packet of the call gets which value. The image can start with blocked values, as a checkpoint
+does.
 
 No protocol specifies the wake-ups and times of a port, the statistics and the records. For these,
 the theorems say that the run is as in the model of the shipped handlers. A few fields of a step
@@ -138,9 +138,8 @@ far as the model has kinds. The theorems do not cover:
 
 They are about Scalar only. They assume the contracts of the event queue's containers and of
 memory. Some premises are validator checks that are not extracted, and only reading joins them to
-the Rust code. Three facts about HPCC senders and receivers, and one about spraying in the mode
-`feedback`, come from the scenario compiler alone, so an edited image can pass the validator and
-break them. `proofs/Proof/Accept/ASSUMPTIONS.md` and
+the Rust code. No premise about the image comes from the scenario compiler alone, so the theorems
+also cover checkpoints and edited images that the validator accepts. `proofs/Proof/Accept/ASSUMPTIONS.md` and
 `proofs/Proof/Dispatch/ASSUMPTIONS.md` list the premises. Three concrete runs meet all
 premises of `accepted_run`. The runs with TCP Reno and HPCC (`hpcc_run`, `HpccRun.lean`) also meet
 those of `accepted_on_spec`, and the run with Swift those of `accepted_swift_on_spec`. Each has two

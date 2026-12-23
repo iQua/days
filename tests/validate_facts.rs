@@ -10,7 +10,7 @@ use std::path::Path;
 use days::scenario::compile_config;
 use days_executor::{
     Backend, EventKind, FlowGeneratorKind, GeneratorStatus, LinkId, NodeKind, PacketKind,
-    SimulationImage, run_scalar, validate,
+    RoceNackMark, SimulationImage, run_scalar, validate,
 };
 
 fn image(config: &str) -> SimulationImage {
@@ -211,4 +211,66 @@ fn a_data_packet_has_the_size_of_its_constant_source() {
         error(&image),
         format!("packet {id:?} has 1001 bytes, but its constant source sends packets of 1000")
     );
+}
+
+/// A checkpoint of an HPCC run, at the first of some ends where `stands` holds.
+fn hpcc_checkpoint(stands: impl Fn(&SimulationImage) -> bool) -> SimulationImage {
+    let image = image("configs/roce/hpcc_int.toml");
+    (1..200)
+        .map(|step| checkpoint(&image, step * 1_000))
+        .find(stands)
+        .expect("a checkpoint shows the state")
+}
+
+#[test]
+fn an_hpcc_sender_with_a_closed_window_is_blocked() {
+    let parked = |image: &SimulationImage| {
+        (image.host_states.iter().enumerate()).find_map(|(slot, host)| {
+            let closed = |kind: &FlowGeneratorKind| {
+                matches!(kind, FlowGeneratorKind::Hpcc(sender) if sender.window_parked)
+            };
+            let index = (host.generators.iter()).position(|sender| closed(&sender.kind))?;
+            Some((slot, index))
+        })
+    };
+    let mut image = hpcc_checkpoint(|image| parked(image).is_some());
+    let (slot, index) = parked(&image).expect("the window is closed");
+    let sender = &mut image.host_states[slot].generators[index];
+    assert_eq!(sender.next_emission.status, GeneratorStatus::Blocked);
+    sender.next_emission.status = GeneratorStatus::Stopped;
+    let error = error(&image);
+    assert!(
+        error.contains("HPCC window_parked is set but the generator is not Blocked"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_hpcc_receiver_is_in_a_state_of_its_specification() {
+    let waits = |image: &SimulationImage| {
+        (image.host_states.iter())
+            .position(|host| (host.roce_receivers.iter().flatten()).any(|row| row.expected_psn > 0))
+    };
+    let image = hpcc_checkpoint(|image| waits(image).is_some());
+    let slot = waits(&image).expect("a receiver has data");
+    for what in 0..2 {
+        let mut edited = image.clone();
+        let rows = edited.host_states[slot].roce_receivers.as_deref_mut();
+        let row = &mut rows.expect("the host has receivers")[0];
+        if what == 0 {
+            row.packets_since_ack = row.ack_every_packets;
+        } else {
+            row.last_nack = Some(RoceNackMark {
+                expected_psn: row.expected_psn + 1,
+                time_ns: 0,
+            });
+        }
+        let flow = row.flow;
+        assert_eq!(
+            error(&edited),
+            format!(
+                "flow {flow:?} HPCC receiver has reached ack_every_packets without an ACK, or its last NACK names data beyond expected_psn"
+            )
+        );
+    }
 }

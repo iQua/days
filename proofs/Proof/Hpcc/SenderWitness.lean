@@ -552,11 +552,11 @@ example := feedback_spec last_holds links_length last_replied.choose_spec.choose
 example := feedback_spec finished_holds links_length late_replied.choose_spec.choose_spec.choose_spec.choose_spec
 example := feedback_spec second_holds links_length nack_replied.choose_spec.choose_spec.choose_spec.choose_spec
 example : SenderHolds 2 (generatorOf waiting 0#u64 0#u64 0#u64 0#u64 .Blocked) waiting [] :=
-  admitted config_accepted state_accepted (fun h => by cases h)
+  admitted config_accepted state_accepted
 example : (senderOf (generatorOf waiting 0#u64 0#u64 0#u64 0#u64 .Blocked) waiting []).Whole (flowOf waiting) :=
   admitted_whole (by decide) state_accepted (by decide)
 example := receive_spec (packet := data) rfl
-  (receiver_admitted receiver_accepted (by decide) (fun _ h => by cases h)) out_of_order.choose_spec.choose_spec.1
+  (show LeanGuard.Days.Roce.validReceiverState (RoceProof.receiverConfig receiver) (RoceProof.receiverState receiver) = true by decide) out_of_order.choose_spec.choose_spec.1
 example := gate_spec armed_holds rfl gate_closed.choose_spec.choose_spec
 example : True := by
   obtain ⟨_, _, _, _, run, _, store⟩ := held_restarts
