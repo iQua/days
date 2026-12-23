@@ -127,6 +127,22 @@ theorem Healthy.step (hpcc : r.HPCC = false) (now : OccursAt r.net slot input.pr
   | refl => exact kept
   | tail _ last ih => exact ih.moved last
 
+/-- **The first state of a host is good**: the validator checked it. -/
+theorem Healthy.start {im : image.SimulationImage} {via : Wiring.Choices} (p : Start.Passed im via) (bound : Start.Bound im)
+    (vetted : Vetted im) {s₀ : image.HostState} {st : RoleState Rows .host} (first : im.host_states.val[slot]? = some s₀)
+    (senders : st.privateState.rest.state.generators = s₀.generators)
+    (rings : st.privateState.rest.state.swift_receivers = s₀.swift_receivers)
+    (tcp : st.privateState.rest.state.tcp_receivers = s₀.tcp_receivers) : Healthy im ⟨id, .host, slot⟩ st := by
+  have inS := List.mem_of_getElem? first
+  refine ⟨fun s₁ first' => ?_, ?_, fun _ s₁ first' => ?_, ?_⟩
+  · cases first.symm.trans first'
+    rw [senders]; exact List.forall₂_same.mpr fun g mem => vetted.sender inS mem
+  · unfold Rings receiversOf
+    rw [rings]; exact fun r mem => ⟨vetted.receiver inS mem, s₀, inS, r, mem, rfl⟩
+  · cases first.symm.trans first'
+    rw [senders]; exact List.forall₂_same.mpr (started p bound s₀ inS)
+  · rw [tcp]; exact heard bound s₀ inS
+
 /-- **In every state of a run with Swift, each host is in a good state.** -/
 theorem healthy {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode} {c : Containers HeapT M A}
     {d : Driver A Rust Y} (p : Start.Passed im via) (bound : Start.Bound im) (vetted : Vetted im) (own : r.net = im)
@@ -152,15 +168,7 @@ theorem healthy {im : image.SimulationImage} {via : Wiring.Choices} {mode : scal
           (before.localState ⟨id, .host, slot⟩).privateState.rest.state.swift_receivers = s₀.swift_receivers ∧
           (before.localState ⟨id, .host, slot⟩).privateState.rest.state.tcp_receivers = s₀.tcp_receivers := by
         rw [state, copy.1]; exact ⟨rfl, rfl, rfl⟩
-      have inS := List.mem_of_getElem? first
-      refine ⟨fun s₁ first' => ?_, ?_, fun _ s₁ first' => ?_, ?_⟩
-      · cases first.symm.trans first'
-        rw [same.1]; exact List.forall₂_same.mpr fun g mem => vetted.sender inS mem
-      · unfold Rings receiversOf
-        rw [same.2.1]; exact fun r mem => ⟨vetted.receiver inS mem, s₀, inS, r, mem, rfl⟩
-      · cases first.symm.trans first'
-        rw [same.1]; exact List.forall₂_same.mpr (started p bound s₀ inS)
-      · rw [same.2.2]; exact heard bound s₀ inS
+      exact Healthy.start p bound vetted first same.1 same.2.1 same.2.2
   · intro f mem old
     obtain ⟨member, h, a, mark, seq, rows, req, parent, _, called, _⟩ := run.loop.called f mem
     obtain ⟨x, s, sync, pending, eq⟩ := run.shown f mem
