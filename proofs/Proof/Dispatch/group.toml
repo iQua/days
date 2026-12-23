@@ -800,6 +800,8 @@ results = [
   "DispatchProof.OnSpec.run_on_spec",
   "DispatchProof.OnSpec.swift_run_on_spec",
   "DispatchProof.OnSpec.healthy",
+  "DispatchProof.OnSpec.recovering",
+  "DispatchProof.OnSpec.swift_recovering",
   "DispatchProof.Small.Swift.spec_premises",
   "DispatchProof.Small.Swift.first_state",
   "DispatchProof.Small.Swift.tick_premises",

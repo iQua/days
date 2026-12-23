@@ -13,6 +13,7 @@ import Proof.Dispatch.OnSpec.RoceReceiver
 import Proof.Dispatch.OnSpec.SwitchSound
 import Proof.Dispatch.OnSpec.HostControl
 import Proof.Dispatch.OnSpec.SelectiveRows
+import Proof.Dispatch.OnSpec.Tally
 
 /-! # Each step of a run and the specification of its protocol
 
@@ -86,6 +87,9 @@ inductive OnSpec (r : Setting HeapT M A Y) : Frame Rows → Prop
   /-- RoCE data arrives at a receiver with selective recovery. -/
   | selectiveData {id slot a mark seq input res} (row : SelectiveSegment r.net r.values.content a seq input res) :
       OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- Feedback arrives that no transport of the host reads. The host counts it. -/
+  | tally {id slot a mark input res} (row : Tally r.HPCC r.values.content a input res) :
+      OnSpec r ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A host sends a packet. -/
   | hostSends {id slot parent input res} (row : HostSends r.HPCC input res) : OnSpec r ⟨⟨id, .host, slot⟩, parent, input, res⟩
   /-- A host with credits sends a packet and pays for it. -/
@@ -133,7 +137,7 @@ inductive OnSpec (r : Setting HeapT M A Y) : Frame Rows → Prop
 /-- The kinds of arriving packets whose handlers have no row yet. The rows of the TCP receivers, of the queue pairs, of
     DCQCN sources and of the control frames are proved for an image without stages. -/
 def Open (HPCC : Bool) (net : image.SimulationImage) : HostArm.Kind → Prop
-  | .plain | .dcqcn | .tcpAck => False
+  | .plain | .dcqcn | .tcpAck | .plainFeedback => False
   | .tcpData | .roceData | .roceFeedback | .cnp | .selectiveData | .selectiveFeedback => ¬Unstaged net
   | .pause | .credit => ¬(Unstaged net ∧ HPCC = false)
   | _ => True
@@ -262,6 +266,7 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     | plain =>
       obtain ⟨packet, count, brings, plain, _, _, rfl, _⟩ := does
       exact .inl (.hostIdle (.delivered call.remote packet brings plain) (by rw [follows.rest]; rfl))
+    | plainFeedback => exact .inl (.tally (tally now does follows))
     | dcqcn => exact .inl (.dcqcnData (dcqcn_data does follows))
     | tcpAck =>
       rcases tcp_ack now.occurs all does follows with row | ⟨packet, header, note, first, spec, ends, staged⟩
