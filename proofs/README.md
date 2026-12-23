@@ -33,7 +33,11 @@ image that the shipped validator accepted
 - **Order.** `accepted_run` ([Run](Proof/Accept/Run.lean)) says that the calls
   of the run are the steps of the abstract machine, in its order. The
   scheduling theorems of [lean/DaysExecutor](../lean/DaysExecutor/Statements.lean)
-  then hold for the run ([Lawful](Proof/Dispatch/Lawful.lean)). The engine has
+  then hold for the run ([Lawful](Proof/Dispatch/Lawful.lean)). A run to the
+  stop of the image can also be executed in safe-horizon rounds:
+  `accepted_rounds_exist` gives rounds of the abstract machine from the first
+  state to the stop, and they end in the result of the run
+  ([RoundExists](Proof/Dispatch/RoundExists.lean)). The engine has
   recorded what the machine has: the summary counters and, in Full
   observation, the packets, the departures and the arrivals.
   `whole_run` ([WholeRun](Proof/Dispatch/WholeRun.lean)) says the same from

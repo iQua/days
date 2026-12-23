@@ -441,11 +441,12 @@ private theorem Execution.next_round (positive : PositiveChannelBounds image)
   cases head
   exact none e (same.2.2.2.2.2.2.1 ▸ mem) below
 
-/-- **A run can be executed in rounds.** From every point of a run to the stop there is a round with the horizon `min (S + 1, G + L)`.
-    It executes at least one event if one is left up to the stop. And there are such rounds, one after the other, from the first state of
-    the run to the stop. They end in the result of the run. So the premises of `Execution.horizon` about rounds can be met for
-    every run. An accepted image has positive channel delays and channels that carry only arrivals (`Passed.formed`). This is
-    a theorem about the rounds of the model: it does not say that a parallel engine executes them. -/
+/-- **A run can be executed in rounds**, if the caller did not set a stop before that of the image (`full`). From every point of the run to the
+    stop there is a round with the horizon `min (S + 1, G + L)`. It executes at least one event if one is left up to the stop. And there are such
+    rounds, one after the other, from the first state of the run to the stop. They end in the result of the run. So the
+    premises of `Execution.horizon` about rounds can be met for every such run. An accepted image has positive channel delays
+    and channels that carry only arrivals (`Passed.formed`). This is a theorem about the rounds of the model: it does not say that a
+    parallel engine executes them. -/
 theorem Execution.rounds_exist (full : ∀ cut, d.cut = some cut → image.stopTimeNs < cut) (positive : PositiveChannelBounds image)
     (carries : ∀ channel ∈ image.channels, channel.eventKind = .remoteArrival) :
     (∀ pre post mid, frames = pre ++ post →

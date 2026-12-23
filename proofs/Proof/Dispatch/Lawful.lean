@@ -269,8 +269,9 @@ theorem Execution.lookahead :
 
 /-- **F2. One round.** From any point of the run, a safe-horizon round with one horizon for all LPs
     executes the next events of the run, and no others. From its end, the rest of the run leads
-    to the run's result. A round that reaches the stop ends in the run's result. No concrete run and
-    round that meet these premises are checked yet. -/
+    to the run's result. A round that reaches the stop ends in the run's result. `Execution.rounds_exist`
+    ([RoundExists.lean](RoundExists.lean)) gives such a round from every point of a run to the stop. Our concrete runs do not
+    meet `full`, because their caller sets a horizon. -/
 theorem Execution.serial_round (full : d.cut = none) {pre post : List (Frame S)} {mid : MachineState S} {horizon : Nat}
     {cut : Event → Prop} {drained : List Event} {finish : RoundState S} (split : frames = pre ++ post)
     (reached : ExecutionInOrder image (graph (pinned body cursor)) before (pre.map Frame.parent) mid)
@@ -379,7 +380,8 @@ theorem Execution.serial_rounds (init : InitialMachine image before) (full : d.c
     round: no LP can still receive an event from another LP with a time below it. Rounds that take this horizon, from
     the first state to the stop, end in the result of the run, and it is safe at the end of each of them. A single round
     from any point of the run executes the next events of the run and no others. An accepted image has positive channel
-    delays (`Passed.formed`). No concrete rounds that meet these premises are checked yet. -/
+    delays (`Passed.formed`). `Execution.rounds_exist` ([RoundExists.lean](RoundExists.lean)) proves that a run has these rounds. Our
+    concrete runs do not meet `full`, because their caller sets a horizon. -/
 theorem Execution.horizon (init : InitialMachine image before) (full : d.cut = none) (positive : PositiveChannelBounds image) :
     (∀ events mid, ExecutionInOrder image (graph (pinned body cursor)) before events mid →
       ConstantGlobalBoundsValid image (graph (pinned body cursor)) mid) ∧

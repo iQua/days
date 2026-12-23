@@ -3,7 +3,8 @@
 `Accepted` ([Accepted.lean](Accepted.lean)) lists what `validate_passes`
 ([validate.rs](../../../executor/src/validate.rs)) checked of an image. `Accepted.premises`, `Accepted.watching` and `Accepted.walks`
 prove from it the premises of `whole_run` about the image. `accepted_run`, `accepted_on_spec` and `accepted_swift_on_spec`
-([Run.lean](Run.lean)) and `accepted_spraying_on_spec` ([SprayOnSpec.lean](SprayOnSpec.lean)) state the theorems about a run for an accepted image. The [threat model](../../THREAT_MODEL.md) applies.
+([Run.lean](Run.lean)) and `accepted_spraying_on_spec` ([SprayOnSpec.lean](SprayOnSpec.lean)) state the theorems about a run for an accepted image. `accepted_rounds_exist` says that a run of an accepted image can be
+executed in rounds ([Dispatch](../Dispatch/ASSUMPTIONS.md)). The [threat model](../../THREAT_MODEL.md) applies.
 
 ## Witnesses
 
