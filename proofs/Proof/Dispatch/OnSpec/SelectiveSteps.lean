@@ -178,7 +178,7 @@ theorem _root_.SelectiveProof.Live.feeds {node : event.NodeId} {net : image.Simu
     (run : SelectiveReacts node net packet said sel pfc position g a out) :
     ∃ r' s' cls, scalar.image_flow_priority net packet.flow = ok (.Ok cls) ∧
       SelectiveFedOnSpec net.stop_time_ns cls said pfc position g r s a out r' s' ∧ out.selective = back (some s') ∧
-      out.generator.kind = .Roce r' ∧ Live out.generator r' s' := by
+      out.generator.kind = .Roce r' ∧ Live out.generator r' s' ∧ s'.flow = s.flow := by
   obtain ⟨flow, r0, s0, back0, res, r', s', known, kind', found', react, parks, stored, _, timers, _⟩ := run
   cases kind.symm.trans kind'
   have e := same (found.symm.trans found')
@@ -209,7 +209,10 @@ theorem _root_.SelectiveProof.Live.feeds {node : event.NodeId} {net : image.Simu
       rw [ends]
       exact control
   obtain ⟨_, _, _, reacted, _⟩ := spec 0
-  exact ⟨r', s', _, class', spec, stored, reacted.kind, reacted.live⟩
+  have named : s'.flow = s.flow := by
+    obtain ⟨_, _, steps, _, lands⟩ := SelectiveSaid.reaches _ react _ rfl
+    exact (congrArg (·.flow) (lands _ rfl).2.2.2.1).trans steps.flow
+  exact ⟨r', s', _, class', spec, stored, reacted.kind, reacted.live, named⟩
 
 /-! ## The timeout -/
 
@@ -232,12 +235,12 @@ def SelectiveTimedOutOnSpec (stop : U64) (cls : U8) (pfc : Option image.HostPfcS
 
 theorem _root_.SelectiveProof.Live.expires {net : image.SimulationImage} {flow : event.FlowId}
     {sel : Option roce_selective.HostSelectiveRoceState} {pfc : Option image.HostPfcState} {position : Usize}
-    {a : Raw} {new : Renewal} {back} (live : Live g r s) (kind : g.kind = .Roce r)
+    {a : Raw} {new : Renewal} {back} (live : Live g r s) (kind : g.kind = .Roce r) (busy : ¬Idle g)
     (found : scalar.selective.find_sender_mut sel flow = ok (some s, back))
     (run : selectiveQp net flow pfc sel position g a (some new)) :
     ∃ r' s' cls, scalar.image_flow_priority net flow = ok (.Ok cls) ∧
       SelectiveTimedOutOnSpec net.stop_time_ns cls pfc position g r s a new r' s' ∧ new.selective = back (some s') ∧
-      new.generator.kind = .Roce r' ∧ Live new.generator r' s' := by
+      new.generator.kind = .Roce r' ∧ Live new.generator r' s' ∧ s'.flow = s.flow := by
   obtain ⟨r0, s0, back0, kind', found', _, cls, res, r', s', class', late, parks, stored, tick, deadline⟩ := run
   cases kind.symm.trans kind'
   have e := same (found.symm.trans found')
@@ -256,7 +259,7 @@ theorem _root_.SelectiveProof.Live.expires {net : image.SimulationImage} {flow :
     rw [leaves_of reacted.live removed size, reacted.config, reacted.state]
     simp [c, x]
   obtain ⟨_, _, _, reacted, _⟩ := spec 0
-  exact ⟨r', s', _, class', spec, stored, reacted.kind, reacted.live⟩
+  exact ⟨r', s', _, class', spec, stored, reacted.kind, reacted.live, (selective_timeout busy _ late _ rfl).2.2.1.flow⟩
 
 /-- A timer that is out of date is none of the specification. -/
 theorem _root_.SelectiveProof.Live.stale {net : image.SimulationImage} {flow : event.FlowId}
@@ -393,7 +396,7 @@ theorem _root_.SelectiveProof.Live.ticks {net : image.SimulationImage} {flow : e
       { network := net, full := false, node := a.target, node_count := count, parent := a, flow := flow, position := position }
       g next sourced pfc sel rows = ok (.Ok step, g', next', sourced', pfc', sel', rows')) :
     ∃ r' s', SelectiveTickedOnSpec net flow cls position count pfc pfc' g r s a next sourced next' sourced' step g' r' s' ∧
-      sel' = back (some s') ∧ g'.kind = .Roce r' ∧ Live g' r' s' := by
+      sel' = back (some s') ∧ g'.kind = .Roce r' ∧ Live g' r' s' ∧ s'.flow = s.flow := by
   unfold scalar.host.pair.selective_repeat at run
   dsimp only at run
   obtain ⟨o, armed, run⟩ := bound run
@@ -478,13 +481,16 @@ theorem _root_.SelectiveProof.Live.ticks {net : image.SimulationImage} {flow : e
       obtain ⟨_, ⟨_, _, _, _, _, rfl⟩, ⟨_, _, _, _, _, _, _, rfl⟩⟩ := keeps
       exact same'
     · rw [stops] at moves; exact moves
-  have after : Live g' r' s' ∧ g'.kind = .Roce r' := by
+  have after : Live g' r' s' ∧ g'.kind = .Roce r' ∧ s'.flow = s0.flow := by
+    have named : Frame g g' { r with controller := dc, pacer_armed := false } r' s0 s' → s'.flow = s0.flow := fun frame => by
+      obtain ⟨_, _, _, _, _, _, _, rfl⟩ := frame.selective
+      rfl
     have steps := tick_refines 0 live0.valid rfl free armed.time tick
     dsimp only at steps
     by_cases shut : Stops (selectiveConfig { r with controller := dc, pacer_armed := false } s0 0)
         (selectiveSenderState g { r with controller := dc, pacer_armed := false } s0) net flow pfc
-    · exact ⟨(steps.1 shut).live live0.ready, (steps.1 shut).kind⟩
-    · exact ⟨(steps.2 shut).live live0.ready, (steps.2 shut).kind⟩
-  exact ⟨r', s', spec, rfl, after.2, after.1⟩
+    · exact ⟨(steps.1 shut).live live0.ready, (steps.1 shut).kind, named (steps.1 shut).frame⟩
+    · exact ⟨(steps.2 shut).live live0.ready, (steps.2 shut).kind, named (steps.2 shut).frame⟩
+  exact ⟨r', s', spec, rfl, after.2.1, after.1, after.2.2⟩
 
 end DispatchProof.OnSpec
