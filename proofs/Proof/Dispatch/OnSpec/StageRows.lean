@@ -267,7 +267,7 @@ def StagedRoce (net : image.SimulationImage) (content : Nat → Nat → Option C
     (i : stage_index.HostStageSlot) (c : Board) (ms : List Begun),
     ready = RoceProof.ready (RoceProof.action arrival.action).sendsFeedback idle input.privateState.wake ∧
     wake = (input.privateState.wake || ready) ∧
-    Brings content a packet ∧ packet.kind = .RoceData header ∧ st.roce_receivers = some rs ∧
+    Brings content a packet ∧ packet.kind = .RoceData header ∧ Unselective st.roce_selective packet.flow ∧ st.roce_receivers = some rs ∧
     rs.val[position.val]? = some r ∧ r.flow = packet.flow ∧ count.val = net.nodes.val.length ∧
     (idle = true ↔ input.committedService = []) ∧
     RoceProof.Accepted r packet header a.key.time_ns arrival r' ∧
@@ -286,10 +286,10 @@ def StagedRoce (net : image.SimulationImage) (content : Nat → Nat → Option C
 theorem staged_roce (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
     (does : roceDataReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) : StagedRoce net content a mark seq input res := by
   obtain ⟨packet, header, rs, position, r, r', count, busy, arrival, answer, ready, record, total, next, sourced, wake, out, i, ms, c,
-    first, brought, kind, _, table, finds, at', size, serves, arrive, respond, carries, index, rfl, arrived, rfl, rfl⟩ := does
+    first, brought, kind, unselective, table, finds, at', size, serves, arrive, respond, carries, index, rfl, arrived, rfl, rfl⟩ := does
   obtain ⟨spec, id, answered, rfl, rfl, rfl, reply⟩ := roce_data_spec kind arrive respond carries
   rw [now.occurs.image] at size arrived
-  refine ⟨packet, header, rs, position, r, r', count, total, next, sourced, busy.isNone, arrival, id, out, _, _, _, i, c, ms, rfl, rfl, brought, kind, table,
+  refine ⟨packet, header, rs, position, r, r', count, total, next, sourced, busy.isNone, arrival, id, out, _, _, _, i, c, ms, rfl, rfl, brought, kind, unselective, table,
     at', ?_, size, ?_, spec, answered, fun p is => reply _ (by rw [is]; rfl), ?_, rfl, index,
     arrived.feeds (hosted_after now one joined index rfl rfl) rfl, follows⟩
   · obtain ⟨t, here, named⟩ := position_flow finds

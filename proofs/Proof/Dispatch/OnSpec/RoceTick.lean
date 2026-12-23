@@ -15,7 +15,7 @@ def RoceTick (HPCC : Bool) (net : image.SimulationImage) (a : Raw) (mark : Bool)
   let k := input.privateState.rest
   ∃ (flow : event.FlowId) (position : Usize) (g g' : image.FlowGeneratorState) (r r' : image.RoceGenerator) (count next sourced : U64)
     (step : scalar.host.pair.Tick) (pfc : Option image.HostPfcState) (b : Born),
-    k.state.generators.val[position.val]? = some g ∧ g.flow = flow ∧ g.kind = .Roce r ∧ count.val = net.nodes.val.length ∧
+    k.state.generators.val[position.val]? = some g ∧ g.flow = flow ∧ g.kind = .Roce r ∧ Bare k.state.roce_selective g.flow ∧ count.val = net.nodes.val.length ∧
     TickedOnSpec HPCC net flow position count k.state.pfc pfc g r a k.state.next_payload_seq k.state.sourced_packets next sourced
       step g' r' ∧ g'.kind = .Roce r' ∧
     b = ⟨{ k.state with
@@ -35,6 +35,7 @@ theorem roce_tick {HPCC : Bool} {net : image.SimulationImage} {a : Raw} {mark : 
   by_cases back : GoesBack input.privateState.rest g
   case neg => exact .inr ⟨g, mem, congrArg (·.val) own, back⟩
   obtain ⟨r, kind, bare⟩ := back
+  have bare' := bare
   have good := all.good now mem kind bare
   have order := good.prefix kind bare (now.occurs.counted g mem)
   obtain ⟨back, borrow⟩ := bare
@@ -48,6 +49,6 @@ theorem roce_tick {HPCC : Bool} {net : image.SimulationImage} {a : Raw} {mark : 
   cases same done
   rw [now.occurs.image] at run size
   obtain ⟨r', spec, kind', _, _⟩ := good.ticks kind own order run
-  exact .inl ⟨flow, position, g, g', r, r', count, next, sourced, step, pfc, _, at', own, kind, size, spec, kind', rfl, follows⟩
+  exact .inl ⟨flow, position, g, g', r, r', count, next, sourced, step, pfc, _, at', own, kind, bare', size, spec, kind', rfl, follows⟩
 
 end DispatchProof.OnSpec

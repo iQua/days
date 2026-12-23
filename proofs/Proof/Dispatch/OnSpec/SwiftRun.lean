@@ -174,7 +174,7 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
         cases source with
         | Compute => exact steps.elim
         | Rate => subst own born; exact .common free (.rateTick (raised kind) (rate_tick now rated at' steps follows))
-        | Dcqcn => subst own born; exact .common free (.dcqcnTick (raised kind) (dcqcn_tick now sound time at' steps follows))
+        | Dcqcn => subst own born; exact .common free (.dcqcnTick (raised kind) (dcqcn_tick known now sound time at' steps follows))
       | compute carries known _ _ does | message carries known _ does =>
         exact .common (.paces (raised kind) (fun ticks => absurd carries (undeferred ticks)) fun ticks => absurd carries (undeferred ticks)) (.stageTimer (raised kind) (stage_timer now one joined staffed side.within known does follows))
     | _ => exact rest (fun is => by rw [is] at kind; cases kind) fun is => by rw [is] at kind; cases kind

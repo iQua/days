@@ -67,7 +67,8 @@ def StagedRoceAck (net : image.SimulationImage) (content : Nat → Nat → Optio
   ∃ (packet : image.PacketDescriptor) (header : image.RoceAckHeader) (nack : Bool) (cls : U8) (position : Usize)
     (g : image.FlowGeneratorState) (r : image.RoceGenerator) (out : Reaction) (first : Plan HostArm.Kept),
     Brings content a packet ∧ Says packet.kind header nack ∧ input.privateState.rest.state.generators.val[position.val]? = some g ∧
-    g.flow = packet.flow ∧ g.kind = .Roce r ∧ scalar.image_flow_priority net packet.flow = ok (.Ok cls) ∧
+    g.flow = packet.flow ∧ g.kind = .Roce r ∧ Bare input.privateState.rest.state.roce_selective g.flow ∧
+    scalar.image_flow_priority net packet.flow = ok (.Ok cls) ∧
     AckedOnSpec net.stop_time_ns cls header nack input.privateState.rest.state.pfc position g r a out ∧
     first = { rest := { input.privateState.rest with state := { input.privateState.rest.state with
                 generators := input.privateState.rest.state.generators.set position out.generator, pfc := out.pfc } }
@@ -96,7 +97,7 @@ theorem staged_roce_ack {content : Nat → Nat → Option Content} {plan : Plan 
   obtain ⟨spec, kind', flow', _⟩ := good.reacts kind step
   have ends := good.ends kind step
   rw [own] at spec class' starts
-  refine ⟨packet, header, nack, cls, position, g, r, out, first, brought, spoken, at', flow, kind, class', spec, made, ?_⟩
+  refine ⟨packet, header, nack, cls, position, g, r, out, first, brought, spoken, at', flow, kind, flow ▸ now.bare _ plain, class', spec, made, ?_⟩
   rcases follows_feeds now one joined index finds at' flow' (fun t is => by cases kind'.symm.trans is) (by rw [made]) all.2 (by rw [made]) starts
     with ⟨none', rfl, rfl⟩ | ⟨some', feeds⟩
   · refine .inl ⟨fun e => ends.mpr e none', ?_⟩
