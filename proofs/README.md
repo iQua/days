@@ -101,6 +101,21 @@ image and meets all premises of `accepted_rounds_exist`. Run
 `./proofs/mutate-dispatch.sh` and `./proofs/mutate-fel.sh` separately for the
 mutation tests.
 
+## The horizon of a round in the multicore engine
+
+[Horizon](Proof/Horizon/ASSUMPTIONS.md) is about two parts of
+`executor/src/cpu.rs`. `OwnerFrontierIndex` is a map from the processes of one
+worker to their least pending times, and it returns the least entry first
+([Index](Proof/Horizon/Index.lean)). `next_horizon` is the rule by which the
+coordinator chooses the horizon of each round: the least pending time plus the
+least channel delay, but not after the end of the run
+([Rule](Proof/Horizon/Rule.lean)). If the replies of the workers name the
+least pending time, rounds with this horizon end in the result of the serial
+run of an accepted image: `accepted_coordinated`
+([Accepted](Proof/Horizon/Accepted.lean)). It is not shown that the replies do
+so, or that the threads perform these rounds. Run
+`./proofs/mutate-horizon.sh` separately for the mutation tests.
+
 ## Priority flow control
 
 [PFC control reception](Proof/Pfc/Control.lean) specifies one resolved

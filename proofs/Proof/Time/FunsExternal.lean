@@ -65,6 +65,11 @@ def Pair.Insts.CoreCmpPartialOrdPair.le (left : core.cmp.PartialOrd U U)
   let o ← Pair.Insts.CoreCmpPartialOrdPair.partial_cmp left right a b
   ok (o == some Ordering.lt || o == some Ordering.eq)
 
+def Pair.Insts.CoreCmpPartialOrdPair.ge (left : core.cmp.PartialOrd U U)
+    (right : core.cmp.PartialOrd T T) (a b : U × T) : Result Bool := do
+  let o ← Pair.Insts.CoreCmpPartialOrdPair.partial_cmp left right a b
+  ok (o == some Ordering.gt || o == some Ordering.eq)
+
 def Pair.Insts.CoreCmpOrd.cmp (left : core.cmp.Ord U) (right : core.cmp.Ord T)
     (a b : U × T) : Result Ordering := do
   let first ← left.cmp a.1 b.1
@@ -89,6 +94,13 @@ def core.option.Option.as_mut (o : Option T) : Result (Option T × (Option T →
   | some x => ok (some x, fun back => some (back.getD x))
 
 def core.option.OptionOption.flatten (o : Option (Option T)) : Result (Option T) := ok o.join
+
+/-- `?` on `None` returns `None`. -/
+def core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual (T : Type v)
+    (_ : Option Never) : Result (Option T) := ok none
+
+def core.num.Usize.saturating_mul (a b : Usize) : Result Usize :=
+  ok ⟨BitVec.ofNat _ (min Usize.max (a.val * b.val))⟩
 
 /-- Insert before the first strictly greater element. -/
 def Sorted.insert (cmp : T → T → Result Ordering) (x : T) : List T → Result (List T)
@@ -130,6 +142,12 @@ def alloc.vec.Vec.Insts.CoreDefaultDefault.default (T : Type v) : Result (alloc.
 /-- `clear` drops the elements. A model has no capacity to keep. -/
 def alloc.vec.Vec.clear (A : Type v) (_ : alloc.vec.Vec T) : Result (alloc.vec.Vec T) :=
   ok (alloc.vec.Vec.new T)
+
+def core.slice.Slice.first (s : Slice T) : Result (Option T) := ok s.val.head?
+
+/-- `pop` takes the last element off. An empty vector stays empty. -/
+def alloc.vec.Vec.pop (A : Type v) (v : alloc.vec.Vec T) : Result (Option T × alloc.vec.Vec T) :=
+  ok (v.val.getLast?, ⟨Slice.from v.val.dropLast (by have := v.property; simp; omega)⟩)
 
 /-- `append` moves every element of the second vector to the end of the first. -/
 def alloc.vec.Vec.append (A : Type v) (v w : alloc.vec.Vec T) :
