@@ -325,6 +325,8 @@ It needs a positive `retransmit_timeout_ns`, `ack_every_packets = 1`, `duplicate
 | `min_rate_bps`, `max_rate_bps` | no | Rate bounds. The maximum defaults to the host's link rate, the minimum to 100 Mbps. |
 | `int_bytes_per_hop` | no | Header bytes that the stamps add on the wire per switch; default `0`. |
 
+A tick sends only while fewer bytes than the window are unacknowledged. The sender's pacing runs on while its window is closed, as in the authors' ns-3 code. If a reply opens the window after the next tick was due, the sender gets the credit for the time since then, at the rate that the reply set, but never more than the next packet costs. A tick runs at that moment, and the grid continues from there. If the credit covers the packet, the packet leaves with the reply; if not, it leaves at the first tick that covers it. A tick still sends at most one packet, so a wait does not cause a burst. A wait for a paused link or for link credits earns nothing. The window of [RoCE queue pairs](#roce-queue-pairs) with DCQCN or without congestion control also gives no credit for the wait.
+
 HPCC sets its own window, so `window_bytes` and `variable_window` are refused. It runs over Go-back-N: `recovery = "selective"` and `[routing] policy = "Spray"` are refused, and one scenario cannot hold both HPCC pairs and pairs with selective recovery, or both HPCC pairs and [Swift](#swift) pairs. It works with host-link PFC and with link credits, on Scalar, CPU, Metal and CUDA. Partitioned CUDA runs refuse it.
 
 ### Swift
