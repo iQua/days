@@ -1,20 +1,18 @@
 import Proof.Accept.Sprayed
-import Proof.Dispatch.OnSpec.SprayFeedbackImage
+import Proof.Accept.Images.SprayFeedback
 
 /-! # The image in the mode `Feedback` is accepted
 
-`image_accepted` is the theorem, about the image of [SprayFeedbackImage.lean](SprayFeedbackImage.lean). -/
+`image_accepted` is the theorem, about the image of [SprayFeedback.toml](../../../../tests/accept/SprayFeedback.toml). -/
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open DispatchProof Model Completion SwitchArm Assembly Start
 open HostArm (kindOf pathsOf)
 open DispatchProof.Small DispatchProof.Accept
 
-namespace DispatchProof.Accept.FeedbackWitness
+namespace DispatchProof.Accept.SprayFeedback
 
 attribute [local congr] lazy
--- `compute` unfolds the lists of an image only in the folder of `Accept/`.
-attribute [local simp] compiled nodes hosts switches flows packets links channels events
 set_option maxHeartbeats 4000000
 
 /-- The checker of the queue of penalties starts with one mark for each value. -/
@@ -35,4 +33,4 @@ staging_premise
 /-- **The validator accepted the image.** -/
 theorem image_accepted : ∃ last, Accepted false true false compiled last := by accepted_spray
 
-end DispatchProof.Accept.FeedbackWitness
+end DispatchProof.Accept.SprayFeedback

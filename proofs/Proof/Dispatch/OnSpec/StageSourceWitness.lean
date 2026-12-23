@@ -1,11 +1,11 @@
 import Proof.Accept.Together
-import Proof.Dispatch.OnSpec.StageSourceImage
+import Proof.Accept.Images.StageSource
 import Proof.Dispatch.OnSpec.StageWitness
 import Proof.Dispatch.OnSpec.StageSourceIds
 
 /-! # A compiled image meets the premises about constant sources in an image with stages
 
-The compiler makes the image of [StageSourceImage.lean](StageSourceImage.lean) from the configuration there: the host 0 has a constant source and a
+The compiler makes the image of [StageSource.toml](../../../../tests/accept/StageSource.toml): the host 0 has a constant source and a
 compute stage. The validator accepts it, and `sourcing_run` says without a premise about the image what `shipped_sourcing` says of its runs. The last
 theorem shows why `ConstantsAll` asks only for the places without a stage: the compute stage fails `constant_shape`. -/
 
@@ -18,7 +18,6 @@ namespace DispatchProof.Accept.StageSource
 open DispatchProof.OnSpec
 
 attribute [local congr] lazy
-attribute [local simp] compiled nodes hosts switches flows packets links channels events
 set_option maxHeartbeats 4000000
 
 list_premises
