@@ -5,7 +5,7 @@ import Proof.Dispatch.OnSpec.SprayModes
 Each theorem of S1, S3, S4, S5 and S6 refuses the whole call (`¬ SprayCall`). The call copies a choice to a data packet, or gives a reply another choice than
 the one of the packet that it answers, or gives a choice to another packet than the reply (S1). It draws nothing although a sprayed packet enters (S3), it
 ignores the congestion that its packet tells of (S4), or it stores a reply without the choice (S5). It draws once more than it sends packets, for example for
-the reply, or it draws in another order (S6).
+the reply, it gives a choice to a packet that it neither sends nor makes as a reply, or it draws in another order (S6).
 
 `other_choice_refused` and `other_reply_refused` speak of calls that send no data packet for the first time. `other_place_refused` speaks of the modes
 `Random`, `Permute` and `Ecmp`. In the mode `Feedback` no theorem refuses a call that gives two packets the values of each other.
@@ -38,8 +38,8 @@ theorem SprayCall.counts (call : SprayCall d im plan z visit node handler frame)
   cases there.symm.trans now'
   rw [count, eq, ordinal, (aim_parts aims).1]
 
-/-- **A data packet gets no copy of a choice.** If a call sends a packet of a sprayed flow for the first time and the flow counts no draw, it is no call of a
-    run. So an engine that gives each data packet the path 0 does not meet the specification. -/
+/-- **A data packet draws its choice, and no copy takes the place of the draw.** If a call sends a packet of a sprayed flow for the first time and the flow
+    counts no draw, it is no call of a run. So an engine that gives each data packet the path 0 without a draw does not meet the specification. -/
 theorem data_not_copied (here : entryNow z flow = some f) (routed : f.routed = true) (there : entryNow visit.shown flow = some g)
     (sends : 0 < turns flow (firstSent frame.parent frame.result.observedPackets)) (still : g.send_ordinal = f.send_ordinal) :
     ¬ SprayCall d im plan z visit node handler frame := fun call => by
@@ -398,6 +398,17 @@ theorem second_draw_refused (call : SprayCall d im plan z visit node handler fra
   have two := again.counts here draw.is
   rw [draw.counts, one] at two
   omega
+
+/-- **No packet gets a choice without a reason.** The packet `p` had no choice, the call does not send it for the first time, and it is no reply in the record of
+    the call. If it has a choice after the call, this is no call of a run. This holds in each mode, also for a call that sends data. -/
+theorem free_choice_refused {p : event.PayloadId} (new : drawnFor z p = none) (gets : drawnFor visit.shown p ≠ none)
+    (unsent : ∀ q ∈ firstSent frame.parent frame.result.observedPackets, q.id ≠ p.val)
+    (unasked : ∀ q ∈ frame.result.observedPackets, q.kind = .feedback → q.id ≠ p.val) : ¬ SprayCall d im plan z visit node handler frame := fun call => by
+  obtain ⟨w, ps, _, noted, _, _, draws, eq⟩ := call.order
+  rw [draws.keeps fun d mem is => unsent _ (eq ▸ List.mem_map_of_mem mem) (congrArg UScalar.val is).symm] at gets
+  rcases noted p gets with old | ⟨q, mem, is, reply⟩
+  · exact old new
+  · exact unasked q mem reply is
 
 /-- **Each packet has the choice of its own place.** The packet `p` is the number `i` of the packets that the call sends for the first time, and its choice after
     the call is not the one of the specification for the ordinal of the flow plus the number of earlier packets of the flow. So a call that sends two packets

@@ -84,9 +84,9 @@ in every mode and, in Full observation, the recorded packets, the departures and
   event, but not to the kind of the event.
 - *Sources and choices.* A packet that arrives at a constant source has one step only (`other_constant_refused`), and so has the timer of a rate
   source at a host with only such sources and no stages (`other_rate_refused`, [SourceWrongSteps.lean](OnSpec/SourceWrongSteps.lean)).
-  [SprayWrongSteps.lean](OnSpec/SprayWrongSteps.lean) has twelve wrong uses of a choice. Nine theorems refuse the whole call:
+  [SprayWrongSteps.lean](OnSpec/SprayWrongSteps.lean) has thirteen wrong uses of a choice. Ten theorems refuse the whole call:
   `data_not_copied`, `other_choice_refused`, `other_reply_refused`, `idle_entry_refused`, `ignored_note_refused`, `uncopied_reply_refused`,
-  `extra_draw_refused`, `second_draw_refused` and `other_place_refused`. The second and the third speak of calls that send no data packet for the first time, and the last one does
+  `extra_draw_refused`, `second_draw_refused`, `free_choice_refused` and `other_place_refused`. The second and the third speak of calls that send no data packet for the first time, and the last one does
   not speak of the mode `feedback`. The other three theorems refuse one step, a note, or a choice before the first call.
 - *Not covered:* a driver that returns an error, whether it returns, the step from the final
   state to the `RunResult`, the rows of the schedulers, the ECN queues and the transports, and the

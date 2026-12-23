@@ -943,6 +943,7 @@ results = [
   "DispatchProof.OnSpec.run_in_order",
   "DispatchProof.OnSpec.extra_draw_refused",
   "DispatchProof.OnSpec.second_draw_refused",
+  "DispatchProof.OnSpec.free_choice_refused",
   "DispatchProof.OnSpec.other_place_refused",
   "DispatchProof.OnSpec.data_not_copied",
   "DispatchProof.OnSpec.other_choice_refused",

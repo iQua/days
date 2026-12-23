@@ -24,7 +24,7 @@ structure View (S : StateFamily) (X : Type) where
       observation, the packets, the arrivals and the departures. -/
   sees : X → MachineState S → Prop := fun _ _ => True
   /-- What the call from the first state to the second did for the packets that the model records for its event. The default says
-      nothing. A run with spraying has to say which packets the call injects (`Completion.Drew`). -/
+      nothing. A run with spraying has to say which packets the call injects (`SwitchArm.Drew`), because the default hides it. -/
   tells : X → X → Event → List PacketDescriptor → Prop := fun _ _ _ _ => True
 
 structure Synced (image : SimulationImage S) (v : View S X) (x : X) (s : MachineState S) : Prop where
