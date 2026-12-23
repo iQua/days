@@ -64,7 +64,7 @@ fn port<E>(
     service: &impl Fn(&NodeDescriptor, usize, &SwitchQueueState, LinkId) -> Result<(), E>,
 ) -> Result<(), Rule<E>> {
     let queues = &switches[owner.state_slot as usize].queues;
-    if queues.len() > 1 {
+    if queues.len() != 1 {
         return Err(Rule::Queues);
     }
     let mut index = 0;
@@ -109,7 +109,7 @@ impl Refusal<ValidationError> {
         let egress = |index: usize| queues[index].egress_link.expect("the port has a link");
         ValidationError::new(match self.rule {
             Rule::Queues => format!(
-                "switch node {id:?} owns {} egress queues; a switch LP may own at most one",
+                "switch node {id:?} owns {} egress queues; a switch LP must own exactly one",
                 queues.len()
             ),
             Rule::NoLink(index) => {

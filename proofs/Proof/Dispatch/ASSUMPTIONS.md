@@ -103,28 +103,25 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `Passed`: `flowIds`, `packetIds`, `nodeIds`, `linkIds`, `scan` (the ids of each table, the targets of the events) | Validator, extracted | A, only the ids |
 | `Passed`: `routed`, `homed` (two valid classes and only switches as relays for each flow; the link of each switch port) | Validator, extracted | A, the facts that follow |
 | `Passed`: `carried` (no bytes in a timer token, some in a TCP segment; each packet has a flow) | Validator, extracted, except for the flow of a compute token | A, the facts that follow |
-| `Passed`: `one` (each switch has one queue) | Compiler; the validator asks for at most one | A |
-| `Passed`: `few` (at most 2^30 stored path choices) | Nobody: a size limit of the proof | - |
+| `Passed`: `few` (at most 2^30 stored path choices) | Validator, extracted (`plan_fits`) | - |
 | `Passed`, the rest: tables, ids, senders, receivers, tokens | Validator, except for `asked` in the next row | A, not `tables`; `claims` in a weaker form |
-| `asked`, for a rate or DCQCN source that has finished or stopped (`rate_remaining` accepts its counters) | Compiler; the validator makes this call only for a source that still sends | A |
-| `bound`, `separate`: TCP segments, receivers and DCTCP; the state of RoCE pairs and DCQCN sources; the pairs with selective records | Validator, except for `late` | A, only the TCP segments and DCTCP, and `separate` |
-| `bound.late`: a DCQCN source whose next tick is after the stop has room for the credit of one tick | Compiler: such a source starts with no credit | - |
+| `asked`, for a rate or DCQCN source: `rate_remaining` accepts its counters | Validator, extracted: a return of `source::rate` or `dcqcn::sender` includes it | A |
+| `bound`, `separate`: TCP segments, receivers and DCTCP; the state of RoCE pairs and DCQCN sources; the pairs with selective records | Validator | A, only the TCP segments and DCTCP, and `separate` |
 | `ranked`: the order of static-priority queues | Validator, extracted | A |
-| `flag`: `HPCC` is the result of `image_has_hpcc` (so without HPCC no port has telemetry) | The driver takes its flag from this extracted function; for Swift the validator, which refuses HPCC with it | - |
+| `flag`: `HPCC` is the result of `image_has_hpcc` (so without HPCC no port has telemetry) | The extracted `scalar::handlers` calls it; for Swift the validator, which refuses HPCC with it | - |
 | `paced`: WFQ clocks and tags | Validator | A |
 | `apart`: HPCC without selective records | Validator | A |
 | `spraying`: the spray plan, its fabric, hosts and stored choices | Validator | B |
 | `alone`: no HPCC state in a sprayed image | Validator, which refuses HPCC with spraying | A |
-| `Walks`: the validator notes each hop that a packet can still take | Validator; compiler for data that no queue, port or event holds | A, B |
+| `Walks`: the validator notes each hop that a packet of the image can take | Validator | A, B |
 | `Fanned.room`, in `Walks`: the hops of all paths fit into memory | Contract | - |
 | `Used`: each noted hop has a channel, with the right delay | Validator | - |
 | `Watching`: `watched` (the lane check met each monitor) | Validator | - |
 | `Watching`: `policy` (drop and mark policy of a switch port) | Validator | A |
-| `Watching`: `away` (no monitor watches a link of its own switch) | Compiler | A |
 | `Staging`: compute stages and stage messages | Validator | A |
 | `Starts`: the state is the one that `new` returned | Proved (`new_starts`), up to 2^30 packets | - |
 | `Driven`, the tables `t` and `channels`: the tables of nodes, links, routes and channels are those of the checks | Validator, extracted; only review joins the calls | - |
-| `Driven`, the rest, `ops`, `moded`: the driver runs this image to its stop time, with the shipped dispatcher and the flags of the image | Review of the driver | - |
+| `Driven`, the rest, `ops`, `moded`: the driver runs this image to its stop time, with the shipped dispatcher and the flags of the image (for the Scalar driver those of the extracted `scalar::handlers`) | Review of the driver | - |
 | `Startup`: the shipped loader returned the event queue with the initial events | Contract: it fits into memory | - |
 | `Calls`: the calls of the loop | Proved (`recover`) for a driver that returns without an error | - |
 | `Orders`, only in `Screened.residents`: the sort returns the same packets in the order of their ids | Contract | - |
@@ -133,13 +130,13 @@ we know. *Contract* is an assumption about a library container or the memory.
 | *Only `first_swift_run`*: `unpaced` (no timer token of HPCC) | Validator, which refuses HPCC with Swift | - |
 | *Only `first_swift_run`*: `sided`, `drained` (no host sends the flow of its own Swift receiver; each drain timer has its packet) | Validator | A, C |
 | *Only `run_on_spec` and `swift_run_on_spec`*: `Checked` ([Checked.lean](OnSpec/Checked.lean)), the next nine rows | | The 21 images of [Accept](../Accept/ASSUMPTIONS.md), in Lean |
-| `Checked.recovery`: the receivers with selective records passed the check against their senders; the set of a class holds exactly the selective pairs that wait; no cursor is behind a queued repair | Validator, extracted, for the receivers; validator for the sets (`expected_pause_parked`); compiler for the cursors, because it starts each pair without queued repairs | [Selective.lean](../Accept/Selective.lean) |
+| `Checked.recovery`: the receivers with selective records passed the check against their senders; the set of a class holds exactly the selective pairs that wait | Validator, extracted, for the receivers; validator for the sets (`expected_pause_parked`) | [Selective.lean](../Accept/Selective.lean) |
 | `Checked.hpcc` (`HpccChecked`), only in a run with HPCC: each receiver passed `validate_receiver`, and its counts of packets and its notification mark fit the state | Validator, extracted, for the bytes of the receiver; compiler for the counts and the mark, because it starts each receiver at zero | [Hpcc.lean](../Accept/Hpcc.lean) |
 | `Checked.vetted`: each Swift sender and receiver of the image passed the checks of its configuration, state and timers | Validator, extracted (`validate_swift_generator`); only review joins these calls to the validation of the image, and says that they reach every receiver | [SwiftWitness.lean](OnSpec/SwiftWitness.lean) |
 | `Checked.constants` (`ConstantsAll`): each constant source without a stage passed its checks | Validator, extracted (`constant_shape`, `constant_remaining`, `constant_emission`); only review joins these calls to the validation of the image | [SourceWitness.lean](OnSpec/SourceWitness.lean), the compiled image of `Constant.toml`; [StageSourceWitness.lean](OnSpec/StageSourceWitness.lean), a compiled image with a constant source and a compute stage at one host |
-| `Checked.constants.whole`: each data packet of the image has the size of its constant source. The run gives the same for the later packets (`ConstantsAll.size`) | Validator for the packet that a source sends next; compiler for the others, because it makes no other | The same |
+| `Checked.constants.whole`: each data packet of the image has the size of its constant source. The run gives the same for the later packets (`ConstantsAll.size`) | Validator, extracted (`full_packet`); joined by review | The same |
 | `Checked.numbered` (`PacketsApart`): at the start, a packet that arrives at its source has a number of its host below the counter, the host does not give the number of a timer packet of a stage again, and no packet is both | Validator; joined by review | The same |
-| `Checked.rates`: each token bucket source passed its checks | Validator, extracted (`rate_remaining`, `rate`); joined by review as above | An image written by hand, in Lean. The compiler makes no such source |
+| `Checked.rates`: each token bucket source passed its checks | Validator, extracted (`rate`); joined by review as above | An image written by hand, in Lean. The compiler makes no such source |
 | `Checked.stages` (`Startable`): a stage lists each predecessor once, and its local predecessors are stages of the same host; a compute stage has a timer as its sender; no stage has counted more ends than it waits for; a pair whose stage has not started has sent nothing, and no packet of it is in the image | Validator (`validate_stage_dependencies`, `stages::locals`, `unreleased`, `validate_packets`); joined by review | The same 21 images. Two of them have pairs that wait for a stage |
 | `Checked.silent`: a stage notice of the image belongs to a flow of its stages. It follows from `Staging` | Validator | [SourceWitness.lean](OnSpec/SourceWitness.lean), both images |
 | *Only `injections_selected` and `injected_paths`*: `DrawsAll x y ps`, the call injects the packets `ps` in this order; each has no choice before, and no two have the same number | The proofs of the handlers (`Left.draws` in [HostInjected.lean](HostInjected.lean), `injects` in [TcpRows.lean](TcpRows.lean), [TcpAckStep.lean](TcpAckStep.lean) and [StageArrival.lean](StageArrival.lean)). `spraying_on_spec` does not need it: it gets the packets of each call from the run (`run_in_order`) | - |
@@ -637,16 +634,15 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      takes its flag from `image_has_hpcc`), and each PFC or credit monitor is one
      of those for which the validator ran its lane check. `Screened.linking` proves the link
      and the telemetry from `homed` and `flag`. The premise that is left is
-     `Watching`: `policy`, `watched` and `away`. `watched` is about the
+     `Watching`: `policy` and `watched`. `watched` is about the
      channel table of the driver, which the theorem takes as given.
      `paused` and `credited` ([MonitorLanes.lean](MonitorLanes.lean)) build the
      control lanes (`Wiring.Control`) from the return of `monitors::pause` or
      `monitors::grants`, and `pauses_watched` and `grants_watched` say that
      the check met each monitor of each port. They ask that no port has
      credits in an image with PFC, and the reverse. The ECN policy is checked in
-     `validate_owned_service_state`, which is not extracted. `away`
-     says that no monitor watches the link of its own port. The lane check
-     does not say this. The table of
+     `validate_owned_service_state`, which is not extracted. The lane check
+     refuses a monitor of a link that starts at its own LP (`Control.away`). The table of
      channels is that of the image. With it `Passed.ported` proves the fact
      `ported` about each port, with HPCC on or off.
    - `one` and `placed`: no two senders have one flow, and each sender is at the
@@ -662,13 +658,13 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    proves `Walks` from the returns of `packets::check` and
    `packets::senders`, which `validate_packets_and_derive_delays` calls one
    after the other with one table of delays. For an image with a spray plan it
-   also takes `Spreading`: what `for_each_forward_hop` lists for a flow, the checks of
-   the plan, and that a packet without a choice has a sender. `Noting` lists what the
+   also takes `Spreading`: what `for_each_forward_hop` lists for a flow, and the checks of
+   the plan. `Noting` lists what the
    callbacks of the two loops read, and is a premise: the kind of a packet decides
-   whether the image has data of its flow, a waiting or travelling packet
-   is held, an open-loop sender has sent whole packets, and each receiver has
+   whether the image has data of its flow, a sprayed packet takes its stored path or any
+   path of its flow, an open-loop sender has sent whole packets, and each receiver has
    the reply size that the walk of its sender used. The two run theorems keep `Walks` as
-   their premise, because `Noting` has six conditions where `Walks` has five. For an accepted image `Accepted.walks`
+   their premise. For an accepted image `Accepted.walks`
    ([Accepted.lean](../Accept/Accepted.lean)) proves it. `Passed.nonempty` and `Bound.controlled` use
    `Bound`: the data packets of a TCP flow are TCP segments, and both ends of
    the flow agree on DCTCP. `validate_generators` checks this, and
@@ -700,11 +696,9 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
 
    `Walks` says of a sprayed flow that the validator noted the hops of all paths that
    the shipped `collect_pair_forward_hops` lists (`fans`). These are the hops of
-   every rank (`collect_pair_forward_hops_covers_all_ranks`). `early` says that a
-   sprayed packet that has not left its source has a sender that is not done. The
-   validator refuses a constant source that is `Finished` with a packet left
-   (`source::constant_emission`), and a source counts its packet when it arrives.
-   The probe reached this state 71 times, 18 times with the last packet of a flow.
+   every rank (`collect_pair_forward_hops_covers_all_ranks`). `early` says the
+   same for a sprayed packet that has not left its source and so has no path yet:
+   `packets::packet` notes all paths of its flow (`Way::Any`).
    Without a spray plan `Sprayable` holds, and `fans` and `early` have no case
    (`Sprayable.off`). All predicates hold for the nine sprayed configurations of the
    probe and for 460 checkpoints of their runs. The validator refuses their changed
@@ -752,16 +746,10 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    argument, says that a notice made in the run belongs to a stage of a
    collective.
 
-   **Two conditions on the image that the validator does not check.** Each
-   needs an image that was edited by hand. The counts are for the 164
-   configurations that compile and for 3,755 checkpoints of their runs.
-
-   - No PFC or credit monitor of a switch port watches a link that starts at
-     the LP of this port (`Linking.away`). 0 of 29,955 monitors do.
-   - A data or feedback packet of the image that is in no queue, in no service
-     and in no event (other than a retransmission timeout) belongs to a flow
-     whose sender is not `Finished` (`Walks.given`). Then the validator walked
-     the routes of the flow. 0 of 1,884,987 such packets break this.
+   The lane checks refuse a PFC or credit monitor of a link that starts at its own
+   LP (`Linking.away`). `packets::check` notes the hops of every packet of the
+   image, also of one that is in no queue, in no service and in no event
+   (`Walks.given`).
 
    `Starts.tokens` has the premise `plain`, which says what timer tokens the
    image has. Without HPCC and Swift each token is a RoCE one, because its sender

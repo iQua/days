@@ -94,7 +94,7 @@ theorem checks : Checks compiled written where
   hosts := by look []
   switches := by look []
 
-theorem accepts : Accepted false false true compiled written := accepted_with noted_at (imagePath_off rfl) (.off rfl) (early_off rfl)
+theorem accepts : Accepted false false true compiled written := accepted_with noted_at (imagePath_off rfl) (.off rfl)
 
 /-! ## The start and the two steps -/
 

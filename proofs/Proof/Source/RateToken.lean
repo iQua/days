@@ -11,12 +11,11 @@ open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.sc
 attribute [local simp] core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
   core.convert.FromSame core.result.Result.Insts.CoreOpsTry.branch core.option.Option.ok_or
 
-/-- A rate source is pending exactly while bytes remain, unless it stopped, and finished only
-once none remain. -/
+/-- A rate source is finished exactly when no bytes remain. -/
 theorem rate_status_ok (st : GeneratorStatus) (rem : U64) (a : Bool)
     (h : validate.source.rate_status st rem = ok (.Ok a)) :
     (a = true ↔ (st = .Scheduled ∨ st = .Blocked)) ∧
-    ((st = .Scheduled ∨ st = .Blocked) → rem.val ≠ 0) ∧ (st = .Finished → rem.val = 0) := by
+    ((st = .Scheduled ∨ st = .Blocked) → rem.val ≠ 0) ∧ (st = .Finished ↔ rem.val = 0) := by
   unfold validate.source.rate_status at h
   have h0 : rem = 0#u64 ↔ rem.val = 0 := ⟨fun e => by rw [e]; rfl,
     fun e => UScalar.eq_of_val_eq (by rw [e]; rfl)⟩
@@ -74,6 +73,12 @@ theorem rate_remaining_ok (g : FlowGeneratorState) (r : RateGenerator) (n : U64)
     have : k * r.packet_size_bytes.val + r.packet_size_bytes.val ≤ z.val * r.packet_size_bytes.val := by
       rw [← Nat.succ_mul]; exact Nat.mul_le_mul_right _ hk
     omega
+
+/-- **The counts of a paced source agree**: its bytes are those of its packets, and it is finished exactly when it
+has sent all bytes. -/
+def Counted (g : FlowGeneratorState) (r : RateGenerator) : Prop :=
+  (∃ left, validate.source.rate_remaining g r = ok (.Ok left)) ∧
+    (g.next_emission.status = .Finished ↔ g.bytes_emitted.val = r.total_bytes.val)
 
 variable {T0 T1 : Type} (pinst : core.ops.function.Fn T0 PayloadId (Option PacketDescriptor))
   (tinst : core.ops.function.Fn T1 (PayloadId × U64) Usize) (pk : T0) (tk : T1)

@@ -37,8 +37,8 @@ theorem accepted_spraying_on_spec (a : Accepted HPCC true false im last')
             ∃ g, entryOf plan packet.flow = some g ∧ HostArm.pathsOf r.values.chosen p = some way ∧ Routes im plan g value way) ∧
           (plan.config.mode = .Ecmp ∨ plan.config.mode = .Feedback → HostArm.sprays im packet = true →
             ∃ g way, entryOf plan packet.flow = some g ∧ HostArm.pathsOf r.values.chosen p = some way ∧ Routes im plan g value way) := by
-  obtain ⟨plan, has⟩ := Option.isSome_iff_exists.mp a.moded.symm
-  exact ⟨plan, has, spraying_on_spec (r := (Start.first HPCC true c d sides im x log).setting) rfl ops (a.spraying.woven plan has) has (a.few plan has).1
+  obtain ⟨plan, has⟩ := Option.isSome_iff_exists.mp (flags_of a.driven a.unmixed).2.1.symm
+  exact ⟨plan, has, spraying_on_spec (r := (Start.first HPCC true c d sides im x log).setting) rfl ops (a.spraying.woven plan has) has (by simpa using ((plan_fits_iff _ _).mp (a.fits plan has)).2)
     (fun feedback => ⟨a.configured plan has, unblocked plan has feedback⟩) made run⟩
 
 /-! ## Compiled images -/

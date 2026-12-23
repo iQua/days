@@ -99,14 +99,14 @@ theorem constants : OnSpec.ConstantsAll constant := by
     · evaluate [shape]
     · evaluate [shape]
     · evaluate [shape, packet, always, constant]
-  · intro q mq _ s ms i g at' _ c kind _
+  · intro q mq s ms i g at' _ c kind _
     have mg := List.mem_of_getElem? at'
     look [] at mq ms
     subst mq
     rcases ms with rfl | rfl <;> look [] at mg
     subst mg
     cases kind
-    rfl
+    evaluate [packet, shape]
 
 /-- The image is the one that `tests/accept_images.rs` writes. -/
 theorem constant_compiled : constant = Accept.Constant.compiled := rfl
@@ -181,7 +181,9 @@ private theorem checked : validate.source.rate (always (some packet)) (always 1#
   have left : (bucket 0#u128).total_bytes - 0#u64 = ok 1250#u64 := by evaluate [bucket]
   have status : validate.source.rate_status (pacer .Blocked 0#u64 0#u128).next_emission.status 1250#u64 = ok (.Ok true) := by
     evaluate [pacer]
-  simp only [bind_ok, core.result.Result.Insts.CoreOpsTry.branch, left, status, token, ite_true]
+  have counts : validate.source.rate_remaining (pacer .Blocked 0#u64 0#u128) (bucket 0#u128) = ok (.Ok 2#u64) := by
+    evaluate [pacer, source, bucket, U128.checked_mul, core.option.Option.map]
+  simp only [bind_ok, core.result.Result.Insts.CoreOpsTry.branch, left, status, counts, token, ite_true]
 
 
 private theorem gains_again : U128.checked_add 10000000000000#u128 10000000000000#u128 = some 20000000000000#u128 := by
@@ -233,8 +235,6 @@ theorem rates : OnSpec.RatesAll rated := by
   rcases ms with rfl | rfl <;> look [] at mg
   subst mg
   cases kind
-  refine ⟨2#u64, ?_, Unit, Unit, always (some packet), always 1#usize, (), (), true, ?_⟩
-  · evaluate [bucket, U128.checked_mul, core.option.Option.map]
-  · exact checked
+  exact ⟨Unit, Unit, always (some packet), always 1#usize, (), (), true, checked⟩
 
 end DispatchProof.Small.Source

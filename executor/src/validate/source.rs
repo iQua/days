@@ -40,7 +40,6 @@ pub(super) enum SourceRefusal {
     RateTickExceedsCost(u128, u128),
     RateCreditRoom,
     RateStatus(GeneratorStatus, u64),
-    RateFinishedEarly(u64),
     RateUnknownToken(PayloadId),
     RateMarkedToken,
     RateToken(PayloadId),
@@ -137,9 +136,6 @@ impl SourceRefusal {
             Self::RateStatus(status, remaining) => format!(
                 "flow {flow:?} rate source status {status:?} is inconsistent with {remaining} remaining bytes"
             ),
-            Self::RateFinishedEarly(remaining) => {
-                format!("flow {flow:?} rate source is Finished with {remaining} bytes remaining")
-            }
             Self::RateUnknownToken(payload) => format!(
                 "flow {flow:?} rate source pacing timer references unknown packet {payload:?}"
             ),
@@ -317,6 +313,11 @@ pub(super) fn plain_data(kind: PacketKind) -> bool {
     matches!(kind, PacketKind::Data)
 }
 
+/// Whether a packet of a constant source's flow has the size of the source, if it is data.
+pub(super) fn full_packet(packet: &PacketDescriptor, packet_size_bytes: u64) -> bool {
+    !packet.kind.is_data() || packet.size_bytes == packet_size_bytes
+}
+
 /// The departure of the generator's next packet: `first + packets_emitted · interval`.
 fn recurrence(
     generator: &FlowGeneratorState,
@@ -393,20 +394,16 @@ fn rate_credit(rate: RateGenerator) -> Result<Credit, SourceRefusal> {
     Ok(Credit { scale, tick })
 }
 
-/// A rate source is pending (`Scheduled` or `Blocked`) exactly while bytes remain, unless it
-/// stopped, and finished only once none remain. Returns whether it is pending.
+/// A rate source is `Finished` exactly when no bytes remain. Returns whether it is pending
+/// (`Scheduled` or `Blocked`).
 pub(super) fn rate_status(
     status: GeneratorStatus,
     remaining_bytes: u64,
 ) -> Result<bool, SourceRefusal> {
-    let active = status == GeneratorStatus::Scheduled || status == GeneratorStatus::Blocked;
-    if active != (remaining_bytes != 0) && status != GeneratorStatus::Stopped {
+    if (status == GeneratorStatus::Finished) != (remaining_bytes == 0) {
         return Err(SourceRefusal::RateStatus(status, remaining_bytes));
     }
-    if status == GeneratorStatus::Finished && remaining_bytes != 0 {
-        return Err(SourceRefusal::RateFinishedEarly(remaining_bytes));
-    }
-    Ok(active)
+    Ok(status == GeneratorStatus::Scheduled || status == GeneratorStatus::Blocked)
 }
 
 /// A pending rate source's token: its next data packet, unmarked, of the next packet's size; a
@@ -464,8 +461,8 @@ pub(super) fn rate_token(
     Ok(())
 }
 
-/// An exact rational rate source: its shape, its status, and a pending tick's token, or a stop
-/// beyond the stop time. Returns whether the source is pending, and so claims its tick.
+/// An exact rational rate source: its shape, its status, its counts, and a pending tick's token,
+/// or a stop beyond the stop time. Returns whether the source is pending, and so claims its tick.
 pub(super) fn rate(
     generator: &FlowGeneratorState,
     rate: RateGenerator,
@@ -476,6 +473,7 @@ pub(super) fn rate(
     let credit = rate_shape(rate, generator.bytes_emitted)?;
     let remaining_bytes = rate.total_bytes - generator.bytes_emitted;
     let active = rate_status(generator.next_emission.status, remaining_bytes)?;
+    rate_remaining(generator, rate)?;
     if active {
         rate_token(generator, rate, credit, remaining_bytes, packet, ticks)?;
     } else if generator.next_emission.status == GeneratorStatus::Stopped

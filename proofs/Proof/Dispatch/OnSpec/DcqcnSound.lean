@@ -21,37 +21,17 @@ def Fed (stop : U64) (g : image.FlowGeneratorState) (d : image.DcqcnGenerator) :
 theorem Fed.start {P T : Type} {read : core.ops.function.Fn P event.PayloadId (Option image.PacketDescriptor)}
     {count : core.ops.function.Fn T (event.PayloadId × U64) Usize} {packets : P} {ticks : T} {active : Bool}
     {g : image.FlowGeneratorState} {d : image.DcqcnGenerator} {stop : U64} (kind : g.kind = .Dcqcn d)
-    (late : stop.val < g.next_emission.departure_time_ns.val →
-      d.rate.credit_quanta.val + d.controller.config.maximum_rate_bps.val * d.rate.pacing_interval_ns.val ≤ 2 ^ 128 - 1)
     (check : validate.dcqcn.sender read count g d stop packets ticks = ok (.Ok active)) : Fed stop g d := by
-  by_cases inside : g.next_emission.departure_time_ns.val ≤ stop.val
-  · exact ⟨stop, le_rfl, (sender_admitted read count packets ticks g d stop active kind (fun _ => inside) check).1⟩
-  · have after := Nat.lt_of_not_le inside
-    refine ⟨g.next_emission.departure_time_ns, after.le,
-      (sender_admitted_until read count packets ticks g d stop _ active kind (fun _ => le_rfl) (fun _ => ?_) check).1⟩
-    have one : DcqcnHostSpec.future (SourceProof.next g.next_emission) d.rate.pacing_interval_ns.val
-        g.next_emission.departure_time_ns.val ≤ 1 := by
-      unfold DcqcnHostSpec.future
-      split
-      · have : (SourceProof.next g.next_emission).time = g.next_emission.departure_time_ns.val := rfl
-        rw [this, Nat.sub_self, Nat.zero_div]
-      · exact Nat.zero_le _
-    exact (Nat.add_le_add_left ((Nat.mul_le_mul_right _ one).trans_eq (Nat.one_mul _)) _).trans (late after)
+  rcases le_total g.next_emission.departure_time_ns.val stop.val with le | le
+  · exact ⟨stop, le_rfl, (sender_admitted_until read count packets ticks g d stop stop active kind (max_eq_left le).symm check).1⟩
+  · exact ⟨_, le, (sender_admitted_until read count packets ticks g d stop _ active kind (max_eq_right le).symm check).1⟩
 
 /-- A source whose tick is not after the stop is admitted up to the stop. -/
 theorem Fed.now {g : image.FlowGeneratorState} {d : image.DcqcnGenerator} {stop : U64} (fed : Fed stop g d)
     (due : g.next_emission.departure_time_ns.val ≤ stop.val) : Admitted g d stop := by
   obtain ⟨limit, le, h⟩ := fed
   refine { h with window := fun _ => due, room := ?_ }
-  have fewer : DcqcnHostSpec.future (SourceProof.next g.next_emission) d.rate.pacing_interval_ns.val stop.val ≤
-      DcqcnHostSpec.future (SourceProof.next g.next_emission) d.rate.pacing_interval_ns.val limit.val := by
-    unfold DcqcnHostSpec.future
-    split
-    · rename_i is
-      rw [ite_eq_left ⟨is.1, is.2.trans le⟩]
-      exact Nat.succ_le_succ (Nat.div_le_div_right (Nat.sub_le_sub_right le _))
-    · exact Nat.zero_le _
-  exact (Nat.add_le_add_left (Nat.mul_le_mul_right _ fewer) _).trans h.room
+  exact (Nat.add_le_add_left (Nat.mul_le_mul_right _ (future_mono _ _ le)) _).trans h.room
 
 /-- **A tick that returns was due.** -/
 theorem due {node : event.NodeId} {count stop : U64} {full : Bool} {a : Raw} {packet : image.PacketDescriptor}

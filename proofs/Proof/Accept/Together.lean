@@ -12,11 +12,6 @@ open Aeneas Aeneas.Std Result RustTime
 open DispatchProof.Small DispatchProof.Start DispatchProof.Wiring
 open HostArm (kindOf)
 
-/-- Without a spray plan no packet waits for a choice. -/
-theorem early_off {im : Image} (off : im.spray = none) : ∀ q ∈ im.initial_packets.val, HostArm.sprays im q = true → imagePath im q.id = none →
-    ∃ s ∈ im.host_states.val, ∃ g ∈ s.generators.val, g.flow = q.flow ∧ ¬HostArm.Idle g ∧ (HostArm.fixedOf g).2.least ≤ q.size_bytes.val :=
-  fun q _ on => by obtain ⟨_, _, _, is, _⟩ := sprays_iff.mp on; rw [off] at is; cases is
-
 /-- What the validator checks of one sender with a stage. -/
 def Staged (im : Image) (p : image.FlowGeneratorState × Option image.CollectiveStage) : Prop := ∀ r, p.2 = some r →
   match r.role with
@@ -127,32 +122,49 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off :
     (answered : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
       ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf im g.flow = some f →
         ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val)
-    (either : Creditless im ∨ Pauseless im) (live : ∀ q ∈ im.initial_packets.val, (SwitchArm.factsOf q).travels → held im q.id = true)
-    (unfinished : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ¬HostArm.Idle g → ∀ r, openLoop g = some r →
-      g.bytes_emitted.val < r.total_bytes.val)
+    (either : Creditless im ∨ Pauseless im) (driven : ∃ h, scalar.handlers im = ok h ∧ flagsOf h = (HPCC, SPRAY, SWIFT))
+    (unmixed : Unmixed im)
     (hpcc : HPCC = true → OnSpec.HpccChecked im := by exact nofun) : Accepted HPCC SPRAY SWIFT im last := by
   have screened : Screened HPCC SPRAY im := by
     cases SWIFT with
     | false => exact p.toScreened
     | true => obtain ⟨rfl, rfl, p⟩ := p; exact p.toScreened
   exact { screened, watching with
-    flows, packets, recovery, vetted, constants, numbered, rates, stages, staging, answered, either, live, unfinished
+    flows, packets, recovery, vetted, constants, numbered, rates, stages, staging, answered, either, driven, unmixed
+    asked := fun s ms g mg _ => screened.asked s ms g mg
     ports := screened.homed
     hpcc := fun on => hpcc (by simpa using screened.flag.symm.trans on)
     events := screened.scan
     positions := screened.places
     inputs := screened.marks.inputs
-    few := fun plan is => by rw [off] at is; cases is
+    fits := fun plan is => by rw [off] at is; cases is
     configured := fun plan is => by rw [off] at is; cases is
-    early := early_off off
     transport := by
       cases SWIFT with
       | false => exact p.ticks
-      | true => exact ⟨p.1, p.2.1, p.2.2.unpaced, p.2.2.sided, p.2.2.drained⟩ }
+      | true => exact ⟨p.2.2.unpaced, p.2.2.sided, p.2.2.drained⟩ }
+
+set_option hygiene false in
+/-- `scalar::handlers` returns for the image, with the flags of the run. -/
+macro "handlers_chosen" : tactic => `(tactic| (
+  refine ⟨?chosen, ?run, ?flags⟩
+  case run => compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]; rfl
+  case flags => rfl))
+
+set_option hygiene false in
+/-- The image needs one set of handlers. The fact `flag` of the open namespace says whether it runs HPCC. -/
+macro "handlers_unmixed" : tactic => `(tactic| (
+  constructor
+  · first
+      | exact fun _ => flag
+      | (intro on; exfalso; revert on; compute)
+  · first
+      | (intro on; simp [compiled] at on; done)
+      | exact fun _ => ⟨by compute, flag⟩))
 
 set_option hygiene false in
 /-- Join the facts of the open namespace. The arguments are the facts that depend on a spray plan. -/
-macro "accepted_with" packets:term:max paths:term:max spraying:term:max early:term:max : term => `({
+macro "accepted_with" packets:term:max paths:term:max spraying:term:max : term => `({
     nodeIds := node_ids
     linkIds := link_ids
     flowIds := flow_ids
@@ -165,9 +177,10 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max early:te
     services := services
     owners := owners
     positions := ⟨_, _, never _, never _, (), (), places, fun _ _ _ _ => by simp [never]⟩
-    flag := flag
+    driven := by handlers_chosen
+    fits := by first | exact fits | exact fun _ is => absurd (show none = some _ from is) (by simp)
     sends := sends
-    asked := asked
+    asked := fun s ms g mg _ => asked s ms g mg
     heard := heard
     bound := bound
     recovery := recovery
@@ -198,28 +211,21 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max early:te
     policy := policy
     either := either
     spraying := $spraying
-    moded := rfl
+    unmixed := by handlers_unmixed
     apart := by first | (simp; done) | look []
-    alone := by first | exact fun _ => rfl | exact nofun
     transport := ticks
-    one := one_queue
-    few := few
-    early := $early
-    away := away
-    live := live
-    unfinished := unfinished
     configured := by first | exact configured | exact fun _ is => absurd (show none = some _ from is) (by simp) })
 
 set_option hygiene false in
 /-- `∃ last, Accepted _ false false compiled last`, from the facts of the open namespace. -/
 macro "accepted" : tactic => `(tactic| (
   obtain ⟨last, packets⟩ := noted
-  exact ⟨last, accepted_with packets (imagePath_off rfl) (.off rfl) (early_off rfl)⟩))
+  exact ⟨last, accepted_with packets (imagePath_off rfl) (.off rfl)⟩))
 
 set_option hygiene false in
 /-- The same with a spray plan. -/
 macro "accepted_spray" : tactic => `(tactic| (
   obtain ⟨last, packets⟩ := noted
-  exact ⟨last, accepted_with packets image_paths sprayable early⟩))
+  exact ⟨last, accepted_with packets image_paths sprayable⟩))
 
 end DispatchProof.Accept

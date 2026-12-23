@@ -65,7 +65,7 @@ theorem spec_premises : SwiftApproved compiled ∧ OnSpec.Checked compiled ∧ O
     hpcc := fun on => absurd (approved.flag.symm.trans on) (by simp)
     vetted := vetted
     constants := ⟨fun h mh i g at' _ c is => absurd is ((none' h mh g (List.mem_of_getElem? at')).1 c),
-      fun _ _ _ h mh i g at' _ c is => absurd is ((none' h mh g (List.mem_of_getElem? at')).1 c)⟩
+      fun _ _ h mh i g at' _ c is => absurd is ((none' h mh g (List.mem_of_getElem? at')).1 c)⟩
     numbered := .of (by decide +kernel)
     rates := fun h mh g mg r is => absurd is ((none' h mh g mg).2 r)
     stages := .flat (by look [])
