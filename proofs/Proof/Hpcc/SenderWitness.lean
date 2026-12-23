@@ -40,7 +40,7 @@ def waiting : hpcc.HpccGenerator where
   reference_window_bytes := 12500#u64
   current_rate_bps := 10000000000#u64
   last_update_seq := 0#u64
-  smoothed_u_q32 := 0#u64
+  smoothed_u_q32 := 4294967296#u64
   int_wire_bytes := 16#u64
   inc_stage := 0#u32
   pacer_armed := false
@@ -350,7 +350,7 @@ theorem nack_replied : ∃ out g' q' h', scalar.hpcc.feedback
   | some v =>
   let q1 : hpcc.HpccGenerator := { second with next_psn := 1000#u64, snd_una := 1000#u64, rto_deadline_ns := 105000#u64 }
   obtain ⟨ost, h', ack, state⟩ := on_ack_refines config
-    ⟨12500#u64, 12500#u64, 10000000000#u64, 0#u64, 0#u64, 0#u32⟩ (alloc.vec.Vec.new _) 1000#u64 1000#u64
+    ⟨12500#u64, 12500#u64, 10000000000#u64, 0#u64, 4294967296#u64, 0#u32⟩ (alloc.vec.Vec.new _) 1000#u64 1000#u64
     (alloc.vec.Vec.deref v) (by decide)
   have value := Option.some.inj value
   have same : (alloc.vec.Vec.deref v).val = v.val := by simp [alloc.vec.Vec.deref]
@@ -397,7 +397,7 @@ theorem config_accepted : validate.hpcc.validate_config waiting.config 2#u64 wai
 
 theorem state_accepted : validate.hpcc.validate_generator_state (generatorOf waiting 0#u64 0#u64 0#u64 0#u64 .Blocked)
     waiting 2#usize (Slice.new _) = ok none := by
-  have good := valid_control_state_refines config 2#usize ⟨12500#u64, 12500#u64, 10000000000#u64, 0#u64, 0#u64, 0#u32⟩
+  have good := valid_control_state_refines config 2#usize ⟨12500#u64, 12500#u64, 10000000000#u64, 0#u64, 4294967296#u64, 0#u32⟩
     (Slice.new _) (by decide)
   have good := good.trans (congrArg ok (show _ = true by decide))
   obtain ⟨z, rem, zv⟩ := u64_rem 0#u64 1000#u64 (by decide)

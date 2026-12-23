@@ -26,11 +26,11 @@ theorem initial_control_state_refines (c : hpcc.HpccConfig)
     reference_window_bytes := wmax,
     current_rate_bps := rate,
     last_update_seq := 0#u64,
-    smoothed_u_q32 := 0#u64,
+    smoothed_u_q32 := 4294967296#u64,
     inc_stage := 0#u32
   }
   refine ⟨st, ?_, ?_⟩
-  · simp only [hpcc.initial_control_state, hwmax, hrate, bind_ok, st]
+  · simp only [hpcc.initial_control_state, hwmax, hrate, q32_one_eq, bind_ok, st]
   · simp only [stateOf, HpccSpec.initialState, hwmaxv, hratev, List.map_nil, st]
     rfl
 

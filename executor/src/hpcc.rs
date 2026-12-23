@@ -328,7 +328,8 @@ pub const fn pacing_interval_ns(wire_mtu: u64, max_rate_bps: u64) -> Option<u64>
     }
 }
 
-/// Initial HPCC controller state for a validated configuration (`HpccSpec.initialState`).
+/// Initial HPCC controller state for a validated configuration (`HpccSpec.initialState`). The
+/// smoothed utilization starts at one, as in the ns-3 code of the authors.
 pub const fn initial_control_state(config: HpccConfig) -> HpccControlState {
     let w_max = window_max(config);
     HpccControlState {
@@ -336,7 +337,7 @@ pub const fn initial_control_state(config: HpccConfig) -> HpccControlState {
         reference_window_bytes: w_max,
         current_rate_bps: rate_from_window(config, w_max),
         last_update_seq: 0,
-        smoothed_u_q32: 0,
+        smoothed_u_q32: Q32_ONE,
         inc_stage: 0,
     }
 }
@@ -880,10 +881,10 @@ mod tests {
         assert_eq!(st_fast.reference_window_bytes, 125_000);
         assert_eq!(st_fast.inc_stage, 0);
         assert_eq!(st_fast.last_update_seq, 5_000);
-        // EWMA used dt = 1000 (hop 0): U' = floor((9000*0 + 1000*(2*Q32)) / 10000) = 0.2 * Q32.
-        let expected_u = ewma_q32(10_000, 0, 2 * Q32_ONE, 1_000);
+        // EWMA used dt = 1000 (hop 0): U' = floor((9000*Q32 + 1000*(2*Q32)) / 10000) = 1.1 * Q32.
+        let expected_u = ewma_q32(10_000, Q32_ONE, 2 * Q32_ONE, 1_000);
         assert_eq!(st_fast.smoothed_u_q32, expected_u);
-        assert_eq!(st_fast.smoothed_u_q32, Q32_ONE / 5);
+        assert_eq!(st_fast.smoothed_u_q32, Q32_ONE * 11 / 10);
 
         // Stale vector (ts backwards on hop 1) must be ignored completely.
         let stale = vec![

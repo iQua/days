@@ -314,7 +314,7 @@ It needs a positive `retransmit_timeout_ns`, `ack_every_packets = 1`, `duplicate
 
 ### HPCC
 
-`congestion_control = "hpcc"` runs HPCC with in-band telemetry (Li et al., SIGCOMM 2019, Algorithm 1 with the aggregate window). Each switch on the path stamps its queue length, a timestamp and its transmitted bytes on every data packet, and the receiver returns the stamps on the ACK or NACK. The sender sets its window and pacing rate from the most loaded link. All arithmetic is exact, in Q32.32 fixed point. `configs/roce/hpcc_int.toml` is a complete example.
+`congestion_control = "hpcc"` runs HPCC with in-band telemetry (Li et al., SIGCOMM 2019, Algorithm 1 with the aggregate window). Each switch on the path stamps its queue length, a timestamp and its transmitted bytes on every data packet, and the receiver returns the stamps on the ACK or NACK. The sender sets its window and pacing rate from the most loaded link. The smoothed utilization starts at `1`, as in the authors' ns-3 code. All arithmetic is exact, in Q32.32 fixed point. `configs/roce/hpcc_int.toml` is a complete example.
 
 | `[flow.traffic.hpcc]` key | Required | Meaning |
 | --- | --- | --- |
