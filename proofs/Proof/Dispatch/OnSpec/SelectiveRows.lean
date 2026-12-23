@@ -81,7 +81,7 @@ def SelectiveTick (net : image.SimulationImage) (a : Raw) (seq : Nat) (input : R
       k.segments, step.data.toList, [], timerOps a step.tick_ns step.timer_ns ++ readyOps a (idle input) step.data⟩ ∧
     Follows a seq (takes input a none b) res
 
-/-- A timer of the flow `n` is for a sender of the host that is no RoCE pair with DCQCN: it uses HPCC or Swift. -/
+/-- A timer of the flow `n` is for a sender of the host that is no RoCE pair with DCQCN. -/
 def OtherSender (k : HostArm.Kept) (n : Nat) : Prop := ∃ g ∈ k.state.generators.val, g.flow.val = n ∧ Unpaired g
 
 section

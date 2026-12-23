@@ -5,9 +5,9 @@ import Proof.Dispatch.CreditWakes
 
 /-! # The sets of waiting pairs at the link of a host
 
-The link of a host keeps, for each class, the set of the queue pairs that wait for it. In each state of a run without the
-telemetry of HPCC the Go-back-N pairs in these sets are exactly the pairs that wait for the link (`LinkSound`). So a release
-starts the pairs again that the specification names, and no other one. This file has the steps of one sender and the restarts.
+The link of a host keeps, for each class, the set of the queue pairs that wait for it. In each state of a run the
+Go-back-N pairs and the HPCC pairs in these sets are exactly those that wait for the link (`LinkSound`). `Recovers` says the same of the
+pairs with selective records. So a release starts the pairs again that the specification names, and no other one. This file has the steps of one sender and the restarts.
 [StageLink.lean](StageLink.lean) puts them together for each call of a host. -/
 
 namespace DispatchProof.OnSpec
@@ -18,35 +18,52 @@ open Model Completion SwitchArm HostArm Assembly
 variable {net : image.SimulationImage} {s₀ : image.HostState} {gens gens' : List image.FlowGeneratorState}
   {stages : Slice (Option image.CollectiveStage)} {l l' : image.HostPfcState}
 
+/-- The sender is no RoCE pair. -/
+def Unpaired (g : image.FlowGeneratorState) : Prop := ∀ r, g.kind ≠ .Roce r
+
+/-- The sender never waits in a set of the link: it is no RoCE pair and no HPCC pair. -/
+def Apart (g : image.FlowGeneratorState) : Prop := Unpaired g ∧ ∀ q, g.kind ≠ .Hpcc q
+
 /-- The pair waits after the step exactly if it waited before it. -/
 def Quiet (g g' : image.FlowGeneratorState) : Prop :=
-  ∀ r', g'.kind = .Roce r' → ∃ r, g.kind = .Roce r ∧ (Stalled g' r' ↔ Stalled g r)
+  (∀ r', g'.kind = .Roce r' → ∃ r, g.kind = .Roce r ∧ (Stalled g' r' ↔ Stalled g r)) ∧
+    ∀ q', g'.kind = .Hpcc q' → ∃ q, g.kind = .Hpcc q ∧ (Halted g' q' ↔ Halted g q)
 
-theorem Quiet.none {g g' : image.FlowGeneratorState} (other : ∀ r, g'.kind ≠ .Roce r) : Quiet g g' := fun r is => absurd is (other r)
+theorem Quiet.none {g g' : image.FlowGeneratorState} (other : Apart g') : Quiet g g' :=
+  ⟨fun r is => absurd is (other.1 r), fun q is => absurd is (other.2 q)⟩
 
 /-- A step that moves no pair into a wait or out of one, and no set of the link. -/
 theorem LinkSound.quiet (old : LinkSound net s₀ gens stages l) (sets : l'.paused_by_controller = l.paused_by_controller)
     (parked : l'.pause_parked = l.pause_parked) (path : Path Quiet gens gens') : LinkSound net s₀ gens' stages l' := by
   have one : ∀ {g g'}, Relation.ReflTransGen Quiet g g' → Quiet g g' := fun path => by
     induction path with
-    | refl => exact fun r is => ⟨r, is, Iff.rfl⟩
+    | refl => exact ⟨fun r is => ⟨r, is, Iff.rfl⟩, fun q is => ⟨q, is, Iff.rfl⟩⟩
     | tail _ last ih =>
-      intro r is
-      obtain ⟨r1, is1, same1⟩ := last r is
-      obtain ⟨r2, is2, same2⟩ := ih r1 is1
-      exact ⟨r2, is2, same1.trans same2⟩
-  refine ⟨sets ▸ old.sets, parked ▸ old.order, fun i g₀ r₀ g' r' cls at₀ kind₀ bare class' at' kind' c w there => ?_⟩
-  obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
+      refine ⟨fun r is => ?_, fun q is => ?_⟩
+      · obtain ⟨r1, is1, same1⟩ := last.1 r is
+        obtain ⟨r2, is2, same2⟩ := ih.1 r1 is1
+        exact ⟨r2, is2, same1.trans same2⟩
+      · obtain ⟨q1, is1, same1⟩ := last.2 q is
+        obtain ⟨q2, is2, same2⟩ := ih.2 q1 is1
+        exact ⟨q2, is2, same1.trans same2⟩
   have size : gens.length = gens'.length := List.Forall₂.length_eq path
-  have step := (List.forall₂_iff_get.mp path).2 i (size ▸ inside) inside
-  simp only [List.get_eq_getElem, eq] at step
-  obtain ⟨r, kind, same⟩ := one step r' kind'
-  rw [same]
-  exact old.stalled i g₀ r₀ _ r cls at₀ kind₀ bare class' (List.getElem?_eq_getElem (size ▸ inside)) kind c w (parked ▸ there)
+  have back : ∀ {i : Nat} {g'}, gens'[i]? = some g' → ∃ g, gens[i]? = some g ∧ Quiet g g' := fun {i g'} at' => by
+    obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
+    have step := (List.forall₂_iff_get.mp path).2 i (size ▸ inside) inside
+    simp only [List.get_eq_getElem, eq] at step
+    exact ⟨_, List.getElem?_eq_getElem (size ▸ inside), one step⟩
+  refine ⟨sets ▸ old.sets, parked ▸ old.order, fun i g₀ r₀ g' r' cls at₀ kind₀ bare class' at' kind' c w there => ?_,
+    fun i g₀ q₀ g' q' cls at₀ kind₀ class' at' kind' c w there => ?_⟩ <;> obtain ⟨g, at1, step⟩ := back at'
+  · obtain ⟨r, kind, same⟩ := step.1 r' kind'
+    rw [same]
+    exact old.stalled i g₀ r₀ g r cls at₀ kind₀ bare class' at1 kind c w (parked ▸ there)
+  · obtain ⟨q, kind, same⟩ := step.2 q' kind'
+    rw [same]
+    exact old.halted i g₀ q₀ g q cls at₀ kind₀ class' at1 kind c w (parked ▸ there)
 
-/-- What a step of the pair at `position` may do to the link: its set changes at most there, and nothing else changes. -/
+/-- What a step of the pair at `position` may do to the sets of the link: the set of its class changes at most there, and no other changes. -/
 def Touches (link link' : Option image.HostPfcState) (position : Usize) (how : U8 → (Prop → Prop) → Rooms → Rooms → Prop) : Prop :=
-  ∀ l', link' = some l' → ∃ l, link = some l ∧ l' = { l with pause_parked := l'.pause_parked } ∧
+  ∀ l', link' = some l' → ∃ l, link = some l ∧ l'.paused_by_controller = l.paused_by_controller ∧
     ∃ cls now, Edits l.pause_parked l'.pause_parked cls position.val now ∧ how cls now l.pause_parked l'.pause_parked
 
 theorem Touches.any {link link' : Option image.HostPfcState} {position : Usize} {how}
@@ -57,50 +74,75 @@ theorem Touches.any {link link' : Option image.HostPfcState} {position : Usize} 
 theorem Touches.rests (link : Option image.HostPfcState) (position : Usize) : Touches link link position fun _ _ _ _ => True :=
   fun l' is => ⟨l', is, rfl, 0#u8, id, .refl _ _ _, trivial⟩
 
-/-- **The Go-back-N pair `g` that becomes `g'` is in its set afterwards exactly if it waits.** The pair and the change of its set
-    agree, or both stay. -/
-def Agrees (net : image.SimulationImage) (sel : Option roce_selective.HostSelectiveRoceState) (active : Prop)
-    (g g' : image.FlowGeneratorState) (cls : U8) (now : Prop → Prop) (old new : Rooms) : Prop :=
-  ∀ r r' cls₀, g.kind = .Roce r → Good g r → Bare sel g.flow → scalar.image_flow_priority net g.flow = ok (.Ok cls₀) →
+/-- **The Go-back-N pair or HPCC pair `g` that becomes `g'` is in its set afterwards exactly if it waits.** The pair and the change of
+    its set agree, or both stay. -/
+structure Agrees (net : image.SimulationImage) (sel : Option roce_selective.HostSelectiveRoceState) (active : Prop)
+    (g g' : image.FlowGeneratorState) (cls : U8) (now : Prop → Prop) (old new : Rooms) : Prop where
+  pair : ∀ r r' cls₀, g.kind = .Roce r → Good g r → Bare sel g.flow → scalar.image_flow_priority net g.flow = ok (.Ok cls₀) →
     g'.kind = .Roce r' → new = old ∧ (Stalled g' r' ↔ Stalled g r) ∨ cls = cls₀ ∧ (now (active ∧ Stalled g r) ↔ active ∧ Stalled g' r')
+  window : ∀ q q' cls₀, g.kind = .Hpcc q → Holding g q → scalar.image_flow_priority net g.flow = ok (.Ok cls₀) →
+    g'.kind = .Hpcc q' → new = old ∧ (Halted g' q' ↔ Halted g q) ∨ cls = cls₀ ∧ (now (active ∧ Halted g q) ↔ active ∧ Halted g' q')
 
 /-- **A step of one pair and its set.** -/
 theorem LinkSound.one {sel : Option roce_selective.HostSelectiveRoceState} {link link' : Option image.HostPfcState} {position : Usize}
     {g g' : image.FlowGeneratorState} (old : ∀ l, link = some l → LinkSound net s₀ gens stages l)
     (sound : List.Forall₂ (Sound net s₀) s₀.generators.val gens)
-    (plain : ∀ flow, Bare s₀.roce_selective flow → Bare sel flow) (at' : gens[position.val]? = some g)
+    (plain : ∀ flow, Bare s₀.roce_selective flow → Bare sel flow)
+    (before : ∀ {i : Nat} {g}, gens[i]? = some g → ∃ g₀, s₀.generators.val[i]? = some g₀ ∧ g₀.flow = g.flow) (at' : gens[position.val]? = some g)
     (touch : Touches link link' position (Agrees net sel (PfcControl.Host.activeAt stages position.val = true) g g')) :
     ∀ l', link' = some l' → LinkSound net s₀ (gens.set position.val g') stages l' := by
   intro l' is
-  obtain ⟨l, was, same', cls, now, edit, agrees⟩ := touch l' is
-  have sets : l'.paused_by_controller = l.paused_by_controller := by rw [same']
+  obtain ⟨l, was, sets, cls, now, edit, agrees⟩ := touch l' is
   have old := old l was
   obtain ⟨order, moves⟩ := edit old.order
-  refine ⟨sets ▸ old.sets, order, fun i g₀ r₀ g1 r1 cls₀ at₀ kind₀ bare class' at1 kind1 c w' there => ?_⟩
-  by_cases here : i = position.val
-  · subst here
-    rw [List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1] at at1
-    obtain rfl := Option.some.inj at1
-    have both := (List.forall₂_iff_get.mp sound).2 position.val (List.getElem?_eq_some_iff.mp at₀).1 (List.getElem?_eq_some_iff.mp at').1
-    simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp at₀).2, (List.getElem?_eq_some_iff.mp at').2] at both
-    obtain ⟨r, kind, flow, good⟩ := both.pair r₀ kind₀ bare
-    have before := fun w => old.stalled position.val g₀ r₀ g r cls₀ at₀ kind₀ bare class' at' kind c w
-    rcases agrees r r1 cls₀ kind good (flow ▸ plain _ bare) (flow ▸ class') kind1 with ⟨same, still⟩ | ⟨rfl, agree⟩
+  /- What the change of the sets says of the pair at `position`. -/
+  have mine : ∀ {p p' : Prop} {cls₀ : U8} {c : Nat} {w'}, l'.pause_parked.val[c]? = some w' →
+      (∀ w, l.pause_parked.val[c]? = some w → (position.val ∈ members w ↔ c = cls₀.val ∧ PfcControl.Host.activeAt stages position.val = true ∧ p)) →
+      (l'.pause_parked = l.pause_parked ∧ (p' ↔ p) ∨ cls = cls₀ ∧ (now (PfcControl.Host.activeAt stages position.val = true ∧ p) ↔
+        PfcControl.Host.activeAt stages position.val = true ∧ p')) →
+      (position.val ∈ members w' ↔ c = cls₀.val ∧ PfcControl.Host.activeAt stages position.val = true ∧ p') := by
+    intro p p' cls₀ c w' there before agree
+    rcases agree with ⟨same, still⟩ | ⟨rfl, agree⟩
     · rw [still]; exact before w' (same ▸ there)
     · obtain ⟨w, at2, rel⟩ := moves c w' there
       refine (rel _).trans ?_
-      have before : position.val ∈ members w ↔ _ := before w at2
+      have before := before w at2
       by_cases mine : c = cls.val
       · rw [ite_eq_left ⟨mine, rfl⟩, show (position.val ∈ members w) = _ from propext before]
         simp only [mine, true_and]
         exact agree
       · rw [ite_eq_right (fun h => mine h.1), before]
         simp [mine]
-  · rw [List.getElem?_set_ne (Ne.symm here)] at at1
+  have away : ∀ {i c : Nat} {w'}, i ≠ position.val → l'.pause_parked.val[c]? = some w' →
+      ∃ w, l.pause_parked.val[c]? = some w ∧ (i ∈ members w' ↔ i ∈ members w) := fun {i c w'} here there => by
     obtain ⟨w, at2, rel⟩ := moves c w' there
-    refine (rel i).trans ?_
-    rw [ite_eq_right (fun h => here h.2)]
-    exact old.stalled i g₀ r₀ g1 r1 cls₀ at₀ kind₀ bare class' at1 kind1 c w at2
+    exact ⟨w, at2, (rel i).trans (by rw [ite_eq_right (fun h => here h.2)])⟩
+  have own : ∀ {g₀}, s₀.generators.val[position.val]? = some g₀ → Sound net s₀ g₀ g := fun {g₀} at₀ => by
+    have both := (List.forall₂_iff_get.mp sound).2 position.val (List.getElem?_eq_some_iff.mp at₀).1 (List.getElem?_eq_some_iff.mp at').1
+    simpa only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp at₀).2, (List.getElem?_eq_some_iff.mp at').2] using both
+  have size := (List.getElem?_eq_some_iff.mp at').1
+  refine ⟨sets ▸ old.sets, order, fun i g₀ r₀ g1 r1 cls₀ at₀ kind₀ bare class' at1 kind1 c w' there => ?_,
+    fun i g₀ q₀ g1 q1 cls₀ at₀ kind₀ class' at1 kind1 c w' there => ?_⟩ <;> by_cases here : i = position.val
+  · subst here
+    rw [List.getElem?_set_self size] at at1
+    obtain rfl := Option.some.inj at1
+    obtain ⟨r, kind, flow, good⟩ := (own at₀).pair r₀ kind₀ bare
+    exact mine there (fun w => old.stalled position.val g₀ r₀ g r cls₀ at₀ kind₀ bare class' at' kind c w)
+      (agrees.1 r r1 cls₀ kind good (flow ▸ plain _ bare) (flow ▸ class') kind1)
+  · rw [List.getElem?_set_ne (Ne.symm here)] at at1
+    obtain ⟨w, at2, rel⟩ := away here there
+    exact rel.trans (old.stalled i g₀ r₀ g1 r1 cls₀ at₀ kind₀ bare class' at1 kind1 c w at2)
+  · subst here
+    rw [List.getElem?_set_self size] at at1
+    obtain rfl := Option.some.inj at1
+    obtain ⟨q, kind, holding⟩ := (own at₀).window q₀ kind₀
+    obtain ⟨_, there₀, flow⟩ := before at'
+    cases at₀.symm.trans there₀
+    exact mine there (fun w => old.halted position.val g₀ q₀ g q cls₀ at₀ kind₀ class' at' kind c w)
+      (agrees.2 q q1 cls₀ kind holding (flow ▸ class') kind1)
+  · rw [List.getElem?_set_ne (Ne.symm here)] at at1
+    obtain ⟨w, at2, rel⟩ := away here there
+    exact rel.trans (old.halted i g₀ q₀ g1 q1 cls₀ at₀ kind₀ class' at1 kind1 c w at2)
 
 /-! ## The steps of a Go-back-N pair -/
 
@@ -116,7 +158,7 @@ theorem acked_link {stop : U64} {cls : U8} {packet : image.PacketDescriptor} {he
   obtain ⟨⟨_, _, _, _, _, j, _, _, _, _, _, _, response, settled, _, _, link⟩, kind', _⟩ := good.reacts kind step
   intro l' is
   obtain ⟨l, was, same', edit⟩ := respond_edits link response.outstanding response.maximum l' is
-  refine ⟨l, was, same', cls, _, edit, fun r1 r2 cls₀ k1 _ _ c k2 => .inr ⟨?_, ?_⟩⟩
+  refine ⟨l, was, by rw [same'], cls, _, edit, fun r1 r2 cls₀ k1 _ _ c k2 => .inr ⟨?_, ?_⟩, fun _ _ _ k1 => nomatch kind.symm.trans k1⟩
   · have := same (class'.symm.trans c); simpa using this
   · cases kind.symm.trans k1
     cases kind'.symm.trans k2
@@ -130,7 +172,7 @@ theorem expired_link {flow : event.FlowId} {new : Renewal} (own : g.flow = flow)
   obtain ⟨⟨cls, class', _, _, _, j, r1, _, _, _, _, kind', settled, response, _, _, finish, free⟩, _⟩ := good.expires kind own step
   intro l' is
   obtain ⟨l, was, same', edit⟩ := timeout_edits finish free response.outstanding response.maximum l' is
-  refine ⟨l, was, same', cls, _, edit, fun r1 r2 cls₀ k1 _ _ c k2 => .inr ⟨?_, ?_⟩⟩
+  refine ⟨l, was, by rw [same'], cls, _, edit, fun r1 r2 cls₀ k1 _ _ c k2 => .inr ⟨?_, ?_⟩, fun _ _ _ k1 => nomatch kind.symm.trans k1⟩
   · rw [own] at c
     have := same (class'.symm.trans c); simpa using this
   · cases kind.symm.trans k1
@@ -176,12 +218,13 @@ theorem ticked_link {HPCC : Bool} {flow : event.FlowId} {count next sourced next
     · simp only [reduceCtorEq, false_and, exists_false, iff_false]
       exact paced_stalled advanced.1 paces rfl
   rcases edit with ⟨still, none'⟩ | ⟨cls, asks, edit⟩
-  · refine ⟨l, was, same', 0#u8, id, by rw [still]; exact .refl _ _ _, fun r1 r2 _ k1 good _ _ k2 => .inl ⟨still, ?_⟩⟩
+  · refine ⟨l, was, by rw [same'], 0#u8, id, by rw [still]; exact .refl _ _ _, fun r1 r2 _ k1 good _ _ k2 => .inl ⟨still, ?_⟩,
+      fun _ _ _ k1 => nomatch kind.symm.trans k1⟩
     cases kind.symm.trans k1
     cases kind'.symm.trans k2
     rw [waits good, none']
     simp [armed_awake armed]
-  · refine ⟨l, was, same', cls, _, edit, fun r1 r2 cls₀ k1 good _ c k2 => .inr ⟨?_, ?_⟩⟩
+  · refine ⟨l, was, by rw [same'], cls, _, edit, fun r1 r2 cls₀ k1 good _ c k2 => .inr ⟨?_, ?_⟩, fun _ _ _ k1 => nomatch kind.symm.trans k1⟩
     · rw [own] at c
       have := same ((gate_asks asks).symm.trans c); simpa using this
     · cases kind.symm.trans k1
@@ -225,6 +268,26 @@ theorem revived_pair {ps : List Usize} {m : List image.FlowGeneratorState} {ts :
       rw [List.map_cons, List.mem_cons, not_or]
       exact ⟨Ne.symm here, (waits h).2⟩
 
+/-- An HPCC pair stays one in a good state. If it is listed, it does not wait afterwards. If not, it stays the same. -/
+theorem revived_window {ps : List Usize} {m : List image.FlowGeneratorState} {ts : List (event.PayloadId × U64)}
+    (all : Awakens (Calls read a stop sel ctx) ps gens m ts) {j : Nat} {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator}
+    (at' : gens[j]? = some g) (kind : g.kind = .Hpcc q) (holding : Holding g q) :
+    ∃ g' q', m[j]? = some g' ∧ g'.kind = .Hpcc q' ∧ (Halted g' q' → Halted g q ∧ j ∉ ps.map UScalar.val) ∧ (j ∉ ps.map UScalar.val → g' = g) := by
+  induction all generalizing g q with
+  | done => exact ⟨g, q, at', kind, fun waits => ⟨waits, List.not_mem_nil⟩, fun _ => rfl⟩
+  | @more p ps l m h o h' ts there one rest ih =>
+    by_cases here : p.val = j
+    · subst here
+      obtain rfl := Option.some.inj (at'.symm.trans there)
+      obtain ⟨_, _, step⟩ := one
+      obtain ⟨q1, kind1, holding1, awake⟩ := holding.revives kind step
+      obtain ⟨g2, q2, at2, kind2, waits, _⟩ := ih (List.getElem?_set_self (List.getElem?_eq_some_iff.mp there).1) kind1 holding1
+      exact ⟨g2, q2, at2, kind2, fun h => absurd (waits h).1 awake, fun no => absurd List.mem_cons_self no⟩
+    · obtain ⟨g2, q2, at2, kind2, waits, same⟩ := ih (by rw [List.getElem?_set_ne here]; exact at') kind holding
+      refine ⟨g2, q2, at2, kind2, fun h => ⟨(waits h).1, ?_⟩, fun no => same fun h => no (List.mem_cons_of_mem _ h)⟩
+      rw [List.map_cons, List.mem_cons, not_or]
+      exact ⟨Ne.symm here, (waits h).2⟩
+
 theorem revived_length {One} {ps : List Usize} {m : List image.FlowGeneratorState} {ts : List (event.PayloadId × U64)}
     (all : Awakens One ps gens m ts) : m.length = gens.length := by
   induction all with
@@ -239,28 +302,36 @@ theorem LinkSound.revived (old : LinkSound net s₀ gens stages l) (sound : List
     (moves : ∀ (c : Nat) w', l'.pause_parked.val[c]? = some w' → ∃ w, l.pause_parked.val[c]? = some w ∧
       ∀ j, (∃ c₀, ∀ (c1 : Nat) v, l.pause_parked.val[c1]? = some v → j ∈ members v → c1 = c₀) →
         (j ∈ members w' ↔ j ∈ members w ∧ j ∉ ps.map UScalar.val)) : LinkSound net s₀ gens' stages l' := by
-  refine ⟨sets, order, fun i g₀ r₀ g' r' cls at₀ kind₀ bare class' at' kind' c w' there => ?_⟩
-  obtain ⟨inside, _⟩ := List.getElem?_eq_some_iff.mp at'
-  have inside : i < gens.length := revived_length all ▸ inside
-  have here := List.getElem?_eq_getElem inside
-  have both := (List.forall₂_iff_get.mp sound).2 i (List.getElem?_eq_some_iff.mp at₀).1 inside
-  simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp at₀).2] at both
-  obtain ⟨r, kind, flow, good⟩ := both.pair r₀ kind₀ bare
-  obtain ⟨g1, r1, at1, kind1, _, _, waits, same⟩ := revived_pair all here kind good (flow ▸ plain _ bare)
-  obtain rfl := Option.some.inj (at1.symm.trans at')
-  cases kind1.symm.trans kind'
-  have before := fun c w => old.stalled i g₀ r₀ _ r cls at₀ kind₀ bare class' here kind c w
-  obtain ⟨w, at2, rel⟩ := moves c w' there
-  refine (rel i ⟨cls.val, fun c1 v at3 mem => ((before c1 v at3).mp mem).1⟩).trans ?_
-  have before : i ∈ members w ↔ _ := before c w at2
-  rw [before]
-  constructor
-  · rintro ⟨⟨is, active, stalled⟩, no⟩
-    obtain rfl := same no
-    cases kind.symm.trans kind1
-    exact ⟨is, active, stalled⟩
-  · rintro ⟨is, active, stalled⟩
-    exact ⟨⟨is, active, (waits stalled).1⟩, (waits stalled).2⟩
+  have own : ∀ {i : Nat} {g₀ g'}, s₀.generators.val[i]? = some g₀ → gens'[i]? = some g' → ∃ g, gens[i]? = some g ∧ Sound net s₀ g₀ g :=
+    fun {i g₀ g'} at₀ at' => by
+      obtain ⟨inside, _⟩ := List.getElem?_eq_some_iff.mp at'
+      have inside : i < gens.length := revived_length all ▸ inside
+      have both := (List.forall₂_iff_get.mp sound).2 i (List.getElem?_eq_some_iff.mp at₀).1 inside
+      simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp at₀).2] at both
+      exact ⟨_, List.getElem?_eq_getElem inside, both⟩
+  have leaves : ∀ {i c : Nat} {cls : U8} {p p' : Prop} {w'}, l'.pause_parked.val[c]? = some w' →
+      (∀ (c : Nat) w, l.pause_parked.val[c]? = some w → (i ∈ members w ↔ c = cls.val ∧ PfcControl.Host.activeAt stages i = true ∧ p)) →
+      (p' → p ∧ i ∉ ps.map UScalar.val) → (i ∉ ps.map UScalar.val → p → p') →
+      (i ∈ members w' ↔ c = cls.val ∧ PfcControl.Host.activeAt stages i = true ∧ p') := by
+    intro i c cls p p' w' there before waits same
+    obtain ⟨w, at2, rel⟩ := moves c w' there
+    refine (rel i ⟨cls.val, fun c1 v at3 mem => ((before c1 v at3).mp mem).1⟩).trans ?_
+    rw [before c w at2]
+    exact ⟨fun ⟨⟨is, active, waits⟩, no⟩ => ⟨is, active, same no waits⟩, fun ⟨is, active, waits'⟩ => ⟨⟨is, active, (waits waits').1⟩, (waits waits').2⟩⟩
+  refine ⟨sets, order, fun i g₀ r₀ g' r' cls at₀ kind₀ bare class' at' kind' c w' there => ?_,
+    fun i g₀ q₀ g' q' cls at₀ kind₀ class' at' kind' c w' there => ?_⟩ <;> obtain ⟨g, here, both⟩ := own at₀ at'
+  · obtain ⟨r, kind, flow, good⟩ := both.pair r₀ kind₀ bare
+    obtain ⟨g1, r1, at1, kind1, _, _, waits, same⟩ := revived_pair all here kind good (flow ▸ plain _ bare)
+    obtain rfl := Option.some.inj (at1.symm.trans at')
+    cases kind1.symm.trans kind'
+    exact leaves there (old.stalled i g₀ r₀ g r cls at₀ kind₀ bare class' here kind) waits fun no stalled => by
+      obtain rfl := same no; cases kind.symm.trans kind1; exact stalled
+  · obtain ⟨q, kind, holding⟩ := both.window q₀ kind₀
+    obtain ⟨g1, q1, at1, kind1, waits, same⟩ := revived_window all here kind holding
+    obtain rfl := Option.some.inj (at1.symm.trans at')
+    cases kind1.symm.trans kind'
+    exact leaves there (old.halted i g₀ q₀ g q cls at₀ kind₀ class' here kind) waits fun no waits => by
+      obtain rfl := same no; cases kind.symm.trans kind1; exact waits
 
 end
 
@@ -275,7 +346,7 @@ theorem released_touches {parked : Option Usize} (which : parked = none ∨ park
   · cases same run; exact .rests _ _
   · intro l' is
     obtain ⟨l, was, same', edit⟩ := unparked (show scalar.host.timeout.unpark pfc cls position = ok pfc' from run) l' is
-    exact ⟨l, was, same', cls, _, edit, trivial⟩
+    exact ⟨l, was, by rw [same'], cls, _, edit, trivial⟩
 
 theorem unpark_touches {leaves : Bool} (run : scalar.host.unpark pfc leaves cls position = ok pfc') :
     Touches pfc pfc' position fun _ _ _ _ => True := by
@@ -332,126 +403,159 @@ theorem selective_gate_touches {r : image.RoceGenerator} {s : roce_selective.Roc
     | true => exact ⟨l, rfl, rfl, cls, _, stored (by simpa only [ite_true] using put), trivial⟩
     | false => cases same put; exact ⟨l, rfl, rfl, 0#u8, id, .refl _ _ _, trivial⟩
 
-theorem hpcc_gate_touches {q : hpcc.HpccGenerator} {o : Bool}
-    (run : scalar.hpcc.gate_tick position net flow g q pfc = ok (.Ok o, g', pfc')) :
-    Touches pfc pfc' position fun _ _ _ _ => True := by
+/-- A pair whose tick is due does not wait. -/
+theorem Holding.awake {q : hpcc.HpccGenerator} (armed : q.pacer_armed = true) : ¬Halted g q := by
+  rintro ⟨idle, _⟩
+  have idle : HpccProof.pacerOf _ _ q = .idle := idle
+  unfold HpccProof.pacerOf at idle
+  rw [ite_eq_left armed] at idle; cases idle
+
+/-- **The pacing tick of an HPCC pair**: on a closed link it enters its set if it has data to send. -/
+theorem hpcc_ticked_link {sel : Option roce_selective.HostSelectiveRoceState} {active : Prop} {q : hpcc.HpccGenerator} {node : event.NodeId}
+    {count next sourced seq total : U64} {step : scalar.host.pair.Tick} (runs : active) (own : g.flow = flow) (kind : g.kind = .Hpcc q)
+    (holding : Holding g q) (run : scalar.host.pair.hpcc
+      { network := net, full := false, node := node, node_count := count, parent := a, flow := flow, position := position }
+      g next sourced pfc = ok (.Ok step, g', seq, total, pfc')) : Touches pfc pfc' position (Agrees net sel active g g') := by
+  obtain ⟨armed, now, _⟩ := hpcc_due kind run
+  obtain ⟨q0, g1, kind0, how⟩ := PairTick.hpcc_ticked run
+  cases kind.symm.trans kind0
+  have awake : ¬Halted g q := Holding.awake armed
   intro l' is
-  cases pfc with
-  | none => cases same run; cases is
-  | some l =>
-  unfold scalar.hpcc.gate_tick at run
-  obtain ⟨⟨parts, back⟩, open', run⟩ := bound run
-  rcases link_parts open' with ⟨rfl, back'⟩ | ⟨credit, rfl, wrote⟩
-  · cases same run
-    cases is
-    rw [back']
-    exact Touches.rests (some l) position _ rfl
-  obtain ⟨cls, _, run⟩ := bound run
-  cases cls with
-  | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-  | Ok cls =>
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  obtain ⟨i, cast, run⟩ := bound run
-  obtain ⟨blocked, _, run⟩ := bound run
-  split at run
-  · obtain ⟨sets, put, run⟩ := bound run
-    obtain ⟨_, _, run⟩ := bound run
-    cases same run
-    cases is
-    rw [wrote]
-    split at put
-    · split at put
-      · exact ⟨l, rfl, rfl, cls, _, stored (by rw [cast, bind_ok]; exact put), trivial⟩
-      · cases same put; exact ⟨l, rfl, rfl, 0#u8, id, .refl _ _ _, trivial⟩
-    · cases same put; exact ⟨l, rfl, rfl, 0#u8, id, .refl _ _ _, trivial⟩
-  · cases same run
-    cases is
-    rw [wrote]
-    exact ⟨l, rfl, rfl, 0#u8, id, .refl _ _ _, trivial⟩
+  rcases how with ⟨gate, _, rfl, _⟩ | ⟨gate, paced, q', pace, _⟩ <;>
+    rcases HpccProof.gate_spec holding (holding.one armed) gate with ⟨no, same1, same2, _⟩ |
+      ⟨no, host, host', cls, was, is', prio, _, state, _, kind2, still, park⟩ <;> cases no
+  · cases is'.symm.trans is
+    have after : Halted g' (HpccProof.disarmed q) ↔ (HpccProof.senderOf g q []).waits (HpccProof.flowOf q) = true := by
+      unfold Halted; rw [state, still.same]; exact ⟨fun h => h.2, fun h => ⟨rfl, h⟩⟩
+    by_cases waits : (HpccProof.senderOf g q []).waits (HpccProof.flowOf q) = true
+    · rw [ite_eq_left waits] at park
+      obtain ⟨set, set', new, read, insert, rfl⟩ := park
+      refine ⟨host, was, rfl, cls, _, stored (by
+          have take : Array.index_mut_usize host.pause_parked (core.convert.num.FromUsizeU8.from cls) =
+              ok (set, host.pause_parked.set (core.convert.num.FromUsizeU8.from cls)) := by
+            unfold Array.index_mut_usize; rw [read, bind_tc_ok]
+          rw [show lift (core.convert.num.FromUsizeU8.from cls) = ok (core.convert.num.FromUsizeU8.from cls) from rfl, bind_ok, take, bind_ok]
+          dsimp only at insert
+          simp [insert]), fun _ _ _ k1 => (nomatch kind.symm.trans k1),
+        fun q1 q2 cls₀ k1 _ c k2 => .inr ⟨?_, ?_⟩⟩
+      · rw [own] at c
+        have := same (prio.symm.trans c); simpa using this
+      · cases kind2.symm.trans k2
+        exact ⟨fun _ => ⟨runs, after.mpr waits⟩, fun _ => trivial⟩
+    · rw [ite_eq_right waits] at park
+      subst park
+      refine ⟨_, was, rfl, cls, id, .refl _ _ _, fun _ _ _ k1 => (nomatch kind.symm.trans k1), fun q1 q2 cls₀ k1 _ _ k2 => .inl ⟨rfl, ?_⟩⟩
+      cases kind.symm.trans k1
+      cases kind2.symm.trans k2
+      exact ⟨fun h => absurd (after.mp h) waits, fun h => absurd h awake⟩
+  · subst same1 same2
+    obtain ⟨state, _, _, _, _, kind2, still, _⟩ := HpccProof.pace_spec holding armed now pace
+    refine ⟨l', is, rfl, 0#u8, id, .refl _ _ _, fun _ _ _ k1 => (nomatch kind.symm.trans k1), fun q1 q2 cls₀ k1 _ _ k2 => .inl ⟨rfl, ?_⟩⟩
+    cases kind.symm.trans k1
+    cases kind2.symm.trans k2
+    refine ⟨fun h => ?_, fun h => absurd h awake⟩
+    unfold Halted at h
+    rw [state, still.same] at h
+    rw [tick_resting h.1] at h
+    cases h.2
+
+/-- **The timeout of an HPCC pair**: it goes back, so it does not wait, and it leaves its set. -/
+theorem hpcc_expired_link {sel : Option roce_selective.HostSelectiveRoceState} {active : Prop} {q : hpcc.HpccGenerator} {new : Renewal}
+    (own : g.flow = flow) (kind : g.kind = .Hpcc q) (holding : Holding g q) (step : hpccQp net flow pfc sel position g a (some new)) :
+    Touches pfc new.pfc position (Agrees net sel active g new.generator) := by
+  obtain ⟨q0, kind0, live, cls, _, q', prio, late, free, _⟩ := step
+  cases kind.symm.trans kind0
+  obtain ⟨state, _, _, holds, kind2, still⟩ := HpccProof.timeout_spec holding live late
+  have rests : Pending (HpccProof.flowOf q') (HpccProof.senderOf new.generator q' []) = false := by
+    rw [state, still.same]; exact restart_pending _ _ _ _
+  rw [waits_parks, parks_pending holds, rests, ite_eq_right (by simp)] at free
+  intro l' is
+  obtain ⟨l, was, same', edit⟩ := unparked (show scalar.host.timeout.unpark pfc cls position = ok new.pfc from free) l' is
+  refine ⟨l, was, by rw [same'], cls, _, edit, fun _ _ _ k1 => (nomatch kind.symm.trans k1), fun q1 q2 cls₀ k1 _ c k2 => .inr ⟨?_, ?_⟩⟩
+  · rw [own] at c
+    have := same (prio.symm.trans c); simpa using this
+  · cases kind2.symm.trans k2
+    refine ⟨False.elim, fun h => ?_⟩
+    rw [resting_pending h.2.1 h.2.2] at rests; cases rests
 
 end
 
-/-- The sender is no queue pair. -/
-def Unpaired (g : image.FlowGeneratorState) : Prop := ∀ r, g.kind ≠ .Roce r
-
 /-! ## The calls that write a sender without a queue pair -/
 
-theorem stored_unpaired {g g' : image.FlowGeneratorState} {t : image.TcpGenerator} (run : scalar.tcp.store g t = ok g') : Unpaired g' := by
-  have all : Sizes.Holds (scalar.tcp.store g t) Unpaired := by
+theorem stored_apart {g g' : image.FlowGeneratorState} {t : image.TcpGenerator} (run : scalar.tcp.store g t = ok g') : Apart g' := by
+  have all : Sizes.Holds (scalar.tcp.store g t) Apart := by
     unfold scalar.tcp.store
     unwind
-    all_goals intro r is; simp at is
+    refine ⟨fun r is => ?_, fun r is => ?_⟩ <;> simp at is
   exact all _ run
 
-theorem prepared_unpaired {x : scalar.tcp.Source} {g g' : image.FlowGeneratorState} {cursor sourced cursor' sourced' : U64}
+theorem prepared_apart {x : scalar.tcp.Source} {g g' : image.FlowGeneratorState} {cursor sourced cursor' sourced' : U64}
     {retry : Option (U64 × U64)} {fill reserved : Bool} {plan : scalar.TcpSendPlan}
-    (run : scalar.tcp.prepare x g cursor sourced retry fill reserved = ok (.Ok plan, g', cursor', sourced')) : Unpaired g' := by
-  have all : Sizes.Holds (scalar.tcp.prepare x g cursor sourced retry fill reserved) fun res => ∀ t, res.1 = .Ok t → Unpaired res.2.1 := by
+    (run : scalar.tcp.prepare x g cursor sourced retry fill reserved = ok (.Ok plan, g', cursor', sourced')) : Apart g' := by
+  have all : Sizes.Holds (scalar.tcp.prepare x g cursor sourced retry fill reserved) fun res => ∀ t, res.1 = .Ok t → Apart res.2.1 := by
     unfold scalar.tcp.prepare
     unwind
     all_goals intro o eq
     all_goals first
       | (simp at eq; done)
-      | exact stored_unpaired ‹_›
+      | exact stored_apart ‹_›
   exact all _ run _ rfl
 
-theorem initial_unpaired {node : event.NodeId} {now sourced sourced' : U64}
+theorem initial_apart {node : event.NodeId} {now sourced sourced' : U64}
     {packet : image.PacketDescriptor} {header : image.TcpDataHeader} {g g' : image.FlowGeneratorState}
-    (run : scalar.tcp.initial node now packet header g sourced = ok (.Ok (), g', sourced')) : Unpaired g' := by
-  have all : Sizes.Holds (scalar.tcp.initial node now packet header g sourced) fun res => ∀ t, res.1 = .Ok t → Unpaired res.2.1 := by
+    (run : scalar.tcp.initial node now packet header g sourced = ok (.Ok (), g', sourced')) : Apart g' := by
+  have all : Sizes.Holds (scalar.tcp.initial node now packet header g sourced) fun res => ∀ t, res.1 = .Ok t → Apart res.2.1 := by
     unfold scalar.tcp.initial
     unwind
     all_goals intro o eq
     all_goals first
       | (simp at eq; done)
-      | exact stored_unpaired ‹_›
+      | exact stored_apart ‹_›
   exact all _ run _ rfl
 
-theorem expired_unpaired {node : event.NodeId} {a : Raw} {g g' : image.FlowGeneratorState} {hit}
-    (run : scalar.tcp.timeout g node a = ok (some hit, g')) : Unpaired g' := by
-  have all : Sizes.Holds (scalar.tcp.timeout g node a) fun res => ∀ t, res.1 = some t → Unpaired res.2 := by
+theorem expired_apart {node : event.NodeId} {a : Raw} {g g' : image.FlowGeneratorState} {hit}
+    (run : scalar.tcp.timeout g node a = ok (some hit, g')) : Apart g' := by
+  have all : Sizes.Holds (scalar.tcp.timeout g node a) fun res => ∀ t, res.1 = some t → Apart res.2 := by
     unfold scalar.tcp.timeout
     unwind
     all_goals intro o eq
     all_goals first
       | (simp at eq; done)
-      | exact stored_unpaired ‹_›
-      | (intro r is; simp at is; done)
+      | (refine ⟨fun r is => ?_, fun r is => ?_⟩ <;> simp at is)
   exact all _ run _ rfl
 
-theorem heard_unpaired {DCTCP : Bool} {node : event.NodeId} {key : event.EventKey} {flow : event.FlowId} {h : scalar.tcp.Ack} {full : Bool}
+theorem heard_apart {DCTCP : Bool} {node : event.NodeId} {key : event.EventKey} {flow : event.FlowId} {h : scalar.tcp.Ack} {full : Bool}
     {g g' : image.FlowGeneratorState} {note}
-    (run : scalar.tcp.feedback DCTCP node key flow h full g = ok (.Ok note, g')) : Unpaired g' := by
-  have all : Sizes.Holds (scalar.tcp.feedback DCTCP node key flow h full g) fun res => ∀ t, res.1 = .Ok t → Unpaired res.2 := by
+    (run : scalar.tcp.feedback DCTCP node key flow h full g = ok (.Ok note, g')) : Apart g' := by
+  have all : Sizes.Holds (scalar.tcp.feedback DCTCP node key flow h full g) fun res => ∀ t, res.1 = .Ok t → Apart res.2 := by
     unfold scalar.tcp.feedback
     unwind
     all_goals intro o eq
     all_goals first
       | (simp at eq; done)
-      | exact stored_unpaired ‹_›
-      | (intro r is; simp at is; done)
+      | exact stored_apart ‹_›
   exact all _ run _ rfl
 
-theorem constant_unpaired {a : Raw} {d : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
-    {next next' nodes stop : U64} {o} (run : scalar.source.constant a.target nodes stop a d g next = ok (.Ok o, g', next')) : Unpaired g' := by
-  have all : Sizes.Holds (scalar.source.constant a.target nodes stop a d g next) fun res => ∀ t, res.1 = .Ok t → Unpaired res.2.1 := by
+theorem constant_apart {a : Raw} {d : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
+    {next next' nodes stop : U64} {o} (run : scalar.source.constant a.target nodes stop a d g next = ok (.Ok o, g', next')) : Apart g' := by
+  have all : Sizes.Holds (scalar.source.constant a.target nodes stop a d g next) fun res => ∀ t, res.1 = .Ok t → Apart res.2.1 := by
     unfold scalar.source.constant
     unwind
     all_goals intro o eq
     all_goals first
       | (simp at eq; done)
-      | (intro r is; simp [*] at is; done)
+      | (refine ⟨fun r is => ?_, fun r is => ?_⟩ <;> simp [*] at is)
   exact all _ run _ rfl
 
-theorem notified_unpaired {host : event.NodeId} {flow : event.FlowId} {a : Raw} {g g' : image.FlowGeneratorState} {t}
-    (run : scalar.stage.notify host flow a g = ok (.Ok t, g')) : Unpaired g' := by
-  have all : Sizes.Holds (scalar.stage.notify host flow a g) fun res => ∀ t, res.1 = .Ok t → Unpaired res.2 := by
+theorem notified_apart {host : event.NodeId} {flow : event.FlowId} {a : Raw} {g g' : image.FlowGeneratorState} {t}
+    (run : scalar.stage.notify host flow a g = ok (.Ok t, g')) : Apart g' := by
+  have all : Sizes.Holds (scalar.stage.notify host flow a g) fun res => ∀ t, res.1 = .Ok t → Apart res.2 := by
     unfold scalar.stage.notify
     unwind
     all_goals intro o eq
     all_goals first
       | (simp at eq; done)
-      | (intro r is; simp [*] at is)
+      | (refine ⟨fun r is => ?_, fun r is => ?_⟩ <;> simp [*] at is)
   exact all _ run _ rfl
 
 /-- A credit return moves no set. -/
@@ -489,17 +593,26 @@ theorem fixed_unpaired {g g' : image.FlowGeneratorState} (same : fixedOf g' = fi
   simp only [fixedOf, is] at eq
   cases kind : g.kind <;> rw [kind] at eq <;> try cases eq
   exact none' _ kind
+
+theorem fixed_apart {g g' : image.FlowGeneratorState} (same : fixedOf g' = fixedOf g) (none' : Apart g) : Apart g' := by
+  refine ⟨fun r is => ?_, fun q is => ?_⟩ <;>
+    (have eq := congrArg Prod.snd same
+     simp only [fixedOf, is] at eq
+     cases kind : g.kind <;> rw [kind] at eq <;> try cases eq)
+  exacts [none'.1 _ kind, none'.2 _ kind]
+
 /-! ## The steps of any pair -/
 
 section
 variable {net : image.SimulationImage} {flow : event.FlowId} {pfc pfc' : Option image.HostPfcState} {position : Usize}
   {sel : Option roce_selective.HostSelectiveRoceState} {active : Prop} {g g' : image.FlowGeneratorState} {a : Raw}
 
-/-- A step of a pair that is no Go-back-N pair. -/
+/-- A step of a pair that is no Go-back-N pair and no HPCC pair. -/
 theorem Touches.other (touch : Touches pfc pfc' position fun _ _ _ _ => True)
-    (other : ∀ r, g.kind = .Roce r → Good g r → ¬Bare sel g.flow) : Touches pfc pfc' position (Agrees net sel active g g') := fun l' is => by
+    (other : ∀ r, g.kind = .Roce r → Good g r → ¬Bare sel g.flow) (hpcc : ∀ q, g.kind ≠ .Hpcc q) :
+    Touches pfc pfc' position (Agrees net sel active g g') := fun l' is => by
   obtain ⟨l, was, sets, cls, now, edit, _⟩ := touch l' is
-  exact ⟨l, was, sets, cls, now, edit, fun r _ _ kind good bare _ _ => absurd bare (other r kind good)⟩
+  exact ⟨l, was, sets, cls, now, edit, fun r _ _ kind good bare _ _ => absurd bare (other r kind good), fun q _ _ kind => absurd kind (hpcc q)⟩
 
 /-- An answer frees the place of its pair or none. -/
 theorem finish_frees {action : scalar.pfc.Response} {cls : U8} {tracked parked : Option Usize} {r : image.RoceGenerator}
@@ -550,27 +663,29 @@ theorem respond_touches {cls : U8} {action : scalar.pfc.Response} {j t : image.F
     exact ⟨l, rfl, rfl, cls, _, edit, trivial⟩
 
 /-- **The timeout of a pair**, for each transport. -/
-theorem timeout_touches {new : Renewal} (own : g.flow = flow) (sound : ∀ r, g.kind = .Roce r → Bare sel g.flow → Good g r)
+theorem timeout_touches {new : Renewal} (own : g.flow = flow) (window : ∀ q, g.kind = .Hpcc q → Holding g q)
     (step : anyQp net flow pfc sel position g a (some new)) :
     Touches pfc new.pfc position (Agrees net sel active g new.generator) := by
-  rcases step with ⟨_, step⟩ | ⟨r, s, back, kind, found, _, cls, res, _, _, _, _, free, _⟩ | ⟨q, kind, _, cls, _, _, _, _, free, _⟩ |
+  rcases step with ⟨_, step⟩ | ⟨r, s, back, kind, found, _, cls, res, _, _, _, _, free, _⟩ | step |
     ⟨q, kind, _, _, _, _, _, _, rfl⟩
   · by_cases plain : ∃ r, g.kind = .Roce r ∧ Good g r
     · obtain ⟨r, kind, good⟩ := plain
       exact expired_link own step kind good
-    · refine .other ?_ fun r kind good _ => plain ⟨r, kind, good⟩
+    · have ⟨_, kind0, _⟩ := step
       obtain ⟨_, _, _, cls, _, _, _, _, _, parked, record, _, _, _, finish, free, _⟩ := step
+      refine .other ?_ (fun r kind good _ => plain ⟨r, kind, good⟩) fun q is => nomatch kind0.symm.trans is
       refine released_touches (cls := cls) ?_ free
       rcases finish_frees finish with rfl | rfl
       · exact .inl rfl
       · split <;> simp
-  · refine .other (released_touches (by split <;> simp) free) fun r _ _ bare => ?_
+  · refine .other (released_touches (by split <;> simp) free) (fun r _ _ bare => ?_) fun q is => nomatch kind.symm.trans is
     obtain ⟨back', borrow⟩ := bare
     rw [own] at borrow
     have := same (found.symm.trans borrow)
     simp at this
-  · exact .other (released_touches (by split <;> simp) free) fun r is => absurd (kind.symm.trans is) (by simp)
-  · exact .other (.rests _ _) fun r is => absurd (kind.symm.trans is) (by simp)
+  · have ⟨q, kind, _⟩ := step
+    exact hpcc_expired_link own kind (window q kind) step
+  · exact .other (.rests _ _) (fun r is => absurd (kind.symm.trans is) (by simp)) fun q is => nomatch kind.symm.trans is
 
 theorem selective_tick_touches {r : image.RoceGenerator} {s : roce_selective.RoceSelectiveSenderState} {next sourced count : U64}
     {node : event.NodeId} {before} :
@@ -612,7 +727,8 @@ theorem swift_leaves {c : scalar.host.pair.Context} {next v : U64} {rows : scala
 /-- **The pacing tick of a pair**, for each transport. -/
 theorem tick_touches {HPCC : Bool} {found : Option roce_selective.RoceSelectiveSenderState} {count next sourced seq total : U64}
     {step : scalar.host.pair.Tick} {sel' : Option roce_selective.HostSelectiveRoceState} {rows : scalar.host.RoceRows} (runs : active)
-    (own : g.flow = flow) (sound : ∀ r, g.kind = .Roce r → Bare sel g.flow → Good g r) (counts : Counted sel g)
+    (own : g.flow = flow) (sound : ∀ r, g.kind = .Roce r → Bare sel g.flow → Good g r) (window : ∀ q, g.kind = .Hpcc q → Holding g q)
+    (counts : Counted sel g)
     (which : scalar.selective.find_sender sel flow = ok found)
     (run : scalar.host.pair.tick (transportOf g.kind found.isSome) HPCC
       { network := net, full := false, node := a.target, node_count := count, parent := a, flow := flow, position := position }
@@ -623,15 +739,14 @@ theorem tick_touches {HPCC : Bool} {found : Option roce_selective.RoceSelectiveS
     rw [transport_hpcc kind, tick_hpcc] at run
     obtain ⟨⟨_, _, _, _, _⟩, ran, eq⟩ := bound run
     cases same eq
-    obtain ⟨_, _, _, ⟨gate, _⟩ | ⟨gate, _⟩⟩ := PairTick.hpcc_ticked ran <;>
-      exact .other (hpcc_gate_touches gate) fun r is => absurd (kind.symm.trans is) (by simp)
+    exact hpcc_ticked_link runs own kind (window q kind) ran
   by_cases swift : ∃ q, g.kind = .Swift q
   · obtain ⟨q, kind⟩ := swift
     rw [transport_swift kind, tick_swift] at run
     obtain ⟨⟨_, _, _, _, _, _⟩, ran, eq⟩ := bound run
     cases same eq
     obtain rfl := swift_leaves _ ran
-    exact .other (.rests _ _) fun r is => absurd (kind.symm.trans is) (by simp)
+    exact .other (.rests _ _) (fun r is => absurd (kind.symm.trans is) (by simp)) fun q is => hpcc ⟨q, is⟩
   rw [transport_other hpcc swift] at run
   unfold scalar.host.pair.tick at run
   cases found with
@@ -644,17 +759,17 @@ theorem tick_touches {HPCC : Bool} {found : Option roce_selective.RoceSelectiveS
       have good := sound r kind bare
       obtain ⟨after, spec, kind', _⟩ := good.ticks kind own (good.prefix kind bare counts) ran
       exact ticked_link runs own kind kind' spec
-    · refine .other ?_ fun r kind _ bare => plain ⟨r, kind, bare⟩
+    · refine .other ?_ (fun r kind _ bare => plain ⟨r, kind, bare⟩) fun q is => hpcc ⟨q, is⟩
       obtain ⟨_, _, _, _, _, _, _, ⟨_, gate, _⟩ | ⟨gate, _⟩⟩ := PairTick.go_back_n_ticked ran
       all_goals
         intro l' is
         obtain ⟨l, was, same', edit⟩ := gate_edits gate l' is
         rcases edit with ⟨still, _⟩ | ⟨cls, _, edit⟩
-        · exact ⟨l, was, same', 0#u8, id, by rw [still]; exact .refl _ _ _, trivial⟩
-        · exact ⟨l, was, same', cls, _, edit, trivial⟩
+        · exact ⟨l, was, by rw [same'], 0#u8, id, by rw [still]; exact .refl _ _ _, trivial⟩
+        · exact ⟨l, was, by rw [same'], cls, _, edit, trivial⟩
   | some s =>
     rw [ite_eq_right (by simp [protocolOf, scalar.host.pair.SELECTIVE, scalar.host.pair.GO_BACK_N]), ite_eq_left (by rfl)] at run
-    refine .other (selective_touches _ run _ rfl) fun r _ _ bare => ?_
+    refine .other (selective_touches _ run _ rfl) (fun r _ _ bare => ?_) fun q is => hpcc ⟨q, is⟩
     obtain ⟨back, borrow⟩ := bare
     rw [own] at borrow
     cases found_same which borrow

@@ -284,8 +284,8 @@ theorem Recovered.expires {plan : Plan HostArm.Kept} (old : Recovered HPCC net i
   cases does with
   | stale => exact old.still _ rfl rfl rfl
   | due R =>
-    refine old.moves _ ((Path.expired_loop (fun due => .none (expired_unpaired due)) _ _ R.expires).trans ?_) rfl fun _ l' is => ⟨l', is, rfl⟩
-    have := Path.set (R := Carry) R.sender (.none (prepared_unpaired R.prepares))
+    refine old.moves _ ((Path.expired_loop (fun due => .none (expired_apart due).1) _ _ R.expires).trans ?_) rfl fun _ l' is => ⟨l', is, rfl⟩
+    have := Path.set (R := Carry) R.sender (.none (prepared_apart R.prepares).1)
     rw [← R.stores] at this
     exact this
 

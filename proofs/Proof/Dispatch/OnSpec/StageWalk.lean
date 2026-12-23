@@ -5,7 +5,7 @@ import Proof.Hpcc.SenderRestart
 /-! # The senders of a host with stages, in one step
 
 A queue pair whose stage has not started must not have sent anything when it starts, or the start is not the one of the
-specification. `SendSide` says what holds of the senders and the link of a host in each state of a run: each Go-back-N pair and each
+specification. `SendSide` says what holds of the senders and the link of a host in each state of a run: each Go-back-N pair, each HPCC pair and each
 DCQCN source is in a good state, a pair whose stage has not started is asleep, and no such pair waits for the link. `SendSide.replies`,
 `SendSide.paces` and the like prove that each call of a host keeps it, if no feedback packet reaches a pair that sleeps. That last premise
 is proved for each run in `StageWaits`. The witness is in `StageWitness`. -/

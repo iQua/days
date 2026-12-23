@@ -67,8 +67,7 @@ theorem startable_of {im : Image} (staffed : HostArm.Staffed im)
         ∀ q ∈ im.initial_packets.val, OnSpec.travels q = true → p.1.flow ≠ q.flow) ∧
       ∀ r, p.1.kind = .Hpcc r → (r.pacer_armed = false ∧ r.window_parked = false ∧ p.1.next_emission.status = .Blocked ∧
           p.1.bytes_emitted.val ≤ r.snd_una.val ∧ r.snd_una.val < r.pacer.total_bytes.val) ∧
-        ∀ q ∈ im.initial_packets.val, OnSpec.travels q = true → p.1.flow ≠ q.flow)
-    (free : ∀ h ∈ im.host_states.val, ∀ l, h.pfc = some l → ∀ w ∈ l.pause_parked.val, w.entries = []) : OnSpec.Startable im where
+        ∀ q ∈ im.initial_packets.val, OnSpec.travels q = true → p.1.flow ≠ q.flow) : OnSpec.Startable im where
   staffed := staffed
   joined :=
     { listing := fun h mh p r at' => (stages h mh _ (List.mem_of_getElem? at') r rfl).1
@@ -91,8 +90,6 @@ theorem startable_of {im : Image} (staffed : HostArm.Staffed im)
       refine .inr ⟨q, kind, fun history => ?_, sent, more⟩
       change HpccProof.pacerOf g.next_emission.status _ q = _
       simp [HpccProof.pacerOf, armed, parked, show g.next_emission.status = _ from status]
-  unparked h mh i g q _ _ _ l link w mem inside := by
-    simp [DispatchProof.HostArm.members, free h mh l link w mem] at inside
   unsent q mq moves h mh i g off at' pair := by
     obtain ⟨t, stage, off⟩ := off
     have rests := waiting h mh _ (paired at' stage) t rfl off
@@ -114,13 +111,12 @@ theorem staging : Staging compiled (marked compiled) := by
   · pairs
     look []
 theorem startable : OnSpec.Startable compiled := by
-  refine startable_of staging.staffed ?_ ?_ ?_
+  refine startable_of staging.staffed ?_ ?_
   · look [parents_none, parents_one, StageProof.current, StageProof.required]
   · intro h mh
     revert h
     pairs
-    look [OnSpec.travels, OnSpec.Carrying, HostArm.kindOf]
-  · look [])
+    look [OnSpec.travels, OnSpec.Carrying, HostArm.kindOf])
 
 /-- **An image for which `whole_run` has its premises about the image is accepted**, if the calls of `Accepted` that the
     premises do not list returned too. The main lane proved the premises of three such images. -/

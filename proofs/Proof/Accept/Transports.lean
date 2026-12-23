@@ -147,7 +147,8 @@ theorem quiet_port {p : image.PfcQueueState}
 /-- **No queue pair waits for a link that nothing has paused**, if each pair has a tick to come. -/
 theorem quiet_link {net : image.SimulationImage} {s : image.HostState} {l : image.HostPfcState}
     (free : ∀ c ∈ l.paused_by_controller.val, c.entries = []) (none' : ∀ w ∈ l.pause_parked.val, w.entries = [])
-    (armed : ∀ g ∈ s.generators.val, ∀ r, g.kind = .Roce r → r.pacer_armed = true) :
+    (armed : ∀ g ∈ s.generators.val, ∀ r, g.kind = .Roce r → r.pacer_armed = true)
+    (wound : ∀ g ∈ s.generators.val, ∀ q, g.kind = .Hpcc q → q.pacer_armed = true) :
     HostArm.LinkSound net s s.generators.val s.stages.deref l where
   sets c mem := by simp [SwitchArm.Ascending, free c mem]
   order w mem := by simp [none' w mem]
@@ -155,6 +156,9 @@ theorem quiet_link {net : image.SimulationImage} {s : image.HostState} {l : imag
     have := armed g (List.mem_of_getElem? at') r kind
     simp [none' w (List.mem_of_getElem? here), HostArm.Stalled, PfcControl.HostRole.ParkedWork, PfcControl.Grid.senderState,
       PfcControl.Grid.pacerFor, this]
+  halted i g₀ q₀ g q cls _ _ _ at' kind c w here := by
+    have := wound g (List.mem_of_getElem? at') q kind
+    simp [none' w (List.mem_of_getElem? here), HostArm.Halted, HpccProof.senderOf, HpccProof.pacerOf, this]
 
 set_option hygiene false in
 /-- The check of each sender, for an image without selective recovery. -/
@@ -308,7 +312,7 @@ theorem bound : Bound compiled := by
       first
         | (simp at has; done)
         | (cases has
-           exact quiet_link (by look [Small.eight]) (by look [Small.eight]) (by look []))
+           exact quiet_link (by look [Small.eight]) (by look [Small.eight]) (by look []) (by look []))
   · each []
     all_goals
       intro q kind

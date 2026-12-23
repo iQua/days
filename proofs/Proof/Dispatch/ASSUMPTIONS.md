@@ -23,10 +23,8 @@ in every mode and, in Full observation, the recorded packets, the departures and
 - *`Screened.residents`* ([Residents.lean](Residents.lean)) is about the end of such a run: the packets
   that a successful call of `resumable_packets` returns, which a later run needs, are those that the model lists.
 - *`run_on_spec`* ([Run.lean](OnSpec/Run.lean)) and *`swift_run_on_spec`* ([SwiftRun.lean](OnSpec/SwiftRun.lean)) are about
-  the protocols. Each step of a run with Swift is the step of its protocol's specification (`SwiftOnSpec`), without an exception.
-  Each step of a run without Swift is the step of its protocol's specification (`OnSpec`), or it is one of the steps listed in `Unlinked`
-  ([OnSpec.lean](OnSpec.lean)): the list says what is not covered. `Unlinked` has the timers of the HPCC senders at a host, with the
-  pause frames and credit returns that reach a host in a run with HPCC.
+  the protocols. Each step of a run without Swift is the step of its protocol's specification (`OnSpec`, [OnSpec.lean](OnSpec.lean)), and
+  each step of a run with Swift too (`SwiftOnSpec`). Neither has an exception.
 - *The byte counter of HPCC* is defined for switch ports on a forward HPCC route. At any other port the shipped code leaves
   the counter as it is; the row (`Counts`) proves this, and that no HPCC data packet leaves there. It is a statement about the code
   and not a step of `HpccSpec`.
@@ -79,7 +77,6 @@ we know. *Contract* is an assumption about a library container or the memory.
 | *Only `first_run`*: `ticks` (each timer token is one of RoCE, or of HPCC in a run with HPCC) | Limit of the theorem for Swift; validator for HPCC | A |
 | *Only `first_swift_run`*: `unpaced` (no timer token of HPCC) | Validator, which refuses HPCC with Swift | - |
 | *Only `first_swift_run`*: `sided`, `drained` (no host sends the flow of its own Swift receiver; each drain timer has its packet) | Validator | A, C |
-| *Only `swift_run_on_spec`*: `HpccFree` (no sender uses HPCC) | Validator, extracted: `Accepted.hpcc_free` ([HpccFree.lean](../Accept/HpccFree.lean)) proves it for an accepted image with Swift | [SwiftWitness.lean](OnSpec/SwiftWitness.lean) (`spec_premises`) |
 | *Only `run_on_spec` and `swift_run_on_spec`*: `Checked` ([Checked.lean](OnSpec/Checked.lean)), the next nine rows | | The 21 images of [Accept](../Accept/ASSUMPTIONS.md), in Lean |
 | `Checked.recovery`: the receivers with selective records passed the check against their senders; the set of a class holds exactly the selective pairs that wait; no cursor is behind a queued repair | Validator, extracted, for the receivers; validator for the sets (`expected_pause_parked`); compiler for the cursors, because it starts each pair without queued repairs | [Selective.lean](../Accept/Selective.lean) |
 | `Checked.hpcc` (`HpccChecked`), only in a run with HPCC: each receiver passed `validate_receiver`, and its counts of packets and its notification mark fit the state | Validator, extracted, for the bytes of the receiver; compiler for the counts and the mark, because it starts each receiver at zero | [Hpcc.lean](../Accept/Hpcc.lean) |
@@ -88,9 +85,10 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `Checked.constants.whole`: each data packet of the image has the size of its constant source. The run gives the same for the later packets (`ConstantsAll.size`) | Validator for the packet that a source sends next; compiler for the others, because it makes no other | The same |
 | `Checked.numbered` (`PacketsApart`): at the start, a packet that arrives at its source has a number of its host below the counter, the host does not give the number of a timer packet of a stage again, and no packet is both | Validator; joined by review | The same |
 | `Checked.rates`: each token bucket source passed its checks | Validator, extracted (`rate_remaining`, `rate`); joined by review as above | An image written by hand, in Lean. The compiler makes no such source |
-| `Checked.stages` (`Startable`): a stage lists each predecessor once, and its local predecessors are stages of the same host; a compute stage has a timer as its sender; no stage has counted more ends than it waits for; a pair whose stage has not started has sent nothing, and no packet of it is in the image | Validator (`validate_stage_dependencies`, `stages::locals`, `unreleased`, `validate_packets`); joined by review | The same 18 images. Two of them have pairs that wait for a stage |
+| `Checked.stages` (`Startable`): a stage lists each predecessor once, and its local predecessors are stages of the same host; a compute stage has a timer as its sender; no stage has counted more ends than it waits for; a pair whose stage has not started has sent nothing, and no packet of it is in the image | Validator (`validate_stage_dependencies`, `stages::locals`, `unreleased`, `validate_packets`); joined by review | The same 21 images. Two of them have pairs that wait for a stage |
 | `Checked.silent`: a stage notice of the image belongs to a flow of its stages. It follows from `Staging` | Validator | [SourceWitness.lean](OnSpec/SourceWitness.lean), both images |
 | *Only `injections_selected` and `injected_paths`*: the mode is not `feedback` | The configuration | [SprayWitness.lean](OnSpec/SprayWitness.lean), the compiled image of `Spray.toml`, mode `permute` |
+| *Only `run_on_spec`*: `SwiftFree`, no Swift sender in the image; *only `swift_run_on_spec`*: `HpccFree`, no HPCC sender | Proved for an accepted image ([SenderKinds.lean](../Accept/SenderKinds.lean)): the validator checks the timer token of each sender | - |
 | *Only the theorems about the mode `feedback`*: `spray.config_valid plan.config` returned `true` | Validator: `validate/spray.rs` calls the extracted `config_valid` and refuses the image on `false`. Only review joins this call to the validation of the image | The compiled image in [SprayFeedback.lean](../Accept/Images/SprayFeedback.lean), in Lean (`feedback_applies`) |
 | *Only the theorems about the mode `feedback`*: `Unblocked`, no value is blocked at the start | The compiler (`SprayFeedbackState::new`), by review. The validator also accepts checkpoints with blocked values | The same image |
 | *Only the theorems about the mode `feedback`*: `TransitionState.new` returned the first state. `Starts` does not compare the penalties of a flow | The driver, by review | - |

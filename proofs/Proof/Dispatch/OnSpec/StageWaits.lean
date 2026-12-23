@@ -428,9 +428,6 @@ structure Startable (im : image.SimulationImage) : Prop where
       cannot have armed or pending ticks"). -/
   idle : ∀ s ∈ im.host_states.val, ∀ (i : Nat) (g : image.FlowGeneratorState), Dormant s.stages.val i → s.generators.val[i]? = some g →
     QueuePair g → Unsent g
-  /-- Such a pair of HPCC does not wait for the link either. For RoCE this follows from `Bound.waits`. -/
-  unparked : ∀ s ∈ im.host_states.val, ∀ (i : Nat) (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator), Dormant s.stages.val i →
-    s.generators.val[i]? = some g → g.kind = .Hpcc q → ∀ l, s.pfc = some l → ∀ w ∈ l.pause_parked.val, i ∉ members w
   /-- **No initial data or feedback belongs to a pair whose stage has not started.** The validator refuses both now. Feedback is in
       `validate_packets` ("feedback packet targets unreleased RoCE stage"). Data has to lie below the bytes that the pair has sent
       (`validate.qp.packet`), and this pair has sent none. No checkpoint of a run is refused for it: by `resting` no state of a run
@@ -448,23 +445,22 @@ theorem record_bare {sel : Option roce_selective.HostSelectiveRoceState} {flow :
   | some s => cases absent.symm.trans (recordFor_some look)
 
 /-- A pair that sleeps waits for nothing at the link, with or without a selective record. -/
-theorem asleep_unparked {im : image.SimulationImage} (recovery : Recovery im) (stages : Startable im) {s : image.HostState} (inside : s ∈ im.host_states.val)
+theorem asleep_unparked {im : image.SimulationImage} (recovery : Recovery im) {s : image.HostState} (inside : s ∈ im.host_states.val)
     {l : image.HostPfcState} (is : s.pfc = some l) (link : LinkSound im s s.generators.val s.stages.deref l)
     (flowed : ∀ g ∈ s.generators.val, ∃ f, flowOf im g.flow = some f) {i : Nat} (sleeps : Sleeps s s.stages.val i) :
     ∀ w ∈ l.pause_parked.val, i ∉ members w := by
-  obtain ⟨⟨t, stage, off⟩, g, at', ⟨r, kind⟩ | ⟨q, kind⟩⟩ := sleeps
-  swap
-  · exact stages.unparked s inside i g q ⟨t, stage, off⟩ at' kind l is
+  obtain ⟨⟨t, stage, off⟩, g, at', pair⟩ := sleeps
   intro w mem inside'
   obtain ⟨c, there⟩ := List.mem_iff_getElem?.mp mem
   obtain ⟨f, found⟩ := flowed g (List.mem_of_getElem? at')
   have class' : scalar.image_flow_priority im g.flow = ok (.Ok f.priority) := by
     simp [scalar.image_flow_priority, SwitchArm.flow_read found, core.result.Result.Insts.CoreOpsTry.branch]
   have on : PfcControl.Host.activeAt s.stages.deref i = true := by
-    cases look : recordFor s.roce_selective g.flow with
-    | some record => exact ((recovery.waits s inside l is i g r record _ at' kind look class' c w there).mp inside').2.1
-    | none =>
-      exact ((link.stalled i g r g r _ at' kind (record_bare look) class' at' kind c w there).mp inside').2.1
+    rcases pair with ⟨r, kind⟩ | ⟨q, kind⟩
+    · cases look : recordFor s.roce_selective g.flow with
+      | some record => exact ((recovery.waits s inside l is i g r record _ at' kind look class' c w there).mp inside').2.1
+      | none => exact ((link.stalled i g r g r _ at' kind (record_bare look) class' at' kind c w there).mp inside').2.1
+    · exact ((link.halted i g q g q _ at' kind class' at' kind c w there).mp inside').2.1
   have here : s.stages.deref.val[i]? = some (some t) := by simpa [alloc.vec.Vec.deref] using stage
   have none' : PfcControl.Host.activeAt s.stages.deref i = false := by unfold PfcControl.Host.activeAt; rw [here]; simp [off]
   exact absurd (none'.symm.trans on) (by simp)
@@ -524,7 +520,7 @@ theorem Resting.start {via : Wiring.Choices} {mode : scalar.ObservationMode} {c 
       · obtain ⟨l₀, was, parked⟩ := old l is
         rw [parked]; exact (bound.waits s₀ inside l₀ was).order
       · obtain ⟨l₀, was, parked⟩ := old l is
-        rw [parked]; exact asleep_unparked recovery stages inside was (bound.waits s₀ inside l₀ was) (Start.Passed.flow_of p s₀ inside) sleeps
+        rw [parked]; exact asleep_unparked recovery inside was (bound.waits s₀ inside l₀ was) (Start.Passed.flow_of p s₀ inside) sleeps
     · rw [state]; change Within h.stages.val; rw [same]; exact stages.within s₀ inside
     · have good := recovery.started (HPCC := true) p bound inside
       refine .valid ?_ ?_ <;> rw [state]
