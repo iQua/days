@@ -98,11 +98,16 @@ def Refines (node : NodeId) (nc stop : U64) (parent : Event) (packet : PacketDes
     else t.next = none ∧ t.fresh = none ∧ t.terminal = !s.2 ∧ seq' = seq ∧
       g'.next_emission.payload = g.next_emission.payload
 
+/-- **A tick of the shipped source that returns is a tick of the specification.** `cheap` and `space` are what the validator checks
+of the configuration (`rate_shape_ok`): one tick pays at most one full packet, and the credit below a full packet has room for
+one more tick. -/
 theorem rate_refines (node : NodeId) (nc stop : U64) (parent : Event) (packet : PacketDescriptor)
     (g : FlowGeneratorState) (r : RateGenerator) (seq sourced : U64) (due : Due g r parent)
     (den : 0 < r.rate_denominator.val)
-    (room : r.credit_quanta.val +
-      2 * (r.rate_numerator_bits_per_second.val * r.pacing_interval_ns.val) ≤ U128.max) :
+    (cheap : r.rate_numerator_bits_per_second.val * r.pacing_interval_ns.val ≤
+      r.packet_size_bytes.val * 8 * (r.rate_denominator.val * 1000000000))
+    (space : r.packet_size_bytes.val * 8 * (r.rate_denominator.val * 1000000000) - 1 +
+      r.rate_numerator_bits_per_second.val * r.pacing_interval_ns.val ≤ U128.max) :
     ∃ res g' seq' sourced',
       source.rate node nc stop parent packet g seq sourced = ok (res, g', seq', sourced') ∧
       match res with
@@ -121,6 +126,7 @@ theorem rate_refines (node : NodeId) (nc stop : U64) (parent : Event) (packet : 
     rw [← hsv, ← htv] at hfit
     have hsize : packet.size_bytes.val = min r.packet_size_bytes.val
         (r.total_bytes.val - g.bytes_emitted.val) := token
+    rw [← hsv, ← htv] at cheap space
     refine ⟨{r with credit_quanta := c'}, rfl, rfl, ?_⟩
     have hq : quanta {r with credit_quanta := c'} = quanta r := rfl
     have hq0 : (0 : ℚ) < quanta r := by
@@ -171,6 +177,9 @@ theorem rate_refines (node : NodeId) (nc stop : U64) (parent : Event) (packet : 
         · simp only [hs2, ↓reduceIte, Bool.false_eq_true] at hsucc
           obtain ⟨hdep, hstat, hnx, hterm, hpay, hseq, hfr⟩ := hsucc
           have hfits : c'.val + tick.val ≤ U128.max := by
+            have short : packet.size_bytes.val * 8 * scale.val ≤ r.packet_size_bytes.val * 8 * scale.val :=
+              Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ (by omega))
+            have unpaid : r.credit_quanta.val + tick.val < packet.size_bytes.val * 8 * scale.val := by simpa using hem
             rw [hc']; simp only [Bool.false_eq_true, ↓reduceIte]; omega
           have hagree := status_agrees r den c' scale tick hsv htv
             (min r.packet_size_bytes.val (r.total_bytes.val - g.bytes_emitted.val)) hfits
@@ -234,7 +243,8 @@ theorem rate_refines (node : NodeId) (nc stop : U64) (parent : Event) (packet : 
         · simp only [hs2, ↓reduceIte] at hsucc
           obtain ⟨hdep, hstat, hnx, hterm, hpv, hseq, size, hsz, hfr⟩ := hsucc
           have hfits : c'.val + tick.val ≤ U128.max := by
-            rw [hc']; simp only [↓reduceIte]; omega
+            have full : packet.size_bytes.val = r.packet_size_bytes.val := by omega
+            rw [hc', full]; simp only [↓reduceIte]; omega
           have hagree := status_agrees r den c' scale tick hsv htv
             (min r.packet_size_bytes.val (r.total_bytes.val - g1.bytes_emitted.val)) hfits
           rw [hby1] at hagree
