@@ -35,10 +35,10 @@ theorem scanned {X R : Type} {P : X → Prop} {l : Slice X} {loop : Usize → Re
 section
 variable {im : Image}
 
-private theorem senders_hpcc {l : Slice image.FlowGeneratorState} (run : scalar.sends_hpcc l = ok false) :
+private theorem senders_hpcc {l : Slice image.FlowGeneratorState} (run : scalar.hpcc.sends_hpcc l = ok false) :
     ∀ g ∈ l.val, ∀ q, g.kind ≠ .Hpcc q := by
-  refine scanned (loop := scalar.sends_hpcc_loop l) (fun i run => ?_) run
-  rw [scalar.sends_hpcc_loop] at run
+  refine scanned (loop := scalar.hpcc.sends_hpcc_loop l) (fun i run => ?_) run
+  rw [scalar.hpcc.sends_hpcc_loop] at run
   split at run
   · obtain ⟨g, read, run⟩ := bound run
     obtain ⟨b, kind, run⟩ := bound run
@@ -63,9 +63,9 @@ theorem hpcc_none (run : scalar.image_has_hpcc im = ok false) :
   | true => simp at run
   | false =>
   constructor
-  · refine fun s mem => scanned (l := im.host_states.deref) (loop := scalar.hosts_have_hpcc_loop _)
+  · refine fun s mem => scanned (l := im.host_states.deref) (loop := scalar.hpcc.hosts_have_hpcc_loop _)
       (P := fun s => ∀ g ∈ s.generators.val, ∀ q, g.kind ≠ .Hpcc q) (fun i run => ?_) hosts s (by simpa using mem)
-    rw [scalar.hosts_have_hpcc_loop] at run
+    rw [scalar.hpcc.hosts_have_hpcc_loop] at run
     split at run
     · obtain ⟨h, read, run⟩ := bound run
       obtain ⟨o, _, run⟩ := bound run

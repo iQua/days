@@ -1273,31 +1273,9 @@ fn insert_children<H: PendingHeap, M: TimerMap>(
 /// Whether `image` has any HPCC sender, host state, switch telemetry, or packet.
 /// Decided once per image before the event loop so non-HPCC runs pay zero HPCC overhead.
 pub(crate) fn image_has_hpcc(image: &SimulationImage) -> bool {
-    hosts_have_hpcc(&image.host_states)
+    hpcc::hosts_have_hpcc(&image.host_states)
         || switches_have_int(&image.switch_states)
         || packets_have_hpcc(&image.initial_packets)
-}
-
-fn hosts_have_hpcc(hosts: &[HostState]) -> bool {
-    let mut host = 0;
-    while host < hosts.len() {
-        if hosts[host].hpcc_state().is_some() || sends_hpcc(&hosts[host].generators) {
-            return true;
-        }
-        host += 1;
-    }
-    false
-}
-
-fn sends_hpcc(generators: &[crate::FlowGeneratorState]) -> bool {
-    let mut sender = 0;
-    while sender < generators.len() {
-        if matches!(generators[sender].kind, FlowGeneratorKind::Hpcc(_)) {
-            return true;
-        }
-        sender += 1;
-    }
-    false
 }
 
 fn packets_have_hpcc(packets: &[PacketDescriptor]) -> bool {
