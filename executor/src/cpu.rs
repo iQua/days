@@ -1349,7 +1349,8 @@ impl CpuLp<'_> {
                             capacity: outbox_capacity.expect("capacity was checked"),
                         });
                     }
-                    let packet = self.transitions.packet_descriptor(child.payload)?;
+                    let pinned = self.pinned_packets.contains(&child.payload);
+                    let packet = self.transitions.hand_over(child.payload, pinned)?;
                     #[cfg(feature = "viz")]
                     tap.remote(event.kind, child.kind, &packet);
                     if SPRAY {
