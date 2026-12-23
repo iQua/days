@@ -73,7 +73,9 @@ cargo run --bin leanguard-run -- \
   `<log_path>/witnesses/` in `simulate-and-check` and invoke the requested witness
   checker(s). `all` expands to `replay,roce,collective,schema`. Mixed TCP+RoCE inbound
   collective joins cannot be written to the single-log `collective_events.csv` and
-  require `--witness-checker collective` (or `all`).
+  require `--witness-checker collective` (or `all`). `roce` and `collective`, and so `all`,
+  reject runs with HPCC; `replay` and `schema` accept them. All of them reject runs with Swift. See
+  [the limits of witness replay](/docs/verification/leanguard#replay-from-producer-witnesses).
 - `--coverage` and `--coverage-dir <path>`: request checker coverpoints and
   include their union/per-checker sets in the JSON summary. `--coverage-out` is passed only to checkers that emit coverpoint reports
   (`days_tcp_check`, `days_aqm_check`, `days_dcqcn_check`, `days_sp_check`, and

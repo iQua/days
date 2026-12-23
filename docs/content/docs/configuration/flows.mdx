@@ -456,7 +456,7 @@ Lowering refuses `[flow.traffic.roce]` on other flow types, `[flow.traffic.tcp]`
 unsupported `cnp_interval_ns` on RoCE traffic. The receiver echoes ECN on ACKs and NACKs and sends no CNP
 ```
 
-Queue pairs also carry collective stages (see [Collectives](/docs/configuration/collectives#roce-stages)). Queue pairs run on Scalar, CPU, Metal, and CUDA, byte-identically, with each congestion control. So do collective stages with DCQCN or without congestion control.
+Queue pairs also carry collective stages (see [Collectives](/docs/configuration/collectives#roce-stages)). Queue pairs run on Scalar, CPU, Metal, and CUDA, byte-identically, with each congestion control. So do collective stages with DCQCN, with HPCC or without congestion control. They cannot use Swift.
 
 ## Days field limits
 
