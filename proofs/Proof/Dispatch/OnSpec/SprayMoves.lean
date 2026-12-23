@@ -4,7 +4,7 @@ import Proof.Time.Funs
 /-! # What one call of the dispatcher does to the sprayer
 
 A shipped handler changes the sprayer only through four shipped functions: the injection of a packet, the note of a marked path, and the
-drop and the copy of a stored choice. `Moves now x y` says that the state `y` comes from `x` by such calls, and that each injection and
+drop and the copy of a stored choice. `SprayMoves now x y` says that the state `y` comes from `x` by such calls, and that each injection and
 each note has the time `now`. The command `prove_moves` proves this for a shipped function from its extracted body, function by function: it
 walks along the binds and the branches, and uses the statement of each function that is called. The kernel checks each statement. -/
 
@@ -13,7 +13,7 @@ namespace DispatchProof.OnSpec
 open Aeneas Aeneas.Std Result RustTime
 
 /-- One change of the sprayer by a shipped function. A `still` step changes neither the image nor the sprayer. -/
-inductive Move (now : U64) (x y : scalar.TransitionState) : Prop
+inductive SprayMove (now : U64) (x y : scalar.TransitionState) : Prop
   | still (net : y.image = x.image) (same : y.spray = x.spray)
   | inject (packet : image.PacketDescriptor) (r)
       (run : scalar.TransitionState.spray_commit_injection x packet.flow packet.id now = ok (r, y))
@@ -23,24 +23,24 @@ inductive Move (now : U64) (x y : scalar.TransitionState) : Prop
   | copy (payload : event.PayloadId) (value : U32) (run : scalar.TransitionState.install_spray_choice x payload value = ok y)
 
 /-- The changes of the sprayer from `x` to `y`, one after the other. -/
-inductive Moves (now : U64) (x : scalar.TransitionState) : scalar.TransitionState → Prop
-  | refl : Moves now x x
-  | step {z y} (before : Moves now x z) (move : Move now z y) : Moves now x y
+inductive SprayMoves (now : U64) (x : scalar.TransitionState) : scalar.TransitionState → Prop
+  | refl : SprayMoves now x x
+  | step {z y} (before : SprayMoves now x z) (move : SprayMove now z y) : SprayMoves now x y
 
-theorem Moves.still {now : U64} {x z y : scalar.TransitionState} (before : Moves now x z) (net : y.image = z.image)
-    (same : y.spray = z.spray) : Moves now x y := .step before (.still net same)
+theorem SprayMoves.still {now : U64} {x z y : scalar.TransitionState} (before : SprayMoves now x z) (net : y.image = z.image)
+    (same : y.spray = z.spray) : SprayMoves now x y := .step before (.still net same)
 
-theorem Moves.trans {now : U64} {x z y : scalar.TransitionState} (one : Moves now x z) (two : Moves now z y) : Moves now x y := by
+theorem SprayMoves.trans {now : U64} {x z y : scalar.TransitionState} (one : SprayMoves now x z) (two : SprayMoves now z y) : SprayMoves now x y := by
   induction two with
   | refl => exact one
   | step _ move ih => exact .step ih move
 
-/-- A state with this image and this sprayer comes from `x` by `Moves`, whatever its other fields are. The extracted code takes some states
+/-- A state with this image and this sprayer comes from `x` by `SprayMoves`, whatever its other fields are. The extracted code takes some states
 apart into their fields and puts them together again. -/
 def Loose (now : U64) (x : scalar.TransitionState) (net : image.SimulationImage) (sprayer : Option scalar.SprayRuntime) : Prop :=
-  ∀ y : scalar.TransitionState, y.image = net → y.spray = sprayer → Moves now x y
+  ∀ y : scalar.TransitionState, y.image = net → y.spray = sprayer → SprayMoves now x y
 
-theorem Moves.loose {now : U64} {x z : scalar.TransitionState} (h : Moves now x z) : Loose now x z.image z.spray :=
+theorem SprayMoves.loose {now : U64} {x z : scalar.TransitionState} (h : SprayMoves now x z) : Loose now x z.image z.spray :=
   fun _ net same => h.still net same
 
 /-- Each value that the call `m` returns has the property `P`. -/
@@ -95,10 +95,10 @@ partial def components (α a : Expr) : List (Expr × Expr) :=
     components A u ++ components B v
   | _ => [(α, a)]
 
-/-- What is claimed of a value `a` of the type `α`: each state comes from `x` by `Moves`, and each `Work` has the event of the call. -/
+/-- What is claimed of a value `a` of the type `α`: each state comes from `x` by `SprayMoves`, and each `Work` has the event of the call. -/
 partial def claim (x now α a : Expr) : MetaM (Option Expr) := do
   let α ← whnfR α
-  if α.isConstOf ``scalar.TransitionState then return some (mkApp3 (mkConst ``Moves) now x a)
+  if α.isConstOf ``scalar.TransitionState then return some (mkApp3 (mkConst ``SprayMoves) now x a)
   if α.isConstOf ``scalar.stage.Work then
     let t := mkApp (mkConst ``event.EventKey.time_ns) (mkApp (mkConst ``event.Event.key) (mkApp (mkConst ``scalar.stage.Work.parent) a))
     return some (← mkEq t now)
@@ -192,15 +192,15 @@ partial def leaf (c : Context) (g : MVarId) : MetaM Unit := g.withContext do
       if d.isImplementationDetail then continue
       let t := d.type
       if t.isForall then
-        unless t.getForallBody.isAppOf ``Moves do continue
+        unless t.getForallBody.isAppOf ``SprayMoves do continue
         let (ms, _, t) ← forallMetaTelescope t
-        if type.isAppOf ``Moves && !type.appArg!.isFVar then
+        if type.isAppOf ``SprayMoves && !type.appArg!.isFVar then
           if ← withReducible (isDefEq t type) then g.assign (mkAppN d.toExpr ms); return
-      else if t.isAppOf ``Moves && type.isAppOf ``Moves then
+      else if t.isAppOf ``SprayMoves && type.isAppOf ``SprayMoves then
         if t.appArg! == type.appArg! then g.assign d.toExpr; return
       else if t.isAppOf ``Eq && type.isAppOf ``Eq then
         if ← isDefEq t type then g.assign d.toExpr; return
-    if type.isAppOf ``Moves then
+    if type.isAppOf ``SprayMoves then
       let v ← whnfR type.appArg!
       if v.isAppOf ``scalar.TransitionState.mk then
         let some ix := getStructureFields (← getEnv) ``scalar.TransitionState |>.findIdx? (· == `image) | throwError "no field"
@@ -211,16 +211,16 @@ partial def leaf (c : Context) (g : MVarId) : MetaM Unit := g.withContext do
             g.assign (mkAppN d.toExpr #[type.appArg!, ← mkEqRefl im, ← mkEqRefl d.type.appArg!])
             return
         let z ← if im.isAppOfArity ``scalar.TransitionState.image 1 then pure im.appArg! else throwError "the image is not that of a state: {im}"
-        let before ← mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``Moves) c.now c.x z)
+        let before ← mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``SprayMoves) c.now c.x z)
         let same (field : Name) : MetaM Expr := do mkEqRefl (mkApp (mkConst field) z)
-        g.assign (mkAppN (mkConst ``Moves.still) #[c.now, c.x, z, type.appArg!, before, ← same ``scalar.TransitionState.image, ← same ``scalar.TransitionState.spray])
+        g.assign (mkAppN (mkConst ``SprayMoves.still) #[c.now, c.x, z, type.appArg!, before, ← same ``scalar.TransitionState.image, ← same ``scalar.TransitionState.spray])
         leaf c before.mvarId!
         return
     if type.isAppOfArity ``Loose 4 then
       let im := type.getArg! 2
       if im.isAppOfArity ``scalar.TransitionState.image 1 then
-        let one ← mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``Moves) c.now c.x im.appArg!)
-        g.assign (mkAppN (mkConst ``Moves.loose) #[c.now, c.x, im.appArg!, one])
+        let one ← mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``SprayMoves) c.now c.x im.appArg!)
+        g.assign (mkAppN (mkConst ``SprayMoves.loose) #[c.now, c.x, im.appArg!, one])
         leaf c one.mvarId!
         return
     throwError "no reason for {g}"
@@ -386,7 +386,7 @@ where
 
 end
 
-/-- `prove_moves f` proves that the shipped function `f` changes the sprayer only by `Moves`. -/
+/-- `prove_moves f` proves that the shipped function `f` changes the sprayer only by `SprayMoves`. -/
 elab "prove_moves " f:ident : command => liftTermElabM do
   let f ← realizeGlobalConstNoOverloadWithInfo f
   let memo ← IO.mkRef {}

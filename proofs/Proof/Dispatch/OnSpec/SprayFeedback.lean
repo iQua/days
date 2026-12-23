@@ -393,8 +393,8 @@ theorem feedback_noted {flow : event.FlowId} {value : U32} {now : U64} {r} (tabl
     exact funext fun v => (blocked v).symm
 
 /-- **Each change of the sprayer at the time `now` is on its specification**, and it keeps the table. -/
-theorem Move.on_spec {now : U64} (table : FeedbackTable im plan now.val x) (has : im.spray = some plan) (mode : plan.config.mode = .Feedback)
-    (move : Move now x y) : FeedbackTable im plan now.val y ∧ Does im plan now.val x y := by
+theorem SprayMove.on_spec {now : U64} (table : FeedbackTable im plan now.val x) (has : im.spray = some plan) (mode : plan.config.mode = .Feedback)
+    (move : SprayMove now x y) : FeedbackTable im plan now.val y ∧ Does im plan now.val x y := by
   cases move with
   | still net eq => exact ⟨table.of net eq, .rests fun _ => by unfold entryNow; rw [eq]⟩
   | inject _ _ run => exact ⟨(feedback_injected table has mode run).1, (feedback_injected table has mode run).2.1⟩
@@ -431,11 +431,11 @@ theorem Move.on_spec {now : U64} (table : FeedbackTable im plan now.val x) (has 
 /-- Changes of the sprayer one after the other, each on its specification from a good table. -/
 inductive DoesAll (im : image.SimulationImage) (plan : spray.SprayImage) (now : U64) (x : scalar.TransitionState) : scalar.TransitionState → Prop
   | refl : DoesAll im plan now x x
-  | step {z y} (before : DoesAll im plan now x z) (table : FeedbackTable im plan now.val z) (move : Move now z y) (does : Does im plan now.val z y) :
+  | step {z y} (before : DoesAll im plan now x z) (table : FeedbackTable im plan now.val z) (move : SprayMove now z y) (does : Does im plan now.val z y) :
       DoesAll im plan now x y
 
-theorem Moves.keeps {now : U64} (table : FeedbackTable im plan now.val x) (has : im.spray = some plan) (mode : plan.config.mode = .Feedback)
-    (chain : Moves now x y) : FeedbackTable im plan now.val y ∧ DoesAll im plan now x y := by
+theorem SprayMoves.keeps {now : U64} (table : FeedbackTable im plan now.val x) (has : im.spray = some plan) (mode : plan.config.mode = .Feedback)
+    (chain : SprayMoves now x y) : FeedbackTable im plan now.val y ∧ DoesAll im plan now x y := by
   induction chain with
   | refl => exact ⟨table, .refl⟩
   | step _ move ih =>
@@ -447,8 +447,8 @@ def Rewrites (x y : scalar.TransitionState) (p : event.PayloadId) : Prop :=
   scalar.TransitionState.drop_spray_choice x p = ok y ∨ ∃ value, scalar.TransitionState.install_spray_choice x p value = ok y
 
 /-- **A choice stays** until a call drops it or writes it again for a reply. An injection of the same packet changes nothing. -/
-theorem Move.choice_stays {now : U64} {p : event.PayloadId} {value : U32} (table : FeedbackTable im plan T x) (spraying : im.spray = some plan)
-    (mode : plan.config.mode = .Feedback) (move : Move now x y) (has : choiceNow x p = some value) : choiceNow y p = some value ∨ Rewrites x y p := by
+theorem SprayMove.choice_stays {now : U64} {p : event.PayloadId} {value : U32} (table : FeedbackTable im plan T x) (spraying : im.spray = some plan)
+    (mode : plan.config.mode = .Feedback) (move : SprayMove now x y) (has : choiceNow x p = some value) : choiceNow y p = some value ∨ Rewrites x y p := by
   obtain ⟨net, runtime, flows, caches, sprayer, _, _, _, inv, _⟩ := table
   have look : (StoreProof.storeMap choiceOf runtime.packets p.val).map (·.value) = some value := by
     simpa only [choiceNow, sprayer, Option.bind_some] using has
@@ -587,8 +587,8 @@ inductive Origin (im : image.SimulationImage) (plan : spray.SprayImage) (now : U
       (run : scalar.TransitionState.spray_commit_injection z packet.flow p now = ok (.Ok (), w))
   | copied {z w : scalar.TransitionState} (run : scalar.TransitionState.install_spray_choice z p value = ok w)
 
-theorem Move.origin {now : U64} {p : event.PayloadId} {value : U32} (table : FeedbackTable im plan now.val x) (spraying : im.spray = some plan)
-    (mode : plan.config.mode = .Feedback) (move : Move now x y) (has : Held y p value) : Held x p value ∨ Origin im plan now p value := by
+theorem SprayMove.origin {now : U64} {p : event.PayloadId} {value : U32} (table : FeedbackTable im plan now.val x) (spraying : im.spray = some plan)
+    (mode : plan.config.mode = .Feedback) (move : SprayMove now x y) (has : Held y p value) : Held x p value ∨ Origin im plan now p value := by
   have whole := table
   obtain ⟨net, runtime, flows, caches, sprayer, dense, size, _, inv, _⟩ := table
   cases move with

@@ -300,7 +300,7 @@ theorem path_of_choice (on : r.SPRAY = true) (woven : Woven r.net plan) (has : r
 
 /-- **The path of an injected packet in the mode `Feedback`.** A call of the run injects `packet` in the state `z` at the time `now`, which gives
     the state `w`. After the call, in the state `y`, the packet is stored and its choice is still in the table of the sprayer
-    (`Move.choice_stays`). Then the specification selects a value for the packet, and the path of the run is `packetLinks` of this value. -/
+    (`SprayMove.choice_stays`). Then the specification selects a value for the packet, and the path of the run is `packetLinks` of this value. -/
 theorem feedback_paths (on : r.SPRAY = true) (woven : Woven r.net plan) (has : r.net.spray = some plan) (feedback : plan.config.mode = .Feedback)
     {now : U64} {z w y : Rust} {t : MachineState Rows} {packet : image.PacketDescriptor} (table : FeedbackTable r.net plan now.val z)
     (injects : scalar.TransitionState.spray_commit_injection z packet.flow packet.id now = ok (.Ok (), w))

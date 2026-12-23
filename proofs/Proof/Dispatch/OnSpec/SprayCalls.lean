@@ -1,7 +1,7 @@
 import Proof.Dispatch.OnSpec.SprayMoves
 import Aeneas
 
-/-! # Each call of the dispatcher changes the sprayer only by `Moves`
+/-! # Each call of the dispatcher changes the sprayer only by `SprayMoves`
 
 The four shipped functions that write the sprayer, the three loops over the activated stages and the segments, and then the dispatcher. -/
 
@@ -14,22 +14,22 @@ namespace Moved.scalar.TransitionState
 
 variable (x : RustTime.scalar.TransitionState) (now : U64) (self : RustTime.scalar.TransitionState)
 
-theorem spray_commit_injection (packet : image.PacketDescriptor) (time : U64) (before : Moves now x self)
-    (eq : time = now) : Ends (self.spray_commit_injection packet.flow packet.id time) fun a => Moves now x a.2 := by
+theorem spray_commit_injection (packet : image.PacketDescriptor) (time : U64) (before : SprayMoves now x self)
+    (eq : time = now) : Ends (self.spray_commit_injection packet.flow packet.id time) fun a => SprayMoves now x a.2 := by
   subst eq
   exact fun a run => .step before (.inject packet a.1 run)
 
-theorem spray_record_marked_feedback (flow : event.FlowId) (time : U64) (value : U32) (before : Moves now x self)
-    (eq : time = now) : Ends (self.spray_record_marked_feedback flow time value) fun a => Moves now x a.2 := by
+theorem spray_record_marked_feedback (flow : event.FlowId) (time : U64) (value : U32) (before : SprayMoves now x self)
+    (eq : time = now) : Ends (self.spray_record_marked_feedback flow time value) fun a => SprayMoves now x a.2 := by
   subst eq
   exact fun a run => .step before (.note flow value a.1 run)
 
-theorem drop_spray_choice (payload : event.PayloadId) (before : Moves now x self) :
-    Ends (self.drop_spray_choice payload) fun a => Moves now x a :=
+theorem drop_spray_choice (payload : event.PayloadId) (before : SprayMoves now x self) :
+    Ends (self.drop_spray_choice payload) fun a => SprayMoves now x a :=
   fun _ run => .step before (.drop payload run)
 
-theorem install_spray_choice (payload : event.PayloadId) (value : U32) (before : Moves now x self) :
-    Ends (self.install_spray_choice payload value) fun a => Moves now x a :=
+theorem install_spray_choice (payload : event.PayloadId) (value : U32) (before : SprayMoves now x self) :
+    Ends (self.install_spray_choice payload value) fun a => SprayMoves now x a :=
   fun _ run => .step before (.copy payload value run)
 
 end Moved.scalar.TransitionState
@@ -138,33 +138,33 @@ prove_moves RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch.
 prove_moves RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch.record
 
 theorem Moved.scalar.tcp.publish_loop (x : RustTime.scalar.TransitionState) (now : U64) (SPRAY : Bool) (self : RustTime.scalar.TransitionState)
-    (node : image.NodeDescriptor) (time : U64) (packets : Slice image.PacketDescriptor) (i : Usize) (before : Moves now x self) (eq : time = now) :
+    (node : image.NodeDescriptor) (time : U64) (packets : Slice image.PacketDescriptor) (i : Usize) (before : SprayMoves now x self) (eq : time = now) :
     Ends (RustTime.scalar.tcp.publish_loop SPRAY RustTime.scalar.TransitionState.Insts.Days_executorScalarTcpSegmentSink self node time packets i)
-      fun a => Moves now x a.2 :=
-  publish_moves SPRAY _ node time (Moves now x) (fun _ _ before => Moved.scalar.TransitionState.Insts.Days_executorScalarTcpSegmentSink.send
+      fun a => SprayMoves now x a.2 :=
+  publish_moves SPRAY _ node time (SprayMoves now x) (fun _ _ before => Moved.scalar.TransitionState.Insts.Days_executorScalarTcpSegmentSink.send
     (x := x) (now := now) _ _ _ _ _ before eq) packets self i before
 
 prove_moves RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch.publish
 
-/-- A stage batch keeps the claim: the state comes from `x` by `Moves`, and the work has the event of the call. -/
+/-- A stage batch keeps the claim: the state comes from `x` by `SprayMoves`, and the work has the event of the call. -/
 theorem batched (x : RustTime.scalar.TransitionState) (now : U64) : Batched RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch
-    (fun y w => Moves now x y ∧ w.parent.key.time_ns = now) where
+    (fun y w => SprayMoves now x y ∧ w.parent.key.time_ns = now) where
   ready _ _ h := Moved.scalar.TransitionState.Insts.Days_executorScalarStageBatch.ready x now _ _ h.1 h.2
   prepare _ _ _ h := Moved.scalar.TransitionState.Insts.Days_executorScalarStageBatch.prepare x now _ _ _ h.1 h.2
   record _ _ _ _ _ h := Moved.scalar.TransitionState.Insts.Days_executorScalarStageBatch.record x now _ _ _ _ _ h.1 h.2
   publish _ _ _ _ h := Moved.scalar.TransitionState.Insts.Days_executorScalarStageBatch.publish x now _ _ _ _ h.1 h.2
 
 theorem Moved.scalar.stage.activate_loop (x : RustTime.scalar.TransitionState) (now : U64) (SPRAY : Bool) (self : RustTime.scalar.TransitionState)
-    (work : RustTime.scalar.stage.Work) (n : U64) (before : Moves now x self) (eq : work.parent.key.time_ns = now) :
+    (work : RustTime.scalar.stage.Work) (n : U64) (before : SprayMoves now x self) (eq : work.parent.key.time_ns = now) :
     Ends (RustTime.scalar.stage.activate_loop SPRAY RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch self work n)
-      fun a => Moves now x a.2.1 ∧ a.2.2.parent.key.time_ns = now :=
+      fun a => SprayMoves now x a.2.1 ∧ a.2.2.parent.key.time_ns = now :=
   activate_moves SPRAY (batched x now) _ _ _ ⟨before, eq⟩
 
 theorem Moved.scalar.stage.finish_progress {F : Type} (x : RustTime.scalar.TransitionState) (now : U64)
     (next : core.ops.function.FnMut F Unit (Option RustTime.scalar.PendingCollectiveProgress)) (self : RustTime.scalar.TransitionState)
-    (work : RustTime.scalar.stage.Work) (n : U64) (f : F) (before : Moves now x self) (eq : work.parent.key.time_ns = now) :
+    (work : RustTime.scalar.stage.Work) (n : U64) (f : F) (before : SprayMoves now x self) (eq : work.parent.key.time_ns = now) :
     Ends (RustTime.scalar.stage.finish_progress RustTime.scalar.TransitionState.Insts.Days_executorScalarStageBatch next self work n f)
-      fun a => Moves now x a.2.1 ∧ a.2.2.parent.key.time_ns = now :=
+      fun a => SprayMoves now x a.2.1 ∧ a.2.2.parent.key.time_ns = now :=
   finish_moves (batched x now) next _ _ _ _ ⟨before, eq⟩
 
 set_option maxHeartbeats 4000000 in
@@ -178,9 +178,9 @@ prove_moves RustTime.scalar.TransitionState.dispatch_swift_selected
 theorem dispatch_moves {HPCC SPRAY SWIFT : Bool} {x y : RustTime.scalar.TransitionState} {node : image.NodeDescriptor}
     {handler : model.TransitionHandler} {a : event.Event} {old children : alloc.vec.Vec event.Event} {r}
     (run : (RustTime.scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT).dispatch_into x node handler a old =
-      ok (r, y, children)) : Moves a.key.time_ns x y := by
+      ok (r, y, children)) : SprayMoves a.key.time_ns x y := by
   have ends : Ends ((RustTime.scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT).dispatch_into x node handler a old)
-      fun a' => Moves a.key.time_ns x a'.2.1 := by
+      fun a' => SprayMoves a.key.time_ns x a'.2.1 := by
     change Ends (Std.bind _ _) _
     refine .skip fun _ => .branch ?_ ?_
     · refine .bind _ (Moved.scalar.TransitionState.dispatch_swift_selected x _ _ _ _ _ _ .refl rfl) ?_
