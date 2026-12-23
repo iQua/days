@@ -118,10 +118,11 @@ including the following range conditions.
 | BTreeMap and deque | Empty, read, replace and erase obey key lookup, including the previous value. Deque operations expose one sequence and edit exactly the specified slot. | The queue, both slices and every reader describe the same inventory. Index arithmetic and word operations use the extracted checked operations. |
 
 Trusted are `num-bigint` as exact natural arithmetic, the
-[models](../../THREAT_MODEL.md) of the collections, and successful allocation.
-`num-rational` is not trusted. The model does not postulate that an unbounded natural fits a fixed
-limb buffer. Neither the clock, the comparison arguments, the lookup key,
-the rank, the choice of payload nor the history decision is a library law.
+[models](../../THREAT_MODEL.md) of the collections, and successful
+allocation. `num-rational` is not trusted. The model does not postulate that
+an unbounded natural fits a fixed limb buffer. Neither the clock, the
+comparison arguments, the lookup key, the rank, the choice of payload nor
+the history decision is a library law.
 
 ## Evidence and limits
 

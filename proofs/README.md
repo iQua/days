@@ -65,6 +65,8 @@ The theorems do not say everything about a run:
 - They leave out the step from the final state to the `RunResult`, and the
   trace rows of the schedulers, the ECN queues and the transports.
 - They are about Scalar only. Tests compare CPU, Metal and CUDA with Scalar.
+- The extracted code has debug assertions on. The theorems leave out a release
+  build that would fail one.
 
 `Accepted` lists what the validator checked. More than half of its fields
 follow by theorem from the return of an extracted check. Other fields state
