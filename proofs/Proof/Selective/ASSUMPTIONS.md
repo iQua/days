@@ -37,6 +37,9 @@ types without duplicating enum discriminants.
   the class-paused tick of LeanGuard's `replaySenderStep`. `Stops` in `Gate.lean`
   states the test. The set of parked pairs that the test also updates belongs
   to the [PFC](../Pfc/ASSUMPTIONS.md) contract.
+- **Time floor of LeanGuard.** `replayFloor`, the earliest time of the next tick
+  after an ACK or a NACK, is a value of LeanGuard's replay and not of
+  `SelectiveSpec`. `tick_refines` states it; the ACK and NACK theorems do not.
 - **Repair cursor.** `Valid` requires that `repair_cursor` is at or before the
   first queued repair. Every fresh image satisfies it and every step keeps it.
   The validator does not check it: an edited checkpoint can break it, and the
@@ -85,6 +88,18 @@ types without duplicating enum discriminants.
     `settled_selective_status` refine `SelectiveSpec`, ensuring retransmissions
     bypass the reorder and byte windows (UE §3.5.12.6) while still being charged
     to the pacer.
+- **Whole sender steps (`Tick.lean`, `Gate.lean`, `Restart.lean`, `Resume.lean`,
+  `Ack.lean`, `Nack.lean`, `Timeout.lean`, `Start.lean`).** For each step, if
+  the state is valid (`Live`: `Valid` and a valid DCQCN controller; `tick`
+  needs `Valid` only) and the shipped call returned without an error, then the
+  new state, the packet and the timer changes are those of `SelectiveSpec`, and
+  the state is valid again. The rate and the due time that the specification
+  reads are those of the DCQCN controller after the step, which the theorems
+  also state. `validated_sender` gives the valid start from the checks of the
+  validator, and `stage_start_refines` the release of a stage that waits.
+  A record of a step (`full`) is outside these statements.
+  `SenderWitness.lean` evaluates the shipped functions on one transfer and
+  applies each theorem to it.
 - **Admission and cut preservation (`Admit.lean`).**
   Every admitted fresh or imported checkpoint state accepted by
   `validate::selective::validate_sender` and `validate::selective::packet`
