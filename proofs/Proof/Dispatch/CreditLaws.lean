@@ -159,7 +159,7 @@ theorem sorted_perm {T : Type} {ord : core.cmp.Ord T} {s r : Slice T}
   · cases same run; simpa using of_perm sort
   · simp at run
 
-private theorem taken_all {selected : Slice (Usize × Usize)} : ∀ (rest : List (Usize × Usize)) {i sets positions out left},
+theorem taken_all {selected : Slice (Usize × Usize)} : ∀ (rest : List (Usize × Usize)) {i sets positions out left},
     selected.val.drop i.val = rest →
     scalar.credit.take_all_loop selected sets positions i = ok (out, left) → out.val = positions.val ++ rest.map (·.1) := by
   intro rest

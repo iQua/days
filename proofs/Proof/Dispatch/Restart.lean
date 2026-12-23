@@ -476,25 +476,27 @@ variable {T N : Type} {read : core.ops.function.Fn T event.FlowId (core.result.R
   {turn : core.ops.function.FnMut N Unit (Option Usize)}
   {sel : Option roce_selective.HostSelectiveRoceState} {a : Raw} {stop : U64}
 
-/-- The rule for the loop: `P` holds for a list that no turn changes, and each turn of `restart_one` extends it. -/
+/-- The rule for the loop: `P` holds for a list that no turn changes, and each turn of `restart_one` extends it. `P` starts with the
+    positions that are still to come. -/
 private theorem loop_each {Good : List image.FlowGeneratorState → Prop}
-    {P : List image.FlowGeneratorState → List image.FlowGeneratorState → List (event.PayloadId × U64) → Prop}
-    (none' : ∀ {l}, Good l → P l l [])
-    (more : ∀ {l : List image.FlowGeneratorState} {i : Nat} {g g' o records records'}, Good l → l[i]? = some g →
+    {P : N → List image.FlowGeneratorState → List image.FlowGeneratorState → List (event.PayloadId × U64) → Prop}
+    (none' : ∀ {n n' l}, turn.call_mut n () = ok (none, n') → Good l → P n l l [])
+    (more : ∀ {n n' : N} {l : List image.FlowGeneratorState} {i : Usize} {g g' o records records'},
+      turn.call_mut n () = ok (some i, n') → Good l → l[i.val]? = some g →
       scalar.pfc.resume.restart_one read a stop g sel ctx records = ok (.Ok o, g', records') →
-      Good (l.set i g') ∧ ∀ {m new}, P (l.set i g') m new → P l m (o.toList ++ new)) : ∀ back s next records timers,
+      Good (l.set i.val g') ∧ ∀ {m new}, P n' (l.set i.val g') m new → P n l m (o.toList ++ new)) : ∀ back s next records timers,
     Holds (scalar.pfc.resume.restart_all_loop turn read back a stop s sel next ctx records timers) fun v =>
-      v.1 = .Ok () → Good s.val → ∃ s' new, v.2.2.2 = back s' ∧ v.2.2.1.val = timers.val ++ new ∧ P s.val s'.val new := by
+      v.1 = .Ok () → Good s.val → ∃ s' new, v.2.2.2 = back s' ∧ v.2.2.1.val = timers.val ++ new ∧ P next s.val s'.val new := by
   apply scalar.pfc.resume.restart_all_loop.fixpoint_induct turn read a stop sel ctx
     (fun loop => ∀ back s next records timers, Holds (loop back s next records timers) fun v =>
-      v.1 = .Ok () → Good s.val → ∃ s' new, v.2.2.2 = back s' ∧ v.2.2.1.val = timers.val ++ new ∧ P s.val s'.val new)
+      v.1 = .Ok () → Good s.val → ∃ s' new, v.2.2.2 = back s' ∧ v.2.2.1.val = timers.val ++ new ∧ P next s.val s'.val new)
   · repeat' apply Aeneas.DspecInduction.curry_admissible
     repeat' (first | exact Holds.call _ | (apply Lean.Order.admissible_pi; intro))
   · intro loop step back s next records timers v run fine counted
     beta_reduce at run
-    obtain ⟨⟨o, next1⟩, _, run⟩ := bound run
+    obtain ⟨⟨o, next1⟩, turns, run⟩ := bound run
     cases o with
-    | none => cases same run; exact ⟨s, [], rfl, by simp, none' counted⟩
+    | none => cases same run; exact ⟨s, [], rfl, by simp, none' turns counted⟩
     | some position =>
     try dsimp only [uncurry] at run
     obtain ⟨g, at', run⟩ := bound run
@@ -529,7 +531,7 @@ private theorem loop_each {Good : List image.FlowGeneratorState → Prop}
       simp at eq
       rw [← eq] at fine; cases fine
     | Ok o =>
-    obtain ⟨good, first⟩ := more counted at' restart
+    obtain ⟨good, first⟩ := more turns counted at' restart
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     rw [← items] at good first
     cases o with
@@ -552,8 +554,8 @@ theorem restarted_all {gens after : stage_index.ProbedTable image.FlowGeneratorS
   unfold scalar.pfc.resume.restart_all at run
   obtain ⟨⟨r, records1, timers1, last⟩, loop, run⟩ := bound run
   cases same run
-  obtain ⟨s', new, rfl, list, all⟩ := loop_each (Good := fun l => ∀ g ∈ l, Counted sel g) (P := Restarts sel) .none
-    (fun counted at' restart => by
+  obtain ⟨s', new, rfl, list, all⟩ := loop_each (Good := fun l => ∀ g ∈ l, Counted sel g) (P := fun _ => Restarts sel) (fun _ => .none)
+    (fun _ counted at' restart => by
       obtain ⟨one, token⟩ := restarted_one (counted _ (List.mem_of_getElem? at')) restart
       have first := Restarts.one at' counted one token
       exact ⟨first.counted, first.trans⟩) _ _ _ _ _ _ loop rfl counted
@@ -572,9 +574,76 @@ theorem restarted_each {gens after : stage_index.ProbedTable image.FlowGenerator
   unfold scalar.pfc.resume.restart_all at run
   obtain ⟨⟨r, records1, timers1, last⟩, loop, run⟩ := bound run
   cases same run
-  obtain ⟨s', new, rfl, list, all⟩ := loop_each (Good := fun _ => True) (P := fun l m _ => P l m) (fun _ => none' _)
-    (fun _ at' restart => ⟨trivial, fun rest => more at' restart rest⟩) _ _ _ _ _ _ loop rfl trivial
+  obtain ⟨s', new, rfl, list, all⟩ := loop_each (Good := fun _ => True) (P := fun _ l m _ => P l m) (fun _ _ => none' _)
+    (fun _ _ at' restart => ⟨trivial, fun rest => more at' restart rest⟩) _ _ _ _ _ _ loop rfl trivial
   exact all
+
+/-- **The senders `l` become `m`**: those at the places `ps` start again, one after the other, each by the step `One`, and they
+    ask for the timers `ts`. -/
+inductive Awakens (One : image.FlowGeneratorState → Option (event.PayloadId × U64) → image.FlowGeneratorState → Prop) :
+    List Usize → List image.FlowGeneratorState → List image.FlowGeneratorState → List (event.PayloadId × U64) → Prop
+  | done {l} : Awakens One [] l l []
+  | more {p ps l m g o g' ts} (at' : l[p.val]? = some g) (one : One g o g') (rest : Awakens One ps (l.set p.val g') m ts) :
+      Awakens One (p :: ps) l m (o.toList ++ ts)
+
+/-- **`restart_all` for a list of places** calls `restart_one` for each of them, in this order. -/
+theorem awakens {turn : core.ops.function.FnMut (alloc.vec.Vec Usize × Usize) Unit (Option Usize)} {positions : alloc.vec.Vec Usize}
+    {gens after : stage_index.ProbedTable image.FlowGeneratorState}
+    {records records' : alloc.vec.Vec mechanism_trace.MechanismTransitionRecord} {timers' : alloc.vec.Vec (event.PayloadId × U64)}
+    (next : ∀ ps i, turn.call_mut (ps, i) () = (do
+      let (o, at1) ← scalar.pfc.resume.next (alloc.vec.Vec.deref ps) i
+      ok (o, (ps, at1))))
+    (run : scalar.pfc.resume.restart_all turn read a stop gens sel (positions, 0#usize) ctx records (alloc.vec.Vec.new _) =
+      ok (.Ok (), after, records', timers')) :
+    Awakens (fun g o g' => ∃ records records', scalar.pfc.resume.restart_one read a stop g sel ctx records = ok (.Ok o, g', records'))
+      positions.val gens.items.val after.items.val timers'.val := by
+  unfold scalar.pfc.resume.restart_all at run
+  obtain ⟨⟨r, records1, timers1, last⟩, loop, run⟩ := bound run
+  cases same run
+  have list : ∀ ps : alloc.vec.Vec Usize, (alloc.vec.Vec.deref ps).val = ps.val := fun ps => by simp [alloc.vec.Vec.deref]
+  obtain ⟨s', new, rfl, eq, all⟩ := loop_each (Good := fun _ => True) (P := fun n l m ts => Awakens (fun g o g' =>
+      ∃ records records', scalar.pfc.resume.restart_one read a stop g sel ctx records = ok (.Ok o, g', records')) (n.1.val.drop n.2.val) l m ts)
+    (fun {n n' l} turns _ => by
+      obtain ⟨ps, i⟩ := n
+      rw [next, scalar.pfc.resume.next] at turns
+      split at turns <;> rename_i more
+      · obtain ⟨_, step, turns⟩ := bound turns
+        obtain ⟨_, inc, step⟩ := bound step
+        obtain ⟨_, read, step⟩ := bound step
+        cases same step
+        cases same turns
+      · have : ps.val.drop i.val = [] := by
+          simp only [UScalar.lt_equiv, Slice.len_val, Slice.length, list] at more
+          exact List.drop_eq_nil_iff.mpr (by omega)
+        simp only [this]
+        exact .done)
+    (fun {n n' l i g g' o _ _} turns _ at' restart => ⟨trivial, fun {m new} rest => by
+      obtain ⟨ps, j⟩ := n
+      rw [next, scalar.pfc.resume.next] at turns
+      split at turns <;> rename_i more
+      · obtain ⟨_, step, turns⟩ := bound turns
+        obtain ⟨j1, inc, step⟩ := bound step
+        obtain ⟨p, read, step⟩ := bound step
+        cases same step
+        cases same turns
+        have inc : j1.val = j.val + 1 := by
+          have := UScalar.add_equiv j 1#usize
+          rw [inc] at this
+          simpa using this.2.1
+        simp only [Slice.index_usize, Slice.getElem?_Usize_eq, list] at read
+        cases here : ps.val[j.val]? with
+        | none => simp [here] at read
+        | some q =>
+          rw [here] at read
+          obtain rfl : q = i := same read
+          have : ps.val.drop j.val = q :: ps.val.drop j1.val := by
+            obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp here
+            rw [List.drop_eq_getElem_cons inside, eq, inc]
+          simp only [this]
+          exact .more at' ⟨_, _, restart⟩ rest
+      · simp at turns⟩) _ _ _ _ _ _ loop rfl trivial
+  have : timers'.val = new := by simpa using eq
+  simpa [this] using all
 
 end
 
