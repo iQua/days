@@ -101,10 +101,13 @@ and [M10](../Pfc/ASSUMPTIONS.md) apply.
 [Model](Model.lean) quantifies over the operations of the concrete Rust
 adapters. [Exact](Exact.lean) constructs instances with naturals, pairs
 of naturals and pointwise lookup. This exhibits the premises independently
-of the heap representation. The kernel checks the uses of the contracts,
+of the heap representation. [Rational](../Dispatch/Rational.lean) proves the
+arithmetic laws for the shipped adapter, over the extracted source of
+`num-rational`. [Library](../Dispatch/Library.lean) proves the laws of the tag
+map over the model of `BTreeMap`. The kernel checks the uses of the contracts,
 including the following range conditions.
 
-| Operation | Trusted behavior | Obligations at the call |
+| Operation | Required behavior | Obligations at the call |
 |---|---|---|
 | BigUint conversion and addition | A word denotes its natural value. Increasing a natural by a weight adds that value exactly. | The active sum starts at zero. Every contributing weight is positive. No truncation to a word. |
 | Ratio construction, zero and copy | A numerator over a positive denominator represents its mathematical quotient. Copy preserves both words or big integers. | Multiply in ℕ before division. The divisors are 10⁹ for time and a positive weight for packet bits. |
@@ -114,9 +117,9 @@ including the following range conditions.
 | Clone, repeat, fill, copy a slice | Value-preserving copies with the requested length, including for non-Copy entries. | Lengths fit the model and allocation succeeds. |
 | BTreeMap and deque | Empty, read, replace and erase obey key lookup, including the previous value. Deque operations expose one sequence and edit exactly the specified slot. | The queue, both slices and every reader describe the same inventory. Index arithmetic and word operations use the extracted checked operations. |
 
-The model trusts the corresponding num-bigint, num-rational and collection
-implementations and their thin Rust adapters, including successful
-allocation. It does not postulate that an unbounded natural fits a fixed
+Trusted are `num-bigint` as exact natural arithmetic, the
+[models](../../THREAT_MODEL.md) of the collections, and successful allocation.
+`num-rational` is not trusted. The model does not postulate that an unbounded natural fits a fixed
 limb buffer. Neither the clock, the comparison arguments, the lookup key,
 the rank, the choice of payload nor the history decision is a library law.
 
@@ -137,10 +140,12 @@ The [mutation suite](../../mutate-wfq.sh) targets elapsed
 work, packet bits, stable ties, the count debit, the recorded start and
 the controlled-priority mask.
 
-There are zero known counterexamples in this domain. The surrounding
-handler, construction of the image and route enumeration, store coherence
-across events, the credit grant and return, complete log production,
-CSV serialization, replay of an arbitrary submitted trace and global
-progress are outside this claim. Allocation failure and resource exhaustion
+There are zero known counterexamples in this domain. This group is about single
+operations. The surrounding handlers, the coherence of the stores across events
+and the credit grant and return are in the theorems about
+[whole runs](../Dispatch/ASSUMPTIONS.md) of the Scalar engine. Construction of
+the image and route enumeration, complete log production, CSV serialization,
+replay of an arbitrary submitted trace and global progress are not proved.
+Allocation failure and resource exhaustion
 are excluded. Scalar and CPU dispatch are tested. Metal and CUDA must
 refuse WFQ explicitly. Neither device runs this arithmetic.

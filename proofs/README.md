@@ -49,8 +49,9 @@ image that the shipped validator accepted
   has only one.
 - **Spraying.** `accepted_spraying_on_spec`
   ([SprayOnSpec](Proof/Accept/SprayOnSpec.lean)) is about the path choices of a
-  sprayed run, in all four modes. The validator refuses spraying together with
-  HPCC or Swift.
+  sprayed run, in all four modes. In the mode `feedback` it needs one more
+  premise: the image starts without a blocked value. The validator refuses
+  spraying together with HPCC or Swift.
 
 The theorems do not say everything about a run:
 

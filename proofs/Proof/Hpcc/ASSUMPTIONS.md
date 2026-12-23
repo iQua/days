@@ -28,13 +28,18 @@ their producer.
 ## Premises at the boundary
 
 - **Caller bindings in `executor/src/scalar/{host,switch}.rs` and `executor/src/validate.rs`.**
-  The outer event handlers and full-image validator are not extracted into `Proof/Hpcc`.
-  They must pass the validated route's `(link_id, rate_bps)` slice, the matching
+  The theorems of this group are about single steps. Their callers, the event handlers, must
+  pass the validated route's `(link_id, rate_bps)` slice, the matching
   `HpccSenderHistory` entry for the flow, the switch's `SwitchIntState` with strictly
   sorted `live_int`, and the packet's `is_first_switch_hop` flag, and must invoke
   `live_int_insert` on incoming switch arrivals and `live_int_remove` on deliveries or
-  drops. These caller bindings are reviewed and cross-checked by the five-backend identity
-  tests (`tests/hpcc.rs`, `tests/hpcc_device.rs`).
+  drops. The handlers of the Scalar engine are extracted. `accepted_on_spec`
+  ([Run](../Accept/Run.lean)) proves that every HPCC step of a successful Scalar run from an
+  accepted image is the step of `HpccSpec`. The [ledger](../Dispatch/ASSUMPTIONS.md) of Dispatch
+  names what stays open, also about the `live_int` records. The full-image validator is not
+  extracted, so some premises about the image join it by review
+  ([Accept](../Accept/ASSUMPTIONS.md)). The five-backend identity tests (`tests/hpcc.rs`,
+  `tests/hpcc_device.rs`) also compare these calls.
 - **LeanGuard bridge boundary (decision 1110).** `LeanGuard.Days.AqmEventLog`,
   `TailDropEventLog`, `EcmpEventLog`, `LinkReplay`, `Sources`, `Transport`, and
   `TransportStages` handle HPCC packet kinds (`hpcc_data`, `hpcc_ack`, `hpcc_nack`,
@@ -64,13 +69,14 @@ their producer.
 - **Selective recovery (R25).** HPCC is specified over Go-Back-N. The compiler refuses a queue
   pair that combines HPCC with `recovery = "selective"`, and `validate_hpcc_state` refuses an
   image that holds both. These two refusals are tested in `tests/hpcc.rs`, not proved.
-- **Out of scope.** Composing local host and switch steps into a full run, event
-  delivery, and progress belong to D1. Metal (`metal_kernels.metal` + `device_hpcc.rs`)
+- **Out of scope.** The composition of the steps into a full run and the delivery of events are
+  proved in [Dispatch](../Dispatch/ASSUMPTIONS.md), for Scalar only. Progress is not proved.
+  Metal (`metal_kernels.metal` + `device_hpcc.rs`)
   and CUDA (`cuda_kernels.cu` + `device_hpcc.rs`) device kernels are verified by the
   five-backend byte-identity gate (`Scalar == CPU-1 == CPU-16 == Metal == CUDA`).
 
 ## Known gaps
 
 - The theorems about the steps are about one queue pair. The table of parked senders, the event
-  queue and the telemetry of a reply belong to the handlers in `Proof/Dispatch`.
+  queue and the telemetry of a reply belong to the handlers, which `Proof/Dispatch` covers.
 - A returned error is not described: the theorems say what a step does when it returns `Ok`.
