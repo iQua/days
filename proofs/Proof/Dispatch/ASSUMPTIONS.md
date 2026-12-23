@@ -110,9 +110,9 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `ranked`: the order of static-priority queues | Validator, extracted | A |
 | `flag`: `HPCC` is the result of `image_has_hpcc` (so without HPCC no port has telemetry) | The extracted `scalar::handlers` calls it; for Swift the validator, which refuses HPCC with it | - |
 | `paced`: WFQ clocks and tags | Validator | A |
-| `apart`: HPCC without selective records | Validator | A |
+| `apart`: HPCC without selective records | Validator, extracted (`hpcc::alone`) | A |
 | `spraying`: the spray plan, its fabric, hosts and stored choices | Validator | B |
-| `alone`: no HPCC state in a sprayed image | Validator, which refuses HPCC with spraying | A |
+| `alone`: no HPCC state in a sprayed image | Validator, extracted (`spray::plan`) | A |
 | `Walks`: the validator notes each hop that a packet of the image can take | Validator | A, B |
 | `Fanned.room`, in `Walks`: the hops of all paths fit into memory | Contract | - |
 | `Used`: each noted hop has a channel, with the right delay | Validator | - |
@@ -577,8 +577,6 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    replace a second statement of the same facts. The other callbacks of these checks may be any
    functions. Of the second kind, and not in the list below, are:
 
-   - `named`: each event other than a retransmission timeout names a packet of
-     the image (`validate_events`).
    - `lanes`: a `PacketArrival` is data at the source of its flow, a stage
      notice arrives at the target of its flow, which `validate.channel.off_fabric`
      accepted, a PFC or credit frame arrives at
@@ -589,7 +587,7 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      ([SenderChecks.lean](SenderChecks.lean)).
    - `claims`: a pending pacing timer carries a token, or an unmarked packet
      that is plain data or a stage notice (`validate_events`,
-     `validate_generators`). The packet is the token of a compute stage
+     `validate_generators`; `Accepted` has the return of `validate.senders.tick`). The packet is the token of a compute stage
      (`validate.senders.compute_token`), a stage notice
      (`validate.senders.stage_notice`), or the next packet of a paced source, for
      DCQCN by `validate.dcqcn.sender`. Before December 22, 2026, the field left out the last

@@ -106,8 +106,8 @@ For spraying, each call draws exactly for the data packets that it sends for the
 for each and in the order in which it makes them. In the modes `random`, `permute` and `ecmp` this
 fixes the path of each packet. In the mode `feedback` it fixes the number and the order of the
 draws, and each value is one that the specification gives at the time of the event. It does not fix
-which packet of the call gets which value. This mode also needs one more premise: the image starts
-without a blocked value.
+which packet of the call gets which value. The image can start with blocked values, as a checkpoint
+does.
 
 No protocol specifies the wake-ups and times of a port, the statistics and the records. For these,
 the theorems say that the run is as in the model of the shipped handlers. A few fields of a step

@@ -25,6 +25,6 @@ notes_premise
 /-- **The validator accepted the image.** -/
 theorem image_accepted : ∃ last, Accepted false false false compiled last := by
   obtain ⟨last, packets⟩ := noted
-  exact ⟨last, accepted_of rfl (claimed := Small.monitors) Small.approved Small.watching recovery vetted constants (.of (by decide +kernel)) rates (.flat (by look [])) (Small.staging _) routed packets answered either (by handlers_chosen) (by have flag := Small.approved.flag; handlers_unmixed)⟩
+  exact ⟨last, accepted_of rfl (claimed := Small.monitors) Small.approved Small.watching recovery vetted constants (.of (by decide +kernel)) rates (.flat (by look [])) (Small.staging _) routed packets answered alone tokened hears ticked paused (by handlers_chosen)⟩
 
 end DispatchProof.Accept.Main

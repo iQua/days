@@ -37,8 +37,8 @@ theorem accepted_spraying_on_spec (a : Accepted HPCC true false im last')
           (plan.config.mode = .Ecmp ∨ plan.config.mode = .Feedback → HostArm.sprays im packet = true →
             ∃ g way, entryOf plan packet.flow = some g ∧ HostArm.pathsOf r.values.chosen p = some way ∧ Routes im plan g value way) := by
   obtain ⟨plan, has⟩ := Option.isSome_iff_exists.mp (flags_of a.driven a.unmixed).2.1.symm
-  refine ⟨plan, has, spraying_on_spec (r := (Start.first HPCC true c d sides im x log).setting) rfl ops (a.spraying.woven plan has) has (by simpa using ((plan_fits_iff _ _).mp (a.fits plan has)).2)
-    (fun _ => a.configured plan has) (fun b mem => ?_) made run⟩
+  refine ⟨plan, has, spraying_on_spec (r := (Start.first HPCC true c d sides im x log).setting) rfl ops (a.spraying.woven plan has) has (by simpa using ((plan_fits_iff _ _).mp (a.fits has)).2)
+    (fun _ => (plan_checked (a.planned plan has)).2.2.1) (fun b mem => ?_) made run⟩
   rw [init.1, canonicalizeEvents] at mem
   have mem : b ∈ (Start.first HPCC true c d sides im x log).setting.image.initialEvents := by simpa using (mem_insertEvents_iff ..).mp mem
   obtain ⟨e, inE, rfl⟩ := List.mem_map.mp mem
