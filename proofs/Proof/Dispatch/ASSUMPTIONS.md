@@ -26,16 +26,26 @@ in every mode and, in Full observation, the recorded packets, the departures and
   the protocols. Each step of a run without Swift has a row of `OnSpec` ([OnSpec.lean](OnSpec.lean)), and each step of a run with
   Swift a row of `SwiftOnSpec`. There is no list of exceptions. The row of a protocol says that the step is one of its specification. Each row
   names its event and what must hold before the step, and it fixes the result: the state of the LP, the events that the step sends, and the
-  timer that it cancels. Two things that the rows leave free are fixed elsewhere, and the rows of Swift and the rows with stages have three more exceptions (below):
+  timer that it cancels. These things a row leaves free, and the rows of Swift and the rows with stages have more exceptions (below):
   - The packet references, the departures, the arrivals and the records of a step: `whole_run`.
   - The look-up table of the stages (`index`) in the rows for data at a receiver and in the rows with stages. It is not a part of a protocol.
     In each state of a run it agrees with the stages of the host (`Still.indexed` in [Facts.lean](Facts.lean)).
+  - Bookkeeping that the specification of the protocol does not read, and for which we state no invariant: `rng_state`, the feedback counters
+    (`feedback`) and `next_emission.payload` of a RoCE pair, or some of them, in the rows for selective repeat, for a tick and for a restart.
+    For a DCQCN source after a notification, the two counters of open bytes.
+  - Fields of a sender that its specification reads only in some states: the deadline of a RoCE or HPCC pair without a running timer, and
+    the time of a tick that is not pending. In the rows of HPCC also the status, the counters of open bytes, and `window_parked` of a pair with a
+    tick. In each state of a run `Holding` ([HpccSound.lean](OnSpec/HpccSound.lean)) fixes these fields of an HPCC pair, but not the time.
+  - The words of the bitmap of a receiver with selective repeat, of which a row reads the bits inside the window.
 - *The general rows* hold only if no protocol has a step due. `hostIdle` takes a timer only if it is not one of a queue pair and no TCP
-  sender waits for it, and data only if no notification point of DCQCN has its flow. `hostSends` is for a host without credits, and each row of a
-  switch that sends or takes a packet names the kind of the port. [WrongSteps.lean](OnSpec/WrongSteps.lean) proves this for twelve wrong
-  steps, such as a due timeout that the host ignores or a packet that never joins the queue. Eight of the theorems say
-  that no row at all holds. The other four (`released_not_lost`, `tick_not_reheaded`, `dcqcn_not_reheaded`, `recorded_not_go_back_n`) say only
-  that the row of the protocol does not hold.
+  sender waits for it, and data only if no notification point of DCQCN has its flow. `hostSends` is for a host without credits, and in a run
+  without HPCC each row of a switch that sends or takes a packet names the kind of the port. With HPCC, `SwitchStep` fixes the step.
+  [WrongSteps.lean](OnSpec/WrongSteps.lean) proves this for sixteen wrong steps, such as a due timeout that the host ignores, a packet that
+  never joins the queue, or a credit return after which the telemetry of HPCC is lost. Twelve of the theorems say that no row at all
+  holds. The other four (`released_not_lost`, `tick_not_reheaded`, `dcqcn_not_reheaded`, `recorded_not_go_back_n`) say only that the row of the
+  protocol does not hold.
+- *What no protocol specifies.* For the wake-ups, times and events of a switch (`SwitchStep`), and for the records and references of a
+  step (`whole_run`), the theorems say that the step is as the model of the shipped handlers has it. That is no statement about a specification.
 - *At least one row, not exactly one.* The theorems say that each step has a row. The kind of the event, the kind of its packet and the state
   before the step say which rows can hold (`timeout_rows`, `ready_rows` and `arrival_rows`). We did not prove that only one is left.
 - *Rows without a condition on stages.* The rows for data and feedback of TCP, RoCE and selective repeat come in pairs, for an image with and

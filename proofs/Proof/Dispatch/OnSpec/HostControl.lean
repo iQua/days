@@ -65,13 +65,18 @@ def Pair.Restarts (stop : U64) (a : Raw) (g : image.FlowGeneratorState) (o : Opt
   | .window q => ∃ q', g'.kind = .Hpcc q' ∧ HpccRestartedOnSpec stop g q a o g' q'
 
 /-- **The pairs at the places `ps` start again**, one after the other. Each step is the resume step of the specification, and
-    `ts` are the ticks that the steps ask for. -/
+    `ts` are the ticks that the steps ask for. The flow, the token and the size of each pair stay (`fixedOf`). -/
 abbrev Restarts (stop : U64) (sel : Option roce_selective.HostSelectiveRoceState) (a : Raw) :=
-  Awakens fun g o g' => ∃ x : Pair, x.Of sel g ∧ x.Restarts stop a g o g'
+  Awakens fun g o g' => fixedOf g' = fixedOf g ∧ ∃ x : Pair, x.Of sel g ∧ x.Restarts stop a g o g'
+
+/-- **The pairs at `places` leave the sets** of the pairs that wait for the link. All others stay. -/
+def Leaves (parked left : Rooms) (places : List Nat) : Prop :=
+  ∀ (c : Nat) w', left.val[c]? = some w' → ∃ w, parked.val[c]? = some w ∧ ∀ j, j ∈ members w' ↔ j ∈ members w ∧ j ∉ places
 
 /-- **What a pause or resume frame does at a host.** The sets of controllers and the wake-up are the ones of the PFC specification
     for every mask that reads as the sets. If the frame releases its class, the queue pairs of the class that wait for the
-    link start again, in the order of their places. Otherwise no pair does. The queue and the packet in service stay. -/
+    link start again, in the order of their places, and leave the sets of the waiting pairs. Otherwise no pair does. The queue and the
+    packet in service stay. -/
 def HostCommanded (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : U64) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
   let kept := input.privateState.rest
@@ -85,7 +90,7 @@ def HostCommanded (content : Nat → Nat → Option Content) (a : Raw) (mark : B
       Reception.Holds holders sets ((frameAt a header).maskAfter mask) ∧ ready.map UScalar.val = PfcControl.wake port (frameAt a header) ∧
       ∀ i g x cls, PairAt kept i g x cls → (i ∈ places.map UScalar.val ↔
         PfcControl.released port (frameAt a header) = true ∧ cls.val = header.priority.val ∧ HasStarted kept.state.stages i ∧ x.Waits g)) ∧
-    places.Pairwise (·.val < ·.val) ∧
+    places.Pairwise (·.val < ·.val) ∧ Leaves link.pause_parked left (places.map UScalar.val) ∧
     Restarts kept.net.stop_time_ns kept.state.roce_selective a places kept.state.generators.val gens.val timers ∧
     Follows input a mark seq
       { rest := { kept with state := { kept.state with
@@ -95,26 +100,27 @@ def HostCommanded (content : Nat → Nat → Option Content) (a : Raw) (mark : B
 
 /-- **What a credit return does at a host.** The credits of the frame are added if they fit in the grant. An idle transmitter
     wakes if the new balance pays for its first packet. The waiting queue pairs whose next packet the new balance pays for
-    start again, in the order of their places. Each is tested against the whole balance. -/
+    start again, in the order of their places, and leave the sets of the waiting pairs. Each is tested against the whole balance.
+    Of the link, only the balance and these sets change: the telemetry of HPCC stays. -/
 def HostRefunded (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : U64) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
   let kept := input.privateState.rest
   let waiting := input.privateState.waiting
-  ∃ packet header link link' old new, ∃ (ready : Option event.PayloadId) (places : List Usize) (timers : _) (gens : _),
+  ∃ packet header link old, ∃ free : U64, ∃ left : Rooms, ∃ (ready : Option event.PayloadId) (places : List Usize) (timers : _) (gens : _),
     Brings content a packet ∧ packet.kind = .CreditReturn header ∧ kept.state.pfc = some link ∧
-    counterOf link = some old ∧ counterOf link' = some new ∧ link'.paused_by_controller = link.paused_by_controller ∧
-    CreditProof.grant new = CreditProof.grant old ∧
+    counterOf link = some old ∧
     CreditSpec.refund (CreditProof.grant old) kept.state.egress_link.val header.controlled_link.val old.available_credits.val
-      header.credits.val = some new.available_credits.val ∧
+      header.credits.val = some free.val ∧
     ready.map UScalar.val = CreditSpec.claim input.committedService.head?.isSome input.privateState.wake
-      (if waiting.head?.any fun p => p.all fun d => decide (d.2.size_bytes.val ≤ new.available_credits.val * new.unit_bytes.val)
+      (if waiting.head?.any fun p => p.all fun d => decide (d.2.size_bytes.val ≤ free.val * old.unit_bytes.val)
         then input.serviceQueue.head? else none) ∧
     (∀ i g x cls, PairAt kept i g x cls → (i ∈ places.map UScalar.val ↔ HasStarted kept.state.stages i ∧ x.Waits g ∧
-      x.Covers new.unit_bytes.val new.available_credits.val g)) ∧
-    places.Pairwise (·.val < ·.val) ∧
+      x.Covers old.unit_bytes.val free.val g)) ∧
+    places.Pairwise (·.val < ·.val) ∧ Leaves link.pause_parked left (places.map UScalar.val) ∧
     Restarts kept.net.stop_time_ns kept.state.roce_selective a places kept.state.generators.val gens.val timers ∧
     Follows input a mark seq
-      { rest := { kept with state := { kept.state with generators := gens, pfc := some link' } }
+      { rest := { kept with state := { kept.state with 
+          generators := gens, pfc := some { withBalance link { old with available_credits := free } with pause_parked := left } } }
         wake := input.privateState.wake || ready.isSome, waiting := waiting, join := ⟨false, [], [], [], input.serviceQueue⟩
         ops := restartOps a.target a.key.time_ns ready timers } res
 
@@ -159,7 +165,7 @@ theorem restarts_on_spec {ps : List Usize} {l m : List image.FlowGeneratorState}
     obtain ⟨_, _, step⟩ := one
     have kept := (restarted_one (counted g (List.mem_of_getElem? at')) step).1
     obtain ⟨spec, next⟩ := x.restarts is fine (congrArg Prod.fst kept.fixed) step
-    refine .more at' ⟨x, is, spec⟩ (ih (fun h mem => ?_) fun q mem h there => ?_)
+    refine .more at' ⟨kept.fixed, x, is, spec⟩ (ih (fun h mem => ?_) fun q mem h there => ?_)
     · rcases List.mem_or_eq_of_mem_set mem with mem | rfl
       exacts [counted h mem, kept.counted]
     · by_cases here : p.val = q.val
@@ -335,8 +341,35 @@ theorem QueuePair.of {g : image.FlowGeneratorState} (pair : QueuePair g) (sel : 
     | some s => exact ⟨.selective r s, kind, record⟩
   · exact ⟨.window q, kind⟩
 
+private theorem found {R} {ps : List Usize} {l m : List image.FlowGeneratorState} {ts} (all : Awakens R ps l m ts) {p : Usize} (mem : p ∈ ps) :
+    ∃ g, l[p.val]? = some g := by
+  induction all with
+  | done => cases mem
+  | @more q _ _ _ _ _ _ _ at' _ _ ih =>
+    rcases List.mem_cons.mp mem with rfl | mem
+    · exact ⟨_, at'⟩
+    · obtain ⟨g, there⟩ := ih mem
+      by_cases here : q.val = p.val
+      · exact ⟨_, here ▸ at'⟩
+      · exact ⟨g, by rwa [List.getElem?_set_ne here] at there⟩
+
+/-- A pair that starts again was in one set of the link. -/
+theorem waits_once (flowed : ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, ∃ f, flowOf net g.flow = some f)
+    (first : net.host_states.val[slot]? = some s₀) (side : Sided net s₀ input.privateState.rest)
+    (links : LinkSide net s₀ input.privateState.rest) (now : OccursAt net slot input.privateState.rest) {link : image.HostPfcState}
+    (port : input.privateState.rest.state.pfc = some link) {p : Usize} {g : image.FlowGeneratorState}
+    (there : input.privateState.rest.state.generators.val[p.val]? = some g) (pair : QueuePair g) {c c' : Nat} {w w'}
+    (at1 : link.pause_parked.val[c]? = some w) (at2 : link.pause_parked.val[c']? = some w') (mem1 : p.val ∈ members w) (mem2 : p.val ∈ members w') :
+    c = c' := by
+  obtain ⟨x, is⟩ := pair.of input.privateState.rest.state.roce_selective
+  obtain ⟨cls, class'⟩ := sender_class flowed (id := 0) (input := input) (fun s first' => by cases first.symm.trans first'; exact side.sides.sound) now there
+  rw [← now.occurs.image] at class'
+  have here : PairAt input.privateState.rest p.val g x cls := ⟨there, is, class'⟩
+  exact ((links.exact first now port here at1).mp mem1).1.trans ((links.exact first now port here at2).mp mem2).1.symm
+
 /-- **Each pause or resume frame at a host is a step of the PFC specification.** -/
 theorem host_commanded {content : Nat → Nat → Option Content}
+    (flowed : ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, ∃ f, flowOf net g.flow = some f)
     (first : net.host_states.val[slot]? = some s₀) (side : Sided net s₀ input.privateState.rest)
     (links : LinkSide net s₀ input.privateState.rest) (now : OccursAt net slot input.privateState.rest) (arrives : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0)
     (does : pauseReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) :
@@ -360,22 +393,37 @@ theorem host_commanded {content : Nat → Nat → Option Content}
   unfold Resumed at resumed
   split at resumed
   · rename_i yes
-    obtain ⟨_, class', positions, _, timers', _, _, at', all, starts, rfl, _⟩ := resumed
+    obtain ⟨_, class', positions, _, timers', _, _, at', all, starts, rfl, gone⟩ := resumed
     have which := positions_all all
     have starts := awakens (fun _ _ => rfl) starts
-    refine ⟨packet, header, link, sets, left, ready, positions.val, timers'.val, (keptSenders after), brings, kind, port, fun mask before outside => ?_, ?_, ?_,
+    refine ⟨packet, header, link, sets, left, ready, positions.val, timers'.val, (keptSenders after), brings, kind, port, fun mask before outside => ?_, ?_, ?_, ?_,
       by rw [← stirs]; exact follows⟩
     · refine ⟨(spec mask before).2.2, (rings mask before outside).1, fun i g x cls here => ?_⟩
       rw [which]
       refine (links.exact first now port here at').trans ?_
       exact ⟨fun h => ⟨(spec mask before).1.symm.trans yes, h.1.symm, h.2⟩, fun h => ⟨h.2.1.symm, h.2.2⟩⟩
     · rw [which]; exact List.pairwise_map.mp (link'.order class' (List.mem_of_getElem? at'))
+    · intro c w' here
+      rw [gone] at here
+      by_cases mine : header.priority.val = c
+      · subst mine
+        rw [List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1] at here
+        obtain rfl := Option.some.inj here
+        refine ⟨class', at', fun j => ⟨fun no => absurd no List.not_mem_nil, fun ⟨mem, no⟩ => absurd ?_ no⟩⟩
+        rw [which]; exact mem
+      · rw [List.getElem?_set_ne mine] at here
+        refine ⟨w', here, fun j => ⟨fun mem => ⟨mem, fun mem' => mine ?_⟩, And.left⟩⟩
+        obtain ⟨p, one, rfl⟩ := List.mem_map.mp mem'
+        obtain ⟨g, there⟩ := found starts one
+        exact waits_once flowed first side links now port there (restarted_pairs starts now.occurs.counted p one g there) at' here
+          (by rw [which] at one; exact List.mem_map_of_mem one) mem
     · exact restarts_on_spec starts now.occurs.counted fun p mem g there => by
         obtain ⟨x, is⟩ := (restarted_pairs starts now.occurs.counted p mem g there).of input.privateState.rest.state.roce_selective
         exact ⟨x, is, side.fine first now there is⟩
   · rename_i no
     obtain ⟨rfl, _, rfl, rfl, rfl⟩ := resumed
-    refine ⟨packet, header, link, sets, link.pause_parked, none, [], [], _, brings, kind, port, fun mask before outside => ?_, .nil, .done,
+    refine ⟨packet, header, link, sets, link.pause_parked, none, [], [], _, brings, kind, port, fun mask before outside => ?_, .nil,
+      fun _ w here => ⟨w, here, fun j => ⟨fun mem => ⟨mem, List.not_mem_nil⟩, And.left⟩⟩, .done,
       by rw [← stirs]; exact follows⟩
     refine ⟨(spec mask before).2.2, (rings mask before outside).1, fun i g x cls here => ⟨fun h => absurd h List.not_mem_nil, fun h => ?_⟩⟩
     exact absurd ((spec mask before).1.trans h.1) no
@@ -401,26 +449,25 @@ theorem host_refunded {content : Nat → Nat → Option Content} (classed : Swit
     HostRefunded content a mark seq input res := by
   obtain ⟨packet, header, link, credit, link1, candidate, busy, ready, wake, positions, left, after, records, timers,
     brings, kind, port, refund, first', serving, claim, unparks, restarts, rfl, rfl⟩ := does
-  obtain ⟨old, was, is, grants, value⟩ := refund_spec refund
+  obtain ⟨old, was, is, grants, value, same', rest⟩ := refund_spec refund
   obtain ⟨issued, run, spec⟩ := CreditProof.claim_refines candidate busy input.privateState.wake
   obtain ⟨rfl, rfl⟩ : ready = issued ∧ wake = _ := by simpa using claim.symm.trans run
   have idle : busy.isSome = input.committedService.head?.isSome := by rw [← serving]; cases busy <;> rfl
   have link' := links.plain link port
   obtain ⟨sets, parked⟩ := refund_sets refund
-  obtain ⟨chosen, _, _⟩ := unparks.wakes (parked ▸ link'.order)
+  obtain ⟨chosen, _, leaves⟩ := unparks.wakes (parked ▸ link'.order)
   have starts := awakens (fun _ _ => rfl) restarts
   have single : ∀ p ∈ positions.val, ∀ (c c' : Nat) w w', link1.pause_parked.val[c]? = some w → link1.pause_parked.val[c']? = some w' →
       p ∈ w.entries → p ∈ w'.entries → c = c' := by
     intro p mem c c' w w' at1 at2 mem1 mem2
     obtain ⟨g, _, there, _⟩ := ((chosen p).mp mem).2
-    obtain ⟨x, is⟩ := (restarted_pairs starts now.occurs.counted p mem g there).of input.privateState.rest.state.roce_selective
-    obtain ⟨cls, class'⟩ := sender_class flowed (id := 0) (input := input) (fun s first' => by cases first.symm.trans first'; exact side.sides.sound) now there
-    rw [← now.occurs.image] at class'
-    have here : PairAt input.privateState.rest p.val g x cls := ⟨there, is, class'⟩
-    exact ((links.exact first now port here (parked ▸ at1)).mp (List.mem_map_of_mem mem1)).1.trans
-      ((links.exact first now port here (parked ▸ at2)).mp (List.mem_map_of_mem mem2)).1.symm
-  refine ⟨packet, header, link, { link1 with pause_parked := left }, old, credit, ready, positions.val, timers.val, (keptSenders after), brings, kind, port, was, is, sets, grants, value,
-    by rw [spec, first', idle]; rfl, fun i g x cls here => ?_, unparks.ascends (parked ▸ link'.order) single, ?_, follows⟩
+    exact waits_once flowed first side links now port there (restarted_pairs starts now.occurs.counted p mem g there) (parked ▸ at1) (parked ▸ at2)
+      (List.mem_map_of_mem mem1) (List.mem_map_of_mem mem2)
+  have unit : credit.unit_bytes = old.unit_bytes := by rw [rest]
+  refine ⟨packet, header, link, old, credit.available_credits, left, ready, positions.val, timers.val, (keptSenders after), brings, kind, port, was, value,
+    by rw [spec, first', idle, ← unit]; rfl, fun i g x cls here => ?_, unparks.ascends (parked ▸ link'.order) single, parked ▸ leaves, ?_,
+    by rw [← rest, ← same']; exact follows⟩
+  rw [← unit]
   · have covers : ∀ {node} (p : Usize), p.val = i → (Affords node credit _ _ p ↔ x.Covers _ _ g) := fun {_} p is => by
       have there := is.symm ▸ here.at'
       exact x.affords there here.is (side.fine first now here.at' here.is)
