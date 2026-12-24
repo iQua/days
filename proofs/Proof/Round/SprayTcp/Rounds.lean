@@ -78,6 +78,11 @@ theorem handed {left : Nat → Prop} : Handed compiled left given none' fun n =>
     refine .inr (.inr (.inl ⟨one.event, by rw [events_is, vec_val]; exact List.mem_singleton.mpr rfl, UScalar.eq_of_val_eq at'.symm, .inr (.inl rfl), ?_⟩))
     simp only [packets, List.mem_singleton] at here
     rw [here]; rfl
+  brings n _ e listed target _ := by
+    rw [events_is, vec_val] at listed
+    cases List.mem_singleton.mp listed
+    have at' : n.id.val = 0 := (congrArg UScalar.val target).symm
+    exact ⟨_, by unfold given; rw [ite_eq_left at']; exact List.mem_singleton.mpr rfl, rfl⟩
   pins _ _ _ no := no.elim
   tokens n _ _ h _ v _ p mem kind := by
     rw [packets_is, vec_val] at mem
