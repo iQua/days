@@ -5444,6 +5444,13 @@ inline void u128_div_rem(
     thread ulong &r_lo,
     thread ulong &r_hi
 ) {
+    if (n_hi == 0 && d_hi == 0) {
+        q_lo = n_lo / d_lo;
+        q_hi = 0;
+        r_lo = n_lo % d_lo;
+        r_hi = 0;
+        return;
+    }
     q_lo = 0;
     q_hi = 0;
     r_lo = 0;
