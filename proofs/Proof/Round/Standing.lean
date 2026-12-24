@@ -287,9 +287,9 @@ theorem Shipped.tokened (T : Taken r false s before b f) (E : Shipped r t false)
   exact keeps _ (pinned n (still.image ▸ member) host h₀ there v₀ mem _ _ first token (flow.symm.trans own.symm))
 
 /-- What a theorem of step 3 gives, in the form of a round. -/
-theorem handled {A : Owned} {left : Nat → Prop} {a : Event} {g' l' : State} {c c' : alloc.vec.Vec event.Event} (both : c = c' ∧ Twin n A (g, l) g' l')
+theorem handled {A : Owned} {left : Nat → Prop} {a : Event} {cs : List Raw} {g' l' : State} {c c' : alloc.vec.Vec event.Event} (both : c = c' ∧ Twin n A (g, l) g' l')
     (busy : ∀ q, ¬A.busy q) (has : ∀ q, A q ↔ Brings left a ∧ q = a.payload) (first : ∀ q, A.first q → A q ∧ a.kind ≠ .remoteArrival)
-    (ends : ∀ q, A.ends q → a.kind = .txComplete ∧ q = a.payload) (stamped : ∀ q, ¬A.stamped q) : c'.val = c.val ∧ Handled false left n a g l g' l' :=
+    (ends : ∀ q, A.ends q → a.kind = .txComplete ∧ q = a.payload) (stamped : ∀ q, ¬A.stamped q) : c'.val = c.val ∧ Handled false left n a cs g l g' l' :=
   ⟨by rw [both.1], A, both.2, busy, has, first, ends, fun q no => absurd no (stamped q)⟩
 
 theorem host_kind {h : model.TransitionHandler} {k : NodeKind} {e : EventKind} (branch : handler h = (k, e)) (is : k = (descriptor n).kind) :

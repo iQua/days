@@ -25,7 +25,7 @@ def Agree (m : Mark) (S F : Bool) (left : Nat → Prop) (pin : Node → Nat → 
   ∀ {n : Node} {s : Step} {l l' : State} {cs : List Raw}, Part n s.before l → Formed F n s.before.image l → Stands n s → n.id = s.parent.target →
     (s.parent.kind = .RemoteArrival ∨ s.parent.kind = .PacketArrival ∨ s.parent.kind = .PacingTimer → ∀ y, packets l s.parent.payload.val = some y → y.resident.transmitters = 0) →
     (∀ q, pin n q → packets l q ≠ none) → Calls S F n s.parent s.before s.called s.children → Calls S (flag S l) n s.parent l l' cs →
-    cs = s.children ∧ Handled F left n (project m s.parent) s.before l s.called l'
+    cs = s.children ∧ Handled F left n (project m s.parent) s.children s.before l s.called l'
 
 /-- **What a round needs of the serial run**, for each of its steps and at its end. -/
 structure Course (m : Mark) (F : Bool) (left : Nat → Prop) (Stands : Node → Step → Prop) (horizon : Nat) (log : List Step) (g' : State) (es' : List Event) : Prop where
@@ -148,7 +148,7 @@ theorem Whole.round {Stands : Node → Step → Prop} {fs : Node → List Mail} 
     (W : Whole m left pin o g es flight x) (late : ∀ f ∈ flight, horizon ≤ f.event.key.time_ns.val) (off : S = false → g.spray = none)
     (form : ∀ n ∈ g.image.nodes.val, Formed F n g.image (x n).state) (run : Serial m S F horizon g es log g' es') (course : Course m F left Stands horizon log g' es')
     (turns : ∀ n ∈ g.image.nodes.val, Turns m S (flag S (x n).state) horizon (pin n) n (x n) (fs n) (z n)) :
-    Whole m left pin o g' es' (flight ++ g.image.nodes.val.flatMap fs) z := by
+    Whole m left pin o g' es' (flight ++ g.image.nodes.val.flatMap fs) z ∧ ∀ n ∈ g'.image.nodes.val, Formed F n g'.image (z n).state := by
   classical
   induction run generalizing x flight fs with
   | @over g es over =>
@@ -168,7 +168,7 @@ theorem Whole.round {Stands : Node → Step → Prop} {fs : Node → List Mail} 
         exact absurd (over _ (List.mem_filter.mp inside).1) (Nat.not_le.mpr early)
     have none' : g.image.nodes.val.flatMap fs = [] := List.flatMap_eq_nil_iff.mpr fun n mem => (stop n mem).1
     rw [none', List.append_nil]
-    exact W.of (.refl _) fun n mem => (stop n mem).2
+    exact ⟨W.of (.refl _) fun n mem => (stop n mem).2, fun n mem => by rw [(stop n mem).2]; exact form n mem⟩
   | @step g es log g' es' s n first least early call rest ih =>
     obtain ⟨rfl, rfl⟩ := first
     obtain ⟨member, owner⟩ := called call
@@ -190,7 +190,7 @@ theorem Whole.round {Stands : Node → Step → Prop} {fs : Node → List Mail} 
         obtain rfl := project_injective (Option.some.inj (first'.symm.trans events))
         exact ⟨_, _, _, rfl, ⟨l₁, l₂, kept, k, cs, first', others⟩, more⟩
     obtain ⟨next, image, sends, still, off'⟩ := W.steps agree apart ids late off (form n member) least early call settled after passes stands turn
-    have done := ih (x := Function.update x n y) (fs := Function.update fs n hs) (flight := flight ++ fs₁)
+    obtain ⟨done, formed⟩ := ih (x := Function.update x n y) (fs := Function.update fs n hs) (flight := flight ++ fs₁)
       (by rw [image]; exact apart) (by rw [image]; exact ids) next
       (fun f mem => (List.mem_append.mp mem).elim (late f) fun mem => course.later s List.mem_cons_self _ (sends f mem)) off'
       (fun k mem => by
@@ -203,7 +203,7 @@ theorem Whole.round {Stands : Node → Step → Prop} {fs : Node → List Mail} 
         by_cases eq : k = n
         · subst eq; rw [Function.update_self, Function.update_self, show flag S y.state = flag S (x k).state from congrArg (!S && ·) still]; exact more
         · rw [Function.update_of_ne eq, Function.update_of_ne eq]; exact turns k mem
-    refine done.of ?_ fun _ _ => rfl
+    refine ⟨done.of ?_ fun _ _ => rfl, formed⟩
     rw [image, List.append_assoc]
     refine List.Perm.append_left _ ?_
     have split : ∀ f : Node → List Mail, (s.before.image.nodes.val.flatMap f).Perm (f n ++ (s.before.image.nodes.val.erase n).flatMap f) := fun f => by

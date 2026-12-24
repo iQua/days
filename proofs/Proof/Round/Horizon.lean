@@ -19,9 +19,9 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {t : Tables r.d r.image}
 /-- The step is one of the shipped run, and the model takes the same step. This is all that the theorems about the handlers know of the serial side. -/
 def Stands (r : Setting HeapT M A Y) (SWIFT : Bool) (_ : Node) (s : Step) : Prop := ∃ before b f, Taken r SWIFT s before b f
 
-/-- **Open, for Swift.** In a run with Swift nobody transmits a packet that waits at a host. -/
+/-- **Open, for Swift.** In a run with Swift nobody transmits the packet that leaves a host in this call. -/
 def Resting (r : Setting HeapT M A Y) (SWIFT : Bool) : Prop := SWIFT = true → ∀ n s, Stands r SWIFT n s → n ∈ s.before.image.nodes.val → n.kind = .Host →
-  ∀ q ∈ lines s.before n, ∀ k ∈ s.before.image.nodes.val, serves s.before k q = 0
+  ∀ q ∈ lines s.before n, Departs s.children q → ∀ k ∈ s.before.image.nodes.val, serves s.before k q = 0
 
 /-- **Open, for spraying.** In a run with spraying, a packet that goes to another LP and is not transmitted has no path choice: it is a control packet. -/
 def Unrouted (r : Setting HeapT M A Y) (SWIFT : Bool) : Prop := r.SPRAY = true → ∀ n s, Stands r SWIFT n s → n ∈ s.before.image.nodes.val → n.id = s.parent.target →

@@ -3,6 +3,7 @@ imports = [
   "Proof.Round.Merge",
   "Proof.Round.Case",
   "Proof.Round.Shipping",
+  "Proof.Round.Rounds",
 ]
 checks = []
 
@@ -13,6 +14,12 @@ results = [
   "RoundProof.steps_before",
   "RoundProof.shipped_run",
   "RoundProof.Shipped.steps",
+  "RoundProof.Shipped.settled",
+  "RoundProof.Shipped.passes",
+  "RoundProof.Shipped.course",
+  "RoundProof.Shipped.agree",
+  "RoundProof.Merged.whole",
+  "RoundProof.Shipped.multicore",
   "RoundCase.settled",
   "RoundCase.whole",
 ]

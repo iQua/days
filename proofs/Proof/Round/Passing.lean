@@ -68,7 +68,7 @@ theorem Shipped.started : Starts r.image r.port.choice f.node s.parent f.input f
 
 /-- **What the step says about its event.** `alone` and `control` are open: no theorem of the serial side gives them yet. `control`: a control packet that
     goes to another LP has no path choice. -/
-theorem Shipped.passes (alone : SWIFT = true → n.kind = .Host → ∀ q ∈ lines s.before n, ∀ k ∈ s.before.image.nodes.val, serves s.before k q = 0)
+theorem Shipped.passes (alone : SWIFT = true → n.kind = .Host → ∀ q ∈ lines s.before n, Departs s.children q → ∀ k ∈ s.before.image.nodes.val, serves s.before k q = 0)
     (control : r.SPRAY = true → ∀ c ∈ s.sent, serves s.called n c.payload.val = 0 → picked s.called.spray c.payload.val = none) : Passes SWIFT (Left r) n s := by
   have starts := E.started T
   have served := E.served T member owner
