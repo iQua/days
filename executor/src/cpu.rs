@@ -21,7 +21,7 @@ use crate::{
 };
 
 pub(crate) mod partitioned;
-#[cfg(not(feature = "viz"))]
+mod pool;
 mod rounds;
 
 const TIME_AFTER_U64_MAX: u128 = 1_u128 << 64;
@@ -159,7 +159,7 @@ pub struct WorkerRoundTiming {
 }
 
 /// Round metrics with CPU placement and wall-clock timings.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CpuRoundMetrics {
     pub semantic: RoundMetrics,
     /// Nonempty source-worker × target-owner outbox batches produced.
@@ -622,19 +622,14 @@ pub fn run_cpu_with_progress(
     observation_mode: ObservationMode,
     progress: Option<&mut dyn crate::Progress>,
 ) -> Result<CpuRun, ExecutionError> {
-    #[rustfmt::skip]
-    let run = run_cpu_collecting_metrics(
+    run_tapped(
         image,
-        exclusive_horizon_ns, config,
-        observation_mode, progress,
-        #[cfg(feature = "viz")] (),
-    )?;
-    let (totals, rounds) = run.metrics.finish();
-    Ok(CpuRun {
-        result: run.result,
-        totals,
-        rounds,
-    })
+        exclusive_horizon_ns,
+        config,
+        observation_mode,
+        progress,
+        (),
+    )
 }
 
 // The coordinator can report the current round before its late timing attribution
@@ -655,14 +650,14 @@ impl RoundProgress<'_> {
     }
 }
 
-fn run_cpu_collecting_metrics(
+fn run_tapped(
     image: &SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     config: CpuConfig,
     observation_mode: ObservationMode,
     progress: Option<&mut dyn crate::Progress>,
-    #[cfg(feature = "viz")] tap: impl crate::viz::Collect,
-) -> Result<CollectedCpuRun, ExecutionError> {
+    tap: impl pool::Collect,
+) -> Result<CpuRun, ExecutionError> {
     validate_config(config)?;
     let progress = progress.map(|sink| RoundProgress {
         sink,
@@ -675,7 +670,6 @@ fn run_cpu_collecting_metrics(
         config,
         observation_mode,
         progress,
-        #[cfg(feature = "viz")]
         tap,
     )
 }
@@ -707,8 +701,8 @@ fn run_owned_static_cpu_with_observations(
     config: CpuConfig,
     observation_mode: ObservationMode,
     progress: Option<RoundProgress<'_>>,
-    #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
-) -> Result<CollectedCpuRun, ExecutionError> {
+    #[cfg_attr(not(feature = "viz"), allow(unused_mut))] mut tap: impl pool::Collect,
+) -> Result<CpuRun, ExecutionError> {
     let lps = build_lps(image, observation_mode)?;
     let (shards, placement) = partition_static_ownership(lps, image, config)?;
     let minimum_lookahead_ns = image.channels.iter().map(|c| c.min_delay_ns).min();
@@ -720,9 +714,8 @@ fn run_owned_static_cpu_with_observations(
         .map(u128::from)
         .unwrap_or(TIME_AFTER_U64_MAX)
         .min(configured_stop);
-    #[cfg(not(feature = "viz"))]
-    if rounds::takes(config, run_end) {
-        return rounds::run(
+    if run_end <= u128::from(u64::MAX) {
+        return pool::run(
             image,
             config,
             run_end,
@@ -731,6 +724,7 @@ fn run_owned_static_cpu_with_observations(
             &placement,
             observation_mode,
             progress,
+            tap,
         );
     }
 
@@ -810,7 +804,14 @@ fn run_owned_static_cpu_with_observations(
         );
         drop(commands);
         match result {
-            Ok(run) => Ok(run),
+            Ok(run) => {
+                let (totals, rounds) = run.metrics.finish();
+                Ok(CpuRun {
+                    result: run.result,
+                    totals,
+                    rounds,
+                })
+            }
             Err(error) => Err(drain_owned_worker_errors(&reply_rx, error)),
         }
     })
@@ -865,7 +866,11 @@ impl CpuLp<'_> {
         let mut fallback_classified_pushes = 0_u64;
         let mut continuation = None;
         #[cfg(feature = "viz")]
-        tap.open(self.node, exclusive_horizon_ns, &self.transitions);
+        tap.open(
+            self.node,
+            exclusive_horizon_ns.min(u128::from(u64::MAX)) as u64,
+            &self.transitions,
+        );
         while continuation.is_some()
             || self
                 .futures
@@ -1184,7 +1189,6 @@ impl OwnerFrontierIndex {
     }
 
     /// The least entry, without counting a probe.
-    #[cfg(not(feature = "viz"))]
     fn first_ns(&self) -> Option<u64> {
         match self.heap.first() {
             Some(first) => Some(first.time_ns),
@@ -1193,7 +1197,6 @@ impl OwnerFrontierIndex {
     }
 
     /// A new event of a process: its entry falls to the time of `key` if that is earlier.
-    #[cfg(not(feature = "viz"))]
     #[inline(always)]
     fn lower(
         &mut self,
@@ -4106,8 +4109,6 @@ impl<'image> WorkerShard<'image> {
             let lp = self.lps[entry.owner_slot]
                 .as_mut()
                 .expect("a live frontier entry owns a resident static LP");
-            #[cfg(feature = "viz")]
-            tap.next(self.frontier.heap.first().map(|e| e.time_ns));
             // Lowering refuses Swift flows in a sprayed image. A static LP checks its own tag.
             #[rustfmt::skip]
             let work = if !HPCC && !SPRAY && lp.transitions.has_swift() {
@@ -4407,13 +4408,7 @@ pub(crate) fn observed(
     config: CpuConfig,
     tap: impl crate::viz::Collect,
 ) -> Result<CpuRun, ExecutionError> {
-    let run = run_cpu_collecting_metrics(image, cut, config, ObservationMode::Summary, None, tap)?;
-    let (totals, rounds) = run.metrics.finish();
-    Ok(CpuRun {
-        result: run.result,
-        totals,
-        rounds,
-    })
+    run_tapped(image, cut, config, ObservationMode::Summary, None, tap)
 }
 
 #[cfg(feature = "viz")]

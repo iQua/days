@@ -1,25 +1,22 @@
-//! Prototype E: the static worker pool in the form that a proof needs.
+//! The rounds of the multicore engine: what a worker and the coordinator do with each message.
 //!
-//! The worker and the coordinator are plain functions over a trait for their channels. Each
-//! function has at most one loop. Waiting, sending, clocks, threads and panics are outside, in the
-//! implementations of the two traits and in the runner. A batch carries all that a worker sends to
-//! an owner in a round. Counters are plain integers that no decision reads.
-//!
-//! It takes the default variant only (static owners, `Totals`, no viewer, no fault injection, no
-//! outbox bound). Every other caller keeps the code of the parent module.
+//! These are plain functions over a trait for the channels and the clock. Aeneas translates them to
+//! Lean, so each function has at most one loop, and waiting, threads, panics and what a caller wants
+//! to watch are in `pool`. A batch carries all that a worker sends to an owner in a round. Counters
+//! are plain integers that no decision reads.
 
 use super::*;
 use crate::fel::{Pending, PendingHeap, TimerMap};
 use crate::scalar::TimerSearch;
 
 /// What a worker receives.
-enum Inbound {
+pub(super) enum Inbound {
     Command(Command),
     Batch(Batch),
 }
 
 #[derive(Clone, Copy)]
-enum Command {
+pub(super) enum Command {
     /// Handle every event before `horizon_ns`, once `batches` batches of the round before are merged.
     Run { horizon_ns: u64, batches: u64 },
     /// Merge the last batches and report.
@@ -27,32 +24,32 @@ enum Command {
 }
 
 /// All that one worker sends to an owner in a round.
-struct Batch {
-    round: u64,
-    envelopes: Vec<RemoteEnvelope>,
+pub(super) struct Batch {
+    pub(super) round: u64,
+    pub(super) envelopes: Vec<RemoteEnvelope>,
     /// Sprayed and HPCC images only.
-    side: Option<Box<SideData>>,
+    pub(super) side: Option<Box<SideData>>,
 }
 
 /// What some packets of a batch carry beside their descriptor.
-struct SideData {
+pub(super) struct SideData {
     spray: Vec<(NodeId, crate::SprayPacketChoice)>,
     hpcc: Vec<OutboundHpccInt>,
 }
 
 /// What a worker says after a round.
-struct RoundReply {
-    worker: u32,
-    active: u32,
-    round: u64,
+pub(super) struct RoundReply {
+    pub(super) worker: u32,
+    pub(super) active: u32,
+    pub(super) round: u64,
     /// The least time of an event that is pending here or was sent in this round.
-    least_ns: Option<u64>,
-    owners: OwnerSet,
-    events: u64,
+    pub(super) least_ns: Option<u64>,
+    pub(super) owners: OwnerSet,
+    pub(super) events: u64,
 }
 
 /// `L` is what a worker hands over at the end: its processes.
-enum Reply<L> {
+pub(super) enum Reply<L> {
     Ready {
         worker: usize,
         least_ns: Option<u64>,
@@ -62,14 +59,14 @@ enum Reply<L> {
     Failed(Box<ExecutionError>),
 }
 
-struct Report<L> {
-    worker: usize,
-    lps: Vec<L>,
-    counters: Counters,
+pub(super) struct Report<L> {
+    pub(super) worker: usize,
+    pub(super) lps: Vec<L>,
+    pub(super) counters: Counters,
 }
 
 /// The channels and the clock of a worker.
-trait WorkerLinks {
+pub(super) trait WorkerLinks {
     /// Waits for the next message. `None` when the coordinator is gone.
     fn next(&mut self) -> Option<Inbound>;
     /// False when the receiver is gone.
@@ -90,33 +87,42 @@ trait WorkerLinks {
         continuations: u64,
         sent: u64,
     ) -> Result<(), ExecutionError>;
+    /// The viewer's tap of this worker.
+    #[cfg(feature = "viz")]
+    fn tap(&mut self) -> &mut impl crate::viz::Drain;
+    /// Shows the processes to the viewer, if it asked for them in this round.
+    #[cfg(feature = "viz")]
+    fn sample<'a, 'b: 'a>(
+        &mut self,
+        lps: impl Iterator<Item = (NodeDescriptor, &'a TransitionState<'b>)>,
+    );
 }
 
 /// The channels and the clock of the coordinator.
-trait CoordinatorLinks<L> {
+pub(super) trait CoordinatorLinks<L> {
     fn command(&mut self, worker: usize, command: Command) -> bool;
     fn next(&mut self) -> Option<Reply<L>>;
     fn now(&mut self) -> u64;
-    /// Tells the caller about a round.
-    fn completed(&mut self, horizon_ns: u64, events: u64);
+    /// A round is over.
+    fn completed(&mut self, first_ns: u64, horizon_ns: u64, events: u64);
 }
 
 /// One worker's counters over the run.
 #[derive(Clone, Copy, Default)]
-struct Counters {
-    active: u64,
-    events: u64,
-    envelopes: u64,
-    most_events: u64,
-    continuations: u64,
-    probes: u64,
-    pops: u64,
-    batches_sent: u64,
-    batches_merged: u64,
-    early_batches: u64,
-    busy_ns: u64,
-    merge_ns: u64,
-    early_merge_ns: u64,
+pub(super) struct Counters {
+    pub(super) active: u64,
+    pub(super) events: u64,
+    pub(super) envelopes: u64,
+    pub(super) most_events: u64,
+    pub(super) continuations: u64,
+    pub(super) probes: u64,
+    pub(super) pops: u64,
+    pub(super) batches_sent: u64,
+    pub(super) batches_merged: u64,
+    pub(super) early_batches: u64,
+    pub(super) busy_ns: u64,
+    pub(super) merge_ns: u64,
+    pub(super) early_merge_ns: u64,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -124,14 +130,14 @@ struct Counters {
 // ---------------------------------------------------------------------------------------------
 
 /// The batch being filled for every owner.
-struct Outgoing {
-    batches: Vec<Batch>,
+pub(super) struct Outgoing {
+    pub(super) batches: Vec<Batch>,
     /// Emptied batches that this worker merged, for its own next batches.
-    spare: Vec<Batch>,
+    pub(super) spare: Vec<Batch>,
     /// The least time among the envelopes of this round.
-    least_ns: Option<u64>,
+    pub(super) least_ns: Option<u64>,
     /// Envelopes of the run.
-    envelopes: u64,
+    pub(super) envelopes: u64,
 }
 
 /// The earlier of two times, either of which may be missing.
@@ -217,7 +223,7 @@ impl Outgoing {
 
 /// Buffers of the event loop, reused for every process.
 #[derive(Default)]
-struct Buffers {
+pub(super) struct Buffers {
     children: Vec<Event>,
     superseded: Vec<crate::scalar::SupersededTimer>,
     hpcc: Vec<OutboundHpccInt>,
@@ -240,6 +246,34 @@ fn next_event<H: PendingHeap, M: TimerMap + TimerSearch>(
     }
 }
 
+/// The packet of an event if it is pinned here. The handler may release it.
+#[inline(always)]
+fn pinned<H: PendingHeap, M: TimerMap + TimerSearch>(
+    lp: &CpuLp<'_, H, M>,
+    parent: Event,
+) -> Result<Option<PacketDescriptor>, ExecutionError> {
+    if lp.pinned_packets.contains(&parent.payload) {
+        Ok(Some(lp.transitions.packet_descriptor(parent.payload)?))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Puts a pinned packet back after the handler. Returns its identity.
+#[inline(always)]
+fn restore<H: PendingHeap, M: TimerMap + TimerSearch>(
+    lp: &mut CpuLp<'_, H, M>,
+    kept: Option<PacketDescriptor>,
+) -> Result<Option<PayloadId>, ExecutionError> {
+    match kept {
+        Some(packet) => {
+            lp.transitions.install_packet(packet)?;
+            Ok(Some(packet.id))
+        }
+        None => Ok(None),
+    }
+}
+
 /// Calls the handler of one event. Returns the packet of the event if it is pinned.
 #[inline(always)]
 fn call<
@@ -253,11 +287,7 @@ fn call<
     parent: Event,
     buffers: &mut Buffers,
 ) -> Result<Option<PayloadId>, ExecutionError> {
-    let kept = if lp.pinned_packets.contains(&parent.payload) {
-        Some(lp.transitions.packet_descriptor(parent.payload)?)
-    } else {
-        None
-    };
+    let kept = pinned(lp, parent)?;
     if HPCC {
         lp.transitions.dispatch_inner::<HPCC, SPRAY, SWIFT>(
             parent,
@@ -268,13 +298,7 @@ fn call<
         lp.transitions
             .dispatch_inner::<HPCC, SPRAY, SWIFT>(parent, &mut buffers.children, None)?;
     }
-    match kept {
-        Some(packet) => {
-            lp.transitions.install_packet(packet)?;
-            Ok(Some(packet.id))
-        }
-        None => Ok(None),
-    }
+    restore(lp, kept)
 }
 
 /// Removes the timers that the call replaced. They are timers of this process.
@@ -406,6 +430,27 @@ fn place_telemetry(
     Ok(())
 }
 
+/// Carries out what a handler asked for: its timers and its children. Returns the child that
+/// continues the event, if there is one.
+#[inline(always)]
+fn settle<const SPRAY: bool, H: PendingHeap, M: TimerMap + TimerSearch>(
+    lp: &mut CpuLp<'_, H, M>,
+    parent: Event,
+    pinned: Option<PayloadId>,
+    buffers: &mut Buffers,
+    placement: &StaticPlacement,
+    outgoing: &mut Outgoing,
+) -> Result<Option<Event>, ExecutionError> {
+    withdraw_timers(lp, buffers)?;
+    let continuation = continues(lp, parent, &buffers.children);
+    if continuation.is_some() {
+        buffers.children.clear();
+    } else {
+        place_children::<SPRAY, _>(lp, &mut buffers.children, pinned, placement, outgoing)?;
+    }
+    Ok(continuation)
+}
+
 /// Handles one event of a process. Returns the child that continues it, if there is one.
 #[inline(always)]
 fn run_event<
@@ -422,14 +467,7 @@ fn run_event<
     outgoing: &mut Outgoing,
 ) -> Result<Option<Event>, ExecutionError> {
     let pinned = call::<HPCC, SPRAY, SWIFT, _, _>(lp, parent, buffers)?;
-    withdraw_timers(lp, buffers)?;
-    let continuation = continues(lp, parent, &buffers.children);
-    if continuation.is_some() {
-        buffers.children.clear();
-    } else {
-        place_children::<SPRAY, _>(lp, &mut buffers.children, pinned, placement, outgoing)?;
-    }
-    Ok(continuation)
+    settle::<SPRAY, _, _>(lp, parent, pinned, buffers, placement, outgoing)
 }
 
 /// A process as its event loop sees it. Aeneas does not translate a loop that passes on a
@@ -511,27 +549,27 @@ fn run_process<
 // The worker
 // ---------------------------------------------------------------------------------------------
 
-struct Worker<'image, H = BinaryHeap<Pending>, M = BTreeMap<EventKey, Event>> {
-    worker: usize,
-    lps: Vec<CpuLp<'image, H, M>>,
-    index: OwnerFrontierIndex,
-    buffers: Buffers,
-    outgoing: Outgoing,
-    counters: Counters,
+pub(super) struct Worker<'image, H = BinaryHeap<Pending>, M = BTreeMap<EventKey, Event>> {
+    pub(super) worker: usize,
+    pub(super) lps: Vec<CpuLp<'image, H, M>>,
+    pub(super) index: OwnerFrontierIndex,
+    pub(super) buffers: Buffers,
+    pub(super) outgoing: Outgoing,
+    pub(super) counters: Counters,
     /// The round to run next.
-    round: u64,
+    pub(super) round: u64,
     /// The horizon of the round before: a batch holds no earlier event.
-    past_ns: Option<u64>,
+    pub(super) past_ns: Option<u64>,
     /// The command to carry out, once its batches are merged.
-    command: Option<Command>,
+    pub(super) command: Option<Command>,
     /// Batches of the round before that are merged.
-    merged: u64,
+    pub(super) merged: u64,
     /// Batches of the current round that arrived before its command.
-    early: Vec<Batch>,
+    pub(super) early: Vec<Batch>,
 }
 
 /// Builds the worker `worker` of `workers` from its processes.
-fn open_worker<'image, H: PendingHeap, M: TimerMap + TimerSearch>(
+pub(super) fn open_worker<'image, H: PendingHeap, M: TimerMap + TimerSearch>(
     worker: usize,
     workers: usize,
     lps: Vec<CpuLp<'image, H, M>>,
@@ -746,6 +784,8 @@ fn run_first<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + 
 ) -> Result<(), ExecutionError> {
     let before = state.outgoing.envelopes;
     let lp = &mut state.lps[slot];
+    #[cfg(feature = "viz")]
+    let lp = &mut viewer::Observed::open(lp, horizon_ns, links.tap());
     let (events, continuations) = if !HPCC && !SPRAY && lp.transitions.has_swift() {
         run_process::<false, false, true, _>(
             lp,
@@ -763,6 +803,8 @@ fn run_first<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + 
             &mut state.outgoing,
         )?
     };
+    #[cfg(feature = "viz")]
+    lp.close();
     let (node, next) = (lp.node.id, lp.next_key());
     state
         .index
@@ -809,7 +851,7 @@ fn run_processes<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMa
 
 /// The least pending time of this worker's processes.
 #[inline(always)]
-fn least_pending<H: PendingHeap, M: TimerMap + TimerSearch>(
+pub(super) fn least_pending<H: PendingHeap, M: TimerMap + TimerSearch>(
     state: &mut Worker<'_, H, M>,
 ) -> Option<u64> {
     match state
@@ -872,6 +914,8 @@ fn run_round<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + 
         owners,
         events: state.counters.events - events,
     };
+    #[cfg(feature = "viz")]
+    links.sample(state.lps.iter().map(|lp| (lp.node, &lp.transitions)));
     state.round += 1;
     state.past_ns = Some(horizon_ns);
     state.command = None;
@@ -948,7 +992,12 @@ fn ready(command: Option<Command>, merged: u64) -> Result<Option<Command>, Execu
 }
 
 /// The whole life of a worker. Returns when the coordinator says so.
-fn work<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + TimerSearch>(
+pub(super) fn work<
+    const HPCC: bool,
+    const SPRAY: bool,
+    H: PendingHeap,
+    M: TimerMap + TimerSearch,
+>(
     state: &mut Worker<'_, H, M>,
     placement: &StaticPlacement,
     links: &mut impl WorkerLinks,
@@ -972,21 +1021,21 @@ fn work<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + Timer
 // The coordinator
 // ---------------------------------------------------------------------------------------------
 
-struct Coordinator<L> {
+pub(super) struct Coordinator<L> {
     /// The least pending or sent time that each worker reported.
-    least_ns: Vec<Option<u64>>,
+    pub(super) least_ns: Vec<Option<u64>>,
     /// The batches that each owner must merge before the next round. The owners are the workers
     /// and, in a partition, the runner that takes the exports.
-    batches: Vec<u64>,
-    replied: Vec<bool>,
-    round: u64,
+    pub(super) batches: Vec<u64>,
+    pub(super) replied: Vec<bool>,
+    pub(super) round: u64,
     /// The horizon of the round before.
-    before_ns: Option<u64>,
+    pub(super) before_ns: Option<u64>,
     /// Events and active processes of the current round.
-    events: u64,
-    active: u64,
-    lps: Vec<L>,
-    totals: CpuRunTotals,
+    pub(super) events: u64,
+    pub(super) active: u64,
+    pub(super) lps: Vec<L>,
+    pub(super) totals: CpuRunTotals,
 }
 
 /// Sends one command to every worker, with the number of batches it must merge first.
@@ -1117,7 +1166,7 @@ fn command_round<L>(
     totals.coordinator_partition_ns += u128::from(commanded - started);
     totals.worker_wait_ns += u128::from(done - commanded);
     totals.round_wall_time_ns += u128::from(done - started);
-    links.completed(horizon_ns, state.events);
+    links.completed(first_ns, horizon_ns, state.events);
     state.before_ns = Some(horizon_ns);
     state.round += 1;
     state.events = 0;
@@ -1139,7 +1188,7 @@ fn command_rounds<L>(
 }
 
 /// Every round of the run, then the final reports.
-fn coordinate<L>(
+pub(super) fn coordinate<L>(
     state: &mut Coordinator<L>,
     links: &mut impl CoordinatorLinks<L>,
     lookahead_ns: Option<u64>,
@@ -1165,329 +1214,103 @@ fn add_report(totals: &mut CpuRunTotals, counters: &Counters) {
     totals.worker_busy_ns += u128::from(counters.busy_ns) + u128::from(counters.merge_ns);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Outside the proof: channels, clock, threads, panics
-// ---------------------------------------------------------------------------------------------
+/// The viewer sees every event of a process. It takes the place of the process in the loop.
+#[cfg(feature = "viz")]
+mod viewer {
+    use std::ops::{Deref, DerefMut};
 
-struct Clock(Option<Instant>);
+    use super::*;
+    use crate::viz::Drain;
 
-impl Clock {
-    #[inline(always)]
-    fn now(&self) -> u64 {
-        self.0.map_or(0, elapsed_ns)
-    }
-}
-
-/// What a caller asked for beside the simulation. A run without it pays one test per round and
-/// per process.
-struct Watch {
-    worker: usize,
-    round: u64,
-    fault: Option<CpuFaultInjection>,
-    sent_bound: Option<usize>,
-}
-
-impl Watch {
-    fn new(worker: usize, config: CpuConfig) -> Option<Box<Self>> {
-        let fault = config
-            .fault_injection
-            .filter(|fault| fault.worker == worker);
-        let sent_bound = config.max_outbox_events_per_lp;
-        (fault.is_some() || sent_bound.is_some()).then(|| {
-            Box::new(Self {
-                worker,
-                round: 0,
-                fault,
-                sent_bound,
-            })
-        })
+    pub(super) struct Observed<'run, 'image, H, M, T> {
+        lp: &'run mut CpuLp<'image, H, M>,
+        tap: &'run mut T,
     }
 
-    #[cold]
-    fn ran(&mut self, node: NodeId, events: u64, sent: u64) -> Result<(), ExecutionError> {
-        let (worker, round) = (self.worker, self.round);
-        if let Some(fault) = self.fault {
-            if fault.round == round && events > fault.after_events {
-                match fault.kind {
-                    CpuFaultKind::Failure => {
-                        return Err(ExecutionError::WorkerFailed { worker, round });
-                    }
-                    CpuFaultKind::Panic => panic!("injected CPU worker panic"),
+    impl<'image, H, M, T> Deref for Observed<'_, 'image, H, M, T> {
+        type Target = CpuLp<'image, H, M>;
+        fn deref(&self) -> &Self::Target {
+            self.lp
+        }
+    }
+
+    impl<H, M, T> DerefMut for Observed<'_, '_, H, M, T> {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            self.lp
+        }
+    }
+
+    impl<'run, 'image, H: PendingHeap, M: TimerMap + TimerSearch, T: Drain>
+        Observed<'run, 'image, H, M, T>
+    {
+        #[inline(always)]
+        pub(super) fn open(
+            lp: &'run mut CpuLp<'image, H, M>,
+            horizon_ns: u64,
+            tap: &'run mut T,
+        ) -> Self {
+            tap.open(lp.node, horizon_ns, &lp.transitions);
+            Self { lp, tap }
+        }
+
+        #[inline(always)]
+        pub(super) fn close(&mut self) {
+            self.tap.close(self.lp.node, &self.lp.transitions);
+        }
+
+        /// Reports the children of one call, in the order of the call.
+        #[inline(always)]
+        fn report(&mut self, parent: Event, children: &[Event]) -> Result<(), ExecutionError> {
+            let transitions = &self.lp.transitions;
+            for child in children {
+                if child.target == self.lp.node.id {
+                    self.tap.child(&parent, child, transitions);
+                } else {
+                    let packet = transitions.packet_descriptor(child.payload)?;
+                    self.tap.remote(parent.kind, child.kind, &packet);
                 }
             }
-        }
-        match self.sent_bound {
-            Some(capacity) if sent > capacity as u64 => {
-                Err(ExecutionError::OutboxCapacityExceeded { node, capacity })
-            }
-            _ => Ok(()),
-        }
-    }
-}
-
-struct WorkerChannels<'run, 'image> {
-    commands: Receiver<Command>,
-    inbox: Receiver<Batch>,
-    routes: &'run [Sender<Batch>],
-    replies: &'run Sender<Reply<CpuLp<'image>>>,
-    spin_before_park: u32,
-    /// Polls left before this worker parks. Refilled once per round, as in the parent module.
-    polls: u32,
-    clock: Clock,
-    watch: Option<Box<Watch>>,
-}
-
-impl WorkerLinks for WorkerChannels<'_, '_> {
-    fn next(&mut self) -> Option<Inbound> {
-        loop {
-            // A closed inbox cannot happen while this worker holds a route to itself.
-            if let Ok(batch) = self.inbox.try_recv() {
-                return Some(Inbound::Batch(batch));
-            }
-            match self.commands.try_recv() {
-                Ok(command) => return Some(Inbound::Command(command)),
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => return None,
-            }
-            if self.polls == 0 {
-                break;
-            }
-            self.polls -= 1;
-            spin_loop();
-        }
-        let mut select = Select::new();
-        let inbox = select.recv(&self.inbox);
-        select.recv(&self.commands);
-        let selected = select.select();
-        if selected.index() == inbox {
-            selected.recv(&self.inbox).ok().map(Inbound::Batch)
-        } else {
-            selected.recv(&self.commands).ok().map(Inbound::Command)
+            Ok(())
         }
     }
 
-    #[inline(always)]
-    fn send(&mut self, owner: usize, batch: Batch) -> bool {
-        self.routes[owner].send(batch).is_ok()
-    }
-
-    #[inline(always)]
-    fn reply(&mut self, reply: RoundReply) -> bool {
-        self.polls = self.spin_before_park;
-        if let Some(watch) = &mut self.watch {
-            watch.round += 1;
+    impl<
+        const HPCC: bool,
+        const SPRAY: bool,
+        const SWIFT: bool,
+        H: PendingHeap,
+        M: TimerMap + TimerSearch,
+        T: Drain,
+    > Process<HPCC, SPRAY, SWIFT> for Observed<'_, '_, H, M, T>
+    {
+        #[inline(always)]
+        fn next(
+            &mut self,
+            continuation: Option<Event>,
+            horizon_ns: u64,
+        ) -> Result<Option<Event>, ExecutionError> {
+            next_event(self.lp, continuation, horizon_ns)
         }
-        self.replies.send(Reply::Round(reply)).is_ok()
-    }
 
-    /// A buffer far larger than its batch is cut, so a burst does not pin memory after it.
-    fn emptied(&mut self, mut batch: Batch) -> Batch {
-        let used = batch.envelopes.len().max(256);
-        batch.envelopes.clear();
-        if batch.envelopes.capacity() > 16 * used {
-            batch.envelopes.shrink_to(8 * used);
-        }
-        batch
-    }
-
-    #[inline(always)]
-    fn now(&mut self) -> u64 {
-        self.clock.now()
-    }
-
-    #[inline(always)]
-    fn open(&mut self, _first_ns: Option<u64>) {}
-
-    #[inline(always)]
-    fn ran(
-        &mut self,
-        node: NodeId,
-        events: u64,
-        _continuations: u64,
-        sent: u64,
-    ) -> Result<(), ExecutionError> {
-        match &mut self.watch {
-            Some(watch) => watch.ran(node, events, sent),
-            None => Ok(()),
+        #[inline(always)]
+        fn run(
+            &mut self,
+            parent: Event,
+            buffers: &mut Buffers,
+            placement: &StaticPlacement,
+            outgoing: &mut Outgoing,
+        ) -> Result<Option<Event>, ExecutionError> {
+            let kept = pinned(self.lp, parent)?;
+            self.tap.dispatch::<HPCC, SPRAY, SWIFT>(
+                &mut self.lp.transitions,
+                self.lp.node,
+                parent,
+                &mut buffers.children,
+                if HPCC { Some(&mut buffers.hpcc) } else { None },
+            )?;
+            let pinned = restore(self.lp, kept)?;
+            self.report(parent, &buffers.children)?;
+            settle::<SPRAY, _, _>(self.lp, parent, pinned, buffers, placement, outgoing)
         }
     }
-}
-
-struct CoordinatorChannels<'run, 'image, 'sink> {
-    commands: &'run [Sender<Command>],
-    replies: &'run Receiver<Reply<CpuLp<'image>>>,
-    spin_before_park: u32,
-    clock: Clock,
-    progress: Option<RoundProgress<'sink>>,
-}
-
-impl<'image> CoordinatorLinks<CpuLp<'image>> for CoordinatorChannels<'_, 'image, '_> {
-    #[inline(always)]
-    fn command(&mut self, worker: usize, command: Command) -> bool {
-        self.commands[worker].send(command).is_ok()
-    }
-
-    #[inline(always)]
-    fn next(&mut self) -> Option<Reply<CpuLp<'image>>> {
-        receive_spin_then_park(self.replies, self.spin_before_park).ok()
-    }
-
-    fn completed(&mut self, horizon_ns: u64, events: u64) {
-        if let Some(progress) = &mut self.progress {
-            progress.completed(u128::from(horizon_ns), events);
-        }
-    }
-
-    #[inline(always)]
-    fn now(&mut self) -> u64 {
-        self.clock.now()
-    }
-}
-
-/// Whether a run can take this path.
-pub(super) fn takes(config: CpuConfig, run_end: u128) -> bool {
-    run_end <= u128::from(u64::MAX) && config.round_records == CpuRoundRecords::Totals
-}
-
-fn worker_thread<'image>(
-    shard: WorkerShard<'image>,
-    placement: &StaticPlacement,
-    mut channels: WorkerChannels<'_, 'image>,
-) {
-    let worker = shard.worker;
-    let (hpcc, spray) = (shard.hpcc_enabled, shard.has_spray);
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        let mut state = open_worker(worker, placement.workers, shard.into_lps()?)?;
-        let least_ns = least_pending(&mut state);
-        let _ = channels.replies.send(Reply::Ready { worker, least_ns });
-        // The one choice between the workers of this run. Validation refuses HPCC with spraying.
-        if hpcc {
-            work::<true, false, _, _>(&mut state, placement, &mut channels)?;
-        } else if spray {
-            work::<false, true, _, _>(&mut state, placement, &mut channels)?;
-        } else {
-            work::<false, false, _, _>(&mut state, placement, &mut channels)?;
-        }
-        state.counters.envelopes = state.outgoing.envelopes;
-        Ok(Report {
-            worker,
-            lps: state.lps,
-            counters: state.counters,
-        })
-    }));
-    let reply = match outcome {
-        Ok(Ok(report)) => Reply::Finished(Box::new(report)),
-        Ok(Err(error)) => Reply::Failed(Box::new(error)),
-        Err(_) => {
-            // An injected panic also tests that its own report wins over a disconnect.
-            if channels.watch.is_some_and(|watch| watch.fault.is_some()) {
-                let error = ExecutionError::WorkerChannelDisconnected;
-                let _ = channels.replies.send(Reply::Failed(Box::new(error)));
-            }
-            Reply::Failed(Box::new(ExecutionError::WorkerPanicked { worker }))
-        }
-    };
-    let _ = channels.replies.send(reply);
-}
-
-fn first_error(replies: &Receiver<Reply<CpuLp<'_>>>, initial: ExecutionError) -> ExecutionError {
-    let mut selected = initial;
-    while let Ok(reply) = replies.recv() {
-        if let Reply::Failed(error) = reply {
-            selected = prefer_worker_error(selected, *error);
-        }
-    }
-    selected
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn run<'image>(
-    image: &'image SimulationImage,
-    config: CpuConfig,
-    run_end: u128,
-    lookahead_ns: Option<u64>,
-    shards: Vec<WorkerShard<'image>>,
-    placement: &StaticPlacement,
-    observation_mode: ObservationMode,
-    progress: Option<RoundProgress<'_>>,
-) -> Result<CollectedCpuRun, ExecutionError> {
-    let workers = config.workers;
-    let origin = config.timings.then(Instant::now);
-    crossbeam::scope(|scope| {
-        let (reply_tx, reply_rx) = bounded(workers.saturating_mul(2).max(1));
-        let (routes, inboxes): (Vec<_>, Vec<_>) = (0..workers).map(|_| unbounded()).unzip();
-        let mut commands = Vec::with_capacity(workers);
-        for (shard, inbox) in shards.into_iter().zip(inboxes) {
-            let (command_tx, command_rx) = bounded(1);
-            commands.push(command_tx);
-            let (routes, replies) = (routes.clone(), reply_tx.clone());
-            scope.spawn(move |_| {
-                let channels = WorkerChannels {
-                    commands: command_rx,
-                    inbox,
-                    routes: &routes,
-                    replies: &replies,
-                    spin_before_park: config.spin_before_park,
-                    polls: config.spin_before_park,
-                    clock: Clock(origin),
-                    watch: Watch::new(shard.worker, config),
-                };
-                worker_thread(shard, placement, channels);
-            });
-        }
-        drop(reply_tx);
-        drop(routes);
-        let mut state = Coordinator {
-            least_ns: vec![None; workers],
-            batches: vec![0; workers],
-            replied: vec![false; workers],
-            round: 0,
-            before_ns: None,
-            events: 0,
-            active: 0,
-            lps: Vec::with_capacity(image.nodes.len()),
-            totals: CpuRunTotals::default(),
-        };
-        let result = coordinate(
-            &mut state,
-            &mut CoordinatorChannels {
-                commands: &commands,
-                replies: &reply_rx,
-                spin_before_park: config.spin_before_park,
-                clock: Clock(origin),
-                progress,
-            },
-            lookahead_ns,
-            run_end,
-        );
-        drop(commands);
-        if let Err(error) = result {
-            return Err(first_error(&reply_rx, error));
-        }
-        let mut totals = state.totals;
-        let crossings = u128::from(totals.rounds) * workers as u128;
-        totals.worker_wake_messages = crossings;
-        totals.worker_completion_messages = crossings;
-        totals.pool_messages = 2 * crossings + totals.owner_delivery_messages;
-        totals.worker_idle_ns =
-            (totals.round_wall_time_ns * workers as u128).saturating_sub(totals.worker_busy_ns);
-        let mut metrics = CpuMetricsCollector::new(config.round_records);
-        metrics.totals = totals;
-        Ok(CollectedCpuRun {
-            result: assemble_result(image, state.lps, observation_mode)?,
-            metrics,
-        })
-    })
-    .map_err(|_| ExecutionError::WorkerChannelDisconnected)?
-}
-
-#[cfg(test)]
-#[test]
-fn messages_keep_their_size() {
-    assert!(std::mem::size_of::<Batch>() <= 40);
-    assert!(
-        std::mem::size_of::<Reply<CpuLp<'static>>>() <= 56,
-        "{}",
-        std::mem::size_of::<Reply<CpuLp<'static>>>()
-    );
 }

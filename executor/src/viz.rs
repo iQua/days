@@ -129,12 +129,11 @@ pub(crate) trait Drain {
         state.dispatch_inner::<HPCC, SPRAY, SWIFT>(event, children, hpcc_outbound)
     }
     fn root(&mut self, _local: Option<u64>) {}
-    fn open(&mut self, _node: NodeDescriptor, _h: u128, _state: &TransitionState<'_>) {}
+    fn open(&mut self, _node: NodeDescriptor, _horizon_ns: u64, _state: &TransitionState<'_>) {}
     fn mark(&mut self) {}
     fn pfc_received(&mut self) {}
     fn child(&mut self, _parent: &Event, _child: &Event, _state: &TransitionState<'_>) {}
     fn remote(&mut self, _parent: EventKind, _child: EventKind, _packet: &PacketDescriptor) {}
-    fn next(&mut self, _time: Option<u64>) {}
     fn close(&mut self, _node: NodeDescriptor, _state: &TransitionState<'_>) {}
     fn sample<'a, 'b: 'a>(
         &mut self,
@@ -224,8 +223,8 @@ struct Worker {
     batch: Batch,
     current: Delta,
     horizon: u64,
-    next: Option<u64>,
-    stamp: bool,
+    /// A process ran in this round.
+    productive: bool,
     refresh_pause: bool,
 }
 
@@ -250,17 +249,11 @@ impl Drain for Worker {
     fn root(&mut self, local: Option<u64>) {
         self.batch.root = local;
     }
-    fn next(&mut self, time: Option<u64>) {
-        self.next = time;
-    }
     #[inline]
-    fn open(&mut self, node: NodeDescriptor, h: u128, state: &TransitionState<'_>) {
-        // The popped LP cannot schedule work at another LP below H. Thus
-        // the remaining static frontier identifies the final productive LP.
-        // Other schedulers leave next empty and stamp every productive LP.
+    fn open(&mut self, node: NodeDescriptor, horizon_ns: u64, state: &TransitionState<'_>) {
         self.refresh_pause = false;
-        self.stamp = self.next.is_none_or(|t| u128::from(t) >= h);
-        self.horizon = h.min(u128::from(u64::MAX)) as u64;
+        self.productive = true;
+        self.horizon = horizon_ns;
         let host = node.kind == NodeKind::Host;
         self.current = Delta {
             index: self.layout.by_node[node.id.0 as usize].unwrap_or(usize::MAX),
@@ -341,10 +334,6 @@ impl Drain for Worker {
     }
     #[inline]
     fn close(&mut self, node: NodeDescriptor, state: &TransitionState<'_>) {
-        // Called at the end of a productive LP drain, before sending the reply.
-        if self.stamp {
-            self.batch.last = Some(Instant::now());
-        }
         let mut d = self.current;
         if d.index == usize::MAX {
             return;
@@ -376,6 +365,9 @@ impl Drain for Worker {
     }
     fn reply(&mut self, round: u64) {
         self.batch.round = round;
+        if std::mem::take(&mut self.productive) {
+            self.batch.last = Some(Instant::now());
+        }
         self.pools[self.rank].workers[self.worker][round as usize % 2]
             .with(|slot| std::mem::swap(slot, &mut self.batch));
         // A rejected merge can leave an unread page. Reuse only its storage.
@@ -677,8 +669,7 @@ impl Collect for Rank<'_, '_> {
             batch: std::mem::take(&mut self.buffers[worker]),
             current: Delta::default(),
             horizon: 0,
-            next: None,
-            stamp: true,
+            productive: false,
             refresh_pause: false,
         }
     }
