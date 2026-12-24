@@ -1,13 +1,13 @@
 //! Persistent whole-LP CPU worker pool for exact safe-horizon rounds.
 
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::hint::spin_loop;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
 use crossbeam::channel::{Receiver, RecvError, Select, Sender, TryRecvError, bounded, unbounded};
 
-use crate::event::{EventFelClass, event_fel_class, is_same_time_tx_ready_continuation};
+use crate::event::is_same_time_tx_ready_continuation;
 use crate::fel::{FutureEvents, Pending, PendingHeap, TimerMap};
 use crate::safe_horizon::{LpRoundWork, RoundMetrics};
 use crate::scalar::hpcc::OutboundHpccInt;
@@ -25,30 +25,6 @@ mod pool;
 mod rounds;
 
 const TIME_AFTER_U64_MAX: u128 = 1_u128 << 64;
-
-const WALL_CLOCK_SAMPLE_ROUNDS: u64 = 64;
-
-/// Process-wide counts of batch buffers the static pool allocates when none have been
-/// returned for reuse, and of returned buffers it drops.
-#[cfg(feature = "planner-test-hooks")]
-static BATCH_BUFFER_COUNTS: [std::sync::atomic::AtomicU64; 2] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
-
-#[cfg(feature = "planner-test-hooks")]
-fn count_batch_buffer(index: usize) {
-    BATCH_BUFFER_COUNTS[index].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Test hook: (fresh batch buffers, dropped returned buffers) since the last call; resets both.
-#[cfg(feature = "planner-test-hooks")]
-#[doc(hidden)]
-pub fn take_cpu_batch_buffer_counts_for_testing() -> (u64, u64) {
-    use std::sync::atomic::Ordering::Relaxed;
-    (
-        BATCH_BUFFER_COUNTS[0].swap(0, Relaxed),
-        BATCH_BUFFER_COUNTS[1].swap(0, Relaxed),
-    )
-}
 
 /// Process-wide count of the packets that a logical process still holds at the end of a run
 /// although neither its state nor a pending event refers to them.
@@ -105,7 +81,7 @@ pub struct CpuConfig {
     /// What the run keeps about its rounds: run totals only (the default), or also one record per
     /// round.
     pub round_records: CpuRoundRecords,
-    /// Read the clock on the path of a round (the new loop only).
+    /// Measure where the threads spend their time. A run without it never reads the clock.
     pub timings: bool,
     #[doc(hidden)]
     pub fault_injection: Option<CpuFaultInjection>,
@@ -117,8 +93,8 @@ pub struct CpuConfig {
 /// they differ only in what the coordinator retains.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum CpuRoundRecords {
-    /// Run totals only: the coordinator folds each round into `CpuRun::totals` once its late merge
-    /// timings have arrived, and keeps O(workers) bytes, whatever the round count.
+    /// Run totals only: the coordinator adds each round to `CpuRun::totals` and keeps O(workers)
+    /// bytes, whatever the number of rounds.
     #[default]
     Totals,
     /// Run totals, plus one `CpuRoundMetrics` per round in `CpuRun::rounds`: tests and profiling
@@ -140,67 +116,12 @@ impl Default for CpuConfig {
     }
 }
 
-/// One LP's measured placement and drain time.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LpExecutionTiming {
-    pub node: NodeId,
-    pub worker: usize,
-    pub dispatch_order: u64,
-    pub started_after_ns: u64,
-    pub busy_ns: u64,
-}
-
-/// Busy and barrier-idle time for one persistent worker in one round.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct WorkerRoundTiming {
-    pub worker: usize,
-    pub busy_ns: u64,
-    pub idle_ns: u64,
-}
-
-/// Round metrics with CPU placement and wall-clock timings.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// One round of a run that keeps `CpuRoundRecords::PerRound`.
+#[derive(Clone, Debug, PartialEq)]
 pub struct CpuRoundMetrics {
+    /// What the round did. The Scalar safe-horizon rounds report the same values.
     pub semantic: RoundMetrics,
-    /// Nonempty source-worker × target-owner outbox batches produced.
-    pub owner_batch_messages: u64,
-    /// Per-round worker assignment/wake channel crossings.
-    pub worker_wake_messages: u64,
-    /// Per-round worker reply channel crossings.
-    pub worker_completion_messages: u64,
-    /// Owner-delivery channel crossings not fused into aggregate worker messages.
-    pub owner_delivery_messages: u64,
-    /// Direct owner batches merged after the owner finished draining this round.
-    pub owner_batches_merged: u64,
-    /// Subset merged before the next horizon publication reached the owner.
-    pub early_owner_batches_merged: u64,
-    /// Worker time spent merging direct owner batches produced by this round.
-    pub owner_merge_ns: u64,
-    /// Subset of owner merge time spent before the next horizon publication reached the owner.
-    pub early_owner_merge_ns: u64,
-    /// Per-LP wall clocks: every round in full observation mode, every 64th static summary round.
-    pub lp_timings: Vec<LpExecutionTiming>,
-    pub worker_timings: Vec<WorkerRoundTiming>,
-    pub lp_time_parallel_efficiency: f64,
-    pub worker_parallel_efficiency: f64,
-    pub worker_utilization: f64,
-    /// Coordinator assignment construction and worker wake dispatch.
-    pub coordinator_partition_ns: u64,
-    /// Time from the first worker assignment until every worker completion arrives.
-    pub worker_wait_ns: u64,
-    /// Always zero. The static coordinator routes outboxes and reduces the next minimum as
-    /// replies arrive, charging that work to `worker_wait_ns`.
-    pub coordinator_exchange_ns: u64,
     pub round_wall_time_ns: u64,
-}
-
-impl CpuRoundMetrics {
-    /// Actual steady-state per-round channel crossings.
-    pub const fn pool_messages(&self) -> u64 {
-        self.worker_wake_messages
-            .saturating_add(self.worker_completion_messages)
-            .saturating_add(self.owner_delivery_messages)
-    }
 }
 
 /// Complete CPU result. Errors are returned instead of a partially assembled value.
@@ -211,6 +132,41 @@ pub struct CpuRun {
     pub totals: CpuRunTotals,
     /// One record per round, kept only under `CpuRoundRecords::PerRound`.
     rounds: Option<Vec<CpuRoundMetrics>>,
+}
+
+/// Totals over every round of a CPU run, from which the `days` CLI prints its `days_cpu` record.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CpuRunTotals {
+    pub rounds: u64,
+    pub events: u128,
+    pub active_lps: u128,
+    pub horizon_advance_ns: u128,
+    pub max_events_per_round: u64,
+    pub max_active_lps: usize,
+    pub max_lp_events: u64,
+    pub remote_events: u128,
+    pub same_time_continuations: u128,
+    /// Visits of the workers' indexes of pending processes. Processes with nothing to do add none.
+    pub physical_lp_probes: u128,
+    /// Batches that a worker sent to another worker or to itself.
+    pub owner_batch_messages: u128,
+    pub worker_wake_messages: u128,
+    pub worker_completion_messages: u128,
+    pub owner_delivery_messages: u128,
+    pub owner_batches_merged: u128,
+    /// Batches merged before the command of the next round arrived.
+    pub early_owner_batches_merged: u128,
+    /// Every message over the channels of the pool during the rounds.
+    pub pool_messages: u128,
+    /// The times are zero unless the run was configured with `CpuConfig::timings`.
+    pub owner_merge_ns: u128,
+    pub worker_busy_ns: u128,
+    pub worker_idle_ns: u128,
+    /// The coordinator's time to send the commands of the rounds.
+    pub coordinator_partition_ns: u128,
+    /// The coordinator's time from the last command of a round to its last reply.
+    pub worker_wait_ns: u128,
+    pub round_wall_time_ns: u128,
 }
 
 impl CpuRun {
@@ -225,369 +181,6 @@ impl CpuRun {
             .as_deref()
             .expect("per-round records need `CpuRoundRecords::PerRound`")
     }
-}
-
-/// Totals over every round of a CPU run: the sums, maxima and round-ordered f64 sums from which
-/// the `days` CLI prints its `days_cpu` record.
-///
-/// Each round is folded once its late attribution (the owner-merge timings its batches cause on
-/// the next wake) has been applied, in round order, so every field equals the fold of the
-/// `PerRound` records over `CpuRun::rounds` bit for bit; the wall-clock fields are, as always,
-/// whatever this run measured.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct CpuRunTotals {
-    pub rounds: u64,
-    pub events: u128,
-    pub active_lps: u128,
-    pub horizon_advance_ns: u128,
-    pub max_events_per_round: u64,
-    pub max_active_lps: usize,
-    pub max_lp_events: u64,
-    /// Sum, in round order, of `RoundMetrics::parallel_efficiency`.
-    pub parallel_efficiency_sum: f64,
-    /// The smallest `RoundMetrics::parallel_efficiency`, or `None` for a run of no rounds.
-    pub min_parallel_efficiency: Option<f64>,
-    pub remote_events: u128,
-    pub same_time_continuations: u128,
-    pub physical_lp_probes: u128,
-    /// Sums, in round order, of the per-round f64 efficiencies.
-    pub lp_time_parallel_efficiency_sum: f64,
-    pub worker_parallel_efficiency_sum: f64,
-    pub worker_utilization_sum: f64,
-    pub owner_batch_messages: u128,
-    pub worker_wake_messages: u128,
-    pub worker_completion_messages: u128,
-    pub owner_delivery_messages: u128,
-    pub owner_batches_merged: u128,
-    pub early_owner_batches_merged: u128,
-    pub owner_merge_ns: u128,
-    pub early_owner_merge_ns: u128,
-    pub pool_messages: u128,
-    pub worker_busy_ns: u128,
-    pub worker_idle_ns: u128,
-    /// Rounds whose LP wall clocks were sampled (every 64th round in summary observation).
-    pub timed_rounds: u64,
-    pub timed_active_lps: u128,
-    pub timed_physical_lp_probes: u128,
-    pub timed_worker_busy_ns: u128,
-    pub lp_busy_ns: u128,
-    pub coordinator_partition_ns: u128,
-    pub worker_wait_ns: u128,
-    pub coordinator_exchange_ns: u128,
-    pub round_wall_time_ns: u128,
-}
-
-impl CpuRunTotals {
-    fn add_round(&mut self, round: &CpuRoundMetrics, lists: RoundLists) {
-        let semantic = &round.semantic;
-        self.rounds += 1;
-        self.events += u128::from(semantic.events_processed);
-        self.active_lps += semantic.active_lp_count as u128;
-        self.horizon_advance_ns += semantic.horizon_advance_ns;
-        self.max_events_per_round = self.max_events_per_round.max(semantic.events_processed);
-        self.max_active_lps = self.max_active_lps.max(semantic.active_lp_count);
-        self.max_lp_events = self.max_lp_events.max(lists.max_lp_events);
-        self.parallel_efficiency_sum += semantic.parallel_efficiency;
-        self.min_parallel_efficiency = Some(match self.min_parallel_efficiency {
-            Some(minimum) => minimum.min(semantic.parallel_efficiency),
-            None => semantic.parallel_efficiency,
-        });
-        self.remote_events += u128::from(semantic.messages_exchanged);
-        self.same_time_continuations += lists.same_time_continuations;
-        self.physical_lp_probes += u128::from(semantic.physical_lp_probes);
-        self.lp_time_parallel_efficiency_sum += round.lp_time_parallel_efficiency;
-        self.worker_parallel_efficiency_sum += round.worker_parallel_efficiency;
-        self.worker_utilization_sum += round.worker_utilization;
-        self.owner_batch_messages += u128::from(round.owner_batch_messages);
-        self.worker_wake_messages += u128::from(round.worker_wake_messages);
-        self.worker_completion_messages += u128::from(round.worker_completion_messages);
-        self.owner_delivery_messages += u128::from(round.owner_delivery_messages);
-        self.owner_batches_merged += u128::from(round.owner_batches_merged);
-        self.early_owner_batches_merged += u128::from(round.early_owner_batches_merged);
-        self.owner_merge_ns += u128::from(round.owner_merge_ns);
-        self.early_owner_merge_ns += u128::from(round.early_owner_merge_ns);
-        self.pool_messages += u128::from(round.pool_messages());
-        let busy = round
-            .worker_timings
-            .iter()
-            .map(|worker| u128::from(worker.busy_ns))
-            .sum::<u128>();
-        self.worker_busy_ns += busy;
-        self.worker_idle_ns += round
-            .worker_timings
-            .iter()
-            .map(|worker| u128::from(worker.idle_ns))
-            .sum::<u128>();
-        if lists.timed_lps > 0 {
-            self.timed_rounds += 1;
-            self.timed_active_lps += u128::from(lists.timed_lps);
-            self.timed_physical_lp_probes += u128::from(semantic.physical_lp_probes);
-            self.timed_worker_busy_ns += busy;
-            self.lp_busy_ns += lists.lp_busy_ns;
-        }
-        self.coordinator_partition_ns += u128::from(round.coordinator_partition_ns);
-        self.worker_wait_ns += u128::from(round.worker_wait_ns);
-        self.coordinator_exchange_ns += u128::from(round.coordinator_exchange_ns);
-        self.round_wall_time_ns += u128::from(round.round_wall_time_ns);
-    }
-}
-
-/// The per-LP facts of one round that `CpuRunTotals` folds: read from a `PerRound` record's lists,
-/// or carried by the workers' tallies under `Totals`.
-#[derive(Clone, Copy, Debug, Default)]
-struct RoundLists {
-    max_lp_events: u64,
-    same_time_continuations: u128,
-    /// LPs whose wall clock was sampled this round.
-    timed_lps: u64,
-    lp_busy_ns: u128,
-}
-
-impl RoundLists {
-    fn of(round: &CpuRoundMetrics) -> Self {
-        Self {
-            max_lp_events: round
-                .semantic
-                .lp_work
-                .iter()
-                .map(|work| work.events_processed)
-                .max()
-                .unwrap_or(0),
-            same_time_continuations: round
-                .semantic
-                .lp_work
-                .iter()
-                .map(|work| u128::from(work.same_time_continuations))
-                .sum(),
-            timed_lps: round.lp_timings.len() as u64,
-            lp_busy_ns: round
-                .lp_timings
-                .iter()
-                .map(|timing| u128::from(timing.busy_ns))
-                .sum(),
-        }
-    }
-}
-
-/// One worker's per-LP facts of one round, folded as it drains (`CpuRoundRecords::Totals`).
-///
-/// Counts of LPs are `u32` and every sum is `u64` (checked; busy time saturates), so the tally
-/// stays 56 B: the round reply that carries it is copied out of the reply channel.
-#[derive(Clone, Copy, Debug, Default)]
-struct RoundTally {
-    active_lps: u32,
-    timed_lps: u32,
-    events: u64,
-    messages: u64,
-    max_lp_events: u64,
-    same_time_continuations: u64,
-    lp_busy_ns: u64,
-    lp_busy_max_ns: u64,
-}
-
-impl RoundTally {
-    fn add(&mut self, executed: &ExecutedLp) -> Result<(), ExecutionError> {
-        let overflow = ExecutionError::CounterOverflow(executed.work.node);
-        self.active_lps = self.active_lps.checked_add(1).ok_or(overflow)?;
-        self.events = self
-            .events
-            .checked_add(executed.work.events_processed)
-            .ok_or(overflow)?;
-        self.messages = self
-            .messages
-            .checked_add(executed.messages_exchanged)
-            .ok_or(overflow)?;
-        self.max_lp_events = self.max_lp_events.max(executed.work.events_processed);
-        self.same_time_continuations = self
-            .same_time_continuations
-            .checked_add(executed.work.same_time_continuations)
-            .ok_or(overflow)?;
-        if executed.timing_sampled {
-            self.timed_lps = self.timed_lps.checked_add(1).ok_or(overflow)?;
-            self.lp_busy_ns = self.lp_busy_ns.saturating_add(executed.timing.busy_ns);
-            self.lp_busy_max_ns = self.lp_busy_max_ns.max(executed.timing.busy_ns);
-        }
-        Ok(())
-    }
-
-    /// Folds another worker's tally into this round's.
-    fn merge(&mut self, other: &Self) -> Result<(), ExecutionError> {
-        let overflow = ExecutionError::CounterOverflow(NodeId(0));
-        self.active_lps = self
-            .active_lps
-            .checked_add(other.active_lps)
-            .ok_or(overflow)?;
-        self.timed_lps = self
-            .timed_lps
-            .checked_add(other.timed_lps)
-            .ok_or(overflow)?;
-        self.events = self.events.checked_add(other.events).ok_or(overflow)?;
-        self.messages = self.messages.checked_add(other.messages).ok_or(overflow)?;
-        self.max_lp_events = self.max_lp_events.max(other.max_lp_events);
-        self.same_time_continuations = self
-            .same_time_continuations
-            .checked_add(other.same_time_continuations)
-            .ok_or(overflow)?;
-        self.lp_busy_ns = self.lp_busy_ns.saturating_add(other.lp_busy_ns);
-        self.lp_busy_max_ns = self.lp_busy_max_ns.max(other.lp_busy_max_ns);
-        Ok(())
-    }
-}
-
-/// The LPs one worker executed in a round, as it reports them: every record (`PerRound`), or a
-/// fixed-size tally (`Totals`).
-enum ExecutedLps {
-    /// Boxed, so the `PerRound` variant costs the round reply no more than the tally.
-    #[allow(clippy::box_collection)]
-    PerLp(Box<Vec<ExecutedLp>>),
-    Tally(RoundTally),
-}
-
-impl ExecutedLps {
-    fn new(records: CpuRoundRecords) -> Self {
-        match records {
-            CpuRoundRecords::PerRound => Self::PerLp(Box::default()),
-            CpuRoundRecords::Totals => Self::Tally(RoundTally::default()),
-        }
-    }
-
-    fn record(&mut self, executed: ExecutedLp) -> Result<(), ExecutionError> {
-        match self {
-            Self::PerLp(records) => {
-                records.push(executed);
-                Ok(())
-            }
-            Self::Tally(tally) => tally.add(&executed),
-        }
-    }
-}
-
-/// The coordinator's view of one round's executed LPs, gathered from every worker's reply.
-struct RoundLpsGathered {
-    per_lp: Vec<ExecutedLp>,
-    tally: RoundTally,
-}
-
-impl RoundLpsGathered {
-    fn new() -> Self {
-        Self {
-            per_lp: Vec::new(),
-            tally: RoundTally::default(),
-        }
-    }
-    #[cfg_attr(feature = "viz", inline(always))]
-    fn gather(&mut self, executed: ExecutedLps) -> Result<(), ExecutionError> {
-        match executed {
-            ExecutedLps::PerLp(records) => self.per_lp.extend(*records),
-            ExecutedLps::Tally(tally) => self.tally.merge(&tally)?,
-        }
-        Ok(())
-    }
-}
-
-/// Collects round records: keeps every one (`PerRound`), or folds each into the totals once the
-/// next round's late attribution has been applied to it (`Totals`), keeping only that one round.
-struct CpuMetricsCollector {
-    records: CpuRoundRecords,
-    rounds: Vec<CpuRoundMetrics>,
-    /// `Totals`: the latest round, still open to attribution, with its index and per-LP facts.
-    pending: Option<(usize, CpuRoundMetrics, RoundLists)>,
-    totals: CpuRunTotals,
-    total_rounds: usize,
-    /// `Totals`: the folded round's worker-timing buffer, reused by the next round.
-    spare_worker_timings: Vec<WorkerRoundTiming>,
-}
-
-impl CpuMetricsCollector {
-    fn new(records: CpuRoundRecords) -> Self {
-        Self {
-            records,
-            rounds: Vec::new(),
-            pending: None,
-            totals: CpuRunTotals::default(),
-            total_rounds: 0,
-            spare_worker_timings: Vec::new(),
-        }
-    }
-
-    fn records(&self) -> CpuRoundRecords {
-        self.records
-    }
-
-    /// An empty worker-timing buffer for the next round (`Totals` reuses the folded round's).
-    fn worker_timings_buffer(&mut self, workers: usize) -> Vec<WorkerRoundTiming> {
-        let mut buffer = std::mem::take(&mut self.spare_worker_timings);
-        buffer.clear();
-        buffer.reserve(workers);
-        buffer
-    }
-
-    /// Adds round `round`. `lists` carries its per-LP facts under `Totals`; a `PerRound` record
-    /// carries its own lists.
-    fn push(
-        &mut self,
-        round: u64,
-        metrics: CpuRoundMetrics,
-        lists: RoundLists,
-    ) -> Result<(), ExecutionError> {
-        let round =
-            usize::try_from(round).map_err(|_| ExecutionError::CounterOverflow(NodeId(0)))?;
-        if round != self.total_rounds {
-            return Err(ExecutionError::WorkerChannelDisconnected);
-        }
-        match self.records {
-            CpuRoundRecords::PerRound => self.rounds.push(metrics),
-            CpuRoundRecords::Totals => {
-                self.fold_pending();
-                self.pending = Some((round, metrics, lists));
-            }
-        }
-        self.total_rounds = self
-            .total_rounds
-            .checked_add(1)
-            .ok_or(ExecutionError::CounterOverflow(NodeId(0)))?;
-        Ok(())
-    }
-
-    fn fold_pending(&mut self) {
-        if let Some((_, metrics, lists)) = self.pending.take() {
-            self.totals.add_round(&metrics, lists);
-            self.spare_worker_timings = metrics.worker_timings;
-        }
-    }
-
-    /// The record of `round`, while it can still take late attribution.
-    fn retained_mut(&mut self, round: u64) -> Option<&mut CpuRoundMetrics> {
-        let round = usize::try_from(round).ok()?;
-        match self.records {
-            CpuRoundRecords::PerRound => self.rounds.get_mut(round),
-            CpuRoundRecords::Totals => match &mut self.pending {
-                Some((pending, metrics, _)) if *pending == round => Some(metrics),
-                _ => None,
-            },
-        }
-    }
-    /// The run totals, and the per-round records under `PerRound`.
-    #[cfg_attr(feature = "viz", inline(always))]
-    fn finish(mut self) -> (CpuRunTotals, Option<Vec<CpuRoundMetrics>>) {
-        match self.records {
-            CpuRoundRecords::PerRound => {
-                for round in &self.rounds {
-                    self.totals.add_round(round, RoundLists::of(round));
-                }
-                (self.totals, Some(self.rounds))
-            }
-            CpuRoundRecords::Totals => {
-                self.fold_pending();
-                (self.totals, None)
-            }
-        }
-    }
-}
-
-struct CollectedCpuRun {
-    result: RunResult,
-    metrics: CpuMetricsCollector,
 }
 
 /// Runs exact safe-horizon rounds with persistent CPU workers.
@@ -632,8 +225,7 @@ pub fn run_cpu_with_progress(
     )
 }
 
-// The coordinator can report the current round before its late timing attribution
-// arrives. The retained totals alone would omit that round (or all PerRound records).
+/// Reports the events and the simulated time after every round, when the sink wants them.
 struct RoundProgress<'a> {
     sink: &'a mut dyn crate::Progress,
     events: u128,
@@ -664,14 +256,40 @@ fn run_tapped(
         events: 0,
         stop_ns: image.stop_time_ns,
     });
-    run_owned_static_cpu_with_observations(
+    let lps = build_lps(image, observation_mode)?;
+    let (shards, placement) = partition_static_ownership(lps, image, config)?;
+    let minimum_lookahead_ns = image.channels.iter().map(|c| c.min_delay_ns).min();
+    if minimum_lookahead_ns == Some(0) {
+        return Err(ExecutionError::NonPositiveLookahead);
+    }
+    let run_end = run_end(image, exclusive_horizon_ns)?;
+    pool::run(
         image,
-        exclusive_horizon_ns,
         config,
+        run_end,
+        minimum_lookahead_ns,
+        shards,
+        &placement,
         observation_mode,
         progress,
         tap,
     )
+}
+
+/// The end of a run, exclusive. It is at most `u64::MAX`, because validation refuses a stop time of
+/// `u64::MAX`.
+pub(crate) fn run_end(
+    image: &SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+) -> Result<u128, ExecutionError> {
+    let end = u128::from(image.stop_time_ns) + 1;
+    let end = exclusive_horizon_ns.map_or(end, |horizon_ns| end.min(u128::from(horizon_ns)));
+    if end > u128::from(u64::MAX) {
+        return Err(ExecutionError::InvalidCpuConfig(
+            "the run must end before the largest 64-bit time",
+        ));
+    }
+    Ok(end)
 }
 
 pub(crate) fn validate_config(config: CpuConfig) -> Result<(), ExecutionError> {
@@ -690,134 +308,6 @@ pub(crate) fn validate_config(config: CpuConfig) -> Result<(), ExecutionError> {
     Ok(())
 }
 
-/// Static workers retain their LPs and exchange tagged batches directly. Each reply
-/// returns a minimum, metrics and owner metadata. With the next horizon or Finish,
-/// the coordinator sends exact counts to seal inboxes. An error drops the senders.
-/// Any worker failure drops the command senders, so no partial result escapes.
-/// See `viz` for ownership of the optional out-of-line payloads.
-fn run_owned_static_cpu_with_observations(
-    image: &SimulationImage,
-    exclusive_horizon_ns: Option<u64>,
-    config: CpuConfig,
-    observation_mode: ObservationMode,
-    progress: Option<RoundProgress<'_>>,
-    #[cfg_attr(not(feature = "viz"), allow(unused_mut))] mut tap: impl pool::Collect,
-) -> Result<CpuRun, ExecutionError> {
-    let lps = build_lps(image, observation_mode)?;
-    let (shards, placement) = partition_static_ownership(lps, image, config)?;
-    let minimum_lookahead_ns = image.channels.iter().map(|c| c.min_delay_ns).min();
-    if minimum_lookahead_ns == Some(0) {
-        return Err(ExecutionError::NonPositiveLookahead);
-    }
-    let configured_stop = u128::from(image.stop_time_ns) + 1;
-    let run_end = exclusive_horizon_ns
-        .map(u128::from)
-        .unwrap_or(TIME_AFTER_U64_MAX)
-        .min(configured_stop);
-    if run_end <= u128::from(u64::MAX) {
-        return pool::run(
-            image,
-            config,
-            run_end,
-            minimum_lookahead_ns,
-            shards,
-            &placement,
-            observation_mode,
-            progress,
-            tap,
-        );
-    }
-
-    crossbeam::scope(|scope| {
-        let (reply_tx, reply_rx) = bounded(config.workers.saturating_mul(2).max(1));
-        let mut routes = Vec::with_capacity(config.workers);
-        let mut ingresses = Vec::with_capacity(config.workers);
-        for _ in 0..config.workers {
-            let (remote_tx, remote_rx) = unbounded();
-            routes.push(StaticOwnerRoute { remote: remote_tx });
-            ingresses.push(Some(StaticOwnerIngress { remote: remote_rx }));
-        }
-        let mut commands = Vec::with_capacity(config.workers);
-        for shard in shards {
-            let worker = shard.worker;
-            let (command_tx, command_rx) = bounded(1);
-            commands.push(command_tx);
-            let worker_reply = reply_tx.clone();
-            let worker_ingress = ingresses[worker]
-                .take()
-                .expect("each static worker owns one ingress receiver");
-            let worker_routes = routes.clone();
-            let worker_placement = &placement;
-            #[cfg(feature = "viz")]
-            let drain = tap.worker(shard.worker);
-            scope.spawn(move |_| {
-                // The one choice between the static, HPCC and sprayed workers of this run.
-                // Validation refuses an image with both HPCC and spraying.
-                let loop_fn = if shard.hpcc_enabled {
-                    owned_worker_loop::<true, false>
-                } else if shard.has_spray {
-                    owned_worker_loop::<false, true>
-                } else {
-                    owned_worker_loop::<false, false>
-                };
-                let outcome = catch_unwind(AssertUnwindSafe(|| {
-                    loop_fn(
-                        shard,
-                        command_rx,
-                        worker_ingress,
-                        &worker_routes,
-                        worker_placement,
-                        &worker_reply,
-                        config,
-                        observation_mode,
-                        #[cfg(feature = "viz")]
-                        drain,
-                    )
-                }));
-                if outcome.is_err() {
-                    if config.fault_injection.is_some_and(|fault| {
-                        fault.worker == worker && fault.kind == CpuFaultKind::Panic
-                    }) {
-                        let _ = worker_reply.send(OwnedWorkerReply::Failed {
-                            error: ExecutionError::WorkerChannelDisconnected,
-                        });
-                    }
-                    let _ = worker_reply.send(OwnedWorkerReply::Failed {
-                        error: ExecutionError::WorkerPanicked { worker },
-                    });
-                }
-            });
-        }
-        drop(reply_tx);
-
-        let result = run_owned_static_coordinator(
-            image,
-            config,
-            run_end,
-            minimum_lookahead_ns,
-            &commands,
-            &reply_rx,
-            observation_mode,
-            progress,
-            #[cfg(feature = "viz")]
-            tap,
-        );
-        drop(commands);
-        match result {
-            Ok(run) => {
-                let (totals, rounds) = run.metrics.finish();
-                Ok(CpuRun {
-                    result: run.result,
-                    totals,
-                    rounds,
-                })
-            }
-            Err(error) => Err(drain_owned_worker_errors(&reply_rx, error)),
-        }
-    })
-    .map_err(|_| ExecutionError::WorkerChannelDisconnected)?
-}
-
 struct CpuLp<'image, H = BinaryHeap<Pending>, M = BTreeMap<EventKey, Event>> {
     lp_slot: usize,
     node: NodeDescriptor,
@@ -832,242 +322,10 @@ impl<H: PendingHeap, M: TimerMap> CpuLp<'_, H, M> {
     }
 }
 
-impl CpuLp<'_> {
-    /// Drain below the horizon, leaving remote children in emission order in scratch.outbox.
-    #[cfg_attr(feature = "viz", allow(clippy::too_many_arguments))]
-    fn drain_with_mode<const HPCC: bool, const SPRAY: bool, const SWIFT: bool>(
-        &mut self,
-        scratch: &mut DrainScratch,
-        exclusive_horizon_ns: u128,
-        outbox_capacity: Option<usize>,
-        fault: Option<CpuFaultInjection>,
-        worker: usize,
-        round: u64,
-        #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
-    ) -> Result<LpRoundWork, ExecutionError> {
-        let DrainScratch {
-            children,
-            outbox,
-            superseded,
-            hpcc_outbound,
-            spray_choices,
-        } = scratch;
-        children.clear();
-        outbox.clear();
-        superseded.clear();
-        if HPCC {
-            hpcc_outbound.clear();
-        }
-        if SPRAY {
-            spray_choices.clear();
-        }
-        let mut events_processed = 0_u64;
-        let mut same_time_continuations = 0_u64;
-        let mut fallback_classified_pushes = 0_u64;
-        let mut continuation = None;
-        #[cfg(feature = "viz")]
-        tap.open(
-            self.node,
-            exclusive_horizon_ns.min(u128::from(u64::MAX)) as u64,
-            &self.transitions,
-        );
-        while continuation.is_some()
-            || self
-                .futures
-                .peek_key()
-                .is_some_and(|key| u128::from(key.time_ns) < exclusive_horizon_ns)
-        {
-            if let Some(fault) = fault {
-                if fault.worker == worker
-                    && fault.round == round
-                    && events_processed == fault.after_events
-                {
-                    match fault.kind {
-                        CpuFaultKind::Failure => {
-                            return Err(ExecutionError::WorkerFailed { worker, round });
-                        }
-                        CpuFaultKind::Panic => panic!("injected CPU worker panic"),
-                    }
-                }
-            }
-
-            let event = if let Some(event) = continuation.take() {
-                event
-            } else {
-                self.futures
-                    .pop()?
-                    .expect("peek_key established a pending event")
-            };
-            let preserved_packet = if self.pinned_packets.contains(&event.payload) {
-                Some(self.transitions.packet_descriptor(event.payload)?)
-            } else {
-                None
-            };
-            #[cfg(not(feature = "viz"))]
-            self.transitions.dispatch_inner::<HPCC, SPRAY, SWIFT>(
-                event,
-                children,
-                if HPCC { Some(hpcc_outbound) } else { None },
-            )?;
-            #[cfg(feature = "viz")]
-            tap.dispatch::<HPCC, SPRAY, SWIFT>(
-                &mut self.transitions,
-                self.node,
-                event,
-                children,
-                if HPCC { Some(hpcc_outbound) } else { None },
-            )?;
-            if let Some(packet) = preserved_packet {
-                self.transitions.install_packet(packet)?;
-            }
-            // Superseded timers target this host. Remove them before checking the next event key.
-            self.transitions.take_superseded_timers(superseded);
-            for timer in superseded.drain(..) {
-                debug_assert_eq!(timer.target, self.node.id);
-                self.futures.remove_superseded_timer(timer)?;
-            }
-            let direct_child = match children.as_slice() {
-                [child]
-                    if is_same_time_tx_ready_continuation(
-                        event,
-                        *child,
-                        self.node.id,
-                        self.futures.peek_key(),
-                    ) =>
-                {
-                    Some(*child)
-                }
-                _ => None,
-            };
-            for child in children.drain(..) {
-                if child.target == self.node.id {
-                    #[cfg(feature = "viz")]
-                    tap.child(&event, &child, &self.transitions);
-                    if direct_child == Some(child) {
-                        continuation = Some(child);
-                        same_time_continuations = same_time_continuations.saturating_add(1);
-                    } else {
-                        self.futures.insert(child)?;
-                        if event_fel_class(child.kind) == EventFelClass::FallbackHeap {
-                            fallback_classified_pushes = fallback_classified_pushes
-                                .checked_add(1)
-                                .ok_or(ExecutionError::CounterOverflow(self.node.id))?;
-                        }
-                    }
-                } else {
-                    if outbox_capacity.is_some_and(|capacity| outbox.len() >= capacity) {
-                        return Err(ExecutionError::OutboxCapacityExceeded {
-                            node: self.node.id,
-                            capacity: outbox_capacity.expect("capacity was checked"),
-                        });
-                    }
-                    // A packet that leaves without a transmission is the event's own or a new one, so
-                    // only the event's own can be pinned.
-                    let pinned = preserved_packet.is_some_and(|packet| packet.id == child.payload);
-                    let packet = self.transitions.hand_over(child.payload, pinned)?;
-                    debug_assert!(
-                        !self.pinned_packets.contains(&child.payload)
-                            || self.transitions.packet_descriptor(child.payload).is_ok(),
-                        "a pinned packet stays"
-                    );
-                    #[cfg(feature = "viz")]
-                    tap.remote(event.kind, child.kind, &packet);
-                    if SPRAY {
-                        if let Some(value) = self.transitions.spray_packet_choice(child.payload) {
-                            spray_choices.push((
-                                child.target,
-                                crate::SprayPacketChoice {
-                                    payload: child.payload,
-                                    value,
-                                },
-                            ));
-                        }
-                    }
-                    #[rustfmt::skip]
-                    outbox.push(RemoteEnvelope { event: child, packet });
-                }
-            }
-            events_processed = events_processed
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(self.node.id))?;
-        }
-        #[cfg(feature = "viz")]
-        tap.close(self.node, &self.transitions);
-        if let Some(key) = self.futures.peek_key() {
-            if u128::from(key.time_ns) < exclusive_horizon_ns {
-                return Err(ExecutionError::EventBelowHorizonAfterDrain {
-                    key,
-                    exclusive_horizon_ns,
-                });
-            }
-        }
-        Ok(LpRoundWork {
-            node: self.node.id,
-            events_processed,
-            same_time_continuations,
-            fallback_classified_pushes,
-        })
-    }
-}
-/// One worker's drain buffers, reused for every LP it drains.
-#[derive(Default)]
-struct DrainScratch {
-    children: Vec<Event>,
-    outbox: Vec<RemoteEnvelope>,
-    superseded: Vec<crate::scalar::SupersededTimer>,
-    hpcc_outbound: Vec<OutboundHpccInt>,
-    /// Sprayed packet choices for remote children in this LP drain (0-cap on static images).
-    spray_choices: Vec<(NodeId, crate::SprayPacketChoice)>,
-}
-
 #[derive(Clone, Copy)]
 struct RemoteEnvelope {
     event: Event,
     packet: PacketDescriptor,
-}
-
-struct ExecutedLp {
-    work: LpRoundWork,
-    messages_exchanged: u64,
-    timing: LpExecutionTiming,
-    timing_sampled: bool,
-}
-
-#[derive(Clone)]
-struct StaticOwnerRoute {
-    remote: Sender<OwnerMessage>,
-}
-
-struct StaticOwnerIngress {
-    remote: Receiver<OwnerMessage>,
-}
-
-/// What a static worker's owner inbox carries.
-enum OwnerMessage {
-    Batch(StaticOwnerBatch),
-    /// An emptied batch handed back to the sender for reuse without a cross-thread free.
-    Returned {
-        owner: usize,
-        buffer: Vec<RemoteEnvelope>,
-    },
-    /// HPCC INT prefixes for `round`, sent immediately ahead of that round's `Batch` only when
-    /// non-empty, keeping `StaticOwnerBatch` and `OwnerMessage` at `main`'s exact byte sizes.
-    Hpcc {
-        round: u64,
-        items: Vec<OutboundHpccInt>,
-    },
-    /// Sprayed images only: the choices of the packets in the sender's next batch. A channel
-    /// keeps one sender's order, so the owner has them before it merges that batch. A separate
-    /// message keeps the batch as small as on static images.
-    #[allow(clippy::box_collection)]
-    SprayChoices(Box<Vec<(NodeId, crate::SprayPacketChoice)>>),
-}
-
-struct StaticOwnerBatch {
-    round: u64,
-    /// The sending worker, to which the owner hands the emptied buffer back.
-    source: usize,
-    envelopes: Vec<RemoteEnvelope>,
 }
 
 /// One bit per recipient. Up to 64 owners fit inline (16 B), otherwise use a thin pointer.
@@ -1098,24 +356,6 @@ impl OwnerSet {
         match self {
             Self::Inline(bits) => std::slice::from_ref(bits),
             Self::Wide(words) => words,
-        }
-    }
-
-    fn len(&self) -> u64 {
-        self.words()
-            .iter()
-            .map(|word| u64::from(word.count_ones()))
-            .sum()
-    }
-
-    /// Calls `visit` with every owner in the set, in ascending order.
-    fn for_each(&self, mut visit: impl FnMut(usize)) {
-        for (index, word) in self.words().iter().enumerate() {
-            let mut rest = *word;
-            while rest != 0 {
-                visit(index * 64 + rest.trailing_zeros() as usize);
-                rest &= rest - 1;
-            }
         }
     }
 }
@@ -1196,7 +436,8 @@ impl OwnerFrontierIndex {
         }
     }
 
-    /// A new event of a process: its entry falls to the time of `key` if that is earlier.
+    /// A new event of a process: its entry falls to the time of `key` if that is earlier. Each call
+    /// counts one probe, whether the entry changes or not.
     #[inline(always)]
     fn lower(
         &mut self,
@@ -1208,6 +449,7 @@ impl OwnerFrontierIndex {
         if owner_slot < self.index_slot.len() {
             let index = self.index_slot[owner_slot];
             if index < self.heap.len() && self.heap[index].time_ns <= key.time_ns {
+                *physical_lp_probes = physical_lp_probes.saturating_add(1);
                 return Ok(());
             }
         }
@@ -1222,21 +464,6 @@ impl OwnerFrontierIndex {
         let entry = *self.heap.first()?;
         *physical_lp_probes = physical_lp_probes.saturating_add(1);
         Some(entry)
-    }
-
-    fn pop_before(
-        &mut self,
-        exclusive_horizon_ns: u128,
-        heap_pops: &mut u64,
-        physical_lp_probes: &mut u64,
-    ) -> Option<FrontierEntry> {
-        let entry = self.peek_min(heap_pops, physical_lp_probes)?;
-        if u128::from(entry.time_ns) >= exclusive_horizon_ns {
-            return None;
-        }
-        let popped = self.remove_at(0);
-        *heap_pops = heap_pops.saturating_add(1);
-        Some(popped)
     }
 
     fn restore_heap_at(&mut self, index: usize) {
@@ -1298,31 +525,26 @@ impl OwnerFrontierIndex {
     }
 }
 
+/// The processes of one worker.
 struct WorkerShard<'image> {
     worker: usize,
     hpcc_enabled: bool,
     has_spray: bool,
-    lps: Vec<Option<CpuLp<'image>>>,
-    frontier: OwnerFrontierIndex,
-    /// Merge scratch, one mark per owned LP: whether the batch being merged has touched it.
-    merge_marks: Vec<bool>,
-    /// Merge scratch: the owned LPs the batch being merged has touched, in first-touch order.
-    merge_touched: Vec<usize>,
-    /// Drain buffers, reused for every LP.
-    drain_scratch: DrainScratch,
-    /// This round's outbound envelopes, one buffer per owner (static path).
-    outboxes: Vec<Vec<RemoteEnvelope>>,
-    /// This round's outbound HPCC INT payloads, one buffer per owner (allocated only on HPCC).
-    hpcc_outboxes: Vec<Vec<OutboundHpccInt>>,
-    /// This round's outbound spray choices, allocated only on spray images (0-cap on static).
-    spray_outboxes: Vec<Vec<(NodeId, crate::SprayPacketChoice)>>,
-    /// Emptied buffers of batches this worker sent, handed back by each owner, at most two per
-    /// owner (static path). Buffers move between workers only inside messages.
-    returned_buffers: Vec<Vec<Vec<RemoteEnvelope>>>,
+    lps: Vec<CpuLp<'image>>,
+}
+
+impl<'image> WorkerShard<'image> {
+    fn new(worker: usize, lps: Vec<CpuLp<'image>>) -> Self {
+        Self {
+            worker,
+            hpcc_enabled: lps.first().is_some_and(|lp| lp.transitions.has_hpcc()),
+            has_spray: lps.first().is_some_and(|lp| lp.transitions.has_spray()),
+            lps,
+        }
+    }
 }
 
 struct StaticPlacement {
-    workers: usize,
     owner_workers: Vec<usize>,
     owner_slots: Vec<usize>,
 }
@@ -1334,534 +556,6 @@ impl StaticPlacement {
             *self.owner_slots.get(lp_slot)?,
         ))
     }
-}
-
-#[derive(Clone, Copy)]
-enum OwnedWorkerCommand {
-    RunRound {
-        #[cfg(feature = "viz")]
-        sample: bool,
-        exclusive_horizon_ns: u128,
-        expected_inbound_batches: u64,
-    },
-    Finish {
-        expected_inbound_batches: u64,
-    },
-}
-
-enum OwnedWorkerReply<'image> {
-    Ready {
-        worker: usize,
-        minimum_ns: Option<u64>,
-    },
-    /// Copied by the coordinator on every reply. See a_round_reply_fits_its_budget.
-    RoundComplete {
-        worker: usize,
-        round: u64,
-        executed: ExecutedLps,
-        /// Owners this worker sent a remote batch to this round.
-        outbound_owners: OwnerSet,
-        /// The preceding round's batches this worker merged before this round's drain.
-        inbound: InboundMergeMetrics,
-        frontier_updates: u64,
-        heap_pops: u64,
-        physical_lp_probes: u64,
-        /// Minimum pending or sent time. Across workers this yields the
-        /// next frontier regardless of which owner currently holds each remote event.
-        minimum_ns: Option<u64>,
-        busy_ns: u64,
-    },
-    Finished {
-        worker: usize,
-        lps: Vec<CpuLp<'image>>,
-        inbound: InboundMergeMetrics,
-        /// Test hooks, in a partition: per round, the least pending time after the preceding
-        /// round's batches merged (empty outside a partition).
-        #[cfg(feature = "planner-test-hooks")]
-        post_merge_minima: Vec<Option<u64>>,
-    },
-    Failed {
-        error: ExecutionError,
-    },
-}
-
-#[allow(clippy::too_many_arguments)]
-fn owned_worker_loop<'image, const HPCC: bool, const SPRAY: bool>(
-    mut shard: WorkerShard<'image>,
-    commands: Receiver<OwnedWorkerCommand>,
-    ingress: StaticOwnerIngress,
-    routes: &[StaticOwnerRoute],
-    placement: &StaticPlacement,
-    replies: &Sender<OwnedWorkerReply<'image>>,
-    config: CpuConfig,
-    observation_mode: ObservationMode,
-    #[cfg(feature = "viz")] mut tap: impl crate::viz::Drain,
-) {
-    let mut setup_heap_pops = 0;
-    let mut setup_physical_lp_probes = 0;
-    let minimum_ns = shard
-        .frontier
-        .peek_min(&mut setup_heap_pops, &mut setup_physical_lp_probes)
-        .map(|entry| entry.time_ns);
-    #[rustfmt::skip]
-    if replies.send(OwnedWorkerReply::Ready { worker: shard.worker, minimum_ns })
-        .is_err() {
-        return;
-    };
-
-    let mut round = 0_u64;
-    let mut completed_round = None;
-    let mut pending_batches = VecDeque::new();
-    let mut pending_hpcc = Vec::new();
-    #[cfg(feature = "planner-test-hooks")]
-    let partitioned = placement.workers > config.workers;
-    #[cfg(feature = "planner-test-hooks")]
-    let mut post_merge_minima = Vec::new();
-    loop {
-        let (command, inbound) = match receive_owned_command_and_merge::<HPCC>(
-            &mut shard,
-            &commands,
-            &ingress,
-            routes,
-            &mut pending_batches,
-            &mut pending_hpcc,
-            completed_round,
-            placement,
-            config.spin_before_park,
-        ) {
-            Ok(next) => next,
-            Err(error) => {
-                let _ = replies.send(OwnedWorkerReply::Failed { error });
-                return;
-            }
-        };
-        match command {
-            OwnedWorkerCommand::RunRound {
-                exclusive_horizon_ns,
-                #[cfg(feature = "viz")]
-                sample,
-                ..
-            } => {
-                // Read the post-import minimum without changing frontier counters.
-                #[cfg(feature = "planner-test-hooks")]
-                if partitioned {
-                    post_merge_minima.push(shard.frontier.heap.first().map(|entry| entry.time_ns));
-                }
-                #[cfg(feature = "viz")]
-                tap.root(shard.frontier.heap.first().map(|entry| entry.time_ns));
-                let started = Instant::now();
-                let measure_lp_wall = observation_mode == ObservationMode::Full
-                    || round.is_multiple_of(WALL_CLOCK_SAMPLE_ROUNDS);
-                #[rustfmt::skip]
-                let drain = shard.drain_owned_round::<HPCC, SPRAY>(
-                    exclusive_horizon_ns, config.max_outbox_events_per_lp,
-                    config.fault_injection, round,
-                    placement,
-                    measure_lp_wall,
-                    config.round_records,
-                    #[cfg(feature = "viz")] &mut tap,
-                );
-                let OwnedRoundDrain {
-                    executed,
-                    frontier_updates,
-                    heap_pops,
-                    physical_lp_probes,
-                    minimum_ns,
-                } = match drain {
-                    Ok(result) => result,
-                    Err(error) => {
-                        let _ = replies.send(OwnedWorkerReply::Failed { error });
-                        return;
-                    }
-                };
-                // Workers and (in a partition) the runner that exports to the other ranks.
-                let mut outbound_owners = OwnerSet::new(placement.workers);
-                let mut next_minimum_ns = minimum_ns;
-                for (owner, route) in routes.iter().enumerate() {
-                    if shard.outboxes[owner].is_empty() {
-                        continue;
-                    }
-                    // Send this round's buffer, and keep the one the owner returned last; while
-                    // the owner has returned none, one allocation sized like this batch.
-                    let next = match shard.returned_buffers[owner].pop() {
-                        Some(buffer) => buffer,
-                        None => {
-                            #[cfg(feature = "planner-test-hooks")]
-                            count_batch_buffer(0);
-                            Vec::with_capacity(shard.outboxes[owner].len())
-                        }
-                    };
-                    let envelopes = std::mem::replace(&mut shard.outboxes[owner], next);
-                    if SPRAY && !shard.spray_outboxes[owner].is_empty() {
-                        let choices = std::mem::take(&mut shard.spray_outboxes[owner]);
-                        // A closed channel also fails the send of the batch below.
-                        let _ = route
-                            .remote
-                            .send(OwnerMessage::SprayChoices(Box::new(choices)));
-                    }
-                    outbound_owners.insert(owner);
-                    next_minimum_ns = envelopes
-                        .iter()
-                        .map(|envelope| envelope.event.key.time_ns)
-                        .chain(next_minimum_ns)
-                        .min();
-                    if HPCC {
-                        if let Some(items) = shard
-                            .hpcc_outboxes
-                            .get_mut(owner)
-                            .filter(|items| !items.is_empty())
-                            .map(std::mem::take)
-                        {
-                            if route
-                                .remote
-                                .send(OwnerMessage::Hpcc { round, items })
-                                .is_err()
-                            {
-                                let _ = replies.send(OwnedWorkerReply::Failed {
-                                    error: ExecutionError::WorkerChannelDisconnected,
-                                });
-                                return;
-                            }
-                        }
-                    }
-                    if route
-                        .remote
-                        .send(OwnerMessage::Batch(StaticOwnerBatch {
-                            round,
-                            source: shard.worker,
-                            envelopes,
-                        }))
-                        .is_err()
-                    {
-                        let _ = replies.send(OwnedWorkerReply::Failed {
-                            error: ExecutionError::WorkerChannelDisconnected,
-                        });
-                        return;
-                    }
-                }
-                #[cfg(feature = "viz")]
-                shard.respond(&mut tap, round, sample);
-                #[rustfmt::skip]
-                if replies.send(OwnedWorkerReply::RoundComplete {
-                    worker: shard.worker,
-                    round,
-                    executed,
-                    outbound_owners,
-                    inbound,
-                    frontier_updates,
-                    heap_pops,
-                    physical_lp_probes,
-                    minimum_ns: next_minimum_ns,
-                    busy_ns: elapsed_ns(started),
-                }).is_err() {
-                    return;
-                };
-                completed_round = Some((round, exclusive_horizon_ns));
-                round = match round.checked_add(1) {
-                    Some(round) => round,
-                    None => {
-                        let _ = replies.send(OwnedWorkerReply::Failed {
-                            error: ExecutionError::CounterOverflow(NodeId(0)),
-                        });
-                        return;
-                    }
-                };
-            }
-            OwnedWorkerCommand::Finish { .. } => {
-                #[cfg(feature = "viz")]
-                shard.capture(&mut tap);
-                let worker = shard.worker;
-                let lps = match shard.into_lps() {
-                    Ok(lps) => lps,
-                    Err(error) => {
-                        let _ = replies.send(OwnedWorkerReply::Failed { error });
-                        return;
-                    }
-                };
-                let _ = replies.send(OwnedWorkerReply::Finished {
-                    worker,
-                    lps,
-                    inbound,
-                    #[cfg(feature = "planner-test-hooks")]
-                    post_merge_minima,
-                });
-                return;
-            }
-        }
-    }
-}
-
-/// What a worker's merges of inbound owner batches did. A merge pops no frontier entry, so it has
-/// no heap-pop count.
-#[derive(Clone, Copy, Default)]
-struct InboundMergeMetrics {
-    frontier_updates: u64,
-    physical_lp_probes: u64,
-    busy_ns: u64,
-    batches: u64,
-    early_batches: u64,
-    early_busy_ns: u64,
-}
-
-struct OwnedRoundDrain {
-    executed: ExecutedLps,
-    frontier_updates: u64,
-    heap_pops: u64,
-    physical_lp_probes: u64,
-    minimum_ns: Option<u64>,
-}
-// The static and the sprayed worker loop both call this once per round.
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn receive_owned_command_and_merge<const HPCC: bool>(
-    shard: &mut WorkerShard<'_>,
-    commands: &Receiver<OwnedWorkerCommand>,
-    ingress: &StaticOwnerIngress,
-    routes: &[StaticOwnerRoute],
-    pending_batches: &mut VecDeque<StaticOwnerBatch>,
-    pending_hpcc: &mut Vec<(u64, Vec<OutboundHpccInt>)>,
-    completed_round: Option<(u64, u128)>,
-    placement: &StaticPlacement,
-    spin_before_park: u32,
-) -> Result<(OwnedWorkerCommand, InboundMergeMetrics), ExecutionError> {
-    let Some((completed_round, remote_floor_ns)) = completed_round else {
-        let command = receive_spin_then_park(commands, spin_before_park)
-            .map_err(|_| ExecutionError::WorkerChannelDisconnected)?;
-        if expected_inbound_batches(command) != 0 {
-            return Err(ExecutionError::WorkerChannelDisconnected);
-        }
-        return Ok((command, InboundMergeMetrics::default()));
-    };
-
-    let mut command = None;
-    let mut metrics = InboundMergeMetrics::default();
-    if HPCC && !pending_hpcc.is_empty() {
-        let mut idx = 0;
-        while idx < pending_hpcc.len() {
-            if pending_hpcc[idx].0 == completed_round {
-                let (_, mut items) = pending_hpcc.swap_remove(idx);
-                shard.merge_hpcc_int(&mut items, &|global_slot| placement.locate(global_slot))?;
-            } else {
-                idx += 1;
-            }
-        }
-    }
-    let pending_count = pending_batches.len();
-    for _ in 0..pending_count {
-        let batch = pending_batches
-            .pop_front()
-            .expect("pending batch count was captured");
-        if batch.round == completed_round {
-            merge_static_owner_batch(
-                shard,
-                batch,
-                remote_floor_ns,
-                placement,
-                true,
-                &mut metrics,
-                routes,
-            )?;
-        } else {
-            pending_batches.push_back(batch);
-        }
-    }
-    let inbox = OwnerInbox {
-        completed_round,
-        remote_floor_ns,
-        placement,
-        routes,
-    };
-    // Everything already queued first, so a buffer handed back before this wait is kept now.
-    while let Ok(message) = ingress.remote.try_recv() {
-        inbox.take::<HPCC>(
-            shard,
-            message,
-            true,
-            &mut metrics,
-            pending_batches,
-            pending_hpcc,
-        )?;
-    }
-
-    for _ in 0..spin_before_park {
-        while let Ok(message) = ingress.remote.try_recv() {
-            inbox.take::<HPCC>(
-                shard,
-                message,
-                command.is_none(),
-                &mut metrics,
-                pending_batches,
-                pending_hpcc,
-            )?;
-        }
-        if command.is_none() {
-            match commands.try_recv() {
-                Ok(next) => command = Some(next),
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => {
-                    return Err(ExecutionError::WorkerChannelDisconnected);
-                }
-            }
-        }
-        if command.is_some_and(|next| metrics.batches == expected_inbound_batches(next)) {
-            return Ok((command.expect("command presence was established"), metrics));
-        }
-        if command.is_some_and(|next| metrics.batches > expected_inbound_batches(next)) {
-            return Err(ExecutionError::WorkerChannelDisconnected);
-        }
-        spin_loop();
-    }
-
-    loop {
-        if let Some(next) = command {
-            let expected = expected_inbound_batches(next);
-            if metrics.batches == expected {
-                return Ok((next, metrics));
-            }
-            if metrics.batches > expected {
-                return Err(ExecutionError::WorkerChannelDisconnected);
-            }
-        }
-
-        let mut select = Select::new();
-        let command_index = select.recv(commands);
-        let ingress_index = select.recv(&ingress.remote);
-        let selected = select.select();
-        if selected.index() == command_index {
-            let next = selected
-                .recv(commands)
-                .map_err(|_| ExecutionError::WorkerChannelDisconnected)?;
-            if command.replace(next).is_some() {
-                return Err(ExecutionError::WorkerChannelDisconnected);
-            }
-        } else if selected.index() == ingress_index {
-            let message = selected
-                .recv(&ingress.remote)
-                .map_err(|_| ExecutionError::WorkerChannelDisconnected)?;
-            inbox.take::<HPCC>(
-                shard,
-                message,
-                command.is_none(),
-                &mut metrics,
-                pending_batches,
-                pending_hpcc,
-            )?;
-        } else {
-            unreachable!("the static wait selects only command and owner-inbox channels");
-        }
-    }
-}
-
-/// A static worker's view of its owner inbox while it waits for the next command.
-struct OwnerInbox<'wait> {
-    completed_round: u64,
-    remote_floor_ns: u128,
-    placement: &'wait StaticPlacement,
-    routes: &'wait [StaticOwnerRoute],
-}
-
-impl OwnerInbox<'_> {
-    /// Merge completed batches, hold future ones, and save returned buffers for reuse.
-    fn take<const HPCC: bool>(
-        &self,
-        shard: &mut WorkerShard<'_>,
-        message: OwnerMessage,
-        early: bool,
-        metrics: &mut InboundMergeMetrics,
-        pending_batches: &mut VecDeque<StaticOwnerBatch>,
-        pending_hpcc: &mut Vec<(u64, Vec<OutboundHpccInt>)>,
-    ) -> Result<(), ExecutionError> {
-        match message {
-            OwnerMessage::Returned { owner, buffer } => {
-                shard.keep_returned(owner, buffer);
-                Ok(())
-            }
-            OwnerMessage::SprayChoices(choices) => {
-                shard.merge_spray_choices(&choices, |slot| self.placement.locate(slot))
-            }
-            OwnerMessage::Batch(batch) if batch.round == self.completed_round => {
-                merge_static_owner_batch(
-                    shard,
-                    batch,
-                    self.remote_floor_ns,
-                    self.placement,
-                    early,
-                    metrics,
-                    self.routes,
-                )
-            }
-            OwnerMessage::Batch(batch) if batch.round == self.completed_round.saturating_add(1) => {
-                pending_batches.push_back(batch);
-                Ok(())
-            }
-            OwnerMessage::Batch(_) => Err(ExecutionError::WorkerChannelDisconnected),
-            OwnerMessage::Hpcc { round, mut items } if HPCC && round == self.completed_round => {
-                shard.merge_hpcc_int(&mut items, &|global_slot| {
-                    self.placement.locate(global_slot)
-                })
-            }
-            OwnerMessage::Hpcc { round, items }
-                if HPCC && round == self.completed_round.saturating_add(1) =>
-            {
-                pending_hpcc.push((round, items));
-                Ok(())
-            }
-            OwnerMessage::Hpcc { .. } => Err(ExecutionError::WorkerChannelDisconnected),
-        }
-    }
-}
-
-fn expected_inbound_batches(command: OwnedWorkerCommand) -> u64 {
-    match command {
-        OwnedWorkerCommand::RunRound {
-            expected_inbound_batches,
-            ..
-        }
-        | OwnedWorkerCommand::Finish {
-            expected_inbound_batches,
-        } => expected_inbound_batches,
-    }
-}
-
-fn merge_static_owner_batch(
-    shard: &mut WorkerShard<'_>,
-    batch: StaticOwnerBatch,
-    remote_floor_ns: u128,
-    placement: &StaticPlacement,
-    early: bool,
-    metrics: &mut InboundMergeMetrics,
-    routes: &[StaticOwnerRoute],
-) -> Result<(), ExecutionError> {
-    let started = Instant::now();
-    let StaticOwnerBatch {
-        source,
-        mut envelopes,
-        ..
-    } = batch;
-    // The merge leaves the batch empty; its buffer is sized by the batch it carried.
-    let carried = envelopes.len();
-    let (frontier_updates, heap_pops, physical_lp_probes) =
-        shard.merge_static_remote(&mut envelopes, remote_floor_ns, placement)?;
-    shard.give_back(source, envelopes, carried, routes);
-    debug_assert_eq!(heap_pops, 0, "a merge pops no frontier entry");
-    metrics.frontier_updates = metrics.frontier_updates.saturating_add(frontier_updates);
-    metrics.physical_lp_probes = metrics
-        .physical_lp_probes
-        .saturating_add(physical_lp_probes);
-    let busy_ns = elapsed_ns(started);
-    metrics.busy_ns = metrics.busy_ns.saturating_add(busy_ns);
-    metrics.batches = metrics
-        .batches
-        .checked_add(1)
-        .ok_or(ExecutionError::CounterOverflow(NodeId(0)))?;
-    if early {
-        metrics.early_batches = metrics
-            .early_batches
-            .checked_add(1)
-            .ok_or(ExecutionError::CounterOverflow(NodeId(0)))?;
-        metrics.early_busy_ns = metrics.early_busy_ns.saturating_add(busy_ns);
-    }
-    Ok(())
 }
 
 /// The least pending time in `minima`, and the exclusive horizon of the round that starts there:
@@ -1890,430 +584,6 @@ fn next_horizon(
         None => TIME_AFTER_U64_MAX,
     };
     Some((frontier_ns, run_end.min(lookahead_end)))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_owned_static_coordinator<'image>(
-    image: &'image SimulationImage,
-    config: CpuConfig,
-    run_end: u128,
-    minimum_lookahead_ns: Option<u64>,
-    commands: &[Sender<OwnedWorkerCommand>],
-    replies: &Receiver<OwnedWorkerReply<'image>>,
-    observation_mode: ObservationMode,
-    mut progress: Option<RoundProgress<'_>>,
-    #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
-) -> Result<CollectedCpuRun, ExecutionError> {
-    let mut minima = vec![None; config.workers];
-    let mut ready = vec![false; config.workers];
-    for _ in 0..config.workers {
-        match receive_owned_reply(replies, 0)? {
-            OwnedWorkerReply::Ready { worker, minimum_ns } if !ready[worker] => {
-                ready[worker] = true;
-                minima[worker] = minimum_ns;
-            }
-            OwnedWorkerReply::Failed { error } => return Err(error),
-            _ => return Err(ExecutionError::WorkerChannelDisconnected),
-        }
-    }
-
-    // Per-round scratch, allocated once: the coordinator allocates nothing per round.
-    let mut expected_inbound_batches = vec![0_u64; config.workers];
-    let mut completed = vec![false; config.workers];
-    let mut worker_busy_ns = vec![0_u64; config.workers];
-    let mut inbound_busy_by_worker = vec![0_u64; config.workers];
-    let mut previous_horizon = None;
-    let mut metrics = CpuMetricsCollector::new(config.round_records);
-    let mut round_number = 0_u64;
-    while let Some((frontier_ns, exclusive_horizon_ns)) =
-        next_horizon(&minima, minimum_lookahead_ns, run_end)
-    {
-        let round_start = Instant::now();
-        let horizon_advance_ns = exclusive_horizon_ns
-            .saturating_sub(previous_horizon.unwrap_or(u128::from(frontier_ns)));
-        let partition_started = Instant::now();
-        #[cfg(feature = "viz")]
-        let sample = tap.request(round_start);
-        for (worker, command) in commands.iter().enumerate() {
-            #[rustfmt::skip]
-            send_command(command, OwnedWorkerCommand::RunRound {
-                    expected_inbound_batches: expected_inbound_batches[worker],
-                    exclusive_horizon_ns, #[cfg(feature = "viz")] sample,
-                })?;
-        }
-        let coordinator_partition_ns = elapsed_ns(partition_started);
-        #[cfg(feature = "viz")]
-        tap.flush();
-        // The commands carry the previous counts. Fold replies into fresh counts.
-        let wait_started = Instant::now();
-        expected_inbound_batches.fill(0);
-        completed.fill(false);
-        worker_busy_ns.fill(0);
-        inbound_busy_by_worker.fill(0);
-        let mut executed_lps = RoundLpsGathered::new();
-        let mut inbound_frontier_updates = 0_u64;
-        let mut inbound_physical_lp_probes = 0_u64;
-        let mut inbound_batches = 0_u64;
-        let mut inbound_early_batches = 0_u64;
-        let mut inbound_early_busy_ns = 0_u64;
-        let mut frontier_updates = 0_u64;
-        let mut frontier_heap_pops = 0_u64;
-        let mut physical_lp_probes = 0_u64;
-        let mut owner_batch_messages = 0_u64;
-        for _ in 0..config.workers {
-            match receive_owned_reply(replies, config.spin_before_park)? {
-                OwnedWorkerReply::RoundComplete {
-                    worker,
-                    round,
-                    executed,
-                    outbound_owners,
-                    inbound,
-                    frontier_updates: updates,
-                    heap_pops,
-                    physical_lp_probes: probes,
-                    minimum_ns,
-                    busy_ns,
-                    ..
-                } if round == round_number && !completed[worker] => {
-                    completed[worker] = true;
-                    minima[worker] = minimum_ns;
-                    worker_busy_ns[worker] = busy_ns;
-                    executed_lps.gather(executed)?;
-                    owner_batch_messages = owner_batch_messages
-                        .checked_add(outbound_owners.len())
-                        .ok_or(ExecutionError::CounterOverflow(NodeId(0)))?;
-                    let mut overflow = false;
-                    outbound_owners.for_each(|owner| {
-                        match expected_inbound_batches[owner].checked_add(1) {
-                            Some(count) => expected_inbound_batches[owner] = count,
-                            None => overflow = true,
-                        }
-                    });
-                    if overflow {
-                        return Err(ExecutionError::CounterOverflow(NodeId(0)));
-                    }
-                    inbound_frontier_updates =
-                        inbound_frontier_updates.saturating_add(inbound.frontier_updates);
-                    inbound_physical_lp_probes =
-                        inbound_physical_lp_probes.saturating_add(inbound.physical_lp_probes);
-                    inbound_busy_by_worker[worker] = inbound.busy_ns;
-                    inbound_batches = inbound_batches.saturating_add(inbound.batches);
-                    inbound_early_batches =
-                        inbound_early_batches.saturating_add(inbound.early_batches);
-                    inbound_early_busy_ns =
-                        inbound_early_busy_ns.saturating_add(inbound.early_busy_ns);
-                    frontier_updates = frontier_updates.saturating_add(updates);
-                    frontier_heap_pops = frontier_heap_pops.saturating_add(heap_pops);
-                    physical_lp_probes = physical_lp_probes.saturating_add(probes);
-                }
-                OwnedWorkerReply::Failed { error } => return Err(error),
-                _ => return Err(ExecutionError::WorkerChannelDisconnected),
-            }
-        }
-        #[cfg(feature = "viz")]
-        tap.completed();
-        let worker_wait_ns = elapsed_ns(wait_started);
-        // Charge inbox work to its producing round, keeping elapsed time on this wake.
-        if let Some(previous) = round_number
-            .checked_sub(1)
-            .and_then(|round| metrics.retained_mut(round))
-        {
-            previous.semantic.frontier_updates = previous
-                .semantic
-                .frontier_updates
-                .saturating_add(inbound_frontier_updates);
-            previous.semantic.physical_lp_probes = previous
-                .semantic
-                .physical_lp_probes
-                .saturating_add(inbound_physical_lp_probes);
-            previous.owner_batches_merged = previous
-                .owner_batches_merged
-                .saturating_add(inbound_batches);
-            previous.early_owner_batches_merged = previous
-                .early_owner_batches_merged
-                .saturating_add(inbound_early_batches);
-            previous.owner_merge_ns = previous.owner_merge_ns.saturating_add(
-                inbound_busy_by_worker
-                    .iter()
-                    .copied()
-                    .fold(0_u64, u64::saturating_add),
-            );
-            previous.early_owner_merge_ns = previous
-                .early_owner_merge_ns
-                .saturating_add(inbound_early_busy_ns);
-            add_worker_merge_timings(previous, &inbound_busy_by_worker);
-        }
-        // The exchange (next minima and per-owner batch counts) was folded into the replies.
-        let coordinator_exchange_ns = 0;
-        let round_lps = match metrics.records() {
-            CpuRoundRecords::PerRound => per_round_lps(executed_lps.per_lp)?,
-            CpuRoundRecords::Totals => tallied_round_lps(executed_lps.tally),
-        };
-        #[cfg(feature = "viz")]
-        round_lps.publish(&mut tap, round_number, frontier_ns, exclusive_horizon_ns);
-        let RoundLps {
-            lp_work,
-            lp_timings,
-            events_processed,
-            active_lp_count,
-            max_work,
-            messages_exchanged,
-            lp_time_parallel_efficiency,
-            lists,
-        } = round_lps;
-        let parallel_efficiency = if active_lp_count == 0 || max_work == 0 {
-            1.0
-        } else {
-            events_processed as f64 / (active_lp_count as f64 * max_work as f64)
-        };
-        let worker_parallel_efficiency = efficiency(worker_busy_ns.iter().copied(), config.workers);
-        let round_wall_time_ns = elapsed_ns(round_start);
-        let mut worker_timings = metrics.worker_timings_buffer(config.workers);
-        worker_timings.extend(worker_busy_ns.iter().copied().enumerate().map(
-            |(worker, busy_ns)| WorkerRoundTiming {
-                worker,
-                busy_ns,
-                idle_ns: round_wall_time_ns.saturating_sub(busy_ns),
-            },
-        ));
-        let total_worker_busy = worker_busy_ns
-            .iter()
-            .copied()
-            .fold(0_u128, |total, busy| total + u128::from(busy));
-        let available_worker_time =
-            u128::from(round_wall_time_ns).saturating_mul(config.workers as u128);
-        let worker_utilization = if available_worker_time == 0 {
-            1.0
-        } else {
-            total_worker_busy as f64 / available_worker_time as f64
-        };
-        metrics.push(
-            round_number,
-            CpuRoundMetrics {
-                semantic: RoundMetrics {
-                    frontier_ns,
-                    exclusive_horizon_ns,
-                    horizon_advance_ns,
-                    events_processed,
-                    active_lp_count,
-                    lp_work,
-                    parallel_efficiency,
-                    messages_exchanged,
-                    frontier_updates,
-                    frontier_heap_pops,
-                    physical_lp_probes,
-                },
-                owner_batch_messages,
-                worker_wake_messages: config.workers as u64,
-                worker_completion_messages: config.workers as u64,
-                owner_delivery_messages: owner_batch_messages,
-                owner_batches_merged: 0,
-                early_owner_batches_merged: 0,
-                owner_merge_ns: 0,
-                early_owner_merge_ns: 0,
-                lp_timings,
-                worker_timings,
-                lp_time_parallel_efficiency,
-                worker_parallel_efficiency,
-                worker_utilization,
-                coordinator_partition_ns,
-                worker_wait_ns,
-                coordinator_exchange_ns,
-                round_wall_time_ns,
-            },
-            lists,
-        )?;
-        if let Some(progress) = &mut progress {
-            progress.completed(exclusive_horizon_ns, events_processed);
-        }
-        previous_horizon = Some(exclusive_horizon_ns);
-        round_number = round_number
-            .checked_add(1)
-            .ok_or(ExecutionError::CounterOverflow(NodeId(0)))?;
-    }
-    for (worker, command) in commands.iter().enumerate() {
-        send_command(
-            command,
-            OwnedWorkerCommand::Finish {
-                expected_inbound_batches: expected_inbound_batches[worker],
-            },
-        )?;
-    }
-    #[cfg(feature = "viz")]
-    tap.flush();
-    let mut lps = Vec::with_capacity(image.nodes.len());
-    let mut finished = vec![false; config.workers];
-    let mut inbound_frontier_updates = 0_u64;
-    let mut inbound_physical_lp_probes = 0_u64;
-    inbound_busy_by_worker.fill(0);
-    let mut inbound_batches = 0_u64;
-    let mut inbound_early_batches = 0_u64;
-    let mut inbound_early_busy_ns = 0_u64;
-    for _ in 0..config.workers {
-        match receive_owned_reply(replies, 0)? {
-            #[rustfmt::skip]
-            OwnedWorkerReply::Finished {
-                worker, lps: worker_lps, inbound, ..
-            } if !finished[worker] => {
-                finished[worker] = true;
-                lps.extend(worker_lps);
-                inbound_frontier_updates =
-                    inbound_frontier_updates.saturating_add(inbound.frontier_updates);
-                inbound_physical_lp_probes =
-                    inbound_physical_lp_probes.saturating_add(inbound.physical_lp_probes);
-                inbound_busy_by_worker[worker] = inbound.busy_ns;
-                inbound_batches = inbound_batches.saturating_add(inbound.batches);
-                inbound_early_batches = inbound_early_batches.saturating_add(inbound.early_batches);
-                inbound_early_busy_ns = inbound_early_busy_ns.saturating_add(inbound.early_busy_ns);
-            }
-            OwnedWorkerReply::Failed { error } => return Err(error),
-            _ => return Err(ExecutionError::WorkerChannelDisconnected),
-        }
-    }
-    // Messages at or beyond run_end are merged only for final-state assembly.
-    if let Some(last) = round_number
-        .checked_sub(1)
-        .and_then(|round| metrics.retained_mut(round))
-    {
-        last.semantic.frontier_updates = last
-            .semantic
-            .frontier_updates
-            .saturating_add(inbound_frontier_updates);
-        last.semantic.physical_lp_probes = last
-            .semantic
-            .physical_lp_probes
-            .saturating_add(inbound_physical_lp_probes);
-        last.owner_batches_merged = last.owner_batches_merged.saturating_add(inbound_batches);
-        last.early_owner_batches_merged = last
-            .early_owner_batches_merged
-            .saturating_add(inbound_early_batches);
-        last.owner_merge_ns = last.owner_merge_ns.saturating_add(
-            inbound_busy_by_worker
-                .iter()
-                .copied()
-                .fold(0_u64, u64::saturating_add),
-        );
-        last.early_owner_merge_ns = last
-            .early_owner_merge_ns
-            .saturating_add(inbound_early_busy_ns);
-        add_worker_merge_timings(last, &inbound_busy_by_worker);
-    }
-    Ok(CollectedCpuRun {
-        result: assemble_result(image, lps, observation_mode)?,
-        metrics,
-    })
-}
-
-/// One round's per-LP outcome as the coordinator records it.
-struct RoundLps {
-    lp_work: Vec<LpRoundWork>,
-    lp_timings: Vec<LpExecutionTiming>,
-    events_processed: u64,
-    active_lp_count: usize,
-    max_work: u64,
-    messages_exchanged: u64,
-    lp_time_parallel_efficiency: f64,
-    lists: RoundLists,
-}
-
-/// `PerRound`: every executed LP's record, sorted by node.
-fn per_round_lps(executed_lps: Vec<ExecutedLp>) -> Result<RoundLps, ExecutionError> {
-    let mut lp_work = Vec::with_capacity(executed_lps.len());
-    let mut lp_timings = Vec::new();
-    let mut events_processed = 0_u64;
-    let mut messages_exchanged = 0_u64;
-    for executed in executed_lps {
-        events_processed = events_processed
-            .checked_add(executed.work.events_processed)
-            .ok_or(ExecutionError::CounterOverflow(executed.work.node))?;
-        messages_exchanged = messages_exchanged
-            .checked_add(executed.messages_exchanged)
-            .ok_or(ExecutionError::CounterOverflow(executed.work.node))?;
-        lp_work.push(executed.work);
-        if executed.timing_sampled {
-            lp_timings.push(executed.timing);
-        }
-    }
-    radix_sort_by_node(&mut lp_work, |work| work.node);
-    radix_sort_by_node(&mut lp_timings, |timing| timing.node);
-    let active_lp_count = lp_work.len();
-    let max_work = lp_work
-        .iter()
-        .map(|work| work.events_processed)
-        .max()
-        .unwrap_or(0);
-    let lp_time_parallel_efficiency = efficiency(
-        lp_timings.iter().map(|timing| timing.busy_ns),
-        active_lp_count,
-    );
-    Ok(RoundLps {
-        lp_work,
-        lp_timings,
-        events_processed,
-        active_lp_count,
-        max_work,
-        messages_exchanged,
-        lp_time_parallel_efficiency,
-        lists: RoundLists::default(),
-    })
-}
-
-/// `Totals`: the workers' tallies, folded; no per-LP list.
-fn tallied_round_lps(tally: RoundTally) -> RoundLps {
-    RoundLps {
-        lp_work: Vec::new(),
-        lp_timings: Vec::new(),
-        events_processed: tally.events,
-        active_lp_count: tally.active_lps as usize,
-        max_work: tally.max_lp_events,
-        messages_exchanged: tally.messages,
-        lp_time_parallel_efficiency: efficiency_of(
-            u128::from(tally.lp_busy_ns),
-            tally.lp_busy_max_ns,
-            tally.active_lps as usize,
-        ),
-        lists: RoundLists {
-            max_lp_events: tally.max_lp_events,
-            same_time_continuations: u128::from(tally.same_time_continuations),
-            timed_lps: u64::from(tally.timed_lps),
-            lp_busy_ns: u128::from(tally.lp_busy_ns),
-        },
-    }
-}
-
-/// Adds each worker's late owner-merge time to `round`'s worker timings, then recomputes the
-/// round's worker efficiency and utilization once, from the final timings.
-fn add_worker_merge_timings(round: &mut CpuRoundMetrics, busy_by_worker: &[u64]) {
-    let mut changed = false;
-    for (worker, busy_ns) in busy_by_worker.iter().copied().enumerate() {
-        if busy_ns == 0 {
-            continue;
-        }
-        let Some(timing) = round.worker_timings.get_mut(worker) else {
-            continue;
-        };
-        timing.busy_ns = timing.busy_ns.saturating_add(busy_ns);
-        timing.idle_ns = round.round_wall_time_ns.saturating_sub(timing.busy_ns);
-        changed = true;
-    }
-    if !changed {
-        return;
-    }
-    round.worker_parallel_efficiency = efficiency(
-        round.worker_timings.iter().map(|timing| timing.busy_ns),
-        round.worker_timings.len(),
-    );
-    let total_busy = round
-        .worker_timings
-        .iter()
-        .fold(0_u128, |total, timing| total + u128::from(timing.busy_ns));
-    let available =
-        u128::from(round.round_wall_time_ns).saturating_mul(round.worker_timings.len() as u128);
-    round.worker_utilization = if available == 0 {
-        1.0
-    } else {
-        total_busy as f64 / available as f64
-    };
 }
 
 fn build_lps<'image>(
@@ -2627,11 +897,10 @@ fn place_static_ownership<'image>(
         .into_iter()
         .enumerate()
         .map(|(worker, lps)| WorkerShard::new(worker, lps))
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect();
     Ok((
         shards,
         StaticPlacement {
-            workers: workers + usize::from(foreign_owner),
             owner_workers,
             owner_slots,
         },
@@ -3166,41 +1435,7 @@ fn add_summary_checked(
     Ok(())
 }
 
-fn radix_sort_by_node<T: Copy>(items: &mut Vec<T>, node: impl Fn(T) -> NodeId + Copy) {
-    if items.len() < 2 {
-        return;
-    }
-    let mut scratch = vec![items[0]; items.len()];
-    for pass in 0..8 {
-        let mut counts = [0_usize; 256];
-        for item in items.iter().copied() {
-            let byte = ((node(item).0 >> (pass * 8)) & 0xff) as u8;
-            counts[usize::from(byte)] += 1;
-        }
-        let mut offset = 0;
-        for count in &mut counts {
-            let next = offset + *count;
-            *count = offset;
-            offset = next;
-        }
-        for item in items.iter().copied() {
-            let byte = ((node(item).0 >> (pass * 8)) & 0xff) as u8;
-            let index = usize::from(byte);
-            scratch[counts[index]] = item;
-            counts[index] += 1;
-        }
-        std::mem::swap(items, &mut scratch);
-    }
-}
-
-fn efficiency(values: impl Iterator<Item = u64>, count: usize) -> f64 {
-    let (total, maximum) = values.fold((0_u128, 0_u64), |(total, maximum), value| {
-        (total + u128::from(value), maximum.max(value))
-    });
-    efficiency_of(total, maximum, count)
-}
-
-/// `efficiency` of values with this sum and maximum.
+/// The share of `maximum` that `count` values with this sum use on average.
 fn efficiency_of(total: u128, maximum: u64, count: usize) -> f64 {
     if count == 0 || maximum == 0 {
         1.0
@@ -3229,33 +1464,6 @@ fn receive_spin_then_park<T>(
         }
     }
     receiver.recv()
-}
-
-fn send_command<T>(sender: &Sender<T>, command: T) -> Result<(), ExecutionError> {
-    sender
-        .send(command)
-        .map_err(|_| ExecutionError::WorkerChannelDisconnected)
-}
-
-fn receive_owned_reply<'image>(
-    receiver: &Receiver<OwnedWorkerReply<'image>>,
-    spin_before_park: u32,
-) -> Result<OwnedWorkerReply<'image>, ExecutionError> {
-    receive_spin_then_park(receiver, spin_before_park)
-        .map_err(|_| ExecutionError::WorkerChannelDisconnected)
-}
-
-fn drain_owned_worker_errors(
-    receiver: &Receiver<OwnedWorkerReply<'_>>,
-    initial: ExecutionError,
-) -> ExecutionError {
-    let mut selected = initial;
-    while let Ok(reply) = receiver.recv() {
-        if let OwnedWorkerReply::Failed { error } = reply {
-            selected = prefer_worker_error(selected, error);
-        }
-    }
-    selected
 }
 
 fn prefer_worker_error(current: ExecutionError, candidate: ExecutionError) -> ExecutionError {
@@ -3288,40 +1496,9 @@ fn node_slot(image: &SimulationImage, node: NodeId) -> Option<usize> {
         .filter(|slot| image.nodes.get(*slot).is_some_and(|entry| entry.id == node))
 }
 
-impl<'image> WorkerShard<'image> {
-    fn new(worker: usize, lps: Vec<CpuLp<'image>>) -> Result<Self, ExecutionError> {
-        let mut frontier = OwnerFrontierIndex::new(lps.len());
-        let mut setup_physical_lp_probes = 0;
-        for (owner_slot, lp) in lps.iter().enumerate() {
-            frontier.update(
-                owner_slot,
-                lp.node.id,
-                lp.next_key(),
-                &mut setup_physical_lp_probes,
-            )?;
-        }
-        let lp_count = lps.len();
-        let hpcc_enabled = lps.first().is_some_and(|lp| lp.transitions.has_hpcc());
-        let has_spray = lps.first().is_some_and(|lp| lp.transitions.has_spray());
-        Ok(Self {
-            worker,
-            hpcc_enabled,
-            has_spray,
-            lps: lps.into_iter().map(Some).collect(),
-            frontier,
-            merge_marks: vec![false; lp_count],
-            merge_touched: Vec::new(),
-            drain_scratch: DrainScratch::default(),
-            outboxes: Vec::new(),
-            hpcc_outboxes: Vec::new(),
-            spray_outboxes: Vec::new(),
-            returned_buffers: Vec::new(),
-        })
-    }
-}
-
 #[cfg(test)]
-use crate::{Backend, validate};
+use std::collections::VecDeque;
+
 #[cfg(test)]
 use crate::{
     ConstantGenerator, EventKind, FlowDescriptor, FlowGeneratorState, FlowId,
@@ -3573,308 +1750,6 @@ pub(crate) fn target_interleaved_outbox_image() -> SimulationImage {
     }
 }
 
-/// The executor's unit-test binary counts the allocations each thread makes, for the merge
-/// allocation guard below. Library builds and integration tests do not see it.
-#[cfg(test)]
-mod test_allocations {
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::cell::Cell;
-
-    thread_local! {
-        static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
-    }
-
-    pub(super) fn allocations() -> u64 {
-        ALLOCATIONS.with(Cell::get)
-    }
-
-    struct ThreadCounting;
-
-    // SAFETY: every method forwards to `System` unchanged and only adds bookkeeping.
-    unsafe impl GlobalAlloc for ThreadCounting {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            let _ = ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
-            // SAFETY: forwarded with the caller's layout.
-            unsafe { System.alloc(layout) }
-        }
-
-        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-            let _ = ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
-            // SAFETY: forwarded with the caller's layout.
-            unsafe { System.alloc_zeroed(layout) }
-        }
-
-        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-            // SAFETY: forwarded with the caller's pointer and layout.
-            unsafe { System.dealloc(pointer, layout) }
-        }
-
-        unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-            let _ = ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
-            // SAFETY: forwarded with the caller's pointer, layout and size.
-            unsafe { System.realloc(pointer, layout, new_size) }
-        }
-    }
-
-    #[global_allocator]
-    static ALLOCATOR: ThreadCounting = ThreadCounting;
-}
-
-/// First outbox from the three-LP shard, with one envelope per receiver.
-#[cfg(test)]
-fn merge_test_shard(
-    image: &SimulationImage,
-) -> (WorkerShard<'_>, StaticPlacement, [RemoteEnvelope; 2]) {
-    let mut source = build_lps(image, ObservationMode::Summary)
-        .unwrap()
-        .into_iter()
-        .next()
-        .unwrap();
-    let mut scratch = DrainScratch::default();
-    #[rustfmt::skip]
-    source.drain_with_mode::<false, false, false>(&mut scratch, 4, None, None, 0, 0, #[cfg(feature = "viz")] &mut ()).unwrap();
-    let outbox = scratch.outbox;
-    let template = |target: u64| {
-        *outbox
-            .iter()
-            .find(|envelope| envelope.event.target == NodeId(target))
-            .expect("LP 0 sends to LPs 1 and 2")
-    };
-    let templates = [template(1), template(2)];
-    let lps = build_lps(image, ObservationMode::Summary).unwrap();
-    let config = CpuConfig {
-        workers: 1,
-        ..CpuConfig::default()
-    };
-    let (mut shards, placement) = partition_static_ownership(lps, image, config).unwrap();
-    (shards.remove(0), placement, templates)
-}
-
-/// `count` envelopes for LPs 1 and 2 alternately, with fresh keys from `first_seq`; with
-/// `distinct_payloads`, each carries its own packet identity.
-#[cfg(test)]
-fn merge_test_batch(
-    templates: [RemoteEnvelope; 2],
-    count: u64,
-    first_seq: u64,
-    distinct_payloads: bool,
-) -> Vec<RemoteEnvelope> {
-    (0..count)
-        .map(|index| {
-            let mut envelope = templates[(index % 2) as usize];
-            let seq = first_seq + index;
-            envelope.event.key.time_ns = 1_000 + seq;
-            envelope.event.key.origin_seq = seq;
-            if distinct_payloads {
-                envelope.event.payload = PayloadId(1_000_000 + seq);
-                envelope.packet.id = envelope.event.payload;
-            }
-            envelope
-        })
-        .collect()
-}
-
-/// A deterministic shuffle (xorshift Fisher-Yates).
-#[cfg(test)]
-fn merge_test_shuffle(batch: &mut [RemoteEnvelope], mut state: u64) {
-    for index in (1..batch.len()).rev() {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        batch.swap(index, (state % (index as u64 + 1)) as usize);
-    }
-}
-
-/// Owners merge batches in arrival order. Shuffling a batch must preserve the queue drained
-/// in key order, resident packets, frontier minimum and frontier counts of a target-then-key merge.
-#[cfg(test)]
-#[test]
-fn a_shuffled_batch_merges_to_the_same_queues_stores_and_frontier() {
-    let image = target_interleaved_outbox_image();
-    let outcome = |order: &dyn Fn(&mut Vec<RemoteEnvelope>)| {
-        let (mut shard, placement, templates) = merge_test_shard(&image);
-        let mut batch = merge_test_batch(templates, 600, 100, true);
-        let payloads = batch
-            .iter()
-            .map(|envelope| envelope.event.payload)
-            .collect::<Vec<_>>();
-        order(&mut batch);
-        let counts = shard
-            .merge_static_remote(&mut batch, 0, &placement)
-            .unwrap();
-        let mut probes = 0;
-        let mut pops = 0;
-        let frontier = shard.frontier.peek_min(&mut pops, &mut probes);
-        let mut queues = Vec::new();
-        let mut packets = Vec::new();
-        for lp in shard.lps.iter_mut().map(|lp| lp.as_mut().unwrap()) {
-            for payload in &payloads {
-                packets.push(lp.transitions.packet_descriptor(*payload).ok());
-            }
-            queues.push(std::mem::take(&mut lp.futures).into_sorted_vec().unwrap());
-        }
-        (counts, frontier, queues, packets)
-    };
-    let sorted = outcome(&|batch| batch.sort_by_key(|e| (e.event.target, e.event.key)));
-    for seed in [1, 7, 0x2545_f491_4f6c_dd1d] {
-        let shuffled = outcome(&|batch| merge_test_shuffle(batch, seed));
-        assert_eq!(shuffled.0, sorted.0, "frontier counts, seed {seed}");
-        assert_eq!(shuffled.1, sorted.1, "frontier minimum, seed {seed}");
-        assert_eq!(shuffled.2, sorted.2, "LP queues, seed {seed}");
-        assert_eq!(shuffled.3, sorted.3, "resident packets, seed {seed}");
-    }
-    assert!(sorted.2.iter().map(Vec::len).sum::<usize>() >= 600);
-}
-
-/// Once the queue and store have enough capacity, merging 1,000 shuffled envelopes allocates
-/// nothing. A stable sort would allocate a scratch buffer.
-#[cfg(test)]
-#[test]
-fn a_warm_merge_allocates_nothing() {
-    let image = target_interleaved_outbox_image();
-    let (mut shard, placement, templates) = merge_test_shard(&image);
-    let mut first = merge_test_batch(templates, 1_000, 100, false);
-    shard
-        .merge_static_remote(&mut first, 0, &placement)
-        .unwrap();
-    for lp in shard.lps.iter_mut().map(|lp| lp.as_mut().unwrap()) {
-        while lp.futures.pop().unwrap().is_some() {}
-    }
-    let mut second = merge_test_batch(templates, 1_000, 5_000, false);
-    merge_test_shuffle(&mut second, 3);
-    let before = test_allocations::allocations();
-    shard
-        .merge_static_remote(&mut second, 0, &placement)
-        .unwrap();
-    let allocations = test_allocations::allocations() - before;
-    assert_eq!(allocations, 0, "a warm merge of 1,000 envelopes allocated");
-}
-
-#[cfg(test)]
-#[test]
-fn cpu_channel_and_lp_sizes_keep_main_budget() {
-    assert_eq!(std::mem::size_of::<StaticOwnerBatch>(), 40);
-    assert_eq!(std::mem::size_of::<OwnerMessage>(), 40);
-    // Test hooks add probes to `TransitionState`, whose production size is at most 512 B.
-    let probes = std::mem::size_of::<TransitionState<'static>>().saturating_sub(512);
-    let size = std::mem::size_of::<CpuLp<'static>>();
-    assert!(size <= 608 + probes, "CpuLp grew to {size} B");
-}
-
-/// The owner reuses a batch buffer at its current capacity up to four times the batch length
-/// (counting at least 64 envelopes). Above that threshold it requests twice that length.
-#[cfg(test)]
-#[test]
-fn a_returned_batch_buffer_keeps_its_capacity_unless_far_larger_than_its_batch() {
-    let image = target_interleaved_outbox_image();
-    // (batch length, buffer capacity, least and most capacity kept)
-    for (length, capacity, least, most) in [
-        (300, 400, 400, 400),
-        (300, 10_000, 300, 1_200),
-        (10, 200, 200, 200),
-        (10, 1_000, 10, 256),
-    ] {
-        let (mut shard, placement, templates) = merge_test_shard(&image);
-        shard.returned_buffers.resize_with(1, Vec::new);
-        let mut envelopes = Vec::with_capacity(capacity);
-        envelopes.extend(merge_test_batch(templates, length, 100, false));
-        let batch = StaticOwnerBatch {
-            round: 0,
-            source: 0,
-            envelopes,
-        };
-        let mut metrics = InboundMergeMetrics::default();
-        merge_static_owner_batch(&mut shard, batch, 0, &placement, true, &mut metrics, &[])
-            .unwrap();
-        let kept = shard.returned_buffers[0][0].capacity();
-        assert!(
-            (least..=most).contains(&kept),
-            "a {length}-envelope batch in a {capacity}-envelope buffer kept {kept}"
-        );
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn one_lp_outbox_is_event_key_ordered_not_target_major() {
-    let image = target_interleaved_outbox_image();
-    validate(&image, Backend::Scalar).unwrap();
-    validate(&image, Backend::Cpu { workers: 1 }).unwrap();
-    let mut source = build_lps(&image, ObservationMode::Summary)
-        .unwrap()
-        .into_iter()
-        .next()
-        .unwrap();
-    let mut scratch = DrainScratch::default();
-    #[rustfmt::skip]
-    let work = source.drain_with_mode::<false, false, false>(&mut scratch, 4, None, None, 0, 0, #[cfg(feature = "viz")] &mut ()).unwrap();
-    let outbox = scratch.outbox;
-
-    assert_eq!(
-        work,
-        LpRoundWork {
-            node: NodeId(0),
-            events_processed: 9,
-            same_time_continuations: 2,
-            fallback_classified_pushes: 0,
-        }
-    );
-    assert_eq!(
-        outbox
-            .iter()
-            .map(|envelope| {
-                (
-                    envelope.event.target,
-                    envelope.event.payload,
-                    envelope.event.key,
-                )
-            })
-            .collect::<Vec<_>>(),
-        vec![
-            (
-                NodeId(2),
-                PayloadId(0),
-                EventKey {
-                    time_ns: 1,
-                    phase: event_phase(EventKind::RemoteArrival),
-                    origin_node: NodeId(0),
-                    origin_seq: 5,
-                },
-            ),
-            (
-                NodeId(1),
-                PayloadId(5),
-                EventKey {
-                    time_ns: 2,
-                    phase: event_phase(EventKind::RemoteArrival),
-                    origin_node: NodeId(0),
-                    origin_seq: 8,
-                },
-            ),
-            (
-                NodeId(2),
-                PayloadId(10),
-                EventKey {
-                    time_ns: 3,
-                    phase: event_phase(EventKind::RemoteArrival),
-                    origin_node: NodeId(0),
-                    origin_seq: 11,
-                },
-            ),
-        ]
-    );
-    assert!(
-        outbox
-            .windows(2)
-            .all(|pair| pair[0].event.key < pair[1].event.key)
-    );
-    assert!(
-        (outbox[0].event.target, outbox[0].event.key)
-            > (outbox[1].event.target, outbox[1].event.key)
-    );
-    // Per-target runs retain key order, but one LP's outbox can interleave targets.
-}
-
 #[test]
 fn route_load_estimator_uses_only_declared_routes_and_generator_rates() {
     let mut image = target_interleaved_outbox_image();
@@ -3986,16 +1861,6 @@ fn sprayed_flows_of_one_switch_pair_keep_their_own_host_links() {
     assert_eq!(loads, [5, 9, 0, 0, 0, 0, 3, 5, 8, 8, 0, 0, 0, 8, 0, 8]);
 }
 
-/// The coordinator copies a reply on every worker wake, so its size matters on every round.
-#[test]
-fn a_round_reply_fits_its_budget() {
-    assert!(
-        std::mem::size_of::<OwnedWorkerReply<'static>>() <= 192,
-        "OwnedWorkerReply is {} B",
-        std::mem::size_of::<OwnedWorkerReply<'static>>()
-    );
-}
-
 /// Every LP carries one `CpuLp`; keep per-feature flags out of it so non-Swift runs stay at
 /// `main`'s 608 B per-LP footprint.
 #[cfg(target_pointer_width = "64")]
@@ -4023,10 +1888,9 @@ fn owner_sets_hold_every_owner_inline_and_wide() {
             set.insert(*owner);
             set.insert(*owner);
         }
-        let mut seen = Vec::new();
-        set.for_each(|owner| seen.push(owner));
+        let bit = |owner: usize| set.words()[owner / 64] >> (owner % 64) & 1 == 1;
+        let seen = (0..workers).filter(|owner| bit(*owner)).collect::<Vec<_>>();
         assert_eq!(seen, owners, "workers={workers}");
-        assert_eq!(set.len(), owners.len() as u64);
     }
 }
 
@@ -4065,342 +1929,6 @@ fn indexed_frontier_updates_remove_and_reinsert_without_stale_entries() {
     assert_eq!(frontier.index_slot[1], 0, "NodeId breaks equal-time ties");
 }
 
-impl<'image> WorkerShard<'image> {
-    #[allow(clippy::too_many_arguments)]
-    fn drain_owned_round<const HPCC: bool, const SPRAY: bool>(
-        &mut self,
-        exclusive_horizon_ns: u128,
-        outbox_capacity: Option<usize>,
-        fault: Option<CpuFaultInjection>,
-        round: u64,
-        placement: &StaticPlacement,
-        measure_lp_wall: bool,
-        records: CpuRoundRecords,
-        #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
-    ) -> Result<OwnedRoundDrain, ExecutionError> {
-        let round_started = measure_lp_wall.then(Instant::now);
-        let mut executed = ExecutedLps::new(records);
-        if self.outboxes.len() != placement.workers {
-            self.outboxes.resize_with(placement.workers, Vec::new);
-            self.returned_buffers
-                .resize_with(placement.workers, Vec::new);
-        }
-        if SPRAY && self.spray_outboxes.len() != placement.workers {
-            self.spray_outboxes.resize_with(placement.workers, Vec::new);
-        }
-        let mut frontier_updates = 0_u64;
-        let mut heap_pops = 0_u64;
-        let mut physical_lp_probes = 0_u64;
-        let mut dispatch_order = 0_u64;
-
-        while let Some(entry) = self.frontier.pop_before(
-            exclusive_horizon_ns,
-            &mut heap_pops,
-            &mut physical_lp_probes,
-        ) {
-            let lp_started = measure_lp_wall.then(Instant::now);
-            let started_after_ns = match (lp_started, round_started) {
-                (Some(lp_started), Some(round_started)) => {
-                    duration_ns(lp_started.saturating_duration_since(round_started))
-                }
-                _ => 0,
-            };
-            physical_lp_probes = physical_lp_probes.saturating_add(1);
-            let lp = self.lps[entry.owner_slot]
-                .as_mut()
-                .expect("a live frontier entry owns a resident static LP");
-            // Lowering refuses Swift flows in a sprayed image. A static LP checks its own tag.
-            #[rustfmt::skip]
-            let work = if !HPCC && !SPRAY && lp.transitions.has_swift() {
-                lp.drain_with_mode::<false, false, true>(
-                    &mut self.drain_scratch, exclusive_horizon_ns, outbox_capacity,
-                    fault, self.worker, round,
-                    #[cfg(feature = "viz")] tap,
-                )
-            } else {
-                lp.drain_with_mode::<HPCC, SPRAY, false>(
-                    &mut self.drain_scratch, exclusive_horizon_ns, outbox_capacity,
-                    fault, self.worker, round,
-                    #[cfg(feature = "viz")] tap,
-                )
-            }?;
-            let outbox = &mut self.drain_scratch.outbox;
-            let messages_exchanged = u64::try_from(outbox.len())
-                .map_err(|_| ExecutionError::CounterOverflow(lp.node.id))?;
-            for envelope in outbox.drain(..) {
-                let target_slot = usize::try_from(envelope.event.target.0)
-                    .map_err(|_| ExecutionError::UnknownNode(envelope.event.target))?;
-                let (owner_worker, _) = placement
-                    .locate(target_slot)
-                    .ok_or(ExecutionError::UnknownNode(envelope.event.target))?;
-                self.outboxes[owner_worker].push(envelope);
-            }
-            if HPCC && !self.drain_scratch.hpcc_outbound.is_empty() {
-                if self.hpcc_outboxes.len() != placement.workers {
-                    self.hpcc_outboxes.resize_with(placement.workers, Vec::new);
-                }
-                for item in self.drain_scratch.hpcc_outbound.drain(..) {
-                    let target_slot = usize::try_from(item.target.0)
-                        .map_err(|_| ExecutionError::UnknownNode(item.target))?;
-                    let (owner_worker, _) = placement
-                        .locate(target_slot)
-                        .ok_or(ExecutionError::UnknownNode(item.target))?;
-                    self.hpcc_outboxes[owner_worker].push(item);
-                }
-            }
-            if SPRAY {
-                for (target, choice) in self.drain_scratch.spray_choices.drain(..) {
-                    let target_slot = usize::try_from(target.0)
-                        .map_err(|_| ExecutionError::UnknownNode(target))?;
-                    let (owner_worker, _) = placement
-                        .locate(target_slot)
-                        .ok_or(ExecutionError::UnknownNode(target))?;
-                    self.spray_outboxes[owner_worker].push((target, choice));
-                }
-            }
-            let node = lp.node.id;
-            let next = lp.next_key();
-            let timing = LpExecutionTiming {
-                node,
-                worker: self.worker,
-                dispatch_order,
-                started_after_ns,
-                busy_ns: lp_started.map_or(0, elapsed_ns),
-            };
-            dispatch_order = dispatch_order
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(node))?;
-            executed.record(ExecutedLp {
-                work,
-                messages_exchanged,
-                timing,
-                timing_sampled: measure_lp_wall,
-            })?;
-            self.frontier
-                .update(entry.owner_slot, node, next, &mut physical_lp_probes)?;
-            frontier_updates = frontier_updates.saturating_add(1);
-        }
-
-        let minimum_ns = self
-            .frontier
-            .peek_min(&mut heap_pops, &mut physical_lp_probes)
-            .map(|entry| entry.time_ns);
-        if minimum_ns.is_some_and(|time_ns| u128::from(time_ns) < exclusive_horizon_ns) {
-            let entry = self
-                .frontier
-                .peek_min(&mut heap_pops, &mut physical_lp_probes)
-                .expect("minimum was established");
-            let key = self.lps[entry.owner_slot]
-                .as_ref()
-                .and_then(CpuLp::next_key)
-                .expect("a live owner frontier entry has a pending event");
-            return Err(ExecutionError::EventBelowHorizonAfterDrain {
-                key,
-                exclusive_horizon_ns,
-            });
-        }
-        Ok(OwnedRoundDrain {
-            executed,
-            frontier_updates,
-            heap_pops,
-            physical_lp_probes,
-            minimum_ns,
-        })
-    }
-
-    /// Hands an emptied batch buffer, which carried `carried` envelopes, back to its `source`:
-    /// kept here when this worker sent it to itself, otherwise sent in a message. A buffer more
-    /// than four times its batch (or 64 envelopes) is first cut to twice that, so a burst does
-    /// not pin memory after it.
-    fn give_back(
-        &mut self,
-        source: usize,
-        mut buffer: Vec<RemoteEnvelope>,
-        carried: usize,
-        routes: &[StaticOwnerRoute],
-    ) {
-        let used = carried.max(64);
-        buffer.clear();
-        if buffer.capacity() > 4 * used {
-            buffer.shrink_to(2 * used);
-        }
-        if source == self.worker {
-            self.keep_returned(source, buffer);
-        } else if let Some(route) = routes.get(source) {
-            // A source that has already finished drops the message, and the buffer with it.
-            let _ = route.remote.send(OwnerMessage::Returned {
-                owner: self.worker,
-                buffer,
-            });
-        }
-    }
-
-    /// Keeps a handed-back buffer for the next batch to `owner`; beyond two per owner it is
-    /// dropped.
-    fn keep_returned(&mut self, owner: usize, buffer: Vec<RemoteEnvelope>) {
-        let Some(kept) = self.returned_buffers.get_mut(owner) else {
-            return;
-        };
-        if kept.len() < 2 {
-            kept.push(buffer);
-        } else {
-            #[cfg(feature = "planner-test-hooks")]
-            count_batch_buffer(1);
-        }
-    }
-
-    fn merge_static_remote(
-        &mut self,
-        inbox: &mut Vec<RemoteEnvelope>,
-        remote_floor_ns: u128,
-        placement: &StaticPlacement,
-    ) -> Result<(u64, u64, u64), ExecutionError> {
-        self.merge_remote_with(inbox, remote_floor_ns, |global_slot| {
-            placement.locate(global_slot)
-        })
-    }
-
-    fn merge_remote_with(
-        &mut self,
-        inbox: &mut Vec<RemoteEnvelope>,
-        remote_floor_ns: u128,
-        locate: impl Fn(usize) -> Option<(usize, usize)>,
-    ) -> Result<(u64, u64, u64), ExecutionError> {
-        let mut frontier_updates = 0_u64;
-        let heap_pops = 0_u64;
-        let mut physical_lp_probes = 0_u64;
-        debug_assert!(self.merge_touched.is_empty());
-        let merged = self.merge_envelopes(inbox, remote_floor_ns, &locate, &mut physical_lp_probes);
-        inbox.clear();
-        // The touched LPs are cleared even when the merge failed, so the scratch stays empty.
-        let touched = std::mem::take(&mut self.merge_touched);
-        for owner_slot in &touched {
-            self.merge_marks[*owner_slot] = false;
-        }
-        merged?;
-        for owner_slot in touched.iter().copied() {
-            let lp = self.lps[owner_slot]
-                .as_ref()
-                .expect("a merged LP is resident");
-            let (node, next) = (lp.node.id, lp.next_key());
-            self.frontier
-                .update(owner_slot, node, next, &mut physical_lp_probes)?;
-            frontier_updates = frontier_updates.saturating_add(1);
-        }
-        self.merge_touched = touched;
-        self.merge_touched.clear();
-        Ok((frontier_updates, heap_pops, physical_lp_probes))
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn merge_hpcc_int(
-        &mut self,
-        hpcc_inbox: &mut Vec<OutboundHpccInt>,
-        locate: &impl Fn(usize) -> Option<(usize, usize)>,
-    ) -> Result<(), ExecutionError> {
-        for item in hpcc_inbox.drain(..) {
-            let target = item.target;
-            let global_slot =
-                usize::try_from(target.0).map_err(|_| ExecutionError::UnknownNode(target))?;
-            let Some((owner_worker, owner_slot)) = locate(global_slot) else {
-                return Err(ExecutionError::UnknownNode(target));
-            };
-            if owner_worker != self.worker {
-                return Err(ExecutionError::UnknownNode(target));
-            }
-            let lp = self
-                .lps
-                .get_mut(owner_slot)
-                .and_then(Option::as_mut)
-                .filter(|lp| lp.node.id == target)
-                .ok_or(ExecutionError::UnknownNode(target))?;
-            lp.transitions.install_hpcc_int(item.packet, item.record)?;
-        }
-        Ok(())
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn merge_spray_choices(
-        &mut self,
-        spray_choices: &[(NodeId, crate::SprayPacketChoice)],
-        locate: impl Fn(usize) -> Option<(usize, usize)>,
-    ) -> Result<(), ExecutionError> {
-        for &(target, choice) in spray_choices {
-            let global_slot =
-                usize::try_from(target.0).map_err(|_| ExecutionError::UnknownNode(target))?;
-            let Some((owner_worker, owner_slot)) = locate(global_slot) else {
-                return Err(ExecutionError::UnknownNode(target));
-            };
-            if owner_worker != self.worker {
-                return Err(ExecutionError::UnknownNode(target));
-            }
-            let lp = self
-                .lps
-                .get_mut(owner_slot)
-                .and_then(Option::as_mut)
-                .filter(|lp| lp.node.id == target)
-                .ok_or(ExecutionError::UnknownNode(target))?;
-            lp.transitions
-                .install_spray_choice(choice.payload, choice.value);
-        }
-        Ok(())
-    }
-
-    fn merge_envelopes(
-        &mut self,
-        inbox: &[RemoteEnvelope],
-        remote_floor_ns: u128,
-        locate: &impl Fn(usize) -> Option<(usize, usize)>,
-        physical_lp_probes: &mut u64,
-    ) -> Result<(), ExecutionError> {
-        for envelope in inbox {
-            let target = envelope.event.target;
-            let global_slot =
-                usize::try_from(target.0).map_err(|_| ExecutionError::UnknownNode(target))?;
-            let Some((owner_worker, owner_slot)) = locate(global_slot) else {
-                return Err(ExecutionError::UnknownNode(target));
-            };
-            if owner_worker != self.worker {
-                return Err(ExecutionError::UnknownNode(target));
-            }
-            let lp = self
-                .lps
-                .get_mut(owner_slot)
-                .and_then(Option::as_mut)
-                .filter(|lp| lp.node.id == target)
-                .ok_or(ExecutionError::UnknownNode(target))?;
-            if !self.merge_marks[owner_slot] {
-                self.merge_marks[owner_slot] = true;
-                self.merge_touched.push(owner_slot);
-                *physical_lp_probes = physical_lp_probes.saturating_add(1);
-            }
-            if u128::from(envelope.event.key.time_ns) < remote_floor_ns {
-                return Err(ExecutionError::RemoteEventBeforeHorizon {
-                    key: envelope.event.key,
-                    exclusive_horizon_ns: remote_floor_ns,
-                });
-            }
-            lp.transitions.install_packet(envelope.packet)?;
-            lp.futures.insert(envelope.event)?;
-        }
-        Ok(())
-    }
-
-    fn into_lps(self) -> Result<Vec<CpuLp<'image>>, ExecutionError> {
-        self.lps
-            .into_iter()
-            .map(|lp| {
-                lp.ok_or(ExecutionError::WorkerFailed {
-                    worker: self.worker,
-                    round: u64::MAX,
-                })
-            })
-            .collect()
-    }
-}
-
 #[cfg(feature = "viz")]
 pub(crate) fn observed(
     image: &SimulationImage,
@@ -4409,37 +1937,4 @@ pub(crate) fn observed(
     tap: impl crate::viz::Collect,
 ) -> Result<CpuRun, ExecutionError> {
     run_tapped(image, cut, config, ObservationMode::Summary, None, tap)
-}
-
-#[cfg(feature = "viz")]
-impl RoundLps {
-    fn publish(&self, tap: &mut impl crate::viz::Collect, round: u64, f: u64, h: u128) {
-        tap.merged(round, f, h, self.events_processed, self.messages_exchanged);
-    }
-}
-
-#[cfg(feature = "viz")]
-impl WorkerShard<'_> {
-    fn respond(&self, tap: &mut impl crate::viz::Drain, round: u64, sample: bool) {
-        if sample {
-            self.capture(tap);
-        }
-        tap.reply(round);
-    }
-
-    fn capture(&self, tap: &mut impl crate::viz::Drain) {
-        tap.sample(
-            self.lps
-                .iter()
-                .flatten()
-                .map(|lp| (lp.node, &lp.transitions)),
-        );
-    }
-}
-/// Sprayed choices travel in their own boxed message, so they widen no static batch.
-#[cfg(target_pointer_width = "64")]
-#[test]
-fn spray_choices_do_not_widen_the_owner_message() {
-    assert_eq!(size_of::<StaticOwnerBatch>(), 40);
-    assert_eq!(size_of::<OwnerMessage>(), 40);
 }

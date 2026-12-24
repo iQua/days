@@ -533,10 +533,7 @@ fn run_with_exchange(
     if minimum_lookahead_ns == Some(0) {
         return Err(ExecutionError::NonPositiveLookahead.into());
     }
-    let run_end = exclusive_horizon_ns
-        .map(u128::from)
-        .unwrap_or(1_u128 << 64)
-        .min(u128::from(image.stop_time_ns) + 1);
+    let run_end = crate::cpu::run_end(image, exclusive_horizon_ns)?;
 
     let mut floors = BTreeMap::new();
     let mut capacity_restarts = 0_u64;

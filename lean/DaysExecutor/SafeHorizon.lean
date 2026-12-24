@@ -185,8 +185,8 @@ def ownedEnvelopeReference
 
 /--
 Descriptor-carrying envelopes built in child-emission order from their exact source-owned holds.
-Rust builds and moves this `{event,packet}` pair in `drain_with_mode` and `merge_envelopes` in
-`executor/src/cpu.rs`.
+Rust builds and moves this `{event,packet}` pair in `run_process` and `merge_envelopes` in
+`executor/src/cpu/rounds.rs`.
 -/
 def RemoteEnvelopesFromStore
     (image : SimulationImage State)
@@ -205,7 +205,7 @@ def RemoteEnvelopesFromStore
 
 /--
 Round-local machine plus one descriptor-carrying outbox per source LP, mirroring per-LP buffering
-in `drain_with_mode` in `executor/src/cpu.rs`.
+in `run_process` in `executor/src/cpu/rounds.rs`.
 -/
 structure RoundState (State : StateFamily) where
   machine : MachineState State
@@ -265,8 +265,8 @@ def PostExchangeStart
 /--
 One sequential LP step below its half-open bound. The queue owner removes any superseded
 timeout and records that exact event before local insertion or outbox buffering
-(`drain_lp_inner` in `executor/src/safe_horizon.rs`, `drain_with_mode` in
-`executor/src/cpu.rs`).
+(`drain_lp_inner` in `executor/src/safe_horizon.rs`, `run_process` in
+`executor/src/cpu/rounds.rs`).
 -/
 def LocalRoundStep
     (image : SimulationImage State)

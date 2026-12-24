@@ -17,9 +17,6 @@ mutate stale-position "$cpu" Index.update_refines \
   'self.index_slot[owner_slot] = index;' 'self.index_slot[owner_slot] = 0;' 'Tactic `rewrite` failed'
 mutate wrong-slot "$cpu" Index.peek \
   $'        Some(entry)\n' $'        Some(FrontierEntry { owner_slot: 0, ..entry })\n' 'Application type mismatch'
-mutate horizon-included "$cpu" Index.pop_before_refines \
-  'if u128::from(entry.time_ns) >= exclusive_horizon_ns {' 'if u128::from(entry.time_ns) > exclusive_horizon_ns {' \
-  'Tactic `rewrite` failed'
 mutate moved-position "$cpu" Index.remove_at_refines \
   'self.index_slot[last.owner_slot] = index;' 'self.index_slot[last.owner_slot] = 0;' 'Tactic `rewrite` failed'
 mutate early-rest "$cpu" Heap.sift_up_refines \

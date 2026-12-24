@@ -1,9 +1,9 @@
-//! Compare `CpuRunTotals` with the `days_cpu` record's reference calculation.
+//! Compare `CpuRunTotals` with the records of the rounds.
 //!
-//! For `CpuRoundRecords::PerRound`, fold the retained records in round order and
-//! compare every field, including sampled timings. A separate `Totals` run must
-//! match the simulation result and deterministic totals. Scheduling can affect
-//! timings and early merges.
+//! With `CpuRoundRecords::PerRound`, the totals must equal the sums and maxima of the
+//! records. A separate `Totals` run must have the same simulation result and the same
+//! totals, except for the batches merged early, which depend on the scheduling of the
+//! threads.
 //!
 //! Exercise 1, 2 and 4 workers in summary and full observation modes.
 
@@ -21,14 +21,10 @@ const OPEN_LOOP_20MS_FIXTURE: &str =
     "configs/benchmarks/evaluation/open_loop_20ms_k32_load_30.toml";
 const SMOKE_FIXTURE: &str = "configs/ci/executor_smoke.toml";
 
-/// The `days` CLI's fold over per-round records at `571d708c` (`print_cpu_record`), as totals.
-fn old_cli_fold(rounds: &[CpuRoundMetrics]) -> CpuRunTotals {
+/// `totals` with every field that the records determine computed from them again.
+fn fold(rounds: &[CpuRoundMetrics], totals: CpuRunTotals) -> CpuRunTotals {
     let semantic = || rounds.iter().map(|round| &round.semantic);
-    let mean_sum = |values: &mut dyn Iterator<Item = f64>| values.fold(0.0, |total, v| total + v);
-    let timed = rounds
-        .iter()
-        .filter(|round| !round.lp_timings.is_empty())
-        .collect::<Vec<_>>();
+    let work = || semantic().flat_map(|round| &round.lp_work);
     CpuRunTotals {
         rounds: rounds.len() as u64,
         events: semantic().map(|r| u128::from(r.events_processed)).sum(),
@@ -36,122 +32,13 @@ fn old_cli_fold(rounds: &[CpuRoundMetrics]) -> CpuRunTotals {
         horizon_advance_ns: semantic().map(|r| r.horizon_advance_ns).sum(),
         max_events_per_round: semantic().map(|r| r.events_processed).max().unwrap_or(0),
         max_active_lps: semantic().map(|r| r.active_lp_count).max().unwrap_or(0),
-        max_lp_events: semantic()
-            .flat_map(|r| &r.lp_work)
-            .map(|work| work.events_processed)
-            .max()
-            .unwrap_or(0),
-        parallel_efficiency_sum: mean_sum(&mut semantic().map(|r| r.parallel_efficiency)),
-        min_parallel_efficiency: semantic().map(|r| r.parallel_efficiency).reduce(f64::min),
+        max_lp_events: work().map(|lp| lp.events_processed).max().unwrap_or(0),
         remote_events: semantic().map(|r| u128::from(r.messages_exchanged)).sum(),
-        same_time_continuations: semantic()
-            .flat_map(|r| &r.lp_work)
-            .map(|work| u128::from(work.same_time_continuations))
+        same_time_continuations: work()
+            .map(|lp| u128::from(lp.same_time_continuations))
             .sum(),
-        physical_lp_probes: semantic().map(|r| u128::from(r.physical_lp_probes)).sum(),
-        lp_time_parallel_efficiency_sum: mean_sum(
-            &mut rounds.iter().map(|r| r.lp_time_parallel_efficiency),
-        ),
-        worker_parallel_efficiency_sum: mean_sum(
-            &mut rounds.iter().map(|r| r.worker_parallel_efficiency),
-        ),
-        worker_utilization_sum: mean_sum(&mut rounds.iter().map(|r| r.worker_utilization)),
-        owner_batch_messages: rounds
-            .iter()
-            .map(|r| u128::from(r.owner_batch_messages))
-            .sum(),
-        worker_wake_messages: rounds
-            .iter()
-            .map(|r| u128::from(r.worker_wake_messages))
-            .sum(),
-        worker_completion_messages: rounds
-            .iter()
-            .map(|r| u128::from(r.worker_completion_messages))
-            .sum(),
-        owner_delivery_messages: rounds
-            .iter()
-            .map(|r| u128::from(r.owner_delivery_messages))
-            .sum(),
-        owner_batches_merged: rounds
-            .iter()
-            .map(|r| u128::from(r.owner_batches_merged))
-            .sum(),
-        early_owner_batches_merged: rounds
-            .iter()
-            .map(|r| u128::from(r.early_owner_batches_merged))
-            .sum(),
-        owner_merge_ns: rounds.iter().map(|r| u128::from(r.owner_merge_ns)).sum(),
-        early_owner_merge_ns: rounds
-            .iter()
-            .map(|r| u128::from(r.early_owner_merge_ns))
-            .sum(),
-        pool_messages: rounds.iter().map(|r| u128::from(r.pool_messages())).sum(),
-        worker_busy_ns: rounds
-            .iter()
-            .flat_map(|r| &r.worker_timings)
-            .map(|w| u128::from(w.busy_ns))
-            .sum(),
-        worker_idle_ns: rounds
-            .iter()
-            .flat_map(|r| &r.worker_timings)
-            .map(|w| u128::from(w.idle_ns))
-            .sum(),
-        timed_rounds: timed.len() as u64,
-        timed_active_lps: timed.iter().map(|r| r.lp_timings.len() as u128).sum(),
-        timed_physical_lp_probes: timed
-            .iter()
-            .map(|r| u128::from(r.semantic.physical_lp_probes))
-            .sum(),
-        timed_worker_busy_ns: timed
-            .iter()
-            .flat_map(|r| &r.worker_timings)
-            .map(|w| u128::from(w.busy_ns))
-            .sum(),
-        lp_busy_ns: timed
-            .iter()
-            .flat_map(|r| &r.lp_timings)
-            .map(|lp| u128::from(lp.busy_ns))
-            .sum(),
-        coordinator_partition_ns: rounds
-            .iter()
-            .map(|r| u128::from(r.coordinator_partition_ns))
-            .sum(),
-        worker_wait_ns: rounds.iter().map(|r| u128::from(r.worker_wait_ns)).sum(),
-        coordinator_exchange_ns: rounds
-            .iter()
-            .map(|r| u128::from(r.coordinator_exchange_ns))
-            .sum(),
-        round_wall_time_ns: rounds
-            .iter()
-            .map(|r| u128::from(r.round_wall_time_ns))
-            .sum(),
-    }
-}
-
-/// Clear timings and early merge counts before comparing separate runs.
-fn deterministic(totals: CpuRunTotals) -> CpuRunTotals {
-    CpuRunTotals {
-        lp_time_parallel_efficiency_sum: 0.0,
-        worker_parallel_efficiency_sum: 0.0,
-        worker_utilization_sum: 0.0,
-        early_owner_batches_merged: 0,
-        owner_merge_ns: 0,
-        early_owner_merge_ns: 0,
-        worker_busy_ns: 0,
-        worker_idle_ns: 0,
-        timed_worker_busy_ns: 0,
-        lp_busy_ns: 0,
-        coordinator_partition_ns: 0,
-        worker_wait_ns: 0,
-        coordinator_exchange_ns: 0,
-        round_wall_time_ns: 0,
         ..totals
     }
-}
-
-/// The finite `f64` values here round-trip through `Debug`, preserving the sign of zero.
-fn bits(totals: &CpuRunTotals) -> String {
-    format!("{totals:?}")
 }
 
 fn open_loop_20ms_k4() -> PathBuf {
@@ -203,9 +90,9 @@ fn check(image: &SimulationImage, horizon_ns: Option<u64>, label: &str) {
                 "{label}: the run must have rounds to compare"
             );
             assert_eq!(
-                bits(&per_round.totals),
-                bits(&old_cli_fold(per_round.rounds())),
-                "{label} {config:?} {observation:?}: totals against the CLI's old fold"
+                per_round.totals,
+                fold(per_round.rounds(), per_round.totals),
+                "{label} {config:?} {observation:?}: totals against the records"
             );
             let totals = run_cpu_with_observations(
                 image,
@@ -218,29 +105,27 @@ fn check(image: &SimulationImage, horizon_ns: Option<u64>, label: &str) {
             )
             .expect("the Totals run succeeds");
             assert_eq!(totals.result, per_round.result, "{label} {config:?}");
+            let early_owner_batches_merged = per_round.totals.early_owner_batches_merged;
             assert_eq!(
-                bits(&deterministic(totals.totals)),
-                bits(&deterministic(per_round.totals)),
-                "{label} {config:?} {observation:?}: Totals tallies against PerRound lists"
+                CpuRunTotals {
+                    early_owner_batches_merged,
+                    ..totals.totals
+                },
+                per_round.totals,
+                "{label} {config:?} {observation:?}: totals with and without records"
             );
-            if observation == ObservationMode::Full || per_round.totals.rounds > 64 {
-                assert!(
-                    per_round.totals.timed_rounds > 0,
-                    "{label}: some rounds sample LP wall clocks"
-                );
-            }
         }
     }
 }
 
 #[test]
-fn round_totals_equal_the_cli_fold_on_the_ci_smoke_fixture() {
+fn round_totals_equal_the_records_on_the_ci_smoke_fixture() {
     let image = lower(&Path::new(env!("CARGO_MANIFEST_DIR")).join(SMOKE_FIXTURE));
     check(&image, None, "executor_smoke");
 }
 
 #[test]
-fn round_totals_equal_the_cli_fold_on_a_k4_open_loop_20ms_fabric() {
+fn round_totals_equal_the_records_on_a_k4_open_loop_20ms_fabric() {
     let path = open_loop_20ms_k4();
     let image = lower(&path);
     let _ = fs::remove_file(&path);

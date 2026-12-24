@@ -90,7 +90,6 @@ fn observed(
 // The unit implementations specialize every hook away. No worker sees an
 // Option or checks whether it is being observed.
 pub(crate) trait Collect: Send {
-    const ENABLED: bool;
     fn worker(&mut self, worker: usize) -> impl Drain + Send + 'static;
     fn request(&mut self, _now: Instant) -> bool {
         false
@@ -112,7 +111,6 @@ pub(crate) trait Collect: Send {
 }
 
 impl Collect for () {
-    const ENABLED: bool = false;
     fn worker(&mut self, _: usize) -> impl Drain + Send + 'static {}
 }
 
@@ -659,7 +657,6 @@ impl<'a> Session<'a> {
 }
 
 impl Collect for Rank<'_, '_> {
-    const ENABLED: bool = true;
     fn worker(&mut self, worker: usize) -> impl Drain + Send + 'static {
         Worker {
             layout: self.layout.clone(),

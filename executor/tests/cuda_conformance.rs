@@ -926,9 +926,9 @@ fn cuda_full_path_matches_scalar_from_rich_mid_states() {
 }
 
 #[test]
-fn cuda_full_domain_stop_uses_the_one_past_u64_sentinel() {
+fn cuda_runs_to_the_largest_stop_time() {
     let mut image = generator_image(GeneratorTermination::Bytes(2));
-    image.stop_time_ns = u64::MAX;
+    image.stop_time_ns = u64::MAX - 1;
     image.host_states[0].generators.clear();
     image.initial_events[0] = Event {
         key: EventKey {
@@ -945,13 +945,13 @@ fn cuda_full_domain_stop_uses_the_one_past_u64_sentinel() {
     assert_full_parity(&image, None);
 }
 
-fn terminal_arrival_at_max(stop_time_ns: u64) -> SimulationImage {
+fn late_arrival(stop_time_ns: u64) -> SimulationImage {
     let mut image = generator_image(GeneratorTermination::Bytes(2));
     image.stop_time_ns = stop_time_ns;
     image.host_states[0].generators.clear();
     image.initial_events[0] = Event {
         key: EventKey {
-            time_ns: u64::MAX,
+            time_ns: u64::MAX - 1,
             phase: event_phase(EventKind::RemoteArrival),
             origin_node: SOURCE,
             origin_seq: 0,
@@ -964,8 +964,8 @@ fn terminal_arrival_at_max(stop_time_ns: u64) -> SimulationImage {
 }
 
 #[test]
-fn cuda_executes_a_real_event_at_u64_max_through_the_inclusive_stop() {
-    let image = terminal_arrival_at_max(u64::MAX);
+fn cuda_executes_an_event_at_the_largest_stop_time() {
+    let image = late_arrival(u64::MAX - 1);
     let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full)
         .expect("scalar must execute the endpoint event");
     assert_eq!(scalar.summary.received_packets, 1);
@@ -974,8 +974,8 @@ fn cuda_executes_a_real_event_at_u64_max_through_the_inclusive_stop() {
 }
 
 #[test]
-fn cuda_keeps_a_u64_max_event_pending_above_an_earlier_stop() {
-    let image = terminal_arrival_at_max(u64::MAX - 1);
+fn cuda_keeps_an_event_pending_after_an_earlier_stop() {
+    let image = late_arrival(u64::MAX - 2);
     let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full)
         .expect("scalar must stop before the endpoint event");
     assert_eq!(scalar.pending_events, image.initial_events);
@@ -1004,7 +1004,7 @@ fn cuda_serialization_uses_the_full_u128_numerator() {
 fn cuda_final_bytes_emission_does_not_compute_an_unused_overflowing_successor() {
     let departure = u64::MAX - 4;
     let mut image = generator_image(GeneratorTermination::Bytes(2));
-    image.stop_time_ns = u64::MAX;
+    image.stop_time_ns = u64::MAX - 1;
     image.initial_events[0].key.time_ns = departure;
     let generator = &mut image.host_states[0].generators[0];
     generator.next_emission.departure_time_ns = departure;
