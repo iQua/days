@@ -1,10 +1,11 @@
 import Proof.Dispatch.RoceTimeout
-import Proof.Hpcc.Host
+import Proof.Dispatch.Sizes
+import Proof.Hpcc.SenderRestart
 
 /-! # The HPCC timeout on the shipped code
 
 `hpccQp` is HPCC's part of the arm, in the shipped functions. `hpccQp_refines`
-reads it with `HpccProof.timeout_refines`: the pair rewinds and keeps its window
+reads it with `HpccProof.timeout_spec`: the pair rewinds and keeps its window
 and its rate. -/
 
 namespace DispatchProof.HostArm
@@ -18,13 +19,19 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
   core.option.Option.ok_or lift
 
-/-- The pair still waits for its class: its pacer is off, it is not stopped, and
-    it has bytes to send. -/
-def waits (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) : Bool :=
-  match q.pacer_armed, g.next_emission.status with
-  | true, _ => false
-  | false, .Stopped => false
-  | false, _ => decide (q.next_psn < q.pacer.total_bytes) && decide (q.snd_una < q.pacer.total_bytes)
+/-- **The pair waits for the link**: it has data left, and its pacer rests. A pair that waits for its window does not wait for the
+    link, and a stopped pair does not wait at all. -/
+def parks (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) : Bool :=
+  !q.pacer_armed && !q.window_parked && (match g.next_emission.status with | .Stopped => false | _ => true) &&
+    decide (q.next_psn < q.pacer.total_bytes) && decide (q.snd_una < q.pacer.total_bytes)
+
+/-- The shipped test whether a pair stays in the set of its class. -/
+theorem keep_parked_parks (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) : scalar.hpcc.keep_parked g q = ok (parks g q) := by
+  unfold scalar.hpcc.keep_parked parks
+  cases q.pacer_armed <;> cases q.window_parked <;> cases g.next_emission.status <;>
+    simp only [Bool.false_eq_true, ite_true, ite_false, bind_ok, Bool.not_true, Bool.not_false, Bool.true_and, Bool.false_and,
+      Bool.and_false]
+  all_goals by_cases next : q.next_psn < q.pacer.total_bytes <;> simp [next]
 
 /-- **The HPCC timeout of one pair.** -/
 def hpccQp : Qp := fun net flow pfc sel position g a out =>
@@ -35,7 +42,7 @@ def hpccQp : Qp := fun net flow pfc sel position g a out =>
       ∃ cls deadline q1, scalar.image_flow_priority net flow = ok (.Ok cls) ∧
         scalar.hpcc.timeout g q flow a.key.time_ns net.stop_time_ns =
           ok (.Ok (deadline, new.tick), new.generator, q1) ∧
-        released pfc cls (if waits new.generator q1 then none else some position) = ok new.pfc ∧
+        released pfc cls (if parks new.generator q1 then none else some position) = ok new.pfc ∧
         new.selective = sel ∧ new.deadline = some deadline
 
 theorem hpccQp_unique {net : image.SimulationImage} {flow : event.FlowId}
@@ -67,17 +74,11 @@ theorem hpccQp_unique {net : image.SimulationImage} {flow : event.FlowId}
   cases new; cases new'
   simp_all
 
-private theorem restarted_flow {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGenerator}
-    {now stop : U64} {tick : Option U64}
-    (run : scalar.hpcc.restart_pacer g q now stop false = ok (.Ok tick, g', q')) :
-    g'.flow = g.flow := by
-  unfold scalar.hpcc.restart_pacer at run
-  simp only [Bool.false_eq_true, ite_false] at run
-  repeat' first
-    | (cases same run; done)
-    | (cases same run; rfl)
-    | split at run
-    | (obtain ⟨_, _, run⟩ := bound run)
+private theorem restarted_flow {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} :
+    Sizes.Holds (scalar.hpcc.restart_pacer g q now stop) fun res => res.2.1.flow = g.flow := by
+  rintro ⟨_, _, _⟩ run
+  obtain ⟨_, _, _, _, rfl, rfl, _⟩ := Sizes.hpcc_restarts _ run
+  rfl
 
 private theorem late_flow {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGenerator}
     {flow : event.FlowId} {now stop deadline : U64} {tick : Option U64}
@@ -96,12 +97,8 @@ private theorem late_flow {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGen
     simp only [bind_ok, uncurry] at run
     obtain ⟨g2, settled, run⟩ := bound run
     cases same run
-    have kept : g2.flow = g1.flow := by
-      unfold scalar.hpcc.settle_sender at settled
-      obtain ⟨_, _, settled⟩ := bound settled
-      obtain ⟨_, _, settled⟩ := bound settled
-      cases same settled; rfl
-    exact kept.trans (restarted_flow restart)
+    obtain ⟨_, _, _, _, rfl⟩ := HpccProof.settled settled
+    exact restarted_flow _ restart
 
 /-- **`host_hpcc_timeout` on the shipped code.** -/
 theorem hpcc_rung {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
@@ -166,24 +163,8 @@ theorem hpcc_rung {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescript
       | Ok new =>
       obtain ⟨deadline, tick⟩ := new
       simp only [bind_ok, uncurry] at expire
-      obtain ⟨⟨g2, keep⟩, parks, expire⟩ := bound expire
-      obtain ⟨rfl, rfl⟩ : g2 = g1 ∧ keep = waits g1 q1 := by
-        cases armed' : q1.pacer_armed with
-        | true =>
-          simp only [armed', ite_true] at parks
-          cases same parks
-          simp [waits, armed']
-        | false =>
-          simp only [armed', Bool.false_eq_true, ite_false] at parks
-          have still : { g1 with next_emission := { g1.next_emission with
-              status := g1.next_emission.status } } = g1 := rfl
-          cases status : g1.next_emission.status <;>
-            simp only [status, bind_ok, uncurry, Bool.false_eq_true, ite_false, ite_true] at parks
-          case Stopped => cases same parks; exact ⟨by rw [← status], by simp [waits, armed', status]⟩
-          all_goals
-            by_cases h1 : q1.next_psn < q1.pacer.total_bytes <;>
-              simp only [h1, ite_true, ite_false, bind_ok] at parks <;> cases same parks <;>
-              exact ⟨by rw [← status], by simp [waits, armed', status, h1]⟩
+      obtain ⟨keep, stays, expire⟩ := bound expire
+      obtain rfl := same ((keep_parked_parks _ _).symm.trans stays)
       obtain ⟨pfc, release, expire⟩ := bound expire
       obtain ⟨⟨r3, cursor, out2⟩, sent, expire⟩ := bound expire
       cases r3 with
@@ -191,42 +172,37 @@ theorem hpcc_rung {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescript
       | Ok _ =>
       simp only [bind_ok, uncurry] at expire
       cases same expire
-      have release' : released s.pfc cls (if waits g2 q1 then none else some position) = ok pfc := by
-        cases h : waits g2 q1 <;> simpa [released, h, SourceTick.view] using release
+      have release' : released s.pfc cls (if parks g1 q1 then none else some position) = ok pfc := by
+        cases h : parks g1 q1 <;> simpa [released, h, SourceTick.view] using release
       obtain ⟨release', records⟩ := released_unrecorded release'
       rw [owner] at sent
       obtain ⟨N, E, rest⟩ := L.live (y := back _) real
         (pfc := pfc) (sel := s.roce_selective) (transitions := (back _).mechanism_transitions)
-        (g' := g2) (late_flow ran) records sent rfl
+        (g' := g1) (late_flow ran) records sent rfl
       exact ⟨_, N, _, _, E, e.descriptor.flow, position, i, g,
-        some ⟨g2, unrecorded pfc, s.roce_selective, tick, some deadline⟩, known e stored, L.index, L.first, L.generator,
+        some ⟨g1, unrecorded pfc, s.roce_selective, tick, some deadline⟩, known e stored, L.index, L.first, L.generator,
         ⟨q, kind, due, cls, deadline, q1, prio, ran, release', rfl, rfl⟩, rfl, rest⟩
   all_goals cases same expire
 
 /-! ## The specification of the step -/
 
-/-- **A live HPCC timeout is the specification's.** The pair rewinds to its
-    oldest unacknowledged byte, keeps its window, its rate and its utilization,
-    and waits one more timeout. -/
+/-- **A live HPCC timeout is the specification's** (`Sender.timeout`). The pair rewinds to its oldest unacknowledged byte, keeps its
+    window, its rate and its utilization, and waits one more timeout. -/
 theorem hpccQp_refines {net : image.SimulationImage} {flow : event.FlowId}
     {pfc : Option image.HostPfcState} {sel : Option roce_selective.HostSelectiveRoceState}
-    {position : Usize} {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {a : Raw} {new : Renewal}
-    (step : hpccQp net flow pfc sel position g a (some new)) (kind : g.kind = .Hpcc q)
-    (period : 0 < q.pacer.pacing_interval_ns.val) (sent : q.snd_una.val ≤ g.bytes_emitted.val) :
-    ∃ deadline q1, new.deadline = some deadline ∧ new.generator.kind = .Hpcc q1 ∧
-      deadline.val = a.key.time_ns.val + q.rto_ns.val ∧ q1.rto_deadline_ns = deadline ∧
-      q1.next_psn = q.snd_una ∧ q1.window_bytes = q.window_bytes ∧
-      q1.reference_window_bytes = q.reference_window_bytes ∧
-      q1.current_rate_bps = q.current_rate_bps ∧ q1.smoothed_u_q32 = q.smoothed_u_q32 ∧
-      q1.inc_stage = q.inc_stage ∧ q1.last_update_seq = q.last_update_seq := by
-  obtain ⟨q', kind', _, cls, deadline, q1, _, late, _, _, due⟩ := step
+    {position : Usize} {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {a : Raw} {new : Renewal} {hops : Nat}
+    {history : List hpcc.HpccHistoryEntry}
+    (step : hpccQp net flow pfc sel position g a (some new)) (kind : g.kind = .Hpcc q) (holds : HpccProof.SenderHolds hops g q history) :
+    ∃ deadline q1, new.deadline = some deadline ∧ new.generator.kind = .Hpcc q1 ∧ deadline.val = a.key.time_ns.val + q.rto_ns.val ∧
+      HpccProof.senderOf new.generator q1 history =
+        (HpccProof.senderOf g q history).timeout (HpccProof.flowOf q) a.key.time_ns.val net.stop_time_ns.val ∧
+      HpccProof.SenderHolds hops new.generator q1 history := by
+  obtain ⟨q', kind', live, cls, deadline, q1, _, late, _, _, due⟩ := step
   obtain rfl : q = q' := by simpa using kind.symm.trans kind'
-  obtain ⟨r, g', s', late', psn, window, reference, rate, u, stage, seq, spec⟩ :=
-    HpccProof.timeout_refines g q flow a.key.time_ns net.stop_time_ns period sent
-  have e := same (late.symm.trans late')
-  simp only [Prod.mk.injEq] at e
-  obtain ⟨rfl, generator, rfl⟩ := e
-  obtain ⟨at', kept, kind''⟩ := spec
-  exact ⟨deadline, q1, due, generator ▸ kind'', at', kept, psn, window, reference, rate, u, stage, seq⟩
+  obtain ⟨is, at', _, after, kind'', _⟩ := HpccProof.timeout_spec holds live late
+  refine ⟨deadline, q1, due, kind'', ?_, is, after⟩
+  unfold HpccSpec.Sender.timeout at at'
+  rw [HpccProof.restart_deadline] at at'
+  exact (Option.some.inj at').symm
 
 end DispatchProof.HostArm

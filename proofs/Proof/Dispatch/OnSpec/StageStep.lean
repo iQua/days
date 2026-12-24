@@ -59,10 +59,11 @@ inductive Launches (net : image.SimulationImage) (node : event.NodeId) (now : U6
       Launches net node now sel g s next port
         { sender := { StageProof.anchored g q now with next_emission := ⟨status, now, q.pacing_timer_payload⟩ }, next := next,
           child := some (none, StageProof.tick node now q) } port
-  /-- An HPCC pair does the same. It is scheduled if its window and its credit allow a packet. -/
+  /-- An HPCC pair does the same. It is scheduled if its window allows a packet. -/
   | hpcc {q q' : hpcc.HpccGenerator} {status : image.GeneratorStatus} (kind : g.kind = .Hpcc q)
       (arms : q' = { q with pacer := { q.pacer with first_pacing_time_ns := now }, pacer_armed := true })
-      (ready : status = .Scheduled ↔ HpccProof.armedReadySpec q') (waits : status = .Scheduled ∨ status = .Blocked) :
+      (reads : scalar.hpcc.armed_status
+        { g with next_emission := { g.next_emission with departure_time_ns := now, payload := q.pacing_timer_payload } } q' = ok status) :
       Launches net node now sel g s next port
         { sender := { g with kind := .Hpcc q', next_emission := ⟨status, now, q.pacing_timer_payload⟩ }, next := next,
           child := some (none, ⟨node, .PacingTimer, q.pacing_timer_payload, now⟩) } port
@@ -165,9 +166,6 @@ theorem _root_.DispatchProof.HostArm.Starts.launches {net : image.SimulationImag
         rw [kind] at start
         obtain ⟨status, reads, start⟩ := bound start
         cases same start
-        obtain ⟨status', reads', ready, waits⟩ := HpccProof.armed_status_refines
-          { q with pacer := { q.pacer with first_pacing_time_ns := now }, pacer_armed := true }
-        obtain rfl := same (reads.symm.trans reads')
         obtain ⟨g3, arm, rfl⟩ := Option.map_eq_some_iff.mp run
         unfold reopened at arm
         simp only [Option.bind_eq_bind] at arm
@@ -176,7 +174,7 @@ theorem _root_.DispatchProof.HostArm.Starts.launches {net : image.SimulationImag
                              next_emission := ⟨status, now, q.pacing_timer_payload⟩ } := by
           cases record <;> cases arm <;> rfl
         subst this
-        exact .hpcc kind rfl ready waits
+        exact .hpcc kind rfl reads
       | _ =>
         unfold scalar.stage.start_roce at start
         rw [kind] at start

@@ -35,7 +35,7 @@ theorem ceil_le {a r x : Nat} (pos : 0 < r) : (a + r - 1) / r ≤ x ↔ a ≤ r 
   rw [Nat.div_le_iff_le_mul_add_pred pos]; omega
 
 /-- **The test without a division.** The turn of the next packet has come if the time since the last one, at the present rate, pays for a
-full packet. This is the form for the code. -/
+full packet. -/
 theorem turn_le (hf : f.Valid) (pos : 0 < s.control.currentRateBps) :
     s.turn f ≤ now ↔ if s.sent = 0 then s.last ≤ now else f.full ≤ s.control.currentRateBps * (now - s.last) := by
   unfold Sender.turn
@@ -53,8 +53,8 @@ theorem look_pos (hf : f.Valid) : 0 < f.look := by
   simp only [validConfig, Bool.and_eq_true, decide_eq_true_eq] at this
   unfold Flow.look; omega
 
-/-- **Two packets are at least one interval apart**, as on the present grid. So the bounds of the validator and of the GPU engines on the
-number of packets stay. -/
+/-- **Two packets are at least one interval apart.** The validator and the GPU engines bound the
+number of packets with this interval. -/
 theorem gap_ge (hf : f.Valid) (h : s.Valid f hops) (interval : f.interval = (f.full + f.control.maxRateBps - 1) / f.control.maxRateBps) :
     f.interval ≤ s.gap f := by
   have pos := rate_pos h hf.control
@@ -75,7 +75,7 @@ theorem aim_bounds : now ≤ s.aim f now ∧ s.aim f now ≤ now + f.look ∧ s.
 /-- A sender whose turn has come ticks at once. -/
 theorem aim_now (come : s.turn f ≤ now) : s.aim f now = now := by unfold Sender.aim; omega
 
-/-- The form for the code: a division only if the turn is still to come. -/
+/-- If the turn is still to come, the next tick is at the turn or one base RTT ahead. -/
 theorem aim_else (wait : now < s.turn f) : s.aim f now = min (s.turn f) (now + f.look) := by unfold Sender.aim; omega
 
 /-- A sender whose turn is still to come ticks later than now. -/

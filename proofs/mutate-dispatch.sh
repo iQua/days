@@ -334,10 +334,12 @@ mutate dcqcn-next executor/src/scalar/host.rs SourceHost.dcqcn_hosted \
         let next = pacing_tick(node.id, None);' 'Application type mismatch'
 # An HPCC pair that waits for a paused link is blocked, not finished.
 mutate hpcc-gate-status executor/src/scalar/hpcc.rs HpccTick.hpcc_gate_keeps \
-  '    settle_sender(generator, sender, GeneratorStatus::Blocked);
+  '    generator.next_emission.status = GeneratorStatus::Blocked;
+    settle_sender(generator, sender);
     generator.kind = FlowGeneratorKind::Hpcc(*sender);
     Ok(true)' \
-  '    settle_sender(generator, sender, GeneratorStatus::Finished);
+  '    generator.next_emission.status = GeneratorStatus::Finished;
+    settle_sender(generator, sender);
     generator.kind = FlowGeneratorKind::Hpcc(*sender);
     Ok(true)' 'Tactic `assumption` failed'
 # An HPCC token runs the HPCC step.

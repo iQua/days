@@ -1,5 +1,6 @@
 import Proof.Dispatch.AnswerCase
 import Proof.Dispatch.Sizes
+import Proof.Hpcc.Sender
 
 /-! # The restart of parked queue pairs, on the shipped code
 
@@ -68,19 +69,13 @@ private theorem selective_paced {g : image.FlowGeneratorState} {r : image.RoceGe
     | exact ⟨rfl, rfl, fun idle => by simp [Idle] at idle⟩
 
 private theorem hpcc_paced {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} :
-    Holds (scalar.hpcc.restart_pacer g q now stop false) fun v => Stays g v.2.1 ∧
+    Holds (scalar.hpcc.restart_pacer g q now stop) fun v => Stays g v.2.1 ∧
       v.2.2.pacing_timer_payload = q.pacing_timer_payload ∧ v.2.2.pacer.mtu_bytes = q.pacer.mtu_bytes ∧
       v.2.2.int_wire_bytes = q.int_wire_bytes ∧ v.2.2.pacer.total_bytes = q.pacer.total_bytes ∧
       v.2.2.snd_una = q.snd_una ∧ v.2.2.next_psn = q.next_psn := by
-  unfold scalar.hpcc.restart_pacer
-  simp only [Bool.false_eq_true, ite_false]
-  unwind
-  all_goals
-    refine ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    first
-    | exact .refl _
-    | exact ⟨rfl, rfl, id⟩
-    | exact ⟨rfl, rfl, fun idle => by simp [Idle] at idle⟩
+  rintro ⟨_, _, _⟩ run
+  obtain ⟨_, _, _, _, rfl, rfl, live⟩ := Sizes.hpcc_restarts _ run
+  exact ⟨⟨rfl, rfl, fun idle => (live idle).2⟩, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ## The status after the restart -/
 
@@ -111,29 +106,21 @@ private theorem roce_settled {g : image.FlowGeneratorState} {r : image.RoceGener
     · exact .inr idle
 
 private theorem hpcc_settled {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} :
-    Holds (scalar.hpcc.settle_sender g q g.next_emission.status)
+    Holds (scalar.hpcc.settle_sender g q)
       (Finishes (q.pacer.total_bytes.val ≤ q.snd_una.val) g) := by
   intro g' run
-  unfold scalar.hpcc.settle_sender at run
-  obtain ⟨status, settle, run⟩ := bound run
-  obtain ⟨_, _, run⟩ := bound run
-  cases same run
-  have busy : Holds (scalar.hpcc.armed_status q) (· ≠ .Finished) := by
+  obtain ⟨st, _, now, _, rfl⟩ := HpccProof.settled run
+  have busy : Holds (scalar.hpcc.armed_status g q) (· ≠ .Finished) := by
     unfold scalar.hpcc.armed_status
     unwind
     all_goals simp
-  unfold scalar.hpcc.settled_status at settle
-  simp only [ge_iff_le, UScalar.le_equiv] at settle
-  split at settle
-  · rename_i done
-    cases same settle
-    exact ⟨rfl, rfl, fun _ => rfl, fun _ => .inl done⟩
-  · rename_i more
-    refine ⟨rfl, rfl, fun done => absurd done more, fun idle => .inr ?_⟩
-    change status = .Finished at idle
-    split at settle
-    · exact absurd idle (busy _ settle)
-    · cases same settle; exact idle
+  refine ⟨rfl, rfl, fun done => by rw [ite_eq_left done] at now; exact now, fun idle => ?_⟩
+  change st = .Finished at idle
+  split at now
+  · exact .inl ‹_›
+  · split at now
+    · exact absurd idle (busy _ now)
+    · exact .inr (now.symm.trans idle)
 
 private theorem selective_settled {g : image.FlowGeneratorState} {r : image.RoceGenerator}
     {s : roce_selective.RoceSelectiveSenderState} {parked : image.GeneratorStatus} {total : U64}

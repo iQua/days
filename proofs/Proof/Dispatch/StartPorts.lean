@@ -125,10 +125,10 @@ theorem link_found {id : event.LinkId} {l : image.LinkDescriptor} (at' : im.link
       event.LinkId.Insts.CoreCmpPartialEqLinkId.eq, named, decide_true]
   simp only [HostArm.linkOf, run, Result.match.ok]
 
-/-- `restore_queue` asks for a class order only at a FIFO queue with PFC. -/
+/-- `restore_queue` asks for a class order only at a FIFO queue with PFC. The queue may carry telemetry too. -/
 theorem restore_fifo {packets : Store} {node : event.NodeId} {q : image.SwitchQueueState} {m : U64}
     (run : scalar.restore_queue packets node q = ok (.Ok (m, true))) :
-    q.scheduler = .Fifo ∧ ∃ p, q.pfc = some (.Pfc p) := by
+    q.scheduler = .Fifo ∧ ∃ p, pfcOf q.pfc = some p := by
   have kept {T : Type} {inst : core.ops.function.Fn T event.PayloadId (Option U64)} {size : T}
       {left right : Slice event.PayloadId} {build : Bool} : ∀ (n : Nat) {bytes : U64} {i : Usize} {out : U64 × Bool},
       (left.val ++ right.val).length - i.val = n →
@@ -200,12 +200,13 @@ theorem restore_fifo {packets : Store} {node : event.NodeId} {q : image.SwitchQu
           rw [c] at which
           cases control with
           | Pfc p => exact ⟨p, rfl⟩
+          | PfcInt both => exact ⟨both.pfc, rfl⟩
           | _ => cases same which
 
 /-- **Only a FIFO queue with PFC has a class order at the start.** -/
 theorem Starts.fifo (start : Starts im mode x) {i : Nat} {s : image.SwitchState} {q : image.SwitchQueueState} {o : Order}
     (found : im.switch_states.val[i]? = some s) (lone : s.queues.val = [q])
-    (has : orderAt x.switch_pfc_orders i = some o) : q.scheduler = .Fifo ∧ ∃ p, q.pfc = some (.Pfc p) := by
+    (has : orderAt x.switch_pfc_orders i = some o) : q.scheduler = .Fifo ∧ ∃ p, pfcOf q.pfc = some p := by
   obtain ⟨s', q', _, _, _, _, own', port, paused, _⟩ := start.ordered has
   obtain ⟨sizes, copies⟩ := List.forall₂_iff_get.mp start.switches
   obtain ⟨low, eq⟩ := List.getElem?_eq_some_iff.mp found
@@ -264,7 +265,7 @@ theorem Starts.ported {HPCC : Bool} (start : Starts im mode x) {t : ChannelTable
   have told : Telemetric HPCC (erase q).pfc := telemetric_unrecorded.mpr (linking.plain s inS q inQ)
   have order : (row bits (caches x).bytes (caches x).orders im n.state_slot.val s).rest.order =
       orderAt x.switch_pfc_orders n.state_slot.val := rfl
-  have fifo : (orderAt x.switch_pfc_orders n.state_slot.val).isSome = true → q.scheduler = .Fifo ∧ ∃ p, q.pfc = some (.Pfc p) :=
+  have fifo : (orderAt x.switch_pfc_orders n.state_slot.val).isSome = true → q.scheduler = .Fifo ∧ ∃ p, pfcOf q.pfc = some p :=
     fun is => start.fifo found lone (Option.some_get is).symm
   have queues : ∀ q', (row bits (caches x).bytes (caches x).orders im n.state_slot.val s).rest.queues = [q'] → q' = erase q := by
     intro q' one'

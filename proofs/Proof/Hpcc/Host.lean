@@ -3,11 +3,10 @@ import Proof.Hpcc.Control
 /-!
 # HPCC scalar host and switch runtime refinement
 
-Refines all runtime step functions in `days_executor::scalar::hpcc`:
-- Pacing / status / settling: `packet_wire_bytes`, `armed_status`, `settled_status`,
-  `settle_sender`, `restart_time_ns`, `restart_pacer`, `pace`
-- Packet build and Go-Back-N receive: `data_packet`, `receive_data`
-- Feedback (ACK/NACK) and timeout: `feedback`, `live_timeout`, `timeout`
+Refines runtime functions of `days_executor::scalar::hpcc`. [Sender.lean](Sender.lean) and the files after it have the pacing and the whole steps.
+- Packet size and packet build: `packet_wire_bytes`, `data_packet`
+- Go-Back-N receive in order: `receive_data`
+- The controller of a reply, and whether a timeout is live: `feedback_control`, `live_timeout`
 - Switch INT lifecycle: `switch_int_drop`, `switch_int_dequeue`
 -/
 

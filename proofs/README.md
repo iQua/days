@@ -1010,11 +1010,12 @@ The HPCC roots in [Proof/Time/roots.d/R30](Proof/Time/roots.d/R30) extract
 - [Host](Proof/Hpcc/Host.lean) and [Admit](Proof/Hpcc/Admit.lean) refine
   the scalar host/switch steps and checkpoint admission rules.
 - [SenderSpec](Proof/Hpcc/SenderSpec.lean) defines the steps of the sender
-  and lists its differences from the authors' ns-3 code. Pacing runs on while
-  the window is closed: `Sender.waited` is the credit of that wait, at most
-  what the next packet costs. [SenderLaws](Proof/Hpcc/SenderLaws.lean) proves
-  that this credit causes no burst, and that the packet leaves with the reply
-  that opens the window if the wait pays for it.
+  and lists its differences from the authors' ns-3 code. The next packet leaves
+  when the time of a full packet at the present rate has passed since the last
+  one (`Sender.turn`). A scheduled tick never moves, and lies at most one base
+  RTT ahead. [SenderLaws](Proof/Hpcc/SenderLaws.lean) proves that a tick sends
+  only if the turn has come, and that two packets are at least one pacing
+  interval apart.
 
 CI runs [the HPCC witness test](../tests/hpcc_witness.rs) and
 [CheckHpcc.lean](CheckHpcc.lean) against six real Scalar ACK steps and
