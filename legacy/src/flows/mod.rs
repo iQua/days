@@ -146,6 +146,46 @@ impl Default for TrafficCharacteristics {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct FlowFinishMsg {
+    pub flow_id: usize,
+}
+
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CubicConfig {
+    pub beta: Option<f64>,
+    pub c: Option<f64>,
+    pub fast_convergence: Option<bool>,
+}
+
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TCPCharacteristics {
+    pub cc_algorithm: CCAlgorithm,
+    #[serde(default)]
+    pub ecn: bool,
+    #[serde(default)]
+    pub cubic: Option<CubicConfig>,
+}
+
+#[cfg(feature = "dcqcn")]
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DcqcnCharacteristics {
+    pub rate_gbps: f64,
+    pub min_rate_gbps: f64,
+    pub max_rate_gbps: f64,
+    pub g: f64,
+    pub ai_rate_gbps: f64,
+    pub hai_rate_gbps: f64,
+    pub mi_factor: f64,
+    pub rtt_ns: Option<f64>,
+    pub cnp_interval_ns: Option<f64>,
+    pub pacing_interval_ns: Option<f64>,
+    pub cnp_priority: Option<u8>,
+}
+
 #[cfg(test)]
 mod tcp_mss_tests {
     use super::*;
@@ -201,44 +241,4 @@ mod tcp_mss_tests {
             assert!(traffic(unsupported).tcp_mss().is_err());
         }
     }
-}
-
-#[derive(Clone, Debug)]
-pub struct FlowFinishMsg {
-    pub flow_id: usize,
-}
-
-#[derive(Deserialize, Debug, Clone, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct CubicConfig {
-    pub beta: Option<f64>,
-    pub c: Option<f64>,
-    pub fast_convergence: Option<bool>,
-}
-
-#[derive(Deserialize, Debug, Clone, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct TCPCharacteristics {
-    pub cc_algorithm: CCAlgorithm,
-    #[serde(default)]
-    pub ecn: bool,
-    #[serde(default)]
-    pub cubic: Option<CubicConfig>,
-}
-
-#[cfg(feature = "dcqcn")]
-#[derive(Deserialize, Debug, Clone, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct DcqcnCharacteristics {
-    pub rate_gbps: f64,
-    pub min_rate_gbps: f64,
-    pub max_rate_gbps: f64,
-    pub g: f64,
-    pub ai_rate_gbps: f64,
-    pub hai_rate_gbps: f64,
-    pub mi_factor: f64,
-    pub rtt_ns: Option<f64>,
-    pub cnp_interval_ns: Option<f64>,
-    pub pacing_interval_ns: Option<f64>,
-    pub cnp_priority: Option<u8>,
 }
