@@ -69,10 +69,7 @@ fn traffic(flow: &Flow, timeout_ns: u64) -> String {
     };
     match flow.sender {
         Sender::None => roce("none"),
-        Sender::Dcqcn => {
-            roce("dcqcn")
-                + "\n[flow.traffic.dcqcn]\nmax_rate_gbps = 100.0\npacing_interval_ns = 80\n"
-        }
+        Sender::Dcqcn => roce("dcqcn") + "\n[flow.traffic.dcqcn]\nmax_rate_gbps = 100.0\n",
         Sender::Selective => {
             roce("none").replace(
                 "retransmit_timeout_ns = 0\n",

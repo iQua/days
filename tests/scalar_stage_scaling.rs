@@ -70,7 +70,6 @@ g = 0.00390625
 ai_rate_gbps = 0.04
 hai_rate_gbps = 0.4
 rp_timer_ns = 50000
-pacing_interval_ns = 500
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000

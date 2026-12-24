@@ -254,8 +254,8 @@ fn queue_pair_options_are_refused_where_they_do_not_apply() {
     );
     refused(
         base.replacen(
-            "pacing_interval_ns = 1000\n",
-            "pacing_interval_ns = 1000\ncnp_priority = 0\n",
+            "[flow.traffic.dcqcn]\n",
+            "[flow.traffic.dcqcn]\ncnp_priority = 0\n",
             1,
         ),
         "cnp_priority",
@@ -271,11 +271,12 @@ fn queue_pair_options_are_refused_where_they_do_not_apply() {
             "increase_byte_threshold",
         ),
         ("control_interval_ns = 1\n", "unknown field"),
+        ("pacing_interval_ns = 1000\n", "The rate paces the flow"),
     ] {
         refused(
             base.replacen(
-                "pacing_interval_ns = 1000\n",
-                &format!("pacing_interval_ns = 1000\n{line}"),
+                "[flow.traffic.dcqcn]\n",
+                &format!("[flow.traffic.dcqcn]\n{line}"),
                 1,
             ),
             expected,

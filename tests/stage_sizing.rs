@@ -350,7 +350,6 @@ pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
 rate_gbps = 1.0
 min_rate_gbps = 0.01
 max_rate_gbps = 1.0
-pacing_interval_ns = 1000
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 0
@@ -600,7 +599,7 @@ fn widened_release_paused(ranks: usize, variant: Variant) -> SimulationImage {
             (
                 "[collective.traffic.dcqcn]\nrate_gbps = 1.0\nmin_rate_gbps = 0.01\n\
                  max_rate_gbps = 1.0\ng = 0.00390625\nai_rate_gbps = 0.005\n\
-                 hai_rate_gbps = 0.05\nrp_timer_ns = 50000\npacing_interval_ns = 1000\n\n\
+                 hai_rate_gbps = 0.05\nrp_timer_ns = 50000\n\n\
                  [collective.traffic.roce]\nretransmit_timeout_ns = 1000000\n\
                  feedback_priority = 0\n",
                 "[collective.traffic.tcp]\ncc_algorithm = \"TCPReno\"\n",

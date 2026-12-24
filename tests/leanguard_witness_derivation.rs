@@ -547,7 +547,6 @@ pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
 
 [collective.traffic.dcqcn]
 max_rate_gbps = 100.0
-pacing_interval_ns = 720
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 0

@@ -2,10 +2,8 @@
 # configs/host_pfc/host_pfc_incast_lossless.toml. ECN marking at 5% of a 300-packet queue
 # reduces rates and shrinks the variable windows on hosts 2 and 3 (20,000 and 8,000 B).
 # Host 1 has two fixed windows. The 200,000 B pair drives pauses while the 4,000 B pair
-# earns one packet every 8 us and can stall on its window alone. XON at 18,000 B lets a
-# pause begin and end during that stall.
-# tests/roce_window.rs checks that the stalled pair earns no credit until feedback,
-# that RESUME leaves it parked and that every pair completes.
+# can stall on its window alone. XON at 18,000 B lets a pause begin and end during that stall.
+# tests/roce_window.rs checks that a sender with a closed window rests until its reply.
 seed = 42
 edges = [[0, 1], [1, 2], [2, 3]]
 hosts = [0, 1, 2, 3]
@@ -47,7 +45,6 @@ g = 0.00390625
 ai_rate_gbps = 0.005
 hai_rate_gbps = 0.05
 rp_timer_ns = 50000
-pacing_interval_ns = 1000
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -73,7 +70,6 @@ g = 0.00390625
 ai_rate_gbps = 0.005
 hai_rate_gbps = 0.05
 rp_timer_ns = 50000
-pacing_interval_ns = 1000
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -100,7 +96,6 @@ g = 0.00390625
 ai_rate_gbps = 0.005
 hai_rate_gbps = 0.05
 rp_timer_ns = 50000
-pacing_interval_ns = 1000
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -127,7 +122,6 @@ g = 0.00390625
 ai_rate_gbps = 0.005
 hai_rate_gbps = 0.05
 rp_timer_ns = 50000
-pacing_interval_ns = 8000
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0

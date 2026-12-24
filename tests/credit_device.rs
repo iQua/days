@@ -580,7 +580,6 @@ pkt_size_dist = {{ type = "DiscreteUniform", low = 9000, high = 9000 }}
 
 [flow.traffic.dcqcn]
 max_rate_gbps = 100.0
-pacing_interval_ns = 720
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 50000
@@ -946,7 +945,6 @@ arr_dist = { type = "Uniform", low = 1, high = 1 }
 pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
 [collective.traffic.dcqcn]
 max_rate_gbps = 12000.0
-pacing_interval_ns = 6
 [collective.traffic.roce]
 retransmit_timeout_ns = 0
 ack_size_bytes = 60
@@ -967,7 +965,6 @@ arr_dist = { type = "Uniform", low = 1, high = 1 }
 pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
 [collective.traffic.dcqcn]
 max_rate_gbps = 12000.0
-pacing_interval_ns = 6
 [collective.traffic.roce]
 retransmit_timeout_ns = 0
 ack_size_bytes = 60

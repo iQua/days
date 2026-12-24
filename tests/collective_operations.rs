@@ -70,7 +70,6 @@ cc_algorithm = "TCPReno"
 const ROCE: &str = r#"
 [collective.traffic.dcqcn]
 max_rate_gbps = 8.0
-pacing_interval_ns = 500
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -873,7 +872,7 @@ fn a_workload_lowers_as_its_toml_rendering() {
     use days::scenario::workload::{
         Algorithm, Collective, Operation, OperationKind, Transport, Workload,
     };
-    let roce_traffic = "initial_delay = 0.0\narr_dist = { type = \"Uniform\", low = 1, high = 1 }\npkt_size_dist = { type = \"DiscreteUniform\", low = 500, high = 500 }\n\n[dcqcn]\nmax_rate_gbps = 8.0\npacing_interval_ns = 500\n\n[roce]\nretransmit_timeout_ns = 1000000\n";
+    let roce_traffic = "initial_delay = 0.0\narr_dist = { type = \"Uniform\", low = 1, high = 1 }\npkt_size_dist = { type = \"DiscreteUniform\", low = 500, high = 500 }\n\n[dcqcn]\nmax_rate_gbps = 8.0\n\n[roce]\nretransmit_timeout_ns = 1000000\n";
     let tcp_traffic = "initial_delay = 0.0\narr_dist = { type = \"Uniform\", low = 1, high = 1 }\npkt_size_dist = { type = \"DiscreteUniform\", low = 500, high = 500 }\n\n[tcp]\ncc_algorithm = \"TCPReno\"\n";
     let workload = Workload {
         groups: vec![vec![0, 1, 2, 3]],

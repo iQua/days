@@ -922,7 +922,6 @@ g = 0.00390625
 ai_rate_gbps = 60.0
 hai_rate_gbps = 600.0
 rp_timer_ns = 50000
-pacing_interval_ns = 10
 
 [flow.traffic.roce]
 congestion_control = "dcqcn"

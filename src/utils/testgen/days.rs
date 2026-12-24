@@ -1302,13 +1302,14 @@ fn mutate_days_dcqcn_pacing_interval(
     config: &mut toml::Value,
     rng: &mut StdRng,
 ) -> Option<Mutation> {
+    // The rate of a RoCE queue pair paces it, and `pacing_interval_ns` is refused.
     let (from, to) = mutate_days_dcqcn_u64(
         config,
         rng,
         "pacing_interval_ns",
         1_000,
         &[500, 1_000, 2_000, 5_000],
-        false,
+        true,
     )?;
     Some(Mutation::TweakDcqcnPacingIntervalNs { from, to })
 }
