@@ -92,7 +92,7 @@ private theorem finishes {e : event.Event} {cls : U8} {tracked : Option Usize} {
 /-- **What a live Go-back-N timeout keeps.** -/
 theorem roce_spares {net : image.SimulationImage} {flow : event.FlowId} {pfc : Option image.HostPfcState}
     {sel : Option roce_selective.HostSelectiveRoceState} {position : Usize} {g : image.FlowGeneratorState} {a : Raw}
-    {new : Renewal} (alone : plain sel flow) (step : roceQp net flow pfc sel position g a (some new))
+    {new : Renewal} (alone : plain sel flow) (step : roceQp net flow sel position g a (some new))
     (own : g.flow = flow) (counted : Counted sel g) : Spares sel g new := by
   have busy : ¬Idle g := anyQp_live (.inl ⟨alone, step⟩) own counted
   obtain ⟨r, kind, _, cls, row, ctrl, deadline, g1, r1, parked, record, _, _, late, finish, _, records, _⟩ := step
@@ -130,7 +130,7 @@ private theorem hpcc_rewound {g : image.FlowGeneratorState} {q : hpcc.HpccGenera
 /-- **What a live HPCC timeout keeps.** -/
 theorem hpcc_spares {net : image.SimulationImage} {flow : event.FlowId} {pfc : Option image.HostPfcState}
     {sel : Option roce_selective.HostSelectiveRoceState} {position : Usize} {g : image.FlowGeneratorState} {a : Raw}
-    {new : Renewal} (step : hpccQp net flow pfc sel position g a (some new)) (own : g.flow = flow)
+    {new : Renewal} (step : hpccQp net flow sel position g a (some new)) (own : g.flow = flow)
     (counted : Counted sel g) : Spares sel g new := by
   have busy : ¬Idle g := anyQp_live (.inr (.inr (.inl step))) own counted
   obtain ⟨q, kind, _, cls, deadline, q1, _, late, _, records, _⟩ := step
@@ -211,7 +211,7 @@ private theorem swift_rewinds {q : image.SwiftGenerator} {sent next stop now : U
 /-- **What a live Swift timeout keeps.** -/
 theorem swift_spares {net : image.SimulationImage} {flow : event.FlowId} {pfc : Option image.HostPfcState}
     {sel : Option roce_selective.HostSelectiveRoceState} {position : Usize} {g : image.FlowGeneratorState} {a : Raw}
-    {new : Renewal} (step : swiftQp net flow pfc sel position g a (some new)) (counted : Counted sel g) :
+    {new : Renewal} (step : swiftQp net flow sel position g a (some new)) (counted : Counted sel g) :
     Spares sel g new := by
   obtain ⟨q, kind, _, out, q1, departs, status, late, rfl⟩ := step
   obtain ⟨counts, whole⟩ := swift_whole counted kind
@@ -229,7 +229,7 @@ theorem swift_spares {net : image.SimulationImage} {flow : event.FlowId} {pfc : 
 /-- **What a live timeout keeps, for each of the four transports.** -/
 theorem any_spares {net : image.SimulationImage} {flow : event.FlowId} {pfc : Option image.HostPfcState}
     {sel : Option roce_selective.HostSelectiveRoceState} {position : Usize} {g : image.FlowGeneratorState} {a : Raw}
-    {new : Renewal} (step : anyQp net flow pfc sel position g a (some new)) (own : g.flow = flow)
+    {new : Renewal} (step : anyQp net flow sel position g a (some new)) (own : g.flow = flow)
     (counted : Counted sel g) : Spares sel g new := by
   rcases step with ⟨alone, step⟩ | step | step | step
   · exact roce_spares alone step own counted

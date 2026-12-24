@@ -143,7 +143,7 @@ theorem token_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRA
       ∃ e, packets x a.payload.val = some e ∧ Token HPCC e.descriptor.kind)
     (apart : HPCC = true → net.host_states.val.any (·.roce_selective.isSome) = false)
     (listed : Listed image fix.identity)
-    (spares : ∀ {net flow pfc sel position g a new}, anyQp net flow pfc sel position g a (some new) →
+    (spares : ∀ {net flow sel position g a new}, anyQp net flow sel position g a (some new) →
       g.flow = flow → Counted sel g → Spares sel g new)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRetransmissionTimeout
       (Alarms image (Renews (tokenFlow image) anyQp)) reached)

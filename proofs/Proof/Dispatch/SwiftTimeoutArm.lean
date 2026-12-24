@@ -37,7 +37,7 @@ theorem swift_host_timeouts {image : SimulationImage (family (Role Kept))} {A Y 
     (start : SwiftLoaded image fix.loaded)
     (away : ∀ p, (image.packetIdentity p).kind = .rocePacingTimer → course p = [])
     (listed : Listed image fix.identity)
-    (spares : ∀ {net flow pfc sel position g a new}, anyQp net flow pfc sel position g a (some new) →
+    (spares : ∀ {net flow sel position g a new}, anyQp net flow sel position g a (some new) →
       g.flow = flow → Counted sel g → Spares sel g new)
     (one : OneSender net) (small : ∀ m ∈ image.nodes, m.id < image.nodes.length)
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)

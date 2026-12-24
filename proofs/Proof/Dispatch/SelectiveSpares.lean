@@ -385,7 +385,7 @@ theorem found_before {sel : Option roce_selective.HostSelectiveRoceState} {flow 
 /-- **What a live timeout of a selective pair keeps** of the pair and of the host. -/
 theorem selective_spares {net : image.SimulationImage} {flow : event.FlowId} {pfc : Option image.HostPfcState}
     {sel : Option roce_selective.HostSelectiveRoceState} {position : Usize} {g : image.FlowGeneratorState} {a : Raw}
-    {new : Renewal} (step : selectiveQp net flow pfc sel position g a (some new)) (own : g.flow = flow)
+    {new : Renewal} (step : selectiveQp net flow sel position g a (some new)) (own : g.flow = flow)
     (counted : Counted sel g) : Spares sel g new := by
   have busy : ¬Idle g := anyQp_live (.inr (.inl step)) own counted
   obtain ⟨r, s, back, kind, found, live, cls, res, r1, s1, _, late, _, stored, _, _⟩ := step
