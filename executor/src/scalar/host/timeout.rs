@@ -148,25 +148,25 @@ impl TransitionState<'_> {
             Err(error) => return Err(error),
         };
         let generator = state.generator;
-        let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
+        let FlowGeneratorKind::Roce(mut sender) = generator.kind else {
             return Err(unknown);
         };
-        if !qp::live_timeout(generator, &roce, parent) {
+        if !qp::live_timeout(generator, &sender, parent) {
             return Ok(false);
         }
         let waited = card::waits(generator);
-        let before = pfc::host::snapshot(full, generator, &roce);
+        let before = pfc::host::snapshot(full, generator, &sender);
         // The controller instants at or before `now` apply before the sender decides what it does
         // next. An armed timeout implies an incomplete pair.
-        rows.controller = pfc::host::phase_one(parent, flow, full, false, &mut roce.controller);
-        let (deadline, tick_ns) = qp::timeout(generator, &mut roce, flow, now, stop_time_ns)?;
+        rows.controller = pfc::host::phase_one(parent, flow, full, false, &mut sender.controller);
+        let (deadline, tick_ns) = qp::timeout(generator, &mut sender, flow, now, stop_time_ns)?;
         rows.sender = roce_sender_record(
             parent.key,
             node.id,
             flow,
             crate::RoceSenderKind::Timeout,
             class,
-            &roce,
+            &sender,
             None,
             None,
             None,

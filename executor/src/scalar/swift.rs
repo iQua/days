@@ -183,7 +183,7 @@ pub(super) fn sender_row(
 /// timeout that it arms.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-pub(super) fn emit(
+pub(super) fn frame(
     generator: &mut FlowGeneratorState,
     sender: &mut SwiftGenerator,
     next: &mut u64,

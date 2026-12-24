@@ -187,10 +187,11 @@ fn hpcc_history(
 
 /// A link of the image.
 fn image_link(
-    image: &SimulationImage,
+    network: &SimulationImage,
     id: LinkId,
 ) -> Result<&crate::LinkDescriptor, ExecutionError> {
-    indexed_lookup(&image.links, id.0, |link| link.id == id).ok_or(ExecutionError::UnknownLink(id))
+    indexed_lookup(&network.links, id.0, |link| link.id == id)
+        .ok_or(ExecutionError::UnknownLink(id))
 }
 
 /// The links after a flow's first hop, whose switches add INT, with their rates.
@@ -1086,11 +1087,7 @@ impl TransitionState<'_> {
                 Err(error) => return Err(error),
             };
             let egress = state.egress_link;
-            let credit = match &mut state.pfc {
-                Some(link) => link.credit_state_mut(),
-                None => None,
-            };
-            match credit {
+            match state.credit_state_mut() {
                 Some(credit) => credit::refund(node.id, egress, credit, header)?,
                 None => return Err(ExecutionError::InvalidSchedulerState(node.id)),
             }
