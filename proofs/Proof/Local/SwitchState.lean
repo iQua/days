@@ -246,7 +246,7 @@ theorem new_cell {owned st en w : Prop} {a₀ b₀ : Option Entry} {d : Packet} 
     Held w (some ⟨d, t, 0, false⟩) (some ⟨d, t, 0, false⟩) ∧ Moved owned st en a₀ b₀ (some ⟨d, t, 0, false⟩) (some ⟨d, t, 0, false⟩) := by
   have count := M.count
   refine ⟨⟨fun _ h => ⟨_, rfl, by cases h; exact ⟨.refl _, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩⟩, fun _ => ⟨_, _, rfl, rfl, rfl, rfl⟩⟩, count, fun h x₀ e => .inl ?_, fun _ _ _ => .inl ?_, fun _ _ h => by cases h; rfl,
-    fun h y₀ e z => (by obtain ⟨_, no, _⟩ := M.stays h y₀ e z; cases no), fun _ _ _ h => (by cases h; exact ⟨_, rfl, rfl⟩), fun h x₀ e live => ?_⟩
+    fun h y₀ e z => (by obtain ⟨_, no, _⟩ := M.stays h y₀ e z; cases no), fun _ _ _ h => (by cases h; exact ⟨_, rfl, rfl⟩), fun h x₀ e live => ?_, fun _ _ _ _ _ => nofun⟩
   · rcases M.other h x₀ e with old | ⟨_, no, _⟩
     · exact old
     · cases no
@@ -294,7 +294,7 @@ def Fresh (A : Owned) (o : State × State) (p : Nat) : Prop := A.first p ∨ ∀
   · rw [x] at h; split at h <;> first | exact h | cases h
   · rw [y] at h; split at h <;> first | exact h | cases h
   · unfold New; rw [x, y, ite_eq_left rfl, ite_eq_left rfl]
-    exact (new_cell (owned := True) (st := False) (en := False) (b₀ := none) (a₀ := none) ⟨rfl, nofun, nofun, nofun, nofun, nofun, nofun⟩).1
+    exact (new_cell (owned := True) (st := False) (en := False) (b₀ := none) (a₀ := none) ⟨rfl, nofun, nofun, nofun, nofun, nofun, nofun, nofun⟩).1
   · by_cases mine : A packet.id.val
     · exact ⟨(M.mine mine x₀ was).elim id fun ⟨_, some', _⟩ => (by cases gone.symm.trans some'), .inl mine⟩
     · exact (M.other mine x₀ was).elim (fun h => ⟨h.2.1, .inr ⟨x₀, was, h.2.2⟩⟩) fun ⟨_, some', _⟩ => (by cases gone.symm.trans some')

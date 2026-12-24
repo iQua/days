@@ -391,6 +391,20 @@ theorem whole : Whole m left pin (serial, fun n => (seat n).state) serial pendin
       by_cases f : q = 12
       · exact ⟨_, there (.inr (.inr (.inr (.inr (.inr ⟨f, rfl⟩))))), rfl⟩
       rw [no₃ q d e f] at here; cases here
+  brought := by
+    intro n mem e there brings
+    unfold Brings at brings
+    rcases all_nodes.mp mem with rfl | rfl | rfl | rfl
+    all_goals
+      first
+        | rw [at₀] at there ⊢
+        | rw [at₁] at there ⊢
+        | rw [at₂] at there ⊢
+        | rw [at₃] at there ⊢
+      simp only [List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at there
+      rcases there with rfl | rfl | rfl <;> first
+        | exact Option.some_ne_none _
+        | (rcases brings with h | h | ⟨h, _⟩ <;> cases h)
   pins := by
     rintro n mem q ⟨rfl, rfl⟩
     exact ⟨rfl, rfl, _, by rw [at₀]; rfl, fun z h => by cases h; rfl⟩

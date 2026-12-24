@@ -25,7 +25,7 @@ theorem dated_cell {owned st en w : Prop} {a₀ b₀ : Option Entry} {x y : Entr
   cases e
   have all : Held True (some { x with sourceTime := t }) (some { y with sourceTime := t }) :=
     ⟨fun _ h => by cases h; exact ⟨_, rfl, C.near, C.fewer, C.exact⟩, fun _ => ⟨_, _, rfl, rfl, idle, rfl⟩⟩
-  refine ⟨⟨all.copy, fun _ => all.waits trivial⟩, ⟨M.count, fun h => (h mine).elim, fun h x₀ e => (M.mine h x₀ e).imp id ?_, fun _ _ h => by cases h; exact idle, fun h => (h mine).elim, fun h => (h mine).elim, fun h => (h mine).elim⟩, all⟩
+  refine ⟨⟨all.copy, fun _ => all.waits trivial⟩, ⟨M.count, fun h => (h mine).elim, fun h x₀ e => (M.mine h x₀ e).imp id ?_, fun _ _ h => by cases h; exact idle, fun h => (h mine).elim, fun h => (h mine).elim, fun h => (h mine).elim, fun _ _ _ _ _ => nofun⟩, all⟩
   rintro ⟨_, h, near⟩; cases h; exact ⟨_, rfl, near⟩
 
 /-- A packet with a new source time waits at the host, if nobody transmits it. -/

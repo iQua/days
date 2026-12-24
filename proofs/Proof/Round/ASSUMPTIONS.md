@@ -31,6 +31,7 @@ the coordinator has these processes. Its premises about the code between the loa
 - It counts exactly the transmissions of its own LP.
 - It has a copy of a packet only for a reason: the LP transmits it, the packet waits there, an event of the LP brings it, or the worker pinned it at the
   start of the run.
+- It has each packet that one of its pending events brings.
 - Each pinned packet is there, equals the packet of the serial engine, and has no path choice.
 - Each message carries a pending arrival and an exact copy of its packet with its path choice. No event is in two messages.
 - The records of all workers together are those of the serial engine: the totals, the observed packets, the departures and the arrivals. Each
@@ -87,6 +88,7 @@ There is no such case for a run with spraying or with Swift.
 1. **The loader gives each LP its packets** (`Handed`, [Start.lean](Start.lean)):
    - each packet that waits at the LP (`waits`), and no packet without a reason (`reason`): it waits there, the LP transmits it, an event of the image brings it, or the worker
      pins it;
+   - each packet that an event of the image brings to the LP (`brings`);
    - only packets that the serial engine keeps too (`known`);
    - for a host, the timer packets of its queue pairs, pinned (`tokens`), and the TCP segments of its flows (`segments`);
    - a pinned packet is there, and nothing sends it anywhere (`pins`). With spraying, only hosts pin packets (`hosts`).

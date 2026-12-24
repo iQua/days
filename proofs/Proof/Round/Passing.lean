@@ -81,15 +81,13 @@ theorem Shipped.passes (alone : SWIFT = true → n.kind = .Host → s.parent.kin
     obtain ⟨channel, declared, carries, _⟩ := T.effects.channels _ (children inside) away
     obtain ⟨_, _, _, _, is⟩ := E.directed channel declared
     exact carries.2.2.1.symm.trans is
-  refine { silent := fun kind' => ?_, frees := fun q was gone => ?_, ends := fun kind' => ?_, starts := fun q none' some' => ?_, alone := alone,
+  refine { wakes := fun kind' c mem => ?_, frees := fun q was gone => ?_, ends := fun kind' => ?_, starts := fun q none' some' => ?_, alone := alone,
            timers := fun u mem => ?_, crosses := fun c mem => ⟨kind_injective (remote c mem), fun idle => ?_⟩ }
-  · refine List.eq_nil_iff_forall_not_mem.mpr fun c mem => ?_
-    have branch := T.called.branch
+  · have branch := T.called.branch
     rw [T.called.parent, show (project r.c.marks s.parent).kind = .txComplete from congrArg kind kind'] at branch
     have call := T.called.returned.called.1
     rw [Dispatched, ran_completes branch] at call
-    have := completes_children call _ (children (List.mem_filter.mp mem).1)
-    rw [remote c mem] at this; cases this
+    exact kind_injective (completes_children call _ (children mem))
   · have inside := (before' q).mp was
     have out : q ∉ f.result.nextState.committedService := fun no => (after' q).mpr no gone
     by_cases ready : s.parent.kind = .TxReady
