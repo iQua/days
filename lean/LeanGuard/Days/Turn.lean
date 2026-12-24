@@ -34,7 +34,10 @@ pair if this time has come, it has bytes left, and `IsWinBound` is false.
   early if the rate falls while the sender waits, and late if the rate rises while it has a tick (an HPCC sender sets
   its tick at most one base RTT ahead). Compared with the rule of DCQCN, a frame leaves later if the rate falls while
   the sender has a tick.
-* **The window** is the same in both: a reply that closes the window of a waiting sender takes it out at once.
+* **The window.** A reply that closes the window of a waiting sender takes it out at once, as in the simulator. If the
+  window follows the rate (`m_var_win` with DCQCN), it can also open because the timer of the controller raises the
+  rate. The simulator sees that at the next event of the port. Days sees it at the next reply or timeout of the sender.
+  A closed window means that data is on its way, so there is one, unless all of that data is lost and the timeout is off.
 * **A full frame.** The turn counts the time of a full frame, also after a short last one. The simulator counts the
   frame that it sent.
 * **Rounding.** The time of a frame is rounded up to a full ns. The simulator rounds it down.
