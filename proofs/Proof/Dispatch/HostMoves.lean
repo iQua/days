@@ -1,3 +1,4 @@
+import Proof.Dispatch.OnSpec.PairStands
 import Proof.Dispatch.OnSpec.Stageless
 import Proof.Dispatch.Open
 
@@ -65,10 +66,6 @@ theorem keeps (path : Path R l m) {P : image.FlowGeneratorState → Prop} (step 
     · exact ih (fun g mem => old g (List.mem_cons_of_mem _ mem)) g mem
 
 end Path
-
-/-- The sender builds its packets when the card of its host takes it. -/
-def QueuePair (g : image.FlowGeneratorState) : Prop :=
-  (∃ r, g.kind = .Roce r) ∨ (∃ q, g.kind = .Hpcc q) ∨ ∃ q, g.kind = .Swift q
 
 /-- Only a queue pair has a token for its place at the card. -/
 theorem QueuePair.of_token {g : image.FlowGeneratorState} {token : event.PayloadId} (owned : scalar.card.token g = ok (some token)) :

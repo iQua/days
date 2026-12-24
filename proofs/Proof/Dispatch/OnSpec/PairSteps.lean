@@ -42,10 +42,11 @@ structure Left (flow : event.FlowId) (sel : Option roce_selective.HostSelectiveR
   stands : PairStands new.selective new.generator
   own : new.generator.flow = flow
   others : ∀ f, f ≠ flow → recordFor new.selective f = recordFor sel f
+  receivers : new.selective.map (·.receivers) = sel.map (·.receivers)
 
 /-- Go-back-N, HPCC and Swift write no record. -/
 theorem Left.plain {flow : event.FlowId} {new : Renewal} (stands : PairStands new.selective new.generator) (own : new.generator.flow = flow)
-    (same : new.selective = sel) : Left flow sel new := ⟨stands, own, fun _ _ => by rw [same]⟩
+    (same : new.selective = sel) : Left flow sel new := ⟨stands, own, fun _ _ => by rw [same], by rw [same]⟩
 
 theorem record_none {flow : event.FlowId} {o back} (found : scalar.selective.find_sender_mut sel flow = ok (o, back))
     (record : recordFor sel flow = none) : o = none := by
@@ -74,9 +75,19 @@ theorem written_none {flow : event.FlowId} {back} (found : scalar.selective.find
 /-- The new record is the record of the flow. -/
 theorem written_some {flow : event.FlowId} {s s' : roce_selective.RoceSelectiveSenderState} {back}
     (found : scalar.selective.find_sender_mut sel flow = ok (some s, back)) (same : s'.flow = s.flow) :
-    recordFor (back (some s')) flow = some s' ∧ ∀ f, f ≠ flow → recordFor (back (some s')) f = recordFor sel f := by
+    recordFor (back (some s')) flow = some s' ∧ (∀ f, f ≠ flow → recordFor (back (some s')) f = recordFor sel f) ∧
+      (back (some s')).map (·.receivers) = sel.map (·.receivers) := by
   obtain ⟨_, _, _, again⟩ := found_before found same
-  exact ⟨recordFor_some again, fun f away => records_kept found same away⟩
+  refine ⟨recordFor_some again, fun f away => records_kept found same away, ?_⟩
+  unfold scalar.selective.find_sender_mut at found
+  cases sel with
+  | none => cases Completion.same found
+  | some state =>
+    dsimp only at found
+    obtain ⟨o, _, found⟩ := bound found
+    cases o with
+    | none => cases Completion.same found
+    | some position => obtain ⟨⟨_, _⟩, _, found⟩ := bound found; cases Completion.same found; rfl
 
 /-! ## The turn of a pair at the card -/
 
@@ -133,9 +144,9 @@ theorem PairStands.frames {c : scalar.host.pair.Context} {link : image.LinkDescr
     obtain ⟨rfl, rfl, kept, rfl, rfl, rfl⟩ := e
     obtain ⟨stands', ends, packet, step⟩ := SelectiveProof.frame_spec s chosen rfl call
     have flow : o.new.generator.flow = g.flow := step.moved.flow
-    obtain ⟨mine, others⟩ := written_some look step.moved.selective.1
-    rw [kept] at mine others
-    exact ⟨.selective s.kind record mine step, .selective (by rw [flow]; exact mine) stands', flow, others⟩
+    obtain ⟨mine, others, others'⟩ := written_some look step.moved.selective.1
+    rw [kept] at mine others others'
+    exact ⟨.selective s.kind record mine step, .selective (by rw [flow]; exact mine) stands', flow, others, others'⟩
   | hpcc s =>
     rename_i q
     have chosen : ∀ history, (HpccProof.senderOf g q history).pacer = .waiting := fun history => by
@@ -210,9 +221,9 @@ theorem PairStands.ticks {net : image.SimulationImage} {position : Usize} {a : R
     obtain ⟨rfl, rfl, kept, rfl⟩ := e
     obtain ⟨stands', step⟩ := SelectiveProof.tick_spec s rfl call
     have flow : new.generator.flow = g.flow := step.moved.flow
-    obtain ⟨mine, others⟩ := written_some look (rfl : _ = _)
-    rw [kept] at mine others
-    exact ⟨.selective s.kind record mine (CardProof.expected_spec expected) step, .selective (by rw [flow]; exact mine) stands', flow, others⟩
+    obtain ⟨mine, others, others'⟩ := written_some look (rfl : _ = _)
+    rw [kept] at mine others others'
+    exact ⟨.selective s.kind record mine (CardProof.expected_spec expected) step, .selective (by rw [flow]; exact mine) stands', flow, others, others'⟩
   | hpcc s =>
     obtain ⟨kept, _, q', stands', step⟩ := HpccProof.tick_spec s run
     refine ⟨.hpcc s.kind kept fun history => ?_, .plain (.hpcc stands') step.moved.flow kept⟩
@@ -333,9 +344,9 @@ theorem PairStands.expires {net : image.SimulationImage} {position : Usize} {a :
         obtain ⟨on, cls, res, r1, s1, _, run, kept, tick, timer⟩ := step
         obtain ⟨live, stands', bound, k, step⟩ := SelectiveProof.timeout_spec st run
         have flow : new.generator.flow = g.flow := step.reacts.moved.flow
-        obtain ⟨mine, others⟩ := written_some found step.reacts.moved.selective.1
-        rw [← kept] at mine others
-        exact ⟨.selective kind record live, .selective kind record mine tick timer step, .selective (by rw [flow]; exact mine) stands', flow, others⟩
+        obtain ⟨mine, others, others'⟩ := written_some found step.reacts.moved.selective.1
+        rw [← kept] at mine others others'
+        exact ⟨.selective kind record live, .selective kind record mine tick timer step, .selective (by rw [flow]; exact mine) stands', flow, others, others'⟩
     | hpcc s => cases kind.symm.trans s.kind
     | swift s => cases kind.symm.trans s.kind
   · cases stands with
@@ -478,15 +489,15 @@ theorem PairStands.answers {net : image.SimulationImage} {packet : image.PacketD
       | ack header =>
         obtain ⟨n, count, stands', k, step⟩ := SelectiveProof.ack_spec st run
         have named : g1.flow = g.flow := step.reacts.moved.flow
-        obtain ⟨mine, others⟩ := written_some find step.reacts.moved.selective.1
+        obtain ⟨mine, others, others'⟩ := written_some find step.reacts.moved.selective.1
         exact ⟨.ack spoken route kind record count step mine rfl rfl rfl rfl step.reacts.moved.token rfl,
-          .selective (by dsimp only; rw [named]; exact mine) stands', named, others⟩
+          .selective (by dsimp only; rw [named]; exact mine) stands', named, others, others'⟩
       | nack header =>
         obtain ⟨n, count, stands', k, step⟩ := SelectiveProof.nack_spec st run
         have named : g1.flow = g.flow := step.reacts.moved.flow
-        obtain ⟨mine, others⟩ := written_some find step.reacts.moved.selective.1
+        obtain ⟨mine, others, others'⟩ := written_some find step.reacts.moved.selective.1
         exact ⟨.nack spoken route kind record count step mine rfl rfl rfl rfl step.reacts.moved.token step.stage,
-          .selective (by dsimp only; rw [named]; exact mine) stands', named, others⟩
+          .selective (by dsimp only; rw [named]; exact mine) stands', named, others, others'⟩
     | hpcc s => cases kind.symm.trans s.kind
     | swift s => cases kind.symm.trans s.kind
   · obtain ⟨header, nack, record, flow, links, q, g0, old, back, timers, g1, q1, new, said, brought, route, wires, kind, note, find, run,
