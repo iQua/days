@@ -93,6 +93,7 @@ theorem sender₀ : Part n₀ a b₀ where
   orders := nofun
   store := ack_store
   lstore := by stores [b₀, wait, sent', ack]
+  rests := nofun
   held := each (gone (by decide)) (gone (by decide)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩) fun p x y z => by
     rw [show waiting b₀ = [9] from rfl]; simp only [a, b₀, logged]; simp [wait, sent', ack, Ne.symm x, Ne.symm y, Ne.symm z]; exact gone (by simpa using z)
 
@@ -117,6 +118,7 @@ theorem sender₁ : Part n₁ a b₁ where
   orders := nofun
   store := ack_store
   lstore := by stores [b₁, wait, sent', ack]
+  rests := nofun
   held := each (both ⟨⟨_, rfl, id⟩, Nat.zero_le _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩) (gone (by decide)) fun p x y z => by
     rw [show waiting b₁ = [8] from rfl]; simp only [a, b₁, logged]; simp [wait, sent', ack, Ne.symm x, Ne.symm y, Ne.symm z]; exact gone (by simpa using y)
 

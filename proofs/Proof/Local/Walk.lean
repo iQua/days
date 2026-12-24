@@ -214,7 +214,10 @@ partial def settle (goal : MVarId) : MetaM (List MVarId) := goal.withContext do
     if let some (.inductInfo info) := (← getEnv).find? c then
       for rule in info.ctors do
         let done ← observing? do
-          let [] ← (← withReducible (goal.apply (← mkConstWithFreshMVarLevels rule))).flatMapM settle | failure
+          let gs ← withReducible (goal.apply (← mkConstWithFreshMVarLevels rule))
+          -- The facts first. They name the values.
+          for g in gs do unless ← g.isAssigned do if ← isProp (← g.getType) then let [] ← settle g | failure
+          for g in gs do unless ← g.isAssigned do failure
         if done.isSome then return []
     return [goal]
   | none => return [goal]

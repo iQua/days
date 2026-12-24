@@ -402,6 +402,14 @@ theorem Joins.arrives (joins : Joins image n a mark from' to' q busy marks j row
     | exact .inl ⟨aim, arrival⟩
     | (rcases came with c | c <;> simp [Recorded.wire, EventProof.wire, k, kind] at c)
 
+/-- A child for another LP carries a stage message, which has a lane of its own. -/
+theorem Joins.lane (joins : Joins image n a mark from' to' q busy marks j rows) (row : Recorded) (mem : row ∈ rows)
+    (is : row.wire.kind = .remoteArrival) : (image.packetIdentity row.wire.payload).kind.deliveryLane ≠ some .service := by
+  rcases joins.arrives mem (.inl is) with ⟨_, arrival, _⟩ | leaves
+  · change EventProof.kind row.event.kind = _ at is; rw [arrival] at is; cases is
+  · change (image.packetIdentity row.event.payload.val).kind.deliveryLane ≠ _
+    rw [leaves.carries, leaves.notice]; simp [PacketKind.deliveryLane]
+
 /-- The later packets are not here after the call. -/
 theorem Joins.away (joins : Joins image n a mark from' to' q busy marks j rows) {p : Nat}
     (mem : p ∈ j.later) : p ∉ j.queue ++ busy.toList := by

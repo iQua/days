@@ -152,3 +152,26 @@ fn credit_uses_next_packet_size_on_a_host_without_stages() {
     );
     assert_eq!(visits, [(6, 0)]);
 }
+
+#[test]
+fn lists_agree_only_with_the_same_pairs_in_the_same_classes() {
+    let lists = |pairs: &[(usize, usize)]| {
+        let mut sets: [BTreeSet<usize>; 8] = Default::default();
+        for &(class, position) in pairs {
+            sets[class].insert(position);
+        }
+        sets
+    };
+    let found = lists(&[(0, 2), (7, 1), (7, 4)]);
+    assert!(agrees(&found, &found.clone()));
+    for stored in [
+        lists(&[(0, 2), (7, 1)]),
+        lists(&[(0, 2), (7, 4)]),
+        lists(&[(0, 2), (7, 1), (7, 4), (7, 5)]),
+        lists(&[(0, 2), (6, 1), (7, 4)]),
+        lists(&[(0, 3), (7, 1), (7, 4)]),
+        lists(&[]),
+    ] {
+        assert!(!agrees(&stored, &found) && !agrees(&found, &stored));
+    }
+}

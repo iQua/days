@@ -252,14 +252,15 @@ variable {mode : scalar.ObservationMode} {x : State}
 
 /-- **What `validate_live_packet_choices` checks**: each packet of a sprayed flow that waits or
     is on a link has its choice, and the engine decodes it. A choice belongs to a packet that
-    waits, is in service or is on a link. -/
+    waits, is in service or is on a link, and that is data or an answer (`packet_needs_spray_choice`). -/
 structure Decodes (SPRAY : Bool) (im : Image) (x : State) : Prop where
   paths : ∀ q ∈ im.initial_packets.val, ((∃ d ∈ im.nodes.val, (q.id.val, true) ∈ heldAt im d) ∨
       ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = q.id) →
     (SPRAY && sprays im q) = true → ∃ path, decodes SPRAY x q = ok (some path)
   listed : ∀ plan, im.spray = some plan → ∀ c ∈ plan.packet_choices.val, ∃ q ∈ im.initial_packets.val, q.id = c.payload ∧
     ((∃ d ∈ im.nodes.val, ∃ w, (q.id.val, w) ∈ heldAt im d) ∨
-      ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = q.id)
+      ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = q.id) ∧
+      (kindOf q.kind).deliveryLane = some .service
 
 theorem choices_listed {p : Nat} (l : List spray.SprayPacketChoice) (has : choices l p ≠ none) :
     ∃ c ∈ l, c.payload.val = p := by
@@ -277,15 +278,12 @@ theorem choices_listed {p : Nat} (l : List spray.SprayPacketChoice) (has : choic
       · exact .inl (by simpa [StoreSpec.Map.put, Ne.symm here] using old)
     · exact .inr ⟨d, List.mem_cons_of_mem _ mem, eq⟩
 
-/-- **`Stage.start`'s `noted`**: the choices at the start are those that the image lists, and
-    a packet that a source or a pacer brings in is not among them. -/
-theorem Starts.noted {SPRAY : Bool} (start : Starts im mode x)
-    (few : ∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30) (decoded : Decodes SPRAY im x)
-    (outside : ∀ e ∈ im.initial_events.val,
-      Owners.Outside (Owners.allHeld im.nodes.val im.host_states.val im.switch_states.val) e)
-    {T1 : Type} {siblings : core.ops.function.Fn T1 (event.Event × event.Event) Bool} {s1 : T1}
-    (single : Placed.Single siblings s1 im.initial_events.val) {p : Nat} (has : Noted x p) : (∃ q ∈ im.initial_packets.val, q.id.val = p) ∧
-      ∀ e ∈ im.initial_events.val, e.kind = .PacketArrival ∨ e.kind = .PacingTimer → e.payload.val ≠ p := by
+/-- Each choice at the start is one that the image lists, for a packet of the service lane that waits, is in service or is
+    on a link. -/
+theorem Starts.listed_choice {SPRAY : Bool} (start : Starts im mode x)
+    (few : ∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30) (decoded : Decodes SPRAY im x) {p : Nat} (has : Noted x p) :
+    ∃ q ∈ im.initial_packets.val, q.id.val = p ∧ ((∃ d ∈ im.nodes.val, ∃ w, (q.id.val, w) ∈ heldAt im d) ∨
+      ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = q.id) ∧ (kindOf q.kind).deliveryLane = some .service := by
   obtain ⟨id, rfl, drawn⟩ := has
   have sprayed := start.sprayed few
   unfold Sprayed at sprayed
@@ -299,15 +297,52 @@ theorem Starts.noted {SPRAY : Bool} (start : Starts im mode x)
     | none => simp [entry, gone, newest] at drawn
     | some _ =>
       obtain ⟨c, mem, eq⟩ := choices_listed _ (by rw [entry]; simp)
-      obtain ⟨q, own, same', where'⟩ := decoded.listed _ plan c mem
-      have same' : q.id.val = id.val := (congrArg UScalar.val same').trans eq
-      refine ⟨⟨q, own, same'⟩, fun e me kind eq' => ?_⟩
-      rcases where' with ⟨d, md, w, at'⟩ | ⟨b, mb, arrives, eq''⟩
-      · exact (outside e me).input kind w (List.mem_flatMap.mpr ⟨d, md, by rw [eq', ← same']; exact at'⟩)
-      · have both : e.payload.val = b.payload.val := by rw [eq'', eq', same']
-        rcases kind with kind | kind
-        · have := single.input e me b mb kind both; rw [arrives] at this; cases this
-        · rcases single.timer e me b mb kind both with this | this <;> rw [arrives] at this <;> cases this
+      obtain ⟨q, own, same', where', lane⟩ := decoded.listed _ plan c mem
+      exact ⟨q, own, (congrArg UScalar.val same').trans eq, where', lane⟩
+
+/-- **`Stage.start`'s `steered`**: a packet with a choice goes over links in the service lane. -/
+theorem Starts.steered {SPRAY : Bool} (start : Starts im mode x)
+    (few : ∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30) (decoded : Decodes SPRAY im x) {p : Nat} (has : Noted x p) :
+    ∃ t, (SwitchArm.packets x p).map (factsOf ·.descriptor) = some t ∧ t.travels := by
+  obtain ⟨q, own, rfl, where', lane⟩ := start.listed_choice few decoded has
+  have placed : q ∈ imported im := by
+    rcases where' with ⟨d, _, w, held⟩ | ⟨e, mem, is, eq⟩
+    · exact placed_import own (held_placed held)
+    · exact placed_import own (eq ▸ brought_placed mem (.inl is))
+  obtain ⟨e, stored, rfl⟩ := start.stored placed
+  exact ⟨factsOf e.descriptor, by rw [show SwitchArm.packets x e.descriptor.id.val = some e from stored]; rfl, lane⟩
+
+/-- **`Stage.start`'s `spent`**: no choice was dropped before the start. -/
+theorem Starts.unspent (start : Starts im mode x)
+    (few : ∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30) (p : Nat) : ¬SwitchArm.Spent x p := by
+  rintro ⟨id, _, rt, is, was⟩
+  have sprayed := start.sprayed few
+  unfold Sprayed at sprayed
+  cases plan : im.spray with
+  | none => rw [plan] at sprayed; rw [sprayed] at is; cases is
+  | some plan' =>
+    rw [plan] at sprayed
+    obtain ⟨runtime, there, _, _, gone, _⟩ := sprayed
+    obtain rfl := Option.some.inj (there.symm.trans is)
+    simp [gone, newest] at was
+
+/-- **`Stage.start`'s `noted`**: the choices at the start are those that the image lists, and
+    a packet that a source or a pacer brings in is not among them. -/
+theorem Starts.noted {SPRAY : Bool} (start : Starts im mode x)
+    (few : ∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30) (decoded : Decodes SPRAY im x)
+    (outside : ∀ e ∈ im.initial_events.val,
+      Owners.Outside (Owners.allHeld im.nodes.val im.host_states.val im.switch_states.val) e)
+    {T1 : Type} {siblings : core.ops.function.Fn T1 (event.Event × event.Event) Bool} {s1 : T1}
+    (single : Placed.Single siblings s1 im.initial_events.val) {p : Nat} (has : Noted x p) : (∃ q ∈ im.initial_packets.val, q.id.val = p) ∧
+      ∀ e ∈ im.initial_events.val, e.kind = .PacketArrival ∨ e.kind = .PacingTimer → e.payload.val ≠ p := by
+  obtain ⟨q, own, same', where', _⟩ := start.listed_choice few decoded has
+  refine ⟨⟨q, own, same'⟩, fun e me kind eq' => ?_⟩
+  rcases where' with ⟨d, md, w, at'⟩ | ⟨b, mb, arrives, eq''⟩
+  · exact (outside e me).input kind w (List.mem_flatMap.mpr ⟨d, md, by rw [eq', ← same']; exact at'⟩)
+  · have both : e.payload.val = b.payload.val := by rw [eq'', eq', same']
+    rcases kind with kind | kind
+    · have := single.input e me b mb kind both; rw [arrives] at this; cases this
+    · rcases single.timer e me b mb kind both with this | this <;> rw [arrives] at this <;> cases this
 
 /-- A packet that is not sprayed, or whose path the engine decodes, has its path. -/
 theorem Starts.path {SPRAY : Bool} (start : Starts im mode x) {p : Nat} {e : StoreSpec.Entry Packet}
@@ -369,28 +404,28 @@ def telemetry : image.PacketKind → Bool
 /-- What the validator checks of one table of telemetry records: it is sorted, and it has exactly
     the records of `expected`, which are HPCC packets of the image at this LP. -/
 def Matched (im : Image) (table : Slice hpcc.HpccPacketInt) : Prop :=
-  validate.hpcc.live_int_is_sorted table = ok true ∧ ∃ expected : List (event.PayloadId × Usize),
-    (expected.map (·.1)).Nodup ∧ table.val.length = expected.length ∧ ∀ e ∈ expected,
-      validate.hpcc.live_int_matches table e.1 e.2 = ok true ∧
-        ∃ q ∈ im.initial_packets.val, q.id = e.1 ∧ telemetry q.kind = true
+  validate.hpcc.live_int_is_sorted table = ok true ∧ ∃ expected : Slice (event.PayloadId × Usize),
+    (expected.val.map (·.1)).Nodup ∧ validate.hpcc.live_int_is table expected = ok true ∧ ∀ e ∈ expected.val,
+      ∃ q ∈ im.initial_packets.val, q.id = e.1 ∧ telemetry q.kind = true
 
 /-- **A checked table has records of HPCC packets of the image only.** -/
 theorem Matched.packet {table : Slice hpcc.HpccPacketInt} (matched : Matched im table) {r : hpcc.HpccPacketInt}
     (mem : r ∈ table.val) : ∃ q ∈ im.initial_packets.val, q.id = r.payload ∧ telemetry q.kind = true := by
-  obtain ⟨sorted, expected, nodup, size, each⟩ := matched
+  obtain ⟨sorted, expected, nodup, is, each⟩ := matched
+  obtain ⟨size, found⟩ := HpccProof.live_int_is_checked is
   obtain ⟨_, run, iff⟩ := HpccProof.live_int_is_sorted_iff table
   cases same (sorted.symm.trans run)
   have order := iff.mp rfl
-  have inside : expected.map (·.1) ⊆ table.val.map (·.payload) := by
+  have inside : expected.val.map (·.1) ⊆ table.val.map (·.payload) := by
     intro p mem
     obtain ⟨e, me, rfl⟩ := List.mem_map.mp mem
     obtain ⟨_, run, iff⟩ := HpccProof.live_int_matches_iff table e.1 e.2 order
-    cases same ((each e me).1.symm.trans run)
+    cases same ((found e me).symm.trans run)
     obtain ⟨r, mr, same', _⟩ := iff.mp rfl
     exact List.mem_map.mpr ⟨r, mr, same'⟩
   have all := (List.subperm_of_subset nodup inside).perm_of_length_le (by simp [size])
   obtain ⟨e, me, same'⟩ := List.mem_map.mp (all.mem_iff.mpr (List.mem_map.mpr ⟨r, mem, rfl⟩))
-  obtain ⟨q, mq, id, kind⟩ := (each e me).2
+  obtain ⟨q, mq, id, kind⟩ := each e me
   exact ⟨q, mq, id.trans same', kind⟩
 
 /-- Each table of telemetry records in the image was checked. -/

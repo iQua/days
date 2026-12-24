@@ -21,6 +21,7 @@ imports = [
   "Proof.Accept.SprayOnSpec",
   "Proof.Accept.SprayTcp",
   "Proof.Accept.Stages",
+  "Proof.Accept.SwiftEndsCase",
   "Proof.Dispatch.OnSpec.StageWitness",
   "Proof.Dispatch.OnSpec.StageSwiftWitness",
   "Proof.Dispatch.OnSpec.StageSourceWitness",
@@ -42,6 +43,8 @@ results = [
   "DispatchProof.Accept.Accepted.bounds",
   "DispatchProof.Accept.Parking.sound",
   "DispatchProof.Accept.Parking.recovers",
+  "DispatchProof.Accept.Sprayed.sprayable",
+  "DispatchProof.Accept.Accepted.spraying",
   "DispatchProof.Accept.flags_of",
   "DispatchProof.Accept.plan_fits_iff",
   "DispatchProof.Accept.accepted_run",
@@ -84,4 +87,6 @@ results = [
   "DispatchProof.Accept.SprayTcp.image_accepted",
   "DispatchProof.Accept.Stages.image_accepted",
   "DispatchProof.Accept.Swift.image_accepted",
+  "DispatchProof.Accept.Accepted.swift_ends",
+  "DispatchProof.Accept.Swift.ends",
 ]

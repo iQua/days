@@ -14,7 +14,7 @@ Four backends run the same image:
 | Scalar | one CPU thread; the reference oracle |
 | CPU | a multicore worker pool |
 | Metal | Apple GPUs (not the M1 family) |
-| CUDA | NVIDIA GPUs (built for sm_86, sm_89 and sm_121) |
+| CUDA | NVIDIA GPUs (built for sm_86, sm_89, sm_90 and sm_121) |
 
 Modeled mechanisms: closed-loop TCP Reno, CUBIC and DCTCP, Mellanox-form DCQCN, RoCE
 queue pairs with Go-back-N, PFC, ECN marking on a Kmin/Kmax/Pmax ramp,

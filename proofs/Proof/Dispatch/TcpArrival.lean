@@ -99,7 +99,7 @@ theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bo
     · rfl
   case fits =>
     cases is
-    refine (does.hears net).answer_fits sized run there does.taken.host stored (by rw [kind']; rfl) rfl rfl ?_ nofun
+    refine (does.hears net).answer_fits sized run there does.taken.host stored (by rw [kind']; rfl) rfl rfl nofun ?_ nofun
     have called := receiver_named (run.still there) does.taken.host does.slot does.first does.receiver
     refine List.mem_append_left _ (List.mem_flatten.mpr ⟨_, .head _, List.mem_map.mpr ⟨r', ?_, ?_⟩⟩)
     · rw [row]

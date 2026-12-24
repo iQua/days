@@ -305,7 +305,7 @@ theorem dcqcn_data
     obtain ⟨r0, there', called⟩ := position_flow found
     obtain rfl : r0 = receiver := Option.some.inj (there'.symm.trans at')
     have called : r0.flow = e.descriptor.flow := Result.ok_injective called
-    refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) M.kind flow ?_ (by simp [edgeOf, kind'])
+    refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) M.kind flow (by simp [dated, kind']) ?_ (by simp [edgeOf, kind'])
     refine List.mem_append_left _ (List.mem_flatten.mpr ⟨_, .tail _ (.head _), List.mem_map.mpr ⟨r', ?_, ?_⟩⟩)
     · simp only [receiversOf, s₁, Option.map_some, Option.getD_some, Slice.set_val_eq]
       exact List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1)

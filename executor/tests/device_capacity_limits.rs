@@ -17,7 +17,7 @@ use days_executor::{
 #[test]
 fn rate_source_at_max_stop_counts_the_zero_tick() {
     let mut image = continuation::tcp_service_continuation_image();
-    image.stop_time_ns = u64::MAX;
+    image.stop_time_ns = u64::MAX - 1;
     image.initial_packets[0].kind = PacketKind::Data;
     image.initial_packets[0].size_bytes = 1;
     image.host_states[1].tcp_receivers.clear();

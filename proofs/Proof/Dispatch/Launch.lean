@@ -180,7 +180,7 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
     (start.waits h owned p.one p.stands outside positions.served choices) ids marks
     (fun e me comes => start.live positions me (comes.elim .inl .inr)) (start.carries h p.claims)
     (fun b mem => ⟨p.lanes.begins h tabled decoded b mem, h.paces p.claims b mem⟩) (fun m declared p' some' => ?_) (fun e me => (residual.marks.1 e me).1)
-    (fun b mem is => ?_) (fun p' has => ?_)
+    (fun b mem is => ?_) (fun p' has => ?_) (fun _ has => start.steered p.few choices has) (start.unspent p.few)
     (start.residing h owned p.one positions claims outside single siblings' p.packets fun e me =>
       ⟨_, List.getElem_mem (p.targets e me), p.nodes _ _ (List.getElem?_eq_getElem (p.targets e me))⟩)
   · rw [h.events]

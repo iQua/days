@@ -185,8 +185,9 @@ theorem start_fits {net : image.SimulationImage} (timers : EmptyTimers net) {x :
   have mem := List.mem_of_getElem? first
   have own0 : g0.flow = p.flow := (congrArg Prod.fst eq).symm.trans own
   have role0 : StartedBy p.kind r0.role := by rw [show r0.role = r.role from congrArg (·.role) alike]; exact role
-  refine ⟨fun n ends => ?_, ?_⟩
+  refine ⟨fun n ends => ?_, fun swift => ?_, ?_⟩
   · cases kind : p.kind <;> simp only [StartedBy, kind] at role <;> simp [factsOf, edgeOf, kind] at ends
+  · cases kind : p.kind <;> simp only [StartedBy, kind] at role <;> simp [factsOf, dated, kind] at swift
   cases kind : p.kind <;> simp only [StartedBy, kind] at role0 <;> simp only [factsOf, kind, kindOf]
   · obtain ⟨w, role0⟩ := role0
     refine ⟨h0, mem, g0, List.mem_of_getElem? there, own0, fun idle => ?_, ?_⟩

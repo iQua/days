@@ -6,7 +6,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
-use crate::event::{EventFelClass, event_fel_class, is_same_time_tx_ready_continuation};
+use crate::event::is_same_time_tx_ready_continuation;
 use crate::scalar::{ExecutionError, ObservationMode, RunResult, TransitionState};
 use crate::{Event, EventKey, NodeId, SimulationImage};
 
@@ -20,18 +20,12 @@ pub struct LpRoundWork {
     pub events_processed: u64,
     /// Local `TxComplete` → same-time `TxReady` pairs executed without an LP queue insert/pop.
     pub same_time_continuations: u64,
-    /// Local generic-FEL insertions whose event kind is classified as `FallbackHeap`.
-    ///
-    /// This is a classification counter, not evidence of a physically separate heap: scalar and
-    /// CPU round execution currently store every non-continuation local event in the same ordered
-    /// `BTreeMap`.
-    pub fallback_classified_pushes: u64,
 }
 
 /// Cheap, deterministic instrumentation retained for one safe-horizon round.
 ///
 /// Counting transitions keeps round metrics deterministic and avoids per-event timers.
-/// The CPU backend records worker timings separately.
+/// The CPU backend sums its timings over the run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoundMetrics {
     pub frontier_ns: u64,
@@ -43,12 +37,6 @@ pub struct RoundMetrics {
     pub lp_work: Vec<LpRoundWork>,
     pub parallel_efficiency: f64,
     pub messages_exchanged: u64,
-    /// Frontier updates are sparse: one per executed or message-receiving LP.
-    pub frontier_updates: u64,
-    /// Valid and stale heap entries removed during this round.
-    pub frontier_heap_pops: u64,
-    /// Physical LP-table slots visited by frontier, dispatch, and merge machinery.
-    pub physical_lp_probes: u64,
 }
 
 impl RoundMetrics {
@@ -132,9 +120,7 @@ impl OwnerFrontierIndex {
         lp_slot: usize,
         node: NodeId,
         next: Option<EventKey>,
-        physical_lp_probes: &mut u64,
     ) -> Result<(), ExecutionError> {
-        *physical_lp_probes = physical_lp_probes.saturating_add(1);
         let generation = self.generations[lp_slot]
             .checked_add(1)
             .ok_or(ExecutionError::CounterOverflow(node))?;
@@ -150,29 +136,18 @@ impl OwnerFrontierIndex {
         Ok(())
     }
 
-    fn peek_min(
-        &mut self,
-        heap_pops: &mut u64,
-        physical_lp_probes: &mut u64,
-    ) -> Option<FrontierEntry> {
+    fn peek_min(&mut self) -> Option<FrontierEntry> {
         loop {
             let entry = self.heap.peek().map(|entry| entry.0)?;
-            *physical_lp_probes = physical_lp_probes.saturating_add(1);
             if self.generations[entry.lp_slot] == entry.generation {
                 return Some(entry);
             }
             self.heap.pop();
-            *heap_pops = heap_pops.saturating_add(1);
         }
     }
 
-    fn pop_before(
-        &mut self,
-        exclusive_horizon_ns: u128,
-        heap_pops: &mut u64,
-        physical_lp_probes: &mut u64,
-    ) -> Option<FrontierEntry> {
-        let entry = self.peek_min(heap_pops, physical_lp_probes)?;
+    fn pop_before(&mut self, exclusive_horizon_ns: u128) -> Option<FrontierEntry> {
+        let entry = self.peek_min()?;
         if u128::from(entry.time_ns) >= exclusive_horizon_ns {
             return None;
         }
@@ -181,7 +156,6 @@ impl OwnerFrontierIndex {
             .pop()
             .expect("peek_min established a heap entry")
             .0;
-        *heap_pops = heap_pops.saturating_add(1);
         Some(popped)
     }
 }
@@ -236,14 +210,12 @@ impl<'image> RoundExecutor<'image> {
         }
 
         let mut frontier = OwnerFrontierIndex::new(image.nodes.len());
-        let mut setup_physical_lp_probes = 0;
         for lp_slot in touched {
             let node = image.nodes[lp_slot].id;
             frontier.update(
                 lp_slot,
                 node,
                 futures[lp_slot].first_key_value().map(|(key, _)| *key),
-                &mut setup_physical_lp_probes,
             )?;
         }
 
@@ -277,15 +249,7 @@ impl<'image> RoundExecutor<'image> {
         let mut rounds = Vec::new();
         let mut total_rounds = 0_usize;
 
-        loop {
-            let mut frontier_heap_pops = 0;
-            let mut physical_lp_probes = 0_u64;
-            let Some(frontier_entry) = self
-                .frontier
-                .peek_min(&mut frontier_heap_pops, &mut physical_lp_probes)
-            else {
-                break;
-            };
+        while let Some(frontier_entry) = self.frontier.peek_min() {
             let frontier_ns = frontier_entry.time_ns;
             if u128::from(frontier_ns) >= run_end {
                 break;
@@ -301,10 +265,7 @@ impl<'image> RoundExecutor<'image> {
                 horizon.saturating_sub(previous_horizon.unwrap_or(u128::from(frontier_ns)));
 
             let mut active = Vec::new();
-            while let Some(entry) =
-                self.frontier
-                    .pop_before(horizon, &mut frontier_heap_pops, &mut physical_lp_probes)
-            {
+            while let Some(entry) = self.frontier.pop_before(horizon) {
                 active.push(entry);
             }
 
@@ -312,23 +273,17 @@ impl<'image> RoundExecutor<'image> {
             let mut outboxes = Vec::with_capacity(active.len());
             let mut lp_work = Vec::with_capacity(active.len());
             let mut events_processed = 0_u64;
-            let mut frontier_updates = 0_u64;
             for entry in active {
-                physical_lp_probes = physical_lp_probes.saturating_add(1);
                 let drained = self.drain_lp(entry.lp_slot, horizon, &mut children)?;
                 events_processed = events_processed.saturating_add(drained.work.events_processed);
                 lp_work.push(drained.work);
                 if !drained.outbox.is_empty() {
                     outboxes.push(drained.outbox);
                 }
-                self.update_frontier(entry.lp_slot, &mut physical_lp_probes)?;
-                frontier_updates = frontier_updates.saturating_add(1);
+                self.update_frontier(entry.lp_slot)?;
             }
 
-            if let Some(entry) = self
-                .frontier
-                .peek_min(&mut frontier_heap_pops, &mut physical_lp_probes)
-            {
+            if let Some(entry) = self.frontier.peek_min() {
                 if u128::from(entry.time_ns) < horizon {
                     let key = self.futures[entry.lp_slot]
                         .first_key_value()
@@ -349,7 +304,6 @@ impl<'image> RoundExecutor<'image> {
                 let target = remote_events[offset].target;
                 let lp_slot =
                     node_slot(self.image, target).ok_or(ExecutionError::UnknownNode(target))?;
-                physical_lp_probes = physical_lp_probes.saturating_add(1);
                 let mut end = offset + 1;
                 while end < remote_events.len() && remote_events[end].target == target {
                     end += 1;
@@ -365,8 +319,7 @@ impl<'image> RoundExecutor<'image> {
                         return Err(ExecutionError::DuplicateEventKey(event.key));
                     }
                 }
-                self.update_frontier(lp_slot, &mut physical_lp_probes)?;
-                frontier_updates = frontier_updates.saturating_add(1);
+                self.update_frontier(lp_slot)?;
                 offset = end;
             }
 
@@ -390,9 +343,6 @@ impl<'image> RoundExecutor<'image> {
                 lp_work,
                 parallel_efficiency,
                 messages_exchanged,
-                frontier_updates,
-                frontier_heap_pops,
-                physical_lp_probes,
             };
             if retention.retains(total_rounds) {
                 rounds.push(metrics);
@@ -449,7 +399,6 @@ impl<'image> RoundExecutor<'image> {
         let node = self.image.nodes[lp_slot].id;
         let mut events_processed = 0_u64;
         let mut same_time_continuations = 0_u64;
-        let mut fallback_classified_pushes = 0_u64;
         let mut outbox = Vec::new();
         let mut superseded = Vec::new();
         let mut continuation = None;
@@ -505,12 +454,6 @@ impl<'image> RoundExecutor<'image> {
                         same_time_continuations = same_time_continuations.saturating_add(1);
                     } else if self.futures[lp_slot].insert(child.key, child).is_some() {
                         return Err(ExecutionError::DuplicateEventKey(child.key));
-                    } else {
-                        if event_fel_class(child.kind) == EventFelClass::FallbackHeap {
-                            fallback_classified_pushes = fallback_classified_pushes
-                                .checked_add(1)
-                                .ok_or(ExecutionError::CounterOverflow(node))?;
-                        }
                     }
                 } else {
                     outbox.push(child);
@@ -524,24 +467,17 @@ impl<'image> RoundExecutor<'image> {
                 node,
                 events_processed,
                 same_time_continuations,
-                fallback_classified_pushes,
             },
             outbox,
         })
     }
 
-    fn update_frontier(
-        &mut self,
-        lp_slot: usize,
-        physical_lp_probes: &mut u64,
-    ) -> Result<(), ExecutionError> {
-        *physical_lp_probes = physical_lp_probes.saturating_add(1);
+    fn update_frontier(&mut self, lp_slot: usize) -> Result<(), ExecutionError> {
         let node = self.image.nodes[lp_slot].id;
         self.frontier.update(
             lp_slot,
             node,
             self.futures[lp_slot].first_key_value().map(|(key, _)| *key),
-            physical_lp_probes,
         )
     }
 }
@@ -677,7 +613,6 @@ pub(crate) mod tests {
     #[test]
     fn lazy_frontier_discards_superseded_entries_without_visiting_idle_lps() {
         let mut frontier = OwnerFrontierIndex::new(100_000);
-        let mut physical_lp_probes = 0;
         frontier
             .update(
                 7,
@@ -688,7 +623,6 @@ pub(crate) mod tests {
                     origin_node: NodeId(7),
                     origin_seq: 0,
                 }),
-                &mut physical_lp_probes,
             )
             .unwrap();
         frontier
@@ -701,26 +635,16 @@ pub(crate) mod tests {
                     origin_node: NodeId(7),
                     origin_seq: 1,
                 }),
-                &mut physical_lp_probes,
             )
             .unwrap();
-        let mut heap_pops = 0;
 
-        assert_eq!(
-            frontier
-                .peek_min(&mut heap_pops, &mut physical_lp_probes)
-                .unwrap()
-                .time_ns,
-            20
-        );
-        assert_eq!(heap_pops, 1);
+        assert_eq!(frontier.peek_min().unwrap().time_ns, 20);
         assert_eq!(frontier.heap.len(), 1);
     }
 
     #[test]
     fn event_exactly_at_horizon_is_not_active() {
         let mut frontier = OwnerFrontierIndex::new(1);
-        let mut physical_lp_probes = 0;
         frontier
             .update(
                 0,
@@ -731,23 +655,11 @@ pub(crate) mod tests {
                     origin_node: NodeId(0),
                     origin_seq: 0,
                 }),
-                &mut physical_lp_probes,
             )
             .unwrap();
-        let mut heap_pops = 0;
 
-        assert_eq!(
-            frontier.pop_before(10, &mut heap_pops, &mut physical_lp_probes),
-            None
-        );
-        assert_eq!(
-            frontier
-                .peek_min(&mut heap_pops, &mut physical_lp_probes)
-                .unwrap()
-                .time_ns,
-            10
-        );
-        assert_eq!(heap_pops, 0);
+        assert_eq!(frontier.pop_before(10), None);
+        assert_eq!(frontier.peek_min().unwrap().time_ns, 10);
     }
 
     pub(crate) fn idle_cost_image(idle_switches: usize, packet_count: u64) -> SimulationImage {

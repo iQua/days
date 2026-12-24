@@ -162,6 +162,21 @@ pub(super) fn count(
     Ok(())
 }
 
+/// The counts of the port are those of its packets.
+pub(super) fn agrees(counts: &[u64], found: &[u64]) -> bool {
+    if counts.len() != found.len() {
+        return false;
+    }
+    let mut class = 0;
+    while class < counts.len() {
+        if counts[class] != found[class] {
+            return false;
+        }
+        class += 1;
+    }
+    true
+}
+
 /// Whether the fraction has a value: `Ratio::new_raw` also makes one with a zero denominator.
 pub(super) fn defined(fraction: &Q) -> bool {
     *fraction.denom() != BigUint::from(0_u64)

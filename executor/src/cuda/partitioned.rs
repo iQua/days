@@ -26,7 +26,8 @@ use super::*;
 use crate::partition::frame::Frame;
 use crate::partition::protocol::{CapacityFault, Exchanged, PeerLinks, RoundStatus};
 use crate::partition::run::{
-    DeviceTurn, PartitionError, PartitionOutcome, PartitionRoundRecord, RunnerError,
+    DeviceTurn, PartitionError, PartitionMemory, PartitionOutcome, PartitionRoundRecord,
+    RunnerError,
 };
 use crate::partition::slice::RunResultSlice;
 use crate::partition::{
@@ -570,6 +571,7 @@ struct DevicePartition {
     /// Frames received for the next import, ascending by source.
     inbound: Vec<Frame>,
     visits: hooks::ExchangeVisits,
+    planned_bytes: usize,
     seeded_events: u64,
     rounds: u64,
     transitions: u64,
@@ -617,6 +619,7 @@ pub(crate) fn run_device_partitions(
     turn: DeviceTurn,
 ) -> Result<DeviceEnd, Vec<(usize, RunnerError)>> {
     let first = task.partitions[0];
+    let device = task.config.device_index;
     let fail_all = |links: &[PeerLinks], exchange: u64, error: PartitionError, rank: u64| {
         for link in links {
             link.broadcast_failure(exchange);
@@ -653,7 +656,7 @@ pub(crate) fn run_device_partitions(
     }
     let mut retry = task.retry.clone();
     let next_device = turn.wait();
-    let direct = match direct_cuda(task.config.device_index) {
+    let direct = match direct_cuda(device) {
         Ok(direct) => direct,
         Err(error) => return Err(fail_all(links, 0, error.into(), u64::MAX)),
     };
@@ -671,6 +674,18 @@ pub(crate) fn run_device_partitions(
             Ok((set_up, planned_bytes)) => {
                 admitted = admitted.saturating_add(planned_bytes);
                 partitions.push(set_up);
+            }
+            Err(CudaError::DeviceMemoryExceeded {
+                planned_bytes,
+                limit_bytes,
+            }) => {
+                let error = PartitionError::DeviceMemory {
+                    device,
+                    planned_bytes,
+                    limit_bytes,
+                    restarts: retry.trace.clone(),
+                };
+                return Err(fail_all(links, 0, error, u64::MAX));
             }
             Err(error) => return Err(fail_all(links, 0, error.into(), u64::MAX)),
         }
@@ -792,6 +807,90 @@ pub(super) fn prepare_exchange(
     Ok((plane, layout, planned_bytes))
 }
 
+/// What a CUDA run asks of one card, and what the card has.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CudaDevicePlan {
+    pub device: usize,
+    /// The LPs the card runs.
+    pub lps: usize,
+    pub planned_bytes: usize,
+    /// The bytes a plan may take now: a discrete card's free memory, or a managed device's total
+    /// less the system reserve and the image.
+    pub available_bytes: usize,
+}
+
+impl CudaDevicePlan {
+    pub fn fits(&self) -> bool {
+        self.planned_bytes <= self.available_bytes
+    }
+}
+
+/// Sizes the first attempt of a run of `map` on `devices` (one partition per device, in order),
+/// one card after another. The planner refuses a plan above its cap with the plan's exact bytes
+/// before it builds any arena, so a cap of one byte sizes a plan without building it.
+pub fn cuda_device_plans(
+    image: &SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+    config: CudaConfig,
+    observation_mode: ObservationMode,
+    map: &PartitionMap,
+    devices: &[usize],
+) -> Result<Vec<CudaDevicePlan>, CudaError> {
+    if devices.len() != map.partitions() {
+        return Err(CudaError::Validation(
+            "a plan needs one device per partition".into(),
+        ));
+    }
+    validate_partition_config(config)?;
+    let sizing = CudaConfig {
+        max_device_bytes: Some(1),
+        ..config
+    };
+    devices
+        .iter()
+        .enumerate()
+        .map(|(partition, &device)| {
+            let (mut channel_floors, mut tcp_floors) = Default::default();
+            let sized = if devices.len() == 1 {
+                CudaPlan::new_with_entity_capacity_floors(
+                    image,
+                    exclusive_horizon_ns,
+                    sizing,
+                    observation_mode,
+                    &mut channel_floors,
+                    &mut tcp_floors,
+                    None,
+                )
+            } else {
+                CudaPlan::new_partitioned(
+                    image,
+                    exclusive_horizon_ns,
+                    sizing,
+                    observation_mode,
+                    &mut channel_floors,
+                    &mut tcp_floors,
+                    PlanOwnership::new(map, partition),
+                )
+            };
+            let planned_bytes = match sized {
+                Err(CudaError::DeviceMemoryExceeded { planned_bytes, .. }) => planned_bytes,
+                Err(error) => return Err(error),
+                Ok(plan) => plan.device_bytes(),
+            };
+            Ok(CudaDevicePlan {
+                device,
+                lps: map.owned_count(partition),
+                planned_bytes,
+                available_bytes: direct_cuda(device)?.partition_memory_limit(
+                    config.max_device_bytes,
+                    run_host_bytes(image, 0, true),
+                    0,
+                )?,
+            })
+        })
+        .collect()
+}
+
 /// Plans, uploads and captures partition `partition`, admitted against the device's memory less
 /// `admitted`; returns it with its device bytes.
 fn set_up(
@@ -803,10 +902,19 @@ fn set_up(
     admitted: usize,
 ) -> Result<(DevicePartition, usize), CudaError> {
     let image = task.image;
+    // Refuse a plan that cannot fit before building its arenas on the host.
+    let planning = CudaConfig {
+        max_device_bytes: Some(direct.partition_memory_limit(
+            retry.config.max_device_bytes,
+            run_host_bytes(image, 0, true),
+            admitted,
+        )?),
+        ..retry.config
+    };
     let mut plan = CudaPlan::new_partitioned(
         image,
         task.exclusive_horizon_ns,
-        retry.config,
+        planning,
         task.observation_mode,
         &mut retry.channel_floors,
         &mut retry.tcp_floors,
@@ -851,6 +959,7 @@ fn set_up(
             control,
             inbound: Vec::new(),
             visits: Default::default(),
+            planned_bytes,
             seeded_events,
             rounds: 0,
             transitions: 0,
@@ -1540,6 +1649,75 @@ fn write_words(
     unsafe { cudarc::driver::result::memcpy_htod_async(destination, words, stream.cu_stream()) }
 }
 
+/// The highest fill of the event heaps and channel rings, read from the planes of a finished run.
+/// The kernels record it for the channel rings. A heap writes a new event behind its last one and
+/// clears no slot, and its plane starts as zeros, so its peak is the number of slots that are not
+/// zero. Reading it slot by slot needs no copy of the plane.
+fn arena_peaks(
+    image: &SimulationImage,
+    direct: &DirectCuda,
+    buffers: &CudaBuffers,
+) -> Result<PartitionMemory, CudaError> {
+    let stream = &direct.stream;
+    let read = |plane: usize, start: usize, words: usize| {
+        let words = stream.clone_dtoh(&buffers.planes[plane].slice(start..start + words));
+        stream
+            .synchronize()
+            .and(words)
+            .map_err(|error| driver_error("arena peak readback", error))
+    };
+    let mut memory = PartitionMemory::default();
+    let heaps = read(7, 0, buffers.node_count * ARENA_META_WORDS)?;
+    for heap in heaps.as_chunks::<ARENA_META_WORDS>().0 {
+        let written = |slot: u64| {
+            let record = read(8, (heap[0] + slot) as usize * EVENT_WORDS, EVENT_WORDS)?;
+            Ok::<_, CudaError>(record.iter().any(|&word| word != 0))
+        };
+        memory.heap_capacity = memory.heap_capacity.max(heap[1]);
+        // Most heaps need the one read that shows they never passed the peak found so far.
+        let (mut low, mut high) = (memory.heap_peak, heap[1]);
+        if low >= high || !written(low)? {
+            continue;
+        }
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if written(middle)? {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        memory.heap_peak = low;
+    }
+    let (peaks, channels) = (
+        buffers.stream_layout.channel_high_water_offset,
+        buffers.stream_layout.channel_count,
+    );
+    if peaks != 0 {
+        let rings = read(25, 0, channels * ARENA_META_WORDS)?;
+        let peaks = read(25, peaks, channels)?;
+        let host = |lp: NodeId| image.nodes[lp.0 as usize].kind == NodeKind::Host;
+        let mut leaf_port = vec![false; image.nodes.len()];
+        for channel in image.channels.iter().filter(|c| host(c.target)) {
+            leaf_port[channel.source.0 as usize] = true;
+        }
+        let rings = rings.as_chunks::<ARENA_META_WORDS>().0;
+        for ((ring, peak), channel) in rings.iter().zip(peaks).zip(&image.channels) {
+            let kind = match (host(channel.source), host(channel.target)) {
+                (true, true) => 0,
+                (true, false) => 1,
+                (false, false) => 2 + usize::from(leaf_port[channel.target.0 as usize]),
+                (false, true) => 4,
+            };
+            memory.channel_peaks[kind] = memory.channel_peaks[kind].max(peak);
+            if peak > memory.channel_peak {
+                (memory.channel_capacity, memory.channel_peak) = (ring[1], peak);
+            }
+        }
+    }
+    Ok(memory)
+}
+
 /// Reads back partition `partition`'s share of the run's complete state.
 fn read_back_slice(
     task: &DeviceTask<'_>,
@@ -1552,6 +1730,7 @@ fn read_back_slice(
         partition: me,
         buffers,
         graph,
+        planned_bytes,
         seeded_events,
         rounds,
         events,
@@ -1565,6 +1744,10 @@ fn read_back_slice(
     buffers
         .screen(direct, task.image)
         .map_err(|failure| failure.error)?;
+    let memory = PartitionMemory {
+        planned_bytes: planned_bytes as u64,
+        ..arena_peaks(task.image, direct, &buffers)?
+    };
     let owner = |lp: usize| task.map.owner(lp) == me;
     let mut run_image = RunImage::Borrowed(task.image);
     let (decoded, _gather) = buffers
@@ -1602,6 +1785,7 @@ fn read_back_slice(
     };
     Ok(PartitionOutcome {
         slice,
+        memory,
         seeded_events,
         rounds,
         events,

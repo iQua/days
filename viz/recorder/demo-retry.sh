@@ -2,7 +2,7 @@
 # Live Metal retry demonstration for Days visualization.
 # Starts the viewer HTTP server and `days-viz serve --live --backend metal`
 # on `viz/recorder/retry.toml`, whose 10 MB flow exceeds Metal's stock
-# 2,048-packet host queue near 6.15 ms, visibly erasing Attempt 0 via
+# 4,096-packet host queue near 4.10 ms, visibly erasing Attempt 0 via
 # INVALIDATE (capacity restart) before Attempt 1 completes and confirms at END.
 #
 # Usage:
@@ -149,14 +149,14 @@ Days live Metal retry demo is ready.
   Confirmed .dvz:  $out
 
 What happens when the browser connects (reload the tab to run again):
-  1. Attempt 0 runs live on Metal (Tentative, ~32 windows over ~1.2 s) as
-     Host 0's queue climbs toward Metal's stock 2,048-packet capacity.
-  2. Near 6.15 ms simulated time, Host 0 needs slot 2,049. Metal discards
+  1. Attempt 0 runs live on Metal (Tentative) as Host 0's queue climbs toward
+     Metal's stock 4,096-packet capacity.
+  2. Near 4.10 ms simulated time, Host 0 needs slot 4,097. Metal discards
      Attempt 0 and sends INVALIDATE (capacity restart), erasing Attempt 0's
      tentative scene and counters in the browser.
-  3. Attempt 1 restarts from round 0 with grown capacity (~52 windows over
-     ~1.8 s) and switches to Confirmed at END (25,000 rounds, Scalar FNV
-     0xf43af1fd310a3a6a).
+  3. Attempt 1 restarts from round 0 with grown capacity and
+     switches to Confirmed at END (25,000 rounds, Scalar FNV
+     0xb7d5c8ffe96a70b2).
   4. After END, the confirmed-only winning recording (never containing
      Attempt 0 or INVALIDATE) is atomically saved to:
        $out

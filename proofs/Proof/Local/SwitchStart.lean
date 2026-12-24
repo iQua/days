@@ -57,9 +57,9 @@ theorem started {m m' : StoreSpec.Map Entry} {k d} (h : StoreSpec.start m k = .o
   · split at h <;> cases h
     exact ⟨_, ‹_›, rfl, fun p => by simp [StoreSpec.Map.put]⟩
 
-/-- Both engines start one more transmission of a packet that does not wait at a host. -/
+/-- Both engines start one more transmission of a packet that does not wait at a host. At a switch the call puts it into service. -/
 theorem begins_agree {at' : event.NodeId} {p : event.PayloadId} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps')
-    (out : p.val ∉ waiting l) (own : ∀ p, ¬A p) :
+    (out : p.val ∉ waiting l) (out' : p.val ∈ queued l → A.busy p.val) (own : ∀ p, ¬A p) :
     Agree (Step fun a b x y => (Near a b ∧ b.id = p ∧ Asked n A o l.spray b) ∧ Twin n A o { g with packets := x } { l with packets := y })
       (scalar.residency.start shippedStore ps at' p) (scalar.residency.start shippedStore ps' at' p) := by
   subst h h'
@@ -70,11 +70,15 @@ theorem begins_agree {at' : event.NodeId} {p : event.PayloadId} {ps ps' : Packet
   obtain ⟨b, hereL, rfl, y⟩ := started two
   obtain ⟨_, h, C⟩ := (T.held p.val).copy b hereL
   cases hereG.symm.trans h
-  refine ⟨⟨C.near, UScalar.eq_of_val_eq (T.asked hereL).1, (T.asked hereL).2⟩, T.restore' inv inv' (fun q H M => ?_) (fun q z h => ?_) (fun q h => ?_) fun q h => ?_⟩
+  refine ⟨⟨C.near, UScalar.eq_of_val_eq (T.asked hereL).1, (T.asked hereL).2⟩, T.restore' inv inv' (fun q H M => ?_) (fun q z h => ?_) (fun q mem idle => ?_) (fun q h => ?_) fun q h => ?_⟩
   rotate_left
   · rw [y] at h; split at h
-    · subst q; cases h; exact .inl ⟨b, _, hereL, rfl⟩
-    · exact .inl ⟨z, _, h, rfl⟩
+    · subst q; cases h; exact .inl ⟨b, hereL, rfl⟩
+    · exact .inl ⟨z, h, rfl⟩
+  · rw [y]
+    by_cases h : q = p.val
+    · subst h; exact .inl (out' mem)
+    · rw [ite_eq_right h]; exact .inr idle
   · rw [x] at h; split at h <;> first | exact h | cases h
   · rw [y] at h; split at h <;> first | exact h | cases h
   rw [x, y]
@@ -84,18 +88,33 @@ theorem begins_agree {at' : event.NodeId} {p : event.PayloadId} {ps ps' : Packet
     rw [show packets g p.val = _ from hereG, show packets l p.val = _ from hereL] at H M
     have count := M.count
     refine ⟨⟨fun _ h => by cases h; exact ⟨_, rfl, C.near, Nat.succ_le_succ C.fewer, nofun⟩, fun h => absurd h out⟩,
-      by simp only [sent, Option.elim_some, QueueSpec.Resident.start] at *; omega, fun _ x₀ e => ?_, fun h => absurd h (own _), fun h => absurd h (own _), fun _ _ _ _ => nofun⟩
-    rcases M.other (own _) x₀ e with no | ⟨_, eq, d, t, r⟩
-    · exact .inl no
-    · cases eq; exact .inr ⟨_, rfl, d, t, r⟩
+      by simp only [sent, Option.elim_some, QueueSpec.Resident.start] at *; omega, fun _ x₀ e => ?_, fun h => absurd h (own _), fun h => absurd h (own _), fun _ y₀ was idle => ?_, fun _ gone _ h => ?_, fun _ x₀ e live z h => ?_⟩
+    · rcases M.other (own _) x₀ e with no | ⟨_, eq, d, t, r⟩
+      · exact .inl no
+      · cases eq; exact .inr ⟨_, rfl, d, t, r⟩
+    · obtain ⟨_, eq, d⟩ := M.stays (own _) y₀ was idle
+      cases eq; exact ⟨_, rfl, d⟩
+    · obtain ⟨_, eq, d⟩ := M.comes (own _) gone _ rfl
+      cases eq; cases h; exact ⟨_, rfl, d⟩
+    · obtain ⟨y₀, was, d, _⟩ := M.was (own _) x₀ e live _ rfl
+      cases h; exact ⟨y₀, was, d, nofun⟩
   · rw [ite_eq_right h, ite_eq_right h]; exact ⟨H, M⟩
 
-/-- At a switch no packet waits at a host. -/
+/-- At a switch no packet waits at a host. The packet still stands in the queue. -/
 @[agree] theorem begin_agree {at' : event.NodeId} {p : event.PayloadId} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps')
     (kind : n.kind = .Switch) (own : ∀ p, ¬A p) :
-    Agree (Step fun a b x y => (Near a b ∧ b.id = p ∧ Asked n A o l.spray b) ∧ Twin n A o { g with packets := x } { l with packets := y })
+    Agree (Step fun a b x y => (Near a b ∧ b.id = p ∧ Asked n A o l.spray b) ∧ Twin n (A.serves p.val) o { g with packets := x } { l with packets := y })
       (scalar.residency.start shippedStore ps at' p) (scalar.residency.start shippedStore ps' at' p) :=
-  begins_agree T h h' (T.quiet kind _) own
+  begins_agree T.into h h' (T.quiet kind _) (fun _ => .inl rfl) own
+
+/-- The packet has left the queue before. -/
+@[agree] theorem transmission_agree {at' : event.NodeId} {p : event.PayloadId} (T : Twin n A o g l)
+    (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (out : p.val ∉ queued l) :
+    Agree (Step fun a b x y => (Near a b ∧ b.id = p ∧ Asked n A o y.spray b) ∧ Twin n A o x y ∧ y.spray = l.spray)
+      (scalar.TransitionState.start_transmission g at' p) (scalar.TransitionState.start_transmission l at' p) := by
+  have := @begins_agree n A o g l at' p _ _ T rfl rfl (T.quiet kind _) (fun mem => absurd mem out) own
+  unfold scalar.TransitionState.start_transmission
+  walk
 
 variable {port : scalar.switch.SwitchPort} {q : Usize} {e : event.LinkId} {parent : event.Event}
 
@@ -109,25 +128,41 @@ inductive Served : Option scalar.switch.ServedPacket → Option scalar.switch.Se
   fun _ _ _ _ _ _ _ _ => trivial
 
 @[agree] theorem observe_start_agree {q k} {p p' : Packet} (T : Twin n A o g l) (h : Near p p') :
-    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.TransitionState.observe_service_start g n q k p)
+    Agree (Step fun _ _ x y => Twin n A o x y ∧ y.switch_states = l.switch_states) (scalar.TransitionState.observe_service_start g n q k p)
       (scalar.TransitionState.observe_service_start l n q k p') := by
   obtain ⟨_, rfl, _⟩ := h
   unfold scalar.TransitionState.observe_service_start
   walk
 
-@[agree] theorem serve_head_agree {S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (ready : Ready n A o) :
+@[agree] theorem serve_head_agree {S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (ready : Ready n A o) (once : (queued l).Nodup) :
     Agree (Step fun a b x y => Served a b ∧ Twin n A o x y)
       (scalar.switch.TransitionState.serve_head S g parent ⟨home n, q, e⟩)
       (scalar.switch.TransitionState.serve_head S l parent ⟨0#usize, q, e⟩) := by
   unfold scalar.switch.TransitionState.serve_head
-  walk
+  have single : ∀ {s b b'}, Kept n vec g.switch_states l.switch_states s b b' → (lined s).Nodup := fun K => by
+    unfold queued at once; rw [K.was] at once; exact once
+  walk <;> first
+    | exact .joins rfl (by assumption) fun x mem => .inl ((head_took (by assumption) (by assumption)).1 x mem)
+    | exact lined_take (single (by assumption)) (by assumption) rfl (head_took (by assumption) (by assumption))
 
-@[agree] theorem serve_first_agree {S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (ready : Ready n A o) :
+/-- The packet that the search found leaves the queue. The call writes the switch twice. -/
+theorem first_left {gs gs' : alloc.vec.Vec image.SwitchState} {s s₁ s₂ v : image.SwitchState} {u u₁ u₂ w u' : image.SwitchQueueState} {b b' d d' j p c₁ c₂ r} (once : (queued l).Nodup)
+    (here : vec l.switch_states 0 = some s) (read : alloc.vec.Vec.index one s.queues q = ok u) (found : Stands u.queue (some (j, p)))
+    (K : Kept n vec gs l.switch_states s₁ b b') (R : alloc.vec.Vec.index_mut one s₁.queues q = ok (u₁, c₁)) (K' : Kept n vec gs' (b' { s₁ with queues := c₁ w }) s₂ d d')
+    (R' : alloc.vec.Vec.index_mut one s₂.queues q = ok (u₂, c₂)) (same : w.queue = u₁.queue) (now : v.queues = c₂ u') (cut : Library.queueOps.remove u₂.queue j = ok (r, u'.queue)) : Left s₁ v p.val := by
+  refine K.left once R K' R' same now (removed_at cut ?_)
+  rw [(K.twice R K' R' same).2, same]
+  cases here.symm.trans K.was
+  cases (vec_get read).symm.trans (SwitchArm.taken R).1
+  exact found _ _ rfl
+
+@[agree] theorem serve_first_agree {S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (ready : Ready n A o) (once : (queued l).Nodup) :
     Agree (Step fun a b x y => Served a b ∧ Twin n A o x y)
       (scalar.switch.TransitionState.serve_first false S g n parent ⟨home n, q, e⟩)
       (scalar.switch.TransitionState.serve_first false S l n parent ⟨0#usize, q, e⟩) := by
   unfold scalar.switch.TransitionState.serve_first
-  walk
+  walk <;> first
+    | exact first_left once (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by rfl) rfl (by assumption)
 
 @[agree] theorem launch_agree {p p' : Packet} {target out} (T : Twin n A o g l) (h : Near p p') :
     Agree (Step fun a b x y => a = b ∧ Twin n A o x.1 y.1 ∧ x.2 = y.2)

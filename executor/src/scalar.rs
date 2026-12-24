@@ -2967,15 +2967,15 @@ impl<'image> TransitionState<'image> {
 
     pub(crate) fn dispatch_inner<const HPCC: bool, const SPRAY: bool, const SWIFT: bool>(
         &mut self,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
         hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
-        let (node, handler) = dispatch_target(&self.image.nodes, event)?;
+        let (node, handler) = dispatch_target(&self.image.nodes, parent)?;
         if SWIFT {
-            self.dispatch_swift_selected(node, handler, event, children)
+            self.dispatch_swift_selected(node, handler, parent, children)
         } else {
-            self.dispatch_selected::<HPCC, SPRAY>(node, handler, event, children, hpcc_outbound)
+            self.dispatch_selected::<HPCC, SPRAY>(node, handler, parent, children, hpcc_outbound)
         }
     }
 
@@ -4517,7 +4517,11 @@ fn node_descriptor(nodes: &[NodeDescriptor], id: NodeId) -> Result<NodeDescripto
     }
 }
 
-fn indexed_lookup<T>(table: &[T], id: u64, matches_id: impl Fn(&T) -> bool) -> Option<&T> {
+pub(crate) fn indexed_lookup<T>(
+    table: &[T],
+    id: u64,
+    matches_id: impl Fn(&T) -> bool,
+) -> Option<&T> {
     if let Ok(index) = usize::try_from(id) {
         if index < table.len() && matches_id(&table[index]) {
             return Some(&table[index]);

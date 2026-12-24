@@ -34,6 +34,15 @@ pub enum PartitionError {
     /// A device partition's error, or a capacity fault beyond its retry budget.
     #[cfg(feature = "cuda")]
     Cuda(crate::cuda::CudaError),
+    /// A partition's plan needs more memory than its CUDA device has.
+    #[cfg(feature = "cuda")]
+    DeviceMemory {
+        device: usize,
+        planned_bytes: usize,
+        limit_bytes: usize,
+        /// The restarts before this plan; empty when the first plan does not fit.
+        restarts: Vec<crate::CapacityRetryRecord<crate::cuda::CudaArena>>,
+    },
 }
 
 impl From<ExecutionError> for PartitionError {
@@ -55,6 +64,26 @@ impl fmt::Display for PartitionError {
             Self::Execution(error) => write!(formatter, "{error}"),
             #[cfg(feature = "cuda")]
             Self::Cuda(error) => write!(formatter, "{error}"),
+            #[cfg(feature = "cuda")]
+            Self::DeviceMemory {
+                device,
+                planned_bytes,
+                limit_bytes,
+                restarts,
+            } => {
+                write!(
+                    formatter,
+                    "CUDA device {device} cannot hold its part of the run: the plan needs \
+                     {planned_bytes} bytes and {limit_bytes} bytes are free"
+                )?;
+                if !restarts.is_empty() {
+                    write!(
+                        formatter,
+                        "; the run started again with larger arenas after {restarts:?}"
+                    )?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -72,9 +101,38 @@ pub(crate) struct PartitionRoundRecord {
     pub(crate) post_import_minimum_ns: Option<u64>,
 }
 
+/// What a device partition planned and how full two arenas became during the run. A CPU partition
+/// has zeros.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PartitionMemory {
+    pub planned_bytes: u64,
+    /// The largest capacity of an LP's fallback event heap, and the most events one heap held.
+    pub heap_capacity: u64,
+    pub heap_peak: u64,
+    /// The channel ring that held the most events: its capacity and that number, counted after the
+    /// receiver took its events of a round. The producer checks the capacity before that, so a
+    /// ring can need more than its peak. Zeros when no cap clipped a ring: the kernels then
+    /// record no occupancy.
+    pub channel_capacity: u64,
+    pub channel_peak: u64,
+    /// The peak of each kind of channel in [`CHANNEL_KINDS`].
+    pub channel_peaks: [u64; 5],
+}
+
+/// Channels by the ends of their link. A leaf switch is one with a link to a host; in a network of
+/// more than two tiers every link between switches that does not end at a leaf is `leaf_to_spine`.
+pub const CHANNEL_KINDS: [&str; 5] = [
+    "host_to_host",
+    "host_to_leaf",
+    "leaf_to_spine",
+    "spine_to_leaf",
+    "leaf_to_host",
+];
+
 /// What one partition's runner returns from a completed attempt.
 pub(crate) struct PartitionOutcome {
     pub(crate) slice: RunResultSlice,
+    pub(crate) memory: PartitionMemory,
     pub(crate) seeded_events: u64,
     pub(crate) rounds: u64,
     pub(crate) events: u128,
@@ -193,6 +251,9 @@ pub struct PartitionedTotals {
     pub cross_records: u128,
     /// Number of times the run restarted after a capacity fault.
     pub capacity_restarts: u64,
+    /// The device memory of each partition in the successful attempt, ascending by partition.
+    /// Empty when one backend runs the whole image directly.
+    pub partition_memory: Vec<PartitionMemory>,
     /// The image events each partition seeded into its LPs; they sum to the image's events.
     pub seeded_events: Vec<u64>,
     /// Device rounds launched again because a launch left an LP unfinished (its transitions per
@@ -347,6 +408,7 @@ pub fn run_partitioned(
                         events: run.totals.events,
                         cross_records: 0,
                         capacity_restarts: 0,
+                        partition_memory: Vec::new(),
                         seeded_events: vec![image.initial_events.len() as u64],
                         relaunches: 0,
                         partition_clocks: Vec::new(),
@@ -388,6 +450,7 @@ pub fn run_partitioned(
                         events: u128::from(run.transitions),
                         cross_records: 0,
                         capacity_restarts: run.capacity_retry_trace.len() as u64,
+                        partition_memory: Vec::new(),
                         seeded_events: vec![image.initial_events.len() as u64],
                         relaunches: run.continuation_relaunches,
                         partition_clocks: Vec::new(),
@@ -533,10 +596,7 @@ fn run_with_exchange(
     if minimum_lookahead_ns == Some(0) {
         return Err(ExecutionError::NonPositiveLookahead.into());
     }
-    let run_end = exclusive_horizon_ns
-        .map(u128::from)
-        .unwrap_or(1_u128 << 64)
-        .min(u128::from(image.stop_time_ns) + 1);
+    let run_end = crate::cpu::run_end(image, exclusive_horizon_ns)?;
 
     let mut floors = BTreeMap::new();
     let mut capacity_restarts = 0_u64;
@@ -851,6 +911,8 @@ fn run_one(
                 &mut links[0],
                 #[cfg(feature = "viz")]
                 tap,
+                #[cfg(not(feature = "viz"))]
+                (),
             ) {
                 Ok(RunnerEnd::Done(outcome, None)) => Ok(Ended::Done(vec![*outcome])),
                 Ok(RunnerEnd::Done(outcome, Some(clock))) => {
@@ -974,6 +1036,7 @@ fn finish(
         }
     }
     let totals = PartitionedTotals {
+        partition_memory: outcomes.iter().map(|outcome| outcome.memory).collect(),
         rounds,
         events: outcomes.iter().map(|outcome| outcome.events).sum(),
         cross_records: outcomes.iter().map(|outcome| outcome.cross_records).sum(),
