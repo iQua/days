@@ -950,6 +950,9 @@ its window has closed. -/
 def onTick (c : SenderConfig) (s : SenderState) (stopTimeNs nowNs : Nat) : SenderState :=
   settle c nowNs stopTimeNs { s with pacer := .resting }
 
+/-- The next packet starts the timeout: there is one, and no other packet has started it. -/
+abbrev timerStarts (s : SenderState) : Prop := s.rtoNs > 0 ∧ ¬ s.sndUna < s.bytesEmitted
+
 /-- The next packet leaves at `nowNs`. The timeout starts if nothing else is on its way. The result has the deadline of a
 timeout that it starts. -/
 def send (c : SenderConfig) (s : SenderState) (nowNs : Nat) :
@@ -959,7 +962,7 @@ def send (c : SenderConfig) (s : SenderState) (nowNs : Nat) :
     let size := packetSize c.mtuBytes c.totalBytes s.nextPsn
     let retx := s.nextPsn < s.bytesEmitted
     let packets := if retx then s.packetsEmitted else s.packetsEmitted + 1
-    let starts := s.rtoNs > 0 ∧ ¬ s.sndUna < s.bytesEmitted
+    let starts := timerStarts s
     if packets > maxU64 then .error .counterOverflow
     else if starts ∧ nowNs + s.rtoNs > maxU64 then .error .timeOverflow
     else

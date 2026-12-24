@@ -2,21 +2,21 @@ import Proof.Swift.Scale
 import Proof.Swift.Timestamp
 
 /-!
-# Sender dual-window congestion control, sub-unity pacing, timeouts, and resume
+# Sender dual-window congestion control, sub-unity pacing, and timeouts
 (Swift §§3.1–3.5, Algorithm 1; Falcon §§9.2.4, 10.1, 10.3.1–10.3.6, 10.5)
 
 Proves exact refinement between the extracted Rust sender functions in `executor/src/swift.rs`
 and the independent specification in `Proof/Swift/Spec.lean`:
 - `effective_cwnd_q16`, `allowed_packets`, `in_flight_packets`, `window_open`,
-  `first_permitted_send`, `has_rtt_elapsed`, `update_time_marker`, `compute_ipg`;
+  `has_rtt_elapsed`, `update_time_marker`, `compute_ipg`;
 - `compute_fabric_window` (including the exact `smoothed_delay_ns ≤ target` tie vs `>` cut
   and the per-RTT fabric guard);
 - `compute_nic_window` and `compute_nic_resource_nack` (including immediate first-reversal
   cut and per-RTT NIC guard);
-- `settle_status`, `maybe_schedule_pace`, `validate_feedback_header`, `apply_feedback_frontier`,
-  `apply_feedback_windows`, `on_feedback`;
-- `live_timeout`, `on_timeout` (including single first-timeout cut and `retx_count ≥ 5` reset);
-- `emit_paced_packet`, `on_pace`, and `on_resume`.
+- `validate_feedback_header`, `apply_feedback_frontier`, `apply_feedback_windows`, `on_feedback`;
+- `live_timeout`, `on_timeout` (including single first-timeout cut and `retx_count ≥ 5` reset).
+
+These functions do not decide when the sender sends. The steps of the host do (`Settle`, `Steps`).
 -/
 
 namespace SwiftProof
@@ -38,12 +38,6 @@ private theorem bind_ok_quad {α β γ δ ε : Type} (a : α) (b : β) (c : γ) 
 def nicDirOf (d : U8) : SwiftSpec.NicDirection :=
   if d = swift.SWIFT_NIC_INCREASE then .increase else .decrease
 
-def statusOf : image.GeneratorStatus → SwiftSpec.Status
-  | .Scheduled => .scheduled
-  | .Blocked => .blocked
-  | .Stopped => .stopped
-  | .Finished => .finished
-
 def senderConfigOf (s : image.SwiftGenerator) : SwiftSpec.SenderConfig :=
   { mtuBytes := s.mtu_bytes.val
     totalBytes := s.total_bytes.val
@@ -60,8 +54,8 @@ def senderConfigOf (s : image.SwiftGenerator) : SwiftSpec.SenderConfig :=
     emaQ16 := s.ema_q16.val
     rxTarget := s.rx_target.val }
 
-def senderStateOf (s : image.SwiftGenerator) (bytes_emitted packets_emitted next_tick_ns : U64)
-    (status : image.GeneratorStatus) : SwiftSpec.SenderState :=
+/-- The sender, with the counters of its generator. `pacer` is what the sender and its card have agreed on. -/
+def senderStateOf (s : image.SwiftGenerator) (bytes_emitted packets_emitted : U64) (pacer : LeanGuard.Days.Turn.Pacer) : SwiftSpec.SenderState :=
   { nextPsn := s.next_psn.val
     sndUna := s.snd_una.val
     bytesEmitted := bytes_emitted.val
@@ -81,10 +75,18 @@ def senderStateOf (s : image.SwiftGenerator) (bytes_emitted packets_emitted next
     hasSample := s.has_sample
     hasSent := s.has_sent
     inRetransmit := s.in_retransmit
-    pacerArmed := s.pacer_armed
-    pauseParked := s.pause_parked
-    nextTickNs := next_tick_ns.val
-    status := statusOf status }
+    pacer := pacer }
+
+/-- What a reply or a timeout leaves as it was: the configuration, the token of the timer, the tick and the last packet. -/
+def Steady (s s' : image.SwiftGenerator) : Prop :=
+  s' = { s with
+    next_psn := s'.next_psn, snd_una := s'.snd_una, rto_ns := s'.rto_ns, rto_deadline_ns := s'.rto_deadline_ns
+    smoothed_rtt_ns := s'.smoothed_rtt_ns, smoothed_delay_ns := s'.smoothed_delay_ns
+    fcwnd_q16 := s'.fcwnd_q16, ncwnd_q16 := s'.ncwnd_q16, fabric_marker_ns := s'.fabric_marker_ns, nic_marker_ns := s'.nic_marker_ns
+    inter_packet_gap_ns := s'.inter_packet_gap_ns, retransmit_count := s'.retransmit_count, ncwnd_direction := s'.ncwnd_direction
+    has_sample := s'.has_sample, in_retransmit := s'.in_retransmit }
+
+theorem Steady.refl (s : image.SwiftGenerator) : Steady s s := rfl
 
 /-- The precomputed 130-entry flow-scaling table agrees with `SwiftSpec.scaleTableEntry`. -/
 def ScaleTableMatches (s : image.SwiftGenerator) (table : swift.SwiftScaleTable) : Prop :=
@@ -136,10 +138,9 @@ theorem nicDirOf_eq_inc_iff (d : U8) :
   unfold nicDirOf
   by_cases h0 : d = swift.SWIFT_NIC_INCREASE <;> simp [h0]
 
-theorem effective_cwnd_q16_refines (s : image.SwiftGenerator) (be pe nt : U64)
-    (st : image.GeneratorStatus) :
+theorem effective_cwnd_q16_refines (s : image.SwiftGenerator) (be pe : U64) (p : LeanGuard.Days.Turn.Pacer) :
     ∃ r, swift.effective_cwnd_q16 s = ok r ∧
-      r.val = SwiftSpec.effectiveCwndQ16 (senderStateOf s be pe nt st) := by
+      r.val = SwiftSpec.effectiveCwndQ16 (senderStateOf s be pe p) := by
   unfold swift.effective_cwnd_q16 SwiftSpec.effectiveCwndQ16
   by_cases h : s.fcwnd_q16 ≤ s.ncwnd_q16
   · have h' : s.fcwnd_q16.val ≤ s.ncwnd_q16.val := h
@@ -157,10 +158,9 @@ theorem allowed_packets_refines (cwnd_q16 : U64) :
   · have h' : w.val = 0 := by have := Nat.lt_of_not_ge h; simp at this; omega
     exact ⟨1#u64, by simp only [hw, h, ↓reduceIte, bind_ok], by rw [hwv, q16_val] at h'; simp [h']⟩
 
-theorem in_flight_packets_refines (s : image.SwiftGenerator) (be pe nt : U64)
-    (st : image.GeneratorStatus) :
+theorem in_flight_packets_refines (s : image.SwiftGenerator) (be pe : U64) (p : LeanGuard.Days.Turn.Pacer) :
     ∃ r, swift.in_flight_packets s = ok r ∧
-      r.val = SwiftSpec.inFlightPackets (senderConfigOf s) (senderStateOf s be pe nt st) := by
+      r.val = SwiftSpec.inFlightPackets (senderConfigOf s) (senderStateOf s be pe p) := by
   unfold swift.in_flight_packets SwiftSpec.inFlightPackets SwiftSpec.packetsForBytes
   by_cases h : s.next_psn ≥ s.snd_una
   · have h' : s.snd_una.val ≤ s.next_psn.val := h
@@ -172,55 +172,16 @@ theorem in_flight_packets_refines (s : image.SwiftGenerator) (be pe nt : U64)
     have hsub0 : s.next_psn.val - s.snd_una.val = 0 := by omega
     exact ⟨q, by simp [h, hq], by simp [senderConfigOf, senderStateOf, hqv, hsub0]⟩
 
-theorem window_open_refines (s : image.SwiftGenerator) (be pe nt : U64)
-    (st : image.GeneratorStatus) :
+theorem window_open_refines (s : image.SwiftGenerator) (be pe : U64) (p : LeanGuard.Days.Turn.Pacer) :
     swift.window_open s =
-      ok (SwiftSpec.windowOpen (senderConfigOf s) (senderStateOf s be pe nt st)) := by
+      ok (SwiftSpec.windowOpen (senderConfigOf s) (senderStateOf s be pe p)) := by
   unfold swift.window_open SwiftSpec.windowOpen
-  obtain ⟨inf, hinf, hinfv⟩ := in_flight_packets_refines s be pe nt st
-  obtain ⟨eff, heff, heffv⟩ := effective_cwnd_q16_refines s be pe nt st
+  obtain ⟨inf, hinf, hinfv⟩ := in_flight_packets_refines s be pe p
+  obtain ⟨eff, heff, heffv⟩ := effective_cwnd_q16_refines s be pe p
   obtain ⟨all, hall, hallv⟩ := allowed_packets_refines eff
   simp only [hinf, heff, hall, bind_ok]
   congr 1; apply decide_eq_decide.mpr
   show inf.val < all.val ↔ _; rw [hinfv, hallv, heffv]
-
-theorem first_permitted_send_refines (s : image.SwiftGenerator) (be pe nt : U64)
-    (st : image.GeneratorStatus) (now : U64) :
-    ∃ res, swift.first_permitted_send s now = ok res ∧
-      match res, SwiftSpec.firstPermittedSend (senderStateOf s be pe nt st) now.val with
-      | .Ok t, .ok st' => t.val = st'
-      | .Err e, .error se => refusalOf e = se
-      | _, _ => False := by
-  unfold swift.first_permitted_send SwiftSpec.firstPermittedSend
-  cases hs : s.has_sent
-  · exact ⟨.Ok now, by simp [hs], by simp [senderStateOf, hs]⟩
-  · by_cases hipg : s.inter_packet_gap_ns > 0#u64
-    · have hipg' : 0 < s.inter_packet_gap_ns.val := hipg
-      simp only [senderStateOf, hs, hipg, hipg', decide_true, Bool.and_self, ↓reduceIte, lift, bind_ok]
-      cases hca : U64.checked_add s.last_send_ns s.inter_packet_gap_ns with
-      | none =>
-        have hgt := U64.checked_add_bv_spec s.last_send_ns s.inter_packet_gap_ns
-        rw [hca] at hgt
-        have hgt' : s.last_send_ns.val + s.inter_packet_gap_ns.val > SwiftSpec.maxU64 := by
-          rw [← u64_max_val]; exact hgt
-        exact ⟨.Err .TimeOverflow, by simp [core.option.Option.ok_or,
-            core.result.Result.Insts.CoreOpsTry.branch,
-            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual],
-          by simp [hgt', refusalOf]⟩
-      | some due =>
-        have hspec := U64.checked_add_bv_spec s.last_send_ns s.inter_packet_gap_ns
-        rw [hca] at hspec
-        have hle : ¬ s.last_send_ns.val + s.inter_packet_gap_ns.val > SwiftSpec.maxU64 := by
-          rw [← hspec.2.1]; exact Nat.not_lt.mpr (U64.le_max due)
-        simp only [hle, ↓reduceIte, core.option.Option.ok_or,
-          core.result.Result.Insts.CoreOpsTry.branch, bind_ok]
-        by_cases hge : now ≥ due
-        · have hge' : due.val ≤ now.val := hge
-          exact ⟨.Ok now, by simp [hge], by rw [← hspec.2.1]; omega⟩
-        · have hlt' : now.val < due.val := Nat.lt_of_not_ge hge
-          exact ⟨.Ok due, by simp [hge], by rw [← hspec.2.1]; omega⟩
-    · have hipg0 : ¬ 0 < s.inter_packet_gap_ns.val := hipg
-      exact ⟨.Ok now, by simp [hs, hipg], by simp [senderStateOf, hs, hipg0]⟩
 
 theorem has_rtt_elapsed_refines (marker now rtt : U64) :
     swift.has_rtt_elapsed marker now rtt =
@@ -769,113 +730,6 @@ theorem compute_nic_for_feedback_refines (s : image.SwiftGenerator) (kind : swif
   | Nack => exact compute_nic_window_refines s rx_level rtt_ns now_ns hinv
   | ResourceNack => exact compute_nic_resource_nack_refines s rtt_ns now_ns hinv
 
-theorem settle_status_refines (s : image.SwiftGenerator) (be pe nt : U64)
-    (st parked : image.GeneratorStatus) :
-    swift.settle_status s parked =
-      ok (if s.snd_una ≥ s.total_bytes then .Finished
-          else if s.pacer_armed then .Scheduled else parked) ∧
-    statusOf (if s.snd_una ≥ s.total_bytes then .Finished
-              else if s.pacer_armed then .Scheduled else parked) =
-      SwiftSpec.settleStatus (senderConfigOf s) (senderStateOf s be pe nt st) (statusOf parked) := by
-  unfold swift.settle_status SwiftSpec.settleStatus
-  by_cases hfin : s.snd_una ≥ s.total_bytes
-  · have hfin' : s.snd_una.val ≥ s.total_bytes.val := hfin
-    exact ⟨by simp [hfin], by simp [senderConfigOf, senderStateOf, hfin, hfin', statusOf]⟩
-  · have hnf' : ¬ s.snd_una.val ≥ s.total_bytes.val := hfin
-    cases harm : s.pacer_armed <;>
-      exact ⟨by simp [hfin, harm], by simp [senderConfigOf, senderStateOf, hfin, hnf', harm, statusOf]⟩
-
-theorem maybe_schedule_pace_refines (s : image.SwiftGenerator) (be pe nt : U64)
-    (st : image.GeneratorStatus) (now stop : U64) (hinv : SenderInv s) :
-    ∃ res s' nt' st', swift.maybe_schedule_pace s nt st now stop = ok (res, s', nt', st') ∧
-      match res, SwiftSpec.maybeSchedulePace (senderConfigOf s) (senderStateOf s be pe nt st) now.val stop.val with
-      | .Ok timer, .ok (ss', stimer) =>
-          senderConfigOf s' = senderConfigOf s ∧
-          senderStateOf s' be pe nt' st' = ss' ∧
-          timer.map (·.val) = stimer ∧
-          SenderInv s'
-      | .Err e, .error se => refusalOf e = se
-      | _, _ => False := by
-  unfold swift.maybe_schedule_pace SwiftSpec.maybeSchedulePace
-  cases harm : s.pacer_armed
-  · have harm' : (senderStateOf s be pe nt st).pacerArmed = false := harm
-    simp only [harm', Bool.false_eq_true, ↓reduceIte]
-    by_cases hfin : s.snd_una ≥ s.total_bytes
-    · have hfin' : (senderStateOf s be pe nt st).sndUna ≥ (senderConfigOf s).totalBytes := hfin
-      exact ⟨.Ok none, { s with pause_parked := false }, nt, .Finished, by simp only [harm, hfin, Bool.false_eq_true, ↓reduceIte],
-        by simp only [hfin', ↓reduceIte]; exact ⟨rfl, by simp [senderStateOf, statusOf, harm], rfl, { hinv with }⟩⟩
-    · have hnf' : ¬ (senderStateOf s be pe nt st).sndUna ≥ (senderConfigOf s).totalBytes := hfin
-      cases hpark : s.pause_parked
-      · by_cases hnext : s.next_psn ≥ s.total_bytes
-        · have hnext' : (senderStateOf s be pe nt st).nextPsn ≥ (senderConfigOf s).totalBytes := hnext
-          have hcond : (senderStateOf s be pe nt st).pauseParked = true ∨
-              (senderStateOf s be pe nt st).nextPsn ≥ (senderConfigOf s).totalBytes ∨
-              (!SwiftSpec.windowOpen (senderConfigOf s) (senderStateOf s be pe nt st)) = true := Or.inr (Or.inl hnext')
-          exact ⟨.Ok none, s, nt, .Blocked, by simp only [harm, hfin, hpark, hnext, Bool.false_eq_true, ↓reduceIte],
-            by simp only [hnf', hcond, ↓reduceIte]; exact ⟨trivial, by simp [senderStateOf, statusOf, harm], rfl, hinv⟩⟩
-        · have hnext' : ¬ (senderStateOf s be pe nt st).nextPsn ≥ (senderConfigOf s).totalBytes := hnext
-          simp only [harm, hfin, hnf', hpark, hnext, Bool.false_eq_true,
-            ↓reduceIte, window_open_refines s be pe nt st, bind_ok]
-          cases hwo : SwiftSpec.windowOpen (senderConfigOf s) (senderStateOf s be pe nt st)
-          · exact ⟨.Ok none, s, nt, .Blocked, by simp only [Bool.false_eq_true, ↓reduceIte],
-              by simp only [Bool.not_false, or_true, ↓reduceIte]
-                 exact ⟨trivial, by simp [senderStateOf, statusOf, harm], rfl, hinv⟩⟩
-          · have hpark' : (senderStateOf s be pe nt st).pauseParked = false := hpark
-            have hnotcond : ¬ ((senderStateOf s be pe nt st).pauseParked = true ∨
-                (senderStateOf s be pe nt st).nextPsn ≥ (senderConfigOf s).totalBytes ∨
-                (!true) = true) := by
-              simp only [hpark', Bool.false_eq_true, Bool.not_true, false_or, or_false]; exact hnext'
-            simp only [hnotcond, ↓reduceIte]
-            obtain ⟨r1, hr1, hfps⟩ := first_permitted_send_refines s be pe nt st now
-            rw [hr1, bind_ok]
-            cases hf2 : SwiftSpec.firstPermittedSend (senderStateOf s be pe nt st) now.val with
-            | error se =>
-              rw [hf2] at hfps
-              cases r1 with
-              | Ok _ => exact False.elim hfps
-              | Err e =>
-                exact ⟨.Err e, s, nt, st, by simp [core.result.Result.Insts.CoreOpsTry.branch,
-                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
-                  core.convert.FromSame.from],
-                  by simp only [Bind.bind, Except.bind]; exact hfps⟩
-            | ok stgt =>
-              rw [hf2] at hfps
-              cases r1 with
-              | Err _ => exact False.elim hfps
-              | Ok tgt =>
-                simp only [Bind.bind, Except.bind, bind_ok,
-                  core.result.Result.Insts.CoreOpsTry.branch]
-                by_cases hgt : tgt > stop
-                · have hgt' : stgt > stop.val := by rw [← hfps]; exact hgt
-                  exact ⟨.Ok none, s, tgt, .Stopped, by simp only [hgt, ↓reduceIte],
-                    by simp only [hgt', ↓reduceIte]
-                       exact ⟨trivial, by simp [senderStateOf, hfps, statusOf, harm], rfl, hinv⟩⟩
-                · have hle' : ¬ stgt > stop.val := by rw [← hfps]; exact hgt
-                  exact ⟨.Ok (some tgt), { s with pacer_armed := true }, tgt, .Scheduled,
-                    by simp only [hgt, hpark, ↓reduceIte],
-                    by simp only [hle', ↓reduceIte]
-                       exact ⟨rfl, by simp [senderStateOf, hfps, statusOf], by simp [hfps],
-                         { hinv with }⟩⟩
-      · have hcond : (senderStateOf s be pe nt st).pauseParked = true ∨
-            (senderStateOf s be pe nt st).nextPsn ≥ (senderConfigOf s).totalBytes ∨
-            (!SwiftSpec.windowOpen (senderConfigOf s) (senderStateOf s be pe nt st)) = true :=
-          Or.inl hpark
-        exact ⟨.Ok none, s, nt, .Blocked, by simp only [harm, hfin, hpark, ↓reduceIte],
-          by simp only [hnf', hcond, ↓reduceIte]; exact ⟨trivial, by simp [senderStateOf, statusOf, harm], rfl, hinv⟩⟩
-  · obtain ⟨hset, hset_st⟩ := settle_status_refines s be pe nt st .Blocked
-    have harm' : (senderStateOf s be pe nt st).pacerArmed = true := harm
-    exact ⟨.Ok none, s, nt, (if s.snd_una ≥ s.total_bytes then .Finished
-        else if s.pacer_armed then .Scheduled else .Blocked),
-      by simp only [harm, hset, ↓reduceIte, bind_ok],
-      by simp only [harm', ↓reduceIte]
-         refine ⟨trivial, ?_, rfl, hinv⟩
-         have hst_eq : statusOf (if s.snd_una ≥ s.total_bytes then .Finished
-             else if s.pacer_armed then .Scheduled else .Blocked) =
-             SwiftSpec.settleStatus (senderConfigOf s) (senderStateOf s be pe nt st) .blocked := hset_st
-         simp only [senderStateOf]
-         rw [hst_eq]
-         simp [senderStateOf, harm]⟩
-
 theorem validate_feedback_header_refines (s : image.SwiftGenerator) (be : U64)
     (k : swift.SwiftFeedbackKind) (h : image.SwiftAckHeader) (now : U64) :
     if ackMetaValidNat h.meta.val then
@@ -962,42 +816,37 @@ private theorem feedback_cut (s : image.SwiftGenerator) (kind : swift.SwiftFeedb
     obtain ⟨res, run, same, bounds⟩ := cut_for_loss_refines s w rtt now hinv low high
     exact ⟨true, res, rfl, run, fun _ => same.symm, fun no => absurd rfl no, bounds⟩
 
-/-- `on_feedback` refines `SwiftSpec.onFeedback` on every valid-metadata feedback packet
+/-- `on_feedback` refines `SwiftSpec.applyFeedback` on every valid-metadata feedback packet
     (and refuses corrupted metadata reserved bits with `InconsistentPacket`), preserving `SenderInv`. -/
-theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
-    (st : image.GeneratorStatus) (table : swift.SwiftScaleTable)
-    (kind : swift.SwiftFeedbackKind) (h : image.SwiftAckHeader) (stop now : U64)
-    (hinv : SenderInv s) (htable : ScaleTableMatches s table)
-    (hbe : be.val ≤ s.total_bytes.val) :
+theorem on_feedback_refines (s : image.SwiftGenerator) (be pe : U64) (p : LeanGuard.Days.Turn.Pacer) (table : swift.SwiftScaleTable)
+    (kind : swift.SwiftFeedbackKind) (h : image.SwiftAckHeader) (now : U64)
+    (hinv : SenderInv s) (htable : ScaleTableMatches s table) (hbe : be.val ≤ s.total_bytes.val) :
     if ackMetaValidNat h.meta.val then
-      ∃ res s' nt' st', swift.on_feedback s be nt st table kind h stop now = ok (res, s', nt', st') ∧
-        match res, SwiftSpec.onFeedback (senderConfigOf s) (senderStateOf s be pe nt st)
-                stop.val now.val (feedbackHeaderOf kind h) with
+      ∃ res s', swift.on_feedback s be table kind h now = ok (res, s') ∧
+        match res, SwiftSpec.applyFeedback (senderConfigOf s) (senderStateOf s be pe p) now.val (feedbackHeaderOf kind h) with
         | .Ok out, .ok sr =>
-            senderConfigOf s' = senderConfigOf s ∧
-            senderStateOf s' be pe nt' st' = sr.state ∧
+            Steady s s' ∧
+            senderStateOf s' be pe p = sr.state ∧
             out.superseded_rto_ns.map (·.val) = sr.supersededRtoNs ∧
             out.new_rto_ns.map (·.val) = sr.newRtoNs ∧
-            out.pace_timer_ns.map (·.val) = sr.paceTimerNs ∧
             out.completed_now = sr.completedNow ∧
             SenderInv s'
         | .Err e, .error se => refusalOf e = se
         | _, _ => False
     else
-      ∃ s' nt' st', swift.on_feedback s be nt st table kind h stop now =
-        ok (.Err .InconsistentPacket, s', nt', st') := by
+      ∃ s', swift.on_feedback s be table kind h now = ok (.Err .InconsistentPacket, s') := by
   have hval := validate_feedback_header_refines s be kind h now
   unfold swift.on_feedback
   cases hv : ackMetaValidNat h.meta.val
   · simp only [hv, Bool.false_eq_true, ↓reduceIte] at hval ⊢
-    exact ⟨s, nt, st, by simp [hval, core.result.Result.Insts.CoreOpsTry.branch,
+    exact ⟨s, by simp [hval, core.result.Result.Insts.CoreOpsTry.branch,
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]⟩
   · simp only [hv, ↓reduceIte] at hval ⊢
-    unfold SwiftSpec.onFeedback
+    unfold SwiftSpec.applyFeedback
     set sh := feedbackHeaderOf kind h
     by_cases c_dep : !sh.departed
     · rw [ite_eq_left c_dep] at hval
-      exact ⟨.Err .UnstampedPacket, s, nt, st,
+      exact ⟨.Err .UnstampedPacket, s,
         by simp [hval, core.result.Result.Insts.CoreOpsTry.branch,
           core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual],
         by simp [c_dep, refusalOf]⟩
@@ -1006,7 +855,7 @@ theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
       · have c_nm : sh.t1Ns > now.val ∨ now.val > SwiftSpec.maxSwiftTimeNs ∨
             sh.turnaroundOrT2Ns > now.val - sh.t1Ns := by omega
         rw [ite_eq_left c_nm] at hval
-        exact ⟨.Err .NonMonotoneTimestamp, s, nt, st,
+        exact ⟨.Err .NonMonotoneTimestamp, s,
           by simp [hval, core.result.Result.Insts.CoreOpsTry.branch,
             core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual],
           by simp [c_dep, c_nm1, refusalOf]⟩
@@ -1014,7 +863,7 @@ theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
         · have c_nm : sh.t1Ns > now.val ∨ now.val > SwiftSpec.maxSwiftTimeNs ∨
               sh.turnaroundOrT2Ns > now.val - sh.t1Ns := Or.inr (Or.inr c_nm2)
           rw [ite_eq_left c_nm] at hval
-          exact ⟨.Err .NonMonotoneTimestamp, s, nt, st,
+          exact ⟨.Err .NonMonotoneTimestamp, s,
             by simp [hval, core.result.Result.Insts.CoreOpsTry.branch,
               core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual],
             by simp [c_dep, c_nm1, c_nm2, refusalOf]⟩
@@ -1023,14 +872,14 @@ theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
           rw [ite_eq_right c_nm] at hval
           by_cases c_lvl : sh.rxBufferLevel > SwiftSpec.maxRxLevel
           · rw [ite_eq_left (Or.inl c_lvl)] at hval
-            exact ⟨.Err .InconsistentPacket, s, nt, st,
+            exact ⟨.Err .InconsistentPacket, s,
               by simp [hval, core.result.Result.Insts.CoreOpsTry.branch,
                 core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual],
               by simp [c_dep, c_nm1, c_nm2, c_lvl, refusalOf]⟩
           · by_cases c_ack : sh.acknowledgment > be.val ∨
                 !SwiftSpec.aligned s.mtu_bytes.val s.total_bytes.val sh.acknowledgment
             · rw [ite_eq_left (Or.inr c_ack)] at hval
-              refine ⟨.Err .InconsistentPacket, s, nt, st,
+              refine ⟨.Err .InconsistentPacket, s,
                 by simp [hval, core.result.Result.Insts.CoreOpsTry.branch,
                   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual], ?_⟩
               rcases c_ack with h1 | h2
@@ -1044,20 +893,20 @@ theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
               have hack_le_be : h.acknowledgment.val ≤ be.val := by
                 have : ¬ sh.acknowledgment > be.val := fun hc => c_ack (Or.inl hc)
                 simp only [sh, feedbackHeaderOf] at this; omega
-              have c_ack' : ¬ (sh.acknowledgment > (senderStateOf s be pe nt st).bytesEmitted ∨
+              have c_ack' : ¬ (sh.acknowledgment > (senderStateOf s be pe p).bytesEmitted ∨
                   !SwiftSpec.aligned (senderConfigOf s).mtuBytes (senderConfigOf s).totalBytes sh.acknowledgment) := c_ack
               simp only [hsample, bind_ok, core.result.Result.Insts.CoreOpsTry.branch,
                 c_dep, c_nm1, c_nm2, c_lvl, c_ack', Bool.false_eq_true, ↓reduceIte]
               by_cases hfin : s.snd_una ≥ s.total_bytes
-              · have hfin' : (senderStateOf s be pe nt st).sndUna ≥ (senderConfigOf s).totalBytes := hfin
-                exact ⟨.Ok ⟨none, none, none, false, none, none⟩, s, nt, st, by simp only [hfin, ↓reduceIte],
-                  by simp only [hfin', true_or, ↓reduceIte]; simp [hinv]⟩
+              · have hfin' : (senderStateOf s be pe p).sndUna ≥ (senderConfigOf s).totalBytes := hfin
+                exact ⟨.Ok ⟨none, none, false, none, none⟩, s, by simp only [hfin, ↓reduceIte],
+                  by simp only [hfin', true_or, ↓reduceIte]; simp [hinv, Steady.refl]⟩
               · by_cases hstale : h.acknowledgment < s.snd_una
-                · have hstale' : sh.acknowledgment < (senderStateOf s be pe nt st).sndUna := hstale
-                  exact ⟨.Ok ⟨none, none, none, false, none, none⟩, s, nt, st, by simp only [hfin, hstale, ↓reduceIte],
-                    by simp only [hstale', or_true, ↓reduceIte]; simp [hinv]⟩
-                · have hnot_skip : ¬ ((senderStateOf s be pe nt st).sndUna ≥ (senderConfigOf s).totalBytes ∨
-                      sh.acknowledgment < (senderStateOf s be pe nt st).sndUna) := by
+                · have hstale' : sh.acknowledgment < (senderStateOf s be pe p).sndUna := hstale
+                  exact ⟨.Ok ⟨none, none, false, none, none⟩, s, by simp only [hfin, hstale, ↓reduceIte],
+                    by simp only [hstale', or_true, ↓reduceIte]; simp [hinv, Steady.refl]⟩
+                · have hnot_skip : ¬ ((senderStateOf s be pe p).sndUna ≥ (senderConfigOf s).totalBytes ∨
+                      sh.acknowledgment < (senderStateOf s be pe p).sndUna) := by
                     have h1 : ¬ s.snd_una.val ≥ s.total_bytes.val := hfin
                     have h2 : ¬ sh.acknowledgment < s.snd_una.val := hstale
                     simp only [senderStateOf, senderConfigOf]; omega
@@ -1203,26 +1052,26 @@ theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
                         else
                           ok (core.result.Result.Ok (mkOut none none), mkS s.rto_deadline_ns)) = ok (r1, s1) ∧
                       match r1,
-                            (if (freshBool = true) ∧ (senderStateOf s be pe nt st).rtoNs > 0 then
-                              let sup := if (senderStateOf s be pe nt st).sndUna < (senderStateOf s be pe nt st).bytesEmitted
-                                then some (senderStateOf s be pe nt st).rtoDeadlineNs else none
-                              if h.acknowledgment.val < (senderStateOf s be pe nt st).bytesEmitted then
-                                if now.val + (senderStateOf s be pe nt st).rtoNs > SwiftSpec.maxU64 then Except.error SwiftSpec.Refusal.timeOverflow
-                                else Except.ok (sup, some (now.val + (senderStateOf s be pe nt st).rtoNs), now.val + (senderStateOf s be pe nt st).rtoNs)
+                            (if (freshBool = true) ∧ (senderStateOf s be pe p).rtoNs > 0 then
+                              let sup := if (senderStateOf s be pe p).sndUna < (senderStateOf s be pe p).bytesEmitted
+                                then some (senderStateOf s be pe p).rtoDeadlineNs else none
+                              if h.acknowledgment.val < (senderStateOf s be pe p).bytesEmitted then
+                                if now.val + (senderStateOf s be pe p).rtoNs > SwiftSpec.maxU64 then Except.error SwiftSpec.Refusal.timeOverflow
+                                else Except.ok (sup, some (now.val + (senderStateOf s be pe p).rtoNs), now.val + (senderStateOf s be pe p).rtoNs)
                               else Except.ok (sup, none, 0)
-                            else Except.ok (none, none, (senderStateOf s be pe nt st).rtoDeadlineNs)) with
+                            else Except.ok (none, none, (senderStateOf s be pe p).rtoDeadlineNs)) with
                       | .Ok fout, .ok (sup', nrto', rdl') =>
                           fout.num_acked = na ∧
                           fout.superseded_rto_ns.map (·.val) = sup' ∧
                           fout.new_rto_ns.map (·.val) = nrto' ∧
-                          fout.completed_now = decide ((senderStateOf s be pe nt st).sndUna < (senderConfigOf s).totalBytes ∧
+                          fout.completed_now = decide ((senderStateOf s be pe p).sndUna < (senderConfigOf s).totalBytes ∧
                             h.acknowledgment.val ≥ (senderConfigOf s).totalBytes) ∧
                           s1 = mkS s1.rto_deadline_ns ∧
                           s1.rto_deadline_ns.val = rdl'
                       | .Err e, .error se => refusalOf e = se
                       | _, _ => False := by
                     have hcomp_eq : (decide (s.snd_una < s.total_bytes) && decide (sndUna' ≥ s.total_bytes)) =
-                        decide ((senderStateOf s be pe nt st).sndUna < (senderConfigOf s).totalBytes ∧
+                        decide ((senderStateOf s be pe p).sndUna < (senderConfigOf s).totalBytes ∧
                           h.acknowledgment.val ≥ (senderConfigOf s).totalBytes) := by
                       apply Bool.eq_iff_iff.mpr
                       simp only [Bool.and_eq_true, decide_eq_true_eq]
@@ -1233,39 +1082,39 @@ theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
                         by simp only [Bool.false_eq_true, false_and, ↓reduceIte]
                            exact ⟨rfl, rfl, rfl, hcomp_eq, rfl, rfl⟩⟩
                     · by_cases hrto : s.rto_ns > 0#u64
-                      · have hrto' : (senderStateOf s be pe nt st).rtoNs > 0 := hrto
+                      · have hrto' : (senderStateOf s be pe p).rtoNs > 0 := hrto
                         have hsup_eq : (if s.snd_una < be then some s.rto_deadline_ns else none).map (·.val) =
-                            (if (senderStateOf s be pe nt st).sndUna < (senderStateOf s be pe nt st).bytesEmitted
-                             then some (senderStateOf s be pe nt st).rtoDeadlineNs else none) := by
+                            (if (senderStateOf s be pe p).sndUna < (senderStateOf s be pe p).bytesEmitted
+                             then some (senderStateOf s be pe p).rtoDeadlineNs else none) := by
                           by_cases hc : s.snd_una < be
-                          · have hc' : (senderStateOf s be pe nt st).sndUna < (senderStateOf s be pe nt st).bytesEmitted := hc
+                          · have hc' : (senderStateOf s be pe p).sndUna < (senderStateOf s be pe p).bytesEmitted := hc
                             simp only [hc, hc', ↓reduceIte, Option.map_some]; rfl
-                          · have hc' : ¬ (senderStateOf s be pe nt st).sndUna < (senderStateOf s be pe nt st).bytesEmitted := hc
+                          · have hc' : ¬ (senderStateOf s be pe p).sndUna < (senderStateOf s be pe p).bytesEmitted := hc
                             simp only [hc, hc', ↓reduceIte, Option.map_none]
                         by_cases hltbe : sndUna' < be
-                        · have hltbe' : h.acknowledgment.val < (senderStateOf s be pe nt st).bytesEmitted := by
+                        · have hltbe' : h.acknowledgment.val < (senderStateOf s be pe p).bytesEmitted := by
                             rw [← huna_val]; exact hltbe
                           simp only [hrto, hrto', hltbe, hltbe', true_and, ↓reduceIte]
                           cases hca : U64.checked_add now s.rto_ns with
                           | none =>
                             have hgt := U64.checked_add_bv_spec now s.rto_ns; rw [hca] at hgt
-                            have hgt' : now.val + (senderStateOf s be pe nt st).rtoNs > SwiftSpec.maxU64 := by
+                            have hgt' : now.val + (senderStateOf s be pe p).rtoNs > SwiftSpec.maxU64 := by
                               simp only [senderStateOf]; rw [← u64_max_val]; exact hgt
                             exact ⟨.Err .TimeOverflow, mkS s.rto_deadline_ns, rfl, by simp [hgt', refusalOf]⟩
                           | some d =>
                             have hsp := U64.checked_add_bv_spec now s.rto_ns; rw [hca] at hsp
-                            have hle' : ¬ now.val + (senderStateOf s be pe nt st).rtoNs > SwiftSpec.maxU64 := by
+                            have hle' : ¬ now.val + (senderStateOf s be pe p).rtoNs > SwiftSpec.maxU64 := by
                               simp only [senderStateOf]; rw [← hsp.2.1]; exact Nat.not_lt.mpr (U64.le_max d)
                             exact ⟨.Ok (mkOut (if s.snd_una < be then some s.rto_deadline_ns else none) (some d)), mkS d, rfl,
                               by simp only [hle', ↓reduceIte]
                                  exact ⟨rfl, hsup_eq, by simp [mkOut, senderStateOf, hsp.2.1], hcomp_eq, rfl, by simpa [senderStateOf] using hsp.2.1⟩⟩
-                        · have hgebe' : ¬ h.acknowledgment.val < (senderStateOf s be pe nt st).bytesEmitted := by
+                        · have hgebe' : ¬ h.acknowledgment.val < (senderStateOf s be pe p).bytesEmitted := by
                             rw [← huna_val]; exact hltbe
                           refine ⟨.Ok (mkOut (if s.snd_una < be then some s.rto_deadline_ns else none) none), mkS 0#u64,
                             by simp only [hrto, hltbe, ↓reduceIte], ?_⟩
                           simp only [hrto', hgebe', true_and, ↓reduceIte]
                           exact ⟨rfl, hsup_eq, rfl, hcomp_eq, rfl, rfl⟩
-                      · have hrto0 : ¬ (senderStateOf s be pe nt st).rtoNs > 0 := hrto
+                      · have hrto0 : ¬ (senderStateOf s be pe p).rtoNs > 0 := hrto
                         refine ⟨.Ok (mkOut none none), mkS s.rto_deadline_ns,
                           by simp only [hrto, ↓reduceIte], ?_⟩
                         simp only [hrto0, and_false, ↓reduceIte]
@@ -1324,37 +1173,37 @@ theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
                     exact hgo kind rfl
                   rw [hfront_eq, bind_ok_pair]
                   -- Match the spec's RTO calculation against `hrto_match`
-                  have hnew_una_eq' : max (senderStateOf s be pe nt st).sndUna sh.acknowledgment = h.acknowledgment.val :=
+                  have hnew_una_eq' : max (senderStateOf s be pe p).sndUna sh.acknowledgment = h.acknowledgment.val :=
                     hnew_una_eq
-                  have hspec_fresh_iff : (sh.acknowledgment > (senderStateOf s be pe nt st).sndUna ∨
-                      ((sh.kind != .ack) = true ∧ sh.acknowledgment = (senderStateOf s be pe nt st).sndUna)) ↔
+                  have hspec_fresh_iff : (sh.acknowledgment > (senderStateOf s be pe p).sndUna ∨
+                      ((sh.kind != .ack) = true ∧ sh.acknowledgment = (senderStateOf s be pe p).sndUna)) ↔
                       freshBool = true := by
                     simp [freshBool, senderStateOf, sh, feedbackHeaderOf]
-                  have hpair_ema : (if !(senderStateOf s be pe nt st).hasSample then
+                  have hpair_ema : (if !(senderStateOf s be pe p).hasSample then
                         (now.val - sh.t1Ns, now.val - sh.t1Ns - sh.turnaroundOrT2Ns)
-                      else (SwiftSpec.emaUpdate (senderStateOf s be pe nt st).smoothedRttNs (now.val - sh.t1Ns) (senderConfigOf s).emaQ16,
-                            SwiftSpec.emaUpdate (senderStateOf s be pe nt st).smoothedDelayNs (now.val - sh.t1Ns - sh.turnaroundOrT2Ns) (senderConfigOf s).emaQ16)) =
+                      else (SwiftSpec.emaUpdate (senderStateOf s be pe p).smoothedRttNs (now.val - sh.t1Ns) (senderConfigOf s).emaQ16,
+                            SwiftSpec.emaUpdate (senderStateOf s be pe p).smoothedDelayNs (now.val - sh.t1Ns - sh.turnaroundOrT2Ns) (senderConfigOf s).emaQ16)) =
                       (srtt'.val, sdelay'.val) := hema_val.symm
                   simp only [hnew_una_eq', hspec_fresh_iff, hpair_ema]
-                  by_cases hov_all : freshBool = true ∧ (senderStateOf s be pe nt st).rtoNs > 0 ∧
-                      h.acknowledgment.val < (senderStateOf s be pe nt st).bytesEmitted ∧
-                      now.val + (senderStateOf s be pe nt st).rtoNs > SwiftSpec.maxU64
+                  by_cases hov_all : freshBool = true ∧ (senderStateOf s be pe p).rtoNs > 0 ∧
+                      h.acknowledgment.val < (senderStateOf s be pe p).bytesEmitted ∧
+                      now.val + (senderStateOf s be pe p).rtoNs > SwiftSpec.maxU64
                   · obtain ⟨h1, h2, h3, h4⟩ := hov_all
                     simp only [h1, h2, and_self, h3, h4, ↓reduceIte] at hrto_match ⊢
                     cases r1 with
                     | Ok _ => exact False.elim hrto_match
                     | Err e =>
-                      exact ⟨.Err e, s1, nt, st,
+                      exact ⟨.Err e, s1,
                         by simp [core.result.Result.Insts.CoreOpsTry.branch,
                           core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual],
                         by simp [Bind.bind, Except.bind, hrto_match]⟩
-                  · by_cases hfr_rto : freshBool = true ∧ (senderStateOf s be pe nt st).rtoNs > 0
+                  · by_cases hfr_rto : freshBool = true ∧ (senderStateOf s be pe p).rtoNs > 0
                     on_goal 2 => simp only [hfr_rto, ↓reduceIte] at hrto_match ⊢
                     on_goal 1 => (
-                      by_cases hlt_be : h.acknowledgment.val < (senderStateOf s be pe nt st).bytesEmitted
+                      by_cases hlt_be : h.acknowledgment.val < (senderStateOf s be pe p).bytesEmitted
                       on_goal 2 => simp only [hfr_rto, hfr_rto.1, hfr_rto.2, hlt_be, and_self, ↓reduceIte] at hrto_match ⊢
                       on_goal 1 => (
-                        have hov : ¬ now.val + (senderStateOf s be pe nt st).rtoNs > SwiftSpec.maxU64 :=
+                        have hov : ¬ now.val + (senderStateOf s be pe p).rtoNs > SwiftSpec.maxU64 :=
                           fun h4 => hov_all ⟨hfr_rto.1, hfr_rto.2, hlt_be, h4⟩
                         simp only [hfr_rto, hfr_rto.1, hfr_rto.2, hlt_be, hov, and_self, ↓reduceIte] at hrto_match ⊢))
                     all_goals (
@@ -1373,15 +1222,12 @@ theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
                         by_cases hdone : s1.snd_una ≥ s1.total_bytes
                         · have hdone' : h.acknowledgment.val ≥ (senderConfigOf s).totalBytes := by
                             rw [← hs1_una]; simpa [senderConfigOf, ← hs1_tot] using hdone
-                          refine ⟨.Ok ⟨fout.superseded_rto_ns, fout.new_rto_ns, none, fout.completed_now,
-                              some sample.rtt_ns, some sample.fabric_delay_ns⟩,
-                            { s1 with pause_parked := false },
-                            nt, .Finished, by simp only [hdone, ↓reduceIte], ?_⟩
+                          refine ⟨.Ok ⟨fout.superseded_rto_ns, fout.new_rto_ns, fout.completed_now,
+                              some sample.rtt_ns, some sample.fabric_delay_ns⟩, s1, by simp only [hdone, ↓reduceIte], ?_⟩
                           simp only [hdone', ↓reduceIte]
-                          refine ⟨by rw [hs1_eq]; rfl, ?_, hf_sup, hf_nrto, rfl,
-                            by simpa [hdone'] using hf_comp, { hinv1 with }⟩
+                          refine ⟨by rw [hs1_eq]; rfl, ?_, hf_sup, hf_nrto, by simpa [hdone'] using hf_comp, hinv1⟩
                           rw [hs1_eq]
-                          simp only [mkS, senderStateOf, statusOf, hnp_val, huna_val, hrdl_eq]
+                          simp only [mkS, senderStateOf, hnp_val, huna_val, hrdl_eq]
                           try rw [hfr_rto.1]
                           cases freshBool <;> simp [sh, feedbackHeaderOf]
                         · have hndone' : ¬ h.acknowledgment.val ≥ (senderConfigOf s).totalBytes := by
@@ -1403,10 +1249,10 @@ theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
                             · rename_i hgt; have : nic.ncwnd_q16.val < fab.fcwnd_q16.val := Nat.lt_of_not_ge hgt; omega
                           have hfab_spec : (grown.fcwnd_q16.val, grown.fabric_marker_ns.val) =
                               SwiftSpec.computeFabricWindow (senderConfigOf s)
-                                (senderStateOf s be pe nt st).fcwndQ16 (senderStateOf s be pe nt st).fabricMarkerNs
+                                (senderStateOf s be pe p).fcwndQ16 (senderStateOf s be pe p).fabricMarkerNs
                                 sdelay'.val (now.val - sh.t1Ns) now.val
-                                (if h.acknowledgment.val > (senderStateOf s be pe nt st).sndUna then
-                                  SwiftSpec.packetsForBytes (h.acknowledgment.val - (senderStateOf s be pe nt st).sndUna)
+                                (if h.acknowledgment.val > (senderStateOf s be pe p).sndUna then
+                                  SwiftSpec.packetsForBytes (h.acknowledgment.val - (senderStateOf s be pe p).sndUna)
                                     (senderConfigOf s).mtuBytes else 0) := by
                             rw [hfabv, hs1_cfg, hf_na, hna_val, hrttv]
                             rw [hs1_eq]; rfl
@@ -1414,37 +1260,37 @@ theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
                               (match feedbackKindOf kind with
                                | .resourceNack =>
                                    SwiftSpec.computeNicResourceNack (senderConfigOf s)
-                                     (senderStateOf s be pe nt st).ncwndQ16
-                                     (senderStateOf s be pe nt st).ncwndDirection
-                                     (senderStateOf s be pe nt st).nicMarkerNs (now.val - h.t1_ns.val) now.val
+                                     (senderStateOf s be pe p).ncwndQ16
+                                     (senderStateOf s be pe p).ncwndDirection
+                                     (senderStateOf s be pe p).nicMarkerNs (now.val - h.t1_ns.val) now.val
                                | .ack | .nack =>
                                    SwiftSpec.computeNicWindow (senderConfigOf s)
-                                     (senderStateOf s be pe nt st).ncwndQ16
-                                     (senderStateOf s be pe nt st).ncwndDirection
-                                     (senderStateOf s be pe nt st).nicMarkerNs (ackMetaLevelNat h.meta.val) (now.val - h.t1_ns.val) now.val) := by
+                                     (senderStateOf s be pe p).ncwndQ16
+                                     (senderStateOf s be pe p).ncwndDirection
+                                     (senderStateOf s be pe p).nicMarkerNs (ackMetaLevelNat h.meta.val) (now.val - h.t1_ns.val) now.val) := by
                             rw [hnicv, hs1_cfg, hrttv, hlvlv]; rw [hs1_eq]; rfl
                           obtain ⟨r_ipg, hi1, hipg⟩ := compute_ipg_refines eff sample.rtt_ns
                           rw [heff_val, hrttv] at hipg
                           rw [← hfab_spec]
                           have h_ack_eq : kind = .Ack →
                               SwiftSpec.computeNicWindow (senderConfigOf s)
-                                (senderStateOf s be pe nt st).ncwndQ16
-                                (senderStateOf s be pe nt st).ncwndDirection
-                                (senderStateOf s be pe nt st).nicMarkerNs (ackMetaLevelNat h.meta.val) (now.val - h.t1_ns.val) now.val =
+                                (senderStateOf s be pe p).ncwndQ16
+                                (senderStateOf s be pe p).ncwndDirection
+                                (senderStateOf s be pe p).nicMarkerNs (ackMetaLevelNat h.meta.val) (now.val - h.t1_ns.val) now.val =
                               (nic.ncwnd_q16.val, nicDirOf nic.ncwnd_direction, nic.nic_marker_ns.val) := by
                             intro hk; rw [hk] at hnic_spec; exact hnic_spec.symm
                           have h_nack_eq : kind = .Nack →
                               SwiftSpec.computeNicWindow (senderConfigOf s)
-                                (senderStateOf s be pe nt st).ncwndQ16
-                                (senderStateOf s be pe nt st).ncwndDirection
-                                (senderStateOf s be pe nt st).nicMarkerNs (ackMetaLevelNat h.meta.val) (now.val - h.t1_ns.val) now.val =
+                                (senderStateOf s be pe p).ncwndQ16
+                                (senderStateOf s be pe p).ncwndDirection
+                                (senderStateOf s be pe p).nicMarkerNs (ackMetaLevelNat h.meta.val) (now.val - h.t1_ns.val) now.val =
                               (nic.ncwnd_q16.val, nicDirOf nic.ncwnd_direction, nic.nic_marker_ns.val) := by
                             intro hk; rw [hk] at hnic_spec; exact hnic_spec.symm
                           have h_rn_eq : kind = .ResourceNack →
                               SwiftSpec.computeNicResourceNack (senderConfigOf s)
-                                (senderStateOf s be pe nt st).ncwndQ16
-                                (senderStateOf s be pe nt st).ncwndDirection
-                                (senderStateOf s be pe nt st).nicMarkerNs (now.val - h.t1_ns.val) now.val =
+                                (senderStateOf s be pe p).ncwndQ16
+                                (senderStateOf s be pe p).ncwndDirection
+                                (senderStateOf s be pe p).nicMarkerNs (now.val - h.t1_ns.val) now.val =
                               (nic.ncwnd_q16.val, nicDirOf nic.ncwnd_direction, nic.nic_marker_ns.val) := by
                             intro hk; rw [hk] at hnic_spec; exact hnic_spec.symm
                           cases hk_k : kind
@@ -1472,7 +1318,7 @@ theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
                                     core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
                                 rw [hk_k] at hafw
                                 rw [hafw, bind_ok_pair]
-                                exact ⟨.Err e, s1, nt, st,
+                                exact ⟨.Err e, s1,
                                   by simp [core.result.Result.Insts.CoreOpsTry.branch,
                                     core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual],
                                   by simp [hipg]⟩
@@ -1501,11 +1347,11 @@ theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
                                     fcwnd_lo := hfab_lo, fcwnd_hi := hfab_hi,
                                     ncwnd_lo := hnic_lo, ncwnd_hi := hnic_hi, dir_valid := hnic_dir }
                                 have hs2_cfg : senderConfigOf s2 = senderConfigOf s := hs1_cfg
-                                have hs2_st : senderStateOf s2 be pe nt st =
-                                    { senderStateOf s be pe nt st with
-                                      nextPsn := if (!decide (freshBool = true)) = true then (senderStateOf s be pe nt st).nextPsn
+                                have hs2_st : senderStateOf s2 be pe p =
+                                    { senderStateOf s be pe p with
+                                      nextPsn := if (!decide (freshBool = true)) = true then (senderStateOf s be pe p).nextPsn
                                         else if (sh.kind != .ack) = true then h.acknowledgment.val
-                                        else max (senderStateOf s be pe nt st).nextPsn h.acknowledgment.val
+                                        else max (senderStateOf s be pe p).nextPsn h.acknowledgment.val
                                       sndUna := h.acknowledgment.val
                                       rtoDeadlineNs := s1.rto_deadline_ns.val
                                       smoothedRttNs := srtt'.val
@@ -1523,38 +1369,16 @@ theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
                                   simp only [mkS, senderStateOf, hnp_val, huna_val, hipg]
                                   cases freshBool <;> simp
                                 rw [hrdl_eq] at hs2_st
-                                obtain ⟨rm, s3, nt3, st3, hm1, hmsp⟩ := maybe_schedule_pace_refines s2 be pe nt st now stop hinv2
-                                rw [hs2_cfg, hs2_st] at hmsp
-                                try rw [hfr_rto.1] at hmsp
+                                try rw [hfr_rto.1] at hs2_st
+                                refine ⟨.Ok ⟨fout.superseded_rto_ns, fout.new_rto_ns, false,
+                                    some sample.rtt_ns, some sample.fabric_delay_ns⟩, s2, rfl, ?_⟩
                                 simp only [sh, feedbackHeaderOf, feedbackKindOf, hk_k,
                                   decide_true, Bool.not_true, Bool.false_eq_true, bne_self_eq_false,
-                                  bne_iff_ne, ne_eq, reduceCtorEq, not_false_eq_true, decide_true, ↓reduceIte] at hmsp ⊢
-                                rw [hm1, bind_ok_quad]
-                                cases hm2 : SwiftSpec.maybeSchedulePace (senderConfigOf s) _ now.val stop.val with
-                                | error se =>
-                                  rw [hm2] at hmsp
-                                  cases rm with
-                                  | Ok _ => exact False.elim hmsp
-                                  | Err e =>
-                                    exact ⟨.Err e, s3, nt3, st3,
-                                      by simp [core.result.Result.Insts.CoreOpsTry.branch,
-                                        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual],
-                                      by simp [hmsp]⟩
-                                | ok sp =>
-                                  obtain ⟨ss3, pt3⟩ := sp
-                                  rw [hm2] at hmsp
-                                  cases rm with
-                                  | Err _ => exact False.elim hmsp
-                                  | Ok pt =>
-                                    obtain ⟨hc3, hs3, hpt3, hinv3⟩ := hmsp
-                                    exact ⟨.Ok ⟨fout.superseded_rto_ns, fout.new_rto_ns, pt, false,
-                                        some sample.rtt_ns, some sample.fabric_delay_ns⟩, s3, nt3, st3,
-                                      by simp [core.result.Result.Insts.CoreOpsTry.branch],
-                                      ⟨hc3, hs3, hf_sup, hf_nrto, hpt3, rfl, hinv3⟩⟩))
+                                  bne_iff_ne, ne_eq, reduceCtorEq, not_false_eq_true, decide_true, ↓reduceIte] at hs2_st ⊢
+                                exact ⟨by dsimp only [s2]; rw [hs1_eq]; rfl, hs2_st, hf_sup, hf_nrto, trivial, hinv2⟩))
 
-theorem live_timeout_refines (s : image.SwiftGenerator) (be pe nt : U64)
-    (st : image.GeneratorStatus) (now : U64) :
-    swift.live_timeout s be now = ok (SwiftSpec.liveTimeout (senderStateOf s be pe nt st) now.val) := by
+theorem live_timeout_refines (s : image.SwiftGenerator) (be pe : U64) (p : LeanGuard.Days.Turn.Pacer) (now : U64) :
+    swift.live_timeout s be now = ok (SwiftSpec.liveTimeout (senderStateOf s be pe p) now.val) := by
   unfold swift.live_timeout SwiftSpec.liveTimeout
   by_cases hr : s.rto_ns > 0#u64
   · have hr' : s.rto_ns.val > 0 := hr
@@ -1568,29 +1392,23 @@ theorem live_timeout_refines (s : image.SwiftGenerator) (be pe nt : U64)
   · have hr' : ¬ s.rto_ns.val > 0 := hr
     simp [hr, hr', senderStateOf]
 
-/-- `on_timeout` refines `SwiftSpec.onTimeout` (Falcon §10.3.2), including single first-timeout
-    `max_cut_q16` decrease (RTT-guarded) and `retransmit_count ≥ 5` reset to `min_cwnd_q16`. -/
-theorem on_timeout_refines (s : image.SwiftGenerator) (be pe nt : U64)
-    (st : image.GeneratorStatus) (stop now : U64) (hinv : SenderInv s) :
-    ∃ res s' nt' st', swift.on_timeout s be nt st stop now = ok (res, s', nt', st') ∧
-      match res, SwiftSpec.onTimeout (senderConfigOf s) (senderStateOf s be pe nt st) stop.val now.val with
-      | .Ok out, .ok sr =>
-          senderConfigOf s' = senderConfigOf s ∧
-          senderStateOf s' be pe nt' st' = sr.state ∧
-          out.new_rto_ns.val = sr.newRtoNs ∧
-          out.pace_timer_ns.map (·.val) = sr.paceTimerNs ∧
-          SenderInv s'
+/-- `on_timeout` refines `SwiftSpec.applyTimeout` (Falcon §10.3.2), including single first-timeout
+    `max_cut_q16` decrease (RTT-guarded) and `retransmit_count ≥ 5` reset to `min_cwnd_q16`. It returns the next deadline. -/
+theorem on_timeout_refines (s : image.SwiftGenerator) (be pe : U64) (p : LeanGuard.Days.Turn.Pacer) (now : U64) (hinv : SenderInv s) :
+    ∃ res s', swift.on_timeout s be now = ok (res, s') ∧
+      match res, SwiftSpec.applyTimeout (senderConfigOf s) (senderStateOf s be pe p) now.val with
+      | .Ok deadline, .ok sr => Steady s s' ∧ senderStateOf s' be pe p = sr ∧ deadline.val = sr.rtoDeadlineNs ∧ SenderInv s'
       | .Err e, .error se => refusalOf e = se
       | _, _ => False := by
-  unfold swift.on_timeout SwiftSpec.onTimeout
-  rw [live_timeout_refines s be pe nt st now, bind_ok]
-  cases hlive : SwiftSpec.liveTimeout (senderStateOf s be pe nt st) now.val
-  · exact ⟨.Err .InvalidState, s, nt, st, by simp, by simp [refusalOf]⟩
+  unfold swift.on_timeout SwiftSpec.applyTimeout
+  rw [live_timeout_refines s be pe p now, bind_ok]
+  cases hlive : SwiftSpec.liveTimeout (senderStateOf s be pe p) now.val
+  · exact ⟨.Err .InvalidState, s, by simp, by simp [refusalOf]⟩
   · rw [swift_max_time_ns_ok]
     simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, bind_ok]
     by_cases hnow : now > U64.ofNat SwiftSpec.maxSwiftTimeNs (by decide)
     · have hnow' : now.val > SwiftSpec.maxSwiftTimeNs := hnow
-      exact ⟨.Err .NonMonotoneTimestamp, s, nt, st, by simp [hnow], by simp [hnow', refusalOf]⟩
+      exact ⟨.Err .NonMonotoneTimestamp, s, by simp [hnow], by simp [hnow', refusalOf]⟩
     · have hnow_le : ¬ now.val > SwiftSpec.maxSwiftTimeNs := hnow
       simp only [hnow, hnow_le, ↓reduceIte]
       have hmax_u32 : core.num.U32.MAX.val = SwiftSpec.maxU32 := by decide
@@ -1642,14 +1460,14 @@ theorem on_timeout_refines (s : image.SwiftGenerator) (be pe nt : U64)
               hinv.fcwnd_lo, hinv.fcwnd_hi⟩
       obtain ⟨⟨fc', fm'⟩, hfc_ok, hfc_val, hfc_lo, hfc_hi⟩ := hfc_step
       dsimp only at hfc_val hfc_lo hfc_hi
-      have hrc_spec : (if !(senderStateOf s be pe nt st).inRetransmit then 1
-          else if (senderStateOf s be pe nt st).retransmitCount < SwiftSpec.maxU32 then
-            (senderStateOf s be pe nt st).retransmitCount + 1 else SwiftSpec.maxU32) = rc.val := hrc_val.symm
+      have hrc_spec : (if !(senderStateOf s be pe p).inRetransmit then 1
+          else if (senderStateOf s be pe p).retransmitCount < SwiftSpec.maxU32 then
+            (senderStateOf s be pe p).retransmitCount + 1 else SwiftSpec.maxU32) = rc.val := hrc_val.symm
       have hfc_spec : (if rc.val = 1 then
-          SwiftSpec.cutForLoss (senderConfigOf s) ((senderStateOf s be pe nt st).fcwndQ16, (senderStateOf s be pe nt st).fabricMarkerNs)
-            (senderStateOf s be pe nt st).smoothedRttNs now.val
+          SwiftSpec.cutForLoss (senderConfigOf s) ((senderStateOf s be pe p).fcwndQ16, (senderStateOf s be pe p).fabricMarkerNs)
+            (senderStateOf s be pe p).smoothedRttNs now.val
         else if rc.val ≥ SwiftSpec.retransmitLimit then ((senderConfigOf s).minCwndQ16, now.val)
-        else ((senderStateOf s be pe nt st).fcwndQ16, (senderStateOf s be pe nt st).fabricMarkerNs)) = (fc'.val, fm'.val) :=
+        else ((senderStateOf s be pe p).fcwndQ16, (senderStateOf s be pe p).fabricMarkerNs)) = (fc'.val, fm'.val) :=
         hfc_val.symm
       rw [hrc_ok, bind_ok, hfc_ok, bind_ok]
       simp only [lift, hrc_spec, hfc_spec, bind_ok]
@@ -1657,9 +1475,9 @@ theorem on_timeout_refines (s : image.SwiftGenerator) (be pe nt : U64)
       | none =>
         have hgt := U64.checked_mul_bv_spec s.smoothed_rtt_ns swift.SWIFT_RETRANSMIT_TIMEOUT_SCALAR
         rw [hmul] at hgt
-        have hgt' : SwiftSpec.retransmitTimeoutScalar * (senderStateOf s be pe nt st).smoothedRttNs > SwiftSpec.maxU64 := by
+        have hgt' : SwiftSpec.retransmitTimeoutScalar * (senderStateOf s be pe p).smoothedRttNs > SwiftSpec.maxU64 := by
           simp only [senderStateOf]; rw [← u64_max_val, ← retx_scalar_val, Nat.mul_comm]; exact hgt
-        exact ⟨.Err .TimeOverflow, s, nt, st,
+        exact ⟨.Err .TimeOverflow, s,
           by simp [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch,
             core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual],
           by simp [hgt', refusalOf]⟩
@@ -1668,7 +1486,7 @@ theorem on_timeout_refines (s : image.SwiftGenerator) (be pe nt : U64)
         rw [hmul] at hms
         have hscaled_val : scaled.val = SwiftSpec.retransmitTimeoutScalar * s.smoothed_rtt_ns.val := by
           rw [hms.2.1, retx_scalar_val, Nat.mul_comm]
-        have hnot_gt1 : ¬ SwiftSpec.retransmitTimeoutScalar * (senderStateOf s be pe nt st).smoothedRttNs > SwiftSpec.maxU64 := by
+        have hnot_gt1 : ¬ SwiftSpec.retransmitTimeoutScalar * (senderStateOf s be pe p).smoothedRttNs > SwiftSpec.maxU64 := by
           simp only [senderStateOf]; rw [← hscaled_val]; exact Nat.not_lt.mpr (U64.le_max scaled)
         let rto' := if scaled ≥ s.min_rto_ns then scaled else s.min_rto_ns
         have hrto_ok : (if scaled ≥ s.min_rto_ns then ok scaled else ok s.min_rto_ns) = ok rto' := by
@@ -1683,10 +1501,10 @@ theorem on_timeout_refines (s : image.SwiftGenerator) (be pe nt : U64)
         cases hadd : U64.checked_add now rto' with
         | none =>
           have hgt := U64.checked_add_bv_spec now rto'; rw [hadd] at hgt
-          have hgt' : now.val + max (SwiftSpec.retransmitTimeoutScalar * (senderStateOf s be pe nt st).smoothedRttNs)
+          have hgt' : now.val + max (SwiftSpec.retransmitTimeoutScalar * (senderStateOf s be pe p).smoothedRttNs)
               (senderConfigOf s).minRtoNs > SwiftSpec.maxU64 := by
             simp only [senderStateOf, senderConfigOf]; rw [← hrto_val, ← u64_max_val]; exact hgt
-          exact ⟨.Err .TimeOverflow, s, nt, st,
+          exact ⟨.Err .TimeOverflow, s,
             by simp [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch,
               core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual],
             by simp [hgt', refusalOf]⟩
@@ -1694,7 +1512,7 @@ theorem on_timeout_refines (s : image.SwiftGenerator) (be pe nt : U64)
           have has := U64.checked_add_bv_spec now rto'; rw [hadd] at has
           have hdl_val : dl.val = now.val + max (SwiftSpec.retransmitTimeoutScalar * s.smoothed_rtt_ns.val) s.min_rto_ns.val := by
             rw [has.2.1, hrto_val]
-          have hnot_gt2 : ¬ now.val + max (SwiftSpec.retransmitTimeoutScalar * (senderStateOf s be pe nt st).smoothedRttNs)
+          have hnot_gt2 : ¬ now.val + max (SwiftSpec.retransmitTimeoutScalar * (senderStateOf s be pe p).smoothedRttNs)
               (senderConfigOf s).minRtoNs > SwiftSpec.maxU64 := by
             simp only [senderStateOf, senderConfigOf]; rw [← hdl_val]; exact Nat.not_lt.mpr (U64.le_max dl)
           let eff := if fc' ≤ s.ncwnd_q16 then fc' else s.ncwnd_q16
@@ -1714,7 +1532,7 @@ theorem on_timeout_refines (s : image.SwiftGenerator) (be pe nt : U64)
             cases r_ipg with
             | Ok _ => exact False.elim hipg
             | Err e =>
-              exact ⟨.Err e, s, nt, st,
+              exact ⟨.Err e, s,
                 by simp [core.result.Result.Insts.CoreOpsTry.branch,
                   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual],
                 by simp [senderStateOf, Bind.bind, Except.bind, hi2, hipg]⟩
@@ -1734,14 +1552,12 @@ theorem on_timeout_refines (s : image.SwiftGenerator) (be pe nt : U64)
                   fcwnd_lo := hfc_lo, fcwnd_hi := hfc_hi,
                   una_le_next := le_refl _,
                   next_le_total := hinv.una_le_next.trans hinv.next_le_total }
-              obtain ⟨rm, s2, nt2, st2, hm1, hmsp⟩ := maybe_schedule_pace_refines s1 be pe nt st now stop hinv1
-              have hs1_cfg : senderConfigOf s1 = senderConfigOf s := rfl
-              have hs1_st : senderStateOf s1 be pe nt st =
-                  { senderStateOf s be pe nt st with
-                    nextPsn := (senderStateOf s be pe nt st).sndUna
-                    rtoNs := max (SwiftSpec.retransmitTimeoutScalar * (senderStateOf s be pe nt st).smoothedRttNs)
+              have hs1_st : senderStateOf s1 be pe p =
+                  { senderStateOf s be pe p with
+                    nextPsn := (senderStateOf s be pe p).sndUna
+                    rtoNs := max (SwiftSpec.retransmitTimeoutScalar * (senderStateOf s be pe p).smoothedRttNs)
                       (senderConfigOf s).minRtoNs
-                    rtoDeadlineNs := now.val + max (SwiftSpec.retransmitTimeoutScalar * (senderStateOf s be pe nt st).smoothedRttNs)
+                    rtoDeadlineNs := now.val + max (SwiftSpec.retransmitTimeoutScalar * (senderStateOf s be pe p).smoothedRttNs)
                       (senderConfigOf s).minRtoNs
                     fcwndQ16 := fc'.val
                     fabricMarkerNs := fm'.val
@@ -1749,407 +1565,9 @@ theorem on_timeout_refines (s : image.SwiftGenerator) (be pe nt : U64)
                     retransmitCount := rc.val
                     inRetransmit := true } := by
                 simp only [s1, senderStateOf, senderConfigOf, hrto_val, hdl_val, hipg]
-              rw [hs1_cfg, hs1_st] at hmsp
-              rw [hm1, bind_ok_quad]
-              have hi2' : SwiftSpec.computeIpg (min fc'.val (senderStateOf s be pe nt st).ncwndQ16)
-                  (senderStateOf s be pe nt st).smoothedRttNs = .ok sipg := hi2
+              have hi2' : SwiftSpec.computeIpg (min fc'.val (senderStateOf s be pe p).ncwndQ16)
+                  (senderStateOf s be pe p).smoothedRttNs = .ok sipg := hi2
               simp only [hi2']
-              cases hm2 : SwiftSpec.maybeSchedulePace (senderConfigOf s) _ now.val stop.val with
-              | error se =>
-                rw [hm2] at hmsp
-                cases rm with
-                | Ok _ => exact False.elim hmsp
-                | Err e =>
-                  exact ⟨.Err e, s2, nt2, st2,
-                    by simp [core.result.Result.Insts.CoreOpsTry.branch,
-                      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual],
-                    by simp [hmsp]⟩
-              | ok sp =>
-                obtain ⟨ss2, pt2⟩ := sp
-                rw [hm2] at hmsp
-                cases rm with
-                | Err _ => exact False.elim hmsp
-                | Ok pt =>
-                  obtain ⟨hc2, hs2, hpt2, hinv2⟩ := hmsp
-                  exact ⟨.Ok ⟨dl, pt⟩, s2, nt2, st2,
-                    by simp [core.result.Result.Insts.CoreOpsTry.branch],
-                    ⟨hc2, hs2, hdl_val, hpt2, hinv2⟩⟩
-
-def emissionOf (e : swift.SwiftEmission) : SwiftSpec.Emission :=
-  ⟨e.psn.val, e.bytes.val, e.retransmission⟩
-
-/-- `on_pace` refines `SwiftSpec.onPace`, emitting at most one packet per pacing timer,
-    enforcing sub-unity `inter_packet_gap_ns` spacing, parking on `link_blocked`, and
-    preserving `SenderInv`. -/
-theorem on_pace_refines (s : image.SwiftGenerator) (be pe nt : U64)
-    (st : image.GeneratorStatus) (stop now : U64) (link_blocked : Bool)
-    (hinv : SenderInv s) :
-    ∃ res s' be' pe' nt' st', swift.on_pace s be pe nt st stop now link_blocked = ok (res, s', be', pe', nt', st') ∧
-      match res, SwiftSpec.onPace (senderConfigOf s) (senderStateOf s be pe nt st) stop.val now.val link_blocked with
-      | .Ok out, .ok sr =>
-          senderConfigOf s' = senderConfigOf s ∧
-          senderStateOf s' be' pe' nt' st' = sr.state ∧
-          out.emitted.map emissionOf = sr.emitted ∧
-          out.pace_timer_ns.map (·.val) = sr.paceTimerNs ∧
-          out.rto_timer_ns.map (·.val) = sr.rtoTimerNs ∧
-          SenderInv s'
-      | .Err e, .error se => refusalOf e = se
-      | _, _ => False := by
-  unfold swift.on_pace SwiftSpec.onPace
-  cases harm : s.pacer_armed
-  · exact ⟨.Err .InvalidState, s, be, pe, nt, st, by simp [harm], by simp [senderStateOf, harm, refusalOf]⟩
-  · have harm' : (senderStateOf s be pe nt st).pacerArmed = true := harm
-    rw [swift_max_time_ns_ok]
-    simp only [harm, harm', Bool.not_true, Bool.false_eq_true, ↓reduceIte, bind_ok]
-    by_cases hnow : now > U64.ofNat SwiftSpec.maxSwiftTimeNs (by decide)
-    · have hnow' : now.val > SwiftSpec.maxSwiftTimeNs := hnow
-      exact ⟨.Err .NonMonotoneTimestamp, s, be, pe, nt, st, by simp only [hnow, ↓reduceIte], by simp [hnow', refusalOf]⟩
-    · have hnow_le : ¬ now.val > SwiftSpec.maxSwiftTimeNs := hnow
-      simp only [hnow, hnow_le, ↓reduceIte]
-      by_cases hfin : s.snd_una ≥ s.total_bytes
-      · have hfin' : (senderStateOf s be pe nt st).sndUna ≥ (senderConfigOf s).totalBytes := hfin
-        exact ⟨.Ok ⟨none, none, none⟩, { s with pacer_armed := false, pause_parked := false }, be, pe, nt, .Finished,
-          by simp only [hfin, ↓reduceIte],
-          by simp only [hfin', ↓reduceIte]
-             exact ⟨rfl, by simp [senderStateOf, statusOf], rfl, rfl, rfl, { hinv with }⟩⟩
-      · have hnf' : ¬ (senderStateOf s be pe nt st).sndUna ≥ (senderConfigOf s).totalBytes := hfin
-        simp only [hfin, hnf', ↓reduceIte]
-        by_cases hnext : s.next_psn ≥ s.total_bytes
-        · have hnext' : (senderStateOf s be pe nt st).nextPsn ≥ (senderConfigOf s).totalBytes := hnext
-          exact ⟨.Ok ⟨none, none, none⟩, { s with pacer_armed := false }, be, pe, nt, .Blocked,
-            by simp only [hnext, ↓reduceIte],
-            by simp only [hnext', ↓reduceIte]
-               exact ⟨rfl, by simp [senderStateOf, statusOf], rfl, rfl, rfl, { hinv with }⟩⟩
-        · have hnext_lt : s.next_psn.val < s.total_bytes.val := Nat.lt_of_not_ge hnext
-          have hnext' : ¬ (senderStateOf s be pe nt st).nextPsn ≥ (senderConfigOf s).totalBytes := hnext
-          simp only [hnext, hnext', ↓reduceIte]
-          cases hlb : link_blocked
-          · let dis : image.SwiftGenerator := { s with pacer_armed := false }
-            have hinv_dis : SenderInv dis := { hinv with }
-            have hwo_eq : swift.window_open dis = ok (SwiftSpec.windowOpen (senderConfigOf s)
-                { senderStateOf s be pe nt st with pacerArmed := false }) :=
-              window_open_refines dis be pe nt st
-            simp only [Bool.false_eq_true, ↓reduceIte]
-            rw [hwo_eq, bind_ok]
-            cases hwo : SwiftSpec.windowOpen (senderConfigOf s) { senderStateOf s be pe nt st with pacerArmed := false }
-            · exact ⟨.Ok ⟨none, none, none⟩, dis, be, pe, nt, .Blocked, by simp only [dis, Bool.false_eq_true, ↓reduceIte],
-                by simp only [Bool.not_false, ↓reduceIte]
-                   exact ⟨rfl, by simp [dis, senderStateOf, statusOf], rfl, rfl, rfl, hinv_dis⟩⟩
-            · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-              have hdis_st : { senderStateOf s be pe nt st with pacerArmed := false } =
-                  senderStateOf dis be pe nt st := rfl
-              obtain ⟨r1, hf1, hfps⟩ := first_permitted_send_refines dis be pe nt st now
-              rw [← hdis_st] at hfps
-              rw [hf1, bind_ok]
-              cases hf2 : SwiftSpec.firstPermittedSend { senderStateOf s be pe nt st with pacerArmed := false } now.val with
-              | error se =>
-                rw [hf2] at hfps
-                cases r1 with
-                | Ok _ => exact False.elim hfps
-                | Err e =>
-                  exact ⟨.Err e, dis, be, pe, nt, st,
-                    by simp [dis, core.result.Result.Insts.CoreOpsTry.branch,
-                      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual],
-                    by simp [Bind.bind, Except.bind, hfps]⟩
-              | ok sperm =>
-                rw [hf2] at hfps
-                cases r1 with
-                | Err _ => exact False.elim hfps
-                | Ok perm =>
-                  simp only [Bind.bind, Except.bind, bind_ok,
-                    core.result.Result.Insts.CoreOpsTry.branch]
-                  by_cases hwait : now < perm
-                  · have hwait' : now.val < sperm := by rw [← hfps]; exact hwait
-                    by_cases hgt : perm > stop
-                    · have hgt' : sperm > stop.val := by rw [← hfps]; exact hgt
-                      exact ⟨.Ok ⟨none, none, none⟩, dis, be, pe, perm, .Stopped,
-                        by simp only [dis, hwait, hgt, ↓reduceIte],
-                        by simp only [hwait', hgt', ↓reduceIte]
-                           exact ⟨rfl, by simp [dis, senderStateOf, hfps, statusOf], rfl, rfl, rfl, hinv_dis⟩⟩
-                    · have hle' : ¬ sperm > stop.val := by rw [← hfps]; exact hgt
-                      exact ⟨.Ok ⟨none, some perm, none⟩, s, be, pe, perm, .Scheduled,
-                        by simp only [hwait, hgt, ↓reduceIte],
-                        by simp only [hwait', hle', ↓reduceIte]
-                           exact ⟨trivial, by simp [senderStateOf, harm, hfps, statusOf], rfl,
-                             by simp [hfps], rfl, hinv⟩⟩
-                  · have hnwait' : ¬ now.val < sperm := by rw [← hfps]; exact hwait
-                    simp only [hwait, hnwait', ↓reduceIte]
-                    -- Evaluate `emit_paced_packet`
-                    change ∃ res s' be' pe' nt' st',
-                      swift.emit_paced_packet dis be pe nt st stop now = ok (res, s', be', pe', nt', st') ∧ _
-                    unfold swift.emit_paced_packet
-                    obtain ⟨sz, hsz, hszv⟩ := packet_size_refines dis.mtu_bytes dis.total_bytes
-                      dis.next_psn (by simp [dis]; omega)
-                    have hsz_le : dis.next_psn.val + sz.val ≤ dis.total_bytes.val := by
-                      rw [hszv, SwiftSpec.packetSize]; simp only [dis]; omega
-                    obtain ⟨np1, hnp1, hnp1v⟩ := success (U64.add_spec (x := dis.next_psn) (y := sz)
-                      (by rw [u64_max_val]; exact hsz_le.trans (U64.le_max dis.total_bytes)))
-                    have hinv_send : ∀ (dl : U64),
-                        SenderInv { dis with next_psn := np1, rto_deadline_ns := dl, last_send_ns := now, has_sent := true } := by
-                      intro dl
-                      exact { hinv_dis with
-                        una_le_next := by simp [dis, hnp1v]; have := hinv.una_le_next; omega
-                        next_le_total := by simp [dis, hnp1v]; exact hsz_le }
-                    rw [hsz, bind_ok, hnp1, bind_ok]
-                    have hdo_msp : ∀ (be1 pe1 dl : U64) (be_s pe_s dl_s : Nat),
-                        be1.val = be_s → pe1.val = pe_s → dl.val = dl_s →
-                        let s0 := { dis with next_psn := np1, rto_deadline_ns := dl, last_send_ns := now, has_sent := true }
-                        ∃ rm s1 nt1 st1,
-                          swift.maybe_schedule_pace s0 nt st now stop = ok (rm, s1, nt1, st1) ∧
-                          match rm, SwiftSpec.maybeSchedulePace (senderConfigOf s)
-                            { senderStateOf s be pe nt st with
-                              nextPsn := (senderStateOf s be pe nt st).nextPsn +
-                                SwiftSpec.packetSize (senderConfigOf s).mtuBytes (senderConfigOf s).totalBytes (senderStateOf s be pe nt st).nextPsn
-                              bytesEmitted := be_s
-                              packetsEmitted := pe_s
-                              rtoDeadlineNs := dl_s
-                              lastSendNs := now.val
-                              hasSent := true
-                              pacerArmed := false } now.val stop.val with
-                          | .Ok pt, .ok (ss1, pt1) =>
-                              senderConfigOf s1 = senderConfigOf s ∧
-                              senderStateOf s1 be1 pe1 nt1 st1 = ss1 ∧
-                              pt.map (fun x : U64 => x.val) = pt1 ∧
-                              SenderInv s1
-                          | .Err e, .error se => refusalOf e = se
-                          | _, _ => False := by
-                      intro be1 pe1 dl be_s pe_s dl_s hbe1 hpe1 hdl1 s0
-                      obtain ⟨rm, s1, nt1, st1, hm1, hmsp⟩ := maybe_schedule_pace_refines s0 be1 pe1 nt st now stop (hinv_send dl)
-                      have hs0_cfg : senderConfigOf s0 = senderConfigOf s := rfl
-                      have hs0_st : senderStateOf s0 be1 pe1 nt st =
-                          { senderStateOf s be pe nt st with
-                            nextPsn := (senderStateOf s be pe nt st).nextPsn +
-                              SwiftSpec.packetSize (senderConfigOf s).mtuBytes (senderConfigOf s).totalBytes (senderStateOf s be pe nt st).nextPsn
-                            bytesEmitted := be_s
-                            packetsEmitted := pe_s
-                            rtoDeadlineNs := dl_s
-                            lastSendNs := now.val
-                            hasSent := true
-                            pacerArmed := false } := by
-                        simp only [s0, dis, senderStateOf, senderConfigOf, hnp1v, hszv, hbe1, hpe1, hdl1]
-                      rw [hs0_cfg, hs0_st] at hmsp
-                      exact ⟨rm, s1, nt1, st1, hm1, hmsp⟩
-                    have hdl_dis : dis.rto_deadline_ns.val = (senderStateOf s be pe nt st).rtoDeadlineNs := rfl
-                    by_cases hretx : dis.next_psn < be
-                    · have hretx' : (senderStateOf s be pe nt st).nextPsn < (senderStateOf s be pe nt st).bytesEmitted := hretx
-                      have hnot_ov : ¬ (senderStateOf s be pe nt st).packetsEmitted > SwiftSpec.maxU64 := Nat.not_lt.mpr (U64.le_max pe)
-                      rw [ite_eq_left hretx]
-                      simp only [hretx', ↓reduceIte, hnot_ov]
-                      by_cases hrto : dis.rto_ns > 0#u64
-                      · have hrto' : (senderStateOf s be pe nt st).rtoNs > 0 := hrto
-                        by_cases ho : dis.snd_una < be
-                        · have ho' : (senderStateOf s be pe nt st).sndUna < (senderStateOf s be pe nt st).bytesEmitted := ho
-                          simp only [hrto, ho, hrto', ho', decide_true, Bool.not_true, Bool.false_eq_true, and_false, ↓reduceIte]
-                          obtain ⟨rm, s1, nt1, st1, hm1, hmsp⟩ := hdo_msp be pe dis.rto_deadline_ns
-                            (senderStateOf s be pe nt st).bytesEmitted (senderStateOf s be pe nt st).packetsEmitted
-                            (senderStateOf s be pe nt st).rtoDeadlineNs rfl rfl hdl_dis
-                          dsimp only at hmsp
-                          rw [hm1, bind_ok_quad]
-                          cases hm2 : SwiftSpec.maybeSchedulePace (senderConfigOf s) _ now.val stop.val with
-                          | error se =>
-                            rw [hm2] at hmsp; cases rm with
-                            | Ok _ => exact False.elim hmsp
-                            | Err e => exact ⟨.Err e, s1, be, pe, nt1, st1,
-                                by simp [core.result.Result.Insts.CoreOpsTry.branch,
-                                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual], hmsp⟩
-                          | ok sp =>
-                            obtain ⟨ss1, pt1⟩ := sp; rw [hm2] at hmsp; cases rm with
-                            | Err _ => exact False.elim hmsp
-                            | Ok pt =>
-                              obtain ⟨hc1, hs1, hpt1, hinv1⟩ := hmsp
-                              exact ⟨.Ok ⟨some ⟨dis.next_psn, sz, decide (dis.next_psn < be)⟩, pt, none⟩, s1, be, pe, nt1, st1,
-                                by simp [core.result.Result.Insts.CoreOpsTry.branch],
-                                ⟨hc1, hs1, by simp [emissionOf, dis, senderStateOf, senderConfigOf, hszv, hretx], hpt1, rfl, hinv1⟩⟩
-                        · have ho' : ¬ (senderStateOf s be pe nt st).sndUna < (senderStateOf s be pe nt st).bytesEmitted := ho
-                          simp only [hrto, ho, hrto', ho', decide_false, Bool.not_false, and_true, ↓reduceIte, lift, bind_ok]
-                          cases hca : U64.checked_add now dis.rto_ns with
-                          | none =>
-                            have hgt := U64.checked_add_bv_spec now dis.rto_ns; rw [hca] at hgt
-                            have hgt' : now.val + (senderStateOf s be pe nt st).rtoNs > SwiftSpec.maxU64 := by
-                              simp only [senderStateOf]; rw [← u64_max_val]; exact hgt
-                            exact ⟨.Err .TimeOverflow, dis, be, pe, nt, st,
-                              by simp [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch,
-                                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual],
-                              by simp [hgt', refusalOf]⟩
-                          | some d =>
-                            have has := U64.checked_add_bv_spec now dis.rto_ns; rw [hca] at has
-                            have hd_eq : d.val = now.val + (senderStateOf s be pe nt st).rtoNs := has.2.1
-                            have hle' : ¬ now.val + (senderStateOf s be pe nt st).rtoNs > SwiftSpec.maxU64 := by
-                              simp only [senderStateOf]; rw [← has.2.1]; exact Nat.not_lt.mpr (U64.le_max d)
-                            simp only [hle', ↓reduceIte, core.option.Option.ok_or,
-                              core.result.Result.Insts.CoreOpsTry.branch, bind_ok]
-                            obtain ⟨rm, s1, nt1, st1, hm1, hmsp⟩ := hdo_msp be pe d
-                              (senderStateOf s be pe nt st).bytesEmitted (senderStateOf s be pe nt st).packetsEmitted
-                              (now.val + (senderStateOf s be pe nt st).rtoNs) rfl rfl hd_eq
-                            dsimp only at hmsp
-                            rw [hm1, bind_ok_quad]
-                            cases hm2 : SwiftSpec.maybeSchedulePace (senderConfigOf s) _ now.val stop.val with
-                            | error se =>
-                              rw [hm2] at hmsp; cases rm with
-                              | Ok _ => exact False.elim hmsp
-                              | Err e => exact ⟨.Err e, s1, be, pe, nt1, st1,
-                                  by simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual], hmsp⟩
-                            | ok sp =>
-                              obtain ⟨ss1, pt1⟩ := sp; rw [hm2] at hmsp; cases rm with
-                              | Err _ => exact False.elim hmsp
-                              | Ok pt =>
-                                obtain ⟨hc1, hs1, hpt1, hinv1⟩ := hmsp
-                                exact ⟨.Ok ⟨some ⟨dis.next_psn, sz, decide (dis.next_psn < be)⟩, pt, some d⟩, s1, be, pe, nt1, st1,
-                                  by simp,
-                                  ⟨hc1, hs1, by simp [emissionOf, dis, senderStateOf, senderConfigOf, hszv, hretx],
-                                    hpt1, by simp [hd_eq], hinv1⟩⟩
-                      · have hrto0 : ¬ (senderStateOf s be pe nt st).rtoNs > 0 := hrto
-                        simp only [hrto, hrto0, false_and, ↓reduceIte]
-                        obtain ⟨rm, s1, nt1, st1, hm1, hmsp⟩ := hdo_msp be pe dis.rto_deadline_ns
-                          (senderStateOf s be pe nt st).bytesEmitted (senderStateOf s be pe nt st).packetsEmitted
-                          (senderStateOf s be pe nt st).rtoDeadlineNs rfl rfl hdl_dis
-                        dsimp only at hmsp
-                        rw [hm1, bind_ok_quad]
-                        cases hm2 : SwiftSpec.maybeSchedulePace (senderConfigOf s) _ now.val stop.val with
-                        | error se =>
-                          rw [hm2] at hmsp; cases rm with
-                          | Ok _ => exact False.elim hmsp
-                          | Err e => exact ⟨.Err e, s1, be, pe, nt1, st1,
-                              by simp [core.result.Result.Insts.CoreOpsTry.branch,
-                                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual], hmsp⟩
-                        | ok sp =>
-                          obtain ⟨ss1, pt1⟩ := sp; rw [hm2] at hmsp; cases rm with
-                          | Err _ => exact False.elim hmsp
-                          | Ok pt =>
-                            obtain ⟨hc1, hs1, hpt1, hinv1⟩ := hmsp
-                            exact ⟨.Ok ⟨some ⟨dis.next_psn, sz, decide (dis.next_psn < be)⟩, pt, none⟩, s1, be, pe, nt1, st1,
-                              by simp [core.result.Result.Insts.CoreOpsTry.branch],
-                              ⟨hc1, hs1, by simp [emissionOf, dis, senderStateOf, senderConfigOf, hszv, hretx], hpt1, rfl, hinv1⟩⟩
-                    · have hretx' : ¬ (senderStateOf s be pe nt st).nextPsn < (senderStateOf s be pe nt st).bytesEmitted := hretx
-                      rw [ite_eq_right hretx]
-                      simp only [hretx', ↓reduceIte, lift, bind_ok]
-                      cases hpe_add : U64.checked_add pe 1#u64 with
-                      | none =>
-                        have hgt := U64.checked_add_bv_spec pe 1#u64; rw [hpe_add] at hgt
-                        have hgt' : (senderStateOf s be pe nt st).packetsEmitted + 1 > SwiftSpec.maxU64 := by
-                          simp only [senderStateOf]; rw [← u64_max_val]; simpa using hgt
-                        exact ⟨.Err .CounterOverflow, dis, be, pe, nt, st,
-                          by simp [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch,
-                            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual],
-                          by rw [ite_eq_left hgt']; simp [refusalOf]⟩
-                      | some pe1 =>
-                        have has := U64.checked_add_bv_spec pe 1#u64; rw [hpe_add] at has
-                        have hpe1v : pe1.val = pe.val + 1 := by simpa using has.2.1
-                        have hle' : ¬ (senderStateOf s be pe nt st).packetsEmitted + 1 > SwiftSpec.maxU64 := by
-                          simp only [senderStateOf]; rw [← hpe1v]; exact Nat.not_lt.mpr (U64.le_max pe1)
-                        have hbe1_eq : np1.val = (senderStateOf s be pe nt st).nextPsn +
-                            SwiftSpec.packetSize (senderConfigOf s).mtuBytes (senderConfigOf s).totalBytes (senderStateOf s be pe nt st).nextPsn := by
-                          simp [senderStateOf, senderConfigOf, hnp1v, hszv, dis]
-                        have hpe1_eq : pe1.val = (senderStateOf s be pe nt st).packetsEmitted + 1 := by
-                          simp [senderStateOf, hpe1v]
-                        rw [ite_eq_right hle']
-                        simp only [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, bind_ok]
-                        by_cases hrto : dis.rto_ns > 0#u64
-                        · have hrto' : (senderStateOf s be pe nt st).rtoNs > 0 := hrto
-                          by_cases ho : dis.snd_una < be
-                          · have ho' : (senderStateOf s be pe nt st).sndUna < (senderStateOf s be pe nt st).bytesEmitted := ho
-                            simp only [hrto, ho, hrto', ho', decide_true, Bool.not_true, Bool.false_eq_true, and_false, ↓reduceIte]
-                            obtain ⟨rm, s1, nt1, st1, hm1, hmsp⟩ := hdo_msp np1 pe1 dis.rto_deadline_ns _ _ _ hbe1_eq hpe1_eq hdl_dis
-                            dsimp only at hmsp
-                            rw [hm1, bind_ok_quad]
-                            cases hm2 : SwiftSpec.maybeSchedulePace (senderConfigOf s) _ now.val stop.val with
-                            | error se =>
-                              rw [hm2] at hmsp; cases rm with
-                              | Ok _ => exact False.elim hmsp
-                              | Err e => exact ⟨.Err e, s1, np1, pe1, nt1, st1,
-                                  by simp [core.result.Result.Insts.CoreOpsTry.branch,
-                                    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual], hmsp⟩
-                            | ok sp =>
-                              obtain ⟨ss1, pt1⟩ := sp; rw [hm2] at hmsp; cases rm with
-                              | Err _ => exact False.elim hmsp
-                              | Ok pt =>
-                                obtain ⟨hc1, hs1, hpt1, hinv1⟩ := hmsp
-                                exact ⟨.Ok ⟨some ⟨dis.next_psn, sz, decide (dis.next_psn < be)⟩, pt, none⟩, s1, np1, pe1, nt1, st1,
-                                  by simp [core.result.Result.Insts.CoreOpsTry.branch],
-                                  ⟨hc1, hs1, by simp [emissionOf, dis, senderStateOf, senderConfigOf, hszv, hretx], hpt1, rfl, hinv1⟩⟩
-                          · have ho' : ¬ (senderStateOf s be pe nt st).sndUna < (senderStateOf s be pe nt st).bytesEmitted := ho
-                            simp only [hrto, ho, hrto', ho', decide_false, Bool.not_false, and_true, ↓reduceIte]
-                            cases hca : U64.checked_add now dis.rto_ns with
-                            | none =>
-                              have hgt := U64.checked_add_bv_spec now dis.rto_ns; rw [hca] at hgt
-                              have hgt' : now.val + (senderStateOf s be pe nt st).rtoNs > SwiftSpec.maxU64 := by
-                                simp only [senderStateOf]; rw [← u64_max_val]; exact hgt
-                              exact ⟨.Err .TimeOverflow, dis, np1, pe1, nt, st,
-                                by simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual],
-                                by simp [hgt', refusalOf]⟩
-                            | some d =>
-                              have has := U64.checked_add_bv_spec now dis.rto_ns; rw [hca] at has
-                              have hd_eq : d.val = now.val + (senderStateOf s be pe nt st).rtoNs := has.2.1
-                              have hle_r : ¬ now.val + (senderStateOf s be pe nt st).rtoNs > SwiftSpec.maxU64 := by
-                                simp only [senderStateOf]; rw [← has.2.1]; exact Nat.not_lt.mpr (U64.le_max d)
-                              simp only [hle_r, ↓reduceIte, bind_ok]
-                              obtain ⟨rm, s1, nt1, st1, hm1, hmsp⟩ := hdo_msp np1 pe1 d _ _ _ hbe1_eq hpe1_eq hd_eq
-                              dsimp only at hmsp
-                              rw [hm1, bind_ok_quad]
-                              cases hm2 : SwiftSpec.maybeSchedulePace (senderConfigOf s) _ now.val stop.val with
-                              | error se =>
-                                rw [hm2] at hmsp; cases rm with
-                                | Ok _ => exact False.elim hmsp
-                                | Err e => exact ⟨.Err e, s1, np1, pe1, nt1, st1,
-                                    by simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual], hmsp⟩
-                              | ok sp =>
-                                obtain ⟨ss1, pt1⟩ := sp; rw [hm2] at hmsp; cases rm with
-                                | Err _ => exact False.elim hmsp
-                                | Ok pt =>
-                                  obtain ⟨hc1, hs1, hpt1, hinv1⟩ := hmsp
-                                  exact ⟨.Ok ⟨some ⟨dis.next_psn, sz, decide (dis.next_psn < be)⟩, pt, some d⟩, s1, np1, pe1, nt1, st1,
-                                    by simp,
-                                    ⟨hc1, hs1, by simp [emissionOf, dis, senderStateOf, senderConfigOf, hszv, hretx],
-                                      hpt1, by simp [hd_eq], hinv1⟩⟩
-                        · have hrto0 : ¬ (senderStateOf s be pe nt st).rtoNs > 0 := hrto
-                          simp only [hrto, hrto0, false_and, ↓reduceIte]
-                          obtain ⟨rm, s1, nt1, st1, hm1, hmsp⟩ := hdo_msp np1 pe1 dis.rto_deadline_ns _ _ _ hbe1_eq hpe1_eq hdl_dis
-                          dsimp only at hmsp
-                          rw [hm1, bind_ok_quad]
-                          cases hm2 : SwiftSpec.maybeSchedulePace (senderConfigOf s) _ now.val stop.val with
-                          | error se =>
-                            rw [hm2] at hmsp; cases rm with
-                            | Ok _ => exact False.elim hmsp
-                            | Err e => exact ⟨.Err e, s1, np1, pe1, nt1, st1,
-                                by simp [core.result.Result.Insts.CoreOpsTry.branch,
-                                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual], hmsp⟩
-                          | ok sp =>
-                            obtain ⟨ss1, pt1⟩ := sp; rw [hm2] at hmsp; cases rm with
-                            | Err _ => exact False.elim hmsp
-                            | Ok pt =>
-                              obtain ⟨hc1, hs1, hpt1, hinv1⟩ := hmsp
-                              exact ⟨.Ok ⟨some ⟨dis.next_psn, sz, decide (dis.next_psn < be)⟩, pt, none⟩, s1, np1, pe1, nt1, st1,
-                                by simp [core.result.Result.Insts.CoreOpsTry.branch],
-                                ⟨hc1, hs1, by simp [emissionOf, dis, senderStateOf, senderConfigOf, hszv, hretx], hpt1, rfl, hinv1⟩⟩
-          · exact ⟨.Ok ⟨none, none, none⟩, { s with pacer_armed := false, pause_parked := true }, be, pe, nt, .Blocked,
-              by simp only [↓reduceIte],
-              by simp only [↓reduceIte]
-                 exact ⟨rfl, by simp [senderStateOf, statusOf], rfl, rfl, rfl, { hinv with }⟩⟩
-
-/-- `on_resume` refines `SwiftSpec.onResume`, unparking a PFC/credit-paused sender and
-    preserving `SenderInv`. -/
-theorem on_resume_refines (s : image.SwiftGenerator) (be pe nt : U64)
-    (st : image.GeneratorStatus) (stop now : U64) (hinv : SenderInv s) :
-    ∃ res s' nt' st', swift.on_resume s nt st stop now = ok (res, s', nt', st') ∧
-      match res, SwiftSpec.onResume (senderConfigOf s) (senderStateOf s be pe nt st) stop.val now.val with
-      | .Ok timer, .ok (ss', stimer) =>
-          senderConfigOf s' = senderConfigOf s ∧
-          senderStateOf s' be pe nt' st' = ss' ∧
-          timer.map (·.val) = stimer ∧
-          SenderInv s'
-      | .Err e, .error se => refusalOf e = se
-      | _, _ => False := by
-  unfold swift.on_resume SwiftSpec.onResume
-  cases hp : s.pause_parked
-  · exact ⟨.Err .InvalidState, s, nt, st, by simp [hp], by simp [senderStateOf, hp, refusalOf]⟩
-  · rw [swift_max_time_ns_ok]
-    simp only [senderStateOf, hp, Bool.not_true, Bool.false_eq_true, ↓reduceIte, bind_ok]
-    by_cases hnow : now > U64.ofNat SwiftSpec.maxSwiftTimeNs (by decide)
-    · have hnow' : now.val > SwiftSpec.maxSwiftTimeNs := hnow
-      exact ⟨.Err .NonMonotoneTimestamp, s, nt, st, by simp [hnow], by simp [hnow', refusalOf]⟩
-    · have hnow_le : ¬ now.val > SwiftSpec.maxSwiftTimeNs := hnow
-      simp only [hnow, hnow_le, ↓reduceIte]
-      have hmsp := maybe_schedule_pace_refines { s with pause_parked := false } be pe nt st now stop { hinv with }
-      simpa [senderConfigOf, senderStateOf, hp] using hmsp
+              exact ⟨.Ok dl, s1, rfl, rfl, hs1_st, congrArg SwiftSpec.SenderState.rtoDeadlineNs hs1_st, hinv1⟩
 
 end SwiftProof

@@ -1,5 +1,7 @@
 import Proof.Swift.Sender
 import Proof.Swift.Receiver
+import Proof.Source.Constant
+import Proof.Card.Call
 
 /-!
 # Validator soundness for Swift endpoints, timers, FIFO ring, and cut packets
@@ -10,8 +12,9 @@ Swift packet:
 - `validate_sender_config_sound`: `SwiftSpec.validSenderConfig` holds (including 56-bit stop
   range, Q16.16 window bounds, non-degenerate integer square-root scaling domain, target sum
   non-overflow, and forward hop match).
-- `validate_sender_state_sound`: `SwiftSpec.validSenderState` and `SenderInv` hold,
-  armed/disarmed pacer and RTO timer counts match exactly, and `bytes_emitted ≤ total_bytes`.
+- `validate_sender_timers_sound`: the counts of the pending ticks and timeouts are right, the card has the sender in the
+  status that its state asks for, and a sender of a stage that has not started is fresh (`Timed`).
+- `validate_sender_state_sound`: `SwiftSpec.validSenderState` and `SenderInv` hold, and `bytes_emitted ≤ total_bytes`.
 - `validate_receiver_state_sound`: `SwiftSpec.validReceiverConfig`, `SwiftSpec.validReceiverState`,
   and `RingInv` hold, active FIFO ring entries have positive bytes summing to `used_bytes` with
   strictly increasing release times, inactive slots are zero, and `drain_armed` matches the ring
@@ -242,24 +245,119 @@ theorem validate_sender_config_sound (s : image.SwiftGenerator) (forward_hops : 
   exact ⟨hstop_le, hmtu_pos, hmtu_le32, htot_pos, htot_le, hmrto_le, hmax_pos, hmax_le,
     hmul_le, hmin_pos, hmin_le, hdom, hai1, haile, hbeta, hcut, hema1, hemale, hrx1, hrxle, hsum⟩
 
-/-- Accepted `validate_sender_config`, `validate_sender_state`, and `validate_sender_timers`
-    imply `SwiftSpec.validSenderState`, `SenderInv`, `bytes_emitted ≤ total_bytes`, and exact
-    timer-count invariants. -/
-theorem validate_sender_state_sound (gen : image.FlowGeneratorState) (s : image.SwiftGenerator)
-    (forward_hops : U32) (stop : U64) (gated : Bool)
-    (tok : Option image.PacketDescriptor) (ticks : Usize) (rto_total rto_at_deadline : U64)
+/-- What the validator checks of the retransmission timer of a sender and of its pending ticks. -/
+structure Timed (gen : image.FlowGeneratorState) (s : image.SwiftGenerator) (gated : Bool) (tok : Option image.PacketDescriptor)
+    (ticks : Usize) (rto_total rto_at_deadline stop : U64) : Prop where
+  token : ∃ d, tok = some d ∧ validate.senders.timer_token gen d = ok true
+  payload : gen.next_emission.payload = s.pacing_timer_payload
+  ticks : ticks.val = if s.pacer_armed then 1 else 0
+  deadline : ¬(s.rto_ns.val > 0 ∧ s.snd_una.val ≠ gen.bytes_emitted.val) → s.rto_deadline_ns.val = 0
+  timeouts : s.rto_ns.val > 0 ∧ s.snd_una.val ≠ gen.bytes_emitted.val → rto_total.val = 1 ∧ rto_at_deadline.val = 1
+  card : gated = false → ∃ need, swift.need s = ok need ∧
+    validate.card.status gen.next_emission s.pacer_armed need stop = ok (.Ok ())
+  fresh : gated = true → s.pacer_armed = false ∧ gen.next_emission.status = .Blocked ∧ s.has_sent = false ∧ s.has_sample = false ∧
+    s.in_retransmit = false ∧ gen.packets_emitted = 0#u64 ∧ gen.bytes_emitted = 0#u64 ∧ s.next_psn = 0#u64 ∧ s.snd_una = 0#u64 ∧
+    s.rto_deadline_ns = 0#u64 ∧ gen.next_emission.departure_time_ns = 0#u64 ∧ gen.feedback.arrivals = 0#u64
+
+private theorem status_ne (a b : image.GeneratorStatus) :
+    core.cmp.PartialEq.ne.trait_default image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus a b = ok (decide (a ≠ b)) := by
+  simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, gen_status_eq_iff]
+
+/-- The check of the timeout: `rest` is what follows it. -/
+private theorem timeout_part {rto una bytes deadline total due : U64} {e₁ e₂ e₃ e₄ e₅ e₆ : validate.swift.SwiftValidationRefusal}
+    {rest : Result (core.result.Result Unit validate.swift.SwiftValidationRefusal)}
+    (h : (if rto = 0#u64 then if total != 0#u64 then ok (.Err e₁) else if deadline != 0#u64 then ok (.Err e₂) else rest
+      else if una = bytes then if total != 0#u64 then ok (.Err e₃) else if deadline != 0#u64 then ok (.Err e₄) else rest
+      else if total != 1#u64 then ok (.Err e₅) else if due != 1#u64 then ok (.Err e₆) else rest) = ok (.Ok ())) :
+    (¬(rto.val > 0 ∧ una.val ≠ bytes.val) → deadline.val = 0) ∧
+      (rto.val > 0 ∧ una.val ≠ bytes.val → total.val = 1 ∧ due.val = 1) ∧ rest = ok (.Ok ()) := by
+  have zero : rto = 0#u64 ↔ ¬rto.val > 0 := by rw [UScalar.eq_equiv]; simp
+  split at h
+  · rename_i off
+    obtain ⟨_, h⟩ := if_err_ok h
+    obtain ⟨none_, h⟩ := if_err_ok h
+    simp only [bne_iff_ne, ne_eq, not_not] at none_
+    exact ⟨fun _ => by rw [none_]; rfl, fun on => absurd on.1 (zero.mp off), h⟩
+  rename_i on
+  split at h
+  · rename_i all
+    obtain ⟨_, h⟩ := if_err_ok h
+    obtain ⟨none_, h⟩ := if_err_ok h
+    simp only [bne_iff_ne, ne_eq, not_not] at none_
+    exact ⟨fun _ => by rw [none_]; rfl, fun on => absurd (congrArg UScalar.val all) on.2, h⟩
+  · rename_i more
+    obtain ⟨one, h⟩ := if_err_ok h
+    obtain ⟨at_, h⟩ := if_err_ok h
+    simp only [bne_iff_ne, ne_eq, not_not] at one at_
+    exact ⟨fun off => absurd ⟨not_not.mp (mt zero.mpr on), fun e => more (UScalar.eq_of_val_eq e)⟩ off,
+      fun _ => ⟨by rw [one]; rfl, by rw [at_]; rfl⟩, h⟩
+
+theorem validate_sender_timers_sound {gen : image.FlowGeneratorState} {s : image.SwiftGenerator} {gated : Bool}
+    {tok : Option image.PacketDescriptor} {ticks : Usize} {rto_total rto_at_deadline stop : U64}
+    (h : validate.swift.validate_sender_timers gen s gated tok ticks rto_total rto_at_deadline stop = ok (.Ok ())) :
+    Timed gen s gated tok ticks rto_total rto_at_deadline stop := by
+  unfold validate.swift.validate_sender_timers at h
+  cases tok with
+  | none => exact False.elim (err_ne_ok _ () h)
+  | some d =>
+  dsimp only at h
+  obtain ⟨b, known, h⟩ := bind_eq_ok_iff.mp h
+  obtain ⟨rfl, h⟩ := if_else_err_ok h
+  obtain ⟨b, other, h⟩ := bind_eq_ok_iff.mp h
+  obtain ⟨same, h⟩ := if_err_ok h
+  have payload : gen.next_emission.payload = s.pacing_timer_payload := by
+    have := (SourceProof.ne_payload _ _).symm.trans other
+    exact UScalar.eq_of_val_eq (by simpa [← Result.ok_injective this] using same)
+  cases armed : s.pacer_armed <;> simp only [armed, Bool.false_eq_true, ite_true, ite_false] at h
+  all_goals
+    obtain ⟨count, h⟩ := if_err_ok h
+    simp only [bne_iff_ne, ne_eq, not_not] at count
+    cases gated <;> simp only [Bool.false_eq_true, ite_true, ite_false] at h
+  case false.false | true.false =>
+    obtain ⟨need, asked, h⟩ := bind_eq_ok_iff.mp h
+    obtain ⟨res, card, h⟩ := bind_eq_ok_iff.mp h
+    cases res with
+    | Err e => exact False.elim (err_ne_ok _ () h)
+    | Ok u =>
+    obtain ⟨off, on, _⟩ := timeout_part h
+    exact ⟨⟨d, rfl, known⟩, payload, by rw [count, armed]; rfl, off, on, fun _ => ⟨need, asked, by rw [armed]; exact card⟩,
+      fun no => by cases no⟩
+  case true.true =>
+    obtain ⟨_, _, h⟩ := timeout_part h
+    iterate 6 obtain ⟨_, h⟩ := if_err_ok h
+    exact False.elim (err_ne_ok _ () h)
+  case false.true =>
+    obtain ⟨off, on, h⟩ := timeout_part h
+    obtain ⟨packets, h⟩ := if_err_ok h
+    obtain ⟨bytes, h⟩ := if_err_ok h
+    obtain ⟨arrivals, h⟩ := if_err_ok h
+    obtain ⟨next, h⟩ := if_err_ok h
+    obtain ⟨una, h⟩ := if_err_ok h
+    obtain ⟨deadline, h⟩ := if_err_ok h
+    obtain ⟨sample, h⟩ := if_err_ok h
+    obtain ⟨sent, h⟩ := if_err_ok h
+    obtain ⟨again, h⟩ := if_err_ok h
+    simp only [status_ne, bind_ok] at h
+    obtain ⟨status, h⟩ := if_err_ok h
+    obtain ⟨departs, _⟩ := if_err_ok h
+    simp only [bne_iff_ne, ne_eq, not_not, Bool.not_eq_true] at packets bytes arrivals next una deadline sample sent again departs
+    have status : gen.next_emission.status = .Blocked := by
+      revert status
+      cases gen.next_emission.status <;> simp
+    exact ⟨⟨d, rfl, known⟩, payload, by rw [count, armed]; rfl, off, on, fun no => (by cases no),
+      fun _ => ⟨armed, status, sent, sample, again, packets, bytes, next, una, deadline, departs, arrivals⟩⟩
+
+/-- Accepted `validate_sender_config` and `validate_sender_state` imply `SwiftSpec.validSenderState` but for the retransmission timer,
+    `SenderInv`, `bytes_emitted ≤ total_bytes`, and the outstanding bytes of the generator. -/
+theorem validate_sender_state_sound (gen : image.FlowGeneratorState) (s : image.SwiftGenerator) (forward_hops : U32) (stop : U64)
+    (p : LeanGuard.Days.Turn.Pacer)
     (hcfg : validate.swift.validate_sender_config s forward_hops stop = ok (.Ok ()))
-    (hst : validate.swift.validate_sender_state gen s stop = ok (.Ok ()))
-    (htim : validate.swift.validate_sender_timers gen s gated tok ticks rto_total rto_at_deadline = ok (.Ok ())) :
-    SwiftSpec.validSenderState (senderConfigOf s)
-      (senderStateOf s gen.bytes_emitted gen.packets_emitted gen.next_emission.departure_time_ns
-        gen.next_emission.status) stop.val = true ∧
-    SenderInv s ∧
-    gen.bytes_emitted.val ≤ s.total_bytes.val ∧
-    (s.pacer_armed = true → ticks.val = 1) ∧
-    (s.pacer_armed = false → ticks.val = 0) ∧
-    (s.rto_ns.val > 0 ∧ s.snd_una.val < gen.bytes_emitted.val →
-      rto_total.val = 1 ∧ rto_at_deadline.val = 1) := by
+    (hst : validate.swift.validate_sender_state gen s = ok (.Ok ()))
+    (hrdl_ok : ¬(s.rto_ns.val > 0 ∧ s.snd_una.val ≠ gen.bytes_emitted.val) → s.rto_deadline_ns.val = 0) :
+    SwiftSpec.validSenderState (senderConfigOf s) (senderStateOf s gen.bytes_emitted gen.packets_emitted p) = true ∧
+    SenderInv s ∧ gen.bytes_emitted.val ≤ s.total_bytes.val ∧
+    gen.feedback.outstanding_bytes.val = gen.bytes_emitted.val - s.snd_una.val ∧
+    gen.feedback.unacknowledged_bytes = gen.feedback.outstanding_bytes := by
   obtain ⟨hcfg_valid, _⟩ := validate_sender_config_sound s forward_hops stop hcfg
   unfold SwiftSpec.validSenderConfig at hcfg_valid
   simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, and_assoc] at hcfg_valid
@@ -313,7 +411,12 @@ theorem validate_sender_state_sound (gen : image.FlowGeneratorState) (s : image.
   rw [aligned_refines, bind_ok] at hseq
   obtain ⟨hal_np, hseq⟩ := if_else_err_ok hseq
   rw [aligned_refines, bind_ok] at hseq
-  obtain ⟨hal_be, _⟩ := if_else_err_ok hseq
+  obtain ⟨hal_be, hseq⟩ := if_else_err_ok hseq
+  obtain ⟨left, hsub, hseq⟩ := bind_eq_ok_iff.mp hseq
+  obtain ⟨_, hleft⟩ := CardProof.less hsub
+  obtain ⟨hout, hseq⟩ := if_err_ok hseq
+  obtain ⟨hack, _⟩ := if_err_ok hseq
+  simp only [bne_iff_ne, ne_eq, not_not] at hout hack
   have hbe_exp : gen.bytes_emitted.val = min (gen.packets_emitted.val * s.mtu_bytes.val) s.total_bytes.val := by
     simp only [bne_iff_ne, ne_eq, not_not] at hbe_eq
     have := congrArg UScalar.val hbe_eq
@@ -326,8 +429,7 @@ theorem validate_sender_state_sound (gen : image.FlowGeneratorState) (s : image.
     rw [q16_val, u64_max_val, SwiftSpec.maxU64]
     simp only [SwiftSpec.maxCwndPacketsBound, SwiftSpec.Q16] at hmax_le ⊢; nlinarith))
   have hwmax_eq : w_max.val = s.max_cwnd_packets.val * SwiftSpec.Q16 := by rw [hwmaxv, q16_val]
-  obtain ⟨eff, heff, heffv⟩ := effective_cwnd_q16_refines s gen.bytes_emitted gen.packets_emitted
-    gen.next_emission.departure_time_ns gen.next_emission.status
+  obtain ⟨eff, heff, heffv⟩ := effective_cwnd_q16_refines s gen.bytes_emitted gen.packets_emitted p
   obtain ⟨hrto_pair, hwin⟩ := if_err_ok hwin
   have hrto_iff : s.min_rto_ns.val = 0 ↔ s.rto_ns.val = 0 := by
     simp only [bne_iff_ne, ne_eq, not_not] at hrto_pair
@@ -345,7 +447,7 @@ theorem validate_sender_state_sound (gen : image.FlowGeneratorState) (s : image.
       s.nic_marker_ns.val ≤ SwiftSpec.maxSwiftTimeNs ∧
       s.last_send_ns.val ≤ SwiftSpec.maxSwiftTimeNs ∧
       (s.has_sample = true ∨ (s.smoothed_rtt_ns.val = 0 ∧ s.smoothed_delay_ns.val = 0 ∧ s.inter_packet_gap_ns.val = 0)) ∧
-      (SwiftSpec.effectiveCwndQ16 (senderStateOf s gen.bytes_emitted gen.packets_emitted gen.next_emission.departure_time_ns gen.next_emission.status) < SwiftSpec.Q16 ∨
+      (SwiftSpec.effectiveCwndQ16 (senderStateOf s gen.bytes_emitted gen.packets_emitted p) < SwiftSpec.Q16 ∨
         s.inter_packet_gap_ns.val = 0) := by
     by_cases hmr : s.min_rto_ns > 0#u64
     on_goal 2 => (
@@ -396,162 +498,41 @@ theorem validate_sender_state_sound (gen : image.FlowGeneratorState) (s : image.
           rw [heffv] at hlt; exact Or.inl hlt)
   -- 3. Status invariants from `validate_sender_status`
   unfold validate.swift.validate_sender_status at hstat
-  have hfin_iff : ∀ h1 : (decide (gen.next_emission.status = .Finished) != decide (s.snd_una = s.total_bytes)) = false,
-      statusOf gen.next_emission.status = .finished ↔ s.snd_una.val = s.total_bytes.val := by
-    intro h1
-    have h1' : decide (gen.next_emission.status = .Finished) = decide (s.snd_una = s.total_bytes) := by
-      cases ha : decide (gen.next_emission.status = .Finished) <;>
-        cases hb : decide (s.snd_una = s.total_bytes) <;>
-        simp only [ha, hb, bne_self_eq_false, Bool.bne_false, Bool.false_bne, reduceCtorEq] at h1 ⊢
-    have hst_fin : (gen.next_emission.status = .Finished) ↔ (statusOf gen.next_emission.status = .finished) := by
-      cases gen.next_emission.status <;> simp [statusOf]
-    have huna_eq : (s.snd_una = s.total_bytes) ↔ (s.snd_una.val = s.total_bytes.val) :=
-      ⟨fun e => by rw [e], fun e => UScalar.eq_of_val_eq e⟩
-    rw [← hst_fin, ← huna_eq]
-    exact ⟨fun h => of_decide_eq_true (h1' ▸ decide_eq_true h),
-           fun h => of_decide_eq_true (h1'.symm ▸ decide_eq_true h)⟩
-  have ⟨hretx_ok, hpp_ok, hfin_ok, hstop_ok⟩ :
-      (if s.in_retransmit then s.retransmit_count.val ≥ 1 else s.retransmit_count.val = 0) ∧
-      (s.pacer_armed = false ∨ s.pause_parked = false) ∧
-      (statusOf gen.next_emission.status = .finished ↔ s.snd_una.val = s.total_bytes.val) ∧
-      (statusOf gen.next_emission.status ≠ .stopped ∨ (s.pacer_armed = false ∧ gen.next_emission.departure_time_ns.val > stop.val)) := by
-    cases hir : s.in_retransmit
-    on_goal 1 => (
-      rw [hir] at hstat
-      simp only [Bool.false_eq_true, ↓reduceIte] at hstat
-      obtain ⟨hrc, hstat⟩ := if_err_ok hstat
-      simp only [bne_iff_ne, ne_eq, not_not] at hrc
-      have hretx_ok : if false = true then s.retransmit_count.val ≥ 1 else s.retransmit_count.val = 0 := by
-        simp only [Bool.false_eq_true, ↓reduceIte]; rw [hrc]; rfl)
-    on_goal 2 => (
-      rw [hir] at hstat
-      simp only [↓reduceIte] at hstat
-      obtain ⟨hrc, hstat⟩ := if_err_ok hstat
-      have hretx_ok : if true = true then s.retransmit_count.val ≥ 1 else s.retransmit_count.val = 0 := by
-        simp only [↓reduceIte]
-        rcases Nat.eq_zero_or_pos s.retransmit_count.val with e | e
-        · exact absurd (UScalar.eq_of_val_eq (by rw [e]; rfl)) hrc
-        · exact e)
-    all_goals (
-      refine ⟨hretx_ok, ?_⟩
-      cases harm : s.pacer_armed <;> simp only [harm, Bool.false_eq_true, ↓reduceIte] at hstat
-      · rw [gen_status_eq_iff, bind_ok] at hstat
-        obtain ⟨hfeq, hstat⟩ := if_err_ok hstat
-        rw [gen_status_eq_iff, bind_ok] at hstat
-        refine ⟨Or.inl rfl, hfin_iff (by simpa using hfeq), ?_⟩
-        cases hgst : gen.next_emission.status <;> simp only [hgst, statusOf] at hstat ⊢
-        · exact Or.inl (by decide)
-        · exact Or.inl (by decide)
-        · exact Or.inl (by decide)
-        · simp only [decide_true, ↓reduceIte] at hstat
-          obtain ⟨hdep, _⟩ := if_err_ok hstat
-          exact Or.inr ⟨trivial, Nat.lt_of_not_ge hdep⟩
-      · cases hpark : s.pause_parked
-        · simp only [hpark, Bool.false_eq_true, ↓reduceIte] at hstat
-          rw [gen_status_eq_iff, bind_ok] at hstat
-          obtain ⟨hfeq, hstat⟩ := if_err_ok hstat
-          rw [gen_status_eq_iff, bind_ok] at hstat
-          refine ⟨Or.inr rfl, hfin_iff (by simpa using hfeq), ?_⟩
-          cases hgst : gen.next_emission.status <;> simp only [hgst, statusOf] at hstat ⊢
-          · exact Or.inl (by decide)
-          · exact Or.inl (by decide)
-          · exact Or.inl (by decide)
-          · simp only [decide_true, ↓reduceIte] at hstat
-            exact False.elim (err_ne_ok _ () hstat)
-        · simp only [hpark, ↓reduceIte] at hstat
-          exact False.elim (err_ne_ok _ () hstat))
-  -- 4. Timer invariants from `validate_sender_timers`
-  unfold validate.swift.validate_sender_timers at htim
-  cases tok with
-  | none => exact False.elim (err_ne_ok _ () htim)
-  | some token =>
-    dsimp only at htim
-    rw [bind_eq_ok_iff] at htim; obtain ⟨_, _, htim⟩ := htim
-    obtain ⟨_, htim⟩ := if_else_err_ok htim
-    rw [bind_eq_ok_iff] at htim; obtain ⟨_, _, htim⟩ := htim
-    obtain ⟨_, htim⟩ := if_err_ok htim
-    have ⟨ht1, ht0, hrdl_ok, hrto_cnt⟩ :
-        (s.pacer_armed = true → ticks.val = 1) ∧
-        (s.pacer_armed = false → ticks.val = 0) ∧
-        (if s.rto_ns.val > 0 ∧ s.snd_una.val < gen.bytes_emitted.val then s.rto_deadline_ns.val ≤ SwiftSpec.maxU64
-         else s.rto_deadline_ns.val = 0) ∧
-        (s.rto_ns.val > 0 ∧ s.snd_una.val < gen.bytes_emitted.val → rto_total.val = 1 ∧ rto_at_deadline.val = 1) := by
-      cases harm : s.pacer_armed
-      on_goal 1 => (
-        simp only [harm, Bool.false_eq_true, ↓reduceIte] at htim
-        obtain ⟨htk, htim⟩ := if_err_ok htim
-        simp only [bne_iff_ne, ne_eq, not_not] at htk
-        have ht1 : false = true → ticks.val = 1 := fun hc => by cases hc
-        have ht0 : false = false → ticks.val = 0 := fun _ => by rw [htk]; rfl)
-      on_goal 2 => (
-        simp only [harm, ↓reduceIte] at htim
-        obtain ⟨htk, htim⟩ := if_err_ok htim
-        simp only [bne_iff_ne, ne_eq, not_not] at htk
-        have ht1 : true = true → ticks.val = 1 := fun _ => by rw [htk]; rfl
-        have ht0 : true = false → ticks.val = 0 := fun hc => by cases hc)
-      all_goals (
-        refine ⟨ht1, ht0, ?_⟩
-        by_cases hr0 : s.rto_ns = 0#u64
-        · have hr0' : s.rto_ns.val = 0 := by rw [hr0]; rfl
-          simp only [hr0, ↓reduceIte] at htim
-          obtain ⟨_, htim⟩ := if_err_ok htim
-          obtain ⟨hrdl, _⟩ := if_err_ok htim
-          simp only [bne_iff_ne, ne_eq, not_not] at hrdl
-          exact ⟨by simp [hr0', hrdl], fun h => absurd h.1 (by omega)⟩
-        · have hrpos : 0 < s.rto_ns.val := by
-            rcases Nat.eq_zero_or_pos s.rto_ns.val with e | e
-            · exact absurd (UScalar.eq_of_val_eq (by rw [e]; rfl)) hr0
-            · exact e
-          simp only [hr0, ↓reduceIte] at htim
-          by_cases heq : s.snd_una = gen.bytes_emitted
-          · have heq' : s.snd_una.val = gen.bytes_emitted.val := by rw [heq]
-            simp only [heq, ↓reduceIte] at htim
-            obtain ⟨_, htim⟩ := if_err_ok htim
-            obtain ⟨hrdl, _⟩ := if_err_ok htim
-            simp only [bne_iff_ne, ne_eq, not_not] at hrdl
-            exact ⟨by simp [heq', hrdl], fun h => absurd h.2 (by omega)⟩
-          · have hlt : s.snd_una.val < gen.bytes_emitted.val := by
-              have : s.snd_una.val ≠ gen.bytes_emitted.val := fun e => heq (UScalar.eq_of_val_eq e)
-              omega
-            simp only [heq, ↓reduceIte] at htim
-            obtain ⟨hrt1, htim⟩ := if_err_ok htim
-            obtain ⟨hrad1, _⟩ := if_err_ok htim
-            simp only [bne_iff_ne, ne_eq, not_not] at hrt1 hrad1
-            exact ⟨by simp only [hrpos, hlt, and_self, ↓reduceIte]; exact U64.le_max s.rto_deadline_ns,
-              fun _ => ⟨by rw [hrt1]; rfl, by rw [hrad1]; rfl⟩⟩)
-    have hinv : SenderInv s :=
-      { mtu_pos := hmtu_pos, max_cwnd_pos := hmax_pos, max_cwnd_bound := hmax_le,
-        min_cwnd_pos := hmin_pos, min_le_max := hmin_le,
-        fcwnd_lo := hfl', fcwnd_hi := hfh', ncwnd_lo := hnl', ncwnd_hi := hnh',
-        beta_le := hbeta, max_cut_lt := hcut, ema_le := hemale, rx_target_pos := hrx1,
-        target_sum := hsum, dir_valid := hdir', una_le_next := huna_le_np,
-        next_le_total := hnp_le_be.trans hbe_le }
-    refine ⟨?_, hinv, hbe_le, ht1, ht0, hrto_cnt⟩
-    unfold SwiftSpec.validSenderState
-    simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, and_assoc]
-    simp only [senderConfigOf, senderStateOf, SenderConfig.maxCwndQ16]
-    have hinv_rto : s.rto_ns.val ≤ SwiftSpec.maxU64 := U64.le_max s.rto_ns
-    have hpp_bool : ((!s.pacer_armed) = true ∨ (!s.pause_parked) = true) := by
-      rcases hpp_ok with h | h <;> simp [h]
-    have hrdl_bool : (if s.rto_ns.val > 0 ∧ s.snd_una.val < gen.bytes_emitted.val then
-        decide (s.rto_deadline_ns.val ≤ SwiftSpec.maxU64) else decide (s.rto_deadline_ns.val = 0)) = true := by
-      by_cases hc : s.rto_ns.val > 0 ∧ s.snd_una.val < gen.bytes_emitted.val
-      · simp only [hc, and_self, ↓reduceIte, decide_eq_true_eq] at hrdl_ok ⊢; exact hrdl_ok
-      · simp only [hc, and_self, ↓reduceIte, decide_eq_true_eq] at hrdl_ok ⊢; exact hrdl_ok
-    have hretx_bool : (if s.in_retransmit = true then decide (s.retransmit_count.val ≥ 1)
-        else decide (s.retransmit_count.val = 0)) = true := by
-      cases h : s.in_retransmit
-      · simp only [h, Bool.false_eq_true, ↓reduceIte, decide_eq_true_eq] at hretx_ok ⊢; exact hretx_ok
-      · simp only [h, ↓reduceIte, decide_eq_true_eq] at hretx_ok ⊢; exact hretx_ok
-    have hstop_bool : statusOf gen.next_emission.status ≠ .stopped ∨
-        (!s.pacer_armed) = true ∧ gen.next_emission.departure_time_ns.val > stop.val := by
-      rcases hstop_ok with h1 | ⟨h2, h3⟩
-      · exact Or.inl h1
-      · exact Or.inr ⟨by simp [h2], h3⟩
-    exact ⟨huna_le_np, hnp_le_be, hbe_le, hbe_exp,
-      by rw [hal_una], by rw [hal_np], by rw [hal_be], hrto_iff, hrto_ord, hinv_rto,
-      hrdl_bool, hfl', hfh', hnl', hnh', hfm', hnm', hls', hsamp_ok,
-      by simpa [senderStateOf] using hipg_ok, hretx_bool, hpp_bool, hfin_ok, hstop_bool⟩
+  have hretx_ok : if s.in_retransmit then s.retransmit_count.val ≥ 1 else s.retransmit_count.val = 0 := by
+    cases hir : s.in_retransmit <;> simp only [hir, Bool.false_eq_true, ↓reduceIte] at hstat ⊢ <;>
+      obtain ⟨hrc, _⟩ := if_err_ok hstat
+    · simp only [bne_iff_ne, ne_eq, not_not] at hrc
+      rw [hrc]; rfl
+    · rcases Nat.eq_zero_or_pos s.retransmit_count.val with e | e
+      · exact absurd (UScalar.eq_of_val_eq (by rw [e]; rfl)) hrc
+      · exact e
+  have hinv : SenderInv s :=
+    { mtu_pos := hmtu_pos, max_cwnd_pos := hmax_pos, max_cwnd_bound := hmax_le,
+      min_cwnd_pos := hmin_pos, min_le_max := hmin_le,
+      fcwnd_lo := hfl', fcwnd_hi := hfh', ncwnd_lo := hnl', ncwnd_hi := hnh',
+      beta_le := hbeta, max_cut_lt := hcut, ema_le := hemale, rx_target_pos := hrx1,
+      target_sum := hsum, dir_valid := hdir', una_le_next := huna_le_np,
+      next_le_total := hnp_le_be.trans hbe_le }
+  refine ⟨?_, hinv, hbe_le, by rw [hout, hleft], by rw [hack, hout]⟩
+  unfold SwiftSpec.validSenderState
+  simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, and_assoc]
+  simp only [senderConfigOf, senderStateOf, SenderConfig.maxCwndQ16]
+  have hinv_rto : s.rto_ns.val ≤ SwiftSpec.maxU64 := U64.le_max s.rto_ns
+  have hrdl_bool : (if s.rto_ns.val > 0 ∧ s.snd_una.val < gen.bytes_emitted.val then
+      decide (s.rto_deadline_ns.val ≤ SwiftSpec.maxU64) else decide (s.rto_deadline_ns.val = 0)) = true := by
+    split
+    · exact decide_eq_true (U64.le_max s.rto_deadline_ns)
+    · rename_i off
+      exact decide_eq_true (hrdl_ok fun on => off ⟨on.1, by omega⟩)
+  have hretx_bool : (if s.in_retransmit = true then decide (s.retransmit_count.val ≥ 1)
+      else decide (s.retransmit_count.val = 0)) = true := by
+    cases h : s.in_retransmit
+    · simp only [h, Bool.false_eq_true, ↓reduceIte, decide_eq_true_eq] at hretx_ok ⊢; exact hretx_ok
+    · simp only [h, ↓reduceIte, decide_eq_true_eq] at hretx_ok ⊢; exact hretx_ok
+  exact ⟨huna_le_np, hnp_le_be, hbe_le, hbe_exp,
+    by rw [hal_una], by rw [hal_np], by rw [hal_be], hrto_iff, hrto_ord, hinv_rto,
+    hrdl_bool, hfl', hfh', hnl', hnh', hfm', hnm', hls', hsamp_ok,
+    by simpa [senderStateOf] using hipg_ok, hretx_bool⟩
 
 /-- Helper relating `sumBytes` over `a ++ [x]`. -/
 private theorem sumBytes_append_singleton (rs : List SwiftSpec.RxReservation) (x : SwiftSpec.RxReservation) :

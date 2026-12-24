@@ -16,12 +16,17 @@ stubs. [Registration](group.toml) lists all audited results.
   configuration, sender state, timer inventory, receiver configuration,
   circular reservation ring, drain timer, and resident packet descriptor
   (including imported cuts). `validate_sender_config_sound`,
-  `validate_sender_state_sound`, `validate_receiver_state_sound`, and
+  `validate_sender_state_sound`, `validate_sender_timers_sound`,
+  `validate_receiver_state_sound`, and
   `validate_packet_sound` derive `SwiftSpec.validSenderConfig`,
   `SwiftSpec.validSenderState`, `SwiftSpec.validReceiverConfig`,
   `SwiftSpec.validReceiverState`, `SenderInv`, `RingInv`, zeroed inactive
   ring slots, and exact pending timer counts (`ticks`, `rto_total`,
-  `rto_at_deadline`, `drain_total`, `drain_at_head`). The enclosing
+  `rto_at_deadline`, `drain_total`, `drain_at_head`). `state_spec` and
+  `first_stands` ([State.lean](State.lean)) conclude that every Swift sender
+  in the first state of a run stands (`Stands`). No Swift sender waits for
+  a stage of a collective, because `scalar::stage::opening` has no way to
+  start one. The enclosing
   validator scans the host and switch tables, computes `forward_hops`,
   matches flow/token/route ownership, and tallies pending events across
   the image; those outer scans and error formatting are reviewed wiring.
@@ -36,8 +41,8 @@ stubs. [Registration](group.toml) lists all audited results.
 - **Host handler wiring.** At each Swift host event in
   [scalar/swift.rs](../../../executor/src/scalar/swift.rs), the caller
   routes the event to the matching Swift generator or receiver, invokes
-  the proved step (`on_pace`, `on_feedback`, `on_timeout`, `on_resume`,
-  `on_data`, `on_drain`, `stamp_data_departure`,
+  the proved step (`host::pair::tick`, `host::pair::frame`, `on_feedback`,
+  `on_timeout`, `on_data`, `on_drain`, `stamp_data_departure`,
   `stamp_feedback_departure`), writes back the returned state, updates
   host counters (`next_payload_seq`, `sourced_packets`,
   `received_packets`, `departed_packets`), installs/cancels physical
@@ -86,22 +91,37 @@ stubs. [Registration](group.toml) lists all audited results.
   in-order/duplicate/out-of-order Go-Back-N feedback, refusal of
   unstamped/non-monotone/overflowing arrivals, and `RingInv`
   preservation.
-- **Sender dual-window controller and pacing (`Sender.lean`).**
+- **Sender dual-window controller (`Sender.lean`).**
   `effective_cwnd_q16_refines`, `allowed_packets_refines`,
   `in_flight_packets_refines`, `window_open_refines`,
-  `first_permitted_send_refines`, `has_rtt_elapsed_refines`,
-  `update_time_marker_refines`, `compute_ipg_refines`,
-  `compute_fabric_window_refines`, `compute_nic_window_refines`,
-  `compute_nic_resource_nack_refines`, `compute_nic_for_feedback_refines`,
-  `settle_status_refines`, `maybe_schedule_pace_refines`,
-  `validate_feedback_header_refines`, `on_feedback_refines`,
-  `live_timeout_refines`, `on_timeout_refines`, `on_pace_refines`, and
-  `on_resume_refines` prove exact refinement of `SwiftSpec` for all
-  admitted inputs (including target tie `<=`, RTT decrease guards,
-  `ResourceNack` NIC cuts, sub-unity `inter_packet_gap_ns = ceil(rtt / cwnd)`,
-  consecutive-timeout `fcwnd` reset after `SWIFT_RETRANSMIT_LIMIT = 5`,
-  PFC pause parking/resume, completion settlement, and `SenderInv`
-  preservation).
+  `has_rtt_elapsed_refines`, `update_time_marker_refines`,
+  `compute_ipg_refines`, `compute_fabric_window_refines`,
+  `compute_nic_window_refines`, `compute_nic_resource_nack_refines`,
+  `compute_nic_for_feedback_refines`, `validate_feedback_header_refines`,
+  `on_feedback_refines`, `live_timeout_refines`, and `on_timeout_refines`
+  prove exact refinement of `SwiftSpec` for all admitted inputs (including
+  target tie `<=`, RTT decrease guards, `ResourceNack` NIC cuts, sub-unity
+  `inter_packet_gap_ns = ceil(rtt / cwnd)`, consecutive-timeout `fcwnd`
+  reset after `SWIFT_RETRANSMIT_LIMIT = 5`, and `SenderInv` preservation).
+- **What a sender does next (`Settle.lean`, `Stands.lean`).** Each step
+  ends with `scalar::swift::settle`. `need_refines` and `settle_spec` say
+  that it is `SwiftSpec.settle`: a sender with an open window and data left
+  waits at the card of its host once its turn has come, and it sets a tick
+  before that. Its turn is the gap after its last packet. `Stands` is what
+  holds between two steps. `Stands.waits`: the card takes exactly the
+  senders for waiting that wait in the specification, and `Stands.can_send`:
+  each of them has a packet to send.
+- **A tick and a frame (`Tick.lean`, `Send.lean`, `Frame.lean`).**
+  `tick_spec` and `frame_spec` are about `host::pair::tick` and
+  `host::pair::frame`. A tick is `SwiftSpec.onTick`, and no packet leaves
+  with it. A frame leaves when the card of the host has chosen the sender
+  ([Card](../Card/Spec.lean)). It is `SwiftSpec.onFrame`: the next packet
+  (`emit_spec`), and then the next turn as of the end of the packet. Both
+  theorems give the row of the trace too, and the sender still stands.
+- **No sender is left behind (`Served.lean`).** A sender with data left
+  and nothing on its way gets no ACK. `settle_served`: after each step it
+  waits at the card or it has a tick, unless its turn comes after the end
+  of the run.
 - **A NACK that reports a loss cuts the window (`Loss.lean`).**
   `cut_for_loss_refines` links the code to `cutForLoss`, for the first
   timeout and for a `SwiftNack`. `nack_cuts_window` is the rule for one
