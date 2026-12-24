@@ -258,9 +258,11 @@ theorem threads : Threads (T := T) (U := U) c p S := by
       cases is : least v with
       | none => rw [is] at this; exact absurd ⟨k, inside, e, here, rfl⟩ (this _)
       | some t => rw [is] at this; exact ⟨t, (minima t).mpr ⟨v, is⟩, this.2 _ ⟨k, inside, e, here, rfl⟩⟩
-  obtain ⟨z, z', merged, rounds, final⟩ := all_rounds push links fits leading finish between
+  obtain ⟨z, z', merged, rounds, final, deals⟩ := all_rounds push links fits leading finish between
   rw [Merged.nil merged] at rounds
-  refine ⟨z', rounds, final, ?_⟩
+  suffices got : last.lps.val.Perm ((List.finRange n.val).flatMap fun w => (ends w).lps.val) by
+    refine ⟨z', rounds, final, got, (got.map _).trans (.trans (.of_eq ?_) deals.symm)⟩
+    rw [List.map_flatMap]; rfl
   -- the LPs
   have none₀ : rs₀.flatMap brings = [] := List.flatMap_eq_nil_iff.mpr fun r mem => by
     obtain ⟨v, _, rfl⟩ := List.mem_map.mp (readies.mem_iff.mp mem); rfl

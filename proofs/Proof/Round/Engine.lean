@@ -84,7 +84,7 @@ variable [Ord M] {SPRAY SWIFT : Bool} {d : Driver A Start.State Y} {sides : Side
 
     The serial engine starts with the state `x` that `new` returns, and it makes the calls `log` until its queue is `last` and its state `final`. The loader of the multicore engine returns the LPs `lps`.
     They are dealt to `n` workers (`Dealt`). Each worker runs a thread, the coordinator runs another, and each of them returns `Ok`. Then the LPs of all workers together have the last state of the serial
-    engine, and the coordinator has these LPs. -/
+    engine, and the coordinator has these LPs, one for each node of the image. -/
 theorem accepted_threads (a : Accepted false SPRAY SWIFT im last') (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
     -- the serial engine
     (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first false SPRAY c d sides im x log).setting.image}
@@ -110,7 +110,7 @@ theorem accepted_threads (a : Accepted false SPRAY SWIFT im last') (packets : im
     let r := (Start.first false SPRAY c d sides im x log).setting
     ∃ y : Node → Start.State, (∀ lp ∈ lps.val, y lp.node = lp.transitions) ∧
       ∃ after z, Point r last final final after [] ∧ Whole c.marks (Left r) (pinOf lps.val) (x, y) final after.pending [] z ∧ (∀ w, Holds c p (workers w) z (pinOf lps.val)) ∧
-        coordinator.lps.val.Perm ((List.finRange n.val).flatMap fun w => (workers w).lps.val) := by
+        coordinator.lps.val.Perm ((List.finRange n.val).flatMap fun w => (workers w).lps.val) ∧ (coordinator.lps.val.map (·.node)).Perm im.nodes.val := by
   intro r
   obtain ⟨_, V⟩ := SetupProof.passed_of a
   have start : Start.Starts im mode x := new_starts packets wire new
