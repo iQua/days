@@ -396,15 +396,14 @@ impl TransitionState<'_> {
         let FlowGeneratorKind::Swift(mut sender) = generator.kind else {
             return Err(unknown);
         };
-        if !crate::swift::live_timeout(&sender, generator.bytes_emitted, parent.key.time_ns)
+        if !crate::swift::live_timeout(&sender, parent.key.time_ns)
             || sender.pacing_timer_payload != parent.payload
         {
             return Ok(false);
         }
         let waited = card::waits(generator);
         let before = sender;
-        let (deadline, tick_ns) =
-            swift::timeout(node.id, parent, flow, stop_time_ns, generator, &mut sender)?;
+        let tick_ns = swift::timeout(node.id, parent, flow, stop_time_ns, generator, &mut sender)?;
         if full {
             *record = Some(swift::sender_row(
                 parent.key,
@@ -422,7 +421,7 @@ impl TransitionState<'_> {
             parent,
             parent.payload,
             tick_ns,
-            Some(deadline),
+            None,
             state.port.next_origin_seq,
             children,
         )?;

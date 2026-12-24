@@ -280,7 +280,7 @@ pub(super) fn feedback(
     })
 }
 
-/// Applies one live Swift retransmission timeout at `now_ns`. Returns the new deadline and the tick.
+/// Applies one live Swift retransmission timeout at `now_ns`. Returns the tick.
 #[inline(always)]
 pub(super) fn timeout(
     node: NodeId,
@@ -289,14 +289,12 @@ pub(super) fn timeout(
     stop_time_ns: u64,
     generator: &mut FlowGeneratorState,
     sender: &mut SwiftGenerator,
-) -> Result<(u64, Option<u64>), ExecutionError> {
+) -> Result<Option<u64>, ExecutionError> {
     let now_ns = parent.key.time_ns;
-    let deadline = match crate::swift::on_timeout(sender, generator.bytes_emitted, now_ns) {
-        Ok(deadline) => deadline,
-        Err(refusal) => return Err(refusal_error(refusal, node, flow, parent.payload)),
-    };
-    let tick = settle(generator, sender, now_ns, stop_time_ns)?;
-    Ok((deadline, tick))
+    if let Err(refusal) = crate::swift::on_timeout(sender, now_ns) {
+        return Err(refusal_error(refusal, node, flow, parent.payload));
+    }
+    settle(generator, sender, now_ns, stop_time_ns)
 }
 
 pub(super) struct DataOut {

@@ -748,6 +748,14 @@ pub const fn window_open(sender: &SwiftGenerator) -> bool {
     in_flight_packets(sender) < allowed_packets(effective_cwnd_q16(sender))
 }
 
+/// Whether something is on its way to the receiver. The retransmission timer runs exactly then: it
+/// starts when a packet leaves, and nothing is on its way between a timeout and that packet
+/// (Falcon §9, §9.1.5).
+#[inline(always)]
+pub const fn on_its_way(sender: &SwiftGenerator) -> bool {
+    sender.snd_una < sender.next_psn
+}
+
 /// The next turn of a sender: the gap after its last packet (Swift Algorithm 1, Falcon §10.3.5).
 /// Without a gap it may send at once. `None` on overflow.
 #[inline(always)]
@@ -1017,7 +1025,6 @@ struct SwiftFrontierOutcome {
 /// Applies EWMA delay smoothing and cumulative frontier / RTO updates on non-stale feedback.
 fn apply_feedback_frontier(
     sender: &mut SwiftGenerator,
-    bytes_emitted: u64,
     kind: SwiftFeedbackKind,
     acknowledgment: u64,
     sample: SwiftFeedbackSample,
@@ -1052,7 +1059,7 @@ fn apply_feedback_frontier(
         0
     };
     let fresh = acknowledgment > old_una || (is_nack && acknowledgment == old_una);
-    let outstanding_before = old_una < bytes_emitted;
+    let on_its_way_before = on_its_way(sender);
     if fresh {
         sender.snd_una = new_una;
         if is_nack || sender.next_psn < new_una {
@@ -1062,10 +1069,10 @@ fn apply_feedback_frontier(
     let mut superseded_rto_ns = None;
     let mut new_rto_ns = None;
     if fresh && sender.rto_ns > 0 {
-        if outstanding_before {
+        if on_its_way_before {
             superseded_rto_ns = Some(sender.rto_deadline_ns);
         }
-        if sender.snd_una < bytes_emitted {
+        if on_its_way(sender) {
             let deadline = now_ns
                 .checked_add(sender.rto_ns)
                 .ok_or(SwiftRefusal::TimeOverflow)?;
@@ -1155,14 +1162,7 @@ pub fn on_feedback(
             fabric_delay_ns: None,
         });
     }
-    let frontier = apply_feedback_frontier(
-        sender,
-        bytes_emitted,
-        kind,
-        header.acknowledgment,
-        sample,
-        now_ns,
-    )?;
+    let frontier = apply_feedback_frontier(sender, kind, header.acknowledgment, sample, now_ns)?;
     if sender.snd_una >= sender.total_bytes {
         return Ok(SwiftFeedbackResult {
             superseded_rto_ns: frontier.superseded_rto_ns,
@@ -1184,18 +1184,14 @@ pub fn on_feedback(
 
 /// Whether a retransmission timeout event at `now_ns` is live for `sender`.
 #[inline(always)]
-pub const fn live_timeout(sender: &SwiftGenerator, bytes_emitted: u64, now_ns: u64) -> bool {
-    sender.rto_ns > 0 && sender.snd_una < bytes_emitted && sender.rto_deadline_ns == now_ns
+pub const fn live_timeout(sender: &SwiftGenerator, now_ns: u64) -> bool {
+    sender.rto_ns > 0 && on_its_way(sender) && sender.rto_deadline_ns == now_ns
 }
 
-/// Applies a live Swift retransmission timeout at `now_ns` (Falcon §10.3.2). Returns the new
-/// deadline.
-pub fn on_timeout(
-    sender: &mut SwiftGenerator,
-    bytes_emitted: u64,
-    now_ns: u64,
-) -> Result<u64, SwiftRefusal> {
-    if !live_timeout(sender, bytes_emitted, now_ns) {
+/// Applies a live Swift retransmission timeout at `now_ns` (Falcon §10.3.2). The next
+/// packet starts the timer again.
+pub fn on_timeout(sender: &mut SwiftGenerator, now_ns: u64) -> Result<(), SwiftRefusal> {
+    if !live_timeout(sender, now_ns) {
         return Err(SwiftRefusal::InvalidState);
     }
     if now_ns > SWIFT_MAX_TIME_NS {
@@ -1227,9 +1223,6 @@ pub fn on_timeout(
     } else {
         sender.min_rto_ns
     };
-    let deadline_next = now_ns
-        .checked_add(rto_next)
-        .ok_or(SwiftRefusal::TimeOverflow)?;
     let eff = if fab.fcwnd_q16 <= sender.ncwnd_q16 {
         fab.fcwnd_q16
     } else {
@@ -1239,14 +1232,14 @@ pub fn on_timeout(
 
     sender.next_psn = sender.snd_una;
     sender.rto_ns = rto_next;
-    sender.rto_deadline_ns = deadline_next;
+    sender.rto_deadline_ns = 0;
     sender.fcwnd_q16 = fab.fcwnd_q16;
     sender.fabric_marker_ns = fab.fabric_marker_ns;
     sender.inter_packet_gap_ns = ipg;
     sender.retransmit_count = retx_count;
     sender.in_retransmit = true;
 
-    Ok(deadline_next)
+    Ok(())
 }
 
 /// The data packet of a Swift sender.
@@ -1271,7 +1264,7 @@ pub fn emit(
     let psn = sender.next_psn;
     let size = packet_size(sender.mtu_bytes, sender.total_bytes, psn);
     let retransmission = psn < *bytes_emitted;
-    let outstanding_before = sender.snd_una < *bytes_emitted;
+    let on_its_way_before = on_its_way(sender);
     let next_psn = psn + size;
     if !retransmission {
         let next_pkts = packets_emitted
@@ -1280,7 +1273,7 @@ pub fn emit(
         *bytes_emitted = next_psn;
         *packets_emitted = next_pkts;
     }
-    let rto_timer_ns = if sender.rto_ns > 0 && !outstanding_before {
+    let rto_timer_ns = if sender.rto_ns > 0 && !on_its_way_before {
         let deadline = now_ns
             .checked_add(sender.rto_ns)
             .ok_or(SwiftRefusal::TimeOverflow)?;
