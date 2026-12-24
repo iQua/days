@@ -3,7 +3,7 @@ import Proof.Round.Hpcc.Workers
 
 /-! # Worker 0 of the run with HPCC, the first round
 
-Worker 0 opens, runs its first round up to 80 ns, and takes the batch that it sent to itself: host 0 emits the first packet and starts to send it to port 3. -/
+Worker 0 opens, runs its first round up to 80 ns, and takes the batch that it sent to itself: host 0 builds the first packet and starts to send it to port 3. -/
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof FelProof FelProof.Live
 open DispatchProof

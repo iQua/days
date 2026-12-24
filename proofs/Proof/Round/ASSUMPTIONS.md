@@ -78,7 +78,7 @@ The main theorem joins these parts:
   the worker of the host handles the pacing timer with the handlers for Swift, puts the sender into the line at the card, and puts the pinned timer packet back. Then the start builds the first
   Swift packet, marks it as departed and sends it to a switch port, whose worker enters it. The run has only this one round: no receiver of Swift and no switch port handles an event in it.
 - `hpcc_multicore` ([Hpcc/Case.lean](Hpcc/Case.lean)): the whole of `accepted_multicore` with `HPCC = true`, for the image of `tests/accept/Hpcc.toml` with its stop at 1499 ns
-  ([HpccShort.lean](../Accept/Images/HpccShort.lean)). It has one queue pair and six LPs. Lean evaluates the seven steps of the serial driver, and the shipped loops of two workers and of the
+  ([HpccShort.lean](../Accept/Images/HpccShort.lean)). It has one queue pair and six LPs. Lean evaluates the six steps of the serial driver, and the shipped loops of two workers and of the
   coordinator, so the case is one for `ThreadCode.threads` too. In the second round, a switch port of worker 0 starts to send a packet and makes a telemetry record for the next port, which is
   at worker 1. `record_travels` says that the record goes through a batch, and that worker 1 installs it: the table of the port is empty at the start and has this record at the end, as in the serial
   engine.

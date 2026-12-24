@@ -223,7 +223,7 @@ theorem hpcc_multicore :
     let r := (launch false compiled 1500#u64 start.state log (HPCC := true)).setting
     ∃ w after, Rounds r.c.marks true false compiled.nodes.val pinned' (some 80#u64) 1500#u128 (seats r.c.marks) w ∧
       Holds r.c shares end₀.2.1 w pinned' ∧ Holds r.c shares end₁.2.1 w pinned' ∧
-      RoundProof.Point r seven.out seven.state seven.state after [] ∧ Whole r.c.marks (Left r) pinned' (start.state, locals) seven.state after.pending [] w := by
+      RoundProof.Point r six.out six.state six.state after [] ∧ Whole r.c.marks (Left r) pinned' (start.state, locals) six.state after.pending [] w := by
   intro r
   have new : scalar.TransitionState.new compiled .Summary = ok (.Ok start.state) := by
     have run := start.state_eq
@@ -253,10 +253,10 @@ def records_of (x : Start.State) : List hpcc.HpccPacketInt := x.switch_states.va
 /-- **The record goes through a batch and is installed at the barrier.** Worker 0 sent the batch `across` to worker 1, and it carries one record. Worker 1 received it. Port 4 had no record at the start, and it
     has this one at the end, as at the end of the serial run. -/
 theorem record_travels : (1#usize, across) ∈ end₀.2.2.out ∧ .Batch across ∈ end₁.2.2.heard ∧ telemetry across = [record] ∧
-    records_of local4 = [] ∧ (end₁.2.1.lps.val.map fun lp => records_of lp.transitions) = [[], [record.record], []] ∧ records_of seven.state = [record.record] := by
+    records_of local4 = [] ∧ (end₁.2.1.lps.val.map fun lp => records_of lp.transitions) = [[], [record.record], []] ∧ records_of six.state = [record.record] := by
   refine ⟨List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)), List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)), ?_, ?_, ?_, ?_⟩
   · change (v [record]).val = _
     exact vec_lit _ rfl
-  all_goals simp [records_of, local4, end₁, taken₂_state0, local1, local5, seven.state, vec_lit, record]
+  all_goals simp [records_of, local4, end₁, taken₂_state0, local1, local5, six.state, vec_lit, record]
 
 end DispatchProof.Accept.Hpcc.Whole

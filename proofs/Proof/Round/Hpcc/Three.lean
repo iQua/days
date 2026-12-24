@@ -1,6 +1,6 @@
 import Proof.Round.Hpcc.Two
 
-/-! # The serial engine with HPCC: the host sends its second packet -/
+/-! # The serial engine with HPCC: the host sends its second packet, and port 3 sends the first one on, with a telemetry record -/
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live FelProof.Live.Lists
 open DispatchProof Model Completion SwitchArm Assembly Start
