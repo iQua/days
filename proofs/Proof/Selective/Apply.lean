@@ -180,7 +180,8 @@ private theorem ack_parts {g r s hdr} {now : U64} {u : SelectiveAckUpdate} {r1 s
     let c := selectiveConfig r s ack
     a.cackPsn = frontierBytes c.sender.mtuBytes c.sender.totalBytes a.cackOrd ∧
     legalAckAnchor a.cackOrd a.triggerOrd a.sackBaseOrd s.high_ord.val c.reorderPackets = true ∧
-    u.old_snd_una = r.snd_una ∧ SenderInv g r1 s1 ∧ CursorLeMin s1 ∧ Applied r r1 s s1 ∧
+    (u.old_snd_una = r.snd_una ∧ u.trigger_ord.val = (ackOf r hdr).triggerOrd ∧ u.trigger_ord.val < s.high_ord.val ∧
+      (u.trigger_ord.val : Int) = (ackOf r hdr).cackOrd + hdr.trigger_offset.val) ∧ SenderInv g r1 s1 ∧ CursorLeMin s1 ∧ Applied r r1 s s1 ∧
     (s.exhausted = true → r1 = r ∧ s1 = s ∧ u.una_advanced = false ∧ u.superseded_deadline_ns = none ∧
       u.armed_deadline_ns = none) ∧
     (s.exhausted = false →
@@ -245,7 +246,10 @@ private theorem ack_parts {g r s hdr} {now : U64} {u : SelectiveAckUpdate} {r1 s
     have header : ackOf r hdr = ⟨cack.val, hdr.acknowledgment.val, trig.val, base.val, hdr.sack_bitmap.val, hdr.ce_echo⟩ := by
       simp only [ackOf, ← named, baseAt, ← trigAt, Int.toNat_natCast]
     simp only [header]
-    refine ⟨by rw [named]; exact whole.symm, legal, old, inv, cur, ?_, fun ended => ?_, fun live => ?_⟩
+    have near : trig.val < s.high_ord.val := by
+      simp only [legalAckAnchor, Bool.and_eq_true, decide_eq_true_eq] at legal
+      exact legal.1.1.1.1.2
+    refine ⟨by rw [named]; exact whole.symm, legal, ⟨old.1, by rw [old.2], by rw [old.2]; exact near, by rw [old.2]; exact trigAt⟩, inv, cur, ?_, fun ended => ?_, fun live => ?_⟩
     · cases ended : s.exhausted with
       | true =>
         rw [ended] at post
@@ -314,7 +318,8 @@ theorem ack_applied {g r s hdr} {now : U64} {u : SelectiveAckUpdate} {r1 s1} (ac
     (cursor : CursorLeMin s) (run : apply_selective_ack r s hdr now = ok (.Ok (some u), r1, s1)) :
     applyAck (selectiveConfig r s ack) now.val (ackOf r hdr) (selectiveSenderState g r s) =
       some (applied g r s r1 s1, ⟨u.superseded_deadline_ns.map UScalar.val, u.armed_deadline_ns.map UScalar.val⟩) ∧
-    SenderInv g r1 s1 ∧ CursorLeMin s1 ∧ Applied r r1 s s1 ∧ u.old_snd_una = r.snd_una ∧ s1.exhausted = s.exhausted ∧
+    SenderInv g r1 s1 ∧ CursorLeMin s1 ∧ Applied r r1 s s1 ∧ (u.old_snd_una = r.snd_una ∧ u.trigger_ord.val = (ackOf r hdr).triggerOrd ∧ u.trigger_ord.val < s.high_ord.val ∧
+      (u.trigger_ord.val : Int) = (ackOf r hdr).cackOrd + hdr.trigger_offset.val) ∧ s1.exhausted = s.exhausted ∧
       s.una_ord.val ≤ s1.una_ord.val := by
   obtain ⟨whole, legal, old, inv, cur, same, ended, live⟩ := ack_parts ack h cursor run
   cases on : s.exhausted with
