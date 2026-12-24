@@ -75,6 +75,9 @@ def owns (net : image.SimulationImage) (n : Node) (f : event.FlowId) : Bool :=
 def selects (net : image.SimulationImage) (n : Node) : Bool :=
   hosts n && (net.host_states.val[(home n).val]?).any (·.roce_selective.isSome)
 
+/-- The store of a worker that finds the state of its host also finds the stage index of it. -/
+def Level (h : scalar.HostStore) : Prop := (HostArm.states h)[0]? = (seats h 0).map (·.1)
+
 /-- Each flow that the index of the host finds starts there. -/
 def Finds (net : image.SimulationImage) (n : Node) (h : scalar.HostStore) : Prop :=
   ∀ s i, seats h 0 = some (s, i) → ∀ f p, stage_index.KeyedList.first_position i.index.generators_by_flow f = ok (some p) → owns net n f = true
@@ -170,6 +173,7 @@ structure Part (n : Node) (g l : State) : Prop where
   segments : l.tcp_sent_segments = TcpLedger.slice (owns g.image n) g.tcp_sent_segments
   sorted : TcpLedger.Ordered g.tcp_sent_segments.entries
   finds : Finds g.image n l.hosts
+  level : Level l.hosts
   scales : n.kind = .Host → swifts g.hosts (home n).val = swifts l.hosts 0
 
 /-! ## Records -/
@@ -212,6 +216,7 @@ structure Twin (n : Node) (A : Nat → Prop) (o : State × State) (g l : State) 
   aside : ∀ keep : event.FlowId → Bool, (∀ f, owns g.image n f = true → keep f = false) →
     TcpLedger.slice keep g.tcp_sent_segments = TcpLedger.slice keep o.1.tcp_sent_segments
   finds : Finds g.image n l.hosts
+  level : Level l.hosts
   scales : n.kind = .Host → swifts g.hosts (home n).val = swifts l.hosts 0
   scaled : swifts g.hosts = swifts o.1.hosts
   timers : Grew o.1.superseded_timers.val o.2.superseded_timers.val g.superseded_timers.val l.superseded_timers.val
