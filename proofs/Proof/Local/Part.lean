@@ -86,10 +86,9 @@ def Level (h : scalar.HostStore) : Prop := (HostArm.states h)[0]? = (seats h 0).
 def Finds (net : image.SimulationImage) (n : Node) (h : scalar.HostStore) : Prop :=
   ∀ s i, seats h 0 = some (s, i) → ∀ f p, stage_index.KeyedList.first_position i.index.generators_by_flow f = ok (some p) → owns net n f = true
 
-/-- The delay tables and the places of the Swift pairs at host `i`. A store without Swift has none. -/
-def swifts (h : scalar.HostStore) (i : Nat) : (Nat → Option swift.SwiftScaleTable) × List Usize :=
-  (fun p => ((HostArm.swiftTables h).bind fun t => t.1[i]?).bind fun v => v.val[p]?.join,
-    (((HostArm.swiftTables h).bind fun t => t.2[i]?).map (·.val)).getD [])
+/-- The delay tables of the Swift pairs at host `i`. A store without Swift has none. -/
+def swifts (h : scalar.HostStore) (i : Nat) (p : Nat) : Option swift.SwiftScaleTable :=
+  ((HostArm.swiftTables h).bind (·[i]?)).bind fun v => v.val[p]?.join
 
 /-- The store has tables for Swift: the host has a sender or a receiver of Swift. A worker takes its dispatcher from this. -/
 def swifted (l : State) : Bool := match l.hosts with
@@ -343,7 +342,7 @@ structure Twin (n : Node) (A : Owned) (o : State × State) (g l : State) : Prop 
   finds : Finds g.image n l.hosts
   level : Level l.hosts
   scales : n.kind = .Host → swifts g.hosts (home n).val = swifts l.hosts 0
-  /-- No call changes the delay tables and the places of the Swift pairs. -/
+  /-- No call changes the delay tables of the Swift pairs. -/
   tables : HostArm.swiftTables g.hosts = HostArm.swiftTables o.1.hosts ∧ HostArm.swiftTables l.hosts = HostArm.swiftTables o.2.hosts
   rests : ∀ p ∈ queued l, A.busy p ∨ Idle l p
   timers : Grew o.1.superseded_timers.val o.2.superseded_timers.val g.superseded_timers.val l.superseded_timers.val

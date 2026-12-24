@@ -237,33 +237,29 @@ theorem Senders.missing {flow} {gh lh : scalar.HostStore} (one : gh = g.hosts) (
 
 abbrev View := core.result.Result (scalar.HostView × stage_index.HostStageIndex) scalar.ExecutionError
 abbrev likeView (i : stage_index.HostStageIndex) : View → View → Prop
-  | .Ok a, .Ok b => ∃ ps, b = ({ a.1 with packets := ps }, a.2) ∧ a.2.generators_by_flow = i.generators_by_flow
+  | .Ok a, .Ok b => b = a ∧ a.2.generators_by_flow = i.generators_by_flow
   | _, _ => False
-abbrev queueView : View → Library.Ids
-  | .Ok a => a.1.queue
-  | _ => ⟨[], 0⟩
 
 /-- Each flow that the index finds starts at `n`. -/
 def Sends (n : Node) (o : State × State) (i : stage_index.HostStageIndex) : Prop :=
   ∀ f p j, stage_index.HostStageIndex.first_generator i f = ok (some p, j) → owns o.1.image n f = true
 
+/-- The view has neither the queue nor the packets, so the queue `q` of the host stays. -/
 inductive Views (n : Node) (o : State × State) (g l : State) : View × (View → State) → View × (View → State) → Prop
-  | host {gen st rec q serv pend next seq sent got link pfc rr rs sr i h h'} : Sends n o i → Borrow n g.hosts l.hosts q (likeView i) queueView h h' →
-      Views n o g l (.Ok (⟨gen, st, rec, q, serv, pend, next, seq, g.packets, sent, got, link, pfc, rr, rs, sr⟩, i), fun r => { g with hosts := h r })
-        (.Ok (⟨gen, st, rec, q, serv, pend, next, seq, l.packets, sent, got, link, pfc, rr, rs, sr⟩, i), fun r => { l with hosts := h' r })
+  | host {v q i h h'} : Sends n o i → Borrow n g.hosts l.hosts q (likeView i) (fun _ => q) h h' →
+      Views n o g l (.Ok (v, i), fun r => { g with hosts := h r }) (.Ok (v, i), fun r => { l with hosts := h' r })
   | left {e k y} : Views n o g l (.Err e, k) y
   | right {e k x} : Views n o g l x (.Err e, k)
 
-theorem Views.of {gen st rec q serv pend next seq sent got link pfc rr rs sr i k k'} (own : Sends n o i) (K : Hosts g k) (K' : Hosts l k')
-    (B : Borrow n g.hosts l.hosts q (likeView i) queueView (fun r => (k r).hosts) (fun r => (k' r).hosts)) :
-    Views n o g l (.Ok (⟨gen, st, rec, q, serv, pend, next, seq, g.packets, sent, got, link, pfc, rr, rs, sr⟩, i), k)
-      (.Ok (⟨gen, st, rec, q, serv, pend, next, seq, l.packets, sent, got, link, pfc, rr, rs, sr⟩, i), k') := by
+theorem Views.of {v q i k k'} (own : Sends n o i) (K : Hosts g k) (K' : Hosts l k')
+    (B : Borrow n g.hosts l.hosts q (likeView i) (fun _ => q) (fun r => (k r).hosts) (fun r => (k' r).hosts)) :
+    Views n o g l (.Ok (v, i), k) (.Ok (v, i), k') := by
   rw [K.eq, K'.eq]; exact .host own B
 
 @[agree] theorem view_agree (T : Twin n A o g l) : Agree (Views n o g l) (scalar.TransitionState.host_parts_mut g n) (scalar.TransitionState.host_parts_mut l n) := by
   unfold scalar.TransitionState.host_parts_mut
   walk
   · refine .of (fun _ _ _ hit => owned ‹_› ‹_› hit) (by rintro (_ | _) <;> rfl) (by rintro (_ | _) <;> rfl) ⟨_, _, _, _, ‹_›, ‹_›, rfl, ?_⟩
-    rintro (_ | _) (_ | _) h <;> first | exact h.elim | (obtain ⟨_, h, keep⟩ := h; cases h; exact ⟨_, _, rfl, rfl, keep, rfl⟩)
+    rintro (_ | _) (_ | _) h <;> first | exact h.elim | (obtain ⟨h, keep⟩ := h; cases h; exact ⟨_, _, rfl, rfl, keep, rfl⟩)
 
 end LocalProof
