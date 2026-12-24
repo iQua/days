@@ -240,6 +240,14 @@ fn stageless_windowless_plans_keep_their_bytes() {
             .flat_map(|host| &host.generators)
             .filter(|g| matches!(g.kind, days_executor::FlowGeneratorKind::Tcp(_)))
             .count();
+        // Without a constant-rate or TCP sender, no flow has its former two 80-byte ring records.
+        let paced_only = tcp_senders == 0
+            && !image
+                .host_states
+                .iter()
+                .flat_map(|host| &host.generators)
+                .any(|g| matches!(g.kind, days_executor::FlowGeneratorKind::Constant(_)));
+        let unused_ring_bytes = usize::from(paced_only) * image.flows.len() * 2 * 80;
         let unused_ledger_bytes = (image.flows.len() - tcp_senders) * 5 * size_of::<u64>();
         for ((backend, exact), (_, legacy)) in exact_plans(&image)
             .into_iter()
@@ -250,7 +258,8 @@ fn stageless_windowless_plans_keep_their_bytes() {
                 - staging_bytes(&legacy)
                 - shared_route_savings_bytes(&image)
                 - image.nodes.len() * (29 - 8) * size_of::<u64>()
-                - unused_ledger_bytes;
+                - unused_ledger_bytes
+                - unused_ring_bytes;
             assert_eq!(
                 plane_words(&exact, "remote_staging"),
                 1,
