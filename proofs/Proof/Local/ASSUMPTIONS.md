@@ -2,7 +2,7 @@
 
 A worker of the multicore engine calls the same event handlers as the serial engine, on a state that
 holds one LP: `local_node = some n`, and the tables of `n` at slot 0. This folder proves, for all nine
-handlers, that such a call does what the serial call does, in runs without spraying, HPCC and Swift.
+handlers, that such a call does what the serial call does, in runs without HPCC and Swift.
 It says nothing yet about a whole multicore run.
 
 ## What is proved
@@ -36,7 +36,14 @@ go-back-N or selective repeat, of a DCQCN sender, of a sender with a rate, and t
 collective), a retransmission timeout of TCP and of a queue pair, and the start of a transmission.
 [PairCase.lean](PairCase.lean) has one state from which five calls start: a pacing timer and a timeout with selective repeat, a start,
 and at a host without selective repeat the first packet of a constant source and an arrival. No call of a DCQCN sender, of a sender
-with a rate, or of the stages of a collective is evaluated.
+with a rate, or of the stages of a collective is evaluated there.
+
+All nine cover a run with spraying. When a data packet of a sprayed flow starts, its host chooses a path and keeps the
+choice in a table; each switch on the way reads it, and the last node drops it. The serial engine has one table of flows and one of
+choices. A worker has the flows that its host sends and the choices of the packets in its own table. `Sprays` in `Part` says how
+they belong together. [SprayCase.lean](SprayCase.lean) has a state of a run with spraying from which five calls start: a packet that gets its choice
+from a constant source, one that gets it from a pacing timer, the start of a packet that waits with its choice, an arrival at
+a switch where the choice decides the port, and an arrival at a host, where the choice is dropped. No call that carries the choice of a packet back in an acknowledgment is evaluated.
 
 ## Limits of the statements
 
@@ -49,17 +56,17 @@ with a rate, or of the stages of a collective is evaluated.
 - **`share`, `away` and `fresh` are premises.** They must follow from an invariant of the whole round:
   - For each packet, the serial count of its transmissions is the sum of the counts at all workers. This gives `share`.
   - While an arrival of a packet at `m` is pending, each worker other than `m` that has the packet transmits it.
-    This gives `away`. **It does not hold yet for four kinds of packets**: pauses, resumes, credit returns and stage
-    notices. No port transmits them. The worker that sends one enters it into its table with the count 0, copies it into
-    the message to the other worker, and never removes its own entry. The serial engine has one entry, and removes it when
-    the packet is consumed. So after such an arrival the sender has a packet that the serial state lacks, and `Part` of
-    the sender is false. No result depends on these entries: nothing reads them again, and the final gathering of the
-    states leaves them out. But they stay in memory for the whole run. The engine will change: the sender will release
-    the entry when it writes the message, if the count is 0 and the packet is not pinned. Then `away` holds for these
-    packets too, because the sender no longer has them. Until then, the theorems with the ending `_elsewhere`
-    say nothing about the arrival of such a packet from another worker.
-  - A worker takes a received packet into its table with the count 0, and refuses one that it has already. This
-    gives `fresh`.
+    This gives `away`. A packet that a port sends is in transmission when its arrival is scheduled. Pauses, resumes, credit
+    returns and stage notices are not: no port transmits them. The worker that sends one enters it into its table with the count 0,
+    copies it into the message to the other worker, and releases its own entry (`hand_over` in `residency.rs`). After that it does not have
+    the packet, so `away` holds for these kinds too. `StoreProof.hand_over_refines` says what the call does to the table,
+    and `Part.hands` that `Part` still holds after it. A pinned packet is the exception: its entry stays with the count 0. Pinned are the
+    tokens of pacing timers, and the packets of the image that no pending event names, except a completion. No handler
+    sends one of these to another node: a token stays with its sender, and the others neither wait in a queue nor arrive. This is an argument about the
+    code and not yet a theorem.
+  - A worker takes a received packet into its table with the count 0. If it has the packet already, it accepts it when the
+    descriptor is the same, whatever the count is (`install_packet` in `scalar.rs`). So nothing at the receiver gives `fresh`. In
+    a statement about a round it follows from the fact behind `away`, if that also says that the worker of `m` does not transmit the packet.
 - **`out`: a packet that arrives does not wait at the host.** The arrival takes the packet out of the worker's
   table, and `Part` says that each waiting packet is there. The two queues are equal, so this is a fact about the serial state alone, and
   the serial proofs have it (`away` in [ArrivalArm.lean](../Dispatch/ArrivalArm.lean)).
@@ -67,7 +74,7 @@ with a rate, or of the stages of a collective is evaluated.
   worker's packet then no longer waits. The two queues are equal, so this is a fact about the serial state alone. The serial
   proofs have it (`Nodup` in [Queues.lean](../Dispatch/Queues.lean)).
 - **The packet of an event that a host makes for itself.** The premises `fresh` and `away` also stand in the theorems about
-  `host_packet_arrival` and the pacing timer, but no message brings this packet:
+  `host_packet_arrival` and the pacing timer (`absent` in the place of `away`), but no message brings this packet:
   - The first packet of a source and the packet of a stage timer were never started, so their count is 0, and only the
     worker of their host has them. An invariant of the round must say this about packets that wait for an event of their host.
   - The token of a queue pair stays with its sender. A call for the token does not own it, so it needs neither premise.
@@ -83,9 +90,28 @@ with a rate, or of the stages of a collective is evaluated.
   packet, and puts it back after the handler. The theorems are about the handler alone. The theorem about rounds must show that the serial engine still has a packet that was put back.
 - **Taking a received packet into the table** is not covered. There the copy in the message must equal the serial
   packet, because `Part` asks for an exact copy of a packet that the worker does not transmit.
-- **No spraying: the premise `g.spray = none`.** All theorems about a handler have it (each name with the ending
-  `_same` or `_elsewhere`), and `Part.twin`. `Part`, `Twin.part` and `Twin.keeps` do not need it. `Part` has a clause for the
-  sprayer (`Sprays`), which no theorem uses yet.
+- **What a run with spraying adds.** The two engines run the same variant of a handler, so the constant `SPRAY` is the same in
+  both calls, and it is set exactly if the state has a sprayer (`on`). There are five more premises. In a run without spraying they are all trivial:
+  - `ready`: a data packet of a sprayed flow that waits at the host, or that the switch has, has its choice in the serial table. Without a choice, both
+    engines take the route of the image. But a worker looks only into its own table, so the two could differ in what they do later.
+    The serial proofs have this (`InRun` in [InRun.lean](../Dispatch/InRun.lean)). It is a fact about the serial state alone.
+  - `plain`: a pause, a credit return or a stage notice has no choice. The handlers release these packets as in a run
+    without spraying, so a choice would stay behind. Only data packets and the
+    acknowledgments that answer them get one. This is a fact about the serial state alone.
+  - `hears`, for an arrival at a host: the flows of the image are listed by their numbers, the host has no receiver of go-back-N, and the packet is
+    no acknowledgment of go-back-N. The handlers of go-back-N also release a packet as in a run without spraying. The
+    validator refuses go-back-N together with spraying, and it checks the list of flows. The first two hold for the whole run if they hold in the image.
+    That no such acknowledgment is on the way needs an invariant of the serial run.
+  - `starts`, for the first packet of a source: a data packet that starts at a host belongs to a flow of this host. The
+    validator checks it for the packets of the image, and a source makes only packets of its own flow.
+  - `bare`, for a pacing timer: the packet of the timer has no choice yet, unless it is a token. It was not sent before. The serial proofs
+    have this (`unnoted` in [InRun.lean](../Dispatch/InRun.lean)). It is a fact about the serial state alone.
+- **`absent`: a packet that starts at a host is in no table of another worker.** The theorems about the first packet of a source and about a
+  pacing timer have this premise in the place of `away`. The call may give the packet a choice, and then a worker with the
+  same packet would lack it. This is a fact about the tables of the other workers. It holds because a packet reaches another worker only by a message,
+  and the messages about a packet come after its start.
+- **What the worker does with the sprayer outside the handlers is not covered**: how a worker's tables are taken from the image,
+  the choice that a message to another worker carries, and the list of departed choices (`departed`), which `Part` leaves free.
 - **No HPCC and no Swift.** All theorems are for `HPCC = false` where a handler has this parameter, and none is about a handler of Swift.
   `Part` has a clause for the Swift tables (`scales`), which no theorem uses yet.
 
@@ -93,7 +119,8 @@ with a rate, or of the stages of a collective is evaluated.
 
 The image never changes, so these clauses hold from the start of a run if they hold there.
 
-- `owns`: flow `f` starts at host `n`. The ledger of a worker has the sent TCP segments of these flows, and
+- `owns`: flow `f` starts at host `n`, and its number fits into a machine word. The second part is always true on a machine with 64 bits, and for
+  each flow of the image, because its number is its place in a list. The ledger of a worker has the sent TCP segments of these flows, and
   exactly the serial entries. Two LPs with different ids own different flows, so a call at `m` keeps the ledger of `n`.
 - `finds`: the index of the host finds only flows that start there. The start must show it: the index is built
   from the generators, and the validator puts each generator at the source of its flow.

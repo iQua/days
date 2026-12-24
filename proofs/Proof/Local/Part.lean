@@ -2,7 +2,7 @@ import Proof.Local.Walk
 import Proof.Dispatch.HostState
 import Proof.Dispatch.Recording
 import Proof.Dispatch.TcpLedger
-import Proof.Dispatch.Choices
+import Proof.Dispatch.Facts
 
 /-! # The part of the serial state that belongs to one LP
 
@@ -20,6 +20,7 @@ namespace LocalProof
 open Aeneas Aeneas.Std Result RustTime DispatchProof
 open DispatchProof.SwitchArm (packets)
 open DispatchProof.Completion (choiceOf)
+open DispatchProof.HostArm (sprays)
 
 abbrev State := scalar.TransitionState
 abbrev Node := image.NodeDescriptor
@@ -67,9 +68,12 @@ structure Orders (n : Node) (g₀ g l : Option scalar.PfcClassOrders) : Prop whe
 
 def hosts (n : Node) : Bool := match n.kind with | .Host => true | .Switch => false
 
+/-- The number of flow `f` is a table index. It always is on a machine with 64 bits. -/
+def fits (f : event.FlowId) : Bool := decide ((UScalar.cast .Usize f : Usize).val = f.val)
+
 /-- Flow `f` starts at host `n`. -/
 def owns (net : image.SimulationImage) (n : Node) (f : event.FlowId) : Bool :=
-  hosts n && (net.flows.deref.val[(UScalar.cast .Usize f : Usize).val]?).any fun w => decide (w.source = n.id)
+  hosts n && fits f && (net.flows.deref.val[(UScalar.cast .Usize f : Usize).val]?).any fun w => decide (w.source = n.id)
 
 /-- `n` is a host with selective RoCE. -/
 def selects (net : image.SimulationImage) (n : Node) : Bool :=
@@ -132,25 +136,28 @@ def Role (n : Node) (l : State) : Prop := match n.kind with
   | .Host => vec l.switch_states 0 = none ∧ slice l.switch_queue_bytes 0 = none
   | .Switch => seats l.hosts 0 = none
 
-/-- The state that the sprayer keeps for flow `f`. -/
-def sprayed (s : scalar.SprayFlowStore) (f : event.FlowId) : Result (Option (spray.SprayFlowState × spray.SprayEpochCache)) := do
+abbrev Sprayer := Option scalar.SprayRuntime
+abbrev Path := spray.SprayFlowState × spray.SprayEpochCache
+
+/-- The state that a flow table keeps for flow `f`. -/
+def sprayed (s : scalar.SprayFlowStore) (f : event.FlowId) : Result (Option Path) := do
   let (o, _) ← scalar.SprayFlowStore.flow_mut s f
   ok o
 
-/-- The state of the sprayer: without spraying none, in both engines. With it, both have the same path
-    choice for a packet that the worker has, no choice for a packet that they do not have, and the same
-    state of a flow that starts at `n`. -/
-def Sprays (n : Node) (g l : State) : Prop := match g.spray, l.spray with
-  | none, none => True
-  | some x, some y => StoreProof.StoreInv choiceOf x.packets ∧ StoreProof.StoreInv choiceOf y.packets ∧
-      (∀ p, packets g p = none → StoreProof.storeMap choiceOf x.packets p = none) ∧
-      (∀ p, StoreProof.storeMap choiceOf y.packets p = if packets l p = none then none else StoreProof.storeMap choiceOf x.packets p) ∧
-      ∀ f, owns g.image n f = true → sprayed x.flows f = sprayed y.flows f
-  | _, _ => False
+/-- The state that the sprayer keeps for flow `f`, and the path choice that it keeps for packet `p`. Without
+    spraying there is none. -/
+def flowed (x : Sprayer) (f : event.FlowId) : Option (Result (Option Path)) := x.map (sprayed ·.flows f)
+def picked (x : Sprayer) (p : Nat) : Option scalar.SprayPacketEntry := x.bind fun r => StoreProof.storeMap choiceOf r.packets p
 
-/-- Without spraying in the serial engine, the worker has none. -/
-theorem Sprays.calm {n : Node} {g l : State} (free : g.spray = none) : Sprays n g l ↔ l.spray = none := by
-  unfold Sprays; rw [free]; cases l.spray <;> simp
+/-- The two sprayers `x` and `y`, with the packet tables `a` and `b`. Both have the same path choice for a packet that
+    the worker has, no choice for a packet that they do not have, and the same state of a flow that starts at `n`. -/
+structure Sprays (n : Node) (net : image.SimulationImage) (x y : Sprayer) (a b : Nat → Option Entry) : Prop where
+  both : y.isSome = x.isSome
+  store : ∀ r, x = some r → StoreProof.StoreInv choiceOf r.packets
+  lstore : ∀ r, y = some r → StoreProof.StoreInv choiceOf r.packets
+  lack : ∀ p, a p = none → picked x p = none
+  same : ∀ p, picked y p = if b p = none then none else picked x p
+  flows : ∀ f, owns net n f = true → flowed y f = flowed x f
 
 /-- **The state `l` of a worker is the part of the serial state `g` that belongs to LP `n`.** Without
     HPCC telemetry in flight. -/
@@ -159,7 +166,7 @@ structure Part (n : Node) (g l : State) : Prop where
   mine : l.local_node = some n
   net : l.image = g.image
   mode : l.observation_mode = g.observation_mode
-  sprays : Sprays n g l
+  sprays : Sprays n g.image g.spray l.spray (packets g) (packets l)
   role : Role n l
   selective : l.has_selective_roce = selects g.image n
   hosts : Mine n seats g.hosts l.hosts
@@ -191,14 +198,48 @@ inductive Alike : Record → Record → Prop
 def Books (o : State × State) (g l : State) : Prop :=
   ∃ es fs, List.Forall₂ Alike es fs ∧ Completion.Wrote es o.1 g ∧ Completion.Wrote fs o.2 l
 
+/-- The packets that a call owns: the one that arrives, or that starts here. -/
+structure Owned where
+  has : Nat → Prop
+  /-- The packets that start here and were not sent before. -/
+  first : Nat → Prop := fun _ => False
+instance : CoeFun Owned fun _ => Nat → Prop := ⟨Owned.has⟩
+
+/-- The call owns no packet, the packet `p` that arrived, or the packets that start here. -/
+def nothing : Owned := ⟨fun _ => False, fun _ => False⟩
+def arrival (p : event.PayloadId) : Owned := ⟨fun q => q = p.val, fun _ => False⟩
+def starting (own : Nat → Prop) : Owned := ⟨own, own⟩
+
+/-- The packet needs a path choice: it is a data packet of a sprayed flow. Then the sprayer has one. -/
+def Decided (net : image.SimulationImage) (x : Sprayer) (p : Nat) (d : Packet) : Prop := sprays net d = true → picked x p ≠ none
+
+/-- The packet was in the table before the call, but then `n` alone had it. So it may have left, and its id may have come back. -/
+def Alone (owned : Prop) (a₀ b₀ : Option Entry) : Prop := sent a₀ ≤ sent b₀ ∧ (owned ∨ ∃ x, a₀ = some x ∧ x.resident.terminal = true)
+
+/-- The packets whose path a call may read: all at a switch, and at a host those that waited when the call began. -/
+abbrev Read (n : Node) (A : Owned) (o : State × State) (p : Nat) : Prop :=
+  n.kind = .Switch ∨ ¬A p ∧ p ∈ waiting o.2 ∧ ∃ y, packets o.2 p = some y ∧ y.resident.transmitters = 0
+
+/-- Each packet whose path the call may read has its choice when the call begins. -/
+def Ready (n : Node) (A : Owned) (o : State × State) : Prop :=
+  ∀ p y, packets o.2 p = some y → Read n A o p → Decided o.1.image o.1.spray p y.descriptor
+
+/-- What a call for `n` did to the sprayer `x`, which was `o.1.spray`. A packet that was there keeps its choice, if it is still there.
+    Only a packet that starts here may get one. The flows of the other hosts stay. -/
+structure Steered (n : Node) (A : Owned) (o : State × State) (x : Sprayer) (a b : Nat → Option Entry) : Prop where
+  on : x.isSome = o.1.spray.isSome
+  kept : ∀ p x₀, packets o.1 p = some x₀ → Alone (A p) (packets o.1 p) (packets o.2 p) ∨ picked x p = picked o.1.spray p ∨ A.first p
+  others : ∀ f, fits f = true → owns o.1.image n f = false → flowed x f = flowed o.1.spray f
+  ready : Ready n A o → ∀ p y, b p = some y → Read n A o p → Decided o.1.image x p y.descriptor
+
 /-- **The two states during a call for `n`** that began in `o`. -/
-structure Twin (n : Node) (A : Nat → Prop) (o : State × State) (g l : State) : Prop where
+structure Twin (n : Node) (A : Owned) (o : State × State) (g l : State) : Prop where
   whole : g.local_node = none
   mine : l.local_node = some n
   net : l.image = g.image
   mode : l.observation_mode = g.observation_mode
-  free : g.spray = none
-  bare : l.spray = none
+  sprays : Sprays n g.image g.spray l.spray (packets g) (packets l)
+  steered : Steered n A o g.spray (packets g) (packets l)
   still : g.image = o.1.image ∧ g.observation_mode = o.1.observation_mode
   role : Role n o.2
   selective : l.has_selective_roce = selects g.image n
@@ -223,26 +264,26 @@ structure Twin (n : Node) (A : Nat → Prop) (o : State × State) (g l : State) 
   books : Books o g l
 
 /-- What two related states share, as definitional equations. -/
-@[shape] theorem Twin.shape {n : Node} {A : Nat → Prop} {o : State × State} {g l : State} (T : Twin n A o g l) :
-    ∃ g' l' : State, g = { g' with local_node := none, spray := none } ∧
-      l = { l' with local_node := some n, spray := none, image := g'.image, observation_mode := g'.observation_mode } := by
+@[shape] theorem Twin.shape {n : Node} {A : Owned} {o : State × State} {g l : State} (T : Twin n A o g l) :
+    ∃ g' l' : State, g = { g' with local_node := none } ∧
+      l = { l' with local_node := some n, image := g'.image, observation_mode := g'.observation_mode } := by
   refine ⟨g, l, ?_, ?_⟩
-  · rw [← T.whole, ← T.free]
-  · rw [← T.mine, ← T.bare, ← T.net, ← T.mode]
+  · rw [← T.whole]
+  · rw [← T.mine, ← T.net, ← T.mode]
 
 /-- A copy of a packet has the same fields, but for the congestion bit. -/
 @[shape] theorem Near.shape {a b : Packet} (h : Near a b) : ∃ e, b = { a with ecn_marked := e } := h.imp fun _ h => h.1
 
-variable {m n : Node} {A : Nat → Prop} {o : State × State} {g k g' k' l : State}
+variable {m n : Node} {A : Owned} {o : State × State} {g k g' k' l : State}
 
 theorem Mine.table {σ α : Type} {look : σ → Nat → Option α} {g l : σ} (M : Mine n look g l) : Table n look g l g l :=
   ⟨M, fun _ _ => rfl, Iff.rfl⟩
 theorem Grew.refl {α : Type} {g l : List α} : Grew g l g l := ⟨[], by simp, by simp⟩
 
-/-- A call without spraying begins. -/
-theorem Part.twin (P : Part n g l) (free : g.spray = none) (A : Nat → Prop) (fresh : ∀ p, A p → ∀ y, packets l p = some y → y.resident.transmitters = 0) : Twin n A (g, l) g l :=
+/-- A call begins. -/
+theorem Part.twin (P : Part n g l) (A : Owned) (fresh : ∀ p, A p → ∀ y, packets l p = some y → y.resident.transmitters = 0) : Twin n A (g, l) g l :=
   { P with
-    free, bare := (Sprays.calm free).mp P.sprays
+    steered := ⟨rfl, fun _ _ _ => .inr (.inl rfl), fun _ _ _ => rfl, id⟩
     still := ⟨rfl, rfl⟩, aside := fun _ _ => rfl, scaled := rfl, hosts := P.hosts.table, switches := P.switches.table, bytes := P.bytes.table
     orders := ⟨P.orders, fun _ _ _ => rfl⟩
     moved := fun p => ⟨rfl, fun _ x h => .inr ⟨x, h, rfl, rfl, rfl⟩, fun _ x h => .inr ⟨x, h, _, rfl, id⟩, fresh p, fun _ y h _ no => by cases h.symm.trans no⟩
@@ -252,7 +293,6 @@ theorem Part.twin (P : Part n g l) (free : g.spray = none) (A : Nat → Prop) (f
 /-- A call ends, and the state of the worker is still the part of the serial state. -/
 theorem Twin.part (T : Twin n A o g l) : Part n g l :=
   { T with
-    sprays := (Sprays.calm T.free).mpr T.bare
     hosts := T.hosts.mine, switches := T.switches.mine, bytes := T.bytes.mine, orders := T.orders.mine
     role := by
       have := T.role
@@ -300,13 +340,21 @@ theorem Moved.keeps {owned w : Prop} {a₀ k₀ a k b : Option Entry} (M : Moved
       exact ⟨fun _ h => by cases h; exact ⟨x, rfl, d ▸ C.near, by omega, fun z => d ▸ e ▸ C.exact z⟩,
         fun h => by obtain ⟨_, _, i, j, idle, time⟩ := H.waits h; cases i; cases j; exact ⟨_, _, rfl, rfl, idle, t.trans time⟩⟩
 
+theorem owns_fits {net f} (own : owns net n f = true) : fits f = true := by
+  unfold owns at own; simp only [Bool.and_eq_true] at own; exact own.1.2
+
 /-- **A call for another LP keeps the part of `n`.** The call for `m` took the serial state from `g` to
     `g'` and the worker of `m` from `k` to `k'`. `share`: the serial count of the transmissions of a
     packet covers those of `m` and `n` together. `away`: `n` has a packet that the call owns only
     while it transmits it. -/
-theorem Twin.keeps (T : Twin m A (g, k) g' k') (P : Part n g l) (free : g.spray = none) (apart : Apart m n)
+theorem Twin.keeps (T : Twin m A (g, k) g' k') (P : Part n g l) (apart : Apart m n)
     (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
-    (away : ∀ p, A p → ∀ y, packets l p = some y → y.resident.transmitters ≠ 0) : Part n g' l := by
+    (away : ∀ p, A p → ∀ y, packets l p = some y → y.resident.transmitters ≠ 0) (own : ∀ p, A.first p → packets l p = none) : Part n g' l := by
+  have foreign : ∀ f, owns g.image n f = true → owns g.image m f = false := fun f mine => by
+    have ids := apart.1
+    unfold owns at mine ⊢
+    cases w : (g.image.flows.deref.val[(UScalar.cast .Usize f : Usize).val]?) <;> rw [w] at mine <;> simp_all
+  have held := fun p => (T.moved p).keeps (P.held p) (share p) (away p)
   obtain ⟨h, s, b, r⟩ : ((home m).val ≠ (home n).val ∨ seats k.hosts 0 = none ∨ seats l.hosts 0 = none) ∧
       ((home m).val ≠ (home n).val ∨ vec k.switch_states 0 = none ∨ vec l.switch_states 0 = none) ∧
       ((home m).val ≠ (home n).val ∨ slice k.switch_queue_bytes 0 = none ∨ slice l.switch_queue_bytes 0 = none) ∧
@@ -318,20 +366,39 @@ theorem Twin.keeps (T : Twin m A (g, k) g' k') (P : Part n g l) (free : g.spray 
     cases i : m.kind <;> cases j : n.kind <;> simp_all
   exact { P with
     whole := T.whole, store := T.store, sorted := T.sorted
-    sprays := (Sprays.calm T.free).mpr ((Sprays.calm free).mp P.sprays)
+    sprays := { T.sprays with
+      both := P.sprays.both.trans T.steered.on.symm, lstore := P.sprays.lstore
+      flows := fun f mine => (P.sprays.flows f (T.still.1 ▸ mine)).trans (T.steered.others f (owns_fits mine) (foreign f (T.still.1 ▸ mine))).symm
+      same := fun p => by
+        rw [P.sprays.same p]
+        split
+        · rfl
+        rename_i here
+        obtain ⟨y, here⟩ := Option.ne_none_iff_exists'.mp here
+        obtain ⟨x, was, C⟩ := (P.held p).copy y here
+        rcases T.steered.kept p x was with ⟨alone, dead⟩ | stays | first
+        · exfalso
+          have share := share p
+          rw [here] at share
+          simp only [sent, Option.elim_some] at share alone
+          have idle : y.resident.transmitters = 0 := by omega
+          rcases dead with owned | ⟨_, eq, dead⟩
+          · exact away p owned y here idle
+          · cases was.symm.trans eq; simp [(C.exact idle).2] at dead
+        · exact stays.symm
+        · cases here.symm.trans (own p first) }
     selective := P.selective.trans (by rw [T.still.1])
     segments := by
       rw [P.segments, T.still.1]
-      refine (T.aside _ fun f mine => ?_).symm
-      have ids := apart.1
-      unfold owns at mine ⊢
-      rw [T.still.1] at mine
-      cases w : (g.image.flows.deref.val[(UScalar.cast .Usize f : Usize).val]?) <;> rw [w] at mine <;> simp_all
+      exact (T.aside _ fun f mine => by
+        cases other : owns g.image n f
+        · rfl
+        · rw [T.still.1] at mine; exact absurd (foreign f other) (by simp [mine])).symm
     finds := T.still.1 ▸ P.finds
     scales := fun host => (congrFun T.scaled _).trans (P.scales host)
     net := P.net.trans T.still.1.symm, mode := P.mode.trans T.still.2.symm
     hosts := T.hosts.keeps P.hosts h, switches := T.switches.keeps P.switches s, bytes := T.bytes.keeps P.bytes b
     orders := fun k q => (T.orders.other _ q ((r k).imp_left Ne.symm)).trans (P.orders k q)
-    held := fun p => (T.moved p).keeps (P.held p) (share p) (away p) }
+    held }
 
 end LocalProof

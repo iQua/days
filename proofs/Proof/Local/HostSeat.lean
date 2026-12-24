@@ -1,4 +1,4 @@
-import Proof.Local.SwitchState
+import Proof.Local.Spray
 import Proof.Dispatch.StageDone
 
 /-! # The functions that lend a host
@@ -73,7 +73,7 @@ macro "listed" : tactic => `(tactic| (
 
 /-! ## A lent host -/
 
-variable {n : Node} {A : Nat → Prop} {o : State × State} {g l : State} {R : Type} {q : Library.Ids} {like : R → R → Prop} {queue : R → Library.Ids}
+variable {n : Node} {A : Owned} {o : State × State} {g l : State} {R : Type} {q : Library.Ids} {like : R → R → Prop} {queue : R → Library.Ids}
   {h h' : R → scalar.HostStore} {r r' : R}
 
 /-- Both stores lent the host with the queue `q`. They store the same host when they take back two values
@@ -244,17 +244,17 @@ abbrev queueView : View → Library.Ids
   | _ => ⟨[], 0⟩
 
 /-- Each flow that the index finds starts at `n`. -/
-def Owned (n : Node) (o : State × State) (i : stage_index.HostStageIndex) : Prop :=
+def Sends (n : Node) (o : State × State) (i : stage_index.HostStageIndex) : Prop :=
   ∀ f p j, stage_index.HostStageIndex.first_generator i f = ok (some p, j) → owns o.1.image n f = true
 
 inductive Views (n : Node) (o : State × State) (g l : State) : View × (View → State) → View × (View → State) → Prop
-  | host {gen st rec q serv pend next seq sent got link pfc rr rs sr i h h'} : Owned n o i → Borrow n g.hosts l.hosts q (likeView i) queueView h h' →
+  | host {gen st rec q serv pend next seq sent got link pfc rr rs sr i h h'} : Sends n o i → Borrow n g.hosts l.hosts q (likeView i) queueView h h' →
       Views n o g l (.Ok (⟨gen, st, rec, q, serv, pend, next, seq, g.packets, sent, got, link, pfc, rr, rs, sr⟩, i), fun r => { g with hosts := h r })
         (.Ok (⟨gen, st, rec, q, serv, pend, next, seq, l.packets, sent, got, link, pfc, rr, rs, sr⟩, i), fun r => { l with hosts := h' r })
   | left {e k y} : Views n o g l (.Err e, k) y
   | right {e k x} : Views n o g l x (.Err e, k)
 
-theorem Views.of {gen st rec q serv pend next seq sent got link pfc rr rs sr i k k'} (own : Owned n o i) (K : Hosts g k) (K' : Hosts l k')
+theorem Views.of {gen st rec q serv pend next seq sent got link pfc rr rs sr i k k'} (own : Sends n o i) (K : Hosts g k) (K' : Hosts l k')
     (B : Borrow n g.hosts l.hosts q (likeView i) queueView (fun r => (k r).hosts) (fun r => (k' r).hosts)) :
     Views n o g l (.Ok (⟨gen, st, rec, q, serv, pend, next, seq, g.packets, sent, got, link, pfc, rr, rs, sr⟩, i), k)
       (.Ok (⟨gen, st, rec, q, serv, pend, next, seq, l.packets, sent, got, link, pfc, rr, rs, sr⟩, i), k') := by
