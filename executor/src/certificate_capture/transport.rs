@@ -57,7 +57,7 @@ impl TransportWitnesses {
             dcqcn_receivers: "at,node_id,flow_id,cnp_size_bytes,cnp_interval_ns,last_cnp_time_ns\n".into(),
             roce_receivers: "at,node_id,flow_id,total_bytes,expected_psn,ack_every_packets,packets_since_ack,ack_size_bytes,nack_interval_ns,last_nack_psn,last_nack_ns,duplicate_ack\n".into(),
             controllers: "at,node_id,flow_id,initial_rate_bps,minimum_rate_bps,maximum_rate_bps,additive_rate_bps,hyper_rate_bps,g_q63,alpha_interval_ns,decrease_interval_ns,increase_interval_ns,fast_recovery_steps,clamp_target_rate,alpha_q63,current_rate_bps,target_rate_bps,next_alpha_ns,next_decrease_ns,next_increase_ns,stage,armed,alpha_pending,decrease_pending,increase_armed\n".into(),
-            roce: "at,node_id,flow_id,grid_anchor_ns,pacing_timer_payload,next_psn,snd_una,rto_deadline_ns,rto_ns,window_bytes,pacer_armed,variable_window,window_parked\n".into(),
+            roce: "at,node_id,flow_id,grid_anchor_ns,pacing_timer_payload,next_psn,snd_una,rto_deadline_ns,rto_ns,window_bytes,pacer_armed,variable_window\n".into(),
         }
     }
 
@@ -264,15 +264,11 @@ impl TransportWitnesses {
                 .unwrap();
             }
             FlowGeneratorKind::Roce(q) => {
-                writeln!(
-                    self.senders,
-                    "{},{}",
-                    q.pacer.credit_quanta, q.controller.current_rate_bps
-                )
-                .unwrap();
+                // The turn of a queue pair follows from its last frame. It holds no credit.
+                writeln!(self.senders, "0,{}", q.controller.current_rate_bps).unwrap();
                 writeln!(
                     self.roce,
-                    "{at},{node},{flow},{},{},{},{},{},{},{},{},{},{}",
+                    "{at},{node},{flow},{},{},{},{},{},{},{},{},{}",
                     q.pacer.first_pacing_time_ns,
                     q.pacing_timer_payload.0,
                     q.next_psn,
@@ -281,18 +277,12 @@ impl TransportWitnesses {
                     q.rto_ns,
                     q.window_bytes,
                     u8::from(q.pacer_armed),
-                    u8::from(q.variable_window),
-                    u8::from(q.window_parked)
+                    u8::from(q.variable_window)
                 )
                 .unwrap();
             }
             FlowGeneratorKind::Hpcc(h) => {
-                writeln!(
-                    self.senders,
-                    "{},{}",
-                    h.pacer.credit_quanta, h.current_rate_bps
-                )
-                .unwrap();
+                writeln!(self.senders, "0,{}", h.current_rate_bps).unwrap();
             }
         }
     }

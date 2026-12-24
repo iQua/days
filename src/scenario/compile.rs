@@ -4265,16 +4265,10 @@ fn validate_traffic(
                 recovery,
             };
             let ordinal = roce_keys::intern(roce_keys, key);
-            // A line-rate, Swift or HPCC pair has no DCQCN pacing interval; the key's interval is zero.
-            let interval_ns = match control {
-                RoceControlKey::Dcqcn(controller) => controller.pacing_interval_ns,
-                RoceControlKey::LineRate { .. }
-                | RoceControlKey::Swift(_)
-                | RoceControlKey::Hpcc(_) => 0,
-            };
             (
                 TrafficKind::Roce(u64::try_from(ordinal).expect("key count fits u64")),
-                interval_ns,
+                // The rate of a queue pair paces it (`roce_pacer`).
+                0,
                 Termination::Bytes(size),
             )
         }
@@ -5952,7 +5946,6 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     has_sent: false,
                     in_retransmit: false,
                     pacer_armed: armed,
-                    pause_parked: false,
                 }));
                 swift_receivers_by_target
                     .get_mut(&target)
@@ -6093,7 +6086,6 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                                 pacing_interval_ns: interval_ns,
                                 mtu_bytes: flow.traffic.packet_size_bytes,
                                 total_bytes: total,
-                                credit_quanta: 0,
                             },
                             config,
                             pacing_timer_payload: token,
@@ -6109,7 +6101,6 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                             int_wire_bytes: int_wire,
                             inc_stage: 0,
                             pacer_armed: !gated,
-                            window_parked: false,
                         };
                         let status = if gated {
                             GeneratorStatus::Blocked
@@ -7058,7 +7049,8 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         if host_state.pfc.is_none() {
             host_state.pfc = Some(Box::new(HostPfcState {
                 paused_by_controller: Default::default(),
-                pause_parked: Default::default(),
+                waiting: Default::default(),
+                next: 0,
                 extra: Some(Box::new(HostLinkExtra::Hpcc(HostHpccState {
                     link_pfc: false,
                     histories: Vec::new(),
@@ -7150,6 +7142,21 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                 .find(|q| q.egress_link == Some(link_id))
                 .expect("lowered reverse switch egress exists");
             ensure_switch_int(q, false);
+        }
+    }
+
+    // The senders of a host wait for its card in this state, also without link flow control.
+    for host_state in &mut host_states {
+        let mut kinds = host_state.generators.iter().map(|sender| &sender.kind);
+        if host_state.pfc.is_none()
+            && kinds.any(|kind| {
+                matches!(
+                    kind,
+                    FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Swift(_)
+                )
+            })
+        {
+            host_state.pfc = Some(Box::default());
         }
     }
 
@@ -8342,57 +8349,52 @@ impl PacerError {
                 "a queue pair without congestion control needs a host line rate of at least 3 bit/s, got {rate}"
             ),
             Self::Interval => {
-                "the line-rate pacing interval of a queue pair exceeds u64".to_owned()
+                "the time of a packet at the highest rate of a queue pair exceeds u64".to_owned()
             }
             Self::Time => "packet input time exceeds u64".to_owned(),
         })
     }
 }
 
-/// Use the DCQCN controller and interval when configured. Otherwise use a fixed-rate controller
-/// and allow one MTU per `ceil(MTU * 8e9 / line_rate_bps)` nanoseconds, matching the AICB pacer.
-/// Rounding up keeps the effective rate at or below the source link rate.
+/// Use the DCQCN controller when configured, otherwise a controller with the line rate. The interval
+/// is the time of a full packet at the highest rate of the controller, rounded up.
 fn roce_pacer(
     roce: RoceTrafficKey,
     traffic: &TrafficKey,
     line_rate_bps: u64,
 ) -> Result<RocePacerKey, PacerError> {
-    match roce.control {
-        RoceControlKey::Dcqcn(dcqcn) => Ok(RocePacerKey {
-            controller: lowered_dcqcn_controller(dcqcn),
-            interval_ns: dcqcn.pacing_interval_ns,
-            congestion_control: RoceCongestionControl::Dcqcn,
-        }),
+    let (controller, congestion_control) = match roce.control {
+        RoceControlKey::Dcqcn(dcqcn) => (
+            lowered_dcqcn_controller(dcqcn),
+            RoceCongestionControl::Dcqcn,
+        ),
         RoceControlKey::LineRate { .. } | RoceControlKey::Swift(_) => {
             let controller = DcqcnController::fixed_rate(line_rate_bps);
             let Ok(()) = controller.config.validate() else {
                 return Err(PacerError::Rate);
             };
-            let period = (u128::from(traffic.packet_size_bytes) * 8 * 1_000_000_000)
-                .div_ceil(u128::from(line_rate_bps));
-            if period > u128::from(u64::MAX) {
-                return Err(PacerError::Interval);
-            }
-            let interval_ns = period as u64;
-            // Match the input-time bound for a DCQCN key's interval.
-            let packets = packet_count(traffic);
-            let extent = interval_ns
-                .checked_mul(packets.saturating_sub(1))
-                .ok_or(PacerError::Time)?;
-            traffic
-                .initial_delay_ns
-                .checked_add(extent)
-                .ok_or(PacerError::Time)?;
-            Ok(RocePacerKey {
-                controller,
-                interval_ns,
-                congestion_control: RoceCongestionControl::None,
-            })
+            (controller, RoceCongestionControl::None)
         }
         RoceControlKey::Hpcc(_) => {
             unreachable!("HPCC pacers are lowered directly in the HPCC branch")
         }
-    }
+    };
+    let fastest = controller.config.maximum_rate_bps;
+    let interval_ns =
+        hpcc::pacing_interval_ns(traffic.packet_size_bytes, fastest).ok_or(PacerError::Interval)?;
+    // Match the input-time bound for the interval of a plain source.
+    let extent = interval_ns
+        .checked_mul(packet_count(traffic).saturating_sub(1))
+        .ok_or(PacerError::Time)?;
+    traffic
+        .initial_delay_ns
+        .checked_add(extent)
+        .ok_or(PacerError::Time)?;
+    Ok(RocePacerKey {
+        controller,
+        interval_ns,
+        congestion_control,
+    })
 }
 
 /// Predict whether the first tick can fund the first packet.
@@ -8434,7 +8436,6 @@ fn initial_roce(
                 pacing_interval_ns: pacer.interval_ns,
                 mtu_bytes: mtu,
                 total_bytes: total,
-                credit_quanta: 0,
             },
             controller: pacer.controller,
             pacing_timer_payload: token,
@@ -8445,19 +8446,13 @@ fn initial_roce(
             pacer_armed: !gated,
             window_bytes: key.window_bytes,
             variable_window: key.variable_window.0,
-            window_parked: false,
             congestion_control: pacer.congestion_control,
         },
         emission: ScheduledEmission {
             status: if gated {
                 GeneratorStatus::Blocked
             } else {
-                paced_status(
-                    pacer.controller.current_rate_bps,
-                    pacer.interval_ns,
-                    mtu,
-                    total,
-                )
+                GeneratorStatus::Scheduled
             },
             departure_time_ns: first,
             payload: token,
@@ -9408,7 +9403,6 @@ initial_delay = 0.0
             };
             assert_eq!(sender.feedback.arrivals, 1);
             assert_eq!(roce.controller.current_rate_bps, 4_000_000_000);
-            assert!(roce.window_parked);
             for image in [
                 saved,
                 // A single final packet can trigger the last ACK even at the floor.

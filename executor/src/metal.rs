@@ -3881,8 +3881,12 @@ fn derived_transition_bound(
                 ))
                 .saturating_add(1)),
             FlowGeneratorKind::Hpcc(hpcc) => Ok(bound
-                .saturating_add(crate::device_hpcc::hpcc_transition_bound(
-                    image, generator, hpcc, pfc_frames,
+                .saturating_add(crate::device_mechanism::sender_transition_bound(
+                    image,
+                    generator,
+                    &hpcc.pacer,
+                    hpcc.pacer_armed,
+                    hpcc.rto_ns,
                 ))
                 .saturating_add(1)),
             FlowGeneratorKind::Tcp(tcp) => {
@@ -5377,7 +5381,7 @@ impl MetalBuffers {
                             state,
                         )
                         .map_err(MetalError::Validation)?;
-                        crate::device_mechanism::recompute_pause_parked(image, state);
+                        crate::device_mechanism::recompute_waiting(image, state);
                     } else if let Some(credit_offset) =
                         crate::device_credit::credit_region_offset(params[PARAM_PFC_OFFSET])
                     {
@@ -5388,7 +5392,7 @@ impl MetalBuffers {
                             state,
                         )
                         .map_err(MetalError::Validation)?;
-                        crate::device_mechanism::recompute_pause_parked(image, state);
+                        crate::device_mechanism::recompute_waiting(image, state);
                     }
                 }
                 NodeKind::Switch => {

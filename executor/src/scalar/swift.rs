@@ -121,130 +121,96 @@ pub(super) fn feedback_packet(
     }
 }
 
-/// Whether the host link is paused for the sender's class or has no credit for its next packet.
+/// Decides what the sender does next, see [`card::decide`], and installs it. Returns its tick.
 #[inline(always)]
-pub(super) fn link_blocked(
-    network: &SimulationImage,
-    flow: FlowId,
-    sender: &SwiftGenerator,
-    link: &Option<Box<crate::HostPfcState>>,
-) -> Result<bool, ExecutionError> {
-    let Some(link) = link else {
-        return Ok(false);
-    };
-    match link.credit_state() {
-        Some(credit) => {
-            let needed = if sender.next_psn < sender.total_bytes {
-                credit.packet_units(crate::swift::packet_size(
-                    sender.mtu_bytes,
-                    sender.total_bytes,
-                    sender.next_psn,
-                ))
-            } else {
-                0
-            };
-            Ok(credit.available_credits < needed)
-        }
-        None => Ok(link.is_paused(usize::from(image_flow_priority(network, flow)?))),
-    }
-}
-
-pub(super) struct PaceOut {
-    pub data: Option<PacketDescriptor>,
-    pub pace_timer_ns: Option<u64>,
-    pub rto_timer_ns: Option<u64>,
-    pub record: Option<crate::MechanismTransitionRecord>,
-}
-
-/// Applies one Swift pacing tick at `now_ns` on `generator`.
-#[allow(clippy::too_many_arguments)]
-#[inline(always)]
-pub(super) fn pace(
-    node: NodeId,
-    node_count: u64,
-    parent: Event,
-    flow: FlowId,
-    stop_time_ns: u64,
-    full: bool,
-    link_blocked: bool,
+pub(super) fn settle(
     generator: &mut FlowGeneratorState,
     sender: &mut SwiftGenerator,
-    next_payload_seq: &mut u64,
-    sourced_packets: &mut u64,
-) -> Result<PaceOut, ExecutionError> {
-    let now_ns = parent.key.time_ns;
-    let fcwnd_before = sender.fcwnd_q16;
-    let ncwnd_before = sender.ncwnd_q16;
-    let mut bytes_emitted = generator.bytes_emitted;
-    let mut packets_emitted = generator.packets_emitted;
-    let mut next_tick_ns = generator.next_emission.departure_time_ns;
-    let mut status = generator.next_emission.status;
-    let step = crate::swift::on_pace(
-        sender,
-        &mut bytes_emitted,
-        &mut packets_emitted,
-        &mut next_tick_ns,
-        &mut status,
-        stop_time_ns,
-        now_ns,
-        link_blocked,
-    )
-    .map_err(|r| refusal_error(r, node, flow, parent.payload))?;
-
-    let data = match step.emitted {
-        Some(emission) => {
-            let id = allocate(node, node_count, next_payload_seq, sourced_packets)?;
-            Some(data_packet(id, flow, now_ns, emission))
-        }
-        None => None,
-    };
-    generator.bytes_emitted = bytes_emitted;
-    generator.packets_emitted = packets_emitted;
-    generator.next_emission.departure_time_ns = next_tick_ns;
-    generator.next_emission.status = status;
-    let outstanding = bytes_emitted - sender.snd_una;
+    by_ns: u64,
+    stop_ns: u64,
+) -> Result<Option<u64>, ExecutionError> {
+    let need = crate::swift::need(sender);
+    let turn_ns = crate::swift::turn_ns(sender);
+    let tick = card::decide(
+        generator.flow,
+        &mut generator.next_emission,
+        &mut sender.pacer_armed,
+        need,
+        || turn_ns,
+        u64::MAX,
+        by_ns,
+        stop_ns,
+    )?;
+    let outstanding = generator.bytes_emitted - sender.snd_una;
     generator.feedback.outstanding_bytes = outstanding;
     generator.feedback.unacknowledged_bytes = outstanding;
     generator.kind = FlowGeneratorKind::Swift(*sender);
+    Ok(tick)
+}
 
-    let record = if full {
-        Some(crate::MechanismTransitionRecord::Swift(Box::new(
-            SwiftTransitionRecord {
-                key: parent.key,
-                node,
-                flow,
-                kind: SwiftTransitionKind::Pace,
-                fcwnd_before_q16: fcwnd_before,
-                fcwnd_after_q16: sender.fcwnd_q16,
-                ncwnd_before_q16: ncwnd_before,
-                ncwnd_after_q16: sender.ncwnd_q16,
-                rtt_ns: None,
-                fabric_delay_ns: None,
-                smoothed_rtt_ns: sender.smoothed_rtt_ns,
-                smoothed_delay_ns: sender.smoothed_delay_ns,
-                inter_packet_gap_ns: sender.inter_packet_gap_ns,
-                rx_buffer_level: 0,
-                used_packets: 0,
-                used_bytes: 0,
-                payload: data.map(|p| p.id),
-            },
-        )))
-    } else {
-        None
+/// A row of a sender's step that measured nothing. `before` is the sender before the step.
+pub(super) fn sender_row(
+    key: EventKey,
+    node: NodeId,
+    flow: FlowId,
+    kind: SwiftTransitionKind,
+    before: &SwiftGenerator,
+    after: &SwiftGenerator,
+    payload: Option<PayloadId>,
+) -> crate::MechanismTransitionRecord {
+    crate::MechanismTransitionRecord::Swift(Box::new(SwiftTransitionRecord {
+        key,
+        node,
+        flow,
+        kind,
+        fcwnd_before_q16: before.fcwnd_q16,
+        fcwnd_after_q16: after.fcwnd_q16,
+        ncwnd_before_q16: before.ncwnd_q16,
+        ncwnd_after_q16: after.ncwnd_q16,
+        rtt_ns: None,
+        fabric_delay_ns: None,
+        smoothed_rtt_ns: after.smoothed_rtt_ns,
+        smoothed_delay_ns: after.smoothed_delay_ns,
+        inter_packet_gap_ns: after.inter_packet_gap_ns,
+        rx_buffer_level: 0,
+        used_packets: 0,
+        used_bytes: 0,
+        payload,
+    }))
+}
+
+/// Builds the next packet of the sender that the card has chosen. Returns it, and the deadline of a
+/// timeout that it arms.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+pub(super) fn emit(
+    generator: &mut FlowGeneratorState,
+    sender: &mut SwiftGenerator,
+    next: &mut u64,
+    sourced: &mut u64,
+    node: NodeId,
+    count: u64,
+    parent: Event,
+    flow: FlowId,
+) -> Result<(PacketDescriptor, Option<u64>), ExecutionError> {
+    let now_ns = parent.key.time_ns;
+    let (emission, timer_ns) = match crate::swift::emit(
+        sender,
+        &mut generator.bytes_emitted,
+        &mut generator.packets_emitted,
+        now_ns,
+    ) {
+        Ok(sent) => sent,
+        Err(refusal) => return Err(refusal_error(refusal, node, flow, parent.payload)),
     };
-
-    Ok(PaceOut {
-        data,
-        pace_timer_ns: step.pace_timer_ns,
-        rto_timer_ns: step.rto_timer_ns,
-        record,
-    })
+    let id = allocate(node, count, next, sourced)?;
+    Ok((data_packet(id, flow, now_ns, emission), timer_ns))
 }
 
 pub(super) struct FeedbackOut {
     pub superseded_rto_ns: Option<u64>,
     pub new_rto_ns: Option<u64>,
-    pub pace_timer_ns: Option<u64>,
+    pub tick_ns: Option<u64>,
     pub record: Option<crate::MechanismTransitionRecord>,
 }
 
@@ -270,27 +236,11 @@ pub(super) fn feedback(
         .ok_or(ExecutionError::CounterOverflow(node))?;
     let fcwnd_before = sender.fcwnd_q16;
     let ncwnd_before = sender.ncwnd_q16;
-    let mut next_tick_ns = generator.next_emission.departure_time_ns;
-    let mut status = generator.next_emission.status;
-    let step = crate::swift::on_feedback(
-        sender,
-        generator.bytes_emitted,
-        &mut next_tick_ns,
-        &mut status,
-        table,
-        kind,
-        header,
-        stop_time_ns,
-        event.key.time_ns,
-    )
-    .map_err(|r| refusal_error(r, node, packet.flow, packet.id))?;
-
-    generator.next_emission.departure_time_ns = next_tick_ns;
-    generator.next_emission.status = status;
-    let outstanding = generator.bytes_emitted - sender.snd_una;
-    generator.feedback.outstanding_bytes = outstanding;
-    generator.feedback.unacknowledged_bytes = outstanding;
-    generator.kind = FlowGeneratorKind::Swift(*sender);
+    let now_ns = event.key.time_ns;
+    let step =
+        crate::swift::on_feedback(sender, generator.bytes_emitted, table, kind, header, now_ns)
+            .map_err(|r| refusal_error(r, node, packet.flow, packet.id))?;
+    let tick_ns = settle(generator, sender, now_ns, stop_time_ns)?;
 
     let record = if full {
         Some(crate::MechanismTransitionRecord::Swift(Box::new(
@@ -325,170 +275,28 @@ pub(super) fn feedback(
     Ok(FeedbackOut {
         superseded_rto_ns: step.superseded_rto_ns,
         new_rto_ns: step.new_rto_ns,
-        pace_timer_ns: step.pace_timer_ns,
+        tick_ns,
         record,
     })
 }
 
-pub(super) struct TimeoutOut {
-    pub new_rto_ns: u64,
-    pub pace_timer_ns: Option<u64>,
-    pub record: Option<crate::MechanismTransitionRecord>,
-}
-
-/// Applies one live Swift retransmission timeout at `now_ns`.
-#[allow(clippy::too_many_arguments)]
+/// Applies one live Swift retransmission timeout at `now_ns`. Returns the new deadline and the tick.
 #[inline(always)]
 pub(super) fn timeout(
     node: NodeId,
     parent: Event,
     flow: FlowId,
     stop_time_ns: u64,
-    full: bool,
     generator: &mut FlowGeneratorState,
     sender: &mut SwiftGenerator,
-) -> Result<TimeoutOut, ExecutionError> {
-    let fcwnd_before = sender.fcwnd_q16;
-    let ncwnd_before = sender.ncwnd_q16;
-    let mut next_tick_ns = generator.next_emission.departure_time_ns;
-    let mut status = generator.next_emission.status;
-    let step = crate::swift::on_timeout(
-        sender,
-        generator.bytes_emitted,
-        &mut next_tick_ns,
-        &mut status,
-        stop_time_ns,
-        parent.key.time_ns,
-    )
-    .map_err(|r| refusal_error(r, node, flow, parent.payload))?;
-    generator.next_emission.departure_time_ns = next_tick_ns;
-    generator.next_emission.status = status;
-    generator.kind = FlowGeneratorKind::Swift(*sender);
-
-    let record = if full {
-        Some(crate::MechanismTransitionRecord::Swift(Box::new(
-            SwiftTransitionRecord {
-                key: parent.key,
-                node,
-                flow,
-                kind: SwiftTransitionKind::Timeout,
-                fcwnd_before_q16: fcwnd_before,
-                fcwnd_after_q16: sender.fcwnd_q16,
-                ncwnd_before_q16: ncwnd_before,
-                ncwnd_after_q16: sender.ncwnd_q16,
-                rtt_ns: None,
-                fabric_delay_ns: None,
-                smoothed_rtt_ns: sender.smoothed_rtt_ns,
-                smoothed_delay_ns: sender.smoothed_delay_ns,
-                inter_packet_gap_ns: sender.inter_packet_gap_ns,
-                rx_buffer_level: 0,
-                used_packets: 0,
-                used_bytes: 0,
-                payload: Some(parent.payload),
-            },
-        )))
-    } else {
-        None
+) -> Result<(u64, Option<u64>), ExecutionError> {
+    let now_ns = parent.key.time_ns;
+    let deadline = match crate::swift::on_timeout(sender, generator.bytes_emitted, now_ns) {
+        Ok(deadline) => deadline,
+        Err(refusal) => return Err(refusal_error(refusal, node, flow, parent.payload)),
     };
-
-    Ok(TimeoutOut {
-        new_rto_ns: step.new_rto_ns,
-        pace_timer_ns: step.pace_timer_ns,
-        record,
-    })
-}
-
-/// Restarts one parked pair. Returns its tick, if it may send again.
-#[inline(always)]
-fn resume(
-    node: NodeId,
-    parent: Event,
-    stop_time_ns: u64,
-    full: bool,
-    generator: &mut FlowGeneratorState,
-    sender: &mut SwiftGenerator,
-    records: &mut Vec<crate::MechanismTransitionRecord>,
-) -> Result<Option<u64>, ExecutionError> {
-    let fcwnd_before = sender.fcwnd_q16;
-    let ncwnd_before = sender.ncwnd_q16;
-    let mut next_tick_ns = generator.next_emission.departure_time_ns;
-    let mut status = generator.next_emission.status;
-    let tick = crate::swift::on_resume(
-        sender,
-        &mut next_tick_ns,
-        &mut status,
-        stop_time_ns,
-        parent.key.time_ns,
-    )
-    .map_err(|r| refusal_error(r, node, generator.flow, parent.payload))?;
-    generator.next_emission.departure_time_ns = next_tick_ns;
-    generator.next_emission.status = status;
-    generator.kind = FlowGeneratorKind::Swift(*sender);
-    if full {
-        records.push(crate::MechanismTransitionRecord::Swift(Box::new(
-            SwiftTransitionRecord {
-                key: parent.key,
-                node,
-                flow: generator.flow,
-                kind: SwiftTransitionKind::Resume,
-                fcwnd_before_q16: fcwnd_before,
-                fcwnd_after_q16: sender.fcwnd_q16,
-                ncwnd_before_q16: ncwnd_before,
-                ncwnd_after_q16: sender.ncwnd_q16,
-                rtt_ns: None,
-                fabric_delay_ns: None,
-                smoothed_rtt_ns: sender.smoothed_rtt_ns,
-                smoothed_delay_ns: sender.smoothed_delay_ns,
-                inter_packet_gap_ns: sender.inter_packet_gap_ns,
-                rx_buffer_level: 0,
-                used_packets: 0,
-                used_bytes: 0,
-                payload: Some(sender.pacing_timer_payload),
-            },
-        )));
-    }
-    Ok(tick)
-}
-
-/// Restarts the parked pairs at `positions` that are `released`, in this order.
-#[allow(clippy::too_many_arguments)]
-#[inline(always)]
-pub(super) fn resume_all(
-    node: NodeId,
-    parent: Event,
-    stop_time_ns: u64,
-    full: bool,
-    mut generators: ProbedTable<'_, FlowGeneratorState>,
-    positions: &[usize],
-    released: impl Fn(FlowId, &SwiftGenerator) -> Result<bool, ExecutionError>,
-    records: &mut Vec<crate::MechanismTransitionRecord>,
-    timers: &mut Vec<(PayloadId, u64)>,
-) -> Result<(), ExecutionError> {
-    let mut i = 0;
-    while i < positions.len() {
-        let position = positions[i];
-        let mut generator = generators[position];
-        i += 1;
-        if let FlowGeneratorKind::Swift(mut sender) = generator.kind {
-            if sender.pause_parked && released(generator.flow, &sender)? {
-                let token = sender.pacing_timer_payload;
-                let tick = resume(
-                    node,
-                    parent,
-                    stop_time_ns,
-                    full,
-                    &mut generator,
-                    &mut sender,
-                    records,
-                )?;
-                generators.set(position, generator);
-                if let Some(time_ns) = tick {
-                    timers.push((token, time_ns));
-                }
-            }
-        }
-    }
-    Ok(())
+    let tick = settle(generator, sender, now_ns, stop_time_ns)?;
+    Ok((deadline, tick))
 }
 
 pub(super) struct DataOut {
@@ -683,17 +491,4 @@ pub(super) fn build_host_swift_tables(state: &HostState) -> Vec<Option<SwiftScal
         pos += 1;
     }
     tables
-}
-
-/// Generator positions of Swift senders on one host, computed once at construction.
-pub(super) fn host_swift_positions(state: &HostState) -> Vec<usize> {
-    let mut positions = Vec::new();
-    let mut pos = 0;
-    while pos < state.generators.len() {
-        if matches!(state.generators[pos].kind, FlowGeneratorKind::Swift(_)) {
-            positions.push(pos);
-        }
-        pos += 1;
-    }
-    positions
 }

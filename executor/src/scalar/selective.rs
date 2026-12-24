@@ -17,9 +17,8 @@ use crate::roce_selective::{
     RoceSelectiveReceiverState, RoceSelectiveReceiverView, RoceSelectiveSenderKind,
     RoceSelectiveSenderRecord, RoceSelectiveSenderState, RoceSelectiveSenderView,
     RoceSelectiveTransitionRecord, SelectiveReceiveOutcome, apply_selective_ack,
-    apply_selective_nack, apply_selective_timeout, frontier_bytes, has_send_work, is_complete,
-    live_selective_timeout, next_ordinal, psn_of_ord, receive_selective, ring_clear,
-    selective_window_bound, settled_selective_status, size_of_ord,
+    apply_selective_nack, apply_selective_timeout, frontier_bytes, is_complete,
+    live_selective_timeout, next_ordinal, psn_of_ord, receive_selective, ring_clear, size_of_ord,
 };
 use crate::{
     DcqcnAdvance, DcqcnTransitionKind, DcqcnTransitionRecord, FlowGeneratorState, RoceAckHeader,
@@ -84,18 +83,19 @@ pub(super) fn find_receiver_mut(
     }
 }
 
-/// Settle status and mirror outstanding bytes into generator feedback counters.
+/// Decides what the sender does next, see [`card::decide`], and installs it. Returns its tick.
 #[inline(always)]
-pub(super) fn settle_selective_sender(
+pub(super) fn settle(
     generator: &mut FlowGeneratorState,
-    sender: &RoceGenerator,
+    sender: &mut RoceGenerator,
     selective: &RoceSelectiveSenderState,
-    parked_status: GeneratorStatus,
-) {
-    generator.next_emission.status = settled_selective_status(sender, selective, parked_status);
-    let outstanding = generator.bytes_emitted - sender.snd_una;
-    generator.feedback.outstanding_bytes = outstanding;
-    generator.feedback.unacknowledged_bytes = outstanding;
+    by_ns: u64,
+    stop_ns: u64,
+) -> Result<Option<u64>, ExecutionError> {
+    let need = crate::roce_selective::need(sender, selective);
+    let tick = qp::decide(generator, sender, need, by_ns, stop_ns)?;
+    qp::install(generator, sender);
+    Ok(tick)
 }
 
 /// Capture pre-transition sender projection only under full observation.
@@ -114,13 +114,11 @@ pub(super) fn snapshot(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn sender_record(
+pub(super) fn sender_record(
     key: EventKey,
     node: NodeId,
     flow: FlowId,
     kind: RoceSelectiveSenderKind,
-    class_paused: bool,
-    window_blocked: bool,
     data_class: u8,
     sender: &RoceGenerator,
     selective: &RoceSelectiveSenderState,
@@ -138,8 +136,6 @@ fn sender_record(
             node,
             flow,
             kind,
-            class_paused,
-            window_blocked,
             data_class,
             mtu_bytes: sender.pacer.mtu_bytes,
             total_bytes: sender.pacer.total_bytes,
@@ -290,91 +286,14 @@ pub(super) const fn action_sends_ack(action: RoceSelectiveReceiverAction) -> boo
 }
 
 /* =========================================================================
- * Sender pacing, restart, feedback, timeout, and resume paths
+ * Sender: frame, feedback and timeout
  * ========================================================================= */
 
-/// Parks a selective sender whose host link is paused for its class or out of credit. Returns the
-/// parked tick.
-#[allow(clippy::len_zero)] // The proofs model the length of a set.
+/// Builds the next packet, a repair or a new one. The card has chosen the sender, so neither the turn
+/// nor the window is looked at. Returns the deadline of a timeout that the packet arms.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn gate_tick(
-    parent: Event,
-    flow: FlowId,
-    position: usize,
-    generator: &mut FlowGeneratorState,
-    sender: &RoceGenerator,
-    selective: &RoceSelectiveSenderState,
-    link: &mut Option<Box<crate::HostPfcState>>,
-    network: &crate::SimulationImage,
-    before: Option<RoceSelectiveSenderView>,
-) -> Result<Option<SelectiveTick>, ExecutionError> {
-    let Some(link) = link else {
-        return Ok(None);
-    };
-    let Some((controllers, parked, credit)) = link.link_tick_parts_mut::<false>() else {
-        return Ok(None);
-    };
-    let class = image_flow_priority(network, flow)?;
-    let blocked = match credit {
-        Some(credit) => {
-            let needed = match next_ordinal(sender, selective) {
-                Some(ord) => credit.packet_units(size_of_ord(
-                    sender.pacer.mtu_bytes,
-                    sender.pacer.total_bytes,
-                    ord,
-                )),
-                None => 0,
-            };
-            credit.available_credits < needed
-        }
-        None => controllers[usize::from(class)].len() != 0,
-    };
-    if !blocked {
-        return Ok(None);
-    }
-    if has_send_work(sender, selective) {
-        parked[usize::from(class)].insert(position);
-    }
-    let parked_status = if selective.exhausted {
-        GeneratorStatus::Stopped
-    } else {
-        GeneratorStatus::Blocked
-    };
-    settle_selective_sender(generator, sender, selective, parked_status);
-    generator.kind = FlowGeneratorKind::Roce(*sender);
-    let record = match before {
-        Some(before) => Some(sender_record(
-            parent.key,
-            parent.target,
-            flow,
-            RoceSelectiveSenderKind::Tick,
-            true,
-            false,
-            class,
-            sender,
-            selective,
-            None,
-            None,
-            None,
-            None,
-            None,
-            before,
-            RoceSelectiveSenderView::of(generator, sender, selective),
-        )),
-        None => None,
-    };
-    Ok(Some(SelectiveTick {
-        emission: None,
-        tick_ns: None,
-        timer_ns: None,
-        record,
-    }))
-}
-
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn send(
+pub(super) fn emit(
     generator: &mut FlowGeneratorState,
     sender: &mut RoceGenerator,
     selective: &mut RoceSelectiveSenderState,
@@ -384,33 +303,16 @@ fn send(
     count: u64,
     now: u64,
     flow: FlowId,
-) -> Result<(Option<RoceEmission>, Option<u64>), ExecutionError> {
-    // The last queued repair can be acknowledged after this tick was armed. A tick that finds
-    // no packet earns no credit.
+) -> Result<(RoceEmission, Option<u64>), ExecutionError> {
     let Some(ord) = next_ordinal(sender, selective) else {
-        return Ok((None, None));
+        return Err(ExecutionError::InvalidSchedulerState(node));
     };
     let overflow = ExecutionError::CounterOverflow(node);
-    let scale = pacing_credit_scale(1).ok_or(overflow)?;
-    let tick = pacing_tick_credit(
-        sender.controller.current_rate_bps,
-        sender.pacer.pacing_interval_ns,
-    )
-    .ok_or(overflow)?;
-    sender.pacer.credit_quanta = sender
-        .pacer
-        .credit_quanta
-        .checked_add(tick)
-        .ok_or(overflow)?;
     let mtu = sender.pacer.mtu_bytes;
     let total = sender.pacer.total_bytes;
     let size = size_of_ord(mtu, total, ord);
-    let cost = paced_packet_cost(size, scale).ok_or(overflow)?;
-    if sender.pacer.credit_quanta < cost {
-        return Ok((None, None));
-    }
-    sender.pacer.credit_quanta -= cost;
     let payload = allocate(node, count, next, sourced)?;
+    sender.pacer.first_pacing_time_ns = now;
     let is_repair = selective.pending_repair_count > 0;
     let mut timer = None;
     if is_repair {
@@ -445,283 +347,20 @@ fn send(
         }
     }
     Ok((
-        Some(RoceEmission {
+        RoceEmission {
             psn: psn_of_ord(mtu, ord),
             bytes: size,
             retransmission: is_repair,
             payload,
-        }),
+        },
         timer,
     ))
-}
-
-#[inline(always)]
-fn closing_send_should_park_selective(
-    sender: &RoceGenerator,
-    selective: &RoceSelectiveSenderState,
-    floor: u64,
-) -> bool {
-    selective_window_bound(sender, selective)
-        && !(sender.variable_window && sender.controller.due_ns() <= floor)
-        && !(selective.active_timer_generation != 0 && sender.rto_deadline_ns == floor)
-}
-
-pub(super) struct SelectiveTick {
-    pub emission: Option<RoceEmission>,
-    pub tick_ns: Option<u64>,
-    pub timer_ns: Option<u64>,
-    pub record: Option<crate::MechanismTransitionRecord>,
-}
-
-/// One pacing tick: the sender parks at a closed host link, or paces.
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn tick(
-    generator: &mut FlowGeneratorState,
-    sender: &mut RoceGenerator,
-    selective: &mut RoceSelectiveSenderState,
-    next: &mut u64,
-    sourced: &mut u64,
-    link: &mut Option<Box<crate::HostPfcState>>,
-    network: &crate::SimulationImage,
-    node: NodeId,
-    count: u64,
-    parent: Event,
-    flow: FlowId,
-    position: usize,
-    before: Option<RoceSelectiveSenderView>,
-) -> Result<SelectiveTick, ExecutionError> {
-    let parked = gate_tick(
-        parent, flow, position, generator, sender, selective, link, network, before,
-    )?;
-    if let Some(step) = parked {
-        return Ok(step);
-    }
-    pace(
-        generator,
-        sender,
-        selective,
-        next,
-        sourced,
-        node,
-        count,
-        parent,
-        flow,
-        network.stop_time_ns,
-        before,
-        || image_flow_priority(network, flow),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn pace(
-    generator: &mut FlowGeneratorState,
-    sender: &mut RoceGenerator,
-    selective: &mut RoceSelectiveSenderState,
-    next: &mut u64,
-    sourced: &mut u64,
-    node: NodeId,
-    count: u64,
-    parent: Event,
-    flow: FlowId,
-    stop: u64,
-    before: Option<RoceSelectiveSenderView>,
-    priority: impl FnOnce() -> Result<u8, ExecutionError>,
-) -> Result<SelectiveTick, ExecutionError> {
-    let now = parent.key.time_ns;
-    if is_complete(sender, selective) || selective.exhausted {
-        sender.window_parked = false;
-        let parked_status = if selective.exhausted {
-            GeneratorStatus::Stopped
-        } else {
-            GeneratorStatus::Blocked
-        };
-        settle_selective_sender(generator, sender, selective, parked_status);
-        generator.kind = FlowGeneratorKind::Roce(*sender);
-        let record = match before {
-            Some(before) => Some(sender_record(
-                parent.key,
-                node,
-                flow,
-                RoceSelectiveSenderKind::Tick,
-                false,
-                false,
-                priority()?,
-                sender,
-                selective,
-                None,
-                None,
-                None,
-                None,
-                None,
-                before,
-                RoceSelectiveSenderView::of(generator, sender, selective),
-            )),
-            None => None,
-        };
-        return Ok(SelectiveTick {
-            emission: None,
-            tick_ns: None,
-            timer_ns: None,
-            record,
-        });
-    }
-    if selective_window_bound(sender, selective) {
-        sender.window_parked = true;
-        let class = priority()?;
-        settle_selective_sender(generator, sender, selective, GeneratorStatus::Blocked);
-        generator.kind = FlowGeneratorKind::Roce(*sender);
-        let record = match before {
-            Some(before) => Some(sender_record(
-                parent.key,
-                node,
-                flow,
-                RoceSelectiveSenderKind::Tick,
-                false,
-                true,
-                class,
-                sender,
-                selective,
-                None,
-                None,
-                None,
-                None,
-                None,
-                before,
-                RoceSelectiveSenderView::of(generator, sender, selective),
-            )),
-            None => None,
-        };
-        return Ok(SelectiveTick {
-            emission: None,
-            tick_ns: None,
-            timer_ns: None,
-            record,
-        });
-    }
-
-    let rate = sender.controller.current_rate_bps;
-    let (emission, timer_ns) = send(
-        generator, sender, selective, next, sourced, node, count, now, flow,
-    )?;
-
-    let (parked_status, tick_ns) = if !has_send_work(sender, selective) {
-        sender.window_parked = false;
-        (GeneratorStatus::Blocked, None)
-    } else {
-        let next_tick = now
-            .checked_add(sender.pacer.pacing_interval_ns)
-            .ok_or(ExecutionError::GeneratorTimeOverflow(flow))?;
-        generator.next_emission.departure_time_ns = next_tick;
-        if next_tick > stop {
-            sender.window_parked = false;
-            (GeneratorStatus::Stopped, None)
-        } else if emission.is_some()
-            && closing_send_should_park_selective(sender, selective, next_tick)
-        {
-            sender.window_parked = true;
-            (GeneratorStatus::Blocked, None)
-        } else {
-            sender.window_parked = false;
-            sender.pacer_armed = true;
-            (GeneratorStatus::Blocked, Some(next_tick))
-        }
-    };
-
-    settle_selective_sender(generator, sender, selective, parked_status);
-    generator.kind = FlowGeneratorKind::Roce(*sender);
-    let record = match before {
-        Some(before) => Some(sender_record(
-            parent.key,
-            node,
-            flow,
-            RoceSelectiveSenderKind::Tick,
-            false,
-            false,
-            priority()?,
-            sender,
-            selective,
-            Some(rate),
-            None,
-            None,
-            None,
-            emission,
-            before,
-            RoceSelectiveSenderView::of(generator, sender, selective),
-        )),
-        None => None,
-    };
-    Ok(SelectiveTick {
-        emission,
-        tick_ns,
-        timer_ns,
-        record,
-    })
-}
-
-pub(super) fn restart_selective_pacer(
-    generator: &mut FlowGeneratorState,
-    sender: &mut RoceGenerator,
-    selective: &RoceSelectiveSenderState,
-    now_ns: u64,
-    stop_time_ns: u64,
-    feedback: bool,
-) -> Result<Option<u64>, ExecutionError> {
-    let window_parked = sender.window_parked;
-    sender.window_parked = false;
-    if sender.pacer_armed || !has_send_work(sender, selective) {
-        return Ok(None);
-    }
-    if feedback && window_parked {
-        let floor = generator.next_emission.departure_time_ns;
-        if now_ns <= floor {
-            if selective_window_bound(sender, selective)
-                && !(sender.variable_window && sender.controller.due_ns() <= floor)
-            {
-                sender.window_parked = true;
-                return Ok(None);
-            }
-            if floor <= stop_time_ns {
-                sender.pacer_armed = true;
-                return Ok(Some(floor));
-            }
-            generator.next_emission.status = GeneratorStatus::Stopped;
-            return Ok(None);
-        }
-    }
-    let time_ns = if feedback && window_parked {
-        sender.pacer.first_pacing_time_ns = now_ns;
-        now_ns
-    } else {
-        crate::roce::restart_time_ns(sender, now_ns)
-            .ok_or(ExecutionError::GeneratorTimeOverflow(generator.flow))?
-    };
-    generator.next_emission.departure_time_ns = time_ns;
-    if time_ns <= stop_time_ns {
-        sender.pacer_armed = true;
-        Ok(Some(time_ns))
-    } else {
-        generator.next_emission.status = GeneratorStatus::Stopped;
-        Ok(None)
-    }
-}
-
-#[inline(always)]
-fn should_remove_pause_park(
-    generator: &FlowGeneratorState,
-    sender: &RoceGenerator,
-    selective: &RoceSelectiveSenderState,
-) -> bool {
-    sender.pacer_armed
-        || matches!(generator.next_emission.status, GeneratorStatus::Stopped)
-        || !has_send_work(sender, selective)
 }
 
 pub(super) struct SelectiveFeedbackResult {
     pub timers: qp::Timers,
     pub dcqcn: Option<DcqcnTransitionRecord>,
     pub record: Option<crate::MechanismTransitionRecord>,
-    pub remove_pause_park: bool,
     pub completed_stage: Option<(u64, u64, u64)>,
 }
 
@@ -760,15 +399,6 @@ pub(super) fn feedback_ack(
         }
         Err(()) => return Err(ExecutionError::GeneratorTimeOverflow(packet.flow)),
     };
-    let mut tick_ns = None;
-    if update.una_advanced && !sender.pacer_armed {
-        if has_send_work(sender, selective) {
-            tick_ns =
-                restart_selective_pacer(generator, sender, selective, now, stop_time_ns, true)?;
-        } else {
-            sender.window_parked = false;
-        }
-    }
     let froze = update.old_snd_una < total
         && sender.snd_una >= total
         && sender.congestion_control == RoceCongestionControl::Dcqcn;
@@ -787,14 +417,6 @@ pub(super) fn feedback_ack(
         advance.alpha_ticks += fed.alpha_ticks;
         advance.increase_fires += fed.increase_fires;
         advance.decrease_cuts += fed.decrease_cuts;
-        if sender.variable_window && sender.window_parked {
-            match tick_ns {
-                None => {
-                    tick_ns = recheck_window_park_due(generator, sender, now, stop_time_ns);
-                }
-                Some(_) => {}
-            }
-        }
     }
     let dcqcn_transition = if full && (cc_feedback || froze || advance.applied_rate_change()) {
         Some(dcqcn_record(
@@ -815,9 +437,7 @@ pub(super) fn feedback_ack(
     } else {
         None
     };
-    settle_selective_sender(generator, sender, selective, generator.next_emission.status);
-    generator.kind = FlowGeneratorKind::Roce(*sender);
-    let remove_pause_park = should_remove_pause_park(generator, sender, selective);
+    let tick_ns = settle(generator, sender, selective, now, stop_time_ns)?;
     let completed_stage = if update.old_snd_una < total && sender.snd_una >= total && is_stage {
         let trigger_bytes = size_of_ord(
             sender.pacer.mtu_bytes,
@@ -838,8 +458,6 @@ pub(super) fn feedback_ack(
             node,
             packet.flow,
             RoceSelectiveSenderKind::Ack,
-            false,
-            false,
             data_class,
             sender,
             selective,
@@ -861,7 +479,6 @@ pub(super) fn feedback_ack(
         },
         dcqcn: dcqcn_transition,
         record,
-        remove_pause_park,
         completed_stage,
     })
 }
@@ -899,18 +516,13 @@ pub(super) fn feedback_nack(
         }
         Err(()) => return Err(ExecutionError::GeneratorTimeOverflow(packet.flow)),
     };
-    let mut tick_ns = None;
     let mut froze = false;
-    if update.exhausted_now {
-        if sender.congestion_control == RoceCongestionControl::Dcqcn {
-            froze = true;
-            let settled = sender.controller.settle(now);
-            advance.alpha_ticks += settled.alpha_ticks;
-            advance.increase_fires += settled.increase_fires;
-            advance.decrease_cuts += settled.decrease_cuts;
-        }
-    } else if update.scheduled_repair && !sender.pacer_armed {
-        tick_ns = restart_selective_pacer(generator, sender, selective, now, stop_time_ns, true)?;
+    if update.exhausted_now && sender.congestion_control == RoceCongestionControl::Dcqcn {
+        froze = true;
+        let settled = sender.controller.settle(now);
+        advance.alpha_ticks += settled.alpha_ticks;
+        advance.increase_fires += settled.increase_fires;
+        advance.decrease_cuts += settled.decrease_cuts;
     }
     let cc_feedback = header.ce_echo
         && !is_complete(sender, selective)
@@ -921,14 +533,6 @@ pub(super) fn feedback_nack(
         advance.alpha_ticks += fed.alpha_ticks;
         advance.increase_fires += fed.increase_fires;
         advance.decrease_cuts += fed.decrease_cuts;
-        if sender.variable_window && sender.window_parked {
-            match tick_ns {
-                None => {
-                    tick_ns = recheck_window_park_due(generator, sender, now, stop_time_ns);
-                }
-                Some(_) => {}
-            }
-        }
     }
     let dcqcn_transition = if full && (cc_feedback || froze || advance.applied_rate_change()) {
         Some(dcqcn_record(
@@ -949,22 +553,13 @@ pub(super) fn feedback_nack(
     } else {
         None
     };
-    let parked_status = if selective.exhausted {
-        GeneratorStatus::Stopped
-    } else {
-        generator.next_emission.status
-    };
-    settle_selective_sender(generator, sender, selective, parked_status);
-    generator.kind = FlowGeneratorKind::Roce(*sender);
-    let remove_pause_park = should_remove_pause_park(generator, sender, selective);
+    let tick_ns = settle(generator, sender, selective, now, stop_time_ns)?;
     let record = match before {
         Some(before) => Some(sender_record(
             parent.key,
             node,
             packet.flow,
             RoceSelectiveSenderKind::Nack,
-            false,
-            false,
             data_class,
             sender,
             selective,
@@ -986,7 +581,6 @@ pub(super) fn feedback_nack(
         },
         dcqcn: dcqcn_transition,
         record,
-        remove_pause_park,
         completed_stage: None,
     })
 }
@@ -996,7 +590,6 @@ pub(super) struct SelectiveTimeoutResult {
     pub tick_ns: Option<u64>,
     pub dcqcn: Option<DcqcnTransitionRecord>,
     pub record: Option<crate::MechanismTransitionRecord>,
-    pub remove_pause_park: bool,
 }
 
 /// Apply one selective QP retransmission timeout (returns `Ok(None)` when stale).
@@ -1027,18 +620,13 @@ pub(super) fn timeout(
         Ok(u) => u,
         Err(()) => return Err(ExecutionError::GeneratorTimeOverflow(flow)),
     };
-    let mut tick_ns = None;
     let mut froze = false;
-    if update.exhausted_now {
-        if sender.congestion_control == RoceCongestionControl::Dcqcn {
-            froze = true;
-            let settled = sender.controller.settle(now);
-            advance.alpha_ticks += settled.alpha_ticks;
-            advance.increase_fires += settled.increase_fires;
-            advance.decrease_cuts += settled.decrease_cuts;
-        }
-    } else {
-        tick_ns = restart_selective_pacer(generator, sender, selective, now, stop_time_ns, false)?;
+    if update.exhausted_now && sender.congestion_control == RoceCongestionControl::Dcqcn {
+        froze = true;
+        let settled = sender.controller.settle(now);
+        advance.alpha_ticks += settled.alpha_ticks;
+        advance.increase_fires += settled.increase_fires;
+        advance.decrease_cuts += settled.decrease_cuts;
     }
     let dcqcn_transition = if full && (froze || advance.applied_rate_change()) {
         Some(dcqcn_record(
@@ -1055,22 +643,13 @@ pub(super) fn timeout(
     } else {
         None
     };
-    let parked_status = if selective.exhausted {
-        GeneratorStatus::Stopped
-    } else {
-        generator.next_emission.status
-    };
-    settle_selective_sender(generator, sender, selective, parked_status);
-    generator.kind = FlowGeneratorKind::Roce(*sender);
-    let remove_pause_park = should_remove_pause_park(generator, sender, selective);
+    let tick_ns = settle(generator, sender, selective, now, stop_time_ns)?;
     let record = match before {
         Some(before) => Some(sender_record(
             parent.key,
             node,
             flow,
             RoceSelectiveSenderKind::Timeout,
-            false,
-            false,
             data_class,
             sender,
             selective,
@@ -1089,66 +668,5 @@ pub(super) fn timeout(
         tick_ns,
         dcqcn: dcqcn_transition,
         record,
-        remove_pause_park,
     }))
-}
-
-/// Restart one pause/credit-parked selective sender on PFC RESUME or credit return.
-pub(super) fn resume_one(
-    parent: Event,
-    stop: u64,
-    generator: &mut FlowGeneratorState,
-    selective: &RoceSelectiveSenderState,
-    priority: &impl Fn(FlowId) -> Result<u8, ExecutionError>,
-    records: &mut Vec<crate::MechanismTransitionRecord>,
-) -> Result<Option<(PayloadId, u64)>, ExecutionError> {
-    let FlowGeneratorKind::Roce(mut sender) = generator.kind else {
-        return Err(ExecutionError::InvalidSchedulerState(parent.target));
-    };
-    let before = RoceSelectiveSenderView::of(generator, &sender, selective);
-    let flow = generator.flow;
-    let now = parent.key.time_ns;
-    let frozen = is_complete(&sender, selective) || selective.exhausted;
-    if let Some((previous, advance)) = dcqcn_materialize(&mut sender.controller, frozen, now) {
-        if advance.applied_rate_change() {
-            records.push(crate::MechanismTransitionRecord::Dcqcn(dcqcn_record(
-                parent.key,
-                parent.target,
-                flow,
-                DcqcnTransitionKind::Advance,
-                now,
-                advance,
-                false,
-                previous,
-                sender.controller,
-            )));
-        }
-    }
-    let tick = restart_selective_pacer(generator, &mut sender, selective, now, stop, false)?;
-    let parked_status = if selective.exhausted {
-        GeneratorStatus::Stopped
-    } else {
-        generator.next_emission.status
-    };
-    settle_selective_sender(generator, &sender, selective, parked_status);
-    generator.kind = FlowGeneratorKind::Roce(sender);
-    records.push(sender_record(
-        parent.key,
-        parent.target,
-        flow,
-        RoceSelectiveSenderKind::Resume,
-        false,
-        false,
-        priority(flow)?,
-        &sender,
-        selective,
-        None,
-        None,
-        None,
-        None,
-        None,
-        before,
-        RoceSelectiveSenderView::of(generator, &sender, selective),
-    ));
-    Ok(tick.map(|time| (sender.pacing_timer_payload, time)))
 }

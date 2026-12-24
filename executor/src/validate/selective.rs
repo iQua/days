@@ -3,8 +3,8 @@
 use crate::roce_selective::{
     MAX_REORDER_PACKETS, MIN_SELECTIVE_ACK_SIZE_BYTES, RoceSelectiveReceiverState,
     RoceSelectiveSenderState, bitmap_popcount, bitmap_words, bitmaps_disjoint, decode_trigger_ord,
-    frontier_bytes, has_send_work, is_complete, legal_ack_anchor, ord_of_frontier,
-    ring_zero_outside, selective_armed_status, total_packets, valid_data_packet,
+    frontier_bytes, legal_ack_anchor, ord_of_frontier, ring_zero_outside, total_packets,
+    valid_data_packet,
 };
 use crate::{
     DcqcnController, FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId,
@@ -24,12 +24,7 @@ fn state(
     selective: &RoceSelectiveSenderState,
 ) -> Result<(), SenderRefusal> {
     let pacer = &sender.pacer;
-    if pacer.pacing_interval_ns == 0 || pacer.mtu_bytes == 0 || pacer.total_bytes == 0 {
-        return Err(Invalid("needs a positive pacing interval, MTU and total"));
-    }
-    if pacer.mtu_bytes > u64::from(u32::MAX) {
-        return Err(Invalid("needs an MTU of at most 4294967295 bytes"));
-    }
+    qp::pacing(sender)?;
     if sender.rto_ns == 0 {
         return Err(Invalid(
             "selective recovery requires a positive retransmit_timeout_ns",
@@ -136,42 +131,18 @@ fn state_status(
     if (status == GeneratorStatus::Finished) != (selective.una_ord == total_pkts) {
         return Err(SenderRefusal::Completion);
     }
-    if selective.exhausted {
-        if selective.pending_repair_count != 0
+    if selective.exhausted
+        && (selective.pending_repair_count != 0
             || selective.active_timer_generation != 0
             || sender.rto_deadline_ns != 0
-            || sender.window_parked
-            || selective.una_ord >= total_pkts
-        {
-            return Err(Invalid(
-                "exhausted selective sender has active repairs, timer, window park, or completed transfer",
-            ));
-        }
-        let expected_status = if sender.pacer_armed {
-            GeneratorStatus::Blocked
-        } else {
-            GeneratorStatus::Stopped
-        };
-        if status != expected_status {
-            return Err(Invalid(
-                "exhausted selective sender status disagrees with pacer state",
-            ));
-        }
+            || selective.una_ord >= total_pkts)
+    {
+        return Err(Invalid(
+            "exhausted selective sender has active repairs, timer, or completed transfer",
+        ));
     }
     if sender.variable_window && sender.window_bytes == 0 {
         return Err(Invalid("has a variable window without a window"));
-    }
-    if sender.window_parked
-        && (sender.pacer_armed
-            || selective.exhausted
-            || status != GeneratorStatus::Blocked
-            || selective.pending_repair_count != 0
-            || selective.high_ord >= total_pkts
-            || selective.una_ord >= selective.high_ord)
-    {
-        return Err(Invalid(
-            "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work",
-        ));
     }
     Ok(())
 }
@@ -195,103 +166,6 @@ fn token(
         return Err(Invalid("pacing token is not its scheduled payload"));
     }
     Ok(())
-}
-
-#[allow(clippy::manual_is_multiple_of)]
-fn schedule(
-    generator: &FlowGeneratorState,
-    sender: &RoceGenerator,
-    selective: &RoceSelectiveSenderState,
-    gated: bool,
-    ticks: usize,
-    blocked: impl FnOnce() -> bool,
-) -> Result<(), SenderRefusal> {
-    let departure = generator.next_emission.departure_time_ns;
-    let status = generator.next_emission.status;
-    let pacer = &sender.pacer;
-    let on_grid = departure >= pacer.first_pacing_time_ns
-        && (departure - pacer.first_pacing_time_ns) % pacer.pacing_interval_ns == 0;
-    if sender.pacer_armed {
-        if ticks != 1 || !on_grid {
-            return Err(Invalid("armed pacer has no pending on-grid tick"));
-        }
-        if status == GeneratorStatus::Stopped {
-            return Err(Invalid("armed pacer has a stopped status"));
-        }
-        if !is_complete(sender, selective) {
-            if has_send_work(sender, selective) {
-                let tick = u128::from(sender.controller.current_rate_bps)
-                    * u128::from(pacer.pacing_interval_ns);
-                if pacer.credit_quanta.checked_add(tick).is_none() {
-                    return Err(Invalid("pacing credit exceeds u128"));
-                }
-            }
-            if status != selective_armed_status(sender, selective) {
-                return Err(Invalid(
-                    "selective pacer status disagrees with its next-tick credit",
-                ));
-            }
-        }
-    } else {
-        if ticks != 0 {
-            return Err(Invalid("parked pacer owns a pending tick"));
-        }
-        if status == GeneratorStatus::Scheduled {
-            return Err(Invalid("parked pacer is Scheduled"));
-        }
-        if (sender.window_parked || (!selective.exhausted && status == GeneratorStatus::Stopped))
-            && !on_grid
-        {
-            return Err(Invalid(
-                "stopped or window-parked selective pacer departure is not on its pacing grid",
-            ));
-        }
-        if status == GeneratorStatus::Blocked
-            && has_send_work(sender, selective)
-            && !gated
-            && !sender.window_parked
-            && !blocked()
-        {
-            return Err(Invalid("parked selective pacer has packets left to send"));
-        }
-    }
-    Ok(())
-}
-
-fn stopped(
-    generator: &FlowGeneratorState,
-    sender: &RoceGenerator,
-    selective: &RoceSelectiveSenderState,
-    stop: u64,
-    first: Option<u64>,
-) -> Result<(), SenderRefusal> {
-    if selective.exhausted {
-        return Ok(());
-    }
-    let departure = generator.next_emission.departure_time_ns;
-    let stopped = generator.next_emission.status == GeneratorStatus::Stopped;
-    if stopped && departure <= stop {
-        return Err(Invalid("is Stopped at or before the stop time"));
-    }
-    if (stopped || sender.window_parked) && departure > stop {
-        if let Some(first) = first {
-            let next = crate::roce::restart_time_ns(sender, first)
-                .ok_or(Invalid("cannot represent its next pacing tick"))?;
-            if next <= stop {
-                return Err(Invalid("can be Stopped with a pacing tick still reachable"));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn credit_room(sender: &RoceGenerator, ticks: u64) -> bool {
-    let tick = u128::from(sender.controller.config.maximum_rate_bps)
-        * u128::from(sender.pacer.pacing_interval_ns);
-    match tick.checked_mul(u128::from(ticks)) {
-        Some(total) => total.checked_add(sender.pacer.credit_quanta).is_some(),
-        None => false,
-    }
 }
 
 fn timeout(
@@ -329,9 +203,7 @@ fn unreleased(
         || sender.next_psn != 0
         || sender.snd_una != 0
         || sender.rto_deadline_ns != 0
-        || sender.pacer.credit_quanta != 0
         || sender.pacer_armed
-        || sender.window_parked
         || generator.next_emission.status != GeneratorStatus::Blocked
         || generator.next_emission.departure_time_ns != 0
         || sender.pacer.first_pacing_time_ns != 0
@@ -408,30 +280,17 @@ pub(super) fn validate_sender<'a>(
     stop: u64,
     first: Option<u64>,
     resident: Option<&PacketDescriptor>,
-    ticks: impl FnOnce(Option<u64>) -> usize,
-    blocked: impl FnOnce() -> bool,
+    ticks: impl Fn(Option<u64>) -> usize,
     timers: impl Fn(Option<u64>) -> u64,
     reverse: bool,
     peer: impl FnOnce() -> Option<&'a RoceSelectiveReceiverState>,
 ) -> Result<(), SenderRefusal> {
     state(generator, sender, selective)?;
     token(generator, sender, resident)?;
-    let departure = sender
-        .pacer_armed
-        .then_some(generator.next_emission.departure_time_ns);
-    schedule(
-        generator,
-        sender,
-        selective,
-        gated,
-        ticks(departure),
-        blocked,
-    )?;
-    stopped(generator, sender, selective, stop, first)?;
-    let count = qp::opportunities(generator, sender, gated, stop, first)?;
-    if !credit_room(sender, count) {
-        return Err(Invalid("pacing credit can exceed u128 before stop"));
-    }
+    let pending = qp::pending(generator, sender.pacer_armed, ticks);
+    let need = crate::roce_selective::need(sender, selective);
+    qp::schedule(generator, sender.pacer_armed, need, gated, pending, stop)?;
+    qp::opportunities(generator, sender, stop, first)?;
     timeout(sender, selective, timers(None), || {
         timers(Some(sender.rto_deadline_ns))
     })?;

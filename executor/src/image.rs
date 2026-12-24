@@ -669,20 +669,23 @@ pub enum HostLinkExtra {
 /// PFC, hop-by-hop credit, and/or HPCC state for one host's outgoing link.
 ///
 /// Downstream switch egress LPs assert pause per priority, as for a switch queue
-/// (`PfcQueueState::paused_by_controller`). A pacing tick parks the queue pair if its data
-/// class is paused or its link lacks credits for the next packet. The `pause_parked` sets
-/// let a RESUME or credit return find those pairs without scanning the host's generators.
+/// (`PfcQueueState::paused_by_controller`). Every host with RoCE senders has this state, also
+/// without link flow control: it holds the senders that wait for the network card and the place
+/// where the round among them goes on (`scalar::card`).
 #[derive(Clone, Default, Eq, PartialEq)]
 pub struct HostPfcState {
     /// Downstream controller LPs currently asserting pause for each priority. A priority remains
     /// paused until every asserting controller has resumed.
     pub paused_by_controller: [BTreeSet<NodeId>; 8],
-    /// Generator positions (canonical `FlowId` order) of the queue pairs a paused or
-    /// credit-blocked tick parked, by data class.
-    pub pause_parked: [BTreeSet<usize>; 8],
-    /// Optional credit and/or HPCC state. Boxed behind one pointer so `HostPfcState` stays 392 B
-    /// (zero growth on `rail_mini_roce`) and `HostState` stays 224 B.
+    /// The places of the RoCE senders that wait for the card, by data class. A place is a position
+    /// in the host's generators, which are in the order of their flows.
+    pub waiting: [BTreeSet<usize>; 8],
+    /// Optional credit and/or HPCC state. Boxed behind one pointer so `HostPfcState` stays 400 B
+    /// and `HostState` stays 224 B.
     pub extra: Option<Box<HostLinkExtra>>,
+    /// Where the round goes on: the place after the sender served last. The queue of the host has
+    /// the last place, so after a packet of the queue the round starts again at 0.
+    pub next: usize,
 }
 
 impl fmt::Debug for HostPfcState {
@@ -690,7 +693,11 @@ impl fmt::Debug for HostPfcState {
         let mut debug = formatter.debug_struct("HostPfcState");
         debug
             .field("paused_by_controller", &self.paused_by_controller)
-            .field("pause_parked", &self.pause_parked);
+            // The name is that of the recorded results of hosts without RoCE senders.
+            .field("pause_parked", &self.waiting);
+        if self.next != 0 {
+            debug.field("next", &self.next);
+        }
         // Omitting absent fields preserves every frozen PFC and Credit image and result byte.
         match self.extra.as_deref() {
             None => {}
@@ -784,88 +791,13 @@ impl HostPfcState {
         }
     }
 
-    /// The paused sets that gate a port's service, or `None` under credits or without link flow
-    /// control. It takes the link's fields, so the credit state stays free to borrow. A run
-    /// without HPCC (`HPCC` false) has no HPCC state, so its test compiles away here and below.
-    #[inline(always)]
-    pub(crate) fn paused_in<'a, const HPCC: bool>(
-        paused: &'a [BTreeSet<NodeId>; 8],
-        extra: &Option<Box<HostLinkExtra>>,
-    ) -> Option<&'a [BTreeSet<NodeId>; 8]> {
-        match extra {
-            None => Some(paused),
-            Some(extra) => match &**extra {
-                HostLinkExtra::Hpcc(hpcc) if HPCC && hpcc.link_pfc => Some(paused),
-                _ => None,
-            },
-        }
-    }
-
-    /// The egress balance that gates a port's service under credit flow control, or `None`.
-    #[inline(always)]
-    pub(crate) fn credit_in_mut<const HPCC: bool>(
-        extra: &mut Option<Box<HostLinkExtra>>,
-    ) -> Option<&mut CreditEgressState> {
-        match extra {
-            Some(extra) => match &mut **extra {
-                HostLinkExtra::Credit(credit) => Some(credit),
-                HostLinkExtra::CreditHpcc { credit, .. } if HPCC => Some(credit),
-                _ => None,
-            },
-            None => None,
-        }
-    }
-
-    /// Split borrow for host egress `TxComplete` when PFC or credit flow control is active.
-    #[inline(always)]
-    #[allow(clippy::type_complexity, clippy::question_mark)] // Extract the explicit option branch.
-    pub(crate) fn link_control_parts<const HPCC: bool>(
-        link: &Option<Box<Self>>,
-    ) -> Option<(&[BTreeSet<NodeId>; 8], Option<CreditEgressState>)> {
-        let link = match link {
-            None => return None,
-            Some(link) => link,
-        };
-        let paused = &link.paused_by_controller;
-        match &link.extra {
-            None => Some((paused, None)),
-            Some(extra) => match &**extra {
-                HostLinkExtra::Credit(credit) => Some((paused, Some(*credit))),
-                HostLinkExtra::Hpcc(hpcc) if HPCC && hpcc.link_pfc => Some((paused, None)),
-                HostLinkExtra::CreditHpcc { credit, .. } if HPCC => Some((paused, Some(*credit))),
-                _ => None,
-            },
-        }
-    }
-
-    /// Split borrow for RoCE/HPCC pacing tick link gate when PFC or credit is active.
-    #[inline(always)]
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn link_tick_parts_mut<const HPCC: bool>(
-        &mut self,
-    ) -> Option<(
-        &[BTreeSet<NodeId>; 8],
-        &mut [BTreeSet<usize>; 8],
-        Option<CreditEgressState>,
-    )> {
-        let credit = match &self.extra {
-            None => None,
-            Some(extra) => match &**extra {
-                HostLinkExtra::Credit(credit) => Some(*credit),
-                HostLinkExtra::Hpcc(hpcc) if HPCC && hpcc.link_pfc => None,
-                HostLinkExtra::CreditHpcc { credit, .. } if HPCC => Some(*credit),
-                _ => return None,
-            },
-        };
-        Some((&self.paused_by_controller, &mut self.pause_parked, credit))
-    }
-
     /// Construct a credit-controlled host state (no PFC, no HPCC).
     pub fn with_credit(credit: CreditEgressState) -> Self {
         Self {
             paused_by_controller: std::array::from_fn(|_| BTreeSet::new()),
-            pause_parked: std::array::from_fn(|_| BTreeSet::new()),
+            waiting: std::array::from_fn(|_| BTreeSet::new()),
             extra: Some(Box::new(HostLinkExtra::Credit(credit))),
+            next: 0,
         }
     }
 
@@ -1369,7 +1301,6 @@ pub struct SwiftGenerator {
     pub has_sent: bool,
     pub in_retransmit: bool,
     pub pacer_armed: bool,
-    pub pause_parked: bool,
 }
 
 /// Exact rational rate source paced by a timer in the fallback heap.
@@ -1400,21 +1331,18 @@ pub struct DcqcnGenerator {
     pub cnp_size_bytes: u64,
 }
 
-/// Exact credit pacer of a RoCE queue pair, on the arithmetic of the DCQCN pacer.
-///
-/// One tick every `pacing_interval_ns` on the grid anchored at `first_pacing_time_ns` adds
-/// `controller.current_rate_bps * pacing_interval_ns` quanta; a packet of `size` bytes costs
-/// `size * 8 * 10^9` quanta (the DCQCN pacer's `rate_denominator` is always one). The DCQCN
-/// pacer's write-only rate mirror and its constant denominator are not stored.
+/// What sets the turns of a RoCE sender: its next frame leaves at the earliest when the time of a
+/// full frame at the present rate has passed since its last frame (`roce::turn_ns`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RocePacer {
+    /// The time of the last frame, or the start of the flow before the first one.
     pub first_pacing_time_ns: u64,
+    /// The time of a full frame at the highest rate: the least gap between two frames.
     pub pacing_interval_ns: u64,
     /// The packet size of every packet but a short last one.
     pub mtu_bytes: u64,
     pub total_bytes: u64,
-    pub credit_quanta: u128,
 }
 
 /// Congestion control for a RoCE queue pair.
@@ -1440,7 +1368,7 @@ pub enum RoceCongestionControl {
 /// which counts first transmissions only, as TCP's does.
 ///
 /// A pair without congestion control (`congestion_control == None`) uses an inert fixed-rate
-/// controller. The mode byte fits in tail padding, keeping the pair at 240 B. Only fixed-rate
+/// controller. The mode byte fits in tail padding. Only fixed-rate
 /// pairs print the mode in `Debug`, preserving the complete-state bytes of DCQCN pairs.
 #[repr(C)]
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -1462,16 +1390,11 @@ pub struct RoceGenerator {
     pub rto_ns: u64,
     /// The window in bytes (SimAI `m_win`). Zero disables it.
     pub window_bytes: u64,
-    /// Whether exactly one pacing tick is pending. A parked pacer has none.
+    /// Whether exactly one pacing tick is pending. A sender that waits for the card or rests has
+    /// none.
     pub pacer_armed: bool,
     /// Whether the window scales with the controller's rate (SimAI `m_var_win`).
     pub variable_window: bool,
-    /// The pacer parked when a send closed the window or a tick found it closed. A host
-    /// RESUME only restarts pacers parked by link flow control. During a window park, a fresh
-    /// ACK or a NACK at or above `snd_una` can rearm the tick at the pacing floor. A restart
-    /// from feedback after the floor anchors a new grid at the feedback time. A timeout
-    /// restarts on the next point of the existing grid.
-    pub window_parked: bool,
     /// DCQCN or fixed-rate pacing without congestion control.
     pub congestion_control: RoceCongestionControl,
 }
@@ -1491,8 +1414,7 @@ impl fmt::Debug for RoceGenerator {
             .field("rto_ns", &self.rto_ns)
             .field("window_bytes", &self.window_bytes)
             .field("pacer_armed", &self.pacer_armed)
-            .field("variable_window", &self.variable_window)
-            .field("window_parked", &self.window_parked);
+            .field("variable_window", &self.variable_window);
         if self.congestion_control != RoceCongestionControl::Dcqcn {
             debug.field("congestion_control", &self.congestion_control);
         }
@@ -2203,9 +2125,8 @@ fn canonical_stages(generators: usize, slots: usize, occupied: impl FnOnce() -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        CollectiveStage, CreditEgressState, FlowDescriptor, HostHpccState, HostLinkExtra,
-        HostPfcState, HostState, LinkId, PacketKind, RoceGenerator, RoceReceiverState,
-        StageDependencies,
+        CollectiveStage, FlowDescriptor, HostPfcState, HostState, LinkId, PacketKind,
+        RoceGenerator, RoceReceiverState, StageDependencies,
     };
     use std::collections::VecDeque;
 
@@ -2220,15 +2141,15 @@ mod tests {
         );
     }
 
-    /// The RoCE congestion-control mode fits in the queue pair's tail padding. The 240-byte
+    /// The RoCE congestion-control mode fits in the queue pair's tail padding. The 224-byte
     /// pair fits in the 256-byte generator union, whose 248-byte `TcpGenerator` rounds up for
-    /// the 16-byte alignment of `u128` pacing credit. Exceeding that budget would grow every
+    /// the 16-byte alignment of the `u128` credit of a rate source. Exceeding that budget would grow every
     /// generator by at least 16 bytes. At 262,144 flows that costs 4.2 MB per copy, so
     /// stage records live separately in `HostState::stages`.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn the_queue_pair_mode_costs_no_byte() {
-        assert_eq!(std::mem::size_of::<RoceGenerator>(), 240);
+        assert_eq!(std::mem::size_of::<RoceGenerator>(), 224);
         assert_eq!(std::mem::size_of::<super::FlowGeneratorKind>(), 272);
         assert_eq!(std::mem::size_of::<super::FlowGeneratorState>(), 352);
         assert_eq!(std::mem::size_of::<super::RoceCongestionControl>(), 1);
@@ -2252,7 +2173,6 @@ mod tests {
                 pub window_bytes: u64,
                 pub pacer_armed: bool,
                 pub variable_window: bool,
-                pub window_parked: bool,
             }
         }
         let roce = RoceGenerator {
@@ -2261,7 +2181,6 @@ mod tests {
                 pacing_interval_ns: 2,
                 mtu_bytes: 3,
                 total_bytes: 4,
-                credit_quanta: 5,
             },
             controller: crate::DcqcnController::fixed_rate(1_000),
             pacing_timer_payload: super::PayloadId(6),
@@ -2272,7 +2191,6 @@ mod tests {
             window_bytes: 11,
             pacer_armed: true,
             variable_window: false,
-            window_parked: true,
             congestion_control: super::RoceCongestionControl::Dcqcn,
         };
         let mirror = expected_dcqcn_debug::RoceGenerator {
@@ -2286,7 +2204,6 @@ mod tests {
             window_bytes: roce.window_bytes,
             pacer_armed: roce.pacer_armed,
             variable_window: roce.variable_window,
-            window_parked: roce.window_parked,
         };
         assert_eq!(format!("{roce:#?}"), format!("{mirror:#?}"));
         assert_eq!(format!("{roce:?}"), format!("{mirror:?}"));
@@ -2308,7 +2225,7 @@ mod tests {
     #[test]
     fn roce_queue_pairs_grow_no_per_flow_record() {
         let checks = [
-            ("RoceGenerator", std::mem::size_of::<RoceGenerator>(), 240),
+            ("RoceGenerator", std::mem::size_of::<RoceGenerator>(), 224),
             ("FlowDescriptor", std::mem::size_of::<FlowDescriptor>(), 80),
             ("HostState", std::mem::size_of::<HostState>(), 224),
             (
@@ -2345,7 +2262,7 @@ mod tests {
                 std::mem::size_of::<super::DcqcnGenerator>(),
                 208,
             ),
-            ("RoceGenerator", std::mem::size_of::<RoceGenerator>(), 240),
+            ("RoceGenerator", std::mem::size_of::<RoceGenerator>(), 224),
             (
                 "RoceReceiverState",
                 std::mem::size_of::<RoceReceiverState>(),
@@ -2448,65 +2365,5 @@ mod tests {
         assert_eq!(std::mem::size_of::<super::CreditReturnHeader>(), 16);
         let pfc_host = HostPfcState::default();
         assert!(!format!("{pfc_host:#?}").contains("credit"));
-    }
-
-    /// Service and completion read the link's flow control through different accessors.
-    #[test]
-    fn service_and_completion_read_the_same_link_control() {
-        fn gates<const HPCC: bool>(
-            port: &mut Option<Box<HostPfcState>>,
-        ) -> (bool, Option<CreditEgressState>) {
-            let completion = match HostPfcState::link_control_parts::<HPCC>(port) {
-                Some((_, Some(credit))) => (false, Some(credit)),
-                Some((_, None)) => (true, None),
-                None => (false, None),
-            };
-            let link = port.as_mut().expect("the case has link control");
-            let service = (
-                HostPfcState::paused_in::<HPCC>(&link.paused_by_controller, &link.extra).is_some(),
-                HostPfcState::credit_in_mut::<HPCC>(&mut link.extra).copied(),
-            );
-            assert_eq!(service, completion);
-            service
-        }
-        let credit = CreditEgressState::new(4, 1000);
-        let hpcc = |link_pfc| HostHpccState {
-            link_pfc,
-            ..HostHpccState::default()
-        };
-        // The gates of a run without HPCC, then of a run with it: (paused sets, credit).
-        for (extra, plain, with_hpcc) in [
-            (None, (true, None), (true, None)),
-            (
-                Some(HostLinkExtra::Credit(credit)),
-                (false, Some(credit)),
-                (false, Some(credit)),
-            ),
-            (
-                Some(HostLinkExtra::Hpcc(hpcc(true))),
-                (false, None),
-                (true, None),
-            ),
-            (
-                Some(HostLinkExtra::Hpcc(hpcc(false))),
-                (false, None),
-                (false, None),
-            ),
-            (
-                Some(HostLinkExtra::CreditHpcc {
-                    credit,
-                    hpcc: hpcc(false),
-                }),
-                (false, None),
-                (false, Some(credit)),
-            ),
-        ] {
-            let mut link = Some(Box::new(HostPfcState {
-                extra: extra.map(Box::new),
-                ..HostPfcState::default()
-            }));
-            assert_eq!(gates::<false>(&mut link), plain);
-            assert_eq!(gates::<true>(&mut link), with_hpcc);
-        }
     }
 }

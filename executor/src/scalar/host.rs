@@ -103,30 +103,22 @@ fn endpoint(node: NodeId, expected: NodeId, flow: FlowId) -> Result<(), Executio
     }
 }
 
-/// A queue pair that need not wait for its paused link leaves the class's parked set.
+/// Gives a sender its seat at the card after its own reply or timeout, or takes it back. `waited` is
+/// whether it waited before.
 #[inline(always)]
-fn unpark(link: &mut Option<Box<crate::HostPfcState>>, leaves: bool, class: u8, position: usize) {
-    if leaves {
-        if let Some(link) = link {
-            link.pause_parked[usize::from(class)].remove(&position);
-        }
-    }
-}
-
-/// Adds returned credits to a host's link and reads its new balance.
-fn refund(
-    link: &mut crate::HostPfcState,
+fn reseat(
     node: NodeId,
-    egress: LinkId,
-    header: crate::CreditReturnHeader,
-) -> Result<crate::CreditEgressState, ExecutionError> {
-    match link.credit_state_mut() {
-        Some(credit) => {
-            credit::refund(node, egress, credit, header)?;
-            Ok(*credit)
-        }
-        None => Err(ExecutionError::InvalidSchedulerState(node)),
+    link: &mut Option<Box<crate::HostPfcState>>,
+    class: u8,
+    place: usize,
+    waited: bool,
+    generator: &crate::FlowGeneratorState,
+) -> Result<(), ExecutionError> {
+    let waits = card::waits(generator);
+    if waits == waited {
+        return Ok(());
     }
+    card::seat(node, link, class, place, waits)
 }
 
 /// Takes the INT that a packet brought to this host.
@@ -183,6 +175,14 @@ fn hpcc_history(
     }
 }
 
+/// A link of the image.
+fn image_link(
+    image: &SimulationImage,
+    id: LinkId,
+) -> Result<&crate::LinkDescriptor, ExecutionError> {
+    indexed_lookup(&image.links, id.0, |link| link.id == id).ok_or(ExecutionError::UnknownLink(id))
+}
+
 /// The links after a flow's first hop, whose switches add INT, with their rates.
 fn switch_links(
     image: &SimulationImage,
@@ -208,66 +208,6 @@ struct Settled {
     superseded_ns: Option<u64>,
     /// The acknowledgment covers the pair's last byte for the first time.
     completed: bool,
-}
-
-/// Parks a queue pair whose host link is paused for its class or out of credit.
-#[inline(always)]
-fn link_gate<const HPCC: bool>(
-    link: &mut Option<Box<crate::HostPfcState>>,
-    position: usize,
-    generator: &mut crate::FlowGeneratorState,
-    sender: &crate::RoceGenerator,
-    class: impl FnOnce() -> Result<u8, ExecutionError>,
-) -> Result<Option<pfc::park::Blocked>, ExecutionError> {
-    let Some(link) = link else {
-        return Ok(None);
-    };
-    let Some((controllers, parked, credit)) = link.link_tick_parts_mut::<HPCC>() else {
-        return Ok(None);
-    };
-    let link = pfc::host::Link {
-        controllers,
-        parked,
-        credit,
-    };
-    pfc::host::tick(position, generator, sender, Some(link), class)
-}
-
-fn response(nack: bool, header: crate::RoceAckHeader) -> pfc::Response {
-    if nack {
-        pfc::Response::Nack(header)
-    } else {
-        pfc::Response::Ack(header)
-    }
-}
-
-/// Installs a queue pair's sender after an ACK or NACK and leaves any pause park it no longer needs.
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn link_respond(
-    link: &mut Option<Box<crate::HostPfcState>>,
-    parent: Event,
-    class: u8,
-    action: pfc::Response,
-    position: usize,
-    generator: &mut crate::FlowGeneratorState,
-    sender: &crate::RoceGenerator,
-    before: Option<crate::RoceSenderView>,
-) -> Option<crate::MechanismTransitionRecord> {
-    match link {
-        Some(link) => {
-            let parked = Some(&mut link.pause_parked);
-            pfc::host::respond(
-                parent, class, action, position, generator, parked, sender, before,
-            )
-        }
-        None => {
-            let parked = None::<&mut [std::collections::BTreeSet<usize>; 8]>;
-            pfc::host::respond(
-                parent, class, action, position, generator, parked, sender, before,
-            )
-        }
-    }
 }
 
 /// Puts a packet sourced at `time_ns` in its place in a host's queue.
@@ -539,13 +479,6 @@ impl TransitionState<'_> {
                 payload: parent.payload,
             });
         };
-        if let (Some(selective), FlowGeneratorKind::Roce(roce)) = (
-            selective::find_sender(source.selective, flow),
-            source.generator.kind,
-        ) {
-            source.generator.next_emission.status =
-                crate::roce_selective::selective_armed_status(&roce, selective);
-        }
         Ok(stage::Publication::Pace(child))
     }
 
@@ -844,6 +777,8 @@ impl TransitionState<'_> {
         depart(port, node.id, parent, packet, true, None, children)
     }
 
+    /// The card is free. It serves whom [`card::sends`] names: a packet of the queue, or a sender,
+    /// which builds its frame now.
     pub(super) fn host_tx_ready<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
@@ -852,9 +787,18 @@ impl TransitionState<'_> {
         hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
         let slot = self.local_state_slot(node)?;
-        let Some((egress_link, payload)) = self.host_service::<HPCC>(node, slot)? else {
-            return Ok(());
+        let position = match self.host_choice(node, slot)? {
+            Some(card::Choice::Queue { position, payload }) => {
+                self.next_round(node, slot, payload)?;
+                position
+            }
+            Some(card::Choice::Sender { place, class }) => {
+                self.host_frame::<SPRAY>(node, parent, place, class, children)?;
+                0
+            }
+            None => return Ok(()),
         };
+        let (egress_link, payload) = self.host_service(node, slot, position)?;
 
         let link = self.link(egress_link)?;
         if link.source != node.id {
@@ -906,82 +850,180 @@ impl TransitionState<'_> {
         }
     }
 
-    /// Spends the host's ready token and puts the packet it selects in service.
+    /// Spends the host's ready token. Returns whom the card serves, if somebody may send.
     #[inline(always)]
-    fn host_service<const HPCC: bool>(
+    fn host_choice(
         &mut self,
         node: NodeDescriptor,
         slot: usize,
-    ) -> Result<Option<(LinkId, PayloadId)>, ExecutionError> {
+    ) -> Result<Option<card::Choice>, ExecutionError> {
         let image = self.image;
         let packets = &self.packets;
         let Some((state, _)) = self.hosts.entry_mut(slot) else {
             return Err(invalid_slot(node));
         };
-        match &mut state.pfc {
-            None => pfc::host::ready(
-                node.id,
-                state.egress_link,
-                &mut state.queue,
-                &mut state.in_service,
-                &mut state.tx_ready_pending,
-                None::<&[BTreeSet<NodeId>; 8]>,
-                None,
-                move |id| resident_packet(packets, id),
-                move |flow, kind| flow_class(image, flow, kind),
-            ),
-            Some(link) => pfc::host::ready(
-                node.id,
-                state.egress_link,
-                &mut state.queue,
-                &mut state.in_service,
-                &mut state.tx_ready_pending,
-                crate::HostPfcState::paused_in::<HPCC>(&link.paused_by_controller, &link.extra),
-                crate::HostPfcState::credit_in_mut::<HPCC>(&mut link.extra),
-                move |id| resident_packet(packets, id),
-                move |flow, kind| flow_class(image, flow, kind),
-            ),
+        state.tx_ready_pending = false;
+        if state.in_service.is_some() {
+            return Err(ExecutionError::HostAlreadyTransmitting(node.id));
         }
+        card::sends(
+            node.id,
+            state,
+            move |id| resident_packet(packets, id),
+            move |flow, kind| flow_class(image, flow, kind),
+        )
     }
 
-    pub(super) fn host_tx_complete<const HPCC: bool, const SPRAY: bool>(
+    /// The queue has the last place in the round of the card, so the round starts again after its
+    /// packet. A control packet is not part of the round.
+    #[inline(always)]
+    fn next_round(
+        &mut self,
+        node: NodeDescriptor,
+        slot: usize,
+        payload: PayloadId,
+    ) -> Result<(), ExecutionError> {
+        let packets = &self.packets;
+        let Some((state, _)) = self.hosts.entry_mut(slot) else {
+            return Err(invalid_slot(node));
+        };
+        if let Some(link) = &mut state.pfc {
+            if link.next != 0 && !resident_packet(packets, payload)?.kind.is_roce_control() {
+                link.next = 0;
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes the packet at `position` out of the queue and puts it in service. The credit of the
+    /// link suffices for it.
+    #[inline(always)]
+    fn host_service(
+        &mut self,
+        node: NodeDescriptor,
+        slot: usize,
+        position: usize,
+    ) -> Result<(LinkId, PayloadId), ExecutionError> {
+        let packets = &self.packets;
+        let Some((state, _)) = self.hosts.entry_mut(slot) else {
+            return Err(invalid_slot(node));
+        };
+        let taken = if position == 0 {
+            state.queue.pop_front()
+        } else {
+            state.queue.remove(position)
+        };
+        let Some(payload) = taken else {
+            return Err(ExecutionError::InvalidSchedulerState(node.id));
+        };
+        if let Some(link) = &mut state.pfc {
+            if let Some(credit) = link.credit_state_mut() {
+                let units = credit.packet_units(resident_packet(packets, payload)?.size_bytes);
+                credit.available_credits = credit
+                    .available_credits
+                    .checked_sub(units)
+                    .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
+            }
+        }
+        state.in_service = Some(payload);
+        Ok((state.egress_link, payload))
+    }
+
+    pub(super) fn host_tx_complete<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         parent: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         let slot = self.local_state_slot(node)?;
-        let completion = self.host_completion::<HPCC>(node, slot, parent)?;
-        let departure = self.host_departure::<SPRAY>(node.id, parent);
+        let more = self.host_completion(node, slot, parent)?;
+        self.host_departure::<SPRAY>(node.id, parent)?;
+        if !more {
+            return Ok(());
+        }
         let Some((state, _)) = self.hosts.entry_mut(slot) else {
             return Err(invalid_slot(node));
         };
-        completion.issue(parent, departure, &mut state.next_origin_seq, children)
+        ChildEmission {
+            target: node.id,
+            kind: EventKind::TxReady,
+            payload: parent.payload,
+            time_ns: parent.key.time_ns,
+        }
+        .emit(node.id, &mut state.next_origin_seq, parent, children)
     }
 
-    /// Takes the completed packet off the wire and reserves a ready token if a packet may follow.
+    /// Takes the completed packet off the wire. Returns whether somebody may send next, for whom it
+    /// has reserved a ready token.
     #[inline(always)]
-    fn host_completion<const HPCC: bool>(
+    fn host_completion(
         &mut self,
         node: NodeDescriptor,
         slot: usize,
         parent: Event,
-    ) -> Result<pfc::host::Completion, ExecutionError> {
+    ) -> Result<bool, ExecutionError> {
         let image = self.image;
         let packets = &self.packets;
         let Some((state, _)) = self.hosts.entry_mut(slot) else {
             return Err(invalid_slot(node));
         };
-        pfc::host::complete(
-            parent,
-            &state.queue,
-            &mut state.in_service,
-            &mut state.tx_ready_pending,
-            &mut state.departed_packets,
-            crate::HostPfcState::link_control_parts::<HPCC>(&state.pfc),
+        if state.in_service != Some(parent.payload) {
+            return Err(ExecutionError::UnexpectedTxComplete {
+                node: node.id,
+                expected: state.in_service,
+                actual: parent.payload,
+            });
+        }
+        state.in_service = None;
+        state.departed_packets = state
+            .departed_packets
+            .checked_add(1)
+            .ok_or(ExecutionError::CounterOverflow(node.id))?;
+        let choice = card::ask(
+            node.id,
+            state,
             move |id| resident_packet(packets, id),
             move |flow, kind| flow_class(image, flow, kind),
-        )
+        )?;
+        Ok(choice.is_some())
+    }
+
+    /// Asks for a `TxReady` if the card is idle and somebody may send. The event names the first
+    /// packet of the queue that may leave, or the sender whose turn it is.
+    #[inline(always)]
+    fn ask_card(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let slot = self.local_state_slot(node)?;
+        let image = self.image;
+        let packets = &self.packets;
+        let Some((state, _)) = self.hosts.entry_mut(slot) else {
+            return Err(invalid_slot(node));
+        };
+        let choice = card::ask(
+            node.id,
+            state,
+            move |id| resident_packet(packets, id),
+            move |flow, kind| flow_class(image, flow, kind),
+        )?;
+        let payload = match choice {
+            Some(card::Choice::Queue { payload, .. }) => Some(payload),
+            Some(card::Choice::Sender { place, .. }) => card::token(&state.generators[place]),
+            None => None,
+        };
+        let Some(payload) = payload else {
+            return Ok(());
+        };
+        ChildEmission {
+            target: node.id,
+            kind: EventKind::TxReady,
+            payload,
+            time_ns: parent.key.time_ns,
+        }
+        .emit(node.id, &mut state.next_origin_seq, parent, children)
     }
 
     #[inline(always)]
@@ -997,10 +1039,8 @@ impl TransitionState<'_> {
     /// A PFC PAUSE or RESUME at a host's egress (host-link PFC, `hostpfc-design.md` §3.2).
     ///
     /// The controller set changes as at a switch queue, and the transition is recorded with the
-    /// host as the node and queue 0. When the last controller of a class resumes, an idle host
-    /// with an eligible packet schedules `TxReady` at this instant, and every queue pair the pause
-    /// parked restarts, on its next grid point strictly after it or, with HPCC, when its next frame
-    /// is due, each with one `resume` sender row, in generator (`FlowId`) order.
+    /// host as the node and queue 0. When the last controller of a class resumes, an idle card asks
+    /// for a `TxReady` if somebody may send.
     // Out of line: only host-link PFC images reach it.
     #[inline(never)]
     fn host_pfc_remote_arrival(
@@ -1010,59 +1050,32 @@ impl TransitionState<'_> {
         header: crate::PfcHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        self.receive_pause(node, parent, header, children)?
-            .finish(self)
-    }
-
-    /// The PAUSE or RESUME in its host's own state.
-    fn receive_pause(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        header: crate::PfcHeader,
-        children: &mut Vec<Event>,
-    ) -> Result<pfc::reception::Receipt, ExecutionError> {
-        let network = self.image;
-        let (state, _) = match self.host_parts_mut(node) {
-            Ok(parts) => parts,
-            Err(error) => return Err(error),
+        let (record, released) = {
+            let state = match self.host_state_mut(node) {
+                Ok(state) => state,
+                Err(error) => return Err(error),
+            };
+            let Some(link) = &mut state.pfc else {
+                return Err(ExecutionError::InvalidSchedulerState(node.id));
+            };
+            if !link.is_pfc() {
+                return Err(ExecutionError::InvalidSchedulerState(node.id));
+            }
+            pfc::reception::host(parent, header, &mut link.paused_by_controller)
         };
-        let Some(link) = state.pfc else {
-            return Err(ExecutionError::InvalidSchedulerState(node.id));
-        };
-        if !link.is_pfc() {
-            return Err(ExecutionError::InvalidSchedulerState(node.id));
+        if self.observation_mode == ObservationMode::Full {
+            self.mechanism_transitions
+                .push(crate::MechanismTransitionRecord::PfcControl(record));
         }
-        let packets = state.packets;
-        let positions = pfc::resume::members(&link.pause_parked[usize::from(header.priority)]);
-        let mut at = 0;
-        let step = pfc::reception::host(
-            parent,
-            header,
-            network.stop_time_ns,
-            &link.paused_by_controller,
-            *state.in_service,
-            *state.tx_ready_pending,
-            *state.next_origin_seq,
-            state.queue.as_slices(),
-            move |id| resident_class(network, packets, id),
-            state.generators,
-            state.roce_selective,
-            move || pfc::resume::next(&positions, &mut at),
-            move |flow| image_flow_priority(network, flow),
-            children,
-        );
-        Ok(step.store(
-            &mut link.paused_by_controller,
-            &mut link.pause_parked,
-            state.tx_ready_pending,
-            state.next_origin_seq,
-        ))
+        self.mark_terminal(parent.payload)?;
+        if released {
+            self.ask_card(node, parent, children)?;
+        }
+        Ok(())
     }
 
-    /// Hop-by-hop credit return arriving at a host's egress. Reuses the host-link PFC
-    /// park/unpark path: adds returned credits, schedules `TxReady` when the head packet is now
-    /// eligible, and restarts credit-parked RoCE queue pairs in canonical `FlowId` order.
+    /// Hop-by-hop credit return arriving at a host's egress. An idle card asks for a `TxReady` if
+    /// the credit now suffices for the packet that is next.
     #[cold]
     #[inline(never)]
     fn host_credit_return_arrival(
@@ -1073,81 +1086,22 @@ impl TransitionState<'_> {
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         self.mark_terminal(parent.payload)?;
-        let mut records = Vec::new();
-        let (ready, positions) = self.receive_credit(node, header)?;
-        self.restart_parked(node, parent, ready, positions, &mut records, children)?;
-        if self.observation_mode == ObservationMode::Full {
-            self.mechanism_transitions.append(&mut records);
+        {
+            let state = match self.host_state_mut(node) {
+                Ok(state) => state,
+                Err(error) => return Err(error),
+            };
+            let egress = state.egress_link;
+            let credit = match &mut state.pfc {
+                Some(link) => link.credit_state_mut(),
+                None => None,
+            };
+            match credit {
+                Some(credit) => credit::refund(node.id, egress, credit, header)?,
+                None => return Err(ExecutionError::InvalidSchedulerState(node.id)),
+            }
         }
-        Ok(())
-    }
-
-    /// Adds the returned credits to the host's link. Claims a ready token if the head packet may
-    /// leave now, and takes the queue pairs that may restart out of the parked sets.
-    fn receive_credit(
-        &mut self,
-        node: NodeDescriptor,
-        header: crate::CreditReturnHeader,
-    ) -> Result<(Option<PayloadId>, Vec<usize>), ExecutionError> {
-        let (state, _) = match self.host_parts_mut(node) {
-            Ok(parts) => parts,
-            Err(error) => return Err(error),
-        };
-        let Some(link) = state.pfc else {
-            return Err(ExecutionError::InvalidSchedulerState(node.id));
-        };
-        let credit = refund(link, node.id, state.egress_link, header)?;
-        let packets = state.packets;
-        let head =
-            pfc::host::credit_head(state.queue, credit, move |id| resident_packet(packets, id))?;
-        let ready = credit::claim(
-            head.map(|(id, _)| id),
-            *state.in_service,
-            state.tx_ready_pending,
-        );
-        // Select against the same balance across all classes. Only the selected
-        // positions are unparked, in canonical generator order.
-        let parked = credit::parked(&link.pause_parked);
-        let mut eligible = credit::wakeups(
-            node.id,
-            credit,
-            &parked,
-            state.generators,
-            state.roce_selective,
-        )?;
-        eligible.sort_unstable();
-        Ok((ready, credit::take_all(&eligible, &mut link.pause_parked)))
-    }
-
-    /// Restarts queue pairs that returned credits released, after the ready token.
-    #[allow(clippy::too_many_arguments)]
-    fn restart_parked(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        ready: Option<PayloadId>,
-        positions: Vec<usize>,
-        records: &mut Vec<crate::MechanismTransitionRecord>,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        let network = self.image;
-        let (state, _) = match self.host_parts_mut(node) {
-            Ok(parts) => parts,
-            Err(error) => return Err(error),
-        };
-        let mut at = 0;
-        let mut restarts = Vec::new();
-        pfc::resume::restart_all(
-            parent,
-            network.stop_time_ns,
-            state.generators,
-            state.roce_selective,
-            move || pfc::resume::next(&positions, &mut at),
-            move |flow| image_flow_priority(network, flow),
-            records,
-            &mut restarts,
-        )?;
-        pfc::resume::issue(parent, state.next_origin_seq, ready, &restarts, children)
+        self.ask_card(node, parent, children)
     }
 
     pub(super) fn host_remote_arrival<const HPCC: bool, const SPRAY: bool>(
@@ -1506,49 +1460,19 @@ impl TransitionState<'_> {
     }
 
     #[inline(always)]
-    pub(super) fn dispatch_host_pacing_timer<const HPCC: bool, const SPRAY: bool>(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        if self.has_selective_roce {
-            return self.host_pacing_timer_selective::<SPRAY>(node, parent, children);
-        }
-        self.host_pacing_timer::<HPCC, SPRAY, false>(node, parent, children)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn host_pacing_timer_selective<const SPRAY: bool>(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        self.host_pacing_timer::<false, SPRAY, true>(node, parent, children)
-    }
-
-    #[inline(always)]
-    fn host_pacing_timer<const HPCC: bool, const SPRAY: bool, const SELECTIVE: bool>(
+    pub(super) fn dispatch_host_pacing_timer<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         parent: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         let packet = self.packet(parent.payload)?;
-        // A queue pair's pacing token names its own transition: no generator scan is needed.
-        if matches!(packet.kind, PacketKind::RocePacingTimer) {
-            return if SELECTIVE {
-                self.host_roce_pacing_timer_dispatch_selective::<SPRAY>(
-                    node, parent, packet, children,
-                )
-            } else {
-                self.host_roce_pacing_timer::<HPCC>(node, parent, packet, children)
-            };
-        }
-        if HPCC && matches!(packet.kind, PacketKind::HpccPacingTimer) {
-            return self.host_hpcc_pacing_timer(node, parent, packet, children);
+        // A RoCE sender's token names its own transition: no generator scan is needed.
+        if matches!(
+            packet.kind,
+            PacketKind::RocePacingTimer | PacketKind::HpccPacingTimer
+        ) {
+            return self.host_pair_tick(node, parent, packet.flow, children);
         }
         // A stage notify's token names its sender's timer.
         if matches!(packet.kind, PacketKind::StageNotify) {
@@ -1723,27 +1647,13 @@ impl TransitionState<'_> {
         }
     }
 
-    /// A Go-back-N queue pair's pacing tick.
-    // Out of line: queue-pair transitions must not grow the shared `dispatch` that every
-    // event of every image runs through.
-    #[inline(never)]
-    fn host_roce_pacing_timer<const HPCC: bool>(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        packet: PacketDescriptor,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        self.host_pair_timer::<{ pair::GO_BACK_N }, HPCC, false>(node, parent, packet, children)
-    }
-
     /// A RoCE ACK or NACK at its queue pair's sender.
     ///
     /// An ACK above `snd_una` advances the cumulative acknowledgment. A NACK at or above
     /// `snd_una` sets it to the reported value and rewinds `next_psn` there (Go-back-N).
     /// Either transition removes the superseded timeout from the pending set and arms a new
-    /// one if enabled and data remains outstanding. For a parked pacer with data left,
-    /// `restart_roce_pacer` determines whether and when to schedule a tick.
+    /// one if enabled and data remains outstanding. Then the sender decides what it does next, see
+    /// [`card::decide`].
     #[allow(clippy::too_many_arguments)]
     // Out of line: queue-pair transitions must not grow the shared `dispatch` that every
     // event of every image runs through.
@@ -1765,12 +1675,8 @@ impl TransitionState<'_> {
         let settled =
             self.roce_feedback(node, parent, packet, header, nack, &mut rows, children)?;
         self.supersede(node.id, settled.token, settled.superseded_ns);
-        pfc::host::publish(
-            self.observation_mode == ObservationMode::Full,
-            rows.controller,
-            rows.sender,
-            &mut self.mechanism_transitions,
-        );
+        self.publish_rows(rows);
+        self.ask_card(node, parent, children)?;
         if !settled.completed {
             return Ok(());
         }
@@ -1821,6 +1727,7 @@ impl TransitionState<'_> {
         let FlowGeneratorKind::Roce(mut sender) = generator.kind else {
             return Err(unknown);
         };
+        let waited = card::waits(generator);
         qp::note_feedback(generator, node.id)?;
         let before = pfc::host::snapshot(full, generator, &sender);
         let (timers, controller, snd_una_before) = qp::feedback(
@@ -1836,17 +1743,26 @@ impl TransitionState<'_> {
         )?;
         keep(&mut rows.controller, controller);
         let class = flow.priority;
-        let row = link_respond(
-            state.pfc,
-            parent,
-            class,
-            response(nack, header),
-            position,
-            generator,
-            &sender,
-            before,
-        );
-        keep(&mut rows.sender, row);
+        if let Some(before) = before {
+            rows.sender = Some(roce_sender_record(
+                parent.key,
+                node.id,
+                packet.flow,
+                if nack {
+                    crate::RoceSenderKind::Nack
+                } else {
+                    crate::RoceSenderKind::Ack
+                },
+                class,
+                &sender,
+                None,
+                Some(header),
+                None,
+                before,
+                crate::RoceSenderView::of(generator, &sender),
+            ));
+        }
+        reseat(node.id, state.pfc, class, position, waited, generator)?;
         let token = sender.pacing_timer_payload;
         qp::timers(
             node.id,
@@ -2045,20 +1961,6 @@ impl TransitionState<'_> {
         }
     }
 
-    /// An HPCC queue pair's pacing tick. Kept cold and out of line so non-HPCC dispatch paths
-    /// pay zero branch or code-layout cost.
-    #[cold]
-    #[inline(never)]
-    fn host_hpcc_pacing_timer(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        packet: PacketDescriptor,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        self.host_pair_timer::<{ pair::HPCC }, true, false>(node, parent, packet, children)
-    }
-
     /// An HPCC data packet arriving at its receiver host: consumes its INT prefix and, when
     /// sending an ACK or NACK, transfers ownership of the prefix to the feedback packet.
     #[cold]
@@ -2151,6 +2053,7 @@ impl TransitionState<'_> {
         let (settled, int_wire_bytes) =
             self.hpcc_feedback(node, parent, packet, header, nack, children)?;
         self.supersede(node.id, settled.token, settled.superseded_ns);
+        self.ask_card(node, parent, children)?;
         if !settled.completed {
             return Ok(());
         }
@@ -2200,6 +2103,7 @@ impl TransitionState<'_> {
         let FlowGeneratorKind::Hpcc(mut sender) = generator.kind else {
             return Err(unknown);
         };
+        let waited = card::waits(generator);
         qp::note_feedback(generator, node.id)?;
         let Some(int_record) = take_int(state.pfc, packet.id) else {
             return Err(missing);
@@ -2221,9 +2125,14 @@ impl TransitionState<'_> {
             network.stop_time_ns,
         )?;
         let total = sender.pacer.total_bytes;
-        // The pair stays parked only while it waits for the link with bytes left to send.
-        let keep_parked = hpcc::keep_parked(generator, &sender);
-        unpark(state.pfc, !keep_parked, flow.priority, position);
+        reseat(
+            node.id,
+            state.pfc,
+            flow.priority,
+            position,
+            waited,
+            generator,
+        )?;
         let token = sender.pacing_timer_payload;
         qp::timers(
             node.id,
@@ -2379,41 +2288,6 @@ impl TransitionState<'_> {
         }
     }
 
-    fn has_selective_sender(
-        &self,
-        node: NodeDescriptor,
-        flow: FlowId,
-    ) -> Result<bool, ExecutionError> {
-        Ok(selective::find_sender(&self.host_state(node)?.roce_selective, flow).is_some())
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn host_roce_pacing_timer_dispatch_selective<const SPRAY: bool>(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        packet: PacketDescriptor,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        if self.has_selective_sender(node, packet.flow)? {
-            return self.host_roce_selective_pacing_timer::<SPRAY>(node, parent, packet, children);
-        }
-        self.host_roce_pacing_timer::<false>(node, parent, packet, children)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn host_roce_selective_pacing_timer<const SPRAY: bool>(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        packet: PacketDescriptor,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        self.host_pair_timer::<{ pair::SELECTIVE }, false, SPRAY>(node, parent, packet, children)
-    }
-
     /// An ACK or NACK of a queue pair with selective recovery (R25).
     #[cold]
     #[inline(never)]
@@ -2437,6 +2311,7 @@ impl TransitionState<'_> {
             outcome.record,
             &mut self.mechanism_transitions,
         );
+        self.ask_card(node, parent, children)?;
         let Some((acknowledgment, origin_ns, data_bytes)) = outcome.completed_stage else {
             return Ok(());
         };
@@ -2486,6 +2361,7 @@ impl TransitionState<'_> {
             Some(sender) => sender,
             None => return Err(unknown),
         };
+        let waited = card::waits(generator);
         // `complete_pair` finds out whether the flow is a stage.
         let outcome = match packet.kind {
             PacketKind::RoceSelectiveAck(header) => selective::feedback_ack(
@@ -2515,12 +2391,14 @@ impl TransitionState<'_> {
             )?,
             _ => return Err(unknown),
         };
-        unpark(
+        reseat(
+            node.id,
             state.pfc,
-            outcome.remove_pause_park,
             flow.priority,
             position,
-        );
+            waited,
+            generator,
+        )?;
         let token = roce.pacing_timer_payload;
         qp::timers(
             node.id,
@@ -2753,29 +2631,6 @@ impl TransitionState<'_> {
     }
 
     #[inline(never)]
-    pub(super) fn host_pfc_class_paused(
-        &self,
-        node: NodeDescriptor,
-        priority: u8,
-    ) -> Result<bool, ExecutionError> {
-        match &self.host_state(node)?.pfc {
-            Some(link) => Ok(link.is_paused(usize::from(priority))),
-            None => Ok(false),
-        }
-    }
-
-    #[inline(never)]
-    pub(super) fn host_swift_pacing_timer(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        packet: PacketDescriptor,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        self.host_pair_timer::<{ pair::SWIFT }, false, false>(node, parent, packet, children)
-    }
-
-    #[inline(never)]
     pub(super) fn host_swift_feedback_arrival(
         &mut self,
         node: NodeDescriptor,
@@ -2821,12 +2676,14 @@ impl TransitionState<'_> {
         };
         let token = sender.pacing_timer_payload;
         let table = self.swift_scale_table(node, position, &sender)?;
-        let out = {
-            let (state, _) = match self.host_parts_mut(node) {
-                Ok(parts) => parts,
+        let priority = flow.priority;
+        let (record, superseded_ns) = {
+            let state = match self.source_mut(node, position) {
+                Ok(state) => state,
                 Err(error) => return Err(error),
             };
-            swift::feedback(
+            let waited = card::waits(state.generator);
+            let out = swift::feedback(
                 node.id,
                 parent,
                 packet,
@@ -2835,25 +2692,31 @@ impl TransitionState<'_> {
                 stop_time_ns,
                 full,
                 &table,
-                state.generators.into_item(position),
+                state.generator,
                 &mut sender,
-            )?
+            )?;
+            reseat(
+                node.id,
+                state.pfc,
+                priority,
+                position,
+                waited,
+                state.generator,
+            )?;
+            qp::timers(
+                node.id,
+                parent,
+                token,
+                out.tick_ns,
+                out.new_rto_ns,
+                state.port.next_origin_seq,
+                children,
+            )?;
+            (out.record, out.superseded_rto_ns)
         };
-        self.supersede(node.id, token, out.superseded_rto_ns);
-        pfc::host::publish(full, None, out.record, &mut self.mechanism_transitions);
-        let (state, _) = match self.host_parts_mut(node) {
-            Ok(parts) => parts,
-            Err(error) => return Err(error),
-        };
-        qp::timers(
-            node.id,
-            parent,
-            token,
-            out.pace_timer_ns,
-            out.new_rto_ns,
-            state.next_origin_seq,
-            children,
-        )
+        self.supersede(node.id, token, superseded_ns);
+        pfc::host::publish(full, None, record, &mut self.mechanism_transitions);
+        self.ask_card(node, parent, children)
     }
 
     #[inline(never)]
@@ -3012,95 +2875,6 @@ impl TransitionState<'_> {
             time_ns,
         };
         tick.emit(node.id, state.next_origin_seq, parent, children)
-    }
-
-    #[inline(never)]
-    pub(super) fn host_swift_resume_pfc(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        priority: u8,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        let image = self.image;
-        self.swift_resume(
-            node,
-            parent,
-            move |flow, _| Ok(image_flow_priority(image, flow)? == priority),
-            children,
-        )
-    }
-
-    #[inline(never)]
-    pub(super) fn host_swift_resume_credit(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        let (state, _) = match self.host_parts_mut(node) {
-            Ok(parts) => parts,
-            Err(error) => return Err(error),
-        };
-        let Some(link) = state.pfc else {
-            return Ok(());
-        };
-        let Some(&credit) = link.credit_state() else {
-            return Ok(());
-        };
-        self.swift_resume(
-            node,
-            parent,
-            move |_, sender| {
-                Ok(sender.next_psn >= sender.total_bytes
-                    || credit.packet_units(crate::swift::packet_size(
-                        sender.mtu_bytes,
-                        sender.total_bytes,
-                        sender.next_psn,
-                    )) <= credit.available_credits)
-            },
-            children,
-        )
-    }
-
-    /// Restarts the parked Swift pairs that are `released`, in generator order.
-    #[inline(always)]
-    fn swift_resume(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        released: impl Fn(FlowId, &crate::SwiftGenerator) -> Result<bool, ExecutionError>,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        let positions = self.swift_generator_positions(node)?;
-        if positions.is_empty() {
-            return Ok(());
-        }
-        let stop_time_ns = self.image.stop_time_ns;
-        let full = self.observation_mode == ObservationMode::Full;
-        let mut records = Vec::new();
-        let mut timers = Vec::new();
-        let (state, _) = match self.host_parts_mut(node) {
-            Ok(parts) => parts,
-            Err(error) => return Err(error),
-        };
-        swift::resume_all(
-            node.id,
-            parent,
-            stop_time_ns,
-            full,
-            state.generators,
-            &positions,
-            released,
-            &mut records,
-            &mut timers,
-        )?;
-        self.mechanism_transitions.append(&mut records);
-        let (state, _) = match self.host_parts_mut(node) {
-            Ok(parts) => parts,
-            Err(error) => return Err(error),
-        };
-        pfc::resume::issue(parent, state.next_origin_seq, None, &timers, children)
     }
 }
 

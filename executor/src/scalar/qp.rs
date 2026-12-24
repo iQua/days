@@ -176,13 +176,61 @@ pub(super) fn reply(
     })
 }
 
-use crate::{FlowGeneratorState, RoceEmission, RoceGenerator, RoceSenderView};
+use crate::{FlowGeneratorState, RoceEmission, RoceGenerator};
 
-/// A pacing opportunity funds at most one packet. Replays use fresh payload
-/// IDs but change neither the byte high-water mark nor the first-send count.
+/// Decides what the sender does next, see [`card::decide`], and installs it. Returns its tick.
+#[inline(always)]
+pub(super) fn settle(
+    generator: &mut FlowGeneratorState,
+    sender: &mut RoceGenerator,
+    by_ns: u64,
+    stop_ns: u64,
+) -> Result<Option<u64>, ExecutionError> {
+    let need = crate::roce::need(sender);
+    let tick = decide(generator, sender, need, by_ns, stop_ns)?;
+    install(generator, sender);
+    Ok(tick)
+}
+
+/// [`card::decide`] for a sender with Go-back-N or selective recovery. A tick is set for the turn
+/// at the present rate. If the rate has changed when it comes, the sender decides again.
+#[inline(always)]
+pub(super) fn decide(
+    generator: &mut FlowGeneratorState,
+    sender: &mut RoceGenerator,
+    need: card::Need,
+    by_ns: u64,
+    stop_ns: u64,
+) -> Result<Option<u64>, ExecutionError> {
+    let has_sent = generator.bytes_emitted != 0;
+    let (pacer, rate_bps) = (sender.pacer, sender.controller.current_rate_bps);
+    card::decide(
+        generator.flow,
+        &mut generator.next_emission,
+        &mut sender.pacer_armed,
+        need,
+        || crate::roce::turn_ns(&pacer, has_sent, pacer.mtu_bytes, rate_bps),
+        u64::MAX,
+        by_ns,
+        stop_ns,
+    )
+}
+
+/// Installs the sender, and the bytes on their way.
+#[inline(always)]
+pub(super) fn install(generator: &mut FlowGeneratorState, sender: &RoceGenerator) {
+    let outstanding = generator.bytes_emitted - sender.snd_una;
+    generator.feedback.outstanding_bytes = outstanding;
+    generator.feedback.unacknowledged_bytes = outstanding;
+    generator.kind = FlowGeneratorKind::Roce(*sender);
+}
+
+/// Builds the next packet. The card has chosen the sender, so neither the turn nor the window is
+/// looked at. Replays use fresh payload IDs but change neither the byte high-water mark nor the
+/// first-send count. Returns the deadline of a timeout that the packet arms.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn send(
+pub(super) fn emit(
     generator: &mut FlowGeneratorState,
     sender: &mut RoceGenerator,
     next: &mut u64,
@@ -191,29 +239,14 @@ fn send(
     count: u64,
     now: u64,
     flow: FlowId,
-) -> Result<(Option<RoceEmission>, Option<u64>), ExecutionError> {
+) -> Result<(RoceEmission, Option<u64>), ExecutionError> {
     let overflow = ExecutionError::CounterOverflow(node);
-    let scale = pacing_credit_scale(1).ok_or(overflow)?;
-    let tick = pacing_tick_credit(
-        sender.controller.current_rate_bps,
-        sender.pacer.pacing_interval_ns,
-    )
-    .ok_or(overflow)?;
-    sender.pacer.credit_quanta = sender
-        .pacer
-        .credit_quanta
-        .checked_add(tick)
-        .ok_or(overflow)?;
     let psn = sender.next_psn;
     let size = crate::roce::packet_size(sender, psn);
-    let cost = paced_packet_cost(size, scale).ok_or(overflow)?;
-    if sender.pacer.credit_quanta < cost {
-        return Ok((None, None));
-    }
-    sender.pacer.credit_quanta -= cost;
     let retransmission = psn < generator.bytes_emitted;
     let outstanding_before = sender.snd_una < generator.bytes_emitted;
     let payload = allocate(node, count, next, sourced)?;
+    sender.pacer.first_pacing_time_ns = now;
     sender.next_psn = psn + size;
     if !retransmission {
         generator.bytes_emitted = sender.next_psn;
@@ -228,153 +261,14 @@ fn send(
         timer = Some(deadline);
     }
     Ok((
-        Some(RoceEmission {
+        RoceEmission {
             psn,
             bytes: size,
             retransmission,
             payload,
-        }),
+        },
         timer,
     ))
-}
-
-/// A closing send can leave the next grid point as a restart floor. Keep
-/// the tick when a variable window can change by then or the timeout
-/// coincides with it, including a timeout armed by this send.
-#[inline(always)]
-fn reschedule(
-    generator: &mut FlowGeneratorState,
-    sender: &mut RoceGenerator,
-    flow: FlowId,
-    emission: Option<RoceEmission>,
-    now: u64,
-    stop: u64,
-) -> Result<(GeneratorStatus, Option<u64>), ExecutionError> {
-    if sender.next_psn >= sender.pacer.total_bytes {
-        return Ok((GeneratorStatus::Blocked, None));
-    }
-    let next = now
-        .checked_add(sender.pacer.pacing_interval_ns)
-        .ok_or(ExecutionError::GeneratorTimeOverflow(flow))?;
-    generator.next_emission.departure_time_ns = next;
-    if next > stop {
-        return Ok((GeneratorStatus::Stopped, None));
-    }
-    if sender.window_bytes != 0
-        && emission.is_some()
-        && (sender.variable_window
-            || sender.next_psn.saturating_sub(sender.snd_una) >= sender.window_bytes)
-        && closing_send_should_park(sender, next)
-    {
-        sender.window_parked = true;
-        Ok((GeneratorStatus::Blocked, None))
-    } else {
-        sender.pacer_armed = true;
-        Ok((GeneratorStatus::Blocked, Some(next)))
-    }
-}
-
-pub(super) struct Tick {
-    pub emission: Option<RoceEmission>,
-    pub tick_ns: Option<u64>,
-    pub timer_ns: Option<u64>,
-    rate: Option<u64>,
-    blocked_class: Option<u8>,
-}
-
-/// The host link is open and the phase-one rate has been applied. Check
-/// the window before earning any credit. Keep the sender on the caller's
-/// stack until pacing arithmetic succeeds.
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn pace(
-    generator: &mut FlowGeneratorState,
-    sender: &mut RoceGenerator,
-    next: &mut u64,
-    sourced: &mut u64,
-    node: NodeId,
-    count: u64,
-    parent: Event,
-    flow: FlowId,
-    stop: u64,
-    priority: impl FnOnce() -> Result<u8, ExecutionError>,
-) -> Result<Tick, ExecutionError> {
-    if sender.window_bytes != 0
-        && sender.next_psn < sender.pacer.total_bytes
-        && crate::roce::window_bound(sender)
-    {
-        sender.window_parked = true;
-        let class = priority()?;
-        settle_roce_sender(generator, sender, GeneratorStatus::Blocked);
-        generator.kind = FlowGeneratorKind::Roce(*sender);
-        return Ok(Tick {
-            emission: None,
-            tick_ns: None,
-            timer_ns: None,
-            rate: None,
-            blocked_class: Some(class),
-        });
-    }
-    let now = parent.key.time_ns;
-    let (rate, emission, timer_ns) = if sender.next_psn < sender.pacer.total_bytes {
-        let rate = sender.controller.current_rate_bps;
-        let (emission, timer) = send(generator, sender, next, sourced, node, count, now, flow)?;
-        (Some(rate), emission, timer)
-    } else {
-        (None, None, None)
-    };
-    let (parked_status, tick_ns) = reschedule(generator, sender, flow, emission, now, stop)?;
-    settle_roce_sender(generator, sender, parked_status);
-    let FlowGeneratorKind::Roce(live) = &mut generator.kind else {
-        return Err(ExecutionError::UnexpectedGeneratorEmission {
-            node,
-            flow,
-            payload: parent.payload,
-        });
-    };
-    *live = *sender;
-    Ok(Tick {
-        emission,
-        tick_ns,
-        timer_ns,
-        rate,
-        blocked_class: None,
-    })
-}
-
-impl Tick {
-    /// Full observation only. A window block has already looked up the class.
-    #[inline(always)]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn record(
-        &self,
-        parent: Event,
-        node: NodeId,
-        flow: FlowId,
-        generator: &FlowGeneratorState,
-        sender: &RoceGenerator,
-        before: RoceSenderView,
-        priority: impl FnOnce() -> Result<u8, ExecutionError>,
-    ) -> Result<crate::MechanismTransitionRecord, ExecutionError> {
-        let (park, class) = match self.blocked_class {
-            Some(class) => (Some(crate::roce::TickPark::WindowBlocked), class),
-            None => (None, priority()?),
-        };
-        Ok(roce_sender_record(
-            parent.key,
-            node,
-            flow,
-            crate::RoceSenderKind::Tick,
-            park,
-            class,
-            sender,
-            self.rate,
-            None,
-            self.emission,
-            before,
-            RoceSenderView::of(generator, sender),
-        ))
-    }
 }
 
 #[inline(always)]
@@ -445,7 +339,8 @@ pub(super) struct Timers {
     pub tick_ns: Option<u64>,
 }
 
-/// The ACK at UNA is stale. A NACK at the same byte still requests replay.
+/// The ACK at UNA is stale. A NACK at the same byte still requests replay. Returns the deadline of
+/// the timer that the reply replaces, and the new one.
 #[inline(always)]
 fn acknowledge(
     generator: &mut FlowGeneratorState,
@@ -454,9 +349,7 @@ fn acknowledge(
     acknowledgment: u64,
     nack: bool,
     now: u64,
-    stop_time_ns: u64,
-) -> Result<Timers, ExecutionError> {
-    let total = roce.pacer.total_bytes;
+) -> Result<(Option<u64>, Option<u64>), ExecutionError> {
     if acknowledgment > generator.bytes_emitted {
         return Err(ExecutionError::InconsistentRocePacket {
             flow: packet.flow,
@@ -465,7 +358,6 @@ fn acknowledge(
     }
     let mut superseded_ns = None;
     let mut timer_ns = None;
-    let mut tick_ns = None;
     if acknowledgment > roce.snd_una || (nack && acknowledgment == roce.snd_una) {
         let outstanding_before = roce.snd_una < generator.bytes_emitted;
         roce.snd_una = roce.snd_una.max(acknowledgment);
@@ -489,28 +381,13 @@ fn acknowledge(
                 roce.rto_deadline_ns = 0;
             }
         }
-        // Skip `restart_roce_pacer` when the pacer is already armed (`pacer_armed`
-        // implies `!window_parked`, pinned in `validate.rs`) or has no packets left to
-        // send (clearing `window_parked` inline on rewind-then-complete ACKs), so armed
-        // windowless ACKs pay no call or register-save overhead.
-        if !roce.pacer_armed {
-            if roce.next_psn < total && roce.snd_una < total {
-                tick_ns = restart_roce_pacer(generator, roce, now, stop_time_ns, true)?;
-            } else {
-                roce.window_parked = false;
-            }
-        }
     }
 
-    Ok(Timers {
-        superseded_ns,
-        timer_ns,
-        tick_ns,
-    })
+    Ok((superseded_ns, timer_ns))
 }
 
 /// Arrivals precede same-time timers. Apply only earlier controller
-/// instants, then update the frontier and finally handle completion or CE.
+/// instants, then update the frontier, handle completion or CE, and decide what comes next.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 pub(super) fn feedback(
@@ -532,15 +409,8 @@ pub(super) fn feedback(
         None => crate::DcqcnAdvance::default(),
         Some((_, applied)) => applied,
     };
-    let mut timers = acknowledge(
-        generator,
-        roce,
-        packet,
-        header.acknowledgment,
-        nack,
-        now,
-        stop_time_ns,
-    )?;
+    let (superseded_ns, timer_ns) =
+        acknowledge(generator, roce, packet, header.acknowledgment, nack, now)?;
     // A pair without congestion control has no controller to freeze or feed: its
     // inert controller is never armed, and its sender ignores the ECN echo, so neither
     // transition runs and no DCQCN record is written. The mode is tested last, so a DCQCN
@@ -564,13 +434,12 @@ pub(super) fn feedback(
         advance.alpha_ticks += fed.alpha_ticks;
         advance.increase_fires += fed.increase_fires;
         advance.decrease_cuts += fed.decrease_cuts;
-        // Feedback can schedule a rate decrease by the parked pacer's floor. Re-arm the
-        // tick there to apply that change and recheck the variable window.
-        if roce.variable_window && roce.window_parked {
-            debug_assert!(timers.tick_ns.is_none());
-            timers.tick_ns = recheck_window_park_due(generator, roce, now, stop_time_ns);
-        }
     }
+    let timers = Timers {
+        superseded_ns,
+        timer_ns,
+        tick_ns: settle(generator, roce, now, stop_time_ns)?,
+    };
 
     let record = if full && (feedback || froze || advance.applied_rate_change()) {
         Some(dcqcn_record(
@@ -607,8 +476,8 @@ pub(super) fn live_timeout(
         && sender.pacing_timer_payload == parent.payload
 }
 
-/// The controller has advanced through the timer instant. Renew the
-/// deadline and restart on the ordinary grid, even from a window park.
+/// The controller has advanced through the timer instant. Go back to the first byte that is not
+/// acknowledged, and renew the deadline.
 #[inline(always)]
 pub(super) fn timeout(
     generator: &mut FlowGeneratorState,
@@ -622,6 +491,6 @@ pub(super) fn timeout(
         .checked_add(sender.rto_ns)
         .ok_or(ExecutionError::GeneratorTimeOverflow(flow))?;
     sender.rto_deadline_ns = deadline;
-    let tick = restart_roce_pacer(generator, sender, now, stop, false)?;
+    let tick = settle(generator, sender, now, stop)?;
     Ok((deadline, tick))
 }

@@ -373,7 +373,7 @@ pub(super) fn start_roce(
             sender.pacer.first_pacing_time_ns = now;
             sender.pacer_armed = true;
             generator.next_emission = ScheduledEmission {
-                status: crate::roce::armed_status(&sender),
+                status: GeneratorStatus::Scheduled,
                 departure_time_ns: now,
                 payload: sender.pacing_timer_payload,
             };
@@ -390,7 +390,7 @@ pub(super) fn start_roce(
             sender.pacer_armed = true;
             generator.next_emission.departure_time_ns = now;
             generator.next_emission.payload = sender.pacing_timer_payload;
-            generator.next_emission.status = hpcc::armed_status(generator, &sender);
+            generator.next_emission.status = GeneratorStatus::Scheduled;
             generator.kind = FlowGeneratorKind::Hpcc(sender);
             Some(ChildEmission {
                 target: host,

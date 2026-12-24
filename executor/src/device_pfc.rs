@@ -50,8 +50,7 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    FlowGeneratorKind, HostState, LinkId, NodeId, NodeKind, PfcQueueState, SimulationImage,
-    SwitchQueueState,
+    HostState, LinkId, NodeId, NodeKind, PfcQueueState, SimulationImage, SwitchQueueState,
 };
 
 pub(crate) const NONE: u64 = u64::MAX;
@@ -216,24 +215,12 @@ impl PfcRow<'_> {
     }
 }
 
-/// The flows of a host's queue-pair generators: RoCE pairs in generator order, followed by any
-/// Swift pairs in generator order (matching Scalar's PFC resume order).
+/// The flows of a host's RoCE senders, in the order of their places.
 fn host_queue_pairs(state: &HostState) -> impl Iterator<Item = u64> + '_ {
     state
         .generators
         .iter()
-        .filter(|generator| {
-            matches!(
-                generator.kind,
-                FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)
-            )
-        })
-        .chain(
-            state
-                .generators
-                .iter()
-                .filter(|generator| matches!(generator.kind, FlowGeneratorKind::Swift(_))),
-        )
+        .filter(|generator| crate::validate::card::takes_part(&generator.kind))
         .map(|generator| generator.flow.0)
 }
 
@@ -493,13 +480,10 @@ pub(crate) fn append_pfc_region(
                 let bitsets = tail + 1 + pairs;
                 let bitset_words = parked_bitset_words(pairs);
                 // Each class's parked positions, ascending, consumed in step with the generators.
-                let mut parked = pfc.pause_parked.each_ref().map(|set| set.iter().peekable());
+                let mut parked = pfc.waiting.each_ref().map(|set| set.iter().peekable());
                 let mut slot = 0;
                 for (position, generator) in state.generators.iter().enumerate() {
-                    if !matches!(
-                        generator.kind,
-                        FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)
-                    ) {
+                    if !crate::validate::card::takes_part(&generator.kind) {
                         continue;
                     }
                     let flow = generator.flow.0;
@@ -515,24 +499,6 @@ pub(crate) fn append_pfc_region(
                             words[bitsets + class * bitset_words + slot / 64] |=
                                 1_u64 << (slot % 64);
                         }
-                    }
-                    slot += 1;
-                }
-                for generator in &state.generators {
-                    let FlowGeneratorKind::Swift(swift) = generator.kind else {
-                        continue;
-                    };
-                    let flow = generator.flow.0;
-                    words[tail + 1 + slot] = flow;
-                    let flow_idx = usize::try_from(flow)
-                        .ok()
-                        .filter(|flow| *flow < flow_count)
-                        .ok_or("PFC queue pair references an unknown flow")?;
-                    let class_word = region + node_count + flow_idx;
-                    words[class_word] |= (slot as u64) << 16;
-                    if swift.pause_parked {
-                        let class = usize::from(image.flows[flow_idx].priority);
-                        words[bitsets + class * bitset_words + slot / 64] |= 1_u64 << (slot % 64);
                     }
                     slot += 1;
                 }

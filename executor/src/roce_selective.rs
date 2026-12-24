@@ -18,6 +18,7 @@
     clippy::result_unit_err
 )]
 
+use crate::scalar::card::Need;
 use crate::{
     EventKey, FlowGeneratorState, FlowId, GeneratorStatus, NodeId, PayloadId,
     RoceCongestionControl, RoceEmission, RoceGenerator, RocePacerState,
@@ -863,52 +864,17 @@ pub fn selective_window_bound(
         && fresh_window_bound(sender, selective)
 }
 
-/// Credit quanta cost of a packet of `size_bytes`.
+/// What a sender with selective recovery could do if it were its turn.
 #[inline(always)]
-const fn packet_cost(size_bytes: u64) -> u128 {
-    (size_bytes as u128) * 8 * 1_000_000_000
-}
-
-/// Predicted status of an armed selective pacer tick.
-pub fn selective_armed_status(
-    sender: &RoceGenerator,
-    selective: &RoceSelectiveSenderState,
-) -> GeneratorStatus {
-    let Some(ord) = next_ordinal(sender, selective) else {
-        return GeneratorStatus::Blocked;
-    };
-    if selective_window_bound(sender, selective) {
-        return GeneratorStatus::Blocked;
-    }
-    let tick = u128::from(sender.controller.current_rate_bps)
-        * u128::from(sender.pacer.pacing_interval_ns);
-    let size = size_of_ord(sender.pacer.mtu_bytes, sender.pacer.total_bytes, ord);
-    let covered = match sender.pacer.credit_quanta.checked_add(tick) {
-        Some(credit) => credit >= packet_cost(size),
-        None => false,
-    };
-    if covered {
-        GeneratorStatus::Scheduled
-    } else {
-        GeneratorStatus::Blocked
-    }
-}
-
-/// Settles status for a selective queue pair.
-#[inline(always)]
-pub fn settled_selective_status(
-    sender: &RoceGenerator,
-    selective: &RoceSelectiveSenderState,
-    parked_status: GeneratorStatus,
-) -> GeneratorStatus {
+pub(crate) fn need(sender: &RoceGenerator, selective: &RoceSelectiveSenderState) -> Need {
     if is_complete(sender, selective) {
-        GeneratorStatus::Finished
-    } else if sender.pacer_armed {
-        selective_armed_status(sender, selective)
+        Need::Finished
     } else if selective.exhausted {
-        GeneratorStatus::Stopped
+        Need::Exhausted
+    } else if !has_send_work(sender, selective) || selective_window_bound(sender, selective) {
+        Need::Rest
     } else {
-        parked_status
+        Need::Send
     }
 }
 
@@ -1082,7 +1048,6 @@ pub fn exhaust_selective_sender(
     selective.timer_generation = selective.timer_generation.checked_add(1).ok_or(())?;
     selective.active_timer_generation = 0;
     sender.rto_deadline_ns = 0;
-    sender.window_parked = false;
     selective.exhausted = true;
     Ok(superseded)
 }
@@ -1233,7 +1198,8 @@ pub enum RoceSelectiveSenderKind {
     Ack = 1,
     Nack = 2,
     Timeout = 3,
-    Resume = 4,
+    /// The card of the host was free and it was the sender's turn: a packet left.
+    Frame = 4,
 }
 
 impl RoceSelectiveSenderKind {
@@ -1243,7 +1209,7 @@ impl RoceSelectiveSenderKind {
             Self::Ack => "ack",
             Self::Nack => "nack",
             Self::Timeout => "timeout",
-            Self::Resume => "resume",
+            Self::Frame => "frame",
         }
     }
 }
@@ -1306,7 +1272,6 @@ pub struct RoceSelectiveSenderView {
     pub rto_deadline_ns: Option<u64>,
     pub retry_count: u32,
     pub exhausted: bool,
-    pub credit_quanta: u128,
     pub pacer: RocePacerState,
     pub next_tick_ns: Option<u64>,
     pub status: GeneratorStatus,
@@ -1319,13 +1284,10 @@ impl RoceSelectiveSenderView {
         sender: &RoceGenerator,
         selective: &RoceSelectiveSenderState,
     ) -> Self {
-        let pacer = if sender.pacer_armed {
-            RocePacerState::Armed
-        } else if !selective.exhausted && generator.next_emission.status == GeneratorStatus::Stopped
-        {
-            RocePacerState::Stopped
-        } else {
+        let pacer = if selective.exhausted && !sender.pacer_armed {
             RocePacerState::Parked
+        } else {
+            RocePacerState::of(sender.pacer_armed, generator.next_emission.status)
         };
         Self {
             una_ord: selective.una_ord,
@@ -1341,9 +1303,8 @@ impl RoceSelectiveSenderView {
                 .then_some(sender.rto_deadline_ns),
             retry_count: selective.retry_count,
             exhausted: selective.exhausted,
-            credit_quanta: sender.pacer.credit_quanta,
             pacer,
-            next_tick_ns: (pacer != RocePacerState::Parked)
+            next_tick_ns: matches!(pacer, RocePacerState::Armed | RocePacerState::Stopped)
                 .then_some(generator.next_emission.departure_time_ns),
             status: generator.next_emission.status,
             grid_anchor_ns: sender.pacer.first_pacing_time_ns,
@@ -1358,8 +1319,6 @@ pub struct RoceSelectiveSenderRecord {
     pub node: NodeId,
     pub flow: FlowId,
     pub kind: RoceSelectiveSenderKind,
-    pub class_paused: bool,
-    pub window_blocked: bool,
     pub data_class: u8,
     pub mtu_bytes: u64,
     pub total_bytes: u64,

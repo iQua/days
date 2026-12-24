@@ -891,8 +891,7 @@ fn write_dcqcn_state(csv: &mut String, state: &DcqcnController) {
 pub fn roce_sender_transitions_csv(
     records: &[MechanismTransitionRecord],
 ) -> Result<String, MechanismTraceError> {
-    // A host RESUME or credit return can yield one `resume` row per restarted queue pair.
-    // Other events yield at most one sender row.
+    // An event yields at most one sender row.
     let mut records = records
         .iter()
         .filter_map(|record| match record {
@@ -903,26 +902,20 @@ pub fn roce_sender_transitions_csv(
         })
         .collect::<Vec<_>>();
     records.sort_unstable_by_key(|record| (record.key, record.flow));
-    if let Some(pair) = records.windows(2).find(|pair| {
-        pair[0].key == pair[1].key
-            && (pair[0].flow == pair[1].flow
-                || pair[0].node != pair[1].node
-                || pair[0].kind != crate::RoceSenderKind::Resume
-                || pair[1].kind != crate::RoceSenderKind::Resume)
-    }) {
+    if let Some(pair) = records.windows(2).find(|pair| pair[0].key == pair[1].key) {
         return Err(MechanismTraceError {
             mechanism: "RoCE sender",
             duplicate_key: pair[0].key,
         });
     }
     let mut csv = String::from(
-        "time_ns,event_phase,event_origin_node,event_origin_sequence,node_id,flow_id,kind,class_paused,window_blocked,data_class,mtu_bytes,total_bytes,pacing_interval_ns,first_pacing_time_ns,rto_ns,window_bytes,variable_window,maximum_rate_bps,initial_rate_bps,rate_bps,input_acknowledgment,input_ce_echo,emitted,emitted_psn,emitted_bytes,emitted_retransmission,emitted_payload,before_next_psn,before_snd_una,before_bytes_emitted,before_packets_emitted,before_credit_quanta,before_rto_deadline_ns,before_pacer,before_next_tick_ns,before_status,after_next_psn,after_snd_una,after_bytes_emitted,after_packets_emitted,after_credit_quanta,after_rto_deadline_ns,after_pacer,after_next_tick_ns,after_status,congestion_control,after_grid_anchor_ns,controller_due_ns\n",
+        "time_ns,event_phase,event_origin_node,event_origin_sequence,node_id,flow_id,kind,data_class,mtu_bytes,total_bytes,pacing_interval_ns,first_pacing_time_ns,rto_ns,window_bytes,variable_window,maximum_rate_bps,initial_rate_bps,rate_bps,input_acknowledgment,input_ce_echo,emitted,emitted_psn,emitted_bytes,emitted_retransmission,emitted_payload,before_next_psn,before_snd_una,before_bytes_emitted,before_packets_emitted,before_rto_deadline_ns,before_pacer,before_next_tick_ns,before_status,after_next_psn,after_snd_una,after_bytes_emitted,after_packets_emitted,after_rto_deadline_ns,after_pacer,after_next_tick_ns,after_status,congestion_control,after_grid_anchor_ns,controller_due_ns\n",
     );
     for record in records {
         let emitted = record.emitted;
         write!(
             csv,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             record.key.time_ns,
             record.key.phase,
             record.key.origin_node.0,
@@ -930,8 +923,6 @@ pub fn roce_sender_transitions_csv(
             record.node.0,
             record.flow.0,
             record.kind.label(),
-            bit(record.class_paused),
-            bit(record.window_blocked),
             record.data_class,
             record.mtu_bytes,
             record.total_bytes,
@@ -956,12 +947,11 @@ pub fn roce_sender_transitions_csv(
         for view in [record.before, record.after] {
             write!(
                 csv,
-                ",{},{},{},{},{},{},{},{},{}",
+                ",{},{},{},{},{},{},{},{}",
                 view.next_psn,
                 view.snd_una,
                 view.bytes_emitted,
                 view.packets_emitted,
-                view.credit_quanta,
                 optional_u64(view.rto_deadline_ns),
                 view.pacer.label(),
                 optional_u64(view.next_tick_ns),
@@ -1065,27 +1055,21 @@ pub fn roce_selective_sender_transitions_csv(
         })
         .collect::<Vec<_>>();
     records.sort_unstable_by_key(|record| (record.key, record.flow));
-    if let Some(pair) = records.windows(2).find(|pair| {
-        pair[0].key == pair[1].key
-            && (pair[0].flow == pair[1].flow
-                || pair[0].node != pair[1].node
-                || pair[0].kind != crate::RoceSelectiveSenderKind::Resume
-                || pair[1].kind != crate::RoceSelectiveSenderKind::Resume)
-    }) {
+    if let Some(pair) = records.windows(2).find(|pair| pair[0].key == pair[1].key) {
         return Err(MechanismTraceError {
             mechanism: "RoCE selective sender",
             duplicate_key: pair[0].key,
         });
     }
     let mut csv = String::from(
-        "time_ns,event_phase,event_origin_node,event_origin_sequence,node_id,flow_id,kind,class_paused,window_blocked,data_class,mtu_bytes,total_bytes,reorder_packets,retry_limit,pacing_interval_ns,first_pacing_time_ns,rto_ns,window_bytes,variable_window,maximum_rate_bps,initial_rate_bps,rate_bps,input_cack_psn,input_sack_bitmap,input_trigger_offset,input_sack_offset,input_nack_psn,input_ce_echo,emitted,emitted_psn,emitted_bytes,emitted_retransmission,emitted_payload,before_una_ord,before_snd_una,before_high_ord,before_bytes_emitted,before_packets_emitted,before_acked_count,before_pending_repair_count,before_timer_generation,before_active_timer_generation,before_rto_deadline_ns,before_retry_count,before_exhausted,before_credit_quanta,before_pacer,before_next_tick_ns,before_status,after_una_ord,after_snd_una,after_high_ord,after_bytes_emitted,after_packets_emitted,after_acked_count,after_pending_repair_count,after_timer_generation,after_active_timer_generation,after_rto_deadline_ns,after_retry_count,after_exhausted,after_credit_quanta,after_pacer,after_next_tick_ns,after_status,congestion_control,after_grid_anchor_ns,controller_due_ns\n",
+        "time_ns,event_phase,event_origin_node,event_origin_sequence,node_id,flow_id,kind,data_class,mtu_bytes,total_bytes,reorder_packets,retry_limit,pacing_interval_ns,first_pacing_time_ns,rto_ns,window_bytes,variable_window,maximum_rate_bps,initial_rate_bps,rate_bps,input_cack_psn,input_sack_bitmap,input_trigger_offset,input_sack_offset,input_nack_psn,input_ce_echo,emitted,emitted_psn,emitted_bytes,emitted_retransmission,emitted_payload,before_una_ord,before_snd_una,before_high_ord,before_bytes_emitted,before_packets_emitted,before_acked_count,before_pending_repair_count,before_timer_generation,before_active_timer_generation,before_rto_deadline_ns,before_retry_count,before_exhausted,before_pacer,before_next_tick_ns,before_status,after_una_ord,after_snd_una,after_high_ord,after_bytes_emitted,after_packets_emitted,after_acked_count,after_pending_repair_count,after_timer_generation,after_active_timer_generation,after_rto_deadline_ns,after_retry_count,after_exhausted,after_pacer,after_next_tick_ns,after_status,congestion_control,after_grid_anchor_ns,controller_due_ns\n",
     );
     for record in records {
         let emitted = record.emitted;
         let ack = record.input_ack;
         write!(
             csv,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             record.key.time_ns,
             record.key.phase,
             record.key.origin_node.0,
@@ -1093,8 +1077,6 @@ pub fn roce_selective_sender_transitions_csv(
             record.node.0,
             record.flow.0,
             record.kind.label(),
-            bit(record.class_paused),
-            bit(record.window_blocked),
             record.data_class,
             record.mtu_bytes,
             record.total_bytes,
@@ -1124,7 +1106,7 @@ pub fn roce_selective_sender_transitions_csv(
         for view in [record.before, record.after] {
             write!(
                 csv,
-                ",{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                ",{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 view.una_ord,
                 view.snd_una,
                 view.high_ord,
@@ -1137,7 +1119,6 @@ pub fn roce_selective_sender_transitions_csv(
                 optional_u64(view.rto_deadline_ns),
                 view.retry_count,
                 bit(view.exhausted),
-                view.credit_quanta,
                 view.pacer.label(),
                 optional_u64(view.next_tick_ns),
                 status(view.status),

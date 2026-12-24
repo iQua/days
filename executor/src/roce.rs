@@ -9,6 +9,7 @@
 //! `min(mtu_bytes, total_bytes - psn)` bytes, every PSN the sender can name is a packet boundary,
 //! and so a retransmission is a pure function of its PSN: no segment ledger exists.
 
+use crate::scalar::card::Need;
 use crate::{
     EventKey, FlowGeneratorState, FlowId, GeneratorStatus, NodeId, PayloadId, RoceGenerator,
     RoceReceiverState,
@@ -24,38 +25,35 @@ pub(crate) const fn packet_size(roce: &RoceGenerator, psn: u64) -> u64 {
     }
 }
 
-/// Credit quanta a packet of `size_bytes` costs (the DCQCN pacer's denominator is always one).
-const fn packet_cost(size_bytes: u64) -> u128 {
-    size_bytes as u128 * 8 * 1_000_000_000
+/// The next turn of a sender: the time of a full frame at the present rate after its last frame.
+/// `pacer.first_pacing_time_ns` is the time of the last frame, or the start of the flow if it has
+/// sent nothing. `None` on overflow.
+#[inline(always)]
+pub(crate) fn turn_ns(
+    pacer: &crate::RocePacer,
+    has_sent: bool,
+    wire_bytes: u64,
+    rate_bps: u64,
+) -> Option<u64> {
+    if !has_sent {
+        return Some(pacer.first_pacing_time_ns);
+    }
+    match crate::hpcc::pacing_interval_ns(wire_bytes, rate_bps) {
+        Some(frame_ns) => pacer.first_pacing_time_ns.checked_add(frame_ns),
+        None => None,
+    }
 }
 
-/// The status of an armed pacer's pending tick: `Scheduled` when one more tick of credit at the
-/// controller's current rate covers the next packet, else `Blocked`. A pending tick with nothing
-/// left to send (an ACK moved `next_psn` to the end while it waited) will send nothing.
-pub(crate) fn armed_status(sender: &RoceGenerator) -> GeneratorStatus {
-    if sender.next_psn >= sender.pacer.total_bytes || window_bound(sender) {
-        return GeneratorStatus::Blocked;
-    }
-    let tick = u128::from(sender.controller.current_rate_bps)
-        * u128::from(sender.pacer.pacing_interval_ns);
-    let covered = sender
-        .pacer
-        .credit_quanta
-        .checked_add(tick)
-        .is_some_and(|credit| credit >= packet_cost(packet_size(sender, sender.next_psn)));
-    if covered {
-        GeneratorStatus::Scheduled
+/// What a sender with Go-back-N could do if it were its turn.
+#[inline(always)]
+pub(crate) fn need(sender: &RoceGenerator) -> Need {
+    if sender.snd_una >= sender.pacer.total_bytes {
+        Need::Finished
+    } else if sender.next_psn >= sender.pacer.total_bytes || window_bound(sender) {
+        Need::Rest
     } else {
-        GeneratorStatus::Blocked
+        Need::Send
     }
-}
-
-/// Why a tick parked without adding pacing credit. The host checks for a PFC pause or
-/// insufficient link credits before testing the queue pair's window.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum TickPark {
-    ClassPaused,
-    WindowBlocked,
 }
 
 /// The queue pair's window at the current rate, or `None` when disabled. A fixed window holds
@@ -106,40 +104,6 @@ pub(crate) fn can_reach_acks(sender: &RoceGenerator, cadence: u64) -> bool {
 pub(crate) fn window_bound(sender: &RoceGenerator) -> bool {
     window_bytes(sender)
         .is_some_and(|window| sender.next_psn.saturating_sub(sender.snd_una) >= window)
-}
-
-/// The status a queue pair holds after a transition that leaves its pacer as it is: `Finished`
-/// once every byte is acknowledged, the armed tick's prediction, or the parked status unchanged
-/// (`Blocked` while waiting for feedback, `Stopped` beyond the stop time).
-#[inline(always)]
-pub(crate) fn settled_status(
-    sender: &RoceGenerator,
-    parked_status: GeneratorStatus,
-) -> GeneratorStatus {
-    if sender.snd_una >= sender.pacer.total_bytes {
-        GeneratorStatus::Finished
-    } else if sender.pacer_armed {
-        armed_status(sender)
-    } else {
-        parked_status
-    }
-}
-
-/// The first pacing grid point strictly after a rewind at `now_ns`, or `None` on overflow.
-/// The pacer earns no credit while parked. For a window-parked pacer, `scalar::restart_roce_pacer`
-/// handles ACKs and NACKs separately. Feedback can rearm the tick at the pacing floor or,
-/// strictly after the floor, restart immediately and anchor a new grid at the feedback time.
-pub(crate) fn restart_time_ns(sender: &RoceGenerator, now_ns: u64) -> Option<u64> {
-    let first = sender.pacer.first_pacing_time_ns;
-    let interval = sender.pacer.pacing_interval_ns;
-    if now_ns < first {
-        return Some(first);
-    }
-    let elapsed_ticks = (now_ns - first) / interval;
-    elapsed_ticks
-        .checked_add(1)
-        .and_then(|ticks| ticks.checked_mul(interval))
-        .and_then(|offset| first.checked_add(offset))
 }
 
 /// The receiver's response to one data arrival.
@@ -253,10 +217,12 @@ pub(crate) fn notification_point_sends_cnp(
 pub enum RocePacerState {
     /// One pacing tick is pending.
     Armed = 0,
-    /// No tick is pending: everything is sent, or the pair finished.
+    /// No tick is pending: nothing is left to send, the window is closed, or the pair finished.
     Parked = 1,
-    /// The next tick lies beyond the stop time.
+    /// The next turn lies beyond the stop time.
     Stopped = 2,
+    /// The sender waits for the card of its host.
+    Waiting = 3,
 }
 
 impl RocePacerState {
@@ -265,6 +231,20 @@ impl RocePacerState {
             Self::Armed => "armed",
             Self::Parked => "parked",
             Self::Stopped => "stopped",
+            Self::Waiting => "waiting",
+        }
+    }
+
+    /// The pacer of a sender with this tick and status.
+    pub(crate) fn of(armed: bool, status: GeneratorStatus) -> Self {
+        if armed {
+            Self::Armed
+        } else {
+            match status {
+                GeneratorStatus::Stopped => Self::Stopped,
+                GeneratorStatus::Scheduled => Self::Waiting,
+                GeneratorStatus::Blocked | GeneratorStatus::Finished => Self::Parked,
+            }
         }
     }
 }
@@ -277,38 +257,28 @@ pub struct RoceSenderView {
     /// The high-water mark: first transmissions only.
     pub bytes_emitted: u64,
     pub packets_emitted: u64,
-    pub credit_quanta: u128,
     /// `None` while no retransmission timeout is armed.
     pub rto_deadline_ns: Option<u64>,
     pub pacer: RocePacerState,
     /// The pending tick's time while armed, or the beyond-stop tick while stopped.
     pub next_tick_ns: Option<u64>,
     pub status: GeneratorStatus,
-    /// The pacing grid's anchor, `RocePacer::first_pacing_time_ns`. An ACK or NACK that restarts
-    /// a window-parked pacer strictly after its pacing floor sets the anchor to the feedback
-    /// time. The field fits in the view's tail padding.
+    /// The time of the last frame, `RocePacer::first_pacing_time_ns`.
     pub grid_anchor_ns: u64,
 }
 
 impl RoceSenderView {
     pub(crate) fn of(generator: &FlowGeneratorState, sender: &RoceGenerator) -> Self {
-        let pacer = if sender.pacer_armed {
-            RocePacerState::Armed
-        } else if generator.next_emission.status == GeneratorStatus::Stopped {
-            RocePacerState::Stopped
-        } else {
-            RocePacerState::Parked
-        };
+        let pacer = RocePacerState::of(sender.pacer_armed, generator.next_emission.status);
         Self {
             next_psn: sender.next_psn,
             snd_una: sender.snd_una,
             bytes_emitted: generator.bytes_emitted,
             packets_emitted: generator.packets_emitted,
-            credit_quanta: sender.pacer.credit_quanta,
             rto_deadline_ns: (sender.rto_ns != 0 && sender.snd_una < generator.bytes_emitted)
                 .then_some(sender.rto_deadline_ns),
             pacer,
-            next_tick_ns: (pacer != RocePacerState::Parked)
+            next_tick_ns: matches!(pacer, RocePacerState::Armed | RocePacerState::Stopped)
                 .then_some(generator.next_emission.departure_time_ns),
             status: generator.next_emission.status,
             grid_anchor_ns: sender.pacer.first_pacing_time_ns,
@@ -324,8 +294,8 @@ pub enum RoceSenderKind {
     Ack = 1,
     Nack = 2,
     Timeout = 3,
-    /// A host RESUME or credit return restarted a pacer blocked at host egress.
-    Resume = 4,
+    /// The card of the host was free and it was the sender's turn: a frame left.
+    Frame = 4,
 }
 
 impl RoceSenderKind {
@@ -335,7 +305,7 @@ impl RoceSenderKind {
             Self::Ack => "ack",
             Self::Nack => "nack",
             Self::Timeout => "timeout",
-            Self::Resume => "resume",
+            Self::Frame => "frame",
         }
     }
 }
@@ -356,10 +326,6 @@ pub struct RoceSenderRecord {
     pub node: NodeId,
     pub flow: FlowId,
     pub kind: RoceSenderKind,
-    /// A tick blocked by host-link PFC or insufficient link credits.
-    pub class_paused: bool,
-    /// A tick that found the queue pair's window closed.
-    pub window_blocked: bool,
     /// The queue pair's data priority.
     pub data_class: u8,
     pub mtu_bytes: u64,
@@ -463,10 +429,9 @@ impl RoceTransitionRecord {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        RoceReceiverAction, armed_status, receive, restart_time_ns, window_bound, window_bytes,
-    };
-    use crate::{FlowId, GeneratorStatus, RoceNackMark, RoceReceiverState};
+    use super::{RoceReceiverAction, need, receive, turn_ns, window_bound, window_bytes};
+    use crate::scalar::card::Need;
+    use crate::{FlowId, RoceNackMark, RoceReceiverState};
 
     /// A queue pair with a window, at controller rate `current` of `maximum`.
     fn windowed(
@@ -496,7 +461,6 @@ mod tests {
                 pacing_interval_ns: 1,
                 mtu_bytes: 1_000,
                 total_bytes: 10_000,
-                credit_quanta: 0,
             },
             controller,
             pacing_timer_payload: crate::PayloadId(0),
@@ -507,26 +471,22 @@ mod tests {
             pacer_armed: true,
             window_bytes: window,
             variable_window,
-            window_parked: false,
             congestion_control: crate::RoceCongestionControl::Dcqcn,
         }
     }
 
     #[test]
-    fn restart_is_strictly_after_now_or_reports_an_unrepresentable_time() {
-        let mut sender = windowed(0, false, 100, 100);
-        for (first, interval, now, tick) in [
-            (10, 3, 0, Some(10)),
-            (10, 3, 10, Some(13)),
-            (10, 3, 15, Some(16)),
-            (0, 1, u64::MAX - 1, Some(u64::MAX)),
-            (0, 1, u64::MAX, None),                // period count
-            (0, 2, u64::MAX - 1, None),            // offset
-            (u64::MAX - 9, 5, u64::MAX - 4, None), // anchor plus offset
+    fn the_turn_is_the_time_of_a_full_frame_after_the_last_one() {
+        let mut pacer = windowed(0, false, 100, 100).pacer;
+        for (last, sent, bytes, rate, turn) in [
+            (7, false, 1_000, 8_000_000_000, Some(7)), // the start of the flow
+            (7, true, 1_000, 8_000_000_000, Some(1_007)),
+            (7, true, 1_000, 3_000_000_000, Some(2_674)), // rounded up
+            (u64::MAX, true, 1_000, 8_000_000_000, None),
+            (0, true, u64::MAX, 1, None),
         ] {
-            sender.pacer.first_pacing_time_ns = first;
-            sender.pacer.pacing_interval_ns = interval;
-            assert_eq!(restart_time_ns(&sender, now), tick);
+            pacer.first_pacing_time_ns = last;
+            assert_eq!(turn_ns(&pacer, sent, bytes, rate), turn);
         }
     }
 
@@ -546,18 +506,21 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_window_predicts_blocked_whatever_the_credit() {
+    fn a_closed_window_or_an_empty_flow_rests() {
         let mut roce = windowed(2_000, false, 10, 10);
+        let total = roce.pacer.total_bytes;
         roce.next_psn = 2_000;
-        roce.pacer.credit_quanta = u128::MAX / 2;
         assert!(window_bound(&roce));
-        assert_eq!(armed_status(&roce), GeneratorStatus::Blocked);
+        assert_eq!(need(&roce), Need::Rest);
         roce.snd_una = 1_000;
-        assert!(!window_bound(&roce));
-        assert_eq!(armed_status(&roce), GeneratorStatus::Scheduled);
+        assert_eq!(need(&roce), Need::Send);
         roce.window_bytes = 0;
         roce.snd_una = 0;
-        assert!(!window_bound(&roce), "no window never binds");
+        assert_eq!(need(&roce), Need::Send, "no window never binds");
+        roce.next_psn = total;
+        assert_eq!(need(&roce), Need::Rest, "nothing is left to send");
+        roce.snd_una = total;
+        assert_eq!(need(&roce), Need::Finished);
     }
 
     fn receiver(ack_every_packets: u64, duplicate_ack: bool) -> RoceReceiverState {

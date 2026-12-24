@@ -721,7 +721,6 @@ pub(crate) mod tests {
                     pacing_interval_ns: 1,
                     mtu_bytes: 1_000,
                     total_bytes: 1_000_000,
-                    credit_quanta: 0,
                 },
                 controller: crate::DcqcnController::pristine(crate::DcqcnControllerConfig {
                     initial_rate_bps: 1,
@@ -744,7 +743,6 @@ pub(crate) mod tests {
                 window_bytes,
                 pacer_armed: true,
                 variable_window: false,
-                window_parked: false,
                 congestion_control: crate::RoceCongestionControl::Dcqcn,
             })
         };

@@ -8,7 +8,7 @@ use crate::{
     CreditEgressState, CreditIngressState, CreditReturnHeader, FlowGeneratorState, RemoteChannel,
 };
 
-/// Apply the return before reconsidering either the queue or the pacers.
+/// Apply the return before the card or the port looks for a packet again.
 #[inline(always)]
 pub(super) fn refund(
     node: NodeId,
@@ -30,62 +30,9 @@ pub(super) fn refund(
     Ok(())
 }
 
+/// The credits that a sender's next packet needs, or zero if it has none to send.
 #[inline(always)]
-pub(super) fn claim(
-    candidate: Option<PayloadId>,
-    busy: Option<PayloadId>,
-    pending: &mut bool,
-) -> Option<PayloadId> {
-    if busy.is_some() || *pending || candidate.is_none() {
-        return None;
-    }
-    *pending = true;
-    candidate
-}
-
-/// Every parked pair with its class.
-pub(super) fn parked(sets: &[std::collections::BTreeSet<usize>; 8]) -> Vec<(usize, usize)> {
-    let mut pairs = Vec::new();
-    let mut class = 0;
-    while class < 8 {
-        list(&sets[class], class, &mut pairs);
-        class += 1;
-    }
-    pairs
-}
-
-fn list(set: &std::collections::BTreeSet<usize>, class: usize, pairs: &mut Vec<(usize, usize)>) {
-    for &position in set.iter() {
-        pairs.push((position, class));
-    }
-}
-
-/// Select independently against the post-return balance. Restart order
-/// is by generator position across all classes, never by packet size.
-#[inline(always)]
-pub(super) fn wakeups(
-    node: NodeId,
-    credit: CreditEgressState,
-    parked: &[(usize, usize)],
-    generators: ProbedTable<'_, FlowGeneratorState>,
-    pairs: &Option<Box<crate::HostSelectiveRoceState>>,
-) -> Result<Vec<(usize, usize)>, ExecutionError> {
-    let mut eligible = Vec::new();
-    let mut i = 0;
-    while i < parked.len() {
-        let (position, class) = parked[i];
-        let needed = next_units(node, credit, &generators[position], pairs)?;
-        if credit.available_credits >= needed {
-            eligible.push((position, class));
-        }
-        i += 1;
-    }
-    Ok(eligible)
-}
-
-/// The credits that a pair's next packet needs, or zero if it has none to send.
-#[inline(always)]
-fn next_units(
+pub(super) fn next_units(
     node: NodeId,
     credit: CreditEgressState,
     generator: &FlowGeneratorState,
@@ -97,6 +44,17 @@ fn next_units(
             if sender.next_psn < sender.pacer.total_bytes {
                 let wire = hpcc::packet_wire_bytes(&sender, sender.next_psn).unwrap_or(u64::MAX);
                 Ok(credit.packet_units(wire))
+            } else {
+                Ok(0)
+            }
+        }
+        FlowGeneratorKind::Swift(sender) => {
+            if sender.next_psn < sender.total_bytes {
+                Ok(credit.packet_units(crate::swift::packet_size(
+                    sender.mtu_bytes,
+                    sender.total_bytes,
+                    sender.next_psn,
+                )))
             } else {
                 Ok(0)
             }
@@ -137,29 +95,6 @@ fn selective_units(
         )),
         None => 0,
     }
-}
-
-#[inline(always)]
-pub(super) fn take(
-    (position, class): (usize, usize),
-    sets: &mut [impl pfc::reception::Parked; 8],
-) -> usize {
-    sets[class].remove(position);
-    position
-}
-
-/// Takes the selected pairs out of their parked sets, and returns their positions in order.
-pub(super) fn take_all(
-    selected: &[(usize, usize)],
-    sets: &mut [std::collections::BTreeSet<usize>; 8],
-) -> Vec<usize> {
-    let mut positions = Vec::with_capacity(selected.len());
-    let mut i = 0;
-    while i < selected.len() {
-        positions.push(take(selected[i], sets));
-        i += 1;
-    }
-    positions
 }
 
 /// A switch previews the ordinary discipline with no bypass on shortage.

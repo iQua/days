@@ -22,7 +22,6 @@ fn split_priorities(image: &mut SimulationImage, flow: FlowId, bytes: u64, ack_b
             pacing_interval_ns: 4096,
             mtu_bytes: bytes,
             total_bytes: bytes,
-            credit_quanta: 0,
         },
         controller: DcqcnController::fixed_rate(1_000_000_000),
         pacing_timer_payload: token,
@@ -33,7 +32,6 @@ fn split_priorities(image: &mut SimulationImage, flow: FlowId, bytes: u64, ack_b
         window_bytes: 0,
         pacer_armed: true,
         variable_window: false,
-        window_parked: false,
         congestion_control: RoceCongestionControl::None,
     });
     let receiver = &mut image.host_states[0];

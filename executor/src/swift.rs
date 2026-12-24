@@ -8,9 +8,10 @@
 //! no `abs_diff`, no `saturating_pow`, no iterator callbacks, only bounded indexed loops) so
 //! Charon and Aeneas translate it directly for the Lean refinement proofs in `proofs/Proof/Swift/`.
 
+use crate::scalar::card::Need;
 use crate::{
-    EventKey, FlowId, GeneratorStatus, NodeId, PayloadId, RoceNackMark, SwiftAckHeader,
-    SwiftDataHeader, SwiftGenerator, SwiftReceiverState, SwiftRxReservation,
+    EventKey, FlowId, NodeId, PayloadId, RoceNackMark, SwiftAckHeader, SwiftDataHeader,
+    SwiftGenerator, SwiftReceiverState, SwiftRxReservation,
 };
 
 /// Q16.16 fixed-point unit (`1.0` packet or gain `1.0`).
@@ -747,17 +748,26 @@ pub const fn window_open(sender: &SwiftGenerator) -> bool {
     in_flight_packets(sender) < allowed_packets(effective_cwnd_q16(sender))
 }
 
-/// First permitted send time at or after `now_ns` under sub-unity pacing.
+/// The next turn of a sender: the gap after its last packet (Swift Algorithm 1, Falcon §10.3.5).
+/// Without a gap it may send at once. `None` on overflow.
 #[inline(always)]
-pub fn first_permitted_send(sender: &SwiftGenerator, now_ns: u64) -> Result<u64, SwiftRefusal> {
-    if sender.has_sent && sender.inter_packet_gap_ns > 0 {
-        let due = sender
-            .last_send_ns
-            .checked_add(sender.inter_packet_gap_ns)
-            .ok_or(SwiftRefusal::TimeOverflow)?;
-        Ok(if now_ns >= due { now_ns } else { due })
+pub fn turn_ns(sender: &SwiftGenerator) -> Option<u64> {
+    if sender.has_sent {
+        sender.last_send_ns.checked_add(sender.inter_packet_gap_ns)
     } else {
-        Ok(now_ns)
+        Some(0)
+    }
+}
+
+/// What a sender could do if it were its turn.
+#[inline(always)]
+pub(crate) fn need(sender: &SwiftGenerator) -> Need {
+    if sender.snd_una >= sender.total_bytes {
+        Need::Finished
+    } else if sender.next_psn >= sender.total_bytes || !window_open(sender) {
+        Need::Rest
+    } else {
+        Need::Send
     }
 }
 
@@ -940,57 +950,11 @@ pub fn compute_nic_resource_nack(
     }
 }
 
-/// Status after a sender transition given parked status.
-#[inline(always)]
-pub const fn settle_status(sender: &SwiftGenerator, parked: GeneratorStatus) -> GeneratorStatus {
-    if sender.snd_una >= sender.total_bytes {
-        GeneratorStatus::Finished
-    } else if sender.pacer_armed {
-        GeneratorStatus::Scheduled
-    } else {
-        parked
-    }
-}
-
-/// Arm a single pacing timer when unarmed, unblocked, data remains, and window is open.
-pub fn maybe_schedule_pace(
-    sender: &mut SwiftGenerator,
-    next_tick_ns: &mut u64,
-    status: &mut GeneratorStatus,
-    now_ns: u64,
-    stop_time_ns: u64,
-) -> Result<Option<u64>, SwiftRefusal> {
-    if sender.pacer_armed {
-        *status = settle_status(sender, GeneratorStatus::Blocked);
-        return Ok(None);
-    }
-    if sender.snd_una >= sender.total_bytes {
-        sender.pause_parked = false;
-        *status = GeneratorStatus::Finished;
-        return Ok(None);
-    }
-    if sender.pause_parked || sender.next_psn >= sender.total_bytes || !window_open(sender) {
-        *status = GeneratorStatus::Blocked;
-        return Ok(None);
-    }
-    let target = first_permitted_send(sender, now_ns)?;
-    *next_tick_ns = target;
-    if target > stop_time_ns {
-        *status = GeneratorStatus::Stopped;
-        Ok(None)
-    } else {
-        sender.pacer_armed = true;
-        *status = GeneratorStatus::Scheduled;
-        Ok(Some(target))
-    }
-}
-
 /// Result of one Swift sender feedback step.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SwiftFeedbackResult {
     pub superseded_rto_ns: Option<u64>,
     pub new_rto_ns: Option<u64>,
-    pub pace_timer_ns: Option<u64>,
     pub completed_now: bool,
     pub rtt_ns: Option<u64>,
     pub fabric_delay_ns: Option<u64>,
@@ -1173,16 +1137,12 @@ fn apply_feedback_windows(
 }
 
 /// Applies one incoming `SwiftAck`, `SwiftNack`, or `SwiftResourceNack` at `now_ns = T4`.
-#[allow(clippy::too_many_arguments)]
 pub fn on_feedback(
     sender: &mut SwiftGenerator,
     bytes_emitted: u64,
-    next_tick_ns: &mut u64,
-    status: &mut GeneratorStatus,
     table: &SwiftScaleTable,
     kind: SwiftFeedbackKind,
     header: SwiftAckHeader,
-    stop_time_ns: u64,
     now_ns: u64,
 ) -> Result<SwiftFeedbackResult, SwiftRefusal> {
     let sample = validate_feedback_header(sender, bytes_emitted, header, now_ns)?;
@@ -1190,7 +1150,6 @@ pub fn on_feedback(
         return Ok(SwiftFeedbackResult {
             superseded_rto_ns: None,
             new_rto_ns: None,
-            pace_timer_ns: None,
             completed_now: false,
             rtt_ns: None,
             fabric_delay_ns: None,
@@ -1205,23 +1164,18 @@ pub fn on_feedback(
         now_ns,
     )?;
     if sender.snd_una >= sender.total_bytes {
-        sender.pause_parked = false;
-        *status = GeneratorStatus::Finished;
         return Ok(SwiftFeedbackResult {
             superseded_rto_ns: frontier.superseded_rto_ns,
             new_rto_ns: frontier.new_rto_ns,
-            pace_timer_ns: None,
             completed_now: frontier.completed_now,
             rtt_ns: Some(sample.rtt_ns),
             fabric_delay_ns: Some(sample.fabric_delay_ns),
         });
     }
     apply_feedback_windows(sender, table, kind, sample, now_ns, frontier.num_acked)?;
-    let pace_timer_ns = maybe_schedule_pace(sender, next_tick_ns, status, now_ns, stop_time_ns)?;
     Ok(SwiftFeedbackResult {
         superseded_rto_ns: frontier.superseded_rto_ns,
         new_rto_ns: frontier.new_rto_ns,
-        pace_timer_ns,
         completed_now: false,
         rtt_ns: Some(sample.rtt_ns),
         fabric_delay_ns: Some(sample.fabric_delay_ns),
@@ -1234,22 +1188,13 @@ pub const fn live_timeout(sender: &SwiftGenerator, bytes_emitted: u64, now_ns: u
     sender.rto_ns > 0 && sender.snd_una < bytes_emitted && sender.rto_deadline_ns == now_ns
 }
 
-/// Result of one Swift retransmission timeout step.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SwiftTimeoutResult {
-    pub new_rto_ns: u64,
-    pub pace_timer_ns: Option<u64>,
-}
-
-/// Applies a live Swift retransmission timeout at `now_ns` (Falcon §10.3.2).
+/// Applies a live Swift retransmission timeout at `now_ns` (Falcon §10.3.2). Returns the new
+/// deadline.
 pub fn on_timeout(
     sender: &mut SwiftGenerator,
     bytes_emitted: u64,
-    next_tick_ns: &mut u64,
-    status: &mut GeneratorStatus,
-    stop_time_ns: u64,
     now_ns: u64,
-) -> Result<SwiftTimeoutResult, SwiftRefusal> {
+) -> Result<u64, SwiftRefusal> {
     if !live_timeout(sender, bytes_emitted, now_ns) {
         return Err(SwiftRefusal::InvalidState);
     }
@@ -1301,14 +1246,10 @@ pub fn on_timeout(
     sender.retransmit_count = retx_count;
     sender.in_retransmit = true;
 
-    let pace_timer_ns = maybe_schedule_pace(sender, next_tick_ns, status, now_ns, stop_time_ns)?;
-    Ok(SwiftTimeoutResult {
-        new_rto_ns: deadline_next,
-        pace_timer_ns,
-    })
+    Ok(deadline_next)
 }
 
-/// Data packet emitted by one Swift pacing tick.
+/// The data packet of a Swift sender.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SwiftEmission {
     pub psn: u64,
@@ -1316,25 +1257,17 @@ pub struct SwiftEmission {
     pub retransmission: bool,
 }
 
-/// Result of one Swift pacing tick.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SwiftPaceResult {
-    pub emitted: Option<SwiftEmission>,
-    pub pace_timer_ns: Option<u64>,
-    pub rto_timer_ns: Option<u64>,
-}
-
-/// Emits one packet at `now_ns`, updating counters, RTO, and scheduling the next tick.
-#[allow(clippy::too_many_arguments)]
-fn emit_paced_packet(
+/// Builds the next packet. The card has chosen the sender, so neither the turn nor the window is
+/// looked at. Returns the deadline of a timeout that the packet arms.
+pub fn emit(
     sender: &mut SwiftGenerator,
     bytes_emitted: &mut u64,
     packets_emitted: &mut u64,
-    next_tick_ns: &mut u64,
-    status: &mut GeneratorStatus,
-    stop_time_ns: u64,
     now_ns: u64,
-) -> Result<SwiftPaceResult, SwiftRefusal> {
+) -> Result<(SwiftEmission, Option<u64>), SwiftRefusal> {
+    if now_ns > SWIFT_MAX_TIME_NS {
+        return Err(SwiftRefusal::NonMonotoneTimestamp);
+    }
     let psn = sender.next_psn;
     let size = packet_size(sender.mtu_bytes, sender.total_bytes, psn);
     let retransmission = psn < *bytes_emitted;
@@ -1359,130 +1292,28 @@ fn emit_paced_packet(
     sender.next_psn = next_psn;
     sender.last_send_ns = now_ns;
     sender.has_sent = true;
-
-    let pace_timer_ns = maybe_schedule_pace(sender, next_tick_ns, status, now_ns, stop_time_ns)?;
-    Ok(SwiftPaceResult {
-        emitted: Some(SwiftEmission {
+    Ok((
+        SwiftEmission {
             psn,
             bytes: size,
             retransmission,
-        }),
-        pace_timer_ns,
+        },
         rto_timer_ns,
-    })
-}
-
-/// Applies one Swift pacing timer at `now_ns` (phase 1). Emits at most one packet.
-#[allow(clippy::too_many_arguments)]
-pub fn on_pace(
-    sender: &mut SwiftGenerator,
-    bytes_emitted: &mut u64,
-    packets_emitted: &mut u64,
-    next_tick_ns: &mut u64,
-    status: &mut GeneratorStatus,
-    stop_time_ns: u64,
-    now_ns: u64,
-    link_blocked: bool,
-) -> Result<SwiftPaceResult, SwiftRefusal> {
-    if !sender.pacer_armed {
-        return Err(SwiftRefusal::InvalidState);
-    }
-    if now_ns > SWIFT_MAX_TIME_NS {
-        return Err(SwiftRefusal::NonMonotoneTimestamp);
-    }
-    sender.pacer_armed = false;
-    if sender.snd_una >= sender.total_bytes {
-        sender.pause_parked = false;
-        *status = GeneratorStatus::Finished;
-        return Ok(SwiftPaceResult {
-            emitted: None,
-            pace_timer_ns: None,
-            rto_timer_ns: None,
-        });
-    }
-    if sender.next_psn >= sender.total_bytes {
-        *status = GeneratorStatus::Blocked;
-        return Ok(SwiftPaceResult {
-            emitted: None,
-            pace_timer_ns: None,
-            rto_timer_ns: None,
-        });
-    }
-    if link_blocked {
-        sender.pause_parked = true;
-        *status = GeneratorStatus::Blocked;
-        return Ok(SwiftPaceResult {
-            emitted: None,
-            pace_timer_ns: None,
-            rto_timer_ns: None,
-        });
-    }
-    if !window_open(sender) {
-        *status = GeneratorStatus::Blocked;
-        return Ok(SwiftPaceResult {
-            emitted: None,
-            pace_timer_ns: None,
-            rto_timer_ns: None,
-        });
-    }
-    let permitted = first_permitted_send(sender, now_ns)?;
-    if now_ns < permitted {
-        *next_tick_ns = permitted;
-        if permitted > stop_time_ns {
-            *status = GeneratorStatus::Stopped;
-            return Ok(SwiftPaceResult {
-                emitted: None,
-                pace_timer_ns: None,
-                rto_timer_ns: None,
-            });
-        }
-        sender.pacer_armed = true;
-        *status = GeneratorStatus::Scheduled;
-        return Ok(SwiftPaceResult {
-            emitted: None,
-            pace_timer_ns: Some(permitted),
-            rto_timer_ns: None,
-        });
-    }
-    emit_paced_packet(
-        sender,
-        bytes_emitted,
-        packets_emitted,
-        next_tick_ns,
-        status,
-        stop_time_ns,
-        now_ns,
-    )
-}
-
-/// Resumes a Swift sender parked by host-link PFC or hop-by-hop credit flow control.
-pub fn on_resume(
-    sender: &mut SwiftGenerator,
-    next_tick_ns: &mut u64,
-    status: &mut GeneratorStatus,
-    stop_time_ns: u64,
-    now_ns: u64,
-) -> Result<Option<u64>, SwiftRefusal> {
-    if !sender.pause_parked {
-        return Err(SwiftRefusal::InvalidState);
-    }
-    if now_ns > SWIFT_MAX_TIME_NS {
-        return Err(SwiftRefusal::NonMonotoneTimestamp);
-    }
-    sender.pause_parked = false;
-    maybe_schedule_pace(sender, next_tick_ns, status, now_ns, stop_time_ns)
+    ))
 }
 
 /// Kind of Swift transition recorded under Full observation.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SwiftTransitionKind {
-    Pace = 0,
+    /// The turn of the sender has come, or it gets another tick.
+    Tick = 0,
     Ack = 1,
     Nack = 2,
     ResourceNack = 3,
     Timeout = 4,
-    Resume = 5,
+    /// The card of the host was free and it was the sender's turn: a packet left.
+    Frame = 5,
     Data = 6,
     Drain = 7,
 }
