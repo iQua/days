@@ -1607,6 +1607,27 @@ fn wfq_checkpoint_tags_name_the_packets_of_the_port() {
 }
 
 #[test]
+fn wfq_checkpoint_counts_are_those_of_the_packets() {
+    for source in [wfq_waiting_image(), wfq_in_service_image()] {
+        let mut image = source;
+        let SchedulerKind::WeightedFairQueue(state) =
+            &mut image.switch_states[0].queues[0].scheduler
+        else {
+            unreachable!()
+        };
+        let found = state.active_packets.clone();
+        state.active_packets[0] += 1;
+        let stored = state.active_packets.clone();
+        assert_eq!(
+            rejection(&image, Backend::Scalar),
+            format!(
+                "switch node NodeId(1) queue 0 WFQ active counts {stored:?} do not match queued plus in-service counts {found:?}"
+            )
+        );
+    }
+}
+
+#[test]
 fn wfq_checkpoint_waiting_tags_are_positive_and_close_class_history() {
     let mut zero = wfq_waiting_image();
     let SchedulerKind::WeightedFairQueue(state) = &mut zero.switch_states[0].queues[0].scheduler
