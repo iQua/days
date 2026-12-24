@@ -10502,7 +10502,9 @@ __device__ __forceinline__ bool dispatch_event(
             counted_continuation, step)) {
         return false;
     }
-    if (MECHANISMS) {
+    // The test stands here, and not in `card_step`, for the runs without RoCE senders: they never
+    // enter it.
+    if (MECHANISMS && (step.sender || step.link)) {
         return card_step(
             node, event, step, error, params, node_state, generators, queue_meta, queue_records,
             scheduler_state, fel_meta, fel_records, remote_meta, remote_staging, stream_state,
