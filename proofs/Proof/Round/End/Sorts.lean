@@ -37,11 +37,11 @@ private theorem inserts (x : T) : ∀ l : List T, l.Pairwise le → ∃ r, Sorte
         · exact ge is
         · exact before b mem
 
-private theorem all : ∀ l done : List T, done.Pairwise le → ∃ r, Sorted.of cmp done l = ok r ∧ r.Perm (done ++ l) ∧ r.Pairwise le
+theorem sorted_of : ∀ l done : List T, done.Pairwise le → ∃ r, Sorted.of cmp done l = ok r ∧ r.Perm (done ++ l) ∧ r.Pairwise le
   | [], done, order => ⟨done, by rw [Sorted.of], by simp, order⟩
   | x :: l, done, order => by
     obtain ⟨m, run, perm, order⟩ := inserts reads trans x done order
-    obtain ⟨r, run', perm', order⟩ := all l m order
+    obtain ⟨r, run', perm', order⟩ := sorted_of l m order
     exact ⟨r, by rw [Sorted.of, run, bind_ok]; exact run', perm'.trans ((perm.append_right l).trans List.perm_middle.symm), order⟩
 
 end
@@ -57,7 +57,7 @@ theorem by_key (keys : ∀ x, key.call_mut f x = ok (k x, f)) (reads : ∀ a b, 
     induction l with
     | nil => rfl
     | cons x l ih => rw [Sorted.keyed, keys, bind_ok]; simp only [Std.uncurry_apply_pair, ih, bind_ok, List.map_cons]
-  obtain ⟨r, run, perm, order⟩ := all (cmp := fun a b : K × T => ord.cmp a.1 b.1) (le := fun a b => le a.1 b.1) (fun a b => reads a.1 b.1) trans
+  obtain ⟨r, run, perm, order⟩ := sorted_of (cmp := fun a b : K × T => ord.cmp a.1 b.1) (le := fun a b => le a.1 b.1) (fun a b => reads a.1 b.1) trans
     (Sorted.shuffled (s.val.map fun x => (k x, x))).val [] .nil
   have perm : r.Perm (s.val.map fun x => (k x, x)) := (by simpa using perm : r.Perm _).trans (Sorted.shuffled _).property
   have same : (r.map (·.2)).Perm s.val := (perm.map _).trans (.of_eq (by simp [Function.comp_def]))
@@ -73,21 +73,23 @@ theorem by_key (keys : ∀ x, key.call_mut f x = ok (k x, f)) (reads : ∀ a b, 
 
 /-! ## The pending events -/
 
+theorem keys_compared (a b : event.EventKey) :
+    ∃ o, event.EventKey.Insts.CoreCmpOrd.cmp a b = ok o ∧ (o = .lt → EventProof.key a ≤ EventProof.key b) ∧ (o ≠ .lt → EventProof.key b ≤ EventProof.key a) := by
+  refine ⟨_, EventProof.cmp_refines a b, fun is => ?_, fun is => ?_⟩
+  · split at is
+    · exact DaysExecutor.EventKey.lt_implies_le ‹_›
+    · split at is <;> cases is
+  · split at is
+    · exact absurd rfl is
+    · split at is
+      · rename_i eq; rw [eq]; exact DaysExecutor.EventKey.le_refl _
+      · rename_i no other
+        exact DaysExecutor.EventKey.lt_implies_le ((DaysExecutor.EventKey.lt_trichotomy _ _).resolve_left no |>.resolve_left other)
+
 /-- **The shipped sort of the pending events meets its contract.** -/
 theorem events_sorts : FelProof.Live.Sorts fel.sort_events.closure.Insts.CoreOpsFunctionFnOnceTupleVecEventVecEvent () := fun v => by
-  have reads (a b : event.EventKey) : ∃ o, event.EventKey.Insts.CoreCmpOrd.cmp a b = ok o ∧ (o = .lt → EventProof.key a ≤ EventProof.key b) ∧ (o ≠ .lt → EventProof.key b ≤ EventProof.key a) := by
-    refine ⟨_, EventProof.cmp_refines a b, fun is => ?_, fun is => ?_⟩
-    · split at is
-      · exact DaysExecutor.EventKey.lt_implies_le ‹_›
-      · split at is <;> cases is
-    · split at is
-      · exact absurd rfl is
-      · split at is
-        · rename_i eq; rw [eq]; exact DaysExecutor.EventKey.le_refl _
-        · rename_i no other
-          exact DaysExecutor.EventKey.lt_implies_le ((DaysExecutor.EventKey.lt_trichotomy _ _).resolve_left no |>.resolve_left other)
   obtain ⟨t, run, perm, order⟩ := by_key (key := fel.sort_by_key.closure.Insts.CoreOpsFunctionFnMutTupleShared0EventEventKey) (ord := event.EventKey.Insts.CoreCmpOrd) (f := ())
-    (k := (·.key)) (le := fun a b => EventProof.key a ≤ EventProof.key b) (fun _ => rfl) reads DaysExecutor.EventKey.le_trans v.slice
+    (k := (·.key)) (le := fun a b => EventProof.key a ≤ EventProof.key b) (fun _ => rfl) keys_compared DaysExecutor.EventKey.le_trans v.slice
   exact ⟨⟨t⟩, by
     simp only [fel.sort_events.closure.Insts.CoreOpsFunctionFnOnceTupleVecEventVecEvent.call_once, fel.sort_by_key,
       lift, alloc.vec.Vec.deref_mut, bind_ok, Std.uncurry_apply_pair, run], perm, order⟩
