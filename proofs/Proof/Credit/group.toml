@@ -93,6 +93,7 @@ results = [
   "CreditProof.selective_price",
   "CreditProof.swift_price",
   "CreditProof.hpcc_price",
+  "CreditProof.Prices.fits",
   "CreditProof.spend_free",
   "CreditProof.spend_refines",
   "CreditProof.head_service",

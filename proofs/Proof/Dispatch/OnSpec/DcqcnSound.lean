@@ -1,4 +1,4 @@
-import Proof.Dispatch.OnSpec.RoceSound
+import Proof.Dispatch.HostMoves
 import Proof.Dcqcn.Admission
 import Proof.Dcqcn.Preserve
 
@@ -52,49 +52,20 @@ theorem due {node : event.NodeId} {count stop : U64} {full : Bool} {a : Raw} {pa
            exact ⟨UScalar.eq_of_val_eq ‹_›, UScalar.eq_of_val_eq ‹_›⟩)
   exact all _ run _ rfl
 
-section
-variable {g g' : image.FlowGeneratorState} {d : image.DcqcnGenerator}
-
-/-- The restart after a pause serves only queue pairs. -/
-theorem pairless {C : Type} {read : core.ops.function.Fn C event.FlowId (core.result.Result U8 scalar.ExecutionError)} {ctx : C}
-    {a : Raw} {stop : U64} {pairs records o records'} (kind : g.kind = .Dcqcn d)
-    (step : scalar.pfc.resume.restart_one read a stop g pairs ctx records = ok (.Ok o, g', records')) : False := by
-  have all : Sizes.Holds (scalar.pfc.resume.restart_one read a stop g pairs ctx records)
-      fun res => ∀ t, res.1 = .Ok t → False := by
-    unfold scalar.pfc.resume.restart_one scalar.selective.resume_one
-    simp only [kind]
+/-- A notification is served only by a DCQCN source. -/
+theorem noticed {node : event.NodeId} {a : Raw} {flow : event.FlowId} {g g' : image.FlowGeneratorState} {o}
+    (step : scalar.dcqcn.feedback a node flow g = ok (.Ok o, g')) : ∃ d, g.kind = .Dcqcn d := by
+  have all : Sizes.Holds (scalar.dcqcn.feedback a node flow g) fun res => ∀ t, res.1 = .Ok t → ∃ s, g.kind = .Dcqcn s := by
+    unfold scalar.dcqcn.feedback
     unwind
-    all_goals intro t eq; simp at eq
+    all_goals intro t eq
+    all_goals first
+      | (simp at eq; done)
+      | exact ⟨_, ‹g.kind = .Dcqcn _›⟩
   exact all _ step _ rfl
 
-/-- The pacing tick of a queue pair refuses a DCQCN source. -/
-theorem tickless {HPCC some : Bool} {c next sourced pfc sel rows t seq total pfc' sel' rows'} (kind : g.kind = .Dcqcn d)
-    (step : scalar.host.pair.tick (transportOf g.kind some) HPCC c g next sourced pfc sel rows =
-      ok (.Ok t, g', seq, total, pfc', sel', rows')) : False := by
-  rw [kind] at step
-  cases some with
-  | false =>
-    have all : Sizes.Holds (scalar.host.pair.go_back_n HPCC c g next sourced pfc rows) fun res => ∀ t, res.1 = .Ok t → False := by
-      unfold scalar.host.pair.go_back_n
-      simp only [kind]
-      unwind
-      all_goals intro t eq; simp at eq
-    change scalar.host.pair.tick scalar.host.pair.GO_BACK_N _ _ _ _ _ _ _ _ = _ at step
-    unfold scalar.host.pair.tick at step
-    rw [ite_eq_left rfl] at step
-    obtain ⟨⟨_, _, _, _, _, _⟩, step, done⟩ := bound step
-    cases same done
-    exact all _ step _ rfl
-  | true =>
-    have all : Sizes.Holds (scalar.host.pair.selective_repeat c g next sourced pfc sel rows) fun res => ∀ t, res.1 = .Ok t → False := by
-      unfold scalar.host.pair.selective_repeat
-      simp only [kind]
-      unwind
-      all_goals intro t eq; simp at eq
-    change scalar.host.pair.tick scalar.host.pair.SELECTIVE _ _ _ _ _ _ _ _ = _ at step
-    unfold scalar.host.pair.tick at step
-    rw [ite_eq_right (by simp [scalar.host.pair.GO_BACK_N, scalar.host.pair.SELECTIVE]), ite_eq_left rfl] at step
-    exact all _ step _ rfl
+section
+variable {g g' : image.FlowGeneratorState} {d : image.DcqcnGenerator}
 
 /-- The calls for the other sources refuse a DCQCN source. -/
 theorem constantless' {a : Raw} {p : image.PacketDescriptor} {next next' nodes stop : U64} {o} (kind : g.kind = .Dcqcn d)
@@ -119,26 +90,16 @@ end
 
 /-- **Each listed call that writes a DCQCN source keeps it admitted**, on a host without stages, at an event that is not
     after the stop. -/
-theorem Fed.moved {HPCC : Bool} {k : HostArm.Kept} {a : Raw} {g g' : image.FlowGeneratorState} {d : image.DcqcnGenerator}
-    (move : Moved HPCC k a g g') (alone : ¬Staged k.state.stages.val) (time : a.key.time_ns.val ≤ k.net.stop_time_ns.val)
+theorem Fed.moved {k : HostArm.Kept} {a : Raw} {g g' : image.FlowGeneratorState} {d : image.DcqcnGenerator}
+    (move : Moved k a g g') (alone : ¬Staged k.state.stages.val) (time : a.key.time_ns.val ≤ k.net.stop_time_ns.val)
     (kind : g.kind = .Dcqcn d) (fed : Fed k.net.stop_time_ns g d) :
     ∃ d', g'.kind = .Dcqcn d' ∧ Fed k.net.stop_time_ns g' d' := by
   cases move with
   | start staged _ => exact absurd staged alone
-  | roceAck what step => obtain ⟨_, _, _, _, _, kind', _⟩ := step; cases kind.symm.trans kind'
-  | restart step => exact (pairless kind step).elim
+  | pair was => rcases was with ⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩ <;> cases kind.symm.trans is
   | tallied one =>
     obtain ⟨limit, le, h⟩ := fed
     exact ⟨d, kind, limit, le, kind, h.config, h.valid, h.den, h.mirror, h.bytes, h.predicted, h.interval, h.window, h.room⟩
-  | pairTimeout own step =>
-    rcases step with ⟨_, _, kind', _⟩ | ⟨_, _, _, kind', _⟩ | ⟨_, kind', _⟩ | ⟨_, kind', _⟩ <;> cases kind.symm.trans kind'
-  | pairTick here own which size step => exact (tickless kind step).elim
-  | selectiveAck own step =>
-    obtain ⟨_, _, _, _, _, _, _, _, kind', _⟩ := step
-    cases kind.symm.trans kind'
-  | hpccAck on step =>
-    obtain ⟨_, _, _, _, _, _, _, _, _, kind', _⟩ := step
-    cases kind.symm.trans kind'
   | tcpAck route step => unfold scalar.tcp.feedback at step; simp [kind] at step
   | tcpSend step => unfold scalar.tcp.prepare at step; simp [kind] at step
   | tcpFirst step => unfold scalar.tcp.initial at step; simp [kind] at step

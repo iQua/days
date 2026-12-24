@@ -126,15 +126,17 @@ theorem Hosted.moved (H : Hosted net b) {b' : Board} (stages : b'.stages = b.sta
   H.reflowed stages causes index (by have := congrArg (List.map Prod.fst) fixed; simpa [List.map_map, Function.comp_def, fixedOf] using this) counted
 
 /-- **Bytes from another host.** The shipped calls count them and start what is ready, as the specification says. -/
-theorem _root_.DispatchProof.HostArm.Arrived.feeds {flow : event.FlowId} {q size n : U64} (H : Hosted net b) (none' : b.causes = noCauses)
+theorem _root_.DispatchProof.HostArm.Arrived.feeds {flow : event.FlowId} {q size n : U64} (H : Hosted net b)
+    {stop : U64} (stands : SendersStand stop sel b.senders.val b.stages.val) (none' : b.causes = noCauses)
     (does : Arrived net node now flow (.Segment q size n) b ms c) :
     Feeds net node now sel (·.inbound) flow (.delivered n.val) (tablesOf b) ms (tablesOf c) := by
   obtain ⟨stages, index, causes, run, starts⟩ := does
   obtain ⟨-, C, table, keys⟩ := noted (fixed := plannedOf) (fun _ _ => rfl) run
   have H' : Hosted net { b with stages := keptStages stages, index := index, causes := causes } :=
     H.counts rfl (keys H.sound.keyed) table (counted_indexed run H.indexed) C.same
-  refine ⟨stages.items.val, delivered_at run H.indexed H.listing, ?_⟩
-  refine starts.launching H'.sound H'.counted H'.indexed fun empty moved => moved ?_
+  have counts := delivered_at run H.indexed H.listing
+  refine ⟨stages.items.val, counts, ?_⟩
+  refine starts.launching H'.sound H'.counted (stands.counted counts).1 H'.indexed fun empty moved => moved ?_
   have quiet := (delivered_quiet run).2 (by rw [none', empty]; rfl)
   exact congrArg (·.val) quiet
 
@@ -185,6 +187,7 @@ theorem _root_.DispatchProof.HostArm.PairEnds.completes {ack : image.PacketDescr
 /-- **The end of a flow whose own feedback may be its last** (`PairFollows`): nothing happens, or the end of the flow counts and the
     stages that are ready start. -/
 theorem _root_.DispatchProof.HostArm.PairFollows.feeds {ack : image.PacketDescriptor} {ended : Option (U64 × U64 × U64)} (H : Hosted net b)
+    {stop : U64} (stands : SendersStand stop sel b.senders.val b.stages.val)
     (none' : b.causes = noCauses) (within : Within b.stages.val) {position : Usize} {g : image.FlowGeneratorState}
     (found : stage_index.HostStageIndex.first_generator b.index ack.flow = ok (some position, b.index))
     (here : b.senders.val[position.val]? = some g) (own : g.flow = ack.flow) (does : PairFollows net node now ended ack b ms c) :
@@ -197,8 +200,19 @@ theorem _root_.DispatchProof.HostArm.PairFollows.feeds {ack : image.PacketDescri
   obtain ⟨b1, ends, starts⟩ := does
   obtain ⟨counts, H1, quiet, senders, next, port⟩ := ends.completes H none' within found here own
   refine .inr ⟨by simp, b1.stages.val, counts, ?_⟩
-  have := starts.launching H1.sound H1.counted H1.indexed (moved := b1.stages.val ≠ b.stages.val) fun empty moved => moved (quiet empty)
+  have := starts.launching H1.sound H1.counted (by rw [senders]; exact (stands.counted counts).1) H1.indexed (moved := b1.stages.val ≠ b.stages.val) fun empty moved => moved (quiet empty)
   have same' : tablesOf b1 = { tablesOf b with stages := b1.stages.val } := by unfold tablesOf; rw [senders, next, port]
   rw [← same']; exact this
+
+/-- **The senders of the host stay in order** when stages count and start. No stage goes back to a state before its start. -/
+theorem Feeds.stands {stop : U64} {side flow step} {t t' : Tables} (all : Feeds net node now sel side flow step t ms t')
+    (old : SendersStand stop sel t.senders t.stages) (within : Within t.stages) :
+    SendersStand stop sel t'.senders t'.stages ∧ Within t'.stages ∧ ∀ i, Dormant t'.stages i → Dormant t.stages i := by
+  obtain ⟨stages, counts, starts⟩ := all
+  obtain ⟨mid, same'⟩ := old.counted counts
+  rcases starts with ⟨_, _, rfl⟩ | starts
+  · exact ⟨mid, counts.within within, fun i => (same' i).mp⟩
+  · obtain ⟨within', less⟩ := starts.fewer (counts.within within)
+    exact ⟨starts.stands mid, within', fun i d => (same' i).mp (less i d)⟩
 
 end DispatchProof.OnSpec

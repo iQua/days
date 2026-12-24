@@ -25,29 +25,49 @@ private theorem size_of {mtu total first : U64} {n : U64}
   simp only [UScalar.lt_equiv] at run
   split at run <;> (simp only [ok.injEq] at run; rw [← run]; simp only [nextBytes]; omega)
 
-private theorem nothing {c : CreditEgressState} {mtu total first : Nat} (done : total ≤ first) :
-    (0#u64).val = cost c.unit_bytes.val (nextBytes mtu total first) := by
-  simp [nextBytes, Nat.sub_eq_zero_of_le done, cost, DaysExecutor.ceilDiv]
-
 variable {node : NodeId} {c : CreditEgressState} {g : FlowGeneratorState}
   {pairs : Option roce_selective.HostSelectiveRoceState} {n : U64}
+
+/-- **The units `n` are those of a packet of `bytes` bytes.** -/
+def Prices (c : CreditEgressState) (bytes : Nat) (n : U64) : Prop := ∃ size : U64, size.val = bytes ∧ c.packet_units size = ok n
+
+theorem Prices.units {bytes : Nat} (price : Prices c bytes n) : n.val = cost c.unit_bytes.val bytes := by
+  obtain ⟨size, rfl, run⟩ := price
+  exact egress_cost run
+
+/-- With enough credits for the units, the credits pay for all bytes of the packet. -/
+theorem Prices.fits {bytes available : Nat} (price : Prices c bytes n) (enough : n.val ≤ available) : bytes ≤ available * c.unit_bytes.val := by
+  obtain ⟨size, rfl, run⟩ := price
+  rcases Nat.eq_zero_or_pos c.unit_bytes.val with zero | unit
+  · unfold CreditEgressState.packet_units at run
+    split at run
+    · rename_i empty; simp [empty]
+    · rw [show c.unit_bytes = 0#u64 from UScalar.eq_of_val_eq (by simpa using zero)] at run
+      simp [core.num.U64.div_ceil, UScalar.div_ceil] at run
+  · exact (cost_le unit _ _).mp ((egress_cost run).symm.le.trans enough)
+
+private theorem Prices.none {bytes : Nat} (empty : bytes = 0) : Prices c bytes 0#u64 :=
+  ⟨0#u64, by simp [empty], by simp [CreditEgressState.packet_units]⟩
+
+private theorem no_bytes {mtu total first : Nat} (done : total ≤ first) : nextBytes mtu total first = 0 := by
+  simp [nextBytes, Nat.sub_eq_zero_of_le done]
 
 /-- A sender with go-back-N pays for the packet at its cursor. -/
 theorem go_back_n_price {r : RoceGenerator} (kind : g.kind = .Roce r)
     (whole : selective.find_sender pairs g.flow = ok none)
     (run : credit.next_units node c g pairs = ok (.Ok n)) :
-    n.val = cost c.unit_bytes.val (nextBytes r.pacer.mtu_bytes.val r.pacer.total_bytes.val r.next_psn.val) := by
+    Prices c (nextBytes r.pacer.mtu_bytes.val r.pacer.total_bytes.val r.next_psn.val) n := by
   simp only [credit.next_units, kind, credit.roce_units, whole, bind_ok] at run
   obtain ⟨m, pay, eq⟩ := bounded run
   obtain rfl : n = m := by simpa using eq.symm
   clear run eq
   split at pay
   · obtain ⟨size, bytes, pay⟩ := bounded pay
-    rw [egress_cost pay, size_of bytes]
+    exact ⟨size, size_of bytes, pay⟩
   · next done =>
     simp only [ok.injEq] at pay
     rw [← pay]
-    exact nothing (Nat.le_of_not_lt (mt (UScalar.lt_equiv _ _).mpr done))
+    exact .none (no_bytes (Nat.le_of_not_lt (mt (UScalar.lt_equiv _ _).mpr done)))
 
 /-- A sender with selective repeat pays for the packet that `next_ordinal`
 names, which may be a repair. -/
@@ -55,8 +75,8 @@ theorem selective_price {r : RoceGenerator} {pair : roce_selective.RoceSelective
     (kind : g.kind = .Roce r) (found : selective.find_sender pairs g.flow = ok (some pair))
     (run : credit.next_units node c g pairs = ok (.Ok n)) :
     ∃ next, roce_selective.next_ordinal r pair = ok next ∧
-      n.val = cost c.unit_bytes.val (next.elim 0 fun k =>
-        nextBytes r.pacer.mtu_bytes.val r.pacer.total_bytes.val (k.val * r.pacer.mtu_bytes.val)) := by
+      Prices c (next.elim 0 fun k =>
+        nextBytes r.pacer.mtu_bytes.val r.pacer.total_bytes.val (k.val * r.pacer.mtu_bytes.val)) n := by
   simp only [credit.next_units, kind, credit.roce_units, found, bind_ok, credit.selective_units] at run
   obtain ⟨m, pay, eq⟩ := bounded run
   obtain rfl : n = m := by simpa using eq.symm
@@ -64,42 +84,39 @@ theorem selective_price {r : RoceGenerator} {pair : roce_selective.RoceSelective
   obtain ⟨next, look, pay⟩ := bounded pay
   refine ⟨next, look, ?_⟩
   cases next with
-  | none => simp only [ok.injEq] at pay; rw [← pay]; simp [cost, DaysExecutor.ceilDiv]
+  | none => simp only [ok.injEq] at pay; rw [← pay]; exact .none rfl
   | some k =>
     obtain ⟨size, bytes, pay⟩ := bounded pay
     obtain ⟨first, mul, bytes⟩ := bounded bytes
     have value := UScalar.mul_equiv k r.pacer.mtu_bytes
     rw [show UScalar.mul k r.pacer.mtu_bytes = ok first from mul] at value
-    rw [egress_cost pay, size_of bytes, value.2.1]
-    rfl
+    exact ⟨size, by rw [size_of bytes, value.2.1]; rfl, pay⟩
 
 theorem swift_price {s : image.SwiftGenerator} (kind : g.kind = .Swift s)
     (run : credit.next_units node c g pairs = ok (.Ok n)) :
-    n.val = cost c.unit_bytes.val (nextBytes s.mtu_bytes.val s.total_bytes.val s.next_psn.val) := by
+    Prices c (nextBytes s.mtu_bytes.val s.total_bytes.val s.next_psn.val) n := by
   simp only [credit.next_units, kind] at run
   split at run
   · obtain ⟨size, bytes, rest⟩ := bounded run
     obtain ⟨m, pay, eq⟩ := bounded rest
     obtain rfl : n = m := by simpa using eq.symm
-    rw [egress_cost pay, size_of bytes]
+    exact ⟨size, size_of bytes, pay⟩
   · next done =>
     obtain rfl : (0#u64 : U64) = n := by simpa using run
-    exact nothing (Nat.le_of_not_lt (mt (UScalar.lt_equiv _ _).mpr done))
+    exact .none (no_bytes (Nat.le_of_not_lt (mt (UScalar.lt_equiv _ _).mpr done)))
 
 /-- HPCC pays for the telemetry of the packet as well. -/
 theorem hpcc_price {h : hpcc.HpccGenerator} (kind : g.kind = .Hpcc h)
     (left : h.next_psn.val < h.pacer.total_bytes.val)
     (small : h.pacer.mtu_bytes.val + h.int_wire_bytes.val ≤ U64.max)
     (run : credit.next_units node c g pairs = ok (.Ok n)) :
-    n.val = cost c.unit_bytes.val
-      (nextBytes h.pacer.mtu_bytes.val h.pacer.total_bytes.val h.next_psn.val + h.int_wire_bytes.val) := by
+    Prices c (nextBytes h.pacer.mtu_bytes.val h.pacer.total_bytes.val h.next_psn.val + h.int_wire_bytes.val) n := by
   simp only [credit.next_units, kind, UScalar.lt_equiv, left, ↓reduceIte] at run
   obtain ⟨wire, bytes, run⟩ := bounded run
   obtain ⟨size, eq, run⟩ := bounded run
   obtain ⟨m, pay, last⟩ := bounded run
   obtain rfl : n = m := by simpa using last.symm
-  rw [egress_cost pay]
-  congr 1
+  refine ⟨size, ?_, pay⟩
   simp only [hpcc.packet_wire_bytes, RustTime.hpcc.packet_payload_bytes, lift, bind_ok] at bytes
   obtain ⟨payload, least, bytes⟩ := bounded bytes
   have rest : (core.num.U64.saturating_sub h.pacer.total_bytes h.next_psn).val =
