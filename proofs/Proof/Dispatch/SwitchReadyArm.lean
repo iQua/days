@@ -682,6 +682,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
             obtain ⟨e, before', alike⟩ := T.same old e' now
             exact (chosen_kept M.net still.choosing M.paths real'.store before' now alike).trans chose
           noted := fun p now => .inl (noted_same M.paths still.choosing now)
+          spent := spent_kept M.paths still.choosing
           queued := fun p waits => .inl (old p waits)
           records := recorded
           content := by

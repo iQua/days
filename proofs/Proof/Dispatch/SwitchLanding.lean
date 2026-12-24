@@ -585,6 +585,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
           exact absurd (by change (packets x _).map _ = _; rw [none]; rfl) this
         · exact (chosen_kept T.net still.choosing T.paths T.store was now alike).trans chose
       noted := fun p now => .inl (noted_same T.paths still.choosing now)
+      spent := spent_kept T.paths still.choosing
       queued := by
         intro p waits
         rcases body.mem.mp waits with ⟨placed, rfl⟩ | waits

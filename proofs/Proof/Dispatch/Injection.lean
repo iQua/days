@@ -559,6 +559,21 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
       ⟨m, count, by rw [mode]; exact feedback_counts drew⟩
       (fun p => by rw [mode] at p; rcases p with p | p <;> cases p) insert (by cases same run; rfl)
 
+/-- The injection drops no choice. -/
+theorem injection_drops {x y : scalar.TransitionState} {flow : event.FlowId} {payload : event.PayloadId} {now : U64}
+    {r : core.result.Result Unit scalar.ExecutionError}
+    (run : scalar.TransitionState.spray_commit_injection x flow payload now = ok (r, y)) {p : U64} (was : Dropped y p) : Dropped x p := by
+  have all : Sizes.Holds (scalar.TransitionState.spray_commit_injection x flow payload now)
+      fun res => ∀ rt, res.2.spray = some rt → ∃ rt', x.spray = some rt' ∧ rt.departed = rt'.departed := by
+    unfold scalar.TransitionState.spray_commit_injection
+    repeat' first
+      | exact fun rt is => ⟨rt, is, rfl⟩
+      | (rintro _ ⟨⟩; refine ⟨?_, ?_, ?_⟩; rotate_left; assumption; rfl)
+      | (dsimp only; unwind)
+  obtain ⟨rt, is, was⟩ := was
+  obtain ⟨rt', is', eq⟩ := all _ run rt is
+  exact ⟨rt', is', eq ▸ was⟩
+
 /-! ## A call that injects one packet -/
 
 /-- **What it leaves**: the packet has a path, and no other packet gets one or loses one. -/
@@ -569,6 +584,7 @@ structure Drawn (SPRAY : Bool) (x y : scalar.TransitionState) (d : image.PacketD
     scalar.TransitionState.spray_decoded_data_path y e = ok (some path)
   noted : ∀ p, Noted y p → Noted x p ∨ p = d.id.val
   path : (SPRAY && sprays x.image d) = true → ∃ path, decodes SPRAY y d = ok (some path)
+  drops : ∀ p, Dropped y p → Dropped x p
 
 theorem Draws.drawn {SPRAY : Bool} {x y : scalar.TransitionState} {d : image.PacketDescriptor} (draws : Draws SPRAY x y d)
     (choosing : Choosing x) (on : SPRAY = true → x.spray.isSome = true)
@@ -578,7 +594,8 @@ theorem Draws.drawn {SPRAY : Bool} {x y : scalar.TransitionState} {d : image.Pac
   cases SPRAY with
   | false =>
     have same' : y.spray = x.spray := draws
-    exact ⟨.of net same', fun e _ has => (path_congr net choosing (choosing.of net same') (by rw [same'])).trans has, fun _ now => .inl (noted_same (.of net same') choosing now), fun is => by cases is⟩
+    exact ⟨.of net same', fun e _ has => (path_congr net choosing (choosing.of net same') (by rw [same'])).trans has, fun _ now => .inl (noted_same (.of net same') choosing now), fun is => (by cases is),
+      fun _ ⟨rt, is, was⟩ => ⟨rt, same' ▸ is, was⟩⟩
   | true =>
   obtain ⟨w, z, now, netW, sprayW, run, sprayY⟩ := draws
   have before : Choosing w := choosing.of netW sprayW
@@ -593,8 +610,11 @@ theorem Draws.drawn {SPRAY : Bool} {x y : scalar.TransitionState} {d : image.Pac
   have readY : ∀ d, scalar.TransitionState.spray_decoded_data_path y d = scalar.TransitionState.spray_decoded_data_path z d :=
     fun d => path_congr (net.trans (netW.symm.trans netZ.symm)) I.choosing after (by rw [sprayY])
   have stays := fun e path has => (readY e).trans (I.stays e path ((readW e).trans has))
+  have drops : ∀ p, Dropped y p → Dropped x p := fun p ⟨rt, is, was⟩ => by
+    obtain ⟨rt', is', was'⟩ := injection_drops run ⟨rt, sprayY ▸ is, was⟩
+    exact ⟨rt', sprayW ▸ is', was'⟩
   refine ⟨⟨fun _ => after, fun _ e path _ _ has => stays e path has,
-    by rw [sprayY, I.still, sprayW]⟩, stays, ?_, fun is => ?_⟩
+    by rw [sprayY, I.still, sprayW], fun _ p now => .inl (drops p now)⟩, stays, ?_, fun is => ?_, drops⟩
   · rintro _ ⟨id, rfl, drawn⟩
     refine (I.noted id (by simpa only [drawnFor, sprayY] using drawn)).imp (fun old => ⟨id, rfl, ?_⟩) (congrArg UScalar.val)
     simpa only [drawnFor, sprayW] using old
@@ -662,34 +682,36 @@ private theorem DrawsAll.leaves {SPRAY : Bool} {ps : List image.PacketDescriptor
       Choosing y ∧ y.spray.isSome = x.spray.isSome ∧
       (∀ (e : image.PacketDescriptor) (path : spray.DecodedPath), scalar.TransitionState.spray_decoded_data_path x e = ok (some path) →
         scalar.TransitionState.spray_decoded_data_path y e = ok (some path)) ∧
-      (∀ p, Noted y p → Noted x p ∨ p ∈ ps.map (·.id.val)) ∧
+      (∀ p, Noted y p → Noted x p ∨ p ∈ ps.map (·.id.val)) ∧ (∀ p, Dropped y p → Dropped x p) ∧
       ∀ d ∈ ps, (SPRAY && sprays x.image d) = true → ∃ path, decodes SPRAY y d = ok (some path) := by
   have same' : ∀ {x : scalar.TransitionState}, Choosing x → y.image = x.image → y.spray = x.spray →
       Choosing y ∧ y.spray.isSome = x.spray.isSome ∧
       (∀ (e : image.PacketDescriptor) (path : spray.DecodedPath), scalar.TransitionState.spray_decoded_data_path x e = ok (some path) →
-        scalar.TransitionState.spray_decoded_data_path y e = ok (some path)) ∧ ∀ p, Noted y p → Noted x p := fun choosing net same' =>
+        scalar.TransitionState.spray_decoded_data_path y e = ok (some path)) ∧ (∀ p, Noted y p → Noted x p) ∧ ∀ p, Dropped y p → Dropped x p := fun choosing net same' =>
     have after := choosing.of net same'
-    ⟨after, by rw [same'], fun e _ has => (path_congr net choosing after (by rw [same'])).trans has, fun _ => noted_same (.of net same') choosing⟩
+    ⟨after, by rw [same'], fun e _ has => (path_congr net choosing after (by rw [same'])).trans has, fun _ => noted_same (.of net same') choosing,
+      fun _ ⟨rt, is, was⟩ => ⟨rt, same' ▸ is, was⟩⟩
   cases SPRAY with
   | false =>
     rintro x steers ⟨net, spray⟩ _
-    obtain ⟨one, two, three, four⟩ := same' steers.choosing net spray
-    exact ⟨one, two, three, fun p now => .inl (four p now), fun _ _ is => by cases is⟩
+    obtain ⟨one, two, three, four, five⟩ := same' steers.choosing net spray
+    exact ⟨one, two, three, fun p now => .inl (four p now), five, fun _ _ is => by cases is⟩
   | true =>
   induction ps with
   | nil =>
     rintro x steers ⟨net, spray⟩ _
-    obtain ⟨one, two, three, four⟩ := same' steers.choosing net spray
-    exact ⟨one, two, three, fun p now => .inl (four p now), fun _ mem => absurd mem List.not_mem_nil⟩
+    obtain ⟨one, two, three, four, five⟩ := same' steers.choosing net spray
+    exact ⟨one, two, three, fun p now => .inl (four p now), five, fun _ mem => absurd mem List.not_mem_nil⟩
   | cons d ps more =>
     rintro x steers ⟨z, draws, rest⟩ fresh
     simp only [List.map_cons, List.nodup_cons] at distinct
     have D := steers.drawn draws (fresh d List.mem_cons_self)
     have steers' : Steers true z := ⟨D.adds.choosing steers.choosing, fun on => D.adds.sprays.trans (steers.on on),
       fun on plan is => steers.charted on plan (draws.1 ▸ is)⟩
-    obtain ⟨choosing, sprayed, stays, noted, path⟩ := more distinct.2 steers' rest fun e mem now => (D.noted _ now).elim
+    obtain ⟨choosing, sprayed, stays, noted, drops, path⟩ := more distinct.2 steers' rest fun e mem now => (D.noted _ now).elim
       (fresh e (List.mem_cons_of_mem _ mem)) fun eq => distinct.1 (eq ▸ List.mem_map_of_mem mem)
-    refine ⟨choosing, sprayed.trans D.adds.sprays, fun e path has => stays e path (D.stays e path has), fun p now => ?_, fun e mem is => ?_⟩
+    refine ⟨choosing, sprayed.trans D.adds.sprays, fun e path has => stays e path (D.stays e path has), fun p now => ?_,
+      fun p now => D.drops p (drops p now), fun e mem is => ?_⟩
     · rcases noted p now with now | isNew
       · exact (D.noted p now).imp_right fun (eq : p = d.id.val) => by rw [eq]; exact List.mem_cons_self
       · exact .inr (List.mem_cons_of_mem _ isNew)
@@ -706,10 +728,11 @@ theorem DrawnAll.more {SPRAY : Bool} {ps qs rs : List image.PacketDescriptor} {x
   obtain ⟨_, distinct, apart⟩ := distinct
   have steers' : Steers SPRAY w := ⟨one.adds.choosing steers.choosing, fun on => one.adds.sprays.trans (steers.on on),
     fun on plan is => steers.charted on plan (net ▸ is)⟩
-  obtain ⟨choosing, sprayed, stays, noted, path⟩ := I.leaves distinct steers' fun d mem now => (one.noted _ now).elim (fresh d mem)
+  obtain ⟨choosing, sprayed, stays, noted, drops, path⟩ := I.leaves distinct steers' fun d mem now => (one.noted _ now).elim (fresh d mem)
     fun was => apart _ was _ (List.mem_map_of_mem mem) rfl
   refine ⟨⟨fun _ => choosing, fun before d path now was has => stays d path (one.adds.stays before d path (between _ now was) was has),
-    sprayed.trans one.adds.sprays⟩, fun p now => ?_, fun d mem => ?_, ?_⟩
+    sprayed.trans one.adds.sprays, fun before p now => (one.adds.drops before p (drops p now)).imp_right fun ⟨drawn, gone⟩ =>
+      ⟨drawn, fun here => by_contra fun was => was (gone (between _ here was))⟩⟩, fun p now => ?_, fun d mem => ?_, ?_⟩
   · rw [List.map_append]
     rcases noted p now with now | isNew
     · exact (one.noted p now).imp_right (List.mem_append_left _)

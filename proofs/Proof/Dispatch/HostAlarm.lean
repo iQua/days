@@ -315,6 +315,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
           obtain ⟨e, there, _⟩ := Option.map_eq_some_iff.mp there
           exact (chosen_kept E.net still.choosing paths (E.real real).store (same ▸ there) there (.refl _)).trans chose
         noted := fun p now => .inl (noted_same paths still.choosing now)
+        spent := spent_kept paths still.choosing
         queued := fun p waits => .inl (body.still.1 ▸ waits)
         records := fun m _ p => .inl (E.records m p)
         content := fun p => .inl (by simp only [reads, SwitchArm.content, same])
