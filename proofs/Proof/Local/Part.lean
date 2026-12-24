@@ -96,6 +96,14 @@ def swifts (h : scalar.HostStore) (i : Nat) : (Nat → Option swift.SwiftScaleTa
 /-- The packets that wait at the host of a worker. -/
 def waiting (l : State) : List Nat := (seats l.hosts 0).elim [] (·.1.queue.contents.map (·.val))
 
+/-- The packets that wait at the switch of a worker, in all its queues. -/
+def lined (s : image.SwitchState) : List Nat := s.queues.val.flatMap fun q => q.queue.contents.map (·.val)
+def queued (l : State) : List Nat := (vec l.switch_states 0).elim [] lined
+
+/-- The worker has the packet and does not transmit it. So its copy is exact, also of a packet that this switch marked when it came
+    into the queue: both engines set the bit in their entries then. -/
+def Idle (l : State) (p : Nat) : Prop := ∃ y, packets l p = some y ∧ y.resident.transmitters = 0
+
 /-- How many transmissions of a packet an entry counts. -/
 def sent (e : Option Entry) : Nat := e.elim 0 (·.resident.transmitters)
 
@@ -126,8 +134,14 @@ structure Moved (owned : Prop) (a₀ b₀ a b : Option Entry) : Prop where
     x.descriptor = x₀.descriptor ∧ x.sourceTime = x₀.sourceTime ∧ x.resident.terminal = x₀.resident.terminal
   mine : owned → ∀ x₀, a₀ = some x₀ → sent a₀ ≤ sent b₀ ∨ ∃ x, a = some x ∧ Near x.descriptor x₀.descriptor
   idle : owned → ∀ y, b = some y → y.resident.transmitters = 0
-  /-- The worker loses no other packet than one that it owns or that it transmitted. -/
-  stays : ¬owned → ∀ y₀, b₀ = some y₀ → y₀.resident.transmitters = 0 → b ≠ none
+  /-- The worker loses no other packet than one that it owns or that it transmitted, and does not change it. -/
+  stays : ¬owned → ∀ y₀, b₀ = some y₀ → y₀.resident.transmitters = 0 → ∃ y, b = some y ∧ y.descriptor = y₀.descriptor
+  /-- A packet that the call makes is in both tables, with the same descriptor. -/
+  comes : ¬owned → a₀ = none → ∀ x, a = some x → ∃ y, b = some y ∧ y.descriptor = x.descriptor
+  /-- The worker got no other copy of a live packet than the one that it had. A copy that it does not transmit now it did not
+      transmit before: when it ends its last transmission of a packet of another LP, the copy leaves its table. -/
+  was : ¬owned → ∀ x₀, a₀ = some x₀ → x₀.resident.terminal = false → ∀ y, b = some y → ∃ y₀, b₀ = some y₀ ∧ y.descriptor = y₀.descriptor ∧
+    (y.resident.transmitters = 0 → y₀.resident.transmitters = 0)
 
 /-! ## The relations -/
 
@@ -182,6 +196,8 @@ structure Part (n : Node) (g l : State) : Prop where
   finds : Finds g.image n l.hosts
   level : Level l.hosts
   scales : n.kind = .Host → swifts g.hosts (home n).val = swifts l.hosts 0
+  /-- A worker has each packet that waits at its switch, and does not transmit it. `Held` says the same for a host. -/
+  rests : ∀ p ∈ queued l, Idle l p
 
 /-! ## Records -/
 
@@ -203,12 +219,18 @@ structure Owned where
   has : Nat → Prop
   /-- The packets that start here and were not sent before. -/
   first : Nat → Prop := fun _ => False
+  /-- The packet that goes into service at a switch, until it leaves the queue. The call counts its transmission before. -/
+  busy : Nat → Prop := fun _ => False
 instance : CoeFun Owned fun _ => Nat → Prop := ⟨Owned.has⟩
+instance : Coe Owned (Nat → Prop) := ⟨Owned.has⟩
+
+/-- The call puts `p` into service. -/
+@[reducible] def Owned.serves (A : Owned) (p : Nat) : Owned := ⟨A.has, A.first, fun q => q = p ∨ A.busy q⟩
 
 /-- The call owns no packet, the packet `p` that arrived, or the packets that start here. -/
-def nothing : Owned := ⟨fun _ => False, fun _ => False⟩
-def arrival (p : event.PayloadId) : Owned := ⟨fun q => q = p.val, fun _ => False⟩
-def starting (own : Nat → Prop) : Owned := ⟨own, own⟩
+def nothing : Owned := { has := fun _ => False }
+def arrival (p : event.PayloadId) : Owned := { has := fun q => q = p.val }
+def starting (own : Nat → Prop) : Owned := { has := own, first := own }
 
 /-- The packet needs a path choice: it is a data packet of a sprayed flow. Then the sprayer has one. -/
 def Decided (net : image.SimulationImage) (x : Sprayer) (p : Nat) (d : Packet) : Prop := sprays net d = true → picked x p ≠ none
@@ -217,11 +239,11 @@ def Decided (net : image.SimulationImage) (x : Sprayer) (p : Nat) (d : Packet) :
 def Alone (owned : Prop) (a₀ b₀ : Option Entry) : Prop := sent a₀ ≤ sent b₀ ∧ (owned ∨ ∃ x, a₀ = some x ∧ x.resident.terminal = true)
 
 /-- The packets whose path a call may read: all at a switch, and at a host those that waited when the call began. -/
-abbrev Read (n : Node) (A : Owned) (o : State × State) (p : Nat) : Prop :=
+abbrev Read (n : Node) (A : Nat → Prop) (o : State × State) (p : Nat) : Prop :=
   n.kind = .Switch ∨ ¬A p ∧ p ∈ waiting o.2 ∧ ∃ y, packets o.2 p = some y ∧ y.resident.transmitters = 0
 
 /-- Each packet whose path the call may read has its choice when the call begins. -/
-def Ready (n : Node) (A : Owned) (o : State × State) : Prop :=
+def Ready (n : Node) (A : Nat → Prop) (o : State × State) : Prop :=
   ∀ p y, packets o.2 p = some y → Read n A o p → Decided o.1.image o.1.spray p y.descriptor
 
 /-- What a call for `n` did to the sprayer `x`, which was `o.1.spray`. A packet that was there keeps its choice, if it is still there.
@@ -260,6 +282,7 @@ structure Twin (n : Node) (A : Owned) (o : State × State) (g l : State) : Prop 
   level : Level l.hosts
   scales : n.kind = .Host → swifts g.hosts (home n).val = swifts l.hosts 0
   scaled : swifts g.hosts = swifts o.1.hosts
+  rests : ∀ p ∈ queued l, A.busy p ∨ Idle l p
   timers : Grew o.1.superseded_timers.val o.2.superseded_timers.val g.superseded_timers.val l.superseded_timers.val
   books : Books o g l
 
@@ -286,13 +309,15 @@ theorem Part.twin (P : Part n g l) (A : Owned) (fresh : ∀ p, A p → ∀ y, pa
     steered := ⟨rfl, fun _ _ _ => .inr (.inl rfl), fun _ _ _ => rfl, id⟩
     still := ⟨rfl, rfl⟩, aside := fun _ _ => rfl, scaled := rfl, hosts := P.hosts.table, switches := P.switches.table, bytes := P.bytes.table
     orders := ⟨P.orders, fun _ _ _ => rfl⟩
-    moved := fun p => ⟨rfl, fun _ x h => .inr ⟨x, h, rfl, rfl, rfl⟩, fun _ x h => .inr ⟨x, h, _, rfl, id⟩, fresh p, fun _ y h _ no => by cases h.symm.trans no⟩
+    rests := fun p mem => .inr (P.rests p mem)
+    moved := fun p => ⟨rfl, fun _ x h => .inr ⟨x, h, rfl, rfl, rfl⟩, fun _ x h => .inr ⟨x, h, _, rfl, id⟩, fresh p, fun _ y h _ => ⟨y, h, rfl⟩, fun _ none' x h => (by cases none'.symm.trans h), fun _ _ _ _ y h => ⟨y, h, rfl, id⟩⟩
     timers := .refl
     books := ⟨[], [], .nil, .refl _, .refl _⟩ }
 
 /-- A call ends, and the state of the worker is still the part of the serial state. -/
-theorem Twin.part (T : Twin n A o g l) : Part n g l :=
+theorem Twin.part (T : Twin n A o g l) (over : ∀ p, ¬A.busy p := by exact fun _ => id) : Part n g l :=
   { T with
+    rests := fun p mem => (T.rests p mem).resolve_left (over p)
     hosts := T.hosts.mine, switches := T.switches.mine, bytes := T.bytes.mine, orders := T.orders.mine
     role := by
       have := T.role

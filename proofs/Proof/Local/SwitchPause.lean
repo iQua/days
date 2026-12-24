@@ -102,13 +102,13 @@ theorem installed {x y : State} {i q : Usize} {v}
     · rfl
     · rw [List.find?_append]
 
-@[agree] theorem install_agree {q v s} (T : Twin n A o g l) (at' : n.kind = .Switch) (now : g.spray = s) : Agree (fun x y => Twin n A o x y ∧ x.spray = s)
+@[agree] theorem install_agree {q v s w} (T : Twin n A o g l) (at' : n.kind = .Switch) (now : g.spray = s) (still : queued l = w) : Agree (fun x y => Twin n A o x y ∧ x.spray = s ∧ queued y = w)
     (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.install g (home n) q v)
     (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.install l 0#usize q v) := fun a b x y => by
   obtain ⟨t, rfl, one⟩ := installed x
   obtain ⟨t', rfl, two⟩ := installed y
   exact ⟨{ T with orders := ⟨fun k j => (one _ _).trans ((two _ _).trans (by rw [T.orders.mine k j]; simp)).symm,
-    fun i j away => by rw [one, ite_eq_right fun h => away.resolve_right (fun h => h at') h.1, T.orders.other i j away]⟩ }, now⟩
+    fun i j away => by rw [one, ite_eq_right fun h => away.resolve_right (fun h => h at') h.1, T.orders.other i j away]⟩ }, now, still⟩
 
 /-! ## The port -/
 
@@ -134,28 +134,28 @@ abbrev store := scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwit
 /-- The rows about services are outside the relation. -/
 @[write] theorem Twin.probe (T : Twin n A o g l) (v w) : Twin n A o { g with pfc_service_probe := v } { l with pfc_service_probe := w } := { T with }
 
-@[agree] theorem note_agree {at' q r s} (T : Twin n A o g l) (now : g.spray = s) : Agree (fun x y => Twin n A o x y ∧ x.spray = s)
+@[agree] theorem note_agree {at' q r s w} (T : Twin n A o g l) (now : g.spray = s) (still : queued l = w) : Agree (fun x y => Twin n A o x y ∧ x.spray = s ∧ queued y = w)
     (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.note g at' (home n) q r)
     (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.note l at' 0#usize q r) := fun _ _ x y => by
   obtain ⟨_, _, x⟩ := bound x; obtain ⟨_, _, x⟩ := bound x; cases same x
   obtain ⟨_, _, y⟩ := bound y; obtain ⟨_, _, y⟩ := bound y; cases same y
-  exact ⟨T.probe _ _, now⟩
+  exact ⟨T.probe _ _, now, still⟩
 
 /-- The port that both engines lend: they take back the same port. -/
-@[agree] theorem write_agree {q s} (T : Twin n A o g l) (now : g.spray = s) : Agree (fun x y => x.1 = y.1 ∧ ∀ v, Twin n A o (x.2 v) (y.2 v) ∧ (x.2 v).spray = s)
+@[agree] theorem write_agree {q s w} (T : Twin n A o g l) (now : g.spray = s) (still : queued l = w) : Agree (fun x y => x.1 = y.1 ∧ ∀ v, Twin n A o (x.2 v) (y.2 v) ∧ (x.2 v).spray = s ∧ queued (y.2 v) = w)
     (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.write g (home n) q)
     (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.write l 0#usize q) := by
   unfold scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.write
-  walk
+  walk <;> (rw [← still]; refine queued_same (by assumption) rfl (by assumption) rfl ?_; rfl)
 
 /-! ## The next packet -/
 
 variable {S : Type} {F : core.ops.function.Fn S event.PayloadId (core.result.Result Usize scalar.ExecutionError)} {c c' : S}
 
 /-- The step ends the frame that arrived. -/
-@[agree] theorem receive_agree {port : scalar.pfc.Port} {parent header waiting children s} (same : ∀ p, Agree (Both Eq) (F.call c p) (F.call c' p)) (mine : A parent.payload.val)
-    (bare : picked s parent.payload.val = none) :
-    Agree (Step fun a b x y => a = b ∧ (A a.terminal.val ∧ picked s a.terminal.val = none) ∧ x = y)
+@[agree] theorem receive_agree {port : scalar.pfc.Port} {parent header waiting children s} {w : List Nat} (same : ∀ p, Agree (Both Eq) (F.call c p) (F.call c' p)) (mine : A parent.payload.val)
+    (bare : picked s parent.payload.val = none) (out : parent.payload.val ∉ w) :
+    Agree (Step fun a b x y => a = b ∧ (A a.terminal.val ∧ picked s a.terminal.val = none ∧ a.terminal.val ∉ w) ∧ x = y)
       (scalar.pfc.Port.receive F port parent header waiting c children) (scalar.pfc.Port.receive F port parent header waiting c' children) := by
   unfold scalar.pfc.Port.receive scalar.pfc.Waiting.first
   walk
@@ -171,34 +171,34 @@ variable {S : Type} {F : core.ops.function.Fn S event.PayloadId (core.result.Res
 
 /-! ## The reception -/
 
-@[agree] theorem ensure_agree {q s} (T : Twin n A o g l) (at' : n.kind = .Switch) (now : g.spray = s) :
-    Agree (Step fun a b x y => a = b ∧ Twin n A o x y ∧ x.spray = s) (ensure store g (home n) q) (ensure store l 0#usize q) := by
+@[agree] theorem ensure_agree {q s w} (T : Twin n A o g l) (at' : n.kind = .Switch) (now : g.spray = s) (still : queued l = w) :
+    Agree (Step fun a b x y => a = b ∧ Twin n A o x y ∧ x.spray = s ∧ queued y = w) (ensure store g (home n) q) (ensure store l 0#usize q) := by
   unfold ensure
   walk
 
-@[agree] theorem prepare_agree {parent header children s} (T : Twin n A o g l) (at' : n.kind = .Switch) (mine : A parent.payload.val) (bare : picked s parent.payload.val = none) :
-    Agree (Step fun a b x y => a = b ∧ (A a.2.terminal.val ∧ picked s a.2.terminal.val = none) ∧ x = y)
+@[agree] theorem prepare_agree {parent header children s} {w : List Nat} (T : Twin n A o g l) (at' : n.kind = .Switch) (mine : A parent.payload.val) (bare : picked s parent.payload.val = none) (out : parent.payload.val ∉ w) :
+    Agree (Step fun a b x y => a = b ∧ (A a.2.terminal.val ∧ picked s a.2.terminal.val = none ∧ a.2.terminal.val ∉ w) ∧ x = y)
       (scalar.pfc.reception.prepare store g (home n) n parent header children) (scalar.pfc.reception.prepare store l 0#usize n parent header children) := by
   unfold scalar.pfc.reception.prepare wake_order
   walk
 
-@[agree] theorem extend_agree {rows s} (T : Twin n A o g l) (now : g.spray = s) : Agree (fun x y => Twin n A o x y ∧ x.spray = s) (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink.extend g rows)
+@[agree] theorem extend_agree {rows s w} (T : Twin n A o g l) (now : g.spray = s) (still : queued l = w) : Agree (fun x y => Twin n A o x y ∧ x.spray = s ∧ queued y = w) (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink.extend g rows)
     (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink.extend l rows) := fun _ _ x y => by
   obtain ⟨⟨_, _⟩, _, x⟩ := bound x; cases same x
   obtain ⟨⟨_, _⟩, _, y⟩ := bound y; cases same y
-  exact ⟨T.mechanism _ _, now⟩
+  exact ⟨T.mechanism _ _, now, still⟩
 
-@[agree] theorem pause_agree {parent header children s} (T : Twin n A o g l) (at' : n.kind = .Switch) (mine : A parent.payload.val)
-    (bare : picked s parent.payload.val = none) (now : g.spray = s) :
+@[agree] theorem pause_agree {parent header children s w} (T : Twin n A o g l) (at' : n.kind = .Switch) (mine : A parent.payload.val)
+    (bare : picked s parent.payload.val = none) (now : g.spray = s) (still : queued l = w) (out : parent.payload.val ∉ w) :
     Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
       (scalar.switch.TransitionState.switch_pfc_remote_arrival g n parent header children)
       (scalar.switch.TransitionState.switch_pfc_remote_arrival l n parent header children) := by
   unfold scalar.switch.TransitionState.switch_pfc_remote_arrival scalar.pfc.reception.switch Receipt.finish
-  walk
+  walk <;> (simp only [queued] at *; simp_all only [not_false_eq_true])
 
 /-! ## The handler -/
 
-@[agree] theorem switch_remote_arrival_agree {S : Bool} {parent : event.Event} {children} (T : Twin n A o g l) (at' : n.kind = .Switch) (mine : A parent.payload.val)
+@[agree] theorem switch_remote_arrival_agree {S : Bool} {parent : event.Event} {children} (T : Twin n A o g l) (at' : n.kind = .Switch) (mine : A parent.payload.val) (out : parent.payload.val ∉ queued l)
     (ready : Ready n A o) (plain : Plain g l parent.payload) (on : S = o.1.spray.isSome) :
     Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
       (scalar.switch.TransitionState.switch_remote_arrival false S g n parent children)
@@ -207,39 +207,41 @@ variable {S : Type} {F : core.ops.function.Fn S event.PayloadId (core.result.Res
   refine Agree.attempt (read_arrived T rfl rfl mine) ?_ (by intros; walk) (by intros; walk)
   rintro p _ ⟨rfl, mine', ⟨y, here, rfl⟩, _, asked⟩
   have bare := plain y here
+  have key : y.descriptor.id = parent.payload := UScalar.eq_of_val_eq (T.asked here).1
+  have idle : Idle l y.descriptor.id.val := key ▸ ⟨y, here, (T.moved _).idle mine y here⟩
   cases kind : y.descriptor.kind <;> rw [kind] at bare <;>
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, kind] <;> first
-      | exact queued_agree T at' mine mine' ready asked on
-      | exact pause_agree T at' mine (bare rfl) rfl
-      | exact return_agree T mine at' (bare rfl) rfl
+      | exact queued_agree T at' mine mine' ready asked key idle (key ▸ out) on
+      | exact pause_agree T at' mine (bare rfl) rfl rfl out
+      | exact return_agree T mine at' out (bare rfl) rfl
 
 section
 variable {S : Bool} {parent : event.Event} {children c c' : alloc.vec.Vec event.Event} {m : Node} {g' l' k k' : State}
 
 /-- **An arrival at switch `n` does the same on the state of its worker**: the same events, the same
     records, and the worker's state is still the part of the serial state. `fresh`: the switch does not
-    transmit the packet that arrives. `ready`: each packet of a sprayed flow at the switch has its path choice.
+    transmit the packet that arrives. `out`: that packet does not wait at the switch. `ready`: each packet of a sprayed flow at the switch has its path choice.
     `plain`: a pause or credit return has none. -/
 theorem switch_remote_arrival_same (P : Part n g l) (on : S = g.spray.isSome) (at' : n.kind = .Switch)
-    (fresh : ∀ y, packets l parent.payload.val = some y → y.resident.transmitters = 0)
+    (fresh : ∀ y, packets l parent.payload.val = some y → y.resident.transmitters = 0) (out : parent.payload.val ∉ queued l)
     (ready : Ready n (arrival parent.payload) (g, l)) (plain : Plain g l parent.payload)
     (serial : scalar.switch.TransitionState.switch_remote_arrival false S g n parent children = ok (.Ok (), g', c))
     (local' : scalar.switch.TransitionState.switch_remote_arrival false S l n parent children = ok (.Ok (), l', c')) :
     c = c' ∧ Twin n (arrival parent.payload) (g, l) g' l' :=
-  (switch_remote_arrival_agree (P.twin (arrival parent.payload) fun _ h => h ▸ fresh) at' rfl ready plain on _ _ serial local' _ _ rfl rfl).symm
+  (switch_remote_arrival_agree (P.twin (arrival parent.payload) fun _ h => h ▸ fresh) at' rfl out ready plain on _ _ serial local' _ _ rfl rfl).symm
 
 /-- **An arrival at another switch keeps the part of `n`**, also when `n` still transmits the packet that
     arrives. `share`: the serial count of the transmissions of a packet covers those of both LPs.
     `away`: `n` has the packet only while it transmits it. -/
 theorem switch_remote_arrival_elsewhere (P : Part n g l) (Q : Part m g k) (on : S = g.spray.isSome) (apart : Apart m n) (at' : m.kind = .Switch)
-    (fresh : ∀ y, packets k parent.payload.val = some y → y.resident.transmitters = 0)
+    (fresh : ∀ y, packets k parent.payload.val = some y → y.resident.transmitters = 0) (out : parent.payload.val ∉ queued k)
     (ready : Ready m (arrival parent.payload) (g, k)) (plain : Plain g k parent.payload)
     (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
     (away : ∀ y, packets l parent.payload.val = some y → y.resident.transmitters ≠ 0)
     (serial : scalar.switch.TransitionState.switch_remote_arrival false S g m parent children = ok (.Ok (), g', c))
     (local' : scalar.switch.TransitionState.switch_remote_arrival false S k m parent children = ok (.Ok (), k', c')) :
     Part n g' l :=
-  (switch_remote_arrival_same Q on at' fresh ready plain serial local').2.keeps P apart share (fun _ h => h ▸ away) fun _ h => h.elim
+  (switch_remote_arrival_same Q on at' fresh out ready plain serial local').2.keeps P apart share (fun _ h => h ▸ away) fun _ h => h.elim
 
 end
 
