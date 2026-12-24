@@ -53,7 +53,7 @@ git checkout large-scale-1
 cd configs/benchmarks/large-scale
 ```
 
-We tell you which version to use: `large-scale-1` in the first session and `large-scale-2` later. In a clone that exists already, run `git fetch --tags` and then `git checkout` with the new version. The results of an earlier version stay where they are.
+We tell you which version to use: `large-scale-1` first and `large-scale-2` later. In a clone that exists already, run `git fetch --tags` and then `git checkout` with the new version. The results of an earlier version stay where they are.
 
 ## The steps
 
@@ -68,7 +68,7 @@ Run the steps in this order. Each one ends with a line `STEP <name>: DONE`. The 
 | `./run.sh main` | 5 to 10 hours (estimate) | simulates 7,168 GPUs on the cards |
 | `./run.sh reference` | about one day (estimate) | simulates 7,168 GPUs on the processors and compares the result with `main` |
 
-In the first session, run `check`, `build`, `test` and `calibrate`, then `pack`, and send us the archive. Start `main` when we have answered, and run `pack` again after it. `reference` belongs to the second session.
+In the first session, run `check`, `build`, `test` and `calibrate`, then `pack`, and send us the archive. Start `main` when we have answered, and run `pack` again after it. `reference` comes later, with the version `large-scale-2`.
 
 ### If a step does not end with `DONE`
 
@@ -92,7 +92,7 @@ Delete the cloned directory. Delete `$HOME/cuda-13.2` too if you installed the t
 
 Before a run on the cards, the script asks the simulator for its plan: the memory that it needs on each card. It stops there if a plan does not fit. If a memory area on a card turns out to be too small, the simulator starts the run again with a larger one; if that does not fit on the card, the step ends with `FAILED` and a line that says so, and everything written until then is kept. During a run it writes the state of the machine every second. If less than 20 GB of host memory are free, it stops the run, so that other programs on the machine are not in danger.
 
-A run begins with a phase on the processors that prepares the network. We expect that it takes about one hour for 7,168 GPUs. It happens twice, because the script asks for the plan first. The cards are idle during this phase. The cards then work until the end of the simulation, and at the end the processors collect the result and compute the digest.
+A run begins with a phase on the processors that prepares the network. It happens twice, because the script asks for the plan first. For 7,168 GPUs we expect 3 to 4 hours for both together. The cards are idle during this time and nothing new is printed. This is normal, so please do not interrupt the step. `./run.sh status` shows for how long it has been running. The cards then work until the end of the simulation, and at the end the processors collect the result and compute the digest.
 
 The files of the steps are in `results/large-scale/` at the top of the clone, with one directory per version and per run. In the directory of a run, `log` is the output of the simulator, `gpu.csv` and `host.csv` are the measurements, and `what-ran.txt` holds the version, the command and the hashes of the program and its inputs.
 
