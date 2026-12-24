@@ -78,8 +78,8 @@ def Pending (f : HpccSpec.Flow) (s : HpccSpec.Sender) : Bool :=
 theorem parks_pending (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) (history : List hpcc.HpccHistoryEntry) :
     parks g q = Pending (HpccProof.flowOf q) (HpccProof.senderOf g q history) := by
   unfold parks Pending HpccSpec.Sender.waits
-  simp only [HpccProof.senderOf, HpccProof.flowOf, HpccProof.pacerOf, UScalar.lt_equiv]
-  cases q.pacer_armed <;> cases q.window_parked <;> cases g.next_emission.status <;> simp
+  simp only [HpccProof.senderOf, HpccProof.flowOf, HpccProof.pacerOf]
+  cases q.pacer_armed <;> cases q.window_parked <;> cases g.next_emission.status <;> rfl
 
 /-- The flow of the specification is a constant. -/
 theorem _root_.HpccProof.SenderStill.same {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGenerator} (still : HpccProof.SenderStill g q g' q') :
@@ -222,7 +222,8 @@ theorem Holding.launch {node : event.NodeId} {now : U64} {status : image.Generat
   have call : scalar.stage.start_roce g node now = ok (some ⟨node, .PacingTimer, q.pacing_timer_payload, now⟩, g') := by
     unfold scalar.stage.start_roce
     simp only [kind]
-    rw [reads, bind_ok]
+    refine (congrArg (fun m : Result image.GeneratorStatus => m >>= _) reads).trans ?_
+    exact Aeneas.Std.bind_tc_ok _ _
   refine ⟨?_, fun history => ?_⟩
   · obtain ⟨q2, is, _, _, holds, _⟩ := HpccProof.start_spec holding kind (idle []) (by show ¬ q.pacer.total_bytes.val ≤ q.snd_una.val; omega) call
     cases is; exact holds

@@ -124,7 +124,7 @@ private theorem hpcc_open {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator
 private theorem hpcc_rewound {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} :
     Holds (scalar.hpcc.restart_pacer g q now stop) fun res => Same g res.2.1 := by
   rintro ⟨_, _, _⟩ run
-  obtain ⟨_, _, _, _, rfl, rfl, live⟩ := Sizes.hpcc_restarts _ run
+  obtain ⟨_, _, _, _, rfl, rfl, live⟩ := HpccProof.restart_kept run
   exact ⟨rfl, rfl, fun idle => (live idle).2⟩
 
 /-- **What a live HPCC timeout keeps.** -/

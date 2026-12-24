@@ -221,11 +221,11 @@ theorem hpcc_paces {g : image.FlowGeneratorState} {r : hpcc.HpccGenerator} {next
     | (cases eq
        have sent := hpcc_sends _ ‹scalar.hpcc.pace_emit _ _ _ _ _ _ _ _ = _› _ _ (went ‹_›)
        have settle := hpcc_settled _ ‹scalar.hpcc.settle_sender _ _ = _›
-       obtain ⟨_, _, _, _, plan, _⟩ := hpcc_restarts _ ‹scalar.hpcc.restart_pacer _ _ _ _ = _›
+       obtain ⟨_, _, _, _, plan, _⟩ := HpccProof.restart_kept ‹scalar.hpcc.restart_pacer _ _ _ _ = _›
        exact ⟨sent.1, settle.trans ((congrArg (·.flow) plan).trans sent.2)⟩)
     | (cases eq
        have settle := hpcc_settled _ ‹scalar.hpcc.settle_sender _ _ = _›
-       obtain ⟨_, _, _, _, plan, _⟩ := hpcc_restarts _ ‹scalar.hpcc.restart_pacer _ _ _ _ = _›
+       obtain ⟨_, _, _, _, plan, _⟩ := HpccProof.restart_kept ‹scalar.hpcc.restart_pacer _ _ _ _ = _›
        exact ⟨rfl, settle.trans (congrArg (·.flow) plan)⟩)
 
 theorem hpcc_gated {position : Usize} {net : image.SimulationImage} {flow : event.FlowId}

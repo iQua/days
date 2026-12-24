@@ -74,7 +74,7 @@ private theorem hpcc_paced {g : image.FlowGeneratorState} {q : hpcc.HpccGenerato
       v.2.2.int_wire_bytes = q.int_wire_bytes ∧ v.2.2.pacer.total_bytes = q.pacer.total_bytes ∧
       v.2.2.snd_una = q.snd_una ∧ v.2.2.next_psn = q.next_psn := by
   rintro ⟨_, _, _⟩ run
-  obtain ⟨_, _, _, _, rfl, rfl, live⟩ := Sizes.hpcc_restarts _ run
+  obtain ⟨_, _, _, _, rfl, rfl, live⟩ := HpccProof.restart_kept run
   exact ⟨⟨rfl, rfl, fun idle => (live idle).2⟩, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ## The status after the restart -/

@@ -1,5 +1,6 @@
 import Proof.Dispatch.Facts
 import Proof.Dispatch.Sizes
+import Proof.Hpcc.Sender
 
 /-! # The shipped functions keep the packet boundaries
 
@@ -355,7 +356,7 @@ theorem roce_reply {packet made : image.PacketDescriptor} {d : image.RoceDataHea
 private theorem hpcc_restart {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} :
     Holds (scalar.hpcc.restart_pacer g q now stop) fun res => hpcc res.2.2 = hpcc q := by
   rintro ⟨_, _, _⟩ run
-  obtain ⟨_, _, _, _, rfl, rfl, _⟩ := Sizes.hpcc_restarts _ run
+  obtain ⟨_, _, _, _, rfl, rfl, _⟩ := HpccProof.restart_kept run
   rfl
 
 private theorem hpcc_resume {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {moved : Bool}

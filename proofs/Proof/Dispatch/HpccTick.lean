@@ -60,7 +60,7 @@ theorem hpcc_rests {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now 
     Holds (scalar.hpcc.restart_pacer g q now stop) fun res => res.2.1.bytes_emitted = g.bytes_emitted ∧ res.2.2.snd_una = q.snd_una ∧
       res.2.2.pacer.total_bytes = q.pacer.total_bytes ∧ (res.2.2.pacer_armed = true ∨ res.2.1.next_emission.status ≠ .Finished) := by
   rintro ⟨_, _, _⟩ run
-  obtain ⟨_, _, _, _, rfl, rfl, live⟩ := Sizes.hpcc_restarts _ run
+  obtain ⟨_, _, _, _, rfl, rfl, live⟩ := HpccProof.restart_kept run
   exact ⟨rfl, rfl, rfl, or_iff_not_imp_right.mpr fun over => (live (Classical.not_not.mp over)).1⟩
 
 /-- **What a step leaves of its pair.** -/

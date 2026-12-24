@@ -578,22 +578,6 @@ theorem hpcc_ready {g : image.FlowGeneratorState} {r : hpcc.HpccGenerator} {now 
   · rename_i more; exact (UScalar.lt_equiv _ _).mp more
   · cases Completion.same run; cases yes
 
-/-- **What `restart_pacer` changes**: the status, the time of the next tick, and whether the sender has a tick or a closed window. A sender
-is `Finished` afterwards only if it was so before and still has its tick. -/
-theorem hpcc_restarts {g : image.FlowGeneratorState} {r : hpcc.HpccGenerator} {now stop : U64} :
-    Holds (scalar.hpcc.restart_pacer g r now stop) fun v => ∃ status time armed parked,
-      v.2.1 = { g with next_emission := { g.next_emission with status := status, departure_time_ns := time } } ∧
-      v.2.2 = { r with pacer_armed := armed, window_parked := parked } ∧
-      (status = .Finished → armed = true ∧ g.next_emission.status = .Finished) := by
-  unfold scalar.hpcc.restart_pacer
-  unwind
-  all_goals first
-    | exact ⟨g.next_emission.status, _, r.pacer_armed, r.window_parked, rfl, rfl, fun h => ⟨‹_›, h⟩⟩
-    | exact ⟨_, _, _, _, rfl, rfl, fun h => by cases h⟩
-    | (refine ⟨_, _, _, _, rfl, rfl, fun done => ?_⟩
-       have read := ‹_ = ok (_ : image.GeneratorStatus × Bool)›
-       split at read <;> obtain rfl := Completion.same read <;> simp at *)
-
 theorem hpcc_emit {g : image.FlowGeneratorState} {r : hpcc.HpccGenerator}
     {next sourced count now : U64} {node : event.NodeId} {flow : event.FlowId} :
     Holds (scalar.hpcc.pace_emit g r next sourced node count now flow) fun res =>

@@ -632,6 +632,38 @@ theorem scheduled_other {b s : Sender} (h : ∀ t, b.pacer ≠ .armed t) :
   · rename_i t e; exact absurd e (h t)
   · rfl
 
+/-- **What `restart_pacer` changes**, for any sender: the status, the time of the next tick, and whether the sender has a tick or a closed
+window. A sender is `Finished` afterwards only if it was so before and still has its tick. -/
+theorem restart_kept {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} {v}
+    (run : scalar.hpcc.restart_pacer g q now stop = ok v) : ∃ status time armed parked,
+      v.2.1 = { g with next_emission := { g.next_emission with status := status, departure_time_ns := time } } ∧
+      v.2.2 = { q with pacer_armed := armed, window_parked := parked } ∧
+      (status = .Finished → armed = true ∧ g.next_emission.status = .Finished) := by
+  unfold scalar.hpcc.restart_pacer at run
+  split at run
+  · cases same run
+    exact ⟨g.next_emission.status, _, q.pacer_armed, q.window_parked, rfl, rfl, fun h => ⟨‹_›, h⟩⟩
+  split at run
+  · cases same run; exact ⟨_, _, _, _, rfl, rfl, nofun⟩
+  obtain ⟨⟨status, over⟩, read, run⟩ := bound run
+  simp only [uncurry] at run
+  split at run
+  · rename_i stopped
+    cases same run
+    refine ⟨_, _, _, _, rfl, rfl, fun done => ?_⟩
+    subst done stopped
+    split at read <;> cases same read
+  obtain ⟨_, _, run⟩ := bound run
+  split at run
+  · cases same run; exact ⟨_, _, _, _, rfl, rfl, nofun⟩
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨_, _, run⟩ := bound run
+  split at run
+  · split at run <;> cases same run <;> exact ⟨_, _, _, _, rfl, rfl, nofun⟩
+  · obtain ⟨_, _, run⟩ := bound run
+    cases same run; exact ⟨_, _, _, _, rfl, rfl, nofun⟩
+
 /-- What `restart_pacer` leaves behind when it makes the sender `s`. -/
 structure SenderRestarted (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator)
     (history : List hpcc.HpccHistoryEntry) (s : Sender) (tick : Option U64)

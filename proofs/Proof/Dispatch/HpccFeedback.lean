@@ -203,7 +203,7 @@ private theorem steered {q : hpcc.HpccGenerator} {history : alloc.vec.Vec hpcc.H
 private theorem repaced {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} :
     Holds (scalar.hpcc.restart_pacer g q now stop) fun v => Stays g v.2.1 ∧ Stands q v.2.2 := by
   rintro ⟨_, _, _⟩ run
-  obtain ⟨_, _, _, _, rfl, rfl, live⟩ := Sizes.hpcc_restarts _ run
+  obtain ⟨_, _, _, _, rfl, rfl, live⟩ := HpccProof.restart_kept run
   exact ⟨⟨rfl, rfl, fun idle => (live idle).2⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 private theorem resumed {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} {moved : Bool} :

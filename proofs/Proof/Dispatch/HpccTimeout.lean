@@ -1,5 +1,4 @@
 import Proof.Dispatch.RoceTimeout
-import Proof.Dispatch.Sizes
 import Proof.Hpcc.SenderRestart
 
 /-! # The HPCC timeout on the shipped code
@@ -74,10 +73,9 @@ theorem hpccQp_unique {net : image.SimulationImage} {flow : event.FlowId}
   cases new; cases new'
   simp_all
 
-private theorem restarted_flow {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} :
-    Sizes.Holds (scalar.hpcc.restart_pacer g q now stop) fun res => res.2.1.flow = g.flow := by
-  rintro ⟨_, _, _⟩ run
-  obtain ⟨_, _, _, _, rfl, rfl, _⟩ := Sizes.hpcc_restarts _ run
+private theorem restarted_flow {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGenerator} {now stop : U64} {tick}
+    (run : scalar.hpcc.restart_pacer g q now stop = ok (tick, g', q')) : g'.flow = g.flow := by
+  obtain ⟨_, _, _, _, rfl, _⟩ := HpccProof.restart_kept run
   rfl
 
 private theorem late_flow {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGenerator}
@@ -98,7 +96,8 @@ private theorem late_flow {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGen
     obtain ⟨g2, settled, run⟩ := bound run
     cases same run
     obtain ⟨_, _, _, _, rfl⟩ := HpccProof.settled settled
-    exact restarted_flow _ restart
+    have kept := restarted_flow restart
+    exact kept
 
 /-- **`host_hpcc_timeout` on the shipped code.** -/
 theorem hpcc_rung {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}

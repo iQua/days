@@ -143,7 +143,7 @@ private theorem repace_controls {g : image.FlowGeneratorState} {q : hpcc.HpccGen
     Holds (scalar.hpcc.restart_pacer g q now stop) fun v =>
       controls v.2.2 = controls q ∧ v.2.2.next_psn = q.next_psn ∧ v.2.2.snd_una = q.snd_una := by
   rintro ⟨_, _, _⟩ run
-  obtain ⟨_, _, _, _, rfl, rfl, _⟩ := Sizes.hpcc_restarts _ run
+  obtain ⟨_, _, _, _, rfl, rfl, _⟩ := HpccProof.restart_kept run
   exact ⟨rfl, rfl, rfl⟩
 
 private theorem resume_controls {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} {moved : Bool} :
