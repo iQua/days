@@ -9,7 +9,6 @@ namespace RoceProof.Setup
 open Aeneas Aeneas.Std Result Protocols RustEndpoints.scenario.compile
 open RustEndpoints.days_executor RustEndpoints.days_executor.image
 open LeanGuard.Days.Roce
-open PfcControl.Grid (status widen_product)
 
 def config (key : RoceTrafficKey) (p : RocePacerKey) (mtu total : U64) : SenderConfig where
   mtuBytes := mtu.val

@@ -9,7 +9,6 @@ namespace RoceProof.Witness
 
 open Aeneas Aeneas.Std Result RustTime.scalar RustTime.event RustTime.image RustTime.dcqcn
 open DcqcnProof LeanGuard.Days LeanGuard.Days.Roce
-open PfcControl.Grid (senderConfig senderState senderView)
 
 def Replied (p q : Pair) (e : Event) (x : PacketDescriptor) (h : RoceAckHeader)
     (diagnostic : Dcqcn.Counts) (old : Nat) : Prop :=

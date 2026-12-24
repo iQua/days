@@ -8,7 +8,6 @@ namespace RoceProof
 
 open Aeneas Aeneas.Std Result RustTime RustTime.image RustTime.validate
 open LeanGuard.Days.Roce
-open PfcControl.Grid (senderConfig senderState packet_size_refines)
 
 def peerOk (g : FlowGeneratorState) (r : RoceGenerator) (p : RoceReceiverState) : Prop :=
   RoceSpec.eligibleReceiver (senderConfig r) (senderState g r) (receiverConfig p) (receiverState p) =

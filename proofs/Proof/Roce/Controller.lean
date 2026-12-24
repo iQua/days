@@ -1,15 +1,19 @@
 import Proof.Dcqcn.Bridge
-import Proof.Roce.Opportunities
 import Proof.Roce.Cadence
+import Proof.Roce.Rate
 
-/-! Admission of fixed and unreleased pairs. Compare the whole reaction
-point, including dormant clocks, pending flags and the recovery stage. -/
+/-!
+# The controller in the first state of a run
+
+The validator checks the configuration and the state of each controller. A sender without congestion control has the inert
+controller of its fixed rate, and a sender of a stage that has not started has a fresh one.
+-/
 
 namespace RoceProof
 
 open Aeneas Aeneas.Std Result RustTime RustTime.image RustTime.validate RustTime.dcqcn
 open LeanGuard.Days LeanGuard.Days.Roce
-open PfcControl.Grid (status)
+open DcqcnProof LeanGuard.Days.Dcqcn
 
 theorem rejectL {α ε : Type} (p : Prop) [Decidable p] (e : ε)
     (m : Result (core.result.Result α ε)) (v : α) :
@@ -25,61 +29,80 @@ theorem rejectR {α ε : Type} (p : Prop) [Decidable p] (e : ε)
 
 private theorem config_eq (x y : DcqcnControllerConfig) :
     ∃ b, DcqcnControllerConfig.Insts.CoreCmpPartialEqDcqcnControllerConfig.eq x y = ok b ∧
-      (b = true ↔ DcqcnProof.cfg x = DcqcnProof.cfg y) := by
-  simp only [DcqcnControllerConfig.Insts.CoreCmpPartialEqDcqcnControllerConfig.eq, branch]
+      (b = true ↔ cfg x = cfg y) := by
+  simp only [DcqcnControllerConfig.Insts.CoreCmpPartialEqDcqcnControllerConfig.eq, RoceProof.branch]
   refine ⟨_, rfl, ?_⟩
-  simp [DcqcnProof.cfg, UScalar.eq_equiv]
+  simp [cfg, UScalar.eq_equiv]
 
 theorem controller_diff (x y : DcqcnController) :
     ∃ b, core.cmp.PartialEq.ne.trait_default DcqcnController.Insts.CoreCmpPartialEqDcqcnController
-      x y = ok b ∧ (b = false ↔ DcqcnProof.state x = DcqcnProof.state y ∧
-        DcqcnProof.cfg x.config = DcqcnProof.cfg y.config) := by
+      x y = ok b ∧ (b = false ↔ state x = state y ∧ cfg x.config = cfg y.config) := by
   obtain ⟨b, hb, vb⟩ := config_eq x.config y.config
   simp only [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
-    DcqcnController.Insts.CoreCmpPartialEqDcqcnController.eq, hb, branch, bind_tc_ok]
+    DcqcnController.Insts.CoreCmpPartialEqDcqcnController.eq, hb, RoceProof.branch, bind_tc_ok]
   refine ⟨_, rfl, ?_⟩
-  simp [vb, DcqcnProof.state, UScalar.eq_equiv, and_assoc]
+  simp [vb, state, UScalar.eq_equiv, and_assoc]
 
 theorem pristine_refines (c : DcqcnControllerConfig) :
-    ∃ d, DcqcnController.pristine c = ok d ∧ d.config = c ∧
-      DcqcnProof.state d = Dcqcn.pristine (DcqcnProof.cfg c) := by
-  simp only [DcqcnController.pristine, DcqcnProof.alpha_one_eq, bind_ok]
+    ∃ d, DcqcnController.pristine c = ok d ∧ d.config = c ∧ state d = pristine (cfg c) := by
+  simp only [DcqcnController.pristine, alpha_one_eq, bind_ok]
   exact ⟨_, rfl, rfl, rfl⟩
 
 theorem fixed_refines (rate : U64) :
-    ∃ d, DcqcnController.fixed_rate rate = ok d ∧
-      DcqcnProof.cfg d.config = RoceSpec.inert rate.val ∧
-      DcqcnProof.state d = Dcqcn.pristine (RoceSpec.inert rate.val) := by
-  simp only [DcqcnController.fixed_rate, DcqcnController.pristine,
-    DcqcnProof.alpha_one_eq, bind_ok]
+    ∃ d, DcqcnController.fixed_rate rate = ok d ∧ cfg d.config = RoceSpec.inert rate.val ∧
+      state d = pristine (RoceSpec.inert rate.val) := by
+  simp only [DcqcnController.fixed_rate, DcqcnController.pristine, alpha_one_eq, bind_ok]
   exact ⟨_, rfl, rfl, rfl⟩
 
+/-- A sender without congestion control has the inert controller of its rate, and a fixed window. -/
 theorem mode_refines (r : RoceGenerator) :
     qp.mode r = ok (.Ok ()) ↔
       (r.congestion_control = .None →
-        DcqcnProof.state r.controller =
-          Dcqcn.pristine (RoceSpec.inert r.controller.config.initial_rate_bps.val) ∧
-        DcqcnProof.cfg r.controller.config = RoceSpec.inert r.controller.config.initial_rate_bps.val ∧
+        state r.controller = pristine (RoceSpec.inert r.controller.config.initial_rate_bps.val) ∧
+        cfg r.controller.config = RoceSpec.inert r.controller.config.initial_rate_bps.val ∧
         r.variable_window = false) := by
-  obtain ⟨d, hd, cfg, state⟩ := fixed_refines r.controller.config.initial_rate_bps
+  obtain ⟨d, hd, config, value⟩ := fixed_refines r.controller.config.initial_rate_bps
   obtain ⟨b, hb, vb⟩ := controller_diff r.controller d
   cases control : r.congestion_control <;>
     simp [qp.mode, control, RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq,
-      RoceCongestionControl.read_discriminant, hd, hb, rejectL, vb, cfg, state, and_assoc]
+      RoceCongestionControl.read_discriminant, hd, hb, rejectL, vb, config, value, and_assoc]
 
-def pristineStage (g : FlowGeneratorState) (r : RoceGenerator) : Prop :=
-  g.packets_emitted.val = 0 ∧ g.bytes_emitted.val = 0 ∧ g.feedback.arrivals.val = 0 ∧
-  r.next_psn.val = 0 ∧ r.snd_una.val = 0 ∧ r.rto_deadline_ns.val = 0 ∧
-  r.pacer.credit_quanta.val = 0 ∧ r.pacer_armed = false ∧ r.window_parked = false ∧
-  status g.next_emission.status = .blocked ∧ g.next_emission.departure_time_ns.val = 0 ∧
-  r.pacer.first_pacing_time_ns.val = 0 ∧
-  DcqcnProof.state r.controller = Dcqcn.pristine (DcqcnProof.cfg r.controller.config)
+private theorem u64_le (x : U64) : x.val ≤ Dcqcn.maxU64 := U64.le_max x
 
-theorem unreleased_refines (g : FlowGeneratorState) (r : RoceGenerator) :
-    qp.unreleased g r = ok (.Ok ()) ↔ pristineStage g r := by
-  obtain ⟨d, hd, cfg, state⟩ := pristine_refines r.controller.config
-  obtain ⟨b, hb, vb⟩ := controller_diff r.controller d
-  simp only [qp.unreleased, hd, hb, not_blocked, bind_ok, rejectL]
-  simp [vb, state, cfg, pristineStage, UScalar.eq_equiv]
+theorem checked_config (c : DcqcnControllerConfig) :
+    c.validate = ok (.Ok ()) ↔ validConfig (cfg c) = true := by
+  have hmax : core.num.U32.MAX.val = 2 ^ 32 - 1 := rfl
+  have hsteps := U32.le_max c.fast_recovery_steps
+  simp [validConfig, cfg, u64_le, alphaOne, DcqcnControllerConfig.validate,
+    DcqcnArithmeticError.InvalidConfiguration.constructor, alpha_one_eq, gt_iff_lt,
+    UScalar.eq_equiv, hmax]
+  split_ifs <;> simp <;> grind
+
+theorem checked_state (c : DcqcnController)
+    (config : c.config.validate = ok (.Ok ())) (check : c.validate_state = ok (.Ok ())) :
+    c.alpha_q63.val ≤ alphaOne ∧ c.stage.val ≤ c.config.fast_recovery_steps.val + 1 ∧
+    (c.armed = false → state c = pristine (cfg c.config)) := by
+  have steps := of_decide_eq_true (Bool.and_eq_true_iff.mp ((checked_config _).mp config)).2
+  change c.config.fast_recovery_steps.val < 2 ^ 32 - 1 at steps
+  have room : c.config.fast_recovery_steps.val + (1#u32).val ≤ U32.max := by
+    simp [U32.max_eq]
+    omega
+  obtain ⟨stage, add, value⟩ := Protocols.success (U32.add_spec room)
+  obtain ⟨d, initial, same, start⟩ := pristine_refines c.config
+  obtain ⟨different, compare, eq⟩ := controller_diff c d
+  simp only [DcqcnController.validate_state, config, core.result.Result.map_err,
+    core.result.Result.Insts.CoreOpsTry.branch, bind_ok, alpha_one_eq, add, initial, compare,
+    rejectL, gt_iff_lt, UScalar.lt_equiv, value] at check
+  cases armed : c.armed <;> simp [armed, eq, start, same, alphaOne] at check ⊢ <;> grind
+
+/-- **The controller of every sender in an accepted image is valid.** -/
+theorem controller_ready {r : RoceGenerator} (mode : qp.mode r = ok (.Ok ()))
+    (config : r.controller.config.validate = ok (.Ok ())) (check : r.controller.validate_state = ok (.Ok ())) :
+    Ready r := by
+  obtain ⟨alpha, _, dormant⟩ := checked_state r.controller config check
+  refine ⟨(checked_config _).mp config, alpha, dormant, fun off => ?_⟩
+  have fixed : r.congestion_control = .None := by
+    cases hr : r.congestion_control <;> simp [enabled, senderConfig, hr] at off ⊢
+  exact congrArg State.armed ((mode_refines r).mp mode fixed).1
 
 end RoceProof

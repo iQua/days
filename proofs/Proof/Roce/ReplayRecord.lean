@@ -9,9 +9,6 @@ namespace RoceProof
 
 open Aeneas Aeneas.Std Result RustTime RustTime.scalar RustTime.event RustTime.image
 open RustTime.roce RustTime.mechanism_trace LeanGuard.Days.Roce LeanGuard.Days.RoceEventLog
-open PfcControl.Grid (senderConfig senderView senderState resumeRecord)
-open PfcControl.HostRole (Signal Reply responseAction expected)
-open PfcControl.Host (responseInput)
 
 variable {parent : Event} {g post j : FlowGeneratorState} {r a : RoceGenerator}
   {next sourced count k v stop : U64} {priority : U8} {before : RoceSenderView}

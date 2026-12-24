@@ -59,7 +59,6 @@ theorem advance_restart (p : Pair) (r : SenderRow) (rate : Nat)
   · rcases kind with k | k <;> simp [saved, advance, replayFloor, k, free, silent, idle]
 
 open RustTime.image
-open PfcControl.Grid (senderConfig senderState status pacerFor)
 
 def transport (src : Source) (g : FlowGeneratorState) (a : RoceGenerator) : Pair :=
   ⟨src, senderConfig a, a.pacing_timer_payload.val, senderState g a,

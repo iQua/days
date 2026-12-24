@@ -11,7 +11,6 @@ namespace RoceProof
 
 open Aeneas Aeneas.Std RustTime RustTime.roce
 open LeanGuard.Days.Roce LeanGuard.Days.RoceEventLog
-open PfcControl.Grid (senderView)
 
 def senderRow (r : RoceSenderRecord) (line : Nat) : SenderRow where
   key := EventProof.key r.key

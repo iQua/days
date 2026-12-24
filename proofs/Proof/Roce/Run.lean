@@ -6,7 +6,6 @@ state is used both as a post-state and as the next pre-state. -/
 namespace RoceProof.Witness
 
 open Aeneas Aeneas.Std RustTime.event RustTime.image RustTime.dcqcn
-open PfcControl.HostRole.Witness (flowRow packetRow)
 
 def stop := 200000#u64
 def nodes := 8#u64
