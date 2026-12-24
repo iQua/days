@@ -6143,6 +6143,93 @@ inline bool roce_window_bound(const device ulong *row) {
     return row[G_ROCE_NEXT_PSN] - row[G_ROCE_SND_UNA] >= window;
 }
 
+#if DAYS_HPCC
+// `hpcc::turn_has_come`: the time of a full frame at the present rate has passed since the last
+// frame. G_RATE_FIRST is the time of the last frame, or the start of a flow that has sent nothing.
+inline bool hpcc_turn_has_come(const device ulong *row, ulong now) {
+    ulong last = row[G_RATE_FIRST];
+    if (row[G_BYTES] == 0) {
+        return last <= now;
+    }
+    ulong frame_low, frame_high, passed_low, passed_high;
+    u128_from_mul_u64(
+        row[G_RATE_PACKET_SIZE] + row[G_HPCC_INT_WIRE], HPCC_BITS_PER_BYTE_NS, frame_low, frame_high);
+    u128_from_mul_u64(
+        row[G_HPCC_CURRENT_RATE], now > last ? now - last : 0, passed_low, passed_high);
+    return u128_at_least(passed_low, passed_high, frame_low, frame_high);
+}
+
+// `hpcc::ready`: whether a tick at `now` sends a frame.
+inline bool hpcc_ready(const device ulong *row, ulong now) {
+    return row[G_ROCE_NEXT_PSN] < row[G_RATE_TOTAL] && !roce_window_bound(row) &&
+        hpcc_turn_has_come(row, now);
+}
+
+// `hpcc::next_tick_ns`: when the turn comes, but at most one base RTT ahead. False on overflow.
+inline bool hpcc_next_tick(const device ulong *row, ulong now, thread ulong &time) {
+    time = now;
+    if (hpcc_turn_has_come(row, now)) {
+        return true;
+    }
+    ulong look;
+    if (!checked_add(now, row[G_HPCC_BASE_RTT], look)) {
+        return false;
+    }
+    ulong turn = row[G_RATE_FIRST];
+    if (row[G_BYTES] == 0) {
+        time = min(turn, look);
+        return true;
+    }
+    ulong rate = row[G_HPCC_CURRENT_RATE];
+    ulong units_low, units_high, frame_low, frame_high;
+    u128_from_mul_u64(
+        row[G_RATE_PACKET_SIZE] + row[G_HPCC_INT_WIRE], HPCC_BITS_PER_BYTE_NS, units_low, units_high);
+    if (!u128_add(units_low, units_high, rate - 1, 0, units_low, units_high)) {
+        return false;
+    }
+    u128_div_u64(units_low, units_high, rate, frame_low, frame_high);
+    if (frame_high != 0 || !checked_add(turn, frame_low, turn)) {
+        return false;
+    }
+    time = min(turn, look);
+    return true;
+}
+
+// `hpcc::restart_pacer`: set the next tick after a tick, a reply, a timeout or a release of the
+// link. A scheduled tick stays. False on overflow.
+inline bool hpcc_restart(device ulong *row, ulong now, ulong stop, thread bool &emit_tick) {
+    emit_tick = false;
+    if (row[G_ROCE_PACER_ARMED] != 0) {
+        return true;
+    }
+    row[G_ROCE_WINDOW_PARKED] = 0;
+    if (row[G_ROCE_NEXT_PSN] >= row[G_RATE_TOTAL]) {
+        row[G_STATUS] = 1;
+        return true;
+    }
+    if (row[G_STATUS] == 3) {
+        return true;
+    }
+    row[G_STATUS] = 1;
+    if (roce_window_bound(row)) {
+        row[G_ROCE_WINDOW_PARKED] = 1;
+        return true;
+    }
+    ulong time;
+    if (!hpcc_next_tick(row, now, time)) {
+        return false;
+    }
+    row[G_DEPARTURE] = time;
+    if (time > stop) {
+        row[G_STATUS] = 3;
+        return true;
+    }
+    row[G_ROCE_PACER_ARMED] = 1;
+    emit_tick = true;
+    return true;
+}
+#endif
+
 // `settle_roce_sender`: the status (`roce::settled_status`) and the outstanding-byte mirrors.
 inline void roce_settle(device ulong *row, ulong parked_status) {
     ulong total = row[G_RATE_TOTAL];
@@ -6154,26 +6241,10 @@ inline void roce_settle(device ulong *row, ulong parked_status) {
         // the window, if any, is open.
         status = 1;
 #if DAYS_HPCC
-        bool is_hpcc = row[G_KIND] == GENERATOR_KIND_HPCC;
-        bool open = is_hpcc ? !roce_window_bound(row)
-            : (row[G_ROCE_WINDOW] == 0 || !roce_window_bound(row));
-        if (row[G_ROCE_NEXT_PSN] < total && open) {
-            ulong size = roce_packet_size(row, row[G_ROCE_NEXT_PSN]);
-            ulong wire = size;
-            bool wire_ok = !is_hpcc || checked_add(size, row[G_HPCC_INT_WIRE], wire);
-            if (wire_ok) {
-                ulong rate = is_hpcc ? row[G_HPCC_CURRENT_RATE] : row[G_DCQCN_CURRENT_RATE];
-                ulong tick_low, tick_high, credit_low, credit_high, cost_low, cost_high;
-                u128_from_mul_u64(rate, row[G_RATE_INTERVAL], tick_low, tick_high);
-                u128_from_mul_u64(wire, HPCC_BITS_PER_BYTE_NS, cost_low, cost_high);
-                if (u128_add(row[G_RATE_CREDIT_LOW], row[G_RATE_CREDIT_HIGH], tick_low, tick_high,
-                        credit_low, credit_high) &&
-                    u128_at_least(credit_low, credit_high, cost_low, cost_high)) {
-                    status = 0;
-                }
-            }
-        }
-#else
+        if (row[G_KIND] == GENERATOR_KIND_HPCC) {
+            status = hpcc_ready(row, row[G_DEPARTURE]) ? 0 : 1;
+        } else
+#endif
         if (row[G_ROCE_NEXT_PSN] < total &&
             (row[G_ROCE_WINDOW] == 0 || !roce_window_bound(row))) {
             ulong tick_low;
@@ -6192,47 +6263,12 @@ inline void roce_settle(device ulong *row, ulong parked_status) {
                 status = 0;
             }
         }
-#endif
     }
     row[G_STATUS] = status;
     ulong outstanding = row[G_BYTES] - row[G_ROCE_SND_UNA];
     row[G_OUTSTANDING] = outstanding;
     row[G_UNACKNOWLEDGED] = outstanding;
 }
-
-#if DAYS_HPCC
-// `released_credit` of the Scalar engine: the window opens `waited_ns` after the pacing floor.
-// Pacing runs on while the window is closed, so the wait adds credit at the current rate, but
-// the tick that follows at once never has more than the next packet costs.
-inline void hpcc_add_waited_credit(device ulong *row, ulong waited_ns) {
-    ulong wire;
-    if (!checked_add(roce_packet_size(row, row[G_ROCE_NEXT_PSN]), row[G_HPCC_INT_WIRE], wire)) {
-        return;
-    }
-    ulong rate = row[G_HPCC_CURRENT_RATE];
-    ulong credit_low = row[G_RATE_CREDIT_LOW];
-    ulong credit_high = row[G_RATE_CREDIT_HIGH];
-    ulong tick_low, tick_high, missing_low, missing_high, waited_low, waited_high;
-    u128_from_mul_u64(rate, row[G_RATE_INTERVAL], tick_low, tick_high);
-    u128_from_mul_u64(wire, HPCC_BITS_PER_BYTE_NS, missing_low, missing_high);
-    if (!u128_at_least(missing_low, missing_high, tick_low, tick_high)) {
-        return;
-    }
-    u128_sub(missing_low, missing_high, tick_low, tick_high, missing_low, missing_high);
-    if (!u128_at_least(missing_low, missing_high, credit_low, credit_high)) {
-        return;
-    }
-    u128_sub(missing_low, missing_high, credit_low, credit_high, missing_low, missing_high);
-    u128_from_mul_u64(rate, waited_ns, waited_low, waited_high);
-    if (u128_at_least(waited_low, waited_high, missing_low, missing_high)) {
-        waited_low = missing_low;
-        waited_high = missing_high;
-    }
-    u128_add(credit_low, credit_high, waited_low, waited_high, credit_low, credit_high);
-    row[G_RATE_CREDIT_LOW] = credit_low;
-    row[G_RATE_CREDIT_HIGH] = credit_high;
-}
-#endif
 
 // For feedback during a window park, use the pacing floor in G_DEPARTURE. At or before
 // the floor, stay parked while the window binds unless a variable-window rate change is
@@ -6247,6 +6283,11 @@ inline bool roce_restart(
     bool feedback,
     thread bool &emit_tick
 ) {
+#if DAYS_HPCC
+    if (row[G_KIND] == GENERATOR_KIND_HPCC) {
+        return hpcc_restart(row, now, stop, emit_tick);
+    }
+#endif
     emit_tick = false;
     // Only feedback at or before the pacing floor can preserve a window park.
     bool window_parked = row[G_ROCE_WINDOW_PARKED] != 0;
@@ -6257,28 +6298,13 @@ inline bool roce_restart(
         return true;
     }
     if (feedback && window_parked) {
-#if DAYS_HPCC
-        if (row[G_KIND] == GENERATOR_KIND_HPCC && roce_window_bound(row)) {
-            row[G_ROCE_WINDOW_PARKED] = 1;
-            return true;
-        }
-#endif
         ulong park_floor = row[G_DEPARTURE];
         if (now <= park_floor) {
-#if DAYS_HPCC
-            if (row[G_KIND] != GENERATOR_KIND_HPCC &&
-                row[G_ROCE_WINDOW] != 0 && roce_window_bound(row) &&
-                !(row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= park_floor)) {
-                row[G_ROCE_WINDOW_PARKED] = 1;
-                return true;
-            }
-#else
             if (row[G_ROCE_WINDOW] != 0 && roce_window_bound(row) &&
                 !(row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= park_floor)) {
                 row[G_ROCE_WINDOW_PARKED] = 1;
                 return true;
             }
-#endif
             if (park_floor <= stop) {
                 row[G_ROCE_PACER_ARMED] = 1;
                 emit_tick = true;
@@ -6292,11 +6318,6 @@ inline bool roce_restart(
     ulong interval = row[G_RATE_INTERVAL];
     ulong time = first;
     if (feedback && window_parked) {
-#if DAYS_HPCC
-        if (row[G_KIND] == GENERATOR_KIND_HPCC) {
-            hpcc_add_waited_credit(row, now - row[G_DEPARTURE]);
-        }
-#endif
         // Anchor the new grid at the feedback time.
         row[G_RATE_FIRST] = now;
         time = now;
@@ -6874,9 +6895,9 @@ inline bool roce_pacing_tick(
     }
 #else
     // A closed window parks the pacer without adding pacing credit. Feedback or a
-    // timeout can restart it.
+    // timeout can restart it. HPCC needs no credit: `hpcc_ready` also looks at the window.
 #if DAYS_HPCC
-    bool has_window = is_hpcc || row[G_ROCE_WINDOW] != 0;
+    bool has_window = !is_hpcc && row[G_ROCE_WINDOW] != 0;
 #else
     bool has_window = row[G_ROCE_WINDOW] != 0;
 #endif
@@ -6905,7 +6926,7 @@ inline bool roce_pacing_tick(
         ulong tick_low;
         ulong tick_high;
 #if DAYS_HPCC
-        ulong rate = is_hpcc ? row[G_HPCC_CURRENT_RATE] : row[G_DCQCN_CURRENT_RATE];
+        ulong rate = is_hpcc ? 0 : row[G_DCQCN_CURRENT_RATE];
 #else
         ulong rate = row[G_DCQCN_CURRENT_RATE];
 #endif
@@ -6933,7 +6954,12 @@ inline bool roce_pacing_tick(
                 set_semantic_error(error, 81, node);
                 return false;
             }
-            u128_from_mul_u64(wire_bytes, HPCC_BITS_PER_BYTE_NS, cost_low, cost_high);
+            if (is_hpcc) {
+                cost_low = hpcc_ready(row, now) ? 0 : 1;
+                cost_high = 0;
+            } else {
+                u128_mul(size << 3, size >> 61, DCQCN_SCALE, 0, cost_low, cost_high);
+            }
 #else
             u128_mul(size << 3, size >> 61, DCQCN_SCALE, 0, cost_low, cost_high);
 #endif
@@ -6995,6 +7021,11 @@ inline bool roce_pacing_tick(
                 {
                     retransmission = psn < row[G_BYTES];
                     bool outstanding_before = row[G_ROCE_SND_UNA] < row[G_BYTES];
+#if DAYS_HPCC
+                    if (is_hpcc) {
+                        row[G_RATE_FIRST] = now;
+                    }
+#endif
                     row[G_ROCE_NEXT_PSN] = psn + size;
                     if (!retransmission) {
                         if (row[G_PACKETS] == NONE) {
@@ -7063,6 +7094,15 @@ inline bool roce_pacing_tick(
         roce_settle(row, parked);
     }
 #else
+#if DAYS_HPCC
+    if (is_hpcc) {
+        if (!hpcc_restart(row, now, params[P_STOP_TIME], emit_tick)) {
+            set_semantic_error(error, 81, node);
+            return false;
+        }
+        parked = row[G_STATUS];
+    } else
+#endif
     if (row[G_ROCE_NEXT_PSN] < total) {
         ulong next;
         if (!checked_add(now, row[G_RATE_INTERVAL], next)) {
@@ -7073,12 +7113,7 @@ inline bool roce_pacing_tick(
         if (next <= params[P_STOP_TIME]) {
             // A send that closes the window can park with `next` as the floor. Keep the tick
             // if a variable-window rate change is due by then or a timeout falls exactly there.
-#if DAYS_HPCC
-            bool keep_var_win = !is_hpcc &&
-                row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= next;
-#else
             bool keep_var_win = row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= next;
-#endif
             if (emitted && has_window && roce_window_bound(row) &&
                 !keep_var_win &&
                 !(row[G_ROCE_RTO] != 0 && row[G_ROCE_RTO_DEADLINE] == next)) {
@@ -7531,15 +7566,8 @@ inline bool roce_feedback_arrival(
             }
         }
         hpcc_live_int_delete_at(node, int_slot, params, tcp_state);
-        want_restart = false;
-        if (row[G_ROCE_PACER_ARMED] == 0) {
-            if (row[G_ROCE_NEXT_PSN] < total && row[G_ROCE_SND_UNA] < total) {
-                want_restart = !stale ||
-                    (row[G_ROCE_WINDOW_PARKED] != 0 && !roce_window_bound(row));
-            } else {
-                row[G_ROCE_WINDOW_PARKED] = 0;
-            }
-        }
+        // A sender that waits for its window looks at it again after every reply.
+        want_restart = !stale || row[G_ROCE_WINDOW_PARKED] != 0;
     }
     if (want_restart && !roce_restart(row, now, params[P_STOP_TIME], true, emit_tick)) {
         set_semantic_error(error, 84, node);
