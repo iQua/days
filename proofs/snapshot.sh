@@ -16,3 +16,30 @@ export CARGO_TARGET_DIR="$work/target"
 test -d "$root/proofs/.lake/packages"
 cd "$work/tree"
 test ! -e proofs/.lake/build && test ! -e lean/.lake/build || exit 1
+
+# Put the extraction of the unchanged tree into the copy. EXTRACTED=DIR keeps it in DIR, by the hash
+# of its inputs, for the next run.
+extract_unchanged() {
+  local key kept
+  key=$(git -C "$root" ls-files -z --cached --others --exclude-standard -- ':!lean' ':!legacy' ':!docs' \
+    ':!tests' ':!proofs/*.md' ':!proofs/*.lean' ':!proofs/mutate-*.sh' ':!proofs/compiler-mutation.sh' |
+    python3 -c 'import hashlib, sys
+h = hashlib.sha256()
+for name in sorted(filter(None, sys.stdin.buffer.read().split(b"\0"))):
+    h.update(name + b"\0" + hashlib.sha256(open(name, "rb").read()).digest())
+print(h.hexdigest())')
+  kept=${EXTRACTED:+$EXTRACTED/$key.tar}
+  if [[ -n $kept && -f $kept ]]; then
+    tar -xf "$kept"
+  else
+    ./proofs/extract.sh
+    if [[ -n $kept ]]; then
+      mkdir -p "$EXTRACTED"
+      (cd proofs && python3 -I groups.py extract) | while read -r name _ types; do
+        printf 'proofs/Proof/%s/%s.lean\n' "$name" "$types" "$name" Funs
+      done | tar -cf "$kept.$$" -T -
+      mv "$kept.$$" "$kept"
+    fi
+  fi
+  echo "unchanged extraction $key"
+}

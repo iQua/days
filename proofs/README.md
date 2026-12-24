@@ -1066,6 +1066,12 @@ before scanning and building. For interactive Lean work, run
 before building to generate the extraction and registration files.
 Run `python3 -I proofs/test_groups.py` to test registration in isolation.
 
+`./proofs/mutate-all.py RESULTS --slots 6` runs the planted errors of all `mutate-*.sh`, six at a time
+and each in a process of its own, and writes one result file for each into the folder `RESULTS`. A
+second call goes on where the first one stopped. The checkout must be clean, with
+`proofs/.lake/packages` and `proofs/target/bin` in place. Run `python3 -I proofs/test_mutate_all.py`
+to test the script itself.
+
 Two steps run in parallel. `extract.sh` translates Time in the background
 while it extracts the other groups. After the build, `check.sh` runs the
 axiom audit, the witness checks and the kernel replay side by side, waits

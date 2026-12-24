@@ -19,24 +19,29 @@ def planted(label, path, old, new):
           f"but occurs {text.count(old)} times: {old}", file=sys.stderr)
 
 
-def check():
-    good = total = 0
+def planted_errors():
+    """Script, label, file, old and new text of each planted error."""
     for script in sorted(Path("proofs").glob("mutate-*.sh")):
         # With LOOK, a script only prints the four arguments of each error, each ended by a zero byte.
         run = subprocess.run([script], env=os.environ | {"LOOK": "1"}, stdout=subprocess.PIPE, text=True)
         fields = run.stdout.split("\0")[:-1]
         if run.returncode or not fields or len(fields) % 4:
             sys.exit(f"FAIL {script}: it does not list its planted errors")
-        for label, *site in zip(*[iter(fields)] * 4):
-            total += 1
-            good += planted(f"{script.name} {label}", *site) is not None
-    print(f"{good} of {total} planted errors have a text that occurs exactly once")
-    return good == total
+        for site in zip(*[iter(fields)] * 4):
+            yield script, *site
 
 
-if len(sys.argv) == 1:
-    sys.exit(not check())
-changed = planted(*sys.argv[1:])
-if changed is None:
-    sys.exit(1)
-Path(sys.argv[2]).write_text(changed)
+def main():
+    if len(sys.argv) > 1:
+        changed = planted(*sys.argv[1:])
+        if changed is None:
+            return 1
+        Path(sys.argv[2]).write_text(changed)
+        return 0
+    good = [planted(f"{script.name} {label}", *site) is not None for script, label, *site in planted_errors()]
+    print(f"{sum(good)} of {len(good)} planted errors have a text that occurs exactly once")
+    return not all(good)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

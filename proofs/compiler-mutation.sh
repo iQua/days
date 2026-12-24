@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Sourced by each mutation script. Work only in a private copy.
-# MUTANTS="label ..." runs only these. EXTRACTED=DIR keeps the extraction of the unchanged tree
-# in DIR, by the hash of its inputs, for the next run. LOOK=1 only lists the errors for plant.py.
+# MUTANTS="label ..." runs only these. LOOK=1 only lists the errors for plant.py and mutate-all.py.
 set -euo pipefail
 if [[ -n ${LOOK:-} ]]; then
   mutate() { printf '%s\0' "$1" "$2" "$4" "$5"; }
@@ -18,27 +17,8 @@ echo "snapshot base $(git -C "$root" rev-parse HEAD), group $group"
 generated=proofs/Proof/$group/Funs.lean
 only=$group
 [[ $group != Endpoints ]] || only=
-key=$(git -C "$root" ls-files -z --cached --others --exclude-standard -- ':!lean' ':!legacy' ':!docs' \
-  ':!tests' ':!proofs/*.md' ':!proofs/*.lean' ':!proofs/mutate-*.sh' ':!proofs/compiler-mutation.sh' |
-  python3 -c 'import hashlib, sys
-h = hashlib.sha256()
-for name in sorted(filter(None, sys.stdin.buffer.read().split(b"\0"))):
-    h.update(name + b"\0" + hashlib.sha256(open(name, "rb").read()).digest())
-print(h.hexdigest())')
-kept=${EXTRACTED:+$EXTRACTED/$key.tar}
-if [[ -n $kept && -f $kept ]]; then
-  tar -xf "$kept"
-else
-  ./proofs/extract.sh
-  if [[ -n $kept ]]; then
-    mkdir -p "$EXTRACTED"
-    (cd proofs && python3 -I groups.py extract) | while read -r name _ types; do
-      printf 'proofs/Proof/%s/%s.lean\n' "$name" "$types" "$name" Funs
-    done | tar -cf "$kept.$$" -T -
-    mv "$kept.$$" "$kept"
-  fi
-fi
-echo "unchanged extraction $key $(git hash-object "$generated")"
+extract_unchanged
+echo "generated $(git hash-object "$generated")"
 cp "$generated" "$work/original.lean"
 
 mutate() {
@@ -80,7 +60,7 @@ package = Path("proofs", "Proof", group, "roots").read_text().split()[0]
 if (f"PASS extraction of Proof/{group} from {package}\n" not in log or failure not in log
     or not error or error[1] != source
     or not error[3].startswith(reason) or "(deterministic) timeout" in error[3]):
-    sys.exit(f"Expected proof failure in {source}\n" + log[-5000:])
+    sys.exit(f"Expected {reason!r} in {source}, got {error[0] if error else 'no error of Lean'}\n" + log[-5000:])
 prefix = Path("proofs", source).read_text().splitlines()[:int(error[2])]
 names = re.findall(r"^(?:private )?theorem (\w+)", "\n".join(prefix), re.M)
 if not names or names[-1] != lemma:

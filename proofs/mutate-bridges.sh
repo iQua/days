@@ -17,21 +17,8 @@ if [[ -z ${LOOK:-} ]]; then
   trap 'rm -rf "$work"; [[ -z $missing ]] || { echo "FAIL not planted:$missing" >&2; exit 1; }' EXIT
   echo "snapshot base $(git -C "$root" rev-parse HEAD), suite $suite"
 
-  # Bridge mutants edit LeanGuard (.lean) only. Reuse existing extracted Lean
-  # sources from the caller checkout if present; otherwise extract once.
   (cd proofs && python3 -I groups.py generate)
-  need_extract=0
-  while read -r group _crate types; do
-    if [[ -f "$root/proofs/Proof/$group/Funs.lean" && -f "$root/proofs/Proof/$group/$types.lean" ]]; then
-      cp "$root/proofs/Proof/$group/Funs.lean" "proofs/Proof/$group/Funs.lean"
-      cp "$root/proofs/Proof/$group/$types.lean" "proofs/Proof/$group/$types.lean"
-    else
-      need_extract=1
-    fi
-  done < <(cd proofs && python3 -I groups.py extract)
-  if [[ $need_extract == 1 ]]; then
-    ./proofs/extract.sh > "$work/extract.log" 2>&1 || { tail -60 "$work/extract.log" >&2; exit 1; }
-  fi
+  extract_unchanged
 fi
 
 mutate_guard() {
@@ -40,6 +27,7 @@ mutate_guard() {
     return
   fi
   local label=$1 file=$2 module=$3 lemma=$4 old=$5 new=$6 reason=$7 log="$work/check.log"
+  [[ -z ${MUTANTS:-} || " $MUTANTS " == *" $label "* ]] || return 0
   local rel="${module//.//}"
   echo "MUTATE $label in $file: $old -> $new"
   echo "proof    $(git hash-object "proofs/$rel.lean") $module.$lemma"
@@ -62,7 +50,7 @@ source = module.replace(".", "/") + ".lean"
 failure = f"Some required targets logged failures:\n- {module}\nerror: build failed"
 error = re.search(r"^error: (.+\.lean):(\d+):\d+: (.+)", log, re.M)
 if failure not in log or not error or error[1] != source or reason not in error[3]:
-    sys.exit(f"Expected proof failure in {source} ({reason})\n" + log[-5000:])
+    sys.exit(f"Expected {reason!r} in {source}, got {error[0] if error else 'no error of Lean'}\n" + log[-5000:])
 prefix = Path("proofs", source).read_text().splitlines()[:int(error[2])]
 names = re.findall(r"^(?:private )?theorem (\w+)", "\n".join(prefix), re.M)
 if not names or names[-1] != lemma:
