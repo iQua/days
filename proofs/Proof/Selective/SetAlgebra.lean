@@ -692,7 +692,7 @@ theorem frontierBytes_le_total (mtu total ord : Nat) :
   Nat.min_le_right _ _
 
 theorem onData_expected_mono {c : Config} {r : ReceiverState} {pkt : DataArrival}
-    {res : ReceiverResult} (h : onData c r pkt = some res) :
+    {res : ReceiverResult} (h : onData c.sender.mtuBytes c.sender.totalBytes c.reorderPackets r pkt = some res) :
     r.expectedOrd ≤ res.state.expectedOrd ∧
       res.frontierAdvance =
         frontierBytes c.sender.mtuBytes c.sender.totalBytes res.state.expectedOrd -
@@ -731,7 +731,7 @@ so every byte in `[0, totalBytes)` is credited at most once (including any short
 def runDataSequence (c : Config) : ReceiverState → List DataArrival → Option (ReceiverState × Nat)
   | r, [] => some (r, 0)
   | r, p :: ps =>
-      match onData c r p with
+      match onData c.sender.mtuBytes c.sender.totalBytes c.reorderPackets r p with
       | none => none
       | some res =>
           match runDataSequence c res.state ps with
@@ -751,7 +751,7 @@ theorem frontier_credited_at_most_once (c : Config) (r : ReceiverState)
     exact ⟨Nat.le_refl _, by simp, Nat.zero_le _⟩
   | cons p ps ih =>
     unfold runDataSequence at h
-    cases h1 : onData c r p with
+    cases h1 : onData c.sender.mtuBytes c.sender.totalBytes c.reorderPackets r p with
     | none => simp [h1] at h
     | some res =>
       simp only [h1] at h
@@ -776,7 +776,6 @@ theorem reorder_0_2_2_1_short_tail :
       { sender :=
           { mtuBytes := 1000
             totalBytes := 3500
-            pacingIntervalNs := 1000
             rtoNs := 100000
             windowBytes := 0
             variableWindow := false
@@ -788,11 +787,11 @@ theorem reorder_0_2_2_1_short_tail :
         retryLimit := 3 }
     let r0 := initialReceiver
     ∃ o0 o2a o2b o1 o3,
-      onData cfg r0 ⟨0, 1000, false⟩ = some o0 ∧
-      onData cfg o0.state ⟨2000, 1000, true⟩ = some o2a ∧
-      onData cfg o2a.state ⟨2000, 1000, false⟩ = some o2b ∧
-      onData cfg o2b.state ⟨1000, 1000, false⟩ = some o1 ∧
-      onData cfg o1.state ⟨3000, 500, false⟩ = some o3 ∧
+      onData cfg.sender.mtuBytes cfg.sender.totalBytes cfg.reorderPackets r0 ⟨0, 1000, false⟩ = some o0 ∧
+      onData cfg.sender.mtuBytes cfg.sender.totalBytes cfg.reorderPackets o0.state ⟨2000, 1000, true⟩ = some o2a ∧
+      onData cfg.sender.mtuBytes cfg.sender.totalBytes cfg.reorderPackets o2a.state ⟨2000, 1000, false⟩ = some o2b ∧
+      onData cfg.sender.mtuBytes cfg.sender.totalBytes cfg.reorderPackets o2b.state ⟨1000, 1000, false⟩ = some o1 ∧
+      onData cfg.sender.mtuBytes cfg.sender.totalBytes cfg.reorderPackets o1.state ⟨3000, 500, false⟩ = some o3 ∧
       o0.frontierAdvance = 1000 ∧
       o2a.frontierAdvance = 0 ∧
       o2b.frontierAdvance = 0 ∧
