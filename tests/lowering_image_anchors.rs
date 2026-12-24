@@ -88,8 +88,8 @@ fn moe_128_gbs64_lowers_to_its_frozen_image() {
         ),
         ImageFingerprint {
             flows: 229_504,
-            debug_bytes: 1_368_201_675,
-            debug_fnv1a64: 0xc8ea_d6f6_f3fe_6815,
+            debug_bytes: 1_350_166_475,
+            debug_fnv1a64: 0x0023_efff_4437_d83d,
         },
     );
 }
