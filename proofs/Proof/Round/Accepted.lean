@@ -95,14 +95,14 @@ theorem reno_serial :
     let r := (launch (HPCC := false) false Reno.Whole.compiled 500#u64 start.state log).setting
     ∃ (t : Tables r.d r.image) (before : MachineState Rows), InitialMachine r.image before ∧ Shipped r t false ∧ Point r two.out two.state start.state before log ∧
       ∃ (steps : List Step) (x : Start.State) (after : MachineState Rows) (rest : List (Visit L L Start.State)), steps ≠ [] ∧
-        Serial r.c.marks false false 1 start.state before.pending steps x after.pending ∧
+        Serial r.c.marks false false false 1 start.state before.pending steps x after.pending ∧
         Course r.c.marks false (Left r) (Stands r false) 1 steps x after.pending ∧ Point r two.out two.state x after rest := by
   intro r
   obtain ⟨-, t, before, init, P, E⟩ := evaluated checks accepts start.state_eq start.out_eq ran
   have least : minimumChannelDelay r.image = some 1 := by
     refine least_delay.trans ?_
     rw [channels_is]; rfl
-  obtain ⟨_, rest, steps, x, after, _, serial, course, P'⟩ := E.course rfl P (horizon := 1) (fun t cut => by cases cut; decide) (by
+  obtain ⟨_, rest, steps, x, after, _, serial, course, P'⟩ := E.course P (horizon := 1) (fun t cut => by cases cut; decide) (by
     have stop : r.image.stopTimeNs = 499 := congrArg UScalar.val stop_is
     change 1 ≤ globalHorizon r.image before
     simp only [globalHorizon, least, stopExclusive, stop]

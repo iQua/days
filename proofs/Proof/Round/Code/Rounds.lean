@@ -11,7 +11,7 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof FelProof FelProof
 open DispatchProof.Completion (bound same)
 open HorizonProof (Valid slots entries)
 
-variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {S : Bool} {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop}
+variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {HPCC S : Bool} {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop}
 
 /-! ## One LP -/
 
@@ -27,10 +27,10 @@ theorem Ran.trans {w₁ w₂ w₃ : cpu.rounds.Worker H M} (a : Ran w₁ w₂) (
   rw [b, a]
 
 /-- `run_first` after it chose the flag `W` for Swift. -/
-def one (S W : Bool) (c : Containers H M A) (p : cpu.StaticPlacement) (L : cpu.rounds.WorkerLinks T) (state : cpu.rounds.Worker H M) (slot : Usize) (horizon_ns : U64)
+def one (HPCC S W : Bool) (c : Containers H M A) (p : cpu.StaticPlacement) (L : cpu.rounds.WorkerLinks T) (state : cpu.rounds.Worker H M) (slot : Usize) (horizon_ns : U64)
     (links : T) (cl : cpu.CpuLp H M) (index_mut_back : cpu.CpuLp H M → alloc.vec.Vec (cpu.CpuLp H M)) :
     Result (core.result.Result Unit scalar.ExecutionError × cpu.rounds.Worker H M × T) := do
-  let (r, lp, b, o) ← cpu.rounds.run_process (cpu.CpuLp.Insts.Days_executorCpuRoundsProcess false S W c.store.heap c.store.map c.search.ops) cl horizon_ns
+  let (r, lp, b, o) ← cpu.rounds.run_process (cpu.CpuLp.Insts.Days_executorCpuRoundsProcess HPCC S W c.store.heap c.store.map c.search.ops) cl horizon_ns
     state.buffers p state.outgoing
   let cf ← core.result.Result.Insts.CoreOpsTry.branch r
   match cf with
@@ -60,19 +60,37 @@ def one (S W : Bool) (c : Containers H M A) (p : cpu.StaticPlacement) (L : cpu.r
     let v := index_mut_back lp
     ok (r1, { state with lps := v, buffers := b, outgoing := o }, links)
 
+/-- In a run with HPCC a turn does not depend on the flag for Swift. -/
+theorem flagless {W W' : Bool} {h : Nat} {q : Nat → Prop} {n : Node} {m : Mark} {x y : Seat} {fs} (on : HPCC = true) (t : Turns m HPCC S W h q n x fs y) : Turns m HPCC S W' h q n x fs y := by
+  subst on
+  induction t with
+  | over late => exact .over late
+  | turn early one _ ih => exact .turn early one ih
+
+/-- What an LP leaves for the next one. -/
+theorem suited_put {ns : List Node} {n : Node} {y : Seat} {W : Bool} {h : Nat} {q : Nat → Prop} {m : Mark} {fs} (s : Suited HPCC S ns x) (t : Turns m HPCC S W h q n (x n) fs y) :
+    Suited HPCC S ns (put x n y) := fun on => by
+  obtain ⟨off, all⟩ := s on
+  refine ⟨off, fun k mem => ?_⟩
+  by_cases is : k = n
+  · subst is
+    rw [put_self, turns_image t]
+    exact ⟨(all k mem).1, turns_mine t (all k mem).2⟩
+  · rw [put_other is]; exact all k mem
+
 /-- **`run_first` does the events of one LP before the horizon**, and writes its next time into the index. -/
 theorem ran_first (push : Pushes c)
     {L : cpu.rounds.WorkerLinks T} {out said} (links : Links L out said) {slot : Usize} {horizon : U64} {t t' : T} {gs : List Mail}
-    (X : Seats c p w x pin) (empty : Empty w.buffers) (F : Filled p w.outgoing gs)
-    (run : cpu.rounds.run_first false S c.store.heap c.store.map c.search.ops L w slot horizon p t = ok (.Ok (), w', t')) :
-    ∃ lp y fs, w.lps.val[slot.val]? = some lp ∧ Turns c.marks S (flag S (x lp.node).state) horizon.val (pin lp.node) lp.node (x lp.node) fs y ∧
+    (X : Seats c p w x pin) (empty : Empty w.buffers) (F : Filled p w.outgoing gs) (suited : Suited HPCC S (nodes w) x)
+    (run : cpu.rounds.run_first HPCC S c.store.heap c.store.map c.search.ops L w slot horizon p t = ok (.Ok (), w', t')) :
+    ∃ lp y fs, w.lps.val[slot.val]? = some lp ∧ Turns c.marks HPCC S (flag S (x lp.node).state) horizon.val (pin lp.node) lp.node (x lp.node) fs y ∧
       Seats c p w' (put x lp.node y) pin ∧ Empty w'.buffers ∧ Filled p w'.outgoing (gs ++ fs) ∧ Ran w w' ∧ out t' = out t ∧ said t' = said t := by
   obtain ⟨⟨lp, back⟩, read, run⟩ := bound run
   obtain ⟨here, rfl⟩ := write_is read
   obtain ⟨_, state, lists, pins, _⟩ := X.lps slot lp here
   have start : x lp.node = ⟨lp.transitions, (x lp.node).events⟩ := by rw [← state]
-  have all {W : Bool} (is : W = flag S (x lp.node).state) (run : one S W c p L w slot horizon t lp (w.lps.set slot) = ok (.Ok (), w', t')) :
-      ∃ lp y fs, w.lps.val[slot.val]? = some lp ∧ Turns c.marks S (flag S (x lp.node).state) horizon.val (pin lp.node) lp.node (x lp.node) fs y ∧
+  have all {W : Bool} (is : HPCC = false → W = flag S (x lp.node).state) (no : HPCC = true → W = false) (run : one HPCC S W c p L w slot horizon t lp (w.lps.set slot) = ok (.Ok (), w', t')) :
+      ∃ lp y fs, w.lps.val[slot.val]? = some lp ∧ Turns c.marks HPCC S (flag S (x lp.node).state) horizon.val (pin lp.node) lp.node (x lp.node) fs y ∧
         Seats c p w' (put x lp.node y) pin ∧ Empty w'.buffers ∧ Filled p w'.outgoing (gs ++ fs) ∧ Ran w w' ∧ out t' = out t ∧ said t' = said t := by
     obtain ⟨⟨r, lp₁, b, o⟩, process, run⟩ := bound run
     dsimp only at run
@@ -81,7 +99,10 @@ theorem ran_first (push : Pushes c)
     | Err => cases same branch; obtain ⟨_, back, run⟩ := bound run; obtain ⟨_, rfl⟩ := broke back; cases same run
     | Ok v =>
     cases same branch
-    obtain ⟨es, fs, turns, lists₁, F₁, len, empty₁, stay⟩ := processed push lp w.buffers w.outgoing 0#u64 0#u64 none _ process _ gs v rfl lists pins empty F (by simp)
+    have own := List.mem_map_of_mem (f := fun lp : cpu.CpuLp H M => lp.node) (List.mem_of_getElem? here)
+    obtain ⟨es, fs, turns, lists₁, F₁, len, empty₁, stay⟩ := processed push lp w.buffers w.outgoing 0#u64 0#u64 none _ process _ gs [] v rfl lists pins ⟨empty.1, empty.2.1⟩
+      (by rw [List.map_nil, List.append_nil]; exact F) ⟨by rw [empty.2.2]; exact .nil, by simp, fun _ => empty.2.2⟩ (by simp)
+      ⟨fun on => ⟨(suited on).1, no on, state ▸ ((suited on).2 _ own).1⟩, fun on e mem => ((suited on).2 _ own).2 e mem⟩
     dsimp only at run
     obtain ⟨next, peek, run⟩ := bound run
     obtain ⟨⟨r, index, probes⟩, update, run⟩ := bound run
@@ -102,7 +123,10 @@ theorem ran_first (push : Pushes c)
     cases same (peek.symm.trans peek')
     obtain ⟨valid, size, is'⟩ := updated X.index.1 update
     refine ⟨lp, ⟨lp₁.transitions, es⟩, fs, here, ?_, ?_, empty₁, F₁, ⟨rfl, ?_, len⟩, links.ran ran⟩
-    · rw [← is, start]; exact turns
+    · rw [start]
+      cases on : HPCC with
+      | true => rw [on] at turns; exact flagless rfl turns
+      | false => rw [on] at turns; rw [show flag S _ = W from (state ▸ is on).symm]; exact turns
     · refine X.set here stay rfl lists₁ rfl (alloc.vec.Vec.set_val_eq ..) valid size fun s => ?_
       rw [is']
       split
@@ -112,9 +136,14 @@ theorem ran_first (push : Pushes c)
       · rfl
     · change (w.lps.set slot lp₁).val.map _ = _
       rw [alloc.vec.Vec.set_val_eq]; exact nodes_set here stay
+  by_cases on : HPCC = true
+  · subst on
+    exact all (by simp) (fun _ => rfl) run
+  have off : HPCC = false := by simpa using on
+  subst off
   simp only [Bool.false_eq_true, ite_false] at run
   cases S with
-  | true => exact all rfl run
+  | true => exact all (fun _ => rfl) (by simp) run
   | false =>
     simp only [Bool.false_eq_true, ite_false] at run
     obtain ⟨b, has, run⟩ := bound run
@@ -124,18 +153,18 @@ theorem ran_first (push : Pushes c)
       unfold flag swifted
       cases h : lp.transitions.hosts <;> rw [h] at has <;> cases same has <;> rfl
     cases b with
-    | true => exact all is run
-    | false => exact all is run
+    | true => exact all (fun _ => is) (by simp) run
+    | false => exact all (fun _ => is) (by simp) run
 
 /-! ## All LPs -/
 
-theorem _root_.RoundProof.Turns.late {W : Bool} {h : Nat} {q : Nat → Prop} {n : Node} {m : Mark} {x y : Seat} {fs} (t : Turns m S W h q n x fs y) : ∀ e ∈ y.events, h ≤ e.key.timeNs := by
+theorem _root_.RoundProof.Turns.late {W : Bool} {h : Nat} {q : Nat → Prop} {n : Node} {m : Mark} {x y : Seat} {fs} (t : Turns m HPCC S W h q n x fs y) : ∀ e ∈ y.events, h ≤ e.key.timeNs := by
   induction t with
   | over stop => exact stop
   | turn _ _ _ ih => exact ih
 
 /-- An LP without a due event does nothing. -/
-theorem _root_.RoundProof.Turns.rest {W : Bool} {h : Nat} {q : Nat → Prop} {n : Node} {m : Mark} {x y : Seat} {fs} (t : Turns m S W h q n x fs y) (late : ∀ e ∈ x.events, h ≤ e.key.timeNs) :
+theorem _root_.RoundProof.Turns.rest {W : Bool} {h : Nat} {q : Nat → Prop} {n : Node} {m : Mark} {x y : Seat} {fs} (t : Turns m HPCC S W h q n x fs y) (late : ∀ e ∈ x.events, h ≤ e.key.timeNs) :
     fs = [] ∧ y = x := by
   cases t with
   | over => exact ⟨rfl, rfl⟩
@@ -234,23 +263,23 @@ section
 open Lean.Order
 
 /-- **All LPs of a worker up to the horizon.** The worker starts at `w`, and `v` is what the loop returns. -/
-def Emptied (S : Bool) (c : Containers H M A) (p : cpu.StaticPlacement) (pin : Node → Nat → Prop) (out : T → List (Usize × cpu.rounds.Batch))
+def Emptied (HPCC S : Bool) (c : Containers H M A) (p : cpu.StaticPlacement) (pin : Node → Nat → Prop) (out : T → List (Usize × cpu.rounds.Batch))
     (said : T → List cpu.rounds.RoundReply) (horizon : U64) (w : cpu.rounds.Worker H M) (t : T)
     (v : core.result.Result Unit scalar.ExecutionError × cpu.rounds.Worker H M × T) : Prop :=
-  ∀ x gs, v.1 = .Ok () → Seats c p w x pin → Empty w.buffers → Filled p w.outgoing gs →
+  ∀ x gs, v.1 = .Ok () → Seats c p w x pin → Empty w.buffers → Filled p w.outgoing gs → Suited HPCC S (nodes w) x →
     ∃ (z : Node → Seat) (fs : Node → List Mail) (hs : List Mail),
-      (∀ n ∈ nodes w, Turns c.marks S (flag S (x n).state) horizon.val (pin n) n (x n) (fs n) (z n)) ∧
+      (∀ n ∈ nodes w, Turns c.marks HPCC S (flag S (x n).state) horizon.val (pin n) n (x n) (fs n) (z n)) ∧
       Seats c p v.2.1 z pin ∧ Empty v.2.1.buffers ∧ Filled p v.2.1.outgoing (gs ++ hs) ∧ hs.Perm ((nodes w).flatMap fs) ∧ Ran w v.2.1 ∧
       out v.2.2 = out t ∧ said v.2.2 = said t
 
 /-- **`run_processes` does all events before the horizon.** -/
 theorem ran_processes (push : Pushes c) {L : cpu.rounds.WorkerLinks T} {out said} (links : Links L out said) {horizon : U64} : ∀ (w : cpu.rounds.Worker H M) (t : T),
-    Says (Emptied S c p pin out said horizon w t) (cpu.rounds.run_processes_loop false S c.store.heap c.store.map c.search.ops L horizon w p t) := by
-  refine cpu.rounds.run_processes_loop.fixpoint_induct false S c.store.heap c.store.map c.search.ops L horizon p
-    (fun loop => ∀ (w : cpu.rounds.Worker H M) (t : T), Says (Emptied S c p pin out said horizon w t) (loop w t)) ?_ ?_
+    Says (Emptied HPCC S c p pin out said horizon w t) (cpu.rounds.run_processes_loop HPCC S c.store.heap c.store.map c.search.ops L horizon w p t) := by
+  refine cpu.rounds.run_processes_loop.fixpoint_induct HPCC S c.store.heap c.store.map c.search.ops L horizon p
+    (fun loop => ∀ (w : cpu.rounds.Worker H M) (t : T), Says (Emptied HPCC S c p pin out said horizon w t) (loop w t)) ?_ ?_
   · repeat' apply Aeneas.DspecInduction.curry_admissible
     repeat' (first | exact admissible_apply (fun _ => Says _) _ (limits _) | apply admissible_pi; intro)
-  · intro loop ih w t v run x gs fine X empty F
+  · intro loop ih w t v run x gs fine X empty F suited
     obtain ⟨⟨o, w₁⟩, due, run⟩ := bound run
     obtain ⟨⟨first, index, pops, probes⟩, peek, due⟩ := bound due
     obtain ⟨probes', peek'⟩ := HorizonProof.peek (x := w.index) w.counters.pops w.counters.probes
@@ -287,8 +316,8 @@ theorem ran_processes (push : Pushes c) {L : cpu.rounds.WorkerLinks T} {out said
       | Err => cases same branch; obtain ⟨_, back, run⟩ := bound run; obtain ⟨_, rfl⟩ := broke back; cases same run; cases fine
       | Ok u =>
       cases same branch
-      obtain ⟨lp, y, fs, here, turns, X₂, empty₂, F₂, ran, out₂, said₂⟩ := ran_first push links X₁ empty F one
-      obtain ⟨z, rest, hs, all, Z, empty₃, F₃, perm, ran₃, out₃, said₃⟩ := ih w₂ t₂ v run _ _ fine X₂ empty₂ F₂
+      obtain ⟨lp, y, fs, here, turns, X₂, empty₂, F₂, ran, out₂, said₂⟩ := ran_first push links X₁ empty F suited one
+      obtain ⟨z, rest, hs, all, Z, empty₃, F₃, perm, ran₃, out₃, said₃⟩ := ih w₂ t₂ v run _ _ fine X₂ empty₂ F₂ (by rw [ran.2.1]; exact suited_put suited turns)
       have ran₁ : Ran w { w with counters := k } := ⟨rfl, rfl, rfl⟩
       have mem : lp.node ∈ nodes w := List.mem_map_of_mem (List.mem_of_getElem? here)
       have nodes₂ : nodes w₂ = nodes w := ran.2.1
@@ -330,7 +359,7 @@ theorem inserted {s s' : cpu.OwnerSet} {o : Usize} (run : cpu.OwnerSet.insert s 
     obtain ⟨k, shift, run⟩ := bound run
     obtain ⟨u, orr, run⟩ := bound run
     cases same orr; cases same run
-    simp only [Has, or_is, (shift_is shift).2, Bool.or_eq_true, decide_eq_true_eq]
+    simp only [RoundProof.Has, or_is, (shift_is shift).2, Bool.or_eq_true, decide_eq_true_eq]
   | Wide words =>
     obtain ⟨r, rem, run⟩ := bound run
     obtain ⟨k, shift, run⟩ := bound run
@@ -347,7 +376,7 @@ theorem inserted {s s' : cpu.OwnerSet} {o : Usize} (run : cpu.OwnerSet.insert s 
       obtain ⟨q', eq, is⟩ := UScalar.div_spec o (y := 64#usize) (by simp)
       rw [eq] at div; cases same div; simpa using is
     have inside := (List.getElem?_eq_some_iff.mp here).1
-    simp only [Has, alloc.vec.Vec.set_val_eq]
+    simp only [RoundProof.Has, alloc.vec.Vec.set_val_eq]
     by_cases eq : i / 64 = q.val
     · rw [eq, List.getElem?_set_self inside, here]
       simp only [Option.some.injEq, exists_eq_left', or_is, (shift_is shift).2, Bool.or_eq_true, decide_eq_true_eq]
