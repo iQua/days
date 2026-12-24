@@ -96,7 +96,7 @@ theorem counted_keeps {sel : Option roce_selective.HostSelectiveRoceState} {b : 
   obtain ⟨rfl, C, table, keys⟩ := locally_completed (fixed := plannedOf) (fun _ _ => rfl) run
   exact ⟨rfl, keys, fun _ g at' idle => ⟨g, at', rfl, idle⟩, id, rfl, C.same, fun old j g r t there stage off tcp => by
     obtain ⟨r0, was, live⟩ := C.live j r stage
-    exact old j g r0 t there was (live.trans off) tcp, table, fun _ old => (completed_indexed run old).1, completed_heard run⟩
+    exact old j g r0 t there was (live.trans off) tcp, table, fun _ old => (completed_indexed run old).1, completed_heard run, rfl⟩
 
 /-- **The shipped `complete_pair`** takes the step `PairEnds`. -/
 theorem pair_ended {x y : Rust} {node : image.NodeDescriptor} {ack : image.PacketDescriptor} {number origin bytes : U64}
@@ -304,7 +304,7 @@ theorem written_here {s s' : image.HostState} {position : Usize} {g g' : image.F
   exact List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1)
 
 /-- Stages start only after feedback that ends its pair. -/
-theorem PairFollows.ended {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {ended : Option (U64 × U64 × U64)}
+theorem PairFollows.ended {net : image.SimulationImage} {node : event.NodeId} {now : U64} {ended : Option (U64 × U64 × U64)}
     {ack : image.PacketDescriptor} {b c : Board} {ms : List Begun} (one : PairFollows net node now ended ack b ms c) (some' : ms ≠ []) :
     ended ≠ none := by
   rintro rfl
