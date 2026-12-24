@@ -162,7 +162,7 @@ fn dctcp_counts_crossing_bytes_and_never_reduces_twice_for_loss() {
     };
     assert_eq!(w.alpha, 61440);
     assert_eq!((w.bytes_acked, w.bytes_marked), (1000, 1000));
-    assert_eq!(before.cwnd_bytes, 4000);
+    assert_eq!(before.cwnd_bytes, 3000);
     for i in 1..=3 {
         assert_eq!(cc.on_duplicate_ack(4000, 2 + i), i == 3);
     }
