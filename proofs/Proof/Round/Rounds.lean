@@ -1,6 +1,6 @@
 import Proof.Horizon.Rounds
 import Proof.Round.Merge
-import Proof.Round.Standing
+import Proof.Round.Swifts
 
 /-! # The rounds of the multicore engine give the state of the serial engine
 
@@ -138,6 +138,12 @@ theorem Shipped.unsprayed (E : Shipped r t SWIFT) (sync : Synced r.image r.shape
   have := E.machine.mode on
   rw [off] at this; cases this
 
+theorem Shipped.unplanned (E : Shipped r t SWIFT) (sync : Synced r.image r.shape a before) (off : r.SPRAY = false) : a.image.spray = none := by
+  have still := still_of sync
+  have none' := still.sprays
+  rw [E.unsprayed sync off, ← still.image] at none'
+  exact Option.not_isSome_iff_eq_none.mp (by rw [← none']; exact Bool.false_ne_true)
+
 /-- If each pending event is after the stop time, the driver is at its end. -/
 theorem Point.over (E : Shipped r t SWIFT) (P : Point r last final a before log) (late : ∀ e ∈ before.pending, r.image.stopTimeNs < e.key.timeNs) : log = [] ∧ a = final := by
   obtain ⟨⟨q, _, _, _, calls, start⟩, _, _⟩ := P
@@ -160,12 +166,13 @@ theorem Whole.pending (W : Whole m left pin o g es [] x) (settled : Settled left
     rw [W.events n member]
     exact List.mem_filter.mpr ⟨mem, by simp [own]⟩
 
-/-- **The multicore engine reaches the state of the serial engine**, for a run without Swift and HPCC. At any point of the serial run all workers together are its
+/-- **The multicore engine reaches the state of the serial engine**, for a run without HPCC. At any point of the serial run all workers together are its
     state, and no message is on the way. After the rounds, they are its last state. -/
-theorem Shipped.multicore (E : Shipped r t false) (off : r.HPCC = false) (uncut : r.d.cut = none) (pinned : Pinned r pin) (spread : Spread r) (unrouted : Unrouted r false)
+theorem Shipped.multicore (E : Shipped r t SWIFT) (off : r.HPCC = false) (full : ∀ t ∈ r.d.cut, r.image.stopTimeNs < t) (pinned : Pinned r pin)
     {delay : Option U64} {stop : U128} (least : delay.map (·.val) = minimumChannelDelay r.image) (ends : stop.val = r.image.stopTimeNs + 1)
     (rounds : Rounds r.c.marks r.SPRAY r.net.nodes.val pin delay stop x w) (P : Point r last final a before log) (W : Whole r.c.marks (Left r) pin o a before.pending [] x)
-    (form : ∀ n ∈ a.image.nodes.val, Formed false n (x n).state) : ∃ after, Point r last final final after [] ∧ Whole r.c.marks (Left r) pin o final after.pending [] w := by
+    (form : ∀ n ∈ a.image.nodes.val, Formed SWIFT n (x n).state)
+    (ended : SWIFT = true → HostArm.SwiftEnds r.net := by nofun) : ∃ after, Point r last final final after [] ∧ Whole r.c.marks (Left r) pin o final after.pending [] w := by
   induction rounds generalizing a before log with
   | @over x minima reports told =>
     obtain ⟨⟨_, _, _, _, _, start⟩, _, sync⟩ := id P
@@ -194,23 +201,21 @@ theorem Shipped.multicore (E : Shipped r t false) (off : r.HPCC = false) (uncut 
       cases delay with
       | none => simp only [Option.map_none, frontierPlusLookahead]; omega
       | some d => simp only [Option.map_some, frontierPlusLookahead]; change _ ≤ min _ _; omega
-    obtain ⟨_, _, steps, a', after, _, serial, course, P'⟩ := E.course off (fun no => nomatch no) unrouted P (horizon := horizon.val) (by simp [uncut]) bound
+    have stops : horizon.val ≤ r.image.stopTimeNs + 1 := by rw [is]; simp only [HorizonProof.horizonFrom]; cases delay <;> simp only <;> omega
+    obtain ⟨_, _, steps, a', after, _, serial, course, P'⟩ := E.course off P (horizon := horizon.val) (fun t cut => stops.trans (full t cut)) bound
     obtain ⟨⟨_, _, _, _, _, start'⟩, _, sync'⟩ := id P'
     have image' := (still_of sync').image
     have apart := E.apart sync
-    obtain ⟨W', form'⟩ := W.round (E.agree off pinned spread) apart (List.Nodup.of_map _ (nodup_nodes E sync)) (by simp) (E.unsprayed sync) form (image ▸ pinned.hosts) serial course (image ▸ turns)
+    obtain ⟨W', form'⟩ := W.round (E.agree off pinned ended) apart (List.Nodup.of_map _ (nodup_nodes E sync)) (by simp) (E.unsprayed sync) form (fun n mem q pins switch => E.unplanned sync (Bool.eq_false_iff.mpr fun on => by rw [pinned.hosts on n (image ▸ mem) q pins] at switch; cases switch)) serial course (image ▸ turns)
     rw [List.nil_append, image] at W'
     have steers : ∀ f ∈ r.net.nodes.val.flatMap fs, Decided a'.image a'.spray f.event.payload.val f.packet := fun f mem => by
       cases on : r.SPRAY with
       | true =>
         obtain ⟨pending, kind', u, there, eq, _⟩ := W'.flies.2 f mem
-        exact eq ▸ ((spread on _ _ sync').comes _ pending (congrArg kind kind') u there).1
+        exact eq ▸ E.comes sync' on pending (congrArg kind kind') there
       | false =>
-        have none' := (still_of sync').sprays
-        rw [E.unsprayed sync' on, ← image'] at none'
-        have none' : a'.image.spray = none := Option.not_isSome_iff_eq_none.mp (by rw [← none']; exact Bool.false_ne_true)
         intro no
-        simp [HostArm.sprays, none'] at no
+        simp [HostArm.sprays, E.unplanned sync' on] at no
     obtain ⟨W'', form''⟩ := merged.whole W' (E.settled sync' start'.machine) (congrArg (·.nodes.val) image') (fun n mem k mem' other eq => (E.apart sync' n mem k mem' other).1 eq.symm) steers form'
     exact ih P' W'' form''
 

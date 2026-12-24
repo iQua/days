@@ -134,7 +134,7 @@ open Classical in
 theorem Whole.steps {Stands : Node → Step → Prop} {s : Step} {n : Node} {y : Seat} {fs₁ : List Mail} (agree : Agree m S F left pin Stands)
     (apart : ∀ n ∈ s.before.image.nodes.val, ∀ k ∈ s.before.image.nodes.val, k ≠ n → Apart n k) (ids : s.before.image.nodes.val.Nodup)
     (W : Whole m left pin o s.before s.pending flight x) (late : ∀ f ∈ flight, horizon ≤ f.event.key.time_ns.val) (off : S = false → s.before.spray = none) (form : Formed F n (x n).state)
-    (hosted : ∀ q, pin n q → n.kind = .Host)
+    (hosted : ∀ q, pin n q → n.kind = .Switch → s.before.image.spray = none)
     (least : s.pending.head? = some (project m s.parent)) (early : s.parent.key.time_ns.val < horizon) (call : Calls S F n s.parent s.before s.called s.children)
     (settled : Settled left s.before s.pending) (after : Settled left s.after (s.next m)) (passes : Passes F left n s) (stands : Stands n s)
     (turn : Turn m S (flag S (x n).state) (pin n) n s.parent (x n) y fs₁) :
@@ -181,8 +181,11 @@ theorem Whole.steps {Stands : Node → Step → Prop} {s : Step} {n : Node} {y :
   obtain ⟨one, two, three, four⟩ := Hands.fewer hands stored
   have still := one.trans (same.trans T.same_form)
   refine ⟨still, form.kept still (two.trans (image.trans (T.net.trans (T.still.1.trans before.net.symm)))) fun switch p z here => ?_⟩
+  have net : l₂.image = s.before.image := image.trans (T.net.trans T.still.1)
   rcases back with ⟨pinned, _⟩ | ⟨_, _, rfl⟩
-  · rw [hosted _ pinned] at switch; cases switch
+  · intro no
+    rw [two, show (untimed l₂).image = _ from net, HostArm.sprays, hosted _ pinned switch] at no
+    simp at no
   have here : packets l₂ p = some z := four p z here
   have := T.steered.ready (fun q y at' _ => (Decided.part before (by simp [show packets (x k).state q = _ from at'])).mp (form.routed switch q y at')) p z here (.inl switch)
   rw [two, three]
@@ -198,7 +201,7 @@ theorem Whole.round {Stands : Node → Step → Prop} {fs : Node → List Mail} 
     (apart : ∀ n ∈ g.image.nodes.val, ∀ k ∈ g.image.nodes.val, k ≠ n → Apart n k) (ids : g.image.nodes.val.Nodup)
     (W : Whole m left pin o g es flight x) (late : ∀ f ∈ flight, horizon ≤ f.event.key.time_ns.val) (off : S = false → g.spray = none)
     (form : ∀ n ∈ g.image.nodes.val, Formed F n (x n).state)
-    (hosted : ∀ n ∈ g.image.nodes.val, ∀ q, pin n q → n.kind = .Host) (run : Serial m S F horizon g es log g' es') (course : Course m F left Stands horizon log g' es')
+    (hosted : ∀ n ∈ g.image.nodes.val, ∀ q, pin n q → n.kind = .Switch → g.image.spray = none) (run : Serial m S F horizon g es log g' es') (course : Course m F left Stands horizon log g' es')
     (turns : ∀ n ∈ g.image.nodes.val, Turns m S (flag S (x n).state) horizon (pin n) n (x n) (fs n) (z n)) :
     Whole m left pin o g' es' (flight ++ g.image.nodes.val.flatMap fs) z ∧ ∀ n ∈ g'.image.nodes.val, Formed F n (z n).state := by
   classical

@@ -25,7 +25,7 @@ theorem Reception.answer_fits {image : SimulationImage (family (Role Kept))} {SP
     (host : (states x.hosts)[slot]? = some s) (hears : Reception net s s') {p : Nat}
     {e : StoreSpec.Entry RustTime.image.PacketDescriptor} (stored : packets x p = some e)
     (data : kindOf e.descriptor.kind = .data) {made : RustTime.image.PacketDescriptor} (kind : kindOf made.kind = .feedback)
-    (flow : made.flow = e.descriptor.flow)
+    (flow : made.flow = e.descriptor.flow) (swift : SwitchArm.dated made.kind = true → SwitchArm.dated e.descriptor.kind = true)
     (size : (made.flow, made.size_bytes) ∈ Edges.replies (receiversOf s') s'.roce_selective)
     (ends : ∀ n, edgeOf made = some n → Edges.Separate net ∧
       ∃ r ∈ (receiversOf s').roce, r.flow = made.flow ∧ r.expected_psn.val = n) : fits (factsOf made) := by
@@ -35,7 +35,7 @@ theorem Reception.answer_fits {image : SimulationImage (family (Role Kept))} {SP
       (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow, s.next_payload_seq.val⟩ := by
     unfold others; rw [List.getElem?_mapIdx, host]; rfl
   have cause := (run.fits there p (factsOf e.descriptor) (by change (packets x p).map _ = _; rw [stored]; rfl)).imp_right (sized _).1
-  refine (sized _).2 (Edges.fits_reply still others' cause data kind flow ?_ (fun n is => ?_) fun n is => ?_)
+  refine (sized _).2 (Edges.fits_reply still others' cause data kind flow swift ?_ (fun n is => ?_) fun n is => ?_)
   · have same' : Edges.replies (receiversOf s') s'.roce_selective = Edges.replies (receiversOf s) s.roce_selective := by
       unfold Edges.replies
       rw [hears.replies, show recorded s'.roce_selective = recorded s.roce_selective from congrArg Prod.snd hears.selective]

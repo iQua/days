@@ -416,7 +416,7 @@ theorem selective_data
       obtain ⟨r0, there', called⟩ := position_flow chosen.1
       obtain rfl : r0 = receiver := Option.some.inj (there'.symm.trans chosen.2)
       have called : r0.flow = e.descriptor.flow := Result.ok_injective called
-      refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) rfl rfl ?_ (by simp [edgeOf])
+      refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) rfl rfl nofun ?_ (by simp [edgeOf])
       refine List.mem_append_right _ ?_
       simp only [s₁, recorded, Option.map_some, Option.getD_some, Slice.set_val_eq]
       refine List.mem_map.mpr ⟨r', List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp chosen.2).1), ?_⟩

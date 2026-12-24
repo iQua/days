@@ -41,7 +41,7 @@ theorem install_apart {x y : Rust} {payload : event.PayloadId} {choice : U32}
   refine ⟨?_, _, rfl⟩
   by_cases before : Choosing x
   swap
-  · exact ⟨fun b => absurd b before, fun b => absurd b before, by simp [has], fun b => absurd b before, fun b => absurd b before⟩
+  · exact ⟨fun b => absurd b before, fun b => absurd b before, by simp [has], fun b => absurd b before, fun b => absurd b before, fun b => absurd b before⟩
   obtain ⟨t, step, inv, view, _⟩ := StoreProof.store_insert choiceInst choiceCopy choiceOf choice_reads rt.packets
     (before.table rt has) ⟨payload, choice⟩
     (StoreProof.store_insert_room choiceInst choiceCopy choiceOf choice_reads rt.packets (before.table rt has)
@@ -51,7 +51,7 @@ theorem install_apart {x y : Rust} {payload : event.PayloadId} {choice : U32}
     ⟨fun _ eq => by cases eq; exact inv, .kept (x := x) rfl (by rw [has]; rfl) before.steered⟩
   refine ⟨fun _ => after, fun _ d _ was => path_congr (x := x)
     (y := { x with spray := some { rt with packets := ps } }) rfl before after ?_, by simp [has], fun _ p drawn => ?_,
-    fun _ => ⟨rfl, fun _ => by simp only [entryNow, has, Option.bind_some]⟩⟩
+    fun _ => ⟨rfl, fun _ => by simp only [entryNow, has, Option.bind_some]⟩, fun _ _ ⟨_, is, was⟩ => .inl ⟨rt, has, by cases is; exact was⟩⟩
   · have other : d.id.val ≠ payload.val := fun eq => was (eq ▸ absent)
     have map : StoreProof.storeMap choiceOf ps d.id.val = StoreProof.storeMap choiceOf rt.packets d.id.val := by
       rw [view]; simp [StoreSpec.Map.put, choiceOf, other]
@@ -132,7 +132,8 @@ theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
         rw [eq] at keeps
         have shape : w = { x with packets := ps, spray := sp } := packets ▸ shape
         subst shape
-        exact ⟨rfl, ⟨fun b => ⟨(keeps.choosing b).table, (keeps.choosing b).steered⟩, fun b d _ was => keeps.path b d was was, keeps.sprays, keeps.noted, keeps.counts⟩, sp, rfl⟩
+        exact ⟨rfl, ⟨fun b => ⟨(keeps.choosing b).table, (keeps.choosing b).steered⟩, fun b d _ was => keeps.path b d was was, keeps.sprays, keeps.noted, keeps.counts,
+          fun b p d => (keeps.drops b p d).imp_right fun h => ⟨h.1, fun _ => by_contra fun old => old (h.2 old)⟩⟩, sp, rfl⟩
     · cases same choose; exact ⟨rfl, plain, _, rfl⟩
   obtain ⟨rfl, keeps, sp, rfl⟩ := chosen
   obtain ⟨⟨r1, l⟩, log, run⟩ := bound run

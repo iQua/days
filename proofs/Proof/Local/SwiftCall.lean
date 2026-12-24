@@ -28,20 +28,24 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch core.result.Re
 
 The serial engine looks for the state of Swift at this host, finds none, and returns an error. -/
 
-/-- Host `n` has no sender and no receiver of Swift. -/
+/-- Host `n` has no sender and no receiver of Swift. Its table of receivers may be there and empty. -/
 def Without (n : Node) (g : State) : Prop :=
-  ∀ s, (states g.hosts)[n.state_slot.val]? = some s → s.swift_receivers = none ∧ ∀ x ∈ s.generators.val, ∀ q, x.kind ≠ .Swift q
+  ∀ s, (states g.hosts)[n.state_slot.val]? = some s → (HostArm.receiversOf s).swift = [] ∧ ∀ x ∈ s.generators.val, ∀ q, x.kind ≠ .Swift q
 
 theorem no_data {header} (whole : g.local_node = none) (inv : StoreInv payloadOf g.packets) (W : Without n g) :
     scalar.host.TransitionState.host_swift_data_arrival g n parent p header children ≠ ok (.Ok (), y, c) := by
   intro run
-  obtain ⟨s, rs, _, _, _, _, _, _, _, _, _, _, _, _, _, has, _, _, _, _, _, _, T, _⟩ := HostArm.swift_data_does whole inv run
-  exact nomatch (W s T.host).1.symm.trans has
+  obtain ⟨s, rs, _, _, _, _, _, _, _, _, _, _, _, _, _, has, _, at', _, _, _, _, T, _⟩ := HostArm.swift_data_does whole inv run
+  have empty := (W s T.host).1
+  simp only [HostArm.receiversOf, has, Option.map_some, Option.getD_some] at empty
+  rw [empty] at at'; cases at'
 
 theorem no_drain (whole : g.local_node = none) (W : Without n g) : scalar.host.TransitionState.host_swift_drain_timer g n parent p children ≠ ok (.Ok (), y, c) := by
   intro run
-  obtain ⟨s, rs, _, _, _, _, _, _, _, here, has, _⟩ := HostArm.drain_does whole run
-  exact nomatch (W s here).1.symm.trans has
+  obtain ⟨s, rs, _, _, _, _, _, _, _, here, has, _, at', _⟩ := HostArm.drain_does whole run
+  have empty := (W s here).1
+  simp only [HostArm.receiversOf, has, Option.map_some, Option.getD_some] at empty
+  rw [empty] at at'; cases at'
 
 theorem no_sender {flow at' v back} (whole : g.local_node = none) (W : Without n g) (run : scalar.TransitionState.flow_source_mut g n flow = ok (.Ok (some (at', v)), back)) (q) :
     v.generator.kind ≠ .Swift q := by
@@ -469,7 +473,7 @@ theorem swift_pacing_same (P : Part n g l) (host : n.kind = .Host) (due : parent
     have own : Brings g parent.payload parent.payload.val := ⟨⟨rfl, x', h, plain⟩, fun x' h => by cases h.symm.trans hereG; exact kindG⟩
     exact ⟨own, own, by rw [off]; rfl⟩
   | true =>
-  cases is : y.descriptor.kind <;> rw [is] at kind <;> try cases kind
+  cases is : y.descriptor.kind <;> rw [is] at kind <;> cases kind
   · have one := Into.swift_pacing enters host due P.store hereG (alike ▸ is) serial.driven
     rw [alike] at one
     cases F with
@@ -509,10 +513,10 @@ theorem Handles.starts (host : n.kind = .Host) (due : parent.kind = .TxReady) (r
   Into.swift_ready enters host due run.driven
 
 /-- **The transmitter of a host is due in a run with Swift.** If the worker uses the dispatcher of Swift, then both engines write the departure time into the
-    packet that leaves. It waited at the host when the call began, and both tables still have it with the same header. If not, then `plain` says that no
-    packet of Swift waits there. -/
+    packet that leaves. It waited at the host when the call began, and both tables still have it with the same header. If not, then `plain` says that
+    the packet is not one of Swift. -/
 theorem swift_ready_same (P : Part n g l) (host : n.kind = .Host) (due : parent.kind = .TxReady) (once : (waiting l).Nodup) (ready : Ready n nothing (g, l))
-    (plain : F = false → ∀ q ∈ waiting l, ∀ y, packets l q = some y → dated y.descriptor.kind = false)
+    (plain : F = false → ∀ q, Leaves c q → ∀ x, packets g q = some x → dated x.descriptor.kind = false)
     (serial : Handles true g n .HostTxReady parent g' c) (local' : Handles F l n .HostTxReady parent l' c') :
     c = c' ∧ Twin n (.sends c) (g, l) g' l' ∧ ∀ q, Leaves c q → q ∈ waiting l ∧ ∃ x y, packets g' q = some x ∧ packets l' q = some y ∧ y.descriptor = x.descriptor := by
   cases F with
@@ -550,7 +554,7 @@ theorem swift_timeout_elsewhere (P : Part n g l) (Q : Part m g k) (apart : Apart
 /-- **A start at another host keeps the part of `n`** in a run with Swift. `alone`: only the worker of its host has the packet that leaves. -/
 theorem swift_ready_elsewhere (P : Part n g l) (Q : Part m g k) (apart : Apart m n) (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
     (alone : ∀ q, Leaves c q → packets l q = none) (host : m.kind = .Host) (due : parent.kind = .TxReady) (once : (waiting k).Nodup) (ready : Ready m nothing (g, k))
-    (plain : F = false → ∀ q ∈ waiting k, ∀ y, packets k q = some y → dated y.descriptor.kind = false)
+    (plain : F = false → ∀ q, Leaves c q → ∀ x, packets g q = some x → dated x.descriptor.kind = false)
     (serial : Handles true g m .HostTxReady parent g' c) (local' : Handles F k m .HostTxReady parent k' c') : Part n g' l :=
   (swift_ready_same Q host due once ready plain serial local').2.1.keeps P apart share (fun _ h => h.elim) (fun _ h => h.elim) alone
 

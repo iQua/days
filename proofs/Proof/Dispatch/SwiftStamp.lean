@@ -29,7 +29,7 @@ def stamped (now : U64) (d : image.PacketDescriptor) : image.PacketDescriptor :=
 
 theorem stamped_alike (now : U64) (d : image.PacketDescriptor) : Alike (stamped now d) d := by
   obtain ⟨id, flow, size, ecn, kind⟩ := d
-  refine ⟨rfl, rfl, rfl, ?_, ?_⟩ <;> cases kind <;> simp only [stamped, departedAt] <;> split <;> rfl
+  refine ⟨rfl, rfl, rfl, ?_, ?_, ?_⟩ <;> cases kind <;> simp only [stamped, departedAt] <;> split <;> rfl
 
 theorem stamp_header {d d' : image.PacketDescriptor} {node : event.NodeId} {now : U64}
     (run : scalar.swift.stamp_tx_ready d node now = ok (.Ok (), d')) : d' = stamped now d := by
