@@ -1,7 +1,7 @@
 import Proof.Accept.StageRows
 import Proof.Accept.CardRows
 import Proof.Dispatch.OnSpec.StageWaits
-import Proof.Dispatch.OnSpec.StageSourceIds
+import Proof.Dispatch.OnSpec.SourceNumbers
 
 /-! # What the theorems about a run with stages need of the image
 
@@ -13,7 +13,6 @@ namespace DispatchProof.Accept
 open Aeneas Aeneas.Std Result RustTime
 open DispatchProof.Start
 open HostArm (kindOf parents)
-open Completion (bound same)
 
 variable {im : Image}
 

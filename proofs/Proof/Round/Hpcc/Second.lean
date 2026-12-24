@@ -2,7 +2,7 @@ import Proof.Round.Hpcc.Worker0
 
 /-! # Worker 0 of the run with HPCC, the second round
 
-The second round goes up to 1096 ns. Host 0 emits the second packet and starts to send it, and port 3 gets the first packet and starts to send it on to port 4. Port 3 puts the length of its queue into
+The second round goes up to 1096 ns. Host 0 builds the second packet and starts to send it, and port 3 gets the first packet and starts to send it on to port 4. Port 3 puts the length of its queue into
 a telemetry record for port 4. `place_telemetry` puts this record into the batch for worker 1, beside the packet. -/
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof FelProof FelProof.Live

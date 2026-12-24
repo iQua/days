@@ -258,7 +258,7 @@ theorem sub_wide (x y : U128) : U128.checked_sub x y = match (x - y : Result U12
 
 /-- `ev` with the rules for the values that the engine reads and writes. -/
 macro "engine_ev" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic| ev [
-    hosts_again, switches_again, again, first_lit, first_cut, alloc.vec.Vec.with_capacity, Sorted.insert, Sorted.of, sliceOf,
+    hosts_again, switches_again, again, first_lit, first_cut, LocalCase.climb, alloc.vec.Vec.with_capacity, Sorted.insert, Sorted.of, sliceOf,
     Pair.Insts.CoreCmpOrd.cmp, fits_max, closedSatSub, closedSatAdd, closedSatSub', closedSatAdd', closedWrapAdd,
     closedWrapSub, closedWrapMul, try_mk, zero_wide, closedMin, closedMax, closedMin', closedMax', closedZeros,
     core.cmp.PartialOrd.le.trait_default, core.cmp.PartialOrd.le.default, core.cmp.PartialOrd.lt.default,
@@ -322,7 +322,8 @@ def stepwise (ls : Array (TSyntax `Lean.Parser.Tactic.simpLemma)) : TacticM Unit
     if let some (.defnInfo d) := (← getEnv).find? n then start := start ++ d.value.getUsedConstants
   let (loops, others) ← reached start
   let env ← getEnv
-  let models := (loops ++ others).filter fun n => (env.getModuleIdxFor? n).any fun i => env.header.moduleNames[i.toNat]! != `Proof.Time.Funs
+  let models := (loops ++ others).filter fun n => (env.getModuleIdxFor? n).any fun i =>
+    env.header.moduleNames[i.toNat]! != `Proof.Time.Funs || (env.find? n).any (!·.type.isForall)
   let all := ls ++ (← models.mapM fun n => `(Lean.Parser.Tactic.simpLemma| $(mkIdent n):term))
   let some short ← liftMacroM (expandMacro? (← `(tactic| engine_ev [$all,*]))) | throwError "no macro"
   let some simp ← liftMacroM (expandMacro? short) | throwError "no macro"

@@ -60,6 +60,13 @@ theorem Noted.owned (noted : Noted im last) : ∀ d ∈ im.initial_packets.val, 
       split at here <;> simp_all
     · simp_all
 
+/-- The premises that all runs need of the image. -/
+theorem Accepted.passed {HPCC SPRAY SWIFT : Bool} (a : Accepted HPCC SPRAY SWIFT im last) : ∃ via, Start.Passed im via := by
+  have p := a.premises.1
+  cases SWIFT with
+  | false => exact ⟨_, p.toPassed⟩
+  | true => obtain ⟨rfl, rfl, p⟩ := p; exact ⟨_, p.toPassed⟩
+
 /-- **The timer packet of a queue pair is of the kind of its transport.** -/
 theorem Accepted.kinds {HPCC SPRAY SWIFT : Bool} (a : Accepted HPCC SPRAY SWIFT im last) {via : Wiring.Choices} (p : Start.Passed im via)
     {s : image.HostState} (hs : s ∈ im.host_states.val) {g : image.FlowGeneratorState} (mg : g ∈ s.generators.val) {token : event.PayloadId}
@@ -95,10 +102,10 @@ theorem Accepted.kinds {HPCC SPRAY SWIFT : Bool} (a : Accepted HPCC SPRAY SWIFT 
     | some k => cases k <;> simp [found] at owns; simp [sent found]
 
 /-- **A queue pair whose timer packet is of the kind of Swift is a Swift sender**, in the state that `new` returns. -/
-theorem Accepted.swift_typed {HPCC SPRAY SWIFT : Bool} (a : Accepted HPCC SPRAY SWIFT im last) {via : Wiring.Choices} (p : Start.Passed im via) {mode : scalar.ObservationMode}
-    {x : Start.State} (start : Start.Starts im mode x) {s : image.HostState} (hs : s ∈ im.host_states.val) {g : image.FlowGeneratorState} (mg : g ∈ s.generators.val)
+theorem Accepted.swift_typed {HPCC SPRAY SWIFT : Bool} (a : Accepted HPCC SPRAY SWIFT im last) {mode : scalar.ObservationMode} {x : Start.State} (start : Start.Starts im mode x) {s : image.HostState} (hs : s ∈ im.host_states.val) {g : image.FlowGeneratorState} (mg : g ∈ s.generators.val)
     {token : event.PayloadId} (is : Start.tokenOf g = some token) {u : Option Nat × Packet} (held : SwitchArm.content x token.val = some u)
     (swift : u.2.kind = .SwiftPacingTimer) : ∃ q, g.kind = .Swift q := by
+  obtain ⟨_, p⟩ := a.passed
   obtain ⟨d, md, label, _, kinds⟩ := a.kinds p hs mg is
   obtain ⟨e, stored, held⟩ := Option.bind_eq_some_iff.mp held
   obtain ⟨mem, same, _⟩ := start.entry stored

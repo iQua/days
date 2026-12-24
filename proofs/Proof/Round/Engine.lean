@@ -140,7 +140,7 @@ theorem threads_of_calls (a : Accepted HPCC SPRAY SWIFT im last')
       ∃ after z, Point r last final final after [] ∧ Whole c.marks (Left r) (pinOf lps.val) (x, y) final after.pending [] z ∧ (∀ w, Holds c p (workers w) z (pinOf lps.val)) ∧
         coordinator.lps.val.Perm ((List.finRange n.val).flatMap fun w => (workers w).lps.val) ∧ (coordinator.lps.val.map (·.node)).Perm im.nodes.val := by
   intro r
-  obtain ⟨_, V⟩ := SetupProof.passed_of a
+  obtain ⟨_, V⟩ := a.passed
   have start : Start.Starts im mode x := new_starts new
   have stays : ∀ p ∈ imported im, (Left r p.id.val ↔ Loose im p) := fun p mem => V.spare_iff (l := Start.first HPCC SPRAY c d sides im x log) start mem
   obtain ⟨_, once⟩ := SetupProof.node_order a every run
@@ -164,7 +164,7 @@ theorem threads_of_calls (a : Accepted HPCC SPRAY SWIFT im last')
   have S := E.settled sync rep.machine
   refine ⟨y, reads, ?_⟩
   refine E.threads (fun _ => ⟨_, accepted_ahead a start⟩) full pinned (least.trans least_delay.symm) ends P W form pushes hears leads fits
-    (fun w => dealt_placed pushes S.order (by rw [same]; simpa [canonicalizeEvents] using insertEvents_perm_append (im.initial_events.val.map (project c.marks)) []) once reads futures dealt w) ?_ runs leading delivered fun _ => a.swift_ends
+    (fun w => dealt_placed pushes S.order (by rw [same]; simpa [canonicalizeEvents] using insertEvents_perm_append (im.initial_events.val.map (project c.marks)) []) once reads futures dealt w) ?_ runs leading delivered fun _ => swift_pairs a start
   change im.nodes.val.Perm _
   rw [← order]
   refine (dealt.all.map _).trans (.of_eq ?_)
